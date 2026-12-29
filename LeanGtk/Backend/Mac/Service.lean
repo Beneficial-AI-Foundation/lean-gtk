@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Mac.Ax
+import LeanGtk.Backend.Mac.Framing
 import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Backend.Mac.Event
 import LeanGtk.Backend.Mac.Magnify
@@ -152,6 +153,19 @@ cause in the field `x`, and zero in every other byte. -/
 def menuRecord (revision : UInt64) (tag : UInt32) (cause : Activation.Cause) : ByteArray :=
   ((((((Bytes.Writer.empty 128).u32le 17).u32le tag).u32le revision.toUInt32).u32le
     (revision >>> 32).toUInt32).u32le (causeCode cause) |>.zeros 108).bytes
+
+/-- The only record for these settings of the system: tag 18, the bits (1 dark, 2 more contrast, 4 less
+motion), the factor of the text in 1/64, and zero in every other byte. -/
+def appearanceRecord (bits scale : UInt32) : ByteArray :=
+  ((((Bytes.Writer.empty 128).u32le 18).u32le bits).u32le scale |>.u32le 0 |>.append
+    ⟨Array.replicate 112 0⟩).bytes
+
+/-- What such a record says. -/
+def appearanceOf (bits scale : UInt32) : Appearance where
+  dark := bits &&& 1 != 0
+  highContrast := bits &&& 2 != 0
+  reduceMotion := bits &&& 4 != 0
+  textScale := (scale.toNat : Rat) / 64
 
 /-- Checked selection or environment change. Neither is a keyboard or
 pointer gesture. A menu choice says what caused it. Ordinary input keeps the original event decoder. -/
@@ -332,5 +346,193 @@ theorem decode_fullScreenRecord (lim : Limits) (on : Bool) (room : 128 ≤ lim.d
   generalize fullScreenRecord on = b at *
   obtain ⟨r,tag⟩ := tag
   simp [decode,size,fits,tag,found,bind,Except.bind,pure,Except.pure]
+
+/-- Only a record of 128 bytes is read at all, and only if the limits allow one. -/
+theorem decode_size {lim : Limits} {b : ByteArray} {input : Input} (h : decode lim b = .ok input) :
+    b.size = 128 ∧ 128 ≤ lim.displayReply := by
+  unfold decode at h
+  generalize aboutRecord = a at h
+  generalize fullScreen? b = found at h
+  simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  split at h
+  · contradiction
+  rename_i size
+  have size : b.size = 128 := by simpa using size
+  rw [size] at h
+  cases fits : lim.check .displayReply 128 with
+  | error e => rw [fits] at h; contradiction
+  | ok u => exact ⟨size,(Limits.check_eq_ok_iff ..).1 fits⟩
+
+set_option maxRecDepth 4000 in
+/-- The one record of About is read, if the limits allow a record of 128 bytes at all. -/
+theorem decode_aboutRecord (lim : Limits) (room : 128 ≤ lim.displayReply) :
+    decode lim aboutRecord = .ok .about := by
+  have size : aboutRecord.size = 128 := by simp [aboutRecord,ByteArray.size]
+  have fits : lim.check .displayReply 128 = .ok () := (Limits.check_eq_ok_iff ..).2 room
+  obtain ⟨r,tag⟩ : ∃ r, (Bytes.Reader.ofBytes aboutRecord "AppKit").u32le = .ok (23,r) := ⟨_,rfl⟩
+  unfold decode
+  generalize aboutRecord = b at *
+  simp [size,fits,tag,bind,Except.bind,pure,Except.pure]
+
+private def choice (revision : UInt64) (tag : UInt32) (cause : Activation.Cause) : Bytes.Writer :=
+  (((((Bytes.Writer.empty 128).u32le 17).u32le tag).u32le revision.toUInt32).u32le
+    (revision >>> 32).toUInt32).u32le (causeCode cause)
+
+/-- The records that are read as a choice in a menu are exactly those of the choices whose item tag and
+revision are not zero. -/
+theorem decode_menu_iff (lim : Limits) (b : ByteArray) (revision : UInt64) (tag : UInt32)
+    (cause : Activation.Cause) : decode lim b = .ok (.menu revision tag (cause := cause)) ↔
+      b = menuRecord revision tag cause ∧ tag ≠ 0 ∧ revision ≠ 0 ∧ 128 ≤ lim.displayReply := by
+  refine ⟨fun h => ?_,?_⟩
+  · obtain ⟨same,alive,named⟩ := decode_menu h
+    exact ⟨same,named,alive,(decode_size h).2⟩
+  · rintro ⟨rfl,named,alive,room⟩
+    have last := Bytes.Writer.zeros_spec (choice revision tag cause) 108
+    have record : menuRecord revision tag cause = ((choice revision tag cause).zeros 108).bytes := rfl
+    have size : (menuRecord revision tag cause).size = 128 := by
+      have empty : (Bytes.Writer.empty 128).size = 0 := rfl
+      refine last.1.trans ?_
+      simp only [choice,Bytes.Writer.size_u32le,empty]
+    have e5 := last.2
+    rw [← record] at e5
+    have fits : lim.check .displayReply 128 = .ok () := (Limits.check_eq_ok_iff ..).2 room
+    have found : [Activation.Cause.other,.mouse,.key].find? (causeCode · == causeCode cause) = some cause := by
+      cases cause <;> rfl
+    unfold decode
+    generalize whole : menuRecord revision tag cause = b at *
+    unfold choice at e5
+    have e4 := (Bytes.Writer.extends_u32le _ _).trans e5
+    have e3 := (Bytes.Writer.extends_u32le _ _).trans e4
+    have e2 := (Bytes.Writer.extends_u32le _ _).trans e3
+    have e1 := (Bytes.Writer.extends_u32le _ _).trans e2
+    obtain ⟨r1,t1,f1⟩ := (Framing.Front.start b 128 "AppKit").write32 e1
+    obtain ⟨r2,t2,f2⟩ := f1.write32 e2
+    obtain ⟨r3,t3,f3⟩ := f2.write32 e3
+    obtain ⟨r4,t4,f4⟩ := f3.write32 e4
+    obtain ⟨r5,t5,_⟩ := f4.write32 e5
+    have join := Framing.halves revision
+    generalize revision.toUInt32 = lo at t3 join
+    generalize (revision >>> 32).toUInt32 = hi at t4 join
+    simp [size,fits,t1,t2,t3,t4,t5,join,named,alive,found,whole,bind,Except.bind,pure,Except.pure]
+
+private theorem zero_bytes {b : ByteArray} (size : b.size = 112) (zero : b.data.any (· != 0) = false) :
+    b = ⟨Array.replicate 112 0⟩ := by
+  apply ByteArray.ext
+  apply Array.ext
+  · simpa using size
+  · intro i h1 h2
+    rw [Array.any_eq_false] at zero
+    simpa using zero i h1
+
+/-- The records that are read as settings of the system are exactly those of the three bits and of a factor
+from 1/64 to 8. The four settings are those of the record. -/
+theorem decode_appearance_iff (lim : Limits) (b : ByteArray) (value : Appearance) :
+    decode lim b = .ok (.appearance value) ↔ ∃ bits scale, b = appearanceRecord bits scale ∧ bits ≤ 7 ∧
+      1 ≤ scale ∧ scale ≤ 512 ∧ value = appearanceOf bits scale ∧ 128 ≤ lim.displayReply := by
+  constructor
+  · intro h
+    obtain ⟨size,room⟩ := decode_size h
+    unfold decode at h
+    generalize aboutRecord = a at h
+    generalize fullScreen? b = found at h
+    simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+    repeat' split at h
+    all_goals first | contradiction | (cases h; done) | skip
+    rename_i first _ _ _ kind _ _ second _ _ third _ _ fourth choice_ _ _ rest zero range
+    simp only [Bool.and_eq_true,bne_iff_ne,ne_eq,not_and,Decidable.not_not,beq_iff_eq] at kind choice_
+    replace kind := kind choice_
+    simp only [Bool.or_eq_true,decide_eq_true_eq,beq_iff_eq,bne_iff_ne,ne_eq,not_or,Decidable.not_not] at range
+    obtain ⟨⟨⟨few,some_⟩,most⟩,none_⟩ := range
+    have front := (((Framing.Front.start b 128 "AppKit").read32 first).read32 second).read32 third
+    obtain ⟨long,front⟩ := (front.read32 fourth).readBytes rest
+    rw [kind,none_,zero_bytes long (by simpa using zero)] at front
+    refine ⟨_,_,front.finish ?_,UInt32.not_lt.1 few,?_,UInt32.not_lt.1 most,by cases h; rfl,room⟩
+    · rw [front.left,(Bytes.Writer.append_spec ..).1,size]
+      have empty : (Bytes.Writer.empty 128).size = 0 := rfl
+      simp only [Bytes.Writer.size_u32le,empty]
+      simp [ByteArray.size]
+    · exact UInt32.not_lt.1 fun l => some_ (UInt32.lt_one_iff.1 l)
+  · rintro ⟨bits,scale,rfl,few,low,high,rfl,room⟩
+    have fits : lim.check .displayReply 128 = .ok () := (Limits.check_eq_ok_iff ..).2 room
+    have pad : (⟨Array.replicate 112 0⟩ : ByteArray).size = 112 := by simp [ByteArray.size]
+    have clear_ : (⟨Array.replicate 112 0⟩ : ByteArray).data.any (· != 0) 0
+        (⟨Array.replicate 112 0⟩ : ByteArray).size = false := by
+      refine Array.any_eq_false.2 fun i h => ?_
+      simp
+    have e5 : ((((Bytes.Writer.empty 128).u32le 18).u32le bits).u32le scale |>.u32le 0 |>.append
+      ⟨Array.replicate 112 0⟩).Extends (appearanceRecord bits scale) := Bytes.Writer.Extends.refl _
+    have size : (appearanceRecord bits scale).size = 128 := by
+      refine (Bytes.Writer.append_spec _ _).1.trans ?_
+      have empty : (Bytes.Writer.empty 128).size = 0 := rfl
+      simp only [Bytes.Writer.size_u32le,empty,pad]
+    generalize appearanceRecord bits scale = b at *
+    generalize (⟨Array.replicate 112 0⟩ : ByteArray) = zeros at *
+    have e4 := (Bytes.Writer.append_spec _ zeros).2.1.trans e5
+    have e3 := (Bytes.Writer.extends_u32le _ _).trans e4
+    have e2 := (Bytes.Writer.extends_u32le _ _).trans e3
+    have e1 := (Bytes.Writer.extends_u32le _ _).trans e2
+    obtain ⟨r1,t1,f1⟩ := (Framing.Front.start b 128 "AppKit").write32 e1
+    obtain ⟨r2,t2,f2⟩ := f1.write32 e2
+    obtain ⟨r3,t3,f3⟩ := f2.write32 e3
+    obtain ⟨r4,t4,f4⟩ := f3.write32 e4
+    obtain ⟨r5,t5,_⟩ := f4.writeBytes e5
+    rw [pad] at t5
+    have few : ¬ 7 < bits := UInt32.not_lt.2 few
+    have high : ¬ 512 < scale := UInt32.not_lt.2 high
+    have low : scale ≠ 0 := by rintro rfl; exact absurd low (by decide)
+    unfold decode
+    simp [size,fits,t1,t2,t3,t4,t5,clear_,few,high,low,bind,Except.bind,pure,Except.pure,appearanceOf]
+
+/-- A record with the tag of a menu choice, of the settings of the system, of full screen or of About is
+read as nothing else: not as an event and not as a pinch. -/
+theorem decode_kinds {lim : Limits} {b : ByteArray} {input : Input} {k : UInt32} (h : decode lim b = .ok input)
+    (tag : b.extract 0 4 = Framing.tag k) (own : k = 17 ∨ k = 18 ∨ k = 19 ∨ k = 23) :
+    (∀ e, input ≠ .event e) ∧ ∀ m, input ≠ .magnify m := by
+  obtain ⟨size,room⟩ := decode_size h
+  have fits : lim.check .displayReply 128 = .ok () := (Limits.check_eq_ok_iff ..).2 room
+  obtain ⟨r,read⟩ : ∃ r, (Bytes.Reader.ofBytes b "AppKit").u32le = .ok (k,r) := by
+    have ok := (Bytes.Reader.u32le_isOk_iff (.ofBytes b "AppKit")).2
+      (by show 4 ≤ b.size - 0; omega)
+    cases first : (Bytes.Reader.ofBytes b "AppKit").u32le with
+    | error e => rw [first] at ok; contradiction
+    | ok p => exact ⟨p.2,by rw [← Framing.tag_inj ((Framing.first_word first).symm.trans tag)]⟩
+  unfold decode at h
+  generalize aboutRecord = a at h
+  generalize fullScreen? b = found at h
+  simp only [size,fits,read,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  have about : (∀ e, Input.about ≠ .event e) ∧ ∀ m, Input.about ≠ .magnify m := 
+    ⟨fun _ e => (by cases e),fun _ e => (by cases e)⟩
+  have full (on) : (∀ e, Input.fullScreen on ≠ .event e) ∧ ∀ m, Input.fullScreen on ≠ .magnify m := 
+    ⟨fun _ e => (by cases e),fun _ e => (by cases e)⟩
+  have look (v) : (∀ e, Input.appearance v ≠ .event e) ∧ ∀ m, Input.appearance v ≠ .magnify m := 
+    ⟨fun _ e => (by cases e),fun _ e => (by cases e)⟩
+  have item (r t c) : (∀ e, Input.menu r t (cause := c) ≠ .event e) ∧
+    ∀ m, Input.menu r t (cause := c) ≠ .magnify m := 
+    ⟨fun _ e => (by cases e),fun _ e => (by cases e)⟩
+  rcases own with rfl | rfl | rfl | rfl
+  · simp (decide := true) only [↓reduceIte] at h
+    repeat' split at h
+    all_goals first | (cases h; done) | exact Except.ok.inj h ▸ item ..
+  · simp (decide := true) only [↓reduceIte] at h
+    repeat' split at h
+    all_goals first | (cases h; done) | exact Except.ok.inj h ▸ look _
+  · simp (decide := true) only [↓reduceIte] at h
+    split at h
+    · exact Except.ok.inj h ▸ full _
+    · cases h
+  · simp (decide := true) only [↓reduceIte] at h
+    split at h
+    · exact Except.ok.inj h ▸ about
+    · cases h
+
+/-- Two choices with the same record are the same choice: menu, item and cause. -/
+theorem menuRecord_inj {r r' : UInt64} {t t' : UInt32} {c c' : Activation.Cause}
+    (same : menuRecord r t c = menuRecord r' t' c') (named : t ≠ 0 ∧ r ≠ 0) (named' : t' ≠ 0 ∧ r' ≠ 0) :
+    r = r' ∧ t = t' ∧ c = c' := by
+  have a := (decode_menu_iff .default (menuRecord r t c) r t c).2 ⟨rfl,named.1,named.2,by decide⟩
+  have b := (decode_menu_iff .default (menuRecord r t c) r' t' c').2 ⟨same,named'.1,named'.2,by decide⟩
+  rw [a] at b
+  cases b
+  exact ⟨rfl,rfl,rfl⟩
 
 end LeanGtk.Mac.Service

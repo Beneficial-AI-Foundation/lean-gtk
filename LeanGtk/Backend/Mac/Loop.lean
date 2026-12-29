@@ -5017,4 +5017,317 @@ theorem initial {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode services}
   all_goals first | contradiction | (cases ok; rfl)
 
 end Dialog
+
+/-! ## What becomes of a record and of an answer of the pasteboard (docs/readers-mac.md, B-1, B-6) -/
+
+/-- What an answer that ended the wait does to the rest of the loop: a pasted text becomes a message at the end
+of the queue, if the queue has room. A text for a field waits for the editor. A refusal is counted if the user
+pasted into a field, and has no other effect. The slot is the one that the answer left. -/
+def State.settled (s : State σ μ ε ρ τ lim) (board : Pasteboard.State μ lim) (r : Commands.Receipt μ ε) :
+    Pasteboard.Completion μ → Result (State σ μ ε ρ τ lim)
+  | .pasted msg => State.enqueue {s with board} msg
+  | .field ticket text => .ok {s with board,pasted := s.pasted ++ [(ticket,text)]}
+  | .failed => if r.request.ticket?.isNone then .ok {s with board}
+      else .ok {s with board,stats := s.stats.refuse [noText]}
+  | .copied | .cancelled => .ok {s with board}
+
+private theorem panel_op {p : Panels.State lim × Transfer.Packet} {clock : Transfer.Clock lim} {q : Panels.State lim}
+    (ok : q.dispatch clock receipt = .ok p) : ∃ mode, p.2.op = .panel mode := by
+  obtain ⟨token,d,req,_⟩ := Panels.State.dispatch_types (next := p.1) (p := p.2) ok
+  have sent : ∃ x, Transfer.submit clock x receipt = .ok p.2 := by
+    simp only [Panels.State.dispatch,bind,Except.bind,pure,Except.pure] at ok
+    repeat' first | contradiction | split at ok
+    all_goals cases ok; exact ⟨_,by assumption⟩
+  obtain ⟨_,sent⟩ := sent
+  cases (Transfer.submit_checked sent).2.2 with
+  | read kind => rcases kind with ⟨_,e⟩ | ⟨_,e⟩ <;> rw [req] at e <;> cases e
+  | write _ _ _ e => rw [req] at e; cases e
+  | panel _ _ _ _ _ _ _ op => exact ⟨_,op⟩
+
+/-- The continuation of a pasteboard call, by what the slot says to the answer. Nothing else is looked at. -/
+theorem State.TransferTurn.answered {cap : UInt32} {resume : ByteArray → Result (State σ μ ε ρ τ lim)}
+    (turn : s.TransferTurn sample b receipt tail) (h : s.plan sample = .ok (.transfer (.submit packet) cap resume))
+    (plain : ∀ mode, packet.op ≠ .panel mode) :
+    ∃ clock waiting, b.services.pasteboard = true ∧ b.transferClock (s.time sample) = .ok clock ∧
+      s.pasteboard.dispatch clock receipt = .ok (waiting,packet) ∧ ∀ bytes, resume bytes =
+        if bytes.size > cap.toNat then .error (.protocol "AppKit" "oversized transfer reply")
+        else match waiting.receive bytes with
+          | .error e => .error e
+          | .ok (_,none) => .error (.protocol "AppKit" "missing pasteboard reply")
+          | .ok (done,some result) => tail.settled done receipt result := by
+  obtain ⟨_,_,_,_,board,_,time⟩ := turn.head
+  rw [turn.selected] at h
+  rw [← time,← board]
+  simp only [dispatchTransfer,State.issue,State.refuse,call,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at h
+  repeat' first | contradiction | (cases h; done) | split at h
+  all_goals cases h
+  all_goals first
+    | (obtain ⟨_,op⟩ := panel_op ‹tail.panels.dispatch _ receipt = _›
+       exact absurd op (plain _))
+    | (have sent := ‹tail.board.dispatch _ receipt = _›
+       refine ⟨_,_,by simp_all,by assumption,sent,fun bytes => ?_⟩
+       dsimp only
+       split
+       · rfl
+       · cases got : Pasteboard.State.receive _ bytes with
+         | error e => rfl
+         | ok x =>
+           obtain ⟨done,result⟩ := x
+           cases result with
+           | none => rfl
+           | some result => cases result <;> simp_all [State.settled])
+
+private theorem enqueue_room (s : State σ μ ε ρ τ lim) (msg : μ) :
+    (s.replies.length < lim.eventQueue ∧ s.replies.length < Limits.default.eventQueue →
+      s.enqueue msg = .ok {s with replies := s.replies ++ [msg]}) ∧
+    (¬ (s.replies.length < lim.eventQueue ∧ s.replies.length < Limits.default.eventQueue) →
+      ∃ e, s.enqueue msg = .error e) := by
+  have fits : Transfer.check lim .eventQueue (s.replies.length + 1) = .ok () ↔
+      s.replies.length < lim.eventQueue ∧ s.replies.length < Limits.default.eventQueue := Transfer.check_ok
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure]
+  refine ⟨fun room => by rw [fits.2 room],fun full => ?_⟩
+  cases h : Transfer.check lim .eventQueue (s.replies.length + 1) with
+  | error e => exact ⟨e,rfl⟩
+  | ok _ => exact absurd (fits.1 h) full
+
+/-- What `State.settled` does, seen from outside. Only a message for a full queue of replies is an error. -/
+theorem State.settled_effect (s : State σ μ ε ρ τ lim) (board : Pasteboard.State μ lim)
+    (r : Commands.Receipt μ ε) (result : Pasteboard.Completion μ) :
+    (∀ n, s.settled board r result = .ok n → n.pasteboard = board ∧ n.session? = s.session? ∧
+      n.transfers = s.transfers ∧
+      n.queued = s.queued ++ (match result with | .pasted msg => [msg] | _ => []) ∧
+      n.texts = s.texts ++ (match result with | .field ticket text => [(ticket,text)] | _ => []) ∧
+      n.stats = match result,r.request.ticket? with | .failed,some _ => s.stats.refuse [noText] | _,_ => s.stats) ∧
+    ((∃ e, s.settled board r result = .error e) ↔ (∃ msg, result = .pasted msg) ∧
+      ¬ (s.queued.length < lim.eventQueue ∧ s.queued.length < Limits.default.eventQueue)) := by
+  have fine : ∀ n : State σ μ ε ρ τ lim, (∃ e, (Except.ok n : Result (State σ μ ε ρ τ lim)) = .error e) ↔ False :=
+    fun _ => ⟨fun ⟨_,e⟩ => by contradiction,False.elim⟩
+  cases result with
+  | pasted msg =>
+    obtain ⟨room,full⟩ := enqueue_room {s with board} msg
+    by_cases k : s.replies.length < lim.eventQueue ∧ s.replies.length < Limits.default.eventQueue
+    · rw [State.settled,room k,fine]
+      refine ⟨fun n e => ?_,iff_of_false id (fun h => h.2 k)⟩
+      cases e
+      exact ⟨rfl,rfl,rfl,rfl,(List.append_nil _).symm,rfl⟩
+    · obtain ⟨e,bad⟩ := full k
+      rw [State.settled,bad]
+      exact ⟨fun _ h => by contradiction,iff_of_true ⟨e,rfl⟩ ⟨⟨msg,rfl⟩,k⟩⟩
+  | failed =>
+    rw [State.settled]
+    cases t : r.request.ticket? <;> simp only [Option.isNone_none,Option.isNone_some,↓reduceIte,Bool.false_eq_true]
+    all_goals
+      rw [fine]
+      refine ⟨fun n e => ?_,iff_of_false id (fun h => by obtain ⟨⟨_,h⟩,_⟩ := h; contradiction)⟩
+      cases e
+      exact ⟨rfl,rfl,rfl,(List.append_nil _).symm,(List.append_nil _).symm,rfl⟩
+  | _ =>
+    rw [State.settled,fine]
+    refine ⟨fun n e => ?_,iff_of_false id (fun h => by obtain ⟨⟨_,h⟩,_⟩ := h; contradiction)⟩
+    cases e
+    first
+    | exact ⟨rfl,rfl,rfl,(List.append_nil _).symm,(List.append_nil _).symm,rfl⟩
+    | exact ⟨rfl,rfl,rfl,(List.append_nil _).symm,rfl,rfl⟩
+
+/-- An open window with the pasteboard service makes the call for every command that the slot takes. -/
+theorem State.TransferTurn.asks {clock : Transfer.Clock lim} {waiting : Pasteboard.State μ lim}
+    (turn : s.TransferTurn sample b receipt tail) (on : b.services.pasteboard = true)
+    (open_ : (b.runtime.closed || b.runtime.closing) = false)
+    (read : b.transferClock (s.time sample) = .ok clock)
+    (alive : ∀ token op, receipt.request = .privileged token op → (clock.ledger.deadline? lim token).isSome = true)
+    (sent : s.pasteboard.dispatch clock receipt = .ok (waiting,packet)) :
+    ∃ resume, s.plan sample =
+      .ok (.transfer (.submit packet) ((Service.TransferCall.submit packet).budget lim) resume) := by
+  obtain ⟨_,_,_,_,board,_,time⟩ := turn.head
+  rw [← time] at read
+  rw [← board] at sent
+  replace sent : tail.board.dispatch clock receipt = .ok (waiting,packet) := sent
+  rw [turn.selected]
+  simp only [dispatchTransfer,State.issue,open_,read,on,Bool.false_eq_true,↓reduceIte,bind,Except.bind]
+  have submit := (Pasteboard.State.dispatch_submit sent).1
+  split
+  next token d req =>
+    simp [Pasteboard.State.dispatch,Clipboard.accepted,req,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at sent
+    repeat' split at sent
+    all_goals contradiction
+  next token text req =>
+    have alive := alive token _ req
+    simp only [req,sent,Option.isNone_eq_false_iff.2 alive,Bool.false_eq_true,↓reduceIte,call,pure,Except.pure]
+    exact ⟨_,rfl⟩
+  next req =>
+    simp only [req,sent,call,pure,Except.pure]
+    exact ⟨_,rfl⟩
+  next req =>
+    simp only [req,sent,call,pure,Except.pure]
+    exact ⟨_,rfl⟩
+  next dialog copy paste field =>
+    cases (Transfer.submit_checked submit).2.2 with
+    | read kind =>
+      rcases kind with ⟨_,e⟩ | ⟨_,e⟩
+      · exact (paste _ e).elim
+      · exact (field _ e).elim
+    | write _ _ _ e => exact (copy _ _ e).elim
+    | panel token d _ e => exact (dialog _ _ e).elim
+
+/-- The record that was read and that the window did not get yet. -/
+def State.staging (s : State σ μ ε ρ τ lim) : Option ByteArray :=
+  match s.staged with
+  | some (.display record) => some record
+  | _ => none
+
+/-- Nothing comes before the record that was read: the window is open, its frame, settings and services are done,
+no transfer or application work waits, no text for a field, and its time is not over. -/
+def State.listens (s : State σ μ ε ρ τ lim) (sample : Instant) (b : Backend.State σ μ ε ρ lim)
+    (out : Output μ ε) : Prop :=
+  s.transferReady sample b out ∧ s.work = [] ∧
+    (b.runtime.closed || b.runtime.closing || out.exit.isSome) = false ∧ out.more = false ∧
+    s.expired (s.time sample) = false ∧ s.texts = []
+
+private theorem install_ok (s t : State σ μ ε ρ τ lim) (x) (wanted : s.wanted = t.wanted) (asks : s.asks = t.asks) :
+    (s.install x).isOk = (t.install x).isOk := by
+  simp only [State.install,wanted,asks,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first | rfl | simp_all
+
+private theorem step_ok (s t : State σ μ ε ρ τ lim) (b) (input) (wanted : s.wanted = t.wanted)
+    (asks : s.asks = t.asks) : (s.step b input).isOk = (t.step b input).isOk := by
+  simp only [State.step,bind,Except.bind]
+  cases Backend.step b input with
+  | error e => rfl
+  | ok r => exact install_ok _ _ _ wanted asks
+
+private theorem wake_record (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (record : ByteArray)
+    (t : Instant) (live : ¬ s.stopAt.any (· ≤ max s.now t) = true) (text : Ime.isText record = false) :
+    let right := record.size ≤ Service.inputLimit lim b.services.accessibility ∧
+      (record.size = 128 ∨ (b.services.accessibility = true ∧ Service.isAction record = true))
+    (¬ right → s.wake b (some record) t = .error (.protocol "AppKit" "wrong native event length")) ∧
+    (right → (record.size = 128 → Files.notice? lim record = .ok none) →
+      (∀ n, s.wake b (some record) t = .ok n → n.staged = some (.display record)) ∧
+      (s.wake b (some record) t).isOk = (s.wake b none t).isOk) := by
+  intro right
+  have gate : (record.size > Service.inputLimit lim b.services.accessibility ||
+      (record.size != 128 && !(b.services.accessibility && Service.isAction record))) = !decide right := by
+    simp only [right]
+    generalize Service.inputLimit lim b.services.accessibility = most
+    by_cases one : record.size = 128 <;> by_cases two : record.size ≤ most <;>
+      cases b.services.accessibility <;> cases Service.isAction record <;> simp_all <;> omega
+  refine ⟨fun wrong => ?_,fun fits plain => ?_⟩
+  · simp only [State.wake,live,text,gate,decide_eq_false wrong,bind,Except.bind,↓reduceIte,Bool.false_eq_true,
+      Bool.not_false,throw,throwThe,MonadExceptOf.throw]
+  · have kept : ∃ x : State σ μ ε ρ τ lim, s.wake b (some record) t = x.step b (.clock (max s.now t)) ∧
+        x.staged = some (.display record) ∧ x.wanted = s.wanted ∧ x.asks = s.asks := by
+      have heard : ∀ x : State σ μ ε ρ τ lim, (x.hear record).wanted = x.wanted ∧ (x.hear record).asks = x.asks := by
+        intro x
+        unfold State.hear
+        split <;> exact ⟨rfl,rfl⟩
+      by_cases size : record.size = 128
+      · have quiet : ∀ x : State σ μ ε ρ τ lim, x.note record = none := fun x => by
+          simp only [State.note,plain size]
+        simp only [State.wake,live,text,gate,decide_eq_true fits,↓reduceIte,Bool.false_eq_true,Bool.not_true]
+        simp only [size,quiet,↓reduceIte]
+        exact ⟨_,rfl,rfl,(heard _).1,(heard _).2⟩
+      · simp only [State.wake,live,text,gate,decide_eq_true fits,size,↓reduceIte,Bool.false_eq_true,Bool.not_true]
+        exact ⟨_,rfl,rfl,(heard _).1,(heard _).2⟩
+    have idle : ∃ x : State σ μ ε ρ τ lim, s.wake b none t = x.step b (.clock (max s.now t)) ∧
+        x.wanted = s.wanted ∧ x.asks = s.asks := by
+      simp only [State.wake,live,↓reduceIte,Bool.false_eq_true]
+      split <;> exact ⟨_,rfl,rfl,rfl⟩
+    obtain ⟨x,run,staged,wanted,asks⟩ := kept
+    obtain ⟨y,rest,wanted',asks'⟩ := idle
+    rw [run,rest]
+    refine ⟨fun n ok => ?_,step_ok _ _ _ _ (wanted.trans wanted'.symm) (asks.trans asks'.symm)⟩
+    simp only [State.step,bind,Except.bind] at ok
+    split at ok
+    · contradiction
+    · exact (install_staged _ _ _ ok).trans staged
+
+/-- A record that a wait brings. If it has a wrong length, that is the error of the turn. Otherwise it is kept for
+the window as it is, and the turn goes on exactly if it had gone on without a record. A record of another
+length than 128 bytes is right only for a window with assistive technology, with the tag of an action and
+within the limit. -/
+theorem State.plan_record (s : State σ μ ε ρ τ lim) (t sample : Instant) (ms : UInt32)
+    (resume : Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) (record : ByteArray)
+    (h : s.plan t = .ok (.poll ms resume)) (running : s.program = some b)
+    (live : s.expired (max (s.time t) sample) = false) (text : Ime.isText record = false) :
+    let right := record.size ≤ Service.inputLimit lim b.services.accessibility ∧
+      (record.size = 128 ∨ (b.services.accessibility = true ∧ Service.isAction record = true))
+    (¬ right → resume (some record) sample = .error (.protocol "AppKit" "wrong native event length")) ∧
+    (right → (record.size = 128 → Files.notice? lim record = .ok none) →
+      (∀ n, resume (some record) sample = .ok n → n.staging = some record) ∧
+      (resume (some record) sample).isOk = (resume none sample).isOk) := by
+  obtain ⟨_,h⟩ := s.plan_poll t h
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  next e => cases h
+  next e => simp [State.program,e] at running
+  next b' out e =>
+    have same : b' = b := by simpa [State.program,e] using running
+    subst same
+    obtain ⟨_,_,_,_,rfl,_⟩ := (State.running_waits _ _ _ _ h).1 _ resume rfl
+    obtain ⟨wrong,right⟩ := wake_record {s with now := max s.now t} b' record sample
+      (fun over => absurd (live.symm.trans over) (by decide)) text
+    refine ⟨wrong,fun fits plain => ⟨fun n ok => ?_,(right fits plain).2⟩⟩
+    simp only [State.staging,(right fits plain).1 n ok]
+
+/-- The turn that gives the record to the window. An error of the window is the error of the turn, so nothing is
+kept. If the turn goes on, the window took the record in this one step, and its refusals are counted. -/
+theorem State.listens.delivers {out : Output μ ε} {record : ByteArray} (ready : s.listens sample b out)
+    (staged : s.staging = some record) :
+    ∃ next, s.plan sample = .ok (.advance next) ∧
+      ∃ receiver, (receiver = b ∨ (s.merged = true ∧ receiver = b.interrupted)) ∧
+        (∀ e, Backend.step receiver (.display record) = .error e → next = .error e) ∧
+        ∀ n, next = .ok n → ∃ r, Backend.step receiver (.display record) = .ok r ∧ n.session? = some r ∧
+          n.staging = none ∧ s.stats.refused + r.1.refused.length ≤ n.stats.refused := by
+  obtain ⟨⟨phase,verify,frame,settings,bounds,time,screen,ime,pointer,requests,ax⟩,work,ends,more,live,texts⟩ := ready
+  have running : s.phase = .running (b,out) := by
+    unfold State.session? at phase
+    split at phase <;> try contradiction
+    cases phase
+    assumption
+  have has : s.staged = some (.display record) := by
+    unfold State.staging at staged
+    split at staged <;> cases staged
+    assumption
+  have ends' := ends
+  simp only [Bool.or_eq_false_iff] at ends'
+  obtain ⟨⟨closed,closing⟩,exit_⟩ := ends'
+  have exit_ : out.exit = none := by cases h : out.exit <;> simp_all
+  have clear : s.screen.due = none := by simpa [ends] using screen
+  have free : s.pointer.due = none := by simpa [ends] using pointer
+  let turn := State.step {s with
+    now := s.time sample,staged := none,merged := false,told := reported (μ := μ) (ρ := ρ) (.display record)}
+    (s.receiver b (.display record)) (.display record)
+  have planned : s.planned sample = .ok (.advance turn) := by
+    unfold State.time at time
+    unfold State.unbounded at bounds
+    unfold State.expired State.time at live
+    unfold turn State.time
+    simp only [State.planned,running,State.running,verify,frame,settings,ne_eq,not_true_eq_false,
+      State.unbounded,bounds,time,clear,free,ime,requests,ax,work,closed,closing,exit_,more,State.ready,has,
+      show s.pasted = [] from texts,Bool.false_eq_true,↓reduceIte,Bool.or_self,Option.isSome_none]
+    split
+    · next over => exact absurd over (Bool.not_eq_true _ ▸ live)
+    · rfl
+  refine ⟨turn,s.plan_same sample planned rfl,s.receiver b (.display record),?_,fun e bad => ?_,fun n ok => ?_⟩
+  · unfold State.receiver
+    split
+    · next h => exact .inr ⟨(Bool.and_eq_true_iff.1 h).1,rfl⟩
+    · exact .inl rfl
+  · simp only [turn,State.step,bad,bind,Except.bind]
+  · simp only [turn,State.step,bind,Except.bind] at ok
+    split at ok
+    · contradiction
+    next r took =>
+      refine ⟨r,took,(State.install_transfers (b := r.1) (out := r.2) ok).1,?_,?_⟩
+      · simp only [State.staging,install_staged _ _ _ ok]
+      · simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+        repeat' split at ok
+        all_goals first
+          | contradiction
+          | (cases ok
+             simp only [Stats.refuse]
+             omega)
+
 end LeanGtk.Mac.Loop

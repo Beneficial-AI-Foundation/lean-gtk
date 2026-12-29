@@ -178,7 +178,7 @@ the same `State.wake`, so no check is bypassed (`mac_loop_merges`, `mac_loop_ahe
 5. **Accepted extensions.** Lean also accepts status 3 for LPB1, and actions 512 (point) and 1024 (wheel) with
    two signed coordinates in 1/64 point within `side`. The shim sends none of these. Windows shares this
    decoder. Keep the extensions, name them in the statement and test them.
-6. **Module doc of `Pasteboard.lean`.** It says that LPB1 requests have statuses 0 and 1 on the wire, and that a malformed reply
+6. **Module doc of `Pasteboard.lean`** (corrected in row 8d.Pasteboard). It says that LPB1 requests have statuses 0 and 1 on the wire, and that a malformed reply
    cancels the operation "before continuing". No request header reaches C, and the loop does not continue: the run ends.
    The text should be corrected by the worker who owns the file.
 7. **Silent failure.** A failed copy, and a failed read by the program, give no message and no count. Only a failed paste
@@ -227,6 +227,10 @@ Two limits of the claim must be stated:
 | Actions | [mac_ax_late](../LeanGtk/Spec/Correctness/MacAxLate.lean), `Snapshot.late_some`, `step_action`, `step_action_malformed` |
 | Merging | [mac_loop_merges, mac_loop_ahead, mac_loop_unmerged](../LeanGtk/Spec/Correctness/MacMergeLoop.lean) |
 | Refusals | [mac_refusals_harmless](../LeanGtk/Spec/Correctness/Refusal.lean) |
+
+**Proved since this was written** in `Spec/Stability/MacTransferReaders.lean`, for the pasteboard, service and accessibility records,
+their callers and the time of a turn (rows 8d.Pasteboard to 8d.time). The counting of work (rows .work) is still open. The list below is
+the state before that.
 
 **Open.** For `Transfer.decode`: layout, bounds, exact consumption. For the pasteboard: serial and operation match of
 every completion, not only of a field paste. For `Service.decode`: tag 18 in both directions, and that

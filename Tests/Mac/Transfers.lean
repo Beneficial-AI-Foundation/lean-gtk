@@ -410,6 +410,43 @@ private def fieldWindows (fonts : LayoutFonts hostLimits) : Option Unit := do
   let (log,_) ← rest (← (← paste a 2 (packet "LPB1" 1 2 2 "!".toUTF8)).toOption) epoch
   guard (log == ["one!"])
 
+/-- A host whose world is its clock. It takes `delay` for a pasteboard call and gives this answer. -/
+private def slow (delay : Nat) (answer : Result ByteArray) :
+    Loop.Observation.Driver Nat String String Unit Nat where
+  ops := {
+    now := get
+    openWindow := fun _ _ _ => pure (),closeWindow := pure (),configure := fun _ => pure ()
+    next := fun _ => pure none,present := fun _ _ _ => pure (),readback := fun _ _ _ => pure .empty
+    jobs := {
+      effect := fun _ => pure none,launch := fun _ => pure 0,check := fun _ => pure none,cancel := fun _ => pure ()} }
+  service := none
+  transfer := some fun _ _ => do
+    modify (· + delay)
+    match answer with
+    | .ok bytes => return bytes
+    | .error e => throw e
+  accessibility := none
+  surfaces := none
+
+/-- One real turn that pastes, on a host that takes `delay`. The turn is over when the host returns, whatever it
+returns, and only a reply that the slot takes gives a next state. -/
+private def timed (fonts : LayoutFonts hostLimits) (delay : Nat) : Option Unit := do
+  let (.transfer (.submit _) budget _,s) ← settled (← press (← focused fonts) pasteKey epoch) epoch | none
+  let turn := fun answer => (slow delay answer).perform s epoch
+  let full := "12345678".toUTF8
+  let record := (⟨.read,1,.success full⟩ : Transfer.Reply).record
+  -- The largest text that the limits allow fills the budget.
+  guard (record == packet "LPB1" 1 2 1 full && record.size == budget.toNat)
+  let .ok (.ok (.inr n)) after := turn (.ok record) | none
+  guard (after == epoch+delay && n.texts.map (·.2) == ["12345678"] && !n.reading && n.stats.refused == 0)
+  let .ok (.ok (.inr n)) after := turn (.ok (packet "LPB1" 1 4 1)) | none
+  guard (after == epoch+delay && n.texts.isEmpty && !n.reading && n.stats.refused == 1)
+  for (bad,reason) in [(record.push 0,"oversized transfer reply"),(packet "LPB1" 1 2 0 full,"")] do
+    let .ok (.error e) after := turn (.ok bad) | none
+    guard (after == epoch+delay && (reason.isEmpty || e == .protocol "AppKit" reason))
+  let .error e after := turn (.error (.unsupported "no main thread")) | none
+  guard (after == epoch+delay && e == .unsupported "no main thread")
+
 /-- Independent wire, authorization, cancellation and provenance checks. -/
 def suite : Suite where
   name := "mac.transfers"
@@ -429,6 +466,8 @@ def suite : Suite where
     let j ← expect "a secure field takes a paste and gives nothing away" (fieldPastes (.single face) true).isSome
     let k ← expect "every end of a read for a text field" (fieldEnds (.single face)).isSome
     let l ← expect "two windows that paste at the same time" (fieldWindows (.single face)).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l
+    let m ← expect "a paste is over when the host returns, at once and after an hour"
+      ([0,1,3600000000000].all fun delay => (timed (.single face) delay).isSome)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m
 
 end Tests.Mac.Transfers

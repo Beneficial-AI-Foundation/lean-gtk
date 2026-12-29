@@ -520,6 +520,7 @@ import LeanGtk.Backend.X11.ServiceHistory
 import LeanGtk.Backend.X11.BatchHistory
 import LeanGtk.Backend.X11.SourceHistory
 import LeanGtk.Backend.X11.ClaimHistory
+import LeanGtk.Backend.X11.Scoped
 import LeanGtk.Backend.X11.FrameHistory
 import LeanGtk.Backend.X11.PortalHistory
 import LeanGtk.Backend.X11.SingleHistory
@@ -858,6 +859,9 @@ import LeanGtk.Spec.Correctness.MacCursor
 import LeanGtk.Proofs.Correctness.MacCursor
 import LeanGtk.Spec.Stability.MacMagnify
 import LeanGtk.Proofs.Stability.MacMagnify
+import LeanGtk.Backend.Mac.Framing
+import LeanGtk.Spec.Stability.MacTransferReaders
+import LeanGtk.Proofs.Stability.MacTransferReaders
 import LeanGtk.Spec.Correctness.TextReplace
 import LeanGtk.Proofs.Correctness.TextReplace
 import LeanGtk.Backend.LateQueue

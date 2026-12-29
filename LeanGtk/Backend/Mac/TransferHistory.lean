@@ -1067,4 +1067,164 @@ theorem cancelled {request : Transfer.Packet}
 
 end Pending
 
+
+/-! ## One pasteboard call from the packet to the next state (docs/readers-mac.md, C-1, B-1, B-6) -/
+
+/-- What a turn that calls the pasteboard gives, by the answer of the host. An error of the host is that of the
+turn. The bytes are first measured, then the slot decides, and only an answer that it takes changes anything. -/
+theorem pasteboard_perform {send} {u : ω} (now : driver.ops.now w = .ok sample u)
+    (enabled : driver.transfer = some send) (plan : s.plan sample = .ok (.transfer (.submit packet) cap resume))
+    (plain : ∀ mode, packet.op ≠ .panel mode) :
+    ∃ b r tail clock waiting, s.TransferTurn sample b r tail ∧ b.transferClock (s.time sample) = .ok clock ∧
+      s.pasteboard.dispatch clock r = .ok (waiting,packet) ∧
+      cap = (Service.TransferCall.submit packet).budget lim ∧
+      driver.perform s w = match send (.submit packet) cap u with
+        | .error e v => .error e v
+        | .ok bytes v => .ok (Sum.inr <$>
+          if bytes.size > cap.toNat then .error (.protocol "AppKit" "oversized transfer reply")
+          else match waiting.receive bytes with
+            | .error e => .error e
+            | .ok (_,none) => .error (.protocol "AppKit" "missing pasteboard reply")
+            | .ok (done,some result) => tail.settled done r result) v := by
+  obtain ⟨b,r,tail,turn,_⟩ := State.plan_submit plan
+  obtain ⟨clock,waiting,_,read,sent,after⟩ := turn.answered plan plain
+  refine ⟨b,r,tail,clock,waiting,turn,read,sent,(turn.dispatched plan).1,?_⟩
+  rw [(Chosen.transfer plan).perform now enabled]
+  cases send (.submit packet) cap u with
+  | error e v => rfl
+  | ok bytes v =>
+    exact congrArg (fun x : Result (State σ μ ε ρ τ lim) => EStateM.Result.ok (Sum.inr <$> x) v) (after bytes)
+
+/-- Every reply that the slot can take fits in the budget of its call. So a host that copies at most the budget
+never has to cut a good answer. -/
+theorem reply_fits_budget (plain : ∀ mode, packet.op ≠ .panel mode) (reply : Transfer.Reply)
+    (same : reply.op = packet.op) (fits : reply.Fits lim) :
+    reply.record.size ≤ ((Service.TransferCall.submit packet).budget lim).toNat := by
+  obtain ⟨_,empty,most,most',room,room'⟩ := fits
+  rw [Transfer.Reply.record_size]
+  have small : Limits.default.displayReply < 4294967296 := by decide
+  cases op : packet.op with
+  | panel mode => exact absurd op (plain mode)
+  | write =>
+    have none_ := empty (same.trans op)
+    simp only [Service.TransferCall.budget,op,Id.run]
+    simp only [Nat.toUInt32,pure,Bool.false_eq_true,↓reduceIte,UInt32.toNat_ofNat']
+    omega
+  | read =>
+    simp only [same.trans op,↓reduceIte,Limits.get] at most most'
+    simp only [Service.TransferCall.budget,op,Id.run]
+    simp only [Nat.toUInt32,pure,Bool.false_eq_true,↓reduceIte,UInt32.toNat_ofNat']
+    omega
+
+/-- No state between two turns waits for the pasteboard: the call is over in the turn that made it. -/
+theorem Reachable.free (run : Reachable p config mode services s) : s.reading = false := by
+  induction run with
+  | initial ok => exact (start_texts _ _ _ _ _ ok).2.2
+  | step _ turn ih =>
+    obtain ⟨t,mid,plan,leads,notes⟩ := turn
+    have free := (leads _ (State.plan_pastes _ t _ plan) mid rfl).2 ih
+    rcases notes with rfl | ⟨_,_,rfl⟩ | ⟨_,rfl⟩ <;> exact free
+
+/-! ## The time of a pasteboard call
+
+The model has no timeout, because the loop has none: the call is made on the client thread and the loop goes
+on when it returns. So every bound needs an assumption about the host. -/
+
+/-- The world after a call, whether it gave a value or an error. -/
+def world {α : Type} : EStateM.Result Error ω α → ω
+  | .ok _ v => v
+  | .error _ v => v
+
+/-- What is assumed of the host, with `clock w` the time at which the world is `w`. (1) `Ops.now` reads this
+one clock, also used for the deadlines (`CLOCK_UPTIME_RAW` in the shim). (2) A submission returns, with bytes
+or with an error, at most `D` nanoseconds after it was made, and the clock does not go back. The second is a
+promise about AppKit, the main thread and the owner of the pasteboard, who may deliver its text late. Nothing
+in this project checks it. -/
+structure Timely (driver : Driver ω μ ε ρ τ) (clock : ω → Instant) (D : Duration) : Prop where
+  /-- `Ops.now` reads the clock. -/
+  sampled : ∀ w t u, driver.ops.now w = .ok t u → t = clock u
+  /-- A submission is over within `D`. -/
+  returns : ∀ send packet cap u, driver.transfer = some send →
+    clock u ≤ clock (world (send (.submit packet) cap u)) ∧
+      clock (world (send (.submit packet) cap u)) ≤ clock u + D
+
+/-- One pasteboard call, on a host that keeps this promise. -/
+theorem pasteboard_time {send} {u : ω} {clock : ω → Instant} {D : Duration} (host : Timely driver clock D)
+    (run : Reachable p config mode services s) (now : driver.ops.now w = .ok sample u)
+    (enabled : driver.transfer = some send) (plan : s.plan sample = .ok (.transfer (.submit packet) cap resume))
+    (plain : ∀ mode, packet.op ≠ .panel mode) :
+    sample ≤ clock (world (driver.perform s w)) ∧ clock (world (driver.perform s w)) ≤ sample + D ∧
+    (∀ expires, packet.deadline = some expires → clock (world (driver.perform s w)) ≤ expires.toNat + D) ∧
+    (∀ stats v, driver.perform s w ≠ .ok (.ok (.inl stats)) v) ∧
+    ∀ n v, driver.perform s w = .ok (.ok (.inr n)) v →
+      n.reading = false ∧ ∃ r, s.transfers = r :: n.transfers := by
+  obtain ⟨b,r,tail,_,waiting,turn,_,sent,_,result⟩ := pasteboard_perform now enabled plan plain
+  have at_ := host.sampled _ _ _ now
+  obtain ⟨low,high⟩ := host.returns send packet cap u enabled
+  have same : world (driver.perform s w) = world (send (.submit packet) cap u) := by
+    rw [result]
+    cases send (.submit packet) cap u <;> rfl
+  rw [same,at_]
+  refine ⟨low,high,fun expires deadline => ?_,fun stats v => ?_,fun n v ok => ?_⟩
+  · have writes : packet.op ≠ .read := by
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,submitted,_⟩ := plan_submit plan
+      cases submitted with
+      | read _ _ none_ => rw [none_] at deadline; contradiction
+      | write _ _ _ _ _ op => rw [op]; exact fun e => by contradiction
+      | panel _ _ _ _ _ _ _ op => rw [op]; exact fun e => by contradiction
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,due,_,_,_,_,_,_,_,early,_⟩ :=
+      mac_transfer_history run plan writes
+    cases due.symm.trans deadline
+    have : sample ≤ s.time sample := Nat.le_max_right _ _
+    rw [← at_] at high
+    unfold Instant Duration at *
+    omega
+  · rw [result]
+    cases send (.submit packet) cap u with
+    | error => exact fun e => by contradiction
+    | ok bytes v =>
+      intro e
+      have e := (EStateM.Result.ok.inj e).1
+      revert e
+      generalize (if bytes.size > cap.toNat then _ else _ : Result (State σ μ ε ρ τ lim)) = x
+      cases x <;> exact fun e => by cases e
+  · rw [result] at ok
+    cases back : send (.submit packet) cap u with
+    | error => rw [back] at ok; contradiction
+    | ok bytes v =>
+      rw [back] at ok
+      have e := (EStateM.Result.ok.inj ok).1
+      split at e
+      · cases e
+      split at e
+      · cases e
+      · cases e
+      next done answer got =>
+        have settled : tail.settled done r answer = .ok n := by
+          revert e
+          cases tail.settled done r answer <;> intro e <;> cases e
+          rfl
+        obtain ⟨board,_,rest,_⟩ := (tail.settled_effect done r answer).1 n settled
+        refine ⟨?_,r,by rw [rest]; exact turn.head.2.1⟩
+        have free := Pasteboard.State.receive_free got
+        rw [← board] at free
+        exact free
+
+/-- A copy that is refused before the call: the turn ends at the time of its sample, no host call but the clock
+was made, and the refusal is counted. -/
+theorem refused_time {u : ω} {token : UserActivation} {text : String} {permission : Transfer.Clock lim}
+    (now : driver.ops.now w = .ok sample u) (turn : s.TransferTurn sample b r tail)
+    (open_ : (b.runtime.closed || b.runtime.closing) = false)
+    (read : b.transferClock (s.time sample) = .ok permission)
+    (req : r.request = .privileged token (.clipboardWrite text))
+    (denied : b.services.pasteboard = false ∨ permission.ledger.deadline? lim token = none) :
+    driver.expected s w = none ∧ driver.perform s w = .ok (.ok (.inr (tail.counted
+      (if b.services.pasteboard then Cmd.denied else .unsupported "AppKit pasteboard")))) u := by
+  have plan := turn.copy_refused open_ read req denied
+  constructor
+  · simp only [Driver.expected,now,plan]
+    cases driver.transfer <;> rfl
+  · simp only [Driver.perform,perform,performWith,bind,EStateM.bind,pure,EStateM.pure,now,plan]
+    rfl
+
 end LeanGtk.Mac.Loop.Dispatch

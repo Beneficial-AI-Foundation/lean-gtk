@@ -689,6 +689,96 @@ theorem step_menu (s : State σ μ ε ρ lim) (b : ByteArray) (revision : UInt64
       rfl
     exact congrArg (Except.bind · _) sent
 
+/-! ## Records that are not read, or were not asked for -/
+
+/-- An action of assistive technology for a window without that service is an error, whatever it says. -/
+theorem step_action_unsolicited (s : State σ μ ε ρ lim) (b : ByteArray) (ready : s.drained = true)
+    (reader : s.services.accessibility = false) (action : Service.isAction b = true) :
+    step s (.display b) = .error (.protocol "AppKit" "unsolicited AX action") := by
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at ready
+  simp [step,accept,ready.1.1,ready.1.2,ready.2,reader,action,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+
+private theorem step_accepts (s : State σ μ ε ρ lim) (b : ByteArray)
+    {r : Result (State σ μ ε ρ lim × HostInput μ ρ)} (taken : accept (s.refusing []) (.display b) = r) :
+    step s (.display b) = r.bind fun r =>
+      let t := r.1.advance r.1.runtime r.2 r.1.commands
+      commit r.1 t.1 t.2 := by
+  subst taken
+  rfl
+
+private theorem step_refuses (s : State σ μ ε ρ lim) (b : ByteArray) (e : Error) (ready : s.drained = true)
+    (taken : accept (ρ := ρ) (s.refusing []) (.display b) = .ok (s.refusing [e],.pump)) :
+    step s (.display b) = (step s .pump).map fun r => (r.1.refusing [e],r.2) := by
+  rw [step_accepts s b taken,step_pump s ready]
+  exact commit_refused s _ _ _
+
+/-- A record that cannot be read: one that the window can do without is one refusal in an ordinary turn, and any
+other is the error of the turn. -/
+theorem step_malformed (s : State σ μ ε ρ lim) (b : ByteArray) (e : Error) (ready : s.drained = true)
+    (other : Service.isAction b = false) (read : Service.decode lim b = .error e) :
+    step s (.display b) = if Service.optional b then
+      (step s .pump).map fun r => (r.1.refusing [e],r.2) else .error e := by
+  have free := ready
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at free
+  cases kind : Service.optional b with
+  | true =>
+    refine step_refuses s b e ready ?_
+    simp [accept,State.refusing,free.1.1,free.1.2,free.2,other,read,kind,pure,Except.pure]
+  | false =>
+    simp [step,accept,free.1.1,free.1.2,free.2,other,read,kind,bind,Except.bind,throw,throwThe,
+      MonadExceptOf.throw]
+
+/-- The settings of the system: for a window that asked for them they are its next input, and for any other they
+are an error. -/
+theorem step_appearance (s : State σ μ ε ρ lim) (b : ByteArray) (a : Appearance) (ready : s.drained = true)
+    (other : Service.isAction b = false) (read : Service.decode lim b = .ok (.appearance a)) :
+    step s (.display b) = if s.services.appearance then step s (.appearance a)
+      else .error (.protocol "AppKit" "unsolicited appearance") := by
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at ready
+  cases asked : s.services.appearance <;>
+    simp [step,accept,ready.1.1,ready.1.2,ready.2,other,read,asked,bind,Except.bind,pure,Except.pure,throw,throwThe,
+      MonadExceptOf.throw]
+
+/-- About: its message is queued and the program gets a turn, or, without one, the record is refused. -/
+theorem step_about (s : State σ μ ε ρ lim) (b : ByteArray) (ready : s.drained = true)
+    (room : s.runtime.host.queue.items.size < lim.eventQueue)
+    (other : Service.isAction b = false) (read : Service.decode lim b = .ok .about) :
+    step s (.display b) = match s.services.about with
+      | some msg => step (s.hosted (Host.enqueue s.runtime.host [msg]).state) .pump
+      | none => (step s .pump).map fun r => (r.1.refusing [.protocol "AppKit" "unsolicited About"],r.2) := by
+  have free := ready
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at free
+  cases has : s.services.about with
+  | none =>
+    refine step_refuses s b _ ready ?_
+    simp [accept,State.refusing,free.1.1,free.1.2,free.2,other,read,has,bind,Except.bind,pure,Except.pure]
+  | some msg =>
+    have kept : (Host.enqueue s.runtime.host [msg]).retry = [] := by
+      simp only [Host.enqueue,Host.offer,List.map_cons,List.map_nil,List.drop_eq_nil_iff,List.length_singleton]
+      omega
+    have taken : accept (ρ := ρ) (s.refusing []) (.display b) =
+        .ok ((s.hosted (Host.enqueue s.runtime.host [msg]).state).refusing [],.pump) := by
+      simp [accept,choose,State.refusing,State.hosted,free.1.1,free.1.2,free.2,other,read,has,kept,bind,Except.bind,
+        pure,Except.pure]
+    rw [step_accepts s b taken]
+    exact (step_pump (s.hosted (Host.enqueue s.runtime.host [msg]).state) ready).symm
+
+/-- A choice for a window without a menu is refused in an ordinary turn. -/
+theorem step_menu_unsolicited (s : State σ μ ε ρ lim) (b : ByteArray) (revision : UInt64) (tag : UInt32)
+    (cause : Activation.Cause) (ready : s.drained = true) (none_ : s.services.menu = none)
+    (other : Service.isAction b = false) (read : Service.decode lim b = .ok (.menu revision tag (cause := cause))) :
+    step s (.display b) =
+      (step s .pump).map fun r => (r.1.refusing [.protocol "AppKit" "unsolicited selection"],r.2) := by
+  have free := ready
+  simp only [State.drained,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none,
+    List.isEmpty_iff] at free
+  refine step_refuses s b _ ready ?_
+  simp [accept,State.refusing,free.1.1,free.1.2,free.2,other,read,none_,bind,Except.bind,pure,Except.pure]
+
 /-- What a turn did with the menu: a published frame gave its table to `Menu.Snapshot.update`, and the shim is
 asked for a menu exactly if that gave a packet. The table is that of the new model. -/
 private def Updated (s : State σ μ ε ρ lim) (r : State σ μ ε ρ lim × Output μ ε) : Prop :=

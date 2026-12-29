@@ -79,7 +79,9 @@ profile and disables shared memory. [Driver.runRestricted](../LeanGtk/Driver/Run
 checks Linux before selecting X11, supplies no late channel and removes
 the reservation function. [XHost.connectRestricted](../LeanGtk/Backend/X11/Host.lean)
 checks grants, shared memory and font directory before `withDisplay`.
-It runs `Multi.startRestricted` in ordinary mode with no optional bus.
+It runs `Multi.startProfile` in ordinary mode with no optional bus. With the default
+`access` that is `Multi.startScoped`, where every clipboard transfer needs its own grant;
+with `.classOnly` it is `Multi.startRestricted`, which `restricted-hello` uses.
 `Multi.start` constructs discovery bytes before restricted closures replace
 the ordinary closures. No application runs in that interval. `Host.turn`
 writes display output, executes permitted records and loops via `Multi.step`.

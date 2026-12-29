@@ -735,6 +735,306 @@ private def test (bytes : ByteArray) (allowed : Bool) : Bool := Id.run do
 
 end FilePeer
 
+/-! ## Scoped transfers
+
+A small server answers the selection requests of the backend in wire order. It can keep the answer
+to a conversion back, which is how these tests stall the wire. -/
+
+namespace ScopedPeer
+open LeanGtk.Bytes Windows.Restricted
+
+private structure Peer where
+  state : S
+  text : String := "v"
+  /-- Do not answer a conversion. -/
+  hold : Bool := false
+  /-- Refuse the first byte of every claim, as the host does after a late sample. -/
+  refuse : Bool := false
+  atoms : UInt32 := 120
+  time : UInt32 := 50
+  owner : UInt32 := 0
+  target : UInt32 := 0
+  conversions : Nat := 0
+  claims : Nat := 0
+  denials : List (Owner × Error) := []
+  permits : List (Bool × Bool) := []
+  /-- The wire tag and the typed ID of every transfer in progress, in order. -/
+  sent : List (Nat × Option Scoped.TransferId) := []
+  late : ByteArray := {}
+  wake : Option Instant := none
+
+private def packets (bytes : ByteArray) : Option (List ByteArray) := do
+  let mut pos := 0
+  let mut found := []
+  for _ in [:bytes.size/4+1] do
+    if pos == bytes.size then return found.reverse
+    let size := 4*((← bytes[pos+2]?).toNat + 256*(← bytes[pos+3]?).toNat)
+    guard (size > 0 && pos+size ≤ bytes.size)
+    found := bytes.extract pos (pos+size) :: found
+    pos := pos+size
+  none
+
+private def head (op detail : UInt8) (n : Nat) : Writer :=
+  (Writer.empty 32).u8 op |>.u8 detail |>.u16le n.toUInt16
+
+-- Answer one request, given its sequence number.
+private def Peer.answer (p : Peer) (n : Nat) (bytes : ByteArray) : Peer × ByteArray := Id.run do
+  let some wire := p.state.session | return (p,{})
+  let .ok r := Wire.WindowRequest.decode lim wire.client.caps bytes | return (p,{})
+  match r with
+  | .internAtom _ _ => return ({p with atoms := p.atoms+1},((head 1 0 n).zeros 4 |>.u32le p.atoms |>.zeros 20).bytes)
+  | .getInputFocus => return (p,((head 1 0 n).zeros 28).bytes)
+  | .changeProperty _ w atom 31 8 data =>
+    if !data.isEmpty then return (p,{})
+    return ({p with time := p.time+1},((head 28 0 n).u32le w |>.u32le atom |>.u32le (p.time+1) |>.zeros 16).bytes)
+  | .setSelectionOwner w _ _ => return ({p with owner := w,claims := p.claims+1},{})
+  | .getSelectionOwner _ => return (p,((head 1 0 n).zeros 4 |>.u32le p.owner |>.zeros 20).bytes)
+  | .convertSelection w selection target property time =>
+    let note := ((head 31 0 n).u32le time |>.u32le w |>.u32le selection |>.u32le target
+      |>.u32le property |>.zeros 8).bytes
+    let p := {p with target,conversions := p.conversions+1}
+    return if p.hold then ({p with late := note},{}) else (p,note)
+  | .getProperty .. =>
+    let data := p.text.toUTF8
+    let words := (data.size+3)/4
+    return (p,((head 1 8 n).u32le words.toUInt32 |>.u32le p.target |>.zeros 4
+      |>.u32le data.size.toUInt32 |>.zeros 12).bytes ++ data ++ ⟨Array.replicate (4*words-data.size) 0⟩)
+  | _ => return (p,{})
+
+private def deadline (lim : Limits) : Nat := lim.activationWindow+1
+
+/-- One input, then the server until it has nothing more to say. At each claim, record what the host
+would be told now and after every grant of this moment has lapsed. -/
+private def Peer.step (p : Peer) (input : X11.Multi.Input Nat Nat) : Option Peer := do
+  let mut p := p
+  let mut event := input
+  let mut back := ByteArray.empty
+  for _ in [:400] do
+    let (state,out) ← (LeanGtk.X11.Multi.step p.state event).toOption
+    guard (out.exit.isNone && out.outputs.all (·.errors.isEmpty))
+    p := {p with state,wake := out.wakeAt
+                 denials := p.denials ++ out.outputs.toList.flatMap fun x =>
+                   x.records.toList.filterMap fun (o,x) => match x.request with
+                     | .denied e => some (o,e)
+                     | _ => none}
+    if state.awaiting then
+      let entry := (state.selectionTag,state.transfer?)
+      if p.sent.getLast? != some entry then p := {p with sent := p.sent ++ [entry]}
+    let mut bytes := out.display
+    let mut denied := none
+    if let some f := out.claim then
+      let now := state.permitClaim f state.now
+      p := {p with permits := p.permits ++ [(now,state.permitClaim f (state.now+deadline lim))]}
+      if p.refuse then
+        bytes := (out.withdraw f).display
+        denied := some f.serial
+    let sent ← packets bytes
+    let last := (← state.session).client.seq.next-1
+    for (packet,i) in sent.zipIdx do
+      let (next,reply) := p.answer (last+1+i-sent.length) packet
+      p := next
+      back := back ++ reply
+    if let some serial := denied then event := .withdrawn serial
+    else if out.more then event := .pump
+    else if back.isEmpty then return p
+    else
+      event := .display back
+      back := {}
+  none
+
+private def Peer.model (p : Peer) := p.state.runtime.map (·.state.model)
+private def Peer.idle (p : Peer) : Bool :=
+  !p.state.awaiting && p.state.transfer?.isNone && p.state.runtime.any fun m => m.clipboard.isNone
+
+private def granting (classes : List Capability) : Option Profile :=
+  (Windows.Restricted.profile ⟨classes ++ Hello.profile.policy.grants⟩).toOption
+
+private def grants : Option Profile := granting [.fieldPaste,.clipboardWrite,.clipboardRead]
+
+/-- The first window has a button for `1`, the second a text field. Its texts are messages. -/
+private def program (update : Nat → Nat → Nat × List (Cmd Nat Nat)) : App where
+  init := (0,[])
+  update
+  scene n := (Window (toString n) (Button (toString n) 1)).addWindow b.key "Editor"
+    (TextField "Text" ⟨if n == 5 then "v" else "",fun s => if s == "v" then 5 else 6⟩)
+
+private def open_ (fonts : Fonts) (update : Nat → Nat → Nat × List (Cmd Nat Nat))
+    (profile : Profile) (access : Scoped.Access Nat) : Option Peer := do
+  let cfg := {(Multi.config fonts) with startup.size := ⟨88,48⟩}
+  let (s,_) ← (X11.Multi.startProfile profile access (program update) cfg (now := 1000)).toOption
+  let r ← Multi.step s (.display (keyboardSetup [118,86,0xff09,0]))
+  return {state := r.state}
+
+private def launch (fonts : Fonts) (update : Nat → Nat → Nat × List (Cmd Nat Nat))
+    (config : Scoped.Config Nat := {reads := .fields}) : Option Peer := do
+  open_ fonts update (← grants) (.scoped config)
+
+private def Peer.key (p : Peer) (key mask time : UInt8) : Option Peer :=
+  p.step (.display (editorKey p.state key mask time))
+
+/-- Focus the text field of the second window. -/
+private def Peer.focus (p : Peer) : Option Peer :=
+  p.step (.display (frame #[9,0,serial p.state,0,2,0,32] ++ editorKey p.state 9 0 1))
+
+/-- Press the button of the first window. -/
+private def Peer.press (p : Peer) : Option Peer :=
+  let pointer := fun tag ms => frame #[tag,1,serial p.state,0,ms,0,0,0,
+    42,0,0,0, 0,0,32,0, 0,0,0,0, 44,0,24,0, 44,0,24,0, 0,0,1,0]
+  p.step (.display (pointer 4 100 ++ pointer 5 101))
+
+private def Peer.paste (p : Peer) (time : UInt8) : Option Peer := p.key 8 4 time
+
+/-- The answer that was kept back, now. -/
+private def Peer.release (p : Peer) : Option Peer := p.step (.display p.late)
+
+private def Peer.wire (p : Peer) (f : MultiSession.State lim → Option (MultiSession.State lim)) :
+    Option Peer := do
+  let w ← p.state.session
+  return {p with state := {p.state with session := some (← f w)}}
+
+/-- Another transaction takes the wire. The backend has no command of its own that could do so. -/
+private def Peer.occupy (p : Peer) : Option Peer :=
+  p.wire (fun w => (w.submitSelection b 99 .primary (.read .targets)).toOption) >>= (·.step .pump)
+
+private def Peer.vacate (p : Peer) : Option Peer :=
+  p.wire fun w => some {w with selections := {now := w.selections.now}}
+
+private def still (m : Nat) (_ : Nat) : Nat × List (Cmd Nat Nat) := (m,[])
+
+/-- A granted paste goes out and its text comes back once. -/
+private def reads (fonts : Fonts) : Bool := Id.run do
+  let some p := launch fonts still >>= Peer.focus | return false
+  let some done := p.paste 2 | return false
+  let some again := done.paste 3 | return false
+  return p.idle && p.conversions == 0 && done.idle && done.model == some 5 && done.conversions == 1 &&
+    done.state.selectionTag == 1 && done.denials.isEmpty && again.conversions == 2 &&
+    again.state.selectionTag == 2
+
+/-- The wire is occupied when the grant is due. It waits without an ID, goes out when the wire is
+free, and lapses at its own deadline. This fails if the backend submits without asking whether the
+wire is free, or if a wait gives the grant more time. -/
+private def stalls (fonts : Fonts) : Bool := Id.run do
+  let some p := launch fonts still >>= Peer.focus >>= Peer.occupy | return false
+  let some waiting := p.paste 2 | return false
+  let some early := waiting.step (.clock (waiting.state.now+10)) | return false
+  let some sent := early.vacate >>= (·.step .pump) | return false
+  let some late := waiting.step (.clock (waiting.state.now+deadline lim)) | return false
+  let some never := late.vacate >>= (·.step .pump) | return false
+  let waits := fun (p : Peer) => !p.state.awaiting && p.state.transfer?.isNone &&
+    p.state.selectionTag == 0 && p.denials.isEmpty &&
+    p.state.runtime.any fun m => m.clipboard.any (·.1 == b)
+  return waits waiting && waits early && sent.idle && sent.model == some 5 && sent.denials.isEmpty &&
+    late.idle && late.denials.map (·.1) == [b] && never.idle && never.model == some 0 &&
+    never.conversions == late.conversions
+
+/-- The answer to a transfer that ended never reaches the next one in the same slot. This fails if a
+result is taken for whatever the slot has by now. -/
+private def reuses (fonts : Fonts) : Bool := Id.run do
+  let some p := launch fonts still >>= Peer.focus | return false
+  let some first := {p with hold := true}.paste 2 | return false
+  let some dead := first.step (.clock (first.state.now+deadline lim)) | return false
+  let some quiet := dead.release | return false
+  let some second := quiet.paste 3 | return false
+  let some same := {second with late := first.late}.release | return false
+  let some done := {same with late := second.late}.release | return false
+  let some x := first.state.transfer? | return false
+  let some y := second.state.transfer? | return false
+  return first.state.awaiting && first.state.selectionTag == 0 && first.model == some 0 &&
+    dead.idle && dead.denials.map (·.1) == [b] && quiet.model == some 0 && x != y &&
+    second.state.selectionTag == 1 && same.state.awaiting && same.state.transfer? == some y &&
+    same.model == some 0 && done.idle && done.model == some 5 && done.denials.length == 1
+
+/-- A window that closes ends its transfer. An answer that is under way then reaches nobody. -/
+private def revokes (fonts : Fonts) : Bool := Id.run do
+  let some p := launch fonts still >>= Peer.focus | return false
+  let some asked := {p with hold := true}.paste 2 | return false
+  let some control := asked.release | return false
+  let close := frame #[161,32,serial asked.state,0,2,0,32,0,101,0,0,0,102]
+  let some closed := asked.step (.display close) | return false
+  let some late := closed.release | return false
+  return control.model == some 5 && control.denials.isEmpty &&
+    [closed,late].all fun p => p.idle && p.model == some 0 && p.denials.map (·.1) == [b]
+
+/-- Two copies of one gesture go out in order, each under its own tag and with its own check at the
+first byte. A refused first byte sends nothing and lets the next command go on. -/
+private def writes (fonts : Fonts) : Bool := Id.run do
+  let event : Event := {raw := .pointer {action := .down 1,position := ⟨1,1⟩}}
+  let (_,some token) := Activation.State.initial.observe event | return false
+  let update := fun m n => if m == 1 then (n,[.clipboardWrite token "x",.clipboardWrite token "v"]) else (m,[])
+  let some p := launch fonts update | return false
+  let some done := p.press | return false
+  let some pasted := done.focus >>= (·.paste 2) | return false
+  let some refused := {p with refuse := true}.press | return false
+  return done.idle && done.claims == 2 && done.state.selectionTag == 2 && done.denials.isEmpty &&
+    done.permits == [(true,false),(true,false)] && pasted.model == some 5 && pasted.conversions == 0 &&
+    refused.idle && refused.claims == 0 && refused.state.selectionTag == 2 &&
+    refused.denials.map (·.1) == [a,a]
+
+/-- Two copies, a paste of the own text, a paste that times out and a paste again, all through one
+slot. Each transfer has one tag and one typed ID, and none comes back. The first write and the first
+read have the same number, so this fails if the ID has no direction, or if a retired tag is used
+again. -/
+private def logged (fonts : Fonts) : Bool := Id.run do
+  let event : Event := {raw := .pointer {action := .down 1,position := ⟨1,1⟩}}
+  let (_,some token) := Activation.State.initial.observe event | return false
+  let update := fun m n => if m == 1 then (n,[.clipboardWrite token "x",.clipboardWrite token "v"]) else (m,[])
+  let some p := launch fonts update >>= Peer.press >>= Peer.focus | return false
+  let some own := p.paste 2 | return false
+  let some held := {own with hold := true}.paste 3 | return false
+  let some dead := held.step (.clock (held.state.now+deadline lim)) | return false
+  let some last := {dead with hold := false}.paste 4 | return false
+  let ids := last.sent.filterMap (·.2)
+  let writes := ids.filterMap fun | .write n => some n | _ => none
+  let reads := ids.filterMap fun | .read n => some n | _ => none
+  return last.idle && ids.length == last.sent.length && ids.eraseDups == ids &&
+    (last.sent.map (·.1)).Pairwise (· < ·) && last.state.selectionTag == last.sent.length &&
+    writes.length == 2 && reads.length == 3 && writes.head? == reads.head?
+
+/-- The paste chord in the first window, which has no text field. -/
+private def Peer.chord (p : Peer) (time : UInt8) : Option Peer :=
+  let packet := fun tag => frame #[tag,8,serial p.state,0,time,0,0,0,42,0,0,0,
+    0,0,32,0,0,0,0,0,0,0,0,0,0,0,0,0,4,0,1]
+  p.step (.display (frame #[9,0,serial p.state,0,0,0,32] ++ packet 2 ++ packet 3))
+
+/-- Text for the application goes to the callback that the host registered, and only there. Without
+a recipient, or for a text field that lost the focus while its text was under way, nothing comes. -/
+private def recipients (fonts : Fonts) : Bool := Id.run do
+  let to := fun s => if s == "v" then 9 else 8
+  let own : Scoped.Config Nat := {reads := .application,recipient := some ⟨⟨a,.clipboard,0⟩,1,to⟩}
+  let some p := launch fonts still own | return false
+  let some none_ := launch fonts still | return false
+  let some got := p.chord 2 | return false
+  let some no := none_.chord 2 | return false
+  let some asked := p.focus >>= fun p => {p with hold := true}.paste 2 | return false
+  let some control := asked.release | return false
+  let some gone := asked.step (.display (frame #[10,0,serial asked.state,0,2,0,32])) | return false
+  let some late := gone.release | return false
+  return got.model == some 9 && got.conversions == 1 && got.idle && no.model == some 0 && no.conversions == 0 &&
+    control.model == some 5 && late.idle && late.model == some 0 && late.denials.map (·.1) == [b]
+
+/-- The two ways to launch. The standard one lets a text field paste, if the profile grants that,
+and refuses the read that the program asks for by itself. The explicit class-only one gives the
+program its text, as before. This fails if the standard launch takes the class-only callbacks. -/
+private def deployed (fonts : Fonts) : Bool := Id.run do
+  let update := fun m n => if m == 1 then (n,[.clipboardRead fun s => if s == "v" then 7 else 8]) else (m,[])
+  let some full := grants | return false
+  let some bare := granting [] | return false
+  let some own := open_ fonts update full (.scoped (.standard full)) | return false
+  let some class_ := open_ fonts update full .classOnly | return false
+  let some none_ := open_ fonts update bare (.scoped (.standard bare)) | return false
+  let some asked := own.press | return false
+  let some got := class_.press | return false
+  let some field := asked.focus >>= (·.paste 2) | return false
+  let some shut := none_.focus >>= (·.paste 2) | return false
+  let some typed := shut.key 8 0 3 | return false
+  return asked.idle && asked.model == some 0 && asked.conversions == 0 && asked.denials.map (·.1) == [a] &&
+    got.model == some 7 && got.conversions == 1 && got.denials.isEmpty &&
+    field.model == some 5 && field.conversions == 1 &&
+    shut.model == some 0 && shut.conversions == 0 && shut.denials.map (·.1) == [b] &&
+    typed.model == some 5 && typed.idle && typed.conversions == 0
+
+end ScopedPeer
+
 /-- Fragmented server streams, application receipts and complete shutdown. -/
 def suite : Suite where
   name := "x11.multi"
@@ -759,7 +1059,15 @@ def suite : Suite where
     let allowed ← expect "field-only permission starts a transfer for the second window" (allowedField fonts)
     let noDrop ← expect "restricted XDND refuses advertising and unsolicited offers" (FilePeer.test bytes false)
     let drop ← expect "drag grant advertises, converts and delivers one file" (FilePeer.test bytes true)
-    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop
+    let sr ← expect "scoped paste crosses the wire once" (ScopedPeer.reads fonts)
+    let ss ← expect "scoped grant waits for an occupied wire and lapses" (ScopedPeer.stalls fonts)
+    let su ← expect "scoped slot reuse ignores the earlier answer" (ScopedPeer.reuses fonts)
+    let sv ← expect "scoped transfer ends with its window" (ScopedPeer.revokes fonts)
+    let sw ← expect "scoped copies in order, checked at each first byte" (ScopedPeer.writes fonts)
+    let sl ← expect "scoped transfers through one slot have their own tag and ID" (ScopedPeer.logged fonts)
+    let sc ← expect "scoped text reaches only its recipient" (ScopedPeer.recipients fonts)
+    let sd ← expect "standard and class-only restricted launches" (ScopedPeer.deployed fonts)
+    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sc+sl+sd+sr+ss+su+sv+sw
     let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
     let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
     let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome
