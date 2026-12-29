@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.Wayland.Backend
+import LeanGtk.Backend.Wayland.History
 
 /-! # Serialized Wayland transport (Plan.md §3.4, §4.10 B-6 through B-9)
 
@@ -2787,5 +2788,295 @@ theorem plan_paces {s : State σ μ ε ρ τ δ lim} {sample : Instant}
         · exact sooner (answer_paces {s with now := max s.now sample} _ _) rfl rfl rfl
   cases ok
   exact sooner (idle_paces {s with now := max s.now sample} _ _) rfl rfl rfl
+
+/-! ## Installing a backend turn (review/PLAN.md §3c, C-1, B-7) -/
+
+/-- Ordered projection of a session's operations into native mutations,
+descriptor attachments and read state. Only a receive changes the transfers.
+Its single fresh key occurs at the byte designated by the session. -/
+inductive Assembly : Transfers lim → List Operation → List Mutation →
+    List (Nat × UInt64) → Transfers lim → Prop where
+  | nil (t) : Assembly t [] [] [] t
+  | allocate {t ops work marks u} (h : Registry.Handle "wl_shm_pool") (size offset key)
+      (gen : UInt64.toNat key = h.generation) (low : key.toNat < 2^63)
+      (tail : Assembly t ops work marks u) :
+      Assembly t (.allocate h size offset :: ops) (.alloc key size.toUInt32 :: work)
+        ((offset,key) :: marks) u
+  | write {t ops work marks u} (h : Registry.Handle "wl_shm_pool") (offset pixels key)
+      (gen : UInt64.toNat key = h.generation) (low : key.toNat < 2^63)
+      (tail : Assembly t ops work marks u) :
+      Assembly t (.write h offset pixels :: ops) (.write key offset.toUInt32 pixels :: work) marks u
+  | dispose {t ops work marks u} (h : Registry.Handle "wl_shm_pool") (key : UInt64)
+      (gen : key.toNat = h.generation) (low : key.toNat < 2^63)
+      (tail : Assembly t ops work marks u) :
+      Assembly t (.dispose h :: ops) (.dispose key :: work) marks u
+  | receive {t : Transfers lim} {ops work marks u} (offset : Nat)
+      (idle : t.reading = .idle) (room : t.lastPipe ≠ 0xffffffffffffffff)
+      (tail : Assembly {t with reading := .asked (t.lastPipe+1),lastPipe := t.lastPipe+1}
+        ops work marks u) :
+      Assembly t (.receive offset :: ops) (.pipe (t.lastPipe+1) :: work)
+        ((offset,t.lastPipe+1) :: marks) u
+
+private theorem Draft.assembly {budget : Nat} : ∀ (ops : List Operation) {a b : Draft lim},
+    ops.foldlM (Draft.add budget) a = .ok b →
+    ∃ work marks, b.actions.toList = a.actions.toList ++ work ∧
+      b.anchors.toList = a.anchors.toList ++ marks ∧ Assembly a.transfers ops work marks b.transfers
+  | [],a,b,ok => by
+    cases ok
+    exact ⟨[],[],by simp,by simp,.nil _⟩
+  | op :: ops,a,b,ok => by
+    rw [List.foldlM_cons] at ok
+    simp only [bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i next one
+    obtain ⟨work,marks,actions,anchors,tail⟩ := Draft.assembly ops ok
+    cases op with
+    | allocate h size offset =>
+      simp only [Draft.add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at one
+      split at one <;> try contradiction
+      rename_i key named
+      obtain ⟨gen,low⟩ := poolKey_nat named
+      repeat' split at one <;> try contradiction
+      cases one
+      refine ⟨_,_,?_,?_,.allocate h size offset key gen low tail⟩
+      · simpa using actions
+      · simpa using anchors
+    | write h offset pixels =>
+      simp only [Draft.add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at one
+      split at one <;> try contradiction
+      rename_i key named
+      obtain ⟨gen,low⟩ := poolKey_nat named
+      repeat' split at one <;> try contradiction
+      cases one
+      exact ⟨_,_,by simpa using actions,anchors,.write h offset pixels key gen low tail⟩
+    | dispose h =>
+      simp only [Draft.add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at one
+      split at one <;> try contradiction
+      rename_i key named
+      obtain ⟨gen,low⟩ := poolKey_nat named
+      split at one <;> cases one
+      exact ⟨_,_,by simpa using actions,anchors,.dispose h key gen low tail⟩
+    | receive offset =>
+      simp only [Draft.add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at one
+      have idle : a.transfers.reading = .idle := by
+        cases reading : a.transfers.reading with
+        | idle => rfl
+        | asked | flowing | ended => simp [reading] at one
+      have room : a.transfers.lastPipe ≠ 0xffffffffffffffff := fun e => by simp [e] at one
+      simp only [idle,beq_eq_false_iff_ne.mpr room,Bool.not_true,Bool.or_false,Bool.false_eq_true,
+        ite_false,Except.ok.injEq] at one
+      subst next
+      refine ⟨_,_,?_,?_,.receive offset idle room tail⟩
+      · simpa using actions
+      · simpa using anchors
+
+private theorem batch_exact {bytes anchors b} (ok : batch bytes anchors = .ok b) :
+    b.bytes = bytes ∧ b.offset = 0 ∧ b.anchors = anchors := by
+  simp only [batch,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  split at ok <;> cases ok
+  exact ⟨rfl,rfl,rfl⟩
+
+private theorem prepare_exact {pools : Pools} {t : Transfers lim} {budget : Nat} {ops : Array Operation} {display : ByteArray}
+    {draft : Draft lim} {bytes : Batch} (ok : prepare pools t budget ops display = .ok (draft,bytes)) :
+    bytes.bytes = display ∧ bytes.offset = 0 ∧
+    Assembly t ops.toList draft.actions.toList bytes.anchors draft.transfers := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i all
+  split at ok <;> cases ok
+  rename_i made
+  obtain ⟨raw,offset,marks⟩ := batch_exact made
+  obtain ⟨_,_,actions,anchors,h⟩ := Draft.assembly _ all
+  rw [marks,actions,anchors]
+  exact ⟨raw,offset,h⟩
+
+open Backend.History (Call)
+
+variable {s t : State σ μ ε ρ τ δ lim}
+  {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ}
+  {result : Backend.State σ μ ε ρ lim × Output μ ε}
+
+/-- The backend and exact output installed together by the last successful
+call. This includes discovery turns with no application reports. -/
+def State.current (s : State σ μ ε ρ τ δ lim) := (s.backend,s.out)
+
+/-- Transport position on a just-installed batch, before sending any
+bytes or applying any native mutations. -/
+def State.Prepared (s : State σ μ ε ρ τ δ lim) (base : Transfers lim) : Prop :=
+  s.batch.bytes = s.out.display ∧ s.batch.offset = 0 ∧
+  Assembly base s.backend.session.operations.toList s.mutations s.batch.anchors s.transfers
+
+/-- Installation takes ownership of precisely the given backend result.
+A missing reader abandons any previous read before staging new work.
+The endpoint and incoming descriptor queue are carried through. -/
+structure State.Installed (s : State σ μ ε ρ τ δ lim)
+    (result : Backend.State σ μ ε ρ lim × Output μ ε) (t : State σ μ ε ρ τ δ lim) : Prop where
+  current : t.current = result
+  descriptor : t.program.descriptor = result.1.descriptor
+  config : t.cfg = s.cfg
+  endpoint : t.endpoint = s.endpoint
+  depth : t.queued = s.queued
+  handled : t.handled = s.handled
+  received : t.received = s.received
+  time : t.time = s.time
+  work : t.work = result.2.outputs.toList.flatMap (Jobs.commands ())
+  clean : result.2.outputs.toList.flatMap (·.failures) = []
+  prepared : t.Prepared (if result.1.reader.isNone then s.transfers.abandon else s.transfers)
+  timeout : t.fdUntil = if result.1.descriptor.isSome then some (s.time+stall) else none
+  sending : t.writeUntil = if t.batch.next.isSome then some (s.time+stall) else none
+  stats : t.stats = s.stats.refuse
+    (result.2.outputs.toList.flatMap fun o => o.refusals ++ o.records.filterMap declined)
+
+/-- An installation failure cannot supply a successor with a substitute
+output. In every success the unmodified pair is retained. -/
+theorem State.install_exact (ok : s.install result = .ok t) : Installed s result t := by
+  simp only [install,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  rename_i clean
+  split at ok <;> try contradiction
+  rename_i draft made
+  cases ok
+  refine ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,?_,prepare_exact made,rfl,rfl,rfl⟩
+  cases h : result.2.outputs.toList.flatMap (·.failures) with
+  | nil => rfl
+  | cons => exact False.elim (clean _ _ h)
+
+/-- The real loop enables the clipboard explicitly. Epoch zero is the
+backend startup time, before the first configure. -/
+theorem start_exact (ok : start p cfg mode = .ok s) :
+    Backend.start p {cfg.backend with clipboard := true} mode 0 = .ok s.current ∧
+    s.Prepared {} ∧ s.queued = 0 ∧ s.linked = false ∧ s.time = 0 ∧ s.cfg = cfg ∧
+    s.handled = false ∧ s.received = .empty := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i made
+  cases ok
+  exact ⟨by assumption,prepare_exact made,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+/-- Link each of the five actual callback results to its backend operation,
+including calls whose backend or subsequent installation fails. -/
+inductive Callback (s : State σ μ ε ρ τ δ lim) :
+    Call μ ρ → Result (State σ μ ε ρ τ δ lim) → Prop where
+  | step (i) : Callback s (.step i) (s.step i)
+  | serve : Callback s .served s.serve
+  | paste (answer) : Callback s (.pasted answer) (s.paste answer)
+  | again : Callback s (.repeated s.time) s.again
+  | take (bytes) : Callback s (.keymap bytes) (s.take bytes)
+
+/-- The pre-install state used by the five callbacks. Keep the specific
+descriptor accounting change for a keymap separate from the completion
+of a sink, whose descriptor has already been consumed. -/
+def State.Staged (s : State σ μ ε ρ τ δ lim) (op : Call μ ρ)
+    (result : Backend.State σ μ ε ρ lim × Output μ ε) (u : State σ μ ε ρ τ δ lim) : Prop :=
+  let prior := match op with
+    | .step _ => s
+    | .served => {s with handled := false}
+    | .pasted _ => {s with transfers.reading := .idle}
+    | .repeated _ => {s with repeated := true}
+    | .keymap _ => {s with depth := s.depth - 1}
+  u = prior.refuse result.1.refused
+
+variable {op : Call μ ρ} {outcome : Result (State σ μ ε ρ τ δ lim)}
+
+/-- A backend error is propagated directly. Otherwise the loop installs
+the same pair after charging the backend refusals exactly once. -/
+theorem Callback.factor (actual : Callback s op outcome) :
+    (∃ err, op.invoke s.program = .error err ∧ outcome = .error err) ∨
+    ∃ result u, op.invoke s.program = .ok result ∧ s.Staged op result u ∧ u.install result = outcome := by
+  cases actual <;>
+    simp only [State.step,State.serve,State.paste,State.again,State.take,State.follow,
+      Call.invoke,State.program,State.time,bind,Except.bind] <;> split
+  all_goals rename_i value invoke
+  all_goals first
+    | exact .inl ⟨_,invoke,rfl⟩
+    | exact .inr ⟨_,_,invoke,rfl,rfl⟩
+
+/-- A successful callback advances the backend by one exact call.
+The only FIFO decrement here belongs to the actual keymap callback. -/
+theorem Callback.success (actual : Callback s op (.ok t)) :
+    op.invoke s.program = .ok t.current ∧
+    (∃ u, s.Staged op t.current u ∧ u.install t.current = .ok t ∧ u.Installed t.current t) ∧
+    t.queued = (match op with | .keymap _ => s.queued - 1 | _ => s.queued) ∧
+    t.handled = (match op with | .served => false | _ => s.handled) ∧
+    t.time = s.time ∧ t.endpoint = s.endpoint ∧ t.cfg = s.cfg ∧
+    (∀ time, op = .repeated time → time = s.time) := by
+  have timed : ∀ time, op = .repeated time → time = s.time := by
+    intro time eq
+    generalize h : (Except.ok t : Result _) = value at actual
+    cases actual <;> cases eq
+    rfl
+  rcases actual.factor with ⟨_,_,bad⟩ | ⟨result,u,invoked,staged,ok⟩
+  · contradiction
+  have installed := State.install_exact ok
+  have eq := installed.current
+  subst result
+  refine ⟨invoked,⟨u,staged,ok,installed⟩,?_,?_,?_,?_,?_,timed⟩
+  all_goals unfold State.Staged at staged; subst u; cases op
+  all_goals first | exact installed.depth | exact installed.handled | exact installed.time |
+    exact installed.endpoint | exact installed.config
+
+/-- A failed installation either propagates the first reported failure
+or fails the actual bounded preparation of the display and descriptors. -/
+theorem State.install_failure {why : Error} (bad : s.install result = .error why) :
+    (∃ rest, result.2.outputs.toList.flatMap (·.failures) = why :: rest) ∨
+    (result.2.outputs.toList.flatMap (·.failures) = [] ∧
+      prepare s.pools (if result.1.reader.isNone then s.transfers.abandon else s.transfers)
+        s.cfg.poolBudget result.1.session.operations result.2.display = .error why) := by
+  simp only [install,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at bad
+  split at bad
+  · rename_i head
+    cases bad
+    exact .inl ⟨_,head⟩
+  rename_i clean
+  split at bad <;> cases bad
+  refine .inr ⟨?_,by assumption⟩
+  cases h : result.2.outputs.toList.flatMap (·.failures) with
+  | nil => rfl
+  | cons => exact False.elim (clean _ _ h)
+
+/-- Invalid grants stop before startup. Once both checks pass, an error
+comes from the actual backend launch or its own output preparation. -/
+theorem start_failure {why : Error} (bad : (start p cfg mode : Result (State σ μ ε ρ τ δ lim)) = .error why) :
+    ((!cfg.path.startsWith "/" || cfg.path.utf8ByteSize > 107 || cfg.path.contains (Char.ofNat 0)) = true ∧
+      why = .invalidArgument "invalid Wayland socket path") ∨
+    ((cfg.poolBudget == 0 || cfg.poolBudget > 0xffffffff) = true ∧
+      why = .invalidArgument "invalid Wayland pool budget") ∨
+    Backend.start p {cfg.backend with clipboard := true} mode 0 = .error why ∨
+    (∃ result, Backend.start p {cfg.backend with clipboard := true} mode 0 = .ok result ∧
+      prepare (lim := lim) {} {} cfg.poolBudget result.1.session.operations result.2.display = .error why) := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at bad
+  split at bad
+  · cases bad; exact .inl ⟨by assumption,rfl⟩
+  split at bad
+  · cases bad; exact .inr (.inl ⟨by assumption,rfl⟩)
+  split at bad
+  · cases bad; exact .inr (.inr (.inl (by assumption)))
+  rename_i result launch
+  split at bad <;> cases bad
+  exact .inr (.inr (.inr ⟨result,launch,by assumption⟩))
+
+/-- One projected scheduler turn. A turn that only performs transport
+retains the entire pair. Staging a job, a clock sample or an incoming
+packet before a callback also retains the entire preceding pair. -/
+inductive Advance (s : State σ μ ε ρ τ δ lim) :
+    Option (Call μ ρ) → State σ μ ε ρ τ δ lim → Prop where
+  | keep {t : State σ μ ε ρ τ δ lim} : t.current = s.current → Advance s none t
+  | invoke {u t : State σ μ ε ρ τ δ lim} {op : Call μ ρ} : u.current = s.current → Callback u op (.ok t) → Advance s (some op) t
+
+/-- A successful invocation contributes one call even if no application
+budget ran. The actual callback term supplies the argument and sample. -/
+theorem Callback.advance (actual : Callback s op outcome) (ok : outcome = .ok t) :
+    Advance s (some op) t := by
+  subst outcome
+  exact .invoke (u := s) rfl actual
+
+/-- Staging the input to a planned action keeps the previous backend
+result. Transport proofs supply this equality at each concrete branch. -/
+theorem Advance.before {u : State σ μ ε ρ τ δ lim} {tag : Option (Call μ ρ)}
+    (h : Advance u tag t) (same : u.current = s.current) : Advance s tag t := by
+  cases h with
+  | keep eq => exact .keep (eq.trans same)
+  | invoke eq actual => exact .invoke (eq.trans same) actual
 
 end LeanGtk.Wayland.Loop
