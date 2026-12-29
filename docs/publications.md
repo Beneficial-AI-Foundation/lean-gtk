@@ -253,20 +253,82 @@ So each production loop does what [embedding.md](embedding.md) asks from a host:
 reading (`Timely`). What the drivers **assume** and nobody proves:
 
 * The time of a sample is the time at which the loop **read** the event. How long the event had waited in the socket or in the
-  queue of the system is unknown. The time stamps of the system would show it, but no driver uses them.
+  queue of the system is unknown.
   * If the move waited, the counted rest is shorter than the real one. A press may be refused that should pass.
-  * If the press waited, the counted rest is **longer** than the real one. Example: the loop reads the move at 0 ms. The user
-    presses at 10 ms, but the program is busy until 600 ms. The loop reads the press then, and the button accepts it.
+  * If the press waited, the counted rest is **longer** than the real one. X11 and Wayland now correct this with the stamps of the
+    display (next section). macOS and Win32 cannot yet, because their records have no stamp.
 * The system may have joined moves before we see them (`WM_MOUSEMOVE`, AppKit). Such a skip cannot be seen, so it is **not** a reset.
   A compositor may do the same.
 
-The case of the press that waited is a limit of the claim, "rest on the input clock", and not of its proof. The X11 loop also
-takes its reading when it reads, so it has the same limit.
+### A press that waited
+
+**The defect.** The loop reads a move onto a protected button at 0 ms. The user presses at 10 ms, but the program is busy until 600 ms.
+The loop reads the press then, and the button took it after a rest of 10 ms. Both `x11.latencyLoop` and `wayland.loop` have this as a test.
+
+**What we know.** The display says with a stamp when it made an event. That clock has an unknown origin, 32 bits of milliseconds, and
+need not run at our speed. So a stamp is never a time of ours, and only a **difference of two stamps** is used. For an event with
+stamp `e` that was read at our time `r`, `r - e` is the unknown difference of the origins plus the time that the event waited.
+The least `r - e` of the last seconds belongs to the quickest event. What an event has more than that is its **lag**.
+
+**The rule.** `SecureAction.Arrival` keeps the least value. A press counts as made at `r - lag`. If the rest was long enough at `r` but
+not at `r - lag`, the press is **late**. Then the driver interrupts the monitor of this window (`Latency.interrupt`, the reset that
+skipped samples already use) and delivers the press. The router then refuses it as it refuses every press without a rest. So:
+
+* The condition is only **added**. `permit`, `Route`, `Runtime` and all statements about them stay as they were. A stamp can never
+  make a press pass that did not pass before.
+* A press that is not late changes nothing, and no other event is ever judged.
+* After a late press the rest begins anew when it was read. The user presses again half a second later.
+
+**The two beginnings of a rest.** One rule covers both, because it moves the press and not the beginning:
+
+| The rest begins with | What the rule gives |
+|---|---|
+| An event with a stamp | If that event was read at the start of the rest, the two stamps are at least the delay apart. The clock of the display alone shows the rest |
+| A publication, a reset, or an event without a stamp | For every remembered event `x` before the press: the press was made at least the delay after the start, if `x` had not waited. If it had, the error is at most the time that `x` waited |
+
+The second line answers "whatever was already waiting when the program published". Such a press was made before the publication, so its
+lag is at least the time since then, minus the wait of the quickest event. We do not need to know if the socket was empty.
+
+**Bad stamps.** Every case falls back to the old rule or refuses:
+
+| Case | What happens |
+|---|---|
+| No stamp (Wayland `enter` and `leave`, macOS, Win32, a host that has none) | Not heard. The old rule alone |
+| Wrap after 49.7 days | All differences are modulo 2³². Our clock counts the time in between, so an idle day does no harm |
+| The clock is set back, or runs slower than ours (a remote X server) | Presses look late and are refused. What was heard is forgotten after two stretches of 10.5 s **of the display's time**, so the button works again after at most about 21 s of use |
+| The clock is set forward, or runs faster | The least value follows at once. Later events seem to have waited less |
+| The clock stands still | 64 equal stamps in a row mean that it says nothing. Then only the last event counts, so the old rule holds and the button can be used |
+| A stamp in the future | The press is not late, and the old rule still counts from our clock |
+| A synthetic event of another client (`SendEvent`) | It can choose its stamp, but the X11 translator drops it before the monitor. Wayland has no such event |
+| XTEST, `zwlr_virtual_pointer` | The server stamps these. Whoever may use them can move the pointer and wait anyway |
+
+The forgetting is counted in the time of the **display**. If our clock counted it, a program that is busy for 21 s would forget
+exactly when it matters.
+
+**What is proved.** `Punctual` says that a history has no late press, by the rule above. `RestedThrough` is `Rested` with one more
+part: `MadeAfter`, the same rest in the time of the display, for whatever real times fit the stamps.
+
+* `press_made`: in every run of a set of windows whose history is `Punctual`, every press that a protected target got has
+  `RestedThrough`.
+* `press_made_reachable`: every run of the X11 loop has such a history, ordinary, restricted, scoped, and also within a turn.
+* `native_press_made` and `wayland_made`: the same for `Runtime.Native.Run` and for every run of the Wayland loop. A press in the
+  middle of a pointer frame is covered.
+* `press_prompt`: presses that did not wait still pass.
+
+The proofs need that no input of the display waits **inside** the program between two budgets. This is `Run.calm`.
+
+**What stays open:**
+
+1. The first stamped event that a program ever reads has nothing to be compared with. On Wayland this is a press after an `enter`, with
+   no motion before in the whole run. On X11 an `EnterNotify` has a stamp.
+2. If **every** event of the last 10 seconds waited, the quickest wait is not seen. The error is that wait.
+3. macOS and Win32, until their records have a stamp. The function is the same for all drivers.
+4. A press is judged in whole milliseconds. So it can be refused if it comes less than 1 ms after the delay.
 
 ### Open
 
 1. Physical display. This stays a trust boundary.
-2. The time that an event waits before the loop reads it (above).
+2. The time that a press waits on macOS and Win32, and the rest of "What stays open" above.
 
 ## 5 · Proposed witness and statements
 

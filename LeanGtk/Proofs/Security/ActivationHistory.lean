@@ -1044,6 +1044,7 @@ and the ledger of the window that asked leads back to the budget that issued the
 theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
   intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path
   obtain ⟨start,quiet,wire,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  have deaf := X11.Multi.ScopedSlot.started_deaf ok shared paced latched
   have reports := X11.Multi.startScoped_reports ok
   obtain ⟨log,tied,_⟩ := path.tied start
   have all := path.scoped_tracked start quiet wire
@@ -1055,11 +1056,11 @@ theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
     exact (wrote.guarded mark inside).imp_left And.symm
   · intro first r
     obtain ⟨t,seen,permitted⟩ := Batch.report_start first r
-    exact ⟨t,seen,permitted,path.traced start empty reports tied permitted⟩
+    exact ⟨t,seen,permitted,path.traced start empty deaf reports tied permitted⟩
   · intro began
     obtain ⟨first,same,t,n,some,permitted,le⟩ := all.started f mark began
     exact ⟨first,same,t,n,some,le,permitted,
-      same.reached.traced start empty reports (by rw [same.display]; exact tied) permitted⟩
+      same.reached.traced start empty deaf reports (by rw [same.display]; exact tied) permitted⟩
 
 /-- C-0. The invariant of the batches does not depend on the launch, so the argument is that of the other
 launches. -/

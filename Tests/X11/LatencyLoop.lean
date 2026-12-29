@@ -342,6 +342,61 @@ private def digests (fonts : LayoutFonts lim) : List UInt64 :=
     ((opening fonts (app kind) false).bind fun s =>
       play s ([cross true 5,focus true] :: reads (fixed (194+i)))).elim 0 digest
 
+/-! ## A press that waited (Plan.md §4.6 H-8; `Spec.press_made_reachable`)
+
+The secure view fills the first window. Its rest lasts 500 ms. Both settings of the switch count, as a late
+move can be skipped. -/
+
+private def guarded : App where
+  init := (#[],[])
+  update msg m := (m.push msg,[])
+  subscriptions _ := []
+  scene _ := (Window "A" (.emit {
+      kind := .custom "Key",props := {minimum := ⟨.ofPx 160,.ofPx 60⟩},handlers := {onTap := some 1}})).addWindow
+    (.named "aux") "B" (Button "d" 6) {initial := some ⟨60,40⟩}
+
+/-- The same event with this stamp of the server, in ms. -/
+private def made (stamp : UInt32) (e : World lim → ByteArray) (s : World lim) : ByteArray :=
+  let b := e s
+  b.extract 0 4 ++ ⟨word stamp⟩ ++ b.extract 8 b.size
+
+/-- How often the secure view was pressed. A group is read at its first number. Its events carry the second. -/
+private def pressed (fonts : LayoutFonts lim) (latching : Bool)
+    (script : List (Nat × UInt32 × List (World lim → ByteArray))) : Option Nat := do
+  let cfg : X11.Backend.Config Nat lim :=
+    {startup := {title := "Test",size := ⟨160,60⟩},fonts,quantum := 5
+     host := {routing := {secure := fun id => id.kind == .custom "Key"}}}
+  let (s,_) ← (X11.Multi.start guarded cfg).toOption
+  let mut s ← World.read {client := s.latch latching} [hello]
+  guard (s.windows.size == 2)
+  for (time,stamp,group) in script do
+    s ← (← s.input (.clock (time*ms))).settle
+    s ← s.send (group.map (made stamp))
+  return (← s.client.runtime).state.model.count 1
+
+private def latePress (fonts : LayoutFonts lim) : List (String × Bool) :=
+  let click : List (World lim → ByteArray) := [press 10,release 10]
+  let start : List (World lim → ByteArray) := [cross true 5,move 6]
+  let after := fun (origin : UInt32) (read made : Nat) =>
+    [(100,origin+100,start),(read,origin+made.toUInt32,click)]
+  let cases := (([0,5000,0xffffff00,0x7fffff00] : List UInt32).flatMap fun origin => [
+      (s!"{origin}: made after 10 ms, read after 600",after origin 700 110,0),
+      (s!"{origin}: made one ms too early",after origin 700 599,0),
+      (s!"{origin}: made after the rest, read later",after origin 700 600,1),
+      (s!"{origin}: read at once",after origin 700 700,1)]) ++ [
+    ("read too early with a late stamp",after 0 599 5000,0),
+    ("a late move and a press in one read",[(100,100,start),(700,110,move 7 :: click)],0),
+    ("a prompt move and a press in one read",[(100,100,start),(700,700,move 7 :: click)],1),
+    ("a new press",after 0 700 110 ++ [(1201,1201,click)],1),
+    ("a new press that is too early",after 0 700 110 ++ [(1199,1199,click)],0),
+    -- The other window tells the clock as well.
+    ("a move in the other window",[(50,50,[cross true 5 1,move 6 1,cross false 6 1]),(300,300,[cross true 5]),
+      (900,799,click)],0),
+    ("a prompt press after it",[(50,50,[cross true 5 1,move 6 1,cross false 6 1]),(300,300,[cross true 5]),
+      (900,800,click)],1)]
+  cases.flatMap fun (name,script,count) => [false,true].map fun latching =>
+    (s!"{name}, latching {latching}: {pressed fonts latching script}",pressed fonts latching script == some count)
+
 private def small : Limits := {Limits.default with eventQueue := 24}
 
 /-- The switch off, random streams, floods, protected windows, a full queue and both switches. -/
@@ -364,6 +419,8 @@ def suite : Suite where
     let h ← Kit.check "random streams with a drag gesture" gen (random fonts .drag) 30
     let i ← Kit.check "random streams with a hover handler" gen (random fonts .hover) 30
     let j ← Kit.check "random streams through a tiny queue" gen (random tiny .plain) 30
-    return a+b+c+d+e+f+g+h+i+j
+    let mut k := 0
+    for (name,ok) in latePress fonts do k := k + (← expect s!"a protected button: {name}" ok)
+    return a+b+c+d+e+f+g+h+i+j+k
 
 end Tests.X11.LatencyLoop

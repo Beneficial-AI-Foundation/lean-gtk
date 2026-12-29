@@ -50,7 +50,10 @@ The reasons, and what protects you meanwhile, are in
   * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons
     and text fields.
   * H-1: that nothing replaces the tree for input between two frames.
-  * H-8: that the gate for secure actions knows the true history of what was shown.
+  * H-8: on macOS and Windows, that a press which waited while the program was busy was made after the
+    rest on a protected button. There it counts as made when it was read. On X11 and Wayland the time
+    stamps of the display are checked (`press_made`), with the limits in
+    [publications.md](publications.md) §4.
   * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
     For RandR the first pending request expecting a reply fixes the operation and

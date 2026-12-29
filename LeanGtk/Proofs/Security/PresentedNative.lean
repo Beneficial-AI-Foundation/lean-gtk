@@ -45,9 +45,9 @@ private theorem owner_id {μ : Type} {s : Lifecycle.Session μ} {id : NodeId} {o
   · cases h; rfl
   · contradiction
 
-/-- The press is one more expected sample, and `secure_press` reads the rest from the replay. The gate is that
-of the router at the press, after the earlier events of the same feed. -/
-private theorem rested_at {σ μ : Type} {lim : Limits} {s : Runtime.State σ μ lim} {watch : Watch μ lim}
+/-- The press is one more expected sample, and `secure_press_start` reads the rest from the replay, with the start
+that the monitor keeps. The gate is that of the router at the press, after the earlier events of the same feed. -/
+private theorem rested_start {σ μ : Type} {lim : Limits} {s : Runtime.State σ μ lim} {watch : Watch μ lim}
     (screen : watch.screen.Holds s.host.route)
     (clock : s.host.route.activation.now = s.host.clock.now) {gate : SecureAction.State}
     (known : gate = SecureAction.replay watch.seen) {place : PointerEvent} {root : LaidOut μ lim}
@@ -60,7 +60,12 @@ private theorem rested_at {σ μ : Type} {lim : Limits} {s : Runtime.State σ μ
     Route.allowed routing ctx {s.dispatchHost.route with
       activation, gate := routing.observe gate ctx activation.now (some place.position)}
       r.target place.position = true →
-    Spec.Rested s.cfg.host.routing.accept watch s.host.clock.now place.position r.owner := by
+    ∃ view, watch.screen = .shown view ∧ ∃ before first rest,
+      watch.seen ++ [.sample ⟨view.context s.cfg.host.routing.accept,s.host.clock.now,some place.position⟩] =
+        before ++ (first :: rest).map SecureAction.Observation.sample ∧
+      first.time + lim.secureDelay ≤ s.host.clock.now ∧
+      (∀ x ∈ first :: rest, Spec.SecureAt x r.owner ∧ first.time ≤ x.time ∧ x.time ≤ s.host.clock.now) ∧
+      (0 < lim.secureDelay → gate.dwell = some (r.owner,first.time)) := by
   intro routing ctx activation hit ok
   have now : (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now :=
     tick_now _ _ clock
@@ -89,21 +94,96 @@ private theorem rested_at {σ μ : Type} {lim : Limits} {s : Runtime.State σ μ
   change SecureAction.permit (SecureAction.observe (SecureAction.replay watch.seen) press.ctx press.time
     press.point) press.ctx s.host.clock.now r.target place.position = true at permitted
   rw [step] at permitted
-  obtain ⟨o,pre,first,rest,id,⟨_,t,_,_,_,_,_,_,found,live⟩,split',delay,all⟩ :=
-    secure_press _ _ _ _ _ _ _ permitted
+  obtain ⟨o,pre,first,rest,dwell,id,⟨_,t,_,_,_,_,_,_,found,live⟩,split',delay,all⟩ :=
+    secure_press_start _ _ _ _ _ permitted
   have it : o = r.owner := by
     rw [found,← id] at live
     exact Option.some.inj (live.symm.trans owner)
   subst it
   obtain ⟨before,whole,_⟩ := SecureAction.sinceReset_suffix (watch.seen ++ [.sample press])
-  refine ⟨view,look,before ++ pre.map .sample,first,rest,?_,delay,all⟩
-  rw [split',List.map_append,← List.append_assoc] at whole
-  exact whole
+  refine ⟨view,look,before ++ pre.map .sample,first,rest,?_,delay,all,fun positive => ?_⟩
+  · rw [split',List.map_append,← List.append_assoc] at whole
+    exact whole
+  · rw [← step] at dwell
+    rcases SecureAction.observe_start dwell with old | new
+    · rw [known]; exact old
+    · have : first.time = s.host.clock.now := new
+      omega
+
+/-- Events that are read at one time cannot begin a rest that is over at that time. -/
+private theorem heard_start {μ : Type} {lim : Limits} {host : Host.Config μ lim} {subs : List (Sub μ)}
+    {ctx : Option (Grab.Context μ lim)} {now start : Instant} {o : Lifecycle.Owner} (es : List Event)
+    {a : SecureAction.State × Option Point}
+    (h : (es.foldl (Route.heard (Host.routing host subs) ctx now) a).1.dwell = some (o,start))
+    (early : start < now) : a.1.dwell = some (o,start) := by
+  induction es generalizing a with
+  | nil => exact h
+  | cons e es ih =>
+    have h := ih h
+    unfold Route.heard at h
+    cases place : Route.placed e with
+    | none => rw [place] at h; exact h
+    | some at' =>
+      rw [place] at h
+      cases ctx with
+      | none => exact h
+      | some c =>
+        rcases SecureAction.observe_start (show (SecureAction.observe a.1 c now at').dwell = _ from h) with old | new
+        · exact old
+        · exact absurd new (Nat.ne_of_lt early)
+
+/-- An accepted press comes from an event of the display with the same button, place and stamp. -/
+private theorem origin {lim : Limits} {b : UInt8} {place : PointerEvent} (down : place.action = .down b)
+    (raw : List RawEvent) (v : Validator.State)
+    (mem : (⟨.pointer place,false⟩ : Event) ∈ (Validator.run lim v raw).events) :
+    ∃ earlier press later, raw = earlier ++ .pointer press :: later ∧ press.action = .down b ∧
+      RawEvent.clamp lim (.pointer press) = .pointer place := by
+  induction raw generalizing v with
+  | nil => rw [Validator.run_nil] at mem; cases mem
+  | cons e es ih =>
+    rw [Validator.run_cons] at mem
+    rcases List.mem_append.mp mem with here | rest
+    · obtain ⟨q,rfl⟩ : ∃ q, e = .pointer q := by
+        cases e with
+        | pointer q => exact ⟨q,rfl⟩
+        | _ => exact absurd here (Validator.step_pointer _ _ _ _ (by intro _ eq; cases eq))
+      rw [Validator.step_plain _ _ _ rfl (by intro _ eq; cases eq)] at here
+      split at here
+      · have eq := congrArg Event.raw (List.mem_singleton.mp here)
+        refine ⟨[],q,es,rfl,?_,eq.symm⟩
+        simp only [RawEvent.clamp,RawEvent.pointer.injEq] at eq
+        rw [eq] at down
+        exact down
+      · cases here
+    · obtain ⟨earlier,press,later,rfl,all⟩ := ih _ rest
+      exact ⟨e :: earlier,press,later,rfl,all⟩
 
 /-- `Run.press` finds the budget of the press, `Feed.down` the event and the gate at it, and `rested_at` reads
 the rest from the expected samples before that event. -/
-theorem native_secure_press : Spec.native_secure_press := by
-  intro σ μ ε ρ lim p cfg mode s saved entries run all trace left r b place right cut secure
+private theorem pressed {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim}
+    {mode : Runtime.Mode μ} {s : Runtime.State σ μ lim} {saved} {entries : List (Entry σ μ ε ρ lim)}
+    (run : Run mode p cfg s saved entries) {all left right : List (Grab.Delivery μ lim)}
+    {r : Grab.Recipient μ lim} {b : UInt8} {place : PointerEvent} (trace : Trace mode p entries all)
+    (cut : all = left ++ ⟨r,.down b place⟩ :: right)
+    (secure : (r.owner.id.secureDefault || cfg.host.routing.secure r.owner.id) = true) :
+    ∃ pre e post watch before after, entries = pre ++ e :: post ∧
+      (∃ first rest, Trace mode p pre first ∧ left = first ++ rest) ∧
+      e.feed.events e.prior = before ++ ⟨.pointer place,false⟩ :: after ∧ place.action = .down b ∧
+      Watched mode p cfg.host.routing.accept pre watch ∧
+      let now := e.prior.host.clock.now
+      let told := (if e.restarted then [.restart] else []) ++
+        before.filterMap fun x => (Route.placed x).map (Notice.moved now)
+      (∃ rest, e.notices = told ++ .moved now (some place.position) :: rest) ∧
+      (∃ view, (watch.next cfg.host.routing.accept told).screen = .shown view ∧ ∃ old first rest,
+        (watch.next cfg.host.routing.accept told).seen ++
+            [.sample ⟨view.context cfg.host.routing.accept,now,some place.position⟩] =
+          old ++ (first :: rest).map SecureAction.Observation.sample ∧
+        first.time + lim.secureDelay ≤ now ∧
+        (∀ x ∈ first :: rest, Spec.SecureAt x r.owner ∧ first.time ≤ x.time ∧ x.time ≤ now) ∧
+        (0 < lim.secureDelay → e.prior.host.route.gate.dwell = some (r.owner,first.time))) ∧
+      ∀ x, SecureAction.Observation.sample x ∈ (watch.next cfg.host.routing.accept told).seen →
+        ∃ before v, before <+: pre ∧ Last mode p before (.shown v) ∧
+          x.ctx = v.context cfg.host.routing.accept := by
   obtain ⟨pre,e,post,watch,split,replay,holds,accept,safe,part,mem⟩ := run.press trace cut rfl
   obtain ⟨before,after,root,events,action,shown,hit,ok⟩ := e.feed.down e.prior mem rfl
   refine ⟨pre,e,post,watch,before,after,split,part,events,action,replay,?_⟩
@@ -136,10 +216,49 @@ theorem native_secure_press : Spec.native_secure_press := by
       have := holds.1
       rwa [Watch.next_moved _ _ _ (by
         intro n mem; exact only n (List.mem_append_left _ mem))] at this
-    have := rested_at (r := r) screen holds.2.2.1 (congrArg Prod.fst heard) shown (by rw [safe]; exact secure)
-      hit ok
-    rwa [accept] at this
+    obtain ⟨view,look,old,first,rest,cut,delay,all,start⟩ := rested_start (r := r) screen holds.2.2.1
+      (congrArg Prod.fst heard) shown (by rw [safe]; exact secure) hit ok
+    rw [accept] at cut
+    refine ⟨view,look,old,first,rest,cut,delay,all,fun positive => ?_⟩
+    have now_ : (e.prior.dispatchHost.route.activation.tick lim e.prior.host.clock.now).now =
+        e.prior.host.clock.now := tick_now _ _ holds.2.2.1
+    exact heard_start before (start positive)
+      (by rw [now_]; exact Nat.lt_of_lt_of_le (Nat.lt_add_of_pos_right positive) delay)
   · exact Watch.Traced.moves told only replay.last.2 (List.prefix_refl _) replay.last.1
+
+/-- The rest is that of `pressed`. -/
+theorem native_secure_press : Spec.native_secure_press := by
+  intro σ μ ε ρ lim p cfg mode s saved entries run all trace left r b place right cut secure
+  obtain ⟨pre,e,post,watch,before,after,split,part,events,action,replay,notices,
+    ⟨view,look,old,first,rest,seen,delay,every,_⟩,shown⟩ := pressed run trace cut secure
+  exact ⟨pre,e,post,watch,before,after,split,part,events,action,replay,notices,
+    ⟨view,look,old,first,rest,seen,delay,every⟩,shown⟩
+
+/-- By `pressed`, whose rest is that of the gate before the budget, and `Punctual.made`. -/
+theorem native_press_made : Spec.native_press_made := by
+  intro σ μ ε ρ lim p cfg mode s saved entries positive run punctual all trace left r b place right cut secure
+  obtain ⟨pre,e,post,watch,before,after,rfl,part,events,action,replay,_,
+    ⟨view,look,old,first,rest,seen,delay,every,start⟩,_⟩ := pressed run trace cut secure
+  have mem : (⟨.pointer place,false⟩ : Event) ∈ e.feed.events e.prior := by rw [events]; simp
+  obtain ⟨earlier,press,later,raw,down,clamped⟩ : ∃ earlier press later,
+      e.feed.raw = earlier ++ .pointer press :: later ∧ press.action = .down b ∧
+        RawEvent.clamp lim (.pointer press) = .pointer place := by
+    cases feed : e.feed with
+    | group raw => rw [feed] at mem; exact origin action raw _ mem
+    | lost => rw [feed] at mem; exact Bool.noConfusion (Validator.repairs_synthetic _ _ _ mem)
+    | input i =>
+      rw [feed] at mem
+      cases i with
+      | native raw => exact origin action [raw] e.prior.host.route.stream mem
+      | _ => cases mem
+  refine ⟨pre,e,post,watch,before,after,rfl,part,events,replay,earlier,press,later,raw,down,clamped,
+    view,look,old,first,rest,seen,delay,every,fun stamp has => ?_⟩
+  have all : arrivals (pre ++ e :: post) = arrivals pre ++
+      ⟨e.prior.host.route.gate,e.prior.host.clock.now,earlier ++ .pointer press :: later⟩ :: arrivals post := by
+    simp [arrivals,Entry.arrived,raw]
+  rw [all] at punctual
+  exact punctual.made (by simp [SecureAction.isPress,down]) (by simp [SecureAction.reading,has]) (start positive)
+    delay
 
 /-- By `Run.traced`, and the lemmas about the grammar of a trace. -/
 theorem native_grab : Spec.native_grab := by
@@ -230,5 +349,11 @@ theorem mac_merge_restarts : Spec.mac_merge_restarts := by
     refine ⟨ok,fun epoch calls records entries recorded => ?_⟩
     obtain ⟨item,x,more,_⟩ := recorded.extend (restarted := true) (call := .step (.display record)) ok
     exact ⟨item,x,more,more.fresh (Mac.Backend.native true x) (by simp) rfl,_,rfl⟩
+
+/-- By `History.native` and `Recorded.punctual`. -/
+theorem wayland_made : Spec.wayland_made := by
+  intro σ μ ε ρ τ δ lim p cfg mode s d run rt active
+  obtain ⟨calls,epoch,last,entries,rc,_,recorded,host,native⟩ := run.native active
+  exact ⟨calls,epoch,last,entries,rc,recorded,host,native,recorded.punctual.2⟩
 
 end LeanGtk.Proofs

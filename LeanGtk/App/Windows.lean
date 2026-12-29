@@ -4106,6 +4106,131 @@ theorem output_history (profile : Option Restricted.Profile) (mode : Runtime.Mod
     by rw [← slot,← pastes]; exact last.clipboard,
     last.privileged.trans first.privileged⟩
 
+/-- No event of the display waits for its turn. What a budget leaves for the next one is the rest of the
+messages, never the event itself. -/
+def Calm (m : Machine σ μ ε ρ lim) : Prop := ∀ x ∈ m.todo, ∀ raw, x.2 ≠ .native raw
+
+private theorem again_calm (o : Owner) (post : Runtime.Publication Unit μ lim) :
+    ∀ x ∈ (again (ρ := ρ) o post).toList, ∀ raw, x.2 ≠ .native raw := by
+  unfold again
+  repeat' split
+  all_goals simp
+
+private theorem drainInput_calm (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) (incoming : Host.Output μ lim) (calm : Calm m) :
+    Calm (drainInput mode p m o e w incoming).1 := by
+  unfold Calm drainInput absorb
+  dsimp only
+  intro x mem
+  split at mem
+  · rcases List.mem_cons.mp mem with rfl | mem
+    · exact fun _ no => nomatch no
+    · exact calm x mem
+  split at mem
+  · rcases List.mem_cons.mp mem with rfl | mem
+    · exact fun _ no => nomatch no
+    · exact calm x mem
+  · exact calm x mem
+
+/-- The first part of a budget takes the event at the head of the queue and leaves none. -/
+theorem serve_calm (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (rest : Calm {m with todo := m.todo.tail}) : Calm (serve mode p m).1 := by
+  unfold serve
+  split
+  · rename_i none_
+    intro x mem; rw [none_] at mem; cases mem
+  · rename_i o e tail full
+    rw [full] at rest
+    dsimp only
+    split
+    · exact drainInput_calm _ _ _ _ _ _ _ rest
+    · exact rest
+
+/-- The same for the restricted runtime. -/
+theorem stage_calm (cfg : Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (rest : Calm {m with todo := m.todo.tail}) :
+    Calm (Restricted.stage cfg mode p m).1 := by
+  unfold Restricted.stage
+  split
+  · rename_i none_
+    intro x mem; rw [none_] at mem; cases mem
+  · rename_i o e tail full
+    rw [full] at rest
+    split
+    · exact drainInput_calm _ _ _ _ _ _ _ rest
+    · exact rest
+
+private theorem flush_todo (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (flushCommands profile m a).1.todo = m.todo := by cases profile <;> rfl
+
+private theorem publication_calm (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (calm : Calm m) :
+    Calm (publication profile mode p m a).1 := by
+  unfold publication
+  split
+  · exact calm
+  let P : Posting μ ε ρ lim → Prop := fun a => ∀ x ∈ a.todo, ∀ raw, x.2 ≠ .native raw
+  have add (a : Posting μ ε ρ lim) (o post) (h : P a) : P (a.add o post) := by
+    intro x mem
+    rcases List.mem_append.mp mem with mem | mem
+    · exact again_calm o post x mem
+    · exact h x mem
+  have remove (old) (a : Posting μ ε ρ lim) (o) (h : P a) : P (a.remove old o) := by
+    unfold Posting.remove
+    split
+    · exact h
+    · dsimp only
+      split <;> exact add _ _ _ h
+  have show_ (failed changed native) (a : Posting μ ε ρ lim) (x) (h : P a) :
+      P (a.show mode failed changed native x) := by
+    unfold Posting.show
+    dsimp only
+    split <;> exact add _ _ _ h
+  have gone (old) (xs : List Owner) (a : Posting μ ε ρ lim) (h : P a) :
+      P (xs.foldl (Posting.remove old) a) := by
+    induction xs generalizing a with
+    | nil => exact h
+    | cons x xs ih => exact ih _ (remove _ _ _ h)
+  have done (failed changed native) (xs : Array (Slot μ × WindowState μ lim)) (a : Posting μ ε ρ lim) (h : P a) :
+      P (xs.foldl (Posting.show mode failed changed native) a) := by
+    rw [← Array.foldl_toList]
+    generalize xs.toList = xs
+    induction xs generalizing a with
+    | nil => exact h
+    | cons x xs ih => exact ih _ (show_ _ _ _ _ _ h)
+  unfold publishWith
+  dsimp only
+  have all {failed changed native old xs ys} {out : Output μ ε} :=
+    done failed changed native xs _ (gone old ys {out} (by intro x mem; cases mem))
+  repeat' split
+  all_goals first
+    | exact fun x mem => all x (List.mem_reverse.mp mem)
+    | (intro x mem; cases List.mem_singleton.mp mem; exact fun _ no => nomatch no)
+    | (intro x mem; rw [flush_todo] at mem; exact all x (List.mem_reverse.mp mem))
+
+/-- Nor does the rest of a budget leave one. -/
+theorem afterStage_calm (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (portion : Machine σ μ ε ρ lim × Output μ ε) (calm : Calm portion.1) :
+    Calm (afterStage profile mode p portion).1 := by
+  unfold Calm
+  rw [(output_history profile mode p portion).todo]
+  unfold beforeOutput
+  split
+  · exact calm
+  · exact publication_calm _ _ _ _ _ (by unfold Calm; rw [flush_todo]; exact calm)
+
+/-- The reply to a command is a message. -/
+theorem complete_calm {m t : Machine σ μ ε ρ lim} {o : Owner} {msg : Option μ}
+    (ok : m.completeClipboard o msg = .ok t) (calm : Calm m) : Calm t := by
+  simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok
+    · rw [target_ok ok]
+      intro x mem; cases List.mem_singleton.mp mem; exact fun _ no => nomatch no
+    · cases ok; exact calm
+  · cases ok; exact calm
+
 
 private theorem slot_live (s : WindowRoster.State) (ws : WindowSet μ) (c : Changes)
     (slot : Slot μ) (mem : slot ∈ (WindowRoster.reconcile s ws c).slots) :
@@ -7413,6 +7538,126 @@ theorem resumeMachine_budget (cfg : Profile) (p : Program σ μ ε ρ) (m : Mach
   obtain ⟨same,events,slot⟩ :=
     promote_keeps {(stageInput s p mode).1 with machine := (drained s p mode).1} (drained s p mode).2
   exact ⟨same.trans (.of_state rfl),events,slot⟩
+
+/-! ### No event of the display waits
+
+`History.Calm` for a scoped session. The transfers and the scoped input keep it like the budgets of the other
+runtimes. -/
+
+open History (Calm)
+
+private theorem Calm.empty {m : Machine σ μ ε ρ lim} (none_ : m.todo = []) : Calm m := by
+  intro x mem; rw [none_] at mem; cases mem
+
+/-- The first part of a scoped budget leaves no event. -/
+theorem stageMachine_calm (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) (rest : Calm {m with todo := m.todo.tail}) : Calm (stageMachine cfg p m mode).1 := by
+  unfold stageMachine
+  split
+  · exact History.stage_calm _ _ _ _ rest
+  rename_i s found
+  obtain ⟨rfl,_⟩ := pack_unpack found
+  unfold stageInput
+  dsimp only
+  split
+  · rename_i o raw tail todo
+    split
+    · exact History.stage_calm _ _ _ _ rest
+    split
+    · exact History.stage_calm _ _ _ _ rest
+    rw [todo] at rest
+    exact History.drainInput_calm _ _ _ _ _ _ _ rest
+  · exact History.stage_calm _ _ _ _ rest
+
+private theorem promote_calm (s : Session cfg σ μ ε ρ lim) (out : Output μ ε) (calm : Calm s.machine) :
+    Calm (promote s out).1.machine := by
+  unfold promote
+  repeat' split
+  all_goals first
+    | exact calm
+    | (rename_i c _ _ _; unfold Calm; rw [show ((cancel s c out).1.machine).todo = _ from (forget_same s.machine c).2.2]; exact calm)
+
+/-- Nor does the whole budget. -/
+theorem resumeMachine_calm (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) (rest : Calm {m with todo := m.todo.tail}) : Calm (resumeMachine cfg p m mode).1 := by
+  have part := History.afterStage_calm (some (commands cfg)) mode p _ (stageMachine_calm cfg p m mode rest)
+  unfold resumeMachine
+  unfold stageMachine at part
+  split
+  · rename_i none_
+    simp only [none_] at part
+    exact part
+  · rename_i s found
+    simp only [found] at part
+    dsimp only
+    rw [resume_eq]
+    exact promote_calm _ _ part
+
+/-- The real start leaves none either. -/
+theorem startMachine_calm {rc : Runtime.Config μ lim} {config : Config μ}
+    (ok : startMachine cfg p rc config mode = .ok (m,out)) : Calm m := by
+  simp only [startMachine,start,History.restricted_seed,bind,Except.bind,pure,Except.pure] at ok
+  cases got : History.seed p rc true with
+  | error => simp [got,Except.map] at ok
+  | ok first =>
+    simp only [got,Except.map] at ok
+    cases ok
+    have none_ := (History.seed_opened got).todo
+    exact History.afterStage_calm (some (commands cfg)) mode p _
+      (History.stage_calm _ _ _ first (Calm.empty (by simp only [none_,List.tail_nil])))
+
+private theorem Session.drop_calm (s : Session cfg σ μ ε ρ lim) (c : Candidate) (calm : Calm s.machine) :
+    Calm (s.drop c).machine := by
+  unfold Calm
+  rw [show (s.drop c).machine.todo = _ from (forget_same s.machine c).2.2]
+  exact calm
+
+/-- Giving up a transfer adds no event. -/
+theorem Session.retire_calm (s : Session cfg σ μ ε ρ lim) (id : TransferId) (calm : Calm s.machine) :
+    Calm (s.retire id).machine := by
+  unfold Session.retire
+  repeat' split
+  all_goals first | exact calm | exact s.drop_calm _ calm
+
+/-- Nor does the check of the command in the slot. -/
+theorem Session.prepare_calm (s : Session cfg σ μ ε ρ lim) (now : Instant) (calm : Calm s.machine) :
+    Calm (s.prepare now).1.machine := by
+  simp only [Session.prepare,Id.run,pure]
+  repeat' split
+  all_goals exact calm
+
+/-- Nor does the step that gives the command to the wire. -/
+theorem Session.handoff_calm (ok : s.handoff now c attempt = (next,action)) (calm : Calm s.machine) :
+    Calm next.machine := by
+  unfold Session.handoff at ok
+  split at ok
+  · cases ok; exact calm
+  split at ok
+  · cases ok; exact s.drop_calm _ calm
+  dsimp only at ok
+  split at ok <;> cases ok
+  · exact s.drop_calm _ calm
+  · rw [(Session.replace_eq s c _).2]; exact calm
+
+/-- The end of a transfer adds at most a message or a paste. -/
+theorem Session.complete_calm (s : Session cfg σ μ ε ρ lim) (now : Instant) (id : TransferId)
+    (terminal : Terminal) (calm : Calm s.machine) : Calm (s.complete now id terminal).1.machine := by
+  unfold Session.complete
+  split
+  · exact calm
+  split
+  · exact calm
+  split
+  · exact calm
+  split
+  · exact s.drop_calm _ calm
+  dsimp only
+  unfold Session.settle
+  split
+  · intro x mem; cases List.mem_singleton.mp mem; exact fun _ no => nomatch no
+  · intro x mem; cases List.mem_singleton.mp mem; exact fun _ no => nomatch no
+  · exact Calm.empty rfl
+  all_goals exact s.drop_calm _ calm
 
 /-- An input is admitted first, and then its budget runs. -/
 theorem stepMachine_budget {input : Input μ ρ} (ok : stepMachine cfg p m input mode = .ok (t,out)) :

@@ -975,29 +975,35 @@ private def guarded : Program Model Msg String Unit where
 private inductive Sent where
   | enter | move (x : Nat) | leave | button (down : Bool) | devices (mask : UInt32)
 
-private def Run.encode {l : Limits} (r : Run l) (e : Sent) : Check ByteArray := do
+/-- The message that says this. `stamp` is the time of the compositor in ms. -/
+private def Run.encode {l : Limits} (r : Run l) (stamp : UInt32) (e : Sent) : Check ByteArray := do
   let at_ := fun (n : Nat) => Arg.fixed (n*256).toUInt32.toInt32
   match e with
   | .devices mask => packet (← r.id "wl_seat") 0 [.uint] [.uint mask]
   | .enter => packet (← r.id "wl_pointer") 0 [.uint,.object false,.fixed,.fixed] <|
       [.uint 5,.object (← r.id "wl_surface"),at_ 8,at_ 8]
-  | .move x => packet (← r.id "wl_pointer") 2 [.uint,.fixed,.fixed] [.uint 9,at_ x,at_ 8]
+  | .move x => packet (← r.id "wl_pointer") 2 [.uint,.fixed,.fixed] [.uint stamp,at_ x,at_ 8]
   | .leave => packet (← r.id "wl_pointer") 1 [.uint,.object false] [.uint 6,.object (← r.id "wl_surface")]
   | .button down => packet (← r.id "wl_pointer") 3 [.uint,.uint,.uint,.uint] <|
-      [.uint 70,.uint 9,.uint 0x110,.uint (if down then 1 else 0)]
+      [.uint 70,.uint stamp,.uint 0x110,.uint (if down then 1 else 0)]
 
-/-- Play these groups at their times, in ms. How often was the button pressed with success? -/
-private def pressed (fonts : LayoutFonts lim) (script : List (Nat × List Sent)) : Check Nat := do
+/-- Play these groups. Each has the time at which the program reads it and the stamp of its events, both in
+ms. How often was the button pressed with success? -/
+private def stamped (fonts : LayoutFonts lim) (script : List (Nat × UInt32 × List Sent)) : Check Nat := do
   let host : Host.Config Msg lim := {routing := {secure := fun id => id.kind == .custom "Key"}}
   let mut r ← boot fonts (p := guarded) (host := host) (devices := 3)
-  for (time,group) in script do
+  for (time,stamp,group) in script do
     let mut bytes := ByteArray.empty
-    for e in group do bytes := bytes ++ (← r.encode e)
+    for e in group do bytes := bytes ++ (← r.encode stamp e)
     unless group.any (· matches .devices _) do
       bytes := bytes ++ (← packet (← r.id "wl_pointer") 5 [] [])
     -- The clock moves only here. The loop has to read it for itself.
     r ← {r with k.now := epoch+time*1000000}.show bytes
   return r.k.log.count "pressed"
+
+/-- Every event is read at the moment at which it was made. -/
+private def pressed (fonts : LayoutFonts lim) (script : List (Nat × List Sent)) : Check Nat :=
+  stamped fonts (script.map fun (time,group) => (time,time.toUInt32,group))
 
 /-- Each refusal stands beside a script that differs in one place and succeeds. -/
 private def protectedPress (fonts : LayoutFonts lim) : Check Unit := do
@@ -1005,7 +1011,7 @@ private def protectedPress (fonts : LayoutFonts lim) : Check Unit := do
     let n ← pressed fonts script
     need s!"{what}: {n}" (n == count)
   let click : List Sent := [.button true,.button false]
-  -- The time of the loop, not that of the last event or of the message (which is always 9 here).
+  -- The time of the loop, not that of the last event.
   let rest := fun time => [(100,[Sent.enter]),(time,click)]
   expect "a rest that is too short" (rest 599) 0
   expect "a rest that is long enough" (rest 600) 1
@@ -1026,7 +1032,46 @@ private def protectedPress (fonts : LayoutFonts lim) : Check Unit := do
   expect "the rest of a lost device" (again 819) 0
   expect "a new rest" (again 820) 1
 
+/-- A press that waited while the program was busy counts from when it was made (`Spec.wayland_made`). The
+rest begins at 100 and lasts 500. -/
+private def latePress (fonts : LayoutFonts lim) : Check Unit := do
+  let expect := fun what script count => do
+    let n ← stamped fonts script
+    need s!"{what}: {n}" (n == count)
+  let click : List Sent := [.button true,.button false]
+  -- `origin` is what the clock of the compositor shows when ours shows 0.
+  let after := fun (origin : UInt32) (read made : Nat) =>
+    [(100,origin+100,[Sent.enter,.move 9]),(read,origin+made.toUInt32,click)]
+  for origin in [0,5000,0xffffff00,0x7fffff00] do
+    expect s!"{origin}: made after 10 ms, read after 600" (after origin 700 110) 0
+    expect s!"{origin}: made one ms too early" (after origin 700 599) 0
+    expect s!"{origin}: made after the rest, read later" (after origin 700 600) 1
+    expect s!"{origin}: read at once" (after origin 700 700) 1
+  -- The old rule stays: a stamp from the future does not help.
+  expect "read too early with a late stamp" (after 0 599 5000) 0
+  -- One frame can hold the move and the press.
+  expect "a late frame with a move first" [(100,100,[.enter,.move 9]),(700,110,[.move 8,.button true,.button false])] 0
+  expect "a prompt frame with a move first" [(100,100,[.enter,.move 9]),(700,700,[.move 8,.button true,.button false])] 1
+  -- The denied press is over. The same user presses again after a new rest.
+  expect "a new press" (after 0 700 110 ++ [(1201,1201,click)]) 1
+  expect "a new press that is too early" (after 0 700 110 ++ [(1199,1199,click)]) 0
+  -- The rest begins with the arrival, which has no stamp. The earlier move tells how far the clocks are apart.
+  let arrival := fun made => [(100,100,[Sent.enter,.move 9]),(200,200,[.leave]),(300,300,[.enter]),(900,made,click)]
+  expect "after an arrival, made early" (arrival 799) 0
+  expect "after an arrival, made late" (arrival 800) 1
+  -- A display whose clock stands still keeps the old rule, once it is clear that it does.
+  let still := fun n => (100,7,[Sent.enter]) :: (List.range n).map (fun i => (101+i,7,[Sent.move (9 + i%2)])) ++
+    [(1000,7,click)]
+  expect "a clock that stands still" (still 64) 1
+  expect "a clock that only seems to" (still 8) 0
+  -- The clock of the display is set back. That is forgotten after ten seconds of use.
+  let back := fun wait => [(100,50000,[Sent.enter,.move 9])] ++
+    (List.range (wait+1)).map (fun i => (1000+1000*i,(1000+1000*i).toUInt32,[Sent.move (9+i%2)])) ++
+    [(1700+1000*wait,(1700+1000*wait).toUInt32,click)]
+  expect "a clock that was set" (back 25) 1
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
+  ("a press that waited",latePress fonts),
   ("a protected button",protectedPress fonts),
   ("one read after another",reads fonts),("every end of a read",failedReads fonts),
   ("two readers and a read together",together fonts),("every end of a write",sinks fonts),

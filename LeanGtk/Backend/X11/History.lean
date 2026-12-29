@@ -44,6 +44,7 @@ structure Discovering (profile : Option Windows.Restricted.Profile) (p : Program
   reports : out.outputs = #[]
   live : s.closing = false
   input : s.inputRetired = !ime
+  deaf : s.monitor = none
 
 variable {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
   {cfg : Backend.Config μ lim} {name data : ByteArray} {mode : Runtime.Mode μ}
@@ -54,7 +55,7 @@ private theorem ordinary_start (ok : start p cfg name data mode now = .ok (s,out
   have queue := start_empty ok
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
-  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,queue,rfl,rfl,rfl⟩)
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,queue,rfl,rfl,rfl,rfl⟩)
 
 private theorem link_started {address : DBus.Address} {client : String} {uid : UInt32}
     {timeout : Duration} {link : InputMethod.State lim}
@@ -69,7 +70,7 @@ the callbacks nor the empty runtime. Sharing is false on restricted runs. -/
 theorem Discovering.switches (h : Discovering profile p cfg mode now ime s out)
     (shared paced latched : Bool) :
     Discovering profile p cfg mode now ime (((s.share shared).pace paced).latch latched) out :=
-  ⟨h.callbacks,h.config,h.clock,h.runtime,h.wire,h.idle,h.queue,h.reports,h.live,h.input⟩
+  ⟨h.callbacks,h.config,h.clock,h.runtime,h.wire,h.idle,h.queue,h.reports,h.live,h.input,h.deaf⟩
 
 /-- The ordinary, IBus and restricted initializers all install the exact
 history callbacks for their selected mode and program. -/
@@ -86,7 +87,7 @@ theorem multi_callbacks_fixed (opened : Opened p cfg name data mode now profile 
     rename_i pair launched
     have h := ordinary_start launched
     cases ok
-    refine ⟨h.callbacks,h.config,h.clock,h.runtime,h.wire,h.idle,queue,rfl,h.live,?_⟩
+    refine ⟨h.callbacks,h.config,h.clock,h.runtime,h.wire,h.idle,queue,rfl,h.live,?_,h.deaf⟩
     change (pair.1.closing || link.retired) = false
     rw [h.live,link_started connected]
     rfl
@@ -97,7 +98,7 @@ theorem multi_callbacks_fixed (opened : Opened p cfg name data mode now profile 
     rename_i launched
     have h := ordinary_start launched
     cases ok
-    exact ⟨fixed,h.config,h.clock,runtime,h.wire,idle,h.queue,reports,h.live,h.input⟩
+    exact ⟨fixed,h.config,h.clock,runtime,h.wire,idle,h.queue,reports,h.live,h.input,h.deaf⟩
 
 /-- The switches used by the display and desktop paths require both
 a host request and a shared memory provider. The restricted connection
@@ -787,20 +788,47 @@ theorem Selected.run (picked : Selected s m x skipped)
     rw [afterSkip,ite_eq_right nonzero,who]
     exact ⟨prior.host edit,edit.keeps.1,ledgers⟩
 
+/-- A press that was made before the rest of its target was over starts that rest anew. This is one more
+logical host entry before the input. -/
+def afterLate (entries : List (Entry σ μ ε ρ lim)) (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (x : Taken μ ρ) : List (Entry σ μ ε ρ lim) :=
+  match (x.start m).late s.monitor x.input with
+  | none => entries
+  | some o => entries ++ [⟨some (x.start m),.host (.interrupt o),s.started x m⟩]
+
+/-- The machine that gets the input has a history, with the serial and the ledgers of the installed one. -/
+theorem Selected.begun (picked : Selected s m x skipped)
+    (prior : Run profile p settings mode true m entries) :
+    Run profile p settings mode true (s.started x m) (afterLate (afterSkip entries m x) s m x) ∧
+    (s.started x m).state.serial = m.state.serial ∧
+    ∀ o, ledger? (s.started x m) o = ledger? m o := by
+  obtain ⟨first,serial,same⟩ := picked.run prior
+  unfold afterLate
+  split
+  · rename_i none_
+    have eq : s.started x m = x.start m := by
+      unfold State.started Windows.Machine.restrain
+      rw [none_]
+    rw [eq]
+    exact ⟨first,serial,same⟩
+  · rename_i o late
+    have edit : Between (x.start m) (.interrupt o) (s.started x m) := Windows.Machine.restrain_between late
+    exact ⟨first.host edit,edit.keeps.1.trans serial,fun q => (edit.keeps.2.2.2 q).trans (same q)⟩
+
 /-- The actual history prefix before the callback. First interrupt,
 then observe, using the original input, including its timestamp. -/
 def beforeDelivery (entries : List (Entry σ μ ε ρ lim)) (s : State σ μ ε ρ lim)
     (m : Windows.Machine σ μ ε ρ lim) (x : Taken μ ρ) :=
   let queued := consumed s x
-  let rt := (observed queued (x.start m) x.input).2
-  afterDrive (afterSkip entries m x) (x.start m) rt (source queued x.input)
+  let rt := (observed queued (s.started x m) x.input).2
+  afterDrive (afterLate (afterSkip entries m x) s m x) (s.started x m) rt (source queued x.input)
 
 theorem Selected.ready (picked : Selected s m x skipped)
     (callbacks : Callbacks profile p mode s) (prior : Run profile p settings mode true m entries) :
-    let (host,rt) := observed (consumed s x) (x.start m) x.input
+    let (host,rt) := observed (consumed s x) (s.started x m) x.input
     Callbacks profile p mode host ∧ Run profile p settings mode true rt (beforeDelivery entries s m x) ∧
       rt.state.serial = m.state.serial ∧ ∀ o, ledger? rt o = ledger? m o := by
-  obtain ⟨first,serial,same⟩ := picked.run prior
+  obtain ⟨first,serial,same⟩ := picked.begun prior
   obtain ⟨control,drive,ready⟩ := multi_drive_history (consumed s x) x.input first
   have kept := drive.keeps
   exact ⟨callbacks.congr (control.bindings.trans (consumed_bindings ..)),ready,
@@ -820,7 +848,7 @@ def TakenHistory (profile : Option Windows.Restricted.Profile) (p : Program σ �
       s.waiting = x.input :: x.rest.flatMap Queued.inputs ∧ t.runtime = s.runtime ∧
       Recorded profile p mode (some settings) t.runtime entries) ∨
     (Current m x ∧
-      let (host,rt) := observed (consumed s x) (x.start m) x.input
+      let (host,rt) := observed (consumed s x) (s.started x m) x.input
       let before := beforeDelivery entries s m x
       ∃ next, advance profile p rt x.input mode = .ok (next,report) ∧
         Committed host next report t ∧ Installed host next report t ∧
@@ -862,7 +890,7 @@ def TakenFailure (profile : Option Windows.Restricted.Profile) (p : Program σ �
     (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
     (entries : List (Entry σ μ ε ρ lim)) (e : Error) : Prop :=
     s.take m = .error e ∨ ∃ x skipped, Selected s m x skipped ∧ Current m x ∧
-      let (host,rt) := observed (consumed s x) (x.start m) x.input
+      let (host,rt) := observed (consumed s x) (s.started x m) x.input
       let before := beforeDelivery entries s m x
       (advance profile p rt x.input mode = .error e ∧
         Run profile p settings mode true rt
@@ -882,7 +910,7 @@ theorem multi_taken_failure (callbacks : Callbacks profile p mode s)
   refine .inr ⟨x,skipped,picked,current,?_⟩
   obtain ⟨fixed,ready,_⟩ := picked.ready callbacks prior
   dsimp only at why
-  change Callbacks profile p mode (observed (consumed s x) (x.start m) x.input).1 at fixed
+  change Callbacks profile p mode (observed (consumed s x) (s.started x m) x.input).1 at fixed
   rw [fixed] at why
   rcases why with rejected | ⟨next,report,call,_,absent⟩
   · exact .inl ⟨rejected,ready.rejected (.input rejected)⟩
@@ -1163,8 +1191,8 @@ inductive Prepared (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ 
   | queued {x skipped} (atRun : OrdinaryAt s m) (picked : Selected s m x skipped)
       (current : Current m x) :
       Prepared s m (beforeDelivery [] s m x)
-        (observed (consumed s x) (x.start m) x.input).1
-        (observed (consumed s x) (x.start m) x.input).2 x.input
+        (observed (consumed s x) (s.started x m) x.input).1
+        (observed (consumed s x) (s.started x m) x.input).2 x.input
   | adapter {host i : _} (ready : DeliveryReady s m) (path : DeliveryRoute s m host (some i)) :
       Prepared s m [] host m i
 
@@ -1177,7 +1205,7 @@ private theorem before_append (entries : List (Entry σ μ ε ρ lim))
     (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim) (x : Taken μ ρ) :
     beforeDelivery entries s m x = entries ++ beforeDelivery [] s m x := by
   dsimp only [beforeDelivery]
-  unfold afterDrive afterSkip
+  unfold afterDrive afterLate afterSkip
   repeat' split
   all_goals simp
 
@@ -1187,7 +1215,7 @@ theorem Prepared.silent (path : Prepared s m edits host rt i) :
   · unfold afterDrive
     split <;> rfl
   · dsimp only [beforeDelivery]
-    unfold afterDrive afterSkip
+    unfold afterDrive afterLate afterSkip
     repeat' split
     all_goals rfl
   · rfl
@@ -1364,7 +1392,7 @@ theorem multi_budget_failure (callbacks : Callbacks profile p mode b.1)
       apply (Prepared.queued ordinary picked current).attempt callbacks live run
       have fixed := (picked.ready callbacks run).1
       dsimp only at why
-      change Callbacks profile p mode (observed (consumed b.1 x) (x.start m) x.input).1 at fixed
+      change Callbacks profile p mode (observed (consumed b.1 x) (b.1.started x m) x.input).1 at fixed
       rw [fixed] at why
       rcases why with rejected | ⟨next,report,call,refusal,_⟩
       · exact .inl rejected
@@ -2554,6 +2582,171 @@ theorem multi_run_history (start : Discovering profile p cfg mode now ime s out)
     obtain ⟨_,_,_,_,path⟩ := prior.extend ok
     exact ⟨_,_,_,path⟩
 
+/-! ### What the history says about the clock of the display -/
+
+private theorem mute_step {s : State σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)}
+    {m next : Windows.Machine σ μ ε ρ lim} {i : Windows.Input μ ρ} {out : Windows.Output μ ε}
+    (known : Attended s.monitor entries)
+    (mute : ∀ o raw, i = .native o raw → ∀ now, SecureAction.reading now raw = none) :
+    Attended s.monitor (entries ++ [⟨some m,.step i out,next⟩]) := by
+  obtain ⟨same,quiet⟩ := Windows.Machine.mute (m := m) (a := s.monitor) mute
+  have h := known.input (m := m) (next := next) (i := i) (out := out) quiet
+  rwa [same] at h
+
+private theorem quiet_install (clear : Bool) (m : Windows.Machine σ μ ε ρ lim)
+    {a : Option SecureAction.Arrival} {entries : List (Entry σ μ ε ρ lim)} (known : Attended a entries) :
+    Attended a (afterInstall clear m entries) := by
+  unfold afterInstall
+  split
+  · exact known.quiet fun e mem => by cases List.mem_singleton.mp mem; rfl
+  · exact known
+
+/-- A budget of the queue keeps the monitor of the loop and the history together. -/
+theorem _root_.LeanGtk.X11.Multi.RuntimeBudget.Extension.attended {s t : State σ μ ε ρ lim}
+    {m : Windows.Machine σ μ ε ρ lim} {report : Windows.Output μ ε} {entries suffix : List (Entry σ μ ε ρ lim)}
+    (h : RuntimeBudget.Extension profile p mode s m t report suffix) (known : Attended s.monitor entries) :
+    Attended t.monitor (entries ++ suffix) := by
+  have joined (clear : Bool) (m : Windows.Machine σ μ ε ρ lim) (xs : List (Entry σ μ ε ρ lim)) :
+      entries ++ afterInstall clear m xs = afterInstall clear m (entries ++ xs) := by
+    cases clear <;> simp [afterInstall]
+  cases h with
+  | ignored _ path =>
+    rw [List.append_nil]
+    generalize eq : (none : Option (Windows.Input μ ρ)) = i at path
+    cases path <;> exact known
+  | stale _ _ dead =>
+    obtain ⟨_,_,_,rfl,_⟩ := dead
+    rw [List.append_nil]
+    exact known
+  | resume _ _ done =>
+    unfold RuntimeBudget.resumeEntries
+    rw [Hearing.commit done,joined]
+    exact quiet_install _ _ (known.quiet fun e mem => by cases List.mem_singleton.mp mem; rfl)
+  | step path _ done =>
+    rw [Hearing.commit done,joined,← List.append_assoc]
+    refine quiet_install _ _ ?_
+    cases path with
+    | tick kind =>
+      have same : (Pacing.clearTick (s.timed m (s.now - s.epoch)).1).monitor = s.monitor := Hearing.timed _
+      have known := known.quiet (more := Pacing.afterDrive [] m (s.timed m (s.now - s.epoch)).2
+        (Pacing.source s (.clock (s.now - s.epoch)))) (by
+          unfold Pacing.afterDrive
+          split
+          · simp
+          · intro e mem; cases List.mem_singleton.mp mem; rfl)
+      rw [← same] at known
+      exact mute_step known fun _ _ no => nomatch no
+    | @queued x skipped atRun picked current =>
+      refine Hearing.input (s := Taking.consumed s x) (m := x.start m) (known.quiet ?_) x.input _ _
+      dsimp only [Taking.beforeDelivery]
+      unfold Pacing.afterDrive Taking.afterLate Taking.afterSkip
+      repeat' split
+      all_goals intro e mem
+      all_goals simp only [List.nil_append,List.mem_append,List.mem_singleton,List.not_mem_nil,or_assoc] at mem
+      all_goals
+        first
+          | (rcases mem with rfl | rfl | rfl <;> rfl)
+          | (rcases mem with rfl | rfl <;> rfl)
+          | (rcases mem with rfl; rfl)
+    | adapter ready path =>
+      rw [List.append_nil]
+      generalize eq : some _ = i at path
+      cases path with
+      | inputMethod _ _ drained =>
+        subst eq
+        refine mute_step (s := {s with ime := some _}) known fun o raw same now => ?_
+        obtain ⟨_,_,_,_,_,_,kind⟩ := InputMethod.State.drain_current drained
+        rcases kind with ⟨_,_,_,_,_,key⟩ | ⟨_,text⟩
+        · cases same.symm.trans key; rfl
+        · cases same.symm.trans text; rfl
+      | scale =>
+        split at eq
+        · cases eq
+          exact mute_step (s := {s with session := some _}) known fun _ _ no => nomatch no
+        · cases eq
+
+private theorem quiet_input (s : State σ μ ε ρ lim) (stopped : Bool) {a : Option SecureAction.Arrival}
+    {entries : List (Entry σ μ ε ρ lim)} (known : Attended a entries) :
+    Attended a (entries ++ Admission.afterInput s [] stopped) := by
+  rw [← input_append]
+  unfold Admission.afterInput
+  split
+  · cases s.runtime
+    · exact known
+    · exact quiet_install _ _ known
+  · exact known
+
+/-- So does every step of the scheduler. -/
+theorem Segment.attended (h : Segment profile p mode b r before after suffix seen) (ok : iteration b = .ok r)
+    (known : Attended b.1.monitor entries) : Attended r.value.1.monitor (entries ++ suffix) := by
+  have still (other : ¬ RuntimeBudget.Site b.1 ∧ ¬ b.1.granting) : Attended r.value.1.monitor entries := by
+    rw [Hearing.iteration other.1 other.2 ok]
+    exact known
+  have join (clear : Bool) (m : Windows.Machine σ μ ε ρ lim) (xs : List (Entry σ μ ε ρ lim))
+      (h : Attended r.value.1.monitor (entries ++ xs)) :
+      Attended r.value.1.monitor (entries ++ afterInstall clear m xs) := by
+    have eq : entries ++ afterInstall clear m xs = afterInstall clear m (entries ++ xs) := by
+      cases clear <;> simp [afterInstall]
+    rw [eq]
+    exact quiet_install _ _ h
+  cases h with
+  | transport kind =>
+    rw [List.append_nil]
+    exact still (Hearing.others (.inl kind))
+  | input kind path =>
+    rw [Hearing.deferred path]
+    exact quiet_input _ _ known
+  | shutdown kind => rw [List.append_nil]; exact still (Hearing.others (.inr (.inr (.inl kind))))
+  | drive kind drop =>
+    refine (still (Hearing.others (.inr (.inr (.inr (.inl kind)))))).quiet fun e mem => ?_
+    cases drop with
+    | quiet => cases mem
+    | completed => cases List.mem_singleton.mp mem; rfl
+  | start kind =>
+    refine join _ _ _ ((still (Hearing.others (.inr (.inl kind)))).quiet fun e mem => ?_)
+    cases List.mem_singleton.mp mem; rfl
+  | budget kind live extension => exact extension.attended known
+  | slot kind step =>
+    have known := still (Hearing.others (.inr (.inr (.inr (.inr kind)))))
+    cases step with
+    | submitted => rw [List.append_nil]; exact known
+    | replied =>
+      refine join _ _ _ (known.quiet fun e mem => ?_)
+      rcases List.mem_cons.mp mem with rfl | mem
+      · rfl
+      · cases List.mem_singleton.mp mem; rfl
+
+theorem Chain.attended (h : Chain profile p mode before entries xs after suffix seen)
+    {b d : Batch σ μ ε ρ lim} {n : Nat} (loop : Iterations n b xs d)
+    (known : Attended b.1.monitor entries) : Attended d.1.monitor (entries ++ suffix) := by
+  induction h generalizing b n with
+  | empty => cases loop; rw [List.append_nil]; exact known
+  | more ok _ _ head _ _ rest ih =>
+    rw [← List.append_assoc]
+    cases loop with
+    | stop => cases rest; rw [List.append_nil]; exact head.attended ok known
+    | more _ tail => exact ih tail (head.attended ok known)
+
+/-- An accepted input and any number of steps after it. -/
+theorem Accumulated.attended {n : Nat} (h : Accumulated profile p mode s i before entries a xs d after suffix)
+    (loop : Iterations n (initialBatch a) xs d) (known : Attended s.monitor entries) :
+    Attended d.1.monitor (entries ++ (admissionEntries s i ++ suffix)) := by
+  have start : Attended a.monitor (entries ++ admissionEntries s i) := by
+    rw [Hearing.admitted h.admitted]
+    exact quiet_input _ _ known
+  rw [← List.append_assoc]
+  exact h.chain.attended loop start
+
+/-- In every run the monitor of the loop is the replay of the history, and the history has no late press. -/
+theorem Path.attended (run : Path profile p mode s seen xs t before entries) (deaf : s.monitor = none) :
+    Attended t.monitor entries := by
+  induction run with
+  | initial => rw [deaf]; exact .nil
+  | more _ turn ih =>
+    obtain ⟨a,d,edits,_,loop,acc,done,rfl⟩ := turn.loop
+    rw [complete_monitor done]
+    exact acc.attended loop ih
+
 /-- Specialize to the actual initializers and host switches, including
 the socket-only restricted connection. Startup itself adds no report. -/
 theorem multi_host_history (opened : Opened p cfg name data mode now profile ime s out)
@@ -2621,6 +2814,14 @@ theorem Path.admitted (run : Path profile p mode s seen xs t before entries)
         (seen ++ d.2.2.1.toList) := by
   obtain ⟨_,_,_,_,steps,acc⟩ := multi_prefix_history run.callbacks run.history pre
   exact ⟨_,_,_,_,steps,acc,by rw [List.filterMap_append]; exact run.aligned.append acc.aligned⟩
+
+/-- Also at every point within the next turn. -/
+theorem Path.attended_before (run : Path profile p mode s seen xs t before entries) (deaf : s.monitor = none)
+    (pre : Before t i d) :
+    ∃ settings all, ∃ ys : List (Edge σ μ ε ρ lim), Recorded profile p mode settings d.1.runtime all ∧ Attended d.1.monitor all ∧
+      Aligned profile ys (all.filterMap Entry.report?) (seen ++ d.2.2.1.toList) := by
+  obtain ⟨_,_,_,_,steps,acc,aligned⟩ := run.admitted pre
+  exact ⟨_,_,_,acc.history,acc.attended steps.iterations (run.attended deaf),aligned⟩
 
 /-- Error classification from a reached state is exact. An early error
 does not reach the loop. A late one has a strictly fuel-bounded prefix

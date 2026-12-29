@@ -449,7 +449,8 @@ theorem read_denied_silent : Spec.read_denied_silent := by
     · obtain ⟨log,tied,call⟩ := X11.Multi.ScopedCount.step_tied start run got steps split
       obtain ⟨rt,c,deadline,runtime,pending,_,time_⟩ := X11.Multi.ScopedCount.handed_pending tied call gave
       exact absurd (over c deadline (by rw [runtime]; exact pending)) (Nat.not_lt.mpr time_)
-    · have all := X11.Multi.ScopedCount.denied start empty run got steps split kind found holds read no
+    · have all := X11.Multi.ScopedCount.denied start empty
+        (X11.Multi.ScopedSlot.started_deaf ok shared paced latched) run got steps split kind found holds read no
       rwa [read] at all
 
 theorem write_payload_exact : Spec.write_payload_exact := by

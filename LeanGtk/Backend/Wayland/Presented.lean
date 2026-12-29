@@ -24,13 +24,13 @@ variable {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {mode : R
 /-- The state that a budget really gets, after what was staged. -/
 def Budget.prior (rt : Runtime.State σ μ lim) : Budget μ ρ → Runtime.State σ μ lim
   | .input stage _ => stage.prepare rt
-  | .pointer _ => rt
+  | .pointer late _ => Runtime.Native.restrain late rt
 
 /-- What a budget is for the runtime. The empty group is the loss of the pointing device. -/
 def Budget.feed : Budget μ ρ → Runtime.Native.Feed μ ρ
   | .input _ i => .input i
-  | .pointer [] => .lost
-  | .pointer (e :: es) => .group (e :: es)
+  | .pointer _ [] => .lost
+  | .pointer _ (e :: es) => .group (e :: es)
 
 /-- Both callbacks are budgets of `Runtime.Native`. -/
 theorem Budget.run_feed (b : Budget μ ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
@@ -38,37 +38,44 @@ theorem Budget.run_feed (b : Budget μ ρ) (mode : Runtime.Mode μ) (p : Program
     b.run mode p rt last = b.feed.run mode p (b.prior rt) last.retryCommands := by
   cases b with
   | input stage i => rfl
-  | pointer raw => cases raw <;> rfl
+  | pointer late raw => cases raw <;> rfl
 
-/-- An entry of this driver as one of `Runtime.Native`. Wayland never skips samples. -/
+/-- The rest on a protected target starts anew before a budget with a press that was made too early
+(docs/publications.md §4). -/
+def Budget.restarts : Budget μ ρ → Bool
+  | .input .. => false
+  | .pointer late _ => late
+
+/-- An entry of this driver as one of `Runtime.Native`. Wayland never skips samples, but the rest can start
+anew. -/
 def Entry.native (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (x : Entry σ μ ε ρ lim) :
     Runtime.Native.Entry σ μ ε ρ lim :=
-  {prior := x.budget.prior x.prior,feed := x.budget.feed,commands := x.commands
+  {prior := x.budget.prior x.prior,restarted := x.budget.restarts,feed := x.budget.feed,commands := x.commands
    result := (x.budget.run mode p x.prior {retryCommands := x.commands}).1,output := x.output}
 
 /-- The scale that the backend keeps for the case that the staged view cannot be shown. -/
-def held (s : State σ μ ε ρ lim) : Option Scale := (kept s).map (·.1.scale)
+def held (s : State σ μ ε ρ lim) : Option Scale := (kept s).1.map (·.1.scale)
 
 private theorem Budget.between (b : Budget μ ρ) (rt : Runtime.State σ μ lim) :
-    Runtime.Native.Between false rt (b.prior rt) := by
+    Runtime.Native.Between b.restarts rt (b.prior rt) := by
   cases b with
-  | pointer raw => exact .refl _
+  | pointer late raw => exact Runtime.Native.restrain_between late rt
   | input stage i => cases stage <;> exact ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩
 
 private theorem Budget.stages (b : Budget μ ρ)
-    {before now : Option (Snapshot.Context lim × LeanGtk.Presentation.Target)}
-    (saves : b.Saves rt last before now)
-    (settled : before.isSome = true → Runtime.continuation (ρ := Unit) rt last ≠ none) :
-    Runtime.Native.Stages rt (b.prior rt) (before.map (·.1.scale)) (now.map (·.1.scale)) ∧
+    {before now : Kept lim} (saves : b.Saves rt last before now)
+    (settled : before.1.isSome = true → Runtime.continuation (ρ := Unit) rt last ≠ none) :
+    Runtime.Native.Stages rt (b.prior rt) (before.1.map (·.1.scale)) (now.1.map (·.1.scale)) ∧
       ∀ value, b.feed ≠ .input (.scale value) := by
   cases b with
-  | pointer raw =>
-    cases (show now = before from saves)
+  | pointer late raw =>
+    obtain ⟨rfl,_⟩ := saves
     exact ⟨.same ⟨rfl,rfl⟩,by cases raw <;> exact fun _ no => by cases no⟩
   | input stage i =>
     cases stage with
     | resize scale =>
       obtain ⟨idle,rfl,other⟩ := saves
+      obtain ⟨before,monitor⟩ := before
       have none_ : before = none := by
         cases before with
         | none => rfl
@@ -77,16 +84,16 @@ private theorem Budget.stages (b : Budget μ ρ)
           rw [← Runtime.Native.continuation_any (ρ := ρ),idle]
           rfl
       subst none_
-      exact ⟨.resize rfl,fun value no => other value (by cases no; rfl)⟩
+      exact ⟨.resize rfl,fun value no => other.1 value (by cases no; rfl)⟩
     | direct =>
       obtain ⟨rfl,other⟩ := saves
-      exact ⟨.same ⟨rfl,rfl⟩,fun value no => other value (by cases no; rfl)⟩
+      exact ⟨.same ⟨rfl,rfl⟩,fun value no => other.1 value (by cases no; rfl)⟩
     | confirmation msg =>
       obtain ⟨rfl,other⟩ := saves
-      exact ⟨.same ⟨rfl,rfl⟩,fun value no => other value (by cases no; rfl)⟩
+      exact ⟨.same ⟨rfl,rfl⟩,fun value no => other.1 value (by cases no; rfl)⟩
 
 private theorem restored_eq (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
-    (host : HostOutput μ ε) : restored s rt host = Runtime.Native.restore (kept s) rt host := by
+    (host : HostOutput μ ε) : restored s rt host = Runtime.Native.restore (kept s).1 rt host := by
   unfold restored Runtime.Native.restore kept
   rw [Runtime.Native.continuation_any]
   dsimp only
@@ -102,7 +109,7 @@ theorem Recorded.native {startTime epoch : Instant} {calls : List (Call μ ρ)}
       Runtime.Native.Run mode p rc rt (held r.1) (entries.map (Entry.native mode p)) := by
   suffices h : ∃ rc : Runtime.Config μ lim, rc.host = cfg.host ∧
       Runtime.Native.Run mode p rc rt (held r.1) (entries.map (Entry.native mode p)) ∧
-      ((kept r.1).isSome = true → Runtime.continuation (ρ := Unit) rt last ≠ none) by
+      ((kept r.1).1.isSome = true → Runtime.continuation (ρ := Unit) rt last ≠ none) by
     obtain ⟨rc,host,native,_⟩ := h
     exact ⟨rc,host,native⟩
   induction run with
@@ -138,12 +145,12 @@ theorem Recorded.native {startTime epoch : Instant} {calls : List (Call μ ρ)}
     have full_ : output = full := by rw [eq,ran]
     subst full_
     cases Option.some.inj (ready.running.active.symm.trans installed.active)
-    obtain ⟨after,stores,more⟩ := Runtime.Native.restore_stores (kept staged) next output
+    obtain ⟨after,stores,more⟩ := Runtime.Native.restore_stores (kept staged).1 next output
     rw [← restored_eq] at after stores more
     obtain ⟨stages,plain⟩ := selected.stages saves idle
     have call : selected.run mode p runtime {retryCommands := report.retryCommands} = (next,output) := by
       rw [← ran]; cases selected <;> rfl
-    have now : kept r.1 = (restored staged next output).2 := installed.staged
+    have now : (kept r.1).1 = (restored staged next output).2 := installed.staged
     refine ⟨rc,host,?_,by rw [now]; exact more⟩
     unfold held
     rw [now,List.map_append,List.map_singleton]
@@ -155,6 +162,63 @@ theorem Recorded.native {startTime epoch : Instant} {calls : List (Call μ ρ)}
     refine (selected.run_feed mode p runtime {retryCommands := report.retryCommands}).symm.trans ?_
     have two := congrArg Prod.snd call
     exact Prod.ext rfl two
+
+/-- What one budget says about the clock of the display. A lone input is never an event of the pointer. -/
+private theorem Budget.hears (b : Budget μ ρ) {before now : Kept lim} (saves : b.Saves rt last before now) :
+    now.2 = SecureAction.hearAll lim (b.prior rt).host.clock.now b.feed.raw before.2 ∧
+      SecureAction.anyLate lim (b.prior rt).host.route.gate (b.prior rt).host.clock.now b.feed.raw before.2 =
+        false := by
+  cases b with
+  | pointer late raw =>
+    obtain ⟨rfl,rfl⟩ := saves
+    have all : (Budget.pointer (μ := μ) (ρ := ρ) (Runtime.Native.late rt before.2 raw) raw).feed.raw = raw := by
+      cases raw <;> rfl
+    rw [all]
+    exact ⟨rfl,Runtime.Native.restrain_punctual rt before.2 raw⟩
+  | input stage i =>
+    have facts : now.2 = before.2 ∧ Aside i := by
+      cases stage with
+      | resize scale => obtain ⟨_,rfl,plain⟩ := saves; exact ⟨rfl,plain⟩
+      | direct => obtain ⟨rfl,plain⟩ := saves; exact ⟨rfl,plain⟩
+      | confirmation msg => obtain ⟨rfl,plain⟩ := saves; exact ⟨rfl,plain⟩
+    obtain ⟨same,plain⟩ := facts
+    have quiet : ∀ e ∈ (Budget.input stage i).feed.raw, SecureAction.isPress e = false ∧
+        ∀ n, SecureAction.reading n e = none := by
+      intro e mem
+      cases i with
+      | native raw =>
+        cases List.mem_singleton.mp mem
+        cases e with
+        | pointer q => exact (plain.2 q rfl).elim
+        | _ => exact ⟨rfl,fun _ => rfl⟩
+      | _ => cases mem
+    refine ⟨?_,SecureAction.anyLate_quiet fun e mem => (quiet e mem).1⟩
+    rw [same,SecureAction.hearAll,SecureAction.readings,
+      List.filterMap_eq_nil_iff.mpr fun e mem => (quiet e mem).2 _]
+    rfl
+
+/-- The backend knows exactly what the display said in all budgets, and no press in them was made before the
+rest of its target was over, as far as the stamps tell. -/
+theorem Recorded.punctual {startTime epoch : Instant} {calls : List (Call μ ρ)}
+    {r : State σ μ ε ρ lim × Output μ ε} {entries : List (Entry σ μ ε ρ lim)}
+    (run : Recorded p cfg mode startTime calls r epoch rt last entries) :
+    let seen := Runtime.Native.arrivals (entries.map (Entry.native mode p))
+    (kept r.1).2 = SecureAction.Arrival.replay lim (SecureAction.heard seen) ∧
+      SecureAction.Punctual lim seen := by
+  dsimp only
+  induction run with
+  | launch discovery _ ready _ =>
+    refine ⟨(discovery.first ready.running.active).1.unheard,SecureAction.Punctual.nil.snoc rfl⟩
+  | quiet _ _ _ silent ih => rw [silent.2]; exact ih
+  | @commit ops prior origin runtime report log call r selected result output _ _ made _ _ _ _ ih =>
+    obtain ⟨staged,_,_,_,⟨_,saves⟩,_,installed⟩ := made.installed
+    obtain ⟨known,punctual⟩ := ih
+    obtain ⟨hears,calm⟩ := selected.hears saves
+    rw [known] at hears calm
+    rw [List.map_append,List.map_singleton,Runtime.Native.arrivals,List.map_append,List.map_singleton]
+    refine ⟨?_,punctual.snoc calm⟩
+    refine (show (kept r.1).2 = (kept staged).2 from installed.heard).trans (hears.trans ?_)
+    exact SecureAction.hearAll_heard _ (Runtime.Native.Entry.arrived (Entry.native mode p ⟨runtime,report.retryCommands,selected,output⟩))
 
 /-- A clock reading that the running backend takes is one budget with this time, counted from the start of the
 window. -/
