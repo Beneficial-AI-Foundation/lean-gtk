@@ -1,4 +1,6 @@
 import LeanGtk.App.HistoryAdmission
+import LeanGtk.App.Hello
+import LeanGtk.Backend.X11.Scoped
 
 /-! # Clipboard reply channels (Plan.md §4.11 C-1, C-5, review/PLAN.md §2b)
 
@@ -59,5 +61,334 @@ def direct_paste_admission : Prop :=
     (o : WindowRoster.Owner) (ticket : Nat) (text : String),
     m.serializeClipboard = false → m.state.roster.owners ≠ [] → m.state.roster.live o = true →
     Windows.accept m (.pasted o ticket text) = .ok ({m with todo := [(o,.pasted ticket text)]},[])
+
+/-! ## Scoped transfers -/
+
+/-- PRIMARY SPEC
+C-1, C-5. In every state that a scoped host can reach from its real start, a
+reply ends only the transfer whose typed ID it names.
+
+* While an input is unfinished, and for every ID that is not the one in the
+  slot, nothing changes. A late or repeated reply is such a case, also when the
+  slot holds a newer transfer or a read has the same number as the write.
+* The reply for the slot frees it in every case. The commands that wait keep
+  their order, and a read that waits behind a write keeps its grant.
+* A delivery answers a read that was submitted once and is authorized at the
+  time of the reply. The text has exactly the received bytes, and it goes to the
+  field with that ticket or to the callback that the host registered at launch.
+* A confirmation belongs to a write that was submitted once and is authorized.
+* After a revocation, an expiry, a lost focus or a closed window the reply is
+  refused and queues no input. The whole state is that of a cancelled transfer.
+* A reply adds no submission. -/
+def scoped_reply : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (policy : Profile) (p : Program σ μ ε ρ)
+    (rc : Runtime.Config μ lim) (config : Scoped.Config μ) (mode : Runtime.Mode μ)
+    (s next : Scoped.Session policy σ μ ε ρ lim) reads writes now id terminal reply,
+    Scoped.Session.Reached policy p rc config mode s reads writes →
+    s.complete now id terminal = (next,reply) →
+    Scoped.Session.Reached policy p rc config mode next reads writes ∧
+    (s.machine.busy = true → reply = .busy ∧ next = s) ∧
+    (s.machine.busy = false → s.current.map Scoped.identity ≠ some id →
+      reply = .stale ∧ next = s) ∧
+    (s.machine.busy = false → ∀ c, s.current = some c → Scoped.identity c = id →
+      next.current = none ∧ next.machine.clipboard = none ∧
+      next.machine.waiting = s.machine.waiting ∧
+      (∀ serial, id = .write serial → next.reserved = s.reserved) ∧
+      (reply = .delivered ∨ next.machine.todo = []) ∧
+      (¬ s.Authorized now c → reply = .refused ∧ next = s.retire id)) ∧
+    (reply = .delivered → ∃ (c : Clipboard.Permissions.Candidate) (payload : Clipboard.Payload lim),
+      id = .read c.serial ∧ s.current = some c ∧ c ∈ reads ∧ s.Authorized now c ∧
+      (∃ index, s.position c = some (index+1)) ∧ terminal = .received payload.bytes ∧
+      ((∃ q, c.operation = .field q ∧
+          next.machine.todo = [(c.target.window,.pasted q.ticket payload.text)]) ∨
+       (∃ r, config.recipient = some r ∧ c.target = r.target ∧ c.operation = .application r.id ∧
+          next.machine.todo = [(c.target.window,.retry [⟨r.receive payload.text,none,none⟩])]))) ∧
+    (reply = .written → ∃ (c : Clipboard.Permissions.Candidate) (token : UserActivation)
+      (bytes : ByteArray), id = .write c.serial ∧ s.current = some c ∧ c ∈ writes ∧
+      s.Authorized now c ∧ (∃ index, s.position c = some (index+1)) ∧ terminal = .written ∧
+      c.operation = .write token bytes ∧ next.machine.todo = [])
+
+/-- SECONDARY SPEC
+C-5. A permitted transfer succeeds: after its submission, and as long as it is
+authorized, a field read delivers any valid text within the limit, and a write
+is confirmed. -/
+def scoped_reply_ready : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (policy : Profile)
+    (s : Scoped.Session policy σ μ ε ρ lim) now c index,
+    s.Authorized now c → s.position c = some (index+1) →
+    (∀ q (payload : Clipboard.Payload lim), c.operation = .field q →
+      (s.complete now (Scoped.identity c) (.received payload.bytes)).2 = .delivered) ∧
+    (∀ token bytes, c.operation = .write token bytes →
+      (s.complete now (Scoped.identity c) .written).2 = .written)
+
+/-! ## Scoped transfers on an X11 connection -/
+
+open X11.Multi (State Batch iteration)
+open X11.Multi.ScopedSlot (Launch Live Tied Crossed Log)
+open Clipboard.Permissions (Candidate)
+
+/-- PRIMARY SPEC
+C-1, C-5. At every point of every turn of a connection that started scoped, there is an exact log of
+the transfers that were handed to the wire. While a transfer waits for its result, the wire tag and
+the stored typed ID name the same entry, which is the submitted grant in the slot. If the wire has a
+command in progress, it is that of this grant: its window, its tag and, for a write, its bytes. -/
+def scoped_transport : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (b : Batch σ μ ε ρ lim), Live k b →
+    ∃ log : Log, Tied k b.1 log ∧
+      (b.1.awaiting = true → ∀ rt, b.1.runtime = some rt → ∃ c, (b.1.selectionTag,c) ∈ log ∧
+        b.1.transfer? = some (Scoped.identity c) ∧ Scoped.Submitted k.profile rt c ∧
+        ∀ wire x, b.1.session = some wire → wire.selections.occupant? = some x →
+          x.1 = c.target.window ∧ x.2.1 = b.1.selectionTag ∧
+          ∀ payload, x.2.2.2 = some payload → ∃ token, c.operation = .write token payload.bytes)
+
+/-- PRIMARY SPEC
+C-1, C-5. What one step of the backend can do to the transfers of a scoped connection (`Crossed`).
+A transfer is handed to a free wire only in the scoped branch, with a grant that is authorized at
+that moment. With an occupied wire the grant is checked again and waits under the same ID. A result
+ends exactly the grant that is logged under the tag of the result. No other step starts a transfer. -/
+def scoped_crossing : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (b : Batch σ μ ε ρ lim) r log,
+    Live k b → Tied k b.1 log → iteration b = .ok r →
+    ∃ log', Tied k r.value.1 log' ∧ log <+: log' ∧
+      ((¬ b.1.granting ∧ log' = log ∧ (r.value.1.awaiting = true → b.1.awaiting = true)) ∨
+        Crossed k b.1 log r.value.1 log')
+
+/-- SECONDARY SPEC
+C-5. A permitted transfer is sent. While the wire is occupied the grant keeps its place, and with a
+free wire that accepts the command it is submitted in one step under the current tag. -/
+def scoped_transport_ready : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Log)
+    wire rt (held bound : Scoped.Session k.profile σ μ ε ρ lim) (c : Candidate),
+    Tied k s log → s.awaiting = false → s.session = some wire → s.runtime = some rt →
+    Scoped.unpack? k.profile rt = some held →
+    held.prepare (s.now-s.epoch) = (bound,.selected c) → bound.Authorized (s.now-s.epoch) c →
+    bound.position c = some 0 →
+    bound.handoff (s.now-s.epoch) c (.start false) = (bound,.stalled) ∧
+    (wire.selections.available = true →
+      (∀ (m : Machine σ μ ε ρ lim) r, m.clipboard = some (c.target.window,r) → m.state = rt.state →
+        rt.clipboard = some (c.target.window,r) → ∃ w, s.submit wire m c.target.window r = .ok w) →
+      ∃ t, s.grant = .ok (t,{}) ∧ t.awaiting = true ∧ t.transfer? = some (Scoped.identity c) ∧
+        t.selectionTag = s.selectionTag)
+
+/-- PRIMARY SPEC
+C-1, C-5. What the clipboard slot, the start of a transfer and its end enforce, in every successful
+step at every point of every turn of a connection that started scoped.
+
+* **Start.** If a transfer starts, then the wire was free, the command in the slot was that of a
+  grant that was authorized at this moment, and its class is in the profile. `beginSelection` got
+  the window of the grant and the current tag, and accepted. The log has the grant under this tag.
+* **Backpressure.** While the wire is occupied nothing starts. The waiting grant is checked again.
+  Either it is still authorized, and then the slot, the wire and the tag stay as they are, or it is
+  refused, and its tag is used up.
+* **End.** A result ends the one transfer that the log has under the tag of the result, by the typed
+  ID that was stored at its start. That is so however often the slot was used before: every other
+  entry has another tag and another ID, and a result with another tag or owner makes the step fail.
+  Text arrives only for a grant that is still authorized, only as the bytes of this result, and only
+  at the field or callback of this grant. The application goes on from just that machine. After a
+  revocation it goes on from the machine of a cancelled transfer. -/
+def scoped_enforced : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (b : Batch σ μ ε ρ lim) r,
+    Live k b → iteration b = .ok r →
+    let s := b.1
+    let t := r.value.1
+    let now := s.now-s.epoch
+    ∃ log : Log, Tied k s log ∧
+      (s.awaiting = false → t.awaiting = true →
+        ∃ wire w m c receipt cap, ∃ held bound : Scoped.Session k.profile σ μ ε ρ lim,
+          s.session = some wire ∧ wire.selections.available = true ∧
+          s.runtime.bind (·.clipboard) = some (c.target.window,receipt) ∧
+          Scoped.matchesSlot c receipt = true ∧
+          s.runtime.bind (Scoped.unpack? k.profile) = some held ∧
+          held.prepare now = (bound,.selected c) ∧ bound.Authorized now c ∧
+          Capability.receipt receipt = some cap ∧ cap ∈ k.profile.policy.grants ∧
+          X11.Multi.beginSelection wire m c.target.window receipt s.selectionTag now = .ok w ∧
+          t.session = some w ∧ t.runtime = some m ∧ Scoped.Submitted k.profile m c ∧
+          t.selectionTag = s.selectionTag ∧ t.transfer? = some (Scoped.identity c) ∧
+          Tied k t (log ++ [(s.selectionTag,c)])) ∧
+      (s.awaiting = false → ∀ wire, s.session = some wire → wire.selections.available = false →
+        t.awaiting = false ∧ Tied k t log ∧ (s.granting →
+          t.selectionTag = s.selectionTag+1 ∨
+          t.selectionTag = s.selectionTag ∧ t.session = s.session ∧
+            t.runtime.bind (·.clipboard) = s.runtime.bind (·.clipboard) ∧
+            ∃ c, ∃ bound again : Scoped.Session k.profile σ μ ε ρ lim, bound.Authorized now c ∧
+              t.runtime = some bound.pack ∧ Scoped.unpack? k.profile bound.pack = some again ∧
+              again.current = some c)) ∧
+      (s.awaiting = true → s.granting →
+        ∃ wire w answer c reply, ∃ held next : Scoped.Session k.profile σ μ ε ρ lim,
+          s.session = some wire ∧ wire.takeSelection = some (answer,w) ∧
+          answer.tag = s.selectionTag ∧ answer.owner = c.target.window ∧ (answer.tag,c) ∈ log ∧
+          (∀ x ∈ log, x ≠ (answer.tag,c) →
+            x.1 ≠ answer.tag ∧ Scoped.identity x.2 ≠ Scoped.identity c) ∧
+          s.transfer? = some (Scoped.identity c) ∧
+          s.runtime.bind (Scoped.unpack? k.profile) = some held ∧
+          held.complete now (Scoped.identity c) (X11.Multi.terminal answer.result) = (next,reply) ∧
+          X11.Multi.ScopedSlot.Onward k next.pack t ∧
+          t.awaiting = false ∧ t.selectionTag = s.selectionTag+1 ∧ Tied k t log ∧
+          (¬ held.Authorized now c → reply = .refused ∧ next = held.retire (Scoped.identity c)) ∧
+          (reply = .refused → next.machine.todo = []) ∧
+          (reply = .written → next.machine.todo = [] ∧ held.Authorized now c ∧
+            answer.result = .ok .owned) ∧
+          (reply = .delivered → held.Authorized now c ∧
+            ∃ got payload : Clipboard.Payload lim, answer.result = .ok (.text got) ∧
+              payload.bytes = got.bytes ∧
+              ((∃ q, c.operation = .field q ∧
+                  next.machine.todo = [(c.target.window,.pasted q.ticket payload.text)]) ∨
+               (∃ to, k.config.recipient = some to ∧ c.target = to.target ∧
+                  c.operation = .application to.id ∧ next.machine.todo =
+                    [(c.target.window,.retry [⟨to.receive payload.text,none,none⟩])]))) ∧
+          (reply = .delivered ∨ reply = .written ∨ reply = .refused))
+
+/-! ## The restricted launch -/
+
+open X11.Multi (startProfile startRestricted Turns Before Authority.Slot Authority.Report
+  Authority.BatchAllowed)
+
+/-- PRIMARY SPEC
+C-0, C-1. The restricted X11 launch keeps to its profile, also where every transfer has its own
+grant. The host may set its pacing switches first, and then any turns run.
+
+* The launch itself reports nothing. Every later report, and the slot, has only requests of granted
+  classes, at every point of every turn, also in a turn that fails later.
+* A transfer in progress belongs to a granted clipboard class. So a program without these classes
+  never has one, and the backend refuses to submit any command for it.
+* The class-only launch is the one that `profile_handoff_allowed` is about. -/
+def scoped_launch : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ lim)
+    (name data : ByteArray) (now : Instant),
+    startProfile k.profile .classOnly k.program cfg name data k.mode now =
+      startRestricted k.profile k.program cfg name data k.mode now ∧
+    ∀ (s : State σ μ ε ρ lim) out,
+      startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (s,out) →
+      out.outputs = #[] ∧
+      ∀ shared paced latched reports t,
+        Turns (((s.share shared).pace paced).latch latched) reports t →
+        t.profile? = some k.profile ∧ Authority.Slot k.profile t ∧
+        (∀ a ∈ reports, Authority.Report k.profile a) ∧
+        ∀ i b, Before t i b → Authority.BatchAllowed k.profile b ∧
+          (b.1.awaiting = true → ∃ rt o r cap, b.1.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+            Capability.receipt r = some cap ∧ cap ∈ k.profile.policy.grants ∧
+            cap ∈ [Capability.clipboardRead,.clipboardWrite,.fieldPaste]) ∧
+          ((∀ cap ∈ [Capability.clipboardRead,.clipboardWrite,.fieldPaste],
+              cap ∉ k.profile.policy.grants) →
+            b.1.awaiting = false ∧ ∀ wire rt o r w, b.1.submit wire rt o r ≠ .ok w)
+
+/-- PRIMARY SPEC
+C-1. A scoped budget keeps the protected order of the class-only budget. After the input, the same
+code drains the commands and publishes, for the profile without the two read classes, so that
+everything proved about it holds here too (`Scheduled`). One action comes last. It leaves the
+commands and inputs that wait. It puts a read in the slot only if the slot is empty and no command
+waits, and only the read that the host reserved. The report gets at most one refusal more, for the
+window of that read. -/
+def scoped_commands : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (policy : Profile) (p : Program σ μ ε ρ)
+    (s : Scoped.Session policy σ μ ε ρ lim) (mode : Runtime.Mode μ),
+    ∃ staged portion r, Scoped.stageInput s p mode = (staged,portion) ∧
+      r = History.afterStage (some (Scoped.commands policy)) mode p (staged.machine,portion) ∧
+      History.Scheduled
+        (History.beforeOutput (some (Scoped.commands policy)) mode p (staged.machine,portion)) r ∧
+      let done := Scoped.resume p s mode
+      done.1.machine.waiting = r.1.waiting ∧ done.1.machine.todo = r.1.todo ∧
+      (done.1.machine.clipboard = r.1.clipboard ∨
+        r.1.clipboard = none ∧ r.1.waiting = [] ∧ ∃ c receipt, staged.reserved = some c ∧
+          done.1.machine.clipboard = some (c.target.window,receipt)) ∧
+      (done.2 = r.2 ∨ ∃ c, staged.reserved = some c ∧ ∃ cap,
+        done.2 = {r.2 with records := r.2.records.push (c.target.window,denial (reason cap))})
+
+/-- SECONDARY SPEC
+C-0. The restricted greeting starts with the standard access of its profile, which has no read at
+all. It sends the 12-byte setup of the anonymous connection, and its first turn succeeds under every
+pacing setting of the host. -/
+def scoped_hello_startup : Prop :=
+  ∀ (fonts : LayoutFonts .default) (paced latched : Bool),
+    let cfg : X11.Backend.Config (Update Bool) .default :=
+      {startup := {title := "",size := ⟨320,240⟩,xsettings := true,xkb := true},fonts}
+    (Scoped.Config.standard (μ := Update Bool) Hello.profile).reads = .deny ∧
+    ∃ s out t next,
+      startProfile Hello.profile (.scoped (.standard Hello.profile)) Hello.program cfg {} {}
+        .ordinary 0 = .ok (s,out) ∧
+      out.display.size = 12 ∧ out.outputs = #[] ∧
+      X11.Multi.step (((s.share false).pace paced).latch latched) .pump = .ok (t,next) ∧
+      t.profile? = some Hello.profile ∧ t.runtime = none ∧ next.readLimit > 0
+
+/-! ## The whole run of the host -/
+
+section ScopedHost
+
+open Driver Driver.XHost Driver.Posix
+
+/-- PRIMARY SPEC
+C-1, C-5. After any returning turns of the host from a real scoped start, however often the
+clipboard slot was used again, one log has the wire tag and the grant of every transfer that was
+handed to the wire, in order.
+
+* Later turns only append to the log.
+* No tag and no typed ID is in it twice, so each of the two names one transfer, with its window, its
+  gesture and, for a write, its bytes.
+* The log is that of the application: its submitted reads and writes are those of a run of the
+  scoped session from its real start.
+* A transfer in progress is the entry with the current tag, its typed ID is the stored one, and it
+  is the submitted grant in the slot. The wire works on nothing else.
+* With no transfer in progress no ID is stored, and the current tag is new. -/
+def scoped_history : Prop :=
+  ∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (earlier current : Batch β σ μ ε ρ),
+    startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (s,out) →
+    Batch.Reached stop ⟨loop,((s.share shared).pace paced).latch latched,out⟩ earlier →
+    Batch.Reached stop earlier current →
+    ∃ before log : Log, Tied k earlier.display before ∧ Tied k current.display log ∧ before <+: log ∧
+      (∀ x ∈ log, ∀ y ∈ log, (x.1 = y.1 → x = y) ∧ (Scoped.identity x.2 = Scoped.identity y.2 → x = y)) ∧
+      (∀ rt, current.display.runtime = some rt →
+        ∃ rc, Scoped.Stored k.profile k.program rc k.config k.mode rt log.reads log.writes) ∧
+      (current.display.awaiting = true → ∃ rt c, current.display.runtime = some rt ∧
+        (current.display.selectionTag,c) ∈ log ∧
+        current.display.transfer? = some (Scoped.identity c) ∧ Scoped.Submitted k.profile rt c ∧
+        ∀ wire x, current.display.session = some wire → wire.selections.occupant? = some x →
+          x.1 = c.target.window ∧ x.2.1 = current.display.selectionTag ∧
+          ∀ payload, x.2.2.2 = some payload → ∃ token, c.operation = .write token payload.bytes) ∧
+      (current.display.awaiting = false → current.display.transfer? = none ∧
+        ∀ x ∈ log, x.1 < current.display.selectionTag)
+
+/-- PRIMARY SPEC
+C-0, C-1. The first byte of a scoped clipboard write. `x11_claim_write_history` is about the other
+launches, and this is the same for a scoped one. A batch that sets the owner of the clipboard ends
+with that one request, and:
+
+* A write that reports a count either stops before the request or comes from the guarded writer.
+* At the first byte every report, also one of zero bytes, has its own sample of the clock, which the
+  current grant permits (`Granted`): its bytes, its live window, its gesture within the deadline.
+* When bytes of the request are already sent, an earlier turn of the same batch had such an approved
+  report of more than zero bytes at the first byte.
+* A request that was replaced came from a denied sample, and its bytes were never sent. -/
+def scoped_first_byte : Prop :=
+  ∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (current : Batch β σ μ ε ρ),
+    startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (s,out) →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share shared).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current →
+    ∃ log : Log, Tied k current.display log ∧
+      (∀ f, current.out.claim = some f →
+        let Report := WriteReport (current.packet f) (current.loop.off-f.offset)
+          (current.display.permitClaim f)
+        f.offset < current.out.display.size ∧
+        (∃ caps window selection time,
+          (X11.Wire.WindowRequest.setSelectionOwner window selection time).encode .default caps =
+            .ok (current.packet f)) ∧
+        (∀ n, current.loop.off < current.out.display.size → current.Wrote n →
+          current.loop.off < f.offset ∧ current.loop.off + n ≤ f.offset ∨
+          f.offset ≤ current.loop.off ∧ ∃ r : Report, r.count = n) ∧
+        (current.loop.off = f.offset → ∀ r : Report, ∃ sample, r.sample = some sample ∧
+          Batch.Granted k log current f sample) ∧
+        (f.offset < current.loop.off → ∃ start, Batch.Begins stop initial current start f ∧
+          ∃ sample count, 0 < count ∧ f.offset + count ≤ current.loop.off ∧
+            Batch.Granted k log start f sample)) ∧
+      ∀ serial, current.out.withdrawn = some serial →
+        ∃ start f sample, Batch.Reached stop initial start ∧ start.out.claim = some f ∧
+          f.serial = serial ∧ start.loop.off = f.offset ∧
+          start.display.permitClaim f sample = false ∧ current.display = start.display ∧
+          current.out = start.out.withdraw f ∧ current.out.claim = none ∧
+          current.out.display.size = start.out.display.size ∧
+          current.out.display.extract 0 f.offset = start.out.display.extract 0 f.offset
+
+end ScopedHost
 
 end LeanGtk.Spec

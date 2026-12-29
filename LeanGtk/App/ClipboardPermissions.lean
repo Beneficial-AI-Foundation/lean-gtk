@@ -1337,6 +1337,28 @@ theorem Run.readSlot (run : Run μ lim s log) {r : Commands.Receipt μ ε}
       cases result
       exact .inl ⟨q,by simp [Grant.candidate,delivery,Delivery.operation],rfl⟩
 
+/-- A read slot only ever asks for a class that the profile grants. -/
+theorem State.readSlot_class {r : Commands.Receipt μ ε} (made : s.readSlot ctx rt = some r) :
+    (Capability.fieldPaste ∈ ctx.policy.grants ∧ ∃ ticket, r = .paste ticket) ∨
+    (Capability.clipboardRead ∈ ctx.policy.grants ∧
+      ∃ receive, r = ⟨.announce "",.clipboardRead receive⟩) := by
+  simp [State.readSlot,Option.bind_eq_some_iff,guard] at made
+  obtain ⟨g,slot,⟨_,check⟩,result⟩ := made
+  obtain ⟨_,_,_,_,_,perm,_⟩ := checked check
+  have granted {cap : Capability} (ok : (ctx.policy.check cap).isOk = true) : cap ∈ ctx.policy.grants := by
+    unfold Capability.Policy.check at ok
+    split at ok
+    · assumption
+    · contradiction
+  split at result <;> try contradiction
+  all_goals
+    rename_i delivery
+    cases result
+    simp only [Grant.candidate,delivery,Delivery.operation,Context.permits,Context.live,
+      Bool.and_eq_true] at perm
+  · exact .inr ⟨granted perm.2,_,rfl⟩
+  · exact .inl ⟨granted perm.2,_,rfl⟩
+
 /-- Retire the exact deferred serial without leaving a reservation that
 could block the next live gesture. -/
 theorem State.retireRead (held : s.readCandidate = some c) :
@@ -1394,5 +1416,175 @@ theorem State.copy_slot {ledger : Activation.State} {request : Commands.Request 
     rw [(Clipboard.write_ok _ _ _ _ h).2] at bytes
     rw [bytes]
     rfl
+
+
+/-! ## Authorities carried with a window machine -/
+
+/-- The two authorities of a scoped window host and its fixed settings. A
+transport that stores only the window machine carries them in this record.
+It gives no access to a grant: a `State` can only come from `State.initial`
+and the checked transitions, whoever holds the record. -/
+structure Vault (μ : Type) (lim : Limits) where
+  reads : Reads
+  endpoint : Nat
+  recipient : Option (Recipient μ)
+  authority : State μ lim
+  writes : State μ lim
+
+/-! ## Terminal replies -/
+
+variable {msg : μ} {q : Route.Pasting} {payload : Payload lim}
+
+/-- The submitted request behind a reply is the exact reservation in the
+slot. A host with two authorities uses this to name the bank that answered. -/
+theorem State.complete_holds
+    (done : s.complete ctx route serial terminal = (next,answer))
+    (delivered : answer ≠ .ignored) (permitted : answer ≠ .refused) :
+    ∃ c index, s.holds c ∧ c.serial = serial ∧ s.position serial = some (index+1) ∧
+      s.check ctx route c = true := by
+  obtain ⟨g,slot,rfl,pos,check,_⟩ := answer_ok done delivered permitted
+  refine ⟨g.candidate,s.cursor - 1,⟨g,slot,rfl⟩,rfl,?_,check⟩
+  rw [show s.position g.serial = some s.cursor from position_of slot,Nat.sub_add_cancel pos]
+
+/-- A field answer names the ticket of the held grant and carries the
+validated text of these exact bytes. -/
+theorem State.complete_paste
+    (done : s.complete ctx route serial terminal = (next,.paste q payload)) (held : s.holds c) :
+    c.operation = .field q ∧ terminal = .received payload.bytes := by
+  obtain ⟨g,slot,_,_,_,answer⟩ := answer_ok done (by nofun) (by nofun)
+  obtain ⟨g',slot',rfl⟩ := held
+  cases Option.some.inj (slot.symm.trans slot')
+  unfold Delivery.answer at answer
+  repeat' split at answer
+  all_goals try contradiction
+  cases answer
+  rename_i bytes _ _ address decoded
+  exact ⟨by simp [Grant.candidate,address,Delivery.operation],by rw [decode_bytes _ _ decoded]⟩
+
+/-- An application answer belongs to a held application grant. -/
+theorem State.complete_message
+    (done : s.complete ctx route serial terminal = (next,.message msg)) (held : s.holds c) :
+    ∃ id bytes, c.operation = .application id ∧ terminal = .received bytes := by
+  obtain ⟨g,slot,_,_,_,answer⟩ := answer_ok done (by nofun) (by nofun)
+  obtain ⟨g',slot',rfl⟩ := held
+  cases Option.some.inj (slot.symm.trans slot')
+  unfold Delivery.answer at answer
+  repeat' split at answer
+  all_goals try contradiction
+  rename_i bytes _ r address _ _ _
+  exact ⟨r.id,bytes,by simp [Grant.candidate,address,Delivery.operation],rfl⟩
+
+/-- An acknowledgement belongs to a held write. -/
+theorem State.complete_written
+    (done : s.complete ctx route serial terminal = (next,.written)) (held : s.holds c) :
+    terminal = .written ∧ ∃ token bytes, c.operation = .write token bytes := by
+  obtain ⟨g,slot,_,_,_,answer⟩ := answer_ok done (by nofun) (by nofun)
+  obtain ⟨g',slot',rfl⟩ := held
+  cases Option.some.inj (slot.symm.trans slot')
+  unfold Delivery.answer at answer
+  repeat' split at answer
+  all_goals try contradiction
+  rename_i token p address
+  exact ⟨rfl,token,p.bytes,by simp [Grant.candidate,address,Delivery.operation]⟩
+
+/-- A submitted and still authorized field transfer accepts its text. -/
+theorem State.complete_field (held : s.holds c) (sent : s.position c.serial = some (index+1))
+    (live : s.check ctx route c = true) (op : c.operation = .field q) :
+    (s.complete ctx route c.serial (.received payload.bytes)).2 = .paste q payload := by
+  obtain ⟨g,slot,rfl⟩ := held
+  have cursor : 0 < s.cursor := by
+    have := (position_of slot).symm.trans sent
+    simp at this
+    omega
+  have addr : g.delivery = .field q := by
+    cases d : g.delivery <;> simp [Grant.candidate,d,Delivery.operation] at op ⊢
+    exact op
+  have whole : Clipboard.decode lim payload.bytes = .ok payload := by
+    simp [Clipboard.decode,payload.bounded,payload.valid]
+  have same : g.candidate.serial = g.serial := rfl
+  simp only [State.complete,State.answer,slot,same,cursor,live,and_self,↓reduceIte,ne_eq,
+    not_true_eq_false,addr,Delivery.answer,whole]
+
+/-- A submitted and still authorized write accepts its acknowledgement. -/
+theorem State.complete_write {token : UserActivation} {bytes : ByteArray} (held : s.holds c)
+    (sent : s.position c.serial = some (index+1))
+    (live : s.check ctx route c = true) (op : c.operation = .write token bytes) :
+    (s.complete ctx route c.serial .written).2 = .written := by
+  obtain ⟨g,slot,rfl⟩ := held
+  have cursor : 0 < s.cursor := by
+    have := (position_of slot).symm.trans sent
+    simp at this
+    omega
+  cases d : g.delivery <;> simp [Grant.candidate,d,Delivery.operation] at op
+  have same : g.candidate.serial = g.serial := rfl
+  simp only [State.complete,State.answer,slot,same,cursor,live,and_self,↓reduceIte,ne_eq,
+    not_true_eq_false,d,Delivery.answer]
+
+/-! The recipient is a decision of the host at the start. No transition replaces it. -/
+
+theorem State.registered_initial (recipient : Option (Recipient μ)) (r : Recipient μ) :
+    (State.initial (lim := lim) recipient).registered r ↔ recipient = some r := Iff.rfl
+
+private theorem offer_registered {issued deadline : Instant} {d : Delivery μ lim}
+    (made : s.offer ctx issued deadline d = some (next,c)) (r : Recipient μ) :
+    next.registered r ↔ s.registered r := by
+  simp [State.offer,guard] at made
+  split at made <;> try contradiction
+  cases made
+  exact Iff.rfl
+
+theorem State.registered_receive (s : State μ lim) (ctx : Context) (p : Program σ μ ε ρ)
+    (rt : Runtime.State σ μ lim) (raw : RawEvent) (r : Recipient μ) :
+    (s.after (s.receiveNative ctx p rt raw).2).registered r ↔ s.registered r := by
+  cases made : (s.receiveNative ctx p rt raw).2 with
+  | none => exact Iff.rfl
+  | some pair =>
+    obtain ⟨next,c⟩ := pair
+    show next.registered r ↔ _
+    simp only [State.receiveNative,State.read,bind] at made
+    repeat' split at made
+    all_goals try contradiction
+    all_goals simp only [Option.bind_eq_some_iff] at made
+    all_goals first
+      | contradiction
+      | (obtain ⟨_,_,made⟩ := made; exact offer_registered made r)
+      | (obtain ⟨_,_,_,_,made⟩ := made; exact offer_registered made r)
+      | (obtain ⟨_,_,made⟩ := made; contradiction)
+
+theorem State.registered_refuse (s : State μ lim) (serial : Nat) (r : Recipient μ) :
+    (s.refuse serial).registered r ↔ s.registered r := by
+  unfold State.refuse
+  split <;> exact Iff.rfl
+
+theorem State.registered_handoff {rt : Runtime.State σ μ lim} {out : Action}
+    (step : s.handoffInput ctx rt c a = (next,out)) (r : Recipient μ) :
+    next.registered r ↔ s.registered r := by
+  unfold State.handoffInput State.handoff at step
+  repeat' split at step
+  all_goals cases step; exact Iff.rfl
+
+/-- A checked grant that was not submitted goes out when the transport is free, and waits otherwise. -/
+theorem State.handoff_ready (held : s.holds c) (fresh : s.position c.serial = some 0)
+    (check : s.check ctx route c = true) :
+    s.handoff ctx route c (.start false) = (s,.stalled) ∧
+    ∃ next, s.handoff ctx route c (.start true) = (next,.submit c) := by
+  obtain ⟨g,slot,rfl⟩ := held
+  have zero : s.cursor = 0 := by
+    have := position_of slot
+    exact Option.some.inj (this.symm.trans fresh)
+  unfold State.handoff
+  simp [slot,check,zero]
+
+/-- A held grant stays through every later native input. No gesture can replace it. -/
+theorem State.receive_held (held : s.holds c) (ctx : Context) (p : Program σ μ ε ρ)
+    (rt : Runtime.State σ μ lim) (raw : RawEvent) :
+    s.after (s.receiveNative ctx p rt raw).2 = s := by
+  obtain ⟨g,slot,_⟩ := held
+  have none : (s.receiveNative ctx p rt raw).2 = none := by
+    simp only [State.receiveNative,State.read,bind]
+    repeat' split
+    all_goals simp [State.offer,guard,slot]
+  rw [none]
+  rfl
 
 end LeanGtk.Clipboard.Permissions

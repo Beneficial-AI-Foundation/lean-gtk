@@ -6,9 +6,11 @@ def App.run {σ μ ρ : Type} (p : Program σ μ Empty ρ) (cfg : Driver.Config 
   return (← Driver.run p cfg).code
 
 /-- Launch with a fixed application profile on Linux X11. Use bundled fonts
-and set `sharedMemory := false`. See `Driver.runRestricted` for host grants. -/
+and set `sharedMemory := false`. By default every clipboard transfer needs its own grant.
+See `Driver.runRestricted` for host grants and for `access`. -/
 def App.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
-    (p : Program σ μ Empty ρ) (cfg : Driver.Config) : IO UInt32 :=
-  return (← Driver.runRestricted profile p cfg).code
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config)
+    (access : Windows.Restricted.Scoped.Access μ := .scoped (.standard profile)) : IO UInt32 :=
+  return (← Driver.runRestricted profile p cfg access).code
 
 end LeanGtk

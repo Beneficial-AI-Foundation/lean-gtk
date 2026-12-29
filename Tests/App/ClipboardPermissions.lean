@@ -475,6 +475,72 @@ private def scopedExpiry (font : Face lim) : Bool := Id.run do
     active.position c == some 1 && dead.position c == none && dead.machine.clipboard.isNone &&
     late.machine.clipboard.isNone && late.reserved.isNone && renewed.position fresh == some 1
 
+/-- Replies are matched by the typed ID. The write and the deferred read share a serial, so a
+completion that compares only the serial fails here, and so does one that takes any reply for
+the slot, that forgets the deferred read, or that skips the check at the time of the reply. -/
+private def scopedReply (font : Face lim) : Bool := Id.run do
+  let .ok profile := grants | return false
+  let (_,some token) := Activation.State.initial.observe ⟨.key tab,false⟩ | return false
+  let p := {program with update := fun m _ => if m == "go" then
+    ("",[.clipboardWrite token "a",.clipboardWrite token "b",.announce "tail"]) else (m,[])}
+  let answer := Terminal.received (Utf8.encode "aé")
+  let .ok (s,_) := Scoped.start profile p (config font) fields | return false
+  let .ok (focused,_) := Scoped.step p s focus | return false
+  let .ok (writing,_) := Scoped.step p focused (.service address.window "go") | return false
+  let .ok (waiting,_) := Scoped.step p writing gesture | return false
+  let some read := waiting.reserved | return false
+  let (bound,.selected copy) := waiting.prepare 0 | return false
+  let id := Scoped.identity copy
+  let (_,.refused) := bound.complete 0 id .written | return false
+  let (sent,.submit _) := bound.handoff 0 copy (.start true) | return false
+  let (same,.stale) := sent.complete 0 (Scoped.identity read) .written | return false
+  let (same,.stale) := same.complete 0 (.write (copy.serial+1)) .written | return false
+  let (_,.refused) := same.complete 0 id answer | return false
+  let (_,.refused) := same.complete 0 id .failed | return false
+  let (free,.written) := same.complete 0 id .written | return false
+  let (free,.stale) := free.complete 0 id .written | return false
+  let [(_,.clipboardWrite _ "b"),(_,.announce "tail")] := free.machine.waiting | return false
+  let (another,later) := Scoped.resume p free
+  let #[(_,⟨.announce "tail",.announce "tail"⟩)] := later.records | return false
+  let (second,.selected b) := another.prepare 1 | return false
+  let (active,.submit _) := second.handoff 1 b (.start true) | return false
+  let (active,.stale) := active.complete 1 id .written | return false
+  let (failed,.refused) := active.complete 1 (Scoped.identity b) .failed | return false
+  let (reading,_) := Scoped.resume p failed
+  let (reader,.selected q) := reading.prepare 2 | return false
+  let (early,.refused) := reader.complete 2 (Scoped.identity q) answer | return false
+  let (ready,.submit _) := reader.handoff 2 q (.start true) | return false
+  let (ready,.stale) := ready.complete 2 id answer | return false
+  let paste := Scoped.identity q
+  let late := lim.activationWindow+1
+  let (dead,.refused) := ready.complete late paste answer | return false
+  let (dead,.stale) := dead.complete late paste answer | return false
+  let some w := dead.machine.state.windows[address.window]? | return false
+  let (bad,.refused) := ready.complete 2 paste (.received ⟨#[0xff]⟩) | return false
+  let (done,.delivered) := ready.complete 2 paste answer | return false
+  let (done,.busy) := done.complete 2 paste answer | return false
+  let (last,_) := Scoped.resume p done
+  let (last,.stale) := last.complete 2 paste answer | return false
+  return same.position copy == some 1 && decide (free.reserved = some read ∧ q = read) &&
+    decide (failed.reserved = some read) && active.position b == some 1 &&
+    early.machine.state.model == "" && early.reserved.isNone && early.machine.todo.isEmpty &&
+    dead.machine.todo.isEmpty && dead.reserved.isNone && w.host.route.pasting.isNone &&
+    bad.machine.todo.isEmpty && bad.reserved.isNone &&
+    last.machine.state.model == "aé" && last.machine.clipboard.isNone && last.reserved.isNone
+
+/-- An application reply reaches only the callback that the host registered. -/
+private def scopedCallback (font : Face lim) : Bool := Id.run do
+  let .ok profile := grants | return false
+  let cfg : Scoped.Config String :=
+    ⟨.application,address.endpoint,some ⟨address,41,fun text => "registered " ++ text⟩⟩
+  let .ok (s,_) := Scoped.start profile program (config font) cfg | return false
+  let .ok (next,_) := Scoped.step program s gesture | return false
+  let (bound,.selected c) := next.prepare 0 | return false
+  let (active,.submit _) := bound.handoff 0 c (.start true) | return false
+  let (done,.delivered) := active.complete 0 (Scoped.identity c) (.received (Utf8.encode "text"))
+    | return false
+  return (Scoped.resume program done).1.machine.state.model == "registered text"
+
 /-- Binding, handoff, continuations and cleanup in the host protocol. -/
 def suite : Suite where
   name := "app.clipboardPermissions"
@@ -499,6 +565,8 @@ def suite : Suite where
     let o ← expect "window deferred read expires behind ordered writes" (scopedBlocked font)
     let p ← expect "ordered writes, deferred field and disjoint IDs" (scopedWrites font)
     let q ← expect "window stall, stale identity, expiry and renewal" (scopedExpiry font)
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q
+    let r ← expect "window replies by typed ID, ordered suffix, revocation" (scopedReply font)
+    let t ← expect "window application callback" (scopedCallback font)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t
 
 end Tests.App.ClipboardPermissions

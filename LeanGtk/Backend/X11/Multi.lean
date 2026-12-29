@@ -197,6 +197,10 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private clipboardTag : Nat := 0
   private submitted : Bool := false
   private claimFrame : Option ClaimFrame := none
+  /-- The typed ID of the scoped transfer behind `clipboardTag`, from its submission to its reply. -/
+  private transferId : Option Windows.Restricted.Scoped.TransferId := none
+  /-- When a scoped transfer last found the wire occupied. Its grant is checked once per instant. -/
+  private stalledAt : Option Instant := none
   private driveDrops : Bool := false
   private repairDrops : Bool := false
   private stopped : Bool := false
@@ -276,6 +280,10 @@ def State.timed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ li
     let (v,drive) := v.clock time
     ({s with vsync := some v},{rt with drive})
 
+/-- The typed ID of the scoped transfer that waits for its result. -/
+def State.transfer? (s : State σ μ ε ρ lim) : Option Windows.Restricted.Scoped.TransferId :=
+  s.transferId
+
 /-- When the application needs a clock reading. While the display leads, its clock replaces the
 frame deadlines of the runtime. -/
 def State.wake (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) : Option Instant :=
@@ -326,7 +334,8 @@ private def State.stop (s : State σ μ ε ρ lim) (lost : Bool) : State σ μ �
   {s with
     inputs := if s.ime.isSome then [] else s.inputs,ime := none,tick := false
     stopped := true,lost := s.lost || lost,inspect := false,reader := Reader.ofBytes .empty "X11"
-    actions := [],remaining := 0,submitted := false,transfer := none
+    actions := [],remaining := 0,submitted := false,transferId := none,transfer := none
+    clipboardTag := s.clipboardTag + 1
     runtime := s.runtime.map fun rt => {rt with clipboard := none}
     session := s.session.map fun w => {w with client := w.client.close,drops := {},selections := w.selections.disconnect}
     exitCode := if s.runtime.isNone then some 1 else s.exitCode}
@@ -451,7 +460,11 @@ private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ
     else s.ime.map (·.sync rt.state)
   let next := {s with runtime := some rt,exitCode := out.exit,ime,pointer := s.point out.pointers}
   if out.exit.isSome then
-    return {next with inputs := [],actions := [],submitted := false,runtime := some {rt with clipboard := none}}
+    return {next with
+      inputs := [],actions := [],submitted := false,transferId := none
+      -- A transfer that the end cuts off keeps its tag for itself.
+      clipboardTag := if s.submitted then s.clipboardTag + 1 else s.clipboardTag
+      runtime := some {rt with clipboard := none}}
   if s.stopped then return next
   let next ← next.arm rt
   lim.check .eventQueue (out.removed.length + out.added.length)
@@ -502,7 +515,7 @@ def State.ahead (s : State σ μ ε ρ lim) : Bool :=
 
 private inductive Work where
   | filter | inputPump | waitInput
-  | fill | attach | pace | settingsWrite | write | selectionWrite | dropWrite | dropDrive | cursorWrite | clipboard | read | ahead | launch | runtime | stage | shutdown | idle
+  | fill | attach | pace | settingsWrite | write | selectionWrite | dropWrite | dropDrive | cursorWrite | clipboard | grant | read | ahead | launch | runtime | stage | shutdown | idle
   deriving DecidableEq
 
 private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
@@ -536,7 +549,12 @@ private def State.work (s : State σ μ ε ρ lim) : Work := Id.run do
   if rt.busy then return .runtime
   if s.repairDrops || s.driveDrops then return .dropDrive
   if rt.clipboard.isSome then
-    if s.submitted then
+    -- A scoped transfer is also visited while the wire is occupied, to drop a lapsed grant.
+    if rt.scope.isSome then
+      if s.submitted then
+        if wire.selections.completion.isSome then return .grant
+      else if wire.selections.available || s.stalledAt != some s.now then return .grant
+    else if s.submitted then
       if wire.selections.completion.isSome then return .clipboard
     else if wire.selections.available then return .clipboard
   if s.tick || s.ime.any (·.delivering) then return .runtime
@@ -822,6 +840,243 @@ def State.clipboard (s : State σ μ ε ρ lim) :
   let next := {s with session := some wire,submitted := false,clipboardTag := s.clipboardTag + 1}
   return (← next.commit rt out,out)
 
+/-! ### Scoped transfers
+
+The slot of a scoped session has a grant with a typed ID. `clipboardTag` names the transaction on
+the wire and `transferId` names the grant that it was submitted for. The two are set together and
+end together.
+-/
+
+/-- What the wire reports, for the grant protocol. A list of formats answers no transfer. -/
+def terminal : Result (SelectionWire.Value lim) → Clipboard.Permissions.Terminal
+  | .ok (.text payload) => .received payload.bytes
+  | .ok .owned => .written
+  | .ok (.targets _) | .error _ => .failed
+
+/-- The reason in a refusal: that of the wire, or the fixed one of the class. It has no payload. -/
+def refusal (r : Commands.Receipt μ ε) : Result (SelectionWire.Value lim) → Error
+  | .error e => e
+  | .ok _ => Windows.Restricted.reason ((Capability.receipt r).getD .clipboardRead)
+
+/-- After a transfer ended, let the application go on with its next command. The wire tag and the
+typed ID retire together. A refusal is reported without the command. -/
+private def State.settle (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
+    (rt : Windows.Machine σ μ ε ρ lim) (o : Owner) (failed : Option Error) :
+    Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
+  let (rt,out) := s.resume rt
+  let out := match failed with
+    | none => out
+    | some e => {out with records := #[(o,Windows.Restricted.denial e)] ++ out.records}
+  let next := {s with
+    session := some wire,submitted := false,clipboardTag := s.clipboardTag + 1
+    transferId := none,stalledAt := none}
+  return (← next.commit rt out,out)
+
+/-- One step for a scoped transfer. A new one is submitted only by its grant, in the same step as
+the wire command. With an occupied wire it waits, and its grant is checked again. A result ends the
+transfer with the ID that was stored at submission, never the one that is in the slot by now. -/
+def State.grant (s : State σ μ ε ρ lim) :
+    Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
+  let some wire := s.session | throw (.protocol "X11" "missing selection session")
+  let some rt := s.runtime | throw (.protocol "X11" "missing clipboard runtime")
+  let some (o,r) := rt.clipboard | throw (.protocol "X11" "missing clipboard command")
+  let some cfg := s.profile? | throw (.protocol "X11" "scoped clipboard without a profile")
+  let some held := Windows.Restricted.Scoped.unpack? cfg rt
+    | throw (.protocol "X11" "missing clipboard scope")
+  let now := s.now-s.epoch
+  if s.submitted then
+    let some (c,w) := wire.takeSelection | throw (.protocol "X11" "missing selection response")
+    if c.owner != o || c.tag != s.clipboardTag || c.channel != .clipboard then
+      throw (.protocol "X11" "misaddressed selection response")
+    let some id := s.transferId | throw (.protocol "X11" "missing transfer identity")
+    let (next,reply) := held.complete now id (terminal c.result)
+    match reply with
+    | .busy | .stale => throw (.protocol "X11" "stale clipboard transfer")
+    | .delivered | .written => s.settle w next.pack o none
+    | .refused => s.settle w next.pack o (some (refusal r c.result))
+  else
+    let (bound,choice) := held.prepare now
+    match choice with
+    | .idle => throw (.protocol "X11" "unsettled clipboard transfer")
+    | .refused => s.settle wire bound.pack o (some (refusal (lim := lim) r (.ok .owned)))
+    | .selected c =>
+      let (next,action) := bound.handoff now c (.start wire.selections.available)
+      match action with
+      | .submit sent =>
+        match s.submit wire next.pack o r with
+        | .ok w =>
+          return ({s with session := some w,runtime := some next.pack,submitted := true
+                          transferId := some (Windows.Restricted.Scoped.identity sent)
+                          stalledAt := none},{})
+        | .error e =>
+          s.settle wire (next.retire (Windows.Restricted.Scoped.identity sent)).pack o (some e)
+      | .stalled => return ({s with runtime := some next.pack,stalledAt := some s.now},{})
+      | .retired => s.settle wire next.pack o (some (refusal (lim := lim) r (.ok .owned)))
+      | .continue .. | .ignored => throw (.protocol "X11" "inconsistent clipboard transfer")
+
+open Windows.Restricted.Scoped (Session TransferId unpack? identity) in
+/-- Everything that a step for a scoped transfer can do, with the session before and after. -/
+inductive Grant (s : State σ μ ε ρ lim) : State σ μ ε ρ lim → Windows.Output μ ε → Prop where
+  /-- The grant is submitted with its wire command, and its typed ID is stored. -/
+  | submit {cfg wire rt o r w} {held bound next : Session cfg σ μ ε ρ lim} {c sent}
+      (profile : s.profile? = some cfg) (session : s.session = some wire)
+      (runtime : s.runtime = some rt) (slot : rt.clipboard = some (o,r))
+      (opened : unpack? cfg rt = some held) (fresh : s.submitted = false)
+      (prepared : held.prepare (s.now-s.epoch) = (bound,.selected c))
+      (passed : bound.handoff (s.now-s.epoch) c (.start wire.selections.available) =
+        (next,.submit sent))
+      (call : s.submit wire next.pack o r = .ok w) :
+      Grant s {s with session := some w,runtime := some next.pack,submitted := true
+                      transferId := some (identity sent),stalledAt := none} {}
+  /-- The wire is occupied. The grant is still good and keeps its place. -/
+  | stall {cfg wire rt o r} {held bound next : Session cfg σ μ ε ρ lim} {c}
+      (profile : s.profile? = some cfg) (session : s.session = some wire)
+      (runtime : s.runtime = some rt) (slot : rt.clipboard = some (o,r))
+      (opened : unpack? cfg rt = some held) (fresh : s.submitted = false)
+      (prepared : held.prepare (s.now-s.epoch) = (bound,.selected c))
+      (passed : bound.handoff (s.now-s.epoch) c (.start wire.selections.available) = (next,.stalled)) :
+      Grant s {s with runtime := some next.pack,stalledAt := some s.now} {}
+  /-- The command in the slot gets no grant. -/
+  | refuse {cfg wire rt o r t out e} {held bound : Session cfg σ μ ε ρ lim}
+      (profile : s.profile? = some cfg) (session : s.session = some wire)
+      (runtime : s.runtime = some rt) (slot : rt.clipboard = some (o,r))
+      (opened : unpack? cfg rt = some held) (fresh : s.submitted = false)
+      (prepared : held.prepare (s.now-s.epoch) = (bound,.refused))
+      (done : s.settle wire bound.pack o (some e) = .ok (t,out)) : Grant s t out
+  /-- The grant lapsed before its submission. -/
+  | lapse {cfg wire rt o r t out e} {held bound next : Session cfg σ μ ε ρ lim} {c}
+      (profile : s.profile? = some cfg) (session : s.session = some wire)
+      (runtime : s.runtime = some rt) (slot : rt.clipboard = some (o,r))
+      (opened : unpack? cfg rt = some held) (fresh : s.submitted = false)
+      (prepared : held.prepare (s.now-s.epoch) = (bound,.selected c))
+      (passed : bound.handoff (s.now-s.epoch) c (.start wire.selections.available) = (next,.retired))
+      (done : s.settle wire next.pack o (some e) = .ok (t,out)) : Grant s t out
+  /-- The wire refused the command, so the grant ends too. -/
+  | reject {cfg wire rt o r t out e} {held bound next : Session cfg σ μ ε ρ lim} {c sent}
+      (profile : s.profile? = some cfg) (session : s.session = some wire)
+      (runtime : s.runtime = some rt) (slot : rt.clipboard = some (o,r))
+      (opened : unpack? cfg rt = some held) (fresh : s.submitted = false)
+      (prepared : held.prepare (s.now-s.epoch) = (bound,.selected c))
+      (passed : bound.handoff (s.now-s.epoch) c (.start wire.selections.available) =
+        (next,.submit sent))
+      (call : s.submit wire next.pack o r = .error e)
+      (done : s.settle wire (next.retire (identity sent)).pack o (some e) = .ok (t,out)) : Grant s t out
+  /-- The result of the wire command ends the transfer with the stored ID. -/
+  | reply {cfg wire rt o r t out w answer id reply failed} {held next : Session cfg σ μ ε ρ lim}
+      (profile : s.profile? = some cfg) (session : s.session = some wire)
+      (runtime : s.runtime = some rt) (slot : rt.clipboard = some (o,r))
+      (opened : unpack? cfg rt = some held) (sent : s.submitted = true)
+      (took : wire.takeSelection = some (answer,w)) (owner : answer.owner = o)
+      (tag : answer.tag = s.clipboardTag) (channel : answer.channel = .clipboard)
+      (stored : s.transferId = some id)
+      (ended : held.complete (s.now-s.epoch) id (terminal answer.result) = (next,reply))
+      (known : reply ≠ .busy ∧ reply ≠ .stale)
+      (told : failed = none ↔ reply = .delivered ∨ reply = .written)
+      (done : s.settle w next.pack o failed = .ok (t,out)) : Grant s t out
+
+/-- A successful step is one of these. -/
+theorem State.grant_ok {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.grant = .ok (t,out)) : Grant s t out := by
+  simp only [State.grant,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  rename_i wire session
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  split at ok <;> try contradiction
+  rename_i o r slot
+  split at ok <;> try contradiction
+  rename_i cfg profile
+  split at ok <;> try contradiction
+  rename_i held opened
+  split at ok
+  · rename_i sent
+    split at ok <;> try contradiction
+    rename_i answer w took
+    split at ok <;> try contradiction
+    rename_i addressed
+    simp only [Bool.or_eq_true,bne_iff_ne,ne_eq,not_or,Decidable.not_not] at addressed
+    split at ok <;> try contradiction
+    rename_i id stored
+    generalize ended : held.complete (s.now-s.epoch) id (terminal answer.result) = pair at ok
+    obtain ⟨next,reply⟩ := pair
+    cases reply <;> try contradiction
+    all_goals
+      exact .reply profile session runtime slot opened sent took addressed.1.1 addressed.1.2
+        addressed.2 stored ended (by simp) (by simp) ok
+  · rename_i fresh
+    have fresh : s.submitted = false := by simpa using fresh
+    generalize prepared : held.prepare (s.now-s.epoch) = pair at ok
+    obtain ⟨bound,choice⟩ := pair
+    cases choice with
+    | idle => contradiction
+    | refused => exact .refuse profile session runtime slot opened fresh prepared ok
+    | selected c =>
+      dsimp only at ok
+      generalize passed : bound.handoff (s.now-s.epoch) c (.start wire.selections.available) = pair at ok
+      obtain ⟨next,action⟩ := pair
+      cases action <;> try contradiction
+      case submit sent =>
+        dsimp only at ok
+        split at ok
+        · rename_i w call
+          cases ok
+          exact .submit profile session runtime slot opened fresh prepared passed call
+        · rename_i e call
+          exact .reject profile session runtime slot opened fresh prepared passed call ok
+      case stalled =>
+        cases ok
+        exact .stall profile session runtime slot opened fresh prepared passed
+      case retired => exact .lapse profile session runtime slot opened fresh prepared passed ok
+
+/-- The same step without the grants: a submission of the command in the slot, a wait, or an end that
+empties the slot. -/
+theorem Grant.outline {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε} (h : Grant s t out) :
+    ∃ wire rt o r, s.session = some wire ∧ s.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+      ((∃ w m id, m.clipboard = rt.clipboard ∧ s.submit wire m o r = .ok w ∧ out = {} ∧
+          t = {s with session := some w,runtime := some m,submitted := true
+                      transferId := some id,stalledAt := none}) ∨
+       (∃ m, m.clipboard = rt.clipboard ∧ s.submitted = false ∧ out = {} ∧
+          t = {s with runtime := some m,stalledAt := some s.now}) ∨
+       ∃ w m failed, (w = wire ∨ ∃ c, wire.takeSelection = some (c,w)) ∧ m.clipboard = none ∧
+          s.settle w m o failed = .ok (t,out)) := by
+  open Windows.Restricted.Scoped in
+  cases h with
+  | submit _ session runtime slot opened _ prepared passed call =>
+    refine ⟨_,_,_,_,session,runtime,slot,.inl ⟨_,_,_,?_,call,rfl,rfl⟩⟩
+    show _ = _
+    rw [← (Windows.Restricted.Scoped.pack_unpack opened).1,← (Session.prepared prepared).1,← (Session.submitted passed).2.2.2.1]
+    rfl
+  | stall _ session runtime slot opened fresh prepared passed =>
+    refine ⟨_,_,_,_,session,runtime,slot,.inr (.inl ⟨_,?_,fresh,rfl,rfl⟩)⟩
+    cases (Session.stalled passed).2.1
+    rw [← (Windows.Restricted.Scoped.pack_unpack opened).1,← (Session.prepared prepared).1]
+    rfl
+  | refuse _ session runtime slot opened _ prepared done =>
+    refine ⟨_,_,_,_,session,runtime,slot,.inr (.inr ⟨_,_,_,.inl rfl,?_,done⟩)⟩
+    cases (Session.prepare_refused prepared).1
+    rfl
+  | lapse _ session runtime slot opened _ prepared passed done =>
+    refine ⟨_,_,_,_,session,runtime,slot,.inr (.inr ⟨_,_,_,.inl rfl,?_,done⟩)⟩
+    obtain ⟨here,rfl⟩ := Session.handoff_retired passed
+    exact (Session.retired here).2.1
+  | reject _ session runtime slot opened _ prepared passed call done =>
+    refine ⟨_,_,_,_,session,runtime,slot,.inr (.inr ⟨_,_,_,.inl rfl,?_,done⟩)⟩
+    exact (Session.retired (Session.submitted_current passed)).2.1
+  | @reply _ _ _ _ _ _ _ _ _ id reply _ held next _ session runtime slot opened _ took _ _ _ _ ended known _ done =>
+    refine ⟨_,_,_,_,session,runtime,slot,.inr (.inr ⟨_,_,_,.inr ⟨_,took⟩,?_,done⟩)⟩
+    cases busy : held.machine.busy with
+    | true =>
+      rw [Session.complete_busy busy] at ended
+      cases ended
+      exact absurd rfl known.1
+    | false =>
+      by_cases same : held.current.map identity = some id
+      · obtain ⟨c,current,rfl⟩ := Option.map_eq_some_iff.mp same
+        exact (Session.complete_clears busy current ended).2.1
+      · rw [Session.complete_stale busy same] at ended
+        cases ended
+        exact absurd rfl known.2
+
 -- Preserve the logical transcript, never handing pixel buffers or an early
 -- runtime exit back to the host for a second interpretation.
 private def external (out : Windows.Output μ ε) : Windows.Output μ ε :=
@@ -974,6 +1229,10 @@ def iteration (batch : Batch σ μ ε ρ lim) : Result (ForInStep (Batch σ μ �
     let (next,out) ← s.clipboard
     outputs := outputs.push (external (s.selectionOutput out))
     s := next
+  | .grant =>
+    let (next,out) ← s.grant
+    outputs := outputs.push (external (s.selectionOutput out))
+    s := next
   | .write =>
     let some wire := s.session | throw (.protocol "X11" "missing write session")
     let some w ← wire.poll | throw (.protocol "X11" "inconsistent write readiness")
@@ -1074,6 +1333,21 @@ theorem step_body {s t : State σ μ ε ρ lim} {input : Input μ ρ} {out : Out
 the slot's contents and the success of any particular request. -/
 def State.handlingSlot (s : State σ μ ε ρ lim) : Prop := s.work = .clipboard
 
+/-- The branch for a scoped transfer. A class-only or unrestricted slot never takes it. -/
+def State.granting (s : State σ μ ε ρ lim) : Prop := s.work = .grant
+
+/-- This branch runs exactly the scoped transition. -/
+theorem iteration_grant {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (kind : b.1.granting) (ok : iteration b = .ok r) :
+    ∃ out, b.1.grant = .ok (r.value.1,out) ∧
+      r = .yield (r.value.1,b.2.1,b.2.2.1.push (external (b.1.selectionOutput out)),b.2.2.2) := by
+  unfold State.granting at kind
+  simp only [iteration,kind,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i h
+  cases ok
+  exact ⟨_,h,rfl⟩
+
 /-- The clipboard branch runs exactly the real slot transition. -/
 theorem iteration_slot {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     (kind : b.1.handlingSlot) (ok : iteration b = .ok r) :
@@ -1114,6 +1388,32 @@ def startRestricted (profile : Windows.Restricted.Profile) (p : Program σ μ ε
   return ({s with restriction := some profile,launch
                   advance := fun m e => Windows.Restricted.stepMachine profile p m e mode
                   resume := fun m => Windows.Restricted.resumeMachine profile p m mode},out)
+
+/-- Connect with a single fixed window profile and scoped clipboard transfers. Every read and write
+needs its own grant of one owner, gesture and deadline, checked at the wire and again at the reply.
+`startRestricted` is the class-only launch: there the profile alone decides about a whole class. -/
+def startScoped (profile : Windows.Restricted.Profile)
+    (config : Windows.Restricted.Scoped.Config μ) (p : Program σ μ ε ρ)
+    (cfg : Backend.Config μ lim) (authName authData : ByteArray := {})
+    (mode : Runtime.Mode μ := .ordinary) (now : Instant := 0) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  let (s,out) ← start p cfg authName authData mode now
+  return ({s with restriction := some profile
+                  launch := fun settings =>
+                    Windows.Restricted.Scoped.startMachine profile p settings config mode
+                  advance := fun m e => Windows.Restricted.Scoped.stepMachine profile p m e mode
+                  resume := fun m => Windows.Restricted.Scoped.resumeMachine profile p m mode},out)
+
+/-- Connect with a fixed window profile, and with the way to decide about the clipboard that the
+host chose. -/
+def startProfile (profile : Windows.Restricted.Profile)
+    (access : Windows.Restricted.Scoped.Access μ) (p : Program σ μ ε ρ)
+    (cfg : Backend.Config μ lim) (authName authData : ByteArray := {})
+    (mode : Runtime.Mode μ := .ordinary) (now : Instant := 0) :
+    Result (State σ μ ε ρ lim × Output μ ε) :=
+  match access with
+  | .scoped config => startScoped profile config p cfg authName authData mode now
+  | .classOnly => startRestricted profile p cfg authName authData mode now
 
 /-- Explicitly grant a dedicated connected IBus endpoint. The ordinary
 start function and the display output constructor are unchanged. -/
@@ -1422,6 +1722,22 @@ private theorem clipboard_keeps {s t : State σ μ ε ρ lim} {out : Windows.Out
     | (rename_i e _ _ _; have k := commit_keeps e; cases ok; exact k)
     | (rename_i e _ _; have k := commit_keeps e; cases ok; exact k)
 
+private theorem settle_keeps {s t : State σ μ ε ρ lim} {w rt o failed} {out : Windows.Output μ ε}
+    (ok : s.settle w rt o failed = .ok (t,out)) : Keeps s t := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i e
+  have k := commit_keeps e
+  cases ok
+  exact k
+
+private theorem grant_keeps {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.grant = .ok (t,out)) : Keeps s t := by
+  obtain ⟨_,_,_,_,_,_,_,⟨_,_,_,_,_,_,rfl⟩ | ⟨_,_,_,_,rfl⟩ | ⟨_,_,_,_,_,done⟩⟩ := (State.grant_ok ok).outline
+  · exact .refl _
+  · exact .refl _
+  · exact settle_keeps done
+
 /-- An invariant of the turns of a loop. -/
 private theorem loop_keeps {α β : Type} (P : β → Prop) (f : α → β → Result (ForInStep β))
     (keep : ∀ a b r, P b → f a b = .ok r → P r.value) (xs : List α) (b c : β) (h : P b)
@@ -1458,6 +1774,7 @@ private theorem turn_keeps {s t : State σ μ ε ρ lim} {out : Output μ ε}
         | (rename_i e; have k := h.trans (Keeps.same (stage_same e)); cases ok; exact k)
         | (rename_i e; have k := h.trans (run_keeps e); cases ok; exact k)
         | (rename_i e; have k := h.trans (clipboard_keeps e); cases ok; exact k)
+        | (rename_i e; have k := h.trans (grant_keeps e); cases ok; exact k)
         | (rename_i e; have k := commit_keeps e; cases ok; exact Vsync.Link.Follows.trans h k)
         | (rename_i e; have k := h.trans (read_keeps e); cases ok; exact k)
         | (rename_i e _; have k := h.trans (read_keeps e); cases ok; exact k)) _ _ _ (.refl _) e
@@ -2259,6 +2576,18 @@ private theorem clipboard_moves {s t : State σ μ ε ρ lim} {out : Windows.Out
     | (rename_i e _ _ _; have k := (BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
     | (rename_i e _ _; have k := (BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e); cases ok; exact k)
 
+private theorem grant_moves {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.grant = .ok (t,out)) : BoundedMoves s [] t := by
+  obtain ⟨_,_,_,_,_,_,_,⟨_,_,_,_,_,rfl,rfl⟩ | ⟨_,_,_,rfl,rfl⟩ | ⟨_,_,_,_,_,done⟩⟩ := (State.grant_ok ok).outline
+  · exact .still ⟨rfl,rfl,rfl⟩
+  · exact .still ⟨rfl,rfl,rfl⟩
+  · simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+    split at done <;> try contradiction
+    rename_i e
+    have k := (BoundedMoves.still ⟨rfl,rfl,rfl⟩).trans (commit_moves e)
+    cases done
+    exact k
+
 private theorem iteration_moves {s : State σ μ ε ρ lim} {b : Batch σ μ ε ρ lim}
     {r : ForInStep (Batch σ μ ε ρ lim)} (h : BoundedMoves s b.2.2.1.toList b.1)
     (ok : iteration b = .ok r) : BoundedMoves s r.value.2.2.1.toList r.value.1 := by
@@ -2276,6 +2605,7 @@ private theorem iteration_moves {s : State σ μ ε ρ lim} {b : Batch σ μ ε 
         | (rename_i e; have k := h.congr (stage_still e); cases ok; exact k)
         | (rename_i e; have k := h.push (run_moves e); cases ok; exact k)
         | (rename_i e; have k := clipboard_moves e; cases ok; exact h.push (k.more _))
+        | (rename_i e; have k := grant_moves e; cases ok; exact h.push (k.more _))
         | (rename_i e; have k := commit_moves e; cases ok; refine BoundedMoves.push ?_ (k.more _)
            exact h.congr ⟨rfl,rfl,rfl⟩)
         | (rename_i e; have k := h.then (read_moves e); cases ok; exact k)
@@ -2557,6 +2887,19 @@ private theorem clipboard_points {s t : State σ μ ε ρ lim} {out : Windows.Ou
     | (rename_i e _ _ _; have k := commit_points e; cases ok; exact .after rfl k)
     | (rename_i e _ _; have k := commit_points e; cases ok; exact .after rfl k)
 
+private theorem grant_points {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.grant = .ok (t,out)) : Points s (shapes out.pointers) t := by
+  obtain ⟨_,_,_,_,_,_,_,⟨_,_,_,_,_,rfl,rfl⟩ | ⟨_,_,_,rfl,rfl⟩ | ⟨_,_,_,_,_,done⟩⟩ := (State.grant_ok ok).outline
+  · exact .same rfl
+  · exact .same rfl
+  · rename_i failed _ _
+    simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+    split at done <;> try contradiction
+    rename_i e
+    have k := commit_points e
+    cases done
+    cases failed <;> exact .after rfl k
+
 /-- The connection closes only after every cursor was given back. -/
 theorem State.finish_held {s t : State σ μ ε ρ lim} (ok : s.finish = .ok t) :
     s.pointer.held = [] ∧ t.pointer = s.pointer := by
@@ -2588,6 +2931,7 @@ private theorem turn_points {s t : State σ μ ε ρ lim} {out : Output μ ε}
         | (rename_i e; have k := h.then (.same (State.finish_held e).2); cases ok; exact k)
         | (rename_i e; have k := run_points e; cases ok; exact h.push k)
         | (rename_i e; have k := clipboard_points e; cases ok; exact h.push k)
+        | (rename_i e; have k := grant_points e; cases ok; exact h.push k)
         | (rename_i e; have k := commit_points e; cases ok; exact h.push k)
         | (rename_i e; have k := h.then (read_points e); cases ok; exact k)
         | (rename_i e _; have k := h.then (read_points e); cases ok; exact k)
@@ -2905,6 +3249,31 @@ private theorem clipboard {s t : State σ μ ε ρ lim} {out : Windows.Output μ
     | (rename_i done _ _ c; have k := commit (continuation entry done) c; cases ok; exact k)
     | split at ok
 
+private theorem grant {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (entry : Entries cfg s) (h : Slot cfg s) (ok : s.grant = .ok (t,out)) :
+    Slot cfg t ∧ Report cfg out := by
+  obtain ⟨_,rt,o,_,_,runtime,_,⟨_,_,_,same,_,rfl,rfl⟩ | ⟨_,same,_,rfl,rfl⟩ | ⟨_,m,failed,_,free,done⟩⟩ :=
+    (State.grant_ok ok).outline
+  · exact ⟨fun _ eq => by cases eq; rw [same]; exact h rt runtime,empty⟩
+  · exact ⟨fun _ eq => by cases eq; rw [same]; exact h rt runtime,empty⟩
+  · simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+    split at done <;> try contradiction
+    rename_i c
+    have ready : Ready cfg (s.resume m).1 (s.resume m).2 := entry.2.1 _ (by rw [free]; simp)
+    cases failed with
+    | none => have k := commit ready c; cases done; exact k
+    | some e =>
+      have more : Ready cfg (s.resume m).1 {(s.resume m).2 with
+          records := #[(o,Windows.Restricted.denial e)] ++ (s.resume m).2.records} := by
+        refine ⟨ready.1,fun x hx => ?_,ready.2.2⟩
+        simp at hx
+        rcases hx with rfl | hx
+        · intro c hc; contradiction
+        · exact ready.2.1 _ (by simpa using hx)
+      have k := commit more c
+      cases done
+      exact k
+
 private theorem selection (s : State σ μ ε ρ lim) {out : Windows.Output μ ε}
     (h : Report cfg out) : Report cfg (s.selectionOutput out) := by
   refine ⟨fun x hx => ?_,h.2⟩
@@ -2947,6 +3316,7 @@ theorem iteration_allowed {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ �
       | (rename_i e; have k := stage h.1 e; cases ok; exact ⟨k,h.2⟩)
       | (rename_i e; have k := run entry h.1 e; cases ok; exact ⟨k.1,push h.2 k.2⟩)
       | (rename_i e; have k := clipboard entry h.1 e; cases ok; exact ⟨k.1,push h.2 (selection _ k.2)⟩)
+      | (rename_i e; have k := grant entry h.1 e; cases ok; exact ⟨k.1,push h.2 (selection _ k.2)⟩)
       | (rename_i call _ _ c; have k := commit (entry.1 _ _ _ call) c
          cases ok; exact ⟨k.1,push h.2 k.2⟩)
       | (rename_i e; have k := read h.1 e; cases ok; exact ⟨k,h.2⟩)
@@ -3638,6 +4008,18 @@ private theorem clipboard {out : Windows.Output μ ε} (ok : s.clipboard = .ok (
 
 /-- Non-launch work never creates or removes the application. Even the
 clipboard and runtime branches that push empty reports require a machine. -/
+private theorem grant {out : Windows.Output μ ε} (ok : s.grant = .ok (t,out)) :
+    s.runtime ≠ none ∧ t.runtime ≠ none := by
+  obtain ⟨_,_,_,_,_,live,_,⟨_,_,_,_,_,_,rfl⟩ | ⟨_,_,_,_,rfl⟩ | ⟨_,_,_,_,_,done⟩⟩ := (State.grant_ok ok).outline
+  · exact ⟨by simp [live],by simp⟩
+  · exact ⟨by simp [live],by simp⟩
+  · simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+    split at done <;> try contradiction
+    rename_i e
+    have k := present e
+    cases done
+    exact ⟨by simp [live],k⟩
+
 theorem nonlaunch (other : ¬ Launching b.1) (ok : iteration b = .ok r) :
     SamePresence b.1 r.value.1 ∧
       (b.1.runtime = none → r.value.2.2.1 = b.2.2.1) := by
@@ -3656,6 +4038,8 @@ theorem nonlaunch (other : ¬ Launching b.1) (ok : iteration b = .ok r) :
       | (rename_i e; have k := run e; cases ok
          exact ⟨iff_of_false k.2 k.1,fun h => (k.1 h).elim⟩)
       | (rename_i e; have k := clipboard e; cases ok
+         exact ⟨iff_of_false k.2 k.1,fun h => (k.1 h).elim⟩)
+      | (rename_i e; have k := grant e; cases ok
          exact ⟨iff_of_false k.2 k.1,fun h => (k.1 h).elim⟩)
       | (rename_i e; have k := read e; cases ok; exact ⟨k,fun _ => rfl⟩)
       | (rename_i e _; have k := read e; cases ok; exact ⟨k,fun _ => rfl⟩)
@@ -4776,9 +5160,12 @@ theorem ahead_idle (kind : s.work = .ahead) (live : s.runtime = some m) :
   | some wire =>
     cases ha : s.actions
     case' cons job rest => cases job
-    all_goals simp [State.work,hs,ha,live,Id.run,pure,choice] at kind
-    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,busy,_,pending⟩ := kind
-    rcases pending with ⟨_,⟨_,_,idle,_⟩ | ⟨_,_,idle,_⟩⟩ | ⟨_,idle,_⟩ <;> exact ⟨busy,idle⟩
+    all_goals cases scope : m.scope
+    all_goals simp [State.work,hs,ha,live,scope,Id.run,pure,choice] at kind
+    all_goals
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,busy,_,pending⟩ := kind
+      refine ⟨busy,?_⟩
+      rcases pending with ⟨_,⟨_,_,idle,_⟩ | ⟨_,_,idle,_⟩⟩ | ⟨_,idle,_⟩ <;> exact idle
 
 theorem Site.busy (site : Site s) (live : s.runtime = some m) (busy : m.busy = true) :
     s.work = .runtime := by
@@ -5365,12 +5752,60 @@ theorem selected (kind : s.handlingSlot) : ∃ wire m o r, Selected s wire m o r
     | some m =>
       cases ha : s.actions
       case' cons job rest => cases job
-      all_goals simp [State.work,hs,hr,ha,Id.run,pure,choice] at work
+      all_goals cases scope : m.scope
+      all_goals simp [State.work,hs,hr,ha,scope,Id.run,pure,choice] at work
       obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,busy,_,slot,ready⟩ := work
       obtain ⟨⟨o,r⟩,stored⟩ := Option.isSome_iff_exists.mp slot
       refine ⟨wire,m,o,r,kind,hs,hr,busy,stored,?_⟩
       unfold State.awaiting
       rcases ready with ⟨wait,done⟩ | ⟨wait,free⟩ <;> simp [wait] <;> assumption
+
+/-- And the class-only branch never sees a scoped machine. -/
+theorem unscoped (kind : s.handlingSlot) : ∃ m, s.runtime = some m ∧ m.scope = none := by
+  have choice (p : Prop) [Decidable p] (a b : Work) :
+      ((if p then a else b) = Work.clipboard) ↔
+        (p ∧ a = .clipboard) ∨ (¬p ∧ b = .clipboard) := by
+    by_cases h : p <;> simp [h]
+  have work := kind
+  unfold State.handlingSlot at work
+  cases hs : s.session with
+  | none => simp [State.work,hs,Id.run,pure,choice] at work
+  | some wire =>
+    cases hr : s.runtime with
+    | none => simp [State.work,hs,hr,Id.run,pure,choice] at work
+    | some m =>
+      refine ⟨m,rfl,?_⟩
+      cases ha : s.actions
+      case' cons job rest => cases job
+      all_goals cases scope : m.scope
+      all_goals first | rfl | simp [State.work,hs,hr,ha,scope,Id.run,pure,choice] at work
+
+/-- Only a scoped machine with a full slot takes the scoped branch. -/
+theorem granting (kind : s.granting) : ∃ wire m o r, s.session = some wire ∧ s.runtime = some m ∧
+    m.busy = false ∧ m.clipboard = some (o,r) ∧ m.scope.isSome = true ∧
+    (s.awaiting = true → wire.selections.completion.isSome = true) := by
+  have choice (p : Prop) [Decidable p] (a b : Work) :
+      ((if p then a else b) = Work.grant) ↔
+        (p ∧ a = .grant) ∨ (¬p ∧ b = .grant) := by
+    by_cases h : p <;> simp [h]
+  unfold State.granting at kind
+  cases hs : s.session with
+  | none => simp [State.work,hs,Id.run,pure,choice] at kind
+  | some wire =>
+    cases hr : s.runtime with
+    | none => simp [State.work,hs,hr,Id.run,pure,choice] at kind
+    | some m =>
+      cases ha : s.actions
+      case' cons job rest => cases job
+      all_goals cases scope : m.scope
+      all_goals simp [State.work,hs,hr,ha,scope,Id.run,pure,choice] at kind
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,busy,_,slot,ready⟩ := kind
+      obtain ⟨⟨o,r⟩,stored⟩ := Option.isSome_iff_exists.mp slot
+      refine ⟨wire,m,o,r,rfl,rfl,busy,stored,by rw [scope]; rfl,fun wait => ?_⟩
+      unfold State.awaiting at wait
+      rcases ready with ⟨_,done⟩ | ⟨free,_⟩
+      · exact done
+      · rw [free] at wait; contradiction
 
 /-- The selected branch installs the actual returned wire, leaves the
 same slot and tag, and appends an empty output placeholder. -/
@@ -6047,6 +6482,7 @@ inductive WorkSite (s : State σ μ ε ρ lim) : Prop where
   | launch (kind : Launching s)
   | budget (kind : RuntimeBudget.Site s)
   | slot (kind : s.handlingSlot)
+  | grant (kind : s.granting)
   | drive (kind : DropGuard.Driving s)
   | input (kind : Admission.InputWork s) (noBudget : ¬ RuntimeBudget.Site s)
   | shutdown (kind : ShuttingDown s)
@@ -6066,6 +6502,7 @@ theorem classify (s : State σ μ ε ρ lim) : WorkSite s := by
   | launch => exact .launch kind
   | runtime => exact .budget (.inl kind)
   | clipboard => exact .slot kind
+  | grant => exact .grant kind
   | dropDrive => exact .drive kind
   | shutdown => exact .shutdown kind
   | waitInput | inputPump | filter | read =>
@@ -6109,11 +6546,12 @@ inductive EarlyFailure (b : Batch σ μ ε ρ lim) (e : Error) : Prop where
       (failed : wire.close = .error e)
 
 theorem failure_site (failed : iteration b = .error e) :
-    EarlyFailure b e ∨ Launching b.1 ∨ RuntimeBudget.Site b.1 ∨ b.1.handlingSlot := by
+    EarlyFailure b e ∨ Launching b.1 ∨ RuntimeBudget.Site b.1 ∨ b.1.handlingSlot ∨ b.1.granting := by
   cases classify b.1 with
   | launch kind => exact .inr (.inl kind)
   | budget kind => exact .inr (.inr (.inl kind))
-  | slot kind => exact .inr (.inr (.inr kind))
+  | slot kind => exact .inr (.inr (.inr (.inl kind)))
+  | grant kind => exact .inr (.inr (.inr (.inr kind)))
   | transport kind => exact .inl (.transport kind failed)
   | input kind noBudget =>
     rcases Admission.input_failed kind failed with ⟨work,err⟩ | ⟨work,err⟩ | ⟨work,err,_⟩
@@ -6546,6 +6984,21 @@ private theorem clipboard (h : s.Packets prior) (ok : s.clipboard = .ok (t,out))
          | exact h.put present id
          | exact h.put present (fun a => a.localCall (.takeSelection (by assumption))))
 
+private theorem grant (h : s.Packets prior) (ok : s.grant = .ok (t,out)) : t.Packets prior := by
+  obtain ⟨_,_,_,_,present,_,_,⟨_,_,_,_,call,_,rfl⟩ | ⟨_,_,_,_,rfl⟩ | ⟨_,_,_,from_,_,done⟩⟩ :=
+    (State.grant_ok ok).outline
+  · obtain ⟨_,_,_,_,sent⟩ := SlotTransfer.submit_iff.mp call
+    exact h.put present (fun a => a.localCall (.submitSelection sent))
+  · exact h
+  · simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+    split at done <;> try contradiction
+    rename_i c
+    cases done
+    refine commit ?_ c
+    rcases from_ with rfl | ⟨_,took⟩
+    · exact h.put present id
+    · exact h.put present (fun a => a.localCall (.takeSelection took))
+
 private theorem finish (h : s.Packets prior) (ok : s.finish = .ok t) : t.Packets prior := by
   simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
@@ -6627,6 +7080,7 @@ theorem advance (h : b.1.Packets prior)
       | exact h.stage (by assumption) (by assumption)
       | exact h.run (by assumption)
       | exact h.clipboard (by assumption)
+      | exact h.grant (by assumption)
       | exact read receive (by assumption)
       | (refine commit ?_ (by assumption)
          exact h.put (by assumption) (fun a => a.localCall (.size _)))
@@ -6938,6 +7392,26 @@ private theorem clipboard (h : Slotted s) (ok : s.clipboard = .ok (t,out)) : Slo
        cases eq
        exact ⟨o,r,by rw [runtime]; exact slot,names x occupied⟩)
 
+private theorem grant (h : Slotted s) (ok : s.grant = .ok (t,out)) : Slotted t := by
+  obtain ⟨_,_,o,r,present,_,slot,⟨_,_,_,same,call,_,rfl⟩ | ⟨_,same,fresh,_,rfl⟩ | ⟨_,_,_,from_,_,done⟩⟩ :=
+    (State.grant_ok ok).outline
+  · obtain ⟨phased,names⟩ := submitted call
+    refine ⟨h.clear,fun w eq => by cases eq; exact phased,?_⟩
+    intro _ w x eq occupied
+    cases eq
+    exact ⟨o,r,same.trans slot,names x occupied⟩
+  · refine ⟨h.clear,h.phased,fun wait => ?_⟩
+    rw [show s.submitted = true from wait] at fresh
+    contradiction
+  · simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+    split at done <;> try contradiction
+    rename_i c
+    cases done
+    refine commit ?_ c
+    rcases from_ with rfl | ⟨_,took⟩
+    · exact (h.put present (.refl _)).idle _
+    · exact (h.put present (MultiSession.Follows.takeSelection took)).idle _
+
 private theorem finish (h : Slotted s) (ok : s.finish = .ok t) : Slotted t := by
   simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
@@ -7071,6 +7545,738 @@ private theorem read (h : Slotted s) (ok : s.read = .ok t) : Slotted t := by
       · intro _ w x eq occupied; cases eq; exact (free.2 x occupied).elim
 
 end ClaimSlot
+
+/-! ## The grant behind the slot
+
+A run of the driver submits scoped transfers one after another. Its log has the wire tag and the
+grant of each, in order. It is a ghost: no state stores it. -/
+
+namespace ScopedSlot
+
+open Windows.Restricted.Scoped (TransferId Session Stored Submitted unpack? identity)
+open Clipboard.Permissions (Candidate)
+
+variable {σ μ ε ρ : Type} {lim : Limits}
+
+/-- The submitted transfers: the wire tag and the grant of each, oldest first. -/
+abbrev Log := List (Nat × Candidate)
+
+/-- This grant is for text that comes in. -/
+def reading (c : Candidate) : Bool := identity c matches .read _
+
+/-- The submitted reads. -/
+def Log.reads (log : Log) : List Candidate := (log.map (·.2)).filter reading
+
+/-- The submitted writes. -/
+def Log.writes (log : Log) : List Candidate := (log.map (·.2)).filter (!reading ·)
+
+/-- What the host fixes before it connects. -/
+structure Launch (σ μ ε ρ : Type) where
+  profile : Windows.Restricted.Profile
+  program : Program σ μ ε ρ
+  config : Windows.Restricted.Scoped.Config μ
+  mode : Runtime.Mode μ
+
+variable {k : Launch σ μ ε ρ}
+
+/-- All callbacks of this connection use the scoped session. -/
+def Bound (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) : Prop :=
+  s.bindings = (fun m e => Windows.Restricted.Scoped.stepMachine k.profile k.program m e k.mode,
+    some k.profile,
+    fun settings => Windows.Restricted.Scoped.startMachine k.profile k.program settings k.config k.mode,
+    fun m => Windows.Restricted.Scoped.resumeMachine k.profile k.program m k.mode)
+
+/-- The log is exact for this machine, tag and stored ID. -/
+structure Tracks (k : Launch σ μ ε ρ) (waiting : Bool) (tag : Nat) (id : Option TransferId)
+    (m : Windows.Machine σ μ ε ρ lim) (log : Log) : Prop where
+  /-- The machine is in a run of the scoped session from its real start, and the submissions of that
+  run are those of the log. -/
+  run : ∃ rc, Stored k.profile k.program rc k.config k.mode m log.reads log.writes
+  /-- No tag is used again. -/
+  tags : (log.map (·.1)).Pairwise (· < ·)
+  bound : ∀ x ∈ log, x.1 ≤ tag ∧ (waiting = false → x.1 < tag)
+  idle : waiting = false → id = none
+  /-- The transfer in progress has the current tag, and its typed ID is stored. -/
+  busy : waiting = true → ∃ c, id = some (identity c) ∧ (tag,c) ∈ log ∧ Submitted k.profile m c
+
+/-- Between two steps, the log is exactly the submissions of the session, no tag repeats, and a
+transfer in progress is the entry with the current tag, whose typed ID is stored. -/
+structure Tied (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Log) : Prop where
+  bindings : Bound k s
+  before : s.runtime = none → log = [] ∧ s.awaiting = false ∧ s.transfer? = none
+  tracks : ∀ m, s.runtime = some m → Tracks k s.awaiting s.selectionTag s.transfer? m log
+
+variable {s t : State σ μ ε ρ lim} {m n : Windows.Machine σ μ ε ρ lim} {log : Log}
+  {out : Windows.Output μ ε} {wire : MultiSession.State lim}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {waiting : Bool} {tag : Nat} {id : Option TransferId}
+
+private theorem Tracks.outside (h : Tracks k waiting tag id m log) (scope : n.scope = m.scope)
+    (slot : n.clipboard = m.clipboard) : Tracks k waiting tag id n log := by
+  obtain ⟨rc,run⟩ := h.run
+  refine ⟨⟨rc,run.outside scope (.inl slot)⟩,h.tags,h.bound,h.idle,fun wait => ?_⟩
+  obtain ⟨c,same,entry,held⟩ := h.busy wait
+  exact ⟨c,same,entry,held.outside scope slot⟩
+
+/-- The slot was given up, and its tag with it. -/
+private theorem Tracks.clear (h : Tracks k waiting tag id m log) (scope : n.scope = m.scope)
+    (slot : n.clipboard = none) : Tracks k false (tag+1) none n log := by
+  obtain ⟨rc,run⟩ := h.run
+  exact ⟨⟨rc,run.outside scope (.inr slot)⟩,h.tags,
+    fun x mem => ⟨Nat.le_succ_of_le (h.bound x mem).1,fun _ => Nat.lt_succ_of_le (h.bound x mem).1⟩,
+    fun _ => rfl,fun h => nomatch h⟩
+
+variable {q : Prop}
+
+/-- The callbacks, and what is known (`q`) while a transfer is in progress. With `s.awaiting` of an
+earlier state for `q`, no transfer began since then. -/
+private def Fits (q : Prop) (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) : Prop :=
+  Bound k s ∧ (s.awaiting = true → q)
+
+private structure TiedIf (q : Prop) (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Log) : Prop where
+  bindings : Fits q k s
+  before : s.runtime = none → log = [] ∧ s.awaiting = false ∧ s.transfer? = none
+  tracks : ∀ m, s.runtime = some m → Tracks k s.awaiting s.selectionTag s.transfer? m log
+
+private theorem TiedIf.tied (h : TiedIf q k s log) : Tied k s log := ⟨h.bindings.1,h.before,h.tracks⟩
+
+private theorem Tied.since (h : Tied k s log) : TiedIf (s.awaiting = true) k s log :=
+  ⟨⟨h.bindings,id⟩,h.before,h.tracks⟩
+
+private theorem Fits.move (h : Fits q k s) (same : t.bindings = s.bindings)
+    (waiting : t.awaiting = s.awaiting) : Fits q k t :=
+  ⟨same.trans h.1,by rw [waiting]; exact h.2⟩
+
+/-- The state after one more step, where a machine takes the place of the old one. -/
+private structure Next (q : Prop) (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (m : Windows.Machine σ μ ε ρ lim)
+    (log : Log) : Prop where
+  bindings : Fits q k s
+  tracks : Tracks k s.awaiting s.selectionTag s.transfer? m log
+
+private theorem Next.tied (h : Next q k s m log) (now : t.runtime = some m)
+    (same : t.bindings = s.bindings) (waiting : t.awaiting = s.awaiting)
+    (tag : t.selectionTag = s.selectionTag) (id : t.transfer? = s.transfer?) : TiedIf q k t log := by
+  refine ⟨h.bindings.move same waiting,fun none => by rw [now] at none; contradiction,fun n eq => ?_⟩
+  cases Option.some.inj (now.symm.trans eq)
+  rw [waiting,tag,id]
+  exact h.tracks
+
+private theorem TiedIf.next (h : TiedIf q k s log) (now : s.runtime = some m) : Next q k s m log :=
+  ⟨h.bindings,h.tracks m now⟩
+
+private theorem Next.outside (h : Next q k s m log) (scope : n.scope = m.scope)
+    (slot : n.clipboard = m.clipboard) : Next q k s n log :=
+  ⟨h.bindings,h.tracks.outside scope slot⟩
+
+/-- Parts of the state that no transfer depends on. -/
+private structure Still (s t : State σ μ ε ρ lim) : Prop where
+  bindings : t.bindings = s.bindings
+  runtime : t.runtime = s.runtime
+  waiting : t.awaiting = s.awaiting
+  tag : t.selectionTag = s.selectionTag
+  id : t.transfer? = s.transfer?
+
+private theorem Still.trans {u : State σ μ ε ρ lim} (h : Still s t) (g : Still t u) : Still s u :=
+  ⟨g.bindings.trans h.bindings,g.runtime.trans h.runtime,g.waiting.trans h.waiting,g.tag.trans h.tag,
+    g.id.trans h.id⟩
+
+private theorem Still.tied (g : Still s t) (h : TiedIf q k s log) : TiedIf q k t log := by
+  obtain ⟨bindings,runtime,waiting,tag,id⟩ := g
+  refine ⟨h.bindings.move bindings waiting,?_,?_⟩
+  · rw [runtime,waiting,id]; exact h.before
+  · rw [runtime,waiting,tag,id]; exact h.tracks
+
+private theorem Still.next (g : Still s t) (h : Next q k s m log) : Next q k t m log := by
+  obtain ⟨bindings,_,waiting,tag,id⟩ := g
+  refine ⟨h.bindings.move bindings waiting,?_⟩
+  rw [waiting,tag,id]
+  exact h.tracks
+
+private theorem relink (s : State σ μ ε ρ lim) : Still s s.relink := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem arm (ok : s.arm m = .ok t) : Still s t := by
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+    | exact relink s
+    | exact (relink s).trans ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem commit (h : Next q k s m log) (ok : s.commit m out = .ok t) : TiedIf q k t log := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+    refine ⟨⟨h.bindings.1,(fun h => nomatch h)⟩,(fun none => nomatch none),fun n eq => ?_⟩
+    cases eq
+    have track : Tracks k s.submitted s.clipboardTag s.transferId m log := h.tracks
+    by_cases wait : s.submitted
+    · simp only [wait,↓reduceIte] at track ⊢
+      exact track.clear rfl rfl
+    · simp only [wait,Bool.false_eq_true,↓reduceIte] at track ⊢
+      obtain ⟨rc,run⟩ := track.run
+      exact ⟨⟨rc,run.outside rfl (.inr rfl)⟩,track.tags,track.bound,fun _ => rfl,fun h => nomatch h⟩
+  split at ok
+  · cases ok; exact h.tied rfl rfl rfl rfl rfl
+  split at ok <;> try contradiction
+  rename_i armed
+  have still := arm armed
+  repeat' split at ok <;> try contradiction
+  all_goals
+    cases ok
+    exact h.tied still.runtime still.bindings still.waiting still.tag still.id
+
+/-- The callbacks of a bound state are those of the scoped session. -/
+private theorem Bound.calls (h : Bound k s) :
+    (∀ m e, s.give m e = Windows.Restricted.Scoped.stepMachine k.profile k.program m e k.mode) ∧
+    s.profile? = some k.profile ∧
+    (∀ settings, s.launch settings =
+      Windows.Restricted.Scoped.startMachine k.profile k.program settings k.config k.mode) ∧
+    ∀ m, s.proceed m = Windows.Restricted.Scoped.resumeMachine k.profile k.program m k.mode := by
+  unfold Bound State.bindings at h
+  simp only [Prod.mk.injEq] at h
+  exact ⟨fun m e => congrFun (congrFun h.1 m) e,h.2.1,congrFun h.2.2.1,congrFun h.2.2.2⟩
+
+private theorem Next.resume (h : Next q k s m log) : Next q k s (s.proceed m).1 log := by
+  rw [h.bindings.1.calls.2.2.2 m]
+  obtain ⟨rc,run⟩ := h.tracks.run
+  refine ⟨h.bindings,⟨rc,run.resume⟩,h.tracks.tags,h.tracks.bound,h.tracks.idle,fun wait => ?_⟩
+  obtain ⟨c,same,entry,held⟩ := h.tracks.busy wait
+  exact ⟨c,same,entry,held.resume⟩
+
+private theorem Next.step {e} (h : Next q k s m log) (ok : s.give m e = .ok (n,out)) : Next q k s n log := by
+  rw [h.bindings.1.calls.1 m e] at ok
+  obtain ⟨rc,run⟩ := h.tracks.run
+  refine ⟨h.bindings,⟨rc,run.step ok⟩,h.tracks.tags,h.tracks.bound,h.tracks.idle,fun wait => ?_⟩
+  obtain ⟨c,same,entry,held⟩ := h.tracks.busy wait
+  exact ⟨c,same,entry,held.step ok⟩
+
+private theorem deliver {e} (h : Next q k s m log) (ok : s.deliver m e = .ok (t,out)) : TiedIf q k t log := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i call
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit (h.step call) committed
+
+private theorem timed (h : Next q k s m log) (time : Instant) :
+    Next q k (s.timed m time).1 (s.timed m time).2 log := by
+  have g := (relink s).next h
+  unfold State.timed
+  dsimp only
+  split
+  · exact g
+  · exact ⟨g.bindings,g.tracks.outside rfl rfl⟩
+
+private theorem observe (h : Next q k s m log) (e : Windows.Input μ ρ) :
+    Next q k (s.observe m e).1 (s.observe m e).2 log := by
+  cases e <;> first | exact h | exact ⟨h.bindings,h.tracks⟩ | exact timed h _
+
+private theorem ordinary (h : Next q k s m log) (old : TiedIf q k s log)
+    (ok : s.ordinary m = .ok (t,out)) : TiedIf q k t log := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact ⟨old.bindings,old.before,old.tracks⟩
+  refine deliver (observe (s := {s with inputs := x.rest}) ?_ x.input) ok
+  refine ⟨h.bindings,h.tracks.outside ?_ ?_⟩
+  all_goals
+    unfold Taken.start
+    repeat' split
+    all_goals rfl
+
+private theorem run (h : TiedIf q k s log) (ok : s.run = .ok (t,out)) : TiedIf q k t log := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  have full := h.next runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i c
+    cases ok
+    exact commit full.resume c
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases clock : s.tick
+  · simp only [clock,↓reduceIte] at ok
+    have g := timed full (s.now-s.epoch)
+    refine deliver ?_ ok
+    exact ⟨g.bindings,g.tracks⟩
+  simp only [clock,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact ⟨h.bindings,h.before,h.tracks⟩)
+    | exact ordinary full h ok
+    | (refine deliver ?_ ok; exact ⟨full.bindings,full.tracks⟩)
+
+private theorem stage (ok : s.stage wire = .ok t) : Still s t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem drive (h : TiedIf q k s log) (ok : s.dropDrive = .ok t) : TiedIf q k t log := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact ⟨h.bindings,h.before,h.tracks⟩
+    | (rename_i got
+       simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
+       obtain ⟨_,_,_,_,eq⟩ := got
+       cases eq
+       refine Next.tied (s := s) ?_ rfl rfl rfl rfl rfl
+       exact (h.next runtime).outside rfl rfl)
+
+private theorem finish (ok : s.finish = .ok t) : Still s t := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem filter (ok : s.filter = .ok t) : Still s t := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem enqueue {xs} (ok : s.enqueue xs = .ok t) : Still s t := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem refresh {old} (ok : s.refresh old = .ok t) : Still s t := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  · exact enqueue ok
+
+private theorem stop (h : TiedIf q k s log) (lost : Bool) : TiedIf q k (s.stop lost) log := by
+  refine ⟨⟨h.bindings.1,(fun h => nomatch h)⟩,fun none => ⟨(h.before (Option.map_eq_none_iff.mp none)).1,rfl,rfl⟩,
+    fun n eq => ?_⟩
+  obtain ⟨old,found,rfl⟩ := Option.map_eq_some_iff.mp eq
+  exact (h.tracks old found).clear rfl rfl
+
+private theorem admits {i} (h : TiedIf q k s log) (ok : Admitted s i t) : TiedIf q k t log := by
+  unfold Admitted State.accept at ok
+  cases i
+  case disconnected => cases ok; exact stop h true
+  all_goals
+    simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨h.bindings,h.before,h.tracks⟩)
+      | (refine (enqueue ok).tied ?_; exact ⟨h.bindings,h.before,h.tracks⟩)
+      | (refine (refresh ok).tied ?_; exact ⟨h.bindings,h.before,h.tracks⟩)
+
+private theorem need {n : Nat} (ok : s.need n = .ok t) : Still s t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem heard (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) : Still s (s.hear n) := by
+  cases n
+  · exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  · exact (relink s).trans ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem read (h : TiedIf q k s log) (ok : s.read = .ok t) : TiedIf q k t log := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i old present
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact (need ok).tied h
+    · rename_i wire msg events rest answer got
+      have kept : TiedIf q k (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) log :=
+        (heard _ answer).tied ⟨h.bindings,h.before,h.tracks⟩
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact stop kept _)
+        | exact (enqueue ok).tied kept
+        | (rename_i e _; cases ok; exact (enqueue e).tied kept)
+        | (rename_i e _ _; exact ((enqueue e).trans (enqueue ok)).tied kept)
+        | (rename_i e _ _; exact ((enqueue e).trans (refresh ok)).tied kept)
+  · split at ok <;> try contradiction
+    split at ok
+    · exact (need ok).tied h
+    · cases ok
+      exact ⟨h.bindings,h.before,h.tracks⟩
+
+/-- Taking an input starts no transfer. -/
+theorem admitted {i} (h : Tied k s log) (ok : Admitted s i t) : Tied k t log := (admits h.since ok).tied
+
+/-! ### The log -/
+
+@[simp] private theorem reads_snoc (log : Log) (n : Nat) (c : Candidate) :
+    Log.reads (log ++ [(n,c)]) =
+      Windows.Restricted.Scoped.recordRead c (.submit c) log.reads := by
+  unfold Log.reads Windows.Restricted.Scoped.recordRead reading
+  cases kind : identity c <;> simp [kind,Clipboard.Permissions.Action.record,List.filter_append]
+
+@[simp] private theorem writes_snoc (log : Log) (n : Nat) (c : Candidate) :
+    Log.writes (log ++ [(n,c)]) =
+      Windows.Restricted.Scoped.recordWrite c (.submit c) log.writes := by
+  unfold Log.writes Windows.Restricted.Scoped.recordWrite reading
+  cases kind : identity c <;> simp [kind,Clipboard.Permissions.Action.record,List.filter_append]
+
+/-- No typed ID is submitted twice. -/
+private theorem Tracks.once (h : Tracks k waiting tag id m log) :
+    (log.map fun x => identity x.2).Nodup := by
+  obtain ⟨_,s,_,run⟩ := h.run
+  have all := run.traces.once
+  have perm := (List.filter_append_perm reading (log.map (·.2))).map identity
+  rw [List.map_append,List.map_map] at perm
+  refine perm.nodup_iff.mp ?_
+  have reads : (List.filter reading (log.map (·.2))).map identity =
+      log.reads.map fun c => TransferId.read c.serial := by
+    refine List.map_congr_left fun c mem => ?_
+    have kind := (List.mem_filter.mp mem).2
+    unfold reading identity at kind
+    unfold identity
+    split <;> simp_all
+  have writes : (List.filter (!reading ·) (log.map (·.2))).map identity =
+      log.writes.map fun c => TransferId.write c.serial := by
+    refine List.map_congr_left fun c mem => ?_
+    have kind := (List.mem_filter.mp mem).2
+    unfold reading identity at kind
+    unfold identity
+    split <;> simp_all
+  rw [reads,writes]
+  exact all
+
+private theorem same_entry {α β : Type} {f : α → β} {l : List α} (once : (l.map f).Nodup) {x y : α}
+    (hx : x ∈ l) (hy : y ∈ l) (eq : f x = f y) : x = y := by
+  induction l with
+  | nil => contradiction
+  | cons a l ih =>
+    rw [List.map_cons,List.nodup_cons] at once
+    rcases List.mem_cons.mp hx with first | later <;> rcases List.mem_cons.mp hy with head | tail
+    · exact first.trans head.symm
+    · exact absurd (List.mem_map.mpr ⟨y,tail,by rw [← eq,first]⟩) once.1
+    · exact absurd (List.mem_map.mpr ⟨x,later,by rw [eq,head]⟩) once.1
+    · exact ih once.2 later tail
+
+/-- A wire tag names one grant, and a grant crosses under one wire tag. So a result, which carries
+the tag, can only be for that grant, however often the slot was used. -/
+theorem Tied.exact (h : Tied k s log) {x y : Nat × Candidate} (hx : x ∈ log) (hy : y ∈ log) :
+    (x.1 = y.1 → x = y) ∧ (identity x.2 = identity y.2 → x = y) := by
+  cases now : s.runtime with
+  | none => rw [(h.before now).1] at hx; contradiction
+  | some m =>
+    have track := h.tracks m now
+    refine ⟨same_entry (f := (·.1)) ?_ hx hy,same_entry (f := fun x => identity x.2) track.once hx hy⟩
+    exact track.tags.imp fun lt eq => Nat.ne_of_lt lt eq
+
+/-! ### What a step for a scoped transfer does -/
+
+open Windows.Restricted.Scoped (Reply matchesSlot recordRead recordWrite)
+
+/-- After a transfer ended, the application goes on from exactly this machine, with one budget of the
+scoped session. The last machine of an application that ends is not kept. -/
+def Onward (k : Launch σ μ ε ρ) (m : Windows.Machine σ μ ε ρ lim) (t : State σ μ ε ρ lim) : Prop :=
+  ∃ n raw, Windows.Restricted.Scoped.resumeMachine k.profile k.program m k.mode = (n,raw) ∧
+    (raw.exit = none → t.runtime = some n)
+
+/-- The answer of one step, in terms of the log. -/
+inductive Crossed (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Log) (t : State σ μ ε ρ lim) :
+    Log → Prop where
+  /-- The grant in the slot was good at this moment, the wire was free, and the wire got the command
+  under the current tag. If it refused, both the tag and the grant are used up. -/
+  | handed {wire rt r c} {held bound : Session k.profile σ μ ε ρ lim}
+      (fresh : s.awaiting = false) (session : s.session = some wire) (runtime : s.runtime = some rt)
+      (slot : rt.clipboard = some (c.target.window,r)) (fits : matchesSlot c r = true)
+      (opened : unpack? k.profile rt = some held)
+      (prepared : held.prepare (s.now-s.epoch) = (bound,.selected c))
+      (allowed : bound.Authorized (s.now-s.epoch) c) (free : wire.selections.available = true)
+      (sent : (t.awaiting = true ∧ t.selectionTag = s.selectionTag ∧ t.transfer? = some (identity c) ∧
+          ∃ m w, t.runtime = some m ∧ t.session = some w ∧ Submitted k.profile m c ∧
+            s.submit wire m c.target.window r = .ok w) ∨
+        (t.awaiting = false ∧ t.selectionTag = s.selectionTag+1)) :
+      Crossed k s log t (log ++ [(s.selectionTag,c)])
+  /-- The wire is occupied. The grant was checked again and keeps its place. -/
+  | stalled {wire rt c} {held bound : Session k.profile σ μ ε ρ lim}
+      (fresh : s.awaiting = false) (session : s.session = some wire) (runtime : s.runtime = some rt)
+      (opened : unpack? k.profile rt = some held)
+      (prepared : held.prepare (s.now-s.epoch) = (bound,.selected c))
+      (allowed : bound.Authorized (s.now-s.epoch) c) (full : wire.selections.available = false)
+      (kept : t.awaiting = false ∧ t.selectionTag = s.selectionTag ∧ t.session = s.session ∧
+        t.runtime = some bound.pack ∧ bound.pack.clipboard = rt.clipboard)
+      (waits : ∃ again, unpack? k.profile bound.pack = some again ∧ again.current = some c) :
+      Crossed k s log t log
+  /-- There was no grant, or it lapsed. The tag is used up. -/
+  | refused {wire rt} (fresh : s.awaiting = false) (session : s.session = some wire)
+      (runtime : s.runtime = some rt)
+      (ended : t.awaiting = false ∧ t.selectionTag = s.selectionTag+1) : Crossed k s log t log
+  /-- The wire reports a result. Its tag names the entry of the log whose grant ends. -/
+  | answered {wire rt answer w c reply} {held next : Session k.profile σ μ ε ρ lim}
+      (waiting : s.awaiting = true) (session : s.session = some wire) (runtime : s.runtime = some rt)
+      (took : wire.takeSelection = some (answer,w)) (tag : answer.tag = s.selectionTag)
+      (owner : answer.owner = c.target.window) (entry : (answer.tag,c) ∈ log)
+      (opened : unpack? k.profile rt = some held) (inSlot : held.Holds c)
+      (ended : held.complete (s.now-s.epoch) (identity c) (terminal answer.result) = (next,reply))
+      (reply : reply = .delivered ∨ reply = .written ∨ reply = .refused)
+      (onward : Onward k next.pack t)
+      (after : t.awaiting = false ∧ t.selectionTag = s.selectionTag+1) : Crossed k s log t log
+
+private theorem commit_tag (idle : s.submitted = false) (ok : s.commit m out = .ok t) :
+    t.clipboardTag = s.clipboardTag := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure,idle] at ok
+  split at ok
+  · cases ok; rfl
+  split at ok
+  · cases ok; rfl
+  split at ok <;> try contradiction
+  rename_i armed
+  have same := (arm armed).tag
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact same
+
+/-- The end of a transfer uses up its tag. -/
+private theorem settled {failed} {o : Owner} (ok : s.settle wire m o failed = .ok (t,out))
+    (bindings : Bound k s) (run : ∃ rc, Stored k.profile k.program rc k.config k.mode m log.reads log.writes)
+    (tags : (log.map (·.1)).Pairwise (· < ·)) (bound : ∀ x ∈ log, x.1 ≤ s.clipboardTag) :
+    Tied k t log ∧ (t.awaiting = false ∧ t.selectionTag = s.selectionTag+1) ∧ Onward k m t := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  obtain ⟨rc,run⟩ := run
+  have track : Tracks k false (s.clipboardTag+1) none m log :=
+    ⟨⟨rc,run⟩,tags,fun x mem => ⟨Nat.le_succ_of_le (bound x mem),fun _ => Nat.lt_succ_of_le (bound x mem)⟩,
+      fun _ => rfl,fun h => nomatch h⟩
+  have next := (Next.resume (q := True) (s := s.stop false) (k := k) (m := m) (log := log)
+    ⟨⟨bindings,fun _ => trivial⟩,track⟩).tracks
+  refine ⟨(commit (q := True) ?_ c).tied,⟨(commit_runtime rfl c).1,commit_tag rfl c⟩,?_⟩
+  · exact ⟨⟨bindings,fun _ => trivial⟩,next⟩
+  · have go := bindings.calls.2.2.2 m
+    refine ⟨(s.proceed m).1,(s.proceed m).2,go.symm,fun stays => ?_⟩
+    refine (commit_runtime rfl c).2 ?_
+    cases failed <;> exact stays
+
+/-- A step for a scoped transfer keeps the log exact and adds at most the transfer that it hands
+to the wire. -/
+theorem crossed (h : Tied k s log) (g : Grant s t out) :
+    ∃ log', Tied k t log' ∧ Crossed k s log t log' := by
+  have fixed {cfg} (profile : s.profile? = some cfg) : k.profile = cfg :=
+    Option.some.inj (h.bindings.calls.2.1.symm.trans profile)
+  have reached {rt} {held : Session k.profile σ μ ε ρ lim} (now : s.runtime = some rt)
+      (opened : unpack? k.profile rt = some held) :
+      ∃ rc, Session.Reached k.profile k.program rc k.config k.mode held log.reads log.writes := by
+    obtain ⟨rc,a,found,run⟩ := (h.tracks rt now).run
+    cases Option.some.inj (opened.symm.trans found)
+    exact ⟨rc,run⟩
+  have quiet {c : Candidate} {action : Clipboard.Permissions.Action}
+      (none : ∀ l, action.record l = l) :
+      recordRead c action log.reads = log.reads ∧ recordWrite c action log.writes = log.writes := by
+    unfold recordRead recordWrite
+    split <;> exact ⟨by first | exact none _ | rfl,by first | exact none _ | rfl⟩
+  cases g with
+  | @submit cfg wire rt o r w held bound next c sent profile session runtime slot opened fresh prepared passed call =>
+    cases fixed profile
+    have track := h.tracks rt runtime
+    obtain ⟨rc,run⟩ := reached runtime opened
+    obtain ⟨same,ready,allowed,machine,_⟩ := Session.submitted passed
+    cases same
+    have run := (run.prepare (s.now-s.epoch))
+    rw [prepared] at run
+    have run := (run.handoff passed).pack
+    rw [← reads_snoc log s.clipboardTag,← writes_snoc log s.clipboardTag] at run
+    obtain ⟨_,_,⟨r',full,fits⟩,_⟩ := id allowed
+    have where_ : bound.machine = rt := (Session.prepared prepared).1.trans (Windows.Restricted.Scoped.pack_unpack opened).1
+    rw [where_] at full
+    cases Option.some.inj (slot.symm.trans full)
+    have held' := Submitted.handoff passed
+    refine ⟨_,⟨h.bindings,(fun none => nomatch none),fun n eq => ?_⟩,
+      .handed fresh session runtime slot fits opened prepared allowed
+        (by simpa using ready) (.inl ⟨rfl,rfl,rfl,_,_,rfl,rfl,held',call⟩)⟩
+    cases eq
+    refine ⟨⟨rc,run⟩,?_,?_,(fun h => nomatch h),fun _ =>
+      ⟨c,rfl,List.mem_append_right _ (List.mem_singleton.mpr rfl),held'⟩⟩
+    · rw [List.map_append,List.pairwise_append]
+      refine ⟨track.tags,by simp,fun a mem b last => ?_⟩
+      obtain ⟨x,at_,rfl⟩ := List.mem_map.mp mem
+      simp only [List.map_cons,List.map_nil,List.mem_singleton] at last
+      subst last
+      exact (track.bound x at_).2 fresh
+    · intro x mem
+      rcases List.mem_append.mp mem with mem | mem
+      · exact ⟨(track.bound x mem).1,fun h => nomatch h⟩
+      · cases List.mem_singleton.mp mem
+        exact ⟨Nat.le_refl _,fun h => nomatch h⟩
+  | @stall cfg wire rt o r held bound next c profile session runtime slot opened fresh prepared passed =>
+    cases fixed profile
+    have track := h.tracks rt runtime
+    obtain ⟨rc,run⟩ := reached runtime opened
+    obtain ⟨allowed,rfl,full,_⟩ := Session.stalled passed
+    have run := (run.prepare (s.now-s.epoch))
+    rw [prepared] at run
+    have where_ : next.machine = rt := (Session.prepared prepared).1.trans (Windows.Restricted.Scoped.pack_unpack opened).1
+    refine ⟨log,⟨h.bindings,(fun none => nomatch none),fun n eq => ?_⟩,
+      .stalled fresh session runtime opened prepared allowed (by simpa using full)
+        ⟨fresh,rfl,rfl,rfl,by rw [← where_]; rfl⟩
+        ⟨_,Windows.Restricted.Scoped.unpack_pack _,(Session.prepared prepared).2.1⟩⟩
+    cases eq
+    refine ⟨⟨rc,run.pack⟩,track.tags,track.bound,track.idle,fun wait => ?_⟩
+    rw [show s.submitted = true from wait] at fresh
+    contradiction
+  | @refuse cfg wire rt o r t out e held bound profile session runtime slot opened fresh prepared done =>
+    cases fixed profile
+    have track := h.tracks rt runtime
+    obtain ⟨rc,run⟩ := reached runtime opened
+    have run := (run.prepare (s.now-s.epoch))
+    rw [prepared] at run
+    obtain ⟨tied,after,onward⟩ := settled done h.bindings ⟨rc,run.pack⟩ track.tags fun x mem => (track.bound x mem).1
+    exact ⟨log,tied,.refused fresh session runtime after⟩
+  | @lapse cfg wire rt o r t out e held bound next c profile session runtime slot opened fresh prepared passed done =>
+    cases fixed profile
+    have track := h.tracks rt runtime
+    obtain ⟨rc,run⟩ := reached runtime opened
+    have run := (run.prepare (s.now-s.epoch))
+    rw [prepared] at run
+    have run := (run.handoff passed).pack
+    rw [(quiet fun _ => rfl).1,(quiet fun _ => rfl).2] at run
+    obtain ⟨tied,after,onward⟩ := settled done h.bindings ⟨rc,run⟩ track.tags fun x mem => (track.bound x mem).1
+    exact ⟨log,tied,.refused fresh session runtime after⟩
+  | @reject cfg wire rt o r t out e held bound next c sent profile session runtime slot opened fresh prepared passed call done =>
+    cases fixed profile
+    have track := h.tracks rt runtime
+    obtain ⟨rc,run⟩ := reached runtime opened
+    obtain ⟨same,ready,allowed,machine,_⟩ := Session.submitted passed
+    cases same
+    have run := (run.prepare (s.now-s.epoch))
+    rw [prepared] at run
+    have run := ((run.handoff passed).retire (identity c)).pack
+    rw [← reads_snoc log s.clipboardTag,← writes_snoc log s.clipboardTag] at run
+    obtain ⟨_,_,⟨r',full,fits⟩,_⟩ := id allowed
+    have where_ : bound.machine = rt := (Session.prepared prepared).1.trans (Windows.Restricted.Scoped.pack_unpack opened).1
+    rw [where_] at full
+    cases Option.some.inj (slot.symm.trans full)
+    obtain ⟨tied,after,onward⟩ := settled done h.bindings ⟨rc,run⟩ (by
+      rw [List.map_append,List.pairwise_append]
+      refine ⟨track.tags,by simp,fun a mem b last => ?_⟩
+      obtain ⟨x,at_,rfl⟩ := List.mem_map.mp mem
+      simp only [List.map_cons,List.map_nil,List.mem_singleton] at last
+      subst last
+      exact (track.bound x at_).2 fresh) (fun x mem => by
+      rcases List.mem_append.mp mem with mem | mem
+      · exact (track.bound x mem).1
+      · cases List.mem_singleton.mp mem
+        exact Nat.le_refl _)
+    exact ⟨_,tied,.handed fresh session runtime slot fits opened prepared allowed
+      (by simpa using ready) (.inr after)⟩
+  | @reply cfg wire rt o r t out w answer id reply failed held next profile session runtime slot opened sent took owner tag channel stored ended known told done =>
+    cases fixed profile
+    have track := h.tracks rt runtime
+    obtain ⟨rc,run⟩ := reached runtime opened
+    obtain ⟨c,same,entry,held',found,holds,_⟩ := track.busy sent
+    cases Option.some.inj (opened.symm.trans found)
+    cases Option.some.inj (stored.symm.trans same)
+    have run := (run.complete (s.now-s.epoch) (identity c) (terminal answer.result))
+    rw [ended] at run
+    obtain ⟨tied,after,onward⟩ := settled done h.bindings ⟨rc,run.pack⟩ track.tags fun x mem => (track.bound x mem).1
+    obtain ⟨_,r',full,_⟩ := id holds
+    rw [(Windows.Restricted.Scoped.pack_unpack opened).1] at full
+    cases Option.some.inj (slot.symm.trans full)
+    refine ⟨log,tied,.answered sent session runtime took tag owner (by rw [tag]; exact entry) opened holds
+      ended ?_ onward after⟩
+    cases reply <;> simp at known ⊢
+
+/-- A good grant goes to a free wire in this very step, with its command. -/
+theorem sends {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {held bound : Session k.profile σ μ ε ρ lim} {c : Candidate} (h : Tied k s log)
+    (session : s.session = some wire) (runtime : s.runtime = some rt) (fresh : s.awaiting = false)
+    (opened : unpack? k.profile rt = some held)
+    (prepared : held.prepare (s.now-s.epoch) = (bound,.selected c))
+    (allowed : bound.Authorized (s.now-s.epoch) c) (first : bound.position c = some 0)
+    (free : wire.selections.available = true)
+    (accepts : ∀ (m : Windows.Machine σ μ ε ρ lim) r, m.clipboard = some (c.target.window,r) → m.state = rt.state →
+      rt.clipboard = some (c.target.window,r) → ∃ w, s.submit wire m c.target.window r = .ok w) :
+    ∃ t, s.grant = .ok (t,{}) ∧ t.awaiting = true ∧ t.transfer? = some (identity c) ∧
+      t.selectionTag = s.selectionTag := by
+  obtain ⟨_,next,go⟩ := Session.handoff_ready allowed first
+  obtain ⟨_,_,⟨r,full,_⟩,_⟩ := id allowed
+  have where_ : bound.machine = rt :=
+    (Session.prepared prepared).1.trans (Windows.Restricted.Scoped.pack_unpack opened).1
+  have same := (Session.submitted go).2.2.2.1
+  obtain ⟨w,call⟩ := accepts next.pack r (by
+      show next.machine.clipboard = _
+      rw [same,full]) (by
+      show next.machine.state = _
+      rw [same,where_]) (by rw [← where_]; exact full)
+  change s.submitted = false at fresh
+  rw [where_] at full
+  simp only [State.grant,session,runtime,full,h.bindings.calls.2.1,opened,fresh,prepared,free,go,call,
+    Bool.false_eq_true,↓reduceIte,pure,Except.pure]
+  exact ⟨_,rfl,rfl,rfl,rfl⟩
+
+/-- The application starts with an empty log. -/
+private theorem launched {settings} (h : TiedIf q k s log) (work : s.work = .launch)
+    (call : s.launch settings = .ok (m,out)) {w : MultiSession.State lim}
+    (ok : ({s with epoch := s.now,session := some w} : State σ μ ε ρ lim).commit m out = .ok t) :
+    TiedIf q k t log := by
+  obtain ⟨rfl,idle,none⟩ := h.before (Installation.launch_ready work).1
+  rw [h.bindings.1.calls.2.2.1] at call
+  change s.submitted = false at idle
+  refine commit ?_ ok
+  refine ⟨h.bindings,⟨⟨settings,.start call⟩,.nil,(fun _ mem => nomatch mem),fun _ => none,?_⟩⟩
+  intro wait
+  rw [show s.submitted = true from wait] at idle
+  contradiction
+
+/-- Every branch of the scheduler keeps the log exact. Only the scoped branch can add to it, and
+there the slot, the grant and the wire move together. No other branch starts a transfer. -/
+theorem iterated (h : Tied k b.1 log) (ok : iteration b = .ok r) :
+    ∃ log', Tied k r.value.1 log' ∧
+      ((¬ b.1.granting ∧ log' = log ∧ (r.value.1.awaiting = true → b.1.awaiting = true)) ∨ Crossed k b.1 log r.value.1 log') := by
+  by_cases kind : b.1.granting
+  · obtain ⟨out,call,_⟩ := iteration_grant kind ok
+    obtain ⟨log',tied,moved⟩ := crossed h (State.grant_ok call)
+    exact ⟨log',tied,.inr moved⟩
+  suffices all : TiedIf (b.1.awaiting = true) k r.value.1 log from
+    ⟨log,all.tied,.inl ⟨kind,rfl,all.bindings.2⟩⟩
+  have whole := h
+  replace h := h.since
+  have other : ¬ b.1.handlingSlot := by
+    intro slot
+    obtain ⟨m,now,none⟩ := SlotTransfer.unscoped slot
+    obtain ⟨_,a,found,_⟩ := (whole.tracks m now).run
+    simp [unpack?,none] at found
+  unfold State.granting at kind
+  unfold State.handlingSlot at other
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    first | contradiction | skip
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact h
+      | exact ⟨h.bindings,h.before,h.tracks⟩
+      | exact (filter (by assumption)).tied h
+      | exact drive h (by assumption)
+      | exact (finish (by assumption)).tied h
+      | exact (stage (by assumption)).tied h
+      | exact run h (by assumption)
+      | exact read h (by assumption)
+      | exact launched h (by assumption) (by assumption) (by assumption)
+
+end ScopedSlot
 
 /-! ## The protected suffix of a display batch -/
 
@@ -7216,6 +8422,7 @@ theorem iterated (keep : Retaining b.1) (h : Slotted b.1) (ok : iteration b = .o
       | exact stage h (by assumption) (by assumption)
       | exact run keep h (by assumption)
       | exact clipboard h (by assumption)
+      | exact grant h (by assumption)
       | exact read h (by assumption)
       | exact h.put (by assumption) (MultiSession.Follows.settings (by assumption))
       | exact h.put (by assumption) (MultiSession.Follows.attach _ _)
@@ -7230,6 +8437,10 @@ theorem iterated (keep : Retaining b.1) (h : Slotted b.1) (ok : iteration b = .o
          exact SelectionWire.State.Follows.refl _)
       | (exfalso; exact mark ⟨_,_,by assumption,by assumption,by assumption,
           Nat.not_lt.mp (by assumption),by assumption⟩)
+
+/-- Without a marked frame the result of an iteration keeps the slot as it is. -/
+theorem Slotted.unmarked (h : Slotted {s with claimFrame := none}) (clear : s.claimFrame = none) :
+    Slotted s := ⟨clear,h.phased,h.names⟩
 
 /-- What the host may rely on when a batch carries a claim. The frame is the end of the batch and
 exactly one encoded SetSelectionOwner request. While the submission still waits, its serial names the
@@ -7456,5 +8667,102 @@ theorem Claimed.in_step (c : Claimed t out f) :
     omega
 
 end ClaimSlot
+
+namespace ScopedSlot
+
+open Windows.Restricted.Scoped (TransferId Session unpack? identity)
+open Clipboard.Permissions (Candidate Terminal)
+
+variable {σ μ ε ρ : Type} {lim : Limits} {k : Launch σ μ ε ρ} {s t : State σ μ ε ρ lim} {log : Log}
+  {out : Output μ ε} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- A transfer in progress is the submitted grant of the slot, and the entry with the current tag. -/
+theorem Tied.current (h : Tied k s log) (waiting : s.awaiting = true)
+    {rt : Windows.Machine σ μ ε ρ lim} (runtime : s.runtime = some rt) :
+    ∃ c, s.transfer? = some (identity c) ∧ (s.selectionTag,c) ∈ log ∧
+      Windows.Restricted.Scoped.Submitted k.profile rt c :=
+  (h.tracks rt runtime).busy waiting
+
+/-- The profile that the backend checks is that of the launch. -/
+theorem Bound.profile (h : Bound k s) : s.profile? = some k.profile := h.calls.2.1
+
+/-- A result in the slot always finds its grant: with the ID that was stored at submission, it is
+neither stale nor early. So a late result cannot be taken for a newer transfer. -/
+theorem Tied.known (h : Tied k s log) (waiting : s.awaiting = true)
+    {rt : Windows.Machine σ μ ε ρ lim} (runtime : s.runtime = some rt) (idle : rt.busy = false) :
+    ∃ (c : Candidate) (held : Session k.profile σ μ ε ρ lim), (s.selectionTag,c) ∈ log ∧
+      s.transfer? = some (identity c) ∧ unpack? k.profile rt = some held ∧ held.Holds c ∧
+      ∀ now event next reply, held.complete now (identity c) event = (next,reply) →
+        reply = .delivered ∨ reply = .written ∨ reply = .refused := by
+  obtain ⟨c,same,entry,held,opened,holds,_⟩ := (h.tracks rt runtime).busy waiting
+  refine ⟨c,held,entry,same,opened,holds,fun now event next reply done => ?_⟩
+  have quiet : held.machine.busy = false := by
+    rw [(Windows.Restricted.Scoped.pack_unpack opened).1]; exact idle
+  rcases (Session.complete_clears quiet holds.1 done).2.2.2.2.1 with h | h | h
+  · exact .inl h
+  · exact .inr (.inl h)
+  · exact .inr (.inr h.1)
+
+private theorem completed (h : Tied k b.1 log) (ok : completeBatch b = .ok (t,out)) : Tied k t log := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  · refine (Still.tied (q := True) (relink _) ?_).tied
+    exact ⟨⟨h.bindings,fun _ => trivial⟩,h.before,h.tracks⟩
+  · refine (Still.tied (q := True) (relink _) ?_).tied
+    exact ⟨⟨h.bindings,fun _ => trivial⟩,h.before,h.tracks⟩
+
+/-- One iteration only appends to the log. -/
+theorem grows (h : Tied k b.1 log) (ok : iteration b = .ok r) :
+    ∃ log', Tied k r.value.1 log' ∧ log <+: log' := by
+  obtain ⟨log',tied,⟨_,rfl,_⟩ | moved⟩ := iterated h ok
+  · exact ⟨_,tied,List.prefix_rfl⟩
+  · refine ⟨log',tied,?_⟩
+    cases moved <;> first | exact List.prefix_append .. | exact List.prefix_rfl
+
+/-- A whole turn of the connection only appends to the log. -/
+theorem stepped {i : Input μ ρ} (h : Tied k s log) (ok : step s i = .ok (t,out)) :
+    ∃ log', Tied k t log' ∧ log <+: log' := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  obtain ⟨log',tied,more⟩ := loop_keeps
+    (fun b : Batch σ μ ε ρ lim => ∃ log', Tied k b.1 log' ∧ log <+: log') (fun _ => iteration)
+    (fun _ _ _ prior call => by
+      obtain ⟨_,tied,more⟩ := prior
+      obtain ⟨log'',tied,again⟩ := grows tied call
+      exact ⟨log'',tied,more.trans again⟩)
+    _ _ _ ⟨log,admitted h got,List.prefix_rfl⟩ loop
+  exact ⟨log',completed tied done,more⟩
+
+/-- The scoped callbacks never give up an occupied slot. -/
+theorem Bound.retaining (h : Bound k s) : ClaimSlot.Retaining s := by
+  constructor
+  · intro m x full
+    have eq : s.bindings.2.2.2 m = _ := h.calls.2.2.2 m
+    rw [eq]
+    exact (Windows.Restricted.Scoped.machine_slot full).1
+  · intro m i t out x full call
+    have eq : s.bindings.1 m i = _ := h.calls.1 m i
+    rw [eq] at call
+    exact (Windows.Restricted.Scoped.machine_slot full).2 i t out call
+
+/-- What a scoped start gives, whatever switches the host sets: an empty log, no application, no
+wire and no claim. -/
+theorem started {cfg : Backend.Config μ lim} {name data : ByteArray} {now : Instant}
+    (ok : startScoped k.profile k.config k.program cfg name data k.mode now = .ok (s,out))
+    (shared paced latched : Bool) :
+    let x := ((s.share shared).pace paced).latch latched
+    Tied k x [] ∧ ClaimSlot.Unclaimed x out ∧ x.session = none ∧ x.awaiting = false ∧
+      x.runtime = none := by
+  simp only [startScoped,start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | skip
+  rename_i got
+  repeat' split at got
+  all_goals first | contradiction | skip
+  cases got
+  cases ok
+  exact ⟨⟨rfl,fun _ => ⟨rfl,rfl,rfl⟩,fun _ eq => nomatch eq⟩,⟨rfl,rfl,rfl⟩,rfl,rfl,rfl⟩
+
+end ScopedSlot
 
 end LeanGtk.X11.Multi

@@ -23,11 +23,14 @@ Launch an app in an X11 window, or on Windows in a Win32 window, with no applica
 
 ```lean
 def App.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
-    (p : Program σ μ Empty ρ) (cfg : Driver.Config) : IO UInt32
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    : IO UInt32
 ```
 
 Launch with a fixed application profile on Linux X11. Use bundled fonts
-and set `sharedMemory := false`. See `Driver.runRestricted` for host grants.
+and set `sharedMemory := false`. By default every clipboard transfer needs its own grant.
+See `Driver.runRestricted` for host grants and for `access`.
 
 ## LeanGtk.Driver.Run
 
@@ -63,7 +66,9 @@ answered later from another thread (`Driver.Late`).
 
 ```lean
 def Driver.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
-    (p : Program σ μ Empty ρ) (cfg : Driver.Config) : IO Driver.Stats
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    : IO Driver.Stats
 ```
 
 Run a restricted application on Linux X11. Choose the profile and the
@@ -71,6 +76,13 @@ configuration in trusted host code. Set `sharedMemory := false` and leave
 `fontDirectory` unset. The host still resolves the local display, reads its
 authority file when configured, queries settings and uses the bundled fonts.
 There is no effect handler, late channel, desktop bus or input-method grant.
+
+Every clipboard transfer needs a grant of its own: one window, one gesture of
+the user and one deadline. A field paste needs `fieldPaste` in the profile. An
+application read also needs a recipient, which the host registers with
+`.scoped {reads := .application, recipient := some r}`. `Cmd.clipboardRead` is
+refused then. For a program that uses this command, choose `.classOnly`: there
+the profile alone decides for all requests of a class.
 
 An unsupported target or grant fails before display setup. The restriction
 covers application requests. The host and its native calls require separate

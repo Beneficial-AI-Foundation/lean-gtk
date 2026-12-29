@@ -34,7 +34,7 @@ WORK = {
     "shared memory": "fill attach",
     "display output": "settingsWrite write cursorWrite stage",
     "frame scheduling": "pace",
-    "clipboard submission or completion": "clipboard",
+    "clipboard submission or completion": "clipboard grant",
     "selection protocol including peer traffic": "selectionWrite",
     "drag and drop including repair": "dropDrive dropWrite",
     "application budgets": "launch runtime",
@@ -139,8 +139,9 @@ REVIEWED = (
      "abba448f8c2beed4ce3767b9bc255027c8d968f54460f25565f08b190581a881"),
     (X11 + "Multi", "Output State.work State.commit State.stage State.output iteration "
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
-     "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.withdraw",
-     "947ae1a9fceac7a9b540b2a9bda4f4355a0a4c7afdf620c2218621893c463567"),
+     "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.withdraw "
+     "State.grant State.settle State.stop terminal refusal startScoped startProfile",
+     "d5a6fc8e1742bb625d1745c969dff2b451d5dc5fa7c0b5bfbb19bf5eda1060ca"),
     (X11 + "Windows", "State.submitSelection State.pollSelection State.setXdnd State.pollXdnd "
      "State.driveXdnd State.withdrawClaim",
      "aba3d2596bdbd8a33e223049b24ba7bb1cc7595e187440b7e7162ccb7e14fd6f"),
@@ -156,7 +157,7 @@ REVIEWED = (
      "Batch.Returned Batch.Reached Batch.packet Batch.withdraw Batch.Wrote Sent submit transmit "
      "Turn Turn.first certified "
      "turn run supported checkRestricted connectRestricted",
-     "b0958b4d9cc1575c413b86ec511f00b3c0a3ae2963d755253e63927ccc6ad022"),
+     "2d328f64bd94a1ab5be7801729b26870038842e7e1a002c97a01a289005d156f"),
     ("Backend/Jobs", "Command Ops perform",
      "01c194774c3e236859286ead5d969368a7aaf4bcfbd28540670f9b47be3c7979"),
     ("Backend/Posix", "WriteReport ClaimReport",
@@ -165,7 +166,7 @@ REVIEWED = (
      "Socket.writeGuarded",
      "f4aeaf7993615dd8d8b8b49f5d7d28f5349721a398b874868b92b305ad987392"),
     ("Driver/Run", "operations runRestricted",
-     "34a4addb5f425445db45c57613337ab893fc6b0aaa4607ebc5a53a5c180b1ab6"),
+     "da5423feb31e2c38505f6e3a1d3367c138bca873a65de9b2b1869b05da84d162"),
 )
 
 # Also catch a new helper calling one of these operations in a previously
@@ -228,7 +229,9 @@ def check_reviews():
         if digest != expected:
             changed.append(f"{module} ({', '.join(sites)})\n  observed {digest}")
         controls = {
-            X11 + "Multi": ("tag == s.selectionTag", "payload.bytes = Utf8.encode text"),
+            X11 + "Multi": ("tag == s.selectionTag", "payload.bytes = Utf8.encode text",
+                           "(.start wire.selections.available)", "c.owner != o || c.tag != s.clipboardTag",
+                           "| .scoped config => startScoped profile config p cfg"),
             X11 + "SelectionWire": ("sent == serial", "task.channel == .clipboard"),
             X11 + "Host": ("ops.checkedReport bus bytes offset (s.permit x out)",
                            "(b.loop.off-f.offset) (b.display.permitClaim f) with",

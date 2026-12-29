@@ -100,20 +100,24 @@ private theorem Tracked.more (h : Tracked stop initial b) (path : Reached stop i
     · rw [cursor] at began; exact absurd began (Nat.not_lt_zero _)
     · rw [X11.Multi.ClaimSlot.step_withdrawn step] at eq; contradiction
 
+/-- Every run keeps it, whatever launch the callbacks belong to. -/
+theorem Reached.tracked_from (path : Reached stop initial b) (base : Tracked stop initial initial) :
+    Tracked stop initial b := by
+  induction path with
+  | start => exact base
+  | more path edge ih => exact ih.more path edge
+
 /-- An initialized connection keeps every part of the invariant. -/
 theorem Reached.tracked {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
     {cfg : X11.Backend.Config μ .default} {mode : Runtime.Mode μ} {now : Instant} {ime : Bool}
     (path : Reached stop initial b)
     (start : X11.Multi.Discovering profile p cfg mode now ime initial.display initial.out)
     (quiet : X11.Multi.ClaimSlot.Unclaimed initial.display initial.out) : Tracked stop initial b := by
-  induction path with
-  | start =>
-    exact ⟨X11.Multi.ClaimSlot.retaining start.callbacks,
-      X11.Multi.ClaimSlot.slotted_start start.wire start.idle quiet,
-      fun f eq => by rw [quiet.claim] at eq; contradiction,
-      fun f eq => by rw [quiet.claim] at eq; contradiction,
-      fun n eq => by rw [quiet.withdrawn] at eq; contradiction⟩
-  | more path edge ih => exact ih.more path edge
+  exact path.tracked_from ⟨X11.Multi.ClaimSlot.retaining start.callbacks,
+    X11.Multi.ClaimSlot.slotted_start start.wire start.idle quiet,
+    fun f eq => by rw [quiet.claim] at eq; contradiction,
+    fun f eq => by rw [quiet.claim] at eq; contradiction,
+    fun n eq => by rw [quiet.withdrawn] at eq; contradiction⟩
 
 /-! ## The approval of one sample -/
 

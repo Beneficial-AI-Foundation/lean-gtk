@@ -293,8 +293,14 @@ The ordinary driver still runs without a restricted policy. See the [Linux nativ
 
 `Windows.Restricted` checks command classes at both flush sites and checks field paste
 before it can enter the transfer slot. The host chooses a fixed profile that includes
-display, scheduling and shutdown. The X11 backend has an opt-in
-`Multi.startRestricted` path. It rechecks the transfer slot before selection submission.
+display, scheduling and shutdown. The X11 backend has two opt-in launches. By default
+(`Multi.startScoped`) every clipboard transfer needs its own grant of one window, one gesture
+and one deadline, and `Cmd.clipboardRead` of the program is refused
+([proofs](../LeanGtk/Spec/Security/ClipboardPermissions.lean)). With `.classOnly`
+(`Multi.startRestricted`) the profile alone decides about a class. Both recheck the transfer slot
+before selection submission. The run proof, the drop proof and `hello_no_clipboard` below are
+about `.classOnly`; for the default launch `scoped_launch` proves the authority of every report
+and of the slot, and the rest is open (row 2c.x.launch in review/progress.md).
 Incoming display events can still arrive. The startup proof covers the first window handoffs.
 The [run proof](../LeanGtk/Spec/Privacy/Capabilities.lean) derives policy and transfer
 slot authority from startup through every finite sequence of successful X11 turns.

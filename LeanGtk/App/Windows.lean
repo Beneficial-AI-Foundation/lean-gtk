@@ -142,6 +142,9 @@ structure Machine (σ μ ε ρ : Type) (lim : Limits) where
   pointed : List (Owner × PointerShape) := []
   /-- The pastes into a text field that the host does not know yet, at most one of each window. -/
   pastes : List (Owner × Nat) := []
+  /-- The clipboard authorities of a scoped host, `none` for every other one. No budget of the
+  ordinary or class-only adapters reads or changes it, see `Restricted.Scoped`. -/
+  scope : Option (Clipboard.Permissions.Vault μ lim) := none
 
 /-- The shape of the mouse pointer that the host was told last for this window. -/
 def Machine.told (m : Machine σ μ ε ρ lim) (o : Owner) : PointerShape := (m.pointed.lookup o).getD .arrow
@@ -2904,9 +2907,10 @@ structure Admitted (m t : Machine σ μ ε ρ lim) : Prop where
   hosting : t.state.cfg.host = m.state.cfg.host
   hosts : ∀ o : Owner, (t.state.windows[o]?).map (·.cfg.host) =
     (m.state.windows[o]?).map (·.cfg.host)
+  scope : t.scope = m.scope
 
 private theorem Admitted.refl (m : Machine σ μ ε ρ lim) : Admitted m m :=
-  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl,fun _ => rfl⟩
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl⟩
 
 private theorem target_admitted {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
     (h : target m o e = .ok t) : Admitted m t := by
@@ -3750,15 +3754,12 @@ private theorem publish_carries (rules : Rules cfg lim P) (mode : Runtime.Mode �
   repeat' split
   all_goals first | exact ⟨old.1,keep⟩ | exact flush_carries rules _ _ ⟨old.1,keep⟩
 
-private theorem advance_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ)
-    (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) (slot : ∀ x ∈ m.clipboard, P x.2) :
-    let b := advanceWith (checkedFlush cfg.policy) p mode (stage cfg mode p m)
+private theorem flow_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (a : Machine σ μ ε ρ lim × Output μ ε) (old : Carries P a.1 a.2) :
+    let b := advanceWith (checkedFlush cfg.policy) p mode a
     Carries P b.1 b.2 := by
-  obtain ⟨empty,same,_⟩ := stage_order cfg mode p ⟨m⟩
   unfold advanceWith
-  dsimp only at empty same ⊢
-  generalize stage cfg mode p m = a at *
-  have old : Carries P a.1 a.2 := ⟨by rw [same]; exact slot,by simp [empty]⟩
+  dsimp only
   split
   · exact old
   have h := flush_carries rules _ _ old
@@ -3767,6 +3768,14 @@ private theorem advance_carries (rules : Rules cfg lim P) (p : Program σ μ ε 
   split
   · exact h
   · exact publish_carries rules mode p _ _ h
+
+private theorem advance_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) (slot : ∀ x ∈ m.clipboard, P x.2) :
+    let b := advanceWith (checkedFlush cfg.policy) p mode (stage cfg mode p m)
+    Carries P b.1 b.2 := by
+  obtain ⟨empty,same,_⟩ := stage_order cfg mode p ⟨m⟩
+  dsimp only at empty same
+  exact flow_carries rules p mode _ ⟨by rw [same]; exact slot,by simp [empty]⟩
 
 private theorem ask_carries (rules : Rules cfg lim P) (m : Machine σ μ ε ρ lim)
     (a : Output μ ε) (old : Carries P m a) :
@@ -4672,6 +4681,97 @@ theorem resume_serialization (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ 
     all_goals rfl
 
 
+/-! ### The clipboard scope -/
+
+private theorem publication_scope (profile : Option Restricted.Profile)
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (publishWith (flushCommands profile) mode p m a).1.scope = m.scope := by
+  unfold publishWith
+  dsimp only
+  generalize Array.foldl _ _ _ = done
+  generalize (if (_ : Bool) = true then register m.state _ else (m.state,[])) = base
+  split
+  · split
+    · rfl
+    split
+    · rfl
+    · cases profile <;> rfl
+  · rfl
+
+private theorem after_scope (profile : Option Restricted.Profile)
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (portion : Machine σ μ ε ρ lim × Output μ ε) :
+    (afterStage profile mode p portion).1.scope = portion.1.scope := by
+  let b := advanceWith (flushCommands profile) p mode portion
+  have first : b.1.scope = portion.1.scope := by
+    simp only [b,advanceWith]
+    split
+    · rfl
+    split
+    · cases profile <;> rfl
+    · exact (publication_scope profile p mode _ _).trans (by cases profile <;> rfl)
+  have last : (afterStage profile mode p portion).1.scope = b.1.scope := by
+    generalize hb : advanceWith (flushCommands profile) p mode portion = y at *
+    unfold afterStage
+    unfold b
+    rw [hb]
+    cases profile <;> simp only [Restricted.checkedAsk,ask]
+    all_goals repeat' split
+    all_goals rfl
+  exact last.trans first
+
+/-- Neither the ordinary nor the class-only budget touches the clipboard scope of a machine. -/
+theorem resume_scope (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) :
+    (resume p m mode).1.scope = m.scope ∧
+    ∀ profile, (Restricted.resumeMachine profile p m mode).1.scope = m.scope := by
+  constructor
+  · apply (after_scope none p mode (serve mode p m)).trans
+    unfold serve
+    split
+    · rfl
+    dsimp only
+    split
+    all_goals rfl
+  · intro profile
+    apply (after_scope (some profile) p mode (Restricted.stage profile mode p m)).trans
+    unfold Restricted.stage
+    repeat' split
+    all_goals rfl
+
+/-- A completion, a drop or an admitted input does not touch it either. -/
+theorem host_scope {m t : Machine σ μ ε ρ lim} :
+    (∀ o msg, m.completeClipboard o msg = .ok t → t.scope = m.scope) ∧
+    (∀ o text, m.completePaste o text = .ok t → t.scope = m.scope) ∧
+    (∀ o d, m.fileDrop o d = some t → t.scope = m.scope) ∧
+    ∀ i errors, accept m i = .ok (t,errors) → t.scope = m.scope := by
+  have clip {t : Machine σ μ ε ρ lim} (o : Owner) (msg : Option μ)
+      (h : m.completeClipboard o msg = .ok t) : t.scope = m.scope := by
+    simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    split at h
+    · split at h
+      · rw [target_ok h]
+      · cases h; rfl
+    · cases h; rfl
+  refine ⟨clip,fun o text h => ?_,fun o d h => ?_,fun _ _ h => (accept_admitted h).scope⟩
+  · simp only [Machine.completePaste,bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    rename_i done
+    have keep := clip _ _ done
+    repeat' split at h
+    all_goals first | (rw [target_ok h]; exact keep) | cases h; exact keep
+  · simp only [Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at h
+    obtain ⟨_,_,_,_,eq⟩ := h
+    cases eq
+    rfl
+
+/-- An ordinary or class-only launch opens no clipboard scope. -/
+theorem seed_scope {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) : m.scope = none := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
 /-! ## What a turn does to a presented tree (Plan.md §4.6 H-1, §4.7 V-5) -/
 
 /-- A window that was never drawn: no tree, no registered lifetime, no pointer and no sample of a
@@ -4892,6 +4992,19 @@ structure Config (μ : Type) where
   reads : Reads := .deny
   endpoint : Nat := 0
   recipient : Option (Recipient μ) := none
+
+/-- What a profile allows without a decision of the host about its program: paste into a text
+field, if the class is granted. A read by the application needs a registered recipient. -/
+def Config.standard (profile : Profile) : Config μ :=
+  {reads := if Capability.fieldPaste ∈ profile.policy.grants then .fields else .deny}
+
+/-- How a restricted launch decides about the clipboard. -/
+inductive Access (μ : Type) where
+  /-- Every transfer needs its own grant: one owner, one gesture, one deadline. -/
+  | scoped (config : Config μ)
+  /-- For programs that read with `Cmd.clipboardRead`. The profile alone decides, for a whole
+  class of requests at once, and an application read needs no gesture. -/
+  | classOnly
 
 /-- The serialized runtime and its private read authority. There is no
 public constructor taking a machine, pending ticket or activation. -/
@@ -5677,6 +5790,1069 @@ theorem Session.continued_current {serial index : Nat}
   obtain ⟨_,held,w,bank,_,step,rfl⟩ := accepted ok (by simp) (by simp)
   obtain ⟨_,_,_,_,_,_,preserved⟩ := Clipboard.Permissions.State.continued step
   exact replaced_current held ((bank.proposes c).mpr preserved)
+
+
+/-! ## Terminal replies
+
+A transport reports the end of a transfer under the ID that it was given at
+submission. Only the transfer in the slot can end. The reply rechecks the
+grant once more, frees the slot whatever the answer is, and leaves the exact
+rest of the command queue to the next `resume`.
+-/
+
+/-- What a terminal event did. No case carries text. -/
+inductive Reply where
+  /-- An input is still being processed. Nothing changed: resume first and report again. -/
+  | busy
+  /-- The ID names no transfer in the slot. Nothing changed. -/
+  | stale
+  /-- The transfer ended without a delivery. -/
+  | refused
+  /-- The text is the next input of the owner. -/
+  | delivered
+  /-- The write is confirmed. -/
+  | written
+  deriving DecidableEq
+
+/-- Free the slot, install the retired bank, and queue at most one input. -/
+private def Session.answered (s : Session cfg σ μ ε ρ lim) (c : Candidate)
+    (bank : Clipboard.Permissions.State μ lim) (todo : List (Owner × HostInput μ ρ)) :
+    Session cfg σ μ ε ρ lim :=
+  let t := s.replaceBank c bank
+  {t with machine := {s.machine with clipboard := none,todo}}
+
+/-- Give the owner what the bank answered. A refusal retires the transfer, with its ticket. -/
+private def Session.settle (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
+    Clipboard.Permissions.State μ lim × Completion μ lim → Session cfg σ μ ε ρ lim × Reply
+  | (bank,.message msg) =>
+    (s.answered c bank [(c.target.window,.retry [⟨msg,none,none⟩])],.delivered)
+  | (bank,.paste q payload) =>
+    (s.answered c bank [(c.target.window,.pasted q.ticket payload.text)],.delivered)
+  | (bank,.written) => (s.answered c bank [],.written)
+  | (_,.ignored) | (_,.refused) => (s.drop c,.refused)
+
+/-- End the transfer with exactly this ID. The current owner, permission, field,
+ticket and deadline are checked again at `now`. A reply after a revocation, a
+malformed answer and an answer of the wrong kind free the slot without a delivery. -/
+def Session.complete (s : Session cfg σ μ ε ρ lim) (now : Instant) (id : TransferId)
+    (terminal : Terminal) : Session cfg σ μ ε ρ lim × Reply :=
+  if s.machine.busy then (s,.busy) else
+  match s.current with
+  | none => (s,.stale)
+  | some c =>
+    if identity c ≠ id then (s,.stale) else
+    match s.matched c with
+    | none => (s.drop c,.refused)
+    | some w =>
+      let rt := s.machine.single w
+      s.settle c ((s.bank c).complete ((s.atTime c.target.window now).live rt)
+        rt.dispatchHost.route c.serial terminal)
+
+variable {id : TransferId} {terminal : Terminal} {reply : Reply} {w : WindowState μ lim}
+
+/-- A reply for any other transfer changes nothing, including a late one after
+the slot was used again for an identical request. -/
+theorem Session.complete_stale (idle : s.machine.busy = false)
+    (stale : s.current.map identity ≠ some id) (now : Instant) (terminal : Terminal) :
+    s.complete now id terminal = (s,.stale) := by
+  unfold Session.complete
+  simp only [idle,Bool.false_eq_true,↓reduceIte]
+  split
+  · rfl
+  · rename_i c held
+    have other : identity c ≠ id := fun eq => stale (by rw [held,Option.map_some,eq])
+    simp [other]
+
+/-- A busy window keeps the transfer, so that no reply is lost. -/
+theorem Session.complete_busy (busy : s.machine.busy = true) (now : Instant) (terminal : Terminal) :
+    s.complete now id terminal = (s,.busy) := by
+  simp [Session.complete,busy]
+
+private theorem Session.replace_reads (s : Session cfg σ μ ε ρ lim) (c : Candidate)
+    (bank : Clipboard.Permissions.State μ lim) {serial : Nat} (write : identity c = .write serial) :
+    (s.replaceBank c bank).authority = s.authority := by
+  simp only [Session.replaceBank,write]
+
+/-- The end of the current transfer frees the slot in every case. Its grant is
+gone, the exact rest of the command queue stays in order, and a read that waits
+behind a write keeps its own grant. Nothing but a delivery queues an input. -/
+theorem Session.complete_clears (idle : s.machine.busy = false) (held : s.current = some c)
+    (done : s.complete now (identity c) terminal = (next,reply)) :
+    next.current = none ∧ next.machine.clipboard = none ∧
+    next.machine.waiting = s.machine.waiting ∧
+    (reply = .delivered ∨ next.machine.todo = []) ∧
+    (reply = .delivered ∨ reply = .written ∨ (reply = .refused ∧ next = s.retire (identity c))) ∧
+    (∀ serial, identity c = .write serial → next.reserved = s.reserved) := by
+  have none : s.machine.todo = [] := by simpa [Machine.busy] using idle
+  unfold Session.complete at done
+  simp only [idle,Bool.false_eq_true,↓reduceIte,held,ne_eq,not_true_eq_false] at done
+  have dropped : (s.drop c,Reply.refused) = (next,reply) → next.current = Option.none ∧
+      next.machine.clipboard = Option.none ∧ next.machine.waiting = s.machine.waiting ∧
+      (reply = .delivered ∨ next.machine.todo = []) ∧
+      (reply = .delivered ∨ reply = .written ∨ (reply = .refused ∧ next = s.retire (identity c))) ∧
+      (∀ serial, identity c = .write serial → next.reserved = s.reserved) := by
+    intro eq
+    cases eq
+    refine ⟨rfl,rfl,(forget_same ..).1,.inr ((forget_same ..).2.2.trans none),
+      .inr (.inr ⟨rfl,by simp [Session.retire,held]⟩),fun serial write => ?_⟩
+    exact congrArg State.readCandidate (s.replace_reads c _ write)
+  split at done
+  · exact dropped done
+  generalize Clipboard.Permissions.State.complete .. = pair at done
+  obtain ⟨bank,answer⟩ := pair
+  unfold Session.settle at done
+  cases answer with
+  | ignored | refused => exact dropped done
+  | message | paste =>
+    cases done
+    exact ⟨rfl,rfl,rfl,.inl rfl,.inl rfl,fun _ write =>
+      congrArg State.readCandidate (s.replace_reads c _ write)⟩
+  | written =>
+    cases done
+    exact ⟨rfl,rfl,rfl,.inr rfl,.inr (.inl rfl),fun _ write =>
+      congrArg State.readCandidate (s.replace_reads c _ write)⟩
+
+/-- This transfer is the one in the slot, and the slot still has its command. -/
+def Session.Holds (s : Session cfg σ μ ε ρ lim) (c : Candidate) : Prop :=
+  s.current = some c ∧ ∃ r, s.machine.clipboard = some (c.target.window,r) ∧ matchesSlot c r = true
+
+private theorem Session.Holds.kind (h : s.Holds c) :
+    installed s.machine = !(identity c matches .write _) := by
+  obtain ⟨_,⟨command,request⟩,full,fits⟩ := h
+  cases op : c.operation with
+  | write token bytes =>
+    obtain ⟨text,eq,_⟩ := matches_write op fits
+    cases eq
+    simp [installed,full,identity,op]
+  | field q =>
+    simp only [matchesSlot,op] at fits
+    split at fits <;> try contradiction
+    rename_i a b d
+    simp_all [installed,identity]
+  | application id =>
+    simp only [matchesSlot,op] at fits
+    split at fits <;> try contradiction
+    rename_i a b d
+    simp_all [installed,identity]
+
+/-- The proposal in the slot is the held grant of its own bank. -/
+theorem Session.Holds.bank (h : s.Holds c) : (s.bank c).holds c := by
+  have kind := h.kind
+  obtain ⟨held,r,full,_⟩ := h
+  apply (Clipboard.Permissions.State.proposes _ _).mp
+  simp only [Session.current,full,bind,Option.bind_some,kind] at held
+  unfold Session.bank
+  split at held <;> rename_i way <;> split <;> rename_i serial id <;> simp_all
+
+private theorem Session.held_bank (held : s.current = some c) (slot : s.matched c = some w) :
+    (s.bank c).holds c :=
+  Session.Holds.bank ⟨held,(matched_slot slot).1⟩
+
+private theorem Session.Traces.bank (h : s.Traces reads writes) (c : Candidate) :
+    Clipboard.Permissions.Run μ lim (s.bank c)
+      (match identity c with | .write _ => writes | .read _ => reads) := by
+  unfold Session.bank
+  split
+  · exact h.2
+  · exact h.1
+
+/-- Ending a transfer adds no submission to either history. -/
+theorem Session.Traces.complete (h : s.Traces reads writes)
+    (done : s.complete now id terminal = (next,reply)) : next.Traces reads writes := by
+  unfold Session.complete at done
+  split at done
+  · cases done; exact h
+  split at done
+  · cases done; exact h
+  rename_i c held
+  split at done
+  · cases done; exact h
+  split at done
+  · cases done; exact h.drop _
+  rename_i w slot
+  cases result : (s.bank c).complete ((s.atTime c.target.window now).live (s.machine.single w))
+    (s.machine.single w).dispatchHost.route c.serial terminal
+  rename_i bank answer
+  dsimp only at done
+  rw [result] at done
+  unfold Session.settle at done
+  have kept : ∀ todo, (s.answered c bank todo).Traces reads writes := by
+    intro todo
+    have run := (h.bank c).complete result
+    unfold Session.answered Session.replaceBank
+    split <;> rename_i serial id <;> rw [id] at run
+    · exact ⟨h.1,run⟩
+    · exact ⟨run,h.2⟩
+  cases answer <;> cases done <;> first | exact kept _ | exact h.drop _
+
+/-- The parts of a reply that was not refused: the transfer in the slot was
+submitted before, and it is still authorized now. -/
+private theorem Session.answered_from (done : s.complete now id terminal = (next,reply))
+    (useful : reply = .delivered ∨ reply = .written) :
+    ∃ c w bank answer, s.current = some c ∧ identity c = id ∧ s.matched c = some w ∧
+      s.machine.busy = false ∧ (s.bank c).holds c ∧
+      (s.bank c).complete ((s.atTime c.target.window now).live (s.machine.single w))
+        (s.machine.single w).dispatchHost.route c.serial terminal = (bank,answer) ∧
+      ((∃ msg, answer = .message msg ∧ reply = .delivered ∧
+          next = s.answered c bank [(c.target.window,.retry [⟨msg,none,none⟩])]) ∨
+       (∃ q payload, answer = .paste q payload ∧ reply = .delivered ∧
+          next = s.answered c bank [(c.target.window,.pasted q.ticket payload.text)]) ∨
+       (answer = .written ∧ reply = .written ∧ next = s.answered c bank [])) := by
+  unfold Session.complete at done
+  split at done
+  · cases done; simp at useful
+  rename_i idle
+  split at done
+  · cases done; simp at useful
+  rename_i c held
+  split at done
+  · cases done; simp at useful
+  rename_i same
+  split at done
+  · cases done; simp at useful
+  rename_i w slot
+  cases result : (s.bank c).complete ((s.atTime c.target.window now).live (s.machine.single w))
+    (s.machine.single w).dispatchHost.route c.serial terminal
+  rename_i bank answer
+  dsimp only at done
+  rw [result] at done
+  unfold Session.settle at done
+  refine ⟨c,w,bank,answer,held,by simpa using same,slot,by simpa using idle,
+    held_bank held slot,result,?_⟩
+  cases answer <;> cases done <;> simp at useful ⊢
+  exact ⟨_,_,⟨rfl,rfl⟩,rfl⟩
+
+private theorem Session.submitted_before (held : s.current = some c) (slot : s.matched c = some w)
+    (idle : s.machine.busy = false) (bound : (s.bank c).holds c)
+    {bank : Clipboard.Permissions.State μ lim} {answer : Completion μ lim}
+    (result : (s.bank c).complete ((s.atTime c.target.window now).live (s.machine.single w))
+      (s.machine.single w).dispatchHost.route c.serial terminal = (bank,answer))
+    (delivered : answer ≠ .ignored) (permitted : answer ≠ .refused) :
+    s.Authorized now c ∧ ∃ index, s.position c = some (index+1) := by
+  obtain ⟨d,index,also,_,pos,check⟩ :=
+    Clipboard.Permissions.State.complete_holds result delivered permitted
+  obtain ⟨g,one,rfl⟩ := bound
+  obtain ⟨g',two,rfl⟩ := also
+  cases Option.some.inj (one.symm.trans two)
+  exact ⟨authorized idle held slot check,index,pos⟩
+
+/-- A delivered text answers one submitted read of the history. The read is
+still in the slot, its owner, class, deadline and field are checked again, and
+the text is the validated form of exactly the received bytes. It goes to the
+field with that ticket or to the callback that the host registered. -/
+theorem Session.Traces.delivered (h : s.Traces reads writes)
+    (done : s.complete now id terminal = (next,.delivered)) :
+    ∃ (c : Candidate) (payload : Clipboard.Payload lim), id = .read c.serial ∧ s.current = some c ∧ c ∈ reads ∧
+      s.Authorized now c ∧ (∃ index, s.position c = some (index+1)) ∧
+      terminal = .received payload.bytes ∧
+      ((∃ q, c.operation = .field q ∧
+          next.machine.todo = [(c.target.window,.pasted q.ticket payload.text)]) ∨
+       (∃ r, s.authority.registered r ∧ c.target = r.target ∧ c.operation = .application r.id ∧
+          next.machine.todo = [(c.target.window,.retry [⟨r.receive payload.text,none,none⟩])])) := by
+  obtain ⟨c,w,bank,answer,held,rfl,slot,idle,bound,result,shape⟩ :=
+    answered_from done (.inl rfl)
+  have reading {serial : Nat} (kind : identity c = .read serial) : s.bank c = s.authority := by
+    simp only [Session.bank,kind]
+  rcases shape with ⟨msg,rfl,_,rfl⟩ | ⟨q,payload,rfl,_,rfl⟩ | ⟨_,no,_⟩
+  · obtain ⟨auth,index,pos⟩ := submitted_before held slot idle bound result (by nofun) (by nofun)
+    obtain ⟨_,_,op,_⟩ := Clipboard.Permissions.State.complete_message result bound
+    have kind : identity c = .read c.serial := by simp [identity,op]
+    have same := reading kind
+    rw [same] at result bound
+    obtain ⟨r,bytes,payload,known,address,rfl,decoded,exact_,rfl,_,_,_,_,member⟩ := h.1.message result
+    have whole := (h.1.consumed bound (by rw [← same]; exact pos) (Nat.succ_pos _))
+    have both : c.target = r.target ∧ c.operation = .application r.id := by
+      obtain ⟨i,hi,ci⟩ := List.mem_iff_getElem.mp whole
+      obtain ⟨j,hj,dj⟩ := List.mem_iff_getElem.mp member
+      have heq : (reads.map Candidate.serial)[i]'(by simpa using hi) =
+          (reads.map Candidate.serial)[j]'(by simpa using hj) := by
+        simp only [List.getElem_map,ci,dj]
+      cases h.1.submitted_once.getElem_inj.mp heq
+      rw [← ci,dj]
+      exact ⟨address,rfl⟩
+    exact ⟨c,payload,kind,held,whole,auth,⟨index,pos⟩,
+      congrArg Terminal.received (exact_.symm.trans payload.exact),
+      .inr ⟨r,known,both.1,both.2,rfl⟩⟩
+  · obtain ⟨auth,index,pos⟩ := submitted_before held slot idle bound result (by nofun) (by nofun)
+    obtain ⟨op,rfl⟩ := Clipboard.Permissions.State.complete_paste result bound
+    have kind : identity c = .read c.serial := by simp [identity,op]
+    have same := reading kind
+    have whole := h.1.consumed (by rw [← same]; exact bound) (by rw [← same]; exact pos)
+      (Nat.succ_pos _)
+    exact ⟨c,payload,kind,held,whole,auth,⟨index,pos⟩,rfl,.inl ⟨q,op,rfl⟩⟩
+  · contradiction
+
+/-- A confirmed write is one submitted write of the history. No read can be
+acknowledged, and an acknowledgement queues no input. -/
+theorem Session.Traces.acknowledged (h : s.Traces reads writes)
+    (done : s.complete now id terminal = (next,.written)) :
+    ∃ c token bytes, id = .write c.serial ∧ s.current = some c ∧ c ∈ writes ∧
+      s.Authorized now c ∧ (∃ index, s.position c = some (index+1)) ∧
+      terminal = .written ∧ c.operation = .write token bytes ∧ next.machine.todo = [] := by
+  obtain ⟨c,w,bank,answer,held,rfl,slot,idle,bound,result,shape⟩ :=
+    answered_from done (.inr rfl)
+  rcases shape with ⟨_,_,no,_⟩ | ⟨_,_,_,no,_⟩ | ⟨rfl,_,rfl⟩
+  · contradiction
+  · contradiction
+  obtain ⟨auth,index,pos⟩ := submitted_before held slot idle bound result (by nofun) (by nofun)
+  obtain ⟨term,token,bytes,op⟩ := Clipboard.Permissions.State.complete_written result bound
+  have kind : identity c = .write c.serial := by simp [identity,op]
+  have same : s.bank c = s.writes := by simp only [Session.bank,kind]
+  exact ⟨c,token,bytes,kind,held,
+    h.2.consumed (by rw [← same]; exact bound) (by rw [← same]; exact pos) (Nat.succ_pos _),
+    auth,⟨index,pos⟩,term,op,rfl⟩
+
+/-- A grant that is no longer authorized gives nothing, whatever the peer
+answers. The reply frees the slot, the grant and the ticket of the field. -/
+theorem Session.complete_revoked (idle : s.machine.busy = false) (held : s.current = some c)
+    (gone : ¬ s.Authorized now c) (terminal : Terminal) :
+    s.complete now (identity c) terminal = (s.retire (identity c),.refused) := by
+  cases result : s.complete now (identity c) terminal with
+  | mk next reply =>
+    obtain ⟨_,_,_,_,kind,_⟩ := complete_clears idle held result
+    have never (useful : reply = .delivered ∨ reply = .written) : False := by
+      obtain ⟨d,w,bank,answer,also,_,slot,_,bound,call,shape⟩ := answered_from result useful
+      cases Option.some.inj (held.symm.trans also)
+      refine gone (submitted_before held slot idle bound call ?_ ?_).1 <;>
+        rcases shape with ⟨_,rfl,_⟩ | ⟨_,_,rfl,_⟩ | ⟨rfl,_⟩ <;> nofun
+    rcases kind with rfl | rfl | ⟨rfl,rfl⟩
+    · exact (never (.inl rfl)).elim
+    · exact (never (.inr rfl)).elim
+    · rfl
+
+/-- A transport failure and an answer with invalid or oversized text are refused. -/
+theorem Session.complete_failed (idle : s.machine.busy = false) (held : s.current = some c)
+    (bad : terminal = .failed ∨
+      ∃ bytes e, terminal = .received bytes ∧ Clipboard.decode lim bytes = .error e) :
+    s.complete now (identity c) terminal = (s.retire (identity c),.refused) := by
+  cases result : s.complete now (identity c) terminal with
+  | mk next reply =>
+    obtain ⟨_,_,_,_,kind,_⟩ := complete_clears idle held result
+    have never (useful : reply = .delivered ∨ reply = .written) : False := by
+      obtain ⟨d,w,bank,answer,also,_,slot,_,bound,call,shape⟩ := answered_from result useful
+      have none := Clipboard.Permissions.State.complete_failed
+        (s := s.bank d) (ctx := (s.atTime d.target.window now).live (s.machine.single w))
+        (route := (s.machine.single w).dispatchHost.route) (serial := d.serial) bad
+      rw [call] at none
+      rcases shape with ⟨_,rfl,_⟩ | ⟨_,_,rfl,_⟩ | ⟨rfl,_⟩ <;> simp at none
+    rcases kind with rfl | rfl | ⟨rfl,rfl⟩
+    · exact (never (.inl rfl)).elim
+    · exact (never (.inr rfl)).elim
+    · rfl
+
+/-- A permitted transfer succeeds: a submitted field read that is still
+authorized delivers any valid text within the limit, and a submitted write
+that is still authorized is confirmed. -/
+theorem Session.complete_ready {index : Nat} (bound : (s.bank c).holds c)
+    (sent : s.position c = some (index+1)) (live : s.Authorized now c) :
+    (∀ q (payload : Clipboard.Payload lim), c.operation = .field q →
+      (s.complete now (identity c) (.received payload.bytes)).2 = .delivered) ∧
+    (∀ token bytes, c.operation = .write token bytes →
+      (s.complete now (identity c) .written).2 = .written) := by
+  obtain ⟨idle,held,⟨r,slot,fits⟩,w,found,going,opened,active,check,_⟩ := live
+  have matched : s.matched c = some w := by
+    simp [Session.matched,slot,fits,Session.window,found,going,opened,active,guard]
+  refine ⟨fun q payload op => ?_,fun token bytes op => ?_⟩
+  · have answer := Clipboard.Permissions.State.complete_field (payload := payload) bound sent check op
+    unfold Session.complete
+    simp only [idle,Bool.false_eq_true,↓reduceIte,held,ne_eq,not_true_eq_false,matched]
+    generalize Clipboard.Permissions.State.complete .. = pair at answer
+    obtain ⟨bank,_⟩ := pair
+    cases answer
+    rfl
+  · have answer := Clipboard.Permissions.State.complete_write bound sent check op
+    unfold Session.complete
+    simp only [idle,Bool.false_eq_true,↓reduceIte,held,ne_eq,not_true_eq_false,matched]
+    generalize Clipboard.Permissions.State.complete .. = pair at answer
+    obtain ⟨bank,_⟩ := pair
+    cases answer
+    rfl
+
+/-- The proposal in the slot is the held grant of its own bank. -/
+theorem Session.Authorized.holds (live : s.Authorized now c) : (s.bank c).holds c := by
+  obtain ⟨_,held,⟨r,slot,fits⟩,w,found,going,opened,active,_⟩ := live
+  exact held_bank (w := w) held (by
+    simp [Session.matched,slot,fits,Session.window,found,going,opened,active,guard])
+
+/-- An authorized grant that was not submitted yet goes out as soon as the transport is free. Until
+then it keeps its place, its ID and its deadline. -/
+theorem Session.handoff_ready (live : s.Authorized now c) (fresh : s.position c = some 0) :
+    s.handoff now c (.start false) = (s,.stalled) ∧
+    ∃ next, s.handoff now c (.start true) = (next,.submit c) := by
+  have bound := live.holds
+  obtain ⟨idle,held,⟨r,slot,fits⟩,w,found,going,opened,active,check,_⟩ := live
+  have matched : s.matched c = some w := by
+    simp [Session.matched,slot,fits,Session.window,found,going,opened,active,guard]
+  have same : s.replaceBank c (s.bank c) = s := by
+    unfold replaceBank Session.bank
+    split <;> rfl
+  obtain ⟨wait,_,go⟩ := Clipboard.Permissions.State.handoff_ready bound fresh check
+  unfold Session.handoff Clipboard.Permissions.State.handoffInput
+  simp only [idle,held,ne_eq,not_true_eq_false,decide_false,Bool.or_self,Bool.false_eq_true,
+    ↓reduceIte,matched,wait,go,same]
+  exact ⟨trivial,_,rfl⟩
+
+/-! ## Runs of the protocol -/
+
+/-- Every state that a host can bring a session into, from the real start. The
+lists are the submissions in order, reads and writes apart. A driver may change
+the window machine between two calls (a file drop, a frame source, an exit) as
+long as it leaves the slot alone or empties it. That clause allows more than
+any driver does, so a law of these runs holds for every one of them. -/
+inductive Session.Reached (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim)
+    (config : Config μ) (mode : Runtime.Mode μ) :
+    Session cfg σ μ ε ρ lim → List Candidate → List Candidate → Prop where
+  | start {t : Session cfg σ μ ε ρ lim} {first} : Scoped.start cfg p rc config mode = .ok (t,first) →
+      Reached cfg p rc config mode t [] []
+  | step {t u : Session cfg σ μ ε ρ lim} {rs ws input report} :
+      Reached cfg p rc config mode t rs ws → Scoped.step p t input mode = .ok (u,report) →
+      Reached cfg p rc config mode u rs ws
+  | resume {t : Session cfg σ μ ε ρ lim} {rs ws} : Reached cfg p rc config mode t rs ws →
+      Reached cfg p rc config mode (Scoped.resume p t mode).1 rs ws
+  | prepare {t : Session cfg σ μ ε ρ lim} {rs ws} (at_ : Instant) :
+      Reached cfg p rc config mode t rs ws → Reached cfg p rc config mode (t.prepare at_).1 rs ws
+  | handoff {t u : Session cfg σ μ ε ρ lim} {rs ws at_ d try_ did} :
+      Reached cfg p rc config mode t rs ws → t.handoff at_ d try_ = (u,did) →
+      Reached cfg p rc config mode u (recordRead d did rs) (recordWrite d did ws)
+  | complete {t : Session cfg σ μ ε ρ lim} {rs ws} (at_ : Instant) (which : TransferId)
+      (event : Terminal) : Reached cfg p rc config mode t rs ws →
+      Reached cfg p rc config mode (t.complete at_ which event).1 rs ws
+  | retire {t : Session cfg σ μ ε ρ lim} {rs ws} (which : TransferId) :
+      Reached cfg p rc config mode t rs ws → Reached cfg p rc config mode (t.retire which) rs ws
+  | outside {t : Session cfg σ μ ε ρ lim} {rs ws} (m : Machine σ μ ε ρ lim) :
+      Reached cfg p rc config mode t rs ws →
+      (m.clipboard = t.machine.clipboard ∨ m.clipboard = none) →
+      Reached cfg p rc config mode {t with machine := m} rs ws
+
+/-- Both grant histories of a run come from the initialized protocol. -/
+theorem Session.Reached.traces {p : Program σ μ ε ρ} {rc : Runtime.Config μ lim} {config : Config μ}
+    {mode : Runtime.Mode μ} (h : Session.Reached cfg p rc config mode s reads writes) :
+    s.Traces reads writes := by
+  induction h with
+  | start ok => exact .start ok
+  | step _ ok ih => exact ih.step ok
+  | resume _ ih => exact ih.resume p mode
+  | prepare now _ ih => exact ih.prepare now
+  | handoff _ ok ih => exact ih.handoff ok
+  | complete now id terminal _ ih => exact ih.complete (reply := _) rfl
+  | retire id _ ih => exact ih.retire id
+  | outside _ _ _ ih => exact ih
+
+/-- The host registered this callback for application reads. -/
+def Session.registered (s : Session cfg σ μ ε ρ lim) (r : Recipient μ) : Prop :=
+  s.authority.registered r
+
+private theorem Session.registered_drop (s : Session cfg σ μ ε ρ lim) (c : Candidate) (r : Recipient μ) :
+    (s.drop c).registered r ↔ s.registered r := by
+  unfold Session.drop Session.replaceBank Session.bank Session.registered
+  split
+  · exact Iff.rfl
+  · exact State.registered_refuse ..
+
+private theorem Session.registered_resume (s : Session cfg σ μ ε ρ lim) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (r : Recipient μ) :
+    (Scoped.resume p s mode).1.registered r ↔ s.registered r := by
+  have staged : (Scoped.stageInput s p mode).1.registered r ↔ s.registered r := by
+    unfold Scoped.stageInput
+    repeat' split
+    all_goals first | exact Iff.rfl | exact State.registered_receive ..
+  refine Iff.trans ?_ staged
+  unfold Scoped.resume Scoped.promote
+  dsimp only
+  repeat' split
+  all_goals first | exact Iff.rfl | exact State.registered_refuse ..
+
+/-- The callback of a run is the one of the launch, and nothing later replaces it. -/
+theorem Session.Reached.registered {p : Program σ μ ε ρ} {rc : Runtime.Config μ lim}
+    {config : Config μ} {mode : Runtime.Mode μ}
+    (h : Session.Reached cfg p rc config mode s reads writes) (r : Recipient μ) :
+    s.registered r ↔ config.recipient = some r := by
+  induction h with
+  | start ok =>
+    simp only [Scoped.start,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    cases ok
+    exact State.registered_initial ..
+  | step _ ok ih =>
+    simp only [Scoped.step,bind,Except.bind,pure,Except.pure] at ok
+    repeat (split at ok <;> try contradiction)
+    cases ok
+    exact (registered_resume ..).trans ih
+  | resume _ ih => exact (registered_resume ..).trans ih
+  | prepare _ _ ih =>
+    refine Iff.trans ?_ ih
+    simp only [Session.prepare,Id.run,pure]
+    repeat' split
+    all_goals exact Iff.rfl
+  | handoff _ ok ih =>
+    refine Iff.trans ?_ ih
+    unfold Session.handoff at ok
+    split at ok
+    · cases ok; exact Iff.rfl
+    split at ok
+    · cases ok; exact registered_drop ..
+    generalize result : Clipboard.Permissions.State.handoffInput .. = pair at ok
+    obtain ⟨bank,act⟩ := pair
+    have kept := State.registered_handoff result r
+    cases act <;> cases ok <;> first | exact registered_drop .. | skip
+    all_goals
+      unfold Session.replaceBank Session.registered
+      unfold Session.bank at kept
+      split
+      · exact Iff.rfl
+      · rename_i id
+        rw [id] at kept
+        exact kept
+  | complete at_ which event _ ih =>
+    rename_i t _ _ _
+    refine Iff.trans ?_ ih
+    unfold Session.complete
+    split
+    · exact Iff.rfl
+    split
+    · exact Iff.rfl
+    rename_i c _
+    split
+    · exact Iff.rfl
+    split
+    · exact registered_drop ..
+    rename_i w _
+    dsimp only
+    cases result : (t.bank c).complete ((t.atTime c.target.window at_).live (t.machine.single w))
+      (t.machine.single w).dispatchHost.route c.serial event
+    rename_i bank answer
+    have kept : bank.registered r ↔ (t.bank c).registered r := by
+      cases (Prod.mk.inj result).1
+      exact State.registered_refuse ..
+    have answered (todo) : (t.answered c bank todo).registered r ↔ t.registered r := by
+      unfold Session.answered Session.replaceBank Session.registered
+      unfold Session.bank at kept
+      split
+      · exact Iff.rfl
+      · rename_i id
+        rw [id] at kept
+        exact kept
+    unfold Session.settle
+    cases answer <;> first | exact answered _ | exact registered_drop ..
+  | retire which _ ih =>
+    refine Iff.trans ?_ ih
+    unfold Session.retire
+    repeat' split
+    all_goals first | exact Iff.rfl | exact registered_drop ..
+  | outside _ _ _ ih => exact ih
+
+/-! ## What a budget leaves alone -/
+
+private theorem stage_slot (s : Session cfg σ μ ε ρ lim) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    (stageInput s p mode).1.machine.clipboard = s.machine.clipboard ∧
+    (stageInput s p mode).1.writes = s.writes ∧
+    ∀ c, s.authority.holds c → (stageInput s p mode).1.authority = s.authority := by
+  have plain : (Restricted.stage (commands cfg) mode p s.machine).1.clipboard = s.machine.clipboard := by
+    unfold Restricted.stage
+    repeat' split
+    all_goals rfl
+  unfold stageInput
+  dsimp only
+  split
+  · split
+    · exact ⟨plain,rfl,fun _ _ => rfl⟩
+    · split
+      · exact ⟨plain,rfl,fun _ _ => rfl⟩
+      · exact ⟨rfl,rfl,fun c held => State.receive_held held ..⟩
+  · exact ⟨plain,rfl,fun _ _ => rfl⟩
+
+/-- The commands of a scoped budget go through the class-only drain and publication, on the
+profile without read classes. What is proved about that drain holds here too: its order, its
+decisions, its activation checks and its refusals without a payload. -/
+theorem resume_drain (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (mode : Runtime.Mode μ) :
+    ∃ staged portion r, stageInput s p mode = (staged,portion) ∧
+      r = History.afterStage (some (commands cfg)) mode p (staged.machine,portion) ∧
+      History.Scheduled (History.beforeOutput (some (commands cfg)) mode p (staged.machine,portion)) r ∧
+      resume p s mode = promote {staged with machine := r.1} r.2 :=
+  ⟨_,_,_,rfl,rfl,History.output_history ..,rfl⟩
+
+private theorem drained_slot {x : Owner × Commands.Receipt μ ε} (cfg : Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (part : Machine σ μ ε ρ lim × Output μ ε)
+    (start : part.1.clipboard = some x) :
+    (History.afterStage (some cfg) mode p part).1.clipboard = some x := by
+  have issue (n : Machine σ μ ε ρ lim) (b : Output μ ε) (full : n.clipboard = some x) :
+      (History.flushCommands (some cfg) n b).1.clipboard = some x := by
+    obtain ⟨_,_,_,_,delivered,_⟩ := (History.issue_history (some cfg) n b).decisions
+    rcases delivered with ⟨_,same⟩ | ⟨free,_⟩
+    · exact same.trans full
+    · rw [full] at free; contradiction
+  have before : (History.beforeOutput (some cfg) mode p part).1.clipboard = some x := by
+    unfold History.beforeOutput
+    split
+    · exact start
+    dsimp only
+    rcases (History.publication_map (some cfg) mode p
+      (History.flushCommands (some cfg) part.1 part.2).1
+      (History.flushCommands (some cfg) part.1 part.2).2).1.drain with
+      ⟨_,slot⟩ | ⟨n,b,_,slot,_,_,out⟩
+    · exact slot.trans (issue _ _ start)
+    · rw [out]
+      exact issue _ _ (slot.trans (issue _ _ start))
+  rcases (History.output_history (some cfg) mode p part).clipboard with same | ⟨free,_⟩
+  · exact same.trans before
+  · rw [before] at free; contradiction
+
+private abbrev drained (s : Session cfg σ μ ε ρ lim) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :=
+  History.afterStage (some (commands cfg)) mode p ((stageInput s p mode).1.machine,(stageInput s p mode).2)
+
+private theorem resume_eq (s : Session cfg σ μ ε ρ lim) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    resume p s mode =
+      promote {(stageInput s p mode).1 with machine := (drained s p mode).1} (drained s p mode).2 := rfl
+
+/-- An occupied slot stays through every budget. -/
+theorem resume_slot {x : Owner × Commands.Receipt μ ε} (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (full : s.machine.clipboard = some x) :
+    (resume p s mode).1.machine.clipboard = some x := by
+  have after : (drained s p mode).1.clipboard = some x :=
+    drained_slot (commands cfg) p mode _ ((stage_slot s p mode).1.trans full)
+  rw [resume_eq]
+  exact (promote_blocked (by simp [Session.blocked,after]) _).2.1.trans after
+
+/-- The transfer in the slot keeps its command, its grant and its cursor through every budget.
+Only the transport and the reply can move or end it. -/
+theorem Session.Holds.resume (h : s.Holds c) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    (Scoped.resume p s mode).1.Holds c ∧
+      (Scoped.resume p s mode).1.position c = s.position c := by
+  have kind := h.kind
+  have bound := h.bank
+  obtain ⟨held,r,full,fits⟩ := h
+  have slot := resume_slot p mode full
+  have after : (drained s p mode).1.clipboard = some (c.target.window,r) :=
+    drained_slot (commands cfg) p mode _ ((stage_slot s p mode).1.trans full)
+  obtain ⟨_,writes,reads⟩ := stage_slot s p mode
+  have written : (Scoped.resume p s mode).1.writes = s.writes := by
+    rw [resume_eq]
+    unfold promote
+    repeat' split
+    all_goals exact writes
+  have banks : (Scoped.resume p s mode).1.bank c = s.bank c := by
+    unfold Session.bank at bound ⊢
+    split
+    · exact written
+    · rename_i serial id
+      simp only [id] at bound
+      have here : installed (drained s p mode).1 = true := by
+        have : installed (drained s p mode).1 = installed s.machine := by
+          simp only [installed,after,full]
+        rw [this,kind,id]; rfl
+      rw [resume_eq]
+      unfold promote
+      simp only [here,↓reduceIte]
+      exact reads c bound
+  refine ⟨⟨?_,r,slot,fits⟩,by simp only [Session.position,banks]⟩
+  have same : installed (Scoped.resume p s mode).1.machine = installed s.machine := by
+    simp only [installed,slot,full]
+  have prop := (Clipboard.Permissions.State.proposes _ _).mpr bound
+  rw [← banks] at prop
+  simp only [Session.current,slot,same,kind,bind,Option.bind_some]
+  unfold Session.bank at prop
+  split at prop <;> rename_i id <;> simp only [id] <;> exact prop
+
+/-- The same for a budget that starts with a new input. -/
+theorem Session.Holds.step {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {input : Input μ ρ}
+    (h : s.Holds c) (ok : Scoped.step p s input mode = .ok (next,out)) :
+    next.Holds c ∧ next.position c = s.position c := by
+  simp only [Scoped.step,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i m got
+  cases ok
+  have slot := (accept_admitted got).clipboard
+  have moved : ({s with machine := m.1} : Session cfg σ μ ε ρ lim).Holds c := by
+    obtain ⟨held,r,full,fits⟩ := h
+    have same : installed m.1 = installed s.machine := by simp only [installed,slot]
+    refine ⟨?_,r,slot.trans full,fits⟩
+    simp only [Session.current] at held ⊢
+    rw [slot,same]
+    exact held
+  exact moved.resume p mode
+
+/-- An input of the outside world gives no answer to a transfer: it leaves an occupied slot. -/
+theorem step_slot {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {input : Input μ ρ}
+    {x : Owner × Commands.Receipt μ ε} (full : s.machine.clipboard = some x)
+    (ok : Scoped.step p s input mode = .ok (next,out)) : next.machine.clipboard = some x := by
+  simp only [Scoped.step,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i m got
+  cases ok
+  exact resume_slot (s := {s with machine := m.1}) p mode ((accept_admitted got).clipboard.trans full)
+
+/-- A submission leaves the transfer in the slot, at position one. -/
+theorem Session.Holds.submitted (ok : s.handoff now c attempt = (next,.submit sent)) :
+    next.Holds sent ∧ next.position sent = some 1 := by
+  obtain ⟨rfl,_,⟨_,_,fits,_⟩,machine,_,pos⟩ := Session.submitted ok
+  exact ⟨⟨Session.submitted_current ok,by rw [machine]; exact fits⟩,pos⟩
+
+/-! ## Sessions inside a transport
+
+A transport stores one window machine. A scoped session travels in it as the machine with its
+`Vault`. The profile is fixed at launch and is not part of the vault.
+-/
+
+/-- The machine that a transport stores for this session. -/
+def Session.pack (s : Session cfg σ μ ε ρ lim) : Machine σ μ ε ρ lim :=
+  {s.machine with scope := some ⟨s.config.reads,s.config.endpoint,s.config.recipient,s.authority,s.writes⟩}
+
+/-- The session of a stored machine. A class-only or unrestricted machine has none. -/
+def unpack? (cfg : Profile) (m : Machine σ μ ε ρ lim) : Option (Session cfg σ μ ε ρ lim) :=
+  m.scope.map fun v => ⟨m,⟨v.reads,v.endpoint,v.recipient⟩,v.authority,v.writes⟩
+
+theorem pack_unpack {m : Machine σ μ ε ρ lim} (ok : unpack? cfg m = some s) :
+    s.machine = m ∧ s.pack = m := by
+  obtain ⟨v,has,rfl⟩ := Option.map_eq_some_iff.mp ok
+  exact ⟨rfl,by simp only [Session.pack]; rw [← has]⟩
+
+theorem unpack_pack (s : Session cfg σ μ ε ρ lim) :
+    unpack? cfg s.pack = some {s with machine := s.pack} := rfl
+
+/-- Launch for a transport. -/
+def startMachine (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim)
+    (config : Config μ) (mode : Runtime.Mode μ) : Result (Machine σ μ ε ρ lim × Output μ ε) := do
+  let (s,out) ← start cfg p rc config mode
+  return (s.pack,out)
+
+/-- One input for a stored session. A machine without a vault gets the class-only budget
+without read classes, so that it can never read. -/
+def stepMachine (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (input : Input μ ρ) (mode : Runtime.Mode μ) : Result (Machine σ μ ε ρ lim × Output μ ε) := do
+  match unpack? cfg m with
+  | none => Restricted.stepMachine (commands cfg) p m input mode
+  | some s =>
+    let (next,out) ← step p s input mode
+    return (next.pack,out)
+
+/-- The rest of an input for a stored session. -/
+def resumeMachine (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim × Output μ ε :=
+  match unpack? cfg m with
+  | none => Restricted.resumeMachine (commands cfg) p m mode
+  | some s =>
+    let (next,out) := resume p s mode
+    (next.pack,out)
+
+/-- A stored machine whose session is in a run from the real start, with its two histories. -/
+def Stored (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim) (config : Config μ)
+    (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (reads writes : List Candidate) : Prop :=
+  ∃ s, unpack? cfg m = some s ∧ Session.Reached cfg p rc config mode s reads writes
+
+variable {p : Program σ μ ε ρ} {rc : Runtime.Config μ lim} {config : Config μ} {mode : Runtime.Mode μ}
+  {m t : Machine σ μ ε ρ lim}
+
+/-- Packing keeps the run. -/
+theorem Session.Reached.pack (h : Session.Reached cfg p rc config mode s reads writes) :
+    Stored cfg p rc config mode s.pack reads writes :=
+  ⟨_,unpack_pack s,h.outside s.pack (.inl rfl)⟩
+
+theorem Stored.start (ok : startMachine cfg p rc config mode = .ok (m,out)) :
+    Stored cfg p rc config mode m [] [] := by
+  simp only [startMachine,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i first
+  cases ok
+  exact (Session.Reached.start first).pack
+
+theorem Stored.step {input : Input μ ρ} (h : Stored cfg p rc config mode m reads writes)
+    (ok : stepMachine cfg p m input mode = .ok (t,out)) : Stored cfg p rc config mode t reads writes := by
+  obtain ⟨s,found,run⟩ := h
+  simp only [stepMachine,found,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i done
+  cases ok
+  exact (run.step done).pack
+
+theorem Stored.resume (h : Stored cfg p rc config mode m reads writes) :
+    Stored cfg p rc config mode (resumeMachine cfg p m mode).1 reads writes := by
+  obtain ⟨s,found,run⟩ := h
+  simp only [resumeMachine,found]
+  exact run.resume.pack
+
+/-- A change of the transport that leaves the vault, and leaves or empties the slot. -/
+theorem Stored.outside (h : Stored cfg p rc config mode m reads writes) (vault : t.scope = m.scope)
+    (slot : t.clipboard = m.clipboard ∨ t.clipboard = none) :
+    Stored cfg p rc config mode t reads writes := by
+  obtain ⟨s,found,run⟩ := h
+  obtain ⟨v,has,rfl⟩ := Option.map_eq_some_iff.mp found
+  exact ⟨_,by simp only [unpack?,vault,has,Option.map_some],run.outside t slot⟩
+
+/-- The transfer in the slot of this stored machine is the submitted grant `c`. -/
+def Submitted (cfg : Profile) (m : Machine σ μ ε ρ lim) (c : Candidate) : Prop :=
+  ∃ s : Session cfg σ μ ε ρ lim, unpack? cfg m = some s ∧ s.Holds c ∧ s.position c = some 1
+
+/-- A handoff that submits leaves the grant submitted in the packed session. -/
+theorem Submitted.handoff (ok : s.handoff now c attempt = (next,.submit sent)) :
+    Submitted cfg next.pack sent := by
+  obtain ⟨held,pos⟩ := Session.Holds.submitted ok
+  exact ⟨_,unpack_pack next,held,pos⟩
+
+theorem Submitted.outside (h : Submitted cfg m c) (vault : t.scope = m.scope)
+    (slot : t.clipboard = m.clipboard) : Submitted cfg t c := by
+  obtain ⟨s,found,⟨held,fits⟩,pos⟩ := h
+  obtain ⟨v,has,rfl⟩ := Option.map_eq_some_iff.mp found
+  refine ⟨⟨t,⟨v.reads,v.endpoint,v.recipient⟩,v.authority,v.writes⟩,
+    by simp only [unpack?,vault,has,Option.map_some],⟨?_,?_⟩,pos⟩
+  · simp only [Session.current,installed,slot] at held ⊢
+    exact held
+  · simp only [slot]
+    exact fits
+
+theorem Submitted.resume (h : Submitted cfg m c) : Submitted cfg (resumeMachine cfg p m mode).1 c := by
+  obtain ⟨s,found,held,pos⟩ := h
+  obtain ⟨kept,same⟩ := held.resume p mode
+  simp only [resumeMachine,found]
+  exact ⟨_,unpack_pack _,kept,same.trans pos⟩
+
+theorem Submitted.step {input : Input μ ρ} (h : Submitted cfg m c)
+    (ok : stepMachine cfg p m input mode = .ok (t,out)) : Submitted cfg t c := by
+  obtain ⟨s,found,held,pos⟩ := h
+  simp only [stepMachine,found,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i done
+  cases ok
+  obtain ⟨kept,same⟩ := held.step done
+  exact ⟨_,unpack_pack _,kept,same.trans pos⟩
+
+/-- Both adapters keep an occupied slot. -/
+theorem machine_slot {x : Owner × Commands.Receipt μ ε} (full : m.clipboard = some x) :
+    (resumeMachine cfg p m mode).1.clipboard = some x ∧
+    ∀ input t out, stepMachine cfg p m input mode = .ok (t,out) → t.clipboard = some x := by
+  cases found : unpack? cfg m with
+  | none =>
+    have turn (n : Machine σ μ ε ρ lim) (kept : n.clipboard = some x) :
+        (Restricted.resumeMachine (commands cfg) p n mode).1.clipboard = some x := by
+      refine drained_slot (commands cfg) p mode (Restricted.stage (commands cfg) mode p n) ?_
+      refine Eq.trans ?_ kept
+      unfold Restricted.stage
+      repeat' split
+      all_goals rfl
+    simp only [resumeMachine,stepMachine,found]
+    refine ⟨turn m full,fun input t out ok => ?_⟩
+    simp only [Restricted.stepMachine,Restricted.step,bind,Except.bind,pure,Except.pure] at ok
+    repeat (split at ok <;> try contradiction)
+    rename_i done
+    repeat (split at done <;> try contradiction)
+    rename_i got
+    cases done
+    cases ok
+    exact turn _ ((accept_admitted got).clipboard.trans full)
+  | some s =>
+    have same : s.machine.clipboard = some x := by rw [(pack_unpack found).1]; exact full
+    simp only [resumeMachine,stepMachine,found]
+    refine ⟨resume_slot p mode same,fun input t out ok => ?_⟩
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i done
+    cases ok
+    exact step_slot same done
+
+/-- The last action of a budget leaves the queues of commands and inputs. It fills only an empty
+slot, only with the reserved read, and only when no command waits. It adds at most one refusal. -/
+theorem promote_order (s : Session cfg σ μ ε ρ lim) (out : Output μ ε) :
+    let r := promote s out
+    r.1.machine.waiting = s.machine.waiting ∧ r.1.machine.todo = s.machine.todo ∧
+    (r.1.machine.clipboard = s.machine.clipboard ∨
+      s.machine.clipboard = none ∧ s.machine.waiting = [] ∧ ∃ c receipt, s.reserved = some c ∧
+        r.1.machine.clipboard = some (c.target.window,receipt)) ∧
+    (r.2 = out ∨ ∃ c, s.reserved = some c ∧ ∃ cap,
+      r.2 = {out with records := out.records.push (c.target.window,denial (reason cap))}) := by
+  unfold promote
+  dsimp only
+  split
+  · exact ⟨rfl,rfl,.inl rfl,.inl rfl⟩
+  split
+  · exact ⟨rfl,rfl,.inl rfl,.inl rfl⟩
+  rename_i c held
+  split
+  · obtain ⟨waiting,slot,todo⟩ := forget_same s.machine c
+    exact ⟨waiting,todo,.inl slot,.inr ⟨c,held,_,rfl⟩⟩
+  · split
+    · exact ⟨rfl,rfl,.inl rfl,.inl rfl⟩
+    · rename_i clear
+      simp only [Session.blocked,Bool.or_eq_true,not_or,Bool.not_eq_true',Bool.not_eq_true,
+        Option.isSome_eq_false_iff,Option.isNone_iff_eq_none] at clear
+      exact ⟨rfl,rfl,.inr ⟨clear.2,by simpa using clear.1.2,c,_,held,rfl⟩,.inl rfl⟩
+
+/-- The whole budget: the class-only drain and publication for the commands, then that last action
+on what is left (`promote_order`). -/
+theorem resume_order (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (mode : Runtime.Mode μ) :
+    ∃ staged portion r, stageInput s p mode = (staged,portion) ∧
+      r = History.afterStage (some (commands cfg)) mode p (staged.machine,portion) ∧
+      History.Scheduled (History.beforeOutput (some (commands cfg)) mode p (staged.machine,portion)) r ∧
+      let done := resume p s mode
+      done.1.machine.waiting = r.1.waiting ∧ done.1.machine.todo = r.1.todo ∧
+      (done.1.machine.clipboard = r.1.clipboard ∨
+        r.1.clipboard = none ∧ r.1.waiting = [] ∧ ∃ c receipt, staged.reserved = some c ∧
+          done.1.machine.clipboard = some (c.target.window,receipt)) ∧
+      (done.2 = r.2 ∨ ∃ c, staged.reserved = some c ∧ ∃ cap,
+        done.2 = {r.2 with records := r.2.records.push (c.target.window,denial (reason cap))}) := by
+  obtain ⟨staged,portion,r,stage,drain,order,last⟩ := resume_drain p s mode
+  refine ⟨staged,portion,r,stage,drain,order,?_⟩
+  rw [last]
+  exact promote_order {staged with machine := r.1} r.2
+
+/-! ## What the profile allows -/
+
+/-- The rules of a profile hold for its commands, which have fewer classes. -/
+theorem commands_rules {P : Commands.Receipt μ ε → Prop} (rules : Rules cfg lim P) :
+    Rules (commands cfg) lim P :=
+  ⟨rules.denied,fun paste => absurd rfl ((commands_granted cfg _).mp paste).2.2,
+    fun judge x real grant => rules.issued judge x real ((commands_granted cfg _).mp grant).1⟩
+
+private theorem stage_carries {P : Commands.Receipt μ ε → Prop} (denied : ∀ e, P (denial e))
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (slot : ∀ x ∈ s.machine.clipboard, P x.2) :
+    Carries P (stageInput s p mode).1.machine (stageInput s p mode).2 := by
+  refine ⟨by rw [(stage_slot s p mode).1]; exact slot,?_⟩
+  have plain : (Restricted.stage (commands cfg) mode p s.machine).2.records = #[] :=
+    (stage_order (commands cfg) mode p ⟨s.machine⟩).1
+  unfold stageInput
+  dsimp only
+  split
+  · split
+    · simp [plain]
+    · split
+      · simp [plain]
+      · intro x mem
+        unfold route at mem
+        dsimp only at mem
+        repeat' split at mem
+        all_goals first
+          | (change x ∈ ([] : List _) at mem; exact nomatch mem)
+          | (change x ∈ [_] at mem; cases List.mem_singleton.mp mem; exact denied _)
+  · simp [plain]
+
+/-- Every budget of a scoped session keeps to the classes of the profile: in the slot, also for a
+read that the host puts there, and in the report. -/
+theorem resume_carries {P : Commands.Receipt μ ε → Prop} (rules : Rules cfg lim P)
+    (read : Capability.clipboardRead ∈ cfg.policy.grants →
+      ∀ receive, P ⟨.announce "",.clipboardRead receive⟩)
+    (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (mode : Runtime.Mode μ)
+    (slot : ∀ x ∈ s.machine.clipboard, P x.2) :
+    Carries P (resume p s mode).1.machine (resume p s mode).2 ∧
+      ((resume p s mode).2.cancelTasks.isEmpty = false → Capability.task ∈ cfg.policy.grants) := by
+  have narrow := commands_rules rules
+  have staged := stage_carries rules.denied p mode slot
+  have done := ask_carries narrow _ _ (flow_carries narrow p mode
+    ((stageInput s p mode).1.machine,(stageInput s p mode).2) staged)
+  unfold resume
+  dsimp only at done ⊢
+  generalize stageInput s p mode = part at done ⊢
+  obtain ⟨held,portion⟩ := part
+  dsimp only at done ⊢
+  generalize checkedAsk _ _ _ = b at done ⊢
+  have freed : (release (commands cfg) b.2).cancelTasks.isEmpty = false →
+      Capability.task ∈ cfg.policy.grants := by
+    simp only [release]
+    split
+    · exact fun _ => ((commands_granted cfg _).mp (by assumption)).1
+    · intro bad; contradiction
+  have old : Carries P b.1 (release (commands cfg) b.2) := by
+    refine ⟨done.1,fun x mem => ?_⟩
+    simp only [release,Array.toList_map] at mem
+    obtain ⟨y,hy,rfl⟩ := List.mem_map.mp mem
+    unfold redact
+    split
+    · exact rules.denied _
+    · exact done.2 _ hy
+  generalize release (commands cfg) b.2 = out at freed old ⊢
+  unfold promote
+  split
+  · exact ⟨old,freed⟩
+  split
+  · exact ⟨old,freed⟩
+  rename_i c _
+  split
+  · refine ⟨⟨?_,?_⟩,freed⟩
+    · simp only [cancel,(forget_same ..).2.1]
+      exact old.1
+    · intro x mem
+      simp only [cancel,refuse,Array.toList_push] at mem
+      rcases List.mem_append.mp mem with mem | mem
+      · exact old.2 x mem
+      · cases List.mem_singleton.mp mem
+        exact rules.denied _
+  · rename_i r ready
+    split
+    · exact ⟨old,freed⟩
+    · refine ⟨⟨?_,old.2⟩,freed⟩
+      intro x mem
+      cases Option.some.inj (Option.mem_def.mp mem)
+      simp only [available,bind,Option.bind_eq_some_iff] at ready
+      obtain ⟨_,_,_,_,made⟩ := ready
+      rcases Clipboard.Permissions.State.readSlot_class made with ⟨grant,ticket,rfl⟩ | ⟨grant,receive,rfl⟩
+      · exact rules.paste grant ticket
+      · exact read grant receive
+
+/-- The same for the three functions that a transport installs, from any machine whose slot keeps
+to the profile. -/
+theorem machine_carries {P : Commands.Receipt μ ε → Prop} (rules : Rules cfg lim P)
+    (read : Capability.clipboardRead ∈ cfg.policy.grants →
+      ∀ receive, P ⟨.announce "",.clipboardRead receive⟩) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    let Good := fun (m : Machine σ μ ε ρ lim) (out : Output μ ε) =>
+      Carries P m out ∧ (out.cancelTasks.isEmpty = false → Capability.task ∈ cfg.policy.grants)
+    (∀ rc config m out, startMachine cfg p rc config mode = .ok (m,out) → Good m out) ∧
+    (∀ m, (∀ x ∈ m.clipboard, P x.2) →
+      Good (resumeMachine cfg p m mode).1 (resumeMachine cfg p m mode).2) ∧
+    (∀ m input t out, (∀ x ∈ m.clipboard, P x.2) → stepMachine cfg p m input mode = .ok (t,out) →
+      Good t out) := by
+  have narrow := commands_rules rules
+  have class_ {k : Restricted.Session (commands cfg) σ μ ε ρ lim}
+      (slot : ∀ x ∈ k.machine.clipboard, P x.2) :
+      Carries P (Restricted.resume p k mode).1.machine (Restricted.resume p k mode).2 ∧
+        ((Restricted.resume p k mode).2.cancelTasks.isEmpty = false →
+          Capability.task ∈ cfg.policy.grants) := by
+    obtain ⟨h,cancels⟩ := Restricted.resume_carries narrow p k mode slot
+    exact ⟨h,fun some_ => ((commands_granted cfg _).mp (cancels some_)).1⟩
+  have turn (m : Machine σ μ ε ρ lim) (slot : ∀ x ∈ m.clipboard, P x.2) :
+      Carries P (resumeMachine cfg p m mode).1 (resumeMachine cfg p m mode).2 ∧
+        ((resumeMachine cfg p m mode).2.cancelTasks.isEmpty = false →
+          Capability.task ∈ cfg.policy.grants) := by
+    cases found : unpack? cfg m with
+    | none =>
+      simp only [resumeMachine,found]
+      exact class_ (k := ⟨m⟩) slot
+    | some s =>
+      simp only [resumeMachine,found]
+      exact resume_carries rules read p s mode (by rw [(pack_unpack found).1]; exact slot)
+  refine ⟨?_,turn,?_⟩
+  · intro rc config m out ok
+    simp only [startMachine,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i first
+    cases ok
+    obtain ⟨_,_,session,begun,same⟩ := start_history first
+    obtain ⟨initial,empty,eq⟩ := start_resume begun
+    have h := class_ (k := initial) (by simp [empty])
+    rw [← eq] at h
+    refine ⟨⟨?_,h.1.2⟩,h.2⟩
+    show ∀ x ∈ Machine.clipboard _, _
+    simp only [Session.pack,same]
+    exact h.1.1
+  · intro m input t out slot ok
+    cases found : unpack? cfg m with
+    | none =>
+      simp only [stepMachine,found] at ok
+      obtain ⟨u,errors,a,_,same,eq,rfl⟩ := Restricted.stepMachine_resume ok
+      obtain ⟨k,rfl,go⟩ := resumeMachine_session (commands cfg) p u mode
+      have h := class_ (k := k) (by rw [same]; exact slot)
+      rw [go] at eq
+      cases eq
+      exact h
+    | some s =>
+      simp only [stepMachine,found,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      rename_i done
+      cases ok
+      simp only [step,bind,Except.bind,pure,Except.pure] at done
+      repeat (split at done <;> try contradiction)
+      rename_i got
+      cases done
+      exact resume_carries rules read p _ mode (by
+        show ∀ x ∈ Machine.clipboard _, _
+        rw [(accept_admitted got).clipboard,(pack_unpack found).1]
+        exact slot)
 
 end Restricted.Scoped
 end LeanGtk.Windows
