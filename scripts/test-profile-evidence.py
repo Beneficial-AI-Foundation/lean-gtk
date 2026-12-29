@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True  # a new folder in the checkout would make it dirty
 ROOT = Path(__file__).resolve().parents[1]
 WORK = Path(sys.argv[1])
 USER = sys.argv[2:4]
@@ -29,18 +30,18 @@ def check(name, ok, detail=""):
         print(f"  FAIL {name}: {detail}")
 
 
-def run(*command, ok=True):
+def run(*command, ok=True, home="home"):
     """As the user, never as root."""
     become = ["setpriv", "--reuid", USER[0], "--regid", USER[1], "--clear-groups"] if USER else []
-    env = {**os.environ, "PATH": f"{WORK}/bin:{os.environ['PATH']}", "HOME": str(WORK)}
+    env = {**os.environ, "PATH": f"{WORK}/bin:{os.environ['PATH']}", "HOME": str(WORK / home)}
     p = subprocess.run([*become, *map(str, command)], capture_output=True, text=True, cwd=CHECKOUT, env=env)
     if ok and p.returncode:
         raise SystemExit(f"test-profile-evidence: {command}: {p.stdout}{p.stderr}")
     return p
 
 
-def tool(*args):
-    p = run(sys.executable, "-I", CHECKOUT / "scripts/profile-evidence.py", *args, ok=False)
+def tool(*args, **more):
+    p = run(sys.executable, "-I", CHECKOUT / "scripts/profile-evidence.py", *args, ok=False, **more)
     return p.returncode, p.stdout + p.stderr
 
 
@@ -91,7 +92,7 @@ def prepare():
         (SET / f.name).chmod(0o644 if f.suffix else 0o755)
 
 
-def logs(name, change=lambda which, text: text, commit=None):
+def logs(name, change=lambda which, text: text, commit=None, end=0):
     """The results of the fixtures, as if they had come from this set."""
     folder = WORK / name
     folder.mkdir()
@@ -100,7 +101,7 @@ def logs(name, change=lambda which, text: text, commit=None):
     for which in ("sealed", "restricted", "sanitize", "display"):
         text = (ROOT / f"scripts/profile-evidence-fixtures/{which}.log").read_text()
         text = change(which, text.replace("@LAUNCHER@", digest[0]).replace("@PROGRAM@", digest[1]))
-        (folder / f"{which}.log").write_text(f"{head}\n{text}\nevidence: exit 0\n")
+        (folder / f"{which}.log").write_text(f"{head}\n{text}\nevidence: exit {end}\n")
         os.chmod(folder / f"{which}.log", 0o644)
     folder.chmod(0o755)
     return folder
@@ -112,10 +113,17 @@ def records():
         raise SystemExit(f"test-profile-evidence: record: {text}")
     check("the evidence does not name the checkout", str(WORK / "checkout") not in EVIDENCE.read_text())
 
+    if USER:
+        return
+
     def refused(name, reason, change=lambda which, text: text, **more):
         out = WORK / "none.json"
         code, text = tool("record", SET, out, "--logs", logs("logs " + name, change, **more))
         check("record, " + name, code == 1 and reasons(text) == {reason} and not out.exists(), text)
+
+    # A set in the home folder of the user, whose path would tell the name.
+    code, text = tool("record", SET, WORK / "none.json", "--logs", WORK / "logs", home=".")
+    check("record, a set in the home folder", (code, reasons(text)) == (1, {"privacy"}), text)
 
     def swap(where, old, new):
         def change(which, text):
@@ -128,7 +136,9 @@ def records():
     refused("a failed check", "tests", swap("restricted", "interrupted: 5 checks passed, 0 failed", "interrupted: 4 checks passed, 1 failed"))
     refused("a line FAIL", "tests", swap("restricted", "test-restricted: all", "  FAIL x: y\ntest-restricted: all"))
     refused("skipped tests", "tests", lambda which, text: "test-restricted: SKIPPED, the launcher refuses this kernel (65)" if which == "restricted" else text)
-    refused("an end with an error", "tests", swap("sealed", "sealed-hello: 75", "\nevidence: exit 1\nsealed-hello: 7"))
+    refused("an end with an error", "tests", end=1)
+    refused("no list of extensions", "tests", swap("display", "number of extensions", "number"))
+    refused("no tested files", "tests", lambda which, text: re.sub("^tested: .*\n", "", text, flags=re.M))
     refused("other tested files", "tests", lambda which, text: re.sub("^(tested: ).{64}", r"\g<1>" + "0" * 64, text, flags=re.M))
     refused("results of another commit", "tests", commit="0" * 40)
     refused("a lost line about a missing control", "skip", lambda which, text: re.sub(".*NO CONTROL.*\n", "", text))
@@ -153,7 +163,7 @@ def edited():
     def plant(name, wanted, change):
         e = copy.deepcopy(good)
         change(e)
-        if e == good:
+        if json.dumps(e) == json.dumps(good):
             raise SystemExit(f"test-profile-evidence: {name} changes nothing")
         expect(name, wanted, evidence=e)
 
@@ -326,6 +336,25 @@ def mocked():
         for what, change in (("another owner", owner), ("writable for a group", mode)):
             code, text = verify(change)
             check(f"mock, {path.name or '/'}, {what}", code == 3 and len(re.findall("^not pinned: ", text, re.M)) == 1 and "ACCEPTED" not in text, text)
+    # What the hash of the evidence hides in the cases above: a file that agrees with false evidence.
+    s, tables = e.read_set(SET), e.load(e.POLICY)["filters"]
+    check("mock, the set agrees with itself", not list(e.consistent(s, tables)))
+    for name, part, old in (("a launcher without a pin", "launcher", bytes.fromhex(s["pins"][4][1])),
+                            ("a launcher for another path", "launcher", s["pins"][4][0].encode()),
+                            ("a launcher with another filter", "launcher", bytes.fromhex(tables["stage1"]["bytes"])),
+                            ("a program with another filter", "program", bytes.fromhex(tables["stage2"]["bytes"]))):
+        got = list(e.consistent({**s, part: s[part].replace(old, bytes(len(old)))}, tables))
+        check("mock, " + name, len(got) == 1 and part in got[0], got)
+    here, evidence = e.system(), json.loads(EVIDENCE.read_text())
+    evidence["system"]["core_pattern"] = "a program"
+    e.system = lambda: {**here, "core_pattern": "a program"}
+    got = list(e.compare(evidence, s, e.load(e.POLICY), e.source()))
+    check("mock, core files go to a program", len(got) == 1 and "core file" in got[0], got)
+    e.system, user = lambda: here, os.geteuid
+    e.os.geteuid = lambda: 0
+    code, text = verify()
+    e.os.geteuid = user
+    check("mock, run by root", code == 3 and "root runs this" in text, text)
     # In a user namespace everything of this user seems to belong to root.
     p = run("unshare", "-Ur", sys.executable, "-I", CHECKOUT / "scripts/profile-evidence.py", "verify", SET, EVIDENCE, ok=False)
     if "unshare" in p.stderr:
@@ -369,5 +398,8 @@ else:
     code, text = tool("verify", SET, EVIDENCE)
     check("unchanged at the end", code == 3, text)
     mocked()
+if USER:  # so that the user can delete it
+    for p in (WORK, *WORK.rglob("*")):
+        os.chown(p, int(USER[0]), int(USER[1]), follow_symlinks=False)
 print(f"test-profile-evidence{', owned by root' if USER else ''}: {passed} checks passed, {failed} failed")
 sys.exit(bool(failed))

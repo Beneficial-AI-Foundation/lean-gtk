@@ -1,0 +1,4 @@
+Build completed successfully (1148 jobs).
+restricted-hello: two exact 300x196 frames, clean close, no CLIPBOARD or PRIMARY conversion or claim, positive controls OK
+tested: @LAUNCHER@ @PROGRAM@
+sealed-hello: 75 checks passed, 0 failed

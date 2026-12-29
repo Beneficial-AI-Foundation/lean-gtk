@@ -1,0 +1,74 @@
+== the table
+  33 files, 175 exported functions, each with a test
+== planted faults are caught
+  caught: write:heap-buffer-overflow
+  caught: use:heap-use-after-free
+  caught: lost object:1 objects left
+  caught: shift:shift exponent
+  caught: c leak:LeakSanitizer: detected memory leaks
+== shims
+POSIX clock, wake-up pair and private socket ABI passed
+shared memory shim: ok
+linked fonts: 6 faces, every other index empty
+AudioToolbox shim replay on the fake OK
+AudioToolbox shim offline render on the fake OK
+shared memory shim: refused as it should be here
+Wayland transport: sealed pools, short transfers, keymaps, pipes, sinks and descriptor cleanup passed
+Wayland Lean ABI: endpoint, pools, FIFO, pipe, sinks and cleanup OK
+stage 1: 145 instructions, 53936 calls as on the page, 5696 changes noticed, 216 jumps to the same answer
+stage 2: 74 instructions, 53936 calls as on the page, 2916 changes noticed, 116 jumps to the same answer
+launch: refused (64): usage: launch NUMBER /ABSOLUTE/AUTHORITY
+launch: refused (64): usage: launch NUMBER /ABSOLUTE/AUTHORITY
+launch: refused (64): usage: launch NUMBER /ABSOLUTE/AUTHORITY
+launch: refused (64): usage: launch NUMBER /ABSOLUTE/AUTHORITY
+launch: refused (64): usage: launch NUMBER /ABSOLUTE/AUTHORITY
+Linux sandbox: filter tables, hashes, launcher checks and the seal OK
+launch: refused (82): this system has no tested sandbox
+Linux sandbox: refused on this system, the rest is SKIPPED
+Linux shims: provoked failures OK
+sound binding for Lean on the fake OK
+== exported symbols
+  all of 8 object files are in the table
+== native macOS
+  SKIPPED: the AppKit shim and the real AudioToolbox need macOS
+== coverage
+  c/lgtk_posix_common.h: 84 of 84 lines ran
+  c/lgtk_posix.c: 86 of 86 lines ran
+  c/lgtk_seal.h: 0 of 3 lines ran, not 97-99
+  c/lgtk_seal.c: 17 of 32 lines ran, not 28-33 35-38 40-43 51
+  c/lgtk_launch.c: 83 of 127 lines ran, not 126 134 137 151-154 160-162 174-175 177-186 188-193 195 197-199 201-208 210-213
+  c/lgtk_shm.c: 53 of 54 lines ran, not 32
+  c/lgtk_assets.c: 7 of 7 lines ran
+  c/lgtk_wl.c: 161 of 161 lines ran
+  c/lgtk_wl_lean.c: 208 of 209 lines ran, not 88
+  c/macos/lgtk_audio.c: 161 of 161 lines ran
+  c/macos/lgtk_audio_lean.c: 58 of 59 lines ran, not 37
+  c/macos/lgtk_appkit_lean.c: 136 of 136 lines ran
+  SKIPPED c/macos/lgtk_posix.c: needs macOS (1 functions)
+  SKIPPED c/macos/lgtk_appkit.h: needs macOS (0 functions)
+  SKIPPED c/macos/lgtk_appkit.m: needs macOS (13 functions)
+  SKIPPED c/macos/lgtk_appkit.m: needs macOS (5 functions)
+  SKIPPED c/macos/lgtk_ax.inc: needs macOS (1 functions)
+  SKIPPED c/macos/lgtk_menu.inc: needs macOS (0 functions)
+  SKIPPED c/macos/lgtk_drop.inc: needs macOS (1 functions)
+  SKIPPED c/macos/lgtk_screen.inc: needs macOS (1 functions)
+  SKIPPED c/macos/lgtk_ime.inc: needs macOS (1 functions)
+  SKIPPED c/macos/lgtk_pointer.inc: needs macOS (1 functions)
+  SKIPPED c/macos/lgtk_pinch.inc: needs macOS (0 functions)
+  SKIPPED c/win/lgtk_win.h: needs Windows (0 functions)
+  SKIPPED c/win/lgtk_win.c: needs Windows (10 functions)
+  SKIPPED c/win/lgtk_win.c: needs Windows (2 functions)
+  SKIPPED c/win/lgtk_win.c: needs Windows (2 functions)
+  SKIPPED c/win/lgtk_win.c: needs Windows (1 functions)
+  SKIPPED c/win/lgtk_win.c: needs Windows (1 functions)
+  SKIPPED c/win/lgtk_win.c: needs Windows (1 functions)
+  SKIPPED c/win/lgtk_win.c: needs Windows (2 functions)
+  SKIPPED c/win/lgtk_uia.h: needs Windows (0 functions)
+  SKIPPED c/win/lgtk_uia.c: needs Windows (5 functions)
+  SKIPPED c/win/lgtk_win_lean.c: needs Windows (19 functions)
+  SKIPPED c/win/lgtk_wasapi.h: needs Windows (0 functions)
+  SKIPPED c/win/lgtk_wasapi.c: needs Windows (6 functions)
+  SKIPPED c/win/lgtk_wasapi_lean.c: needs Windows (9 functions)
+  SKIPPED c/win/lgtk_posix.c: needs Windows (15 functions)
+  78 functions exercised here, 97 SKIPPED
+sanitize: OK

@@ -1,0 +1,75 @@
+Build completed successfully (1151 jobs).
+tested: @LAUNCHER@ @PROGRAM@
+  after: 17.4 s
+  NO CONTROL, because this kernel does not have them: pkey_mprotect process_vm_readv process_vm_writev userfaultfd
+  refused after the seal, on both threads: open a device [openat]
+  refused after the seal, on both threads: open a device neither to read nor to write [openat]
+  refused after the seal, on both threads: open a device as a path [openat]
+  refused after the seal, on both threads: openat2 [openat2]
+  refused after the seal, on both threads: open_tree [open_tree]
+  refused after the seal, on both threads: ask for a file [faccessat]
+  refused after the seal, on both threads: ioctl on the display [ioctl]
+  refused after the seal, on both threads: recvmsg [recvmsg]
+  refused after the seal, on both threads: recvmmsg [recvmmsg]
+  refused after the seal, on both threads: sendmsg [sendmsg]
+  refused after the seal, on both threads: a ring [io_uring_setup io_uring_enter io_uring_register]
+  refused after the seal, on both threads: broker with a path [socket connect]
+  refused after the seal, on both threads: abstract broker [socket connect]
+  refused after the seal, on both threads: a message with an address [socket sendto]
+  refused after the seal, on both threads: the network [socket bind listen]
+  refused after the seal, on both threads: accept [socket bind listen accept4]
+  refused after the seal, on both threads: socketpair [socketpair]
+  refused after the seal, on both threads: execve [execve]
+  refused after the seal, on both threads: execveat [execveat]
+  refused after the seal, on both threads: fork [clone]
+  refused after the seal, on both threads: a new thread [clone]
+  refused after the seal, on both threads: clone3 [clone3]
+  refused after the seal, on both threads: signal another process [tkill tgkill kill]
+  refused after the seal, on both threads: pidfd [pidfd_open pidfd_send_signal pidfd_getfd]
+  refused after the seal, on both threads: read another process [process_vm_readv]
+  refused after the seal, on both threads: write another process [process_vm_writev]
+  refused after the seal, on both threads: trace another process [ptrace]
+  refused after the seal, on both threads: memory to write and execute [mmap]
+  refused after the seal, on both threads: memory to execute [mmap]
+  refused after the seal, on both threads: make memory executable [mprotect]
+  refused after the seal, on both threads: make memory executable with a key [pkey_mprotect]
+  refused after the seal, on both threads: map a file [openat mmap]
+  refused after the seal, on both threads: move memory [mremap]
+  refused after the seal, on both threads: memfd_create [memfd_create]
+  refused after the seal, on both threads: shared memory [shmget shmat]
+  refused after the seal, on both threads: dup [dup]
+  refused after the seal, on both threads: own a descriptor [fcntl]
+  refused after the seal, on both threads: unshare [unshare]
+  refused after the seal, on both threads: userfaultfd [userfaultfd]
+  refused after the seal, on both threads: personality [personality]
+  refused after the seal, on both threads: a new limit [prlimit64]
+  refused after the seal, on both threads: prctl [prctl]
+  refused after the seal, on both threads: a new filter [seccomp]
+  refused after the seal, on both threads: new Landlock rules [landlock_create_ruleset]
+  refused after the seal, on both threads: * setns [setns]
+  refused after the seal, on both threads: * mount [mount]
+  refused after the seal, on both threads: * bpf [bpf]
+  refused after the seal, on both threads: * perf_event_open [perf_event_open]
+after: 145 checks passed, 0 failed, 48 controls, 273 starts, 17 s
+tested: @LAUNCHER@ @PROGRAM@
+  early: 1.5 s
+  supplied: 0.2 s
+  remaining: 0.3 s
+  implied: 0.2 s
+  alone: 0.3 s
+  inherited: 0.3 s
+  streams: 1.6 s
+  refused: 0.1 s
+  failed: 0.9 s
+  late: 0.3 s
+  ends: 2.6 s
+  replaced: 1.1 s
+  mutations: 30.9 s
+  NO CONTROL, because this kernel does not have them: process_vm_readv userfaultfd
+early supplied remaining implied alone inherited streams refused failed late ends replaced mutations: 256 checks passed, 0 failed, 70 controls, 124 starts, 40 s
+tested: @LAUNCHER@ @PROGRAM@
+  a followed start makes 599 calls, 0.15 s
+  signals: 248 points, of them 73 in the launcher
+  interrupted: 16.1 s
+interrupted: 5 checks passed, 0 failed, 0 controls, 0 starts, 16 s
+test-restricted: all attacks refused, with their controls. A kernel feature without a control is named above
