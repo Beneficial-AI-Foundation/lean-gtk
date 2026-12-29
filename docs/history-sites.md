@@ -493,3 +493,15 @@ completed and pending readers in order among the emitted records.
 `Execution.delivery` recovers the field ticket or callback and the
 validated bytes for a visible paste. Matching each occurrence through
 the descriptor loop and proving transport behavior remain open.
+
+### Wayland deferred transfer, wave 48
+
+`Execution.sink` identifies the last successful offer even when copies
+repeat the same payload. `Sink.authorized` recovers the receipt and its
+deadline at the offer. A different client can request the data later.
+The first write still needs a fresh deadline check at offset zero.
+`Execution.paste_handoff` identifies the reader even for failed replies.
+`State.sent_exact` covers socket cursor progress and `plan_write` covers
+the pipe chunk. The loop rejects a count above the offered 64 KiB cap
+even if the total payload could accommodate it. These proofs model
+reported counts and do not establish the behavior of native descriptors.
