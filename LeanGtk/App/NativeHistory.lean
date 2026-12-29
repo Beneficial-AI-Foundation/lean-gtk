@@ -88,10 +88,12 @@ def Feed.sent (s : State σ μ lim) : Feed μ ρ → List (Grab.Delivery μ lim)
       s.host.clock.now
 
 /-- Both sides of one budget of a driver. `restarted` says that the driver started the monitor of protected
-actions anew just before it, because it had skipped samples. -/
+actions anew just before it, because it had skipped samples or a press was made too early. -/
 structure Entry (σ μ ε ρ : Type) (lim : Limits) where
-  /-- The driver skipped samples before this budget. -/
+  /-- The driver started the monitor anew before this budget. -/
   restarted : Bool := false
+  /-- The stamp of the display that the driver had beside the events, if the events themselves have none. -/
+  stamp : Option UInt32 := none
   /-- The state that the budget got, after every change of the driver. -/
   prior : State σ μ lim
   /-- What the budget got. -/
@@ -321,9 +323,9 @@ private theorem incoming_shows (p : Program σ μ ε ρ) (s : State σ μ lim) (
 
 /-- One budget from any state with a known presentation. -/
 theorem feed_presented (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Feed μ ρ)
-    (cs : List (Cmd μ ε)) (restarted : Bool) {a : Screen μ lim} (prior : a.Holds s.host.route) :
+    (cs : List (Cmd μ ε)) (restarted : Bool) (stamp : Option UInt32) {a : Screen μ lim} (prior : a.Holds s.host.route) :
     let r := f.run mode p s cs
-    ∃ c, Did mode p ⟨restarted,s,f,cs,r.1,r.2⟩ c ∧ (c.next a).Holds r.1.host.route :=
+    ∃ c, Did mode p ⟨restarted,stamp,s,f,cs,r.1,r.2⟩ c ∧ (c.next a).Holds r.1.host.route :=
   turn_presented mode p s _ cs f.host prior (incoming_shows p s f)
 
 private theorem cancel_now (s : State σ μ lim) (h : s.host.route.activation.now = s.host.clock.now) :
@@ -369,15 +371,15 @@ private theorem did_drawn {mode : Mode μ} {p : Program σ μ ε ρ} {idle pub :
 theorem feed_watched (mode : Mode μ) (p : Program σ μ ε ρ) (host : Host.Config μ lim)
     (s : State σ μ lim) (f : Feed μ ρ) (cs : List (Cmd μ ε)) {a : Watch μ lim} (prior : a.Holds host s) :
     let r := f.run mode p s cs
-    ∀ restarted c, Did mode p ⟨restarted,s,f,cs,r.1,r.2⟩ c →
-      let mid := published mode p ⟨restarted,s,f,cs,r.1,r.2⟩
+    ∀ restarted stamp c, Did mode p ⟨restarted,stamp,s,f,cs,r.1,r.2⟩ c →
+      let mid := published mode p ⟨restarted,stamp,s,f,cs,r.1,r.2⟩
       (a.next host.routing.accept (f.notices s ++ c.notices mid.host.clock.now mid.rescaling)).Holds
         host r.1 := by
-  intro r restarted c did mid
+  intro r restarted stamp c did mid
   let incoming := f.incoming p s
   let w := update mode p s incoming cs f.host
   have fed := feed_input mode p s f cs prior
-  obtain ⟨c',did',holds⟩ := feed_presented mode p s f cs restarted prior.1
+  obtain ⟨c',did',holds⟩ := feed_presented mode p s f cs restarted stamp prior.1
   cases did.unique did'
   rw [Watch.next_append]
   have still := Watch.next_moved host.routing.accept _ a (notices_moved (lim := lim) s f)
@@ -425,16 +427,16 @@ theorem feed_pressed (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ
 
 /-- One budget from any state with a known screen and a known trace. -/
 theorem feed_dealt (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Feed μ ρ)
-    (cs : List (Cmd μ ε)) (restarted : Bool) {a : Screen μ lim} (screen : a.Holds s.host.route)
+    (cs : List (Cmd μ ε)) (restarted : Bool) (stamp : Option UInt32) {a : Screen μ lim} (screen : a.Holds s.host.route)
     {all : List (Grab.Delivery μ lim)} (prior : Holding all s) :
     let r := f.run mode p s cs
-    ∃ ds, Dealt mode p ⟨restarted,s,f,cs,r.1,r.2⟩ ds ∧ Holding (all ++ ds) r.1 := by
+    ∃ ds, Dealt mode p ⟨restarted,stamp,s,f,cs,r.1,r.2⟩ ds ∧ Holding (all ++ ds) r.1 := by
   intro r
   let incoming := f.incoming p s
   let w := update mode p s incoming cs f.host
   have fed : Holding (all ++ f.sent s) w.state :=
     ⟨incoming_anchored p s f prior.1,prior.2.append (incoming_sent p s f prior.1)⟩
-  obtain ⟨c,did,holds⟩ := feed_presented mode p s f cs restarted screen
+  obtain ⟨c,did,holds⟩ := feed_presented mode p s f cs restarted stamp screen
   refine ⟨_,⟨c,did,rfl⟩,?_⟩
   rw [← List.append_assoc]
   exact fed.published (publish_settles mode p incoming w fed.1)
@@ -757,13 +759,13 @@ private theorem Before.budget {a : Watch μ lim} {all : List (Grab.Delivery μ l
     ∃ a all, Known mode p cfg t next (entries ++ [e]) a all := by
   obtain ⟨watched,holds,accept,secure,trace,holding,pressed,staged,other,actual⟩ := h
   have screen := holds.1
-  obtain ⟨c,did,_⟩ := feed_presented mode p e.prior e.feed e.commands e.restarted screen
-  obtain ⟨ds,dealt,next'⟩ := feed_dealt mode p e.prior e.feed e.commands e.restarted screen holding
+  obtain ⟨c,did,_⟩ := feed_presented mode p e.prior e.feed e.commands e.restarted e.stamp screen
+  obtain ⟨ds,dealt,next'⟩ := feed_dealt mode p e.prior e.feed e.commands e.restarted e.stamp screen holding
   have settled := feed_watched mode p e.prior.cfg.host e.prior e.feed e.commands holds
   have down := feed_pressed mode p e.prior e.feed e.commands holding.1 pressed
   unfold Entry.Actual at actual
   rw [actual] at did dealt next' settled down
-  have told := settled e.restarted c did
+  have told := settled e.restarted e.stamp c did
   have host : e.result.cfg.host = e.prior.cfg.host := told.2.2.2
   have noted : Noted mode p e _ := ⟨c,did,rfl⟩
   have shown := restarted_screen cfg.host.routing.accept a e.restarted

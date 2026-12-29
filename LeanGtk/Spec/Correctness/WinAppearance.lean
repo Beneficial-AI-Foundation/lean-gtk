@@ -17,7 +17,7 @@ darker than their text, and otherwise exactly if the user chose dark programs. T
 user's number of percent if Windows offers it, and it is never below 100 or above 225 percent. -/
 def win_appearance_exact : Prop :=
   ∀ (b : ByteArray) (a : Appearance), Win.Appearance.notice? b = .ok (some a) →
-    b.size = 128 ∧ ∃ r rest, Win.Event.parse b = .ok (r, rest) ∧ r.code ≤ 15 ∧
+    b.size = 136 ∧ ∃ r rest, Win.Event.parse b = .ok (r, rest) ∧ r.code ≤ 15 ∧
       r = { tag := 18, code := r.code, lines := r.lines } ∧
       a.reduceMotion = r.code.toNat.testBit 2 ∧ a.highContrast = r.code.toNat.testBit 1 ∧
       a.dark = r.code.toNat.testBit (if a.highContrast then 3 else 0) ∧

@@ -41,7 +41,7 @@ structure Edge (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
   staged : ∃ b, Admitted s op b entry.input ∧ entry.prior = b.runtime ∧
     Committed b entry.result entry.output r ∧ Restored b entry.result entry.output r.1.runtime
   native : ∀ raw, entry.input = .native raw → Source lim op raw
-  route : entry.prior.host.route = s.runtime.host.route
+  route : entry.prior.host.route.activation = s.runtime.host.route.activation
   clock : entry.prior.host.clock = s.runtime.host.clock
   installed : r.1.runtime.host = entry.result.host
   exported : Exported entry.output r.2
@@ -119,7 +119,7 @@ theorem Exported.records {report : Output μ ε} (h : Exported out report) :
 /-- A decoded source consumed an entire Win32 record and lies in the
 range allowed by the backend limits. This says nothing about its physical origin. -/
 theorem Decoded.valid {raw : RawEvent} (source : Decoded lim raw) :
-    raw.InRange lim ∧ ∃ b, b.size = 128 ∧ b.size ≤ lim.displayReply ∧ Event.Consumed b ∧
+    raw.InRange lim ∧ ∃ b, b.size = 136 ∧ b.size ≤ lim.displayReply ∧ Event.Consumed b ∧
       ∃ before result, Event.decode lim before b = .ok result ∧ raw ∈ result.events := by
   obtain ⟨before,b,result,h,mem⟩ := source
   obtain ⟨size,bound,consumed,_,_,valid,_⟩ := Event.decode_ok h
@@ -282,6 +282,28 @@ private theorem Recorded.origin (run : Recorded p cfg mode epoch bytes ops r ent
     intro e mem raw native
     rcases List.mem_append.mp mem with old | here
     · exact (ih.2 e old raw native).extend _
+    cases List.mem_singleton.mp here
+    exact now raw native
+
+/-- No event of a pointer that this backend gives to the program has a stamp (`Event.decode_unstamped`), also
+none that waits. So the clock of Windows measures no tap and no gesture. -/
+def Unstamped (raw : RawEvent) : Prop := ∀ q, raw = .pointer q → q.gestureTimeMs = none
+
+theorem Recorded.unstamped (run : Recorded p cfg mode epoch bytes ops r entries out) :
+    Tail r.1 Unstamped ∧ ∀ e ∈ entries, ∀ raw, e.input = .native raw → Unstamped raw := by
+  induction run with
+  | start ok _ _ _ _ =>
+    obtain ⟨_,_,_,_,_,_,_,clean,commit,_⟩ := launch ok
+    refine ⟨commit.tail (clean.tail _),fun e mem raw native => ?_⟩
+    cases List.mem_singleton.mp mem
+    contradiction
+  | @next earlier prev past last action next entry prior edge _ ih =>
+    obtain ⟨b,admitted,_,commit,_⟩ := edge.staged
+    obtain ⟨queue,now⟩ := admitted.tail prior.ready.stored ih.1 (fun _ _ no => by cases no) (fun _ _ no => by cases no)
+      fun _ result _ read raw mem q eq => Event.decode_unstamped read q (eq ▸ mem)
+    refine ⟨commit.tail queue,fun e mem raw native => ?_⟩
+    rcases List.mem_append.mp mem with old | here
+    · exact ih.2 e old raw native
     cases List.mem_singleton.mp here
     exact now raw native
 

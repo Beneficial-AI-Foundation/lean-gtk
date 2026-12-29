@@ -28,7 +28,7 @@ other records. -/
 def notice? (b : ByteArray) : Result (Option Notice) := do
   if b.extract 0 4 != ⟨#[20, 0, 0, 0]⟩ then return none
   let (r, rest) ← Event.parse b
-  if rest.pos != 128 || b.size != 128 || r.code == 0 || r.code > 2 ||
+  if rest.pos != 136 || b.size != 136 || r.code == 0 || r.code > 2 ||
       r != { tag := 20, code := r.code } then
     throw (.malformed "Win32" 0 "accessibility record")
   return some (if r.code = 1 then .asked else .request)

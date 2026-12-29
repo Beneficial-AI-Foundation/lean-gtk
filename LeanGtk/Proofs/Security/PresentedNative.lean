@@ -254,8 +254,10 @@ theorem native_press_made : Spec.native_press_made := by
   refine ⟨pre,e,post,watch,before,after,rfl,part,events,replay,earlier,press,later,raw,down,clamped,
     view,look,old,first,rest,seen,delay,every,fun stamp has => ?_⟩
   have all : arrivals (pre ++ e :: post) = arrivals pre ++
-      ⟨e.prior.host.route.gate,e.prior.host.clock.now,earlier ++ .pointer press :: later⟩ :: arrivals post := by
-    simp [arrivals,Entry.arrived,raw]
+      ⟨e.prior.host.route.gate,e.prior.host.clock.now,SecureAction.dated e.stamp earlier ++
+        .pointer {press with gestureTimeMs := e.stamp.or press.gestureTimeMs} :: SecureAction.dated e.stamp later⟩ ::
+          arrivals post := by
+    simp [arrivals,Entry.arrived,raw,SecureAction.dated_split]
   rw [all] at punctual
   exact punctual.made (by simp [SecureAction.isPress,down]) (by simp [SecureAction.reading,has]) (start positive)
     delay
@@ -289,7 +291,7 @@ theorem native_first_view : Spec.native_first_view := by
   have run : Run mode p cfg r.1 none [e] :=
     .start rfl rfl rfl rfl actual (.refl _) (.plain ⟨rfl,rfl⟩)
   refine ⟨[e],run,fun published => ?_⟩
-  obtain ⟨c,did,holds⟩ := feed_presented (ρ := ρ) mode p e.prior e.feed e.commands false
+  obtain ⟨c,did,holds⟩ := feed_presented (ρ := ρ) mode p e.prior e.feed e.commands false none
     (a := .blank) ⟨rfl,rfl⟩
   have last := Replay.snoc (next := Outcome.next) (start := Screen.blank) .nil did
   cases did with
@@ -313,9 +315,9 @@ theorem wayland_clock : Spec.wayland_clock := by
 /-- By `Steps.native`, and `Recorded.clocked` for a reading. -/
 theorem win_native : Spec.win_native := by
   intro σ μ ε ρ τ ω lim p cfg mode driver initial past s w run session active
-  obtain ⟨look,epoch,bytes,ops,entries,last,rc,timely,recorded,host,native⟩ := run.native active
-  exact ⟨look,epoch,bytes,ops,entries,last,rc,timely,recorded,host,native,fun _ _ => rfl,
-    fun _ _ ok => recorded.clocked ok⟩
+  obtain ⟨look,epoch,bytes,ops,entries,last,rc,late,timely,recorded,host,marked,native⟩ := run.native active
+  exact ⟨look,epoch,bytes,ops,entries,last,rc,late,timely,recorded,host,native,marked.length,marked.each,
+    marked.only,fun _ _ ok => recorded.clocked ok⟩
 
 /-- By `Clocked.turn` and `Clocked.arrival`. -/
 theorem win_clock : Spec.win_clock :=
@@ -355,5 +357,14 @@ theorem wayland_made : Spec.wayland_made := by
   intro σ μ ε ρ τ δ lim p cfg mode s d run rt active
   obtain ⟨calls,epoch,last,entries,rc,_,recorded,host,native⟩ := run.native active
   exact ⟨calls,epoch,last,entries,rc,recorded,host,native,recorded.punctual.2⟩
+
+/-- By `Steps.native` and `Recorded.unstamped`. -/
+theorem win_made : Spec.win_made := by
+  intro σ μ ε ρ τ ω lim p cfg mode driver initial past s w run session active
+  obtain ⟨look,epoch,bytes,ops,entries,last,rc,late,_,recorded,host,marked,native⟩ := run.native active
+  refine ⟨look,epoch,bytes,ops,entries,last,late,rc,recorded,host,native,marked.punctual,
+    Win.Backend.History.natives_stamps marked.length marked.each,fun e mem q is => ?_⟩
+  obtain ⟨x,mem,feed⟩ := Win.Backend.History.natives_mem mem
+  exact recorded.unstamped.2 x mem _ (Runtime.Native.Feed.input.inj (feed.symm.trans is)) q rfl
 
 end LeanGtk.Proofs

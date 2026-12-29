@@ -189,7 +189,8 @@ def wayland_clock : Prop :=
 /-- PRIMARY SPEC
 H-1, H-4, H-8, H-9, V-5, V-10. Every initialized run of the Win32 loop, for every host, gives a run of
 `Runtime.Native` with the policy of the application. Its state is the stored one, and its entries are the budgets
-of the recorded operations of the backend. This driver never skips samples.
+of the recorded operations of the backend, one for each. This driver never skips samples. It starts the monitor of
+protected actions anew only before a press with a stamp, and `win_made` says why.
 
 The clock: before every record of the window the backend got a new reading, and between the two it got neither
 another reading nor another record. A reading is one budget with this time, counted from the start of the
@@ -199,12 +200,13 @@ def win_native : Prop :=
     (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past
     (s : Win.Loop.State σ μ ε ρ τ lim) w,
     Win.Loop.Transfer.Steps p cfg mode driver initial past s w → ∀ session, s.session? = some session →
-    ∃ look epoch bytes ops entries last, ∃ rc : Runtime.Config μ lim, Timely Win.Loop.tick ops ∧
+    ∃ look epoch bytes ops entries last, ∃ rc : Runtime.Config μ lim, ∃ late, Timely Win.Loop.tick ops ∧
       Win.Backend.History.Recorded p (Win.Loop.Transfer.config cfg look) mode epoch bytes ops session entries
         last ∧ rc.host = cfg.backend.host ∧
       Run mode p rc session.1.runtime (Win.Backend.History.held session.1)
-        (entries.map Win.Backend.History.native) ∧
-      (∀ x ∈ entries, (Win.Backend.History.native x).restarted = false) ∧
+        (Win.Backend.History.natives late ops entries) ∧
+      late.length = entries.length ∧ entries.length = ops.length + 1 ∧
+      Win.Backend.History.OnlyLate (Win.Backend.History.natives late ops entries) ∧
       ∀ now r, Win.Backend.step session.1 (.clock now) = .ok r → ∃ entry,
         Win.Backend.History.Recorded p (Win.Loop.Transfer.config cfg look) mode epoch bytes
           (ops ++ [.step (.clock now)]) r (entries ++ [entry]) entry.output ∧
@@ -309,8 +311,9 @@ H-8. `press_made` for the native drivers. In every run in which the driver asked
 a press on a protected target counts only if it was made after the rest: in the time at which the events were read,
 as in `native_secure_press`, and also in the time of the display, if it has a stamp (`RestedThrough`). The press is
 an event of the display in the feed of this budget. What the display had said before includes the earlier events of
-the same pointer frame. `wayland_made` says that the Wayland driver does ask. The drivers of Win32 and macOS get no
-stamps, so for them this says no more than `native_secure_press`. -/
+the same pointer frame. A stamp is in the event, or the entry has it beside the event. `wayland_made` and
+`win_made` say that these drivers do ask. The driver of macOS gets no stamps, so for it this says no more than
+`native_secure_press`. -/
 def native_press_made : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
@@ -327,7 +330,8 @@ def native_press_made : Prop :=
           let told := (if e.restarted then [.restart] else []) ++
             before.filterMap fun x => (Route.placed x).map (Notice.moved now)
           RestedThrough cfg.host.routing.accept (watch.next cfg.host.routing.accept told) now place.position
-            r.owner (SecureAction.heard (arrivals pre) ++ SecureAction.readings now earlier) press.gestureTimeMs
+            r.owner (SecureAction.heard (arrivals pre) ++
+              SecureAction.readings now (SecureAction.dated e.stamp earlier)) (e.stamp.or press.gestureTimeMs)
 
 /-- PRIMARY SPEC
 H-8. The Wayland driver asks before each press. Every initialized run of its loop, for every answer of the system,
@@ -343,5 +347,27 @@ def wayland_made : Prop :=
       let native := entries.map (Wayland.Backend.History.Entry.native mode p)
       Run mode p rc rt (Wayland.Backend.History.held s.program) native ∧
         SecureAction.Punctual lim (arrivals native)
+
+/-- PRIMARY SPEC
+H-8. The Win32 driver asks before each press. Every initialized run of its loop, for every host, gives a run of
+`Runtime.Native` as in `win_native`, and in it no press was read that the stamps show to be made before its rest was
+over. So `native_press_made` holds for all presses of it. The stamps are those of the records: each record that the
+window got has its own entry, with the time in its bytes (`Win.Event.stamp?`), or with none if it has none. The
+program does not get a stamp, so none of its taps and gestures depends on one. -/
+def win_made : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Win.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past
+    (s : Win.Loop.State σ μ ε ρ τ lim) w,
+    Win.Loop.Transfer.Steps p cfg mode driver initial past s w → ∀ session, s.session? = some session →
+    ∃ look epoch bytes ops entries last late, ∃ rc : Runtime.Config μ lim,
+      Win.Backend.History.Recorded p (Win.Loop.Transfer.config cfg look) mode epoch bytes ops session entries
+        last ∧ rc.host = cfg.backend.host ∧
+      let native := Win.Backend.History.natives late ops entries
+      Run mode p rc session.1.runtime (Win.Backend.History.held session.1) native ∧
+        SecureAction.Punctual lim (arrivals native) ∧
+        native.map (·.stamp) = none :: ops.map (fun
+          | .step (.display b) => Win.Event.stamp? b
+          | _ => none) ∧
+        ∀ e ∈ native, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none
 
 end LeanGtk.Spec

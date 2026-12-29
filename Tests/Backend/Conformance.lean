@@ -215,7 +215,7 @@ private def macStart (fonts : LayoutFonts lim) (now : Instant := 0) : Result (M 
 -- Consume the actual present operations. Reading Runtime.front here would
 -- miss accidental publication of partial damage or stale layer contents.
 private def drainFrames {S : Type} (api : LeanGtk.Backend.Interface S Nat Nat Nat) (first : S × MO)
-    (side : Nat := 32) :
+    (side : Nat := 32) (record : Nat := 128) :
     Option (S × Sample) := do
   let mut result := first
   let mut sample : Sample := {}
@@ -231,26 +231,26 @@ private def drainFrames {S : Type} (api : LeanGtk.Backend.Interface S Nat Nat Na
       sample := {sample with frames := sample.frames.push op.bytes}
     sample := {sample with messages := sample.messages ++ out.processed}
     if !o.more then
-      guard (o.readLimit == 128)
+      guard (o.readLimit == record)
       return (s,sample)
     guard (o.readLimit == 0 && o.wakeAt.isNone)
     result ← (api.step s .pump).toOption
   none
 
--- Neither ABI has a gesture timestamp, so a clock sample goes before each mouse record.
+-- Neither driver passes on a time of the display, so a clock sample goes before each mouse record.
 private def native {S : Type} (api : LeanGtk.Backend.Interface S Nat Nat Nat)
-    (first : LayoutFonts lim → Result (S × MO)) (button : Bool → ByteArray) (expose : ByteArray) :
-    Adapter S where
-  start fonts := do drainFrames api (← (first fonts).toOption)
+    (first : LayoutFonts lim → Result (S × MO)) (button : Bool → ByteArray) (expose : ByteArray)
+    (record : Nat := 128) : Adapter S where
+  start fonts := do drainFrames api (← (first fonts).toOption) (record := record)
   send s action := do
     let (s,before) ← match action with
-      | .button _ ms => do drainFrames api (← (api.step s (.clock (ms.toNat * 1000000))).toOption)
+      | .button _ ms => do drainFrames api (← (api.step s (.clock (ms.toNat * 1000000))).toOption) (record := record)
       | _ => some (s,({} : Sample))
     let input : HostInput Nat Nat := match action with
       | .button down _ => .display (button down)
       | .clock now => .clock now
       | .expose => .display expose
-    let (next,after) ← drainFrames api (← (api.step s input).toOption)
+    let (next,after) ← drainFrames api (← (api.step s input).toOption) (record := record)
     return (next,⟨before.frames ++ after.frames,before.messages ++ after.messages⟩)
 
 private def mac : Adapter M :=
@@ -267,7 +267,7 @@ private def winStart (fonts : LayoutFonts lim) (dpi : UInt32 := 96) (side : Int3
 private def win : Adapter WinState :=
   native Win.Backend.interface winStart
     (fun down => Tests.Win.Event.record (if down then 11 else 12) (x := 16) (y := 16))
-    (Tests.Win.Event.record 7)
+    (Tests.Win.Event.record 7) 136
 
 /-- A monitor of 144 dpi: the press is given up, the pointer keeps its logical place, and the picture
 is the one of a program that started there. -/
@@ -283,7 +283,7 @@ private def winScale (fonts : LayoutFonts lim) : Option Unit := do
   -- There, a press that ends outside and the way back: the same focus and hover, no message.
   let mut there := (← (winStart fonts 144 48).toOption).1
   for (tag,at_) in [(11,24),(10,-20),(12,-20),(8,24)] do
-    there := (← drainFrames api (← (api.step there (click tag at_)).toOption) 48).1
+    there := (← drainFrames api (← (api.step there (click tag at_)).toOption) 48 136).1
   guard (out.uploaded == 1 && moved.runtime.cfg.context.scale.factor == 3/2 &&
     moved.runtime.host.route.grab.isNone && moved.runtime.host.route.pointer == some ⟨16,16⟩ &&
     released.runtime.model == 0 && there.runtime.model == 0)

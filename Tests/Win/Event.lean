@@ -9,12 +9,14 @@ open LeanGtk LeanGtk.Win
 
 /-- A record at the offsets of docs/windows.md. -/
 def record (tag : UInt32) (code flags rep : UInt32 := 0) (x y dx dy : Int32 := 0)
-    (dpi lines virtual : UInt32 := 0) (text : List UInt16 := []) : ByteArray :=
-  let w := (Bytes.Writer.empty 128).u32le tag |>.u32le code |>.u32le flags |>.u32le rep
+    (dpi lines virtual : UInt32 := 0) (text : List UInt16 := [])
+    (stamp : Option UInt32 := none) : ByteArray :=
+  let w := (Bytes.Writer.empty 136).u32le tag |>.u32le code |>.u32le flags |>.u32le rep
   let w := w.i32le x |>.i32le y |>.i32le dx |>.i32le dy
   let w := w.u32le dpi |>.u32le lines |>.u32le virtual |>.u32le (2 * text.length).toUInt32
   let bytes : List UInt8 := text.flatMap fun (u : UInt16) => [u.toUInt8, (u >>> 8).toUInt8]
-  ((w.append bytes.toByteArray).zeros (80 - bytes.length)).bytes
+  let w := (w.append bytes.toByteArray).zeros (80 - bytes.length)
+  (w.u32le (stamp.getD 0) |>.u32le (if stamp.isSome then 1 else 0)).bytes
 
 private def run (bs : List ByteArray) : Option (List RawEvent × State × Nat) :=
   bs.foldlM (fun (es, s, n) b => match Event.decode .default s b with
@@ -89,8 +91,11 @@ private def corrupt (b : ByteArray) (offset : Nat) (value : UInt8) : ByteArray :
 private def invalid : Bool := Id.run do
   let ok (lim : Limits) (b : ByteArray) := (Event.decode lim {} b).isOk
   let b := record 2
-  for n in [0:128] do
-    if ok .default (b.extract 0 n) then return false
+  -- The second one has a time. Its first 128 bytes are a whole record of the layout before the time.
+  for whole in [b, record 11 (x := 9) (stamp := some 7)] do
+    if !ok .default whole then return false
+    for n in [0:136] do
+      if ok .default (whole.extract 0 n) then return false
   for bad in [b.push 0, record 0, record 16, record 2 1, record 2 (flags := 1), record 11 5,
       record 14 512, record 10 (flags := 1024), record 15 1 0 1, record 14 1 0 2,
       record 2 (x := 1), record 14 (y := 1), record 10 (dx := 1), record 10 (dpi := 96),
@@ -103,7 +108,7 @@ private def invalid : Bool := Id.run do
   let geometry := record 1 (x := 640) (y := 480) (dpi := 96)
   let letter := record 14 (text := units "é")
   return ok .default b && ok .default geometry && ok .default letter &&
-    !ok {Limits.default with displayReply := 127} b &&
+    !ok {Limits.default with displayReply := 135} b && ok {Limits.default with displayReply := 136} b &&
     !ok {Limits.default with side := 639} geometry && ok {Limits.default with side := 640} geometry &&
     !ok {Limits.default with side := 640} (record 1 (x := 640) (y := 480) (dpi := 48)) &&
     !ok {Limits.default with paragraphBytes := 1} letter
@@ -116,6 +121,25 @@ private def text16 : Bool := Id.run do
       return false
   return us.length == 12 && Utf16.unitsLE ⟨#[0x3D, 0xD8, 0, 0xDE, 7]⟩ == [0xD83D, 0xDE00]
 
+/-- The time of the message stands beside the event and not in it. Every tag that has none refuses one. -/
+private def times : Bool := Id.run do
+  for tag in [8, 9, 10, 11, 12, 13] do
+    for stamp in [none, some 0, some 1, some 0x01020304, some 0xffffffff] do
+      let b := record tag (x := 4) (y := 5) (stamp := stamp)
+      if Event.stamp? b != stamp then return false
+      let (.ok out, .ok plain) := (Event.decode .default {} b, Event.decode .default {} (record tag (x := 4) (y := 5)))
+        | return false
+      if out.events != plain.events || out.events.any fun e =>
+          match e with | .pointer p => p.gestureTimeMs.isSome | _ => false then return false
+    -- A time without the mark, and a mark that is neither yes nor no.
+    for (offset, value) in [(128, 1), (131, 1), (132, 2), (135, 1)] do
+      if (Event.decode .default {} (corrupt (record tag) offset value)).isOk then return false
+  for (tag, dpi) in [(1, 96), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (14, 0), (15, 0)] do
+    if !(Event.decode .default {} (record tag (dpi := dpi))).isOk then return false
+    for stamp in [0, 7] do
+      if (Event.decode .default {} (record tag (dpi := dpi) (stamp := some stamp))).isOk then return false
+  return true
+
 /-- Offsets, conversions, keys, halves of characters and refusals. -/
 def suite : Suite where
   name := "win.event"
@@ -123,7 +147,7 @@ def suite : Suite where
     let mut n := 0
     for (what, ok) in [("geometry and scale", geometry), ("buttons", pointer), ("wheel", wheel),
         ("keys and text", keys), ("AltGr", altGr), ("halves of characters", halves),
-        ("damaged records", invalid), ("UTF-16 at every cut", text16)] do
+        ("damaged records", invalid), ("times", times), ("UTF-16 at every cut", text16)] do
       n := n + (← expect s!"Win32 {what}" ok)
     return n
 
