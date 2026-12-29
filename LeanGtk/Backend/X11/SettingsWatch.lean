@@ -377,4 +377,232 @@ theorem State.Unissued.observe {s : State lim} (h : s.Unissued) (n : Nat) (e : S
   all_goals repeat' split
   all_goals exact h
 
+
+/-! ## Serial allocation on the shared connection (review/PLAN.md §8a) -/
+
+/-- All new entries are outside the RandR reply family, including
+synchronization and the two server grab opcodes. -/
+def Independent (p : Sequence.Pending) : Prop :=
+  ∀ k, p.reply ≠ some (.randr k)
+
+theorem independent_window (op : WindowRequest) (tag : Nat) :
+    Independent ((Sequence.Operation.window op).pending tag) := by
+  intro k
+  let test : Option ReplyKind → Bool := fun r => r matches some (.randr _)
+  have core (w : WindowRequest) : test w.reply = false := by cases w <;> rfl
+  intro h
+  have no := core op
+  change op.reply = _ at h
+  rw [h] at no
+  exact Bool.noConfusion no
+
+theorem independent_issue {q : Sequence.State} {caps op tag} {sent : Sequence.Sent}
+    (ok : q.issue lim caps op tag = .ok (some sent))
+    (normal : Independent (op.pending tag)) : Independent sent.entry := by
+  obtain ⟨_,barrier,entry⟩ := Sequence.State.issue_push ok
+  cases h : sent.entry.sync
+  · rw [entry h]; exact normal
+  rw [barrier h]
+  simp [Independent,Sequence.barrier]
+
+/-- Concrete single-entry pushes, with no intervening reads. -/
+inductive Appends : Sequence.State → Sequence.State → Prop
+  | refl (q) : Appends q q
+  | cons {q u t p} (push : Sequence.Push q u p) (safe : Independent p)
+      (tail : Appends u t) : Appends q t
+
+theorem Appends.next {q t} (h : Appends q t) : q.next ≤ t.next := by
+  induction h with
+  | refl => exact Nat.le_refl _
+  | cons push _ _ ih => rw [push.next] at ih; omega
+
+/-- The two absolute serials used to intercept deliveries. The preference
+snapshot's 32-bit serial is unrelated to the request queue. -/
+def State.Claims (s : State lim) (n : Nat) : Prop :=
+  s.waiting = some n ∨ s.maskSerial = some n
+
+theorem State.claimed_of_match {s : State lim} {d : Sequence.Delivery}
+    (hit : s.matchesDelivery d) : s.Claims d.state.acknowledged := by
+  simp only [matchesDelivery,Bool.and_eq_true,Bool.or_eq_true,beq_iff_eq] at hit
+  exact hit.2.imp_right (fun h => h.1.1)
+
+theorem State.claims_coordinate (s : State lim) (peer : Option UInt32) (n : Nat) :
+    (s.coordinate peer).Claims n ↔ s.Claims n := by
+  unfold coordinate
+  repeat' split
+  all_goals rfl
+
+private abbrev Acc (lim : Limits) := Sequence.State × State lim × ByteArray
+
+private def Added (a b : Acc lim) : Prop :=
+  Appends a.1 b.1 ∧ a.1.next < b.1.next ∧
+  ∀ n, b.2.1.Claims n → a.2.1.Claims n ∨ a.1.next ≤ n ∧ n < b.1.next
+
+private theorem Added.trans {a b c : Acc lim} (h : Added a b) (g : Added b c) :
+    Added a c := by
+  have chain : ∀ {q u t}, Appends q u → Appends u t → Appends q t := by
+    intro q u t left right
+    induction left with
+    | refl => exact right
+    | cons push safe _ ih => exact .cons push safe (ih right)
+  refine ⟨chain h.1 g.1,Nat.lt_trans h.2.1 g.2.1,?_⟩
+  intro n claim
+  rcases g.2.2 n claim with old | fresh
+  · exact (h.2.2 n old).imp_right fun hit => ⟨hit.1,Nat.lt_trans hit.2 g.2.1⟩
+  exact .inr ⟨Nat.le_trans (Nat.le_of_lt h.2.1) fresh.1,fresh.2⟩
+
+private theorem added_for {jobs : List Op} {a b : Acc lim}
+    {f : Op → Acc lim → Result (ForInStep (Acc lim))}
+    (ok : forIn jobs a f = .ok b) (work : jobs ≠ [])
+    (step : ∀ job x y, f job x = .ok y → ∃ z, y = .yield z ∧ Added x z) :
+    Added a b := by
+  induction jobs generalizing a with
+  | nil => contradiction
+  | cons job jobs ih =>
+    rw [List.forIn_cons] at ok
+    cases run : f job a with
+    | error e => simp [run,bind,Except.bind] at ok
+    | ok y =>
+      obtain ⟨c,rfl,added⟩ := step job a y run
+      simp only [run,bind,Except.bind] at ok
+      by_cases empty : jobs = []
+      · subst jobs
+        rw [List.forIn_nil] at ok
+        cases ok
+        exact added
+      exact added.trans (ih ok empty)
+
+
+private theorem server_push {q : Sequence.State} {caps grab sent}
+    (ok : server q lim caps grab = .ok sent) :
+    Sequence.Push q sent.state sent.entry ∧ Independent sent.entry := by
+  simp only [server,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals exact ⟨⟨rfl,rfl,by simp [Sequence.State.pending]⟩,by simp [Independent]⟩
+
+private theorem added_one {q t : Sequence.State} {before after : State lim} {b c : ByteArray}
+    {p} (push : Sequence.Push q t p) (clean : Independent p)
+    (claim : ∀ n, after.Claims n → before.Claims n ∨ n = q.next) :
+    Added (q,before,b) (t,after,c) := by
+  refine ⟨.cons push clean (.refl _),by dsimp; rw [push.next]; omega,?_⟩
+  intro n hit
+  exact (claim n hit).imp_right fun eq => by dsimp; rw [push.next]; omega
+
+/-- All successful manager batches, including the pressure fence, issue a
+nonempty range of fresh absolute serials. A retained mask may be older. -/
+theorem State.poll_appends {s : State lim} {q : Sequence.State} {caps w}
+    (poll : s.poll q caps = .ok (some w)) :
+    Appends q w.seq ∧ q.next < w.seq.next ∧
+    ∀ n, w.state.Claims n → s.Claims n ∨ q.next ≤ n ∧ n < w.seq.next := by
+  simp only [State.poll,pure,Except.pure] at poll
+  split at poll <;> try solve | cases poll
+  split at poll <;> try solve | cases poll
+  rename_i jobs
+  generalize (if s.phase matches .discover .. | .attributes .. then 1 else 0) = reserve at poll
+  split at poll
+  · simp only [bind,Except.bind] at poll
+    repeat' split at poll <;> try solve | cases poll | contradiction
+    cases poll
+    rename_i sent issued
+    have push := (Sequence.State.issue_push issued).1
+    have serial := (Sequence.State.issue_ok issued).1
+    refine ⟨.cons push (independent_issue issued (independent_window _ _)) (.refl _),
+      by dsimp; rw [push.next]; omega,?_⟩
+    intro n claim
+    rcases claim with h | h
+    · have eq := Option.some.inj h
+      right; dsimp; rw [push.next]; omega
+    exact .inl (.inr h)
+  simp only [bind,Except.bind] at poll
+  split at poll <;> try solve | cases poll | contradiction
+  rename_i result run
+  obtain ⟨t,state,bytes⟩ := result
+  have progress : Added (q,s,.empty) (t,state,bytes) := by
+    apply added_for run (by simpa using jobs)
+    intro job x y updated
+    obtain ⟨u,watch,data⟩ := x
+    cases job with
+    | server grab =>
+      dsimp only at updated
+      split at updated <;> try contradiction
+      rename_i sent issued
+      cases updated
+      obtain ⟨push,clean⟩ := server_push issued
+      exact ⟨_,rfl,added_one push clean fun _ h => .inl h⟩
+    | window op =>
+      dsimp only at updated
+      split at updated <;> try contradiction
+      rename_i result issued
+      cases result with
+      | none => contradiction
+      | some sent =>
+        have push := (Sequence.State.issue_push issued).1
+        have serial := (Sequence.State.issue_ok issued).1
+        have clean := independent_issue issued (independent_window _ _)
+        dsimp only at updated
+        repeat' split at updated <;> try contradiction
+        all_goals cases updated
+        all_goals refine ⟨_,rfl,added_one push clean ?_⟩
+        all_goals
+          intro n claim
+          first
+            | exact .inl claim
+            | (rcases claim with a | b
+               · exact .inl (.inl a)
+               exact .inr ((Option.some.inj b).symm.trans serial))
+  split at poll <;> try contradiction
+  cases poll
+  obtain ⟨appends,lt,claims⟩ := progress
+  dsimp only at *
+  refine ⟨appends,lt,?_⟩
+  intro n claim
+  rcases claim with h | h
+  · have eq := Option.some.inj h
+    right; omega
+  exact claims n (.inr h)
+
+
+/-- Watch creation and all non-writing callbacks cannot invent claims. -/
+theorem State.Unissued.no_claim {s : State lim} (h : s.Unissued) (n : Nat) :
+    ¬ s.Claims n := by simp [Claims,h.1,h.2]
+
+private theorem schedule_claim {s : State lim} {n} :
+    (schedule s).Claims n → s.Claims n := by
+  unfold schedule
+  repeat' split
+  all_goals exact id
+
+theorem State.claims_observe {s : State lim} {n seq e} :
+    (s.observe seq e).Claims n → s.Claims n := by
+  unfold observe
+  repeat' split
+  all_goals first | exact id | (intro h; have p := schedule_claim h; exact p)
+
+theorem State.claims_otherMask {s : State lim} {n window mask} :
+    (s.otherMask window mask).1.Claims n → s.Claims n := by
+  unfold otherMask
+  repeat' split
+  all_goals exact id
+
+private theorem ready_claim {s : State lim} {n r} :
+    (ready s r).Claims n → s.Claims n := by
+  simp only [ready,Id.run]
+  repeat' split
+  all_goals first | exact id | (simp only [lost]; split <;> exact id)
+
+theorem State.claims_delivered {s : State lim} {n d} :
+    (s.delivered d).Claims n → s.Claims n := by
+  simp only [delivered,Id.run]
+  repeat' split
+  all_goals
+    intro h
+    try replace h := schedule_claim h
+    try replace h := ready_claim h
+    first
+      | exact h
+      | (rcases h with a | b
+         · first | exact Or.inl a | contradiction
+         contradiction)
+
 end LeanGtk.X11.SettingsWatch

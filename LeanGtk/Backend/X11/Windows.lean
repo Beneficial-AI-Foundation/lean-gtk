@@ -4982,4 +4982,168 @@ theorem PacketReachable.monitor_failure {s : State lim}
       ↓reduceIte,bind,Except.bind,pure,Except.pure]
     exact ⟨_,_,rfl,rfl,closed,rfl,rfl,rfl,rfl,rfl,rfl,by rw [matched]; rfl⟩
 
+
+/-! ## Serial separation for auxiliary writers (review/PLAN.md §8a) -/
+
+/-- An absolute serial already allocated by this connection which does
+not identify a pending RandR version or snapshot. This remains useful
+after retirement, since typed response matching uses absolute serials. -/
+def SerialSafe (q : Sequence.State) (n : Nat) : Prop :=
+  0 < n ∧ n < q.next ∧ ∀ p, Client.Outstanding q n p → SettingsWatch.Independent p
+
+/-- Even appending a monitor read cannot give an earlier auxiliary serial
+a new meaning. -/
+theorem SerialSafe.push {q t n entry} (safe : SerialSafe q n)
+    (step : Sequence.Push q t entry) : SerialSafe t n := by
+  obtain ⟨pos,bound,old⟩ := safe
+  refine ⟨pos,by rw [step.next]; omega,?_⟩
+  intro p pending
+  rcases (Client.outstanding_push step).mp pending with kept | fresh
+  · exact old p kept
+  exact False.elim ((Nat.ne_of_lt bound) fresh.1)
+
+/-- A reply or error may retire the position, but cannot reuse it. -/
+theorem SerialSafe.matched {q t n seq entry} (safe : SerialSafe q n)
+    (step : Sequence.Matched q seq entry t) : SerialSafe t n :=
+  ⟨safe.1,by rw [step.2.2.1]; exact safe.2.1,
+   fun p pending => safe.2.2 p (pending.before_match step)⟩
+
+theorem SerialSafe.appends {q t n} (safe : SerialSafe q n)
+    (steps : SettingsWatch.Appends q t) : SerialSafe t n := by
+  induction steps with
+  | refl => exact safe
+  | cons push _ _ ih => exact ih (safe.push push)
+
+/-- Each position in the entire batch, including void mask writes and
+server grabs, is disjoint from monitor requests. -/
+theorem SerialSafe.fresh {q t n} (steps : SettingsWatch.Appends q t)
+    (lo : q.next ≤ n) (hi : n < t.next) : SerialSafe t n := by
+  induction steps with
+  | refl => omega
+  | @cons q u t p push clean tail ih =>
+    by_cases first : n = q.next
+    · subst n
+      apply SerialSafe.appends _ tail
+      refine ⟨by unfold Sequence.State.next; omega,by rw [push.next]; omega,?_⟩
+      intro entry hit
+      rcases (Client.outstanding_push push).mp hit with old | ⟨_,rfl⟩
+      · exact False.elim ((Nat.lt_irrefl _) old.2.1)
+      exact clean
+    exact ih (by rw [push.next]; omega) hi
+
+/-- No live or stale monitor ticket names this absolute serial. -/
+theorem SerialSafe.no_ticket {s : State lim} {n root log}
+    (safe : SerialSafe s.client.seq n) (valid : s.MonitorConsistent root log) :
+    s.monitorTicket? n = none := by
+  cases ticket : s.monitorTicket? n with
+  | none => rfl
+  | some stale =>
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,hit⟩ := valid.ticket ticket
+    exact False.elim (safe.2.2 _ hit .monitors rfl)
+
+/-- One clipboard or drag-and-drop submission, including a pressure
+barrier. Captures both the precise position and the actual queue entry. -/
+structure AuxiliaryWrite (q t : Sequence.State) (sent : Sequence.Sent) : Prop where
+  serial : sent.serial = q.next
+  push : Sequence.Push q t sent.entry
+  clean : SettingsWatch.Independent sent.entry
+
+theorem AuxiliaryWrite.safe {q t sent} (h : AuxiliaryWrite q t sent) :
+    SerialSafe t sent.serial := by
+  rw [h.serial]
+  exact SerialSafe.fresh (.cons h.push h.clean (.refl _)) (Nat.le_refl _)
+    (by rw [h.push.next]; omega)
+
+private theorem auxiliary_window {c : Client.State lim} {w : Client.Write lim} {op auth}
+    (issue : c.issue (.window op) auth 0 = .ok (some w)) :
+    AuxiliaryWrite c.seq w.state.seq w.out.sent := by
+  obtain ⟨_,ok,seq,_⟩ := c.issue_ok _ _ _ _ issue
+  obtain ⟨enqueue,serial,_⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ ok
+  obtain ⟨push,barrier,_⟩ := Sequence.State.issue_push enqueue
+  refine ⟨serial,seq.symm ▸ push,?_⟩
+  cases sync : w.out.sent.entry.sync
+  · intro k
+    rw [Resources.issue_reply ok sync]
+    exact SettingsWatch.independent_window op 0 k
+  rw [barrier sync]
+  simp [SettingsWatch.Independent,Sequence.barrier]
+
+theorem SelectionWrite.auxiliary {s : State lim} (w : SelectionWrite s) :
+    AuxiliaryWrite s.client.seq w.state.client.seq w.sent := by
+  rcases w.submitted with ⟨_,_,_,issued,client,sent⟩ | ⟨_,issued,client,sent⟩
+  · rw [client,sent]
+    exact auxiliary_window issued
+  obtain ⟨_,_,seq,step,_,_,_,ok,_⟩ := s.client.issueSelection_ok _ _ issued
+  rw [client,seq,sent]
+  refine ⟨(Sequence.State.issue_ok ok).1,(Sequence.State.issue_push ok).1,
+    SettingsWatch.independent_issue ok ?_⟩
+  cases step.action <;> intro k eq <;> cases eq
+
+theorem XdndWrite.auxiliary {s : State lim} (w : XdndWrite s) :
+    AuxiliaryWrite s.client.seq w.state.client.seq w.sent := by
+  rcases w.submitted with ⟨_,_,_,issued,client,sent⟩ | ⟨_,issued,client,sent⟩
+  · rw [client,sent]
+    exact auxiliary_window issued
+  obtain ⟨_,_,seq,step,_,_,_,ok,_⟩ := s.client.issueXdnd_ok _ _ issued
+  rw [client,seq,sent]
+  refine ⟨(Sequence.State.issue_ok ok).1,(Sequence.State.issue_push ok).1,
+    SettingsWatch.independent_issue ok ?_⟩
+  cases step.action <;> intro k eq <;> cases eq
+
+
+/-- Claims cover both interception paths of the manager watch.
+Coordinates shared with an INCR sender do not affect these serials. -/
+def State.WatchSafe (s : State lim) : Prop :=
+  ∀ w, s.client.settings = some w → ∀ n, w.Claims n → SerialSafe s.client.seq n
+
+theorem State.WatchSafe.unmatched {s : State lim} {root log stale}
+    (watch : s.WatchSafe) (valid : s.MonitorConsistent root log)
+    {d : Sequence.Delivery} (ticket : s.monitorTicket? d.state.acknowledged = some stale) :
+    s.client.settings.any (·.matchesDelivery d) = false := by
+  cases eq : s.client.settings with
+  | none => rfl
+  | some w =>
+    change w.matchesDelivery d = false
+    cases hit : w.matchesDelivery d
+    · rfl
+    have impossible := (watch w eq _ (SettingsWatch.State.claimed_of_match hit)).no_ticket valid
+    rw [ticket] at impossible
+    contradiction
+
+/-- The manager poll issues at least one packet. Both the previous and
+newly claimed absolute serials remain outside the monitor protocol. -/
+theorem State.pollSettings_serials {s t : State lim} {bytes}
+    (ok : s.pollSettings = .ok (some (t,bytes))) :
+    SettingsWatch.Appends s.client.seq t.client.seq ∧ s.client.seq.next < t.client.seq.next ∧
+    (s.WatchSafe → t.WatchSafe) := by
+  simp only [State.pollSettings,Client.State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i inner
+  repeat' split at inner <;> try contradiction
+  all_goals cases inner
+  rename_i watch present result issued
+  obtain ⟨steps,lt,claims⟩ := SettingsWatch.State.poll_appends issued
+  refine ⟨steps,lt,?_⟩
+  intro valid w hw n claimed
+  cases Option.some.inj hw
+  rcases claims n claimed with old | fresh
+  · exact (valid _ (by assumption) n ((SettingsWatch.State.claims_coordinate _ _ n).mp old)).appends steps
+  exact SerialSafe.fresh steps fresh.1 fresh.2
+
+
+theorem State.WatchSafe.of_idle {s : State lim} (idle : s.client.WatchIdle) : s.WatchSafe :=
+  fun w hw n claim => False.elim ((idle w hw).no_claim n claim)
+
+/-- Disjointness with the *previous* ticket set follows before proving
+any invariant for the successor. This includes superseded tickets. -/
+theorem State.MonitorConsistent.future {s : State lim} {root log n}
+    (valid : s.MonitorConsistent root log) (future : s.client.seq.next ≤ n) :
+    s.monitorTicket? n = none := by
+  cases ticket : s.monitorTicket? n with
+  | none => rfl
+  | some stale =>
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,hit⟩ := valid.ticket ticket
+    exact False.elim (Nat.not_lt_of_ge future hit.2.1)
+
 end LeanGtk.X11.MultiSession
