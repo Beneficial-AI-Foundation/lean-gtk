@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and scripts/gate.sh. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 64 (started while the gate of wave 63 ran) — 2c.test and 2c.peer (wt, v64-reads-test) and 6c.test (wt, v64-frames-test), each by a new worker who wrote no proof; 6c.late and 2c.paste.native (wt, v64-late)
+Wave 64 (started while the gate of wave 63 ran) — 2c.test and 2c.peer (wt, v64-reads-test) and 6c.test (wt, v64-frames-test), each by a new worker who wrote no proof; 6c.late and 2c.paste.native (wt, v64-late); 3.exit (solo, waits for CI)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -236,9 +236,28 @@ leaving physical origin and consent to a particular action as separate questions
 | 3c.first.marked | Prove that the bytes offered before an X11 claim end at its first byte, and that an output without a claim holds no ownership request on X11 and Wayland. Test two Wayland copies in one turn with different deadlines | 3c.first.audit | Backend/X11/Multi,Backend/X11/Host,Backend/X11/ClaimHistory,Backend/Wayland/TransferHistory,Security/ActivationHistory,Tests/Wayland/Loop | wt | done (2026-12-29) |
 | 3c.first.scoped | The refusal and the slot of an X11 clipboard claim for the default scoped launch, as x11_claim_refusal_history and x11_claim_slot_history say for the ordinary one | 3c.first.audit, 2c.x.rest | App/ScopedHistory,Backend/X11/ClaimHistory,Security/ActivationHistory | wt | done (2026-12-29) |
 | 3c.first.portal.room | Prove `notices.length ≤ eventQueue` in every reached state and drop this assumption from portal_write_permitted | 3c.first.audit | Backend/X11/Loop,Backend/X11/SourceHistory,Backend/X11/AuthorizedHistory,Security/ActivationHistory | wt | done (2026-12-29) |
-| 3.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 3a, 3a.run, 3a.project, 3a.x, 3b.init, 3b.input, 3b.windows, 3b.run, 3b.portal, 3c.finish, 3c.retry, 3c, 3c.single, 3c.menu, 3c.test, 3.audit, 3c.first.audit, 3c.first.marked, 3c.first.scoped, 3c.first.portal.room | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 3.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 3a, 3a.run, 3a.project, 3a.x, 3b.init, 3b.input, 3b.windows, 3b.run, 3b.portal, 3c.finish, 3c.retry, 3c, 3c.single, 3c.menu, 3c.test, 3.audit, 3c.first.audit, 3c.first.marked, 3c.first.scoped, 3c.first.portal.room | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | doing (2026-12-29) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [ ] (every point below is met; waits for a green CI on Linux, macOS and Windows)
+
+### Authorization history exit evidence
+
+Checked on 2026-12-29 at 7ba4468 (gate 55 of 55, Boundary, Weston, sanitizers) by Claude Code.
+
+| Point | Evidence |
+|---|---|
+| Target `live_ledger_replay`, `serial_unique_across_windows` | Proved for every initialized run, no ledger equality from the caller |
+| Target `handoff_has_mint` | Proved; for the default restricted launch `scoped_handoff_has_mint` (clipboard only, since that host connects no portal) |
+| Two windows, close and reopen, clock forward and back, a real reservation gap | `Tests/App/ActivationHistory` |
+| Only a ledger changed | `window_host_ledgers`, `window_host_counterexample`, and the control `tampered` |
+| Delayed portal reply, retry after expiry | `Tests/X11/PortalLoop`, `Tests/X11/ClaimLoop`, `Tests/Wayland/Loop`; `scripts/test-portal.sh` against a private service, run for this row: passed |
+| Menu path | `menu_activation_trace`, `mac_menu_activation_history`, `Tests/Mac/Menu` |
+| Check at offset zero, a started frame is finished | `x11_claim_write_history`, `x11_claim_refusal_history`, `portal_write_history`, `portal_write_refused`, `portal_write_permitted`, `wayland_selection_write`, `wayland_selection_denied` and the scoped ones |
+| Origin and consent stay separate | `docs/history-sites.md`, `docs/safety.md` |
+
+An independent audit (`docs/history-sites.md`, 2026-12-29) found no run that starts a protected request without a live approval; its three gaps
+are closed by 3c.first.marked, 3c.first.scoped and 3c.first.portal.room. C-0 and C-1 stay PARTLY PROVED: the last write is `IO` or C code. That
+no other queue builds such a request is read, not proved. The claims in `docs/security-claims.json` do not change.
 
 ## Phase 3 — Clipboard permissions
 

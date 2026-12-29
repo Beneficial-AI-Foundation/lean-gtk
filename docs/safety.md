@@ -63,7 +63,8 @@ The reasons, and what protects you meanwhile, are in
     and across session polling. Reads and other writers remain open.
     XSETTINGS properties have exact record and padding coverage. Watch ownership
     and publication after a second owner query remain open.
-  * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver
+  * C-0, C-1, C-3, C-5: the last step to the system. For protected requests on X11 and Wayland the
+    statements reach from the input to the first byte offered to the socket. The driver behind it
     is `IO` code. The [capability guard](#reproducing-the-capability-guard) and review cover it.
   * P-1: that a compressed PNG written by the fast compressor decompresses to the same data.
 
@@ -417,14 +418,19 @@ For X11, `handoff_has_mint` traces a protected portal start to its issuing
 receipt, exact serialized method and fresh authorization. Every retry at
 offset zero needs a fresh sample. A positive offset continues the same
 frame. A privileged clipboard claim carries the checked text as UTF-8 and
-the live owner's token at submission. The [handoff inventory](history-sites.md)
+the live owner's token at submission, and the approval is checked again at its
+first byte (`x11_claim_write_history`, `x11_claim_refusal_history`; for portal
+requests `portal_write_history`, `portal_write_refused`; on Wayland
+`wayland_selection_write`, `wayland_selection_denied`). Before that byte the
+socket is offered only bytes that end where the claim begins. The [handoff inventory](history-sites.md)
 separates these results from native sends, clock accuracy and other platforms.
 
 These theorems are about ordinary and class-only launches. A launch with a clipboard scope runs other
 budgets and has [its own history](../LeanGtk/App/ScopedHistory.lean). On X11,
 `scoped_claim_write_history` traces each permitted first byte of a clipboard claim to the budget
 that issued its token for a genuine event of the same window, and to the budget that took the command
-from the queue. The history has exactly the events that the host got.
+from the queue. The history has exactly the events that the host got. `scoped_claim_refusal_history`
+says that an expired approval sends no byte of the claim, and `scoped_claim_slot_history` what the slot holds then.
 
 For the single-window runtime, `single_token_history` characterizes accepted
 tokens by validated issuance and expiry. `single_receipt_history` preserves
