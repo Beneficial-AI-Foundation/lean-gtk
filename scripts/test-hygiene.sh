@@ -14,6 +14,12 @@
 #   envscan       `lake env lean --run scripts/envscan.lean ARGS` must exit 1 (a violation, not a
 #                 usage or import error) and print every expected line
 #   envscan-pass  the same must exit 0 and print every expected line
+# Cases that need the built library (review/PLAN.md 9b) live in scripts/native-fixtures/<case>/, with one
+# file Case.lean and its EXPECT:
+#   compile       Lean must refuse Case.lean with exactly the expected errors, one on each line
+#   compile-pass  Lean must accept Case.lean. It is the accepted twin of a `compile` case.
+#   compile-scan  Lean must accept Case.lean, and `scripts/envscan.lean --also Case` must exit 1 and print
+#                 every expected line
 # The fixtures live under scripts/hygiene-fixtures/, which the real scan never reads (it takes
 # only the .lean files directly in scripts/), and outside the Lake globs (LeanGtk/, Tests/).
 set -uo pipefail
@@ -21,13 +27,15 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fx="$here/hygiene-fixtures"
 efx="$here/envscan-fixtures/cases"
+nfx="$here/native-fixtures"
 envout=""
-cleanup() { [ -n "$envout" ] && rm -rf "$envout"; }
+scanned="$(mktemp -d)"
+cleanup() { rm -rf "$scanned" ${envout:+"$envout"}; }
 trap cleanup EXIT
 
 cases=("$@")
 if [ ${#cases[@]} -eq 0 ]; then
-  for d in "$fx"/*/ "$efx"/*/; do cases+=("$(basename "$d")"); done
+  for d in "$fx"/*/ "$efx"/*/ "$nfx"/*/; do cases+=("$(basename "$d")"); done
 fi
 
 pass=0
@@ -40,6 +48,7 @@ report() { # name ok? detail
 for c in "${cases[@]}"; do
   d="$fx/$c"
   [ -d "$d" ] || d="$efx/$c"
+  [ -d "$d" ] || d="$nfx/$c"
   if [ ! -f "$d/EXPECT" ]; then report "$c" 0 "no EXPECT file"; continue; fi
   kind="$(sed -n 1p "$d/EXPECT")"
   case "$kind" in
@@ -59,6 +68,22 @@ for c in "${cases[@]}"; do
       # shellcheck disable=SC2086
       out="$(cd "$here/.." && ENVSCAN_LIB="$envout/lib" lake env lean --run scripts/envscan.lean $args 2>&1)"; rc=$?
       ;;
+    compile|compile-pass)
+      out="$(cd "$here/.." && lake env lean "$d/Case.lean" 2>&1)"; rc=$?
+      # Another error than the expected ones could hide that the planted line is accepted.
+      errors="$(grep -cE ':[0-9]+:[0-9]+: error' <<<"$out")"
+      if [ "$kind" = compile ] && [ "$errors" -ne "$(($(wc -l <"$d/EXPECT") - 1))" ]; then
+        report "$c" 0 "$errors errors, not as many as expected; output: $(tr '\n' '|' <<<"$out")"
+        continue
+      fi
+      ;;
+    compile-scan)
+      if ! out="$(cd "$here/.." && lake env lean -R "$d" -o "$scanned/Case.olean" "$d/Case.lean" 2>&1)"; then
+        report "$c" 0 "Lean refuses the fixture, so the scan sees nothing: $(tr '\n' '|' <<<"$out")"
+        continue
+      fi
+      out="$(cd "$here/.." && ENVSCAN_LIB="$scanned" lake env lean --run scripts/envscan.lean --also Case 2>&1)"; rc=$?
+      ;;
     *) report "$c" 0 "unknown kind '$kind'"; continue ;;
   esac
   missing=""
@@ -66,9 +91,9 @@ for c in "${cases[@]}"; do
     [ -z "$want" ] && continue
     grep -qF -- "$want" <<<"$out" || missing="$missing [$want]"
   done < <(case "$kind" in envscan*) sed -n '3,$p' "$d/EXPECT" ;; *) sed -n '2,$p' "$d/EXPECT" ;; esac)
-  if [ "$kind" = envscan ] && [ $rc -ne 1 ]; then
+  if { [ "$kind" = envscan ] || [ "$kind" = compile-scan ]; } && [ $rc -ne 1 ]; then
     report "$c" 0 "expected exit 1 (violation), got exit $rc; output: $(tr '\n' '|' <<<"$out")"
-  elif [ "$kind" = pass ] || [ "$kind" = envscan-pass ]; then
+  elif [ "$kind" = pass ] || [ "$kind" = envscan-pass ] || [ "$kind" = compile-pass ]; then
     if [ $rc -eq 0 ] && [ -z "$missing" ]; then report "$c" 1 ""
     else report "$c" 0 "expected success, got exit $rc; missing:$missing; output: $(tr '\n' '|' <<<"$out")"; fi
   else

@@ -74,6 +74,7 @@ if [ -f scripts/x11-smoke.sh ]; then
   guard scripts/x11-nes.sh
   guard scripts/x11-pdf.sh
   guard scripts/x11-no-cookie.sh
+  guard scripts/x11-native-request.sh
   guard scripts/x11-late-effect.sh
   guard scripts/x11-task-exit.sh
   guard scripts/x11-pointer.sh

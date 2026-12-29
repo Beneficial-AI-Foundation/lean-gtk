@@ -139,6 +139,10 @@ static void sockets(void) {
         lgtk_fault("connect", 1, refused[i]);
         CHECK(code(lgtk_connect_display(0)) == refused[i] && lowest() == before);
     }
+    /* A failed close does not replace the reason. */
+    lgtk_fault("connect", 1, EINTR);
+    lgtk_fault("close", 1, EIO);
+    CHECK(code(lgtk_connect_display(0)) == EINTR && lowest() == before);
     lean_dec(path);
     lgtk_fault("socket", 1, EMFILE);
     CHECK(code(lgtk_connect_display(0)) == EMFILE);

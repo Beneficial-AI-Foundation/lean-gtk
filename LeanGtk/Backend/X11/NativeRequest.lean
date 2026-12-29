@@ -9,7 +9,10 @@ is a refusal or a `Request`, and `Request.plan` turns that into the operations f
 
 The constructors of `Request`, `AuthorityRead`, `DisplayConnect` and `Plan` are private. The driver
 opens a display only for a `DisplayConnect` and an authority file only for an `AuthorityRead`, so a
-place that skips the decision does not compile.
+place that skips the decision has to make one of these values itself. The compiler refuses the usual ways
+to write that. Lean 4.36 still accepts the tactic `constructor` and a structure that extends the type, and
+`scripts/envscan.lean` refuses both in this project. A `Request` needs no such guard, because its proof
+fields say that the grant has the display and the file. Code outside this project is not scanned.
 
 The modes need no field. An `AuthorityRead` can only be read, up to `most` bytes, and a
 `DisplayConnect` is a number: the C shim adds the fixed path, the kind of socket and its flags.

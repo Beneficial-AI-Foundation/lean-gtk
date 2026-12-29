@@ -1,0 +1,16 @@
+compile
+:8:36: error: Invalid `⟨...⟩` notation: Constructor for `LeanGtk.X11.Native.Request` is marked as private
+:12:29: error: Invalid `⟨...⟩` notation: Constructor for `LeanGtk.X11.Native.AuthorityRead` is marked as private
+:17:33: error: Invalid `⟨...⟩` notation: Constructor for `LeanGtk.X11.Native.DisplayConnect` is marked as private
+:23:41: error: Invalid `⟨...⟩` notation: Constructor for `LeanGtk.X11.Native.Plan` is marked as private
+:9:60: error: invalid {...} notation, constructor for `Request` is marked as private
+:13:29: error: invalid {...} notation, constructor for `AuthorityRead` is marked as private
+:14:49: error: invalid {...} notation, constructor for `AuthorityRead` is marked as private
+:18:33: error: invalid {...} notation, constructor for `DisplayConnect` is marked as private
+:19:54: error: invalid {...} notation, constructor for `DisplayConnect` is marked as private
+:24:51: error: invalid {...} notation, constructor for `Plan` is marked as private
+:10:17: error(lean.unknownIdentifier): Unknown constant `LeanGtk.X11.Native.Request.mk`
+:15:13: error(lean.unknownIdentifier): Unknown constant `LeanGtk.X11.Native.AuthorityRead.mk`
+:20:33: error(lean.unknownIdentifier): Unknown constant `LeanGtk.X11.Native.DisplayConnect.mk`
+:25:13: error(lean.unknownIdentifier): Unknown constant `LeanGtk.X11.Native.Plan.mk`
+:21:0: error: failed to synthesize 'Inhabited' or 'Nonempty' instance for

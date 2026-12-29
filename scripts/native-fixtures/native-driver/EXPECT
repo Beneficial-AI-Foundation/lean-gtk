@@ -1,0 +1,7 @@
+compile
+:8:15: error(lean.unknownIdentifier): Unknown identifier `Posix.openDisplay`
+:9:15: error(lean.unknownIdentifier): Unknown identifier `Posix.openFd`
+:10:32: error(lean.synthInstanceFailed): failed to synthesize instance of type class
+:11:26: error: Application type mismatch: The argument
+:12:32: error(lean.synthInstanceFailed): failed to synthesize instance of type class
+:13:55: error: Invalid `⟨...⟩` notation: Constructor for `LeanGtk.Driver.Posix.Socket` is marked as private

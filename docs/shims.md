@@ -114,7 +114,8 @@ other socket. The decision about the number is made in Lean, in `Backend/X11/Nat
 * **Sizes.** Lean proves that the number fits 32 bits before it is converted. The buffer holds the text and ten
   digits, and a static assertion compares it with `sun_path`.
 * **Failure.** Each path after `socket` closes the descriptor and gives the errno of the call that failed, not of
-  `close`. `ShimPaths.c` checks this for `EMFILE`, `EINTR`, `EAGAIN`, `ECONNREFUSED` and `EACCES`.
+  `close`. `ShimPaths.c` checks this for `EMFILE`, `EINTR`, `EAGAIN`, `ECONNREFUSED` and `EACCES`. Another check lets
+  `close` fail too.
 * **Interruption.** An interrupted `connect` ends the start with `EINTR`. It is not repeated: the socket does not
   block, so Linux and Darwin have no wait there that a signal could interrupt.
 * **Address.** `ShimPaths.c` looks at the bytes that reach `connect` for six numbers, among them the largest.
