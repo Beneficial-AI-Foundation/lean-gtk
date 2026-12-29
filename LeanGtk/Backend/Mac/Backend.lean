@@ -1,3 +1,4 @@
+import LeanGtk.App.Arrivals
 import LeanGtk.App.Fast.Latency
 import LeanGtk.App.NativeHistory
 import LeanGtk.Backend.Interface
@@ -58,10 +59,17 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   refused : List Error := []
   private epoch : Instant
   private commands : List (Cmd μ ε) := []
+  -- The number and the text bytes of `commands`. A turn counts what it adds and decides, not what waits.
+  private weight : Runtime.Weight commands := .count _
+  private balanced : ∀ rt e cmds, Runtime.Balanced cmds (advance rt e cmds).2
+  -- The host has said that the native window is gone. Nothing new comes in then.
+  private gone : Bool := false
   private next : Option (HostInput μ ρ) := none
   private pending : List RawEvent := []
   private previous : Option (Snapshot.Context lim × Presentation.Target) := none
   private finished : Bool := false
+  -- What the stamps of the records have said about the clock of AppKit (H-8).
+  private arrivals : Option SecureAction.Arrival := none
 
 -- The C shim has its own fixed upper bound. Check it even when a caller
 -- constructs limits above the project defaults.
@@ -85,13 +93,16 @@ private def restore (rt : Runtime.State σ μ lim)
 private theorem restore_same (rt : Runtime.State σ μ lim)
     (previous : Option (Snapshot.Context lim × Presentation.Target)) (drained : Bool) :
     (restore rt previous drained).1.closed = rt.closed ∧ (restore rt previous drained).1.pointed = rt.pointed ∧
-      (restore rt previous drained).1.host = rt.host := by
+      (restore rt previous drained).1.host = rt.host ∧
+      (restore rt previous drained).1.subscriptions = rt.subscriptions := by
   unfold restore
   repeat' split
-  all_goals exact ⟨rfl,rfl,rfl⟩
+  all_goals exact ⟨rfl,rfl,rfl,rfl⟩
 
-private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
-    (out : HostOutput μ ε) : Result (State σ μ ε ρ lim × Output μ ε) := do
+-- What a turn does with its result, when the limits allow it.
+private def settle (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (weight : Runtime.Weight out.retryCommands) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
   let mut present := #[]
   let mut damage : IRect := .empty
   if out.published then
@@ -128,7 +139,7 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
       pure (ax,some publication)
     else pure (s.ax,none)
   let state := {s with
-    runtime := rt,commands := out.retryCommands,next,pending,finished,previous,
+    runtime := rt,commands := out.retryCommands,weight,next,pending,finished,previous,
     menu,requests,ax,accessibility,damage}
   let idle := !more && !finished
   let external := {out with present,retryCommands := [],retry := [],wakeAt := none,exit := none}
@@ -136,6 +147,41 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
     outputs := #[external],uploaded := present.size,more,exit := out.exit
     readLimit := if idle then Service.inputLimit lim s.services.accessibility else 0
     wakeAt := if idle then out.wakeAt.map (s.epoch + ·) else none})
+
+-- Every turn of the program comes through here. One that asks for more than the limits allow is an error
+-- before anything of it is kept or carried out. The last output, and the turns after the window is gone, are not
+-- refused, because the end must not fail for a limit.
+private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (weight : Runtime.Weight out.retryCommands := .count _) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if out.exit.isNone && !s.gone then Runtime.allow rt out weight
+  settle s rt out weight
+
+private theorem commit_split {s : State σ μ ε ρ lim} {rt : Runtime.State σ μ lim} {out : HostOutput μ ε}
+    {w : Runtime.Weight out.retryCommands} {r : State σ μ ε ρ lim × Output μ ε}
+    (h : commit s rt out w = .ok r) :
+    (out.exit = none → s.gone = false → Runtime.allow rt out w = .ok ()) ∧ settle s rt out w = .ok r := by
+  simp only [commit,bind,Except.bind] at h
+  split at h
+  · split at h
+    · contradiction
+    · exact ⟨fun _ _ => by assumption,h⟩
+  · rename_i free
+    exact ⟨fun last lives => absurd (by rw [last,lives]; rfl) free,h⟩
+
+-- One turn of the program with this input. Here the load of what waits is counted anew.
+private def turn (s : State σ μ ε ρ lim) (e : HostInput μ ρ) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  let r := s.advance s.runtime e s.commands
+  commit s r.1 r.2
+
+-- What runs: the load is carried on.
+private def turnFast (s : State σ μ ε ρ lim) (e : HostInput μ ρ) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  let r := s.advance s.runtime e s.commands
+  commit s r.1 r.2 (s.weight.next (s.balanced s.runtime e s.commands))
+
+@[csimp] private theorem turn_fast : @turn = @turnFast := by
+  funext _ _ _ _ _ s e
+  exact congrArg (fun w => commit s _ _ w) (Subsingleton.elim _ _)
 
 /-- Launch from the first native geometry event. The initial logical viewport
 and the full device surface use the same backing scale. Runtime time starts
@@ -155,7 +201,8 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
   let (rt,out) := Runtime.startWith mode p config
   let (s,out) ← commit {
     runtime := rt,epoch := now,services,
-    advance := fun s e cmds => Runtime.stepWith mode p s e cmds} rt out
+    advance := fun s e cmds => Runtime.stepWith mode p s e cmds
+    balanced := fun s e cmds => Runtime.step_balanced mode p s e cmds} rt out
   if services.appearance && !s.runtime.closed then
     return ({s with requests := .watchAppearance :: s.requests},out)
   return (s,out)
@@ -226,8 +273,11 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     let events := Ime.keyEvents decoded.editor decoded
     lim.check .eventQueue events.length
     let e :: rest := events | throw (.protocol "AppKit" "empty event")
-    return ({s with pending := rest},.native e)
-  | .native (.window .closed) | .native (.window .disconnected) => return (s,input)
+    return ({s with
+      pending := rest
+      arrivals := SecureAction.hearAll lim s.runtime.host.clock.now (SecureAction.dated (Event.stamp? b) [e]) s.arrivals},
+      .native e)
+  | .native (.window .closed) | .native (.window .disconnected) => return ({s with gone := true},input)
   | .native _ | .scale _ | .retry _ =>
     throw (.invalidArgument "AppKit requires validated native records")
   | .clock time => return (s,.clock (time - s.epoch))
@@ -244,16 +294,14 @@ runtime step without busy polling a blocked job queue. -/
 def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let (s,e) ← accept {state with refused := []} input
-  let (rt,out) := s.advance s.runtime e s.commands
-  commit s rt out
+  turn s e
 
 /-- Whether everything of the input before is done, so that a new one may come. -/
 def State.drained (s : State σ μ ε ρ lim) : Bool := !s.finished && s.next.isNone && s.pending.isEmpty
 
 /-- Tell the program that its window is in full screen, or that it is not, as the next input. -/
 def State.tell (s : State σ μ ε ρ lim) (on : Bool) : Result (State σ μ ε ρ lim × Output μ ε) :=
-  let (rt,out) := s.advance s.runtime (s.runtime.fullScreenInput on) s.commands
-  commit {s with refused := []} rt out
+  turn {s with refused := []} (s.runtime.fullScreenInput on)
 
 set_option maxRecDepth 4000 in
 /-- That is what a record of tag 19 does. -/
@@ -286,8 +334,7 @@ def State.transferClock (s : State σ μ ε ρ lim) (now : Instant) : Result (Tr
 
 /-- Give the program this event as its next input, and nothing else. -/
 def State.give (s : State σ μ ε ρ lim) (e : RawEvent) : Result (State σ μ ε ρ lim × Output μ ε) :=
-  let (rt,out) := s.advance s.runtime (.native e) s.commands
-  commit {s with refused := []} rt out
+  turn {s with refused := []} (.native e)
 
 /-- Give the editor with the focus a text of an input method, when no other work of the runtime waits.
 `Ime.State.release` checks before that the text belongs to this editor. -/
@@ -305,10 +352,13 @@ theorem step_key (s : State σ μ ε ρ lim) (b : ByteArray) (e : Event) (k : Ke
     List.isEmpty_iff] at ready
   have alone : Ime.keyEvents e.editor e = [e.raw] := by simp [Ime.keyEvents,Ime.typesText,numbered]
   have fits : lim.check .eventQueue 1 = .ok () := (Limits.check_eq_ok_iff ..).2 room
+  have silent : ∀ now a, SecureAction.hearAll lim now (SecureAction.dated (Event.stamp? b) [.key k]) a = a := by
+    intro now a
+    cases Event.stamp? b <;> rfl
   obtain ⟨raw,scale,label,editor⟩ := e
   cases key
   simp only at alone
-  simp [step,accept,ready.1.1,ready.1.2,ready.2,read,action,State.give,alone,fits,bind,Except.bind,pure,
+  simp [step,accept,ready.1.1,ready.1.2,ready.2,read,action,State.give,alone,fits,silent,bind,Except.bind,pure,
     Except.pure]
 
 /-- Events of a record that wait for a budget each, after the first one was given: the text of a key, or the
@@ -357,8 +407,7 @@ other work of the runtime waits. It is the next input of this window, and no mes
 def State.paste (s : State σ μ ε ρ lim) (ticket : Nat) (text : String) :
     Result (State σ μ ε ρ lim × Output μ ε) :=
   if s.drained then
-    let (rt,out) := s.advance s.runtime (.pasted ticket text) s.commands
-    commit {s with refused := []} rt out
+    turn {s with refused := []} (.pasted ticket text)
   else .error (.protocol "AppKit" "unexpected paste into a text field")
 
 /-! ## What a turn says about the shape of the pointer -/
@@ -385,11 +434,42 @@ private theorem follows_as {old old' new new' : Runtime.State σ μ lim} {report
     rw [host'] at k
     exact f.plain h k
 
+/-- The native window is gone. The turns that are left only end the program. -/
+def State.lost (s : State σ μ ε ρ lim) : Bool := s.gone
+
+/-- The window is there and the last output has not been made. -/
+def State.inUse (s : State σ μ ε ρ lim) : Bool := !s.gone && !s.finished
+
+/-- The actual end of a turn with this result of the runtime, also when it fails. -/
+def Turned (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) : Prop := commit s rt out = result
+
+/-- What a turn does with its result when no limit is in the way. -/
+def Settled (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) : Prop := settle s rt out (.count _) = result
+
+/-- The check of the limits comes first in every turn. It is left out for the last output and after the window
+is gone. A turn over a limit is an error with nothing kept. Any other turn is what it would be without the
+check. -/
+theorem turn_checked (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) :
+    Turned s rt out result ↔
+      if out.exit = none ∧ s.lost = false then
+        (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
+          Runtime.allow rt out = .ok () ∧ Settled s rt out result
+      else Settled s rt out result := by
+  unfold Turned Settled State.lost
+  simp only [commit,bind,Except.bind]
+  cases last : out.exit <;> cases gone : s.gone <;> simp
+  cases Runtime.allow rt out <;> simp [eq_comm]
+
+set_option maxHeartbeats 1000000 in
 private theorem commit_told (s : State σ μ ε ρ lim) (old rt : Runtime.State σ μ lim)
     (out : HostOutput μ ε) (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r)
     (tells : s.Tells) (f : Pointer.Follows old rt out.pointer) : Told old r := by
+  replace h := (commit_split h).2
   cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
-    simp only [commit,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+    simp only [settle,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
       Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
   all_goals repeat' split at h
   all_goals first
@@ -397,7 +477,7 @@ private theorem commit_told (s : State σ μ ε ρ lim) (old rt : Runtime.State 
     | (cases h
        refine ⟨tells,fun o one => ?_⟩
        cases one
-       obtain ⟨closed,pointed,host⟩ := restore_same rt _ _
+       obtain ⟨closed,pointed,host,_⟩ := restore_same rt _ _
        exact follows_as f rfl rfl id closed pointed host)
 
 private theorem choose_told (s s' : State σ μ ε ρ lim) (msg : μ) (e : HostInput μ ρ)
@@ -514,14 +594,21 @@ def State.refusing (s : State σ μ ε ρ lim) (reasons : List Error) : State σ
   {s with refused := reasons}
 
 set_option maxHeartbeats 2000000 in
-private theorem commit_refused (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
-    (reasons : List Error) : commit (s.refusing reasons) rt out =
-      (commit (s.refusing []) rt out).map fun r => (r.1.refusing reasons,r.2) := by
+private theorem settle_refused (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (w : Runtime.Weight out.retryCommands) (reasons : List Error) : settle (s.refusing reasons) rt out w =
+      (settle (s.refusing []) rt out w).map fun r => (r.1.refusing reasons,r.2) := by
   cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
-    simp only [commit,State.refusing,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    simp only [settle,State.refusing,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,
       MonadExceptOf.throw,Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte]
   all_goals repeat' split
   all_goals rfl
+
+private theorem commit_refused (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (reasons : List Error) : commit (s.refusing reasons) rt out =
+      (commit (s.refusing []) rt out).map fun r => (r.1.refusing reasons,r.2) := by
+  simp only [commit,bind,Except.bind]
+  repeat' split
+  all_goals first | contradiction | rfl | exact settle_refused .. | simp_all [State.refusing]
 
 private theorem step_pump (s : State σ μ ε ρ lim) (ready : s.drained = true) :
     step s .pump =
@@ -558,8 +645,7 @@ the lifetime of its view and its animation, as `HostInput.retry`. A request for 
 window in which this view shall have it. -/
 def State.act (s : State σ μ ε ρ lim) : Ax.Delivery μ → Result (State σ μ ε ρ lim × Output μ ε)
   | .message pending =>
-    let (rt,out) := s.advance s.runtime (.retry [pending]) s.commands
-    commit (s.refusing []) rt out
+    turn (s.refusing []) (.retry [pending])
   | .focus id => step {s with runtime.focus := some id,runtime.dirty := true} .pump
 
 /-- Carrying out an action refuses nothing. -/
@@ -568,7 +654,7 @@ theorem State.act_refused (s : State σ μ ε ρ lim) (d : Ax.Delivery μ) (read
   cases d with
   | focus id => exact step_pump_refused _ (by exact ready) r h
   | message pending =>
-    simp only [State.act] at h
+    simp only [State.act,turn] at h
     rw [commit_refused] at h
     generalize commit (s.refusing []) _ _ = x at h
     cases x with
@@ -789,9 +875,10 @@ private def Updated (s : State σ μ ε ρ lim) (r : State σ μ ε ρ lim × Ou
 
 private theorem commit_updated (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
     (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r) : Updated s r := by
+  replace h := (commit_split h).2
   intro build o has one shown
   cases published : out.published <;> cases reader : s.services.accessibility <;>
-    simp only [commit,published,has,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    simp only [settle,published,has,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,
       MonadExceptOf.throw,Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
   all_goals repeat' split at h
   all_goals first
@@ -878,14 +965,15 @@ theorem State.Turn.menu {s : State σ μ ε ρ lim} {r : State σ μ ε ρ lim �
 private theorem commit_empty (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
     (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r) (ready : r.1.drained = true) :
     r.1.runtime.host.queue.items = #[] := by
+  replace h := (commit_split h).2
   have facts : r.1.next = Runtime.continuation rt out ∧ r.1.runtime.host.queue = rt.host.queue := by
     cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
-      simp only [commit,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+      simp only [settle,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
         Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
     all_goals repeat' split at h
     all_goals first
       | contradiction
-      | (cases h; exact ⟨rfl,congrArg Host.State.queue (restore_same rt _ _).2.2⟩)
+      | (cases h; exact ⟨rfl,congrArg Host.State.queue (restore_same rt _ _).2.2.1⟩)
   simp only [State.drained,Bool.and_eq_true,Option.isNone_iff_eq_none] at ready
   have none_ := facts.1.symm.trans ready.1.2
   rw [facts.2]
@@ -963,6 +1051,22 @@ def admission (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
 abbrev Admitted (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
     (t : State σ μ ε ρ lim) (e : HostInput μ ρ) : Prop := admission s input = .ok (t,e)
 
+/-- The time that an input has beside its event. -/
+def stamp : HostInput μ ρ → Option UInt32
+  | .display b => Event.stamp? b
+  | _ => none
+
+/-- What the display says with an input, of which `e` comes to the runtime. -/
+def said (input e : HostInput μ ρ) : List RawEvent :=
+  SecureAction.dated (stamp input) (Runtime.Native.Feed.input e).raw
+
+/-- The input is a press that its stamp shows to be made before the rest on a secure action was over. The loop
+asks this before it gives the input to the window, and then starts the rest anew (H-8). -/
+def State.late (s : State σ μ ε ρ lim) (input : HostInput μ ρ) : Bool :=
+  (stamp input).isSome && match admission s input with
+    | .ok (_,e) => Runtime.Native.late s.runtime s.arrivals (said input e)
+    | .error _ => false
+
 theorem admission_error {err : Error} (failure : admission s input = .error err) :
     step s input = .error err := by
   unfold admission State.refusing at failure
@@ -975,6 +1079,9 @@ def State.bound (s : State σ μ ε ρ lim) (p : Program σ μ ε ρ) (mode : Ru
 def State.deferred (s : State σ μ ε ρ lim) := s.commands
 
 def State.continuation (s : State σ μ ε ρ lim) := s.next
+
+/-- The messages that found no room in the queue. The next turn brings them back. -/
+def State.leftover (s : State σ μ ε ρ lim) : List (Host.Pending μ) := HostInput.leftover s.next
 
 private def State.producer (s : State σ μ ε ρ lim) :=
   (s.advance,s.commands,s.next,s.runtime.host.clock,s.runtime.host.route.stream,s.runtime.model,s.epoch)
@@ -1137,24 +1244,42 @@ structure Committed (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (origin :
   time : r.1.origin = origin
   host : r.1.runtime.host = rt.host
   closed : r.1.runtime.closed = rt.closed
+  subscriptions : r.1.runtime.subscriptions = rt.subscriptions
   suffix : r.1.deferred = out.retryCommands
   continuation : r.1.continuation = Runtime.continuation rt out
   reported : Reported out r.2
+  allowed : r.1.inUse = true → Runtime.allow rt out = .ok ()
 
 set_option maxHeartbeats 2000000 in
 private theorem committed (bound : s.bound p mode) (h : commit s rt out = .ok r) :
     Committed p mode s.origin rt out r := by
+  have first := (commit_split h).1
+  replace h := (commit_split h).2
   cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
-    simp only [commit,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+    simp only [settle,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
       Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
   all_goals repeat' split at h
   all_goals first
     | contradiction
     | (cases h
-       refine ⟨bound,rfl,(restore_same rt _ _).2.2,(restore_same rt _ _).1,rfl,rfl,?_⟩
+       refine ⟨bound,rfl,(restore_same rt _ _).2.2.1,(restore_same rt _ _).1,(restore_same rt _ _).2.2.2,rfl,rfl,?_,
+         fun use => ?_⟩
+       rotate_left
+       · simp only [State.inUse,Bool.and_eq_true,Bool.not_eq_true'] at use
+         exact first (by simpa using use.2) use.1
        unfold Reported
        rw [shown]
        exact ⟨_,rfl⟩)
+
+/-- What a turn keeps in a window in use fits. -/
+theorem Committed.fits {now : Instant} (h : Committed p mode now rt out r) (use : r.1.inUse = true) :
+    Runtime.Fits r.1.runtime r.1.deferred r.1.leftover := by
+  have f := Runtime.allow_fits (h.allowed use)
+  have left : r.1.leftover = out.retry := by
+    show HostInput.leftover r.1.continuation = _
+    rw [h.continuation]; exact Runtime.continuation_unread ..
+  exact ⟨h.suffix ▸ f.count,h.suffix ▸ f.bytes,by rw [h.host]; exact f.activations,left ▸ f.messages,
+    by rw [h.subscriptions]; exact f.subscriptions⟩
 
 theorem Committed.next {now : Instant} (h : Committed p mode now rt out r) :
     r.1.continuation = Runtime.continuation r.1.runtime out := by
@@ -1163,7 +1288,7 @@ theorem Committed.next {now : Instant} (h : Committed p mode now rt out r) :
 
 private theorem Committed.watch {origin : Instant} (h : Committed p mode origin rt out r) :
     Committed p mode origin rt out ({r.1 with requests := .watchAppearance :: r.1.requests},r.2) :=
-  ⟨h.bound,h.time,h.host,h.closed,h.suffix,h.continuation,h.reported⟩
+  ⟨h.bound,h.time,h.host,h.closed,h.subscriptions,h.suffix,h.continuation,h.reported,h.allowed⟩
 
 theorem start_committed {cfg : Config μ lim} {geometry : ByteArray} {now : Instant}
     {services : Service.Config σ μ} (h : start p cfg geometry mode now services = .ok r) :
@@ -1240,6 +1365,13 @@ theorem Adjustment.keeps (h : Adjustment s t) :
     t.runtime.host.route.stream = s.runtime.host.route.stream ∧
     t.continuation = s.continuation ∧ t.deferred = s.deferred := by
   cases h <;> exact ⟨fun _ _ b => b,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+/-- Nor do they replace the subscriptions. -/
+theorem Adjustment.subscriptions (h : Adjustment s t) : t.runtime.subscriptions = s.runtime.subscriptions := by
+  cases h <;> rfl
+
+/-- An adjustment is no turn: the window is in use as before. -/
+theorem Adjustment.inUse (h : Adjustment s t) : t.inUse = s.inUse := by cases h <;> rfl
 
 /-- A drained queue and no continuation mean the ordinary pump enters
 the runtime unchanged. This also covers delivery after enqueue. -/
@@ -1386,11 +1518,12 @@ private theorem commit_restored (h : commit s rt out = .ok r) :
     let back := Runtime.Native.restore (kept s) rt out
     kept r.1 = back.2 ∧ Runtime.Native.Between false back.1 r.1.runtime ∧
       Runtime.Native.Unscaled back.1 r.1.runtime ∧ r.1.runtime.host.queue = back.1.host.queue := by
+  replace h := (commit_split h).2
   dsimp only
   rw [← restore_shared (ρ := ρ)]
   unfold kept
   cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
-    simp only [commit,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+    simp only [settle,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
       Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
   all_goals repeat' split at h
   all_goals first
@@ -1606,5 +1739,305 @@ theorem start_restored {cfg : Config μ lim} {geometry : ByteArray} {now : Insta
           _,_,rfl,rfl,?_,?_⟩
        · first | exact commit | exact commit.watch
        · exact ⟨back.1,back.2,back.3⟩)
+
+/-! ## What the stamps have said (docs/publications.md §4) -/
+
+/-- What the records have said about the clock of AppKit. -/
+def heard (s : State σ μ ε ρ lim) : Option SecureAction.Arrival := s.arrivals
+
+/-- An event of a pointer without a stamp, or any other event. -/
+def Plain (raw : RawEvent) : Prop := ∀ q, raw = .pointer q → q.gestureTimeMs = none
+
+/-- Nothing that waits for a budget has a stamp. -/
+def State.Unstamped (s : State σ μ ε ρ lim) : Prop :=
+  (∀ raw, s.next = some (.native raw) → Plain raw) ∧ ∀ raw ∈ s.pending, Plain raw
+
+/-- Something that is no event of the display. -/
+private theorem said_quiet {input e : HostInput μ ρ} (plain : ∀ q, e = .native (.pointer q) →
+    (stamp input).or q.gestureTimeMs = none) (gate : SecureAction.State) (now : Nat) (a : Option SecureAction.Arrival) :
+    SecureAction.hearAll lim now (said input e) a = a ∧ SecureAction.anyLate lim gate now (said input e) a = false := by
+  refine Runtime.Native.unread (fun x mem => ?_) gate a
+  unfold said at mem
+  cases e with
+  | native raw => exact Runtime.Native.unread_one (fun q eq => plain q (congrArg _ eq)) x mem
+  | _ => unfold SecureAction.dated at mem; split at mem <;> cases mem
+
+private theorem samples_plain {r : Magnify.Report} {raw : RawEvent} (mem : raw ∈ r.events lim) :
+    ∀ q, raw ≠ .pointer q := by
+  obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+  exact fun _ no => by cases no
+
+private theorem key_events {e : Event} {raw : RawEvent} (mem : raw ∈ Ime.keyEvents e.editor e) :
+    raw = e.raw ∨ ∃ t, raw = .text t := by
+  unfold Ime.keyEvents Event.events at mem
+  repeat' split at mem
+  all_goals simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
+  all_goals first
+    | exact .inl mem
+    | exact mem.imp_right fun h => ⟨_,h⟩
+
+private theorem choose_silent {msg : μ} (h : choose s msg = .ok (t,e)) :
+    e = .pump ∧ t.arrivals = s.arrivals ∧ t.pending = s.pending := by
+  simp only [choose,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first | contradiction | (cases h; exact ⟨rfl,rfl,rfl⟩)
+
+/-- What an admitted input does to the monitor: it hears what the input says, and nothing with a stamp waits or
+comes to the runtime. -/
+private structure Hears (s : State σ μ ε ρ lim) (input : HostInput μ ρ) (t : State σ μ ε ρ lim)
+    (e : HostInput μ ρ) : Prop where
+  heard : t.arrivals = SecureAction.hearAll lim s.runtime.host.clock.now (said input e) s.arrivals
+  plain : ∀ q, e = .native (.pointer q) → q.gestureTimeMs = none
+  waits : ∀ raw ∈ t.pending, Plain raw
+
+private theorem Hears.quiet (same : t.arrivals = s.arrivals) (no : ∀ q, e ≠ .native (.pointer q))
+    (waits : ∀ raw ∈ t.pending, Plain raw) : Hears s input t e :=
+  ⟨same.trans (said_quiet (lim := lim) (fun q eq => (no q eq).elim) {} _ _).1.symm,fun q eq => (no q eq).elim,waits⟩
+
+/-- What waited has no stamp, and the pump that gives it to the runtime has none beside it. -/
+private theorem Hears.waited (same : t.arrivals = s.arrivals) (plain : ∀ q, e = .native (.pointer q) →
+    q.gestureTimeMs = none) (waits : ∀ raw ∈ t.pending, Plain raw) : Hears s .pump t e :=
+  ⟨same.trans (said_quiet (lim := lim) (input := .pump) (fun q eq => plain q eq) {} _ _).1.symm,plain,waits⟩
+
+private theorem decoded_event {b : ByteArray} {e : Event} (h : Service.decode lim b = .ok (.event e)) :
+    Event.decode lim b = .ok e := by
+  unfold Service.decode at h
+  generalize Service.aboutRecord = a at h
+  generalize Service.fullScreen? b = found at h
+  simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; assumption)
+    | (cases h; done)
+
+set_option maxHeartbeats 2000000 in
+private theorem accept_hears (h : accept s input = .ok (t,e)) (un : s.Unstamped) : Hears s input t e := by
+  obtain ⟨next,waits⟩ := un
+  simp only [accept,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (obtain ⟨rfl,same,queue⟩ := choose_silent h
+       exact .quiet same (fun _ no => by cases no) (by rw [queue]; exact waits))
+    | cases h
+  all_goals first
+    | (refine .waited rfl (fun q eq => next _ ?_ q rfl) waits
+       subst eq
+       assumption)
+    | (refine .quiet rfl (fun _ no => ?_) waits
+       cases no
+       done)
+    | (refine .quiet rfl (fun _ no => ?_) waits
+       cases no
+       simp_all
+       done)
+    | skip
+  · rename_i left
+    refine .waited rfl (fun q eq => waits _ (by rw [left]; exact List.mem_cons_self) q (HostInput.native.inj eq))
+      fun raw mem => waits raw (by rw [left]; exact List.mem_cons_of_mem _ mem)
+  · rename_i read _ _ _ _ _ _ _ _ events
+    have plain : ∀ raw ∈ Ime.keyEvents _ _,Plain raw := fun raw mem q eq => by
+      rcases key_events mem with is | ⟨_,is⟩
+      · exact Event.decode_unstamped (decoded_event read) q (is ▸ eq)
+      · rw [is] at eq; cases eq
+    rw [events] at plain
+    exact ⟨rfl,fun q eq => plain _ List.mem_cons_self q (HostInput.native.inj eq),
+      fun raw mem => plain raw (List.mem_cons_of_mem _ mem)⟩
+  · rename_i events
+    refine .quiet rfl (fun q eq => ?_) fun raw mem q eq => ?_
+    · exact samples_plain (by rw [events]; exact List.mem_cons_self) q (HostInput.native.inj eq)
+    · exact (samples_plain (by rw [events]; exact List.mem_cons_of_mem _ mem) q eq).elim
+
+private theorem commit_heard (h : commit s rt out = .ok r) :
+    r.1.arrivals = s.arrivals ∧ (∀ raw ∈ r.1.pending, raw ∈ s.pending) ∧ ∀ raw, r.1.next ≠ some (.native raw) := by
+  replace h := (commit_split h).2
+  have never : ∀ raw, Runtime.continuation (ρ := ρ) rt out ≠ some (.native raw) := by
+    unfold Runtime.continuation
+    repeat' split
+    all_goals exact fun _ no => by cases no
+  cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
+    simp only [settle,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+      Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
+  all_goals repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨rfl,fun raw mem => ?_,never⟩
+       dsimp only at mem
+       first
+         | exact mem
+         | (cases mem; done)
+         | (split at mem
+            · cases mem
+            · exact mem))
+
+private theorem Committed.unstamped (h : commit s rt out = .ok r) (waits : ∀ raw ∈ s.pending, Plain raw) :
+    r.1.Unstamped :=
+  have c := commit_heard h
+  ⟨fun raw eq => (c.2.2 raw eq).elim,fun raw mem => waits raw (c.2.1 raw mem)⟩
+
+/-- The first window has heard nothing, and nothing with a stamp waits. -/
+theorem start_unheard {cfg : Config μ lim} {geometry : ByteArray} {now : Instant} {services : Service.Config σ μ}
+    (h : start p cfg geometry mode now services = .ok r) : heard r.1 = none ∧ r.1.Unstamped := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (rename_i done _
+       have c := commit_heard done
+       have u := Committed.unstamped done (fun _ no => by cases no)
+       cases h
+       exact ⟨c.1,u⟩)
+
+private theorem accept_pump {t : State σ μ ε ρ lim} (open_ : t.finished = false) (next : t.next = none)
+    (pending : t.pending = []) : accept t .pump = .ok (t,.pump) := by
+  simp [accept,open_,next,pending,pure,Except.pure]
+
+/-- The time beside the record of a call. -/
+def Call.stamp : Call μ ρ → Option UInt32
+  | .step input => Backend.stamp input
+  | _ => none
+
+/-- Every call but `give` keeps the monitor up to date with exactly what its budget got from the display. No
+event of the pointer in it has a stamp. -/
+theorem Call.hears {call : Call μ ρ} (ok : call.perform s = .ok r) (direct : ∀ raw, call ≠ .give raw)
+    (un : s.Unstamped) {prior : Runtime.State σ μ lim} {i : HostInput μ ρ} (enters : call.enters s prior i) :
+    r.1.Unstamped ∧ (∀ q, i = .native (.pointer q) → q.gestureTimeMs = none) ∧
+    heard r.1 = SecureAction.hearAll lim s.runtime.host.clock.now
+      (SecureAction.dated call.stamp (Runtime.Native.Feed.input i).raw) (heard s) := by
+  have aside {rt out} {t : State σ μ ε ρ lim} (done : commit t rt out = .ok r) (same : t.arrivals = s.arrivals)
+      (queue : t.pending = s.pending) (none_ : call.stamp = none) (no : ∀ q, i ≠ .native (.pointer q)) :
+      r.1.Unstamped ∧ (∀ q, i = .native (.pointer q) → q.gestureTimeMs = none) ∧
+      heard r.1 = SecureAction.hearAll lim s.runtime.host.clock.now
+        (SecureAction.dated call.stamp (Runtime.Native.Feed.input i).raw) (heard s) := by
+    refine ⟨Committed.unstamped done (by rw [queue]; exact un.2),fun q eq => (no q eq).elim,?_⟩
+    rw [none_]
+    exact ((commit_heard done).1.trans same).trans
+      (said_quiet (lim := lim) (input := .pump) (fun q eq => (no q eq).elim) {} _ _).1.symm
+  cases call with
+  | step input =>
+    obtain ⟨a,taken,rfl⟩ := enters
+    have h := accept_hears (s := s.refusing []) taken un
+    unfold Admitted admission State.refusing at taken
+    simp only [perform,Backend.step,taken,bind,Except.bind] at ok
+    exact ⟨Committed.unstamped ok h.waits,h.plain,(commit_heard ok).1.trans h.heard⟩
+  | deliver msg =>
+    obtain ⟨rfl,_⟩ := enters
+    simp only [perform,State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    rename_i ready _
+    simp at ready
+    have idle := ready.1.1
+    change Backend.step (s.hosted (Host.enqueue s.runtime.host [msg]).state) .pump = .ok r at ok
+    unfold Backend.step at ok
+    have open_ : s.finished = false := by
+      cases ended : s.finished with
+      | false => rfl
+      | true =>
+        simp [accept,State.hosted,ended,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    have took := accept_pump (t := (s.hosted (Host.enqueue s.runtime.host [msg]).state).refusing [])
+      open_ idle.1 idle.2
+    unfold State.refusing at took
+    simp only [took,bind,Except.bind] at ok
+    exact aside ok rfl rfl rfl fun _ no => by cases no
+  | tell on =>
+    have eq : i = s.runtime.fullScreenInput on := enters
+    exact aside (t := s.refusing []) ok rfl rfl rfl fun _ no => by rw [eq] at no; cases no
+  | give raw => exact (direct raw rfl).elim
+  | write text =>
+    have eq : i = .native (.text text) := enters
+    simp only [perform,State.write] at ok
+    split at ok
+    · exact aside (t := s.refusing []) ok rfl rfl rfl fun _ no => by rw [eq] at no; cases no
+    · contradiction
+  | paste ticket text =>
+    have eq : i = .pasted ticket text := enters
+    simp only [perform,State.paste] at ok
+    split at ok
+    · exact aside (t := s.refusing []) ok rfl rfl rfl fun _ no => by rw [eq] at no; cases no
+    · contradiction
+
+/-- If the window did not find the input late, no press in it was made too early. -/
+theorem Call.prompt {call : Call μ ρ} (calm : ∀ input, call = .step input → s.late input = false)
+    {prior : Runtime.State σ μ lim} {i : HostInput μ ρ} (enters : call.enters s prior i)
+    (plain : ∀ q, i = .native (.pointer q) → q.gestureTimeMs = none) :
+    SecureAction.anyLate lim s.runtime.host.route.gate s.runtime.host.clock.now
+      (SecureAction.dated call.stamp (Runtime.Native.Feed.input i).raw) (heard s) = false := by
+  cases none_ : call.stamp with
+  | none => exact (said_quiet (lim := lim) (input := .pump) (fun q eq => plain q eq) _ _ _).2
+  | some t =>
+    cases call with
+    | step input =>
+      obtain ⟨a,taken,_⟩ := enters
+      have no := calm input rfl
+      have has : Backend.stamp input = some t := none_
+      unfold Admitted at taken
+      simp only [State.late,has,Option.isSome_some,Bool.true_and,taken,said] at no
+      exact no
+    | _ => cases none_
+
+/-- Only a record has a time. -/
+theorem State.late_plain (s : State σ μ ε ρ lim) {input : HostInput μ ρ} (no : ∀ b, input ≠ .display b) :
+    s.late input = false := by
+  cases input with
+  | display b => exact (no b rfl).elim
+  | _ => rfl
+
+/-- A report about full screen has none. -/
+theorem late_fullScreen (s : State σ μ ε ρ lim) {b : ByteArray} {on : Bool} (is : Service.fullScreen? b = some on) :
+    s.late (.display b) = false := by
+  rw [(Service.fullScreen?_eq _ _).1 is]
+  have none_ : Event.stamp? (Service.fullScreenRecord on) = none := by cases on <;> decide +kernel
+  simp only [State.late,stamp,none_,Option.isSome_none,Bool.false_and]
+
+private theorem first_mem {x : RawEvent} {xs rest : List RawEvent} (h : xs = x :: rest) : x ∈ xs := by
+  rw [h]
+  exact List.mem_cons_self
+
+set_option maxHeartbeats 2000000 in
+private theorem accept_pointer {b : ByteArray} {q : PointerEvent}
+    (h : accept s (.display b) = .ok (t,.native (.pointer q))) :
+    ∃ e, Event.decode lim b = .ok e ∧ e.raw = .pointer q := by
+  generalize given : HostInput.display b = input at h
+  generalize got : HostInput.native (RawEvent.pointer q) = out at h
+  simp only [accept,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (obtain ⟨rfl,_⟩ := choose_silent h
+       cases got)
+    | (cases h; cases given; done)
+    | (cases h; cases got; done)
+    | cases h
+  all_goals cases got
+  all_goals cases given
+  · rename_i events _ read
+    have mem := first_mem events
+    rcases key_events mem with is | ⟨_,is⟩
+    · exact ⟨_,decoded_event read,is.symm⟩
+    · cases is
+  · rename_i events _ _
+    have mem := first_mem events
+    exact (samples_plain mem q rfl).elim
+
+/-- The window finds a record late only if it has a time and is a press of a button. -/
+theorem late_press {b : ByteArray} (yes : s.late (.display b) = true) :
+    ∃ t e q button, Event.stamp? b = some t ∧ Event.decode lim b = .ok e ∧ e.raw = .pointer q ∧
+      q.action = .down button := by
+  obtain ⟨has,yes⟩ := Bool.and_eq_true_iff.mp yes
+  obtain ⟨t,has⟩ := Option.isSome_iff_exists.mp has
+  split at yes
+  · rename_i a e taken
+    unfold said at yes
+    cases e with
+    | native raw =>
+      obtain ⟨q,button,rfl,down,_⟩ := Runtime.Native.late_press yes
+      unfold admission at taken
+      obtain ⟨e,read,is⟩ := accept_pointer taken
+      exact ⟨t,e,q,button,has,read,is,down⟩
+    | _ => unfold SecureAction.dated at yes; split at yes <;> cases yes
+  · cases yes
 
 end LeanGtk.Mac.Backend

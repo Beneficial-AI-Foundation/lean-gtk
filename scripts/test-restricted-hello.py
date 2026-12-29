@@ -9,6 +9,7 @@ import ctypes as c
 import os
 import signal
 import subprocess
+import sys
 import time
 
 
@@ -142,9 +143,9 @@ def frame(proc, wid, color, expected):
     raise SystemExit(f"restricted-hello: no matching frame for icon {color}")
 
 
-def run(binary, expected=(None, None)):
+def run(command, expected=(None, None)):
     xdo("mousemove", "900", "400")
-    proc = subprocess.Popen([".lake/build/bin/" + binary])
+    proc = subprocess.Popen(command)
     try:
         wid = xdo("search", "--sync", "--onlyvisible", "--name", "^Hello$")
         if not wid.isdecimal():
@@ -179,8 +180,9 @@ try:
     watch()
     control()
     watch()
-    reference = run("demo-hello")
-    run("restricted-hello", reference)
+    reference = run([".lake/build/bin/demo-hello"])
+    # Another way to start the same greeting, as scripts/test-sealed-hello.sh gives it.
+    run(sys.argv[1:] or [".lake/build/bin/restricted-hello"], reference)
     control()
     print("restricted-hello: two exact 300x196 frames, clean close, no CLIPBOARD or PRIMARY "
           "conversion or claim, positive controls OK")

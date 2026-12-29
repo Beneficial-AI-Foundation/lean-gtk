@@ -3216,19 +3216,47 @@ theorem State.receive_place {s : State} {c : Client.State lim} {lookup : Lookup}
 `Work.receiveW` is the text of `State.receive` with charges, like `XkbKeymap.Work.decodeW`. The loops over the
 keys of a snapshot and over the inputs of the stream are counted round by round, and so is the decoder of the
 keymap. An operation on the keys that are down, or on the keymap, is charged all of their entries. The
-arguments of a frame are charged by the size of its body, for at most five of them.
-
-`table` is the price of one operation of others: a look into the table of objects or of windows of the
-client, a new or a retired object, and the caller's `lookup`. Their sizes are not those of the seat. -/
+reader of the arguments and the operations on the tables of the client bring their own counts
+(`Arguments.unpackW`, `Registry.State.resolveW`, `Client.State.presentableW`). The caller's `lookup` is a
+function that nothing here knows: a call of it is one unit. -/
 
 namespace Work
 open Count
 
-/-- The charge for the arguments of a frame: a fixed number of passes over the body. -/
-def argsCost (f : Frame) : Nat := 8 * f.body.size + 160
+/-- The bound for reading at most five arguments of a frame. -/
+def argsCost (f : Frame) : Nat := 3 * f.body.size + 69
 
-private def unpackW (lim : Limits) (e : Endian) (s : Schema) (f : Frame) : Count (List Arg) :=
-  lump (argsCost f) (Arguments.unpack lim e s f)
+private theorem argsCost_le (lim : Limits) (e : Endian) (s : Schema) (f : Frame) (few : s.types.length ≤ 5) :
+    (Arguments.unpackW lim e s f).cost ≤ argsCost f := by
+  have := Arguments.unpackW_cost lim e s f
+  unfold argsCost; omega
+
+open Arguments (unpackW unpackW_result)
+
+-- `target` with charges.
+private def targetW (c : Client.State lim) (lookup : Lookup) (id : UInt32) : Count (Option (Handle "wl_surface")) := do
+  tick 2
+  let some h := lookup id | return none
+  let w ← c.presentableW h
+  return if id == h.id && w.isSome then some h else none
+
+-- Whether a surface that the seat knows cannot be presented any more.
+private def lostW (c : Client.State lim) (h : Option (Handle "wl_surface")) : Count Bool := do
+  let some h := h | return false
+  let w ← c.presentableW h
+  return w.isNone
+
+-- `beginStep` with charges.
+private def beginStepW (s : State) (c : Client.State lim) : Count (Output lim) := do
+  let there ← c.registry.resolveW s.seat
+  tick 16
+  if there.isNone then throw (bad "stale seat")
+  let mut t := s
+  let gone ← lostW c t.hover
+  if gone then t := t.depart
+  let away ← lostW c t.focus
+  if away then t := t.blur
+  return {state := t,registry := c.registry,crossing := if gone then .leave else .stay}
 
 -- The inputs are validated with the count of the validator. The events are filtered once.
 private def sendW (o : Output lim) (h : Handle "wl_surface") (raw : List RawEvent)
@@ -3258,40 +3286,40 @@ private def load (o : Output lim) : Nat :=
 private def checkW (o : Output lim) : Count (Output lim) := lump (4 * load o + 8) o.check
 
 -- The two halves of `capabilities`: the bit of the pointer, then that of the keyboard.
-private def pointersW (table : Nat) (o : Output lim) (mask : UInt32) : Count (Output lim) := do
+private def pointersW (o : Output lim) (mask : UInt32) : Count (Output lim) := do
   tick 8
   if mask &&& 1 != 0 then
     if o.state.pointer.isNone then
-      let (r,h) ← lump table (o.registry.child o.state.seat "wl_pointer" 5)
+      let (r,h) ← o.registry.childW o.state.seat "wl_pointer" 5
       let b ← lump 256 (Arguments.encode lim r.endian ⟨o.state.seat.id,0,[.newId]⟩ [.newId h.id])
       return {o with state := {o.state with pointer := some h},registry := r,requests := o.requests.push b}
     return o
   let some h := o.state.pointer | return o
   let o ← departW o true
   let b ← lump 256 (Arguments.encode lim o.registry.endian ⟨h.id,1,[]⟩ [])
-  let registry ← lump table (o.registry.retire h)
+  let registry ← o.registry.retireW h
   return {o with state := {o.state with pointer := none},registry,requests := o.requests.push b}
 
-private def keyboardsW (table : Nat) (o : Output lim) (mask : UInt32) : Count (Output lim) := do
+private def keyboardsW (o : Output lim) (mask : UInt32) : Count (Output lim) := do
   tick 8
   if mask &&& 2 != 0 then
     if o.state.keyboard.isNone then
-      let (r,h) ← lump table (o.registry.child o.state.seat "wl_keyboard" 5)
+      let (r,h) ← o.registry.childW o.state.seat "wl_keyboard" 5
       let b ← lump 256 (Arguments.encode lim r.endian ⟨o.state.seat.id,1,[.newId]⟩ [.newId h.id])
       return {o with state := {o.state with keyboard := some h},registry := r,requests := o.requests.push b}
     return o
   let some h := o.state.keyboard | return o
   let o ← blurW o
   let b ← lump 256 (Arguments.encode lim o.registry.endian ⟨h.id,0,[]⟩ [])
-  let registry ← lump table (o.registry.retire h)
+  let registry ← o.registry.retireW h
   return {o with
     state := {o.state.blur with keyboard := none,keymap := none,repeats := {}},
     registry,requests := o.requests.push b}
 
-private def capabilitiesW (table : Nat) (o : Output lim) (mask : UInt32) : Count (Output lim) := do
-  keyboardsW table (← pointersW table o mask) mask
+private def capabilitiesW (o : Output lim) (mask : UInt32) : Count (Output lim) := do
+  keyboardsW (← pointersW o mask) mask
 
-private def pointerEventW (table : Nat) (o : Output lim) (c : Client.State lim) (lookup : Lookup)
+private def pointerEventW (o : Output lim) (c : Client.State lim) (lookup : Lookup)
     (f : Frame) : Count (Output lim) := do
   let args := fun ts => unpackW lim o.registry.endian ⟨f.objectId,f.opcode,ts⟩ f
   let s := o.state
@@ -3305,8 +3333,7 @@ private def pointerEventW (table : Nat) (o : Output lim) (c : Client.State lim) 
   | 0 =>
     let [.uint serial,.object id,.fixed x,.fixed y] ← args [.uint,.object false,.fixed,.fixed]
       | throw (bad "pointer enter")
-    tick (2 * table)
-    let some h := target c lookup id | return o
+    let some h ← targetW c lookup id | return o
     if s.hover.isSome then throw (bad "missing pointer leave")
     let t := {o with state := {s with hover := some h},crossing := .enter serial}
     sendW t h [sample .enter ⟨fixed x,fixed y⟩ none]
@@ -3333,8 +3360,13 @@ private def pointerEventW (table : Nat) (o : Output lim) (c : Client.State lim) 
   | 8 => let _ ← args [.uint,.int]; return o
   | _ => return o
 
-private def keymapHeaderW (lim : Limits) (e : Endian) (id : UInt32) (f : Frame) : Count (UInt32 × Nat) :=
-  lump (argsCost f + 8) (keymapHeader lim e id f)
+private def keymapHeaderW (lim : Limits) (e : Endian) (id : UInt32) (f : Frame) : Count (UInt32 × Nat) := do
+  let [.uint format,.fd 0,.uint size] ← unpackW lim e ⟨id,0,[.uint,.fd,.uint]⟩ f
+    | throw (bad "keymap")
+  tick 8
+  lump 0 (lim.check .displayReply size.toNat)
+  if size.toNat > 262144 then throw (.limitExceeded .displayReply size.toNat 262144)
+  return (format,size.toNat)
 
 private def keysW (lim : Limits) (e : Endian) (bytes : ByteArray) :
     Count (Std.TreeMap UInt32 Unit) := do
@@ -3358,7 +3390,7 @@ private def strikeW (o : Output lim) (h : Handle "wl_surface") (raw : List RawEv
     if let .text (.commit text) := ev then lump 1 (lim.check .paragraphBytes text.utf8ByteSize)
   sendW o h raw
 
-private def keyboardEventW (table : Nat) (o : Output lim) (c : Client.State lim) (lookup : Lookup)
+private def keyboardEventW (o : Output lim) (c : Client.State lim) (lookup : Lookup)
     (f : Frame) (payload : Option ByteArray) (now : Nat) : Count (Output lim) := do
   let e := o.registry.endian
   let args := fun ts => unpackW lim e ⟨f.objectId,f.opcode,ts⟩ f
@@ -3376,8 +3408,7 @@ private def keyboardEventW (table : Nat) (o : Output lim) (c : Client.State lim)
     let [.uint _,.object id,.array snapshot] ← args [.uint,.object false,.array]
       | throw (bad "keyboard enter")
     let held ← keysW lim e snapshot
-    tick (2 * table)
-    let some h := target c lookup id | return o
+    let some h ← targetW c lookup id | return o
     if s.focus.isSome then throw (bad "missing keyboard leave")
     let t := {o with state := {s with focus := some h,held}}
     sendW t h [.window (.focus true)]
@@ -3410,39 +3441,57 @@ private def keyboardEventW (table : Nat) (o : Output lim) (c : Client.State lim)
     return {o with state := {s with repeats := s.repeats.info rate.toInt.toNat delay.toInt.toNat}}
   | _ => return o
 
-private def dispatchW (table : Nat) (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+-- `State.stamp` with charges: at most one look at the arguments.
+private def _root_.LeanGtk.Wayland.Seat.State.stampW (s : State) (r : Registry.State lim) (f : Frame) : Count (Option UInt32) := do
+  tick 8
+  let serial := fun types =>
+    lump (unpackW lim r.endian ⟨f.objectId,f.opcode,.uint :: types⟩ f).cost
+      (.ok (match (unpackW lim r.endian ⟨f.objectId,f.opcode,.uint :: types⟩ f).result with
+        | .ok (.uint n :: _) => some n
+        | _ => none))
+  if s.keyboard.any (·.id == f.objectId) then
+    match f.opcode with
+    | 1 => serial [.object false,.array]
+    | 3 => serial [.uint,.uint,.uint]
+    | _ => return none
+  else if s.pointer.any (·.id == f.objectId) && f.opcode == 3 then serial [.uint,.uint,.uint]
+  else return none
+
+private def dispatchW (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
     (keymap : Option ByteArray) (now : Nat) : Count (Output lim) := do
   lump 8 (f.header.check lim 0)
-  let o ← lump (3 * table + 16) (beginStep s c)
+  let o ← beginStepW s c
   let r := c.registry
-  tick (table + 16)
+  tick 16
   if let some h := s.keyboard then
     if f.objectId == h.id then
-      if (r.resolve h).isNone then throw (bad "stale keyboard")
+      let there ← r.resolveW h
+      if there.isNone then throw (bad "stale keyboard")
       if f.opcode != 0 && keymap.isSome then throw (bad "unexpected descriptor")
-      return ← checkW (← keyboardEventW table o c lookup f keymap now)
+      return ← checkW (← keyboardEventW o c lookup f keymap now)
   if keymap.isSome then throw (bad "unexpected descriptor")
   if let some h := s.pointer then
     if f.objectId == h.id then
-      if (r.resolve h).isNone then throw (bad "stale pointer")
-      return ← checkW (← pointerEventW table o c lookup f)
+      let there ← r.resolveW h
+      if there.isNone then throw (bad "stale pointer")
+      return ← checkW (← pointerEventW o c lookup f)
   if f.objectId != s.seat.id then throw (bad "foreign seat event")
   match f.opcode with
   | 0 =>
     let [.uint mask] ← unpackW lim r.endian ⟨s.seat.id,0,[.uint]⟩ f
       | throw (bad "capabilities")
-    return ← checkW (← capabilitiesW table o mask)
+    return ← checkW (← capabilitiesW o mask)
   | 1 =>
     let _ ← unpackW lim r.endian ⟨s.seat.id,1,[.string false]⟩ f
     return o
   | _ => return o
 
-/-- `State.receive` with charges, for a price `table` of one look into the tables of the client. -/
-def receiveW (table : Nat) (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+/-- `State.receive` with charges. -/
+def receiveW (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
     (keymap : Option ByteArray := none) (now : Nat := 0) : Count (Output lim) := do
-  let o ← dispatchW table s c lookup f keymap now
-  tick (argsCost f + 8)
-  return {o with state := {o.state with serial := s.stamp c.registry f <|> s.serial}}
+  let o ← dispatchW s c lookup f keymap now
+  let serial ← s.stampW c.registry f
+  return {o with state := {o.state with serial := serial <|> s.serial}}
 
 local macro "twin" : tactic => `(tactic| repeat' first
   | exact twin_throw | exact result_pure _ | exact result_throw _ | exact twin_lump
@@ -3450,9 +3499,61 @@ local macro "twin" : tactic => `(tactic| repeat' first
   | (refine twin_ite (fun _ => ?_) (fun _ => ?_)) | (refine twin_forIn fun _ _ => ?_)
   | (refine twin_bind ?_ fun _ => ?_))
 
-private theorem twin_drop {α β : Type} {n : Nat} {x : Result α} {b : β} :
-    ((lump n x >>= fun _ => pure b : Count β)).result = (Functor.mapConst () x >>= fun _ => pure b) := by
-  cases x <;> rfl
+private theorem twin_drop {α β : Type} {x : Count α} {y : Result α} {b : β} (h : x.result = y) :
+    ((x >>= fun _ => pure b : Count β)).result = (Functor.mapConst () y >>= fun _ => pure b) := by
+  rw [result_bind,h]
+  cases y <;> rfl
+
+private theorem targetW_result (c : Client.State lim) (lookup : Lookup) (id : UInt32) :
+    (targetW c lookup id).result = .ok (target c lookup id) := by
+  unfold targetW target
+  refine twin_tick ?_
+  cases lookup id with
+  | none => rfl
+  | some h =>
+    dsimp only
+    rw [result_bind,Client.State.presentableW_result]
+    change Except.ok (if (id == h.id && (c.presentable h).isSome) = true then some h else none) = _
+    simp only [bind,Option.bind,guard]
+    split <;> rfl
+
+private theorem lostW_result (c : Client.State lim) (h : Option (Handle "wl_surface")) :
+    (lostW c h).result = .ok (h.any fun h => (c.presentable h).isNone) := by
+  unfold lostW
+  cases h with
+  | none => rfl
+  | some h =>
+    dsimp only
+    rw [result_bind,Client.State.presentableW_result]
+    rfl
+
+private theorem go {α β : Type} {a : α} {g : α → Result β} : ((.ok a : Result α) >>= g) = g a := rfl
+
+private theorem beginStepW_result (s : State) (c : Client.State lim) : (beginStepW s c).result = beginStep s c := by
+  unfold beginStepW beginStep
+  rw [result_bind,Registry.State.resolveW_result,go]
+  refine twin_tick (twin_ite (fun _ => rfl) fun _ => ?_)
+  dsimp only
+  rw [result_bind,lostW_result,go]
+  split <;> (rw [result_bind,lostW_result,go]; split <;> rfl)
+
+private theorem stampW_result (s : State) (r : Registry.State lim) (f : Frame) :
+    (s.stampW r f).result = .ok (s.stamp r f) := by
+  unfold State.stampW State.stamp
+  refine twin_tick ?_
+  dsimp only
+  simp only [unpackW_result]
+  split
+  · split <;> rfl
+  · split <;> rfl
+
+private theorem keymapHeaderW_result (e : Endian) (id : UInt32) (f : Frame) :
+    (keymapHeaderW lim e id f).result = keymapHeader lim e id f := by
+  unfold keymapHeaderW keymapHeader
+  refine twin_bind (unpackW_result ..) fun _ => ?_
+  split
+  · exact twin_tick (twin_bind rfl fun _ => twin_ite (fun _ => rfl) fun _ => rfl)
+  · rfl
 
 private theorem departW_result (o : Output lim) (lost : Bool) : (departW o lost).result = .ok (o.depart lost) := by
   unfold departW Output.depart
@@ -3497,20 +3598,20 @@ private def keyboards (o : Output lim) (mask : UInt32) : Result (Output lim) := 
       registry := ← o.registry.retire h,requests := o.requests.push b}
   return o
 
-private theorem keyboardsW_result (table : Nat) (o : Output lim) (mask : UInt32) :
-    (keyboardsW table o mask).result = keyboards o mask := by
+private theorem keyboardsW_result (o : Output lim) (mask : UInt32) :
+    (keyboardsW o mask).result = keyboards o mask := by
   unfold keyboardsW keyboards
   refine twin_tick (twin_ite (fun _ => ?_) fun _ => ?_)
-  · exact twin_ite (fun _ => twin_bind rfl fun _ => twin_bind rfl fun _ => rfl) fun _ => rfl
+  · exact twin_ite (fun _ => twin_bind (Registry.State.childW_result ..) fun _ => twin_bind rfl fun _ => rfl) fun _ => rfl
   · cases o.state.keyboard with
     | none => rfl
     | some h =>
       dsimp only
       rw [result_bind,blurW_result]
-      exact twin_bind rfl fun _ => twin_bind rfl fun _ => rfl
+      exact twin_bind rfl fun _ => twin_bind (Registry.State.retireW_result ..) fun _ => rfl
 
-private theorem capabilitiesW_result (table : Nat) (o : Output lim) (mask : UInt32) :
-    (capabilitiesW table o mask).result = capabilities o mask := by
+private theorem capabilitiesW_result (o : Output lim) (mask : UInt32) :
+    (capabilitiesW o mask).result = capabilities o mask := by
   unfold capabilitiesW pointersW capabilities
   rw [bind_assoc]
   refine twin_tick ?_
@@ -3520,7 +3621,7 @@ private theorem capabilitiesW_result (table : Nat) (o : Output lim) (mask : UInt
     by_cases n : o.state.pointer.isNone = true
     · rw [ite_eq_left n,ite_eq_left n]
       simp only [bind_assoc,pure_bind]
-      exact twin_bind rfl fun _ => twin_bind rfl fun _ => keyboardsW_result ..
+      exact twin_bind (Registry.State.childW_result ..) fun _ => twin_bind rfl fun _ => keyboardsW_result ..
     · rw [ite_eq_right n,ite_eq_right n,pure_bind]
       exact keyboardsW_result ..
   · rw [ite_eq_right p,ite_eq_right p]
@@ -3531,10 +3632,10 @@ private theorem capabilitiesW_result (table : Nat) (o : Output lim) (mask : UInt
       dsimp only
       simp only [bind_assoc,pure_bind]
       rw [result_bind,departW_result]
-      exact twin_bind rfl fun _ => twin_bind rfl fun _ => keyboardsW_result ..
+      exact twin_bind rfl fun _ => twin_bind (Registry.State.retireW_result ..) fun _ => keyboardsW_result ..
 
-private theorem pointerEventW_result (table : Nat) (o : Output lim) (c : Client.State lim) (lookup : Lookup)
-    (f : Frame) : (pointerEventW table o c lookup f).result = pointerEvent o c lookup f := by
+private theorem pointerEventW_result (o : Output lim) (c : Client.State lim) (lookup : Lookup)
+    (f : Frame) : (pointerEventW o c lookup f).result = pointerEvent o c lookup f := by
   unfold pointerEventW pointerEvent
   dsimp only
   have sends (raw : Handle "wl_surface" → List RawEvent) : (match o.state.hover with
@@ -3543,42 +3644,42 @@ private theorem pointerEventW_result (table : Nat) (o : Output lim) (c : Client.
       | none => o
       | some h => o.send h (raw h)) := by cases o.state.hover <;> rfl
   split
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
-    · refine twin_tick ?_
+    · rw [result_bind,targetW_result,go]
       split
       · exact twin_ite (fun _ => rfl) fun _ => rfl
       · rfl
     · rfl
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
     · split
       · exact departW_result ..
       · rfl
     · rfl
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
     · exact sends _
     · rfl
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
     · split
       · exact twin_ite (fun _ => rfl) fun _ => sends _
       · rfl
     · rfl
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
     · exact twin_ite (fun _ => rfl) fun _ => sends _
     · rfl
-  all_goals first | rfl | (simp only [discard,Functor.discard]; exact twin_drop)
+  all_goals first | rfl | (simp only [discard,Functor.discard]; exact twin_drop (unpackW_result ..))
 
-private theorem keyboardEventW_result (table : Nat) (o : Output lim) (c : Client.State lim) (lookup : Lookup)
+private theorem keyboardEventW_result (o : Output lim) (c : Client.State lim) (lookup : Lookup)
     (f : Frame) (payload : Option ByteArray) (now : Nat) :
-    (keyboardEventW table o c lookup f payload now).result = keyboardEvent o c lookup f payload now := by
+    (keyboardEventW o c lookup f payload now).result = keyboardEvent o c lookup f payload now := by
   unfold keyboardEventW keyboardEvent
   dsimp only
   split
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (keymapHeaderW_result ..) fun _ => ?_
     split
     · refine twin_ite (fun _ => rfl) fun _ => ?_
       split
@@ -3586,20 +3687,21 @@ private theorem keyboardEventW_result (table : Nat) (o : Output lim) (c : Client
         cases XkbKeymap.decode lim _ <;> rfl
       · rfl
     · rfl
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
-    · refine twin_bind (keysW_result ..) fun _ => twin_tick ?_
+    · refine twin_bind (keysW_result ..) fun _ => ?_
+      rw [result_bind,targetW_result,go]
       split
       · exact twin_ite (fun _ => rfl) fun _ => rfl
       · rfl
     · rfl
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
     · split
       · exact blurW_result ..
       · rfl
     · rfl
-  · refine twin_bind rfl fun _ => ?_
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
     · split
       · refine twin_tick (twin_ite (fun _ => rfl) fun _ => ?_)
@@ -3612,18 +3714,18 @@ private theorem keyboardEventW_result (table : Nat) (o : Output lim) (c : Client
           | split
       · rfl
     · rfl
-  · exact twin_bind rfl fun _ => by split <;> rfl
-  · refine twin_bind rfl fun _ => ?_
+  · exact twin_bind (unpackW_result ..) fun _ => by split <;> rfl
+  · refine twin_bind (unpackW_result ..) fun _ => ?_
     split
     · exact twin_ite (fun _ => rfl) fun _ => rfl
     · rfl
   · rfl
 
-private theorem dispatchW_result (table : Nat) (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+private theorem dispatchW_result (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
     (keymap : Option ByteArray) (now : Nat) :
-    (dispatchW table s c lookup f keymap now).result = s.dispatch c lookup f keymap now := by
+    (dispatchW s c lookup f keymap now).result = s.dispatch c lookup f keymap now := by
   unfold dispatchW State.dispatch
-  refine twin_bind rfl fun _ => twin_bind rfl fun o => twin_tick ?_
+  refine twin_bind rfl fun _ => twin_bind (beginStepW_result ..) fun o => twin_tick ?_
   dsimp only
   repeat' first
     | exact twin_throw
@@ -3632,15 +3734,16 @@ private theorem dispatchW_result (table : Nat) (s : State) (c : Client.State lim
     | exact twin_bind (capabilitiesW_result ..) fun _ => rfl
     | refine twin_ite (fun _ => ?_) fun _ => ?_
     | rfl
-    | (simp only [discard,Functor.discard]; exact twin_drop)
-    | refine twin_bind rfl fun _ => ?_
+    | (simp only [discard,Functor.discard]; exact twin_drop (unpackW_result ..))
+    | refine twin_bind (unpackW_result ..) fun _ => ?_
+    | rw [result_bind,Registry.State.resolveW_result,go]
     | split
 
 /-- The counted text gives what `State.receive` gives, also the error. -/
-theorem receiveW_result (table : Nat) (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+theorem receiveW_result (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
     (keymap : Option ByteArray) (now : Nat) :
-    (receiveW table s c lookup f keymap now).result = s.receive c lookup f keymap now :=
-  twin_bind (dispatchW_result ..) fun _ => rfl
+    (receiveW s c lookup f keymap now).result = s.receive c lookup f keymap now :=
+  twin_bind (dispatchW_result ..) fun _ => by rw [result_bind,stampW_result]; rfl
 
 /-! ### Bounds -/
 
@@ -3738,108 +3841,182 @@ private theorem departW_pays {H L : Nat} {o : Output lim} (fits : Fits H L o) (l
 private theorem lump_pays {α : Type} {n : Nat} {x : Result α} : Pays (lump n x) n (fun _ => True) (fun _ => 0) :=
   Pays.of (Nat.le_refl _) fun _ _ => trivial
 
-private theorem pointersW_pays (table : Nat) {H L : Nat} {o : Output lim} (fits : Fits H L o) (mask : UInt32) :
-    Pays (pointersW table o mask) (table + 24 * H + 440) (Fits (H + 2) (L + 2 * H + 12)) (fun _ => 0) := by
+private theorem child_pays (c : Client.State lim) (r : Registry.State lim) {iface name : String} (h : Handle iface)
+    (v : UInt32) (a : iface.utf8ByteSize ≤ 12) (b : name.length ≤ 12) :
+    Pays (r.childW h name v) c.price (fun _ => True) (fun _ => 0) :=
+  Pays.of (c.price_objects r h v a b).1 fun _ _ => trivial
+
+private theorem retire_pays (c : Client.State lim) (r : Registry.State lim) {iface : String} (h : Handle iface)
+    (a : iface.utf8ByteSize ≤ 12) : Pays (r.retireW h) c.price (fun _ => True) (fun _ => 0) :=
+  Pays.of (c.price_objects r (name := "") h 0 a (by decide)).2 fun _ _ => trivial
+
+private theorem price_some (c : Client.State lim) : 100 ≤ c.price := by unfold Client.State.price; omega
+
+private theorem resolve_pays (c : Client.State lim) (r : Registry.State lim) {iface : String} (h : Handle iface)
+    (a : iface.utf8ByteSize ≤ 12) : Pays (r.resolveW h) c.price (fun _ => True) (fun _ => 0) :=
+  Pays.of (by have := r.resolveW_cost h; unfold Client.State.price; omega) fun _ _ => trivial
+
+private theorem unpack_pays {e : Endian} {s : Schema} {f : Frame} (few : s.types.length ≤ 5) :
+    Pays (unpackW lim e s f) (argsCost f) (fun _ => True) (fun _ => 0) :=
+  Pays.of (argsCost_le lim e s f few) fun _ _ => trivial
+
+private theorem target_pays (c : Client.State lim) (lookup : Lookup) (id : UInt32) :
+    Pays (targetW c lookup id) (2 * c.price) (fun _ => True) (fun _ => 0) := by
+  have := price_some c
+  unfold targetW
+  refine Pays.charge (m := c.price) ?_ (by omega)
+  split
+  · exact Pays.within (Pays.seq 0 (Pays.of (good := fun _ => True) (c.presentableW_cost _) fun _ _ => trivial)
+      fun _ _ _ => Pays.pure trivial (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g
+  · exact Pays.pure trivial (Nat.zero_le _)
+
+private theorem lost_pays (c : Client.State lim) (h : Option (Handle "wl_surface")) :
+    Pays (lostW c h) c.price (fun _ => True) (fun _ => 0) := by
+  unfold lostW
+  split
+  · exact Pays.within (Pays.seq 0 (Pays.of (good := fun _ => True) (c.presentableW_cost _) fun _ _ => trivial)
+      fun _ _ _ => Pays.pure trivial (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g
+  · exact Pays.pure trivial (Nat.zero_le _)
+
+private theorem beginStepW_cost (s : State) (c : Client.State lim) :
+    (beginStepW s c).cost ≤ 3 * c.price + 16 := by
+  suffices Pays (beginStepW s c) (c.price + (2 * c.price + 16)) (fun _ => True) (fun _ => 0) from
+    Nat.le_trans this.1 (by omega)
+  unfold beginStepW
+  refine Pays.seq _ (resolve_pays c _ _ (by decide)) fun _ _ _ => Pays.charge (m := c.price + c.price) ?_ (by omega)
+  refine Pays.ite (fun _ => Pays.fail) fun _ => Pays.seq _ (lost_pays c _) fun _ _ _ => ?_
+  split <;> exact Pays.within (Pays.seq 0 (lost_pays c _) fun _ _ _ => by
+    split <;> exact Pays.pure trivial (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g
+
+private theorem stampW_cost (s : State) (r : Registry.State lim) (f : Frame) :
+    (s.stampW r f).cost ≤ argsCost f + 8 := by
+  suffices Pays (s.stampW r f) (argsCost f + 8) (fun _ => True) (fun _ => 0) from this.1
+  have one {ts : List ArgType} {x : Result (Option UInt32)} (few : ts.length ≤ 5) :
+      Pays (lump (unpackW lim r.endian ⟨f.objectId,f.opcode,ts⟩ f).cost x) (argsCost f) (fun _ => True) fun _ => 0 :=
+    Pays.of (argsCost_le lim _ ⟨f.objectId,f.opcode,ts⟩ f few) fun _ _ => trivial
+  have none_ : Pays (pure none : Count (Option UInt32)) (argsCost f) (fun _ => True) fun _ => 0 :=
+    Pays.pure trivial (Nat.zero_le _)
+  unfold State.stampW
+  refine Pays.charge (m := argsCost f) ?_ (by omega)
+  dsimp only
+  refine Pays.ite (fun _ => ?_) fun _ => Pays.ite (fun _ => one (by simp)) fun _ => none_
+  split
+  · exact one (by simp)
+  · exact one (by simp)
+  · exact none_
+
+private theorem keymapHeaderW_cost (e : Endian) (id : UInt32) (f : Frame) :
+    (keymapHeaderW lim e id f).cost ≤ argsCost f + 8 := by
+  suffices Pays (keymapHeaderW lim e id f) (argsCost f + 8) (fun _ => True) (fun _ => 0) from this.1
+  unfold keymapHeaderW
+  refine Pays.seq 8 (unpack_pays (by simp)) fun _ _ _ => ?_
+  split
+  · exact Pays.charge (m := 0) (Pays.within (Pays.seq 0 (n := 0) lump_pays fun _ _ _ =>
+      Pays.ite (fun _ => Pays.throw) fun _ => Pays.pure trivial (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g) (Nat.le_refl _)
+  · exact Pays.throw
+
+private theorem pointersW_pays (c : Client.State lim) {H L : Nat} {o : Output lim} (fits : Fits H L o) (mask : UInt32) :
+    Pays (pointersW o mask) (c.price + 24 * H + 440) (Fits (H + 2) (L + 2 * H + 12)) (fun _ => 0) := by
   have wide {t : Output lim} (g : Fits H (L + 1) t) : Fits (H + 2) (L + 2 * H + 12) t :=
     ⟨by have := g.1; omega,by have := g.2; omega⟩
   have still : Fits H (L + 1) o := ⟨fits.1,Nat.le_succ_of_le fits.2⟩
   unfold pointersW
-  refine Pays.charge (m := table + 24 * H + 432) ?_ (by omega)
+  refine Pays.charge (m := c.price + 24 * H + 432) ?_ (by omega)
   refine Pays.ite (fun _ => Pays.ite (fun _ => ?_) fun _ => ?_) fun _ => ?_
-  · exact Pays.within (Pays.seq 256 lump_pays fun _ _ _ => Pays.within (Pays.seq 0 lump_pays fun _ _ _ =>
+  · exact Pays.within (Pays.seq 256 (child_pays c _ _ _ (by decide) (by decide)) fun _ _ _ => Pays.within (Pays.seq 0 lump_pays fun _ _ _ =>
       Pays.pure (wide (fits.push rfl rfl rfl)) (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g) (by omega) fun _ g => g
   · exact Pays.pure (wide still) (Nat.zero_le _)
   · split
-    · refine Pays.within (Pays.seq (256 + table) (departW_pays fits true) fun _ _ g => Pays.seq table lump_pays
-        fun _ _ _ => Pays.within (Pays.seq 0 lump_pays fun _ _ _ =>
+    · refine Pays.within (Pays.seq (256 + c.price) (departW_pays fits true) fun _ _ g => Pays.seq c.price lump_pays
+        fun _ _ _ => Pays.within (Pays.seq 0 (retire_pays c _ _ (by decide)) fun _ _ _ =>
           Pays.pure (g.push rfl rfl rfl) (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g) (by omega) fun _ g => g
     · exact Pays.pure (wide still) (Nat.zero_le _)
 
-private theorem keyboardsW_pays (table : Nat) {H L : Nat} {o : Output lim} (fits : Fits H L o) (mask : UInt32) :
-    Pays (keyboardsW table o mask) (table + 24 * H + 440) (Fits (H + 2) (L + 2 * H + 12)) (fun _ => 0) := by
+private theorem keyboardsW_pays (c : Client.State lim) {H L : Nat} {o : Output lim} (fits : Fits H L o) (mask : UInt32) :
+    Pays (keyboardsW o mask) (c.price + 24 * H + 440) (Fits (H + 2) (L + 2 * H + 12)) (fun _ => 0) := by
   have wide {t : Output lim} (g : Fits H (L + 1) t) : Fits (H + 2) (L + 2 * H + 12) t :=
     ⟨by have := g.1; omega,by have := g.2; omega⟩
   have still : Fits H (L + 1) o := ⟨fits.1,Nat.le_succ_of_le fits.2⟩
   unfold keyboardsW
-  refine Pays.charge (m := table + 24 * H + 432) ?_ (by omega)
+  refine Pays.charge (m := c.price + 24 * H + 432) ?_ (by omega)
   refine Pays.ite (fun _ => Pays.ite (fun _ => ?_) fun _ => ?_) fun _ => ?_
-  · exact Pays.within (Pays.seq 256 lump_pays fun _ _ _ => Pays.within (Pays.seq 0 lump_pays fun _ _ _ =>
+  · exact Pays.within (Pays.seq 256 (child_pays c _ _ _ (by decide) (by decide)) fun _ _ _ => Pays.within (Pays.seq 0 lump_pays fun _ _ _ =>
       Pays.pure (wide (fits.push rfl rfl rfl)) (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g) (by omega) fun _ g => g
   · exact Pays.pure (wide still) (Nat.zero_le _)
   · split
-    · refine Pays.within (Pays.seq (256 + table) (blurW_pays fits) fun _ _ g => Pays.seq table lump_pays
-        fun _ _ _ => Pays.within (Pays.seq 0 lump_pays fun _ _ _ =>
+    · refine Pays.within (Pays.seq (256 + c.price) (blurW_pays fits) fun _ _ g => Pays.seq c.price lump_pays
+        fun _ _ _ => Pays.within (Pays.seq 0 (retire_pays c _ _ (by decide)) fun _ _ _ =>
           Pays.pure (g.push rfl rfl rfl) (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g) (by omega) fun _ g => g
     · exact Pays.pure (wide still) (Nat.zero_le _)
 
-private theorem capabilitiesW_pays (table : Nat) {H : Nat} {o : Output lim} (fits : Fits H 0 o) (mask : UInt32) :
-    Pays (capabilitiesW table o mask) (2 * table + 48 * H + 928) (fun t => load t ≤ 4 * H + 28) (fun _ => 0) := by
+private theorem capabilitiesW_pays (c : Client.State lim) {H : Nat} {o : Output lim} (fits : Fits H 0 o) (mask : UInt32) :
+    Pays (capabilitiesW o mask) (2 * c.price + 48 * H + 928) (fun t => load t ≤ 4 * H + 28) (fun _ => 0) := by
   unfold capabilitiesW
-  exact Pays.within (Pays.seq (table + 24 * (H + 2) + 440) (pointersW_pays table fits mask) fun _ _ g =>
-    keyboardsW_pays table g mask) (by omega) fun _ g => by have := g.2; omega
+  exact Pays.within (Pays.seq (c.price + 24 * (H + 2) + 440) (pointersW_pays c fits mask) fun _ _ g =>
+    keyboardsW_pays c g mask) (by omega) fun _ g => by have := g.2; omega
 
-private theorem pointerEventW_pays (table : Nat) {H : Nat} {o : Output lim} (fits : Fits H 0 o)
+private theorem pointerEventW_pays {H : Nat} {o : Output lim} (fits : Fits H 0 o)
     (c : Client.State lim) (lookup : Lookup) (f : Frame) :
-    Pays (pointerEventW table o c lookup f) (argsCost f + 2 * table + 24 * H + 168)
+    Pays (pointerEventW o c lookup f) (argsCost f + 2 * c.price + 24 * H + 168)
       (fun t => load t ≤ 4 * H + 28) (fun _ => 0) := by
   have small {t : Output lim} (g : Fits (H + 2) (0 + 2 * H + 11) t) : load t ≤ 4 * H + 28 := by
     have := g.2; omega
   have none_ : load o ≤ 4 * H + 28 := by have := fits.2; omega
   have rest {x : Count (Output lim)} {n : Nat} (h : Pays x n (Fits (H + 2) (0 + 2 * H + 11)) fun _ => 0)
-      (less : n ≤ 24 * H + 168) : Pays x (2 * table + 24 * H + 168) (fun t => load t ≤ 4 * H + 28) fun _ => 0 :=
+      (less : n ≤ 24 * H + 168) : Pays x (2 * c.price + 24 * H + 168) (fun t => load t ≤ 4 * H + 28) fun _ => 0 :=
     Pays.within h (by omega) fun _ => small
   have sends (raw : Handle "wl_surface" → List RawEvent) (few : ∀ h, (raw h).length ≤ 2) :
       Pays (match o.state.hover with
         | none => pure o
-        | some h => sendW o h (raw h) : Count (Output lim)) (2 * table + 24 * H + 168)
+        | some h => sendW o h (raw h) : Count (Output lim)) (2 * c.price + 24 * H + 168)
         (fun t => load t ≤ 4 * H + 28) fun _ => 0 := by
     split
     · exact Pays.pure none_ (Nat.zero_le _)
     · exact rest (sendW_pays fits _ (few _) _) (by omega)
   have pair (a b : RawEvent) (p : Bool) : (if p then [b] else [a,b]).length ≤ 2 := by
     cases p <;> simp
-  have last {ts : List ArgType} : Pays (unpackW lim o.registry.endian ⟨f.objectId,f.opcode,ts⟩ f >>= fun _ => pure o)
-      (argsCost f + 2 * table + 24 * H + 168) (fun t => load t ≤ 4 * H + 28) fun _ => 0 :=
-    Pays.within (Pays.seq 0 lump_pays fun _ _ _ => Pays.pure none_ (Nat.le_refl _)) (by omega) fun _ g => g
+  have last {ts : List ArgType} (few : ts.length ≤ 5) : Pays (unpackW lim o.registry.endian ⟨f.objectId,f.opcode,ts⟩ f >>= fun _ => pure o)
+      (argsCost f + 2 * c.price + 24 * H + 168) (fun t => load t ≤ 4 * H + 28) fun _ => 0 :=
+    Pays.within (Pays.seq 0 (unpack_pays few) fun _ _ _ => Pays.pure none_ (Nat.le_refl _)) (by omega) fun _ g => g
   have args {β : Type} {ts : List ArgType} {k : List Arg → Count β} {good : β → Prop}
-      (h : ∀ a, Pays (k a) (2 * table + 24 * H + 168) good fun _ => 0) :
+      (few : ts.length ≤ 5) (h : ∀ a, Pays (k a) (2 * c.price + 24 * H + 168) good fun _ => 0) :
       Pays (unpackW lim o.registry.endian ⟨f.objectId,f.opcode,ts⟩ f >>= k)
-        (argsCost f + 2 * table + 24 * H + 168) good fun _ => 0 :=
-    Pays.within (Pays.seq _ lump_pays fun a _ _ => h a) (by omega) fun _ g => g
+        (argsCost f + 2 * c.price + 24 * H + 168) good fun _ => 0 :=
+    Pays.within (Pays.seq _ (unpack_pays few) fun a _ _ => h a) (by omega) fun _ g => g
   unfold pointerEventW
   dsimp only
   split
-  · refine args fun _ => ?_
+  · refine args (by simp) fun _ => ?_
     split
-    · refine Pays.charge (m := 24 * H + 168) ?_ (by omega)
+    · refine Pays.within (Pays.seq (24 * H + 168) (target_pays c _ _) fun _ _ _ => ?_) (by omega) fun _ g => g
       split
       · refine Pays.ite (fun _ => Pays.fail) fun _ => ?_
         refine Pays.within (sendW_pays (H := H) (L := 0) ?_ _ (by simp) _) (by omega) fun _ => small
         exact fits
       · exact Pays.pure none_ (Nat.zero_le _)
     · exact Pays.throw
-  · refine args fun _ => ?_
+  · refine args (by simp) fun _ => ?_
     split
     · exact Pays.ite (fun _ => rest (departW_pays fits _) (Nat.le_refl _)) fun _ => Pays.pure none_ (Nat.zero_le _)
     · exact Pays.throw
-  · refine args fun _ => ?_
+  · refine args (by simp) fun _ => ?_
     split
     · exact sends _ fun _ => pair ..
     · exact Pays.throw
-  · refine args fun _ => ?_
+  · refine args (by simp) fun _ => ?_
     split
     · split
       · exact Pays.ite (fun _ => Pays.pure none_ (Nat.zero_le _)) fun _ => sends _ fun _ => pair ..
       · exact Pays.pure none_ (Nat.zero_le _)
     · exact Pays.throw
-  · refine args fun _ => ?_
+  · refine args (by simp) fun _ => ?_
     split
     · exact Pays.ite (fun _ => Pays.pure none_ (Nat.zero_le _)) fun _ => sends _ fun _ => pair ..
     · exact Pays.throw
-  · exact last
-  · exact last
-  · exact last
-  · exact last
+  · exact last (by simp)
+  · exact last (by simp)
+  · exact last (by simp)
+  · exact last (by simp)
   · exact Pays.pure none_ (Nat.zero_le _)
 
 -- The array of a keyboard-enter event is a part of the body.
@@ -3951,10 +4128,10 @@ keymap, and the tables of the keys that are down and of the keymap. -/
 def keysCost (lim : Limits) (s : State) (f : Frame) (payload : Option ByteArray) : Nat :=
   keysIn lim f * (2 * keysIn lim f + 8) + keymapCost lim payload + 2 * s.keysDown + 2 * mapSize s
 
-private theorem keyboardEventW_pays (table : Nat) {H : Nat} {o : Output lim} (fits : Fits H 0 o)
+private theorem keyboardEventW_pays {H : Nat} {o : Output lim} (fits : Fits H 0 o)
     (c : Client.State lim) (lookup : Lookup) (f : Frame) (payload : Option ByteArray) (now : Nat) :
-    Pays (keyboardEventW table o c lookup f payload now)
-      (argsCost f + 2 * table + 24 * H + 400 + keysCost lim o.state f payload)
+    Pays (keyboardEventW o c lookup f payload now)
+      (argsCost f + 2 * c.price + 24 * H + 400 + keysCost lim o.state f payload)
       (fun t => load t ≤ 4 * H + 28) (fun _ => 0) := by
   have small {t : Output lim} (g : Fits (H + 2) (0 + 2 * H + 11) t) : load t ≤ 4 * H + 28 := by
     have := g.2; omega
@@ -3962,15 +4139,15 @@ private theorem keyboardEventW_pays (table : Nat) {H : Nat} {o : Output lim} (fi
   have none' {t : Output lim} (r : t.requests = o.requests) (d : t.deliveries = o.deliveries) :
       load t ≤ 4 * H + 28 := by unfold load at *; rw [r,d]; exact none_
   have args {β : Type} {ts : List ArgType} {k : List Arg → Count β} {good : β → Prop}
-      (h : ∀ a, Arguments.unpack lim o.registry.endian ⟨f.objectId,f.opcode,ts⟩ f = .ok a → Pays (k a) (2 * table + 24 * H + 392 + keysCost lim o.state f payload) good fun _ => 0) :
+      (few : ts.length ≤ 5) (h : ∀ a, Arguments.unpack lim o.registry.endian ⟨f.objectId,f.opcode,ts⟩ f = .ok a → Pays (k a) (2 * c.price + 24 * H + 392 + keysCost lim o.state f payload) good fun _ => 0) :
       Pays (unpackW lim o.registry.endian ⟨f.objectId,f.opcode,ts⟩ f >>= k)
-        (argsCost f + 2 * table + 24 * H + 400 + keysCost lim o.state f payload) good fun _ => 0 :=
-    Pays.within (Pays.seq _ lump_pays fun a ok _ => h a ok) (by omega) fun _ g => g
+        (argsCost f + 2 * c.price + 24 * H + 400 + keysCost lim o.state f payload) good fun _ => 0 :=
+    Pays.within (Pays.seq _ (unpack_pays few) fun a ok _ => h a (by rw [← unpackW_result]; exact ok)) (by omega) fun _ g => g
   unfold keyboardEventW
   dsimp only
   split
-  · refine Pays.within (Pays.seq (2 * table + 24 * H + 392 + keysCost lim o.state f payload)
-      (n := argsCost f + 8) lump_pays fun _ _ _ => ?_) (by omega) fun _ g => g
+  · refine Pays.within (Pays.seq (2 * c.price + 24 * H + 392 + keysCost lim o.state f payload)
+      (n := argsCost f + 8) (good := fun _ => True) (Pays.of (keymapHeaderW_cost ..) fun _ _ => trivial) fun _ _ _ => ?_) (by omega) fun _ g => g
     split
     · rename_i b
       refine Pays.ite (fun _ => Pays.fail) fun _ => Pays.ite (fun _ => ?_) fun _ => ?_
@@ -3979,25 +4156,25 @@ private theorem keyboardEventW_pays (table : Nat) {H : Nat} {o : Output lim} (fi
         unfold keysCost keymapCost; dsimp only; omega
       · exact Pays.pure (none' rfl rfl) (Nat.zero_le _)
     · exact Pays.throw
-  · refine args fun _ read => ?_
+  · refine args (by simp) fun _ read => ?_
     split
-    · refine Pays.within (Pays.seq (2 * table + 24 * H + 160) (keysW_pays (n := keysIn lim f) _ _ fun few => ?_) fun _ _ _ => ?_)
+    · refine Pays.within (Pays.seq (2 * c.price + 24 * H + 160) (keysW_pays (n := keysIn lim f) _ _ fun few => ?_) fun _ _ _ => ?_)
         (by unfold keysCost; omega) fun _ g => g
       · have := snapshot_small read
         unfold keysIn; omega
-      refine Pays.charge (m := 24 * H + 160) ?_ (by omega)
+      refine Pays.within (Pays.seq (24 * H + 160) (target_pays c _ _) fun _ _ _ => ?_) (by omega) fun _ g => g
       split
       · refine Pays.ite (fun _ => Pays.fail) fun _ => ?_
         refine Pays.within (sendW_pays (H := H) (L := 0) ?_ _ (by decide) _) (Nat.le_refl _) fun _ => small
         exact fits
       · exact Pays.pure none_ (Nat.zero_le _)
     · exact Pays.throw
-  · refine args fun _ read => ?_
+  · refine args (by simp) fun _ read => ?_
     split
     · exact Pays.ite (fun _ => Pays.within (blurW_pays fits) (by omega) fun _ => small)
         fun _ => Pays.pure none_ (Nat.zero_le _)
     · exact Pays.throw
-  · refine args fun _ read => ?_
+  · refine args (by simp) fun _ read => ?_
     split
     · split
       · have cost : keysCost lim o.state f payload =
@@ -4027,11 +4204,11 @@ private theorem keyboardEventW_pays (table : Nat) {H : Nat} {o : Output lim} (fi
           exact fits
       · exact Pays.pure none_ (Nat.zero_le _)
     · exact Pays.throw
-  · refine args fun _ read => ?_
+  · refine args (by simp) fun _ read => ?_
     split
     · exact Pays.pure (none' rfl rfl) (Nat.zero_le _)
     · exact Pays.throw
-  · refine args fun _ read => ?_
+  · refine args (by simp) fun _ read => ?_
     split
     · exact Pays.ite (fun _ => Pays.fail) fun _ => Pays.pure (none' rfl rfl) (Nat.zero_le _)
     · exact Pays.throw
@@ -4046,62 +4223,65 @@ private theorem begun_less (s : State) (c : Client.State lim) :
   split <;> split
   all_goals simp [State.depart,State.blur,State.keysDown,mapSize]
 
-private theorem dispatchW_pays (table : Nat) (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
-    (payload : Option ByteArray) (now : Nat) : Pays (dispatchW table s c lookup f payload now)
-      (argsCost f + 6 * table + 80 * s.stream.held.length + 1160 + keysCost lim s f payload)
+private theorem dispatchW_pays (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+    (payload : Option ByteArray) (now : Nat) : Pays (dispatchW s c lookup f payload now)
+      (argsCost f + 6 * c.price + 80 * s.stream.held.length + 1160 + keysCost lim s f payload)
       (fun _ => True) (fun _ => 0) := by
   unfold dispatchW
   generalize big : s.stream.held.length = H
-  refine Pays.within (Pays.seq (argsCost f + 6 * table + 80 * H + 1150 + keysCost lim s f payload)
+  refine Pays.within (Pays.seq (argsCost f + 6 * c.price + 80 * H + 1150 + keysCost lim s f payload)
     (lump_pays (n := 8)) fun _ _ _ => ?_) (by omega) fun _ g => g
-  refine Pays.within (Pays.seq (argsCost f + 3 * table + 80 * H + 1130 + keysCost lim s f payload)
+  refine Pays.within (Pays.seq (argsCost f + 3 * c.price + 80 * H + 1130 + keysCost lim s f payload)
     (good := fun o : Output lim => Fits H 0 o ∧ keysCost lim o.state f payload ≤ keysCost lim s f payload)
-    (Pays.of (Nat.le_refl (3 * table + 16)) fun o ok => ?_) fun o _ begun => ?_) (by omega) fun _ g => g
-  · obtain ⟨_,same,_,q,d⟩ := beginStep_begun ok
+    (Pays.of (beginStepW_cost s c) fun o ok => ?_) fun o _ begun => ?_) (by omega) fun _ g => g
+  · rw [beginStepW_result] at ok
+    obtain ⟨_,same,_,q,d⟩ := beginStep_begun ok
     obtain ⟨a,b,m⟩ := begun_less s c
     rw [← same] at a b m
     refine ⟨⟨by omega,by unfold load; rw [q,d]; exact Nat.le_refl 0⟩,?_⟩
     unfold keysCost; omega
   obtain ⟨fits,less⟩ := begun
-  refine Pays.charge (m := argsCost f + 2 * table + 80 * H + 1110 + keysCost lim s f payload) ?_ (by omega)
+  refine Pays.charge (m := c.price + (argsCost f + 2 * c.price + 80 * H + 1110 + keysCost lim s f payload)) ?_ (by omega)
   have check {x : Count (Output lim)} {n : Nat} (h : Pays x n (fun t => load t ≤ 4 * H + 28) fun _ => 0)
-      (small : n ≤ argsCost f + 2 * table + 48 * H + 928 + keysCost lim s f payload) :
-      Pays (x >>= fun t => checkW t) (argsCost f + 2 * table + 80 * H + 1110 + keysCost lim s f payload)
+      (small : n ≤ argsCost f + 2 * c.price + 48 * H + 928 + keysCost lim s f payload) :
+      Pays (x >>= fun t => checkW t) (argsCost f + 2 * c.price + 80 * H + 1110 + keysCost lim s f payload)
         (fun _ => True) fun _ => 0 :=
     Pays.within (Pays.seq (16 * H + 120) h fun t _ g => Pays.within lump_pays (by omega) fun _ g => g) (by omega)
       fun _ g => g
-  have key := check (keyboardEventW_pays table fits c lookup f payload now) (by omega)
-  have point := check (pointerEventW_pays table fits c lookup f) (by omega)
+  have key := check (keyboardEventW_pays fits c lookup f payload now) (by omega)
+  have point := check (pointerEventW_pays fits c lookup f) (by omega)
   dsimp only
   repeat' first
     | exact Pays.fail
     | exact Pays.throw
+    | (refine Pays.seq _ (resolve_pays c _ _ (by decide)) fun _ _ _ => ?_)
     | exact key
     | exact point
     | exact Pays.pure trivial (Nat.zero_le _)
     | refine Pays.ite (fun _ => ?_) fun _ => ?_
-    | (refine Pays.within (Pays.seq (2 * table + 80 * H + 1110) (lump_pays (n := argsCost f)) fun _ _ _ => ?_)
+    | (refine Pays.within (Pays.seq (2 * c.price + 80 * H + 1110) (unpack_pays (by simp)) fun _ _ _ => ?_)
         (by omega) fun _ g => g)
-    | (refine Pays.within (Pays.seq (16 * H + 120) (capabilitiesW_pays table fits _) fun t _ g =>
+    | (refine Pays.within (Pays.seq (16 * H + 120) (capabilitiesW_pays c fits _) fun t _ g =>
         Pays.within lump_pays (by omega) fun _ g => g) (by omega) fun _ g => g)
     | split
 
 /-- The charge for every frame, whether it is accepted or refused. -/
-theorem receiveW_cost (table : Nat) (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
-    (payload : Option ByteArray) (now : Nat) : (receiveW table s c lookup f payload now).cost ≤
-      16 * f.body.size + 6 * table + 80 * s.stream.held.length + 1500 + keysCost lim s f payload := by
-  have cost : argsCost f = 8 * f.body.size + 160 := rfl
-  suffices Pays (receiveW table s c lookup f payload now) (argsCost f + 6 * table + 80 * s.stream.held.length +
+theorem receiveW_cost (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+    (payload : Option ByteArray) (now : Nat) : (receiveW s c lookup f payload now).cost ≤
+      6 * f.body.size + 6 * c.price + 80 * s.stream.held.length + 1500 + keysCost lim s f payload := by
+  have cost : argsCost f = 3 * f.body.size + 69 := rfl
+  suffices Pays (receiveW s c lookup f payload now) (argsCost f + 6 * c.price + 80 * s.stream.held.length +
       1160 + keysCost lim s f payload + (argsCost f + 8)) (fun _ => True) (fun _ => 0) from
     Nat.le_trans this.1 (by omega)
   unfold receiveW
-  exact Pays.seq (argsCost f + 8) (dispatchW_pays table s c lookup f payload now) fun _ _ _ =>
-    Pays.charge (m := 0) (Pays.pure trivial (Nat.le_refl _)) (Nat.le_refl _)
+  exact Pays.seq (argsCost f + 8) (dispatchW_pays s c lookup f payload now) fun _ _ _ =>
+    Pays.within (Pays.seq 0 (Pays.of (good := fun _ => True) (stampW_cost ..) fun _ _ => trivial) fun _ _ _ =>
+      Pays.pure trivial (Nat.le_refl _)) (Nat.le_refl _) fun _ g => g
 
 /-- A frame with a header that is not allowed is refused at once, whatever its size. -/
-theorem receiveW_early {table : Nat} {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+theorem receiveW_early {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
     {payload : Option ByteArray} {now : Nat} (bad : ¬ f.header.Valid lim) :
-    (receiveW table s c lookup f payload now).cost ≤ 8 := by
+    (receiveW s c lookup f payload now).cost ≤ 8 := by
   unfold receiveW dispatchW
   cases h : f.header.check lim 0 with
   | ok => exact absurd ((Frame.Header.check_iff ..).mp h) bad
@@ -4255,12 +4435,12 @@ theorem bindSeat_small {r : Registry.State lim} {o : Output lim} (ok : bindSeat 
   exact ⟨List.nodup_nil,by change (∅ : Std.TreeMap UInt32 Unit).size ≤ _; simp,nofun⟩
 
 /-- For a small seat the charge of a frame is explicit in the frame, the bytes of a keymap, the limits and the
-price `table` alone. -/
-theorem State.Small.cost {s : State} (h : s.Small lim) (table : Nat) (c : Client.State lim) (lookup : Lookup)
+price of the tables, which the limits bound (`Client.State.price_le`). -/
+theorem State.Small.cost {s : State} (h : s.Small lim) (c : Client.State lim) (lookup : Lookup)
     (f : Frame) (payload : Option ByteArray) (now : Nat) :
-    (Work.receiveW table s c lookup f payload now).cost ≤ 16 * f.body.size + 6 * table + 31000 +
+    (Work.receiveW s c lookup f payload now).cost ≤ 6 * f.body.size + 6 * c.price + 31000 +
       Work.keysIn lim f * (2 * Work.keysIn lim f + 8) + Work.keymapCost lim payload + 2 * lim.eventQueue := by
-  have cost := Work.receiveW_cost table s c lookup f payload now
+  have cost := Work.receiveW_cost s c lookup f payload now
   have held : s.stream.held.length ≤ 256 := by
     have distinct : (s.stream.held.map UInt8.toNat).Nodup :=
       List.Pairwise.map _ (fun a b ne e => ne (UInt8.toNat_inj.mp e)) h.1

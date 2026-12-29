@@ -2,6 +2,14 @@
 
 ## Not released yet
 
+* **Linux, aarch64:** `App.runSealed` starts a restricted program in a sandbox made of Landlock and seccomp, by the
+  launcher `c/lgtk_launch.c`. `scripts/restricted-hello.sh` does it for the greeting.
+  [What it does and does not enforce](docs/restricted-linux.md). `scripts/test-restricted.sh` attacks it.
+  `scripts/profile-evidence.py` records a pinned installation and refuses every other set.
+* **X11:** `App.runRestricted` and `Driver.runRestricted` take `native`, which can pin the display and the
+  authority file of a restricted program. A start outside it ends before either is opened. For a host with its
+  own `XHost.Ops`: `display` and `credentials` now get an operation of a checked plan, and the new optional
+  `authorityEnvironment` says what the environment holds about the authority file.
 * **Windows:** a program opens one window on Windows 10 and 11, x86-64, from the same source. It has the
   clipboard, file drops, file dialogs, full screen, screens of any scale, dead keys, input methods, screen
   readers through UI Automation, and sound through WASAPI. Dark mode, contrast, reduced motion and text size

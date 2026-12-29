@@ -5,6 +5,9 @@ import LeanGtk.App.Restricted
 
 Each call runs one message budget. The host owns display presentation,
 scheduling and interpretation of operations. See docs/embedding.md.
+
+A session keeps the commands that wait and the user activations between two calls. So `Session.step` and
+`startChecked` ask `Runtime.permit` before they keep a turn (§4.1 S-7, review/PLAN.md §7b).
 -/
 
 namespace LeanGtk.Embed
@@ -109,9 +112,21 @@ structure Session (σ μ ε ρ : Type) (lim : Limits) where
   deferred : List (Cmd μ ε)
   /-- Work left from the last input. While there is some, only `Input.resume` is accepted. -/
   pending : Option (HostInput μ ρ)
+  /-- The host has got the exit code, or it has said that the window or its connection is gone. No turn is
+  refused for a limit then. -/
+  private over : Bool := false
+  /-- The number and the text bytes of `deferred`. Only what is added or decided is counted. -/
+  private weight : Runtime.Weight deferred := .count _
+
+/-- The program has given its exit code, or the host has submitted `closed` or `disconnected` for the window.
+The limits hold until then. -/
+def Session.ended (s : Session σ μ ε ρ lim) : Bool := s.over
 
 /-- True precisely when the next input must be a resume. -/
 def Session.more (s : Session σ μ ε ρ lim) : Bool := s.pending.isSome
+
+/-- The messages that found no room in the queue. The next turn brings them back. -/
+def Session.leftover (s : Session σ μ ε ρ lim) : List (Host.Pending μ) := HostInput.leftover s.pending
 
 /-- Reject out-of-order calls before changing the runtime. The caller keeps
 the original input on error and may resubmit it after draining. -/
@@ -130,16 +145,30 @@ def Session.select (s : Session σ μ ε ρ lim) (input : Input μ ρ) : Result 
   | none,.appearance value => .ok (.appearance value)
   | none,.scale value => .ok (.scale value)
 
-private def pack (program : Program σ μ ε ρ)
-    (result : Runtime.State σ μ lim × HostOutput μ ε) : Session σ μ ε ρ lim × Batch μ ε :=
-  let (state,out) := result
-  (⟨program,state,out.retryCommands,Runtime.continuation state out⟩, batch out)
+private def pack (program : Program σ μ ε ρ) (over : Bool) (state : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (weight : Runtime.Weight out.retryCommands) : Session σ μ ε ρ lim × Batch μ ε :=
+  ({program,state,deferred := out.retryCommands,pending := Runtime.continuation state out,over,weight},
+    batch out)
 
 /-- Transfer a fresh model and initial commands to an ordinary single-window
-session. This entry point deliberately never evaluates program.init. -/
+session. This entry point deliberately never evaluates program.init.
+
+It has no way to refuse, so it does not check how much the commands ask for. If they are over a limit, every
+later step is refused until the end. `startChecked` says so at once. -/
 def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (model : σ)
     (commands : List (Cmd μ ε) := []) : Session σ μ ε ρ lim × Batch μ ε :=
-  pack p (Runtime.startOwned p cfg model commands)
+  let result := Runtime.startOwned p cfg model commands
+  pack p result.2.exit.isSome result.1 result.2 (.count _)
+
+/-- `start`, if the commands stay within the limits, and otherwise the limit error of `Session.step`. Then there
+is no session, and nothing was handed to the host. -/
+def startChecked (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (model : σ)
+    (commands : List (Cmd μ ε) := []) : Result (Session σ μ ε ρ lim × Batch μ ε) :=
+  let result := Runtime.startOwned p cfg model commands
+  let weight := .count _
+  match Runtime.permit false result.1 result.2 weight with
+  | .error e => .error e
+  | .ok () => .ok (pack p result.2.exit.isSome result.1 result.2 weight)
 
 /-- Embedding refuses a restricted application, whatever the profile grants. In a session the host answers
 `Op.clipboardRead` with a message of its own, and nothing ties this message to a grant or to the text that was
@@ -150,12 +179,58 @@ def startRestricted (_profile : Windows.Restricted.Profile) (_p : Program σ μ 
     Result (Session σ μ ε ρ lim × Batch μ ε) :=
   .error (.unsupported "a restricted application cannot be embedded")
 
+/-- What the limits say to the turn for this input. `Session.step` asks once and keeps the result of the turn.
+This is the same question for a statement. -/
+def Session.verdict (s : Session σ μ ε ρ lim) (next : HostInput μ ρ) : Result Unit :=
+  let result := Runtime.step s.program s.state next s.deferred
+  Runtime.permit (s.ended || next.lost) result.1 result.2
+
 /-- Process one input or continuation and return the next host transaction.
-A command blocked on capacity is retried on every subsequent step. -/
+A command blocked on capacity is retried on every subsequent step.
+
+A turn over a limit is an error: its commands and those that wait are more than `Limits.commands` or have more
+than `Limits.commandBytes` bytes of text, or the window has more than `Limits.activations` live user actions.
+Or more than `Limits.nodes` messages found no room in the queue, or the subscriptions count more than that
+(`Sub.total`). Nothing of such a turn is kept or handed out, and the host still has the old session. The turn with the exit
+code is never refused, and neither is any turn after that or once the window is gone. -/
 def Session.step (s : Session σ μ ε ρ lim) (input : Input μ ρ) :
     Result (Session σ μ ε ρ lim × Batch μ ε) :=
   match s.select input with
   | .error e => .error e
-  | .ok next => .ok (pack s.program (Runtime.step s.program s.state next s.deferred))
+  | .ok next =>
+    let result := Runtime.step s.program s.state next s.deferred
+    let over := s.over || next.lost
+    let weight := s.weight.next (Runtime.step_balanced .ordinary s.program s.state next s.deferred)
+    match Runtime.permit over result.1 result.2 weight with
+    | .error e => .error e
+    | .ok () => .ok (pack s.program (over || result.2.exit.isSome) result.1 result.2 weight)
+
+/-- `Session.step` in three questions: the order of the calls, the limits, and then the turn. -/
+theorem Session.step_eq (s : Session σ μ ε ρ lim) (input : Input μ ρ) :
+    s.step input = (s.select input).bind fun next => (s.verdict next).bind fun _ =>
+      let result := Runtime.step s.program s.state next s.deferred
+      .ok ({
+        program := s.program,state := result.1,deferred := result.2.retryCommands
+        pending := Runtime.continuation result.1 result.2
+        over := s.ended || next.lost || result.2.exit.isSome}, batch result.2) := by
+  unfold step
+  cases s.select input with
+  | error => rfl
+  | ok next =>
+    dsimp only [Except.bind,verdict,ended,pack,Runtime.step]
+    rw [Subsingleton.elim (s.weight.next _) (.count _)]
+    generalize Runtime.permit (s.over || next.lost) _ _ (.count _) = answer
+    cases answer <;> rfl
+
+/-- `startChecked` is `start` with the same question. -/
+theorem startChecked_eq (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (model : σ)
+    (commands : List (Cmd μ ε)) :
+    startChecked p cfg model commands =
+      (Runtime.permit false (Runtime.startOwned p cfg model commands).1
+        (Runtime.startOwned p cfg model commands).2).bind fun _ => .ok (start p cfg model commands) := by
+  unfold startChecked start
+  dsimp only
+  generalize Runtime.permit false _ _ (.count _) = answer
+  cases answer <;> rfl
 
 end LeanGtk.Embed

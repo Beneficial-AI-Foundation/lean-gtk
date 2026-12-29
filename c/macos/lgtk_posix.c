@@ -6,10 +6,8 @@
 #include <fcntl.h>
 #include <sys/select.h>
 
-LEAN_EXPORT lean_obj_res lgtk_connect(b_lean_obj_arg path) {
+static lean_obj_res open_local(const uint8_t *name, size_t len) {
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
-    const uint8_t *name = lean_sarray_cptr(path);
-    size_t len = lean_sarray_size(path);
     if (!len || len > sizeof(addr.sun_path))
         return failure("local socket path", ENAMETOOLONG);
     if (name[0] == 0) return failure("abstract socket unavailable", EAFNOSUPPORT);

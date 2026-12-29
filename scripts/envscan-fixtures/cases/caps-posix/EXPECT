@@ -1,4 +1,6 @@
 envscan
 --caps --olean-dir @OUT@ --host LeanGtk.Driver.Posix
 LeanGtk.Driver.Posix.otherConnect (LeanGtk.Driver.Posix): unapproved extern
+LeanGtk.Driver.Posix.otherDisplay (LeanGtk.Driver.Posix): unapproved extern
 LeanGtk.Driver.Posix.ambientBus (LeanGtk.Driver.Posix): calls IO.getEnv
+, 3 violation(s)

@@ -85,14 +85,14 @@ int main(void) {
     r = lgtk_win_lean_open(100, 100, title);
     expect("open", lean_io_result_is_ok(r));
     lean_dec(r);
-    /* The geometry: some 128 bytes, tag 1. */
+    /* The geometry: some 136 bytes, tag 1. */
     uint32_t w = 0, h = 0;
     r = lgtk_win_lean_next(2000000000u);
     expect("next", lean_io_result_is_ok(r) && !lean_is_scalar(lean_io_result_get_value(r)));
     if (!failures) {
         lean_object *record = lean_ctor_get(lean_io_result_get_value(r), 0);
         const uint32_t *fields = (const uint32_t *)lean_sarray_cptr(record);
-        expect("record", lean_sarray_size(record) == 128 && fields[0] == 1);
+        expect("record", lean_sarray_size(record) == 136 && fields[0] == 1);
         w = fields[4];
         h = fields[5];
     }

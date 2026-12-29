@@ -1,3 +1,6 @@
+import LeanGtk.Backend.Mac.AxWork
+import LeanGtk.Backend.Mac.PasteboardWork
+import LeanGtk.Backend.Mac.ServiceWork
 import LeanGtk.Backend.Mac.TransferHistory
 
 /-! # The readers of the macOS transfers (Plan.md §4.8 C-1, §4.10 B-1, B-6; docs/readers-mac.md)
@@ -153,7 +156,7 @@ the limit. (2) Any other record that is no notice about files is kept for the wi
 are, and the loop goes on exactly if it had gone on without it. (3) When everything before it is done, the next
 turn gives the record to the window in one step. An error of that step ends the run. Otherwise the new
 window is the result of the step, the record is gone, and all refusals of the step are counted. After merged
-input the window is one whose secure actions wait again. -/
+input, and before a press that was made too early, the window is one whose secure actions wait again. -/
 def mac_record_delivered : Prop :=
   ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : Loop.State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
       (record : ByteArray),
@@ -167,7 +170,8 @@ def mac_record_delivered : Prop :=
         (resume (some record) sample).isOk = (resume none sample).isOk)) ∧
     ∀ sample out, s.listens sample b out → s.staging = some record →
       ∃ next, s.plan sample = .ok (.advance next) ∧
-        ∃ receiver, (receiver = b ∨ (s.merged = true ∧ receiver = b.interrupted)) ∧
+        ∃ receiver, (receiver = b ∨
+            ((s.merged = true ∨ b.late (.display record) = true) ∧ receiver = b.interrupted)) ∧
           (∀ e, Backend.step receiver (.display record) = .error e → next = .error e) ∧
           ∀ n, next = .ok n → ∃ r, Backend.step receiver (.display record) = .ok r ∧ n.session? = some r ∧
             n.staging = none ∧ s.stats.refused + r.1.refused.length ≤ n.stats.refused
@@ -238,5 +242,41 @@ def mac_transfer_time : Prop :=
         driver.expected s w = none ∧ after = .ok (.ok (.inr (tail.counted
           (if b.services.pasteboard then Cmd.denied else .unsupported "AppKit pasteboard")))) u) ∧
     s.reading = false
+
+/-- PRIMARY SPEC
+B-1. The work of reading an answer of the pasteboard is bounded for every sequence of bytes, whether it is accepted or
+refused. `decodeW` and `receiveW` are the readers with a count in them, and give the same result or the same error.
+One unit is one byte that is looked at or copied, one field, or one check. (1) A reply above a limit of the program or
+of the project is refused after two units, before any byte is read; any other costs at most its bytes and 18. (2) With
+the check of the encoding and the characters of a text, the slot does at most three units for each byte and 25. What the
+application does with the text is not counted. -/
+def mac_pasteboard_work : Prop :=
+  ∀ (lim : Limits) (b : ByteArray),
+    ((Transfer.decodeW lim b).result = Transfer.decode lim b ∧ (Transfer.decodeW lim b).cost ≤ b.size + 18 ∧
+      (b.size > lim.displayReply ∨ b.size > Limits.default.displayReply → (Transfer.decodeW lim b).cost = 2)) ∧
+    ∀ (μ : Type) (s : Pasteboard.State μ lim),
+      (s.receiveW b).result = s.receive b ∧ (s.receiveW b).cost ≤ 3*b.size + 25
+
+/-- PRIMARY SPEC
+B-1. The work of reading a record of the window (a menu choice, the settings of the system, full screen, About, and
+also a pinch and ordinary input) is at most 520 units, for every sequence of bytes, whether it is accepted or refused.
+Bytes that are not 128 are refused after one unit. `decodeW` is the reader with a count in it, and gives the same input
+or the same error. The units are those of `mac_pasteboard_work`. Building the only valid record of a choice and
+comparing it are counted byte by byte. -/
+def mac_service_work : Prop :=
+  ∀ (lim : Limits) (b : ByteArray), (Service.decodeW lim b).result = Service.decode lim b ∧
+    (Service.decodeW lim b).cost ≤ 520 ∧ (b.size ≠ 128 → (Service.decodeW lim b).cost = 1)
+
+/-- PRIMARY SPEC
+B-1. The work of reading an action of assistive technology is bounded for every sequence of bytes, whether it is
+accepted or refused: an action above a limit of the program or of the project is refused after two units, before any
+byte is read, and any other costs at most three units for each byte and 16. `Request.decodeW` is the reader with a count
+in it, and gives the same request or the same error. The units are those of `mac_pasteboard_work`; a value is counted
+when it is copied, for its encoding and for the search for NUL. The window reads each action twice, once for its
+revision and once to deliver it. -/
+def mac_ax_request_work : Prop :=
+  ∀ (lim : Limits) (b : ByteArray), (Ax.Request.decodeW lim b).result = Ax.Request.decode lim b ∧
+    (Ax.Request.decodeW lim b).cost ≤ 3*b.size + 16 ∧
+    (b.size > lim.displayReply ∨ b.size > Limits.default.displayReply → (Ax.Request.decodeW lim b).cost = 2)
 
 end LeanGtk.Spec

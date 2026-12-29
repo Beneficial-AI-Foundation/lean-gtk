@@ -125,6 +125,18 @@ def State.project? (s : State) (o : Owner) (p : Program σ μ ε ρ)
   let scene := fun m => single o.key ((s.select o p m lim scale).toOption.join)
   s.deliver o {p with scene}
 
+/-- No list of a reconciliation is longer than the declaration, or, for the closed windows, than the roster
+of before. -/
+theorem reconcile_count (s : State) (ws : WindowSet μ) (c : Changes) :
+    let d := reconcile s ws c
+    d.state.order.length ≤ ws.windows.length ∧ d.slots.length ≤ ws.windows.length ∧
+      d.added.length ≤ ws.windows.length ∧ d.removed.length ≤ s.order.length := by
+  have order : (advance s ws c).order.length ≤ ws.windows.length :=
+    Nat.le_trans (List.length_filter_le _ _) (by simp)
+  exact ⟨order,List.length_filterMap_le _ _,
+    Nat.le_trans (List.length_filter_le _ _) (Nat.le_trans (List.length_filterMap_le _ _) order),
+    Nat.le_trans (List.length_filter_le _ _) (List.length_filterMap_le _ _)⟩
+
 /-- Neither reordering nor filtering can give an active key two slots. -/
 theorem advance_unique (s : State) (ws : WindowSet μ) (c : Changes) :
     (advance s ws c).order.Nodup :=

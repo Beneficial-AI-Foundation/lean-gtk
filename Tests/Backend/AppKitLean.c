@@ -3,6 +3,7 @@
 #include "lgtk_appkit.h"
 #include <lean/lean.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -248,9 +249,29 @@ static int transfers(void) {
     return 0;
 }
 
+/* The time of an event, at the ends of what fits. UBSan sees a conversion that does not. */
+static int stamps(void) {
+    static const struct { double seconds; uint32_t stamped, stamp; } tries[] = {
+        {0.0, 2, 0}, {-0.0, 2, 0}, {-1.0, 2, 0}, {-INFINITY, 2, 0}, {INFINITY, 2, 0}, {NAN, 2, 0},
+        {1e300, 2, 0}, {1.7976931348623157e308, 2, 0}, {9007199254740.992, 2, 0}, {1e16, 2, 0},
+        {0.0005, 1, 0}, {0.0015, 1, 1}, {1.0, 1, 1000}, {12.3456, 1, 12345},
+        /* The wrap after 49.7 days, and the last whole number. */
+        {4294967.2955, 1, UINT32_MAX}, {4294967.2965, 1, 0}, {4294968.2965, 1, 1000}, {9007199254740.990, 1, UINT32_MAX - 1}
+    };
+    for (size_t i = 0; i < sizeof tries / sizeof *tries; ++i) {
+        lgtk_mac_event e = {.tag = LGTK_MAC_MOVE, .x = 5, .stamped = 77, .stamp = 88};
+        lgtk_mac_stamp(tries[i].seconds, &e);
+        if (e.stamped != tries[i].stamped || e.stamp != tries[i].stamp || e.x != 5 || e.precise || e.text[0]) {
+            fprintf(stderr, "time %zu: %u %u\n", i, e.stamped, e.stamp);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(void) {
     lean_initialize_runtime_module();
-    CHECK(menus() == 0 && trees() == 0 && transfers() == 0);
+    CHECK(menus() == 0 && trees() == 0 && transfers() == 0 && stamps());
     lean_object *lengthy = lean_alloc_string(LGTK_MAC_TITLE_BYTES + 2, LGTK_MAC_TITLE_BYTES + 2,
                                              LGTK_MAC_TITLE_BYTES + 1);
     memset((char *)lean_string_cstr(lengthy), 'a', LGTK_MAC_TITLE_BYTES + 1);

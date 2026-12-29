@@ -5,8 +5,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <inttypes.h>
 #include <poll.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -20,6 +22,24 @@ static lean_obj_res failure(const char *what, int code) {
 
 static int retry(int code) {
     return code == EAGAIN || code == EWOULDBLOCK || code == EINTR;
+}
+
+/* Each platform has its own: a connected stream socket, nonblocking and closed on exec, for the
+   len bytes of an address. An error leaves no descriptor. An interrupted connect is an error too:
+   a nonblocking one does not wait, so there is nothing to resume. */
+static lean_obj_res open_local(const uint8_t *name, size_t len);
+
+/* The caller picks a number and can reach nothing but the socket of that display. */
+#define LGTK_DISPLAY "/tmp/.X11-unix/X"
+LEAN_EXPORT lean_obj_res lgtk_connect_display(uint32_t number) {
+    char name[sizeof(LGTK_DISPLAY) + 10]; /* a uint32_t has at most ten digits */
+    _Static_assert(sizeof(name) <= sizeof(((struct sockaddr_un *)0)->sun_path), "display path");
+    int len = snprintf(name, sizeof(name), LGTK_DISPLAY "%" PRIu32, number);
+    return open_local((const uint8_t *)name, len < 0 ? 0 : (size_t)len + 1);
+}
+
+LEAN_EXPORT lean_obj_res lgtk_connect(b_lean_obj_arg path) {
+    return open_local(lean_sarray_cptr(path), lean_sarray_size(path));
 }
 
 LEAN_EXPORT lean_obj_res lgtk_close(uint32_t fd) {

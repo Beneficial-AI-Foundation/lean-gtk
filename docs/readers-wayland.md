@@ -259,8 +259,17 @@ C code returns the bytes of the file stays an assumption, covered by the C tests
 ## Work
 
 **Proved since this was written:** `wayland_keymap_work` and `seat_event_work` in
-`Spec/Stability/WaylandInputReaders.lean`. Both take `table`, the price of one operation on the object and
-window tables of the client, as an assumption, and `Arguments.unpack` is charged by size (row 8b.tables).
+`Spec/Stability/WaylandInputReaders.lean`, and beside them `wayland_arguments_work` and
+`wayland_tables_work`. `seat_event_work` has no assumption about the client any more:
+
+* `Arguments.unpackW` counts `Arguments.unpack`: 3 units for each byte of the body, 10 for each argument, 19 more.
+* The table of objects has at most `nodes` entries and the client at most `eventQueue` windows. Both bounds are
+  proof fields of the private structures, so they hold for each value and cost nothing at run time.
+* One operation on the table of objects visits at most three paths of the tree (`Core/TreeWork.lean`).
+  `Client.State.presentable` also passes once over the windows. The sum is `Client.State.price`.
+* The caller's `lookup` is a call of one unit. In a session it is a constant function. A caller with a search in it
+  has to add that search. Opening and closing a window are not counted.
+
 The text below is the state before that.
 
 Quantities, not proved: a frame has at most 65,532 bytes. `enter` inserts at most

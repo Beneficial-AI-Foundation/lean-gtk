@@ -58,42 +58,70 @@ def transcript (entries : List (Entry σ μ ε ρ lim)) :=
 def writes (entries : List (Entry σ μ ε ρ lim)) (text : Option String) :=
   entries.foldl (fun old e => clipboardAfter old e.output.records) text
 
-/-- A successful return, or the exact exhausted prefix with a further
-continuation still pending. Exhaustion returns no machine. -/
-def Ended (fuel : Nat) (steps : Array (Step μ ε)) (text : Option String)
+/-- Whether the end has come after these budgets: the exit code is out, or it had come before. -/
+def closed (entries : List (Entry σ μ ε ρ lim)) (over : Bool) : Bool :=
+  entries.foldl (fun old e => old || e.output.exit.isSome) over
+
+/-- A successful return with everything that it keeps within the limits, or the exact exhausted prefix with a
+further continuation still pending, or a budget that the limits refuse. The last two return no machine. -/
+def Ended (fuel : Nat) (steps : Array (Step μ ε)) (text : Option String) (over : Bool)
     (tail : List (Entry σ μ ε ρ lim)) (final : Runtime.State σ μ lim × HostOutput μ ε)
     (result : Result (Machine σ μ ε lim)) : Prop :=
   tail.length ≤ fuel ∧
     ((Runtime.continuation (ρ := ρ) final.1 final.2 = none ∧
-      result = .ok ⟨final.1,final.2.retryCommands,steps ++ (transcript tail).toArray,writes tail text⟩) ∨
+      result = .ok ⟨final.1,final.2.retryCommands,steps ++ (transcript tail).toArray,writes tail text,
+        closed tail over⟩ ∧ (closed tail over = false → Runtime.Fits final.1 final.2.retryCommands [])) ∨
      (tail.length = fuel ∧ (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true ∧
-       result = .error (exhausted lim)))
+       result = .error (exhausted lim)) ∨
+     (closed tail over = false ∧
+       ∃ e, Runtime.allow final.1 final.2 = .error e ∧ result = .error e))
 
 theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
     (first : Runtime.State σ μ lim × HostOutput μ ε) (steps : Array (Step μ ε))
-    (text : Option String) (fuel : Nat) :
+    (text : Option String) (over : Bool) (fuel : Nat) :
     ∃ tail final, Tail p mode first tail final ∧
-      Ended fuel steps text tail final (drain mode p fuel first steps text) := by
-  induction fuel generalizing first steps text with
+      Ended fuel steps text (over || first.2.exit.isSome) tail final
+        (drain mode p fuel first steps text over) := by
+  induction fuel generalizing first steps text over with
   | zero =>
     rw [drain]
-    cases eq : Runtime.continuation (ρ := ρ) first.1 first.2 with
-    | none => exact ⟨[],first,.stop,Nat.le_refl _,.inl ⟨eq,by simp [transcript,writes]⟩⟩
-    | some event => exact ⟨[],first,.stop,Nat.le_refl _,.inr ⟨rfl,by rw [eq]; rfl,rfl⟩⟩
+    cases asked : Runtime.permit over first.1 first.2 with
+    | error e =>
+      obtain ⟨more,rfl,failed⟩ := Runtime.permit_error asked
+      exact ⟨[],first,.stop,Nat.le_refl _,.inr (.inr ⟨by simp [closed,more],e,failed,rfl⟩)⟩
+    | ok =>
+      cases eq : Runtime.continuation (ρ := ρ) first.1 first.2 with
+      | none =>
+        refine ⟨[],first,.stop,Nat.le_refl _,.inl ⟨eq,by simp [transcript,writes,closed],fun live => ?_⟩⟩
+        simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
+          Option.isNone_iff_eq_none] at live
+        exact (Runtime.permit_fits asked live.2 live.1).drained
+      | some event => exact ⟨[],first,.stop,Nat.le_refl _,.inr (.inl ⟨rfl,by rw [eq]; rfl,rfl⟩)⟩
   | succ n ih =>
     rw [drain]
-    cases eq : Runtime.continuation (ρ := ρ) first.1 first.2 with
-    | none => exact ⟨[],first,.stop,Nat.zero_le _,.inl ⟨eq,by simp [transcript,writes]⟩⟩
-    | some event =>
-      let next := Runtime.stepWith mode p first.1 event first.2.retryCommands
-      obtain ⟨tail,final,h,bound,done | fail⟩ := ih next (steps.push (observe next.1 next.2))
-        (clipboardAfter text next.2.records)
-      · refine ⟨⟨first.1,event,first.2.retryCommands,next.1,next.2⟩ :: tail,final,.more eq rfl h,Nat.succ_le_succ bound,.inl ⟨done.1,?_⟩⟩
-        refine done.2.trans ?_
-        simp [transcript,writes,-Array.append_singleton,Array.push_eq_append,Array.append_assoc]
-      · exact ⟨_ :: tail,final,.more eq rfl h,Nat.succ_le_succ bound,
-          .inr ⟨congrArg Nat.succ fail.1,fail.2⟩⟩
-
+    cases asked : Runtime.permit over first.1 first.2 with
+    | error e =>
+      obtain ⟨more,rfl,failed⟩ := Runtime.permit_error asked
+      exact ⟨[],first,.stop,Nat.zero_le _,.inr (.inr ⟨by simp [closed,more],e,failed,rfl⟩)⟩
+    | ok =>
+      cases eq : Runtime.continuation (ρ := ρ) first.1 first.2 with
+      | none =>
+        refine ⟨[],first,.stop,Nat.zero_le _,.inl ⟨eq,by simp [transcript,writes,closed],fun live => ?_⟩⟩
+        simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
+          Option.isNone_iff_eq_none] at live
+        exact (Runtime.permit_fits asked live.2 live.1).drained
+      | some event =>
+        let next := Runtime.stepWith mode p first.1 event first.2.retryCommands
+        obtain ⟨tail,final,h,bound,done | fail | refused⟩ := ih next (steps.push (observe next.1 next.2))
+          (clipboardAfter text next.2.records) (over || first.2.exit.isSome)
+        · refine ⟨⟨first.1,event,first.2.retryCommands,next.1,next.2⟩ :: tail,final,.more eq rfl h,
+            Nat.succ_le_succ bound,.inl ⟨done.1,?_,done.2.2⟩⟩
+          refine done.2.1.trans ?_
+          simp [transcript,writes,closed,-Array.append_singleton,Array.push_eq_append,Array.append_assoc]
+        · exact ⟨_ :: tail,final,.more eq rfl h,Nat.succ_le_succ bound,
+            .inr (.inl ⟨congrArg Nat.succ fail.1,fail.2⟩)⟩
+        · exact ⟨⟨first.1,event,first.2.retryCommands,next.1,next.2⟩ :: tail,final,.more eq rfl h,
+            Nat.succ_le_succ bound,.inr (.inr refused)⟩
 
 /-- An actual returned machine with a transcript ending at this call.
 The caller may replace virtual clipboard contents before the next call. -/
@@ -110,7 +138,7 @@ theorem send_fragment (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
     let next := Runtime.stepWith mode p m.state i m.pending
     ∃ tail final, Tail p mode next tail final ∧
       Ended lim.eventQueue #[observe next.1 next.2] (clipboardAfter m.clipboard next.2.records)
-        tail final (send p m i mode) := by
+        (m.ended || i.lost || next.2.exit.isSome) tail final (send p m i mode) := by
   rw [send_eq]
   exact drain_history ..
 
@@ -122,21 +150,22 @@ theorem send_aligned {m next : Machine σ μ ε lim} {actions : List Activation.
       tail.flatMap (Entry.actions (σ := σ) (ε := ε) (ρ := ρ) (lim := lim))) ∧
       Tail p mode (Runtime.stepWith mode p m.state i m.pending) tail
         (next.state,last) ∧ Runtime.continuation (ρ := ρ) next.state last = none := by
-  obtain ⟨tail,final,h,_,⟨idle,done⟩ | ⟨_,_,bad⟩⟩ := send_fragment p mode m i
+  obtain ⟨tail,final,h,_,⟨idle,done,_⟩ | ⟨_,_,bad⟩ | ⟨_,_,_,bad⟩⟩ := send_fragment p mode m i
   · rw [ok] at done
     cases done
     exact ⟨tail,final.2,h.aligned (prior.step (cs := m.pending) rfl),h,idle⟩
-  · rw [ok] at bad
+  all_goals
+    rw [ok] at bad
     contradiction
 
 private theorem round_ok {head : Entry σ μ ε ρ lim} {m : Machine σ μ ε lim}
-    {text : Option String} (initial : Run p cfg mode p.init.1 p.init.2 head.result head.output
-      (pre ++ [head])) (ok : roundFrom mode p (head.result,head.output) text = .ok m) :
+    {text : Option String} {over : Bool} (initial : Run p cfg mode p.init.1 p.init.2 head.result head.output
+      (pre ++ [head])) (ok : roundFrom mode p (head.result,head.output) text over = .ok m) :
     ∃ batch, Ready p cfg mode m (pre ++ batch) ∧ m.steps.toList = transcript batch ∧
       m.clipboard = writes batch text := by
-  obtain ⟨tail,final,h,_,⟨idle,done⟩ | ⟨_,_,bad⟩⟩ := drain_history p mode
+  obtain ⟨tail,final,h,_,⟨idle,done,_⟩ | ⟨_,_,bad⟩ | ⟨_,_,_,bad⟩⟩ := drain_history p mode
     (head.result,head.output) #[observe head.result head.output]
-    (clipboardAfter text head.output.records) lim.eventQueue
+    (clipboardAfter text head.output.records) over lim.eventQueue
   · unfold roundFrom at ok
     rw [ok] at done
     cases done
@@ -145,7 +174,22 @@ private theorem round_ok {head : Entry σ μ ε ρ lim} {m : Machine σ μ ε li
     have steps : (#[observe head.result head.output] ++ (transcript tail).toArray).toList =
         transcript (head :: tail) := by simp [transcript]
     exact ⟨head :: tail,⟨final.2,pre,_,run,idle,rfl,rfl,steps⟩,steps,rfl⟩
-  · unfold roundFrom at ok
+  all_goals
+    unfold roundFrom at ok
+    rw [ok] at bad
+    contradiction
+
+/-- A machine that a round returns keeps no more than the limits allow, until the end. -/
+theorem round_fits {text : Option String} {over : Bool} {m : Machine σ μ ε lim}
+    (ok : roundFrom mode p first text over = .ok m) (live : m.ended = false) :
+    Runtime.Fits m.state m.pending [] := by
+  unfold roundFrom at ok
+  obtain ⟨tail,final,_,_,⟨_,done,fits⟩ | ⟨_,_,bad⟩ | ⟨_,_,_,bad⟩⟩ := drain_history p mode first
+    #[observe first.1 first.2] (clipboardAfter text first.2.records) over lim.eventQueue
+  · rw [ok] at done
+    cases done
+    exact fits live
+  all_goals
     rw [ok] at bad
     contradiction
 
@@ -172,20 +216,26 @@ theorem send_history {m next : Machine σ μ ε lim} {i : HostInput μ ρ}
     exact prior.step (.inl idle) rfl) ok
 
 
-/-- Exhaustion follows exactly the permitted continuations and leaves a
-real pending continuation. Applies to both start_eq and send_eq. -/
-theorem exhausted_history {text : Option String} {err : Error}
-    (failed : roundFrom mode p first text = .error err) :
-    err = exhausted lim ∧ ∃ tail final, Tail p mode first tail final ∧
-      tail.length = lim.eventQueue ∧ (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true := by
+/-- Why a round fails. Exhaustion follows exactly the permitted continuations and leaves a
+real pending continuation. The other reason is a budget that the limits refuse. Applies to both start_eq
+and send_eq. -/
+theorem exhausted_history {text : Option String} {over : Bool} {err : Error}
+    (failed : roundFrom mode p first text over = .error err) :
+    ∃ tail final, Tail p mode first tail final ∧
+      (err = exhausted lim ∧ tail.length = lim.eventQueue ∧
+          (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true ∨
+        tail.length ≤ lim.eventQueue ∧ Runtime.allow final.1 final.2 = .error err) := by
   unfold roundFrom at failed
-  obtain ⟨tail,final,h,_,⟨_,done⟩ | ⟨count,pending,bad⟩⟩ :=
+  obtain ⟨tail,final,h,size,⟨_,done,_⟩ | ⟨count,pending,bad⟩ | ⟨_,e,refused,bad⟩⟩ :=
     drain_history p mode first #[observe first.1 first.2]
-      (clipboardAfter text first.2.records) lim.eventQueue
+      (clipboardAfter text first.2.records) over lim.eventQueue
   · rw [failed] at done
     contradiction
-  rw [failed] at bad
-  exact ⟨Except.error.inj bad,tail,final,h,count,pending⟩
+  · rw [failed] at bad
+    exact ⟨tail,final,h,.inl ⟨Except.error.inj bad,count,pending⟩⟩
+  · rw [failed] at bad
+    cases bad
+    exact ⟨tail,final,h,.inr ⟨size,refused⟩⟩
 
 /-- An absent paste leaves the script unchanged. A present paste appends
 the steps generated by precisely the ticket and virtual text in paste?. -/
@@ -239,15 +289,27 @@ def Exhaustion (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : R
     Run p cfg mode p.init.1 p.init.2 final.1 final.2 (pre ++ tail) ∧
     (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true
 
-private theorem ran_out {text : Option String} {err : Error}
+/-- On this failure the limits refused the turn of the last budget. No machine is returned, and the caller
+still has the one from before. -/
+def Refusal (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (err : Error) : Prop :=
+  ∃ (first : Runtime.State σ μ lim × HostOutput μ ε), ∃ pre tail final,
+    Run p cfg mode p.init.1 p.init.2 first.1 first.2 pre ∧
+    Tail p mode first tail final ∧ tail.length ≤ lim.eventQueue ∧
+    Run p cfg mode p.init.1 p.init.2 final.1 final.2 (pre ++ tail) ∧
+    Runtime.allow final.1 final.2 = .error err
+
+private theorem ran_out {text : Option String} {over : Bool} {err : Error}
     (prior : Run p cfg mode p.init.1 p.init.2 first.1 first.2 pre)
-    (bad : roundFrom mode p first text = .error err) : Exhaustion p cfg mode err := by
-  obtain ⟨reason,tail,final,path,n,busy⟩ := exhausted_history bad
-  exact ⟨reason,first,pre,tail,final,prior,path,n,path.run prior,busy⟩
+    (bad : roundFrom mode p first text over = .error err) :
+    Exhaustion p cfg mode err ∨ Refusal p cfg mode err := by
+  obtain ⟨tail,final,path,⟨reason,n,busy⟩ | ⟨n,refused⟩⟩ := exhausted_history bad
+  · exact .inl ⟨reason,first,pre,tail,final,prior,path,n,path.run prior,busy⟩
+  · exact .inr ⟨first,pre,tail,final,prior,path,n,path.run prior,refused⟩
 
 private theorem send_error {m : Machine σ μ ε lim} {i : HostInput μ ρ} {err : Error}
     (ready : Ready p cfg mode m entries) (bad : send p m i mode = .error err) :
-    Exhaustion p cfg mode err := by
+    Exhaustion p cfg mode err ∨ Refusal p cfg mode err := by
   obtain ⟨last,_,_,run,idle,retry,_⟩ := ready
   rw [send_eq,retry] at bad
   exact ran_out (run.step (.inl idle) rfl) bad
@@ -264,7 +326,7 @@ the exact initialized history and the clipboard fold over all budgets. -/
 theorem Calls.history {result : Result (Machine σ μ ε lim)} (calls : Calls p cfg mode result) :
     match (generalizing := false) result with
     | .ok m => ∃ entries, Ready p cfg mode m entries ∧ m.clipboard = writes entries none
-    | .error err => Exhaustion p cfg mode err := by
+    | .error err => Exhaustion p cfg mode err ∨ Refusal p cfg mode err := by
   induction calls with
   | start =>
     cases h : Headless.start p cfg mode with
@@ -301,6 +363,28 @@ theorem Calls.history {result : Result (Machine σ μ ε lim)} (calls : Calls p 
       rename_i _ sent
       cases h
       exact send_error ready sent
+
+private theorem send_fits {m next : Machine σ μ ε lim} {i : HostInput μ ρ}
+    (ok : send p m i mode = .ok next) (live : next.ended = false) :
+    Runtime.Fits next.state next.pending [] := round_fits ((send_eq ..).symm.trans ok) live
+
+/-- Every machine that a script gets keeps no more than the limits allow, until the end. -/
+theorem Calls.fits {result : Result (Machine σ μ ε lim)} (calls : Calls p cfg mode result) :
+    ∀ m, result = .ok m → m.ended = false → Runtime.Fits m.state m.pending [] := by
+  induction calls with
+  | start => intro m ok live; exact round_fits ((start_eq ..).symm.trans ok) live
+  | send _ i _ => intro m ok live; exact send_fits ok live
+  | fullScreen _ on _ => intro m ok live; exact send_fits ok live
+  | answer _ ih =>
+    intro m ok live
+    simp only [Headless.answer,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · split at ok <;> try contradiction
+      rename_i sent
+      cases ok
+      have fits := send_fits sent live
+      exact fits
+    · exact ih _ ok live
 
 /-- Neither rejected commands nor field paste tickets count as writes. -/
 def NoWrite (records : List (Commands.Receipt μ ε)) : Prop :=
@@ -418,40 +502,77 @@ def writes (entries : List (Entry σ μ ε ρ lim)) (text : Option String) :=
     | none => old
     | some out => clipboardAfter old (out.records.toList.map (·.2))) text
 
-def Ended (fuel : Nat) (steps : Array (Sample μ ε)) (text : Option String)
-    (tail : List (Entry σ μ ε ρ lim)) (final : Windows.Machine σ μ ε ρ lim)
+/-- The output of the last budget, `out` before the first one. -/
+def latest (out : Windows.Output μ ε) (entries : List (Entry σ μ ε ρ lim)) : Windows.Output μ ε :=
+  entries.foldl (fun old e => e.report?.getD old) out
+
+/-- Whether the end has come after these budgets: the exit code is out, or it had come before. -/
+def closed (entries : List (Entry σ μ ε ρ lim)) (over : Bool) : Bool :=
+  entries.foldl (fun old e => old || (e.report?.bind (·.exit)).isSome) over
+
+/-- As `Headless.Ended`, for the machine of all windows. -/
+def Ended (fuel : Nat) (steps : Array (Sample μ ε)) (text : Option String) (over : Bool)
+    (out : Windows.Output μ ε) (tail : List (Entry σ μ ε ρ lim)) (final : Windows.Machine σ μ ε ρ lim)
     (result : Result (Round σ μ ε ρ lim)) : Prop :=
   tail.length ≤ fuel ∧
     ((final.busy = false ∧
-      result = .ok ⟨final,steps ++ (transcript tail).toArray,writes tail text⟩) ∨
-     (tail.length = fuel ∧ final.busy = true ∧ result = .error (exhausted lim)))
+      result = .ok ⟨final,steps ++ (transcript tail).toArray,writes tail text,closed tail over⟩ ∧
+      (closed tail over = false → final.Fits)) ∨
+     (tail.length = fuel ∧ final.busy = true ∧ result = .error (exhausted lim)) ∨
+     (closed tail over = false ∧ ∃ e, final.allow (latest out tail) = .error e ∧ result = .error e))
 
 theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
-    (first : Windows.Machine σ μ ε ρ lim) (steps : Array (Sample μ ε))
-    (text : Option String) (fuel : Nat) :
-    ∃ tail final, Tail p mode first tail final ∧
-      Ended fuel steps text tail final (drain mode p fuel first steps text) := by
-  induction fuel generalizing first steps text with
+    (first : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (steps : Array (Sample μ ε))
+    (text : Option String) (over : Bool) (fuel : Nat) :
+    ∃ tail final, Tail p mode first.1 tail final ∧
+      Ended fuel steps text (over || first.2.exit.isSome) first.2 tail final
+        (drain mode p fuel first steps text over) := by
+  have stop (fuel) {result : Result (Round σ μ ε ρ lim)} (busy : first.1.busy = false)
+      (asked : first.1.permit over first.2 = .ok ())
+      (same : result = .ok ⟨first.1,steps,text,over || first.2.exit.isSome⟩) :
+      Ended (ρ := ρ) fuel steps text (over || first.2.exit.isSome) first.2 [] first.1 result := by
+    refine ⟨Nat.zero_le _,.inl ⟨busy,by simpa [transcript,writes,closed] using same,fun live => ?_⟩⟩
+    simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
+      Option.isNone_iff_eq_none] at live
+    exact Windows.Machine.permit_fits asked live.2 live.1
+  induction fuel generalizing first steps text over with
   | zero =>
     rw [drain]
-    cases busy : first.busy with
-    | false => exact ⟨[],first,.stop,Nat.le_refl _,.inl ⟨busy,by simp [transcript,writes]⟩⟩
-    | true => exact ⟨[],first,.stop,Nat.le_refl _,.inr ⟨rfl,busy,rfl⟩⟩
+    cases asked : first.1.permit over first.2 with
+    | error e =>
+      obtain ⟨more,rfl,failed⟩ := Windows.Machine.permit_error asked
+      exact ⟨[],first.1,.stop,Nat.le_refl _,.inr (.inr ⟨by simp [closed,more],e,failed,rfl⟩)⟩
+    | ok =>
+      cases busy : first.1.busy with
+      | false => exact ⟨[],first.1,.stop,stop _ busy asked rfl⟩
+      | true => exact ⟨[],first.1,.stop,Nat.le_refl _,.inr (.inl ⟨rfl,busy,rfl⟩)⟩
   | succ n ih =>
     rw [drain]
-    cases busy : first.busy with
-    | false => exact ⟨[],first,.stop,Nat.zero_le _,.inl ⟨busy,by simp [transcript,writes]⟩⟩
-    | true =>
-      let next := Windows.resume p first mode
-      obtain ⟨tail,final,h,bound,done | fail⟩ := ih next.1 (steps.push (observe next.1 next.2))
-        (clipboardAfter text (next.2.records.toList.map (·.2)))
-      · refine ⟨⟨some first,.resume next.2,next.1⟩ :: tail,final,.more busy rfl h,
-          Nat.succ_le_succ bound,.inl ⟨done.1,?_⟩⟩
-        refine done.2.trans ?_
-        simp [transcript,writes,Entry.report?,-Array.append_singleton,Array.push_eq_append,
-          Array.append_assoc]
-      · exact ⟨_ :: tail,final,.more busy rfl h,Nat.succ_le_succ bound,
-          .inr ⟨congrArg Nat.succ fail.1,fail.2⟩⟩
+    cases asked : first.1.permit over first.2 with
+    | error e =>
+      obtain ⟨more,rfl,failed⟩ := Windows.Machine.permit_error asked
+      exact ⟨[],first.1,.stop,Nat.zero_le _,.inr (.inr ⟨by simp [closed,more],e,failed,rfl⟩)⟩
+    | ok =>
+      cases busy : first.1.busy with
+      | false => exact ⟨[],first.1,.stop,stop _ busy asked rfl⟩
+      | true =>
+        let next := Windows.resume p first.1 mode
+        obtain ⟨tail,final,h,bound,done | fail | refused⟩ := ih next (steps.push (observe next.1 next.2))
+          (clipboardAfter text (next.2.records.toList.map (·.2))) (over || first.2.exit.isSome)
+          (fun _ _ busy asked same => by
+            refine ⟨Nat.zero_le _,.inl ⟨busy,by simpa [transcript,writes,closed] using same,fun live => ?_⟩⟩
+            simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
+              Option.isNone_iff_eq_none] at live
+            exact Windows.Machine.permit_fits asked live.2 (by simp [live.1]))
+        · refine ⟨⟨some first.1,.resume next.2,next.1⟩ :: tail,final,.more busy rfl h,
+            Nat.succ_le_succ bound,.inl ⟨done.1,?_,done.2.2⟩⟩
+          refine done.2.1.trans ?_
+          simp [transcript,writes,closed,Entry.report?,-Array.append_singleton,Array.push_eq_append,
+            Array.append_assoc]
+        · exact ⟨_ :: tail,final,.more busy rfl h,Nat.succ_le_succ bound,
+            .inr (.inl ⟨congrArg Nat.succ fail.1,fail.2⟩)⟩
+        · exact ⟨⟨some first.1,.resume next.2,next.1⟩ :: tail,final,.more busy rfl h,
+            Nat.succ_le_succ bound,.inr (.inr refused)⟩
 
 
 /-- The exact external script in order. Startup and resumes are internal. -/
@@ -476,12 +597,12 @@ def Recorded (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Run
     inputs batch = script ∧ r.steps.toList = prior.toList ++ transcript batch ∧
     r.clipboard = writes batch text
 
-private theorem round_ok {head : Entry σ μ ε ρ lim} {text : Option String}
+private theorem round_ok {head : Entry σ μ ε ρ lim} {text : Option String} {over : Bool}
     (initial : Run none p cfg mode false head.result (pre ++ [head]))
-    (report : head.report? = some out) (ok : roundFrom mode p (head.result,out) text = .ok r) :
+    (report : head.report? = some out) (ok : roundFrom mode p (head.result,out) text over = .ok r) :
     Recorded p cfg mode pre #[] text (inputs [head]) r := by
-  obtain ⟨tail,final,h,_,⟨idle,done⟩ | ⟨_,_,bad⟩⟩ := drain_history p mode head.result
-    #[observe head.result out] (clipboardAfter text (out.records.toList.map (·.2))) lim.eventQueue
+  obtain ⟨tail,final,h,_,⟨idle,done,_⟩ | ⟨_,_,bad⟩ | ⟨_,_,_,bad⟩⟩ := drain_history p mode (head.result,out)
+    #[observe head.result out] (clipboardAfter text (out.records.toList.map (·.2))) over lim.eventQueue
   · unfold roundFrom at ok
     rw [ok] at done
     cases done
@@ -493,7 +614,22 @@ private theorem round_ok {head : Entry σ μ ε ρ lim} {text : Option String}
       simp only [List.filterMap_cons,ih,List.filterMap_nil]
     · simp [transcript,report]
     · simp [writes,report]
-  · unfold roundFrom at ok
+  all_goals
+    unfold roundFrom at ok
+    rw [ok] at bad
+    contradiction
+
+/-- A machine that a round returns keeps no more than the limits allow, until the end. -/
+theorem round_fits {first : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε} {text : Option String}
+    {over : Bool} (ok : roundFrom mode p first text over = .ok r) (live : r.ended = false) :
+    r.machine.Fits := by
+  unfold roundFrom at ok
+  obtain ⟨tail,final,_,_,⟨_,done,fits⟩ | ⟨_,_,bad⟩ | ⟨_,_,_,bad⟩⟩ := drain_history p mode first
+    #[observe first.1 first.2] (clipboardAfter text (first.2.records.toList.map (·.2))) over lim.eventQueue
+  · rw [ok] at done
+    cases done
+    exact fits live
+  all_goals
     rw [ok] at bad
     contradiction
 
@@ -528,30 +664,36 @@ theorem send_fragment (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (cfg : 
       Tail p mode machine tail final ∧
       Deltas p cfg mode r.machine (⟨some r.machine,.step i out,machine⟩ :: tail) final ∧
       Ended lim.eventQueue #[observe machine out]
-        (clipboardAfter r.clipboard (out.records.toList.map (·.2))) tail final (send p r i mode) := by
+        (clipboardAfter r.clipboard (out.records.toList.map (·.2)))
+        (r.ended || i.lost || out.exit.isSome) out tail final (send p r i mode) := by
   rw [send_eq]
   cases first : Windows.step p r.machine i mode with
   | error err => exact .inl ⟨err,rfl,rfl⟩
   | ok pair =>
-    obtain ⟨tail,final,h,done⟩ := drain_history p mode pair.1 #[observe pair.1 pair.2]
-      (clipboardAfter r.clipboard (pair.2.records.toList.map (·.2))) lim.eventQueue
+    obtain ⟨tail,final,h,done⟩ := drain_history p mode pair #[observe pair.1 pair.2]
+      (clipboardAfter r.clipboard (pair.2.records.toList.map (·.2))) (r.ended || i.lost) lim.eventQueue
     have g := step_growth (profile := none) (p := p) (mode := mode) (i := i) cfg false born first
     exact .inr ⟨_,_,tail,final,rfl,h,.more g (h.growth cfg g.born),done⟩
 
-/-- If a real first budget was produced, only exhaustion can fail the
-round. A busy machine witnesses the additional pending work. -/
-theorem exhausted_history {text : Option String} {err : Error}
-    (failed : roundFrom mode p (a,out) text = .error err) :
-    err = exhausted lim ∧ ∃ tail final, Tail p mode a tail final ∧
-      tail.length = lim.eventQueue ∧ final.busy = true := by
+/-- If a real first budget was produced, exhaustion can fail the
+round, with a busy machine as the witness of additional pending work. So can a budget that the limits
+refuse. -/
+theorem exhausted_history {text : Option String} {over : Bool} {err : Error}
+    (failed : roundFrom mode p (a,out) text over = .error err) :
+    ∃ tail final, Tail p mode a tail final ∧
+      (err = exhausted lim ∧ tail.length = lim.eventQueue ∧ final.busy = true ∨
+        tail.length ≤ lim.eventQueue ∧ final.allow (latest out tail) = .error err) := by
   unfold roundFrom at failed
-  obtain ⟨tail,final,h,_,⟨_,done⟩ | ⟨count,pending,bad⟩⟩ :=
-    drain_history p mode a #[observe a out] (clipboardAfter text (out.records.toList.map (·.2)))
-      lim.eventQueue
+  obtain ⟨tail,final,h,size,⟨_,done,_⟩ | ⟨count,pending,bad⟩ | ⟨_,e,refused,bad⟩⟩ :=
+    drain_history p mode (a,out) #[observe a out] (clipboardAfter text (out.records.toList.map (·.2)))
+      over lim.eventQueue
   · rw [failed] at done
     contradiction
-  rw [failed] at bad
-  exact ⟨Except.error.inj bad,tail,final,h,count,pending⟩
+  · rw [failed] at bad
+    exact ⟨tail,final,h,.inl ⟨Except.error.inj bad,count,pending⟩⟩
+  · rw [failed] at bad
+    cases bad
+    exact ⟨tail,final,h,.inr ⟨size,refused⟩⟩
 
 
 /-- A round of scripted inputs. Send observes only the incoming machine
@@ -717,7 +859,7 @@ theorem follow_deltas {script : List (Windows.Input μ ρ)} (cfg : Runtime.Confi
     | error e => rw [sent] at ok; contradiction
     | ok current =>
       rw [sent] at ok
-      obtain ⟨_,_,err⟩ | ⟨m,o,tail,final,_,t,g,_,⟨_,done⟩ | ⟨_,_,err⟩⟩ :=
+      obtain ⟨_,_,err⟩ | ⟨m,o,tail,final,_,t,g,_,⟨_,done,_⟩ | ⟨_,_,err⟩ | ⟨_,_,_,err⟩⟩ :=
         send_fragment p mode cfg r i born
       · rw [sent] at err; contradiction
       · rw [sent] at done
@@ -730,6 +872,7 @@ theorem follow_deltas {script : List (Windows.Input μ ρ)} (cfg : Runtime.Confi
         unfold inputs at all internal ⊢
         rw [List.filterMap_append,List.filterMap_cons,internal,all]
         rfl
+      · rw [sent] at err; contradiction
       · rw [sent] at err; contradiction
 
 /-- A failed batch stops on the first failing call. -/
@@ -753,15 +896,17 @@ theorem follow_failed {script : List (Windows.Input μ ρ)} {err : Error}
       exact ⟨i :: front,j,last,mid,by rw [eq]; rfl,by rw [follow,sent]; exact path,bad⟩
 
 /-- Distinguish an input rejected before a budget from an exhausted
-sequence of successful budgets, even if their error values coincide. -/
+sequence of successful budgets and from a budget that the limits refuse, even if their error values
+coincide. -/
 theorem send_failed {err : Error} (prior : Run none p cfg mode false r.machine entries)
     (failed : send p r i mode = .error err) :
     (Windows.step p r.machine i mode = .error err ∧
       Run none p cfg mode false r.machine (entries ++ [⟨some r.machine,.rejected (.input i err),r.machine⟩])) ∨
-    (err = exhausted lim ∧ ∃ m o tail final, Windows.step p r.machine i mode = .ok (m,o) ∧
+    ∃ m o tail final, Windows.step p r.machine i mode = .ok (m,o) ∧
       Tail p mode m tail final ∧
       Run none p cfg mode false final (entries ++ (⟨some r.machine,.step i o,m⟩ :: tail)) ∧
-      tail.length = lim.eventQueue ∧ final.busy = true) := by
+      (err = exhausted lim ∧ tail.length = lim.eventQueue ∧ final.busy = true ∨
+        tail.length ≤ lim.eventQueue ∧ final.allow (latest o tail) = .error err) := by
   rw [send_eq] at failed
   cases first : Windows.step p r.machine i mode with
   | error e =>
@@ -770,8 +915,76 @@ theorem send_failed {err : Error} (prior : Run none p cfg mode false r.machine e
     exact .inl ⟨rfl,prior.rejected (.input first)⟩
   | ok pair =>
     rw [first] at failed
-    obtain ⟨err,tail,final,t,count,busy⟩ :=
+    obtain ⟨tail,final,t,why⟩ :=
       exhausted_history (a := pair.1) (out := pair.2) (text := r.clipboard) (p := p) (mode := mode) failed
-    exact .inr ⟨err,_,_,tail,final,rfl,t,by simpa using t.run (prior.step first),count,busy⟩
+    exact .inr ⟨_,_,tail,final,rfl,t,by simpa using t.run (prior.step first),why⟩
+
+/-- A script for several windows that uses only the public calls, as `Headless.Calls`. The mode may change
+from call to call. -/
+inductive Calls (p : Program σ μ ε ρ) : Result (Round σ μ ε ρ lim) → Prop where
+  | start (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) : Calls p (Multi.start p cfg mode)
+  | replay (cfg : Runtime.Config μ lim) (script : List (Windows.Input μ ρ)) (mode : Runtime.Mode μ) :
+      Calls p (Multi.replay p cfg script mode)
+  | send {a : Round σ μ ε ρ lim} : Calls p (.ok a) → (i : Windows.Input μ ρ) → (mode : Runtime.Mode μ) →
+      Calls p (Multi.send p a i mode)
+  | answer {a : Round σ μ ε ρ lim} : Calls p (.ok a) → (mode : Runtime.Mode μ) → Calls p (Multi.answer p a mode)
+  | fullScreen {a : Round σ μ ε ρ lim} : Calls p (.ok a) → (key : WindowKey) → (on : Bool) → (mode : Runtime.Mode μ) →
+      Calls p (Multi.fullScreen p a key on mode)
+
+/-- The round keeps no more than the limits allow, until the end. -/
+private def Kept (r : Round σ μ ε ρ lim) : Prop := r.ended = false → r.machine.Fits
+
+private theorem start_fits (ok : start p cfg mode = .ok r) : Kept r := by
+  intro live
+  rw [start_eq] at ok
+  cases first : Windows.start p cfg mode with
+  | error e => rw [first] at ok; contradiction
+  | ok pair => rw [first] at ok; exact round_fits ok live
+
+private theorem send_fits (ok : send p r i mode = .ok next) : Kept next := by
+  intro live
+  rw [send_eq] at ok
+  cases first : Windows.step p r.machine i mode with
+  | error e => rw [first] at ok; contradiction
+  | ok pair => rw [first] at ok; exact round_fits ok live
+
+private theorem follow_fits {script : List (Windows.Input μ ρ)} (kept : Kept r)
+    (ok : follow mode p r script = .ok next) : Kept next := by
+  induction script generalizing r with
+  | nil => cases ok; exact kept
+  | cons i rest ih =>
+    rw [follow] at ok
+    cases sent : send p r i mode with
+    | error e => rw [sent] at ok; contradiction
+    | ok current =>
+      rw [sent] at ok
+      exact ih (r := {current with steps := r.steps ++ current.steps}) (fun live => by have fits := send_fits sent live; exact fits) ok
+
+/-- Every round that a script gets keeps no more than the limits allow, until the end. -/
+theorem Calls.fits {result : Result (Round σ μ ε ρ lim)} (calls : Calls p result) :
+    ∀ r, result = .ok r → r.ended = false → r.machine.Fits := by
+  induction calls with
+  | start => intro r ok; exact start_fits ok
+  | send => intro r ok; exact send_fits ok
+  | replay cfg script mode =>
+    intro r ok
+    rw [replay_eq] at ok
+    cases first : Multi.start p cfg mode with
+    | error e => rw [first] at ok; contradiction
+    | ok s => rw [first] at ok; exact follow_fits (start_fits first) ok
+  | answer _ mode ih =>
+    intro r ok
+    rw [answer_eq] at ok
+    exact follow_fits (ih _ rfl) ok
+  | @fullScreen r _ key on mode ih =>
+    intro next ok
+    cases owner : r.machine.state.roster.owner? key with
+    | none => simp [Multi.fullScreen,owner,throw,throwThe,MonadExceptOf.throw] at ok
+    | some o =>
+      cases stored : r.machine.state.windows[o]? with
+      | none => simp [Multi.fullScreen,owner,stored,throw,throwThe,MonadExceptOf.throw] at ok
+      | some w =>
+        rw [fullScreen_eq owner stored] at ok
+        exact follow_fits (r := {r with steps := #[]}) (fun live => by have fits := ih r rfl live; exact fits) ok
 
 end LeanGtk.Headless.Multi

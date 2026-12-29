@@ -131,12 +131,12 @@ REVIEWED = (
     ("App/CapabilityPolicy", "command Policy.check",
      "c816eacc2ca81e67776bb42ffd008e8a540e8eaee7e335fa6ea7988587643e0e"),
     ("App/Capabilities", "privileged request receipt slot host windows",
-     "079dbecf21e226feba4e27923bcdd22dee39209bce68e2fa57ae900aed729291"),
+     "90a96d554cf56db8352faa875569defcd99b50f8cd4803100c183b5a3604b2dc"),
     ("App/Route", "cutTarget? refusedCut",
      "4a17d855e51eb55e62027546fd69d2e362cd9f706060782423f77475ca208c6b"),
     ("App/Windows", "issue checkedAsk checkedFlush release pasteDenied "
      "Session.completePaste Session.completeClipboard deniedCut? cutInput stage install Machine.allow",
-     "6e3cc48f4f2439dadb5ecc01be1d1e5b693642b4eeeaa6f7a4214db2545164f9"),
+     "9860b7f95987e66b078cdb05dd341149d58c1a04416b50a0f0786d3592eb4f63"),
     (X11 + "Multi", "Output State.work State.commit State.install State.stage State.output iteration "
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
      "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.offer Output.withdraw "
@@ -156,17 +156,23 @@ REVIEWED = (
      "peerClosed closePeer Batch Transfer Batch.write Batch.advance "
      "Batch.Returned Batch.Reached Batch.packet Batch.withdraw Batch.Wrote Sent Kept offered displayCall transmit "
      "Turn Turn.first certified "
-     "turn run supported checkRestricted connectRestricted",
-     "08778b9fb952cf8689888d847feed8ea0deaf5ce39e4b002637c3ee07b3a5919"),
+     "turn run supported checkRestricted connectRestricted acquire withDisplay connect",
+     "7f37956896db3afb59b4b64e160dfb900ea0d297ebacdf774f4b498c61951ae7"),
+    (X11 + "NativeRequest", "Displays Authorities Grant Grant.ordinary Displays.permits Authorities.permits "
+     "Environment Source source Refusal Refusal.error Request AuthorityRead DisplayConnect Plan Operation "
+     "Plan.operations select request Request.plan",
+     "a336c42e36ae6c8ffafceeec94612f59c1bb49e4d4427b0df58bff9ac813b2b0"),
+    ("Driver/Display", "authorityEnvironment readAuthority credentials",
+     "2e4ed3023072b0ff385c59bc3b6874c485bc5322493b04ac00144d94ab35cc23"),
     ("Backend/Jobs", "Command Ops perform",
      "01c194774c3e236859286ead5d969368a7aaf4bcfbd28540670f9b47be3c7979"),
     ("Backend/Posix", "WriteReport ClaimReport",
      "9f0b6a6e99b00190d8858ce819f362d82a55e9f2ffc6f89241621272f41ccbb4"),
     ("Driver/Posix", "WritePlan writePlan Socket.withFd Socket.writeChecked report Socket.writeReported "
-     "Socket.writeGuarded",
-     "f4aeaf7993615dd8d8b8b49f5d7d28f5349721a398b874868b92b305ad987392"),
-    ("Driver/Run", "operations target checkTarget runRestricted",
-     "0703baccd657d7f79b547d54dc9cc623e4bd5d2871a7e5ba5e79a268bb555ece"),
+     "Socket.writeGuarded openPlanned connect withDisplay withSealedDisplay",
+     "12e7b4b286851474f5353a0e9183d45494d1497ebc262ea748d6e31d285aa2f7"),
+    ("Driver/Run", "operationsWith operations target checkTarget runRestricted sealedOperations sealedArguments runSealed",
+     "bac10df58120f9095a9ad3e69174744693583d7fc7da272e9063cb6ca6aaeb94"),
 )
 
 # Also catch a new helper calling one of these operations in a previously
@@ -229,7 +235,8 @@ def check_reviews():
         if digest != expected:
             changed.append(f"{module} ({', '.join(sites)})\n  observed {digest}")
         controls = {
-            "App/Windows": ("lim.check .activations m.activations",),
+            "App/Windows": ("lim.check .activations m.activations", "lim.check .nodes m.unread",
+                            "lim.check .nodes m.subscribed"),
             X11 + "Loop": ("if s.service.any (·.excess.isNone) then []",),
             X11 + "Windows": ("if job.op.claims then",),
             X11 + "Multi": ("o.claim.isNone then (o.display,offset)", "tag == s.selectionTag", "payload.bytes = Utf8.encode text",
@@ -239,13 +246,22 @@ def check_reviews():
             X11 + "SelectionWire": ("sent == serial", "task.channel == .clipboard"),
             X11 + "Host": ("let (bytes,start) := out.offer off", "ops.checkedReport bus bytes offset (s.permit x out)",
                            "(b.loop.off-f.offset) (b.display.permitClaim f) with",
-                           "if stop : b.loop.off + n ≤ f.offset then"),
+                           "if stop : b.loop.off + n ≤ f.offset then",
+                           "withDisplay ops cfg native fun", "| .error e => ops.checked (.error e.error)"),
+            X11 + "NativeRequest": ("number == n", "path == p", "private mk ::",
+                                    "if display : grant.displays.permits number = true then",
+                                    "if file : grant.authority.permits s.path = true then"),
+            "Driver/Display": ("limits.check .displayReply buf.size", "| false, .noFileOrDirectory .. => pure none"),
             "Backend/Posix": ("offset + count ≤ data.size",),
-            "Driver/Run": ("match checkTarget target adapter with",
+            "Driver/Run": ("match checkTarget target adapter with", "profile p cfg access native",
+                           "operationsWith Posix.withDisplay withOptionalBus", "operationsWith Posix.withSealedDisplay",
+                           "⟨.only number,.only authority⟩",
                            "PlatformCapability.checkHelloTarget adapter with"),
-            "Driver/Posix": ("if allowed : check t then", "off + count ≤ data.size"),
+            "Driver/Posix": ("if allowed : check t then", "off + count ≤ data.size", "openDisplay d.number", "sealDisplay d.number"),
         }
         for needle in controls.get(module, ()):
+            if needle not in text:
+                raise SystemExit(f"Control no longer in {module}: {needle}")
             if review(module, names, text.replace(needle, "false"))[0] == digest:
                 raise SystemExit(f"Missed changed protection at {module} {needle}")
         if module == "Driver/Posix":

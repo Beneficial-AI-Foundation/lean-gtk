@@ -1,0 +1,4 @@
+envscan
+--caps --olean-dir @OUT@ --demo FxDemoDisplay
+connectDisplay (FxDemoDisplay): unapproved extern
+main (FxDemoDisplay): calls connectDisplay (@[extern]) outside the driver

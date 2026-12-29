@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Win.Loop
 import LeanGtk.View.Primitives
+import Tests.Win.Backlog
 import Tests.Win.Event
 
 /-! # The Win32 loop against a stand-in for the shim (Plan.md §3.4, §4.10 B-8, B-9; docs/windows.md)
@@ -596,6 +597,68 @@ private def protectedPress (fonts : LayoutFonts lim) : IO Nat := do
     (left == some [] && stayed == some [500] && back == some [801])
   return a + b + c
 
+/-! ## A press that waited (docs/publications.md §4; `Spec.win_made`, `Spec.native_press_made`) -/
+
+/-- What the user does, with the times of the messages. -/
+private inductive Act where
+  /-- The pointer goes to this place. -/
+  | move (y : Int32)
+  /-- The pointer leaves. -/
+  | leave
+  /-- The pointer comes in. -/
+  | enter
+  /-- A click. -/
+  | click
+
+private def Act.records (stamp : Option UInt32) : Act → List ByteArray
+  | .move y => [Event.record 10 (x := 8) (y := y) (stamp := stamp)]
+  | .leave => [Event.record 9 (x := 8) (y := 9) (stamp := stamp)]
+  | .enter => [Event.record 8 (x := 8) (y := 9) (stamp := stamp)]
+  | .click => [Event.record 11 (x := 8) (y := 9) (stamp := stamp),Event.record 12 (x := 8) (y := 9) (stamp := stamp)]
+
+/-- `(read, made, act)`: our clock and the one of Windows. Each refusal stands beside a script that differs in one
+number and succeeds. The refusals fail if `accept` does not ask `anyLate`, and the ones around a wrap fail if the
+stamps are compared as plain numbers. -/
+private def latePress (fonts : LayoutFonts lim) : IO Nat := do
+  let run := fun (script : List (Nat × Option UInt32 × Act)) =>
+    presses fonts (script.flatMap fun (t,stamp,act) => (act.records stamp).map fun b => (t,b))
+  let expect := fun what script count => do
+    let got := run script
+    Tests.expect s!"secure: {what} ({repr got})" (got.map (·.length) == some count)
+  let mut bad := 0
+  -- `origin` is what the clock of Windows shows when ours shows 0.
+  let after := fun (origin : UInt32) (read made : Nat) =>
+    [(100,some (origin+100),Act.enter),(100,some (origin+100),.move 9),(read,some (origin+made.toUInt32),.click)]
+  for origin in [0,5000,0xffffff00,0x7fffff00] do
+    bad := bad + (← expect s!"{origin}: made after 10 ms, read after 600" (after origin 700 110) 0)
+    bad := bad + (← expect s!"{origin}: made one ms too early" (after origin 700 599) 0)
+    bad := bad + (← expect s!"{origin}: made after the rest, read later" (after origin 750 600) 1)
+    bad := bad + (← expect s!"{origin}: read at once" (after origin 700 700) 1)
+  -- The old rule stays: a stamp from the future does not help.
+  bad := bad + (← expect "read too early with a late stamp" (after 0 599 5000) 0)
+  bad := bad + (← expect "read in time with a late stamp" (after 0 600 5000) 1)
+  -- The refused press is over. The same user presses again after a new rest.
+  bad := bad + (← expect "a new press" (after 0 700 110 ++ [(1201,some 1201,.click)]) 1)
+  bad := bad + (← expect "a new press that is too early" (after 0 700 110 ++ [(1199,some 1199,.click)]) 0)
+  -- An arrival starts the rest anew.
+  let arrival := fun made =>
+    [(100,some 100,Act.enter),(100,some 100,.move 9),(200,some 200,.leave),(300,some 300,.enter),(900,some made,.click)]
+  bad := bad + (← expect "after an arrival, made early" (arrival 799) 0)
+  bad := bad + (← expect "after an arrival, made late" (arrival 800) 1)
+  -- Without a stamp there is only the time of the reading. A stamp of 0 is a stamp.
+  let none' := fun read => [(100,some 100,Act.enter),(read,none,.click)]
+  bad := bad + (← expect "a press without a stamp, read late" (none' 600) 1)
+  bad := bad + (← expect "a press without a stamp, read early" (none' 599) 0)
+  bad := bad + (← expect "a press with the stamp 0" [(100,some 100,.enter),(600,some 0,.click)] 0)
+  bad := bad + (← expect "the same press with a prompt stamp" [(100,some 100,.enter),(600,some 600,.click)] 1)
+  bad := bad + (← expect "no stamp before the press" [(100,none,.enter),(600,some 7,.click)] 1)
+  -- A clock that stands still keeps the old rule, once it is clear that it does.
+  let still := fun n => (100,some 7,Act.enter) ::
+    (List.range n).map (fun i => (101+i,some 7,Act.move (if i%2 == 0 then 9 else 10))) ++ [(1000,some 7,.click)]
+  bad := bad + (← expect "a clock that stands still" (still 64) 1)
+  bad := bad + (← expect "a clock that only seems to" (still 8) 0)
+  return bad
+
 /-- Turns, waits, frames and ends of the Windows loop. -/
 def suite : Suite where
   name := "win.loop"
@@ -615,6 +678,8 @@ def suite : Suite where
     let j ← lateAnswers (.single face)
     let k ← cursors cfg
     let l ← protectedPress (.single face)
-    return a + b + c + d + e + f + g + h + i + j + k + l
+    let m ← latePress (.single face)
+    let n ← Backlog.checks bytes
+    return a + b + c + d + e + f + g + h + i + j + k + l + m + n
 
 end Tests.Win.Loop

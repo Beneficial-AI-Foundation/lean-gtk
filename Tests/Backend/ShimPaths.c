@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,10 @@ extern int lgtk_faults_left(void);
 extern void lgtk_fault_control(const void *, size_t, ssize_t);
 enum { SHORT = -1 };
 
+extern struct sockaddr_un lgtk_fault_address;
+extern socklen_t lgtk_fault_address_size;
 extern lean_obj_res lgtk_connect(b_lean_obj_arg);
+extern lean_obj_res lgtk_connect_display(uint32_t);
 extern lean_obj_res lgtk_close(uint32_t);
 extern lean_obj_res lgtk_poll(uint32_t, uint32_t, uint8_t, uint8_t, uint32_t);
 extern lean_obj_res lgtk_wait(uint32_t, uint32_t, uint8_t, uint8_t, uint64_t);
@@ -128,7 +132,36 @@ static void sockets(void) {
     lgtk_fault("socket", 1, EMFILE);
     CHECK(code(lgtk_connect(path)) == EMFILE);
     CHECK(code(lgtk_connect(path)) == ENOENT);
+    static const int refused[] = { EINTR, EAGAIN, ECONNREFUSED, EACCES };
+    for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) {
+        lgtk_fault("connect", 1, refused[i]);
+        CHECK(code(lgtk_connect(path)) == refused[i] && lowest() == before);
+        lgtk_fault("connect", 1, refused[i]);
+        CHECK(code(lgtk_connect_display(0)) == refused[i] && lowest() == before);
+    }
+    /* A failed close does not replace the reason. */
+    lgtk_fault("connect", 1, EINTR);
+    lgtk_fault("close", 1, EIO);
+    CHECK(code(lgtk_connect_display(0)) == EINTR && lowest() == before);
     lean_dec(path);
+    lgtk_fault("socket", 1, EMFILE);
+    CHECK(code(lgtk_connect_display(0)) == EMFILE);
+    /* The exact address, with one NUL and no byte after it. Nothing here connects. The names are those
+       of LeanGtk.Driver.Posix.displayName. */
+    static const struct { uint32_t number; const char *name; } displays[] = {
+        {0, "/tmp/.X11-unix/X0"}, {10, "/tmp/.X11-unix/X10"}, {99, "/tmp/.X11-unix/X99"},
+        {0x7fffffff, "/tmp/.X11-unix/X2147483647"}, {0x80000000, "/tmp/.X11-unix/X2147483648"},
+        {UINT32_MAX, "/tmp/.X11-unix/X4294967295"} };
+    for (size_t i = 0; i < sizeof displays / sizeof *displays; i++) {
+        size_t n = strlen(displays[i].name) + 1;
+        lgtk_fault("connect", 1, ECONNREFUSED);
+        CHECK(code(lgtk_connect_display(displays[i].number)) == ECONNREFUSED);
+        CHECK(lgtk_fault_address.sun_family == AF_UNIX);
+        CHECK(lgtk_fault_address_size == offsetof(struct sockaddr_un, sun_path) + n);
+        CHECK(!memcmp(lgtk_fault_address.sun_path, displays[i].name, n));
+        CHECK((unsigned char)lgtk_fault_address.sun_path[n] == 0xAA);
+    }
+    CHECK(!lgtk_faults_left());
     int fd = dup(0);
     lgtk_fault("close", 1, EIO);
     CHECK(code(lgtk_close((uint32_t)fd)) == EIO);

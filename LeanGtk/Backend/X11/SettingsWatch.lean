@@ -689,4 +689,1013 @@ theorem State.poll_unclaiming {s : State lim} {q : Sequence.State} {caps w}
   cases poll
   exact progress
 
+/-! ## Where the published preferences come from (Plan.md §4.10 B-1, B-3, review/PLAN.md §8a)
+
+The states of a watch from its start, with any events, any deliveries, any writes and any use by the other
+selectors. A connection does nothing else with it. -/
+
+/-- One use of the watch by its connection. -/
+inductive Step : State lim → State lim → Prop where
+  | observe (s : State lim) (n : Nat) (e : ServerEvent) : Step s (s.observe n e)
+  | delivered (s : State lim) (d : Sequence.Delivery) : Step s (s.delivered d)
+  | poll {s : State lim} {q : Sequence.State} {caps : Request.Caps} {w : Write lim} :
+      s.poll q caps = .ok (some w) → Step s w.state
+  | coordinate (s : State lim) (peer : Option UInt32) : Step s (s.coordinate peer)
+
+/-- The states of a watch from its start. -/
+inductive Reach : State lim → Prop where
+  | start {info : Setup.Info} {screen : Nat} {atoms : Atoms.Cache lim} {s : State lim} :
+      SettingsWatch.start info screen atoms = .ok s → Reach s
+  | step {s t : State lim} : Reach s → Step s t → Reach t
+
+/-- An event that makes a read of the settings of window `id` old: the property of this window changed or was
+deleted, the window is gone, or a new manager announced itself. Only events count that the server itself sent
+(for the first two), and that came after the subscription. -/
+def State.News (s : State lim) (id : UInt32) (n : Nat) (e : ServerEvent) : Prop :=
+  e.sequence = some n.toUInt16 ∧
+  ((e.sent = false ∧ (∃ w, s.watch = some w ∧ w.id = id ∧ w.since ≠ 0 ∧ w.since ≤ n) ∧
+      ((∃ time deleted, e.data = .property id s.propertyAtom time deleted) ∨ e.data = .destroy id id)) ∨
+   (e.sent = true ∧ (∃ m, s.rootSince = some m ∧ m ≤ n) ∧
+      ∃ a b c d, e.data = .clientMessage s.root s.manager (.words a s.selection b c d)))
+
+/-- A run in which no such event for window `id` arrives. -/
+inductive Quiet (id : UInt32) (a : State lim) : State lim → Prop where
+  | refl : Quiet id a a
+  | observe {s : State lim} {n : Nat} {e : ServerEvent} : Quiet id a s → ¬ s.News id n e → Quiet id a (s.observe n e)
+  | delivered {s : State lim} (d : Sequence.Delivery) : Quiet id a s → Quiet id a (s.delivered d)
+  | poll {s : State lim} {q : Sequence.State} {caps : Request.Caps} {w : Write lim} : Quiet id a s →
+      s.poll q caps = .ok (some w) → Quiet id a w.state
+  | coordinate {s : State lim} (peer : Option UInt32) : Quiet id a s → Quiet id a (s.coordinate peer)
+
+/-- Nothing is known that makes the current read old. -/
+def State.Fresh (s : State lim) : Prop := s.dirty = false ∧ s.announced = false
+
+/-- The watch of `p` writes exactly this request, which is number `n` on the connection, and waits for its answer. -/
+def State.Asks (p : State lim) (n : Nat) (op : WindowRequest) (t : State lim) : Prop :=
+  ∃ (q : Sequence.State) (caps : Request.Caps) (w : Write lim) (sent : Sequence.Sent),
+    p.poll q caps = .ok (some w) ∧ w.state = t ∧ n = q.next ∧ t.waiting = some n ∧
+    q.issue lim caps (.window op) 0 = .ok (some sent) ∧ sent.entry.sync = false ∧ w.bytes = sent.bytes ∧
+    w.seq = sent.state
+
+/-- The request for the settings of the watched window, with one atom as name and as type, no deletion, and at most as
+many words as the reader takes. -/
+def State.wanted (p : State lim) (id : UInt32) : WindowRequest :=
+  .getProperty false id p.propertyAtom p.propertyAtom 0 (wordLimit lim).toUInt32
+
+/-- Request `n` reads the settings of window `id`, and `a` is the state right after it was written. -/
+def Asked (id : UInt32) (n : Nat) (a : State lim) : Prop :=
+  ∃ p, Reach p ∧ p.owner = some id ∧ p.Asks n (p.wanted id) a
+
+/-- In state `s` the read of window `id` that began at `a` still holds. -/
+def State.Holds (s : State lim) (id : UInt32) (a : State lim) : Prop :=
+  (s.owner = none ∨ s.owner = some id) ∧ (s.Fresh → Quiet id a s)
+
+/-- The answer `d` to request `n` holds a whole property that the reader accepts with this serial and these
+preferences. -/
+def Answered (b : State lim) (n : Nat) (d : Sequence.Delivery) (serial : UInt32) (prefs : XSettings.Preferences) :
+    Prop :=
+  d.state.acknowledged = n ∧ d.response.sequence = n.toUInt16 ∧ ∃ seq bytes snap,
+    d.response = .reply ⟨seq,.property 8 b.propertyAtom 0 bytes⟩ ∧ bytes.size ≤ 4 * wordLimit lim ∧
+    XSettings.decode lim bytes = .ok snap ∧ snap.serial = serial ∧ snap.preferences = .ok prefs
+
+/-- `s` keeps a sample: the settings of window `id`, read since `a`. -/
+def State.Sampled (s : State lim) (id : UInt32) (a : State lim) (serial : UInt32) (prefs : XSettings.Preferences) :
+    Prop :=
+  s.Holds id a ∧ ∃ b n d, Reach b ∧ Asked id n a ∧ b.Holds id a ∧ Answered b n d serial prefs
+
+/-- How this serial and these preferences were published. The settings of window `id` were read. Afterwards the server was asked for
+the owner of the selection again, and named the same window. The watch still has this window, and from the write of the
+read until this answer no news about it arrived. -/
+def Published (serial : UInt32) (prefs : XSettings.Preferences) : Prop :=
+  ∃ (c a p t : State lim) (id : UInt32) (n : Nat) (seq : UInt16) (d : Sequence.Delivery), Reach c ∧ c.Sampled id a serial prefs ∧
+    c.owner = some id ∧ Quiet id a c ∧ Reach p ∧ p.Sampled id a serial prefs ∧
+    p.Asks n (.getSelectionOwner p.selection) t ∧ d.state.acknowledged = n ∧
+    d.response = .reply ⟨seq,.selectionOwner id⟩
+
+private structure Inv (s : State lim) : Prop where
+  masks : s.maskSerial.isSome → (s.phase matches .discover _ | .release _ | .restore) = true
+  settled : s.waiting = none → s.maskSerial = none
+  read : s.phase = .property → ∀ n, s.waiting = some n → s.fence = false →
+    ∃ id a, Asked id n a ∧ s.Holds id a
+  sample : ∀ v, s.phase = .verify (some v) → ∃ id a, s.Sampled id a v.serial v.prefs
+  query : ∀ v, s.phase = .verify (some v) → ∀ n, s.waiting = some n → s.fence = false →
+    ∃ id a p t, s.Sampled id a v.serial v.prefs ∧ Reach p ∧ p.Sampled id a v.serial v.prefs ∧
+      p.Asks n (.getSelectionOwner p.selection) t
+  shown : ∀ k, s.serial = some k → Published (lim := lim) k s.preferences
+  empty : s.serial = none → s.preferences = {}
+
+private theorem Holds.move {s t : State lim} {id a} (h : s.Holds id a)
+    (own : t.owner = none ∨ t.owner = s.owner)
+    (more : t.Fresh → s.Fresh ∧ (Quiet id a s → Quiet id a t)) : t.Holds id a := by
+  refine ⟨?_,fun f => (more f).2 (h.2 (more f).1)⟩
+  rcases own with own | own
+  · exact .inl own
+  · rw [own]; exact h.1
+
+/-- What an event does to a watch that waits, reads or verifies. -/
+private theorem observe_cases {s : State lim} (busy : ∀ x, s.phase = x → x ≠ .idle) (n : Nat) (e : ServerEvent) :
+    (((s.observe n e).phase = .discover none ∨ (s.observe n e).phase = .idle) ∧ (s.observe n e).maskSerial = s.maskSerial ∧
+      s.waiting = none ∧ (s.observe n e).waiting = none) ∨
+    ((s.observe n e).phase = s.phase ∧ (s.observe n e).waiting = s.waiting ∧ (s.observe n e).fence = s.fence ∧
+      (s.observe n e).maskSerial = s.maskSerial ∧
+      ((s.observe n e).owner = none ∨ (s.observe n e).owner = s.owner) ∧
+      ((s.observe n e).Fresh → s.Fresh ∧ ∀ id, (s.owner = none ∨ s.owner = some id) → ¬ s.News id n e)) := by
+  have idle : (s.phase matches .idle) = false := by
+    cases h : s.phase <;> first | rfl | exact absurd rfl (busy _ h)
+  have still (x : State lim) (p : x.phase = s.phase) : schedule x = x := by
+    unfold schedule
+    rw [p]
+    simp only [idle,Bool.not_false,Bool.or_true,↓reduceIte]
+  unfold State.observe
+  split
+  · rename_i seq
+    refine .inr ⟨rfl,rfl,rfl,rfl,.inr rfl,fun f => ⟨f,fun id _ news => ?_⟩⟩
+    rw [news.1] at seq
+    simp at seq
+  rename_i seq
+  split
+  · rename_i w atom a selection b c d data
+    split
+    · rename_i good
+      rw [still {s with announced := true,retries := 1} rfl]
+      exact .inr ⟨rfl,rfl,rfl,rfl,.inr rfl,fun f => nomatch f.2⟩
+    · rename_i bad
+      refine .inr ⟨rfl,rfl,rfl,rfl,.inr rfl,fun f => ⟨f,fun id _ news => bad ?_⟩⟩
+      obtain ⟨_,⟨_,_,⟨_,_,h⟩ | h⟩ | ⟨sent,⟨m,root,le⟩,_,_,_,_,h⟩⟩ := news
+      · rw [data] at h; cases h
+      · rw [data] at h; cases h
+      · rw [data] at h; cases h
+        simp [sent,root,le]
+  · rename_i event window data
+    split
+    · rename_i good
+      by_cases free : (s.waiting.isNone && !s.grabbed) = true
+      · refine .inl ?_
+        simp only [free,↓reduceIte]
+        simp only [Bool.and_eq_true,Option.isNone_iff_eq_none] at free
+        simp only [schedule,clear,free.1,Option.isSome_none,Bool.not_true,Bool.or_self,Bool.false_eq_true,
+          ↓reduceIte]
+        exact ⟨.inl trivial,trivial,trivial,trivial⟩
+      · simp only [free,Bool.false_eq_true,↓reduceIte]
+        rw [still {clear s with watch := none,dirty := false,announced := true,retries := 1} rfl]
+        exact .inr ⟨rfl,rfl,rfl,rfl,.inl rfl,fun f => nomatch f.2⟩
+    · rename_i bad
+      refine .inr ⟨rfl,rfl,rfl,rfl,.inr rfl,fun f => ⟨f,fun id _ news => bad ?_⟩⟩
+      obtain ⟨_,⟨sent,⟨w,watch,rfl,nz,le⟩,⟨_,_,h⟩ | h⟩ | ⟨_,_,_,_,_,_,h⟩⟩ := news
+      · rw [data] at h; cases h
+      · rw [data] at h; cases h
+        simp [sent,watch,nz,le]
+      · rw [data] at h; cases h
+  · rename_i window atom time deleted data
+    split
+    · rename_i good
+      have p : ({if deleted then clear s else s with dirty := true} : State lim).phase = s.phase := by
+        split <;> rfl
+      rw [still _ p]
+      refine .inr ⟨p,?_,?_,?_,.inr ?_,fun f => nomatch f.1⟩ <;> (split <;> rfl)
+    · rename_i bad
+      refine .inr ⟨rfl,rfl,rfl,rfl,.inr rfl,fun f => ⟨f,fun id _ news => bad ?_⟩⟩
+      obtain ⟨_,⟨sent,⟨w,watch,rfl,nz,le⟩,⟨_,_,h⟩ | h⟩ | ⟨_,_,_,_,_,_,h⟩⟩ := news
+      · rw [data] at h; cases h
+        simp [sent,watch,nz,le]
+      · rw [data] at h; cases h
+      · rw [data] at h; cases h
+  · rename_i no₁ no₂ no₃
+    refine .inr ⟨rfl,rfl,rfl,rfl,.inr rfl,fun f => ⟨f,fun id _ news => ?_⟩⟩
+    obtain ⟨_,⟨_,_,⟨_,_,h⟩ | h⟩ | ⟨_,_,_,_,_,_,h⟩⟩ := news
+    · exact no₃ _ _ _ _ h
+    · exact no₂ _ _ h
+    · exact no₁ _ _ _ _ _ _ _ h
+
+private theorem observe_shown (s : State lim) (n : Nat) (e : ServerEvent) :
+    ((s.observe n e).serial = s.serial ∧ (s.observe n e).preferences = s.preferences) ∨
+      ((s.observe n e).serial = none ∧ (s.observe n e).preferences = {}) := by
+  have sched (x : State lim) : (schedule x).serial = x.serial ∧ (schedule x).preferences = x.preferences := by
+    unfold schedule
+    repeat' split
+    all_goals exact ⟨rfl,rfl⟩
+  unfold State.observe
+  repeat' split
+  all_goals first
+    | exact .inl ⟨rfl,rfl⟩
+    | (rw [(sched _).1,(sched _).2]; first
+        | exact .inl ⟨rfl,rfl⟩ | exact .inr ⟨rfl,rfl⟩)
+
+/-- A step that keeps the phase and what is known of the reads keeps the invariant. -/
+private theorem Inv.keep {s t : State lim} (h : Inv s) (masks : t.maskSerial = s.maskSerial)
+    (phase : t.phase = s.phase) (waiting : t.waiting = s.waiting) (fence : t.fence = s.fence)
+    (own : t.owner = none ∨ t.owner = s.owner)
+    (more : t.Fresh → s.Fresh ∧ ∀ id a, (s.owner = none ∨ s.owner = some id) → Quiet id a s → Quiet id a t)
+    (shown : (t.serial = s.serial ∧ t.preferences = s.preferences) ∨ (t.serial = none ∧ t.preferences = {})) :
+    Inv t := by
+  have move {id a} (x : s.Holds id a) : t.Holds id a :=
+    Holds.move x own fun f => ⟨(more f).1,(more f).2 id a x.1⟩
+  refine ⟨by rw [masks,phase]; exact h.masks,by rw [masks,waiting]; exact h.settled,?_,?_,?_,?_,?_⟩
+  · intro p n w f
+    obtain ⟨id,a,asked,x⟩ := h.read (phase ▸ p) n (waiting ▸ w) (fence ▸ f)
+    exact ⟨id,a,asked,move x⟩
+  · intro v p
+    obtain ⟨id,a,x,y⟩ := h.sample v (phase ▸ p)
+    exact ⟨id,a,move x,y⟩
+  · intro v p n w f
+    obtain ⟨id,a,p',t',⟨x,y⟩,z⟩ := h.query v (phase ▸ p) n (waiting ▸ w) (fence ▸ f)
+    exact ⟨id,a,p',t',⟨move x,y⟩,z⟩
+  · intro k ser
+    rcases shown with ⟨a,b⟩ | ⟨a,_⟩
+    · rw [b]; exact h.shown k (a ▸ ser)
+    · rw [a] at ser; cases ser
+  · intro ser
+    rcases shown with ⟨a,b⟩ | ⟨_,b⟩
+    · rw [b]; exact h.empty (a ▸ ser)
+    · exact b
+
+/-- A state between two reads. -/
+private theorem Inv.between {t : State lim}
+    (masks : t.maskSerial.isSome → (t.phase matches .discover _ | .release _ | .restore) = true)
+    (settled : t.waiting = none → t.maskSerial = none) (read : t.phase = .property → t.waiting = none)
+    (verify : ∀ v, t.phase ≠ .verify (some v))
+    (shown : ∀ k, t.serial = some k → Published (lim := lim) k t.preferences)
+    (empty : t.serial = none → t.preferences = {}) : Inv t :=
+  ⟨masks,settled,fun p n w => (by rw [read p] at w; cases w),fun v p => (verify v p).elim,
+    fun v p => (verify v p).elim,shown,empty⟩
+
+private theorem schedule_idle {s : State lim} (idle : s.phase = .idle) :
+    (schedule s).maskSerial = s.maskSerial ∧ ((schedule s).phase = .idle ∨
+      (((schedule s).phase = .property ∨ (schedule s).phase = .discover none) ∧ (schedule s).waiting = none)) := by
+  cases w : s.waiting with
+  | some =>
+    have : schedule s = s := by simp only [schedule,w,Option.isSome_some,Bool.true_or,↓reduceIte]
+    rw [this]; exact ⟨rfl,.inl idle⟩
+  | none =>
+    cases a : s.announced <;> cases b : s.dirty <;> cases e : s.watch <;> simp [schedule,w,idle,a,b,e]
+
+private theorem observe_idle {s : State lim} (idle : s.phase = .idle) (n : Nat) (e : ServerEvent) :
+    (s.observe n e).maskSerial = s.maskSerial ∧ ((s.observe n e).phase = .idle ∨
+      (((s.observe n e).phase = .property ∨ (s.observe n e).phase = .discover none) ∧
+        (s.observe n e).waiting = none)) := by
+  unfold State.observe
+  repeat' split
+  all_goals first
+    | exact ⟨rfl,.inl idle⟩
+    | exact schedule_idle (s := {s with announced := true,retries := 1}) idle
+    | exact schedule_idle (s := {s with dirty := true}) idle
+    | exact schedule_idle (s := {clear s with dirty := true}) idle
+    | exact schedule_idle (s := {clear s with watch := none,dirty := false,announced := true,retries := 1}) idle
+    | exact schedule_idle
+        (s := {clear s with watch := none,dirty := false,announced := true,retries := 1,phase := .idle}) rfl
+
+private theorem Inv.observe {s : State lim} (h : Inv s) (n : Nat) (e : ServerEvent) : Inv (s.observe n e) := by
+  have shown := observe_shown s n e
+  have sh : (∀ k, (s.observe n e).serial = some k → Published (lim := lim) k (s.observe n e).preferences) ∧
+      ((s.observe n e).serial = none → (s.observe n e).preferences = {}) := by
+    rcases shown with ⟨a,b⟩ | ⟨a,b⟩ <;> rw [a,b]
+    · exact ⟨h.shown,h.empty⟩
+    · exact ⟨fun _ x => (nomatch x),fun _ => rfl⟩
+  by_cases idle : s.phase = .idle
+  · have none_ : s.maskSerial = none := by
+      cases m : s.maskSerial with
+      | none => rfl
+      | some => have := h.masks (by rw [m]; rfl); rw [idle] at this; cases this
+    obtain ⟨m,p⟩ := observe_idle idle n e
+    refine .between (fun x => ?_) (fun _ => m.trans none_) ?_ ?_ sh.1 sh.2
+    · rw [m,none_] at x; cases x
+    · intro x; rcases p with p | ⟨_,w⟩
+      · rw [p] at x; cases x
+      · exact w
+    · intro v x; rcases p with p | ⟨p | p,_⟩ <;> rw [p] at x <;> cases x
+  · rcases observe_cases (s := s) (fun x p q => idle (p.trans q)) n e with
+      ⟨p,m,w,w'⟩ | ⟨p,w,f,m,own,more⟩
+    · refine .between ?_ (fun _ => m.trans (h.settled w)) (fun _ => w') ?_ sh.1 sh.2
+      · intro x; rw [m,h.settled w] at x; cases x
+      · intro v x; rcases p with p | p <;> rw [p] at x <;> cases x
+    · exact h.keep m p w f own (fun fr => ⟨(more fr).1,fun id a o q => q.observe ((more fr).2 id o)⟩) shown
+
+private theorem Inv.coordinate {s : State lim} (h : Inv s) (peer : Option UInt32) : Inv (s.coordinate peer) := by
+  have facts : (s.coordinate peer).phase = s.phase ∧ (s.coordinate peer).maskSerial = s.maskSerial ∧
+      (s.coordinate peer).waiting = s.waiting ∧ (s.coordinate peer).fence = s.fence ∧
+      (s.coordinate peer).owner = s.owner ∧ (s.coordinate peer).dirty = s.dirty ∧
+      (s.coordinate peer).announced = s.announced ∧ (s.coordinate peer).serial = s.serial ∧
+      (s.coordinate peer).preferences = s.preferences := by
+    unfold State.coordinate
+    repeat' split
+    all_goals first
+      | exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
+      | (refine ⟨rfl,rfl,rfl,rfl,?_,rfl,rfl,rfl,rfl⟩
+         simp only [State.owner,Option.map_map]
+         rfl)
+  obtain ⟨p,m,w,f,o,d,a,x,y⟩ := facts
+  exact h.keep m p w f (.inr o) (fun fr => ⟨⟨d ▸ fr.1,a ▸ fr.2⟩,fun _ _ _ q => q.coordinate peer⟩) (.inl ⟨x,y⟩)
+
+private theorem loop_holds {P : Acc lim → Prop} {jobs : List Op} {a b : Acc lim}
+    {f : Op → Acc lim → Result (ForInStep (Acc lim))} (ok : forIn jobs a f = .ok b) (begin : P a)
+    (step : ∀ job ∈ jobs, ∀ x y, f job x = .ok y → ∃ z, y = .yield z ∧ (P x → P z)) : P b := by
+  induction jobs generalizing a with
+  | nil => rw [List.forIn_nil] at ok; cases ok; exact begin
+  | cons job jobs ih =>
+    rw [List.forIn_cons] at ok
+    cases run : f job a with
+    | error e => simp [run,bind,Except.bind] at ok
+    | ok y =>
+      obtain ⟨c,rfl,more⟩ := step job (.head _) a y run
+      simp only [run,bind,Except.bind] at ok
+      exact ih ok (more begin) fun job mem => step job (.tail _ mem)
+
+/-- Only the phases that change a subscription write a mask. -/
+private theorem masked {s : State lim} {a : UInt32} {b : Values}
+    (mem : Op.window (.changeWindowAttributes a b) ∈ plan s) :
+    (s.phase matches .discover _ | .release _ | .restore) = true := by
+  unfold plan at mem
+  split at mem
+  all_goals first
+    | (rename_i h; rw [h]; done)
+    | (exfalso; simp at mem; done)
+
+/-- What a batch leaves alone, and which phases write a mask. -/
+private theorem poll_facts {s : State lim} {q : Sequence.State} {caps : Request.Caps} {w : Write lim}
+    (ok : s.poll q caps = .ok (some w)) : s.waiting = none ∧ w.state.waiting ≠ none ∧
+      w.state.phase = s.phase ∧ w.state.owner = s.owner ∧ w.state.announced = s.announced ∧
+      w.state.serial = s.serial ∧ w.state.preferences = s.preferences ∧
+      (s.phase = .property ∨ w.state.dirty = s.dirty) ∧
+      (w.state.maskSerial.isSome → s.maskSerial.isSome ∨
+        (s.phase matches .discover _ | .release _ | .restore) = true) := by
+  simp only [State.poll,pure,Except.pure] at ok
+  split at ok <;> try solve | cases ok
+  rename_i free
+  simp only [Bool.or_eq_true,not_or,Bool.not_eq_true,Option.isSome_eq_false_iff,Option.isNone_iff_eq_none] at free
+  split at ok <;> try solve | cases ok
+  generalize (if s.phase matches .discover .. | .attributes .. then 1 else 0) = reserve at ok
+  split at ok
+  · simp only [bind,Except.bind] at ok
+    repeat' split at ok <;> try solve | cases ok | contradiction
+    cases ok
+    exact ⟨free.1,by simp,rfl,rfl,rfl,rfl,rfl,.inr rfl,fun h => .inl h⟩
+  simp only [bind,Except.bind] at ok
+  split at ok <;> try solve | cases ok | contradiction
+  rename_i result run
+  obtain ⟨u,state,bytes⟩ := result
+  have keep : state.phase = s.phase ∧ state.owner = s.owner ∧ state.announced = s.announced ∧
+      state.serial = s.serial ∧ state.preferences = s.preferences ∧
+      (state.maskSerial.isSome → s.maskSerial.isSome ∨
+        (s.phase matches .discover _ | .release _ | .restore) = true) := by
+    refine loop_holds (P := fun x : Acc lim => x.2.1.phase = s.phase ∧ x.2.1.owner = s.owner ∧
+      x.2.1.announced = s.announced ∧ x.2.1.serial = s.serial ∧ x.2.1.preferences = s.preferences ∧
+      (x.2.1.maskSerial.isSome → s.maskSerial.isSome ∨
+        (s.phase matches .discover _ | .release _ | .restore) = true)) run
+      ⟨rfl,rfl,rfl,rfl,rfl,fun h => .inl h⟩ ?_
+    intro job mem x y updated
+    obtain ⟨u,watch,data⟩ := x
+    cases job with
+    | server grab =>
+      dsimp only at updated
+      split at updated <;> try contradiction
+      cases updated
+      exact ⟨_,rfl,fun h => h⟩
+    | window op =>
+      dsimp only at updated
+      split at updated <;> try contradiction
+      rename_i result issued
+      cases result with
+      | none => contradiction
+      | some sent =>
+        by_cases isMask : ∃ a b, op = .changeWindowAttributes a b
+        · obtain ⟨_,_,rfl⟩ := isMask
+          have here := masked mem
+          dsimp only at updated
+          repeat' split at updated <;> try contradiction
+          all_goals cases updated
+          all_goals refine ⟨_,rfl,fun ⟨a,b,c,d,e,f⟩ => ⟨a,?_,c,d,e,fun _ => .inr here⟩⟩
+          all_goals first
+            | exact b
+            | (simp only [State.owner,Option.map_map] at b ⊢; exact b)
+        · cases op
+          case changeWindowAttributes a b => exact (isMask ⟨a,b,rfl⟩).elim
+          all_goals
+            dsimp only at updated
+            split at updated <;> try contradiction
+            cases updated
+            exact ⟨_,rfl,fun h => h⟩
+  obtain ⟨a,b,c,d,e,f⟩ := keep
+  split at ok <;> try contradiction
+  cases ok
+  refine ⟨free.1,nofun,a,b,c,d,e,?_,f⟩
+  cases s.phase <;> first | exact .inl rfl | exact .inr rfl
+
+/-- A read or a query is one request, and its number is the next one of the connection. -/
+private theorem poll_asks {s : State lim} {q : Sequence.State} {caps : Request.Caps} {w : Write lim}
+    {op : WindowRequest} (ok : s.poll q caps = .ok (some w)) (one : plan s = [.window op])
+    (plain : ∀ a b, op ≠ .changeWindowAttributes a b) (open_ : w.state.fence = false) :
+    s.Asks q.next op w.state := by
+  have whole := ok
+  simp only [State.poll,one,pure,Except.pure] at ok
+  split at ok <;> try solve | cases ok
+  split at ok <;> try solve | cases ok
+  generalize (if s.phase matches .discover .. | .attributes .. then 1 else 0) = reserve at ok
+  split at ok
+  · simp only [bind,Except.bind] at ok
+    repeat' split at ok <;> try solve | cases ok | contradiction
+    cases ok
+    cases open_
+  simp only [bind,Except.bind,List.forIn_cons,List.forIn_nil] at ok
+  cases issued : q.issue lim caps (.window op) 0 with
+  | error => rw [issued] at ok; cases ok
+  | ok found =>
+  cases found with
+  | none => rw [issued] at ok; cases ok
+  | some sent =>
+  rw [issued] at ok
+  dsimp only at ok
+  cases sync : sent.entry.sync with
+  | true => rw [sync] at ok; cases ok
+  | false =>
+  have next : sent.state.next - 1 = q.next := by
+    rw [(Sequence.State.issue_push issued).1.next]; exact Nat.add_sub_cancel ..
+  simp only [sync,Bool.false_eq_true,↓reduceIte] at ok
+  cases op
+  case changeWindowAttributes => exact (plain _ _ rfl).elim
+  all_goals
+    dsimp only at ok
+    split at ok <;> try contradiction
+    rename_i got
+    cases got
+    dsimp only at ok
+    split at ok <;> try contradiction
+    cases ok
+    exact ⟨q,caps,_,sent,whole,rfl,rfl,congrArg some next,issued,sync,by simp,rfl⟩
+
+private theorem Inv.poll {s : State lim} (reach : Reach s) (h : Inv s) {q : Sequence.State} {caps : Request.Caps}
+    {w : Write lim} (ok : s.poll q caps = .ok (some w)) : Inv w.state := by
+  obtain ⟨free,busy,phase,own,ann,ser,pre,dirty,masks⟩ := poll_facts ok
+  have clean := h.settled free
+  have move {v id a} (p : w.state.phase = .verify v) (x : s.Holds id a) : w.state.Holds id a := by
+    refine Holds.move x (.inr own) fun f => ⟨⟨?_,ann ▸ f.2⟩,fun q => q.poll ok⟩
+    rcases dirty with bad | same
+    · rw [← phase,p] at bad; cases bad
+    · rw [← same]; exact f.1
+  refine ⟨fun x => ?_,fun x => (busy x).elim,fun p n wt f => ?_,fun v p => ?_,fun v p n wt f => ?_,?_,?_⟩
+  · rw [phase]
+    refine (masks x).resolve_left ?_
+    rw [clean]; exact nofun
+  · rw [phase] at p
+    cases watch : s.watch with
+    | none =>
+      have : plan s = [] := by unfold plan; rw [p,watch]; rfl
+      simp only [State.poll,this,List.isEmpty_nil,↓reduceIte,pure,Except.pure] at ok
+      split at ok <;> cases ok
+    | some x =>
+      have asks := poll_asks (op := s.wanted x.id) ok (by unfold plan; rw [p,watch]; rfl) (fun _ _ => nofun) f
+      have num : n = q.next := by
+        obtain ⟨_,_,_,_,_,_,eq,wt',_⟩ := asks
+        rw [wt] at wt'; exact Option.some.inj wt'
+      refine ⟨x.id,w.state,⟨s,reach,by rw [State.owner,watch]; rfl,num ▸ asks⟩,.inr ?_,fun _ => .refl⟩
+      rw [own,State.owner,watch]; rfl
+  · obtain ⟨id,a,x,y⟩ := h.sample v (phase ▸ p)
+    exact ⟨id,a,move p x,y⟩
+  · obtain ⟨id,a,x,y⟩ := h.sample v (phase ▸ p)
+    have asks := poll_asks (op := .getSelectionOwner s.selection) ok (by unfold plan; rw [← phase,p]) (fun _ _ => nofun) f
+    have num : n = q.next := by
+      obtain ⟨_,_,_,_,_,_,eq,wt',_⟩ := asks
+      rw [wt] at wt'; exact Option.some.inj wt'
+    exact ⟨id,a,s,w.state,⟨move p x,y⟩,reach,⟨x,y⟩,num ▸ asks⟩
+  · rw [ser,pre]; exact h.shown
+  · rw [ser,pre]; exact h.empty
+
+private theorem schedule_facts (x : State lim) : (schedule x).waiting = x.waiting ∧
+    (schedule x).maskSerial = x.maskSerial ∧ (schedule x).serial = x.serial ∧
+    (schedule x).preferences = x.preferences ∧ (schedule x).owner = x.owner ∧
+    ((schedule x = x) ∨ (schedule x).phase = .property ∨ (schedule x).phase = .discover none) := by
+  cases w : x.waiting <;> cases p : x.phase <;> cases a : x.announced <;> cases b : x.dirty <;>
+    cases e : x.watch <;> simp [schedule,State.owner,w,p,a,b,e]
+
+/-- After an answer nothing is waited for. -/
+private theorem Inv.answered {x : State lim} (w : x.waiting = none) (m : x.maskSerial = none)
+    (shown : ∀ k, x.serial = some k → Published (lim := lim) k x.preferences)
+    (empty : x.serial = none → x.preferences = {})
+    (ver : ∀ v, x.phase = .verify (some v) → ∃ id a, (schedule x).Sampled id a v.serial v.prefs) :
+    Inv (schedule x) := by
+  obtain ⟨w',m',ser,pre,_,phase⟩ := schedule_facts x
+  rw [w] at w'
+  rw [m] at m'
+  refine ⟨fun h => ?_,fun _ => m',fun _ n h => ?_,fun v p => ?_,fun _ _ n h => ?_,?_,?_⟩
+  · rw [m'] at h; cases h
+  · rw [w'] at h; cases h
+  · rcases phase with same | p' | p'
+    · exact ver v (same ▸ p)
+    · rw [p'] at p; cases p
+    · rw [p'] at p; cases p
+  · rw [w'] at h; cases h
+  · rw [ser,pre]; exact shown
+  · rw [ser,pre]; exact empty
+
+private theorem sample_ok {s : State lim} {r : Sequence.Response} {v : Sample} (h : sample s r = some v) :
+    ∃ seq bytes snap, r = .reply ⟨seq,.property 8 s.propertyAtom 0 bytes⟩ ∧ bytes.size ≤ 4 * wordLimit lim ∧
+      XSettings.decode lim bytes = .ok snap ∧ snap.serial = v.serial ∧ snap.preferences = .ok v.prefs := by
+  unfold sample at h
+  split at h <;> try contradiction
+  rename_i seq atom bytes
+  simp only [bind,Option.bind_eq_some_iff,guard,pure,failure] at h
+  obtain ⟨_,good,snap,read,prefs,ok,eq⟩ := h
+  split at good <;> try contradiction
+  rename_i both
+  simp only [Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at both
+  cases eq
+  have parsed {α : Type} {x : Result α} {y : α} (h : x.toOption = some y) : x = .ok y := by
+    cases x <;> cases h; rfl
+  exact ⟨_,_,snap,by rw [both.1],both.2,parsed read,rfl,parsed ok⟩
+
+/-- The watched window belongs to another program, so it is not the null window. -/
+private def Foreign (s : State lim) : Prop :=
+  ∀ id, (s.owner = some id ∨ s.phase = .attributes id) → valid s id = true
+
+private theorem owner_answer {s : State lim} {r : Sequence.Response} (ok : valid s (ownerOf r) = true) :
+    ∃ seq, r = .reply ⟨seq,.selectionOwner (ownerOf r)⟩ := by
+  unfold ownerOf at ok ⊢
+  split at ok
+  · exact ⟨_,rfl⟩
+  · simp [valid,SelectionPeer.foreign] at ok
+
+/-- The answer to the write that the watch waits for. -/
+private theorem delivered_answer {s : State lim} {d : Sequence.Delivery} (hit : s.matchesDelivery d = true)
+    (mask : ¬ s.maskSerial = some d.state.acknowledged) (fence : s.fence = false) :
+    s.delivered d =
+      schedule (ready {s with waiting := none,maskSerial := none,fence := false} d.response) := by
+  have maskNe : (s.maskSerial == some d.state.acknowledged) = false := by simpa using mask
+  simp only [State.delivered,Id.run,pure,hit,maskNe,fence,Bool.not_true,Bool.false_eq_true,↓reduceIte]
+
+/-- The answer to a write that only makes room in the queue. -/
+private theorem delivered_fence {s : State lim} {d : Sequence.Delivery} (hit : s.matchesDelivery d = true)
+    (mask : ¬ s.maskSerial = some d.state.acknowledged) (fence : s.fence = true) :
+    ∃ b : Bool, s.delivered d = schedule (if b then
+      {s with waiting := none,maskSerial := none,fence := false,phase := .idle}
+      else {s with waiting := none,maskSerial := none,fence := false}) := by
+  have maskNe : (s.maskSerial == some d.state.acknowledged) = false := by simpa using mask
+  refine ⟨s.watch.isNone && (s.phase matches .restore | .property | .verify ..),?_⟩
+  simp only [State.delivered,Id.run,pure,hit,maskNe,fence,Bool.not_true,Bool.false_eq_true,↓reduceIte]
+  generalize (s.watch.isNone && _) = b
+  cases b <;> rfl
+
+private theorem ready_facts {t : State lim} (r : Sequence.Response) (w : t.waiting = none)
+    (m : t.maskSerial = none) : (ready t r).waiting = none ∧ (ready t r).maskSerial = none := by
+  unfold ready
+  simp only [Id.run,pure]
+  repeat' split
+  all_goals first
+    | exact ⟨w,m⟩
+    | (unfold lost; dsimp only; split <;> exact ⟨w,m⟩)
+
+/-- Only the verification publishes; every other answer keeps what is shown, or clears it. -/
+private theorem ready_shown {t : State lim} (r : Sequence.Response) :
+    ((ready t r).serial = t.serial ∧ (ready t r).preferences = t.preferences) ∨
+    ((ready t r).serial = none ∧ (ready t r).preferences = {}) ∨
+    (∃ v, t.phase = .verify (some v) ∧ t.owner = some (ownerOf r) ∧ t.Fresh ∧
+      (ready t r).serial = some v.serial ∧ (ready t r).preferences = v.prefs) := by
+  have lost_ (id) : (lost t id).serial = none ∧ (lost t id).preferences = {} := by
+    unfold lost; dsimp only; split <;> exact ⟨rfl,rfl⟩
+  cases p : t.phase with
+  | verify snap =>
+    simp only [ready,p,Id.run,pure]
+    split
+    · exact .inr (.inl (lost_ _))
+    rename_i own
+    split
+    · exact .inl ⟨rfl,rfl⟩
+    rename_i fresh
+    simp only [Bool.or_eq_true,not_or,Bool.not_eq_true] at fresh
+    cases snap with
+    | none => exact .inr (.inl ⟨rfl,rfl⟩)
+    | some v => exact .inr (.inr ⟨v,rfl,by simpa using own,fresh,rfl,rfl⟩)
+  | _ =>
+    simp only [ready,p,Id.run,pure]
+    repeat' split
+    all_goals first
+      | exact .inl ⟨rfl,rfl⟩
+      | exact .inr (.inl ⟨rfl,rfl⟩)
+      | exact .inr (.inl (lost_ _))
+      | exact .inl ⟨trivial,trivial⟩
+
+/-- Only the answer to the read gives a sample. -/
+private theorem ready_sample {t : State lim} {r : Sequence.Response} {v : Sample}
+    (p : (ready t r).phase = .verify (some v)) :
+    t.phase = .property ∧ sample t r = some v ∧ ready t r = {t with phase := .verify (some v)} := by
+  have lost_ (id) : (lost t id).phase ≠ .verify (some v) := by
+    unfold lost; dsimp only; split <;> exact nofun
+  cases q : t.phase <;> simp only [ready,q,Id.run,pure] at p ⊢
+  all_goals repeat' split at p
+  all_goals first
+    | exact (lost_ _ p).elim
+    | cases p; done
+    | (rw [q] at p; cases p; done)
+    | skip
+  rename_i here _ other
+  have got : sample t r = some v := by
+    injection p
+  refine ⟨trivial,got,?_⟩
+  simp only [here,Bool.false_eq_true,↓reduceIte]
+  rw [got]
+
+private theorem Inv.delivered {s : State lim} (reach : Reach s) (h : Inv s) (foreign : Foreign s)
+    (d : Sequence.Delivery) : Inv (s.delivered d) := by
+  by_cases hit : ¬ s.matchesDelivery d = true
+  · have eq : s.delivered d = s := by simp only [State.delivered,Id.run,hit]; rfl
+    exact h.keep (by rw [eq]) (by rw [eq]) (by rw [eq]) (by rw [eq]) (.inr (by rw [eq]))
+      (fun f => ⟨eq ▸ f,fun _ _ _ q => q.delivered d⟩) (.inl (by rw [eq]; exact ⟨rfl,rfl⟩))
+  replace hit := Decidable.not_not.mp hit
+  by_cases mask : s.maskSerial = some d.state.acknowledged
+  · have p := h.masks (by rw [mask]; rfl)
+    have maskEq : (s.maskSerial == some d.state.acknowledged) = true := by simpa using mask
+    cases q : s.phase <;> rw [q] at p <;> first | (cases p; done) | skip
+    all_goals
+      simp only [State.delivered,Id.run,pure,hit,maskEq,q,clear,Bool.not_true,Bool.false_eq_true,↓reduceIte]
+    · exact .between nofun (fun _ => rfl) nofun nofun h.shown h.empty
+    all_goals exact .between nofun (fun _ => rfl) nofun nofun nofun fun _ => rfl
+  have waits : s.waiting = some d.state.acknowledged ∧ d.response.sequence = d.state.acknowledged.toUInt16 := by
+    simp only [State.matchesDelivery,Bool.and_eq_true,Bool.or_eq_true,beq_iff_eq] at hit
+    exact ⟨hit.2.resolve_right fun x => mask x.1.1,hit.1⟩
+  have quiet {id a} (q : Quiet id a s) : Quiet id a (s.delivered d) := q.delivered d
+  cases fence : s.fence with
+  | true =>
+    obtain ⟨b,eq⟩ := delivered_fence hit mask fence
+    rw [eq] at quiet ⊢
+    cases b with
+    | true => exact .answered rfl rfl h.shown h.empty nofun
+    | false =>
+      refine .answered rfl rfl h.shown h.empty fun v p => ?_
+      obtain ⟨id,a,x,y⟩ := h.sample v p
+      have same : schedule {s with waiting := none,maskSerial := none,fence := false} =
+          ({s with waiting := none,maskSerial := none,fence := false} : State lim) := by
+        have p : s.phase = .verify (some v) := p
+        simp only [schedule,p,Bool.not_false,Bool.or_true,↓reduceIte]
+      simp only [Bool.false_eq_true,↓reduceIte] at quiet ⊢
+      rw [same] at quiet ⊢
+      exact ⟨id,a,Holds.move x (.inr rfl) fun f => ⟨f,quiet⟩,y⟩
+  | false =>
+    rw [delivered_answer hit mask fence] at quiet ⊢
+    generalize eq : ({s with waiting := none,maskSerial := none,fence := false} : State lim) = t at quiet ⊢
+    have w : t.waiting = none := by rw [← eq]
+    have m : t.maskSerial = none := by rw [← eq]
+    have phase : t.phase = s.phase := by rw [← eq]
+    have own : t.owner = s.owner := by rw [← eq]; rfl
+    have fr : t.Fresh = s.Fresh := by rw [← eq]; rfl
+    have ser : t.serial = s.serial := by rw [← eq]
+    have pre : t.preferences = s.preferences := by rw [← eq]
+    have shown := ready_shown (t := t) d.response
+    refine .answered (ready_facts _ w m).1 (ready_facts _ w m).2 ?_ ?_ fun v p => ?_
+    · intro k is
+      rcases shown with ⟨a,b⟩ | ⟨a,b⟩ | ⟨v,p,o,f,a,b⟩
+      · rw [b,pre]; exact h.shown k (by rw [← ser,← a]; exact is)
+      · rw [a] at is; cases is
+      · rw [a] at is; cases is
+        rw [b]
+        rw [phase] at p
+        rw [own] at o
+        rw [fr] at f
+        obtain ⟨id,a',p',t',x,rp,y,asks⟩ := h.query v p _ waits.1 fence
+        have same : ownerOf d.response = id := by
+          rcases x.1.1 with none_ | some_
+          · rw [none_] at o; cases o
+          · rw [some_] at o; exact (Option.some.inj o).symm
+        obtain ⟨seq,answer⟩ := owner_answer (foreign _ (.inl o))
+        rw [same] at answer o
+        exact ⟨s,a',p',t',id,_,seq,d,reach,x,o,x.1.2 f,rp,y,asks,rfl,answer⟩
+    · intro is
+      rcases shown with ⟨a,b⟩ | ⟨a,b⟩ | ⟨v,p,o,f,a,b⟩
+      · rw [b,pre]; exact h.empty (by rw [← ser,← a]; exact is)
+      · exact b
+      · rw [a] at is; cases is
+    · obtain ⟨pp,got,whole⟩ := ready_sample p
+      rw [phase] at pp
+      obtain ⟨id,a,asked,holds⟩ := h.read pp _ waits.1 fence
+      rw [whole] at quiet ⊢
+      have same : schedule {t with phase := .verify (some v)} =
+          ({t with phase := .verify (some v)} : State lim) := by
+        simp only [schedule,Bool.not_false,Bool.or_true,↓reduceIte]
+      rw [same] at quiet ⊢
+      refine ⟨id,a,Holds.move holds (.inr own) fun f => ⟨fr ▸ f,quiet⟩,s,_,d,reach,asked,holds,rfl,waits.2,?_⟩
+      have := sample_ok got
+      rw [← eq] at this
+      exact this
+
+/-- What a step may do to the setup and to the watched window. -/
+private def Follows (s t : State lim) : Prop :=
+  t.info = s.info ∧ t.grant = s.grant ∧ ∀ id, (t.owner = some id ∨ t.phase = .attributes id) →
+    (s.owner = some id ∨ s.phase = .attributes id) ∨ valid s id = true
+
+private theorem Follows.trans {s t u : State lim} (a : Follows s t) (b : Follows t u) : Follows s u := by
+  refine ⟨b.1.trans a.1,b.2.1.trans a.2.1,fun id h => ?_⟩
+  rcases b.2.2 id h with h | h
+  · exact a.2.2 id h
+  · refine .inr ?_
+    unfold valid at h ⊢
+    rw [a.1,a.2.1] at h; exact h
+
+private theorem schedule_follows (s : State lim) : Follows s (schedule s) := by
+  have ⟨_,_,_,_,own,phase⟩ := schedule_facts s
+  refine ⟨?_,?_,fun id h => ?_⟩
+  · unfold schedule; repeat' split
+    all_goals rfl
+  · unfold schedule; repeat' split
+    all_goals rfl
+  · rcases h with h | h
+    · exact .inl (.inl (own ▸ h))
+    · rcases phase with p | p | p
+      · exact .inl (.inr (p ▸ h))
+      · rw [p] at h; cases h
+      · rw [p] at h; cases h
+
+private theorem ready_follows (s : State lim) (r : Sequence.Response) : Follows s (ready s r) := by
+  have lost_ (id) : Follows s (lost s id) := by
+    unfold lost; dsimp only; split
+    all_goals exact ⟨rfl,rfl,fun _ h => .inl (.inl (h.resolve_right nofun))⟩
+  have still {t : State lim} (i : t.info = s.info) (g : t.grant = s.grant) (o : t.owner = none ∨ t.owner = s.owner)
+      (p : ∀ id, t.phase ≠ .attributes id) : Follows s t := by
+    refine ⟨i,g,fun id h => .inl (.inl ?_)⟩
+    have h := h.resolve_right (p id)
+    rcases o with o | o <;> rw [o] at h
+    · cases h
+    · exact h
+  cases p : s.phase with
+  | discover m =>
+    simp only [ready,p,Id.run,pure]
+    split
+    · rename_i good
+      simp only [Bool.and_eq_true] at good
+      refine ⟨rfl,rfl,fun id h => ?_⟩
+      rcases h with h | h
+      · exact .inl (.inl h)
+      · cases h; exact .inr good.2
+    · exact still rfl rfl (.inr rfl) nofun
+  | attributes w =>
+    simp only [ready,p,Id.run,pure]
+    split
+    · refine ⟨rfl,rfl,fun id h => ?_⟩
+      rcases h with h | h
+      · cases h; exact .inl (.inr p)
+      · cases h
+    · exact still rfl rfl (.inr rfl) nofun
+  | _ =>
+    simp only [ready,p,Id.run,pure]
+    repeat' split
+    all_goals first
+      | exact lost_ _
+      | exact still rfl rfl (.inr rfl) nofun
+      | exact still rfl rfl (.inl rfl) nofun
+
+private theorem poll_fixed {s : State lim} {q : Sequence.State} {caps : Request.Caps} {w : Write lim}
+    (ok : s.poll q caps = .ok (some w)) : w.state.info = s.info ∧ w.state.grant = s.grant := by
+  simp only [State.poll,pure,Except.pure] at ok
+  split at ok <;> try solve | cases ok
+  split at ok <;> try solve | cases ok
+  generalize (if s.phase matches .discover .. | .attributes .. then 1 else 0) = reserve at ok
+  split at ok
+  · simp only [bind,Except.bind] at ok
+    repeat' split at ok <;> try solve | cases ok | contradiction
+    cases ok
+    exact ⟨rfl,rfl⟩
+  simp only [bind,Except.bind] at ok
+  split at ok <;> try solve | cases ok | contradiction
+  rename_i result run
+  obtain ⟨u,state,bytes⟩ := result
+  have keep : state.info = s.info ∧ state.grant = s.grant := by
+    refine loop_holds (P := fun x : Acc lim => x.2.1.info = s.info ∧ x.2.1.grant = s.grant) run ⟨rfl,rfl⟩ ?_
+    intro job _ x y updated
+    obtain ⟨u,watch,data⟩ := x
+    repeat' split at updated <;> try contradiction
+    all_goals cases updated
+    all_goals exact ⟨_,rfl,fun h => h⟩
+  split at ok <;> try contradiction
+  cases ok
+  exact keep
+
+private theorem Step.follows {s t : State lim} (h : Step s t) : Follows s t := by
+  have same {t : State lim} (i : t.info = s.info) (g : t.grant = s.grant) (o : t.owner = none ∨ t.owner = s.owner)
+      (p : t.phase = .idle ∨ t.phase = s.phase) : Follows s t := by
+    refine ⟨i,g,fun id h => .inl ?_⟩
+    rcases h with h | h
+    · rcases o with o | o <;> rw [o] at h
+      · cases h
+      · exact .inl h
+    · rcases p with p | p <;> rw [p] at h
+      · cases h
+      · exact .inr h
+  cases h with
+  | observe n e =>
+    unfold State.observe
+    repeat' split
+    all_goals first
+      | exact same rfl rfl (.inr rfl) (.inr rfl)
+      | refine Follows.trans ?_ (schedule_follows _)
+    all_goals first
+      | exact same rfl rfl (.inr rfl) (.inr rfl)
+      | exact same rfl rfl (.inl rfl) (.inr rfl)
+      | exact same rfl rfl (.inl rfl) (.inl rfl)
+  | delivered d =>
+    unfold State.delivered
+    simp only [Id.run,pure]
+    repeat' split
+    all_goals first
+      | exact same rfl rfl (.inr rfl) (.inr rfl)
+      | exact same rfl rfl (.inl rfl) (.inr rfl)
+      | refine Follows.trans ?_ (schedule_follows _)
+    all_goals first
+      | exact same rfl rfl (.inr rfl) (.inr rfl)
+      | exact same rfl rfl (.inr rfl) (.inl rfl)
+      | exact Follows.trans (t := {s with waiting := none,maskSerial := none,fence := false})
+          (same rfl rfl (.inr rfl) (.inr rfl)) (ready_follows _ _)
+  | poll ok =>
+    obtain ⟨_,_,phase,own,_⟩ := poll_facts ok
+    exact same (poll_fixed ok).1 (poll_fixed ok).2 (.inr own) (.inr phase)
+  | coordinate peer =>
+    unfold State.coordinate
+    repeat' split
+    all_goals first
+      | exact same rfl rfl (.inr rfl) (.inr rfl)
+      | (refine same rfl rfl (.inr ?_) (.inr rfl)
+         simp only [State.owner,Option.map_map]
+         rfl)
+
+private theorem Reach.foreign {s : State lim} (h : Reach s) : Foreign s := by
+  induction h with
+  | start ok =>
+    simp only [SettingsWatch.start,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    intro id h
+    rcases h with h | h <;> cases h
+  | step _ st ih =>
+    have f := st.follows
+    intro id h
+    have ok : valid _ id = true := (f.2.2 id h).elim (ih id) fun h => h
+    unfold valid at ok ⊢
+    rw [f.1,f.2.1]; exact ok
+
+private theorem Reach.inv {s : State lim} (h : Reach s) : Inv s := by
+  induction h with
+  | start ok =>
+    simp only [SettingsWatch.start,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    exact .between nofun (fun _ => rfl) nofun nofun nofun fun _ => rfl
+  | step r st ih =>
+    cases st with
+    | observe n e => exact ih.observe n e
+    | delivered d => exact ih.delivered r r.foreign d
+    | poll ok => exact ih.poll r ok
+    | coordinate peer => exact ih.coordinate peer
+
+/-- Preferences that are shown come from a whole read of the settings of the window which the server named as the owner
+both before and after. -/
+theorem Reach.published {s : State lim} (h : Reach s) {serial : UInt32} (shown : s.serial = some serial) :
+    Published (lim := lim) serial s.preferences := h.inv.shown serial shown
+
+/-- Without a serial there are no preferences. -/
+theorem Reach.unpublished {s : State lim} (h : Reach s) (none_ : s.serial = none) : s.preferences = {} :=
+  h.inv.empty none_
+
+/-! ### A refused answer -/
+
+/-- The watch waits for the answer to its read of the settings, which is request `n`. -/
+def State.Reading (s : State lim) (n : Nat) : Prop :=
+  s.phase = .property ∧ s.waiting = some n ∧ s.fence = false
+
+/-- The request that the watch waits for is its own, and not one that only makes room in the queue. -/
+def State.Direct (s : State lim) : Prop := s.fence = false
+
+/-- The last read gave nothing that can be shown. The owner is still asked again. -/
+def State.Refused (s : State lim) : Prop := s.phase = .verify none
+
+private theorem Reading.matched {s : State lim} {d : Sequence.Delivery} (inv : Inv s) {n : Nat}
+    (reading : s.Reading n) (hit : s.matchesDelivery d = true) :
+    d.state.acknowledged = n ∧ d.response.sequence = n.toUInt16 ∧
+      ¬ s.maskSerial = some d.state.acknowledged := by
+  have mask : ¬ s.maskSerial = some d.state.acknowledged := by
+    intro m
+    have p := inv.masks (by rw [m]; rfl)
+    rw [reading.1] at p; cases p
+  simp only [State.matchesDelivery,Bool.and_eq_true,Bool.or_eq_true,beq_iff_eq] at hit
+  have w := hit.2.resolve_right fun x => mask x.1.1
+  rw [reading.2.1] at w
+  cases w
+  exact ⟨rfl,hit.1,mask⟩
+
+/-- No answer to the read shows anything new. An answer that is not a whole readable property leaves nothing behind that
+could be shown later: the watch lets the window go, or it goes on without a sample. -/
+theorem Reach.read_answer {s : State lim} (h : Reach s) {n : Nat} (reading : s.Reading n) {d : Sequence.Delivery}
+    (hit : s.matchesDelivery d = true) :
+    (((s.delivered d).serial = s.serial ∧ (s.delivered d).preferences = s.preferences) ∨
+      ((s.delivered d).serial = none ∧ (s.delivered d).preferences = {})) ∧
+    ((¬ ∃ serial prefs, Answered s n d serial prefs) →
+      (s.delivered d).Refused ∨ (s.delivered d).owner = none) := by
+  obtain ⟨number,seq,mask⟩ := Reading.matched h.inv reading hit
+  rw [delivered_answer hit mask reading.2.2]
+  generalize eq : ({s with waiting := none,maskSerial := none,fence := false} : State lim) = t
+  have phase : t.phase = .property := by rw [← eq]; exact reading.1
+  have ser : t.serial = s.serial := by rw [← eq]
+  have pre : t.preferences = s.preferences := by rw [← eq]
+  obtain ⟨_,_,ser',pre',own',phase'⟩ := schedule_facts (ready t d.response)
+  constructor
+  · rw [ser',pre',← ser,← pre]
+    rcases ready_shown (t := t) d.response with a | a | ⟨v,p,_⟩
+    · exact .inl a
+    · exact .inr a
+    · rw [phase] at p; cases p
+  · intro bad
+    have none_ : sample t d.response = none := by
+      cases got : sample t d.response with
+      | none => rfl
+      | some v =>
+        have := sample_ok got
+        rw [← eq] at this
+        exact (bad ⟨_,_,number,seq,this⟩).elim
+    rw [own']
+    unfold State.Refused
+    cases watch : t.watch with
+    | none =>
+      refine .inr ?_
+      simp only [ready,phase,watch,Id.run,pure,Option.isNone_none,↓reduceIte,State.owner,Option.map_none]
+    | some x =>
+      simp only [ready,phase,watch,none_,Id.run,pure,Option.isNone_some,Bool.false_eq_true,↓reduceIte]
+      split
+      · split
+        · exact .inr rfl
+        · exact .inl (by simp only [schedule,Bool.not_false,Bool.or_true,↓reduceIte])
+      · exact .inl (by simp only [schedule,Bool.not_false,Bool.or_true,↓reduceIte])
+
+/-- When the owner is confirmed after a refused read, nothing is shown, also no older value. Only news that came in
+between leaves the older value, and then the settings are read again. -/
+theorem Reach.refused {s : State lim} (h : Reach s) (refused : s.Refused) {d : Sequence.Delivery}
+    (hit : s.matchesDelivery d = true) (plain : s.Direct) (fresh : s.Fresh) :
+    (s.delivered d).serial = none ∧ (s.delivered d).preferences = {} := by
+  have mask : ¬ s.maskSerial = some d.state.acknowledged := by
+    intro m
+    have p := h.inv.masks (by rw [m]; rfl)
+    rw [refused] at p; cases p
+  rw [delivered_answer hit mask plain]
+  generalize eq : ({s with waiting := none,maskSerial := none,fence := false} : State lim) = t
+  have phase : t.phase = .verify none := by rw [← eq]; exact refused
+  have fr : t.dirty = false ∧ t.announced = false := by rw [← eq]; exact fresh
+  obtain ⟨_,_,ser',pre',_⟩ := schedule_facts (ready t d.response)
+  rw [ser',pre']
+  simp only [ready,phase,fr.1,fr.2,Id.run,pure,Bool.or_self,Bool.false_eq_true,↓reduceIte]
+  split
+  · unfold lost; dsimp only; split <;> exact ⟨rfl,rfl⟩
+  · exact ⟨rfl,rfl⟩
+
+/-! ### An accepted answer -/
+
+/-- The last read gave this serial and these preferences. They are shown only when the owner is confirmed. -/
+def State.Accepted (s : State lim) (serial : UInt32) (prefs : XSettings.Preferences) : Prop :=
+  s.phase = .verify (some ⟨serial,prefs⟩)
+
+/-- Asking for the owner again changes neither result of the read, nor what is shown. -/
+theorem State.poll_keeps {s : State lim} {q : Sequence.State} {caps : Request.Caps} {w : Write lim}
+    (ok : s.poll q caps = .ok (some w)) : (w.state.Refused ↔ s.Refused) ∧
+      (∀ serial prefs, w.state.Accepted serial prefs ↔ s.Accepted serial prefs) ∧
+      w.state.serial = s.serial ∧ w.state.preferences = s.preferences := by
+  obtain ⟨_,_,phase,_,_,ser,pre,_⟩ := poll_facts ok
+  unfold State.Refused State.Accepted
+  rw [phase]
+  exact ⟨.rfl,fun _ _ => .rfl,ser,pre⟩
+
+/-- A readable property is kept for the confirmation. -/
+theorem Reach.accepted {s : State lim} (h : Reach s) {n : Nat} (reading : s.Reading n) {d : Sequence.Delivery}
+    (hit : s.matchesDelivery d = true) {id : UInt32} (own : s.owner = some id) {serial : UInt32}
+    {prefs : XSettings.Preferences} (good : Answered s n d serial prefs) :
+    (s.delivered d).Accepted serial prefs ∧ (s.delivered d).owner = some id := by
+  obtain ⟨_,_,mask⟩ := Reading.matched h.inv reading hit
+  obtain ⟨_,_,seq,bytes,snap,answer,size,read,rfl,ok⟩ := good
+  rw [delivered_answer hit mask reading.2.2,answer]
+  generalize eq : ({s with waiting := none,maskSerial := none,fence := false} : State lim) = t
+  have phase : t.phase = .property := by rw [← eq]; exact reading.1
+  have atom : t.propertyAtom = s.propertyAtom := by rw [← eq]
+  have own' : t.owner = some id := by rw [← eq]; exact own
+  have got : sample t (.reply ⟨seq,.property 8 s.propertyAtom 0 bytes⟩) = some ⟨snap.serial,prefs⟩ := by
+    simp only [sample,atom,beq_self_eq_true,size,decide_true,Bool.and_self,guard,↓reduceIte,read,ok,Except.toOption,
+      bind,Option.bind,pure]
+  have some_ : t.watch.isNone = false := by
+    unfold State.owner at own'
+    cases x : t.watch <;> rw [x] at own' <;> first | rfl | cases own'
+  simp only [ready,phase,got,some_,Id.run,pure,Bool.false_eq_true,↓reduceIte,schedule,Bool.not_false,
+    Bool.or_true,State.Accepted]
+  exact ⟨trivial,own'⟩
+
+/-- When the server then names the same owner, and no news came in, exactly this value is shown. -/
+theorem Reach.confirmed {s : State lim} (h : Reach s) {serial : UInt32} {prefs : XSettings.Preferences}
+    (accepted : s.Accepted serial prefs) {d : Sequence.Delivery} (hit : s.matchesDelivery d = true)
+    (plain : s.Direct) (fresh : s.Fresh) {id : UInt32} (own : s.owner = some id) {seq : UInt16}
+    (answer : d.response = .reply ⟨seq,.selectionOwner id⟩) :
+    (s.delivered d).serial = some serial ∧ (s.delivered d).preferences = prefs := by
+  have mask : ¬ s.maskSerial = some d.state.acknowledged := by
+    intro m
+    have p := h.inv.masks (by rw [m]; rfl)
+    rw [accepted] at p; cases p
+  rw [delivered_answer hit mask plain,answer]
+  generalize eq : ({s with waiting := none,maskSerial := none,fence := false} : State lim) = t
+  have phase : t.phase = .verify (some ⟨serial,prefs⟩) := by rw [← eq]; exact accepted
+  have fr : t.dirty = false ∧ t.announced = false := by rw [← eq]; exact fresh
+  have own' : t.owner = some id := by rw [← eq]; exact own
+  obtain ⟨_,_,ser',pre',_⟩ := schedule_facts (ready t (.reply ⟨seq,.selectionOwner id⟩))
+  rw [ser',pre']
+  simp only [ready,phase,fr.1,fr.2,own',ownerOf,Id.run,pure,bne_self_eq_false,Bool.or_self,Bool.false_eq_true,
+    ↓reduceIte]
+  exact ⟨trivial,trivial⟩
+
 end LeanGtk.X11.SettingsWatch

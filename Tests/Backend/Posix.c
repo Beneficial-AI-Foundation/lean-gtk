@@ -19,6 +19,7 @@
 
 extern void lean_initialize_runtime_module(void);
 extern lean_obj_res lgtk_connect(b_lean_obj_arg);
+extern lean_obj_res lgtk_connect_display(uint32_t);
 extern lean_obj_res lgtk_pair(void);
 extern lean_obj_res lgtk_close(uint32_t);
 extern lean_obj_res lgtk_recv(uint32_t, uint32_t);
@@ -255,6 +256,9 @@ static int test_refusals(void) {
     memset(big, '/', sizeof big);
     lengthy = path_bytes(big, sizeof big);
     CHECK(code(lgtk_connect(lengthy)) == ENAMETOOLONG);
+    /* No server has this number, whether the directory exists or not. */
+    CHECK(access("/tmp/.X11-unix/X4294967295", F_OK) != 0 && lowest() == (int)end[0]);
+    CHECK(code(lgtk_connect_display(UINT32_MAX)) == ENOENT && lowest() == (int)end[0]);
     lean_dec(lengthy);
     lean_dec(byte);
     lean_dec(none);

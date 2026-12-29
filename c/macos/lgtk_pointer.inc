@@ -117,6 +117,9 @@ int lgtk_test_pointer(char step) {
     });
 }
 
+/* The clock of NSEvent.timestamp. */
+double lgtk_test_uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
+
 /* The shape whose cursor NSCursor.currentCursor is, the first one if several share it. 98 for the foreign one,
    99 for any other. Works without a window. `own` has a bit for each shape that has a cursor
    other than the arrow here, and the first bit. */

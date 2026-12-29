@@ -95,6 +95,30 @@ no pending request or an older serial is inert; another operation is an error. E
 frees the slot (`State.receive_free`). An error returns no state. Each branch ends in a finite
 number of reads. There is no loop over the input except the copy and the UTF-8 check.
 
+## Records about the pointer
+
+Tags 8 enter, 9 leave, 10 move, 11 down, 12 up and 13 scroll, 128 bytes. `Event.decode` reads them. They have no text and no
+editor, so the two words that other events use for that hold the time.
+
+| Offset | Field | Accept |
+|---|---|---|
+| 4 | u32 button | 11 and 12: at most 254. Else 0 |
+| 8 | u32 modifiers | any bits |
+| 16, 20 | i32 place in 1/64 point | cut to the limits |
+| 24, 28 | i32 distance in 1/64 point | scroll only, else 0 |
+| 36 | u32 precise | scroll only, 0 or 1 |
+| 40 | u32 stamped | 1 the record has a time, 2 it has none. **0 is refused** |
+| 44 | u32 stamp | whole ms of `NSEvent.timestamp` modulo 2^32. 0 if there is none |
+| others | | 0 |
+
+* A shim from before this change sends 0 at 40, so its records are refused and never read as "time 0". The length is still 128,
+  because all records of this shim share it.
+* The conversion is `lgtk_mac_stamp` in [lgtk_appkit.h](../c/macos/lgtk_appkit.h). A time that is not above 0, is not a number or has
+  2^53 ms or more becomes "none".
+* The program gets the event without a stamp (`Event.decode_unstamped`). `Event.stamp?` gives it to the monitor of protected
+  buttons only ([publications.md](publications.md) §4).
+* A malformed record ends the run.
+
 ## Service records
 
 All are 128 bytes.
@@ -229,13 +253,29 @@ Two limits of the claim must be stated:
 | Refusals | [mac_refusals_harmless](../LeanGtk/Spec/Correctness/Refusal.lean) |
 
 **Proved since this was written** in `Spec/Stability/MacTransferReaders.lean`, for the pasteboard, service and accessibility records,
-their callers and the time of a turn (rows 8d.Pasteboard to 8d.time). The counting of work (rows .work) is still open. The list below is
+their callers and the time of a turn (rows 8d.Pasteboard to 8d.time). The work is in the section [Work](#work). The list below is
 the state before that.
 
 **Open.** For `Transfer.decode`: layout, bounds, exact consumption. For the pasteboard: serial and operation match of
 every completion, not only of a field paste. For `Service.decode`: tag 18 in both directions, and that
 a valid menu record is accepted. For `Request.decode`: everything about the layout. For all three: work bounds. For the loop: the
 bound in time.
+
+## Work
+
+One counting model for the three readers, that of the other protocol readers (`Wayland.Count`): one unit is one byte that is looked at or
+copied, one field of fixed width, or one check. The counted reader gives the same result, also the same error. The bounds
+hold for every sequence of bytes, also a refused one.
+
+| Reader | Units | Statement |
+|---|---|---|
+| `Transfer.decode` | size + 18, and 2 above a limit | `mac_pasteboard_work` |
+| `Pasteboard.State.receive`, without the callback of the application | 3·size + 25 | `mac_pasteboard_work` |
+| `Service.decode`, with `Event.decode` and `Magnify.decode` | 520, and 1 for a size other than 128 | `mac_service_work` |
+| `Ax.Request.decode` | 3·size + 16, and 2 above a limit | `mac_ax_request_work` |
+
+`step` in the backend reads an action twice, once for its revision and once in `Snapshot.late`, so a delivered action costs twice this bound.
+The search for the view and the action policy come after the reader and are not counted.
 
 ## Proposed statements
 

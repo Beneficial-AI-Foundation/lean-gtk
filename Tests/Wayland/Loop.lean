@@ -1,6 +1,7 @@
 import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
+import Tests.Kit.Backlog
 import Tests.Kit.Suite
 
 /-! # Wayland worker transcripts over the native ABI (Plan.md §3.4, §4.10 B-9) -/
@@ -309,6 +310,7 @@ private def say (text : String) : String :=
 
 private structure Model where
   count : Nat := 0
+  done : List Nat := []
   kept : Option UserActivation := none
 
 private def program (texts : Texts) : Program Model Msg String Unit where
@@ -373,6 +375,9 @@ private structure Kernel where
   lastSink : UInt64 := 0
   faults : List String := []
   closes : Nat := 0
+  /-- The numbers of the jobs that were launched, for programs whose jobs have one, and of those that end. -/
+  jobs : List Nat := []
+  ended : List Nat := []
 
 private abbrev M := StateM Kernel
 private def tell (what : String) : M Unit := modify fun k => {k with log := k.log ++ [what]}
@@ -418,8 +423,16 @@ private def kernel : Ops M Msg String Unit Nat Nat where
     return n
   jobs := {
     effect := fun text => do tell text; return none
-    launch := fun _ => return 0
-    check := fun _ => do tell "look"; return none
+    launch := fun run => do
+      let .heard text := run () | return 0
+      let some n := text.toNat? | return 0
+      modify fun k => {k with jobs := k.jobs ++ [n]}
+      return n
+    check := fun n => do
+      tell "look"
+      if !(← get).ended.contains n then return none
+      modify fun k => {k with ended := k.ended.erase n}
+      return some (.heard (toString n))
     cancel := fun _ => pure () }
   pipe _ key := do
     let k ← get
@@ -1182,6 +1195,48 @@ private def pasteKeys (fonts : LayoutFonts lim) : Check Unit := do
   expect "a read of the program" [.key wordKey true] (1,0,1) true
   expect "both" [.key wordKey true,.key readKey true] (2,1,1) true
 
+/-! ### What a program can pile up (review/PLAN.md §7b) -/
+
+/-- The orders of the shared script as commands of this program. A job is its number. -/
+private def orders (l : List Kit.Backlog.Order) : List (Cmd Msg String) :=
+  l.flatMap (Kit.Backlog.Order.commands (fun n => .heard (toString n)) .heard)
+
+private def piles (script : Kit.Backlog.Script) : Program Model Msg String Unit where
+  init := ({},[])
+  scene n := Window "Test" (script.content n.count (fun i => Msg.heard (toString i)))
+  update m n := match m with
+    | .key .. => ({n with count := n.count+1},orders (script.lines[n.count]?.getD []))
+    | .heard text => ({n with done := n.done ++ text.toNat?.toList},[])
+    | .tick => (n,orders script.farewell)
+    | .press _ => (n,[])
+  subscriptions n := .activated (fun _ token => .key 0 token) :: .windowEvents (fun
+    | .closed | .disconnected => .tick
+    | _ => .heard "") :: script.more n.count (fun i => Msg.heard (toString i))
+
+private def pile {l : Limits} (fonts : LayoutFonts l) : Kit.Backlog.Rig (Run l) where
+  start script := boot fonts (p := piles script)
+  -- After each input come polls for which nothing has arrived. They give the loop time for its jobs.
+  press r := do
+    let r ← r.key 47
+    {r with k.polls := .replicate 8 0}.go
+  finish n r := {r with k.ended := r.k.ended ++ [n],k.polls := .replicate 16 0}.go
+  pass ns r := {r with k.now := r.k.now+ns,k.polls := .replicate 8 0}.go
+  lose r := {r with k.polls := [4]}.go
+  view r :=
+    let b := r.s.program
+    {waiting := b.deferred.length
+     live := (b.runtime.map (·.host.route.activation.size)).getD 0
+     jobs := r.k.jobs
+     done := (b.runtime.map (·.model.done)).getD []
+     exit := r.stats.map (·.code)}
+
+private def backlog (bytes : ByteArray) : IO Nat := do
+  let base := {lim with displayReply := 65536}
+  let .ok font := Face.parse (Kit.Backlog.limits base) bytes | return ← expect "font" false
+  let .ok narrow := Face.parse (Kit.Backlog.narrow base) bytes | return ← expect "font" false
+  let .ok few := Face.parse (Kit.Backlog.limits base (activations := 4)) bytes | return ← expect "font" false
+  Kit.Backlog.checks (pile (.single font)) (pile (.single few)) (pile (.single narrow)) base.activationWindow
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
   ("a published button whose picture waits",unasked fonts),
   ("the key behind a field paste",pasteKeys fonts),
@@ -1218,6 +1273,6 @@ def suite : Suite where
     for (name,result) in Clip.tests (.single small) ++ [("16 MiB",Clip.large (.single whole))] do
       if let .error why := result then IO.eprintln s!"{name}: {why}"
       g := g + (← expect s!"clipboard: {name}" result.isOk)
-    return a+b+c+d+e+f+g
+    return a+b+c+d+e+f+g+(← Clip.backlog bytes)
 
 end Tests.Wayland.Loop

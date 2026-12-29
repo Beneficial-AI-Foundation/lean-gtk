@@ -320,9 +320,10 @@ def Feed.raw : Feed μ ρ → List RawEvent
   | .group raw => raw
   | _ => []
 
-/-- What an entry says about the display, with the gate and clock that the budget had. -/
+/-- What an entry says about the display, with the gate and clock that the budget had and the stamp that the
+driver had. -/
 def Entry.arrived (e : Entry σ μ ε ρ lim) : Batch :=
-  ⟨e.prior.host.route.gate,e.prior.host.clock.now,e.feed.raw⟩
+  ⟨e.prior.host.route.gate,e.prior.host.clock.now,dated e.stamp e.feed.raw⟩
 
 /-- Everything that a run got from the display. -/
 def arrivals (entries : List (Entry σ μ ε ρ lim)) : List Batch := entries.map Entry.arrived
@@ -334,6 +335,50 @@ def restrain (late : Bool) (s : State σ μ lim) : State σ μ lim :=
 /-- What a driver does with events for its window: it asks for each press if it was made too early. -/
 def late (s : State σ μ lim) (a : Option Arrival) (raw : List RawEvent) : Bool :=
   anyLate lim s.host.route.gate s.host.clock.now raw a
+
+/-- Events without a stamp tell the monitor nothing, and none of them is late. -/
+theorem unread {raw : List RawEvent} {now : Nat} (none_ : ∀ e ∈ raw, reading now e = none)
+    (gate : SecureAction.State) (a : Option Arrival) :
+    hearAll lim now raw a = a ∧ anyLate lim gate now raw a = false := by
+  constructor
+  · rw [hearAll,readings,List.filterMap_eq_nil_iff.mpr none_]
+    rfl
+  · induction raw with
+    | nil => rfl
+    | cons e es ih =>
+      rw [anyLate,none_ e List.mem_cons_self]
+      exact ih fun x mem => none_ x (List.mem_cons_of_mem _ mem)
+
+/-- An event that is no pointer event with a stamp, for a driver that has its stamp beside it. -/
+theorem unread_one {stamp : Option UInt32} {e : RawEvent} {now : Nat}
+    (plain : ∀ q, e = .pointer q → stamp.or q.gestureTimeMs = none) : ∀ x ∈ dated stamp [e], reading now x = none := by
+  intro x mem
+  cases e with
+  | pointer q =>
+    have none_ := plain q rfl
+    cases stamp with
+    | some => cases none_
+    | none => cases List.mem_singleton.mp mem; simp only [reading,show q.gestureTimeMs = none from none_,Option.map_none]
+  | _ => cases stamp <;> (cases List.mem_singleton.mp mem; rfl)
+
+/-- A single event makes a driver start the monitor anew only if it is a press with a stamp. -/
+theorem late_press {s : State σ μ lim} {a : Option Arrival} {stamp : Option UInt32} {e : RawEvent}
+    (yes : late s a (dated stamp [e]) = true) :
+    ∃ q b, e = .pointer q ∧ q.action = .down b ∧ (stamp.or q.gestureTimeMs).isSome = true := by
+  by_cases plain : ∀ q, e = .pointer q → stamp.or q.gestureTimeMs = none
+  · have no := (unread (lim := lim) (unread_one (now := s.host.clock.now) plain) s.host.route.gate a).2
+    exact absurd (no.symm.trans yes) (by decide)
+  obtain ⟨q,h⟩ := Classical.not_forall.mp plain
+  obtain ⟨rfl,has⟩ := Classical.not_imp.mp h
+  have has := Option.isSome_iff_ne_none.mpr has
+  cases act : q.action with
+  | down b => exact ⟨q,b,rfl,act,has⟩
+  | _ =>
+    have no : late s a (dated stamp [.pointer q]) = false := by
+      refine anyLate_quiet fun x mem => ?_
+      cases stamp <;> (cases List.mem_singleton.mp mem; simp [isPress,act])
+    rw [no] at yes
+    cases yes
 
 /-- After it no press of these events is late. -/
 theorem restrain_punctual (s : State σ μ lim) (a : Option Arrival) (raw : List RawEvent) :

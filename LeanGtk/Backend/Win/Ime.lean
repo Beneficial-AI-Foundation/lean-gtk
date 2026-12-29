@@ -88,7 +88,7 @@ structure Piece where
 def notice? (b : ByteArray) : Result (Option Piece) := do
   if b.extract 0 4 != ⟨#[19, 0, 0, 0]⟩ then return none
   let (r, rest) ← Event.parse b
-  if rest.pos != 128 || b.size != 128 || r.code == 0 || r.again > 1 || r.lines > 1 ||
+  if rest.pos != 136 || b.size != 136 || r.code == 0 || r.again > 1 || r.lines > 1 ||
       r.x < 0 || r.y < 0 ||
       r != { tag := 19, code := r.code, again := r.again, lines := r.lines, x := r.x, y := r.y,
              units := r.units } then

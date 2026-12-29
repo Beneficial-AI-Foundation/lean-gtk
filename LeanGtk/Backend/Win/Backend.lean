@@ -1,4 +1,4 @@
-import LeanGtk.App.NativeHistory
+import LeanGtk.App.Arrivals
 import LeanGtk.Backend.Win.Clipboard
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Surfaces
@@ -12,6 +12,10 @@ record of a window must be its geometry; `start` takes it. Every record after it
 `HostInput.display`. Sample the monotone clock before external input and on a wake-up, and drain
 `more` with `pump` first. A `present` operation holds the whole frame, and `damage` says which
 part of it is new.
+
+A record of the pointer can say when its message was made. The backend asks with that whether a press was made
+before the rest of a protected target was over, and then starts that rest anew (docs/publications.md §4). The
+runtime gets the event without the stamp.
 -/
 
 namespace LeanGtk.Win.Backend
@@ -49,10 +53,17 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   damage : IRect := .empty
   private epoch : Instant
   private commands : List (Cmd μ ε) := []
+  -- The number and the text bytes of `commands`. A turn counts what it adds and decides, not what waits.
+  private weight : Runtime.Weight commands := .count _
+  private balanced : ∀ rt e cmds, Runtime.Balanced cmds (advance rt e cmds).2
+  -- The host has said that the native window is gone. Nothing new comes in then.
+  private gone : Bool := false
   private next : Option (HostInput μ ρ) := none
   private pending : List RawEvent := []
   private previous : Option (Snapshot.Context lim × Presentation.Target) := none
   private finished : Bool := false
+  -- What the records said about the clock of the messages (docs/publications.md §4).
+  private arrivals : Option SecureAction.Arrival := none
 
 -- The shim has its own upper bound. Check it even when a caller gives limits above the defaults.
 private def target (scale : Scale) (size : Size) (bg : Rgba) : Result Presentation.Target := do
@@ -61,8 +72,10 @@ private def target (scale : Scale) (size : Size) (bg : Rgba) : Result Presentati
   Limits.default.check .side (max w h)
   return { w, h, background := bg }
 
-private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
-    (out : HostOutput μ ε) : Result (State σ μ ε ρ lim × Output μ ε) := do
+-- What a turn does with its result, when the limits allow it.
+private def settle (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (weight : Runtime.Weight out.retryCommands) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
   let mut present := #[]
   let mut damage : IRect := .empty
   if out.published then
@@ -85,14 +98,61 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
       else (rt, previous)
     | none => (rt, none)
   let state := { s with
-    runtime := rt, commands := out.retryCommands, next, pending, finished, previous, damage }
+    runtime := rt, commands := out.retryCommands, weight, next, pending, finished, previous, damage }
   let idle := !more && !finished
   let external := { out with
     present, retryCommands := [], retry := [], wakeAt := none, exit := none }
   return (state, {
     outputs := #[external], uploaded := present.size, more, exit := out.exit
-    readLimit := if idle then 128 else 0
+    readLimit := if idle then 136 else 0
     wakeAt := if idle then out.wakeAt.map (s.epoch + ·) else none })
+
+-- Every turn of the program comes through here. One that asks for more than the limits allow is an error
+-- before anything of it is kept or carried out. The last output, and the turns after the window is gone, are not
+-- refused, because the end must not fail for a limit.
+private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (weight : Runtime.Weight out.retryCommands := .count _) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if out.exit.isNone && !s.gone then Runtime.allow rt out weight
+  settle s rt out weight
+
+private theorem commit_split {s : State σ μ ε ρ lim} {rt : Runtime.State σ μ lim} {out : HostOutput μ ε}
+    {w : Runtime.Weight out.retryCommands} {r : State σ μ ε ρ lim × Output μ ε}
+    (h : commit s rt out w = .ok r) :
+    (out.exit = none → s.gone = false → Runtime.allow rt out w = .ok ()) ∧ settle s rt out w = .ok r := by
+  simp only [commit,bind,Except.bind] at h
+  split at h
+  · split at h
+    · contradiction
+    · exact ⟨fun _ _ => by assumption,h⟩
+  · rename_i free
+    exact ⟨fun last lives => absurd (by rw [last,lives]; rfl) free,h⟩
+
+-- One turn of the program with this input. Here the load of what waits is counted anew.
+private def turn (s : State σ μ ε ρ lim) (e : HostInput μ ρ) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  let r := s.advance s.runtime e s.commands
+  commit s r.1 r.2
+
+-- What runs: the load is carried on.
+private def turnFast (s : State σ μ ε ρ lim) (e : HostInput μ ρ) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  let r := s.advance s.runtime e s.commands
+  commit s r.1 r.2 (s.weight.next (s.balanced s.runtime e s.commands))
+
+@[csimp] private theorem turn_fast : @turn = @turnFast := by
+  funext _ _ _ _ _ s e
+  exact congrArg (fun w => commit s _ _ w) (Subsingleton.elim _ _)
+
+/-- The commands that wait: their table was full in the last turn. -/
+def State.deferred (s : State σ μ ε ρ lim) : List (Cmd μ ε) := s.commands
+
+/-- The messages that found no room in the queue. The next turn brings them back. -/
+def State.leftover (s : State σ μ ε ρ lim) : List (Host.Pending μ) := HostInput.leftover s.next
+
+/-- The native window is gone. The turns that are left only end the program. -/
+def State.lost (s : State σ μ ε ρ lim) : Bool := s.gone
+
+/-- The window is there and the last output has not been made. -/
+def State.inUse (s : State σ μ ε ρ lim) : Bool := !s.gone && !s.finished
 
 /-- Launch from the first geometry record. Runtime time starts at zero at the host's sample. -/
 def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
@@ -110,7 +170,8 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
   let (rt, out) := Runtime.startWith mode p config
   commit {
     runtime := rt, epoch := now, decoder
-    advance := fun s e cmds => Runtime.stepWith mode p s e cmds } rt out
+    advance := fun s e cmds => Runtime.stepWith mode p s e cmds
+    balanced := fun s e cmds => Runtime.step_balanced mode p s e cmds } rt out
 
 private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × HostInput μ ρ) := do
@@ -137,8 +198,13 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
         .native (.window (.resized size)))
     lim.check .eventQueue events.length
     let e :: rest := events | throw (.protocol "Win32" "empty event")
-    return ({ s with decoder, pending := rest }, .native e)
-  | .native (.window .closed) | .native (.window .disconnected) => return (s, input)
+    -- A press that was made before the rest of its target was over starts that rest anew.
+    let said := SecureAction.dated (Event.stamp? b) [e]
+    let late := Runtime.Native.late s.runtime s.arrivals said
+    return ({ s with
+      decoder, pending := rest, runtime := Runtime.Native.restrain late s.runtime
+      arrivals := SecureAction.hearAll lim s.runtime.host.clock.now said s.arrivals }, .native e)
+  | .native (.window .closed) | .native (.window .disconnected) => return ({ s with gone := true }, input)
   | .native _ | .scale _ | .retry _ =>
     throw (.invalidArgument "Win32 requires validated native records")
   | .clock time => return (s, .clock (time - s.epoch))
@@ -148,8 +214,7 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
 def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let (s, e) ← accept state input
-  let (rt, out) := s.advance s.runtime e s.commands
-  commit s rt out
+  turn s e
 
 /-- The runtime's clock and its record of user input at this moment, for a check just before a
 protected request is handed over. -/
@@ -172,8 +237,7 @@ def State.write (s : State σ μ ε ρ lim) (text : TextEvent) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   if s.next.isSome || !s.pending.isEmpty || s.finished then
     throw (.protocol "Win32" "unexpected text of an input method")
-  let (rt, out) := s.advance s.runtime (.native (.text text)) s.commands
-  commit s rt out
+  turn s (.native (.text text))
 
 /-- Give the program a message of an accessibility action, with the lifetime of its view.
 `Uia.State.action` has checked it. -/
@@ -181,8 +245,7 @@ def State.resume (s : State σ μ ε ρ lim) (pending : Host.Pending μ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   if s.next.isSome || !s.pending.isEmpty || s.finished then
     throw (.protocol "Win32" "unexpected accessibility action")
-  let (rt, out) := s.advance s.runtime (.retry [pending]) s.commands
-  commit s rt out
+  turn s (.retry [pending])
 
 /-- Move the focus for an accessibility action. -/
 def State.focus (s : State σ μ ε ρ lim) (id : NodeId) :
@@ -204,7 +267,8 @@ def Told (old : Runtime.State σ μ lim) (r : State σ μ ε ρ lim × Output μ
 private theorem commit_told (s : State σ μ ε ρ lim) (old rt : Runtime.State σ μ lim)
     (out : HostOutput μ ε) (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r)
     (tells : s.Tells) (f : Pointer.Follows old rt out.pointer) : Told old r := by
-  simp only [commit, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  replace h := (commit_split h).2
+  simp only [settle, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   repeat' split at h
   all_goals first
     | contradiction
@@ -337,12 +401,18 @@ theorem Restored.host {next : Runtime.State σ μ lim} (h : Restored s rt out ne
     next.host = rt.host := by
   rcases h with rfl | ⟨_,_,_,_,_,rfl⟩ <;> rfl
 
+/-- Nor does it touch the subscriptions. -/
+theorem Restored.subscriptions {next : Runtime.State σ μ lim} (h : Restored s rt out next) :
+    next.subscriptions = rt.subscriptions := by
+  rcases h with rfl | ⟨_,_,_,_,_,rfl⟩ <;> rfl
+
 /-- Commit exposes a singleton report, preserves the program and stores
 the exact continuation and suffix of this runtime turn. -/
 theorem Committed.result (ok : Committed s rt out r) (cfg : Configured p mode epoch s) :
     Configured p mode epoch r.1 ∧ Stored r.1 out ∧
     Restored s rt out r.1.runtime ∧ Exported out r.2 := by
-  simp only [Committed, commit, bind, Except.bind, pure, Except.pure,
+  replace ok := (commit_split ok).2
+  simp only [settle, bind, Except.bind, pure, Except.pure,
     throw, throwThe, MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first
@@ -351,16 +421,63 @@ theorem Committed.result (ok : Committed s rt out r) (cfg : Configured p mode ep
        refine ⟨cfg,⟨rfl,rfl,rfl⟩,?_,⟨_,rfl,rfl⟩⟩
        first | exact .inl rfl | exact .inr ⟨_,_,by simp_all,by simp_all,by simp_all,rfl⟩)
 
+/-- The actual end of a turn with this result of the runtime, also when it fails. -/
+def Turned (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) : Prop := commit s rt out = result
+
+/-- What a turn does with its result when no limit is in the way. -/
+def Settled (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) : Prop := settle s rt out (.count _) = result
+
+/-- The check of the limits comes first in every turn. It is left out for the last output and after the window
+is gone. A turn over a limit is an error with nothing kept. Any other turn is what it would be without the
+check. -/
+theorem turn_checked (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) :
+    Turned s rt out result ↔
+      if out.exit = none ∧ s.lost = false then
+        (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
+          Runtime.allow rt out = .ok () ∧ Settled s rt out result
+      else Settled s rt out result := by
+  unfold Turned Settled State.lost
+  simp only [commit,bind,Except.bind]
+  cases last : out.exit <;> cases gone : s.gone <;> simp
+  cases Runtime.allow rt out <;> simp [eq_comm]
+
+/-- In a window in use every turn was allowed. -/
+theorem Committed.allowed (ok : Committed s rt out r) (use : r.1.inUse = true) :
+    Runtime.allow rt out = .ok () := by
+  obtain ⟨first,done⟩ := commit_split ok
+  simp only [settle, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at done
+  repeat' split at done
+  all_goals first
+    | contradiction
+    | (cases done
+       simp only [State.inUse,Bool.and_eq_true,Bool.not_eq_true'] at use
+       exact first (by simpa using use.2) use.1)
+
+/-- So what it keeps fits. -/
+theorem Committed.fits (ok : Committed s rt out r) (stored : Stored r.1 out)
+    (moved : Restored s rt out r.1.runtime) (use : r.1.inUse = true) :
+    Runtime.Fits r.1.runtime r.1.deferred r.1.leftover := by
+  have f := Runtime.allow_fits (ok.allowed use)
+  have same : r.1.deferred = out.retryCommands := stored.1
+  have left : r.1.leftover = out.retry := by
+    rw [State.leftover,stored.2.1]; exact Runtime.continuation_unread ..
+  exact ⟨same ▸ f.count,same ▸ f.bytes,by rw [moved.host]; exact f.activations,left ▸ f.messages,
+    by rw [moved.subscriptions]; exact f.subscriptions⟩
+
 /-- The exact private admission relation, retained for decoder projections. -/
 def Accepted (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
     (staged : State σ μ ε ρ lim) (e : HostInput μ ρ) : Prop :=
   accept s input = .ok (staged,e)
 
-/-- Admission never changes the host or the retry suffix. It can stage
-geometry before the call, but cannot bypass a pending continuation. -/
+/-- Admission changes nothing in the host but the monitor of protected actions, and not the retry suffix. It
+can stage geometry before the call, but cannot bypass a pending continuation. -/
 private theorem Accepted.result (ok : Accepted s input staged e)
     (cfg : Configured p mode epoch s) (stored : Stored s last) :
-    Configured p mode epoch staged ∧ staged.runtime.host = s.runtime.host ∧
+    Configured p mode epoch staged ∧
+    (∃ gate, staged.runtime.host = {s.runtime.host with route.gate := gate}) ∧
     staged.commands = last.retryCommands ∧
     (Runtime.continuation (ρ := ρ) s.runtime last = none ∨
       input = .pump ∧ Runtime.continuation s.runtime last = some e) := by
@@ -375,7 +492,7 @@ private theorem Accepted.result (ok : Accepted s input staged e)
   simp only [Accepted, accept, bind, Except.bind, pure, Except.pure,
     throw, throwThe, MonadExceptOf.throw] at ok
   repeat' split at ok
-  all_goals first | contradiction | (cases ok; exact ⟨cfg,rfl,stored.1,work⟩)
+  all_goals first | contradiction | (cases ok; exact ⟨cfg,⟨_,rfl⟩,stored.1,work⟩)
 
 /-- An actual driver operation. IME, accessibility and delivery have
 separate entry points, each with its own admission checks. -/
@@ -433,7 +550,7 @@ private theorem Operation.parts {op : Operation μ ρ} (ok : op.run s = .ok r)
     ∃ staged e, Admitted s op staged e ∧
       (Runtime.continuation (ρ := ρ) s.runtime last = none ∨
         op = .step .pump ∧ Runtime.continuation s.runtime last = some e) ∧
-      staged.runtime.host.route = s.runtime.host.route ∧
+      staged.runtime.host.route.activation = s.runtime.host.route.activation ∧
       staged.runtime.host.clock = s.runtime.host.clock ∧
       Configured p mode epoch staged ∧ staged.commands = last.retryCommands ∧
       Committed staged (staged.advance staged.runtime e staged.commands).1
@@ -445,8 +562,9 @@ private theorem Operation.parts {op : Operation μ ρ} (ok : op.run s = .ok r)
   | step input =>
     obtain ⟨b,i,a,commit⟩ := step_parts ok
     obtain ⟨installed,host,cs,work⟩ := a.result cfg stored
+    obtain ⟨_,host⟩ := host
     exact ⟨b,i,.step a,work.imp_right fun h => ⟨congrArg Operation.step h.1,h.2⟩,
-      congrArg (·.route) host,congrArg (·.clock) host,installed,cs,commit⟩
+      congrArg (·.route.activation) host,congrArg (·.clock) host,installed,cs,commit⟩
   | write text =>
     simp only [run,State.write,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
     split at ok
@@ -486,7 +604,7 @@ theorem Operation.budget {op : Operation μ ρ} (ok : op.run s = .ok r)
     ∃ staged e rt out, Admitted s op staged e ∧
       (Runtime.continuation (ρ := ρ) s.runtime last = none ∨
         op = .step .pump ∧ Runtime.continuation s.runtime last = some e) ∧
-      staged.runtime.host.route = s.runtime.host.route ∧
+      staged.runtime.host.route.activation = s.runtime.host.route.activation ∧
       staged.runtime.host.clock = s.runtime.host.clock ∧
       Runtime.stepWith mode p staged.runtime e last.retryCommands = (rt,out) ∧
       Committed staged rt out r ∧ Configured p mode epoch r.1 ∧ Stored r.1 out ∧
@@ -508,7 +626,8 @@ def Geometry (cfg : Config μ lim) (bytes : ByteArray) (decoder : Win.State)
       host := cfg.host, controlMotion := cfg.controlMotion, applicationName := cfg.applicationName }
 
 /-- Before the initial commit there is no geometry to undo or raw input to drain. -/
-def Pristine (s : State σ μ ε ρ lim) : Prop := s.previous = none ∧ s.pending = []
+def Pristine (s : State σ μ ε ρ lim) : Prop :=
+  s.previous = none ∧ s.pending = [] ∧ s.arrivals = none
 
 /-- Launch uses the configured program, mode and geometry with the
 caller's clock origin and the unmodified runtime initialization result. -/
@@ -522,7 +641,7 @@ theorem launch {cfg : Config μ lim} {bytes : ByteArray}
   repeat' split at ok
   all_goals first | contradiction | skip
   rename_i t made
-  refine ⟨_,_,_,_,?_,rfl,rfl,⟨rfl,rfl⟩,ok,Committed.result ok ⟨rfl,rfl⟩⟩
+  refine ⟨_,_,_,_,?_,rfl,rfl,⟨rfl,rfl,rfl⟩,ok,Committed.result ok ⟨rfl,rfl⟩⟩
   exact ⟨_,_,_,by assumption,made,rfl⟩
 
 /-- A raw event from a validated decoder batch. -/
@@ -547,7 +666,7 @@ def Tail (s : State σ μ ε ρ lim) (P : RawEvent → Prop) : Prop :=
 /-- The first window has no queued raw input. -/
 theorem Pristine.tail (h : Pristine s) (P : RawEvent → Prop) : Tail s P := by
   intro raw mem
-  rw [h.2] at mem
+  rw [h.2.1] at mem
   cases mem
 
 /-- Extending a history can preserve earlier record positions. -/
@@ -558,7 +677,8 @@ theorem Tail.map {P Q : RawEvent → Prop} (prior : Tail s P)
 /-- A commit cannot introduce new raw events. -/
 theorem Committed.tail {P : RawEvent → Prop} (ok : Committed s rt out r) (prior : Tail s P) :
     Tail r.1 P := by
-  simp only [Committed,commit,bind,Except.bind,pure,Except.pure,
+  replace ok := (commit_split ok).2
+  simp only [settle,bind,Except.bind,pure,Except.pure,
     throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; first | exact prior | exact fun _ h => by cases h)
@@ -602,10 +722,10 @@ private theorem Accepted.events (a : Accepted s input staged e)
   · rename_i bad _ _ _
     exact (bad _ rfl).elim
 
-/-- Any runtime staging by ordinary admission comes from a decoded
-singleton geometry and saves the exact context and target for rollback. -/
+/-- Any staging of geometry by ordinary admission comes from a decoded singleton geometry and saves the exact
+context and target for rollback. Else the only change is a new start of the monitor. -/
 theorem Accepted.geometry (a : Accepted s input staged e) :
-    staged.runtime = s.runtime ∨
+    (∃ late, staged.runtime = Runtime.Native.restrain late s.runtime) ∨
       ∃ bytes size dropped, input = .display bytes ∧ e = .native (.window (.resized size)) ∧
         Event.decode lim s.decoder bytes = .ok ⟨[.window (.resized size)],staged.decoder,dropped⟩ ∧
         staged.previous = some (s.runtime.cfg.context,s.runtime.cfg.target) ∧
@@ -616,7 +736,7 @@ theorem Accepted.geometry (a : Accepted s input staged e) :
   simp only [Accepted,accept,bind,Except.bind,pure,Except.pure,
     throw,throwThe,MonadExceptOf.throw] at a
   repeat' split at a
-  all_goals first | contradiction | (cases a; try exact .inl rfl)
+  all_goals first | contradiction | (cases a; try first | exact .inl ⟨_,rfl⟩ | exact .inl ⟨false,rfl⟩)
   all_goals
     rename_i result decoded _ _ events _ _ _ density
     refine .inr ⟨_,_,result.dropped,rfl,rfl,?_,rfl,?_⟩
@@ -638,7 +758,7 @@ theorem Admitted.events {op : Operation μ ρ} (a : Admitted s op staged e)
 theorem Pristine.initial (init : Pristine s) (commit : Committed s rt out r)
     (post : Restored s rt out r.1.runtime) :
     r.1.runtime = rt ∧ Buffered r.1 := by
-  refine ⟨?_,commit.buffered (fun raw h => by rw [init.2] at h; cases h)⟩
+  refine ⟨?_,commit.buffered (fun raw h => by rw [init.2.1] at h; cases h)⟩
   rcases post with h | ⟨_,_,prior,_⟩
   · exact h
   rw [init.1] at prior
@@ -723,17 +843,66 @@ theorem Committed.restored (ok : Committed s rt out r) :
     (r.1.runtime,kept r.1) = Runtime.Native.restore (kept s) rt out := by
   unfold Runtime.Native.restore History.kept
   rw [← Runtime.Native.continuation_any (ρ := ρ)]
-  simp only [Committed, commit, bind, Except.bind, pure, Except.pure,
+  replace ok := (commit_split ok).2
+  simp only [settle, bind, Except.bind, pure, Except.pure,
     throw, throwThe, MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; simp_all)
 
-/-- What an admitted step does to the geometry. A new one is staged only when nothing is left of the input
-before it. No input with a scale comes to the runtime. -/
-private theorem Accepted.saves (a : Accepted s input staged e) (stored : Stored s last) :
+/-- What the records have said about the clock of the messages. -/
+def heard (s : State σ μ ε ρ lim) : Option SecureAction.Arrival := s.arrivals
+
+/-- The first window has heard nothing. -/
+theorem Pristine.unheard (h : Pristine s) : heard s = none := h.2.2
+
+/-- A commit keeps what was heard. -/
+theorem Committed.heard (ok : Committed s rt out r) : heard r.1 = heard s := by
+  replace ok := (commit_split ok).2
+  simp only [settle,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+/-- The stamp of the display that an operation brings. -/
+def stamp : Operation μ ρ → Option UInt32
+  | .step (.display b) => Event.stamp? b
+  | _ => none
+
+/-- What the display says in a budget. The stamp of the record stands beside the event. -/
+def said (op : Operation μ ρ) (e : HostInput μ ρ) : List RawEvent :=
+  SecureAction.dated (stamp op) (Runtime.Native.Feed.input e).raw
+
+/-- The backend asked before this budget whether a press was made too early. `late` is the answer. -/
+structure Asked (late : Bool) (s : State σ μ ε ρ lim) (op : Operation μ ρ) (staged : State σ μ ε ρ lim)
+    (e : HostInput μ ρ) : Prop where
+  /-- The backend remembers what the display said. -/
+  heard : heard staged = SecureAction.hearAll lim staged.runtime.host.clock.now (said op e) (heard s)
+  /-- With the monitor that the budget gets no press is late. -/
+  punctual : SecureAction.anyLate lim staged.runtime.host.route.gate staged.runtime.host.clock.now (said op e)
+    (History.heard s) = false
+  /-- Only a press with a stamp can start the monitor anew. -/
+  press : late = true → ∃ q b, e = .native (.pointer q) ∧ q.action = .down b ∧ (stamp op).isSome = true
+
+private theorem Asked.quiet {op : Operation μ ρ} (same : History.heard staged = History.heard s)
+    (plain : ∀ q, e = .native (.pointer q) → (stamp op).or q.gestureTimeMs = none) : Asked false s op staged e := by
+  have none_ : ∀ x ∈ said op e, SecureAction.reading staged.runtime.host.clock.now x = none := by
+    intro x mem
+    unfold said at mem
+    cases e with
+    | native raw => exact Runtime.Native.unread_one (fun q eq => plain q (congrArg _ eq)) x mem
+    | _ => unfold SecureAction.dated at mem; split at mem <;> cases mem
+  have h := Runtime.Native.unread (lim := lim) none_ staged.runtime.host.route.gate (History.heard s)
+  exact ⟨same.trans h.1.symm,h.2,fun no => by cases no⟩
+
+/-- What an admitted step does to the geometry and the monitor. A new geometry is staged only when nothing is
+left of the input before it. No input with a scale comes to the runtime. -/
+private theorem Accepted.saves (a : Accepted s input staged e) (stored : Stored s last)
+    (unstamped : ∀ q, e = .native (.pointer q) → q.gestureTimeMs = none) :
     (∀ value, e ≠ .scale value) ∧
-    ((staged.runtime = s.runtime ∧ kept staged = kept s) ∨
+    ((∃ late, staged.runtime = Runtime.Native.restrain late s.runtime ∧ kept staged = kept s ∧
+        Asked late s (.step input) staged e) ∨
       (s.next = none ∧ kept staged = some (s.runtime.cfg.context,s.runtime.cfg.target) ∧
+        Asked false s (.step input) staged e ∧
         let context := {s.runtime.cfg.context with scale := staged.decoder.scale}
         staged.runtime = {s.runtime with
           cfg.context := context
@@ -756,26 +925,35 @@ private theorem Accepted.saves (a : Accepted s input staged e) (stored : Stored 
            | exact deferred v (by simp_all)
            | simp_all
        · first
-           | exact .inl ⟨rfl,rfl⟩
+           | exact .inl ⟨false,rfl,rfl,.quiet rfl fun q eq => by cases eq <;> exact unstamped _ rfl⟩
+           | exact .inl ⟨_,rfl,rfl,rfl,Runtime.Native.restrain_punctual _ _ _,fun yes => by
+               obtain ⟨q,b,rfl,act,has⟩ := Runtime.Native.late_press yes
+               rw [unstamped q rfl,Option.or_none] at has
+               exact ⟨q,b,rfl,act,has⟩⟩
            | (rename_i density
-              refine .inr ⟨by simp_all,rfl,?_⟩
+              refine .inr ⟨by simp_all,rfl,.quiet rfl (fun q eq => by cases eq),?_⟩
               dsimp only
               simp [density]))
 
-/-- What the driver does before a budget, as a change of `Runtime.Native`. -/
+/-- What the driver does before a budget, as a change of `Runtime.Native`. `late` says that it started the
+monitor anew, for a press that was made too early. -/
 theorem Admitted.changes {op : Operation μ ρ} (a : Admitted s op staged e) (stored : Stored s last)
-    (settled : (kept s).isSome = true → Runtime.continuation (ρ := Unit) s.runtime last ≠ none) :
-    Runtime.Native.Between false s.runtime staged.runtime ∧
+    (settled : (kept s).isSome = true → Runtime.continuation (ρ := Unit) s.runtime last ≠ none)
+    (unstamped : ∀ q, e = .native (.pointer q) → q.gestureTimeMs = none) :
+    ∃ late, Runtime.Native.Between late s.runtime staged.runtime ∧
     Runtime.Native.Stages s.runtime staged.runtime ((kept s).map (·.1.scale)) ((kept staged).map (·.1.scale)) ∧
-    ∀ value, e ≠ .scale value := by
+    (∀ value, e ≠ .scale value) ∧ Asked late s op staged e := by
   cases a with
-  | write | resume => exact ⟨.refl _,.same ⟨rfl,rfl⟩,fun _ no => by cases no⟩
+  | write | resume =>
+    exact ⟨false,.refl _,.same ⟨rfl,rfl⟩,(fun _ no => by cases no),.quiet rfl fun _ eq => by cases eq⟩
   | focus | deliver =>
-    exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,.same ⟨rfl,rfl⟩,fun _ no => by cases no⟩
+    exact ⟨false,⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,.same ⟨rfl,rfl⟩,(fun _ no => by cases no),
+      .quiet rfl fun _ eq => by cases eq⟩
   | step accepted =>
-    obtain ⟨plain,⟨same,saved⟩ | ⟨idle,saved,new⟩⟩ := accepted.saves stored
-    · rw [same,saved]
-      exact ⟨.refl _,.same ⟨rfl,rfl⟩,plain⟩
+    obtain ⟨plain,⟨late,same,saved,asked⟩ | ⟨idle,saved,asked,new⟩⟩ := accepted.saves stored unstamped
+    · refine ⟨late,?_,?_,plain,asked⟩
+      · rw [same]; exact Runtime.Native.restrain_between late _
+      · rw [same,saved]; exact .same ⟨rfl,rfl⟩
     have none_ : kept s = none := by
       cases h : kept s with
       | none => rfl
@@ -783,8 +961,9 @@ theorem Admitted.changes {op : Operation μ ρ} (a : Admitted s op staged e) (st
         refine absurd (Option.isNone_iff_eq_none.mp ?_) (settled (by rw [h]; rfl))
         rw [← Runtime.Native.continuation_any (ρ := ρ),← stored.2.1,idle]
         rfl
+    refine ⟨false,?_⟩
     rw [none_,saved,new]
-    refine ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,.resize ?_,plain⟩
+    refine ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,.resize ?_,plain,asked⟩
     dsimp only
     rw [BEq.comm]
 

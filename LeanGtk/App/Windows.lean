@@ -52,6 +52,11 @@ inductive Input (μ ρ : Type) where
   | pump
   | quit
 
+/-- Whether this input says that the connection is gone. The loss of one window alone ends nothing. -/
+def Input.lost : Input μ ρ → Bool
+  | .native _ (.window .disconnected) => true
+  | _ => false
+
 /-- A window contains no copy of the application model. -/
 abbrev WindowState (μ : Type) (lim : Limits) := Runtime.State Unit μ lim
 
@@ -156,7 +161,8 @@ structure Machine (σ μ ε ρ : Type) (lim : Limits) where
   /-- The shapes of the mouse pointer that the host was told last, for the open windows where it is
   not the arrow. -/
   pointed : List (Owner × PointerShape) := []
-  /-- The pastes into a text field that the host does not know yet, at most one of each window. -/
+  /-- The pastes into a text field that the host does not know yet, at most one of each window, and after a
+  finished turn only of open windows (`History.Run.pastes`). -/
   pastes : List (Owner × Nat) := []
   /-- The clipboard authorities of a scoped host, `none` for every other one. No budget of the
   ordinary or class-only adapters reads or changes it, see `Restricted.Scoped`. -/
@@ -191,21 +197,42 @@ departure count too. -/
 def Machine.activations (m : Machine σ μ ε ρ lim) : Nat :=
   m.state.windows.fold (fun n _ w => max n w.host.route.activation.size) 0
 
+/-- How many messages of earlier inputs wait in the turns that are left, over all windows. They found no room in
+the queue of their window. -/
+def Machine.unread (m : Machine σ μ ε ρ lim) : Nat := m.todo.foldl (fun n x => n + x.2.unread.length) 0
+
+/-- The largest total of a list of subscriptions, `Sub.total`: that of the application or of a window. -/
+def Machine.subscribed (m : Machine σ μ ε ρ lim) : Nat :=
+  m.state.windows.fold (fun n _ w => max n (Sub.total w.subscriptions)) (Sub.total m.state.subscriptions)
+
 /-- What a host checks after every turn, before it keeps the machine or carries out the output: the
 commands that this turn decided and those that wait, by number and text (`Limits.commands`,
-`Limits.commandBytes`), and the activations of each window (`Limits.activations`). Over a limit nothing
+`Limits.commandBytes`), and the activations of each window (`Limits.activations`). The messages that found no
+room in a queue, over all windows, and the subscriptions are at most `Limits.nodes` each, because every node of a
+view can send some and no smaller limit has room for all of them. Over a limit nothing
 is cut: the host refuses the whole turn with the error, before any effect of it. The app has already
 built its lists by then, so this limits what is kept and not what an update function allocates. -/
 def Machine.allow (m : Machine σ μ ε ρ lim) (out : Output μ ε) : Result Unit := do
   (out.records.foldl (fun l r => l.add r.2.command) m.weight.val).check lim
   lim.check .activations m.activations
+  lim.check .nodes m.unread
+  lim.check .nodes m.subscribed
 
-/-- What the limits allow a machine to keep between two turns. -/
+-- The checks are written out above, where the review of the capabilities looks for them. They are the shared ones.
+private theorem Machine.allow_demand (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    m.allow out = Commands.Demand.check ⟨out.records.foldl (fun l r => l.add r.2.command) m.weight.val,
+      m.activations,m.unread,m.subscribed⟩ lim := rfl
+
+/-- What the limits allow a machine to keep between two turns. A host can add the one message of a finished drop
+of files to an idle machine, also if the limit for messages is zero. -/
 structure Machine.Fits (m : Machine σ μ ε ρ lim) : Prop where
   count : m.waiting.length ≤ lim.commands
   bytes : (m.waiting.map fun x => Commands.bytes x.2).sum ≤ lim.commandBytes
   activations : ∀ (o : Owner) w, m.state.windows[o]? = some w →
     w.host.route.activation.size ≤ lim.activations
+  messages : (m.todo.map fun x => x.2.unread.length).sum ≤ max 1 lim.nodes
+  subscriptions : Sub.total m.state.subscriptions ≤ lim.nodes ∧
+    ∀ (o : Owner) w, m.state.windows[o]? = some w → Sub.total w.subscriptions ≤ lim.nodes
 
 private theorem records_load (rs : List (Owner × Commands.Receipt μ ε)) (l : Commands.Load) :
     rs.foldl (fun l r => l.add r.2.command) l =
@@ -214,75 +241,94 @@ private theorem records_load (rs : List (Owner × Commands.Receipt μ ε)) (l : 
   rw [List.foldl_map] at h
   simpa [Commands.Load.of,Function.comp_def] using h
 
-/-- `activations` is the largest: every window has at most so many. -/
-theorem Machine.activations_max (m : Machine σ μ ε ρ lim) (n : Nat) :
-    m.activations ≤ n ↔ ∀ (o : Owner) w, m.state.windows[o]? = some w →
-      w.host.route.activation.size ≤ n := by
+private theorem largest (windows : Std.HashMap Owner (WindowState μ lim)) (f : WindowState μ lim → Nat) (a n : Nat) :
+    windows.fold (fun n _ w => max n (f w)) a ≤ n ↔
+      a ≤ n ∧ ∀ (o : Owner) w, windows[o]? = some w → f w ≤ n := by
   have go (xs : List (Owner × WindowState μ lim)) (a : Nat) :
-      xs.foldl (fun n x => max n x.2.host.route.activation.size) a ≤ n ↔
-        a ≤ n ∧ ∀ x ∈ xs, x.2.host.route.activation.size ≤ n := by
+      xs.foldl (fun n x => max n (f x.2)) a ≤ n ↔ a ≤ n ∧ ∀ x ∈ xs, f x.2 ≤ n := by
     induction xs generalizing a with
     | nil => simp
     | cons x xs ih =>
       rw [List.foldl_cons,ih,List.forall_mem_cons,Nat.max_le,and_assoc]
-  rw [Machine.activations,Std.HashMap.fold_eq_foldl_toList,go]
-  constructor
-  · intro h o w found
-    exact h.2 (o,w) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr found)
-  · intro h
-    exact ⟨Nat.zero_le _,fun x mem => h x.1 x.2 (Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem)⟩
+  rw [Std.HashMap.fold_eq_foldl_toList,go]
+  refine and_congr_right fun _ => ⟨fun h o w found => ?_,fun h x mem => ?_⟩
+  · exact h (o,w) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr found)
+  · exact h x.1 x.2 (Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem)
+
+/-- `activations` is the largest: every window has at most so many. -/
+theorem Machine.activations_max (m : Machine σ μ ε ρ lim) (n : Nat) :
+    m.activations ≤ n ↔ ∀ (o : Owner) w, m.state.windows[o]? = some w →
+      w.host.route.activation.size ≤ n :=
+  (largest _ _ _ _).trans (and_iff_right (Nat.zero_le _))
+
+/-- `subscribed` is the largest: no list of subscriptions has a larger total. -/
+theorem Machine.subscribed_max (m : Machine σ μ ε ρ lim) (n : Nat) :
+    m.subscribed ≤ n ↔ Sub.total m.state.subscriptions ≤ n ∧
+      ∀ (o : Owner) w, m.state.windows[o]? = some w → Sub.total w.subscriptions ≤ n :=
+  largest _ _ _ _
+
+/-- `unread` is the sum over the turns that are left. -/
+theorem Machine.unread_eq (m : Machine σ μ ε ρ lim) :
+    m.unread = (m.todo.map fun x => x.2.unread.length).sum := by
+  have go (xs : List (Owner × HostInput μ ρ)) (a : Nat) :
+      xs.foldl (fun n x => n + x.2.unread.length) a = a + (xs.map fun x => x.2.unread.length).sum := by
+    induction xs generalizing a with
+    | nil => rfl
+    | cons x xs ih => rw [List.foldl_cons,ih,List.map_cons,List.sum_cons,Nat.add_assoc]
+  exact (go _ _).trans (Nat.zero_add _)
 
 /-- When a turn is allowed: the commands that it decided and those that wait are together within both
-limits, and so are the activations of every window. -/
+limits, and so are the activations of every window, the messages that found no room, and the subscriptions. -/
 theorem Machine.allow_iff (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     m.allow out = .ok () ↔
       m.waiting.length + out.records.size ≤ lim.commands ∧
       (m.waiting.map fun x => Commands.bytes x.2).sum +
         (out.records.toList.map fun r => Commands.bytes r.2.command).sum ≤ lim.commandBytes ∧
-      ∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.route.activation.size ≤ lim.activations := by
+      (∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.route.activation.size ≤ lim.activations) ∧
+      (m.todo.map fun x => x.2.unread.length).sum ≤ lim.nodes ∧
+      Sub.total m.state.subscriptions ≤ lim.nodes ∧
+      ∀ (o : Owner) w, m.state.windows[o]? = some w → Sub.total w.subscriptions ≤ lim.nodes := by
   have load : out.records.foldl (fun l r => l.add r.2.command) m.weight.val =
       ⟨m.waiting.length + out.records.size,(m.waiting.map fun x => Commands.bytes x.2).sum +
         (out.records.toList.map fun r => Commands.bytes r.2.command).sum⟩ := by
     rw [← Array.foldl_toList,records_load,m.weight.property]
     simp [Commands.Load.of,Machine.waiting,Function.comp_def]
-  unfold allow
-  rw [load]
-  simp only [bind,Except.bind]
-  constructor
-  · intro ok
-    split at ok
-    · contradiction
-    · rename_i first
-      have a := (Commands.Load.check_iff ..).mp first
-      exact ⟨a.1,a.2,(m.activations_max _).mp ((Limits.check_eq_ok_iff ..).mp ok)⟩
-  · rintro ⟨a,b,c⟩
-    rw [(Commands.Load.check_iff ..).mpr ⟨a,b⟩]
-    exact (Limits.check_eq_ok_iff ..).mpr ((m.activations_max _).mpr c)
+  rw [Machine.allow_demand,Commands.Demand.check_iff,load,Machine.activations_max,Machine.unread_eq,Machine.subscribed_max]
 
 /-- What is allowed fits. -/
 theorem Machine.allow_fits {m : Machine σ μ ε ρ lim} {out : Output μ ε} (ok : m.allow out = .ok ()) :
     m.Fits := by
-  obtain ⟨a,b,c⟩ := (m.allow_iff out).mp ok
-  exact ⟨by omega,by omega,c⟩
+  obtain ⟨a,b,c,d,e⟩ := (m.allow_iff out).mp ok
+  exact ⟨by omega,by omega,c,Nat.le_trans d (Nat.le_max_right ..),e⟩
 
 /-- A refusal is a limit error that says which limit, and it is right. -/
 theorem Machine.allow_error {m : Machine σ μ ε ρ lim} {out : Output μ ε} {e : Error}
     (failed : m.allow out = .error e) :
     ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧ lim.get kind < n ∧
-      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations) := by
-  simp only [allow,Commands.Load.check,bind,Except.bind] at failed
-  split at failed
-  · rename_i first
-    cases failed
-    split at first
-    · rename_i one
-      cases first
-      obtain ⟨rfl,over⟩ := Limits.check_eq_error one
-      exact ⟨_,_,rfl,over,.inl rfl⟩
-    · obtain ⟨rfl,over⟩ := Limits.check_eq_error first
-      exact ⟨_,_,rfl,over,.inr (.inl rfl)⟩
-  · obtain ⟨rfl,over⟩ := Limits.check_eq_error failed
-    exact ⟨_,_,rfl,over,.inr (.inr rfl)⟩
+      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations ∨ kind = .nodes) :=
+  Commands.Demand.check_error (m.allow_demand out ▸ failed)
+
+/-- `allow` with the turns that no host refuses, so that no end fails for a limit: the one with the last
+output, and every turn after that or after the connection is gone. -/
+def Machine.permit (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) : Result Unit :=
+  if out.exit.isNone && !ended then m.allow out else .ok ()
+
+/-- When a turn is admitted. -/
+theorem Machine.permit_iff (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) :
+    m.permit ended out = .ok () ↔ (out.exit = none → ended = false → m.allow out = .ok ()) := by
+  unfold permit
+  cases out.exit <;> cases ended <;> simp
+
+/-- What is admitted before the end fits. -/
+theorem Machine.permit_fits {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε}
+    (ok : m.permit ended out = .ok ()) (more : out.exit = none) (here : ended = false) : m.Fits :=
+  allow_fits ((m.permit_iff ..).mp ok more here)
+
+/-- A refusal is that of `allow`, before the end. -/
+theorem Machine.permit_error {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε} {e : Error}
+    (failed : m.permit ended out = .error e) : out.exit = none ∧ ended = false ∧ m.allow out = .error e := by
+  unfold permit at failed
+  cases h : out.exit <;> cases ended <;> simp_all
 
 /-- Continue without fresh input until this becomes false. Blocked commands
 alone wait for capacity, without busy polling. -/
@@ -748,10 +794,12 @@ private def quiet (m : Machine σ μ ε ρ lim) : Bool :=
     s.windows.size == s.roster.order.length
 
 -- Hand the waiting pastes to the host as soon as no command waits. With a transfer slot they go one at a
--- time into the free slot. The paste of a closed window is dropped.
+-- time into the free slot. The paste of a closed window is dropped, also while a command waits. Otherwise
+-- windows that come and go behind a command that waits long would leave one each.
 private def ask (m : Machine σ μ ε ρ lim) (out : Output μ ε) : Machine σ μ ε ρ lim × Output μ ε :=
-  if m.pastes.isEmpty || m.busy || !m.waiting.isEmpty then (m,out) else
+  if m.pastes.isEmpty || m.busy then (m,out) else
   let live := m.pastes.filter (m.state.roster.live ·.1)
+  if !m.waiting.isEmpty then ({m with pastes := live},out) else
   if m.serializeClipboard then
     match m.clipboard,live with
     | none,(o,ticket) :: rest => ({m with clipboard := some (o,.paste ticket),pastes := rest},out)
@@ -1041,8 +1089,9 @@ def checkedAsk (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out :
   match policy.check .fieldPaste with
   | .ok () => ask m out
   | .error cap =>
-    if m.pastes.isEmpty || m.busy || !m.waiting.isEmpty then (m,out) else
+    if m.pastes.isEmpty || m.busy then (m,out) else
     let live := m.pastes.filter (m.state.roster.live ·.1)
+    if !m.waiting.isEmpty then ({m with pastes := live},out) else
     ({m with pastes := []}, live.foldl (fun a x => refuse a x.1 cap) out)
 
 -- Also discard the command payload on ordinary runtime denials such as
@@ -1672,7 +1721,9 @@ theorem ask_denied (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (o
     (no : Capability.fieldPaste ∉ policy.grants) :
     let result := checkedAsk policy m out
     result.1.clipboard = m.clipboard ∧
-    if m.busy || !m.waiting.isEmpty then result = (m,out) else
+    if m.busy then result = (m,out) else
+    if !m.waiting.isEmpty then
+      result = ({m with pastes := m.pastes.filter (m.state.roster.live ·.1)},out) else
       result.1 = {m with pastes := []} ∧
       result.2.records.toList = out.records.toList ++
         (m.pastes.filter (m.state.roster.live ·.1)).map
@@ -1681,6 +1732,8 @@ theorem ask_denied (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (o
   by_cases empty : m.pastes = []
   · cases m; simp_all
   · simp only [List.isEmpty_iff,empty,false_or,Bool.or_eq_true]
+    split
+    · exact ⟨rfl,rfl⟩
     split
     · exact ⟨rfl,rfl⟩
     · exact ⟨rfl,rfl,paste_records _ _⟩
@@ -2965,19 +3018,23 @@ private theorem ask_spec (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
   split
   · exact ⟨m.clipboard,m.pastes,#[],[],by simp,.inl ⟨rfl,rfl⟩,List.Sublist.refl _,fun h => absurd rfl h,fun _ => rfl⟩
   rename_i go
-  simp only [Bool.or_eq_true,Bool.not_eq_true',not_or,Bool.not_eq_true,Bool.not_eq_false,List.isEmpty_iff] at go
-  have free (h : m.busy = true) : False := by rw [go.1.2] at h; cases h
+  simp only [Bool.or_eq_true,not_or,Bool.not_eq_true] at go
+  have free (h : m.busy = true) : False := by rw [go.2] at h; cases h
   dsimp only
   have live : (m.pastes.filter (m.state.roster.live ·.1)).Sublist m.pastes := List.filter_sublist
+  split
+  · exact ⟨m.clipboard,_,#[],[],by simp,.inl ⟨rfl,rfl⟩,live,fun h => absurd rfl h,fun h => (free h).elim⟩
+  rename_i idle
+  replace idle : m.waiting = [] := by simpa using idle
   split
   · split
     · rename_i o ticket rest none eq
       rw [eq] at live
-      exact ⟨_,rest,#[],[(o,ticket)],by simp,.inr ⟨none,[],_,[],rfl,rfl,rfl,rfl⟩,live,fun _ => go.2,
+      exact ⟨_,rest,#[],[(o,ticket)],by simp,.inr ⟨none,[],_,[],rfl,rfl,rfl,rfl⟩,live,fun _ => idle,
         fun h => (free h).elim⟩
     · exact ⟨m.clipboard,_,#[],[],by simp,.inl ⟨rfl,rfl⟩,live,fun h => absurd rfl h,fun h => (free h).elim⟩
   · exact ⟨m.clipboard,[],_,m.pastes.filter (m.state.roster.live ·.1),rfl,.inl ⟨by simp,rfl⟩,
-      by simp,fun _ => go.2,fun h => (free h).elim⟩
+      by simp,fun _ => idle,fun h => (free h).elim⟩
 
 /-- What `resume` does, for every machine and any number of windows. -/
 theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
@@ -4054,6 +4111,8 @@ private theorem ask_carries (rules : Rules cfg lim P) (m : Machine σ μ ε ρ l
     dsimp only
     split at h
     · rw [h]; exact old
+    split at h
+    · rw [h]; exact ⟨old.1,old.2⟩
     refine ⟨by rw [same]; exact old.1,fun x hx => ?_⟩
     rw [h.2] at hx
     rcases List.mem_append.mp hx with hx | hx
@@ -4354,6 +4413,8 @@ private theorem ask_privileged (m : Machine σ μ ε ρ lim) (out : Output μ ε
   · rfl
   dsimp only
   split
+  · rfl
+  split
   · split <;> rfl
   · simp [privilegedRecords,List.filter_map,Function.comp_def,isPrivileged,Commands.Receipt.paste]
 
@@ -4410,7 +4471,9 @@ private theorem checkedAsk (cfg : Restricted.Profile) (m : Machine σ μ ε ρ l
   · exact ordinaryAsk _ _
   · split
     · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩
-    · rename_i cap _ _
+    split
+    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩
+    · rename_i cap _ _ _
       have same := keep cap (m.pastes.filter (m.state.roster.live ·.1)) a
       exact ⟨rfl,rfl,rfl,same.1,same.2.1,.inl rfl,same.2.2⟩
 
@@ -5322,6 +5385,8 @@ theorem after_waits (profile : Option Restricted.Profile) (p : Program σ μ ε 
     · exact ask_waits _ _ o ticket h
     · split at h
       · exact h
+      split at h
+      · exact h.imp (fun mem => List.filter_sublist.subset mem) id
       · rcases h with queued | full
         · exact nomatch queued
         · exact .inr full
@@ -5346,6 +5411,113 @@ private theorem asking_waits (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ 
     · exact .inl (.inl queued)
   · rw [slot] at full
     exact .inl (.inr full)
+
+private theorem asking_apart (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (h : (m.pastes.map (·.1)).Nodup) : ((m.asking p).map (·.1)).Nodup := by
+  unfold Machine.asking
+  split
+  · unfold queuePaste
+    split
+    · exact h
+    · rw [List.map_append]
+      refine List.nodup_append.mpr ⟨h.sublist (List.filter_sublist.map _),by simp,?_⟩
+      intro a old b new
+      obtain ⟨x,mem,rfl⟩ := List.mem_map.mp old
+      have other := (List.mem_filter.mp mem).2
+      simp only [List.map_cons,List.map_nil,List.mem_singleton] at new
+      subst new
+      simpa using other
+  · exact h
+
+private theorem publish_pastes (profile : Option Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (publishWith (flushCommands profile) mode p m a).1.pastes = m.pastes := by
+  unfold publishWith
+  dsimp only
+  generalize Array.foldl _ _ _ = done
+  generalize (if (_ : Bool) = true then register m.state _ else (m.state,[])) = base
+  split
+  · split
+    · rfl
+    split
+    · rfl
+    · cases profile <;> rfl
+  · rfl
+
+private theorem ask_pastes (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (ask m a).1.pastes.Sublist m.pastes ∧
+    ((ask m a).1.busy = false → ∀ x ∈ (ask m a).1.pastes, (ask m a).1.state.roster.live x.1 = true) := by
+  have live : (m.pastes.filter (m.state.roster.live ·.1)).Sublist m.pastes := List.filter_sublist
+  have open_ : ∀ x ∈ m.pastes.filter (m.state.roster.live ·.1), m.state.roster.live x.1 = true :=
+    fun _ mem => (List.mem_filter.mp mem).2
+  unfold ask
+  split
+  · rename_i stop
+    refine ⟨List.Sublist.refl _,fun idle x mem => ?_⟩
+    rw [Bool.or_eq_true,List.isEmpty_iff] at stop
+    rcases stop with none | busy
+    · rw [none] at mem; cases mem
+    · rw [idle] at busy; cases busy
+  dsimp only
+  split
+  · exact ⟨live,fun _ => open_⟩
+  split
+  · split
+    · rename_i eq
+      rw [eq] at live open_
+      exact ⟨(List.sublist_cons_self ..).trans live,fun _ x mem => open_ x (List.mem_cons_of_mem _ mem)⟩
+    · exact ⟨live,fun _ => open_⟩
+  · exact ⟨List.nil_sublist _,fun _ _ mem => nomatch mem⟩
+
+/-- The pastes that wait after a budget. They are some of those that waited or were asked for in it, and if the
+turn is finished, their windows are open. -/
+theorem budget_pastes (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (h : (m.pastes.map (·.1)).Nodup) :
+    let next := (afterStage profile mode p (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m)).1
+    (next.pastes.map (·.1)).Nodup ∧
+      (next.busy = false → ∀ x ∈ next.pastes, next.state.roster.live x.1 = true) := by
+  have source : (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m).1.pastes = m.asking p := by
+    cases profile with
+    | none => exact (serve_spec mode p m).pastes
+    | some cfg => exact (Restricted.stage_queue cfg mode p m).2.2.1
+  have apart := asking_apart p m h
+  rw [← source] at apart
+  generalize (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m) = part at apart
+  have kept : (advanceWith (flushCommands profile) p mode part).1.pastes = part.1.pastes := by
+    have flush : (flushCommands profile part.1 part.2).1.pastes = part.1.pastes := by cases profile <;> rfl
+    unfold advanceWith
+    dsimp only
+    split
+    · rfl
+    split
+    · exact flush
+    · exact (publish_pastes ..).trans flush
+  unfold afterStage
+  dsimp only
+  rw [← kept] at apart
+  generalize advanceWith (flushCommands profile) p mode part = b at apart ⊢
+  cases profile with
+  | none => exact ⟨apart.sublist ((ask_pastes b.1 b.2).1.map _),(ask_pastes b.1 b.2).2⟩
+  | some cfg =>
+    simp only [Restricted.checkedAsk]
+    split
+    · exact ⟨apart.sublist ((ask_pastes b.1 b.2).1.map _),(ask_pastes b.1 b.2).2⟩
+    split
+    · rename_i stop
+      refine ⟨apart,fun idle x mem => ?_⟩
+      rw [Bool.or_eq_true,List.isEmpty_iff] at stop
+      rcases stop with none | busy
+      · rw [none] at mem; cases mem
+      · rw [idle] at busy; cases busy
+    split
+    · exact ⟨apart.sublist (List.filter_sublist.map _),fun _ _ mem => (List.mem_filter.mp mem).2⟩
+    · exact ⟨List.nodup_nil,fun _ _ mem => nomatch mem⟩
 
 /-- A budget asks for the paste of a field only for the paste key in that field. The window routed
 with this state when the key came, and the ticket is the next one of its counter. -/
@@ -5566,6 +5738,416 @@ theorem stage_hosts (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
       exact ⟨drainInput_hosts mode p {m with todo := tail} q i w _ stored o,
         fun _ => drainInput_hosts mode p {m with todo := tail} q i w _ stored o⟩
     · exact ⟨rfl,fun _ => rfl⟩
+
+/-- What the declaration bounds in a machine: the windows and all lists that have one entry for a window. The
+states of closed windows stay for their last messages, until the next publication. So there can be twice
+as many of them as there are windows. One more turn is for the messages of the application. -/
+structure _root_.LeanGtk.Windows.Machine.Listed (m : Machine σ μ ε ρ lim) : Prop where
+  declared : m.state.declared.windows.length ≤ lim.children
+  roster : m.state.roster.order.length ≤ lim.children
+  windows : m.state.windows.size ≤ 2*lim.children
+  todo : m.todo.length ≤ 2*lim.children + 1
+  added : m.added.length ≤ lim.children
+  reopen : m.reopen.length ≤ 1
+  pointed : m.pointed.length ≤ lim.children
+
+private theorem size_le_of_domain {α β : Type} {a : Std.HashMap Owner α} {b : Std.HashMap Owner β}
+    (h : ∀ o : Owner, a[o]?.isSome = true → b[o]?.isSome = true) : a.size ≤ b.size := by
+  rw [← Std.HashMap.length_keys,← Std.HashMap.length_keys]
+  have apart : a.keys.Nodup := by
+    simpa [List.Nodup] using Std.HashMap.distinct_keys (m := a)
+  refine apart.length_le_of_subset fun o mem => ?_
+  rw [Std.HashMap.mem_keys,Std.HashMap.mem_iff_isSome_getElem?] at *
+  exact h o mem
+
+private theorem size_of_maps {α β : Type} {a b : Std.HashMap Owner α} (f : α → β)
+    (h : ∀ o : Owner, a[o]?.map f = b[o]?.map f) : a.size ≤ b.size :=
+  size_le_of_domain fun o some => by
+    have eq := congrArg Option.isSome (h o)
+    rw [Option.isSome_map,Option.isSome_map] at eq
+    exact eq.symm.trans some
+
+private theorem drainInput_listed (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (o : Owner) (e : HostInput μ ρ) (tail : List (Owner × HostInput μ ρ)) (w : WindowState μ lim)
+    (incoming : Host.Output μ lim) (head : m.todo = (o,e) :: tail) (stored : m.state.windows[o]? = some w)
+    (h : m.Listed) : (drainInput mode p {m with todo := tail} o e w incoming).1.Listed := by
+  have room := h.todo
+  rw [head,List.length_cons] at room
+  have size := size_of_maps (fun x : WindowState μ lim => x.cfg.host)
+    (drainInput_hosts mode p {m with todo := tail} o e w incoming stored)
+  refine ⟨h.declared,h.roster,Nat.le_trans size h.windows,?_,h.added,h.reopen,h.pointed⟩
+  unfold drainInput absorb
+  dsimp only
+  split
+  · exact room
+  split
+  · exact room
+  · exact Nat.le_of_succ_le room
+
+private theorem stage_listed (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (h : m.Listed) :
+    (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m).1.Listed := by
+  have drop (o e tail) (head : m.todo = (o,e) :: tail) : ({m with todo := tail} : Machine σ μ ε ρ lim).Listed := by
+    have room := h.todo
+    rw [head,List.length_cons] at room
+    exact ⟨h.declared,h.roster,h.windows,Nat.le_of_succ_le room,h.added,h.reopen,h.pointed⟩
+  cases profile with
+  | none =>
+    show (serve mode p m).1.Listed
+    unfold serve
+    split
+    · exact h
+    rename_i o e tail head
+    dsimp only
+    split
+    · rename_i w stored
+      exact drainInput_listed mode p m o e tail w _ head stored h
+    · exact drop _ _ _ head
+  | some cfg =>
+    show (Restricted.stage cfg mode p m).1.Listed
+    unfold Restricted.stage
+    split
+    · exact h
+    rename_i o e tail head
+    split
+    · rename_i w stored
+      exact drainInput_listed mode p m o e tail w _ head stored h
+    · exact drop _ _ _ head
+
+private theorem flush_listed (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim) (a : Output μ ε)
+    (h : m.Listed) : (flushCommands profile m a).1.Listed := by
+  have ran := issue_history profile m a
+  have declared : (flushCommands profile m a).1.state.declared = m.state.declared := by
+    cases profile with
+    | none =>
+      dsimp only [flushCommands]
+      rw [flush_eq]
+      obtain ⟨_,_,ran,_⟩ := issueAll_ran m.serializeClipboard ⟨m.state,m.clipboard,a⟩ m.waiting
+      exact ran.declared
+    | some cfg =>
+      dsimp only [flushCommands]
+      rw [Restricted.checkedFlush_eq]
+      obtain ⟨_,_,_,ran,_⟩ :=
+        Restricted.issue_ran cfg.policy m.serializeClipboard ⟨m.state,m.clipboard,a⟩ m.waiting
+      exact ran.declared
+  refine ⟨declared ▸ h.declared,ran.roster ▸ h.roster,
+    Nat.le_trans (size_of_maps _ ran.hosts) h.windows,flush_todo profile m a ▸ h.todo,?_,?_,?_⟩
+  · cases profile <;> exact h.added
+  · cases profile <;> exact h.reopen
+  · cases profile <;> exact h.pointed
+
+private theorem posted_count (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
+    (old : Std.HashMap Owner (WindowState μ lim)) (removed : List Owner)
+    (slots : List (Slot μ × WindowState μ lim)) (out : Output μ ε) :
+    let done := slots.foldl (Posting.show (ρ := ρ) mode failed changed native)
+      (removed.foldl (Posting.remove old) {out})
+    done.windows.size ≤ removed.length + slots.length ∧ done.todo.length ≤ removed.length + slots.length := by
+  have one (o : Owner) (post : Runtime.Publication Unit μ lim) :
+      (again (ρ := ρ) o post).toList.length ≤ 1 := by cases again (ρ := ρ) o post <;> simp
+  have size (a : Std.HashMap Owner (WindowState μ lim)) (o : Owner) (w : WindowState μ lim) :
+      (a.insert o w).size ≤ a.size + 1 := Std.HashMap.size_insert_le
+  have gone (os : List Owner) (a : Posting μ ε ρ lim) :
+      (os.foldl (Posting.remove old) a).windows.size ≤ a.windows.size + os.length ∧
+      (os.foldl (Posting.remove old) a).todo.length ≤ a.todo.length + os.length := by
+    induction os generalizing a with
+    | nil => exact ⟨Nat.le_refl _,Nat.le_refl _⟩
+    | cons o os ih =>
+      have step : (Posting.remove old a o).windows.size ≤ a.windows.size + 1 ∧
+          (Posting.remove old a o).todo.length ≤ a.todo.length + 1 := by
+        unfold Posting.remove
+        split
+        · exact ⟨Nat.le_succ _,Nat.le_succ _⟩
+        · rename_i w _
+          have := one o (Runtime.shutdown w)
+          have := size a.windows o (Runtime.shutdown w).state
+          dsimp only [Posting.add]
+          split <;> simp only [List.length_append] <;> constructor <;> omega
+      have rest := ih (Posting.remove old a o)
+      simp only [List.foldl_cons,List.length_cons]
+      constructor <;> omega
+  have shown (xs : List (Slot μ × WindowState μ lim)) (a : Posting μ ε ρ lim) :
+      (xs.foldl (Posting.show mode failed changed native) a).windows.size ≤ a.windows.size + xs.length ∧
+      (xs.foldl (Posting.show mode failed changed native) a).todo.length ≤ a.todo.length + xs.length := by
+    induction xs generalizing a with
+    | nil => exact ⟨Nat.le_refl _,Nat.le_refl _⟩
+    | cons x xs ih =>
+      have step : (Posting.show mode failed changed native a x).windows.size ≤ a.windows.size + 1 ∧
+          (Posting.show mode failed changed native a x).todo.length ≤ a.todo.length + 1 := by
+        have := one x.1.owner (repaint mode failed changed native x.1.window x.2)
+        have := size a.windows x.1.owner (repaint mode failed changed native x.1.window x.2).state
+        dsimp only [Posting.show,Posting.add]
+        split <;> simp only [List.length_append] <;> constructor <;> omega
+      have rest := ih (Posting.show mode failed changed native a x)
+      simp only [List.foldl_cons,List.length_cons]
+      constructor <;> omega
+  have a := gone removed {out}
+  have b := shown slots (removed.foldl (Posting.remove old) {out})
+  simp only [Std.HashMap.size_empty,List.length_nil,Nat.zero_add] at a
+  constructor <;> omega
+
+private theorem decide_count (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (h : m.Listed) :
+    let r := decide p m
+    r.1.windows.length ≤ lim.children ∧ r.2.1.state.order.length ≤ lim.children ∧
+      r.2.1.removed.length ≤ lim.children ∧ r.2.2.1.size ≤ lim.children := by
+  have next (ws : WindowSet μ) (reopen) (count : ws.windows.length ≤ lim.children) :
+      let d := nextDelta m.state ws reopen
+      d.state.order.length ≤ lim.children ∧ d.slots.length ≤ lim.children ∧
+        d.removed.length ≤ lim.children := by
+    unfold nextDelta
+    dsimp only
+    have used : (if m.state.stopping = true then m.state.declared else ws).windows.length ≤ lim.children := by
+      split
+      · exact h.declared
+      · exact count
+    obtain ⟨a,b,_,c⟩ := WindowRoster.reconcile_count m.state.roster
+      (if m.state.stopping = true then m.state.declared else ws)
+      { close := m.state.roster.owners.filter fun o =>
+          m.state.stopping || (m.state.windows[o]?.any (·.closing))
+        reopen := if m.state.stopping then [] else reopen }
+    exact ⟨Nat.le_trans a used,Nat.le_trans b used,Nat.le_trans c h.roster⟩
+  unfold decide
+  cases found : candidate p m with
+  | ok z =>
+    obtain ⟨ws,d,slots⟩ := z
+    obtain ⟨declared,rfl,arranged⟩ := candidate_ok p m ws d slots found
+    have count : ws.windows.length ≤ lim.children := by
+      split at declared
+      · exact Scene.checked_count declared
+      · exact declared ▸ h.declared
+    obtain ⟨a,b,c⟩ := next ws m.reopen count
+    have same := congrArg List.length (arrange_slots _ _ _ arranged)
+    simp only [List.length_map,Array.length_toList] at same
+    exact ⟨count,a,c,by dsimp only; omega⟩
+  | error err =>
+    obtain ⟨a,b,c⟩ := next m.state.declared [] h.declared
+    refine ⟨h.declared,a,c,?_⟩
+    dsimp only
+    rw [List.size_toArray]
+    exact Nat.le_trans (List.length_filterMap_le _ _) (by rw [Delta.attach,List.length_map]; exact b)
+
+private theorem publish_listed (profile : Option Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (h : m.Listed) :
+    (publishWith (flushCommands profile) mode p m a).1.Listed := by
+  have count := decide_count p m h
+  unfold publishWith
+  generalize decide p m = r at count ⊢
+  obtain ⟨ws,delta,slots,failed⟩ := r
+  dsimp only at count ⊢
+  generalize (if (_ : Bool) = true then register m.state _ else (m.state,[])) = base
+  generalize ho : ({a with
+    removed := _, added := _, errors := _} : Output μ ε) = out
+  rw [← Array.foldl_toList]
+  have posted := posted_count (ρ := ρ) mode failed.isSome (m.changed && failed.isNone)
+    (windowSubs · (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+      if (m.changed && failed.isNone || !m.added.isEmpty) = true then
+        Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+      else m.state.subscriptions)) m.state.windows delta.removed slots.toList out
+  dsimp only at posted
+  generalize List.foldl _ _ _ = done at posted ⊢
+  rw [Array.length_toList] at posted
+  have small (todo : List (Owner × HostInput μ ρ)) (few : todo.length ≤ 2*lim.children + 1) :
+      ({m with
+        state := {base.1 with declared := ws,roster := delta.state,windows := done.windows
+                              stopping := m.state.stopping || delta.slots.isEmpty}
+        todo,changed := false,reopen := [],added := []} : Machine σ μ ε ρ lim).Listed :=
+    ⟨count.1,count.2.1,by have := count.2.2; dsimp only; omega,few,Nat.zero_le _,Nat.zero_le _,h.pointed⟩
+  have first := small done.todo.reverse (by rw [List.length_reverse]; omega)
+  split
+  · split
+    · exact first
+    split
+    · exact small [_] (by simp)
+    · exact flush_listed _ _ _ first
+  · exact first
+
+/-- Every budget keeps the lists of a machine within the bounds of the declaration. -/
+theorem budget_listed (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (h : m.Listed) :
+    (afterStage profile mode p (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m)).1.Listed := by
+  have first := stage_listed profile mode p m h
+  generalize (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m) = part at first
+  have next : (advanceWith (flushCommands profile) p mode part).1.Listed := by
+    unfold advanceWith
+    dsimp only
+    split
+    · exact first
+    have flushed := flush_listed profile part.1 part.2 first
+    generalize flushCommands profile part.1 part.2 = b at flushed ⊢
+    have shown : (if quiet b.1 then b else publishWith (flushCommands profile) mode p b.1 b.2).1.Listed := by
+      split
+      · exact flushed
+      · exact publish_listed profile p mode b.1 b.2 flushed
+    generalize (if quiet b.1 then b else publishWith (flushCommands profile) mode p b.1 b.2) = c at shown ⊢
+    refine ⟨shown.declared,shown.roster,shown.windows,shown.todo,shown.added,shown.reopen,?_⟩
+    dsimp only [point,finish]
+    exact Nat.le_trans (List.length_filter_le _ _) (by
+      rw [List.length_map]; exact Nat.le_trans (List.length_filterMap_le _ _) shown.roster)
+  have asked (n : Machine σ μ ε ρ lim) (x : Machine σ μ ε ρ lim) (h : n.Listed)
+      (same : x.state = n.state ∧ x.todo = n.todo ∧ x.added = n.added ∧ x.reopen = n.reopen ∧
+        x.pointed = n.pointed) : x.Listed := by
+    obtain ⟨a,b,c,d,e⟩ := same
+    exact ⟨a ▸ h.declared,a ▸ h.roster,a ▸ h.windows,b ▸ h.todo,c ▸ h.added,d ▸ h.reopen,e ▸ h.pointed⟩
+  unfold afterStage
+  dsimp only
+  generalize advanceWith (flushCommands profile) p mode part = b at next ⊢
+  cases profile with
+  | none =>
+    refine asked b.1 _ next ?_
+    unfold ask
+    dsimp only
+    repeat' split
+    all_goals exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  | some cfg =>
+    refine asked b.1 _ next ?_
+    dsimp only [Restricted.checkedAsk,ask]
+    repeat' split
+    all_goals exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+/-- Admission adds at most one turn for each window and one for the application. -/
+theorem accept_listed {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {errors : List Error}
+    (ok : accept m input = .ok (t,errors)) (h : m.Listed) : t.Listed := by
+  have same := accept_admitted ok
+  have size := size_of_maps _ same.hosts
+  have owners : m.state.roster.owners.length ≤ lim.children :=
+    Nat.le_trans (List.length_filterMap_le _ _) h.roster
+  suffices rest : t.todo.length ≤ 2*lim.children + 1 ∧ t.added = m.added ∧ t.reopen.length ≤ 1 ∧
+      t.pointed = m.pointed from
+    ⟨same.declared ▸ h.declared,same.roster ▸ h.roster,Nat.le_trans size h.windows,rest.1,
+      rest.2.1 ▸ h.added,rest.2.2.1,rest.2.2.2 ▸ h.pointed⟩
+  have targeted {n t : Machine σ μ ε ρ lim} {o e} (ok : target n o e = .ok t) :
+      t.todo.length = 1 ∧ t.added = n.added ∧ t.reopen = n.reopen ∧ t.pointed = n.pointed := by
+    unfold target at ok
+    split at ok
+    · cases ok; exact ⟨rfl,rfl,rfl,rfl⟩
+    · contradiction
+  have one {t : Machine σ μ ε ρ lim} {o e} (ok : target m o e = .ok t) :
+      t.todo.length ≤ 2*lim.children + 1 ∧ t.added = m.added ∧ t.reopen.length ≤ 1 ∧
+        t.pointed = m.pointed := by
+    obtain ⟨a,b,c,d⟩ := targeted ok
+    exact ⟨by omega,b,c ▸ h.reopen,d⟩
+  simp only [accept,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  · cases input with
+    | native o e =>
+      dsimp only at ok
+      split at ok <;> try contradiction
+      rename_i ready
+      cases ok
+      obtain ⟨a,b,c,d⟩ := one ready
+      exact ⟨a,b,c,d⟩
+    | assist o a =>
+      cases ok
+      unfold assist
+      split
+      · exact ⟨h.todo,rfl,h.reopen,rfl⟩
+      · exact ⟨by simp,rfl,h.reopen,rfl⟩
+      · exact ⟨h.todo,rfl,h.reopen,rfl⟩
+    | pasted =>
+      dsimp only at ok
+      split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      rename_i ready
+      cases ok
+      exact one ready
+    | clock | appearance =>
+      cases ok
+      refine ⟨?_,rfl,h.reopen,rfl⟩
+      dsimp only
+      split <;> simp only [List.length_append,List.length_map,List.length_cons,List.length_nil] <;> omega
+    | reopen =>
+      dsimp only at ok
+      split at ok <;> try contradiction
+      cases ok
+      exact ⟨h.todo,rfl,by simp,rfl⟩
+    | pump =>
+      cases ok
+      refine ⟨?_,rfl,h.reopen,rfl⟩
+      have := List.length_filter_le (fun o => m.state.windows[o]?.any (fun w => w.dirty)) m.state.roster.owners
+      dsimp only
+      rw [List.length_map]
+      omega
+    | quit =>
+      cases ok
+      exact ⟨h.todo,rfl,h.reopen,rfl⟩
+    | _ =>
+      dsimp only at ok
+      split at ok <;> try contradiction
+      rename_i ready
+      cases ok
+      exact one ready
+  · contradiction
+
+private theorem target_listed {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
+    (ok : target m o e = .ok t) (h : m.Listed) : t.Listed := by
+  unfold target at ok
+  split at ok
+  · cases ok; exact ⟨h.declared,h.roster,h.windows,by simp,h.added,h.reopen,h.pointed⟩
+  · contradiction
+
+/-- The end of a transfer leaves at most one turn. -/
+theorem completeClipboard_listed {m t : Machine σ μ ε ρ lim} {o : Owner} {msg : Option μ}
+    (ok : m.completeClipboard o msg = .ok t) (h : m.Listed) : t.Listed := by
+  have freed : ({m with clipboard := none} : Machine σ μ ε ρ lim).Listed :=
+    ⟨h.declared,h.roster,h.windows,h.todo,h.added,h.reopen,h.pointed⟩
+  simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok
+    · exact target_listed ok freed
+    · cases ok; exact freed
+  · cases ok; exact freed
+
+/-- And so does the answer to a paste. -/
+theorem completePaste_listed {m t : Machine σ μ ε ρ lim} {o : Owner} {text : Option String}
+    (ok : m.completePaste o text = .ok t) (h : m.Listed) : t.Listed := by
+  simp only [Machine.completePaste,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i first
+  have freed := completeClipboard_listed first h
+  split at ok
+  · split at ok
+    · exact target_listed ok freed
+    · cases ok; exact freed
+  · cases ok; exact freed
+
+private theorem openAll_size (cfg : Runtime.Config μ lim) (slots : List (Slot μ))
+    (a b : Std.HashMap Owner (WindowState μ lim)) (ok : openAll cfg slots a = .ok b) :
+    b.size ≤ a.size + slots.length := by
+  induction slots generalizing a with
+  | nil => cases ok; exact Nat.le_refl _
+  | cons slot rest ih =>
+    simp only [openAll,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    have := ih _ ok
+    have size (w : WindowState μ lim) : (a.insert slot.owner w).size ≤ a.size + 1 := Std.HashMap.size_insert_le
+    rename_i w _
+    have := size (fresh w 0 {})
+    rw [List.length_cons]
+    omega
+
+/-- So does the start, before its first budget. -/
+theorem seed_listed {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) : m.Listed := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i ws declared
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i windows success
+  have count := Scene.checked_count declared
+  have d := WindowRoster.reconcile_count WindowRoster.empty ws {}
+  have size := openAll_size _ _ _ _ success
+  rw [Std.HashMap.size_empty] at size
+  cases ok
+  exact ⟨count,Nat.le_trans d.1 count,by have := d.2.1; dsimp only; omega,Nat.zero_le _,Nat.le_trans d.2.2.1 count,Nat.zero_le _,
+    Nat.zero_le _⟩
 
 /-- A selected window is the stored one, or nothing holds the pointer in it. -/
 theorem selection_free (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :

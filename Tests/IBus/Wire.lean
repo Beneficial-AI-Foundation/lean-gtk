@@ -1,4 +1,6 @@
 import LeanGtk.Backend.IBus.Wire
+import Tests.IBus.WireReader
+import Tests.IBus.WireStream
 import Tests.Kit.Suite
 
 /-! # IBus context wire fixtures (Plan.md §3.7, §4.6 H-10, §4.10) -/
@@ -132,6 +134,9 @@ def suite : Suite where
     let a ← expect "IBus serialized text, preedit and forwarded key vectors" vectors
     let b ← expect "IBus context, keys and correlated replies" calls
     let d ← expect "IBus scalar ranges, attachments, bounds and peer isolation" reject
-    return a+b+d
+    -- The messages written by hand, alone and through the connection.
+    let e ← Tests.IBus.WireReader.suite.run
+    let f ← Tests.IBus.WireStream.suite.run
+    return a+b+d+e+f
 
 end Tests.IBus.Wire

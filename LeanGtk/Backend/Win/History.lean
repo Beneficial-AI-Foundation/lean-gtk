@@ -1,3 +1,4 @@
+import LeanGtk.App.NativeHistory
 import LeanGtk.App.SingleHistory
 import LeanGtk.Backend.Win.Backend
 
@@ -41,7 +42,7 @@ structure Edge (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
   staged : ∃ b, Admitted s op b entry.input ∧ entry.prior = b.runtime ∧
     Committed b entry.result entry.output r ∧ Restored b entry.result entry.output r.1.runtime
   native : ∀ raw, entry.input = .native raw → Source lim op raw
-  route : entry.prior.host.route = s.runtime.host.route
+  route : entry.prior.host.route.activation = s.runtime.host.route.activation
   clock : entry.prior.host.clock = s.runtime.host.clock
   installed : r.1.runtime.host = entry.result.host
   exported : Exported entry.output r.2
@@ -119,7 +120,7 @@ theorem Exported.records {report : Output μ ε} (h : Exported out report) :
 /-- A decoded source consumed an entire Win32 record and lies in the
 range allowed by the backend limits. This says nothing about its physical origin. -/
 theorem Decoded.valid {raw : RawEvent} (source : Decoded lim raw) :
-    raw.InRange lim ∧ ∃ b, b.size = 128 ∧ b.size ≤ lim.displayReply ∧ Event.Consumed b ∧
+    raw.InRange lim ∧ ∃ b, b.size = 136 ∧ b.size ≤ lim.displayReply ∧ Event.Consumed b ∧
       ∃ before result, Event.decode lim before b = .ok result ∧ raw ∈ result.events := by
   obtain ⟨before,b,result,h,mem⟩ := source
   obtain ⟨size,bound,consumed,_,_,valid,_⟩ := Event.decode_ok h
@@ -282,6 +283,28 @@ private theorem Recorded.origin (run : Recorded p cfg mode epoch bytes ops r ent
     intro e mem raw native
     rcases List.mem_append.mp mem with old | here
     · exact (ih.2 e old raw native).extend _
+    cases List.mem_singleton.mp here
+    exact now raw native
+
+/-- No event of a pointer that this backend gives to the program has a stamp (`Event.decode_unstamped`), also
+none that waits. So the clock of Windows measures no tap and no gesture. -/
+def Unstamped (raw : RawEvent) : Prop := ∀ q, raw = .pointer q → q.gestureTimeMs = none
+
+theorem Recorded.unstamped (run : Recorded p cfg mode epoch bytes ops r entries out) :
+    Tail r.1 Unstamped ∧ ∀ e ∈ entries, ∀ raw, e.input = .native raw → Unstamped raw := by
+  induction run with
+  | start ok _ _ _ _ =>
+    obtain ⟨_,_,_,_,_,_,_,clean,commit,_⟩ := launch ok
+    refine ⟨commit.tail (clean.tail _),fun e mem raw native => ?_⟩
+    cases List.mem_singleton.mp mem
+    contradiction
+  | @next earlier prev past last action next entry prior edge _ ih =>
+    obtain ⟨b,admitted,_,commit,_⟩ := edge.staged
+    obtain ⟨queue,now⟩ := admitted.tail prior.ready.stored ih.1 (fun _ _ no => by cases no) (fun _ _ no => by cases no)
+      fun _ result _ read raw mem q eq => Event.decode_unstamped read q (eq ▸ mem)
+    refine ⟨commit.tail queue,fun e mem raw native => ?_⟩
+    rcases List.mem_append.mp mem with old | here
+    · exact ih.2 e old raw native
     cases List.mem_singleton.mp here
     exact now raw native
 
@@ -572,5 +595,35 @@ theorem Execution.genuine (run : Execution p cfg mode epoch bytes ops (.ok r))
   obtain ⟨time,gesture,_⟩ := (history.accepts_iff tok).mp accepted
   exact ⟨entries,out,e,raw,tok,time,history,by simp [split],native,
     genuine_raw occurrence real,lo,hit,accepted,gesture⟩
+
+/-! ## What a program can make the window keep (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- After every successful call of a run, what a window in use keeps is within the limits. -/
+theorem Execution.fits (run : Execution p cfg mode epoch bytes ops (.ok r)) (use : r.1.inUse = true) :
+    Runtime.Fits r.1.runtime r.1.deferred r.1.leftover := by
+  obtain ⟨_,_,recorded⟩ := run.record
+  cases recorded with
+  | start ok _ _ _ ready =>
+    obtain ⟨_,_,_,_,_,_,_,_,commit,_,stored,moved,_⟩ := launch ok
+    exact commit.fits stored moved use
+  | next _ edge ready =>
+    obtain ⟨_,_,_,commit,moved⟩ := edge.staged
+    exact commit.fits ready.stored moved use
+
+/-- Every successful operation of a run moves the queue: `Runtime.Native.Feed.Moves`. -/
+theorem Execution.moves (run : Execution p cfg mode epoch bytes ops (.ok previous))
+    (ok : op.run previous.1 = .ok r) :
+    ∃ b i, Admitted previous.1 op b i ∧
+      (Runtime.Native.Feed.input i).Moves mode p b.runtime previous.1.deferred r.1.deferred := by
+  obtain ⟨_,last,recorded⟩ := run.record
+  have ready := recorded.ready
+  obtain ⟨b,i,rt,out,admitted,_,_,_,call,_,_,stored,_⟩ := Operation.budget ok ready.configured ready.stored
+  refine ⟨b,i,admitted,?_⟩
+  have h := Runtime.Native.Feed.run_progress mode p b.runtime previous.1.deferred (.input i)
+  have waited : previous.1.deferred = last.retryCommands := ready.stored.1
+  have waits : r.1.deferred = out.retryCommands := stored.1
+  rw [Runtime.Native.Feed.run_input,waited,call] at h
+  rw [waited,waits]
+  exact h
 
 end LeanGtk.Win.Backend.History

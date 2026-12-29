@@ -391,6 +391,21 @@ def reading (now : Nat) : RawEvent → Option Reading
 /-- The readings of events that were read at one time. -/
 def readings (now : Nat) (raw : List RawEvent) : List Reading := raw.filterMap (reading now)
 
+/-- Events with a stamp that a driver got beside them, for the monitor only. Win32 and macOS do so: a stamp in
+the event itself would also measure how long a tap took (`Grab.step`). Without one the events stay as they are. -/
+def dated (stamp : Option UInt32) (raw : List RawEvent) : List RawEvent :=
+  match stamp with
+  | none => raw
+  | some t => raw.map fun
+    | .pointer p => .pointer {p with gestureTimeMs := some t}
+    | e => e
+
+/-- Each event keeps its place. -/
+theorem dated_split (stamp : Option UInt32) (xs ys : List RawEvent) (p : PointerEvent) :
+    dated stamp (xs ++ .pointer p :: ys) =
+      dated stamp xs ++ .pointer {p with gestureTimeMs := stamp.or p.gestureTimeMs} :: dated stamp ys := by
+  cases stamp <;> simp [dated]
+
 /-- A button went down. No other event is ever judged. -/
 def isPress : RawEvent → Bool
   | .pointer p => (p.action matches .down _)

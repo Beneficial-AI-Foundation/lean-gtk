@@ -72,6 +72,15 @@ theorem of_concat (cs : List (Cmd μ ε)) (c : Cmd μ ε) : of (cs ++ [c]) = (of
 theorem drop_cons (c : Cmd μ ε) (cs : List (Cmd μ ε)) : (of (c :: cs)).drop c = of cs := by
   simp [of,drop]
 
+/-- Two loads together. -/
+def plus (a b : Load) : Load := ⟨a.count+b.count,a.bytes+b.bytes⟩
+
+/-- Taking out the commands of the front, one after the other, leaves the load of the rest. -/
+theorem foldl_drop (front rest : List (Cmd μ ε)) : front.foldl drop (of (front ++ rest)) = of rest := by
+  induction front with
+  | nil => rfl
+  | cons c cs ih => rw [List.foldl_cons,List.cons_append,drop_cons,ih]
+
 /-- Both numbers are within the limits. A load over them is refused, never cut. -/
 def check (l : Load) (lim : Limits) : Result Unit := do
   lim.check .commands l.count
@@ -92,6 +101,56 @@ theorem check_iff (l : Load) (lim : Limits) :
     exact (Limits.check_eq_ok_iff lim .commandBytes l.bytes).mpr h.2
 
 end Load
+
+/-- What a turn asks its host to keep, in numbers. `messages` found no room in the queue, `activations` are those
+of the window with the most, and `subscriptions` is the largest `Sub.total` of a list. -/
+structure Demand where
+  load : Load
+  activations : Nat
+  messages : Nat
+  subscriptions : Nat
+
+/-- The limits for it. The first one that is exceeded is the error. -/
+def Demand.check (d : Demand) (lim : Limits) : Result Unit := do
+  d.load.check lim
+  lim.check .activations d.activations
+  lim.check .nodes d.messages
+  lim.check .nodes d.subscriptions
+
+/-- When a demand is within the limits. -/
+theorem Demand.check_iff (d : Demand) (lim : Limits) : d.check lim = .ok () ↔
+    d.load.count ≤ lim.commands ∧ d.load.bytes ≤ lim.commandBytes ∧ d.activations ≤ lim.activations ∧
+      d.messages ≤ lim.nodes ∧ d.subscriptions ≤ lim.nodes := by
+  have one (r : Result Unit) (f : Unit → Result Unit) : (r >>= f) = .ok () ↔ r = .ok () ∧ f () = .ok () := by
+    cases r <;> simp [bind,Except.bind]
+  unfold check
+  rw [one,one,one,Load.check_iff,Limits.check_eq_ok_iff,Limits.check_eq_ok_iff,Limits.check_eq_ok_iff,and_assoc]
+  exact Iff.rfl
+
+/-- A refusal is a limit error that says which limit, and it is right. -/
+theorem Demand.check_error {d : Demand} {lim : Limits} {e : Error} (failed : d.check lim = .error e) :
+    ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧ lim.get kind < n ∧
+      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations ∨ kind = .nodes) := by
+  have one (r : Result Unit) (f : Unit → Result Unit) (h : (r >>= f) = .error e) :
+      r = .error e ∨ f () = .error e := by
+    cases r with
+    | error => exact .inl h
+    | ok => exact .inr h
+  unfold check at failed
+  rcases one _ _ failed with first | failed
+  · rcases one _ _ first with count | bytes
+    · obtain ⟨rfl,over⟩ := Limits.check_eq_error count
+      exact ⟨_,_,rfl,over,.inl rfl⟩
+    · obtain ⟨rfl,over⟩ := Limits.check_eq_error bytes
+      exact ⟨_,_,rfl,over,.inr (.inl rfl)⟩
+  rcases one _ _ failed with active | failed
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error active
+    exact ⟨_,_,rfl,over,.inr (.inr (.inl rfl))⟩
+  rcases one _ _ failed with messages | subs
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error messages
+    exact ⟨_,_,rfl,over,.inr (.inr (.inr rfl))⟩
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error subs
+    exact ⟨_,_,rfl,over,.inr (.inr (.inr rfl))⟩
 
 /-- A window-wide task has no local owner. A scoped job carries its birth generation. -/
 structure Job where
@@ -145,6 +204,23 @@ def Receipt.paste (ticket : Nat) : Receipt μ ε := ⟨.announce "",.fieldPaste 
 /-- The receipts of commands, without the pastes into text fields. -/
 def commanded (records : List (Receipt μ ε)) : List (Receipt μ ε) :=
   records.filter (·.request.ticket?.isNone)
+
+/-- A load without the commands of these receipts. A paste into a text field was never counted, so it is not
+taken out. -/
+def Load.settle (l : Load) (records : List (Receipt μ ε)) : Load :=
+  records.foldl (fun l r => if r.request.ticket?.isNone then l.drop r.command else l) l
+
+/-- That takes out exactly the receipts of commands. -/
+theorem Load.settle_eq (l : Load) (records : List (Receipt μ ε)) :
+    l.settle records = ((commanded records).map Receipt.command).foldl drop l := by
+  induction records generalizing l with
+  | nil => rfl
+  | cons r rs ih =>
+    unfold settle at ih ⊢
+    rw [List.foldl_cons,ih]
+    unfold commanded
+    rw [List.filter_cons]
+    split <;> simp_all
 
 /-- Return the unprocessed suffix to the producer on backpressure. -/
 structure Output (μ ε : Type) (lim : Limits) where
@@ -662,5 +738,36 @@ theorem task_payload (s : State μ lim) (id : TaskId) (msg reply : μ)
   · contradiction
   · rename_i j hj
     cases ho : j.owner <;> simp [ho,Lifecycle.deliver] at h <;> grind
+
+/-- What waits after a try is the end of what was there before. A command at its head found its table full. If
+the first command had a place, at least one command was decided. -/
+theorem run_progress (a : Activation.State) (session : Lifecycle.Session μ) (owner : Option Lifecycle.Owner)
+    (s : State μ lim) (cs : List (Cmd μ ε)) :
+    let out := run a session s cs owner
+    out.retry <:+ cs ∧ (∀ c, out.retry.head? = some c → Full a.now out.state c) ∧
+    ∀ c, cs.head? = some c → ¬ Full a.now s c → out.retry.length < cs.length := by
+  intro out
+  obtain ⟨all,_,_,left⟩ := transcript a session owner s cs
+  have suffix : out.retry <:+ cs := ⟨_,all⟩
+  refine ⟨suffix,fun c head => ?_,fun c head room => ?_⟩
+  · rcases left with none_ | ⟨d,rest,eq,stuck⟩
+    · rw [show out.retry = [] from none_] at head; cases head
+    · rw [show out.retry = d :: rest from eq] at head
+      cases head
+      exact issue_full stuck
+  · cases cs with
+    | nil => cases head
+    | cons d rest =>
+      cases head
+      cases h : issue a session owner s c with
+      | none => exact absurd (issue_full h) room
+      | some z =>
+        obtain ⟨t,r⟩ := z
+        have eq : out.retry = (run a session t rest owner).retry := by
+          show (run a session s (c :: rest) owner).retry = _
+          rw [run_cons,h]
+        have shorter : (run a session t rest owner).retry <:+ rest := ⟨_,(transcript a session owner t rest).1⟩
+        rw [eq,List.length_cons]
+        exact Nat.lt_succ_of_le shorter.length_le
 
 end LeanGtk.Commands

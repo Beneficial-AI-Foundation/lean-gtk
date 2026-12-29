@@ -153,9 +153,12 @@ What they do not say: that the daemon or the bus is honest, that a whole run wit
 evaluate the D-Bus codec, so deliveries are shown by the suites `ibus.wire`, `ibus.service` and `x11.input-method`), and what the D-Bus codec,
 the search for the focused field and the trial of an edit cost. The last two are parameters of `ibus_adapter_work`.
 
-## Variants without a test
+A held key is not given back if the engine used it for a text that the field then refuses: the program cannot tell whether the key
+already had its effect, so it does not replay it. `Tests/IBus/AdapterStream` fixes this behaviour.
 
-For the rows 8c.Wire.test and 8c.Adapter.test:
+## Variants without a test at the time of the proofs
+
+All of these have tests since the rows 8c.Wire.test and 8c.Adapter.test:
 
 * A second reader of attachments that are not empty, in each of the three objects.
 * Every proper prefix of a preedit message, and every split of a commit message in two reads, through `Pump.step`.

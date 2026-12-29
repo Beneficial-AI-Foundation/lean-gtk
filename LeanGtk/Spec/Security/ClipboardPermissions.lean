@@ -399,14 +399,16 @@ end ScopedHost
 C-1. The embedding interface has no restricted mode, and says so. With any profile, program, model and
 commands the restricted start is an error: there is no session, no picture and no operation for the
 host. The second clause is the reason. An ordinary session without unfinished work takes any message as the
-answer to a clipboard read, also if nobody asked for one, and gives it to the program. -/
+answer to a clipboard read, also if nobody asked for one, and gives it to the program. Only the limits can
+refuse it, as they refuse any other turn. -/
 def embed_restricted_refused : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits),
     (∀ (profile : Profile) (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) model commands,
       ∃ why, Embed.startRestricted profile p cfg model commands = .error (.unsupported why)) ∧
     ∀ (s : Embed.Session σ μ ε ρ lim) (m : μ), s.more = false →
       s.select (.clipboardReply m) = .ok (.retry [{message := m}]) ∧
-      ∃ next batch, s.step (.clipboardReply m) = .ok (next,batch)
+      ((∃ next batch, s.step (.clipboardReply m) = .ok (next,batch)) ↔
+        s.verdict (.retry [{message := m}]) = .ok ())
 
 /-! ## The three targets of review/PLAN.md §2 -/
 

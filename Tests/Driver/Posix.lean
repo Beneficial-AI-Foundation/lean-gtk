@@ -5,10 +5,7 @@ import Tests.Kit.Suite
 
 /-! # Linux transport checks (Plan.md §3.4, §4.11 C-0)
 
-Ordinary tests never connect to a display. Exercise the private Xvfb branch with
-```sh
-scripts/with-xvfb.sh sh -c 'LGTK_TEST_DISPLAY="$DISPLAY" LGTK_TEST_AUTH="$XAUTHORITY" lake exe tests'
-```
+Ordinary tests never connect to a display. Exercise the private Xvfb branch with `scripts/x11-driver-live.sh`.
 The harness passes both values explicitly. No fallback to the user's display or
 authority database is permitted.
 -/

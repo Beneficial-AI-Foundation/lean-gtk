@@ -51,6 +51,15 @@ inductive HostInput (μ ρ : Type) where
   /-- Go on with queued work, without new input. -/
   | pump
 
+/-- The messages of an earlier input that this one brings back, because the queue had no room for them. -/
+def HostInput.unread {μ ρ : Type} : HostInput μ ρ → List (Host.Pending μ)
+  | .retry xs => xs
+  | _ => []
+
+/-- The messages that wait in the continuation of a host. -/
+def HostInput.leftover {μ ρ : Type} (next : Option (HostInput μ ρ)) : List (Host.Pending μ) :=
+  (next.map HostInput.unread).getD []
+
 namespace Host
 
 variable {σ μ ε ρ : Type} {lim : Limits}
@@ -249,6 +258,34 @@ def reconcile (q : Scheduler.Timers lim μ) (now : Instant) (subs : List (Sub μ
       timers := next
       if rest.isSome then blocked := slot :: blocked
   return (timers,blocked.reverse)
+
+private theorem reconcile_loop {α β : Type} (xs : List α) (r : β × List Nat)
+    (f : α → β × List Nat → ForInStep (β × List Nat))
+    (one : ∀ x r, ∃ next, f x r = .yield next ∧ next.2.length ≤ r.2.length + 1) :
+    (forIn (m := Id) xs r f).2.length ≤ r.2.length + xs.length := by
+  induction xs generalizing r with
+  | nil => exact Nat.le_refl _
+  | cons x xs ih =>
+    obtain ⟨next,step,grows⟩ := one x r
+    have eq : forIn (m := Id) (x :: xs) r f = forIn (m := Id) xs next f := by
+      rw [List.forIn_cons,step]; rfl
+    rw [eq,List.length_cons]
+    exact Nat.le_trans (ih next) (by omega)
+
+/-- Only periodic subscriptions can be blocked, each once. -/
+theorem reconcile_blocked (q : Scheduler.Timers lim μ) (now : Instant) (subs : List (Sub μ)) :
+    (reconcile q now subs).2.length ≤ subs.length := by
+  have few : (Route.periodic subs).length ≤ subs.length :=
+    Nat.le_trans (List.length_filterMap_le _ _) (by simp)
+  refine Nat.le_trans ?_ few
+  unfold reconcile
+  generalize Route.periodic subs = slots
+  simp only [Id.run,bind,pure]
+  generalize (⟨q.entries.filterMap (retain subs),_⟩ : Scheduler.Timers lim μ) = timers
+  rw [List.length_reverse]
+  refine Nat.le_trans (reconcile_loop slots (timers,[]) _ fun x r => ?_) (by simp)
+  repeat' split
+  all_goals exact ⟨_,rfl,by simp⟩
 
 private def fires (now : Instant) (q : Scheduler.Timers lim μ) (rev : List μ) :
     List (Scheduler.Timer μ) → Scheduler.Timers lim μ × List μ

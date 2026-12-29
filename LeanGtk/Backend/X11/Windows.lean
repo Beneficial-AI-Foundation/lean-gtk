@@ -8003,6 +8003,506 @@ theorem State.attach_unclaiming (s : State lim) (o : Owner) : Sequence.Unclaimin
     · contradiction
   · exact .none
 
+/-! ## The settings watch on a whole connection (Plan.md §4.10 B-1, B-3, review/PLAN.md §8a)
+
+Every state of the watch that a session can hold is a state from its start, by the steps of
+`SettingsWatch.Step`. So what is proved there about the published preferences holds on the connection. -/
+
+/-- The watch of this connection, if there is one, has come from its start by the steps of a watch. -/
+def Watched (c : Client.State lim) : Prop := ∀ w, c.settings = some w → SettingsWatch.Reach w
+
+namespace Watched
+variable {c d : Client.State lim}
+
+private theorem same (h : Watched c) (eq : d.settings = c.settings) : Watched d :=
+  fun w x => h w (eq ▸ x)
+
+private theorem sameState {s t : State lim} (h : Watched s.client) (eq : t.channels = s.channels) :
+    Watched t.client := by
+  rw [client_eq eq]; exact h
+
+private theorem receive {r msg next} (h : Watched c) (ok : c.receive r = .ok (.ready d msg next)) :
+    Watched d := by
+  simp only [Client.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact h
+    | (intro w is
+       obtain ⟨old,was,rfl⟩ := Option.map_eq_some_iff.mp is
+       have before := h old was
+       cases Client.eventSerial c.seq _ with
+       | none => exact before
+       | some n => exact before.step (.observe ..))
+
+private theorem receiveSettings {r msg next} (h : Watched c)
+    (ok : c.receiveSettings r = .ok (.ready d msg next)) : Watched d := by
+  simp only [Client.State.receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i raw
+  have read := receive h raw
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact read
+    | (intro w is
+       cases is
+       exact ((read _ (by assumption)).step (.delivered ..)).step (.coordinate ..))
+
+private theorem receiveKeyed {r msg next} (h : Watched c)
+    (ok : c.receiveKeyed r = .ok (.ready d msg next)) : Watched d := by
+  obtain ⟨u,_,read,k⟩ := c.receiveKeyed_ok _ _ _ _ ok
+  suffices Watched u by
+    rcases k with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact this
+  obtain ⟨v,_,shared,branch⟩ := c.receivePeers_ok _ _ _ _ read
+  have valid : Watched v := by
+    obtain ⟨a,settings,eq,_⟩ := c.receiveShared_ok _ _ _ _ shared
+    rw [eq]
+    exact (receiveSettings h settings).same rfl
+  rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact valid
+
+private theorem issue {op auth tag w} (h : Watched c) (ok : c.issue op auth tag = .ok (some w)) :
+    Watched w.state := by
+  simp only [Client.State.issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  exact h
+
+private theorem issueSelection {tag w} (h : Watched c) (ok : c.issueSelection tag = .ok (some w)) :
+    Watched w.state := by
+  simp only [Client.State.issueSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  all_goals exact h
+
+private theorem issueXdnd {tag w} (h : Watched c) (ok : c.issueXdnd tag = .ok (some w)) :
+    Watched w.state := by
+  simp only [Client.State.issueXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  all_goals exact h
+
+private theorem revoke {b : SelectionWire.State lim} {n} (h : Watched c) : Watched (b.revoke c n).2 := by
+  unfold SelectionWire.State.revoke
+  dsimp only
+  repeat' split
+  all_goals exact h
+
+variable {s t : State lim}
+
+private theorem release {slot} (h : Watched s.client) (ok : s.release slot = .ok t) : Watched t.client := by
+  simp only [State.release,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i u added
+  cases ok
+  change Watched u.client
+  rw [(add_slots added).2.2]
+  have first : Watched (s.selections.revoke s.client slot.window).2 := h.revoke
+  let c := (s.selections.revoke s.client slot.window).2
+  change Watched (if c.xdnd.window? == some slot.window then c.cancelXdnd else c)
+  split <;> exact first
+
+private theorem cleanup (h : Watched s.client) (ok : s.cleanup = .ok t) : Watched t.client := by
+  unfold State.cleanup at ok
+  split at ok
+  · cases ok; exact h
+  split at ok
+  · exact release h ok
+  · exact h.sameState (add_channels ok)
+
+private theorem answer {ticket data} (h : Watched s.client) (ok : s.answer ticket data = .ok t) :
+    Watched t.client := by
+  cases ticket
+  case retire =>
+    simp only [State.answer] at ok
+    apply cleanup _ ok
+    exact h
+  case xkb => rw [client_eq (settle_channels ok)]; exact h
+  case modifiers =>
+    simp only [State.answer,State.install,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals first | (cases ok; exact h) | (rw [(reload_slots ok).2.1]; exact h)
+  case version =>
+    simp only [State.answer,bind,Except.bind] at ok
+    split at ok
+    · rw [client_eq (discover_channels ok)]; exact h
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i u added
+    rw [client_eq (invalidate_channels ok)]
+    rw [(add_slots added).2.2]; exact h
+  case randr =>
+    simp only [State.answer,bind,Except.bind] at ok
+    split at ok
+    · rw [client_eq (discover_channels ok)]; exact h
+    split at ok <;> try contradiction
+    rw [(add_slots ok).2.2]; exact h
+  case origin =>
+    simp only [State.answer,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals first | (cases ok; exact h) | (rw [client_eq (locate_channels ok)]; exact h)
+  case atoms =>
+    simp only [State.answer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals try cases ok
+    all_goals
+      try rw [(add_slots ok).2.2]
+      first
+      | (rename_i earlier _ _ _ added _; rw [(add_slots added).2.2,(add_slots earlier).2.2])
+      | (rename_i earlier _ _ added _; rw [(add_slots added).2.2,(add_slots earlier).2.2])
+      | (rename_i added _ _; rw [(add_slots added).2.2])
+      | skip
+      first
+      | exact h
+      | (intro w is; cases is; exact .start (by assumption))
+  case finish => cases ok; exact fun _ is => nomatch is
+  all_goals
+    simp only [State.answer,State.queryRandR,State.add,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals exact h
+
+private theorem response {d} (h : Watched s.client) (ok : s.response d = .ok t) : Watched t.client := by
+  simp only [State.response] at ok
+  split at ok
+  · rw [client_eq (snapshot_channels ok)]; exact h
+  split at ok
+  · split at ok <;> try contradiction
+    apply answer _ ok
+    exact h
+  · cases ok; exact h
+
+private theorem observeXdnd {msg} (h : Watched s.client) (ok : s.observeXdnd msg = .ok t) :
+    Watched t.client := by
+  have receive : ∀ {a b : XdndWire.State lim} {c v : Client.State lim},
+      Watched c → a.receive c msg = .ok (b,v) → Watched v := by
+    intro a b c v old read
+    simp only [XdndWire.State.receive,bind,Except.bind,pure,Except.pure] at read
+    repeat' split at read <;> try contradiction
+    all_goals cases read
+    all_goals first | exact old | (split <;> exact old)
+  simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i pair read
+    obtain ⟨b,c⟩ := pair
+    cases ok
+    exact receive (by repeat' split; all_goals exact h) read
+
+private theorem board {a b : SelectionWire.State lim} {c d : Client.State lim} {msg : Client.Message}
+    (h : Watched c) (ok : a.receive c msg = .ok (b,d)) : Watched d := by
+  simp only [SelectionWire.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i u answer
+    cases ok
+    simp only [Client.State.answerSelection,bind,Except.bind,pure,Except.pure] at answer
+    repeat' split at answer <;> try contradiction
+    cases answer
+    exact h
+  · cases ok; exact h
+
+private theorem batch {r msg events next} (h : Watched s.client)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) : Watched t.client := by
+  obtain ⟨client,keyed⟩ := State.batch_keyed ok
+  have read := receiveKeyed h keyed
+  simp only [State.receiveBatches,keyed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact read
+  cases msg <;> simp only at ok
+  case' response =>
+    split at ok
+    · cases ok; exact read
+  all_goals
+    split at ok
+    case' isFalse =>
+      split at ok <;> try contradiction
+      rename_i pair answered
+      obtain ⟨a,c⟩ := pair
+      have kept := board read answered
+    case' isTrue =>
+      have kept := read
+  all_goals
+    split at ok <;> try contradiction
+    rename_i u seen
+    have good := observeXdnd (by exact kept) seen
+    clear kept read
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact good
+      | (rw [client_eq (invalidate_channels (by assumption))]; exact good)
+      | (rw [client_eq (keyboard_channels (by assumption))]; exact good)
+      | (rw [client_eq (mapping_channels (by assumption))]; exact good)
+      | (rw [client_eq (ignored_channels (by assumption))]; exact good)
+      | (rw [client_eq (event_channels (by assumption))]; exact good)
+      | (rw [client_eq (resume_channels (by assumption))]; apply response _ (by assumption); exact good)
+
+private theorem paced {r msg events next answer} (h : Watched s.client)
+    (ok : s.receivePaced r = .ok (.ready t msg events next,answer)) : Watched t.client := by
+  rcases (s.receivePaced_ok _ _ _ ok).1 with read | ⟨_,_,_,_,_,_,read,_,_,_,same⟩
+  · exact batch h read
+  · have good := batch h read
+    cases same
+    exact good
+
+private theorem write {w : Write lim} (h : Watched s.client) (poll : s.poll = .ok (some w)) :
+    Watched w.state.client := by
+  simp only [State.poll,bind,Except.bind,pure,Except.pure] at poll
+  split at poll <;> try cases poll
+  split at poll
+  case h_2 => cases poll
+  split at poll <;> try contradiction
+  split at poll <;> try contradiction
+  split at poll
+  case h_2 => cases poll
+  rename_i sent issued
+  have good := h.issue issued
+  cases retry : sent.retry
+  · simp only [retry,Bool.false_eq_true,↓reduceIte] at poll
+    split at poll <;> try contradiction
+    rename_i t done
+    cases poll
+    change Watched t.client
+    rw [(advance_jobs done).client]
+    exact good
+  · simp only [retry,↓reduceIte] at poll
+    cases poll
+    exact good
+
+private theorem settings {bytes} (h : Watched s.client)
+    (ok : s.pollSettings = .ok (some (t,bytes))) : Watched t.client := by
+  simp only [State.pollSettings,Client.State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i inner
+  repeat' split at inner <;> try contradiction
+  all_goals cases inner
+  intro w is
+  cases is
+  exact ((h _ (by assumption)).step (.coordinate ..)).step (.poll (by assumption))
+
+private theorem attached {a : Attach lim} {ext o share} (h : Watched s.client)
+    (ok : s.attachWith ext o share = .ok a) : Watched a.state.client := by
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i done loop
+  have safe := loop_preserves (fun v : Client.State lim × ByteArray × Array (Handle × Nat) ×
+      Array Shm.Block => Watched v.1) h loop (by
+    intro item a out before step
+    repeat' split at step <;> try contradiction
+    all_goals cases step
+    exact before.issue (by assumption))
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact safe.issue (by assumption)
+
+private theorem cursor {pointer : Pointer.State} {ending} {w : Pointer.Write lim} (h : Watched s.client)
+    (ok : pointer.poll s.client ending s.windowOf = .ok (some w)) : Watched w.client := by
+  unfold Pointer.State.poll at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact h | exact h.issue (by assumption)
+
+private theorem configure {owner enabled} (h : Watched s.client)
+    (ok : s.setXdnd owner enabled = .ok t) : Watched t.client := by
+  simp only [State.setXdnd,XdndWire.State.configure,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact h | skip
+  rename_i w _ _ _ configured
+  repeat' split at configured <;> try contradiction
+  all_goals cases configured
+  all_goals first | exact h | skip
+  change Watched (if s.client.xdnd.window? == some w.window then s.client.cancelXdnd else s.client)
+  split <;> exact h
+
+private theorem drive {μ : Type} {owner repair delivery} {targets : Route.FileTargets μ lim}
+    (h : Watched s.client) (ok : s.driveXdnd owner targets repair = some (t,delivery)) :
+    Watched t.client := by
+  simp only [State.driveXdnd,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i out _
+  obtain ⟨_,_,step⟩ := out.applied
+  simp only [Client.State.driveXdnd,guard,bind,Option.bind,pure] at step
+  repeat' split at step <;> try contradiction
+  injection step with step
+  injection step with same
+  have eq : out.client.settings = s.client.settings := by rw [← same]
+  exact h.same eq
+
+end Watched
+
+/-- Every packet, write, clock and call of the session keeps it. -/
+theorem PacketStep.watched {s t : State lim} (step : PacketStep s t) (h : Watched s.client) :
+    Watched t.client := by
+  cases step with
+  | localCall call => rw [call.client]; exact h
+  | release => exact h
+  | batch read => exact h.batch read
+  | paced read => exact h.paced read
+  | spared read _ => have good := h.batch read; exact good
+  | sparedPaced read _ => have good := h.paced read; exact good
+  | write ok => exact h.write ok
+  | settings ok => exact h.settings ok
+  | selection _ =>
+    rename_i w _
+    rcases w.submitted with ⟨_,_,_,issued,eq,_⟩ | ⟨_,issued,eq,_⟩
+    · rw [eq]; exact h.issue issued
+    · rw [eq]; exact h.issueSelection issued
+  | xdnd _ =>
+    rename_i w _
+    rcases w.submitted with ⟨_,_,_,issued,eq,_⟩ | ⟨_,issued,eq,_⟩
+    · rw [eq]; exact h.issue issued
+    · rw [eq]; exact h.issueXdnd issued
+  | cursor ok => exact h.cursor ok
+  | attach _ =>
+    unfold State.attach
+    dsimp only
+    split
+    · rename_i a ok
+      split at ok <;> try contradiction
+      exact h.attached ok
+    · exact h
+  | allowPacing | allowSharing => exact h
+  | selectionTick _ =>
+    simp only [State.selectionTick,SelectionWire.State.tick]
+    repeat' split
+    all_goals exact h
+  | xdndTick _ =>
+    simp only [State.xdndTick,XdndWire.State.tick]
+    repeat' split
+    all_goals exact h
+  | configure ok => exact h.configure ok
+  | drive ok => exact h.drive ok
+  | closeWindow ok =>
+    simp only [State.closeWindow,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    exact h.release ok
+  | close ok =>
+    simp only [State.close,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    · cases ok; exact h
+    · rename_i u added
+      apply Watched.cleanup _ ok
+      change Watched u.client
+      rw [(add_slots added).2.2]; exact h
+
+/-- On every connection that began with a setup reply, the watch has only made its own steps. -/
+theorem PacketReachable.watched {s : State lim} (path : PacketReachable s) : Watched s.client := by
+  induction path with
+  | setup ok =>
+    obtain ⟨_,_,_,_,fresh,init⟩ := connect_initial ok
+    unfold start at init
+    rw [(add_slots init).2.2]
+    simp only [Client.start,bind,Except.bind,pure,Except.pure] at fresh
+    repeat' split at fresh <;> try contradiction
+    cases fresh
+    exact fun _ is => nomatch is
+  | step _ advance ih => exact advance.watched ih
+
+/-- The session shows the default preferences, or ones that the watch published with their serial. -/
+def State.SettingsShown (s : State lim) : Prop :=
+  s.preferences = {} ∨ ∃ w serial, s.client.settings = some w ∧ w.serial = some serial ∧
+    SettingsWatch.Published (lim := lim) serial s.preferences
+
+/-- What a session shows are the preferences of a publication, or the defaults. -/
+theorem PacketReachable.preferences {s : State lim} (path : PacketReachable s) : s.SettingsShown := by
+  unfold State.SettingsShown State.preferences
+  cases is : s.client.settings with
+  | none => exact .inl rfl
+  | some w =>
+    have reach := path.watched w is
+    cases shown : w.serial with
+    | none => exact .inl (reach.unpublished shown)
+    | some serial => exact .inr ⟨w,serial,rfl,shown,reach.published shown⟩
+
+/-- The answer to a request of the watch is only for the watch: a reply, or an error because the settings window is
+gone. The packet is consumed, the application gets no event from it, and the watch makes exactly its own step. -/
+theorem State.settings_answer {s t : State lim} {r next rest : Reader} {d : Sequence.Delivery}
+    {w : SettingsWatch.State lim} {msg events} (watch : s.client.settings = some w)
+    (read : s.client.seq.read lim r = .ok (d,rest)) (hit : w.matchesDelivery d = true)
+    (other : ∀ k, d.entry.reply ≠ some (.randr k))
+    (calm : w.recoverable d = true ∨ ∃ x, d.response = .reply x)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) :
+    msg = .ignored ∧ events = [] ∧ next = rest ∧ ∃ peer,
+      t.client.settings = some ((w.delivered d).coordinate peer) := by
+  obtain ⟨client,keyed⟩ := State.batch_keyed ok
+  have key : msg = .ignored ∧ next = rest ∧ client.closed = false ∧ ∃ peer,
+      client.settings = some ((w.delivered d).coordinate peer) := by
+    cases raw : s.client.receive r with
+    | error e =>
+      simp only [Client.State.receiveKeyed,Client.State.receivePeers,Client.State.receiveShared,
+        Client.State.receiveSettings,raw,bind,Except.bind] at keyed
+      cases keyed
+    | ok out =>
+      have form : ∃ c, out = .ready c (.response d) rest := by
+        cases answer : d.response with
+        | reply x => exact Client.State.reply_of_sequence read answer raw
+        | error e => exact Client.State.error_of_sequence read answer raw
+      obtain ⟨c,rfl⟩ := form
+      obtain ⟨same,closed⟩ := Client.State.receive_answer raw
+      have go : (c.closed && !w.recoverable d) = false := by
+        rcases calm with h | ⟨x,h⟩
+        · simp [h]
+        · rw [closed x h]; rfl
+      simp only [Client.State.receiveKeyed,Client.State.receivePeers,Client.State.receiveShared,
+        Client.State.receiveSettings,raw,same,watch,hit,go,bind,Except.bind,pure,Except.pure,Bool.not_false,
+        Bool.and_self,Bool.false_eq_true,↓reduceIte] at keyed
+      cases keyed
+      exact ⟨rfl,rfl,rfl,_,rfl⟩
+  obtain ⟨rfl,rfl,live,peer,kept⟩ := key
+  simp only [State.receiveBatches,keyed,live,bind,Except.bind,pure,Except.pure,Bool.false_eq_true,↓reduceIte] at ok
+  have quiet {a b : State lim} (seen : a.observeXdnd .ignored = .ok b) : b.client.settings = a.client.settings := by
+    simp only [State.observeXdnd,XdndWire.State.receive,bind,Except.bind,pure,Except.pure] at seen
+    repeat' split at seen <;> try contradiction
+    all_goals cases seen
+    all_goals first | rfl | (split <;> rfl)
+  have board {a b : SelectionWire.State lim} {c d : Client.State lim} {msg : Client.Message}
+      (ok : a.receive c msg = .ok (b,d)) : d.settings = c.settings := by
+    simp only [SelectionWire.State.receive,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · split at ok <;> try contradiction
+      rename_i u answer
+      cases ok
+      simp only [Client.State.answerSelection,bind,Except.bind,pure,Except.pure] at answer
+      repeat' split at answer <;> try contradiction
+      cases answer
+      rfl
+    · cases ok; rfl
+  have finish {a u : State lim} (seen : a.observeXdnd .ignored = .ok u) (old : a.client.settings = client.settings)
+      {v : State lim} (done : (u.completion r).unmapped.unkeyed = .ok v) : v.client.settings = client.settings := by
+    rw [client_eq (ignored_channels done),quiet seen,old]
+  have goal : ∃ v, Batched.ready t .ignored events next = Batched.ready v .ignored [] next ∧
+      v.client.settings = client.settings := by
+    split at ok
+    · split at ok <;> try contradiction
+      rename_i seen
+      split at ok <;> try contradiction
+      rename_i done
+      cases ok
+      exact ⟨_,rfl,finish seen rfl done⟩
+    · split at ok <;> try contradiction
+      rename_i pair answered
+      split at ok <;> try contradiction
+      rename_i seen
+      split at ok <;> try contradiction
+      rename_i done
+      cases ok
+      exact ⟨_,rfl,finish seen (board answered) done⟩
+  obtain ⟨v,eq,same⟩ := goal
+  cases eq
+  exact ⟨rfl,rfl,rfl,peer,same.trans kept⟩
+
 /-! ## What a connection keeps for the server (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
 
 /-- Requests that wait for their answer and are remembered by name. -/

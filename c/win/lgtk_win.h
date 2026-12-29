@@ -14,12 +14,16 @@
 #define LGTK_WIN_UNITS 40
 #define LGTK_WIN_FOREVER UINT64_MAX
 
-/* Event record, version 1. */
+/* Event record, version 2. Only the records of the pointer, the tags 8 to 13, can have a time: `stamped` is 1
+   and `stamp` is GetMessageTime of the message that the record is about, in milliseconds. It wraps, and 0 is
+   a time like any other. Both are 0 if there was no such message: one that a program sent instead of
+   posting it has no time of its own. Nothing here compares or repairs a time. */
 typedef struct {
     uint32_t tag, code, modifiers, repeat;
     int32_t x, y, dx, dy;
     uint32_t dpi, lines, virtual_key, size;
     uint16_t text[LGTK_WIN_UNITS];
+    uint32_t stamp, stamped;
 } lgtk_win_event;
 
 /* Bytes of a picture, or 0 for sides that are not allowed. */

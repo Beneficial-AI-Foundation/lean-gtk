@@ -1,6 +1,7 @@
 import LeanGtk.Proofs.Security.FieldClipboard
 import LeanGtk.Proofs.Security.FieldPaste
 import LeanGtk.Proofs.Stability.X11Setup
+import LeanGtk.App.EmbedHistory
 import LeanGtk.Spec.Security.ClipboardPermissions
 
 /-! # Serialized field replies (Plan.md §4.11 C-1, C-5, review/PLAN.md §2b) -/
@@ -363,9 +364,7 @@ theorem embed_restricted_refused : Spec.embed_restricted_refused := by
     | none => simp [Embed.Session.select,pending]
     | some => simp [Embed.Session.more,pending] at idle
   refine ⟨selected,?_⟩
-  unfold Embed.Session.step
-  rw [selected]
-  exact ⟨_,_,rfl⟩
+  exact Prod.exists.symm.trans (Embed.step_selected selected)
 
 /-! ## The three targets -/
 

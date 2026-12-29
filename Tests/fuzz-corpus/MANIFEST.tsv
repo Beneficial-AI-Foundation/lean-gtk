@@ -140,13 +140,13 @@ diff-2.bin	diff	-	1675173048	frames=5	one of the first scenes of the default run
 pulse-kept-name.bin	pulse-session	-	2064500593	kept=1 turns=138 packets=9 frames=263 opened=1 failed=2 exact=4 waits=45 quiet=17 maxWaiting=1112	found a false alarm of the checker (21.1d1): the session had kept a draining stream that the model had dropped, so its name was in use (seed 37587666893459, case 215647)
 pulse-kept-pause.bin	pulse-session	-	1841365253	kept=1 turns=986 packets=455 frames=1302 scaled=862 opened=3 failed=3 released=1 exact=4 positions=1 waits=499 quiet=474 maxWaiting=1804	found a false alarm of the checker (21.1d1): as pulse-kept-name, and then the dropped stream was resumed (seed 37587666893459, case 561739)
 dbus-sixteen-bytes.bin	dbus	hello=no fds=0 reads=121,2	4062060986	cases=1 messages=3 bad=1 failures=1 actions=1 ignored=2 maxMessage=116	campaign 21.1d2: checker false alarm, a whole message of 16 bytes
-win-focus-half.bin	win	-	2161523142	cases=1 wide=1 keys=4 dropped=2	catches a planted bug (22.4): the loss of the focus keeps a waiting half
-win-altgr.bin	win	-	2901676983	cases=1 bad=1 keys=1	catches a planted bug (22.4): AltGr is taken for left Control and left Alt
-win-edge-1.bin	win	-	248929510	cases=1 sizes=1 pointers=1 wheels=1 keys=2	edge input, reaches: win.sizes, win.pointers, win.wheels, win.keys
-win-edge-2.bin	win	-	240015879	cases=1 long=1 pointers=1 keys=2	edge input, reaches: win.long
-win-edge-3.bin	win	-	412388047	cases=1 wide=1 sizes=1 pointers=1	edge input, reaches: win.wide
-win-edge-4.bin	win	-	618211569	cases=1 keys=2 texts=1 joined=1	edge input, reaches: win.joined, win.texts
-win-edge-5.bin	win	-	3135084309	cases=1 bad=2 keys=4 dropped=5	edge input, reaches: win.bad, win.dropped
+win-focus-half.bin	win	-	1114968254	cases=1 wide=1 keys=4 dropped=2	catches a planted bug (22.4): the loss of the focus keeps a waiting half
+win-altgr.bin	win	-	3570615015	cases=1 bad=1 keys=1	catches a planted bug (22.4): AltGr is taken for left Control and left Alt
+win-edge-1.bin	win	-	3129070333	cases=1 sizes=1 pointers=1 wheels=1 keys=2	edge input, reaches: win.sizes, win.pointers, win.wheels, win.keys
+win-edge-2.bin	win	-	2967236483	cases=1 long=1 pointers=1 keys=2	edge input, reaches: win.long
+win-edge-3.bin	win	-	1322127824	cases=1 wide=1 sizes=1 pointers=1	edge input, reaches: win.wide
+win-edge-4.bin	win	-	3189571046	cases=1 keys=2 texts=1 joined=1	edge input, reaches: win.joined, win.texts
+win-edge-5.bin	win	-	3025969886	cases=1 bad=2 keys=4 dropped=5	edge input, reaches: win.bad, win.dropped
 wayland-shape-serial.bin	wayland-session	big=1 early=0 reads=1,51,1,1	3715100884	cases=1 messages=24 bad=1 pointer=4 answers=10 shapes=1 shapers=1 skipped=1	catches a planted bug (23.24b): the shape carries another serial than the last enter; also catches a planted bug (23.24b): a shape is sent before everything that arrived is read (seed 5, case 23)
 wayland-shape-device.bin	wayland-session	big=1 early=0 reads=1	1275428950	cases=1 messages=12 survived=1 answers=10 shapers=1	catches a planted bug (23.24b): the device for the shapes is still there when its pointer goes (seed 5, case 11)
 wayland-shape-outside.bin	wayland-session	big=1 early=0 reads=146,1,1,1	2591166334	cases=1 messages=17 survived=1 pointer=2 keys=2 focus=1 answers=4 deleted=2 shapes=1 shapers=1 skipped=1	catches a planted bug (23.24b): a shape is sent after the pointer has left (seed 5, case 179)
@@ -183,3 +183,31 @@ macwire-edits.bin	macwire	-	1611037185	cases=1 edits=1	edge input, reaches: macw
 macwire-places.bin	macwire	-	882455676	cases=1 places=1	edge input, reaches: macwire.places (seed 5, case 62)
 macwire-bad-action.bin	macwire	-	1313255818	cases=1 badAction=1	edge input, reaches: macwire.badAction (seed 5, case 10)
 macwire-limited.bin	macwire	-	2849503617	cases=1 limited=1	edge input, reaches: macwire.limited (seed 5, case 9)
+x11ext-randr-three.bin	x11ext	decoder=monitors sequence=298	2411275696	cases=1 monitors.good=1	written by hand from randrproto.txt (8a.RandR.test): three monitors, the accepted neighbour of the next four
+x11ext-randr-third-primary.bin	x11ext	decoder=monitors sequence=298	3940425462	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): the first and the third are primary; catches a reader that remembers only the last flag
+x11ext-randr-third-name.bin	x11ext	decoder=monitors sequence=298	1451420095	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): the first and the third have one name
+x11ext-randr-count-wraps.bin	x11ext	decoder=monitors sequence=298	340440757	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): 24 times the count is right modulo 2^32
+x11ext-randr-outputs-wrap.bin	x11ext	decoder=monitors sequence=298	3043292871	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): 4 times the count is right modulo 2^32
+x11ext-randr-borrowed-word.bin	x11ext	decoder=monitors sequence=298	3574995874	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): one word short, with another reply behind it
+x11ext-settings-little.bin	x11ext	decoder=settings	3091872087	cases=1 settings.good=1 preferences=1	written by hand from the XSETTINGS format (8a.XSettings.test): an integer, a theme, a color and opaque bytes, low byte first
+x11ext-settings-big.bin	x11ext	decoder=settings	1038027553	cases=1 settings.good=1 preferences=1	written by hand from the XSETTINGS format (8a.XSettings.test): the same with the high byte first
+x11ext-settings-other-order.bin	x11ext	decoder=settings	2310146408	cases=1 settings.limits=1	written by hand from the XSETTINGS format (8a.XSettings.test): the first byte names the other order, so the count is 2^26
+x11ext-settings-count-two.bin	x11ext	decoder=settings	3804153361	cases=1 settings.bad=1	written by hand from the XSETTINGS format (8a.XSettings.test): a count that needs 16 bytes more than there are
+x11ext-settings-name-padding.bin	x11ext	decoder=settings	3051967005	cases=1 settings.bad=1	written by hand from the XSETTINGS format (8a.XSettings.test): the length of a name includes its padding
+x11ext-settings-short-value.bin	x11ext	decoder=settings	2055172593	cases=1 settings.bad=1	written by hand from the XSETTINGS format (8a.XSettings.test): a value without bytes leaves four bytes behind the last setting
+x11ext-settings-factor.bin	x11ext	decoder=settings	2848786983	cases=1 settings.good=1 senseless=1	written by hand from the XSETTINGS format (8a.XSettings.test): a window factor of 0
+desktop-attachments.bin	desktop	decoder=signal	4084630696	cases=1 commits=1 decorations=1	written by hand from the IBus format (8c.Wire.test): attachments in all three objects, high byte first
+desktop-cursor-units.bin	desktop	decoder=signal	394187610	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): the cursor fits units of UTF-16 but not characters
+desktop-range-bytes.bin	desktop	decoder=signal	4269127708	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): a decoration ends at the number of bytes
+desktop-range-backwards.bin	desktop	decoder=signal	65750911	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): a decoration ends before it starts
+desktop-hint-last.bin	desktop	decoder=signal	2069111171	cases=1 commits=1 decorations=2	written by hand from the IBus format (8c.Wire.test): the hints 7 and 256
+desktop-hint-between.bin	desktop	decoder=signal	2519441438	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): the hint 255
+desktop-mode-two.bin	desktop	decoder=signal	33972839	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): a mode at the loss of the focus that does not exist
+desktop-key-thirteen.bin	desktop	decoder=signal	1166982758	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): state bit 13 has no meaning
+desktop-foreign-malformed.bin	desktop	decoder=signal	3551685604	cases=1 ignored=1	written by hand from the IBus format (8c.Wire.test): a malformed text for context 70
+desktop-serial-order.bin	desktop	decoder=created	2511800615	cases=1 nameless=1	written by hand from the IBus format (8c.Wire.test): the serial of the call with its bytes turned round
+desktop-context-zero-first.bin	desktop	decoder=created	2835524448	cases=1 nameless=1	written by hand from the IBus format (8c.Wire.test): a context number with a zero in front
+desktop-field-full.bin	desktop	decoder=field held=27	2238054377	cases=1 fits=1	written by hand from the IBus format (8c.Adapter.test): a character of three bytes fills the field of thirty
+desktop-field-over.bin	desktop	decoder=field held=28	2238054377	cases=1 overfull=1	written by hand from the IBus format (8c.Adapter.test): the same character and one byte less room
+desktop-field-lines.bin	desktop	decoder=field held=26	2718876486	cases=1 fits=1	written by hand from the IBus format (8c.Adapter.test): five bytes with two line ends become four
+desktop-field-composed.bin	desktop	decoder=field held=30	3688158148	cases=1 fits=1	written by hand from the IBus format (8c.Adapter.test): a composition over a full field is not part of it

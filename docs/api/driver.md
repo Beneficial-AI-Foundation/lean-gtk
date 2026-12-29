@@ -27,12 +27,24 @@ gives the code to `IO.Process.exit`.
 def App.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
     (p : Program σ μ Empty ρ) (cfg : Driver.Config)
     (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
-    : IO UInt32
+    (native : X11.Native.Grant := X11.Native.Grant.ordinary) : IO UInt32
 ```
 
 Launch with a fixed application profile on Linux X11. Use bundled fonts
 and set `sharedMemory := false`. By default every clipboard transfer needs its own grant.
-See `Driver.runRestricted` for host grants and for `access`.
+See `Driver.runRestricted` for host grants, for `access` and for `native`.
+
+### `App.runSealed`
+
+```lean
+def App.runSealed {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config) (arguments : List String)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    : IO UInt32
+```
+
+Launch as `App.runRestricted` does, in the sandbox of docs/restricted-linux.md. `arguments` are those of the
+program, which `c/lgtk_launch.c` wrote. See `Driver.runSealed`.
 
 ## LeanGtk.Driver.Run
 
@@ -89,7 +101,7 @@ def Driver.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile
     (p : Program σ μ Empty ρ) (cfg : Driver.Config)
     (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
     (adapter : PlatformCapability.Target := PlatformCapability.Target.linuxX11)
-    : IO Driver.Stats
+    (native : X11.Native.Grant := X11.Native.Grant.ordinary) : IO Driver.Stats
 ```
 
 Run a restricted application on Linux X11. Choose the profile and the
@@ -106,10 +118,39 @@ refused then. For a program that uses this command, choose `.classOnly`: there
 the profile alone decides for all requests of a class.
 
 A host that chooses between adapters passes its choice as `adapter`. Every other one than `.linuxX11`, and
-every other system, is refused before anything else happens (`runRestricted_refused`). An unsupported grant
+every other system, is refused before anything else happens (`runRestricted_refused`).
+
+`native` limits which display and which authority file the start may open, however they were named.
+`{displays := .only 7, authority := .only "/run/app/auth"}` pins both, and `{}` permits neither. A start
+outside it ends with an error before it opens either. By default any local display and any file may be named,
+as for an ordinary program. An unsupported grant
 fails before display setup. The restriction
 covers application requests. The host and its native calls require separate
 deployment controls.
+
+### `Driver.sealedArguments`
+
+```lean
+def Driver.sealedArguments : List String → Result (Nat × String)
+```
+
+What `c/lgtk_launch.c` hands to the program: the number of the display and the path of the authority file.
+
+### `Driver.runSealed`
+
+```lean
+def Driver.runSealed {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config) (number : Nat) (authority : String)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    : IO Driver.Stats
+```
+
+Run a restricted application in the sandbox of docs/restricted-linux.md, on Linux X11. The program has to be
+started by `c/lgtk_launch.c`. In any other process this throws before the first use of `p`, and so it does if any
+part of the sandbox is missing.
+
+The grant has exactly the display and the authority file that are given here. What the settings and the
+environment name must be the same two, or the start is refused. The rest is as for `runRestricted`.
 
 ### `Driver.runWithBus`
 

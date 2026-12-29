@@ -61,7 +61,7 @@ private def control (c : Char) : Bool := c.toNat < 32 || (c.toNat > 126 && c.toN
 /-- The events of one record, what to remember, and the number of dropped halves. -/
 def judge (m : Memory) (b : ByteArray) : Except Refusal (List RawEvent × Memory × Nat) := do
   let word (i : Nat) := number false b i 4
-  unless b.size == 128 do throw .bad
+  unless b.size == 136 do throw .bad
   let tag := word 0; let code := word 4; let flags := word 8; let again := word 12
   let x := signed b 16; let y := signed b 20; let dx := signed b 24; let dy := signed b 28
   let dpi := word 32; let lines := word 36; let virtual := word 40; let size := word 44
@@ -72,7 +72,8 @@ def judge (m : Memory) (b : ByteArray) : Except Refusal (List RawEvent × Memory
     (flags == 0 || (tag ≥ 8 && flags ≤ 1023)) && (again == 0 || (tag == 14 && again == 1)) &&
     ((x == 0 && y == 0) || pointing || (tag == 1 && x ≥ 0 && y ≥ 0)) &&
     ((dx == 0 && dy == 0 && lines == 0) || tag == 13) && ((dpi == 0) == (tag != 1)) &&
-    (virtual == 0 || (tag ≥ 14 && virtual ≤ 255)) && (size == 0 || tag == 14)
+    (virtual == 0 || (tag ≥ 14 && virtual ≤ 255)) && (size == 0 || tag == 14) &&
+    ((word 132 == 0 && word 128 == 0) || (word 132 == 1 && pointing))
   unless fine do throw .bad
   let bit (i : Nat) := flags / 2 ^ i % 2 == 1
   let cut (n : Int) := max (-(64 * limits.side : Int)) (min (64 * limits.side) n)
@@ -161,8 +162,8 @@ def check (b : ByteArray) (stats : Stats) : Except String Stats := do
   let mut stats := { stats with cases := stats.cases + 1 }
   let mut state : LeanGtk.Win.State := {}
   let mut memory : Memory := {}
-  for i in [0:(b.size + 127) / 128] do
-    let r := b.extract (128 * i) (128 * i + 128)
+  for i in [0:(b.size + 135) / 136] do
+    let r := b.extract (136 * i) (136 * i + 136)
     match LeanGtk.Win.Event.decode limits state r, judge memory r with
     | .error e, .error why =>
       unless refusal e == why do throw s!"record {i}: refused with {e}, expected {repr why}"
@@ -172,6 +173,8 @@ def check (b : ByteArray) (stats : Stats) : Except String Stats := do
         | .limit _ => { stats with long := stats.long + 1 }
         | _ => { stats with bad := stats.bad + 1 }
     | .ok out, .ok (events, next, dropped) =>
+      let time := if number false r 132 4 == 1 then some (number false r 128 4) else none
+      unless (LeanGtk.Win.Event.stamp? r).map (·.toNat) == time do throw s!"record {i}: another time"
       unless out.events == events do
         throw s!"record {i}: {repr out.events}, expected {repr events}"
       unless out.dropped == dropped do
@@ -212,14 +215,20 @@ private def someUnits : Gen (List Nat) := do
   if ← oneIn 6 then return ← Gen.vector (← Gen.natRange 15 40) (Gen.natRange 0x3040 0x30FF)
   Gen.vector (← Gen.oneOf (pure 1) [pure 0, pure 2, Gen.nat 40]) one
 
+/-- The time of a message, or none. -/
+private def someTime : Gen (Option Nat) := do
+  if ← oneIn 4 then return none
+  return some (← Gen.oneOf (Gen.nat 100000) [pick 0 [1, 2 ^ 31, 2 ^ 32 - 1]])
+
 /-- One record, right in most cases. -/
 private def someRecord : Gen (List ByteArray) := do
   let make (tag code flags again : Nat) (x y dx dy : Int) (dpi lines virtual : Nat)
-      (units : List Nat) : ByteArray :=
+      (units : List Nat) (time : Option Nat := none) : ByteArray :=
     let word (n : Int) := put false 4 (n % 2 ^ 32).toNat
     let text := units.foldl (fun b u => b ++ put false 2 u) .empty
     ([(tag : Int), code, flags, again, x, y, dx, dy, dpi, lines, virtual, text.size].foldl
-      (fun b n => b ++ word n) .empty) ++ text ++ bytesOf (List.replicate (80 - text.size) 0)
+      (fun b n => b ++ word n) .empty) ++ text ++ bytesOf (List.replicate (80 - text.size) 0) ++
+      word (time.getD 0) ++ word (if time.isSome then 1 else 0)
   match ← Gen.nat 9 with
   | 0 =>
     let side := do return (← coordinate).natAbs
@@ -229,13 +238,13 @@ private def someRecord : Gen (List ByteArray) := do
   | 2 | 3 =>
     let tag ← Gen.natRange 8 12
     let code ← if tag > 10 then Gen.nat 5 else pure 0
-    return [make tag code (← flagBits) 0 (← coordinate) (← coordinate) 0 0 0 0 0 []]
+    return [make tag code (← flagBits) 0 (← coordinate) (← coordinate) 0 0 0 0 0 [] (← someTime)]
   | 4 =>
     let turn : Gen Int := do
       let n ← Gen.oneOf (pick 0 [120, 240]) [Gen.nat 400, pure (2 ^ 31 - 1)]
       return if ← Gen.bool then -(n : Int) else n
     return [make 13 0 (← flagBits) 0 (← coordinate) (← coordinate) (← turn) (← turn) 0
-      (← Gen.oneOf (pure 3) [Gen.nat 20, pure (2 ^ 32 - 1)]) 0 []]
+      (← Gen.oneOf (pure 3) [Gen.nat 20, pure (2 ^ 32 - 1)]) 0 [] (← someTime)]
   | 5 =>
     -- One character in two presses, as SendInput gives it, sometimes with something between.
     let high ← Gen.natRange 0xD800 0xDBFF
@@ -257,12 +266,12 @@ def gen : Gen ByteArray := do
   if ← oneIn 3 then
     for (i, v) in ← someEdits all.size do
       if h : i < all.size then all := all.set i (UInt8.ofNat v)
-  if ← oneIn 20 then return all.extract 0 (all.size - (← Gen.natRange 1 127))
+  if ← oneIn 20 then return all.extract 0 (all.size - (← Gen.natRange 1 135))
   return all
 
 /-- Without one record, or simpler by a chunk. -/
 private def shrink (b : ByteArray) : List ByteArray :=
-  (List.range (b.size / 128)).map (fun i => b.extract 0 (128 * i) ++ b.extract (128 * i + 128) b.size)
+  (List.range (b.size / 136)).map (fun i => b.extract 0 (136 * i) ++ b.extract (136 * i + 136) b.size)
 
 /-- One case, a function of the seed and its number only. A failure comes reduced. -/
 def trial (seed index : Nat) (stats : Stats) : Except String Stats :=

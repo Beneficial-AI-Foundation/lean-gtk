@@ -92,7 +92,7 @@ The resource limits of Plan.md §3.7. All sizes are counts or bytes; all duratio
 `Nat` nanoseconds. An app may lower them; `Limits.default` holds the table's values.
 
 - `side : Nat` — Largest surface side, in device pixels. Default 16 384.
-- `nodes : Nat` — Most nodes in one window's tree. Default 2²⁰.
+- `nodes : Nat` — Most nodes in one window's tree. Default 2²⁰. Also the most subscriptions of a program, and the most messages of one turn that may wait outside the queue.
 - `treeDepth : Nat` — Deepest tree, in levels. Default 256.
 - `children : Nat` — Most children of one node. Default 2²⁰.
 - `paragraphBytes : Nat` — Most bytes in one paragraph of text. Default 2²⁴.

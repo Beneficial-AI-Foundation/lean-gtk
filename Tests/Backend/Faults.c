@@ -17,13 +17,14 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
 #define FAULTS(X) X(calloc) X(malloc) X(pthread_mutex_init) X(clock_gettime) X(poll) X(ppoll) \
     X(fcntl) X(syscall) X(fdopendir) X(readdir) X(closedir) X(close) X(fstat) X(fstatfs) X(open) \
-    X(read) X(pread) X(pwrite) X(ftruncate) X(fallocate) X(socket) X(sendmsg) X(recvmsg)
+    X(read) X(pread) X(pwrite) X(ftruncate) X(fallocate) X(socket) X(connect) X(sendmsg) X(recvmsg)
 
 enum { LGTK_SHORT = -1 };
 #define X(name) name##_call,
@@ -137,6 +138,18 @@ int __wrap_fallocate(int fd, int mode, off_t at, off_t size) {
 }
 int __real_socket(int, int, int);
 int __wrap_socket(int a, int b, int c) { FAIL(socket, -1); return __real_socket(a, b, c); }
+
+/* The address of the last connect and its length, also of one that failed as planned. */
+struct sockaddr_un lgtk_fault_address;
+socklen_t lgtk_fault_address_size;
+int __real_connect(int, const struct sockaddr *, socklen_t);
+int __wrap_connect(int fd, const struct sockaddr *address, socklen_t size) {
+    memset(&lgtk_fault_address, 0xAA, sizeof lgtk_fault_address);
+    if (size <= sizeof lgtk_fault_address) memcpy(&lgtk_fault_address, address, size);
+    lgtk_fault_address_size = size;
+    FAIL(connect, -1);
+    return __real_connect(fd, address, size);
+}
 
 ssize_t __real_read(int, void *, size_t);
 ssize_t __wrap_read(int fd, void *p, size_t n) {
