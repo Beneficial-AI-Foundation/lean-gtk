@@ -1,10 +1,12 @@
 import Tests.Registry
+import Tests.Backend.NativeRequest
 import Tests.Win.FieldLive
 import Tests.Win.LateLive
 
 /-! Entry point of `lake exe tests`: runs every suite in `Tests.registry`.
 `--shard I/N` (1 ≤ I ≤ N) runs every N-th suite from the I-th on, so that N processes together
-run each suite exactly once. -/
+run each suite exactly once. `--native-request` runs the part of that suite that needs a display
+(`scripts/x11-native-request.sh`). -/
 
 /-- The suites that the arguments select: all of them, or one shard; `none` for bad arguments. -/
 private def selected : List String → Option (List Tests.Suite)
@@ -23,6 +25,7 @@ def main (args : List String) : IO UInt32 := do
   if args == ["--ownership-probe"] then return ← Tests.Runtime.Ownership.probe
   if args == ["--sharing-probe"] then return ← Tests.Core.Sharing.probe
   if args == ["--scratch-probe"] then return ← Tests.Graphics.Scratch.probe
+  if args == ["--native-request"] then return ← Tests.Backend.NativeRequest.live
   if let ["--win-late", mode] := args then
     Tests.Win.LateLive.run mode
     return 0

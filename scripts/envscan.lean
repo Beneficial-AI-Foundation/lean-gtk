@@ -45,9 +45,15 @@ auxiliary constant the elaborator or compiler added: `match_n`, `_proof_n`, `eq_
 * no `IO` (S-1): no constant whose type, or whose definition/opaque value, mentions `IO`,
   `BaseIO`, `EIO` or `IO.RealWorld`, or references `unsafeBaseIO`/`unsafeEIO`/`unsafeIO`.
 
+* no use of a **private constructor** of another module in a definition. The compiler refuses the
+  notations and the name, but it accepts the tactic `constructor` and a structure that `extends`
+  the type (Lean 4.36), so the compiler alone does not keep a value like
+  `X11.Native.DisplayConnect` in the module that decides about it.
+
 Outside the verified tree (`--also` modules and every module of the environment named
-`Tests*`, under `LeanGtk`, or one of the `--also` modules) only "no `sorryAx`" is checked
-(CLAUDE.md: no `sorry` everywhere).
+`Tests*`, under `LeanGtk`, or one of the `--also` modules) only "no `sorryAx`" (CLAUDE.md: no
+`sorry` everywhere) and the rule about private constructors are checked. The second does not apply
+to `Tests*`, whose fixtures make states that the library cannot reach.
 
 Output: counts, then one line `envscan: <constant> (<module>): <what>` per violation; exit 0
 (`envscan: environment scan OK`), 1 (violations) or 2 (usage, missing `.olean`).
@@ -213,6 +219,36 @@ def axiomsFull (env : Environment) (n : Name) : StateM AxState NameSet := do
 
 /-! ## Environment scan -/
 
+/-- `r` is the private constructor of a public structure and not of module `m`. A type that is private
+itself cannot be named in another module, but generated matchers mention its constructors. -/
+def sealedConstructor (env : Environment) (m r : Name) : Bool :=
+  isPrivateName r && moduleOf env r != m &&
+    match env.find? r with
+    | some (.ctorInfo c) => !isPrivateName c.induct &&
+      (match env.find? c.induct with | some (.inductInfo t) => t.ctors.length == 1 | _ => false)
+    | _ => false
+
+/-- The constants of `e` that `p` selects, where a value is computed. Types and proofs are left out: a
+matcher over a structure names its constructor there and builds nothing. -/
+partial def built (p : Name → Bool) (e : Expr) : StateRefT NameSet MetaM Unit := do
+  if ← Meta.isTypeFormer e <||> Meta.isProof e then return
+  match e with
+  | .const n _ => if p n then modify (·.insert n)
+  | .lam .. => Meta.lambdaTelescope e fun _ b => built p b
+  | .letE n t v b _ => built p v; Meta.withLetDecl n t v fun x => built p (b.instantiate1 x)
+  | .mdata _ b | .proj _ _ b => built p b
+  | .app .. => e.withApp fun f args => do built p f; args.forM (built p)
+  | _ => return
+
+/-- The private constructors with which the code of `ci`, a constant of module `m`, builds a public
+structure of another module. -/
+def forged (env : Environment) (m : Name) (ci : ConstantInfo) : IO (List Name) := do
+  let some v := codeValue? ci | return []
+  unless v.getUsedConstants.any (sealedConstructor env m) do return []
+  let (((), names), _, _) ← ((built (sealedConstructor env m) v).run {}).toIO
+    {fileName := "", fileMap := default, maxHeartbeats := 0} {env}
+  return names.toList
+
 /-- Options of the environment scan. -/
 structure EnvOpts where
   /-- Verified-tree modules. -/
@@ -267,6 +303,9 @@ def envMain (args : List String) : IO UInt32 := do
       let (axs, st') := (axiomsFull env nm).run st
       st := st'
       let extra := axs.toList.filter (!allowedAxioms.contains ·)
+      -- A test may make a state that the library cannot reach.
+      if !mn.getRoot.toString.startsWith "Tests" then for r in ← forged env mn ci do
+        bad := bad.push s!"{at_}: uses the private constructor {(privateToUserName? r).getD r} of {moduleOf env r}"
       unless isV do
         counts := bump counts "outside the verified tree"
         if axs.contains sorryAxName then bad := bad.push s!"{at_}: depends on sorryAx"
@@ -305,7 +344,7 @@ def envMain (args : List String) : IO UInt32 := do
       let inBody := (codeValue? ci).any mentionsIO
       if mentionsIO ci.type || inBody then
         bad := bad.push s!"{at_}: IO in the verified tree ({if mentionsIO ci.type then "type" else "value"})"
-  IO.println s!"envscan: {nVerified} verified-tree modules, {nLoose} other project modules (no-sorry rule only)"
+  IO.println s!"envscan: {nVerified} verified-tree modules, {nLoose} other project modules (no sorry, no private constructor of another module)"
   IO.println s!"envscan: axiom gate (S-2): {counts.getD "theorems under the proofs prefix (axiom gate)" 0} theorems under {o.proofs}"
   let keys := counts.toArray.qsort (·.1 < ·.1)
   for (k, v) in keys do IO.println s!"envscan:   {v} {k}"

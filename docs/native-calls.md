@@ -84,7 +84,13 @@ connection, and the restricted start, scoped or by class.
   device is opened. The path is compared as text;
 * who listens on the socket of the display, and the hard-coded folder `/tmp/.X11-unix`.
 
-The scan of the driver confines the foreign function to `Driver.Posix`. It does not say which grant a caller
+The compiler refuses `⟨…⟩`, `{…}` and the name of a private constructor in another module. Lean 4.36 accepts the
+tactic `constructor` and a structure that extends the type, so `scripts/envscan.lean` also refuses every definition
+outside `Tests` that uses a private constructor of another module. A `Request` made that way would still have to
+prove that its grant has the display and the file.
+
+The scan of the driver confines the foreign function to `Driver.Posix`, by its Lean name and not by the C symbol. It does
+not say which grant a caller
 chooses: a module of the driver can ask with `Grant.ordinary`.
 
 The symbol table above is that of the older artifact. A build of today also exports `lgtk_connect_display`, and
@@ -145,6 +151,8 @@ shims were absent from the exported lgtk set of this artifact.
 * 9b binds the display number and the authority path to an external grant, see above.
   A launcher has to choose this grant, because the default pins nothing. Even a
   correctly formatted path may resolve to a substituted peer or file.
+* The runtime opens two rings of `io_uring` before `main`, one with a kernel thread. Such a ring goes around a
+  sandbox that is closed later, see [the specification of the sandbox](restricted-linux.md).
 * For 9c, record resolved loader and library identities, launcher, policy, executable,
   configuration and environment. Check pre-main execution, inherited standard and
   extra handles, later descriptor acquisition, filesystem and device access, network
