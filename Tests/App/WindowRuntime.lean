@@ -1,4 +1,5 @@
 import LeanGtk.App.Windows
+import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.Proofs.Correctness.WindowRuntime
 import Tests.Kit.Suite
@@ -118,6 +119,146 @@ example (cfg : Runtime.Config Nat lim) (m : M) (out : Windows.Output Nat Nat)
     m.state.model = (folded .ordinary log log.init.1 out.processed).model :=
   (LeanGtk.Proofs.window_runtime_run _ _ _ _ _ _ log m _ _ _ (.start ok)).1
 
+/-! ## Protected buttons in two windows (§4.6 H-4, H-8; review/PLAN.md §6, acceptance)
+
+Every story runs with the ordinary launch, with the default restricted one and with the class-only one. -/
+
+namespace Guarded
+
+/-- Few levels, so that a message can ask for a view that cannot be made. -/
+private def shallow : Limits := {lim with treeDepth := 24}
+private def aux : WindowKey := .named "aux"
+private def b : WindowRoster.Owner := ⟨aux,1⟩
+/-- Whichever window has the second key when the input comes. No window has the birth 0. -/
+private def b' : WindowRoster.Owner := ⟨aux,0⟩
+
+private inductive Face where
+  | plain | renewed | broken | gone
+  deriving DecidableEq
+
+private inductive Msg where
+  | tap (who : String)
+  | face (second : Bool) (value : Face)
+
+private structure Model where
+  first : Face := .plain
+  second : Face := .plain
+  taps : List String := []
+
+/-- One protected button in each window. Without a face the second window is closed. -/
+private def program : Program Model Msg Empty Unit where
+  init := ({},[])
+  update m s := match m with
+    | .tap who => ({s with taps := s.taps ++ [who]},[])
+    | .face false f => ({s with first := f},[])
+    | .face true f => ({s with second := f},[])
+  scene s :=
+    let view (name : String) (f : Face) : View Msg :=
+      let button (key : String) := Button "" (Msg.tap (name ++ key)) |>.frame (some 40) (some 40) |>.id key
+      match f with
+      | .renewed => button "2"
+      | .broken => (List.range 40).foldl (fun v _ => v.padding 0) (button "3")
+      | _ => button "1"
+    let main := Window "A" (view "a" s.first)
+    if s.second == .gone then main
+    else main.addWindow aux "B" (view "b" s.second) {initial := some ⟨80,40⟩}
+
+private inductive Launch where
+  | ordinary | scoped | classOnly
+
+private abbrev Guest := Machine Model Msg Empty Unit shallow
+private abbrev Step := Result (Guest × Windows.Output Msg Empty)
+
+/-- The first turn, the later ones and the continuations of a launch. -/
+private def Launch.run (l : Launch) (profile : Restricted.Profile) (cfg : Runtime.Config Msg shallow) :
+    Step × (Guest → Windows.Input Msg Unit → Step) × (Guest → Guest × Windows.Output Msg Empty) :=
+  match l with
+  | .ordinary => (Windows.start program cfg,Windows.step program,Windows.resume program)
+  | .classOnly => (do let (s,out) ← Restricted.start profile program cfg; return (s.machine,out),
+      (Restricted.stepMachine profile program · · .ordinary),(Restricted.resumeMachine profile program · .ordinary))
+  | .scoped => (Restricted.Scoped.startMachine profile program cfg (.standard profile) .ordinary,
+      (Restricted.Scoped.stepMachine profile program · · .ordinary),
+      (Restricted.Scoped.resumeMachine profile program · .ordinary))
+
+/-- The buttons that were clicked, and how many inputs were refused as a whole. -/
+private def play (l : Launch) (cfg : Runtime.Config Msg shallow) (inputs : List (Windows.Input Msg Unit)) :
+    Option (List String × Nat) := do
+  let profile ← (Restricted.profile ⟨[.display,.scheduling,.shutdown]⟩).toOption
+  let cfg := {cfg with host.routing.secure := fun id => id.kind == .button}
+  let (start,step,resume) := l.run profile cfg
+  let settle (m : Guest) : Option Guest := do
+    let mut m := m
+    for _ in [:50] do
+      if !m.busy then return m
+      m := (resume m).1
+    none
+  let mut m ← settle (← start.toOption).1
+  let mut refused := 0
+  for i in inputs do
+    let i := match i with
+      | .native o e => .native (if o == b' then (m.state.roster.owner? aux).getD o else o) e
+      | i => i
+    match step m i with
+    | .ok (next,_) => m ← settle next
+    | .error _ => refused := refused+1
+  return (m.state.model.taps,refused)
+
+private def rest : Nat := shallow.secureDelay
+private def at' (t : Nat) : Windows.Input Msg Unit := .clock t
+private def mouse (o : WindowRoster.Owner) (action : PointerAction) (x : Len := 40) : Windows.Input Msg Unit :=
+  .native o (.pointer {action,position := ⟨x,20⟩})
+private def click (o : WindowRoster.Owner) := [mouse o (.down 1),mouse o (.up 1)]
+private def turn (o : WindowRoster.Owner) (f : Face) : Windows.Input Msg Unit := .service a (.face (o != a) f)
+
+private def stories (l : Launch) (cfg : Runtime.Config Msg shallow) : List (String × Bool) :=
+  let heard (inputs : List (Windows.Input Msg Unit)) (taps : List String) (refused : Nat := 0) : Bool :=
+    play l cfg inputs == some (taps,refused)
+  let half := rest/2
+  let both := [at' 0,mouse a .enter,mouse b .enter]
+  -- The rest of this button starts at `since`.
+  let opens (before : List (Windows.Input Msg Unit)) (o : WindowRoster.Owner) (since : Nat) (tap : String)
+      (refused : Nat := 0) : Bool :=
+    heard (before ++ at' (since+rest-1) :: click o) [] refused &&
+      heard (before ++ at' (since+rest) :: click o) [tap] refused
+  let held (o : WindowRoster.Owner) (between : List (Windows.Input Msg Unit)) :=
+    both ++ [at' rest,mouse o (.down 1)] ++ between ++ [mouse o (.up 1)]
+  [ ("the threshold in the first window",opens both a 0 "a1"),
+    ("and in the second",opens both b 0 "b1"),
+    -- Catches one monitor for all windows.
+    ("a rest in one window is none in the other",
+      opens [at' 0,mouse a .enter,at' half,mouse a .leave,mouse b .enter] b half "b1"),
+    ("a press without a pointer in the window",heard ([at' 0,mouse a .enter,at' rest] ++ click b) []),
+    ("a new button restarts the rest in its window",opens (both ++ [at' half,turn b .renewed]) b half "b2"),
+    ("and not in the other one",opens (both ++ [at' half,turn b .renewed]) a 0 "a1"),
+    ("a failed redraw keeps the button and its rest",opens (both ++ [at' half,turn b .broken]) b 0 "b1"),
+    ("also in the other window",opens (both ++ [at' half,turn b .broken]) a 0 "a1"),
+    ("a new button behind a failed redraw",
+      opens (both ++ [at' half,turn b .broken,turn b .renewed]) b half "b2"),
+    -- The window with the same key is another one.
+    ("a closed window takes no press",heard (both ++ [turn b .gone,at' rest] ++ click b) [] 2),
+    ("a window opened again takes none for the old one",
+      heard (both ++ [turn b .gone,turn b .plain,at' rest] ++ click b) [] 2),
+    ("nor has it the old rest",heard (both ++ [turn b .gone,turn b .plain,at' rest] ++ click b') []),
+    ("it needs its own",opens (both ++ [at' half,turn b .gone,turn b .plain,mouse b' .enter]) b' half "b1"),
+    ("a held press is released",heard (held b []) ["b1"]),
+    ("also when the other window changes",heard (held b [turn a .renewed]) ["b1"]),
+    ("also when the other window cannot be drawn",heard (held b [turn a .broken]) ["b1"]),
+    ("not when its own button is another one",heard (held b [turn b .renewed]) []),
+    ("not over the other window",heard (both ++ [at' rest,mouse b (.down 1),mouse b .move 500,mouse a (.up 1)]) []),
+    ("a held press ends with its window",heard (held b [turn b .gone,turn b .plain]) [] 1),
+    ("and the press in the first window does not",heard (held a [turn b .gone,turn b .plain]) ["a1"]) ]
+
+private def Launch.name : Launch → String
+  | .ordinary => "ordinary" | .scoped => "restricted" | .classOnly => "class-only"
+
+private def suite (cfg : Runtime.Config Msg shallow) : IO Nat := do
+  let mut bad := 0
+  for l in [Launch.ordinary,.scoped,.classOnly] do
+    for (name,ok) in stories l cfg do bad := bad + (← expect s!"two protected windows, {l.name}: {name}" ok)
+  return bad
+
+end Guarded
+
 /-- Real programs for the hypotheses of the window runtime's statements. -/
 def suite : Suite where
   name := "app.windowRuntime"
@@ -130,6 +271,8 @@ def suite : Suite where
     let y ← expect "one turn is one step of the single-window runtime" (same {context,target})
     let z ← expect "the clipboard slot takes accepted copies one by one" (slot {context,target})
     let w ← expect "delayed messages come before periodic ones of the same clock input" (clockOrder {context,target})
-    return x+y+z+w
+    let .ok face := Face.parse Guarded.shallow bytes | return ← expect "window font" false
+    let g ← Guarded.suite {context := {fonts := .single face,constraints := .tight ⟨80,40⟩},target}
+    return x+y+z+w+g
 
 end Tests.App.WindowRuntime
