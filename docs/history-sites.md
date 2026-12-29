@@ -505,3 +505,18 @@ The first write still needs a fresh deadline check at offset zero.
 the pipe chunk. The loop rejects a count above the offered 64 KiB cap
 even if the total payload could accommodate it. These proofs model
 reported counts and do not establish the behavior of native descriptors.
+
+### Wayland first write, wave 49
+
+The loop now copies the offer grant into the opened sink. At offset
+zero, including after a zero count, it requires a grant and compares
+the monotonic planning sample to its inclusive deadline. Once a prefix
+has been written the same sink may finish under the pipe timeout.
+`plan_write` proves the check on the actual planned action. A delay
+between that sample and the native write remains possible.
+
+`wayland_privileged_history`, `wayland_offer_history` and
+`wayland_source_history` trace the original approval to a deferred
+descriptor. `wayland_paste_history` covers the separate read path.
+Connecting the grant on each scheduled sink to its original approval
+through all intervening calls remains open.

@@ -951,7 +951,8 @@ def wayland_offer_history : Prop :=
                 Authorized p cfg mode startTime history t next receipt payload ∧
                 let prior := service staged rt u pre
                 prior.session.copy payload = .ok (.done v) ∧ SourceUpdate prior.session v payload ∧
-                service staged rt u (pre ++ [receipt]) = {prior with session := v})))
+                service staged rt u (pre ++ [receipt]) = {prior with session := v} ∧
+                prior.sent (sampled rt) receipt = some payload)))
 
 /-- PRIMARY SPEC
 C-0, C-1. Every live Wayland source follows its last successful service
