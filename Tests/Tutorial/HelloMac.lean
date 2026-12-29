@@ -10,7 +10,7 @@ def main : IO UInt32 := do
   let fonts ← Driver.startupFonts none
   let stats ← Driver.Mac.run (App.simple () view "Notebook")
     {backend := {fonts}, size := ⟨420,480⟩}
-  return stats.code
+  IO.Process.exit stats.code.toUInt8
 -- doc: end
 
 /-! # Tutorial, step 1 on macOS (`docs/tutorial.md`, Plan.md §3.4)

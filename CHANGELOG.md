@@ -50,6 +50,9 @@
   [What is merged](docs/safety.md).
 * **macOS:** a frame that changed no pixel is no longer presented. `Stats.unchanged` counts it, and `Stats.frames` only what was
   shown (#60).
+* A program whose window is closed while a `Cmd.task` runs can end at once: the `main` of the tutorial now ends with
+  `IO.Process.exit`. Until now such a process went on without a window until the task was done, and still does if `main` just
+  returns. The documentation said that closing the window cancels the task, which was wrong.
 * **Faster image rows** (#61). A page that fills a window of 3456×1956 and is moved took about 16 ms a frame on the Linux reference
   machine and takes 1.7 ms, at double size 4.5 ms, and converted for macOS 4.7 ms in place of 20.
   [Measurements](docs/perf/phase26.md).
