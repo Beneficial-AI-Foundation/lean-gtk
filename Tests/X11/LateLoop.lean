@@ -138,7 +138,7 @@ private def ops (ear : Bool) (defers : Bool := true) : XHost.Ops X Bool Msg Nat 
   checked r := match r with | .ok a => pure a | .error e => throw e
   attempt act := do try return .ok (← act) catch e => return .error e
   defaultDisplay := pure ""
-  credentials _ _ := pure (.empty,.empty)
+  credentials _ := pure (.empty,.empty)
   startupFonts _ := throw unfinished
   display _ k := k false
   clock := return (← get).now

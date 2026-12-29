@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Posix
 import LeanGtk.Backend.Pulse.Address
+import LeanGtk.Backend.X11.NativeRequest
 import LeanGtk.Driver.Shm
 import Std.Sync.Mutex
 
@@ -29,8 +30,15 @@ private def openLocal (name : Option ByteArray) : IO Socket := do
   let closed ← Std.Mutex.new false
   return ⟨← openFd bytes,closed⟩
 
-/-- Open only a local display socket. Prefer withSocket for scoped ownership. -/
-def connect (display : Nat) : IO Socket := openLocal (displayName display)
+/-- Connect to the display of a checked plan. -/
+def openPlanned (d : X11.Native.DisplayConnect) : IO Socket := openLocal (displayName d.number.toNat)
+
+/-- Open any local display by its number, as an ordinary launch may. Prefer withSocket for scoped
+ownership. -/
+def connect (display : Nat) : IO Socket :=
+  match X11.Native.select .ordinary display 0 none with
+  | .ok r => openPlanned r.plan.connect
+  | .error _ => throw (.userError "invalid local socket address")
 
 /-- Idempotent. Invalidate the handle even if the final close reports an error. -/
 def Socket.close (s : Socket) : IO Unit := s.closed.atomically do
@@ -41,6 +49,11 @@ def Socket.close (s : Socket) : IO Unit := s.closed.atomically do
 /-- Close the display connection on success and on exceptions. -/
 def withSocket {α : Type} (display : Nat) (use : Socket → IO α) : IO α := do
   let s ← connect display
+  try use s finally s.close
+
+/-- Connect to the display of a checked plan. Close on success and on exceptions. -/
+def withDisplay {α : Type} (d : X11.Native.DisplayConnect) (use : Socket → IO α) : IO α := do
+  let s ← openPlanned d
   try use s finally s.close
 
 /-- Connect only to the supplied local bus and provide the effective UID

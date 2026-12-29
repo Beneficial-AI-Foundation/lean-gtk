@@ -36,9 +36,10 @@ private def operations (effect : ε → IO (Option ρ)) (late : Option (LateEffe
     try return .ok (← action)
     catch e => return .error (.protocol "D-Bus" e.toString)
   defaultDisplay := do return (← IO.getEnv "DISPLAY").getD ""
-  credentials := credentials
+  authorityEnvironment := some authorityEnvironment
+  credentials := readAuthority
   startupFonts := startupFonts
-  display := withSocket
+  display := Posix.withDisplay
   clock := now
   entropy := IO.getRandomBytes 16
   read := Socket.read
@@ -80,6 +81,13 @@ theorem operations_service_report {β : Type} (effect : ε → IO (Option ρ))
     (out : X11.Multi.Output μ ε) (bytes : ByteArray) (offset : Nat) :
     XHost.serviceCall (operations effect late ear jobs) bus s x out (.ok (.write bytes offset)) =
       bus.writeReported bytes offset (s.permit x out) := rfl
+
+/-- Every start on X11 opens the display and the authority file through the two functions that take
+only the operations of a checked plan. -/
+theorem operations_acquire (effect : ε → IO (Option ρ)) (late : Option (LateEffects ε ρ))
+    (ear : Option Socket) (jobs : IO.Ref (XHost.Registry μ ρ (_root_.Task μ))) :
+    (operations effect late ear jobs).display = Posix.withDisplay ∧
+    (operations effect late ear jobs).credentials = readAuthority := ⟨rfl,rfl⟩
 
 /-- A claim of the clipboard goes through the guarded POSIX writer, with the permit of the
 display state that produced it. -/
@@ -148,19 +156,25 @@ refused then. For a program that uses this command, choose `.classOnly`: there
 the profile alone decides for all requests of a class.
 
 A host that chooses between adapters passes its choice as `adapter`. Every other one than `.linuxX11`, and
-every other system, is refused before anything else happens (`runRestricted_refused`). An unsupported grant
+every other system, is refused before anything else happens (`runRestricted_refused`).
+
+`native` limits which display and which authority file the start may open, however they were named.
+`{displays := .only 7, authority := .only "/run/app/auth"}` pins both, and `{}` permits neither. A start
+outside it ends with an error before it opens either. By default any local display and any file may be named,
+as for an ordinary program. An unsupported grant
 fails before display setup. The restriction
 covers application requests. The host and its native calls require separate
 deployment controls. -/
 def runRestricted (profile : Windows.Restricted.Profile) (p : Program σ μ Empty ρ)
     (cfg : Config) (access : Windows.Restricted.Scoped.Access μ := .scoped (.standard profile))
-    (adapter : PlatformCapability.Target := .linuxX11) : IO Stats :=
+    (adapter : PlatformCapability.Target := .linuxX11)
+    (native : X11.Native.Grant := .ordinary) : IO Stats :=
   match checkTarget target adapter with
   | .error e => checked (.error e)
   | .ok () => do
     let jobs ← IO.mkRef ({} : XHost.Registry μ ρ (_root_.Task μ))
     let ops := operations (ε := Empty) Empty.elim none none jobs
-    try XHost.connectRestricted {ops with reserve := none} profile p cfg access
+    try XHost.connectRestricted {ops with reserve := none} profile p cfg access native
     finally (← jobs.get).cleanup ops.jobs
 
 /-- C-1. The refusal is the whole action. On another system than Linux, or for another adapter than X11, a
@@ -168,8 +182,8 @@ restricted launch is equal to one `throw`. So it opens no display or window, rea
 looks at the program, and it does not fall back to `run`. -/
 theorem runRestricted_refused (profile : Windows.Restricted.Profile) (p : Program σ μ Empty ρ)
     (cfg : Config) (access : Windows.Restricted.Scoped.Access μ) {adapter : PlatformCapability.Target}
-    (other : target ≠ .linuxX11 ∨ adapter ≠ .linuxX11) :
-    runRestricted profile p cfg access adapter =
+    (native : X11.Native.Grant) (other : target ≠ .linuxX11 ∨ adapter ≠ .linuxX11) :
+    runRestricted profile p cfg access adapter native =
       throw (IO.userError (toString (Error.unsupported "restricted applications require Linux X11"))) := by
   have no : checkTarget target adapter =
       .error (.unsupported "restricted applications require Linux X11") := by
@@ -184,13 +198,15 @@ theorem runRestricted_refused (profile : Windows.Restricted.Profile) (p : Progra
   rw [no]
   rfl
 
-/-- On Linux with X11 the launch is the restricted X11 host with the same profile and the same access. -/
+/-- On Linux with X11 the launch is the restricted X11 host with the same profile, the same access and the same
+limits for the display and the authority file. -/
 theorem runRestricted_x11 (profile : Windows.Restricted.Profile) (p : Program σ μ Empty ρ)
-    (cfg : Config) (access : Windows.Restricted.Scoped.Access μ) (linux : target = .linuxX11) :
-    runRestricted profile p cfg access = (do
+    (cfg : Config) (access : Windows.Restricted.Scoped.Access μ) (native : X11.Native.Grant)
+    (linux : target = .linuxX11) :
+    runRestricted profile p cfg access .linuxX11 native = (do
       let jobs ← IO.mkRef ({} : XHost.Registry μ ρ (_root_.Task μ))
       let ops := operations (ε := Empty) Empty.elim none none jobs
-      try XHost.connectRestricted {ops with reserve := none} profile p cfg access
+      try XHost.connectRestricted {ops with reserve := none} profile p cfg access native
       finally (← jobs.get).cleanup ops.jobs) := by
   unfold runRestricted
   rw [checkTarget_ok.mpr ⟨linux,rfl⟩]

@@ -97,8 +97,8 @@ continues to use the ordinary driver.
 separates defaults, options, supplied resources and unavailable operations.
 It is descriptive. The restricted launcher still trusts display and
 authority discovery, bundled font loading, X11 settings and native cleanup.
-[Driver.credentials](../LeanGtk/Driver/Display.lean) can read an explicit
-or environment-selected path. A byte cap cannot restrict device type.
+[Driver.readAuthority](../LeanGtk/Driver/Display.lean) can read an explicit
+or environment-selected path, which a `native` grant can pin (row 9b). A byte cap cannot restrict device type.
 Arbitrary host code, compiler/runtime, native calls, X server, file and
 descriptor confinement and camera access remain §9 assumptions or work.
 The [ordinary native inventory](native-calls.md) needs independent artifact
