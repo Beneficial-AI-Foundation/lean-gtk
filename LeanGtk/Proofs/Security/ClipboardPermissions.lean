@@ -218,4 +218,57 @@ theorem scoped_hello_startup : Spec.scoped_hello_startup := by
   · cases paced <;> rfl
   · cases paced <;> change 0 < Limits.default.displayReply <;> decide
 
+open Driver.XHost in
+theorem scoped_history : Spec.scoped_history := by
+  intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop earlier current ok first rest
+  obtain ⟨start,quiet,wire,_,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  obtain ⟨before,old,_⟩ := first.tied start
+  obtain ⟨log,tied,more⟩ := rest.tied old
+  have slot := ((first.trans rest).scoped_tracked start quiet wire).slot
+  refine ⟨before,log,old,tied,more,fun x hx y hy => tied.exact hx hy,
+    fun rt runtime => (tied.tracks rt runtime).run,fun waiting => ?_,fun idle => ?_⟩
+  · obtain ⟨rt,runtime⟩ : ∃ rt, current.display.runtime = some rt := by
+      cases found : current.display.runtime with
+      | some rt => exact ⟨rt,rfl⟩
+      | none => rw [(tied.before found).2.1] at waiting; contradiction
+    obtain ⟨c,same,entry,sub⟩ := tied.current waiting runtime
+    refine ⟨rt,c,runtime,entry,same,sub,fun wire x session occupied => ?_⟩
+    obtain ⟨d,mem,owner,tag,_,op⟩ := X11.Multi.ScopedSlot.wired tied slot waiting session occupied
+    have eq : d = c := congrArg Prod.snd ((tied.exact mem entry).1 tag)
+    subst eq
+    exact ⟨owner,tag,op⟩
+  · cases found : current.display.runtime with
+    | none =>
+      refine ⟨(tied.before found).2.2,fun x mem => ?_⟩
+      rw [(tied.before found).1] at mem
+      contradiction
+    | some rt =>
+      have track := tied.tracks rt found
+      exact ⟨track.idle idle,fun x mem => (track.bound x mem).2 idle⟩
+
+open Driver.XHost in
+theorem scoped_first_byte : Spec.scoped_first_byte := by
+  intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path
+  obtain ⟨start,quiet,wire,_,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  obtain ⟨log,tied,_⟩ := path.tied start
+  have all := path.scoped_tracked start quiet wire
+  refine ⟨log,tied,fun f mark => ?_,fun serial replaced => ?_⟩
+  · have claimed := all.claim f mark
+    refine ⟨claimed.inside,claimed.request,?_,?_,?_⟩
+    · intro n inside wrote
+      exact (wrote.guarded mark inside).imp_left And.symm
+    · intro first r
+      obtain ⟨t,seen,permitted⟩ := Batch.report_start first r
+      exact ⟨t,seen,Batch.granted tied permitted⟩
+    · intro began
+      obtain ⟨first,same,t,n,some,permitted,le⟩ := all.started f mark began
+      exact ⟨first,same,t,n,some,le,Batch.granted (by rw [same.display]; exact tied) permitted⟩
+  · obtain ⟨first,f,t,reached,mark,rfl,cursor,claimed,denied,display,sent⟩ := all.withdrawn serial replaced
+    obtain ⟨size,front,_,clear,_⟩ :=
+      X11.Multi.ClaimSlot.withdrawn_batch first.out f (Nat.le_of_lt claimed.inside)
+    refine ⟨first,f,t,reached,mark,rfl,cursor,denied,display,sent,?_,?_,?_⟩
+    · rw [sent]; exact clear
+    · rw [sent]; exact size
+    · rw [sent]; exact front
+
 end LeanGtk.Proofs

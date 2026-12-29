@@ -758,6 +758,8 @@ private structure Peer where
   claims : Nat := 0
   denials : List (Owner × Error) := []
   permits : List (Bool × Bool) := []
+  /-- The wire tag and the typed ID of every transfer in progress, in order. -/
+  sent : List (Nat × Option Scoped.TransferId) := []
   late : ByteArray := {}
   wake : Option Instant := none
 
@@ -815,6 +817,9 @@ private def Peer.step (p : Peer) (input : X11.Multi.Input Nat Nat) : Option Peer
                    x.records.toList.filterMap fun (o,x) => match x.request with
                      | .denied e => some (o,e)
                      | _ => none}
+    if state.awaiting then
+      let entry := (state.selectionTag,state.transfer?)
+      if p.sent.getLast? != some entry then p := {p with sent := p.sent ++ [entry]}
     let mut bytes := out.display
     let mut denied := none
     if let some f := out.claim then
@@ -965,6 +970,26 @@ private def writes (fonts : Fonts) : Bool := Id.run do
     refused.idle && refused.claims == 0 && refused.state.selectionTag == 2 &&
     refused.denials.map (·.1) == [a,a]
 
+/-- Two copies, a paste of the own text, a paste that times out and a paste again, all through one
+slot. Each transfer has one tag and one typed ID, and none comes back. The first write and the first
+read have the same number, so this fails if the ID has no direction, or if a retired tag is used
+again. -/
+private def logged (fonts : Fonts) : Bool := Id.run do
+  let event : Event := {raw := .pointer {action := .down 1,position := ⟨1,1⟩}}
+  let (_,some token) := Activation.State.initial.observe event | return false
+  let update := fun m n => if m == 1 then (n,[.clipboardWrite token "x",.clipboardWrite token "v"]) else (m,[])
+  let some p := launch fonts update >>= Peer.press >>= Peer.focus | return false
+  let some own := p.paste 2 | return false
+  let some held := {own with hold := true}.paste 3 | return false
+  let some dead := held.step (.clock (held.state.now+deadline lim)) | return false
+  let some last := {dead with hold := false}.paste 4 | return false
+  let ids := last.sent.filterMap (·.2)
+  let writes := ids.filterMap fun | .write n => some n | _ => none
+  let reads := ids.filterMap fun | .read n => some n | _ => none
+  return last.idle && ids.length == last.sent.length && ids.eraseDups == ids &&
+    (last.sent.map (·.1)).Pairwise (· < ·) && last.state.selectionTag == last.sent.length &&
+    writes.length == 2 && reads.length == 3 && writes.head? == reads.head?
+
 /-- The two ways to launch. The standard one lets a text field paste, if the profile grants that,
 and refuses the read that the program asks for by itself. The explicit class-only one gives the
 program its text, as before. This fails if the standard launch takes the class-only callbacks. -/
@@ -1017,8 +1042,9 @@ def suite : Suite where
     let su ← expect "scoped slot reuse ignores the earlier answer" (ScopedPeer.reuses fonts)
     let sv ← expect "scoped transfer ends with its window" (ScopedPeer.revokes fonts)
     let sw ← expect "scoped copies in order, checked at each first byte" (ScopedPeer.writes fonts)
+    let sl ← expect "scoped transfers through one slot have their own tag and ID" (ScopedPeer.logged fonts)
     let sd ← expect "standard and class-only restricted launches" (ScopedPeer.deployed fonts)
-    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sd+sr+ss+su+sv+sw
+    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sl+sd+sr+ss+su+sv+sw
     let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
     let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
     let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome

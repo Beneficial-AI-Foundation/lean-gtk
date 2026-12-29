@@ -242,4 +242,85 @@ def scoped_hello_startup : Prop :=
       X11.Multi.step (((s.share false).pace paced).latch latched) .pump = .ok (t,next) ∧
       t.profile? = some Hello.profile ∧ t.runtime = none ∧ next.readLimit > 0
 
+/-! ## The whole run of the host -/
+
+section ScopedHost
+
+open Driver Driver.XHost Driver.Posix
+
+/-- PRIMARY SPEC
+C-1, C-5. After any returning turns of the host from a real scoped start, however often the
+clipboard slot was used again, one log has the wire tag and the grant of every transfer that was
+handed to the wire, in order.
+
+* Later turns only append to the log.
+* No tag and no typed ID is in it twice, so each of the two names one transfer, with its window, its
+  gesture and, for a write, its bytes.
+* The log is that of the application: its submitted reads and writes are those of a run of the
+  scoped session from its real start.
+* A transfer in progress is the entry with the current tag, its typed ID is the stored one, and it
+  is the submitted grant in the slot. The wire works on nothing else.
+* With no transfer in progress no ID is stored, and the current tag is new. -/
+def scoped_history : Prop :=
+  ∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (earlier current : Batch β σ μ ε ρ),
+    startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (s,out) →
+    Batch.Reached stop ⟨loop,((s.share shared).pace paced).latch latched,out⟩ earlier →
+    Batch.Reached stop earlier current →
+    ∃ before log : Log, Tied k earlier.display before ∧ Tied k current.display log ∧ before <+: log ∧
+      (∀ x ∈ log, ∀ y ∈ log, (x.1 = y.1 → x = y) ∧ (Scoped.identity x.2 = Scoped.identity y.2 → x = y)) ∧
+      (∀ rt, current.display.runtime = some rt →
+        ∃ rc, Scoped.Stored k.profile k.program rc k.config k.mode rt log.reads log.writes) ∧
+      (current.display.awaiting = true → ∃ rt c, current.display.runtime = some rt ∧
+        (current.display.selectionTag,c) ∈ log ∧
+        current.display.transfer? = some (Scoped.identity c) ∧ Scoped.Submitted k.profile rt c ∧
+        ∀ wire x, current.display.session = some wire → wire.selections.occupant? = some x →
+          x.1 = c.target.window ∧ x.2.1 = current.display.selectionTag ∧
+          ∀ payload, x.2.2.2 = some payload → ∃ token, c.operation = .write token payload.bytes) ∧
+      (current.display.awaiting = false → current.display.transfer? = none ∧
+        ∀ x ∈ log, x.1 < current.display.selectionTag)
+
+/-- PRIMARY SPEC
+C-0, C-1. The first byte of a scoped clipboard write. `x11_claim_write_history` is about the other
+launches, and this is the same for a scoped one. A batch that sets the owner of the clipboard ends
+with that one request, and:
+
+* A write that reports a count either stops before the request or comes from the guarded writer.
+* At the first byte every report, also one of zero bytes, has its own sample of the clock, which the
+  current grant permits (`Granted`): its bytes, its live window, its gesture within the deadline.
+* When bytes of the request are already sent, an earlier turn of the same batch had such an approved
+  report of more than zero bytes at the first byte.
+* A request that was replaced came from a denied sample, and its bytes were never sent. -/
+def scoped_first_byte : Prop :=
+  ∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (current : Batch β σ μ ε ρ),
+    startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (s,out) →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share shared).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current →
+    ∃ log : Log, Tied k current.display log ∧
+      (∀ f, current.out.claim = some f →
+        let Report := WriteReport (current.packet f) (current.loop.off-f.offset)
+          (current.display.permitClaim f)
+        f.offset < current.out.display.size ∧
+        (∃ caps window selection time,
+          (X11.Wire.WindowRequest.setSelectionOwner window selection time).encode .default caps =
+            .ok (current.packet f)) ∧
+        (∀ n, current.loop.off < current.out.display.size → current.Wrote n →
+          current.loop.off < f.offset ∧ current.loop.off + n ≤ f.offset ∨
+          f.offset ≤ current.loop.off ∧ ∃ r : Report, r.count = n) ∧
+        (current.loop.off = f.offset → ∀ r : Report, ∃ sample, r.sample = some sample ∧
+          Batch.Granted k log current f sample) ∧
+        (f.offset < current.loop.off → ∃ start, Batch.Begins stop initial current start f ∧
+          ∃ sample count, 0 < count ∧ f.offset + count ≤ current.loop.off ∧
+            Batch.Granted k log start f sample)) ∧
+      ∀ serial, current.out.withdrawn = some serial →
+        ∃ start f sample, Batch.Reached stop initial start ∧ start.out.claim = some f ∧
+          f.serial = serial ∧ start.loop.off = f.offset ∧
+          start.display.permitClaim f sample = false ∧ current.display = start.display ∧
+          current.out = start.out.withdraw f ∧ current.out.claim = none ∧
+          current.out.display.size = start.out.display.size ∧
+          current.out.display.extract 0 f.offset = start.out.display.extract 0 f.offset
+
+end ScopedHost
+
 end LeanGtk.Spec

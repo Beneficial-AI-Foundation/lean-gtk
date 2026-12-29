@@ -282,27 +282,35 @@ open Clipboard.Permissions (Candidate)
 variable {β σ μ ε ρ : Type} {initial b next : Batch β σ μ ε ρ} {stop : Option Duration}
   {k : Launch σ μ ε ρ}
 
+/-- Turns after turns. -/
+theorem Reached.trans (first : Reached stop initial b) (rest : Reached stop b next) :
+    Reached stop initial next := by
+  induction rest with
+  | start => exact first
+  | more _ edge ih => exact ih.more edge
+
 /-- The host changes the display only through turns of the backend, so that every state it reaches
-has an exact log. -/
-theorem Reached.tied (path : Reached stop initial b) (h : Tied k initial.display []) :
-    ∃ log, Tied k b.display log := by
+has an exact log, which goes on from the earlier one. -/
+theorem Reached.tied {log : Log} (path : Reached stop initial b) (h : Tied k initial.display log) :
+    ∃ log', Tied k b.display log' ∧ log <+: log' := by
   induction path with
-  | start => exact ⟨[],h⟩
+  | start => exact ⟨log,h,List.prefix_rfl⟩
   | more _ edge ih =>
-    obtain ⟨log,tied⟩ := ih
+    obtain ⟨log',tied,more⟩ := ih
     cases edge with
-    | withdraw => exact ⟨log,tied⟩
+    | withdraw => exact ⟨log',tied,more⟩
     | @short _ _ _ _ ready _ write =>
-      exact ⟨log,by rw [((retry write).2.2 ready).1]; exact tied⟩
+      exact ⟨log',by rw [((retry write).2.2 ready).1]; exact tied,more⟩
     | step _ write _ _ go =>
       obtain ⟨_,_,_,_,step⟩ := advanced write go
-      obtain ⟨log',tied,_⟩ := X11.Multi.ScopedSlot.stepped tied step
-      exact ⟨log',tied⟩
+      obtain ⟨next,tied,again⟩ := X11.Multi.ScopedSlot.stepped tied step
+      exact ⟨next,tied,more.trans again⟩
 
-/-- The same invariant as for the other launches: a claim in the batch names the slot. -/
-theorem Reached.scoped_slot (path : Reached stop initial b) (h : Tied k initial.display [])
+/-- The same invariant as for the other launches: a claim in the batch names the slot, and only an
+approved sample at its first byte lets it start. -/
+theorem Reached.scoped_tracked (path : Reached stop initial b) (h : Tied k initial.display [])
     (quiet : Unclaimed initial.display initial.out) (wire : initial.display.session = none) :
-    X11.Multi.ClaimSlot.Slotted b.display ∧ ∀ f, b.out.claim = some f → Claimed b.display b.out f := by
+    Tracked stop initial b := by
   have idle : initial.display.awaiting = false := by
     cases live : initial.display.runtime with
     | none => exact (h.before live).2.1
@@ -311,36 +319,36 @@ theorem Reached.scoped_slot (path : Reached stop initial b) (h : Tied k initial.
       · obtain ⟨_,_,mem,_⟩ := h.current wait live
         contradiction
       · simpa using wait
-  have base : Tracked stop initial initial :=
-    ⟨h.bindings.retaining,X11.Multi.ClaimSlot.slotted_start wire idle quiet,
-      fun f eq => by rw [quiet.claim] at eq; contradiction,
-      fun f eq => by rw [quiet.claim] at eq; contradiction,
-      fun n eq => by rw [quiet.withdrawn] at eq; contradiction⟩
-  have all := path.tracked_from base
-  exact ⟨all.slot,all.claim⟩
+  exact path.tracked_from ⟨h.bindings.retaining,X11.Multi.ClaimSlot.slotted_start wire idle quiet,
+    fun f eq => by rw [quiet.claim] at eq; contradiction,
+    fun f eq => by rw [quiet.claim] at eq; contradiction,
+    fun n eq => by rw [quiet.withdrawn] at eq; contradiction⟩
 
-/-- A permitted first byte of a claim belongs to the current grant. It is a write of exactly these
-bytes under the token of the gesture, its window is live, and at this sample the activation ledger
-of that window still accepts the token. -/
-theorem Reached.scoped_claim {f : ClaimFrame} {sample : Instant} (path : Reached stop initial b)
-    (h : Tied k initial.display []) (permitted : b.display.permitClaim f sample = true) :
-    ∃ log c token wire rt payload w, Tied k b.display log ∧ (b.display.selectionTag,c) ∈ log ∧
-      b.display.transfer? = some (identity c) ∧ c.operation = .write token payload.bytes ∧
-      b.display.session = some wire ∧ b.display.runtime = some rt ∧
-      Windows.Restricted.Scoped.Submitted k.profile rt c ∧
-      wire.selections.claim? f.serial = some (c.target.window,b.display.selectionTag,payload) ∧
-      rt.state.roster.live c.target.window = true ∧
-      rt.state.windows[c.target.window]? = some w ∧
-      (w.host.route.activation.tick .default (max b.display.now sample - b.display.epoch)).accepts
-        .default token = true := by
-  obtain ⟨log,tied⟩ := path.tied h
+/-- At this sample the claim is that of the current grant. The grant is a write of exactly these
+bytes under the token of the gesture, its window is live, and the activation ledger of that window
+still accepts the token. -/
+def Granted (k : Launch σ μ ε ρ) (log : Log) (b : Batch β σ μ ε ρ) (f : ClaimFrame)
+    (sample : Instant) : Prop :=
+  ∃ c token wire rt payload w, (b.display.selectionTag,c) ∈ log ∧
+    b.display.transfer? = some (identity c) ∧ c.operation = .write token payload.bytes ∧
+    b.display.session = some wire ∧ b.display.runtime = some rt ∧
+    Windows.Restricted.Scoped.Submitted k.profile rt c ∧
+    wire.selections.claim? f.serial = some (c.target.window,b.display.selectionTag,payload) ∧
+    rt.state.roster.live c.target.window = true ∧
+    rt.state.windows[c.target.window]? = some w ∧
+    (w.host.route.activation.tick .default (max b.display.now sample - b.display.epoch)).accepts
+      .default token = true
+
+/-- A permitted first byte of a claim belongs to the current grant. -/
+theorem granted {f : ClaimFrame} {sample : Instant} {log : Log} (tied : Tied k b.display log)
+    (permitted : b.display.permitClaim f sample = true) : Granted k log b f sample := by
   obtain ⟨wire,rt,o,r,payload,token,text,w,session,runtime,waiting,claim,slot,request,bytes,live,
     stored,accepted⟩ := X11.Multi.State.permitClaim_checked permitted
   obtain ⟨c,same,entry,sub⟩ := tied.current waiting runtime
   obtain ⟨held,opened,⟨_,r',has,fits⟩,_⟩ := id sub
   rw [(Windows.Restricted.Scoped.pack_unpack opened).1] at has
   cases Option.some.inj (slot.symm.trans has)
-  refine ⟨log,c,token,wire,rt,payload,w,tied,entry,same,?_,session,runtime,sub,claim,live,stored,accepted⟩
+  refine ⟨c,token,wire,rt,payload,w,entry,same,?_,session,runtime,sub,claim,live,stored,accepted⟩
   cases op : c.operation with
   | write act sent =>
     obtain ⟨_,rfl,eq⟩ := Windows.Restricted.Scoped.matches_write op fits
