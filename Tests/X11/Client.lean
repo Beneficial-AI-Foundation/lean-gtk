@@ -84,6 +84,50 @@ private def extension : Bool := Id.run do
   return u.caps.big == some 65536 && !(u.issue enable).isOk &&
     !(t.issue (.graphics (.bigRequestsEnable 136))).isOk
 
+-- Each query goes through the client's own issued-serial tracking. Use
+-- distinct valid event bases so the only conflicting field is the opcode.
+private structure Probe where
+  name : String
+  query : Sequence.Operation
+  event : UInt8
+  installed : Client.State Limits.default → Option UInt8
+
+private def probes : List Probe :=
+  [⟨"BIG-REQUESTS",queryBig,0,fun c => c.big.opcode⟩,
+   ⟨"RandR",.graphics RandR.query,90,fun c => c.monitors.extension?.map (·.opcode)⟩,
+   ⟨"MIT-SHM",.graphics Shm.query,80,fun c => c.shm.extension?.map (·.opcode)⟩,
+   ⟨"Present",.graphics PresentExt.query,0,fun c => c.present.extension?.map (·.opcode)⟩,
+   ⟨"XKB",queryKeyboard,85,fun c => c.xkb.extension?.map (·.opcode)⟩]
+
+private def Probe.answer (p : Probe) (serial opcode : UInt8) : Reader :=
+  reader #[1,0,serial,0,0,0,0,0,1,opcode,p.event,150]
+
+-- Core QueryExtension itself and the last core code must fail. The first
+-- extension code is valid on the identical connection and request.
+private def rangeCheck (p : Probe) : Bool := Id.run do
+  let some s := startClient | return false
+  let .ok (some w) := s.issue p.query | return false
+  let .error (.protocol ..) := w.state.receiveKeyed (p.answer 1 98) | return false
+  let .error (.protocol ..) := w.state.receiveKeyed (p.answer 1 127) | return false
+  let .ok (.ready t (.response d) rest) := w.state.receiveKeyed (p.answer 1 128) | return false
+  return w.bytes[0]? == some 98 && !w.retry && d.state.acknowledged == 1 &&
+    !t.closed && rest.atEnd && p.installed t == some 128
+
+-- Keep both queries outstanding. A duplicate assignment must fail in
+-- either order, including when the newly answered extension is checked
+-- earlier than the incumbent in the client's reply handler.
+private def separated (a b : Probe) : Bool := Id.run do
+  let some s := startClient | return false
+  let .ok (some x) := s.issue a.query | return false
+  let .ok (some y) := x.state.issue b.query | return false
+  let .ok (.ready t (.response _) tail) := y.state.receiveKeyed (a.answer 1 128) | return false
+  if !tail.atEnd || a.installed t != some 128 || (b.installed t).isSome then return false
+  let .error (.protocol _ "conflicting extension opcodes") :=
+    t.receiveKeyed (b.answer 2 128) | return false
+  let .ok (.ready u (.response d) rest) := t.receiveKeyed (b.answer 2 255) | return false
+  return !u.closed && rest.atEnd && d.state.acknowledged == 2 && u.seq.count == 0 &&
+    a.installed u == some 128 && b.installed u == some 255
+
 private def errors : Bool := Id.run do
   let some s := startClient | return false
   let .ok (some a) := s.issue create [] 41 | return false
@@ -115,6 +159,13 @@ def suite : Suite where
     let c ← expect "BIG enable provenance" extension
     let d ← expect "terminal errors and stale events" errors
     let e ← expect "retry after barrier" sync
-    return a+b+c+d+e
+    let mut failures := a+b+c+d+e
+    for first in probes do
+      failures := failures + (← expect s!"{first.name} opcode range" (rangeCheck first))
+      for second in probes do
+        if first.name != second.name then
+          failures := failures + (← expect s!"{first.name} then {second.name} opcode separation"
+            (separated first second))
+    return failures
 
 end Tests.X11.Client

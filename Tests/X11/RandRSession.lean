@@ -30,7 +30,7 @@ private def send (s : S) (op : UInt8) (serial : Nat) : Option S := do
   guard (w.bytes[0]? == some op && w.serial == serial && !w.retry)
   return w.state
 
-private def query : Option S := do
+private def startup : Option S := do
   let client ← (Client.start lim info).toOption
   guard (!(client.issue (.randr ⟨140,90⟩ 42 none .queryVersion)).isOk)
   let mut s ← (MultiSession.start cfg client).toOption
@@ -38,12 +38,35 @@ private def query : Option S := do
     s ← send s 16 i
     s ← feed s (packet #[1,0,i.toUInt8,0,0,0,0,0,100+i.toUInt8])
   s ← send s 98 10
-  s ← send s 20 11
-  s ← feed s (packet #[1,0,10])
+  send s 20 11
+
+private def query : Option S := do
+  let mut s ← feed (← startup) (packet #[1,0,10])
   s ← feed s (packet #[1,8,11,0,3,0,0,0,31,0,0,0,0,0,0,0,12] ++ "Xft.dpi:144\n".toUTF8)
   let some w ← s.poll.toOption | none
   guard (w.bytes.data == #[98,0,4,0,5,0,0,0,82,65,78,68,82,0,0,0] && w.serial == 12)
   return w.state
+
+-- Exercise the real discovery order including the extra BIG enable
+-- request. Neither paced nor ordinary reception may install a collision.
+private def separated : Bool := Id.run do
+  let some s := startup | return false
+  let some s := feed s (packet #[1,0,10,0,0,0,0,0,1,135]) | return false
+  let some s := feed s (packet #[1,0,11]) | return false
+  let some s := send s 135 12 | return false
+  let some s := feed s (packet #[1,0,12,0,0,0,0,0,0,0,1]) | return false
+  let some s := send s 98 13 | return false
+  for bad in [98,135] do
+    let r := Reader.ofBytes (packet #[1,0,13,0,0,0,0,0,1,bad,90])
+    let .error (.protocol "RandR" _) := s.receiveBatches r | return false
+    let .error (.protocol "RandR" _) := s.receivePaced r | return false
+  let r := Reader.ofBytes (packet #[1,0,13,0,0,0,0,0,1,140,90])
+  let .ok (.ready t (.response _) [] tail,none) := s.receivePaced r | return false
+  let some u := send t 140 14 | return false
+  let some v := feed u (packet #[1,0,14,0,0,0,0,0,1,0,0,0,5]) | return false
+  let some w := send v 140 15 | return false
+  let some z := send w 140 16 | return false
+  return tail.atEnd && z.client.caps.big == some 65536 && z.monitorTicket? 16 == some false
 
 private def version : Option S := do
   let s ← feed (← query) (packet #[1,0,12,0,0,0,0,0,1,140,90])
@@ -222,6 +245,7 @@ def suite : Suite where
     let f ← expect "closing retires the ticket and discards the new snapshot" closingReply
     let g ← expect "a barrier preserves the queued refresh until actual submission" pressure
     let h ← expect "notification fields, subscription and sequence wrap" notifications
-    return a+b+c+d+e+f+g+h
+    let i ← expect "RandR rejects core and BIG opcodes before requesting the version" separated
+    return a+b+c+d+e+f+g+h+i
 
 end Tests.X11.RandRSession
