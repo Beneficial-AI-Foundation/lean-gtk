@@ -89,8 +89,9 @@ class Start:
         if fault:
             self.supervisor = threading.Thread(target=self.supervise, args=(ours,), daemon=True)
             self.supervisor.start()
-        self.proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout or self.log,
-                                     stderr=stderr or self.log, env=env, preexec_fn=child, close_fds=False)
+        with open(f"/proc/self/fd/{self.log.fileno()}", "ab") as out:  # the launcher takes no file that can be read
+            self.proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout or out,
+                                         stderr=stderr or out, env=env, preexec_fn=child, close_fds=False)
         theirs.close()
 
     def supervise(self, ours):

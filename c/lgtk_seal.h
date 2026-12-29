@@ -56,9 +56,15 @@ static const struct sock_filter lgtk_stage1[] = {
     RULE(prctl, 5), LOW(0), EQ(PR_GET_NO_NEW_PRIVS, 1, 0), EQ(PR_GET_SECCOMP, 0, 1), ALLOW, REFUSE(EPERM),
     /* No owner of a descriptor, which would let it send a signal, and no copy. */
     ONE(fcntl, 1, F_GETFL, REFUSE(EPERM)),
-    /* Landlock decides about the path. */
-    PASS(execve), PASS(openat), PASS(faccessat), PASS(fstat), PASS(newfstatat), PASS(read), PASS(close),
-    PASS(brk), PASS(mmap), PASS(mprotect), PASS(munmap), PASS(madvise),
+    /* Landlock decides about the path, by what the descriptor may read or write. The access mode 3 asks for
+       neither, so Landlock lets it open every device, and O_PATH is not asked about at all. */
+    RULE(openat, 4), LOW(2), ANY(~(unsigned)(O_CLOEXEC | O_DIRECTORY), 1, 0), ALLOW, REFUSE(EPERM),
+    /* Code comes from the pinned files, and memory that was ever writable does not become code. */
+    RULE(mmap, 7), LOW(2), ANY(PROT_EXEC, 0, 3), ANY(PROT_WRITE, 3, 0), LOW(3), ANY(MAP_ANONYMOUS, 1, 0),
+        ALLOW, REFUSE(EPERM),
+    RULE(mprotect, 4), LOW(2), ANY(PROT_EXEC, 1, 0), ALLOW, REFUSE(EPERM),
+    PASS(execve), PASS(faccessat), PASS(fstat), PASS(newfstatat), PASS(read), PASS(close),
+    PASS(brk), PASS(munmap), PASS(madvise),
     PASS(set_tid_address), PASS(set_robust_list), PASS(rseq), PASS(futex), PASS(sched_yield),
     PASS(sched_getaffinity), PASS(getcpu), PASS(gettid), PASS(getpid),
     PASS(rt_sigaction), PASS(rt_sigprocmask), PASS(rt_sigreturn), PASS(sigaltstack),
@@ -71,6 +77,9 @@ static const struct sock_filter lgtk_stage1[] = {
 
 static const struct sock_filter lgtk_stage2[] = {
     HEAD,
+    /* The event thread may begin after the seal. Its first allocation asks for memory nodes in /sys, and takes
+       a refusal for "none". */
+    ANSWER(faccessat, REFUSE(EPERM)),
     PASS(ppoll), PASS(recvfrom),
     ONE(sendto, 4, 0, END), /* no address */
     RULE(mmap, 6), LOW(2), ANY(PROT_EXEC, 3, 0), LOW(3), ANY(MAP_ANONYMOUS, 0, 1), ALLOW, END,
