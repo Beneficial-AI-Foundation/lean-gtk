@@ -163,7 +163,8 @@ end LimitKind
 structure Limits where
   /-- Largest surface side, in device pixels. Default 16 384. -/
   side : Nat
-  /-- Most nodes in one window's tree. Default 2²⁰. -/
+  /-- Most nodes in one window's tree. Default 2²⁰. Also the most subscriptions of a program, and the most
+  messages of one turn that may wait outside the queue. -/
   nodes : Nat
   /-- Deepest tree, in levels. Default 256. -/
   treeDepth : Nat

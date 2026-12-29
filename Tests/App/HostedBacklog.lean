@@ -45,21 +45,25 @@ private def Desk.take (d : Embedded lim) (s : Embed.Session Model Msg Nat Nat li
       | .task id work => job id work
       | _ => none}
 
-/-- One input and all its continuations. -/
-private def Desk.submit (d : Embedded lim) (input : Embed.Input Msg Nat) : Except String (Embedded lim) := do
-  let step := fun (d : Embedded lim) (i : Embed.Input Msg Nat) => do
-    let (s,b) ← (d.inner.step i).mapError (·.toMessage)
-    return d.take s b
-  let mut d ← step d input
+private def Desk.step (d : Embedded lim) (i : Embed.Input Msg Nat) : Except String (Embedded lim) := do
+  let (s,b) ← (d.inner.step i).mapError (·.toMessage)
+  return d.take s b
+
+/-- All continuations. -/
+private def Desk.drain (d : Embedded lim) : Except String (Embedded lim) := do
+  let mut d := d
   for _ in [:1000] do
     if !d.inner.more then return d
-    d ← step d .resume
+    d ← d.step .resume
   throw "no end"
+
+private def Desk.submit (d : Embedded lim) (input : Embed.Input Msg Nat) : Except String (Embedded lim) := do
+  (← d.step input).drain
 
 private def embedded (cfg : Config lim) : Rig (Embedded lim) where
   start script := do
     let (s,b) ← (Embed.startChecked (program script) cfg {}).mapError (·.toMessage)
-    return ({inner := s} : Embedded lim).take s b
+    (({inner := s} : Embedded lim).take s b).drain
   press d := do (← d.submit (.native (press true))).submit (.native (press false))
   finish n d := do
     let (id,d) ← d.find n
@@ -164,23 +168,27 @@ private def several (cfg : Config lim) : Rig (Desk (Many lim)) where
 
 private def base : Limits := {Limits.default with msgsPerFrame := 1,paragraphBytes := 1024}
 
-private def config (activations : Nat) (bytes : ByteArray) : Option (Config (limits base activations)) := do
-  let face ← (Face.parse (limits base activations) bytes).toOption
+private def config (lim : Limits) (bytes : ByteArray) : Option (Config lim) := do
+  let face ← (Face.parse lim bytes).toOption
   return {context := {fonts := .single face,constraints := .tight ⟨80,40⟩},target := {w := 80,h := 40}}
 
 /-- The checks of the embedding. -/
 def embed (bytes : ByteArray) : IO Nat := do
-  let (some cfg,some few) := (config 1000 bytes,config 4 bytes) | return ← expect "font" false
-  let bad ← Tests.Kit.Backlog.checks (embedded cfg) (embedded few) base.activationWindow
+  let (some cfg,some few,some narrow) :=
+      (config (limits base) bytes,config (limits base 4) bytes,config (Kit.Backlog.narrow base) bytes)
+    | return ← expect "font" false
+  let bad ← Tests.Kit.Backlog.checks (embedded cfg) (embedded few) (embedded narrow) base.activationWindow
   let result := starts cfg
   if let .error why := result then IO.eprintln s!"starts: {why}"
   return bad + (← expect "what a program can pile up: embedded start and refusal" result.isOk)
 
 /-- The checks of the hosts without a display. -/
 def headless (bytes : ByteArray) : IO Nat := do
-  let (some cfg,some few) := (config 1000 bytes,config 4 bytes) | return ← expect "font" false
-  let a ← Tests.Kit.Backlog.checks (single cfg) (single few) base.activationWindow
-  let b ← Tests.Kit.Backlog.checks (several cfg) (several few) base.activationWindow
+  let (some cfg,some few,some narrow) :=
+      (config (limits base) bytes,config (limits base 4) bytes,config (Kit.Backlog.narrow base) bytes)
+    | return ← expect "font" false
+  let a ← Tests.Kit.Backlog.checks (single cfg) (single few) (single narrow) base.activationWindow
+  let b ← Tests.Kit.Backlog.checks (several cfg) (several few) (several narrow) base.activationWindow
   return a+b
 
 end Tests.App.HostedBacklog

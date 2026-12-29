@@ -172,4 +172,21 @@ def Scene.checked (s : Scene μ) (lim : Limits := .default) (scale : Scale := .o
       let _ ← w.content.checked lim
     return ⟨windows,by simp [windows,Scene.windows],((repeated_none ..).mp h).1⟩
 
+/-- A checked declaration has at most `Limits.children` windows. -/
+theorem Scene.checked_count {s : Scene μ} {lim : Limits} {scale : Scale} {ws : WindowSet μ}
+    (ok : s.checked lim scale = .ok ws) : ws.windows.length ≤ lim.children := by
+  simp only [Scene.checked,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  · contradiction
+  rename_i count
+  have count : s.additional.size + 1 ≤ lim.children := (Limits.check_eq_ok_iff ..).mp count
+  split at ok
+  · contradiction
+  split at ok
+  · contradiction
+  split at ok
+  · contradiction
+  cases ok
+  simpa [Scene.windows] using count
+
 end LeanGtk

@@ -600,7 +600,7 @@ theorem Execution.genuine (run : Execution p cfg mode epoch bytes ops (.ok r))
 
 /-- After every successful call of a run, what a window in use keeps is within the limits. -/
 theorem Execution.fits (run : Execution p cfg mode epoch bytes ops (.ok r)) (use : r.1.inUse = true) :
-    Runtime.Fits r.1.runtime r.1.deferred := by
+    Runtime.Fits r.1.runtime r.1.deferred r.1.leftover := by
   obtain ⟨_,_,recorded⟩ := run.record
   cases recorded with
   | start ok _ _ _ ready =>

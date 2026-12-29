@@ -120,12 +120,14 @@ theorem Feed.run_progress (mode : Mode μ) (p : Program σ μ ε ρ) (s : State 
     exact h.2.2 c (by rw [List.head?_append,head]; rfl) room
 
 /-- A budget with room is allowed. The commands that waited and the new ones are together below `commands`,
-which leaves a place for the paste of a text field, and their text and the user activations are within their
-limits. -/
+which leaves a place for the paste of a text field, and their text, the user activations, the messages that find
+no room in the queue and the subscriptions are within their limits. -/
 theorem Feed.run_room (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (cs : List (Cmd μ ε))
     (f : Feed μ ρ) (count : cs.length + (f.fresh mode p s).length < lim.commands)
     (bytes : ((cs ++ f.fresh mode p s).map Commands.bytes).sum ≤ lim.commandBytes)
     (activations : (f.run mode p s cs).1.host.route.activation.size ≤ lim.activations)
+    (messages : (f.run mode p s cs).2.retry.length ≤ lim.nodes)
+    (subscriptions : Sub.total (f.run mode p s cs).1.subscriptions ≤ lim.nodes)
     (w : Weight (f.run mode p s cs).2.retryCommands := .count _) :
     allow (f.run mode p s cs).1 (f.run mode p s cs).2 w = .ok () := by
   let issued := (update mode p s (f.incoming p s) cs f.host).issued
@@ -145,7 +147,7 @@ theorem Feed.run_room (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
   obtain ⟨extra,records,few,silent⟩ : ∃ extra, (f.run mode p s cs).2.records = issued.records ++ extra ∧
       extra.length ≤ 1 ∧ (extra.map fun r => Commands.bytes r.command).sum = 0 :=
     ⟨_,records,one _ _,none _ _⟩
-  refine (allow_iff ..).mpr ⟨?_,?_,activations⟩
+  refine (allow_iff ..).mpr ⟨?_,?_,activations,messages,subscriptions⟩
   · rw [retry,records,List.length_append]
     omega
   · rw [retry,records,List.map_append,List.sum_append,silent]

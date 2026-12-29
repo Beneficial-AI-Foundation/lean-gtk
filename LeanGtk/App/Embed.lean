@@ -125,6 +125,9 @@ def Session.ended (s : Session σ μ ε ρ lim) : Bool := s.over
 /-- True precisely when the next input must be a resume. -/
 def Session.more (s : Session σ μ ε ρ lim) : Bool := s.pending.isSome
 
+/-- The messages that found no room in the queue. The next turn brings them back. -/
+def Session.leftover (s : Session σ μ ε ρ lim) : List (Host.Pending μ) := HostInput.leftover s.pending
+
 /-- Reject out-of-order calls before changing the runtime. The caller keeps
 the original input on error and may resubmit it after draining. -/
 def Session.select (s : Session σ μ ε ρ lim) (input : Input μ ρ) : Result (HostInput μ ρ) :=
@@ -187,7 +190,8 @@ A command blocked on capacity is retried on every subsequent step.
 
 A turn over a limit is an error: its commands and those that wait are more than `Limits.commands` or have more
 than `Limits.commandBytes` bytes of text, or the window has more than `Limits.activations` live user actions.
-Nothing of such a turn is kept or handed out, and the host still has the old session. The turn with the exit
+Or more than `Limits.nodes` messages found no room in the queue, or the subscriptions count more than that
+(`Sub.total`). Nothing of such a turn is kept or handed out, and the host still has the old session. The turn with the exit
 code is never refused, and neither is any turn after that or once the window is gone. -/
 def Session.step (s : Session σ μ ε ρ lim) (input : Input μ ρ) :
     Result (Session σ μ ε ρ lim × Batch μ ε) :=

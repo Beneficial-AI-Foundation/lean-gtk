@@ -1828,6 +1828,14 @@ theorem restored_host (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
   repeat' split
   all_goals rfl
 
+/-- Nor the subscriptions. -/
+theorem restored_subscriptions (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (host : HostOutput μ ε) : (restored s rt host).1.subscriptions = rt.subscriptions := by
+  unfold restored
+  dsimp only
+  repeat' split
+  all_goals rfl
+
 /-- Projection of the actual commit, including the exact commands for the
 next call, the continuation, and shutdown's disposal of pending events. -/
 structure Installed (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
@@ -4866,6 +4874,9 @@ theorem keymap_reads {s : State σ μ ε ρ lim} {f : Wire.Frame} {n : Nat} (b :
 /-- The commands that wait: their table was full in the last turn. -/
 def State.deferred (s : State σ μ ε ρ lim) : List (Cmd μ ε) := s.commands
 
+/-- The messages that found no room in the queue. The next turn brings them back. -/
+def State.leftover (s : State σ μ ε ρ lim) : List (Host.Pending μ) := HostInput.leftover s.next
+
 /-- The native window or the connection is gone. The turns that are left only end the program. -/
 def State.lost (s : State σ μ ε ρ lim) : Bool := s.gone
 
@@ -4897,7 +4908,7 @@ theorem turn_checked (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) 
 
 /-- What a window in use keeps is within the limits. -/
 def State.Sound (s : State σ μ ε ρ lim) : Prop :=
-  s.inUse = true → ∀ rt, s.runtime = some rt → Runtime.Fits rt s.deferred
+  s.inUse = true → ∀ rt, s.runtime = some rt → Runtime.Fits rt s.deferred s.leftover
 
 private theorem sound_ended {s : State σ μ ε ρ lim} (ended : s.exit.isSome = true) : s.Sound := by
   intro use
@@ -4925,10 +4936,12 @@ private theorem commit_sound {s t : State σ μ ε ρ lim} {result : Runtime.Sta
   have f := Runtime.allow_fits (first (by simpa using use.2) use.1)
   rw [kept.active] at has
   cases has
-  refine ⟨?_,?_,?_⟩
+  refine ⟨?_,?_,?_,?_,?_⟩
   · rw [State.deferred,kept.suffix]; exact f.count
   · rw [State.deferred,kept.suffix]; exact f.bytes
   · rw [History.restored_host]; exact f.activations
+  · rw [State.leftover,kept.next,Runtime.continuation_unread]; exact f.messages
+  · rw [History.restored_subscriptions]; exact f.subscriptions
 
 private theorem resize_sound {s t : State σ μ ε ρ lim} {out : Output μ ε}
     (ok : resize s = .ok (t,out)) (h : s.Sound) : t.Sound := by

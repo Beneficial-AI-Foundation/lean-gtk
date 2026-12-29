@@ -150,9 +150,9 @@ theorem native_turn_checked : Spec.native_turn_checked :=
     fun s r => Win.Backend.History.turn_checked s rt out r,fun s r => Mac.Backend.turn_checked s rt out r⟩
 
 /-- Every state of a loop belongs to an execution of its backend, and there each turn establishes the limits. -/
-private theorem native_fits {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {rt : Runtime.State σ μ lim}
-    {waiting : List (Cmd μ ε)} {live : Bool} (h : Spec.NativeWindow p live rt waiting) (use : live = true) :
-    Runtime.Fits rt waiting := by
+theorem native_fits {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {rt : Runtime.State σ μ lim}
+    {waiting : List (Cmd μ ε)} {left : List (Host.Pending μ)} {live : Bool}
+    (h : Spec.NativeWindow p live rt waiting left) (use : live = true) : Runtime.Fits rt waiting left := by
   cases h with
   | wayland run started =>
     obtain ⟨_,follow⟩ := Wayland.Loop.History.follow run
@@ -170,12 +170,12 @@ private theorem native_fits {σ μ ε ρ : Type} {lim : Limits} {p : Program σ 
       exact queue.path.fits use
 
 theorem native_backlog_bounded : Spec.native_backlog_bounded := by
-  intro σ μ ε ρ lim p rt waiting h
+  intro σ μ ε ρ lim p rt waiting left h
   have fits := native_fits h rfl
   exact ⟨fits.count,fits.bytes⟩
 
 theorem native_activation_ledger_bounded : Spec.native_activation_ledger_bounded := by
-  intro σ μ ε ρ lim p rt waiting h
+  intro σ μ ε ρ lim p rt waiting left h
   obtain ⟨records,size,all⟩ := rt.host.route.activation.size_exact
   exact ⟨records,size ▸ (native_fits h rfl).activations,all⟩
 
@@ -256,9 +256,9 @@ theorem embed_backlog_progress : Spec.embed_backlog_progress := by
     cases same
     rw [deferred]
     exact Runtime.Native.Feed.run_progress .ordinary s.program s.state s.deferred (.input next)
-  · intro count bytes activations
+  · intro count bytes activations messages subscriptions
     have ok := Runtime.Native.Feed.run_room .ordinary s.program s.state s.deferred (.input next)
-      count bytes activations
+      count bytes activations messages subscriptions
     exact Prod.exists.mp ((Embed.step_selected selected).mpr ((Runtime.permit_iff ..).mpr fun _ _ => ok))
 
 theorem headless_admission : Spec.headless_admission := by

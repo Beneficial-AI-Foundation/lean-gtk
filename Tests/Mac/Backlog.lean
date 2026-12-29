@@ -51,7 +51,8 @@ private def rig (fonts : LayoutFonts lim) : Rig (S lim) where
 def checks (bytes : ByteArray) : IO Nat := do
   let base := {Limits.default with msgsPerFrame := 1,paragraphBytes := 1024}
   let .ok font := Face.parse (limits base) bytes | return ← expect "font" false
+  let .ok narrow := Face.parse (Kit.Backlog.narrow base) bytes | return ← expect "font" false
   let .ok few := Face.parse (limits base (activations := 4)) bytes | return ← expect "font" false
-  Tests.Kit.Backlog.checks (rig (.single font)) (rig (.single few)) base.activationWindow
+  Tests.Kit.Backlog.checks (rig (.single font)) (rig (.single few)) (rig (.single narrow)) base.activationWindow
 
 end Tests.Mac.Backlog

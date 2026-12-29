@@ -10261,7 +10261,7 @@ private theorem drop (h : Within s) (ok : s.dropDrive = .ok t) : Within t := by
   intro lives stays m hm
   cases hm
   have old := h lives stays rt rtEq
-  exact ⟨old.count,old.bytes,old.activations⟩
+  exact ⟨old.count,old.bytes,old.activations,Nat.le_max_left ..,old.subscriptions⟩
 
 /-- Every turn of the application establishes the bound anew. Nothing is assumed about its machine or
 about the state before. -/
@@ -10331,7 +10331,7 @@ private theorem packed {cfg : Windows.Restricted.Profile} {rt : Windows.Machine 
     (same : next.machine = held.machine) (h : rt.Fits) : next.pack.Fits := by
   have eq : next.machine = rt := same.trans (pack_unpack opened).1
   cases eq
-  exact ⟨h.count,h.bytes,h.activations⟩
+  exact ⟨h.count,h.bytes,h.activations,h.messages,h.subscriptions⟩
 
 private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
     {failed : Option Error} {out : Windows.Output μ ε}

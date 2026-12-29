@@ -1040,19 +1040,42 @@ def Weight.next {waiting : List (Cmd μ ε)} (w : Weight waiting) {out : HostOut
 
 /-- What the host of one window checks after every step, before it keeps the state or carries out the output:
 the receipts of this step and the commands that wait, by number and text (`Limits.commands`,
-`Limits.commandBytes`), and the user activations (`Limits.activations`). It is `Windows.Machine.allow` for one
+`Limits.commandBytes`), and the user activations (`Limits.activations`). The messages that found no room in the
+queue and the subscriptions (`Sub.total`) are at most `Limits.nodes` each, because every node of a view can send
+some and no smaller limit has room for all of them. It is `Windows.Machine.allow` for one
 window. Over a limit nothing is cut: the host refuses the whole step with the error. The program has
 already built its lists by then, so this limits what is kept and not what an update function allocates. -/
 def allow (s : State σ μ lim) (out : HostOutput μ ε) (weight : Weight out.retryCommands := .count _) :
-    Result Unit := do
-  (out.records.foldl (fun l r => l.add r.command) weight.val).check lim
-  lim.check .activations s.host.route.activation.size
+    Result Unit :=
+  Commands.Demand.check {
+    load := out.records.foldl (fun l r => l.add r.command) weight.val
+    activations := s.host.route.activation.size
+    messages := out.retry.length
+    subscriptions := Sub.total s.subscriptions} lim
 
-/-- What the limits allow the host of one window to keep between two steps. -/
-structure Fits (s : State σ μ lim) (waiting : List (Cmd μ ε)) : Prop where
+/-- What the limits allow the host of one window to keep between two steps: the state, the commands that wait
+and the messages that found no room in the queue. -/
+structure Fits (s : State σ μ lim) (waiting : List (Cmd μ ε)) (left : List (Host.Pending μ)) : Prop where
   count : waiting.length ≤ lim.commands
   bytes : (waiting.map Commands.bytes).sum ≤ lim.commandBytes
   activations : s.host.route.activation.size ≤ lim.activations
+  messages : left.length ≤ lim.nodes
+  subscriptions : Sub.total s.subscriptions ≤ lim.nodes
+
+/-- It fits also when nothing is left over. -/
+theorem Fits.drained {s : State σ μ lim} {waiting : List (Cmd μ ε)} {left : List (Host.Pending μ)}
+    (h : Fits s waiting left) : Fits s waiting [] :=
+  {h with messages := Nat.zero_le _}
+
+/-- The continuation of a step brings back exactly the messages that found no room. -/
+theorem continuation_unread (s : State σ μ lim) (out : HostOutput μ ε) :
+    HostInput.leftover (continuation (ρ := ρ) s out) = out.retry := by
+  unfold continuation HostInput.leftover
+  split
+  · rfl
+  · rename_i none
+    have none : out.retry = [] := by simpa using none
+    split <;> simp [none,HostInput.unread]
 
 /-- When a step is allowed. -/
 theorem allow_iff (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
@@ -1060,7 +1083,8 @@ theorem allow_iff (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out
       out.retryCommands.length + out.records.length ≤ lim.commands ∧
       (out.retryCommands.map Commands.bytes).sum +
         (out.records.map fun r => Commands.bytes r.command).sum ≤ lim.commandBytes ∧
-      s.host.route.activation.size ≤ lim.activations := by
+      s.host.route.activation.size ≤ lim.activations ∧
+      out.retry.length ≤ lim.nodes ∧ Sub.total s.subscriptions ≤ lim.nodes := by
   have load : out.records.foldl (fun l r => l.add r.command) w.val =
       ⟨out.retryCommands.length + out.records.length,(out.retryCommands.map Commands.bytes).sum +
         (out.records.map fun r => Commands.bytes r.command).sum⟩ := by
@@ -1069,43 +1093,20 @@ theorem allow_iff (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out
     rw [h,w.property]
     simp [Commands.Load.of,Function.comp_def]
   unfold allow
-  rw [load]
-  simp only [bind,Except.bind]
-  constructor
-  · intro ok
-    split at ok
-    · contradiction
-    · rename_i first
-      have a := (Commands.Load.check_iff ..).mp first
-      exact ⟨a.1,a.2,(Limits.check_eq_ok_iff ..).mp ok⟩
-  · rintro ⟨a,b,c⟩
-    rw [(Commands.Load.check_iff ..).mpr ⟨a,b⟩]
-    exact (Limits.check_eq_ok_iff ..).mpr c
+  rw [Commands.Demand.check_iff,load]
 
 /-- What is allowed fits. -/
 theorem allow_fits {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
-    (ok : allow s out w = .ok ()) : Fits s out.retryCommands := by
-  obtain ⟨a,b,c⟩ := (allow_iff s out w).mp ok
-  exact ⟨by omega,by omega,c⟩
+    (ok : allow s out w = .ok ()) : Fits s out.retryCommands out.retry := by
+  obtain ⟨a,b,c,d,e⟩ := (allow_iff s out w).mp ok
+  exact ⟨by omega,by omega,c,d,e⟩
 
 /-- A refusal is a limit error that says which limit, and it is right. -/
 theorem allow_error {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands} {e : Error}
     (failed : allow s out w = .error e) :
     ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧ lim.get kind < n ∧
-      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations) := by
-  simp only [allow,Commands.Load.check,bind,Except.bind] at failed
-  split at failed
-  · rename_i first
-    cases failed
-    split at first
-    · rename_i one
-      cases first
-      obtain ⟨rfl,over⟩ := Limits.check_eq_error one
-      exact ⟨_,_,rfl,over,.inl rfl⟩
-    · obtain ⟨rfl,over⟩ := Limits.check_eq_error first
-      exact ⟨_,_,rfl,over,.inr (.inl rfl)⟩
-  · obtain ⟨rfl,over⟩ := Limits.check_eq_error failed
-    exact ⟨_,_,rfl,over,.inr (.inr rfl)⟩
+      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations ∨ kind = .nodes) :=
+  Commands.Demand.check_error failed
 
 /-- Whether this input says that the window or its connection is gone. -/
 def _root_.LeanGtk.HostInput.lost : HostInput μ ρ → Bool
@@ -1127,7 +1128,7 @@ theorem permit_iff (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε)
 /-- What is admitted in a window in use fits. -/
 theorem permit_fits {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
     (ok : permit ended s out w = .ok ()) (more : out.exit = none) (here : ended = false) :
-    Fits s out.retryCommands := allow_fits ((permit_iff ..).mp ok more here)
+    Fits s out.retryCommands out.retry := allow_fits ((permit_iff ..).mp ok more here)
 
 /-- A refusal is that of `allow`, in a window in use. -/
 theorem permit_error {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}

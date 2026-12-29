@@ -26,11 +26,11 @@ happens **after** its producer has allocated that value.
 |---|---|---|---|
 | Raw events, `App/Queue.EventQueue.offerRaw` | Q events, test space or coalesce adjacent motion | Consume FIFO. If no merge fits, return the offered event unchanged | `event_queue`. Open producer retry storage |
 | Messages, `App/Queue.MsgQueue.offer`, `drainFrame` | Q messages before append | Take oldest up to `msgsPerFrame`, leave suffix. Full returns the message | `message_queue`, `message_drain`. Open message bytes |
-| Per-window host, `App/Host.offer`, `drain`, `App/Runtime.finish` | Q pending items in queue. Fan-out from routing or subscription callbacks already materialized | Budgeted portion, stale owner checks on delivery, overflow list returned in `retry` | `runtime_bounds` covers `stepWith`. Open total including retry and multi-window path, 7b.Commands |
-| Host timers, `App/Scheduler.offer`, `App/Host.reconcile`, `clock` | Q timer entries before insertion, subscriptions supplied as lists | Cancel or fire, periodic timers rearm. Blocked registrations produce slots and diagnostics | `Timers.bounded`, `Host.due_limit`. Open size of subscriptions, menu rows, shortcut bindings and blocked slots, 7b.app |
-| Shared model, `App/Windows.start`, `capture`, `absorb`, `register` | One model, program environment, subscriptions, policy grants and config. No generic byte metric for σ, μ, ε, ρ, callbacks or lists | Updates replace shared model and subscriptions. Failed publication can retain old window data alongside newer model | **Open**, 7b.app must constrain producers including init, update, view and subscriptions |
-| Roster, `App/Scene.Scene.checked`, `App/WindowRoster.advance`, `App/Windows.arrange`, `publishWith` | K declarations including primary, P per checked name/title, S per device axis. Scene exists before checks | Rebuild order, births, suppression and window map, preserve surviving owners, drop omitted keys. Invalid scene keeps committed roster | Local checks. Open combined old/new windows, `added`, `reopen`, `pointed`, retired owners and key bytes, 7b.total |
-| Window driver, `App/Windows.absorb`, `drain`, `again`, `resume` | `Machine.todo` includes owner-qualified retry and publication inputs outside the host cap | Drain a prefix, retain tail and generated retries through pumps. Retired destinations need disposal | `window_runtime_kept`, `window_runtime_progress` for one input. **Open** count and payload of `todo` |
+| Per-window host, `App/Host.offer`, `drain`, `App/Runtime.finish` | Q pending items in queue. Fan-out from routing or subscription callbacks already materialized | Budgeted portion, stale owner checks on delivery, overflow list returned in `retry` | `runtime_bounds` covers `stepWith`. What is left over in `retry` is at most `nodes` messages: `native_lists_bounded`, `embed_lists_bounded`, `window_lists_bounded` |
+| Host timers, `App/Scheduler.offer`, `App/Host.reconcile`, `clock` | Q timer entries before insertion, subscriptions supplied as lists | Cancel or fire, periodic timers rearm. Blocked registrations produce slots and diagnostics | `Timers.bounded`, `Host.due_limit`. `subscription_total`, `blocked_slots_bounded`, `menu_rows_bounded` and the limits for lists of 7b.lists |
+| Shared model, `App/Windows.start`, `capture`, `absorb`, `register` | One model, program environment, subscriptions, policy grants and config. No generic byte metric for σ, μ, ε, ρ, callbacks or lists | Updates replace shared model and subscriptions. Failed publication can retain old window data alongside newer model | Subscriptions and their shortcuts have the limit `nodes` (7b.lists). **Open** and not measurable: the model, messages and captured values |
+| Roster, `App/Scene.Scene.checked`, `App/WindowRoster.advance`, `App/Windows.arrange`, `publishWith` | K declarations including primary, P per checked name/title, S per device axis. Scene exists before checks | Rebuild order, births, suppression and window map, preserve surviving owners, drop omitted keys. Invalid scene keeps committed roster | Local checks. `window_roster_bounded` for old and new windows, `added`, `reopen` and `pointed` |
+| Window driver, `App/Windows.absorb`, `drain`, `again`, `resume` | `Machine.todo` includes owner-qualified retry and publication inputs outside the host cap | Drain a prefix, retain tail and generated retries through pumps. Retired destinations need disposal | `window_runtime_kept`, `window_runtime_progress` for one input. `window_roster_bounded` for the turns in `todo`, `window_lists_bounded` for the messages in them. The size of a message cannot be measured |
 | Command producer, `App/Windows.Machine.waiting`, `issueAll`, `flush`, `App/Windows.Restricted.checkedFlush` | X11: `commands` waiting and decided in one turn, `commandBytes` of their text, checked by `Machine.allow` before the turn is kept. Stored count `Machine.weight`. Lists built by init and update exist before that | Consume ordered prefix, keep blocked command and suffix, deny unauthorized records. Over the limit the turn is a typed error | `turn_admission`, `window_backlog_bounded`, `window_backlog_progress`, `window_runtime_run`, `restricted_queue_order`. The other hosts ask the same: `native_backlog_bounded`, `embed_backlog_bounded`, `headless_backlog_bounded` |
 | Clipboard slot, `App/Windows.place`, `queuePaste`, `App/Clipboard.request` | One serialized owner/receipt, field tickets in `pastes`, C per checked payload. Original command can retain source text or continuation | Busy holds suffix, completion releases slot, refusal returns denial. Replacement tickets keyed by owner | `field_pastes_bounded`, `restricted_paste_denied`, `selection_observation`. The slot is one command more than `commands`. Open: bytes of its original with the text that arrives |
 | Task registrations, `App/Commands.builtin`, `taskDone`, `cancelDead`, `cancelAll` | Check Q jobs before inserting. Task closure already supplied | Finish or cancel by identity. Blocked issue leaves command at producer | `jobsBound`, and `Commands.issue_full` for the reason of a wait |
@@ -180,6 +180,10 @@ carries out after the call.
 | Commands of a session, all kinds together | commands that wait after a turn plus receipts of the turn | `Limits.commands`, 65 536 (new) | `Windows.Machine.allow`, first step of the X11 `State.commit` | `limitExceeded commands`, the turn is not kept |
 | Text in those commands | UTF-8 bytes of clipboard text, addresses, notification fields, dialog title and types, dragged text and announcements | `Limits.commandBytes`, 64 MiB (new) | same | `limitExceeded commandBytes` |
 | Live user activations of one window | records younger than `activationWindow` | `Limits.activations`, 65 536 (new) | same | `limitExceeded activations` |
+| Messages outside the queues | messages that found no room in the queue of their window, on X11 of all windows together | `Limits.nodes`, 2²⁰ (new check) | same | `limitExceeded nodes` |
+| Subscriptions, for the application and for each window | one for each subscription and `.inWindow`, and one for each shortcut, reported conflict and message of a `.commands` (`Sub.total`) | `Limits.nodes`, 2²⁰ (new check) | same | `limitExceeded nodes` |
+| Windows of a declaration | windows, the first one included | `children` (as before) | `Scene.checked`, before the declaration is used | the old windows stay, with an error |
+| Menu bar of macOS | headings, rows and bytes of the packet | `children`, `nodes` and `displayReply` (as before) | `Menu.Snapshot.publish` | limit error, the menu of before stays |
 | Tasks of one window | jobs without a result | `eventQueue` (as before) | `Commands.issue` | the command waits, in order |
 | Effects of one window | effects without an answer | `eventQueue` (as before) | `Commands.issue` | the command waits, in order |
 | Tasks of a session | handles plus results that wait | `eventQueue` (as before) | `Jobs.State.issue`, before the launch | `limitExceeded eventQueue` |
@@ -202,6 +206,15 @@ and the run ends with an error that names the limit, as it does for too much
 input. Backpressure works below the limit: a command that cannot start waits
 at the head of the queue, and nothing behind it overtakes it.
 
+**Lists and messages (7b.lists).** One input can make one message for each node with a handler and one for each
+subscription. The first view does so with `onAppear` and `.scale`. What the queue cannot take waits outside it. This is
+normal: a list of 5000 rows with `onAppear` works with the default queue of 4096. So `eventQueue` cannot be the limit.
+`nodes` can, because it is already the limit for the nodes that can send, and with it no new field is needed.
+Subscriptions have the same limit, so an input whose events each send one message to a node or to a subscription
+leaves at most twice `nodes` before the check. An input with several events can make more, and nothing bounds
+that before the check. The lists with an entry for each window need no check. A declaration has at most
+`children` windows, and the rest follows from it in every run (`window_roster_bounded`).
+
 **Activations.** Nothing is evicted, neither the oldest nor the newest record.
 Both would refuse a permission that the user gave. That would be safe, but
 `live_ledger_replay` and `window_mint_scope` state the exact set. More than
@@ -217,8 +230,8 @@ bounded by what waits already.
 μ, a reply ρ and the values that a function has captured can have any type and
 size. A task, an effect or a timer message counts as one command and no bytes.
 The counts also say nothing about time: an update function may not end in
-reasonable time. For the model, scenes and subscriptions there is no limit
-here beyond `nodes`, `children`, `treeDepth` and `eventQueue` timers. A profile with a
+reasonable time. For the model there is no limit. Scenes and subscriptions have
+`nodes`, `children`, `treeDepth` and `eventQueue` timers. A profile with a
 bounded message type would need its own program type. The restricted profile
 has the same limits as an ordinary program and no others.
 
@@ -240,7 +253,9 @@ one window ask `Runtime.allow` (7b.native). So do the two hosts that a caller dr
 | Over a limit | typed error, the caller has the session of before | typed error for the whole round, the caller has the machine of before | the same |
 | Not checked | the turn with the exit code, and all after it or after `closed` or `disconnected` | the same | the turn with the exit code, and all after it or after `disconnected` |
 | Kept by the caller | operations, replies, arrivals and pixels, see [the guide](embedding.md) | `steps` of the last round, at most `eventQueue` + 1 budgets, each with its output and surface. Tasks and effects are data until the test answers | the same. `answer`, `fullScreen` and `replay` join the steps of several rounds, without a limit |
-| Proved for every run | `embed_step_admission`, `embed_backlog_bounded`, `embed_backlog_progress` | `headless_admission`, `headless_backlog_bounded` | the same two |
+| Messages outside the queue | per session, one window | none when a round returns | per machine, all windows together |
+| Subscriptions | the list of the window | the list of the window | each list alone: that of the application and that of each window |
+| Proved for every run | `embed_step_admission`, `embed_backlog_bounded`, `embed_lists_bounded`, `embed_backlog_progress` | `headless_admission`, `headless_backlog_bounded`, `headless_lists_bounded` | the same three, and `window_roster_bounded` |
 
 Neither has a restricted start with a session: `Embed.startRestricted` always refuses
 (`embed_restricted_refused`), and `Headless` takes no profile.
@@ -255,7 +270,9 @@ Neither has a restricted start with a session: `Embed.startRestricted` always re
 | Late answers that wait | `LateQueue` | none, this loop has no late answers | `LateQueue`, same code | `LateQueue`, same code |
 | Queue of the bus service | `XHost.Batch` | no bus service | no bus service | no bus service |
 | Messages of clipboard reads and dialogs | one read is under way, and the others wait as commands under `commands` (see below) | at most 16 reads wait | `eventQueue`, checked before the read or dialog starts (new) | `eventQueue`, checked at every message |
-| Proved for every run of the loop | `window_backlog_bounded`, `activation_ledger_bounded`, `window_backlog_progress` | `native_backlog_bounded`, `native_activation_ledger_bounded`, `native_backlog_progress` | same as Wayland, and `win_messages_bounded` | same as Wayland |
+| Messages outside the queue | per session, and one more for a drop of files if `nodes` is 0 | per window | same | same |
+| Subscriptions | each list alone: that of the application and that of each window | the list of the window | same | same |
+| Proved for every run of the loop | `window_backlog_bounded`, `activation_ledger_bounded`, `window_lists_bounded`, `window_roster_bounded`, `window_backlog_progress` | `native_backlog_bounded`, `native_activation_ledger_bounded`, `native_lists_bounded`, `native_backlog_progress` | same as Wayland, and `win_messages_bounded` | same as Wayland |
 
 `native_turn_admission` and `native_turn_checked` say what the check allows and
 where it stands. The load of the commands that wait is kept beside them. Its type
@@ -293,7 +310,7 @@ presses 188 commands waited and 200 activations were live, and after 50 presses 
 Effects do the same: with one effect with a late answer for each press and `eventQueue` 2, Win32 and AppKit
 asked the host for 2 of 100, and 98 commands waited.
 
-## Rows without a bound or without a statement (state after 7b.embed)
+## Rows without a bound or without a statement (state after 7b.lists)
 
 "Total" says whether 7b.total can close the row as it is planned, as a sum over parts that have bounds. This column is
 a judgement from reading the code, not a proof. The statements called `display_…`, `frame_…`, `partial_…` and
@@ -301,14 +318,13 @@ a judgement from reading the code, not a proof. The statements called `display_�
 
 | Row | What is missing | Total |
 |---|---|---|
-| Retry items: `Host.retry`, `Machine.todo` | No limit. One input can make a message for each subscription, and what does not fit in `eventQueue` waits here | **No.** It needs a limit for the messages of one input first, a small row of its own |
-| Subscriptions, menu rows, shortcut bindings, blocked slots | No limit on the list that the program returns | **No.** The same row could check its length |
+| Shortcuts and commands of `Route.Config`, given with the configuration | They are given once at the start and never grow. No limit | **No.** Exclude them, or move them to `Sub.commands` |
 | Model, messages, effects, replies, captured values, `Memory`, shells, interned data | Size cannot be measured | **No.** Name them as excluded |
-| Roster and old windows beside new ones | Limits for each window exist, no statement for the sum | Yes, by `children` windows |
+| Trees and fronts of old windows beside new ones | The number of windows is stated (`window_roster_bounded`), what each keeps is not | Yes, by at most 2 · `children` windows |
 | Command in the clipboard slot, waiting pastes | Counts are bounded. No statement for the bytes of the slot. The scoped start is not covered by `field_pastes_bounded` | Yes, one command and `clipboard` bytes more |
 | Tasks after `cancel` | A thread may run on without a handle | **No.** Exclude it, or count such threads in the driver |
 | Tile scheduler and tile cache | Limits in the structures, no statement over several canvases | Yes, if the number of canvases is at most `nodes` |
-| `Windows.Output`, `Embed.Batch` | Receipts are bounded. Events, errors, processed messages and frames of one turn have no common statement | Yes for frames. The errors need the row for retry items |
+| `Windows.Output`, `Embed.Batch` | Receipts are bounded. Events, errors, processed messages and frames of one turn have no common statement | Yes for frames. Errors and events of one turn come from one input and are dropped with the output |
 | Transcripts of `Headless.Multi.answer`, `fullScreen` and `replay` | They grow with the script | **No.** Only tests keep them. Exclude them |
 | X11: reader, stages, requests, output, partial writes, shared memory | Counts and bytes on the wire are stated in `DisplayBounds` | Yes |
 | X11: key map, monitors, settings, icons, input method, drag and drop | Local decoder limits, no statement for what is kept together | Partly. Input method and drag and drop need an invariant first |

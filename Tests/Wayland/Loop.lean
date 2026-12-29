@@ -1203,15 +1203,15 @@ private def orders (l : List Kit.Backlog.Order) : List (Cmd Msg String) :=
 
 private def piles (script : Kit.Backlog.Script) : Program Model Msg String Unit where
   init := ({},[])
-  scene n := Window "Test" (Text (toString n.count))
+  scene n := Window "Test" (script.content n.count (fun i => Msg.heard (toString i)))
   update m n := match m with
     | .key .. => ({n with count := n.count+1},orders (script.lines[n.count]?.getD []))
     | .heard text => ({n with done := n.done ++ text.toNat?.toList},[])
     | .tick => (n,orders script.farewell)
     | .press _ => (n,[])
-  subscriptions _ := [.activated fun _ token => .key 0 token,.windowEvents fun
+  subscriptions n := .activated (fun _ token => .key 0 token) :: .windowEvents (fun
     | .closed | .disconnected => .tick
-    | _ => .heard ""]
+    | _ => .heard "") :: script.more n.count (fun i => Msg.heard (toString i))
 
 private def pile {l : Limits} (fonts : LayoutFonts l) : Kit.Backlog.Rig (Run l) where
   start script := boot fonts (p := piles script)
@@ -1233,8 +1233,9 @@ private def pile {l : Limits} (fonts : LayoutFonts l) : Kit.Backlog.Rig (Run l) 
 private def backlog (bytes : ByteArray) : IO Nat := do
   let base := {lim with displayReply := 65536}
   let .ok font := Face.parse (Kit.Backlog.limits base) bytes | return ← expect "font" false
+  let .ok narrow := Face.parse (Kit.Backlog.narrow base) bytes | return ← expect "font" false
   let .ok few := Face.parse (Kit.Backlog.limits base (activations := 4)) bytes | return ← expect "font" false
-  Kit.Backlog.checks (pile (.single font)) (pile (.single few)) base.activationWindow
+  Kit.Backlog.checks (pile (.single font)) (pile (.single few)) (pile (.single narrow)) base.activationWindow
 
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
   ("a published button whose picture waits",unasked fonts),

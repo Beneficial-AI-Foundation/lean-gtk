@@ -93,10 +93,11 @@ private def restore (rt : Runtime.State σ μ lim)
 private theorem restore_same (rt : Runtime.State σ μ lim)
     (previous : Option (Snapshot.Context lim × Presentation.Target)) (drained : Bool) :
     (restore rt previous drained).1.closed = rt.closed ∧ (restore rt previous drained).1.pointed = rt.pointed ∧
-      (restore rt previous drained).1.host = rt.host := by
+      (restore rt previous drained).1.host = rt.host ∧
+      (restore rt previous drained).1.subscriptions = rt.subscriptions := by
   unfold restore
   repeat' split
-  all_goals exact ⟨rfl,rfl,rfl⟩
+  all_goals exact ⟨rfl,rfl,rfl,rfl⟩
 
 -- What a turn does with its result, when the limits allow it.
 private def settle (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
@@ -476,7 +477,7 @@ private theorem commit_told (s : State σ μ ε ρ lim) (old rt : Runtime.State 
     | (cases h
        refine ⟨tells,fun o one => ?_⟩
        cases one
-       obtain ⟨closed,pointed,host⟩ := restore_same rt _ _
+       obtain ⟨closed,pointed,host,_⟩ := restore_same rt _ _
        exact follows_as f rfl rfl id closed pointed host)
 
 private theorem choose_told (s s' : State σ μ ε ρ lim) (msg : μ) (e : HostInput μ ρ)
@@ -972,7 +973,7 @@ private theorem commit_empty (s : State σ μ ε ρ lim) (rt : Runtime.State σ 
     all_goals repeat' split at h
     all_goals first
       | contradiction
-      | (cases h; exact ⟨rfl,congrArg Host.State.queue (restore_same rt _ _).2.2⟩)
+      | (cases h; exact ⟨rfl,congrArg Host.State.queue (restore_same rt _ _).2.2.1⟩)
   simp only [State.drained,Bool.and_eq_true,Option.isNone_iff_eq_none] at ready
   have none_ := facts.1.symm.trans ready.1.2
   rw [facts.2]
@@ -1078,6 +1079,9 @@ def State.bound (s : State σ μ ε ρ lim) (p : Program σ μ ε ρ) (mode : Ru
 def State.deferred (s : State σ μ ε ρ lim) := s.commands
 
 def State.continuation (s : State σ μ ε ρ lim) := s.next
+
+/-- The messages that found no room in the queue. The next turn brings them back. -/
+def State.leftover (s : State σ μ ε ρ lim) : List (Host.Pending μ) := HostInput.leftover s.next
 
 private def State.producer (s : State σ μ ε ρ lim) :=
   (s.advance,s.commands,s.next,s.runtime.host.clock,s.runtime.host.route.stream,s.runtime.model,s.epoch)
@@ -1240,6 +1244,7 @@ structure Committed (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (origin :
   time : r.1.origin = origin
   host : r.1.runtime.host = rt.host
   closed : r.1.runtime.closed = rt.closed
+  subscriptions : r.1.runtime.subscriptions = rt.subscriptions
   suffix : r.1.deferred = out.retryCommands
   continuation : r.1.continuation = Runtime.continuation rt out
   reported : Reported out r.2
@@ -1257,7 +1262,8 @@ private theorem committed (bound : s.bound p mode) (h : commit s rt out = .ok r)
   all_goals first
     | contradiction
     | (cases h
-       refine ⟨bound,rfl,(restore_same rt _ _).2.2,(restore_same rt _ _).1,rfl,rfl,?_,fun use => ?_⟩
+       refine ⟨bound,rfl,(restore_same rt _ _).2.2.1,(restore_same rt _ _).1,(restore_same rt _ _).2.2.2,rfl,rfl,?_,
+         fun use => ?_⟩
        rotate_left
        · simp only [State.inUse,Bool.and_eq_true,Bool.not_eq_true'] at use
          exact first (by simpa using use.2) use.1
@@ -1267,9 +1273,13 @@ private theorem committed (bound : s.bound p mode) (h : commit s rt out = .ok r)
 
 /-- What a turn keeps in a window in use fits. -/
 theorem Committed.fits {now : Instant} (h : Committed p mode now rt out r) (use : r.1.inUse = true) :
-    Runtime.Fits r.1.runtime r.1.deferred := by
+    Runtime.Fits r.1.runtime r.1.deferred r.1.leftover := by
   have f := Runtime.allow_fits (h.allowed use)
-  exact ⟨h.suffix ▸ f.count,h.suffix ▸ f.bytes,by rw [h.host]; exact f.activations⟩
+  have left : r.1.leftover = out.retry := by
+    show HostInput.leftover r.1.continuation = _
+    rw [h.continuation]; exact Runtime.continuation_unread ..
+  exact ⟨h.suffix ▸ f.count,h.suffix ▸ f.bytes,by rw [h.host]; exact f.activations,left ▸ f.messages,
+    by rw [h.subscriptions]; exact f.subscriptions⟩
 
 theorem Committed.next {now : Instant} (h : Committed p mode now rt out r) :
     r.1.continuation = Runtime.continuation r.1.runtime out := by
@@ -1278,7 +1288,7 @@ theorem Committed.next {now : Instant} (h : Committed p mode now rt out r) :
 
 private theorem Committed.watch {origin : Instant} (h : Committed p mode origin rt out r) :
     Committed p mode origin rt out ({r.1 with requests := .watchAppearance :: r.1.requests},r.2) :=
-  ⟨h.bound,h.time,h.host,h.closed,h.suffix,h.continuation,h.reported,h.allowed⟩
+  ⟨h.bound,h.time,h.host,h.closed,h.subscriptions,h.suffix,h.continuation,h.reported,h.allowed⟩
 
 theorem start_committed {cfg : Config μ lim} {geometry : ByteArray} {now : Instant}
     {services : Service.Config σ μ} (h : start p cfg geometry mode now services = .ok r) :
@@ -1355,6 +1365,10 @@ theorem Adjustment.keeps (h : Adjustment s t) :
     t.runtime.host.route.stream = s.runtime.host.route.stream ∧
     t.continuation = s.continuation ∧ t.deferred = s.deferred := by
   cases h <;> exact ⟨fun _ _ b => b,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+/-- Nor do they replace the subscriptions. -/
+theorem Adjustment.subscriptions (h : Adjustment s t) : t.runtime.subscriptions = s.runtime.subscriptions := by
+  cases h <;> rfl
 
 /-- An adjustment is no turn: the window is in use as before. -/
 theorem Adjustment.inUse (h : Adjustment s t) : t.inUse = s.inUse := by cases h <;> rfl
