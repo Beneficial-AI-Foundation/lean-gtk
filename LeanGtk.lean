@@ -223,6 +223,10 @@ import LeanGtk.Backend.Win.Presented
 import LeanGtk.Backend.Mac.Presented
 import LeanGtk.Spec.Security.PresentedNative
 import LeanGtk.Proofs.Security.PresentedNative
+import LeanGtk.Backend.IBus.History
+import LeanGtk.Backend.IBus.Work
+import LeanGtk.Spec.Stability.IBusText
+import LeanGtk.Proofs.Stability.IBusText
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd
