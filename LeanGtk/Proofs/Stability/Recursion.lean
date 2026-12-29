@@ -31,6 +31,16 @@ theorem outline_rows_bounded : Spec.outline_rows_bounded := OutlineGroup.rows_si
 /-- The instances run the state monad on the array of nodes. -/
 theorem builder_loops : Spec.builder_loops := ⟨ViewM.forIn_list,ViewM.forIn_array,ViewM.forIn_range⟩
 
+/-! ## Values inside a key -/
+
+/-- `Value.same_iff` and `Value.toText_eq_toTextWalk`. -/
+theorem value_walks : Spec.value_walks :=
+  ⟨Value.same_iff,fun v => (congrFun Value.toText_eq_toTextWalk v).symm⟩
+
+/-- `Fold.sum_eq` and `Fold.zip_eq`. -/
+theorem library_loops : Spec.library_loops :=
+  ⟨fun xs => by rw [Fold.sum_eq],fun xs ys => by rw [Fold.zip_eq]⟩
+
 /-! ## What a window stores between two frames -/
 
 /-- Each part of a step keeps the bound: `Runtime.update_stored`, `Runtime.publish_stored`,

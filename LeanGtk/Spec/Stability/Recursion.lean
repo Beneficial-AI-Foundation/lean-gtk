@@ -4,6 +4,7 @@ import LeanGtk.App.Stored
 import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.Core.Fold
 import LeanGtk.Graphics.Fuel
 import LeanGtk.View.Environment
 import LeanGtk.Widgets.Disclosure
@@ -63,6 +64,23 @@ def builder_loops : Prop :=
   ∀ {μ β : Type} (xs : Std.Legacy.Range) (init : β) (f : Nat → β → ViewM μ (ForInStep β)),
     forIn xs init f = (@instForInOfForIn' _ _ _ _
       Std.Legacy.Range.instForIn'NatInferInstanceMembershipOfMonad).forIn xs init f
+
+/-! ## Values inside a key (7c.rec.key) -/
+
+/-- PRIMARY SPEC
+S-4. A key, a local state and an environment value can have lists inside lists to any depth, and the check of a
+view does not count these levels. The loop that compares two values answers whether they are equal, and the loop
+that prints a value, whose text is also the hash of a key, gives exactly the text of the plain recursion. So no
+key has to be refused for its depth. -/
+def value_walks : Prop :=
+  (∀ a b : Value, Value.same a b = true ↔ a = b) ∧ ∀ v : Value, v.toTextWalk = v.toText
+
+/-- SECONDARY SPEC
+S-4. The loops that replace functions of Lean's library in compiled code have the same results: the sum of a list
+and the pairs of two lists. -/
+def library_loops : Prop :=
+  (∀ {α : Type} [Add α] [Zero α] (xs : List α), Fold.sum xs = xs.sum) ∧
+  ∀ {α β : Type} (xs : List α) (ys : List β), Fold.zip xs ys = xs.zip ys
 
 /-! ## What a window stores between two frames (7c.rec.frame) -/
 

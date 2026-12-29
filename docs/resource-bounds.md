@@ -397,7 +397,8 @@ Whether a call is a tail call is decided by the compiler, not by the source. `de
 (`Tests/Kit/DeepCalls.lean`) reads the compiled declarations of whole module trees and lists each function that
 calls itself, directly or through others, where the call is not its last action. The suite `core.recursion`
 compares the result with a list in which each function has a reason. A new function of this kind makes it fail.
-The reader sees what the compiler made. It does not see loops inside precompiled functions of Lean's library.
+`libraryCalls%` in the same file lists the functions of Lean's precompiled library that are not loops and that a
+module tree reaches. The suite has a reason for each of those too.
 
 ### Before the check of a view (7c.rec.view)
 
@@ -414,12 +415,25 @@ The reader sees what the compiler made. It does not see loops inside precompiled
 
 A mapped view beyond the limits is refused with the same typed error as the view itself.
 
-**Exception: loops of Lean's library in a builder.** `List.foldlM` and `Nat.forM` in a view builder are functions of
-the library and not tail calls there. With a stack of 1 MiB they work for 20 000 rounds and overflow at 100 000.
-`for`, `forM` and `mapM` over lists and arrays, `while` and `ForEach` work for 1 000 000. Use `for`.
+**For authors: use `for` in a view.** `foldlM`, `foldrM` and `Nat.forM` in a view builder are functions of Lean's
+library, and lean-gtk cannot make them loops. Each round uses stack, and with 1 MiB they fail somewhere between
+5 000 and 100 000 rounds. The process then ends without an error value. `for` with `let mut` does the same work in
+constant stack. `for`, `while`, `ForEach`, and `forM` and `mapM` over lists and arrays work for 1 000 000 rounds.
 
-**Open: the depth of a key.** A key is a `Value`, and a `Value` can contain others. `Node.check` counts the levels of
-the view but not those of its keys. Comparing two different keys with 100 000 levels overflows a stack of 1 MiB.
+### Inside a key (7c.rec.key)
+
+A key, a local state and an environment value are a `Value`, and a `Value` can contain others to any depth.
+`Node.check` counts the levels of the view and not these. No key is refused for its depth, because nothing that the
+toolkit does with one uses stack for its levels.
+
+| Site | Stack | Statement |
+|---|---|---|
+| `Value.decEq`, `decEqList`, `decEqFields` (keys, local state, environment, equality of nodes) | Constant. Compiled code runs `sameLoop`, with the open comparisons in a list | `value_walks` |
+| `Value.toText`, `listText`, `fieldsText` (hash of a key, debug text) | Constant, `emit`. Linear in the text, where the recursion copied the inner text at each level | `value_walks` |
+| `FileDrop.decode`, sum of the path sizes | Constant, `Fold.sum` | `library_loops` |
+| `slots` of a transaction, `Tree/Fast/Moves` | Constant, `Fold.zip`. The `List.zip` of the library uses stack for each pair | `library_loops` |
+
+The time and the memory for a key still grow with its size, and no limit bounds that size.
 
 ### Between two frames (7c.rec.frame)
 

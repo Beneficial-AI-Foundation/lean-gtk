@@ -4,6 +4,9 @@ import LeanGtk.Audio.Clip
 import LeanGtk.Audio.Fast.All
 import LeanGtk.Audio.Wav
 import LeanGtk.Backend.X11.Present
+import LeanGtk.Core.FileDrop
+import LeanGtk.Core.Fold
+import LeanGtk.Core.Storable
 import LeanGtk.Graphics.Fast.Fill
 import LeanGtk.Graphics.Fast.Stroke
 import LeanGtk.Graphics.Png.Decode
@@ -16,6 +19,8 @@ import LeanGtk.View.Environment
 import LeanGtk.View.Stateful
 import LeanGtk.Widgets.Disclosure
 import LeanGtk.Widgets.Divider
+import LeanGtk.Widgets.TabView
+import LeanGtk.Widgets.Toggle
 import Tests.Kit.Suite
 
 /-!
@@ -232,6 +237,40 @@ private def lines (n : Nat) : Path := ⟨(Array.range n).flatMap fun i =>
   let y : Rat := (i / 300 % 300 : Nat)
   #[.moveTo ⟨x,y⟩,.lineTo ⟨x + 1,y + 1/2⟩]⟩
 
+/-- Lists inside each other. -/
+private def nested (n : Nat) : Value := (List.range n).foldl (fun v _ => .list [v]) .unit
+
+/-- A key can have any depth. It is compared, hashed and kept between frames. -/
+private def keys : List Case := [
+  ⟨"key levels, compared",100000,1000000,fun n =>
+    return nested n == nested n && nested n != nested (n + 1)⟩,
+  ⟨"key levels, printed",100000,1000000,fun n =>
+    return (nested n).toText.length == 15 * n + 10⟩,
+  ⟨"key levels, two windows",100000,1000000,fun n => do
+    let page (k : Nat) : Node Nat := {kind := .zstack, children := #[{kind := .spacer, key := some (nested k)}]}
+    let cfg : Runtime.Config Nat .default := {
+      context := {fonts := ← fonts, constraints := .tight ⟨.ofPx 9,.ofPx 9⟩}, target := {w := 9,h := 9}}
+    let p : Program Nat Nat Empty Unit := {
+      init := (n,[]), update := fun m _ => (m,[]), scene := fun k => Window "" (.emit (page k))}
+    let (s,o) := Runtime.start p cfg
+    let (s,q) := Runtime.step p s (.retry [{message := n + 1}])
+    return o.errors.isEmpty && q.errors.isEmpty && s.front.isSome⟩,
+  ⟨"items, tabs and radio buttons",100000,1000000,fun n =>
+    let options := (Array.range n).map fun i => (i,"x")
+    let tabs := (TabView (μ := Nat) ⟨n - 1,id⟩ options fun _ => pure ()).one
+    let radio := (RadioGroup (μ := Nat) "x" ⟨n - 1,id⟩ options).one
+    return (tabs.children[0]?.map (·.children.size)) == some n && radio.children.size == n + 1⟩,
+  ⟨"items, list of a local state",100000,1000000,fun n =>
+    return ((Storable.decode (Storable.encode (List.replicate n 1)) : Option (List Nat)).map List.length) == some n⟩,
+  ⟨"items, pairs of two lists",100000,1000000,fun n =>
+    return ((List.replicate n 1).zip (List.replicate n 2)).length == n⟩,
+  ⟨"items, URI list",20000,100000,fun n =>
+    let lim : Limits := {Limits.default with children := n, clipboard := 100 * n}
+    let text := (List.range n).foldl (fun s i => s ++ s!"file:///f{i}\r\n") ""
+    return match FileDrop.decode lim text.toUTF8 with
+      | .ok p => p.files.size == n
+      | .error _ => false⟩]
+
 /-- Loops over the subpaths and edges of one path. A path has no limit of its own. -/
 private def edges : List Case := [
   ⟨"edges, dashed lines",40000,1000000,fun n =>
@@ -309,7 +348,7 @@ private def unchecked : List Case := [
     let rows := OutlineGroup.rows (μ := Nat) #[nestedOutline n] id toString (fun _ => ⟨true,fun _ => 0⟩) id
     return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
 
-private def cases : List Case := pixels ++ edges ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
+private def cases : List Case := pixels ++ edges ++ keys ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do
