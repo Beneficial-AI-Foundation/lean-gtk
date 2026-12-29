@@ -326,6 +326,15 @@ only on a granted ordinary read slot. This checks the channel. The host still
 supplies the message, and the class grant does not prove its origin or freshness.
 Raw machine APIs remain available to ordinary hosts.
 
+When the host serializes clipboard requests, `Windows.accept` rejects
+direct `.pasted` replies even after cancellation frees the slot. The
+field may still remember its ticket. X11 uses `Machine.completePaste`
+on the occupied slot. Hosts without serialization can still send direct
+answers. The [channel proofs](../LeanGtk/Spec/Security/ClipboardPermissions.lean)
+cover admission and slot cleanup. The legacy completion API has no
+transfer ID, so the host must still associate each reply with the
+correct slot when a later request reuses it.
+
 X11 file drops use a separate selection. Without drag/drop permission the
 backend disables registration and declines delivery. It rechecks deferred work
 before polling the wire, allowing cleanup and negative responses.

@@ -908,7 +908,9 @@ import LeanGtk.Proofs.Privacy.RestrictedQueue
 import LeanGtk.Spec.Privacy.SelectionObservation
 import LeanGtk.Proofs.Privacy.SelectionObservation
 import LeanGtk.Spec.Security.ActivationHistory
+import LeanGtk.Spec.Security.ClipboardPermissions
 import LeanGtk.Proofs.Security.ActivationHistory
+import LeanGtk.Proofs.Security.ClipboardPermissions
 import LeanGtk.Spec.Stability.WindowBounds
 import LeanGtk.Proofs.Stability.WindowBounds
 import LeanGtk.Spec.Stability.X11SettingsReaders

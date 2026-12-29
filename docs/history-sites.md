@@ -560,3 +560,12 @@ finish preserves those offsets. Clearing the buffer drops them.
 pipe keys, acknowledgements and abandonment at the scheduler. The
 remaining step is to identify the backend reader at each new attachment
 and preserve it until retirement.
+
+### Wayland reader installation, wave 54
+
+`Call.pipes` connects a fresh head to exactly one receive offset.
+Retaining a reader does not request another pipe. A paste result can
+immediately promote a waiting request, even after a failed transfer.
+`Execution.receive_head` recovers that reader's insertion history.
+The loop still needs to follow this identity from installation to
+retirement.
