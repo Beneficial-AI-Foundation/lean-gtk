@@ -16,6 +16,14 @@ for tool in python3 xdotool import Xvfb; do
 done
 lake build demo-hello sealed-hello
 scripts/restricted-hello.sh --build
+# A display that cannot exist: the launcher gets that far only on a kernel that has the sandbox.
+code=0
+.lake/build/sandbox/launch 9999999999 /none >/dev/null 2>&1 </dev/null || code=$?
+if [[ $code == 65 || $code == 66 ]]; then
+  echo "sealed-hello: refused on this kernel as it should be ($code). SKIPPED: everything else needs Landlock ABI 6"
+  exit 0
+fi
+[[ $code == 69 ]] || { echo "sealed-hello: expected the refusal 69, got $code" >&2; exit 1; }
 scripts/with-xvfb.sh --noreset sh -c '
   python3 -I scripts/test-restricted-hello.py .lake/build/sandbox/launch "${DISPLAY#:}" "$XAUTHORITY" 2>&1 | cat
   exec python3 -I scripts/test-sealed-hello.py'
