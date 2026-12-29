@@ -4004,8 +4004,25 @@ private theorem cleanup_opcodes {s t : State lim}
   · exact release_opcodes codes ok
   · rw [(add_slots ok).2.2]; exact codes
 
-private theorem invalidate_client {s t : State lim} (ok : s.invalidate = .ok t) :
-    t.client = s.client := by
+private def State.channels (s : State lim) := (s.client,s.selections,s.drops)
+
+private theorem client_eq {s t : State lim} (h : t.channels = s.channels) :
+    t.client = s.client := congrArg Prod.fst h
+
+private theorem add_channels {s t : State lim} {jobs front} (ok : s.add jobs front = .ok t) :
+    t.channels = s.channels := by
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  rfl
+
+private theorem reload_channels {s t : State lim} (ok : s.reload = .ok t) :
+    t.channels = s.channels := by
+  simp only [State.reload,State.add,Translate.requests,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem invalidate_channels {s t : State lim} (ok : s.invalidate = .ok t) :
+    t.channels = s.channels := by
   simp only [State.invalidate,State.add,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
@@ -4014,46 +4031,46 @@ private theorem invalidate_client {s t : State lim} (ok : s.invalidate = .ok t) 
   repeat' split at added <;> try contradiction
   all_goals cases added; rfl
 
-private theorem allocate_client {s t : State lim} (ok : s.allocate = .ok t) :
-    t.client = s.client := by
+private theorem allocate_channels {s t : State lim} (ok : s.allocate = .ok t) :
+    t.channels = s.channels := by
   simp only [State.allocate] at ok
   split at ok
-  · exact (reload_slots ok).2.1
-  · exact (add_slots ok).2.2
+  · exact reload_channels ok
+  · exact add_channels ok
 
-private theorem discover_client {s t : State lim} (ok : s.discover = .ok t) :
-    t.client = s.client := by
+private theorem discover_channels {s t : State lim} (ok : s.discover = .ok t) :
+    t.channels = s.channels := by
   unfold State.discover at ok
   split at ok
-  · exact (add_slots ok).2.2
-  · exact allocate_client ok
+  · exact add_channels ok
+  · exact allocate_channels ok
 
-private theorem settle_client {s t : State lim} (ok : s.settle = .ok t) :
-    t.client = s.client := by
+private theorem settle_channels {s t : State lim} (ok : s.settle = .ok t) :
+    t.channels = s.channels := by
   simp only [State.settle,bind,Except.bind] at ok
   split at ok
-  · exact allocate_client ok
+  · exact allocate_channels ok
   split at ok
   · split at ok <;> try contradiction
     rename_i u added
-    exact (allocate_client ok).trans (add_slots added).2.2
-  · exact allocate_client ok
+    exact (allocate_channels ok).trans (add_channels added)
+  · exact allocate_channels ok
 
-private theorem snapshot_client {s t : State lim} {n data}
-    (ok : s.snapshot n data = .ok t) : t.client = s.client := by
+private theorem snapshot_channels {s t : State lim} {n data}
+    (ok : s.snapshot n data = .ok t) : t.channels = s.channels := by
   unfold State.snapshot at ok
   split at ok <;> try contradiction
   dsimp only at ok
   split at ok
   · cases ok; rfl
   split at ok
-  · rw [invalidate_client ok]
+  · rw [invalidate_channels ok]; rfl
   split at ok
-  · rw [discover_client ok]
+  · rw [discover_channels ok]; rfl
   cases ok; rfl
 
-private theorem locate_client {s t : State lim} {slot}
-    (ok : s.locate slot = .ok t) : t.client = s.client := by
+private theorem locate_channels {s t : State lim} {slot}
+    (ok : s.locate slot = .ok t) : t.channels = s.channels := by
   simp only [State.locate,State.add,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
@@ -4070,7 +4087,7 @@ private theorem answer_opcodes {s t : State lim} {ticket data}
     apply cleanup_opcodes _ ok
     exact codes
   case xkb =>
-    rw [settle_client ok]; exact codes
+    rw [client_eq (settle_channels ok)]; exact codes
   case modifiers =>
     simp only [State.answer,State.install,pure,Except.pure] at ok
     repeat' split at ok <;> try contradiction
@@ -4078,22 +4095,22 @@ private theorem answer_opcodes {s t : State lim} {ticket data}
   case version =>
     simp only [State.answer,bind,Except.bind] at ok
     split at ok
-    · rw [discover_client ok]; exact codes
+    · rw [client_eq (discover_channels ok)]; exact codes
     split at ok <;> try contradiction
     split at ok <;> try contradiction
     rename_i u added
-    rw [invalidate_client ok]
+    rw [client_eq (invalidate_channels ok)]
     rw [(add_slots added).2.2]; exact codes
   case randr =>
     simp only [State.answer,bind,Except.bind] at ok
     split at ok
-    · rw [discover_client ok]; exact codes
+    · rw [client_eq (discover_channels ok)]; exact codes
     split at ok <;> try contradiction
     rw [(add_slots ok).2.2]; exact codes
   case origin =>
     simp only [State.answer,pure,Except.pure] at ok
     repeat' split at ok <;> try contradiction
-    all_goals first | (cases ok; exact codes) | (rw [locate_client ok]; exact codes)
+    all_goals first | (cases ok; exact codes) | (rw [client_eq (locate_channels ok)]; exact codes)
   case atoms =>
     simp only [State.answer,bind,Except.bind,pure,Except.pure] at ok
     repeat' split at ok <;> try contradiction
@@ -4114,25 +4131,25 @@ private theorem response_opcodes {s t : State lim} {d}
     (codes : s.client.Opcodes) (ok : s.response d = .ok t) : t.client.Opcodes := by
   simp only [State.response] at ok
   split at ok
-  · rw [snapshot_client ok]; exact codes
+  · rw [client_eq (snapshot_channels ok)]; exact codes
   split at ok
   · split at ok <;> try contradiction
     apply answer_opcodes _ ok
     exact codes
   · cases ok; exact codes
 
-private theorem position_client {s t : State lim} {slot e}
-    (ok : s.position slot e = .ok t) : t.client = s.client := by
+private theorem position_channels {s t : State lim} {slot e}
+    (ok : s.position slot e = .ok t) : t.channels = s.channels := by
   simp only [State.position,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
-  all_goals first | (cases ok; rfl) | exact locate_client ok
+  all_goals first | (cases ok; rfl) | exact locate_channels ok
 
-private theorem event_client {s t : State lim} {msg events}
-    (ok : s.event msg = .ok (t,events)) : t.client = s.client := by
+private theorem event_channels {s t : State lim} {msg events}
+    (ok : s.event msg = .ok (t,events)) : t.channels = s.channels := by
   simp only [State.event,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
-  all_goals first | rfl | exact position_client (by assumption) | exact (add_slots (by assumption)).2.2
+  all_goals first | rfl | exact position_channels (by assumption) | exact add_channels (by assumption)
 
 private theorem loop_preserves {α β : Type} {xs : List α} {init result : β}
     {f : α → β → Result (ForInStep β)} (P : β → Prop) (base : P init)
@@ -4150,20 +4167,20 @@ private theorem loop_preserves {α β : Type} {xs : List α} {init result : β}
     | done v => cases ok; exact good
     | yield v => exact ih good ok
 
-private theorem resume_client {s t : State lim} {events}
-    (ok : s.resume = .ok (t,events)) : t.client = s.client := by
+private theorem resume_channels {s t : State lim} {events}
+    (ok : s.resume = .ok (t,events)) : t.channels = s.channels := by
   simp only [State.resume,bind,Except.bind,pure,Except.pure,← Array.forIn_toList] at ok
   split at ok
   · cases ok; rfl
   split at ok <;> try contradiction
   rename_i done loop
-  have same := loop_preserves (fun v : State lim × Array Batch × Nat => v.1.client = s.client)
+  have same := loop_preserves (fun v : State lim × Array Batch × Nat => v.1.channels = s.channels)
     (by rfl) loop (by
       intro item a out before step
       split at step <;> try contradiction
       rename_i pair hit
       obtain ⟨u,batches⟩ := pair
-      have retained := (event_client hit).trans before
+      have retained := (event_channels hit).trans before
       repeat' split at step <;> try contradiction
       all_goals cases step; exact retained)
   cases ok; exact same
@@ -4185,29 +4202,29 @@ private theorem observe_opcodes {s t : State lim} {msg}
     cases ok
     exact receive (by repeat' split; all_goals exact codes) read
 
-private theorem remap_client {s t : State lim} {b}
-    (ok : s.remap b = .ok t) : t.client = s.client := by
+private theorem remap_channels {s t : State lim} {b}
+    (ok : s.remap b = .ok t) : t.channels = s.channels := by
   unfold State.remap at ok
   split at ok
   · cases ok; rfl
-  · exact (reload_slots ok).2.1
+  · rw [reload_channels ok]; rfl
 
-private theorem keyboard_client {s t : State lim} {n}
-    (ok : s.keyboard n = .ok t) : t.client = s.client := by
+private theorem keyboard_channels {s t : State lim} {n}
+    (ok : s.keyboard n = .ok t) : t.channels = s.channels := by
   unfold State.keyboard at ok
   split at ok
   · cases ok; rfl
-  · rw [remap_client ok]
+  · rw [remap_channels ok]
 
-private theorem mapping_client {s t : State lim} {n e}
-    (ok : s.mapping n e = .ok t) : t.client = s.client := by
+private theorem mapping_channels {s t : State lim} {n e}
+    (ok : s.mapping n e = .ok t) : t.channels = s.channels := by
   unfold State.mapping at ok
   repeat' split at ok
-  all_goals first | (cases ok; rfl) | (rw [keyboard_client ok]) | (rw [remap_client ok])
+  all_goals first | (cases ok; rfl) | (rw [keyboard_channels ok]) | (rw [remap_channels ok])
 
-private theorem ignored_client {s t : State lim} {r}
-    (ok : (s.completion r).unmapped.unkeyed = .ok t) : t.client = s.client := by
-  have same : (s.completion r).unmapped.client = s.client := by
+private theorem ignored_channels {s t : State lim} {r}
+    (ok : (s.completion r).unmapped.unkeyed = .ok t) : t.channels = s.channels := by
+  have same : (s.completion r).unmapped.channels = s.channels := by
     unfold State.unmapped State.completion
     dsimp only
     repeat' split
@@ -4216,7 +4233,7 @@ private theorem ignored_client {s t : State lim} {r}
   dsimp only at ok
   split at ok
   · cases ok; exact same
-  · rw [settle_client ok]; exact same
+  · rw [settle_channels ok]; exact same
 
 private theorem board_opcodes {a b : SelectionWire.State lim} {c t : Client.State lim}
     {msg : Client.Message} (codes : c.Opcodes) (ok : a.receive c msg = .ok (b,t)) :
@@ -4262,12 +4279,12 @@ theorem State.receiveBatches_opcodes {s t : State lim} {r next msg events}
     all_goals cases ok
     all_goals first
       | exact good
-      | (rw [invalidate_client (by assumption)]; exact good)
-      | (rw [keyboard_client (by assumption)]; exact good)
-      | (rw [mapping_client (by assumption)]; exact good)
-      | (rw [ignored_client (by assumption)]; exact good)
-      | (rw [event_client (by assumption)]; exact good)
-      | (rw [resume_client (by assumption)]; apply response_opcodes _ (by assumption); exact good)
+      | (rw [client_eq (invalidate_channels (by assumption))]; exact good)
+      | (rw [client_eq (keyboard_channels (by assumption))]; exact good)
+      | (rw [client_eq (mapping_channels (by assumption))]; exact good)
+      | (rw [client_eq (ignored_channels (by assumption))]; exact good)
+      | (rw [client_eq (event_channels (by assumption))]; exact good)
+      | (rw [client_eq (resume_channels (by assumption))]; apply response_opcodes _ (by assumption); exact good)
 
 /-- Pacing can recover a Present refusal, keeping the same client
 metadata as the underlying batch read. -/
@@ -4710,7 +4727,7 @@ private theorem FinishedMonitor.resume {s u t : State lim} {n root e v events}
   have view := resume_view ok
   have queues := resume_queues ok
   simp only [monitorView,startupQueues,Prod.mk.injEq] at view queues
-  refine ⟨(resume_client ok).trans done.client,view.2.2.1.trans done.tickets,
+  refine ⟨(client_eq (resume_channels ok)).trans done.client,view.2.2.1.trans done.tickets,
     queues.2.trans done.links,?_,?_⟩
   · rw [view.2.1,view.1,queues.1]
     exact done.phase
@@ -5145,5 +5162,606 @@ theorem State.MonitorConsistent.future {s : State lim} {root log n}
   | some stale =>
     obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,hit⟩ := valid.ticket ticket
     exact False.elim (Nat.not_lt_of_ge future hit.2.1)
+
+
+/-! ## Stored serials on the real packet paths (review/PLAN.md §8a) -/
+
+/-- The peer machines, settings watch, and two wire-side continuations
+all share the same absolute serial space. -/
+def SerialInvariant (c : Client.State lim) (wire : Nat → Prop) : Prop :=
+  ∀ n, c.Claims n ∨ wire n → SerialSafe c.seq n
+
+def State.WireClaims (s : State lim) (n : Nat) : Prop :=
+  s.selections.Claims n ∨ s.drops.Claims n
+
+def State.AuxSafe (s : State lim) : Prop := SerialInvariant s.client s.WireClaims
+
+theorem State.AuxSafe.watch {s : State lim} (valid : s.AuxSafe) : s.WatchSafe :=
+  fun w hw n claim => valid n (.inl (.inr (.inr ⟨w,hw,claim⟩)))
+
+theorem State.AuxSafe.separate {s : State lim} {root log n stale}
+    (valid : s.AuxSafe) (monitor : s.MonitorConsistent root log)
+    (ticket : s.monitorTicket? n = some stale) :
+    ¬ (s.client.Claims n ∨ s.WireClaims n) := by
+  intro hit
+  have eq := (valid n hit).no_ticket monitor
+  rw [ticket] at eq
+  contradiction
+
+theorem SerialInvariant.retains {c t : Client.State lim} {wire wire' : Nat → Prop}
+    (valid : SerialInvariant c wire) (client : c.Retains t) (keep : ∀ n, wire' n → wire n) :
+    SerialInvariant t wire' := by
+  intro n hit
+  rw [client.1]
+  exact valid n (hit.imp (client.2 n) (keep n))
+
+theorem SerialInvariant.keyed {c t : Client.State lim} {wire r msg next}
+    (valid : SerialInvariant c wire) (ok : c.receiveKeyed r = .ok (.ready t msg next)) :
+    SerialInvariant t wire := by
+  obtain ⟨step,keep⟩ := Client.State.claims_keyed ok
+  intro n hit
+  have before := valid n (hit.imp_left (keep n))
+  rcases step with same | ⟨_,_,matched⟩
+  · rw [same]; exact before
+  exact before.matched matched
+
+theorem SerialInvariant.issue {c : Client.State lim} {wire op auth tag w}
+    (valid : SerialInvariant c wire) (ok : c.issue op auth tag = .ok (some w)) :
+    SerialInvariant w.state wire := by
+  obtain ⟨_,issue,seq,_⟩ := c.issue_ok _ _ _ _ ok
+  obtain ⟨enqueued,_⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ issue
+  intro n hit
+  rw [seq]
+  exact (valid n (hit.imp_left (Client.State.claims_issue ok n))).push
+    (Sequence.State.issue_push enqueued).1
+
+private theorem SerialInvariant.auxiliary {c t : Client.State lim} {wire wire' : Nat → Prop} {sent}
+    (valid : SerialInvariant c wire) (write : AuxiliaryWrite c.seq t.seq sent)
+    (client : ∀ n, t.Claims n → c.Claims n ∨ n = c.seq.next)
+    (keep : ∀ n, wire' n → wire n ∨ n = sent.serial) : SerialInvariant t wire' := by
+  intro n hit
+  by_cases eq : n = sent.serial
+  · rw [eq]; exact write.safe
+  apply SerialSafe.push _ write.push
+  apply valid
+  exact hit.imp (fun h => (client n h).resolve_right (by rw [← write.serial]; exact eq))
+    fun h => (keep n h).resolve_right eq
+
+private theorem add_aux {s t : State lim} {jobs front} (ok : s.add jobs front = .ok t) :
+    t.AuxSafe ↔ s.AuxSafe := by
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  exact Iff.rfl
+
+theorem connect_aux {cfg : Startup.Config} {r next : Reader} {s : State lim}
+    (ok : connect lim cfg r = .ok (.ready s next)) : s.AuxSafe := by
+  obtain ⟨_,_,_,_,fresh,init⟩ := connect_initial ok
+  unfold start at init
+  apply (add_aux init).mpr
+  rintro n (peer | board | drag)
+  · exact False.elim (Client.State.claims_start fresh n peer)
+  · exact False.elim (SelectionWire.State.claims_empty n board)
+  exact False.elim (XdndWire.State.claims_empty n drag)
+
+theorem State.AuxSafe.pollSettings {s t : State lim} {bytes} (valid : s.AuxSafe)
+    (ok : s.pollSettings = .ok (some (t,bytes))) : t.AuxSafe := by
+  obtain ⟨steps,_,watch⟩ := State.pollSettings_serials ok
+  have safe := watch valid.watch
+  simp only [State.pollSettings,Client.State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i inner
+  repeat' split at inner <;> try contradiction
+  all_goals cases inner
+  rintro n ((peer | drag | ⟨w,hw,claim⟩) | wire)
+  · exact (valid n (.inl (.inl (SelectionPeer.State.claims_share.mp peer)))).appends steps
+  · exact (valid n (.inl (.inr (.inl drag)))).appends steps
+  · exact safe w hw n claim
+  exact (valid n (.inr wire)).appends steps
+
+theorem State.AuxSafe.pollSelection {s : State lim} {w : SelectionWrite s} (valid : s.AuxSafe)
+    (ok : s.pollSelection = .ok (some w)) : w.state.AuxSafe := by
+  apply SerialInvariant.auxiliary valid w.auxiliary
+  · rcases w.submitted with ⟨_,_,_,issued,client,_⟩ | ⟨_,issued,client,_⟩
+    · rw [client]; exact fun n h => .inl (Client.State.claims_issue issued n h)
+    rw [client]; exact Client.State.claims_selection issued
+  simp only [State.pollSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  rename_i _ actual
+  rintro n (hit | drag)
+  · exact (SelectionWire.State.claims_poll actual hit).imp Or.inl And.left
+  exact .inl (.inr drag)
+
+theorem State.AuxSafe.pollXdnd {s : State lim} {w : XdndWrite s} (valid : s.AuxSafe)
+    (ok : s.pollXdnd = .ok (some w)) : w.state.AuxSafe := by
+  apply SerialInvariant.auxiliary valid w.auxiliary
+  · rcases w.submitted with ⟨_,_,_,issued,client,_⟩ | ⟨_,issued,client,_⟩
+    · rw [client]; exact fun n h => .inl (Client.State.claims_issue issued n h)
+    rw [client]; exact Client.State.claims_xdnd issued
+  simp only [State.pollXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  rename_i _ actual
+  rintro n (board | hit)
+  · exact .inl (.inl board)
+  exact (XdndWire.State.claims_poll actual hit).imp Or.inr And.left
+
+
+private theorem present_aux {s t : State lim} {o ops}
+    (ok : s.present o ops = .ok t) : t.AuxSafe ↔ s.AuxSafe := by
+  simp only [State.present,bind,Except.bind] at ok
+  repeat' split at ok <;> try contradiction
+  exact add_aux ok
+
+/-- Local callbacks can discharge the clipboard slot or submit a new
+task without a serial. All other local calls preserve the three machines. -/
+theorem LocalStep.aux {s t : State lim} (step : LocalStep s t) (valid : s.AuxSafe) :
+    t.AuxSafe := by
+  cases step with
+  | openWindow ok =>
+    simp only [State.openWindow,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals rename_i u added _; cases ok; exact (add_aux added).mpr valid
+  | update ok =>
+    simp only [State.update,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals rename_i u added; cases ok; exact (add_aux added).mpr valid
+  | takeScale ok =>
+    simp only [State.takeScale,bind,Option.bind,pure] at ok
+    repeat' split at ok <;> try contradiction
+    dsimp only at ok
+    split at ok <;> try contradiction
+    all_goals cases ok; exact valid
+  | installScale =>
+    simp only [State.installScale,Id.run]
+    repeat' split
+    all_goals exact valid
+  | submitSelection ok =>
+    simp only [State.submitSelection,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals
+      rename_i _ submitted
+      rintro n (peer | task | drop)
+      · exact valid n (.inl peer)
+      · exact False.elim (SelectionWire.State.claims_submit submitted task)
+      exact valid n (.inr (.inr drop))
+  | takeSelection ok =>
+    simp only [State.takeSelection,bind,Option.bind,pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok; exact valid
+  | prepare ok =>
+    simp only [State.prepare,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · split at ok <;> try contradiction
+      rename_i _ frame
+      cases ok; exact (present_aux frame).mpr valid
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok
+    · cases ok; exact valid
+    split at ok <;> try contradiction
+    rename_i u added
+    split at ok <;> try contradiction
+    rename_i _ frame
+    cases ok
+    exact (present_aux frame).mpr ((add_aux added).mpr valid)
+  | presentShared ok =>
+    simp only [State.presentShared,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    split at ok
+    · exact (add_aux ok).mpr valid
+    · exact (present_aux ok).mpr valid
+  | startPacing ok =>
+    unfold State.startPacing at ok
+    repeat' split at ok
+    all_goals first | (cases ok; exact valid) | exact (add_aux ok).mpr valid
+  | requestRefresh ok =>
+    unfold State.requestRefresh at ok
+    repeat' split at ok
+    all_goals first | (cases ok; exact valid) | exact (add_aux ok).mpr valid
+
+private theorem reload_aux {s t : State lim} (ok : s.reload = .ok t) :
+    t.AuxSafe ↔ s.AuxSafe := by
+  simp only [State.reload,State.add,Translate.requests,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact Iff.rfl
+
+private theorem advance_aux {s t : State lim} {job sent}
+    (valid : SerialInvariant sent.state s.WireClaims)
+    (ok : s.advance job sent = .ok t) : t.AuxSafe := by
+  simp only [State.advance,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals first
+    | (cases ok; exact valid)
+    | exact (add_aux ok).mpr valid
+    | exact (reload_aux ok).mpr valid
+
+theorem State.AuxSafe.poll {s : State lim} {w : Write lim} (valid : s.AuxSafe)
+    (ok : s.poll = .ok (some w)) : w.state.AuxSafe := by
+  simp only [State.poll,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try cases ok
+  split at ok
+  case h_2 => cases ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 => cases ok
+  rename_i sent issued
+  have updated := SerialInvariant.issue valid issued
+  cases retry : sent.retry
+  · simp only [retry,Bool.false_eq_true,↓reduceIte] at ok
+    split at ok <;> try contradiction
+    rename_i t done
+    cases ok
+    apply advance_aux _ done
+    exact updated
+  · simp only [retry,↓reduceIte] at ok
+    cases ok
+    exact updated
+
+theorem State.AuxSafe.cursor {s : State lim} {pointer : Pointer.State} {ending}
+    {w : Pointer.Write lim} (valid : s.AuxSafe)
+    (ok : pointer.poll s.client ending s.windowOf = .ok (some w)) :
+    SerialInvariant w.client s.WireClaims := by
+  unfold Pointer.State.poll at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact valid | exact SerialInvariant.issue valid (by assumption)
+
+private theorem attach_aux {s : State lim} {a : Attach lim} {ext o share}
+    (valid : s.AuxSafe) (ok : s.attachWith ext o share = .ok a) : a.state.AuxSafe := by
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i done loop
+  have safe := loop_preserves (fun v : Client.State lim × ByteArray × Array (Handle × Nat) ×
+      Array Shm.Block => SerialInvariant v.1 s.WireClaims) (by exact valid) loop (by
+    intro item a out before step
+    repeat' split at step <;> try contradiction
+    all_goals cases step
+    exact before.issue (by assumption))
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact safe.issue (by assumption)
+
+theorem State.AuxSafe.attach {s : State lim} {o} (valid : s.AuxSafe) :
+    (s.attach o).state.AuxSafe := by
+  unfold State.attach
+  dsimp only
+  split
+  · rename_i a ok
+    split at ok <;> try contradiction
+    exact attach_aux valid ok
+  · exact valid
+
+
+theorem State.AuxSafe.selectionTick {s : State lim} (valid : s.AuxSafe) (now) :
+    (s.selectionTick now).AuxSafe := by
+  refine SerialInvariant.retains valid ?_ (fun _ => Or.imp_left (SelectionWire.State.claims_tick now))
+  simp only [State.selectionTick,SelectionWire.State.tick]
+  repeat' split
+  all_goals first | exact .refl _ | exact s.client.retains_cancelSelection
+
+theorem State.AuxSafe.xdndTick {s : State lim} (valid : s.AuxSafe) (now) :
+    (s.xdndTick now).AuxSafe := by
+  refine SerialInvariant.retains valid ?_ (fun _ => Or.imp_right (XdndWire.State.claims_tick now))
+  simp only [State.xdndTick,XdndWire.State.tick]
+  repeat' split
+  all_goals first | exact .refl _ | exact s.client.retains_cancelXdnd
+
+theorem State.AuxSafe.configure {s t : State lim} {owner enabled} (valid : s.AuxSafe)
+    (ok : s.setXdnd owner enabled = .ok t) : t.AuxSafe := by
+  simp only [State.setXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i slot _ a b configured
+  refine SerialInvariant.retains valid ?_ (fun _ => Or.imp_right
+    (XdndWire.State.claims_configure configured))
+  simp only [XdndWire.State.configure,bind,Except.bind,pure,Except.pure] at configured
+  repeat' split at configured <;> try contradiction
+  all_goals cases configured
+  all_goals first | exact .refl _ | skip
+  change s.client.Retains
+    (if s.client.xdnd.window? == some slot.window then s.client.cancelXdnd else s.client)
+  split
+  · exact s.client.retains_cancelXdnd
+  exact .refl _
+
+theorem State.AuxSafe.drive {μ : Type} {s t : State lim} {owner repair delivery}
+    {targets : Route.FileTargets μ lim} (valid : s.AuxSafe)
+    (ok : s.driveXdnd owner targets repair = some (t,delivery)) : t.AuxSafe := by
+  simp only [State.driveXdnd,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i out driven
+  obtain ⟨_,_,step⟩ := out.applied
+  exact SerialInvariant.retains valid (Client.State.retains_drive step)
+    (fun _ => Or.imp_right (XdndWire.State.claims_drive driven))
+
+private def State.Retains (s t : State lim) : Prop :=
+  s.client.Retains t.client ∧ ∀ n, t.WireClaims n → s.WireClaims n
+
+private theorem State.Retains.refl (s : State lim) : s.Retains s :=
+  ⟨.refl _,fun _ => id⟩
+
+private theorem State.Retains.trans {s u t : State lim} (a : s.Retains u)
+    (b : u.Retains t) : s.Retains t :=
+  ⟨a.1.trans b.1,fun n hit => a.2 n (b.2 n hit)⟩
+
+private theorem retained {s t : State lim} (eq : t.channels = s.channels) : s.Retains t := by
+  simp only [State.channels,Prod.mk.injEq] at eq
+  unfold State.Retains State.WireClaims
+  rw [eq.1,eq.2.1,eq.2.2]
+  exact ⟨.refl _,fun _ => id⟩
+
+private theorem State.Retains.safe {s t : State lim} (kept : s.Retains t) (valid : s.AuxSafe) :
+    t.AuxSafe := SerialInvariant.retains valid kept.1 kept.2
+
+private theorem release_aux {s t : State lim} {slot}
+    (ok : s.release slot = .ok t) : s.Retains t := by
+  simp only [State.release,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i u added
+  cases ok
+  change s.Retains u
+  apply State.Retains.trans _ (retained (add_channels added))
+  refine ⟨?_, fun _ => Or.imp
+    (SelectionWire.State.claims_revoke _) (XdndWire.State.claims_revoke _)⟩
+  let c := (s.selections.revoke s.client slot.window).2
+  have first : s.client.Retains c := by
+    simp only [c,SelectionWire.State.revoke]
+    repeat' split
+    all_goals first | exact .refl _ | exact s.client.retains_cancelSelection
+  change s.client.Retains
+    (if c.xdnd.window? == some slot.window then c.cancelXdnd else c)
+  split
+  · exact first.trans c.retains_cancelXdnd
+  exact first
+
+private theorem cleanup_aux {s t : State lim}
+    (ok : s.cleanup = .ok t) : s.Retains t := by
+  unfold State.cleanup at ok
+  split at ok
+  · cases ok; exact .refl _
+  split at ok
+  · exact release_aux ok
+  exact retained (add_channels ok)
+
+theorem State.AuxSafe.closeWindow {s t : State lim} {o} (valid : s.AuxSafe)
+    (ok : s.closeWindow o = .ok t) : t.AuxSafe := by
+  simp only [State.closeWindow,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact (release_aux ok).safe valid
+
+theorem State.AuxSafe.close {s t : State lim} (valid : s.AuxSafe)
+    (ok : s.close = .ok t) : t.AuxSafe := by
+  simp only [State.close,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  · cases ok; exact valid
+  · rename_i u added
+    apply (cleanup_aux ok).safe
+    apply SerialInvariant.retains ((add_aux added).mpr valid) u.client.retains_cancelXdnd
+    rintro n (hit | hit)
+    · exact False.elim (SelectionWire.State.claims_disconnect _ n hit)
+    exact False.elim (XdndWire.State.claims_empty n hit)
+
+
+private theorem answer_aux {s t : State lim} {ticket data}
+    (ok : s.answer ticket data = .ok t) : s.Retains t := by
+  cases ticket
+  case retire =>
+    simp only [State.answer] at ok
+    have cleanup := cleanup_aux ok
+    exact cleanup
+  case xkb => exact retained (settle_channels ok)
+  case modifiers =>
+    simp only [State.answer,State.install,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals first | (cases ok; exact ⟨.refl _,fun _ => id⟩)
+                    | (have h := retained (reload_channels ok); exact h)
+  case version =>
+    simp only [State.answer,bind,Except.bind] at ok
+    split at ok
+    · exact retained (discover_channels ok)
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i u added
+    exact retained ((invalidate_channels ok).trans (add_channels added))
+  case randr =>
+    simp only [State.answer,bind,Except.bind] at ok
+    split at ok
+    · exact retained (discover_channels ok)
+    split at ok <;> try contradiction
+    exact retained (add_channels ok)
+  case origin =>
+    simp only [State.answer,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals first | (cases ok; exact ⟨.refl _,fun _ => id⟩) | exact retained (locate_channels ok)
+  case atoms =>
+    simp only [State.answer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals try cases ok
+    all_goals
+      try apply State.Retains.trans _ (retained (add_channels ok))
+      first
+      | (rename_i earlier _ _ _ added _; apply State.Retains.trans _ (retained ((add_channels added).trans (add_channels earlier))))
+      | (rename_i earlier _ _ added _; apply State.Retains.trans _ (retained ((add_channels added).trans (add_channels earlier))))
+      | (rename_i added _ _; apply State.Retains.trans _ (retained (add_channels added)))
+    all_goals first
+        | exact .refl _
+        | (refine ⟨⟨rfl,?_⟩,fun _ => id⟩
+           rintro n (peer | drag | ⟨w,hw,claim⟩)
+           · exact .inl peer
+           · exact .inr (.inl drag)
+           cases Option.some.inj hw
+           exact False.elim ((SettingsWatch.start_unissued (by assumption)).no_claim n claim))
+  case finish =>
+    cases ok
+    refine ⟨⟨rfl,?_⟩,fun _ => id⟩
+    rintro n (peer | drag | ⟨w,hw,claim⟩)
+    · exact False.elim (SelectionPeer.State.empty_no_claim _ peer)
+    · exact False.elim (XdndPeer.State.empty_no_claim _ drag)
+    contradiction
+  all_goals
+    simp only [State.answer,State.queryRandR,State.add,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals exact ⟨.refl _,fun _ => id⟩
+
+private theorem response_aux {s t : State lim} {d}
+    (ok : s.response d = .ok t) : s.Retains t := by
+  simp only [State.response] at ok
+  split at ok
+  · exact retained (snapshot_channels ok)
+  split at ok
+  · split at ok <;> try contradiction
+    have answer := answer_aux ok
+    exact answer
+  · cases ok; exact .refl _
+
+private theorem board_aux {s : State lim} {board client msg}
+    (ok : s.selections.receive s.client msg = .ok (board,client)) :
+    s.Retains {s with selections := board,client} := by
+  refine ⟨?_,fun _ => Or.imp_left (SelectionWire.State.claims_receive ok)⟩
+  simp only [SelectionWire.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i u answer
+    cases ok
+    exact Client.State.retains_answer answer
+  · cases ok; exact .refl _
+
+private theorem observe_aux {s t : State lim} {msg}
+    (ok : s.observeXdnd msg = .ok t) : s.Retains t := by
+  have receive : ∀ {a b : XdndWire.State lim} {c v : Client.State lim},
+      a.receive c msg = .ok (b,v) → c.Retains v := by
+    intro a b c v read
+    simp only [XdndWire.State.receive,bind,Except.bind,pure,Except.pure] at read
+    repeat' split at read <;> try contradiction
+    all_goals cases read
+    all_goals first | exact .refl _ | exact c.retains_cancelXdnd
+  simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i pair read
+    obtain ⟨b,c⟩ := pair
+    cases ok
+    refine ⟨Client.State.Retains.trans ?_ (receive read),
+      fun _ => Or.imp_right (XdndWire.State.claims_receive read)⟩
+    repeat' split
+    all_goals first | exact .refl _ | exact s.client.retains_cancelXdnd
+
+
+private theorem batch_aux {s t : State lim} {r next msg events}
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) :
+    ∃ c, s.client.receiveKeyed r = .ok (.ready c msg next) ∧
+      State.Retains {s with client := c} t := by
+  obtain ⟨client,keyed⟩ := State.batch_keyed ok
+  refine ⟨client,keyed,?_⟩
+  simp only [State.receiveBatches,keyed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+    refine ⟨.refl _,?_⟩
+    rintro n (hit | hit)
+    · exact False.elim (SelectionWire.State.claims_disconnect _ n hit)
+    exact False.elim (XdndWire.State.claims_empty n hit)
+  cases msg <;> simp only at ok
+  case' response =>
+    split at ok
+    · cases ok; exact ⟨.refl _,fun _ => id⟩
+  all_goals
+    split at ok
+    case' isFalse =>
+      split at ok <;> try contradiction
+      rename_i pair read
+      obtain ⟨a,c⟩ := pair
+      have kept := board_aux (s := {s with client}) read
+    case' isTrue =>
+      have kept := State.Retains.refl {s with client}
+  all_goals
+    split at ok <;> try contradiction
+    rename_i u seen
+    have good := kept.trans (observe_aux seen)
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact good
+      | exact good.trans (retained (invalidate_channels (by assumption)))
+      | exact good.trans (retained (keyboard_channels (by assumption)))
+      | exact good.trans (retained (mapping_channels (by assumption)))
+      | exact good.trans (retained (ignored_channels (by assumption)))
+      | exact good.trans (retained (event_channels (by assumption)))
+      | (rename_i answered _ _ replayed
+         have handled := response_aux answered
+         exact (good.trans handled).trans (retained (resume_channels replayed)))
+
+
+/-- A successful packet is safe with the returned wire state and also
+with the previous continuations reused by cursor or pacing recovery. -/
+theorem State.AuxSafe.batch {s t : State lim} {r next msg events} (valid : s.AuxSafe)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) :
+    t.AuxSafe ∧ SerialInvariant t.client s.WireClaims := by
+  obtain ⟨c,keyed,kept⟩ := batch_aux ok
+  have read := SerialInvariant.keyed valid keyed
+  exact ⟨kept.safe read,read.retains kept.1 fun _ => id⟩
+
+theorem State.AuxSafe.paced {s t : State lim} {r next msg events answer} (valid : s.AuxSafe)
+    (ok : s.receivePaced r = .ok (.ready t msg events next,answer)) :
+    t.AuxSafe ∧ SerialInvariant t.client s.WireClaims := by
+  rcases (s.receivePaced_ok _ _ _ ok).1 with read | ⟨_,_,_,_,_,_,read,_,_,_,same⟩
+  · exact valid.batch read
+  have safe := (valid.batch read).2
+  cases same
+  exact ⟨safe,safe⟩
+
+/-- Preservation over the actual session operations. In particular no
+premise restricts the order of successful submissions and callbacks. -/
+theorem PacketStep.aux {s t : State lim} (step : PacketStep s t)
+    (valid : s.AuxSafe) : t.AuxSafe := by
+  cases step with
+  | localCall call => exact call.aux valid
+  | batch read => exact (valid.batch read).1
+  | paced read => exact (valid.paced read).1
+  | spared read _ =>
+    have safe := (valid.batch read).2
+    exact safe
+  | sparedPaced read _ =>
+    have safe := (valid.paced read).2
+    exact safe
+  | write ok => exact valid.poll ok
+  | settings ok => exact valid.pollSettings ok
+  | selection ok => exact valid.pollSelection ok
+  | xdnd ok => exact valid.pollXdnd ok
+  | cursor ok => exact valid.cursor ok
+  | attach _ => exact valid.attach
+  | allowPacing | allowSharing => exact valid
+  | selectionTick now => exact valid.selectionTick now
+  | xdndTick now => exact valid.xdndTick now
+  | configure ok => exact valid.configure ok
+  | drive ok => exact valid.drive ok
+  | closeWindow ok => exact valid.closeWindow ok
+  | close ok => exact valid.close ok
+
+theorem PacketReachable.aux {s : State lim} (path : PacketReachable s) : s.AuxSafe := by
+  induction path with
+  | setup ok => exact connect_aux ok
+  | step _ step ih => exact step.aux ih
+
+/-- A live or superseded monitor ticket is disjoint from both peer
+protocols, both conversion wires, and both watch interception slots.
+The ticket-to-FIFO direction comes from the separate monitor invariant. -/
+theorem PacketReachable.monitor_separate {s : State lim} {root log n stale}
+    (path : PacketReachable s) (valid : s.MonitorConsistent root log)
+    (ticket : s.monitorTicket? n = some stale) :
+    ¬ s.client.peers.Claims n ∧ ¬ s.client.xdnd.Claims n ∧
+    (∀ watch, s.client.settings = some watch → ¬ watch.Claims n) ∧
+    ¬ s.selections.Claims n ∧ ¬ s.drops.Claims n := by
+  have apart := path.aux.separate valid ticket
+  exact ⟨fun h => apart (.inl (.inl h)),fun h => apart (.inl (.inr (.inl h))),
+    fun w hw h => apart (.inl (.inr (.inr ⟨w,hw,h⟩))),
+    fun h => apart (.inr (.inl h)),fun h => apart (.inr (.inr h))⟩
 
 end LeanGtk.X11.MultiSession

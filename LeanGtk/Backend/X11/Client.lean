@@ -2322,4 +2322,162 @@ theorem State.keyed_monitor_fields {s t : State lim} {n : Nat} {k : RandR.Change
     · contradiction
   · contradiction
 
+
+/-! ## Preservation of peer and manager request serials (review/PLAN.md §8a) -/
+
+namespace State
+variable {s t : State lim}
+
+def Claims (s : State lim) (n : Nat) : Prop :=
+  s.peers.Claims n ∨ s.xdnd.Claims n ∨ ∃ w, s.settings = some w ∧ w.Claims n
+
+theorem claims_start {info screen} (ok : start lim info screen = .ok s) (n : Nat) :
+    ¬ s.Claims n := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  rintro (a | a | ⟨_,h,_⟩)
+  · exact SelectionPeer.State.empty_no_claim n a
+  · exact XdndPeer.State.empty_no_claim n a
+  contradiction
+
+theorem claims_issue {op auth tag w} (ok : s.issue op auth tag = .ok (some w)) :
+    ∀ n, w.state.Claims n → s.Claims n := by
+  simp only [issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  intro n
+  exact Or.imp SelectionPeer.State.claims_issued (Or.imp_left XdndPeer.State.claims_issued)
+
+theorem claims_selection {tag w} (ok : s.issueSelection tag = .ok (some w)) :
+    ∀ n, w.state.Claims n → s.Claims n ∨ n = s.seq.next := by
+  obtain ⟨_,_,_,step,found,_⟩ := s.issueSelection_ok _ _ ok
+  simp only [issueSelection,found,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  all_goals
+    rintro n (a | other)
+    · first | exact .inl (.inl a) | exact (SelectionPeer.State.claims_step found a).imp_left Or.inl
+    exact .inl (.inr other)
+
+theorem claims_xdnd {tag w} (ok : s.issueXdnd tag = .ok (some w)) :
+    ∀ n, w.state.Claims n → s.Claims n ∨ n = s.seq.next := by
+  obtain ⟨_,_,_,step,found,_⟩ := s.issueXdnd_ok _ _ ok
+  simp only [issueXdnd,found,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  all_goals
+    rintro n (a | a | other)
+    · exact .inl (.inl a)
+    · first | exact .inl (.inr (.inl a)) |
+        exact (XdndPeer.State.claims_step found a).imp_left fun p => .inr (.inl p)
+    exact .inl (.inr (.inr other))
+
+/-- Local client effects may retire a claim, but cannot create one. -/
+def Retains (s t : State lim) : Prop := t.seq = s.seq ∧ ∀ n, t.Claims n → s.Claims n
+
+theorem Retains.refl (s : State lim) : s.Retains s := ⟨rfl,fun _ => id⟩
+
+theorem Retains.trans {u : State lim} (a : s.Retains t) (b : t.Retains u) : s.Retains u :=
+  ⟨b.1.trans a.1,fun n h => a.2 n (b.2 n h)⟩
+
+theorem retains_answer {owner board} (ok : s.answerSelection owner board = .ok t) :
+    s.Retains t := by
+  simp only [answerSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i _ answer
+  cases ok
+  exact ⟨rfl,fun _ => Or.imp_left (SelectionPeer.State.claims_answer answer)⟩
+
+theorem retains_drive {μ} {ctx : Xdnd.Context μ lim} {point cmd result}
+    (ok : s.driveXdnd ctx point cmd = some (t,result)) : s.Retains t := by
+  simp only [driveXdnd,guard,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i _ applied
+  cases ok
+  exact ⟨rfl,fun _ => Or.imp_right (Or.imp_left (XdndPeer.State.claims_drive applied))⟩
+
+theorem retains_cancelSelection (s : State lim) : s.Retains s.cancelSelection :=
+  ⟨rfl, fun _ => Or.imp_left (fun h => False.elim (SelectionPeer.State.cancel_no_claim h))⟩
+
+theorem retains_cancelXdnd (s : State lim) : s.Retains s.cancelXdnd :=
+  ⟨rfl, fun _ => Or.imp_right (Or.imp_left (fun h => False.elim (XdndPeer.State.cancel_no_claim h)))⟩
+
+/-- On input the claim set can only shrink. The FIFO either stays put
+or consumes exactly a matched prefix, including for recovered errors. -/
+def ReadEffect (s t : State lim) : Prop :=
+  (t.seq = s.seq ∨ ∃ seq p, Sequence.Matched s.seq seq p t.seq) ∧ ∀ n, t.Claims n → s.Claims n
+
+private theorem claims_receive {r next msg} (ok : s.receive r = .ok (.ready t msg next)) :
+    s.ReadEffect t := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+
+  rotate_left 2
+  · rename_i decoded
+    refine ⟨.inr ⟨_,_,(Sequence.State.read_ok decoded).1⟩,?_⟩
+    intro n
+    exact Or.imp (SelectionPeer.State.claims_delivered (decoded := decoded))
+      (Or.imp_left (XdndPeer.State.claims_delivered (decoded := decoded)))
+  all_goals
+    rename_i e _ _ _ decoded observed
+    refine ⟨.inl rfl,?_⟩
+    rintro n (peer | drag | ⟨w,h,claim⟩)
+    · first
+        | exact .inl (SelectionPeer.State.claims_observe observed peer)
+        | exact False.elim (SelectionPeer.State.empty_no_claim _ peer)
+    · first
+        | exact .inr (.inl (XdndPeer.State.claims_observe (decoded := decoded) drag))
+        | exact False.elim (XdndPeer.State.empty_no_claim _ drag)
+    obtain ⟨watch,prev,rfl⟩ := Option.map_eq_some_iff.mp h
+    refine .inr (.inr ⟨_,prev,?_⟩)
+    cases h : eventSerial s.seq e <;> rw [h] at claim
+    · exact claim
+    exact SettingsWatch.State.claims_observe claim
+
+private theorem claims_settings {r next msg} (ok : s.receiveSettings r = .ok (.ready t msg next)) :
+    s.ReadEffect t := by
+  simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  have effect := claims_receive raw
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact effect
+    | exact ⟨effect.1,fun n a => effect.2 n (Or.imp_left SelectionPeer.State.claims_share.mp a)⟩
+    | (refine ⟨effect.1,?_⟩
+       rintro n (peer | drag | ⟨w,h,claim⟩)
+       · exact .inl (SelectionPeer.State.claims_share.mp peer)
+       · exact .inr (.inl drag)
+       cases Option.some.inj h
+       exact effect.2 n (.inr (.inr ⟨_,by assumption,
+         SettingsWatch.State.claims_delivered ((SettingsWatch.State.claims_coordinate _ _ _).mp claim)⟩)))
+
+theorem claims_keyed {r next msg} (ok : s.receiveKeyed r = .ok (.ready t msg next)) :
+    s.ReadEffect t := by
+  obtain ⟨u,_,read,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  suffices s.ReadEffect u by
+    rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact this
+  obtain ⟨v,_,shared,branch⟩ := s.receivePeers_ok _ _ _ _ read
+  have valid : s.ReadEffect v := by
+    obtain ⟨a,settings,same,_⟩ := s.receiveShared_ok _ _ _ _ shared
+    rw [same]
+    exact (claims_settings settings : s.ReadEffect a)
+  rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩
+  · exact valid
+  refine ⟨valid.1,?_⟩
+  rintro n (peer | drag | watch)
+  · exact .inl (SelectionPeer.State.claims_leave peer)
+  · exact .inr (.inl (XdndPeer.State.claims_leave drag))
+  exact valid.2 n (.inr (.inr watch))
+
+end State
+
 end LeanGtk.X11.Client
