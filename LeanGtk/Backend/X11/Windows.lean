@@ -8003,7 +8003,7 @@ theorem State.attach_unclaiming (s : State lim) (o : Owner) : Sequence.Unclaimin
     · contradiction
   · exact .none
 
-/-! ## What a connection keeps for the server (Plan.md §4.14 S-7, review/PLAN.md §7b) -/
+/-! ## What a connection keeps for the server (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
 
 /-- Requests that wait for their answer and are remembered by name. -/
 def State.awaited (s : State lim) : Nat := s.tickets.length
@@ -9115,6 +9115,44 @@ theorem attach_size (s : State lim) (o : Owner) :
   simp only [ByteArray.size_append,Array.length_toList,Shm.segments]
   omega
 
+/-- The segments of one window together have at most four bytes for each pixel of a square with the
+largest side. -/
+theorem attach_memory (s : State lim) (o : Owner) :
+    ((s.attach o).blocks.map (·.size)).sum ≤ 4*lim.side*lim.side := by
+  unfold State.attach
+  dsimp only
+  split
+  case h_2 => exact Nat.zero_le _
+  rename_i a ok
+  split at ok <;> try contradiction
+  rename_i ext share _ _
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i last loop
+  have made := loop_count
+    (fun n (v : Client.State lim × ByteArray × Array (Handle × Nat) × Array Shm.Block) =>
+      v.2.2.1.size = n ∧ (v.2.2.2.toList.map (·.size)).sum = n*(4*share.width*share.height)) (n := 0)
+    ⟨rfl,by simp⟩ loop (by
+      intro n item a out before step
+      repeat' split at step <;> try contradiction
+      all_goals cases step
+      refine ⟨_,rfl,by simp [before.1],?_⟩
+      simp only [Array.toList_push,List.map_append,List.map_cons,List.map_nil,List.sum_append,
+        List.sum_cons,List.sum_nil,before.2,Nat.succ_mul,Nat.add_zero])
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i pool create
+  cases ok
+  have size : pool.slots.length = last.2.2.1.size ∧ pool.bytes = 4*share.width*share.height := by
+    simp only [Shm.Pool.create,bind,Except.bind,pure,Except.pure] at create
+    repeat' split at create
+    all_goals first | contradiction | (cases create; exact ⟨by simp,rfl⟩)
+  have budget := pool.budget.1
+  rw [size.1,size.2,made.1,← made.2] at budget
+  exact budget
+
 /-- A batch of the settings watch keeps to the display limit. -/
 theorem settings_size {b : ByteArray} (ok : s.pollSettings = .ok (some (t,b))) :
     b.size ≤ lim.displayReply := by
@@ -9520,15 +9558,17 @@ theorem PacketReachable.paced_owes {s t : State lim} (path : PacketReachable s)
 report to the host, which empties the list of released segments, is not such a step. -/
 structure Ledger (lim : Limits) where
   holds : State lim → Prop
+  /-- What must be true while there is no session yet. -/
+  blank : Prop
   move : ∀ {s t : State lim}, holds s → s.LivePacket → PacketStep s t → t.LivePacket →
     (∀ id, s.Owes id → t.Owes id) → holds t
 
 /-- Nothing is recorded. -/
-def Ledger.none (lim : Limits) : Ledger lim := ⟨fun _ => True,fun _ _ _ _ _ => trivial⟩
+def Ledger.none (lim : Limits) : Ledger lim := ⟨fun _ => True,True,fun _ _ _ _ _ => trivial⟩
 
-/-- These segments are held or have yet to be released. -/
+/-- These segments are held or have yet to be released. Before there is a session there are none. -/
 def Ledger.account (lim : Limits) (held : List UInt32) : Ledger lim :=
-  ⟨fun s => ∀ id ∈ held, s.Owes id,fun h _ _ _ keep id mem => keep id (h id mem)⟩
+  ⟨fun s => ∀ id ∈ held, s.Owes id,held = [],fun h _ _ _ keep id mem => keep id (h id mem)⟩
 
 /-- A session in use for which the record holds. -/
 def State.LiveUnder (P : Ledger lim) (s : State lim) : Prop := s.LivePacket ∧ P.holds s
@@ -9591,5 +9631,21 @@ theorem attach (o) : (s.attach o).state.LiveUnder P :=
   h.go (.attach o) (h.1.attach o) (attach_good h.base o)
 
 end State.LiveUnder
+
+/-- A frame that no segment takes is submitted at once with the ordinary requests. -/
+theorem State.prepare_ordinary {s t : State lim} {o : Owner} {ops : Array PresentOp}
+    (ok : s.prepare o ops = .ok (t,none)) : ∃ u : State lim, u.slots = s.slots ∧ u.present o ops = .ok t := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; done) | skip
+  · rename_i sent
+    cases ok
+    exact ⟨s,rfl,sent⟩
+  · rename_i queued _ _ sent
+    cases ok
+    refine ⟨_,?_,sent⟩
+    simp only [State.add,bind,Except.bind,pure,Except.pure] at queued
+    repeat' split at queued
+    all_goals first | contradiction | (cases queued; rfl)
 
 end LeanGtk.X11.MultiSession

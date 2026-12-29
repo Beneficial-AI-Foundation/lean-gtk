@@ -3,7 +3,7 @@ import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
 import Tests.Kit.Suite
 
-/-! # What waits for the X11 display (Plan.md §4.14 S-7, review/PLAN.md §7b)
+/-! # What waits for the X11 display (Plan.md §4.1 S-7, review/PLAN.md §7b)
 
 The checks run the X11 loop against a scripted server, with small limits and one iteration to a step,
 so that the longest queue of a run can be seen. A run over a limit stands beside one that just meets it.

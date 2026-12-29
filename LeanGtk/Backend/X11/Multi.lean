@@ -6967,34 +6967,46 @@ Recording the earlier halt bit rules out reviving a stopped driver. -/
 def State.Packets (s : State σ μ ε ρ lim) (prior : Bool) : Prop :=
   s.halted = false → prior = false ∧ ∀ wire, s.session = some wire → wire.LivePacket
 
-namespace State.Packets
+/-- As `Packets`, for connections that also meet a further property of their steps. While there is no
+session, what the property needs before one must hold. -/
+def State.Guided (P : MultiSession.Ledger lim) (s : State σ μ ε ρ lim) (prior : Bool) : Prop :=
+  s.halted = false → prior = false ∧ (s.session = none → P.blank) ∧
+    ∀ wire, s.session = some wire → wire.LiveUnder P
 
-variable {prior : Bool} {s t : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim}
+theorem State.guided {s : State σ μ ε ρ lim} {prior : Bool} :
+    s.Guided (.none lim) prior ↔ s.Packets prior :=
+  ⟨fun h live => ⟨(h live).1,fun w found => ((h live).2.2 w found).1⟩,
+    fun h live => ⟨(h live).1,fun _ => trivial,fun w found => ⟨(h live).2 w found,trivial⟩⟩⟩
+
+namespace State.Guided
+
+variable {P : MultiSession.Ledger lim} {prior : Bool} {s t : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim}
   {out : Windows.Output μ ε} {wire next : MultiSession.State lim}
   {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
 
-private theorem put (h : s.Packets prior) (found : s.session = some wire)
-    (move : wire.LivePacket → next.LivePacket) :
-    s.halted = false → prior = false ∧ ∀ w, some next = some w → w.LivePacket := by
+private theorem put (h : s.Guided P prior) (found : s.session = some wire)
+    (move : wire.LiveUnder P → next.LiveUnder P) :
+    s.halted = false → prior = false ∧ (some next = none → P.blank) ∧
+      ∀ w, some next = some w → w.LiveUnder P := by
   intro live
-  refine ⟨(h live).1,?_⟩
+  refine ⟨(h live).1,fun none => (nomatch none),?_⟩
   intro w eq
   cases eq
-  exact move ((h live).2 wire found)
+  exact move ((h live).2.2 wire found)
 
-private theorem relink (h : s.Packets prior) : s.relink.Packets prior := by
+private theorem relink (h : s.Guided P prior) : s.relink.Guided P prior := by
   unfold State.relink
   dsimp only
   repeat' split
   all_goals exact h
 
-private theorem timed (h : s.Packets prior) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
-    (s.timed rt time).1.Packets prior := by
+private theorem timed (h : s.Guided P prior) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    (s.timed rt time).1.Guided P prior := by
   unfold State.timed
   dsimp only
   split <;> exact h.relink
 
-private theorem arm (h : s.Packets prior) (ok : s.arm m = .ok t) : t.Packets prior := by
+private theorem arm (h : s.Guided P prior) (ok : s.arm m = .ok t) : t.Guided P prior := by
   simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
@@ -7002,7 +7014,7 @@ private theorem arm (h : s.Packets prior) (ok : s.arm m = .ok t) : t.Packets pri
   rename_i present _ _ sent
   exact h.relink.put present (fun a => a.localCall (.requestRefresh sent))
 
-private theorem commit (h : s.Packets prior) (ok : s.commit m out = .ok t) : t.Packets prior := by
+private theorem commit (h : s.Guided P prior) (ok : s.commit m out = .ok t) : t.Guided P prior := by
   replace ok := (commit_split ok).2
   simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
@@ -7015,17 +7027,17 @@ private theorem commit (h : s.Packets prior) (ok : s.commit m out = .ok t) : t.P
   repeat' split at ok <;> try contradiction
   all_goals cases ok; exact good
 
-private theorem deliver {e} (h : s.Packets prior) (ok : s.deliver m e = .ok (t,out)) : t.Packets prior := by
+private theorem deliver {e} (h : s.Guided P prior) (ok : s.deliver m e = .ok (t,out)) : t.Guided P prior := by
   simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
   exact h.commit (by assumption)
 
-private theorem observe (h : s.Packets prior) (rt : Windows.Machine σ μ ε ρ lim)
-    (e : Windows.Input μ ρ) : (s.observe rt e).1.Packets prior := by
+private theorem observe (h : s.Guided P prior) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) : (s.observe rt e).1.Guided P prior := by
   cases e <;> first | exact h | exact h.timed _ _
 
-private theorem ordinary (h : s.Packets prior) (ok : s.ordinary m = .ok (t,out)) : t.Packets prior := by
+private theorem ordinary (h : s.Guided P prior) (ok : s.ordinary m = .ok (t,out)) : t.Guided P prior := by
   simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i x _
@@ -7033,13 +7045,13 @@ private theorem ordinary (h : s.Packets prior) (ok : s.ordinary m = .ok (t,out))
   · cases ok; exact h
   exact (observe (s := {s with inputs := x.rest}) h (s.started x m) x.input).deliver ok
 
-private theorem scale {o value} (h : s.Packets prior)
+private theorem scale {o value} (h : s.Guided P prior)
     (found : s.session.bind (·.takeScale) = some (next,o,value)) :
-    State.Packets {s with session := some next} prior := by
+    State.Guided P {s with session := some next} prior := by
   obtain ⟨wire,present,took⟩ := Option.bind_eq_some_iff.mp found
   exact h.put present (fun a => a.localCall (.takeScale took))
 
-private theorem run (h : s.Packets prior) (ok : s.run = .ok (t,out)) : t.Packets prior := by
+private theorem run (h : s.Guided P prior) (ok : s.run = .ok (t,out)) : t.Guided P prior := by
   unfold State.run at ok
   split at ok <;> try contradiction
   rename_i rt _
@@ -7063,8 +7075,8 @@ private theorem run (h : s.Packets prior) (ok : s.run = .ok (t,out)) : t.Packets
     | (rename_i found _; cases ok; exact h.scale found)
     | (rename_i found _; exact deliver (by exact h.scale found) ok)
 
-private theorem stage (h : s.Packets prior) (present : s.session = some wire)
-    (ok : s.stage wire = .ok t) : t.Packets prior := by
+private theorem stage (h : s.Guided P prior) (present : s.session = some wire)
+    (ok : s.stage wire = .ok t) : t.Guided P prior := by
   simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
@@ -7078,7 +7090,7 @@ private theorem stage (h : s.Packets prior) (present : s.session = some wire)
         ((a.localCall (.installScale _ _)).localCall (.update (by assumption))).configure
           (by assumption))
 
-private theorem drive (h : s.Packets prior) (ok : s.dropDrive = .ok t) : t.Packets prior := by
+private theorem drive (h : s.Guided P prior) (ok : s.dropDrive = .ok t) : t.Guided P prior := by
   simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i present
@@ -7089,7 +7101,7 @@ private theorem drive (h : s.Packets prior) (ok : s.dropDrive = .ok t) : t.Packe
     | (rename_i call; exact h.put present (fun a => a.configure call))
     | exact h.put present (fun a => a.drive (by assumption))
 
-private theorem clipboard (h : s.Packets prior) (ok : s.clipboard = .ok (t,out)) : t.Packets prior := by
+private theorem clipboard (h : s.Guided P prior) (ok : s.clipboard = .ok (t,out)) : t.Guided P prior := by
   simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i present
@@ -7103,7 +7115,7 @@ private theorem clipboard (h : s.Packets prior) (ok : s.clipboard = .ok (t,out))
          | exact h.put present id
          | exact h.put present (fun a => a.localCall (.takeSelection (by assumption))))
 
-private theorem grant (h : s.Packets prior) (ok : s.grant = .ok (t,out)) : t.Packets prior := by
+private theorem grant (h : s.Guided P prior) (ok : s.grant = .ok (t,out)) : t.Guided P prior := by
   obtain ⟨_,_,_,_,present,_,_,⟨_,_,_,_,call,_,rfl⟩ | ⟨_,_,_,_,rfl⟩ | ⟨_,_,_,from_,_,done⟩⟩ :=
     (State.grant_ok ok).outline
   · obtain ⟨_,_,_,_,sent⟩ := SlotTransfer.submit_iff.mp call
@@ -7118,34 +7130,36 @@ private theorem grant (h : s.Packets prior) (ok : s.grant = .ok (t,out)) : t.Pac
     · exact h.put present id
     · exact h.put present (fun a => a.localCall (.takeSelection took))
 
-private theorem finish (h : s.Packets prior) (ok : s.finish = .ok t) : t.Packets prior := by
+private theorem finish (h : s.Guided P prior) (ok : s.finish = .ok t) : t.Guided P prior := by
   simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
   exact h.put (by assumption) (fun a => a.finish (by assumption))
 
-private theorem filter (h : s.Packets prior) (ok : s.filter = .ok t) : t.Packets prior := by
+private theorem filter (h : s.Guided P prior) (ok : s.filter = .ok t) : t.Guided P prior := by
   simp only [State.filter,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok; exact h
 
-private theorem tick (h : s.Packets prior) (time : Instant) :
-    s.halted = false → prior = false ∧ ∀ w, s.session.map (fun old => (old.selectionTick time).xdndTick time) =
-      some w → w.LivePacket := by
+private theorem tick (h : s.Guided P prior) (time : Instant) :
+    s.halted = false → prior = false ∧
+      (s.session.map (fun old => (old.selectionTick time).xdndTick time) = none → P.blank) ∧
+      ∀ w, s.session.map (fun old => (old.selectionTick time).xdndTick time) = some w →
+        w.LiveUnder P := by
   intro live
-  refine ⟨(h live).1,?_⟩
+  refine ⟨(h live).1,fun none => (h live).2.1 (Option.map_eq_none_iff.mp none),?_⟩
   intro w eq
   obtain ⟨old,present,rfl⟩ := Option.map_eq_some_iff.mp eq
-  exact ((h live).2 old present).tick time
+  exact ((h live).2.2 old present).tick time
 
-private theorem enqueue {xs} (h : s.Packets prior) (ok : s.enqueue xs = .ok t) : t.Packets prior := by
+private theorem enqueue {xs} (h : s.Guided P prior) (ok : s.enqueue xs = .ok t) : t.Guided P prior := by
   simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok; exact h
 
 /-- Successful admission either keeps the session, performs a local
 presentation or tick, or halts on disconnect. -/
-theorem admitted {i} (h : s.Packets prior) (ok : Admitted s i t) : t.Packets prior := by
+theorem admitted {i} (h : s.Guided P prior) (ok : Admitted s i t) : t.Guided P prior := by
   unfold Admitted State.accept at ok
   cases i
   case disconnected =>
@@ -7166,26 +7180,26 @@ theorem admitted {i} (h : s.Packets prior) (ok : Admitted s i t) : t.Packets pri
   case withdrawn serial =>
     cases ok
     intro live
-    refine ⟨(h live).1,?_⟩
+    refine ⟨(h live).1,fun none => (h live).2.1 (Option.map_eq_none_iff.mp none),?_⟩
     intro w eq
     obtain ⟨old,present,rfl⟩ := Option.map_eq_some_iff.mp eq
-    exact ((h live).2 old present).localCall (.withdrawClaim serial)
+    exact ((h live).2.2 old present).localCall (.withdrawClaim serial)
   all_goals
     simp only [State.refresh,State.offer,bind,Except.bind,pure,Except.pure] at ok
     repeat' split at ok
     all_goals first | contradiction | (cases ok; exact h) | exact enqueue (by exact h) ok
 
 private theorem read {u : State σ μ ε ρ lim}
-    (receive : ∀ {v stop}, Admission.Read s v stop → v.Packets prior)
-    (ok : s.read = .ok u) : u.Packets prior := by
+    (receive : ∀ {v stop}, Admission.Read s v stop → v.Guided P prior)
+    (ok : s.read = .ok u) : u.Guided P prior := by
   obtain ⟨_,path⟩ := Admission.read ok
   exact receive path
 
 /-- The reader's connection invariant suffices to cover all scheduler
 branches. Early stops leave any refused output entirely uncommitted. -/
-theorem advance (h : b.1.Packets prior)
-    (receive : ∀ {v stop}, Admission.Read b.1 v stop → v.Packets prior)
-    (ok : iteration b = .ok r) : r.value.1.Packets prior := by
+theorem advance (h : b.1.Guided P prior)
+    (receive : ∀ {v stop}, Admission.Read b.1 v stop → v.Guided P prior)
+    (ok : iteration b = .ok r) : r.value.1.Guided P prior := by
   simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   all_goals
@@ -7210,6 +7224,31 @@ theorem advance (h : b.1.Packets prior)
       | exact h.put (by assumption) (fun a => a.selection (by assumption))
       | exact h.put (by assumption) (fun a => a.poll (by assumption))
       | exact h.put (by assumption) (fun a => a.cursor (by assumption))
+
+end State.Guided
+
+namespace State.Packets
+
+variable {prior : Bool} {s t : State σ μ ε ρ lim}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- Successful admission either keeps the session, performs a local
+presentation or tick, or halts on disconnect. -/
+theorem admitted {i} (h : s.Packets prior) (ok : Admitted s i t) : t.Packets prior :=
+  State.guided.mp ((State.guided.mpr h).admitted ok)
+
+/-- The reader's connection invariant suffices to cover all scheduler
+branches. Early stops leave any refused output entirely uncommitted. -/
+theorem advance (h : b.1.Packets prior)
+    (receive : ∀ {v stop}, Admission.Read b.1 v stop → v.Packets prior)
+    (ok : iteration b = .ok r) : r.value.1.Packets prior :=
+  State.guided.mp ((State.guided.mpr h).advance (fun path => State.guided.mpr (receive path)) ok)
+
+private theorem relink (h : s.Packets prior) : s.relink.Packets prior := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact h
 
 private theorem release (h : s.Packets prior) :
     s.halted = false → prior = false ∧ ∀ w, s.session.map (fun old => {old with released := []}) = some w →
@@ -10894,7 +10933,8 @@ structure Within (n : Nat) (b : Batch σ μ ε ρ lim) : Prop where
   bytes : b.2.1.size ≤ max lim.displayReply 40
   outputs : b.2.2.1.size ≤ n
   uploaded : b.2.2.2.1.size ≤ n
-  attach : b.2.2.2.2.1.length ≤ Shm.segments
+  attach : b.2.2.2.2.1.length ≤ Shm.segments ∧
+    (b.2.2.2.2.1.map (·.size)).sum ≤ 4*lim.side*lim.side
 
 theorem Within.succ {n : Nat} {b : Batch σ μ ε ρ lim} (h : Within n b) : Within (n+1) b :=
   ⟨h.bytes,Nat.le_succ_of_le h.outputs,Nat.le_succ_of_le h.uploaded,h.attach⟩
@@ -10924,7 +10964,7 @@ theorem iteration_within {n : Nat} {b : Batch σ μ ε ρ lim} {r : ForInStep (B
          exact ⟨Nat.le_trans k (Nat.le_max_left ..),old.outputs,old.uploaded,old.attach⟩)
       | (cases ok
          exact ⟨Nat.le_trans (MultiSession.Keeping.attach_size _ _).1 (Nat.le_max_right ..),old.outputs,
-           old.uploaded,(MultiSession.Keeping.attach_size _ _).2⟩)
+           old.uploaded,(MultiSession.Keeping.attach_size _ _).2,MultiSession.Keeping.attach_memory _ _⟩)
 
 private theorem loop_within (xs : List Nat) {n : Nat} {b c : Batch σ μ ε ρ lim} (h : Within n b)
     (ok : forIn xs b (fun _ => iteration) = .ok c) : Within (n+xs.length) c := by
@@ -10946,10 +10986,11 @@ private theorem loop_within (xs : List Nat) {n : Nat} {b c : Batch σ μ ε ρ l
 /-- The whole output of one successful step, from any state. -/
 theorem step_output {i : Input μ ρ} {out : Output μ ε} (ok : step s i = .ok (t,out)) :
     out.display.size ≤ max lim.displayReply 40 ∧ out.outputs.size ≤ lim.eventQueue ∧
-    out.uploadedOwners.size ≤ lim.eventQueue ∧ out.attach.length ≤ Shm.segments := by
+    out.uploadedOwners.size ≤ lim.eventQueue ∧ out.attach.length ≤ Shm.segments ∧
+    (out.attach.map (·.size)).sum ≤ 4*lim.side*lim.side := by
   obtain ⟨a,got,last,loop,done⟩ := step_body ok
   rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
-  have k := loop_within _ (n := 0) ⟨Nat.zero_le _,Nat.le_refl _,Nat.le_refl _,Nat.zero_le _⟩ loop
+  have k := loop_within _ (n := 0) ⟨Nat.zero_le _,Nat.le_refl _,Nat.le_refl _,Nat.zero_le _,Nat.zero_le _⟩ loop
   have few : min lim.eventQueue a.cfg.quantum ≤ lim.eventQueue := Nat.min_le_left ..
   have o := k.outputs
   have u := k.uploaded

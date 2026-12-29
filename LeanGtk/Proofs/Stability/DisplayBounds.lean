@@ -28,7 +28,8 @@ theorem display_changes_progress : Spec.display_changes_progress := by
 
 /-- Each packet is checked with the bytes before it. -/
 theorem display_output_bounded : Spec.display_output_bounded :=
-  fun _ _ _ _ _ _ _ _ _ ok => Sending.step_output ok
+  fun _ _ _ _ _ _ _ _ _ ok => let h := Sending.step_output ok
+    ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1⟩
 
 /-- The scheduler asks the application last. -/
 theorem display_output_waits : Spec.display_output_waits :=
@@ -174,5 +175,45 @@ theorem partial_write_stall : Spec.partial_write_stall := by
 /-- The budget of a read subtracts what is there. -/
 theorem partial_write_reads : Spec.partial_write_reads :=
   fun _ _ _ _ _ s x out jobs time waits => (s.plan_read x out jobs time waits).2
+
+/-- What the host is told to make belongs to a window, and what no window has it is told to close. -/
+theorem shared_memory_bounded : Spec.shared_memory_bounded := by
+  intro σ μ ε ρ lim s t held opened run live
+  have h := Segments.holding opened run
+  have now := h.1 live
+  refine ⟨now.2.1,fun wire session => ?_⟩
+  have own := h.2 live wire session
+  have few := (now.2.2 wire session).1.1.segments
+  exact ⟨own,few,fun ids once sub =>
+    Nat.le_trans (once.length_le_of_subset fun id mem => own id (sub id mem)) few⟩
+
+/-- The pool of a window is checked before its segments are named. -/
+theorem shared_memory_step : Spec.shared_memory_step :=
+  fun _ _ _ _ _ _ _ _ _ ok => (Sending.step_output ok).2.2.2
+
+/-- Each upload of a plan needs a segment that is free. -/
+theorem shared_memory_unanswered : Spec.shared_memory_unanswered := by
+  intro lim
+  constructor
+  · intro share pool target ops here busy
+    unfold Shm.Share.plan
+    simp only [here]
+    split
+    · rfl
+    rename_i ready
+    cases ops with
+    | nil => simp at ready
+    | cons op ops =>
+      have none : pool.plan target op = none := by
+        unfold Shm.Pool.plan
+        split
+        · have missing : pool.slots.findIdx? (·.phase == .free) = none := by
+            rw [List.findIdx?_eq_none_iff]
+            intro slot mem
+            simpa using busy slot mem
+          simp [missing]
+        · rfl
+      simp [Shm.Pool.planAll,none]
+  · exact fun s t o ops ok => MultiSession.State.prepare_ordinary ok
 
 end LeanGtk.Proofs

@@ -56,7 +56,7 @@ byte batches from the logical receipts delivered to the host.
 | `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `display_changes_bounded` for the deferred events. `x11_xkbmap_bounds`, `randr_reply_consumed` are local. Open combined retained decoded size, 7b.total |
 | `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | `display_output_bounded` for every step, `display_output_waits`, `frame_pixels_bounded`. Open pixels of the copies in `fills`, 7b.total |
 | `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | `partial_write_bounded`, `partial_write_ordered`, `partial_write_stall`, `partial_write_reads`. Open bytes that the socket holds, 7b.total |
-| `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`. Open overlapping pools, released handles, fallback copies and native cleanup, 7b.SharedMemory |
+| `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`, `shared_memory_bounded`, `shared_memory_step`, `shared_memory_unanswered`. Open bytes of the fallback copies, 7b.total |
 | `Sequence.State.issue`, `read`, `Ids.insert`, `acknowledge`, `Resources`, `Atoms.checked` | Sequence capacity min(Q,65535), Q ID rows, Q atom entries and Q pending queries with D total name bytes | Barrier or reject when full. Replies retire serial prefixes, destroy waits for acknowledgement. Atom cache lives with connection | Local `Delivery.Valid`, ID and atom structure fields. Open ancestor/ref lists, operation payloads and allocation peaks |
 | `Pointer.State.point`, `forget`, `poll`, `SettingsWatch.State.poll`, `delivered`, `WmState`, `Startup` | Cursor cache, per-window wishes, refused requests, properties, icons and settings. D settings packet check. Icon arrays supplied by host | Replace wishes/preferences, forget window, release cursor resources, recover/refuse stale settings | Open per-connection totals, pending property words and dynamic strings, 7b.Display |
 | `SelectionWire.State.submit`, `tick`, `SelectionPeer`, `Selection`, `Windows.State.takeSelection` | One task/completion/cleanup transaction. Held clipboard and primary, sender and receiver bytes cost separately, C per checked payload | Finish, timeout or local result leaves completion until taken. Incremental transfers retain suffix. Disconnect resets state | `submit_busy` covers occupancy. Open all copies, transfer overlap and stalled peer, 7b.Display |
@@ -306,3 +306,30 @@ said so. Now `partial_write_stall` does not depend on it.
 **What is not bounded.** A server that takes one byte every nine seconds is slow and not
 stopped. It holds one output for as long as it likes, with the memory of the table. During a
 grab of the server the time for all is half a second.
+
+## Shared memory with the X11 server (7b.SharedMemory)
+
+The limits existed. Two segments belong to a window that has kept its size for a while.
+
+| Quantity | Unit | Bound over every run | Place of the check | At the limit |
+|---|---|---|---|---|
+| Segments that the host has | segments | 2 for each open window | a window asks only when it has none, `Share.wants` | the window goes on with what it has |
+| New segments of one step | segments, bytes | 2 and 4S² | `Shm.Pool.create`, before anything is sent | no segments, the connection keeps to PutImage |
+| Segments that the server still reads | segments | part of the first row | `Share.plan` takes only free ones | the frame goes out as PutImage in the same step |
+| Segments given back | segments | the list is empty after each step | `Multi.completeBatch` | the host closes them when the output was sent |
+
+**Measured** (`Tests/X11/ShmLoop.lean`): two windows, twelve sizes with six frames
+each. The host has at most four segments at any time. This is the same for a server that
+never says that it has read one. Then 28 frames went through segments and the others
+by PutImage, with the right picture after each, against 132 with a server that answers. After
+the end the host has none.
+
+**A completion that never comes.** The segment stays with the window. It is given back when
+the window changes its size or closes. Nothing waits for the answer. The host may close its side
+earlier than the server, which has its own mapping until it has read the detach request.
+
+**What the statements do not say.** They count what the loop asks of the host. That the host
+does it is in `turn` of `Backend/X11/Host.lean`, which adds and removes by the same two lists. Closing a file
+descriptor, and the mapping of the server, are outside. While an output that hands over
+segments is being sent, the host can have the ones of closed windows and the new ones
+together: 2 for each window before the step, and 2 more.

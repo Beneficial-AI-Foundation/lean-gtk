@@ -45,6 +45,8 @@ private structure Policy where
   attach : Bool := true
   put : Bool := true
   copies : Bool := true
+  /-- Whether the server says that it has read a segment. -/
+  completes : Bool := true
 
 private structure Win where
   id : UInt32
@@ -66,6 +68,8 @@ private structure World where
   /-- Unread server output, one packet each. -/
   output : Array ByteArray := #[]
   sent : Array ByteArray := #[]
+  /-- The most segments that the host had at any time. -/
+  most : Nat := 0
   shared : Nat := 0
   chunks : Nat := 0
   detached : Nat := 0
@@ -131,7 +135,7 @@ private def World.request (s : World) (b : ByteArray) (handed : Option UInt32) :
       let bytes ← s.memory.lookup p.segment
       let t ← s.draw p.drawable p.x p.y p.width p.height bytes
       let event := (⟨#[65,0,lo,hi]⟩ : ByteArray) ++ Shm.Completion.body ext ⟨p.drawable,p.segment,0⟩
-      return {t.say event with
+      return {if s.policy.completes then t.say event else t with
         shared := s.shared + 1,inFlight := (n,p.segment,bytes) :: s.inFlight}
   | _ => return s
 
@@ -158,6 +162,7 @@ private def World.flush (s : World) (o : X11.Multi.Output Nat Nat) (setup : Bool
     guard (pos < stop)
     if let some x := block then
       s := {s with memory := (x.segment,⟨Array.replicate x.size 0⟩) :: s.memory.filter (·.1 != x.segment)}
+      s := {s with most := max s.most s.memory.length}
     s ← s.requests (o.display.extract pos stop) (block.map (·.segment))
     pos := stop
     if pos == o.display.size then return s
@@ -192,7 +197,7 @@ private def World.settle (s : World) : Option World := do
   for _ in [:200] do
     if s.output.isEmpty || s.exit.isSome then return s
     let bytes := s.output.foldl (· ++ ·) .empty
-    s ← World.input {s with output := #[],inFlight := []} (.display bytes)
+    s ← World.input {s with output := #[],inFlight := if s.policy.completes then [] else s.inFlight} (.display bytes)
   none
 
 private abbrev Fonts := LayoutFonts lim
@@ -306,6 +311,19 @@ private def resizing (fonts : Fonts) : Option Unit := do
   guard (t.chunks == s.chunks && t.shared == s.shared + 4)
   let t ← quit t
   guard (t.mapped.isEmpty && t.memory.isEmpty)
+
+/-- Twelve sizes of one window with six frames each. A server that never says that it has read a segment
+gets each first picture through one and all later ones by PutImage. The host has two segments for each window
+at any time, as with a server that answers, and gives all of them back at the end. -/
+private def silent (fonts : Fonts) (completes : Bool) : Option World := do
+  let mut s ← (← opening fonts {completes}).frames 1 8
+  for i in [:12] do
+    s ← (← s.resize (30+i) 30).settle
+    s ← s.frames (9+6*i) 6
+    guard (s.memory.length == 4 && s.mapped.length == 4)
+  s ← quit s
+  guard (s.most == 4 && s.memory.isEmpty && s.mapped.isEmpty)
+  return s
 
 /-- A failed copy and a refused put cost one repaint each and end the sharing. -/
 private def failures (fonts : Fonts) : Option Unit := do
@@ -456,10 +474,14 @@ def suite : Suite where
     let b ← expect "off, no extension and refused attach send the reference" (fallback fonts).isSome
     let c ← expect "all segments busy, completions late and reordered" (busy fonts).isSome
     let d ← expect "resize while the server reads" (resizing fonts).isSome
+    let i ← expect "completions that never come" (Option.isSome do
+      let quiet ← silent fonts false
+      let usual ← silent fonts true
+      guard (quiet.shared == 28 && quiet.inFlight.length == 28 && usual.shared > 100))
     let e ← expect "failed copy and refused put" (failures fonts).isSome
     let f ← expect "an unrelated error still closes" (foreign fonts).isSome
     let g ← Kit.check "random schedules" (.listOf 40 (.nat 999)) (script fonts) 40
     let h ← refusals fonts
-    return a+b+c+d+e+f+g+h
+    return a+b+c+d+e+f+g+h+i
 
 end Tests.X11.ShmLoop

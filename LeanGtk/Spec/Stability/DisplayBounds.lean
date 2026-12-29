@@ -1,4 +1,4 @@
-import LeanGtk.Backend.X11.RandRCaller
+import LeanGtk.Backend.X11.Segments
 import LeanGtk.Backend.X11.Host
 
 /-! # What waits for the X11 display (Plan.md §4.1 S-7, review/PLAN.md §7b)
@@ -132,5 +132,40 @@ def partial_write_reads : Prop :=
     (out : Output μ ε) (jobs : Bool) (time : Instant), s.off < out.display.size →
     (s.plan x out jobs time).readLimit = 0 ∨
       (s.plan x out jobs time).readLimit + x.buffered + s.buf.size ≤ Limits.default.displayReply
+
+/-- PRIMARY SPEC
+S-7, B-8. The segments of shared memory that the host has after any finite run of the X11 loop, from every
+start, each belong to a window of the connection. These windows have at most two segments for each one that
+is not closing, so the host has no more than that, however often windows were resized or closed and
+whether or not the server ever answered. Before there is a connection the host has none. A run
+that was stopped is not meant: then the host drops all of them. -/
+def shared_memory_bounded : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : State σ μ ε ρ lim) (held : List UInt32),
+    Kept.Opened s → Segments.Holding s held t → t.halted = false →
+    (t.session = none → held = []) ∧
+    ∀ wire, t.session = some wire →
+      (∀ id ∈ held, id ∈ wire.segments) ∧
+      wire.segments.length ≤ 2*(wire.slots.filter fun w => !w.closing).length ∧
+      ∀ ids : List UInt32, ids.Nodup → (∀ id ∈ ids, id ∈ held) →
+        ids.length ≤ 2*(wire.slots.filter fun w => !w.closing).length
+
+/-- PRIMARY SPEC
+S-7, B-8. One step asks the host for at most two segments. Together they have at most four bytes for
+each pixel of a square with the largest side. -/
+def shared_memory_step : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : State σ μ ε ρ lim) i (out : Output μ ε),
+    step s i = .ok (t,out) →
+    out.attach.length ≤ 2 ∧ (out.attach.map (·.size)).sum ≤ 4*lim.side*lim.side
+
+/-- PRIMARY SPEC
+S-7, B-8. A completion that never comes stops no frame. While the server has every segment of a window, no
+frame of it is planned for them. A frame without a plan goes to the ordinary requests in the same step, with
+all its rectangles, and nothing waits for the server. -/
+def shared_memory_unanswered : Prop :=
+  ∀ (lim : Limits),
+    (∀ (share : Shm.Share lim) (pool : Shm.Pool lim) target ops, share.pool = some pool →
+      (∀ slot ∈ pool.slots, slot.phase ≠ .free) → share.plan target ops = none) ∧
+    ∀ (s t : MultiSession.State lim) o ops, s.prepare o ops = .ok (t,none) →
+      ∃ u : MultiSession.State lim, u.slots = s.slots ∧ u.present o ops = .ok t
 
 end LeanGtk.Spec
