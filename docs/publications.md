@@ -168,18 +168,23 @@ The dwell reduces this risk for secure buttons only. The start of the dwell is t
 | Real run relations | `Windows.History.Run` in [App/History](../LeanGtk/App/History.lean), `Runtime.History.Run` in [App/SingleHistory](../LeanGtk/App/SingleHistory.lean), `embed_history` in [App/EmbedHistory](../LeanGtk/App/EmbedHistory.lean), and the backend histories |
 | Which lifetime a stored window has | `Born`, `Selected.stored`, `Selected.departure`, `Selected.failed_paint`, `publication_history` in [App/HistoryOwners](../LeanGtk/App/HistoryOwners.lean) |
 
+### Closed since this inventory was written
+
+Rows 6a.init to 6c.press are proved, in `Spec/Security/PresentedInput.lean`:
+
+* The root, scale and session of each stored window are those of its last successful publication, over whole runs.
+* A fresh hit finds the front target of that tree.
+* The gate is the replay of the expected samples and resets (`gate_from_presentations`, `gate_from_presentations_hosts`, `gate_fast_paths`).
+* A press on a protected target has an uninterrupted rest behind it (`secure_press_reachable`, `secure_press_reachable_single`), and valid presses pass (`secure_press_exact`).
+
+The rest is counted on the input clock of the window. [embedding.md](embedding.md) requires a fresh reading before each pointer event.
+
 ### Open
 
-1. **Root under ordinary input.** `Route.lean` has the needed facts only as private lemmas (`Kept`, `Tame`). There is no public
-   theorem that `native` or `batch` preserves the root.
-2. Root, session and gate on turns that do not publish, on failures and on continuations.
-3. Root, session and gate across `Between`. `Between.keeps` covers the serial, clock, roster and activation ledgers only.
-4. The session in `WindowFrame`. `publish_snapshot` states it, but `WindowFrame` has no such field, and it is the evidence for window sets.
-5. Any statement over a whole run. This is the missing part of H-1 in the [property map](property-map.md).
-6. The gate as a replay of real events. This is the missing part of H-8.
-7. The private Wayland pointer path and the native staging of §2.5.
-8. The restart of the delay after merged input on macOS. It is tested only (`suite mac.loop`).
-9. Physical display. This stays a trust boundary.
+1. That a run which publishes a view exists is tested only (row 6a.exists).
+2. What happens to a grab after the press (row 6b.grab).
+3. The private Wayland pointer path, the native staging of §2.5 and the restart of the delay after merged input on macOS (row 6.native).
+4. Physical display. This stays a trust boundary.
 
 ## 5 · Proposed witness and statements
 
