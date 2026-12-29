@@ -3768,6 +3768,12 @@ theorem perform_dispatch (ops : Ops m μ ε ρ τ δ) (s : State σ μ ε ρ τ 
     case mutate op _ => cases op <;> rfl
     case close place _ => cases place <;> rfl
 
+/-- Identify the endpoint and job cancellation action obtained from
+the saved state without exporting its private handles as data. -/
+def State.CleanupArgs (s : State σ μ ε ρ τ δ lim) (ops : Ops m μ ε ρ τ δ)
+    (endpoint : δ) (jobs : m Unit) : Prop :=
+  s.endpoint = some endpoint ∧ jobs = s.jobs.cleanup ops.jobs
+
 /-- The driver retains the calm state while an action is running.
 Removing the transfer buffers leaves exactly the same cleanup action. -/
 theorem cleanup_calm [MonadFinally m] (ops : Ops m μ ε ρ τ δ) (s : State σ μ ε ρ τ δ lim) :
