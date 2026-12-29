@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 68 (its workers started during wave 67) — 9c.launch (wt, v67-launch, finished, to be merged); 9c.test by a new worker (wt, v67-attack); 7c.rec.view, 7c.rec.frame and 7c.rec.raster (wt, v67-recursion); 7b.lists and 7b.wl (wt, v67-lists)
+Wave 68 (its workers started during wave 67) — 9c.launch (done, merged); 9c.test by a new worker (wt, v67-attack); 7c.rec.view, 7c.rec.frame and 7c.rec.raster (wt, v67-recursion); 7b.lists and 7b.wl (wt, v67-lists)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -541,7 +541,7 @@ systems. Record what was skipped. Reject a report that substitutes another execu
 | 9b.shim | Restrict shim representation, verify native sizes, cleanup, interruptions and error translation. Update inventory and sanitizer coverage | 9b | Driver/Run,c/,docs/shims.md | wt | done (2026-12-29) |
 | 9b.test | Reject unapproved caller and bad arguments to approved operation and exercise successful request | 9b.shim | scripts/test-hygiene.sh,Tests/Backend/NativeRequest | wt | done (2026-12-29) |
 | 9c | Specify exact Linux sandbox, residual display/delegation powers, OS assumptions and device versus supplied picture distinction | 9a, 1b.driver | docs/restricted-linux.md | new | done (2026-12-29) |
-| 9c.launch | Enforce before app code, retain startup and display, deny devices, inherited/received handles, brokers, delegation and unauthorized exec. Abort failed setup | 9c, 9b.shim, 8a.RandR.caller, 8a.XSettings.caller | scripts/restricted-hello.sh,c/,Driver/Posix,Driver/Run,scripts/envscan.lean,lakefile.lean | wt | doing (2026-12-29) |
+| 9c.launch | Enforce before app code, retain startup and display, deny devices, inherited/received handles, brokers, delegation and unauthorized exec. Abort failed setup | 9c, 9b.shim, 8a.RandR.caller, 8a.XSettings.caller | scripts/restricted-hello.sh,c/,Driver/Posix,Driver/Run,scripts/envscan.lean,lakefile.lean | wt | done (2026-12-29) |
 | 9c.test | Run §9 isolated fake device, mock broker and allowed controls, startup/render, policy failure, handle cleanup, interruption and exit | 9c.launch | scripts/test-restricted.sh,Tests/Backend/Restricted | wt | doing (2026-12-29) |
 | 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | todo |
 | 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
@@ -752,6 +752,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * The capability scan approves foreign functions by Lean name and not by C symbol.
 * `admit` cannot be a definition name: the source scan forbids it as a tactic.
 * In a theorem statement `match` captures hypotheses that depend on it: use `(generalizing := false)`.
+* Make a Landlock rule from the descriptor that was hashed and not from the path: a file that takes the name later has no rule.
+* A seccomp user-notification filter can fail any single step of an unmodified program.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -804,6 +806,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — A turn of an embedded or headless session can now be refused by the limits (7b.embed). So five statements of milestones 1 to 3 got this one case, stated exactly by `Session.verdict` or `Headless.Refusal`: `embedded_handoff_history`, `headless_exhaustion_history`, `embedded_footprint`, `embed_field_paste_reply` and `embed_restricted_refused`. `restricted_paste_denied` says now that pastes of closed windows are dropped while commands wait. Reviewed, nothing else in them changed. `Embed.start` keeps its type and does not check: `startChecked` does.
 * 2026-12-29 — Repaired: pastes into text fields of closed windows stayed as long as any command waited, without a limit. The scoped clipboard start runs the same code but `field_pastes_bounded` does not cover it.
 * 2026-12-29 — Excluded from 7b.total by name: the size of a model, its messages, effects and captured values, threads that run on after a cancel, native memory, transcripts of Headless, and the older X11 backend for one window.
+* 2026-12-29 — The sandbox runs a program of its own, `sealed-hello`; `restricted-hello` is unchanged and nowhere called sandboxed. Launcher and seal are 365 new lines of C, for which the plan has no size budget (docs/shims.md). aarch64 Linux only, every other system refuses. That a pinned file is not written to in place after its hash is assumed. 9c.pin has to record `lgtk_pins.h` too, because each build changes the hashes.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.

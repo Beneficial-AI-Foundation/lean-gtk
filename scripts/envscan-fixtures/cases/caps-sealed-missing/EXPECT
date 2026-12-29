@@ -1,0 +1,3 @@
+envscan
+--caps --olean-dir @OUT@ --demo SealedHello
+SealedHello: does not reach LeanGtk.Driver.Posix.sealDisplay

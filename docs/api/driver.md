@@ -34,6 +34,18 @@ Launch with a fixed application profile on Linux X11. Use bundled fonts
 and set `sharedMemory := false`. By default every clipboard transfer needs its own grant.
 See `Driver.runRestricted` for host grants, for `access` and for `native`.
 
+### `App.runSealed`
+
+```lean
+def App.runSealed {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config) (arguments : List String)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    : IO UInt32
+```
+
+Launch as `App.runRestricted` does, in the sandbox of docs/restricted-linux.md. `arguments` are those of the
+program, which `c/lgtk_launch.c` wrote. See `Driver.runSealed`.
+
 ## LeanGtk.Driver.Run
 
 Defined in [LeanGtk/Driver/Run.lean](../../LeanGtk/Driver/Run.lean).
@@ -115,6 +127,30 @@ as for an ordinary program. An unsupported grant
 fails before display setup. The restriction
 covers application requests. The host and its native calls require separate
 deployment controls.
+
+### `Driver.sealedArguments`
+
+```lean
+def Driver.sealedArguments : List String → Result (Nat × String)
+```
+
+What `c/lgtk_launch.c` hands to the program: the number of the display and the path of the authority file.
+
+### `Driver.runSealed`
+
+```lean
+def Driver.runSealed {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config) (number : Nat) (authority : String)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    : IO Driver.Stats
+```
+
+Run a restricted application in the sandbox of docs/restricted-linux.md, on Linux X11. The program has to be
+started by `c/lgtk_launch.c`. In any other process this throws before the first use of `p`, and so it does if any
+part of the sandbox is missing.
+
+The grant has exactly the display and the authority file that are given here. What the settings and the
+environment name must be the same two, or the start is refused. The rest is as for `runRestricted`.
 
 ### `Driver.runWithBus`
 

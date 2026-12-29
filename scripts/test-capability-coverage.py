@@ -169,10 +169,10 @@ REVIEWED = (
     ("Backend/Posix", "WriteReport ClaimReport",
      "9f0b6a6e99b00190d8858ce819f362d82a55e9f2ffc6f89241621272f41ccbb4"),
     ("Driver/Posix", "WritePlan writePlan Socket.withFd Socket.writeChecked report Socket.writeReported "
-     "Socket.writeGuarded openPlanned connect withDisplay",
-     "6994e3659a0472ebfa7ed7a43fdd29c580e30de1c847883a0a264cffe67d21ec"),
-    ("Driver/Run", "operations target checkTarget runRestricted",
-     "41057ca142119078ee07c0e999db83e7971acec48371e5c260066760958cf21e"),
+     "Socket.writeGuarded openPlanned connect withDisplay withSealedDisplay",
+     "12e7b4b286851474f5353a0e9183d45494d1497ebc262ea748d6e31d285aa2f7"),
+    ("Driver/Run", "operationsWith operations target checkTarget runRestricted sealedOperations sealedArguments runSealed",
+     "bac10df58120f9095a9ad3e69174744693583d7fc7da272e9063cb6ca6aaeb94"),
 )
 
 # Also catch a new helper calling one of these operations in a previously
@@ -253,9 +253,10 @@ def check_reviews():
             "Driver/Display": ("limits.check .displayReply buf.size", "| false, .noFileOrDirectory .. => pure none"),
             "Backend/Posix": ("offset + count ≤ data.size",),
             "Driver/Run": ("match checkTarget target adapter with", "profile p cfg access native",
-                           "display := Posix.withDisplay",
+                           "operationsWith Posix.withDisplay withOptionalBus", "operationsWith Posix.withSealedDisplay",
+                           "⟨.only number,.only authority⟩",
                            "PlatformCapability.checkHelloTarget adapter with"),
-            "Driver/Posix": ("if allowed : check t then", "off + count ≤ data.size", "openDisplay d.number"),
+            "Driver/Posix": ("if allowed : check t then", "off + count ≤ data.size", "openDisplay d.number", "sealDisplay d.number"),
         }
         for needle in controls.get(module, ()):
             if needle not in text:

@@ -491,7 +491,8 @@ def startupRoots (isProject : Name → Bool) (env : Environment) : Array Name :=
 
 /-- Foreign names confined to the local transport module. -/
 def transport : List Name := [
-  `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.openDisplay, `LeanGtk.Driver.Posix.openPair, `LeanGtk.Driver.Posix.closeFd,
+  `LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.openDisplay, `LeanGtk.Driver.Posix.sealDisplay,
+  `LeanGtk.Driver.Posix.openPair, `LeanGtk.Driver.Posix.closeFd,
   `LeanGtk.Driver.Posix.recv, `LeanGtk.Driver.Posix.send,
   `LeanGtk.Driver.Posix.waitFd, `LeanGtk.Driver.Posix.waitFine, `LeanGtk.Driver.Posix.waitFine3,
   `LeanGtk.Driver.Posix.now,
@@ -537,6 +538,21 @@ def grant (m n : Name) : Bool :=
   | `LeanGtk.Driver.Assets => n == `LeanGtk.Driver.FontAsset.linkedBytes
   | _ => false
 
+/-- The programs for the sandbox of docs/restricted-linux.md. -/
+def sealedRoots : List Name := [`SealedHello]
+
+/-- Every other way to a socket or to shared memory. -/
+def unsealed : List Name := [`LeanGtk.Driver.Posix.openFd, `LeanGtk.Driver.Posix.openDisplay,
+  `LeanGtk.Driver.Posix.openPair, `LeanGtk.Driver.Shm.openSegment, `LeanGtk.Driver.Wayland.connect]
+
+/-- A sealed program gets its display from the function that seals the process, and no code that it can reach
+gets one in another way. The rule is about any program that reaches that function, and a sealed root must. -/
+def sealing (exe : Name) (reached : List Name) : List String :=
+  if reached.contains `LeanGtk.Driver.Posix.sealDisplay then
+    (unsealed.filter reached.contains).map fun n => s!"{exe}: is sealed and also reaches {n}"
+  else if sealedRoots.contains exe then [s!"{exe}: does not reach LeanGtk.Driver.Posix.sealDisplay"]
+  else []
+
 /-- Only the benchmark root can time these scene functions or print samples. -/
 private def benchGrant (caller target : Name) : Bool :=
   match caller with
@@ -572,6 +588,8 @@ def scan (cfg : Config) (modules : List Name) (exe : Option Name) (strict : Bool
   let g := graphOf isProject env roots
   let bad := taint isProject g
   let mut vs : Array String := #[]
+  if let some e := exe then
+    vs := vs ++ sealing e (g.toList.map fun (n, _) => (privateToUserName? n).getD n)
   for (n, nd) in g do
     unless isProject nd.module do continue
     let driver := under cfg.driver nd.module

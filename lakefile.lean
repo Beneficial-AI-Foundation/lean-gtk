@@ -135,6 +135,14 @@ target windowsSound pkg : FilePath := do
   | some cc => buildO out job #[] windowFlags cc
   | none => buildO out job (← shimWeakArgs) (shimArgs ++ #["-DLGTK_WIN_NONE"]) (← shimCc) getLeanTrace
 
+/-- The second stage of the sandbox (docs/restricted-linux.md). A refusal on every other system. -/
+target sealedDisplay pkg : FilePath := do
+  let dir := pkg.dir / "c"
+  let src ← inputTextFile (dir / "lgtk_seal.c")
+  let header ← inputTextFile (dir / "lgtk_seal.h")
+  buildO (pkg.buildDir / "c" / "lgtk_seal.o") (src.zipWith (fun path _ => path) header)
+    (← shimWeakArgs) shimArgs (← shimCc) getLeanTrace
+
 /-- Memory shared with a local X server. Compiles to refusals where that is unsupported. -/
 target x11Shm pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "c" / "lgtk_shm.c")
@@ -161,9 +169,9 @@ target waylandLean pkg : FilePath :=
 lean_lib LeanGtk where
   globs := #[.andSubmodules `LeanGtk]
   moreLinkObjs := if System.Platform.isLinux then
-    #[fontAssets, posixSocket, x11Shm, waylandTransport, waylandLean, windowsLean, windowsSoundLean]
-    else if System.Platform.isWindows then #[fontAssets, windowsPosix, windowsLean, windowsWindow, windowsAccess, windowsSoundLean, windowsSound]
-    else #[fontAssets, posixSocket, x11Shm, windowsLean, windowsSoundLean]
+    #[fontAssets, posixSocket, sealedDisplay, x11Shm, waylandTransport, waylandLean, windowsLean, windowsSoundLean]
+    else if System.Platform.isWindows then #[fontAssets, windowsPosix, sealedDisplay, windowsLean, windowsWindow, windowsAccess, windowsSoundLean, windowsSound]
+    else #[fontAssets, posixSocket, sealedDisplay, x11Shm, windowsLean, windowsSoundLean]
   moreLinkArgs := if System.Platform.isLinux then #["-pthread"]
     else if System.Platform.isWindows then #["-lgdi32", "-luser32", "-lshell32", "-lole32", "-ladvapi32"] else #[]
 
@@ -184,6 +192,13 @@ lean_exe «demo-hello» where
 lean_exe «restricted-hello» where
   srcDir := "apps"
   root := `RestrictedHello
+
+/-- The same greeting for the sandbox of docs/restricted-linux.md. It refuses to start by itself:
+`scripts/restricted-hello.sh` builds the launcher and starts it. -/
+@[default_target]
+lean_exe «sealed-hello» where
+  srcDir := "apps"
+  root := `SealedHello
 
 /-- Animated 256×240 buffer with measured client submissions per second. -/
 lean_exe «demo-pixels» where

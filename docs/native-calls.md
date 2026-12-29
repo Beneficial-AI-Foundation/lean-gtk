@@ -73,6 +73,7 @@ connection, and the restricted start, scoped or by class.
 |---|---|
 | `run`, `runWithBus`, `runWithPortals`, `runWithIBus` | `Grant.ordinary`: every local display, every file |
 | `runRestricted`, scoped or `.classOnly` | the argument `native`, by default `Grant.ordinary` |
+| `runSealed`, for `sealed-hello` in the [sandbox](restricted-linux.md) | `⟨.only number, .only file⟩`, from the arguments that the launcher writes |
 | `Posix.connect`, `Posix.withSocket`, `Driver.credentials` (tests and tools) | `Grant.ordinary` |
 
 **Not decided by it**, so each still rests on the review of its caller below:
@@ -89,12 +90,11 @@ tactic `constructor` and a structure that extends the type, so `scripts/envscan.
 outside `Tests` that uses a private constructor of another module. A `Request` made that way would still have to
 prove that its grant has the display and the file.
 
-The scan of the driver confines the foreign function to `Driver.Posix`, by its Lean name and not by the C symbol. It does
-not say which grant a caller
-chooses: a module of the driver can ask with `Grant.ordinary`.
+The scan of the driver confines the foreign function to `Driver.Posix`, by its Lean name and not by the C symbol. It
+does not say which grant a caller chooses: a module of the driver can ask with `Grant.ordinary`.
 
-The symbol table above is that of the older artifact. A build of today also exports `lgtk_connect_display`, and
-Hello no longer calls `lgtk_connect`.
+The symbol table above is that of the older artifact. A build of today also exports `lgtk_connect_display` and
+`lgtk_seal_display`, and Hello no longer calls `lgtk_connect`.
 
 ## Startup grants and non-shim actions
 
@@ -118,6 +118,7 @@ and [Linux operations](../c/lgtk_posix.c).
 |---|---|---|
 | font_bytes | [Assets](../LeanGtk/Driver/Assets.lean), FontAsset.bytes via startupFonts, six linked face indices 0–5 | [Copy](../c/lgtk_assets.c) into a Lean-owned array. Invalid index returns empty. Bundled font parsing is checked in Lean. No file handle. |
 | connect_display | XHost.acquire → Posix.withDisplay → openPlanned → openDisplay, only for a `DisplayConnect` of a checked plan. The argument is the display number as UInt32. | C adds the fixed path /tmp/.X11-unix/X, the decimal number and one NUL. AF_UNIX stream, nonblocking and close-on-exec. Close on failed connect, also after EINTR, which is not repeated. Return owned fd on success. The identity of the peer requires an independent control. |
+| seal_display | Not called by Hello. `sealed-hello`: XHost.acquire → Posix.withSealedDisplay → sealDisplay, in the place of connect_display and with the same argument. | [Check](../c/lgtk_seal.c) that descriptor 3 is connected to this display and that the launcher's rules hold, set the second filter for all threads, return 3. Any failure throws and gives no descriptor. It opens nothing. A refusal on every system but aarch64 Linux. |
 | connect | Not called by Hello. Posix.withBus, withOptionalBus and withSoundServer → openLocal → openFd, with the bytes of [socketName](../LeanGtk/Backend/Posix.lean). | As connect_display, but C accepts every address within sun_path. Reject empty or overlong name. |
 | close | Posix.Socket.close → closeFd on a live owned fd | Set closed before close. Surface failure without retry on a possibly reused number. withDisplay closes in finally. |
 | clock | Posix.now via Run.operations.clock | CLOCK_MONOTONIC in nanoseconds via UInt64. Throw on clock failure. No handle retained. |
@@ -149,11 +150,13 @@ shims were absent from the exported lgtk set of this artifact.
 ## Controls still required
 
 * 9b binds the display number and the authority path to an external grant, see above.
-  A launcher has to choose this grant, because the default pins nothing. Even a
+  The launcher of [the sandbox](restricted-linux.md) chooses it for `sealed-hello`. For the
+  other programs the default pins nothing. Even a
   correctly formatted path may resolve to a substituted peer or file.
 * The runtime opens two rings of `io_uring` before `main`, one with a kernel thread. Such a ring goes around a
   sandbox that is closed later, see [the specification of the sandbox](restricted-linux.md).
-* For 9c, record resolved loader and library identities, launcher, policy, executable,
+* The sandbox was built in row 9c.launch. Its attacks (9c.test) and its record (9c.pin) are open.
+* For 9c.pin, record resolved loader and library identities, launcher, policy, executable,
   configuration and environment. Check pre-main execution, inherited standard and
   extra handles, later descriptor acquisition, filesystem and device access, network
   and abstract sockets, brokers and child launch. Abort on setup failure. Socket

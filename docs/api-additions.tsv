@@ -16102,3 +16102,9 @@ LeanGtk.Spec.Stability.WindowBounds	LeanGtk.Spec.embed_step_admission
 LeanGtk.Spec.Stability.WindowBounds	LeanGtk.Spec.field_pastes_bounded
 LeanGtk.Spec.Stability.WindowBounds	LeanGtk.Spec.headless_admission
 LeanGtk.Spec.Stability.WindowBounds	LeanGtk.Spec.headless_backlog_bounded
+LeanGtk.Driver.App	LeanGtk.App.runSealed
+LeanGtk.Driver.Posix	LeanGtk.Driver.Posix.withSealedDisplay
+LeanGtk.Driver.Run	LeanGtk.Driver.runSealed
+LeanGtk.Driver.Run	LeanGtk.Driver.runSealed_x11
+LeanGtk.Driver.Run	LeanGtk.Driver.sealedArguments
+LeanGtk.Driver.Run	LeanGtk.Driver.sealedOperations_acquire

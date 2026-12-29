@@ -1,0 +1,4 @@
+envscan-pass
+--caps --olean-dir @OUT@ --exe FxSealed
+capscan FxSealed: 
+, 0 violation(s)
