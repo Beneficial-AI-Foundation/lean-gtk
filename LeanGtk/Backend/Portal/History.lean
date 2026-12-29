@@ -444,4 +444,60 @@ theorem Connection.disconnect (run : Connection address caller s calls) (answer 
     have shown := Option.mem_toList.mp hit
     exact ⟨w.job,run.origins.shown w shown,.inr ⟨w,shown,rfl,rfl⟩⟩
 
+/-! ## Observed methods in an initialized connection -/
+
+/-- Recover the exact prefix before any recorded application callback.
+The split uses its position even when callbacks repeat. -/
+theorem Connection.before {pre post : List (Callback σ μ ε lim)} {call : Callback σ μ ε lim}
+    (run : Connection address caller s calls) (split : calls = pre ++ call :: post) :
+    Connection address caller call.before pre ∧ call.before.application call.input = .ok call.result := by
+  induction run generalizing post with
+  | startup => simp at split
+  | issued _ _ _ ih | receive _ _ ih => exact ih split
+  | application prior ok ih =>
+    rw [← List.reverse_reverse post] at split
+    cases rev : post.reverse with
+    | nil =>
+      rw [rev,List.reverse_nil,List.append_singleton_inj] at split
+      obtain ⟨rfl,rfl⟩ := split
+      exact ⟨prior,ok⟩
+    | cons last rest =>
+      rw [rev,List.reverse_cons,← List.cons_append,← List.append_assoc,List.append_singleton_inj] at split
+      exact ih split.1
+
+/-- Every application decision outside a protected write is exclusively
+control traffic. Receives, startup and farewell have separate unconditional
+allowlist proofs and disconnection only returns completions. -/
+theorem Connection.controls (run : Connection address caller s calls)
+    (call : Callback σ μ ε lim) (mem : call ∈ calls) :
+    Controls call.result.commands ↔ call.result.model.callPending = false := by
+  obtain ⟨_,_,split⟩ := List.append_of_mem mem
+  exact call.before.application_controls _ _ (run.before split).2
+
+/-- Start from a privileged method in any actual application batch. The
+exact job was already accepted in this connection before the check. The
+checked receipt, command, payload and batch agree at that position. -/
+theorem Connection.observed_method {pre post : List (Callback σ μ ε lim)}
+    {call : Callback σ μ ε lim} (run : Connection address caller s calls)
+    (split : calls = pre ++ call :: post) {tag : UInt32} {methodCall : DBus.Client.Call}
+    (sent : DBus.Pump.Command.send tag (.call methodCall) ∈ call.result.commands)
+    (privileged : PrivilegedMethod methodCall) :
+    ∃ windows now j w req, Origin pre j ∧ call.input = .check windows now ∧
+      call.before.job = some j ∧ live windows j.owner = some w ∧
+      Commands.prepare lim (ledger windows now w) j.peer j.receipt = .ok req ∧
+      j.receipt.command = Cmd.guarded req.token req.operation ∧
+      j.receipt.request = .privileged req.token req.operation ∧
+      (ledger windows now w).accepts lim req.token = true ∧ req.Matches lim j.peer ∧
+      methodCall = method req.payload ∧
+      call.result.commands = #[.send tag (.call methodCall)] ∧
+      call.result.model.job = some j ∧ call.result.model.pending? = some req.payload ∧
+      call.result.model.firstByte windows now = true := by
+  obtain ⟨prior,ok⟩ := run.before split
+  obtain ⟨windows,now,j,w,req,checked,job,found,prepared,batch,methodEq,next,payload,first⟩ :=
+    call.before.application_method _ _ ok _ _ sent privileged
+  obtain ⟨request,executed,matched⟩ := Commands.prepare_ok _ _ _ _ _ prepared
+  obtain ⟨cmd,accepted⟩ := Cmd.execute_checked _ _ _ _ _ executed
+  exact ⟨windows,now,j,w,req,prior.origins.job j job,checked,job,found,prepared,cmd,request,
+    accepted,matched,methodEq,batch,next,payload,first⟩
+
 end LeanGtk.Portal.Dispatch.History
