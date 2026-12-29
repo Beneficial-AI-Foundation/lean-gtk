@@ -1,3 +1,4 @@
+import LeanGtk
 import LeanGtk.A11y.Actions
 import LeanGtk.A11y.Fast.Diff
 import LeanGtk.A11y.Roles
@@ -11,12 +12,74 @@ import LeanGtk.Anim.Spring
 import LeanGtk.Anim.Timeline
 import LeanGtk.Anim.Transaction
 import LeanGtk.Anim.Transition
+import LeanGtk.App.Activation
+import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Animation
+import LeanGtk.App.Appearance
+import LeanGtk.App.Arrivals
+import LeanGtk.App.Audio
+import LeanGtk.App.Capabilities
+import LeanGtk.App.CapabilityPolicy
+import LeanGtk.App.Clipboard
+import LeanGtk.App.ClipboardPermissions
+import LeanGtk.App.Cmd
+import LeanGtk.App.Commands
 import LeanGtk.App.ControlState
+import LeanGtk.App.Deliveries
+import LeanGtk.App.Embed
+import LeanGtk.App.EmbedHistory
+import LeanGtk.App.Fast.Accessibility
 import LeanGtk.App.Fast.Blit
+import LeanGtk.App.Fast.Frame
+import LeanGtk.App.Fast.Input
+import LeanGtk.App.Fast.Latency
+import LeanGtk.App.Fast.LayerFrame
+import LeanGtk.App.Fast.Reuse
+import LeanGtk.App.Fast.Scroll
+import LeanGtk.App.Fast.Surface
+import LeanGtk.App.Fast.Update
+import LeanGtk.App.Fast.Vsync
+import LeanGtk.App.Field
+import LeanGtk.App.Frame
+import LeanGtk.App.Fs
+import LeanGtk.App.GameLoop
+import LeanGtk.App.Hello
+import LeanGtk.App.History
+import LeanGtk.App.HistoryAdmission
+import LeanGtk.App.HistoryFresh
+import LeanGtk.App.HistoryInput
+import LeanGtk.App.HistoryIssue
+import LeanGtk.App.HistoryLedger
+import LeanGtk.App.HistoryOwners
+import LeanGtk.App.HistoryReplay
+import LeanGtk.App.HistoryUnique
+import LeanGtk.App.Host
+import LeanGtk.App.MenuCommands
+import LeanGtk.App.NativeHistory
+import LeanGtk.App.NativePastes
+import LeanGtk.App.NesShell
+import LeanGtk.App.PdfShell
+import LeanGtk.App.Program
+import LeanGtk.App.Publication
+import LeanGtk.App.Queue
+import LeanGtk.App.Restricted
+import LeanGtk.App.Route
 import LeanGtk.App.Runtime
+import LeanGtk.App.Samples
+import LeanGtk.App.Scene
+import LeanGtk.App.Scheduler
+import LeanGtk.App.ScopedHistory
+import LeanGtk.App.ScopedPresented
 import LeanGtk.App.ScrollMotion
+import LeanGtk.App.SingleHistory
 import LeanGtk.App.Snapshot
+import LeanGtk.App.SoundBoard
+import LeanGtk.App.Storage
+import LeanGtk.App.Stored
+import LeanGtk.App.Sub
+import LeanGtk.App.Tasks
+import LeanGtk.App.WindowRoster
+import LeanGtk.App.Windows
 import LeanGtk.Audio.Clip
 import LeanGtk.Audio.Convert
 import LeanGtk.Audio.Fast.All
@@ -53,11 +116,16 @@ import LeanGtk.Backend.DBus.Wire.Frame
 import LeanGtk.Backend.DBus.Wire.Message
 import LeanGtk.Backend.DBus.Wire.Signature
 import LeanGtk.Backend.DBus.Wire.Value
+import LeanGtk.Backend.Headless
+import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.IBus.Adapter
 import LeanGtk.Backend.IBus.History
 import LeanGtk.Backend.IBus.Service
 import LeanGtk.Backend.IBus.Wire
 import LeanGtk.Backend.IBus.Work
+import LeanGtk.Backend.Interface
+import LeanGtk.Backend.Jobs
+import LeanGtk.Backend.LateQueue
 import LeanGtk.Backend.Mac.Ax
 import LeanGtk.Backend.Mac.AxWork
 import LeanGtk.Backend.Mac.Backend
@@ -80,6 +148,7 @@ import LeanGtk.Backend.Mac.Service
 import LeanGtk.Backend.Mac.ServiceWork
 import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Mac.TransferHistory
+import LeanGtk.Backend.PlatformCapabilities
 import LeanGtk.Backend.Portal.Appearance
 import LeanGtk.Backend.Portal.Commands
 import LeanGtk.Backend.Portal.Dispatch
@@ -89,6 +158,7 @@ import LeanGtk.Backend.Portal.Notify
 import LeanGtk.Backend.Portal.OpenUri
 import LeanGtk.Backend.Portal.PumpHistory
 import LeanGtk.Backend.Portal.Settings
+import LeanGtk.Backend.Posix
 import LeanGtk.Backend.Pulse.Address
 import LeanGtk.Backend.Pulse.Client
 import LeanGtk.Backend.Pulse.Loop
@@ -227,6 +297,7 @@ import LeanGtk.Core.PointerShape
 import LeanGtk.Core.Region
 import LeanGtk.Core.Scale
 import LeanGtk.Core.Storable
+import LeanGtk.Core.TreeWork
 import LeanGtk.Core.Utf16
 import LeanGtk.Core.Value
 import LeanGtk.Core.Walk
@@ -359,6 +430,9 @@ import LeanGtk.Style.Symbols
 import LeanGtk.Style.Theme
 import LeanGtk.Style.Tokens
 import LeanGtk.Style.Typography
+import LeanGtk.Test.Audio
+import LeanGtk.Test.Harness
+import LeanGtk.Test.Trace
 import LeanGtk.Text.Attributed
 import LeanGtk.Text.BidiLayout
 import LeanGtk.Text.BidiPaint
@@ -533,8 +607,10 @@ private inductive Bound where
   | levels
   /-- Compiled code runs a loop with the same result instead (`@[csimp]`). -/
   | replaced
-  /-- It occurs in statements and proofs only. -/
+  /-- It occurs in statements, proofs and tests only. No program that a user starts calls it. -/
   | statement
+  /-- A step of a test script, one call for each change that the script names. -/
+  | script
   /-- A hash table updates the bucket of one key, one call for each earlier key of the same bucket. The table has
   at most one key for each node of an accepted tree. -/
   | bucket
@@ -562,14 +638,21 @@ private inductive Bound where
   | few
   deriving Repr
 
-private def compare (area : String) (found : List String) (known : List (String × Bound)) : IO Nat := do
+/-- The name of an area, the modules that were read, the functions found in them, and what is known. -/
+private abbrev Area := String × List String × List String × List (String × Bound)
+
+/-- `area% "name" [A, B] known` reads the modules `A`, `A.…`, `B`, `B.…`. -/
+local macro "area% " name:str "[" roots:ident,* "]" known:term : term =>
+  `((($name,modulesRead% [$roots,*],(deepCalls% [$roots,*]).2,$known) : Area))
+
+private def compare : Area → IO Nat := fun (area,read,found,known) => do
   let names := known.map (·.1)
   let mut bad := 0
   for f in found do
     unless names.contains f do bad := bad + (← expect s!"{area}: {f} uses stack for each round" false)
   for f in names do
     unless found.contains f do bad := bad + (← expect s!"{area}: {f} is a loop now, or gone" false)
-  return bad + (← expect s!"{area}: something was read" (!found.isEmpty))
+  return bad + (← expect s!"{area}: something was read" (!read.isEmpty))
 
 /-- The reader finds each planted kind, and no loop. -/
 private def control : IO Nat := do
@@ -594,7 +677,7 @@ private def view : List (String × Bound) := [
   ("LocalState.visit",.levels),("Node.mapMessages",.replaced),("Node.overridesAt",.statement),
   ("Node.propagate",.replaced),("OutlineGroup.visit",.replaced),("Walk.fold",.replaced)]
 
-private def frame : List (String × Bound) := [
+private def tree : List (String × Bound) := [
   ("IncrementalPaint.sameDraw",.levels),("IncrementalPaint.sameList",.levels),("IncrementalPaint.visit",.levels),
   ("Keyed.atPathCounted",.statement),("Keyed.collect",.levels),("Keyed.resolve",.levels),
   ("Keyed.scanCounted",.statement),("LaidOut.buildPaint",.levels),("LaidOut.matchesTree",.levels),
@@ -604,9 +687,24 @@ private def frame : List (String × Bound) := [
   ("Node.mixed",.statement),("Node.overridesAt",.statement),("Node.propagate",.replaced),
   ("PaintedTree.compile",.levels),("PaintedTree.prepare",.levels),("Reconcile.atPath",.levels),
   ("Retained.buildAt",.levels),("Retained.count",.statement),("Retained.shape",.levels),
-  ("Runtime.needsCapture",.levels),("ScrollMotion.install",.levels),("Spans.layered",.levels),("Spans.run",.levels),
+  ("Spans.layered",.levels),("Spans.run",.levels),
   ("Transactions.collect",.levels),("Transactions.presented",.statement),("Transitions.entering",.levels),
-  ("Transitions.scan",.levels),("TreeArena.pack",.levels),("WindowAnimation.Controls.stage",.bucket)]
+  ("Transitions.scan",.levels),("TreeArena.pack",.levels)]
+
+private def app : List (String × Bound) := [
+  ("Latency.play",.statement),("Route.dealt",.statement),("Route.tellKeys",.replaced),
+  ("Runtime.needsCapture",.levels),("ScrollMotion.install",.levels),("Storage.Memory.run",.bucket),
+  ("Vsync.run",.statement),("Vsync.timerRun",.statement),("WindowAnimation.Controls.stage",.bucket),
+  ("WindowRoster.advance",.bucket),("Windows.Machine.restrain",.bucket),("Windows.absorb",.bucket)]
+
+private def events : List (String × Bound) := [
+  ("A11y.collect",.levels),("A11y.preorder",.statement),("Box.snap",.levels),("DebugPaint.visit",.levels),
+  ("HitTarget.chain",.statement),("HitTarget.collect",.levels),("HitTarget.gather",.statement),
+  ("HitTarget.paintOrder",.levels),("HitTarget.search",.statement),("KeyState.update",.bucket),
+  ("LayoutCheck.tree",.statement),("LayoutNode.count",.statement),("LayoutNode.prepare",.levels),
+  ("LayoutScratch.prepare",.levels),("Magnify.run",.statement),("Pointing.anywhere",.levels),
+  ("UITest.App.magnify",.script),("Validator.loopW",.statement),("mirror",.statement),
+  ("mirrorFrames",.statement)]
 
 private def raster : List (String × Bound) := [
   ("Clip.bounds",.levels),("Clip.cov",.levels),("Damage.nested",.levels),("Damage.same",.levels),
@@ -784,16 +882,15 @@ private def library : List (String × LibraryBound) := [
   ("Array.mapMUnsafe.map",.monad),("List.MergeSort.Internal.mergeSortTR₂.run",.halving),
   ("List.MergeSort.Internal.mergeSortTR₂.run'",.halving),("List.decidableBAll",.short),
   ("List.decidableBEx",.statement),("List.foldlM",.commands),("List.foldr",.statement),("List.instDecidablePairwise",.short),
-  ("List.mapM.loop",.monad),("Std.DHashMap.Internal.AssocList.foldlM",.bucket),
+  ("List.forIn'.loop",.monad),("List.mapM.loop",.monad),("Std.DHashMap.Internal.AssocList.foldlM",.bucket),
   ("Std.DHashMap.Internal.AssocList.replace",.bucket),("Std.DTreeMap.Internal.Impl.maxView",.halving),
   ("Std.DTreeMap.Internal.Impl.minView",.halving),
   ("Std.Format.spaceUptoLine",.message),("Std.Format.spaceUptoLine'",.message),("Subarray.mergeSort",.halving)]
 
 private def libraryUse : IO Nat := do
   let found := libraryCalls% [LeanGtk.Core,LeanGtk.Tree,LeanGtk.View,LeanGtk.Event,LeanGtk.Widgets,LeanGtk.Layout,
-    LeanGtk.Style,LeanGtk.Anim,LeanGtk.A11y,LeanGtk.Text,LeanGtk.Graphics,LeanGtk.Audio,LeanGtk.Backend.Pulse,
-    LeanGtk.Backend.Audio,LeanGtk.Backend.DBus,LeanGtk.Backend.IBus,LeanGtk.Backend.AtSpi,LeanGtk.Backend.Portal,
-    LeanGtk.Backend.X11,LeanGtk.Backend.Wayland,LeanGtk.Backend.Win,LeanGtk.Backend.Mac]
+    LeanGtk.Style,LeanGtk.Anim,LeanGtk.A11y,LeanGtk.Text,LeanGtk.Graphics,LeanGtk.Audio,LeanGtk.App,LeanGtk.Test,
+    LeanGtk.Backend]
   let planted := libraryCalls% [Tests.Kit.DeepControl]
   let names := library.map (·.1)
   let new := found.filter (!names.contains ·)
@@ -820,23 +917,55 @@ private def rounds : IO Nat := do
     bad := bad + (← expect s!"dash pattern {name}, half the rounds" ((walk (most / 2)).size < (walk most).size))
   return bad
 
+private def areas : List Area := [
+  area% "core" [LeanGtk.Core] core,
+  -- Both are functions of fonts. Nothing uses stack for a unit of a text.
+  area% "text" [LeanGtk.Text] text,
+  area% "view" [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Walk] view,
+  area% "tree" [LeanGtk.Tree] tree,
+  area% "app" [LeanGtk.App] app,
+  area% "layout and events" [LeanGtk.Layout,LeanGtk.Event,LeanGtk.Style,LeanGtk.Anim,LeanGtk.A11y,LeanGtk.Test] events,
+  area% "raster" [LeanGtk.Graphics,LeanGtk.App.Fast.Blit] raster,
+  area% "audio" [LeanGtk.Audio,LeanGtk.Backend.Pulse,LeanGtk.Backend.Audio] audio,
+  area% "bus" [LeanGtk.Backend.DBus,LeanGtk.Backend.IBus,LeanGtk.Backend.AtSpi,LeanGtk.Backend.Portal] bus,
+  area% "X11" [LeanGtk.Backend.X11] x11,
+  area% "Wayland" [LeanGtk.Backend.Wayland] wayland,
+  area% "macOS and Windows" [LeanGtk.Backend.Win,LeanGtk.Backend.Mac] desktop,
+  area% "other parts of a backend" [LeanGtk.Backend.Headless,LeanGtk.Backend.HeadlessHistory,
+    LeanGtk.Backend.Interface,LeanGtk.Backend.Jobs,LeanGtk.Backend.LateQueue,LeanGtk.Backend.PlatformCapabilities,
+    LeanGtk.Backend.Posix] []]
+
+-- The modules of the files below a directory.
+private def modulesOf (dir : System.FilePath) : IO (List String) := do
+  let files ← dir.walkDir
+  return files.toList.filterMap fun f =>
+    if f.extension == some "lean" then some (".".intercalate (f.withExtension "").components) else none
+
+/-- The files whose module no area has read. The files in `Tests/Core/RecursionUnlinked.lean` are checked there when
+it is compiled, because the test program must not link the drivers of all systems. A statement or a proof is in no
+program. -/
+private def missing (files read unlinked : List String) : List String :=
+  files.filter fun m => !["LeanGtk.Spec.","LeanGtk.Proofs."].any (m.startsWith ·) && !read.contains m &&
+    !unlinked.contains m
+
+private def unread : IO Nat := do
+  let files ← modulesOf "LeanGtk"
+  let read := areas.flatMap (·.2.1)
+  let text ← IO.FS.readFile "Tests/Core/RecursionUnlinked.lean"
+  let unlinked := (text.splitOn "\n").filterMap fun l =>
+    if l.startsWith "import LeanGtk." then some (l.drop 7).toString else none
+  let new := missing files read unlinked
+  return (← expect s!"modules that no list reads: {new}" new.isEmpty) +
+    (← expect "files were found" (files.length > 500)) +
+    (← expect "a new module is noticed" (missing ["LeanGtk.App.New","LeanGtk.Spec.New","LeanGtk.App.Route"] read unlinked ==
+      ["LeanGtk.App.New"])) +
+    (← expect "a driver that is not read is noticed" ((missing files read []).contains "LeanGtk.Driver.Mac"))
+
 /-- Functions that use stack, and the loops that replaced some of them. -/
 def suite : Suite where
   name := "core.recursion"
   run := do
     return (← control) + (← loops) + (← rounds) + (← valueLoops) + (← libraryUse) +
-      (← compare "core" (deepCalls% [LeanGtk.Core]).2 core) +
-      -- Both are functions of fonts. Nothing uses stack for a unit of a text.
-      (← compare "text" (deepCalls% [LeanGtk.Text]).2 text) +
-      (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Walk]).2 view) +
-      (← compare "frame" (deepCalls% [LeanGtk.Tree,LeanGtk.App.Runtime,LeanGtk.App.ScrollMotion,
-        LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame) +
-      (← compare "raster" (deepCalls% [LeanGtk.Graphics,LeanGtk.App.Fast.Blit]).2 raster) +
-      (← compare "audio" (deepCalls% [LeanGtk.Audio,LeanGtk.Backend.Pulse,LeanGtk.Backend.Audio]).2 audio) +
-      (← compare "bus" (deepCalls% [LeanGtk.Backend.DBus,LeanGtk.Backend.IBus,LeanGtk.Backend.AtSpi,
-        LeanGtk.Backend.Portal]).2 bus) +
-      (← compare "X11" (deepCalls% [LeanGtk.Backend.X11]).2 x11) +
-      (← compare "Wayland" (deepCalls% [LeanGtk.Backend.Wayland]).2 wayland) +
-      (← compare "macOS and Windows" (deepCalls% [LeanGtk.Backend.Win,LeanGtk.Backend.Mac]).2 desktop)
+      (← areas.foldlM (fun n a => return n + (← compare a)) 0) + (← unread)
 
 end Tests.Core.Recursion

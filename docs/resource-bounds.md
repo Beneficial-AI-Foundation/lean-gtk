@@ -777,3 +777,23 @@ The cases "bus" of `core.stress` run 1 000 000 array elements, 500 000 dictionar
 
 The cases "display" of `core.stress` run the longest RandR reply with 699 049 monitors, 4096 settings, a full queue of
 moves on macOS and 3 000 000 lines of copied text.
+
+### The application, the drivers and the rest (7c.rec.app)
+
+| Site | Rounds | Statement |
+|---|---|---|
+| `App/Route.tellKeys` | The simple definition. Compiled code runs a loop over the shortcuts | private `tellKeys_eq_loop` |
+| `Runtime.needsCapture`, `ScrollMotion.install`, `Pointing.anywhere`, `HitTarget.collect`, `A11y.collect`, `Box.snap`, `LayoutNode.prepare`, `LayoutScratch.prepare`, `DebugPaint.visit` | The levels of an accepted tree | `accepted_tree_depth`, `layout_depth`, `hit_depth` |
+| `WindowRoster.advance`, `Windows.absorb`, `Machine.restrain`, `Controls.stage`, `Storage.Memory`, `KeyState.update` | A bucket of a hash table | |
+| `Vsync.run`, `Vsync.timerRun`, `Latency.play`, `Route.dealt`, `Magnify.run`, `Validator.loopW`, `LayoutCheck.tree` and the counts of `HitWork` | For statements and tests only | |
+| `Driver.drive`, `run` of the drivers for Wayland, Windows and macOS, `serve` of both drivers of sound | They run as long as the program does. The next round is the last action of a round, so it is a jump and uses no stack | |
+| `Driver.Audio.serve` | Also calls itself for the time of a connection: at most three levels, since a session connects at most twice | `pulse_loop_connects` |
+| `Driver.DeviceAudio.step` | At most three levels of replies | `sound_reply_rounds_suffice` |
+| `Driver.Posix.withAll` | Three sockets | |
+
+**Which modules are read.** `Tests/Core/RecursionUnlinked.lean` reads the drivers and the tools for a developer when it
+is compiled. The test program does not link them, because the C code of the macOS driver exists only there. The suite
+`core.recursion` reads all other modules, and compares the modules read in both places with the files below `LeanGtk/`.
+A new file that nobody reads makes it fail. Statements and proofs are left out, because no program contains them.
+
+**Repaired:** `tellKeys` used stack for each shortcut of the program when a key counts as an action of the user.
