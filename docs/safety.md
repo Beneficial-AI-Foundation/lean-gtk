@@ -373,6 +373,13 @@ idle input opportunity. A repeated Tab event is delivered without a new
 token. The embedding and single-window X11 guarantees stop at the emitted
 operation or report.
 
+`win_transfer_history` and `mac_transfer_history` cover protected copy and
+dialog attempts in the Lean worker loops, including calls that fail.
+The observation proofs preserve the original result and host state for
+the modeled operations. They do not certify native execution, completion
+or the time between the worker sample and the main-thread check.
+Ordinary clipboard reads are outside these activation guarantees.
+
 The [resource inventory](resource-bounds.md) records which queues and traversals
 still require limits or preservation proofs for S-7.
 

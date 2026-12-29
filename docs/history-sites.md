@@ -444,3 +444,12 @@ handoff. Mac `Pending.control_origin` and `Pending.unique` recover the
 original submission across unrelated turns. Wayland `Discovery.arrival`
 and `Launched.initialized` reach first configure with an empty ledger.
 Post-configure transitions still need composition.
+
+### Worker callbacks and Wayland commits, wave 43
+
+The public Windows and Mac transfer statements cover the worker attempts
+and their observation wrappers. Failed attempts retain the exact arguments.
+The Wayland `Committed.advance` proof uses `Runtime.step_stream`. A scale
+change can reproject stream coordinates and shutdown resets the stream.
+Both transformations matter when linking a subsequent validator event to
+its input history.
