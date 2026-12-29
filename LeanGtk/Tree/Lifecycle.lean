@@ -76,6 +76,43 @@ def roster (tree : Option (Retained μ)) : Roster μ :=
     rw [Std.HashMap.mem_ofList,h.2]
     simp [ids]⟩
 
+private theorem gather_grows (r : Retained μ) (a : Array (NodeId × Handlers μ)) (x)
+    (h : x ∈ a) : x ∈ gather r a := by
+  rw [gather,← Array.foldl_toList]
+  have start : x ∈ a.push (r.id,r.handlers) := by simp [h]
+  revert start
+  generalize a.push (r.id,r.handlers) = b
+  generalize r.children.attach.toList = cs
+  intro start
+  induction cs generalizing b with
+  | nil => exact start
+  | cons c cs ih => exact ih _ (gather_grows c.val b x start)
+termination_by sizeOf r
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases r
+  simp at h ⊢
+  omega
+
+/-- The root of a tree is registered. -/
+theorem root_registered (t : Retained μ) : t.id ∈ (roster (some t)).ids := by
+  have grows (r : Retained μ) (a : Array (NodeId × Handlers μ)) (x) (h : x ∈ a) : x ∈ gather r a :=
+    gather_grows r a x h
+  have first : (t.id,t.handlers) ∈ gather t #[] := by
+    rw [gather,← Array.foldl_toList]
+    generalize t.children.attach.toList = cs
+    have start : (t.id,t.handlers) ∈ (#[] : Array (NodeId × Handlers μ)).push (t.id,t.handlers) := by simp
+    revert start
+    generalize (#[] : Array (NodeId × Handlers μ)).push (t.id,t.handlers) = a
+    intro start
+    induction cs generalizing a with
+    | nil => exact start
+    | cons c cs ih => exact ih _ (grows _ _ _ start)
+  apply (Roster.indexed _ _).mp
+  simp only [roster,Std.HashMap.mem_ofList]
+  simp only [List.contains_iff_mem,List.mem_map]
+  exact ⟨_,by simpa using first,rfl⟩
+
 /-- Liveness is independent of handler presence. -/
 def alive (s : Roster μ) (i : NodeId) : Bool := s.callbacks.contains i
 

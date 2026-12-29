@@ -327,5 +327,34 @@ def validate (lim : Limits) (n : Node μ) : Result Unit := do
   let _ ← check lim n 1 0
   return ()
 
+/-- A plain area: a spacer without children, text, image or drawing of its own, and with no other
+settings than those around it. Its size, colors, opacity, clip, offset, shape, animations, key, state
+and handlers are free. -/
+structure Area (n : Node μ) : Prop where
+  kind : n.kind = .spacer
+  children : n.children = #[]
+  text : n.props.text = ""
+  label : n.props.label = ""
+  image : n.props.image = none
+  draw : n.props.draw = none
+  editor : n.props.editor = none
+  environment : n.props.environment = #[]
+  spokenLabel : n.props.accessibilityLabel = none
+  spokenValue : n.props.accessibilityValue = none
+
+/-- A plain area is within every positive limit. -/
+theorem Area.validate {n : Node μ} (h : n.Area) {lim : Limits} (depth : 0 < lim.treeDepth)
+    (nodes : 0 < lim.nodes) : n.validate lim = .ok () := by
+  have depth : lim.check .treeDepth 1 = .ok () := (Limits.check_eq_ok_iff ..).mpr depth
+  have nodes : lim.check .nodes (0+1) = .ok () := (Limits.check_eq_ok_iff ..).mpr nodes
+  have zero (k : LimitKind) : lim.check k 0 = .ok () := (Limits.check_eq_ok_iff ..).mpr (Nat.zero_le _)
+  have empty : "".utf8ByteSize = 0 := rfl
+  obtain ⟨kind,props,handlers,key,tag,initial,children⟩ := n
+  obtain ⟨_,rfl,text,label,image,_,_,_,spoken,value⟩ := h
+  dsimp only at text label image spoken value
+  rw [Node.validate,Node.check]
+  simp only [text,label,image,spoken,value,empty,depth,nodes,zero,Array.size_empty,bind,Except.bind]
+  rfl
+
 end Node
 end LeanGtk

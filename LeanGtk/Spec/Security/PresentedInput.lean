@@ -1,5 +1,5 @@
 import LeanGtk.App.EmbedHistory
-import LeanGtk.App.Samples
+import LeanGtk.App.Deliveries
 import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
@@ -203,8 +203,8 @@ def fresh_press_presented : Prop :=
 /-- SECONDARY SPEC
 V-5. The replay does show views. Every program has an initialized run of one budget. If this budget
 reports a published view, then a view is on the replayed screen, the router has its tree, and every
-target of that tree that is the last eligible one at a place is what a hit there finds. The tests
-run programs whose first budget reports one. -/
+target of that tree that is the last eligible one at a place is what a hit there finds.
+`first_view_exists` and `area_view_exists` say when the first budget does report one. -/
 def first_view_presented : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ),
@@ -215,6 +215,47 @@ def first_view_presented : Prop :=
         ∀ accept at' (n : HitTarget μ lim), n.Eligible accept at' →
           (∃ before after, HitTarget.paintOrder v.root = before ++ n :: after ∧
             ∀ later ∈ after, ¬later.Eligible accept at') → hitTest v.root at' accept = some n)
+
+/-- PRIMARY SPEC
+V-5, V-7. The first budget of a program publishes a view if its first scene can be laid out and painted.
+Besides that, the device surface has to fit its limit, the program must not start with commands, the
+nodes of the scene need distinct identities that its retained tree registers, and they must be able to
+read their color scheme, contrast and motion setting. The router then has the tree of exactly this scene.
+This is a statement about one window. -/
+def first_view_exists : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (f : Snapshot.Frame σ μ ε lim),
+    p.init.2 = [] → cfg.target.w ≤ lim.side → cfg.target.h ≤ lim.side →
+    Snapshot.buildWith mode.prepare (Runtime.firstContext cfg) p none ⟨p.init.1,[]⟩ = .ok f →
+    ((Transactions.presented f.layout.root).map LaidOut.id).Nodup →
+    (∀ t ∈ Transactions.presented f.layout.root, t.id ∈ (Lifecycle.roster (some f.tree)).ids ∧
+      t.env.Readable) →
+    let r := Runtime.startWith mode p cfg
+    r.2.published = true ∧ ∃ entries v,
+      Runtime.History.Run p cfg mode p.init.1 p.init.2 r.1 r.2 entries ∧
+      Runtime.History.Last mode p entries (.shown v) ∧ v.root = f.layout.root
+
+/-- PRIMARY SPEC
+V-5, H-1. Runs that publish a view exist, without any assumption about layout or paint. Take any program
+that starts without commands and whose first scene is a plain area: a spacer of any size, color, opacity,
+clip, offset, key and state, with any handlers. Its model, its messages, its update function, its
+subscriptions and all later scenes are free, and so are the fonts, the constraints, the scale, the clip
+and the policies of the host. The limits must allow a tree of four levels and five nodes, and the
+settings of the host must be readable. Then the first budget publishes a view, the tree on the screen
+declares exactly this area, and a hit at each place where the area is eligible finds it. -/
+def area_view_exists : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ),
+    p.init.2 = [] → (p.scene p.init.1).content.one.Area →
+    cfg.target.w ≤ lim.side → cfg.target.h ≤ lim.side →
+    4 ≤ lim.treeDepth → 5 ≤ lim.nodes → 1 ≤ lim.children → cfg.context.env.Readable →
+    let r := Runtime.startWith mode p cfg
+    r.2.published = true ∧ ∃ entries v,
+      Runtime.History.Run p cfg mode p.init.1 p.init.2 r.1 r.2 entries ∧
+      Runtime.History.Last mode p entries (.shown v) ∧ r.1.host.route.root = some v.root ∧
+      v.root.source.shape = (p.scene p.init.1).content.one ∧
+      ∀ accept at', (⟨v.root,[]⟩ : HitTarget μ lim).Eligible accept at' →
+        hitTest v.root at' accept = some ⟨v.root,[]⟩
 
 /-- PRIMARY SPEC
 H-1, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted, the gate of each
@@ -355,6 +396,60 @@ def secure_press_reachable_single : Prop :=
         RawEvent.clamp lim (.pointer q) = .pointer place ∧
         Rested cfg.host.routing.accept watch s.host.clock.now place.position token.owner ∧
         ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+          Runtime.History.Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-4, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted: whatever ends the
+hold of a protected target, a release with or without a tap or a cancellation, was preceded in the same
+window lifetime by a press of the same button on the same lifetime of the target. Between them only this
+target was given anything. The press came from an input that one entry of the run really routed, and at
+that moment the pointer had rested on this very appearance of the target for the secure delay. So a
+message that a protected button sends on release comes from a press that had its rest. The rest was
+before the press. Nothing is said about how long ago the press was. -/
+def secure_release_reachable : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ o all, Windows.History.Trace profile mode p cfg serialize o entries all →
+    ∀ left d right b, all = left ++ d :: right →
+      (d.signal = .cancel b ∨ ∃ q tap, d.signal = .up b q tap) →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ before r place mid, left = before ++ ⟨r,.down b place⟩ :: mid ∧ r.owner = owner ∧
+        (∀ x ∈ mid, Grab.observation x.signal ∧ x.recipient.owner = owner) ∧
+      ∃ pre e post watch t press w, entries = pre ++ e :: post ∧
+        (∃ first rest, Windows.History.Trace profile mode p cfg serialize o pre first ∧
+          before = first ++ rest) ∧
+        e.source? p cfg serialize = some t ∧ t.turn? = some (o,.native (.pointer press),w) ∧
+        press.action = .down b ∧ RawEvent.clamp lim (.pointer press) = .pointer place ∧
+        Windows.History.Watched profile mode p cfg serialize o pre watch ∧
+        Rested cfg.host.routing.accept watch w.host.clock.now place.position owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: pre ∧
+          Windows.History.Last profile mode p cfg serialize o before (.shown v) ∧
+          x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-4, H-8, H-9. The same for one window, and so for embedding and the headless host by
+`gate_from_presentations_hosts`. -/
+def secure_release_reachable_single : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) model initial (s : Runtime.State σ μ lim) out entries,
+    Runtime.History.Run p cfg mode model initial s out entries →
+    ∀ all, Runtime.History.Trace mode p entries all →
+    ∀ left d right b, all = left ++ d :: right →
+      (d.signal = .cancel b ∨ ∃ q tap, d.signal = .up b q tap) →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ before r place mid, left = before ++ ⟨r,.down b place⟩ :: mid ∧ r.owner = owner ∧
+        (∀ x ∈ mid, Grab.observation x.signal ∧ x.recipient.owner = owner) ∧
+      ∃ pre e post watch press, entries = pre ++ e :: post ∧
+        (∃ first rest, Runtime.History.Trace mode p pre first ∧ before = first ++ rest) ∧
+        e.input = .native (.pointer press) ∧
+        press.action = .down b ∧ RawEvent.clamp lim (.pointer press) = .pointer place ∧
+        Runtime.History.Watched mode p cfg.host.routing.accept pre watch ∧
+        Rested cfg.host.routing.accept watch e.prior.host.clock.now place.position owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: pre ∧
           Runtime.History.Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept
 
 /-- SECONDARY SPEC

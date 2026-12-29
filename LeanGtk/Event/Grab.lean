@@ -640,4 +640,325 @@ theorem tap_bounds (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
       have maxDelta := UInt32.toNat_lt (stop - start)
       split at bound <;> omega
 
+/-- The end of an input stream tells the holder once, and nobody if nothing is held. -/
+theorem finish_deliveries (s : State μ lim) :
+    (finish s).deliveries = s.toList.map fun h => ⟨h.recipient,.cancel h.button⟩ := by
+  cases s <;> rfl
+
+/-! ## What one step does to a grab (Plan.md §4.6 H-4) -/
+
+/-- A grab whose owner is still there survives a presentation with the current route, and nobody hears
+of it. -/
+theorem repair_kept (ctx : Context μ lim) (h : Held μ lim) (q : Recipient μ lim)
+    (live : refresh ctx h.recipient = some q) :
+    (repair ctx (some h)).state = some {h with recipient := q} ∧
+      (repair ctx (some h)).deliveries = [] := by
+  simp only [repair]
+  split
+  · grind
+  · rename_i r eq
+    cases Option.some.inj (eq.symm.trans live)
+    exact ⟨rfl,rfl⟩
+
+/-- A live owner gets the event, wherever the pointer is and whatever lies under it. The release of the
+button of the press ends the grab, and a generated one cancels it. Everything else is an observation
+that keeps it. Nobody else is in the trace. A release is a tap only if the front target at its place is
+the owner. -/
+theorem held_step (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (e : Event)
+    (q : Recipient μ lim) (live : refresh ctx h.recipient = some q) (calm : e.raw.resets = false) :
+    let out := step ctx (some h) now e
+    match e.raw with
+    | .pointer p =>
+      if p.action = .up h.button then
+        out.state = none ∧
+          if e.synthetic then out.deliveries = [⟨q,.cancel h.button⟩]
+          else ∃ tap, out.deliveries = [⟨q,.up h.button p tap⟩] ∧
+            (tap = true → (pick ctx p.position).map Recipient.owner = some h.recipient.owner)
+      else token out.state = token (some h) ∧
+        (out.deliveries = [⟨q,.input e⟩] ∨ out.deliveries = [⟨q,.chord p⟩])
+    | .scroll _ => token out.state = token (some h) ∧ out.deliveries = [⟨q,.input e⟩]
+    | _ => token out.state = token (some h) ∧ out.deliveries = [] := by
+  have owner := refresh_owner ctx _ _ live
+  obtain ⟨a,b⟩ := repair_kept ctx h q live
+  obtain ⟨raw,synthetic⟩ := e
+  dsimp only at calm ⊢
+  simp only [step,Batch.thenDo,b,List.nil_append]
+  generalize repair ctx (some h) = c at a
+  obtain ⟨s,ds,paired⟩ := c
+  cases a
+  cases raw with
+  | pointer p =>
+    dsimp only
+    split
+    · rename_i up
+      cases synthetic with
+      | true => simp [route,calm,heldPointer,up,finish]
+      | false =>
+        simp only [route,calm,heldPointer,up,Bool.false_eq_true,↓reduceIte,ne_eq,not_true_eq_false,
+          true_and]
+        refine ⟨_,rfl,fun tap => ?_⟩
+        simp only [Bool.and_eq_true,beq_iff_eq] at tap
+        exact tap.1.2.trans (congrArg some owner)
+    · rename_i other
+      simp only [route,calm,heldPointer,Bool.false_eq_true,↓reduceIte]
+      split
+      · rename_i b up
+        have ne : h.button ≠ b := fun eq => other (by rw [up,eq])
+        simp [ne,track,token,owner]
+      · simp [track,token,owner]
+      · simp [track,token,owner]
+  | scroll p => simp [route,calm,track,token,owner]
+  | _ => simp_all [route,idle,token]
+
+/-- An owner that is no longer in the tree gets one cancellation on its old route, before anything else.
+What comes after it is what the same event does while nothing is held. -/
+theorem lost_step (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (e : Event)
+    (lost : refresh ctx h.recipient = none) :
+    (step ctx (some h) now e).state = (step ctx none now e).state ∧
+      (step ctx (some h) now e).deliveries =
+        ⟨h.recipient,.cancel h.button⟩ :: (step ctx none now e).deliveries := by
+  obtain ⟨a,b⟩ := repair_lost ctx h lost
+  simp only [step,Batch.thenDo,b]
+  generalize repair ctx (some h) = c at a
+  obtain ⟨s,ds,paired⟩ := c
+  cases a
+  exact ⟨rfl,rfl⟩
+
+/-- While nothing is held, an event is one press of the front target at its place, or at most one
+observation. A press on nothing is neither. This is the converse of `starts`. -/
+theorem idle_step (ctx : Context μ lim) (now : Nat) (e : Event) :
+    let out := step ctx none now e
+    (∃ r b p, e = ⟨.pointer p,false⟩ ∧ p.action = .down b ∧ pick ctx p.position = some r ∧
+      token out.state = some ⟨r.owner,b⟩ ∧ out.deliveries = [⟨r,.down b p⟩]) ∨
+    (out.state = none ∧ ∀ d ∈ out.deliveries, d.signal = .input e) := by
+  have still (p : Point) (e : Event) : (observeIdle ctx p e).state = none ∧
+      ∀ d ∈ (observeIdle ctx p e).deliveries, d.signal = .input e := by
+    unfold observeIdle
+    split <;> simp [idle]
+  obtain ⟨raw,synthetic⟩ := e
+  simp only [step,Batch.thenDo,repair,idle,List.nil_append,route]
+  split
+  · exact .inr (by simp [finish,idle])
+  cases raw with
+  | pointer p =>
+    obtain ⟨action,at',mods,stamp⟩ := p
+    cases action with
+    | down b =>
+      cases synthetic with
+      | true => exact .inr (by simp)
+      | false =>
+        simp only [Bool.false_eq_true,↓reduceIte,start]
+        split
+        · exact .inr (by simp [idle])
+        · rename_i r hit
+          exact .inl ⟨r,b,_,rfl,rfl,hit,rfl,rfl⟩
+    | up _ => exact .inr (by simp)
+    | _ => exact .inr (still ..)
+  | scroll p => exact .inr (still ..)
+  | _ => exact .inr (by simp)
+
+/-- A route that was refreshed once is still the same in the same tree. So input alone never ends a grab
+that a presentation has kept. -/
+theorem refresh_again (ctx : Context μ lim) (r q : Recipient μ lim) (h : refresh ctx r = some q) :
+    refresh ctx q = some q := by
+  have owner := refresh_owner ctx r q h
+  have id : q.target.id = r.target.id := congrArg Lifecycle.Owner.id owner
+  have birth : q.birth = r.birth := congrArg Lifecycle.Owner.birth owner
+  unfold refresh at h ⊢
+  rw [id,owner]
+  split at h
+  · rename_i here
+    rw [ite_eq_left here,birth]
+    exact h
+  · contradiction
+
+/-- A press that is still open, with the rest of its trace: only observations of its owner so far. -/
+theorem pending {k t : Token} {ds : List (Delivery μ lim)} (h : Paired (some k) ds (some t)) :
+    (t = k ∧ ∀ m ∈ ds, observation m.signal ∧ m.recipient.owner = k.owner) ∨
+    ∃ before d after, ds = before ++ d :: after ∧
+      (∀ m ∈ before, observation m.signal ∧ m.recipient.owner = k.owner) ∧
+      Terminal k d ∧ Paired none after (some t) := by
+  induction ds with
+  | nil => cases h; exact .inl ⟨rfl,by simp⟩
+  | cons d ds ih =>
+    cases h with
+    | up rest => exact .inr ⟨[],_,_,rfl,by simp,⟨rfl,.inr ⟨_,_,rfl⟩⟩,rest⟩
+    | cancel rest => exact .inr ⟨[],_,_,rfl,by simp,⟨rfl,.inl rfl⟩,rest⟩
+    | observe obs same rest =>
+      have own := (same k rfl).symm
+      rcases ih rest with ⟨eq,all⟩ | ⟨before,last,after,eq,valid,term,tail⟩
+      · exact .inl ⟨eq,by simpa using ⟨⟨obs,own⟩,all⟩⟩
+      · exact .inr ⟨_ :: before,last,after,by rw [eq]; rfl,by simpa using ⟨⟨obs,own⟩,valid⟩,term,tail⟩
+
+/-- A trace can be cut anywhere. -/
+theorem Paired.split {a c : Option Token} (xs ys : List (Delivery μ lim)) (h : Paired a (xs ++ ys) c) :
+    ∃ b, Paired a xs b ∧ Paired b ys c := by
+  induction xs generalizing a with
+  | nil => exact ⟨a,.nil _,h⟩
+  | cons x xs ih =>
+    rw [List.cons_append] at h
+    cases h with
+    | down t => obtain ⟨b,l,r⟩ := ih t; exact ⟨b,.down l,r⟩
+    | up t => obtain ⟨b,l,r⟩ := ih t; exact ⟨b,.up l,r⟩
+    | cancel t => obtain ⟨b,l,r⟩ := ih t; exact ⟨b,.cancel l,r⟩
+    | observe o eq t => obtain ⟨b,l,r⟩ := ih t; exact ⟨b,.observe o eq l,r⟩
+
+/-- An open press is the last press of its trace, and everything after it went to its owner. The other
+case is a trace that began with this press already open. -/
+theorem Paired.opened {k : Token} {a : Option Token} {ds : List (Delivery μ lim)}
+    (h : Paired a ds (some k)) :
+    (a = some k ∧ ∀ m ∈ ds, observation m.signal ∧ m.recipient.owner = k.owner) ∨
+    ∃ pre r p mid, ds = pre ++ ⟨r,.down k.button p⟩ :: mid ∧ r.owner = k.owner ∧
+      Paired a pre none ∧ ∀ m ∈ mid, observation m.signal ∧ m.recipient.owner = k.owner := by
+  induction ds generalizing a with
+  | nil => cases h; exact .inl ⟨rfl,by simp⟩
+  | cons d ds ih =>
+    cases h with
+    | down rest =>
+      rcases ih rest with ⟨eq,all⟩ | ⟨pre,r,p,mid,rfl,own,left,all⟩
+      · cases eq
+        exact .inr ⟨[],_,_,ds,rfl,rfl,.nil _,all⟩
+      · exact .inr ⟨_ :: pre,r,p,mid,rfl,own,.down left,all⟩
+    | up rest =>
+      rcases ih rest with ⟨eq,_⟩ | ⟨pre,r,p,mid,rfl,own,left,all⟩
+      · cases eq
+      · exact .inr ⟨_ :: pre,r,p,mid,rfl,own,.up left,all⟩
+    | cancel rest =>
+      rcases ih rest with ⟨eq,_⟩ | ⟨pre,r,p,mid,rfl,own,left,all⟩
+      · cases eq
+      · exact .inr ⟨_ :: pre,r,p,mid,rfl,own,.cancel left,all⟩
+    | observe obs same rest =>
+      rcases ih rest with ⟨eq,all⟩ | ⟨pre,r,p,mid,rfl,own,left,all⟩
+      · refine .inl ⟨eq,fun m mem => ?_⟩
+        rcases List.mem_cons.mp mem with rfl | mem
+        · exact ⟨obs,(same k eq).symm⟩
+        · exact all m mem
+      · exact .inr ⟨_ :: pre,r,p,mid,rfl,own,.observe obs same left,all⟩
+
+/-- A release or a cancellation in a trace that began with nothing held ends a press of the same trace,
+by the same button and for the same owner. Between the two only this owner heard anything. -/
+theorem Paired.pressed {c : Option Token} {pre rest : List (Delivery μ lim)} {d : Delivery μ lim}
+    {b : UInt8} (h : Paired none (pre ++ d :: rest) c)
+    (last : d.signal = .cancel b ∨ ∃ p tap, d.signal = .up b p tap) :
+    ∃ before r p mid, pre = before ++ ⟨r,.down b p⟩ :: mid ∧ r.owner = d.recipient.owner ∧
+      Paired none before none ∧
+      ∀ m ∈ mid, observation m.signal ∧ m.recipient.owner = d.recipient.owner := by
+  obtain ⟨x,left,right⟩ := Paired.split _ _ h
+  have open' : x = some ⟨d.recipient.owner,b⟩ := by
+    cases right with
+    | down _ => simp at last
+    | up _ | cancel _ => simp at last; rw [last]
+    | observe obs _ _ => rcases last with eq | ⟨_,_,eq⟩ <;> simp only at eq <;> rw [eq] at obs <;> contradiction
+  subst open'
+  rcases Paired.opened left with ⟨eq,_⟩ | found
+  · cases eq
+  · exact found
+
+/-- The press of a step is its last delivery, of a genuine press event, for the front target at its
+place. What was held before it had lost its owner. -/
+theorem step_shape (ctx : Context μ lim) (s : State μ lim) (now : Nat) (e : Event)
+    (calm : e.raw.resets = false) :
+    (∀ d ∈ (step ctx s now e).deliveries, ∀ b p, d.signal ≠ .down b p) ∨
+    ∃ pre r b p, (step ctx s now e).deliveries = pre ++ [⟨r,.down b p⟩] ∧
+      (∀ d ∈ pre, ∀ b p, d.signal ≠ .down b p) ∧ e = ⟨.pointer p,false⟩ ∧ p.action = .down b ∧
+      pick ctx p.position = some r ∧
+      (s = none ∨ ∃ h, s = some h ∧ refresh ctx h.recipient = none) := by
+  have idle : (∀ d ∈ (step ctx none now e).deliveries, ∀ b p, d.signal ≠ .down b p) ∨
+      ∃ r b p, (step ctx none now e).deliveries = [⟨r,.down b p⟩] ∧ e = ⟨.pointer p,false⟩ ∧
+        p.action = .down b ∧ pick ctx p.position = some r := by
+    rcases idle_step ctx now e with ⟨r,b,p,eq,down,hit,_,ds⟩ | ⟨_,all⟩
+    · exact .inr ⟨r,b,p,ds,eq,down,hit⟩
+    · exact .inl fun d mem b p eq => by rw [all d mem] at eq; cases eq
+  cases s with
+  | none =>
+    exact idle.imp id fun ⟨r,b,p,ds,eq,down,hit⟩ => ⟨[],r,b,p,ds,by simp,eq,down,hit,.inl rfl⟩
+  | some h =>
+    cases live : refresh ctx h.recipient with
+    | none =>
+      rw [(lost_step ctx h now e live).2]
+      rcases idle with all | ⟨r,b,p,ds,eq,down,hit⟩
+      · left
+        intro d mem b p
+        rcases List.mem_cons.mp mem with rfl | mem
+        · exact nofun
+        · exact all d mem b p
+      · exact .inr ⟨[⟨h.recipient,.cancel h.button⟩],r,b,p,by rw [ds]; rfl,by simp,eq,down,hit,
+          .inr ⟨h,rfl,live⟩⟩
+    | some q =>
+      left
+      have := held_step ctx h now e q live calm
+      dsimp only at this
+      intro d mem b p eq
+      split at this
+      · split at this
+        · obtain ⟨_,this⟩ := this
+          split at this
+          · rw [this] at mem; simp at mem; rw [mem] at eq; cases eq
+          · obtain ⟨tap,this,_⟩ := this
+            rw [this] at mem; simp at mem; rw [mem] at eq; cases eq
+        · rcases this.2 with this | this <;>
+            (rw [this] at mem; simp at mem; rw [mem] at eq; cases eq)
+      · rw [this.2] at mem; simp at mem; rw [mem] at eq; cases eq
+      · rw [this.2] at mem; simp at mem
+
+/-- A press and a release of the primary button on the same view are a tap, if the release comes in time
+and near the press. The display gave both the same time stamp, or none. `live` says that the view is
+eligible at the corner of its own visible frame, which is how a grab is followed. -/
+theorem click (ctx : Context μ lim) (r : Recipient μ lim) (now later : Nat) (p q : Point)
+    (mods mods' : Modifiers) (stamp : Option UInt32) (hit : pick ctx p = some r)
+    (back : pick ctx q = some r) (live : refresh ctx r = some r) (after : now ≤ later)
+    (soon : later ≤ now + ctx.tapLimit) (near : Gesture.Press.distSq p q ≤ ctx.slop ^ 2) :
+    let held := (step ctx none now ⟨.pointer ⟨.down ctx.primary,p,mods,stamp⟩,false⟩).state
+    (step ctx held later ⟨.pointer ⟨.up ctx.primary,q,mods',stamp⟩,false⟩).deliveries =
+      [⟨r,.up ctx.primary ⟨.up ctx.primary,q,mods',stamp⟩ true⟩] := by
+  intro held
+  have tap (t : Nat) (lower : now ≤ t) (upper : t ≤ now + ctx.tapLimit) :=
+    Gesture.Press.tap_click (config ctx) rfl now t ⟨.down ctx.primary,p,mods,stamp⟩
+      ⟨.up ctx.primary,q,mods',stamp⟩ rfl rfl lower upper near
+  obtain ⟨g,eq,pressed⟩ : ∃ g, held = some ⟨r,ctx.primary,g,stamp⟩ ∧
+      g = .held ⟨⟨now,p⟩,⟨now,p⟩,0⟩ none := by
+    refine ⟨_,?_,(tap later after soon).1⟩
+    simp [held,step,Batch.thenDo,repair,idle,route,RawEvent.resets,start,hit]
+  subst pressed
+  rw [eq]
+  obtain ⟨a,b⟩ := repair_kept ctx ⟨r,ctx.primary,.held ⟨⟨now,p⟩,⟨now,p⟩,0⟩ none,stamp⟩ r live
+  simp only [step,Batch.thenDo,b,List.nil_append]
+  generalize repair ctx (some _) = c at a
+  obtain ⟨s,ds,paired⟩ := c
+  cases a
+  have time : ∃ t, tapTime (μ := μ) (lim := lim)
+      ⟨r,ctx.primary,.held ⟨⟨now,p⟩,⟨now,p⟩,0⟩ none,stamp⟩ later stamp = t ∧ now ≤ t ∧
+        t ≤ now + ctx.tapLimit := by
+    refine ⟨_,rfl,?_⟩
+    cases stamp with
+    | none => exact ⟨after,soon⟩
+    | some x =>
+      simp only [tapTime]
+      split
+      · exact ⟨after,soon⟩
+      · simp
+  obtain ⟨t,time,lower,upper⟩ := time
+  simp only [route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,heldPointer,time,ne_eq,
+    not_true_eq_false,back,Option.map_some,BEq.rfl,Bool.true_and]
+  have ok := (tap t lower upper).2
+  simp only [Gesture.Press.beginStroke] at ok
+  rw [ok]
+
+/-- Exactly when a held view is lost: its lifetime is over, or no view of the tree with its identity and a
+sound path is eligible at the corner of its own visible frame. That another view lies over it is not
+asked. -/
+theorem refresh_none (ctx : Context μ lim) (r : Recipient μ lim) : refresh ctx r = none ↔
+    Lifecycle.owner? ctx.session r.target.id ≠ some r.owner ∨
+      ∀ n ∈ HitTarget.frontToBack ctx.root, n.id = r.target.id → soundPath n = true →
+        ¬n.Eligible ctx.accept ⟨n.node.visibleFrame.x0,n.node.visibleFrame.y0⟩ := by
+  unfold refresh
+  split
+  · rename_i here
+    simp only [Option.map_eq_none_iff,List.find?_eq_none,here,ne_eq,not_true_eq_false,false_or]
+    refine forall_congr' fun n => forall_congr' fun _ => ?_
+    simp only [live,Bool.and_eq_true,beq_iff_eq,HitTarget.accepts_iff,not_and]
+    exact ⟨fun h a b => h ⟨a,b⟩,fun h a => h a.1 a.2⟩
+  · rename_i gone
+    exact ⟨fun _ => .inl gone,fun _ => rfl⟩
+
 end LeanGtk.Grab

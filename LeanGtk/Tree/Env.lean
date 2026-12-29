@@ -120,6 +120,12 @@ def toLayout (e : Env) : Result LayoutEnv := do
   let scale ← e.read .textScale
   return { rtl := dir == .rtl, textScale := scale }
 
+/-- The settings that layout, paint and animation read have valid values, or none at all. -/
+def Readable (e : Env) : Prop :=
+  (∃ x, e.read .layoutDirection = .ok x) ∧ (∃ x, e.read .textScale = .ok x) ∧
+  (∃ x, e.read .colorScheme = .ok x) ∧ (∃ x, e.read .contrast = .ok x) ∧
+  ∃ x, e.read .reduceMotion = .ok x
+
 /-- The nearest typed binding takes precedence over all inherited values. -/
 @[simp] theorem read_set [Storable α] (e : Env) (k : EnvKey α) (x : α) :
     (e.set k x).read k = .ok x := by simp [read,set]

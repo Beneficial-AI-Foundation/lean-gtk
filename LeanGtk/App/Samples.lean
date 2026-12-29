@@ -794,9 +794,9 @@ private theorem served_monitored {m n : Machine σ μ ε ρ lim} {o q : Owner} {
   · simp only [beq_iff_eq,same,↓reduceIte,roster]
     exact prior
 
--- What the budget of either profile does to the window at the head of the queue. The program that runs
--- there also collects its commands. Input does not depend on that.
-private theorem serve_fed (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+/-- What the budget of the ordinary profile does to the window at the head of the queue. The program that
+runs there also collects its commands. Input does not depend on that. -/
+theorem serve_fed (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     {q : Owner} {i : HostInput μ ρ} {tail : List (Owner × HostInput μ ρ)} {w : WindowState μ lim}
     (head : m.todo = (q,i) :: tail) (found : m.state.windows[q]? = some w) :
     ∃ (v : WindowState μ lim) (τ : Type) (p' : Program τ μ ε ρ) (s' : Runtime.State τ μ lim),
@@ -807,12 +807,13 @@ private theorem serve_fed (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m 
       Route.Shows s'.host.route w.host.route ∧ s'.host.route.watch = w.host.route.watch ∧
       s'.host.route.activation.now = w.host.route.activation.now ∧ s'.host.clock = w.host.clock ∧
       s'.cfg.host = w.cfg.host ∧ s'.host.route.grab = w.host.route.grab ∧
-      inputNotices lim s' i = inputNotices lim w i := by
+      inputNotices lim s' i = inputNotices lim w i ∧
+      Runtime.inputSent s' i = Runtime.inputSent (m.single w) i := by
   simp only [serve,head,found]
-  refine ⟨_,_,_,_,rfl,rfl,rfl,rfl,.refl _,rfl,rfl,rfl,rfl,rfl,?_⟩
-  cases i <;> rfl
+  refine ⟨_,_,_,_,rfl,rfl,rfl,rfl,.refl _,rfl,rfl,rfl,rfl,rfl,?_,?_⟩ <;> cases i <;> rfl
 
-private theorem cut_fed (cfg : Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+/-- The same for a restricted profile, which checks a cut first. -/
+theorem cut_fed (cfg : Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) {q : Owner} {i : HostInput μ ρ} {tail : List (Owner × HostInput μ ρ)}
     {w : WindowState μ lim} (head : m.todo = (q,i) :: tail) (found : m.state.windows[q]? = some w) :
     ∃ v : WindowState μ lim,
@@ -855,7 +856,7 @@ theorem stage_monitored (profile : Option Restricted.Profile) (mode : Runtime.Mo
         exact Option.some.inj kept
       cases profile with
       | none =>
-        obtain ⟨v,τ,p',s',eq,cfg,route,clock,shows,watch,now,time,hosted,_,notices⟩ :=
+        obtain ⟨v,τ,p',s',eq,cfg,route,clock,shows,watch,now,time,hosted,_,notices,_⟩ :=
           serve_fed mode p m head found
         refine served_monitored prior found turn roster cfg eq fun b h => ?_
         exact notices ▸ (h.same shows watch (by rw [now,time]; exact h.2.2.1) hosted).input p' i
@@ -898,7 +899,7 @@ theorem stage_pointer (profile : Option Restricted.Profile) (mode : Runtime.Mode
     exact ⟨tail,head,stored⟩
   cases profile with
   | none =>
-    obtain ⟨u,τ,p',s',eq,_,route,_,shows,watch,now,time,hosted,grab,_⟩ :=
+    obtain ⟨u,τ,p',s',eq,_,route,_,shows,watch,now,time,hosted,grab,_,_⟩ :=
       serve_fed mode p m head found
     change (serve mode p m).1.state.windows[o]? = _ at after
     rw [eq,Std.HashMap.getElem?_insert_self] at after

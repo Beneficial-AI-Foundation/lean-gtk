@@ -135,6 +135,23 @@ def validate (lim : Limits) (d : DisplayList) : Result Unit := do
   let _ ← checkNode lim 1 0 d
   pure ()
 
+/-- One clipped group with at most one filled rectangle is within small limits. -/
+theorem validate_fill {lim : Limits} (depth : 4 ≤ lim.treeDepth) (nodes : 5 ≤ lim.nodes)
+    (children : 1 ≤ lim.children) (bounds : IRect) (ds : List DisplayList)
+    (fill : ds = [] ∨ ∃ r c, ds = [.roundedRect r 0 (.solid c)]) :
+    (DisplayList.clip (.rect bounds) (.container ds)).validate lim = .ok () ∧
+    ∀ a, (DisplayList.clip (.rect bounds) (.opacityGroup a (.container ds))).validate lim = .ok () := by
+  have level (n : Nat) (h : n ≤ 4) : lim.check .treeDepth n = .ok () :=
+    (Limits.check_eq_ok_iff ..).mpr (Nat.le_trans h depth)
+  have count (n : Nat) (h : n ≤ 5) : lim.check .nodes n = .ok () :=
+    (Limits.check_eq_ok_iff ..).mpr (Nat.le_trans h nodes)
+  have one (n : Nat) (h : n ≤ 1) : lim.check .children n = .ok () :=
+    (Limits.check_eq_ok_iff ..).mpr (Nat.le_trans h children)
+  have round (c : Rgba) : checkRound 0 (.solid c) = .ok () := rfl
+  rcases fill with rfl | ⟨r,c,rfl⟩ <;> refine ⟨?_,fun a => ?_⟩ <;>
+    simp [validate,checkNode,checkChildren,checkClip,level,count,one,round,bind,Except.bind,pure,
+      Except.pure]
+
 /-- A well-formed display list passes the executable validator under the given limits. -/
 def WellFormed (lim : Limits) (d : DisplayList) : Prop := d.validate lim = .ok ()
 

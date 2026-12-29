@@ -84,6 +84,32 @@ def render (lim : Limits) (old : Option (Retained (LocalMsg μ))) (v : View (Loc
   let (tree, _) ← visit lim resolve old n (IdPath.root.child 0 n.key) 0 0
   return tree
 
+/-- A plain area (`Node.Area`) needs no state and is taken as it is. -/
+theorem render_area {lim : Limits} (v : View (LocalMsg μ)) (area : v.one.Area)
+    (depth : 0 < lim.treeDepth) (nodes : 0 < lim.nodes) (resolve : Reconcile.Resolver (LocalMsg μ)) :
+    ∃ r, render lim none v resolve = .ok r ∧ r.shape = v.one := by
+  have count : lim.check .nodes (0+1) = .ok () := (Limits.check_eq_ok_iff ..).mpr nodes
+  have zero : lim.check .children 0 = .ok () := (Limits.check_eq_ok_iff ..).mpr (Nat.zero_le _)
+  have valid := area.validate depth nodes
+  have made (path : IdPath) : ∃ r, visit lim resolve none v.one path 0 0 = .ok (r,0+1) ∧
+      r.shape = v.one := by
+    generalize v.one = n at *
+    have kind := area.kind
+    have leaf := area.children
+    obtain ⟨sort,props,handlers,key,tag,initial,children'⟩ := n
+    dsimp only at kind leaf
+    subst kind leaf
+    have same (path value) : children (⟨.spacer,props,handlers,key,tag,initial,#[]⟩ : Node (LocalMsg μ))
+        path value = .ok #[] := rfl
+    rw [visit]
+    simp only [depth,dite_true,count,zero,valid,same,Array.size_empty,bind,Except.bind]
+    refine ⟨_,rfl,?_⟩
+    rw [Retained.shape]
+    simp [Retained.ofNode,Node.idAt,Retained.kind,Retained.stateTag]
+  obtain ⟨r,made,shape⟩ := made (IdPath.root.child 0 v.one.key)
+  refine ⟨r,?_,shape⟩
+  simp only [render,made,bind,Except.bind,pure,Except.pure]
+
 private theorem visit_state (lim : Limits) (resolve : Policy μ) (old : Option (Live μ))
     (n : Node (LocalMsg μ)) (path : IdPath) (depth used total : Nat) (tree : Live μ)
     (h : visit lim resolve old n path depth used = .ok (tree, total)) :

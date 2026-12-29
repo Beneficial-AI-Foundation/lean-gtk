@@ -468,10 +468,80 @@ theorem place_matches (t : MeasuredTree μ lim) (c : Constraints) (origin : Poin
 
 end MeasuredTree
 
+/-- What layout and paint need to know about a presented plain area (`Node.Area`). -/
+structure LaidOut.Area (t : LaidOut μ lim) (r : Retained μ) (env : Env) : Prop where
+  source : t.source = r
+  env : t.env.bindings = env.bindings
+  children : t.children = #[]
+  paragraph : t.paragraph = none
+
 /-- Convert a retained tree without rekeying it. Descendants see the nearest typed
 environment and all inherited style overrides. The result can be resized repeatedly. -/
 def Retained.toLayout (r : Retained μ) (fonts : LayoutFonts lim) (env : Env := {}) :
     Result (MeasuredTree μ lim) := do
   return (← MeasuredTree.prepare fonts r env {} 1 0).1
+
+private theorem MeasuredTree.spacer_flat (size : Size) (weight : Nat) (e d : LayoutEnv) (cut : Bool)
+    (c : Constraints) :
+    (layoutPass (localize e cut (.spacer size weight)) d c).box.children = #[] := by
+  unfold layoutPass
+  simp only [localize,LayoutNode.spacer,LayoutNode.ofLayout,LayoutNode.dynamic]
+  rw [LayoutNode.prepare]
+  rfl
+
+/-- A plain area can always be laid out where direction and text scale can be read. The fonts, the
+constraints, the origin and the clip do not matter. -/
+theorem Retained.area_placed (r : Retained μ) (area : r.shape.Area) (depth : 0 < lim.treeDepth)
+    (nodes : 0 < lim.nodes) (fonts : LayoutFonts lim) (env : Env) {direction scale}
+    (h₁ : env.read .layoutDirection = .ok direction) (h₂ : env.read .textScale = .ok scale)
+    (c : Constraints) (origin : Point) (clip : Option Rect) :
+    ∃ m out, r.toLayout fonts env = .ok m ∧ m.place c origin clip = .ok out ∧
+      out.root.Area r env := by
+  have depth : lim.check .treeDepth 1 = .ok () := (Limits.check_eq_ok_iff ..).mpr depth
+  have nodes : lim.check .nodes (0+1) = .ok () := (Limits.check_eq_ok_iff ..).mpr nodes
+  have zero (k : LimitKind) : lim.check k 0 = .ok () := (Limits.check_eq_ok_iff ..).mpr (Nat.zero_le _)
+  have empty : "".utf8ByteSize = 0 := rfl
+  have none : r.children = #[] := by
+    have h := area.children
+    rw [Retained.shape_children] at h
+    exact Array.map_eq_empty_iff.mp h
+  obtain ⟨kind,_,text,label,image,_,_,environment,_,_⟩ := area
+  rw [Retained.shape] at kind text label image environment
+  obtain ⟨id,props,handlers,key,initial,state,children⟩ := r
+  obtain ⟨path,sort,tag⟩ := id
+  dsimp only [Retained.kind] at kind text label image environment none
+  subst kind none
+  have same : env.enter props = env := by simp [Env.enter,environment]
+  have layoutEnv : env.toLayout = .ok ⟨direction == .rtl,scale⟩ := by
+    simp only [Env.toLayout,h₁,h₂,bind,Except.bind,pure,Except.pure]
+  have prepared : ∃ m, Retained.toLayout ⟨⟨path,.spacer,tag⟩,props,handlers,key,initial,state,#[]⟩ fonts env =
+      .ok m ∧ m.source = ⟨⟨path,.spacer,tag⟩,props,handlers,key,initial,state,#[]⟩ ∧ m.env = env ∧
+        m.children = #[] ∧ m.text = none ∧ (layoutPass m.node m.layoutEnv c).box.children = #[] := by
+    rw [Retained.toLayout,MeasuredTree.prepare]
+    simp only [text,label,image,empty,depth,nodes,zero,same,layoutEnv,Array.size_empty,bind,Except.bind]
+    exact ⟨_,rfl,rfl,rfl,rfl,rfl,MeasuredTree.spacer_flat ..⟩
+  obtain ⟨⟨source,env',layoutEnv',style,words,node,children⟩,did,own,here,leaf,silent,flat⟩ := prepared
+  dsimp only at own here leaf silent flat
+  subst own here leaf silent
+  have attached (m : MeasuredTree μ lim) (leaf : m.children = #[]) (silent : m.text = none)
+      (bare : m.source.children = #[]) (box : Box) (flat : box.children = #[]) (at' : Point) :
+      ∃ t : LaidOut μ lim, m.attach box at' clip = .ok t ∧ t.source = m.source ∧ t.env = m.env ∧
+        t.children = #[] ∧ t.paragraph = none ∧ t.matchesTree m.source = true := by
+    obtain ⟨source,env,layoutEnv,style,words,node,children⟩ := m
+    obtain ⟨size,line,boxes,over,cut⟩ := box
+    dsimp only at leaf silent bare flat
+    subst leaf silent flat
+    rw [MeasuredTree.attach]
+    simp only [bind,Except.bind]
+    refine ⟨_,rfl,rfl,rfl,rfl,rfl,?_⟩
+    rw [LaidOut.matchesTree]
+    simp [LaidOut.id,bare]
+  let m : MeasuredTree μ lim :=
+    ⟨⟨⟨path,.spacer,tag⟩,props,handlers,key,initial,state,#[]⟩,env',layoutEnv',style,.none,node,#[]⟩
+  obtain ⟨t,put,a,b,x,y,fits⟩ := attached m rfl rfl rfl _ flat (m.displace origin)
+  refine ⟨m,⟨t,layoutPass node layoutEnv' c,c⟩,did,?_,a,congrArg Env.bindings b,x,y⟩
+  dsimp only [m] at put fits
+  simp only [m,MeasuredTree.place,put,fits,bind,Except.bind]
+  rfl
 
 end LeanGtk

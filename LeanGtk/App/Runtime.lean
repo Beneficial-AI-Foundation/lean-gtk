@@ -2262,5 +2262,398 @@ theorem publishWindow_watch (mode : Mode μ) (s : State Unit μ lim) (w : Window
     simp only [List.isEmpty_nil,Bool.true_and] at h
     exact h
 
+/-! ## What a turn gives to the targets of the pointer (Plan.md §4.6 H-4, §3.3) -/
+
+/-- The deliveries of one input: those of the accepted events. Time, answers, a staged scale and local
+messages give none. -/
+def inputSent (s : State σ μ lim) : HostInput μ ρ → List (Grab.Delivery μ lim)
+  | .native raw => Route.batchSent (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
+      s.host.clock.now [raw]
+  | _ => []
+
+/-- One input leads from the grab before it to the grab after it. -/
+theorem receiveInput_sent (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ)
+    (h : s.host.route.Anchored) :
+    Grab.Paired (Grab.token s.host.route.grab) (inputSent s e)
+      (Grab.token (receiveInput p s e).state.route.grab) := by
+  have quiet (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) :
+      (Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost
+        e).state.route.grab = s.host.route.grab := Host.input_grab _ _ _ _ e other
+  cases e with
+  | native raw => exact Route.batch_sent _ s.dispatchHost.route _ [raw] h
+  | scale value =>
+    have : ∀ raw, s.heed (.scale value : HostInput μ ρ) ≠ .native raw := by
+      intro raw eq
+      simp only [State.heed] at eq
+      repeat' split at eq
+      all_goals cases eq
+    simp only [receiveInput,quiet _ this]
+    exact .nil _
+  | _ =>
+    rw [show (receiveInput p s _).state.route.grab = s.host.route.grab from
+      quiet _ (by intro _ eq; cases eq)]
+    exact .nil _
+
+/-- The deliveries of a published view with this tree. A new scale cancels first, so that nothing is left
+for the repair. -/
+def drawnSent (s : State σ μ lim) (root : LaidOut μ lim) : List (Grab.Delivery μ lim) :=
+  let cfg := Host.routing s.cfg.host []
+  if s.rescaling.isSome then Route.settled cfg s.host.route
+  else Route.presentSent cfg s.host.route root
+
+/-- The deliveries of the end of a window. -/
+def endedSent (s : State σ μ lim) : List (Grab.Delivery μ lim) :=
+  Route.settled (Host.routing s.cfg.host []) s.host.route
+
+/-- What one call of the publisher did to the grab of a window. A published view and an end lead from
+the grab before to the grab after by their deliveries. Everything else leaves it. -/
+def Settles (published ended : Bool) (s post : State σ μ lim) : Prop :=
+  let r := s.host.route
+  let q := post.host.route
+  if published then ∃ root, q.root = some root ∧
+    Grab.Paired (Grab.token r.grab) (drawnSent s root) (Grab.token q.grab)
+  else if ended then Grab.Paired (Grab.token r.grab) (endedSent s) (Grab.token q.grab)
+  else q.grab = r.grab
+
+private theorem focus_grab (s : State σ μ lim) :
+    (applyFocus s).1.host.route.grab = s.host.route.grab := by
+  unfold applyFocus
+  split
+  · rfl
+  · exact (Route.quiet_grab (Host.routing _ _) _).1 _
+
+private theorem installFrame_settles (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) (ended : Bool) (h : s.host.route.Anchored) :
+    Settles true ended s (installFrame p s f bounded).state := by
+  refine ⟨f.snapshot.layout.root,?_,?_⟩
+  · simp only [installFrame,focus_root,Host.present_root]
+  · simp only [installFrame,focus_grab,Host.present_grab]
+    unfold drawnSent
+    cases ratio : s.rescaling with
+    | none =>
+      rw [show (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor) = none from
+        ratio]
+      exact Route.present_sent (Host.routing s.cfg.host []) s.dispatchHost.route s.host.clock.now _
+    | some k =>
+      rw [show (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor) = some k from
+        ratio]
+      have gone := Route.present_free (Host.routing s.cfg.host [])
+        (Host.rescale s.cfg.host s.subscriptions (Host.enqueue s.dispatchHost
+          (s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model)))).state (some k)).state.route
+        s.host.clock.now f.snapshot.layout.root ((Host.rescale_preserves ..).2.2 rfl)
+      refine Eq.subst (motive := fun g => Grab.Paired _ _ (Grab.token g)) gone.symm ?_
+      exact (Route.ended_sent (Host.routing s.cfg.host []) s.host.route k h).1
+
+/-- The end of a window, also of one that waits for its last callbacks. -/
+theorem shutdown_settles (s : State σ μ lim) (h : s.host.route.Anchored) :
+    Settles false true s (shutdown s).state :=
+  (Route.ended_sent (Host.routing s.cfg.host []) s.host.route 1 h).1
+
+private theorem failed_settles (s : State σ μ lim) (e : Error) :
+    Settles false false s (failedFrame s e).state := rfl
+
+/-- Every branch of the publisher of a single window. A view that could not be made, a waiting retry and
+a change of the focus alone keep the grab. -/
+theorem publish_settles (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : w.state.host.route.Anchored) :
+    let post := publish mode p incoming w
+    Settles post.published (incoming.retry.isEmpty && w.state.ending) w.state post.state := by
+  simp only [publish]
+  split
+  · rename_i waits
+    have open' : (incoming.retry.isEmpty && w.state.ending) = false := by
+      simp only [State.ending]
+      cases a : incoming.retry.isEmpty <;> cases b : w.state.host.queue.items.isEmpty <;>
+        simp [a,b] at waits ⊢
+    rw [open']
+    exact rfl
+  rename_i settled
+  have settled : incoming.retry.isEmpty = true ∧ w.state.host.queue.items.isEmpty = true := by
+    simpa using settled
+  split
+  · rename_i ends
+    have over : (incoming.retry.isEmpty && w.state.ending) = true := by
+      simp only [State.ending,settled.1,settled.2,ends,Bool.and_self]
+    rw [over]
+    exact shutdown_settles _ h
+  rename_i open'
+  have stays : (incoming.retry.isEmpty && w.state.ending) = false := by
+    simp only [State.ending,settled.1,settled.2,Bool.true_and]
+    simpa using open'
+  rw [stays]
+  split
+  · split
+    · exact failed_settles _ _
+    · exact installFrame_settles _ _ _ _ _ h
+  · exact focus_grab _
+
+/-- The same for a slot of a window set, in full screen too. -/
+theorem publishWindow_settles (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : s.host.route.Anchored) :
+    let post := publishWindow mode s w subs
+    Settles post.published s.ending s post.state := by
+  simp only [publishWindow]
+  split
+  · rename_i full
+    simp only [Bool.and_eq_true,Bool.not_eq_true'] at full
+    rw [show s.ending = false by simp [State.ending,full.1.1.2,full.1.2]]
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact installFrame_settles _ _ _ _ _ h
+    · exact failed_settles _ _
+  · have h := publish_settles mode (windowProgram w subs) {state := s.host}
+      ⟨s,[],Commands.run s.host.route.activation s.host.route.session s.host.commands [],[],[]⟩ h
+    simp only [List.isEmpty_nil,Bool.true_and] at h
+    exact h
+
+/-! ### A first view is published
+
+`snapshot_succeeds` gives the lookup table that the kernel cannot evaluate. The rest of the way from a
+built view to the publication has no other way to fail in the first budget. -/
+
+/-- What the first view of a window is built from: the context of the host, before anything is hovered,
+pressed or focused. -/
+def firstContext (cfg : Config μ lim) : Snapshot.Context lim :=
+  {cfg.context with controls := ControlInput.ofRoute ({} : Host.State μ lim).route}
+
+private theorem first_drain : Host.drain ({} : Host.State μ lim) = ⟨{},#[]⟩ := by
+  simp only [Host.drain,BoundedQueue.drainFrame,BoundedQueue.drain]
+  simp
+
+private theorem first_work (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim) (model : σ) :
+    let s : State σ μ lim := {cfg,model,dirty := true}
+    let w := (update mode p s (receiveInput p s .pump) [] (.pump : HostInput μ ρ)).state
+    w.host.queue.items = #[] ∧ w.closed = false ∧ w.closing = false ∧ w.dirty = true ∧
+    w.tree = none ∧ w.front = none ∧ w.model = model ∧ w.cfg.context = firstContext cfg ∧
+    w.cfg.target.w = cfg.target.w ∧ w.cfg.target.h = cfg.target.h ∧
+    w.animation.targets = none ∧ w.animation.tracks = [] ∧ w.animation.controls = {} ∧ w.transitions = {} ∧
+    w.animation.forceReduce = false ∧ w.host.route = ({} : Host.State μ lim).route := by
+  have edit : mode.edit none [] = .ok none := by cases mode <;> rfl
+  have app : mode.application [] = [] := by cases mode <;> rfl
+  have empty : ({cfg,model,dirty := true} : State σ μ lim).dispatchHost = {} := rfl
+  have fold : Snapshot.fold p model [] = ⟨model,[]⟩ := rfl
+  dsimp only [update,receiveInput,Host.input,State.heed,detach]
+  rw [empty,first_drain]
+  dsimp only [Host.Portion.messages,Array.toList_empty,List.filterMap_nil]
+  rw [app,fold,edit]
+  refine ⟨rfl,rfl,rfl,?_,rfl,rfl,rfl,?_,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
+  · simp only [List.foldl_nil,Bool.true_or]
+  · rfl
+
+private theorem loop_succeeds {α β : Type} (P : β → Prop) (f : α → β → Result (ForInStep β)) (xs : List α)
+    (step : ∀ x ∈ xs, ∀ b, P b → ∃ c, f x b = .ok (.yield c) ∧ P c) (b : β) (h : P b) :
+    ∃ c, forIn xs b f = .ok c ∧ P c := by
+  induction xs generalizing b with
+  | nil => exact ⟨b,rfl,h⟩
+  | cons x xs ih =>
+    obtain ⟨c,did,next⟩ := step x (.head _) b h
+    obtain ⟨d,rest,last⟩ := ih (fun y mem => step y (.tail _ mem)) c next
+    exact ⟨d,by rw [List.forIn_cons,did]; exact rest,last⟩
+
+private theorem bind_succeeds {α β : Type} {P : α → Prop} {Q : β → Prop} {x : Result α}
+    {k : α → Result β} (first : ∃ a, x = .ok a ∧ P a) (next : ∀ a, P a → ∃ b, k a = .ok b ∧ Q b) :
+    ∃ b, (x >>= k) = .ok b ∧ Q b := by
+  obtain ⟨a,rfl,h⟩ := first
+  exact next a h
+
+private theorem stage_succeeds (enabled force : Bool) (now : Nat)
+    (session : Lifecycle.Session μ) (input : ControlInput) (model : LaidOut μ lim)
+    (settings : ∀ t ∈ Focus.nodes model, ∃ x, t.env.read .reduceMotion = .ok x) :
+    ∃ out, ({} : WindowAnimation.Controls).stage enabled force now session input model = .ok out ∧
+      out.1.live = [] := by
+  unfold WindowAnimation.Controls.stage
+  split
+  · exact ⟨_,rfl,rfl⟩
+  simp only [List.foldl_nil,Std.HashMap.getElem?_empty]
+  refine bind_succeeds (loop_succeeds
+    (fun b : List ControlMotion.Target × List ControlMotion.Motion × List Error => b.2.1 = []) _ _
+    (fun t mem b idle => ?_) _ rfl) (fun b idle => ⟨_,rfl,by rw [idle]; rfl⟩)
+  obtain ⟨reduce,known⟩ := settings t mem
+  have read : ∃ target, ControlMotion.read session input t = .ok target := by
+    simp only [ControlMotion.read,known]
+    split
+    · exact ⟨_,rfl⟩
+    · split <;> exact ⟨_,rfl⟩
+  obtain ⟨target,read⟩ := read
+  rw [read]
+  cases target with
+  | none => exact ⟨_,rfl,idle⟩
+  | some target => exact ⟨_,rfl,idle⟩
+
+private theorem presented_preorder (t : LaidOut μ lim) : Transactions.presented t = A11y.preorder t := by
+  rw [Transactions.presented,A11y.preorder]
+  congr 2
+  funext child
+  exact presented_preorder child.val
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem child.property
+  cases t
+  simp at h ⊢
+  omega
+
+private theorem first_layers (src : Transitions.Source μ lim) (time : Nat) (viewport : IRect)
+    (force : Bool) : ((({} : Transitions.State).advance time force).paint src time viewport force) =
+      .ok src.painted ∧ (({} : Transitions.State).advance time force).live src time force = src.root := by
+  have none : ({} : Transitions.State).advance time force = {} := by
+    unfold Transitions.State.advance
+    split <;> simp
+  have still : Transitions.poses {} src.snapshot time force = ∅ := by
+    unfold Transitions.poses
+    cases force <;> rfl
+  rw [none]
+  exact ⟨by simp [Transitions.State.paint,still,pure,Except.pure],
+    by simp [Transitions.State.live,still]⟩
+
+/-- The first budget publishes a view if the first scene can be built and its nodes are fit for the
+table of lifetimes. The surface has to fit its limit, and no command of the program comes first. -/
+theorem startWith_published (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (quiet : p.init.2 = []) (wide : cfg.target.w ≤ lim.side) (high : cfg.target.h ≤ lim.side)
+    (f : Snapshot.Frame σ μ ε lim)
+    (built : Snapshot.buildWith mode.prepare (firstContext cfg) p none ⟨p.init.1,[]⟩ = .ok f)
+    (distinct : ((Transactions.presented f.layout.root).map LaidOut.id).Nodup)
+    (live : ∀ t ∈ Transactions.presented f.layout.root, t.id ∈ (Lifecycle.roster (some f.tree)).ids)
+    (settings : ∀ t ∈ Transactions.presented f.layout.root, (∃ x, t.env.read .colorScheme = .ok x) ∧
+      (∃ x, t.env.read .contrast = .ok x) ∧ ∃ x, t.env.read .reduceMotion = .ok x) :
+    (startWith mode p cfg).2.published = true ∧
+      (startWith mode p cfg).1.host.route.root = some f.layout.root := by
+  have work := first_work mode p cfg p.init.1
+  dsimp only at work
+  simp only [startWith,startOwned,stepWith,finish,quiet]
+  generalize update mode p _ _ [] _ = w at work ⊢
+  obtain ⟨s,processed,issued,errors,refused⟩ := w
+  obtain ⟨queue,closed,closing,dirty,tree,front,model,context,tw,th,targets,tracks,controls,transitions,force,
+    route⟩ := work
+  dsimp only at *
+  have rendered : ∃ a r, s.prepare f = .ok a ∧ (a.frame s).layout.root = f.layout.root ∧
+      render mode p s = .ok r := by
+    obtain ⟨snap,took⟩ := Transactions.snapshot_succeeds (session := prospective s f.tree) distinct
+      (fun t mem => (Lifecycle.alive_iff _ _).mpr (live t mem)) settings (firstContext cfg).controls
+    obtain ⟨moved,steady,idle⟩ := stage_succeeds (lim := lim) s.cfg.controlMotion s.animation.forceReduce
+      s.animation.clock.animation (prospective s f.tree) (firstContext cfg).controls f.layout.root
+      (fun t mem => (settings t (by
+        rw [Focus.nodes,A11y.nodes_eq,← presented_preorder] at mem; exact mem)).2.2)
+    have base : s.animation.publish s.cfg.context (prospective s f.tree) f =
+        .ok ⟨(s.animation.stage lim snap).1,f,(s.animation.stage lim snap).2⟩ := by
+      have still : (s.animation.stage lim snap).1.tracks = [] := by
+        simp [WindowAnimation.State.stage,WindowAnimation.State.updates,targets]
+      simp only [WindowAnimation.State.publish,context,took,WindowAnimation.State.project,still,bind,
+        Except.bind,pure,Except.pure,List.isEmpty_nil,ite_true]
+    have paint : s.animation.controls.publish s.cfg.controlMotion s.animation.forceReduce
+        s.animation.clock.animation (prospective s f.tree) s.cfg.context f.layout.root f =
+        .ok ⟨moved.1,f.painted,moved.2⟩ := by
+      simp only [WindowAnimation.Controls.publish,controls,context,steady,idle,bind,Except.bind,pure,
+        Except.pure,List.isEmpty_nil,ite_true]
+    have still : (s.animation.stage lim snap).1.tracks = [] ∧
+        (s.animation.stage lim snap).1.targets = some snap := by
+      simp [WindowAnimation.State.stage,WindowAnimation.State.updates,targets]
+    have calm : ∀ src : Transitions.Source μ lim, s.stageTransitions src =
+        .ok (({} : Transitions.State).advance s.animation.clock.animation s.animation.forceReduce) := by
+      intro src
+      simp only [State.stageTransitions,State.selectTransitions,force,targets]
+      rfl
+    have ready : ∃ a, s.prepare f = .ok a ∧ (a.frame s).layout.root = f.layout.root := by
+      simp only [State.prepare,base,paint,State.sampled,still,calm,(first_layers _ _ _ _).1,bind,Except.bind,pure,
+        Except.pure,List.isEmpty_nil,Bool.true_or,ite_true]
+      exact ⟨_,rfl,(first_layers (lim := lim) _ _ s.viewport _).2⟩
+    obtain ⟨a,ready,root⟩ := ready
+    have drawn (old) : ∃ out, Presentation.layerPresent Presentation.dispatchPresent old s.cfg.target
+        (s.front.map Cache.toFront) (a.frame s) = .ok out := by
+      have eq := Presentation.layerPresent_eq (congrFun (congrFun (congrFun (congrFun
+        Presentation.present_eq_dispatchPresent σ) μ) ε) lim) old s.cfg.target
+        (s.front.map Cache.toFront) (a.frame s)
+      cases got : Presentation.layerPresent Presentation.dispatchPresent old s.cfg.target
+        (s.front.map Cache.toFront) (a.frame s) with
+      | ok out => exact ⟨out,rfl⟩
+      | error e =>
+        rw [got] at eq
+        have w := (Limits.check_eq_ok_iff lim .side s.cfg.target.w).mpr (tw ▸ wide)
+        have h := (Limits.check_eq_ok_iff lim .side s.cfg.target.h).mpr (th ▸ high)
+        simp only [Presentation.present,w,h,bind,Except.bind] at eq
+        cases eq
+    obtain ⟨out,drawn⟩ := drawn ((s.front.map Cache.layerCache).getD [])
+    rw [← context,← tree,← model] at built
+    have drew : ∃ r, render mode p s = .ok r := by
+      simp only [render,built,ready,drawn,bind,Except.bind]
+      exact ⟨_,rfl⟩
+    obtain ⟨r,drew⟩ := drew
+    exact ⟨a,r,ready,root,drew⟩
+  obtain ⟨b,r,prepared,kept,rendered⟩ := rendered
+  have retry : (receiveInput p ({cfg,model := p.init.1,dirty := true} : State σ μ lim)
+    (.pump : HostInput μ ρ)).retry = [] := rfl
+  have published : (publish mode p (receiveInput p ({cfg,model := p.init.1,dirty := true} : State σ μ lim)
+      (.pump : HostInput μ ρ)) ⟨s,processed,issued,errors,refused⟩).published = true := by
+    simp only [publish,retry,queue,closed,closing,dirty]
+    simp
+    split
+    · rename_i bad; exact absurd (rendered.symm.trans bad) (by simp)
+    · rfl
+  refine ⟨published,?_⟩
+  obtain ⟨_,g,a,same,ready,_,_,root,_⟩ := publish_snapshot mode p _ _ published
+  have at' := publish_model mode p (receiveInput p ({cfg,model := p.init.1,dirty := true} : State σ μ lim)
+      (.pump : HostInput μ ρ)) ⟨s,processed,issued,errors,refused⟩
+  rw [at'] at same
+  dsimp only at same ready root
+  rw [context,tree,model,built] at same
+  cases same
+  cases ready.symm.trans prepared
+  exact root.trans (congrArg some kept)
+
+private theorem area_prepared (mode : Mode μ) (v : View μ) (area : v.one.Area) (depth : 0 < lim.treeDepth)
+    (nodes : 0 < lim.nodes) : ∃ r, mode.prepare lim none v = .ok r ∧ r.shape = v.one := by
+  cases mode with
+  | ordinary =>
+    refine ⟨Reconcile.withResolver Keyed.resolve none v.one,?_,Reconcile.atPath_shape ..⟩
+    simp only [Mode.prepare,Snapshot.keyed,ViewM.checked,area.validate depth nodes,bind,Except.bind,
+      pure,Except.pure]
+  | localState => exact LocalState.render_area v area depth nodes Keyed.resolve
+
+/-- The first budget publishes a view of every program that starts without commands and shows a plain
+area first. The model, the update function, the subscriptions, the other scenes, the handlers and look
+of the area, the fonts, the constraints, the scale and the policies are free. -/
+theorem startWith_area (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (quiet : p.init.2 = []) (area : (p.scene p.init.1).content.one.Area)
+    (wide : cfg.target.w ≤ lim.side) (high : cfg.target.h ≤ lim.side)
+    (depth : 4 ≤ lim.treeDepth) (nodes : 5 ≤ lim.nodes) (children : 1 ≤ lim.children)
+    (readable : cfg.context.env.Readable) :
+    (startWith mode p cfg).2.published = true ∧ ∃ root : LaidOut μ lim,
+      (startWith mode p cfg).1.host.route.root = some root ∧
+      root.source.shape = (p.scene p.init.1).content.one ∧ root.children = #[] := by
+  obtain ⟨⟨_,h₁⟩,⟨_,h₂⟩,⟨_,h₃⟩,⟨_,h₄⟩,⟨_,h₅⟩⟩ := readable
+  obtain ⟨r,prepared,shape⟩ := area_prepared mode _ area (Nat.lt_of_lt_of_le (by decide) depth)
+    (Nat.lt_of_lt_of_le (by decide) nodes)
+  rw [← shape] at area
+  obtain ⟨m,out,measured,placed,here⟩ := r.area_placed area (Nat.lt_of_lt_of_le (by decide) depth)
+    (Nat.lt_of_lt_of_le (by decide) nodes) cfg.context.fonts cfg.context.env h₁ h₂
+    cfg.context.constraints cfg.context.origin cfg.context.clip
+  obtain ⟨painted,paint⟩ := here.painted area depth nodes children h₃ h₄ cfg.context.scale
+    (firstContext cfg).controls rfl
+  have alone : Transactions.presented out.root = [out.root] := by
+    rw [Transactions.presented]
+    simp [here.children]
+  have same : out.root.env = cfg.context.env := congrArg Env.mk here.env
+  have done := startWith_published mode p cfg quiet wide high
+    ⟨⟨p.init.1,[]⟩,(p.scene p.init.1).title,r,Keyed.diagnostics r,out,painted,painted.displayList,rfl⟩
+    (by simp only [Snapshot.buildWith,firstContext,prepared,measured,placed,bind,Except.bind]
+        simp only [firstContext] at paint
+        rw [paint]
+        rfl)
+    (by simp [alone])
+    (by intro t mem
+        rw [alone,List.mem_singleton] at mem
+        subst mem
+        rw [LaidOut.id,here.source]
+        exact Lifecycle.root_registered r)
+    (by intro t mem
+        rw [alone,List.mem_singleton] at mem
+        subst mem
+        rw [same]
+        exact ⟨⟨_,h₃⟩,⟨_,h₄⟩,⟨_,h₅⟩⟩)
+  exact ⟨done.1,out.root,done.2,here.source ▸ shape,here.children⟩
+
 end Runtime
 end LeanGtk

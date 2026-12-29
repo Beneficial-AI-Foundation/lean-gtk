@@ -217,6 +217,114 @@ theorem snapshot_entries (session : Lifecycle.Session μ) (input : ControlInput)
     (e : Entry) : e ∈ s.entries ↔ Occurs session input e root [] := by
   simpa [Snapshot.entries,empty] using collect_entries session input root [] empty s e h
 
+/-- The nodes of a presentation, each before its children. -/
+def presented (t : LaidOut μ lim) : List (LaidOut μ lim) :=
+  t :: t.children.attach.toList.flatMap fun child => presented child.val
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem child.property
+  cases t
+  simp at h ⊢
+  omega
+
+/-- A node with a registered lifetime and readable settings has an entry, whatever stands above it. -/
+theorem read_succeeds {session : Lifecycle.Session μ} {t : LaidOut μ lim}
+    (live : Lifecycle.alive session.current t.id = true) {scheme contrast reduce}
+    (h₁ : t.env.read .colorScheme = .ok scheme) (h₂ : t.env.read .contrast = .ok contrast)
+    (h₃ : t.env.read .reduceMotion = .ok reduce) (input : ControlInput) (parents : List Scope) :
+    ∃ e, read session input t parents = .ok e ∧ e.scope.owner.id = t.id := by
+  simp only [read,attributes,Lifecycle.owner?,live,ite_true,h₁,h₂,h₃,bind,Except.bind,pure,Except.pure]
+  exact ⟨_,rfl,rfl⟩
+
+private theorem push_succeeds (s : Snapshot) (x : Entry)
+    (fresh : ∀ e ∈ s.reversed, e.scope.owner.id ≠ x.scope.owner.id) :
+    ∃ next, push s x = .ok next ∧ next.reversed = x :: s.reversed := by
+  have none : s.index[x.scope.owner.id]? = none := by
+    cases h : s.index[x.scope.owner.id]? with
+    | none => rfl
+    | some e =>
+      have := (s.exactIndex _ e).mp h
+      exact absurd this.2 (fresh e this.1)
+  unfold push
+  simp only [none,dite_true]
+  exact ⟨_,rfl,rfl⟩
+
+private theorem fold_succeeds {α : Type} (f : Snapshot → α → Result Snapshot) (ids : α → List NodeId)
+    (step : ∀ i s, (ids i).Nodup → (∀ e ∈ s.reversed, e.scope.owner.id ∉ ids i) →
+      ∃ next, f s i = .ok next ∧
+        ∀ e ∈ next.reversed, e ∈ s.reversed ∨ e.scope.owner.id ∈ ids i)
+    (xs : List α) (s : Snapshot) (distinct : (xs.flatMap ids).Nodup)
+    (fresh : ∀ e ∈ s.reversed, e.scope.owner.id ∉ xs.flatMap ids) :
+    ∃ out, xs.foldlM f s = .ok out ∧
+      ∀ e ∈ out.reversed, e ∈ s.reversed ∨ e.scope.owner.id ∈ xs.flatMap ids := by
+  induction xs generalizing s with
+  | nil => exact ⟨s,rfl,fun _ mem => .inl mem⟩
+  | cons x xs ih =>
+    rw [List.flatMap_cons,List.nodup_append] at distinct
+    simp only [List.flatMap_cons,List.mem_append,not_or] at fresh ⊢
+    obtain ⟨next,did,mem⟩ := step x s distinct.1 fun e h => (fresh e h).1
+    obtain ⟨out,rest,all⟩ := ih next distinct.2.1 fun e h => by
+      rcases mem e h with old | here
+      · exact (fresh e old).2
+      · exact fun other => distinct.2.2 _ here _ other rfl
+    refine ⟨out,by rw [List.foldlM_cons,did]; exact rest,fun e h => ?_⟩
+    rcases all e h with h | h
+    · exact (mem e h).imp_right .inl
+    · exact .inr (.inr h)
+
+private theorem collect_succeeds (session : Lifecycle.Session μ) (input : ControlInput)
+    (t : LaidOut μ lim) (parents : List Scope) (s : Snapshot)
+    (ready : ∀ u ∈ presented t, ∀ ps, ∃ e, read session input u ps = .ok e ∧ e.scope.owner.id = u.id)
+    (distinct : ((presented t).map LaidOut.id).Nodup)
+    (fresh : ∀ e ∈ s.reversed, e.scope.owner.id ∉ (presented t).map LaidOut.id) :
+    ∃ out, collect session input t parents s = .ok out ∧
+      ∀ e ∈ out.reversed, e ∈ s.reversed ∨ e.scope.owner.id ∈ (presented t).map LaidOut.id := by
+  rw [presented] at ready distinct fresh ⊢
+  simp only [List.map_cons,List.map_flatMap,List.nodup_cons,List.mem_cons,not_or] at distinct fresh ⊢
+  obtain ⟨x,got,own⟩ := ready t (.head _) parents
+  obtain ⟨next,put,rows⟩ := push_succeeds s x fun e h => own ▸ (fresh e h).1
+  obtain ⟨out,rest,all⟩ := fold_succeeds
+    (fun acc (child : {y // y ∈ t.children}) => collect session input child.val (x.scope :: parents) acc)
+    (fun child => (presented child.val).map LaidOut.id)
+    (fun child s one away => collect_succeeds session input child.val _ s
+      (fun u mem => ready u (.tail _ (List.mem_flatMap.mpr ⟨child,by simp [child.property],mem⟩))) one away)
+    t.children.attach.toList next distinct.2 (by
+      intro e mem
+      rw [rows,List.mem_cons] at mem
+      rcases mem with rfl | mem
+      · rw [own]; exact distinct.1
+      · exact (fresh e mem).2)
+  refine ⟨out,?_,fun e mem => ?_⟩
+  · rw [collect]
+    simp only [got,put,bind,Except.bind]
+    exact rest
+  · rcases all e mem with h | h
+    · rw [rows,List.mem_cons] at h
+      rcases h with rfl | h
+      · exact .inr (.inl own)
+      · exact .inl h
+    · exact .inr (.inr h)
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem child.property
+  cases t
+  simp at h ⊢
+  omega
+
+/-- A presentation is accepted if its identities are distinct, each has a registered lifetime, and each
+node can read the settings that its attributes depend on. The kernel cannot evaluate the lookup table,
+so a proof that some view is published starts here. -/
+theorem snapshot_succeeds {session : Lifecycle.Session μ} {root : LaidOut μ lim}
+    (distinct : ((presented root).map LaidOut.id).Nodup)
+    (live : ∀ t ∈ presented root, Lifecycle.alive session.current t.id = true)
+    (settings : ∀ t ∈ presented root, (∃ x, t.env.read .colorScheme = .ok x) ∧
+      (∃ x, t.env.read .contrast = .ok x) ∧ ∃ x, t.env.read .reduceMotion = .ok x)
+    (input : ControlInput) : ∃ s, snapshot session root input = .ok s := by
+  obtain ⟨s,ok,_⟩ := collect_succeeds session input root [] empty (fun t mem ps => by
+    obtain ⟨⟨_,h₁⟩,⟨_,h₂⟩,_,h₃⟩ := settings t mem
+    exact read_succeeds (live t mem) h₁ h₂ h₃ input ps) distinct (by simp [empty])
+  exact ⟨s,ok⟩
+
 /-- One matched owner. A missing owner has no entry. An entry with no changed
 channels still identifies live tracks eligible to continue. -/
 abbrev Match := Lifecycle.Owner × Anim.Transaction

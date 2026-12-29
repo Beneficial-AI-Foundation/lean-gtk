@@ -1,0 +1,149 @@
+import LeanGtk.Spec.Security.PresentedGrab
+
+/-! # Who holds the pointer (Plan.md §4.6 H-1, H-4, H-8, §3.3, review/PLAN.md §6) -/
+
+namespace LeanGtk.Proofs
+open Presented
+
+private theorem only_owner {μ : Type} {lim : Limits} {all : List (Grab.Delivery μ lim)}
+    {held : Option Grab.Token} (h : Grab.Paired none all held) : Spec.OnlyOwner all held := by
+  constructor
+  · rintro pre d rest b rfl last
+    obtain ⟨before,r,p,mid,eq,own,_,all⟩ := h.pressed last
+    exact ⟨before,r,p,mid,eq,own,all⟩
+  · rintro k rfl
+    rcases h.opened with ⟨no,_⟩ | ⟨pre,r,p,mid,eq,own,_,all⟩
+    · cases no
+    · exact ⟨pre,r,p,mid,eq,own,all⟩
+
+/-- Induction over the run, with one list of deliveries for each entry. -/
+theorem grab_trace : Spec.grab_trace := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run o held
+  obtain ⟨all,trace,holds⟩ := run.handled o
+  have paired : Grab.Paired none all held := by
+    unfold Windows.History.Handled at holds
+    simp only [held]
+    cases stored : m.state.windows[o]? with
+    | none => rw [stored] at holds; exact holds
+    | some w => rw [stored] at holds; exact holds.2
+  exact ⟨all,trace,fun _ other => other.unique trace,paired,only_owner paired⟩
+
+/-- The same for the runtime of one window. -/
+theorem grab_trace_single : Spec.grab_trace_single := by
+  intro σ μ ε ρ lim p cfg mode model initial s out entries run held
+  obtain ⟨all,trace,holds⟩ := run.traced
+  exact ⟨all,trace,fun _ other => other.unique trace,holds.2,only_owner holds.2⟩
+
+/-- `Route.held_sent` for a live holder and `Route.lost_sent` for a lost one. -/
+theorem grab_continues : Spec.grab_continues := by
+  intro μ α lim cfg s e h ctx held shown kind
+  have calm : e.raw.resets = false := by rcases kind with ⟨p,eq⟩ | ⟨p,eq⟩ <;> rw [eq] <;> rfl
+  refine ⟨fun q live => ⟨Grab.refresh_owner _ _ _ live,?_⟩,
+    fun lost => Route.lost_sent cfg s e h ctx held shown lost kind⟩
+  have given := Route.held_sent cfg s e h ctx q held shown live calm
+  obtain ⟨raw,y⟩ := e
+  rcases kind with ⟨p,rfl⟩ | ⟨p,rfl⟩
+  · exact given
+  · exact given
+
+/-- What is held afterwards was pressed in the trace, and `Route.native_down` finds the press. -/
+theorem grab_begins : Spec.grab_begins := by
+  intro σ μ ε ρ lim p s raw free t began
+  have anchored : s.host.route.Anchored := fun h held => by rw [free] at held; cases held
+  have paired := Runtime.receiveInput_sent p s (.native raw) anchored
+  rw [free,began] at paired
+  rcases paired.opened with ⟨no,_⟩ | ⟨pre,r,place,mid,eq,own,_,_⟩
+  · cases no
+  have mem : (⟨r,.down t.button place⟩ : Grab.Delivery μ lim) ∈ Runtime.inputSent s (.native raw : HostInput μ ρ) := by
+    rw [eq]; simp
+  obtain ⟨root,press,rfl,down,shown,clamped,hit,_⟩ := Route.native_down _ _ _ _ _ _ _ mem rfl
+  exact ⟨press,place,r,rfl,down,clamped,
+    by simp only [freshHit,Route.context,shown,Option.map_some,Option.bind_some]; exact hit,own⟩
+
+/-- `Route.present_holder`, with `Grab.refresh_none` for the reason. -/
+theorem grab_ends : Spec.grab_ends := by
+  intro σ μ lim s h anchored held
+  obtain ⟨shownRoot,shown,_⟩ := anchored h held
+  have ended (cfg : Route.Config μ lim SecureAction.State) :
+      Route.settled cfg s.host.route = [⟨h.recipient,.cancel h.button⟩] := by
+    simp [Route.settled,Route.context,shown,held,Grab.finish_deliveries]
+  refine ⟨ended _,?_,?_⟩
+  · intro root routing ctx
+    refine ⟨?_,?_,Grab.refresh_none ctx h.recipient⟩
+    all_goals
+      unfold Runtime.drawnSent
+      dsimp only
+      cases scale : s.rescaling with
+      | some k => simp [ended]
+      | none => ?_
+    all_goals
+      simp only [Option.isSome_none,Bool.false_eq_true,↓reduceIte]
+      have cases' := Route.present_holder routing s.host.route 0 root h held
+    · exact cases'.imp (fun ⟨_,_,empty,_⟩ => empty) (fun ⟨_,one,_⟩ => one)
+    · rcases cases' with ⟨q,live,empty,_,outer,own⟩ | ⟨lost,one,_⟩
+      · exact ⟨fun _ => ⟨trivial,q,live,outer,own⟩,fun _ => empty⟩
+      · constructor
+        · intro empty
+          rw [show Route.presentSent (Host.routing s.cfg.host []) s.host.route root = _ from one] at empty
+          cases empty
+        · rintro ⟨_,q,live,outer,own⟩
+          rcases lost with gone | ⟨q',live',bad⟩
+          · cases gone.symm.trans live
+          · cases Option.some.inj (live'.symm.trans live)
+            rcases bad with secret | ⟨secret,wrong⟩
+            · obtain ⟨a,mem,yes⟩ := List.any_eq_true.mp secret
+              exact Bool.noConfusion (yes.symm.trans (outer a mem))
+            · exact absurd (own secret) wrong
+  · intro n accept at' reason eligible
+    obtain ⟨accepted,_,self,around⟩ := eligible
+    rcases reason with ⟨a,mem,bad⟩ | no
+    · have allows : HitTarget.Allows a at' := by
+        rcases List.mem_cons.mp mem with rfl | mem
+        · exact self
+        · exact around a mem
+      simp only [HitTarget.Allows] at allows
+      simp_all
+    · rw [no] at accepted
+      cases accepted
+
+/-- By cases on the input and on the branch of the publisher. -/
+theorem grab_quiet : Spec.grab_quiet := by
+  intro σ μ ε ρ lim p mode
+  refine ⟨?_,?_,?_,fun cfg r id => (Route.quiet_grab cfg r).1 id⟩
+  · intro s i anchored other
+    have none : Runtime.inputSent s i = [] := by
+      cases i with
+      | native raw => exact absurd rfl (other raw)
+      | _ => rfl
+    have paired := Runtime.receiveInput_sent p s i anchored
+    rw [none] at paired
+    refine ⟨none,?_⟩
+    generalize Grab.token _ = a at paired ⊢
+    generalize Grab.token _ = b at paired ⊢
+    cases paired
+    rfl
+  · intro incoming w anchored post no stays
+    have did := Runtime.publish_settles mode p incoming w anchored
+    change Runtime.Settles post.published _ _ post.state at did
+    simpa only [Runtime.Settles,no,stays,Bool.false_eq_true,↓reduceIte] using did
+  · intro s w subs anchored post no stays
+    have did := Runtime.publishWindow_settles mode s w subs anchored
+    change Runtime.Settles post.published _ _ post.state at did
+    simpa only [Runtime.Settles,no,stays,Bool.false_eq_true,↓reduceIte] using did
+
+/-- By the lemmas of the router about its dispatch. -/
+theorem grab_heard : Spec.grab_heard :=
+  fun cfg s now => ⟨fun raw => Route.batch_heard cfg s now raw,
+    fun root => Route.present_heard cfg s now root,fun ratio => Route.ended_heard cfg s ratio⟩
+
+/-- By the lemmas of the router about its messages. -/
+theorem grab_speakers : Spec.grab_speakers :=
+  ⟨fun cfg s now raw => Route.batch_speakers cfg s now raw,
+    fun id slot b p => Route.controls_silent id slot b p⟩
+
+/-- By `Route.native_click`. -/
+theorem grab_click : Spec.grab_click :=
+  fun cfg s now later root p p' q q' r m a b c d e f g h i j k l n o x y z =>
+    Route.native_click cfg s now later root p p' q q' r m a b c d e f g h i j k l n o x y z
+
+end LeanGtk.Proofs
