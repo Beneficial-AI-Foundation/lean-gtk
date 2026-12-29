@@ -1,3 +1,4 @@
+import LeanGtk.Backend.X11.NativeRequest
 import LeanGtk.Backend.X11.Portal
 import LeanGtk.Backend.Jobs
 
@@ -63,9 +64,11 @@ structure Ops (m : Type → Type) (φ μ ε ρ τ : Type) where
   checked : {α : Type} → Result α → m α
   attempt : {α : Type} → m α → m (Result α)
   defaultDisplay : m String
-  credentials : Nat → Option String → m (ByteArray × ByteArray)
+  /-- Read the file of a checked plan and select the name and the password for the setup. -/
+  credentials : X11.Native.AuthorityRead → m (ByteArray × ByteArray)
   startupFonts : Option FontDirectory → m (LayoutFonts .default)
-  display : Nat → (φ → m Stats) → m Stats
+  /-- Connect to the display of a checked plan, and close the connection at the end. -/
+  display : X11.Native.DisplayConnect → (φ → m Stats) → m Stats
   clock : m Instant
   entropy : m ByteArray
   read : φ → Nat → m (Option ByteArray)
@@ -101,6 +104,9 @@ structure Ops (m : Type → Type) (φ μ ε ρ τ : Type) where
   /-- When it is there, all waits go through it, and a wake-up makes the loop ask
   `jobs.arrived`. None on a host without late answers. -/
   bell : Option (Bell m φ) := none
+  /-- What the environment says about the authority file. It is asked only when the settings name
+  none. Without this operation nothing is found. -/
+  authorityEnvironment : Option (m X11.Native.Environment) := none
 
 /-- Exactly one optional local connection, selected by the host. -/
 inductive Channel (σ μ ε : Type) where
@@ -644,24 +650,42 @@ def run (ops : Ops m φ μ ε ρ τ) (socket : φ) (p : Program σ μ ε ρ)
         (shared <$> X11.Multi.startWithInputMethod p cfg address uid name token mode t timeout)
       ops.drive (Turn.first (β := Unit) ⟨{inputOpen := true},x,out⟩) (turn ops socket (some peer) stop)
 
-private def withDisplay (ops : Ops m φ μ ε ρ τ) (cfg : Config)
+/-- Carry out a decision about the display and its authority file. A refusal is the whole action.
+Otherwise the two operations get exactly what the plan of the request holds. -/
+def acquire (ops : Ops m φ μ ε ρ τ) (cfg : Config) {grant : X11.Native.Grant}
+    (decision : Except X11.Native.Refusal (X11.Native.Request grant))
     (launch : φ → X11.Backend.Config μ .default → ByteArray → ByteArray → m Stats) : m Stats := do
-  let address ← match cfg.display with
-    | some d => pure d
-    | none => ops.defaultDisplay
-  let (number,screen) ← ops.checked (X11.Startup.display address)
-  let (name,token) ← ops.credentials number cfg.authority
-  let startup := {screen,size := cfg.size,scale := cfg.scale,xsettings := true,xkb := true,title := ""
+  match decision with
+  | .error e => ops.checked (.error e.error)
+  | .ok request =>
+  let plan := request.plan
+  let (name,token) ← match plan.authority with
+    | none => pure (.empty,.empty)
+    | some read => ops.credentials read
+  let startup := {screen := plan.screen,size := cfg.size,scale := cfg.scale,xsettings := true,xkb := true,title := ""
                   wm := {instanceName := "lean-gtk",className := cfg.windowClass}
                   icons := cfg.icons : X11.Startup.Config}
   let backend := {startup,fonts := ← ops.startupFonts cfg.fontDirectory,background := cfg.background,
                   host.interval := cfg.interval,applicationName := cfg.applicationName : X11.Backend.Config μ .default}
-  ops.display number fun socket => launch socket backend name token
+  ops.display plan.connect fun socket => launch socket backend name token
 
-/-- Resolve the display and load only the selected startup grants. -/
+/-- Find the names of the display and of the authority file, decide about both and open them. The
+settings come before the environment, which is not read for what they name. -/
+def withDisplay (ops : Ops m φ μ ε ρ τ) (cfg : Config) (grant : X11.Native.Grant)
+    (launch : φ → X11.Backend.Config μ .default → ByteArray → ByteArray → m Stats) : m Stats := do
+  let address ← match cfg.display with
+    | some d => pure d
+    | none => ops.defaultDisplay
+  let env ← match cfg.authority,ops.authorityEnvironment with
+    | none,some find => find
+    | _,_ => pure {}
+  acquire ops cfg (X11.Native.request grant address cfg.authority env) launch
+
+/-- Resolve the display and load only the selected startup grants. An ordinary launch may open any
+local display and any authority file. -/
 def connect (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config)
     (mode : Runtime.Mode μ) (bus : Channel σ μ ε) : m Stats :=
-  withDisplay ops cfg fun socket backend name token =>
+  withDisplay ops cfg .ordinary fun socket backend name token =>
     run ops socket p backend name token mode cfg.stopAfter bus cfg.sharedMemory cfg.vsync cfg.latching
 
 -- There is no application effect handler, announcement service or portal connection.
@@ -680,16 +704,102 @@ def checkRestricted (profile : Windows.Restricted.Profile) (cfg : Config) : Resu
 
 /-- Drive the restricted display-only path with the same profile for every
 budget. The concrete driver checks the OS before supplying its operations.
-Every clipboard transfer has its own grant, unless `access` is `.classOnly`. -/
+Every clipboard transfer has its own grant, unless `access` is `.classOnly`. `native` limits the
+display and the authority file, and a launch outside it ends before either is opened. -/
 def connectRestricted (ops : Ops m φ μ Empty ρ τ) (profile : Windows.Restricted.Profile)
     (p : Program σ μ Empty ρ) (cfg : Config)
-    (access : Windows.Restricted.Scoped.Access μ := .scoped (.standard profile)) : m Stats := do
+    (access : Windows.Restricted.Scoped.Access μ := .scoped (.standard profile))
+    (native : X11.Native.Grant := .ordinary) : m Stats := do
   match checkRestricted profile cfg with
   | .error e => ops.checked (.error e)
-  | .ok () => withDisplay ops cfg fun socket backend name token => do
+  | .ok () => withDisplay ops cfg native fun socket backend name token => do
     let (x,out) ← ops.checked
       (X11.Multi.startProfile profile access p backend name token .ordinary (← ops.clock))
     let x := ((x.share false).pace cfg.vsync).latch cfg.latching
     ops.drive (Turn.first (β := Unit) ⟨{},x,out⟩) (turn ops socket none cfg.stopAfter)
+
+/-! ## The loop opens nothing
+
+After `acquire` the two operations that open the authority file and the display are not used again. So a
+start depends on them only at the place where `acquire` calls them. -/
+
+/-- The same host with other operations for the authority file and the display. -/
+abbrev Ops.reopen (ops : Ops m φ μ ε ρ τ)
+    (read : X11.Native.AuthorityRead → m (ByteArray × ByteArray))
+    (display : X11.Native.DisplayConnect → (φ → m Stats) → m Stats) : Ops m φ μ ε ρ τ :=
+  {ops with credentials := read,display}
+
+section
+variable (ops : Ops m φ μ ε ρ τ) (read : X11.Native.AuthorityRead → m (ByteArray × ByteArray))
+    (display : X11.Native.DisplayConnect → (φ → m Stats) → m Stats)
+
+private theorem commands_reopen (outs : List (Windows.Output μ ε)) :
+    commands (ops.reopen read display) outs = commands ops outs := by
+  induction outs with
+  | nil => rfl
+  | cons o rest ih =>
+    unfold commands
+    rw [ih]
+    rfl
+
+private theorem farewell_reopen (bus : φ) (bytes : ByteArray) (tries offset : Nat) :
+    farewell (ops.reopen read display) bus bytes tries offset = farewell ops bus bytes tries offset := by
+  induction tries generalizing offset with
+  | zero => rfl
+  | succ n ih =>
+    unfold farewell
+    simp only [ih]
+    rfl
+
+private theorem copies_reopen (memory : List (UInt32 × Memory m φ)) (fills : List X11.Shm.Fill) :
+    copies (ops.reopen read display) memory fills = copies ops memory fills := by
+  induction fills with
+  | nil => rfl
+  | cons f rest ih =>
+    unfold copies
+    rw [ih]
+
+private theorem turn_reopen (socket : φ) (peer : Option φ) (stop : Option Duration)
+    {initial : Batch β σ μ ε ρ} :
+    turn (ops.reopen read display) socket peer stop (initial := initial) =
+      turn ops socket peer stop := by
+  funext current
+  unfold turn
+  simp only [commands_reopen,farewell_reopen,copies_reopen]
+  rfl
+
+/-- The loop is the same loop for every way to open the display and the file. -/
+theorem run_reopen (socket : φ) (p : Program σ μ ε ρ) (cfg : X11.Backend.Config μ .default)
+    (name token : ByteArray) (mode : Runtime.Mode μ) (stop : Option Duration) (channel : Channel σ μ ε)
+    (sharedMemory vsync latching : Bool) :
+    run (ops.reopen read display) socket p cfg name token mode stop channel sharedMemory vsync latching =
+      run ops socket p cfg name token mode stop channel sharedMemory vsync latching := by
+  unfold run
+  simp only [turn_reopen]
+end
+
+/-- An ordinary start is `withDisplay` with a part that opens neither. -/
+theorem connect_reopen (ops : Ops m φ μ ε ρ τ) (p : Program σ μ ε ρ) (cfg : Config)
+    (mode : Runtime.Mode μ) (bus : Channel σ μ ε) :
+    ∃ launch, ∀ read display, connect (ops.reopen read display) p cfg mode bus =
+      withDisplay (ops.reopen read display) cfg .ordinary launch :=
+  ⟨fun socket backend name token =>
+    run ops socket p backend name token mode cfg.stopAfter bus cfg.sharedMemory cfg.vsync cfg.latching,
+    fun read display => by simp only [connect,run_reopen]⟩
+
+/-- So is a restricted start whose settings are accepted, with the limits of its own grant. -/
+theorem connectRestricted_reopen (ops : Ops m φ μ Empty ρ τ) (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Config) (access : Windows.Restricted.Scoped.Access μ)
+    (native : X11.Native.Grant) :
+    ∃ launch, ∀ read display, connectRestricted (ops.reopen read display) profile p cfg access native =
+      match checkRestricted profile cfg with
+      | .error e => ops.checked (.error e)
+      | .ok () => withDisplay (ops.reopen read display) cfg native launch :=
+  ⟨fun socket backend name token => do
+    let (x,out) ← ops.checked
+      (X11.Multi.startProfile profile access p backend name token .ordinary (← ops.clock))
+    let x := ((x.share false).pace cfg.vsync).latch cfg.latching
+    ops.drive (Turn.first (β := Unit) ⟨{},x,out⟩) (turn ops socket none cfg.stopAfter),
+    fun read display => by simp only [connectRestricted,turn_reopen]⟩
 
 end LeanGtk.Driver.XHost

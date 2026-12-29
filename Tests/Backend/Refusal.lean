@@ -318,7 +318,7 @@ private def x11Ops : Driver.XHost.Ops X Unit Msg Nat Nat Nat where
   checked r := match r with | .ok a => pure a | .error e => throw e
   attempt act := do try return .ok (← act) catch e => return .error e
   defaultDisplay := pure ""
-  credentials _ _ := pure (.empty,.empty)
+  credentials _ := pure (.empty,.empty)
   startupFonts _ := throw unfinished
   display _ k := k ()
   clock := return (← getThe Server).now

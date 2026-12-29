@@ -8,6 +8,7 @@ __declspec(dllimport) void __stdcall Sleep(unsigned long ms);
 extern void lean_initialize_runtime_module(void);
 
 extern lean_obj_res lgtk_connect(b_lean_obj_arg);
+extern lean_obj_res lgtk_connect_display(uint32_t);
 extern lean_obj_res lgtk_pair(void);
 extern lean_obj_res lgtk_close(uint32_t);
 extern lean_obj_res lgtk_recv(uint32_t, uint32_t);
@@ -166,6 +167,7 @@ int main(void) {
     lean_initialize_runtime_module();
     lean_object *bytes = lean_alloc_sarray(1, 0, 0), *text = lean_mk_string("C:/");
     refuses("lgtk_connect", lgtk_connect(bytes));
+    refuses("lgtk_connect_display", lgtk_connect_display(0));
     refuses("lgtk_pair", lgtk_pair());
     refuses("lgtk_close", lgtk_close(0));
     refuses("lgtk_recv", lgtk_recv(0, 1));

@@ -55,13 +55,48 @@ rules below come from reading callers and [shims](shims.md). Test the scan with
 `scripts/check-hygiene.sh` and `scripts/test-hygiene.sh`. Neither establishes the runtime
 values passed to permitted functions.
 
+## The checked acquisition (rows 9b and 9b.shim)
+
+Since 2026-12-29 one path is decided in Lean before anything is opened: the socket of the display together with
+its authority file. It was chosen because every start on X11 uses it, also a restricted Hello, which has no bus,
+no font folder and no shared memory. The socket carries everything else that Hello does, and the file is the
+only one that Hello opens by a name from outside.
+
+[NativeRequest](../LeanGtk/Backend/X11/NativeRequest.lean) takes the address, the setting, what the environment
+says and the `Grant` of the launch. It answers with a refusal or with a `Request`, whose plan is at most one
+`AuthorityRead` and then one `DisplayConnect`. Their constructors are private, and the driver functions
+`readAuthority` and `Posix.openPlanned` take nothing else.
+[The statements](../LeanGtk/Spec/Security/NativeRequests.lean) cover the ordinary start with each kind of second
+connection, and the restricted start, scoped or by class.
+
+| Start | Grant |
+|---|---|
+| `run`, `runWithBus`, `runWithPortals`, `runWithIBus` | `Grant.ordinary`: every local display, every file |
+| `runRestricted`, scoped or `.classOnly` | the argument `native`, by default `Grant.ordinary` |
+| `Posix.connect`, `Posix.withSocket`, `Driver.credentials` (tests and tools) | `Grant.ordinary` |
+
+**Not decided by it**, so each still rests on the review of its caller below:
+
+* the desktop bus, the input method and the sound server, through the general `lgtk_connect`;
+* shared memory, the wake-up pair and the font folder;
+* which environment variables are read;
+* what a path leads to. The Lean runtime opens the authority file, so a link is followed, and a pipe or a
+  device is opened. The path is compared as text;
+* who listens on the socket of the display, and the hard-coded folder `/tmp/.X11-unix`.
+
+The scan of the driver confines the foreign function to `Driver.Posix`. It does not say which grant a caller
+chooses: a module of the driver can ask with `Grant.ordinary`.
+
+The symbol table above is that of the older artifact. A build of today also exports `lgtk_connect_display`, and
+Hello no longer calls `lgtk_connect`.
+
 ## Startup grants and non-shim actions
 
 | Module and caller | Arguments and operation | Owner, error and cleanup |
 |---|---|---|
 | Run.operations.defaultDisplay | IO.getEnv DISPLAY when no explicit display. [Startup.display](../LeanGtk/Backend/X11/Startup.lean) accepts up to 26 UTF-8 bytes, empty or unix host, number ≤ 2³²−1 and optional screen ≤ 255. | Host owns parsed values. Missing defaults to empty and invalid input fails startup. No descriptor. |
-| [Display.credentials](../LeanGtk/Driver/Display.lean) | IO.getEnv XAUTHORITY then HOME if unset. Explicit path overrides lookup. Otherwise use HOME plus /.Xauthority. Only explicit empty configuration requests anonymous access directly. | Missing HOME or missing default file permits anonymous setup. A missing named file fails. Environment strings are process inputs. |
-| Display.credentials | IO.FS.withFile in read mode and Handle.read chunks up to 65,536 bytes, checking displayReply with one extra byte for overflow. Std.Async.System.getHostName supplies the local name. Startup.authority selects a 16-byte MIT cookie for the display number, preferring local over wildcard. | Scoped file handle. Other IO, malformed data or missing match in an existing file fails startup. Setup sends the selected secret to the display. No erasure guarantee. A byte limit cannot prevent opening a device or blocking on a FIFO. |
+| [Display.authorityEnvironment](../LeanGtk/Driver/Display.lean), then the pure `Native.source` | IO.getEnv XAUTHORITY then HOME if unset. Explicit path overrides lookup. Otherwise use HOME plus /.Xauthority. Only explicit empty configuration requests anonymous access directly. | Missing HOME or missing default file permits anonymous setup. A missing named file fails. Environment strings are process inputs. |
+| Display.readAuthority, only for an `AuthorityRead` of a checked plan | IO.FS.withFile in read mode and Handle.read chunks up to 65,536 bytes, checking displayReply with one extra byte for overflow. Std.Async.System.getHostName supplies the local name. Startup.authority selects a 16-byte MIT cookie for the display number, preferring local over wildcard. | Scoped file handle. Other IO, malformed data or missing match in an existing file fails startup. Setup sends the selected secret to the display. No erasure guarantee. A byte limit cannot prevent opening a device or blocking on a FIFO. |
 | Run.operations.entropy | IO.getRandomBytes 16 for a service token only when requested by the optional bus loop. | Service owns bytes. Attempted service errors become failure results. No such peer in Hello. |
 | [Worker.jobOps](../LeanGtk/Driver/Worker.lean), Run.host | Registry dispatches effects and may spawn, probe or cancel Lean Tasks. Deferred answers require a separate late handler. Hello supplies neither jobs nor such handlers. | Host reference retains registry for cleanup in finally. A task is runtime work, distinct from launching a child process. No process launcher is configured. |
 
@@ -70,14 +105,15 @@ values passed to permitted functions.
 Symbol names omit the `lgtk_` prefix. [Posix](../LeanGtk/Driver/Posix.lean) owns a
 socket and a mutex-protected closed flag shared across aliases. Data transfers and
 waits borrow the descriptor under that lock. Native errors normally become IO errors
-and unwind through withSocket. See [common transport](../c/lgtk_posix_common.h)
+and unwind through withDisplay. See [common transport](../c/lgtk_posix_common.h)
 and [Linux operations](../c/lgtk_posix.c).
 
 | Symbol | Module, caller and accepted arguments | Native action, failure and cleanup |
 |---|---|---|
 | font_bytes | [Assets](../LeanGtk/Driver/Assets.lean), FontAsset.bytes via startupFonts, six linked face indices 0–5 | [Copy](../c/lgtk_assets.c) into a Lean-owned array. Invalid index returns empty. Bundled font parsing is checked in Lean. No file handle. |
-| connect | Posix.withSocket → connect → openLocal → openFd. [displayName](../LeanGtk/Backend/Posix.lean) constructs /tmp/.X11-unix/X followed by decimal display number and NUL. | AF_UNIX stream, nonblocking and close-on-exec. Reject empty or overlong name. Close on failed connect. Return owned fd on success. C accepts other addresses within sun_path, so the socket path and peer identity require independent controls. |
-| close | Posix.Socket.close → closeFd on a live owned fd | Set closed before close. Surface failure without retry on a possibly reused number. withSocket closes in finally. |
+| connect_display | XHost.acquire → Posix.withDisplay → openPlanned → openDisplay, only for a `DisplayConnect` of a checked plan. The argument is the display number as UInt32. | C adds the fixed path /tmp/.X11-unix/X, the decimal number and one NUL. AF_UNIX stream, nonblocking and close-on-exec. Close on failed connect, also after EINTR, which is not repeated. Return owned fd on success. The identity of the peer requires an independent control. |
+| connect | Not called by Hello. Posix.withBus, withOptionalBus and withSoundServer → openLocal → openFd, with the bytes of [socketName](../LeanGtk/Backend/Posix.lean). | As connect_display, but C accepts every address within sun_path. Reject empty or overlong name. |
+| close | Posix.Socket.close → closeFd on a live owned fd | Set closed before close. Surface failure without retry on a possibly reused number. withDisplay closes in finally. |
 | clock | Posix.now via Run.operations.clock | CLOCK_MONOTONIC in nanoseconds via UInt64. Throw on clock failure. No handle retained. |
 | wait | Posix.Socket.wait → waitFine. Display fd, unused second slot all ones, output interest, timeout in ns up to 2³¹−1 ms or all ones for infinity. | ppoll. Interrupt returns flags for deadline recomputation. Invalid fd or other error fails. No new handle. Optional waitPair borrows two distinct locked fds. |
 | recv | Posix.Socket.read, positive budget capped at 65,536 before conversion to UInt32 | recv into a Lean buffer. Retryable errors including interruption free the buffer and return none. Empty success means EOF. No ancillary descriptor extraction. |
@@ -106,9 +142,9 @@ shims were absent from the exported lgtk set of this artifact.
 
 ## Controls still required
 
-* For 9b, bind the display endpoint and mode to an external grant before openFd.
-  Check the caller and the actual argument separately. Even a correctly formatted
-  path may resolve to a substituted peer. Pin the display and authority resources.
+* 9b binds the display number and the authority path to an external grant, see above.
+  A launcher has to choose this grant, because the default pins nothing. Even a
+  correctly formatted path may resolve to a substituted peer or file.
 * For 9c, record resolved loader and library identities, launcher, policy, executable,
   configuration and environment. Check pre-main execution, inherited standard and
   extra handles, later descriptor acquisition, filesystem and device access, network

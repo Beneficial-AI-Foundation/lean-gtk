@@ -27,12 +27,12 @@ gives the code to `IO.Process.exit`.
 def App.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
     (p : Program σ μ Empty ρ) (cfg : Driver.Config)
     (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
-    : IO UInt32
+    (native : X11.Native.Grant := X11.Native.Grant.ordinary) : IO UInt32
 ```
 
 Launch with a fixed application profile on Linux X11. Use bundled fonts
 and set `sharedMemory := false`. By default every clipboard transfer needs its own grant.
-See `Driver.runRestricted` for host grants and for `access`.
+See `Driver.runRestricted` for host grants, for `access` and for `native`.
 
 ## LeanGtk.Driver.Run
 
@@ -89,7 +89,7 @@ def Driver.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile
     (p : Program σ μ Empty ρ) (cfg : Driver.Config)
     (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
     (adapter : PlatformCapability.Target := PlatformCapability.Target.linuxX11)
-    : IO Driver.Stats
+    (native : X11.Native.Grant := X11.Native.Grant.ordinary) : IO Driver.Stats
 ```
 
 Run a restricted application on Linux X11. Choose the profile and the
@@ -106,7 +106,12 @@ refused then. For a program that uses this command, choose `.classOnly`: there
 the profile alone decides for all requests of a class.
 
 A host that chooses between adapters passes its choice as `adapter`. Every other one than `.linuxX11`, and
-every other system, is refused before anything else happens (`runRestricted_refused`). An unsupported grant
+every other system, is refused before anything else happens (`runRestricted_refused`).
+
+`native` limits which display and which authority file the start may open, however they were named.
+`{displays := .only 7, authority := .only "/run/app/auth"}` pins both, and `{}` permits neither. A start
+outside it ends with an error before it opens either. By default any local display and any file may be named,
+as for an ordinary program. An unsupported grant
 fails before display setup. The restriction
 covers application requests. The host and its native calls require separate
 deployment controls.

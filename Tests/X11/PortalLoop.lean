@@ -287,7 +287,7 @@ private def plain : XHost.Ops X Bool Msg Nat Nat Nat where
   checked r := match r with | .ok a => pure a | .error e => throw e
   attempt act := do try return .ok (← act) catch e => return .error e
   defaultDisplay := pure ""
-  credentials _ _ := pure (.empty,.empty)
+  credentials _ := pure (.empty,.empty)
   startupFonts _ := throw ended
   display _ k := k false
   clock := return (← get).now
