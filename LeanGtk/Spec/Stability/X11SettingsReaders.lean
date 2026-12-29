@@ -367,4 +367,63 @@ def scoped_randr_monitor_reachable : Prop :=
       ∀ edge ∈ edges, Multi.iteration edge.1 = .ok edge.2 ∧
         Link.Monitored edge.1.1 ∧ Link.Monitored edge.2.value.1
 
+/-- PRIMARY SPEC
+B-1, B-3. What the caller does with an answer to the settings watch. A packet that is not an event and that the
+sequence reader refuses is rejected by both session paths, so there is no successor. An answer that the watch waits for,
+which is a reply or an error because the settings window is gone, is consumed whole. The application gets no event from
+it, and the watch makes exactly its own step. The answer to the read of the settings never shows a new value. If it is
+not a whole readable property in the requested form and size, nothing of it is kept. When the owner is then confirmed
+without news, the older value is cleared too. A readable property is kept, and when the owner is confirmed without news
+exactly its serial and preferences are shown. -/
+def xsettings_session_answer : Prop :=
+  ∀ (lim : Limits),
+    (∀ (s : MultiSession.State lim) r p next e, Packet.inspect lim r = .ok (.ready p next) →
+      p.kind.eventHeader? = none → s.client.seq.read lim r = .error e → Rejected s r) ∧
+    (∀ (s t : MultiSession.State lim) r next rest d (w : SettingsWatch.State lim) msg events,
+      s.client.settings = some w → s.client.seq.read lim r = .ok (d,rest) → w.matchesDelivery d = true →
+      (∀ k, d.entry.reply ≠ some (.randr k)) →
+      (w.recoverable d = true ∨ ∃ x, d.response = .reply x) →
+      s.receiveBatches r = .ok (.ready t msg events next) →
+      msg = .ignored ∧ events = [] ∧ next = rest ∧ ∃ peer,
+        t.client.settings = some ((w.delivered d).coordinate peer)) ∧
+    (∀ (w : SettingsWatch.State lim) n d, SettingsWatch.Reach w → w.Reading n → w.matchesDelivery d = true →
+      (((w.delivered d).serial = w.serial ∧ (w.delivered d).preferences = w.preferences) ∨
+        ((w.delivered d).serial = none ∧ (w.delivered d).preferences = {})) ∧
+      ((¬ ∃ serial prefs, SettingsWatch.Answered w n d serial prefs) →
+        (w.delivered d).Refused ∨ (w.delivered d).owner = none) ∧
+      ∀ id serial prefs, w.owner = some id → SettingsWatch.Answered w n d serial prefs →
+        (w.delivered d).Accepted serial prefs ∧ (w.delivered d).owner = some id) ∧
+    (∀ (w : SettingsWatch.State lim) d, SettingsWatch.Reach w → w.matchesDelivery d = true → w.Direct →
+      w.Fresh →
+      (w.Refused → (w.delivered d).serial = none ∧ (w.delivered d).preferences = {}) ∧
+      ∀ id seq serial prefs, w.owner = some id → d.response = .reply ⟨seq,.selectionOwner id⟩ →
+        w.Accepted serial prefs → (w.delivered d).serial = some serial ∧ (w.delivered d).preferences = prefs) ∧
+    ∀ (w : SettingsWatch.State lim) q caps (out : SettingsWatch.Write lim), w.poll q caps = .ok (some out) →
+      (out.state.Refused ↔ w.Refused) ∧ (∀ serial prefs, out.state.Accepted serial prefs ↔ w.Accepted serial prefs) ∧
+      out.state.serial = w.serial ∧ out.state.preferences = w.preferences
+
+/-- PRIMARY SPEC
+B-1, B-3. Across all host choices and turns, with and without a clipboard scope, a live session shows the default
+preferences or published ones. Published means: the settings of one window of another program were read whole by one
+request, and the reader accepted them. After that read the server was asked again who owns the settings selection, and
+named the same window. From the write of the read until this answer the server reported no change or deletion of the
+property, no end of the window, and no new manager. The shown serial and preferences are those of that read.
+A concrete connection reaches this with serial 5. -/
+def xsettings_published : Prop :=
+  (∀ (lim : Limits) (s : MultiSession.State lim), MultiSession.PacketReachable s → s.SettingsShown) ∧
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ)
+    (cfg : Backend.Config μ lim) name data mode now policy ime initial out,
+    Multi.Opened p cfg name data mode now policy ime initial out →
+    ∀ (requested available paced latched : Bool),
+    let shared := if policy.isSome then false else requested && available
+    let start := ((initial.share shared).pace paced).latch latched
+    ∀ seen t, Multi.Turns start seen t → t.halted = false → ∀ wire, t.session = some wire → wire.SettingsShown) ∧
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (k : Multi.ScopedSlot.Launch σ μ ε ρ)
+    (cfg : Backend.Config μ lim) name data now first out (shared paced latched : Bool),
+    Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (first,out) →
+    let start := ((first.share shared).pace paced).latch latched
+    ∀ seen t, Multi.Turns start seen t → t.halted = false → ∀ wire, t.session = some wire → wire.SettingsShown) ∧
+  ∃ (s : MultiSession.State Limits.default), ∃ w, MultiSession.PacketReachable s ∧ s.client.closed = false ∧
+    s.client.settings = some w ∧ w.serial = some 5
+
 end LeanGtk.Spec

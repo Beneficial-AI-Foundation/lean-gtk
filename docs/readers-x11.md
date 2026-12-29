@@ -1,7 +1,7 @@
 # X11 reader contracts for RandR and XSETTINGS
 
 This is the specification and caller audit for [8a](../review/PLAN.md#8-protocol-readers)
-at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). The XSETTINGS property decoder now has a matching proof. RandR packet correlation is checked through the multi-window receiver. Settings owner checks and parser work bounds remain open.
+at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). The XSETTINGS property decoder now has a matching proof. RandR packet correlation is checked through the multi-window receiver. The caller of the settings reader is covered by `xsettings_session_answer` and `xsettings_published`. The work bound of the settings reader remains open.
 Use the X.Org RandR 1.5 protocol (randrproto.txt §§5.6, 6, 7 and Appendix A)
 and [XSETTINGS §4](https://specifications.freedesktop.org/xsettings/latest/) for field
 order. The limits, admission rules and fallback behavior below describe the toolkit profile.
@@ -119,9 +119,26 @@ invalid property inside a valid envelope. The latter yields no sample. A propert
 delivery stages the sample until a subsequent owner query. Require the same watched
 owner, matching absolute serial for that query and no dirty or announced replacement.
 A missing sample at this clean verification clears preferences to defaults. A stale
-sample cannot be published. Prove these properties from reachable watch states,
-including mask errors, pressure fences, BadWindow and retry. A same-ID reply alone
-cannot rule out a change a server concealed.
+sample cannot be published.
+
+These properties are proved for every state of the watch that a connection can reach, including mask
+errors, pressure fences, BadWindow and retry:
+
+* `xsettings_published`: a live session shows the defaults or a published value. For a published value
+  one request read the whole property and the reader accepted it. A later owner query named the
+  same window. No news came from the write of the read until that answer. News means that the server
+  reported a change or deletion of the property, the end of the window, or a new manager. This holds after
+  any host turns, with and without a clipboard scope. A concrete connection publishes serial 5.
+* `xsettings_session_answer`: a frame that the sequence reader refuses leaves no successor. The answer to a
+  request of the watch gives the application no event. An answer to the read never shows a new value.
+  After a refused read a clean confirmation clears the older value.
+* The framing (partial header, partial body, announced size above the limit) is that of every X11 packet,
+  `randr_stream_framing`.
+
+The request numbers are absolute positions in the request stream, counted from the setup. That no other
+request of the connection owns such a number is a separate invariant (`PacketReachable.aux`). What is
+outside: a server that conceals a change, or that names a wrong owner. The error of a watch request
+other than BadWindow for the settings window ends the connection by the ordinary rule for errors.
 
 ## Reproduction and remaining controls
 

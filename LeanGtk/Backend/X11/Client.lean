@@ -2766,4 +2766,11 @@ theorem State.issue_plain {s : State lim} {op : Sequence.Operation} {auth : List
     Sequence.Plain w.bytes :=
   Resources.issue_plain (s.issue_ok _ _ _ _ ok).2.1 other
 
+/-- The plain reader leaves the settings watch alone when it reads an answer, and a reply does not close. -/
+theorem State.receive_answer {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    (ok : s.receive r = .ok (.ready t (.response d) next)) :
+    t.settings = s.settings ∧ ∀ x, d.response = .reply x → t.closed = false := by
+  obtain ⟨_,closed,same,_⟩ := State.received_monitors ok
+  exact ⟨same,fun _ h => by rw [closed,h]; rfl⟩
+
 end LeanGtk.X11.Client
