@@ -106,10 +106,13 @@ static int is_device(const struct stat *st, unsigned a, unsigned b) {
     return S_ISCHR(st->st_mode) && st->st_rdev == makedev(a, b);
 }
 
-/* A program can type into its terminal, and write to a socket is a message to a broker. */
+/* A program can type into its terminal, and write to a socket is a message to a broker. A file that can
+   be read too could be mapped as code and then written, also after the seal. */
 static int is_stream(int fd) {
     struct stat st;
-    return !fstat(fd, &st) && (S_ISREG(st.st_mode) || S_ISFIFO(st.st_mode) || is_device(&st, 1, 3));
+    if (fstat(fd, &st)) return 0;
+    if (S_ISREG(st.st_mode)) return (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY;
+    return S_ISFIFO(st.st_mode) || is_device(&st, 1, 3);
 }
 
 /* Landlock gives its ABI for the flag 1. Both answers of the filters have to be known. */
@@ -128,7 +131,7 @@ static int check_kernel(void) {
 static int clean_descriptors(void) {
     struct stat st;
     if (!is_stream(1) || !is_stream(2))
-        return refuse(BAD_STREAM, "standard output and error must be a pipe, a file or /dev/null", 0);
+        return refuse(BAD_STREAM, "standard output and error must be a pipe, /dev/null or a file that is open only to write", 0);
     int fd = open("/dev/null", O_RDONLY);
     if (fd < 0 || fstat(fd, &st) || !is_device(&st, 1, 3) || (fd && dup2(fd, 0)))
         return refuse(BAD_STREAM, "/dev/null", errno);

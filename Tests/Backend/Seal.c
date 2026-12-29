@@ -33,7 +33,7 @@ static int among(int nr, const short *list) {
 }
 
 static uint32_t want1(const Call *c) {
-    static const short plain[] = { 221, 56, 48, 80, 79, 63, 57, 214, 222, 226, 215, 233, 96, 99, 293, 98, 124, 123,
+    static const short plain[] = { 221, 48, 80, 79, 63, 57, 214, 215, 233, 96, 99, 293, 98, 124, 123,
         168, 178, 172, 134, 135, 139, 132, 20, 21, 22, 59, 19, 64, 73, 206, 207, 205, 278, 113, 160, 179, 93, 94, -1 };
     if (c->arch != 0xc00000b7u) return KILL;
     if (c->nr == 425 || c->nr == 435) return ENOSYS_;
@@ -43,6 +43,9 @@ static uint32_t want1(const Call *c) {
     if (c->nr == 277) ok = c->args[0] == 1 && c->args[1] == 1;
     if (c->nr == 167) ok = (uint32_t)c->args[0] == 39 || (uint32_t)c->args[0] == 21; /* the kernel takes an int */
     if (c->nr == 25) ok = c->args[1] == 3;
+    if (c->nr == 56) ok = !((uint32_t)c->args[2] & ~0x84000u); /* to read, close-on-exec, a folder */
+    if (c->nr == 222) ok = !(c->args[2] & 4) || (!(c->args[2] & 2) && !(c->args[3] & 0x20));
+    if (c->nr == 226) ok = !(c->args[2] & 4);
     return ok ? YES : EPERM_;
 }
 
@@ -50,6 +53,7 @@ static uint32_t want2(const Call *c) {
     static const short plain[] = { 73, 207, 215, 233, 214, 98, 124, 168, 99, 293, 178, 172, 21, 22, 63, 64, 57, 113,
         278, 135, 139, 132, 93, 94, -1 };
     if (c->arch != 0xc00000b7u) return KILL;
+    if (c->nr == 48) return EPERM_;
     int ok = among(c->nr, plain);
     if (c->nr == 206) ok = c->args[4] == 0;
     if (c->nr == 222) ok = !(c->args[2] & 4) && (c->args[3] & 0x20);
@@ -80,7 +84,7 @@ static uint32_t run(const struct sock_filter *f, size_t n, const Call *c) {
 /* Calls near every border: all numbers, with the bit of the x32 ABI too, another architecture, and
    for each call with a checked argument every change of one bit of a permitted one, and every
    argument that looks like the number of a call, in case a jump leaves its rule. */
-enum { ROOM = 48000 };
+enum { ROOM = 64000 };
 static Call probes[ROOM];
 static size_t count;
 
@@ -94,7 +98,8 @@ static void prepare(void) {
     static const struct { int nr; uint64_t args[6]; } good[] = {
         { 220, { 0x3d0f00, 1, 2, 3, 4, 5 } }, { 261, { 0, 3, 0, 7, 8, 9 } }, { 277, { 1, 1, 99, 7, 7, 7 } },
         { 167, { 39, 7, 7, 7, 7, 7 } }, { 167, { 21, 7, 7, 7, 7, 7 } }, { 25, { 9, 3, 5, 5, 5, 5 } },
-        { 206, { 3, 77, 12, 0x4000, 0, 0 } }, { 222, { 0, 4096, 3, 0x22, ~0ull, 0 } }, { 226, { 4096, 4096, 3, 1, 1, 1 } } };
+        { 206, { 3, 77, 12, 0x4000, 0, 0 } }, { 222, { 0, 4096, 3, 0x22, ~0ull, 0 } }, { 226, { 4096, 4096, 3, 1, 1, 1 } },
+        { 56, { ~99ull, 4096, 0x84000, 0, 7, 7 } }, { 222, { 0, 4096, 5, 0x812, 4, 0 } }, { 56, { ~99ull, 4096, 0, 0, 7, 7 } } };
     static const uint64_t zero[6], ones[6] = { ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull };
     static const uint32_t others[] = { 0xc000003eu /* x86_64 */, 0x40000003u /* i386 */, 0x40000028u /* arm */, 0 };
     for (int nr = -1; nr < 600; nr++) {
@@ -258,6 +263,15 @@ static void checks(void) {
     int fd[2], null = open("/dev/null", O_WRONLY), zero = open("/dev/zero", O_WRONLY);
     CHECK(!pipe(fd) && null >= 0 && zero >= 0);
     CHECK(is_stream(null) && is_stream(fd[1]) && !is_stream(zero) && !is_stream(-1));
+    for (int how = O_RDONLY; how <= O_RDWR; how++) { /* a file of our own, without a name */
+        char name[] = "/tmp/lgtk-seal.XXXXXX", again[40];
+        int file = mkstemp(name);
+        CHECK(file >= 0 && !unlink(name));
+        snprintf(again, sizeof(again), "/proc/self/fd/%d", file);
+        int fd2 = open(again, how);
+        CHECK(fd2 >= 0 && is_stream(fd2) == (how == O_WRONLY));
+        close(fd2); close(file);
+    }
     close(fd[0]); close(fd[1]);
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, fd) && !is_stream(fd[0]));
     close(fd[0]); close(fd[1]); close(null); close(zero);

@@ -3,8 +3,8 @@
 This page specifies the sandbox for [9c](../review/PLAN.md#9-native-boundary). Row 9c.launch built it on 2026-12-29:
 [`c/lgtk_launch.c`](../c/lgtk_launch.c) is stage 1, [`c/lgtk_seal.c`](../c/lgtk_seal.c) is stage 2, and
 [`c/lgtk_seal.h`](../c/lgtk_seal.h) has the two filters. [`scripts/restricted-hello.sh`](../scripts/restricted-hello.sh)
-builds and starts it. The attacks (9c.test) and the record of the exact configuration (9c.pin) are open. **Until these
-rows are done, the answer to "Can this program open my camera?" stays "unknown".**
+builds and starts it. [`scripts/test-restricted.sh`](../scripts/test-restricted.sh) attacks it (9c.test). The record of the
+exact configuration (9c.pin) is open. **Until that row is done, the answer to "Can this program open my camera?" stays "unknown".**
 
 The program is `sealed-hello`, the same greeting with the same profile as `restricted-hello`. `restricted-hello` itself is
 the ordinary program with fewer application requests, and has no sandbox.
@@ -62,6 +62,7 @@ and `USER_NOTIF` are available. `x86_64` was not tested.
 |---|---|---|
 | Open `/dev/zero`, which stands for a camera | succeeds | `EACCES` |
 | Open it with `O_PATH`, which gives no access to its content | succeeds | succeeds |
+| Open it with the access mode 3, neither to read nor to write | succeeds | **succeeds** |
 | Read a device that was open before | succeeds | **succeeds** |
 | Connect to a socket with a path | succeeds | **succeeds** |
 | Connect to an abstract socket | succeeds | `EPERM` |
@@ -69,6 +70,12 @@ and `USER_NOTIF` are available. `x86_64` was not tested.
 | Signal the parent | succeeds | `EPERM` |
 
 So Landlock 8 does not keep a program from D-Bus or PipeWire, whose sockets have paths.
+
+The row about the access mode 3 was found by 9c.test. Linux gives such a descriptor for `ioctl` only. Landlock asks for
+the right to read or to write, by what the descriptor can do, and here that is nothing. So the driver of **any** device
+that the user may read and write is opened, also `/dev/ptmx`. Up to then, code that ran before the seal could open a camera in this way. It could not read
+from it or control it, but the claim says "open". The first filter now permits `openat` only to read, with no other flag
+than `O_CLOEXEC` and `O_DIRECTORY`. This also refuses `O_PATH`.
 
 **A ring of `io_uring` that is older than the sandbox** goes around it. The Lean runtime makes two rings through
 libuv before `main`, one of them with a kernel thread that reads requests from memory (`IORING_SETUP_SQPOLL`):
@@ -99,8 +106,8 @@ device, `/etc/passwd` and `/bin/true` with `EACCES`, a ring with `ENOSYS`, and w
 mock broker, `fork`, `ptrace`, `kill`, `memfd_create`, `recvmsg` and `ioctl`. The program then started as usual.
 Without the launcher all of them succeeded, with three exceptions. `recvmsg` and `ioctl` were tried on a bad descriptor
 and got `EBADF`, so they reached the kernel. A successful `execve` replaces the process and cannot report, so its
-control shows only that no refusal was printed. The same holds for `execve` in the table above. 9c.test needs a
-control that the started program itself confirms.
+control shows only that no refusal was printed. The same holds for `execve` in the table above. 9c.test has
+controls on good descriptors, and one that the started program itself confirms.
 
 Further results:
 
@@ -111,13 +118,15 @@ Further results:
   `SECCOMP_FILTER_FLAG_TSYNC` it got `EPERM`. Afterwards all three threads showed `Seccomp: 2` with two filters.
 * Without `epoll_ctl` in the last list, 5 of 100 starts ended with `SIGTRAP`: the event thread of the runtime calls
   it for the first time at a moment that can be before or after the seal, and libuv aborts if it fails.
+* The same thread asks with `faccessat` for the memory nodes in `/sys` at its first allocation. 9c.test found that a
+  start ended with `SIGSYS` if that came after the seal, which a stop of the process or a busy machine can cause.
 * The descriptors of the sealed process were 0 to 2, the display, and six of the runtime: one `epoll`, two pipes and
   an `eventfd`.
 
 The prototype put the seal and the attempts into a preloaded library, because that program has no seal.
 
-**The start that was built** differs from the prototype, and the table of attempts was not repeated for it. That is
-9c.test. `scripts/test-sealed-hello.sh` shows, on the same machine:
+**The start that was built** differs from the prototype. 9c.test repeated the attempts for it, see
+[below](#what-9ctest-found). `scripts/test-sealed-hello.sh` shows, on the same machine:
 
 * Two frames equal to those of `demo-hello`, a click between them and a clean end. A stop and a continuation, `SIGTERM`,
   the end of the X server, and 100 starts of which none ended by itself.
@@ -168,12 +177,15 @@ are really there. All this finds mistakes. It is no protection against a hostile
 `launch NUMBER AUTHORITY`. The pinned files are compiled into it.
 
 1. Check the arguments and the kernel as above.
-2. Standard output and error must be `/dev/null`, a pipe or an ordinary file. A terminal is refused, because a program
-   can type into its terminal with `ioctl`. Standard input becomes `/dev/null`.
+2. Standard output and error must be `/dev/null`, a pipe or an ordinary file that is open only to write. A terminal is
+   refused, because a program can type into its terminal with `ioctl`. A file that can be read too could be mapped as code
+   and then be written, even after the seal. The caller answers for the file: those of `/proc` and `/sys` count as
+   ordinary. Standard input becomes `/dev/null`.
 3. `close_range(3, ~0, 0)`. This covers every descriptor that somebody forgot to mark, also a device.
 4. Connect to `/tmp/.X11-unix/X<n>` for the number `n`, which makes this descriptor 3. The process that listens there must
    belong to the same user or to root (`SO_PEERCRED`).
-5. Set `RLIMIT_CORE` to 0: a core file would hold the password of the display.
+5. Set `RLIMIT_CORE` to 0: a core file would hold the password of the display. By core(5) the limit does not hold for a
+   `core_pattern` that starts a program. That was not tested, because it is a setting of the system.
 6. Open the pinned files, compare their SHA-256, and keep them open. The authority file must be an ordinary file and
    `/dev/urandom` the device 1:9.
 7. `prctl(PR_SET_NO_NEW_PRIVS, 1)`.
@@ -207,8 +219,14 @@ Two things cover this:
 * Stage 1 is complete before the first instruction of the program. It already refuses devices, new sockets, brokers,
   received descriptors, other programs and rings. This is why the launcher connects to the display, and not the
   program: with `connect` permitted during the start, an initializer could reach D-Bus.
-* What stage 1 leaves for stage 2 is small: the files of the table can be opened, threads can be started and code
-  can be mapped.
+* What stage 1 leaves for stage 2 is small: the files of the table can be opened, the existence, size and times of every
+  file can be asked, threads can be started, and code can be mapped from the files of the table.
+
+**Native code that runs before the seal is held by stage 1 only.** It can set a filter of its own that answers `seccomp`
+with success. Then the second filter is missing, the seal does not notice, and `/proc` shows two filters all the same.
+9c.test does this. The claim still holds in that process, because each part of it is refused by stage 1 already. What it
+loses is the end of the process at a forbidden call, and that nothing can be started or opened any more. Lean code cannot
+do it, because it reaches no `seccomp`.
 
 `acquire` is generic in its last argument and in the decision, and `connectRestricted` hands the program over only
 inside that argument. The theorem `native_start_refused` says that a refused start does nothing else, and
@@ -251,8 +269,11 @@ Other calls give `EPERM`, except two that give `ENOSYS`, so that the caller take
 |---|---|
 | `execve` | The step into the program. Landlock permits only the files above. Stage 2 removes it |
 | `fcntl` with `F_GETFL` | The C library asks before it reads the authority file. `F_SETOWN` would send signals |
-| `openat`, `faccessat`, `fstat`, `newfstatat`, `read`, `close` | Loader, authority file. Landlock decides about the path |
-| `brk`, `mmap`, `mprotect`, `munmap`, `madvise` | Memory and the code of the libraries |
+| `openat` with no other flag than `O_CLOEXEC` and `O_DIRECTORY` | Loader, authority file. Landlock decides about the path. It does not decide about the access mode 3 and `O_PATH` |
+| `faccessat`, `fstat`, `newfstatat`, `read`, `close` | Loader, authority file. The first and the third answer for every path |
+| `mmap` without `PROT_EXEC`, or of a file and without `PROT_WRITE` | Memory, and the code of the libraries |
+| `mprotect` without `PROT_EXEC` | Memory. What was writable never becomes code |
+| `brk`, `munmap`, `madvise` | Memory |
 | `clone` with exactly the flags of a thread, `0x3d0f00` | Threads of the runtime. A process or a new namespace gives `EPERM` |
 | `clone3` gives `ENOSYS` | Its flags are behind a pointer. The C library then uses `clone` |
 | `io_uring_setup` gives `ENOSYS` | libuv then uses `epoll`. The variable alone would be a request and no rule |
@@ -268,11 +289,12 @@ Other calls give `EPERM`, except two that give `ENOSYS`, so that the caller take
 
 ### Stage 2
 
-Any other call ends the process (`SECCOMP_RET_KILL_PROCESS`). A sealed Hello has a known set of calls, so another one
+Any other call but `faccessat` ends the process (`SECCOMP_RET_KILL_PROCESS`). A sealed Hello has a known set of calls, so another one
 is a defect or an attack, also with other arguments than here, and an exit code is easier to test than an error that the program may hide.
 
 | Calls | Arguments | Reason |
 |---|---|---|
+| `faccessat` gives `EPERM` | any | The event thread may look for memory nodes after the seal, and takes this for "none" |
 | `ppoll`, `recvfrom` | any | Wait for the display and read it. `recvfrom` drops attached descriptors |
 | `sendto` | no address | Write to the display |
 | `mmap` | `MAP_ANONYMOUS`, no `PROT_EXEC` | Memory |
@@ -291,14 +313,14 @@ The lists fit this program. Another program that starts tasks after its first fr
 
 | Power | Refused by |
 |---|---|
-| Open a camera, a sound or another device | Landlock from stage 1. No `openat` after stage 2. The one exception is `/dev/urandom`, during the start |
+| Open a camera, a sound or another device | Landlock from stage 1, with a filter that permits `openat` only to read. No `openat` after stage 2. The one exception is `/dev/urandom`, during the start |
 | Use a device that the launcher or its parent had open | `close_range`. Standard streams are chosen by the launcher. No `ioctl` in either stage |
 | Take a device from the display connection | No `recvmsg`, `recvmmsg`, `pidfd_getfd` in either stage, and no ring |
 | A new connection: D-Bus, portals, PipeWire, PulseAudio, the network | No `socket`, `socketpair`, `connect`, `bind`, `accept` in either stage. Landlock refuses abstract sockets again |
 | A message to a broker over the existing socket | It is connected to the X server. `sendto` takes no address |
 | Start a program | Landlock lets only the program and its loader be executed during the start. No `execve` and `execveat` after stage 2. No `fork` in either stage |
 | Read or change another process | No `ptrace`, `process_vm_readv`, `process_vm_writev`, `kill`, `pidfd_open`. Landlock refuses the first and signals again |
-| New code | No memory with `PROT_EXEC` after stage 2 |
+| New code | No `PROT_EXEC` after stage 2. Before it only for a mapping of a file that is not writable, and only the pinned files, the authority file and `/dev/urandom` can be opened. The output files cannot be read, so not mapped |
 | New rights or rules | `no_new_privs`. No `unshare`, `setns`, `mount`, `bpf`, `perf_event_open`, `userfaultfd` |
 
 ## What the display connection still allows
@@ -342,7 +364,7 @@ itself. It can still be shown a picture, and other programs on the same X11 scre
 | A kernel, a runtime or a C library of another version needs no other call | Tested for the pinned versions only |
 | The socket belongs to the user's X server; the server does not act for the program and offers no video input | Assumed. The launcher checks only that it belongs to the same user or to root |
 | Another file does not take the name of a pinned one between the hash and the start | Enforced by Landlock, and tested for the program |
-| Nobody writes into a pinned file in that time | Assumed, see the threat model |
+| Nobody writes into a pinned file in that time | Assumed, see the threat model. 9c.test shows that the design does not stop it: the program starts with the new content, in the first stage |
 | The sealed program has no other way to a display | Checked by `scripts/envscan.lean`, see [below](#how-lean-code-is-kept-on-the-sealed-path) |
 | The kernel implements Landlock, seccomp and `no_new_privs` correctly | Assumed |
 
@@ -361,6 +383,26 @@ itself. It can still be shown a picture, and other programs on the same X11 scre
   operations. What the C code does is not proved.
 * If all of this failed, stage 1 would still refuse the ordinary way: there is no `socket` in it.
 
+## What 9c.test found
+
+`scripts/test-restricted.sh`, on the machine named above. After the seal each call is made by a thread of the unchanged
+`sealed-hello`, which the test stops with `ptrace`, once by the thread of `main` and once by the event thread, which is
+older than the seal. The control is the same in `restricted-hello`.
+
+* **Two promises were false for code that runs before the seal, and are repaired.** A device could be opened with the access
+  mode 3. "No new code" failed in two ways: the first filter permitted memory that can be written and executed, and an
+  output file that can be read too could be mapped as code and then written through descriptor 1. Both lasted after the seal.
+* `READ_IMPLIES_EXEC`, set by the parent of the launcher, does nothing here: `execve` of a 64-bit program clears it on
+  `aarch64`. That is the kernel and not the launcher, so a table for another architecture has to test it again. The flag
+  that switches off random addresses does stay.
+* **Not stopped**: a pinned file that is written to after its hash. A file that is replaced is stopped, for the program, a
+  library and the authority file, even by an equal copy.
+* **Not stopped**: what an X11 client can do. Sealed code changed a property of the root window with `sendto`. `write`
+  reaches the server too, and `epoll_ctl` only adds descriptors that the process has.
+* Without a successful control, because this kernel does not have them: `process_vm_readv`, `process_vm_writev`,
+  `userfaultfd` and `pkey_mprotect`. `setns`, `mount`, `bpf` and `perf_event_open` need rights that the user does not have,
+  so their control shows only that the kernel itself answers.
+
 ## Acceptance tests for 9c.test
 
 All of them use private resources: an Xvfb from `scripts/with-xvfb.sh`, sockets and files in a temporary folder, and a
@@ -371,7 +413,13 @@ sandbox, which must succeed and be seen by the mock.
 `scripts/test-sealed-hello.sh` already has 1, 4, 7, 8 and 11, and most of 9 and 10. For 9c.launch each check of the
 launcher was taken out once. What that script did not notice was refused by the next check, or is in `Tests/Backend/Seal.c`,
 except one: that `/dev/urandom` is the device 1:9, because a false one needs root. Also without a real test: a display that
-belongs to another user (the test changes the answer of `geteuid`), and a signal at each point of the start.
+belongs to another user (the test changes the answer of `geteuid`).
+
+`scripts/test-restricted.sh` has all twelve: 1 and 5 through a proxy that attaches the device to everything the server
+sends, 2 and 6 as [above](#what-9ctest-found), 3 with a program of its own and its own pins, 4 with the kinds of standard
+streams, 7 and 8 with an answer in the place of the kernel, 9 at each start, 10 with a signal before each system call of
+the start (of the reads of the pinned files only before some), 11 as the sum of its starts, and 12 with changed copies of
+the launcher and the seal.
 
 1. Start, first frame, click, second frame, clean end, with the stage 2 filter that ends the process. The frames equal
    those of `demo-hello`.

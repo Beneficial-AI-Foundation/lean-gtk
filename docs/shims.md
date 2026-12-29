@@ -69,8 +69,8 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 |---|---:|---|---|---|
 | `c/lgtk_posix_common.h` | 169 | `lgtk_pair` about 15: has 20 | `Posix.c`, `ShimPaths.c` | all, but not the Darwin branch |
 | `c/lgtk_posix.c` | 120 | 200; 289 with the shared header | `Posix.c`, `ShimPaths.c` | all |
-| `c/lgtk_seal.c`, `.h` | 59, 92 | none given | `Seal.c`; `scripts/test-sealed-hello.sh`, without sanitizers | 17 of 32; the header has data only |
-| `c/lgtk_launch.c` | 214 | none given | `Seal.c`; `scripts/test-sealed-hello.sh`, without sanitizers | 81 of 125 |
+| `c/lgtk_seal.c`, `.h` | 59, 101 | none given | `Seal.c`; `scripts/test-sealed-hello.sh`, without sanitizers | 17 of 32; the header has data only |
+| `c/lgtk_launch.c` | 217 | none given | `Seal.c`; `scripts/test-sealed-hello.sh`, without sanitizers | 83 of 127 |
 | `c/lgtk_shm.c` | 106 | "small" | `Shm.c`, `ShimPaths.c` | all but `visit`; also the refusals for other systems |
 | `c/lgtk_wl.c`, `.h` | 241, 68 | "small" | `WaylandTransport.c`, `ShimPaths.c` | all |
 | `c/lgtk_wl_lean.c` | 353 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
@@ -107,7 +107,7 @@ The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 * `c/lgtk_posix.c` is within its budget alone, but at 289 lines over it with the shared header;
   so is `c/macos/lgtk_posix.c`, at 240.
 
-* `c/lgtk_launch.c` and `c/lgtk_seal.c`, `.h` (365 lines, row 9c.launch) came after the plan, which gives them no
+* `c/lgtk_launch.c` and `c/lgtk_seal.c`, `.h` (377 lines, row 9c.launch) came after the plan, which gives them no
   budget. About 70 lines are SHA-256 and 50 the two filter tables. `LeanGtk/Driver/` grew by 88 lines.
 
 ## The sandbox
@@ -120,7 +120,8 @@ system but aarch64 Linux, and `scripts/sanitize.sh` runs these refusals too.
   check of the seal in a process of its own. The complete seal is set there as well, on two threads.
 * **SKIPPED with sanitizers:** the launcher after the display, and the program under the filters. The runtimes of ASan
   and gcov make calls that the filters refuse, and a sealed process cannot write its counts. So these lines count as
-  not run. `scripts/test-sealed-hello.sh` runs them in the real binaries, with one start for each failed step.
+  not run. `scripts/test-sealed-hello.sh` runs them in the real binaries, with one start for each failed step, and
+  `scripts/test-restricted.sh` attacks them there.
 
 ## The socket of the display
 
