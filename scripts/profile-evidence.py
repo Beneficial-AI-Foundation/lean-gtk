@@ -337,7 +337,9 @@ def record(folder, out, logs):
         "system": system(), "tests": found}
     text = json.dumps(evidence, indent=1, sort_keys=True) + "\n"
     words = {getpass.getuser(), socket.gethostname()} - {"root", "localhost", ""}
-    if str(Path.home()) in text or any(re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text) for w in words):
+    # What comes from this machine. The rest is copied from the public source, where a word such as "lean" is no name.
+    local = json.dumps([files, evidence["system"], found, evidence["toolchain"]["cc"]])
+    if str(Path.home()) in text or any(re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", local) for w in words):
         raise Refused("privacy: the evidence would name the user, the home folder or the machine")
     problems = list(compare(evidence, s, rules, src))
     if problems:

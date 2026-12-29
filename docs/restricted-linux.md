@@ -458,7 +458,7 @@ scripts/restricted-hello.sh --stage /opt/lean-gtk FOLDER     # as the user: buil
 sudo install -d -o root -g root -m 755 /opt/lean-gtk
 sudo install -o root -g root -m 755 FOLDER/launch FOLDER/sealed-hello /opt/lean-gtk/
 sudo install -o root -g root -m 644 FOLDER/lgtk_pins.h /opt/lean-gtk/
-python3 -I scripts/profile-evidence.py record /opt/lean-gtk EVIDENCE     # as the user: about four minutes
+python3 -I scripts/profile-evidence.py record /opt/lean-gtk EVIDENCE     # as the user: two to four minutes
 python3 -I scripts/profile-evidence.py verify /opt/lean-gtk EVIDENCE     # as the user who will start it
 ```
 
