@@ -366,6 +366,13 @@ frame. A privileged clipboard claim carries the checked text as UTF-8 and
 the live owner's token at submission. The [handoff inventory](history-sites.md)
 separates these results from native sends, clock accuracy and other platforms.
 
+For the single-window runtime, `single_token_history` characterizes accepted
+tokens by validated issuance and expiry. `single_receipt_history` preserves
+command order through retries. An ordinary Tab press issues authority at an
+idle input opportunity. A repeated Tab event is delivered without a new
+token. The embedding and single-window X11 guarantees stop at the emitted
+operation or report.
+
 The [resource inventory](resource-bounds.md) records which queues and traversals
 still require limits or preservation proofs for S-7.
 

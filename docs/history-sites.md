@@ -433,3 +433,14 @@ attempts before a later failure. In the separate macOS driver,
 intervening turns still needs a proof. The Wayland input lemmas
 `group_mint` and `repeat_suffix` distinguish real pointer gestures
 already in the queue from a repeat that cannot itself mint.
+
+### Single-window and panel evidence, wave 42
+
+`single_receipt_history` and `single_token_history` cover initialized
+single-window runs. `single_key_witness` compares a press and a repeat
+from the same idle input opportunity. `embedded_handoff_history` and
+`single_x11_handoff_history` recover the original command position at
+handoff. Mac `Pending.control_origin` and `Pending.unique` recover the
+original submission across unrelated turns. Wayland `Discovery.arrival`
+and `Launched.initialized` reach first configure with an empty ledger.
+Post-configure transitions still need composition.
