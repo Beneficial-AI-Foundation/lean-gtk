@@ -158,6 +158,8 @@ REVIEWED = (
      "902016e7550a146e10e6071b7de4d2836d2097c88d66a121a351fc40cd329707"),
     ("Backend/Jobs", "Command Ops perform",
      "01c194774c3e236859286ead5d969368a7aaf4bcfbd28540670f9b47be3c7979"),
+    ("Driver/Posix", "WritePlan writePlan Socket.withFd Socket.writeChecked",
+     "bfb2d1a457f4a76f69b0af90441bc14b128ab2e9b202ac92de706a23e8b74669"),
     ("Driver/Run", "operations runRestricted",
      "8b445902ccbefc215e1fd562f97202a850de45d1f2aa48fd8eeabca5bac8e850"),
 )
@@ -218,6 +220,13 @@ def check_reviews():
             premature = text.replace("if s.off < b.out.display.size then", "if false then", 1)
             if review(module, names, premature)[0] == digest:
                 raise SystemExit("Missed premature display batch completion")
+        if module == "Driver/Posix":
+            unchecked = text.replace("if check t then some data else none", "some data", 1)
+            if review(module, names, unchecked)[0] == digest:
+                raise SystemExit("Missed a bypassed first-byte check")
+            wrap = text.replace(" ∨ n+1 ≥ USize.size", "", 1)
+            if review(module, names, wrap)[0] == digest:
+                raise SystemExit("Missed a removed native offset bound")
         if module == "App/Capabilities":
             wrong = text.replace("some .clipboardRead", "some .display", 1)
             if review(module, names, wrong)[0] == digest:

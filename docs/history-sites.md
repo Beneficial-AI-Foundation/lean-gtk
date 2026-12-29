@@ -329,3 +329,22 @@ recovers the handler and cause, and `late_rows` relates the retained and
 current rows. Win `Ready.start` and `Ready.step` establish initial and
 per-operation replay with the actual staged geometry, focus and buffered
 decoder output. Whole-run and transfer evidence still needs composition.
+
+### Checked socket write review, wave 37
+
+`operations_service_write` identifies the concrete operation that receives
+the service permit. `Socket.writeChecked_zero` exposes the IO action under
+the descriptor lock. Every zero attempt samples the clock again. Approval
+selects the same bytes, refusal throws before sending. A positive offset
+must fit the buffer and the native word. `Emission.cursor_plan` connects
+that offset to the original protected frame. `Emission.word_bound` shows
+that the existing 16 MiB bound fits even a 32-bit offset. The guard now
+checks both the permit and the conversion limit. These equations do not
+prove clock accuracy, mutual exclusion, syscall behavior or a bound on
+the time between the sample and send.
+
+On macOS, `mac_initial` and `State.Turn.progress` cover startup, direct
+callbacks and restoration. On Windows, `Execution.handoff` links an
+authorized report to the actual decoded input and deadline. It still
+takes the permission and authorization results as premises. The Windows
+loop must derive both from the selected action.
