@@ -9,6 +9,7 @@ Use finite timeouts if another task needs access during a poll. -/
 namespace LeanGtk.Driver.Posix
 
 @[extern "lgtk_connect"] private opaque openFd (name : @& ByteArray) : IO UInt32
+@[extern "lgtk_connect_display"] private opaque openDisplay (number : UInt32) : IO UInt32
 @[extern "lgtk_pair"] private opaque openPair : IO (UInt32 × UInt32)
 @[extern "lgtk_close"] private opaque closeFd (fd : UInt32) : IO Unit
 @[extern "lgtk_recv"] private opaque recv (fd count : UInt32) : IO (Option ByteArray)
@@ -30,8 +31,10 @@ private def openLocal (name : Option ByteArray) : IO Socket := do
   let closed ← Std.Mutex.new false
   return ⟨← openFd bytes,closed⟩
 
-/-- Connect to the display of a checked plan. -/
-def openPlanned (d : X11.Native.DisplayConnect) : IO Socket := openLocal (displayName d.number.toNat)
+/-- Connect to the display of a checked plan. The shim gets its number and nothing else. -/
+def openPlanned (d : X11.Native.DisplayConnect) : IO Socket := do
+  let closed ← Std.Mutex.new false
+  return ⟨← openDisplay d.number,closed⟩
 
 /-- Open any local display by its number, as an ordinary launch may. Prefer withSocket for scoped
 ownership. -/

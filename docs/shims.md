@@ -67,8 +67,8 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 
 | File | Lines | Budget (Plan.md §3.4) | Tests in `Tests/Backend/` | Lines ran |
 |---|---:|---|---|---|
-| `c/lgtk_posix_common.h` | 149 | `lgtk_pair` about 15: has 20 | `Posix.c`, `ShimPaths.c` | all, but not the Darwin branch |
-| `c/lgtk_posix.c` | 121 | 200; 270 with the shared header | `Posix.c`, `ShimPaths.c` | all |
+| `c/lgtk_posix_common.h` | 169 | `lgtk_pair` about 15: has 20 | `Posix.c`, `ShimPaths.c` | all, but not the Darwin branch |
+| `c/lgtk_posix.c` | 120 | 200; 289 with the shared header | `Posix.c`, `ShimPaths.c` | all |
 | `c/lgtk_shm.c` | 106 | "small" | `Shm.c`, `ShimPaths.c` | all but `visit`; also the refusals for other systems |
 | `c/lgtk_wl.c`, `.h` | 241, 68 | "small" | `WaylandTransport.c`, `ShimPaths.c` | all |
 | `c/lgtk_wl_lean.c` | 353 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
@@ -76,7 +76,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox; `scripts/macos-fixtures/Offline.c`, on the real one | all; TSan in `scripts/test-macos-driver.sh` |
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
 | `c/macos/lgtk_appkit_lean.c` | 232 | none given | `AppKitLean.c`, on stubs | all |
-| `c/macos/lgtk_posix.c` | 73 | 200; 222 with the shared header | `Posix.c` | all |
+| `c/macos/lgtk_posix.c` | 71 | 200; 240 with the shared header | `Posix.c` | all |
 | `c/macos/lgtk_appkit.m`, `.h` | 1058, 179 | 1500; **2506, over the budget,** with the header and the seven `.inc` files | `AppKit.c`; surfaces in `scripts/macos-fixtures/Surfaces.c` | 783 of 836; all exported functions |
 | `c/macos/lgtk_ax.inc` | 198 | counted with the shim | `AppKit.c` | 141 of 169; the exported function |
 | `c/macos/lgtk_menu.inc` | 110 | counted with the shim | `AppKit.c` | 77 of 77; it exports nothing |
@@ -90,7 +90,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/win/lgtk_win_lean.c` | 253 | counted with it | `WinLean.c`, by `scripts/test-win.sh`, as glue and as refusals | 68 of 77; on Linux and macOS it only refuses |
 | `c/win/lgtk_wasapi.c`, `.h` | 319, 56 | 300 for the `.c` | `WinSound.c`, on a stand-in for the device and on the real one, by `scripts/test-win-sound.sh` | 230 of 231 |
 | `c/win/lgtk_wasapi_lean.c` | 211 | none given | `WinSoundLean.c`, by the same script, as glue and as refusals | 77 of 78; on Linux and macOS it only refuses |
-| `c/win/lgtk_posix.c` | 202 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader also in the suite `font.directory` | 133 of 134 |
+| `c/win/lgtk_posix.c` | 206 | none given | `WinPosix.c`, by `scripts/test-win-posix.sh`; the font reader also in the suite `font.directory` | 133 of 134, before `lgtk_connect_display` |
 
 The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 
@@ -102,13 +102,31 @@ The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 * `LeanGtk/Driver/`: 1135 lines against 300; 697 without the five sound modules (438).
   It holds the wake-up pair, the nanosecond wait, shared memory, and the macOS, Windows and Wayland
   drivers. The plan does not say which files are "the IO loop".
-* `c/lgtk_posix.c` is within its budget alone, but at 270 lines over it with the shared header;
-  so is `c/macos/lgtk_posix.c`, at 222.
+* `c/lgtk_posix.c` is within its budget alone, but at 289 lines over it with the shared header;
+  so is `c/macos/lgtk_posix.c`, at 240.
+
+## The socket of the display
+
+`lgtk_connect_display` takes a `uint32_t` and no address (review/PLAN.md, row 9b.shim). The path is fixed text
+with the number in it, so a caller with a wrong number reaches another display of this machine at most, and no
+other socket. The decision about the number is made in Lean, in `Backend/X11/NativeRequest.lean`.
+
+* **Sizes.** Lean proves that the number fits 32 bits before it is converted. The buffer holds the text and ten
+  digits, and a static assertion compares it with `sun_path`.
+* **Failure.** Each path after `socket` closes the descriptor and gives the errno of the call that failed, not of
+  `close`. `ShimPaths.c` checks this for `EMFILE`, `EINTR`, `EAGAIN`, `ECONNREFUSED` and `EACCES`.
+* **Interruption.** An interrupted `connect` ends the start with `EINTR`. It is not repeated: the socket does not
+  block, so Linux and Darwin have no wait there that a signal could interrupt.
+* **Address.** `ShimPaths.c` looks at the bytes that reach `connect` for six numbers, among them the largest.
+  `Tests/Driver/Display.lean` checks the same names in `Posix.displayName`.
+
+`lgtk_connect` still takes any address of 1 to 108 bytes. The desktop bus, the input method and the sound server
+use it, each with an address that Lean has checked, but without a grant.
 
 ## Review
 
-All files were read by hand. No defect that the Lean drivers can reach was found, and no shim
-was changed. Observations, none fixed:
+All files were read by hand. No defect that the Lean drivers can reach was found, and that review
+changed no shim. Observations, none fixed:
 
 1. `lgtk_poll` with 2^31 to 2^32 - 2 ms casts to a negative `int` and waits without limit,
    where `lgtk_wait` refuses. `Backend.Posix.timeout` never passes such a value. A refusal

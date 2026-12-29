@@ -29,8 +29,8 @@ esac
 # without them in scripts/test-win-*.sh.
 table() {
   cat <<'TABLE'
-c/lgtk_posix_common.h       | both  | lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_wait lgtk_wait3 lgtk_clock | Posix.c ShimPaths.c
-c/lgtk_posix.c              | linux | lgtk_connect lgtk_read_fonts | Posix.c ShimPaths.c
+c/lgtk_posix_common.h       | both  | lgtk_connect lgtk_connect_display lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_wait lgtk_wait3 lgtk_clock | Posix.c ShimPaths.c
+c/lgtk_posix.c              | linux | lgtk_read_fonts | Posix.c ShimPaths.c
 c/lgtk_shm.c                | both  | lgtk_shm_create lgtk_shm_write lgtk_shm_send | Shm.c ShimPaths.c
 c/lgtk_assets.c             | both  | lgtk_font_bytes | Assets.c
 c/lgtk_wl.h                 | linux | | WaylandTransport.c
@@ -40,7 +40,7 @@ c/macos/lgtk_audio.h        | both  | | MacAudio.c
 c/macos/lgtk_audio.c        | both  | lgtk_audio_open lgtk_audio_write lgtk_audio_status lgtk_audio_pause lgtk_audio_flush lgtk_audio_close lgtk_audio_render | MacAudio.c Offline.c
 c/macos/lgtk_audio_lean.c   | both  | lgtk_audio_lean_open lgtk_audio_lean_write lgtk_audio_lean_status lgtk_audio_lean_pause lgtk_audio_lean_flush lgtk_audio_lean_close | MacAudioLean.c
 c/macos/lgtk_appkit_lean.c  | both  | lgtk_mac_lean_open lgtk_mac_lean_close lgtk_mac_lean_configure lgtk_mac_lean_room lgtk_mac_lean_next lgtk_mac_lean_wake lgtk_mac_lean_present lgtk_mac_lean_readback lgtk_mac_lean_surface_busy lgtk_mac_lean_surface_create lgtk_mac_lean_surface_write lgtk_mac_lean_surface_show lgtk_mac_lean_surface_clear lgtk_mac_lean_service lgtk_mac_lean_now lgtk_mac_lean_transfer lgtk_mac_lean_ax lgtk_mac_lean_drag_answer lgtk_mac_lean_fullscreen lgtk_mac_lean_ime lgtk_mac_lean_pointer | AppKitLean.c
-c/macos/lgtk_posix.c        | macos | lgtk_connect lgtk_read_fonts | Posix.c
+c/macos/lgtk_posix.c        | macos | lgtk_read_fonts | Posix.c
 c/macos/lgtk_appkit.h       | macos | | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_wake lgtk_mac_service lgtk_mac_now lgtk_mac_transfer lgtk_mac_open lgtk_mac_close lgtk_mac_configure lgtk_mac_room lgtk_mac_present lgtk_mac_readback main | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_surface_busy lgtk_mac_surface_create lgtk_mac_surface_write lgtk_mac_surface_show lgtk_mac_surface_clear | Surfaces.c
@@ -65,7 +65,7 @@ c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configu
 c/win/lgtk_wasapi.h         | windows | | WinSound.c
 c/win/lgtk_wasapi.c         | windows | lgtk_wasapi_open lgtk_wasapi_write lgtk_wasapi_status lgtk_wasapi_pause lgtk_wasapi_flush lgtk_wasapi_close | WinSound.c
 c/win/lgtk_wasapi_lean.c    | windows | lgtk_wasapi_lean_open lgtk_wasapi_lean_write lgtk_wasapi_lean_status lgtk_wasapi_lean_pause lgtk_wasapi_lean_flush lgtk_wasapi_lean_close lgtk_wasapi_lean_bell lgtk_wasapi_lean_ring lgtk_wasapi_lean_wait | WinSoundLean.c
-c/win/lgtk_posix.c          | windows | lgtk_connect lgtk_pair lgtk_close lgtk_recv lgtk_send lgtk_poll lgtk_wait lgtk_wait3 lgtk_euid lgtk_read_fonts lgtk_shm_create lgtk_shm_write lgtk_shm_send lgtk_clock | WinPosix.c
+c/win/lgtk_posix.c          | windows | lgtk_connect lgtk_connect_display lgtk_pair lgtk_close lgtk_recv lgtk_send lgtk_poll lgtk_wait lgtk_wait3 lgtk_euid lgtk_read_fonts lgtk_shm_create lgtk_shm_write lgtk_shm_send lgtk_clock | WinPosix.c
 TABLE
 }
 

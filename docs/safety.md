@@ -561,8 +561,13 @@ interpreter separately. The demos use an empty application effect type.
 1. `Driver.run` uses the supplied display address or reads `DISPLAY`. The
    [startup parser](../LeanGtk/Backend/X11/Startup.lean) accepts local
    `:N[.S]` or `unix:N[.S]` addresses only. The driver connects to
-   `/tmp/.X11-unix/XN` over a local Unix stream socket.
-2. [Driver.credentials](../LeanGtk/Driver/Display.lean) uses an explicit
+   `/tmp/.X11-unix/XN` over a local Unix stream socket. The shim gets the number N only.
+   `App.runRestricted` and `Driver.runRestricted` take a `native` grant, which can pin the display and
+   the authority file. A start outside it ends before either is opened (`native_plan_permitted`,
+   `native_start_permitted`, `native_start_refused`). By default the grant has every local display and
+   every file, as for an ordinary start. The path of the file is compared as text: a link, a pipe or a
+   device behind it is not noticed.
+2. [The driver](../LeanGtk/Driver/Display.lean) uses an explicit
    authority path when supplied. An explicitly configured empty string
    selects anonymous setup. Otherwise, absent an explicit path, the driver
    reads `XAUTHORITY` and falls back to `HOME/.Xauthority` only when that
@@ -1059,10 +1064,10 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
 | **Lean driver total** | **1135** | 697 without sound |
-| `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
-| `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
+| `c/lgtk_posix_common.h` | 169 | Shared socket IO, wake-up pair, polling, user ID and clock |
+| `c/lgtk_posix.c` | 120 | Linux connection and bounded directory reads, 289 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
-| `c/macos/lgtk_posix.c` | 73 | Darwin connection and unsupported directory grant, 222 lines including the shared header |
+| `c/macos/lgtk_posix.c` | 71 | Darwin connection and unsupported directory grant, 240 lines including the shared header |
 | `c/lgtk_wl.c` | 241 | Wayland transport, descriptor, pool and pipe operations |
 | `c/lgtk_wl.h` | 68 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 353 | Wayland endpoint ownership and Lean value conversion |
@@ -1087,7 +1092,7 @@ reproduced after `lake build` from the repository root.
 | `c/win/lgtk_wasapi.c` | 319 | Sound ring and WASAPI stream, budget 300 |
 | `c/win/lgtk_wasapi.h` | 56 | Sound status layout and limits |
 | `c/win/lgtk_wasapi_lean.c` | 211 | Ownership of sound streams, wake-up events, Lean value conversion |
-| `c/win/lgtk_posix.c` | 202 | Clock, bounded directory reads, refusals of what only POSIX has |
+| `c/win/lgtk_posix.c` | 206 | Clock, bounded directory reads, refusals of what only POSIX has |
 | `scripts/win-program.py` | 173 | Changes a copy of a program: no console, icon, name, manifest |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
@@ -1095,7 +1100,7 @@ reproduced after `lake build` from the repository root.
 | Lean 4.36.0, build toolchain, libc and OS | — | Kernel, elaboration, compilation, runtime, linking and system services |
 
 Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines without sound
-(budget 300), `lgtk_wasapi.c` 319 (budget 300), and `lgtk_posix.c` with the shared header 270 (budget
+(budget 300), `lgtk_wasapi.c` 319 (budget 300), and `lgtk_posix.c` with the shared header 289 (budget
 200). [shims.md](shims.md) says how each C file is tested. `lgtk_poll` waits forever for a timeout of
 2³¹ to 2³² − 2 ms. No Lean caller passes such a value.
 
