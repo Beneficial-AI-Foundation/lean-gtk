@@ -465,6 +465,9 @@ private def refusal {α : Type} : Result α → Option Error
 
 private def wire (text : String) : Option Error := some (.protocol "AppKit transfer" text)
 
+/-- The size of a word. A constant, so that it is made once and not at each call. -/
+@[noinline] private def wordSize : Nat := 2^32
+
 /-- The answers to a read that are refused for another reason than they should be, or not at all. -/
 private def answers (serial : Nat) : List String := Id.run do
   let .ok c := Transfer.sample lim .initial epoch epoch | return ["clock"]
@@ -499,7 +502,7 @@ private def answers (serial : Nat) : List String := Id.run do
   tests := tests ++ [("a write with a text",answer 2 2 3 serial text,wire "unexpected payload"),
     ("a write",answer 2 2 0 serial,some (.protocol "pasteboard" "operation mismatch")),
     ("a later answer",answer 1 2 3 (serial+1) text,some (.protocol "pasteboard" "future reply")),
-    ("another high half",answer 1 2 3 (serial+2^32) text,some (.protocol "pasteboard" "future reply"))]
+    ("another high half",answer 1 2 3 (serial+wordSize) text,some (.protocol "pasteboard" "future reply"))]
   -- The limits are 8 bytes of text and 64 of everything.
   let long := fun n => List.replicate n (0x61 : UInt8)
   tests := tests ++ [("8 bytes",answer 1 2 8 serial (long 8),none),

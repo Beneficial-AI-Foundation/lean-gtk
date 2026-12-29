@@ -366,12 +366,15 @@ private def odd (text : String) : Option Error := some (.protocol "AppKit AX" te
 private def short (place left : Nat) (need : Nat := 4) : Option Error :=
   some (.malformed "AppKit AX" place s!"need {need} byte(s), {left} left")
 
+/-- The size of a word. A constant, so that it is made once and not at each call. -/
+@[noinline] private def wordSize : Nat := 2^32
+
 /-- The records that get another answer than they should. The tree and the view have two halves that are not zero. -/
 private def actionBytes (tree view : Nat) : List String := Id.run do
   let decode := Request.decode lim
   let mut wrong := []
   let mut tests : List (String × ByteArray × Option Error) := []
-  let minus := fun n => 2^32 - n
+  let minus := fun n => wordSize - n
   let all : List (Nat × ByteArray × A11y.Action) := [(1,.empty,.activate),(2,.empty,.focus),
     (4,textOf [0x61,0xc3,0xa9],.setValue "aé"),(4,textOf [],.setValue ""),(8,.empty,.increment),(16,.empty,.decrement),
     (32,.empty,.minimum),(64,.empty,.maximum),(128,.empty,.pageUp),(256,.empty,.pageDown),
@@ -393,7 +396,7 @@ private def actionBytes (tree view : Nat) : List String := Id.run do
     let b := act 1 tree view
     tests := (s!"magic {i}",b.extract 0 i ++ ⟨#[0]⟩ ++ b.extract (i+1) b.size,odd "action header") :: tests
   tests := tests ++ [("tree 0",act 1 0 view,odd "zero identifier"),("view 0",act 1 tree 0,odd "zero identifier"),
-    ("tree 2^32",act 1 (2^32) view,none),("view 2^32",act 1 tree (2^32),none),("all ones",act 1 (2^64-1) (2^64-1),none)]
+    ("tree 2^32",act 1 wordSize view,none),("view 2^32",act 1 tree wordSize,none),("all ones",act 1 (2^64-1) (2^64-1),none)]
   -- The length of a text and what there is.
   let text := fun (n : Nat) bytes => act 4 tree view (put 4 n ++ bytesOf bytes)
   tests := tests ++ [("a byte less",text 2 [0x61,0x62,0x63],some (.malformed "AppKit AX" 30 "1 trailing byte(s)")),
@@ -407,7 +410,7 @@ private def actionBytes (tree view : Nat) : List String := Id.run do
   let most := 64*lim.side
   for (x,ok) in [(most,true),(most+1,false),(minus most,true),(minus (most+1),false),(2^31-1,false),(2^31,false)] do
     for (bit,rest) in [(512,put 4 x ++ put 4 0),(512,put 4 0 ++ put 4 x),(1024,put 4 x ++ put 4 0),(1024,put 4 0 ++ put 4 x)] do
-      let size := if x < 2^31 then x else 2^32 - x
+      let size := if x < 2^31 then x else wordSize - x
       tests := (s!"action {bit} at {x}",act bit tree view rest,
         if ok then none else some (.limitExceeded .side ((size+63)/64) lim.side)) :: tests
   for (what,b,want) in tests do

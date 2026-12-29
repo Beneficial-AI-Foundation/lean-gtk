@@ -22,6 +22,9 @@ open LeanGtk LeanGtk.Backend LeanGtk.Driver LeanGtk.DBus LeanGtk.DBus.Wire
 
 private abbrev lim : Limits := .default
 private def ms : Nat := 1000000
+
+/-- Later than the end of every script. A constant, so that it is made once and not at each call. -/
+@[noinline] private def sixSeconds : Nat := 6000000000
 -- Keep large Nat literals in module initializers, including after constant folding.
 @[noinline] private def epoch : Nat := 40000000000
 
@@ -76,7 +79,7 @@ private def program (x : Script) : Program Model Msg Nat Nat where
     | .told accepted => (m,[.app (if accepted then 1 else 2)])
     | .shut => ({m with shut := true},[])
     | .fin => (m,[.quit])
-  subscriptions m := if m.shut then [.every (6000*ms) .fin]
+  subscriptions m := if m.shut then [.every sixSeconds .fin]
     else [.inWindow .main (.activated .gesture)]
   scene m :=
     if m.shut then {Window "B" (Text "B") with key := .named "aux"}

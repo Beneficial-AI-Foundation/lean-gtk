@@ -322,6 +322,9 @@ private def someText (most : Nat) : Gen ByteArray := do
   let parts ← if plain then pure (List.replicate count [0x61]) else Gen.vector (count / 2) one
   return bytesOf (parts.flatten ++ odd)
 
+/-- The size of a word. A constant, so that it is made once and not at each call. -/
+@[noinline] private def wordSize : Nat := 2 ^ 32
+
 private def someNumber : Gen Nat := Gen.oneOf (Gen.natRange 1 5) [pick 0 [2 ^ 32, 2 ^ 32 + 1, 2 ^ 63, 2 ^ 64 - 1]]
 
 private def someAnswer : Gen ByteArray := do
@@ -342,7 +345,7 @@ private def someService : Gen ByteArray := do
     | 1 => return words [19, ← Gen.nat 2] ++ fill 120 0
     | 2 | 3 | 4 =>
       let revision ← someNumber
-      pure [17, ← Gen.oneOf (Gen.nat 4) [Gen.nat (2 ^ 32 - 1)], revision % 2 ^ 32, revision / 2 ^ 32, ← Gen.nat 3]
+      pure [17, ← Gen.oneOf (Gen.nat 4) [Gen.nat (2 ^ 32 - 1)], revision % wordSize, revision / wordSize, ← Gen.nat 3]
     | _ => pure [18, ← Gen.nat 8, ← Gen.oneOf (Gen.nat 513) [pick 0 [1, 512, 513, 2 ^ 32 - 1]]]
   return words xs ++ fill (128 - 4 * xs.length) 0
 
@@ -355,7 +358,7 @@ private def someAction : Gen ByteArray := do
       pure (words [length] ++ text)
     | 512 | 1024 =>
       let edge := 64 * limits.side
-      let one := Gen.oneOf (Gen.nat edge) [pick edge [edge + 1, 2 ^ 31 - 1, 2 ^ 31, 2 ^ 32 - edge, 2 ^ 32 - edge - 1],
+      let one := Gen.oneOf (Gen.nat edge) [pick edge [edge + 1, 2 ^ 31 - 1, 2 ^ 31, wordSize - edge, wordSize - edge - 1],
         return 2 ^ 32 - 1 - (← Gen.nat edge)]
       pure (words [← one, ← one])
     | _ => pure .empty

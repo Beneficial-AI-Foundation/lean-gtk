@@ -634,6 +634,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * To prove the success of a `do` loop over a hash map state a loop lemma with an invariant and never evaluate the map.
 * Run the tests with `lake exe tests`: the bare binary has no module path and `dev.preview` fails. (The gate uses `lake env`.) An existential history needs a link to the observed output, for example equality of the event lists.
 * A scripted writer must wait before it samples the clock, or a stale loop time goes unnoticed. Check the shutdown path too: it writes outside the guarded writer.
+* A number of 2^32 or more inside a function of a test is made from its text at each call, and `check-codegen.sh` refuses it: make it a `@[noinline] private def` constant. A worker that changes tests runs this guard in its worktree.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.

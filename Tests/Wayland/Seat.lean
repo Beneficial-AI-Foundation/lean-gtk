@@ -387,11 +387,14 @@ private def unknown (big : Bool) : Option Unit := do
     guard (u.o.requests.toList == [wire big 10 1 [],wire big 11 0 []] && u.o.state.pointer.isNone &&
       u.o.state.keyboard.isNone && u.o.state.hover.isNone && u.o.state.focus.isNone)
 
+/-- The size of a word. A constant, so that it is made once and not at each call. -/
+@[noinline] private def wordSize : Nat := 2^32
+
 /-- Numbers with a sign, words, strings and arrays at their limits. -/
 private def units (big : Bool) : Option Unit := do
   let t ← busy big
   let says := fun id op args => why (t.hears big (wire big id op args))
-  let minus := fun n => 4294967296 - n
+  let minus := fun n => wordSize - n
   -- 1/256 is a quarter of the unit here. It is rounded down.
   for (value,want) in [(4,1),(5,1),(minus 1,-1),(minus 4,-1),(minus 5,-2),(256,64),(minus 256,-64)] do
     let [⟨.scroll s,false⟩] := (← (t.hears big (wire big 10 4 [1,0,value])).toOption).events | none
