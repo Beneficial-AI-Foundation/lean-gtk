@@ -18,7 +18,7 @@ def source(module):
 def declaration(text, name):
     # These modules put declarations at column zero and indent continuations.
     # Fail on a missing or ambiguous name instead of selecting a stale copy.
-    pattern = rf"^(?:private )?(?:def|structure|inductive) {re.escape(name)}(?=\s|:).*"
+    pattern = rf"^(?:private )?(?:def|abbrev|structure|inductive) {re.escape(name)}(?=\s|:).*"
     hits = list(re.finditer(pattern, text, re.MULTILINE))
     if len(hits) != 1:
         raise SystemExit(f"Expected one declaration of {name}, found {len(hits)}")
@@ -150,8 +150,12 @@ REVIEWED = (
      "bbde8faabc863dcab778e8818f79a3682aeae16f0fe181afdd69609e0b53ecd2"),
     (X11 + "Loop", "State.sent State.work State.permit State.serviceStep State.next",
      "88831e6ab60eb9d9d979c6b97672273f6d970b3108a7002b56e9ce5eef700d97"),
-    (X11 + "Host", "Ops Channel carry commands ServiceReply serviceTurn serviceIO serviceDecision serviceResult peerClosed closePeer Batch Transfer Batch.write Batch.advance Turn turn run supported checkRestricted connectRestricted",
-     "1a7e7c28b47dd1b6318ad89d800f519344f2c05ddee651aae29d757a0253da8c"),
+    (X11 + "Host", "Ops Channel carry commands Stable Serviced Exchanged exchange readDisplay replies "
+     "ServiceReply serviceTurn serviceIO serviceDecision serviceResult "
+     "peerClosed closePeer Batch Transfer Batch.write Batch.advance "
+     "Batch.Returned Batch.Reached Turn Turn.first certified "
+     "turn run supported checkRestricted connectRestricted",
+     "902016e7550a146e10e6071b7de4d2836d2097c88d66a121a351fc40cd329707"),
     ("Backend/Jobs", "Command Ops perform",
      "01c194774c3e236859286ead5d969368a7aaf4bcfbd28540670f9b47be3c7979"),
     ("Driver/Run", "operations runRestricted",
@@ -204,6 +208,9 @@ def check_reviews():
             if review(module, names, bypass)[0] == digest:
                 raise SystemExit("Missed a disabled XDND guard inside existing work")
         if module == X11 + "Host":
+            skipped = text.replace("if p.bus then", "if false then", 1)
+            if review(module, names, skipped)[0] == digest:
+                raise SystemExit("Missed skipped service exchange")
             unchecked = text.replace("ops.checkedWrite bus bytes offset (s.permit x out)",
                                      "ops.checkedWrite bus bytes offset (fun _ => true)", 1)
             if review(module, names, unchecked)[0] == digest:

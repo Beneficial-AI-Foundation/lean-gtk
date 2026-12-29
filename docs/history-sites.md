@@ -242,3 +242,28 @@ between the clock sample and native send.
 traffic from protected portal calls, including dismissal on farewell.
 Serialization and the link from the surrounding exchange to the initialized
 driver remain open.
+
+### Exchange and selection review, wave 32
+
+The private X11 turn carries `Batch.Reached` from startup. On each return
+it records the checked retry or the successful advance. The display, IME,
+job reply and cleanup branches retain the service. The bus branch uses
+the actual state after wake-up, invokes the selected operation and preserves
+its service result through the subsequent display read. `ServiceExchange.queue`
+tracks the queue across this step. `Batch.Reached.retired` rules out revival.
+The startup grants and permit checks are unchanged. A private portal
+exercises both expiry and fresh activation. A new control skips the bus
+branch and must trigger source review.
+
+`SlotTransfer.path_privileged` links an X11 privileged selection submission
+to its retained slot, checked command, exact bytes and unexpired gesture.
+`path_write_cleanup` observes clearing before a resume can refill the slot.
+These checks precede the display socket write.
+
+`Batch.call` in the D-Bus pump proves that a singleton call without a reply
+prefix produces decodable bytes with the matching headers, serial and body.
+At shutdown an unstarted batch is dropped. A partial batch precedes the
+farewell bytes only when a live name exists, farewell commands are present
+and serialization succeeds. Otherwise the connection can end without
+finishing that batch. No subsequent request can reuse that connection
+through the retired service.
