@@ -59,6 +59,16 @@ private def operations (effect : ε → IO (Option ρ)) (late : Option (LateEffe
     return {fill := segment.write,attach := fun socket packet => socket.attach segment packet}
   bell := ear.map bell
 
+/-- In the production X11 operations, the service write uses the checked
+socket path and the permit from the same host and display snapshot. -/
+theorem operations_service_write {β : Type} (effect : ε → IO (Option ρ))
+    (late : Option (LateEffects ε ρ)) (ear : Option Socket)
+    (jobs : IO.Ref (XHost.Registry μ ρ (_root_.Task μ))) (bus : Socket)
+    (s : Loop.State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (bytes : ByteArray) (offset : Nat) :
+    XHost.serviceIO (operations effect late ear jobs) bus s x out (.ok (.write bytes offset)) =
+      bus.writeChecked bytes offset (s.permit x out) := rfl
+
 private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
     (mode : Runtime.Mode μ) (bus : XHost.Channel σ μ ε) (late : Option (LateEffects ε ρ)) :
     IO Stats := do
