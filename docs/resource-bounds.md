@@ -51,9 +51,9 @@ byte batches from the logical receipts delivered to the host.
 |---|---|---|---|
 | Multi input, `Multi.State.enqueue`, `take`, `turn` | Check expanded cost against Q before appending across all windows, including each key in a batch | Empty/closing offer unchanged, over-cap reject. Delivery, replacement and shutdown remove work | `multi_input_initial`, `multi_input_admission`, `multi_pending_input_bounded` cover the starts specified in `Spec/Stability/WindowBounds`. Open payload sizes and independent restricted startup |
 | Reader, `Multi.State.accept`, `read`, `need`, `tail`, `Loop.State.localInput`, `Host.readDisplay` | D incomplete bytes checked by need, host read limit. Native read and supplied display bytes exist first | Keep partial packet and unread suffix, stage read around clock, protocol error rejects, EOF disconnects | Open combined reader, host `buf`, staged input and decode temporaries, 7b.Display |
-| `Multi.State.commit`, `stage`, `ahead` | Check removed plus added ≤ Q and frames ≤ Q **separately** before building actions. Up to 2Q from those tests | Stage one remove/create/metadata in order, retain rest behind wire work. Exit clears actions, errors reject | Open reachable action and frame payload bounds, 7b.Display |
-| `Windows.State.add`, `advance`, `openWindow`, `closeWindow`, `close` | Q pending jobs checked on add, Q tickets, Q recent keys. Packet operations, auth handles, slots, opening, refresh and retirement state separately owned | Poll transmits jobs, replies discharge tickets, removal waits on retirement, close queues cleanup. Reject invalid/overfull requests | Open joins including direct job writes, generation churn and byte cost, 7b.Display |
-| `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `x11_xkbmap_bounds`, `randr_reply_consumed` are local. Open combined retained decoded size, 7b.Display |
+| `Multi.State.commit`, `stage`, `ahead` | Check removed plus added ≤ Q and frames ≤ Q **separately** before building actions. Up to 2Q from those tests | Stage one remove/create/metadata in order, retain rest behind wire work. Exit clears actions, errors reject | `display_changes_bounded`, `display_changes_ordered`, `display_changes_progress`. Open bytes of the frames, 7b.total |
+| `Windows.State.add`, `advance`, `openWindow`, `closeWindow`, `close` | Q pending jobs checked on add, Q tickets, Q recent keys. Packet operations, auth handles, slots, opening, refresh and retirement state separately owned | Poll transmits jobs, replies discharge tickets, removal waits on retirement, close queues cleanup. Reject invalid/overfull requests | `display_changes_bounded` for jobs, tickets and deferred events over whole runs. Open byte cost, 7b.total |
+| `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `display_changes_bounded` for the deferred events. `x11_xkbmap_bounds`, `randr_reply_consumed` are local. Open combined retained decoded size, 7b.total |
 | `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | Open setup, all packet paths and total output bytes including side arrays, 7b.OutputBytes |
 | `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | Open backing bytes, offset monotonicity, no duplication and conditional progress, 7b.PartialWrites |
 | `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`. Open overlapping pools, released handles, fallback copies and native cleanup, 7b.SharedMemory |
@@ -235,3 +235,26 @@ them to their caller. They need the same check.
 **Measured before the change** with `eventQueue` 2 and one job for each key press or release: after
 200 inputs 198 commands waited, and 100 activations were live at one reading of the clock. With
 100 effects after a late answer and the same limit, 98 empty replies were queued.
+
+## What waits for the X11 display (7b.Display)
+
+Q is `eventQueue`. Nothing was limited anew here: the checks existed, and the
+statements in `Spec/Stability/DisplayBounds.lean` say that they are enough.
+
+| Quantity | Unit | Bound over every run | Place of the check | At the limit |
+|---|---|---|---|---|
+| Changes of the windows after a turn, `State.staged` | closed windows, new windows and frames | 2Q | `State.commit`, before the queue is built | `limitExceeded eventQueue`, the turn is not kept |
+| Requests of the session that were not sent, `pending` | requests | Q | `Windows.State.add`, before the append | `limitExceeded eventQueue` |
+| Requests that wait for an answer, `awaited` | requests | Q | `Windows.State.advance` | `limitExceeded eventQueue` |
+| Events that wait for new key tables, `postponed` | events | Q | `Windows.State.receiveBatches` | `limitExceeded eventQueue` |
+
+**Measured** with Q = 128 and one iteration to a step
+(`Tests/X11/DisplayBounds.lean`): a turn that replaces 40 windows leaves 121
+changes, one that replaces 63 leaves 190, never more than 6 requests are in the
+session at once. With 64 windows beside the main one the table of resource names
+is full (two names for each window), which is an error. So 2Q is not reached in
+practice.
+
+**Backpressure.** The application has no turn while a change of its last turn
+waits (`display_changes_ordered`), and a change is handed to the session only when
+the session has sent everything else. So the changes of two turns never add up.

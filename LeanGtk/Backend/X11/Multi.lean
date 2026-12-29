@@ -252,6 +252,32 @@ def State.latch (s : State σ μ ε ρ lim) (latching : Bool) : State σ μ ε �
 def State.waiting (s : State σ μ ε ρ lim) : List (Windows.Input μ ρ) :=
   s.inputs.flatMap Queued.inputs
 
+/-- A change of the windows that an application turn asked for and that waits to be carried out. -/
+inductive WindowChange where
+  | remove (o : Owner)
+  | create (o : Owner)
+  /-- The title and options of a window, its pixels, or both. -/
+  | present (o : Owner)
+  deriving DecidableEq
+
+private def Action.change : Action → WindowChange
+  | .remove o => .remove o
+  | .create o => .create o
+  | .metadata f => .present f.owner
+  | .upload o _ => .present o
+
+/-- What the last application turn asked of the display and what has not reached the session yet, in
+order. -/
+def State.staged (s : State σ μ ε ρ lim) : List WindowChange := s.actions.map Action.change
+
+private def Action.due : Action → Nat
+  | .metadata _ => 2
+  | _ => 1
+
+/-- The iterations that the waiting changes still need. A frame needs one for its properties and one
+for its pixels. -/
+def State.due (s : State σ μ ε ρ lim) : Nat := (s.actions.map Action.due).sum
+
 /-- One input of the frame clock. -/
 private def State.tell (s : State σ μ ε ρ lim) (i : Vsync.Input) : State σ μ ε ρ lim :=
   {s with vsync := s.vsync.map fun v => (v.step i).1}
@@ -7192,7 +7218,7 @@ private theorem release (h : s.Packets prior) :
   refine ⟨(h live).1,?_⟩
   intro w eq
   obtain ⟨old,present,rfl⟩ := Option.map_eq_some_iff.mp eq
-  exact ((h live).2 old present).localCall .release
+  exact ((h live).2 old present).release
 
 theorem complete {result} (h : b.1.Packets prior) (ok : completeBatch b = .ok (t,result)) :
     t.Packets prior := by
@@ -10441,5 +10467,417 @@ theorem run_within {outs : List (Windows.Output μ ε)} (opened : Opened s) (run
   | step _ ok ih => exact step_within ih ok
 
 end Kept
+
+/-! ## Changes of the windows that wait for the display (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- The next iteration carries out a waiting change. -/
+def State.staging (s : State σ μ ε ρ lim) : Bool := s.work == .stage
+
+namespace Staging
+
+variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
+
+-- The waiting changes stay, some first ones leave, or a connection in use got new ones.
+private def Moves (s t : State σ μ ε ρ lim) : Prop :=
+  (t.runtime = none → s.runtime = none) ∧
+    (t.actions <:+ s.actions ∨
+      (s.stopped = false ∧ t.runtime.isSome = true ∧ t.actions.length ≤ 2*lim.eventQueue))
+
+private theorem Moves.refl (s : State σ μ ε ρ lim) : Moves s s := ⟨id,.inl (List.suffix_refl _)⟩
+
+-- Only the application gets new changes accepted. All else keeps them or drops them.
+private def Keeps (s t : State σ μ ε ρ lim) : Prop :=
+  (t.runtime = none → s.runtime = none) ∧ t.actions <:+ s.actions
+
+private theorem Keeps.moves (h : Keeps s t) : Moves s t := ⟨h.1,.inl h.2⟩
+
+private theorem Keeps.refl (s : State σ μ ε ρ lim) : Keeps s s := ⟨id,List.suffix_refl _⟩
+
+private theorem stopped (s : State σ μ ε ρ lim) (lost : Bool) : Keeps s (s.stop lost) :=
+  ⟨by simp [State.stop],List.nil_suffix⟩
+
+private theorem Keeps.trans {u : State σ μ ε ρ lim} (a : Keeps s u) (b : Keeps u t) : Keeps s t :=
+  ⟨a.1 ∘ b.1,b.2.trans a.2⟩
+
+private theorem relink (s : State σ μ ε ρ lim) : Keeps s s.relink := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact .refl _
+
+private theorem hear (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) : Keeps s (s.hear n) := by
+  cases n
+  · exact .refl _
+  · exact relink _
+
+private theorem timed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    Keeps s (s.timed rt time).1 := by
+  unfold State.timed
+  dsimp only
+  split <;> exact relink s
+
+private theorem enqueued {xs : List (Queued μ ρ)} (ok : s.enqueue xs = .ok t) : Keeps s t := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _)
+
+private theorem refreshed {old : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) : Keeps s t := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; exact .refl _
+  · exact enqueued ok
+
+private theorem timed_stopped (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    (s.timed rt time).1.stopped = s.stopped := by
+  unfold State.timed
+  dsimp only
+  split <;> (unfold State.relink; dsimp only; repeat' split) <;> rfl
+
+private theorem Keeps.next {u : State σ μ ε ρ lim} (k : Keeps s u) (same : u.stopped = s.stopped)
+    (m : Moves u t) : Moves s t :=
+  ⟨k.1 ∘ m.1,m.2.imp (fun h => h.trans k.2) fun h => ⟨same ▸ h.1,h.2⟩⟩
+
+-- Input from outside adds no change of a window.
+private theorem accepted {i : Input μ ρ} (ok : Admitted s i t) : Keeps s t := by
+  unfold Admitted State.accept at ok
+  cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (cases ok; exact stopped _ _)
+    | (have k := enqueued ok; exact k)
+    | (have k := refreshed ok; exact k)
+
+private theorem need {n : Nat} (ok : s.need n = .ok t) : Keeps s t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _)
+
+private theorem read (ok : s.read = .ok t) : Keeps s t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact need ok
+    · rename_i wire msg events rest answer _
+      have kept : Keeps s (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
+        hear _ answer
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact kept.trans (stopped _ _))
+        | exact kept.trans (enqueued ok)
+        | (rename_i e _; cases ok; exact kept.trans (enqueued e))
+        | (rename_i e _ _; exact (kept.trans (enqueued e)).trans (enqueued ok))
+        | (rename_i e _ _; exact (kept.trans (enqueued e)).trans (refreshed ok))
+  · repeat' split at ok
+    all_goals first | contradiction | exact need ok | (cases ok; exact .refl _)
+
+private theorem filter (ok : s.filter = .ok t) : Keeps s t := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _)
+
+private theorem finish (ok : s.finish = .ok t) : Keeps s t := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _)
+
+private theorem drop (ok : s.dropDrive = .ok t) : Keeps s t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (cases ok; exact ⟨(nomatch ·),List.suffix_refl _⟩)
+
+private theorem arm {rt : Windows.Machine σ μ ε ρ lim} (ok : s.arm rt = .ok t) : Keeps s t := by
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact .refl _ | exact relink _
+
+private theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.commit rt out = .ok t) : Moves s t := by
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact ⟨(nomatch ·),.inl List.nil_suffix⟩
+  split at ok
+  · cases ok; exact ⟨(nomatch ·),.inl (List.suffix_refl _)⟩
+  rename_i lives
+  split at ok <;> try contradiction
+  rename_i armed
+  have k := arm armed
+  split at ok <;> try contradiction
+  rename_i first
+  split at ok <;> try contradiction
+  rename_i second
+  cases ok
+  refine ⟨fun h => (nomatch k.1 h),.inr ⟨by simpa using lives,
+    Option.isSome_iff_ne_none.mpr fun h => (nomatch k.1 h),?_⟩⟩
+  have a := (Limits.check_eq_ok_iff ..).mp first
+  have b := (Limits.check_eq_ok_iff ..).mp second
+  simp only [Limits.get] at a b
+  simp only [List.length_append,List.length_map,Array.length_toList]
+  omega
+
+private theorem deliver {rt : Windows.Machine σ μ ε ρ lim} {e : Windows.Input μ ρ}
+    {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) : Moves s t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit committed
+
+private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.ordinary rt = .ok (t,out)) : Moves s t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact .refl _
+  have k : Keeps s (State.observe {s with inputs := x.rest} (s.started x rt) x.input).1 := by
+    cases x.input <;> first | exact .refl _ | exact timed _ _ _
+  refine k.next ?_ (deliver ok)
+  cases x.input <;> first | rfl | exact timed_stopped _ _ _
+
+private theorem run {out : Windows.Output μ ε} (ok : s.run = .ok (t,out)) : Moves s t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i committed
+    cases ok
+    exact commit committed
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    refine Keeps.next (u := {(s.timed rt (s.now-s.epoch)).1 with tick := false}) ?_
+      (timed_stopped s rt (s.now-s.epoch)) (deliver ok)
+    exact timed s rt (s.now-s.epoch)
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (have k := ordinary ok; exact k)
+    | (have k := deliver ok; exact k)
+
+private theorem clipboard {out : Windows.Output μ ε} (ok : s.clipboard = .ok (t,out)) : Moves s t := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (rename_i done _ _ c; have k := commit c; cases ok; exact k)
+    | split at ok
+
+private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {failed : Option Error} {out : Windows.Output μ ε}
+    (ok : s.settle wire rt o failed = .ok (t,out)) : Moves s t := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  have m := commit c
+  exact m
+
+private theorem grant {out : Windows.Output μ ε} (ok : s.grant = .ok (t,out)) : Moves s t := by
+  cases State.grant_ok ok with
+  | submit | stall => exact ⟨(nomatch ·),.inl (List.suffix_refl _)⟩
+  | refuse _ _ _ _ _ _ _ done => exact settled done
+  | lapse _ _ _ _ _ _ _ _ done => exact settled done
+  | reject _ _ _ _ _ _ _ _ _ done => exact settled done
+  | reply _ _ _ _ _ _ _ _ _ _ _ _ _ _ done => exact settled done
+
+-- The first change is carried out, or half of it.
+private theorem stage {wire : MultiSession.State lim} (ok : s.stage wire = .ok t) :
+    t.runtime = s.runtime ∧ t.staged <:+ s.staged ∧ t.due < s.due := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  case h_2 => contradiction
+  rename_i a rest actions
+  split at ok
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok
+         refine ⟨rfl,?_,?_⟩
+         · simp only [State.staged,actions,List.map_cons,Action.change]
+           first | exact List.suffix_refl _ | exact List.suffix_cons _ _
+         · simp only [State.due,actions,List.map_cons,List.sum_cons,Action.due]
+           omega)
+
+private theorem branch_eq (w : Work) (p : Prop) [Decidable p] (a b : Work) :
+    ((if p then a else b) = w) ↔ (p ∧ a = w) ∨ (¬p ∧ b = w) := by
+  by_cases h : p <;> simp [h]
+
+-- The application has a turn only when nothing of its last one waits.
+private theorem idle_work {m : Windows.Machine σ μ ε ρ lim} (live : s.stopped = false)
+    (runtime : s.runtime = some m)
+    (kind : s.work = .runtime ∨ s.work = .ahead ∨ s.work = .clipboard ∨ s.work = .grant) :
+    s.actions = [] := by
+  cases actions : s.actions with
+  | nil => rfl
+  | cons a rest =>
+    exfalso
+    cases session : s.session <;> cases a <;> rcases kind with kind | kind | kind | kind <;>
+      simp [State.work,live,runtime,actions,session,Id.run,pure,branch_eq .runtime,
+        branch_eq .ahead,branch_eq .clipboard,branch_eq .grant] at kind
+
+private theorem launching (kind : s.work = .launch) : s.runtime = none := by
+  cases runtime : s.runtime with
+  | none => rfl
+  | some m =>
+    exfalso
+    cases session : s.session <;> cases actions : s.actions
+    case' some.cons a rest => cases a
+    all_goals simp [State.work,runtime,actions,session,Id.run,pure,branch_eq .launch] at kind
+
+/-- The next changes of the windows are taken only after the last ones were all carried out, and then
+at most twice the event limit. Otherwise some first changes leave the queue and the rest waits in the
+same order. -/
+theorem iteration_staged {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (ok : iteration b = .ok r) :
+    (r.value.1.runtime = none → b.1.runtime = none) ∧
+    (r.value.1.staged <:+ b.1.staged ∨
+      ((b.1.runtime = none ∨ b.1.staged = []) ∧ r.value.1.runtime.isSome = true ∧
+        r.value.1.staged.length ≤ 2*lim.eventQueue)) := by
+  have keep {t : State σ μ ε ρ lim} (k : Keeps b.1 t) : (t.runtime = none → b.1.runtime = none) ∧
+      (t.staged <:+ b.1.staged ∨
+        ((b.1.runtime = none ∨ b.1.staged = []) ∧ t.runtime.isSome = true ∧ t.staged.length ≤ 2*lim.eventQueue)) :=
+    ⟨k.1,.inl (k.2.map _)⟩
+  have turn {t : State σ μ ε ρ lim} (m : Moves b.1 t)
+      (kind : b.1.work = .runtime ∨ b.1.work = .ahead ∨ b.1.work = .clipboard ∨ b.1.work = .grant ∨
+        b.1.runtime = none) :
+      (t.runtime = none → b.1.runtime = none) ∧ (t.staged <:+ b.1.staged ∨
+        ((b.1.runtime = none ∨ b.1.staged = []) ∧ t.runtime.isSome = true ∧ t.staged.length ≤ 2*lim.eventQueue)) := by
+    refine ⟨m.1,m.2.imp (fun h => h.map _) fun h => ⟨?_,h.2.1,by simpa [State.staged] using h.2.2⟩⟩
+    cases live : b.1.runtime with
+    | none => exact .inl rfl
+    | some rt =>
+      refine .inr ?_
+      have k : b.1.actions = [] := idle_work h.1 live (by simpa [live] using kind)
+      simp [State.staged,k]
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    rename_i kind
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact keep (.refl _))
+      | (rename_i e; have k := filter e; cases ok; exact keep k)
+      | (rename_i e; have k := drop e; cases ok; exact keep k)
+      | (rename_i e; have k := finish e; cases ok; exact keep k)
+      | (rename_i e; have k := stage e; cases ok; exact ⟨fun h => k.1.symm.trans h,.inl k.2.1⟩)
+      | (rename_i e; have k := run e; cases ok; exact turn k (by simp [kind]))
+      | (rename_i e; have k := clipboard e; cases ok; exact turn k (by simp [kind]))
+      | (rename_i e; have k := grant e; cases ok; exact turn k (by simp [kind]))
+      | (rename_i call _ _ c; have k := commit c; cases ok; exact turn k (by simp [launching kind]))
+      | (rename_i e; have k := read e; cases ok; exact keep k)
+      | (rename_i e _; have k := read e; cases ok; exact keep k)
+
+/-- Every iteration that carries out a change brings the end nearer. -/
+theorem iteration_due {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (now : b.1.staging = true) (ok : iteration b = .ok r) : r.value.1.due < b.1.due := by
+  have kind : b.1.work = .stage := eq_of_beq now
+  simp only [iteration,kind,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i e
+  cases ok
+  exact (stage e).2.2
+
+/-- A change needs at most two iterations. -/
+theorem due_le (s : State σ μ ε ρ lim) : s.due ≤ 2*s.staged.length := by
+  unfold State.due State.staged
+  rw [List.length_map]
+  induction s.actions with
+  | nil => exact Nat.zero_le _
+  | cons a rest ih =>
+    rw [List.map_cons,List.sum_cons,List.length_cons]
+    have : a.due ≤ 2 := by cases a <;> simp [Action.due]
+    omega
+
+/-- At most twice the event limit, and none before the application has started. -/
+def Within (s : State σ μ ε ρ lim) : Prop :=
+  s.staged.length ≤ 2*lim.eventQueue ∧ (s.runtime = none → s.staged = [])
+
+theorem iteration_within {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (h : Within b.1) (ok : iteration b = .ok r) : Within r.value.1 := by
+  have k := iteration_staged ok
+  refine ⟨?_,fun none => ?_⟩
+  · rcases k.2 with sub | ⟨_,_,few⟩
+    · exact Nat.le_trans sub.length_le h.1
+    · exact few
+  · have old := k.1 none
+    rcases k.2 with sub | ⟨_,some,_⟩
+    · rw [h.2 old] at sub
+      exact List.suffix_nil.mp sub
+    · rw [none] at some; contradiction
+
+private theorem Keeps.within (k : Keeps s t) (h : Within s) : Within t := by
+  have sub : t.staged <:+ s.staged := k.2.map _
+  refine ⟨Nat.le_trans sub.length_le h.1,fun none => ?_⟩
+  rw [h.2 (k.1 none)] at sub
+  exact List.suffix_nil.mp sub
+
+/-- One step of a connection. -/
+theorem step_within {i : Input μ ρ} {out : Output μ ε} (h : Within s) (ok : step s i = .ok (t,out)) :
+    Within t := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have k := loop_keeps (fun b : Batch σ μ ε ρ lim => Within b.1) (fun _ => iteration)
+    (fun _ _ _ inv call => iteration_within inv call) _ _ _ ((accepted got).within h) loop
+  simp only [completeBatch,pure,Except.pure] at done
+  repeat' split at done
+  all_goals
+    cases done
+    exact (relink _).within k
+
+private theorem start_blank {p : Program σ μ ε ρ} {cfg name data mode now} {out : Output μ ε}
+    (ok : start p cfg name data mode now = .ok (s,out)) : s.staged = [] ∧ s.session = none := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩)
+
+/-- Before the display server has answered there is no session and nothing to carry out. -/
+theorem blank (h : Kept.Opened s) : s.staged = [] ∧ s.session = none := by
+  induction h with
+  | ordinary ok => exact start_blank ok
+  | inputMethod ok =>
+    simp only [startWithInputMethod,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    rename_i launched
+    have empty := start_blank launched
+    cases ok
+    exact empty
+  | profile ok =>
+    unfold startProfile startScoped startRestricted at ok
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (rename_i launched; have empty := start_blank launched; cases ok; exact empty)
+  | switches _ _ _ _ ih => exact ih
+
+/-- Every run of successful steps, from every start. -/
+theorem run_within {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s) (run : Turns s outs t) :
+    Within t := by
+  induction run with
+  | refl => rw [Within,(blank opened).1]; exact ⟨Nat.zero_le _,fun _ => rfl⟩
+  | step _ ok ih => exact step_within ih ok
+
+end Staging
 
 end LeanGtk.X11.Multi
