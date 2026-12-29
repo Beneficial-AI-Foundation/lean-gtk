@@ -660,5 +660,101 @@ theorem monitor_error (active : Active s) (running : s.halted = false)
     simp [Pointer.refusal?,failure,tag,Pointer.Subject.ofTag_zero]
   exact terminal_error session (reply_pointed batch pace clear) closed failure
 
+/-- The outer reader chooses pacing first and then handles a cursor
+refusal. Both decisions use the very same decoded packet and tail. -/
+theorem pointed_history (path : PacketReachable old) (valid : old.StartupConsistent root log)
+    (ok : s.receivePointed old r = .ok (.ready wire msg events next,answer))
+    (alive : wire.client.closed = false) : old.ReadHistory wire root log r msg next := by
+  have source {t msg events answer}
+      (ok : s.receive old r = .ok (.ready t msg events next,answer)) :
+      old.receiveBatches r = .ok (.ready t msg events next) ∨
+      ∃ a, old.receivePaced r = .ok (.ready t msg events next,a) := by
+    unfold Multi.State.receive at ok
+    split at ok
+    · exact .inr ⟨_,ok⟩
+    cases batch : old.receiveBatches r with
+    | error => rw [batch] at ok; contradiction
+    | ok got => rw [batch] at ok; cases ok; exact .inl rfl
+  cases read : s.receive old r with
+  | error => simp [Multi.State.receivePointed,read,bind,Except.bind] at ok
+  | ok pair =>
+    obtain ⟨got,notice⟩ := pair
+    cases got with
+    | need => simp [Multi.State.receivePointed,read,bind,Except.bind,pure,Except.pure] at ok
+    | ready =>
+      simp only [Multi.State.receivePointed,read,bind,Except.bind,pure,Except.pure] at ok
+      split at ok
+      · cases ok
+        exact .inl (path.spared_consistent valid (source read) (by assumption))
+      cases ok
+      rcases source read with batch | ⟨_,paced⟩
+      · exact path.batch_consistent valid batch alive
+      exact path.paced_consistent valid paced alive
+
+/-- For an established connection, preserve the exact read branch.
+A partial packet leaves the session and reader untouched. A terminal
+read retains only a closed connection record. -/
+def ReadOutcome (s t : Multi.State σ μ ε ρ lim) (stopped : Bool)
+    (old : MultiSession.State lim) (root : UInt32) (log : List Client.DiscoveryRecord) : Prop :=
+  (stopped = false ∧ t.session = some old ∧ old.StartupConsistent root log ∧
+    ∃ n a, Waiting s t n ∧ s.receivePointed old s.incoming = .ok (.need n,a)) ∨
+  ∃ wire msg events rest answer,
+    s.receivePointed old s.incoming = .ok (.ready wire msg events rest,answer) ∧
+    PacketReachable wire ∧
+    ((stopped = false ∧ Stored s t wire rest ∧ old.ReadHistory wire root log s.incoming msg rest) ∨
+     (stopped = true ∧ wire.client.closed = true ∧ Discarded t wire))
+
+theorem read_outcome (before : PacketReachable old) (session : s.session = some old)
+    (valid : old.StartupConsistent root log) (path : Read s t stopped) :
+    ReadOutcome s t stopped old root log := by
+  cases path.link with
+  | more wait source =>
+    rcases source with ⟨empty,_⟩ | ⟨_,_,present,packet⟩
+    · rw [empty] at session; contradiction
+    cases Option.some.inj (present.symm.trans session)
+    exact .inl ⟨rfl,wait.session.trans session,valid,_,_,wait,packet⟩
+  | connected empty => rw [empty] at session; contradiction
+  | terminal present read closed _ stop =>
+    cases Option.some.inj (present.symm.trans session)
+    exact .inr ⟨_,_,_,_,_,read,.step before (pointed_step read),.inr ⟨rfl,closed,stop⟩⟩
+  | events present read live stored =>
+    cases Option.some.inj (present.symm.trans session)
+    exact .inr ⟨_,_,_,_,_,read,.step before (pointed_step read),
+      .inl ⟨rfl,stored,pointed_history before valid read live⟩⟩
+
+/-- The next live packet has both an initialized connection trace and a
+consistent chronological discovery history for its own setup root. -/
+def Consistent (m : Multi.State σ μ ε ρ lim) : Prop :=
+  m.halted = false → ∀ wire, m.session = some wire → PacketReachable wire ∧
+    ∃ history, wire.StartupConsistent wire.client.choice.screen.root history
+
+theorem read_consistent (before : Consistent s) (path : Read s t stopped) : Consistent t := by
+  intro running wire stored
+  cases path.link with
+  | more wait => exact before (wait.halted.symm.trans running) wire (wait.session.symm.trans stored)
+  | connected _ ok kept =>
+    obtain rfl := Option.some.inj (stored.symm.trans kept.session)
+    obtain ⟨_,good,reachable,_⟩ := linked s ok
+    exact ⟨reachable,_,good⟩
+  | events prior read live kept =>
+    obtain rfl := Option.some.inj (stored.symm.trans kept.session)
+    obtain ⟨reachable,_,good⟩ := before (kept.halted.symm.trans running) _ prior
+    refine ⟨.step reachable (pointed_step read),?_⟩
+    rcases pointed_history reachable good read live with same | ⟨_,_,_,_,_,_,_,_,after⟩
+    · rw [same.1.1]; exact ⟨_,same⟩
+    rw [after.1.1]; exact ⟨_,after⟩
+  | terminal _ _ _ _ stop => rw [stop.halted] at running; contradiction
+
+theorem deferred_consistent (before : Consistent s) (path : Deferred s t stopped) :
+    Consistent t := by
+  rcases path.link with ⟨_,same,_,halted⟩ | ⟨_,read,_⟩
+  · exact fun live wire stored => before (halted.symm.trans live) wire (same.symm.trans stored)
+  exact read_consistent before read
+
+theorem display_consistent {bytes} (before : Consistent s)
+    (ok : Multi.Admitted s (.display bytes) t) : Consistent t := by
+  obtain ⟨running,same,_⟩ := display_link ok
+  exact fun _ wire stored => before running wire (same.symm.trans stored)
+
 end Link
 end LeanGtk.X11.RandR
