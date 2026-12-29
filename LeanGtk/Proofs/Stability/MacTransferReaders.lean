@@ -86,4 +86,8 @@ theorem mac_pasteboard_work : Spec.mac_pasteboard_work := fun _ b =>
 theorem mac_service_work : Spec.mac_service_work := fun lim b =>
   ⟨Service.decodeW_result lim b,Service.decodeW_cost lim b⟩
 
+/-- The charges of the counted reader. -/
+theorem mac_ax_request_work : Spec.mac_ax_request_work := fun lim b =>
+  ⟨Ax.Request.decodeW_result lim b,Ax.Request.decodeW_cost lim b⟩
+
 end LeanGtk.Proofs

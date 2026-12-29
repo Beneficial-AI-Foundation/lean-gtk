@@ -248,6 +248,10 @@ hold for every sequence of bytes, also a refused one.
 | `Transfer.decode` | size + 18, and 2 above a limit | `mac_pasteboard_work` |
 | `Pasteboard.State.receive`, without the callback of the application | 3·size + 25 | `mac_pasteboard_work` |
 | `Service.decode`, with `Event.decode` and `Magnify.decode` | 520, and 1 for a size other than 128 | `mac_service_work` |
+| `Ax.Request.decode` | 3·size + 16, and 2 above a limit | `mac_ax_request_work` |
+
+`step` in the backend reads an action twice, once for its revision and once in `Snapshot.late`, so a delivered action costs twice this bound.
+The search for the view and the action policy come after the reader and are not counted.
 
 ## Proposed statements
 

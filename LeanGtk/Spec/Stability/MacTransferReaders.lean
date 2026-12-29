@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Mac.AxWork
 import LeanGtk.Backend.Mac.PasteboardWork
 import LeanGtk.Backend.Mac.ServiceWork
 import LeanGtk.Backend.Mac.TransferHistory
@@ -264,5 +265,17 @@ comparing it are counted byte by byte. -/
 def mac_service_work : Prop :=
   ∀ (lim : Limits) (b : ByteArray), (Service.decodeW lim b).result = Service.decode lim b ∧
     (Service.decodeW lim b).cost ≤ 520 ∧ (b.size ≠ 128 → (Service.decodeW lim b).cost = 1)
+
+/-- PRIMARY SPEC
+B-1. The work of reading an action of assistive technology is bounded for every sequence of bytes, whether it is
+accepted or refused: an action above a limit of the program or of the project is refused after two units, before any
+byte is read, and any other costs at most three units for each byte and 16. `Request.decodeW` is the reader with a count
+in it, and gives the same request or the same error. The units are those of `mac_pasteboard_work`; a value is counted
+when it is copied, for its encoding and for the search for NUL. The window reads each action twice, once for its
+revision and once to deliver it. -/
+def mac_ax_request_work : Prop :=
+  ∀ (lim : Limits) (b : ByteArray), (Ax.Request.decodeW lim b).result = Ax.Request.decode lim b ∧
+    (Ax.Request.decodeW lim b).cost ≤ 3*b.size + 16 ∧
+    (b.size > lim.displayReply ∨ b.size > Limits.default.displayReply → (Ax.Request.decodeW lim b).cost = 2)
 
 end LeanGtk.Spec
