@@ -9,6 +9,45 @@ log of a run has the wire tag and the grant of each transfer that was handed to 
 The class-only launch of `startRestricted` has the histories of `Windows.History`. A scoped launch
 has other callbacks, so that its history is the one here. -/
 
+namespace LeanGtk.X11.Multi
+
+/-- A scoped launch reports nothing before the display answers. -/
+theorem startScoped_reports {σ μ ε ρ : Type} {lim : Limits} {profile : Windows.Restricted.Profile}
+    {config : Windows.Restricted.Scoped.Config μ} {p : Program σ μ ε ρ} {cfg : Backend.Config μ lim}
+    {name data : ByteArray} {mode : Runtime.Mode μ} {now : Instant} {s : State σ μ ε ρ lim}
+    {out : Output μ ε} (ok : startScoped profile config p cfg name data mode now = .ok (s,out)) :
+    out.outputs = #[] := by
+  simp only [startScoped,start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | skip
+  rename_i got
+  repeat' split at got
+  all_goals first | contradiction | skip
+  cases got
+  cases ok
+  rfl
+
+/-- The wire takes only the three clipboard classes. -/
+theorem beginSelection_class {σ μ ε ρ : Type} {lim : Limits} {wire w : MultiSession.State lim}
+    {rt : Windows.Machine σ μ ε ρ lim} {o : WindowRoster.Owner} {r : Commands.Receipt μ ε} {tag : Nat}
+    {now : Instant} (ok : beginSelection wire rt o r tag now = .ok w) :
+    ∃ cap, Capability.receipt r = some cap ∧
+      cap ∈ [Capability.clipboardRead,.clipboardWrite,.fieldPaste] := by
+  change ∃ cap, Capability.request r.request = some cap ∧ _
+  have other (none : ∀ ledger, Clipboard.request lim ledger r.request = .ok none) : False := by
+    simp only [beginSelection,bind,Except.bind,none] at ok
+    split at ok <;> contradiction
+  cases eq : r.request with
+  | clipboardRead _ => exact ⟨_,rfl,by simp⟩
+  | fieldPaste _ => exact ⟨_,rfl,by simp⟩
+  | privileged token op =>
+    cases op with
+    | clipboardWrite _ => exact ⟨_,rfl,by simp [Capability.privileged]⟩
+    | _ => exact (other fun _ => by rw [eq]; rfl).elim
+  | _ => exact (other fun _ => by rw [eq]; rfl).elim
+
+end LeanGtk.X11.Multi
+
 namespace LeanGtk.X11.Multi.ScopedSlot
 
 open Windows.Restricted.Scoped (TransferId Session unpack? identity matchesSlot)
@@ -102,6 +141,133 @@ theorem Live.tied {b : Batch σ μ ε ρ lim} (h : Live k b) :
   obtain ⟨log',here,_⟩ := before tied at_
   have slot := (turns_slotted start.bindings.retaining (ClaimSlot.slotted_start wire idle quiet) run).2
   exact ⟨⟨log',here⟩,(before_slotted tied.bindings slot at_).2⟩
+
+/-! ## What the profile allows -/
+
+private theorem issue_class (a : Activation.State) (session : Lifecycle.Session μ)
+    (u v : Commands.State μ lim) (cmd : Cmd μ ε) (r : Commands.Request μ ε)
+    (h : Commands.issue a session none u cmd = some (v,r)) :
+    Capability.request r = none ∨ Capability.request r = some (Capability.command cmd) := by
+  cases cmd with
+  | task job =>
+    change (if h : u.jobs.length < lim.eventQueue then
+      some ({u with
+        nextTask := u.nextTask + 1,jobs := ⟨u.nextTask,none⟩ :: u.jobs,
+        jobsBound := Nat.succ_le_of_lt h},Commands.Request.task u.nextTask job) else none) =
+      some (v,r) at h
+    split at h <;> cases h
+    exact .inr rfl
+  | after d msg =>
+    change (match u.timers.after a.now d msg with
+      | (timers,none) => some ({u with timers},Commands.Request.scheduled (a.now+d))
+      | (_,some _) => none) = some (v,r) at h
+    split at h <;> cases h
+    exact .inr rfl
+  | openDialog token request =>
+    cases allowed : a.accepts lim token <;> cases valid : request.validTypes <;>
+      simp only [Commands.issue,Cmd.check,Cmd.execute,DialogRequest.checkTypes,valid,allowed,
+        Bool.false_eq_true,↓reduceIte] at h <;>
+      cases h <;> first | exact .inl rfl | exact .inr rfl
+  | clipboardWrite token _ | openURI token _ | notify token _ | removeNotification token _
+  | startDrag token _ =>
+    cases allowed : a.accepts lim token <;>
+      simp only [Commands.issue,Cmd.check,Cmd.execute,allowed,Bool.false_eq_true,↓reduceIte] at h <;>
+      cases h <;> first | exact .inl rfl | exact .inr rfl
+  | _ =>
+    simp only [Commands.issue,Cmd.check,Cmd.execute] at h
+    try split at h
+    all_goals cases h <;> exact .inr rfl
+
+private theorem permitted_rules (cfg : Windows.Restricted.Profile) (lim : Limits) :
+    Windows.Restricted.Rules cfg lim (Authority.Permitted (μ := μ) (ε := ε) cfg) := by
+  constructor
+  · intro e c h
+    contradiction
+  · intro grant ticket c h
+    cases h
+    exact grant
+  · intro judge x auth grant c h
+    change Capability.request x.2.request = some c at h
+    rcases auth with ⟨r,_,u,v,ok⟩ | ⟨id,e,cmd,op⟩ | ⟨cmd,op⟩ | ⟨e,op⟩
+    · rcases issue_class _ _ _ _ _ _ ok with eq | eq
+      · rw [eq] at h; contradiction
+      · rw [eq] at h
+        cases h
+        exact grant
+    · rw [cmd] at grant
+      rw [op] at h
+      cases h
+      exact grant
+    · rw [cmd] at grant
+      rw [op] at h
+      cases h
+      exact grant
+    · rw [op] at h
+      contradiction
+
+/-- The three callbacks of a scoped connection keep to the classes of the profile. -/
+theorem Bound.entries (h : Bound k s) : Authority.Entries k.profile s := by
+  obtain ⟨start,resume,step⟩ := Windows.Restricted.Scoped.machine_carries (cfg := k.profile)
+    (permitted_rules (μ := μ) (ε := ε) k.profile lim)
+    (fun grant receive c eq => by cases eq; exact grant) k.program k.mode
+  have ready {m : Windows.Machine σ μ ε ρ lim} {out}
+      (good : Windows.Restricted.Carries (Authority.Permitted k.profile) m out ∧
+        (out.cancelTasks.isEmpty = false → Capability.task ∈ k.profile.policy.grants)) :
+      Authority.Ready k.profile m out := ⟨good.1.1,good.1.2,good.2⟩
+  unfold Bound at h
+  unfold Authority.Entries
+  rw [h]
+  exact ⟨fun rc m out ok => ready (start rc k.config m out ok),fun m slot => ready (resume m slot),
+    fun m i t out slot ok => ready (step m i t out slot ok)⟩
+
+/-- Every completed turn reports only decisions of the profile. -/
+theorem turns_allowed {reports : List (Windows.Output μ ε)} (h : Bound k s)
+    (slot : Authority.Slot k.profile s) (run : Turns s reports t) :
+    Bound k t ∧ Authority.Slot k.profile t ∧ ∀ a ∈ reports, Authority.Report k.profile a := by
+  induction run with
+  | refl => exact ⟨h,slot,fun _ mem => nomatch mem⟩
+  | step _ ok ih =>
+    obtain ⟨fixed,slot,old⟩ := ih
+    obtain ⟨next,new⟩ := Authority.step_allowed fixed.entries slot ok
+    refine ⟨(step_bindings ok).trans fixed,next,fun a mem => ?_⟩
+    rcases List.mem_append.mp mem with mem | mem
+    · exact old a mem
+    · exact new a (by simpa using mem)
+
+/-- So does every point within a turn, also in one that later fails. -/
+theorem Live.allowed {b : Batch σ μ ε ρ lim} (h : Live k b) :
+    Bound k b.1 ∧ Authority.BatchAllowed k.profile b := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,ok,run,at_⟩ := h
+  obtain ⟨start,_,_,_,none⟩ := started ok _ _ _
+  obtain ⟨fixed,slot,_⟩ := turns_allowed start.bindings
+    (fun m eq => by rw [none] at eq; contradiction) run
+  obtain ⟨same,good⟩ := at_.allowed fixed.entries slot
+  exact ⟨same.trans fixed,good⟩
+
+/-- The class of the command that a waiting transfer has in the slot is granted. -/
+theorem Live.class_ {b : Batch σ μ ε ρ lim} (h : Live k b) (waiting : b.1.awaiting = true) :
+    ∃ rt o r cap, b.1.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+      Capability.receipt r = some cap ∧ cap ∈ k.profile.policy.grants ∧
+      cap ∈ [Capability.clipboardRead,.clipboardWrite,.fieldPaste] := by
+  obtain ⟨⟨log,tied⟩,_⟩ := h.tied
+  obtain ⟨rt,runtime⟩ : ∃ rt, b.1.runtime = some rt := by
+    cases found : b.1.runtime with
+    | some rt => exact ⟨rt,rfl⟩
+    | none => rw [(tied.before found).2.1] at waiting; contradiction
+  obtain ⟨c,_,_,held,opened,⟨_,r,full,fits⟩,_⟩ := tied.current waiting runtime
+  rw [(Windows.Restricted.Scoped.pack_unpack opened).1] at full
+  have good := h.allowed.2.1 rt runtime _ full
+  have known : ∃ cap, Capability.receipt r = some cap ∧
+      cap ∈ [Capability.clipboardRead,.clipboardWrite,.fieldPaste] := by
+    change ∃ cap, Capability.request r.request = some cap ∧ _
+    unfold matchesSlot at fits
+    split at fits
+    all_goals first
+      | contradiction
+      | (rename_i eq; exact ⟨_,by simp only [eq]; rfl,by simp [Capability.privileged]⟩)
+      | (exact ⟨_,rfl,by simp⟩)
+  obtain ⟨cap,found,clip⟩ := known
+  exact ⟨rt,_,r,cap,runtime,full,found,good cap found,clip⟩
 
 end LeanGtk.X11.Multi.ScopedSlot
 

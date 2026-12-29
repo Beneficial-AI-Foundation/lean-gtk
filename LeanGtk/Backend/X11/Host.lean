@@ -662,14 +662,16 @@ def checkRestricted (profile : Windows.Restricted.Profile) (cfg : Config) : Resu
     throw (.unsupported "restricted X11 needs bundled fonts and socket uploads")
 
 /-- Drive the restricted display-only path with the same profile for every
-budget. The concrete driver checks the OS before supplying its operations. -/
+budget. The concrete driver checks the OS before supplying its operations.
+Every clipboard transfer has its own grant, unless `access` is `.classOnly`. -/
 def connectRestricted (ops : Ops m φ μ Empty ρ τ) (profile : Windows.Restricted.Profile)
-    (p : Program σ μ Empty ρ) (cfg : Config) : m Stats := do
+    (p : Program σ μ Empty ρ) (cfg : Config)
+    (access : Windows.Restricted.Scoped.Access μ := .scoped (.standard profile)) : m Stats := do
   match checkRestricted profile cfg with
   | .error e => ops.checked (.error e)
   | .ok () => withDisplay ops cfg fun socket backend name token => do
     let (x,out) ← ops.checked
-      (X11.Multi.startRestricted profile p backend name token .ordinary (← ops.clock))
+      (X11.Multi.startProfile profile access p backend name token .ordinary (← ops.clock))
     let x := ((x.share false).pace cfg.vsync).latch cfg.latching
     ops.drive (Turn.first (β := Unit) ⟨{},x,out⟩) (turn ops socket none cfg.stopAfter)
 

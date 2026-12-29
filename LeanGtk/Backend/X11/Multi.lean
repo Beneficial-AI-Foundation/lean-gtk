@@ -1404,6 +1404,17 @@ def startScoped (profile : Windows.Restricted.Profile)
                   advance := fun m e => Windows.Restricted.Scoped.stepMachine profile p m e mode
                   resume := fun m => Windows.Restricted.Scoped.resumeMachine profile p m mode},out)
 
+/-- Connect with a fixed window profile, and with the way to decide about the clipboard that the
+host chose. -/
+def startProfile (profile : Windows.Restricted.Profile)
+    (access : Windows.Restricted.Scoped.Access μ) (p : Program σ μ ε ρ)
+    (cfg : Backend.Config μ lim) (authName authData : ByteArray := {})
+    (mode : Runtime.Mode μ := .ordinary) (now : Instant := 0) :
+    Result (State σ μ ε ρ lim × Output μ ε) :=
+  match access with
+  | .scoped config => startScoped profile config p cfg authName authData mode now
+  | .classOnly => startRestricted profile p cfg authName authData mode now
+
 /-- Explicitly grant a dedicated connected IBus endpoint. The ordinary
 start function and the display output constructor are unchanged. -/
 def startWithInputMethod (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim)
@@ -8002,7 +8013,7 @@ inductive Crossed (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Lo
         t.runtime = some bound.pack ∧ bound.pack.clipboard = rt.clipboard)
       (waits : ∃ again, unpack? k.profile bound.pack = some again ∧ again.current = some c) :
       Crossed k s log t log
-  /-- There was no grant, or it lapsed. Nothing reached the wire. -/
+  /-- There was no grant, or it lapsed. The tag is used up. -/
   | refused {wire rt} (fresh : s.awaiting = false) (session : s.session = some wire)
       (runtime : s.runtime = some rt)
       (ended : t.awaiting = false ∧ t.selectionTag = s.selectionTag+1) : Crossed k s log t log

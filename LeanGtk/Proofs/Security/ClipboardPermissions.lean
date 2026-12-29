@@ -1,3 +1,4 @@
+import LeanGtk.Proofs.Stability.X11Setup
 import LeanGtk.Spec.Security.ClipboardPermissions
 
 /-! # Serialized field replies (Plan.md §4.11 C-1, C-5, review/PLAN.md §2b) -/
@@ -167,5 +168,54 @@ theorem scoped_transport_ready : Spec.scoped_transport_ready := by
   intro σ μ ε ρ lim k s log wire rt held bound c tied fresh session runtime opened prepared allowed first
   exact ⟨(Windows.Restricted.Scoped.Session.handoff_ready allowed first).1,fun free accepts =>
     X11.Multi.ScopedSlot.sends tied session runtime fresh opened prepared allowed first free accepts⟩
+
+theorem scoped_launch : Spec.scoped_launch := by
+  intro σ μ ε ρ lim k cfg name data now
+  refine ⟨rfl,fun s out ok => ⟨X11.Multi.startScoped_reports ok,?_⟩⟩
+  intro shared paced latched reports t run
+  obtain ⟨start,_,_,_,none⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  obtain ⟨fixed,slot,all⟩ := X11.Multi.ScopedSlot.turns_allowed start.bindings
+    (fun m eq => by rw [none] at eq; contradiction) run
+  refine ⟨congrArg (fun b => b.2.1) fixed,slot,all,fun i b at_ => ?_⟩
+  have live : X11.Multi.ScopedSlot.Live k b :=
+    ⟨cfg,name,data,now,s,t,out,shared,paced,latched,reports,i,ok,run,at_⟩
+  refine ⟨live.allowed.2,live.class_,fun without => ⟨?_,?_⟩⟩
+  · cases waiting : b.1.awaiting with
+    | false => rfl
+    | true =>
+      obtain ⟨_,_,_,cap,_,_,_,grant,clip⟩ := live.class_ waiting
+      exact absurd grant (without cap clip)
+  · intro wire rt o r w sent
+    obtain ⟨⟨cap,found,grant⟩,begun⟩ :=
+      X11.Multi.submit_checked (congrArg (fun b => b.2.1) live.allowed.1) sent
+    have clip := X11.Multi.beginSelection_class begun
+    rw [found] at clip
+    obtain ⟨_,same,clip⟩ := clip
+    cases same
+    exact without cap clip grant
+
+theorem scoped_commands : Spec.scoped_commands := by
+  intro σ μ ε ρ lim policy p s mode
+  exact Scoped.resume_order p s mode
+
+theorem scoped_hello_startup : Spec.scoped_hello_startup := by
+  intro fonts paced latched cfg
+  refine ⟨rfl,?_⟩
+  let init := (X11.Multi.startProfile Hello.profile (.scoped (.standard Hello.profile)) Hello.program
+    cfg {} {} .ordinary 0).toOption.get (by rfl)
+  let s := ((init.1.share false).pace paced).latch latched
+  let b : X11.Multi.Batch Bool (Update Bool) Empty Unit .default := (s,ByteArray.empty,#[],#[],[],#[])
+  have ok : X11.Multi.step s .pump = X11.Multi.completeBatch b := by
+    change (forIn [:64] b (fun _ => X11.Multi.iteration) >>= X11.Multi.completeBatch) = _
+    rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    change (forIn (0 :: List.range' 1 63) b (fun _ => X11.Multi.iteration) >>= X11.Multi.completeBatch) = _
+    rw [List.forIn_cons]
+    rfl
+  let turn := (X11.Multi.completeBatch b).toOption.get (by rfl)
+  refine ⟨init.1,init.2,turn.1,turn.2,rfl,?_,rfl,ok.trans rfl,?_,?_,?_⟩
+  · exact (x11_setup_request .default {} {} init.2.display rfl).2.2.1
+  · cases paced <;> rfl
+  · cases paced <;> rfl
+  · cases paced <;> change 0 < Limits.default.displayReply <;> decide
 
 end LeanGtk.Proofs

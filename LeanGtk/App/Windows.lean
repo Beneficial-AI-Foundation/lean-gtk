@@ -3722,15 +3722,12 @@ private theorem publish_carries (rules : Rules cfg lim P) (mode : Runtime.Mode �
   repeat' split
   all_goals first | exact ⟨old.1,keep⟩ | exact flush_carries rules _ _ ⟨old.1,keep⟩
 
-private theorem advance_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ)
-    (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) (slot : ∀ x ∈ m.clipboard, P x.2) :
-    let b := advanceWith (checkedFlush cfg.policy) p mode (stage cfg mode p m)
+private theorem flow_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (a : Machine σ μ ε ρ lim × Output μ ε) (old : Carries P a.1 a.2) :
+    let b := advanceWith (checkedFlush cfg.policy) p mode a
     Carries P b.1 b.2 := by
-  obtain ⟨empty,same,_⟩ := stage_order cfg mode p ⟨m⟩
   unfold advanceWith
-  dsimp only at empty same ⊢
-  generalize stage cfg mode p m = a at *
-  have old : Carries P a.1 a.2 := ⟨by rw [same]; exact slot,by simp [empty]⟩
+  dsimp only
   split
   · exact old
   have h := flush_carries rules _ _ old
@@ -3739,6 +3736,14 @@ private theorem advance_carries (rules : Rules cfg lim P) (p : Program σ μ ε 
   split
   · exact h
   · exact publish_carries rules mode p _ _ h
+
+private theorem advance_carries (rules : Rules cfg lim P) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) (slot : ∀ x ∈ m.clipboard, P x.2) :
+    let b := advanceWith (checkedFlush cfg.policy) p mode (stage cfg mode p m)
+    Carries P b.1 b.2 := by
+  obtain ⟨empty,same,_⟩ := stage_order cfg mode p ⟨m⟩
+  dsimp only at empty same
+  exact flow_carries rules p mode _ ⟨by rw [same]; exact slot,by simp [empty]⟩
 
 private theorem ask_carries (rules : Rules cfg lim P) (m : Machine σ μ ε ρ lim)
     (a : Output μ ε) (old : Carries P m a) :
@@ -4850,6 +4855,19 @@ structure Config (μ : Type) where
   reads : Reads := .deny
   endpoint : Nat := 0
   recipient : Option (Recipient μ) := none
+
+/-- What a profile allows without a decision of the host about its program: paste into a text
+field, if the class is granted. A read by the application needs a registered recipient. -/
+def Config.standard (profile : Profile) : Config μ :=
+  {reads := if Capability.fieldPaste ∈ profile.policy.grants then .fields else .deny}
+
+/-- How a restricted launch decides about the clipboard. -/
+inductive Access (μ : Type) where
+  /-- Every transfer needs its own grant: one owner, one gesture, one deadline. -/
+  | scoped (config : Config μ)
+  /-- For programs that read with `Cmd.clipboardRead`. The profile alone decides, for a whole
+  class of requests at once, and an application read needs no gesture. -/
+  | classOnly
 
 /-- The serialized runtime and its private read authority. There is no
 public constructor taking a machine, pending ticket or activation. -/
@@ -6492,6 +6510,212 @@ theorem machine_slot {x : Owner × Commands.Receipt μ ε} (full : m.clipboard =
     rename_i done
     cases ok
     exact step_slot same done
+
+/-- The last action of a budget leaves the queues of commands and inputs. It fills only an empty
+slot, only with the reserved read, and only when no command waits. It adds at most one refusal. -/
+theorem promote_order (s : Session cfg σ μ ε ρ lim) (out : Output μ ε) :
+    let r := promote s out
+    r.1.machine.waiting = s.machine.waiting ∧ r.1.machine.todo = s.machine.todo ∧
+    (r.1.machine.clipboard = s.machine.clipboard ∨
+      s.machine.clipboard = none ∧ s.machine.waiting = [] ∧ ∃ c receipt, s.reserved = some c ∧
+        r.1.machine.clipboard = some (c.target.window,receipt)) ∧
+    (r.2 = out ∨ ∃ c, s.reserved = some c ∧ ∃ cap,
+      r.2 = {out with records := out.records.push (c.target.window,denial (reason cap))}) := by
+  unfold promote
+  dsimp only
+  split
+  · exact ⟨rfl,rfl,.inl rfl,.inl rfl⟩
+  split
+  · exact ⟨rfl,rfl,.inl rfl,.inl rfl⟩
+  rename_i c held
+  split
+  · obtain ⟨waiting,slot,todo⟩ := forget_same s.machine c
+    exact ⟨waiting,todo,.inl slot,.inr ⟨c,held,_,rfl⟩⟩
+  · split
+    · exact ⟨rfl,rfl,.inl rfl,.inl rfl⟩
+    · rename_i clear
+      simp only [Session.blocked,Bool.or_eq_true,not_or,Bool.not_eq_true',Bool.not_eq_true,
+        Option.isSome_eq_false_iff,Option.isNone_iff_eq_none] at clear
+      exact ⟨rfl,rfl,.inr ⟨clear.2,by simpa using clear.1.2,c,_,held,rfl⟩,.inl rfl⟩
+
+/-- The whole budget: the class-only drain and publication for the commands, then that last action
+on what is left (`promote_order`). -/
+theorem resume_order (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (mode : Runtime.Mode μ) :
+    ∃ staged portion r, stageInput s p mode = (staged,portion) ∧
+      r = History.afterStage (some (commands cfg)) mode p (staged.machine,portion) ∧
+      History.Scheduled (History.beforeOutput (some (commands cfg)) mode p (staged.machine,portion)) r ∧
+      let done := resume p s mode
+      done.1.machine.waiting = r.1.waiting ∧ done.1.machine.todo = r.1.todo ∧
+      (done.1.machine.clipboard = r.1.clipboard ∨
+        r.1.clipboard = none ∧ r.1.waiting = [] ∧ ∃ c receipt, staged.reserved = some c ∧
+          done.1.machine.clipboard = some (c.target.window,receipt)) ∧
+      (done.2 = r.2 ∨ ∃ c, staged.reserved = some c ∧ ∃ cap,
+        done.2 = {r.2 with records := r.2.records.push (c.target.window,denial (reason cap))}) := by
+  obtain ⟨staged,portion,r,stage,drain,order,last⟩ := resume_drain p s mode
+  refine ⟨staged,portion,r,stage,drain,order,?_⟩
+  rw [last]
+  exact promote_order {staged with machine := r.1} r.2
+
+/-! ## What the profile allows -/
+
+/-- The rules of a profile hold for its commands, which have fewer classes. -/
+theorem commands_rules {P : Commands.Receipt μ ε → Prop} (rules : Rules cfg lim P) :
+    Rules (commands cfg) lim P :=
+  ⟨rules.denied,fun paste => absurd rfl ((commands_granted cfg _).mp paste).2.2,
+    fun judge x real grant => rules.issued judge x real ((commands_granted cfg _).mp grant).1⟩
+
+private theorem stage_carries {P : Commands.Receipt μ ε → Prop} (denied : ∀ e, P (denial e))
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (slot : ∀ x ∈ s.machine.clipboard, P x.2) :
+    Carries P (stageInput s p mode).1.machine (stageInput s p mode).2 := by
+  refine ⟨by rw [(stage_slot s p mode).1]; exact slot,?_⟩
+  have plain : (Restricted.stage (commands cfg) mode p s.machine).2.records = #[] :=
+    (stage_order (commands cfg) mode p ⟨s.machine⟩).1
+  unfold stageInput
+  dsimp only
+  split
+  · split
+    · simp [plain]
+    · split
+      · simp [plain]
+      · intro x mem
+        unfold route at mem
+        dsimp only at mem
+        repeat' split at mem
+        all_goals first
+          | (change x ∈ ([] : List _) at mem; exact nomatch mem)
+          | (change x ∈ [_] at mem; cases List.mem_singleton.mp mem; exact denied _)
+  · simp [plain]
+
+/-- Every budget of a scoped session keeps to the classes of the profile: in the slot, also for a
+read that the host puts there, and in the report. -/
+theorem resume_carries {P : Commands.Receipt μ ε → Prop} (rules : Rules cfg lim P)
+    (read : Capability.clipboardRead ∈ cfg.policy.grants →
+      ∀ receive, P ⟨.announce "",.clipboardRead receive⟩)
+    (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (mode : Runtime.Mode μ)
+    (slot : ∀ x ∈ s.machine.clipboard, P x.2) :
+    Carries P (resume p s mode).1.machine (resume p s mode).2 ∧
+      ((resume p s mode).2.cancelTasks.isEmpty = false → Capability.task ∈ cfg.policy.grants) := by
+  have narrow := commands_rules rules
+  have staged := stage_carries rules.denied p mode slot
+  have done := ask_carries narrow _ _ (flow_carries narrow p mode
+    ((stageInput s p mode).1.machine,(stageInput s p mode).2) staged)
+  unfold resume
+  dsimp only at done ⊢
+  generalize stageInput s p mode = part at done ⊢
+  obtain ⟨held,portion⟩ := part
+  dsimp only at done ⊢
+  generalize checkedAsk _ _ _ = b at done ⊢
+  have freed : (release (commands cfg) b.2).cancelTasks.isEmpty = false →
+      Capability.task ∈ cfg.policy.grants := by
+    simp only [release]
+    split
+    · exact fun _ => ((commands_granted cfg _).mp (by assumption)).1
+    · intro bad; contradiction
+  have old : Carries P b.1 (release (commands cfg) b.2) := by
+    refine ⟨done.1,fun x mem => ?_⟩
+    simp only [release,Array.toList_map] at mem
+    obtain ⟨y,hy,rfl⟩ := List.mem_map.mp mem
+    unfold redact
+    split
+    · exact rules.denied _
+    · exact done.2 _ hy
+  generalize release (commands cfg) b.2 = out at freed old ⊢
+  unfold promote
+  split
+  · exact ⟨old,freed⟩
+  split
+  · exact ⟨old,freed⟩
+  rename_i c _
+  split
+  · refine ⟨⟨?_,?_⟩,freed⟩
+    · simp only [cancel,(forget_same ..).2.1]
+      exact old.1
+    · intro x mem
+      simp only [cancel,refuse,Array.toList_push] at mem
+      rcases List.mem_append.mp mem with mem | mem
+      · exact old.2 x mem
+      · cases List.mem_singleton.mp mem
+        exact rules.denied _
+  · rename_i r ready
+    split
+    · exact ⟨old,freed⟩
+    · refine ⟨⟨?_,old.2⟩,freed⟩
+      intro x mem
+      cases Option.some.inj (Option.mem_def.mp mem)
+      simp only [available,bind,Option.bind_eq_some_iff] at ready
+      obtain ⟨_,_,_,_,made⟩ := ready
+      rcases Clipboard.Permissions.State.readSlot_class made with ⟨grant,ticket,rfl⟩ | ⟨grant,receive,rfl⟩
+      · exact rules.paste grant ticket
+      · exact read grant receive
+
+/-- The same for the three functions that a transport installs, from any machine whose slot keeps
+to the profile. -/
+theorem machine_carries {P : Commands.Receipt μ ε → Prop} (rules : Rules cfg lim P)
+    (read : Capability.clipboardRead ∈ cfg.policy.grants →
+      ∀ receive, P ⟨.announce "",.clipboardRead receive⟩) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    let Good := fun (m : Machine σ μ ε ρ lim) (out : Output μ ε) =>
+      Carries P m out ∧ (out.cancelTasks.isEmpty = false → Capability.task ∈ cfg.policy.grants)
+    (∀ rc config m out, startMachine cfg p rc config mode = .ok (m,out) → Good m out) ∧
+    (∀ m, (∀ x ∈ m.clipboard, P x.2) →
+      Good (resumeMachine cfg p m mode).1 (resumeMachine cfg p m mode).2) ∧
+    (∀ m input t out, (∀ x ∈ m.clipboard, P x.2) → stepMachine cfg p m input mode = .ok (t,out) →
+      Good t out) := by
+  have narrow := commands_rules rules
+  have class_ {k : Restricted.Session (commands cfg) σ μ ε ρ lim}
+      (slot : ∀ x ∈ k.machine.clipboard, P x.2) :
+      Carries P (Restricted.resume p k mode).1.machine (Restricted.resume p k mode).2 ∧
+        ((Restricted.resume p k mode).2.cancelTasks.isEmpty = false →
+          Capability.task ∈ cfg.policy.grants) := by
+    obtain ⟨h,cancels⟩ := Restricted.resume_carries narrow p k mode slot
+    exact ⟨h,fun some_ => ((commands_granted cfg _).mp (cancels some_)).1⟩
+  have turn (m : Machine σ μ ε ρ lim) (slot : ∀ x ∈ m.clipboard, P x.2) :
+      Carries P (resumeMachine cfg p m mode).1 (resumeMachine cfg p m mode).2 ∧
+        ((resumeMachine cfg p m mode).2.cancelTasks.isEmpty = false →
+          Capability.task ∈ cfg.policy.grants) := by
+    cases found : unpack? cfg m with
+    | none =>
+      simp only [resumeMachine,found]
+      exact class_ (k := ⟨m⟩) slot
+    | some s =>
+      simp only [resumeMachine,found]
+      exact resume_carries rules read p s mode (by rw [(pack_unpack found).1]; exact slot)
+  refine ⟨?_,turn,?_⟩
+  · intro rc config m out ok
+    simp only [startMachine,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i first
+    cases ok
+    obtain ⟨_,_,session,begun,same⟩ := start_history first
+    obtain ⟨initial,empty,eq⟩ := start_resume begun
+    have h := class_ (k := initial) (by simp [empty])
+    rw [← eq] at h
+    refine ⟨⟨?_,h.1.2⟩,h.2⟩
+    show ∀ x ∈ Machine.clipboard _, _
+    simp only [Session.pack,same]
+    exact h.1.1
+  · intro m input t out slot ok
+    cases found : unpack? cfg m with
+    | none =>
+      simp only [stepMachine,found] at ok
+      obtain ⟨u,errors,a,_,same,eq,rfl⟩ := Restricted.stepMachine_resume ok
+      obtain ⟨k,rfl,go⟩ := resumeMachine_session (commands cfg) p u mode
+      have h := class_ (k := k) (by rw [same]; exact slot)
+      rw [go] at eq
+      cases eq
+      exact h
+    | some s =>
+      simp only [stepMachine,found,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      rename_i done
+      cases ok
+      simp only [step,bind,Except.bind,pure,Except.pure] at done
+      repeat (split at done <;> try contradiction)
+      rename_i got
+      cases done
+      exact resume_carries rules read p _ mode (by
+        show ∀ x ∈ Machine.clipboard _, _
+        rw [(accept_admitted got).clipboard,(pack_unpack found).1]
+        exact slot)
 
 end Restricted.Scoped
 end LeanGtk.Windows

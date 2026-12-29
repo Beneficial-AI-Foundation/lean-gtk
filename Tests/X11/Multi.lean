@@ -841,8 +841,10 @@ private def Peer.model (p : Peer) := p.state.runtime.map (·.state.model)
 private def Peer.idle (p : Peer) : Bool :=
   !p.state.awaiting && p.state.transfer?.isNone && p.state.runtime.any fun m => m.clipboard.isNone
 
-private def grants : Option Profile :=
-  (Windows.Restricted.profile ⟨[.fieldPaste,.clipboardWrite,.clipboardRead] ++ Hello.profile.policy.grants⟩).toOption
+private def granting (classes : List Capability) : Option Profile :=
+  (Windows.Restricted.profile ⟨classes ++ Hello.profile.policy.grants⟩).toOption
+
+private def grants : Option Profile := granting [.fieldPaste,.clipboardWrite,.clipboardRead]
 
 /-- The first window has a button for `1`, the second a text field. Its texts are messages. -/
 private def program (update : Nat → Nat → Nat × List (Cmd Nat Nat)) : App where
@@ -851,12 +853,16 @@ private def program (update : Nat → Nat → Nat × List (Cmd Nat Nat)) : App w
   scene n := (Window (toString n) (Button (toString n) 1)).addWindow b.key "Editor"
     (TextField "Text" ⟨if n == 5 then "v" else "",fun s => if s == "v" then 5 else 6⟩)
 
-private def launch (fonts : Fonts) (update : Nat → Nat → Nat × List (Cmd Nat Nat))
-    (config : Scoped.Config Nat := {reads := .fields}) : Option Peer := do
+private def open_ (fonts : Fonts) (update : Nat → Nat → Nat × List (Cmd Nat Nat))
+    (profile : Profile) (access : Scoped.Access Nat) : Option Peer := do
   let cfg := {(Multi.config fonts) with startup.size := ⟨88,48⟩}
-  let (s,_) ← (X11.Multi.startScoped (← grants) config (program update) cfg (now := 1000)).toOption
+  let (s,_) ← (X11.Multi.startProfile profile access (program update) cfg (now := 1000)).toOption
   let r ← Multi.step s (.display (keyboardSetup [118,86,0xff09,0]))
   return {state := r.state}
+
+private def launch (fonts : Fonts) (update : Nat → Nat → Nat × List (Cmd Nat Nat))
+    (config : Scoped.Config Nat := {reads := .fields}) : Option Peer := do
+  open_ fonts update (← grants) (.scoped config)
 
 private def Peer.key (p : Peer) (key mask time : UInt8) : Option Peer :=
   p.step (.display (editorKey p.state key mask time))
@@ -959,6 +965,27 @@ private def writes (fonts : Fonts) : Bool := Id.run do
     refused.idle && refused.claims == 0 && refused.state.selectionTag == 2 &&
     refused.denials.map (·.1) == [a,a]
 
+/-- The two ways to launch. The standard one lets a text field paste, if the profile grants that,
+and refuses the read that the program asks for by itself. The explicit class-only one gives the
+program its text, as before. This fails if the standard launch takes the class-only callbacks. -/
+private def deployed (fonts : Fonts) : Bool := Id.run do
+  let update := fun m n => if m == 1 then (n,[.clipboardRead fun s => if s == "v" then 7 else 8]) else (m,[])
+  let some full := grants | return false
+  let some bare := granting [] | return false
+  let some own := open_ fonts update full (.scoped (.standard full)) | return false
+  let some class_ := open_ fonts update full .classOnly | return false
+  let some none_ := open_ fonts update bare (.scoped (.standard bare)) | return false
+  let some asked := own.press | return false
+  let some got := class_.press | return false
+  let some field := asked.focus >>= (·.paste 2) | return false
+  let some shut := none_.focus >>= (·.paste 2) | return false
+  let some typed := shut.key 8 0 3 | return false
+  return asked.idle && asked.model == some 0 && asked.conversions == 0 && asked.denials.map (·.1) == [a] &&
+    got.model == some 7 && got.conversions == 1 && got.denials.isEmpty &&
+    field.model == some 5 && field.conversions == 1 &&
+    shut.model == some 0 && shut.conversions == 0 && shut.denials.map (·.1) == [b] &&
+    typed.model == some 5 && typed.idle && typed.conversions == 0
+
 end ScopedPeer
 
 /-- Fragmented server streams, application receipts and complete shutdown. -/
@@ -990,7 +1017,8 @@ def suite : Suite where
     let su ← expect "scoped slot reuse ignores the earlier answer" (ScopedPeer.reuses fonts)
     let sv ← expect "scoped transfer ends with its window" (ScopedPeer.revokes fonts)
     let sw ← expect "scoped copies in order, checked at each first byte" (ScopedPeer.writes fonts)
-    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sr+ss+su+sv+sw
+    let sd ← expect "standard and class-only restricted launches" (ScopedPeer.deployed fonts)
+    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sd+sr+ss+su+sv+sw
     let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
     let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
     let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome

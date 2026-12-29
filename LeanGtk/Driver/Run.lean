@@ -120,17 +120,25 @@ configuration in trusted host code. Set `sharedMemory := false` and leave
 authority file when configured, queries settings and uses the bundled fonts.
 There is no effect handler, late channel, desktop bus or input-method grant.
 
+Every clipboard transfer needs a grant of its own: one window, one gesture of
+the user and one deadline. A field paste needs `fieldPaste` in the profile. An
+application read also needs a recipient, which the host registers with
+`.scoped {reads := .application, recipient := some r}`. `Cmd.clipboardRead` is
+refused then. For a program that uses this command, choose `.classOnly`: there
+the profile alone decides for all requests of a class.
+
 An unsupported target or grant fails before display setup. The restriction
 covers application requests. The host and its native calls require separate
 deployment controls. -/
 def runRestricted (profile : Windows.Restricted.Profile) (p : Program σ μ Empty ρ)
-    (cfg : Config) : IO Stats := do
+    (cfg : Config) (access : Windows.Restricted.Scoped.Access μ := .scoped (.standard profile)) :
+    IO Stats := do
   let target := if System.Platform.isLinux then PlatformCapability.Target.linuxX11 else .unsupported
   if let .error _ := PlatformCapability.checkHelloTarget target then
     return ← checked (.error (.unsupported "restricted applications require Linux X11"))
   let jobs ← IO.mkRef ({} : XHost.Registry μ ρ (_root_.Task μ))
   let ops := operations (ε := Empty) Empty.elim none none jobs
-  try XHost.connectRestricted {ops with reserve := none} profile p cfg
+  try XHost.connectRestricted {ops with reserve := none} profile p cfg access
   finally (← jobs.get).cleanup ops.jobs
 
 /-- Explicitly grant a second Unix connection and trusted pure service

@@ -1,4 +1,5 @@
 import LeanGtk.App.HistoryAdmission
+import LeanGtk.App.Hello
 import LeanGtk.Backend.X11.Scoped
 
 /-! # Clipboard reply channels (Plan.md §4.11 C-1, C-5, review/PLAN.md §2b)
@@ -168,5 +169,77 @@ def scoped_transport_ready : Prop :=
         rt.clipboard = some (c.target.window,r) → ∃ w, s.submit wire m c.target.window r = .ok w) →
       ∃ t, s.grant = .ok (t,{}) ∧ t.awaiting = true ∧ t.transfer? = some (Scoped.identity c) ∧
         t.selectionTag = s.selectionTag)
+
+/-! ## The restricted launch -/
+
+open X11.Multi (startProfile startRestricted Turns Before Authority.Slot Authority.Report
+  Authority.BatchAllowed)
+
+/-- PRIMARY SPEC
+C-0, C-1. The restricted X11 launch keeps to its profile, also where every transfer has its own
+grant. The host may set its pacing switches first, and then any turns run.
+
+* The launch itself reports nothing. Every later report, and the slot, has only requests of granted
+  classes, at every point of every turn, also in a turn that fails later.
+* A transfer in progress belongs to a granted clipboard class. So a program without these classes
+  never has one, and the backend refuses to submit any command for it.
+* The class-only launch is the one that `profile_handoff_allowed` is about. -/
+def scoped_launch : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ lim)
+    (name data : ByteArray) (now : Instant),
+    startProfile k.profile .classOnly k.program cfg name data k.mode now =
+      startRestricted k.profile k.program cfg name data k.mode now ∧
+    ∀ (s : State σ μ ε ρ lim) out,
+      startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (s,out) →
+      out.outputs = #[] ∧
+      ∀ shared paced latched reports t,
+        Turns (((s.share shared).pace paced).latch latched) reports t →
+        t.profile? = some k.profile ∧ Authority.Slot k.profile t ∧
+        (∀ a ∈ reports, Authority.Report k.profile a) ∧
+        ∀ i b, Before t i b → Authority.BatchAllowed k.profile b ∧
+          (b.1.awaiting = true → ∃ rt o r cap, b.1.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+            Capability.receipt r = some cap ∧ cap ∈ k.profile.policy.grants ∧
+            cap ∈ [Capability.clipboardRead,.clipboardWrite,.fieldPaste]) ∧
+          ((∀ cap ∈ [Capability.clipboardRead,.clipboardWrite,.fieldPaste],
+              cap ∉ k.profile.policy.grants) →
+            b.1.awaiting = false ∧ ∀ wire rt o r w, b.1.submit wire rt o r ≠ .ok w)
+
+/-- PRIMARY SPEC
+C-1. A scoped budget keeps the protected order of the class-only budget. After the input, the same
+code drains the commands and publishes, for the profile without the two read classes, so that
+everything proved about it holds here too (`Scheduled`). One action comes last. It leaves the
+commands and inputs that wait. It puts a read in the slot only if the slot is empty and no command
+waits, and only the read that the host reserved. The report gets at most one refusal more, for the
+window of that read. -/
+def scoped_commands : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (policy : Profile) (p : Program σ μ ε ρ)
+    (s : Scoped.Session policy σ μ ε ρ lim) (mode : Runtime.Mode μ),
+    ∃ staged portion r, Scoped.stageInput s p mode = (staged,portion) ∧
+      r = History.afterStage (some (Scoped.commands policy)) mode p (staged.machine,portion) ∧
+      History.Scheduled
+        (History.beforeOutput (some (Scoped.commands policy)) mode p (staged.machine,portion)) r ∧
+      let done := Scoped.resume p s mode
+      done.1.machine.waiting = r.1.waiting ∧ done.1.machine.todo = r.1.todo ∧
+      (done.1.machine.clipboard = r.1.clipboard ∨
+        r.1.clipboard = none ∧ r.1.waiting = [] ∧ ∃ c receipt, staged.reserved = some c ∧
+          done.1.machine.clipboard = some (c.target.window,receipt)) ∧
+      (done.2 = r.2 ∨ ∃ c, staged.reserved = some c ∧ ∃ cap,
+        done.2 = {r.2 with records := r.2.records.push (c.target.window,denial (reason cap))})
+
+/-- SECONDARY SPEC
+C-0. The restricted greeting starts with the standard access of its profile, which has no read at
+all. It sends the 12-byte setup of the anonymous connection, and its first turn succeeds under every
+pacing setting of the host. -/
+def scoped_hello_startup : Prop :=
+  ∀ (fonts : LayoutFonts .default) (paced latched : Bool),
+    let cfg : X11.Backend.Config (Update Bool) .default :=
+      {startup := {title := "",size := ⟨320,240⟩,xsettings := true,xkb := true},fonts}
+    (Scoped.Config.standard (μ := Update Bool) Hello.profile).reads = .deny ∧
+    ∃ s out t next,
+      startProfile Hello.profile (.scoped (.standard Hello.profile)) Hello.program cfg {} {}
+        .ordinary 0 = .ok (s,out) ∧
+      out.display.size = 12 ∧ out.outputs = #[] ∧
+      X11.Multi.step (((s.share false).pace paced).latch latched) .pump = .ok (t,next) ∧
+      t.profile? = some Hello.profile ∧ t.runtime = none ∧ next.readLimit > 0
 
 end LeanGtk.Spec

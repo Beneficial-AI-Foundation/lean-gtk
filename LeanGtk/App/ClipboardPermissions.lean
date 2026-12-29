@@ -1337,6 +1337,28 @@ theorem Run.readSlot (run : Run μ lim s log) {r : Commands.Receipt μ ε}
       cases result
       exact .inl ⟨q,by simp [Grant.candidate,delivery,Delivery.operation],rfl⟩
 
+/-- A read slot only ever asks for a class that the profile grants. -/
+theorem State.readSlot_class {r : Commands.Receipt μ ε} (made : s.readSlot ctx rt = some r) :
+    (Capability.fieldPaste ∈ ctx.policy.grants ∧ ∃ ticket, r = .paste ticket) ∨
+    (Capability.clipboardRead ∈ ctx.policy.grants ∧
+      ∃ receive, r = ⟨.announce "",.clipboardRead receive⟩) := by
+  simp [State.readSlot,Option.bind_eq_some_iff,guard] at made
+  obtain ⟨g,slot,⟨_,check⟩,result⟩ := made
+  obtain ⟨_,_,_,_,_,perm,_⟩ := checked check
+  have granted {cap : Capability} (ok : (ctx.policy.check cap).isOk = true) : cap ∈ ctx.policy.grants := by
+    unfold Capability.Policy.check at ok
+    split at ok
+    · assumption
+    · contradiction
+  split at result <;> try contradiction
+  all_goals
+    rename_i delivery
+    cases result
+    simp only [Grant.candidate,delivery,Delivery.operation,Context.permits,Context.live,
+      Bool.and_eq_true] at perm
+  · exact .inr ⟨granted perm.2,_,rfl⟩
+  · exact .inl ⟨granted perm.2,_,rfl⟩
+
 /-- Retire the exact deferred serial without leaving a reservation that
 could block the next live gesture. -/
 theorem State.retireRead (held : s.readCandidate = some c) :
