@@ -7,9 +7,11 @@ import LeanGtk.App.HistoryReplay
 other functions, which also move reads and grants, so it has the history here. The budgets are the
 real ones, from the real launch. Each is kept with the machine before it and its full report.
 
-The two results are those of the other launches. A token that a ledger accepts was issued by one
+The first two results are those of the other launches. A token that a ledger accepts was issued by one
 genuine event of the validated input of one budget, for the same window. A write in the slot was
-taken by one budget from the commands that waited, after its checks. -/
+taken by one budget from the commands that waited, after its checks. The third result is only for a
+scoped application: a read that has a grant was asked for by the input of one budget, and that input
+is the paste key of the window that the grant names. -/
 
 namespace LeanGtk.Windows.Restricted.Scoped
 open WindowRoster History Activation.Trace
@@ -21,7 +23,8 @@ variable {σ μ ε ρ : Type} {lim : Limits} {cfg : Profile} {p : Program σ μ 
 
 /-- Every machine of a scoped application, with its budgets in order. Between two budgets the host
 may change what no gesture and no route depends on (`Keeps`), and it may empty the slot but not fill
-it. This is more than a transport does, so what is proved for these histories holds for each of them.
+it. It may drop a grant of a read but not make one (`Narrows`). This is more than a transport does, so
+what is proved for these histories holds for each of them.
 It may also restart the monitor of protected actions in one window, which the history records. -/
 inductive Trail (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim) (config : Config μ)
     (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim → List (Entry σ μ ε ρ lim) → Prop where
@@ -34,7 +37,7 @@ inductive Trail (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config �
       resumeMachine cfg p m mode = (n,out) →
       Trail cfg p rc config mode n (entries ++ [⟨some m,.resume out,n⟩])
   | host {m n : Machine σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)} : Trail cfg p rc config mode m entries → Keeps m n →
-      (n.clipboard = m.clipboard ∨ n.clipboard = none) → Trail cfg p rc config mode n entries
+      Narrows m n → (n.clipboard = m.clipboard ∨ n.clipboard = none) → Trail cfg p rc config mode n entries
   | interrupt {m n : Machine σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)} {o : Owner} : Trail cfg p rc config mode m entries →
       Between m (.interrupt o) n →
       Trail cfg p rc config mode n (entries ++ [⟨some m,.host (.interrupt o),n⟩])
@@ -115,6 +118,21 @@ private theorem staged_ledgers {part : Machine σ μ ε ρ lim × Output μ ε} 
       simp [stored,ledger,drain_actions]
     · simp [same,Function.comp_def]
 
+/-- A budget reports the events that the validator made of its input, and no others. -/
+private theorem budget_events {i : HostInput μ ρ} {w : WindowState μ lim} (turn : m.turn? = some (o,i,w)) :
+    (resumeMachine cfg p m mode).2.events =
+      (Runtime.receiveInput p (m.single w) i).events.map (o,·) := by
+  obtain ⟨_,events,_⟩ := resumeMachine_budget cfg p m mode
+  let part := stageMachine cfg p m mode
+  obtain ⟨_,_,_,report,_⟩ := (stageMachine_staged cfg p m mode).turn _ _ _ turn
+  have flow : (afterStage (some (commands cfg)) mode p part).2.events = part.2.events := by
+    rw [(output_history (some (commands cfg)) mode p part).events]
+    simp only [beforeOutput]
+    split
+    · rfl
+    · exact (publication_map _ mode p _ _).1.events.trans (issue_history _ part.1 part.2).events
+  exact events.trans (flow.trans report)
+
 /-- One budget. Every ledger is still the replay of some actions. A record in it is an old one of the
 same window, or the input of this budget issued it. -/
 private theorem budget_ledgers (born : Born m.state) :
@@ -168,14 +186,7 @@ private theorem budget_ledgers (born : Born m.state) :
             simp only [ledger?,stored,Option.map_some]
           cases Option.some.inj (old.symm.trans stored)
           refine ⟨raw,w,left,event,right,turn,?_,eq,real,hit,stamp⟩
-          obtain ⟨_,_,_,report,_⟩ := staged.turn _ _ _ turn
-          have flow : (afterStage (some (commands cfg)) mode p part).2.events = part.2.events := by
-            rw [(output_history (some (commands cfg)) mode p part).events]
-            simp only [beforeOutput]
-            split
-            · rfl
-            · exact (publication_map _ mode p _ _).1.events.trans (issue_history _ part.1 part.2).events
-          exact events.trans (flow.trans (report.trans (congrArg (List.map (o,·)) validated)))
+          exact (budget_events turn).trans (congrArg (List.map (o,·)) validated)
         · simp at eq
 
 private theorem drained (event : Event) (raw : RawEvent) (w : WindowState μ lim)
@@ -250,7 +261,7 @@ private theorem known (run : Trail cfg p rc config mode m entries) : Known m ent
       exact ⟨_,List.mem_append_right _ (List.mem_singleton.mpr rfl),m,raw,w,out,left,event,right,
         rfl,rfl,stored,.inr ⟨rfl,turn⟩,report,
         drained event raw w (by rw [order]; simp),real,order,hit⟩
-  | host _ same _ ih => exact ih.keeps same
+  | host _ same _ _ ih => exact ih.keeps same
   | interrupt _ change ih =>
     obtain ⟨_,_,roster,ledgers⟩ := change.keeps
     have h := ih.same roster ledgers
@@ -374,7 +385,7 @@ theorem Trail.issued (run : Trail cfg p rc config mode m entries) {r : Commands.
     rcases budget_slot (by rw [eq]; exact full) ask with held | ⟨free,checked⟩
     · exact (ih held).kept held full
     · exact .first ask free full rfl checked
-  | host _ _ slot ih =>
+  | host _ _ _ slot ih =>
     rcases slot with same | none
     · exact ih (same.symm.trans full)
     · rw [none] at full; contradiction
@@ -383,8 +394,230 @@ theorem Trail.issued (run : Trail cfg p rc config mode m entries) {r : Commands.
     exact (ih full).kept full full
 
 theorem Trail.trans (run : Trail cfg p rc config mode m entries) (same : n.state = m.state)
-    (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) : Trail cfg p rc config mode n entries :=
-  run.host (.of_state same) slot
+    (scope : n.scope = m.scope) (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) :
+    Trail cfg p rc config mode n entries :=
+  run.host (.of_state same) (.of_scope scope) slot
+
+/-! ## The read with a grant -/
+
+/-- Only one place in a list can be the start of something that holds ever since. -/
+theorem one_start {α : Type} {old : α → Prop} {all pre pre' post post' : List α} {e e' : α}
+    (one : all = pre ++ e :: post) (two : all = pre' ++ e' :: post')
+    (new : ¬ old e) (new' : ¬ old e') (since : ∀ x ∈ post, old x) (since' : ∀ x ∈ post', old x) :
+    pre = pre' ∧ e = e' ∧ post = post' := by
+  rw [one] at two
+  rcases List.append_eq_append_iff.mp two with ⟨mid,rfl,eq⟩ | ⟨mid,rfl,eq⟩
+  · cases mid with
+    | nil => cases eq; simp
+    | cons x rest => cases eq; exact absurd (since e' (by simp)) new'
+  · cases mid with
+    | nil => cases eq; simp
+    | cons x rest => cases eq; exact absurd (since' e (by simp)) new
+
+/-- The input that asked for this read. Before one budget of the history the host had no grant, and
+after it the host had this one. In every budget since then it is the same grant. `turn` is the number
+of the budgets before that one.
+
+The input of that budget was a native event for the window that the grant names, which was open. It
+gave exactly one validated event, and that is the press of the paste key (`Asks`): in the text field
+that had the keyboard, which the grant names too, or, without such a field, for the callback that the
+host registered. The grant ends one activation window after the time that the window had then. -/
+def Asked (config : Config μ) (entries : List (Entry σ μ ε ρ lim))
+    (c : Clipboard.Permissions.Candidate) (deadline : Instant) (turn : Nat) : Prop :=
+  ∃ pre entry post, ∃ prior : Machine σ μ ε ρ lim, ∃ raw w out, entries = pre ++ entry :: post ∧
+    pre.length = turn ∧ entry.prior = some prior ∧ entry.report? = some out ∧
+    pendingRead prior = none ∧ pendingRead entry.result = some (c,deadline) ∧
+    (∀ e ∈ post, e.prior.bind pendingRead = some (c,deadline) ∧
+      pendingRead e.result = some (c,deadline)) ∧
+    ((entry.stage = .step (.native c.target.window raw) out) ∨
+      (entry.stage = .resume out ∧ prior.turn? = some (c.target.window,.native raw,w))) ∧
+    prior.state.windows[c.target.window]? = some w ∧
+    prior.state.roster.live c.target.window = true ∧
+    out.events = (Validator.run lim w.host.route.stream [raw]).events.map (c.target.window,·) ∧
+    Clipboard.Permissions.Asks config.reads config.recipient w.host.route
+      (Validator.run lim w.host.route.stream [raw]).events c ∧
+    deadline = max w.host.clock.now w.host.route.activation.now + lim.activationWindow
+
+private theorem Asked.kept {c : Clipboard.Permissions.Candidate} {deadline : Instant} {turn : Nat}
+    (h : Asked config entries c deadline turn) {e : Entry σ μ ε ρ lim}
+    (before : e.prior.bind pendingRead = some (c,deadline))
+    (after : pendingRead e.result = some (c,deadline)) :
+    Asked config (entries ++ [e]) c deadline turn := by
+  obtain ⟨pre,entry,post,prior,raw,w,out,split,len,from_,told,free,full,kept,rest⟩ := h
+  refine ⟨pre,entry,post ++ [e],prior,raw,w,out,by rw [split]; simp,len,from_,told,free,full,
+    fun x mem => ?_,rest⟩
+  rcases List.mem_append.mp mem with mem | mem
+  · exact kept x mem
+  · cases List.mem_singleton.mp mem; exact ⟨before,after⟩
+
+/-- One budget only is the one that asked for this read. -/
+theorem Asked.unique {c : Clipboard.Permissions.Candidate} {deadline : Instant} {i j : Nat}
+    (one : Asked config entries c deadline i) (two : Asked config entries c deadline j) : i = j := by
+  obtain ⟨pre,e,post,prior,_,_,_,split,rfl,from_,_,free,_,kept,_⟩ := one
+  obtain ⟨pre',e',post',prior',_,_,_,split',rfl,from',_,free',_,kept',_⟩ := two
+  exact congrArg List.length (one_start (old := fun e => e.prior.bind pendingRead = some (c,deadline))
+    split split' (by simp [from_,free]) (by simp [from',free']) (fun x mem => (kept x mem).1)
+    (fun x mem => (kept' x mem).1)).1
+
+/-- The grant of a read in any machine of a scoped application comes from the paste key of the window
+that it names. The mode and the callback are those of the launch. -/
+theorem Trail.asked (run : Trail cfg p rc config mode m entries) :
+    readSettings m = some (config.reads,config.recipient) ∧
+    ∀ c deadline, pendingRead m = some (c,deadline) → ∃ turn, Asked config entries c deadline turn := by
+  induction run with
+  | start ok =>
+    obtain ⟨none,settings⟩ := startMachine_reads ok
+    exact ⟨settings,fun _ _ h => by rw [none] at h; contradiction⟩
+  | @step m n entries i out _ ok ih =>
+    obtain ⟨settings,old⟩ := ih
+    obtain ⟨idle,u,errors,got,rfl,events⟩ := stepMachine_budget ok
+    have scope := (accept_admitted got).scope
+    have same := Narrows.of_scope (m := m) scope
+    have back : pendingRead u = pendingRead m := by simp only [pendingRead,scope]
+    obtain ⟨fixed,_,source⟩ := resumeMachine_reads cfg p u mode
+    refine ⟨fixed.trans (same.settings.trans settings),fun c d held => ?_⟩
+    rcases source c d held with kept | ⟨free,_,raw,w,reads,recipient,known,turn,live,time,asks⟩
+    · rw [back] at kept
+      obtain ⟨turn,at_⟩ := old c d kept; exact ⟨turn,at_.kept kept held⟩
+    · rw [same.settings,settings] at known
+      cases known
+      obtain ⟨⟨owner,input⟩,head,at_⟩ := Option.bind_eq_some_iff.mp turn
+      obtain ⟨_,stored,eq⟩ := Option.map_eq_some_iff.mp at_
+      cases eq
+      rcases native_origin got (List.mem_of_mem_head? head) with old | rfl
+      · have none : m.todo = [] := by simpa [Machine.busy] using idle
+        simp [none] at old
+      · rw [(accept_addressed got rfl).2.1] at stored
+        rw [(accept_admitted got).roster] at live
+        rw [(receive_valid p _ raw).1] at asks
+        refine ⟨_,entries,⟨some m,.step (.native c.target.window raw) out,_⟩,[],m,raw,w,out,rfl,rfl,rfl,rfl,
+          back.symm.trans free,held,
+          (fun _ mem => nomatch mem),.inl rfl,stored,live,?_,asks,time⟩
+        exact events.symm.trans (budget_events turn)
+  | @resume m n entries out _ ok ih =>
+    obtain ⟨settings,old⟩ := ih
+    obtain ⟨fixed,_,source⟩ := resumeMachine_reads cfg p m mode
+    have events := @budget_events _ _ _ _ _ cfg p mode m
+    rw [ok] at fixed source events
+    refine ⟨fixed.trans settings,fun c d held => ?_⟩
+    rcases source c d held with kept | ⟨free,_,raw,w,reads,recipient,known,turn,live,time,asks⟩
+    · obtain ⟨turn,at_⟩ := old c d kept; exact ⟨turn,at_.kept kept held⟩
+    · rw [settings] at known
+      cases known
+      obtain ⟨⟨owner,input⟩,head,at_⟩ := Option.bind_eq_some_iff.mp turn
+      obtain ⟨_,stored,eq⟩ := Option.map_eq_some_iff.mp at_
+      cases eq
+      rw [(receive_valid p _ raw).1] at asks
+      refine ⟨_,entries,⟨some m,.resume out,n⟩,[],m,raw,w,out,rfl,rfl,rfl,rfl,free,held,
+        (fun _ mem => nomatch mem),.inr ⟨rfl,turn⟩,stored,live,?_,asks,time⟩
+      exact events turn
+  | host _ _ narrow _ ih => exact ⟨narrow.settings.trans ih.1,fun c d h => ih.2 c d (narrow.pending _ h)⟩
+  | interrupt _ change ih =>
+    cases change
+    exact ⟨ih.1,fun c d h => (ih.2 c d h).imp fun _ at_ => at_.kept h h⟩
+
+/-- No serial of a grant is used again. All grants of a history have smaller ones than the next. -/
+theorem Trail.fresh (run : Trail cfg p rc config mode m entries) :
+    (∀ c deadline, pendingRead m = some (c,deadline) → c.serial < readCounter m) ∧
+    ∀ e ∈ entries, ∀ c deadline, pendingRead e.result = some (c,deadline) → c.serial < readCounter m := by
+  have turn {m : Machine σ μ ε ρ lim} {es : List (Entry σ μ ε ρ lim)}
+      (old : ∀ c deadline, pendingRead m = some (c,deadline) → c.serial < readCounter m)
+      (past : ∀ e ∈ es, ∀ c deadline, pendingRead e.result = some (c,deadline) →
+        c.serial < readCounter m) (e : Entry σ μ ε ρ lim) (is : e.result = (resumeMachine cfg p m mode).1) :
+      (∀ c deadline, pendingRead e.result = some (c,deadline) → c.serial < readCounter e.result) ∧
+      ∀ x ∈ es ++ [e], ∀ c deadline, pendingRead x.result = some (c,deadline) →
+        c.serial < readCounter e.result := by
+    obtain ⟨_,count,source⟩ := resumeMachine_reads cfg p m mode
+    rw [← is] at count source
+    have now : ∀ c deadline, pendingRead e.result = some (c,deadline) →
+        c.serial < readCounter e.result := fun c d held => by
+      rcases source c d held with kept | ⟨_,⟨_,less⟩,_⟩
+      · exact Nat.lt_of_lt_of_le (old c d kept) count
+      · exact less
+    refine ⟨now,fun x mem => ?_⟩
+    rcases List.mem_append.mp mem with mem | mem
+    · exact fun c d held => Nat.lt_of_lt_of_le (past x mem c d held) count
+    · cases List.mem_singleton.mp mem; exact now
+  induction run with
+  | start ok =>
+    have none := (startMachine_reads ok).1
+    refine ⟨fun _ _ h => by rw [none] at h; contradiction,fun x mem _ _ h => ?_⟩
+    cases List.mem_singleton.mp mem
+    rw [none] at h; contradiction
+  | step _ ok ih =>
+    obtain ⟨_,u,_,got,rfl,_⟩ := stepMachine_budget ok
+    have scope := (accept_admitted got).scope
+    simp only [pendingRead,readCounter,← scope] at ih
+    exact turn ih.1 ih.2 ⟨some _,.step _ _,_⟩ rfl
+  | resume _ ok ih => exact turn ih.1 ih.2 ⟨some _,.resume _,_⟩ (congrArg Prod.fst ok).symm
+  | host _ _ narrow _ ih =>
+    rw [narrow.counter]
+    exact ⟨fun c d h => ih.1 c d (narrow.pending _ h),ih.2⟩
+  | interrupt _ change ih =>
+    cases change
+    refine ⟨ih.1,fun x mem => ?_⟩
+    rcases List.mem_append.mp mem with mem | mem
+    · exact ih.2 x mem
+    · cases List.mem_singleton.mp mem; exact ih.1
+
+/-- A grant that is gone does not come back. If the host had a grant with this serial after one budget,
+and did not have it when a later one began, then it never has it again. -/
+theorem Trail.gone {serial : Nat} (run : Trail cfg p rc config mode m entries) :
+    ∀ pre e post, entries = pre ++ e :: post →
+      (∃ x ∈ pre, ∃ c deadline, pendingRead x.result = some (c,deadline) ∧ c.serial = serial) →
+      (∀ c deadline, e.prior.bind pendingRead = some (c,deadline) → c.serial ≠ serial) →
+      ∀ c deadline, pendingRead m = some (c,deadline) → c.serial ≠ serial := by
+  -- Before the last budget it was gone already, or it was so when this budget began.
+  have back {m n : Machine σ μ ε ρ lim} {stage} {es : List (Entry σ μ ε ρ lim)} (h : Trail cfg p rc config mode m es)
+      (ih : ∀ pre e post, es = pre ++ e :: post →
+        (∃ x ∈ pre, ∃ c deadline, pendingRead x.result = some (c,deadline) ∧ c.serial = serial) →
+        (∀ c deadline, e.prior.bind pendingRead = some (c,deadline) → c.serial ≠ serial) →
+        ∀ c deadline, pendingRead m = some (c,deadline) → c.serial ≠ serial)
+      {pre : List (Entry σ μ ε ρ lim)} {e post} (split : es ++ [⟨some m,stage,n⟩] = pre ++ e :: post)
+      (was : ∃ x ∈ pre, ∃ c deadline, pendingRead x.result = some (c,deadline) ∧ c.serial = serial)
+      (lost : ∀ c deadline, e.prior.bind pendingRead = some (c,deadline) → c.serial ≠ serial) :
+      serial < readCounter m ∧ ∀ c deadline, pendingRead m = some (c,deadline) → c.serial ≠ serial := by
+    rcases List.eq_nil_or_concat post with rfl | ⟨rest,z,rfl⟩
+    · obtain ⟨rfl,eq⟩ := List.append_inj' split rfl
+      cases eq
+      obtain ⟨x,mem,c,d,held,rfl⟩ := was
+      exact ⟨h.fresh.2 x mem c d held,lost⟩
+    · rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at split
+      obtain ⟨rfl,_⟩ := List.append_inj' split rfl
+      refine ⟨?_,ih _ _ _ rfl was lost⟩
+      obtain ⟨x,mem,c,d,held,rfl⟩ := was
+      exact h.fresh.2 x (List.mem_append_left _ mem) c d held
+  have turn {m : Machine σ μ ε ρ lim} (old : serial < readCounter m ∧
+      ∀ c deadline, pendingRead m = some (c,deadline) → c.serial ≠ serial) :
+      ∀ c deadline, pendingRead (resumeMachine cfg p m mode).1 = some (c,deadline) → c.serial ≠ serial := by
+    intro c d held
+    rcases (resumeMachine_reads cfg p m mode).2.2 c d held with kept | ⟨_,⟨new,_⟩,_⟩
+    · exact old.2 c d kept
+    · rw [new]; exact (Nat.ne_of_lt old.1).symm
+  induction run with
+  | start =>
+    intro pre e post split was
+    obtain ⟨x,mem,_⟩ := was
+    cases pre with
+    | nil => contradiction
+    | cons _ rest => simp at split
+  | step prior ok ih =>
+    intro pre e post split was lost
+    obtain ⟨_,u,_,got,rfl,_⟩ := stepMachine_budget ok
+    have old := back prior ih split was lost
+    simp only [pendingRead,readCounter,← (accept_admitted got).scope] at old
+    exact turn old
+  | resume prior ok ih =>
+    intro pre e post split was lost
+    have next := turn (back prior ih split was lost)
+    rw [ok] at next
+    exact next
+  | host _ _ narrow _ ih =>
+    exact fun pre e post split was lost c d h => ih pre e post split was lost c d (narrow.pending _ h)
+  | interrupt prior change ih =>
+    intro pre e post split was lost
+    cases change
+    exact (back prior ih split was lost).2
 
 /-- The events that the budgets of a history reported, in order. -/
 def budgetEvents (entries : List (Entry σ μ ε ρ lim)) : List (Owner × Event) :=
@@ -395,3 +628,138 @@ theorem budgetEvents_append (xs ys : List (Entry σ μ ε ρ lim)) :
   simp [budgetEvents]
 
 end LeanGtk.Windows.Restricted.Scoped
+
+/-! # The paste key behind a field paste
+
+An ordinary and a class-only application have no grants. The paste of a text field has a ticket there,
+and this ticket stands for one press of the paste key in that field. -/
+
+namespace LeanGtk.Windows.History
+open WindowRoster
+
+variable {σ μ ε ρ : Type} {lim : Limits} {profile : Option Restricted.Profile} {p : Program σ μ ε ρ}
+  {cfg : Runtime.Config μ lim} {mode : Runtime.Mode μ} {serialize : Bool} {m : Machine σ μ ε ρ lim}
+  {entries : List (Entry σ μ ε ρ lim)} {o : Owner} {ticket : Nat}
+
+/-- The input that asked for the paste of a field with this ticket. Before one budget of the history
+no such paste waited, and it has waited in every budget since then. The input of that budget was the
+paste key for this window. A text field without an open composition had the keyboard, and the ticket is
+the next one that this window had to give. `turn` is the number of the budgets before that one. -/
+def Pressed (entries : List (Entry σ μ ε ρ lim)) (o : Owner) (ticket turn : Nat) : Prop :=
+  ∃ pre entry post, ∃ prior : Machine σ μ ε ρ lim, ∃ key w f out, entries = pre ++ entry :: post ∧
+    pre.length = turn ∧ entry.prior = some prior ∧ entry.report? = some out ∧
+    ¬ Waits prior o ticket ∧ Waits entry.result o ticket ∧
+    (∀ e ∈ post, (∃ m, e.prior = some m ∧ Waits m o ticket) ∧ Waits e.result o ticket) ∧
+    ((entry.stage = .step (.native o (.key key)) out ∧ prior.state.roster.live o = true) ∨
+      (entry.stage = .resume out ∧ prior.turn? = some (o,.native (.key key),w))) ∧
+    prior.state.windows[o]? = some w ∧ Route.fieldChord key = some .paste ∧
+    w.host.route.liveField = some f ∧ f.text.composing = false ∧ ticket = w.host.route.tickets
+
+private theorem Pressed.kept {turn : Nat} (h : Pressed entries o ticket turn) {e : Entry σ μ ε ρ lim}
+    {n : Machine σ μ ε ρ lim} (from_ : e.prior = some n) (before : Waits n o ticket)
+    (after : Waits e.result o ticket) : Pressed (entries ++ [e]) o ticket turn := by
+  obtain ⟨pre,entry,post,prior,key,w,f,out,split,len,start,told,new,full,kept,rest⟩ := h
+  refine ⟨pre,entry,post ++ [e],prior,key,w,f,out,by rw [split]; simp,len,start,told,new,full,
+    fun x mem => ?_,rest⟩
+  rcases List.mem_append.mp mem with mem | mem
+  · exact kept x mem
+  · cases List.mem_singleton.mp mem; exact ⟨⟨n,from_,before⟩,after⟩
+
+/-- One budget only is the one that asked for this paste. -/
+theorem Pressed.unique {i j : Nat} (one : Pressed entries o ticket i) (two : Pressed entries o ticket j) :
+    i = j := by
+  obtain ⟨pre,e,post,prior,_,_,_,_,split,rfl,from_,_,new,_,kept,_⟩ := one
+  obtain ⟨pre',e',post',prior',_,_,_,_,split',rfl,from',_,new',_,kept',_⟩ := two
+  exact congrArg List.length (Restricted.Scoped.one_start
+    (old := fun e => ∃ m, e.prior = some m ∧ Waits m o ticket) split split'
+    (fun ⟨_,eq,h⟩ => new (by rw [from_] at eq; cases eq; exact h))
+    (fun ⟨_,eq,h⟩ => new' (by rw [from'] at eq; cases eq; exact h)) (fun x mem => (kept x mem).1)
+    (fun x mem => (kept' x mem).1)).1
+
+private theorem proceed_waits (h : Waits (proceed profile p m mode).1 o ticket) :
+    Waits m o ticket ∨ ∃ k w f, m.turn? = some (o,.native (.key k),w) ∧
+      Route.fieldChord k = some .paste ∧ w.host.route.liveField = some f ∧
+      f.text.composing = false ∧ ticket = w.host.route.tickets := by
+  rw [proceed_eq] at h
+  exact budget_waits profile p mode m o ticket h
+
+/-- What the host does between two budgets asks for nothing. -/
+private theorem Between.waits {n : Machine σ μ ε ρ lim} {change : Change μ lim} (h : Between m change n)
+    (now : Waits n o ticket) : Waits m o ticket := by
+  have emptied (pastes : n.pastes = m.pastes) (slot : n.clipboard = none) : Waits m o ticket := by
+    rcases now with queued | ⟨_,full,_⟩
+    · exact .inl (by rw [← pastes]; exact queued)
+    · rw [slot] at full; contradiction
+  cases h with
+  | clipboard ok =>
+    exact emptied (completeClipboard_pastes ok) (completeClipboard_ok ok).2.2.2
+  | paste ok => exact emptied (completePaste_ok ok).2.2.2.1 (completePaste_ok ok).2.2.2.2.1
+  | drop ok =>
+    simp only [Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at ok
+    obtain ⟨_,_,_,_,eq⟩ := ok
+    cases eq
+    exact now
+  | discard => exact emptied rfl rfl
+  | drive | interrupt => exact now
+
+/-- A paste of a field that waits in any machine of an ordinary or class-only application, also in its
+transfer slot, was asked for by the paste key in that window. -/
+theorem Run.pressed (run : Run profile p cfg mode serialize m entries) :
+    ∀ o ticket, Waits m o ticket → ∃ turn, Pressed entries o ticket turn := by
+  induction run with
+  | @start m out ok =>
+    intro o ticket now
+    rw [launch_seed] at ok
+    cases first : seed p cfg serialize with
+    | error => rw [first] at ok; contradiction
+    | ok initial =>
+      rw [first] at ok
+      have eq : proceed profile p initial mode = (m,out) := Except.ok.inj ok
+      obtain ⟨none,todo⟩ := seed_waits first o ticket
+      rcases proceed_waits (profile := profile) (p := p) (mode := mode) (m := initial)
+        (by rw [eq]; exact now) with old | ⟨_,_,_,turn,_⟩
+      · exact absurd old none
+      · simp [Machine.turn?,todo] at turn
+  | @step m entries i n out _ ok ih =>
+    intro o ticket now
+    obtain ⟨idle,u,_,report,got,turned,rfl⟩ := advance_accepted ok
+    have same := accept_admitted got
+    have back (h : Waits u o ticket) : Waits m o ticket := by
+      unfold Waits at h ⊢
+      rw [same.pastes,same.clipboard] at h
+      exact h
+    rcases proceed_waits (profile := profile) (p := p) (mode := mode) (m := u)
+      (by rw [turned]; exact now) with old | ⟨key,w,f,turn,rest⟩
+    · exact (ih o ticket (back old)).imp fun _ at_ => at_.kept rfl (back old) now
+    by_cases old : Waits m o ticket
+    · exact (ih o ticket old).imp fun _ at_ => at_.kept rfl old now
+    obtain ⟨⟨owner,input⟩,head,at_⟩ := Option.bind_eq_some_iff.mp turn
+    obtain ⟨_,stored,eq⟩ := Option.map_eq_some_iff.mp at_
+    cases eq
+    rcases native_origin got (List.mem_of_mem_head? head) with bad | rfl
+    · have none : m.todo = [] := by simpa [Machine.busy] using idle
+      simp [none] at bad
+    · rw [(accept_addressed got rfl).2.1] at stored
+      exact ⟨_,_,⟨some m,_,n⟩,[],m,key,w,f,_,rfl,rfl,rfl,rfl,old,now,(fun _ mem => nomatch mem),
+        .inl ⟨rfl,(accept_target got rfl).1⟩,stored,rest⟩
+  | @resume m entries n out _ ok ih =>
+    intro o ticket now
+    by_cases old : Waits m o ticket
+    · exact (ih o ticket old).imp fun _ at_ => at_.kept rfl old now
+    rcases proceed_waits (profile := profile) (p := p) (mode := mode) (m := m)
+      (by rw [ok]; exact now) with bad | ⟨key,w,f,turn,rest⟩
+    · exact absurd bad old
+    obtain ⟨⟨owner,input⟩,head,at_⟩ := Option.bind_eq_some_iff.mp turn
+    obtain ⟨_,stored,eq⟩ := Option.map_eq_some_iff.mp at_
+    cases eq
+    exact ⟨_,_,⟨some m,.resume out,n⟩,[],m,key,w,f,out,rfl,rfl,rfl,rfl,old,now,(fun _ mem => nomatch mem),
+      .inr ⟨rfl,turn⟩,stored,rest⟩
+  | host _ change ih =>
+    intro o ticket now
+    have old := change.waits now
+    exact (ih o ticket old).imp fun _ at_ => at_.kept rfl old now
+  | rejected _ _ ih =>
+    intro o ticket now
+    exact (ih o ticket now).imp fun _ at_ => at_.kept rfl now now
+
+end LeanGtk.Windows.History

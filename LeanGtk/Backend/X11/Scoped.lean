@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.ClaimHistory
+import LeanGtk.Backend.X11.History
 
 /-! # Scoped clipboard transfers on a connection (Plan.md §4.11 C-1, C-5; review/PLAN.md §2)
 
@@ -381,7 +382,7 @@ theorem sent {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     · exact kind
     · rw [(ScopedSlot.iterated_other tied kind ok).2 began] at fresh; contradiction
   obtain ⟨_,call,_⟩ := iteration_grant kind ok
-  obtain ⟨wire,m,o',r',next,w,session,runtime,slot,same,kept,submit,session',runtime',tag⟩ :=
+  obtain ⟨wire,m,o',r',next,w,session,runtime,slot,same,less,kept,submit,session',runtime',tag⟩ :=
     ScopedSlot.submitted (State.grant_ok call) fresh began
   rw [runtime,Option.bind_some,slot] at observed
   cases observed
@@ -394,7 +395,7 @@ theorem sent {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     simp only [Prod.mk.injEq] at eq
     obtain ⟨rfl,rfl⟩ := eq
     obtain ⟨settings,run⟩ := h.ran m runtime
-    have run' := run.host same kept
+    have run' := run.host same less kept
     obtain ⟨_,ledger,command,checked,wired⟩ := SlotTransfer.submit_iff.mp submit
     have write : ∃ payload, command = .claim payload := by
       rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
@@ -415,7 +416,514 @@ theorem sent {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
       run,run',rfl,issued.2.1,issued,live,stored,accepted,mint,early,bound,exactText,bytes,wired,rfl,
       operation,after⟩
 
+/-- The step that hands a read to the wire, for the grant `c`. The history of the application, from its
+real start, has the input that asked for this grant (`turn`). The host has no other pending read. The grant is
+the one of the command in the slot. At this step its deadline is not over, its window is live and its
+class is in the profile. The wire got one request for text, under the current tag, which the log had
+not used. The stored ID is that of the grant. -/
+def Read (k : Launch σ μ ε ρ) (s t : State σ μ ε ρ lim) (log : Log)
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) (c : Clipboard.Permissions.Candidate)
+    (deadline : Instant) (turn : Nat) : Prop :=
+  ∃ settings, ∃ m : Windows.Machine σ μ ε ρ lim, ∃ receipt wire next,
+    s.runtime = some m ∧ s.session = some wire ∧ t.session = some next ∧
+    Windows.Restricted.Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
+    Windows.Restricted.Scoped.Asked k.config entries c deadline turn ∧
+    Windows.Restricted.Scoped.pendingRead m = some (c,deadline) ∧
+    m.clipboard = some (c.target.window,receipt) ∧
+    Windows.Restricted.Scoped.matchesSlot c receipt = true ∧
+    s.now-s.epoch ≤ deadline ∧ m.state.roster.live c.target.window = true ∧
+    ((∃ q, c.operation = .field q ∧ Capability.fieldPaste ∈ k.profile.policy.grants) ∨
+      ∃ r, c.operation = .application r ∧ Capability.clipboardRead ∈ k.profile.policy.grants) ∧
+    wire.submitSelection c.target.window s.selectionTag .clipboard (.read .utf8) = .ok next ∧
+    t.selectionTag = s.selectionTag ∧
+    t.transfer? = some (Windows.Restricted.Scoped.identity c) ∧
+    Tied k t (log ++ [(s.selectionTag,c)]) ∧
+    ∀ x ∈ log, x.1 ≠ s.selectionTag ∧
+      Windows.Restricted.Scoped.identity x.2 ≠ Windows.Restricted.Scoped.identity c
+
+/-- Every read that a scoped connection gives to the wire has all of this behind it. -/
+theorem read {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    {x : WindowRoster.Owner × Commands.Receipt μ ε}
+    (tied : Tied k b.1 log) (h : Kept k b.1 entries) (ok : iteration b = .ok r)
+    (fresh : b.1.awaiting = false) (began : r.value.1.awaiting = true)
+    (observed : b.1.runtime.bind (·.clipboard) = some x)
+    (ask : (∃ ticket, x.2.request = .fieldPaste ticket) ∨ ∃ f, x.2.request = .clipboardRead f) :
+    ∃ c deadline turn, Read k b.1 r.value.1 log entries c deadline turn := by
+  obtain ⟨log',after,⟨_,_,still⟩ | moved⟩ := ScopedSlot.iterated tied ok
+  · rw [still began] at fresh; contradiction
+  cases moved with
+  | stalled _ _ _ _ _ _ _ no | refused _ _ _ no | answered _ _ _ _ _ _ _ _ _ _ _ _ no =>
+    rw [no.1] at began; contradiction
+  | @handed wire m receipt c held bound _ session runtime slot fits opened prepared allowed _ sent =>
+    rcases sent.symm with ⟨no,_⟩ | ⟨_,tag,id,m',w,_,session',_,submit⟩
+    · rw [no] at began; contradiction
+    rw [runtime,Option.bind_some,slot] at observed
+    cases observed
+    dsimp only at ask
+    obtain ⟨settings,run⟩ := h.ran m runtime
+    -- A read in the slot has a grant of the read kind.
+    have kind : ∃ serial, Windows.Restricted.Scoped.identity c = .read serial := by
+      cases op : c.operation with
+      | field | application => exact ⟨c.serial,by simp [Windows.Restricted.Scoped.identity,op]⟩
+      | write =>
+        obtain ⟨_,rfl,_⟩ := Windows.Restricted.Scoped.matches_write op fits
+        rcases ask with ⟨_,eq⟩ | ⟨_,eq⟩ <;> cases eq
+    obtain ⟨serial,kind⟩ := kind
+    obtain ⟨deadline,pending,time,live,class_⟩ := allowed.read kind
+    have same := (Windows.Restricted.Scoped.Session.prepared prepared).1
+    have less := held.prepare_narrows (b.1.now-b.1.epoch)
+    obtain ⟨here,packed⟩ := Windows.Restricted.Scoped.pack_unpack opened
+    rw [prepared,packed] at less
+    rw [same,here] at live
+    have pending := less.pending _ pending
+    obtain ⟨_,ledger,command,checked,wired⟩ := SlotTransfer.submit_iff.mp submit
+    have read : command = .read .utf8 := by
+      rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
+      · obtain ⟨_,_,_,req,_⟩ := checked.write
+        rcases ask with ⟨_,eq⟩ | ⟨_,eq⟩ <;> rw [req] at eq <;> cases eq
+      · rfl
+    subst read
+    obtain ⟨turn,origin⟩ := run.asked.2 _ _ pending
+    refine ⟨c,deadline,turn,settings,m,receipt,wire,w,runtime,session,session',run,origin,
+      pending,slot,fits,time,live,class_,wired,tag,id,after,fun x mem => ?_⟩
+    have less := ((tied.tracks m runtime).bound x mem).2 fresh
+    refine ⟨Nat.ne_of_lt less,fun eq => ?_⟩
+    have one := (after.exact (List.mem_append_left _ mem) (List.mem_append_right _
+      (List.mem_singleton.mpr rfl))).2 eq
+    rw [one] at less
+    exact Nat.lt_irrefl _ less
+
 end LeanGtk.X11.Multi.ScopedTrail
+
+/-! ## Counting the transfers -/
+
+namespace LeanGtk.X11.Multi.ScopedCount
+
+open Windows.Restricted.Scoped (TransferId identity unpack?)
+open ScopedSlot (Launch Tied Log)
+
+variable {σ μ ε ρ : Type} {lim : Limits} {k : Launch σ μ ε ρ} {s t : State σ μ ε ρ lim} {log : Log}
+
+/-- The transfer that this iteration handed to the wire. The wire was not in use for a transfer before,
+and it is after. -/
+def handed (e : Edge σ μ ε ρ lim) : Option TransferId :=
+  if e.1.1.awaiting = false ∧ e.2.value.1.awaiting = true then e.2.value.1.transfer? else none
+
+/-- The transfer whose text this iteration gave to the application. The iteration takes the result of
+the wire for the stored ID, and the session answers that it is delivered. The iteration does just this
+call (`scoped_enforced`). -/
+def delivered (k : Launch σ μ ε ρ) (e : Edge σ μ ε ρ lim) : Option TransferId :=
+  let s := e.1.1
+  match s.transfer?,s.runtime.bind (unpack? k.profile),s.session.bind (·.takeSelection) with
+  | some id,some held,some (answer,_) =>
+    if s.granting ∧ s.awaiting = true ∧
+        (held.complete (s.now-s.epoch) id (terminal answer.result)).2 = .delivered then some id else none
+  | _,_,_ => none
+
+/-- The IDs handed over and delivered so far, in order. A transfer in progress is the last handover and
+has no delivery. -/
+private structure Counted (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Log)
+    (hs ds : List TransferId) : Prop where
+  tied : Tied k s log
+  known : hs.Sublist (log.map fun x => identity x.2)
+  sub : ds.Sublist hs
+  busy : s.awaiting = true → ∃ older id, hs = older ++ [id] ∧ s.transfer? = some id ∧ ds.Sublist older
+
+/-- With the same log, a transfer in progress is the same one. -/
+private theorem same_transfer (one : Tied k s log) (two : Tied k t log) (wait : s.awaiting = true)
+    (still : t.awaiting = true) : t.transfer? = s.transfer? ∧ t.selectionTag = s.selectionTag := by
+  have live {u : State σ μ ε ρ lim} (h : Tied k u log) (w : u.awaiting = true) :
+      ∃ c, u.transfer? = some (identity c) ∧ (u.selectionTag,c) ∈ log ∧
+        ∀ x ∈ log, x.1 ≤ u.selectionTag := by
+    cases now : u.runtime with
+    | none => rw [(h.before now).2.1] at w; contradiction
+    | some m =>
+      obtain ⟨c,same,mem,_⟩ := h.current w now
+      exact ⟨c,same,mem,fun x hx => ((h.tracks m now).bound x hx).1⟩
+  obtain ⟨c,a,mem,top⟩ := live one wait
+  obtain ⟨d,b,mem',top'⟩ := live two still
+  have tag := Nat.le_antisymm (top' _ mem) (top _ mem')
+  have eq : c = d := congrArg Prod.snd ((one.exact mem mem').1 tag)
+  subst eq
+  exact ⟨b.trans a.symm,tag.symm⟩
+
+private theorem Counted.move {hs ds : List TransferId} (h : Counted k s log hs ds) (next : Tied k t log)
+    (still : t.awaiting = true → s.awaiting = true) : Counted k t log hs ds :=
+  ⟨next,h.known,h.sub,fun wait => by
+    obtain ⟨older,id,eq,same,sub⟩ := h.busy (still wait)
+    exact ⟨older,id,eq,(same_transfer h.tied next (still wait) wait).1.trans same,sub⟩⟩
+
+private theorem delivered_cases (e : Edge σ μ ε ρ lim) :
+    delivered k e = none ∨ e.1.1.granting ∧ e.1.1.awaiting = true ∧ delivered k e = e.1.1.transfer? := by
+  unfold delivered
+  dsimp only
+  split
+  · rename_i same _ _
+    split
+    · rename_i all
+      exact .inr ⟨all.1,all.2.1,same.symm⟩
+    · exact .inl rfl
+  · exact .inl rfl
+
+private theorem Counted.iterated {hs ds : List TransferId} {b : Batch σ μ ε ρ lim}
+    {r : ForInStep (Batch σ μ ε ρ lim)} (h : Counted k b.1 log hs ds) (ok : iteration b = .ok r) :
+    ∃ log', Counted k r.value.1 log' (hs ++ (handed (b,r)).toList) (ds ++ (delivered k (b,r)).toList) := by
+  obtain ⟨log',next,moved⟩ := ScopedSlot.iterated h.tied ok
+  refine ⟨log',?_⟩
+  have rest : r.value.1.awaiting = false → handed (b,r) = none := fun no => by simp [handed,no]
+  have quiet (idle : b.1.awaiting = false) : delivered k (b,r) = none := by
+    rcases delivered_cases (k := k) (b,r) with eq | ⟨_,wait,_⟩
+    · exact eq
+    · rw [show b.1.awaiting = true from wait] at idle; contradiction
+  rcases moved with ⟨kind,rfl,still⟩ | moved
+  · have one : handed (b,r) = none := by
+      unfold handed
+      split
+      · rename_i both
+        rw [still both.2] at both; exact nomatch both.1
+      · rfl
+    have two : delivered k (b,r) = none :=
+      (delivered_cases (k := k) (b,r)).resolve_right fun no => kind no.1
+    simpa [one,two] using h.move next still
+  cases moved with
+  | @handed _ _ _ c _ _ fresh _ _ _ _ _ _ _ _ sent =>
+    have grown : (log.map fun x => identity x.2).Sublist
+        ((log ++ [(b.1.selectionTag,c)]).map fun x => identity x.2) := by simp
+    rw [quiet fresh]
+    rcases sent with ⟨wait,_,id,_⟩ | ⟨no,_⟩
+    · have one : handed (b,r) = some (identity c) := by simp [handed,fresh,wait,id]
+      rw [one]
+      refine ⟨next,?_,by simpa using h.sub.trans (List.sublist_append_left ..),
+        fun _ => ⟨hs,identity c,rfl,id,by simpa using h.sub⟩⟩
+      simpa using h.known.append (List.Sublist.refl [identity c])
+    · rw [rest no]
+      exact ⟨next,by simpa using h.known.trans grown,by simpa using h.sub,
+        fun wait => by rw [no] at wait; contradiction⟩
+  | stalled fresh _ _ _ _ _ _ ended =>
+    simpa [quiet fresh,rest ended.1] using h.move next fun w => by rw [ended.1] at w; contradiction
+  | refused fresh _ _ ended =>
+    simpa [quiet fresh,rest ended.1] using h.move next fun w => by rw [ended.1] at w; contradiction
+  | answered waiting _ _ _ _ _ _ _ _ _ _ _ ended =>
+    rw [rest ended.1]
+    obtain ⟨older,id,rfl,same,sub⟩ := h.busy waiting
+    refine ⟨next,by simpa using h.known,?_,fun w => by rw [ended.1] at w; contradiction⟩
+    rcases delivered_cases (k := k) (b,r) with eq | ⟨_,_,eq⟩
+    · simpa [eq] using h.sub
+    · rw [eq,show b.1.transfer? = some id from same]
+      simpa using sub.append (List.Sublist.refl [id])
+
+/-- The steps of a run in order, from any state on. Between two of them the backend takes an input or
+ends a turn. -/
+private inductive Chain (s : State σ μ ε ρ lim) : List (Edge σ μ ε ρ lim) → State σ μ ε ρ lim → Prop where
+  | start : Chain s [] s
+  | input {xs t i a} (run : Chain s xs t) (got : Admitted t i a) : Chain s xs a
+  | done {xs b t out} (run : Chain s xs b.1) (ok : completeBatch b = .ok (t,out)) : Chain s xs t
+  | step {xs b r} (run : Chain s xs b.1) (ok : iteration b = .ok r) : Chain s (xs ++ [(b,r)]) r.value.1
+
+private theorem Chain.iterations {n : Nat} {b last : Batch σ μ ε ρ lim}
+    {xs ys : List (Edge σ μ ε ρ lim)} (h : Chain s xs b.1) (run : Iterations n b ys last) :
+    Chain s (xs ++ ys) last.1 := by
+  induction run generalizing xs with
+  | empty => rw [List.append_nil]; exact h
+  | stop ok => exact h.step ok
+  | more ok _ ih =>
+    have all := ih (h.step ok)
+    rwa [List.append_assoc] at all
+
+private theorem Chain.execution {xs : List (Edge σ μ ε ρ lim)} {seen : List (Windows.Output μ ε)}
+    (run : Installation.Execution s seen xs t) : Chain s xs t := by
+  induction run with
+  | empty => exact .start
+  | more _ trace ih =>
+    obtain ⟨_,_,got,_,loop,done⟩ := trace
+    exact (Chain.iterations (b := (_,_)) (ih.input got) loop).done done
+
+private theorem Chain.split {all xs ys : List (Edge σ μ ε ρ lim)} {e : Edge σ μ ε ρ lim}
+    (run : Chain s all t) (eq : all = xs ++ e :: ys) :
+    Chain s xs e.1.1 ∧ iteration e.1 = .ok e.2 ∧ Chain e.2.value.1 ys t := by
+  induction run generalizing ys with
+  | start => simp at eq
+  | input _ got ih => obtain ⟨a,b,rest⟩ := ih eq; exact ⟨a,b,rest.input got⟩
+  | done _ ok ih => obtain ⟨a,b,rest⟩ := ih eq; exact ⟨a,b,rest.done ok⟩
+  | step run ok ih =>
+    rcases List.eq_nil_or_concat ys with rfl | ⟨rest,z,rfl⟩
+    · obtain ⟨rfl,same⟩ := List.append_inj' eq rfl
+      cases same
+      exact ⟨run,ok,.start⟩
+    · rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at eq
+      obtain ⟨before,same⟩ := List.append_inj' eq rfl
+      cases same
+      obtain ⟨a,b,later⟩ := ih before
+      exact ⟨a,b,by rw [List.concat_eq_append]; exact later.step ok⟩
+
+private theorem Counted.chain {hs ds : List TransferId} {xs : List (Edge σ μ ε ρ lim)}
+    (h : Counted k s log hs ds) (run : Chain s xs t) :
+    ∃ log', Counted k t log' (hs ++ xs.filterMap handed) (ds ++ xs.filterMap (delivered k)) := by
+  induction run with
+  | start => exact ⟨log,by simpa using h⟩
+  | input _ got ih =>
+    obtain ⟨log',h⟩ := ih
+    exact ⟨log',h.move (ScopedSlot.admitted h.tied got) (SlotStart.admitted got)⟩
+  | done _ ok ih =>
+    obtain ⟨log',h⟩ := ih
+    exact ⟨log',h.move (ScopedSlot.completed h.tied ok) fun w =>
+      (ScopedSlot.completed_awaiting ok).symm.trans w⟩
+  | step _ ok ih =>
+    obtain ⟨_,h⟩ := ih
+    obtain ⟨log',next⟩ := h.iterated ok
+    refine ⟨log',?_⟩
+    rw [List.filterMap_append,List.filterMap_append,← List.append_assoc,← List.append_assoc]
+    have one (e : Edge σ μ ε ρ lim) (f : Edge σ μ ε ρ lim → Option TransferId) :
+        [e].filterMap f = (f e).toList := by cases eq : f e <;> simp [eq]
+    rw [one,one]
+    exact next
+
+/-- While a transfer goes on, whatever the wire does for it, it keeps its tag and its ID. -/
+theorem goes_on {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)} (tied : Tied k b.1 log)
+    (ok : iteration b = .ok r) (wait : b.1.awaiting = true) (still : r.value.1.awaiting = true) :
+    r.value.1.transfer? = b.1.transfer? ∧ r.value.1.selectionTag = b.1.selectionTag := by
+  obtain ⟨log',next,⟨_,rfl,_⟩ | moved⟩ := ScopedSlot.iterated tied ok
+  · exact same_transfer tied next wait still
+  · cases moved with
+    | handed fresh => rw [fresh] at wait; contradiction
+    | stalled _ _ _ _ _ _ _ no | refused _ _ _ no | answered _ _ _ _ _ _ _ _ _ _ _ _ no =>
+      rw [no.1] at still; contradiction
+
+/-- From a real start, at any point of any turn: no ID is handed over twice, and the deliveries are
+some of the handovers, in the same order. The log at this point has every ID that was handed over. -/
+theorem counts {seen : List (Windows.Output μ ε)} {xs ys : List (Edge σ μ ε ρ lim)} {i : Input μ ρ}
+    {a : State σ μ ε ρ lim} {n : Nat} {b : Batch σ μ ε ρ lim} (start : Tied k s [])
+    (idle : s.awaiting = false) (run : Installation.Execution s seen xs t) (got : Admitted t i a)
+    (more : Iterations n (Iteration.initialBatch a) ys b) :
+    ((xs ++ ys).filterMap handed).Nodup ∧
+    ((xs ++ ys).filterMap (delivered k)).Sublist ((xs ++ ys).filterMap handed) ∧
+    ∃ log, Tied k b.1 log ∧ ∀ id ∈ (xs ++ ys).filterMap handed, ∃ x ∈ log, identity x.2 = id := by
+  have first : Counted k s [] [] [] :=
+    ⟨start,.slnil,.slnil,fun w => by rw [idle] at w; contradiction⟩
+  obtain ⟨log',h⟩ := first.chain
+    (Chain.iterations (b := Iteration.initialBatch a) ((Chain.execution run).input got) more)
+  rw [List.nil_append,List.nil_append] at h
+  exact ⟨h.known.nodup h.tied.once,h.sub,log',h.tied,fun id mem => List.mem_map.mp (h.known.subset mem)⟩
+
+open Windows.Restricted.Scoped (pendingRead)
+open ScopedTrail (Kept)
+
+variable {entries : List (Windows.History.Entry σ μ ε ρ lim)}
+
+private theorem Chain.kept {xs : List (Edge σ μ ε ρ lim)} (tied : Tied k s log) (h : Kept k s entries)
+    (run : Chain s xs t) : (∃ log, Tied k t log) ∧ ∃ more, Kept k t (entries ++ more) := by
+  induction run with
+  | start => exact ⟨⟨log,tied⟩,[],by rwa [List.append_nil]⟩
+  | input _ got ih =>
+    obtain ⟨⟨log,tied⟩,more,kept⟩ := ih
+    exact ⟨⟨log,ScopedSlot.admitted tied got⟩,more,ScopedTrail.admitted kept got⟩
+  | done _ ok ih =>
+    obtain ⟨⟨log,tied⟩,more,kept⟩ := ih
+    obtain ⟨runtime,_⟩ := Installation.complete_presence ok
+    exact ⟨⟨log,ScopedSlot.completed tied ok⟩,more,(Iteration.complete_bindings ok).trans kept.bindings,
+      by rw [runtime]; exact kept.before,by rw [runtime]; exact kept.ran⟩
+  | step _ ok ih =>
+    obtain ⟨⟨_,tied⟩,more,kept⟩ := ih
+    obtain ⟨log,next,_⟩ := ScopedSlot.grows tied ok
+    obtain ⟨again,kept,_⟩ := ScopedTrail.iterated tied kept ok
+    exact ⟨⟨log,next⟩,more ++ again,by rw [← List.append_assoc]; exact kept⟩
+
+/-- A read that is handed over is the one that the host has pending. -/
+theorem handed_pending {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)} {serial : Nat}
+    (tied : Tied k b.1 log) (ok : iteration b = .ok r) (read : handed (b,r) = some (.read serial)) :
+    ∃ rt c deadline, b.1.runtime = some rt ∧ pendingRead rt = some (c,deadline) ∧ c.serial = serial ∧
+      b.1.now-b.1.epoch ≤ deadline := by
+  unfold handed at read
+  split at read
+  case isFalse => contradiction
+  rename_i flip
+  dsimp only at flip read
+  obtain ⟨_,_,⟨_,_,still⟩ | moved⟩ := ScopedSlot.iterated tied ok
+  · rw [still flip.2] at flip; exact nomatch flip.1
+  cases moved with
+  | stalled _ _ _ _ _ _ _ no | refused _ _ _ no | answered _ _ _ _ _ _ _ _ _ _ _ _ no =>
+    rw [no.1] at flip; exact nomatch flip.2
+  | @handed _ rt _ c held bound _ _ runtime _ _ opened prepared allowed _ sent =>
+    rcases sent with ⟨_,_,id,_⟩ | ⟨no,_⟩
+    · have kind := Option.some.inj (id.symm.trans read)
+      obtain ⟨deadline,pending,time,_⟩ := allowed.read kind
+      have less := held.prepare_narrows (b.1.now-b.1.epoch)
+      rw [prepared,(Windows.Restricted.Scoped.pack_unpack opened).2] at less
+      refine ⟨rt,c,deadline,runtime,less.pending _ pending,?_,time⟩
+      unfold identity at kind
+      split at kind <;> cases kind
+      all_goals rfl
+    · rw [no] at flip; exact nomatch flip.2
+
+private theorem lost {xs ys : List (Edge σ μ ε ρ lim)} {b : Batch σ μ ε ρ lim}
+    {r : ForInStep (Batch σ μ ε ρ lim)} (tied : Tied k s []) (empty : Kept k s [])
+    (run : Chain s (xs ++ (b,r) :: ys) t) (kind : b.1.granting)
+    {held : Windows.Restricted.Scoped.Session k.profile σ μ ε ρ lim}
+    {c : Clipboard.Permissions.Candidate} {serial : Nat}
+    (found : b.1.runtime.bind (unpack? k.profile) = some held) (holds : held.Holds c)
+    (read : identity c = .read serial) (no : ¬ held.Authorized (b.1.now-b.1.epoch) c) :
+    handed (b,r) = none ∧ delivered k (b,r) = none ∧
+    (held.retire (identity c)).machine.todo = [] ∧
+    ScopedSlot.Onward k (held.retire (identity c)).pack r.value.1 ∧
+    ∀ e ∈ ys, handed e ≠ some (.read serial) ∧ delivered k e ≠ some (.read serial) := by
+  obtain ⟨before,ok,later⟩ := run.split rfl
+  dsimp only at before ok later
+  obtain ⟨⟨log,here⟩,entries,kept⟩ := before.kept tied empty
+  rw [List.nil_append] at kept
+  obtain ⟨rt,runtime,opened⟩ := Option.bind_eq_some_iff.mp found
+  obtain ⟨out,call,_⟩ := iteration_grant kind ok
+  obtain ⟨idle,todo,onward,e₀,next,prior⟩ :=
+    ScopedTrail.denied kept (State.grant_ok call) runtime opened holds.1 no
+  have quiet : handed (b,r) = none := by simp [handed,idle]
+  have silent : delivered k (b,r) = none := by
+    unfold delivered
+    dsimp only
+    split
+    · rename_i id held' answer _ same opened' _
+      split
+      · rename_i all
+        cases Option.some.inj (found.symm.trans opened')
+        obtain ⟨c',same',_,held',found',holds',_⟩ := here.current all.2.1 runtime
+        cases Option.some.inj (opened.symm.trans found')
+        cases Option.some.inj (holds.1.symm.trans holds'.1)
+        cases Option.some.inj (same.symm.trans same')
+        have free : held.machine.busy = false := by
+          cases busy : held.machine.busy with
+          | false => rfl
+          | true => rw [Windows.Restricted.Scoped.Session.complete_busy busy] at all; simp at all
+        rw [Windows.Restricted.Scoped.Session.complete_revoked free holds.1 no] at all
+        simp at all
+      · rfl
+    · rfl
+  obtain ⟨log',after,_⟩ := ScopedSlot.grows here ok
+  -- The host had this grant after an earlier budget, and it has none when the next one begins.
+  obtain ⟨number,deadline,pending⟩ := holds.read read
+  rw [(Windows.Restricted.Scoped.pack_unpack opened).2] at pending
+  have past : ∃ x ∈ entries, ∃ d deadline, pendingRead x.result = some (d,deadline) ∧ d.serial = serial := by
+    obtain ⟨_,trail⟩ := kept.ran rt runtime
+    obtain ⟨_,_,entry,_,_,_,_,_,split,_,_,_,_,full,_⟩ := trail.asked.2 _ _ pending
+    exact ⟨entry,by rw [split]; simp,c,deadline,full,number⟩
+  have never (e) (mem : e ∈ ys) : handed e ≠ some (.read serial) := by
+    intro again
+    obtain ⟨left,right,rfl⟩ := List.append_of_mem mem
+    obtain ⟨between,call,_⟩ := later.split rfl
+    obtain ⟨⟨_,there⟩,more,kept'⟩ := between.kept after next
+    obtain ⟨rt',d,_,runtime',pending',same,_⟩ := handed_pending there call again
+    obtain ⟨_,trail⟩ := kept'.ran rt' runtime'
+    refine trail.gone (serial := serial) entries e₀ more (by simp) past (fun x _ left => ?_) d _ pending' same
+    rw [prior] at left
+    exact Windows.Restricted.Scoped.Session.retire_gone holds.1 read left
+  refine ⟨quiet,silent,todo,onward,fun e mem => ⟨never e mem,fun gave => ?_⟩⟩
+  -- After this step nothing is in progress, so whatever is delivered later is handed over later.
+  have start : Counted k r.value.1 log' [] [] :=
+    ⟨after,List.nil_sublist _,.slnil,fun w => by rw [idle] at w; contradiction⟩
+  obtain ⟨_,done⟩ := start.chain later
+  have sub := done.sub
+  rw [List.nil_append,List.nil_append] at sub
+  obtain ⟨x,at_,same⟩ := List.mem_filterMap.mp (sub.subset (List.mem_filterMap.mpr ⟨e,mem,gave⟩))
+  exact never x at_ same
+
+/-- Take a real run and one of its steps in the scoped branch. The slot has the read `c`, and its grant
+does not authorize at this time. Then this step hands nothing over and delivers nothing, the application
+goes on without the grant and without an input, and no later step has a transfer with this ID. -/
+theorem denied {seen : List (Windows.Output μ ε)} {before more xs ys : List (Edge σ μ ε ρ lim)}
+    {i : Input μ ρ} {a : State σ μ ε ρ lim} {n : Nat} {b last : Batch σ μ ε ρ lim}
+    {r : ForInStep (Batch σ μ ε ρ lim)} (start : Tied k s []) (empty : s.runtime = none)
+    (run : Installation.Execution s seen before t) (got : Admitted t i a)
+    (steps : Iterations n (Iteration.initialBatch a) more last)
+    (split : before ++ more = xs ++ (b,r) :: ys) (kind : b.1.granting)
+    {held : Windows.Restricted.Scoped.Session k.profile σ μ ε ρ lim}
+    {c : Clipboard.Permissions.Candidate} {serial : Nat}
+    (found : b.1.runtime.bind (unpack? k.profile) = some held) (holds : held.Holds c)
+    (read : identity c = .read serial) (no : ¬ held.Authorized (b.1.now-b.1.epoch) c) :
+    handed (b,r) = none ∧ delivered k (b,r) = none ∧
+    (held.retire (identity c)).machine.todo = [] ∧
+    ScopedSlot.Onward k (held.retire (identity c)).pack r.value.1 ∧
+    ∀ e ∈ ys, handed e ≠ some (.read serial) ∧ delivered k e ≠ some (.read serial) := by
+  have all := Chain.iterations (b := Iteration.initialBatch a) ((Chain.execution run).input got) steps
+  rw [split] at all
+  exact lost start ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩ all kind
+    found holds read no
+
+/-- Before every step of a run the state is tied to a log. -/
+theorem step_tied {seen : List (Windows.Output μ ε)} {before more xs ys : List (Edge σ μ ε ρ lim)}
+    {i : Input μ ρ} {a : State σ μ ε ρ lim} {n : Nat} {b last : Batch σ μ ε ρ lim}
+    {r : ForInStep (Batch σ μ ε ρ lim)} (start : Tied k s [])
+    (run : Installation.Execution s seen before t) (got : Admitted t i a)
+    (steps : Iterations n (Iteration.initialBatch a) more last)
+    (split : before ++ more = xs ++ (b,r) :: ys) : ∃ log, Tied k b.1 log ∧ iteration b = .ok r := by
+  have all := Chain.iterations (b := Iteration.initialBatch a) ((Chain.execution run).input got) steps
+  obtain ⟨before,ok,_⟩ := all.split split
+  suffices ∃ log, Tied k b.1 log from this.elim fun log tied => ⟨log,tied,ok⟩
+  clear ok all split steps got run
+  dsimp only at before
+  generalize b.1 = u at before
+  induction before with
+  | start => exact ⟨_,start⟩
+  | input _ got ih => obtain ⟨log,tied⟩ := ih; exact ⟨log,ScopedSlot.admitted tied got⟩
+  | done _ ok ih => obtain ⟨log,tied⟩ := ih; exact ⟨log,ScopedSlot.completed tied ok⟩
+  | step _ ok ih =>
+    obtain ⟨_,tied⟩ := ih
+    obtain ⟨log,next,_⟩ := ScopedSlot.grows tied ok
+    exact ⟨log,next⟩
+
+end LeanGtk.X11.Multi.ScopedCount
+
+/-! ## Reads of the other launches -/
+
+namespace LeanGtk.X11.Multi.SlotTransfer
+open Windows WindowRoster
+
+variable {σ μ ε ρ : Type} {lim : Limits} {profile : Option Restricted.Profile} {p : Program σ μ ε ρ}
+  {mode : Runtime.Mode μ}
+
+/-- The step that hands a read to the wire in an ordinary or a class-only connection, for the command
+`r` in the slot. `entries` is the history of the application from its real start. The window is live,
+and the wire got one request for text under the current tag. With a profile its class is granted.
+
+The paste of a text field comes from the paste key in that window, in one budget of the history, and
+its ticket names that budget. A read of the program has no gesture. -/
+def Read (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (s t : State σ μ ε ρ lim) (entries : List (Windows.History.Entry σ μ ε ρ lim)) (o : Owner)
+    (r : Commands.Receipt μ ε) : Prop :=
+  ∃ settings, ∃ m : Machine σ μ ε ρ lim, ∃ wire next, s.runtime = some m ∧ s.session = some wire ∧
+    t.session = some next ∧ Windows.History.Run profile p settings mode true m entries ∧
+    m.clipboard = some (o,r) ∧ m.state.roster.live o = true ∧
+    wire.submitSelection o s.selectionTag .clipboard (.read .utf8) = .ok next ∧
+    (∀ cfg, profile = some cfg → ∃ cap, Capability.receipt r = some cap ∧ cap ∈ cfg.policy.grants) ∧
+    ((∃ k, r.request = .clipboardRead k) ∨ ∃ ticket turn, r.request = .fieldPaste ticket ∧
+      Windows.History.Pressed entries o ticket turn ∧
+      ∀ other, Windows.History.Pressed entries o ticket other → other = turn)
+
+/-- Every read that such a connection gives to the wire has all of this behind it. -/
+theorem read {b : Batch σ μ ε ρ lim} {result : ForInStep (Batch σ μ ε ρ lim)} {before}
+    {entries : List (Windows.History.Entry σ μ ε ρ lim)} {o : Owner} {r : Commands.Receipt μ ε}
+    (callbacks : Callbacks profile p mode b.1)
+    (prior : Installation.Recorded profile p mode before b.1.runtime entries) (ok : iteration b = .ok result)
+    (fresh : b.1.awaiting = false) (began : result.value.1.awaiting = true)
+    (observed : b.1.runtime.bind (·.clipboard) = some (o,r))
+    (ask : (∃ ticket, r.request = .fieldPaste ticket) ∨ ∃ f, r.request = .clipboardRead f) :
+    Read profile p mode b.1 result.value.1 entries o r := by
+  obtain ⟨_,_,_,_,wire,m,o',r',w,settings,hit,session,_,_,run,grant⟩ :=
+    multi_selection_history callbacks prior ok
+      ⟨(SlotStart.branch ok fresh began).resolve_right prior.not_granting,began⟩
+  rw [hit.slot.runtime,Option.bind_some,hit.slot.slot] at observed
+  cases observed
+  obtain ⟨_,command,checked,wired⟩ := hit.checked
+  have read : command = .read .utf8 := by
+    rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
+    · obtain ⟨_,_,_,req,_⟩ := checked.write
+      rcases ask with ⟨_,eq⟩ | ⟨_,eq⟩ <;> rw [req] at eq <;> cases eq
+    · rfl
+  subst read
+  refine ⟨settings,m,wire,w,hit.slot.runtime,hit.slot.session,session,run,hit.slot.slot,checked.live,
+    wired,grant,?_⟩
+  rcases ask with ⟨ticket,eq⟩ | read
+  · obtain ⟨turn,pressed⟩ := run.pressed _ ticket (.inr ⟨_,hit.slot.slot,eq⟩)
+    exact .inr ⟨ticket,turn,eq,pressed,fun _ other => other.unique pressed⟩
+  · exact .inl read
+
+end LeanGtk.X11.Multi.SlotTransfer
 
 namespace LeanGtk.Driver.XHost.Batch
 

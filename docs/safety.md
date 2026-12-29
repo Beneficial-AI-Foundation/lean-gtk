@@ -316,6 +316,23 @@ before selection submission. The proofs of the run, of the drops and of Hello be
 launches: `launch_handoff_allowed`, `launch_drop_denied` and `hello_launch_no_clipboard` hold for
 every `access`. The earlier `profile_handoff_allowed`, `restricted_drop_denied` and
 `hello_no_clipboard` say the same about `.classOnly` alone.
+
+Three theorems cover the clipboard reads of a scoped X11 launch, at every step of every run:
+
+* `read_has_grant`: a read that is handed over has one grant, and one press of the paste key asked for
+  it. Without scopes, a paste into a field also has its one key press. An application read there has
+  none: with `.classOnly` the class in the profile permits it, and in an ordinary launch nothing
+  restricts it.
+* `read_at_most_once`: each transfer ID is handed over and delivered at most once. A late or repeated
+  reply does nothing.
+* `read_denied_silent`: when a check denies a read, nothing is handed over or delivered, then or later.
+  A permission that goes away and comes back between two checks is not noticed.
+
+`write_payload_exact` says that the claim for a permitted copy has exactly the bytes of the grant and of
+the command. It does not follow these bytes to the program that pastes them. Embedding, macOS, Windows
+and Wayland refuse the restricted mode. That a field paste in their ordinary runs comes from its key
+press is proved for the router (`field_paste_private`), and not for their whole runs.
+
 Incoming display events can still arrive. The startup proof covers the first window handoffs.
 The [run proof](../LeanGtk/Spec/Privacy/Capabilities.lean) derives policy and transfer
 slot authority from startup through every finite sequence of successful X11 turns.
@@ -360,7 +377,7 @@ The scoped window session reserves a routed read separately from the
 ordinary command queue. Its default read mode is denial. The coverage
 check reviews this namespace separately and detects changes to the
 command filter, slot check and ordering barrier. The class-only host
-continues to use its existing path while scoped transport is pending.
+keeps its own path.
 
 X11 file drops use a separate selection. Without drag/drop permission the
 backend disables registration and declines delivery. It rechecks deferred work
@@ -515,7 +532,8 @@ that opens paths must enforce its own directory and symlink policy.
 program is not asked. This is how C-1 is read here: the key press is the user action. The write carries the token of that press
 and passes the same gate as `Cmd.clipboardWrite` (`field_copy_gate`). A secret field never writes
 (`field_copy_secret`). Only the key for a paste makes a field read the clipboard (`field_paste_private`), and the text goes
-into the field that asked, or nowhere (`field_paste_once`, `field_paste_stale`). The program then sees the new text of the field through
+into the field that asked, or nowhere (`field_paste_once`, `field_paste_stale`). A scoped launch makes its own
+grant for the paste, and `scoped_field_private`, `scoped_field_once` and `scoped_copy_secret` say the same there. The program then sees the new text of the field through
 its `onChange`, as for typed text. What the clipboard holds otherwise stays unknown to it, unless it uses `Cmd.clipboardRead`.
 On macOS the driver refuses what these keys ask for and counts it in `Stats.refused`, unless the program sets
 `Mac.Service.Config.pasteboard`.
