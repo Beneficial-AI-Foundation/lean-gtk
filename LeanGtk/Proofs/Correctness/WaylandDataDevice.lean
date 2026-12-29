@@ -561,17 +561,11 @@ private theorem start_kept {e : Wire.Endian} {w h : Nat} {s : Session lim}
   obtain ⟨seat,clip,packets,made⟩ := Session.start_desk ok
   obtain ⟨r₀,hello,began,quiet⟩ := Client.start_spares (names := Session.guarded) (by decide) made
   have dead {n : String} (a : n ≠ "wl_display") (b : n ≠ "wl_registry") (k : Handle n) : ¬ Live r₀ k := by
-    simp only [Registry.start,bind,Except.bind,pure,Except.pure] at began
-    repeat (split at began <;> try contradiction)
-    cases began
     rw [live_iff]
     rintro ⟨_,x,lx,name,_⟩
-    simp only [Registry.State.lookup,lookup_insert] at lx
-    split at lx
-    · cases lx; exact b name.symm
-    · split at lx
-      · cases lx; exact a name.symm
-      · simp at lx
+    rcases Registry.State.started began lx with e | e <;> rw [e] at name
+    · exact a name.symm
+    · exact b name.symm
   refine ⟨r₀,hello,began,?_⟩
   unfold Session.desk
   rw [seat,clip]

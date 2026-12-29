@@ -272,4 +272,132 @@ theorem scoped_randr_monitor_reachable : Spec.scoped_randr_monitor_reachable := 
   · obtain ⟨call,before,after⟩ := Link.member_consistent good run mem
     exact ⟨call,before.monitored,after.monitored⟩
 
+namespace SettingsRun
+open X11 X11.Wire Bytes MultiSession RandRDriver
+
+private def watched : Startup.Config := {title := "Test",size := ⟨32,32⟩,xsettings := true}
+
+private inductive Act where
+  | write | watch | read (b : ByteArray)
+
+private def go (s : S) : List Act → Option S
+  | [] => some s
+  | .write :: rest => match s.poll with
+    | .ok (some w) => go w.state rest
+    | _ => none
+  | .watch :: rest => match s.pollSettings with
+    | .ok (some (t,_)) => go t rest
+    | _ => none
+  | .read b :: rest => match s.receiveBatches (Reader.ofBytes b) with
+    | .ok (.ready t _ _ _) => go t rest
+    | _ => none
+
+private def attributes (n mask : UInt8) : Act :=
+  .read (packet #[1,0,n,0,3,0,0,0,53,0,0,0,1] ++ ⟨#[255,255,127,0,mask,0,0,0,0,0,0,0]⟩)
+
+private def owner (n : UInt8) : Act := .read (packet #[1,0,n,0,0,0,0,0,90])
+
+-- Twelve atoms, no BIG-REQUESTS, no DPI resource, no RandR, a keyboard with one key, and then the watch:
+-- the root, the selection under a grab, the window, its events, the property (serial 5, no settings) and the owner again.
+private def script : List Act :=
+  List.replicate 12 .write ++
+    (List.range 12).map (fun i => .read (packet #[1,0,(i+1).toUInt8,0,0,0,0,0,(101+i).toUInt8])) ++
+  [.write,.write,.read (packet #[1,0,13]),.read (packet #[1,0,14]),.write,.read (packet #[1,0,15]),
+    .write,.write,.read (packet #[1,2,16,0,4] ++ ⟨#[97,0,0,0,65,0,0,0,98,0,0,0,66,0,0,0]⟩),
+    .read (packet #[1,0,17]),
+    .watch,attributes 18 8,.watch,owner 21,.watch,attributes 22 16,.watch,owner 25,
+    .watch,.read (packet #[1,8,26,0,3,0,0,0,112,0,0,0,0,0,0,0,12] ++ ⟨#[0,0,0,0,5,0,0,0,0,0,0,0]⟩),
+    .watch,owner 27]
+
+private def shown (script : List Act) : Bool :=
+  match connect Limits.default watched (Reader.ofBytes setup) with
+  | .ok (.ready s _) =>
+    match go s script with
+    | some t => !t.client.closed && t.client.settings.any (·.serial == some 5)
+    | none => false
+  | _ => false
+
+private theorem witness : shown script = true := by decide +kernel
+
+private theorem path {s t : S} {xs : List Act} (init : PacketReachable s) (ok : go s xs = some t) :
+    PacketReachable t := by
+  induction xs generalizing s with
+  | nil => cases ok; exact init
+  | cons act _ ih =>
+    cases act <;> simp only [go] at ok <;> split at ok <;> try contradiction
+    all_goals rename_i call
+    · exact ih (.step init (.write call)) ok
+    · exact ih (.step init (.settings call)) ok
+    · exact ih (.step init (.batch call)) ok
+
+end SettingsRun
+
+/-- Use the one path of an answer through the client and session readers, and the steps of the watch. -/
+theorem xsettings_session_answer : Spec.xsettings_session_answer := by
+  intro lim
+  refine ⟨?_,fun _ _ _ _ _ _ _ _ _ watch read hit other calm ok =>
+      X11.MultiSession.State.settings_answer watch read hit other calm ok,
+    fun _ _ _ reach reading hit => ⟨(reach.read_answer reading hit).1,(reach.read_answer reading hit).2,
+      fun _ _ _ own good => reach.accepted reading hit own good⟩,
+    fun _ _ reach hit direct fresh => ⟨fun refused => reach.refused refused hit direct fresh,
+      fun _ _ _ _ own answer accepted => reach.confirmed accepted hit direct fresh own answer⟩,
+    fun _ _ _ _ ok => X11.SettingsWatch.State.poll_keeps ok⟩
+  intro s r p next e frame plain bad
+  have raw : ∃ e, s.client.receive r = .error e := by
+    simp only [X11.Client.State.receive,frame,plain,bind,Except.bind,Option.isSome_none,Bool.false_eq_true,
+      ↓reduceIte]
+    split
+    · exact ⟨_,rfl⟩
+    · split
+      · exact ⟨_,rfl⟩
+      · rename_i ok; rw [bad] at ok; cases ok
+  obtain ⟨e,raw⟩ := raw
+  have failed : s.receiveBatches r = .error e := by
+    simp only [X11.MultiSession.State.receiveBatches,X11.Client.State.receiveKeyed,X11.Client.State.receivePeers,
+      X11.Client.State.receiveShared,X11.Client.State.receiveSettings,raw,bind,Except.bind]
+  exact ⟨e,failed,by simp only [X11.MultiSession.State.receivePaced,failed,bind,Except.bind]⟩
+
+/-- Every live session of a driver is one that packets can reach, and there the watch has only made its own steps. -/
+theorem xsettings_published : Spec.xsettings_published := by
+  refine ⟨fun _ _ path => path.preferences,?_,?_,?_⟩
+  · intro σ μ ε ρ lim p cfg name data mode now policy ime initial out ok requested available paced latched
+      shared start seen t run live wire session
+    obtain ⟨_,path,_⟩ := ((Link.initialized ok requested available paced latched).2 run).monitored live wire session
+    exact path.preferences
+  · intro σ μ ε ρ lim k cfg name data now first out shared paced latched ok start seen t run live wire session
+    obtain ⟨_,_,empty,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+    have good : Link.Consistent start := by
+      intro _ _ present
+      rw [show start.session = none from empty] at present
+      contradiction
+    obtain ⟨_,path,_⟩ := (Link.turns_consistent good run).monitored live wire session
+    exact path.preferences
+  · open SettingsRun in
+      have h := witness
+      -- The proof below is about any script.
+      generalize script = steps at h
+      unfold shown at h
+      split at h
+      · rename_i s r setupOK
+        split at h
+        · rename_i t run
+          simp only [Bool.and_eq_true,Bool.not_eq_true',Option.any_eq_true,beq_iff_eq] at h
+          obtain ⟨live,w,present,serial⟩ := h
+          exact ⟨t,w,path (.setup setupOK) run,live,present,serial⟩
+        · cases h
+      · cases h
+
+/-- The charges of the counted reader, and the depth of a balanced tree. -/
+theorem xsettings_work : Spec.xsettings_work := by
+  refine ⟨fun lim b => ⟨X11.XSettings.decodeW_result ..,X11.XSettings.decodeW_cost ..⟩,fun lim b snap ok => ?_,
+    fun map name entry => ?_⟩
+  · obtain ⟨few,short⟩ := X11.XSettings.decode_small ok
+    refine ⟨snap.preferencesW_result,Nat.le_trans snap.preferencesW_cost ?_⟩
+    have := TreeWork.levels_mono few
+    unfold X11.XSettings.entryCap at this
+    omega
+  · obtain ⟨a,b,c,_⟩ := TreeWork.operations map name entry
+    have small := TreeWork.price_le map
+    exact ⟨⟨a.1,Nat.le_trans a.2 small⟩,⟨b.1,Nat.le_trans b.2 small⟩,⟨c.1,Nat.le_trans c.2 small⟩⟩
+
 end LeanGtk.Proofs

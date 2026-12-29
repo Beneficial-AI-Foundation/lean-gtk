@@ -112,6 +112,8 @@ structure State (lim : Limits) where
   registry : Registry.State lim
   phase : Phase
   private windows : List Window := []
+  /-- There are never more windows than the limit. -/
+  private few : windows.length ≤ lim.eventQueue := by exact Nat.zero_le _
 
 /-- Packets contain no descriptor slots. Dispatch foreign live objects to
 their interface-specific handlers using the original frame. -/
@@ -143,7 +145,7 @@ def start (lim : Limits) (endian : Endian) : Result (State lim × Array ByteArra
   let (r,getRegistry) ← Registry.start lim endian
   let (r,done) ← r.child Registry.display "wl_callback" 1
   let sync ← Arguments.encode lim endian ⟨1,0,[.newId]⟩ [.newId done.id]
-  return (⟨r,.discovering done,[]⟩,← checked lim #[getRegistry,sync])
+  return ({registry := r,phase := .discovering done},← checked lim #[getRegistry,sync])
 
 private def bindShell (s : State lim) (callback : Handle "wl_callback") : Result (Output lim) := do
   let r ← s.registry.retire callback
@@ -153,12 +155,16 @@ private def bindShell (s : State lim) (callback : Handle "wl_callback") : Result
   let (r,wm,b) ← r.bindGlobal w "xdg_wm_base" 1 1
   return ⟨{s with registry := r,phase := .active comp wm},.ready,← checked lim #[a,b]⟩
 
+-- `Limits.check` for the queue, with the proof.
+private def fits (lim : Limits) (n : Nat) : Result (PLift (n ≤ lim.eventQueue)) :=
+  if h : n ≤ lim.eventQueue then .ok ⟨h⟩ else .error (.limitExceeded .eventQueue n lim.eventQueue)
+
 /-- Open one initially unconfigured toplevel. The first commit has no
 attached buffer. All IDs and messages succeed or fail as one transaction. -/
 def State.openWindow (s : State lim) (title appId : String) :
     Result (State lim × Window × Array ByteArray) := do
   let .active comp wm := s.phase | throw (bad "shell is not ready")
-  lim.check .eventQueue (s.windows.length+1)
+  let room ← fits lim (s.windows.length+1)
   let (r,surface) ← s.registry.child comp "wl_surface" 4
   let (r,shell) ← r.child wm "xdg_surface" 1
   let (r,role) ← r.child shell "xdg_toplevel" 1
@@ -170,7 +176,7 @@ def State.openWindow (s : State lim) (title appId : String) :
   let app ← send ⟨role.id,3,[.string false]⟩ [.string (some appId)]
   let commit ← send ⟨surface.id,6,[]⟩ []
   let w : Window := {surface,shell,role}
-  return ({s with registry := r,windows := w :: s.windows},w,
+  return ({s with registry := r,windows := w :: s.windows,few := room.down},w,
     ← checked lim #[create,assign,top,name,app,commit])
 
 /-- Lookup by full generation. A newly created surface cannot present
@@ -225,7 +231,9 @@ def State.closeWindow (s : State lim) (surface : Handle "wl_surface") :
   let r ← r.retire surface
   let destroy := fun id => Arguments.encode lim r.endian ⟨id,0,[]⟩ []
   let packets ← checked lim #[← destroy w.role.id,← destroy w.shell.id,← destroy surface.id]
-  return ({s with registry := r,windows := s.windows.filter (·.surface != surface)},packets)
+  return ({s with
+    registry := r,windows := s.windows.filter (·.surface != surface)
+    few := Nat.le_trans (List.length_filter_le ..) s.few},packets)
 
 /-- Release the shell after the last role. The v1 registry and compositor
 have no wire destructor. Drop those bindings on transport disconnect. -/
@@ -255,7 +263,9 @@ private def geometry (lim : Limits) (e : Endian) (x y : Int32) (flags : ByteArra
   return g
 
 private def State.replace (s : State lim) (w : Window) : State lim :=
-  {s with windows := s.windows.map fun t => if t.surface == w.surface then w else t}
+  {s with
+    windows := s.windows.map fun t => if t.surface == w.surface then w else t
+    few := by rw [List.length_map]; exact s.few}
 
 private def acknowledge (s : State lim) (w : Window) (serial : UInt32) : Result (Output lim) := do
   if w.serial == some serial then throw (bad "duplicate configure")
@@ -470,5 +480,105 @@ theorem State.finish_spares (foreign : Foreign names) {s : State lim} {out : Sta
   repeat (split at ok <;> try contradiction)
   cases ok
   exact (Spares.refl _).retire ‹_› (foreign _ (by decide))
+
+/-- How many windows there are. -/
+def State.opened (s : State lim) : Nat := s.windows.length
+
+/-- Not more than the limit. -/
+theorem State.opened_le (s : State lim) : s.opened ≤ lim.eventQueue := s.few
+
+/-! ## Work (Plan.md §4.10 B-1, review/PLAN.md §8b) -/
+
+open Count (tick Pays)
+
+/-- `State.presentable` with charges: a pass over the windows and three searches in the table of objects. -/
+def State.presentableW (s : State lim) (h : Handle "wl_surface") : Count (Option Window) := do
+  tick 4
+  let .active .. := s.phase | return none
+  tick s.windows.length
+  let some w := s.windows.find? (·.surface == h) | return none
+  if w.serial.isNone then return none
+  let a ← s.registry.resolveW h
+  if a.isNone then return none
+  let a ← s.registry.resolveW w.shell
+  if a.isNone then return none
+  let a ← s.registry.resolveW w.role
+  if a.isNone then return none
+  return some w
+
+/-- The price of one operation on the tables: the number of windows and three paths in the table of objects. -/
+def State.price (s : State lim) : Nat := s.windows.length + 3 * TreeWork.levels lim.nodes + 100
+
+/-- The price in terms of the number of windows. -/
+theorem State.price_eq (s : State lim) : s.price = s.opened + 3 * TreeWork.levels lim.nodes + 100 := by
+  unfold price opened; exact Eq.refl _
+
+/-- The limits alone bound it. -/
+theorem State.price_le (s : State lim) :
+    s.price ≤ lim.eventQueue + 3 * TreeWork.levels lim.nodes + 100 := by
+  have := s.few
+  unfold price; omega
+
+/-- The counted lookup gives what the lookup gives. -/
+theorem State.presentableW_result (s : State lim) (h : Handle "wl_surface") :
+    (s.presentableW h).result = .ok (s.presentable h) := by
+  unfold presentableW presentable
+  refine Count.twin_tick ?_
+  cases s.phase with
+  | active =>
+    refine Count.twin_tick ?_
+    dsimp only [bind,Option.bind]
+    cases s.windows.find? (·.surface == h) with
+    | none => rfl
+    | some w =>
+      dsimp only
+      cases w.serial with
+      | none => rfl
+      | some =>
+        change (s.registry.resolveW h >>= _ : Count (Option Window)).result = _
+        rw [Count.result_bind,Registry.State.resolveW_result]
+        cases s.registry.resolve h with
+        | none => rfl
+        | some =>
+          change (s.registry.resolveW w.shell >>= _ : Count (Option Window)).result = _
+          rw [Count.result_bind,Registry.State.resolveW_result]
+          cases s.registry.resolve w.shell with
+          | none => rfl
+          | some =>
+            change (s.registry.resolveW w.role >>= _ : Count (Option Window)).result = _
+            rw [Count.result_bind,Registry.State.resolveW_result]
+            cases s.registry.resolve w.role <;> rfl
+  | _ => rfl
+
+/-- It costs one operation. -/
+theorem State.presentableW_cost (s : State lim) (h : Handle "wl_surface") : (s.presentableW h).cost ≤ s.price := by
+  suffices Pays (s.presentableW h) s.price (fun _ => True) (fun _ => 0) from this.1
+  have one {iface : String} (k : Handle iface) (short : iface.utf8ByteSize ≤ 12) :
+      Pays (s.registry.resolveW k) (TreeWork.levels lim.nodes + 17) (fun _ => True) (fun _ => 0) :=
+    Pays.of (Nat.le_trans (s.registry.resolveW_cost k) (by omega)) fun _ _ => trivial
+  have stop {n : Nat} : Pays (pure none : Count (Option Window)) n (fun _ => True) (fun _ => 0) :=
+    Pays.pure trivial (Nat.zero_le _)
+  unfold presentableW price
+  refine Pays.charge (m := s.windows.length + 3 * (TreeWork.levels lim.nodes + 17)) ?_ (by omega)
+  split
+  · refine Pays.charge (m := 3 * (TreeWork.levels lim.nodes + 17)) ?_ (by omega)
+    split
+    · refine Pays.ite (fun _ => stop) fun _ => ?_
+      refine Pays.within (Pays.seq (2 * (TreeWork.levels lim.nodes + 17)) (one h (by decide)) fun _ _ _ =>
+        Pays.ite (fun _ => stop) fun _ => ?_) (by omega) fun _ g => g
+      refine Pays.within (Pays.seq (TreeWork.levels lim.nodes + 17) (one _ (by decide)) fun _ _ _ =>
+        Pays.ite (fun _ => stop) fun _ => ?_) (by omega) fun _ g => g
+      exact Pays.within (Pays.seq 0 (one _ (by decide)) fun _ _ _ =>
+        Pays.ite (fun _ => stop) fun _ => Pays.pure trivial (Nat.le_refl _)) (by omega) fun _ g => g
+    · exact stop
+  · exact stop
+
+/-- So does a new or a destroyed object of an interface whose name is short. -/
+theorem State.price_objects (s : State lim) (r : Registry.State lim) {iface name : String} (h : Handle iface)
+    (v : UInt32) (a : iface.utf8ByteSize ≤ 12) (b : name.length ≤ 12) :
+    (r.childW h name v).cost ≤ s.price ∧ (r.retireW h).cost ≤ s.price := by
+  have x := r.childW_cost h name v
+  have y := r.retireW_cost h
+  unfold price; omega
 
 end LeanGtk.Wayland.Client

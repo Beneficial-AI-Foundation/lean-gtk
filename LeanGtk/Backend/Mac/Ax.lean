@@ -23,18 +23,21 @@ variable {σ μ : Type} {lim : Limits}
 
 private def bad (detail : String) := Error.protocol "AppKit AX" detail
 
-private def check (limits : Limits) (kind : LimitKind) (n : Nat) : Result Unit := do
+/-- A size against the limit of the program and that of the project. -/
+def check (limits : Limits) (kind : LimitKind) (n : Nat) : Result Unit := do
   limits.check kind n
   Limits.default.check kind n
 
-private def text (limits : Limits) (s : String) : Result Unit := do
+/-- The text of a value: within the limit for a paragraph, and without NUL. -/
+def text (limits : Limits) (s : String) : Result Unit := do
   check limits .paragraphBytes s.utf8ByteSize
   if s.contains '\x00' then throw (bad "embedded NUL")
 
 private def word (w : Writer) (v : UInt64) : Writer :=
   (w.u32le v.toUInt32).u32le (v >>> 32).toUInt32
 
-private def readWord (r : Reader) : Result (UInt64 × Reader) := do
+/-- A number of eight bytes, low word first. -/
+def readWord (r : Reader) : Result (UInt64 × Reader) := do
   let (lo,r) ← r.u32le
   let (hi,r) ← r.u32le
   return (lo.toUInt64 ||| (hi.toUInt64 <<< 32),r)
@@ -187,7 +190,8 @@ structure Request where
   action : Action
   deriving Repr, DecidableEq
 
-private def position (lim : Limits) (p : Point) : Result Unit := do
+/-- A place or a distance within the limit for a side. -/
+def position (lim : Limits) (p : Point) : Result Unit := do
   check lim .side ((max p.x.units.natAbs p.y.units.natAbs + 63) / 64)
 
 /-- Native action ABI. ASCII LAA1, one u32 actionBit, u64 revision and

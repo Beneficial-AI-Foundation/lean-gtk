@@ -31,12 +31,14 @@ namespace Event
 
 private def malformed (pos : Nat) (msg : String) : Error := .malformed "AppKit" pos msg
 
-private def modifiers (flags : UInt32) : Modifiers :=
+/-- The modifiers of an aggregate flag state. -/
+def modifiers (flags : UInt32) : Modifiers :=
   {capsLock := flags &&& 0x10000 != 0, shift := flags &&& 0x20000 != 0,
    control := flags &&& 0x40000 != 0, alt := flags &&& 0x80000 != 0,
    «meta» := flags &&& 0x100000 != 0}
 
-private def modifier? (code : UInt32) (m : Modifiers) : Option (LogicalKey × Bool) :=
+/-- The key of a change of one modifier, and whether it is held. -/
+def modifier? (code : UInt32) (m : Modifiers) : Option (LogicalKey × Bool) :=
   match code with
   | 54 | 55 => some (.meta,m.meta)
   | 56 | 60 => some (.shift,m.shift)
@@ -46,7 +48,8 @@ private def modifier? (code : UInt32) (m : Modifiers) : Option (LogicalKey × Bo
   | 63 => some (.other code,false)
   | _ => none
 
-private def logical (code : UInt32) (s : String) : LogicalKey :=
+/-- The meaning of a key by its number, or by a label of one character. -/
+def logical (code : UInt32) (s : String) : LogicalKey :=
   match code with
   | 36 | 76 => .enter
   | 48 => .tab
@@ -83,7 +86,8 @@ def events (e : Event) : List RawEvent :=
     else [e.raw]
   | _ => [e.raw]
 
-private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := do
+/-- The fields of a record and the reader after them. `decode` checks the size around it. -/
+def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := do
   let r := Reader.ofBytes b "AppKit"
   let (tag,r) ← r.u32le
   let (code,r) ← r.u32le

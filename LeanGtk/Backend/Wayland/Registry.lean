@@ -1,4 +1,5 @@
-import LeanGtk.Backend.Wayland.Wire.Arguments
+import LeanGtk.Backend.Wayland.Wire.ArgumentsWork
+import LeanGtk.Core.TreeWork
 import Std.Data.TreeMap.Lemmas
 
 /-! # Wayland object and global registry (Plan.md §3.4, §4.10 B-4)
@@ -39,7 +40,8 @@ structure Entry where
   deriving DecidableEq, Repr
 
 /-- Connection state. The two initial slots are wl_display and the one
-wl_registry created on startup. All high-water marks use widened counts. -/
+wl_registry created on startup. All high-water marks use widened counts.
+No state has more objects than the limit: `small` is a part of it. -/
 structure State (lim : Limits) where
   private mk ::
   endian : Endian
@@ -50,6 +52,7 @@ structure State (lim : Limits) where
   private generation : Nat := 3
   private offers : Std.TreeMap UInt32 Global := ∅
   private nameBytes : Nat := 0
+  private small : entries.size ≤ lim.nodes
 
 variable {lim : Limits} {iface : String}
 
@@ -59,14 +62,20 @@ def display : Handle "wl_display" := ⟨1,1⟩
 /-- The registry requested by start. -/
 def registry : Handle "wl_registry" := ⟨2,2⟩
 
+private def singletons : Std.TreeMap UInt32 Entry :=
+  (Std.TreeMap.insert ∅ 1 {iface := "wl_display",version := 1,generation := 1}).insert 2
+    {iface := "wl_registry",version := 1,generation := 2}
+
+private theorem singletons_size : singletons.size ≤ 2 := by
+  unfold singletons
+  exact Nat.le_trans Std.TreeMap.size_insert_le (Nat.succ_le_succ Std.TreeMap.size_insert_le)
+
 /-- Reserve both singleton slots and send wl_display.get_registry. -/
 def start (lim : Limits) (e : Endian) : Result (State lim × ByteArray) := do
-  lim.check .nodes 2
-  let bytes ← Arguments.encode lim e ⟨1,1,[.newId]⟩ [.newId 2]
-  let entries : Std.TreeMap UInt32 Entry := ∅
-  let entries := entries.insert 1 {iface := "wl_display",version := 1,generation := 1}
-  let entries := entries.insert 2 {iface := "wl_registry",version := 1,generation := 2}
-  return ({endian := e,entries},bytes)
+  if room : 2 ≤ lim.nodes then
+    let bytes ← Arguments.encode lim e ⟨1,1,[.newId]⟩ [.newId 2]
+    return ({endian := e,entries := singletons,small := Nat.le_trans singletons_size room},bytes)
+  else throw (.limitExceeded .nodes 2 lim.nodes)
 
 /-- Includes tombstones reserved for pending delete_id acknowledgements. -/
 def State.lookup (s : State lim) (id : UInt32) := s.entries[id]?
@@ -134,15 +143,16 @@ def State.allocate (s : State lim) (name : String) (version : UInt32)
     (origin : Option Global := none) : Result (State lim × Handle name) := do
   checkInterface name
   if version == 0 then throw (bad "zero interface version")
-  lim.check .nodes (s.entries.size+1)
-  let (n,free,next) := choose s
-  let id := n.toUInt32
-  if n ≥ 0xff000000 || id.toNat < 3 then throw (bad "client ID range")
-  if (s.lookup id).isSome then throw (bad "occupied client ID")
-  let x : Entry := ⟨name,version,s.generation,origin,false⟩
-  return ({s with
-    entries := s.entries.insert id x,free,clientNext := next,
-    generation := s.generation+1},⟨id,s.generation⟩)
+  if room : s.entries.size+1 ≤ lim.nodes then
+    let (n,free,next) := choose s
+    let id := n.toUInt32
+    if n ≥ 0xff000000 || id.toNat < 3 then throw (bad "client ID range")
+    if (s.lookup id).isSome then throw (bad "occupied client ID")
+    let x : Entry := ⟨name,version,s.generation,origin,false⟩
+    return ({s with
+      entries := s.entries.insert id x,free,clientNext := next,
+      generation := s.generation+1,small := Nat.le_trans Std.TreeMap.size_insert_le room},⟨id,s.generation⟩)
+  else throw (.limitExceeded .nodes (s.entries.size+1) lim.nodes)
 
 /-- Allocation never issues a reserved, live or unacknowledged ID. -/
 theorem State.allocated {s t : State lim} {h : Handle iface} {v : UInt32} {o : Option Global}
@@ -187,24 +197,38 @@ def State.child (s : State lim) (parent : Handle iface) (name : String) (maxVers
 def State.server (s : State lim) (id : UInt32) (name : String) (version : UInt32) :
     Result (State lim × Handle name) := do
   checkInterface name
-  lim.check .nodes (s.entries.size+1)
-  if id < 0xff000000 || id.toNat > s.serverNext || version == 0 || (s.lookup id).isSome then
-    throw (bad "invalid server ID or version")
-  let x : Entry := ⟨name,version,s.generation,none,false⟩
-  return ({s with
-    entries := s.entries.insert id x,serverNext := max s.serverNext (id.toNat+1),
-    generation := s.generation+1},⟨id,s.generation⟩)
+  if room : s.entries.size+1 ≤ lim.nodes then
+    if id < 0xff000000 || id.toNat > s.serverNext || version == 0 || (s.lookup id).isSome then
+      throw (bad "invalid server ID or version")
+    let x : Entry := ⟨name,version,s.generation,none,false⟩
+    return ({s with
+      entries := s.entries.insert id x,serverNext := max s.serverNext (id.toNat+1),
+      generation := s.generation+1,small := Nat.le_trans Std.TreeMap.size_insert_le room},⟨id,s.generation⟩)
+  else throw (.limitExceeded .nodes (s.entries.size+1) lim.nodes)
+
+-- An entry that is there is replaced.
+private theorem replaced_size {s : State lim} {h : Handle iface} {x y : Entry} (found : s.resolve h = some x) :
+    (s.entries.insert h.id y).size ≤ s.entries.size := by
+  have there : h.id ∈ s.entries := by
+    rw [Std.TreeMap.mem_iff_isSome_getElem?]
+    have := (State.resolved found).1
+    unfold State.lookup at this
+    rw [this]; rfl
+  rw [Std.TreeMap.size_insert,ite_eq_left (Std.TreeMap.mem_iff_contains.mp there)]
+  exact Nat.le_refl _
 
 /-- A client destructor reserves the slot until acknowledgement. A
 server-allocated object needs no delete_id and leaves immediately. -/
 def State.retire (s : State lim) (h : Handle iface) : Result (State lim) :=
-  match s.resolve h with
+  match found : s.resolve h with
   | none => .error (bad "stale object")
   | some x =>
     if h.id < 3 then .error (bad "cannot retire singleton")
     else if h.id.toNat < 0xff000000 then
-      .ok {s with entries := s.entries.insert h.id {x with retired := true}}
-    else .ok {s with entries := s.entries.erase h.id}
+      .ok {s with
+        entries := s.entries.insert h.id {x with retired := true}
+        small := Nat.le_trans (replaced_size found) s.small}
+    else .ok {s with entries := s.entries.erase h.id,small := Nat.le_trans Std.TreeMap.size_erase_le s.small}
 
 /-- A retired client object stops resolving but remains in the occupied table. -/
 theorem State.retired {s t : State lim} {h : Handle iface} (client : h.id.toNat < 0xff000000)
@@ -222,7 +246,9 @@ def State.deleteId (s : State lim) (id : UInt32) : Result (State lim) :=
   | none => .error (bad "unknown delete_id")
   | some x =>
     if 3 ≤ id.toNat ∧ id.toNat < 0xff000000 ∧ x.retired = true then
-      .ok {s with entries := s.entries.erase id,free := id :: s.free}
+      .ok {s with
+        entries := s.entries.erase id,free := id :: s.free
+        small := Nat.le_trans Std.TreeMap.size_erase_le s.small}
     else .error (bad "unexpected delete_id")
 
 /-- Removal needs a tombstone in the client namespace. -/
@@ -399,5 +425,250 @@ theorem State.delete_other {s t : State lim} {id other : UInt32}
   split
   · next eq => exact False.elim (ne (Std.LawfulEqCmp.eq_of_compare eq).symm)
   · rfl
+
+/-! ## Work (Plan.md §4.10 B-1, review/PLAN.md §8b)
+
+The operations on the table of objects with charges in them. One unit is one visited entry of the tree, one
+character of the name of an interface, or a fixed number of operations on words. -/
+
+open TreeWork (sought placed erased levels visits_le)
+open Count (tick lump Pays)
+
+/-- `checkInterface` with charges: the length, one pass over the characters, two comparisons. -/
+private def checkInterfaceW (name : String) : Count Unit := lump (2 * name.length + 24) (checkInterface name)
+
+/-- `State.resolve` with charges. -/
+def State.resolveW (s : State lim) (h : Handle iface) : Count (Option Entry) := do
+  tick (sought s.entries h.id + 1)
+  match s.lookup h.id with
+  | none => return none
+  | some x =>
+    tick (iface.utf8ByteSize + 4)
+    if h.id ≠ 0 ∧ x.iface = iface ∧ x.generation = h.generation ∧ x.retired = false then return some x
+    else return none
+
+/-- `State.allocate` with charges. -/
+def State.allocateW (s : State lim) (name : String) (version : UInt32)
+    (origin : Option Global := none) : Count (State lim × Handle name) := do
+  checkInterfaceW name
+  tick 2
+  if version == 0 then throw (bad "zero interface version")
+  if room : s.entries.size+1 ≤ lim.nodes then
+    let (n,free,next) := choose s
+    let id := n.toUInt32
+    tick (sought s.entries id + 8)
+    if n ≥ 0xff000000 || id.toNat < 3 then throw (bad "client ID range")
+    if (s.lookup id).isSome then throw (bad "occupied client ID")
+    let x : Entry := ⟨name,version,s.generation,origin,false⟩
+    tick (placed s.entries id x)
+    return ({s with
+      entries := s.entries.insert id x,free,clientNext := next,
+      generation := s.generation+1,small := Nat.le_trans Std.TreeMap.size_insert_le room},⟨id,s.generation⟩)
+  else throw (.limitExceeded .nodes (s.entries.size+1) lim.nodes)
+
+/-- `State.child` with charges. -/
+def State.childW (s : State lim) (parent : Handle iface) (name : String) (maxVersion : UInt32) :
+    Count (State lim × Handle name) := do
+  let some x ← s.resolveW parent | throw (bad "stale parent")
+  s.allocateW name (min x.version maxVersion)
+
+/-- `State.server` with charges. -/
+def State.serverW (s : State lim) (id : UInt32) (name : String) (version : UInt32) :
+    Count (State lim × Handle name) := do
+  checkInterfaceW name
+  tick (sought s.entries id + 8)
+  if room : s.entries.size+1 ≤ lim.nodes then
+    if id < 0xff000000 || id.toNat > s.serverNext || version == 0 || (s.lookup id).isSome then
+      throw (bad "invalid server ID or version")
+    let x : Entry := ⟨name,version,s.generation,none,false⟩
+    tick (placed s.entries id x)
+    return ({s with
+      entries := s.entries.insert id x,serverNext := max s.serverNext (id.toNat+1),
+      generation := s.generation+1,small := Nat.le_trans Std.TreeMap.size_insert_le room},⟨id,s.generation⟩)
+  else throw (.limitExceeded .nodes (s.entries.size+1) lim.nodes)
+
+/-- `State.retire` with charges. -/
+def State.retireW (s : State lim) (h : Handle iface) : Count (State lim) := do
+  let _ ← s.resolveW h
+  tick 2
+  match found : s.resolve h with
+  | none => throw (bad "stale object")
+  | some x =>
+    if h.id < 3 then throw (bad "cannot retire singleton")
+    else if h.id.toNat < 0xff000000 then
+      tick (placed s.entries h.id {x with retired := true})
+      return {s with
+        entries := s.entries.insert h.id {x with retired := true}
+        small := Nat.le_trans (replaced_size found) s.small}
+    else
+      tick (erased s.entries h.id)
+      return {s with entries := s.entries.erase h.id,small := Nat.le_trans Std.TreeMap.size_erase_le s.small}
+
+/-- `State.deleteId` with charges. -/
+def State.deleteIdW (s : State lim) (id : UInt32) : Count (State lim) := do
+  tick (sought s.entries id + 4)
+  match s.lookup id with
+  | none => throw (bad "unknown delete_id")
+  | some x =>
+    if 3 ≤ id.toNat ∧ id.toNat < 0xff000000 ∧ x.retired = true then
+      tick (erased s.entries id)
+      return {s with
+        entries := s.entries.erase id,free := id :: s.free
+        small := Nat.le_trans Std.TreeMap.size_erase_le s.small}
+    else throw (bad "unexpected delete_id")
+
+/-- The counted search gives what the search gives. -/
+theorem State.resolveW_result (s : State lim) (h : Handle iface) : (s.resolveW h).result = .ok (s.resolve h) := by
+  unfold resolveW resolve
+  refine Count.twin_tick ?_
+  split
+  · rfl
+  · refine Count.twin_tick ?_
+    split <;> rfl
+
+/-- The same for a new object of the client, -/
+theorem State.allocateW_result (s : State lim) (name : String) (v : UInt32) (origin : Option Global) :
+    (s.allocateW name v origin).result = s.allocate name v origin := by
+  unfold allocateW allocate
+  refine Count.twin_bind rfl fun _ => Count.twin_tick <| Count.twin_ite (fun _ => rfl) fun _ => ?_
+  split
+  · exact Count.twin_tick <| Count.twin_ite (fun _ => rfl) fun _ => Count.twin_ite (fun _ => rfl) fun _ => rfl
+  · rfl
+
+/-- for a child, -/
+theorem State.childW_result (s : State lim) (h : Handle iface) (name : String) (v : UInt32) :
+    (s.childW h name v).result = s.child h name v := by
+  unfold childW child
+  rw [Count.result_bind,resolveW_result]
+  cases s.resolve h with
+  | none => rfl
+  | some => exact allocateW_result ..
+
+/-- for an object of the server, -/
+theorem State.serverW_result (s : State lim) (id : UInt32) (name : String) (v : UInt32) :
+    (s.serverW id name v).result = s.server id name v := by
+  unfold serverW server
+  refine Count.twin_bind rfl fun _ => Count.twin_tick ?_
+  split
+  · exact Count.twin_ite (fun _ => rfl) fun _ => rfl
+  · rfl
+
+/-- for a destroyed object -/
+theorem State.retireW_result (s : State lim) (h : Handle iface) : (s.retireW h).result = s.retire h := by
+  unfold retireW retire
+  rw [Count.result_bind,resolveW_result]
+  rw [show ∀ g : Option Entry → Result (State lim), ((.ok (s.resolve h) : Result _) >>= g) = g (s.resolve h) from
+    fun _ => rfl]
+  refine Count.twin_tick ?_
+  split
+  · rfl
+  · split
+    · rfl
+    · split <;> rfl
+
+/-- and for an acknowledged one. -/
+theorem State.deleteIdW_result (s : State lim) (id : UInt32) : (s.deleteIdW id).result = s.deleteId id := by
+  unfold deleteIdW deleteId
+  refine Count.twin_tick ?_
+  split
+  · rfl
+  · split <;> rfl
+
+/-- A search visits one path of the tree. -/
+theorem State.resolveW_cost (s : State lim) (h : Handle iface) :
+    (s.resolveW h).cost ≤ levels lim.nodes + iface.utf8ByteSize + 5 := by
+  suffices Pays (s.resolveW h) (levels lim.nodes + iface.utf8ByteSize + 5) (fun _ => True) (fun _ => 0) from this.1
+  have visits := (visits_le s.entries h.id ⟨"",0,0,none,false⟩ s.small).1
+  unfold resolveW
+  refine Pays.tick (by omega) ?_
+  split
+  · exact Pays.pure trivial (Nat.zero_le _)
+  · exact Pays.tick (by omega) (Pays.ite (fun _ => Pays.pure trivial (Nat.zero_le _))
+      fun _ => Pays.pure trivial (Nat.zero_le _))
+
+private theorem allocateW_cost (s : State lim) (name : String) (v : UInt32) (origin : Option Global) :
+    (s.allocateW name v origin).cost ≤ 2 * levels lim.nodes + 2 * name.length + 34 := by
+  suffices Pays (s.allocateW name v origin) (2 * levels lim.nodes + 2 * name.length + 34) (fun _ => True)
+    (fun _ => 0) from this.1
+  unfold State.allocateW
+  refine Pays.next (by omega) fun _ _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => ?_
+  split
+  · generalize choose s = q
+    obtain ⟨n,free,next⟩ := q
+    have a := (visits_le s.entries n.toUInt32 ⟨name,v,s.generation,origin,false⟩ s.small).1
+    have b := (visits_le s.entries n.toUInt32 ⟨name,v,s.generation,origin,false⟩ s.small).2.1
+    exact Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => Pays.ite (fun _ => Pays.throw)
+      fun _ => Pays.tick (by omega) (Pays.pure trivial (Nat.zero_le _))
+  · exact Pays.throw
+
+/-- A new child is three paths and two passes over its name. -/
+theorem State.childW_cost (s : State lim) (h : Handle iface) (name : String) (v : UInt32) :
+    (s.childW h name v).cost ≤ 3 * levels lim.nodes + iface.utf8ByteSize + 2 * name.length + 39 := by
+  suffices Pays (s.childW h name v) (levels lim.nodes + iface.utf8ByteSize + 5 +
+    (2 * levels lim.nodes + 2 * name.length + 34)) (fun _ => True) (fun _ => 0) from
+    Nat.le_trans this.1 (by omega)
+  unfold childW
+  refine Pays.seq _ (Pays.of (good := fun _ => True) (resolveW_cost s h) fun _ _ => trivial) fun x _ _ => ?_
+  cases x with
+  | none => exact Pays.throw
+  | some => exact Pays.of (allocateW_cost ..) fun _ _ => trivial
+
+/-- An object of the server is two paths. -/
+theorem State.serverW_cost (s : State lim) (id : UInt32) (name : String) (v : UInt32) :
+    (s.serverW id name v).cost ≤ 2 * levels lim.nodes + 2 * name.length + 32 := by
+  suffices Pays (s.serverW id name v) (2 * levels lim.nodes + 2 * name.length + 32) (fun _ => True)
+    (fun _ => 0) from this.1
+  have a := (visits_le s.entries id ⟨"",0,0,none,false⟩ s.small).1
+  have b := (visits_le s.entries id ⟨name,v,s.generation,none,false⟩ s.small).2.1
+  unfold serverW
+  refine Pays.next (by omega) fun _ _ => Pays.tick (by omega) ?_
+  split
+  · exact Pays.ite (fun _ => Pays.throw) fun _ => Pays.tick (by omega) (Pays.pure trivial (Nat.zero_le _))
+  · exact Pays.throw
+
+/-- A destroyed object is two paths. -/
+theorem State.retireW_cost (s : State lim) (h : Handle iface) :
+    (s.retireW h).cost ≤ 2 * levels lim.nodes + iface.utf8ByteSize + 7 := by
+  suffices Pays (s.retireW h) (levels lim.nodes + iface.utf8ByteSize + 5 + (levels lim.nodes + 2)) (fun _ => True)
+    (fun _ => 0) from Nat.le_trans this.1 (by omega)
+  unfold retireW
+  refine Pays.seq _ (Pays.of (good := fun _ => True) (resolveW_cost s h) fun _ _ => trivial) fun _ _ _ =>
+    Pays.tick (by omega) ?_
+  split
+  · exact Pays.throw
+  · rename_i x _
+    have := (visits_le s.entries h.id {x with retired := true} s.small).2
+    exact Pays.ite (fun _ => Pays.throw) fun _ => Pays.ite
+      (fun _ => Pays.tick (by omega) (Pays.pure trivial (Nat.zero_le _)))
+      fun _ => Pays.tick (by omega) (Pays.pure trivial (Nat.zero_le _))
+
+/-- So is an acknowledged one. -/
+theorem State.deleteIdW_cost (s : State lim) (id : UInt32) : (s.deleteIdW id).cost ≤ 2 * levels lim.nodes + 4 := by
+  suffices Pays (s.deleteIdW id) (2 * levels lim.nodes + 4) (fun _ => True) (fun _ => 0) from this.1
+  have := visits_le s.entries id ⟨"",0,0,none,false⟩ s.small
+  unfold deleteIdW
+  refine Pays.tick (by omega) ?_
+  split
+  · exact Pays.throw
+  · exact Pays.ite (fun _ => Pays.tick (by omega) (Pays.pure trivial (Nat.zero_le _))) fun _ => Pays.throw
+
+/-- A new table has only the display and the registry. -/
+theorem State.started {e : Endian} {r : State lim} {b : ByteArray} (ok : start lim e = .ok (r,b)) {id : UInt32}
+    {x : Entry} (there : r.lookup id = some x) : x.iface = "wl_display" ∨ x.iface = "wl_registry" := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  simp only [lookup,singletons,Std.TreeMap.getElem?_insert] at there
+  split at there
+  · cases there; exact .inr rfl
+  · split at there
+    · cases there; exact .inl rfl
+    · simp at there
+
+/-- The table of objects, only to be read. -/
+def State.table (s : State lim) : Std.TreeMap UInt32 Entry := s.entries
+
+/-- No state has more objects than the limit. -/
+theorem State.table_size (s : State lim) : s.table.size ≤ lim.nodes := s.small
 
 end LeanGtk.Wayland.Registry
