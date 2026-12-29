@@ -138,7 +138,7 @@ the program. The program gets no message about it. The drivers count such comman
 field of their statistics.
 
 - `.app (effect : ε)` — Give an application-defined effect to the host. Its reply comes back through `Program.onEffect`.
-- `.task (job : Task μ)` — Run a pure computation in the background and send its result as a message. Closing the window cancels it.
+- `.task (job : Task μ)` — Run a pure computation in the background and send its result as a message. After the window is closed the message no longer arrives, but the computation goes on, because nothing can stop it. A `main` that returns waits for it. One that ends with `IO.Process.exit` does not.
 - `.after (delay : Duration) (message : μ)` — Send a message once, `delay` nanoseconds from now.
 - `.clipboardWrite (act : UserActivation) (text : String)` — Put text on the clipboard. Needs a recent user action.
 - `.clipboardRead (reply : String → μ)` — Read text from the clipboard and send it as a message. A read that fails sends nothing.

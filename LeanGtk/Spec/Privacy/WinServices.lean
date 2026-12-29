@@ -92,7 +92,7 @@ def win_dialog_asked : Prop :=
 /-- PRIMARY SPEC
 C-3. A grant of a Win32 file dialog carries the request that it answers and exactly the path that
 Windows names, with slashes. The path is on a drive with a letter, and each part of it passes the
-check of the toolkit's own file chooser. The toolkit opens nothing. -/
+check of the toolkit's own file chooser. -/
 def win_dialog_grant : Prop :=
   ∀ (lim : Limits) (d : DialogRequest) (b : ByteArray) (g : Grant),
     Win.Dialog.selection lim d b = .ok g →

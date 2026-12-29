@@ -122,11 +122,13 @@ private def pointer (tag : UInt8) (ms : UInt32) (x : UInt8 := 16) : ByteArray :=
   frame #[tag,1,23,0,ms.toUInt8,(ms >>> 8).toUInt8,(ms >>> 16).toUInt8,(ms >>> 24).toUInt8,
     42,0,0,0, 0,0,32,0, 0,0,0,0, x,0,16,0, x,0,16,0, 0,0,1,0]
 
--- The same mapped button is used for each independent stream. Host time
+-- The same mapped view is used for each independent stream. Host time
 -- can advance during a slow pressed-state repaint or stay fixed when a
--- genuine hold arrives already buffered in a single read.
-private def taps (fonts : Fonts) : Bool := Id.run do
-  let some ready := openWindow fonts | return false
+-- genuine hold arrives already buffered in a single read. A view takes only
+-- the taps within the limits, and a button every one of these releases.
+private def taps (fonts : Fonts) (button : Bool) : Bool := Id.run do
+  let view := {program with scene := fun _ => Window "Test" (View.Spacer ⟨32,32⟩ 0 |>.onTap 1)}
+  let some ready := openWindow fonts (if button then program else view) | return false
   let start := ready.state
   let some initial := start.runtime | return false
   let slow := 2000000000
@@ -143,7 +145,7 @@ private def taps (fonts : Fonts) : Bool := Id.run do
     let some up := send elapsed.state (.display (pointer 5 released)) | return false
     let some result := up.state.runtime | return false
     let act := result.host.route.activation
-    if result.model != count || result.host.route.grab.isSome || act.now != delay ||
+    if result.model != (if button then 1 else count) || result.host.route.grab.isSome || act.now != delay ||
         act.issued != 2 || act.accepts lim token != decide (delay ≤ lim.activationWindow) then
       return false
   let wrap := pointer 4 0xfffffff0
@@ -153,7 +155,7 @@ private def taps (fonts : Fonts) : Bool := Id.run do
       (down ++ pointer 6 110 24 ++ pointer 5 120,1)] do
     let some result := send start (.display wire) | return false
     let some rt := result.state.runtime | return false
-    if rt.model != count || rt.host.route.grab.isSome ||
+    if rt.model != (if button then 1 else count) || rt.host.route.grab.isSome ||
         rt.host.route.activation.now != 0 || rt.host.route.activation.issued != 2 then return false
   return true
 
@@ -176,7 +178,8 @@ def suite : Suite where
     let a ← expect "fragments, barrier, native dispatch and effect backpressure" (inputAndEffects fonts)
     let b ← expect "runtime clock, frame pacing and EOF" (clock fonts)
     let c ← expect "WM close waits for final reply" (shutdown fonts)
-    let d ← expect "tap time across paints, wrap, slop and host authority" (taps fonts)
-    return a+b+c+d
+    let d ← expect "tap time across paints, wrap, slop and host authority" (taps fonts false)
+    let e ← expect "a button acts after any time and movement" (taps fonts true)
+    return a+b+c+d+e
 
 end Tests.X11.Backend

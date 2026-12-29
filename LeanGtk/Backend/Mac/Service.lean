@@ -14,16 +14,21 @@ menu and observer and discard queued callbacks before the next window.
 -/
 namespace LeanGtk.Mac.Service
 
-/-- Build the keyboard and menu table together for each published model.
-With no menu, the application's configured routing policy is untouched.
-Appearance is independent and opt-in. -/
+/-- What the macOS driver does for the program besides the window. Each service is off unless the
+program sets it here. -/
 structure Config (σ μ : Type) where
+  /-- The commands of the menu bar with their shortcuts, built together for each published model. With no menu,
+  the application's configured routing policy is untouched. -/
   menu : Option (σ → MenuCommands.Table μ) := none
+  /-- The heading in the menu bar for the key of a group in `menu`. -/
   title : String → String := id
+  /-- Follow the settings of macOS for dark mode, contrast, reduced motion and text size. -/
   appearance : Bool := false
   /-- Publish installed accessibility nodes and accept their checked actions. -/
   accessibility : Bool := false
-  /-- Permit explicit command-driven clipboard reads and authorized writes. -/
+  /-- Open the clipboard to the program: for copy, cut and paste in text fields, and for
+  `Cmd.clipboardRead` and `Cmd.clipboardWrite`. A write still needs a recent user action. When this is off, each
+  of them is refused and counted in `Stats.refused`, and a cut still deletes the text in its field. -/
   pasteboard : Bool := false
   /-- Opt into panels by mapping validated results to application messages. -/
   panel : Option (Panels.Completion → μ) := none

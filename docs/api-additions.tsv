@@ -14527,3 +14527,5 @@ LeanGtk.Spec.Security.PresentedInput	LeanGtk.Spec.scoped_publication_witness
 LeanGtk.Spec.Security.PresentedInput	LeanGtk.Spec.scoped_secure_press_reachable
 LeanGtk.Spec.Security.PresentedInput	LeanGtk.Spec.scoped_secure_release_reachable
 LeanGtk.Spec.Stability.X11SettingsReaders	LeanGtk.Spec.scoped_randr_monitor_reachable
+LeanGtk.Event.Grab	LeanGtk.Grab.control
+LeanGtk.Event.Grab	LeanGtk.Grab.control_tap

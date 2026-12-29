@@ -1,6 +1,13 @@
 import LeanGtk.App.ControlState
-import LeanGtk.Widgets.Button
+import LeanGtk.Test.Harness
 import LeanGtk.Tree.Paint
+import LeanGtk.View.Builder
+import LeanGtk.View.Gesture
+import LeanGtk.View.Modifiers
+import LeanGtk.Widgets.Button
+import LeanGtk.Widgets.List
+import LeanGtk.Widgets.Picker
+import LeanGtk.Widgets.Toggle
 import Tests.Kit.Suite
 
 /-! # Built-in button styles, names, input and painting (Plan.md §4.9, §5.5) -/
@@ -75,6 +82,89 @@ private def disabled (fonts : LayoutFonts Limits.default) : Bool := Id.run do
   return (hitTest t ⟨10,10⟩).isNone && (Focus.Scope.ofTree t).order.isEmpty &&
     (a.render clip dst).bytes == (b.render clip dst).bytes && input.resolve t.id t.style.disabled == {disabled := true}
 
+/-- One control of each sort and a view with a tap handler. The window shows which of them acted. -/
+private def board : Program (List String) String Empty Unit where
+  init := ([],[])
+  update msg log := (log ++ [msg],[])
+  scene log := Window "Board" (VStack (alignment := .leading) (spacing := 6) do
+    Text s!"heard {" ".intercalate log}"
+    LeanGtk.Button "Show the moon" "button"
+    Toggle "Fade in slowly" ⟨false,fun _ => "switch"⟩
+    Checkbox "Normalize it" ⟨false,fun _ => "box"⟩
+    Picker "Format" ⟨1,fun _ => "segment"⟩ #[(1,"Free Lossless"),(2,"Uncompressed")] (style := .segmented)
+    Text "A text to tap" |>.onTap "view"
+    ListView.selectable #["Day train","Night ferry"] id ⟨"Day train",fun _ => "row"⟩ id)
+
+/-- Press inside a control, let time pass, move to these places and release at the last one. The places
+are relative to the press. Then compare what the program heard. -/
+private def press (q : Query) (held : Duration) (path : List Point) (heard : String)
+    (button : UInt8 := 1) : UITest Unit := do
+  let app ← launch board
+  let r := (← app.find q).frame
+  let start : Point := ⟨r.x0 + 6,r.y0 + 6⟩
+  app.event (.pointer {action := .enter,position := start})
+  app.event (.pointer {action := .down button,position := start})
+  app.advance held
+  for d in path do app.event (.pointer {action := .move,position := start + d})
+  app.event (.pointer {action := .up button,position := start + path.getLast?.getD ⟨0,0⟩})
+  app.expect (.text s!"heard {heard}")
+
+/-- A control acts on every release over it: after a second, 20 pixels further, and after the pointer was
+outside. It does nothing if the release is outside. -/
+private def clicks (name heard : String) : List (String × UITest Unit) :=
+  let q := Query.button name
+  [("held for a second",press q 1000000000 [] heard),
+   ("moved inside",press q 10000000 [⟨20,0⟩] heard),
+   ("held and moved inside",press q 1000000000 [⟨20,4⟩] heard),
+   ("outside and back",press q 10000000 [⟨0,-300⟩,⟨20,0⟩] heard),
+   ("released outside",press q 10000000 [⟨0,-300⟩] ""),
+   ("another button of the mouse",press q 10000000 [] "" (button := 3))].map fun (what,t) =>
+    (s!"{name}: {what}",t)
+
+/-- A view that is no control keeps the limits of the tap gesture. -/
+private def taps : List (String × UITest Unit) :=
+  let q := Query.text "A text to tap"
+  [("250 ms and 8 pixels",press q 250000000 [⟨8,0⟩] "view"),("251 ms",press q 251000000 [] ""),
+   ("9 pixels",press q 10000000 [⟨9,0⟩] ""),("9 pixels and back",press q 10000000 [⟨9,0⟩,⟨0,0⟩] "")]
+
+/-- A press on one button that ends over another one. -/
+private def crossed : UITest Unit := do
+  let app ← launch board
+  let place (name : String) : UITest Point := do
+    let r := (← app.find (.button name)).frame
+    return ⟨r.x0 + 6,r.y0 + 6⟩
+  let start ← place "Show the moon"
+  let stop ← place "Fade in slowly"
+  app.event (.pointer {action := .enter,position := start})
+  app.event (.pointer {action := .down 1,position := start})
+  app.event (.pointer {action := .move,position := stop})
+  app.event (.pointer {action := .up 1,position := stop})
+  app.expect (.text "heard ")
+
+/-- A drag that begins on a button takes the press, also if it ends over the button. -/
+private def dragged : UITest Unit := do
+  let view := (LeanGtk.Button "Show the moon" "button").gesture
+    {changed := fun _ => "drag",ended := some fun _ => "drop"}
+  let app ← launch {board with scene := fun log => Window "Board" (VStack do
+    Text s!"heard {" ".intercalate log}"
+    view)}
+  let r := (← app.find (.button "Show the moon")).frame
+  let start : Point := ⟨r.x0 + 6,r.y0 + 6⟩
+  app.event (.pointer {action := .enter,position := start})
+  app.event (.pointer {action := .down 1,position := start})
+  app.event (.pointer {action := .move,position := start + ⟨30,0⟩})
+  app.event (.pointer {action := .up 1,position := start + ⟨30,0⟩})
+  app.expect (.text "heard drag drop")
+  app.tap (.button "Show the moon")
+  app.expect (.text "heard drag drop button")
+
+private def scripts (fonts : LayoutFonts Limits.default) (tests : List (String × UITest Unit)) : IO Nat := do
+  let mut failures := 0
+  for (what,test) in tests do
+    if let .error e := UITest.run {fonts,width := 320,height := 360} test then
+      failures := failures + (← expect s!"{what}: {e}" false)
+  return failures
+
 /-- Exercise the real control layout, dispatch and vector icon paint paths. -/
 def suite : Suite where
   name := "widgets.button"
@@ -86,6 +176,9 @@ def suite : Suite where
     let b ← expect "names, touch targets and keyboard" (family fonts)
     let c ← expect "focus ring, press tint and icon pixels" (paint fonts)
     let d ← expect "disabled interaction and paint" (disabled fonts)
-    return a+b+c+d
+    let e ← scripts fonts ([("Show the moon","button"),("Fade in slowly","switch"),("Normalize it","box"),
+      ("Uncompressed","segment"),("Night ferry","row")].flatMap fun (name,heard) => clicks name heard)
+    let f ← scripts fonts ([("released over another button",crossed),("a drag",dragged)] ++ taps)
+    return a+b+c+d+e+f
 
 end Tests.Widgets.Button

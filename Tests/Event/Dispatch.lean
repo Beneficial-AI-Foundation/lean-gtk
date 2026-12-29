@@ -10,17 +10,17 @@ open LeanGtk
 private abbrev Ctx := Grab.Context Nat .default
 private abbrev Tree := LaidOut Nat .default
 
-private def leaf (id : Nat) : Node Nat :=
-  { kind := .button, handlers := { onTap := some id, onHover := some fun b =>
+private def leaf (id : Nat) (kind : NodeKind := .button) : Node Nat :=
+  { kind, handlers := { onTap := some id, onHover := some fun b =>
       if b then 10 + id else 20 + id } }
 
 private def placed (r : Retained Nat) (x : Len) : Tree :=
   { source := r, env := {}, style := {}, origin := ⟨x,0⟩, box := {size := ⟨10,10⟩}
     paragraph := none, textOrigin := ⟨x,0⟩, clip := none, children := #[] }
 
-private def context (prior : Lifecycle.Session Nat := Lifecycle.empty) (first : Nat := 1) :
-    Ctx :=
-  let root := build (Node.group #[leaf first,leaf 2])
+private def context (prior : Lifecycle.Session Nat := Lifecycle.empty) (first : Nat := 1)
+    (kind : NodeKind := .button) : Ctx :=
+  let root := build (Node.group #[leaf first kind,leaf 2])
   let children := root.children.mapIdx fun i r => placed r (if i == 0 then 0 else 10)
   { session := (Lifecycle.step prior (some root)).1
     root := { placed root 0 with children, box.size := ⟨20,10⟩ } }
@@ -66,9 +66,17 @@ private def gestures (ctx : Ctx) : Bool := Id.run do
   return a.recipient.owner == m.recipient.owner && a.recipient.owner == c.recipient.owner &&
     a.recipient.owner == u.recipient.owner && a.recipient.owner == canceled.recipient.owner &&
     dup.deliveries.isEmpty && chord.state.isSome && up.messages == [1] && up.state.isNone &&
-    late.messages.isEmpty && away.messages.isEmpty && away.state.isNone && back.messages.isEmpty &&
+    late.messages == [1] && away.messages.isEmpty && away.state.isNone && back.messages == [1] &&
     canceled.signal == .cancel 1 && lost.messages.isEmpty && lost.state.isNone &&
     down.close.state.isNone && down.close.deliveries.map (·.signal) == [a.signal,.cancel 1]
+
+/-- A view that is no control has the tap gesture, with its limits of 250 ms and 8 pixels. -/
+private def limits (ctx : Ctx) : Bool := Id.run do
+  let taps := fun (time : Nat) (far stop : Len) =>
+    let (v,down) := Grab.raw ctx {} none 0 (raw (.down 1) 0)
+    let (v,move) := Grab.raw ctx v down.state 1 (raw .move far)
+    (Grab.raw ctx v move.state time (raw (.up 1) stop)).2.messages == [1]
+  return taps 250000000 8 8 && !taps 250000001 0 0 && !taps 2 9 9 && !taps 2 9 0
 
 private def repairs (ctx : Ctx) : Bool := Id.run do
   let (v,b) := Grab.raw ctx {} none 0 (raw (.down 1))
@@ -99,9 +107,10 @@ def suite : Suite where
   run := do
     let ctx : Ctx := context
     let a ← expect "capture, bubble and stop" (phases ctx)
-    let b ← expect "paired release, chords, slop, timing and reset" (gestures ctx)
+    let b ← expect "paired release, chords, late and returning clicks, reset" (gestures ctx)
+    let l ← expect "limits of a tap on a view" (limits (context (kind := .image)))
     let c ← expect "lifetime loss, disabled ancestor and current handlers" (repairs ctx)
     let d ← expect "hover transitions" (hover ctx)
-    return a + b + c + d
+    return a + b + l + c + d
 
 end Tests.Event.Dispatch

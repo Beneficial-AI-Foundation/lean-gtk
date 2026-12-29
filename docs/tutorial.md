@@ -113,9 +113,13 @@ def view (_ : Unit) : View (Update Unit) :=
 def main : IO UInt32 := do
   let fonts ← Driver.startupFonts none
   let stats ← Driver.Mac.run (App.simple () view "Notebook")
-    {backend := {fonts}, size := ⟨420,480⟩}
-  return stats.code
+    {backend := {fonts}, size := ⟨420,480⟩} (services := {pasteboard := true})
+  IO.Process.exit stats.code.toUInt8
 ```
+
+`services` says what the driver may do for the program besides the window. Nothing in it is on by itself.
+`pasteboard` opens the clipboard, which copy, cut and paste need in the text fields of the later steps. The
+other settings are in [`Mac.Service.Config`](api/driver.md#macserviceconfig).
 
 AppKit wants to own the main thread, so `lake build` cannot link this program. A script does it.
 It needs Apple's command line tools. Run it from the `lean-gtk` folder:
@@ -128,7 +132,8 @@ scripts/macos-lean.sh --driver ../notebook/Mac.lean ../notebook/hello
 
 The script compiles one file, and that file can import only this library. To run a later step on
 a Mac, put its code and the `main` above into one file, with `program` instead of
-`(App.simple () view "Notebook")`. The macOS driver opens one window.
+`(App.simple () view "Notebook")`. The macOS driver opens one window. Step 2 says why `main` ends
+with `IO.Process.exit`.
 
 If you only want to follow along, you can skip the window. Step 7 runs the program without a
 display, with the same commands on Linux, macOS and Windows.
@@ -191,13 +196,17 @@ and end the file with a new `main`. It stays the same until step 6:
 
 <!-- project: step-main -->
 ```lean
-def main : IO UInt32 := App.run program {size := ⟨420,480⟩}
+def main : IO UInt32 := do
+  let code ← App.run program {size := ⟨420,480⟩}
+  IO.Process.exit code.toUInt8
 ```
 
 * `Model` holds all the state. The view is computed from it, so the text below the field is
   always right for the current draft. You never update a label yourself.
 * `VStack` puts its children below each other. The children are the lines of its `do` block, and
   you can use `if` and `match` there.
+* `App.run` returns when the window is closed, and `IO.Process.exit` then ends the program at once.
+  Work in the background, which step 4 adds, would otherwise keep it running.
 * `bind% m.draft` connects the field with one part of the state. It says how to read the draft
   and how to replace it.
 * A button takes what should happen on a click. Here that is a function from the old state to the
@@ -280,8 +289,8 @@ def program : Program Model Msg Empty Unit where
 
 * `⟨m.draft, .edit⟩` is a binding written out: the current text, and the message to send for a
   new one.
-* Copy, cut, paste and undo work in the field without any code. A pasted text reaches the program like a typed one, through
-  `.edit`.
+* Copy, cut, paste and undo work in the field without any code. Only on macOS does `main` have to open the clipboard, as
+  [the one of step 1](#on-macos) does. A pasted text reaches the program like a typed one, through `.edit`.
 * `ForEach` makes a row for every entry. Its second argument gives each entry a key. The key
   tells the library which row is which when the list changes, so it must be different for every
   entry. That is why the state counts with `next`.
@@ -361,7 +370,8 @@ def update : Msg → Model → Model × List (Cmd Msg Empty)
 
 `.task` runs a function in the background. Its result is a message, and that message comes back to
 `update` like a click does. If the user removed the entry in the meantime, no entry has that `id`,
-and the late answer changes nothing.
+and the late answer changes nothing. Nothing can stop a task that runs. That is why `main` ends with
+`IO.Process.exit`: a `main` that just returns waits for the task after the window is gone.
 
 The row shows the result:
 
@@ -557,7 +567,9 @@ import LeanGtk
 import Notebook
 open LeanGtk
 
-def main : IO UInt32 := App.run Notebook.program {size := ⟨420,480⟩}
+def main : IO UInt32 := do
+  let code ← App.run Notebook.program {size := ⟨420,480⟩}
+  IO.Process.exit code.toUInt8
 ```
 
 One thing is left as it is: a result that is too long for its row is cut off.
