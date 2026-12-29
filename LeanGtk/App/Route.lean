@@ -560,6 +560,8 @@ private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
       | some value => EventDispatch.emissions (EventDispatch.run t (.changed value) cfg.handler)
     return (consumed,{state := {s with multiline := entries},emissions})
 
+-- A secret is one word for the keys that go from word to word. The caret would otherwise stop at the
+-- words of the secret, and everybody sees the caret (docs/login-observer.md).
 private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (TextInput lim)) :=
   let m := k.modifiers
   let command := m.control || m.meta
@@ -577,8 +579,11 @@ private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (Tex
       else none
     | .backspace => some (input.edit .deleteBackward)
     | .delete => some (input.edit .deleteForward)
-    | .left => some (input.edit (.move (if command then .word else .cluster) .backward m.shift))
-    | .right => some (input.edit (.move (if command then .word else .cluster) .forward m.shift))
+    | .left => if command && input.secret then some (input.edit (.select (if m.shift then b.anchor else 0) 0))
+      else some (input.edit (.move (if command then .word else .cluster) .backward m.shift))
+    | .right => if command && input.secret then
+        some (input.edit (.select (if m.shift then b.anchor else b.length) b.length))
+      else some (input.edit (.move (if command then .word else .cluster) .forward m.shift))
     | .up => some (input.edit (.move .line .backward m.shift))
     | .down => some (input.edit (.move .line .forward m.shift))
     | .home => some (input.edit (.select (if m.shift then b.anchor else 0) 0))
@@ -626,7 +631,10 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
   match Shortcut.route cfg.shortcuts (scopes t) text widget k with
   | none =>
     match t with
-    | some n => {state := scroll s n (Scroll.key · k)}
+    | some n =>
+      -- Space is text in a field, whether secret or not. Its text event comes on its own.
+      if k.logical == .space && (s.editor.isSome || (activeEditor s).isSome) then {state := s}
+      else {state := scroll s n (Scroll.key · k)}
     | none => {state := s}
   | some d =>
     match d.consumer with

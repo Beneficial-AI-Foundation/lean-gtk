@@ -1,0 +1,229 @@
+# Who learns what about a password
+
+This is the specification for [section 4](../review/PLAN.md#4-password-confidentiality) of the verification
+campaign (X-6, C-5). It was written before the proofs. It says what an observer of a sign-in program sees,
+what he may learn from it, and which of this is proved, tested or open. The program is
+[App/Login.lean](../LeanGtk/App/Login.lean). The tests are in [Tests/App/Login.lean](../Tests/App/Login.lean).
+
+**The claim that the milestone aims at:**
+
+> Somebody who sees everything on the list below learns after every input how many characters the password
+> field shows and where the caret stands. He learns the number, order and kind of the inputs, and whether the
+> check accepted the password. He does not learn which characters were typed.
+
+This is **not yet proved** for a whole run. Two leaks (L3 and L4 below) must be repaired first.
+
+## Leaks found
+
+Each has a test in the suite `app.login.channels`. An open one has the word OPEN in the name of its test.
+
+| | What was visible | State |
+|---|---|---|
+| L1 | Control with an arrow key stopped at the words of the password. The caret showed where letters end and punctuation or spaces begin. | Repaired in `Route.editKey`: for a secret these keys go to its beginning and end. |
+| L2 | A typed space scrolled the page if the field was inside a `ScrollView`. This showed the place of each space, and the field could lose the keyboard. Ordinary fields had the same fault. | Repaired in `Route.keys`: Space never scrolls while a field has the keyboard. |
+| L3 | An edit that leaves the text as it was sends no message to the program, and only one window is drawn instead of all. Whoever may type can select one character of a saved password, type a guess and see whether it was right. So a password can be read one character after the other. | **Open.** Proposal below. |
+| L4 | The limit of a text counts bytes. Of two passwords with equally many characters one may fit and the other not. The error names the exact number of bytes. An error of typed text also ends a native driver; one of a paste is only counted, and Wayland keeps the first in `Stats.refusal`. | **Open**, belongs to 4b.edit. The default limit is 16 MiB, so it needs a very long input. |
+
+Not a leak of the field, but a trap for programs:
+
+* **An empty text is not a cleared field.** If the user deletes everything and the program then sets the text to
+  "", the editor stays, and Control+Z brings the password back. A program must give the field a new identity
+  (`.id`). `Login.Public.field` does this.
+* **The bullets have a limit too.** A bullet takes three bytes. A password of simple letters with more than a third of
+  the limit is accepted by the editor, but its picture is refused, and this error ends a native driver. It depends on
+  the number of characters alone, so it tells nothing secret.
+* **A shortcut on a plain letter** works while a password field has the keyboard, so its effect shows the letter.
+  The sign-in program has no shortcuts. The same holds for `Sub.rawKeys` and `Sub.activated`.
+
+**Proposal for L3.** For a secret editor let every successful insertion, deletion, undo or redo send the message,
+also when the text is the same. The router then has to tell these from movements of the caret, for example with a
+flag beside the result in `Route.changed` and `Route.pasted`. This changes what programs receive, so it is a
+decision of its own. A program cannot repair it, because it gets no message.
+
+**Proposal for L4.** For a secret editor (a) report a fixed error without the number, (b) treat a refused text event
+like a refused paste, so that it does not end the driver, and (c) refuse by a public number of characters before the
+byte limit is reached. No limit on characters alone implies a limit on bytes, because one character may have any
+number of combining marks. So a small rest remains: the relation of 4b has to assume the same class of success, or
+the field has to refuse characters above a fixed size.
+
+## What is public
+
+| Public | Why |
+|---|---|
+| The number of characters shown, after every input | The field draws one bullet for each. A character is an extended grapheme cluster. |
+| Caret and selection, counted in characters | They are drawn. |
+| How an edit changes the number | An accent typed after its letter adds no bullet. Deleting what stands between two halves of a flag joins them. So an observer who sees the inputs can tell that there **was** a combining mark. This is part of "the number after every input" and is not hidden. |
+| The number, order and kind of the inputs | Every input is a turn of the runtime. Shift and a dead key are inputs of their own, so somebody who counts turns learns where a capital letter was typed. Somebody who sees only the screen does not. |
+| Copy, cut and paste keys, and that a paste arrived | The request for a paste goes to the display server. |
+| The answer of the check, once for each attempt | This is the purpose of the program. Each answer also excludes or confirms one password. |
+| That an edit was refused | See L4. It must not depend on more than the number of characters. |
+
+**Secret:** the characters, their byte lengths, their widths and directions, their classes (letter, digit, space),
+whether two of them are equal, and whether the password equals an earlier one.
+
+## The channels
+
+"Equal" means: equal in two related runs. "Absent" means: does not occur with `Login.profile`. "Trusted" means:
+holds the secret, and must be shown to reach none of the other lines.
+
+### Inside the process
+
+| Channel | Where | What of the secret it has today | Rule and evidence |
+|---|---|---|---|
+| Messages (`text.set`) | `SecureField`, `Route.changed`, `Route.pasted`, `Windows.Output.processed` | The whole text. In general a program can send it anywhere (`review/Boundary.lean`). | Trusted. `Login.Msg.typed` wraps it as `Secret`. The **number** of messages reaches the loops (X11 asks whether `processed` is empty): equal, **open** through L3. On Wayland `Config.controls` gives the messages to a function of the host. The host of this program must leave it out. |
+| Model | `Login.Model.secret` | The whole text | Trusted. `Login.step_public`: the public part depends on it only through the check. |
+| Retained view | `Handlers.secretInput`, a function in `State.tree`, `Route.State.root`, `State.declared` | The whole text | Trusted. All other properties are masked: `secret_values`, `Secret.field_props`. |
+| Editor and undo history | `Route.State.editor` | Every former text, up to `Limits.undo` steps | Trusted. Every command records a step, also one that changes nothing, so the number of steps is public. It goes when the field loses the keyboard or its identity. |
+| Composition and dead keys | `TextInput.composition`, `Editor.compose` | Unfinished text. No field of one line draws it. | Trusted. Preedit is not in the picture, so its length is not visible either. |
+| Pressed keys | `Route.State.stream` | The key that is held now | Trusted. It goes with the release. |
+| Validated events | `Windows.Output.events` | Keys and texts | Trusted: the loops of the four backends do not read it. 4a.observe has to state this. |
+| Rest of an input | `Machine.todo`, message queue | Messages with the text | Trusted, empty after the last turn of an input. |
+| Logical histories | `Windows.History`, `X11/History` | Everything | Exist in proofs only. No production code writes them. |
+| Selection by pointer | `Route.cursor` | Nothing: it uses the bullets | Equal |
+| Caches of text, layout and layers, the last picture | `Runtime.Cache`, `Text/Fast`, `Graphics/Fast` | Nothing: their keys are masked text and display lists | Equal, follows from equal views |
+
+### Out of a turn
+
+| Channel | Where | What of the secret it shows today | Rule and evidence |
+|---|---|---|---|
+| Whole pictures | `Frame.present` | The number of characters | Equal. `secret_fields` for the field alone. The whole window with other controls: 4b.frame. |
+| Partial pictures | `Presentation.present`, `Graphics/Damage` | The changed rectangle, from two display lists | Equal, since both lists are. Tested. |
+| Which windows are drawn | `Output.frames` | L3 | **Open** |
+| Titles and window options | `Frame.title`, `Frame.options` | Nothing in this program | Equal. The title depends on `Public` alone. |
+| Windows added and removed | `Output.added`, `Output.removed` | Nothing | Equal |
+| Pointer shape | `Output.pointers` | Nothing. It is the text beam over the whole field. | Equal |
+| Focus | `Frame.focus` | Was L2 | Equal |
+| Default accessibility | `A11y.derive` | One bullet for each character | Equal. `secret_fields`, `secret_values`. |
+| Configured accessibility | `accessibilityLabel`, `accessibilityValue`, focus and protection policy | An own value is ignored for this role (`secure_value`). An own label is public text of the program. | Equal. `State.accessibility` uses the configured policy, `secret_fields` only the default one: 4b.frame. |
+| Bridges for screen readers | AT-SPI, AppKit, UIA | Bullets. AT-SPI gives no caret and no selection for this role and refuses a value that is not bullets. | Equal, as functions of the tree. Only reviewed, not proved. |
+| Errors | `Output.errors`, `Output.failures` | L4 | **Open** |
+| Refusals and denied receipts | `Output.refused`, `Output.records` | L4 for a paste. A denied command carries its class and no text (`Restricted.denial`). | Equal, **open** through L4 |
+| Diagnostics | `SecureField.debug`, `Stats.refusal` | Bullets; L4 | Equal, **open** through L4. There is no log of events. |
+| Frame requests, timers, wake times | `Output.plan` | Nothing in this program: it has no subscription and no animation | Equal |
+| Number of turns | `resume` until not busy | The number of messages, so L3 | Equal, **open** through L3 |
+| Termination | `Output.exit`, first failure | L4 | Equal, **open** through L4 |
+
+### Requests to the outside
+
+| Channel | Rule for `Login.profile` | Evidence |
+|---|---|---|
+| Write to the clipboard | Absent, for two reasons | `field_copy_secret`, `secret_copy`; class not granted |
+| Primary selection | Absent. No code of the runtime offers it for a selection in a field. | Review; the class would be the same |
+| Paste | Public request. The answer is a secret input. | `field_paste_private`, `field_paste_once`, `profile_paste_input`, `profile_paste_completion` |
+| Read by the program | Absent | Class not granted; `profile_clipboard_callback` |
+| Drag, URI, notification, dialog, announcement | Absent | Class not granted; `profile_resume_allowed`, `x11_profile_prefix_allowed` |
+| Application effects, tasks, files, sound | Absent: the type of effects is `Empty`, and tasks are not granted | The same statements, and the types |
+| Commands of the program | Absent: `update` returns no command | By definition of `Login.program`. A statement like `hello_no_commands` is missing. |
+| Input methods | A secret editor is not offered to one | `mac_input_public`, `win_input_public`, `ibus_adapter_checked`. The Wayland backend has no input method. |
+
+## The secret inputs
+
+| Input | May differ in related runs | Must be the same |
+|---|---|---|
+| `text (.commit _)` | the text | the window |
+| `text (.preedit _ _)`, `text (.replace _ _)` | text and cursor | the window |
+| `key` of a character or of Space, without Control, Alt or Meta | the character, the physical key, Shift as a modifier | press or release, repeat, the part in a dead-key sequence |
+| `pasted` | the text | window and ticket |
+| `assist` with a new value for the field | the value | the request |
+| everything else | nothing | everything |
+
+This holds **only while the password field has the keyboard**. On a button, Space presses and "x" does not. So the
+relation on inputs needs the public state. An input for any other view has to be the same in both runs.
+
+The validator remembers which physical keys are held, and treats a second press of a held key in another way than a
+press of a new one. So the physical keys of the two runs have to correspond one to one while they are held.
+
+## What section 4 can claim, and what it cannot
+
+**Section 4** is about a trusted program: it is the verified one, and the runtime and the driver run it as it is
+written. It shows that this program and the toolkit have no channel that depends on the characters.
+
+**Section 5** is needed for a program that is not trusted. `SecureField` gives the text to its program. Nothing here
+keeps a program from sending it away, and `Login.Secret` does not do so either: a private constructor is a help for
+the reader, not a boundary.
+
+**Excluded, whatever is proved:**
+
+* Physical time: how long a turn takes, and when keys are pressed. The time between keys is known to say something
+  about them. The model has only the times that the host gives.
+* The content of memory, swap space and core dumps. "Forgotten" means that no value of the state holds the text.
+  Lean does not overwrite memory that it frees.
+* The input pipeline of the system. On X11 every client can watch the keyboard and read the clipboard. A compositor
+  sees all keys.
+* An input method or a screen reader that is not trusted and sees keys in another way.
+* The clipboard before the paste, and its history.
+* The check itself. It gets the text. Its time and its own effects are its own matter.
+* Somebody who looks at the keyboard.
+
+## What exists and what is missing
+
+| Part | Has | Missing |
+|---|---|---|
+| One field, one picture | `secret_fields`, `secret_values` | the configured accessibility, other controls beside it |
+| No copy | `secret_copy`, `field_copy_secret`, `scoped_copy_secret` | – |
+| Requests by class | `profile_*`, `launch_handoff_allowed` | an instance for `Login.program` |
+| One update | `Login.step_public`, `forgets`, `signOut_forgets` | – |
+| The editor in two runs | – | equal caret, count and success for related edits (4b.edit) |
+| One turn of the runtime | – | `login_public_step` |
+| A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
+
+After sign-out the **model** is that of a program that never had a password, up to the number of the field
+(`signOut_forgets`). The **state of the runtime** is not equal to one that never had it: identities, the serial
+numbers of user actions and the clock have moved on. These are public. The test takes every text that can still be
+reached through views, editor and history, and finds none.
+
+## Proposed types
+
+```lean
+/-- Everything that leaves one entry of a history, except the lines "trusted" above. -/
+structure LoginObserver where
+  processed : Nat                                    -- how many messages, not which
+  frames : Array Windows.Frame                       -- pictures, titles, options, focus
+  trees : List (Owner × Option A11y.Tree)            -- with the configured policy
+  records : List (Owner × Option Capability × Option Error)
+  slot : Option (Owner × Option Capability)          -- the request in the clipboard slot
+  cancelled : Array (Owner × TaskId)
+  added : List Owner
+  removed : List Owner
+  pointers : List (Owner × PointerShape)
+  errors : Array Error
+  refused : Array Error
+  plan : Scheduler.Plan
+  exit : Option UInt32
+  busy : Bool                                        -- another turn follows
+
+def observe : Windows.History.Entry Model Msg Empty Unit lim → LoginObserver
+
+/-- What an edit does to the visible part of a text. Defined with `TextBuffer.apply`, so it speaks about
+the reference editor and not about an output of the runtime. -/
+structure Shape where
+  count : Nat
+  anchor : Nat
+  caret : Nat
+  fits : Bool
+
+/-- The inputs of the table above. The first argument says whether the password field has the keyboard. -/
+inductive Input.Related : Bool → Windows.Input Msg Unit → Windows.Input Msg Unit → Prop
+
+/-- Equal public parts, and equal shapes of the editors and of all steps of their undo histories. -/
+structure Related (m n : Windows.Machine Model Msg Empty Unit lim) : Prop
+
+def login_public_step : Prop :=
+  -- related machines, related inputs, equal shapes of the edit, equal answers of the check:
+  -- both steps succeed or both fail with the same error, the observations are equal, and the
+  -- new machines are related. The same for `resume` and each host change.
+
+def login_public_trace : Prop :=
+  -- two values of `Windows.History.Run (some Login.profile) (Login.program account check)` with pairwise
+  -- related inputs and equal answers have `es.map observe = fs.map observe`.
+```
+
+* The relation assumes something about **inputs** (equal shapes), and nothing about outputs. For texts of printable
+  ASCII characters within the limit the shape depends on the lengths alone. This gives the example that
+  related and different inputs exist.
+* `Shape` has no field "the text has changed". It would make the proof possible today and would hide L3.
+* Titles and errors must stay in the observer as they are. A comparison of their number alone would miss L4.
+* `check` is the same function in both runs. The runs need equal answers at every `submit`, not equal passwords.
+* Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
+  is public.
+* The order is: repair L3 and L4, then 4a.observe, 4b, 4b.edit, 4b.frame, 4b.step, 4c.
