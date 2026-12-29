@@ -3250,6 +3250,9 @@ theorem Batch.accepted {b c : Batch} {seg : Segment} {n : UInt32}
 /-- The pending display batch, including its cursor and descriptor marks. -/
 def State.pending (s : State σ μ ε ρ τ δ lim) := s.batch
 
+/-- Attachment points in the remaining batch, in send order. -/
+def Batch.marks (b : Batch) := b.anchors
+
 /-- The concrete socket callback retains the installed result, including
 on a partial send. Only a positive count can start an incoming read. -/
 theorem State.sent_exact {seg : Segment} {n : UInt32} {sample : Instant}
@@ -3345,6 +3348,29 @@ inductive ResponseFault : Error → Prop where
   | decoder : ResponseFault (.protocol "Wayland transport" "decoder exhausted")
   | count : ResponseFault (.protocol "Wayland transport" "invalid send count")
 
+
+/-- Read identity independent of sink slots, readiness and queued closures. -/
+def State.readerView (s : State σ μ ε ρ τ δ lim) := (s.transfers.lastPipe,s.transfers.reading)
+
+/-- A paste callback can only take exactly the result of an ended read. -/
+def ReadSource (reading : Reading lim) : Call μ ρ → Prop
+  | .pasted result => reading = .ended result
+  | _ => True
+
+/-- A socket write starts the timer on a matching ancillary handoff only
+when at least one byte is accepted. -/
+def Reading.sent (r : Reading lim) (key : UInt64) (n : UInt32) (now : Instant) : Reading lim :=
+  if n = 0 then r
+  else match r with
+    | .asked own => if key == own then .flowing own (.start lim now) else r
+    | _ => r
+
+/-- Only an expired flowing reader can change during deadline handling. -/
+def Reading.expire (r : Reading lim) (now : Instant) : Reading lim :=
+  match r with
+  | .flowing _ data => if data.expired now then .ended (.error Transfer.late) else r
+  | _ => r
+
 /-- Exact local alternatives for a planned action. A transfer-only
 turn can forget sinks, but only opening a descriptor can append one.
 A write retains its actual response for projection by `plan_write`.
@@ -3352,16 +3378,25 @@ Callback failures retain the invocation that produced them. -/
 inductive Projection (s : State σ μ ε ρ τ δ lim) :
     Planned σ μ ε ρ τ δ lim → Result (State σ μ ε ρ τ δ lim) → Prop where
   | quiet {a} {t : State σ μ ε ρ τ δ lim} (pair : t.current = s.current) (batch : t.pending = s.pending)
-      (kept : t.transfers.writes.entries.Sublist s.transfers.writes.entries) :
+      (kept : t.transfers.writes.entries.Sublist s.transfers.writes.entries)
+      (view : t.readerView = s.readerView) :
       Projection s a (.ok t)
+  | expired {t : State σ μ ε ρ τ δ lim} (pair : t.current = s.current) (batch : t.pending = s.pending)
+      (kept : t.transfers.writes.entries.Sublist s.transfers.writes.entries)
+      (view : t.readerView = (s.transfers.lastPipe,s.transfers.reading.expire t.time)) :
+      Projection s (.advance (.ok t)) (.ok t)
+  | read {t : State σ μ ε ρ τ δ lim} {e key cap resume answer clock}
+      (ok : resume answer clock = .ok t) : Projection s (.pipeRead e key cap resume) (.ok t)
   | sent {t : State σ μ ε ρ τ δ lim} {e segment resume n sample}
       (ok : resume n sample = .ok t)
       (pair : t.current = s.current) (kept : t.transfers.writes = s.transfers.writes)
-      (range : s.pending.Valid → s.pending.Accepted t.pending segment n) :
+      (range : s.pending.Valid → s.pending.Accepted t.pending segment n ∧
+        t.readerView = (s.transfers.lastPipe,s.transfers.reading.sent segment.key n t.time)) :
       Projection s (.send e segment resume) (.ok t)
   | opened {t : State σ μ ε ρ τ δ lim} {e key resume slot sample payload}
       (ok : resume (.ok slot) sample = .ok t)
       (pair : t.current = s.current) (batch : t.pending = s.pending)
+      (view : t.readerView = s.readerView)
       (selected : s.program.descriptor = some (.sink payload))
       (fresh : key = s.transfers.lastSink + 1)
       (added : t.transfers.writes.entries = s.transfers.writes.entries ++
@@ -3371,6 +3406,8 @@ inductive Projection (s : State σ μ ε ρ τ δ lim) :
       (ok : resume answer clock = .ok t) : Projection s (.sinkWrite e key data offset length resume) (.ok t)
   | invoke {a op result} {u : State σ μ ε ρ τ δ lim} (pair : u.current = s.current)
       (kept : u.transfers.writes = s.transfers.writes)
+      (view : u.readerView = s.readerView) (closing : u.transfers.closing = s.transfers.closing)
+      (source : ReadSource s.transfers.reading op)
       (actual : Callback u op result) : Projection s a result
   | rejected {a why} : ResponseFault why → Projection s a (.error why)
 
@@ -3381,27 +3418,35 @@ private def Projects (s : State σ μ ε ρ τ δ lim) (a : Planned σ μ ε ρ 
 
 private theorem Projects.before {u : State σ μ ε ρ τ δ lim} (h : Projects u a)
     (pair : u.current = s.current) (batch : u.pending = s.pending)
-    (writes : u.transfers.writes = s.transfers.writes) (last : u.transfers.lastSink = s.transfers.lastSink) :
+    (writes : u.transfers.writes = s.transfers.writes) (last : u.transfers.lastSink = s.transfers.lastSink)
+    (view : u.readerView = s.readerView) (closing : u.transfers.closing = s.transfers.closing) :
     Projects s a := by
   have program : u.program = s.program := congrArg Prod.fst pair
+  obtain ⟨pipe,reading⟩ := Prod.mk.inj view
   intro d desk result answer
   cases h d desk result answer with
-  | quiet eq b subset => exact .quiet (eq.trans pair) (b.trans batch) (writes ▸ subset)
+  | quiet eq b subset v => exact .quiet (eq.trans pair) (b.trans batch) (writes ▸ subset) (v.trans view)
+  | expired eq b subset v =>
+    exact .expired (eq.trans pair) (b.trans batch) (writes ▸ subset) (by rw [← pipe,← reading]; exact v)
+  | read ok => exact .read ok
   | sent ok eq kept range =>
-    exact .sent ok (eq.trans pair) (kept.trans writes) (by rw [← batch]; exact range)
-  | opened ok eq b selected fresh added =>
-    exact .opened ok (eq.trans pair) (b.trans batch) (program ▸ selected)
+    exact .sent ok (eq.trans pair) (kept.trans writes) (by rw [← batch,← pipe,← reading]; exact range)
+  | opened ok eq b v selected fresh added =>
+    exact .opened ok (eq.trans pair) (b.trans batch) (v.trans view) (program ▸ selected)
       (by rw [← last]; exact fresh) (by rw [← writes,← program]; exact added)
   | wrote ok => exact .wrote ok
-  | invoke eq kept actual => exact .invoke (eq.trans pair) (kept.trans writes) actual
+  | invoke eq kept v close source actual =>
+    exact .invoke (eq.trans pair) (kept.trans writes) (v.trans view) (close.trans closing) (reading ▸ source) actual
   | rejected why => exact .rejected why
 
 private theorem project_step {u : State σ μ ε ρ τ δ lim} {i : HostInput μ ρ}
-    (pair : u.current = s.current) (writes : u.transfers.writes = s.transfers.writes) :
-    Projection s a (u.step i) := .invoke pair writes (.step i)
+    (pair : u.current = s.current) (writes : u.transfers.writes = s.transfers.writes)
+    (view : u.readerView = s.readerView) (closing : u.transfers.closing = s.transfers.closing) :
+    Projection s a (u.step i) := .invoke pair writes view closing (by trivial) (.step i)
 
 private theorem project_eof {u : State σ μ ε ρ τ δ lim}
-    (pair : u.current = s.current) (writes : u.transfers.writes = s.transfers.writes) :
+    (pair : u.current = s.current) (writes : u.transfers.writes = s.transfers.writes)
+    (view : u.readerView = s.readerView) (closing : u.transfers.closing = s.transfers.closing) :
     Projection s a u.eof := by
   simp only [State.eof,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
   split
@@ -3427,7 +3472,7 @@ private theorem project_poll (s : State σ μ ε ρ τ δ lim) {endpoint : δ}
   simp only [State.polled,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
   repeat' split
   all_goals first | (apply Projection.rejected; constructor) | (apply project_eof <;> rfl) |
-    exact .quiet rfl rfl (.refl _)
+    exact .quiet rfl rfl (.refl _) rfl
 
 private theorem project_recv (s : State σ μ ε ρ τ δ lim) {endpoint : δ} {cap : UInt32} :
     Projects s (.recv endpoint cap s.recv) := by
@@ -3437,7 +3482,7 @@ private theorem project_recv (s : State σ μ ε ρ τ δ lim) {endpoint : δ} {
     simp only [State.recv,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
     repeat' split
   all_goals first | (apply Projection.rejected; constructor) | (apply project_eof <;> rfl) |
-    exact .quiet rfl rfl (.refl _)
+    exact .quiet rfl rfl (.refl _) rfl
 
 private theorem project_idle (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (limits : List Instant) :
     Projects s (s.idle endpoint limits) := by
@@ -3445,18 +3490,18 @@ private theorem project_idle (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (
   split
   · rintro _ _ _ ⟨⟩; apply project_step <;> rfl
   split
-  · rintro _ _ _ ⟨⟩; exact .invoke rfl rfl (.paste _)
+  · rintro _ _ _ ⟨⟩; exact .invoke rfl rfl rfl rfl (by exact ‹s.transfers.reading = .ended _›) (.paste _)
   split
   · rintro _ _ _ ⟨⟩; apply project_step <;> rfl
   split
-  · rintro _ _ _ ⟨⟩; exact .invoke rfl rfl .again
+  · rintro _ _ _ ⟨⟩; exact .invoke rfl rfl rfl rfl (by trivial) .again
   split
   · rintro _ _ _ ⟨⟩; apply project_step <;> rfl
   split
   · rintro _ _ _ ⟨⟩
     rename_i yields
     obtain ⟨_,rfl⟩ := probe_yields yields
-    exact .quiet rfl rfl (.refl _)
+    exact .quiet rfl rfl (.refl _) rfl
   split
   · rintro _ _ _ ⟨⟩; exact project_clock _ _
   · exact project_poll _
@@ -3487,6 +3532,13 @@ private theorem drain_subset (x : Transfers lim) (key : UInt64) (now : Instant)
   | more next => exact absurd eq (ended _)
   | done | refused => exact List.filter_sublist
 
+private theorem drained_view (x : Transfers lim) (key : UInt64) (event : Transfer.Outgoing.Event)
+    (now : Instant) :
+    let u := (x.drained key event now).1
+    (u.lastPipe,u.reading) = (x.lastPipe,x.reading) := by
+  simp only [Transfers.drained]
+  split <;> rfl
+
 private theorem project_turn (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (place : Place) :
     Projects s (s.turn endpoint place) := by
   cases place with
@@ -3495,24 +3547,28 @@ private theorem project_turn (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (
     split
     · split
       · rintro _ _ _ ⟨⟩
-        exact .quiet rfl rfl (by simp only [State.poured,State.part,poured_keeps]; exact .refl _)
-      · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
-    · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+        rename_i answer clock
+        exact .read (answer := answer) (clock := clock) rfl
+      · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
+    · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
   | sink key =>
     simp only [State.turn]
     split
-    · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+    · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
     rename_i o found
     split
     · rintro _ _ _ ⟨⟩
       exact .quiet rfl rfl (drain_subset _ key _ _ found (.inl ⟨_,rfl⟩))
+        (drained_view s.transfers key _ _)
     split
     · rename_i empty
       rintro _ _ _ ⟨⟩
       exact .quiet rfl rfl (drain_subset s.transfers key (max s.now s.now) (.wrote 0) found (.inr ⟨rfl,by simpa using empty⟩))
+        (drained_view s.transfers key _ _)
     split
     · rintro _ _ _ ⟨⟩
       exact .quiet rfl rfl (drain_subset _ key _ _ found (.inl ⟨_,rfl⟩))
+        (drained_view s.transfers key _ _)
     · rintro _ _ _ ⟨⟩
       rename_i reply sample
       exact .wrote (answer := reply) (clock := sample) rfl
@@ -3526,24 +3582,27 @@ private theorem project_opened {e : δ} {payload : Clipboard.Payload lim}
     split at ok <;> cases ok
     (apply Projection.rejected; constructor)
   | ok u =>
-    obtain ⟨adv,batch,_⟩ := State.opened_exact ok
+    obtain ⟨adv,batch,_,_,_,post⟩ := State.opened_exact ok
+    have view : u.readerView = s.readerView := by
+      simp only [State.readerView,post,Transfers.opened]
+      split <;> rfl
     cases adv with
     | keep pair =>
       rcases (State.opened_grant ok).2 with ⟨added,_⟩ | ⟨kept,_⟩
-      · exact .opened ok pair batch selected rfl added
-      · exact .quiet pair batch (by rw [kept]; exact .refl _)
+      · exact .opened ok pair batch view selected rfl added
+      · exact .quiet pair batch (by rw [kept]; exact .refl _) view
 
 private theorem project_answer (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (payload : Clipboard.Payload lim)
     (selected : s.program.descriptor = some (.sink payload)) :
     Projects s (s.answer endpoint payload) := by
   unfold State.answer
   split
-  · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
   split
-  · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
   rintro _ _ _ ⟨⟩
   · exact project_opened selected _ _
-  · exact .quiet rfl rfl (.refl _)
+  · exact .quiet rfl rfl (.refl _) rfl
 
 
 
@@ -3561,7 +3620,14 @@ private theorem project_send (s : State σ μ ε ρ τ δ lim) {endpoint : δ} {
     all_goals cases condition
     (apply Projection.rejected; constructor)
   | ok u =>
-    refine .sent ok ?_ ?_ (fun valid => (State.sent_exact valid offer ok).2.1)
+    refine .sent ok ?_ ?_ ?_
+    case refine_3 =>
+      intro valid
+      obtain ⟨_,range,_,post⟩ := State.sent_exact valid offer ok
+      refine ⟨range,?_⟩
+      simp only [State.readerView,post,Reading.sent,Transfers.asked]
+      repeat' split
+      all_goals rfl
     all_goals
       simp only [State.sent,bind,Except.bind,pure,Except.pure] at ok
       split at ok <;> cases ok
@@ -3582,21 +3648,26 @@ private theorem expire_subset (x : Transfers lim) (now : Instant) :
 private theorem plan_projects {sample : Instant} (ok : s.plan sample = .ok a) : Projects s a := by
   let x := {s with now := max s.now sample}
   have prior {act : Planned σ μ ε ρ τ δ lim} (h : Projects x act) : Projects s act :=
-    h.before (s := s) rfl rfl rfl rfl
+    h.before (s := s) rfl rfl rfl rfl rfl rfl
   simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   split at ok
-  case h_2 => cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  case h_2 => cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
   split at ok; · cases ok
-  split at ok; · cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
-  split at ok; · cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  split at ok; · cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
+  split at ok; · cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
   split at ok
   · cases ok
     rintro _ _ _ ⟨⟩
-    exact .quiet rfl rfl (expire_subset s.transfers x.time)
+    refine .expired rfl rfl (expire_subset s.transfers x.time) ?_
+    change ((s.transfers.expire x.time).1.lastPipe,(s.transfers.expire x.time).1.reading) =
+      (s.transfers.lastPipe,s.transfers.reading.expire x.time)
+    simp only [Transfers.expire,Reading.expire]
+    repeat' split
+    all_goals rfl
   split at ok
   · cases ok
     rename_i place rest _
-    exact (project_turn {x with transfers.due := rest} _ _).before (s := s) rfl rfl rfl rfl
+    exact (project_turn {x with transfers.due := rest} _ _).before (s := s) rfl rfl rfl rfl rfl rfl
   split at ok
   · cases ok
     exact prior (project_recv x)
@@ -3611,26 +3682,26 @@ private theorem plan_projects {sample : Instant} (ok : s.plan sample = .ok a) : 
     rintro _ _ _ ⟨⟩
     rename_i yields
     obtain ⟨_,rfl⟩ := issue_yields issued yields
-    exact .quiet rfl rfl (.refl _)
+    exact .quiet rfl rfl (.refl _) rfl
   split at ok; · cases ok; rintro _ _ _ ⟨⟩
   split at ok
   · rename_i what wanted
     split at ok
     · cases ok
       rintro _ _ _ ⟨⟩
-      exact .invoke (u := x) rfl rfl .serve
+      exact .invoke (u := x) rfl rfl rfl rfl (by trivial) .serve
     split at ok
     · split at ok; · cases ok
       split at ok <;> cases ok
       · exact prior (project_poll x)
       · rintro _ _ _ ⟨⟩
-        exact .invoke (u := x) rfl rfl (.take _)
+        exact .invoke (u := x) rfl rfl rfl rfl (by trivial) (.take _)
     · split at ok <;> cases ok
       · exact prior (project_poll x)
       · split
         · rintro _ _ _ ⟨⟩
-          exact .invoke (u := x) rfl rfl (.take _)
-        · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+          exact .invoke (u := x) rfl rfl rfl rfl (by trivial) (.take _)
+        · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _) rfl
         · exact prior (project_answer x _ _ wanted)
   cases ok
   exact prior (project_idle x _ _)
