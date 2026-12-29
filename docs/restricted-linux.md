@@ -3,8 +3,12 @@
 This page specifies the sandbox for [9c](../review/PLAN.md#9-native-boundary). Row 9c.launch built it on 2026-12-29:
 [`c/lgtk_launch.c`](../c/lgtk_launch.c) is stage 1, [`c/lgtk_seal.c`](../c/lgtk_seal.c) is stage 2, and
 [`c/lgtk_seal.h`](../c/lgtk_seal.h) has the two filters. [`scripts/restricted-hello.sh`](../scripts/restricted-hello.sh)
-builds and starts it. [`scripts/test-restricted.sh`](../scripts/test-restricted.sh) attacks it (9c.test). The record of the
-exact configuration (9c.pin) is open. **Until that row is done, the answer to "Can this program open my camera?" stays "unknown".**
+builds and starts it. [`scripts/test-restricted.sh`](../scripts/test-restricted.sh) attacks it (9c.test). [`scripts/profile-evidence.py`](../scripts/profile-evidence.py)
+records the exact configuration and compares an installed set with that record (9c.pin).
+
+**Can this program open my camera?** "No, not by itself", for [a pinned installation](#a-pinned-installation) that
+`profile-evidence.py verify` accepts, and with the assumptions that it prints. **For everything else the answer is "unknown"**,
+also for a build in the checkout.
 
 The program is `sealed-hello`, the same greeting with the same profile as `restricted-hello`. `restricted-hello` itself is
 the ordinary program with fewer application requests, and has no sandbox.
@@ -16,7 +20,7 @@ the ordinary program with fewer application requests, and has no sandbox.
 
 The claim is about this process. What another program does for it through the X server is a separate question, see
 [the display connection](#what-the-display-connection-still-allows). The claim holds only if every mechanism of
-this page is present in the exact configuration that 9c.pin records. For everything else the answer is "unknown":
+this page is present in the exact configuration of [the evidence](#a-pinned-installation). For everything else the answer is "unknown":
 another architecture, kernel, C library, display server or program, a start without the launcher, `restricted-hello` and `demo-hello`.
 
 ## Threat model
@@ -443,17 +447,64 @@ the launcher and the seal.
 12. Mutations of the launcher, each found by a named test: no `close_range`, no `TSYNC`, no refusal of rings, a second
     filter that permits by default, one stage only, an ignored error of each step.
 
-## Identities for 9c.pin
+## A pinned installation
 
-* SHA-256 of the program, the launcher and its `lgtk_pins.h`, `ld-linux-aarch64.so.1` and the five libraries, and the interpreter and
-  `NEEDED` entries of the program.
-* The source revision, the Lean toolchain, the C compiler and its flags.
-* Both filters as the bytes that are given to the kernel, and the list of Landlock rules with rights and paths. A hash
-  of the source of the launcher is not enough, because the tables depend on the headers.
-* The arguments and the whole environment of the program, the number of the display and the path of the authority file,
-  **never its content or its hash**.
-* Architecture, kernel release, Landlock ABI and errata, seccomp actions, page size.
-* The X server with its version and its list of extensions, and whether it was private or shared.
-* The results of 9c.test with their controls, what was skipped, and the results of `scripts/sanitize.sh`.
+The answer is about files, so the files must stay what they are. In a checkout the user can write to them, and so can
+every program that the user starts. An installation therefore **belongs to root, with every folder above it, and
+nobody else can write to it**. The path is compiled into the launcher.
 
-A report is refused if one of the first five is missing or differs. Then the claim is "unknown" and not "partly true".
+```
+scripts/restricted-hello.sh --stage /opt/lean-gtk FOLDER     # as the user: build for that place
+sudo install -d -o root -g root -m 755 /opt/lean-gtk
+sudo install -o root -g root -m 755 FOLDER/launch FOLDER/sealed-hello /opt/lean-gtk/
+sudo install -o root -g root -m 644 FOLDER/lgtk_pins.h /opt/lean-gtk/
+python3 -I scripts/profile-evidence.py record /opt/lean-gtk EVIDENCE     # as the user: about four minutes
+python3 -I scripts/profile-evidence.py verify /opt/lean-gtk EVIDENCE     # as the user who will start it
+```
+
+`record` needs a clean checkout. It builds the set again and refuses one that differs. Then it runs
+`test-sealed-hello.sh` and `test-restricted.sh` on the installed files, and `sanitize.sh`, and writes nothing if one of
+them fails. EVIDENCE belongs outside the checkout, which would not be clean with it. An evidence file is JSON with a schema version:
+
+| Part | Content |
+|---|---|
+| `source`, `toolchain` | Commit, clean or not, Lean toolchain, C compiler, flags of the launcher |
+| `files` | Path and SHA-256 of launcher, pins header, program, loader and the five libraries, with the package of the last six |
+| `filters`, `configuration`, `policy` | Both filters as the bytes that the kernel gets, the start with its profile, the form of the arguments, the environment, and the SHA-256 of the policy |
+| `system` | Architecture, kernel, page size, Landlock ABI and errata, seccomp actions, the kernel options that explain a missing control, and whether a core file goes to a program |
+| `tests` | Counts and controls of each group, the list of attacks, which files were tested, calls without a control, both runs of `Seal.c`, each skip of `sanitize.sh` with its reason, and the X server with its extensions |
+
+It has no user name, home folder or machine name; `record` refuses to write one that has. The number of the display and the path
+of the authority file differ at each start, so only their form is recorded, and never the content of that file.
+
+`verify` compares each part with the files, this checkout and this system, and ends in one of three ways:
+
+| Exit | Meaning | Answer |
+|---|---|---|
+| 0 | Everything agrees, and only root can change the files | "No, not by itself", with the assumptions |
+| 3 | Everything agrees, but the set is **not pinned against its user**, for example under `.lake` | "unknown" |
+| 1 | Something is missing or differs. Each reason is named | "unknown", and not "partly true" |
+
+It refuses a missing control that the kernel options do not explain, and a skip that is not in the policy or not in the
+list. An update of the C library or the kernel is a refusal too, until somebody records again.
+
+**What is committed** is only the policy, [`restricted-policy.json`](restricted-policy.json): the filters, the
+Landlock rules, the configuration, the hashes of the files that make them, what the tests must have run, the permitted skips,
+and the answer with its assumptions. It is the same on every machine. After a change of one of these files somebody has to
+review it and run `profile-evidence.py policy`. The rules, tests and skips in it are written by hand. An evidence file is not
+committed, because its hashes belong to one build on one system.
+
+### What this does not cover
+
+* **An evidence file has no signature.** Whoever can write one can write a false one. It is worth as much as the way by which it came.
+* `verify` looks once. It cannot see a later change by root, or a start with another launcher.
+* A user who can become root without being asked, with `sudo` or through the group `docker`, can change the files, and so
+  can the programs of that user. `verify` does not look for this. Access lists that go beyond the mode are not read
+  either, but a list that lets somebody write shows as a writable group.
+* The X server of the user is not that of the tests. What programs do for an X11 client is
+  [a separate question](#what-the-display-connection-still-allows).
+* Only `aarch64` Linux was tested, on one machine.
+
+`scripts/test-profile-evidence.sh` plants one substitution of each kind and wants exactly its reason. The results of the
+tests in it are those of a real run, kept in `scripts/profile-evidence-fixtures/`. The accepted installation is a mock of
+the owners there. With `LGTK_EVIDENCE_ROOT=1` it is real: a folder of root in a private mount namespace, which needs `sudo`.
