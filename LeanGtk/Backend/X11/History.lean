@@ -1,4 +1,6 @@
 import LeanGtk.Backend.X11.Restricted
+import LeanGtk.App.HistoryLedger
+import LeanGtk.App.HistoryIssue
 
 /-! # X11 initialization and window histories (Plan.md §4.11 C-0, C-1, review/PLAN.md §3a)
 
@@ -2566,4 +2568,283 @@ theorem Path.failure (run : Path profile p mode s seen xs t before entries) :
     exact step_error_iff.mpr (.inr ⟨a,ys,d,got,attempt.steps,bound,attempt.failed⟩)
 
 end Iteration
+
+namespace SlotTransfer
+
+open Windows.History Installation WindowRoster
+
+variable {entries : List (Entry σ μ ε ρ lim)} {m n : Windows.Machine σ μ ε ρ lim}
+  {settings : Runtime.Config μ lim} {x : Owner × Commands.Receipt μ ε}
+  {o : Owner} {r : Commands.Receipt μ ε}
+
+/-- The most recent acquisition of this exact slot. Every later call
+begins and ends with the same owner and receipt, so a cleared and reused
+slot cannot borrow a witness from its previous occupant. -/
+def Held (entries : List (Entry σ μ ε ρ lim)) (x : Owner × Commands.Receipt μ ε) : Prop :=
+  ∃ pre entry post, entries = pre ++ entry :: post ∧ x ∈ entry.slots ∧
+    ∀ e ∈ post, (e.prior.bind (·.clipboard)) = some x ∧ e.result.clipboard = some x
+
+private theorem Held.extend (stage : Stage μ ε ρ lim) (current : n.clipboard = some x)
+    (retained : ∀ y, m.clipboard = some y → n.clipboard = some y)
+    (ih : m.clipboard = some x → Held entries x) :
+    Held (entries ++ [⟨some m,stage,n⟩]) x := by
+  cases old : m.clipboard with
+  | none =>
+    exact ⟨entries,_,[],rfl,by simp [Entry.slots,old,current],by simp⟩
+  | some y =>
+    cases Option.some.inj ((retained y old).symm.trans current)
+    obtain ⟨pre,entry,post,rfl,took,kept⟩ := ih old
+    refine ⟨pre,entry,post ++ [⟨some m,stage,n⟩],by simp, took,?_⟩
+    intro e mem
+    rcases List.mem_append.mp mem with earlier | last
+    · exact kept e earlier
+    cases List.mem_singleton.mp last
+    exact ⟨old,current⟩
+
+private theorem host_slot {change : Change μ lim} (h : Between m change n)
+    (current : n.clipboard = some x) : n.clipboard = m.clipboard := by
+  cases h with
+  | clipboard ok => rw [(Windows.completeClipboard_ok ok).2.2.2] at current; contradiction
+  | paste ok => rw [(Windows.completePaste_ok ok).2.2.2.2.1] at current; contradiction
+  | drop ok =>
+    simp only [Windows.Machine.fileDrop,bind,Option.bind,pure] at ok
+    repeat' split at ok <;> try contradiction
+    dsimp only at ok
+    split at ok <;> try contradiction
+    all_goals cases ok; rfl
+  | discard => contradiction
+  | drive | interrupt => rfl
+
+/-- Initialization and preservation for every actual serialized run,
+including rejected inputs and host-only transitions. -/
+theorem held_slot (run : Run profile p settings mode true m entries)
+    (slot : m.clipboard = some x) : Held entries x := by
+  induction run with
+  | start ok => exact ⟨[],_,[],rfl,by simp [Entry.slots,slot],by simp⟩
+  | step _ ok ih =>
+    obtain ⟨_,_,_,same,released⟩ := advance_release ok
+    exact .extend _ slot (fun y old => released.retained y (same.trans old)) ih
+  | @resume prior _ _ _ _ ok ih =>
+    have released := proceed_release profile mode p prior
+    rw [ok] at released
+    exact .extend _ slot (fun y old =>
+      released.retained y ((stage_channels profile mode p prior).2.trans old)) ih
+  | host _ change ih =>
+    exact .extend _ slot (fun _ old => (host_slot change slot).trans old) ih
+  | rejected _ _ ih => exact .extend _ slot (fun _ old => old) ih
+
+/-- The original application-side checks at the exact last acquisition.
+Keep the staged queue, output, profile and every subsequent retention. -/
+def WriteOrigin (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (settings : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (entries : List (Entry σ μ ε ρ lim)) (o : Owner) (r : Commands.Receipt μ ε)
+    (token : UserActivation) (text : String) : Prop :=
+  r.request = .privileged token (.clipboardWrite text) ∧ r.command = .clipboardWrite token text ∧
+    ∃ pre entry post input out,
+      entries = pre ++ entry :: post ∧ (o,r) ∈ entry.slots ∧
+      (∀ e ∈ post, e.prior.bind (·.clipboard) = some (o,r) ∧ e.result.clipboard = some (o,r)) ∧
+      entry.budget? p settings true = some input ∧ entry.report? = some out ∧
+      let source := (staged profile mode p input).1
+      Released profile source entry.result out ∧ (o,r.command) ∈ source.waiting ∧
+      (∀ cfg, profile = some cfg → Capability.command r.command ∈ cfg.policy.grants) ∧
+      source.state.roster.live o = true ∧
+      ∃ w, source.state.windows[o]? = some w ∧ w.host.route.activation.accepts lim token = true
+
+variable {token : UserActivation} {op : Privileged} {text : String}
+  {wire w : MultiSession.State lim}
+
+/-- In particular, an arbitrary privileged receipt found in an occupied
+slot is a write. Its command cannot differ from the queued token or text. -/
+theorem write_origin (run : Run profile p settings mode true m entries)
+    (slot : m.clipboard = some (o,r)) (ask : r.request = .privileged token op) :
+    ∃ text, op = .clipboardWrite text ∧ WriteOrigin profile p settings mode entries o r token text := by
+  obtain ⟨pre,entry,post,split,took,kept⟩ := held_slot run slot
+  have mem : entry ∈ entries := by rw [split]; simp
+  obtain ⟨input,out,source,report,released,checked,kind⟩ :=
+    run.release_checked mem (x := (o,r)) (.inr took) ask
+  obtain ⟨text,rfl⟩ := kind took
+  obtain ⟨command,waiting,granted,live,stored⟩ := checked _ _ ask
+  exact ⟨text,rfl,ask,command,pre,entry,post,input,out,split,took,kept,source,report,
+    released,waiting,granted,live,stored⟩
+
+/-- Rechecking the stored ledger at submission recovers an actual validated
+mint, with its original timestamp and the larger of both clock samples. -/
+theorem checked_mint {ledger : Activation.State} {now : Instant}
+    (run : Run profile p settings mode true m entries) (stored : ledger? m o = some ledger)
+    (accepted : (ledger.tick lim now).accepts lim token = true) :
+    ∃ issued, ValidatedMint profile mode p settings true entries o token issued ∧
+      issued ≤ ledger.now ∧ max ledger.now now ≤ issued + lim.activationWindow := by
+  obtain ⟨issued,record,_,deadline⟩ := (Activation.State.accepts_iff ..).mp accepted
+  have initial := ledger.tick_recorded lim now record
+  have replay := run.ledger_eq stored
+  rw [replay] at initial
+  have mint := Activation.Trace.recorded initial
+  have live : ledger.accepts lim token = true := by
+    rw [replay,mint.accepts_iff,← replay]
+    exact Nat.le_trans (Nat.le_max_left _ _) deadline
+  obtain ⟨stamp,valid,bound,_⟩ := (run.accepts_iff_validated stored token).mp live
+  cases mint.same_time valid.mint
+  exact ⟨_,valid,bound,deadline⟩
+
+/-- Evidence for one selected write at the X11 submission boundary. -/
+def VerifiedClaim (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (settings : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (entries : List (Entry σ μ ε ρ lim)) (s : State σ μ ε ρ lim)
+    (wire : MultiSession.State lim) (m : Windows.Machine σ μ ε ρ lim)
+    (o : Owner) (r : Commands.Receipt μ ε) (w : MultiSession.State lim)
+    (token : UserActivation) (op : Privileged) : Prop :=
+    ∃ text ledger payload issued, op = .clipboardWrite text ∧
+      WriteOrigin profile p settings mode entries o r token text ∧
+      m.state.roster.live o = true ∧ ledger? m o = some ledger ∧
+      (ledger.tick lim (s.now-s.epoch)).accepts lim token = true ∧
+      ValidatedMint profile mode p settings true entries o token issued ∧
+      issued ≤ ledger.now ∧ max ledger.now (s.now-s.epoch) ≤ issued + lim.activationWindow ∧
+      payload.text = text ∧ payload.bytes = Utf8.encode text ∧
+      wire.submitSelection o s.selectionTag .clipboard (.claim payload) = .ok w
+
+/-- After any intervening host edits and budgets, an actual privileged
+handoff is a claim for exactly the UTF-8 text authorized at acquisition.
+The wire accepted it under the same full window generation and tag. -/
+theorem Handoff.privileged (sent : Handoff s wire m o r w)
+    (run : Run profile p settings mode true m entries) (ask : r.request = .privileged token op) :
+    VerifiedClaim profile p settings mode entries s wire m o r w token op := by
+  obtain ⟨text,rfl,origin⟩ := write_origin run sent.slot.slot ask
+  obtain ⟨ledger,command,checked,call⟩ := sent.checked
+  rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
+  · obtain ⟨other,actual,_,req,_,accepted,_,_,_,exactText,bytes⟩ := checked.write
+    have same := ask.symm.trans req
+    injection same with sameToken sameOp
+    cases sameToken
+    cases sameOp
+    obtain ⟨issued,valid,bounds⟩ := checked_mint run checked.stored accepted
+    exact ⟨text,ledger,payload,issued,rfl,origin,checked.live,checked.stored,accepted,valid,
+      bounds.1,bounds.2,exactText,bytes,call⟩
+  · rcases checked.read with ⟨⟨_,eq⟩,_⟩ | ⟨⟨_,eq⟩,_⟩ <;> rw [ask] at eq <;> contradiction
+
+variable {seen : List (Windows.Output μ ε)} {xs : List (Edge σ μ ε ρ lim)}
+  {after : Option (Runtime.Config μ lim)} {edge : Edge σ μ ε ρ lim}
+
+/-- Start from the scheduler's submission observation, without assuming a
+slot, policy grant or replay equality. Recover the installed history prefix
+and classify the actual operation. Only a write has a gesture requirement. -/
+theorem path_submission (path : Iteration.Path profile p mode s seen xs t after entries)
+    (mem : edge ∈ xs) (sent : Submission edge) :
+    ∃ earlier settings wire m o r w, earlier <+: entries ∧
+      Run profile p settings mode true m earlier ∧ Handoff edge.1.1 wire m o r w ∧
+      edge.2.value.1.session = some w ∧ edge.2.value.1.runtime = some m ∧
+      edge.2.value.1.selectionTag = edge.1.1.selectionTag ∧
+      (∀ cfg, profile = some cfg → ∃ cap, Capability.receipt r = some cap ∧ cap ∈ cfg.policy.grants) ∧
+      ((∃ token text, VerifiedClaim profile p settings mode earlier edge.1.1 wire m o r w
+          token (.clipboardWrite text)) ∨
+       ((∃ k, r.request = .clipboardRead k) ∨ (∃ ticket, r.request = .fieldPaste ticket)) ∧
+          wire.submitSelection o edge.1.1.selectionTag .clipboard (.read .utf8) = .ok w) := by
+  obtain ⟨_,_,earlier,edits,later,_,_,_,_,_,_,order,_,ok,callbacks,prior,_⟩ :=
+    path.member mem
+  obtain ⟨_,_,_,tag,wire,m,o,r,w,settings,hit,session,runtime,_,run,grant⟩ :=
+    multi_selection_history callbacks prior ok sent
+  refine ⟨earlier,settings,wire,m,o,r,w,⟨edits ++ later,by rw [order,List.append_assoc]⟩,
+    run,hit,session,runtime,tag,grant,?_⟩
+  obtain ⟨_,_,checked,wireCall⟩ := hit.checked
+  rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
+  · obtain ⟨token,text,_,req,_⟩ := checked.write
+    exact .inl ⟨token,text,hit.privileged run req⟩
+  · exact .inr ⟨checked.read.imp And.left And.left,wireCall⟩
+
+/-- A later successful claim cannot use a stale gesture, including when
+a different gesture now authorizes the same text. -/
+theorem Selected.expired {issued : Instant}
+    (slot : Selected s wire m o r) (run : Run profile p settings mode true m entries)
+    (fresh : s.awaiting = false) (ask : r.request = .privileged token op)
+    (valid : ValidatedMint profile mode p settings true entries o token issued)
+    (late : issued + lim.activationWindow < s.now-s.epoch) :
+    ∃ e, s.submit wire m o r = .error e ∧ Refusal s wire m o r e := by
+  cases call : s.submit wire m o r with
+  | error e => exact ⟨e,rfl,submit_failed call⟩
+  | ok w =>
+    obtain ⟨allow,checked⟩ := submit_iff.mp call
+    have sent : Handoff s wire m o r w := ⟨slot,fresh,allow,checked⟩
+    obtain ⟨_,ledger,_,time,_,_,_,_,_,mint,_,deadline,_⟩ := sent.privileged run ask
+    rw [← valid.mint.same_time mint.mint] at deadline
+    exact absurd (Nat.le_trans (Nat.le_max_right _ _) deadline) (Nat.not_le.mpr late)
+
+/-- Write completion, immediate or delayed, never injects a paste or
+message. Any subsequent resume starts with the exact slot-free machine.
+The original error and completion error can differ after retirement. -/
+theorem Finished.write_cleanup {answer : Result (SelectionWire.Value lim)}
+    {edit : Change μ lim} {failure : Option Error}
+    (done : Finished s wire m o r w answer edit n failure)
+    (ask : r.request = .privileged token (.clipboardWrite text)) :
+    edit = .clipboard o none ∧ n = {m with clipboard := none} ∧ n.todo = [] ∧
+    ((answer = .ok .owned ∧ m.state.roster.live o = true ∧ failure = none) ∨
+     ∃ e, failure = some e ∧ Rejection m o r answer e) := by
+  have idle : m.todo = [] := by simpa [Windows.Machine.busy] using done.slot.idle
+  cases done.resolution with
+  | rejected why =>
+    exact ⟨by simp [emptyEdit,ask,Commands.Request.ticket?],rfl,idle,.inr ⟨_,rfl,why⟩⟩
+  | owned live _ => exact ⟨rfl,rfl,idle,.inl ⟨rfl,live,rfl⟩⟩
+  | read _ eq | field _ eq => rw [ask] at eq; contradiction
+
+/-- Every completed write branch outside a submission has a real previous
+acquisition. Immediate refusals feed the actual failure into completion.
+Collected answers must match the full owner, transaction and channel. The
+next budget may fill a new slot, so clearing is stated before that budget. -/
+theorem path_write_cleanup (path : Iteration.Path profile p mode s seen xs t after entries)
+    (mem : edge ∈ xs) (kind : edge.1.1.handlingSlot) (absent : ¬ Submission edge)
+    (observed : edge.1.1.runtime.bind (·.clipboard) = some (o,r))
+    (ask : r.request = .privileged token op) :
+    ∃ earlier settings wire m session answer failure text rt raw,
+      earlier <+: entries ∧ Run profile p settings mode true m earlier ∧
+      op = .clipboardWrite text ∧ WriteOrigin profile p settings mode earlier o r token text ∧
+      Finished edge.1.1 wire m o r session answer (.clipboard o none)
+        {m with clipboard := none} failure ∧
+      proceed profile p {m with clipboard := none} mode = (rt,raw) ∧
+      Committed (released edge.1.1 session) rt (augmented o r failure raw) edge.2.value.1 ∧
+      edge.2.value.1.selectionTag = edge.1.1.selectionTag + 1 ∧ edge.2.value.1.awaiting = false ∧
+      ((edge.1.1.awaiting = false ∧ failure.isSome = true ∧
+        ∃ e, answer = .error e ∧ edge.1.1.submit wire m o r = .error e ∧ Refusal edge.1.1 wire m o r e) ∨
+       (edge.1.1.awaiting = true ∧ ∃ c installed, wire.selections.completion = some c ∧
+        Addressed edge.1.1 o c ∧ c.result = answer ∧ edge.2.value.1.session = some installed ∧
+        installed.selections.completion = none)) := by
+  obtain ⟨_,_,earlier,edits,later,_,_,_,_,_,_,order,_,ok,callbacks,prior,_⟩ :=
+    path.member mem
+  obtain ⟨_,_,_,slot,_,_⟩ := multi_reply_history callbacks prior kind ok
+  cases slot with
+  | submitted _ _ _ pending => exact absurd ⟨kind,pending⟩ absent
+  | @replied wire m owner receipt session answer edit next failure rt raw done resume commit =>
+    rw [done.slot.runtime,Option.bind_some,done.slot.slot] at observed
+    cases observed
+    obtain ⟨settings,_,run⟩ := RuntimeBudget.recorded_run prior done.slot.runtime
+    obtain ⟨text,rfl,origin⟩ := write_origin run done.slot.slot ask
+    obtain ⟨rfl,rfl,_,outcome⟩ := done.write_cleanup ask
+    obtain ⟨tag,idle,installed,linked,same⟩ := released_commit commit
+    refine ⟨earlier,settings,wire,m,session,answer,failure,text,rt,raw,
+      ⟨edits ++ later,by rw [order,List.append_assoc]⟩,run,rfl,origin,done,resume,commit,tag,idle,?_⟩
+    cases done.response with
+    | immediate fresh call refused =>
+      refine .inl ⟨fresh,?_,_,rfl,call,refused⟩
+      rcases outcome with ⟨eq,_⟩ | ⟨_,rfl,_⟩
+      · contradiction
+      · rfl
+    | collected pending found _ cleared address =>
+      exact .inr ⟨pending,_,installed,found,address,rfl,linked,by rw [same,cleared]⟩
+
+/-- A privileged receipt observed at a particular submission has a
+checked origin and a live gesture in the actual history ending before
+that edge. No handoff or ledger correspondence is required as input. -/
+theorem path_privileged (path : Iteration.Path profile p mode s seen xs t after entries)
+    (mem : edge ∈ xs) (sent : Submission edge)
+    (observed : edge.1.1.runtime.bind (·.clipboard) = some (o,r))
+    (ask : r.request = .privileged token op) :
+    ∃ earlier settings wire m w, earlier <+: entries ∧
+      Run profile p settings mode true m earlier ∧ Handoff edge.1.1 wire m o r w ∧
+      edge.2.value.1.session = some w ∧ edge.2.value.1.runtime = some m ∧
+      edge.2.value.1.selectionTag = edge.1.1.selectionTag ∧
+      VerifiedClaim profile p settings mode earlier edge.1.1 wire m o r w token op := by
+  obtain ⟨earlier,settings,wire,m,owner,receipt,w,pre,run,hit,session,runtime,tag,_⟩ :=
+    path_submission path mem sent
+  rw [hit.slot.runtime,Option.bind_some,hit.slot.slot] at observed
+  cases observed
+  exact ⟨earlier,settings,wire,m,w,pre,run,hit,session,runtime,tag,hit.privileged run ask⟩
+
+end SlotTransfer
 end LeanGtk.X11.Multi
