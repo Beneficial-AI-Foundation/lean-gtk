@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Wayland.TransferHistory
 import LeanGtk.App.History
 import LeanGtk.Backend.Win.TransferHistory
 import LeanGtk.Backend.Mac.TransferHistory
@@ -845,5 +846,186 @@ def mac_menu_delivery_history : Prop :=
       ∀ r, Mac.Backend.step s (.display b) = .ok r → r.1.refused = [.notFound "row of a menu choice"])
 
 end MacMenu
+
+section WaylandHistory
+open Wayland Wayland.Backend Wayland.Backend.History
+open Wayland.Backend.History renaming Entry → WEntry
+open Activation.Trace
+
+/-- PRIMARY SPEC
+C-0, C-1. Each privileged receipt at a Wayland backend call has an exact
+command position, a checked operation, and a genuine validated event at an
+actual report position in this connection. The command is authorized at
+issue and still live at the backend sample. A qualifying event in a grouped
+report also produces a usable token at its own serial. -/
+def wayland_privileged_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (startTime : Instant) (calls : List (Call μ ρ))
+    (s : Wayland.Backend.State σ μ ε ρ lim) (out : LeanGtk.Backend.Output μ ε),
+    Execution p cfg mode startTime calls (.ok (s,out)) →
+    ∀ report ∈ out.outputs,
+    (∀ before after r token request, report.records = before ++ r :: after →
+      r.request = .privileged token request →
+      r.command = Cmd.guarded token request ∧ r.command.check = .ok () ∧
+      ∃ epoch rt last entries time, ∃ earlier : List (WEntry σ μ ε ρ lim),
+      ∃ x : WEntry σ μ ε ρ lim,
+        Recorded p cfg mode startTime calls (s,out) epoch rt last entries ∧
+        entries = earlier ++ [x] ∧ x.output = last ∧
+        (replay lim (earlier.flatMap WEntry.actions ++ x.issue)).accepts lim token = true ∧
+        rt.host.route.activation = replay lim (entries.flatMap WEntry.actions) ∧
+        rt.host.route.activation.accepts lim token = true ∧
+        Mint lim (entries.flatMap WEntry.actions) token time ∧
+        time ≤ rt.host.clock.now ∧ rt.host.clock.now ≤ time + lim.activationWindow ∧
+        p.init.2 ++ entries.flatMap (WEntry.created mode p) =
+          (earlier.flatMap WEntry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+          Cmd.guarded token request ::
+            ((Commands.commanded after).map Commands.Receipt.command ++ last.retryCommands) ∧
+        ∃ ops pair next, ∃ pre : List (WEntry σ μ ε ρ lim), ∃ batch : WEntry σ μ ε ρ lim,
+        ∃ post, ∃ left : List Event, ∃ event right,
+          ops <+: calls ∧ Execution p cfg mode startTime ops (.ok pair) ∧
+          entries = pre ++ batch :: post ∧
+          Recorded p cfg mode startTime ops pair epoch next batch.output (pre ++ [batch]) ∧
+          pair.2.outputs = #[passed batch.output] ∧
+          Validator.Valid lim batch.prior.host.route.stream batch.output.events
+            (batch.budget.incoming p batch.prior).state.route.stream ∧
+          (passed batch.output).events = left ++ event :: right ∧ Activation.genuine event = true ∧
+          let prior := replay lim (pre.flatMap WEntry.actions ++
+            .clock batch.prior.host.clock.now :: left.map Activation.Trace.Action.input)
+          (prior.observe event).2 = some token ∧ prior.now = time) ∧
+    (∀ front back event, report.events = front ++ event :: back → Activation.genuine event = true →
+      ∃ epoch rt last entries, ∃ earlier : List (WEntry σ μ ε ρ lim),
+      ∃ x : WEntry σ μ ε ρ lim, ∃ token,
+        Recorded p cfg mode startTime calls (s,out) epoch rt last entries ∧
+        entries = earlier ++ [x] ∧ x.output = last ∧
+        Gesture p entries token rt.host.clock.now ∧ rt.host.route.activation.accepts lim token = true ∧
+        let start := x.prior.host.route.activation.tick lim x.prior.host.clock.now
+        let prior := (front.map Activation.Trace.Action.input).foldl (advance lim) start
+        (prior.observe event).2 = some token ∧ token.serial = prior.issued ∧
+        x.prior.host.route.activation.issued ≤ token.serial ∧
+        token.serial < rt.host.route.activation.issued)
+
+/-- PRIMARY SPEC
+C-0, C-1. Every Wayland selection request at a successful call has a
+matching authorized approval in receipt order, including equal payloads.
+The production service identifies each actual copy occurrence by its
+receipt prefix, checks its source and serial, and records refusals even
+when the enclosing backend call succeeds. -/
+def wayland_offer_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (startTime : Instant) (calls : List (Call μ ρ))
+    (s : Wayland.Backend.State σ μ ε ρ lim) (out : LeanGtk.Backend.Output μ ε),
+    Execution p cfg mode startTime calls (.ok (s,out)) →
+    ∀ op t next, Call.invoke s op = .ok (t,next) →
+      let history := calls ++ [op]
+      Execution p cfg mode startTime history (.ok (t,next)) ∧
+      (∃ ys : List (DataDevice.Turn lim), Session.Course s.session.desk ys t.session.desk ∧
+        (ys.filterMap Session.copied).Sublist (approvals t next) ∧
+        ∀ (pre : List (DataDevice.Turn lim)) y post device source serial, ys = pre ++ y :: post →
+          .setSelection device source serial ∈ y.requests →
+          ∃ payload left right ledger report, ∃ before : List (Commands.Receipt μ ε), ∃ r after,
+            y.cause = .copy payload serial ∧
+            approvals t next = left ++ payload :: right ∧
+            (pre.filterMap Session.copied).Sublist left ∧
+            (post.filterMap Session.copied).Sublist right ∧
+            t.ledger = some ledger ∧ next.outputs = #[report] ∧
+            report.records = before ++ r :: after ∧
+            before.filterMap (approved ledger) = left ∧ approved ledger r = some payload ∧
+            after.filterMap (approved ledger) = right ∧
+            Authorized p cfg mode startTime history t next r payload) ∧
+      (∀ report ∈ next.outputs, ∀ before r after token text,
+        report.records = before ++ r :: after → r.request = .privileged token (.clipboardWrite text) →
+        ∃ staged rt host u, Served staged rt host u t next ∧
+          staged.cfg = cfg ∧ host.records = before ++ r :: after ∧
+          CopyDecision p cfg mode startTime history t next staged rt u before r) ∧
+      ((next.outputs = #[] ∧ Survives s.session t.session) ∨
+        ∃ staged rt host u, pendingReaders staged = op.kept s ∧
+          Served staged rt host u t next ∧ Survives s.session u ∧
+          ((Copied u t.session [] ∧ t.reader = none ∧ t.waiting = {} ∧
+            (staged.cfg.clipboard = false ∨ stopped staged rt = true)) ∨
+          (Available staged rt ∧
+            ∃ xs, Session.Run u xs (service staged rt u host.records).session ∧
+            xs.filterMap Session.Turn.copied = applied staged rt u [] host.records ∧
+            ∀ left payload right, applied staged rt u [] host.records = left ++ payload :: right →
+              ∃ pre receipt post v, host.records = pre ++ receipt :: post ∧
+                applied staged rt u [] pre = left ∧ applied staged rt u (pre ++ [receipt]) post = right ∧
+                Authorized p cfg mode startTime history t next receipt payload ∧
+                let prior := service staged rt u pre
+                prior.session.copy payload = .ok (.done v) ∧ SourceUpdate prior.session v payload ∧
+                service staged rt u (pre ++ [receipt]) = {prior with session := v})))
+
+/-- PRIMARY SPEC
+C-0, C-1. Every live Wayland source follows its last successful service
+update, including replacement with the same serial or text. A deferred
+send descriptor refers to an offer in a strict earlier call prefix.
+The checked receipt, bytes, validator mint and inclusive deadline are
+those of the offer. This gives the condition for a later recheck and
+makes no claim about the time or success of a native pipe write. -/
+def wayland_source_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (startTime : Instant) (calls : List (Call μ ρ))
+    (s : Wayland.Backend.State σ μ ε ρ lim) (out : LeanGtk.Backend.Output μ ε),
+    Execution p cfg mode startTime calls (.ok (s,out)) →
+    (∀ source, s.session.clipboard.source = some source →
+      Offered p cfg mode startTime source calls (s,out)) ∧
+    ∀ payload, s.descriptor = some (.sink payload) →
+      Sink p cfg mode startTime payload calls (s,out) ∧
+      ∃ prior later state report source,
+        calls = prior ++ later ∧ later ≠ [] ∧
+        Execution p cfg mode startTime prior (.ok (state,report)) ∧
+        state.session.clipboard.source = some source ∧ source.payload = payload ∧
+        LastCopy p cfg mode startTime prior state report source ∧
+        ∃ host before, ∃ r : Commands.Receipt μ ε, ∃ after token epoch rt last entries ledger time,
+          report.outputs = #[host] ∧ host.records = before ++ r :: after ∧
+          Recorded p cfg mode startTime prior (state,report) epoch rt last entries ∧
+          r.request = .privileged token (.clipboardWrite payload.text) ∧
+          r.command = Cmd.guarded token (.clipboardWrite payload.text) ∧ r.command.check = .ok () ∧
+          state.ledger = some ledger ∧ Clipboard.write lim ledger token payload.text = .ok payload ∧
+          Utf8.encode payload.text = payload.bytes ∧ ledger.accepts lim token = true ∧
+          Gesture p entries token time ∧ Mint lim (entries.flatMap WEntry.actions) token time ∧
+          time ≤ ledger.now ∧ ledger.now ≤ time + lim.activationWindow ∧
+          ∀ sample, (ledger.tick lim (sample - epoch)).accepts lim token = true ↔
+            sample ≤ epoch + (time + lim.activationWindow)
+
+/-- PRIMARY SPEC
+C-1. Completed, active and waiting Wayland readers come from actual
+receipt occurrences, in order. A completed read goes only to its
+originating field ticket or program callback. A pipe failure, oversized
+payload or malformed UTF-8 retires that reader and reports the reason
+without invoking the runtime. A late reply with no reader is inert.
+A rejected call ends the trace without a successor. -/
+def wayland_paste_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (startTime : Instant) (calls : List (Call μ ρ))
+    (s : Wayland.Backend.State σ μ ε ρ lim) (out : LeanGtk.Backend.Output μ ε),
+    Execution p cfg mode startTime calls (.ok (s,out)) →
+    (∃ records closed, ReaderLog p cfg mode startTime calls (s,out) records closed ∧
+      (s.reader = none → s.waiting.readers = []) ∧
+      (closed ++ pendingReaders s).Sublist (records.filterMap (reading lim))) ∧
+    ∀ result, match Wayland.Backend.pasted s result with
+    | .error why => Execution p cfg mode startTime (calls ++ [.pasted result]) (.error why)
+    | .ok (t,next) =>
+      Execution p cfg mode startTime (calls ++ [.pasted result]) (.ok (t,next)) ∧
+      ((s.reader = none ∧ t.reader = none ∧ t.waiting.readers = [] ∧
+        next.outputs = #[] ∧ t.runtime = s.runtime ∧ t.refused = []) ∨
+      ∃ reader rt earlier op later state report host before, ∃ r : Commands.Receipt μ ε, ∃ after,
+        s.reader = some reader ∧ s.runtime = some rt ∧
+        Tracked p cfg mode startTime reader calls (s,out) [] ∧
+        calls = earlier ++ op :: later ∧
+        Execution p cfg mode startTime (earlier ++ [op]) (.ok (state,report)) ∧
+        report.outputs = #[host] ∧ host.records = before ++ r :: after ∧
+        ((∃ ticket, r.request = .fieldPaste ticket ∧ reader = .field ticket ∧
+            ∀ payload, reply (ρ := ρ) reader payload = .pasted ticket payload.text) ∨
+         ∃ k, r.request = .clipboardRead k ∧ reader = .paste (fun payload => k payload.text) ∧
+            ∀ payload, reply (ρ := ρ) reader payload = .retry [{message := k payload.text}]) ∧
+        ((∃ why, BadReply lim result why ∧
+          let c := service (released s) rt s.session.clear []
+          t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = why :: c.refused ∧
+          next.outputs = #[] ∧ t.runtime = s.runtime) ∨
+        ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
+          bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧
+          let pair := s.turn rt (reply reader payload)
+          Served (released s) pair.1 pair.2 u t next ∧ next.outputs = #[passed pair.2]))
+
+end WaylandHistory
 
 end LeanGtk.Spec

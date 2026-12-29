@@ -1,4 +1,5 @@
 import LeanGtk.Spec.Security.ActivationHistory
+import LeanGtk.Proofs.Security.WaylandClipboard
 import LeanGtk.Proofs.Security.MenuActivation
 import LeanGtk.Proofs.Correctness.MacMenuChoice
 import LeanGtk.Proofs.Correctness.MacMenuDelivery
@@ -617,5 +618,131 @@ theorem mac_menu_delivery_history : Spec.mac_menu_delivery_history := by
     · simp only [found,Mac.Menu.Snapshot.late,resolved,Mac.Menu.Snapshot.choose,missing]
 
 end MacMenu
+
+section WaylandHistory
+open Wayland Wayland.Backend Wayland.Backend.History
+open Wayland.Backend.History renaming Entry → WEntry
+open Activation.Trace
+
+/-- C-0, C-1. Recover the actual validator batch for the mint and preserve
+the issue position independently of the later publication sample. -/
+theorem wayland_privileged_history : Spec.wayland_privileged_history := by
+  intro σ μ ε ρ lim p cfg mode startTime calls s out run report visible
+  constructor
+  · intro before after r token request pos req
+    obtain ⟨cmd,checked,epoch,rt,last,entries,time,earlier,x,recorded,order,output,
+      issue,live,gesture,lo,hi,position⟩ := run.privileged visible pos req
+    obtain ⟨ops,pair,next,pre,batch,post,left,event,right,sub,split,atCall,shown,atEvent,
+      genuine,minted⟩ := recorded.mint_report gesture
+    obtain ⟨_,made⟩ := recorded.ready.actual batch (by rw [split]; simp)
+    exact ⟨cmd,checked,_,_,_,_,_,_,_,recorded,order,output,issue,recorded.ready.aligned.ledger,
+      live,gesture.mint,lo,hi,position,_,_,_,_,_,_,_,_,_,sub,atCall.execution,split,atCall,shown,
+      (Budget.validated made).2.1,atEvent,genuine,minted⟩
+  · intro front back event pos genuine
+    exact run.genuine visible pos genuine
+
+private theorem copy_position {α : Type} {pre post xs : List α} {x : α}
+    (sub : (pre ++ x :: post).Sublist xs) :
+    ∃ left right, xs = left ++ x :: right ∧ pre.Sublist left ∧ post.Sublist right := by
+  obtain ⟨front,back,rfl,head,tail⟩ := List.append_sublist_iff.mp sub
+  obtain ⟨mid,rest,rfl,mem,after⟩ := List.cons_sublist_iff.mp tail
+  obtain ⟨skip,more,rfl⟩ := List.mem_iff_append.mp mem
+  refine ⟨front ++ skip,more ++ rest,by simp,head.trans (List.sublist_append_left ..),?_⟩
+  exact after.trans (List.sublist_append_right ..)
+
+/-- C-0, C-1. Compose the session gate with ordered approval inversion.
+Use the live fold separately to retain failures and source reuse. -/
+theorem wayland_offer_history : Spec.wayland_offer_history := by
+  intro σ μ ε ρ lim p cfg mode startTime calls s out run op t next ok history
+  have extended : Execution p cfg mode startTime history (.ok (t,next)) := .next run ok
+  refine ⟨extended,?_,?_,?_⟩
+  · obtain ⟨⟨ys,course,honest,sub⟩,_⟩ := copied_gate (Call.copied ok)
+    refine ⟨ys,course,sub,?_⟩
+    intro pre y post device source serial split set
+    obtain ⟨payload,cause⟩ := honest y (by rw [split]; simp) device source serial set
+    rw [split,List.filterMap_append,List.filterMap_cons] at sub
+    have copied : Session.copied y = some payload := by simp [Session.copied,cause]
+    rw [copied] at sub
+    obtain ⟨left,right,pos,before,after⟩ := copy_position sub
+    obtain ⟨ledger,report,pre,r,post,found,visible,atReceipt,first,hit,last,auth⟩ :=
+      extended.approval_position pos
+    exact ⟨_,_,_,_,_,_,_,_,cause,pos,before,after,found,visible,atReceipt,first,hit,last,auth⟩
+  · intro report visible before r after token text pos request
+    exact extended.copy_decision visible pos request
+  · rcases Call.path ok with ⟨quiet,same,_⟩ | ⟨stage,rt,host,u,input,served,same⟩
+    · exact .inl ⟨quiet,same⟩
+    refine .inr ⟨stage,rt,host,u,input,served,same,?_⟩
+    rcases served.cases with ⟨live,_,xs,path,ordered⟩ | ⟨quiet,r,w,off⟩
+    · refine .inr ⟨live,xs,path,ordered,?_⟩
+      intro left payload right pos
+      exact extended.applied_position served live pos
+    · exact .inl ⟨quiet,r,w,off.imp And.left (fun h => h.2.1)⟩
+
+private theorem sink_origin {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ}
+    {cfg : Wayland.Backend.Config μ lim} {mode : Runtime.Mode μ} {startTime : Instant}
+    {calls : List (Call μ ρ)} {payload : Clipboard.Payload lim} {pair}
+    (sink : Sink p cfg mode startTime payload calls pair) :
+    ∃ prior later state report source, calls = prior ++ later ∧ later ≠ [] ∧
+      Execution p cfg mode startTime prior (.ok (state,report)) ∧
+      state.session.clipboard.source = some source ∧ source.payload = payload ∧
+      LastCopy p cfg mode startTime prior state report source := by
+  have find {ops source prev} (h : Offered p cfg mode startTime source ops prev) :
+      ∃ prior rest state report, ops = prior ++ rest ∧
+        Execution p cfg mode startTime prior (.ok (state,report)) ∧
+        state.session.clipboard.source = some source ∧
+        LastCopy p cfg mode startTime prior state report source := by
+    induction h with
+    | copied run last live => exact ⟨_,[],_,_,by simp,run,live,last⟩
+    | @kept _ _ op _ _ _ _ _ ih =>
+      obtain ⟨_,rest,_,_,eq,run,live,last⟩ := ih
+      exact ⟨_,rest ++ [op],_,_,by rw [eq,List.append_assoc],run,live,last⟩
+  induction sink with
+  | @requested _ _ op _ _ offered data _ _ _ =>
+    obtain ⟨_,rest,_,_,eq,run,live,last⟩ := find offered
+    exact ⟨_,rest ++ [op],_,_,_,by rw [eq,List.append_assoc],by simp,run,live,data,last⟩
+  | @pending _ _ op _ _ _ _ ih =>
+    obtain ⟨_,rest,_,_,_,eq,_,run,live,data,last⟩ := ih
+    exact ⟨_,rest ++ [op],_,_,_,by rw [eq,List.append_assoc],by simp,run,live,data,last⟩
+
+/-- C-0, C-1. Follow the descriptor back through retained sources and
+then invert the exact last copy, keeping its historical ledger sample. -/
+theorem wayland_source_history : Spec.wayland_source_history := by
+  intro σ μ ε ρ lim p cfg mode startTime calls s out run
+  refine ⟨fun _ live => run.live_source live,?_⟩
+  intro payload descriptor
+  have sink := run.sink descriptor
+  obtain ⟨_,_,_,_,_,split,more,prior,live,rfl,last⟩ := sink_origin sink
+  refine ⟨sink,_,_,_,_,_,split,more,prior,live,rfl,last,?_⟩
+  obtain ⟨_,_,host,_,_,_,_,_,_,served,_,pos,_,_,_,authorized,_⟩ := last
+  obtain ⟨_,_,_,_,_,_,_,recorded,req,cmd,checked,found,write,bytes,accepted,g,lo,hi,deadline⟩ :=
+    authorized
+  exact ⟨passed host,_,_,_,_,_,_,_,_,_,_,served.result.1,pos,recorded,req,cmd,checked,found,write,
+    bytes,accepted,g,g.mint,lo,hi,deadline⟩
+
+/-- C-1. Resolve the previously tracked FIFO head before interpreting
+the reply. Its receipt remains identifiable even when decoding fails. -/
+theorem wayland_paste_history : Spec.wayland_paste_history := by
+  intro σ μ ε ρ lim p cfg mode startTime calls s out run
+  obtain ⟨records,closed,log⟩ := run.reader_log
+  refine ⟨⟨_,_,log,log.order⟩,?_⟩
+  intro result
+  cases ok : Wayland.Backend.pasted s result with
+  | error why => exact .next run ok
+  | ok pair =>
+    obtain ⟨t,next⟩ := pair
+    obtain ⟨extended,answer⟩ := run.paste_handoff ok
+    refine ⟨extended,?_⟩
+    rcases answer with late | ⟨reader,rt,active,tracked,runtime,decision⟩
+    · exact .inl late
+    obtain ⟨_,_,_,_,_,_,_,_,_,split,earlier,visible,pos,kind⟩ := tracked.request
+    refine .inr ⟨_,_,_,_,_,_,_,_,_,_,_,active,runtime,tracked,split,earlier,visible,pos,?_,?_⟩
+    · rcases kind with ⟨ticket,req,rfl⟩ | ⟨k,req,rfl⟩
+      · exact .inl ⟨ticket,req,rfl,fun _ => rfl⟩
+      · exact .inr ⟨k,req,rfl,fun _ => rfl⟩
+    · rcases decision with failed | ⟨_,_,_,received,decoded,size,valid,exactBytes,served⟩
+      · exact .inl failed
+      · exact .inr ⟨_,_,_,received,decoded,size,valid,exactBytes,served,served.result.1⟩
+
+end WaylandHistory
 
 end LeanGtk.Proofs
