@@ -592,4 +592,18 @@ theorem issue_pending {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.St
   case h_10 => rw [Except.ok.inj f]
   all_goals contradiction
 
+/-- An ownership claim has no generated IDs. The queued bytes encode
+exactly the selected window, selection and X server timestamp. -/
+theorem issue_owner {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {auth : List Handle} {tag : Nat} {out : Submitted lim} {w a t}
+    (ok : issue info s seq caps (.window (.setSelectionOwner w a t)) auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) :
+    (WindowRequest.setSelectionOwner w a t).encode lim caps = .ok out.sent.bytes := by
+  have filled : out.op = .window (.setSelectionOwner w a t) :=
+    (Except.ok.inj (show (Except.ok (Sequence.Operation.window (.setSelectionOwner w a t)) :
+      Result _) = .ok out.op from issue_filled ok normal)).symm
+  have encoded := (issue_ok _ _ _ _ _ _ _ _ ok).2.2.1
+  rw [filled] at encoded
+  exact encoded
+
 end LeanGtk.X11.Resources

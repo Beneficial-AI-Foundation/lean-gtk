@@ -38,6 +38,11 @@ goes back to the router of the window that asked, with its ticket, and never
 to the program. The native driver ignores these nonfatal receipts. Explicit
 selection work shares the ordinary connection's sequence fences and budget.
 
+An output carrying `claim` ends with SetSelectionOwner. Stop before its
+offset and call `State.permitClaim` on the returned state with a fresh
+sample at each attempt to begin the request. A denied start requires
+closing the connection since its sequence number is already committed.
+
 With `State.pace` the clock of `App/Fast/Vsync` decides when animations draw. It hears every
 clock reading, every completion for the one window that is asked, and every publication, and it
 sets `Windows.Machine.drive`. The driver sees only other values of `wakeAt`.
@@ -86,11 +91,19 @@ inductive Input (μ ρ : Type) where
   /-- The answer to `Output.fills`: true if every copy succeeded. -/
   | filled (copied : Bool)
 
+/-- SetSelectionOwner ends the batch. All earlier bytes are outside
+the protected frame. The serial identifies its pending wire transaction. -/
+structure ClaimFrame where
+  offset : Nat
+  serial : Nat
+
 /-- A bounded transport turn and its ordered application transcript.
 Only the outer wake and exit govern the driver. Frame pixels go exclusively
 to display bytes. The upload list counts final packets, including on retry. -/
 structure Output (μ ε : Type) where
   display : ByteArray := {}
+  /-- Stop before this offset and authorize the first byte separately. -/
+  claim : Option ClaimFrame := none
   uploadedOwners : Array Owner := #[]
   outputs : Array (Windows.Output μ ε) := #[]
   more : Bool := false
@@ -165,6 +178,7 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private portal : Portal.Settings.Preferences := {}
   private clipboardTag : Nat := 0
   private submitted : Bool := false
+  private claimFrame : Option ClaimFrame := none
   private driveDrops : Bool := false
   private repairDrops : Bool := false
   private stopped : Bool := false
@@ -705,6 +719,62 @@ def finishSelection (rt : Windows.Machine σ μ ε ρ lim) (o : Owner) (r : Comm
 /-- Whether the command in the clipboard slot was given to the wire. Its result is not here yet. -/
 def State.awaiting (s : State σ μ ε ρ lim) : Bool := s.submitted
 
+/-- The transaction identifier used for this slot until the runtime consumes its result. -/
+def State.selectionTag (s : State σ μ ε ρ lim) : Nat := s.clipboardTag
+
+/-- The pending application slot is the grant. Never use the X server
+timestamp as an activation clock or start a fresh lifetime on discovery.
+The frame and slot must still name the same transaction and payload. -/
+def State.permitClaim (s : State σ μ ε ρ lim) (frame : ClaimFrame) (sample : Instant) : Bool :=
+  match s.session,s.runtime with
+  | some wire,some rt =>
+    match wire.selections.claim? frame.serial,rt.clipboard with
+    | some (o,tag,payload),some (owner,receipt) =>
+      match receipt.request,rt.state.windows[o]? with
+      | .privileged token (.clipboardWrite text),some w =>
+        s.awaiting && o == owner && tag == s.selectionTag && rt.state.roster.live o &&
+          (w.host.route.activation.tick lim (max s.now sample - s.epoch)).accepts lim token &&
+          decide (payload.bytes = Utf8.encode text)
+      | _,_ => false
+    | _,_ => false
+  | _,_ => false
+
+/-- A positive decision identifies the current live owner, UTF-8 bytes,
+pending serial and original command authorization at the fresh sample. -/
+theorem State.permitClaim_checked {s : State σ μ ε ρ lim} {frame : ClaimFrame} {sample}
+    (permitted : s.permitClaim frame sample = true) :
+    ∃ wire rt o receipt payload token text w,
+      s.session = some wire ∧ s.runtime = some rt ∧ s.awaiting = true ∧
+      wire.selections.claim? frame.serial = some (o,s.selectionTag,payload) ∧
+      rt.clipboard = some (o,receipt) ∧ receipt.request = .privileged token (.clipboardWrite text) ∧
+      payload.bytes = Utf8.encode text ∧ rt.state.roster.live o = true ∧
+      rt.state.windows[o]? = some w ∧
+      (w.host.route.activation.tick lim (max s.now sample - s.epoch)).accepts lim token = true := by
+  unfold permitClaim at permitted
+  split at permitted <;> try contradiction
+  rename_i wire rt present active
+  split at permitted <;> try contradiction
+  rename_i o tag payload owner receipt claim slot
+  split at permitted <;> try contradiction
+  rename_i token text w request stored
+  simp only [Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at permitted
+  obtain ⟨⟨⟨⟨⟨waiting,rfl⟩,rfl⟩,live⟩,allowed⟩,bytes⟩ := permitted
+  exact ⟨_,_,_,_,_,_,_,_,present,active,waiting,claim,slot,request,bytes,live,stored,allowed⟩
+
+/-- With the actual slot and serialized bytes matched, the start check
+is exactly the activation check, including its inclusive deadline. -/
+theorem State.permitClaim_of_slot {s : State σ μ ε ρ lim} {frame : ClaimFrame} {sample}
+    {wire rt o receipt payload token text w}
+    (session : s.session = some wire) (runtime : s.runtime = some rt) (waiting : s.awaiting = true)
+    (claim : wire.selections.claim? frame.serial = some (o,s.selectionTag,payload))
+    (slot : rt.clipboard = some (o,receipt))
+    (request : receipt.request = .privileged token (.clipboardWrite text))
+    (bytes : payload.bytes = Utf8.encode text) (live : rt.state.roster.live o = true)
+    (stored : rt.state.windows[o]? = some w) :
+    s.permitClaim frame sample =
+      (w.host.route.activation.tick lim (max s.now sample - s.epoch)).accepts lim token := by
+  simp [permitClaim,session,runtime,waiting,claim,slot,request,bytes,live,stored]
+
 /-- The rest of an input, as the program given to `start` handles it. -/
 def State.proceed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
     Windows.Machine σ μ ε ρ lim × Windows.Output μ ε := s.resume rt
@@ -873,6 +943,12 @@ def iteration (batch : Batch σ μ ε ρ lim) : Result (ForInStep (Batch σ μ �
     let some w ← wire.pollSelection | throw (.protocol "X11" "inconsistent selection readiness")
     lim.check .displayReply w.sent.bytes.size
     if bytes.size + w.sent.bytes.size > lim.displayReply then return .done (s,bytes,outputs,uploaded,attach,fills)
+    if SelectionWire.setsOwner w.sent then
+      -- Freeze the submitted slot and verification task until the host
+      -- sends this batch. The prefix can contain unrelated packets.
+      let frame : ClaimFrame := ⟨bytes.size,w.sent.serial⟩
+      s := {s with session := some w.state,claimFrame := some frame}
+      return .done (s,bytes ++ w.sent.bytes,outputs,uploaded,attach,fills)
     bytes := bytes ++ w.sent.bytes
     s := {s with session := some w.state}
   | .clipboard =>
@@ -929,8 +1005,8 @@ def completeBatch (batch : Batch σ μ ε ρ lim) : Result (State σ μ ε ρ li
   if !released.isEmpty then
     s := {s with session := s.session.map fun wire => {wire with released := []}}
   let refused := s.pointer.refused
-  s := State.relink {s with pointer := s.pointer.quiet}
-  return (s,{s.output bytes outputs uploaded with attach,fills,released,refused})
+  s := State.relink {s with pointer := s.pointer.quiet,claimFrame := none}
+  return (s,{s.output bytes outputs uploaded with attach,fills,released,refused,claim := batch.1.claimFrame})
 
 -- The transitions of one turn, after its input was accepted.
 private def State.turn (accepted : State σ μ ε ρ lim) :
@@ -2894,9 +2970,6 @@ theorem step_allowed {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Outp
   exact complete_allowed k.2 done
 
 end Authority
-
-/-- The transaction identifier used for this slot until the runtime consumes its result. -/
-def State.selectionTag (s : State σ μ ε ρ lim) : Nat := s.clipboardTag
 
 /-- An accepted submission immediately installs the returned wire. No receipt
 is emitted and the runtime retains the command for completion. -/
@@ -6566,5 +6639,89 @@ theorem turn {i result} (h : s.Packets prior)
   exact complete kept done
 
 end State.Packets
+
+/-! ## The protected suffix of a display batch -/
+
+/-- The selection branch of the actual transport scheduler. -/
+def State.writingSelection (s : State σ μ ε ρ lim) : Prop := s.work = .selectionWrite
+
+namespace ClaimFrame
+
+variable {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {t : State σ μ ε ρ lim} {out : Output μ ε} {wire : MultiSession.State lim}
+  {write : MultiSession.SelectionWrite wire}
+
+/-- A typed claim that fits this iteration is the last packet. A barrier,
+a peer reply or a verification request follows the normal append path. -/
+theorem selection_end (work : b.1.writingSelection) (session : b.1.session = some wire)
+    (poll : wire.pollSelection = .ok (some write))
+    (fits : b.2.1.size + write.sent.bytes.size ≤ lim.displayReply)
+    (ok : iteration b = .ok r) :
+    r.value.2.1 = b.2.1 ++ write.sent.bytes ∧ r.value.1.runtime = b.1.runtime ∧
+    r.value.1.session = some write.state ∧ r.value.1.selectionTag = b.1.selectionTag ∧
+    r.value.1.awaiting = b.1.awaiting ∧
+    (r = .done r.value ↔ SelectionWire.Ownership wire.client write.state.client write.sent) ∧
+    (r = .done r.value → r.value.1.claimFrame = some ⟨b.2.1.size,write.sent.serial⟩) := by
+  unfold State.writingSelection at work
+  simp only [iteration,work,session,poll,bind,Except.bind,pure,Except.pure,
+    show ¬ b.2.1.size + write.sent.bytes.size > lim.displayReply from Nat.not_lt.mpr fits,
+    ↓reduceIte] at ok
+  split at ok <;> try contradiction
+  rw [← write.sets_iff]
+  cases marked : SelectionWire.setsOwner write.sent <;>
+    simp only [marked,Bool.false_eq_true,↓reduceIte] at ok <;>
+    cases ok <;> simp [ForInStep.value,State.selectionTag,State.awaiting]
+
+/-- A batch marker is consumed once. Finalization does not advance the
+wire transaction, consume a slot or change its tag. -/
+theorem complete (done : completeBatch b = .ok (t,out)) :
+    out.display = b.2.1 ∧ out.claim = b.1.claimFrame ∧ t.claimFrame = none ∧
+    t.runtime = b.1.runtime ∧ t.selectionTag = b.1.selectionTag ∧ t.awaiting = b.1.awaiting ∧
+    t.session.map (·.selections) = b.1.session.map (·.selections) := by
+  simp only [completeBatch,pure,Except.pure] at done
+  split at done <;> cases done
+  all_goals
+    unfold State.relink
+    dsimp only
+    repeat' split
+    all_goals simp [State.output,State.selectionTag,State.awaiting,State.tell,Option.map_map,
+      Function.comp_def]
+
+/-- Even with a nonempty prefix, the marker isolates exactly the decodable
+SetSelectionOwner request. Finalization keeps the slot and wire transaction
+available for the driver's check, then clears the marker for the next batch. -/
+theorem protected_suffix (work : b.1.writingSelection) (session : b.1.session = some wire)
+    (poll : wire.pollSelection = .ok (some write))
+    (fits : b.2.1.size + write.sent.bytes.size ≤ lim.displayReply)
+    (ok : iteration b = .ok r)
+    (claim : SelectionWire.Ownership wire.client write.state.client write.sent)
+    (done : completeBatch r.value = .ok (t,out)) :
+    r = .done r.value ∧ out.claim = some ⟨b.2.1.size,write.sent.serial⟩ ∧
+    out.display = b.2.1 ++ write.sent.bytes ∧
+    out.display.extract 0 b.2.1.size = b.2.1 ∧
+    out.display.extract b.2.1.size out.display.size = write.sent.bytes ∧
+    b.2.1.size < out.display.size ∧
+    (∃ window selection time, Wire.WindowRequest.decode lim wire.client.caps write.sent.bytes =
+      .ok (.setSelectionOwner window selection time)) ∧
+    t.runtime = b.1.runtime ∧ t.selectionTag = b.1.selectionTag ∧ t.awaiting = b.1.awaiting ∧
+    t.session.map (·.selections) = some write.state.selections := by
+  obtain ⟨bytes,rt,connection,tag,waiting,last,mark⟩ := selection_end work session poll fits ok
+  obtain ⟨display,frame,_,runtime,kept,awaiting,wireEq⟩ := complete done
+  have stop := last.mpr claim
+  rw [connection] at wireEq
+  refine ⟨stop,frame.trans (mark stop),display.trans bytes,?_,?_,?_,?_,
+    runtime.trans rt,kept.trans tag,awaiting.trans waiting,wireEq⟩
+  · rw [display,bytes]
+    exact ByteArray.extract_append_eq_left rfl
+  · rw [display,bytes]
+    exact ByteArray.extract_append_eq_right rfl ByteArray.size_append
+  · obtain ⟨_,_,_,_,_,_,_,_,_,enc⟩ := claim
+    obtain ⟨_,_,first,_⟩ := (Wire.WindowRequest.wire _ _ _ _ enc).2
+    rw [display,bytes,ByteArray.size_append]
+    exact Nat.lt_add_of_pos_right (getElem?_eq_some_iff.mp first).choose
+  · obtain ⟨_,_,_,_,_,_,_,_,_,enc⟩ := claim
+    exact ⟨_,_,_,Wire.WindowRequest.decode_encode _ _ _ _ enc⟩
+
+end ClaimFrame
 
 end LeanGtk.X11.Multi

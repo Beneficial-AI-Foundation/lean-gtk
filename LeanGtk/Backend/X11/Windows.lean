@@ -461,6 +461,12 @@ def State.pollSelection (s : State lim) : Result (Option (SelectionWrite s)) := 
   let some w ← s.selections.poll s.client | return none
   return some ⟨{s with client := w.client,selections := w.state},w.sent,w.submitted⟩
 
+/-- The classification survives wrapping the exact shared-client packet. -/
+theorem SelectionWrite.sets_iff {s : State lim} (w : SelectionWrite s) :
+    SelectionWire.setsOwner w.sent = true ↔
+      SelectionWire.Ownership s.client w.state.client w.sent :=
+  w.submitted.sets_iff
+
 /-- Selections occupy exactly one position in the shared sequence queue. -/
 theorem SelectionWrite.checked {s : State lim} (w : SelectionWrite s) :
     w.sent.serial = s.client.seq.next ∧ w.state.client.seq = w.sent.state ∧
