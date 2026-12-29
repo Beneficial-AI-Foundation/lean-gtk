@@ -698,4 +698,152 @@ def mac_transfer_controls : Prop :=
           | .error err v => .error err v
           | .ok bytes v => .ok (Sum.inr <$> k bytes) v)
 
+section MacMenu
+open Mac.Backend
+open Activation (Happening)
+
+/-- PRIMARY SPEC
+C-1. Every privileged receipt in a returned macOS report has a live issuance
+in that very prefix, even when it has since expired. Replay of those actual
+budgets distinguishes a validated input (including an ordinary key) from
+a mouse or key choice in the system menu. The issuing backend call has
+the same token and time. The shim's report of the cause remains trusted. -/
+def mac_menu_activation_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (epoch : Instant) (services : Mac.Service.Config σ μ)
+    (s : Mac.Backend.State σ μ ε ρ lim) (front back : List (Return μ ε ρ))
+    (call : Option (Call μ ρ)) (visible : Backend.Output μ ε) (report : HostOutput μ ε)
+    (before after : List (Commands.Receipt μ ε)) (receipt : Commands.Receipt μ ε)
+    (token : UserActivation) (op : Privileged),
+    Calls p cfg mode epoch services s (front ++ (call,visible) :: back) →
+    report ∈ visible.outputs → report.records = before ++ receipt :: after →
+    receipt.request = .privileged token op →
+    ∃ pre item post, Mac.Backend.Path p cfg mode epoch services s (pre ++ item :: post) ∧
+      pre.map Record.visible = front ∧ item.visible = (call,visible) ∧ post.map Record.visible = back ∧
+      Mac.Backend.Path p cfg mode epoch services item.result.1 (pre ++ [item]) ∧
+      Authorized p mode pre item before receipt after token op ∧
+      receipt.command = Cmd.guarded token op ∧ receipt.command.check = .ok () ∧
+      let records := pre ++ [item]
+      let all := records.flatMap Record.changes
+      let ledger := Activation.State.history lim all
+      item.result.1.runtime.host.route.activation = ledger ∧
+      receipt.command.execute lim ledger = .ok (.privileged token op) ∧
+      (∀ t, Happening.clock t ∈ all → t ≤ ledger.now) ∧
+      ∃ past action later, all = past ++ action :: later ∧
+        let prior := Activation.State.history lim past
+        ((∃ event, action = .input event ∧ Activation.genuine event = true ∧
+            (prior.observe event).2 = some token) ∨
+         (∃ why, action = .choice why ∧ (why = .mouse ∨ why = .key) ∧
+            (prior.choose why).2 = some token)) ∧
+        prior.now ≤ ledger.now ∧ ledger.now ≤ prior.now + lim.activationWindow ∧
+        Issued p records token prior.now ∧
+        ∃ earlier : List (Record σ μ ε ρ lim), ∃ source rest left right, records = earlier ++ source :: rest ∧
+          source.changes = left ++ action :: right ∧
+          past = earlier.flatMap Record.changes ++ left ∧ later = right ++ rest.flatMap Record.changes ∧
+          (∀ event, action = .input event →
+            ∃ raw, source.entry.input = .native raw ∧
+              event ∈ (Validator.run lim source.entry.prior.host.route.stream [raw]).events) ∧
+          (∀ why, action = .choice why →
+            ∃ old input, source.source = some (old,Call.step input) ∧
+              Happening.choice why ∈ admissionActions old input ∧
+              ∃ b rev tag current msg handler, input = .display b ∧
+                Mac.Service.decode lim b = .ok (.menu rev tag (cause := why)) ∧
+                old.installed.resolve rev tag = some current ∧
+                old.installed.target old.installed.revision current = some (msg,some handler))
+
+/-- PRIMARY SPEC
+C-1. For any successful macOS input step from startup, a menu grant requires
+a decoded selection, enabled current handler and mouse or key cause. The
+handler receives the live token without a retry. A refusal or an input
+outside menu selection cannot mint at admission. Ordinary input validation
+occurs separately in the following runtime budget. -/
+def mac_menu_admission : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (epoch : Instant) (services : Mac.Service.Config σ μ)
+    (s : Mac.Backend.State σ μ ε ρ lim) (log : List (Return μ ε ρ)) (input : HostInput μ ρ)
+    (result : Mac.Backend.State σ μ ε ρ lim × Backend.Output μ ε),
+    Calls p cfg mode epoch services s log → Mac.Backend.step s input = .ok result →
+    ∃ t e next report, Admitted s input t e ∧
+      Runtime.stepWith mode p t.runtime e s.deferred = (next,report) ∧
+      Committed p mode s.origin next report result ∧
+      (t.refused ≠ [] ∨ selection s input = none →
+        admissionActions s input = [] ∧
+        t.runtime.host.route.activation = s.runtime.host.route.activation) ∧
+      (∀ rev tag why, selection s input = some (rev,tag,why) →
+        s.installed.late (s.runtime.host.route.activation.tick lim s.runtime.host.clock.now)
+          rev tag why = none →
+        t = s.refusing [.notFound "row of a menu choice"] ∧ e = .pump ∧
+        admissionActions s input = [] ∧
+        t.runtime.host.route.activation = s.runtime.host.route.activation) ∧
+      (∀ rev tag, selection s input = some (rev,tag,.other) →
+        t.runtime.host.route.activation.issued = s.runtime.host.route.activation.issued) ∧
+      (∀ why, Happening.choice why ∈ admissionActions s input ↔
+        ∃ b rev item current msg handler, input = .display b ∧ Mac.Service.isAction b = false ∧
+          s.services.menu.isSome = true ∧ Mac.Service.decode lim b = .ok (.menu rev item (cause := why)) ∧
+          s.installed.resolve rev item = some current ∧
+          s.installed.target s.installed.revision current = some (msg,some handler) ∧
+          why.byUser = true) ∧
+      ∀ cause, Happening.choice cause ∈ admissionActions s input →
+        let a := s.runtime.host.route.activation.tick lim s.runtime.host.clock.now
+        ∃ rev item current msg handler token,
+          input = .display (Mac.Service.menuRecord rev item cause) ∧ rev ≠ 0 ∧ item ≠ 0 ∧
+          Mac.Service.decode lim (Mac.Service.menuRecord rev item cause) = .ok (.menu rev item (cause := cause)) ∧
+          s.services.menu.isSome = true ∧ s.installed.resolve rev item = some current ∧
+          s.installed.target s.installed.revision current = some (msg,some handler) ∧
+          (cause = .mouse ∨ cause = .key) ∧ (a.choose cause).2 = some token ∧
+          token.serial = s.runtime.host.route.activation.issued ∧
+          admissionActions s input = [.clock s.runtime.host.clock.now,.choice cause] ∧
+          s.installed.late a rev item cause = some ((a.choose cause).1,handler token) ∧
+          t.runtime.host.route.activation = (a.choose cause).1 ∧
+          t.runtime.host.route.activation.Recorded token a.now ∧
+          t.runtime.host.route.activation.accepts lim token = true ∧
+          e = .pump ∧
+          let offered := Host.enqueue {s.runtime.host with route.activation := (a.choose cause).1}
+            [handler token]
+          offered.retry = [] ∧ t = (s.refusing []).hosted offered.state
+
+/-- PRIMARY SPEC
+C-1, S-7. From an initialized drained macOS session, the handler and
+message come from the current row. Older choices must match enabled rows
+by group, key, title and hint. An evicted revision or missing target causes
+an explicit refusal. An ordinary handler or other cause delivers the plain
+message without issuing a token. Successful delivery needs no extra queue
+capacity assumption. -/
+def mac_menu_delivery_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (epoch : Instant) (services : Mac.Service.Config σ μ)
+    (s : Mac.Backend.State σ μ ε ρ lim) (log : List (Return μ ε ρ)) (b : ByteArray)
+    (rev : UInt64) (tag : UInt32) (why : Activation.Cause),
+    Calls p cfg mode epoch services s log → s.drained = true → s.services.menu.isSome = true →
+    Mac.Service.decode lim b = .ok (.menu rev tag (cause := why)) →
+    let a := s.runtime.host.route.activation.tick lim s.runtime.host.clock.now
+    let found := s.installed.late a rev tag why
+    (rev = s.installed.revision → found = s.installed.choose a s.installed.revision tag why) ∧
+    (∀ current msg handler, s.installed.resolve rev tag = some current →
+      s.installed.target s.installed.revision current = some (msg,handler) →
+      (handler = none ∨ why = .other → found = some (a,msg)) ∧
+      ∀ f, handler = some f → why ≠ .other →
+        ∃ token, (a.choose why).2 = some token ∧ found = some ((a.choose why).1,f token)) ∧
+    (∀ ledger msg, found = some (ledger,msg) →
+      let offered := Host.enqueue {s.runtime.host with route.activation := ledger} [msg]
+      offered.retry = [] ∧ Mac.Backend.step s (.display b) = Mac.Backend.step (s.hosted offered.state) .pump ∧
+      (∀ r, Mac.Backend.step s (.display b) = .ok r → r.1.refused = []) ∧
+      (rev ≠ s.installed.revision →
+        ∃ groups, s.installed.shown rev = some groups ∧ ∃ g ∈ groups, ∃ old ∈ g.items,
+          old.tag = tag ∧ old.enabled = true ∧ ∃ now ∈ s.installed.groups, now.key = g.key ∧
+            ∃ row ∈ now.items, row.enabled = true ∧ row.key = old.key ∧ row.title = old.title ∧
+              row.hint = old.hint ∧ s.installed.choose a s.installed.revision row.tag why =
+                some (ledger,msg))) ∧
+    (∃ older : List UInt64, older.length ≤ 4 ∧
+      (rev ≠ s.installed.revision → rev ∉ older → found = none)) ∧
+    (s.installed.shown rev = none ∨ s.installed.resolve rev tag = none ∨
+      (∃ current, s.installed.resolve rev tag = some current ∧
+        s.installed.target s.installed.revision current = none) → found = none) ∧
+    (found = none →
+      Mac.Backend.step s (.display b) =
+        (Mac.Backend.step s .pump).map (fun r => (r.1.refusing [.notFound "row of a menu choice"],r.2)) ∧
+      ∀ r, Mac.Backend.step s (.display b) = .ok r → r.1.refused = [.notFound "row of a menu choice"])
+
+end MacMenu
+
 end LeanGtk.Spec
