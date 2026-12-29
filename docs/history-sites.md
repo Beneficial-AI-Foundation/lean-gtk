@@ -421,3 +421,15 @@ host result and state, including errors. `Trace.copy` and `Trace.dialog`
 cover each observed occurrence. On macOS, `mac_transfer_history` links
 each planned protected packet to an initialized queue and authorization.
 Actual main-thread timing remains outside these Lean results.
+
+### Public handoff guarantees, wave 41
+
+The checked C-0 and C-1 statements are
+[`handoff_has_mint`, `portal_handoff_coverage` and `clipboard_handoff_prefix`](../LeanGtk/Spec/Security/ActivationHistory.lean).
+They include expiry, refused claims, retained owner generations and
+attempts before a later failure. In the separate macOS driver,
+`Trace.protected_abi` identifies the actual callback arguments and
+`Trace.service_loss` includes host errors. Pending panel origin over
+intervening turns still needs a proof. The Wayland input lemmas
+`group_mint` and `repeat_suffix` distinguish real pointer gestures
+already in the queue from a repeat that cannot itself mint.

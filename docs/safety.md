@@ -359,8 +359,12 @@ profile, replay reconstructs the stored ledgers. An accepted token traces to
 a validated gesture in that window generation, through the deadline itself.
 Equal serials across prefixes identify the same generation, call and event.
 The model cannot establish physical origin or consent to a particular action.
-The X11 service queue, portal retries and single-window and menu paths still
-need end-to-end proofs.
+For X11, `handoff_has_mint` traces a protected portal start to its issuing
+receipt, exact serialized method and fresh authorization. Every retry at
+offset zero needs a fresh sample. A positive offset continues the same
+frame. A privileged clipboard claim carries the checked text as UTF-8 and
+the live owner's token at submission. The [handoff inventory](history-sites.md)
+separates these results from native sends, clock accuracy and other platforms.
 
 The [resource inventory](resource-bounds.md) records which queues and traversals
 still require limits or preservation proofs for S-7.
