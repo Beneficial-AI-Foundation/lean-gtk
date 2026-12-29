@@ -296,9 +296,28 @@ test to `scripts/x11-clipboard.sh` that observes no denied request. Keep the leg
 | 2c.Mac | Follow Mac installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Mac/,Driver/Mac/ | wt | done (2026-12-29) |
 | 2c.Win | Follow Win installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Win/,Driver/Win/ | wt | done (2026-12-29) |
 | 2c.Wayland | Follow Wayland installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Wayland/,Driver/Wayland/ | wt | done (2026-12-29) |
-| 2.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 2a, 2b, 2b.cancel, 2b.reply, 2c.route, 2c.x, 2c.x.launch, 2c.x.mint, 2c.x.rest, 2c.embed, 2c.proof, 2c.once, 2c.deny, 2c.paste.native, 2c.test, 2c.peer, 2c.Mac, 2c.Win, 2c.Wayland | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 2.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 2a, 2b, 2b.cancel, 2b.reply, 2c.route, 2c.x, 2c.x.launch, 2c.x.mint, 2c.x.rest, 2c.embed, 2c.proof, 2c.once, 2c.deny, 2c.paste.native, 2c.test, 2c.peer, 2c.Mac, 2c.Win, 2c.Wayland | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | doing (2026-12-29) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [ ] (every point below is met; waits for a green CI of wave 64 on Linux, macOS and Windows, run 52578779648 of ef5f036)
+
+### Clipboard permissions exit evidence
+
+Collected on 2026-12-29 at ef5f036 (gate 55 of 55, Boundary) by Claude Code. The acceptance tests are by workers who wrote no proof (2c.test, 2c.peer).
+
+| Point | Evidence |
+|---|---|
+| Target `read_has_grant` | Proved for the default restricted launch on X11. Ordinary launches: `native_paste_key`, `wayland_paste_key`, `win_paste_key`, `mac_paste_key` for fields |
+| Target `read_at_most_once`, `read_denied_silent`, payload equality | Proved, the last one as `write_payload_exact` |
+| `field_paste_private`, `field_paste_once`, `field_copy_secret` | Unchanged; for the scoped launch `scoped_field_private`, `scoped_field_once`, `scoped_copy_secret` |
+| Synthetic input | `Tests/X11/ScopedClipboard`: a paste key that another program sent asks for nothing; the forged key in `scripts/x11-clipboard.sh` |
+| Repeated input, missing grants, focus loss, composition, malformed and oversized replies | `Tests/App/FieldClipboard`, scoped cases |
+| Exact deadline and one tick later, owner replacement, two competing requests, revocation, changed payload | `Tests/App/WindowRuntime` (suite app.windowRuntime.scoped), `Tests/App/ClipboardPermissions` |
+| Late refusal, duplicated completion | `Tests/App/FieldClipboard`, `Tests/App/ClipboardPermissions`, `Tests/X11/ScopedClipboard` |
+| Private-display peer test | `scripts/x11-clipboard.sh`, run again for this row: 6 denied reads made no request, with 3 pastes, 6 copies and 2 class-only commands as controls |
+| Legacy demo | Same script: UTF-8, INCR, reversed ownership, 40 vanished requestors OK |
+| Embedding and other hosts | Refuse the restricted mode before any action: `embed_restricted_refused`, `runRestricted_refused` |
+
+B-7, C-1 and C-5 stay PARTLY PROVED: the last write is `IO` or C code, and the bounds of the macOS pasteboard are not in B-7 yet. X-6 is PROVED.
 
 ## Phase 4 — Frames and input
 
