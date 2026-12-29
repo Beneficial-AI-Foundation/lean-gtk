@@ -121,4 +121,131 @@ theorem Linked.handoff {report : HostOutput μ ε} {receipt : Commands.Receipt �
         sample ≤ epoch + (time + lim.activationWindow) :=
   Execution.handoff prior visible mem req
 
+/-- An acknowledgement advances just the chosen payload, never past the
+offered chunk. Finishing takes the last byte. Silence at the deadline
+wins even over an otherwise valid reply. -/
+theorem write_range (o : Transfer.Outgoing lim) (now : Instant) (answer : Except UInt32 UInt32) :
+    match o.step now (Transfers.writeEvent answer) with
+    | .more next => ∃ count, answer = .ok count ∧ now < o.latest ∧
+        count.toNat ≤ min 65536 o.remaining ∧ next.payload = o.payload ∧
+        next.latest = o.latest ∧ next.offset = o.offset + count.toNat ∧
+        (count = 0 → next = o)
+    | .done _ => ∃ count, answer = .ok count ∧ now < o.latest ∧
+        count.toNat ≤ min 65536 o.remaining ∧ o.offset + count.toNat = o.payload.bytes.size
+    | .refused why => o.latest ≤ now → why = Transfer.late := by
+  by_cases late : o.latest ≤ now
+  · simp [Transfer.Outgoing.step,late]
+  cases answer with
+  | error => simp [Transfer.Outgoing.step,late,Transfers.writeEvent]
+  | ok count =>
+    by_cases over : count.toNat > 65536
+    · simp [Transfer.Outgoing.step,Transfers.writeEvent,over,late]
+    by_cases fits : o.offset + count.toNat ≤ o.payload.bytes.size
+    · by_cases done : o.offset + count.toNat = o.payload.bytes.size
+      · simp [Transfer.Outgoing.step,Transfers.writeEvent,late,over,done,Transfer.Outgoing.remaining]
+        exact ⟨Nat.lt_of_not_ge late,by omega⟩
+      simp [Transfer.Outgoing.step,Transfers.writeEvent,late,over,fits,done,Transfer.Outgoing.remaining]
+      exact ⟨Nat.lt_of_not_ge late,by omega,fun h => by subst count; rfl⟩
+    simp [Transfer.Outgoing.step,Transfers.writeEvent,late,over,fits]
+
+/-- At the actual scheduled write, neither another sink nor the active
+read is consumed. Completed and refused writes remove this key and
+queue exactly its closure. An incomplete one retains the same data
+and transfer deadline, including after zero progress. -/
+theorem plan_write {sample : Instant} {e : δ} {key data offset length resume}
+    (ok : s.plan sample = .ok (.sinkWrite e key data offset length resume))
+    (answer : Except UInt32 UInt32) (clock : Instant) :
+    ∃ o t, s.transfers.writes.find key = some o ∧ data = o.payload.bytes ∧
+      offset.toNat = o.offset ∧ length.toNat = min 65536 o.remaining ∧ 0 < o.remaining ∧
+      resume answer clock = .ok t ∧ Advance s none t ∧ t.pending = s.pending ∧
+      sample ≤ t.time ∧ clock ≤ t.time ∧ t.transfers.reading = s.transfers.reading ∧
+      (∀ other, other ≠ key → t.transfers.writes.find other = s.transfers.writes.find other) ∧
+      ((∃ next count, t.transfers.writes.find key = some next ∧
+        t.transfers.closing = s.transfers.closing ∧ answer = .ok count ∧
+        t.time < o.latest ∧ count.toNat ≤ length.toNat ∧ next.payload = o.payload ∧
+        next.latest = o.latest ∧ next.offset = o.offset + count.toNat ∧ (count = 0 → next = o)) ∨
+      (t.transfers.writes.find key = none ∧ t.transfers.closing = s.transfers.closing ++ [.sink key] ∧
+        ((∃ count, answer = .ok count ∧ t.time < o.latest ∧ count.toNat ≤ length.toNat ∧
+            o.offset + count.toNat = o.payload.bytes.size) ∨
+          ∃ why, t.calm = s.calm.counted t.time [why] ∧ (o.latest ≤ t.time → why = Transfer.late)))) := by
+  obtain ⟨o,found,bytes,off,len,pos,all⟩ := plan_bears ok
+  obtain ⟨u,time,run,first,second,read,other,own⟩ := all answer clock
+  have bounds := write_range o time answer
+  refine ⟨o,u,found,bytes,off,len,pos,run,?_⟩
+  rw [len]
+  split at own <;> rename_i step <;> rw [step] at bounds
+  all_goals
+    obtain ⟨calm,lookup,close⟩ := own
+    obtain ⟨adv,pend,stamp⟩ := Advance.counted calm
+    refine ⟨adv,pend,?_⟩
+    rw [stamp]
+    refine ⟨first,second,read,other,?_⟩
+  · obtain ⟨n,eq,rest⟩ := bounds
+    exact .inl ⟨_,n,lookup,close,eq,rest⟩
+  · exact .inr ⟨lookup,close,.inl bounds⟩
+  · exact .inr ⟨lookup,close,.inr ⟨_,calm,bounds⟩⟩
+
+/-- No reply to a scheduled read touches another sink. The key stays
+attached while receiving and is queued for closure on every terminal
+answer, including invalid data, EOF and timeouts. -/
+theorem plan_read {sample : Instant} {e : δ} {key cap resume}
+    (ok : s.plan sample = .ok (.pipeRead e key cap resume))
+    (answer : Result (Option ByteArray)) (clock : Instant) :
+    ∃ data t, s.transfers.reading = .flowing key data ∧ resume answer clock = .ok t ∧
+      Advance s none t ∧ t.pending = s.pending ∧ sample ≤ t.time ∧ clock ≤ t.time ∧
+      t.transfers.writes = s.transfers.writes ∧
+      match data.step t.time (Transfers.event answer) with
+      | .more next => t.transfers.reading = .flowing key next ∧ t.transfers.closing = s.transfers.closing
+      | .done text => t.transfers.reading = .ended (.ok text) ∧ t.transfers.closing = s.transfers.closing ++ [.pipe key]
+      | .refused why => t.transfers.reading = .ended (.error why) ∧ t.transfers.closing = s.transfers.closing ++ [.pipe key] := by
+  obtain ⟨data,read,all⟩ := plan_bears ok
+  obtain ⟨u,time,run,first,second,calm,writes,own⟩ := all answer clock
+  obtain ⟨adv,pend,stamp⟩ := Advance.counted calm
+  exact ⟨data,u,read,run,adv,pend,by rw [stamp]; exact ⟨first,second,writes,own⟩⟩
+
+/-- Expiration retains every live payload and its cursor, queuing
+closures in order, first the read if due and then the late sinks. -/
+theorem expire_keys (x : Transfers lim) (now : Instant) :
+    let pipes := match x.reading with
+      | .flowing key data => if data.expired now then [Place.pipe key] else []
+      | _ => []
+    let sinks := (x.writes.entries.filter (·.2.expired now)).map (·.1)
+    (x.expire now).1.writes.entries = x.writes.entries.filter (!·.2.expired now) ∧
+    (x.expire now).1.closing = x.closing ++ pipes ++ sinks.map Place.sink ∧
+    (x.expire now).1.slots = x.slots.filter (!sinks.contains ·.1) := by
+  cases read : x.reading <;> simp [Transfers.expire,Transfer.Sinks.expire,read]
+  split <;> simp [*]
+
+/-- Every successful callback installs a valid cursor. Even a backend
+change or abandonment of the read preserves all in-flight sink records.
+A new receive gives exactly one fresh pipe, in session operation order. -/
+theorem Linked.callback_transport (prior : Linked p cfg mode calls s)
+    (actual : Callback s op (.ok t)) :
+    Linked p cfg mode (calls ++ [op]) t ∧ t.pending.Valid ∧
+    t.transfers.writes = s.transfers.writes ∧ t.transfers.slots = s.transfers.slots ∧
+    ((t.program.session.operations.toList.filterMap receiveOffset = [] ∧
+        t.transfers.lastPipe = s.transfers.lastPipe) ∨
+      (∃ offset, t.program.session.operations.toList.filterMap receiveOffset = [offset] ∧
+        t.transfers.lastPipe.toNat = s.transfers.lastPipe.toNat + 1 ∧
+        t.transfers.reading = .asked t.transfers.lastPipe)) := by
+  obtain ⟨linked,u,staged,_,installed⟩ := prior.callback actual
+  have same : u.transfers.writes = s.transfers.writes ∧ u.transfers.slots = s.transfers.slots ∧
+      u.transfers.lastPipe = s.transfers.lastPipe := by
+    unfold State.Staged at staged
+    subst u
+    cases op <;> exact ⟨rfl,rfl,rfl⟩
+  let base := if t.current.1.reader.isNone then u.transfers.abandon else u.transfers
+  have kept : base.writes = s.transfers.writes ∧ base.slots = s.transfers.slots ∧
+      base.lastPipe = s.transfers.lastPipe := by
+    unfold base Transfers.abandon
+    split <;> try exact same
+    split <;> exact same
+  have prep : t.Prepared base := installed.prepared
+  refine ⟨linked,prep.2.2.1,?_⟩
+  rcases Assembly.pipes prep.2.2.2 with ⟨ops,_,eq⟩ | ⟨offset,ops,_,_,_,fresh,eq⟩
+  · rw [eq]
+    exact ⟨kept.1,kept.2.1,.inl ⟨ops,kept.2.2⟩⟩
+  · rw [eq,← kept.2.2]
+    exact ⟨kept.1,kept.2.1,.inr ⟨offset,ops,fresh,rfl⟩⟩
+
 end LeanGtk.Wayland.Loop

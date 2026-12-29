@@ -485,12 +485,19 @@ private def State.settle (s : State σ μ ε ρ τ δ lim) (next : Transfers lim
     State σ μ ε ρ τ δ lim :=
   {s.refuse next.2 with transfers := next.1}
 
+/-- A sink is offered at most 64 KiB per call. Reject impossible counts even
+when the payload still contains that many bytes. The outgoing transfer
+also rejects counts larger than the remaining suffix. -/
+def Transfers.writeEvent : Except UInt32 UInt32 → Transfer.Outgoing.Event
+  | .ok count => if count.toNat > 65536 then
+      .failed (.invalidArgument "clipboard write count exceeds the offered chunk")
+    else .wrote count.toNat
+  | .error errno => .failed (Transfers.gone errno)
+
 private def State.drained (s : State σ μ ε ρ τ δ lim) (key : UInt64) (answer : Except UInt32 UInt32)
     (sample : Instant) : State σ μ ε ρ τ δ lim :=
   let s := {s with now := max s.now sample}
-  s.settle (s.transfers.drained key (match answer with
-    | .ok count => .wrote count.toNat
-    | .error errno => .failed (Transfers.gone errno)) s.now)
+  s.settle (s.transfers.drained key (Transfers.writeEvent answer) s.now)
 
 private def State.opened (s : State σ μ ε ρ τ δ lim) (payload : Clipboard.Payload lim)
     (answer : Except UInt32 UInt32) (sample : Instant) : Result (State σ μ ε ρ τ δ lim) := do
@@ -2318,20 +2325,22 @@ def State.Bears (s : State σ μ ε ρ τ δ lim) (now : Instant) :
       ∀ answer sample, ∃ t time, resume answer sample = .ok t ∧ now ≤ time ∧ sample ≤ time ∧
         t.calm = s.calm.counted time [] ∧ t.transfers.writes = s.transfers.writes ∧
         match data.step time (Transfers.event answer) with
-        | .more next => t.transfers.reading = .flowing key next
-        | .done text => t.transfers.reading = .ended (.ok text)
-        | .refused why => t.transfers.reading = .ended (.error why)
-  | .sinkWrite _ key data offset _ resume => ∃ o, s.transfers.writes.find key = some o ∧
+        | .more next => t.transfers.reading = .flowing key next ∧ t.transfers.closing = s.transfers.closing
+        | .done text => t.transfers.reading = .ended (.ok text) ∧ t.transfers.closing = s.transfers.closing ++ [.pipe key]
+        | .refused why => t.transfers.reading = .ended (.error why) ∧ t.transfers.closing = s.transfers.closing ++ [.pipe key]
+  | .sinkWrite _ key data offset length resume => ∃ o, s.transfers.writes.find key = some o ∧
       data = o.payload.bytes ∧ offset.toNat = o.offset ∧
+      length.toNat = min 65536 o.remaining ∧ 0 < o.remaining ∧
       ∀ answer sample, ∃ t time, resume answer sample = .ok t ∧ now ≤ time ∧ sample ≤ time ∧
         t.transfers.reading = s.transfers.reading ∧
         (∀ other, other ≠ key → t.transfers.writes.find other = s.transfers.writes.find other) ∧
-        match o.step time (match answer with
-          | .ok count => .wrote count.toNat
-          | .error errno => .failed (Transfers.gone errno)) with
-        | .more next => t.calm = s.calm.counted time [] ∧ t.transfers.writes.find key = some next
-        | .done _ => t.calm = s.calm.counted time [] ∧ t.transfers.writes.find key = none
-        | .refused why => t.calm = s.calm.counted time [why] ∧ t.transfers.writes.find key = none
+        match o.step time (Transfers.writeEvent answer) with
+        | .more next => t.calm = s.calm.counted time [] ∧ t.transfers.writes.find key = some next ∧
+            t.transfers.closing = s.transfers.closing
+        | .done _ => t.calm = s.calm.counted time [] ∧ t.transfers.writes.find key = none ∧
+            t.transfers.closing = s.transfers.closing ++ [.sink key]
+        | .refused why => t.calm = s.calm.counted time [why] ∧ t.transfers.writes.find key = none ∧
+            t.transfers.closing = s.transfers.closing ++ [.sink key]
   | .sink _ _ resume =>
       (∀ errno sample, ∃ t, resume (.error errno) sample = .ok t ∧
         t.stats = s.stats.refuse [Transfers.gone errno] ∧
@@ -2393,12 +2402,11 @@ private theorem turn_bears (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (pl
     split
     · exact True.intro
     have inside := o.inside
-    refine ⟨o,found,rfl,Nat.mod_eq_of_lt (by omega),fun answer sample =>
+    refine ⟨o,found,rfl,Nat.mod_eq_of_lt (by omega),Nat.mod_eq_of_lt (by omega),
+      by rename_i nz; simp at nz; omega,fun answer sample =>
       ⟨_,max s.now sample,rfl,Nat.le_max_left ..,Nat.le_max_right ..,?_⟩⟩
     simp only [State.drained,State.settle,State.refuse,Transfers.drained]
-    generalize (match answer with
-      | .ok count => Transfer.Outgoing.Event.wrote count.toNat
-      | .error errno => .failed (Transfers.gone errno)) = event
+    generalize Transfers.writeEvent answer = event
     split
     · rename_i none_
       simp [Transfer.Sinks.step,found] at none_
@@ -2413,11 +2421,11 @@ private theorem turn_bears (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (pl
         try simp only [stepped]
         first
           | (refine absurd own.2 ?_; simp; done)
-          | (refine ⟨?_,own.1⟩; simp [State.calm,State.counted,Stats.refuse]; done)
+          | (refine ⟨?_,own.1,by first | rfl | trivial⟩; simp [State.calm,State.counted,Stats.refuse]; done)
           | (obtain ⟨gone,same⟩ := own
              first | cases same | skip
              unfold Transfers.shut
-             exact ⟨by simp [State.calm,State.counted,Stats.refuse],gone⟩)
+             exact ⟨by simp [State.calm,State.counted,Stats.refuse],gone,by first | rfl | trivial⟩)
 
 private theorem answer_bears (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (payload : Clipboard.Payload lim) :
     s.Bears s.now (s.answer endpoint payload) := by
@@ -2450,8 +2458,8 @@ theorem plan_bears {s : State σ μ ε ρ τ δ lim} {sample : Instant}
       rintro ⟨data,r,all⟩
       exact ⟨data,r,fun x y => let ⟨t,time,a,b,c⟩ := all x y; ⟨t,time,a,Nat.le_trans le b,c⟩⟩
     case sinkWrite =>
-      rintro ⟨o,r,p,q,all⟩
-      exact ⟨o,r,p,q,fun x y => let ⟨t,time,a,b,c⟩ := all x y; ⟨t,time,a,Nat.le_trans le b,c⟩⟩
+      rintro ⟨o,r,p,q,l,pos,all⟩
+      exact ⟨o,r,p,q,l,pos,fun x y => let ⟨t,time,a,b,c⟩ := all x y; ⟨t,time,a,Nat.le_trans le b,c⟩⟩
     case poll =>
       rintro ⟨all,masks⟩
       exact ⟨fun x y => let ⟨time,b,c⟩ := all x y; ⟨time,Nat.le_trans le b,c⟩,masks⟩
@@ -2870,6 +2878,115 @@ private theorem Draft.assembly {budget : Nat} : ∀ (ops : List Operation) {a b 
       · simpa using actions
       · simpa using anchors
 
+/-- Every pending attachment is ahead of the cursor, inside the batch,
+and strictly before the next one. Zero denotes a plain send. -/
+def Ordered (stop lower : Nat) : List (Nat × UInt64) → Prop
+  | [] => True
+  | (i,key)::rest => lower ≤ i ∧ i < stop ∧ key ≠ 0 ∧ Ordered stop (i+1) rest
+
+/-- The cursor and all attachments fit the actual bytes and native ABI. -/
+def Batch.Valid (b : Batch) : Prop :=
+  b.bytes.size ≤ 0xffffffff ∧ b.offset ≤ b.bytes.size ∧ Ordered b.bytes.size b.offset b.anchors
+
+private theorem checked {bytes : ByteArray} {marks : List (Nat × UInt64)} {lower final : Nat}
+    (h : (forIn marks lower fun x n =>
+      if x.2 == 0 || decide (x.1 < n) || decide (x.1 ≥ bytes.size) then
+        Except.error (bad "invalid pool attachment")
+      else Except.ok (ForInStep.yield (x.1+1))) = Except.ok final) :
+    Ordered bytes.size lower marks := by
+  induction marks generalizing lower with
+  | nil => trivial
+  | cons a rest ih =>
+    simp only [List.forIn_cons,bind,Except.bind] at h
+    split at h <;> try contradiction
+    rename_i act
+    split at act <;> cases act
+    rename_i valid
+    simp at valid
+    exact ⟨by omega,by omega,valid.1.1,ih h⟩
+
+/-- Every successful batch starts with a valid native send cursor. -/
+theorem batch_valid {bytes anchors b} (ok : batch bytes anchors = .ok b) : b.Valid := by
+  simp only [batch,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  split at ok <;> cases ok
+  rename_i done
+  exact ⟨by dsimp; omega,Nat.zero_le _,checked done⟩
+
+/-- Remaining attachment list following any positive send. -/
+def Batch.remaining (b : Batch) (key : UInt64) :=
+  if key == 0 then b.anchors else b.anchors.drop 1
+
+/-- The raw bytes stay intact. The offered range is positive and cannot
+cross another attachment, even if only a prefix is acknowledged. -/
+structure Batch.Range (b : Batch) (seg : Segment) : Prop where
+  bytes : seg.bytes = b.bytes
+  start : seg.offset.toNat = b.offset
+  positive : 0 < seg.length.toNat
+  bounded : seg.length.toNat ≤ 65536
+  inside : b.offset + seg.length.toNat ≤ b.bytes.size
+  key : seg.key ≠ 0 → b.anchors = (b.offset,seg.key) :: b.remaining seg.key
+  after : ∀ n ≤ seg.length.toNat, Ordered b.bytes.size (b.offset+n) (b.remaining seg.key)
+
+private theorem gap {stop off : Nat} {rest : List (Nat × UInt64)}
+    (live : off < stop) (ord : Ordered stop (off+1) rest) :
+    let endAt := (rest.head?.map Prod.fst).getD stop
+    off < endAt ∧ endAt ≤ stop ∧ ∀ n ≤ endAt-off, Ordered stop (off+n) rest := by
+  cases rest with
+  | nil => exact ⟨live,Nat.le_refl _,fun _ _ => trivial⟩
+  | cons a rest =>
+    simp only [Ordered] at ord
+    simp only [List.head?_cons,Option.map_some,Option.getD_some,Ordered]
+    exact ⟨by omega,by omega,fun n h => ⟨by omega,ord.2⟩⟩
+
+private theorem range_aux {b : Batch} (valid : b.Valid) (live : b.offset < b.bytes.size)
+    (key : UInt64) (rest : List (Nat × UInt64)) (same : b.remaining key = rest)
+    (attached : key ≠ 0 → b.anchors = (b.offset,key)::rest)
+    (ord : Ordered b.bytes.size (b.offset+1) rest) :
+    b.Range ⟨b.bytes,b.offset.toUInt32,
+      (min 65536 ((rest.head?.map Prod.fst).getD b.bytes.size-b.offset)).toUInt32,key⟩ := by
+  obtain ⟨ahead,inside,later⟩ := gap live ord
+  have size := valid.1
+  have len : ∀ n, (min 65536 n).toUInt32.toNat = min 65536 n :=
+    fun _ => Nat.mod_eq_of_lt (by omega)
+  refine ⟨rfl,Nat.mod_eq_of_lt (by omega),?_,?_,?_,?_,?_⟩
+  · simp only [len]; omega
+  · simp only [len]; omega
+  · simp only [len]; omega
+  · rw [same]; exact attached
+  · simp only [same,len]; exact fun n h => later n (by omega)
+
+/-- The actual segment is bounded and uses just the current attachment. -/
+theorem Batch.next_range {b : Batch} {seg : Segment} (valid : b.Valid)
+    (offer : b.next = some seg) : b.Range seg := by
+  unfold Batch.next at offer
+  simp only [guard,bind,Option.bind] at offer
+  split at offer <;> try contradiction
+  rename_i ready
+  split at ready <;> try contradiction
+  rename_i live
+  have ord := valid.2.2
+  cases marks : b.anchors with
+  | nil =>
+    simp [marks] at offer
+    subst seg
+    exact range_aux valid live 0 [] (by simp [Batch.remaining,marks]) (by simp) trivial
+  | cons a rest =>
+    rw [marks] at ord
+    simp only [Ordered] at ord
+    simp only [marks] at offer
+    split at offer <;> cases offer
+    · rename_i eq
+      have same := beq_iff_eq.mp eq
+      apply range_aux valid live a.2 rest
+      · simp [Batch.remaining,marks,ord.2.2.1]
+      · simp [marks,same]
+      · rw [same]; exact ord.2.2.2
+    · rename_i ne
+      have diff := mt beq_iff_eq.mpr ne
+      exact range_aux valid live 0 (a::rest) (by simp [Batch.remaining,marks]) (by simp)
+        ⟨by omega,ord.2⟩
+
 private theorem batch_exact {bytes anchors b} (ok : batch bytes anchors = .ok b) :
     b.bytes = bytes ∧ b.offset = 0 ∧ b.anchors = anchors := by
   simp only [batch,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
@@ -2879,7 +2996,7 @@ private theorem batch_exact {bytes anchors b} (ok : batch bytes anchors = .ok b)
 
 private theorem prepare_exact {pools : Pools} {t : Transfers lim} {budget : Nat} {ops : Array Operation} {display : ByteArray}
     {draft : Draft lim} {bytes : Batch} (ok : prepare pools t budget ops display = .ok (draft,bytes)) :
-    bytes.bytes = display ∧ bytes.offset = 0 ∧
+    bytes.bytes = display ∧ bytes.offset = 0 ∧ bytes.Valid ∧
     Assembly t ops.toList draft.actions.toList bytes.anchors draft.transfers := by
   simp only [prepare,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
@@ -2889,7 +3006,7 @@ private theorem prepare_exact {pools : Pools} {t : Transfers lim} {budget : Nat}
   obtain ⟨raw,offset,marks⟩ := batch_exact made
   obtain ⟨_,_,actions,anchors,h⟩ := Draft.assembly _ all
   rw [marks,actions,anchors]
-  exact ⟨raw,offset,h⟩
+  exact ⟨raw,offset,batch_valid made,h⟩
 
 open Backend.History (Call)
 
@@ -2904,7 +3021,7 @@ def State.current (s : State σ μ ε ρ τ δ lim) := (s.backend,s.out)
 /-- Transport position on a just-installed batch, before sending any
 bytes or applying any native mutations. -/
 def State.Prepared (s : State σ μ ε ρ τ δ lim) (base : Transfers lim) : Prop :=
-  s.batch.bytes = s.out.display ∧ s.batch.offset = 0 ∧
+  s.batch.bytes = s.out.display ∧ s.batch.offset = 0 ∧ s.batch.Valid ∧
   Assembly base s.backend.session.operations.toList s.mutations s.batch.anchors s.transfers
 
 /-- Installation takes ownership of precisely the given backend result.
@@ -3079,4 +3196,82 @@ theorem Advance.before {u : State σ μ ε ρ τ δ lim} {tag : Option (Call μ 
   | keep eq => exact .keep (eq.trans same)
   | invoke eq actual => exact .invoke (eq.trans same) actual
 
+/-- Acknowledgements conserve the byte string and advance by just the
+accepted count. Zero keeps even the descriptor at the current byte. -/
+structure Batch.Accepted (b c : Batch) (seg : Segment) (n : UInt32) : Prop where
+  range : b.Range seg
+  bound : n.toNat ≤ seg.length.toNat
+  valid : c.Valid
+  same : c.bytes = b.bytes
+  cursor : c.offset = b.offset + n.toNat
+  blocked : n = 0 → c = b
+  sent : n ≠ 0 → c.anchors = b.remaining seg.key
+
+/-- All successful sends preserve validity. There is no success case
+for acknowledgements beyond the actual offered length. -/
+theorem Batch.accepted {b c : Batch} {seg : Segment} {n : UInt32}
+    (valid : b.Valid) (offer : b.next = some seg) (ok : b.sent n = .ok c) :
+    b.Accepted c seg n := by
+  have range := Batch.next_range valid offer
+  simp only [Batch.sent,offer,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  have bound : n.toNat ≤ seg.length.toNat := by rename_i small; simp at small; exact small
+  split at ok <;> cases ok
+  · rename_i zero
+    cases beq_iff_eq.mp zero
+    exact ⟨range,bound,valid,rfl,rfl,fun _ => rfl,fun h => absurd rfl h⟩
+  have inside := range.inside
+  exact ⟨range,bound,⟨valid.1,Nat.le_trans (Nat.add_le_add_left bound _) inside,range.after _ bound⟩,
+    rfl,rfl,fun h => by simp [h] at *,fun _ => rfl⟩
+
+/-- The pending display batch, including its cursor and descriptor marks. -/
+def State.pending (s : State σ μ ε ρ τ δ lim) := s.batch
+
+/-- The concrete socket callback retains the installed result, including
+on a partial send. Only a positive count can start an incoming read. -/
+theorem State.sent_exact {seg : Segment} {n : UInt32} {sample : Instant}
+    (valid : s.pending.Valid) (offer : s.pending.next = some seg)
+    (ok : s.sent n sample = .ok t) :
+    Advance s none t ∧ s.pending.Accepted t.pending seg n ∧
+    t.time = max s.time sample ∧
+    t.transfers = if n = 0 then s.transfers else s.transfers.asked seg.key t.time := by
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  rename_i sent
+  refine ⟨.keep rfl,Batch.accepted valid offer sent,rfl,?_⟩
+  unfold State.pending at offer
+  simp only [State.time,offer,Option.elim,beq_iff_eq]
+
+/-- A response confined to transfer state, refusal counts and the
+clock leaves the installed output and socket position untouched. -/
+theorem Advance.counted {now : Instant} {why : List Error}
+    (same : t.calm = s.calm.counted now why) :
+    Advance s none t ∧ t.pending = s.pending ∧ t.time = now :=
+  by
+    have cur := congrArg State.current same
+    have pend := congrArg State.pending same
+    exact ⟨.keep cur,pend,congrArg State.time same⟩
+
+/-- A discarded descriptor consumes one queue position. The subsequent
+serve callback remains responsible for advancing the backend. -/
+theorem State.discarded_exact (s : State σ μ ε ρ τ δ lim) (why : List Error) :
+    let u := s.discarded why
+    Advance s none u ∧ u.pending = s.pending ∧ u.queued = s.queued-1 ∧ u.handled = true ∧
+    u.transfers = s.transfers :=
+  ⟨.keep rfl,rfl,rfl,rfl,rfl⟩
+
+/-- Converting an incoming descriptor into a sink uses the exact next
+key and payload. A failed conversion consumes it without opening a sink. -/
+theorem State.opened_exact {payload : Clipboard.Payload lim} {answer : Except UInt32 UInt32}
+    {sample : Instant} (ok : s.opened payload answer sample = .ok t) :
+    Advance s none t ∧ t.pending = s.pending ∧ t.queued = s.queued-1 ∧ t.handled = true ∧
+    t.time = max s.time sample ∧ t.transfers = match answer with
+      | .ok slot => (s.transfers.opened slot payload t.time).1
+      | .error _ => s.transfers := by
+  cases answer with
+  | error => cases ok; exact ⟨.keep rfl,rfl,rfl,rfl,rfl,rfl⟩
+  | ok =>
+    simp only [State.opened,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> cases ok
+    exact ⟨.keep rfl,rfl,rfl,rfl,rfl,rfl⟩
 end LeanGtk.Wayland.Loop
