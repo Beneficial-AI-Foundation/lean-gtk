@@ -289,7 +289,7 @@ theorem Serviced.change (served : Serviced before r x out after) :
     ∃ t, ServiceChange before x out r t after.service := by
   obtain ⟨time,reply,closed,eq⟩ := served
   rw [eq]
-  exact ⟨time,serviceTurn_change reply closed⟩
+  exact ⟨time,serviceTurn_change (plain _ _ reply) closed⟩
 
 /-- The service projection across an exchange. The state used by the
 service may already have new wake-ups or staged notices. Keep that
@@ -817,6 +817,312 @@ theorem service_source_history {name data : ByteArray}
       currentBus settings entries past :=
   initialized ((X11.Multi.multi_callbacks_fixed (.ordinary start)).switches
     (requested && available) vsync latching) openBus rfl path live
+
+end Source
+
+/-! ## Transport-certified service calls -/
+
+/-- The running service call uses the checked report even when the
+writer is retrying an existing buffer. -/
+theorem serviceCall_write {m : Type → Type} [Monad m] {φ τ : Type}
+    (ops : Ops m φ μ ε ρ τ) (socket : φ) (bytes : ByteArray) (off : Nat) :
+    serviceCall ops socket s x out (.ok (.write bytes off)) =
+      ops.checkedReport socket bytes off (s.permit x out) := rfl
+
+/-- A successful pump decision retains its actual typed report. A naked
+count cannot inhabit this relation. Errors have no decision to insert. -/
+def Witnessed (s : Loop.State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (r : Posix.Ready) (t : Instant)
+    (i : Pump.Input (Loop.Update σ μ ε)) : Prop :=
+  ∃ reply, (plain (s.permit x out) (s.work x out r t) reply).bind
+    (serviceDecision (s.work x out r t)) = .ok (some i)
+
+/-- Every witnessed decision is also an ordinary scheduled call. -/
+theorem Witnessed.scheduled (h : Witnessed s x out r t i) : s.Scheduled x out r t i := by
+  obtain ⟨reply,ok⟩ := h
+  exact serviceDecision_scheduled rfl _ ok
+
+/-- No direct pump operation can inject an acknowledgment. A write
+reports the exact scheduled buffer, bounded count, and first-byte sample. -/
+theorem Witnessed.written {n : Nat} (h : Witnessed s x out r t (.written n)) :
+    ∃ bytes off, s.work x out r t = .ok (.write bytes off) ∧
+      ∃ report : Posix.WriteReport bytes off (s.permit x out), report.count = n := by
+  have selected : ∃ bytes off, s.work x out r t = .ok (.write bytes off) := by
+    generalize eq : Pump.Input.written n = j at h
+    cases h.scheduled with
+    | application => contradiction
+    | read => split at eq <;> contradiction
+    | written _ chosen => exact ⟨_,_,chosen⟩
+    | direct chosen _ =>
+      rw [← eq] at chosen
+      simp only [Loop.State.work,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at chosen
+      repeat' first | split at chosen | contradiction
+      all_goals cases chosen
+  obtain ⟨bytes,off,work⟩ := selected
+  refine ⟨bytes,off,work,?_⟩
+  unfold Witnessed at h
+  rw [work] at h
+  obtain ⟨reply,ok⟩ := h
+  cases reply with
+  | error => cases ok
+  | ok report => cases ok; exact ⟨report,rfl⟩
+
+/-- A count cannot be injected when every first-byte check fails,
+even if the count is zero or would clear the entire frame. -/
+theorem Witnessed.no_injection {bytes : ByteArray}
+    (selected : s.work x out r t = .ok (.write bytes 0))
+    (denied : ∀ sample, s.permit x out sample = false) (n : Nat) :
+    ¬Witnessed s x out r t (.written n) := by
+  intro h
+  obtain ⟨_,_,work,report,_⟩ := h.written
+  rw [selected] at work
+  cases work
+  obtain ⟨sample,_,ok⟩ := report.first
+  rw [denied] at ok
+  contradiction
+
+/-- A surviving service has either been retained, or it processed a
+witnessed input from the selected operation in this exchange. -/
+theorem Serviced.witnessed (served : Serviced before r x out after)
+    (alive : after.service = some next) :
+    before.service = some next ∨ ∃ t i, Witnessed before x out r t i ∧
+      (before.serviceStep i t).service = some next := by
+  obtain ⟨time,reply,closed,eq⟩ := served
+  rw [eq] at alive
+  split at alive
+  · rw [(peerClosed_service ..).1] at alive
+    rename_i gone
+    simp [alive] at gone
+  · rcases serviceResult_cases (s := before) (x := x) (out := out) (r := r) (t := time)
+      rfl (plain (before.permit x out) _ reply) with
+      ⟨e,_,failed⟩ | ⟨_,idle⟩ | ⟨i,decided,_,stepped⟩
+    · rw [failed,(before.failed_once e e).1] at alive
+      contradiction
+    · rw [idle] at alive
+      exact .inl alive
+    · rw [stepped] at alive
+      exact .inr ⟨time,i,⟨reply,decided⟩,alive⟩
+
+/-- The service in a completed exchange either stayed intact or took
+one witnessed decision at the same display state. -/
+theorem Exchanged.witnessed (exchange : Exchanged before x out after)
+    (alive : after.service = some next) :
+    before.service = some next ∨
+      ∃ host : Loop.State β σ μ ε ρ, ∃ r t i, host.service = before.service ∧
+        Witnessed host x out r t i ∧ (host.serviceStep i t).service = some next := by
+  cases exchange with
+  | stable kept => exact .inl (kept.symm.trans alive)
+  | call host r after same step kept =>
+    rcases step.witnessed (kept.symm.trans alive) with eq | ⟨t,i,call,live⟩
+    · exact .inl (same.symm.trans eq)
+    · exact .inr ⟨host,r,t,i,same,call,live⟩
+
+namespace Source
+
+variable {first active : Loop.Service β σ μ ε} {past : List (Call σ μ ε)}
+  {initial current : Batch β σ μ ε ρ} {stop : Option Duration}
+  {gathered reports : List (Windows.Output μ ε)}
+
+/-- An exact source prefix at this boundary. This includes the pending
+batch's reports if they were already collected before the exchange. -/
+def Prefix (initial current : Batch β σ μ ε ρ) (first active : Loop.Service β σ μ ε)
+    (past : List (Call σ μ ε)) : Prop :=
+  ∃ done inputs gathered, Batch.Driven initial done inputs current ∧
+    Queue ρ first active past gathered ∧
+    gathered.Sublist (done.flatMap (·.outputs.toList) ++ current.out.outputs.toList)
+
+/-- Each surviving call retains its own batch, initialized prefix and
+actual typed reply. The witness is erased, including the receipt queue. -/
+inductive CheckedCalls (stop : Option Duration) (initial : Batch β σ μ ε ρ)
+    (first : Loop.Service β σ μ ε) : List (Call σ μ ε) → Endpoint β σ μ ε → Prop where
+  | start : CheckedCalls stop initial first [] first.pump
+  | more {past old next current r t i : _} (host : Loop.State β σ μ ε ρ)
+      (prior : CheckedCalls stop initial first past old.pump)
+      (path : Batch.Reached stop initial current) (edge : Boundary stop current old)
+      (front : Prefix initial current first old past)
+      (link : host.service = some old) (hooks : old.hooks = first.hooks)
+      (call : Witnessed host current.display current.out r t i)
+      (live : (host.serviceStep i t).service = some next) :
+      CheckedCalls stop initial first (past ++ [i]) next.pump
+
+variable {last : Endpoint β σ μ ε}
+
+/-- The earlier pump and FIFO results apply to this stronger history. -/
+theorem CheckedCalls.calls (trace : CheckedCalls stop initial first past last) :
+    Calls ρ first.hooks first.pump past last := by
+  induction trace with
+  | start => exact .start
+  | more host _ _ _ _ link hooks call live ih =>
+    exact .more host ih link hooks call.scheduled live
+
+/-- Recover the chosen occurrence, with the correct batch at the time of
+that service call. Equal counts in the same frame remain distinguishable. -/
+theorem CheckedCalls.position (trace : CheckedCalls stop initial first past last)
+    {left right : List (Call σ μ ε)} (split : past = left ++ i :: right) :
+    ∃ host : Loop.State β σ μ ε ρ, ∃ old next current r t,
+      CheckedCalls stop initial first left old.pump ∧
+      Batch.Reached stop initial current ∧ Boundary stop current old ∧
+      Prefix initial current first old left ∧ host.service = some old ∧ old.hooks = first.hooks ∧
+      Witnessed host current.display current.out r t i ∧
+      (host.serviceStep i t).service = some next ∧ Calls ρ first.hooks next.pump right last := by
+  induction trace generalizing right with
+  | start => simp at split
+  | @more earlier old next current r t j host prior path edge front link hooks call live ih =>
+    rcases List.eq_nil_or_concat right with rfl | ⟨rest,k,rfl⟩
+    · have len := congrArg List.length split
+      simp only [List.length_append,List.length_cons,List.length_nil,Nat.add_right_cancel_iff] at len
+      obtain ⟨rfl,eq⟩ := List.append_inj split len
+      cases List.cons.inj eq |>.1
+      exact ⟨host,old,next,current,r,t,prior,path,edge,front,link,hooks,call,live,.start⟩
+    rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at split
+    have len := congrArg List.length split
+    simp only [List.length_append,List.length_cons,List.length_nil,Nat.add_right_cancel_iff] at len
+    obtain ⟨earlierEq,lastEq⟩ := List.append_inj split (by simpa [List.length_append] using len)
+    cases List.cons.inj lastEq |>.1
+    obtain ⟨s,b,c,y,r',t',trace,history,liveAt,ordered,found,policy,checked,step,suffix⟩ := ih earlierEq
+    rw [List.concat_eq_append]
+    exact ⟨s,b,c,y,r',t',trace,history,liveAt,ordered,found,policy,checked,step,
+      .more host suffix link hooks call.scheduled live⟩
+
+private theorem checked_exchange {before after : Loop.State β σ μ ε ρ}
+    (path : Batch.Reached stop initial current) (edge : Boundary stop current b)
+    (front : Prefix initial current first b past)
+    (prior : Queue ρ first b past gathered)
+    (trace : CheckedCalls stop initial first past b.pump)
+    (link : before.service = some b)
+    (exchange : Exchanged before current.display current.out after)
+    (alive : after.service = some next) :
+    ∃ calls, Queue ρ first next calls gathered ∧ CheckedCalls stop initial first calls next.pump := by
+  rcases exchange.witnessed alive with same | ⟨host,r,t,i,eq,call,live⟩
+  · cases Option.some.inj (same.symm.trans link)
+    exact ⟨past,prior,trace⟩
+  have found := eq.trans link
+  obtain ⟨fifo,hooks,_⟩ := Loop.State.serviceStep_queue call.scheduled found live
+  have calls := CheckedCalls.more host trace path edge front found prior.hooks call live
+  refine ⟨_,⟨calls.calls,hooks.trans prior.hooks,?_⟩,calls⟩
+  rw [List.filterMap_append,List.append_assoc,← prior.fifo,fifo]
+  cases selected : Loop.supplied i <;> simp [selected]
+
+
+private theorem checked_sent {n stop time} (trace : CheckedCalls stop initial first past b.pump)
+    (link : s.service = some b) (ok : s.sent out n stop time x.critical = .ok after)
+    (live : after.service = some next) :
+    CheckedCalls stop initial first past next.pump := by
+  have effect := (Loop.State.sent_service ok).2.2
+  split at effect
+  · cases Option.some.inj (live.symm.trans (effect.1.trans link))
+    exact trace
+  · rw [effect.1,link] at live
+    cases Option.some.inj live
+    rw [(b.gather_queue out).2.1]
+    exact trace
+
+private theorem checked_queue (path : Batch.Reached stop initial current)
+    (started : initial.loop.service = some first) (empty : first.queue = #[])
+    (live : current.loop.service = some active) :
+    ∃ done inputs calls gathered, Batch.Driven initial done inputs current ∧
+      Queue ρ first active calls gathered ∧ gathered.Sublist (done.flatMap (·.outputs.toList)) ∧
+      CheckedCalls stop initial first calls active.pump := by
+  induction path generalizing active with
+  | start =>
+    cases Option.some.inj (live.symm.trans started)
+    exact ⟨[],[],[],[],.start,.start empty,.slnil,.start⟩
+  | @more batch next path edge ih =>
+    obtain ⟨b,previous,_,_⟩ := edge.live live
+    obtain ⟨done,inputs,past,items,driven,queue,order,trace⟩ := ih previous
+    cases edge with
+    | @short n time sent keep ready write exchange =>
+      have link := (Batch.retry write).1.trans previous
+      have alive : ready.service = some active := by
+        obtain ⟨_,_,rfl⟩ := Batch.retry_iff.mp write
+        exact live
+      have front : Prefix initial batch first b past :=
+        ⟨done,inputs,items,driven,queue,order.trans (List.sublist_append_left ..)⟩
+      obtain ⟨calls,remaining,checked⟩ := checked_exchange path (.pending previous) front queue
+        trace link exchange alive
+      exact ⟨_,_,calls,items,.short ready driven write,remaining,order,checked⟩
+    | @step n time sent shown advance prepared ready clock following write stable exchange go =>
+      have action := Batch.step_service write stable exchange go
+      rw [live] at action
+      obtain ⟨mid,link,_⟩ := action.live
+      have collected := queue.sent previous (Batch.complete_iff.mp write).1 link
+      have trace' := checked_sent trace previous (Batch.complete_iff.mp write).1 link
+      have order' := order.append (show
+          (if batch.loop.off+n < batch.out.display.size ∨ batch.display.critical then []
+            else batch.out.outputs.toList).Sublist batch.out.outputs.toList from by
+        split <;> first | exact List.nil_sublist _ | exact List.Sublist.refl _)
+      have front : Prefix initial batch first mid past := ⟨done,inputs,_,driven,collected,order'⟩
+      rw [(Batch.advanced write go).2.2.1,Loop.State.next_service] at live
+      obtain ⟨calls,remaining,checked⟩ := checked_exchange path
+        (.collected (Batch.complete_iff.mp write).1 link) front collected trace' (stable.trans link)
+        exchange live
+      refine ⟨_,_,calls,_,.step driven write go,remaining,?_,checked⟩
+      rw [List.flatMap_append,List.flatMap_singleton]
+      exact order'
+
+/-- Every real boundary, including the one before a terminal or failed
+turn, has a source prefix carrying checked reports for all earlier calls. -/
+theorem checked_boundary (path : Batch.Reached stop initial current)
+    (started : initial.loop.service = some first) (empty : first.queue = #[])
+    (live : Boundary stop current active) :
+    ∃ calls, Prefix initial current first active calls ∧
+      CheckedCalls stop initial first calls active.pump := by
+  cases live with
+  | pending link =>
+    obtain ⟨_,_,_,_,run,queue,order,trace⟩ := checked_queue path started empty link
+    exact ⟨_,⟨_,_,_,run,queue,order.trans (List.sublist_append_left ..)⟩,trace⟩
+  | collected write link =>
+    obtain ⟨_,previous⟩ := sent_prior write link
+    obtain ⟨_,_,_,_,run,queue,order,trace⟩ := checked_queue path started empty previous
+    exact ⟨_,⟨_,_,_,run,queue.sent previous write link,order.append (by
+      split <;> first | exact List.nil_sublist _ | exact List.Sublist.refl _)⟩,
+      checked_sent trace previous write link⟩
+
+
+variable {address : DBus.Address} {complete : Portal.Dispatch.Completion → Option μ}
+  {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {uid : UInt32}
+  {config : X11.Backend.Config μ .default} {now : Instant}
+  {firstBus bus : Loop.Service (Model μ ε) σ μ ε}
+  {currentBus : Batch (Model μ ε) σ μ ε ρ}
+
+/-- Reconstruct the exact window history up to this particular service
+call. This keeps the supplied prefix, even when the pump state repeats. -/
+theorem Prefix.evidence {name data : ByteArray}
+    {requested available vsync latching : Bool}
+    (prefixRun : Prefix (desktop address complete firstBus x out requested available vsync latching)
+      currentBus firstBus bus past)
+    (openBus : Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok firstBus)
+    (start : X11.Multi.start p config name data mode now = .ok (x,out)) :
+    ∃ settings entries, Evidence address complete uid firstBus bus none p mode
+      (desktop address complete firstBus x out requested available vsync latching)
+      currentBus settings entries past := by
+  obtain ⟨hooks,_,_,_,_,launch⟩ := Loop.start_queue openBus
+  obtain ⟨done,inputs,gathered,driven,queue,order⟩ := prefixRun
+  obtain ⟨edges,settings,entries,record⟩ := driven.history
+    ((X11.Multi.multi_callbacks_fixed (.ordinary start)).switches
+      (requested && available) vsync latching)
+  exact ⟨settings,entries,hooks,queue.hooks.trans hooks,launch,queue.calls.reachable launch,
+    ⟨done,inputs,gathered,edges,driven,queue,order,record⟩,
+    record.history,queue.origin hooks order record.aligned record.history⟩
+
+/-- The desktop launch and each returning host turn produce the same
+ordered evidence and transport-certified calls, including after stalls. -/
+theorem service_checked_history {name data : ByteArray}
+    (requested available vsync latching : Bool)
+    (openBus : Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok firstBus)
+    (start : X11.Multi.start p config name data mode now = .ok (x,out))
+    (path : Batch.Reached stop
+      (desktop address complete firstBus x out requested available vsync latching) currentBus)
+    (live : Boundary stop currentBus bus) :
+    let beginning := desktop address complete firstBus x out requested available vsync latching
+    ∃ settings entries past, Evidence address complete uid firstBus bus none p mode
+      beginning currentBus settings entries past ∧
+      CheckedCalls stop beginning firstBus past bus.pump := by
+  obtain ⟨past,front,calls⟩ := checked_boundary path rfl (Loop.start_queue openBus).2.1 live
+  obtain ⟨settings,entries,proof⟩ := front.evidence openBus start
+  exact ⟨settings,entries,past,proof,calls⟩
 
 end Source
 end LeanGtk.Driver.XHost

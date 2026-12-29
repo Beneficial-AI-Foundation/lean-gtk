@@ -1,9 +1,9 @@
 import LeanGtk.Driver.Posix
-import LeanGtk.Backend.X11.HandoffHistory
+import LeanGtk.Backend.X11.AuthorizedHistory
 
 /-! # Checked service writes (Plan.md §4.11 C-0, review/PLAN.md §3c)
 
-The decision interpreted by `Socket.writeChecked` distinguishes another
+The decision interpreted by `Socket.writeReported` distinguishes another
 attempt to start the message from continuation at a positive offset.
 The clock sample is supplied under the lock. Scheduling after the check,
 native send behavior and the truth of reported counts remain external.
@@ -368,5 +368,213 @@ theorem service_offset_history {config : X11.Backend.Config μ .default} {now : 
     service_source_history requested available vsync latching openBus start path live
   obtain ⟨writes,history⟩ := proof.offset_history link work
   exact ⟨writes,settings,entries,past,proof,history⟩
+
+
+/-! ## Approval at the actual checked report -/
+
+variable {config : X11.Backend.Config μ .default} {now : Instant} {name data : ByteArray}
+  {x : X11.Multi.State σ μ ε ρ .default} {out : X11.Multi.Output μ ε}
+  {stop : Option Duration} {r : Posix.Ready} {t : Instant} {n : Nat} {msg : Wire.Message}
+
+/-- The reported zero-offset count is bounded and was produced only
+after the permit succeeded. Both zero progress and a complete first
+write require this evidence. -/
+theorem checked_first (called : Witnessed host current.display current.out r t (.written n))
+    (work : host.work current.display current.out r t = .ok (.write bytes 0)) :
+    n ≤ bytes.size ∧
+    ∃ report : WriteReport bytes 0 (host.permit current.display current.out),
+      report.count = n ∧ ∃ sample, report.sample = some sample ∧
+        host.permit current.display current.out sample = true := by
+  obtain ⟨_,_,selected,report,rfl⟩ := called.written
+  rw [work] at selected
+  cases selected
+  exact ⟨by simpa using report.fits,report,rfl,report.first⟩
+
+/-- Even a complete first write, where no later cursor exists, must
+have an approved sample for the exact protected call and receipt.
+The native result need not produce a surviving service or display turn. -/
+theorem portal_reported_start (requested available vsync latching : Bool)
+    (openBus : Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok firstBus)
+    (start : X11.Multi.start p config name data mode now = .ok (x,out))
+    (path : Batch.Reached stop
+      (desktop address complete firstBus x out requested available vsync latching) current)
+    (live : Boundary stop current bus) (link : host.service = some bus)
+    (work : host.work current.display current.out r t = .ok (.write bytes 0))
+    (called : Witnessed host current.display current.out r t (.written n))
+    (seen : PendingCall bus bytes msg) :
+    n ≤ bytes.size ∧
+    ∃ report : WriteReport bytes 0 (host.permit current.display current.out),
+      report.count = n ∧ ∃ sample, report.sample = some sample ∧
+      ObservedStart current host bus r t sample bytes msg ∧
+      ∃ settings entries past earlierCalls suffix prior u o d job req w,
+        Evidence address complete uid firstBus bus none p mode
+          (desktop address complete firstBus x out requested available vsync latching)
+          current settings entries past ∧
+        Emission address complete uid firstBus bus none p mode settings entries past bytes 0
+          earlierCalls suffix prior u o d job req w ∧
+        Pump.CallHeaders msg (method req.payload) ∧ msg.body = (method req.payload).body ∧
+        msg.serial = w.serial ∧ PermitAt none p mode settings entries current bus job req sample := by
+  obtain ⟨size,report,count,sample,taken,approved⟩ := checked_first called work
+  have observation : ObservedStart current host bus r t sample bytes msg :=
+    ⟨link,work,seen,approved⟩
+  exact ⟨size,report,count,sample,taken,observation,
+    portal_handoff_has_mint requested available vsync latching openBus start path live observation⟩
+
+private theorem first_progress (calls : List (Call σ μ ε))
+    (positive : 0 < (calls.map acknowledged).sum) :
+    ∃ left n right, calls = left ++ .written n :: right ∧
+      (left.map acknowledged).sum = 0 ∧ 0 < n := by
+  induction calls with
+  | nil => simp at positive
+  | cons head rest ih =>
+    simp only [List.map_cons,List.sum_cons] at positive
+    by_cases zero : acknowledged head = 0
+    · obtain ⟨left,n,right,rfl,empty,pos⟩ := ih (by omega)
+      exact ⟨head :: left,n,right,rfl,by simp [zero,empty],pos⟩
+    · cases head <;> simp [acknowledged] at zero
+      rename_i n
+      exact ⟨[],n,rest,rfl,rfl,by omega⟩
+
+
+/-- The first positive count is tied to the previous initialized prefix
+for this exact job and frame. The supplied suffix belongs to the still
+pending emission, so this first advance was strictly partial. -/
+def ApprovedPrefix (address : Address) (complete : Completion → Option μ) (uid : UInt32)
+    (firstBus bus : Loop.Service (Model μ ε) σ μ ε) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (stop : Option Duration)
+    (beginning : Batch (Model μ ε) σ μ ε ρ)
+    (bytes : ByteArray) (earlierCalls suffix : List (Call σ μ ε))
+    (prior : Endpoint (Model μ ε) σ μ ε) (u : Loop.Update σ μ ε)
+    (o : Pump.Output (Model μ ε) (Loop.Update σ μ ε) (Notice μ) .default)
+    (d : Decision μ ε .default) (job : Portal.Dispatch.Job μ ε)
+    (req : Portal.Commands.Prepared) (w : Session.Write .default) : Prop :=
+  ∃ left n right, suffix = left ++ .written n :: right ∧
+    (left.map acknowledged).sum = 0 ∧ 0 < n ∧ n < bytes.size ∧
+    ∃ batch old next, ∃ earlier : Loop.State (Model μ ε) σ μ ε ρ, ∃ r t,
+      Batch.Reached stop beginning batch ∧ Boundary stop batch old ∧
+      earlier.service = some old ∧ earlier.work batch.display batch.out r t = .ok (.write bytes 0) ∧
+      Witnessed earlier batch.display batch.out r t (.written n) ∧
+      (earlier.serviceStep (.written n) t).service = some next ∧
+      next.pump.write? = some (bytes,n) ∧ Calls ρ firstBus.hooks next.pump right bus.pump ∧
+      ∃ report : WriteReport bytes 0 (earlier.permit batch.display batch.out),
+        report.count = n ∧ ∃ sample, report.sample = some sample ∧
+        earlier.permit batch.display batch.out sample = true ∧
+        ∃ settings entries,
+          let pre := (earlierCalls ++ [.application u]) ++ left
+          Evidence address complete uid firstBus old none p mode beginning batch settings entries pre ∧
+          Emission address complete uid firstBus old none p mode settings entries pre bytes 0
+            earlierCalls left prior u o d job req w ∧
+          PermitAt none p mode settings entries batch old job req sample
+
+/-- Earlier positive progress cannot have been injected into the pump.
+Locate the first such count in the frame and invert that particular
+certified call, reconstructing the authorization at its own clock. -/
+theorem Emission.approved_prefix {requested available vsync latching : Bool}
+    (h : Emission address complete uid firstBus bus none p mode settings entries past bytes offset
+      earlierCalls suffix prior u o d job req w)
+    (openBus : Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok firstBus)
+    (start : X11.Multi.start p config name data mode now = .ok (x,out))
+    (trace : CheckedCalls stop (desktop address complete firstBus x out requested available vsync latching)
+      firstBus past bus.pump) (pos : 0 < offset) :
+    ApprovedPrefix address complete uid firstBus bus p mode stop
+      (desktop address complete firstBus x out requested available vsync latching)
+      bytes earlierCalls suffix prior u o d job req w := by
+  rw [h.frame.held.preserves.2.2.2.1] at pos
+  obtain ⟨left,k,right,split,zero,positive⟩ := first_progress suffix pos
+  have parts : past = ((earlierCalls ++ [.application u]) ++ left) ++ .written k :: right := by
+    simp only [h.frame.split,split,List.append_assoc]
+  obtain ⟨earlier,old,next,batch,r,t,before,path,edge,front,link,_,called,live,rest⟩ :=
+    trace.position parts
+  obtain ⟨s,held,_⟩ := h.cursor split
+  rw [zero] at held
+  have eq := before.calls.unique (h.frame.formation.calls.append held.calls)
+  subst s
+  obtain ⟨settings',entries',proof⟩ := front.evidence openBus start
+  have frame : FrameAt ρ firstBus.hooks (Loop.portals σ μ ε address complete).config uid
+      firstBus.pump ((earlierCalls ++ [.application u]) ++ left) old.pump bytes 0
+      (earlierCalls ++ [.application u]) left o.state := ⟨rfl,h.frame.formation,held⟩
+  have original := proof.emission frame h.before h.step h.batch
+  obtain ⟨data,off,work,_⟩ := called.written
+  obtain ⟨other,found,writes⟩ := Loop.State.work_write_iff.mp work
+  cases Option.some.inj (link.symm.trans found)
+  cases Option.some.inj (held.pending.symm.trans writes.2.1)
+  obtain ⟨_,report,count,sample,taken,approved⟩ := checked_first called work
+  obtain ⟨_,_,_,_,pending,_⟩ := write_progress link work live
+  have pending' : next.pump.write? = some (bytes,k) := by
+    simp only [Nat.zero_add] at pending
+    have lt : k < bytes.size := by
+      have bound := h.frame.held.preserves.2.2.2.2.1
+      rw [h.frame.held.preserves.2.2.2.1,split,List.map_append,List.sum_append,zero] at bound
+      simp only [List.map_cons,List.sum_cons,acknowledged] at bound
+      omega
+    exact pending.trans (ite_eq_left lt)
+  exact ⟨left,k,right,split,zero,positive,(Pump.State.pending pending').1,batch,old,next,
+    earlier,r,t,path,edge,link,work,called,live,pending',rest,report,count,sample,taken,approved,
+    settings',entries',proof,original,(original.permit_iff proof link sample).mp approved⟩
+
+
+/-- Every positive protected cursor at a reachable desktop boundary has
+a preceding, approved first-byte advance in the same connection. No
+scheduled retry, job, serial, approval or ledger is an input. -/
+theorem portal_cursor_approved (requested available vsync latching : Bool)
+    (openBus : Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok firstBus)
+    (start : X11.Multi.start p config name data mode now = .ok (x,out))
+    (path : Batch.Reached stop
+      (desktop address complete firstBus x out requested available vsync latching) current)
+    (live : Boundary stop current bus) (cursor : bus.pump.write? = some (bytes,offset))
+    (positive : 0 < offset) (seen : PendingCall bus bytes msg) :
+    let initial := desktop address complete firstBus x out requested available vsync latching
+    ∃ settings entries past earlierCalls suffix prior u o d job req w,
+      Evidence address complete uid firstBus bus none p mode initial current settings entries past ∧
+      CheckedCalls stop initial firstBus past bus.pump ∧
+      Emission address complete uid firstBus bus none p mode settings entries past bytes offset
+        earlierCalls suffix prior u o d job req w ∧
+      Pump.CallHeaders msg (method req.payload) ∧ msg.body = (method req.payload).body ∧
+      msg.serial = w.serial ∧
+      ApprovedPrefix address complete uid firstBus bus p mode stop initial bytes
+        earlierCalls suffix prior u o d job req w := by
+  obtain ⟨settings,entries,past,proof,trace⟩ :=
+    service_checked_history requested available vsync latching openBus start path live
+  obtain ⟨earlierCalls,suffix,prior,u,o,d,job,req,w,h,headers,body,serial⟩ :=
+    (proof.occupied_handoff cursor).observed proof.launch seen
+  exact ⟨settings,entries,past,earlierCalls,suffix,prior,u,o,d,job,req,w,
+    proof,trace,h,headers,body,serial,h.approved_prefix openBus start trace positive⟩
+
+
+/-- Invert the supplied report itself, preserving the actual timestamp
+even if two permitted attempts returned the same count. This statement
+also applies before a terminal or unsuccessful service transition. -/
+theorem portal_exact_report (requested available vsync latching : Bool)
+    (openBus : Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok firstBus)
+    (start : X11.Multi.start p config name data mode now = .ok (x,out))
+    (path : Batch.Reached stop
+      (desktop address complete firstBus x out requested available vsync latching) current)
+    (live : Boundary stop current bus) (link : host.service = some bus)
+    (work : host.work current.display current.out r t = .ok (.write bytes 0))
+    (report : WriteReport bytes 0 (host.permit current.display current.out))
+    (seen : PendingCall bus bytes msg) :
+    report.count ≤ bytes.size ∧
+    (plain (host.permit current.display current.out)
+      (.ok (.write bytes 0) : Result (Loop.Work σ μ ε)) (.ok report)).bind
+        (serviceDecision (.ok (.write bytes 0))) = .ok (some (.written report.count)) ∧
+    ∃ sample, report.sample = some sample ∧
+      ObservedStart current host bus r t sample bytes msg ∧
+      ∃ settings entries past earlierCalls suffix prior u o d job req w,
+        Evidence address complete uid firstBus bus none p mode
+          (desktop address complete firstBus x out requested available vsync latching)
+          current settings entries past ∧
+        Emission address complete uid firstBus bus none p mode settings entries past bytes 0
+          earlierCalls suffix prior u o d job req w ∧
+        Pump.CallHeaders msg (method req.payload) ∧ msg.body = (method req.payload).body ∧
+        msg.serial = w.serial ∧ PermitAt none p mode settings entries current bus job req sample := by
+  obtain ⟨sample,taken,approved⟩ := report.first
+  have observation : ObservedStart current host bus r t sample bytes msg :=
+    ⟨link,work,seen,approved⟩
+  exact ⟨by simpa using report.fits,rfl,sample,taken,observation,
+    portal_handoff_has_mint requested available vsync latching openBus start path live observation⟩
 
 end LeanGtk.Driver.XHost.Source

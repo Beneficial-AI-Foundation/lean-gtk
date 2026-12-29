@@ -62,7 +62,13 @@ structure Ops (m : Type → Type) (φ μ ε ρ τ : Type) where
   entropy : m ByteArray
   read : φ → Nat → m (Option ByteArray)
   write : φ → ByteArray → Nat → m Nat
+  /-- Count-only serviceIO compatibility operation. -/
   checkedWrite : φ → ByteArray → Nat → (Instant → Bool) → m Nat
+  /-- Actual service turns require a report. An abstract host without
+  this operation cannot acknowledge service writes. -/
+  checkedReport : φ → (data : ByteArray) → (offset : Nat) → (permit : Instant → Bool) →
+    m (WriteReport data offset permit) := fun _ _ _ _ =>
+      checked (.error (.unsupported "missing checked service writer"))
   poll : φ → Bool → Option Nat → m Ready
   pair : φ → φ → Bool → Bool → Option Nat → m (Ready × Ready)
   /-- As `poll`, with the time in nanoseconds. It must not end early. By default it uses
@@ -122,7 +128,7 @@ def ServiceReply : Result (Loop.Work σ μ ε) → Type
   | .ok (.read _) => Option ByteArray
   | _ => Unit
 
-/-- Invoke the selected operation. A checked write carries the permit
+/-- Count-only compatibility API. The service loop uses serviceCall below. A checked write carries the permit
 for this display state and output, evaluated at the transport sample. -/
 def serviceIO (ops : Ops m φ μ ε ρ τ) (bus : φ) (s : Loop.State β σ μ ε ρ)
     (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) :
@@ -132,6 +138,33 @@ def serviceIO (ops : Ops m φ μ ε ρ τ) (bus : φ) (s : Loop.State β σ μ �
   | .ok (.read n) => ops.read bus n
   | .ok (.step .pump) | .ok (.step .eof) | .ok (.step (.read _)) | .ok (.step (.written _))
   | .ok .idle | .error _ => pure ()
+
+/-- Actual service responses retain the checked write sample and count.
+The other operations have their original typed responses. -/
+def ReportedReply (permit : Instant → Bool) : Result (Loop.Work σ μ ε) → Type
+  | .ok (.write bytes off) => WriteReport bytes off permit
+  | work => ServiceReply work
+
+/-- Only a certified write may introduce a count. The remaining calls
+reuse the compatibility interpreter without changing their payload. -/
+def serviceCall (ops : Ops m φ μ ε ρ τ) (bus : φ) (s : Loop.State β σ μ ε ρ)
+    (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) :
+    (work : Result (Loop.Work σ μ ε)) → m (ReportedReply (s.permit x out) work)
+  | .ok (.write bytes offset) => ops.checkedReport bus bytes offset (s.permit x out)
+  | .ok (.read n) => serviceIO ops bus s x out (.ok (.read n))
+  | .ok (.step i) => serviceIO ops bus s x out (.ok (.step i))
+  | .ok .idle => serviceIO ops bus s x out (.ok .idle)
+  | .error e => serviceIO ops bus s x out (.error e)
+
+/-- Forget transport evidence only at the original pure decision. -/
+def plain (permit : Instant → Bool) : (work : Result (Loop.Work σ μ ε)) →
+    Result (ReportedReply permit work) → Result (ServiceReply work)
+  | .ok (.write ..), .ok report => .ok report.count
+  | .ok (.write ..), .error e => .error e
+  | .ok (.read _), reply => reply
+  | .ok (.step _), reply => reply
+  | .ok .idle, reply => reply
+  | .error _, reply => reply
 
 /-- A blocked read leaves the service alone. An empty read signals EOF.
 For a submission, entropy is the only host-supplied field. -/
@@ -159,15 +192,15 @@ def Serviced (s : Loop.State β σ μ ε ρ) (r : Ready)
     (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε)
     (next : Loop.State β σ μ ε ρ) : Prop :=
   ∃ t reply closed,
-    let sent := serviceResult s t (s.work x out r t) reply
+    let sent := serviceResult s t (s.work x out r t) (plain (s.permit x out) (s.work x out r t) reply)
     next = if sent.service.isNone then peerClosed sent closed else sent
 
 private def serviceTurn (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (bus : φ) (r : Ready)
     (x : Display σ μ ε ρ) (out : Output μ ε) : m {next // Serviced s r x out next} := do
   let t ← ops.clock
   let work := s.work x out r t
-  let reply ← ops.attempt (serviceIO ops bus s x out work)
-  let next := serviceResult s t work reply
+  let reply ← ops.attempt (serviceCall ops bus s x out work)
+  let next := serviceResult s t work (plain (s.permit x out) work reply)
   if gone : next.service.isNone then
     let closed ← closePeer ops bus next
     return ⟨closed.val,t,reply,by
