@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Portal.PumpHistory
 import LeanGtk.Backend.X11.SourceHistory
+import LeanGtk.Backend.X11.FrameHistory
 import LeanGtk.Backend.X11.Portal
 
 /-! # X11 portal pump history (Plan.md §4.9–11, review/PLAN.md §3c)
@@ -223,3 +224,271 @@ theorem State.Scheduled.portal_entropy
   · exact empty (by simp_all)
 
 end LeanGtk.Driver.Loop
+
+/-! ## Portal command classification at the producing event -/
+
+namespace LeanGtk.Driver.XHost.Source
+
+open DBus Portal.Dispatch
+
+variable {σ μ ε ρ : Type} {address : Address} {complete : Completion → Option μ}
+  {prior created current : Endpoint (Model μ ε) σ μ ε} {i : Call σ μ ε}
+  {o : Pump.Output (Model μ ε) (Loop.Update σ μ ε) (Notice μ) .default}
+  {bytes : ByteArray} {reply : ByteArray} {d : Decision μ ε .default}
+
+/-- Control frames preserve the protocol prefix, command order, actual
+session serials and issued callback order. No frame in this list can
+call a privileged portal method. -/
+structure Housekeeping (address : Address) (complete : Completion → Option μ)
+    (base : Endpoint (Model μ ε) σ μ ε) (d : Decision μ ε .default)
+    (reply : ByteArray) (o : Pump.Output (Model μ ε) (Loop.Update σ μ ε) (Notice μ) .default)
+    (bytes : ByteArray) : Prop where
+  allowed : Controls d.commands
+  commit : Pump.Committed (Loop.portals σ μ ε address complete).config base
+    (Loop.portalRoute complete d) reply o
+  pending : o.state.model.callPending = false
+  frames : ∃ wire frames final, base.SessionIs wire ∧
+    Pump.Serialized wire reply d.commands.toList frames final ∧
+    bytes = Pump.frameBytes reply frames ∧
+    o.state.model = frames.foldl (fun m f => m.issued f.tag f.write.serial) d.model ∧
+    ∀ f ∈ frames, Control (.send f.tag f.request) ∧
+      ∀ call, f.request = .call call → ¬ PrivilegedMethod call
+
+private theorem issued_clear (frames : List (Pump.Frame .default)) (m : Model μ ε)
+    (clear : m.callPending = false) :
+    (frames.foldl (fun s f => s.issued f.tag f.write.serial) m).callPending = false := by
+  induction frames generalizing m with
+  | nil => exact clear
+  | cons f rest ih =>
+    apply ih
+    rw [← State.pending_eq,(m.issued_pending (σ := Unit) _ _).2.2.1,State.pending_eq,clear]
+
+theorem housekeeping (allowed : Controls d.commands) (clear : d.model.callPending = false)
+    (commit : Pump.Committed (Loop.portals σ μ ε address complete).config prior
+      (Loop.portalRoute complete d) reply o)
+    (pending : o.state.write? = some (bytes,0)) :
+    Housekeeping address complete prior d reply o bytes := by
+  obtain ⟨wire,frames,final,session,serialized,_,issued,_,storage⟩ :=
+    (Loop.portals_adapter σ μ ε address complete).frames commit
+  refine ⟨allowed,commit,by rw [issued]; exact issued_clear _ _ clear,
+    wire,frames,final,session,serialized,?_,issued,?_⟩
+  · rw [storage.write] at pending
+    split at pending <;> cases pending
+    rfl
+  intro f mem
+  obtain ⟨left,right,pos⟩ := List.mem_iff_append.mp mem
+  obtain ⟨pre,post,eq,_⟩ := serialized.position pos
+  have safe := allowed (.send f.tag f.request) (Array.mem_toList_iff.mp (by rw [eq]; simp))
+  exact ⟨safe,fun call h => (h ▸ safe : Control (.send f.tag (.call call))).not_privileged⟩
+
+/-- A protected application decision becomes one complete wire message.
+The pending model and the encoded message use the same request, assigned
+serial and issued callback. Tracking-table storage is a separate result. -/
+structure MethodBatch (prior : Endpoint (Model μ ε) σ μ ε) (u : Loop.Update σ μ ε)
+    (d : Decision μ ε .default) (job : Portal.Dispatch.Job μ ε) (req : Portal.Commands.Prepared)
+    (tag : UInt32) (w : Session.Write .default)
+    (o : Pump.Output (Model μ ε) (Loop.Update σ μ ε) (Notice μ) .default)
+    (bytes : ByteArray) : Prop where
+  empty : u.source = none
+  checked : prior.model.application (.check u.windows u.now) = .ok d
+  previous : prior.model.job = some job
+  prepared : ∃ window, live u.windows job.owner = some window ∧
+    Portal.Commands.prepare .default (ledger u.windows u.now window) job.peer job.receipt = .ok req
+  privileged : PrivilegedMethod (method req.payload)
+  singleton : d.commands = #[.send tag (.call (method req.payload))]
+  session : ∃ wire, prior.SessionIs wire ∧ wire.call (method req.payload) = .ok w
+  installed : o.state.SessionIs w.state
+  issued : o.state.model = d.model.issued tag w.serial
+  retained : o.state.model.job = some job
+  payload : o.state.model.pending? = some req.payload
+  pending : o.state.model.callPending = true
+  first : o.state.model.firstByte u.windows u.now = true
+  recheck : ∀ (windows : Windows.State σ μ .default) now,
+    o.state.model.firstByte windows now = d.model.firstByte windows now
+  data : bytes = w.bytes
+  length : 16 ≤ bytes.size
+  message : ∃ msg, Wire.Message.encode .default msg = .ok bytes ∧
+    Wire.Message.decode .default bytes = .ok msg ∧ Pump.CallHeaders msg (method req.payload) ∧
+    msg.serial = w.serial ∧ msg.body = (method req.payload).body
+
+private theorem decoded_check {u : Loop.Update σ μ ε} {windows : Windows.State σ μ .default}
+    {now : Instant} (ok : Loop.portalInput u = .ok (.check windows now)) :
+    u.source = none ∧ windows = u.windows ∧ now = u.now := by
+  cases h : u.source with
+  | none => rw [Loop.portalInput_none u h] at ok; cases ok; exact ⟨rfl,rfl,rfl⟩
+  | some item =>
+    rw [Loop.portalInput_some u h] at ok
+    repeat' split at ok
+    all_goals cases ok
+
+theorem method_batch {u : Loop.Update σ μ ε} {input : Input σ μ ε .default}
+    (decode : Loop.portalInput u = .ok input) (callback : prior.model.application input = .ok d)
+    (protectedCall : d.model.callPending = true)
+    (commit : Pump.Committed (Loop.portals σ μ ε address complete).config prior
+      (Loop.portalRoute complete d) .empty o)
+    (pending : o.state.write? = some (bytes,0)) :
+    ∃ job req tag w, MethodBatch prior u d job req tag w o bytes := by
+  obtain ⟨windows,now,rfl,job,window,req,tag,previous,found,prepared,singleton,retained,
+    _,_,payload,first⟩ := prior.model.application_pending input d callback protectedCall
+  obtain ⟨empty,rfl,rfl⟩ := decoded_check decode
+  obtain ⟨wire,w,session,called,installed,issued,output,length,message⟩ :=
+    commit.batch.call commit.configured (tag := tag) (call := method req.payload) singleton
+  have adapter := Loop.portals_adapter σ μ ε address complete
+  rw [adapter.model,adapter.issued] at issued
+  obtain ⟨kept,_,data,recheck⟩ := d.model.issued_pending (σ := σ) tag w.serial
+  have bytesEq := (Prod.mk.inj (Option.some.inj (pending.symm.trans output))).1
+  subst bytes
+  refine ⟨job,req,tag,w,empty,callback,previous,⟨window,found,prepared⟩,
+    matched_method (Portal.Commands.prepare_ok _ _ _ _ _ prepared).2.2,singleton,
+    ⟨wire,session,called⟩,installed,issued,?_,?_,?_,?_,?_,rfl,length,message⟩
+  · rw [issued,kept,retained]
+  · rw [issued,data,payload]
+  · rw [issued,← State.pending_eq,data,State.pending_eq,protectedCall]
+  · rw [issued,recheck,first]
+  · rw [issued]; exact recheck
+
+/-- Classification of an actual producing input, keeping the session
+event distinct from callback-generated commands. A protocol-only feed
+can leave a preexisting model flag unchanged. -/
+inductive PortalOutput (address : Address) (complete : Completion → Option μ)
+    (s : Endpoint (Model μ ε) σ μ ε) (i : Call σ μ ε)
+    (o : Pump.Output (Model μ ε) (Loop.Update σ μ ε) (Notice μ) .default) (bytes : ByteArray) : Prop where
+  | protocol {chunk wire reply : _}
+      (selected : Pump.History.Feeding s i chunk) (session : s.SessionIs wire)
+      (fed : wire.feed chunk = .ok reply)
+      (event : reply.event = .ignored ∨ ∃ guid, reply.event = .authenticated guid)
+      (data : bytes = reply.send) (same : o.state.model = s.model)
+  | service {chunk wire reply base d : _}
+      (selected : Pump.History.Feeding s i chunk) (session : s.SessionIs wire)
+      (fed : wire.feed chunk = .ok reply) (prepared : Pump.Prepared s chunk reply base)
+      (callback :
+        (∃ name, reply.event = .registered name ∧ reply.send = .empty ∧
+          s.model = (config σ μ ε .default address).initial ∧
+          (config σ μ ε .default address).startup s.model name = .ok d) ∨
+        (Pump.ServiceEvent reply.event ∧ s.model.receive reply.event = .ok d))
+      (controls : Housekeeping address complete base d reply.send o bytes)
+  | control {u input d : _} (app : i = .application u) (decode : Loop.portalInput u = .ok input)
+      (callback : s.model.application input = .ok d)
+      (controls : Housekeeping address complete s d .empty o bytes)
+  | method {u d job req tag w : _} (app : i = .application u)
+      (pending : d.model.callPending = true)
+      (commit : Pump.Committed (Loop.portals σ μ ε address complete).config s
+        (Loop.portalRoute complete d) .empty o)
+      (protectedCall : MethodBatch s u d job req tag w o bytes)
+
+private theorem route_result {decision : Result (Decision μ ε .default)}
+    {proposal : Pump.Decision (Model μ ε) (Notice μ)}
+    (ok : Loop.portalRoute complete <$> decision = .ok proposal) :
+    ∃ d, decision = .ok d ∧ proposal = Loop.portalRoute complete d := by
+  cases decision <;> simp [Functor.map,Except.map] at *
+  exact ok.symm
+
+theorem Generated.portal
+    (producer : Generated (Loop.portals σ μ ε address complete).config prior i o bytes)
+    (pending : o.state.write? = some (bytes,0)) :
+    PortalOutput address complete prior i o bytes := by
+  have adapter := Loop.portals_adapter σ μ ε address complete
+  cases producer with
+  | application app call _ commit _ _ _ _ _ =>
+    obtain ⟨input,d,decode,callback,rfl⟩ := adapter.application_ok call
+    cases flag : d.model.callPending with
+    | false =>
+      exact .control app decode callback
+        (housekeeping ((prior.model.application_controls input d callback).mpr flag) flag commit pending)
+    | true =>
+      obtain ⟨job,req,tag,w,method⟩ := method_batch decode callback flag commit pending
+      exact .method app flag commit method
+  | @feed chunk wire reply base selected session fed prepared source =>
+    rcases source with ⟨event,data,same,_⟩ | ⟨proposal,_,_,commit,_,_,_,callback⟩
+    · exact .protocol selected session fed event data same
+    rcases callback with ⟨name,event,noReply,initial,start⟩ | ⟨event,receive⟩
+    · rw [adapter.initial] at initial
+      have start := (adapter.startup _ name).symm.trans start
+      rw [adapter.initial] at start
+      obtain ⟨d,called,rfl⟩ := route_result start
+      obtain ⟨_,_,off⟩ := startup_jobs address name d (σ := σ) called
+      have clear : d.model.callPending = false := by rw [← State.pending_eq,off]; rfl
+      have allowed := (startup_controls address _ name d (σ := σ) called).2
+      exact .service selected session fed prepared
+        (.inl ⟨name,event,noReply,initial,by rw [initial]; exact called⟩)
+        (housekeeping allowed clear commit pending)
+    · rw [adapter.receive] at receive
+      obtain ⟨d,called,rfl⟩ := route_result receive
+      exact .service selected session fed prepared (.inr ⟨event,called⟩)
+        (housekeeping (prior.model.receive_controls _ _ called)
+          (prior.model.receive_pending _ _ called) commit pending)
+
+/-- Whenever the pending method passes a later first-byte recheck,
+the live owner's ledger still prepares the very same request. -/
+theorem MethodBatch.retry {u : Loop.Update σ μ ε} {job : Portal.Dispatch.Job μ ε}
+    {req : Portal.Commands.Prepared} {tag : UInt32} {w : Session.Write .default}
+    (batch : MethodBatch prior u d job req tag w o bytes) (same : current.model = o.state.model)
+    {windows : Windows.State σ μ .default} {now : Instant}
+    (ok : current.model.firstByte windows now = true) :
+    ∃ window, live windows job.owner = some window ∧
+      Portal.Commands.prepare .default (ledger windows now window) job.peer job.receipt = .ok req ∧
+      current.model.active = ruleFor req.payload := by
+  obtain ⟨j,window,r,found,alive,prepared,active⟩ := current.model.rechecked windows now ok
+  rw [same,batch.retained] at found
+  cases Option.some.inj found
+  obtain ⟨_,_,original⟩ := batch.prepared
+  cases prepare_unique original prepared
+  exact ⟨window,alive,prepared,active⟩
+
+variable {policy : Loop.Hooks (Model μ ε) σ μ ε}
+  {uid : UInt32} {first : Endpoint (Model μ ε) σ μ ε}
+  {past pre post : List (Call σ μ ε)} {offset : Nat}
+
+/-- A portal write at its generating position. The model used on
+every retry includes the original issued callbacks. -/
+inductive PortalWrite (ρ : Type) (policy : Loop.Hooks (Model μ ε) σ μ ε)
+    (address : Address) (complete : Completion → Option μ) (uid : UInt32)
+    (first current : Endpoint (Model μ ε) σ μ ε) (bytes : ByteArray) :
+    List (Call σ μ ε) → Prop where
+  | start {wire : _}
+      (session : Session.start .default address uid = .ok (wire,bytes))
+      (same : current.model = (Loop.portals σ μ ε address complete).config.initial) :
+      PortalWrite ρ policy address complete uid first current bytes []
+  | installed {left old next x out r t i o : _} (host : Loop.State (Model μ ε) σ μ ε ρ)
+      (before : Calls ρ policy first left old.pump) (link : host.service = some old)
+      (hooks : old.hooks = policy) (work : host.Scheduled x out r t i)
+      (live : (host.serviceStep i t).service = some next)
+      (free : old.pump.write? = none) (ok : Pump.step old.pump i = .ok o)
+      (state : o.state = next.pump) (same : current.model = o.state.model)
+      (source : PortalOutput address complete old.pump i o bytes) :
+      PortalWrite ρ policy address complete uid first current bytes (left ++ [i])
+
+theorem FrameAt.portal (frame : FrameAt ρ policy (Loop.portals σ μ ε address complete).config
+    uid first past current bytes offset pre post created) :
+    PortalWrite ρ policy address complete uid first current bytes pre := by
+  obtain ⟨_,formation,held⟩ := frame
+  cases formation with
+  | start launch session storage =>
+    exact .start session (held.preserves.1.trans (Pump.start_ok launch).2.1)
+  | installed host before link hooks work live free ok state event source launch =>
+    exact .installed host before link hooks work live free ok state
+      (held.preserves.1.trans (congrArg (·.model) state.symm))
+      (source.portal (by rw [state]; exact held.initial_write))
+
+variable {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+  {firstBus bus : Loop.Service (Model μ ε) σ μ ε}
+  {beginning currentBus : Batch (Model μ ε) σ μ ε ρ}
+  {settings : Option (Runtime.Config μ .default)}
+  {entries : List (Windows.History.Entry σ μ ε ρ .default)}
+
+/-- Classify the actual selected bytes, including partially written
+batches and retries with no progress. Native acceptance is separate. -/
+theorem Evidence.portal_write
+    (proof : Evidence address complete uid firstBus bus profile p mode
+      beginning currentBus settings entries past)
+    {host : Loop.State (Model μ ε) σ μ ε ρ} {r : Posix.Ready} {t : Instant}
+    (link : host.service = some bus)
+    (work : host.work currentBus.display currentBus.out r t = .ok (.write bytes offset)) :
+    bus.Writes currentBus.display currentBus.out r t bytes offset ∧
+    ∃ pre post created, FrameAt ρ firstBus.hooks (Loop.portals σ μ ε address complete).config
+      uid firstBus.pump past bus.pump bytes offset pre post created ∧
+      PortalWrite ρ firstBus.hooks address complete uid firstBus.pump bus.pump bytes pre := by
+  obtain ⟨writes,pre,post,created,frame⟩ := proof.write_frame link work
+  exact ⟨writes,pre,post,created,frame,frame.portal⟩
+
+end LeanGtk.Driver.XHost.Source
