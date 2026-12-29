@@ -433,6 +433,38 @@ private def slot (font : Face lim) : Bool := verdict do
   m := settle (Windows.resume p (← m.completePaste owner (some "x"))).1
   return m.clipboard.isNone && m.state.model.value == "xone two" && m.state.model.changes == 1
 
+/-- A copy holds the transfer slot, and `copies` more wait in the queue. Then both windows press the paste key,
+and `closing` closes the second one. These are the owners of the pastes that wait, before and after that, and the
+number of commands in the queue. -/
+private def behind (font : Face lim) (copies : Nat) (closing : Bool) :
+    Result (List WindowKey × List WindowKey × Nat) := do
+  let p := pair font
+  let settle (m : Windows.Machine Model Msg Empty Unit lim) : Windows.Machine Model Msg Empty Unit lim :=
+    (List.range 8).foldl (fun m _ => if m.busy then (Windows.resume p m).1 else m) m
+  let send (m : Windows.Machine Model Msg Empty Unit lim) (o : WindowRoster.Owner) (e : RawEvent) :
+      Result (Windows.Machine Model Msg Empty Unit lim) := do
+    return settle (← Windows.step p m (.native o e)).1
+  let mut m := settle (← Windows.start p (config font) .ordinary true).1
+  let some owner := m.state.roster.owner? about | throw (.invalidArgument "second window")
+  let main : WindowRoster.Owner := ⟨.main,1⟩
+  for e in [press .tab,press .end,press .left select] ++ List.replicate (copies+1) (press (.character 'c') ctrl) do
+    m ← send m main e
+  m ← send m main (press (.character 'v') ctrl)
+  m ← send m owner (press .tab)
+  m ← send m owner (press (.character 'v') ctrl)
+  let before := m.pastes.map (·.1.key)
+  if closing then m ← send m owner (.window .closed)
+  return (before,m.pastes.map (·.1.key),m.waiting.length)
+
+/-- The paste of a closed window goes at once, also when a command waits for the slot. That of an open window
+stays. Mutation: `ask` changes nothing as long as a command waits. -/
+private def abandoned (font : Face lim) : Bool := verdict do
+  let queued ← behind font 1 true
+  let still ← behind font 1 false
+  let free ← behind font 0 true
+  return queued == ([.main,about],[.main],1) && still == ([.main,about],[.main,about],1) &&
+    free == ([.main,about],[.main],0)
+
 /-! ## The same keys in a scoped launch (review/PLAN.md §2)
 
 The host asks for each transfer by itself: it selects the pending grant, hands it over and brings the answer
@@ -620,8 +652,9 @@ def suite : Suite where
     let f ← expect "a secret field takes a paste" (lines font .secret "onea b c")
     let g ← expect "a second window pastes for itself" (pasteWindow font)
     let h ← expect "a paste waits for the transfer slot and gives it back" (slot font)
+    let k ← expect "the paste of a closed window goes while a command waits" (abandoned font)
     let i ← expect "a paste is no effect, and an embedding host gets it" (embedded font)
     let j ← expect "scoped: a copy takes the slot, and never from a secret field" (Scoped.copies font)
-    return failures+a+b+c+d+e+f+g+h+i+j
+    return failures+a+b+c+d+e+f+g+h+i+j+k
 
 end Tests.App.FieldClipboard

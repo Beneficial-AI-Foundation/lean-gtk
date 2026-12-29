@@ -197,6 +197,16 @@ theorem win_messages_bounded : Spec.win_messages_bounded := by
     obtain ⟨t,act,after,plan,leads,same⟩ := Win.Loop.perform_turn _ _ _ _ _ actual
     exact Win.Loop.Messages.turn ⟨t,after,plan,leads,same.imp_right fun h => ⟨_,h⟩⟩ ih
 
+theorem field_pastes_bounded : Spec.field_pastes_bounded := by
+  intro σ μ ε ρ lim profile p mode m entries run
+  have all : ∃ cfg serialize, Windows.History.Run profile p cfg mode serialize m entries := by
+    rcases run with run | ⟨_,recorded⟩
+    · exact run
+    · cases recorded with
+      | running run => exact ⟨_,_,run⟩
+  obtain ⟨_,_,run⟩ := all
+  exact run.pastes
+
 private theorem permitted_iff {σ μ ε : Type} {lim : Limits} (ended : Bool) (s : Runtime.State σ μ lim)
     (out : HostOutput μ ε) : Runtime.admit ended s out = .ok () ↔ Spec.Permitted ended s out := by
   rw [Runtime.admit_iff,Runtime.allow_iff]

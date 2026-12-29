@@ -161,7 +161,8 @@ structure Machine (σ μ ε ρ : Type) (lim : Limits) where
   /-- The shapes of the mouse pointer that the host was told last, for the open windows where it is
   not the arrow. -/
   pointed : List (Owner × PointerShape) := []
-  /-- The pastes into a text field that the host does not know yet, at most one of each window. -/
+  /-- The pastes into a text field that the host does not know yet, at most one of each window, and after a
+  finished turn only of open windows (`History.Run.pastes`). -/
   pastes : List (Owner × Nat) := []
   /-- The clipboard authorities of a scoped host, `none` for every other one. No budget of the
   ordinary or class-only adapters reads or changes it, see `Restricted.Scoped`. -/
@@ -775,10 +776,12 @@ private def quiet (m : Machine σ μ ε ρ lim) : Bool :=
     s.windows.size == s.roster.order.length
 
 -- Hand the waiting pastes to the host as soon as no command waits. With a transfer slot they go one at a
--- time into the free slot. The paste of a closed window is dropped.
+-- time into the free slot. The paste of a closed window is dropped, also while a command waits. Otherwise
+-- windows that come and go behind a command that waits long would leave one each.
 private def ask (m : Machine σ μ ε ρ lim) (out : Output μ ε) : Machine σ μ ε ρ lim × Output μ ε :=
-  if m.pastes.isEmpty || m.busy || !m.waiting.isEmpty then (m,out) else
+  if m.pastes.isEmpty || m.busy then (m,out) else
   let live := m.pastes.filter (m.state.roster.live ·.1)
+  if !m.waiting.isEmpty then ({m with pastes := live},out) else
   if m.serializeClipboard then
     match m.clipboard,live with
     | none,(o,ticket) :: rest => ({m with clipboard := some (o,.paste ticket),pastes := rest},out)
@@ -1068,8 +1071,9 @@ def checkedAsk (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out :
   match policy.check .fieldPaste with
   | .ok () => ask m out
   | .error cap =>
-    if m.pastes.isEmpty || m.busy || !m.waiting.isEmpty then (m,out) else
+    if m.pastes.isEmpty || m.busy then (m,out) else
     let live := m.pastes.filter (m.state.roster.live ·.1)
+    if !m.waiting.isEmpty then ({m with pastes := live},out) else
     ({m with pastes := []}, live.foldl (fun a x => refuse a x.1 cap) out)
 
 -- Also discard the command payload on ordinary runtime denials such as
@@ -1699,7 +1703,9 @@ theorem ask_denied (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (o
     (no : Capability.fieldPaste ∉ policy.grants) :
     let result := checkedAsk policy m out
     result.1.clipboard = m.clipboard ∧
-    if m.busy || !m.waiting.isEmpty then result = (m,out) else
+    if m.busy then result = (m,out) else
+    if !m.waiting.isEmpty then
+      result = ({m with pastes := m.pastes.filter (m.state.roster.live ·.1)},out) else
       result.1 = {m with pastes := []} ∧
       result.2.records.toList = out.records.toList ++
         (m.pastes.filter (m.state.roster.live ·.1)).map
@@ -1708,6 +1714,8 @@ theorem ask_denied (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (o
   by_cases empty : m.pastes = []
   · cases m; simp_all
   · simp only [List.isEmpty_iff,empty,false_or,Bool.or_eq_true]
+    split
+    · exact ⟨rfl,rfl⟩
     split
     · exact ⟨rfl,rfl⟩
     · exact ⟨rfl,rfl,paste_records _ _⟩
@@ -2992,19 +3000,23 @@ private theorem ask_spec (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
   split
   · exact ⟨m.clipboard,m.pastes,#[],[],by simp,.inl ⟨rfl,rfl⟩,List.Sublist.refl _,fun h => absurd rfl h,fun _ => rfl⟩
   rename_i go
-  simp only [Bool.or_eq_true,Bool.not_eq_true',not_or,Bool.not_eq_true,Bool.not_eq_false,List.isEmpty_iff] at go
-  have free (h : m.busy = true) : False := by rw [go.1.2] at h; cases h
+  simp only [Bool.or_eq_true,not_or,Bool.not_eq_true] at go
+  have free (h : m.busy = true) : False := by rw [go.2] at h; cases h
   dsimp only
   have live : (m.pastes.filter (m.state.roster.live ·.1)).Sublist m.pastes := List.filter_sublist
+  split
+  · exact ⟨m.clipboard,_,#[],[],by simp,.inl ⟨rfl,rfl⟩,live,fun h => absurd rfl h,fun h => (free h).elim⟩
+  rename_i idle
+  replace idle : m.waiting = [] := by simpa using idle
   split
   · split
     · rename_i o ticket rest none eq
       rw [eq] at live
-      exact ⟨_,rest,#[],[(o,ticket)],by simp,.inr ⟨none,[],_,[],rfl,rfl,rfl,rfl⟩,live,fun _ => go.2,
+      exact ⟨_,rest,#[],[(o,ticket)],by simp,.inr ⟨none,[],_,[],rfl,rfl,rfl,rfl⟩,live,fun _ => idle,
         fun h => (free h).elim⟩
     · exact ⟨m.clipboard,_,#[],[],by simp,.inl ⟨rfl,rfl⟩,live,fun h => absurd rfl h,fun h => (free h).elim⟩
   · exact ⟨m.clipboard,[],_,m.pastes.filter (m.state.roster.live ·.1),rfl,.inl ⟨by simp,rfl⟩,
-      by simp,fun _ => go.2,fun h => (free h).elim⟩
+      by simp,fun _ => idle,fun h => (free h).elim⟩
 
 /-- What `resume` does, for every machine and any number of windows. -/
 theorem resume_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
@@ -4081,6 +4093,8 @@ private theorem ask_carries (rules : Rules cfg lim P) (m : Machine σ μ ε ρ l
     dsimp only
     split at h
     · rw [h]; exact old
+    split at h
+    · rw [h]; exact ⟨old.1,old.2⟩
     refine ⟨by rw [same]; exact old.1,fun x hx => ?_⟩
     rw [h.2] at hx
     rcases List.mem_append.mp hx with hx | hx
@@ -4381,6 +4395,8 @@ private theorem ask_privileged (m : Machine σ μ ε ρ lim) (out : Output μ ε
   · rfl
   dsimp only
   split
+  · rfl
+  split
   · split <;> rfl
   · simp [privilegedRecords,List.filter_map,Function.comp_def,isPrivileged,Commands.Receipt.paste]
 
@@ -4437,7 +4453,9 @@ private theorem checkedAsk (cfg : Restricted.Profile) (m : Machine σ μ ε ρ l
   · exact ordinaryAsk _ _
   · split
     · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩
-    · rename_i cap _ _
+    split
+    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩
+    · rename_i cap _ _ _
       have same := keep cap (m.pastes.filter (m.state.roster.live ·.1)) a
       exact ⟨rfl,rfl,rfl,same.1,same.2.1,.inl rfl,same.2.2⟩
 
@@ -5349,6 +5367,8 @@ theorem after_waits (profile : Option Restricted.Profile) (p : Program σ μ ε 
     · exact ask_waits _ _ o ticket h
     · split at h
       · exact h
+      split at h
+      · exact h.imp (fun mem => List.filter_sublist.subset mem) id
       · rcases h with queued | full
         · exact nomatch queued
         · exact .inr full
@@ -5373,6 +5393,113 @@ private theorem asking_waits (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ 
     · exact .inl (.inl queued)
   · rw [slot] at full
     exact .inl (.inr full)
+
+private theorem asking_apart (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (h : (m.pastes.map (·.1)).Nodup) : ((m.asking p).map (·.1)).Nodup := by
+  unfold Machine.asking
+  split
+  · unfold queuePaste
+    split
+    · exact h
+    · rw [List.map_append]
+      refine List.nodup_append.mpr ⟨h.sublist (List.filter_sublist.map _),by simp,?_⟩
+      intro a old b new
+      obtain ⟨x,mem,rfl⟩ := List.mem_map.mp old
+      have other := (List.mem_filter.mp mem).2
+      simp only [List.map_cons,List.map_nil,List.mem_singleton] at new
+      subst new
+      simpa using other
+  · exact h
+
+private theorem publish_pastes (profile : Option Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (publishWith (flushCommands profile) mode p m a).1.pastes = m.pastes := by
+  unfold publishWith
+  dsimp only
+  generalize Array.foldl _ _ _ = done
+  generalize (if (_ : Bool) = true then register m.state _ else (m.state,[])) = base
+  split
+  · split
+    · rfl
+    split
+    · rfl
+    · cases profile <;> rfl
+  · rfl
+
+private theorem ask_pastes (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (ask m a).1.pastes.Sublist m.pastes ∧
+    ((ask m a).1.busy = false → ∀ x ∈ (ask m a).1.pastes, (ask m a).1.state.roster.live x.1 = true) := by
+  have live : (m.pastes.filter (m.state.roster.live ·.1)).Sublist m.pastes := List.filter_sublist
+  have open_ : ∀ x ∈ m.pastes.filter (m.state.roster.live ·.1), m.state.roster.live x.1 = true :=
+    fun _ mem => (List.mem_filter.mp mem).2
+  unfold ask
+  split
+  · rename_i stop
+    refine ⟨List.Sublist.refl _,fun idle x mem => ?_⟩
+    rw [Bool.or_eq_true,List.isEmpty_iff] at stop
+    rcases stop with none | busy
+    · rw [none] at mem; cases mem
+    · rw [idle] at busy; cases busy
+  dsimp only
+  split
+  · exact ⟨live,fun _ => open_⟩
+  split
+  · split
+    · rename_i eq
+      rw [eq] at live open_
+      exact ⟨(List.sublist_cons_self ..).trans live,fun _ x mem => open_ x (List.mem_cons_of_mem _ mem)⟩
+    · exact ⟨live,fun _ => open_⟩
+  · exact ⟨List.nil_sublist _,fun _ _ mem => nomatch mem⟩
+
+/-- The pastes that wait after a budget. They are some of those that waited or were asked for in it, and if the
+turn is finished, their windows are open. -/
+theorem budget_pastes (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (h : (m.pastes.map (·.1)).Nodup) :
+    let next := (afterStage profile mode p (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m)).1
+    (next.pastes.map (·.1)).Nodup ∧
+      (next.busy = false → ∀ x ∈ next.pastes, next.state.roster.live x.1 = true) := by
+  have source : (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m).1.pastes = m.asking p := by
+    cases profile with
+    | none => exact (serve_spec mode p m).pastes
+    | some cfg => exact (Restricted.stage_queue cfg mode p m).2.2.1
+  have apart := asking_apart p m h
+  rw [← source] at apart
+  generalize (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m) = part at apart
+  have kept : (advanceWith (flushCommands profile) p mode part).1.pastes = part.1.pastes := by
+    have flush : (flushCommands profile part.1 part.2).1.pastes = part.1.pastes := by cases profile <;> rfl
+    unfold advanceWith
+    dsimp only
+    split
+    · rfl
+    split
+    · exact flush
+    · exact (publish_pastes ..).trans flush
+  unfold afterStage
+  dsimp only
+  rw [← kept] at apart
+  generalize advanceWith (flushCommands profile) p mode part = b at apart ⊢
+  cases profile with
+  | none => exact ⟨apart.sublist ((ask_pastes b.1 b.2).1.map _),(ask_pastes b.1 b.2).2⟩
+  | some cfg =>
+    simp only [Restricted.checkedAsk]
+    split
+    · exact ⟨apart.sublist ((ask_pastes b.1 b.2).1.map _),(ask_pastes b.1 b.2).2⟩
+    split
+    · rename_i stop
+      refine ⟨apart,fun idle x mem => ?_⟩
+      rw [Bool.or_eq_true,List.isEmpty_iff] at stop
+      rcases stop with none | busy
+      · rw [none] at mem; cases mem
+      · rw [idle] at busy; cases busy
+    split
+    · exact ⟨apart.sublist (List.filter_sublist.map _),fun _ _ mem => (List.mem_filter.mp mem).2⟩
+    · exact ⟨List.nodup_nil,fun _ _ mem => nomatch mem⟩
 
 /-- A budget asks for the paste of a field only for the paste key in that field. The window routed
 with this state when the key came, and the ticket is the next one of its counter. -/

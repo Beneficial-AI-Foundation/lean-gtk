@@ -458,4 +458,65 @@ theorem Run.release_checked (run : Run profile p cfg mode serialize m entries)
     rw [guarded] at accepted
     cases op <;> first | contradiction | exact ⟨_,rfl⟩
 
+/-- In every run each window has at most one paste into a text field that the host does not know yet. After
+a finished turn all of them belong to open windows, also while a command waits. -/
+theorem Run.pastes {profile : Option Restricted.Profile} {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim}
+    {mode : Runtime.Mode μ} {serialize : Bool} {m : Machine σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)}
+    (run : Run profile p cfg mode serialize m entries) :
+    (m.pastes.map (·.1)).Nodup ∧ (m.busy = false → ∀ x ∈ m.pastes, m.state.roster.live x.1 = true) := by
+  have budget (m : Machine σ μ ε ρ lim) (h : (m.pastes.map (·.1)).Nodup) :
+      ((proceed profile p m mode).1.pastes.map (·.1)).Nodup ∧ ((proceed profile p m mode).1.busy = false →
+        ∀ x ∈ (proceed profile p m mode).1.pastes, (proceed profile p m mode).1.state.roster.live x.1 = true) := by
+    rw [proceed_eq]
+    cases profile <;> exact budget_pastes _ p mode m h
+  induction run with
+  | start ok =>
+    rw [launch_seed] at ok
+    cases first : seed p cfg serialize with
+    | error => rw [first] at ok; contradiction
+    | ok u =>
+      rw [first] at ok
+      have none : u.pastes = [] := by
+        simp only [seed,bind,Except.bind,pure,Except.pure] at first
+        repeat' split at first
+        all_goals first | contradiction | (cases first; rfl)
+      have h := budget u (by simp [none])
+      have same := Except.ok.inj ok
+      dsimp only at same
+      rw [same] at h
+      exact h
+  | step _ ok ih =>
+    obtain ⟨_,u,_,report,accepted,done,_⟩ := advance_accepted ok
+    have h := budget u (by rw [(accept_admitted accepted).pastes]; exact ih.1)
+    rw [done] at h
+    exact h
+  | @resume m _ _ _ _ done ih =>
+    have h := budget m ih.1
+    rw [done] at h
+    exact h
+  | @host m _ change next _ between ih =>
+    have same : next.pastes = m.pastes ∧ next.state.roster = m.state.roster ∧
+        (next.busy = false → m.busy = false) := by
+      refine ⟨?_,between.keeps.2.2.1,?_⟩
+      · cases between with
+        | clipboard ok => exact completeClipboard_pastes ok
+        | paste ok => exact (completePaste_ok ok).2.2.2.1
+        | drop ok =>
+          simp only [Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at ok
+          obtain ⟨_,_,_,_,eq⟩ := ok
+          cases eq
+          rfl
+        | drive | interrupt | discard => rfl
+      · intro idle
+        cases between with
+        | clipboard ok => exact (completeClipboard_ok ok).1
+        | paste ok => exact (completePaste_ok ok).1
+        | drop ok =>
+          obtain ⟨_,_,_,_,_,todo⟩ := Machine.fileDrop_queued _ _ _ _ ok
+          simp [Machine.busy,todo] at idle
+        | drive | interrupt | discard => exact idle
+    rw [same.1,same.2.1]
+    exact ⟨ih.1,fun idle => ih.2 (same.2.2 idle)⟩
+  | rejected _ _ ih => exact ih
+
 end LeanGtk.Windows.History

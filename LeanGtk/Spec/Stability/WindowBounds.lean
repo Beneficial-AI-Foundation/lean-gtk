@@ -273,6 +273,20 @@ def win_messages_bounded : Prop :=
     Win.Loop.Transfer.Steps p cfg mode driver initial past s w →
     s.answers.length + (if s.asked.isSome then 1 else 0) ≤ lim.eventQueue
 
+/-- PRIMARY SPEC
+S-7. The pastes into text fields that the host does not know yet, in every run of a program with several windows,
+ordinary or with a restricted profile, and so in every connection to X11 that has no scope for the clipboard.
+Each window has at most one. After a finished turn they all belong to open windows, so there are no more than
+open windows, also while a command waits for a long time and windows come and go. On X11 at
+most one transfer is under way. The machine has one place for it, and the others wait. -/
+def field_pastes_bounded : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Windows.Machine σ μ ε ρ lim) entries,
+    ((∃ cfg serialize, Windows.History.Run profile p cfg mode serialize m entries) ∨
+      ∃ negotiated, X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries) →
+    (m.pastes.map (·.1)).Nodup ∧
+    (m.busy = false → ∀ x ∈ m.pastes, m.state.roster.live x.1 = true)
+
 /-! ## The hosts that a caller drives -/
 
 /-- The three questions of `native_turn_admission` for one window, with the end as the exception: after the exit
