@@ -1,3 +1,4 @@
+import LeanGtk.App.Windows
 import LeanGtk.App.ClipboardPermissions
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
@@ -336,6 +337,75 @@ private def runtimeCommands (ctx : Context) (font : Face lim) : Bool := Id.run d
     (host.receipt ctx rt read).isNone && (reserved.receipt ctx rt read).isNone &&
     (free.receipt {ctx with policy := {}} after write).isNone
 
+open Windows.Restricted
+
+private def grants := profile ⟨[.display,.scheduling,.shutdown,.clipboardRead,.clipboardWrite,
+  .fieldPaste,.announcement]⟩
+
+private def tab : KeyEvent := {physical := 1, logical := .tab, down := true}
+private def focus : Windows.Input String Unit := .native address.window (.key tab)
+private def gesture : Windows.Input String Unit := .native address.window (.key (chord 'v'))
+private def fields : Scoped.Config String := {reads := .fields,endpoint := address.endpoint}
+
+private def scopedFields (font : Face lim) : Bool := Id.run do
+  let .ok profile := grants | return false
+  let p := {program with init := ("",[.clipboardRead id])}
+  let .ok (s,out) := Scoped.start profile p (config font) | return false
+  let #[(_,⟨.announce "",.denied _⟩)] := out.records | return false
+  let .ok (focused,_) := Scoped.step p s focus | return false
+  let .ok (denied,report) := Scoped.step p focused gesture | return false
+  let some w := denied.machine.state.windows[address.window]? | return false
+  let .ok (init,_) := Scoped.start profile p (config font) fields | return false
+  let .ok (active,_) := Scoped.step p init focus | return false
+  let .ok (first,_) := Scoped.step p active gesture | return false
+  let some (owner,⟨_,.fieldPaste ticket⟩) := first.machine.clipboard | return false
+  let some c := first.reserved | return false
+  let .field q := c.operation | return false
+  let .ok (next,busy) := Scoped.step p first gesture | return false
+  let some later := next.machine.state.windows[owner]? | return false
+  let some (_,⟨_,.fieldPaste kept⟩) := next.machine.clipboard | return false
+  return s.machine.serializeClipboard && s.machine.clipboard.isNone && s.reserved.isNone &&
+    !out.frames.isEmpty && denied.machine.clipboard.isNone && denied.reserved.isNone &&
+    report.refusals == [reason .fieldPaste] && w.host.route.pasting.isNone &&
+    owner == address.window && q.ticket == ticket && kept == ticket &&
+    decide (c.target = address) && decide (next.reserved = some c) &&
+    later.host.route.pasting == some q && busy.refusals == [reason .fieldPaste] &&
+    next.machine.pastes.isEmpty && !(Scoped.step p next (.pasted owner ticket "direct")).isOk
+
+private def scopedApp (font : Face lim) : Bool := Id.run do
+  let .ok profile := grants | return false
+  let cfg : Scoped.Config String := {reads := .application,endpoint := address.endpoint}
+  let .ok (without,_) := Scoped.start profile program (config font) cfg | return false
+  let .ok (missing,_) := Scoped.step program without gesture | return false
+  let .ok (s,_) := Scoped.start profile program (config font)
+    {cfg with recipient := some ⟨address,41,id⟩} | return false
+  let .ok (next,_) := Scoped.step program s gesture | return false
+  let some (o,⟨.announce "",.clipboardRead _⟩) := next.machine.clipboard | return false
+  let some c := next.reserved | return false
+  return missing.machine.clipboard.isNone && missing.reserved.isNone && o == address.window &&
+    decide (c.target = address) && decide (c.operation = .application 41)
+
+private def scopedBlocked (font : Face lim) : Bool := Id.run do
+  let .ok profile := grants | return false
+  let (_,some token) := Activation.State.initial.observe ⟨.key tab,false⟩ | return false
+  let p := {program with update := fun _ m =>
+    (m,[.clipboardWrite token "a",.clipboardWrite token "b",.announce "tail"])}
+  let .ok (s,_) := Scoped.start profile p (config font) fields | return false
+  let .ok (focused,_) := Scoped.step p s focus | return false
+  let .ok (writing,_) := Scoped.step p focused (.service address.window "go") | return false
+  let some (_,⟨_,.privileged _ (.clipboardWrite "a")⟩) := writing.machine.clipboard | return false
+  let .ok (deferred,_) := Scoped.step p writing gesture | return false
+  let some c := deferred.reserved | return false
+  let .field _ := c.operation | return false
+  let (waiting,quiet) := Scoped.resume p deferred
+  let .ok (expired,refused) := Scoped.step p waiting (.clock (lim.activationWindow+1)) | return false
+  let some (_,⟨_,.privileged _ (.clipboardWrite "a")⟩) := expired.machine.clipboard | return false
+  let [(_,.clipboardWrite _ "b"),(_,.announce "tail")] := expired.machine.waiting | return false
+  let some w := expired.machine.state.windows[address.window]? | return false
+  return deferred.blocked && waiting.blocked && decide (waiting.reserved = some c) &&
+    quiet.records.isEmpty && expired.reserved.isNone && w.host.route.pasting.isNone &&
+    refused.refusals == [reason .fieldPaste]
+
 /-- Binding, handoff, continuations and cleanup in the host protocol. -/
 def suite : Suite where
   name := "app.clipboardPermissions"
@@ -355,6 +425,9 @@ def suite : Suite where
     let .ok font := Face.parse lim bytes | return ← expect "runtime font" false
     let k ← expect "runtime field receipt, delivery, repeat and stale ticket" (runtimeField ctx font)
     let l ← expect "runtime app opt-in, issued read and write" (runtimeCommands ctx font)
-    return a+b+c+d+e+f+g+h+i+j+k+l
+    let m ← expect "window denied bare and direct reads, competing field" (scopedFields font)
+    let n ← expect "window app registration required" (scopedApp font)
+    let o ← expect "window deferred read expires behind ordered writes" (scopedBlocked font)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o
 
 end Tests.App.ClipboardPermissions
