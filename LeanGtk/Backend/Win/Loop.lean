@@ -741,6 +741,51 @@ theorem State.install_transfers (s n : State σ μ ε ρ τ lim) (b : Backend.St
     | contradiction
     | (cases h; exact queued)
 
+/-- Presentation and configuration work is done. The very next job,
+including jobs that do not transfer data, is the indicated receipt.
+The continuation starts from the scheduler with just this job removed. -/
+def State.TransferTurn (s : State σ μ ε ρ τ lim) (t : Instant)
+    (b : Backend.State σ μ ε ρ lim) (r : Commands.Receipt μ ε) (tail : State σ μ ε ρ τ lim) : Prop :=
+  ∃ out rest, s.phase = .running (b,out) ∧ s.verify = none ∧ s.frame = none ∧
+    s.wanted = s.settings ∧ s.pointer.due = none ∧ s.ime.wish = s.ime.told ∧
+    s.uia.due = none ∧ s.work = .inr r :: rest ∧
+    tail = {s with now := max s.now t, work := rest}
+
+/-- Invert the actual plan up to the private transfer routine. -/
+theorem State.plan_issuing (s : State σ μ ε ρ τ lim) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.plan t = .ok act)
+    (kind : (∃ u d k, act = .copy u d k) ∨ (∃ m k, act = .paste m k) ∨
+      ∃ n d l k, act = .dialog n d l k) :
+    ∃ b r tail, s.TransferTurn t b r tail ∧ act = State.issue tail b r := by
+  replace h := s.plan_only t h
+    (by rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> rw [e] <;> rfl)
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
+  next => split at h <;> cases h <;> rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
+  next b out e =>
+    simp only [State.running, bind, Except.bind, pure, Except.pure] at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e)
+      | (rename_i w
+         cases h
+         refine ⟨b, _, _, ⟨out, _, e, ?_, ?_, ?_, ?_, ?_, ?_, w, rfl⟩, rfl⟩
+         all_goals first | exact Option.eq_none_iff_forall_not_mem.mpr (by assumption) | exact Classical.byContradiction (by assumption))
+
+/-- The queue projection drops exactly one receipt, and uses the monotone
+time and the dialog state in force at the start of this turn. -/
+theorem State.TransferTurn.fields {s tail : State σ μ ε ρ τ lim} {t : Instant}
+    {b : Backend.State σ μ ε ρ lim} {r : Commands.Receipt μ ε} (turn : s.TransferTurn t b r tail) :
+    s.backend? = some b ∧ tail.backend? = some b ∧ s.transfers = r :: tail.transfers ∧
+    tail.time = max s.time t ∧ tail.asked = s.asked ∧ tail.tells = s.tells ∧
+    tail.answers = s.answers ∧ tail.stats = s.stats := by
+  obtain ⟨_,_,phase,_,_,_,_,_,_,work,rfl⟩ := turn
+  exact ⟨by simp [State.backend?,phase],by simp [State.backend?,phase],
+    by simp only [State.transfers,work]; rfl,rfl,rfl,rfl,rfl,rfl⟩
+
 /-- A copy, paste or dialog is made only for the first command that waits. -/
 theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
     (∀ units deadline resume, s.plan t = .ok (.copy units deadline resume) →
@@ -759,22 +804,9 @@ theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
       ∃ b r rest, s.backend? = some b ∧ s.transfers = r :: rest ∧
         ∃ s' : State σ μ ε ρ τ lim, act = State.issue s' b r ∧ s'.now = max s.now t ∧ s'.asked = s.asked := by
     intro act h kind
-    replace h := s.plan_only t h
-      (by rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> rw [e] <;> rfl)
-    unfold State.planned at h
-    dsimp only at h
-    split at h
-    next => cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
-    next => split at h <;> cases h <;> rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e
-    next b out e =>
-      simp only [State.running, bind, Except.bind, pure, Except.pure] at h
-      repeat' split at h
-      all_goals first
-        | contradiction
-        | (cases h; rcases kind with ⟨_, _, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, _, _, e⟩ <;> cases e)
-        | (rename_i w
-           cases h
-           exact ⟨b, _, _, by simp [State.backend?, e], by simp only [State.transfers, w]; rfl, _, rfl, rfl, rfl⟩)
+    obtain ⟨b,r,tail,turn,eq⟩ := s.plan_issuing t act h kind
+    obtain ⟨hb,_,queue,now,same,_⟩ := turn.fields
+    exact ⟨b,r,_,hb,queue,tail,eq,now,same⟩
   refine ⟨?_, ?_, ?_⟩
   · intro units deadline resume h
     obtain ⟨b, r, rest, hb, hr, s', e, now, _⟩ := key _ h (.inl ⟨_, _, _, rfl⟩)
@@ -2003,5 +2035,126 @@ theorem cleanup_eq [MonadFinally m] (ops : Ops m μ ε ρ τ) (s : State σ μ �
     ∃ jobs : Jobs.State Unit μ ρ τ lim, cleanup ops s =
       (tryFinally (jobs.cleanup ops.jobs) (if s.opened then ops.closeWindow else pure ())) :=
   ⟨s.jobs, rfl⟩
+
+/-! ## Decisions at the head of the work queue (review/PLAN.md §3c) -/
+
+namespace State.TransferTurn
+
+variable {s tail : State σ μ ε ρ τ lim} {t : Instant} {b : Backend.State σ μ ε ρ lim}
+  {r : Commands.Receipt μ ε} {token : UserActivation} {value : String} {d : DialogRequest}
+
+/-- The late-answer wrapper does not change a transfer or refusal. -/
+theorem plan (turn : s.TransferTurn t b r tail) : s.plan t = .ok (tail.issue b r) := by
+  apply s.plan_same
+  · obtain ⟨out,rest,phase,verify,frame,settings,pointer,ime,uia,work,rfl⟩ := turn
+    simp only [State.planned,phase,State.running,verify,frame,settings,pointer,ime,uia,work,
+      ne_eq,not_true_eq_false,ite_false]
+    rfl
+  · unfold State.issue
+    repeat' split
+    all_goals rfl
+
+/-- Closed and closing runtimes never dispatch the queued command. -/
+theorem inactive (turn : s.TransferTurn t b r tail)
+    (closed : (b.runtime.closed || b.runtime.closing) = true) :
+    s.plan t = .ok (.advance (.ok tail)) := by
+  rw [turn.plan]
+  simp only [State.issue,closed,ite_true]
+
+/-- Copy uses the current permission check once. Every preparation error
+advances with a refusal. A failed native copy is also counted exactly once. -/
+theorem copy (turn : s.TransferTurn t b r tail)
+    (active : (b.runtime.closed || b.runtime.closing) = false)
+    (request : r.request = .privileged token (.clipboardWrite value)) :
+    s.plan t = .ok (match (do Clipboard.prepare (← b.permission (max s.time t)) r token value) with
+      | .error e => .advance (.ok (tail.refuse e))
+      | .ok (units,deadline) => .copy units deadline fun done =>
+        .ok (if done then tail else tail.refuse (.unsupported "clipboard in use"))) := by
+  have time : tail.now = max s.time t := turn.fields.2.2.2.1
+  rw [turn.plan]
+  simp only [State.issue,active,request,time,Bool.false_eq_true,ite_false]
+
+/-- The dialog serial chosen on the next successful submission. -/
+def nextSerial (s : State σ μ ε ρ τ lim) : UInt32 := Dialog.following s.serial
+
+/-- Dialog refusals, including lack of a handler and overlap with an open
+dialog. With a handler, a refused request is explicitly answered. -/
+theorem dialog (turn : s.TransferTurn t b r tail)
+    (active : (b.runtime.closed || b.runtime.closing) = false)
+    (request : r.request = .privileged token (.openDialog d)) :
+    s.plan t = .ok (
+      if s.tells.isNone then .advance (.ok (tail.refuse (.unsupported "Win32 file dialogs")))
+      else if s.asked.isSome then
+        .advance (.ok ((tail.refuse (.unsupported "a second file dialog")).reply (.failed d)))
+      else match (do Dialog.prepare (← b.permission (max s.time t)) r token d) with
+      | .error e => .advance (.ok ((tail.refuse e).reply (.failed d)))
+      | .ok deadline =>
+        .dialog (nextSerial s) d deadline (.ok {tail with
+          serial := nextSerial s, asked := some (nextSerial s,d) })) := by
+  rw [turn.plan]
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl⟩ := turn
+  simp only [State.issue,active,request,Bool.false_eq_true,ite_false]
+  rfl
+
+/-- Dialog refusals that have a registered callback append exactly one
+failure answer and leave the old outstanding serial alone. -/
+theorem refused_dialog (turn : s.TransferTurn t b r tail)
+    (active : (b.runtime.closed || b.runtime.closing) = false)
+    (request : r.request = .privileged token (.openDialog d))
+    (notify : s.tells.isSome = true)
+    (deny : s.asked.isSome = true ∨
+      ∃ e, (do Dialog.prepare (← b.permission (max s.time t)) r token d) = .error e) :
+    ∃ n, s.plan t = .ok (.advance (.ok n)) ∧ n.backend? = some b ∧
+      n.transfers = tail.transfers ∧ n.stats.refused = s.stats.refused + 1 ∧
+      n.asked = s.asked ∧ n.answers = s.answers ++ (s.tells.map (· (.failed d))).toList := by
+  obtain ⟨_,backend,_,_,asked,tells,answers,stats⟩ := turn.fields
+  rw [turn.dialog active request]
+  have none_ : s.tells.isNone = false := by simpa using notify
+  rw [none_]
+  cases busy : s.asked.isSome with
+  | true =>
+    exact ⟨_,rfl,backend,rfl,congrArg (fun st => st.refused + 1) stats,asked,
+      by change tail.answers ++ (tail.tells.map (· (.failed d))).toList = _; rw [answers,tells]⟩
+  | false =>
+    rcases deny with bad | ⟨e,failed⟩
+    · rw [busy] at bad; contradiction
+    rw [failed]
+    exact ⟨_,rfl,backend,rfl,congrArg (fun st => st.refused + 1) stats,asked,
+      by change tail.answers ++ (tail.tells.map (· (.failed d))).toList = _; rw [answers,tells]⟩
+
+/-- Successful dispatch registers this exact number and dialog and
+removes just this receipt, with no speculative answer. -/
+theorem opened (turn : s.TransferTurn t b r tail) {serial : UInt32} {deadline : UInt64}
+    {next : Result (State σ μ ε ρ τ lim)}
+    (plan : s.plan t = .ok (.dialog serial d deadline next))
+    (request : r.request = .privileged token (.openDialog d)) :
+    s.tells.isSome = true ∧ s.asked = none ∧ serial = nextSerial s ∧
+    ∃ n, next = .ok n ∧ n.asked = some (serial,d) ∧
+      n.backend? = some b ∧ n.transfers = tail.transfers ∧ n.answers = s.answers := by
+  obtain ⟨_,backend,_,_,_,_,answers,_⟩ := turn.fields
+  cases active : (b.runtime.closed || b.runtime.closing) with
+  | true => rw [turn.inactive active] at plan; cases plan
+  | false =>
+    rw [turn.dialog active request] at plan
+    split at plan
+    · cases plan
+    rename_i notify
+    split at plan
+    · cases plan
+    rename_i free
+    split at plan
+    · cases plan
+    cases plan
+    exact ⟨by cases h : s.tells <;> simp [h] at notify ⊢,by simpa using free,rfl,_,rfl,rfl,backend,rfl,answers⟩
+
+end State.TransferTurn
+
+/-- The scheduler sees the exact installed runtime. -/
+theorem State.install_backend {s n : State σ μ ε ρ τ lim}
+    {b : Backend.State σ μ ε ρ lim} {o : Output μ ε} (ok : s.install (b,o) = .ok n) :
+    n.backend? = some b := by
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
 
 end LeanGtk.Win.Loop
