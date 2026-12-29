@@ -19,6 +19,8 @@
   whose smallest and largest size are equal cannot be resized.
 * **X11:** a program also starts when there is no `~/.Xauthority`, as on a display that asks for no
   password. A file named by `Config.authority` or `$XAUTHORITY` must still exist.
+* **X11:** a program opens under GNOME's Wayland session (Ubuntu, Debian and others). GNOME's compositor leaves
+  the display number out of the authority file for XWayland, and such a record was refused before.
 * **X11:** `Driver.Config.icons` gives the windows an icon, and `windowClass` the name by which the desktop
   groups them and finds their menu entry.
 * **X11:** another program that closes while it reads the clipboard, or while it drops something, no longer

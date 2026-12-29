@@ -28,7 +28,8 @@ def display (name : String) : Result (Nat × Nat) := do
   let some screen := Decimal.nat? 255 b | throw invalid
   return (number,screen)
 
-/-- Select only MIT cookies for this display number. Prefer an exact local
+/-- Select only MIT cookies for this display number, or for any display (an empty
+number, as GNOME writes for Xwayland; libXau reads it so). Prefer an exact local
 host match to FamilyWild, validate even the suffix following a match, and
 never put credential bytes into an error message. -/
 def authority (lim : Limits) (number : Nat) (host : String) (bytes : ByteArray) :
@@ -38,7 +39,7 @@ def authority (lim : Limits) (number : Nat) (host : String) (bytes : ByteArray) 
   let localName := host.toUTF8
   let choice ← Xauth.fold lim bytes (none : Option (Bool × ByteArray)) fun best r =>
     let exact := r.family == 256 && r.address == localName
-    if (exact || r.family == 65535) && r.number == displayNumber && r.name == name &&
+    if (exact || r.family == 65535) && (r.number.isEmpty || r.number == displayNumber) && r.name == name &&
        r.data.size == 16 && (best.isNone || (exact && !best.any Prod.fst)) then
       some (exact,r.data)
     else best
