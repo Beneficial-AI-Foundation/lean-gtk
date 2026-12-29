@@ -5,6 +5,9 @@ import LeanGtk.Backend.Wayland.History
 Follow the actual receipt fold, including a failed or refused copy. Only
 successful session updates contribute a copied payload. The compositor's
 input serial and the runtime's activation token are distinct checks.
+For deferred sends, follow a live source back to the last successful copy.
+For deferred replies, trace the reader position through each FIFO prefix
+to the issuing callback or field ticket, including when delivery fails.
 -/
 
 namespace LeanGtk.Wayland.Backend.History
@@ -631,5 +634,507 @@ theorem Execution.delivery {prior : Output μ ε}
     rcases source with ⟨ticket,req,rfl⟩ | ⟨k,req,rfl⟩
     · exact .inl ⟨ticket,req,rfl⟩
     · exact .inr ⟨k,req,rfl⟩
+
+
+variable {op : Call μ ρ} {source : DataDevice.Source lim}
+
+/-- A call with no receipt either retains the readers it did not consume
+or clears the remaining queue on failure. Otherwise the staged service
+gets exactly these readers, and no source was inserted before service. -/
+def ServicePath (s : State σ μ ε ρ lim) (op : Call μ ρ)
+    (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  (out.outputs = #[] ∧ Survives s.session t.session ∧
+    (pendingReaders t = op.kept s ∨ pendingReaders t = [])) ∨
+  ∃ staged rt host u, pendingReaders staged = op.kept s ∧
+    Served staged rt host u t out ∧ Survives s.session u
+
+private theorem normal_path (flow : TransferStep s.session s.descriptor s.reader s.waiting t out)
+    (eq : op.kept s = pendingReaders s) : ServicePath s op t out := by
+  rcases flow.2 with ⟨r,w,e,same⟩ | ⟨staged,rt,host,u,r,w,served,same⟩
+  · exact .inl ⟨e,same,.inl (by simp [eq,pendingReaders,r,w])⟩
+  · exact .inr ⟨_,_,_,_,by simp [eq,pendingReaders,r,w],served,same⟩
+
+private theorem empty_fifo (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (u : Session lim) :
+    let c := service s rt u []
+    c.reader.toList ++ c.waiting.readers = pendingReaders s ∨ c.reader.toList ++ c.waiting.readers = [] := by
+  cases enabled : s.cfg.clipboard with
+  | false => simp [service_disabled enabled]
+  | true =>
+    cases ended : stopped s rt with
+    | true => simp [service_retired enabled ended]
+    | false =>
+      have h := service_readers (Available.of_active enabled ended) u
+      unfold Started at h
+      split at h
+      · simp [h,pendingReaders]
+      · simp [h,pendingReaders]
+      · split at h
+        · obtain ⟨_,open_,tail,_⟩ := h
+          simp_all [pendingReaders]
+        all_goals simp [h]
+
+/-- Derive the path from every public backend call, including descriptor
+continuations and malformed replies. -/
+theorem Call.path (ok : op.invoke s = .ok (t,out)) : ServicePath s op t out := by
+  cases op with
+  | step _ => exact normal_path (step_transfer ok) rfl
+  | keymap _ => exact normal_path (keymap_transfer ok) rfl
+  | served => exact normal_path (served_transfer ok) rfl
+  | repeated _ => exact normal_path (repeated_transfer ok) rfl
+  | pasted result =>
+    rcases (pasted_transfer ok).2 with ⟨quiet,same⟩ | ⟨rt,host,u,served,same⟩
+    · refine .inl ⟨quiet,same,?_⟩
+      rcases pasted_slots ok with ⟨none_,empty,w,_⟩ |
+        ⟨reader,rt,active,runtime,(⟨_,_,r,w,_⟩ | ⟨_,_,_,_,_,served⟩)⟩
+      · simp [pendingReaders,kept,empty,w]
+      · rw [pendingReaders,r,w]
+        exact empty_fifo (released s) rt s.session.clear
+      · simp [served.result.1] at quiet
+    · exact .inr ⟨_,_,_,_,rfl,served,same⟩
+
+/-- A new sink is taken from the previous session's exact live source. -/
+theorem Call.sink (ok : op.invoke s = .ok (t,out)) (has : t.descriptor = some (.sink payload)) :
+    s.descriptor = some (.sink payload) ∨
+      ∃ source, s.session.clipboard.source = some source ∧ source.payload = payload := by
+  cases op with
+  | step _ => exact (step_transfer ok).1 _ has
+  | keymap _ => exact (keymap_transfer ok).1 _ has
+  | served => exact (served_transfer ok).1 _ has
+  | repeated _ => exact (repeated_transfer ok).1 _ has
+  | pasted _ => exact .inl ((pasted_transfer ok).1.symm.trans has)
+
+
+/-- This exact receipt occurrence performed the last successful copy in a
+service batch. Its source, serial, and payload persist through the suffix. -/
+def LastCopy (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (calls : List (Call μ ρ)) (t : State σ μ ε ρ lim)
+    (out : Output μ ε) (source : DataDevice.Source lim) : Prop :=
+  ∃ s rt host u pre r post next earlier,
+    Served s rt host u t out ∧ Available s rt ∧
+    host.records = pre ++ r :: post ∧
+    applied s rt u [] host.records = earlier ++ [source.payload] ∧
+    applied s rt u [] pre = earlier ∧ applied s rt u (pre ++ [r]) post = [] ∧
+    Authorized p cfg mode startTime calls t out r source.payload ∧
+    let prior := service s rt u pre
+    prior.session.copy source.payload = .ok (.done next) ∧
+    SourceUpdate prior.session next source.payload ∧ next.clipboard.source = some source ∧
+    service s rt u (pre ++ [r]) = {prior with session := next}
+
+private theorem last_applied (run : Execution p cfg mode startTime calls (.ok (t,out)))
+    (served : Served s rt host u t out) (live : Available s rt)
+    (has : t.session.clipboard.source = some source)
+    {earlier : List (Clipboard.Payload lim)}
+    (eq : applied s rt u [] host.records = earlier ++ [payload]) :
+    LastCopy p cfg mode startTime calls t out source := by
+  obtain ⟨pre,r,post,next,position,left,right,auth,copied,updated,changed⟩ :=
+    run.applied_position served live (right := []) eq
+  have final := copied_quiet served.result.2.2.2.2.2 _ has
+  obtain ⟨xs,path,quiet⟩ := path_from live u (pre ++ [r]) post
+  rw [right] at quiet
+  rw [List.append_assoc,List.singleton_append,← position,changed] at path
+  have kept : next.clipboard.source = some source :=
+    copied_quiet ⟨xs,_,path,by rw [quiet]; exact .refl _,.inl rfl⟩ _ final
+  have data : source.payload = payload := by
+    obtain ⟨_,_,_,src,_,_,_,same,identity,_⟩ := updated
+    cases Option.some.inj (kept.symm.trans same)
+    exact identity
+  subst payload
+  exact ⟨_,_,_,_,_,_,_,_,_,served,live,position,eq,left,right,auth,copied,updated,kept,changed⟩
+
+/-- No successful service copy occurred during this turn. The tail of a
+source history keeps these facts across every later real operation. -/
+def NoCopy (s : State σ μ ε ρ lim) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  Survives s.session t.session ∧
+  (out.outputs = #[] ∨ ∃ staged rt host u, Served staged rt host u t out ∧
+    (¬ Available staged rt ∨ applied staged rt u [] host.records = []))
+
+private theorem source_change (run : Execution p cfg mode startTime calls (.ok (t,out)))
+    (ok : op.invoke s = .ok (t,out)) (has : t.session.clipboard.source = some source) :
+    LastCopy p cfg mode startTime calls t out source ∨ NoCopy s t out := by
+  rcases Call.path ok with ⟨quiet,same,_⟩ | ⟨stage,rt,host,u,_,served,same⟩
+  · exact .inr ⟨same,.inl quiet⟩
+  rcases served.cases with ⟨live,copies,_⟩ | ⟨quiet,_,_,off⟩
+  · cases eq : (applied stage rt u [] host.records).reverse with
+    | nil =>
+      have empty := List.reverse_eq_nil_iff.mp eq
+      rw [empty] at copies
+      exact .inr ⟨fun _ h => same _ (copied_quiet copies _ h),.inr ⟨_,_,_,_,served,.inr empty⟩⟩
+    | cons payload earlier =>
+      have all := congrArg List.reverse eq
+      rw [List.reverse_reverse,List.reverse_cons] at all
+      exact .inl (last_applied run served live has all)
+  · refine .inr ⟨fun _ h => same _ (copied_quiet quiet _ h),.inr ⟨_,_,_,_,served,.inl ?_⟩⟩
+    rintro ⟨enabled,connected,closing,closed⟩
+    simp [enabled,stopped,connected,closing,closed] at off
+
+
+/-- Exact source provenance up to the present. A successful replacement,
+even with identical text, starts a fresh history. -/
+inductive Offered (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (source : DataDevice.Source lim) :
+    List (Call μ ρ) → State σ μ ε ρ lim × Output μ ε → Prop where
+  | copied {calls pair} : Execution p cfg mode startTime calls (.ok pair) →
+      LastCopy p cfg mode startTime calls pair.1 pair.2 source →
+      pair.1.session.clipboard.source = some source → Offered p cfg mode startTime source calls pair
+  | kept {calls pair op next} : Offered p cfg mode startTime source calls pair →
+      Call.invoke pair.1 op = .ok next → NoCopy pair.1 next.1 next.2 →
+      next.1.session.clipboard.source = some source →
+      Offered p cfg mode startTime source (calls ++ [op]) next
+
+/-- An installed source has an initialized history with a last successful
+copy and no intervening replacements, including through other callbacks. -/
+theorem Execution.live_source {pair : State σ μ ε ρ lim × Output μ ε}
+    (run : Execution p cfg mode startTime calls (.ok pair))
+    (has : pair.1.session.clipboard.source = some source) :
+    Offered p cfg mode startTime source calls pair := by
+  generalize eq : (Except.ok pair : Result _) = result at run
+  induction run generalizing pair with
+  | start ok =>
+    cases eq
+    rw [(start_empty ok).1] at has
+    contradiction
+  | next prior ok ih =>
+    cases eq
+    rcases source_change (.next prior ok) ok has with latest | quiet
+    · exact .copied (.next prior ok) latest has
+    · exact .kept (ih (quiet.1 _ has) rfl) ok quiet has
+
+/-- The source history ends at the exact operation which installed the
+descriptor. The descriptor may remain pending over later public calls. -/
+inductive Sink (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (payload : Clipboard.Payload lim) :
+    List (Call μ ρ) → State σ μ ε ρ lim × Output μ ε → Prop where
+  | requested {calls prev op pair source} : Offered p cfg mode startTime source calls prev →
+      source.payload = payload → prev.1.descriptor ≠ some (.sink payload) →
+      Call.invoke prev.1 op = .ok pair → pair.1.descriptor = some (.sink payload) →
+      Sink p cfg mode startTime payload (calls ++ [op]) pair
+  | pending {calls prev op pair} : Sink p cfg mode startTime payload calls prev →
+      Call.invoke prev.1 op = .ok pair → pair.1.descriptor = some (.sink payload) →
+      Sink p cfg mode startTime payload (calls ++ [op]) pair
+
+/-- The handoff to the scheduler's sink path comes from an authorized
+receipt of this connection. No initial source or ledger hypothesis. -/
+theorem Execution.sink {pair : State σ μ ε ρ lim × Output μ ε}
+    (run : Execution p cfg mode startTime calls (.ok pair))
+    (has : pair.1.descriptor = some (.sink payload)) :
+    Sink p cfg mode startTime payload calls pair := by
+  generalize eq : (Except.ok pair : Result _) = result at run
+  induction run generalizing pair with
+  | start ok =>
+    cases eq
+    rw [(start_empty ok).2] at has
+    contradiction
+  | @next calls prev op result prior ok ih =>
+    cases eq
+    by_cases existing : prev.1.descriptor = some (.sink payload)
+    · exact .pending (ih existing rfl) ok has
+    · obtain ⟨_,live,data⟩ := (Call.sink ok has).resolve_left existing
+      exact .requested (prior.live_source live) data existing ok has
+
+/-- Extract the authorization witness and distinguish the copy operation
+from the later descriptor handoff. -/
+theorem Sink.authorized {pair : State σ μ ε ρ lim × Output μ ε}
+    (sink : Sink p cfg mode startTime payload calls pair) :
+    ∃ priorCalls op tail state report r, calls = priorCalls ++ op :: tail ∧
+      Execution p cfg mode startTime priorCalls (.ok (state,report)) ∧
+      Authorized p cfg mode startTime priorCalls state report r payload := by
+  have origin {priorCalls prev source} (provided : Offered p cfg mode startTime source priorCalls prev)
+      (data : source.payload = payload) :
+      ∃ start rest state report r, priorCalls = start ++ rest ∧
+        Execution p cfg mode startTime start (.ok (state,report)) ∧
+        Authorized p cfg mode startTime start state report r payload := by
+    induction provided with
+    | copied run latest _ =>
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,auth,_⟩ := latest
+      exact ⟨_,[],_,_,_,by simp,run,data ▸ auth⟩
+    | @kept _ _ op _ _ _ _ _ ih =>
+      obtain ⟨start,rest,_,_,_,eq,run,auth⟩ := ih
+      exact ⟨_,rest ++ [op],_,_,_,by rw [eq,List.append_assoc],run,auth⟩
+  induction sink with
+  | @requested priorCalls prev op _ _ offered data _ _ _ =>
+    obtain ⟨start,rest,_,_,_,eq,run,auth⟩ := origin offered data
+    cases rest with
+    | nil => exact ⟨_,op,[],_,_,_,by simp [eq],run,auth⟩
+    | cons x xs => exact ⟨_,x,xs ++ [op],_,_,_,by simp [eq],run,auth⟩
+  | @pending _ _ call _ _ _ _ ih =>
+    obtain ⟨priorCalls,op,tail,_,_,_,eq,run,auth⟩ := ih
+    exact ⟨_,op,tail ++ [call],_,_,_,by simp [eq],run,auth⟩
+
+
+/-- Full reader order at a service prefix, with the active reader first. -/
+def Service.queue (c : Service μ lim) := c.reader.toList ++ c.waiting.readers
+
+private theorem take_growth (c : Service μ lim) (ledger : Activation.State)
+    (r : Commands.Receipt μ ε) :
+    let d := c.take ledger r
+    d.queue = [] ∨ d.queue = c.queue ∨
+      ∃ reader, reading lim r = some reader ∧ c.waiting.readers.length < 16 ∧
+        d.queue = c.queue ++ [reader] := by
+  have h := c.readers_step ledger r
+  dsimp only at h ⊢
+  split at h
+  · rename_i reader read
+    unfold Asked at h
+    split at h
+    · rename_i room
+      refine Or.imp_right (fun eq => Or.inr ⟨reader,read,room,eq⟩) ?_
+      unfold Started at h
+      split at h
+      · simp [Service.queue,h]
+      · simp [Service.queue,h]
+      · split at h
+        · obtain ⟨_,o,w,_⟩ := h
+          simp_all [Service.queue]
+        all_goals simp [Service.queue,h]
+    · simp [Service.queue,h]
+  · exact .inr (.inl (by simp [Service.queue,h.1,h.2]))
+
+/-- The receipt actually enlarged this queue at this exact position.
+A failed read, an overflowing queue or a later equal callback cannot
+explain this insertion. -/
+def Inserted (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (u : Session lim)
+    (records : List (Commands.Receipt μ ε)) (ahead : List (Transfer.Reader μ lim))
+    (reader : Transfer.Reader μ lim) : Prop :=
+  ∃ pre r post, records = pre ++ r :: post ∧ reading lim r = some reader ∧
+    (service s rt u pre).waiting.readers.length < 16 ∧
+    (service s rt u pre).queue = ahead ∧ (service s rt u (pre ++ [r])).queue = ahead ++ [reader] ∧
+    ∀ mid rest, post = mid ++ rest →
+      ∃ tail, (service s rt u (pre ++ r :: mid)).queue = ahead ++ reader :: tail
+
+private theorem prefix_of_snoc {α : Type} {xs pre post : List α} {x y : α}
+    (eq : xs ++ [x] = pre ++ y :: post) :
+    (xs = pre ∧ x = y ∧ post = []) ∨ ∃ rest, xs = pre ++ y :: rest ∧ post = rest ++ [x] := by
+  cases posts : post.reverse with
+  | nil =>
+    have empty := List.reverse_eq_nil_iff.mp posts
+    rw [empty] at eq
+    obtain ⟨rfl,same⟩ := List.append_inj' eq rfl
+    exact .inl ⟨rfl,(List.cons.inj same).1,empty⟩
+  | cons z zs =>
+    have split := congrArg List.reverse posts
+    rw [List.reverse_reverse,List.reverse_cons] at split
+    rw [split,← List.cons_append,← List.append_assoc] at eq
+    obtain ⟨rfl,same⟩ := List.append_inj' eq rfl
+    have xz := (List.cons.inj same).1
+    subst z
+    exact .inr ⟨_,rfl,split⟩
+
+
+variable {ahead tail : List (Transfer.Reader μ lim)} {reader : Transfer.Reader μ lim}
+
+/-- The same occurrence persists across every service prefix. In
+particular a cleared slot followed by an equal insertion cannot qualify. -/
+def Retained (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (u : Session lim)
+    (records : List (Commands.Receipt μ ε)) (ahead : List (Transfer.Reader μ lim))
+    (reader : Transfer.Reader μ lim) : Prop :=
+  (∃ old, pendingReaders s = ahead ++ reader :: old) ∧
+  ∀ mid rest, records = mid ++ rest →
+    ∃ tail, (service s rt u mid).queue = ahead ++ reader :: tail
+
+private theorem reader_position (live : Available s rt) {records : List (Commands.Receipt μ ε)}
+    (atEnd : (service s rt u records).queue = ahead ++ reader :: tail) :
+    Retained s rt u records ahead reader ∨
+      Inserted s rt u records ahead reader := by
+  rw [← List.reverse_reverse records] at atEnd ⊢
+  generalize records.reverse = xs at atEnd ⊢
+  induction xs generalizing tail with
+  | nil =>
+    rcases empty_fifo s rt u with same | empty
+    · refine .inl ⟨⟨tail,same.symm.trans atEnd⟩,?_⟩
+      intro mid rest eq
+      have h := (List.append_eq_nil_iff.mp eq.symm).1
+      exact ⟨tail,by rw [h]; exact atEnd⟩
+    · change (service s rt u []).queue = _ at atEnd
+      rw [show (service s rt u []).queue = [] from empty] at atEnd
+      simp at atEnd
+  | cons x xs ih =>
+    rw [List.reverse_cons] at atEnd ⊢
+    have preserve {rest}
+        (prior : (service s rt u xs.reverse).queue = ahead ++ reader :: rest) :
+        Retained s rt u (xs.reverse ++ [x]) ahead reader ∨
+        Inserted s rt u (xs.reverse ++ [x]) ahead reader := by
+      rcases ih prior with old | ⟨pre,r,post,split,read,room,init,added,all⟩
+      · refine .inl ⟨old.1,?_⟩
+        intro mid last eq
+        cases last with
+        | nil =>
+          rw [List.append_nil] at eq
+          exact ⟨tail,by rw [← eq]; exact atEnd⟩
+        | cons y ys =>
+          rcases prefix_of_snoc eq with ⟨e,_,_⟩ | ⟨_,e,_⟩
+          · exact old.2 _ [] (by simp [e])
+          · exact old.2 _ _ e
+      refine .inr ⟨pre,r,post ++ [x],by simp [split],read,room,init,added,?_⟩
+      intro mid last eq
+      cases last with
+      | nil =>
+        rw [List.append_nil] at eq
+        subst mid
+        exact ⟨tail,by simpa [split] using atEnd⟩
+      | cons y ys =>
+        rcases prefix_of_snoc eq with ⟨e,_,_⟩ | ⟨_,e,_⟩
+        · exact all _ [] (by simp [e])
+        · exact all _ _ e
+    have growth := take_growth (service s rt u xs.reverse) (sampled rt) x
+    dsimp only [sampled] at growth
+    rw [← service_snoc live] at growth
+    rcases growth with empty | same | ⟨z,read,room,added⟩
+    · simp [empty] at atEnd
+    · exact preserve (same.symm.trans atEnd)
+    · rcases prefix_of_snoc (added.symm.trans atEnd) with ⟨init,rfl,_⟩ | ⟨_,e,_⟩
+      · refine .inr ⟨_,x,[],rfl,read,room,init,by rw [added,init],?_⟩
+        intro mid rest e
+        have h := (List.append_eq_nil_iff.mp e.symm).1
+        exact ⟨[],by rw [h,added,init]⟩
+      · exact preserve e
+
+
+/-- A carried reader crosses either an empty report with unchanged
+remaining FIFO or every prefix of a live service fold. -/
+def Carried (s : State σ μ ε ρ lim) (op : Call μ ρ) (t : State σ μ ε ρ lim) (out : Output μ ε)
+    (ahead : List (Transfer.Reader μ lim)) (reader : Transfer.Reader μ lim) : Prop :=
+  (out.outputs = #[] ∧ pendingReaders t = op.kept s) ∨
+  ∃ staged rt host u, pendingReaders staged = op.kept s ∧ Served staged rt host u t out ∧
+    Available staged rt ∧ Retained staged rt u host.records ahead reader
+
+/-- Trace an occurrence one call backwards. Earlier readers are consumed
+only at a completion, even if the very same ticket occurs again. -/
+theorem Call.position (ok : op.invoke s = .ok (t,out))
+    (has : pendingReaders t = ahead ++ reader :: tail) :
+    ((∃ rest, pendingReaders s = (op.ended s ++ ahead) ++ reader :: rest) ∧
+      Carried s op t out ahead reader) ∨
+    ∃ staged rt host u, pendingReaders staged = op.kept s ∧ Served staged rt host u t out ∧
+      Available staged rt ∧ Inserted staged rt u host.records ahead reader := by
+  have carry {rest} (same : op.kept s = ahead ++ reader :: rest) :
+      ∃ old, pendingReaders s = (op.ended s ++ ahead) ++ reader :: old :=
+    ⟨rest,by rw [← op.partition s,same,List.append_assoc]⟩
+  rcases Call.path ok with ⟨quiet,_,same | empty⟩ | ⟨stage,rt,host,u,input,served,_⟩
+  · exact .inl ⟨carry (same.symm.trans has),.inl ⟨quiet,same⟩⟩
+  · simp [empty] at has
+  · obtain ⟨_,_,r,w,_⟩ := served.result
+    rcases served.cases with ⟨live,_⟩ | ⟨_,empty,idle,_⟩
+    · have atEnd : (service stage rt u host.records).queue = ahead ++ reader :: tail := by
+        rw [Service.queue,← r,← w]; exact has
+      rcases reader_position live atEnd with retained | inserted
+      · obtain ⟨_,prev⟩ := retained.1
+        exact .inl ⟨carry (input.symm.trans prev),.inr ⟨_,_,_,_,input,served,live,retained⟩⟩
+      · exact .inr ⟨_,_,_,_,input,served,live,inserted⟩
+    · simp [pendingReaders,empty,idle] at has
+
+/-- A reader's identity follows its position. Inserting behind earlier
+work gives the exact receipt and FIFO prefix. Carrying it forward subtracts
+only the reader completed by that call. -/
+inductive Tracked (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (reader : Transfer.Reader μ lim) :
+    List (Call μ ρ) → State σ μ ε ρ lim × Output μ ε → List (Transfer.Reader μ lim) → Prop where
+  | issued {calls prev op pair ahead tail staged rt host u} :
+      Execution p cfg mode startTime calls (.ok prev) → Call.invoke prev.1 op = .ok pair →
+      pendingReaders staged = op.kept prev.1 → Served staged rt host u pair.1 pair.2 →
+      Available staged rt → Inserted staged rt u host.records ahead reader →
+      pendingReaders pair.1 = ahead ++ reader :: tail →
+      Tracked p cfg mode startTime reader (calls ++ [op]) pair ahead
+  | carried {calls prev op pair ahead tail} :
+      Tracked p cfg mode startTime reader calls prev (op.ended prev.1 ++ ahead) →
+      Call.invoke prev.1 op = .ok pair → Carried prev.1 op pair.1 pair.2 ahead reader →
+      pendingReaders pair.1 = ahead ++ reader :: tail →
+      Tracked p cfg mode startTime reader (calls ++ [op]) pair ahead
+
+/-- Any reader in any initialized queue has an exact insertion history.
+No uniqueness assumption on messages, tickets, or callback functions. -/
+theorem Execution.reader_position {pair : State σ μ ε ρ lim × Output μ ε}
+    (run : Execution p cfg mode startTime calls (.ok pair))
+    (has : pendingReaders pair.1 = ahead ++ reader :: tail) :
+    Tracked p cfg mode startTime reader calls pair ahead := by
+  generalize eq : (Except.ok pair : Result _) = result at run
+  induction run generalizing pair ahead tail with
+  | start ok =>
+    cases eq
+    obtain ⟨r,w,_⟩ := start_slots ok
+    simp [pendingReaders,r,w] at has
+  | next prior ok ih =>
+    cases eq
+    rcases Call.position ok has with ⟨⟨_,before⟩,carried⟩ | ⟨_,_,_,_,kept,served,live,inserted⟩
+    · exact .carried (ih before rfl) ok carried has
+    · exact .issued prior ok kept served live inserted has
+
+/-- The exact insertion point in a real reported batch. The input
+constructor distinguishes field tickets from program callbacks. -/
+theorem Tracked.request {pair : State σ μ ε ρ lim × Output μ ε}
+    (tracked : Tracked p cfg mode startTime reader calls pair ahead) :
+    ∃ earlier op later state report host before r after,
+      calls = earlier ++ op :: later ∧
+      Execution p cfg mode startTime (earlier ++ [op]) (.ok (state,report)) ∧
+      report.outputs = #[host] ∧ host.records = before ++ r :: after ∧
+      ((∃ ticket, r.request = .fieldPaste ticket ∧ reader = .field ticket) ∨
+       ∃ k, r.request = .clipboardRead k ∧ reader = .paste (fun payload => k payload.text)) := by
+  induction tracked with
+  | @issued prior _ op _ _ _ _ _ host _ run ok _ served _ inserted _ =>
+    obtain ⟨pre,r,post,records,reads,_⟩ := inserted
+    refine ⟨prior,op,[],_,_,passed host,pre,r,post,rfl,.next run ok,served.result.1,records,?_⟩
+    unfold reading at reads
+    split at reads <;> try contradiction
+    · exact .inr ⟨_,by assumption,(Option.some.inj reads).symm⟩
+    · exact .inl ⟨_,by assumption,(Option.some.inj reads).symm⟩
+  | @carried _ _ call _ _ _ _ _ _ _ ih =>
+    obtain ⟨prior,op,later,_,_,_,_,_,_,eq,run,shown,pos,kind⟩ := ih
+    exact ⟨prior,op,later ++ [call],_,_,_,_,_,_,by simp [eq],run,shown,pos,kind⟩
+
+
+/-- Exact refusal categories. An error returned by the pipe is distinct
+from rejecting an oversized or malformed completed selection. -/
+def BadReply (lim : Limits) (result : Result ByteArray) (why : Error) : Prop :=
+  result = .error why ∨ ∃ bytes, result = .ok bytes ∧
+    ((lim.clipboard < bytes.size ∧ why = .limitExceeded .clipboard bytes.size lim.clipboard) ∨
+    (bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = false ∧
+      why = .malformed "clipboard" 0 "invalid UTF-8"))
+
+private theorem bad_reply {result : Result ByteArray} {why : Error}
+    (failed : result.bind (Clipboard.decode lim) = .error why) : BadReply lim result why := by
+  cases result with
+  | error e => cases failed; exact .inl rfl
+  | ok bytes =>
+    refine .inr ⟨bytes,rfl,?_⟩
+    change Clipboard.decode lim bytes = .error why at failed
+    unfold Clipboard.decode at failed
+    split at failed
+    · split at failed <;> try contradiction
+      cases failed
+      exact .inr ⟨by assumption,by simp_all,rfl⟩
+    · cases failed
+      exact .inl ⟨by omega,rfl⟩
+
+/-- Completion of a deferred paste. A late reply does nothing. Both
+failure and success retire exactly the current occurrence before any
+further service. The failure keeps the runtime and skips the callback.
+On success the original reader determines the actual runtime input. -/
+theorem Execution.paste_handoff {prior : Output μ ε} {result : Result ByteArray}
+    (run : Execution p cfg mode startTime calls (.ok (s,prior)))
+    (ok : pasted s result = .ok (t,out)) :
+    Execution p cfg mode startTime (calls ++ [.pasted result]) (.ok (t,out)) ∧
+    ((s.reader = none ∧ t.reader = none ∧ t.waiting.readers = [] ∧ out.outputs = #[] ∧
+      t.runtime = s.runtime ∧ t.refused = []) ∨
+    ∃ reader rt, s.reader = some reader ∧ Tracked p cfg mode startTime reader calls (s,prior) [] ∧
+      s.runtime = some rt ∧
+      ((∃ why, BadReply lim result why ∧
+        let c := service (released s) rt s.session.clear []
+        t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = why :: c.refused ∧
+        out.outputs = #[] ∧ t.runtime = s.runtime) ∨
+      ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
+        bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧
+        let pair := s.turn rt (reply reader payload)
+        Served (released s) pair.1 pair.2 u t out)) := by
+  refine ⟨.next run ok,?_⟩
+  rcases pasted_slots ok with ⟨none_,empty,waiting,quiet,same,no⟩ |
+      ⟨reader,rt,active,runtime,answer⟩
+  · obtain ⟨_,_,log⟩ := run.reader_log
+    exact .inl ⟨none_,empty,by rw [waiting]; exact log.order.1 none_,quiet,same,no⟩
+  · have head : pendingReaders s = [] ++ reader :: s.waiting.readers := by
+      simp [pendingReaders,active]
+    refine .inr ⟨_,_,active,run.reader_position head,runtime,?_⟩
+    rcases answer with ⟨why,failed,next⟩ | ⟨bytes,payload,u,e,decoded,served⟩
+    · exact .inl ⟨why,bad_reply failed,next⟩
+    · have bytesEq := Clipboard.decode_bytes _ _ decoded
+      exact .inr ⟨_,_,_,e,decoded,by rw [← bytesEq]; exact payload.bounded,
+        by rw [← bytesEq]; exact payload.valid,payload.exact.trans bytesEq,served⟩
 
 end LeanGtk.Wayland.Backend.History

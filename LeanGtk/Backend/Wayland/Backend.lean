@@ -1,6 +1,7 @@
 import LeanGtk.Backend.Interface
 import LeanGtk.Widgets.WindowControls
 import LeanGtk.Backend.Wayland.Session
+import LeanGtk.Backend.Wayland.Source
 import LeanGtk.Backend.Wayland.Transfer
 
 /-! # Pure Wayland runtime bridge (Plan.md §3.4, §4.10 B-6 to B-9, §4.11 C-1)
@@ -2895,128 +2896,235 @@ def Flow (reader : Option (Transfer.Reader μ lim)) (waiting : Transfer.Waiting 
   ∃ staged rt host u, staged.reader = reader ∧ staged.waiting = waiting ∧
     Served staged rt host u t out
 
-private theorem commit_slots {pair : Runtime.State σ μ lim × HostOutput μ ε}
-    (ok : commit s pair = .ok (t,out)) : Flow s.reader s.waiting t out := by
+
+/-- A quiet session fragment can discard a source, but cannot replace it. -/
+def Survives (from_ to_ : Session lim) : Prop :=
+  ∀ source, to_.clipboard.source = some source → from_.clipboard.source = some source
+
+private theorem Went.source {v w : Session lim} (h : Went v w []) : Survives v w := by
+  obtain ⟨xs,run,empty⟩ := h
+  obtain ⟨ys,course,sub⟩ := Session.run_copies run
+  exact fun _ live => course.quiet_source (List.sublist_nil.mp (sub.trans empty)) live
+
+/-- Even an orderly close cannot manufacture a source. -/
+theorem copied_quiet {v w : Session lim} (h : Copied v w []) : Survives v w := by
+  obtain ⟨xs,u,run,empty,rfl | finish⟩ := h
+  · exact Went.source ⟨xs,run,empty⟩
+  · intro source live
+    rw [(Session.finish_quiet finish).2] at live
+    contradiction
+
+private theorem prepared_source {host : HostOutput μ ε} {v : Session lim}
+    (ok : beforeServe s rt host = .ok v) : Survives s.session v := by
+  have told : Went s.session (s.session.report host.pointer) [] := .act (.report _) rfl
+  apply Went.source
+  simp only [beforeServe,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact told)
+    | (cases ok; exact (told.quiet (.act (.enqueue ..) ‹_›)))
+    | (cases ok; exact (told.quiet (controlled_went ‹_›)))
+    | (cases ok; exact (told.quiet ((controlled_went ‹_›).quiet (.act (.enqueue ..) ‹_›))))
+
+/-- A turn cannot offer a new sink except through the session's
+descriptor decoder. Its input FIFO reaches service without alteration. -/
+def TransferStep (v : Session lim) (d : Option (Ancillary lim))
+    (reader : Option (Transfer.Reader μ lim)) (waiting : Transfer.Waiting μ lim)
+    (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  (∀ payload, t.descriptor = some (.sink payload) → d = some (.sink payload) ∨
+    ∃ source, v.clipboard.source = some source ∧ source.payload = payload) ∧
+  ((t.reader = reader ∧ t.waiting = waiting ∧ out.outputs = #[] ∧ Survives v t.session) ∨
+  ∃ staged rt host u, staged.reader = reader ∧ staged.waiting = waiting ∧
+    Served staged rt host u t out ∧ Survives v u)
+
+private theorem TransferStep.pre {v w : Session lim} {d reader waiting}
+    (h : TransferStep w d reader waiting t out) (prev : Survives v w) :
+    TransferStep v d reader waiting t out := by
+  refine ⟨fun p has => (h.1 p has).imp_right ?_,?_⟩
+  · rintro ⟨source,current,eq⟩
+    exact ⟨_,prev _ current,eq⟩
+  · rcases h.2 with ⟨r,q,e,same⟩ | ⟨stage,next,host,u,r,q,ok,same⟩
+    · exact .inl ⟨r,q,e,fun x h => prev x (same x h)⟩
+    · exact .inr ⟨stage,next,host,u,r,q,ok,fun x h => prev x (same x h)⟩
+
+private theorem TransferStep.drop {v : Session lim} {reader waiting d}
+    (h : TransferStep v none reader waiting t out) :
+    TransferStep v d reader waiting t out :=
+  ⟨fun p has => (h.1 p has).imp_left (fun no => by contradiction),h.2⟩
+
+/-- Projection preserving the original slot interface. -/
+theorem TransferStep.slots {v : Session lim} {reader waiting d}
+    (h : TransferStep v d reader waiting t out) : Flow reader waiting t out := by
+  rcases h.2 with ⟨r,q,e,_⟩ | ⟨stage,next,host,u,r,q,ok,_⟩
+  · exact .inl ⟨r,q,e⟩
+  · exact .inr ⟨stage,next,host,u,r,q,ok⟩
+
+private theorem commit_transfer {pair : Runtime.State σ μ lim × HostOutput μ ε}
+    (ok : commit s pair = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   obtain ⟨next,host⟩ := pair
   rw [commit_split] at ok
   simp only [bind,Except.bind] at ok
   split at ok <;> try contradiction
-  exact .inr ⟨s,_,_,_,rfl,rfl,by assumption,ok⟩
+  have desc : t.descriptor = s.descriptor := by
+    obtain ⟨_,rfl,_⟩ := yield_exact ok
+    rfl
+  exact ⟨fun _ has => .inl (desc.symm.trans has),
+    .inr ⟨s,_,_,_,rfl,rfl,⟨by assumption,ok⟩,prepared_source (by assumption)⟩⟩
 
-private theorem idle_slots (ok : yieldTurn s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+private theorem idle_transfer (ok : yieldTurn s = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
+  have same := copied_quiet (yieldTurn_copied ok).1
   obtain ⟨_,rfl,outputs⟩ := yield_exact ok
-  exact .inl ⟨rfl,rfl,outputs⟩
+  exact ⟨fun _ has => .inl has,.inl ⟨rfl,rfl,outputs,same⟩⟩
 
 
-private theorem resize_slots
-    (ok : resize s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+private theorem resize_transfer
+    (ok : resize s = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   simp only [resize,bind,Except.bind] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := commit_slots ok; exact h)
-    | (have h := idle_slots ok; exact h)
+    | (have h := commit_transfer ok; exact h)
+    | (have h := idle_transfer ok; exact h)
 
-private theorem deliver_slots
-    (ok : deliver s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+private theorem deliver_transfer
+    (ok : deliver s = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   simp only [deliver,bind,Except.bind] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := commit_slots ok; exact h)
+    | (have h := commit_transfer ok; exact h)
 
-private theorem receive_slots {f : Wire.Frame} {b : Option ByteArray}
-    (ok : receive s f b = .ok (t,out)) : Flow s.reader s.waiting t out := by
+private theorem receive_transfer {f : Wire.Frame} {b : Option ByteArray}
+    (ok : receive s f b = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   simp only [receive,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i u got
+  have first : Went s.session u [] := .act (.frame ..) got
+  refine TransferStep.pre ?_ (Went.source first)
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := idle_slots ok; exact h)
-    | (have h := resize_slots ok; exact h)
-    | (have h := deliver_slots ok; exact h)
+    | (have h := idle_transfer ok; exact h)
+    | (have h := resize_transfer ok; exact h)
+    | (have h := deliver_transfer ok; exact h)
 
-private theorem inspect_slots
-    (ok : inspect s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+private theorem inspect_transfer
+    (ok : inspect s = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   simp only [inspect,bind,Except.bind] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := idle_slots ok; exact h)
-    | (have h := deliver_slots ok; exact h)
-    | (have h := receive_slots ok; exact h)
+    | (have h := idle_transfer ok; exact h)
+    | (have h := deliver_transfer ok; exact h)
+    | (have h := receive_transfer ok; exact h)
+    | (have h := idle_transfer ok
+       refine ⟨?_,h.2⟩
+       intro payload sink
+       obtain ⟨_,rfl,_⟩ := yield_exact ok
+       change some _ = some (Ancillary.sink payload) at sink
+       cases sink
+       obtain ⟨_,live,eq,_⟩ := Session.sink_source ‹_›
+       exact .inr ⟨_,live,eq⟩)
 
-private theorem proceed_slots {input : HostInput μ ρ}
-    (ok : proceed s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+private theorem proceed_transfer {input : HostInput μ ρ}
+    (ok : proceed s input = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   simp only [proceed,bind,Except.bind] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := commit_slots ok; exact h)
-    | (have h := deliver_slots ok; exact h)
-    | (have h := inspect_slots ok; exact h)
+    | (have h := commit_transfer ok; exact h)
+    | (have h := deliver_transfer ok; exact h)
+    | (have h := inspect_transfer ok; exact h)
 
-private theorem accept_slots {input : HostInput μ ρ}
-    (ok : accept s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+private theorem accept_transfer {input : HostInput μ ρ}
+    (ok : accept s input = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   simp only [accept,bind,Except.bind] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := idle_slots ok; exact h)
-    | (have h := commit_slots ok; exact h)
-    | (have h := inspect_slots ok; exact h)
+    | (have h := idle_transfer ok; exact h)
+    | (have h := commit_transfer ok; exact h)
+    | (have h := inspect_transfer ok; exact h)
 
-private theorem lose_slots {input : HostInput μ ρ}
-    (ok : lose s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+private theorem lose_transfer {input : HostInput μ ρ}
+    (ok : lose s input = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
+  apply TransferStep.drop
   simp only [lose] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := idle_slots ok; exact h)
-    | (have h := commit_slots ok; exact h)
+    | (have h := idle_transfer ok; exact h)
+    | (have h := commit_transfer ok; exact h)
 
 /-- The keymap operation preserves slots up to service. -/
-theorem keymap_slots {bytes : ByteArray}
-    (ok : keymap s bytes = .ok (t,out)) : Flow s.reader s.waiting t out := by
+theorem keymap_transfer {bytes : ByteArray}
+    (ok : keymap s bytes = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
+  apply TransferStep.drop
   simp only [keymap,bind,Except.bind] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := receive_slots ok; exact h)
+    | (have h := receive_transfer ok; exact h)
 
 /-- The served operation preserves slots up to service. -/
-theorem served_slots
-    (ok : served s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+theorem served_transfer
+    (ok : served s = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
+  apply TransferStep.drop
   simp only [served] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := receive_slots ok; exact h)
+    | (have h := receive_transfer ok; exact h)
 
 /-- The repeated operation preserves slots up to service. -/
-theorem repeated_slots {now : Instant}
-    (ok : repeated s now = .ok (t,out)) : Flow s.reader s.waiting t out := by
+theorem repeated_transfer {now : Instant}
+    (ok : repeated s now = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   simp only [repeated,bind,Except.bind] at ok
+  have same {v : Session lim} (got : s.session.clear.again now = .ok v) :
+      Survives s.session v := Went.source (v := s.session.clear) (Went.act (s := s.session.clear) (.again now) got)
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := idle_slots ok; exact h)
-    | (have h := commit_slots ok; exact h)
+    | (have h := idle_transfer ok; exact h)
+    | (have h := idle_transfer ok; exact h.pre (same ‹_›))
+    | (have h := commit_transfer ok; exact h.pre (same ‹_›))
 
 /-- A normal display or pump step preserves slots up to service. -/
-theorem step_slots {input : HostInput μ ρ}
-    (ok : step s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+theorem step_transfer {input : HostInput μ ρ}
+    (ok : step s input = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out := by
   unfold step at ok
   split at ok <;> try contradiction
   dsimp only at ok
   split at ok
   · split at ok <;> try contradiction
-    have h := lose_slots ok
+    have h := lose_transfer ok
     exact h
   · split at ok
-    · have h := proceed_slots ok
+    · have h := proceed_transfer ok
       exact h
-    · have h := accept_slots ok
+    · have h := accept_transfer ok
       cases input <;> exact h
+
+/-- The keymap operation preserves slots up to service. -/
+theorem keymap_slots {bytes : ByteArray}
+    (ok : keymap s bytes = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  exact (keymap_transfer ok).slots
+
+/-- The served operation preserves slots up to service. -/
+theorem served_slots
+    (ok : served s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  exact (served_transfer ok).slots
+
+/-- The repeated operation preserves slots up to service. -/
+theorem repeated_slots {now : Instant}
+    (ok : repeated s now = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  exact (repeated_transfer ok).slots
+
+/-- A normal display or pump step preserves slots up to service. -/
+theorem step_slots {input : HostInput μ ρ}
+    (ok : step s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  exact (step_transfer ok).slots
 
 /-- Initialization supplies no reader or pending ticket. -/
 theorem start_slots (ok : start p cfg mode epoch = .ok (s,out)) :
@@ -3080,6 +3188,54 @@ theorem pasted_slots {result : Result ByteArray} (ok : pasted s result = .ok (t,
       | none => rfl
       | some r => exact False.elim (missing r eq)
     exact .inl ⟨empty,empty,rfl,outputs,rfl,rfl⟩
+
+
+/-- Discovery has no clipboard source and no descriptor awaiting service. -/
+theorem start_empty (ok : start p cfg mode epoch = .ok (s,out)) :
+    s.session.clipboard.source = none ∧ s.descriptor = none := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i initial made
+  have quiet : Survives initial s.session := copied_quiet (yieldTurn_copied ok).1
+  obtain ⟨_,rfl,_⟩ := yield_exact ok
+  refine ⟨Option.eq_none_iff_forall_ne_some.mpr ?_,rfl⟩
+  intro source has
+  have live := quiet _ has
+  rw [(Session.start_desk made).2.1] at live
+  contradiction
+
+/-- A reply cannot manufacture a descriptor. On delivery, source
+preservation holds up to the callback's own service fold. -/
+theorem pasted_transfer {result : Result ByteArray} (ok : pasted s result = .ok (t,out)) :
+    t.descriptor = s.descriptor ∧
+    ((out.outputs = #[] ∧ Survives s.session t.session) ∨
+      ∃ rt host u, Served (released s) rt host u t out ∧ Survives s.session u) := by
+  have quiet (e : out.outputs = #[]) : Survives s.session t.session := by
+    have h := (pasted_ends ok).1
+    have empty : approvals t out = [] := by unfold approvals; split <;> simp [e]
+    rw [empty] at h
+    exact copied_quiet h
+  have deliver {pair : Runtime.State σ μ lim × HostOutput μ ε}
+      (committed : commit (released s) pair = .ok (t,out)) :
+      t.descriptor = s.descriptor ∧ ∃ v, Served (released s) pair.1 pair.2 v t out ∧
+        Survives s.session v := by
+    obtain ⟨next,host⟩ := pair
+    rw [commit_split] at committed
+    simp only [bind,Except.bind] at committed
+    split at committed <;> try contradiction
+    rename_i v before
+    have desc : t.descriptor = s.descriptor := by
+      obtain ⟨_,rfl,_⟩ := yield_exact committed
+      rfl
+    exact ⟨desc,v,⟨before,committed⟩,prepared_source (s := released s) before⟩
+  simp only [pasted,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (obtain ⟨_,same,e⟩ := yield_exact ok
+       exact ⟨by rw [same]; rfl,.inl ⟨e,quiet e⟩⟩)
+    | (obtain ⟨desc,v,served,same⟩ := deliver ok
+       exact ⟨desc,.inr ⟨_,_,v,served,same⟩⟩)
 
 end History
 
