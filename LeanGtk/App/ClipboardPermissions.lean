@@ -1348,4 +1348,51 @@ theorem State.retireRead (held : s.readCandidate = some c) :
     rw [State.refuse,position_of slot]
     rfl
 
+
+/-- A stable proposal for the occupied authority. This is untrusted
+input to handoff, never sufficient on its own to authorize a transfer. -/
+def State.proposal (s : State μ lim) : Option Candidate := s.slot.map Grant.candidate
+
+/-- The proposal describes the complete grant including its payload. -/
+theorem State.proposes (s : State μ lim) (c : Candidate) :
+    s.proposal = some c ↔ s.holds c := by
+  simp only [State.proposal,State.holds,Option.map_eq_some_iff]
+  simp [eq_comm]
+
+/-- A refusal of the current candidate empties its authority. -/
+theorem State.refuse_proposal (bound : s.proposal = some c) :
+    (s.refuse c.serial).proposal = none := by
+  obtain ⟨g,slot,rfl⟩ := (s.proposes c).mp bound
+  rw [State.refuse,position_of slot]
+  rfl
+
+/-- A successful handoff leaves the exact candidate in place. -/
+theorem State.proposal_after (ok : s.handoff ctx route c a = (next,.submit other)) :
+    next.proposal = some other := by
+  obtain ⟨rfl,_,_,_,_,held⟩ := State.submitted ok
+  exact (next.proposes _).mpr held
+
+
+/-- Reserving a write binds the current slot to the live owner and
+bytes of the approved request before any transport call. -/
+theorem State.copy_slot {ledger : Activation.State} {request : Commands.Request μ ε}
+    (made : s.copy ctx ledger request = some (next,c)) :
+    next.proposal = some c ∧ c.target = ctx.target ∧
+    ∃ token text, request = .privileged token (.clipboardWrite text) ∧
+      c.operation = .write token (Utf8.encode text) := by
+  simp only [State.copy,bind] at made
+  split at made <;> try contradiction
+  rename_i token text
+  simp only [Option.bind_eq_some_iff] at made
+  obtain ⟨_,_,deadline,live,payload,wrote,made⟩ := made
+  obtain ⟨_,rfl,slot⟩ := offered made
+  refine ⟨(next.proposes _).mpr ⟨_,slot,rfl⟩,rfl,token,text,rfl,?_⟩
+  cases h : Clipboard.write lim (ledger.tick lim ctx.now) token text <;> rw [h] at wrote
+  · contradiction
+  · cases wrote
+    have bytes := payload.exact
+    rw [(Clipboard.write_ok _ _ _ _ h).2] at bytes
+    rw [bytes]
+    rfl
+
 end LeanGtk.Clipboard.Permissions

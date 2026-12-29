@@ -4676,6 +4676,7 @@ structure Session (profile : Profile) (σ μ ε ρ : Type) (lim : Limits) where
   machine : Machine σ μ ε ρ lim
   private config : Config μ
   private authority : Clipboard.Permissions.State μ lim
+  private writes : Clipboard.Permissions.State μ lim
 
 variable {cfg : Profile}
 
@@ -4695,7 +4696,7 @@ def start (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim)
     (config : Config μ := {}) (mode : Runtime.Mode μ := .ordinary) :
     Result (Session cfg σ μ ε ρ lim × Output μ ε) := do
   let (session,first) ← Restricted.start (commands cfg) p rc mode true
-  return (⟨session.machine,config,.initial config.recipient⟩,first)
+  return (⟨session.machine,config,.initial config.recipient,.initial none⟩,first)
 
 private def withoutReads (incoming : Host.Output μ lim) : Host.Output μ lim :=
   {incoming with clips := incoming.clips.filter fun
@@ -4947,6 +4948,511 @@ theorem promote_retired {c : Candidate} (held : s.reserved = some c)
       | _ => .clipboardRead) := by
   simp only [promote,pending,Bool.false_eq_true,↓reduceIte,held,unavailable]
   exact ⟨Clipboard.Permissions.State.retireRead held,(forget_same ..).2.1,(forget_same ..).1,rfl⟩
+
+
+/-! ## Transfer selection and handoff -/
+
+/-- The two serial spaces are disjoint. A write in the machine slot and
+a pending read may each be the first reservation in their own history. -/
+inductive TransferId where
+  | read (serial : Nat)
+  | write (serial : Nat)
+  deriving DecidableEq
+
+/-- Identity used by the adapter for refusals and terminal replies. -/
+def identity (c : Candidate) : TransferId :=
+  match c.operation with
+  | .write .. => .write c.serial
+  | _ => .read c.serial
+
+/-- Match the execution decision, the command or synthetic placeholder,
+and the exact token and bytes for a write. The application callback is
+never taken from this receipt. Completion uses only the registered one. -/
+def matchesSlot (c : Candidate) (r : Commands.Receipt μ ε) : Bool :=
+  match c.operation,r.command,r.request with
+  | .field q,.announce "",.fieldPaste ticket => q.ticket == ticket
+  | .application _,.announce "",.clipboardRead _ => true
+  | .write token bytes,.clipboardWrite original text,.privileged accepted (.clipboardWrite sent) =>
+    Decidable.decide (token = original ∧ token = accepted ∧ sent = text ∧ bytes = Utf8.encode text)
+  | _,_,_ => false
+
+private def Session.bank (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
+    Clipboard.Permissions.State μ lim :=
+  match identity c with
+  | .write _ => s.writes
+  | .read _ => s.authority
+
+private def Session.replaceBank (s : Session cfg σ μ ε ρ lim) (c : Candidate)
+    (bank : Clipboard.Permissions.State μ lim) : Session cfg σ μ ε ρ lim :=
+  match identity c with
+  | .write _ => {s with writes := bank}
+  | .read _ => {s with authority := bank}
+
+/-- Only the installed request has a transport identity. A deferred
+reservation is deliberately invisible to this query. -/
+def Session.current (s : Session cfg σ μ ε ρ lim) : Option Candidate := do
+  let _ ← s.machine.clipboard
+  if installed s.machine then s.authority.proposal else s.writes.proposal
+
+/-- Remove one grant and its occupied slot without consuming any command.
+Clear a field ticket only if it still matches the reservation. -/
+private def Session.drop (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
+    Session cfg σ μ ε ρ lim :=
+  let t := s.replaceBank c ((s.bank c).refuse c.serial)
+  {t with machine := {forget s.machine c with clipboard := none}}
+
+/-- An old refusal cannot cancel a newer transfer or an unrelated read
+waiting behind this one. The caller resumes command issue separately. -/
+def Session.retire (s : Session cfg σ μ ε ρ lim) (id : TransferId) :
+    Session cfg σ μ ε ρ lim :=
+  match s.current with
+  | none => s
+  | some c => if identity c = id then s.drop c else s
+
+private def Session.atTime (s : Session cfg σ μ ε ρ lim) (o : Owner) (now : Instant) : Context :=
+  s.context o (max now s.machine.state.global.clock.now)
+
+private def Session.window (s : Session cfg σ μ ε ρ lim) (o : Owner) :
+    Option (WindowState μ lim) :=
+  s.machine.state.windows[o]?.filter fun w =>
+    !s.machine.state.stopping && !w.closing && !w.closed
+
+/-- Selecting a slot never submits it. An invalid fresh write is retired
+without installing authority or including its bytes in a refusal. -/
+inductive Selection where
+  | idle
+  | refused
+  | selected (candidate : Candidate)
+
+/-- Bind the first occupied write only when the transport reaches it.
+Retries reuse the same authority. A read already has one from its gesture.
+Any selected proposal must still pass handoff at the transport boundary. -/
+def Session.prepare (s : Session cfg σ μ ε ρ lim) (now : Instant) :
+    Session cfg σ μ ε ρ lim × Selection := Id.run do
+  if s.machine.busy then return (s,.idle)
+  let some (o,r) := s.machine.clipboard | return (s,.idle)
+  if let some c := s.current then return (s,.selected c)
+  let invalid := ({s with machine.clipboard := none},Selection.refused)
+  let some w := s.window o | return invalid
+  let rt := s.machine.single w
+  let ctx := (s.atTime o now).live rt
+  let some (writes,c) := s.writes.copy ctx rt.dispatchHost.route.activation r.request
+    | return invalid
+  if !matchesSlot c r then return invalid
+  return ({s with writes},.selected c)
+
+/-- Recheck the live window and actual serialized receipt, including
+both halves of a write and the full generation of the owner. -/
+private def Session.matched (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
+    Option (WindowState μ lim) := do
+  let (o,r) ← s.machine.clipboard
+  guard (o == c.target.window && matchesSlot c r)
+  s.window o
+
+/-- Only a successful first submission can release a payload. The
+transport must identify the same proposal on every retry. An expired
+grant or lost owner clears the occupied slot even during backpressure. -/
+def Session.handoff (s : Session cfg σ μ ε ρ lim) (now : Instant) (c : Candidate)
+    (attempt : Attempt) : Session cfg σ μ ε ρ lim × Action :=
+  if s.machine.busy || Decidable.decide (s.current ≠ some c) then (s,.ignored)
+  else match s.matched c with
+  | none => (s.drop c,.retired)
+  | some w =>
+    let (bank,action) := (s.bank c).handoffInput (s.atTime c.target.window now)
+      (s.machine.single w) c attempt
+    match action with
+    | .retired => (s.drop c,.retired)
+    | _ => (s.replaceBank c bank,action)
+
+
+variable {c sent : Candidate} {now : Instant} {attempt : Attempt} {action : Action}
+
+/-- A changed token, text or payload cannot pass the actual slot comparison. -/
+theorem matches_write {r : Commands.Receipt μ ε} {token : UserActivation} {bytes : ByteArray}
+    (op : c.operation = .write token bytes) (ok : matchesSlot c r = true) :
+    ∃ text, r = ⟨.clipboardWrite token text,.privileged token (.clipboardWrite text)⟩ ∧
+      bytes = Utf8.encode text := by
+  obtain ⟨cmd,req⟩ := r
+  simp only [matchesSlot,op] at ok
+  split at ok <;> try contradiction
+  simp only [decide_eq_true_eq] at ok
+  rename_i heq
+  cases heq
+  obtain ⟨rfl,rfl,rfl,rfl⟩ := ok
+  exact ⟨_,rfl,rfl⟩
+
+/-- Only the exact installed identity is retired. Missing or stale
+terminal events have no effect on either authority or any queued input. -/
+theorem Session.retire_stale {id : TransferId} (stale : s.current.map identity ≠ some id) :
+    s.retire id = s := by
+  unfold Session.retire
+  split
+  · rfl
+  · rename_i found
+    simp [found] at stale
+    simp [stale]
+
+/-- Retirement removes the actual slot and its matching field ticket
+without affecting the exact pending command suffix or input queue. -/
+theorem Session.retired (held : s.current = some c) :
+    let t := s.retire (identity c)
+    t.current = none ∧ t.machine.clipboard = none ∧
+    t.machine.waiting = s.machine.waiting ∧ t.machine.todo = s.machine.todo := by
+  simp only [Session.retire,held,↓reduceIte,Session.drop]
+  exact ⟨rfl,trivial,(forget_same ..).1,(forget_same ..).2.2⟩
+
+/-- A stale or substituted proposal leaves the entire transfer untouched. -/
+theorem Session.handoff_other (other : s.current ≠ some c) (now : Instant) (attempt : Attempt) :
+    s.handoff now c attempt = (s,.ignored) := by
+  simp [Session.handoff,other]
+
+private theorem Session.matched_slot {w : WindowState μ lim} (ok : s.matched c = some w) :
+    (∃ r, s.machine.clipboard = some (c.target.window,r) ∧ matchesSlot c r = true) ∧
+    s.machine.state.windows[c.target.window]? = some w ∧
+    s.machine.state.stopping = false ∧ w.closing = false ∧ w.closed = false := by
+  simp only [Session.matched,bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨⟨o,r⟩,slot,_,test,window⟩ := ok
+  simp [guard] at test
+  obtain ⟨rfl,check⟩ := test
+  simp [Session.window,Option.filter_eq_some_iff] at window
+  exact ⟨⟨r,slot,check⟩,window.1,window.2.1.1,window.2.1.2,window.2.2⟩
+
+private theorem Session.accepted (ok : s.handoff now c attempt = (next,action))
+    (used : action ≠ .ignored) (live : action ≠ .retired) :
+    s.machine.busy = false ∧ s.current = some c ∧
+    ∃ w bank, s.matched c = some w ∧
+      (s.bank c).handoffInput (s.atTime c.target.window now) (s.machine.single w) c attempt =
+        (bank,action) ∧ next = s.replaceBank c bank := by
+  unfold Session.handoff at ok
+  split at ok
+  · cases ok; contradiction
+  rename_i ready
+  simp at ready
+  split at ok
+  · cases ok; contradiction
+  rename_i w matched
+  generalize result : Clipboard.Permissions.State.handoffInput .. = pair at ok
+  obtain ⟨bank,act⟩ := pair
+  cases act <;> cases ok <;> try contradiction
+  all_goals exact ⟨ready.1,ready.2,w,bank,matched,result,rfl⟩
+
+
+
+/-- Exact production conditions at a handoff, including the full owner
+generation, receipt, fixed class ceiling and checked active grant. -/
+def Session.Authorized (s : Session cfg σ μ ε ρ lim) (now : Instant) (c : Candidate) : Prop :=
+  s.machine.busy = false ∧ s.current = some c ∧
+  (∃ r, s.machine.clipboard = some (c.target.window,r) ∧ matchesSlot c r = true) ∧
+  ∃ w, s.machine.state.windows[c.target.window]? = some w ∧
+    s.machine.state.stopping = false ∧ w.closing = false ∧ w.closed = false ∧
+    let rt := s.machine.single w
+    let ctx := (s.atTime c.target.window now).live rt
+    (s.bank c).check ctx rt.dispatchHost.route c = true ∧
+    ctx.target = c.target ∧ ctx.roster.live c.target.window = true ∧
+    ctx.permits c.operation = true ∧ ctx.current rt.dispatchHost.route c.operation = true
+
+private theorem Session.authorized {w : WindowState μ lim}
+    (idle : s.machine.busy = false) (held : s.current = some c) (slot : s.matched c = some w)
+    (live : (s.bank c).check ((s.atTime c.target.window now).live (s.machine.single w))
+      (s.machine.single w).dispatchHost.route c = true) : s.Authorized now c := by
+  obtain ⟨receipt,found,going,open_,active⟩ := matched_slot slot
+  exact ⟨idle,held,receipt,w,found,going,open_,active,live,Clipboard.Permissions.State.check_live live⟩
+
+private theorem Session.replace_eq (s : Session cfg σ μ ε ρ lim) (c : Candidate)
+    (bank : Clipboard.Permissions.State μ lim) :
+    (s.replaceBank c bank).bank c = bank ∧ (s.replaceBank c bank).machine = s.machine := by
+  unfold replaceBank Session.bank
+  split <;> exact ⟨rfl,rfl⟩
+
+/-- Transfer cursor for the named grant. Zero is reserved and positive
+positions belong to an already submitted transfer. -/
+def Session.position (s : Session cfg σ μ ε ρ lim) (c : Candidate) : Option Nat :=
+  (s.bank c).position c.serial
+
+/-- A stall rechecks the current transfer and preserves the complete
+session, including its original authorization deadline. -/
+theorem Session.stalled (ok : s.handoff now c attempt = (next,.stalled)) :
+    s.Authorized now c ∧ next = s ∧ attempt = .start false ∧ s.position c = some 0 := by
+  obtain ⟨idle,held,w,bank,slot,step,rfl⟩ := accepted ok (by simp) (by simp)
+  obtain ⟨rfl,attempt,live,pos⟩ := Clipboard.Permissions.State.stalled step
+  refine ⟨authorized idle held slot live,?_,attempt,pos⟩
+  unfold replaceBank Session.bank
+  split <;> rfl
+
+/-- Only the first submission changes a reservation into position one.
+The occupied receipt and the pending command order stay fixed. -/
+theorem Session.submitted (ok : s.handoff now c attempt = (next,.submit sent)) :
+    sent = c ∧ attempt = .start true ∧ s.Authorized now c ∧ next.machine = s.machine ∧
+    s.position c = some 0 ∧ next.position c = some 1 := by
+  obtain ⟨idle,held,w,bank,slot,step,rfl⟩ := accepted ok (by simp) (by simp)
+  obtain ⟨eq,ready,live,before,after,_⟩ := Clipboard.Permissions.State.submitted step
+  refine ⟨eq,ready,authorized idle held slot live,(replace_eq ..).2,before,?_⟩
+  rw [position,(replace_eq ..).1]
+  exact after
+
+/-- Continuation rechecks the original request and accepts only the
+next positive cursor. It cannot emit a second first submission. -/
+theorem Session.continued {serial index : Nat}
+    (ok : s.handoff now c attempt = (next,.continue serial index)) :
+    serial = c.serial ∧ attempt = .resume index ∧ 0 < index ∧ s.Authorized now c ∧
+    next.machine = s.machine ∧ s.position c = some index ∧ next.position c = some (index+1) := by
+  obtain ⟨idle,held,w,bank,slot,step,rfl⟩ := accepted ok (by simp) (by simp)
+  obtain ⟨rfl,req,positive,live,before,after,_⟩ := Clipboard.Permissions.State.continued step
+  refine ⟨rfl,req,positive,authorized idle held slot live,(replace_eq ..).2,before,?_⟩
+  rw [position,(replace_eq ..).1]
+  exact after
+
+
+/-- A submitted write agrees byte-for-byte with both the original
+window command and its execution-time approval. -/
+theorem Session.submitted_write {token : UserActivation} {bytes : ByteArray}
+    (ok : s.handoff now c attempt = (next,.submit sent))
+    (op : sent.operation = .write token bytes) :
+    ∃ text, s.machine.clipboard = some (sent.target.window,
+      ⟨.clipboardWrite token text,.privileged token (.clipboardWrite text)⟩) ∧
+      bytes = Utf8.encode text := by
+  obtain ⟨rfl,_,⟨_,_,⟨r,slot,match_⟩,_⟩,_⟩ := submitted ok
+  obtain ⟨text,rfl,eq⟩ := matches_write op match_
+  exact ⟨text,slot,eq⟩
+
+/-- Both protocol histories start empty. Logical logs are erased. Only a
+successful submission appends to either chronological list. -/
+def Session.Traces (s : Session cfg σ μ ε ρ lim) (reads writes : List Candidate) : Prop :=
+  Clipboard.Permissions.Run μ lim s.authority reads ∧
+  Clipboard.Permissions.Run μ lim s.writes writes
+
+variable {reads writes : List Candidate}
+
+/-- The scoped startup establishes both grant histories. -/
+theorem Session.Traces.start {p : Program σ μ ε ρ} {rc : Runtime.Config μ lim} {config : Config μ}
+    {mode : Runtime.Mode μ} (ok : Scoped.start cfg p rc config mode = .ok (s,out)) :
+    s.Traces [] [] := by
+  simp only [Scoped.start,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨.initial _,.initial _⟩
+
+private theorem Session.Traces.route (h : s.Traces reads writes)
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (o : Owner) (w : WindowState μ lim) (raw : RawEvent) :
+    (Scoped.route s p mode m o w raw).1.Traces reads writes :=
+  ⟨h.1.receiveNative (s.context o (m.single w).host.clock.now) p (m.single w) raw,h.2⟩
+
+private theorem Session.Traces.stageInput (h : s.Traces reads writes)
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    (Scoped.stageInput s p mode).1.Traces reads writes := by
+  unfold Scoped.stageInput
+  repeat' split
+  all_goals first | exact h | exact h.route _ _ _ _ _ _
+
+private theorem Session.Traces.promote (h : s.Traces reads writes) (out : Output μ ε) :
+    (Scoped.promote s out).1.Traces reads writes := by
+  unfold Scoped.promote
+  repeat' split
+  all_goals first | exact h | skip
+  rename_i c found _ no
+  exact ⟨h.1.refuse c.serial,h.2⟩
+
+/-- Continuing a window budget can change pending reservations but
+cannot cause a submission. -/
+theorem Session.Traces.resume (h : s.Traces reads writes)
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    (Scoped.resume p s mode).1.Traces reads writes := by
+  unfold Scoped.resume
+  dsimp only
+  apply Session.Traces.promote
+  exact h.stageInput p mode
+
+/-- Actual window inputs preserve both submission histories. -/
+theorem Session.Traces.step {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {input : Input μ ρ}
+    (h : s.Traces reads writes) (ok : Scoped.step p s input mode = .ok (next,out)) :
+    next.Traces reads writes := by
+  simp only [Scoped.step,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i m got
+  cases ok
+  exact Session.Traces.resume (s := {s with machine := m.1}) h p mode
+
+/-- Preparing the next transfer may reserve the exact occupied write,
+without consuming either authority. -/
+theorem Session.Traces.prepare (h : s.Traces reads writes) (now : Instant) :
+    (s.prepare now).1.Traces reads writes := by
+  simp only [Session.prepare,Id.run,pure]
+  repeat' split
+  all_goals first | exact h | skip
+  rename_i o r slot _ _ _ w window _ bank cand made _
+  let rt := s.machine.single w
+  have run := h.2.copy ((s.atTime o now).live rt) rt.dispatchHost.route.activation r.request
+  rw [made] at run
+  exact ⟨h.1,run⟩
+
+
+private theorem Session.Traces.drop (h : s.Traces reads writes) (c : Candidate) :
+    (s.drop c).Traces reads writes := by
+  unfold Session.drop replaceBank Session.bank
+  split
+  · exact ⟨h.1,h.2.refuse c.serial⟩
+  · exact ⟨h.1.refuse c.serial,h.2⟩
+
+/-- Even late or repeated cancellation preserves prior submissions. -/
+theorem Session.Traces.retire (h : s.Traces reads writes) (id : TransferId) :
+    (s.retire id).Traces reads writes := by
+  unfold Session.retire
+  repeat' split
+  all_goals first | exact h | exact h.drop _
+
+/-- Update the logical read history from a transport observation. -/
+def recordRead (c : Candidate) (action : Action) (reads : List Candidate) : List Candidate :=
+  match identity c with
+  | .read _ => action.record reads
+  | .write _ => reads
+
+/-- Update the independent logical write history. -/
+def recordWrite (c : Candidate) (action : Action) (writes : List Candidate) : List Candidate :=
+  match identity c with
+  | .read _ => writes
+  | .write _ => action.record writes
+
+private theorem Session.Traces.replace {bank : Clipboard.Permissions.State μ lim}
+    {ctx : Context} {rt : Runtime.State σ μ lim} (h : s.Traces reads writes)
+    (ok : (s.bank c).handoffInput ctx rt c attempt = (bank,action)) :
+    (s.replaceBank c bank).Traces (recordRead c action reads) (recordWrite c action writes) := by
+  unfold replaceBank recordRead recordWrite
+  unfold Session.bank at ok
+  split
+  · rename_i id
+    rw [id] at ok ⊢
+    exact ⟨h.1,h.2.handoff ok⟩
+  · rename_i id
+    rw [id] at ok ⊢
+    exact ⟨h.1.handoff ok,h.2⟩
+
+/-- All transport attempts preserve both histories. Only an actual
+first submission is appended to its corresponding history. -/
+theorem Session.Traces.handoff (h : s.Traces reads writes)
+    (ok : s.handoff now c attempt = (next,action)) :
+    next.Traces (recordRead c action reads) (recordWrite c action writes) := by
+  unfold Session.handoff at ok
+  split at ok
+  · cases ok
+    unfold recordRead recordWrite
+    split <;> exact h
+  split at ok
+  · cases ok
+    unfold recordRead recordWrite
+    split <;> exact h.drop _
+  generalize result : Clipboard.Permissions.State.handoffInput .. = pair at ok
+  obtain ⟨bank,act⟩ := pair
+  cases act <;> cases ok <;> first | exact h.replace result | skip
+  unfold recordRead recordWrite
+  split <;> exact h.drop _
+
+/-- Across both serial spaces, each transfer ID appears at most once.
+The disjoint union need not interleave the two lists to test uniqueness. -/
+theorem Session.Traces.once (h : s.Traces reads writes) :
+    (reads.map (fun c => TransferId.read c.serial) ++
+      writes.map (fun c => TransferId.write c.serial)).Nodup := by
+  rw [List.nodup_append]
+  refine ⟨?_,?_,?_⟩
+  · rw [List.Nodup,List.pairwise_map]
+    exact h.1.increasing.imp fun lt eq => Nat.ne_of_lt lt (TransferId.read.inj eq)
+  · rw [List.Nodup,List.pairwise_map]
+    exact h.2.increasing.imp fun lt eq => Nat.ne_of_lt lt (TransferId.write.inj eq)
+  · intro a ha b hb
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp ha
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp hb
+    simp
+
+
+/-- A selected proposal is the transfer actually occupying the slot.
+It either reuses an existing identity or reserves the exact approved
+write. Preparation leaves the machine, including all pending work, intact. -/
+theorem Session.prepared (ok : s.prepare now = (next,.selected c)) :
+    next.machine = s.machine ∧ next.current = some c ∧
+    ((next = s ∧ s.current = some c) ∨
+     (s.current = none ∧ ∃ token text,
+       c.operation = .write token (Utf8.encode text) ∧
+       s.machine.clipboard = some (c.target.window,
+         ⟨.clipboardWrite token text,.privileged token (.clipboardWrite text)⟩))) := by
+  simp only [Session.prepare,Id.run,pure] at ok
+  split at ok <;> try solve | cases ok
+  split at ok <;> try solve | cases ok
+  rename_i o r slot
+  split at ok
+  · rename_i existing held
+    cases ok
+    exact ⟨rfl,held,.inl ⟨rfl,held⟩⟩
+  rename_i fresh
+  split at ok <;> try solve | cases ok
+  split at ok <;> try solve | cases ok
+  rename_i bank candidate made
+  split at ok <;> try solve | cases ok
+  rename_i match_
+  cases ok
+  obtain ⟨prop,target,token,text,req,kind⟩ := Clipboard.Permissions.State.copy_slot made
+  have owner : c.target.window = o := congrArg Target.window target
+  simp at match_
+  obtain ⟨original,rfl,bytes⟩ := matches_write kind match_
+  cases req
+  refine ⟨rfl,?_,.inr ⟨?_,token,text,kind,by rw [owner,slot]⟩⟩
+  · simp [Session.current,slot,installed,prop]
+  · cases h : s.current with
+    | none => rfl
+    | some value => exact False.elim (fresh value h)
+
+/-- A failed recheck clears only the installed transfer. -/
+theorem Session.handoff_retired (ok : s.handoff now c attempt = (next,.retired)) :
+    s.current = some c ∧ next = s.retire (identity c) := by
+  unfold Session.handoff at ok
+  split at ok <;> try solve | cases ok
+  rename_i ready
+  simp at ready
+  refine ⟨ready.2,?_⟩
+  rw [Session.retire,ready.2]
+  split at ok
+  · cases ok; simp
+  generalize result : Clipboard.Permissions.State.handoffInput .. = pair at ok
+  obtain ⟨bank,act⟩ := pair
+  cases act <;> cases ok
+  simp
+
+
+
+/-- A failed fresh binding releases the slot for the next budget. It
+does not disturb a deferred read or skip the next queued command. -/
+theorem Session.prepare_refused (ok : s.prepare now = (next,.refused)) :
+    next = {s with machine.clipboard := none} ∧ next.reserved = s.reserved ∧
+    next.machine.waiting = s.machine.waiting ∧ next.current = none := by
+  simp only [Session.prepare,Id.run,pure] at ok
+  repeat' split at ok
+  all_goals cases ok
+  all_goals exact ⟨rfl,rfl,rfl,rfl⟩
+
+private theorem Session.replaced_current {bank : Clipboard.Permissions.State μ lim}
+    (held : s.current = some c) (same : bank.proposal = some c) :
+    (s.replaceBank c bank).current = some c := by
+  cases slot : s.machine.clipboard with
+  | none => simp [Session.current,slot] at held
+  | some pair =>
+    unfold replaceBank
+    split <;> cases active : installed s.machine <;>
+      simp [Session.current,slot,active,same] at held ⊢ <;> assumption
+
+/-- The transport can later finish against the submitted ID, including
+when a different read is waiting behind an active write. -/
+theorem Session.submitted_current (ok : s.handoff now c attempt = (next,.submit sent)) :
+    next.current = some sent := by
+  obtain ⟨_,held,w,bank,_,step,rfl⟩ := accepted ok (by simp) (by simp)
+  cases (Clipboard.Permissions.State.submitted step).1
+  exact replaced_current held (Clipboard.Permissions.State.proposal_after step)
+
+/-- A continuation cannot change the identifier used for terminal events. -/
+theorem Session.continued_current {serial index : Nat}
+    (ok : s.handoff now c attempt = (next,.continue serial index)) :
+    next.current = some c := by
+  obtain ⟨_,held,w,bank,_,step,rfl⟩ := accepted ok (by simp) (by simp)
+  obtain ⟨_,_,_,_,_,_,preserved⟩ := Clipboard.Permissions.State.continued step
+  exact replaced_current held ((bank.proposes c).mpr preserved)
 
 end Restricted.Scoped
 end LeanGtk.Windows
