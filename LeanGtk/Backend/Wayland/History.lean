@@ -859,4 +859,590 @@ theorem Running.cancel_dispatch {e : Event} {tail : List Event}
   rw [cancellation_ledger]
   split <;> rfl
 
+
+/-! ## Initialized execution
+
+The public history includes every operation, even when no runtime budget
+was needed. The proof list has one entry per reported budget. It keeps
+the command suffix before the driver strips it from the public report.
+-/
+
+/-- Pure backend executions. Errors are terminal and have no successor. -/
+inductive Execution (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) : List (Call μ ρ) → Result (State σ μ ε ρ lim × Output μ ε) → Prop where
+  | start {result} : Backend.start p cfg mode startTime = result →
+      Execution p cfg mode startTime [] result
+  | next {calls previous op result} :
+      Execution p cfg mode startTime calls (.ok previous) → Call.invoke previous.1 op = result →
+      Execution p cfg mode startTime (calls ++ [op]) result
+
+/-- The runtime input and application report of an actual callback. -/
+structure Entry (σ μ ε ρ : Type) (lim : Limits) where
+  prior : Runtime.State σ μ lim
+  commands : List (Cmd μ ε)
+  budget : Budget μ ρ
+  output : HostOutput μ ε
+
+/-- The first budget uses the application's initializer and local time zero. -/
+def firstEntry (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim) (host : HostOutput μ ε) :
+    Entry σ μ ε ρ lim :=
+  ⟨Runtime.History.seed rc p.init.1,p.init.2,.input .direct .pump,host⟩
+
+/-- Input evidence and any publication sample added after command issue. -/
+def Entry.actions (x : Entry σ μ ε ρ lim) : List Action :=
+  x.budget.actions x.prior x.output.published
+
+/-- Exactly the pre-publication input contribution. -/
+def Entry.issue (x : Entry σ μ ε ρ lim) : List Action := x.budget.beforeIssue x.prior
+
+/-- The ordered decisions, including refusals. Field tickets have no command. -/
+def Entry.decided (x : Entry σ μ ε ρ lim) : List (Cmd μ ε) :=
+  (Commands.commanded x.output.records).map Commands.Receipt.command
+
+/-- Count new commands once, separately from outstanding retries. -/
+def Entry.created (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (x : Entry σ μ ε ρ lim) :
+    List (Cmd μ ε) := x.budget.created mode p x.prior
+
+/-- A callback with this command suffix returns the given report. Only
+the suffix field is read by either callback, including the initial pump. -/
+def Entry.Actual (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (x : Entry σ μ ε ρ lim) : Prop :=
+  ∃ result, x.budget.run mode p x.prior {retryCommands := x.commands} = (result,x.output)
+
+/-- Replay and command accounting after discovery, independent of how many
+quiet protocol turns occurred between reported callbacks. -/
+structure Ready (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (epoch : Instant) (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (last : HostOutput μ ε) (entries : List (Entry σ μ ε ρ lim)) : Prop where
+  running : Running mode p cfg epoch s rt last
+  aligned : Runtime.History.Aligned rt (entries.flatMap Entry.actions)
+  actual : ∀ x ∈ entries, Entry.Actual mode p x
+  ordered : entries.flatMap Entry.decided ++ last.retryCommands =
+    p.init.2 ++ entries.flatMap (Entry.created mode p)
+
+variable {calls : List (Call μ ρ)} {op : Call μ ρ} {startTime : Instant}
+  {entries : List (Entry σ μ ε ρ lim)} {previous : State σ μ ε ρ lim × Output μ ε}
+
+/-- The measured initializer contributes its own actual pump and cannot
+import a preexisting ledger or an earlier publication. -/
+theorem Launched.ready (h : Launched mode p cfg epoch s out) :
+    ∃ rc rt host, Runtime.startWith mode p rc = (rt,host) ∧
+      Ready mode p cfg epoch s rt host [firstEntry p rc host] ∧ out.outputs = #[passed host] := by
+  obtain ⟨g,d,rt,host,init,running,_,shown,_⟩ := h.running
+  let rc := initial cfg g d
+  have run := Runtime.History.Run.startWith p rc mode init
+  refine ⟨rc,rt,host,init,⟨running,?_,?_,?_⟩,shown⟩
+  · rw [List.flatMap_singleton]
+    have eq := run.aligned
+    rw [List.flatMap_singleton] at eq
+    exact eq
+  · intro x mem
+    cases List.mem_singleton.mp mem
+    exact ⟨rt,init⟩
+  · simp only [List.flatMap_singleton]
+    have eq := run.ordered
+    simp only [List.flatMap_singleton] at eq
+    exact eq
+
+/-- Each successful commit extends the two histories once. The prior
+ledger, stream and exact command suffix come from the preceding producer. -/
+theorem Ready.commit (h : Ready mode p cfg epoch s rt last entries)
+    (made : Committed mode p cfg epoch rt last b t out) :
+    ∃ next host, Ready mode p cfg epoch t next host
+      (entries ++ [⟨rt,last.retryCommands,b,host⟩]) ∧ out.outputs = #[passed host] ∧
+      host = (b.run mode p rt last).2 ∧
+      next.host.route.stream = b.stream mode p rt last host.published := by
+  obtain ⟨next,host,live,shown,eq,aligned,_,_,stream⟩ := made.advance h.aligned
+  have call : b.run mode p rt last = ((b.run mode p rt last).1,host) := by rw [eq]
+  refine ⟨next,host,⟨live,?_,?_,?_⟩,shown,eq,stream⟩
+  · rw [List.flatMap_append,List.flatMap_singleton]
+    exact aligned
+  · intro x mem
+    rcases List.mem_append.mp mem with old | added
+    · exact h.actual x old
+    cases List.mem_singleton.mp added
+    refine ⟨(b.run mode p rt last).1,?_⟩
+    cases b <;> exact call
+  · simp only [List.flatMap_append,List.flatMap_singleton]
+    rw [List.append_assoc]
+    have order := Budget.partition call
+    change entries.flatMap Entry.decided ++
+      ((Commands.commanded host.records).map Commands.Receipt.command ++ host.retryCommands) = _
+    rw [order,← List.append_assoc,h.ordered,List.append_assoc]
+    rfl
+
+
+/-- A checked projection of actual public calls. The first constructor
+covers the entire discovery prefix. Quiet turns retain the last producer,
+while one commit adds one callback and one corresponding public report. -/
+inductive Recorded (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) : List (Call μ ρ) → (State σ μ ε ρ lim × Output μ ε) →
+      Instant → Runtime.State σ μ lim → HostOutput μ ε → List (Entry σ μ ε ρ lim) → Prop where
+  | launch {ops r rc runtime report} :
+      Discovery mode p cfg startTime ops r.1 r.2 →
+      Runtime.startWith mode p rc = (runtime,report) →
+      Ready mode p cfg (ops.foldl Call.origin startTime) r.1 runtime report [firstEntry p rc report] →
+      r.2.outputs = #[passed report] →
+      Recorded p cfg mode startTime ops r (ops.foldl Call.origin startTime) runtime report
+        [firstEntry p rc report]
+  | quiet {ops prior origin runtime report log call r} :
+      Recorded p cfg mode startTime ops prior origin runtime report log →
+      Call.invoke prior.1 call = .ok r → Running mode p cfg origin r.1 runtime report →
+      r.2.outputs = #[] →
+      Recorded p cfg mode startTime (ops ++ [call]) r origin runtime report log
+  | commit {ops prior origin runtime report log call r selected result output} :
+      Recorded p cfg mode startTime ops prior origin runtime report log →
+      Call.invoke prior.1 call = .ok r →
+      Committed mode p cfg origin runtime report selected r.1 r.2 →
+      Ready mode p cfg origin r.1 result output
+        (log ++ [⟨runtime,report.retryCommands,selected,output⟩]) →
+      r.2.outputs = #[passed output] → output = (selected.run mode p runtime report).2 →
+      result.host.route.stream = selected.stream mode p runtime report output.published →
+      Recorded p cfg mode startTime (ops ++ [call]) r origin result output
+        (log ++ [⟨runtime,report.retryCommands,selected,output⟩])
+
+variable {r : State σ μ ε ρ lim × Output μ ε}
+
+/-- The configured invariant holds after arbitrary quiet turns. -/
+theorem Recorded.ready (run : Recorded p cfg mode startTime calls r epoch rt last entries) :
+    Ready mode p cfg epoch r.1 rt last entries := by
+  induction run with
+  | launch _ _ ready _ => exact ready
+  | quiet _ _ live _ ih => exact ⟨live,ih.aligned,ih.actual,ih.ordered⟩
+  | commit _ _ _ ready _ _ _ _ => exact ready
+
+/-- The public trace of a checked projection consists of actual successful
+calls from the real initializer. -/
+theorem Recorded.execution (run : Recorded p cfg mode startTime calls r epoch rt last entries) :
+    Execution p cfg mode startTime calls (.ok r) := by
+  induction run with
+  | launch discovery _ _ _ =>
+    suffices ∀ {ops s out}, Discovery mode p cfg startTime ops s out →
+        Execution p cfg mode startTime ops (.ok (s,out)) from this discovery
+    intro ops s out h
+    induction h with
+    | start ok => exact .start ok
+    | call _ _ ok ih => exact .next ih ok
+  | quiet _ ok _ _ ih => exact .next ih ok
+  | commit _ ok _ _ _ _ _ ih => exact .next ih ok
+
+/-- Once configured the origin is fixed at the maximum sample over
+precisely the discovery prefix. -/
+theorem Recorded.origin (run : Recorded p cfg mode startTime calls r epoch rt last entries) :
+    startTime ≤ epoch ∧ ∃ discovery rest, calls = discovery ++ rest ∧
+      epoch = discovery.foldl Call.origin startTime := by
+  induction run with
+  | launch discovery _ _ _ =>
+    exact ⟨discovery.arrival.2,_,[],List.append_nil _ |>.symm,rfl⟩
+  | quiet _ _ _ _ ih | commit _ _ _ _ _ _ _ ih =>
+    obtain ⟨bound,pre,post,rfl,time⟩ := ih
+    exact ⟨bound,pre,post ++ [_],List.append_assoc ..,time⟩
+
+/-- Extend a committed history through any of the five public operations. -/
+theorem Recorded.extend (run : Recorded p cfg mode startTime calls previous epoch rt last entries)
+    (ok : op.invoke previous.1 = .ok r) :
+    ∃ next host log, Recorded p cfg mode startTime (calls ++ [op]) r epoch next host log := by
+  have prior := run.ready
+  rcases prior.running.invoke ok with ⟨same,quiet⟩ | ⟨b,made⟩
+  · exact ⟨_,_,_,.quiet run ok same quiet⟩
+  obtain ⟨next,host,ready,shown,eq,stream⟩ := prior.commit made
+  exact ⟨next,host,_,.commit run ok made ready shown eq stream⟩
+
+/-- Every successful public execution either awaits configuration or has
+a recorded, aligned history. No assumption about the final ledger occurs. -/
+theorem Execution.record (run : Execution p cfg mode startTime calls (.ok r)) :
+    (Discovery mode p cfg startTime calls r.1 r.2 ∧ r.1.runtime = none ∧ r.2.outputs = #[]) ∨
+    ∃ epoch rt last entries, Recorded p cfg mode startTime calls r epoch rt last entries := by
+  generalize heq : (Except.ok r : Result _) = result at run
+  induction run generalizing r with
+  | start ok =>
+    cases heq
+    have wait := waiting_start ok
+    exact .inl ⟨.start ok,wait.1.absent,wait.2⟩
+  | next _ ok ih =>
+    cases heq
+    rcases ih rfl with ⟨discovery,absent,_⟩ | ⟨epoch,_,_,_,recorded⟩
+    · have d := discovery.call absent ok
+      rcases d.arrival.1 with ⟨wait,quiet⟩ | launch
+      · exact .inl ⟨d,wait.absent,quiet⟩
+      obtain ⟨rc,rt,host,init,ready,shown⟩ := launch.ready
+      exact .inr ⟨_,rt,host,_,.launch d init ready shown⟩
+    · exact .inr ⟨epoch,recorded.extend ok⟩
+
+/-- A terminal failure is either a failed startup or the next concrete
+operation applied to a successful initialized prefix. -/
+theorem Execution.failure {why : Error}
+    (run : Execution p cfg mode startTime calls (.error why)) :
+    (calls = [] ∧ Backend.start p cfg mode startTime = .error why) ∨
+    ∃ pre previous call, calls = pre ++ [call] ∧
+      Execution p cfg mode startTime pre (.ok previous) ∧ Call.invoke previous.1 call = .error why := by
+  cases run with
+  | start ok => exact .inl ⟨rfl,ok⟩
+  | next prior failed => exact .inr ⟨_,_,_,rfl,prior,failed⟩
+
+
+variable {pre post : List (Entry σ μ ε ρ lim)} {entry : Entry σ μ ε ρ lim}
+  {token : UserActivation} {time : Instant}
+
+/-- Recover the actual successful operation prefix reporting this occurrence,
+with its incoming ledger replay. Quiet protocol turns cannot supply a report. -/
+theorem Recorded.position (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (here : pre ++ [entry] <+: entries) :
+    Runtime.History.Aligned entry.prior (pre.flatMap Entry.actions) ∧
+    ∃ ops previous next, ops <+: calls ∧
+      Recorded p cfg mode startTime ops previous epoch next entry.output (pre ++ [entry]) ∧
+      previous.2.outputs = #[passed entry.output] := by
+  induction run with
+  | @launch ops pair rc runtime report discovery init ready shown =>
+    change pre ++ [entry] <+: [] ++ [firstEntry p rc report] at here
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at here
+    rcases here with ⟨rfl,rfl⟩ | short
+    · exact ⟨Runtime.History.Aligned.seed rc p.init.1,ops,pair,runtime,List.prefix_refl _,
+        .launch discovery init ready shown,shown⟩
+    · simp at short
+  | quiet _ _ _ _ ih =>
+    obtain ⟨aligned,ops,pair,next,bound,prior,shown⟩ := ih here
+    exact ⟨aligned,ops,pair,next,bound.trans (List.prefix_append ..),prior,shown⟩
+  | commit prior ok made ready shown eq stream ih =>
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at here
+    rcases here with ⟨rfl,rfl⟩ | earlier
+    · exact ⟨prior.ready.aligned,_,_,_,List.prefix_refl _,
+        .commit prior ok made ready shown eq stream,shown⟩
+    · obtain ⟨aligned,ops,pair,next,bound,witness,reported⟩ := ih earlier
+      exact ⟨aligned,ops,pair,next,bound.trans (List.prefix_append ..),witness,reported⟩
+
+/-- A public output, when present, is the final callback in the proof log.
+The suffix is kept inside the backend and does not appear in this output. -/
+theorem Recorded.latest (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    {report : HostOutput μ ε} (visible : report ∈ r.2.outputs) :
+    ∃ before x, entries = before ++ [x] ∧ report = passed x.output ∧ x.output = last := by
+  cases run with
+  | launch _ _ _ shown =>
+    rw [shown,Array.mem_singleton] at visible
+    exact ⟨[],_,rfl,visible,rfl⟩
+  | quiet _ _ _ shown => simp [shown] at visible
+  | commit _ _ _ _ shown _ _ =>
+    rw [shown,Array.mem_singleton] at visible
+    exact ⟨_,_,rfl,visible,rfl⟩
+
+/-- Exact entry and event index, with both the validator witness and the
+replay position. The event in the public report is unchanged by redaction. -/
+def Gesture (p : Program σ μ ε ρ) (entries : List (Entry σ μ ε ρ lim))
+    (token : UserActivation) (time : Instant) : Prop :=
+  ∃ before x after left e right, entries = before ++ x :: after ∧
+    x.output.events = x.budget.events x.prior ∧
+    Validator.Valid lim x.prior.host.route.stream x.output.events
+      (x.budget.incoming p x.prior).state.route.stream ∧
+    (passed x.output).events = left ++ e :: right ∧ Activation.genuine e = true ∧
+    let earlier := before.flatMap Entry.actions ++ .clock x.prior.host.clock.now :: left.map Action.input
+    (∃ later, entries.flatMap Entry.actions = earlier ++ .input e :: later) ∧
+    ((replay lim earlier).observe e).2 = some token ∧ (replay lim earlier).now = time
+
+/-- The reported position witnesses a mint even after its token has expired. -/
+theorem Gesture.mint (h : Gesture p entries token time) :
+    Mint lim (entries.flatMap Entry.actions) token time := by
+  obtain ⟨_,_,_,_,e,_,_,_,_,_,g,⟨later,eq⟩,hit,stamp⟩ := h
+  exact ⟨_,e,later,eq,g,hit,stamp⟩
+
+/-- Invert a trace mint to the actual validated report at that entry.
+The same argument handles grouped, repaired and single inputs. -/
+theorem Recorded.gesture (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (mint : Mint lim (entries.flatMap Entry.actions) token time) :
+    Gesture p entries token time := by
+  obtain ⟨left,e,right,eq,g,hit,stamp⟩ := mint
+  obtain ⟨before,x,after,front,back,split,localEq,head,_⟩ :=
+    split_occurrence Entry.actions entries left right (.input e) eq
+  obtain ⟨_,actual⟩ := run.ready.actual x (by rw [split]; simp)
+  obtain ⟨batch,tail,report,events,valid,pos,_⟩ := Budget.position actual localEq
+  rw [head,pos] at hit stamp eq
+  exact ⟨before,x,after,batch,e,tail,split,events,valid,report,g,⟨right,eq⟩,hit,stamp⟩
+
+/-- The runtime accepts exactly the validated gestures within the inclusive
+window at the current scheduler time, for every initialized prefix. -/
+theorem Recorded.accepts_iff (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (token : UserActivation) :
+    rt.host.route.activation.accepts lim token = true ↔
+      ∃ time, Gesture p entries token time ∧ time ≤ rt.host.clock.now ∧
+        rt.host.clock.now ≤ time + lim.activationWindow := by
+  have h := run.ready.aligned
+  rw [← h.sync,h.ledger,accepts_iff_mint]
+  exact ⟨fun ⟨t,m,live⟩ => ⟨t,run.gesture m,live⟩,
+    fun ⟨t,w,live⟩ => ⟨t,w.mint,live⟩⟩
+
+/-- The driver-facing ledger repeats the synchronized sample. It has
+exactly the same acceptance decisions, including at the deadline. -/
+theorem Recorded.ledger (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    {ledger : Activation.State} (found : r.1.ledger = some ledger) (token : UserActivation) :
+    ledger.now = rt.host.clock.now ∧
+    (ledger.accepts lim token = true ↔ ∃ time, Gesture p entries token time ∧
+      time ≤ rt.host.clock.now ∧ rt.host.clock.now ≤ time + lim.activationWindow) := by
+  rw [State.ledger,run.ready.running.active,Option.map_some] at found
+  cases Option.some.inj found
+  rw [← run.accepts_iff,← run.ready.aligned.sync]
+  refine ⟨by simp [Activation.State.tick],?_⟩
+  rw [Activation.State.accepts_iff,Activation.State.accepts_iff]
+  constructor
+  · rintro ⟨t,mem,lo,hi⟩
+    exact ⟨t,Activation.State.tick_recorded _ _ _ mem,by simpa [Activation.State.tick] using lo,
+      by simpa [Activation.State.tick] using hi⟩
+  · rintro ⟨t,mem,lo,hi⟩
+    exact ⟨t,List.mem_filter.mpr ⟨mem,by simp [hi]⟩,
+      by simpa [Activation.State.tick] using lo,by simpa [Activation.State.tick] using hi⟩
+
+
+/-- Publication can add only a sample of the already observed time. -/
+theorem Entry.publication (x : Entry σ μ ε ρ lim)
+    (prior : Runtime.History.Aligned x.prior past) :
+    (∃ extra, x.actions = x.issue ++ extra) ∧
+    (replay lim (past ++ x.actions)).now = (replay lim (past ++ x.issue)).now := by
+  obtain ⟨before,cs,b,output⟩ := x
+  change Runtime.History.Aligned before past at prior
+  rw [Activation.Trace.append,Activation.Trace.append,← prior.ledger]
+  cases b with
+  | input stage i =>
+    have sync := stage.aligned prior
+    have now := Runtime.History.issue_now (stage.prepare before) i sync.sync
+    unfold Runtime.History.issueLedger at now
+    rw [(stage.preserved before).1] at now
+    simp only [actions,issue,Budget.actions,Budget.beforeIssue,Runtime.History.stepActions]
+    refine ⟨⟨_,rfl⟩,?_⟩
+    rw [List.foldl_append]
+    split <;> simp only [List.foldl_cons,List.foldl_nil,advance,Activation.State.tick,now,Nat.max_self]
+  | pointer raw =>
+    simp only [actions,issue,Budget.actions,Budget.beforeIssue,History.actions]
+    refine ⟨⟨_,rfl⟩,?_⟩
+    rw [List.foldl_append]
+    split <;> simp only [List.foldl_cons,List.foldl_nil,advance,Activation.State.tick,batch_time,
+      prior.sync,Nat.max_self]
+
+variable {receipt : Commands.Receipt μ ε} {request : Privileged}
+  {before after : List (Commands.Receipt μ ε)} {report : HostOutput μ ε}
+
+/-- At any earlier report, recover the precise issuing prefix rather than
+using the current clock of a potentially expired trace. -/
+theorem Recorded.issue_history (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (atEntry : entries = pre ++ entry :: post)
+    (mem : receipt ∈ entry.output.records) (req : receipt.request = .privileged token request) :
+    let issued := pre.flatMap Entry.actions ++ entry.issue
+    receipt.command = Cmd.guarded token request ∧ receipt.command.check = .ok () ∧
+    (replay lim issued).accepts lim token = true ∧
+    ∃ time, Mint lim issued token time ∧ Gesture p (pre ++ [entry]) token time ∧
+      time ≤ (replay lim issued).now ∧ (replay lim issued).now ≤ time + lim.activationWindow := by
+  have here : pre ++ [entry] <+: entries := ⟨post,by rw [atEntry,List.append_assoc]; rfl⟩
+  obtain ⟨aligned,_,_,_,_,prefixRun,_⟩ := run.position here
+  obtain ⟨_,actual⟩ := run.ready.actual entry (by rw [atEntry]; simp)
+  obtain ⟨cmd,checked,live,_⟩ := Budget.privileged actual mem req
+  have accept : (replay lim (pre.flatMap Entry.actions ++ entry.issue)).accepts lim token = true := by
+    rw [Activation.Trace.append,← aligned.ledger]
+    exact live
+  obtain ⟨time,mint,bounds⟩ := (accepts_iff_mint _ _ _).mp accept
+  refine ⟨cmd,checked,accept,time,mint,prefixRun.gesture ?_,bounds⟩
+  obtain ⟨extra,eq⟩ := (entry.publication aligned).1
+  rw [List.flatMap_append,List.flatMap_singleton,eq,← List.append_assoc]
+  exact mint.append extra
+
+/-- The source command is at the exact decision index, counted across
+all prior reports and all refusals. Equal commands are not collapsed. -/
+theorem Recorded.receipt_position (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (atEntry : entries = pre ++ entry :: post)
+    (position : entry.output.records = before ++ receipt :: after)
+    (req : receipt.request = .privileged token request) :
+    p.init.2 ++ entries.flatMap (Entry.created mode p) =
+      (pre.flatMap Entry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+      Cmd.guarded token request ::
+        ((Commands.commanded after).map Commands.Receipt.command ++
+          post.flatMap Entry.decided ++ last.retryCommands) := by
+  have cmd := (run.issue_history atEntry (receipt := receipt) (by rw [position]; simp) req).1
+  have localEq : entry.decided = (Commands.commanded before).map Commands.Receipt.command ++
+      Cmd.guarded token request :: (Commands.commanded after).map Commands.Receipt.command := by
+    simp [Entry.decided,Commands.commanded,position,List.filter_append,req,Commands.Request.ticket?,cmd]
+  rw [← run.ready.ordered,atEntry,List.flatMap_append,List.flatMap_cons,localEq]
+  simp only [List.append_assoc,List.cons_append]
+
+/-- A privileged request in the latest public report passed command checks
+and is still usable at the sampled runtime clock, even after rollback. -/
+theorem Recorded.privileged (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (visible : report ∈ r.2.outputs) (pos : report.records = before ++ receipt :: after)
+    (req : receipt.request = .privileged token request) :
+    receipt.command = Cmd.guarded token request ∧ receipt.command.check = .ok () ∧
+    rt.host.route.activation.accepts lim token = true ∧
+    (∃ time, Gesture p entries token time ∧ time ≤ rt.host.clock.now ∧
+      rt.host.clock.now ≤ time + lim.activationWindow) ∧
+    ∃ earlier x, entries = earlier ++ [x] ∧ x.output = last ∧
+      (replay lim (earlier.flatMap Entry.actions ++ x.issue)).accepts lim token = true ∧
+      p.init.2 ++ entries.flatMap (Entry.created mode p) =
+        (earlier.flatMap Entry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+        Cmd.guarded token request ::
+          ((Commands.commanded after).map Commands.Receipt.command ++ last.retryCommands) := by
+  obtain ⟨earlier,x,split,rfl,output⟩ := run.latest visible
+  have records : x.output.records = before ++ receipt :: after := pos
+  obtain ⟨cmd,checked,live,time,_,gesture,lo,hi⟩ := run.issue_history split (receipt := receipt)
+    (by rw [records]; simp) req
+  have aligned := (run.position (pre := earlier) (entry := x) (by rw [split]; exact List.prefix_refl _)).1
+  have now : rt.host.clock.now = (replay lim (earlier.flatMap Entry.actions ++ x.issue)).now := by
+    rw [← run.ready.aligned.sync,run.ready.aligned.ledger,split,List.flatMap_append,
+      List.flatMap_singleton,(x.publication aligned).2]
+  rw [← split] at gesture
+  have valid := And.intro (show time ≤ rt.host.clock.now by rw [now]; exact lo)
+    (show rt.host.clock.now ≤ time + lim.activationWindow by rw [now]; exact hi)
+  refine ⟨cmd,checked,(run.accepts_iff _).mpr ⟨time,gesture,valid⟩,⟨time,gesture,valid⟩,
+    earlier,x,split,output,live,?_⟩
+  simpa [List.append_assoc] using run.receipt_position split records req
+
+
+/-- Every genuine observation in a gesture witness occurs in an actual
+public report. The operation prefix and entry prefix are both retained. -/
+theorem Recorded.mint_report (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (gesture : Gesture p entries token time) :
+    ∃ ops pair next earlier x later left e right,
+      ops <+: calls ∧ entries = earlier ++ x :: later ∧
+      Recorded p cfg mode startTime ops pair epoch next x.output (earlier ++ [x]) ∧
+      pair.2.outputs = #[passed x.output] ∧ (passed x.output).events = left ++ e :: right ∧
+      Activation.genuine e = true ∧
+      let prior := replay lim (earlier.flatMap Entry.actions ++
+        .clock x.prior.host.clock.now :: left.map Action.input)
+      (prior.observe e).2 = some token ∧ prior.now = time := by
+  obtain ⟨earlier,x,later,left,e,right,split,_,_,pos,g,_,hit,stamp⟩ := gesture
+  have here : earlier ++ [x] <+: entries := ⟨later,by rw [split,List.append_assoc]; rfl⟩
+  obtain ⟨_,ops,pair,next,atCall,prior,visible⟩ := run.position here
+  exact ⟨ops,pair,next,earlier,x,later,left,e,right,atCall,split,prior,visible,pos,g,hit,stamp⟩
+
+/-- Startup and protocol-only discovery emit no privileged report.
+Thereafter each visible privileged receipt has a checked source at its
+exact command position and a live validated gesture in this same lifetime. -/
+theorem Execution.privileged (run : Execution p cfg mode startTime calls (.ok r))
+    (visible : report ∈ r.2.outputs) (pos : report.records = before ++ receipt :: after)
+    (req : receipt.request = .privileged token request) :
+    receipt.command = Cmd.guarded token request ∧ receipt.command.check = .ok () ∧
+    ∃ epoch rt last entries time earlier x,
+      Recorded p cfg mode startTime calls r epoch rt last entries ∧
+      entries = earlier ++ [x] ∧ x.output = last ∧
+      (replay lim (earlier.flatMap Entry.actions ++ x.issue)).accepts lim token = true ∧
+      rt.host.route.activation.accepts lim token = true ∧
+      Gesture p entries token time ∧ time ≤ rt.host.clock.now ∧
+      rt.host.clock.now ≤ time + lim.activationWindow ∧
+      p.init.2 ++ entries.flatMap (Entry.created mode p) =
+        (earlier.flatMap Entry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+        Cmd.guarded token request ::
+          ((Commands.commanded after).map Commands.Receipt.command ++ last.retryCommands) := by
+  rcases run.record with ⟨_,_,none⟩ | ⟨epoch,rt,last,entries,recorded⟩
+  · simp [none] at visible
+  obtain ⟨cmd,checked,live,⟨time,g,lo,hi⟩,earlier,x,split,output,issue,order⟩ :=
+    recorded.privileged visible pos req
+  exact ⟨cmd,checked,epoch,rt,last,entries,time,earlier,x,recorded,split,output,issue,live,g,lo,hi,order⟩
+
+private theorem issue_events (ok : b.run mode p rt last = (next,host))
+    (has : host.events ≠ []) :
+    b.beforeIssue rt = .clock rt.host.clock.now :: host.events.map Action.input := by
+  rw [(Budget.validated ok).1] at has ⊢
+  cases b with
+  | pointer raw => rfl
+  | input stage i =>
+    cases i <;> try exact False.elim (has rfl)
+    simp only [Budget.beforeIssue,Runtime.History.inputActions,Budget.events,
+      Runtime.History.inputEvents,(stage.preserved rt).2.1,(stage.preserved rt).2.2]
+
+/-- Conversely every qualifying event in a reported callback really
+mints a usable token, even if later events in that group also qualify.
+The witness contains the exact pre-event state and serial number. -/
+theorem Execution.genuine (run : Execution p cfg mode startTime calls (.ok r))
+    (visible : report ∈ r.2.outputs) {front back : List Event} {e : Event}
+    (pos : report.events = front ++ e :: back) (g : Activation.genuine e = true) :
+    ∃ epoch rt last entries earlier x token,
+      Recorded p cfg mode startTime calls r epoch rt last entries ∧
+      entries = earlier ++ [x] ∧ x.output = last ∧
+      Gesture p entries token rt.host.clock.now ∧
+      rt.host.route.activation.accepts lim token = true ∧
+      let start := x.prior.host.route.activation.tick lim x.prior.host.clock.now
+      let prior := (front.map Action.input).foldl (advance lim) start
+      (prior.observe e).2 = some token ∧ token.serial = prior.issued ∧
+      x.prior.host.route.activation.issued ≤ token.serial ∧ token.serial < rt.host.route.activation.issued := by
+  rcases run.record with ⟨_,_,none⟩ | ⟨epoch,rt,last,entries,recorded⟩
+  · simp [none] at visible
+  obtain ⟨earlier,x,split,rfl,output⟩ := recorded.latest visible
+  have aligned := (recorded.position (pre := earlier) (entry := x)
+    (by rw [split]; exact List.prefix_refl _)).1
+  obtain ⟨_,ok⟩ := recorded.ready.actual x (by simp [split])
+  have batch : x.output.events = front ++ e :: back := pos
+  have prefixEq : x.issue = .clock x.prior.host.clock.now :: x.output.events.map Action.input :=
+    issue_events ok (by simp [batch])
+  obtain ⟨⟨extra,eq⟩,time⟩ := x.publication aligned
+  let start := x.prior.host.route.activation.tick lim x.prior.host.clock.now
+  let prior := (front.map Action.input).foldl (advance lim) start
+  obtain ⟨_,token,hit,serial,_⟩ := prior.minted lim e g
+  have now : rt.host.clock.now = start.now := by
+    rw [← recorded.ready.aligned.sync,recorded.ready.aligned.ledger,split,List.flatMap_append,
+      List.flatMap_singleton,time,prefixEq,Activation.Trace.append,← aligned.ledger,
+      List.foldl_cons,batch_time]
+    rfl
+  have minted : Mint lim (entries.flatMap Entry.actions) token rt.host.clock.now := by
+    refine ⟨earlier.flatMap Entry.actions ++ .clock x.prior.host.clock.now :: front.map Action.input,
+      e,back.map Action.input ++ extra,?_,g,?_,?_⟩
+    · simp only [split,List.flatMap_append,List.flatMap_singleton,eq,prefixEq,batch,List.map_append,
+        List.map_cons,List.cons_append,List.append_assoc]
+    · rw [Activation.Trace.append,← aligned.ledger,List.foldl_cons]
+      exact hit
+    · rw [Activation.Trace.append,← aligned.ledger,List.foldl_cons,batch_time,now]
+      rfl
+  have gesture := recorded.gesture minted
+  refine ⟨epoch,rt,last,entries,earlier,x,token,recorded,split,output,gesture,
+    (recorded.accepts_iff _).mpr ⟨_,gesture,Nat.le_refl _,Nat.le_add_right _ _⟩,hit,serial,?_,?_⟩
+  · rw [serial]
+    exact (fold_mono lim start (front.map Action.input)).2
+  · rw [recorded.ready.aligned.ledger]
+    exact minted.bounds.1
+
+
+/-- Neither clock rollback nor rendering rollback can reuse an earlier
+serial. This also covers prefixes between repeated attempts. -/
+theorem Recorded.monotone (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (earlier : pre <+: entries) :
+    (replay lim (pre.flatMap Entry.actions)).now ≤ rt.host.clock.now ∧
+      (replay lim (pre.flatMap Entry.actions)).issued ≤ rt.host.route.activation.issued := by
+  rw [← run.ready.aligned.sync,run.ready.aligned.ledger]
+  obtain ⟨tail,eq⟩ := earlier
+  rw [← eq,List.flatMap_append]
+  exact Activation.Trace.mono ..
+
+/-- A driver-facing token is live up to and including the absolute
+deadline measured from discovery. The later sample is a pure recheck,
+which an external driver must actually perform to rely on this result. -/
+theorem Recorded.recheck (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    {ledger : Activation.State} (found : r.1.ledger = some ledger)
+    (gesture : Gesture p entries token time) (sample : Instant) :
+    (ledger.tick lim (sample - epoch)).accepts lim token = true ↔
+      epoch + rt.host.clock.now ≤ epoch + (time + lim.activationWindow) ∧
+      sample ≤ epoch + (time + lim.activationWindow) := by
+  rw [State.ledger,run.ready.running.active,Option.map_some] at found
+  cases Option.some.inj found
+  have m := (gesture.mint.append [.clock rt.host.clock.now]).append [.clock (sample - epoch)]
+  have eq := m.accepts_iff
+  rw [snoc,snoc,advance,advance,← run.ready.aligned.ledger] at eq
+  rw [eq]
+  simp only [Activation.State.tick,run.ready.aligned.sync,Nat.max_self]
+  rw [Nat.max_le,Nat.add_le_add_iff_left,Nat.sub_le_iff_le_add,Nat.add_comm epoch]
+
+/-- Without a separate observation of the native clock the verified
+handoff here ends at the backend's sampled time. The operation, token,
+command, and eligible gesture all belong to that exact returned report. -/
+theorem Execution.handoff (run : Execution p cfg mode startTime calls (.ok r))
+    (visible : report ∈ r.2.outputs) (mem : receipt ∈ report.records)
+    (req : receipt.request = .privileged token request) :
+    receipt.command = Cmd.guarded token request ∧ receipt.command.check = .ok () ∧
+    ∃ epoch rt last entries ledger time,
+      Recorded p cfg mode startTime calls r epoch rt last entries ∧
+      r.1.ledger = some ledger ∧ ledger.accepts lim token = true ∧
+      Gesture p entries token time ∧ time ≤ ledger.now ∧ ledger.now ≤ time + lim.activationWindow ∧
+      ∀ sample, (ledger.tick lim (sample - epoch)).accepts lim token = true ↔
+        sample ≤ epoch + (time + lim.activationWindow) := by
+  obtain ⟨before,after,position⟩ := List.append_of_mem mem
+  obtain ⟨cmd,checked,epoch,rt,last,entries,time,_,_,recorded,_,_,_,_,gesture,lo,hi,_⟩ :=
+    run.privileged visible position req
+  let ledger := rt.host.route.activation.tick lim rt.host.clock.now
+  have found : r.1.ledger = some ledger := by rw [State.ledger,recorded.ready.running.active]; rfl
+  have eq := recorded.ledger found token
+  refine ⟨cmd,checked,epoch,rt,last,entries,ledger,time,recorded,found,
+    eq.2.mpr ⟨time,gesture,lo,hi⟩,gesture,by rw [eq.1]; exact lo,by rw [eq.1]; exact hi,?_⟩
+  intro sample
+  rw [recorded.recheck found gesture,and_iff_right (Nat.add_le_add_left hi _)]
+
 end LeanGtk.Wayland.Backend.History
