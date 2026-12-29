@@ -1,4 +1,6 @@
 import LeanGtk.Spec.Security.ActivationHistory
+import LeanGtk.Proofs.Correctness.WindowRuntime
+import LeanGtk.Proofs.Security.PortalDispatch
 
 /-! # Projection and the host history gap (Plan.md §4.11 C-1, §4.7 V-10) -/
 
@@ -159,5 +161,149 @@ theorem window_mint_scope : Spec.window_mint_scope := by
   obtain ⟨tail,rfl⟩ := sub
   rw [run.stored_activation stored]
   exact run.mint_scope (issue.append tail).mint target
+
+open Driver.XHost.Source
+
+-- Recover the ordinary authority check at the exact output selected
+-- by the FIFO witness. A launch runs its first budget on the seed.
+private theorem report_authority {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ}
+    {mode : Runtime.Mode μ} {cfg : Runtime.Config μ lim} {m : Machine σ μ ε ρ lim}
+    {entries : List (History.Entry σ μ ε ρ lim)}
+    (run : History.Run none p cfg mode true m entries) :
+    ∀ entry ∈ entries, ∀ report, entry.report? = some report →
+      ∃ input, entry.budget? p cfg true = some input ∧
+        Spec.WindowAuthority p input report.records.toList := by
+  induction run with
+  | @start initial out launched =>
+    intro entry mem report observed
+    cases List.mem_singleton.mp mem
+    cases Option.some.inj observed
+    rw [History.launch_seed] at launched
+    cases seed : History.seed p cfg true with
+    | error e => rw [seed] at launched; contradiction
+    | ok input =>
+      rw [seed] at launched
+      have turn : Windows.resume p input mode = (initial,out) := Except.ok.inj launched
+      have checked := (window_runtime_authority σ μ ε ρ lim mode p input).1
+      rw [turn] at checked
+      exact ⟨input,by simp [History.Entry.budget?,seed,Except.toOption],checked⟩
+  | @step old prior i next out _ stepped ih =>
+    intro entry mem report observed
+    rcases List.mem_append.mp mem with prev | last
+    · exact ih _ prev _ observed
+    cases List.mem_singleton.mp last
+    cases Option.some.inj observed
+    obtain ⟨input,_,accepted,_,checked,_⟩ :=
+      (window_runtime_authority σ μ ε ρ lim mode p old).2.2 i next out stepped
+    exact ⟨input,by simp [History.Entry.budget?,accepted,Except.toOption],checked⟩
+  | @resume old prior next out _ resumed ih =>
+    intro entry mem report observed
+    rcases List.mem_append.mp mem with prev | last
+    · exact ih _ prev _ observed
+    cases List.mem_singleton.mp last
+    cases Option.some.inj observed
+    change Windows.resume p old mode = (next,out) at resumed
+    have checked := (window_runtime_authority σ μ ε ρ lim mode p old).1
+    rw [resumed] at checked
+    exact ⟨old,rfl,checked⟩
+  | host _ _ ih | rejected _ _ ih =>
+    intro entry mem report observed
+    rcases List.mem_append.mp mem with prev | last
+    · exact ih _ prev _ observed
+    cases List.mem_singleton.mp last
+    cases observed
+
+/-- Trace an observed portal start and a submitted clipboard claim to
+the validated input in the same owner's installed history (C-0, C-1). -/
+theorem handoff_has_mint : Spec.handoff_has_mint := by
+  constructor
+  · intro σ μ ε ρ p mode config name data now address complete uid requested available vsync
+      latching first bus x out stop current host ready scheduled sample bytes msg initial
+      openBus start path live observed time
+    obtain ⟨settings,entries,past,earlier,suffix,prior,u,o,d,job,req,w,proof,h,headers,
+      body,serial,m,cfg,window,issued,settled,rfl,run,check,found,prepared,cmd,request,matched,
+      _,_,valid,_,_,_⟩ :=
+      portal_handoff_has_mint requested available vsync latching openBus start path live observed
+    obtain ⟨other,origin,r,_,before,alive,_,asked,_,_,_,_,firstByte,accepted⟩ :=
+      portal_emit σ μ ε .default prior.model u.windows u.now d h.emitted
+    cases Option.some.inj (h.batch.previous.symm.trans before)
+    have token := (Commands.Request.privileged.inj (asked.symm.trans request)).1
+    rw [token] at accepted
+    obtain ⟨currentJob,win,currentReq,held,liveNow,preparedNow,_,mintAt⟩ :=
+      portal_first_byte σ μ ε .default bus.pump.model m.state time check
+    cases Option.some.inj (h.retained.symm.trans held)
+    cases Option.some.inj (found.symm.trans liveNow)
+    cases Portal.Dispatch.prepare_unique prepared preparedNow
+    obtain ⟨stamp,mint,lo,hi,deadline⟩ :=
+      mintAt _ (Portal.Dispatch.History.live_replay run found).1
+    have same := valid.mint.same_time ((Portal.Dispatch.History.mint_iff ..).mp mint)
+    cases same
+    refine ⟨cfg,entries,past,earlier,suffix,prior,u,o,d,job,req,w,m,window,issued,
+      proof,h,?_,cmd,request,h.emitted,firstByte,⟨origin,alive,accepted⟩,
+      settled,run,h.retained,found,prepared,matched,h.pending,headers,body,h.batch.data,
+      serial,by rw [serial]; exact h.tracked,check,valid,mint,lo,hi,deadline,?_⟩
+    · obtain ⟨_,_,_,_,pre,entry,post,front,back,_,input,report,split,_,budget,reported,
+        order,_⟩ := h.source
+      have mem : entry ∈ entries := by rw [split]; simp
+      have inside : (job.owner,job.receipt) ∈ report.records.toList := by rw [order]; simp
+      obtain ⟨source,chosen,authority⟩ := report_authority run entry mem report reported
+      obtain ⟨_,route,judge,approved⟩ :=
+        (authority (job.owner,job.receipt) inside).2 req.token req.operation request
+      exact ⟨entry,mem,source,report,route,chosen,reported,inside,judge,approved⟩
+    · exact fun _ late => Driver.Loop.portals_expired observed.link proof.hooks h.call_pending
+        proof.history h.retained request valid late
+  · intro σ μ ε ρ lim p mode cfg name data now profile ime s out requested available paced
+      latched seen edges final opened initial execution edge mem sent owner receipt token op
+      observed ask state time
+    obtain ⟨after,entries,path⟩ := X11.Multi.Iteration.multi_execution_history
+      (opened.host requested available paced latched) execution
+    obtain ⟨earlier,settings,wire,m,next,pre,run,hit,session,runtime,tag,text,activation,
+      payload,issued,opEq,origin,alive,stored,accepted,valid,lo,hi,exactText,encoded,submit⟩ :=
+      X11.Multi.SlotTransfer.path_privileged path mem sent observed ask
+    exact ⟨after,entries,earlier,settings,wire,m,next,text,activation,payload,issued,path,
+      pre,run,hit,session,runtime,tag,opEq,origin.2.1,origin,alive,stored,accepted,valid,
+      lo,hi,exactText,encoded,submit⟩
+
+/-- A protocol reply cannot stand in for an application emission, and
+every such emission satisfies the observation (C-0, C-1). -/
+theorem portal_handoff_coverage : Spec.portal_handoff_coverage := by
+  intro σ μ ε ρ p mode config name data now address complete uid requested available vsync
+    latching first bus x out stop current host ready scheduled bytes offset initial
+    openBus start path live link work
+  obtain ⟨_,settings,entries,past,proof,handoff,classify⟩ :=
+    portal_attempt_history requested available vsync latching openBus start path live link work
+  refine ⟨settings,entries,past,proof,handoff,?_,classify,fun err closed =>
+    (write_refused (current := current) host scheduled bytes offset err closed).2.2.1⟩
+  constructor
+  · rintro ⟨msg,observed⟩
+    obtain ⟨_,_,_,_,_,_,_,_,_,h,_⟩ := classify msg observed
+    exact ⟨_,_,_,_,_,_,_,_,_,h⟩
+  · rintro ⟨_,_,_,_,_,_,_,_,_,h⟩
+    obtain ⟨msg,seen,_⟩ := h.observed
+    exact ⟨msg,seen⟩
+
+/-- Read the exact machine at the end of the admitted prefix, before
+considering the success or failure of the current wire call (C-0, C-1). -/
+theorem clipboard_handoff_prefix : Spec.clipboard_handoff_prefix := by
+  intro σ μ ε ρ lim p mode cfg name data now profile ime s out requested available paced
+    latched seen edges final opened initial execution i b pre kind fresh owner receipt token op
+    observed ask
+  obtain ⟨before,entries,path⟩ := X11.Multi.Iteration.multi_execution_history
+    (opened.host requested available paced latched) execution
+  obtain ⟨a,xs,after,edits,_,acc,_⟩ := path.admitted pre
+  obtain ⟨wire,m,o,r,selected⟩ := X11.Multi.SlotTransfer.selected kind
+  rw [selected.runtime,Option.bind_some,selected.slot] at observed
+  cases observed
+  obtain ⟨settings,rfl,run⟩ := X11.Multi.RuntimeBudget.recorded_run acc.history selected.runtime
+  obtain ⟨text,eq,origin⟩ := X11.Multi.SlotTransfer.write_origin run selected.slot ask
+  refine ⟨before,entries,a,xs,edits,settings,wire,m,text,path,acc,run,selected,eq,origin,?_⟩
+  cases call : b.1.submit wire m owner receipt with
+  | error e => exact .inr ⟨e,rfl,X11.Multi.SlotTransfer.submit_failed call⟩
+  | ok next =>
+    obtain ⟨t,iteration,session,_,_,waiting⟩ := selected.install (b := b) fresh call
+    have hit : X11.Multi.SlotTransfer.Handoff b.1 wire m owner receipt next :=
+      ⟨selected,fresh,(X11.Multi.SlotTransfer.submit_iff.mp call).1,
+        (X11.Multi.SlotTransfer.submit_iff.mp call).2⟩
+    exact .inl ⟨next,_,rfl,iteration,⟨kind,waiting⟩,session,hit.privileged run ask⟩
 
 end LeanGtk.Proofs

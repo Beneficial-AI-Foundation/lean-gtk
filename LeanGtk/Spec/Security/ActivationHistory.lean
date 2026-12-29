@@ -1,6 +1,7 @@
 import LeanGtk.App.History
 import LeanGtk.App.HistoryLedger
 import LeanGtk.App.HistoryUnique
+import LeanGtk.Backend.X11.AuthorizedHistory
 
 /-! # Window histories and the host boundary (Plan.md §4.11 C-1, §4.7 V-10)
 
@@ -141,5 +142,163 @@ def window_mint_scope : Prop :=
       ∀ (target : Owner) w, m.state.windows[target]? = some w →
         (w.host.route.activation.accepts lim token = true ↔
           o = target ∧ w.host.route.activation.now ≤ t + lim.activationWindow)
+
+open Driver.XHost.Source
+open Portal.Dispatch (live ledger method)
+
+/-- PRIMARY SPEC
+C-0, C-1. Extend the window history guarantee to two X11 handoffs.
+For a desktop portal method allowed to start, recover its original output
+record, live owner generation, validated mint, matching checked operation,
+serialized payload and reply serial. The inclusive deadline applies at
+each new first-byte check. For every privileged clipboard submission in
+any completed turn, recover the same lifetime's validated mint and exact
+UTF-8 claim at wire acceptance. This concerns validated inputs and pure
+handoffs. Physical consent and native delivery remain outside the claim. -/
+def handoff_has_mint : Prop :=
+  (∀ {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (config : X11.Backend.Config μ .default) (name data : ByteArray) (now : Instant)
+      (address : DBus.Address) (complete : Portal.Dispatch.Completion → Option μ)
+      (uid : UInt32) (requested available vsync latching : Bool)
+      (first bus : Driver.Loop.Service (Model μ ε) σ μ ε)
+      (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε)
+      (stop : Option Duration) (current : Driver.XHost.Batch (Model μ ε) σ μ ε ρ)
+      (host : Driver.Loop.State (Model μ ε) σ μ ε ρ) ready scheduled sample bytes msg,
+    let initial := desktop address complete first x out requested available vsync latching
+    Driver.Loop.start (Driver.Loop.portals σ μ ε address complete).config uid now
+      (Driver.Loop.portals σ μ ε address complete).hooks = .ok first →
+    X11.Multi.start p config name data mode now = .ok (x,out) →
+    Driver.XHost.Batch.Reached stop initial current → Boundary stop current bus →
+    ObservedStart current host bus ready scheduled sample bytes msg →
+    let time := sample - current.display.epoch
+    ∃ cfg entries past earlier suffix prior u o d job req w m window issued,
+      Evidence address complete uid first bus none p mode initial current (some cfg) entries past ∧
+      Emission address complete uid first bus none p mode (some cfg) entries past bytes 0
+        earlier suffix prior u o d job req w ∧
+      (∃ entry ∈ entries, ∃ input report route,
+        entry.budget? p cfg true = some input ∧ entry.report? = some report ∧
+        (job.owner,job.receipt) ∈ report.records.toList ∧
+        input.judge p job.owner = some route ∧ route.activation.accepts .default req.token = true) ∧
+      job.receipt.command = Cmd.guarded req.token req.operation ∧
+      job.receipt.request = .privileged req.token req.operation ∧
+      prior.model.emit u.windows u.now = some d ∧ d.model.firstByte u.windows u.now = true ∧
+      (∃ origin, live u.windows job.owner = some origin ∧
+        (ledger u.windows u.now origin).accepts .default req.token = true) ∧
+      Driver.Loop.Settled current.display current.out m ∧ History.Run none p cfg mode true m entries ∧
+      bus.pump.model.job = some job ∧ live m.state job.owner = some window ∧
+      Portal.Commands.prepare .default (ledger m.state time window) job.peer job.receipt = .ok req ∧
+      req.Matches .default job.peer ∧ bus.pump.model.pending? = some req.payload ∧
+      DBus.Pump.CallHeaders msg (method req.payload) ∧ msg.body = (method req.payload).body ∧
+      bytes = w.bytes ∧ msg.serial = w.serial ∧ bus.pump.model.Tracks msg.serial ∧
+      bus.pump.model.firstByte m.state time = true ∧
+      History.ValidatedMint none mode p cfg true entries job.owner req.token issued ∧
+      Portal.Dispatch.Mint .default
+        ((History.traceActions none mode p cfg true entries job.owner).map
+          Portal.Dispatch.History.translate) req.token issued ∧
+      issued ≤ (ledger m.state time window).now ∧
+      (ledger m.state time window).now ≤ issued + Limits.default.activationWindow ∧
+      time ≤ issued + Limits.default.activationWindow ∧
+      ∀ later, issued + Limits.default.activationWindow < later - current.display.epoch →
+        host.permit current.display current.out later = false) ∧
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ lim) name data now profile ime s out
+      (requested available paced latched : Bool) seen edges final,
+    X11.Multi.Opened p cfg name data mode now profile ime s out →
+    let initial := ((s.share (if profile.isSome then false else requested && available)).pace
+      paced).latch latched
+    X11.Multi.Installation.Execution initial seen edges final →
+    ∀ edge ∈ edges, X11.Multi.Submission edge →
+      ∀ owner receipt token op,
+      edge.1.1.runtime.bind (·.clipboard) = some (owner,receipt) →
+      receipt.request = .privileged token op →
+      let state := edge.1.1
+      let time := state.now - state.epoch
+      ∃ after entries earlier settings wire m next text activation payload issued,
+        X11.Multi.Iteration.Path profile p mode initial seen edges final after entries ∧
+        earlier <+: entries ∧ History.Run profile p settings mode true m earlier ∧
+        X11.Multi.SlotTransfer.Handoff state wire m owner receipt next ∧
+        edge.2.value.1.session = some next ∧ edge.2.value.1.runtime = some m ∧
+        edge.2.value.1.selectionTag = state.selectionTag ∧
+        op = .clipboardWrite text ∧ receipt.command = .clipboardWrite token text ∧
+        X11.Multi.SlotTransfer.WriteOrigin profile p settings mode earlier owner receipt token text ∧
+        m.state.roster.live owner = true ∧ History.ledger? m owner = some activation ∧
+        (activation.tick lim time).accepts lim token = true ∧
+        History.ValidatedMint profile mode p settings true earlier owner token issued ∧
+        issued ≤ activation.now ∧ max activation.now time ≤ issued + lim.activationWindow ∧
+        payload.text = text ∧ payload.bytes = Utf8.encode text ∧
+        wire.submitSelection owner state.selectionTag .clipboard (.claim payload) = .ok next)
+
+/-- SECONDARY SPEC
+C-0, C-1. At every scheduled desktop service write, a pending method
+call is observed exactly for a protected emission. Every attempt at
+zero checks its own sample. A positive cursor continues the original
+message. A reported write error retires the service even on close error.
+An acknowledgment alone makes no claim about native delivery. -/
+def portal_handoff_coverage : Prop :=
+  ∀ {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (config : X11.Backend.Config μ .default) (name data : ByteArray) (now : Instant)
+      (address : DBus.Address) (complete : Portal.Dispatch.Completion → Option μ)
+      (uid : UInt32) (requested available vsync latching : Bool)
+      (first bus : Driver.Loop.Service (Model μ ε) σ μ ε)
+      (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε)
+      (stop : Option Duration) (current : Driver.XHost.Batch (Model μ ε) σ μ ε ρ)
+      (host : Driver.Loop.State (Model μ ε) σ μ ε ρ) ready scheduled bytes offset,
+    let initial := desktop address complete first x out requested available vsync latching
+    Driver.Loop.start (Driver.Loop.portals σ μ ε address complete).config uid now
+      (Driver.Loop.portals σ μ ε address complete).hooks = .ok first →
+    X11.Multi.start p config name data mode now = .ok (x,out) →
+    Driver.XHost.Batch.Reached stop initial current → Boundary stop current bus →
+    host.service = some bus →
+    host.work current.display current.out ready scheduled = .ok (.write bytes offset) →
+    ∃ settings entries past,
+      Evidence address complete uid first bus none p mode initial current settings entries past ∧
+      Handoff address complete uid first bus none p mode settings entries past bytes offset ∧
+      ((∃ msg, PendingCall bus bytes msg) ↔
+        ∃ earlier suffix prior u o d job req w,
+          Emission address complete uid first bus none p mode settings entries past bytes offset
+            earlier suffix prior u o d job req w) ∧
+      (∀ msg, PendingCall bus bytes msg →
+        ∃ earlier suffix prior u o d job req w,
+          Emission address complete uid first bus none p mode settings entries past bytes offset
+            earlier suffix prior u o d job req w ∧
+          DBus.Pump.CallHeaders msg (method req.payload) ∧ msg.body = (method req.payload).body ∧
+          msg.serial = w.serial ∧
+          ∀ sample, Attempt none p mode settings entries current host bus job req w
+            bytes offset suffix sample) ∧
+      ∀ err closed, (Driver.XHost.peerClosed (Driver.XHost.serviceResult host scheduled
+        (.ok (.write bytes offset)) (.error err)) closed).service = none
+
+/-- SECONDARY SPEC
+C-0, C-1. At each admitted clipboard submission attempt, even before
+a later failure, the slot traces to a checked write in this history.
+A successful claim has a validated mint and the exact payload. A refusal
+has the actual policy, authorization or wire failure. The prefix relation
+drops the outer fuel bound and retains each real iteration. -/
+def clipboard_handoff_prefix : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ lim) name data now profile ime s out
+      (requested available paced latched : Bool) seen edges final,
+    X11.Multi.Opened p cfg name data mode now profile ime s out →
+    let initial := ((s.share (if profile.isSome then false else requested && available)).pace
+      paced).latch latched
+    X11.Multi.Installation.Execution initial seen edges final →
+    ∀ i b, X11.Multi.Before final i b → b.1.handlingSlot → b.1.awaiting = false →
+      ∀ owner receipt token op,
+      b.1.runtime.bind (·.clipboard) = some (owner,receipt) →
+      receipt.request = .privileged token op →
+      ∃ before entries a xs edits settings wire m text,
+        X11.Multi.Iteration.Path profile p mode initial seen edges final before entries ∧
+        X11.Multi.Iteration.Accumulated profile p mode final i before entries a xs b (some settings) edits ∧
+        let prefixEntries := entries ++ (X11.Multi.Iteration.admissionEntries final i ++ edits)
+        History.Run profile p settings mode true m prefixEntries ∧
+        X11.Multi.SlotTransfer.Selected b.1 wire m owner receipt ∧ op = .clipboardWrite text ∧
+        X11.Multi.SlotTransfer.WriteOrigin profile p settings mode prefixEntries owner receipt token text ∧
+        ((∃ next result, b.1.submit wire m owner receipt = .ok next ∧
+          X11.Multi.iteration b = .ok result ∧ X11.Multi.Submission (b,result) ∧
+          result.value.1.session = some next ∧
+          X11.Multi.SlotTransfer.VerifiedClaim profile p settings mode prefixEntries
+            b.1 wire m owner receipt next token op) ∨
+         ∃ e, b.1.submit wire m owner receipt = .error e ∧
+           X11.Multi.SlotTransfer.Refusal b.1 wire m owner receipt e)
 
 end LeanGtk.Spec
