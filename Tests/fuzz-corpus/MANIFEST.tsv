@@ -183,3 +183,9 @@ macwire-edits.bin	macwire	-	1611037185	cases=1 edits=1	edge input, reaches: macw
 macwire-places.bin	macwire	-	882455676	cases=1 places=1	edge input, reaches: macwire.places (seed 5, case 62)
 macwire-bad-action.bin	macwire	-	1313255818	cases=1 badAction=1	edge input, reaches: macwire.badAction (seed 5, case 10)
 macwire-limited.bin	macwire	-	2849503617	cases=1 limited=1	edge input, reaches: macwire.limited (seed 5, case 9)
+x11ext-randr-three.bin	x11ext	decoder=monitors sequence=298	2411275696	cases=1 monitors.good=1	written by hand from randrproto.txt (8a.RandR.test): three monitors, the accepted neighbour of the next four
+x11ext-randr-third-primary.bin	x11ext	decoder=monitors sequence=298	3940425462	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): the first and the third are primary; catches a reader that remembers only the last flag
+x11ext-randr-third-name.bin	x11ext	decoder=monitors sequence=298	1451420095	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): the first and the third have one name
+x11ext-randr-count-wraps.bin	x11ext	decoder=monitors sequence=298	340440757	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): 24 times the count is right modulo 2^32
+x11ext-randr-outputs-wrap.bin	x11ext	decoder=monitors sequence=298	3043292871	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): 4 times the count is right modulo 2^32
+x11ext-randr-borrowed-word.bin	x11ext	decoder=monitors sequence=298	3574995874	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): one word short, with another reply behind it
