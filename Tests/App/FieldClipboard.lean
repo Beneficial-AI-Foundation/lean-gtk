@@ -433,6 +433,158 @@ private def slot (font : Face lim) : Bool := verdict do
   m := settle (Windows.resume p (← m.completePaste owner (some "x"))).1
   return m.clipboard.isNone && m.state.model.value == "xone two" && m.state.model.changes == 1
 
+/-! ## The same keys in a scoped launch (review/PLAN.md §2)
+
+The host asks for each transfer by itself: it selects the pending grant, hands it over and brings the answer
+back under its ID. Each refused run stands beside a good one that differs in one thing. -/
+
+namespace Scoped
+open Windows.Restricted Clipboard.Permissions
+
+private abbrev Session (profile : Profile) (lim : Limits) := Windows.Restricted.Scoped.Session profile Model Msg Empty Unit lim
+
+private def grants (classes : List Capability) : Result Profile :=
+  profile ⟨[.display,.scheduling,.shutdown,.announcement] ++ classes⟩
+
+private def settle {cfg : Profile} {lim : Limits} (p : Program Model Msg Empty Unit) (s : Session cfg lim) : Session cfg lim :=
+  (List.range 8).foldl (fun s _ => if s.machine.busy then (Windows.Restricted.Scoped.resume p s).1 else s) s
+
+private def send {cfg : Profile} {lim : Limits} (p : Program Model Msg Empty Unit) (s : Session cfg lim)
+    (events : List RawEvent) : Result (Session cfg lim) :=
+  events.foldlM (init := s) fun s e => return settle p (← Windows.Restricted.Scoped.step p s (.native ⟨.main,1⟩ e)).1
+
+/-- Give the pending transfer to a host that is ready. -/
+private def ask {cfg : Profile} {lim : Limits} (s : Session cfg lim) (now : Instant := 0) :
+    Result (Session cfg lim × Candidate) := do
+  let (s,.selected c) := s.prepare now | throw (.notFound "transfer")
+  let (s,.submit sent) := s.handoff now c (.start true) | throw (.notFound "submission")
+  return (s,sent)
+
+private def answer {cfg : Profile} {lim : Limits} (p : Program Model Msg Empty Unit) (s : Session cfg lim)
+    (c : Candidate) (text : String) (now : Instant := 0) : Session cfg lim × Windows.Restricted.Scoped.Reply :=
+  let (s,reply) := s.complete now (Windows.Restricted.Scoped.identity c) (.received text.toUTF8)
+  (settle p s,reply)
+
+private def ready {lim : Limits} (font : Face lim) (kind : Kind) (cfg : Profile) (value : String)
+    (reads : Reads := .fields) : Result (Session cfg lim) := do
+  let p := program font kind value
+  send p (settle p (← Windows.Restricted.Scoped.start cfg p (config font) {reads}).1) [press .tab,press .end]
+
+private def value {cfg : Profile} {lim : Limits} (s : Session cfg lim) : String := s.machine.state.model.value
+private def free {cfg : Profile} {lim : Limits} (s : Session cfg lim) : Bool :=
+  s.machine.clipboard.isNone && s.reserved.isNone && s.machine.waiting.isEmpty &&
+    (s.machine.state.lookup .main).all (·.host.route.pasting.isNone)
+
+private def paste : RawEvent := press (.character 'v') ctrl
+private def again : RawEvent := press (.character 'v') ctrl true
+
+/-- A paste replaces the selection, one undo takes it back, and the same answer again does nothing. -/
+private def pastes (font : Face lim) (kind : Kind) : Bool := verdict do
+  let p := program font kind "one two"
+  let s ← send p (← ready font kind (← grants [.fieldPaste]) "one two") [press .left select,paste]
+  let (s,c) ← ask s
+  let waiting := value s == "one two" && !free s
+  let (done,.delivered) := answer p s c "six" | return false
+  let (twice,.stale) := answer p done c "six" | return false
+  let undone ← send p twice [press (.character 'z') ctrl]
+  return waiting && free done && value done == "one six" && done.machine.state.model.changes == 1 &&
+    done.machine.state.model.shortcuts == 0 && value twice == "one six" &&
+    twice.machine.state.model.changes == 1 && value undone == "one two"
+
+/-- What happens between the request and the answer, and when the answer comes. -/
+private def meanwhile (font : Face lim) (kind : Kind) (events : List RawEvent) (now : Instant := 0) :
+    Result (Windows.Restricted.Scoped.Reply × String × Bool) := do
+  let p := program font kind "one"
+  let (s,c) ← ask (← send p (← ready font kind (← grants [.fieldPaste]) "one") [paste])
+  let (s,reply) := answer p (← send p s events) c "two" now
+  return (reply,value s,free s)
+
+private def interrupted (font : Face lim) (kind : Kind) : Bool := verdict do
+  let next := press .tab (if kind matches .area then ctrl else {})
+  let compose : RawEvent := .text (.preedit "ab" 2)
+  let good := (Windows.Restricted.Scoped.Reply.delivered,"onetwo",true)
+  let bad := (Windows.Restricted.Scoped.Reply.refused,"one",true)
+  return (← meanwhile font kind []) == good && (← meanwhile font kind [compose]) == bad &&
+    -- An open composition that ended before the answer is no reason to refuse.
+    (← meanwhile font kind [compose,.text (.commit "")]) == good &&
+    (← meanwhile font kind [next]) == bad && (← meanwhile font kind [.window (.focus false)]) == bad &&
+    -- The conditions count when the answer comes, so a field that has the keyboard again gets it.
+    (← meanwhile font kind [next,press .tab {shift := true},press .end]) == good &&
+    (← meanwhile font kind [] lim.activationWindow) == good &&
+    (← meanwhile font kind [] (lim.activationWindow+1)) == bad
+
+/-- A refused answer leaves the composition alone, and its text goes in. -/
+private def composes (font : Face lim) (kind : Kind) : Bool := verdict do
+  let p := program font kind "one"
+  let (s,c) ← ask (← send p (← ready font kind (← grants [.fieldPaste]) "one") [paste])
+  let (s,.refused) := answer p (← send p s [.text (.preedit "ab" 2)]) c "two" | return false
+  -- During the composition the key asks for nothing.
+  let busy ← send p s [paste]
+  let done ← send p busy [.text (.commit "ab")]
+  let (last,d) ← ask (← send p done [paste])
+  let (last,.delivered) := answer p last d "!" | return false
+  return free busy && value done == "oneab" && d.serial == c.serial+1 && value last == "oneab!"
+
+/-- A held key asks again after each answer, with a new grant, and for nothing while one is open. -/
+private def held (font : Face lim) (kind : Kind) : Bool := verdict do
+  let p := program font kind "one"
+  let mut s ← send p (← ready font kind (← grants [.fieldPaste]) "one") [paste]
+  let mut last := none
+  for n in [1,2,3] do
+    let (asked,c) ← ask s
+    let waits ← send p asked [again,again]
+    unless waits.current == some c && last.all (· < c.serial) do return false
+    let (done,.delivered) := answer p waits c "x" | return false
+    unless free done && done.machine.state.model.changes == n do return false
+    let (old,.stale) := answer p done c "y" | return false
+    last := some c.serial
+    s ← send p old [again]
+  return value s == "onexxx"
+
+/-- Too long for the clipboard, too long for the field, no UTF-8, and a text that fits. -/
+private def limits (font : Face small) (kind : Kind) : Bool := verdict do
+  let p := program font kind "one"
+  let run (bytes : ByteArray) := do
+    let (s,c) ← ask (← send p (← ready font kind (← grants [.fieldPaste]) "one") [paste])
+    let (s,reply) := s.complete 0 (Windows.Restricted.Scoped.identity c) (.received bytes)
+    let s := settle p s
+    let (next,d) ← ask (← send p s [paste])
+    let (next,.delivered) := answer p next d "ok" | throw (.notFound "the next paste")
+    return (reply,value s,free s,value next)
+  let long (n : Nat) := (String.ofList (List.replicate n 'a')).toUTF8
+  let full := "one" ++ String.ofList (List.replicate 50 'a')
+  return (← run (long 50)) == (.delivered,full,true,full ++ "ok") &&
+    (← run (long 80)) == (.delivered,"one",true,"oneok") && (← run (long 81)) == (.refused,"one",true,"oneok") &&
+    (← run ⟨#[0x61,0xff]⟩) == (.refused,"one",true,"oneok")
+
+/-- Without the class, without the mode of the host, and with the keyboard on a button there is no request.
+The key does no harm: the field still takes text. -/
+private def missing (font : Face lim) (kind : Kind) : Bool := verdict do
+  let p := program font kind "one"
+  let next := press .tab (if kind matches .area then ctrl else {})
+  let run (classes : List Capability) (reads : Reads) (events : List RawEvent) := do
+    let s ← ready font kind (← grants classes) "one" reads
+    let s ← send p s (events ++ [paste])
+    let typed ← send p s [.text (.commit "x")]
+    return (free s,s.machine.state.model.shortcuts,value typed)
+  return (← run [.fieldPaste] .fields []) == (false,0,"onex") &&
+    (← run [.clipboardRead,.clipboardWrite] .fields []) == (true,0,"onex") &&
+    (← run [.fieldPaste] .deny []) == (true,0,"onex") && (← run [.fieldPaste] .fields [next]) == (true,1,"one")
+
+/-- Copy takes the slot with the selected text, and a field with a secret gives nothing. It takes a paste. -/
+private def copies (font : Face lim) : Bool := verdict do
+  let run (kind : Kind) := do
+    let p := program font kind "one two"
+    let s ← ready font kind (← grants [.fieldPaste,.clipboardWrite]) "one two"
+    let s ← send p s [press (.character 'a') ctrl,press (.character 'c') ctrl]
+    return (s.machine.clipboard.map (·.2.request matches .privileged _ (.clipboardWrite "one two")),free s)
+  let p := program font .secret "one"
+  let (s,c) ← ask (← send p (← ready font .secret (← grants [.fieldPaste]) "one") [paste])
+  let (s,.delivered) := answer p s c "two" | return false
+  return (← run .line) == (some true,false) && (← run .secret) == (none,true) && value s == "onetwo"
+
+end Scoped
+
 /-- Issue #49: the clipboard keys in the field that has the keyboard. -/
 def suite : Suite where
   name := "app.fieldClipboard"
@@ -453,6 +605,13 @@ def suite : Suite where
       failures := failures + (← expect s!"{name}: answers in the wrong order" (crossed font kind))
       failures := failures + (← expect s!"{name}: a held key pastes again, and never copies or cuts" (held font kind))
       failures := failures + (← expect s!"{name}: a text that does not fit is refused" (limits narrow kind))
+      failures := failures + (← expect s!"{name}, scoped: a paste, its undo and the same answer again" (Scoped.pastes font kind))
+      failures := failures + (← expect s!"{name}, scoped: composition, focus and deadline before the answer"
+        (Scoped.interrupted font kind))
+      failures := failures + (← expect s!"{name}, scoped: a composition goes on after a refusal" (Scoped.composes font kind))
+      failures := failures + (← expect s!"{name}, scoped: a held key gets a new grant each time" (Scoped.held font kind))
+      failures := failures + (← expect s!"{name}, scoped: oversized and malformed text" (Scoped.limits narrow kind))
+      failures := failures + (← expect s!"{name}, scoped: no class, mode or field, no request" (Scoped.missing font kind))
     let a ← expect "a secret field leaves the clipboard alone and keeps its text" (secret font)
     let b ← expect "the write comes before the commands of update" (order font)
     let c ← expect "a second window writes to the shared clipboard" (windows font)
@@ -462,6 +621,7 @@ def suite : Suite where
     let g ← expect "a second window pastes for itself" (pasteWindow font)
     let h ← expect "a paste waits for the transfer slot and gives it back" (slot font)
     let i ← expect "a paste is no effect, and an embedding host gets it" (embedded font)
-    return failures+a+b+c+d+e+f+g+h+i
+    let j ← expect "scoped: a copy takes the slot, and never from a secret field" (Scoped.copies font)
+    return failures+a+b+c+d+e+f+g+h+i+j
 
 end Tests.App.FieldClipboard

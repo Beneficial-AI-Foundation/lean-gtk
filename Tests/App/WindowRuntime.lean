@@ -1,4 +1,5 @@
 import LeanGtk.App.Windows
+import LeanGtk.View.Builder
 import LeanGtk.View.Primitives
 import LeanGtk.Proofs.Correctness.WindowRuntime
 import Tests.Kit.Suite
@@ -132,4 +133,205 @@ def suite : Suite where
     let w ← expect "delayed messages come before periodic ones of the same clock input" (clockOrder {context,target})
     return x+y+z+w
 
+/-! ## Clipboard transfers of a scoped launch (review/PLAN.md §2)
+
+Two windows with one slot. The host lets the main window read for the program, and the other window has a
+text field. Each refused run stands beside a good one that differs in one thing. -/
+
+namespace Scoped
+open Restricted Clipboard.Permissions
+
+private abbrev lim : Limits := .default
+private def aux : WindowKey := .named "aux"
+private def b : WindowRoster.Owner := ⟨aux,1⟩
+
+private def tab : RawEvent := .key {physical := 1,logical := .tab,down := true}
+private def paste (held : Bool := false) : RawEvent :=
+  .key {physical := 2,logical := .character 'v',modifiers := {control := true},down := true,«repeat» := held}
+
+/-- It keeps every text, and answers each key with its own read of the clipboard if `asks`. The gesture of
+the last key is good for the copy that "copy" makes. -/
+private def program (asks : Bool) : Program (List String × Option UserActivation) (String × Option UserActivation) Empty Unit where
+  init := (([],none),[])
+  update msg m := match msg with
+    | ("key",act) => ((m.1,act),if asks then [.clipboardRead fun s => ("command " ++ s,none)] else [])
+    | (text,_) => ((m.1 ++ [text],m.2),if text == "copy" then
+        (m.2.map fun t => Cmd.clipboardWrite t "one").toList else [])
+  subscriptions _ := [.activated fun _ t => ("key",some t)]
+  scene _ := (Window "Main" (Text "x")).addWindow aux "Aux" (TextField "Field" ⟨"",fun s => (s,none)⟩)
+
+private abbrev Held (cfg : Profile) :=
+  Restricted.Scoped.Session cfg (List String × Option UserActivation) (String × Option UserActivation) Empty Unit lim
+private abbrev Config := Restricted.Scoped.Config (String × Option UserActivation)
+private abbrev Rt := Runtime.Config (String × Option UserActivation) lim
+
+private def grants (classes : List Capability) : Result Profile :=
+  profile ⟨[.display,.scheduling,.shutdown] ++ classes⟩
+private def all : List Capability := [.fieldPaste,.clipboardRead,.clipboardWrite]
+
+private def own : Config := {reads := .application,recipient := some ⟨⟨a,.clipboard,0⟩,7,fun s => ("host " ++ s,none)⟩}
+
+private def settle {cfg : Profile} (p : Program (List String × Option UserActivation) (String × Option UserActivation) Empty Unit)
+    (s : Held cfg) : Held cfg :=
+  (List.range 8).foldl (fun s _ => if s.machine.busy then (Restricted.Scoped.resume p s).1 else s) s
+
+private def give {cfg : Profile} (s : Held cfg) (i : Windows.Input (String × Option UserActivation) Unit)
+    (asks := false) : Result (Held cfg) :=
+  return settle (program asks) (← Restricted.Scoped.step (program asks) s i).1
+
+private def launch (rt : Rt) (cfg : Profile) (config : Config := own) (asks := false) : Result (Held cfg) :=
+  return settle (program asks) (← Restricted.Scoped.start cfg (program asks) rt config).1
+
+private def ask {cfg : Profile} (s : Held cfg) (now : Instant := 0) : Result (Held cfg × Candidate) := do
+  let (s,.selected c) := s.prepare now | throw (.notFound "transfer")
+  let (s,.submit sent) := s.handoff now c (.start true) | throw (.notFound "submission")
+  return (s,sent)
+
+private def reply {cfg : Profile} (s : Held cfg) (c : Candidate) (now : Instant := 0)
+    (t : Terminal := .received "v".toUTF8) : Held cfg × Restricted.Scoped.Reply :=
+  let (s,r) := s.complete now (Restricted.Scoped.identity c) t
+  (settle (program false) s,r)
+
+private def texts {cfg : Profile} (s : Held cfg) : List String := s.machine.state.model.1
+private def free {cfg : Profile} (s : Held cfg) : Bool :=
+  s.machine.clipboard.isNone && s.reserved.isNone && s.machine.waiting.isEmpty
+private def verdict (r : Result Bool) : Bool := r.toOption == some true
+
+/-- The command of the program comes right after a key, also after the paste key, and gets nothing. In the
+class-only launch the same command takes the slot. The paste key alone serves the callback of the host. -/
+private def unrelated (rt : Rt) : Bool := verdict do
+  let cfg ← grants all
+  let s ← launch rt cfg (asks := true)
+  let s ← give s (.native a tab) true
+  let pasted ← give s (.native a (paste)) true
+  let (asked,c) ← ask pasted
+  let (done,.delivered) := reply asked c | return false
+  let (old,_) ← Restricted.start cfg (program true) rt .ordinary true
+  let (old,_) ← Restricted.step (program true) old (.native a tab)
+  let bare ← launch rt cfg {own with recipient := none} true
+  let bare ← give bare (.native a (paste)) true
+  return free s && texts done == ["host v"] && free done && old.machine.clipboard.isSome && free bare
+
+/-- Two windows ask. The second one is refused at once, whichever it is, and asks again later. -/
+private def competing (rt : Rt) : Bool := verdict do
+  let s ← launch rt (← grants all)
+  let s ← give s (.native b tab)
+  for (x,y,first,second) in [(a,b,"host v","v"),(b,a,"v","host v")] do
+    let (asked,c) ← ask (← give s (.native x (paste)))
+    let two ← give asked (.native y (paste))
+    unless two.current == some c && two.reserved == some c do return false
+    let (done,.delivered) := reply two c | return false
+    unless texts done == [first] && free done do return false
+    let (next,d) ← ask (← give done (.native y (paste)))
+    let (next,.stale) := reply next c | return false
+    let (next,.stale) := reply next c 0 .failed | return false
+    let (last,.delivered) := reply next d | return false
+    unless texts last == [first,second] && d.serial > c.serial && free last do return false
+  return true
+
+/-- The same transfer, a moment before its end and one tick after it, at the handoff and at the answer. -/
+private def deadlines (rt : Rt) (o : WindowRoster.Owner) : Bool := verdict do
+  let s ← launch rt (← grants all)
+  let s ← give (← give s (.native b tab)) (.native o (paste))
+  let last := lim.activationWindow
+  let (sent,c) ← ask s last
+  let (done,.delivered) := reply sent c last | return false
+  let (lost,.refused) := reply sent c (last+1) | return false
+  let (gone,.stale) := reply lost c last | return false
+  let (s,.selected d) := s.prepare (last+1) | return false
+  let (dead,.retired) := s.handoff (last+1) d (.start true) | return false
+  return (texts done).length == 1 && texts gone == [] && free gone && free dead
+
+/-- The window that asked closes, and opens again under its name. The old answer is for nobody. -/
+private def replaced (rt : Rt) : Bool := verdict do
+  let s ← launch rt (← grants all)
+  let (s,c) ← ask (← give (← give s (.native b tab)) (.native b (paste)))
+  let (control,.delivered) := reply s c | return false
+  let closed ← give s (.native b (.window .closeRequested))
+  let opened ← give closed (.reopen aux)
+  let some o := opened.machine.state.roster.owner? aux | return false
+  let (late,r) := reply opened c
+  let clean := (Restricted.Scoped.resume (program false) late).1
+  let (next,d) ← ask (← give (← give clean (.native o tab)) (.native o (paste)))
+  let (next,.stale) := reply next c | return false
+  let (last,.delivered) := reply next d | return false
+  return texts control == ["v"] && o.birth > b.birth && r != .delivered && texts clean == [] &&
+    d.target.window == o && texts last == ["v"]
+
+/-- A permission that goes away while the transfer waits, for the answer or for the host. When it comes back
+it does not bring the transfer back. -/
+private def revoked (rt : Rt) (less : List Capability) (o : WindowRoster.Owner) (ok : Bool) : Bool := verdict do
+  let full ← grants all
+  let small ← grants less
+  let s ← launch rt full
+  let s ← give (← give s (.native b tab)) (.native o (paste))
+  let some early := Restricted.Scoped.unpack? small s.pack | return false
+  let (early,.selected e) := early.prepare 0 | return false
+  let (early,action) := early.handoff 0 e (.start true)
+  let (s,c) ← ask s
+  let some there := Restricted.Scoped.unpack? small s.pack | return false
+  let (there,r) := reply there c
+  let some back := Restricted.Scoped.unpack? full there.pack | return false
+  let (back,again) := reply back c
+  return again == .stale && free back && (early.current.isSome == ok) &&
+    if ok then r == .delivered && (texts back).length == 1 && action == .submit e
+    else r == .refused && texts back == [] && action == .retired
+
+/-- The approved copy, then another text, another window or another gesture in its place. -/
+private def payload (rt : Rt) : Bool := verdict do
+  let cfg ← grants all
+  let s ← launch rt cfg
+  let s ← give (← give s (.native a tab)) (.service a ("copy",none))
+  let some (o,r) := s.machine.clipboard | return false
+  let .privileged token (.clipboardWrite "one") := r.request | return false
+  let (s,.selected c) := s.prepare 0 | return false
+  let (s,.stalled) := s.handoff 0 c (.start false) | return false
+  let run (o : WindowRoster.Owner) (x : Commands.Receipt (String × Option UserActivation) Empty) := do
+    let some t := Restricted.Scoped.unpack? cfg {s.pack with clipboard := some (o,x)} | throw (.notFound "scope")
+    return (t.handoff 0 c (.start true)).2
+  let copy (t : UserActivation) (first second : String) : Commands.Receipt (String × Option UserActivation) Empty :=
+    ⟨.clipboardWrite t first,.privileged t (.clipboardWrite second)⟩
+  -- A read for the callback of the main window, with the other window in the slot.
+  let (reading,.selected d) := (← give (← launch rt cfg) (.native a (paste))).prepare 0 | return false
+  let moved (o : WindowRoster.Owner) := do
+    let some t := Restricted.Scoped.unpack? cfg {reading.pack with
+      clipboard := reading.machine.clipboard.map fun (_,r) => (o,r)} | throw (.notFound "scope")
+    return (t.handoff 0 d (.start true)).2
+  unless (← moved a) == .submit d && (← moved b) == .retired do return false
+  let some w := s.machine.state.windows[a]? | return false
+  let (_,some other) := w.host.route.activation.choose .key | return false
+  return (← run o (copy token "one" "one")) == .submit c && (← run o (copy token "two" "two")) == .retired &&
+    (← run o (copy token "one" "two")) == .retired && (← run o (copy token "two" "one")) == .retired &&
+    (← run b (copy token "one" "one")) == .retired && (← run o (copy other "one" "one")) == .retired
+
+/-- A held key serves the callback of the host once. -/
+private def once (rt : Rt) : Bool := verdict do
+  let s ← launch rt (← grants all)
+  let (s,c) ← ask (← give s (.native a (paste)))
+  let (s,.delivered) := reply s c | return false
+  let held ← give s (.native a (paste true))
+  let up ← give held (.native a (.key {physical := 2,logical := .character 'v',modifiers := {control := true},down := false}))
+  let next ← give up (.native a (paste))
+  return free held && texts held == ["host v"] && next.machine.clipboard.isSome
+
+/-- The acceptance cases that need the window runtime. -/
+def suite : Suite where
+  name := "app.windowRuntime.scoped"
+  run := do
+    let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+    let .ok face := Face.parse lim bytes | return ← expect "scoped window font" false
+    let rt : Rt := {context := {fonts := .single face,constraints := .tight ⟨80,40⟩},target := {w := 80,h := 40}}
+    let x1 ← expect "a command after an unrelated key and after the paste key" (unrelated rt)
+    let x2 ← expect "two windows ask for the one slot" (competing rt)
+    let x3 ← expect "the last good moment, for the callback and for a field" (deadlines rt a && deadlines rt b)
+    let x4 ← expect "a window with the old name does not get the old text" (replaced rt)
+    let x5 ← expect "a class goes away and comes back"
+      (revoked rt all a true && revoked rt all b true && revoked rt [.fieldPaste,.clipboardWrite] a false &&
+        revoked rt [.fieldPaste,.clipboardWrite] b true && revoked rt [.clipboardRead,.clipboardWrite] b false &&
+        revoked rt [.clipboardRead,.clipboardWrite] a true)
+    let x6 ← expect "only the approved text, window and gesture" (payload rt)
+    let x7 ← expect "a held key asks the host once" (once rt)
+    return x1+x2+x3+x4+x5+x6+x7
+
+end Scoped
 end Tests.App.WindowRuntime

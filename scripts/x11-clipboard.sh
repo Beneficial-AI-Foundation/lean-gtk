@@ -8,8 +8,9 @@ done
 lake build demo-counter
 if [[ "$(uname -s)" == Linux ]]; then
   command -v import >/dev/null || { echo "restricted-hello needs ImageMagick" >&2; exit 127; }
-  lake build demo-hello restricted-hello
+  lake build demo-hello restricted-hello tests-restricted-clipboard
   scripts/with-xvfb.sh python3 -I scripts/test-restricted-hello.py
+  scripts/with-xvfb.sh python3 -I scripts/test-restricted-clipboard.py
 fi
 exec scripts/with-xvfb.sh python3 -I - <<'PY'
 import signal

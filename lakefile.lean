@@ -224,6 +224,11 @@ meta if get_config? libraryOnly != some "true" then do
     srcDir := "apps"
     root := `TestsSoundClient
 
+  /-- The restricted program that `scripts/x11-clipboard.sh` runs beside the owner of the clipboard. -/
+  lean_exe «tests-restricted-clipboard» where
+    srcDir := "apps"
+    root := `TestsRestrictedClipboard
+
   /-- Renders a scene of `Tests/Scenes.lean` to PNG (`lgtk-snap <scene> [out.png]`). Built by
   `lake build` (the capability scan of `scripts/check-hygiene.sh` needs it built). -/
   lean_exe «lgtk-snap» where
