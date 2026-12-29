@@ -151,6 +151,36 @@ private def expiry (r : Prefix cfg) : Option (Prefix cfg) := do
   guard (r.matchesReplay a (deadline + 1) [sixth,seventh])
   r.gesture a 8 0 false
 
+-- A ledger-only forgery with a matching serial counter and timestamp.
+-- The target really accepts its sibling's token after the edit. No host
+-- transition can make that edit, even one that interrupts the same owner.
+example (r : Prefix cfg) (change : Change UserActivation lim)
+    (next : Machine Model UserActivation Empty Unit lim) (token : UserActivation)
+    (changed : (ledger? next a).any (·.accepts lim token) ≠
+      (ledger? r.m a).any (·.accepts lim token)) : ¬ Between r.m change next := by
+  intro legal
+  exact changed (by rw [legal.keeps.2.2.2 a])
+
+private def tampered (r : Prefix cfg) : Option Unit := do
+  let [first,second,third] := r.m.state.model | none
+  let actual ← r.m.state.windows[a]?
+  let original := actual.host.route.activation
+  let forged := (← ledger? r.m b).reserve original.issued
+  let changed := {actual with host.route.activation := forged}
+  let fake := {r.m with state.windows := r.m.state.windows.insert a changed}
+  let injected ← ledger? fake a
+  let replay := Activation.Trace.replay lim (r.actions a)
+  guard (injected.now == replay.now && injected.issued == replay.issued &&
+    fake.state.serial == r.m.state.serial && injected.accepts lim second &&
+    !original.accepts lim second && !replay.accepts lim second)
+  let cmd : Cmd UserActivation Empty := .clipboardWrite second "sibling"
+  let .ok (.privileged token (.clipboardWrite "sibling")) := cmd.execute lim injected | none
+  guard (token == second && !(cmd.execute lim replay).isOk)
+  let next := {r.m with state.windows := r.m.state.windows.modify a Runtime.Latency.interrupt}
+  let legal : Prefix cfg := ⟨next,r.entries ++ [⟨some r.m,.host (.interrupt a),next⟩],
+    .host r.legal (.interrupt a)⟩
+  guard (legal.matchesReplay a 100 [first,third] && legal.matchesReplay b 100 [second])
+
 /-- Check the allocator gap, generation change and inclusive expiry on one initialized run. -/
 def suite : Suite where
   name := "app.activationHistory"
@@ -161,6 +191,8 @@ def suite : Suite where
     let target : Presentation.Target := {w := 80,h := 40}
     let some r := interleave {context,target}
       | return ← expect "interleaved keys reserve a gap and reject sibling authority" false
+    let some () := tampered r
+      | return ← expect "ledger-only forgery diverges despite matching clock and serial" false
     let some r := replace r
       | return ← expect "same key, new generation rejects retired input and token" false
     expect "deadline survives rollback, next tick expires and rollback cannot revive" (expiry r).isSome

@@ -130,6 +130,60 @@ private def delayed (r : R) (src : Source) : Option Unit := do
   let _ ← write o.state 5 "RemoveMatch"
   return ()
 
+-- Authorization is checked on every zero-offset retry. Once the method
+-- starts, preserve the exact frame and drain its suffix before admitting
+-- another application turn. Delaying its reply does not renew the grant.
+private def partialLink (r : R) (src : Source) : Option Unit := do
+  let ready ← step (← matching r src) (.read (← reply 4))
+  let pending ← step ready (.application (.check r.machine.state 5))
+  let (bytes,0) ← pending.write? | none
+  let method ← (Message.decode lim bytes).toOption
+  guard (method.serial == 5 && Export.text method 3 == some "OpenURI" &&
+    Export.text method 6 == some peer && bytes.size > 2)
+  let retry ← step (← step pending (.written 0)) (.written 0)
+  let expired ← (send app r (.clock 6)).toOption
+  let rolled ← (send app expired (.clock 1)).toOption
+  guard (retry.write? == some (bytes,0) && retry.model.firstByte r.machine.state 5 &&
+    !retry.model.firstByte rolled.machine.state 1)
+  let closed ← (send app r (.native owner (.window .closed))).toOption
+  let reopened ← (send app closed (.reopen .main)).toOption
+  let #[.denied lost] := retry.model.disconnected | none
+  guard (lost == owner && !retry.model.firstByte reopened.machine.state 1)
+  -- Take the branch that started in time. Even a zero acknowledgement
+  -- after byte one must leave the remaining cursor exactly where it was.
+  let part ← step (← step retry (.written 1)) (.written 0)
+  guard (part.write? == some (bytes,1) && !part.model.firstByte rolled.machine.state 1 &&
+    !(Pump.step part (.written bytes.size)).isOk &&
+    !(Pump.step part (.application (.check rolled.machine.state 1))).isOk)
+  let last ← step part (.written (bytes.size - 2))
+  guard (last.write? == some (bytes,bytes.size - 1))
+  let sent ← step last (.written 1)
+  guard (sent.write?.isNone && !(Pump.step sent (.written 0)).isOk)
+  let waiting ← step sent (.application (.check rolled.machine.state 1))
+  guard (waiting.write?.isNone && !waiting.model.canStart)
+  let waiting ← step waiting (.read (← reply 5 "o" [.atom (.objectPath handle)] peer))
+  let waiting ← step waiting (.read (← early ":1.99"))
+  let done ← (Pump.step waiting (.read (← early peer))).toOption
+  let #[.opened who .success] := done.messages | none
+  guard (who == owner && done.state.model.job.isNone)
+  let idle ← step (← write done.state 6 "RemoveMatch") (.read (← reply 6))
+  let idle ← step idle (.read (← early peer))
+  guard idle.model.canStart
+  -- The old receipt still fails on a fresh connection, even after rollback
+  -- or reuse of the same window key. A fresh gesture remains usable.
+  for state in [rolled.machine.state,reopened.machine.state] do
+    let refused ← (Pump.step (← connected) (.application (.submit state 1 src "test_7" "x11:ab"))).toOption
+    let #[.denied denied] := refused.messages | none
+    guard (denied == owner && refused.state.write?.isNone && refused.state.model.job.isNone)
+  let fresh ← (send app rolled (.native owner (.key {physical := 2,logical := .tab,down := true}))).toOption
+  let #[u,_,_] := fresh.steps.flatMap (·.output.records) | none
+  let started ← step idle (.application (.submit fresh.machine.state 6 u "test_8" "x11:ab"))
+  let _ ← write started 7 "GetNameOwner"
+  let restored ← connected
+  guard (restored.write?.isNone && restored.model.disconnected.isEmpty)
+  let restart ← step restored (.application (.submit fresh.machine.state 6 u "test_9" "x11:ab"))
+  let _ ← write restart 3 "GetNameOwner"
+
 private def notification (r : R) (src : Source) (member : String) : Option Unit := do
   let s ← resolved r src
   let denied ← (Pump.step s (.application (.check r.machine.state 6))).toOption
@@ -173,6 +227,7 @@ def suite : Suite where
     let c ← expect "checked notification addition" (notification r n "AddNotification").isSome
     let e ← expect "checked notification removal" (notification r d "RemoveNotification").isSome
     let f ← expect "forged owner, operation or serial" (forged r u).isSome
-    return a+b+c+e+f
+    let g ← expect "zero retries, partial suffix and late response after expiry" (partialLink r u).isSome
+    return a+b+c+e+f+g
 
 end Tests.Portal.Dispatch
