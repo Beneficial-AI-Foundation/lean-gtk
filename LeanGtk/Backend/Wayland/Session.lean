@@ -2210,5 +2210,343 @@ theorem finish_course {s t : Session lim} (ok : s.finish = .ok t) :
   let ⟨⟨ys,course,_⟩,clip⟩ := finish_quiet ok
   ⟨⟨ys,course⟩,clip⟩
 
+/-! ## Incoming clipboard descriptors -/
+
+/-- Byte offset of a clipboard receive operation in the display output.
+Pool allocation descriptors do not install clipboard readers. -/
+def receiveOffset : Operation → Option Nat
+  | .receive offset => some offset
+  | _ => none
+
+/-- Every incoming clipboard pipe requested in this output, in wire order. -/
+def receives (s : Session lim) : List Nat := s.operations.toList.filterMap receiveOffset
+
+variable {s t : Session lim}
+
+/-- Discovery has no incoming clipboard pipe. -/
+theorem start_receives {e : Wire.Endian} {w h : Nat} (ok : start lim e w h = .ok s) :
+    s.receives = [] := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+/-- Discard transient descriptors with the previous display output. -/
+theorem clear_receives (s : Session lim) : s.clear.receives = [] := rfl
+
+/-- Each accepted paste requests one new pipe at the current byte offset. -/
+theorem read_receives (ok : s.read = .ok (.done t)) :
+    t.receives = s.receives ++ [s.display.size] := by
+  obtain ⟨_,_,_,rfl⟩ := read_done ok
+  simp [receives,receiveOffset]
+
+/-- Offering a selection never requests an incoming pipe. -/
+theorem copy_receives {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t)) :
+    t.receives = s.receives := by
+  obtain ⟨_,_,_,_,_,_,rfl⟩ := copy_done ok
+  rfl
+
+private theorem install_receives {o : Seat.Output lim} (ok : s.install o = .ok t) :
+    t.receives = s.receives := by
+  simp only [install,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+private theorem bindSeat_receives (ok : s.bindSeat = .ok t) : t.receives = s.receives := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | exact install_receives ok
+
+private theorem bindCursor_receives (ok : s.bindCursor = .ok t) : t.receives = s.receives := by
+  simp only [bindCursor,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+private theorem unbindCursor_receives (ok : s.unbindCursor = .ok t) : t.receives = s.receives := by
+  simp only [unbindCursor,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+private theorem swapCursor_receives {g : Registry.Global} (ok : s.swapCursor g = .ok t) :
+    t.receives = s.receives := by
+  simp only [swapCursor,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    exact (bindCursor_receives ok).trans (unbindCursor_receives ‹_›)
+  · cases ok; rfl
+
+private theorem adopt_receives {o : DataDevice.Output lim} (ok : s.adopt o = .ok t) :
+    t.receives = s.receives := by
+  rw [append_ok ok]
+  rfl
+
+private theorem bindClipboard_receives (ok : s.bindClipboard = .ok t) :
+    t.receives = s.receives := by
+  simp only [bindClipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · repeat (split at ok <;> try contradiction)
+    exact (adopt_receives ok).trans (adopt_receives ‹_›)
+  · cases ok; rfl
+
+private theorem dropClipboard_receives (ok : s.dropClipboard = .ok t) :
+    t.receives = s.receives := by
+  simp only [dropClipboard,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact adopt_receives ok
+
+
+private theorem openWindow_receives {title app : String} (ok : s.openWindow title app = .ok t) :
+    t.receives = s.receives := by
+  simp only [openWindow,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i shm
+  split at ok <;> try contradiction
+  rename_i seat
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i shown
+  split at ok <;> try contradiction
+  rename_i bound
+  rw [bindClipboard_receives ok,bindCursor_receives bound,append_ok shown]
+  have h := bindSeat_receives seat
+  rw [append_ok shm] at h
+  exact h
+
+private theorem destroy_receives {p : Shm.Pool lim} (ok : s.destroy p = .ok t) :
+    t.receives = s.receives := by
+  simp only [destroy,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rw [append_ok ok]
+  simp [receives,receiveOffset]
+
+private theorem release_receives {f : Wire.Frame} (ok : s.release f = .ok t) :
+    t.receives = s.receives := by
+  simp only [release,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (have h := destroy_receives ok; exact h)
+
+private theorem external_receives {iface : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (ok : s.external iface f keymap = .ok t) : t.receives = s.receives := by
+  simp only [external,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | exact release_receives ok
+    | (obtain ⟨_,_,_,_,_,done,last⟩ := seatEvent_ok ok
+       rcases last with rfl | ⟨_,_,last⟩
+       · exact install_receives done
+       · exact (adopt_receives last).trans (install_receives done))
+
+/-- A compositor event, including seat replacement and implicit clipboard
+release on focus loss, preserves every outstanding receive offset. -/
+theorem receive_receives {title app : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (ok : s.receive title app f keymap = .ok t) : t.receives = s.receives := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok <;> try contradiction
+    exact adopt_receives ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i u sent
+  have initial : u.receives = s.receives := by rw [append_ok sent]; rfl
+  refine Eq.trans ?_ initial
+  split at ok
+  · exact openWindow_receives ok
+  · cases ok; rfl
+  · cases ok; rfl
+  · exact external_receives ok
+  · split at ok
+    · split at ok <;> try contradiction
+      rename_i seat
+      split at ok <;> try contradiction
+      rename_i cursor
+      rw [bindClipboard_receives ok,bindCursor_receives cursor,bindSeat_receives seat]
+    · cases ok; rfl
+  · split at ok
+    · split at ok
+      · split at ok <;> try contradiction
+        rename_i freed
+        split at ok <;> try contradiction
+        split at ok <;> try contradiction
+        rename_i done
+        split at ok <;> try contradiction
+        rename_i bound
+        rw [bindClipboard_receives ok,bindSeat_receives bound]
+        exact (install_receives done).trans (dropClipboard_receives freed)
+      · exact swapCursor_receives ok
+    · exact swapCursor_receives ok
+  · cases ok; rfl
+
+private theorem preparePool_receives {b : Shm.Binding} {w h : Nat}
+    (ok : s.preparePool b w h = .ok (some t)) : t.receives = s.receives := by
+  simp only [preparePool,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | (cases ok; done)
+    | (cases ok
+       rw [append_ok ‹_ = Except.ok t›]
+       simp [receives,List.filterMap_cons,receiveOffset] <;> exact destroy_receives ‹_›)
+
+/-- Neither changing a pool nor appending the writes of an upload asks
+for a clipboard pipe. A blocked flush preserves the same list. -/
+theorem flush_receives (ok : s.flush = .ok t) : t.receives = s.receives := by
+  simp only [flush,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | (rw [append_ok ok]
+       have prev := preparePool_receives ‹_›
+       refine Eq.trans ?_ prev
+       simp [receives,List.filterMap_map,List.filterMap_eq_nil_iff,receiveOffset])
+
+
+/-- A pointer shape consumes no incoming descriptor. -/
+theorem showPointer_receives (ok : s.showPointer = .ok t) : t.receives = s.receives := by
+  simp only [showPointer,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok]; rfl)
+
+/-- Window control messages preserve all receive offsets. -/
+theorem control_receives {action : Client.Control} (ok : s.control action = .ok t) :
+    t.receives = s.receives := by
+  simp only [control,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+/-- Enqueueing an image does not change transient operations. -/
+theorem enqueue_receives {g : Geometry} {image : Surface} {damage : Option IRect}
+    (ok : s.enqueue g image damage = .ok t) : t.receives = s.receives := by
+  simp only [enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok; rfl
+
+/-- Repeat timers do not issue clipboard reads in the session. -/
+theorem again_receives {now : Nat} (ok : s.again now = .ok t) : t.receives = s.receives := by
+  unfold receives
+  rw [(again_exact ok).2.2.2.1]
+
+private theorem leaveSeat_receives (ok : s.leaveSeat = .ok t) : t.receives = s.receives := by
+  simp only [leaveSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok]; rfl)
+
+private theorem dropPool_receives (ok : s.dropPool = .ok t) : t.receives = s.receives := by
+  simp only [dropPool,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | (cases ok; rfl) | exact destroy_receives ok
+
+private theorem closeShell_receives (ok : s.closeShell = .ok t) : t.receives = s.receives := by
+  simp only [closeShell,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok]; rfl)
+
+/-- Graceful shutdown may dispose an idle pool but neither drops nor
+creates the clipboard pipes requested earlier in the turn. -/
+theorem finish_receives (ok : s.finish = .ok t) : t.receives = s.receives := by
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i unbound _ _ freed _ _ left _ _ pool _ _ shell
+  cases ok
+  exact (closeShell_receives shell).trans <| (dropPool_receives pool).trans <|
+    (leaveSeat_receives left).trans <| (dropClipboard_receives freed).trans <|
+      unbindCursor_receives unbound
+
+
+/-- Replay the changes to incoming descriptors. A refusal leaves the
+output as it was. A clear starts the next display buffer. -/
+def Turn.offsets (acc : List Nat) (x : Turn lim) : List Nat :=
+  match x.cause with
+  | .clear => []
+  | .read =>
+    match x.before.read with
+    | .ok (.done _) => acc ++ [x.before.display.size]
+    | _ => acc
+  | _ => acc
+
+/-- Exact descriptor accounting for each session operation. -/
+theorem act_receives {c : Cause lim} (ok : s.act c = .ok t) :
+    t.receives = Turn.offsets s.receives ⟨s,c⟩ := by
+  cases c with
+  | frame => exact receive_receives ok
+  | clear | report | clock => cases ok; rfl
+  | again => exact again_receives ok
+  | showPointer => exact showPointer_receives ok
+  | control => exact control_receives ok
+  | enqueue => exact enqueue_receives ok
+  | flush => exact flush_receives ok
+  | copy =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => rfl
+    | done => exact copy_receives got
+  | read =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    simp only [Turn.offsets,got]
+    cases a with
+    | refused => rfl
+    | done => exact read_receives got
+
+/-- The entire receive list is reconstructed from the input session,
+successful reads and buffer clears. -/
+theorem Run.receives {xs : List (Turn lim)} (run : Run s xs t) :
+    t.receives = xs.foldl Turn.offsets s.receives := by
+  induction run with
+  | refl => rfl
+  | step _ _ ok ih => rw [act_receives ok,List.foldl_append,← ih]; rfl
+
+/-- Except for preexisting operations in the starting buffer, a retained
+offset comes from a concrete successful read after the last clear. -/
+theorem Run.receive_source {xs : List (Turn lim)} (run : Run s xs t)
+    {offset : Nat} (mem : offset ∈ t.receives) :
+    (offset ∈ s.receives ∧ ∀ x ∈ xs, x.cause ≠ .clear) ∨
+    ∃ pre u v post, xs = pre ++ ⟨u,.read⟩ :: post ∧ u.read = .ok (.done v) ∧
+      offset = u.display.size ∧ ∀ x ∈ post, x.cause ≠ .clear := by
+  induction run with
+  | refl => exact .inl ⟨mem,by simp⟩
+  | @step b d ys prior c ok ih =>
+    rw [act_receives ok] at mem
+    have change : c ≠ .clear ∧
+        (offset ∈ b.receives ∨ (c = .read ∧ (∃ v, b.read = .ok (.done v)) ∧ offset = b.display.size)) := by
+      cases c <;> simp [Turn.offsets] at mem ⊢
+      all_goals first
+        | exact mem
+        | (split at mem
+           · rcases List.mem_append.mp mem with old|one
+             · exact .inl old
+             · exact .inr ⟨⟨_,by assumption⟩,List.mem_singleton.mp one⟩
+           · exact .inl mem)
+    have keep (zs : List (Turn lim)) (still : ∀ x ∈ zs, x.cause ≠ .clear) (nc : c ≠ .clear) :
+        ∀ x ∈ zs ++ [⟨b,c⟩], x.cause ≠ .clear := by
+      intro x hx
+      rcases List.mem_append.mp hx with old | one
+      · exact still x old
+      · obtain rfl := List.mem_singleton.mp one
+        exact nc
+    rcases change with ⟨nc,old | ⟨rfl,⟨v,read⟩,eq⟩⟩
+    · rcases ih old with ⟨old,still⟩ | ⟨pre,u,v,post,rfl,read,eq,still⟩
+      · exact .inl ⟨old,keep _ still nc⟩
+      · exact .inr ⟨pre,u,v,post ++ [⟨b,c⟩],by simp,read,eq,keep _ still nc⟩
+    · exact .inr ⟨ys,b,v,[],rfl,read,eq,by simp⟩
+
+
+
 end Session
 end LeanGtk.Wayland
