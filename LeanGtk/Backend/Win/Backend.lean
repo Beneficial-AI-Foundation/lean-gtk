@@ -539,13 +539,32 @@ inductive Source (lim : Limits) : Operation μ ρ → RawEvent → Prop where
       Source lim (.step (.native (.window event))) (.window event)
   | ime (text : TextEvent) : Source lim (.write text) (.text text)
 
-/-- Commit clears the tail on shutdown and otherwise leaves it alone. -/
-theorem Committed.buffered (ok : Committed s rt out r) (prior : Buffered s) :
-    Buffered r.1 := by
+/-- Carry position-sensitive evidence for each remaining raw input. -/
+def Tail (s : State σ μ ε ρ lim) (P : RawEvent → Prop) : Prop :=
+  ∀ raw ∈ s.pending, P raw
+
+/-- The first window has no queued raw input. -/
+theorem Pristine.tail (h : Pristine s) (P : RawEvent → Prop) : Tail s P := by
+  intro raw mem
+  rw [h.2] at mem
+  cases mem
+
+/-- Extending a history can preserve earlier record positions. -/
+theorem Tail.map {P Q : RawEvent → Prop} (prior : Tail s P)
+    (f : ∀ raw, P raw → Q raw) : Tail s Q :=
+  fun raw h => f raw (prior raw h)
+
+/-- A commit cannot introduce new raw events. -/
+theorem Committed.tail {P : RawEvent → Prop} (ok : Committed s rt out r) (prior : Tail s P) :
+    Tail r.1 P := by
   simp only [Committed,commit,bind,Except.bind,pure,Except.pure,
     throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; first | exact prior | exact fun _ h => by cases h)
+
+/-- Commit clears the tail on shutdown and otherwise leaves it alone. -/
+theorem Committed.buffered (ok : Committed s rt out r) (prior : Buffered s) :
+    Buffered r.1 := ok.tail (P := Decoded lim) prior
 
 private theorem Accepted.events (a : Accepted s input staged e)
     (stored : Stored s last) (prior : Buffered s) :
@@ -637,6 +656,58 @@ same epoch as the clock records. -/
 theorem Configured.permission (cfg : Configured p mode epoch s) (sample : Instant) :
     s.permission sample = Mac.Transfer.clock s.runtime epoch sample := by
   rw [State.permission,cfg.2]
+
+private theorem Accepted.tail {P : RawEvent → Prop} (a : Accepted s input staged e)
+    (stored : Stored s last) (prior : Tail s P)
+    (window : ∀ event, P (.window event))
+    (record : ∀ bytes result, input = .display bytes →
+      Event.decode lim s.decoder bytes = .ok result → ∀ raw ∈ result.events, P raw) :
+    Tail staged P ∧ ∀ raw, e = .native raw → P raw := by
+  simp only [Accepted,accept,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at a
+  repeat' split at a
+  all_goals first | contradiction | cases a
+  all_goals first | refine ⟨prior,?_⟩ | skip
+  all_goals try (intro raw heq; cases heq)
+  · rename_i _ h
+    rw [stored.2.1] at h
+    unfold Runtime.continuation at h
+    repeat' split at h
+    all_goals cases h
+  · rename_i head rest h
+    refine ⟨fun x hx => prior x ?_,?_⟩
+    · rw [h]; exact List.mem_cons_of_mem _ hx
+    · intro x hx
+      cases hx
+      exact prior _ (by rw [h]; exact List.mem_cons_self)
+  · exact window _
+  · exact window _
+  · rename_i decoded _ _ _ _ _ _ _ _ events
+    have valid := record _ _ rfl decoded
+    rw [events] at valid
+    refine ⟨fun x hx => valid _ (List.mem_cons_of_mem _ hx),?_⟩
+    intro raw h
+    cases h
+    exact valid _ List.mem_cons_self
+  · exact window _
+  · exact window _
+  · rename_i bad _ _ _
+    exact (bad _ rfl).elim
+
+/-- Raw input may have arrived earlier, but an admitted key or pointer
+must be accounted for by the old tail or this very record. -/
+theorem Admitted.tail {P : RawEvent → Prop} {op : Operation μ ρ} (a : Admitted s op staged e)
+    (stored : Stored s last) (prior : Tail s P)
+    (window : ∀ event, P (.window event)) (text : ∀ t, P (.text t))
+    (record : ∀ bytes result, op = .step (.display bytes) →
+      Event.decode lim s.decoder bytes = .ok result → ∀ raw ∈ result.events, P raw) :
+    Tail staged P ∧ ∀ raw, e = .native raw → P raw := by
+  cases a with
+  | step accepted =>
+    exact accepted.tail stored prior window
+      (fun b result eq => record b result (congrArg Operation.step eq))
+  | write t => exact ⟨prior,fun _ h => by cases h; exact text t⟩
+  | resume | deliver | focus => exact ⟨prior,fun _ h => by cases h⟩
 
 end History
 end LeanGtk.Win.Backend
