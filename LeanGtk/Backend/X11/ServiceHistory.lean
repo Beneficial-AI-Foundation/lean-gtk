@@ -293,4 +293,178 @@ theorem portals_expired (link : bus.service = some service)
   rw [Portal.Dispatch.History.expired_first_byte run job request valid late] at permit
   contradiction
 
+/-! ## Ordered submission and retirement -/
+
+open DBus
+
+variable {i : Pump.Input (Update σ μ ε)} {next : Service β σ μ ε}
+  {item : Owner × Receipt μ ε} {err : Error}
+
+/-- A new grant starts with no receipts or inherited charges. -/
+theorem start_queue {config : Pump.Config β (Update σ μ ε) (Notice μ)} {uid : UInt32}
+    {hooks : Hooks β σ μ ε} (ok : start config uid t hooks = .ok b) :
+    b.hooks = hooks ∧ b.queue = #[] ∧ b.excess = none ∧ b.cost = 0 ∧
+      b.disconnect = config.disconnected ∧ Pump.start .default config uid = .ok b.pump := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i pump
+  cases ok
+  exact ⟨rfl,rfl,rfl,rfl,rfl,pump⟩
+
+/-- The successful service inputs in `XHost.serviceTurn`. A read that
+would block supplies no input. The entropy operation can only fill the
+entropy field of the already selected application update. -/
+inductive State.Scheduled (s : Loop.State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (r : Posix.Ready) (t : Instant) :
+    Pump.Input (Update σ μ ε) → Prop where
+  | application {u : Update σ μ ε} (entropy : ByteArray)
+      (work : s.work x out r t = .ok (.step (.application u))) :
+      s.Scheduled x out r t (.application {u with entropy := if u.needsToken then entropy else .empty})
+  | direct {i : Pump.Input (Update σ μ ε)} (work : s.work x out r t = .ok (.step i))
+      (other : ∀ u, i ≠ .application u) : s.Scheduled x out r t i
+  | written {bytes off : _} (n : Nat) (work : s.work x out r t = .ok (.write bytes off)) :
+      s.Scheduled x out r t (.written n)
+  | read {budget : Nat} (bytes : ByteArray) (work : s.work x out r t = .ok (.read budget)) :
+      s.Scheduled x out r t (if bytes.isEmpty then .eof else .read bytes)
+
+/-- The exact owner and receipt selected before any entropy was supplied,
+with the matching settled windows and relative time. -/
+theorem State.Scheduled.source (scheduled : s.Scheduled x out r t i) (link : s.service = some b)
+    (selected : supplied i = some item) :
+    b.Submits r t ∧ b.hooks.canStart b.pump.model = true ∧ b.queue[0]? = some item ∧
+    ∃ m u entropy, Settled x out m ∧ u = b.updateFor x m.state t ∧
+      s.work x out r t = .ok (.step (.application u)) ∧ u.source = some item ∧
+      i = .application {u with entropy := if u.needsToken then entropy else .empty} := by
+  cases scheduled with
+  | direct work other => cases i <;> first | contradiction | exact absurd rfl (other _)
+  | read bytes work => split at selected <;> contradiction
+  | written => contradiction
+  | @application u entropy work =>
+    obtain ⟨other,m,found,submit,settled,update⟩ := State.work_application_iff.mp work
+    cases Option.some.inj (found.symm.trans link)
+    obtain ⟨_,_,_,_,head,_⟩ := State.work_source link work
+    obtain ⟨can,first⟩ := (head item).mp selected
+    exact ⟨submit,can,first,m,u,entropy,settled,update,work,selected,rfl⟩
+
+/-- A failed connection is retired even when no notice fits. Repeated
+failure handling cannot emit the same rejection notices twice. -/
+theorem State.failed_once (s : Loop.State β σ μ ε ρ) (err later : Error) :
+    (s.failed err).service = none ∧ (s.failed err).failed later = s.failed err := by
+  have gone : (s.failed err).service = none := by
+    cases link : s.service with
+    | none => simp [State.failed,link]
+    | some b => exact (State.failed_queue (err := err) link).1
+  exact ⟨gone,by rw [State.failed,gone]⟩
+
+/-- Neither further transport results nor staging a disconnect nor the
+next display batch can recreate a lost grant. -/
+theorem State.retired (gone : s.service = none) (i : Pump.Input (Update σ μ ε))
+    (r : Posix.Ready) (t : Instant) (err : Error)
+    (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) :
+    s.work x out r t = .ok .idle ∧ s.permit x out t = false ∧
+    s.serviceStep i t = s ∧ s.failed err = s ∧ (s.next x out t).1.service = none ∧
+    ∀ n stop critical y, s.sent out n stop t critical = .ok y → y.service = none := by
+  refine ⟨by simp [State.work,gone,pure,Except.pure],by simp [State.permit,gone],
+    by simp [State.serviceStep,gone],by rw [State.failed,gone],(s.next_service x out t).trans gone,?_⟩
+  intro n stop critical y ok
+  have result := (State.sent_service ok).2.2
+  split at result <;> rw [result.1,gone] <;> rfl
+
+/-- Every surviving service has stepped the old pump successfully.
+Errors and disconnects do not secretly install a fresh service. -/
+theorem State.serviceStep_live (link : s.service = some b)
+    (live : (s.serviceStep i t).service = some next) :
+    ∃ o, Pump.step b.pump i = .ok o ∧ o.state.closed = false ∧
+      b.Kept next i o ∧ (s.serviceStep i t).notices = s.notices ++ o.messages.toList := by
+  cases State.serviceStep_result link i t with
+  | lost e _ result =>
+    rw [result,(s.failed_once e e).1] at live
+    contradiction
+  | closed _ _ gone _ =>
+    rw [gone] at live
+    contradiction
+  | active step openPump same kept notices =>
+    cases Option.some.inj (same.symm.trans live)
+    exact ⟨_,step,openPump,kept,notices⟩
+
+/-- Exact FIFO conservation. Only the receipt supplied to a successful
+pump application leaves the queue. No owner or payload can change and
+the same item cannot be removed twice from one occurrence. -/
+theorem State.serviceStep_queue (scheduled : s.Scheduled x out r t i)
+    (link : s.service = some b) (live : (s.serviceStep i t).service = some next) :
+    b.queue.toList = (supplied i).toList ++ next.queue.toList ∧
+    next.hooks = b.hooks ∧ next.disconnect = b.disconnect ∧ next.excess = b.excess ∧
+    next.cost = b.cost - ((supplied i).bind fun pair => b.hooks.capture pair.2).getD 0 ∧
+    ∃ o, Pump.step b.pump i = .ok o ∧ o.state = next.pump ∧ o.state.closed = false := by
+  obtain ⟨o,step,openPump,kept,_⟩ := State.serviceStep_live link live
+  refine ⟨?_,kept.hooks,kept.disconnect,kept.excess,?_,o,step,kept.pump.symm,openPump⟩
+  · rw [kept.queue]
+    cases chosen : supplied i with
+    | none => simp
+    | some pair =>
+      have head := (scheduled.source link chosen).2.2.1
+      have first : b.queue.toList.head? = some pair := by
+        rw [List.head?_eq_getElem?,Array.getElem?_toList,head]
+      obtain ⟨tail,eq⟩ := List.head?_eq_some_iff.mp first
+      simp [Array.toList_extract,List.extract,← Array.length_toList,eq]
+  · rw [kept.cost]
+    cases chosen : supplied i with
+    | none => simp
+    | some pair => simp [(scheduled.source link chosen).2.2.1]
+
+/-- Loss of the peer during a protected pending write stops immediately.
+The notice policy of `failed_queue` applies even for a partial packet. -/
+theorem State.protected_disconnect (link : s.service = some b)
+    (writing : b.pump.write?.isSome = true) (guarded : b.hooks.protectedWrite b.pump.model = true) :
+    s.serviceStep .eof t = s.failed (.protocol "D-Bus" "peer closed during dispatch") := by
+  simp [State.serviceStep,link,writing,guarded]
+
+/-- Successful transport progress, including a retained end-of-file
+while the pump drains, cannot charge or extract a receipt. -/
+theorem State.serviceStep_preserved (link : s.service = some b)
+    (live : (s.serviceStep i t).service = some next) (empty : supplied i = none) :
+    next.queue = b.queue ∧ next.cost = b.cost := by
+  obtain ⟨_,_,_,kept,_⟩ := State.serviceStep_live link live
+  simp [kept.queue,kept.cost,empty]
+
+/-- Consumption identifies a successful pump step on an update with the
+settled snapshot and the original queue head. Pump success need not
+mean acceptance of a requested operation or transmission of its bytes. -/
+theorem State.serviceStep_consumed (scheduled : s.Scheduled x out r t i)
+    (link : s.service = some b) (live : (s.serviceStep i t).service = some next) :
+    next.queue.size < b.queue.size ↔
+    ∃ m u item o, Settled x out m ∧ b.Submits r t ∧
+      b.hooks.canStart b.pump.model = true ∧
+      i = .application u ∧ u.windows = m.state ∧ u.now = t-x.epoch ∧ u.source = some item ∧
+      b.queue.toList = item :: next.queue.toList ∧
+      Pump.step b.pump (.application u) = .ok o ∧ o.state = next.pump := by
+  constructor
+  · intro smaller
+    cases selected : supplied i with
+    | none =>
+      rw [(State.serviceStep_preserved link live selected).1] at smaller
+      exact absurd smaller (Nat.lt_irrefl _)
+    | some pair =>
+      obtain ⟨submit,can,_,m,u,entropy,settled,update,_,same,eq⟩ := scheduled.source link selected
+      have fifo := (State.serviceStep_queue scheduled link live).1
+      rw [selected] at fifo
+      obtain ⟨o,step,_,kept,_⟩ := State.serviceStep_live link live
+      rw [eq] at step
+      let applied := {u with entropy := if u.needsToken then entropy else .empty}
+      exact ⟨m,applied,pair,o,settled,submit,can,eq,
+        by rw [show applied.windows = u.windows from rfl,update]; rfl,
+        by rw [show applied.now = u.now from rfl,update]; rfl,same,fifo,step,kept.pump.symm⟩
+  · rintro ⟨_,_,_,_,_,_,_,_,_,_,_,fifo,_⟩
+    have len := congrArg List.length fifo
+    simp only [Array.length_toList,List.length_cons] at len
+    rw [len]
+    exact Nat.lt_succ_self _
+
+/-- An over-budget queue retained for notices cannot submit even its
+first item. The error branch of the host retires this service. -/
+theorem State.excess_retired (link : s.service = some b) (over : b.excess = some err) :
+    s.work x out r t = .error err ∧ (s.failed err).service = none := by
+  exact ⟨by simp [State.work,link,over,bind,Except.bind,throw,throwThe,MonadExceptOf.throw],
+    (s.failed_once err err).1⟩
+
 end LeanGtk.Driver.Loop

@@ -797,5 +797,113 @@ theorem State.work_write_iff {bytes : ByteArray} {off : Nat} :
     simp only [work,bind,Except.bind,pure,Except.pure,link,cap,pending,deadline,more,write,
       loss,allowed,wr,pref,Bool.false_eq_true,Bool.true_and,ite_false,ite_true]
 
+/-! ## Service lifecycle and queue updates -/
+
+private theorem State.localInput_service (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).service = s.service := by
+  simp only [State.localInput,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+/-- Staging any next input leaves the service and its queued receipts
+intact. This includes selecting a queued notice or a disconnect. -/
+theorem State.next_service (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.service = s.service := by
+  have tally : (s.tally x).service = s.service := by
+    unfold State.tally
+    dsimp only
+    split <;> rfl
+  simp only [State.next,Id.run,pure]
+  repeat' split
+  all_goals first | exact tally | exact (State.localInput_service _ _).trans tally
+
+/-- On failure the original queue is retired in order. If the resulting
+notice batch cannot fit, keep only the old notices and expose the error. -/
+theorem State.failed_queue {b : Service β σ μ ε} {err : Error} (link : s.service = some b) :
+    let last := b.disconnect b.pump.model ++
+      b.queue.filterMap fun item => b.hooks.unserved item <|> b.hooks.rejected item.1
+    let count := last.size + s.notices.length
+    (s.failed err).service = none ∧
+      (if count ≤ Limits.default.eventQueue then
+        (s.failed err).notices = s.notices ++ last.toList ∧ (s.failed err).stats.busError = some err
+      else
+        (s.failed err).notices = s.notices ∧ (s.failed err).stats.busError = some
+          (.limitExceeded .eventQueue count Limits.default.eventQueue)) := by
+  simp only [State.failed,link,Service.rejected]
+  split <;> rename_i room <;> simp only [room,ite_true,ite_false] <;> exact ⟨trivial,trivial,trivial⟩
+
+/-- Input source as passed to the pump, before checking its provenance. -/
+def supplied : Pump.Input (Update σ μ ε) → Option (Owner × Receipt μ ε)
+  | .application u => u.source
+  | _ => none
+
+/-- Changes to the queue when the pump remains connected. The pump
+itself is the exact returned state, including pending output and offset. -/
+structure Service.Kept (b next : Service β σ μ ε) (i : Pump.Input (Update σ μ ε))
+    (o : Pump.Output β (Update σ μ ε) (Notice μ) .default) : Prop where
+  pump : next.pump = o.state
+  hooks : next.hooks = b.hooks
+  disconnect : next.disconnect = b.disconnect
+  excess : next.excess = b.excess
+  queue : next.queue = if (supplied i).isSome then b.queue.extract 1 b.queue.size else b.queue
+  cost : next.cost = if (supplied i).isSome then
+      b.cost - (b.queue[0]?.bind fun item => b.hooks.capture item.2).getD 0 else b.cost
+
+/-- All service outcomes. A pump failure or notice overflow uses the
+old service for failure handling. A graceful close uses the returned
+messages followed by the old queue's rejection notices. -/
+inductive State.ServiceResult (s : State β σ μ ε ρ) (b : Service β σ μ ε)
+    (i : Pump.Input (Update σ μ ε)) (next : State β σ μ ε ρ) : Prop where
+  | lost (e : Error) (reason :
+      (i = .eof ∧ b.pump.write?.isSome = true ∧ b.hooks.protectedWrite b.pump.model = true ∧
+        e = .protocol "D-Bus" "peer closed during dispatch") ∨
+      Pump.step b.pump i = .error e ∨
+      (∃ o, Pump.step b.pump i = .ok o ∧
+        let count := s.notices.length + (if o.state.closed then
+            o.messages ++ b.queue.filterMap fun item => b.hooks.unserved item <|> b.hooks.rejected item.1
+          else o.messages).size
+        count > Limits.default.eventQueue ∧
+        e = .limitExceeded .eventQueue count Limits.default.eventQueue))
+      (result : next = s.failed e) : State.ServiceResult s b i next
+  | closed {o} (step : Pump.step b.pump i = .ok o) (closed : o.state.closed = true)
+      (retired : next.service = none)
+      (notices : next.notices = s.notices ++ (o.messages ++
+        b.queue.filterMap fun item => b.hooks.unserved item <|> b.hooks.rejected item.1).toList) :
+      State.ServiceResult s b i next
+  | active {o service} (step : Pump.step b.pump i = .ok o) (live : o.state.closed = false)
+      (link : next.service = some service) (kept : Service.Kept b service i o)
+      (notices : next.notices = s.notices ++ o.messages.toList) : State.ServiceResult s b i next
+
+private theorem State.ServiceResult.branch {s y z : State β σ μ ε ρ}
+    {b : Service β σ μ ε} {i : Pump.Input (Update σ μ ε)} {q : Prop} [Decidable q]
+    (yes : q → s.ServiceResult b i y) (no : ¬q → s.ServiceResult b i z) :
+    s.ServiceResult b i (if q then y else z) := by
+  split <;> first | apply yes; assumption | apply no; assumption
+
+theorem State.serviceStep_result {b : Service β σ μ ε} (link : s.service = some b) (i : Pump.Input (Update σ μ ε))
+    (t : Instant) : State.ServiceResult s b i (s.serviceStep i t) := by
+  simp only [State.serviceStep,Id.run,pure,link]
+  apply ServiceResult.branch
+  · intro lost
+    simp only [Bool.and_eq_true] at lost
+    have eof : i = .eof := by cases i <;> simp_all
+    exact .lost _ (.inl ⟨eof,lost.1.2,lost.2,rfl⟩) rfl
+  intro _
+  cases step : Pump.step b.pump i with
+  | error err => exact .lost err (.inr (.inl step)) rfl
+  | ok o =>
+    dsimp only
+    apply ServiceResult.branch
+    · intro overflow
+      exact .lost _ (.inr (.inr ⟨o,step,overflow,rfl⟩)) rfl
+    intro _
+    cases closed : o.state.closed <;> simp only [ite_true,ite_false,Bool.false_eq_true]
+    · apply State.ServiceResult.active step closed rfl
+      · cases i <;> try exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
+        case application u _ =>
+          cases src : u.source.isSome <;> constructor <;> simp [supplied,src]
+      · rfl
+    · exact .closed step closed rfl rfl
+
 end Loop
 end LeanGtk.Driver
