@@ -329,6 +329,71 @@ theorem single_receipt_history : Spec.single_receipt_history := by
     run.receipt_history place (r := r) (by rw [position]; simp) request
   exact ⟨command,checked,origin,run.receipt_position place position request,live,mint⟩
 
+open Runtime.History in
+/-- C-0, C-1. Apply the exact suffix decision at the actual step. Lift
+the original mint over the added batch, keeping its timestamp unchanged. -/
+theorem single_retry_history : Spec.single_retry_history := by
+  intro σ μ ε ρ lim p cfg mode model initial s last entries i before after token op run legal queued
+  intro result history records cmd tail live
+  have next : Run p cfg mode model initial result.1 result.2 history := run.step legal rfl
+  have sync := (step_sync mode p s i last.retryCommands run.aligned.sync).2 token
+  have now : result.1.host.clock.now = inputNow s i := (step_actions mode p s i last.retryCommands).1
+  refine ⟨next,?_,?_,?_⟩
+  · have iff := next.accepts_iff_validated token
+    rw [now] at iff
+    exact sync.symm.trans iff
+  · intro t mint
+    have extended : ValidatedMint p history token t := by
+      apply next.mint_validated
+      unfold history
+      rw [List.flatMap_append]
+      exact mint.mint.append _
+    have iff := next.valid_until extended
+    rw [now] at iff
+    exact sync.symm.trans iff
+  · rcases retry_guarded mode p s i last before after token op queued with
+      waiting | ⟨l,r,h,pos,prior,command,rest,decision⟩
+    · exact .inl waiting
+    · refine .inr ⟨l,r,h,pos,prior,command,rest,?_,?_⟩
+      · intro denied
+        exact decision.trans (ite_eq_right denied)
+      · intro accepted
+        exact decision.trans (ite_eq_left accepted)
+
+/-- C-0, C-1. Invert the full clipboard fold before recovering the
+authorized command at its precise issuing budget. -/
+theorem headless_write_history : Spec.headless_write_history := by
+  intro σ μ ε ρ lim p cfg mode m text calls value
+  obtain ⟨es,⟨last,_,_,run,idle,pending,_⟩,clip⟩ := calls.history
+  obtain ⟨pre,e,post,l,r,h,t,pos,split,req,suffix,later⟩ :=
+    Headless.last_write (clip.symm.trans value)
+  exact ⟨es,last,pre,e,post,l,r,h,t,run,idle,pending,pos,split,req,suffix,later,
+    run.receipt_history pos (r := r) (by rw [split]; simp) req⟩
+
+/-- C-1. Exhaustion preserves the initialized prefix internally. -/
+theorem headless_exhaustion_history : Spec.headless_exhaustion_history := by
+  intro σ μ ε ρ lim p cfg mode err calls
+  exact calls.history
+
+open Runtime.History in
+/-- C-0, C-1. Initialization uses the empty ledger and the pump admits no
+native gestures. Decisions on malformed guarded payloads also fail closed. -/
+theorem single_initial_history : Spec.single_initial_history := by
+  intro σ μ ε ρ lim p cfg mode model initial result e
+  refine ⟨.start rfl,?_⟩
+  intro token op
+  have empty : (issueLedger (seed cfg model) (.pump : HostInput μ ρ)).accepts lim token = false :=
+    rfl
+  refine ⟨?_,fun _ mem => start_unprivileged (mode := mode) (p := p) (cfg := cfg)
+    (model := model) (initial := initial) rfl mem token op,?_⟩
+  · apply Bool.eq_false_iff.mpr
+    intro accepted
+    have hit := ((step_sync mode p (seed cfg model) .pump initial rfl).2 token).mp accepted
+    exact Bool.false_ne_true (empty.symm.trans hit)
+  · intro r mem cmd
+    rw [guarded_decision mode p (seed cfg model) .pump initial token op r mem cmd,empty]
+    rfl
+
 /-- C-0, C-1. Recover the exact operation through the embedded projection
 and retain the successful native extension of the call sequence. -/
 theorem embedded_handoff_history : Spec.embedded_handoff_history := by
