@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and scripts/gate.sh. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 60 — 6a (new), 8b.format (new), 8d.format (new), 1.exit (solo), one worker for 3c.first.x.write, .slot, .run and .test (wt, branch v60-x in ../worker-60-x), one for 3c.first.wl.write, .flush, .run and .test (wt, v60-wl), one for 6a.init, 6a.step, 6a.run and 6b (wt, v60-frames)
+Wave 60 — 6a (new), 8b.format (new), 8d.format (new), 1.exit (solo), one worker for 3c.first.x.write, .slot, .run and .test (wt, branch v60-x in ../worker-60-x), one for 3c.first.wl.write, .flush, .run and .test (wt, v60-wl), one for 6a.init, 6a.step, 6a.run and 6b (done, merged), then 6c, 6c.gate and 6c.press (wt, v60-gate)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -63,9 +63,9 @@ Hello frames without any clipboard conversion. Adding a new request constructor 
 | 1b.drop.test | Actual file handler, negative and positive XDND wire traces for advertisement, conversion and delivery. Verify guard removal fails | 1.audit | Tests/X11/Multi,Tests/X11/XdndPeer | wt | done (2026-12-28) |
 | 1b.review | Require explicit review of automatic backend work sites and classifier changes alongside packet or driver edits | 1.audit | scripts/test-capability-coverage.py,docs/safety.md | wt | done (2026-12-28) |
 | 1.c2 | Verify bounded retry of pinned elan installer following 503 on job 161950653715 and confirm subsequent installation | — | .github/workflows/ci.yml | solo | done (2026-12-28) |
-| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1.c2, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.test, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1b.observe, 1c.run, 1c.test, 1c.peer, 10a, 1.audit, 1b.paste, 1b.fields, 1b.cut, 1b.drop, 1b.drop.run, 1b.drop.test, 1b.review | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 1.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 1.c1, 1.c2, 1a, 1a.platform, 1a.test, 1c, 1b, 1b.test, 1b.auto, 1b.x, 1b.driver, 1b.init, 1b.step, 1b.run, 1b.observe, 1c.run, 1c.test, 1c.peer, 10a, 1.audit, 1b.paste, 1b.fields, 1b.cut, 1b.drop, 1b.drop.run, 1b.drop.test, 1b.review | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-29) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-29, evidence below; CI run 52506659097 of 003913c, wave 58, is green on Linux, macOS and Windows. The wording of the claim `hello.clipboard` waits for a human reader)
 
 ### Application capability exit evidence
 
@@ -287,17 +287,18 @@ toolkit publication and display acknowledgment disagree.
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 6a | Inventory every root and gate write, distinguish publication, submission, acknowledgment and physical display | — | docs/publications.md | new | done (2026-12-29) |
-| 6a.init | Witness last successful tree/layout/scale/session per lifetime at initialization, publish and close | 6a, 3a.run | App/History,App/Publication,App/Route,App/Host,App/Runtime,App/Windows | wt | doing (2026-12-29) |
-| 6a.step | Prove preservation or invalidation through failures, scroll, animation, scale rollback, local state, retries and incremental paths | 6a.init | App/Publication,App/Runtime,App/Route,App/Host,App/Windows | wt | doing (2026-12-29) |
-| 6a.run | Prove route_last_publication across reachable runs | 6a.step, 3a.x | Security/PresentedInput | new | doing (2026-12-29) |
-| 6b | Specialize hit_geometry and hit_topmost to fresh hits on witnessed tree | 6a.run | Security/PresentedInput | wt | doing (2026-12-29) |
+| 6a.init | Witness last successful tree/layout/scale/session per lifetime at initialization, publish and close | 6a, 3a.run | App/History,App/Publication,App/Route,App/Host,App/Runtime,App/Windows | wt | done (2026-12-29) |
+| 6a.step | Prove preservation or invalidation through failures, scroll, animation, scale rollback, local state, retries and incremental paths | 6a.init | App/Publication,App/Runtime,App/Route,App/Host,App/Windows | wt | done (2026-12-29) |
+| 6a.run | Prove route_last_publication across reachable runs | 6a.step, 3a.x | Security/PresentedInput | new | done (2026-12-29) |
+| 6b | Specialize hit_geometry and hit_topmost to fresh hits on witnessed tree | 6a.run | Security/PresentedInput | wt | done (2026-12-29) |
 | 6b.grab | Prove original grab continuity or cancellation across focus repair, modal transitions and out-of-bounds travel | 6a.run | App/Route,Security/PresentedInput | wt | todo |
-| 6c | Define expected samples independently from lifecycle, input and publications. Preserve samples on fast path/coalescing or force normal route | 6a.init | App/Host,App/Publication | wt | todo |
-| 6c.gate | Prove gate_from_presentations including resets | 6c, 6a.run | Security/PresentedInput | wt | todo |
-| 6c.press | Derive secure_press_reachable uninterrupted suffix from actual configuration | 6c.gate, 6b, 6b.grab | Security/PresentedInput | wt | todo |
+| 6c | Define expected samples independently from lifecycle, input and publications. Preserve samples on fast path/coalescing or force normal route | 6a.init | App/Host,App/Publication | wt | doing (2026-12-29) |
+| 6c.gate | Prove gate_from_presentations including resets | 6c, 6a.run | Security/PresentedInput | wt | doing (2026-12-29) |
+| 6c.press | Derive secure_press_reachable uninterrupted suffix from actual configuration | 6c.gate, 6b, 6b.grab | Security/PresentedInput | wt | doing (2026-12-29) |
 | 6c.test | Exercise all §6 acceptance traces and log acknowledgment discrepancies | 6c.press | Tests/Event/SecureAction,Tests/App/Route,Tests/App/Frames,Tests/App/WindowRuntime | wt | todo |
+| 6a.exists | Prove that a run which publishes a view exists. Today the tests show it and first_view_presented assumes it. Needs a success lemma for `collect` in Tree/Transaction, because the kernel cannot evaluate the hash map there | 6a.run | Tree/Transaction,App/Publication,Security/PresentedInput | wt | todo |
 | 6.native | Carry the results of 6a.run and 6c.gate to the native drivers: the pointer path of Wayland, the staged scale of macOS, Win32 and Wayland, and the reset of the gate after merged input on macOS (docs/publications.md) | 6a.run, 6c.press | Backend/Wayland/,Backend/Mac/,Backend/Win/ | wt | todo |
-| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6.native, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -613,6 +614,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * Build only in the verification worktree or isolated worker trees. No simultaneous Lake builds in one checkout. Run single-file checks against built imports.
 * X11 uses Windows even for Hello. Runtime.stepWith orders simultaneous delayed and periodic messages differently. Windows.Run.host alone cannot establish ledger or routing history.
 * Classify Receipt.request. A field paste creates a synthetic command and can enter Machine.clipboard outside the output records.
+* The witness of the screen is a replay of run entries: use `Presented.Replay` and `turn_presented`, `publication_presented`, `proceed_presented`. A stored window may have no last view, because its first view can fail. `docs/api-additions.tsv` is not sorted as a whole: append, never sort it.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.

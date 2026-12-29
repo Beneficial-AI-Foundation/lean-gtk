@@ -915,6 +915,9 @@ import LeanGtk.Spec.Stability.WindowBounds
 import LeanGtk.Proofs.Stability.WindowBounds
 import LeanGtk.Spec.Stability.X11SettingsReaders
 import LeanGtk.Proofs.Stability.X11SettingsReaders
+import LeanGtk.App.Publication
+import LeanGtk.Spec.Security.PresentedInput
+import LeanGtk.Proofs.Security.PresentedInput
 
 /-!
 # lean-gtk umbrella module
