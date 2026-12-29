@@ -122,10 +122,23 @@ def peerClosed (s : Loop.State β σ μ ε ρ) : Result Unit → Loop.State β �
   | .error e => diagnostic s e
   | .ok _ => s
 
-/-- An actual returned loop state with an unchanged optional service.
-The equality is erased. No field of the returned state is replaced. -/
+/-- Two loop states with the same optional service and the same messages for the program. -/
+structure Kept (s next : Loop.State β σ μ ε ρ) : Prop where
+  service : next.service = s.service
+  notices : next.notices = s.notices
+
+/-- One such step after another. -/
+theorem Kept.trans {a b c : Loop.State β σ μ ε ρ} (first : Kept a b) (rest : Kept b c) : Kept a c :=
+  ⟨rest.service.trans first.service,rest.notices.trans first.notices⟩
+
+/-- Closing a peer keeps both. -/
+theorem peerClosed_kept (s : Loop.State β σ μ ε ρ) (result : Result Unit) : Kept s (peerClosed s result) := by
+  cases result <;> exact ⟨rfl,rfl⟩
+
+/-- An actual returned loop state with an unchanged optional service and unchanged messages.
+The evidence is erased. No field of the returned state is replaced. -/
 abbrev Stable (s : Loop.State β σ μ ε ρ) :=
-  {next : Loop.State β σ μ ε ρ // next.service = s.service}
+  {next : Loop.State β σ μ ε ρ // Kept s next}
 
 private def closePeer (ops : Ops m φ μ ε ρ τ) (bus : φ) (s : State β σ μ ε ρ) :
     m {next : State β σ μ ε ρ // ∃ result, next = peerClosed s result} := do
@@ -231,21 +244,21 @@ private def inputTurn (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (b
     if let some (bytes,offset) := x.inputWrite? then
       if r.writable && (s.preferInputWrite || !read) then
         let n ← ops.write bus bytes offset
-        return ⟨{s with staged := some (.inputMethod (.written n)),preferInputWrite := false},rfl⟩
+        return ⟨{s with staged := some (.inputMethod (.written n)),preferInputWrite := false},⟨rfl,rfl⟩⟩
     if read then
-      let some bytes ← ops.read bus x.inputReadLimit | return ⟨s,rfl⟩
+      let some bytes ← ops.read bus x.inputReadLimit | return ⟨s,⟨rfl,rfl⟩⟩
       let event := if bytes.isEmpty then X11.InputMethod.Input.eof else .read bytes
-      return ⟨{s with staged := some (.inputMethod event),preferInputWrite := true},rfl⟩
+      return ⟨{s with staged := some (.inputMethod event),preferInputWrite := true},⟨rfl,rfl⟩⟩
     if incoming r && x.inputReadLimit == 0 then
-      return ⟨{s with staged := some (.inputMethod (.failed (.protocol "IBus" "input budget")))},rfl⟩
-    return ⟨s,rfl⟩
+      return ⟨{s with staged := some (.inputMethod (.failed (.protocol "IBus" "input budget")))},⟨rfl,rfl⟩⟩
+    return ⟨s,⟨rfl,rfl⟩⟩
   match result with
-  | .ok next => return next
-  | .error e => return ⟨{s with staged := some (.inputMethod (.failed e))},rfl⟩
+  | .ok next => return ⟨next.val,⟨next.property.service,next.property.notices⟩⟩
+  | .error e => return ⟨{s with staged := some (.inputMethod (.failed e))},⟨rfl,rfl⟩⟩
 
 private def readDisplay (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (socket : φ)
     (p : Loop.Plan) (r : Ready) {P : State β σ μ ε ρ → Prop}
-    (keep : ∀ next, next.service = s.service → P next) : m {next // P next} := do
+    (keep : ∀ next, Kept s next → P next) : m {next // P next} := do
   if incoming r then
     if p.writing && p.readLimit == 0 && !r.writable then
       return ← ops.checked (.error (.protocol "X11" "display input budget"))
@@ -253,8 +266,8 @@ private def readDisplay (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) 
       if let some b ← ops.read socket p.readLimit then
         if p.writing && b.isEmpty then
           return ← ops.checked (.error (.protocol "X11" "display closed during upload"))
-        return ⟨{s with lost := b.isEmpty,buf := s.buf ++ b},keep _ rfl⟩
-  return ⟨s,keep _ rfl⟩
+        return ⟨{s with lost := b.isEmpty,buf := s.buf ++ b},keep _ ⟨rfl,rfl⟩⟩
+  return ⟨s,keep _ ⟨rfl,rfl⟩⟩
 
 /- The two waits, with the wake-up kept in the state if the host has a bell. -/
 private def wait (ops : Ops m φ μ ε ρ τ) (a : φ) (writing : Bool) (ns : Option Duration) :
@@ -274,10 +287,9 @@ turn. The intermediate state includes any newly heard wake-up. A display
 read can change the buffer after service processing. -/
 inductive Exchanged (s : Loop.State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) (next : Loop.State β σ μ ε ρ) : Prop where
-  | stable (kept : next.service = s.service)
+  | stable (kept : Kept s next)
   | call (before : Loop.State β σ μ ε ρ) (ready : Ready) (after : Loop.State β σ μ ε ρ)
-      (same : before.service = s.service) (step : Serviced before ready x out after)
-      (kept : next.service = after.service)
+      (same : Kept s before) (step : Serviced before ready x out after) (kept : Kept after next)
 
 private def exchange (ops : Ops m φ μ ε ρ τ) (initial : State β σ μ ε ρ) (socket : φ)
     (peer : Option φ) (x : Display σ μ ε ρ) (out : Output μ ε) (jobs : Bool) :
@@ -288,7 +300,7 @@ private def exchange (ops : Ops m φ μ ε ρ τ) (initial : State β σ μ ε �
   let input := s.inputOpen && !x.inputRetired && !x.critical && !out.more &&
     s.off == out.display.size && s.staged.isNone && (x.inputReadLimit > 0 || x.inputWrite?.isSome)
   let s := if input then s else {s with inputReady := none}
-  have same : s.service = initial.service := by unfold s; split <;> rfl
+  have same : Kept initial s := by unfold s; split <;> exact ⟨rfl,rfl⟩
   let p := s.plan x out jobs (← ops.clock)
   if let some bus := peer then
     if p.bus then
@@ -298,11 +310,11 @@ private def exchange (ops : Ops m φ μ ε ρ τ) (initial : State β σ μ ε �
         else waitPair ops socket bus p.writing p.busWriting p.waitNs
       let next ← serviceTurn ops (s.hear woken) bus service x out
       return ← readDisplay ops next.val socket p display
-        fun _ kept => .call (s.hear woken) service next.val same next.property kept
+        fun _ kept => .call (s.hear woken) service next.val ⟨same.service,same.notices⟩ next.property kept
     if input then
       if let some ready := s.inputReady then
         let next ← inputTurn ops s bus x ready
-        return ⟨next.val,.stable (next.property.trans same)⟩
+        return ⟨next.val,.stable (same.trans next.property)⟩
       -- During key backpressure the X socket may remain readable indefinitely.
       -- Only wait for the IME or the deadline that releases the held key.
       let polled ← ops.attempt <| if x.inputWaiting then do
@@ -310,16 +322,16 @@ private def exchange (ops : Ops m φ μ ε ρ τ) (initial : State β σ μ ε �
           pure ((Ready.decode 0,ready),woken)
         else waitPair ops socket bus false x.inputWrite?.isSome p.waitNs
       let .ok ((display,ready),woken) := polled
-        | return ⟨{s with inputReady := some (polled.map (·.1.2))},.stable same⟩
+        | return ⟨{s with inputReady := some (polled.map (·.1.2))},.stable ⟨same.service,same.notices⟩⟩
       let s := s.hear woken
       let next : Stable s ← readDisplay ops s socket p display fun _ eq => eq
       let localWork := !next.val.buf.isEmpty || !s.replies.isEmpty
       if (incoming ready || ready.writable) && (x.inputWaiting || !localWork || s.preferInput) then
-        return ⟨{next.val with inputReady := some (.ok ready)},.stable (next.property.trans same)⟩
-      return ⟨{next.val with preferInput := true},.stable (next.property.trans same)⟩
+        return ⟨{next.val with inputReady := some (.ok ready)},.stable (.trans ⟨same.service,same.notices⟩ ⟨next.property.service,next.property.notices⟩)⟩
+      return ⟨{next.val with preferInput := true},.stable (.trans ⟨same.service,same.notices⟩ ⟨next.property.service,next.property.notices⟩)⟩
   if p.readLimit == 0 && !p.writing && p.waitNs == some 0 then return ⟨s,.stable same⟩
   let (ready,woken) ← wait ops socket p.writing p.waitNs
-  readDisplay ops (s.hear woken) socket p ready fun _ kept => .stable (kept.trans same)
+  readDisplay ops (s.hear woken) socket p ready fun _ kept => .stable (same.trans ⟨kept.service,kept.notices⟩)
 
 private def issue (ops : Ops m φ μ ε ρ τ) (cmd : Jobs.Command Owner μ ε) : m Unit := do
   let work ← ops.checked ((← ops.get).issue cmd id)
@@ -357,13 +369,13 @@ def refusals (outputs : List (Windows.Output μ ε)) : List Error :=
 
 private def replies (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (x : Display σ μ ε ρ)
     (out : Output μ ε) : m (Stable s) := do
-  if !s.checkJobs x out || !s.replies.isEmpty then return ⟨s,rfl⟩
+  if !s.checkJobs x out || !s.replies.isEmpty then return ⟨s,⟨rfl,rfl⟩⟩
   let jobs ← ops.get
   let ask := s.rung || (ops.bell.isNone && ops.jobs.arrived.isSome)
   let (jobs,loop) ← if ask then do
       let (jobs,more) ← Jobs.perform ops.jobs (jobs.arrive Prod.mk)
-      pure (jobs,(⟨s.asked more,rfl⟩ : Stable s))
-    else pure (jobs,(⟨s,rfl⟩ : Stable s))
+      pure (jobs,(⟨s.asked more,⟨rfl,rfl⟩⟩ : Stable s))
+    else pure (jobs,(⟨s,⟨rfl,rfl⟩⟩ : Stable s))
   let jobs ← if jobs.pending then pure jobs else Jobs.perform ops.jobs (jobs.probe id)
   ops.save jobs
   let some (reply,rest) := jobs.pop | return loop
@@ -371,7 +383,7 @@ private def replies (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (x :
   let input := match reply with
     | .effect o i response => response.elim (X11.Multi.Input.acknowledge o i) (.effectDone o i)
     | .task o i msg => .taskDone o i msg
-  return ⟨{loop.val with replies := [input]},loop.property⟩
+  return ⟨{loop.val with replies := [input]},⟨loop.property.service,loop.property.notices⟩⟩
 
 /-- The commands of these outputs that have no effect, if a service takes those that `served` names. -/
 def unserved (served : Commands.Receipt μ ε → Bool) (outputs : List (Windows.Output μ ε)) : List Error :=
@@ -463,7 +475,7 @@ inductive Batch.Returned (stop : Option Duration) (b : Batch β σ μ ε ρ) :
       (exchange : Exchanged sent b.display b.out ready) : Batch.Returned stop b (keep ready)
   | step {n time sent reports advance prepared ready clock next : _} (wrote : b.Wrote n)
       (write : b.write n stop time = .ok (.complete sent reports (.inr advance)))
-      (stable : prepared.service = sent.service)
+      (stable : Kept sent prepared)
       (exchange : Exchanged prepared b.display b.out ready)
       (go : advance ready clock = .ok next) : Batch.Returned stop b next
   /-- The permit was denied at the first byte of a claim. Nothing was sent, and the transfer goes
@@ -495,22 +507,27 @@ private def certified {α : Type} : (result : Result α) → Result {v // result
   | .error e => .error e
   | .ok v => .ok ⟨v,rfl⟩
 
-/- Send the next piece of a batch. A handover that fails on this side is sent as an ordinary
-packet. The server then refuses it, and the backend goes on without shared memory. -/
-private def submit (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
-    (out : Output μ ε) (off : Nat) : m (Nat × List (UInt32 × Memory m φ)) := do
-  if out.attach.isEmpty && out.claim.isNone then return (← ops.write socket out.display off,memory)
-  let (stop,block) := out.piece off
-  let bytes := out.display.extract off stop
-  let some block := block | return (← ops.write socket bytes 0,memory)
-  let some reserve := ops.reserve | return (← ops.write socket bytes 0,memory)
+/-- Give these bytes to the writer without a check, from `start` on. The descriptor of a new segment goes
+with the first byte. A handover that fails on this side is sent as an ordinary packet. The server then
+refuses it, and the backend goes on without shared memory. -/
+def offered (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
+    (bytes : ByteArray) (start : Nat) (block : Option X11.Shm.Block) :
+    m (Nat × List (UInt32 × Memory m φ)) := do
+  let some block := block | return (← ops.write socket bytes start,memory)
+  let some reserve := ops.reserve | return (← ops.write socket bytes start,memory)
   let made ← match memory.lookup block.segment with
     | some x => pure (.ok x)
     | none => ops.attempt (reserve block.size)
-  let .ok x := made | return (← ops.write socket bytes 0,memory)
+  let .ok x := made | return (← ops.write socket bytes start,memory)
   match ← ops.attempt (x.attach socket bytes) with
   | .ok n => return (n,(block.segment,x) :: memory.filter (·.1 != block.segment))
-  | .error _ => return (← ops.write socket bytes 0,memory)
+  | .error _ => return (← ops.write socket bytes start,memory)
+
+/-- The display write of the loop without a check. The writer gets only what `Output.offer` names. -/
+def displayCall (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
+    (out : Output μ ε) (off : Nat) : m (Nat × List (UInt32 × Memory m φ)) :=
+  let (bytes,start) := out.offer off
+  offered ops socket memory bytes start (out.piece off).2
 
 /- Send the next piece, with a check at the first byte of a claim. A write before the claim that
 reports more than it was given ends the run. -/
@@ -519,11 +536,11 @@ private def transmit (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (
   if inside : b.loop.off < b.out.display.size then
     match mark : b.out.claim with
     | none =>
-      let (n,memory) ← submit ops socket memory b.out b.loop.off
+      let (n,memory) ← displayCall ops socket memory b.out b.loop.off
       return (.count n (.plain mark),memory)
     | some f =>
       if outside : b.loop.off < f.offset then
-        let (n,memory) ← submit ops socket memory b.out b.loop.off
+        let (n,memory) ← displayCall ops socket memory b.out b.loop.off
         if stop : b.loop.off + n ≤ f.offset then
           return (.count n (.before mark outside stop),memory)
         else ops.checked (.error (.protocol "X11" "display write passed its end"))
@@ -564,20 +581,20 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
     let ready ← exchange ops sent socket peer x out false
     return .inr ⟨keep ready.val,memory,.more history (.short wrote write ready.property)⟩
   | ⟨.complete sent reports finish,write⟩ =>
-    let mut prepared : Stable sent := ⟨sent,rfl⟩
+    let mut prepared : Stable sent := ⟨sent,⟨rfl,rfl⟩⟩
     let memory := if out.released.isEmpty then memory
       else memory.filter fun x => !out.released.contains x.1
     if !out.fills.isEmpty then
-      prepared := ⟨{prepared.val with filled := some (← copies ops memory out.fills.toList)},prepared.property⟩
+      prepared := ⟨{prepared.val with filled := some (← copies ops memory out.fills.toList)},⟨prepared.property.service,prepared.property.notices⟩⟩
     if prepared.val.inputOpen && x.inputRetired && !x.critical then
-      prepared := ⟨{prepared.val with inputReady := none,inputOpen := false},prepared.property⟩
-      if let some e := x.inputError then prepared := ⟨diagnostic prepared.val e,prepared.property⟩
+      prepared := ⟨{prepared.val with inputReady := none,inputOpen := false},⟨prepared.property.service,prepared.property.notices⟩⟩
+      if let some e := x.inputError then prepared := ⟨diagnostic prepared.val e,⟨prepared.property.service,prepared.property.notices⟩⟩
       if let some bus := peer then
         let closed ← closePeer ops bus prepared.val
         prepared := ⟨closed.val,by
           obtain ⟨result,eq⟩ := closed.property
           rw [eq]
-          cases result <;> exact prepared.property⟩
+          exact prepared.property.trans (peerClosed_kept _ _)⟩
     commands ops reports
     let s := prepared.val
     let s := {s with stats := s.stats.refuse (unserved s.serves reports ++ out.refused)}
@@ -595,7 +612,7 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
       let clock ← ops.clock
       let next ← ops.checked (certified (advance ready.val clock))
       return .inr ⟨next.val,memory,.more history
-        (.step wrote completed (staged.property.trans prepared.property) ready.property next.property)⟩
+        (.step wrote completed (prepared.property.trans ⟨staged.property.service,staged.property.notices⟩) ready.property next.property)⟩
 
 /-- Select the transport before starting the application. Only the IBus
 grant falls back to display-only startup on a connection error. Shared memory needs both

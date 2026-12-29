@@ -1095,4 +1095,34 @@ theorem Reached.traced {f : ClaimFrame} {sample : Instant} {log : Log}
   rw [none] at accepted'
   contradiction
 
+/-! ## The command in the slot (review/PLAN.md §3c) -/
+
+/-- While a command waits, the wire has the window, the number and the text of the receipt in the slot,
+and the history of the scoped budgets has the budget that took this command from the queue. -/
+theorem Reached.scoped_names {loop : Loop.State β σ μ ε ρ} {cfg : X11.Backend.Config μ .default}
+    {name data : ByteArray} {now : Instant} {s : X11.Multi.State σ μ ε ρ .default}
+    {out : X11.Multi.Output μ ε} {shared paced latched : Bool}
+    (path : Reached stop ⟨loop,((s.share shared).pace paced).latch latched,out⟩ b)
+    (ok : X11.Multi.startScoped k.profile k.config k.program cfg name data k.mode now = .ok (s,out))
+    (waiting : b.display.awaiting = true) {wire : X11.MultiSession.State .default} {x}
+    (session : b.display.session = some wire) (occupied : wire.selections.occupant? = some x) :
+    ∃ entries settings rt o r,
+      Trail k.profile k.program settings k.config k.mode rt entries ∧ b.display.runtime = some rt ∧
+      rt.clipboard = some (o,r) ∧ X11.Multi.ClaimSlot.Names o r b.display.selectionTag x ∧
+      ∀ payload, x.2.2.2 = some payload → ∃ token text, payload.bytes = Utf8.encode text ∧
+        r.request = .privileged token (.clipboardWrite text) ∧
+        Issued k.profile k.program settings k.mode entries o r token text := by
+  obtain ⟨start,quiet,none_,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  obtain ⟨done,inputs,driven⟩ := path.driven
+  obtain ⟨entries,kept,_⟩ := X11.Multi.ScopedTrail.turns start
+    (entries := []) ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩
+    (driven.turns (X11.Multi.startScoped_reports ok))
+  rw [List.nil_append] at kept
+  obtain ⟨o,r,slot,names⟩ := (path.scoped_tracked start quiet none_).slot.names waiting session occupied
+  obtain ⟨rt,runtime,full⟩ := Option.bind_eq_some_iff.mp slot
+  obtain ⟨settings,run⟩ := kept.ran rt runtime
+  refine ⟨entries,settings,rt,o,r,run,runtime,full,names,fun payload eq => ?_⟩
+  obtain ⟨token,text,request,_,bytes⟩ := names.claim payload eq
+  exact ⟨token,text,bytes,request,run.issued full request⟩
+
 end LeanGtk.Driver.XHost.Batch

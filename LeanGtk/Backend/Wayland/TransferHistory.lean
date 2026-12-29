@@ -830,8 +830,8 @@ def GrantPath (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
 private theorem ordinary_grants (flow : GrantStep s.copyGrant s.session none s.reader s.waiting t out) :
     GrantPath s t out := by
   rcases flow.2 with ⟨_,_,e,same,g,_⟩ | ⟨_,_,_,_,_,_,served,same,g,empty⟩
-  · exact .inl ⟨e,same,g⟩
-  · exact .inr ⟨_,_,_,_,served,same,g,empty⟩
+  · exact .inl ⟨e,copied_quiet same,g⟩
+  · exact .inr ⟨_,_,_,_,served,copied_quiet same,g,empty⟩
 
 /-- All public calls including malformed replies and a late reply with no
 reader preserve the incoming approval until service. -/
@@ -1751,5 +1751,109 @@ theorem Execution.claims_display (run : Execution p cfg mode startTime calls (.o
     rcases Call.claim_path ok with empty | ⟨_,_,_,_,served⟩
     · simp [empty]
     · exact served.claims_display
+
+/-! ## Every selection request has its mark (review/PLAN.md §3c) -/
+
+/-- A part of a turn without a copy makes no selection request. -/
+theorem Copied.unselected {u v : Session lim} (h : Copied u v []) :
+    ∃ ys, Session.Course u.desk ys v.desk ∧ Session.selections ys = 0 := by
+  obtain ⟨xs,w,run,none_,last⟩ := h
+  obtain ⟨ys,course,sub⟩ := Session.run_copies run
+  have quiet := List.sublist_nil.mp (sub.trans none_)
+  rcases last with rfl | last
+  · exact ⟨ys,course,course.quiet_selections quiet⟩
+  · obtain ⟨⟨zs,more,still⟩,_⟩ := Session.finish_quiet last
+    refine ⟨_,course.trans more,?_⟩
+    rw [Session.selections_append,course.quiet_selections quiet,more.quiet_selections still]
+
+/-- The service of a report makes as many selection requests as it marks. -/
+theorem service_selections (live : Available s rt) (u : Session lim)
+    (rs : List (Commands.Receipt μ ε)) :
+    ∃ ys, Session.Course u.desk ys (service s rt u rs).session.desk ∧
+      Session.selections ys = (serviceClaims s rt u rs).length := by
+  have all : ∀ n (rs : List (Commands.Receipt μ ε)), rs.length = n →
+      ∃ ys, Session.Course u.desk ys (service s rt u rs).session.desk ∧
+        Session.selections ys = (serviceClaims s rt u rs).length := by
+    intro n
+    induction n with
+    | zero =>
+      intro rs empty
+      cases List.length_eq_zero_iff.mp empty
+      obtain ⟨xs,run,quiet⟩ := service_start s rt u
+      rw [serviceClaims_start live]
+      exact Copied.unselected ⟨xs,_,run,quiet ▸ .refl _,.inl rfl⟩
+    | succ n ih =>
+      intro rs size
+      obtain ⟨before,r,rfl⟩ : ∃ before r, rs = before ++ [r] :=
+        ⟨rs.dropLast,rs.getLast (by intro e; simp [e] at size),(List.dropLast_concat_getLast _).symm⟩
+      obtain ⟨ys,course,same⟩ := ih before (by simpa using size)
+      rw [service_snoc live,serviceClaims_snoc live,List.length_append]
+      cases sent : (service s rt u before).sent (sampled rt) r with
+      | none =>
+        obtain ⟨xs,run,quiet⟩ := Service.session_path (sampled rt) (service s rt u before) r
+        rw [sent] at quiet
+        obtain ⟨zs,more,zero⟩ := Copied.unselected ⟨xs,_,run,quiet ▸ .refl _,.inl rfl⟩
+        refine ⟨_,course.trans more,?_⟩
+        unfold sampled at sent
+        rw [Session.selections_append,zero,same]
+        simp [Service.claim,sent]
+      | some payload =>
+        obtain ⟨_,_,v,ok,changed⟩ := Service.sent_ok sent
+        obtain ⟨zs,more,one⟩ := Session.copy_selections ok
+        refine ⟨ys ++ zs,?_,?_⟩
+        · unfold sampled at changed
+          rw [changed]
+          exact course.trans more
+        · unfold sampled at sent
+          rw [Session.selections_append,one,same]
+          cases mark : ((service s rt u before).session.copyLocated payload).2 <;>
+            simp [Service.claim,sent,mark,Nat.add_comm]
+  exact all _ rs rfl
+
+/-- From the session before the service to the end of the turn. -/
+theorem Served.selections (served : Served s rt host u t out) :
+    ∃ ys, Session.Course u.desk ys t.session.desk ∧ Session.selections ys = t.claims.length := by
+  obtain ⟨zs,more,zero⟩ := Copied.unselected served.result.2.2.2.2.2
+  rw [served.claims]
+  by_cases live : Available s rt
+  · obtain ⟨ys,course,same⟩ := service_selections live u host.records
+    exact ⟨_,course.trans more,by rw [Session.selections_append,zero,same]; rfl⟩
+  · have same : (service s rt u host.records).session = u := by
+      cases enabled : s.cfg.clipboard with
+      | false => rw [service_disabled enabled]
+      | true =>
+        cases ended : stopped s rt with
+        | false => exact absurd (Available.of_active enabled ended) live
+        | true => rw [service_retired enabled ended]
+    rw [same] at more
+    rw [serviceClaims_disabled live]
+    exact ⟨zs,more,zero⟩
+
+/-- A call of the backend makes as many selection requests as its output has marks. -/
+theorem Call.selections {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) :
+    ∃ ys, Session.Course s.session.desk ys t.session.desk ∧
+      Session.selections ys = t.claims.length := by
+  have joined {stage rt host u} (first : Copied s.session u [])
+      (served : Served stage rt host u t out) : ∃ ys, Session.Course s.session.desk ys t.session.desk ∧
+        Session.selections ys = t.claims.length := by
+    obtain ⟨xs,course,zero⟩ := Copied.unselected first
+    obtain ⟨ys,more,same⟩ := served.selections
+    exact ⟨_,course.trans more,by rw [Session.selections_append,zero,same,Nat.zero_add]⟩
+  have ordinary (h : GrantStep s.copyGrant s.session none s.reader s.waiting t out) :
+      ∃ ys, Session.Course s.session.desk ys t.session.desk ∧
+        Session.selections ys = t.claims.length := by
+    rcases h.2 with ⟨_,_,_,quiet,_,empty⟩ | ⟨_,_,_,_,_,_,served,first,_⟩
+    · rw [empty]; exact Copied.unselected quiet
+    · exact joined first served
+  cases op with
+  | step _ => exact ordinary (step_grant ok)
+  | keymap _ => exact ordinary (keymap_grant ok)
+  | served => exact ordinary (served_grant ok)
+  | denied _ => exact ordinary (denied_grant ok)
+  | repeated _ => exact ordinary (repeated_grant ok)
+  | pasted _ =>
+    rcases (pasted_claims ok).2 with ⟨_,quiet,_,empty,_⟩ | ⟨_,_,_,served,first,_⟩
+    · rw [empty]; exact Copied.unselected quiet
+    · exact joined first served
 
 end LeanGtk.Wayland.Backend.History

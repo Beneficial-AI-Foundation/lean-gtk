@@ -605,4 +605,88 @@ theorem State.claims_delivered {s : State lim} {n d} :
          · first | exact Or.inl a | contradiction
          contradiction)
 
+/-! ## No batch takes a selection (review/PLAN.md §3c) -/
+
+private theorem planned {s : State lim} {op : WindowRequest} (mem : Op.window op ∈ plan s) :
+    (Sequence.Operation.window op).claims = false := by
+  unfold plan at mem
+  split at mem
+  all_goals
+    simp only [mask,List.mem_append,List.mem_cons,List.mem_map,Option.mem_toList,Option.map_eq_some_iff,
+      Option.bind_eq_some_iff,List.not_mem_nil,or_false,false_or,reduceCtorEq,Op.window.injEq] at mem
+  all_goals first
+    | (subst mem; rfl)
+    | (obtain ⟨_,_,rfl⟩ := mem; rfl; done)
+    | (rcases mem with ⟨_,_,rfl⟩ | rfl <;> rfl; done)
+    | (rcases mem with ⟨_,_,_,_,rfl⟩ | rfl <;> rfl)
+
+private theorem server_plain {q : Sequence.State} {caps grab sent}
+    (ok : server q lim caps grab = .ok sent) : Sequence.Plain sent.bytes := by
+  simp only [server,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i encoded _ _
+    cases ok
+    exact .encoded encoded (by cases grab <;> decide)
+
+private theorem run_plain {jobs : List Op} {a b : Acc lim}
+    {f : Op → Acc lim → Result (ForInStep (Acc lim))} (ok : forIn jobs a f = .ok b)
+    (begin : Sequence.Unclaiming a.2.2)
+    (step : ∀ job ∈ jobs, ∀ x y, f job x = .ok y → ∃ z, y = .yield z ∧
+      (Sequence.Unclaiming x.2.2 → Sequence.Unclaiming z.2.2)) : Sequence.Unclaiming b.2.2 := by
+  induction jobs generalizing a with
+  | nil => rw [List.forIn_nil] at ok; cases ok; exact begin
+  | cons job jobs ih =>
+    rw [List.forIn_cons] at ok
+    cases run : f job a with
+    | error e => simp [run,bind,Except.bind] at ok
+    | ok y =>
+      obtain ⟨c,rfl,more⟩ := step job (.head _) a y run
+      simp only [run,bind,Except.bind] at ok
+      exact ih ok (more begin) fun job mem => step job (.tail _ mem)
+
+/-- Every batch of the watch is whole requests, and none of them sets the owner of a selection. -/
+theorem State.poll_unclaiming {s : State lim} {q : Sequence.State} {caps w}
+    (poll : s.poll q caps = .ok (some w)) : Sequence.Unclaiming w.bytes := by
+  simp only [State.poll,pure,Except.pure] at poll
+  split at poll <;> try solve | cases poll
+  split at poll <;> try solve | cases poll
+  generalize (if s.phase matches .discover .. | .attributes .. then 1 else 0) = reserve at poll
+  split at poll
+  · simp only [bind,Except.bind] at poll
+    repeat' split at poll <;> try solve | cases poll | contradiction
+    cases poll
+    rename_i sent issued
+    exact (Sequence.State.issue_plain issued rfl).alone
+  simp only [bind,Except.bind] at poll
+  split at poll <;> try solve | cases poll | contradiction
+  rename_i result run
+  obtain ⟨t,state,bytes⟩ := result
+  have progress : Sequence.Unclaiming bytes := by
+    refine run_plain run .none ?_
+    intro job mem x y updated
+    obtain ⟨u,watch,data⟩ := x
+    cases job with
+    | server grab =>
+      dsimp only at updated
+      split at updated <;> try contradiction
+      rename_i sent issued
+      cases updated
+      exact ⟨_,rfl,fun h => h.more (server_plain issued)⟩
+    | window op =>
+      dsimp only at updated
+      split at updated <;> try contradiction
+      rename_i result issued
+      cases result with
+      | none => contradiction
+      | some sent =>
+        have plain := Sequence.State.issue_plain issued (planned mem)
+        dsimp only at updated
+        repeat' split at updated <;> try contradiction
+        all_goals cases updated
+        all_goals exact ⟨_,rfl,fun h => h.more plain⟩
+  split at poll <;> try contradiction
+  cases poll
+  exact progress
+
 end LeanGtk.X11.SettingsWatch

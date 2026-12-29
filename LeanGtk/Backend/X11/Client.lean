@@ -2760,4 +2760,10 @@ theorem State.keyed_basis {s t : State lim} {r next msg}
     exact (settings_basis settings : s.Basis a)
   rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact valid
 
+/-- One issued operation is one whole request, and it takes no selection unless it asks for one. -/
+theorem State.issue_plain {s : State lim} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {w : Write lim} (ok : s.issue op auth tag = .ok (some w)) (other : op.claims = false) :
+    Sequence.Plain w.bytes :=
+  Resources.issue_plain (s.issue_ok _ _ _ _ ok).2.1 other
+
 end LeanGtk.X11.Client

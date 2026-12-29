@@ -765,4 +765,64 @@ theorem State.unclaimed_monitor (s : State lim) (c : Client.State lim) (d : Sequ
     rfl
   simp only [beq_eq_false_iff_ne.mpr ne,Bool.false_eq_true,↓reduceIte,intern,transfer]
 
+/-! ## No drag request takes a selection (review/PLAN.md §3c) -/
+
+private theorem advertised {s : State lim} {c : Client.State lim} {p : Plan lim}
+    (some_ : advertise s c = some p) : (Sequence.Operation.window p.request).claims = false := by
+  have made {cache : Atoms.Cache lim} {h : Handle} {enabled : Bool} {op : WindowRequest}
+      (ok : (XdndPeer.advertise cache h enabled).toOption = some op) :
+      (Sequence.Operation.window op).claims = false := by
+    unfold XdndPeer.advertise at ok
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | (cases ok; rfl) | contradiction
+  simp only [advertise,bind,pure] at some_
+  repeat' split at some_
+  all_goals
+    simp only [Option.bind_eq_some_iff,Option.some.injEq] at some_
+    first
+      | (obtain ⟨_,ok,rfl⟩ := some_; exact made ok; done)
+      | (obtain ⟨_,_,_,_,rfl⟩ := some_; rfl; done)
+      | (obtain ⟨_,_,_,_,_,_,_,ok,rfl⟩ := some_; exact made ok; done)
+
+private theorem planned {s : State lim} {c : Client.State lim} {create : Bool} {p : Plan lim}
+    (some_ : plan s c create = some p) : (Sequence.Operation.window p.request).claims = false := by
+  simp only [plan,bind,pure] at some_
+  repeat' split at some_
+  all_goals first
+    | contradiction
+    | (cases some_; rfl; done)
+    | exact advertised some_
+    | skip
+  all_goals
+    simp only [Option.bind_eq_some_iff,Option.some.injEq] at some_
+    first
+      | (obtain ⟨_,_,ok⟩ := some_; exact advertised ok)
+      | (obtain ⟨_,_,rfl⟩ := some_; rfl; done)
+      | (obtain ⟨_,_,_,_,rfl⟩ := some_; rfl; done)
+
+/-- What a drag sends is one whole request, and never SetSelectionOwner. -/
+theorem State.poll_plain {s : State lim} {c : Client.State lim} {create : Bool} {w : Write c}
+    (ok : s.poll c create = .ok (some w)) : Sequence.Plain w.sent.bytes := by
+  have peer {a : XdndPeer.Address lim} {root : UInt32} (act : XdndPeer.Action) :
+      (act.operation a root).claims = false := by cases act <;> rfl
+  simp only [State.poll,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try solve | cases ok
+  split at ok
+  · cases ok
+  · rename_i sent
+    cases ok
+    obtain ⟨_,_,_,_,_,_,_,call,_⟩ := c.issueXdnd_ok _ _ sent
+    exact Sequence.State.issue_plain call (peer _)
+  split at ok <;> try solve | cases ok
+  rename_i job
+  split at ok <;> try solve | cases ok
+  rename_i issued
+  split at ok <;> try solve | cases ok
+  · cases ok
+    exact c.issue_plain issued (planned job)
+  · split at ok <;> try solve | cases ok
+    cases ok
+    exact c.issue_plain issued (planned job)
+
 end LeanGtk.X11.XdndWire

@@ -918,5 +918,94 @@ theorem State.serviceStep_result {b : Service β σ μ ε} (link : s.service = s
       · rfl
     · exact .closed step closed rfl rfl
 
+/-! ## Room for the messages to the program (review/PLAN.md §3c)
+
+The service and the collected output give messages that wait here until the display runtime runs. Each
+place that adds some looks at the limit first. So no loop state of a run is ever over it. -/
+
+/-- There are at most as many waiting messages as one queue of events may hold. -/
+def State.Room (s : State β σ μ ε ρ) : Prop := s.notices.length ≤ Limits.default.eventQueue
+
+/-- Losing the service keeps the room. If its last answers do not fit, they are dropped with an error. -/
+theorem State.Room.failed {s : State β σ μ ε ρ} (h : s.Room) (e : Error) : (s.failed e).Room := by
+  unfold Room at *
+  cases link : s.service with
+  | none => simpa [State.failed,link] using h
+  | some b =>
+    have q := (State.failed_queue (err := e) link).2
+    split at q
+    · rename_i fits
+      rw [q.1,List.length_append,Array.length_toList]; omega
+    · rw [q.1]; exact h
+
+/-- Collecting the commands of an output takes only as many answers as fit. -/
+theorem State.Room.sent {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n stop t critical}
+    (h : s.Room) (ok : s.sent out n stop t critical = .ok next) : next.Room := by
+  unfold Room at *
+  have q := (State.sent_service ok).2.2
+  split at q
+  · rw [q.2]; exact h
+  · rw [q.2,List.length_append]
+    unfold State.orphans
+    split
+    · simpa using h
+    · rw [List.length_take]; omega
+
+/-- A step of the service whose messages do not fit ends the connection instead. -/
+theorem State.Room.serviceStep {s : State β σ μ ε ρ} (h : s.Room) (i : DBus.Pump.Input (Update σ μ ε))
+    (t : Instant) : (s.serviceStep i t).Room := by
+  unfold Room at *
+  cases link : s.service with
+  | none => simp only [State.serviceStep,link,Id.run]; exact h
+  | some b =>
+    have core : ∀ (q : Bool) (f : DBus.Pump.Output β (Update σ μ ε) (Notice μ) .default → State β σ μ ε ρ)
+        (g : DBus.Pump.Output β (Update σ μ ε) (Notice μ) .default → Nat) (e : Error)
+        (e' : DBus.Pump.Output β (Update σ μ ε) (Notice μ) .default → Error),
+        (∀ o, ¬ g o > Limits.default.eventQueue → (f o).Room) →
+        State.Room (if q then s.failed e else match DBus.Pump.step b.pump i with
+          | .error e => s.failed e
+          | .ok o => if g o > Limits.default.eventQueue then s.failed (e' o) else f o) := by
+      intro q f g e e' good
+      split
+      · exact State.Room.failed h _
+      split
+      · exact State.Room.failed h _
+      split
+      · exact State.Room.failed h _
+      · exact good _ ‹_›
+    simp only [State.serviceStep,link,Id.run]
+    refine core _ _ _ _ _ ?_
+    intro o fits
+    rw [Nat.not_lt] at fits
+    unfold Room
+    cases closed : o.state.closed <;> simp only [closed,ite_true,ite_false,Bool.false_eq_true] at fits ⊢
+    all_goals
+      show List.length _ ≤ _
+      split <;> simp only [pure,List.length_append,Array.length_toList] <;> omega
+
+private theorem State.localInput_notices (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).notices.length ≤ s.notices.length := by
+  simp only [State.localInput,Id.run,pure]
+  split
+  · split
+    · rename_i eq; simp [eq]
+    · exact Nat.le_refl _
+  · exact Nat.le_refl _
+
+/-- Choosing the next input takes at most one message away. -/
+theorem State.Room.next {s : State β σ μ ε ρ} (h : s.Room) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.Room := by
+  have same : (s.tally x).notices = s.notices := by
+    unfold State.tally
+    dsimp only
+    split <;> rfl
+  unfold Room at *
+  rw [← same] at h
+  simp only [State.next,Id.run,pure]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact Nat.le_trans (State.localInput_notices _ _) h
+
 end Loop
 end LeanGtk.Driver

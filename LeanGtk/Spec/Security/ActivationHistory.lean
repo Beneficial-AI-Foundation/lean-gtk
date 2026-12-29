@@ -1450,6 +1450,28 @@ def wayland_selection_permitted : Prop :=
       ∃ e resume, s.plan sample = .ok (.send e seg resume)) ∧
     (s.program.claims = [] → ∃ e resume, s.plan sample = .ok (.send e seg resume))
 
+/-- PRIMARY SPEC
+C-0, B-7. On Wayland no `set_selection` leaves the backend without its mark. After any calls from the real
+start, the next call makes exactly as many of these requests as its output has claims, in whatever way it
+ends. So a turn whose output has no claim asks for no selection, and with one claim there is no second,
+unmarked request. A second copy with the serial of the living source changes only its text. The first
+output, before any call, makes none either.
+
+The requests are the typed ones of the clipboard objects, which are the only code that makes a
+`set_selection`. That the packets of the other objects (windows, images, input, pointer shapes) go to objects
+of their own is a property of the object table and is not stated here. -/
+def wayland_claims_marked : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (startTime : Instant) (calls : List (Call μ ρ))
+    (s : Wayland.Backend.State σ μ ε ρ lim) (out : LeanGtk.Backend.Output μ ε),
+    Execution p cfg mode startTime calls (.ok (s,out)) →
+    (calls = [] → s.claims = [] ∧ ∃ first, Session.start lim cfg.endian cfg.width cfg.height = .ok first ∧
+      ∃ ys : List (DataDevice.Turn lim), Session.Course first.desk ys s.session.desk ∧
+        Session.selections ys = 0) ∧
+    ∀ op t next, Call.invoke s op = .ok (t,next) →
+      ∃ ys : List (DataDevice.Turn lim), Session.Course s.session.desk ys t.session.desk ∧
+        Session.selections ys = t.claims.length
+
 end WaylandHistory
 
 section X11ClaimHistory
@@ -1461,6 +1483,8 @@ C-0, C-1. On every X11 connection from its real start, with or without an input 
 service or a restricted profile, and after any number of returning turns of the host: a batch that
 sets the owner of the clipboard ends with that one request.
 
+* Before the request the writer without a check gets a copy of bytes that end where the request
+  begins, or earlier. So it cannot send a byte of the request, whatever it does and reports.
 * A write that reports a count either stops before the request or comes from the guarded writer.
 * At the first byte every report, also one of zero bytes, has its own sample of the clock. At this
   sample the window that asked is live, a validated gesture of the same window is within its
@@ -1488,6 +1512,12 @@ def x11_claim_write_history : Prop :=
       (∃ caps window selection time,
         (X11.Wire.WindowRequest.setSelectionOwner window selection time).encode .default caps =
           .ok (current.packet f)) ∧
+      (current.loop.off < f.offset → ∀ {m : Type → Type} [Monad m] {φ τ : Type},
+        ∃ stop, current.loop.off < stop ∧ stop ≤ f.offset ∧
+        ∀ (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ)),
+          displayCall ops socket memory current.out current.loop.off =
+            offered ops socket memory (current.out.display.extract current.loop.off stop) 0
+              (current.out.piece current.loop.off).2) ∧
       (∀ n, current.loop.off < current.out.display.size → current.Wrote n →
         current.loop.off < f.offset ∧ current.loop.off + n ≤ f.offset ∨
         f.offset ≤ current.loop.off ∧ ∃ r : Report, r.count = n) ∧
@@ -1605,6 +1635,8 @@ C-0, C-1. What `x11_claim_write_history` says for the other launches also holds 
 starts with a clipboard scope, the default of a restricted application. A batch that sets the owner
 of the clipboard ends with that one request.
 
+* Before the request the writer without a check gets a copy of bytes that end where the request
+  begins, or earlier. So it cannot send a byte of the request, whatever it does and reports.
 * A write that reports a count either stops before the request or comes from the guarded writer.
 * At the first byte every report, also one of zero bytes, has its own sample of the clock. In the
   history of the application, from its real start, one budget had a native event for the window that
@@ -1633,6 +1665,12 @@ def scoped_claim_write_history : Prop :=
       (∃ caps window selection time,
         (X11.Wire.WindowRequest.setSelectionOwner window selection time).encode .default caps =
           .ok (current.packet f)) ∧
+      (current.loop.off < f.offset → ∀ {m : Type → Type} [Monad m] {φ τ : Type},
+        ∃ stop, current.loop.off < stop ∧ stop ≤ f.offset ∧
+        ∀ (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ)),
+          displayCall ops socket memory current.out current.loop.off =
+            offered ops socket memory (current.out.display.extract current.loop.off stop) 0
+              (current.out.piece current.loop.off).2) ∧
       (∀ n, current.loop.off < current.out.display.size → current.Wrote n →
         current.loop.off < f.offset ∧ current.loop.off + n ≤ f.offset ∨
         f.offset ≤ current.loop.off ∧ ∃ r : Report, r.count = n) ∧
@@ -1649,6 +1687,121 @@ def scoped_claim_write_history : Prop :=
           rt.state.windows[o]? = some w ∧
           (w.host.route.activation.tick .default
             (max current.display.now sample - current.display.epoch)).accepts .default token = true
+
+/-- PRIMARY SPEC
+C-0. What `x11_claim_refusal_history` says for the other launches also holds for a connection that starts
+with a clipboard scope. A claim that is denied at its first byte never reaches the server, and the stream
+stays in step: in its place is NoOperation of the same size, which takes one number and has no answer. The
+bytes before it are the same.
+
+The next input tells the backend, unless the connection is lost, which ends everything. If the command still
+waits, its result is then a refusal, and the old owner of the selection stays. -/
+def scoped_claim_refusal_history : Prop :=
+  ∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (current : Batch β σ μ ε ρ),
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (s,out) →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share shared).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current →
+    ∀ serial, current.out.withdrawn = some serial →
+      (∃ start f sample, Batch.Reached stop initial start ∧ start.out.claim = some f ∧
+        f.serial = serial ∧ start.loop.off = f.offset ∧
+        start.display.permitClaim f sample = false ∧ current.display = start.display ∧
+        current.out = start.out.withdraw f ∧ current.out.claim = none ∧
+        current.out.display.size = start.out.display.size ∧
+        current.out.display.extract 0 f.offset = start.out.display.extract 0 f.offset ∧
+        ∃ l caps, X11.Wire.Request.readHeader (start.packet f) = .ok ⟨22,0,l⟩ ∧
+          X11.Wire.Request.readHeader (current.packet f) = .ok ⟨127,0,l⟩ ∧ l.Fits caps ∧
+          start.out.display.size = f.offset + 4*l.units) ∧
+      (∀ (ready : Loop.State β σ μ ε ρ) clock, (ready.next current.display current.out clock).2 =
+        if ready.lost then .disconnected else .withdrawn serial) ∧
+      (current.display.awaiting = true → ∀ a, X11.Multi.Admitted current.display (.withdrawn serial) a →
+        ∃ wire next rt o r token text, current.display.session = some wire ∧ a.session = some next ∧
+          a.runtime = some rt ∧ current.display.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+          r.request = .privileged token (.clipboardWrite text) ∧ next.selections.occupant? = none ∧
+          next.selections.completion =
+            some ⟨o,current.display.selectionTag,.clipboard,.error Cmd.denied⟩ ∧
+          ∀ ch, next.selections.owner? ch = wire.selections.owner? ch)
+
+/-- PRIMARY SPEC
+C-0, C-1. What `x11_claim_slot_history` says for the other launches also holds for a connection that starts
+with a clipboard scope. From its submission to its result, a clipboard command keeps its slot. While it
+waits, the window, the number and the text on the wire are those of the receipt in the slot. In the history of
+the application, from its real launch, one budget took this command from the queue under the token that is
+checked again at the first byte. So a later command cannot borrow the frame of an earlier one, or the reverse.
+
+Take any step of the slot at any point of any turn, also of a turn that fails later, with a write in the
+slot. The step gives the command to the wire under the number of the slot, or it waits because the wire is
+occupied, with the same command, number and wire. Otherwise the command leaves the slot, with exactly one
+result: the slot is empty before the application goes on for one budget, and the next command gets a new
+number. A command that was not on the wire yet is refused. One that was ends with the answer that has its
+number and its window, and without a refusal only if the server confirmed the owner. A refusal is the first
+record that the host gets, and it does not name the text. -/
+def scoped_claim_slot_history : Prop :=
+  (∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (current : Batch β σ μ ε ρ),
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (s,out) →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share shared).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current → current.display.awaiting = true →
+    ∀ wire x, current.display.session = some wire → wire.selections.occupant? = some x →
+      ∃ entries settings rt o r,
+        Windows.Restricted.Scoped.Trail k.profile k.program settings k.config k.mode rt entries ∧
+        current.display.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+        X11.Multi.ClaimSlot.Names o r current.display.selectionTag x ∧
+        ∀ payload, x.2.2.2 = some payload → ∃ token text, payload.bytes = Utf8.encode text ∧
+          r.request = .privileged token (.clipboardWrite text) ∧
+          Windows.Restricted.Scoped.Issued k.profile k.program settings k.mode entries o r token text) ∧
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ lim) name data now
+      first out (shared paced latched : Bool) reports (s : X11.Multi.State σ μ ε ρ lim) i
+      (b : X11.Multi.Batch σ μ ε ρ lim) r,
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (first,out) →
+    X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
+    X11.Multi.Before s i b → X11.Multi.iteration b = .ok r → b.1.granting →
+    ∀ rt owner receipt token op, b.1.runtime = some rt → rt.clipboard = some (owner,receipt) →
+      receipt.request = .privileged token op →
+      ∃ out shown, r.value.2.2.1 = b.2.2.1.push shown ∧ shown.events = out.events ∧
+        shown.records = out.records.map (fun x => match x.2.request with
+          | .denied e => (x.1,Windows.Restricted.denial e)
+          | _ => x) ∧
+        ((b.1.awaiting = false ∧ r.value.1.awaiting = true ∧
+            r.value.1.selectionTag = b.1.selectionTag) ∨
+         (b.1.awaiting = false ∧ r.value.1.awaiting = false ∧
+            r.value.1.selectionTag = b.1.selectionTag ∧ out = {} ∧ r.value.1.session = b.1.session ∧
+            (∃ wire, b.1.session = some wire ∧ wire.selections.available = false) ∧
+            ∃ m, r.value.1.runtime = some m ∧ m.clipboard = some (owner,receipt)) ∨
+         X11.Multi.ScopedSlot.Released k b.1 owner r.value.1 out)
+
+/-- PRIMARY SPEC
+C-0. On X11 no request for a selection leaves the backend without its mark, on every launch: with or
+without an input method, a desktop service, a restricted profile or a clipboard scope. The first
+output is the setup of the connection, which holds no request. Every later batch is a sequence of
+whole requests, as the server reads them by their length fields. If it has a mark, that is so up to
+the marked frame. None of these requests has the number of SetSelectionOwner. In a batch without a
+mark that is the whole batch, also after a denied request was replaced.
+
+So the checks of `x11_claim_write_history` and `scoped_claim_write_history` cover every request that
+could take the clipboard. It is about the bytes that the host gets to send, not about the server. -/
+def x11_claims_marked : Prop :=
+  (∀ {β σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ .default) name data now profile ime s out
+      (requested available paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop
+      (current : Batch β σ μ ε ρ),
+    X11.Multi.Opened p cfg name data mode now profile ime s out →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share (if profile.isSome then false
+      else requested && available)).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current → out.claim = none ∧ (current.out = out ∨
+      X11.Sequence.Unclaiming (current.out.display.extract 0
+        (current.out.claim.elim current.out.display.size (·.offset))))) ∧
+  ∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (current : Batch β σ μ ε ρ),
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (s,out) →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share shared).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current → out.claim = none ∧ (current.out = out ∨
+      X11.Sequence.Unclaiming (current.out.display.extract 0
+        (current.out.claim.elim current.out.display.size (·.offset))))
 
 end ScopedHistory
 
@@ -1807,8 +1960,12 @@ A peer that can take bytes makes the loop select the write, unless a read has it
 that fits is then an acceptable answer of the writer: at the first byte after a permitted sample,
 and past it without another check, so a started message is finished also after the deadline. The
 count moves the cursor by exactly that much and keeps the connection and the job. The last count
-empties the buffer, and the job waits for its reply. The room that is asked for is that the loop
-does not already hold more messages for the program than its own limit allows. -/
+empties the buffer, and the job waits for its reply.
+
+This says more than it did before: an accepted count needed the assumption that the loop does not hold more
+messages for the program than its limit allows. Now every loop state of the run (`Held`) is shown to be
+within the limit, there is such a state with this connection, and nothing is assumed about it. Only for a
+loop state that is not known to be one of the run does the last part still ask for the limit. -/
 def portal_write_permitted : Prop :=
   ∀ {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
       (config : X11.Backend.Config μ .default) (name data : ByteArray) (now : Instant)
@@ -1819,6 +1976,8 @@ def portal_write_permitted : Prop :=
     ∀ bytes offset msg, bus.pump.write? = some (bytes,offset) → PendingCall bus bytes msg →
     ∃ job, ∃ req : Portal.Commands.Prepared, bus.pump.model.job = some job ∧
       job.receipt.request = .privileged req.token req.operation ∧
+      (∃ host, Held stop current host ∧ host.service = some bus) ∧
+      (∀ host, Held stop current host → host.notices.length ≤ Limits.default.eventQueue) ∧
       ∀ host : Loop.State (Model μ ε) σ μ ε ρ, host.service = some bus →
         let permit := host.permit current.display current.out
         (∀ sample, permit sample = true ↔
@@ -1834,7 +1993,7 @@ def portal_write_permitted : Prop :=
             ∃ report : WriteReport bytes offset permit, report.count = n ∧ report.sample = some sample) ∧
           (0 < offset → ∃ report : WriteReport bytes offset permit, report.count = n)) ∧
         ∀ ready time, host.work current.display current.out ready time = .ok (.write bytes offset) →
-          host.notices.length ≤ Limits.default.eventQueue →
+          (Held stop current host ∨ host.notices.length ≤ Limits.default.eventQueue) →
           ∀ report : WriteReport bytes offset permit, ∃ next,
             (serviceResult host time (.ok (.write bytes offset)) (.ok report.count)).service = some next ∧
             next.pump.model = bus.pump.model ∧

@@ -205,4 +205,62 @@ theorem Session.sink_source {s : Session lim} {frame : Wire.Frame}
     rename_i opt _
     cases opt <;> simp at ok
 
+/-! ## How many selection requests a history makes -/
+
+/-- The number of `set_selection` requests in a history of the clipboard. -/
+def Session.selections (ys : List (DataDevice.Turn lim)) : Nat :=
+  (ys.flatMap (·.requests)).countP (!·.other)
+
+/-- Two histories after each other make the requests of both. -/
+theorem Session.selections_append (xs ys : List (DataDevice.Turn lim)) :
+    Session.selections (xs ++ ys) = Session.selections xs + Session.selections ys := by
+  simp [selections]
+
+/-- A history without a copy makes no selection request. -/
+theorem Session.Course.quiet_selections {d e : Session.Desk lim} {ys : List (DataDevice.Turn lim)}
+    (course : Session.Course d ys e) (no : ys.filterMap Session.copied = []) :
+    Session.selections ys = 0 := by
+  induction course with
+  | refl => rfl
+  | aside _ _ ih | sit _ _ _ ih | rise _ _ _ _ ih => exact ih no
+  | act _ c ok _ ih =>
+    rw [List.filterMap_append,List.append_eq_nil_iff] at no
+    rw [selections_append,ih no.1,Nat.zero_add]
+    simp only [selections,List.flatMap_singleton,List.countP_eq_zero]
+    intro x mem
+    cases x with
+    | setSelection a h n =>
+      obtain ⟨p,rfl⟩ := (DataDevice.act_honest ok).1 a h n mem
+      simp [Session.copied] at no
+    | _ => simp [DataDevice.Request.other]
+
+/-- A copy makes one selection request if it has a mark, and none if it has no mark. -/
+theorem Session.copy_selections {s t : Session lim} {payload : Clipboard.Payload lim}
+    (ok : s.copy payload = .ok (.done t)) :
+    ∃ ys, Session.Course s.desk ys t.desk ∧
+      Session.selections ys = (s.copyLocated payload).2.toList.length := by
+  obtain ⟨_,serial,out,has,num,made,rfl⟩ := Session.copy_done ok
+  refine ⟨_,(Session.Course.refl s.desk).act (.copy payload serial) made nofun,?_⟩
+  have mark : (s.copyLocated payload).2 =
+      DataDevice.locate s.display.size out.requests out.packets.toList := by
+    have dev : ∃ d, s.clipboard.device = some d := by
+      cases e : s.clipboard.device with
+      | some d => exact ⟨d,rfl⟩
+      | none => simp [DataDevice.State.copy,e] at made
+    obtain ⟨d,dev⟩ := dev
+    have answer := Session.copyLocated_answer s payload
+    rw [ok] at answer
+    simp only [Session.copyLocated,dev,has,num,Option.bind_some,made] at answer ⊢
+    revert answer
+    split
+    · intro no; cases no
+    · intro _; rfl
+  rw [mark]
+  rcases DataDevice.State.copy_frame made s.display with
+      ⟨_,_,_,none_,_,at_,_⟩ | ⟨_,_,_,at_,_,_,_,_,_,_,_,all⟩
+  · rw [at_]; simp [selections,none_]
+  · rw [at_]
+    simp [selections,all,DataDevice.offeredTypes,DataDevice.Request.other,List.countP_map,
+      Function.comp_def]
+
 end LeanGtk.Wayland

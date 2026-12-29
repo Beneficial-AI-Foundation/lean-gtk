@@ -954,6 +954,18 @@ theorem wayland_selection_permitted : Spec.wayland_selection_permitted := by
   · obtain ⟨e,_,plan⟩ := go fun c opens => by have := opens.2.1; rw [none_] at this; cases this
     exact ⟨e,_,plan⟩
 
+/-- C-0, B-7. Only a copy makes a selection request, and the service marks it from the packets of that
+very copy. -/
+theorem wayland_claims_marked : Spec.wayland_claims_marked := by
+  intro σ μ ε ρ lim p cfg mode startTime calls s out run
+  refine ⟨?_,fun op t next ok => Call.selections ok⟩
+  intro none_
+  cases run with
+  | start ok =>
+    obtain ⟨first,made,quiet⟩ := start_copied ok
+    exact ⟨start_claims ok,first,made,Copied.unselected quiet⟩
+  | next _ _ => simp at none_
+
 end WaylandHistory
 
 section X11ClaimHistory
@@ -968,7 +980,8 @@ theorem x11_claim_write_history : Spec.x11_claim_write_history := by
   have start := opened.host requested available paced latched
   have all := path.tracked start (opened.unclaimed _ paced latched)
   have claimed := all.claim f mark
-  refine ⟨claimed.inside,claimed.request,?_,?_,?_,claimed.permit_iff⟩
+  refine ⟨claimed.inside,claimed.request,fun outside _ _ _ _ => ?_,?_,?_,?_,claimed.permit_iff⟩
+  · exact Batch.displayCall_before mark outside (Nat.lt_trans outside claimed.inside)
   · intro n inside wrote
     exact (wrote.guarded mark inside).imp_left And.symm
   · intro first r
@@ -1036,7 +1049,8 @@ theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
   have all := path.scoped_tracked start quiet wire
   refine ⟨log,tied,fun f mark => ?_⟩
   have claimed := all.claim f mark
-  refine ⟨claimed.inside,claimed.request,?_,?_,?_,claimed.permit_iff⟩
+  refine ⟨claimed.inside,claimed.request,fun outside _ _ _ _ => ?_,?_,?_,?_,claimed.permit_iff⟩
+  · exact Batch.displayCall_before mark outside (Nat.lt_trans outside claimed.inside)
   · intro n inside wrote
     exact (wrote.guarded mark inside).imp_left And.symm
   · intro first r
@@ -1046,6 +1060,54 @@ theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
     obtain ⟨first,same,t,n,some,permitted,le⟩ := all.started f mark began
     exact ⟨first,same,t,n,some,le,permitted,
       same.reached.traced start empty reports (by rw [same.display]; exact tied) permitted⟩
+
+/-- C-0. The invariant of the batches does not depend on the launch, so the argument is that of the other
+launches. -/
+theorem scoped_claim_refusal_history : Spec.scoped_claim_refusal_history := by
+  intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path serial
+    replaced
+  obtain ⟨start,quiet,wire,_,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  obtain ⟨first,f,t,reached,mark,rfl,cursor,claimed,denied,display,sent⟩ :=
+    (path.scoped_tracked start quiet wire).withdrawn serial replaced
+  obtain ⟨size,front,_,clear,_⟩ :=
+    X11.Multi.ClaimSlot.withdrawn_batch first.out f (Nat.le_of_lt claimed.inside)
+  obtain ⟨l,caps,original,blank,fits,length⟩ := claimed.in_step
+  refine ⟨⟨first,f,t,reached,mark,rfl,cursor,denied,display,sent,?_,?_,?_,l,caps,original,?_,fits,
+    length⟩,fun _ clock => Loop.State.next_withdrawn clock replaced,?_⟩
+  · rw [sent]; exact clear
+  · rw [sent]; exact size
+  · rw [sent]; exact front
+  · unfold Batch.packet
+    rw [sent,size]
+    exact blank
+  · intro waiting a step
+    rw [display] at waiting step ⊢
+    exact claimed.denied waiting step
+
+/-- C-0, C-1. The slot invariant names the command on the wire, the history of the scoped budgets has its
+origin, and each step for the slot is one of the transitions of the grant. -/
+theorem scoped_claim_slot_history : Spec.scoped_claim_slot_history := by
+  constructor
+  · intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path waiting
+      wire x session occupied
+    exact path.scoped_names ok waiting session occupied
+  · intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s i b r ok run at_ call kind
+      rt owner receipt token op runtime slot ask
+    obtain ⟨⟨_,tied⟩,_⟩ := X11.Multi.ScopedTrail.reached ok run at_
+    exact X11.Multi.ScopedSlot.write_iteration tied kind call runtime slot ask
+
+/-- C-0. Follow the batches through the returning turns: each producer of the backend issues typed
+requests, and the only one that can take a selection ends the batch at its mark. -/
+theorem x11_claims_marked : Spec.x11_claims_marked := by
+  constructor
+  · intro β σ μ ε ρ p mode cfg name data now profile ime s out requested available paced latched loop
+      stop current opened initial path
+    have start := opened.host requested available paced latched
+    have quiet := opened.unclaimed (if profile.isSome then false else requested && available) paced latched
+    exact ⟨quiet.claim,path.only_claim (Batch.Reached.tracked .start start quiet) quiet.claim⟩
+  · intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path
+    obtain ⟨start,quiet,wire,_,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+    exact ⟨quiet.claim,path.only_claim (Batch.Reached.scoped_tracked .start start quiet wire) quiet.claim⟩
 
 end ScopedHistory
 
@@ -1110,11 +1172,11 @@ theorem portal_write_history : Spec.portal_write_history := by
     · subst zero
       cases exchange with
       | stable same =>
-        cases Option.some.inj (link.symm.trans (same.symm.trans alive))
+        cases Option.some.inj (link.symm.trans (same.service.symm.trans alive))
         exact absurd cursor moved
       | call host ready _ same served kept =>
-        have link := same.trans link
-        obtain ⟨time,n,work,positive,called⟩ := served.moved link cursor (kept.symm.trans alive) moved
+        have link := same.service.trans link
+        obtain ⟨time,n,work,positive,called⟩ := served.moved link cursor (kept.service.symm.trans alive) moved
         obtain ⟨_,_,selected,report,rfl⟩ := called.written
         rw [work] at selected
         cases selected
@@ -1176,7 +1238,9 @@ theorem portal_write_permitted : Spec.portal_write_permitted := by
     service_checked_history requested available vsync latching openBus start path live
   obtain ⟨_,_,_,_,_,_,job,req,_,h,_⟩ := (proof.occupied_handoff cursor).observed proof.launch seen
   obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,request,_⟩ := h.source
-  refine ⟨job,req,h.retained,request,fun host link => ⟨h.permit_live proof link,?_,?_,?_⟩⟩
+  have roomy : ∀ host, Held stop current host → host.notices.length ≤ Limits.default.eventQueue :=
+    fun _ held => held.room path (Nat.zero_le _)
+  refine ⟨job,req,h.retained,request,live.held,roomy,fun host link => ⟨h.permit_live proof link,?_,?_,?_⟩⟩
   · intro ready time available writable up fine turn settled
     exact Loop.State.work_write_iff.mpr
       ⟨bus,link,available,cursor,fun zero _ => ⟨up,fine,settled zero⟩,writable,turn⟩
@@ -1184,7 +1248,7 @@ theorem portal_write_permitted : Spec.portal_write_permitted := by
     · exact ⟨⟨n,some sample,fits,zero,permit⟩,rfl,rfl⟩
     · exact ⟨⟨n,none,fits,positive⟩,rfl⟩
   · intro ready time work room report
-    exact write_accepted (trace.calls.opened (Pump.start_ok proof.launch).2.2.1) link work room report.fits
+    exact write_accepted (trace.calls.opened (Pump.start_ok proof.launch).2.2.1) link work (room.elim (roomy host) id) report.fits
 
 end PortalWriteHistory
 
