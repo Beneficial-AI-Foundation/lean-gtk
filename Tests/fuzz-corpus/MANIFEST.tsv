@@ -189,3 +189,10 @@ x11ext-randr-third-name.bin	x11ext	decoder=monitors sequence=298	1451420095	case
 x11ext-randr-count-wraps.bin	x11ext	decoder=monitors sequence=298	340440757	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): 24 times the count is right modulo 2^32
 x11ext-randr-outputs-wrap.bin	x11ext	decoder=monitors sequence=298	3043292871	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): 4 times the count is right modulo 2^32
 x11ext-randr-borrowed-word.bin	x11ext	decoder=monitors sequence=298	3574995874	cases=1 monitors.bad=1	written by hand from randrproto.txt (8a.RandR.test): one word short, with another reply behind it
+x11ext-settings-little.bin	x11ext	decoder=settings	3091872087	cases=1 settings.good=1 preferences=1	written by hand from the XSETTINGS format (8a.XSettings.test): an integer, a theme, a color and opaque bytes, low byte first
+x11ext-settings-big.bin	x11ext	decoder=settings	1038027553	cases=1 settings.good=1 preferences=1	written by hand from the XSETTINGS format (8a.XSettings.test): the same with the high byte first
+x11ext-settings-other-order.bin	x11ext	decoder=settings	2310146408	cases=1 settings.limits=1	written by hand from the XSETTINGS format (8a.XSettings.test): the first byte names the other order, so the count is 2^26
+x11ext-settings-count-two.bin	x11ext	decoder=settings	3804153361	cases=1 settings.bad=1	written by hand from the XSETTINGS format (8a.XSettings.test): a count that needs 16 bytes more than there are
+x11ext-settings-name-padding.bin	x11ext	decoder=settings	3051967005	cases=1 settings.bad=1	written by hand from the XSETTINGS format (8a.XSettings.test): the length of a name includes its padding
+x11ext-settings-short-value.bin	x11ext	decoder=settings	2055172593	cases=1 settings.bad=1	written by hand from the XSETTINGS format (8a.XSettings.test): a value without bytes leaves four bytes behind the last setting
+x11ext-settings-factor.bin	x11ext	decoder=settings	2848786983	cases=1 settings.good=1 senseless=1	written by hand from the XSETTINGS format (8a.XSettings.test): a window factor of 0
