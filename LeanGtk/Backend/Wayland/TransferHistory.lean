@@ -400,4 +400,236 @@ theorem Execution.copy_decision (run : Execution p cfg mode startTime calls (.ok
   · refine .inl ⟨quiet,reader,waiting,?_⟩
     exact off.imp And.left (fun h => h.2.1)
 
+
+/-- In a live queue there is no waiting reader without an active one. -/
+def ReadyReaders (reader : Option (Transfer.Reader μ lim)) (waiting : Transfer.Waiting μ lim) :
+    Prop := reader = none → waiting.readers = []
+
+/-- Starting preserves the entire FIFO or refuses the entire FIFO. -/
+theorem Started.order {c d : Service μ lim} (started : Started c d) :
+    ReadyReaders d.reader d.waiting ∧
+    (d.reader.toList ++ d.waiting.readers).Sublist (c.reader.toList ++ c.waiting.readers) := by
+  unfold Started at started
+  split at started
+  · subst d
+    simp_all [ReadyReaders]
+  · subst d
+    simp_all [ReadyReaders]
+  · split at started
+    · obtain ⟨_,open_,tail,_⟩ := started
+      simp_all [ReadyReaders]
+    all_goals subst d; simp [ReadyReaders]
+
+private theorem take_order {c : Service μ lim} (ready : ReadyReaders c.reader c.waiting)
+    (ledger : Activation.State) (r : Commands.Receipt μ ε) :
+    let d := c.take ledger r
+    ReadyReaders d.reader d.waiting ∧ (d.reader.toList ++ d.waiting.readers).Sublist
+      (c.reader.toList ++ c.waiting.readers ++ (reading lim r).toList) := by
+  have h := c.readers_step ledger r
+  dsimp only at h ⊢
+  split at h
+  · rename_i reader read
+    unfold Asked at h
+    split at h
+    · simpa [read] using h.order
+    · rw [h]
+      exact ⟨ready,List.sublist_append_left ..⟩
+  · rename_i read
+    rw [h.1,h.2,read]
+    exact ⟨ready,by simp⟩
+
+private theorem remaining_order (live : Available s rt) (u : Session lim)
+    (pre rs : List (Commands.Receipt μ ε))
+    (ready : ReadyReaders (service s rt u pre).reader (service s rt u pre).waiting) :
+    let c := service s rt u pre
+    let d := service s rt u (pre ++ rs)
+    ReadyReaders d.reader d.waiting ∧ (d.reader.toList ++ d.waiting.readers).Sublist
+      (c.reader.toList ++ c.waiting.readers ++ rs.filterMap (reading lim)) := by
+  induction rs generalizing pre with
+  | nil => simp [ready]
+  | cons x xs ih =>
+    have h := take_order ready (sampled rt) x
+    unfold sampled at h
+    dsimp only at h
+    rw [← service_snoc live] at h
+    have later := ih (pre ++ [x]) h.1
+    dsimp only at later ⊢
+    rw [List.append_assoc pre [x] xs] at later
+    refine ⟨later.1,later.2.trans ?_⟩
+    have sub := h.2.append (List.Sublist.refl (xs.filterMap (reading lim)))
+    cases hx : reading lim x <;> simpa [hx] using sub
+
+/-- Queue order through any actual receipt prefix. Disabled and retiring
+services erase every reader. The precise refusals are in service_retired. -/
+theorem service_order (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (u : Session lim) (records : List (Commands.Receipt μ ε)) :
+    let c := service s rt u records
+    ReadyReaders c.reader c.waiting ∧ (c.reader.toList ++ c.waiting.readers).Sublist
+      (s.reader.toList ++ s.waiting.readers ++ records.filterMap (reading lim)) := by
+  cases enabled : s.cfg.clipboard with
+  | false => simp [service_disabled enabled,ReadyReaders]
+  | true =>
+    cases ended : stopped s rt with
+    | true => simp [service_retired enabled ended,ReadyReaders]
+    | false =>
+      have live := Available.of_active enabled ended
+      have init := (service_readers live u).order
+      have rest := remaining_order live u [] records init.1
+      exact ⟨rest.1,rest.2.trans (init.2.append (List.Sublist.refl _))⟩
+
+
+/-- The public receipts made by one call, in order. -/
+def reported (out : Output μ ε) : List (Commands.Receipt μ ε) :=
+  out.outputs.toList.flatMap (·.records)
+
+/-- The open reader followed by every waiting reader. -/
+def pendingReaders (s : State σ μ ε ρ lim) : List (Transfer.Reader μ lim) :=
+  s.reader.toList ++ s.waiting.readers
+
+/-- The old reader that ended, including failures. A late reply with no
+active reader consumes nothing. -/
+def Call.ended (s : State σ μ ε ρ lim) : Call μ ρ → List (Transfer.Reader μ lim)
+  | .pasted _ => s.reader.toList
+  | _ => []
+
+/-- Existing FIFO entries carried forward to this call's service fold. -/
+def Call.kept (s : State σ μ ε ρ lim) : Call μ ρ → List (Transfer.Reader μ lim)
+  | .pasted _ => s.waiting.readers
+  | _ => pendingReaders s
+
+/-- All slots are accounted for, before considering new receipts. -/
+theorem Call.partition (s : State σ μ ε ρ lim) (op : Call μ ρ) :
+    op.ended s ++ op.kept s = pendingReaders s := by
+  cases op <;> rfl
+
+private theorem committed_order (served : Served s rt host u t out) :
+    ReadyReaders t.reader t.waiting ∧
+    (pendingReaders t).Sublist (pendingReaders s ++ (reported out).filterMap (reading lim)) := by
+  obtain ⟨outputs,_,reader,waiting,_⟩ := served.result
+  simpa [pendingReaders,reported,outputs,reader,waiting,passed] using
+    service_order s rt u host.records
+
+private theorem ordinary_order (ready : ReadyReaders s.reader s.waiting)
+    (flow : Flow s.reader s.waiting t out) :
+    ReadyReaders t.reader t.waiting ∧
+    (pendingReaders t).Sublist (pendingReaders s ++ (reported out).filterMap (reading lim)) := by
+  rcases flow with ⟨reader,waiting,outputs⟩ | ⟨stage,_,_,_,reader,waiting,served⟩
+  · simp [pendingReaders,reported,outputs,reader,waiting,ready]
+  · simpa only [pendingReaders,reader,waiting] using committed_order served
+
+/-- Exact head removal precedes all new requests. Even if a callback
+requests another paste, the old waiting readers come first. -/
+theorem Call.reader_order {op : Call μ ρ} (ready : ReadyReaders s.reader s.waiting)
+    (ok : op.invoke s = .ok (t,out)) :
+    ReadyReaders t.reader t.waiting ∧ (pendingReaders t).Sublist
+      (op.kept s ++ (reported out).filterMap (reading lim)) := by
+  cases op with
+  | step input => exact ordinary_order ready (step_slots ok)
+  | keymap bytes => exact ordinary_order ready (keymap_slots ok)
+  | served => exact ordinary_order ready (served_slots ok)
+  | repeated now => exact ordinary_order ready (repeated_slots ok)
+  | pasted result =>
+    rcases pasted_slots ok with ⟨none_,empty,same,quiet,_⟩ |
+      ⟨reader,rt,active,runtime,(⟨why,failed,head,tail,_,quiet,_⟩ | ⟨bytes,payload,u,_,_,served⟩)⟩
+    · simp [pendingReaders,empty,same,ReadyReaders,ready none_]
+    · simpa [pendingReaders,head,tail,reported,quiet,kept,released] using
+        service_order (released s) rt s.session.clear []
+    · simpa [pendingReaders,kept,released] using committed_order served
+
+
+/-- Ghost projection of actual successful prefixes. Retain full receipts
+and completed readers rather than deduplicating equal callbacks. -/
+inductive ReaderLog (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) : List (Call μ ρ) → State σ μ ε ρ lim × Output μ ε →
+      List (Commands.Receipt μ ε) → List (Transfer.Reader μ lim) → Prop where
+  | start {pair} : Backend.start p cfg mode startTime = .ok pair →
+      ReaderLog p cfg mode startTime [] pair (reported pair.2) []
+  | next {calls prev pair op records closed} :
+      ReaderLog p cfg mode startTime calls prev records closed →
+      Call.invoke prev.1 op = .ok pair →
+      ReaderLog p cfg mode startTime (calls ++ [op]) pair
+        (records ++ reported pair.2) (closed ++ op.ended prev.1)
+
+/-- Every successful prefix has this log. A terminal error supplies no
+successor from which further replies could be processed. -/
+theorem Execution.reader_log {pair : State σ μ ε ρ lim × Output μ ε}
+    (run : Execution p cfg mode startTime calls (.ok pair)) :
+    ∃ records closed, ReaderLog p cfg mode startTime calls pair records closed := by
+  generalize h : (Except.ok pair : Result _) = result at run
+  induction run generalizing pair with
+  | start ok => cases h; exact ⟨_,_,.start ok⟩
+  | next _ ok ih =>
+    cases h
+    obtain ⟨_,_,log⟩ := ih rfl
+    exact ⟨_,_,.next log ok⟩
+
+/-- Completed, active and waiting readers form a single ordered sublist
+of real accepted reads. In particular an occurrence cannot be used twice,
+even across failed answers, retirement, or a callback that requests more
+work. Waiting slots are empty whenever the active slot is empty. -/
+theorem ReaderLog.order {pair : State σ μ ε ρ lim × Output μ ε}
+    {records : List (Commands.Receipt μ ε)} {closed : List (Transfer.Reader μ lim)}
+    (log : ReaderLog p cfg mode startTime calls pair records closed) :
+    ReadyReaders pair.1.reader pair.1.waiting ∧
+      (closed ++ pendingReaders pair.1).Sublist (records.filterMap (reading lim)) := by
+  induction log with
+  | start ok =>
+    obtain ⟨reader,waiting,_⟩ := start_slots ok
+    simp [pendingReaders,reader,waiting,ReadyReaders]
+  | @next calls prev pair op records closed _ ok ih =>
+    obtain ⟨ready,sub⟩ := Call.reader_order ih.1 ok
+    refine ⟨ready,?_⟩
+    rw [List.filterMap_append]
+    have prior := ih.2.append (List.Sublist.refl ((reported pair.2).filterMap (reading lim)))
+    rw [← op.partition prev.1] at prior
+    apply List.Sublist.trans _ prior
+    simpa only [List.append_assoc] using (List.Sublist.refl (closed ++ op.ended prev.1)).append sub
+
+
+/-- The open reader is backed by an earlier ticket or exact application
+callback, before any receipts made by the reply turn. -/
+theorem Execution.open_origin (run : Execution p cfg mode startTime calls (.ok (s,out)))
+    {reader : Transfer.Reader μ lim} (active : s.reader = some reader) :
+    ∃ records closed r, ReaderLog p cfg mode startTime calls (s,out) records closed ∧
+      r ∈ records ∧ ((∃ ticket, r.request = .fieldPaste ticket ∧ reader = .field ticket) ∨
+        ∃ k, r.request = .clipboardRead k ∧ reader = .paste (fun payload => k payload.text)) := by
+  obtain ⟨records,closed,log⟩ := run.reader_log
+  have found : reader ∈ records.filterMap (reading lim) :=
+    log.order.2.subset (by simp [pendingReaders,active])
+  obtain ⟨r,inside,reads⟩ := List.mem_filterMap.mp found
+  refine ⟨_,_,_,log,inside,?_⟩
+  unfold reading at reads
+  split at reads <;> try contradiction
+  · exact .inr ⟨_,by assumption,(Option.some.inj reads).symm⟩
+  · exact .inl ⟨_,by assumption,(Option.some.inj reads).symm⟩
+
+/-- A delivered payload uses the exact bounded UTF-8 bytes. The original
+receipt determines whether delivery retries the program's message or
+addresses a text field. A reply cannot supply its own originating request. -/
+theorem Execution.delivery {prior : Output μ ε}
+    (run : Execution p cfg mode startTime calls (.ok (s,prior)))
+    {bytes : ByteArray} (ok : pasted s (.ok bytes) = .ok (t,out))
+    (visible : out.outputs ≠ #[]) :
+    ∃ records closed r rt input u,
+      ReaderLog p cfg mode startTime calls (s,prior) records closed ∧ r ∈ records ∧
+      s.runtime = some rt ∧ bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧
+      ((∃ ticket, r.request = .fieldPaste ticket ∧ input = HostInput.pasted ticket (Utf8.decode bytes)) ∨
+        ∃ k, r.request = .clipboardRead k ∧ input = .retry [{message := k (Utf8.decode bytes)}]) ∧
+      let pair := s.turn rt input
+      Served (released s) pair.1 pair.2 u t out := by
+  rcases pasted_slots ok with ⟨_,_,_,quiet,_⟩ |
+    ⟨reader,rt,active,runtime,(⟨_,_,_,_,_,quiet,_⟩ | ⟨_,payload,u,eq,decoded,served⟩)⟩
+  · contradiction
+  · contradiction
+  cases eq
+  have same := Clipboard.decode_bytes _ _ decoded
+  obtain ⟨_,_,_,log,inside,source⟩ := run.open_origin active
+  refine ⟨_,_,_,rt,reply reader payload,u,log,inside,runtime,?_,?_,?_,served⟩
+  · rw [← same]; exact payload.bounded
+  · rw [← same]; exact payload.valid
+  · rw [← same]
+    rcases source with ⟨ticket,req,rfl⟩ | ⟨k,req,rfl⟩
+    · exact .inl ⟨ticket,req,rfl⟩
+    · exact .inr ⟨k,req,rfl⟩
+
 end LeanGtk.Wayland.Backend.History

@@ -2781,6 +2781,306 @@ theorem commit_failure {host : HostOutput μ ε} {why : Error}
     exact .inl (by assumption)
   · exact .inr ⟨_,by assumption,failed⟩
 
+
+/-- Exact effects of progressing waiting readers. The session used by a
+failed read is unchanged, so it refuses the entire remaining suffix. -/
+def Started (c d : Service μ lim) : Prop :=
+  match c.reader,c.waiting.readers with
+  | some _,_ | none,[] => d = c
+  | none,reader :: rest =>
+    match c.session.read with
+    | .ok (.done v) => d.session = v ∧ d.reader = some reader ∧
+        d.waiting.readers = rest ∧ d.refused = c.refused
+    | .ok (.refused why) | .error why =>
+      d = ⟨c.session,none,{},c.refused ++ List.replicate (rest.length + 1) why⟩
+
+private theorem begin_failed (c : Clips μ lim) (xs : List (Transfer.Reader μ lim))
+    (room : xs.length ≤ 16) (why : Error)
+    (no : c.session.read = .ok (.refused why) ∨ c.session.read = .error why) :
+    view (c.begin xs room) =
+      ⟨c.session,c.reader,{},c.refused.toList ++ List.replicate xs.length why⟩ := by
+  induction xs generalizing c with
+  | nil => simp [view,Clips.begin]
+  | cons x xs ih =>
+    have recStep := ih (c.refuse why) (Nat.le_of_succ_le room) no
+    rcases no with no | no <;> rw [Clips.begin,no] <;>
+      simpa [Clips.refuse,List.replicate_succ] using recStep
+
+private theorem start_exact (c : Clips μ lim) : Started (view c) (view c.start) := by
+  cases h : c.reader with
+  | some r => simp [Started,view,Clips.start,h]
+  | none =>
+    generalize hx : c.waiting.readers = xs
+    have room := hx ▸ c.waiting.bounded
+    have eq : c.start = c.begin xs room := by subst xs; simp [Clips.start,h]
+    rw [eq]
+    cases xs with
+    | nil =>
+      cases c with
+      | mk session reader waiting refused =>
+        cases waiting
+        simp_all [Started,view,Clips.begin]
+    | cons x xs =>
+      simp only [Started,view,h,hx]
+      split
+      · rename_i v read
+        rw [Clips.begin,read]
+        exact ⟨rfl,rfl,rfl,rfl⟩
+      all_goals
+        rename_i why read
+        have failed := begin_failed c (x :: xs) room why (by first | exact .inl read | exact .inr read)
+        rw [h] at failed
+        exact failed
+
+/-- The initial service state advances exactly the oldest waiting reader. -/
+theorem service_readers (live : Available s rt) (u : Session lim) :
+    Started ⟨u,s.reader,s.waiting,[]⟩ (service s rt u []) := by
+  obtain ⟨enabled,connected,open_,active⟩ := live
+  simp only [service,serve,enabled,connected,open_,active,Bool.not_true,Bool.false_or,
+    Bool.false_eq_true,↓reduceIte,List.foldl_nil]
+  exact start_exact {session := u,reader := s.reader,waiting := s.waiting}
+
+
+/-- The precise read callback or field ticket admitted by a receipt. -/
+def reading (lim : Limits) (r : Commands.Receipt μ ε) : Option (Transfer.Reader μ lim) :=
+  match r.request with
+  | .clipboardRead k => some (.paste (fun payload => k payload.text))
+  | .fieldPaste ticket => some (.field ticket)
+  | _ => none
+
+/-- Admission appends to the FIFO before attempting to start. A full
+waiting queue leaves both slots intact and reports exactly one error. -/
+def Asked (c : Service μ lim) (r : Transfer.Reader μ lim) (d : Service μ lim) : Prop :=
+  if room : c.waiting.readers.length < 16 then
+    Started {c with waiting := ⟨c.waiting.readers ++ [r],by rw [List.length_append]; exact room⟩} d
+  else d = {c with refused := c.refused ++ [.invalidArgument "more than 16 clipboard reads wait"]}
+
+private theorem ask_exact (c : Clips μ lim) (r : Transfer.Reader μ lim) :
+    Asked (view c) r (view (c.ask r)) := by
+  unfold Asked Clips.ask Transfer.Waiting.add
+  simp only [view]
+  split
+  · rename_i room
+    exact start_exact {c with waiting := ⟨c.waiting.readers ++ [r],by rw [List.length_append]; exact room⟩}
+  · simp [Clips.refuse]
+
+/-- Other receipts, even successful writes, preserve both reader slots. -/
+theorem Service.readers_step (c : Service μ lim) (ledger : Activation.State)
+    (r : Commands.Receipt μ ε) :
+    let d := c.take ledger r
+    match reading lim r with
+    | some reader => Asked c reader d
+    | none => d.reader = c.reader ∧ d.waiting = c.waiting := by
+  have ask (reader : Transfer.Reader μ lim) :=
+    ask_exact ⟨c.session,c.reader,c.waiting,c.refused.toArray⟩ reader
+  simp [view] at ask
+  dsimp only
+  cases req : r.request with
+  | clipboardRead k => exact (by rw [reading,Service.take,Clips.take,req]; exact ask _)
+  | fieldPaste ticket => exact (by rw [reading,Service.take,Clips.take,req]; exact ask _)
+  | privileged token op =>
+    cases op <;> try simp [reading,Service.take,Clips.take,req,Clipboard.request,view]
+    rename_i text
+    cases h : Clipboard.write lim ledger token text
+    · exact ⟨rfl,rfl⟩
+    · simp only [Functor.map,Except.map,Clips.copy]
+      split <;> exact ⟨rfl,rfl⟩
+  | _ => simp [reading,Service.take,Clips.take,req,Clipboard.request,view]
+
+/-- Non-reply operations preserve the exact input queue until the service
+fold. This includes the initial configure and presentation rollback. -/
+def Flow (reader : Option (Transfer.Reader μ lim)) (waiting : Transfer.Waiting μ lim)
+    (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  (t.reader = reader ∧ t.waiting = waiting ∧ out.outputs = #[]) ∨
+  ∃ staged rt host u, staged.reader = reader ∧ staged.waiting = waiting ∧
+    Served staged rt host u t out
+
+private theorem commit_slots {pair : Runtime.State σ μ lim × HostOutput μ ε}
+    (ok : commit s pair = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  obtain ⟨next,host⟩ := pair
+  rw [commit_split] at ok
+  simp only [bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact .inr ⟨s,_,_,_,rfl,rfl,by assumption,ok⟩
+
+private theorem idle_slots (ok : yieldTurn s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  obtain ⟨_,rfl,outputs⟩ := yield_exact ok
+  exact .inl ⟨rfl,rfl,outputs⟩
+
+
+private theorem resize_slots
+    (ok : resize s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [resize,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_slots ok; exact h)
+    | (have h := idle_slots ok; exact h)
+
+private theorem deliver_slots
+    (ok : deliver s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [deliver,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_slots ok; exact h)
+
+private theorem receive_slots {f : Wire.Frame} {b : Option ByteArray}
+    (ok : receive s f b = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [receive,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_slots ok; exact h)
+    | (have h := resize_slots ok; exact h)
+    | (have h := deliver_slots ok; exact h)
+
+private theorem inspect_slots
+    (ok : inspect s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [inspect,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_slots ok; exact h)
+    | (have h := deliver_slots ok; exact h)
+    | (have h := receive_slots ok; exact h)
+
+private theorem proceed_slots {input : HostInput μ ρ}
+    (ok : proceed s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [proceed,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_slots ok; exact h)
+    | (have h := deliver_slots ok; exact h)
+    | (have h := inspect_slots ok; exact h)
+
+private theorem accept_slots {input : HostInput μ ρ}
+    (ok : accept s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [accept,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_slots ok; exact h)
+    | (have h := commit_slots ok; exact h)
+    | (have h := inspect_slots ok; exact h)
+
+private theorem lose_slots {input : HostInput μ ρ}
+    (ok : lose s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [lose] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_slots ok; exact h)
+    | (have h := commit_slots ok; exact h)
+
+/-- The keymap operation preserves slots up to service. -/
+theorem keymap_slots {bytes : ByteArray}
+    (ok : keymap s bytes = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [keymap,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := receive_slots ok; exact h)
+
+/-- The served operation preserves slots up to service. -/
+theorem served_slots
+    (ok : served s = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [served] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := receive_slots ok; exact h)
+
+/-- The repeated operation preserves slots up to service. -/
+theorem repeated_slots {now : Instant}
+    (ok : repeated s now = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  simp only [repeated,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_slots ok; exact h)
+    | (have h := commit_slots ok; exact h)
+
+/-- A normal display or pump step preserves slots up to service. -/
+theorem step_slots {input : HostInput μ ρ}
+    (ok : step s input = .ok (t,out)) : Flow s.reader s.waiting t out := by
+  unfold step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · split at ok <;> try contradiction
+    have h := lose_slots ok
+    exact h
+  · split at ok
+    · have h := proceed_slots ok
+      exact h
+    · have h := accept_slots ok
+      cases input <;> exact h
+
+/-- Initialization supplies no reader or pending ticket. -/
+theorem start_slots (ok : start p cfg mode epoch = .ok (s,out)) :
+    s.reader = none ∧ s.waiting = {} ∧ out.outputs = #[] := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  obtain ⟨_,rfl,reports⟩ := yield_exact ok
+  exact ⟨rfl,rfl,reports⟩
+
+
+/-- Drop just the completed reader before delivery or failure cleanup. -/
+def released (s : State σ μ ε ρ lim) : State σ μ ε ρ lim :=
+  {s with session := s.session.clear,refused := [],reader := none}
+
+/-- A late answer cannot trigger a callback. A failed read or malformed
+payload consumes the head, prefixes its refusal and progresses waiting
+readers without running the application. A good payload goes to precisely
+the open callback or field ticket before processing any new receipts. -/
+theorem pasted_slots {result : Result ByteArray} (ok : pasted s result = .ok (t,out)) :
+    (s.reader = none ∧ t.reader = none ∧ t.waiting = s.waiting ∧ out.outputs = #[] ∧
+      t.runtime = s.runtime ∧ t.refused = []) ∨
+    ∃ reader rt, s.reader = some reader ∧ s.runtime = some rt ∧
+      ((∃ why, result.bind (Clipboard.decode lim) = .error why ∧
+        let c := service (released s) rt s.session.clear []
+        t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = why :: c.refused ∧
+          out.outputs = #[] ∧ t.runtime = s.runtime) ∨
+       ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
+        let pair := s.turn rt (reply reader payload)
+        Served (released s) pair.1 pair.2 u t out) := by
+  simp only [pasted,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i reader has
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i rt runtime
+    refine .inr ⟨reader,rt,has,runtime,?_⟩
+    split at ok
+    · rename_i payload read
+      cases result with
+      | error => cases read
+      | ok bytes =>
+        have stated : ∃ u,
+            let pair := s.turn rt (reply reader payload)
+            Served (released s) pair.1 pair.2 u t out := by
+          change commit (released s) (s.turn rt (reply reader payload)) = _ at ok
+          generalize s.turn rt (reply reader payload) = pair at ok ⊢
+          obtain ⟨next,host⟩ := pair
+          rw [commit_split] at ok
+          simp only [bind,Except.bind] at ok
+          split at ok <;> try contradiction
+          exact ⟨_,by assumption,ok⟩
+        exact .inr ⟨bytes,payload,_,rfl,read,stated.choose_spec⟩
+    · rename_i why failed
+      obtain ⟨_,outputs,same,r,w,refused⟩ := yieldTurn_copied ok
+      exact .inl ⟨why,failed,r,w,refused,outputs,same⟩
+  · rename_i missing
+    obtain ⟨_,rfl,outputs⟩ := yield_exact ok
+    have empty : s.reader = none := by
+      cases eq : s.reader with
+      | none => rfl
+      | some r => exact False.elim (missing r eq)
+    exact .inl ⟨empty,empty,rfl,outputs,rfl,rfl⟩
+
 end History
 
 end LeanGtk.Wayland.Backend
