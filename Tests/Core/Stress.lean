@@ -33,6 +33,7 @@ import LeanGtk.Widgets.Disclosure
 import LeanGtk.Widgets.Divider
 import LeanGtk.Widgets.TabView
 import LeanGtk.Widgets.Toggle
+import Tests.Core.StressInput
 import Tests.Kit.Suite
 
 /-!
@@ -517,7 +518,8 @@ private def unchecked : List Case := [
     return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
 
 private def cases : List Case :=
-  pixels ++ edges ++ keys ++ units ++ crafted ++ pictures ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
+  pixels ++ edges ++ keys ++ units ++ crafted ++ pictures ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked ++
+    StressInput.cases.map fun (name,small,full,run) => ⟨name,small,full,run⟩
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do
@@ -595,11 +597,14 @@ private def growth : IO Nat := do
     (← grows "frame of a moving window" 200 moving)
 
 /-- Entry of the child process (`tests --stress-probe`). Names each case before it runs, so that
-the last name tells where the stack ended. -/
+the last name tells where the stack ended. `LGTK_STRESS_CASE` limits a run by hand to the cases whose name begins
+with it. -/
 def probe : IO UInt32 := do
   let full := (← IO.getEnv "LGTK_STRESS") == some "1"
+  let only := (← IO.getEnv "LGTK_STRESS_CASE").getD ""
   let mut failed := 0
   for c in cases do
+    unless c.name.startsWith only do continue
     let n := if full then c.full else c.small
     IO.eprintln s!"stress: {c.name}, {n}"
     let start ← IO.monoMsNow
@@ -614,7 +619,7 @@ def suite : Suite where
   run := do
     let result ← IO.Process.output {
       cmd := (← IO.appPath).toString, args := #["--stress-probe"]
-      env := #[("LEAN_STACK_SIZE_KB",some "1024")]}
+      env := #[("LEAN_STACK_SIZE_KB",some "1024"),("LGTK_STRESS_CASE",none)]}
     let ok := result.exitCode == 0
     if !ok || (← IO.getEnv "LGTK_STRESS") == some "1" then IO.eprint result.stderr
     return (← expect s!"payload loops on a small stack, exit code {result.exitCode}" ok) + (← growth)

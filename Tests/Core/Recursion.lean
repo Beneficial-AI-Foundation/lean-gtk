@@ -17,6 +17,192 @@ import LeanGtk.App.Fast.Blit
 import LeanGtk.App.Runtime
 import LeanGtk.App.ScrollMotion
 import LeanGtk.App.Snapshot
+import LeanGtk.Audio.Clip
+import LeanGtk.Audio.Convert
+import LeanGtk.Audio.Fast.All
+import LeanGtk.Audio.Fast.Convert
+import LeanGtk.Audio.Fast.Gain
+import LeanGtk.Audio.Fast.Mix
+import LeanGtk.Audio.Fast.Resample
+import LeanGtk.Audio.Fast.Sample
+import LeanGtk.Audio.Format
+import LeanGtk.Audio.Gain
+import LeanGtk.Audio.Mix
+import LeanGtk.Audio.Pcm
+import LeanGtk.Audio.Queue
+import LeanGtk.Audio.Request
+import LeanGtk.Audio.Resample
+import LeanGtk.Audio.Session
+import LeanGtk.Audio.Stream
+import LeanGtk.Audio.Time
+import LeanGtk.Audio.Voices
+import LeanGtk.Audio.Wav
+import LeanGtk.Backend.AtSpi.Accessible
+import LeanGtk.Backend.AtSpi.Bridge
+import LeanGtk.Backend.AtSpi.Interfaces
+import LeanGtk.Backend.Audio.Mac
+import LeanGtk.Backend.Audio.Null
+import LeanGtk.Backend.DBus.Address
+import LeanGtk.Backend.DBus.Auth
+import LeanGtk.Backend.DBus.Client
+import LeanGtk.Backend.DBus.Export
+import LeanGtk.Backend.DBus.Pump
+import LeanGtk.Backend.DBus.PumpHistory
+import LeanGtk.Backend.DBus.Session
+import LeanGtk.Backend.DBus.Wire.Frame
+import LeanGtk.Backend.DBus.Wire.Message
+import LeanGtk.Backend.DBus.Wire.Signature
+import LeanGtk.Backend.DBus.Wire.Value
+import LeanGtk.Backend.IBus.Adapter
+import LeanGtk.Backend.IBus.History
+import LeanGtk.Backend.IBus.Service
+import LeanGtk.Backend.IBus.Wire
+import LeanGtk.Backend.IBus.Work
+import LeanGtk.Backend.Mac.Ax
+import LeanGtk.Backend.Mac.AxWork
+import LeanGtk.Backend.Mac.Backend
+import LeanGtk.Backend.Mac.Event
+import LeanGtk.Backend.Mac.Files
+import LeanGtk.Backend.Mac.Framing
+import LeanGtk.Backend.Mac.History
+import LeanGtk.Backend.Mac.Ime
+import LeanGtk.Backend.Mac.Loop
+import LeanGtk.Backend.Mac.Magnify
+import LeanGtk.Backend.Mac.Menu
+import LeanGtk.Backend.Mac.Merge
+import LeanGtk.Backend.Mac.Panels
+import LeanGtk.Backend.Mac.Pasteboard
+import LeanGtk.Backend.Mac.PasteboardWork
+import LeanGtk.Backend.Mac.Pointer
+import LeanGtk.Backend.Mac.Presented
+import LeanGtk.Backend.Mac.Screen
+import LeanGtk.Backend.Mac.Service
+import LeanGtk.Backend.Mac.ServiceWork
+import LeanGtk.Backend.Mac.Surfaces
+import LeanGtk.Backend.Mac.TransferHistory
+import LeanGtk.Backend.Portal.Appearance
+import LeanGtk.Backend.Portal.Commands
+import LeanGtk.Backend.Portal.Dispatch
+import LeanGtk.Backend.Portal.FileChooser
+import LeanGtk.Backend.Portal.History
+import LeanGtk.Backend.Portal.Notify
+import LeanGtk.Backend.Portal.OpenUri
+import LeanGtk.Backend.Portal.PumpHistory
+import LeanGtk.Backend.Portal.Settings
+import LeanGtk.Backend.Pulse.Address
+import LeanGtk.Backend.Pulse.Client
+import LeanGtk.Backend.Pulse.Loop
+import LeanGtk.Backend.Pulse.Stream
+import LeanGtk.Backend.Pulse.Wire.Frame
+import LeanGtk.Backend.Pulse.Wire.Message
+import LeanGtk.Backend.Pulse.Wire.Request
+import LeanGtk.Backend.Pulse.Wire.RequestModel
+import LeanGtk.Backend.Pulse.Wire.Value
+import LeanGtk.Backend.Wayland.Backend
+import LeanGtk.Backend.Wayland.Client
+import LeanGtk.Backend.Wayland.Cursor
+import LeanGtk.Backend.Wayland.DataDevice
+import LeanGtk.Backend.Wayland.History
+import LeanGtk.Backend.Wayland.KeyRepeat
+import LeanGtk.Backend.Wayland.Loop
+import LeanGtk.Backend.Wayland.LoopHistory
+import LeanGtk.Backend.Wayland.Presentation
+import LeanGtk.Backend.Wayland.Presented
+import LeanGtk.Backend.Wayland.Registry
+import LeanGtk.Backend.Wayland.Seat
+import LeanGtk.Backend.Wayland.Session
+import LeanGtk.Backend.Wayland.Shm
+import LeanGtk.Backend.Wayland.Source
+import LeanGtk.Backend.Wayland.Transfer
+import LeanGtk.Backend.Wayland.TransferHistory
+import LeanGtk.Backend.Wayland.Wire.Arguments
+import LeanGtk.Backend.Wayland.Wire.ArgumentsWork
+import LeanGtk.Backend.Wayland.Wire.Frame
+import LeanGtk.Backend.Wayland.XkbKeymap
+import LeanGtk.Backend.Win.Appearance
+import LeanGtk.Backend.Win.Backend
+import LeanGtk.Backend.Win.Clipboard
+import LeanGtk.Backend.Win.Dialog
+import LeanGtk.Backend.Win.Drop
+import LeanGtk.Backend.Win.Event
+import LeanGtk.Backend.Win.History
+import LeanGtk.Backend.Win.Ime
+import LeanGtk.Backend.Win.Keymap
+import LeanGtk.Backend.Win.Loop
+import LeanGtk.Backend.Win.Pointer
+import LeanGtk.Backend.Win.Presented
+import LeanGtk.Backend.Win.TransferHistory
+import LeanGtk.Backend.Win.Uia
+import LeanGtk.Backend.X11.Atoms
+import LeanGtk.Backend.X11.AuthorizedHistory
+import LeanGtk.Backend.X11.Backend
+import LeanGtk.Backend.X11.BatchHistory
+import LeanGtk.Backend.X11.ClaimHistory
+import LeanGtk.Backend.X11.Client
+import LeanGtk.Backend.X11.Cursor
+import LeanGtk.Backend.X11.FrameHistory
+import LeanGtk.Backend.X11.HandoffHistory
+import LeanGtk.Backend.X11.History
+import LeanGtk.Backend.X11.Host
+import LeanGtk.Backend.X11.Icon
+import LeanGtk.Backend.X11.Ids
+import LeanGtk.Backend.X11.InputMethod
+import LeanGtk.Backend.X11.Keymap
+import LeanGtk.Backend.X11.Keysym
+import LeanGtk.Backend.X11.Loop
+import LeanGtk.Backend.X11.Multi
+import LeanGtk.Backend.X11.NativeRequest
+import LeanGtk.Backend.X11.Pointer
+import LeanGtk.Backend.X11.Portal
+import LeanGtk.Backend.X11.PortalHistory
+import LeanGtk.Backend.X11.Present
+import LeanGtk.Backend.X11.PresentExt
+import LeanGtk.Backend.X11.RandR
+import LeanGtk.Backend.X11.RandRCaller
+import LeanGtk.Backend.X11.Resources
+import LeanGtk.Backend.X11.Restricted
+import LeanGtk.Backend.X11.Scale
+import LeanGtk.Backend.X11.Scoped
+import LeanGtk.Backend.X11.Segments
+import LeanGtk.Backend.X11.Selection
+import LeanGtk.Backend.X11.SelectionPeer
+import LeanGtk.Backend.X11.SelectionWire
+import LeanGtk.Backend.X11.Sequence
+import LeanGtk.Backend.X11.ServiceHistory
+import LeanGtk.Backend.X11.Session
+import LeanGtk.Backend.X11.SettingsWatch
+import LeanGtk.Backend.X11.Shm
+import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.Backend.X11.SourceHistory
+import LeanGtk.Backend.X11.Startup
+import LeanGtk.Backend.X11.Translate
+import LeanGtk.Backend.X11.Windows
+import LeanGtk.Backend.X11.Wire.Error
+import LeanGtk.Backend.X11.Wire.Event
+import LeanGtk.Backend.X11.Wire.GraphicsRequest
+import LeanGtk.Backend.X11.Wire.PresentEvent
+import LeanGtk.Backend.X11.Wire.PresentReply
+import LeanGtk.Backend.X11.Wire.PresentRequest
+import LeanGtk.Backend.X11.Wire.RandRReply
+import LeanGtk.Backend.X11.Wire.Reply
+import LeanGtk.Backend.X11.Wire.Request
+import LeanGtk.Backend.X11.Wire.RequestModel
+import LeanGtk.Backend.X11.Wire.Setup
+import LeanGtk.Backend.X11.Wire.Shm
+import LeanGtk.Backend.X11.Wire.ShmReply
+import LeanGtk.Backend.X11.Wire.Types
+import LeanGtk.Backend.X11.Wire.WindowRequest
+import LeanGtk.Backend.X11.Wire.Xauth
+import LeanGtk.Backend.X11.Wire.Xkb
+import LeanGtk.Backend.X11.Wm
+import LeanGtk.Backend.X11.WmState
+import LeanGtk.Backend.X11.XSettings
+import LeanGtk.Backend.X11.XSettingsWork
+import LeanGtk.Backend.X11.Xdnd
+import LeanGtk.Backend.X11.XdndPeer
+import LeanGtk.Backend.X11.XdndRoute
+import LeanGtk.Backend.X11.XdndWire
+import LeanGtk.Backend.X11.XkbMap
 import LeanGtk.Core.Affine
 import LeanGtk.Core.Basic
 import LeanGtk.Core.Bytes.Lemmas
@@ -360,6 +546,20 @@ private inductive Bound where
   | balanced
   /-- One call for each bit of a code of the fixed Huffman table, at most 9. It fills the table once. -/
   | bits
+  /-- The library's loop over the commands of one step calls itself through the monad: one command for each stream,
+  at most `Limits.audioStreams`. At most three levels, `sound_reply_rounds_suffice`. -/
+  | replies
+  /-- At most 64 levels: the reader and the writer of a bus count them, and the value comes from one of them.
+  `bus_values_bounded`. -/
+  | busLevels
+  /-- One call for each byte of a signature, at most 255. `bus_signature_levels`. -/
+  | signature
+  /-- One call for each record that waited or for each output of a step, at most `Limits.eventQueue`.
+  `mac_wait_bounded`, `display_output_bounded`. -/
+  | queue
+  /-- One call for each segment, area, try or request of this side, at most 16. `segment_plan_bounded` and
+  `mac_areas_bounded` state it for the first two. The others are fixed in the source. -/
+  | few
   deriving Repr
 
 private def compare (area : String) (found : List String) (known : List (String × Bound)) : IO Nat := do
@@ -381,7 +581,12 @@ private def control : IO Nat := do
 private def core : List (String × Bound) := [
   ("Nested.depth",.statement),("Nested.nodes",.statement),("Value.decEq",.replaced),("Value.decEqFields",.replaced),
   ("Value.decEqList",.replaced),("Value.fieldsText",.replaced),("Value.listText",.replaced),
-  ("Value.toText",.replaced),("Walk.fold",.replaced)]
+  ("Value.toText",.replaced),("Walk.fold",.replaced),
+  -- The counted twins of the balanced tree.
+  ("TreeWork.containsW",.statement),("TreeWork.depth",.statement),
+  ("TreeWork.eraseW",.statement),("TreeWork.erased",.statement),("TreeWork.getW",.statement),
+  ("TreeWork.insertW",.statement),("TreeWork.maxViewW",.statement),("TreeWork.minViewW",.statement),
+  ("TreeWork.placed",.statement),("TreeWork.sought",.statement)]
 
 private def text : List (String × Bound) := [("Sfnt.Glyf.outlineAux",.visits),("Sfnt.Gsub.coverage",.balanced)]
 
@@ -418,6 +623,43 @@ private def raster : List (String × Bound) := [
   ("RenderWork.clipNodes",.statement),("RenderWork.measure",.statement),
   ("RenderWork.measureChildren",.statement),("RenderWork.visit",.statement),
   ("RenderWork.visitChildren",.statement),("instDecidableEqClip.decEq",.levels)]
+
+private def audio : List (String × Bound) := [
+  ("Audio.Mac.carry",.replies),("Audio.Wav.chunksBytes",.statement),("Audio.decodePairs",.replaced),
+  ("Pulse.Client.frames",.statement)]
+
+private def bus : List (String × Bound) := [
+  ("AtSpi.buildWithBirth",.bucket),("AtSpi.keyText",.replaced),("DBus.Client.State.cancel",.balanced),
+  ("DBus.Client.hello",.balanced),("DBus.Export.build",.balanced),("DBus.Export.invoke",.balanced),
+  ("DBus.Wire.Message.indices",.busLevels),("DBus.Wire.Message.unique",.balanced),
+  ("DBus.Wire.Signature.Stack.size",.statement),("DBus.Wire.Ty.bounded",.signature),
+  ("DBus.Wire.Ty.codes",.signature),("DBus.Wire.Value.nodes",.statement),("DBus.Wire.Value.pairs",.balanced),
+  ("DBus.Wire.Value.putAt",.busLevels),("DBus.Wire.Value.putAt._boxed",.busLevels),
+  ("DBus.Wire.Value.readAt",.busLevels),("DBus.Wire.Value.readAt._boxed",.busLevels),
+  ("DBus.Wire.Value.same",.busLevels),("DBus.Wire.Value.sameEntries",.busLevels),
+  ("DBus.Wire.Value.sameList",.busLevels),("DBus.Wire.Value.within",.busLevels),
+  ("DBus.Wire.typeCodes",.signature),("IBus.Wire.Text.decodeW",.statement)]
+
+private def x11 : List (String × Bound) := [
+  ("Driver.XHost.commands",.queue),("Driver.XHost.copies",.few),("Driver.XHost.farewell",.few),
+  ("X11.RandR.Work.ids",.statement),("X11.RandR.Work.rows",.statement),("X11.RandR.records",.balanced),
+  ("X11.Shm.Pool.planAll",.few),("X11.XSettings.records",.balanced),("X11.XSettings.recordsW",.statement)]
+
+private def wayland : List (String × Bound) := [
+  ("Wayland.Backend.History.applied",.statement),("Wayland.DataDevice.Request.encodeAll",.few),
+  ("Wayland.Registry.State.globals",.balanced),("Wayland.Registry.State.retire",.balanced),
+  ("Wayland.Registry.clients",.statement),("Wayland.Seat.Work.keysW",.statement),
+  ("Wayland.Seat.Work.strikeW",.statement),("Wayland.Seat.words",.statement),
+  ("Wayland.Wire.Arguments.parseW",.statement),("Wayland.XkbKeymap.Work.actionsW",.statement),
+  ("Wayland.XkbKeymap.Work.decodeW",.statement),("Wayland.XkbKeymap.Work.keycodesW",.statement),
+  ("Wayland.XkbKeymap.Work.levelsW",.statement),("Wayland.XkbKeymap.Work.splitW",.statement),
+  ("Wayland.XkbKeymap.Work.symbolW",.statement),("Wayland.XkbKeymap.Work.symbolsW",.statement),
+  ("Wayland.XkbKeymap.Work.tokenizeW",.statement),("Wayland.XkbKeymap.keycode",.balanced),
+  ("Wayland.XkbKeymap.keycodes",.balanced)]
+
+private def desktop : List (String × Bound) := [
+  ("Mac.Ax.Snapshot.prepare",.bucket),("Mac.Loop.readOn",.queue),("Mac.Menu.Build.add",.bucket),
+  ("Mac.Merge.Held.run",.replaced),("Mac.Surfaces.upload",.few),("Win.Clipboard.lines",.replaced)]
 
 private def leaf (label : String) (n : Nat) : Node Nat :=
   {kind := .text, props := {label}, handlers := {onTap := some n}}
@@ -528,22 +770,30 @@ private inductive LibraryBound where
   | monad
   /-- A bucket of a hash table. -/
   | bucket
+  /-- `Mac.carry`, one round for each command of one step of a sound device. -/
+  | commands
+  /-- The text of an error or a value of this side, for a message to a developer. -/
+  | message
   /-- In statements and checks of tests only. -/
   | statement
   deriving Repr
 
 private def library : List (String × LibraryBound) := [
-  ("Array.foldlMUnsafe.fold",.monad),("Array.foldrMUnsafe.fold",.monad),("Array.mapFinIdxMUnsafe.map",.monad),
+  ("Array.foldlMUnsafe.fold",.monad),("Array.foldrMUnsafe.fold",.monad),("Array.forIn'Unsafe.loop",.monad),
+  ("Array.mapFinIdxMUnsafe.map",.monad),
   ("Array.mapMUnsafe.map",.monad),("List.MergeSort.Internal.mergeSortTR₂.run",.halving),
   ("List.MergeSort.Internal.mergeSortTR₂.run'",.halving),("List.decidableBAll",.short),
-  ("List.decidableBEx",.statement),("List.foldr",.statement),("List.instDecidablePairwise",.short),
+  ("List.decidableBEx",.statement),("List.foldlM",.commands),("List.foldr",.statement),("List.instDecidablePairwise",.short),
   ("List.mapM.loop",.monad),("Std.DHashMap.Internal.AssocList.foldlM",.bucket),
   ("Std.DHashMap.Internal.AssocList.replace",.bucket),("Std.DTreeMap.Internal.Impl.maxView",.halving),
-  ("Std.DTreeMap.Internal.Impl.minView",.halving),("Subarray.mergeSort",.halving)]
+  ("Std.DTreeMap.Internal.Impl.minView",.halving),
+  ("Std.Format.spaceUptoLine",.message),("Std.Format.spaceUptoLine'",.message),("Subarray.mergeSort",.halving)]
 
 private def libraryUse : IO Nat := do
   let found := libraryCalls% [LeanGtk.Core,LeanGtk.Tree,LeanGtk.View,LeanGtk.Event,LeanGtk.Widgets,LeanGtk.Layout,
-    LeanGtk.Style,LeanGtk.Anim,LeanGtk.A11y,LeanGtk.Text,LeanGtk.Graphics]
+    LeanGtk.Style,LeanGtk.Anim,LeanGtk.A11y,LeanGtk.Text,LeanGtk.Graphics,LeanGtk.Audio,LeanGtk.Backend.Pulse,
+    LeanGtk.Backend.Audio,LeanGtk.Backend.DBus,LeanGtk.Backend.IBus,LeanGtk.Backend.AtSpi,LeanGtk.Backend.Portal,
+    LeanGtk.Backend.X11,LeanGtk.Backend.Wayland,LeanGtk.Backend.Win,LeanGtk.Backend.Mac]
   let planted := libraryCalls% [Tests.Kit.DeepControl]
   let names := library.map (·.1)
   let new := found.filter (!names.contains ·)
@@ -581,6 +831,12 @@ def suite : Suite where
       (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Walk]).2 view) +
       (← compare "frame" (deepCalls% [LeanGtk.Tree,LeanGtk.App.Runtime,LeanGtk.App.ScrollMotion,
         LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame) +
-      (← compare "raster" (deepCalls% [LeanGtk.Graphics,LeanGtk.App.Fast.Blit]).2 raster)
+      (← compare "raster" (deepCalls% [LeanGtk.Graphics,LeanGtk.App.Fast.Blit]).2 raster) +
+      (← compare "audio" (deepCalls% [LeanGtk.Audio,LeanGtk.Backend.Pulse,LeanGtk.Backend.Audio]).2 audio) +
+      (← compare "bus" (deepCalls% [LeanGtk.Backend.DBus,LeanGtk.Backend.IBus,LeanGtk.Backend.AtSpi,
+        LeanGtk.Backend.Portal]).2 bus) +
+      (← compare "X11" (deepCalls% [LeanGtk.Backend.X11]).2 x11) +
+      (← compare "Wayland" (deepCalls% [LeanGtk.Backend.Wayland]).2 wayland) +
+      (← compare "macOS and Windows" (deepCalls% [LeanGtk.Backend.Win,LeanGtk.Backend.Mac]).2 desktop)
 
 end Tests.Core.Recursion

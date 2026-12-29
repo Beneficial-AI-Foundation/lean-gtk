@@ -164,7 +164,9 @@ private def step (s : Stack) : UInt8 → Stack
     | some k => s.add (.basic k)
     | none => .bad
 
-private def scan (data : ByteArray) : Option (List Ty) :=
+/-- The types that a text spells, before the check of the length and the nesting. One step for each byte, and at
+most one type is made or closed in it (`scan_size`). -/
+def scan (data : ByteArray) : Option (List Ty) :=
   match data.data.toList.foldl step (.collect none []) with
   | .collect none rev => some rev.reverse
   | _ => none
@@ -184,6 +186,77 @@ def ofString (text : String) : Result Signature :=
   if text.utf8ByteSize ≤ 255 then parse text.toUTF8
   else .error (.invalidArgument "D-Bus signature length")
 
+
+-- The bytes that a state has read, counted by what it holds.
+private def Stack.size : Stack → Nat
+  | .collect none rev => (typeCodes rev).length
+  | .collect (some outer) rev => outer.size + 1 + (typeCodes rev).length
+  | .array outer => outer.size + 1
+  | .key outer => outer.size + 2
+  | .value outer _ => outer.size + 3
+  | .closeDict outer _ v => outer.size + 3 + v.codes.length
+  | .bad => 0
+
+private theorem codes_reverse (ts : List Ty) : (typeCodes ts.reverse).length = (typeCodes ts).length := by
+  have join : ∀ xs ys : List Ty, (typeCodes (xs ++ ys)).length = (typeCodes xs).length + (typeCodes ys).length := by
+    intro xs ys
+    induction xs with
+    | nil => simp [typeCodes]
+    | cons x xs ih => simp [typeCodes,ih]; omega
+  induction ts with
+  | nil => rfl
+  | cons t ts ih => simp [join,ih,typeCodes]; omega
+
+private theorem add_size (s : Stack) (t : Ty) : (s.add t).size ≤ s.size + t.codes.length := by
+  fun_induction Stack.add s t with
+  | case1 t parent rev => cases parent <;> simp [Stack.size,typeCodes] <;> omega
+  | case2 t parent ih => simp [Stack.size,Ty.codes] at *; omega
+  | case3 => simp [Stack.size,Ty.codes]
+  | case4 => simp [Stack.size]
+  | case5 => simp [Stack.size]
+  | case6 => simp [Stack.size]
+
+private theorem step_size (s : Stack) (c : UInt8) : (step s c).size ≤ s.size + 1 := by
+  unfold step
+  repeat' split
+  all_goals first
+    | (refine Nat.le_trans (add_size ..) ?_; simp [Ty.codes]; done)
+    | (simp [Stack.size,typeCodes]; done)
+    | (simp [Stack.size]; omega)
+    | skip
+  · rename_i outer k v
+    have := add_size outer (.dict k v)
+    simp [Stack.size,Ty.codes] at *
+    omega
+  · rename_i outer rev _ t ts e
+    have := add_size outer (.record t ts)
+    have := codes_reverse rev
+    rw [e] at this
+    simp [Stack.size,Ty.codes,typeCodes] at *
+    omega
+
+/-- The types that a text spells have together no more codes than the text has bytes, for any bytes. Each level of a
+type has a code of its own, so this also bounds the levels, before the nesting is checked. -/
+theorem scan_size {data : ByteArray} {ts : List Ty} (ok : scan data = some ts) :
+    (typeCodes ts).length ≤ data.size := by
+  have all : ∀ (bs : List UInt8) (s : Stack), (bs.foldl step s).size ≤ s.size + bs.length := by
+    intro bs
+    induction bs with
+    | nil => intro s; exact Nat.le_refl _
+    | cons b bs ih =>
+      intro s
+      have := ih (step s b)
+      have := step_size s b
+      rw [List.foldl_cons,List.length_cons]
+      omega
+  have := all data.data.toList (.collect none [])
+  unfold scan at ok
+  split at ok <;> try contradiction
+  rename_i rev e
+  cases ok
+  rw [e] at this
+  rw [codes_reverse]
+  simpa [Stack.size,typeCodes] using this
 
 private theorem step_basic (s : Stack) (k : Basic) :
     step s k.code = s.add (.basic k) := by cases k <;> rfl

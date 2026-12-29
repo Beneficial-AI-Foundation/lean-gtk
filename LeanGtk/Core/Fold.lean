@@ -14,6 +14,7 @@ payload (pixels, bytes, glyphs, children) is one of these tail-recursive folds.
 * `Fold.sum` replaces the core `List.sum`, which recurses once per element, in compiled code of
   every module that imports this one.
 * `Fold.zip` replaces the core `List.zip` in the same way.
+* `Fold.ball` replaces the core test that something holds of every element of a list.
 
 Each fold has an equation with `List.foldl` (its specification) and an invariant principle:
 a property preserved by every step holds of the result. Nothing here performs `IO`.
@@ -222,6 +223,17 @@ def zip {α : Type _} {β : Type _} (xs : List α) (ys : List β) : List (α × 
   funext α β xs ys
   rw [zip,← List.zipWith_eq_zipWithTR]
   rfl
+
+/-! ## Tests -/
+
+/-- Whether `p` holds of every element. The library's `List.decidableBAll` uses stack for each element. -/
+def ball {α : Type _} (p : α → Prop) [DecidablePred p] (xs : List α) : Decidable (∀ x, x ∈ xs → p x) :=
+  decidable_of_iff (xs.all (fun x => decide (p x)) = true) (by simp)
+
+/-- Compiled code tests lists in constant stack. -/
+@[csimp] theorem ball_eq : @List.decidableBAll = @ball := by
+  funext α p _ xs
+  exact Subsingleton.elim _ _
 
 end Fold
 end LeanGtk
