@@ -143,6 +143,7 @@ display systems or desktop services. What each of them may reach is in [safety.m
         ("Driver.App", "*"), ("Driver.Run", "*"), ("Driver.Late", "*"),
         ("Backend.X11.Loop", "Driver.Config Driver.Stats Driver.Stats.elapsed Driver.settings"),
         ("Tree.FontDiscovery", "FontDirectory"), ("Driver.Mac", "*"), ("Backend.Mac.Loop", "Config Stats"),
+        ("Backend.Mac.Service", "Config"),
         ("Driver.Wayland", "*"), ("Backend.Wayland.Loop", "Config Stats")]),
     "test": ("Tests without a display", """\
 `UITest` drives a program through the same input, layout and paint code as a window. Controls

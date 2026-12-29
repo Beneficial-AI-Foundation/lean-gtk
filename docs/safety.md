@@ -147,11 +147,12 @@ These contradict no statement above. All were measured in this version.
   Caps Lock changes the case of letters and nothing else, and a fifth level is never reached. If the server's answer
   cannot be used, `Stats.refused` counts it and the older key table is read: exact for one layout, but with several,
   AltGr can give a wrong symbol. Without XKB, AltGr reads the second layout, as before.
-* **Copy, cut and paste in fields** work on X11, Wayland, macOS and Windows, and in a host that embeds the toolkit if it answers
+* **Copy, cut and paste in fields** work on X11, Wayland and Windows, on macOS if the program sets
+  `Mac.Service.Config.pasteboard`, and in a host that embeds the toolkit if it answers
   `Embed.Op.fieldPaste`. While a field has the
   focus, Control+C, X and V (⌘ on macOS) without Shift and Alt belong to it, and a shortcut of the program on them does not
-  fire. A cut deletes the text when it asks for the write. If the system then refuses the write, the text is only in the undo
-  history of the field. A held key for a paste pastes again, but not before the paste
+  fire. A cut deletes the text when it asks for the write. If the write is then refused, by the system or on macOS because
+  `pasteboard` is off, the text is only in the undo history of the field. A held key for a paste pastes again, but not before the paste
   before it is answered; copy and cut need a press each time. A paste is dropped if the field or its window loses the keyboard, or a composition begins, before the text
   comes. A clipboard that another program holds on Windows looks like an empty one: nothing is pasted or counted.
 * **The clipboard on Wayland** carries text only, through the core protocol, for the one window of that driver. Its limits:
@@ -350,6 +351,8 @@ and passes the same gate as `Cmd.clipboardWrite` (`field_copy_gate`). A secret f
 (`field_copy_secret`). Only the key for a paste makes a field read the clipboard (`field_paste_private`), and the text goes
 into the field that asked, or nowhere (`field_paste_once`, `field_paste_stale`). The program then sees the new text of the field through
 its `onChange`, as for typed text. What the clipboard holds otherwise stays unknown to it, unless it uses `Cmd.clipboardRead`.
+On macOS the driver refuses what these keys ask for and counts it in `Stats.refused`, unless the program sets
+`Mac.Service.Config.pasteboard`.
 
 A host supplying its own effect interpreter to `Driver.run` must audit that
 interpreter separately. The demos use an empty application effect type.
@@ -768,8 +771,10 @@ view has another name since: a press that waits on "Cancel, 43 %" still
 cancels. If the view is gone or does not offer the action any more, the action
 is counted in `Stats.refused` and the program goes on (`mac_ax_late`).
 
-The pasteboard and file panels require separate opt-ins. Only the Mac
-worker can invoke the transfer binding. Reads require an explicit command.
+The pasteboard and file panels require separate opt-ins. The one for the
+pasteboard also covers copy, cut and paste in text fields. Only the Mac
+worker can invoke the transfer binding. Reads require an explicit command
+or the key for a paste in a text field.
 For writes and panel presentation, Lean rechecks the activation ledger
 and the main thread compares the inclusive expiry to the same Darwin
 monotonic clock used by the worker. A write can fail after clearing the

@@ -24,7 +24,8 @@
 * **X11:** another program that closes while it reads the clipboard, or while it drops something, no longer
   ends the program. Only that transfer ends (#47).
 * **Copy, cut and paste work in text fields** (`TextField`, `SecureField`, `TextEditor.editable`) with Control+C, X and V, or ⌘ on
-  macOS, on X11, macOS and Windows, without code in the program (#49). A cut or a paste is one undo step, and a held
+  macOS. On X11 and Windows this needs no code in the program (#49). On macOS `main` has to open the clipboard with
+  `services := {pasteboard := true}`, as [the tutorial](docs/tutorial.md#on-macos) does. A cut or a paste is one undo step, and a held
   paste key pastes again. A password field
   takes a paste and never copies. `UITest.setClipboard` and `UITest.clipboard` stand for the clipboard in a test.
 * **Wayland:** the native driver has the clipboard. `Cmd.clipboardWrite`, `Cmd.clipboardRead` and copy, cut and paste in
