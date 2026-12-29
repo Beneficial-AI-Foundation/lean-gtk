@@ -6,6 +6,7 @@ import LeanGtk.View.Modifiers
 import LeanGtk.Widgets.SecureField
 import LeanGtk.Widgets.Slider
 import Tests.Kit.Suite
+import Tests.Fuzz.Common
 
 /-! # AppKit AX wire and installed action tests (Plan.md §4.9 X-1–4, X-6, X-8, §4.10 B-9) -/
 namespace Tests.Mac.Ax
@@ -345,6 +346,137 @@ private def worker (cfg : Cfg) (timer model refused : Nat) : Option Unit := do
   let .done stats ← (s.plan 1002).toOption | none
   guard (stats.refused == refused && stats.refusal == if refused == 0 then none else some gone)
 
+/-! ## Actions, byte by byte (docs/readers-mac.md)
+
+Written by hand: "LAA1", one bit for the action, the number of the tree and that of the view, and what the action
+needs. -/
+
+private def put (n x : Nat) : ByteArray := Tests.Fuzz.Common.put false n x
+
+private def act (bit tree view : Nat) (rest : ByteArray := .empty) : ByteArray :=
+  Tests.Fuzz.Common.bytesOf [0x4c,0x41,0x41,0x31] ++ put 4 bit ++ put 8 tree ++ put 8 view ++ rest
+
+private def textOf (bytes : List UInt8) : ByteArray := put 4 bytes.length ++ bytes.toByteArray
+
+private def says {α : Type} : Result α → Option Error
+  | .ok _ => none
+  | .error e => some e
+
+private def odd (text : String) : Option Error := some (.protocol "AppKit AX" text)
+private def short (place left : Nat) (need : Nat := 4) : Option Error :=
+  some (.malformed "AppKit AX" place s!"need {need} byte(s), {left} left")
+
+/-- The records that get another answer than they should. The tree and the view have two halves that are not zero. -/
+private def actionBytes (tree view : Nat) : List String := Id.run do
+  let decode := Request.decode lim
+  let mut wrong := []
+  let mut tests : List (String × ByteArray × Option Error) := []
+  let minus := fun n => 2^32 - n
+  let all : List (Nat × ByteArray × A11y.Action) := [(1,.empty,.activate),(2,.empty,.focus),
+    (4,textOf [0x61,0xc3,0xa9],.setValue "aé"),(4,textOf [],.setValue ""),(8,.empty,.increment),(16,.empty,.decrement),
+    (32,.empty,.minimum),(64,.empty,.maximum),(128,.empty,.pageUp),(256,.empty,.pageDown),
+    (512,put 4 (minus 20) ++ put 4 31,.point ⟨⟨-20⟩,⟨31⟩⟩),(1024,put 4 4 ++ put 4 (minus 3),.wheel ⟨⟨4⟩,⟨-3⟩⟩)]
+  for (bit,rest,action) in all do
+    let b := act bit tree view rest
+    if (decode b).toOption != some ⟨tree.toUInt64,view.toUInt64,action⟩ then wrong := s!"action {bit}" :: wrong
+    -- The fields are words. Only the text is read in one piece.
+    for n in [:b.size] do
+      let want := if bit == 4 && n ≥ 28 then short 28 (n-28) (b.size-28) else short (n/4*4) (n%4)
+      tests := (s!"action {bit}, {n} bytes",b.extract 0 n,want) :: tests
+    for more in [1,4,b.size] do
+      tests := (s!"action {bit} and {more} bytes",b ++ (b.extract 0 more),
+        some (.malformed "AppKit AX" b.size s!"{more} trailing byte(s)")) :: tests
+  -- One bit that has a meaning.
+  for bit in [0,3,6,2048,4096,0x80000000,0x80000001,0x1000000,0xffffffff] do
+    tests := (s!"action {bit}",act bit tree view,odd "unknown action") :: tests
+  for i in [:4] do
+    let b := act 1 tree view
+    tests := (s!"magic {i}",b.extract 0 i ++ ⟨#[0]⟩ ++ b.extract (i+1) b.size,odd "action header") :: tests
+  tests := tests ++ [("tree 0",act 1 0 view,odd "zero identifier"),("view 0",act 1 tree 0,odd "zero identifier"),
+    ("tree 2^32",act 1 (2^32) view,none),("view 2^32",act 1 tree (2^32),none),("all ones",act 1 (2^64-1) (2^64-1),none)]
+  -- The length of a text and what there is.
+  let text := fun (n : Nat) bytes => act 4 tree view (put 4 n ++ bytesOf bytes)
+  tests := tests ++ [("a byte less",text 2 [0x61,0x62,0x63],some (.malformed "AppKit AX" 30 "1 trailing byte(s)")),
+    ("a byte more",text 4 [0x61,0x62,0x63],short 28 3 4),("2^31",text (2^31) [0x61],some (.limitExceeded .paragraphBytes (2^31) lim.paragraphBytes)),
+    ("2^32 - 1",text (2^32-1) [0x61],some (.limitExceeded .paragraphBytes (2^32-1) lim.paragraphBytes)),
+    ("in the other order",text 0x3000000 [0x61,0x62,0x63],some (.limitExceeded .paragraphBytes 0x3000000 lim.paragraphBytes))]
+  for bytes in [[0xc0,0x80],[0xed,0xa0,0x80],[0xf4,0x90,0x80,0x80],[0xc3],[0x61,0xe2,0x82],[0xff,0xfe,0x61,0]] do
+    tests := (s!"text {bytes}",text bytes.length bytes,odd "invalid UTF-8") :: tests
+  for bytes in [[0],[0x61,0],[0,0x61]] do tests := (s!"text {bytes}",text bytes.length bytes,odd "embedded NUL") :: tests
+  -- 1/64 of a point, up to `side` points in every direction.
+  let most := 64*lim.side
+  for (x,ok) in [(most,true),(most+1,false),(minus most,true),(minus (most+1),false),(2^31-1,false),(2^31,false)] do
+    for (bit,rest) in [(512,put 4 x ++ put 4 0),(512,put 4 0 ++ put 4 x),(1024,put 4 x ++ put 4 0),(1024,put 4 0 ++ put 4 x)] do
+      let size := if x < 2^31 then x else 2^32 - x
+      tests := (s!"action {bit} at {x}",act bit tree view rest,
+        if ok then none else some (.limitExceeded .side ((size+63)/64) lim.side)) :: tests
+  for (what,b,want) in tests do
+    if says (decode b) != want then wrong := s!"{what}: {repr (says (decode b))}" :: wrong
+  -- Limits at the size, and one below.
+  let b := act 4 tree view (textOf [0x61,0xc3,0xa9])
+  if !(Request.decode {lim with displayReply := 31,paragraphBytes := 3} b).isOk then wrong := "at the limits" :: wrong
+  if says (Request.decode {lim with displayReply := 30} b) != some (.limitExceeded .displayReply 31 30) then
+    wrong := "displayReply" :: wrong
+  if says (Request.decode {lim with paragraphBytes := 2} b) != some (.limitExceeded .paragraphBytes 3 2) then
+    wrong := "paragraphBytes" :: wrong
+  return wrong
+where bytesOf (xs : List UInt8) := xs.toByteArray
+
+/-- A record that is no action ends the run, also when it names a tree of the past. With the right form such an action
+is only counted, or it arrives. -/
+private def malformedLate (cfg : Cfg) : Option Unit := do
+  let s ← opened app cfg
+  let some (header,_) := (← s.accessibility).rows.find? (·.2.1 == "Run") | none
+  let view := Tests.Fuzz.Common.number false header 0 8
+  let step := fun (s : Live) b => says (Mac.Backend.step s (.display b))
+  let press := act 1 1 view
+  let there ← edit s 4
+  let gone_ ← edit s 1
+  for t in [there,gone_] do
+    guard ((← t.accessibility).revision == 2)
+    guard (step t press == none && step t (press.push 0) == some (.malformed "AppKit AX" 24 "1 trailing byte(s)") &&
+      step t (press.extract 0 23) == short 20 3 && step t (act 0 1 view) == odd "unknown action" &&
+      step t (act 3 1 view) == odd "unknown action" && step t (act 1 0 view) == odd "zero identifier" &&
+      step t (act 4 1 view (textOf [0xff])) == odd "invalid UTF-8")
+  guard ((← give there press).runtime.model == 5 && (← give gone_ press).refused == [gone])
+  -- The tree that comes next, and a view that never was.
+  guard (step there (act 1 3 view) == odd "obsolete presentation" && step there (act 1 2 999) == odd "unknown handle" &&
+    (← give there (act 1 1 999)).refused == [gone] && (← give there (act 1 2 view)).runtime.model == 5)
+
+private abbrev Short := {Limits.default with displayReply := 20000}
+
+/-- In the loop a record may be as long as the limit, and only an action has another size than 128 bytes. -/
+private def lengths (fonts : LayoutFonts Short) (on : Bool) (longest : Nat) : Option Unit := do
+  let s : Mac.Loop.State Nat Nat Empty Unit Nat Short ← (Mac.Loop.start {
+      init := (0,[]),update := fun m _ => (m,[]),scene := fun _ => Window "AppKit" (TextField "Name" ⟨"λ",String.length⟩) }
+    {backend := {fonts,controlMotion := false},size := ⟨200,180⟩} (services := {accessibility := on})).toOption
+  let .openWindow _ _ _ (.ok s) ← (s.plan 1).toOption | none
+  let .poll _ wake ← (s.plan 1).toOption | none
+  let .present _ sent ← ((← (wake (some geometry) 1).toOption).plan 1).toOption | none
+  let s ← (sent 1).toOption
+  let mut s := s
+  let mut view := 1
+  if on then
+    let .accessibility ax (.ok next) ← (s.plan 1).toOption | none
+    let some (header,_) := ax.rows.find? (·.2.1 == "Name") | none
+    view := Tests.Fuzz.Common.number false header 0 8
+    s := next
+  let .poll _ wake ← (s.plan 1).toOption | none
+  let write := fun (n : Nat) => act 4 1 view (textOf (List.replicate (n-28) 0x61))
+  let wrong := some (Error.protocol "AppKit" "wrong native event length")
+  let hear := fun (b : ByteArray) => do
+    let .advance next ← ((← (wake (some b) 1).toOption).plan 1).toOption | none
+    return next
+  if on then
+    for n in [28,127,128,129,longest] do
+      guard ((← (← hear (write n)).toOption).program.map (·.runtime.model) == some (n-28))
+    guard (says (wake (some (write (longest+1))) 1) == wrong)
+    -- It is an action by its first four bytes only.
+    guard (says (wake (some ((write 60).extract 0 3)) 1) == wrong && says (← hear ((write 60).extract 0 59)) == short 28 31 32)
+  else
+    for n in [28,127,129] do guard (says (wake (some (write n)) 1) == wrong)
+    guard (says (← hear (write 128)) == some (.protocol "AppKit" "unsolicited AX action"))
+
 /-- Exercise the complete native packet and action delivery from real layouts. -/
 def suite : Suite where
   name := "mac.ax"
@@ -365,6 +497,14 @@ def suite : Suite where
     let j ← expect "actions of an older tree arrive or are counted, and the window goes on" (older cfg).isSome
     let k ← expect "actions of the tree of now and of the future as before" (newer cfg).isSome
     let l ← expect "a press for a button with another key, and with another name only" (renamed cfg).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l
+    let wrong := actionBytes 0x100000002 0x300000004
+    let m ← expect s!"actions, byte by byte: {wrong}" wrong.isEmpty
+    let n ← expect "a malformed action of an older tree ends the run" (malformedLate cfg).isSome
+    let o ← match Face.parse Short bytes with
+      | .error _ => expect "AX font with a short limit" false
+      | .ok face => return a+b+c+d+e+f+g+h+i+j+k+l+m+n +
+          (← expect "how long an action may be in the loop" (lengths (.single face) true 20000).isSome) +
+          (← expect "an action that nobody asked for" (lengths (.single face) false 20000).isSome)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o
 
 end Tests.Mac.Ax

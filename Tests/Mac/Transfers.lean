@@ -3,6 +3,7 @@ import LeanGtk.View.Primitives
 import LeanGtk.Backend.Mac.Panels
 import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
+import Tests.Fuzz.Common
 
 /-! # Private AppKit transfer ABI and authority tests, and paste into a text field (Plan.md §3.4, §4.6 H-10,
 §4.11 C-1, C-3; docs/requests-plan-2.md §4.3) -/
@@ -447,6 +448,127 @@ private def timed (fonts : LayoutFonts hostLimits) (delay : Nat) : Option Unit :
   let .error e after := turn (.error (.unsupported "no main thread")) | none
   guard (after == epoch+delay && e == .unsupported "no main thread")
 
+/-! ## Answers of the pasteboard, variant by variant (docs/readers-mac.md)
+
+The bytes are written by hand, field by field as the C header declares them. -/
+
+/-- An answer: "LPB1", operation, status, length, serial and eight bytes of zero, and then the text. -/
+private def answer (op status length serial : Nat) (text : List UInt8 := []) (magic : List Nat := [0x4c,0x50,0x42,0x31])
+    (reserved : Nat := 0) : ByteArray :=
+  let word := Tests.Fuzz.Common.put false
+  Tests.Fuzz.Common.bytesOf magic ++ word 4 op ++ word 4 status ++ word 4 length ++ word 8 serial ++
+    word 8 reserved ++ text.toByteArray
+
+private def refusal {α : Type} : Result α → Option Error
+  | .ok _ => none
+  | .error e => some e
+
+private def wire (text : String) : Option Error := some (.protocol "AppKit transfer" text)
+
+/-- The answers to a read that are refused for another reason than they should be, or not at all. -/
+private def answers (serial : Nat) : List String := Id.run do
+  let .ok c := Transfer.sample lim .initial epoch epoch | return ["clock"]
+  let .ok (waiting,_) := board.dispatch c {read with request := .clipboardRead id} | return ["read"]
+  let mut wrong := []
+  let mut tests : List (String × ByteArray × Option Error) := []
+  -- "né" is three bytes.
+  let text : List UInt8 := [0x6e,0xc3,0xa9]
+  let good := answer 1 2 3 serial text
+  -- Before the end of the header a field is missing, and after it the length says more than there is.
+  for n in [:good.size] do
+    let want := if n < 32 then some (.malformed "AppKit transfer" (n/4*4) s!"need 4 byte(s), {n%4} left")
+      else wire "invalid header"
+    tests := (s!"the first {n} bytes",good.extract 0 n,want) :: tests
+  for n in [0,2,4,0xffffffff,0x80000003] do tests := (s!"length {n}",answer 1 2 n serial text,wire "invalid header") :: tests
+  tests := tests ++ [("as it should be",good,none),("a byte more",good.push 0,wire "invalid header"),
+    ("two answers",answer 1 2 0 serial ++ answer 1 2 0 serial,wire "invalid header"),("serial 0",answer 1 2 3 0 text,wire "invalid header")]
+  for i in [:8] do
+    tests := (s!"reserved byte {i}",answer 1 2 3 serial text (reserved := 256^i),wire "invalid header") :: tests
+  for op in [0,3,4,0x100,0x1000000,0xffffffff] do
+    tests := (s!"operation {op}",answer op 2 3 serial text,wire "unknown operation") :: tests
+  for magic in [[0x31,0x42,0x50,0x4c],[0x4c,0x50,0x42,0x32],[0,0,0,0]] do
+    tests := (s!"magic {magic}",answer 1 2 3 serial text magic,wire "unknown operation") :: tests
+  -- The answer of a panel is one, but not for this reader.
+  tests := ("a panel",answer 1 2 3 serial text [0x4c,0x50,0x4e,0x31],some (.protocol "pasteboard" "unexpected service")) :: tests
+  for status in [0,1,5,0x102,0xffffffff] do
+    tests := (s!"status {status}",answer 1 status 0 serial,wire "unknown status") ::
+      (s!"status {status} with a text",answer 1 status 3 serial text,wire "unexpected payload") :: tests
+  for status in [3,4] do
+    tests := (s!"status {status}",answer 1 status 0 serial,none) ::
+      (s!"status {status} with a text",answer 1 status 3 serial text,wire "unexpected payload") :: tests
+  tests := tests ++ [("a write with a text",answer 2 2 3 serial text,wire "unexpected payload"),
+    ("a write",answer 2 2 0 serial,some (.protocol "pasteboard" "operation mismatch")),
+    ("a later answer",answer 1 2 3 (serial+1) text,some (.protocol "pasteboard" "future reply")),
+    ("another high half",answer 1 2 3 (serial+2^32) text,some (.protocol "pasteboard" "future reply"))]
+  -- The limits are 8 bytes of text and 64 of everything.
+  let long := fun n => List.replicate n (0x61 : UInt8)
+  tests := tests ++ [("8 bytes",answer 1 2 8 serial (long 8),none),
+    ("9 bytes",answer 1 2 9 serial (long 9),some (.limitExceeded .clipboard 9 8)),
+    ("64 bytes",answer 1 2 32 serial (long 32),some (.limitExceeded .clipboard 32 8)),
+    ("65 bytes",answer 1 2 33 serial (long 33),some (.limitExceeded .displayReply 65 64))]
+  -- A text is UTF-8, and may have a zero in it. Overlong, a surrogate, too large, cut short, UTF-16.
+  for bytes in [[],[0],[0x61,0,0x62],[0xf4,0x8f,0xbf,0xbf]] do
+    tests := (s!"text {bytes}",answer 1 2 bytes.length serial bytes,none) :: tests
+  for bytes in [[0xc0,0x80],[0xed,0xa0,0x80],[0xf4,0x90,0x80,0x80],[0xc3],[0x61,0xe2,0x82],[0xff,0xfe,0x61,0]] do
+    tests := (s!"text {bytes}",answer 1 2 bytes.length serial bytes,some (.malformed "clipboard" 0 "invalid UTF-8")) :: tests
+  for (what,b,want) in tests do
+    if refusal (waiting.receive b) != want then wrong := s!"{what}: {repr (refusal (waiting.receive b))}" :: wrong
+  -- What is accepted has its text, and frees the slot.
+  if !(waiting.receive good matches .ok (_,some (.pasted "né"))) then wrong := "the text" :: wrong
+  if !(waiting.receive (answer 1 2 3 serial [0x61,0,0x62]) matches .ok (_,some (.pasted "a\x00b"))) then
+    wrong := "the text with a zero" :: wrong
+  return wrong
+
+/-- The limit of the whole answer, where the text is within its own, and the limits of the text by itself. -/
+private def replyLimit (size : Nat) : Bool :=
+  let b := answer 1 2 8 1 (List.replicate 8 0x61)
+  b.size == size && (Transfer.decode {lim with displayReply := size} b).isOk &&
+    refusal (Transfer.decode {lim with displayReply := size-1} b) == some (.limitExceeded .displayReply size (size-1)) &&
+    -- 8 bytes for the pasteboard and 32 for a panel.
+    refusal (Transfer.decode lim (answer 1 2 9 1 (List.replicate 9 0x61))) == some (.limitExceeded .clipboard 9 8) &&
+    [32,33].map (fun n => refusal (Transfer.decode {lim with displayReply := 99}
+      (answer 1 2 n 1 (List.replicate n 0x61) [0x4c,0x50,0x4e,0x31]))) ==
+      [none,some (.limitExceeded .paragraphBytes 33 32)]
+
+/-- The same through the loop: a bad answer ends the run with its reason. An answer without a text does not, and a
+program is not told of it. -/
+private def replies (fonts : LayoutFonts hostLimits) : Option Unit := do
+  let start ← focused fonts
+  let good := answer 1 2 3 1 [0x6e,0xc3,0xa9]
+  let (["né"],s) ← rest (← (← paste start 1 good).toOption) epoch | none
+  -- The run asks again with the serial 2. The answer from before, and one that nobody has asked for.
+  guard (refusal (← paste s 2 good) == some (.protocol "AppKit" "missing pasteboard reply"))
+  guard (refusal (← paste s 2 (answer 1 2 3 3 [0x6e,0xc3,0xa9])) == some (.protocol "pasteboard" "future reply"))
+  let (["néné"],_) ← rest (← (← paste s 2 (answer 1 2 3 2 [0x6e,0xc3,0xa9])).toOption) epoch | none
+  for n in [:32] do
+    guard (refusal (← paste start 1 (good.extract 0 n)) ==
+      some (.malformed "AppKit transfer" (n/4*4) s!"need 4 byte(s), {n%4} left"))
+  for b in [good.extract 0 34,answer 1 2 0xffffffff 1 [0x61],good.push 0] do
+    guard (refusal (← paste start 1 b) == wire "invalid header")
+  -- The native code gets room for 40 bytes. More of them are not looked at.
+  guard (refusal (← paste start 1 (answer 1 2 8 1 (List.replicate 8 0x61))) == none)
+  guard (refusal (← paste start 1 (answer 1 2 9 1 (List.replicate 9 0x61))) ==
+    some (.protocol "AppKit" "oversized transfer reply"))
+  let now := epoch + 11
+  let .transfer (.submit first) _ copied ← nextAction (← clicked fonts) now | none
+  guard (first.op == .write && refusal (copied (good.extract 0 31)) ==
+    some (.malformed "AppKit transfer" 28 "need 4 byte(s), 3 left"))
+  -- A copy that succeeded, was cancelled or failed: the program goes on, and nothing is counted.
+  for status in [2,3,4] do
+    let s ← (copied (answer 2 status 0 1)).toOption
+    let .transfer (.submit second) _ pasted ← nextAction s now | none
+    guard (second.op == .read && s.stats.refused == 0)
+    -- The panel is the last request. Then the program hears of a text, and of nothing when there was none.
+    let t ← (pasted (answer 1 2 1 2 [0x70])).toOption
+    let .transfer (.submit _) _ opened ← nextAction t now | none
+    let .job (.effect "p" _) ← nextAction (← (opened .empty).toOption) now | none
+    for none_ in [3,4] do
+      let t ← (pasted (answer 1 none_ 0 2)).toOption
+      guard (t.stats.refused == 0 && t.stats.refusal.isNone)
+      let .transfer (.submit third) _ opened ← nextAction t now | none
+      guard (third.op == .panel .saveFile)
+      let .poll 16 _ ← nextAction (← (opened .empty).toOption) now | none
+
 /-- Independent wire, authorization, cancellation and provenance checks. -/
 def suite : Suite where
   name := "mac.transfers"
@@ -468,6 +590,10 @@ def suite : Suite where
     let l ← expect "two windows that paste at the same time" (fieldWindows (.single face)).isSome
     let m ← expect "a paste is over when the host returns, at once and after an hour"
       ([0,1,3600000000000].all fun delay => (timed (.single face) delay).isSome)
-    return a+b+c+d+e+f+g+h+i+j+k+l+m
+    let wrong := answers 1
+    let n ← expect s!"answers of the pasteboard, byte by byte: {wrong}" wrong.isEmpty
+    let o ← expect "an answer as long as the limit" (replyLimit 40)
+    let p ← expect "bad answers and answers without a text, in the loop" (replies (.single face)).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p
 
 end Tests.Mac.Transfers
