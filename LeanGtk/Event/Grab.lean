@@ -8,7 +8,9 @@ import LeanGtk.Tree.Lifecycle
 One window pointer owns one press. Other button transitions during that press
 are chord observations. A target delivery is distinct from its capture/bubble
 observers. Stopping propagation cannot suppress the owner's terminal delivery.
-A synthetic release is cancellation and never a click.
+A synthetic release is cancellation and never a click. A press on a control is a
+click if it ends over that control. The time and movement limits of the tap
+gesture are for the other views with a tap handler (H-6).
 -/
 
 namespace LeanGtk.Grab
@@ -23,7 +25,9 @@ structure Context (μ : Type) (lim : Limits) where
   session : Lifecycle.Session μ
   accept : Retained μ → Bool := HitTarget.defaultAccept
   primary : UInt8 := 1
+  /-- How far the pointer may move during a tap on a view that is no control, in 1/64 pixel. -/
   slop : Nat := 8 * 64
+  /-- How long a tap on a view that is no control may last, in nanoseconds. -/
   tapLimit : Nat := 250000000
 
 /-- A target with the birth frame of this particular appearance. -/
@@ -173,6 +177,10 @@ def repair (ctx : Context μ lim) (s : State μ lim) : Batch μ lim (token s) :=
         exact .nil _⟩
 
 
+/-- Buttons, switches, checkboxes, segments, steppers, links and the rows of lists and menus all have
+this kind. A press on one is a click, not a gesture. -/
+def control (t : HitTarget μ lim) : Bool := t.node.source.kind == .button
+
 private def config (ctx : Context μ lim) : Gesture.Press.Config :=
   { kind := .tap, button := ctx.primary, slop := ctx.slop, tapLimit := ctx.tapLimit }
 
@@ -226,7 +234,7 @@ private def heldPointer (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
     else if synthetic then finish (some h)
     else
       let same := (pick ctx p.position).map Recipient.owner == some h.recipient.owner
-      let tap := b == ctx.primary && same && result.2.isSome
+      let tap := b == ctx.primary && same && (control h.recipient.target || result.2.isSome)
       ⟨none,[⟨h.recipient,.up h.button p tap⟩],.up (.nil _)⟩
   | .down _ => track h result.1 (.chord p) rfl
   | _ => track h result.1 (.input e) rfl
@@ -596,7 +604,24 @@ theorem repair_leave (ctx : Context μ lim) (now : Nat) (last : Point) (lim' : L
     Bool.false_eq_true,↓reduceIte,observeIdle]
   split <;> rfl
 
-/-- A delivered tap bounds the whole recorded excursion and the release
+/-- A release of the primary button is a tap on a control exactly if it is over the owner of the press.
+Neither the time nor the way of the pointer matters. -/
+theorem control_tap (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
+    (p : Point) (mods : Modifiers) (stamp : Option UInt32) (q : Recipient μ lim)
+    (liveRoute : refresh ctx h.recipient = some q) (isControl : control q.target = true)
+    (primary : h.button = ctx.primary) :
+    let sample := PointerEvent.mk (.up h.button) p mods stamp
+    (step ctx (some h) now ⟨.pointer sample,false⟩).deliveries =
+      [⟨q,.up h.button sample ((pick ctx p).map Recipient.owner == some q.owner)⟩] := by
+  simp only [step, Batch.thenDo, repair]
+  split
+  · grind
+  · next r eq =>
+    have same : r = q := Option.some.inj (eq.symm.trans liveRoute)
+    simp [route, RawEvent.resets, heldPointer, same, isControl, primary]
+
+/-- Every tap is a release of the primary button over the owner of the press. On a view that is no
+control it also bounds the whole recorded excursion and the release
 position. Two device readings also bound the wrapping elapsed milliseconds
 by the original nanosecond limit. Missing readings use host time. -/
 theorem tap_bounds (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
@@ -604,25 +629,28 @@ theorem tap_bounds (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
     let sample := PointerEvent.mk (.up h.button) p mods stamp
     (step ctx (some h) now ⟨.pointer sample,false⟩).deliveries =
       [⟨q,.up h.button sample true⟩] →
-    ∃ stroke first, h.gesture = .held stroke first ∧
+    h.button = ctx.primary ∧ (pick ctx p).map Recipient.owner = some h.recipient.owner ∧
+    (control q.target = false → ∃ stroke first, h.gesture = .held stroke first ∧
       stroke.peak ≤ ctx.slop ^ 2 ∧ Gesture.Press.distSq stroke.start.pos p ≤ ctx.slop ^ 2 ∧
       match h.downTimeMs, stamp with
       | some start, some stop => (stop - start).toNat * 1000000 ≤ ctx.tapLimit
-      | _, _ => now ≤ stroke.start.time + ctx.tapLimit := by
+      | _, _ => now ≤ stroke.start.time + ctx.tapLimit) := by
   intro sample ok
   simp only [sample,step,Batch.thenDo,repair] at ok
   split at ok
   · simp [finish] at ok
   next r found =>
     simp [route,RawEvent.resets,heldPointer] at ok
-
-    obtain ⟨result,hit⟩ := Option.isSome_iff_exists.mp ok.2.2
+    obtain ⟨rfl,⟨primary,front,picked,over⟩,counts⟩ := ok
+    refine ⟨primary,by simp [picked,over,refresh_owner ctx _ _ found],fun view => ?_⟩
+    simp only [view,Bool.false_eq_true,false_or] at counts
+    obtain ⟨result,hit⟩ := Option.isSome_iff_exists.mp counts
     have valid := (Gesture.Press.sound _ _ _ _ hit).1
     cases result with
     | longPress | doubleTap => simp [Gesture.Press.Valid,config] at valid
     | tap s =>
       obtain ⟨t,f,a,held,up,rfl⟩ := Gesture.Press.tap_release _ _ _ _ hit
-      simp [Gesture.Press.observe,config,RawEvent.resets,ok.2.1.1] at up
+      simp [Gesture.Press.observe,config,RawEvent.resets,primary] at up
       subst a
       have bound := valid.2.2.1
       have peak := valid.2.2.2.1

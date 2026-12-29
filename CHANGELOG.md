@@ -56,6 +56,9 @@
 * A custom drawing that is one clipped image now scrolls vertically by copying the frame before, as a drawing in a container already did.
 * **macOS:** an action of VoiceOver or of another assistive program that arrives after a new frame reaches its view, or is
   counted if the view is gone or no longer offers it.
+* **Changed:** a button, switch, checkbox, segment, link or list row acts whenever the mouse button is released over it. Until
+  now a click was lost, without any sign, if the button was held for more than 250 ms or moved by more than 8 pixels. A release
+  outside still does nothing. Views with `.onTap` keep both limits.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
   "not a modifier".
 * A view with `.onFileDrop`, `.onDropFiles`, `.onDrop` or `.onDropText` also takes a drop on what is inside it, such

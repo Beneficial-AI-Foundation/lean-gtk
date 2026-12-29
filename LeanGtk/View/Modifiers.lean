@@ -97,7 +97,8 @@ def id {α : Type} [Storable α] (v : ViewM μ PUnit) (key : α) : View μ :=
 def accessibilityLabel (v : ViewM μ PUnit) (label : String) : View μ :=
   v.props fun p => { p with accessibilityLabel := some label }
 
-/-- Register the message sent on activation. -/
+/-- Register the message sent on activation. A tap on a view lasts at most 250 ms and moves at most 8
+pixels. A button has no such limits: it acts whenever the mouse button is released over it. -/
 def onTap {α : Type} [TapAction α μ] (v : ViewM μ PUnit) (action : α) : View μ :=
   v.mapNodes fun n => n.withTap action
 
