@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and scripts/gate.sh. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 60 — 6a (new), 8b.format (new), 8d.format (new), 1.exit (solo)
+Wave 60 — 6a (new), 8b.format (new), 8d.format (new), 1.exit (solo), one worker for 3c.first.x.write, .slot, .run and .test (wt, branch v60-x in ../worker-60-x), one for 3c.first.wl.write, .flush, .run and .test (wt, v60-wl), one for 6a.init, 6a.step, 6a.run and 6b (wt, v60-frames)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -85,6 +85,21 @@ proofs constrain the pure path. The display can send events. Raw drivers
 and deployment still require separate evidence. Host input after a granted
 but cancelled transfer is tracked by 2b.cancel. CI run 52364078202 passed
 the installer step following the earlier HTTP 503.
+
+**Checked again for 1.exit on 2026-12-29** (wave 59, 931081d, gate 53 of 53, by Claude Code). Each point of the acceptance criterion:
+
+| Point | Evidence |
+|---|---|
+| Every constructor, a new one forces review | `app.capabilities` "every command and issued request has the intended class"; `test-capability-coverage.py`: five inventories exhaustive, mutations rejected |
+| Startup, a read before the first frame | `app.capabilities` "restricted startup redacts refusals and retries a blocked suffix once" and "legacy startup read and its pure policy check" |
+| Field paste, a second window | "second-window denied paste rejects exact ticket and still edits", "field paste completes only for its owner without an ordinary callback"; the wire in `x11.multi` |
+| Refusal and no backend work | `profile_handoff_allowed`, `restricted_paste_denied`, `selection_observation`; `x11.multi` |
+| Hello | `hello_no_commands`, `hello_no_clipboard`, `hello_startup_witness`; "restricted Hello renders, changes greeting on release and closes" |
+| A real X11 peer | `x11-clipboard.sh`: "two exact 300x196 frames, clean close, no CLIPBOARD or PRIMARY conversion or claim, positive controls OK" |
+| Incoming selection events, stated apart | `docs/safety.md`, "What can leave the toolkit"; exclusions of the claim `hello.clipboard` |
+
+The five findings of the [audit](../docs/capability-audit.md) are answered by 1b.drop.run (`Spec/Privacy/DropCapabilities`), 1b.paste, 1b.cut, 1b.fields and
+1b.review. C-0 and C-5 stay PARTLY PROVED: the drivers are `IO` code (phase 9). The wording of the claim still needs a human reader (`text_review`).
 
 ## Phase 2 — Authorization history
 
@@ -208,15 +223,15 @@ leaving physical origin and consent to a particular action as separate questions
 | 3c.first.portal.run | Prove every positive cursor and completed protected write has an approved positive start with same connection, bytes, receipt, token, deadline and owner | 3c.first.portal | Backend/X11/BatchHistory,Backend/X11/AuthorizedHistory,Driver/WriteHistory,Security/ActivationHistory | wt | todo |
 | 3c.first.portal.test | Exercise injected acceptance, zero retry expiry, partial, complete, disconnect and fresh connection with isolated peer | 3c.first.portal | Tests/Driver,Tests/X11 | wt | todo |
 | 3c.first.x | Retain authorization for X11 clipboard ownership from beginSelection through timestamp delay and exact SetSelectionOwner frame range | 3.audit | Backend/X11/SelectionWire,Backend/X11/Multi,Backend/X11/Windows,Backend/X11/Resources,Privacy/MultiFootprint | wt | done (2026-12-29) |
-| 3c.first.x.write | Gate actual display writer at every protected frame start including mixed batches, SHM splits and zero progress. Fail closed preserving sequence integrity | 3c.first.x, 3c.first.portal | Backend/X11/Host,Driver/Run,Driver/XHost,Driver/Posix | wt | todo |
-| 3c.first.x.slot | Prove initialized slot and grant history from beginSelection through timestamp delay, selection packet, replacement and terminal cleanup | 3c.first.x | Backend/X11/Multi,Backend/X11/History,Backend/X11/SelectionWire | wt | todo |
-| 3c.first.x.run | Derive live approval and continued frame identity for observed X11 selection writes on initialized prefixes | 3c.first.x.write, 3c.first.x.slot | Backend/X11/History,Driver/WriteHistory,Security/ActivationHistory | wt | todo |
-| 3c.first.x.test | Check delayed timestamp, owner replacement, mixed batches, zero retry, partial writes and timely positive ownership | 3c.first.x.write | Tests/X11,Tests/Driver | wt | todo |
+| 3c.first.x.write | Gate actual display writer at every protected frame start including mixed batches, SHM splits and zero progress. Fail closed preserving sequence integrity | 3c.first.x, 3c.first.portal | Backend/X11/Host,Driver/Run,Driver/XHost,Driver/Posix | wt | doing (2026-12-29) |
+| 3c.first.x.slot | Prove initialized slot and grant history from beginSelection through timestamp delay, selection packet, replacement and terminal cleanup | 3c.first.x | Backend/X11/Multi,Backend/X11/History,Backend/X11/SelectionWire | wt | doing (2026-12-29) |
+| 3c.first.x.run | Derive live approval and continued frame identity for observed X11 selection writes on initialized prefixes | 3c.first.x.write, 3c.first.x.slot | Backend/X11/History,Driver/WriteHistory,Security/ActivationHistory | wt | doing (2026-12-29) |
+| 3c.first.x.test | Check delayed timestamp, owner replacement, mixed batches, zero retry, partial writes and timely positive ownership | 3c.first.x.write | Tests/X11,Tests/Driver | wt | doing (2026-12-29) |
 | 3c.first.wl | Track exact set_selection frame range and originating offer approval through DataDevice, Session and Backend commit, including replacement | 3.audit | Backend/Wayland/DataDevice,Backend/Wayland/Session,Backend/Wayland/Backend,Backend/Wayland/TransferHistory | wt | done (2026-12-29) |
-| 3c.first.wl.write | Enforce and prove grant and deadline at each first display segment crossing selection request including zero progress and partial continuations | 3c.first.wl | Backend/Wayland/Loop,Backend/Wayland/LoopHistory | wt | todo |
-| 3c.first.wl.flush | Prove ordered claim identity through later receipts, flush, pointer and finish to actual display output. Show exact range or fail closed | 3c.first.wl | Backend/Wayland/Session,Backend/Wayland/Backend,Backend/Wayland/TransferHistory | wt | todo |
-| 3c.first.wl.run | Derive observed display authorization and continuation on initialized loop prefixes, publish statement | 3c.first.wl.write, 3c.first.wl.flush | Backend/Wayland/LoopHistory,Security/ActivationHistory | wt | todo |
-| 3c.first.wl.test | Check delayed readiness, zero retry, partial, replacement with no request, mixed segments and empty payload | 3c.first.wl.write | Tests/Wayland/Loop,Tests/Wayland/Session | wt | todo |
+| 3c.first.wl.write | Enforce and prove grant and deadline at each first display segment crossing selection request including zero progress and partial continuations | 3c.first.wl | Backend/Wayland/Loop,Backend/Wayland/LoopHistory | wt | doing (2026-12-29) |
+| 3c.first.wl.flush | Prove ordered claim identity through later receipts, flush, pointer and finish to actual display output. Show exact range or fail closed | 3c.first.wl | Backend/Wayland/Session,Backend/Wayland/Backend,Backend/Wayland/TransferHistory | wt | doing (2026-12-29) |
+| 3c.first.wl.run | Derive observed display authorization and continuation on initialized loop prefixes, publish statement | 3c.first.wl.write, 3c.first.wl.flush | Backend/Wayland/LoopHistory,Security/ActivationHistory | wt | doing (2026-12-29) |
+| 3c.first.wl.test | Check delayed readiness, zero retry, partial, replacement with no request, mixed segments and empty payload | 3c.first.wl.write | Tests/Wayland/Loop,Tests/Wayland/Session | wt | doing (2026-12-29) |
 | 3c.first.audit | Reaudit three first-byte paths against §3c and update current evidence and limits | 3c.first.portal.run, 3c.first.portal.test, 3c.first.x.run, 3c.first.x.test, 3c.first.wl.run, 3c.first.wl.test | docs/history-sites.md | wt | todo |
 | 3.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 3a, 3a.run, 3a.project, 3a.x, 3b.init, 3b.input, 3b.windows, 3b.run, 3b.portal, 3c.finish, 3c.retry, 3c, 3c.single, 3c.menu, 3c.test, 3.audit, 3c.first.audit | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
@@ -271,17 +286,18 @@ toolkit publication and display acknowledgment disagree.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 6a | Inventory every root and gate write, distinguish publication, submission, acknowledgment and physical display | — | docs/publications.md | new | doing (2026-12-29) |
-| 6a.init | Witness last successful tree/layout/scale/session per lifetime at initialization, publish and close | 6a, 3a.run | App/History,App/Publication | wt | todo |
-| 6a.step | Prove preservation or invalidation through failures, scroll, animation, scale rollback, local state, retries and incremental paths | 6a.init | App/Publication,App/Runtime | wt | todo |
-| 6a.run | Prove route_last_publication across reachable runs | 6a.step, 3a.x | Security/PresentedInput | new | todo |
-| 6b | Specialize hit_geometry and hit_topmost to fresh hits on witnessed tree | 6a.run | Security/PresentedInput | wt | todo |
+| 6a | Inventory every root and gate write, distinguish publication, submission, acknowledgment and physical display | — | docs/publications.md | new | done (2026-12-29) |
+| 6a.init | Witness last successful tree/layout/scale/session per lifetime at initialization, publish and close | 6a, 3a.run | App/History,App/Publication,App/Route,App/Host,App/Runtime,App/Windows | wt | doing (2026-12-29) |
+| 6a.step | Prove preservation or invalidation through failures, scroll, animation, scale rollback, local state, retries and incremental paths | 6a.init | App/Publication,App/Runtime,App/Route,App/Host,App/Windows | wt | doing (2026-12-29) |
+| 6a.run | Prove route_last_publication across reachable runs | 6a.step, 3a.x | Security/PresentedInput | new | doing (2026-12-29) |
+| 6b | Specialize hit_geometry and hit_topmost to fresh hits on witnessed tree | 6a.run | Security/PresentedInput | wt | doing (2026-12-29) |
 | 6b.grab | Prove original grab continuity or cancellation across focus repair, modal transitions and out-of-bounds travel | 6a.run | App/Route,Security/PresentedInput | wt | todo |
 | 6c | Define expected samples independently from lifecycle, input and publications. Preserve samples on fast path/coalescing or force normal route | 6a.init | App/Host,App/Publication | wt | todo |
 | 6c.gate | Prove gate_from_presentations including resets | 6c, 6a.run | Security/PresentedInput | wt | todo |
 | 6c.press | Derive secure_press_reachable uninterrupted suffix from actual configuration | 6c.gate, 6b, 6b.grab | Security/PresentedInput | wt | todo |
 | 6c.test | Exercise all §6 acceptance traces and log acknowledgment discrepancies | 6c.press | Tests/Event/SecureAction,Tests/App/Route,Tests/App/Frames,Tests/App/WindowRuntime | wt | todo |
-| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 6.native | Carry the results of 6a.run and 6c.gate to the native drivers: the pointer path of Wayland, the staged scale of macOS, Win32 and Wayland, and the reset of the gate after merged input on macOS (docs/publications.md) | 6a.run, 6c.press | Backend/Wayland/,Backend/Mac/,Backend/Win/ | wt | todo |
+| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6.native, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -387,7 +403,7 @@ success alone leaves the proof obligation open.
 | 8a.XSettings.caller | Prove production framing and caller rejection for XSettings without partial state or accepted event | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
 | 8a.XSettings.work | Prove counted reference equality and work bounds for XSettings success and failure | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
 | 8a.XSettings.test | Retain XSettings valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.XSettings.caller | Tests/X11/XSettings,Tests/Fuzz/ | wt | todo |
-| 8b.format | Specify Wayland formats, units, accepted extensions, failures and acquisition to dispatch per §8b | — | docs/readers-wayland.md | new | doing (2026-12-29) |
+| 8b.format | Specify Wayland formats, units, accepted extensions, failures and acquisition to dispatch per §8b | — | docs/readers-wayland.md | new | done (2026-12-29) |
 | 8b.XkbKeymap | Validate and prove announced versus available keymap bytes and encoding under §8 reader contract | 8b.format | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | todo |
 | 8b.XkbKeymap.caller | Prove production framing and caller rejection for XkbKeymap without partial state or accepted event | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | todo |
 | 8b.XkbKeymap.work | Prove counted reference equality and work bounds for XkbKeymap success and failure | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | todo |
@@ -405,7 +421,7 @@ success alone leaves the proof obligation open.
 | 8c.Adapter.caller | Prove production framing and caller rejection for Adapter without partial state or accepted event | 8c.Adapter, 8c.Wire | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
 | 8c.Adapter.work | Prove counted reference equality and work bounds for Adapter success and failure | 8c.Adapter | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
 | 8c.Adapter.test | Retain Adapter valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Adapter.caller | Tests/IBus/Adapter,Tests/Fuzz/ | wt | todo |
-| 8d.format | Specify Mac formats, units, accepted extensions, failures and acquisition to dispatch per §8d | — | docs/readers-mac.md | new | doing (2026-12-29) |
+| 8d.format | Specify Mac formats, units, accepted extensions, failures and acquisition to dispatch per §8d | — | docs/readers-mac.md | new | done (2026-12-29) |
 | 8d.Pasteboard | Validate and prove bounded framing and request match. Prove mac_pasteboard_bounded under §8 reader contract | 8d.format | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | todo |
 | 8d.Pasteboard.caller | Prove production framing and caller rejection for Pasteboard without partial state or accepted event | 8d.Pasteboard | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | todo |
 | 8d.Pasteboard.work | Prove counted reference equality and work bounds for Pasteboard success and failure | 8d.Pasteboard | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | todo |
@@ -607,6 +623,9 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * The reviewed text and native OS assumptions need independent review. Never infer consent from a qualifying input or device exclusion from an API inventory.
 * 2026-12-29 — The human moved the campaign from Codex to Claude Code after wave 58 and repeated that all of it stays in the one pull request #58. The code of wave 59 is by Codex; its gate, records and publication are by Claude Code. The human compares both agents (the report and the table of wave times are kept outside the repository), so each log line gives the start, the end and the open rows.
 * 2026-12-29 — Rows are bundled where one worker can meet all of their requirements, and split only when a worker reports that a part cannot be done with the rest. Up to wave 58, 175 rows were done and 157 added, so the open rows went from 167 to 149 only.
+* 2026-12-29 — Section 6 is done in five tasks: 6a.init, 6a.step, 6a.run and 6b together; then 6c, 6c.gate and 6c.press; 6b.grab; 6c.test; the exit. New row 6.native, because no row covered the native drivers. `gate_from_presentations` needs reset events: a published change of scale resets the gate, so the gate is not one run of `SecureAction.observe` (docs/publications.md).
+* 2026-12-29 — Section 8b keeps the behavior of the code and states it as the profile: a keymap format other than 1 is no keymap, extra zeros at the end of a keymap are refused, only tmpfs files are read, and an unsupported keymap ends the run (docs/readers-wayland.md).
+* 2026-12-29 — 8d.time: a read of the macOS pasteboard has no deadline, so completion can be bounded only under the assumption that the host returns within a time D (docs/readers-mac.md). `Reject stale targets` is false for actions of accessibility and menu choices since phase 26, which delivers them when the view or the row is still there.
 
 ### Baseline Hello selection paths
 

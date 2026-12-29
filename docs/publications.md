@@ -1,0 +1,378 @@
+# Publications, the routing tree and the secure gate
+
+This is the inventory for row 6a of the [verification plan, §6](../review/PLAN.md). It lists every write to the
+state that input is routed against and to the secure gate. It separates four events that are easy to confuse:
+publication, submission, acknowledgment and display. It then proposes the witness and the statements for rows
+6a.init to 6c.press.
+
+It was read from commit `41e614a`. **Nothing here is a new proof.** A theorem is called proved only if it has a
+name in [LeanGtk/Spec](../LeanGtk/Spec) or in the named module. The Lean blocks in §5 are sketches. They have not been elaborated.
+
+The main results:
+
+* One private function installs a tree: `installFrame` in [App/Runtime](../LeanGtk/App/Runtime.lean). One function
+  removes it: `shutdown` in the same file. No other write found changes which tree is installed.
+* The gate is **not** one `SecureAction.run` over all samples of a window. Three places reset it to `{}`. The
+  statement in the plan needs reset events (§5.3).
+* The stored scale and constraints of a window are not those of its last publication while a change is staged, or after
+  some failures. The witness must carry its own copies (§5.1).
+* No backend receives an acknowledgment that a certain tree is visible. The theorems can only speak about the
+  tree that the toolkit published (§3).
+* The rows need files that they do not own: `App/Route` and `App/Host` for 6a.step, and `App/Runtime` for 6a.init (§6).
+
+## 1 · Terms
+
+| Term | Meaning here | Evidence in the code |
+|---|---|---|
+| Staged | A new scale, size or tree that input does not use yet | `Runtime.State.beforeScale`, `tree`, `dirty`, `stagedDrag`; `previous` in three native backends |
+| Published | `installFrame` ran: root, session, scope and front were replaced in one pure step | `Publication.published`, `HostOutput.published`, an element of `Windows.Output.frames` |
+| Submitted | A backend handed the pixels to the display system | Differs per backend, §3 |
+| Acknowledged | The display system answered something | Differs per backend. Never "this tree is visible" |
+| Displayed | Light on the screen, not covered by another window | Never observed. Trust boundary |
+
+## 2 · The writes
+
+The state is `Route.State` in [App/Route](../LeanGtk/App/Route.lean), stored at `host.route` of a
+`Runtime.State`. The fields that matter are `root`, `session`, `gate` and `pointer`.
+**Layout** is not stored separately: `root` is the positioned tree (`LaidOut`), and `front` holds the pixels.
+**Scale** and constraints are in `Runtime.State.cfg.context`.
+
+### 2.1 Tree and lifecycle session
+
+| Definition | Trigger | On failure | Effect on the tree |
+|---|---|---|---|
+| `Route.State.initial`, `Route.State.empty` | A new window or a closed route | Cannot fail | None installed |
+| `Windows.fresh`, used by `openAll` and `arrange` | First launch, a later window, a reopened key | A bad declaration keeps the old roster and windows | None installed, empty session, gate `{}` |
+| `Route.present` | Only through `Host.present` | Cannot fail. A focus or editor error is reported, and the tree is installed anyway | **Installs.** `Lifecycle.step` runs once with the new source |
+| `Host.present` | Only through `installFrame` | As above. Messages that do not fit are returned in `retry` | **Installs** |
+| `installFrame` (private) | `publish` or `fullScreen`, after a complete successful render | Cannot fail | **Installs**, clears `beforeScale` and `dirty`, sets `front`, `tree`, `title` and `published` |
+| `Route.close`, `Host.close` | `Runtime.shutdown` | Cannot fail | **Invalidates**: root `none`, session stepped with `none` |
+| `Runtime.shutdown` | `publish` when `closing` or `closed`; `Windows.Posting.remove` | Cannot fail | **Invalidates**, also clears `front` and `tree`. The window may stay stored for departure callbacks, but it is not live |
+| `failedFrame` (private) | An error from `render` or `fullScreen` | This is the failure path | **Preserves** root, session and gate. Clears `route.scrollTo`, transitions and animation tracks |
+| `Runtime.State.keepView`, `rollbackScale` | A failed frame or a refused declaration (`Windows.Posting.show`) | Cannot fail | **Preserves.** Restores `cfg.context` from `beforeScale` |
+| `publish`, waiting branch | Messages are still queued or in `retry` | Not a failure | **Preserves**, no publication |
+| `publish`, quiet branch | Not dirty and not forced | Not a failure | **Preserves**. Only `applyFocus` runs |
+| `Route.deliver`, `batch`, `native`, `cancelPointer` | Native input | A rejected event is reported | **Preserves.** They write `session` back with the same value |
+| `Route.requestFocus`, `focusAt`, `State.arm`, `setField`, `pasted` | Focus, drag, field and paste work | Error is reported | **Preserves** |
+| `Route.rescale`, `Host.rescale` | `installFrame`, if `beforeScale` is `some` | Cannot fail | **Preserves** the old root for one moment. `Host.present` replaces it in the same pure step. Grab, contest and transfer end |
+| `Input.select` (private) in [App/Fast/Input](../LeanGtk/App/Fast/Input.lean) | A reduced pointer batch | Falls back to ordinary routing | **Preserves.** It writes the old root explicitly |
+| `Runtime.State.repairScroll` | Preparing a frame | Error goes to `failedFrame` | Writes `root` in a **scratch** route that is never stored |
+| `WindowAnimation.State.project` in [App/Animation](../LeanGtk/App/Animation.lean) | Preparing an animated frame | Error goes to `failedFrame` | Writes `layout.root` of a frame value, not of a window |
+
+`Runtime.update` takes the route from the incoming host state and does not change root, session or gate. Scrolling, animation
+and local widget state change only the staged `tree` and other staged fields. They reach the root through the next `installFrame`.
+
+`fullScreen` (private) lays out with a smaller area below the trusted bar and installs `guardRoot chrome …`. It passes the
+**original** state to `installFrame`, so the constraints of that layout are not stored in `cfg.context`.
+
+### 2.2 Scale and constraints
+
+| Definition | Trigger | Effect |
+|---|---|---|
+| `Runtime.window` | `.resized`, `.exposed`, `.mapped` | A resize writes `cfg.context.constraints` and `cfg.target` **at once**, before any publication |
+| `Runtime.update` | `HostInput.scale`, environment and control changes | Stages `cfg.context`, and keeps the first old context in `beforeScale` |
+| `rollbackScale` | Failed frame, refused declaration, shutdown | Restores `cfg.context`, but only if `beforeScale` is `some` |
+| `accept` and `commit` (private) in [Mac](../LeanGtk/Backend/Mac/Backend.lean) and [Win](../LeanGtk/Backend/Win/Backend.lean) | Native resize or density change | Stage the new context and put **the new context** in `beforeScale` (ratio 1). The old one is in the backend field `previous`. `commit` restores it after an unpublished, drained budget |
+| `resize` and `commit` (private) in [Wayland](../LeanGtk/Backend/Wayland/Backend.lean) | Configure or preferred scale | Same pattern |
+| `State.stage` in [X11/Multi](../LeanGtk/Backend/X11/Multi.lean) | `.metadata` action after a publication | Copies the published scale to the wire state. Does not change the runtime |
+
+### 2.3 The gate
+
+`Host.routing` sets `observe := SecureAction.observe` and `permit := SecureAction.permit`. A node is secure if
+`NodeId.secureDefault` or the configured predicate says so.
+
+| Definition | Trigger | Effect on the gate |
+|---|---|---|
+| `Route.track` (private) | The **only** call of `cfg.observe` | One sample at `activation.now`. **No sample if there is no root** |
+| `Route.pointer` | Every pointer event, including buttons, scrolling and `.leave` | Calls `track` **before** the event is dispatched, so a press is observed before it is judged |
+| `Route.present` | Every publication | One sample with the **new** root and session at the stored pointer |
+| `Route.lose` (private) | Raw events that reset input, and `Route.close` | One sample with no point, which ends the dwell |
+| `Route.close` | Shutdown | Keeps the resulting gate. A window that never had a root keeps its gate unchanged |
+| `Host.rescale` | A published scale change | **Reset** to `{}`. `Host.present` observes right after it |
+| `Input.select` | A reduced batch | **Reset** to `{}` |
+| `Runtime.Latency.interrupt` in [App/Fast/Latency](../LeanGtk/App/Fast/Latency.lean) | X11 `Taken.start` after skipped samples; Mac `State.interrupted` after merged input; `Latency.step` | **Reset** to `{}` |
+| `Route.allowed` | A button press | Reads the gate with `permit`. No write |
+
+These do **not** produce a sample: key and text events, pinches, clock inputs, paste answers, retries, timers, task and effect results.
+
+A reset also sets `last := 0`. That is safe, because a reset gate has no dwell.
+
+### 2.4 Fast paths that production uses
+
+`Runtime.Input.step`, `Runtime.Input.stepAccessible` and `Runtime.Latency.step` are called **only from tests** at this commit
+([Tests/App/Latency](../Tests/App/Latency.lean), [Tests/App/IncrementalInput](../Tests/App/IncrementalInput.lean),
+[Tests/Core/Sharing](../Tests/Core/Sharing.lean)). Production uses these parts:
+
+| Backend | What is reduced | Protection of the dwell |
+|---|---|---|
+| X11, `State.permits` and `State.choose` in `Multi` | Moves that a later move supersedes, if latching is on | `Latency.allowed .hover`: not with a secure or otherwise sensitive target. Then also `interrupt` if a sample was skipped |
+| macOS, [Mac/Merge](../LeanGtk/Backend/Mac/Merge.lean) and [Mac/Loop](../LeanGtk/Backend/Mac/Loop.lean) | Waiting moves, precise scrolling, changing pinches. On by default (`Config.mergeInput`) | **Not** conditioned on secure targets. `State.receiver` (private) calls `State.interrupted`, so the delay starts anew |
+| Wayland, `pointer` (private) in `Backend` | No reduction after decoding. One pointer group is routed by `Route.batch`, all at one clock value | Every event is a sample, but this path does not go through `Runtime.stepWith` |
+| Win32, embedding, headless | No reduction in our code. The system or the host may combine moves before we see them | None. Nobody can see what was combined |
+
+### 2.5 Drivers that write runtime state outside `stepWith`
+
+A theorem about `Runtime.History.Run` or `Windows.History.Run` does not cover these by itself.
+
+| Place | Write | Tree, session, gate |
+|---|---|---|
+| Mac `accept`, `commit` | Context, target, `beforeScale`; `cfg.host.routing` for the menu | Unchanged |
+| Mac `choose` (private) | Queued menu message, activation ledger | Unchanged |
+| Mac `State.interrupted` | Gate | Gate reset |
+| Win `accept`, `commit` | Context, target, `beforeScale` | Unchanged |
+| Wayland `resize`, `commit` | Context, target, `beforeScale` | Unchanged |
+| Wayland `pointer` | Routes a group, then `Runtime.update`, `publish` and `finish` | As in §2.1 and §2.3, with several samples in one budget |
+| X11 `Taken.start` | Gate | Gate reset. This **is** in the history, as `Change.interrupt` |
+
+[App/Embed](../LeanGtk/App/Embed.lean) and [Backend/Headless](../LeanGtk/Backend/Headless.lean) have no writes of their own.
+
+## 3 · Publication, submission, acknowledgment, display
+
+| Backend | Submission | What comes back, and exactly what it says | Where it can differ from the published tree |
+|---|---|---|---|
+| X11 | Damage is sent with `PutImage` or shared memory. No damage sends nothing. Queued uploads are dropped when the connection stops | A finished write: the socket took the bytes. A shared memory completion: the server finished **reading the segment** | Requests may still be queued. Another window may cover this one |
+| X11 with the Present extension | As above. Present is used **only for `NotifyMSC` pacing**, never for `PresentPixmap` | `CompleteNotify`: a refresh happened for this window and serial. The request is sent **before** the pixels (`State.arm`) | It does not say that the frame was shown |
+| Wayland | `Session.flush` attaches and commits if a buffer is free and no callback is pending. `Session.enqueue` keeps only the **newest** waiting image | Frame callback `done`: a good time to draw again. Buffer release: the buffer can be reused | A published tree may never be submitted. For a hidden window the wait has no bound |
+| Win32 | `present` in [lgtk_win.c](../c/win/lgtk_win.c) copies to a bitmap and calls `BitBlt` | Return 0: the copy was made and drawing was **tried**. If `BitBlt` fails, it invalidates the window, returns 0, and `WM_PAINT` draws later | `readback` compares the bitmap, not the screen |
+| AppKit | [lgtk_appkit.m](../c/macos/lgtk_appkit.m) sets the layer contents on the main thread | Return: the layer was assigned. Not the render server, not the scanout. `lgtk_mac_surface_busy`: the surface is still in use | See below |
+| Embedding | The host gets `Batch.present` and draws it | **Nothing.** `Embed.Input.acknowledge` retires an effect, not a frame | The host may draw late or never |
+| Headless | `Machine.surface` reads the front | The publication is the display by definition | Nothing physical exists |
+
+**macOS since phase 26.** `Frame.due` skips the call if a frame has no damage and a frame was shown before. `Stats.unchanged`
+counts it. The tree, session, menu and accessibility snapshot of that publication are still installed (`mac_present_due`, `mac_present_same`).
+So the pixels are the same, but **the trees may differ**. For example, a button is replaced by one with a new lifetime and
+the same look, or a transparent layer appears. Routing and the gate use the new tree.
+See the [macOS frame plan](macos-frames-plan.md).
+
+On macOS and Win32 an image with width or height 0 is published without any present operation.
+
+**On every backend** the user may press while the old picture is still visible, and the event may then be routed against the new tree.
+The dwell reduces this risk for secure buttons only. The start of the dwell is the publication time, not the display time.
+
+## 4 · What is proved and what is open
+
+### Proved
+
+| Subject | Names |
+|---|---|
+| A hit is geometrically inside and topmost, for any tree | `hit_geometry`, `hit_topmost`, `animated_hit`, `layer_hits` |
+| One publication installs the tree it rendered | `publish_snapshot`, `step_snapshot`, `publishWindow_frame` and `WindowFrame` in `App/Runtime`; `window_runtime_frame` |
+| `present` and `close`, one call | `routing_present`, `present_root`, `present_registration`, `modal_present`, `modal_focus` |
+| Session is unchanged by a pointer batch or cancellation | `routing_order`, `cancelPointer_state` |
+| Root and session are unchanged by a focus request | `requestFocus_root`, `requestFocus_registration` |
+| A failed frame keeps context, front and queue | `publish_failed`, `publishWindow_failed`. They **do not mention** root, session or gate |
+| The owner of a grab is in the installed tree | `State.Anchored` with `native_anchored`, `present_anchored`, `rescale_anchored`, `close_anchored`, `pasted_anchored`, `update_anchored`, `publish_anchored`, `publishWindow_anchored` |
+| A grab ends if its owner is gone | `dispatch_repair`, `dispatch_pairing`, `routing_grab` |
+| The gate, for a given list of samples | `secure_press`, `secure_replacement`; `alert_secure`, which **assumes** `s.gate = SecureAction.run xs` |
+| Reduced input | `incremental_input`, `incremental_guard`, `latency_exact`, `latency_loop_exact`, `latency_loop_pointer` |
+| Real run relations | `Windows.History.Run` in [App/History](../LeanGtk/App/History.lean), `Runtime.History.Run` in [App/SingleHistory](../LeanGtk/App/SingleHistory.lean), `embed_history` in [App/EmbedHistory](../LeanGtk/App/EmbedHistory.lean), and the backend histories |
+| Which lifetime a stored window has | `Born`, `Selected.stored`, `Selected.departure`, `Selected.failed_paint`, `publication_history` in [App/HistoryOwners](../LeanGtk/App/HistoryOwners.lean) |
+
+### Open
+
+1. **Root under ordinary input.** `Route.lean` has the needed facts only as private lemmas (`Kept`, `Tame`). There is no public
+   theorem that `native` or `batch` preserves the root.
+2. Root, session and gate on turns that do not publish, on failures and on continuations.
+3. Root, session and gate across `Between`. `Between.keeps` covers the serial, clock, roster and activation ledgers only.
+4. The session in `WindowFrame`. `publish_snapshot` states it, but `WindowFrame` has no such field, and it is the evidence for window sets.
+5. Any statement over a whole run. This is the missing part of H-1 in the [property map](property-map.md).
+6. The gate as a replay of real events. This is the missing part of H-8.
+7. The private Wayland pointer path and the native staging of §2.5.
+8. The restart of the delay after merged input on macOS. It is tested only (`suite mac.loop`).
+9. Physical display. This stays a trust boundary.
+
+## 5 · Proposed witness and statements
+
+### 5.1 The witness
+
+```lean
+/-- What the last successful publication of one window lifetime installed. -/
+structure Shown (μ : Type) (lim : Limits) where
+  root : LaidOut μ lim
+  scale : Scale
+  constraints : Constraints
+  session : Lifecycle.Session μ
+
+/-- Built from the entries of a run. It must not be read from the final state. -/
+inductive Last (o : WindowRoster.Owner) :
+    List (Windows.History.Entry σ μ ε ρ lim) → Option (Shown μ lim) → Prop
+  -- launch, or the window is not born yet      : none
+  -- the entry publishes a frame for `o`        : some, with the values of its `WindowFrame`
+  -- `o` is removed or shut down                : none
+  -- every other entry                          : the previous value
+```
+
+* **`Option` is necessary.** Before the first frame, and if the first render fails, an open window has no tree.
+* **The key is the full `WindowRoster.Owner`** (key and birth), not the `WindowKey`. A key can be reused.
+* **`scale` and `constraints` come from `WindowFrame.drawn.cfg.context`.** `session` is
+  `(Lifecycle.step before (some root.source)).1`, where `before` is the session just before this publication.
+* **A frame number already exists** in the running code: `Lifecycle.Session.frame` grows by one for each publication and for a close.
+  The accessibility code on macOS uses it. A second number is not needed.
+* `Windows.Output.frames` contains no tree and no scale. So the entry must be connected to its
+  `WindowFrame`. Reading the tree from the stored root would make the theorem circular.
+* `window_runtime_frame` is not enough as this connection. Its `Spec.WindowFrames` says that *some* window state was drawn. It does not
+  say that this state came from the prior window of the entry. `App/Publication` also cannot import `Spec`. Use
+  `publishWindow_frame` and the real posting (`Selected`, `publication_history`) directly.
+* `Runtime.History.Entry` needs the same relation for one window. Its evidence is `step_snapshot`, which already has the session.
+
+### 5.2 `route_last_publication`
+
+```lean
+def route_last_publication : Prop :=
+  ∀ … (run : Windows.History.Run profile p cfg mode serialize m entries) o w,
+    m.state.windows[o]? = some w →
+    ∃ last, Last o entries last ∧
+      w.host.route.root = last.map (·.root) ∧
+      ∀ shown, last = some shown → w.host.route.session = shown.session
+```
+
+Also needed: `Last` is functional (one value for each run and owner), a version for `Runtime.History.Run`, and its transfer to embedding
+through `embed_history`. The native drivers need their own rows in the coverage table.
+
+**Wordings that are false:**
+
+| Statement | Smallest counterexample |
+|---|---|
+| Every open window has a last tree | A new window whose first render fails |
+| Every stored window has a last tree | A closed window that is kept for a departure callback |
+| Published scale = `cfg.context.scale` | A scale input whose budget ends with messages still queued |
+| Published scale = `(beforeScale.getD cfg.context).scale` | The same on macOS, Win32 or Wayland, where `beforeScale` holds the **new** context |
+| Published constraints = `cfg.context.constraints` | A resize followed by a failed render on X11. Also every full-screen window |
+| Published tree = displayed tree | Wayland replaces a waiting image before it is submitted |
+| Equal pixels mean equal trees | macOS, §3 |
+
+The plan asks to associate scale and layout with the lifetime. The witness does this. The equation with the *stored* scale
+holds only if nothing is staged and no failed resize came after the publication, so it must be a separate statement with that condition.
+
+### 5.3 `gate_from_presentations`
+
+```lean
+inductive Observation (μ : Type) (lim : Limits) where
+  | sample (x : SecureAction.Sample μ lim)
+  | reset
+
+def replay (xs : List (Observation μ lim)) : SecureAction.State :=
+  xs.foldl (fun s x => match x with
+    | .sample x => SecureAction.observe s x.ctx x.time x.point
+    | .reset => {}) {}
+
+def gate_from_presentations : Prop :=
+  ∀ … (run : Windows.History.Run profile p cfg mode serialize m entries) o w,
+    m.state.windows[o]? = some w →
+    w.host.route.gate = replay (observations entries o)
+```
+
+`observations` must be defined from inputs, publications and lifecycle, and must not mention a stored gate:
+
+| Event | Observations |
+|---|---|
+| Accepted pointer event, with a tree | One sample: last tree and session, clock of the budget, new position or `none` for `.leave` |
+| Accepted event that resets input, with a tree | One sample with no point |
+| Publication without a scale change | One sample: new tree and session, stored pointer |
+| Publication with a scale change | `reset`, then one sample at the scaled pointer |
+| Shutdown, with a tree | One sample with no point |
+| `Change.interrupt` | `reset` |
+| Any pointer event or reset without a tree | Nothing |
+
+"Accepted" means after `Validator.run`, which can add synthetic events. Each of them is also a sample.
+
+**`gate = SecureAction.run samples` is false.** Counterexample: the pointer rests on a button, and a published scale change leaves it
+on the same button. `Host.rescale` resets the gate, so the dwell starts at that publication. A replay without `reset` keeps the
+old start time. The gate follows **every** eligible target, not only secure ones, so an ordinary button is enough. An equal and
+useful form is `run` over the samples **after the last reset**. It lets `secure_press` be applied without change.
+
+### 5.4 `secure_press_reachable`
+
+```lean
+def secure_press_reachable : Prop :=
+  -- For a reachable machine and a button press on a secure target of window `o`
+  -- that `Route.allowed` accepts, with `xs` the samples of `o` after its last reset,
+  -- including the sample of this press:
+  ∃ owner pre first rest, target.id = owner.id ∧ xs = pre ++ first :: rest ∧
+    first.time + lim.secureDelay ≤ now ∧
+    ∀ x ∈ first :: rest, Spec.SecureAt x owner ∧ first.time ≤ x.time ∧ x.time ≤ now ∧
+      -- the tree of each sample is a publication of this lifetime
+      ∃ before shown, before <+: entries ∧ Last o before (some shown) ∧
+        x.ctx.root = shown.root ∧ x.ctx.session = shown.session
+```
+
+What the statement must say honestly:
+
+* **It is about the press.** `permit` runs on button down. The message of the button comes on button up and is guarded by
+  the stored approval. A second statement can connect the message to its approved press.
+* **"Uninterrupted" means at every observed sample.** On macOS merged positions are not observed, and for that reason the gate is reset.
+* **Time is the input clock, not real time.** Samples use `activation.now`. Counterexample for real time: an embedding host sends a move at
+  real time 600 ms without a new clock input, while the last clock was 0. It then sends clock 610 ms and a press. The press is permitted after
+  a real rest of 10 ms. The [embedding guide](embedding.md) must require a clock input before each pointer input, or the claim must exclude this.
+* **The delay must be positive.** With `lim.secureDelay = 0` the claim is empty. `Limits.WellFormed` excludes it.
+* **It does not say that the button was visible on the screen** (§3).
+* **It needs an example that succeeds**, so that it is not vacuous. Keyboard and accessibility cannot activate a secure button:
+  `Route.keys` excludes it and `A11y` offers no `activate` for it. So the example must be a pointer press.
+
+### 5.5 Acceptance traces with a disagreement
+
+Row 6c.test must record these cases. In each one toolkit publication and display disagree:
+
+1. Wayland: two publications while one frame callback is pending. The first is never submitted.
+2. macOS: a publication with a new lifetime and equal pixels. It is counted in `Stats.unchanged`.
+3. X11: the display connection stops after a publication and before its upload.
+4. Win32: `BitBlt` fails and `present` returns 0.
+
+## 6 · Which rows can go together
+
+| Group | Rows | Why |
+|---|---|---|
+| **A**, one worker | 6a.init, 6a.step, 6a.run, 6b | One induction. The invariant of 6a.init has no use before the step cases exist. 6b applies `hit_geometry` and `hit_topmost`, which hold for every tree, to the witnessed one |
+| **B**, one worker, after A | 6c, 6c.gate, 6c.press | One definition, one induction and one use of `secure_press`. A separate 6c would fix `observations` before anybody has tried to prove it |
+| **C**, separate, after A | 6b.grab | Another kind of proof: continuity or cancellation of a recipient. It starts from `State.Anchored`, `dispatch_repair` and `routing_present` |
+| **D**, separate | 6c.test | Tests only. Someone who did not write the proofs should write it. The traces can be prepared during B |
+| **E**, alone | 6.exit | Shared documents and the ledger |
+
+This is five tasks instead of ten, and B and C can run at the same time.
+
+**The `Owns` column must change first.** Group A needs `App/Route` (a public preservation theorem from `Tame`), `App/Host`, and
+`App/Runtime` (the session in `WindowFrame`, and root, session and gate in the failure theorems). Today 6b.grab owns `App/Route`, so A and C
+must not run at the same time. B should own `App/Publication` and `Security/PresentedInput`. C then needs its own specification group,
+because two tasks never share a group file.
+
+**What a merge must not lose:**
+
+* 6a.step names failures, scrolling, animation, scale rollback, local state, retries and incremental paths. The report of A must name one lemma for each.
+* The dependency of 6a.run on 3a.x is met: 3a.x is done.
+* 6c.press depends on 6b.grab in the ledger. The press itself does not need it. Only the later message does.
+  Keep the dependency if the final claim includes the message.
+* **The native drivers are in no row.** The Wayland pointer path, the staging on macOS, Win32 and Wayland, and the reset after merged input on macOS
+  (§2.5) need a proof or an explicit exclusion in the coverage table. I propose one new row after B. Without it,
+  the claims hold for the X11 window runtime, the single-window runtime, embedding and headless only.
+
+If group A turns out to be too large, split it between the single-window runtime and the window set. Do not split it between
+initialization and step.
+
+## 7 · How to check this inventory again
+
+Run from the root of the repository. Ignore `LeanGtk/Proofs` and `LeanGtk/Spec`. The searches look for record updates, not only
+for calls of named functions.
+
+```sh
+# Every tree, gate and observer
+grep -rnE --include=*.lean '\broot :=|\broot, |SecureAction|\.observe\b|\bgate\b' LeanGtk
+
+# Record updates of the relevant fields in the application layer
+grep -nE '\bwith\b.*(root|gate|session|pointer|route|scale|layout|host)|\b(root|gate|session|route|host\.route|scale|layout|frame|shown|viewport) := ' \
+  LeanGtk/App/{Route,Runtime,Host,Windows,Embed,WindowRoster,Animation,ScrollMotion,Frame}.lean LeanGtk/App/Fast/*.lean
+
+# Callers of the installing, closing and resetting functions
+grep -rnE --include=*.lean 'Route\.(present|close|refresh|State\.initial)|Host\.(present|refresh|close|relayout)|\.gate\b|route\.root|route\.session|\.interrupt\b' LeanGtk apps Tests
+
+# Writes by drivers to the runtime state
+grep -rnE --include=*.lean 'beforeScale|rollbackScale|cfg\.context|cfg\.target|host\.route|runtime\.(host|focus|dirty|cfg)|runtime :=|\.closing :=|closed := |with cfg|state\.windows :=|windows\.modify|previous :=' LeanGtk | grep -E ':=|modify'
+
+# Writes to the window map
+grep -nE 'host := |host\.|windows := |windows\.(modify|insert|erase|filter|map)|\.insert |\.erase' LeanGtk/App/Windows.lean
+
+# Production callers of the fast paths
+grep -rnE --include=*.lean 'Input\.(step|dispatch|stepAccessible)\b|Latency\.(step|allowed|interrupt)\b' LeanGtk apps Tests
+```
+
+A text search cannot find a write through a whole-record value, such as `runtime := some rt`. For these, the callers were read by hand.
+The induction of group A is the real check: a missed write in a covered transition makes it fail.
