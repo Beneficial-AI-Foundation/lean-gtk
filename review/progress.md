@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and scripts/gate.sh. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 64 (started while the gate of wave 63 ran) — 2c.test and 2c.peer (wt, v64-reads-test) and 6c.test (wt, v64-frames-test), each by a new worker who wrote no proof; 6c.late and 2c.paste.native (wt, v64-late); 3.exit (solo, waits for CI)
+Wave 64 (started while the gate of wave 63 ran) — 2c.test and 2c.peer (done, merged) and 6c.test (wt, v64-frames-test), each by a new worker who wrote no proof; 6c.late and 2c.paste.native (wt, v64-late); 8c.format, 8c.Wire, 8c.Adapter with their caller and work rows (wt, v64-ibus); 3.exit (solo, waits for CI)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -291,8 +291,8 @@ test to `scripts/x11-clipboard.sh` that observes no denied request. Keep the leg
 | 2c.once | Prove read_at_most_once counting submissions and deliveries per transfer ID | 2c.proof | Security/ClipboardPermissions | wt | done (2026-12-29) |
 | 2c.deny | Prove read_denied_silent and approved write payload equality. Recheck field_paste_private, field_paste_once and field_copy_secret | 2c.once | Security/ClipboardPermissions | wt | done (2026-12-29) |
 | 2c.paste.native | Tie a field paste on macOS, Windows and Wayland to its one key press over a whole ordinary run, as read_has_grant does on X11. wayland_paste_history leads a read only to a request, and the histories of macOS and Windows are about commands | 2c.proof, 6.native | App/NativeHistory,Backend/{Mac,Win,Wayland}/Presented,Security/ClipboardPermissions | wt | doing (2026-12-29) |
-| 2c.test | Exercise every §2 acceptance case plus unrelated recent key, repeated input and successful paste | 2c.x | Tests/App/FieldClipboard,Tests/App/WindowRuntime | wt | doing (2026-12-29) |
-| 2c.peer | Verify no denied request reaches peer and legacy demo passes | 2c.x | scripts/x11-clipboard.sh | wt | doing (2026-12-29) |
+| 2c.test | Exercise every §2 acceptance case plus unrelated recent key, repeated input and successful paste | 2c.x | Tests/App/FieldClipboard,Tests/App/WindowRuntime | wt | done (2026-12-29) |
+| 2c.peer | Verify no denied request reaches peer and legacy demo passes | 2c.x | scripts/x11-clipboard.sh | wt | done (2026-12-29) |
 | 2c.Mac | Follow Mac installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Mac/,Driver/Mac/ | wt | done (2026-12-29) |
 | 2c.Win | Follow Win installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Win/,Driver/Win/ | wt | done (2026-12-29) |
 | 2c.Wayland | Follow Wayland installation, planning and transfer to completion or prove explicit unsupported refusal. Test valid, stale and revoked paths | 2c.route | Backend/Wayland/,Driver/Wayland/ | wt | done (2026-12-29) |
@@ -441,14 +441,14 @@ success alone leaves the proof obligation open.
 | 8b.Seat.work | Prove counted reference equality and work bounds for Seat success and failure | 8b.Seat | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | done (2026-12-29) |
 | 8b.tables | Bound the price of one operation on the object and window tables of the Wayland client and count Arguments.unpack, which seat_event_work takes as the assumption `table` and as a charge by size | 8b.Seat.work | Backend/Wayland/Registry,Backend/Wayland/Client,Backend/Wayland/Wire/Arguments,Stability/WaylandInputReaders | wt | todo |
 | 8b.Seat.test | Retain Seat valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz wayland | 8b.Seat.caller | Tests/Wayland/Seat,Tests/Fuzz/ | wt | done (2026-12-29) |
-| 8c.format | Specify IBus formats, units, accepted extensions, failures and acquisition to dispatch per §8c | — | docs/readers-ibus.md | new | todo |
-| 8c.Wire | Validate and prove Text.decode structure and downstream ranges after D-Bus. Prove ibus_text_bounded under §8 reader contract | 8c.format | Backend/IBus/Wire,Stability/IBusText | wt | todo |
-| 8c.Wire.caller | Prove production framing and caller rejection for Wire without partial state or accepted event | 8c.Wire | Backend/IBus/Wire,Stability/IBusText | wt | todo |
-| 8c.Wire.work | Prove counted reference equality and work bounds for Wire success and failure | 8c.Wire | Backend/IBus/Wire,Stability/IBusText | wt | todo |
+| 8c.format | Specify IBus formats, units, accepted extensions, failures and acquisition to dispatch per §8c | — | docs/readers-ibus.md | new | doing (2026-12-29) |
+| 8c.Wire | Validate and prove Text.decode structure and downstream ranges after D-Bus. Prove ibus_text_bounded under §8 reader contract | 8c.format | Backend/IBus/Wire,Stability/IBusText | wt | doing (2026-12-29) |
+| 8c.Wire.caller | Prove production framing and caller rejection for Wire without partial state or accepted event | 8c.Wire | Backend/IBus/Wire,Stability/IBusText | wt | doing (2026-12-29) |
+| 8c.Wire.work | Prove counted reference equality and work bounds for Wire success and failure | 8c.Wire | Backend/IBus/Wire,Stability/IBusText | wt | doing (2026-12-29) |
 | 8c.Wire.test | Retain Wire valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Wire.caller | Tests/IBus/Wire,Tests/Fuzz/ | wt | todo |
-| 8c.Adapter | Validate and prove supported shapes and ranges before commit under §8 reader contract | 8c.format | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
-| 8c.Adapter.caller | Prove production framing and caller rejection for Adapter without partial state or accepted event | 8c.Adapter, 8c.Wire | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
-| 8c.Adapter.work | Prove counted reference equality and work bounds for Adapter success and failure | 8c.Adapter | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
+| 8c.Adapter | Validate and prove supported shapes and ranges before commit under §8 reader contract | 8c.format | Backend/IBus/Adapter,Stability/IBusText | wt | doing (2026-12-29) |
+| 8c.Adapter.caller | Prove production framing and caller rejection for Adapter without partial state or accepted event | 8c.Adapter, 8c.Wire | Backend/IBus/Adapter,Stability/IBusText | wt | doing (2026-12-29) |
+| 8c.Adapter.work | Prove counted reference equality and work bounds for Adapter success and failure | 8c.Adapter | Backend/IBus/Adapter,Stability/IBusText | wt | doing (2026-12-29) |
 | 8c.Adapter.test | Retain Adapter valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Adapter.caller | Tests/IBus/Adapter,Tests/Fuzz/ | wt | todo |
 | 8d.format | Specify Mac formats, units, accepted extensions, failures and acquisition to dispatch per §8d | — | docs/readers-mac.md | new | done (2026-12-29) |
 | 8d.Pasteboard | Validate and prove bounded framing and request match. Prove mac_pasteboard_bounded under §8 reader contract | 8d.format | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | done (2026-12-29) |
@@ -666,6 +666,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * To prove "never later" show that serials are not reused, and then that a lost grant cannot return. Evidence about a turn should name every field that the turn leaves alone, or a later induction on another field is stuck.
 * A test script for a native loop has to send what the shim sends: an enter after a leave, or the validator drops the move. When two branches extend one test file, build the tests right after the merge.
 * No suite in `Tests/Registry.lean` may import `LeanGtk.Driver.Mac`, also not through a helper: its C code exists only on macOS, and the test program then does not link on Windows. Linux does not show this. CI of 1209a54 failed so. A check over all drivers goes into a test file that no program imports (Tests/App/NativeProfiles).
+* To show that nothing was requested, let the program do a permitted transfer through the same slot afterwards and check the order. Do not wait, and do not only count. In a scripted X server a release and a press with the same time are a held key.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
