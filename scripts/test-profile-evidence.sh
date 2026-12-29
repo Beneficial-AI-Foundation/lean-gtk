@@ -8,7 +8,8 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 if [[ "$(uname -s) $(uname -m)" != "Linux aarch64" ]]; then
-  python3 -I scripts/profile-evidence.py verify . /dev/null | grep -q '^refused: system: ' \
+  said="$(python3 -I scripts/profile-evidence.py verify . /dev/null)" && code=0 || code=$?
+  [[ $code == 1 && "$said" == "refused: system: "* ]] \
     || { echo "test-profile-evidence: a system without a sandbox was not refused" >&2; exit 1; }
   echo "test-profile-evidence: refused on this system as it should be. SKIPPED: everything else needs aarch64 Linux"
   exit 0

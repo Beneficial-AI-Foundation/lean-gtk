@@ -503,6 +503,8 @@ committed, because its hashes belong to one build on one system.
   either, but a list that lets somebody write shows as a writable group.
 * The X server of the user is not that of the tests. What programs do for an X11 client is
   [a separate question](#what-the-display-connection-still-allows).
+* **A system that gives core files to a program is refused**, because the limit of the launcher does not hold there. Many
+  distributions do that, for example with `apport` or `systemd-coredump`.
 * Only `aarch64` Linux was tested, on one machine.
 
 `scripts/test-profile-evidence.sh` plants one substitution of each kind and wants exactly its reason. The results of the

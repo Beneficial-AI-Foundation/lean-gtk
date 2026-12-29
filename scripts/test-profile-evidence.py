@@ -65,6 +65,22 @@ def expect(name, wanted, folder=None, evidence=None):
           and "ACCEPTED" not in text, f"exit {code}, wanted {wanted}: {text}")
 
 
+def module(root):
+    spec = importlib.util.spec_from_file_location("evidence", root / "scripts/profile-evidence.py")
+    e = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(e)
+    return e
+
+
+KERNEL = module(ROOT).system()
+if KERNEL["core_pattern"] != "a file":
+    print("test-profile-evidence: SKIPPED, this system gives core files to a program, so every set is refused")
+    sys.exit(0)
+# The calls that have no control on this kernel. The fixtures come from one that has none of the four.
+NEED = json.loads((ROOT / "docs/restricted-policy.json").read_text())["tests"]["controls_need"]
+WITHOUT = sorted(c for c, option in NEED.items() if KERNEL["options"][option] == "not set")
+
+
 def prepare():
     """A checkout of its own, so that a dirty tree of the real one does not matter, and a set built from it."""
     for d in ("bin", "checkout/docs", "checkout/apps", "checkout/LeanGtk/App", "checkout/.lake/build/bin"):
@@ -100,6 +116,9 @@ def logs(name, change=lambda which, text: text, commit=None, end=0):
     head = " ".join(["evidence:", commit or git("rev-parse", "HEAD").strip(), *digest])
     for which in ("sealed", "restricted", "sanitize", "display"):
         text = (ROOT / f"scripts/profile-evidence-fixtures/{which}.log").read_text()
+        text = re.sub("^  NO CONTROL.*\n", "", text, flags=re.M)
+        if which == "restricted" and WITHOUT:
+            text = f"  NO CONTROL, because this kernel does not have them: {' '.join(WITHOUT)}\n{text}"
         text = change(which, text.replace("@LAUNCHER@", digest[0]).replace("@PROGRAM@", digest[1]))
         (folder / f"{which}.log").write_text(f"{head}\n{text}\nevidence: exit {end}\n")
         os.chmod(folder / f"{which}.log", 0o644)
@@ -141,7 +160,8 @@ def records():
     refused("no tested files", "tests", lambda which, text: re.sub("^tested: .*\n", "", text, flags=re.M))
     refused("other tested files", "tests", lambda which, text: re.sub("^(tested: ).{64}", r"\g<1>" + "0" * 64, text, flags=re.M))
     refused("results of another commit", "tests", commit="0" * 40)
-    refused("a lost line about a missing control", "skip", lambda which, text: re.sub(".*NO CONTROL.*\n", "", text))
+    if WITHOUT:
+        refused("a lost line about a missing control", "skip", lambda which, text: re.sub(".*NO CONTROL.*\n", "", text))
     refused("a lost skip of sanitize.sh", "skip", lambda which, text: re.sub("  SKIPPED c/win/lgtk_wasapi.c.*\n", "", text))
     refused("a skip of the sandbox", "skip", swap("sanitize", "SKIPPED c/win/lgtk_wasapi.c:", "SKIPPED c/lgtk_seal.c:"))
     refused("a skip for another reason", "skip", swap("sanitize", "c/win/lgtk_wasapi.c: needs Windows", "c/win/lgtk_wasapi.c: too slow"))
@@ -207,8 +227,7 @@ def edited():
     plant("another Lean", ["toolchain"], put(["toolchain", "lean"], "x"))
     plant("other flags", ["toolchain"], put(["toolchain", "launcher_flags"], "-O2"))
     for name in good["system"]:
-        plant(f"another {name}", ["system"] if name != "options" else ["system", "skip"], put(["system", name], {} if name == "options" else 1))
-    plant("a kernel option", ["skip", "system"], put(["system", "options", "CONFIG_USERFAULTFD"], "y"))
+        plant(f"another {name}", ["system"] if name != "options" or not WITHOUT else ["system", "skip"], put(["system", name], {} if name == "options" else 1))
     plant("fewer checks", ["tests"], put(["tests", "sealed", "passed"], 74))
     plant("a failed check", ["tests"], put(["tests", "sealed", "failed"], 1))
     plant("a failed attack test", ["tests"], put(["tests", "restricted", "failed"], 1))
@@ -218,7 +237,11 @@ def edited():
     plant("tests of another program", ["tests"], put(["tests", "sealed", "tested", "program"], none))
     plant("Seal.c without stage 2", ["tests"], lambda e: e["tests"]["seal_c"].pop("stage2"))
     plant("fewer functions", ["tests"], put(["tests", "sanitize", "exercised"], 1))
-    plant("a hidden missing control", ["skip"], put(["tests", "restricted", "without_control"], ["process_vm_readv"]))
+    if WITHOUT:
+        plant("a kernel option", ["skip", "system"], put(["system", "options", NEED[WITHOUT[0]]], "y"))
+        plant("a hidden missing control", ["skip"], put(["tests", "restricted", "without_control"], WITHOUT[1:]))
+    else:
+        print("  SKIPPED: a missing control. This kernel has all of them, or does not show its options")
     plant("a missing control that the kernel has", ["skip"], lambda e: e["tests"]["restricted"]["without_control"].append("openat"))
     plant("a hidden skip", ["skip"], lambda e: e["tests"]["sanitize"]["skips"].pop())
     plant("no display", ["tests"], put(["tests", "display", "extensions"], []))
@@ -306,9 +329,7 @@ def accepted(name, code, text):
 
 def mocked():
     """The owners, without root: os.lstat says what the case wants."""
-    spec = importlib.util.spec_from_file_location("evidence", CHECKOUT / "scripts/profile-evidence.py")
-    e = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(e)
+    e = module(CHECKOUT)
     real = os.lstat
 
     def verify(change=lambda path, values: None):
