@@ -464,3 +464,35 @@ grep -rnE --include=*.lean 'Input\.(step|dispatch|stepAccessible)\b|Latency\.(st
 
 A text search cannot find a write through a whole-record value, such as `runtime := some rt`. For these, the callers were read by hand.
 The induction of group A is the real check: a missed write in a covered transition makes it fail.
+
+## 8 · Runs in which the publication and the display disagree
+
+Row 6c.test. These are the cases of §5.5 and those found while testing. Each named test runs both sides: a protected press one
+nanosecond (macOS: one millisecond) before the end of the rest, and one at its end. In every case the rest counts from the
+**publication**. So a press can be accepted on a button that nobody has seen for the whole rest, or at all.
+
+| Case | What the toolkit does | What the display has | Test |
+|---|---|---|---|
+| Delayed frame: messages are still queued | The old tree stays. A press belongs to the button that is shown. The rest of the new one starts with its publication | The old picture. **No disagreement** | `app.frames`, "a press during a delayed frame belongs to the shown button" |
+| Failed redraw | Tree, message, rest and held press stay. In a set of windows, the others go on | The old picture. **No disagreement** | `app.frames`, "a failed redraw …" and "a view that cannot be made …"; `app.windowRuntime` |
+| Wayland: the frame callback is late, or never comes | Trees go on being published, and the newest picture waits. A press is accepted after the rest | The last picture that was committed. With the next callback only the newest one is sent | `wayland.loop`, "a published button whose picture waits" |
+| X11: the output waits, or the connection stops before the upload | The tree is installed before the picture is sent | The old picture | `x11.latencyLoop`, "a tree whose picture is never sent" |
+| X11: the server refuses a picture in shared memory | The tree stays. All windows are painted again once the refusal is read. The rest does not start again | The old pixels until the repair | `x11.shmLoop`, "a refused picture …" |
+| X11: the server refuses an ordinary `PutImage` | The error ends the connection. No later press is routed | The old picture, then nothing | `x11.shmLoop`, "an unrelated error still closes" |
+| macOS: a new lifetime with equal pixels | The new tree is installed and the rest starts again. No picture is handed over, and `Stats.unchanged` counts it | The same pixels. The user cannot see that the button is another one | `mac.loop`, "a secure view that is replaced by one with the same picture" |
+| Win32: `BitBlt` fails | `present` returns 0, and the window is invalidated | The old picture until `WM_PAINT` | **None.** It needs Windows and a desktop that is not displayed. Read in the C source only |
+
+H-8 speaks of the published tree, so none of these runs contradicts it. A rest that counts from the display would need an
+acknowledgment that §3 shows no backend gives.
+
+### Covers and long presses
+
+* **A cover does not always prevent the click.** §4 says that a click is not possible through a cover. That holds only for a cover that
+  takes input. A layer without a handler can appear during an approved press, and the release still clicks the button below it.
+  Before the press the same layer blocks a protected button, because the gate counts every visible layer. H-8 speaks of the time
+  before the press, so it holds. Test: `app.frames`, "a cover without a handler does not take the click".
+* **An approved press has no time limit.** A press on a button counts as a click however long it lasted and wherever the pointer went,
+  if it ends over the button. For a protected button this means that the time between the approval and the action has no bound. If
+  only the message of the button changed meanwhile, the release sends the **new** message. A button that needs a new approval
+  for a new meaning must get a new key.
+* A press that came too early never becomes a click, however long it is held.
