@@ -54,6 +54,22 @@ private inductive Phase (lim : Limits) where
   | ready (owner : UInt32) (payload : Clipboard.Payload lim)
   | failed
 
+private theorem erased {a b : List Handle} {n : Nat} (x : a.length ≤ n) (y : b.length ≤ n) (h : Handle) :
+    (a.erase h).length ≤ n ∧ (b.erase h).length ≤ n :=
+  ⟨Nat.le_trans (List.length_erase_le ..) x,Nat.le_trans (List.length_erase_le ..) y⟩
+
+private def room (lim : Limits) (n : Nat) : Result (PLift (n ≤ lim.eventQueue)) :=
+  if h : n ≤ lim.eventQueue then .ok ⟨h⟩ else .error (.limitExceeded .eventQueue n lim.eventQueue)
+
+private def Phase.contents : Phase lim → List ByteArray
+  | .convert r | .read r _ | .chunk r => [r.bytes]
+  | .verify p | .ready _ p => [p.bytes]
+  | _ => []
+
+private theorem Phase.contents_few (p : Phase lim) :
+    p.contents.length ≤ 1 ∧ ∀ b ∈ p.contents, b.size ≤ lim.clipboard := by
+  cases p <;> simp [contents] <;> first | exact Selection.Receiver.bounded _ | exact Clipboard.Payload.bounded _
+
 private structure Transfer (lim : Limits) where
   ticket : Xdnd.Request
   phase : Phase lim
@@ -74,8 +90,26 @@ structure State (lim : Limits) where
   private hover : Option Nat := none
   private transfer : Option (Transfer lim) := none
   private cleanup : Option Cleanup := none
+  private few : wanted.length ≤ lim.eventQueue ∧ posted.length ≤ lim.eventQueue := by simp
 
 namespace State
+
+/-- The windows that ask for files, or that still say so on the server. -/
+def advertised (s : State lim) : Nat := s.wanted.length + s.posted.length
+
+theorem advertised_le (s : State lim) : s.advertised ≤ 2*lim.eventQueue := by
+  have := s.few
+  unfold advertised
+  omega
+
+/-- The bytes of dropped files that are kept: one partial or complete list of names. -/
+def contents (s : State lim) : List ByteArray := (s.transfer.map (·.phase.contents)).getD []
+
+theorem contents_few (s : State lim) : s.contents.length ≤ 1 ∧ ∀ b ∈ s.contents, b.size ≤ lim.clipboard := by
+  unfold contents
+  cases s.transfer with
+  | none => simp
+  | some t => exact t.phase.contents_few
 
 /-- Whether a mapped generation is configured to receive files. -/
 def enabled (s : State lim) (h : Handle) := s.wanted.contains h
@@ -127,7 +161,7 @@ private def abandon (s : State lim) (c : Client.State lim) (h : Handle) :
 /-- Stop immediately on close, including before the queued DestroyWindow.
 The advertisement disappears together with the target. -/
 def revoke (s : State lim) (c : Client.State lim) (h : Handle) : State lim × Client.State lim :=
-  State.abandon {s with wanted := s.wanted.erase h,posted := s.posted.erase h} c h
+  State.abandon {s with wanted := s.wanted.erase h,posted := s.posted.erase h,few := erased s.few.1 s.few.2 h} c h
 
 /-- Reserve the union of pending discoveries. A concurrent clipboard
 transaction may still need to intern its remaining names. -/
@@ -147,13 +181,14 @@ Disable also revokes any offer before more wire data can be accepted. -/
 def configure (s : State lim) (c : Client.State lim) (h : Handle)
     (on clipboardBusy : Bool) : Result (State lim × Client.State lim) := do
   if c.closed || h.kind != .window || !c.ids.live h then throw (.notFound "XDND window")
-  if !on then return State.abandon {s with wanted := s.wanted.erase h} c h
+  if !on then
+    return State.abandon {s with wanted := s.wanted.erase h,few := ⟨(erased s.few.1 s.few.2 h).1,s.few.2⟩} c h
   if s.enabled h then return (s,c)
-  lim.check .eventQueue (s.wanted.length+1)
+  let ⟨room⟩ ← room lim (s.wanted.length+1)
   checkNames c clipboardBusy
   if names.all (fun name => (c.atoms.lookup name).isSome) && (binding c).isNone then
     throw (.protocol "X11" "invalid XDND atom bindings")
-  return ({s with wanted := h :: s.wanted},c)
+  return ({s with wanted := h :: s.wanted,few := ⟨room,s.few.2⟩},c)
 
 private def resume (t : Transfer lim) (phase : Phase lim) : Transfer lim :=
   {t with phase,serial := none}
@@ -285,14 +320,17 @@ private structure Plan (lim : Limits) where
 private def advertise (s : State lim) (c : Client.State lim) : Option (Plan lim) := do
   if let some h := s.posted.find? (fun h => !s.enabled h) then
     let op ← (XdndPeer.advertise c.atoms h false).toOption
-    return ⟨op,[h],fun _ => .ok {s with posted := s.posted.erase h}⟩
+    return ⟨op,[h],fun _ => .ok {s with posted := s.posted.erase h,few := ⟨s.few.1,(erased s.few.1 s.few.2 h).2⟩}⟩
   let h ← s.wanted.find? fun h => !s.posted.contains h
   guard s.intern.isNone
   if let some name := names.find? fun name => (c.atoms.lookup name).isNone then
     return ⟨.internAtom false name,[],fun w => .ok {s with intern := some w.out.sent.serial}⟩
   let _ ← binding c
   let op ← (XdndPeer.advertise c.atoms h).toOption
-  return ⟨op,[h],fun _ => .ok {s with posted := h :: s.posted}⟩
+  -- Each window in `posted` is wanted, and this one is not among them, so there is room.
+  if room : s.posted.length + 1 ≤ lim.eventQueue then
+    return ⟨op,[h],fun _ => .ok {s with posted := h :: s.posted,few := ⟨s.few.1,room⟩}⟩
+  else none
 
 private def plan (s : State lim) (c : Client.State lim) (allowCreate : Bool) :
     Option (Plan lim) := do
@@ -592,7 +630,7 @@ theorem claims_tick (now : Nat) : (s.tick c now).1.Claims n → s.Claims n := by
        contradiction)
 
 theorem claims_revoke (h : Handle) : (s.revoke c h).1.Claims n → s.Claims n :=
-  claims_align {s with wanted := s.wanted.erase h,posted := s.posted.erase h}
+  claims_align {s with wanted := s.wanted.erase h,posted := s.posted.erase h,few := erased s.few.1 s.few.2 h}
     (if c.xdnd.window? == some h then c.cancelXdnd else c)
 
 theorem claims_configure {h on busy} (ok : s.configure c h on busy = .ok (t,u)) :
@@ -783,6 +821,7 @@ private theorem advertised {s : State lim} {c : Client.State lim} {p : Plan lim}
     first
       | (obtain ⟨_,ok,rfl⟩ := some_; exact made ok; done)
       | (obtain ⟨_,_,_,_,rfl⟩ := some_; rfl; done)
+      | (obtain ⟨_,_,_,_,_,_,_,_,refused⟩ := some_; cases refused; done)
       | (obtain ⟨_,_,_,_,_,_,_,ok,rfl⟩ := some_; exact made ok; done)
 
 private theorem planned {s : State lim} {c : Client.State lim} {create : Bool} {p : Plan lim}

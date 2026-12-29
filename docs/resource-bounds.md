@@ -522,9 +522,9 @@ a judgement from reading the code, not a proof. The statements called `display_â
 | `Windows.Output`, `Embed.Batch` | Receipts are bounded. Events, errors, processed messages and frames of one turn have no common statement | Yes for frames. Errors and events of one turn come from one input and are dropped with the output |
 | Transcripts of `Headless.Multi.answer`, `fullScreen` and `replay` | They grow with the script | **No.** Only tests keep them. Exclude them |
 | X11: reader, stages, requests, output, partial writes, shared memory | Counts and bytes on the wire are stated in `DisplayBounds` | Yes |
-| X11: key map, monitors, settings, icons, input method, drag and drop | Local decoder limits, no statement for what is kept together | Partly. Input method and drag and drop need an invariant first |
-| X11: contents of a transfer | `clipboard` bytes for each payload, no statement for all copies | Yes, a fixed number of copies |
-| X11: the older `Backend/X11/Backend` for one window | Not covered by any statement of this section | **No.** Retire it or exclude it. The driver does not use it |
+| X11: key map, monitors, settings, icons, input method, drag and drop, cursors | Nothing. Stated in `X11KeptBounds`. The settings, the size hints and the watch on the settings have types of fixed size. The setup reply and the icons come once, at the start | Yes |
+| X11: contents of a transfer | Nothing. At most eight byte strings of `clipboard` bytes (`x11_contents_bounded`) | Yes |
+| X11: the older `Backend/X11/Backend` for one window | No driver runs it. Its `Config` is shared with `Multi`. `State`, `step` and `start` are used only by `Backend/X11/SingleHistory`, by parts of the statements in `TreeDepth`, `Recursion`, `PresentedInput` and `ActivationHistory`, and by the tests `X11/Backend` and `Backend/Conformance` | **No.** Exclude it. Retire it in a task of its own, which moves `Config` and drops those parts of the statements |
 | Bus service | Queue stated. More than `eventQueue` answers at the end are one error | Yes |
 | Wayland: registry, reader, seat, clipboard, output, buffers | Nothing. Counts and bytes are stated in `WaylandDisplayBounds`, and the keymap, keys and buttons of the seat in `WaylandSeatBounds` | Yes |
 | D-Bus, portal, accessibility | Limits for each message and queue, no sum | Partly. The object and path tables follow the tree, so `nodes` |

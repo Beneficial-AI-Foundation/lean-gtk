@@ -148,6 +148,12 @@ def State.point (s : State) (o : Owner) (shape : Shape) : State :=
 def State.forget (s : State) (o : Owner) : State :=
   {s with views := s.views.filter (·.owner != o)}
 
+/-- Forget the windows that are gone, and those behind the first `most`. There are no more windows than that,
+so the second rule only says what the list can become. -/
+def State.keep (s : State) (live : Owner → Bool) (most : Nat) : State :=
+  let gone := s.views.filter (!live ·.owner) ++ (s.views.filter (live ·.owner)).drop most
+  gone.foldl (fun s v => s.forget v.owner) s
+
 /-- What the server or the resource table did not grant. Only the first failure for a shape has a
 reason, and none has one after the font. -/
 def State.refuse (s : State) (x : Subject) (reason : Error) : State :=
@@ -364,5 +370,125 @@ theorem State.points_run (s : State) (ps : List (Owner × Shape)) :
     refine ⟨[.report p.1 p.2] ++ xs,(Run.one (.report p.1 p.2) trivial).trans run,?_,?_⟩
     · simpa [requests] using none
     · simpa [reports] using all
+
+private theorem forget_run (gone : List View) (s : State) :
+    ∃ xs, Run s xs (gone.foldl (fun s v => s.forget v.owner) s) ∧ requests xs = [] ∧ reports xs = [] ∧
+      (gone.foldl (fun s v => s.forget v.owner) s).views =
+        s.views.filter fun v => gone.all fun g => v.owner != g.owner := by
+  induction gone generalizing s with
+  | nil => exact ⟨[],.refl _,rfl,rfl,(List.filter_eq_self.mpr fun _ _ => rfl).symm⟩
+  | cons g gone ih =>
+    obtain ⟨xs,run,none,quiet,left⟩ := ih (s.forget g.owner)
+    refine ⟨[.forget g.owner] ++ xs,(Run.one (.forget g.owner) trivial).trans run,?_,?_,?_⟩
+    · simpa [requests] using none
+    · simpa [reports] using quiet
+    · rw [List.foldl_cons,left]
+      simp only [State.forget,List.filter_filter,List.all_cons]
+      exact List.filter_congr fun v _ => Bool.and_comm _ _
+
+/-- To forget windows is a history without a request. -/
+theorem State.keep_run (s : State) (live : Owner → Bool) (most : Nat) :
+    ∃ xs, Run s xs (s.keep live most) ∧ requests xs = [] ∧ reports xs = [] := by
+  obtain ⟨xs,run,none,quiet,_⟩ := forget_run
+    (s.views.filter (!live ·.owner) ++ (s.views.filter (live ·.owner)).drop most) s
+  exact ⟨xs,run,none,quiet⟩
+
+/-- Only windows that are there are left, and no more than `most`. -/
+theorem State.keep_few (s : State) (live : Owner → Bool) (most : Nat) :
+    (s.keep live most).views.length ≤ most ∧ ∀ v ∈ (s.keep live most).views, live v.owner = true := by
+  obtain ⟨_,_,_,_,left⟩ := forget_run
+    (s.views.filter (!live ·.owner) ++ (s.views.filter (live ·.owner)).drop most) s
+  change (s.keep live most).views = _ at left
+  rw [left]
+  constructor
+  · -- Nothing of the dropped part is left, and nothing without a window.
+    have all : (s.views.filter fun v => (s.views.filter (!live ·.owner) ++
+          (s.views.filter (live ·.owner)).drop most).all fun g => v.owner != g.owner) =
+        (s.views.filter (live ·.owner)).filter fun v =>
+          ((s.views.filter (live ·.owner)).drop most).all fun g => v.owner != g.owner := by
+      rw [List.filter_filter]
+      apply List.filter_congr
+      intro v mem
+      rw [List.all_append]
+      cases h : live v.owner with
+      | true =>
+        have : (s.views.filter (!live ·.owner)).all (fun g => v.owner != g.owner) = true := by
+          rw [List.all_eq_true]
+          intro g hg
+          have dead := (List.mem_filter.mp hg).2
+          rw [bne_iff_ne]
+          intro same
+          rw [← same,h] at dead
+          contradiction
+        rw [this,Bool.true_and,Bool.and_true]
+      | false =>
+        have : (s.views.filter (!live ·.owner)).all (fun g => v.owner != g.owner) = false := by
+          rw [List.all_eq_false]
+          exact ⟨v,List.mem_filter.mpr ⟨mem,by rw [h]; rfl⟩,by simp⟩
+        rw [this,Bool.false_and,Bool.and_false]
+    rw [all]
+    generalize s.views.filter (live ·.owner) = l
+    conv => lhs; arg 1; arg 2; rw [← List.take_append_drop most l]
+    rw [List.filter_append,List.length_append]
+    have none : ((l.drop most).filter fun v => (l.drop most).all fun g => v.owner != g.owner) = [] := by
+      rw [List.filter_eq_nil_iff]
+      intro v mem
+      rw [List.all_eq_true]
+      intro free
+      have := free v mem
+      simp at this
+    rw [none,List.length_nil,Nat.add_zero]
+    exact Nat.le_trans (List.length_filter_le ..) (by rw [List.length_take]; exact Nat.min_le_left ..)
+  · intro v mem
+    obtain ⟨here,free⟩ := List.mem_filter.mp mem
+    cases h : live v.owner with
+    | true => rfl
+    | false =>
+      have := List.all_eq_true.mp free v (List.mem_append_left _ (List.mem_filter.mpr ⟨here,by rw [h]; rfl⟩))
+      simp at this
+
+/-- Without a report no window is added. -/
+theorem Run.views {s t : State} {xs : List Step} (run : Run s xs t) (quiet : reports xs = []) :
+    t.views.length ≤ s.views.length := by
+  induction run with
+  | refl => exact Nat.le_refl _
+  | @step t xs _ e _ ih =>
+    have split_ : reports xs = [] ∧ reports [e] = [] := by
+      rw [← List.append_eq_nil_iff,← quiet]; simp [reports]
+    refine Nat.le_trans ?_ (ih split_.1)
+    cases e with
+    | report o x => simp [reports] at split_
+    | forget o => exact List.length_filter_le ..
+    | sent r c => cases r <;> simp [State.after,State.sent,State.put]
+    | refused x e =>
+      simp only [State.after,State.refuse]
+      repeat' split
+      all_goals exact Nat.le_refl _
+    | quiet => exact Nat.le_refl _
+
+/-- However the pointer moves and whatever the server refuses, there is one place for each shape. -/
+theorem Run.cursors {t : State} {xs : List Step} (run : Run {} xs t) :
+    (t.cursors.map (·.1)).Nodup ∧ t.cursors.length ≤ 13 := by
+  have once : (t.cursors.map (·.1)).Nodup := by
+    generalize base : ({} : State) = s at run
+    induction run with
+    | refl => subst base; exact List.nodup_nil
+    | @step t _ _ e _ ih =>
+      have put (x : Shape) (c : Option Handle) : ((t.put x c).cursors.map (·.1)).Nodup := by
+        simp only [State.put,List.map_cons,List.nodup_cons]
+        refine ⟨?_,((ih).sublist (List.filter_sublist.map _))⟩
+        simp
+      cases e with
+      | report o x => simp only [State.after,State.point]; (repeat' split) <;> exact ih
+      | forget o => exact ih
+      | sent r c => cases r <;> first | exact ih | exact put ..
+      | refused x e =>
+        simp only [State.after,State.refuse]
+        repeat' split
+        all_goals first | exact ih | exact put ..
+      | quiet => exact ih
+  refine ⟨once,?_⟩
+  have := once.length_le_of_subset (l₂ := Shape.all) fun x _ => by cases x <;> simp [Shape.all]
+  simpa [Shape.all] using this
 
 end LeanGtk.X11.Pointer

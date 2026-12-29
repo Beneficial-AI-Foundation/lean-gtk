@@ -204,6 +204,34 @@ def step (lim : Limits) (s : State) (msg : Client.Message) : Batch :=
   let b := observe lim s msg
   {b with events := (b.events.map (RawEvent.clamp lim)).filter (textOK lim)}
 
+/-- A message ends the use of the key table or leaves it as it is. -/
+theorem step_keymap (lim : Limits) (s : State) (msg : Client.Message) :
+    (step lim s msg).state.keymap = none ∨ (step lim s msg).state.keymap = s.keymap := by
+  have single (s : State) (e : RawEvent) : (one s e).state.keymap = s.keymap := by
+    unfold one; dsimp only; split <;> rfl
+  have press (s : State) (k : KeyEvent) : (composeKey s k).state.keymap = s.keymap := by
+    unfold composeKey; split <;> rfl
+  have open_ (s : State) (p) (f : State → Batch) (h : ∀ u : State, (f u).state.keymap = u.keymap) :
+      (reopen s p f).state.keymap = s.keymap := by
+    unfold reopen; split <;> exact h _
+  have btn (s : State) (p b down) : (button s p b down).state.keymap = s.keymap := by
+    unfold button; repeat' split
+    all_goals first | rfl | exact single ..
+  show (observe lim s msg).state.keymap = none ∨ (observe lim s msg).state.keymap = s.keymap
+  unfold observe
+  repeat' split
+  all_goals first
+    | exact .inl rfl
+    | exact .inr rfl
+    | (refine .inr ?_
+       unfold core
+       repeat' split
+       all_goals first
+         | rfl
+         | exact single ..
+         | (refine open_ _ _ _ fun u => ?_; first | exact single .. | exact btn ..)
+         | (unfold key; simp only [Id.run,pure]; split <;> first | rfl | exact press ..))
+
 /-- The post-clamp filter never bypasses either coordinate or UTF-8 checks. -/
 theorem step_safe (lim : Limits) (s : State) (msg : Client.Message) (e : RawEvent)
     (mem : e ∈ (step lim s msg).events) : e.InRange lim ∧ textOK lim e := by

@@ -248,6 +248,9 @@ def State.pace (s : State σ μ ε ρ lim) (vsync : Bool) : State σ μ ε ρ li
 nothing outside the window tree depends on intermediate positions. -/
 def State.latch (s : State σ μ ε ρ lim) (latching : Bool) : State σ μ ε ρ lim := {s with latching}
 
+/-- The adapter of the input method, if there is a connection to one. -/
+def State.inputMethod? (s : State σ μ ε ρ lim) : Option (InputMethod.State lim) := s.ime
+
 /-- Accepted inputs that the application has not received yet, oldest first. -/
 def State.waiting (s : State σ μ ε ρ lim) : List (Windows.Input μ ρ) :=
   s.inputs.flatMap Queued.inputs
@@ -495,7 +498,8 @@ private def State.install (s : State σ μ ε ρ lim) (rt : Windows.Machine σ �
     (out : Windows.Output μ ε) : Result (State σ μ ε ρ lim) := do
   let ime := if rt.state.stopping || out.exit.isSome then none
     else s.ime.map (·.sync rt.state)
-  let next := {s with runtime := some rt,exitCode := out.exit,ime,pointer := s.point out.pointers}
+  let pointer := (s.point out.pointers).keep rt.state.roster.live lim.children
+  let next := {s with runtime := some rt,exitCode := out.exit,ime,pointer}
   if out.exit.isSome then
     return {next with
       inputs := [],actions := [],submitted := false,transferId := none
@@ -2757,14 +2761,19 @@ def reported (outs : List (Windows.Output μ ε)) : List (Owner × Cursor.Shape)
 reported these shapes. -/
 def Points (s : State σ μ ε ρ lim) (rs : List (Owner × Cursor.Shape)) (t : State σ μ ε ρ lim) :
     Prop :=
-  ∃ xs, Pointer.Run s.pointer xs t.pointer ∧ Pointer.reports xs = rs
+  ∃ xs, Pointer.Run s.pointer xs t.pointer ∧ Pointer.reports xs = rs ∧
+    (s.pointer.views.length ≤ lim.children → t.pointer.views.length ≤ lim.children)
+
+private theorem Points.still {s t : State σ μ ε ρ lim} {xs : List Pointer.Step}
+    (run : Pointer.Run s.pointer xs t.pointer) (none : Pointer.reports xs = []) : Points s [] t :=
+  ⟨xs,run,none,Nat.le_trans (run.views none)⟩
 
 /-- Turns follow each other. -/
 theorem Points.trans {s t u : State σ μ ε ρ lim} {a b : List (Owner × Cursor.Shape)}
     (h : Points s a t) (k : Points t b u) : Points s (a ++ b) u := by
-  obtain ⟨xs,run,rfl⟩ := h
-  obtain ⟨ys,run',rfl⟩ := k
-  exact ⟨xs ++ ys,run.trans run',by simp [Pointer.reports]⟩
+  obtain ⟨xs,run,rfl,few⟩ := h
+  obtain ⟨ys,run',rfl,few'⟩ := k
+  exact ⟨xs ++ ys,run.trans run',by simp [Pointer.reports],few' ∘ few⟩
 
 private theorem Points.then {s t u : State σ μ ε ρ lim} {a : List (Owner × Cursor.Shape)}
     (h : Points s a t) (k : Points t [] u) : Points s a u := by
@@ -2773,7 +2782,7 @@ private theorem Points.then {s t u : State σ μ ε ρ lim} {a : List (Owner × 
 
 private theorem Points.same {s t : State σ μ ε ρ lim} (h : t.pointer = s.pointer) :
     Points s [] t := by
-  refine ⟨[],?_,rfl⟩
+  refine .still (xs := []) ?_ rfl
   rw [h]
   exact .refl _
 
@@ -2824,23 +2833,25 @@ private theorem arm_pointer {s t : State σ μ ε ρ lim} {rt : Windows.Machine 
 
 private theorem commit_points {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
     {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : Points s (shapes out.pointers) t := by
-  obtain ⟨xs,run,_,all⟩ := s.pointer.points_run (shapes out.pointers)
-  refine ⟨xs,?_,all⟩
+  obtain ⟨xs,first,_,all⟩ := s.pointer.points_run (shapes out.pointers)
+  obtain ⟨ys,rest,_,none⟩ := (s.point out.pointers).keep_run rt.state.roster.live lim.children
+  have run := first.trans rest
+  have few := ((s.point out.pointers).keep_few rt.state.roster.live lim.children).1
+  suffices t.pointer = (s.point out.pointers).keep rt.state.roster.live lim.children from
+    ⟨xs ++ ys,this ▸ run,by rw [← all]; simp only [Pointer.reports] at none ⊢; simp [none],fun _ => this ▸ few⟩
   replace ok := (commit_split ok).2
   simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
-  · cases ok; exact run
+  · cases ok; rfl
   split at ok
-  · cases ok; exact run
+  · cases ok; rfl
   split at ok <;> try contradiction
   rename_i armed
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   have k := arm_pointer armed
   cases ok
-  show Pointer.Run _ _ (State.pointer _)
-  rw [k]
-  exact run
+  exact k
 
 private theorem refresh_pointer {s old t : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) :
     t.pointer = s.pointer := by
@@ -2881,7 +2892,7 @@ private theorem read_points {s t : State σ μ ε ρ lim} (ok : s.read = .ok t) 
       have kept : Points s [] (State.hear {s.tail wire rest with
           driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) := by
         obtain ⟨xs,run,_,none⟩ := s.pointer.hear_run msg
-        refine ⟨xs,?_,none⟩
+        refine .still (xs := xs) ?_ none
         rw [hear_pointer]
         exact run
       revert ok kept
@@ -2908,7 +2919,7 @@ private theorem stage_points {s t : State σ μ ε ρ lim} {wire : MultiSession.
   all_goals first
     | contradiction
     | (cases ok; exact .same rfl)
-    | (cases ok; exact ⟨_,.one (.forget _) trivial,rfl⟩)
+    | (cases ok; exact .still (.one (.forget _) trivial) rfl)
 
 private theorem filter_pointer {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t) :
     t.pointer = s.pointer := by
@@ -2935,8 +2946,8 @@ private theorem deliver_points {s t : State σ μ ε ρ lim} {rt : Windows.Machi
 
 private theorem Points.after {s t u : State σ μ ε ρ lim} {a : List (Owner × Cursor.Shape)}
     (same : t.pointer = s.pointer) (h : Points t a u) : Points s a u := by
-  obtain ⟨xs,run,all⟩ := h
-  exact ⟨xs,same ▸ run,all⟩
+  obtain ⟨xs,run,all,few⟩ := h
+  exact ⟨xs,same ▸ run,all,same ▸ few⟩
 
 private theorem observe_pointer (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
     (e : Windows.Input μ ρ) : (s.observe rt e).1.pointer = s.pointer := by
@@ -3039,10 +3050,11 @@ private theorem turn_points {s t : State σ μ ε ρ lim} {out : Output μ ε}
         | (rename_i e; have k := h.then (read_points e); cases ok; exact k)
         | (rename_i e _; have k := h.then (read_points e); cases ok; exact k)
         | (rename_i e _ _ _ _; obtain ⟨xs,run,_,none,_⟩ := Pointer.State.poll_run e; cases ok
-           exact h.then ⟨xs,run,none⟩)
+           exact h.then (.still run none))
         | (rename_i e _ _ _; obtain ⟨xs,run,_,none,_⟩ := Pointer.State.poll_run e; cases ok
-           exact h.then ⟨xs,run,none⟩)) _ _ _ (.same rfl) e
-  have quiet : Points v.1 [] {v.1 with pointer := v.1.pointer.quiet} := ⟨_,.one .quiet trivial,rfl⟩
+           exact h.then (.still run none))) _ _ _ (.same rfl) e
+  have quiet : Points v.1 [] {v.1 with pointer := v.1.pointer.quiet} :=
+    .still (.one .quiet trivial) rfl
   split at ok <;> cases ok <;> refine k.then (.trans (a := []) quiet (.same (relink_pointer _)))
 
 /-- One turn changes the cursors only by such a history, with the shapes that its outputs report. -/
@@ -10477,6 +10489,32 @@ private theorem start_empty {p : Program σ μ ε ρ} {cfg name data mode now} {
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; rfl)
+
+private theorem start_pointer {p : Program σ μ ε ρ} {cfg name data mode now} {out : Output μ ε}
+    (ok : start p cfg name data mode now = .ok (s,out)) : s.pointer = {} := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+/-- It has no cursor either. -/
+theorem Opened.pointer (h : Opened s) : s.pointer = {} := by
+  induction h with
+  | ordinary ok => exact start_pointer ok
+  | inputMethod ok =>
+    simp only [startWithInputMethod,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    rename_i launched
+    have empty := start_pointer launched
+    cases ok
+    exact empty
+  | profile ok =>
+    unfold startProfile startScoped startRestricted at ok
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (rename_i launched; have empty := start_pointer launched; cases ok; exact empty)
+  | switches _ _ _ _ ih => exact ih
 
 /-- A connection has no window machine before the display server has answered. -/
 theorem Opened.empty (h : Opened s) : s.runtime = none := by
