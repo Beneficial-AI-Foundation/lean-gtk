@@ -62,6 +62,22 @@ private def reported : Writer := fun tx bytes off permit => do
     check r.sample.isNone "a continuation reported a fresh start"
   return r.count
 
+-- The writer for a claim answers a denial instead of failing. Check the denied sample and that the
+-- check really failed there, then use the same controls as for the other writers.
+private def guarded : Writer := fun tx bytes off permit => do
+  let before ← now
+  let r ← tx.writeGuarded bytes off permit
+  let after ← now
+  match r with
+  | .refused t _ _ =>
+    check (off == 0 && before ≤ t && t ≤ after && !permit t) "invalid refusal"
+    throw (.userError denied)
+  | .sent r =>
+    check (off + r.count ≤ bytes.size) "invalid guarded count"
+    check (r.sample.isSome == (off == 0) && r.sample.all fun t => before ≤ t && t ≤ after && permit t)
+      "invalid guarded sample"
+    return r.count
+
 -- Fill the private stream with whole one-byte messages. Stop only after
 -- observing both an actual zero and backpressure, independent of capacity.
 private def zeroRetry (send : Writer) : IO Unit := withPair fun tx rx => do
@@ -134,7 +150,7 @@ private def checkedWrites : IO Unit := do
     let .error (.unsupportedOperation ..) ← (withPair fun _ _ => pure ()).toBaseIO
       | throw (.userError "unexpected Windows socket-pair result")
     return
-  for send in [Socket.writeChecked,reported] do
+  for send in [Socket.writeChecked,reported,guarded] do
     withPair fun tx rx => do
       let frame : ByteArray := ⟨#[0,0x41,0xff,0x42,0]⟩
       let start ← now

@@ -270,4 +270,36 @@ theorem Socket.writeReported_resume (s : Socket) (data : ByteArray) (n : Nat)
   simp only [Socket.writeReported,valid,↓reduceIte]
   rfl
 
+/-! ## Writer for a claim of the clipboard
+
+The display server is shared with the rest of the connection, so a denied claim must not end it.
+The host learns of the refusal and sends a harmless request in the place of the claim. -/
+
+/-- As `writeReported`, but a denied first byte is an answer and not an error. Nothing is sent
+then. The sample, the check and the send happen under the same lock. -/
+def Socket.writeGuarded (s : Socket) (data : ByteArray) (offset : Nat)
+    (check : Nat → Bool) : IO (ClaimReport data offset check) :=
+  match offset with
+  | 0 => s.withFd fun fd => do
+    let t ← now
+    if allowed : check t then
+      return .sent (← report data 0 check (some t) ⟨rfl,allowed⟩ (← send fd data 0))
+    else return .refused t rfl (Bool.eq_false_iff.mpr allowed)
+  | n+1 => .sent <$> s.writeReported data (n+1) check
+
+/-- At the first byte the send is inside the branch of the approved sample. -/
+theorem Socket.writeGuarded_zero (s : Socket) (data : ByteArray) (check : Nat → Bool) :
+    s.writeGuarded data 0 check = s.closed.atomically (m := IO) (do
+      if ← get then throw (.userError "closed local socket")
+      (show IO (ClaimReport data 0 check) from do
+        let t ← now
+        if allowed : check t then
+          return .sent (← report data 0 check (some t) ⟨rfl,allowed⟩ (← send s.fd data 0))
+        else return .refused t rfl (Bool.eq_false_iff.mpr allowed))) := rfl
+
+/-- A frame in progress goes through the service writer, with the original bytes. -/
+theorem Socket.writeGuarded_resume (s : Socket) (data : ByteArray) (n : Nat)
+    (check : Nat → Bool) :
+    s.writeGuarded data (n+1) check = .sent <$> s.writeReported data (n+1) check := rfl
+
 end LeanGtk.Driver.Posix
