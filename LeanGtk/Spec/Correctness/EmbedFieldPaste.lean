@@ -31,14 +31,17 @@ def embed_field_paste_asks : Prop :=
 
 /-- PRIMARY SPEC
 C-0, H-10. The answer of an embedding host reaches the runtime as `HostInput.pasted` with the same ticket and
-the same text, and the step is that of the runtime with this input. No other fresh input becomes a paste.
+the same text, and the step is that of the runtime with this input, or the refusal of the limits. No other
+fresh input becomes a paste.
 While the session has unfinished work the answer is rejected like every fresh input, so the host still has
 the old session and can send it again. -/
 def embed_field_paste_reply : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (s : Embed.Session σ μ ε ρ lim) (ticket : Nat) (text : String),
     (s.more = false →
       (∀ input, s.select input = .ok (.pasted ticket text) ↔ input = .pasteReply ticket text) ∧
-      ∃ turn, s.step (.pasteReply ticket text) = .ok turn ∧
+      match s.verdict (.pasted ticket text) with
+      | .error e => s.step (.pasteReply ticket text) = .error e
+      | .ok () => ∃ turn, s.step (.pasteReply ticket text) = .ok turn ∧
         let native := Runtime.step s.program s.state (.pasted ticket text) s.deferred
         turn.1.state = native.1 ∧ turn.2 = Embed.batch native.2) ∧
     (s.more = true → ∃ e, s.step (.pasteReply ticket text) = .error e)

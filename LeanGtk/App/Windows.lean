@@ -52,6 +52,11 @@ inductive Input (μ ρ : Type) where
   | pump
   | quit
 
+/-- Whether this input says that the connection is gone. The loss of one window alone ends nothing. -/
+def Input.lost : Input μ ρ → Bool
+  | .native _ (.window .disconnected) => true
+  | _ => false
+
 /-- A window contains no copy of the application model. -/
 abbrev WindowState (μ : Type) (lim : Limits) := Runtime.State Unit μ lim
 
@@ -283,6 +288,28 @@ theorem Machine.allow_error {m : Machine σ μ ε ρ lim} {out : Output μ ε} {
       exact ⟨_,_,rfl,over,.inr (.inl rfl)⟩
   · obtain ⟨rfl,over⟩ := Limits.check_eq_error failed
     exact ⟨_,_,rfl,over,.inr (.inr rfl)⟩
+
+/-- `allow` with the turns that no host refuses, so that no end fails for a limit: the one with the last
+output, and every turn after that or after the connection is gone. -/
+def Machine.admit (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) : Result Unit :=
+  if out.exit.isNone && !ended then m.allow out else .ok ()
+
+/-- When a turn is admitted. -/
+theorem Machine.admit_iff (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) :
+    m.admit ended out = .ok () ↔ (out.exit = none → ended = false → m.allow out = .ok ()) := by
+  unfold admit
+  cases out.exit <;> cases ended <;> simp
+
+/-- What is admitted before the end fits. -/
+theorem Machine.admit_fits {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε}
+    (ok : m.admit ended out = .ok ()) (more : out.exit = none) (here : ended = false) : m.Fits :=
+  allow_fits ((m.admit_iff ..).mp ok more here)
+
+/-- A refusal is that of `allow`, before the end. -/
+theorem Machine.admit_error {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε} {e : Error}
+    (failed : m.admit ended out = .error e) : out.exit = none ∧ ended = false ∧ m.allow out = .error e := by
+  unfold admit at failed
+  cases h : out.exit <;> cases ended <;> simp_all
 
 /-- Continue without fresh input until this becomes false. Blocked commands
 alone wait for capacity, without busy polling. -/
