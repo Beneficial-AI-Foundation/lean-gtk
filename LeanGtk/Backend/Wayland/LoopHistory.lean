@@ -278,33 +278,73 @@ inductive SinkDelta (s : State σ μ ε ρ τ δ lim) (sample : Instant) :
           next.latest = o.latest ∧ next.offset = o.offset + count.toNat ∧ (count = 0 → next = o)) →
       SinkDelta s sample none (.sinkWrite e key bytes off len resume) t
 
+/-- Read-side evidence for a successful scheduled action. Keep the
+actual pipe answer and socket count, including backpressure. A callback
+has the reader that existed at dispatch and can consume only its result. -/
+inductive ReadDelta (s : State σ μ ε ρ τ δ lim) :
+    Option (Call μ ρ) → Planned σ μ ε ρ τ δ lim → State σ μ ε ρ τ δ lim → Prop where
+  | retained {a : Planned σ μ ε ρ τ δ lim} {t : State σ μ ε ρ τ δ lim} (batch : t.pending = s.pending)
+      (view : t.readerView = s.readerView) : ReadDelta s none a t
+  | expire {t : State σ μ ε ρ τ δ lim} (batch : t.pending = s.pending)
+      (view : t.readerView = (s.transfers.lastPipe,s.transfers.reading.expire t.time)) :
+      ReadDelta s none (.advance (.ok t)) t
+  | read {e key cap resume answer clock} {t : State σ μ ε ρ τ δ lim}
+      (ok : resume answer clock = .ok t) : ReadDelta s none (.pipeRead e key cap resume) t
+  | sent {e seg resume n clock} {t : State σ μ ε ρ τ δ lim}
+      (ok : resume n clock = .ok t) (accepted : s.pending.Accepted t.pending seg n)
+      (view : t.readerView = (s.transfers.lastPipe,s.transfers.reading.sent seg.key n t.time)) :
+      ReadDelta s none (.send e seg resume) t
+  | invoke {a : Planned σ μ ε ρ τ δ lim} {op : Call μ ρ} {u t : State σ μ ε ρ τ δ lim}
+      (pair : u.current = s.current) (view : u.readerView = s.readerView)
+      (closing : u.transfers.closing = s.transfers.closing)
+      (source : ReadSource s.transfers.reading op) (actual : Callback u op (.ok t)) :
+      ReadDelta s (some op) a t
+
+private theorem write_view {e : δ} {key data off len resume answer clock}
+    (ok : s.plan sample = .ok (.sinkWrite e key data off len resume))
+    (reply : resume answer clock = .ok t) : t.readerView = s.readerView := by
+  obtain ⟨_,_,_,_,_,_,_,all⟩ := plan_bears ok
+  obtain ⟨u,_,eq,_,_,read,_,result⟩ := all answer clock
+  cases Except.ok.inj (eq.symm.trans reply)
+  split at result
+  all_goals
+    have last := congrArg (fun x => x.transfers.lastPipe) result.1
+    exact Prod.ext last read
+
 /-- One successful answer on a linked prefix. Installation contributes
 exactly one call. Transport and task bookkeeping preserve the installed
 pair, and leave the remaining bytes valid for the next action. -/
 theorem Linked.follow (prior : Linked p cfg mode calls s) (valid : s.pending.Valid)
     (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk) :
-    ∃ tag, Advance s tag t ∧ t.pending.Valid ∧ SinkDelta s sample tag a t := by
+    ∃ tag, Advance s tag t ∧ t.pending.Valid ∧ SinkDelta s sample tag a t ∧ ReadDelta s tag a t := by
   have project := plan_projection ok answer
   cases project with
-  | quiet pair batch kept =>
-    exact ⟨none,.keep pair,batch.symm ▸ valid,.retained kept⟩
-  | sent _ pair same range =>
-    exact ⟨none,.keep pair,(range valid).valid,.retained (by rw [same]; exact .refl _)⟩
-  | opened sent pair batch selected key added =>
-    exact ⟨none,.keep pair,batch.symm ▸ valid,.opened sent selected key added⟩
+  | quiet pair batch kept view =>
+    exact ⟨none,.keep pair,batch.symm ▸ valid,.retained kept,.retained batch view⟩
+  | expired pair batch kept view =>
+    exact ⟨none,.keep pair,batch.symm ▸ valid,.retained kept,.expire batch view⟩
+  | @read _ _ _ _ _ reply clock sent =>
+    obtain ⟨_,_,_,run,adv,batch,_,_,writes,_⟩ := plan_read ok reply clock
+    cases Except.ok.inj (run.symm.trans sent)
+    exact ⟨none,adv,batch.symm ▸ valid,.retained (by rw [writes]; exact .refl _),.read sent⟩
+  | sent sent pair same range =>
+    exact ⟨none,.keep pair,(range valid).1.valid,.retained (by rw [same]; exact .refl _),
+      .sent sent (range valid).1 (range valid).2⟩
+  | opened sent pair batch view selected key added =>
+    exact ⟨none,.keep pair,batch.symm ▸ valid,.opened sent selected key added,.retained batch view⟩
   | @wrote _ _ _ _ _ _ _ reply clock sent =>
     obtain ⟨o,u,found,data,offset,len,_,⟨grant,has,live⟩,run,adv,batch,_,_,_,others,changed⟩ :=
       plan_write ok reply clock
     cases Except.ok.inj (run.symm.trans sent)
-    refine ⟨none,adv,batch.symm ▸ valid,.write sent found has live data offset len others ?_⟩
+    refine ⟨none,adv,batch.symm ▸ valid,.write sent found has live data offset len others ?_,.retained batch (write_view ok sent)⟩
     rcases changed with ⟨next,count,kept,_,ack,_,rest⟩ | ⟨gone,_⟩
     · exact .inr ⟨next,count,ack,kept,rest⟩
     · exact .inl gone
-  | @invoke _ tag _ u same writes actual =>
+  | @invoke _ tag _ u same writes view closing source actual =>
     have staged : Linked p cfg mode calls u := by unfold Linked; rw [same]; exact prior
     obtain ⟨_,fresh,kept,_⟩ := staged.callback_transport actual
     exact ⟨some tag,(actual.advance rfl).before same,fresh,
-      .retained (by rw [kept,writes]; exact .refl _)⟩
+      .retained (by rw [kept,writes]; exact .refl _),.invoke same view closing source actual⟩
 
 
 
@@ -319,7 +359,8 @@ inductive Follow (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime
       {a : Planned σ μ ε ρ τ δ lim} {tag : Option (Call μ ρ)}
       (prior : Follow p cfg mode calls s d) (sample : Instant)
       (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk)
-      (advance : Advance s tag t) (valid : t.pending.Valid) (delta : SinkDelta s sample tag a t) :
+      (advance : Advance s tag t) (valid : t.pending.Valid) (delta : SinkDelta s sample tag a t)
+      (read : ReadDelta s tag a t) :
       Follow p cfg mode (calls ++ tag.toList) t desk
 
 /-- Every projected prefix is an actual run from loop startup and has a
@@ -330,8 +371,19 @@ theorem Follow.sound (run : Follow p cfg mode calls s d) :
   | start ok =>
     obtain ⟨launch,_,_,prepared,_⟩ := loop_start_history ok
     exact ⟨.start ok,launch,prepared.2.2.1⟩
-  | step _ sample ok answer advance valid _ ih =>
+  | step _ sample ok answer advance valid _ _ ih =>
     exact ⟨.step ih.1 sample ok answer,ih.2.1.advance advance,valid⟩
+
+/-- Both descriptor histories record the same call, for every admitted
+answer. In particular an input only contributes a paste when the
+outstanding reader actually produced that result. -/
+theorem Follow.transport (run : Follow p cfg mode calls s d)
+    (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk) :
+    ∃ tag, Advance s tag t ∧ SinkDelta s sample tag a t ∧ ReadDelta s tag a t ∧
+      Follow p cfg mode (calls ++ tag.toList) t desk := by
+  obtain ⟨_,prior,valid⟩ := run.sound
+  obtain ⟨tag,advance,fresh,delta,read⟩ := prior.follow valid ok answer
+  exact ⟨tag,advance,delta,read,.step run sample ok answer advance fresh delta read⟩
 
 /-- Extension works for every next successful answer, including a reply
 that immediately exposes another task or another pending descriptor. -/
@@ -339,9 +391,8 @@ theorem Follow.extend (run : Follow p cfg mode calls s d)
     (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk) :
     ∃ tag, Advance s tag t ∧ SinkDelta s sample tag a t ∧
       Follow p cfg mode (calls ++ tag.toList) t desk := by
-  obtain ⟨_,prior,valid⟩ := run.sound
-  obtain ⟨tag,advance,fresh,delta⟩ := prior.follow valid ok answer
-  exact ⟨tag,advance,delta,.step run sample ok answer advance fresh delta⟩
+  obtain ⟨tag,advance,delta,_,next⟩ := run.transport ok answer
+  exact ⟨tag,advance,delta,next⟩
 
 /-- Coverage starts with real initialization. No caller-supplied callback
 history, reachability invariant or valid cursor is required. -/
@@ -353,6 +404,30 @@ theorem History.follow (run : History p cfg mode s d) :
     obtain ⟨_,prior⟩ := ih
     obtain ⟨_,_,_,next⟩ := prior.extend ok answer
     exact ⟨_,next⟩
+
+/-- On failure a callback sees the same active pipe as the installed
+prefix. A failed paste attempt also requires the exact ended result.
+The failing callback need not have installed a successor. -/
+theorem Follow.read_failure {why : Error} (run : Follow p cfg mode calls s d)
+    (ok : s.plan sample = .ok a) (answer : d.Gives a (.error why) desk) :
+    ResponseFault why ∨
+    ∃ (u : State σ μ ε ρ τ δ lim) (op : Call μ ρ), u.current = s.current ∧
+      u.transfers.writes = s.transfers.writes ∧ u.readerView = s.readerView ∧ u.transfers.closing = s.transfers.closing ∧
+      ReadSource s.transfers.reading op ∧ Callback u op (.error why) ∧
+      ((op.invoke s.program = .error why ∧
+        Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.error why)) ∨
+      ∃ result staged, op.invoke s.program = .ok result ∧ u.Staged op result staged ∧
+        staged.install result = .error why ∧
+        Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.ok result)) := by
+  cases plan_projection ok answer with
+  | rejected reason => exact .inl reason
+  | @invoke _ op _ u same kept view closing source actual =>
+    have prior : Linked p cfg mode calls u := by unfold Linked; rw [same]; exact run.sound.2.1
+    have program : u.program = s.program := congrArg Prod.fst same
+    refine .inr ⟨u,op,same,kept,view,closing,source,actual,?_⟩
+    rw [← program]
+    exact prior.failed actual
+
 
 /-- The turn failed after an action was selected. A backend call may
 itself fail, or return an output that fails installation. In the latter
@@ -367,14 +442,9 @@ theorem Follow.failed {why : Error} (run : Follow p cfg mode calls s d)
       ∃ result staged, op.invoke s.program = .ok result ∧ u.Staged op result staged ∧
         staged.install result = .error why ∧
         Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.ok result)) := by
-  cases plan_projection ok answer with
-  | rejected reason => exact .inl reason
-  | @invoke _ op _ u same kept actual =>
-    have prior : Linked p cfg mode calls u := by unfold Linked; rw [same]; exact run.sound.2.1
-    have program : u.program = s.program := congrArg Prod.fst same
-    refine .inr ⟨u,op,same,kept,actual,?_⟩
-    rw [← program]
-    exact prior.failed actual
+  rcases run.read_failure ok answer with localFault | ⟨u,op,pair,writes,_,_,_,actual,outcome⟩
+  · exact .inl localFault
+  · exact .inr ⟨u,op,pair,writes,actual,outcome⟩
 
 /-- Before selection, at a terminal plan or on an external abort that
 returns no answer, the last installed prefix is still initialized. The
@@ -459,7 +529,7 @@ theorem Follow.write_path (run : Follow p cfg mode calls s d)
     have h := find_iff.mp found
     rw [no_writes ok] at h
     cases h
-  | @step calls s t d desk a tag prior sample ok answer advance valid delta ih =>
+  | @step calls s t d desk a tag prior sample ok answer advance valid delta _ ih =>
     have keep (prev : s.transfers.writes.find key = some o) :
         ∃ acc, WritePath p cfg mode key g (calls ++ tag.toList) t desk o acc := by
       obtain ⟨bytes,path⟩ := ih prev has
@@ -659,7 +729,7 @@ theorem History.write_response {e : δ} {data off len resume}
       · exact .inr ⟨next,count,ack,kept,rest⟩
       · exact .inl gone
     have fresh : t.pending.Valid := batch.symm ▸ prior.sound.2.2
-    simpa using Follow.step prior sample ok gave advance fresh delta
+    simpa using Follow.step prior sample ok gave advance fresh delta (.retained batch (write_view ok reply))
   refine ⟨calls,o,g,acc,t,path,path.origin,bytes,offset,by rw [offset]; exact early,reply,nextRun,?_⟩
   subst data
   rcases result with ⟨next,n,after,_,ack,_,bound,payload,grant,latest,cursor,zero⟩ |
@@ -690,9 +760,11 @@ theorem Follow.paste {result : Result ByteArray} (prior : Follow p cfg mode call
   have advance := (actual.advance rfl).before (s := s) rfl
   have plan := ready.plan
   rw [ok] at plan
-  refine ⟨plan,actual.success.1,kept,.step prior sample plan (.advance _) advance valid (.retained ?_)⟩
-  rw [kept]
-  exact .refl _
+  refine ⟨plan,actual.success.1,kept,.step prior sample plan (.advance _) advance valid (.retained ?_) (.invoke (u := s.sampled sample) rfl rfl rfl ?_ actual)⟩
+  · rw [kept]
+    exact .refl _
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,ended⟩ := ready
+    exact ended
 
 /-- On a real initialized loop the exact completed text or pipe error
 is submitted to the backend. A successful call may still fail during
@@ -835,7 +907,7 @@ theorem History.read_response {e : δ} {cap resume}
     apply SinkDelta.retained
     rw [writes]
     exact .refl _
-  simpa using Follow.step prior sample ok gave advance fresh delta
+  simpa using Follow.step prior sample ok gave advance fresh delta (.read reply)
 
 
 
@@ -868,7 +940,11 @@ theorem History.expiration (run : History p cfg mode s d) (ready : s.ExpirationR
       apply SinkDelta.retained
       rw [exactEq,exactKeys.1]
       exact List.filter_sublist
-    simpa using Follow.step prior sample plan (.advance _) advance fresh delta
+    have view : t.readerView = (s.transfers.lastPipe,s.transfers.reading.expire t.time) := by
+      simp only [State.readerView,exactEq,Transfers.expire,Reading.expire]
+      repeat' split
+      all_goals rfl
+    simpa using Follow.step prior sample plan (.advance _) advance fresh delta (.expire batch view)
   · rw [exactEq]
     exact ⟨next,due,exactKeys⟩
 
@@ -891,9 +967,112 @@ theorem History.disposal {place rest} (run : History p cfg mode s d)
     rw [transfers]
     exact .refl _
   have next : Follow p cfg mode calls t (d.close place) := by
-    simpa using Follow.step prior sample plan (.close ..) advance fresh delta
+    have view : t.readerView = s.readerView := by rw [State.readerView,transfers]; rfl
+    simpa using Follow.step prior sample plan (.close ..) advance fresh delta (.retained batch view)
   exact ⟨calls,e,t,prior,plan,run.sound.1 sample _ plan,transfers,next,batch,
     next.sound.1.cleanup_prefix.2⟩
 
+
+
+/-! ## Projecting a callback onto the incoming pipe -/
+
+/-- Only submitting a completed paste consumes its result. -/
+def Reading.afterCall (r : Reading lim) : Call μ ρ → Reading lim
+  | .pasted _ => .idle
+  | _ => r
+
+/-- When a backend drops its reader, only a pending request or a
+flowing transfer still owns a pipe requiring disposal. -/
+def Reading.abandoned (r : Reading lim) (closing : List Place) : List Place :=
+  match r with
+  | .asked key | .flowing key _ => closing ++ [.pipe key]
+  | .idle | .ended _ => closing
+
+/-- The installed read before any new request in this callback. -/
+def Reading.installed (r : Reading lim) (op : Call μ ρ) (absent : Bool) : Reading lim :=
+  if absent then .idle else r.afterCall op
+
+private theorem staged_reader {u v : State σ μ ε ρ τ δ lim}
+    (view : u.readerView = s.readerView)
+    (closed : u.transfers.closing = s.transfers.closing)
+    (stage : u.Staged op t.current v) :
+    v.transfers.lastPipe = s.transfers.lastPipe ∧
+    v.transfers.reading = s.transfers.reading.afterCall op ∧
+    v.transfers.closing = s.transfers.closing := by
+  obtain ⟨last,read⟩ := Prod.mk.inj view
+  unfold State.Staged at stage
+  subst v
+  cases op <;> first | exact ⟨last,read,closed⟩ | exact ⟨last,rfl,closed⟩
+
+private theorem abandon_reader (x : Transfers lim) (absent : Bool) :
+    let y := if absent then x.abandon else x
+    y.lastPipe = x.lastPipe ∧ y.reading = (if absent then .idle else x.reading) ∧
+    y.closing = (if absent then x.reading.abandoned x.closing else x.closing) := by
+  cases absent
+  · exact ⟨rfl,rfl,rfl⟩
+  cases read : x.reading <;> simp [Transfers.abandon,Reading.abandoned,read]
+
+/-- Exact reader effects of the call recorded on a loop edge. A
+replacement has a strictly fresh key and the corresponding request
+offset in the new batch. Losing a pending reader schedules its closure.
+A completed reader has already relinquished that pipe. -/
+theorem ReadDelta.installed (change : ReadDelta s (some op) a t) :
+    ReadSource s.transfers.reading op ∧
+    op.invoke s.program = .ok t.current ∧
+    let r := s.transfers.reading
+    let absent := t.program.reader.isNone
+    t.transfers.closing = (if absent then (r.afterCall op).abandoned s.transfers.closing
+      else s.transfers.closing) ∧
+    ((t.program.session.operations.toList.filterMap receiveOffset = [] ∧
+      t.transfers.lastPipe = s.transfers.lastPipe ∧
+      t.transfers.reading = r.installed op absent) ∨
+    (∃ offset, t.program.session.operations.toList.filterMap receiveOffset = [offset] ∧
+      (offset,s.transfers.lastPipe+1) ∈ t.pending.marks ∧
+      r.installed op absent = .idle ∧
+      t.transfers.lastPipe = s.transfers.lastPipe + 1 ∧
+      t.transfers.lastPipe.toNat = s.transfers.lastPipe.toNat + 1 ∧
+      t.transfers.reading = .asked t.transfers.lastPipe)) := by
+  cases change with
+  | @invoke _ _ u _ pair view closed source actual =>
+    obtain ⟨call,⟨v,stage,_,post⟩,_⟩ := actual.success
+    have program : u.program = s.program := congrArg Prod.fst pair
+    rw [program] at call
+    refine ⟨source,call,?_⟩
+    obtain ⟨last,read,closing⟩ := staged_reader view closed stage
+    let base := if t.program.reader.isNone then v.transfers.abandon else v.transfers
+    have prep : t.Prepared base := post.prepared
+    have same : base.lastPipe = s.transfers.lastPipe ∧
+        base.reading = s.transfers.reading.installed op t.program.reader.isNone ∧
+        base.closing = (if t.program.reader.isNone then
+          (s.transfers.reading.afterCall op).abandoned s.transfers.closing else s.transfers.closing) := by
+      obtain ⟨key,r,c⟩ := abandon_reader v.transfers t.program.reader.isNone
+      exact ⟨key.trans last,by rw [read] at r; exact r,by rw [read,closing] at c; exact c⟩
+    rcases Assembly.pipes prep.2.2.2 with ⟨ops,_,eq⟩ | ⟨offset,ops,_,mark,idle,fresh,eq⟩
+    · rw [eq]
+      exact ⟨same.2.2,.inl ⟨ops,same.1,same.2.1⟩⟩
+    · rw [eq,← same.1]
+      exact ⟨same.2.2,.inr ⟨offset,ops,mark,same.2.1.symm.trans idle,rfl,fresh,rfl⟩⟩
+
+
+
+/-- Resolve the reply retained in a read edge, including partial reads,
+no progress, EOF, rejection and expiration. The key counter survives
+even if the pipe itself must be closed. -/
+theorem ReadDelta.reply {e : δ} {cap resume answer clock}
+    (ok : s.plan sample = .ok (.pipeRead e key cap resume))
+    (reply : resume answer clock = .ok t) :
+    ∃ data, s.transfers.reading = .flowing key data ∧
+      t.transfers.lastPipe = s.transfers.lastPipe ∧ t.pending = s.pending ∧
+      max s.time sample ≤ t.time ∧ clock ≤ t.time ∧
+      match data.step t.time (Transfers.event answer) with
+      | .more next => t.transfers.reading = .flowing key next ∧ t.transfers.closing = s.transfers.closing
+      | .done text => t.transfers.reading = .ended (.ok text) ∧ t.transfers.closing = s.transfers.closing ++ [.pipe key]
+      | .refused why => t.transfers.reading = .ended (.error why) ∧ t.transfers.closing = s.transfers.closing ++ [.pipe key] := by
+  obtain ⟨data,read,all⟩ := plan_bears ((s.plan_max sample).trans ok)
+  obtain ⟨u,time,run,first,second,calm,_,own⟩ := all answer clock
+  cases Except.ok.inj (run.symm.trans reply)
+  obtain ⟨_,pend,stamp⟩ := Advance.counted calm
+  have last := congrArg (fun x => x.transfers.lastPipe) calm
+  exact ⟨data,read,last,pend,by rw [stamp]; exact ⟨first,second,own⟩⟩
 
 end LeanGtk.Wayland.Loop
