@@ -498,6 +498,7 @@ import LeanGtk.App.HistoryReplay
 import LeanGtk.App.HistoryFresh
 import LeanGtk.App.HistoryLedger
 import LeanGtk.App.HistoryUnique
+import LeanGtk.App.SingleHistory
 import LeanGtk.App.Capabilities
 import LeanGtk.App.Hello
 import LeanGtk.Spec.Correctness.WindowRuntime
@@ -512,6 +513,7 @@ import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Backend.X11.Multi
 import LeanGtk.Backend.X11.RandRCaller
 import LeanGtk.Backend.X11.History
+import LeanGtk.Backend.X11.ServiceHistory
 import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor

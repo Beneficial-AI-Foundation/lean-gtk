@@ -359,7 +359,7 @@ profile, replay reconstructs the stored ledgers. An accepted token traces to
 a validated gesture in that window generation, through the deadline itself.
 Equal serials across prefixes identify the same generation, call and event.
 The model cannot establish physical origin or consent to a particular action.
-The X11 loop, portal retries and separate single-window and menu paths still
+The X11 service queue, portal retries and single-window and menu paths still
 need end-to-end proofs.
 
 The [resource inventory](resource-bounds.md) records which queues and traversals

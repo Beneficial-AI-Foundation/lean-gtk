@@ -164,3 +164,14 @@ the pure check. `expired_first_byte` rules out a late retry of that request.
 The service queue and transport still need to connect this check to a write.
 The `app.activationHistory` suite exercises a reservation gap, replacement,
 clock rollback and expiry with a run proof at each prefix.
+
+Wave 28 connects initialized multi-window X11 starts to finite scheduler
+runs through `Iteration.multi_host_history`. `Path.running` recovers the
+window history once a runtime exists. `State.sent_queue` and
+`portals_selected_aligned` preserve the order of captured portal records,
+even with inserted denials. A complete ordinary batch can collect records
+with no display bytes. Proving that the driver advances or exits after
+collection requires the control flow in `Host.turn`.
+For a single window, `Runtime.History.step_position` identifies the native
+input and validator event position. `step_actions` accounts for publication
+and shutdown. Initialization and cross-step command provenance remain open.
