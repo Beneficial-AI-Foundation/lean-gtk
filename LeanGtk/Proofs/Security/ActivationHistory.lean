@@ -1172,11 +1172,11 @@ theorem portal_write_history : Spec.portal_write_history := by
     · subst zero
       cases exchange with
       | stable same =>
-        cases Option.some.inj (link.symm.trans (same.symm.trans alive))
+        cases Option.some.inj (link.symm.trans (same.service.symm.trans alive))
         exact absurd cursor moved
       | call host ready _ same served kept =>
-        have link := same.trans link
-        obtain ⟨time,n,work,positive,called⟩ := served.moved link cursor (kept.symm.trans alive) moved
+        have link := same.service.trans link
+        obtain ⟨time,n,work,positive,called⟩ := served.moved link cursor (kept.service.symm.trans alive) moved
         obtain ⟨_,_,selected,report,rfl⟩ := called.written
         rw [work] at selected
         cases selected
@@ -1238,7 +1238,9 @@ theorem portal_write_permitted : Spec.portal_write_permitted := by
     service_checked_history requested available vsync latching openBus start path live
   obtain ⟨_,_,_,_,_,_,job,req,_,h,_⟩ := (proof.occupied_handoff cursor).observed proof.launch seen
   obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,request,_⟩ := h.source
-  refine ⟨job,req,h.retained,request,fun host link => ⟨h.permit_live proof link,?_,?_,?_⟩⟩
+  have roomy : ∀ host, Held stop current host → host.notices.length ≤ Limits.default.eventQueue :=
+    fun _ held => held.room path (Nat.zero_le _)
+  refine ⟨job,req,h.retained,request,live.held,roomy,fun host link => ⟨h.permit_live proof link,?_,?_,?_⟩⟩
   · intro ready time available writable up fine turn settled
     exact Loop.State.work_write_iff.mpr
       ⟨bus,link,available,cursor,fun zero _ => ⟨up,fine,settled zero⟩,writable,turn⟩
@@ -1246,7 +1248,7 @@ theorem portal_write_permitted : Spec.portal_write_permitted := by
     · exact ⟨⟨n,some sample,fits,zero,permit⟩,rfl,rfl⟩
     · exact ⟨⟨n,none,fits,positive⟩,rfl⟩
   · intro ready time work room report
-    exact write_accepted (trace.calls.opened (Pump.start_ok proof.launch).2.2.1) link work room report.fits
+    exact write_accepted (trace.calls.opened (Pump.start_ok proof.launch).2.2.1) link work (room.elim (roomy host) id) report.fits
 
 end PortalWriteHistory
 

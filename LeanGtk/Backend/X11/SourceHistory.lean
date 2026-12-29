@@ -302,10 +302,10 @@ def ServiceExchange (initial : Option (Loop.Service β σ μ ε))
 theorem Exchanged.service (exchange : Exchanged before x out after) :
     ServiceExchange before.service (ρ := ρ) x out after.service := by
   cases exchange with
-  | stable same => exact .inl same
+  | stable same => exact .inl same.service
   | call host r next link served kept =>
     obtain ⟨time,change⟩ := served.change
-    exact .inr ⟨host,r,time,link,by rw [kept]; exact change⟩
+    exact .inr ⟨host,r,time,link.service,by rw [kept.service]; exact change⟩
 
 variable {old : Option (Loop.Service β σ μ ε)}
 
@@ -380,10 +380,10 @@ theorem short_service (write : current.write n stop time = .ok (.retry sent keep
 modify the service. Choosing the next display input preserves its result. -/
 theorem step_service
     (write : current.write n stop time = .ok (.complete sent reports (.inr advanceTo)))
-    (stable : prepared.service = sent.service) (exchange : Exchanged prepared current.display current.out ready)
+    (stable : Kept sent prepared) (exchange : Exchanged prepared current.display current.out ready)
     (go : advanceTo ready clock = .ok following) :
     ServiceExchange sent.service current.display current.out following.loop.service := by
-  rw [(advanced write go).2.2.1,Loop.State.next_service,← stable]
+  rw [(advanced write go).2.2.1,Loop.State.next_service,← stable.service]
   exact exchange.service
 
 /-- Every return carries its write check before the service exchange.
@@ -939,11 +939,11 @@ theorem Exchanged.witnessed (exchange : Exchanged before x out after)
       ∃ host : Loop.State β σ μ ε ρ, ∃ r t i, host.service = before.service ∧
         Witnessed host x out r t i ∧ (host.serviceStep i t).service = some next := by
   cases exchange with
-  | stable kept => exact .inl (kept.symm.trans alive)
+  | stable kept => exact .inl (kept.service.symm.trans alive)
   | call host r after same step kept =>
-    rcases step.witnessed (kept.symm.trans alive) with eq | ⟨t,i,call,live⟩
-    · exact .inl (same.symm.trans eq)
-    · exact .inr ⟨host,r,t,i,same,call,live⟩
+    rcases step.witnessed (kept.service.symm.trans alive) with eq | ⟨t,i,call,live⟩
+    · exact .inl (same.service.symm.trans eq)
+    · exact .inr ⟨host,r,t,i,same.service,call,live⟩
 
 namespace Source
 
@@ -1085,7 +1085,7 @@ private theorem checked_queue (path : Batch.Reached stop initial current)
       have front : Prefix initial batch first mid past := ⟨done,inputs,_,driven,collected,order'⟩
       rw [(Batch.advanced write go).2.2.1,Loop.State.next_service] at live
       obtain ⟨calls,remaining,checked⟩ := checked_exchange path
-        (.collected (Batch.complete_iff.mp write).1 link) front collected trace' (stable.trans link)
+        (.collected (Batch.complete_iff.mp write).1 link) front collected trace' (stable.service.trans link)
         exchange live
       refine ⟨_,_,calls,_,.step driven write go,remaining,?_,checked⟩
       rw [List.flatMap_append,List.flatMap_singleton]
@@ -1156,4 +1156,88 @@ theorem service_checked_history {name data : ByteArray}
   exact ⟨settings,entries,past,proof,calls⟩
 
 end Source
+/-! ## Room for the messages of the service (review/PLAN.md §3c) -/
+
+section Room
+
+variable {β σ μ ε ρ : Type} {before after host : Loop.State β σ μ ε ρ}
+  {x : X11.Multi.State σ μ ε ρ .default} {out : X11.Multi.Output μ ε} {r : Posix.Ready}
+  {initial current : Batch β σ μ ε ρ} {stop : Option Duration}
+
+/-- Whatever the transport answers, the messages stay within the limit. -/
+theorem Serviced.room (served : Serviced before r x out after) (h : before.Room) : after.Room := by
+  obtain ⟨time,reply,closed,eq⟩ := served
+  have core : (serviceResult before time (before.work x out r time)
+      (plain (before.permit x out) (before.work x out r time) reply)).Room := by
+    unfold serviceResult
+    split
+    · exact h.failed _
+    · exact h
+    · exact h.serviceStep _ _
+  rw [eq]
+  split
+  · unfold Loop.State.Room
+    rw [(peerClosed_kept _ closed).notices]
+    exact core
+  · exact core
+
+/-- So they do in an exchange. -/
+theorem Exchanged.room (exchange : Exchanged before x out after) (h : before.Room) : after.Room := by
+  unfold Loop.State.Room at *
+  cases exchange with
+  | stable kept => rw [kept.notices]; exact h
+  | call host r mid same step kept =>
+    rw [kept.notices]
+    exact step.room (by unfold Loop.State.Room; rw [same.notices]; exact h)
+
+/-- And in every loop state that the driver returns. -/
+theorem Batch.Reached.room (path : Batch.Reached stop initial current) (h : initial.loop.Room) :
+    current.loop.Room := by
+  induction path with
+  | start => exact h
+  | more _ edge ih =>
+    cases edge with
+    | withdraw => exact ih
+    | short _ write exchange =>
+      obtain ⟨check,_,rfl⟩ := Batch.retry_iff.mp write
+      exact exchange.room (ih.sent check)
+    | step _ write stable exchange go =>
+      have collected := ih.sent (Batch.complete_iff.mp write).1
+      have prepared := Exchanged.room exchange (by
+        unfold Loop.State.Room at collected ⊢
+        rw [stable.notices]
+        exact collected)
+      rw [(Batch.advanced write go).2.2.1]
+      exact prepared.next _ _ _
+
+namespace Source
+
+/-- A loop state that a turn can have here: the one of the batch, or the one after a display write, when
+the commands of the batch are collected. The turn can have changed it since, for example by a wake-up, but
+not its service or its messages. `Boundary` names the service of such a state. -/
+inductive Held (stop : Option Duration) (current : Batch β σ μ ε ρ) (host : Loop.State β σ μ ε ρ) :
+    Prop where
+  | pending (kept : Kept current.loop host)
+  | collected {n time sent}
+      (write : current.loop.sent current.out n stop time current.display.critical = .ok sent)
+      (kept : Kept sent host)
+
+/-- Each of them has room. -/
+theorem Held.room (held : Held stop current host) (path : Batch.Reached stop initial current)
+    (h : initial.loop.Room) : host.Room := by
+  unfold Loop.State.Room
+  cases held with
+  | pending kept => rw [kept.notices]; exact path.room h
+  | collected write kept => rw [kept.notices]; exact (path.room h).sent write
+
+/-- The service at a boundary is that of such a state. -/
+theorem Boundary.held {bus : Loop.Service β σ μ ε} (live : Boundary stop current bus) :
+    ∃ host, Held stop current host ∧ host.service = some bus := by
+  cases live with
+  | pending link => exact ⟨_,.pending ⟨rfl,rfl⟩,link⟩
+  | collected write link => exact ⟨_,.collected write ⟨rfl,rfl⟩,link⟩
+
+end Source
+end Room
+
 end LeanGtk.Driver.XHost

@@ -1960,8 +1960,12 @@ A peer that can take bytes makes the loop select the write, unless a read has it
 that fits is then an acceptable answer of the writer: at the first byte after a permitted sample,
 and past it without another check, so a started message is finished also after the deadline. The
 count moves the cursor by exactly that much and keeps the connection and the job. The last count
-empties the buffer, and the job waits for its reply. The room that is asked for is that the loop
-does not already hold more messages for the program than its own limit allows. -/
+empties the buffer, and the job waits for its reply.
+
+This says more than it did before: an accepted count needed the assumption that the loop does not hold more
+messages for the program than its limit allows. Now every loop state of the run (`Held`) is shown to be
+within the limit, there is such a state with this connection, and nothing is assumed about it. Only for a
+loop state that is not known to be one of the run does the last part still ask for the limit. -/
 def portal_write_permitted : Prop :=
   ∀ {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
       (config : X11.Backend.Config μ .default) (name data : ByteArray) (now : Instant)
@@ -1972,6 +1976,8 @@ def portal_write_permitted : Prop :=
     ∀ bytes offset msg, bus.pump.write? = some (bytes,offset) → PendingCall bus bytes msg →
     ∃ job, ∃ req : Portal.Commands.Prepared, bus.pump.model.job = some job ∧
       job.receipt.request = .privileged req.token req.operation ∧
+      (∃ host, Held stop current host ∧ host.service = some bus) ∧
+      (∀ host, Held stop current host → host.notices.length ≤ Limits.default.eventQueue) ∧
       ∀ host : Loop.State (Model μ ε) σ μ ε ρ, host.service = some bus →
         let permit := host.permit current.display current.out
         (∀ sample, permit sample = true ↔
@@ -1987,7 +1993,7 @@ def portal_write_permitted : Prop :=
             ∃ report : WriteReport bytes offset permit, report.count = n ∧ report.sample = some sample) ∧
           (0 < offset → ∃ report : WriteReport bytes offset permit, report.count = n)) ∧
         ∀ ready time, host.work current.display current.out ready time = .ok (.write bytes offset) →
-          host.notices.length ≤ Limits.default.eventQueue →
+          (Held stop current host ∨ host.notices.length ≤ Limits.default.eventQueue) →
           ∀ report : WriteReport bytes offset permit, ∃ next,
             (serviceResult host time (.ok (.write bytes offset)) (.ok report.count)).service = some next ∧
             next.pump.model = bus.pump.model ∧
