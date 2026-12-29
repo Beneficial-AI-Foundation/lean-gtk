@@ -6133,6 +6133,32 @@ theorem Session.complete_clears (idle : s.machine.busy = false) (held : s.curren
     exact ⟨rfl,rfl,rfl,.inr rfl,.inr (.inl rfl),fun _ write =>
       congrArg State.readCandidate (s.replace_reads c _ write)⟩
 
+/-- An authorized read for a text field is the open paste of the field that has the keyboard, and no
+composition is open in it. A delivery changes no window, so the field is the same when the text arrives. -/
+theorem Session.Authorized.field {q : Route.Pasting} (h : s.Authorized now c) (op : c.operation = .field q) :
+    ∃ w f, s.machine.state.windows[c.target.window]? = some w ∧
+      let route := (s.machine.single w).dispatchHost.route
+      route.pasting = some ⟨q.ticket,f.owner⟩ ∧ route.liveField = some f ∧ f.text.composing = false ∧
+      ∀ next terminal, s.complete now (identity c) terminal = (next,.delivered) →
+        next.machine.state = s.machine.state ∧ next.machine.single w = s.machine.single w := by
+  obtain ⟨idle,held,_,w,found,_,_,_,_,_,_,_,current⟩ := h
+  simp only [op,Context.current,Bool.and_eq_true,beq_iff_eq] at current
+  obtain ⟨open_,field⟩ := current
+  obtain ⟨f,live,same⟩ := (Option.any_eq_true ..).mp field
+  simp only [Bool.and_eq_true,beq_iff_eq,Bool.not_eq_true'] at same
+  refine ⟨w,f,found,by rw [open_,same.1],live,same.2,fun next terminal done => ?_⟩
+  have kept : next.machine.state = s.machine.state := by
+    unfold Session.complete at done
+    simp only [idle,Bool.false_eq_true,↓reduceIte,held,ne_eq,not_true_eq_false] at done
+    split at done
+    · cases done
+    generalize Clipboard.Permissions.State.complete .. = pair at done
+    obtain ⟨bank,answer⟩ := pair
+    unfold Session.settle at done
+    cases answer <;> cases done
+    all_goals rfl
+  exact ⟨kept,by simp only [Machine.single,kept]⟩
+
 /-- This transfer is the one in the slot, and the slot still has its command. -/
 def Session.Holds (s : Session cfg σ μ ε ρ lim) (c : Candidate) : Prop :=
   s.current = some c ∧ ∃ r, s.machine.clipboard = some (c.target.window,r) ∧ matchesSlot c r = true
@@ -7469,28 +7495,33 @@ def pendingRead (m : Machine σ μ ε ρ lim) : Option (Candidate × Instant) :=
 def readSettings (m : Machine σ μ ε ρ lim) : Option (Reads × Option (Recipient μ)) :=
   m.scope.map fun v => (v.reads,v.authority.registration)
 
+/-- The serial that the next grant of a read gets. -/
+def readCounter (m : Machine σ μ ε ρ lim) : Nat := (m.scope.map (·.authority.counter)).getD 0
+
 /-- The decision of the host stands, and no read was granted. A grant may be gone. -/
 structure Narrows (m n : Machine σ μ ε ρ lim) : Prop where
   settings : readSettings n = readSettings m
   pending : ∀ x, pendingRead n = some x → pendingRead m = some x
+  counter : readCounter n = readCounter m
 
 theorem Narrows.of_scope (same : t.scope = m.scope) : Narrows m t :=
-  ⟨by simp only [readSettings,same],fun _ h => by simpa only [pendingRead,same] using h⟩
+  ⟨by simp only [readSettings,same],(fun _ h => by simpa only [pendingRead,same] using h),
+    by simp only [readCounter,same]⟩
 
 theorem Narrows.trans {u : Machine σ μ ε ρ lim} (a : Narrows m t) (b : Narrows t u) : Narrows m u :=
-  ⟨b.settings.trans a.settings,fun x h => a.pending x (b.pending x h)⟩
+  ⟨b.settings.trans a.settings,fun x h => a.pending x (b.pending x h),b.counter.trans a.counter⟩
 
 private theorem Session.replace_narrows {bank : Clipboard.Permissions.State μ lim}
     (keep : bank.registration = (s.bank c).registration ∧
-      ∀ x, bank.pending = some x → (s.bank c).pending = some x) :
+      (∀ x, bank.pending = some x → (s.bank c).pending = some x) ∧ bank.counter = (s.bank c).counter) :
     Narrows s.pack (s.replaceBank c bank).pack := by
   unfold Session.bank at keep
   unfold Session.replaceBank
   split
-  · exact ⟨rfl,fun _ h => h⟩
+  · exact ⟨rfl,(fun _ h => h),rfl⟩
   · rename_i id
     rw [id] at keep
-    exact ⟨congrArg (fun r => some (s.config.reads,r)) keep.1,keep.2⟩
+    exact ⟨congrArg (fun r => some (s.config.reads,r)) keep.1,keep.2.1,keep.2.2⟩
 
 private theorem Session.drop_narrows (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
     Narrows s.pack (s.drop c).pack :=
@@ -7502,22 +7533,63 @@ theorem Session.retire_narrows (s : Session cfg σ μ ε ρ lim) (id : TransferI
   unfold Session.retire
   repeat' split
   all_goals first
-    | exact ⟨rfl,fun _ h => h⟩
+    | exact ⟨rfl,(fun _ h => h),rfl⟩
     | exact s.drop_narrows _
+
+/-- The read that was given up is gone. -/
+theorem Session.retire_gone (held : s.current = some c) {serial : Nat} (read : identity c = .read serial)
+    {d : Candidate} {deadline : Instant}
+    (left : pendingRead (s.retire (identity c)).pack = some (d,deadline)) : d.serial ≠ serial := by
+  have number : c.serial = serial := by
+    unfold identity at read
+    split at read <;> cases read
+    all_goals rfl
+  simp only [Session.retire,held,↓reduceIte] at left
+  have left : ((s.bank c).refuse c.serial).pending = some (d,deadline) := by
+    simp only [Session.drop,Session.replaceBank,read] at left
+    exact left
+  rw [← number]
+  exact (s.bank c).refuse_gone c.serial left
+
+/-- Giving up a transfer queues no input. -/
+theorem Session.retire_todo (idle : s.machine.busy = false) (id : TransferId) :
+    (s.retire id).machine.todo = [] := by
+  have none : s.machine.todo = [] := by simpa [Machine.busy] using idle
+  unfold Session.retire
+  repeat' split
+  all_goals first
+    | exact none
+    | exact (forget_same ..).2.2.trans none
+
+/-- The check of the command in the slot leaves a grant that is there already. -/
+theorem Session.prepare_held (held : s.current = some c) {choice : Selection}
+    (done : s.prepare now = (next,choice)) (going : choice ≠ .idle) :
+    next = s ∧ choice = .selected c ∧ s.machine.busy = false := by
+  have full : s.machine.clipboard ≠ none := fun no => by simp [Session.current,no] at held
+  simp only [Session.prepare,Id.run,pure] at done
+  split at done
+  · cases done; contradiction
+  rename_i idle
+  split at done
+  · rw [held] at done
+    cases done
+    exact ⟨rfl,rfl,by simpa using idle⟩
+  · rename_i no
+    exact absurd (Option.eq_none_iff_forall_ne_some.mpr fun x h => no _ _ h) full
 
 /-- Nor does the check of the command in the slot. -/
 theorem Session.prepare_narrows (s : Session cfg σ μ ε ρ lim) (now : Instant) :
     Narrows s.pack (s.prepare now).1.pack := by
   simp only [Session.prepare,Id.run,pure]
   repeat' split
-  all_goals exact ⟨rfl,fun _ h => h⟩
+  all_goals exact ⟨rfl,(fun _ h => h),rfl⟩
 
 /-- Nor does the step that gives the command to the wire. -/
 theorem Session.handoff_narrows (ok : s.handoff now c attempt = (next,action)) :
     Narrows s.pack next.pack := by
   unfold Session.handoff at ok
   split at ok
-  · cases ok; exact ⟨rfl,fun _ h => h⟩
+  · cases ok; exact ⟨rfl,(fun _ h => h),rfl⟩
   split at ok
   · cases ok; exact s.drop_narrows _
   generalize result : Clipboard.Permissions.State.handoffInput .. = pair at ok
@@ -7533,12 +7605,12 @@ theorem Session.complete_narrows (s : Session cfg σ μ ε ρ lim) (now : Instan
     (terminal : Terminal) : Narrows s.pack (s.complete now id terminal).1.pack := by
   unfold Session.complete
   split
-  · exact ⟨rfl,fun _ h => h⟩
+  · exact ⟨rfl,(fun _ h => h),rfl⟩
   split
-  · exact ⟨rfl,fun _ h => h⟩
+  · exact ⟨rfl,(fun _ h => h),rfl⟩
   rename_i c _
   split
-  · exact ⟨rfl,fun _ h => h⟩
+  · exact ⟨rfl,(fun _ h => h),rfl⟩
   split
   · exact s.drop_narrows _
   rename_i w _
@@ -7559,21 +7631,22 @@ private theorem promote_narrows (s : Session cfg σ μ ε ρ lim) (out : Output 
   unfold promote
   repeat' split
   all_goals first
-    | exact ⟨rfl,fun _ h => h⟩
+    | exact ⟨rfl,(fun _ h => h),rfl⟩
     | skip
   rename_i c _ _ _
   have keep := s.authority.refuse_pending c.serial
-  exact ⟨congrArg (fun r => some (s.config.reads,r)) keep.1,keep.2⟩
+  exact ⟨congrArg (fun r => some (s.config.reads,r)) keep.1,keep.2.1,keep.2.2⟩
 
 /-- Where a read can come from. A budget keeps the grant that there was, or there was none and its
 input is the paste key of the window that the new grant names (`Asks`). The grant ends one activation
-window after the time that the host had then. -/
+window after the time that the host had then. Its serial is the next one, which no grant had. -/
 theorem resumeMachine_reads (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (mode : Runtime.Mode μ) :
     let n := (resumeMachine cfg p m mode).1
-    readSettings n = readSettings m ∧ ∀ c deadline, pendingRead n = some (c,deadline) →
+    readSettings n = readSettings m ∧ readCounter m ≤ readCounter n ∧
+    ∀ c deadline, pendingRead n = some (c,deadline) →
       pendingRead m = some (c,deadline) ∨
-      pendingRead m = none ∧ ∃ raw w reads recipient, readSettings m = some (reads,recipient) ∧
+      pendingRead m = none ∧ (c.serial = readCounter m ∧ c.serial < readCounter n) ∧ ∃ raw w reads recipient, readSettings m = some (reads,recipient) ∧
         m.turn? = some (c.target.window,.native raw,w) ∧
         m.state.roster.live c.target.window = true ∧
         deadline = max w.host.clock.now w.host.route.activation.now + lim.activationWindow ∧
@@ -7582,61 +7655,66 @@ theorem resumeMachine_reads (cfg : Profile) (p : Program σ μ ε ρ) (m : Machi
   unfold resumeMachine
   split
   · have same := (History.resume_scope p m mode).2 (commands cfg)
-    exact ⟨(Narrows.of_scope same).settings,fun c d h => .inl ((Narrows.of_scope same).pending _ h)⟩
+    exact ⟨(Narrows.of_scope same).settings,Nat.le_of_eq (Narrows.of_scope same).counter.symm,fun c d h => .inl ((Narrows.of_scope same).pending _ h)⟩
   rename_i s found
   obtain ⟨here,packed⟩ := pack_unpack found
   have settings : readSettings m = some (s.config.reads,s.authority.registration) := by
     rw [← packed]; rfl
   have pending : pendingRead m = s.authority.pending := by rw [← packed]; rfl
+  have counter : readCounter m = s.authority.counter := by rw [← packed]; rfl
   dsimp only
   -- After the input nothing grants a read.
   suffices staged : (stageInput s p mode).1.config = s.config ∧
       (stageInput s p mode).1.authority.registration = s.authority.registration ∧
+      s.authority.counter ≤ (stageInput s p mode).1.authority.counter ∧
       ∀ c deadline, (stageInput s p mode).1.authority.pending = some (c,deadline) →
         s.authority.pending = some (c,deadline) ∨
-        s.authority.pending = none ∧ ∃ raw w, m.turn? = some (c.target.window,.native raw,w) ∧
+        s.authority.pending = none ∧ (c.serial = s.authority.counter ∧
+          c.serial < (stageInput s p mode).1.authority.counter) ∧ ∃ raw w, m.turn? = some (c.target.window,.native raw,w) ∧
           m.state.roster.live c.target.window = true ∧
           deadline = max w.host.clock.now w.host.route.activation.now + lim.activationWindow ∧
           Asks s.config.reads s.authority.registration w.host.route
             (Runtime.receiveInput p (m.single w) (.native raw)).events c by
-    obtain ⟨config,callback,source⟩ := staged
+    obtain ⟨config,callback,count,source⟩ := staged
     unfold resume
     dsimp only
     have last := fun (x : Machine σ μ ε ρ lim) (out : Output μ ε) =>
       promote_narrows (cfg := cfg) {(stageInput s p mode).1 with machine := x} out
-    refine ⟨(last _ _).settings.trans ?_,fun c d h => ?_⟩
+    refine ⟨(last _ _).settings.trans ?_,by rw [(last _ _).counter,counter]; exact count,fun c d h => ?_⟩
     · rw [settings,← config,← callback]; rfl
-    · rw [pending,settings]
-      rcases source c d ((last _ _).pending _ h) with old | ⟨free,raw,w,rest⟩
+    · rw [pending,settings,(last _ _).counter,counter]
+      rcases source c d ((last _ _).pending _ h) with old | ⟨free,new,raw,w,rest⟩
       · exact .inl old
-      · exact .inr ⟨free,raw,w,_,_,rfl,rest⟩
+      · exact .inr ⟨free,new,raw,w,_,_,rfl,rest⟩
   unfold stageInput
   dsimp only
   split
   · rename_i o raw tail todo
     split
-    · exact ⟨rfl,rfl,fun _ _ h => .inl h⟩
+    · exact ⟨rfl,rfl,Nat.le_refl _,fun _ _ h => .inl h⟩
     rename_i w stored
     split
-    · exact ⟨rfl,rfl,fun _ _ h => .inl h⟩
+    · exact ⟨rfl,rfl,Nat.le_refl _,fun _ _ h => .inl h⟩
     unfold route
     dsimp only
     cases made : (s.authority.receiveNative (s.context o
         (({s.machine with todo := tail} : Machine σ μ ε ρ lim).single w).host.clock.now) p
         (({s.machine with todo := tail} : Machine σ μ ε ρ lim).single w) raw).2 with
-    | none => exact ⟨rfl,rfl,fun _ _ h => .inl h⟩
+    | none => exact ⟨rfl,rfl,Nat.le_refl _,fun _ _ h => .inl h⟩
     | some x =>
       obtain ⟨bank,c⟩ := x
-      obtain ⟨free,full,callback,target,live,asks⟩ :=
+      obtain ⟨free,full,callback,target,live,asks,serial,more⟩ :=
         Clipboard.Permissions.State.receiveNative_asks made
-      refine ⟨rfl,callback,fun d deadline h => .inr ⟨free,raw,w,?_⟩⟩
+      have grown : s.authority.counter < bank.counter := by omega
+      refine ⟨rfl,callback,Nat.le_of_lt grown,fun d deadline h => ?_⟩
       cases Option.some.inj (full.symm.trans h)
+      refine .inr ⟨free,⟨serial,Nat.lt_of_le_of_lt (Nat.le_of_eq serial) grown⟩,raw,w,?_⟩
       have window : c.target.window = o := congrArg Target.window target
       subst here
       refine ⟨?_,live,rfl,asks⟩
       rw [window]
       simp only [Machine.turn?,todo,List.head?_cons,Option.bind_some,stored,Option.map_some]
-  · exact ⟨rfl,rfl,fun _ _ h => .inl h⟩
+  · exact ⟨rfl,rfl,Nat.le_refl _,fun _ _ h => .inl h⟩
 
 /-- A launch grants nothing, and it fixes the decision of the host. -/
 theorem startMachine_reads (ok : startMachine cfg p rc config mode = .ok (m,out)) :
@@ -7648,6 +7726,16 @@ theorem startMachine_reads (ok : startMachine cfg p rc config mode = .ok (m,out)
   cases first
   cases ok
   exact ⟨rfl,rfl⟩
+
+/-- A read in the slot is the pending one. -/
+theorem Session.Holds.read (h : s.Holds c) {serial : Nat} (kind : identity c = .read serial) :
+    c.serial = serial ∧ ∃ deadline, pendingRead s.pack = some (c,deadline) := by
+  have bank := h.bank
+  simp only [Session.bank,kind] at bank
+  refine ⟨?_,Clipboard.Permissions.State.holds_pending bank⟩
+  unfold identity at kind
+  split at kind <;> cases kind
+  all_goals rfl
 
 /-- An authorized read is the pending one, not after its deadline. Its class is in the profile. -/
 theorem Session.Authorized.read (h : s.Authorized now c) {serial : Nat}

@@ -9284,6 +9284,94 @@ private theorem crossed (h : Kept k s entries) (g : Grant s t out) : Grew k t en
     rw [ended] at same less
     exact settled h.bindings ((opened_ runtime opened).host same less) done
 
+open Windows.Restricted.Scoped (identity) in
+/-- A grant that no longer authorizes ends in the next step of the scoped branch, whether it waits for
+the wire or for its result. No transfer is in progress after it. The application goes on from the
+machine without the grant, which has no input, and this budget is the next entry of the history. -/
+theorem denied {rt : Windows.Machine σ μ ε ρ lim} {held : Session k.profile σ μ ε ρ lim}
+    {c : Clipboard.Permissions.Candidate} (h : Kept k s entries) (g : Grant s t out)
+    (runtime : s.runtime = some rt) (opened : unpack? k.profile rt = some held)
+    (now : held.current = some c) (no : ¬ held.Authorized (s.now-s.epoch) c) :
+    t.awaiting = false ∧ (held.retire (identity c)).machine.todo = [] ∧
+    ScopedSlot.Onward k (held.retire (identity c)).pack t ∧
+    ∃ e, Kept k t (entries ++ [e]) ∧ e.prior = some (held.retire (identity c)).pack := by
+  have fixed {cfg} (profile : s.profile? = some cfg) : k.profile = cfg :=
+    Option.some.inj (h.bindings.calls.2.1.symm.trans profile)
+  have ran : Ran k held.pack entries := by rw [(pack_unpack opened).2]; exact h.ran rt runtime
+  have ends {wire : MultiSession.State lim} {o : Owner} {failed} (idle : held.machine.busy = false)
+      (done : s.settle wire (held.retire (identity c)).pack o failed = .ok (t,out)) :
+      t.awaiting = false ∧ (held.retire (identity c)).machine.todo = [] ∧
+      ScopedSlot.Onward k (held.retire (identity c)).pack t ∧
+      ∃ e, Kept k t (entries ++ [e]) ∧ e.prior = some (held.retire (identity c)).pack := by
+    have after := ran.host (held.retire_keeps (identity c)) (held.retire_narrows (identity c))
+    simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+    split at done <;> try contradiction
+    rename_i commits
+    cases done
+    have go := h.bindings.calls.2.2.2 (held.retire (identity c)).pack
+    obtain ⟨rc,run⟩ := after
+    refine ⟨(commit_runtime rfl commits).1,held.retire_todo idle _,
+      ⟨_,_,go.symm,fun stays => (commit_runtime rfl commits).2 ?_⟩,_,
+      commit ?_ ⟨rc,run.resume go.symm⟩ commits,rfl⟩
+    · cases failed <;> exact stays
+    · exact h.bindings
+  -- The command in the slot has this grant, so the check of the slot selects it.
+  have picked {bound : Session k.profile σ μ ε ρ lim} {choice}
+      (prepared : held.prepare (s.now-s.epoch) = (bound,choice)) (going : choice ≠ .idle) :=
+    Session.prepare_held now prepared going
+  cases g with
+  | submit profile _ runtime' _ opened' _ prepared passed =>
+    cases fixed profile
+    cases Option.some.inj (runtime.symm.trans runtime')
+    cases Option.some.inj (opened.symm.trans opened')
+    obtain ⟨rfl,eq,_⟩ := picked prepared (by simp)
+    cases eq
+    exact absurd (Session.submitted passed).2.2.1 no
+  | stall profile _ runtime' _ opened' _ prepared passed =>
+    cases fixed profile
+    cases Option.some.inj (runtime.symm.trans runtime')
+    cases Option.some.inj (opened.symm.trans opened')
+    obtain ⟨rfl,eq,_⟩ := picked prepared (by simp)
+    cases eq
+    exact absurd (Session.stalled passed).1 no
+  | refuse profile _ runtime' _ opened' _ prepared =>
+    cases fixed profile
+    cases Option.some.inj (runtime.symm.trans runtime')
+    cases Option.some.inj (opened.symm.trans opened')
+    exact nomatch (picked prepared (by simp)).2.1
+  | lapse profile _ runtime' _ opened' _ prepared passed done =>
+    cases fixed profile
+    cases Option.some.inj (runtime.symm.trans runtime')
+    cases Option.some.inj (opened.symm.trans opened')
+    obtain ⟨rfl,eq,idle⟩ := picked prepared (by simp)
+    cases eq
+    obtain ⟨_,rfl⟩ := Session.handoff_retired passed
+    exact ends idle done
+  | reject profile _ runtime' _ opened' _ prepared passed =>
+    cases fixed profile
+    cases Option.some.inj (runtime.symm.trans runtime')
+    cases Option.some.inj (opened.symm.trans opened')
+    obtain ⟨rfl,eq,_⟩ := picked prepared (by simp)
+    cases eq
+    exact absurd (Session.submitted passed).2.2.1 no
+  | @reply _ _ _ _ _ _ _ _ _ id _ _ _ _ profile _ runtime' _ opened' _ _ _ _ _ _ ended known _ done =>
+    cases fixed profile
+    cases Option.some.inj (runtime.symm.trans runtime')
+    cases Option.some.inj (opened.symm.trans opened')
+    have idle : held.machine.busy = false := by
+      cases busy : held.machine.busy with
+      | false => rfl
+      | true => rw [Session.complete_busy busy] at ended; cases ended; simp at known
+    have same : identity c = id := by
+      by_cases same : identity c = id
+      · exact same
+      · rw [Session.complete_stale idle (by rw [now]; simpa using same)] at ended
+        cases ended; simp at known
+    subst same
+    rw [Session.complete_revoked idle now no] at ended
+    cases ended
+    exact ends idle done
+
 private theorem launched {settings} (h : Kept k s entries) (work : s.work = .launch)
     (call : s.launch settings = .ok (m,out)) {w : MultiSession.State lim}
     (ok : ({s with epoch := s.now,session := some w} : State σ μ ε ρ lim).commit m out = .ok t) :

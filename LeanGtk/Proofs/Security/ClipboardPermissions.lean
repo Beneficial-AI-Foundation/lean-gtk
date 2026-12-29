@@ -1,3 +1,5 @@
+import LeanGtk.Proofs.Security.FieldClipboard
+import LeanGtk.Proofs.Security.FieldPaste
 import LeanGtk.Proofs.Stability.X11Setup
 import LeanGtk.Spec.Security.ClipboardPermissions
 
@@ -430,5 +432,111 @@ theorem granted_read_delivered : Spec.granted_read_delivered := by
   rw [read] at done same
   simp only [X11.Multi.ScopedCount.delivered,same,opened,session,Option.bind_some,took,result,kind,waiting,
     X11.Multi.terminal,done,and_self,↓reduceIte]
+
+theorem read_denied_silent : Spec.read_denied_silent := by
+  refine ⟨?_,?_⟩
+  · intro σ μ ε ρ lim profile p m mode none no
+    rw [Option.eq_none_iff_forall_ne_some]
+    intro ⟨c,deadline⟩ got
+    rcases (Scoped.resumeMachine_reads profile p m mode).2.2 c deadline got with old |
+      ⟨_,_,raw,w,reads,recipient,settings,turn,_,_,asks⟩
+    · rw [none] at old; contradiction
+    · exact no raw w c reads recipient settings turn asks
+  · intro σ μ ε ρ lim k cfg name data now first out shared paced latched seen before more s a i n last b r
+      earlier later ok run got steps split time
+    obtain ⟨start,_,_,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+    refine ⟨fun over serial gave => ?_,fun held c serial kind found holds read no => ?_⟩
+    · obtain ⟨log,tied,call⟩ := X11.Multi.ScopedCount.step_tied start run got steps split
+      obtain ⟨rt,c,deadline,runtime,pending,_,time_⟩ := X11.Multi.ScopedCount.handed_pending tied call gave
+      exact absurd (over c deadline (by rw [runtime]; exact pending)) (Nat.not_lt.mpr time_)
+    · have all := X11.Multi.ScopedCount.denied start empty run got steps split kind found holds read no
+      rwa [read] at all
+
+theorem write_payload_exact : Spec.write_payload_exact := by
+  intro σ μ ε ρ lim k b r live ok
+  obtain ⟨⟨log,tied⟩,slot⟩ := live.tied
+  refine ⟨fun rt c token bytes idle waiting runtime sub op => ?_,
+    fun rt wire x payload waiting runtime session occupied claim => ?_⟩
+  · obtain ⟨log',after,moved⟩ := X11.Multi.ScopedSlot.iterated tied ok
+    rcases moved with ⟨_,_,still⟩ | moved
+    · rw [still waiting] at idle; contradiction
+    cases moved with
+    | stalled _ _ _ _ _ _ _ kept => rw [waiting] at kept; exact nomatch kept.1
+    | refused _ _ _ ended => rw [waiting] at ended; exact nomatch ended.1
+    | answered _ _ _ _ _ _ _ _ _ _ _ _ ended => rw [waiting] at ended; exact nomatch ended.1
+    | @handed wire _ receipt d _ _ _ session _ _ given _ _ _ _ sent =>
+      rcases sent with ⟨_,_,_,m,w,now_,wired,sub',call⟩ | ⟨no,_⟩
+      · cases Option.some.inj (runtime.symm.trans now_)
+        -- Only one grant can be the submitted one of this machine.
+        have same : c = d := by
+          obtain ⟨h,opened,⟨current,_⟩,_⟩ := id sub
+          obtain ⟨h',opened',⟨current',_⟩,_⟩ := id sub'
+          cases Option.some.inj (opened.symm.trans opened')
+          exact Option.some.inj (current.symm.trans current')
+        subst same
+        obtain ⟨h,opened,⟨_,r',full,fits⟩,_⟩ := id sub
+        rw [(Scoped.pack_unpack opened).1] at full
+        obtain ⟨text,rfl,eq⟩ := Scoped.matches_write op fits
+        obtain ⟨other,rfl,eq'⟩ := Scoped.matches_write op given
+        have one : other = text := by
+          rw [← Utf8.decode_encode other,← Utf8.decode_encode text,← eq,← eq']
+        subst one
+        obtain ⟨_,_,command,⟨_,_,operation⟩,submitted⟩ := X11.Multi.SlotTransfer.submit_iff.mp call
+        cases operation with
+        | @write _ _ payload check =>
+          have exact_ := (Clipboard.write_ok _ _ _ _ check).2
+          exact ⟨wire,w,other,payload,session,full,exact_,by rw [← payload.exact,exact_,eq],eq,submitted,wired⟩
+      · rw [waiting] at no; exact nomatch no
+  · obtain ⟨c,same,entry,sub⟩ := tied.current waiting runtime
+    obtain ⟨d,mem,_,tag,_,op⟩ := X11.Multi.ScopedSlot.wired tied slot waiting session occupied
+    have eq : d = c := congrArg Prod.snd ((tied.exact mem entry).1 tag)
+    subst eq
+    obtain ⟨token,op⟩ := op payload claim
+    exact ⟨d,token,sub,same,op⟩
+
+theorem scoped_field_private : Spec.scoped_field_private := by
+  intro σ μ ε ρ lim p rt raw s next ctx c q made op
+  obtain ⟨asked,f,live,settled,owner⟩ := Clipboard.Permissions.State.receiveNative_field made op
+  refine ⟨asked,?_⟩
+  obtain ⟨k,g,eq,chord,_⟩ := field_paste_private.2.1 σ μ ε ρ lim p rt (.native raw) (by
+    exact List.ne_nil_of_mem (List.mem_filterMap.mpr ⟨_,asked,rfl⟩))
+  cases eq
+  exact ⟨k,f,rfl,chord,live,settled,owner⟩
+
+theorem scoped_field_once : Spec.scoped_field_once := by
+  intro σ μ ε ρ lim profile p rc config start s next reads writes now c q payload reached live op done
+  obtain ⟨w,f,found,opened,field,settled,kept⟩ := live.field op
+  obtain ⟨state,window⟩ := kept next _ done
+  have todo : next.machine.todo = [(c.target.window,.pasted q.ticket payload.text)] := by
+    obtain ⟨_,_,_,_,delivered,_⟩ := scoped_reply _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ reached done
+    obtain ⟨d,got,_,current,_,_,_,bytes,answer⟩ := delivered rfl
+    cases Option.some.inj (live.2.1.symm.trans current)
+    have same : payload = got := by
+      obtain ⟨_,_,_⟩ := payload
+      obtain ⟨_,_,_⟩ := got
+      cases bytes
+      rfl
+    subst same
+    rcases answer with ⟨q',op',queued⟩ | ⟨_,_,_,op',_⟩
+    · cases op.symm.trans op'; exact queued
+    · cases op.symm.trans op'
+  have size : payload.text.utf8ByteSize ≤ lim.clipboard := by
+    have := payload.bounded
+    rw [← payload.exact] at this
+    exact this
+  refine ⟨todo,size,w,f,by rw [state]; exact found,?_⟩
+  dsimp only
+  rw [window]
+  refine ⟨opened,field,settled,fun mode => ?_,?_,rfl⟩
+  · unfold Scoped.stageInput
+    rw [todo]
+  · simp [cutInput,deniedCut?]
+
+theorem scoped_copy_secret : Spec.scoped_copy_secret := by
+  intro σ μ ε ρ lim p rt raw s ctx profile t at_ secret
+  have none : ∀ x ∈ (Runtime.receiveInput p rt (.native raw)).clips, ∃ ticket, x = .read ticket :=
+    (field_copy_secret μ _ lim (Host.routing rt.cfg.host rt.subscriptions) rt.dispatchHost.route
+      rt.dispatchHost.clock.now).1 t raw at_ secret
+  exact ⟨none,by rw [(cutInput_spec profile p rt (.native raw)).2.2]; exact none⟩
 
 end LeanGtk.Proofs

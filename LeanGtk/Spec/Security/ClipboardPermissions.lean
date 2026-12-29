@@ -427,9 +427,9 @@ the wire. The step is at any point of any turn after a real start, also of a tur
   class-only launch its class is in the profile, and that is all that permits it. In an ordinary launch
   nothing restricts it.
 
-The other adapters refuse the restricted mode. For their ordinary runs this is not proved: `wayland_paste_history` leads a read
-back to a request of the application, but not to the key, and `mac_transfer_history` and
-`win_transfer_history` are about privileged commands and not about reads. -/
+The other adapters refuse the restricted mode. For their ordinary runs this is not proved:
+`wayland_paste_history` leads a read back to a request of the application, but not to the key, and
+`mac_transfer_history` and `win_transfer_history` are about privileged commands and not about reads. -/
 def read_has_grant : Prop :=
   (∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ lim) name data now
       first out (shared paced latched : Bool) reports (s : State σ μ ε ρ lim) i
@@ -508,6 +508,139 @@ def granted_read_delivered : Prop :=
     b.1.runtime.bind (Scoped.unpack? k.profile) = some held → held.Authorized (b.1.now-b.1.epoch) c →
     Scoped.identity c = .read serial →
     X11.Multi.ScopedCount.delivered k (b,r) = some (.read serial)
+
+open X11.Multi (Admitted) in
+open X11.Multi.Installation (Execution) in
+open X11.Multi.Iteration (initialBatch) in
+open X11.Multi.ScopedCount (handed delivered) in
+open Scoped (pendingRead readSettings) in
+/-- PRIMARY SPEC
+C-1, C-5. A read that is denied does not reach the clipboard or the application, in every scoped launch
+and at every step `(b,r)` of the backend since the real start (`handed`, `delivered` and the steps are
+those of `read_at_most_once`).
+
+* **At the first check.** A budget without a pending read gets one only from an input that satisfies
+  `Asks`, in the mode of the host. Every other request leaves none.
+* **Without a grant** the step hands no read to the wire. That is so if no read is pending, and also if
+  the deadline of the pending one is over.
+* **At the wire and at the reply.** The slot has a read, and a check of the scoped branch finds that its
+  grant does not authorize at this time: the deadline, the window, the focus, the field, its ticket, its
+  composition or the class. It is the same whether the read still waits for the wire or its text is
+  there, so this is also a revocation while it waits. Then this step hands nothing over and delivers
+  nothing. The application goes on without the grant and without an input. No later step hands this
+  read over or delivers it, also if the permission comes back.
+
+A permission that goes away and comes back between two checks is not a denial, since no check saw it.
+`scoped_transport_ready` and `granted_read_delivered` say that a granted read is handed over and
+delivered. -/
+def read_denied_silent : Prop :=
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (profile : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+      (mode : Runtime.Mode μ), pendingRead m = none →
+    (∀ raw w c reads recipient, readSettings m = some (reads,recipient) →
+      m.turn? = some (c.target.window,.native raw,w) →
+      ¬ Clipboard.Permissions.Asks reads recipient w.host.route
+        (Runtime.receiveInput p (m.single w) (.native raw)).events c) →
+    pendingRead (Scoped.resumeMachine profile p m mode).1 = none) ∧
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ lim) name data now
+      first out (shared paced latched : Bool) seen before more (s a : State σ μ ε ρ lim) i n
+      (last b : Batch σ μ ε ρ lim) r (earlier later : List (X11.Multi.Edge σ μ ε ρ lim)),
+    startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (first,out) →
+    Execution (((first.share shared).pace paced).latch latched) seen before s → Admitted s i a →
+    X11.Multi.Iterations n (initialBatch a) more last → before ++ more = earlier ++ (b,r) :: later →
+    let time := b.1.now-b.1.epoch
+    ((∀ c deadline, b.1.runtime.bind pendingRead = some (c,deadline) → deadline < time) →
+      ∀ serial, handed (b,r) ≠ some (.read serial)) ∧
+    ∀ (held : Scoped.Session k.profile σ μ ε ρ lim) c serial, b.1.granting →
+      b.1.runtime.bind (Scoped.unpack? k.profile) = some held → held.Holds c →
+      Scoped.identity c = .read serial → ¬ held.Authorized time c →
+      handed (b,r) = none ∧ delivered k (b,r) = none ∧
+      (held.retire (.read serial)).machine.todo = [] ∧
+      X11.Multi.ScopedSlot.Onward k (held.retire (.read serial)).pack r.value.1 ∧
+      ∀ e ∈ later, handed e ≠ some (.read serial) ∧ delivered k e ≠ some (.read serial)
+
+/-- PRIMARY SPEC
+C-1. The payload of an approved write is what goes on the wire, in every step at every point of a
+connection that started scoped.
+
+* **At the start** the grant, the command in the slot and the claim that the selection code gets have
+  the same text: the claim has the UTF-8 bytes of the command, and these are the bytes of the grant.
+* **While it goes on** the wire has no other payload than the bytes of this grant.
+
+`scoped_first_byte` is the same for the first byte of the request that takes the clipboard. A pasting
+program gets the text later, in pieces of one stored text (`selection_send`). That this stored text is
+the one of the claim is not proved here. -/
+def write_payload_exact : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (b : Batch σ μ ε ρ lim) r,
+    Live k b → iteration b = .ok r →
+    (∀ rt c token bytes, b.1.awaiting = false → r.value.1.awaiting = true → r.value.1.runtime = some rt →
+      Scoped.Submitted k.profile rt c → c.operation = .write token bytes →
+      ∃ wire w text, ∃ payload : Clipboard.Payload lim, b.1.session = some wire ∧
+        rt.clipboard = some (c.target.window,
+          ⟨.clipboardWrite token text,.privileged token (.clipboardWrite text)⟩) ∧
+        payload.text = text ∧ payload.bytes = bytes ∧ bytes = Utf8.encode text ∧
+        wire.submitSelection c.target.window b.1.selectionTag .clipboard (.claim payload) = .ok w ∧
+        r.value.1.session = some w) ∧
+    ∀ rt wire x payload, b.1.awaiting = true → b.1.runtime = some rt → b.1.session = some wire →
+      wire.selections.occupant? = some x → x.2.2.2 = some payload →
+      ∃ c token, Scoped.Submitted k.profile rt c ∧ b.1.transfer? = some (Scoped.identity c) ∧
+        c.operation = .write token payload.bytes
+
+/-! ### The older guarantees for text fields, in a scoped launch
+
+`field_paste_private` and `field_copy_secret` are about the router and `Runtime.receiveInput`. A scoped
+budget calls the same function, but it takes the requests to read out of its result and makes its own
+grant. `field_paste_once` starts from an open paste, and a scoped launch opens and answers it in another
+way. So each has its version here. -/
+
+/-- PRIMARY SPEC
+C-1, H-10. `field_paste_private` for a scoped launch: only the user can ask for a paste into a field.
+One raw input makes a grant for a field only if it is the key for a paste, while that field has the
+keyboard and has no open composition. The ticket of the grant is the one that the router gave to this
+key. That no command of a program makes a grant is part of `read_has_grant`. -/
+def scoped_field_private : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) raw
+    (s next : Clipboard.Permissions.State μ lim) ctx (c : Candidate) q,
+    (s.receiveNative ctx p rt raw).2 = some (next,c) → c.operation = .field q →
+    .read q.ticket ∈ (Runtime.receiveInput p rt (.native raw)).clips ∧
+    ∃ k f, raw = .key k ∧ Route.fieldChord k = some .paste ∧
+      rt.dispatchHost.route.liveField = some f ∧ f.text.composing = false ∧ q.owner = f.owner
+
+/-- PRIMARY SPEC
+C-1, H-10. `field_paste_once` for a scoped launch. A reply that delivers text for a field queues
+one input for its window. It has the ticket and the text of the reply. When it is routed, everything
+that `field_paste_once` asks for holds: the paste of this field is open under this ticket, the field has
+the keyboard, no composition is open and the text is within the limit. The result is that of
+`Route.pasted`. So the text is inserted once if it fits, and else `field_paste_refused` applies. -/
+def scoped_field_once : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (profile : Profile) (p : Program σ μ ε ρ)
+    (rc : Runtime.Config μ lim) (config : Scoped.Config μ) (start : Runtime.Mode μ)
+    (s next : Scoped.Session profile σ μ ε ρ lim) reads writes now c q (payload : Clipboard.Payload lim),
+    Scoped.Session.Reached profile p rc config start s reads writes → s.Authorized now c →
+    c.operation = .field q →
+    s.complete now (Scoped.identity c) (.received payload.bytes) = (next,.delivered) →
+    next.machine.todo = [(c.target.window,.pasted q.ticket payload.text)] ∧
+    payload.text.utf8ByteSize ≤ lim.clipboard ∧
+    ∃ w f, next.machine.state.windows[c.target.window]? = some w ∧
+      let rt := next.machine.single w
+      let route := rt.dispatchHost.route
+      route.pasting = some ⟨q.ticket,f.owner⟩ ∧ route.liveField = some f ∧ f.text.composing = false ∧
+      (∀ mode, (Scoped.stageInput next p mode).1.machine =
+        (stage (Scoped.commands profile) mode p next.machine).1) ∧
+      cutInput (Scoped.commands profile) p rt (.pasted q.ticket payload.text) =
+        Runtime.receiveInput p rt (.pasted q.ticket payload.text) ∧
+      (Runtime.receiveInput p rt (.pasted q.ticket payload.text)).state.route =
+        (Route.pasted (Host.routing rt.cfg.host rt.subscriptions) route q.ticket payload.text).state
+
+/-- PRIMARY SPEC
+X-6, C-1. `field_copy_secret` for a scoped launch. While a secret view has the keyboard, no raw input makes
+a write of the clipboard. That is so for the input that a scoped budget routes, and for the input in
+which a profile without writes refuses a cut. -/
+def scoped_copy_secret : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) raw
+    (s : Clipboard.Permissions.State μ lim) ctx profile t,
+    Route.focused rt.dispatchHost.route = some t → Route.concealed t = true →
+    (∀ x ∈ (s.receiveNative ctx p rt raw).1.clips, ∃ ticket, x = .read ticket) ∧
+    ∀ x ∈ (cutInput profile p rt (.native raw)).clips, ∃ ticket, x = .read ticket
 
 end Targets
 

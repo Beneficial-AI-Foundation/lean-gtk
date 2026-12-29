@@ -1612,6 +1612,9 @@ theorem State.receive_held (held : s.holds c) (ctx : Context) (p : Program σ μ
 def State.pending (s : State μ lim) : Option (Candidate × Instant) :=
   s.slot.map fun g => (g.candidate,g.deadline)
 
+/-- The serial of the next grant. Every grant so far has a smaller one. -/
+def State.counter (s : State μ lim) : Nat := s.next
+
 /-- The callback that the host registered at launch. No operation changes it. -/
 def State.registration (s : State μ lim) : Option (Recipient μ) := s.recipient
 
@@ -1631,61 +1634,101 @@ private theorem offer_pending {issued deadline : Instant} {d : Delivery μ lim}
     (made : s.offer ctx issued deadline d = some (next,c)) :
     s.pending = none ∧ next.pending = some (c,deadline) ∧ next.registration = s.registration ∧
     c.target = ctx.target ∧ c.operation = d.operation ∧
-    ctx.roster.live ctx.target.window = true := by
+    ctx.roster.live ctx.target.window = true ∧ c.serial = s.counter ∧ next.counter = s.counter+1 := by
   simp [State.offer,guard] at made
   split at made <;> try contradiction
   rename_i h
   cases made
-  exact ⟨by simp [State.pending,h.1],rfl,rfl,rfl,rfl,h.2⟩
+  exact ⟨by simp [State.pending,h.1],rfl,rfl,rfl,rfl,h.2,rfl,rfl⟩
 
 /-- An input that reserves a read is the paste key of the window in the context, and the grant ends one
-activation window after the time of that input. Before it the host had no grant. -/
+activation window after the time of that input. Before it the host had no grant. The serial is new. -/
 theorem State.receiveNative_asks (made : (s.receiveNative ctx p rt raw).2 = some (next,c)) :
     s.pending = none ∧
     next.pending = some (c,max rt.host.clock.now rt.host.route.activation.now + lim.activationWindow) ∧
     next.registration = s.registration ∧ c.target = ctx.target ∧
     ctx.roster.live c.target.window = true ∧
-    Asks ctx.reads s.registration rt.host.route (Runtime.receiveInput p rt (.native raw)).events c := by
+    Asks ctx.reads s.registration rt.host.route (Runtime.receiveInput p rt (.native raw)).events c ∧
+    c.serial = s.counter ∧ next.counter = s.counter+1 := by
   simp only [State.receiveNative,State.read,bind] at made
   repeat' split at made
   all_goals try contradiction
   all_goals simp [Option.bind_eq_some_iff,guard,Context.permits,Context.input] at made
   · rename_i event events _ field live _ ticket clips
     obtain ⟨⟨press,free⟩,⟨_,mode,_⟩,offer⟩ := made
-    obtain ⟨empty,full,same,target,op,alive⟩ := offer_pending offer
-    exact ⟨empty,full,same,target,by rw [target]; exact alive,event,events,
-      .inl ⟨field,_,live,free,op,rfl,press,mode⟩⟩
+    obtain ⟨empty,full,same,target,op,alive,count⟩ := offer_pending offer
+    exact ⟨empty,full,same,target,by rw [target]; exact alive,⟨event,events,
+      .inl ⟨field,_,live,free,op,rfl,press,mode⟩⟩,count⟩
   · rename_i event events _ live _ recipient registered
     obtain ⟨⟨address,press,_,mode,_⟩,offer⟩ := made
-    obtain ⟨empty,full,same,target,op,alive⟩ := offer_pending offer
-    exact ⟨empty,full,same,target,by rw [target]; exact alive,event,events,
-      .inr ⟨live,press,recipient,registered,target.trans (of_decide_eq_true address),op,mode⟩⟩
+    obtain ⟨empty,full,same,target,op,alive,count⟩ := offer_pending offer
+    exact ⟨empty,full,same,target,by rw [target]; exact alive,⟨event,events,
+      .inr ⟨live,press,recipient,registered,target.trans (of_decide_eq_true address),op,mode⟩⟩,count⟩
+
+/-- A grant for a field has the ticket that the router asked with, for the field that has the keyboard. -/
+theorem State.receiveNative_field {q : Route.Pasting} (made : (s.receiveNative ctx p rt raw).2 = some (next,c))
+    (op : c.operation = .field q) :
+    .read q.ticket ∈ (Runtime.receiveInput p rt (.native raw)).clips ∧
+    ∃ f, rt.dispatchHost.route.liveField = some f ∧ f.text.composing = false ∧ q.owner = f.owner := by
+  simp only [State.receiveNative,State.read,bind] at made
+  repeat' split at made
+  all_goals try contradiction
+  all_goals simp [Option.bind_eq_some_iff,guard,Context.permits,Context.input] at made
+  · rename_i event events _ field live _ ticket clips
+    obtain ⟨⟨_,free⟩,_,offer⟩ := made
+    have same := (offer_pending offer).2.2.2.2.1
+    rw [op] at same
+    cases same
+    exact ⟨by rw [clips]; exact List.mem_singleton_self _,field,live,free,rfl⟩
+  · have same := (offer_pending made.2).2.2.2.2.1
+    rw [op] at same
+    cases same
 
 /-- A refusal can only take a grant away. -/
 theorem State.refuse_pending (s : State μ lim) (serial : Nat) :
     (s.refuse serial).registration = s.registration ∧
-    ∀ x, (s.refuse serial).pending = some x → s.pending = some x := by
+    (∀ x, (s.refuse serial).pending = some x → s.pending = some x) ∧
+    (s.refuse serial).counter = s.counter := by
   unfold State.refuse
   split
-  · exact ⟨rfl,fun x h => nomatch h⟩
-  · exact ⟨rfl,fun _ h => h⟩
+  · exact ⟨rfl,(fun x h => nomatch h),rfl⟩
+  · exact ⟨rfl,(fun _ h => h),rfl⟩
+
+/-- It takes away the grant with this serial. -/
+theorem State.refuse_gone (s : State μ lim) (serial : Nat) {deadline : Instant}
+    (left : (s.refuse serial).pending = some (c,deadline)) : c.serial ≠ serial := by
+  intro same
+  subst same
+  unfold State.refuse at left
+  split at left
+  · contradiction
+  · rename_i absent
+    obtain ⟨g,slot,eq⟩ := Option.map_eq_some_iff.mp left
+    cases eq
+    exact absent (by rw [position_of slot]; rfl)
 
 /-- Neither a handoff nor a stall nor a continuation changes a grant or its deadline. -/
 theorem State.handoff_pending {action : Action}
     (done : s.handoff ctx route c a = (next,action)) :
-    next.registration = s.registration ∧ ∀ x, next.pending = some x → s.pending = some x := by
+    next.registration = s.registration ∧ (∀ x, next.pending = some x → s.pending = some x) ∧
+    next.counter = s.counter := by
   unfold State.handoff at done
   repeat' split at done
   all_goals cases done
   all_goals first
-    | exact ⟨rfl,fun _ h => h⟩
-    | exact ⟨rfl,fun _ h => nomatch h⟩
+    | exact ⟨rfl,(fun _ h => h),rfl⟩
+    | exact ⟨rfl,(fun _ h => nomatch h),rfl⟩
 
 /-- A check passes only for the grant itself, not after its deadline. -/
 theorem State.check_pending (ok : s.check ctx route c = true) :
     ∃ deadline, s.pending = some (c,deadline) ∧ max ctx.now route.activation.now ≤ deadline := by
   obtain ⟨g,slot,rfl,_,_,_,time,_⟩ := checked ok
   exact ⟨g.deadline,by simp [State.pending,slot],time.2⟩
+
+/-- A grant in the slot is pending. -/
+theorem State.holds_pending (h : s.holds c) : ∃ deadline, s.pending = some (c,deadline) := by
+  obtain ⟨g,slot,rfl⟩ := h
+  exact ⟨g.deadline,by simp [State.pending,slot]⟩
 
 /-- The grant and its candidate are the same thing for every observer. -/
 theorem State.pending_proposal (s : State μ lim) : s.pending.map Prod.fst = s.proposal := by

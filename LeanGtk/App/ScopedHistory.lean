@@ -474,9 +474,9 @@ theorem Trail.asked (run : Trail cfg p rc config mode m entries) :
     have scope := (accept_admitted got).scope
     have same := Narrows.of_scope (m := m) scope
     have back : pendingRead u = pendingRead m := by simp only [pendingRead,scope]
-    obtain ⟨fixed,source⟩ := resumeMachine_reads cfg p u mode
+    obtain ⟨fixed,_,source⟩ := resumeMachine_reads cfg p u mode
     refine ⟨fixed.trans (same.settings.trans settings),fun c d held => ?_⟩
-    rcases source c d held with kept | ⟨free,raw,w,reads,recipient,known,turn,live,time,asks⟩
+    rcases source c d held with kept | ⟨free,_,raw,w,reads,recipient,known,turn,live,time,asks⟩
     · rw [back] at kept
       obtain ⟨turn,at_⟩ := old c d kept; exact ⟨turn,at_.kept kept held⟩
     · rw [same.settings,settings] at known
@@ -496,11 +496,11 @@ theorem Trail.asked (run : Trail cfg p rc config mode m entries) :
         exact events.symm.trans (budget_events turn)
   | @resume m n entries out _ ok ih =>
     obtain ⟨settings,old⟩ := ih
-    obtain ⟨fixed,source⟩ := resumeMachine_reads cfg p m mode
+    obtain ⟨fixed,_,source⟩ := resumeMachine_reads cfg p m mode
     have events := @budget_events _ _ _ _ _ cfg p mode m
     rw [ok] at fixed source events
     refine ⟨fixed.trans settings,fun c d held => ?_⟩
-    rcases source c d held with kept | ⟨free,raw,w,reads,recipient,known,turn,live,time,asks⟩
+    rcases source c d held with kept | ⟨free,_,raw,w,reads,recipient,known,turn,live,time,asks⟩
     · obtain ⟨turn,at_⟩ := old c d kept; exact ⟨turn,at_.kept kept held⟩
     · rw [settings] at known
       cases known
@@ -515,6 +515,109 @@ theorem Trail.asked (run : Trail cfg p rc config mode m entries) :
   | interrupt _ change ih =>
     cases change
     exact ⟨ih.1,fun c d h => (ih.2 c d h).imp fun _ at_ => at_.kept h h⟩
+
+/-- No serial of a grant is used again. All grants of a history have smaller ones than the next. -/
+theorem Trail.fresh (run : Trail cfg p rc config mode m entries) :
+    (∀ c deadline, pendingRead m = some (c,deadline) → c.serial < readCounter m) ∧
+    ∀ e ∈ entries, ∀ c deadline, pendingRead e.result = some (c,deadline) → c.serial < readCounter m := by
+  have turn {m : Machine σ μ ε ρ lim} {es : List (Entry σ μ ε ρ lim)}
+      (old : ∀ c deadline, pendingRead m = some (c,deadline) → c.serial < readCounter m)
+      (past : ∀ e ∈ es, ∀ c deadline, pendingRead e.result = some (c,deadline) →
+        c.serial < readCounter m) (e : Entry σ μ ε ρ lim) (is : e.result = (resumeMachine cfg p m mode).1) :
+      (∀ c deadline, pendingRead e.result = some (c,deadline) → c.serial < readCounter e.result) ∧
+      ∀ x ∈ es ++ [e], ∀ c deadline, pendingRead x.result = some (c,deadline) →
+        c.serial < readCounter e.result := by
+    obtain ⟨_,count,source⟩ := resumeMachine_reads cfg p m mode
+    rw [← is] at count source
+    have now : ∀ c deadline, pendingRead e.result = some (c,deadline) →
+        c.serial < readCounter e.result := fun c d held => by
+      rcases source c d held with kept | ⟨_,⟨_,less⟩,_⟩
+      · exact Nat.lt_of_lt_of_le (old c d kept) count
+      · exact less
+    refine ⟨now,fun x mem => ?_⟩
+    rcases List.mem_append.mp mem with mem | mem
+    · exact fun c d held => Nat.lt_of_lt_of_le (past x mem c d held) count
+    · cases List.mem_singleton.mp mem; exact now
+  induction run with
+  | start ok =>
+    have none := (startMachine_reads ok).1
+    refine ⟨fun _ _ h => by rw [none] at h; contradiction,fun x mem _ _ h => ?_⟩
+    cases List.mem_singleton.mp mem
+    rw [none] at h; contradiction
+  | step _ ok ih =>
+    obtain ⟨_,u,_,got,rfl,_⟩ := stepMachine_budget ok
+    have scope := (accept_admitted got).scope
+    simp only [pendingRead,readCounter,← scope] at ih
+    exact turn ih.1 ih.2 ⟨some _,.step _ _,_⟩ rfl
+  | resume _ ok ih => exact turn ih.1 ih.2 ⟨some _,.resume _,_⟩ (congrArg Prod.fst ok).symm
+  | host _ _ narrow _ ih =>
+    rw [narrow.counter]
+    exact ⟨fun c d h => ih.1 c d (narrow.pending _ h),ih.2⟩
+  | interrupt _ change ih =>
+    cases change
+    refine ⟨ih.1,fun x mem => ?_⟩
+    rcases List.mem_append.mp mem with mem | mem
+    · exact ih.2 x mem
+    · cases List.mem_singleton.mp mem; exact ih.1
+
+/-- A grant that is gone does not come back. If the host had a grant with this serial after one budget,
+and did not have it when a later one began, then it never has it again. -/
+theorem Trail.gone {serial : Nat} (run : Trail cfg p rc config mode m entries) :
+    ∀ pre e post, entries = pre ++ e :: post →
+      (∃ x ∈ pre, ∃ c deadline, pendingRead x.result = some (c,deadline) ∧ c.serial = serial) →
+      (∀ c deadline, e.prior.bind pendingRead = some (c,deadline) → c.serial ≠ serial) →
+      ∀ c deadline, pendingRead m = some (c,deadline) → c.serial ≠ serial := by
+  -- Before the last budget it was gone already, or it was so when this budget began.
+  have back {m n : Machine σ μ ε ρ lim} {stage} {es : List (Entry σ μ ε ρ lim)} (h : Trail cfg p rc config mode m es)
+      (ih : ∀ pre e post, es = pre ++ e :: post →
+        (∃ x ∈ pre, ∃ c deadline, pendingRead x.result = some (c,deadline) ∧ c.serial = serial) →
+        (∀ c deadline, e.prior.bind pendingRead = some (c,deadline) → c.serial ≠ serial) →
+        ∀ c deadline, pendingRead m = some (c,deadline) → c.serial ≠ serial)
+      {pre : List (Entry σ μ ε ρ lim)} {e post} (split : es ++ [⟨some m,stage,n⟩] = pre ++ e :: post)
+      (was : ∃ x ∈ pre, ∃ c deadline, pendingRead x.result = some (c,deadline) ∧ c.serial = serial)
+      (lost : ∀ c deadline, e.prior.bind pendingRead = some (c,deadline) → c.serial ≠ serial) :
+      serial < readCounter m ∧ ∀ c deadline, pendingRead m = some (c,deadline) → c.serial ≠ serial := by
+    rcases List.eq_nil_or_concat post with rfl | ⟨rest,z,rfl⟩
+    · obtain ⟨rfl,eq⟩ := List.append_inj' split rfl
+      cases eq
+      obtain ⟨x,mem,c,d,held,rfl⟩ := was
+      exact ⟨h.fresh.2 x mem c d held,lost⟩
+    · rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at split
+      obtain ⟨rfl,_⟩ := List.append_inj' split rfl
+      refine ⟨?_,ih _ _ _ rfl was lost⟩
+      obtain ⟨x,mem,c,d,held,rfl⟩ := was
+      exact h.fresh.2 x (List.mem_append_left _ mem) c d held
+  have turn {m : Machine σ μ ε ρ lim} (old : serial < readCounter m ∧
+      ∀ c deadline, pendingRead m = some (c,deadline) → c.serial ≠ serial) :
+      ∀ c deadline, pendingRead (resumeMachine cfg p m mode).1 = some (c,deadline) → c.serial ≠ serial := by
+    intro c d held
+    rcases (resumeMachine_reads cfg p m mode).2.2 c d held with kept | ⟨_,⟨new,_⟩,_⟩
+    · exact old.2 c d kept
+    · rw [new]; exact (Nat.ne_of_lt old.1).symm
+  induction run with
+  | start =>
+    intro pre e post split was
+    obtain ⟨x,mem,_⟩ := was
+    cases pre with
+    | nil => contradiction
+    | cons _ rest => simp at split
+  | step prior ok ih =>
+    intro pre e post split was lost
+    obtain ⟨_,u,_,got,rfl,_⟩ := stepMachine_budget ok
+    have old := back prior ih split was lost
+    simp only [pendingRead,readCounter,← (accept_admitted got).scope] at old
+    exact turn old
+  | resume prior ok ih =>
+    intro pre e post split was lost
+    have next := turn (back prior ih split was lost)
+    rw [ok] at next
+    exact next
+  | host _ _ narrow _ ih =>
+    exact fun pre e post split was lost c d h => ih pre e post split was lost c d (narrow.pending _ h)
+  | interrupt prior change ih =>
+    intro pre e post split was lost
+    cases change
+    exact (back prior ih split was lost).2
 
 /-- The events that the budgets of a history reported, in order. -/
 def budgetEvents (entries : List (Entry σ μ ε ρ lim)) : List (Owner × Event) :=
