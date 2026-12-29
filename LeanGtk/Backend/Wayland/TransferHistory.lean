@@ -825,7 +825,7 @@ def GrantPath (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
 
 private theorem ordinary_grants (flow : GrantStep s.copyGrant s.session none s.reader s.waiting t out) :
     GrantPath s t out := by
-  rcases flow.2 with ⟨_,_,e,same,g⟩ | ⟨_,_,_,_,_,_,served,same,g,empty⟩
+  rcases flow.2 with ⟨_,_,e,same,g,_⟩ | ⟨_,_,_,_,_,_,served,same,g,empty⟩
   · exact .inl ⟨e,same,g⟩
   · exact .inr ⟨_,_,_,_,served,same,g,empty⟩
 
@@ -1589,5 +1589,148 @@ theorem Execution.receive_head (run : Execution p cfg mode startTime calls (.ok 
     apply (Execution.next prior ok).reader_position (tail := pair.1.waiting.readers)
     simp [pendingReaders,active]
 
+
+/-! ## Authority of the selection request before display flushing -/
+
+/-- Every new request is retained even if later receipts replace the text.
+Reusing a living source with the same serial changes no bytes and contributes
+no new claim. This also covers an already transmitted source. -/
+theorem Served.copy_claim (served : Served s rt host u t out) (live : Available s rt)
+    (position : host.records = before ++ r :: after)
+    (sent : (service s rt u before).sent (sampled rt) r = some payload) :
+    let prior := service s rt u before
+    let next := service s rt u (before ++ [r])
+    (∃ x serial, prior.session.clipboard.holder prior.session.client.registry serial = some x ∧
+      prior.session.seat.bind (·.serial) = some serial ∧
+      next.session.clipboard.source = some {x with payload} ∧
+      next.session.display = prior.session.display ∧
+      serviceClaims s rt u (before ++ [r]) = serviceClaims s rt u before) ∨
+    (∃ frame, let claim := SelectionClaim.mk frame (receiptGrant lim (sampled rt) r)
+      claim ∈ t.claims ∧ serviceClaims s rt u (before ++ [r]) =
+        claim :: serviceClaims s rt u before ∧
+      next.session.clipboard.source = some ⟨frame.source,payload,frame.serial⟩ ∧
+      prior.session.display.size ≤ frame.start ∧
+      frame.In lim next.session.client.registry.endian next.session.display) := by
+  obtain ⟨_,_,v,ok,changed⟩ := Service.sent_ok sent
+  intro prior next
+  have update : next = {prior with session := v} := (service_snoc live u before r).trans changed
+  rw [update,serviceClaims_snoc live]
+  rcases Session.copyLocated_done ok with
+      ⟨x,serial,held,seat,no,src,bytes⟩ | ⟨frame,_,mark,_,_,serial,src,bound,exactFrame⟩
+  · refine .inl ⟨x,serial,held,seat,src,bytes,?_⟩
+    unfold sampled at sent
+    simp [Service.claim,sent,no]
+  · have added : prior.claim (sampled rt) r =
+        some ⟨frame,receiptGrant lim (sampled rt) r⟩ := by
+      simp [prior,Service.claim,sent,mark]
+    refine .inr ⟨frame,?_,?_,src,bound,exactFrame⟩
+    · rw [served.claims,serviceClaims_iff live]
+      exact ⟨before,r,after,position,added⟩
+    · unfold prior sampled at added
+      rw [added]
+      rfl
+
+/-- The exact receipt and selection frame immediately after the originating
+copy. A suffix can replace the source's payload under a different grant. -/
+def ClaimOrigin (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (calls : List (Call μ ρ)) (t : State σ μ ε ρ lim)
+    (out : Output μ ε) (claim : SelectionClaim) : Prop :=
+  ∃ stage rt host u pre r post payload v token epoch runtime last entries ledger time,
+    Served stage rt host u t out ∧ Available stage rt ∧ host.records = pre ++ r :: post ∧
+    Authorized p cfg mode startTime calls t out r payload ∧
+    r.request = .privileged token (.clipboardWrite payload.text) ∧
+    Recorded p cfg mode startTime calls (t,out) epoch runtime last entries ∧
+    Gesture p entries token time ∧ t.ledger = some ledger ∧
+    claim.grant = some ⟨token,time + lim.activationWindow⟩ ∧
+    t.claimGrant claim = some ⟨token,epoch + (time + lim.activationWindow)⟩ ∧
+    (∀ sample, (ledger.tick lim (sample - epoch)).accepts lim token = true ↔
+      sample ≤ epoch + (time + lim.activationWindow)) ∧
+    let prior := service stage rt u pre
+    prior.claim ledger r = some claim ∧ prior.session.copy payload = .ok (.done v) ∧
+    service stage rt u (pre ++ [r]) = {prior with session := v} ∧
+    (∃ d, prior.session.clipboard.device = some d ∧ claim.frame.device = d.handle) ∧
+    prior.session.seat.bind (·.serial) = some claim.frame.serial ∧
+    v.clipboard.source = some ⟨claim.frame.source,payload,claim.frame.serial⟩ ∧
+    prior.session.display.size ≤ claim.frame.start ∧
+    claim.frame.In lim v.client.registry.endian v.display
+
+/-- Invert the marker retained by a committed report. Its timestamp comes
+from its own validated gesture even when a later copy has the same text. -/
+theorem Execution.claim_origin (run : Execution p cfg mode startTime calls (.ok (t,out)))
+    (served : Served s rt host u t out) {claim : SelectionClaim} (seen : claim ∈ t.claims) :
+    ClaimOrigin p cfg mode startTime calls t out claim := by
+  rw [served.claims] at seen
+  have live : Available s rt := by
+    apply Classical.byContradiction
+    intro off
+    simp [serviceClaims_disabled off] at seen
+  obtain ⟨pre,r,post,pos,added⟩ := (serviceClaims_iff live u host.records claim).mp seen
+  have traced := added
+  unfold Service.claim at added
+  obtain ⟨payload,sent,marker⟩ := Option.bind_eq_some_iff.mp added
+  obtain ⟨frame,marked,eq⟩ := Option.bind_eq_some_iff.mp marker
+  cases eq
+  obtain ⟨_,yes,v,ok,changed⟩ := Service.sent_ok sent
+  have auth := run.authorized (host := passed host) (r := r)
+    (by simp [served.result.1]) (by change r ∈ host.records; rw [pos]; simp) served.result.2.1 yes
+  have earlier := auth
+  obtain ⟨token,epoch,runtime,last,entries,ledger,time,recorded,req,_,_,found,_,_,accept,
+    gesture,_,_,expiry⟩ := auth
+  have same := Option.some.inj (served.result.2.1.symm.trans found)
+  have deadline : ledger.deadline? lim token = some (time + lim.activationWindow) := by
+    obtain ⟨d,hit⟩ := Option.isSome_iff_exists.mp ((ledger.deadline_isSome lim token).trans accept)
+    obtain ⟨stamp,record,_,_,rfl⟩ := ledger.deadline_recorded lim token hit
+    have minted : Activation.Trace.Mint lim (entries.flatMap Entry.actions) token stamp := by
+      rw [State.ledger,recorded.ready.running.active,Option.map_some] at found
+      cases Option.some.inj found
+      have prior := Activation.State.tick_recorded _ _ _ record
+      rw [recorded.ready.aligned.ledger] at prior
+      exact Activation.Trace.recorded prior
+    rw [gesture.mint.same_time minted]
+    exact hit
+  rcases Session.copyLocated_done ok with
+      ⟨_,_,_,_,no,_⟩ | ⟨f,d,located,device,id,serial,src,bound,exactFrame⟩
+  · rw [marked] at no
+    contradiction
+  cases Option.some.inj (located.symm.trans marked)
+  refine ⟨s,rt,host,u,pre,r,post,payload,v,token,epoch,runtime,last,entries,ledger,time,
+    served,live,pos,earlier,req,recorded,gesture,found,?_,?_,expiry,?_,ok,
+    (service_snoc live u pre r).trans changed,⟨d,device,id⟩,serial,?_,bound,exactFrame⟩
+  · simp [same,receiptGrant,req,deadline]
+  · simp [State.claimGrant,same,receiptGrant,req,deadline]
+    exact recorded.ready.running.origin
+  · rw [← same]
+    exact traced
+  · exact src
+
+private theorem Call.claim_path {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) :
+    t.claims = [] ∨ ∃ stage rt host u, Served stage rt host u t out := by
+  have ordinary (h : GrantStep s.copyGrant s.session none s.reader s.waiting t out) :
+      t.claims = [] ∨ ∃ stage rt host u, Served stage rt host u t out := by
+    rcases h.2 with ⟨_,_,_,_,_,empty⟩ | ⟨_,_,_,_,_,_,served,_⟩
+    · exact .inl empty
+    · exact .inr ⟨_,_,_,_,served⟩
+  cases op with
+  | step _ => exact ordinary (step_grant ok)
+  | keymap _ => exact ordinary (keymap_grant ok)
+  | served => exact ordinary (served_grant ok)
+  | repeated _ => exact ordinary (repeated_grant ok)
+  | pasted _ =>
+    rcases (pasted_claims ok).2 with ⟨_,_,_,empty,_⟩ | ⟨_,_,_,served,_⟩
+    · exact .inl empty
+    · exact .inr ⟨_,_,_,_,served⟩
+
+/-- Every marker installed by an initialized backend has an actual
+committed report. No service premise is required from the caller. -/
+theorem Execution.selection_claim (run : Execution p cfg mode startTime calls (.ok (t,out)))
+    {claim : SelectionClaim} (seen : claim ∈ t.claims) :
+    ClaimOrigin p cfg mode startTime calls t out claim := by
+  have earlier := run
+  cases run with
+  | start ok => simp [start_claims ok] at seen
+  | next _ ok =>
+    rcases Call.claim_path ok with empty | ⟨_,_,_,_,served⟩
+    · simp [empty] at seen
+    · exact earlier.claim_origin served seen
 
 end LeanGtk.Wayland.Backend.History

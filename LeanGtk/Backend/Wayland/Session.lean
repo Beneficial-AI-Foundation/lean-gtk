@@ -228,6 +228,59 @@ def copy (s : Session lim) (payload : Clipboard.Payload lim) : Result (Answer li
   | some _,some serial => do
     return .done (← s.adopt (← s.clipboard.copy s.client.registry payload serial))
 
+/-- The actual service path retains the range of the selection request
+while its individual packets are still available. Refusal, encoding error
+and replacement without another request yield no range. -/
+def copyLocated (s : Session lim) (payload : Clipboard.Payload lim) :
+    Result (Answer lim) × Option DataDevice.Claim :=
+  match s.clipboard.device,s.seat.bind (·.serial) with
+  | none,_ => (.ok (.refused (.unsupported "Wayland clipboard without a data device")),none)
+  | some _,none => (.ok (.refused (.unsupported "Wayland copy before any input")),none)
+  | some _,some serial =>
+    match s.clipboard.copy s.client.registry payload serial with
+    | .error e => (.error e,none)
+    | .ok out =>
+      match s.adopt out with
+      | .error e => (.error e,none)
+      | .ok t =>
+        (.ok (.done t),DataDevice.locate s.display.size out.requests out.packets.toList)
+
+/-- Tracking packet boundaries preserves the public answer, including
+the exact refusal and every failure in the checked append. -/
+theorem copyLocated_answer (s : Session lim) (payload : Clipboard.Payload lim) :
+    (s.copyLocated payload).1 = s.copy payload := by
+  simp only [copyLocated,copy,bind,Except.bind,pure,Except.pure]
+  repeat' first | rfl | split
+  all_goals simp_all
+
+/-- The marker tracks the exact selection packet in the returned display.
+A replacement keeps the source and display, even for an empty text. -/
+theorem copyLocated_done {s t : Session lim} {payload : Clipboard.Payload lim}
+    (ok : s.copy payload = .ok (.done t)) :
+    (∃ x serial, s.clipboard.holder s.client.registry serial = some x ∧
+      s.seat.bind (·.serial) = some serial ∧ (s.copyLocated payload).2 = none ∧
+      t.clipboard.source = some {x with payload} ∧ t.display = s.display) ∨
+    (∃ c d, (s.copyLocated payload).2 = some c ∧ s.clipboard.device = some d ∧
+      c.device = d.handle ∧ s.seat.bind (·.serial) = some c.serial ∧
+      t.clipboard.source = some ⟨c.source,payload,c.serial⟩ ∧
+      s.display.size ≤ c.start ∧ c.In lim t.client.registry.endian t.display) := by
+  rw [← copyLocated_answer] at ok
+  unfold copyLocated at ok ⊢
+  split at ok <;> try cases ok
+  rename_i d serial dev seat
+  split at ok <;> try cases ok
+  rename_i out made
+  split at ok <;> try cases ok
+  rename_i u adopted
+  rw [append_ok adopted]
+  simp only [dev,seat]
+  rcases DataDevice.State.copy_frame made s.display with
+      ⟨x,held,source,_,_,mark,eq⟩ | ⟨c,device,_,mark,has,_,handle,num,bound,source,inside,_⟩
+  · exact .inl ⟨x,serial,held,rfl,mark,source,eq⟩
+  · subst serial
+    exact .inr ⟨c,device,mark,dev.symm.trans has,handle,rfl,source,
+      bound,inside⟩
+
 /-- Ask for the text of the clipboard. The operation `receive` says where its pipe belongs. Without a
 device or without a text the answer is a refusal. -/
 def read (s : Session lim) : Result (Answer lim) := do
