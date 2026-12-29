@@ -264,6 +264,78 @@ private def bounded (ctx : Context) : Bool := Id.run do
     | return false
   return done.position c.serial == none
 
+private def program : Program String String Empty Unit where
+  init := ("",[])
+  update value _ := (value,[])
+  scene value := Window "Edit" (TextField "Field" ⟨value,id⟩)
+
+private def config (font : Face lim) : Runtime.Config String lim :=
+  {context := {fonts := .single font,constraints := .tight ⟨240,160⟩}
+   target := {w := 240,h := 160}}
+
+private def runtimeField (ctx : Context) (font : Face lim) : Bool := Id.run do
+  let start := (Runtime.start program (config font)).1
+  let before := (Runtime.step program start (.native (.key {physical := 1,logical := .tab,down := true}))).1
+  let s : State String lim := State.initial none
+  let ctx := {ctx with now := before.host.clock.now}
+  let ((rt,out),some (reserved,c)) := s.stepNative ctx .ordinary program before (.key (chord 'v'))
+    | return false
+  let [r] := out.records | return false
+  let .fieldPaste first := r.request | return false
+  let some (pending,selected) := reserved.receipt ctx rt r | return false
+  let expired := {rt with host.clock.now := ctx.now + lim.activationWindow+1}
+  let (_, .retired) := pending.handoffInput ctx expired selected (.start true) | return false
+  let (active,.submit _) := pending.handoffInput ctx rt selected (.start true)
+    | return false
+  let ((waiting,quiet),none) := active.stepNative ctx .ordinary program rt (.key (chord 'v' true))
+    | return false
+  let term := Terminal.received (Utf8.encode "ab")
+  let (released,.paste ticket payload,some incoming) := active.completeInput ctx program waiting c.serial term
+    | return false
+  let input := HostInput.pasted (μ := String) (ρ := Unit) ticket.ticket payload.text
+  let w := Runtime.update .ordinary program waiting incoming [] input
+  let next := (Runtime.finish incoming w (Runtime.publish .ordinary program incoming w)).1
+  let ((rt',out'),some (fresh,second)) := released.stepNative ctx .ordinary program next
+    (.key (chord 'v' true)) | return false
+  let [r'] := out'.records | return false
+  let .fieldPaste later := r'.request | return false
+  let some (chosen,c') := fresh.receipt ctx rt' r' | return false
+  let (again,.submit _) := chosen.handoffInput ctx rt' c' (.start true) | return false
+  let (again,.ignored,none) := again.completeInput ctx program rt' c.serial term | return false
+  let (_, .paste _ _,some last) := again.completeInput ctx program rt' second.serial term | return false
+  let some editor := last.state.route.liveField | return false
+  return quiet.records.isEmpty && first == ticket.ticket && later == first+1 &&
+    next.model == "ab" && editor.text.buffer.text == "abab" &&
+    selected.serial == c.serial && second.serial > c.serial &&
+    (s.receipt ctx rt r).isNone && (reserved.receipt ctx rt (.paste (ε := Empty) (first+1))).isNone &&
+    (active.receipt ctx rt r).isNone && (fresh.receipt ctx rt' r).isNone &&
+    (fresh.receipt {ctx with reads := .deny} rt' r').isNone
+
+private def runtimeCommands (ctx : Context) (font : Face lim) : Bool := Id.run do
+  let rt := (Runtime.start program (config font)).1
+  let (_,some token) := (rt.host.route.activation.tick lim rt.host.clock.now).observe
+    ⟨.key (chord 'v'),false⟩ | return false
+  let host : State String lim := State.initial (some ⟨address,41,fun text => "registered " ++ text⟩)
+  let ((rt,out),some (reserved,c)) := host.stepNative ctx .ordinary program rt (.key (chord 'v'))
+    [.clipboardRead (fun text => "command " ++ text)]
+    | return false
+  let [read] := out.records | return false
+  let .clipboardRead _ := read.request | return false
+  let .ok (some (.paste k)) := project .legacy lim rt.host.route.activation read.request | return false
+  let .ok payload := Clipboard.decode lim (Utf8.encode "app") | return false
+  let (active,.submit _) := reserved.handoffInput ctx rt c (.start true) | return false
+  let (free,.message value,some incoming) := active.completeInput ctx program rt c.serial
+    (.received payload.bytes) | return false
+  let [msg] := (Host.drain incoming.state).messages | return false
+  let (after,report) := Runtime.step program rt .pump [.clipboardWrite token "copy"]
+  let [write] := report.records | return false
+  let some (copy,selected) := free.receipt ctx after write | return false
+  let (_, .submit sent) := copy.handoffInput ctx after selected (.start true) | return false
+  return k payload == "command app" && value == "registered app" && msg == value &&
+    decide (sent.operation = .write token (Utf8.encode "copy")) &&
+    (host.receipt ctx rt read).isNone && (reserved.receipt ctx rt read).isNone &&
+    (free.receipt {ctx with policy := {}} after write).isNone
+
 /-- Binding, handoff, continuations and cleanup in the host protocol. -/
 def suite : Suite where
   name := "app.clipboardPermissions"
@@ -279,6 +351,10 @@ def suite : Suite where
     let h ← expect "live field insertion, ticket, focus and composition" (fieldReply ctx)
     let i ← expect "write acknowledgement and wrong response kind" (writeReply ctx)
     let j ← expect "exact and oversized UTF-8 results" (bounded ctx)
-    return a+b+c+d+e+f+g+h+i+j
+    let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+    let .ok font := Face.parse lim bytes | return ← expect "runtime font" false
+    let k ← expect "runtime field receipt, delivery, repeat and stale ticket" (runtimeField ctx font)
+    let l ← expect "runtime app opt-in, issued read and write" (runtimeCommands ctx font)
+    return a+b+c+d+e+f+g+h+i+j+k+l
 
 end Tests.App.ClipboardPermissions

@@ -1,3 +1,4 @@
+import LeanGtk.App.Runtime
 import LeanGtk.App.Clipboard
 import LeanGtk.App.Restricted
 import LeanGtk.App.Route
@@ -917,5 +918,376 @@ theorem State.complete_submitted
   have gone := (State.complete_clears present done g.serial ctx route terminal).1
   refine ⟨g.candidate,s.cursor - 1,rfl,?_,check,gone⟩
   rw [present,Nat.sub_add_cancel pos]
+
+
+/-! ## Runtime and receipt adapters -/
+
+variable {σ ρ : Type} {rt : Runtime.State σ μ lim} {p : Program σ μ ε ρ} {raw : RawEvent}
+
+/-- Use the installed clock for the event that created a grant. A host
+waiting to submit or complete uses a fresh sample at those boundaries. -/
+def Context.input (ctx : Context) (rt : Runtime.State σ μ lim) : Context :=
+  {ctx with now := rt.dispatchHost.clock.now}
+
+/-- One real input. Derive the reservation from the actual host output
+after drag arming, subscriptions and validation. The output still contains
+the ordinary emissions, any outstanding retry suffix and the field clips. -/
+def State.receiveNative (s : State μ lim) (ctx : Context) (p : Program σ μ ε ρ)
+    (rt : Runtime.State σ μ lim) (raw : RawEvent) :
+    Host.Output μ lim × Option (State μ lim × Candidate) :=
+  let incoming := Runtime.receiveInput p rt (.native raw)
+  let grant := s.read (ctx.input rt) rt.dispatchHost.route
+    {state := incoming.state.route,events := incoming.events,clips := incoming.clips}
+  (incoming,grant)
+
+/-- The ordinary runtime outcome and the checked grant coincide with the
+two existing paths. No second dispatch is required by the adapter. -/
+theorem State.receiveNative_exact (s : State μ lim) (ctx : Context) (p : Program σ μ ε ρ)
+    (rt : Runtime.State σ μ lim) (raw : RawEvent) :
+    let host := s.receiveNative ctx p rt raw
+    let routed := s.native (ctx.input rt) (Host.routing rt.cfg.host rt.subscriptions)
+      rt.dispatchHost.route raw
+    host.1 = Runtime.receiveInput p rt (.native raw) ∧ host.2 = routed.2 ∧
+    host.1.state.route = routed.1.state ∧ host.1.events = routed.1.events ∧
+    host.1.clips = routed.1.clips := by
+  exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+/-- An input followed by a failed or successful reservation extends the
+initialized protocol history with the actual route operation. -/
+theorem Run.receiveNative (run : Run μ lim s log) (ctx : Context) (p : Program σ μ ε ρ)
+    (rt : Runtime.State σ μ lim) (raw : RawEvent) :
+    Run μ lim (s.after (s.receiveNative ctx p rt raw).2) log :=
+  run.native (ctx.input rt) (Host.routing rt.cfg.host rt.subscriptions) rt.dispatchHost.route raw
+
+/-- The actual program step using the scoped native input, sharing its
+one dispatch with both update and publication. -/
+def State.stepNative (s : State μ lim) (ctx : Context) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) (raw : RawEvent)
+    (commands : List (Cmd μ ε) := []) :
+    (Runtime.State σ μ lim × HostOutput μ ε) × Option (State μ lim × Candidate) :=
+  let (incoming,reservation) := s.receiveNative ctx p rt raw
+  let w := Runtime.update mode p rt incoming commands (.native raw)
+  (Runtime.finish incoming w (Runtime.publish mode p incoming w),reservation)
+
+/-- The complete state and transcript are unchanged by observing a native
+reservation, including commands blocked before the synthetic field receipt. -/
+theorem State.stepNative_exact (s : State μ lim) (ctx : Context) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) (raw : RawEvent)
+    (commands : List (Cmd μ ε)) :
+    s.stepNative ctx mode p rt raw commands =
+      (Runtime.stepWith mode p rt (.native raw) commands,(s.receiveNative ctx p rt raw).2) := rfl
+
+
+/-- The host has no reservation or running transfer. -/
+def State.free (s : State μ lim) : Prop := s.slot = none
+
+/-- A genuine field paste with a free slot reserves the actual next
+ticket and increments the field counter. This includes a repeated key
+after the previous request closed. -/
+theorem State.receiveField {key : KeyEvent} {f : Route.LiveField μ lim}
+    (host : s.free) (live : rt.dispatchHost.route.liveField = some f)
+    (chord : Route.fieldChord key = some .paste) (settled : f.text.composing = false)
+    (ready : key.repeat = false ∨ rt.dispatchHost.route.pasting = none)
+    (window : ctx.roster.live ctx.target.window = true)
+    (allow : ctx.reads ≠ .deny) (permission : (ctx.policy.check .fieldPaste).isOk = true)
+    (p : Program σ μ ε ρ) :
+    let incoming := s.receiveNative ctx p rt (.key key)
+    let ticket : Route.Pasting := ⟨rt.dispatchHost.route.tickets,f.owner⟩
+    incoming.1.reads = [ticket.ticket] ∧
+    incoming.1.state.route.pasting = some ticket ∧
+    incoming.1.state.route.tickets = ticket.ticket + 1 ∧
+    ∃ t c, incoming.2 = some (t,c) ∧ c.operation = .field ticket ∧
+      t.position c.serial = some 0 := by
+  unfold State.free at host
+  obtain ⟨_,grant,state,_,clips⟩ := s.receiveNative_exact ctx p rt (.key key)
+  dsimp only
+  unfold Host.Output.reads
+  rw [grant,state,clips]
+  simp [State.native,Context.input,Route.native_field_paste _ _ _ _ _ chord live settled ready,
+    Route.unheard,Route.State.ask,State.read,live,pastePress,chord,settled,Context.permits,
+    allow,permission,State.offer,guard,host,window,Grant.candidate,
+    State.position,Delivery.operation]
+  exact ⟨_,_,⟨rfl,rfl⟩,rfl,by simp⟩
+
+/-- Holding paste with an outstanding ticket cannot reserve another
+reader, even if the host slot became free before the field consumed it. -/
+theorem State.receiveHeld {key : KeyEvent} {f : Route.LiveField μ lim}
+    (live : rt.dispatchHost.route.liveField = some f)
+    (chord : Route.fieldChord key = some .paste) (settled : f.text.composing = false)
+    (held : key.repeat = true) (waits : rt.dispatchHost.route.pasting.isSome)
+    (s : State μ lim) (ctx : Context) (p : Program σ μ ε ρ) :
+    let incoming := s.receiveNative ctx p rt (.key key)
+    incoming.1.reads = [] ∧ incoming.2 = none ∧
+      incoming.1.state.route.pasting = rt.dispatchHost.route.pasting ∧
+      incoming.1.state.route.tickets = rt.dispatchHost.route.tickets := by
+  obtain ⟨_,grant,state,_,clips⟩ := s.receiveNative_exact ctx p rt (.key key)
+  dsimp only
+  unfold Host.Output.reads
+  rw [grant,state,clips]
+  simp [State.native,Route.native_field_held _ _ _ _ _ _ chord live settled held waits,
+    Route.unheard,State.read,live]
+
+
+/-- At the exact program step the newly routed ticket either occupies
+the last synthetic receipt or waits behind the blocked command suffix. -/
+theorem State.field_record {ticket : Nat} (mode : Runtime.Mode μ) (commands : List (Cmd μ ε))
+    (clips : (s.receiveNative ctx p rt raw).1.reads = [ticket]) :
+    let step := (s.stepNative ctx mode p rt raw commands).1
+    let work := Runtime.update mode p rt (Runtime.receiveInput p rt (.native raw)) commands (.native raw)
+    step.2.records = work.issued.records ++
+      (if step.2.retryCommands.isEmpty then [.paste ticket] else []) ∧
+    step.1.paste = if step.2.retryCommands.isEmpty then none else some ticket := by
+  have eq := Runtime.step_receipts mode p rt (.native raw) commands
+  have open_ : Runtime.openPaste rt (Runtime.receiveInput p rt (.native raw)) = some ticket := by
+    unfold Runtime.openPaste
+    change (Runtime.receiveInput p rt (.native raw)).reads = [ticket] at clips
+    rw [clips]
+    rfl
+  dsimp only
+  rw [State.stepNative_exact]
+  dsimp only
+  generalize Runtime.stepWith mode p rt (.native raw) commands = result at eq ⊢
+  obtain ⟨next,out⟩ := result
+  dsimp only at eq ⊢
+  rw [eq.1,eq.2.1,eq.2.2,open_]
+  split <;> exact ⟨rfl,rfl⟩
+
+/-- Use the host's latest sample without rolling back the dispatch clock. -/
+def Context.live (ctx : Context) (rt : Runtime.State σ μ lim) : Context :=
+  {ctx with now := max ctx.now rt.dispatchHost.clock.now}
+
+private def State.ticket (s : State μ lim) (ctx : Context) (route : Route.State μ lim α)
+    (ticket : Nat) : Option (State μ lim × Candidate) := do
+  let some g := s.slot | none
+  let .field p := g.delivery | none
+  guard (p.ticket == ticket && s.cursor == 0 && s.check ctx route g.candidate)
+  return (s,g.candidate)
+
+/-- Select a scoped transfer at a real receipt. Only a write can create
+a grant here. A synthetic paste can release an exact reservation for
+handoff. Uncredentialed app reads, denials and nonclipboard commands
+never select any transfer. Host-registered app reads use the native path. -/
+def State.receipt (s : State μ lim) (ctx : Context) (rt : Runtime.State σ μ lim)
+    (r : Commands.Receipt μ ε) : Option (State μ lim × Candidate) :=
+  match r.request with
+  | .fieldPaste ticket => s.ticket (ctx.live rt) rt.dispatchHost.route ticket
+  | _ => s.copy (ctx.live rt) rt.dispatchHost.route.activation r.request
+
+/-- The unrestricted projection remains the ordinary clipboard API,
+including its uncredentialed callback. -/
+theorem legacy (ledger : Activation.State) (lim : Limits) (r : Commands.Request μ ε) :
+    project .legacy lim ledger r = Clipboard.request lim ledger r := rfl
+
+/-- A bare application read selects nothing even with a live native
+application reservation. It cannot substitute a callback for the host's. -/
+theorem State.bare (s : State μ lim) (ctx : Context) (rt : Runtime.State σ μ lim)
+    (cmd : Cmd μ ε) (k : String → μ) :
+    s.receipt ctx rt ⟨cmd,.clipboardRead k⟩ = none := rfl
+
+/-- A ticket in a transcript cannot mint or switch a grant. -/
+theorem State.field_receipt {cmd : Cmd μ ε} {ticket : Nat}
+    (made : s.receipt ctx rt ⟨cmd,.fieldPaste ticket⟩ = some (next,c)) :
+    next = s ∧ s.position c.serial = some 0 ∧
+    s.check (ctx.live rt) rt.dispatchHost.route c = true ∧
+    ∃ q : Route.Pasting, q.ticket = ticket ∧ c.operation = .field q := by
+  simp only [State.receipt,State.ticket] at made
+  repeat' split at made
+  all_goals try contradiction
+  rename_i g slot _ q field
+  simp [guard] at made
+  split at made <;> try contradiction
+  rename_i valid
+  obtain ⟨⟨ht,zero⟩,valid⟩ := valid
+  cases made
+  exact ⟨rfl,(position_of slot).trans (by rw [zero]),valid,q,ht,by simp [Grant.candidate,field,Delivery.operation]⟩
+
+
+/-- Delayed tickets, denials and nonclipboard records either reuse the
+existing state or do nothing. Only copy authorization can add a slot. -/
+theorem Run.receipt (run : Run μ lim s log) (ctx : Context) (rt : Runtime.State σ μ lim)
+    (r : Commands.Receipt μ ε) :
+    Run μ lim (s.after (s.receipt ctx rt r)) log := by
+  obtain ⟨cmd,request⟩ := r
+  cases request with
+  | fieldPaste ticket =>
+    unfold State.after
+    split
+    · exact run
+    · rename_i next c made
+      rw [(State.field_receipt made).1]
+      exact run
+  | privileged token op =>
+    exact run.copy (ctx.live rt) rt.dispatchHost.route.activation (.privileged token op : Commands.Request μ ε)
+  | _ => exact run
+
+/-- Selecting a transfer from any actual issued command requires an
+approved write command. A synthetic field receipt cannot arise here. -/
+theorem State.issued {activation : Activation.State} {session : Lifecycle.Session μ}
+    {owner : Option Lifecycle.Owner} {before after : Commands.State μ lim}
+    {r : Commands.Receipt μ ε}
+    (issue : Commands.issue activation session owner before r.command = some (after,r.request))
+    (made : s.receipt ctx rt r = some (next,c)) :
+    ∃ token text, r.request = .privileged token (.clipboardWrite text) ∧
+      r.command.execute lim activation = .ok (.privileged token (.clipboardWrite text)) ∧
+      r.command.check = .ok () ∧
+      s.copy (ctx.live rt) rt.dispatchHost.route.activation r.request = some (next,c) := by
+  have no := Commands.issue_ticket _ _ _ _ _ _ _ issue
+  have copy : s.copy (ctx.live rt) rt.dispatchHost.route.activation r.request = some (next,c) := by
+    unfold State.receipt at made
+    split at made
+    · rename_i field
+      rw [field] at no
+      contradiction
+    · exact made
+  have kind := copy
+  unfold State.copy at kind
+  split at kind <;> try contradiction
+  rename_i token text request
+  rw [request] at issue
+  exact ⟨token,text,request,Commands.issued_guard _ _ _ _ _ _ _ _ issue,
+    Commands.issued_check _ _ _ _ _ _ _ _ issue,copy⟩
+
+/-- Follow an actual output record back to a command issuance on the
+runtime's live input ledger, or to the synthetic field receipt waiting
+after all issued commands. The latter only selects an extant grant. -/
+theorem State.step_receipt {mode : Runtime.Mode μ} {e : HostInput μ ρ}
+    {commands : List (Cmd μ ε)} {r : Commands.Receipt μ ε}
+    (mem : r ∈ (Runtime.stepWith mode p rt e commands).2.records)
+    (made : s.receipt ctx (Runtime.stepWith mode p rt e commands).1 r = some (next,c)) :
+    let input := Runtime.receiveInput p rt e
+    let host := (Host.drain input.state).state
+    (∃ before after : Commands.State μ lim,
+      Commands.issue host.route.activation host.route.session none before r.command =
+        some (after,r.request) ∧
+      ∃ token text, r.request = .privileged token (.clipboardWrite text) ∧
+        r.command.execute lim host.route.activation = .ok (.privileged token (.clipboardWrite text)) ∧
+        r.command.check = .ok ()) ∨
+    (∃ ticket, Runtime.openPaste rt input = some ticket ∧ r = .paste ticket ∧ next = s ∧
+      s.position c.serial = some 0 ∧ ∃ q : Route.Pasting, q.ticket = ticket ∧ c.operation = .field q) := by
+  let incoming := Runtime.receiveInput p rt e
+  let w := Runtime.update mode p rt incoming commands e
+  let host := (Host.drain incoming.state).state
+  let batch := Snapshot.fold p rt.model (mode.application w.processed)
+  rcases Runtime.step_records mode p rt e commands r mem with issued | ⟨ticket,open_,rfl⟩
+  · obtain ⟨before,after,issue⟩ := (Commands.transcript host.route.activation host.route.session
+      none host.commands (commands ++ (incoming.writes ++ batch.commands))).2.2.1 r issued
+    obtain ⟨token,text,req,exe,check,_⟩ := State.issued issue made
+    exact .inl ⟨before,after,issue,token,text,req,exe,check⟩
+  · obtain ⟨same,pos,_,kind⟩ := State.field_receipt made
+    exact .inr ⟨ticket,open_,rfl,same,pos,kind⟩
+
+
+/-- Finish an adapter event against the exact route used by the runtime.
+A checked field reply enters through the normal pasted input. A registered
+callback contributes one message through the host FIFO. The adapter still
+sees ignored versus refused so only a matching answer retires its slot. -/
+def State.completeInput (s : State μ lim) (ctx : Context) (p : Program σ μ ε ρ)
+    (rt : Runtime.State σ μ lim) (serial : Nat) (terminal : Terminal) :
+    State μ lim × Completion μ lim × Option (Host.Output μ lim) :=
+  let (next,result) := s.complete (ctx.live rt) rt.dispatchHost.route serial terminal
+  let incoming := match result with
+    | .message msg => some (Host.enqueue rt.dispatchHost [msg])
+    | .paste q payload =>
+      some (Runtime.receiveInput p rt (.pasted q.ticket payload.text))
+    | .ignored | .refused | .written => none
+  (next,result,incoming)
+
+variable {incoming : Option (Host.Output μ lim)}
+
+/-- The runtime adapter always uses the terminal decision and its exact
+successor, including on ignored, malformed and revoked replies. -/
+theorem State.completeInput_exact
+    (done : s.completeInput ctx p rt serial terminal = (next,answer,incoming)) :
+    s.complete (ctx.live rt) rt.dispatchHost.route serial terminal = (next,answer) ∧
+    incoming = match (generalizing := false) answer with
+      | .message msg => some (Host.enqueue rt.dispatchHost [msg])
+      | .paste q payload => some (Runtime.receiveInput p rt (.pasted q.ticket payload.text))
+      | _ => none := by
+  unfold State.completeInput at done
+  generalize eq : s.complete _ _ _ _ = result at done
+  obtain ⟨t,out⟩ := result
+  cases done
+  exact ⟨rfl,by cases answer <;> rfl⟩
+
+/-- The ordinary callback is the one installed by the host. Its only
+contribution is the one pending message or its exact unaccepted suffix. -/
+theorem Run.runtime_message (run : Run μ lim s log) {msg : μ}
+    (done : s.completeInput ctx p rt serial terminal = (next,.message msg,incoming)) :
+    ∃ r bytes payload host, s.registered r ∧ ctx.target = r.target ∧
+      terminal = .received bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
+      msg = r.receive payload.text ∧ incoming = some host ∧
+      host.state.queue.items.toList ++ host.retry =
+        rt.dispatchHost.queue.items.toList ++ [{message := msg}] ∧
+      host.state.route = rt.dispatchHost.route ∧ Run μ lim next log := by
+  obtain ⟨completion,eq⟩ := State.completeInput_exact done
+  obtain ⟨r,bytes,payload,registered,target,term,decoded,_,message,_⟩ := run.message completion
+  exact ⟨r,bytes,payload,_,registered,target,term,decoded,message,eq,
+    Host.offer_order rt.dispatchHost [{message := msg}],rfl,run.complete completion⟩
+
+/-- A field delivery goes to exactly the live ticket's editor. Both a
+successful edit and a rejected insertion consume the ticket, preserving
+the counter from which the next paste, including a repeat, is allocated. -/
+theorem Run.runtime_paste (run : Run μ lim s log) {q : Route.Pasting} {payload : Payload lim}
+    (done : s.completeInput ctx p rt serial terminal = (next,.paste q payload,incoming)) :
+    let route := rt.dispatchHost.route
+    let edit := Route.pasted (Host.routing rt.cfg.host rt.subscriptions) route q.ticket payload.text
+    terminal = .received payload.bytes ∧ Run μ lim next log ∧
+    route.pasting = some q ∧
+    ∃ f host, route.liveField = some f ∧ f.owner = q.owner ∧ f.text.composing = false ∧
+      incoming = some host ∧ host = Runtime.receiveInput p rt (.pasted q.ticket payload.text) ∧
+      host.state.route = edit.state ∧ host.refused = edit.errors ∧
+      host.state.route.pasting = none ∧ host.state.route.tickets = route.tickets := by
+  obtain ⟨completion,eq⟩ := State.completeInput_exact done
+  obtain ⟨term,_,_,_,_,_,open_,f,live,owner,settled⟩ := run.paste completion
+  refine ⟨term,run.complete completion,open_,f,_,live,owner,settled,eq,rfl,rfl,rfl,?_⟩
+  change (Route.pasted _ rt.dispatchHost.route q.ticket payload.text).state.pasting = none ∧
+    (Route.pasted _ rt.dispatchHost.route q.ticket payload.text).state.tickets =
+      rt.dispatchHost.route.tickets
+  simp only [Route.pasted,open_,bne_self_eq_false,Bool.false_eq_true,↓reduceIte]
+  repeat' split
+  all_goals first | exact ⟨rfl,rfl⟩ | (rename_i n _ _; cases n <;> exact ⟨rfl,rfl⟩)
+
+
+/-- Use the currently installed runtime state at every adapter stall,
+submission or continuation, taking the later of both clock samples. -/
+def State.handoffInput (s : State μ lim) (ctx : Context) (rt : Runtime.State σ μ lim)
+    (c : Candidate) (attempt : Attempt) : State μ lim × Action :=
+  s.handoff (ctx.live rt) rt.dispatchHost.route c attempt
+
+/-- The previously reserved transfer and the actual submission agree
+even after backpressure. The native case uses the precise validated
+paste event from receiveInput. The installed application callback never
+replaces a live field, including one with an unfinished composition. -/
+theorem State.native_submitted {submitted : State μ lim} {later : Context}
+    {atSend : Runtime.State σ μ lim} {sent : Candidate}
+    (made : (s.receiveNative ctx p rt raw).2 = some (next,c))
+    (ok : next.handoffInput later atSend other a = (submitted,.submit sent)) :
+    let host := Runtime.receiveInput p rt (.native raw)
+    let before := rt.dispatchHost.route
+    let now := max (max later.now atSend.dispatchHost.clock.now) atSend.dispatchHost.route.activation.now
+    sent = c ∧ other = c ∧ later.target = ctx.target ∧
+    now ≤ max rt.dispatchHost.clock.now before.activation.now + lim.activationWindow ∧
+    ∃ e, host.events = [e] ∧
+      ((∃ f, ∃ ticket : Route.Pasting, before.liveField = some f ∧ f.text.composing = false ∧
+        host.reads = [ticket.ticket] ∧ host.state.route.pasting = some ticket ∧
+        ticket.owner = f.owner ∧ sent.operation = .field ticket ∧ pastePress e true) ∨
+      (before.liveField = none ∧ pastePress e false ∧ host.clips = [] ∧
+        ∃ r, s.registered r ∧ ctx.target = r.target ∧ sent.operation = .application r.id ∧
+          ctx.reads = .application)) := by
+  obtain ⟨rfl,_,check,_⟩ := State.submitted ok
+  let cfg := Host.routing rt.cfg.host rt.subscriptions
+  let before := rt.dispatchHost.route
+  let actual := Route.native cfg before rt.dispatchHost.clock.now raw
+  have source : s.native (ctx.input rt) cfg before raw = (actual,some (next,c)) :=
+    Prod.ext rfl made
+  obtain ⟨rfl,addr,time,_,e,events,field | app⟩ := State.native_bound source check
+  · obtain ⟨f,q,live,free,clips,pasting,owner,kind,press⟩ := field
+    refine ⟨rfl,rfl,addr,time,e,events,.inl ⟨f,q,live,free,?_,pasting,owner,kind,press⟩⟩
+    change (s.receiveNative ctx p rt raw).1.reads = [q.ticket]
+    unfold Host.Output.reads
+    have eq : (s.receiveNative ctx p rt raw).1.clips = actual.clips := rfl
+    rw [eq,clips]
+    rfl
+  · exact ⟨rfl,rfl,addr,time,e,events,.inr app⟩
 
 end LeanGtk.Clipboard.Permissions
