@@ -942,4 +942,175 @@ theorem parting_eq (configured : s.Configured cfg)
     exact .inr ⟨out,wire,frames,final,batch,prior,steps,installed,
       congrArg (_ ++ ·) ((installed.result configured).2.2.2 _ _ _ _ storage).1⟩
 
+/-! ## Session input and service dispatch -/
+
+/-- Before authentication the launch installs exactly the new wire session. -/
+theorem start_session {uid : UInt32} (ok : start lim cfg uid = .ok s) :
+    ∃ wire bytes, Session.start lim cfg.address uid = .ok (wire,bytes) ∧ s.SessionIs wire := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i pair eq
+  obtain ⟨wire,bytes⟩ := pair
+  cases ok
+  exact ⟨wire,bytes,eq,rfl⟩
+
+/-- The registered name visible to a pump with an open connection. -/
+theorem State.SessionIs.name {wire : Session.State lim} (h : s.SessionIs wire)
+    (live : s.closed = false) : s.uniqueName = wire.uniqueName := by
+  unfold State.SessionIs at h
+  simp [State.uniqueName,live,h]
+
+/-- One wire session, even when identified through different observations. -/
+theorem State.SessionIs.unique {a b : Session.State lim}
+    (ha : s.SessionIs a) (hb : s.SessionIs b) : a = b := Eq.trans (Eq.symm ha) hb
+
+/-- The state between the session transition and callback. Staging has been
+consumed, and the authentication prefix counts only consecutive need events. -/
+def Prepared (s : State σ α μ lim) (chunk : ByteArray) (r : Session.Step lim)
+    (t : State σ α μ lim) : Prop :=
+  let waiting := r.event matches .need
+  t = {s with
+    session := r.state
+    authPrefix := if waiting then s.authPrefix.map (· + chunk.size) else none
+    staged := .empty
+    inspect := !waiting && r.state.buffered != 0}
+
+/-- A callback can fail itself or pass its exact result to the batch serializer.
+No proposal becomes visible when serialization fails. -/
+def Callback (t : State σ α μ lim) (decision : Result (Decision σ μ))
+    (reply : ByteArray) (result : Result (Output σ α μ lim)) : Prop :=
+  match decision with
+  | .error err => result = .error err
+  | .ok d => Batch t d reply result
+
+/-- Exact service response, including the two explicit protocol failures
+and callback and size failures. No public function can run a private handler. -/
+def Response (cfg : Config σ α μ) (t : State σ α μ lim) (r : Session.Step lim)
+    (result : Result (Output σ α μ lim)) : Prop :=
+  match r.event with
+  | .need =>
+    if t.ending then
+      match r.state.eof with
+      | .error err => result = .error err
+      | .ok () =>
+        let messages := cfg.disconnected t.model
+        match lim.check .eventQueue messages.size with
+        | .error err => result = .error err
+        | .ok () => result = .ok ⟨{t with closed := true},messages⟩
+    else if t.readLimit == 0 then
+      result = .error (.protocol "D-Bus" "incomplete frame exhausted input budget")
+    else result = .ok {state := t}
+  | .authenticated _ | .ignored =>
+    match lim.check .displayReply r.send.size with
+    | .error err => result = .error err
+    | .ok () => result = .ok {state := {t with bytes := r.send}}
+  | .registered name => Callback t (cfg.startup t.model name) r.send result
+  | event =>
+    if r.state.uniqueName.isNone then result = .error (.protocol "D-Bus" "Hello failed")
+    else Callback t (cfg.receive t.model event) r.send result
+
+/-- Exact feed path including session failures. A response is produced from
+the unique wire event and reply, before any other batch can start. -/
+theorem feed_iff (installed : s.Configured cfg) {result : Result (Output σ α μ lim)} :
+    Feed s chunk result ↔ ∃ wire, s.SessionIs wire ∧
+      ((∃ err, wire.feed chunk = .error err ∧ result = .error err) ∨
+       ∃ r t, wire.feed chunk = .ok r ∧ Prepared s chunk r t ∧ Response cfg t r result) := by
+  unfold State.Configured at installed
+  subst cfg
+  simp only [Feed,feed,State.SessionIs,Prepared]
+  cases fed : s.session.feed chunk with
+  | error err =>
+    simp [fed,bind,Except.bind]
+    exact eq_comm
+  | ok r =>
+    have thrown (β : Type) (err : Error) : (throw err : Result β) = .error err := rfl
+    cases r with
+    | mk wire event reply =>
+      cases event <;> simp [fed,Response,Callback,Batch,thrown,bind,Except.bind,pure,Except.pure]
+      all_goals repeat' first | exact eq_comm | exact Iff.rfl | split
+      all_goals grind
+
+/-- The prepared state keeps configuration and model. It has consumed all
+staged input, while the session may still hold additional frames. -/
+theorem Prepared.keeps {t : State σ α μ lim} {r : Session.Step lim}
+    (h : Prepared s chunk r t) (installed : s.Configured cfg) :
+    t.Configured cfg ∧ t.model = s.model ∧ t.closed = s.closed ∧ t.SessionIs r.state ∧
+    ∀ bytes offset staged ending, s.Storage bytes offset staged ending →
+      t.Storage bytes offset .empty ending := by
+  unfold Prepared at h
+  dsimp only at h
+  rw [h]
+  exact ⟨installed,rfl,rfl,rfl,fun _ _ _ _ view => ⟨view.1,view.2.1,rfl,view.2.2.2⟩⟩
+
+/-- Events that can reach the service's receive callback. -/
+def ServiceEvent : Session.Event → Prop
+  | .need | .authenticated _ | .ignored | .registered _ => False
+  | _ => True
+
+/-- The five successful dispatch paths on a prepared pump. The service
+can supply traffic only on registration and live event callbacks. -/
+inductive Delivered (cfg : Config σ α μ) (t : State σ α μ lim)
+    (r : Session.Step lim) (out : Output σ α μ lim) : Prop where
+  | waiting : r.event = .need → ¬ t.Ending → t.readLimit ≠ 0 → out = {state := t} →
+      Delivered cfg t r out
+  | retired : r.event = .need → t.Ending → r.state.eof = .ok () →
+      lim.check .eventQueue (cfg.disconnected t.model).size = .ok () →
+      out = ⟨{t with closed := true},cfg.disconnected t.model⟩ → Delivered cfg t r out
+  | protocol : (r.event = .ignored ∨ ∃ guid, r.event = .authenticated guid) →
+      lim.check .displayReply r.send.size = .ok () →
+      out = {state := {t with bytes := r.send}} → Delivered cfg t r out
+  | startup {name : String} {d : Decision σ μ} :
+      r.event = .registered name → cfg.startup t.model name = .ok d →
+      Batch t d r.send (.ok out) → Delivered cfg t r out
+  | receive {d : Decision σ μ} : ServiceEvent r.event → r.state.uniqueName.isSome →
+      cfg.receive t.model r.event = .ok d → Batch t d r.send (.ok out) → Delivered cfg t r out
+
+private theorem Callback.success {t : State σ α μ lim} {decision : Result (Decision σ μ)}
+    (ok : Callback t decision bytes (.ok out)) :
+    ∃ d, decision = .ok d ∧ Batch t d bytes (.ok out) := by
+  unfold Callback at ok
+  split at ok <;> try contradiction
+  exact ⟨_,rfl,ok⟩
+
+/-- Successful responses select exactly the handler appropriate to the wire event. -/
+theorem Response.delivered {r : Session.Step lim} {t : State σ α μ lim}
+    (ok : Response cfg t r (.ok out)) : Delivered cfg t r out := by
+  cases r with
+  | mk wire event reply =>
+    cases event <;> simp only [Response] at ok
+    case need =>
+      split at ok
+      · rename_i endRead
+        split at ok <;> try contradiction
+        split at ok <;> try contradiction
+        exact .retired rfl endRead (by assumption) (by assumption) (Except.ok.inj ok)
+      · rename_i open_
+        split at ok <;> try contradiction
+        exact .waiting rfl open_ (by simpa using ‹¬(t.readLimit == 0) = true›) (Except.ok.inj ok)
+    case registered =>
+      obtain ⟨_,called,batch⟩ := ok.success
+      exact .startup rfl called batch
+    case ignored =>
+      split at ok <;> try contradiction
+      exact .protocol (.inl rfl) (by assumption) (Except.ok.inj ok)
+    case authenticated =>
+      split at ok <;> try contradiction
+      exact .protocol (.inr ⟨_,rfl⟩) (by assumption) (Except.ok.inj ok)
+    all_goals
+      split at ok <;> try contradiction
+      rename_i live
+      obtain ⟨_,called,batch⟩ := ok.success
+      exact .receive True.intro (by cases eq : wire.uniqueName <;> simp_all) called batch
+
+/-- Extract the original session input, its one transition and the selected
+response from an actual successful feed. -/
+theorem Feed.delivered (h : Feed s chunk (.ok out)) (installed : s.Configured cfg) :
+    ∃ wire r t, s.SessionIs wire ∧ wire.feed chunk = .ok r ∧ Prepared s chunk r t ∧
+      Delivered cfg t r out := by
+  obtain ⟨wire,prior,bad | ⟨r,t,step,prepared,response⟩⟩ := (feed_iff installed).mp h
+  · obtain ⟨_,_,eq⟩ := bad
+    contradiction
+  exact ⟨wire,r,t,prior,step,prepared,response.delivered⟩
+
 end LeanGtk.DBus.Pump

@@ -238,4 +238,83 @@ theorem State.receive_correlated {s next : State lim} {b : ByteArray} {start pos
       cases ok
       exact ⟨m,h,event.property⟩
 
+/-- The bus-assigned identity, unavailable before Hello or after retirement. -/
+def Phase.name? : Phase → Option String
+  | .live name => some name
+  | _ => none
+
+private theorem checked_phase {phase : Phase} {n : UInt32} {table : Std.TreeMap UInt32 String}
+    {s : State lim} (ok : checked lim phase n table = .ok s) : s.phase = phase := by
+  unfold checked at ok
+  repeat' first | contradiction | split at ok
+  cases ok; rfl
+
+/-- A new binary connection has no registered identity. -/
+theorem hello_phase {w : Write lim} (ok : hello lim = .ok w) : w.state.phase = .greeting := by
+  simp only [hello,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  cases ok
+  exact checked_phase (by assumption)
+
+/-- Reserving a call serial does not change the connection phase. -/
+theorem State.call_phase {s : State lim} {c : Call} {w : Write lim}
+    (ok : s.call c = .ok w) : w.state.phase = s.phase := by
+  simp only [State.call,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok; apply checked_phase; assumption
+
+/-- Method replies and signals retain the current identity. -/
+theorem State.emit_phase {s : State lim} {m : Message} {w : Write lim}
+    (ok : s.emit m = .ok w) : w.state.phase = s.phase := by
+  simp only [State.emit,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok; apply checked_phase; assumption
+
+/-- Forgetting a serial cannot replace the bus identity. -/
+theorem State.cancel_phase {s t : State lim} {serial : UInt32}
+    (ok : s.cancel serial = .ok t) : t.phase = s.phase := by
+  unfold State.cancel at ok
+  split at ok <;> try contradiction
+  exact checked_phase ok
+
+/-- Registration is the sole transition acquiring a bus name. -/
+def NameStep (s t : State lim) : Event → Prop
+  | .registered name => s.phase = .greeting ∧ t.phase = .live name
+  | _ => t.phase.name? = s.phase.name?
+
+private theorem dispatch_name {s t : State lim} {m : Message}
+    {event : {ev : Event // Correlated s m ev}} (ok : dispatch s m = .ok (t,event)) :
+    NameStep s t event.val := by
+  have thrown (β : Type) (e : Error) : (throw e : Result β) = .error e := rfl
+  by_cases closed : (s.phase == .closed) = true
+  · simp [dispatch,closed,thrown,bind,Except.bind] at ok
+  simp only [dispatch,closed,thrown,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok
+  all_goals first
+    | rfl
+    | exact congrArg Phase.name? (State.cancel_phase (by assumption))
+    | exact ⟨by simpa using ‹(s.phase == .greeting) = true›,checked_phase (by assumption)⟩
+    | change none = s.phase.name?
+      rw [eq_of_beq ‹(s.phase == .greeting) = true›]
+      rfl
+
+/-- Only a checked registration transitions to a live name. A failed
+Hello may close the connection but cannot acquire an identity. -/
+theorem State.receive_name {s t : State lim} {b : ByteArray} {start pos : Nat} {ev : Event}
+    (ok : s.receive b start = .ok (.done t ev pos)) :
+    NameStep s t ev := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i raw h
+  cases raw with
+  | need => cases ok
+  | done m pos =>
+    dsimp only at ok
+    split at ok <;> try contradiction
+    next pair hp =>
+      obtain ⟨st,event⟩ := pair
+      cases ok
+      exact dispatch_name hp
+
 end LeanGtk.DBus.Client

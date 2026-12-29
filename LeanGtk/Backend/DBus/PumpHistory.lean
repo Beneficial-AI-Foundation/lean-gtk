@@ -376,4 +376,379 @@ theorem parting_partial (configured : s.Configured cfg)
   · exact absurd empty sent
   exact ⟨out,wire,frames,final,ok,prior,trace,install,by simpa [Nat.ne_of_gt begun] using eq⟩
 
+/-! ## Registered identity and event delivery -/
+
+/-- Every supported wire send retains the bus name assigned by Hello. -/
+theorem Request.Runs.name {req : Request} {w : Session.Write lim} (ok : req.Runs wire (.ok w)) :
+    w.state.uniqueName = wire.uniqueName := by
+  cases req with
+  | call _ => exact Session.State.call_name ok
+  | resolve _ => exact Session.State.resolve_name ok
+  | signal => exact Session.State.emit_name ok
+  | subscribe r => exact Session.rule_name (add := true) (rule := r) ok
+  | unsubscribe r => exact Session.rule_name (add := false) (rule := r) ok
+
+/-- Session operations during serialization do not replace the caller. -/
+theorem Serialized.name (trace : Serialized wire reply cmds frames final) :
+    final.uniqueName = wire.uniqueName := by
+  induction trace with
+  | nil => rfl
+  | cancel ok _ ih => exact ih.trans (Session.State.cancel_name ok)
+  | expose ok _ ih => exact ih.trans (Session.State.expose_name ok)
+  | send ok _ _ ih => exact ih.trans ok.name
+
+/-- The installed model follows the proposed callback and its ordered issued
+tags. Only the actual session reply precedes the command bytes. -/
+structure Committed (cfg : Config σ α μ) (t : State σ α μ lim) (d : Decision σ μ)
+    (reply : ByteArray) (out : Output σ α μ lim) : Prop where
+  batch : Batch t d reply (.ok out)
+  configured : t.Configured cfg
+  name : out.state.uniqueName = t.uniqueName
+  live : out.state.closed = false
+  messages : out.messages = d.messages
+  issued : ∃ wire frames final, t.SessionIs wire ∧ Serialized wire reply d.commands.toList frames final ∧
+    Installed t d reply frames final out ∧ out.state.model = frameModel cfg d.model frames ∧
+    ∃ ending, out.state.Storage (frameBytes reply frames) 0 .empty ending
+
+/-- A successful batch from an open pump with no staged input is a commit. -/
+theorem Batch.committed (batch : Batch s d reply (.ok out)) (installed : s.Configured cfg)
+    (live : s.closed = false) (empty : s.Staged .empty) :
+    Committed cfg s d reply out := by
+  obtain ⟨_,wire,frames,final,start,trace,result⟩ := batch_iff.mp batch
+  obtain ⟨session,model,messages,storage⟩ := result.result installed
+  have open_ := batch.fresh.2.1.trans live
+  obtain ⟨_,_,staged,ending,view⟩ := s.storage
+  have e : staged = .empty := Eq.trans (Eq.symm view.read_side.1) empty
+  subst staged
+  exact ⟨batch,installed,(session.name open_).trans (trace.name.trans (start.name live).symm),
+    open_,messages,wire,frames,final,start,trace,result,model,ending,storage _ _ _ _ view⟩
+
+namespace History
+
+variable {uid : UInt32} {i : Input α} {chunk : ByteArray}
+
+/-- Successful steps which can dispatch wire events. A staged read cannot
+enter this relation, even if it contains one or several complete messages. -/
+def Feeding (s : State σ α μ lim) (i : Input α) (chunk : ByteArray) : Prop :=
+  s.closed = false ∧ s.write? = none ∧
+    ((i = .read chunk ∧ chunk.isEmpty = false ∧ chunk.size ≤ s.readLimit) ∨
+      (i = .pump ∧ s.more = true ∧ s.Staged chunk))
+
+/-- A turn selected for feeding has exactly the actual feed result,
+for every successful output. -/
+theorem Feeding.step_iff (h : Feeding s i chunk) :
+    step s i = .ok out ↔ Feed s chunk (.ok out) := by
+  obtain ⟨live,free,⟨rfl,data,bound⟩ | ⟨rfl,more,staged⟩⟩ := h
+  · rw [read_iff]
+    simp [live,free,data,bound]
+  · rw [pump_iff]
+    unfold State.Staged at *
+    simp [live,more,staged]
+
+/-- Service-visible effects. The registration case has no previous bus
+name. Application and receive callbacks require one and retain that name.
+Read-side EOF only retires the connection on a later completed drain. -/
+inductive Transition (cfg : Config σ α μ) (s : State σ α μ lim)
+    (i : Input α) (out : Output σ α μ lim) : Prop where
+  | silent : out.state.closed = false → out.state.uniqueName = s.uniqueName →
+      out.state.model = s.model → out.messages = #[] → Transition cfg s i out
+  | startup {chunk : ByteArray} {wire : Session.State lim} {r : Session.Step lim}
+      {t : State σ α μ lim} {name : String} {d : Decision σ μ} :
+      Feeding s i chunk → s.SessionIs wire → wire.feed chunk = .ok r →
+      Prepared s chunk r t → r.event = .registered name → r.send = .empty →
+      s.uniqueName = none → out.state.uniqueName = some name →
+      cfg.startup s.model name = .ok d → Committed cfg t d .empty out → Transition cfg s i out
+  | receive {chunk : ByteArray} {wire : Session.State lim} {r : Session.Step lim}
+      {t : State σ α μ lim} {d : Decision σ μ} :
+      Feeding s i chunk → s.SessionIs wire → wire.feed chunk = .ok r →
+      Prepared s chunk r t → ServiceEvent r.event → s.uniqueName.isSome →
+      out.state.uniqueName = s.uniqueName →
+      cfg.receive s.model r.event = .ok d → Committed cfg t d r.send out → Transition cfg s i out
+  | application {value : α} {d : Decision σ μ} :
+      i = .application value → s.uniqueName.isSome → cfg.application s.model value = .ok d →
+      Committed cfg s d .empty out → Transition cfg s i out
+  | retired {chunk : ByteArray} {wire : Session.State lim} {r : Session.Step lim} :
+      Feeding s i chunk → s.Ending → s.SessionIs wire → wire.feed chunk = .ok r →
+      r.event = .need → r.state.eof = .ok () → out.state.closed = true →
+      out.state.uniqueName = none → out.state.model = s.model →
+      out.messages = cfg.disconnected s.model → Transition cfg s i out
+
+
+private theorem service_name {r : Session.Step lim} {name : Option String}
+    (id : Session.Identity name r) (event : ServiceEvent r.event) : r.state.uniqueName = name := by
+  cases r with
+  | mk wire ev reply => cases ev <;> first | exact id | exact False.elim event
+
+private theorem protocol_name {r : Session.Step lim} {name : Option String}
+    (id : Session.Identity name r)
+    (event : r.event = .ignored ∨ ∃ guid, r.event = .authenticated guid) :
+    r.state.uniqueName = name := by
+  unfold Session.Identity at id
+  rcases event with eq | ⟨_,eq⟩ <;> rw [eq] at id <;> exact id
+
+/-- Derive the callback and its exact ordered batch from a real feed with
+an idle write cursor. Read chunks and staged drains use the same proof. -/
+theorem Feeding.transition (selected : Feeding s i chunk) (run : Reachable cfg uid s)
+    (ok : step s i = .ok out) : Transition cfg s i out := by
+  obtain ⟨wire,r,t,prior,feed,prep,action⟩ :=
+    ((selected.step_iff).mp ok).delivered run.configured
+  obtain ⟨config,model,closed,wire',storage⟩ := prep.keeps run.configured
+  obtain ⟨_,ending,idle⟩ := run.normalized.idle selected.2.1
+  have view := storage _ _ _ _ idle
+  have live := closed.trans selected.1
+  have before := prior.name selected.1
+  have after := wire'.name live
+  have identity := Session.State.feed_identity feed
+  cases action with
+  | waiting need _ _ eq =>
+    unfold Session.Identity at identity
+    rw [need] at identity
+    rw [eq]
+    exact .silent live (after.trans (identity.1.trans before.symm)) model rfl
+  | retired need ending' eof _ eq =>
+    have endingS := idle.read_side.2.mpr (view.read_side.2.mp ending')
+    rw [eq]
+    exact .retired selected endingS prior feed need eof rfl rfl model
+      (congrArg cfg.disconnected model)
+  | protocol event _ eq =>
+    rw [eq]
+    exact .silent live (after.trans ((protocol_name identity event).trans before.symm)) model rfl
+  | startup registered called batch =>
+    unfold Session.Identity at identity
+    rw [registered] at identity
+    rw [model] at called
+    rw [identity.2.2] at batch
+    have commit := batch.committed config live view.read_side.1
+    exact .startup selected prior feed prep registered identity.2.2 (before.trans identity.1)
+      (commit.name.trans (after.trans identity.2.1)) called commit
+  | receive event named called batch =>
+    have same := service_name identity event
+    rw [model] at called
+    have commit := batch.committed config live view.read_side.1
+    exact .receive selected prior feed prep event (by rw [before,← same]; exact named)
+      (commit.name.trans (after.trans (same.trans before.symm))) called commit
+
+/-- Every actual successful step is covered, including transport steps
+that must be silent with respect to the service. -/
+theorem Reachable.transition (run : Reachable cfg uid s) (ok : step s i = .ok out) :
+    Transition cfg s i out := by
+  have silent (live : s.closed = false) (quiet : Quiet s out) : Transition cfg s i out := by
+    obtain ⟨model,closed,name,msg,_⟩ := quiet.keeps
+    exact .silent (closed.trans live) name model msg
+  cases i with
+  | read chunk =>
+    obtain ⟨live,data,bound,branch⟩ := (read_iff chunk).mp ok
+    cases w : s.write? with
+    | none => exact Feeding.transition ⟨live,w,.inl ⟨rfl,data,bound⟩⟩ run ok
+    | some pair =>
+      rw [ite_eq_left (by simp [w])] at branch
+      exact silent live branch.keeps.1
+  | pump =>
+    obtain ⟨live,more,chunk,staged,_⟩ := pump_iff.mp ok
+    have free : s.write? = none := by simp [State.more] at more; exact more.1.2
+    exact Feeding.transition ⟨live,free,.inr ⟨rfl,more,staged⟩⟩ run ok
+  | written count =>
+    obtain ⟨live,_,_,_,_,w⟩ := (written_iff count).mp ok
+    exact silent live w.quiet
+  | eof =>
+    obtain ⟨live,_,h⟩ := eof_iff.mp ok
+    exact silent live h.keeps.1
+  | application value =>
+    obtain ⟨live,ready,d,call,batch⟩ := (application_iff run.configured value).mp ok
+    obtain ⟨free,_,_⟩ := run.application ok
+    simp [State.canSubmit,State.more,free,live] at ready
+    have empty : s.Staged .empty :=
+      ByteArray.size_eq_zero_iff.mp (eq_of_beq ready.1.2.1.2)
+    exact .application rfl ready.2 call (batch.committed run.configured live empty)
+
+
+/-- No successful step is possible after retirement. Any new connection
+must be separately initialized. -/
+theorem step_open (ok : step s i = .ok out) : s.closed = false := by
+  obtain ⟨_,config⟩ := s.configured
+  cases i with
+  | read _ => exact ((read_iff _).mp ok).1
+  | written _ => exact ((written_iff _).mp ok).1
+  | pump => exact (pump_iff.mp ok).1
+  | eof => exact (eof_iff.mp ok).1
+  | application _ => exact ((application_iff config _).mp ok).1
+
+/-- Startup has not run at a live but unregistered pump. The premise on
+closure distinguishes this case from a retired, previously active connection. -/
+theorem Reachable.initial (run : Reachable cfg uid s)
+    (live : s.closed = false) (none_ : s.uniqueName = none) : s.model = cfg.initial := by
+  induction run with
+  | start ok => exact (start_ok ok).2.1
+  | next prior ok ih =>
+    cases prior.transition ok with
+    | silent _ name model _ =>
+      exact model.trans (ih (step_open ok) (name.symm.trans none_))
+    | startup _ _ _ _ _ _ _ name _ _ => rw [name] at none_; contradiction
+    | receive _ _ _ _ _ named name _ _ =>
+      rw [← name,none_] at named
+      contradiction
+    | application _ named _ commit =>
+      rw [← commit.name,none_] at named
+      contradiction
+    | retired _ _ _ _ _ _ closed _ _ _ => rw [closed] at live; contradiction
+
+/-- Until retirement a registered pump keeps the very same name. A later
+step cannot register again, even with an equal name. -/
+theorem Reachable.registered_next (run : Reachable cfg uid s)
+    {name : String} (named : s.uniqueName = some name)
+    (ok : step s i = .ok out) (live : out.state.closed = false) :
+    out.state.uniqueName = some name ∧
+    ∀ chunk wire r, Feeding s i chunk → s.SessionIs wire → wire.feed chunk = .ok r →
+      ∀ n, r.event ≠ .registered n := by
+  constructor
+  · cases run.transition ok with
+    | silent _ same _ _ | receive _ _ _ _ _ _ same _ _ => exact same.trans named
+    | application _ _ _ commit => exact commit.name.trans named
+    | startup _ _ _ _ _ _ none_ _ _ _ => rw [none_] at named; contradiction
+    | retired _ _ _ _ _ _ closed _ _ _ => rw [closed] at live; contradiction
+  · intro chunk wire r selected prior fed n registered
+    have id := Session.State.feed_identity fed
+    unfold Session.Identity at id
+    rw [registered] at id
+    rw [prior.name selected.1,id.1] at named
+    contradiction
+
+/-- The only successful retirement is a staged drain after read-side EOF,
+with the session's end check successful. No new write is made by that step. -/
+theorem Reachable.retirement (run : Reachable cfg uid s)
+    (ok : step s i = .ok out) (closed : out.state.closed = true) :
+    i = .pump ∧ s.Ending ∧ s.write? = none ∧ out.state.write? = none ∧
+    out.state.uniqueName = none ∧ out.state.model = s.model ∧
+    out.messages = cfg.disconnected s.model ∧
+    ∃ chunk wire r, s.Staged chunk ∧ s.SessionIs wire ∧ wire.feed chunk = .ok r ∧
+      r.event = .need ∧ r.state.eof = .ok () := by
+  cases run.transition ok with
+  | silent live _ _ _ => rw [live] at closed; contradiction
+  | startup _ _ _ _ _ _ _ _ _ commit | receive _ _ _ _ _ _ _ _ commit
+  | application _ _ _ commit => rw [commit.live] at closed; contradiction
+  | @retired chunk wire r selected ending prior fed need eof _ name model msgs =>
+    have free := selected.2.1
+    have pump : i = .pump ∧ s.Staged chunk := by
+      rcases selected.2.2 with ⟨_,data,bound⟩ | ⟨kind,_,staged⟩
+      · unfold State.Ending at ending
+        simp [State.readLimit,ending] at bound
+        rw [bound] at data
+        contradiction
+      · exact ⟨kind,staged⟩
+    refine ⟨pump.1,ending,free,?_,name,model,msgs,chunk,wire,r,pump.2,prior,fed,need,eof⟩
+    obtain ⟨original,reply,t,originalSession,step_,prep,action⟩ :=
+      (selected.step_iff.mp ok).delivered run.configured
+    cases originalSession.unique prior
+    cases Except.ok.inj (step_.symm.trans fed)
+    obtain ⟨_,_,tLive,_,storage⟩ := prep.keeps run.configured
+    obtain ⟨_,_,view⟩ := run.normalized.idle free
+    have empty := (storage _ _ _ _ view).write
+    cases action with
+    | waiting _ _ _ eq => rw [eq]; exact empty
+    | retired _ _ _ _ eq => rw [eq]; exact empty
+    | startup _ _ batch | receive _ _ _ batch =>
+      rw [batch.fresh.2.1,tLive,selected.1] at closed
+      contradiction
+    | protocol event => rcases event with e | ⟨_,e⟩ <;> rw [need] at e <;> contradiction
+
+private theorem issued_all {P : σ → Prop} {t : State σ α μ lim}
+    (commit : Committed cfg t d reply out) (decision : P d.model)
+    (issue : ∀ model, P model → ∀ tag serial, P (cfg.issued model tag serial)) :
+    P out.state.model := by
+  obtain ⟨_,frames,_,_,_,_,model,_⟩ := commit.issued
+  rw [model]
+  have aux (xs : List (Frame lim)) (m : σ) (h : P m) : P (frameModel cfg m xs) := by
+    induction xs generalizing m with
+    | nil => exact h
+    | cons f rest ih => exact ih _ (issue _ h f.tag f.write.serial)
+  exact aux _ _ decision
+
+/-- Induct on the registered service model with the original caller name.
+The startup handler uses the configured initial model. Only successful
+application and receive decisions and their ordered issued callbacks advance
+the model. The stronger step theorem also exposes the wire transcript. -/
+theorem Reachable.registered_induction (run : Reachable cfg uid s)
+    {name : String} (named : s.uniqueName = some name) (P : σ → Prop)
+    (startup : ∀ d, cfg.startup cfg.initial name = .ok d → P d.model)
+    (issue : ∀ model, P model → ∀ tag serial, P (cfg.issued model tag serial))
+    (app : ∀ model, P model → ∀ value d, cfg.application model value = .ok d → P d.model)
+    (receive : ∀ model, P model → ∀ event d, ServiceEvent event →
+      cfg.receive model event = .ok d → P d.model) : P s.model := by
+  induction run with
+  | start ok =>
+    obtain ⟨_,_,session,prior⟩ := start_session ok
+    rw [prior.name (start_ok ok).2.2.1,Session.start_name session] at named
+    contradiction
+  | next prior ok ih =>
+    cases prior.transition ok with
+    | silent _ same model _ =>
+      rw [model]
+      exact ih (same.symm.trans named)
+    | startup _ _ _ _ _ _ none_ current called commit =>
+      cases Option.some.inj (current.symm.trans named)
+      rw [prior.initial (step_open ok) none_] at called
+      exact issued_all commit (startup _ called) issue
+    | receive _ _ _ _ event _ same called commit =>
+      exact issued_all commit (receive _ (ih (same.symm.trans named)) _ _ event called) issue
+    | application _ _ called commit =>
+      exact issued_all commit (app _ (ih (commit.name.symm.trans named)) _ _ called) issue
+    | retired _ _ _ _ _ _ _ absent _ _ => rw [absent] at named; contradiction
+
+
+/-- Exact byte provenance of newly pending writes on a session feed.
+A service-silent event can itself have protocol bytes. When the service
+also sends commands, its frames follow the protocol bytes in the same batch. -/
+theorem Feeding.bytes (selected : Feeding s i chunk) (run : Reachable cfg uid s)
+    (ok : step s i = .ok out) {bytes : ByteArray} {offset : Nat}
+    (pending : out.state.write? = some (bytes,offset)) :
+    offset = 0 ∧ ∃ wire r t, s.SessionIs wire ∧ wire.feed chunk = .ok r ∧
+      Prepared s chunk r t ∧
+      (((r.event = .ignored ∨ ∃ guid, r.event = .authenticated guid) ∧
+        bytes = r.send ∧ out.state.model = s.model ∧ out.messages = #[]) ∨
+       ∃ d frames final, Committed cfg t d r.send out ∧
+        Serialized r.state r.send d.commands.toList frames final ∧
+        bytes = frameBytes r.send frames ∧ out.state.model = frameModel cfg d.model frames ∧
+        ((∃ name, r.event = .registered name ∧ r.send = .empty ∧ s.model = cfg.initial ∧
+          cfg.startup cfg.initial name = .ok d) ∨
+          (ServiceEvent r.event ∧ cfg.receive s.model r.event = .ok d))) := by
+  obtain ⟨wire,r,t,prior,feed,prep,action⟩ :=
+    (selected.step_iff.mp ok).delivered run.configured
+  obtain ⟨config,model,closed,wire',storage⟩ := prep.keeps run.configured
+  obtain ⟨_,_,idle⟩ := run.normalized.idle selected.2.1
+  have view := storage _ _ _ _ idle
+  have live := closed.trans selected.1
+  have buffered {batch : ByteArray} {ending : Bool}
+      (written : out.state.Storage batch 0 .empty ending) : bytes = batch := by
+    rw [written.write] at pending
+    split at pending <;> cases pending
+    rfl
+  refine ⟨(run.fresh_write selected.2.1 ok pending).1,wire,r,t,prior,feed,prep,?_⟩
+  cases action with
+  | waiting _ _ _ eq | retired _ _ _ _ eq =>
+    have free : out.state.write? = none := by rw [eq]; exact view.write
+    rw [free] at pending
+    contradiction
+  | protocol event _ eq =>
+    refine .inl ⟨event,?_,by rw [eq]; exact model,by rw [eq]⟩
+    exact buffered (by rw [eq]; exact ⟨rfl,view.2⟩)
+  | startup registered called batch =>
+    have identity := Session.State.feed_identity feed
+    unfold Session.Identity at identity
+    rw [registered] at identity
+    have initial := run.initial selected.1 ((prior.name selected.1).trans identity.1)
+    rw [model,initial] at called
+    have commit := batch.committed config live view.read_side.1
+    obtain ⟨_,frames,final,start,trace,_,issued,_,written⟩ := commit.issued
+    rw [start.unique wire'] at trace
+    exact .inr ⟨_,frames,final,commit,trace,buffered written,issued,
+      .inl ⟨_,registered,identity.2.2,initial,called⟩⟩
+  | receive event _ called batch =>
+    rw [model] at called
+    have commit := batch.committed config live view.read_side.1
+    obtain ⟨_,frames,final,start,trace,_,issued,_,written⟩ := commit.issued
+    rw [start.unique wire'] at trace
+    exact .inr ⟨_,frames,final,commit,trace,buffered written,issued,.inr ⟨event,called⟩⟩
+
+end History
+
 end LeanGtk.DBus.Pump
