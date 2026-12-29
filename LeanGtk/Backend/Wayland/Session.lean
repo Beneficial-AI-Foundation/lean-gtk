@@ -3489,5 +3489,101 @@ theorem Run.passed {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t)
       rw [ite_eq_left mine] at k
       exact ⟨_,ok,k⟩
 
+private theorem external_quiet {s t : Client.State lim} {f : Wire.Frame} {x : Registry.Entry}
+    {q : Array ByteArray} (ok : s.receive f = .ok ⟨t,.external x,q⟩) : q = #[] := by
+  simp only [Client.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals try (first | contradiction | (cases ok <;> rfl))
+  all_goals
+    conv at ok => lhs; whnf
+    simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+  all_goals try (first | contradiction | (cases ok <;> rfl))
+  all_goals
+    replace ok : (if _ then _ else _) = Except.ok _ := ok
+    split at ok
+    · cases ok
+    · obtain ⟨_,_,ok⟩ := bind_ok ok
+      obtain ⟨_,_,ok⟩ := bind_ok ok
+      cases ok
+
+/-- What the seat refuses, the session refuses with the same error. The session has said before which bytes
+the frame needs, and has room for them. -/
+theorem receive_refused {s : Session lim} {title app : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    {p : Presentation.State lim} {seat : Seat.State} {why : Error} (mine : s.isInput f = true)
+    (asked : s.keymapSize f = .ok (keymap.map (·.size))) (room : s.display.size ≤ lim.displayReply)
+    (shown : s.presentation = some p) (has : s.seat = some seat)
+    (bad : seat.receive s.client (fun _ => some p.surface) f keymap s.now = .error why) :
+    s.receive title app f keymap = .error why := by
+  unfold isInput at mine
+  split at mine
+  case h_2 => cases mine
+  rename_i c x q got
+  have member : x.iface ∈ inputs := by simpa using mine
+  have same := Client.State.receive_external got rfl
+  have quiet := external_quiet got
+  dsimp only at same quiet
+  subst same quiet
+  have free : s.forClipboard f = false := by
+    cases ours : s.forClipboard f with
+    | false => rfl
+    | true => exact absurd member ((clip_foreign ours got).1 x rfl)
+  have sent : ({s with client := s.client} : Session lim).append #[] = .ok s := by
+    unfold append
+    rw [show lim.check .displayReply ((#[] : Array ByteArray).foldl (fun n b => n + b.size) s.display.size) =
+      .ok () from (Limits.check_eq_ok_iff ..).mpr room]
+    rfl
+  simp only [receive,asked,free,got,sent,bind,Except.bind,bne_self_eq_false,Bool.false_eq_true,ite_false]
+  simp only [inputs,List.mem_cons,List.not_mem_nil,or_false] at member
+  rcases member with h | h | h <;>
+    simp only [h,external,seatEvent,shown,has,bad,bind,Except.bind]
+
+/-- A frame for the seat asks for no other size of the window. -/
+theorem receive_still {s t : Session lim} {title app : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (mine : s.isInput f = true) (ok : s.receive title app f keymap = .ok t) : t.resize = s.resize := by
+  unfold isInput at mine
+  split at mine
+  case h_2 => cases mine
+  rename_i c x q got
+  have member : x.iface ∈ inputs := by simpa using mine
+  have free : s.forClipboard f = false := by
+    cases ours : s.forClipboard f with
+    | false => rfl
+    | true => exact absurd member ((clip_foreign ours got).1 x rfl)
+  simp only [receive,got,free,bind,Except.bind,Bool.false_eq_true,ite_false] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i u sent
+  rw [append_ok sent] at ok
+  obtain ⟨p,_,input,_⟩ := external_seat ok
+  obtain ⟨seat,o,w,_,_,done,last⟩ := seatEvent_ok (input member)
+  have a : w.resize = s.resize := by
+    simp only [install,bind,Except.bind] at done
+    repeat (split at done <;> try contradiction)
+    rw [append_ok done]
+  rcases last with rfl | ⟨y,_,last⟩
+  · exact a
+  · unfold adopt at last
+    rw [append_ok last]; exact a
+
+/-- A frame for the seat that needs no descriptor announces no keymap. -/
+theorem ancillary_none {s : Session lim} {f : Wire.Frame} (mine : s.isInput f = true)
+    (asked : s.ancillary f = .ok none) : s.keymapSize f = .ok none := by
+  unfold isInput at mine
+  split at mine
+  case h_2 => cases mine
+  rename_i c x q got
+  have member : x.iface ∈ inputs := by simpa using mine
+  have free : s.forClipboard f = false := by
+    cases ours : s.forClipboard f with
+    | false => rfl
+    | true => exact absurd member ((clip_foreign ours got).1 x rfl)
+  simp only [ancillary,free,bind,Except.bind,pure,Except.pure,Bool.false_eq_true,ite_false] at asked
+  split at asked <;> try contradiction
+  rename_i n size
+  rw [size]
+  cases n with
+  | none => rfl
+  | some => cases asked
+
 end Session
 end LeanGtk.Wayland

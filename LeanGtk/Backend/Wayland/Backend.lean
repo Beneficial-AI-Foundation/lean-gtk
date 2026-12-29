@@ -139,6 +139,35 @@ private def immediate (s : State σ μ ε ρ lim) :=
 def State.settled (s : State σ μ ε ρ lim) : Bool :=
   s.exit.isNone && s.held.isNone && !immediate s
 
+/-- The bytes that wait to be read, from this place on. -/
+def State.unread (s : State σ μ ε ρ lim) : ByteArray × Nat := (s.buffered,s.offset)
+
+/-- The unread bytes may hold a frame, and it is read without new input. -/
+def State.unfinished (s : State σ μ ε ρ lim) : Bool := s.inspect
+
+/-- The window has ended, with an exit code. -/
+def State.ended (s : State σ μ ε ρ lim) : Bool := s.exit.isSome
+
+/-- Samples of the pointer wait for the end of their group. -/
+def State.grouped (s : State σ μ ε ρ lim) : Bool := !s.pointerRev.isEmpty
+
+/-- These samples, in the order of the compositor. -/
+def State.samples (s : State σ μ ε ρ lim) : List Event := s.pointerRev.reverse
+
+/-- The frame that waits for its descriptor. -/
+def State.halted (s : State σ μ ε ρ lim) : Option Wire.Frame := s.held.map Prod.fst
+
+/-- The bytes that `step` looks for a frame in with this input, and the place where it looks. None if this
+step does something else. -/
+def State.incoming (s : State σ μ ε ρ lim) (input : HostInput μ ρ) : Option (ByteArray × Nat) :=
+  if s.exit.isSome || s.held.isSome then none
+  else if immediate s then
+    if input matches .pump && s.next.isNone && s.confirmation.isNone && s.pending.isEmpty then some s.unread
+    else none
+  else match input with
+    | .display b => if s.buffered.size + b.size ≤ lim.displayReply then some (s.buffered ++ b,s.offset) else none
+    | _ => none
+
 /-- The approved user actions, at the time of the runtime's clock. -/
 def State.ledger (s : State σ μ ε ρ lim) : Option Activation.State :=
   s.runtime.map fun rt => rt.host.route.activation.tick lim rt.host.clock.now
@@ -4130,5 +4159,420 @@ theorem Served.claims_display {host : HostOutput μ ε} {u : Session lim}
   exact (fine.whole c m).append more
 
 end History
+
+/-! ## From the bytes to the session (Plan.md §4.10 B-1, review/PLAN.md §8b) -/
+
+/-- The frame comes from a pointer that is not destroyed. Only such a frame goes on with a group. -/
+def pointing (s : Session lim) (f : Wire.Frame) : Bool :=
+  (s.client.registry.lookup f.objectId).any fun x => x.iface == "wl_pointer" && !x.retired
+
+/-- A step that reads bytes is before the end of the window, and no frame waits for a descriptor. -/
+theorem incoming_free {s : State σ μ ε ρ lim} {input : HostInput μ ρ} {x : ByteArray × Nat}
+    (inc : s.incoming input = some x) : s.ended = false ∧ s.halted = none := by
+  unfold State.incoming at inc
+  split at inc
+  · cases inc
+  · rename_i h
+    simp only [Bool.or_eq_true,not_or,Bool.not_eq_true] at h
+    exact ⟨h.1,by simpa [State.halted] using h.2⟩
+
+private theorem step_inspect {s : State σ μ ε ρ lim} {input : HostInput μ ρ} {b : ByteArray} {k : Nat}
+    (inc : s.incoming input = some (b,k)) :
+    step s input = inspect {s with session := s.session.clear,refused := [],buffered := b,offset := k} := by
+  unfold State.incoming at inc
+  split at inc
+  · cases inc
+  rename_i live
+  simp only [Bool.or_eq_true,not_or,Bool.not_eq_true] at live
+  unfold step
+  simp only [live.1,live.2,Bool.false_eq_true,ite_false]
+  split at inc
+  · rename_i busy
+    split at inc <;> try contradiction
+    rename_i pumped
+    split at inc <;> try contradiction
+    rename_i pump
+    injection inc with inc
+    have e1 : s.buffered = b := congrArg Prod.fst inc
+    have e2 : s.offset = k := congrArg Prod.snd inc
+    subst e1 e2
+    simp only [Bool.and_eq_true,Option.isNone_iff_eq_none,List.isEmpty_iff] at pump
+    obtain ⟨⟨⟨_,n⟩,c⟩,e⟩ := pump
+    have busy : immediate {s with session := s.session.clear,refused := []} = true := busy
+    rw [ite_eq_left busy]
+    simp only [proceed,n,c,e,List.isEmpty_nil,Bool.not_true,Bool.false_eq_true,ite_false]
+  · rename_i free
+    have free : ¬ immediate {s with session := s.session.clear,refused := []} = true := free
+    split at inc <;> try contradiction
+    split at inc <;> cases inc
+    rename_i fits
+    have room : lim.check .displayReply (s.buffered.size + _) = .ok () := (Limits.check_eq_ok_iff ..).mpr fits
+    simp only [free,accept,State.timed,room,bind,Except.bind]
+    rfl
+
+private theorem yield_rest {s t : State σ μ ε ρ lim} {outputs : Array (HostOutput μ ε)} {out : Output μ ε}
+    (ok : yieldTurn s outputs = .ok (t,out)) : t.unread = s.unread ∧ t.unfinished = s.unfinished ∧
+      t.grouped = s.grouped ∧ t.halted = s.halted ∧ t.descriptor = s.descriptor ∧ t.cfg = s.cfg ∧
+      out.outputs = outputs := by
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩)
+
+private theorem commit_rest {s t : State σ μ ε ρ lim} {result : Runtime.State σ μ lim × HostOutput μ ε}
+    {out : Output μ ε} (ok : commit s result = .ok (t,out)) : t.unread = s.unread ∧
+      t.unfinished = s.unfinished ∧ t.grouped = s.grouped ∧ t.halted = s.halted := by
+  obtain ⟨rt,host⟩ := result
+  simp only [commit,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := yield_rest ok; exact ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1⟩)
+
+private theorem deliver_rest {s t : State σ μ ε ρ lim} {out : Output μ ε} (ok : deliver s = .ok (t,out)) :
+    t.unread = s.unread ∧ t.unfinished = s.unfinished ∧ t.grouped = s.grouped ∧ t.halted = s.halted := by
+  simp only [deliver,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (have h := commit_rest ok; exact h)
+
+private theorem resize_rest {s t : State σ μ ε ρ lim} {out : Output μ ε} (ok : resize s = .ok (t,out)) :
+    t.unread = s.unread ∧ t.halted = s.halted := by
+  simp only [resize,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_rest ok; exact ⟨h.1,h.2.2.2⟩)
+    | (have h := yield_rest ok; exact ⟨h.1,h.2.2.2.1⟩)
+
+private theorem receive_rest {s t : State σ μ ε ρ lim} {f : Wire.Frame} {b : Option ByteArray}
+    {out : Output μ ε} (ok : receive s f b = .ok (t,out)) : t.unread = s.unread ∧ t.halted = s.halted := by
+  simp only [receive,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := yield_rest ok; exact ⟨h.1,h.2.2.2.1⟩)
+    | (have h := resize_rest ok; exact h)
+    | (have h := deliver_rest ok; exact ⟨h.1,h.2.2.2⟩)
+
+/-- The first step of a connection reads the first bytes from their beginning. -/
+theorem start_incoming {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
+    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now = .ok (s,out)) (b : ByteArray)
+    (fits : b.size ≤ lim.displayReply) : s.incoming (.display b) = some (b,0) := by
+  simp only [start,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals try contradiction
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; simp_all [State.incoming,immediate])
+
+/-- Bytes that arrive while nothing is left to do come behind the unread ones. -/
+theorem settled_incoming {s : State σ μ ε ρ lim} (idle : s.settled = true) (b : ByteArray)
+    (fits : s.unread.1.size + b.size ≤ lim.displayReply) :
+    s.incoming (.display b) = some (s.unread.1 ++ b,s.unread.2) := by
+  simp only [State.settled,Bool.and_eq_true,Option.isNone_iff_eq_none,Bool.not_eq_true'] at idle
+  have fits : s.buffered.size + b.size ≤ lim.displayReply := fits
+  simp [State.incoming,State.unread,idle,fits]
+
+/-- Work that is left from earlier frames keeps the unread bytes as they are. -/
+theorem pump_waits {s t : State σ μ ε ρ lim} {out : Output μ ε} (busy : s.unfinished = true)
+    (inc : s.incoming (.pump : HostInput μ ρ) = none) (ok : step s .pump = .ok (t,out)) :
+    t.unread = s.unread ∧ t.unfinished = true := by
+  have busy : s.inspect = true := busy
+  unfold step at ok
+  split at ok <;> try contradiction
+  rename_i live
+  dsimp only at ok
+  split at ok
+  · split at ok <;> contradiction
+  rename_i free
+  have now_ : immediate {s with session := s.session.clear,refused := []} = true := by simp [immediate,busy]
+  have now' : immediate s = true := now_
+  rw [ite_eq_left now_] at ok
+  simp only [State.incoming,now',ite_true] at inc
+  simp only [proceed,bind,Except.bind] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    have h := commit_rest ok
+    exact ⟨h.1,h.2.1.trans busy⟩
+  split at ok
+  · repeat' split at ok
+    all_goals first
+      | contradiction
+      | (have h := commit_rest ok; exact ⟨h.1,h.2.1.trans busy⟩)
+  split at ok
+  · have h := deliver_rest ok
+    exact ⟨h.1,h.2.1.trans busy⟩
+  · rename_i _ n _ c e
+    refine absurd inc ?_
+    have n : s.next = none := Option.eq_none_iff_forall_not_mem.mpr fun _ m => n _ m
+    have c : s.confirmation = none := Option.eq_none_iff_forall_not_mem.mpr fun _ m => c _ m
+    have e : s.pending.isEmpty = true := by simpa using e
+    simp only [Bool.not_eq_true,Option.isSome_eq_false_iff,Option.isNone_iff_eq_none] at live free
+    simp [n,c,e,live,free]
+
+/-- What a step does with the bytes that it reads.
+
+* Bytes that are no frame are an error. A frame that is not complete changes nothing else, and its bytes stay.
+* If samples of the pointer wait and the frame is not from a live pointer, these samples go first. The frame
+  stays unread and has no part in this step.
+* Otherwise the session gets this very frame. What it needs is asked first. If the session refuses, that
+  error is the result. A frame that needs a descriptor waits for it, and nothing has happened yet. -/
+theorem step_reads {s : State σ μ ε ρ lim} {input : HostInput μ ρ} {b : ByteArray} {k : Nat}
+    (inc : s.incoming input = some (b,k)) :
+    let c := s.session.clear
+    match Wire.Frame.scan lim s.cfg.endian b k with
+    | .error why => step s input = .error why
+    | .ok (.need _) => ∀ t out, step s input = .ok (t,out) →
+        t.unread = (b.extract k b.size,0) ∧ t.unfinished = false ∧ out.outputs = #[]
+    | .ok (.done f stop) =>
+      let rest := if stop < b.size then (b,stop) else ({},0)
+      if s.grouped = true ∧ pointing c f = false then
+        ∀ t out, step s input = .ok (t,out) →
+          t.unread = (b,k) ∧ t.unfinished = true ∧ t.grouped = false ∧ t.halted = none ∧ Answered c t out
+      else match c.ancillary f with
+        | .error why => step s input = .error why
+        | .ok (some what) => ∀ t out, step s input = .ok (t,out) →
+            t.halted = some f ∧ t.descriptor = some what ∧ t.unread = rest ∧ out.outputs = #[] ∧
+            t.grouped = s.grouped
+        | .ok none => match c.receive s.cfg.title s.cfg.appId f none with
+          | .error why => step s input = .error why
+          | .ok u => ∀ t out, step s input = .ok (t,out) →
+              t.unread = rest ∧ t.halted = none ∧ Answered u t out := by
+  have none_ : s.held = none := by
+    unfold State.incoming at inc
+    split at inc
+    · cases inc
+    · rename_i h; simp at h; exact h.2
+  rw [step_inspect inc]
+  dsimp only
+  cases got : Wire.Frame.scan lim s.cfg.endian b k with
+  | error why => simp only [inspect,got,bind,Except.bind]
+  | ok res =>
+  cases res with
+  | need n =>
+    intro t out ok
+    simp only [inspect,got,bind,Except.bind] at ok
+    have h := yield_rest ok
+    refine ⟨h.1.trans ?_,h.2.1,h.2.2.2.2.2.2⟩
+    unfold State.unread
+    dsimp only
+    split
+    · rename_i z
+      rw [show k = 0 by simpa using z,ByteArray.extract_zero_size]
+    · rfl
+  | done f stop =>
+  dsimp only
+  have same : ((s.session.clear.client.registry.lookup f.objectId).any
+      fun x => x.iface == "wl_pointer" && !x.retired) = pointing s.session.clear f := rfl
+  split
+  · rename_i waits
+    intro t out ok
+    have go : (!s.pointerRev.isEmpty && !pointing s.session.clear f) = true := by
+      rw [waits.2]; exact (Bool.and_true _).trans waits.1
+    simp only [inspect,got,bind,Except.bind,same,go,ite_true] at ok
+    have h := deliver_rest ok
+    have a := deliver_answered ok
+    exact ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.trans (congrArg _ none_),a⟩
+  · rename_i free
+    have go : (!s.pointerRev.isEmpty && !pointing s.session.clear f) = false := by
+      cases x : pointing s.session.clear f with
+      | true => simp
+      | false =>
+        have : s.grouped = false := by
+          cases g : s.grouped with
+          | false => rfl
+          | true => exact absurd ⟨g,x⟩ free
+        exact (Bool.and_true _).trans this
+    simp only [inspect,got,bind,Except.bind,same,go,Bool.false_eq_true,ite_false]
+    cases asked : s.session.clear.ancillary f with
+    | error why => rfl
+    | ok what =>
+    cases what with
+    | some what =>
+      intro t out ok
+      have h := yield_rest ok
+      refine ⟨h.2.2.2.1.trans rfl,h.2.2.2.2.1.trans rfl,h.1.trans ?_,h.2.2.2.2.2.2,h.2.2.1.trans ?_⟩
+      · split <;> rfl
+      · split <;> rfl
+    | none =>
+      dsimp only
+      cases took : s.session.clear.receive s.cfg.title s.cfg.appId f none with
+      | error why =>
+        dsimp only
+        unfold receive
+        split <;> simp only [took,bind,Except.bind]
+      | ok u =>
+        intro t out ok
+        obtain ⟨v,took',a⟩ := receive_turn ok
+        have eq : v = u := by
+          split at took' <;> (rw [took] at took'; cases took'; rfl)
+        subst eq
+        have h := receive_rest ok
+        refine ⟨h.1.trans ?_,h.2.trans ?_,a⟩
+        · split <;> rfl
+        · split <;> exact congrArg _ none_
+
+private theorem yield_works {s : State σ μ ε ρ lim} {v : Session lim} (linked : s.connected = true)
+    (going : s.exit = none) (sent : s.session.flush = .ok v)
+    (shown : s.held = none → ∃ w, v.showPointer = .ok w) :
+    ∃ t out, yieldTurn s = .ok (t,out) ∧ t.samples = s.samples ∧ t.halted = s.halted := by
+  have linked : s.disconnected = false := by simpa [State.connected] using linked
+  simp only [yieldTurn,linked,going,sent,bind,Except.bind,pure,Except.pure,Option.isNone_none,
+    Option.isSome_none,Bool.true_and,Bool.false_eq_true,ite_false]
+  by_cases idle : (!(s.held.isNone && immediate s) && true && s.held.isNone) = true
+  · have free : s.held = none := by
+      simp only [Bool.and_eq_true,Option.isNone_iff_eq_none] at idle; exact idle.2
+    obtain ⟨w,shown⟩ := shown free
+    simp only [idle,ite_true,shown]
+    exact ⟨_,_,rfl,rfl,rfl⟩
+  · simp only [Bool.not_eq_true] at idle
+    simp only [idle,Bool.false_eq_true,ite_false]
+    exact ⟨_,_,rfl,rfl,rfl⟩
+
+/-- The program runs, and what this frame did is only kept: a sample of the pointer that has a place in its
+group, or no event at all, while no group waits. The other frames go on to the program in the same turn. -/
+def State.Kept (s : State σ μ ε ρ lim) (f : Wire.Frame) (u : Session lim) : Prop :=
+  s.connected = true ∧ s.ended = false ∧ s.runtime.isSome ∧ u.resize = false ∧
+  (pointing s.session f = true ∧ f.opcode ≠ 5 ∧ s.samples.length + u.events.length ≤ lim.eventQueue ∨
+    (pointing s.session f = false ∨ f.opcode = 5) ∧ s.grouped = false ∧ u.events = [])
+
+/-- What waits to be sent after the frame can be sent: an image and the shape of the pointer. -/
+def Sendable (u : Session lim) : Prop := ∃ v w, u.flush = .ok v ∧ v.showPointer = .ok w
+
+private theorem receive_works {s : State σ μ ε ρ lim} {f : Wire.Frame} {b : Option ByteArray}
+    {u : Session lim} (took : s.session.receive s.cfg.title s.cfg.appId f b = .ok u)
+    (kept : s.Kept f u) (sent : Sendable u) :
+    ∃ t out, receive s f b = .ok (t,out) ∧ t.samples = s.samples ++ u.events ∧ t.halted = s.halted := by
+  obtain ⟨linked,going,alive,still,calm⟩ := kept
+  have going : s.exit = none := by simpa [State.ended] using going
+  obtain ⟨v,w,sent,shown⟩ := sent
+  have same : ((s.session.client.registry.lookup f.objectId).any
+      fun x => !x.retired && x.iface == "wl_pointer") = pointing s.session f := by
+    unfold pointing
+    congr 1; funext x; exact Bool.and_comm ..
+  have alive : s.runtime.isNone = false := by cases h : s.runtime <;> simp_all
+  simp only [receive,took,alive,same,still,bind,Except.bind,Bool.false_and,Bool.false_eq_true,ite_false]
+  rcases calm with ⟨p,o,room⟩ | ⟨p,g,quiet⟩
+  · have room : lim.check .eventQueue (s.pointerRev.length + u.events.length) = .ok () := by
+      refine (Limits.check_eq_ok_iff ..).mpr ?_
+      have room : s.samples.length + u.events.length ≤ lim.eventQueue := room
+      rw [State.samples,List.length_reverse] at room
+      exact room
+    rw [ite_eq_left (by simp [p,o])]
+    simp only [room]
+    obtain ⟨t,out,ok,a,b⟩ := yield_works
+      (s := {s with session := u,pointerRev := u.events.reverseAux s.pointerRev}) linked going sent fun _ => ⟨w,shown⟩
+    exact ⟨t,out,ok,a.trans (by simp [State.samples]),b⟩
+  · rw [ite_eq_right (by rcases p with p | p <;> simp [p])]
+    have empty : s.pointerRev = [] := by simpa [State.grouped] using g
+    simp only [empty,quiet,List.reverseAux_nil,List.isEmpty_nil,Bool.not_true,Bool.false_eq_true,ite_false]
+    obtain ⟨t,out,ok,a,b⟩ := yield_works
+      (s := {s with session := u,pending := [],pointerRev := []}) linked going sent fun _ => ⟨w,shown⟩
+    exact ⟨t,out,ok,a.trans (by simp [State.samples,empty]),b⟩
+
+/-- A frame that the session accepts is accepted by the step, and its samples join the group. -/
+theorem step_accepts {s : State σ μ ε ρ lim} {input : HostInput μ ρ} {b : ByteArray} {k stop : Nat}
+    {f : Wire.Frame} {u : Session lim} (inc : s.incoming input = some (b,k))
+    (got : Wire.Frame.scan lim s.cfg.endian b k = .ok (.done f stop))
+    (free : s.grouped = false ∨ pointing s.session.clear f = true)
+    (asked : s.session.clear.ancillary f = .ok none)
+    (took : s.session.clear.receive s.cfg.title s.cfg.appId f none = .ok u)
+    (kept : s.Kept f u) (sent : Sendable u) :
+    ∃ t out, step s input = .ok (t,out) ∧ t.samples = s.samples ++ u.events ∧ t.halted = s.halted := by
+  have go : (!s.pointerRev.isEmpty && !pointing s.session.clear f) = false := by
+    rcases free with g | p
+    · have g : (!s.pointerRev.isEmpty) = false := g
+      simp [g]
+    · simp [p]
+  have same : ((s.session.clear.client.registry.lookup f.objectId).any
+      fun x => x.iface == "wl_pointer" && !x.retired) = pointing s.session.clear f := rfl
+  rw [step_inspect inc]
+  simp only [inspect,got,bind,Except.bind,same,go,Bool.false_eq_true,ite_false,asked]
+  split
+  · exact receive_works took kept sent
+  · exact receive_works took kept sent
+
+/-- A frame that needs a descriptor is kept until it comes. -/
+theorem step_halts {s : State σ μ ε ρ lim} {input : HostInput μ ρ} {b : ByteArray} {k stop : Nat}
+    {f : Wire.Frame} {what : Ancillary lim} {v : Session lim} (inc : s.incoming input = some (b,k))
+    (got : Wire.Frame.scan lim s.cfg.endian b k = .ok (.done f stop))
+    (free : s.grouped = false ∨ pointing s.session.clear f = true)
+    (asked : s.session.clear.ancillary f = .ok (some what)) (linked : s.connected = true)
+    (sent : s.session.clear.flush = .ok v) :
+    ∃ t out, step s input = .ok (t,out) ∧ t.halted = some f ∧ t.descriptor = some what := by
+  have going : s.exit = none := by
+    unfold State.incoming at inc
+    split at inc
+    · cases inc
+    · rename_i h; simp at h; exact h.1
+  have go : ¬ (s.grouped = true ∧ pointing s.session.clear f = false) := by
+    rintro ⟨a,b⟩; rcases free with g | p <;> simp_all
+  have go' : (!s.pointerRev.isEmpty && !pointing s.session.clear f) = false := by
+    rcases free with g | p
+    · have g : (!s.pointerRev.isEmpty) = false := g
+      simp [g]
+    · simp [p]
+  have same : ((s.session.clear.client.registry.lookup f.objectId).any
+      fun x => x.iface == "wl_pointer" && !x.retired) = pointing s.session.clear f := rfl
+  have works : ∃ t out, step s input = .ok (t,out) := by
+    rw [step_inspect inc]
+    simp only [inspect,got,bind,Except.bind,same,go',Bool.false_eq_true,ite_false,asked]
+    split
+    · obtain ⟨t,out,ok,_⟩ := yield_works (s := {s with
+        session := s.session.clear,refused := [],buffered := b,offset := stop,inspect := true
+        held := some (f,what)}) linked going sent fun h => by cases h
+      exact ⟨t,out,ok⟩
+    · obtain ⟨t,out,ok,_⟩ := yield_works (s := {s with
+        session := s.session.clear,refused := [],buffered := {},offset := 0,inspect := false
+        held := some (f,what)}) linked going sent fun h => by cases h
+      exact ⟨t,out,ok⟩
+  obtain ⟨t,out,ok⟩ := works
+  have r := step_reads inc
+  dsimp only at r
+  rw [got] at r
+  dsimp only at r
+  rw [ite_eq_right go,asked] at r
+  exact ⟨t,out,ok,(r t out ok).1,(r t out ok).2.1⟩
+
+/-- The bytes of a keymap go to the session with the very frame that waits for them. If it refuses, that
+error is the result. A wrong number of bytes is an error, too. -/
+theorem keymap_reads {s : State σ μ ε ρ lim} {f : Wire.Frame} {n : Nat} (b : ByteArray)
+    (waits : s.halted = some f) (what : s.descriptor = some (.keymap n)) :
+    (b.size ≠ n → ∃ why, keymap s b = .error why) ∧
+    (b.size = n → match s.session.clear.receive s.cfg.title s.cfg.appId f (some b) with
+      | .error why => keymap s b = .error why
+      | .ok u => (∀ t out, keymap s b = .ok (t,out) →
+            t.unread = s.unread ∧ t.halted = none ∧ Answered u t out) ∧
+          ({s with session := s.session.clear}.Kept f u → Sendable u → ∃ t out, keymap s b = .ok (t,out))) := by
+  have held : s.held = some (f,.keymap n) := by
+    unfold State.halted at waits; unfold State.descriptor at what
+    cases h : s.held with
+    | none => rw [h] at waits; cases waits
+    | some x =>
+      obtain ⟨g,d⟩ := x
+      rw [h] at waits what
+      cases waits; cases what; rfl
+  constructor
+  · intro ne
+    simp only [keymap,held,bind,Except.bind]
+    rw [ite_eq_left (by simpa using ne)]
+    exact ⟨_,rfl⟩
+  · intro eq
+    have all : keymap s b = receive {s with session := s.session.clear,refused := [],held := none} f (some b) := by
+      simp only [keymap,held,bind,Except.bind]
+      rw [ite_eq_right (by simp [eq])]
+    rw [all]
+    cases took : s.session.clear.receive s.cfg.title s.cfg.appId f (some b) with
+    | error why => simp only [receive,took,bind,Except.bind]
+    | ok u =>
+      refine ⟨fun t out ok => ?_,fun kept sent => ?_⟩
+      · obtain ⟨v,took',a⟩ := receive_turn ok
+        have eq : v = u := by rw [took] at took'; cases took'; rfl
+        subst eq
+        exact ⟨(receive_rest ok).1,(receive_rest ok).2,a⟩
+      · obtain ⟨t,out,ok,_⟩ := receive_works (s := {s with session := s.session.clear,refused := [],held := none})
+          took kept sent
+        exact ⟨t,out,ok⟩
 
 end LeanGtk.Wayland.Backend

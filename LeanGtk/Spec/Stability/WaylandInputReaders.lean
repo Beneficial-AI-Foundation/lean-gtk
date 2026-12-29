@@ -192,7 +192,7 @@ B-1, B-6. What the callers of the seat do with a frame.
   closed the window after it at most. In this history the seat accepted every frame that was for it.
 * If the backend refuses, that error is the result of the callback of the loop. There is no next state.
 
-It does not say which bytes of the stream a turn of the backend reads, because they are private there. -/
+`seat_stream_read` says which bytes of the stream a step reads. -/
 def seat_frame_passed : Prop :=
   (∀ {lim : Limits} (s : Session lim) (title app : String) (f : Wire.Frame) (payload : Option ByteArray),
     (∀ t, s.receive title app f payload = .ok t →
@@ -209,5 +209,114 @@ def seat_frame_passed : Prop :=
   ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (s : Loop.State σ μ ε ρ τ δ lim) (op : Backend.History.Call μ ρ)
     (outcome : Result (Loop.State σ μ ε ρ τ δ lim)) (why : Error),
     Loop.Callback s op outcome → op.invoke s.program = .error why → outcome = .error why
+
+/-- PRIMARY SPEC
+B-1, B-6. The way from the bytes of the compositor to the session.
+
+* The first bytes of a connection are read from their beginning. Later ones come behind the unread ones, and
+  work that is left from earlier frames does not touch the unread bytes.
+* If a step reads bytes (`Backend.State.incoming`) and they are no frame, that is its error. If the frame is
+  not complete, the bytes stay, and the program gets nothing.
+* If a group of pointer samples waits and the frame is not from a live pointer, the samples go to the program
+  first. The frame stays unread, and the session takes no frame in this step. A later step reads it.
+* Otherwise the session is asked about exactly this frame. If the frame needs a descriptor, it waits, and the
+  program gets nothing. If not, the session gets it. An error of the session is the error of the step. If the
+  session accepts, only what comes after the frame is unread.
+
+An error has no next state and no output. So a refused frame leaves nothing behind. -/
+def seat_stream_read : Prop :=
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (now : Instant) (s : Backend.State σ μ ε ρ lim) (out : Backend.Output μ ε)
+    (b : ByteArray), Backend.start p cfg mode now = .ok (s,out) → b.size ≤ lim.displayReply →
+    s.incoming (.display b) = some (b,0)) ∧
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (s : Backend.State σ μ ε ρ lim) (b : ByteArray), s.settled = true →
+    s.unread.1.size + b.size ≤ lim.displayReply → s.incoming (.display b) = some (s.unread.1 ++ b,s.unread.2)) ∧
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (s t : Backend.State σ μ ε ρ lim) (out : Backend.Output μ ε),
+    s.unfinished = true → s.incoming .pump = none → Backend.step s .pump = .ok (t,out) →
+    t.unread = s.unread ∧ t.unfinished = true) ∧
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (s : Backend.State σ μ ε ρ lim) (input : HostInput μ ρ) (b : ByteArray)
+    (k : Nat), s.incoming input = some (b,k) →
+    let c := s.session.clear
+    match Wire.Frame.scan lim s.cfg.endian b k with
+    | .error why => Backend.step s input = .error why
+    | .ok (.need _) => ∀ t out, Backend.step s input = .ok (t,out) →
+        t.unread = (b.extract k b.size,0) ∧ t.unfinished = false ∧ out.outputs = #[]
+    | .ok (.done f stop) =>
+      let rest := if stop < b.size then (b,stop) else ({},0)
+      if s.grouped = true ∧ Backend.pointing c f = false then
+        ∀ t out, Backend.step s input = .ok (t,out) → t.unread = (b,k) ∧ t.unfinished = true ∧
+          t.grouped = false ∧ t.halted = none ∧ Backend.Answered c t out
+      else match c.ancillary f with
+        | .error why => Backend.step s input = .error why
+        | .ok (some what) => ∀ t out, Backend.step s input = .ok (t,out) →
+            t.halted = some f ∧ t.descriptor = some what ∧ t.unread = rest ∧ out.outputs = #[] ∧
+            t.grouped = s.grouped
+        | .ok none => match c.receive s.cfg.title s.cfg.appId f none with
+          | .error why => Backend.step s input = .error why
+          | .ok u => ∀ t out, Backend.step s input = .ok (t,out) →
+              t.unread = rest ∧ t.halted = none ∧ Backend.Answered u t out
+
+/-- PRIMARY SPEC
+B-1, B-6. A frame that the seat refuses ends the run with the seat's own error. Take a frame for the seat.
+
+* The step reads it from the bytes of the compositor, no other group of samples has to go first, and it needs
+  no descriptor. If `Seat.State.receive` refuses it, `Backend.step` gives the same error, and so does the
+  callback of the loop.
+* Or it is a keymap that waits for its bytes. If the seat refuses it with these bytes, `Backend.keymap` gives
+  the same error, and so does the callback of the loop. A wrong number of bytes is an error, too.
+
+There is no next state then and no output, so no event of the frame reaches the program. -/
+def seat_stream_refused : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (l : Loop.State σ μ ε ρ τ δ lim),
+    let s := l.program
+    let c := s.session.clear
+    (∀ (input : HostInput μ ρ) (b : ByteArray) (k stop : Nat) (f : Wire.Frame) (p : Presentation.State lim)
+      (seat : Seat.State) (why : Error), s.incoming input = some (b,k) →
+      Wire.Frame.scan lim s.cfg.endian b k = .ok (.done f stop) →
+      (s.grouped = false ∨ Backend.pointing c f = true) → c.isInput f = true → c.ancillary f = .ok none →
+      c.presentation = some p → c.seat = some seat →
+      seat.receive c.client (fun _ => some p.surface) f none c.now = .error why →
+      Backend.step s input = .error why ∧
+        ∀ outcome, Loop.Callback l (.step input) outcome → outcome = .error why) ∧
+    ∀ (b : ByteArray) (n : Nat) (f : Wire.Frame), s.halted = some f → s.descriptor = some (.keymap n) →
+      (b.size ≠ n → ∃ why, Backend.keymap s b = .error why ∧
+        ∀ outcome, Loop.Callback l (.keymap b) outcome → outcome = .error why) ∧
+      ∀ (p : Presentation.State lim) (seat : Seat.State) (why : Error), b.size = n → c.isInput f = true →
+        c.keymapSize f = .ok (some n) → c.presentation = some p → c.seat = some seat →
+        seat.receive c.client (fun _ => some p.surface) f (some b) c.now = .error why →
+        Backend.keymap s b = .error why ∧
+          ∀ outcome, Loop.Callback l (.keymap b) outcome → outcome = .error why
+
+/-- PRIMARY SPEC
+B-1, B-6. The step accepts the frames of the seat that it should. Take a connected window whose program runs.
+The step reads a frame for the seat from the bytes, and no other group of samples has to go first.
+
+* The session accepts it, and it is a sample of the pointer that has a place in its group, or it gives the
+  window no event while no group waits. What waits to be sent then can be sent. So the step succeeds, and the
+  new samples stand behind the earlier ones.
+* The frame needs a descriptor, and what waits can be sent. So the step succeeds and the frame waits. When
+  the announced number of bytes comes, the session accepts the frame with them and no group waits, then
+  `Backend.keymap` succeeds.
+
+For frames that go on to the program in the same step, success also depends on the program's own turn. That
+is not said here. -/
+def seat_stream_accepted : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (s : Backend.State σ μ ε ρ lim),
+    let c := s.session.clear
+    s.connected = true →
+    (∀ (input : HostInput μ ρ) (b : ByteArray) (k stop : Nat) (f : Wire.Frame),
+      s.incoming input = some (b,k) → Wire.Frame.scan lim s.cfg.endian b k = .ok (.done f stop) →
+      (s.grouped = false ∨ Backend.pointing c f = true) →
+      (∀ u, s.runtime.isSome → c.isInput f = true → c.ancillary f = .ok none →
+        c.receive s.cfg.title s.cfg.appId f none = .ok u → Backend.Sendable u →
+        (Backend.pointing c f = true ∧ f.opcode ≠ 5 ∧ s.samples.length + u.events.length ≤ lim.eventQueue ∨
+          (Backend.pointing c f = false ∨ f.opcode = 5) ∧ s.grouped = false ∧ u.events = []) →
+        ∃ t out, Backend.step s input = .ok (t,out) ∧ t.samples = s.samples ++ u.events ∧ t.halted = none) ∧
+      ∀ what v, c.ancillary f = .ok (some what) → c.flush = .ok v →
+        ∃ t out, Backend.step s input = .ok (t,out) ∧ t.halted = some f ∧ t.descriptor = some what) ∧
+    ∀ (b : ByteArray) (f : Wire.Frame) (u : Session lim), s.ended = false → s.runtime.isSome →
+      s.halted = some f → s.descriptor = some (.keymap b.size) → s.grouped = false → c.isInput f = true →
+      c.receive s.cfg.title s.cfg.appId f (some b) = .ok u → Backend.Sendable u →
+      ∃ t out, Backend.keymap s b = .ok (t,out)
 
 end LeanGtk.Spec
