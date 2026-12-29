@@ -278,4 +278,194 @@ theorem serviceResult_consumed (reply : Result (ServiceReply (s.work x out r t))
     (Loop.State.serviceStep_consumed scheduled link live).mp smaller
   exact ⟨m,u,item,o,settled,submit,can,decided,scheduled,windows,now,source,queue,step,installed⟩
 
+/-! ## Exchange and returning host turns -/
+
+variable {before after ready : Loop.State β σ μ ε ρ}
+
+/-- An actual service turn including a possible peer-close diagnostic
+uses the same service transition as the pure response. -/
+theorem Serviced.change (served : Serviced before r x out after) :
+    ∃ t, ServiceChange before x out r t after.service := by
+  obtain ⟨time,reply,closed,eq⟩ := served
+  rw [eq]
+  exact ⟨time,serviceTurn_change reply closed⟩
+
+/-- The service projection across an exchange. The state used by the
+service may already have new wake-ups or staged notices. Keep that
+state for scheduling and for the pump's notice capacity check. -/
+def ServiceExchange (initial : Option (Loop.Service β σ μ ε))
+    (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε)
+    (final : Option (Loop.Service β σ μ ε)) : Prop :=
+  final = initial ∨ ∃ host : Loop.State β σ μ ε ρ, ∃ r t, host.service = initial ∧ ServiceChange host x out r t final
+
+theorem Exchanged.service (exchange : Exchanged before x out after) :
+    ServiceExchange before.service (ρ := ρ) x out after.service := by
+  cases exchange with
+  | stable same => exact .inl same
+  | call host r next link served kept =>
+    obtain ⟨time,change⟩ := served.change
+    exact .inr ⟨host,r,time,link,by rw [kept]; exact change⟩
+
+variable {old : Option (Loop.Service β σ μ ε)}
+
+/-- A surviving connection cannot appear from an exchange on a
+retired service. A changed pump has one scheduled predecessor. -/
+theorem ServiceExchange.live (exchange : ServiceExchange old x out (some next)) :
+    ∃ b, old = some b ∧ (next = b ∨
+      ∃ host : Loop.State β σ μ ε ρ, ∃ r t i, host.service = some b ∧ host.Scheduled x out r t i ∧
+        (host.serviceStep i t).service = some next) := by
+  rcases exchange with eq | ⟨host,r,t,link,change⟩
+  · exact ⟨next,eq.symm,.inl rfl⟩
+  obtain ⟨b,found,action⟩ := change.live
+  refine ⟨b,link.symm.trans found,?_⟩
+  rcases action with eq | ⟨i,work,result⟩
+  · exact .inl eq.symm
+  exact .inr ⟨host,r,t,i,found,work,result⟩
+
+theorem ServiceExchange.retired {final : Option (Loop.Service β σ μ ε)}
+    (exchange : ServiceExchange none x out final) : final = none := by
+  cases final with
+  | none => rfl
+  | some next =>
+    obtain ⟨_,eq,_⟩ := exchange.live
+    contradiction
+
+/-- Across all exchange paths a live service keeps the queue or takes
+its exact head once. The latter supplies a successful scheduled pump
+step, with its original display state, input and service sample. -/
+theorem ServiceExchange.queue (exchange : ServiceExchange (some b) x out (some next)) :
+    next.hooks = b.hooks ∧ next.disconnect = b.disconnect ∧
+    (b.queue = next.queue ∨
+      ∃ host : Loop.State β σ μ ε ρ, ∃ r t, ∃ u : Loop.Update σ μ ε, ∃ item o, host.service = some b ∧
+        host.Scheduled x out r t (.application u) ∧
+        (host.serviceStep (.application u) t).service = some next ∧ u.source = some item ∧
+        b.queue.toList = item :: next.queue.toList ∧
+        Pump.step b.pump (.application u) = .ok o ∧ o.state = next.pump) := by
+  obtain ⟨old,found,action⟩ := exchange.live
+  cases Option.some.inj found
+  rcases action with rfl | ⟨host,r,t,i,link,work,result⟩
+  · exact ⟨rfl,rfl,.inl rfl⟩
+  obtain ⟨fifo,hooks,disconnect,_⟩ := Loop.State.serviceStep_queue work link result
+  refine ⟨hooks,disconnect,?_⟩
+  cases selected : Loop.supplied i with
+  | none => exact .inl (Loop.State.serviceStep_preserved link result selected).1.symm
+  | some item =>
+    rw [selected] at fifo
+    have decrease := congrArg List.length fifo
+    simp only [Array.length_toList,Option.toList_some,List.singleton_append,List.length_cons] at decrease
+    obtain ⟨_,u,pair,o,_,_,_,rfl,_,_,source,queue,pump,installed⟩ :=
+      (Loop.State.serviceStep_consumed work link result).mp (by rw [decrease]; exact Nat.lt_succ_self _)
+    exact .inr ⟨host,r,t,u,pair,o,link,work,result,source,queue,pump,installed⟩
+
+namespace Batch
+
+variable {initial current following : Batch β σ μ ε ρ} {stop : Option Duration}
+  {n : Nat} {time clock : Instant} {sent prepared : Loop.State β σ μ ε ρ}
+  {keep : Loop.State β σ μ ε ρ → Batch β σ μ ε ρ}
+  {reports : List (Windows.Output μ ε)}
+  {advanceTo : Loop.State β σ μ ε ρ → Instant → Result (Batch β σ μ ε ρ)}
+
+/-- A retry can process the previous queue, but cannot collect a new
+output. The display cursor adjustment leaves the exchange result intact. -/
+theorem short_service (write : current.write n stop time = .ok (.retry sent keep))
+    (exchange : Exchanged sent current.display current.out ready) :
+    ServiceExchange current.loop.service current.display current.out (keep ready).loop.service := by
+  have h := exchange.service
+  rw [(retry write).1] at h
+  obtain ⟨_,_,rfl⟩ := retry_iff.mp write
+  exact h
+
+/-- After collection, cleanup and job replies, only the exchange can
+modify the service. Choosing the next display input preserves its result. -/
+theorem step_service
+    (write : current.write n stop time = .ok (.complete sent reports (.inr advanceTo)))
+    (stable : prepared.service = sent.service) (exchange : Exchanged prepared current.display current.out ready)
+    (go : advanceTo ready clock = .ok following) :
+    ServiceExchange sent.service current.display current.out following.loop.service := by
+  rw [(advanced write go).2.2.1,Loop.State.next_service,← stable]
+  exact exchange.service
+
+/-- Every return carries its write check before the service exchange.
+The queue of `sent` follows from `State.sent_queue`, including critical
+and zero-byte batches. -/
+theorem Returned.service (edge : Returned stop current following) :
+    ∃ n time sent, current.loop.sent current.out n stop time current.display.critical = .ok sent ∧
+      ServiceExchange sent.service current.display current.out following.loop.service := by
+  cases edge with
+  | short write exchange =>
+    exact ⟨_,_,_,(retry_iff.mp write).1,by rw [(retry write).1]; exact short_service write exchange⟩
+  | step write stable exchange go =>
+    exact ⟨_,_,_,(complete_iff.mp write).1,step_service write stable exchange go⟩
+
+/-- Forget the stronger service evidence to reuse the ordered batch and
+application histories. No hypothesis about display output equality or
+service preservation is needed. -/
+theorem Reached.driven (path : Reached stop initial current) :
+    ∃ done inputs, Driven initial done inputs current := by
+  induction path with
+  | start => exact ⟨[],[],.start⟩
+  | more _ edge ih =>
+    obtain ⟨_,_,prior⟩ := ih
+    cases edge with
+    | short write _ => exact ⟨_,_,.short _ prior write⟩
+    | step write _ _ go => exact ⟨_,_,.step prior write go⟩
+
+private theorem gather_disconnect (b : Loop.Service β σ μ ε) (out : X11.Multi.Output μ ε) :
+    (b.gather out).disconnect = b.disconnect := by
+  change ((out.outputs.toList.flatMap (·.records.toList)).foldl Loop.Service.record b).disconnect = _
+  generalize out.outputs.toList.flatMap (·.records.toList) = items
+  induction items generalizing b with
+  | nil => rfl
+  | cons item items ih =>
+    rw [List.foldl_cons,ih]
+    unfold Loop.Service.record
+    repeat' split
+    all_goals rfl
+
+/-- A connected endpoint has the same grant and disconnect policy as
+its predecessor. A short or critical transfer skips collection. -/
+theorem Returned.live (edge : Returned stop current following)
+    (link : following.loop.service = some next) :
+    ∃ old, current.loop.service = some old ∧ next.hooks = old.hooks ∧
+      next.disconnect = old.disconnect := by
+  obtain ⟨_,_,sent,ok,exchange⟩ := edge.service
+  rw [link] at exchange
+  obtain ⟨prior,connected,_⟩ := exchange.live
+  rw [connected] at exchange
+  obtain ⟨hooks,disconnect,_⟩ := exchange.queue
+  have effect := (Loop.State.sent_service ok).2.2
+  split at effect
+  · exact ⟨prior,effect.1.symm.trans connected,hooks,disconnect⟩
+  · rw [effect.1] at connected
+    cases previous : current.loop.service with
+    | none => rw [previous] at connected; contradiction
+    | some old =>
+      rw [previous] at connected
+      cases Option.some.inj connected
+      exact ⟨old,rfl,hooks.trans (old.gather_queue current.out).1,disconnect.trans (gather_disconnect old current.out)⟩
+
+/-- A surviving service traces to the original grant across every
+return, including any number of intervening display retries. -/
+theorem Reached.live (path : Reached stop initial current)
+    (link : current.loop.service = some next) :
+    ∃ first, initial.loop.service = some first ∧ next.hooks = first.hooks ∧
+      next.disconnect = first.disconnect := by
+  induction path generalizing next with
+  | start => exact ⟨next,link,rfl,rfl⟩
+  | more _ edge ih =>
+    obtain ⟨_,previous,hooks,disconnect⟩ := edge.live link
+    obtain ⟨_,found,original,policy⟩ := ih previous
+    exact ⟨_,found,hooks.trans original,disconnect.trans policy⟩
+
+theorem Reached.retired (path : Reached stop initial current)
+    (gone : initial.loop.service = none) : current.loop.service = none := by
+  cases link : current.loop.service with
+  | none => rfl
+  | some next =>
+    obtain ⟨_,found,_⟩ := path.live link
+    rw [gone] at found
+    contradiction
+
+end Batch
+
 end LeanGtk.Driver.XHost
