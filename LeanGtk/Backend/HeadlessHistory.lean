@@ -1,0 +1,629 @@
+import LeanGtk.Backend.Headless
+import LeanGtk.App.SingleHistory
+import LeanGtk.App.HistoryFresh
+
+/-! # Scripted window histories (review/PLAN.md §3c)
+
+The caller can supply virtual inputs, change clipboard contents and choose
+a mode per call. Per-call fragments describe those calls independently.
+Fixed-mode scripts also project directly to the corresponding initialized
+runtime runs. No observation of a physical keyboard is implied.
+-/
+
+namespace LeanGtk.Headless
+
+variable {σ μ ε ρ : Type} {lim : Limits}
+  {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode : Runtime.Mode μ}
+
+open Runtime.History
+
+/-- Steps after the first budget use the actual continuation and retry suffix. -/
+inductive Tail (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    Runtime.State σ μ lim × HostOutput μ ε → List (Entry σ μ ε ρ lim) →
+    Runtime.State σ μ lim × HostOutput μ ε → Prop where
+  | stop {pair} : Tail p mode pair [] pair
+  | more {s last i next out entries final}
+      (pending : Runtime.continuation s last = some i)
+      (step : Runtime.stepWith mode p s i last.retryCommands = (next,out))
+      (rest : Tail p mode (next,out) entries final) :
+      Tail p mode (s,last) (⟨s,i,last.retryCommands,next,out⟩ :: entries) final
+
+variable {first final : Runtime.State σ μ lim × HostOutput μ ε}
+  {pre entries : List (Entry σ μ ε ρ lim)}
+
+/-- Each continuation adds one production runtime transition. -/
+theorem Tail.run (h : Tail p mode first entries final)
+    (prior : Run p cfg mode p.init.1 p.init.2 first.1 first.2 pre) :
+    Run p cfg mode p.init.1 p.init.2 final.1 final.2 (pre ++ entries) := by
+  induction h generalizing pre with
+  | stop => simpa using prior
+  | more pending step _ ih =>
+    simpa only [List.append_assoc,List.singleton_append] using ih (prior.step (.inr pending) step)
+
+/-- Action replay across this fragment also works when the script chose
+a different mode on an earlier call. -/
+theorem Tail.aligned {actions : List Activation.Trace.Action} (h : Tail p mode first entries final)
+    (prior : Aligned first.1 actions) :
+    Aligned final.1 (actions ++ entries.flatMap Entry.actions) := by
+  induction h generalizing actions with
+  | stop => simpa using prior
+  | more _ step _ ih =>
+    simpa only [List.flatMap_cons,Entry.actions,List.append_assoc] using ih (prior.step step)
+
+/-- The exact transcript of these budgets, retaining every front. -/
+def transcript (entries : List (Entry σ μ ε ρ lim)) :=
+  entries.map fun e => observe e.result e.output
+
+/-- Commands update the simulated clipboard in receipt order. -/
+def writes (entries : List (Entry σ μ ε ρ lim)) (text : Option String) :=
+  entries.foldl (fun old e => clipboardAfter old e.output.records) text
+
+/-- A successful return, or the exact exhausted prefix with a further
+continuation still pending. Exhaustion returns no machine. -/
+def Ended (fuel : Nat) (steps : Array (Step μ ε)) (text : Option String)
+    (tail : List (Entry σ μ ε ρ lim)) (final : Runtime.State σ μ lim × HostOutput μ ε)
+    (result : Result (Machine σ μ ε lim)) : Prop :=
+  tail.length ≤ fuel ∧
+    ((Runtime.continuation (ρ := ρ) final.1 final.2 = none ∧
+      result = .ok ⟨final.1,final.2.retryCommands,steps ++ (transcript tail).toArray,writes tail text⟩) ∨
+     (tail.length = fuel ∧ (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true ∧
+       result = .error (exhausted lim)))
+
+theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (first : Runtime.State σ μ lim × HostOutput μ ε) (steps : Array (Step μ ε))
+    (text : Option String) (fuel : Nat) :
+    ∃ tail final, Tail p mode first tail final ∧
+      Ended fuel steps text tail final (drain mode p fuel first steps text) := by
+  induction fuel generalizing first steps text with
+  | zero =>
+    rw [drain]
+    cases eq : Runtime.continuation (ρ := ρ) first.1 first.2 with
+    | none => exact ⟨[],first,.stop,Nat.le_refl _,.inl ⟨eq,by simp [transcript,writes]⟩⟩
+    | some event => exact ⟨[],first,.stop,Nat.le_refl _,.inr ⟨rfl,by rw [eq]; rfl,rfl⟩⟩
+  | succ n ih =>
+    rw [drain]
+    cases eq : Runtime.continuation (ρ := ρ) first.1 first.2 with
+    | none => exact ⟨[],first,.stop,Nat.zero_le _,.inl ⟨eq,by simp [transcript,writes]⟩⟩
+    | some event =>
+      let next := Runtime.stepWith mode p first.1 event first.2.retryCommands
+      obtain ⟨tail,final,h,bound,done | fail⟩ := ih next (steps.push (observe next.1 next.2))
+        (clipboardAfter text next.2.records)
+      · refine ⟨⟨first.1,event,first.2.retryCommands,next.1,next.2⟩ :: tail,final,.more eq rfl h,Nat.succ_le_succ bound,.inl ⟨done.1,?_⟩⟩
+        refine done.2.trans ?_
+        simp [transcript,writes,-Array.append_singleton,Array.push_eq_append,Array.append_assoc]
+      · exact ⟨_ :: tail,final,.more eq rfl h,Nat.succ_le_succ bound,
+          .inr ⟨congrArg Nat.succ fail.1,fail.2⟩⟩
+
+
+/-- An actual returned machine with a transcript ending at this call.
+The caller may replace virtual clipboard contents before the next call. -/
+def Ready (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε lim) (entries : List (Entry σ μ ε ρ lim)) : Prop :=
+  ∃ last pre visible, Run p cfg mode p.init.1 p.init.2 m.state last entries ∧
+    Runtime.continuation (ρ := ρ) m.state last = none ∧ m.pending = last.retryCommands ∧
+    entries = pre ++ visible ∧ m.steps.toList = transcript visible
+
+/-- This per-call result includes exhaustion and permits a fresh choice of
+mode. Aligned.step followed by Tail.aligned extends the incoming history. -/
+theorem send_fragment (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε lim) (i : HostInput μ ρ) :
+    let next := Runtime.stepWith mode p m.state i m.pending
+    ∃ tail final, Tail p mode next tail final ∧
+      Ended lim.eventQueue #[observe next.1 next.2] (clipboardAfter m.clipboard next.2.records)
+        tail final (send p m i mode) := by
+  rw [send_eq]
+  exact drain_history ..
+
+/-- Scripts may switch mode between calls without invalidating ledger replay. -/
+theorem send_aligned {m next : Machine σ μ ε lim} {actions : List Activation.Trace.Action}
+    {i : HostInput μ ρ} (prior : Aligned m.state actions) (ok : send p m i mode = .ok next) :
+    ∃ tail last, Aligned next.state (actions ++
+      stepActions m.state i (Runtime.stepWith mode p m.state i m.pending).2.published ++
+      tail.flatMap (Entry.actions (σ := σ) (ε := ε) (ρ := ρ) (lim := lim))) ∧
+      Tail p mode (Runtime.stepWith mode p m.state i m.pending) tail
+        (next.state,last) ∧ Runtime.continuation (ρ := ρ) next.state last = none := by
+  obtain ⟨tail,final,h,_,⟨idle,done⟩ | ⟨_,_,bad⟩⟩ := send_fragment p mode m i
+  · rw [ok] at done
+    cases done
+    exact ⟨tail,final.2,h.aligned (prior.step (cs := m.pending) rfl),h,idle⟩
+  · rw [ok] at bad
+    contradiction
+
+private theorem round_ok {head : Entry σ μ ε ρ lim} {m : Machine σ μ ε lim}
+    {text : Option String} (initial : Run p cfg mode p.init.1 p.init.2 head.result head.output
+      (pre ++ [head])) (ok : roundFrom mode p (head.result,head.output) text = .ok m) :
+    ∃ batch, Ready p cfg mode m (pre ++ batch) ∧ m.steps.toList = transcript batch ∧
+      m.clipboard = writes batch text := by
+  obtain ⟨tail,final,h,_,⟨idle,done⟩ | ⟨_,_,bad⟩⟩ := drain_history p mode
+    (head.result,head.output) #[observe head.result head.output]
+    (clipboardAfter text head.output.records) lim.eventQueue
+  · unfold roundFrom at ok
+    rw [ok] at done
+    cases done
+    have run := h.run initial
+    rw [List.append_assoc,List.singleton_append] at run
+    have steps : (#[observe head.result head.output] ++ (transcript tail).toArray).toList =
+        transcript (head :: tail) := by simp [transcript]
+    exact ⟨head :: tail,⟨final.2,pre,_,run,idle,rfl,rfl,steps⟩,steps,rfl⟩
+  · unfold roundFrom at ok
+    rw [ok] at bad
+    contradiction
+
+/-- Single-window initialization uses the program's real model and commands. -/
+theorem headless_history {m : Machine σ μ ε lim} (ok : start p cfg mode = .ok m) :
+    ∃ entries, Ready p cfg mode m entries ∧ m.steps.toList = transcript entries ∧
+      m.clipboard = writes entries none := by
+  rw [start_eq] at ok
+  let first := Runtime.startWith mode p cfg
+  exact round_ok (pre := []) (head := ⟨seed cfg p.init.1,.pump,p.init.2,first.1,first.2⟩)
+    (Run.startWith p cfg mode rfl) ok
+
+/-- The next external input follows the previous fully settled call. -/
+theorem send_history {m next : Machine σ μ ε lim} {i : HostInput μ ρ}
+    (ready : Ready p cfg mode m entries) (ok : send p m i mode = .ok next) :
+    ∃ batch, Ready p cfg mode next (entries ++ batch) ∧ next.steps.toList = transcript batch ∧
+      next.clipboard = writes batch m.clipboard := by
+  obtain ⟨last,_,_,prior,idle,retry,_⟩ := ready
+  rw [send_eq] at ok
+  let first := Runtime.stepWith mode p m.state i m.pending
+  exact round_ok (head := ⟨m.state,i,m.pending,first.1,first.2⟩) (by
+    unfold first
+    rw [retry]
+    exact prior.step (.inl idle) rfl) ok
+
+
+/-- Exhaustion follows exactly the permitted continuations and leaves a
+real pending continuation. Applies to both start_eq and send_eq. -/
+theorem exhausted_history {text : Option String} {err : Error}
+    (failed : roundFrom mode p first text = .error err) :
+    err = exhausted lim ∧ ∃ tail final, Tail p mode first tail final ∧
+      tail.length = lim.eventQueue ∧ (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true := by
+  unfold roundFrom at failed
+  obtain ⟨tail,final,h,_,⟨_,done⟩ | ⟨count,pending,bad⟩⟩ :=
+    drain_history p mode first #[observe first.1 first.2]
+      (clipboardAfter text first.2.records) lim.eventQueue
+  · rw [failed] at done
+    contradiction
+  rw [failed] at bad
+  exact ⟨Except.error.inj bad,tail,final,h,count,pending⟩
+
+/-- An absent paste leaves the script unchanged. A present paste appends
+the steps generated by precisely the ticket and virtual text in paste?. -/
+theorem answer_history {m next : Machine σ μ ε lim} (ready : Ready p cfg mode m entries)
+    (ok : answer p m mode = .ok next) :
+    ∃ batch, Ready p cfg mode next (entries ++ batch) ∧
+      next.steps.toList = m.steps.toList ++ transcript batch ∧
+      next.clipboard = writes batch m.clipboard := by
+  simp only [answer,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i input _
+    split at ok <;> try contradiction
+    rename_i returned sent
+    cases ok
+    obtain ⟨batch,⟨last,_,_,run,idle,retry,_⟩,steps,clip⟩ := send_history ready sent
+    obtain ⟨_,pre,visible,_,_,_,order,initial⟩ := ready
+    have samples : (m.steps ++ returned.steps).toList = m.steps.toList ++ transcript batch := by
+      simp [steps]
+    refine ⟨batch,⟨last,pre,visible ++ batch,run,idle,retry,by rw [order,List.append_assoc],?_⟩,
+      samples,clip⟩
+    simpa [transcript,initial] using samples
+  · cases ok
+    exact ⟨[],by simpa using ready,by simp [transcript],rfl⟩
+
+/-- A screen transition has the same history as its actual subscription input. -/
+theorem fullScreen_history {m next : Machine σ μ ε lim} {on : Bool}
+    (ready : Ready p cfg mode m entries) (ok : fullScreen p m on mode = .ok next) :
+    ∃ batch, Ready p cfg mode next (entries ++ batch) ∧ next.steps.toList = transcript batch ∧
+      next.clipboard = writes batch m.clipboard :=
+  send_history (i := m.state.fullScreenInput on) ready ok
+
+end LeanGtk.Headless
+
+namespace LeanGtk.Headless.Multi
+open Windows.History
+
+variable {σ μ ε ρ : Type} {lim : Limits}
+  {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode : Runtime.Mode μ}
+  {a b : Windows.Machine σ μ ε ρ lim} {pre entries : List (Entry σ μ ε ρ lim)}
+
+/-- Only a busy machine can cause another resume. -/
+inductive Tail (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    Windows.Machine σ μ ε ρ lim → List (Entry σ μ ε ρ lim) → Windows.Machine σ μ ε ρ lim → Prop where
+  | stop {a : _} : Tail p mode a [] a
+  | more {a next out rest b : _}
+      (busy : a.busy = true) (step : Windows.resume p a mode = (next,out))
+      (tail : Tail p mode next rest b) :
+      Tail p mode a (⟨some a,.resume out,next⟩ :: rest) b
+
+theorem Tail.run (h : Tail p mode a entries b) (prior : Run none p cfg mode false a pre) :
+    Run none p cfg mode false b (pre ++ entries) := by
+  induction h generalizing pre with
+  | stop => simpa using prior
+  | more _ step _ ih =>
+    simpa only [List.append_assoc,List.singleton_append] using ih (prior.resume step)
+
+/-- Per-call growth keeps the actual mode and does not require previous
+calls to have used that mode. Each delta includes the exact ledger update. -/
+inductive Deltas (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) :
+    Windows.Machine σ μ ε ρ lim → List (Entry σ μ ε ρ lim) → Windows.Machine σ μ ε ρ lim → Prop where
+  | empty {a : _} : Deltas p cfg mode a [] a
+  | more {a b : _} {e : Entry σ μ ε ρ lim} {rest : _} (step : Growth a e.result (e.contribution none mode p cfg false))
+      (tail : Deltas p cfg mode e.result rest b) : Deltas p cfg mode a (e :: rest) b
+
+theorem Tail.growth (cfg : Runtime.Config μ lim) (h : Tail p mode a entries b)
+    (born : Born a.state) : Deltas p cfg mode a entries b := by
+  induction h with
+  | stop => exact .empty
+  | @more m _ _ _ _ _ step _ ih =>
+    have g := resume_growth none mode p m born
+    change Growth m (Windows.resume p m mode).1 _ at g
+    rw [step] at g
+    exact .more g (ih g.born)
+
+/-- Headless retains exactly the samples corresponding to real reports. -/
+def transcript (entries : List (Entry σ μ ε ρ lim)) :=
+  entries.filterMap fun e => e.report?.map (observe e.result)
+
+/-- The virtual clipboard is shared across windows in receipt order. -/
+def writes (entries : List (Entry σ μ ε ρ lim)) (text : Option String) :=
+  entries.foldl (fun old e => match e.report? with
+    | none => old
+    | some out => clipboardAfter old (out.records.toList.map (·.2))) text
+
+def Ended (fuel : Nat) (steps : Array (Sample μ ε)) (text : Option String)
+    (tail : List (Entry σ μ ε ρ lim)) (final : Windows.Machine σ μ ε ρ lim)
+    (result : Result (Round σ μ ε ρ lim)) : Prop :=
+  tail.length ≤ fuel ∧
+    ((final.busy = false ∧
+      result = .ok ⟨final,steps ++ (transcript tail).toArray,writes tail text⟩) ∨
+     (tail.length = fuel ∧ final.busy = true ∧ result = .error (exhausted lim)))
+
+theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (first : Windows.Machine σ μ ε ρ lim) (steps : Array (Sample μ ε))
+    (text : Option String) (fuel : Nat) :
+    ∃ tail final, Tail p mode first tail final ∧
+      Ended fuel steps text tail final (drain mode p fuel first steps text) := by
+  induction fuel generalizing first steps text with
+  | zero =>
+    rw [drain]
+    cases busy : first.busy with
+    | false => exact ⟨[],first,.stop,Nat.le_refl _,.inl ⟨busy,by simp [transcript,writes]⟩⟩
+    | true => exact ⟨[],first,.stop,Nat.le_refl _,.inr ⟨rfl,busy,rfl⟩⟩
+  | succ n ih =>
+    rw [drain]
+    cases busy : first.busy with
+    | false => exact ⟨[],first,.stop,Nat.zero_le _,.inl ⟨busy,by simp [transcript,writes]⟩⟩
+    | true =>
+      let next := Windows.resume p first mode
+      obtain ⟨tail,final,h,bound,done | fail⟩ := ih next.1 (steps.push (observe next.1 next.2))
+        (clipboardAfter text (next.2.records.toList.map (·.2)))
+      · refine ⟨⟨some first,.resume next.2,next.1⟩ :: tail,final,.more busy rfl h,
+          Nat.succ_le_succ bound,.inl ⟨done.1,?_⟩⟩
+        refine done.2.trans ?_
+        simp [transcript,writes,Entry.report?,-Array.append_singleton,Array.push_eq_append,
+          Array.append_assoc]
+      · exact ⟨_ :: tail,final,.more busy rfl h,Nat.succ_le_succ bound,
+          .inr ⟨congrArg Nat.succ fail.1,fail.2⟩⟩
+
+
+/-- The exact external script in order. Startup and resumes are internal. -/
+def inputs (entries : List (Entry σ μ ε ρ lim)) :=
+  entries.filterMap fun e => match e.stage with
+    | .step i _ => some i
+    | _ => none
+
+theorem Tail.internal (h : Tail p mode a entries b) : inputs entries = [] := by
+  induction h with
+  | stop => rfl
+  | more _ _ _ ih => exact ih
+
+variable {r next : Round σ μ ε ρ lim} {i : Windows.Input μ ρ} {out : Windows.Output μ ε}
+
+/-- Transcript extension of an initialized history, preserving every
+external input and virtual clipboard change. -/
+def Recorded (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (pre : List (Entry σ μ ε ρ lim)) (prior : Array (Sample μ ε)) (text : Option String)
+    (script : List (Windows.Input μ ρ)) (r : Round σ μ ε ρ lim) : Prop :=
+  ∃ batch, Run none p cfg mode false r.machine (pre ++ batch) ∧ r.machine.busy = false ∧
+    inputs batch = script ∧ r.steps.toList = prior.toList ++ transcript batch ∧
+    r.clipboard = writes batch text
+
+private theorem round_ok {head : Entry σ μ ε ρ lim} {text : Option String}
+    (initial : Run none p cfg mode false head.result (pre ++ [head]))
+    (report : head.report? = some out) (ok : roundFrom mode p (head.result,out) text = .ok r) :
+    Recorded p cfg mode pre #[] text (inputs [head]) r := by
+  obtain ⟨tail,final,h,_,⟨idle,done⟩ | ⟨_,_,bad⟩⟩ := drain_history p mode head.result
+    #[observe head.result out] (clipboardAfter text (out.records.toList.map (·.2))) lim.eventQueue
+  · unfold roundFrom at ok
+    rw [ok] at done
+    cases done
+    have run := h.run initial
+    rw [List.append_assoc,List.singleton_append] at run
+    refine ⟨head :: tail,run,idle,?_,?_,?_⟩
+    · have ih := h.internal
+      unfold inputs at ih ⊢
+      simp only [List.filterMap_cons,ih,List.filterMap_nil]
+    · simp [transcript,report]
+    · simp [writes,report]
+  · unfold roundFrom at ok
+    rw [ok] at bad
+    contradiction
+
+/-- The headless window runtime uses ordinary admission without serializing
+clipboard receipts. Failed startup has no initialized machine. -/
+theorem headless_history (ok : start p cfg mode = .ok r) :
+    Recorded p cfg mode [] #[] none [] r := by
+  rw [start_eq] at ok
+  cases first : Windows.start p cfg mode with
+  | error e => rw [first] at ok; contradiction
+  | ok pair =>
+    rw [first] at ok
+    exact round_ok (head := ⟨none,.start pair.2,pair.1⟩) (.start first) rfl ok
+
+/-- A successful send records the new input exactly once. -/
+theorem send_history (prior : Run none p cfg mode false r.machine entries)
+    (ok : send p r i mode = .ok next) :
+    Recorded p cfg mode entries #[] r.clipboard [i] next := by
+  rw [send_eq] at ok
+  cases first : Windows.step p r.machine i mode with
+  | error e => rw [first] at ok; contradiction
+  | ok pair =>
+    rw [first] at ok
+    exact round_ok (head := ⟨some r.machine,.step i pair.2,pair.1⟩) (prior.step first) rfl ok
+
+/-- A call in an arbitrary new mode records exact ledger changes from its
+incoming state. This extension also exposes exhaustion and refusal. -/
+theorem send_fragment (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (cfg : Runtime.Config μ lim)
+    (r : Round σ μ ε ρ lim) (i : Windows.Input μ ρ) (born : Born r.machine.state) :
+    (∃ err, Windows.step p r.machine i mode = .error err ∧ send p r i mode = .error err) ∨
+    ∃ machine out tail final, Windows.step p r.machine i mode = .ok (machine,out) ∧
+      Tail p mode machine tail final ∧
+      Deltas p cfg mode r.machine (⟨some r.machine,.step i out,machine⟩ :: tail) final ∧
+      Ended lim.eventQueue #[observe machine out]
+        (clipboardAfter r.clipboard (out.records.toList.map (·.2))) tail final (send p r i mode) := by
+  rw [send_eq]
+  cases first : Windows.step p r.machine i mode with
+  | error err => exact .inl ⟨err,rfl,rfl⟩
+  | ok pair =>
+    obtain ⟨tail,final,h,done⟩ := drain_history p mode pair.1 #[observe pair.1 pair.2]
+      (clipboardAfter r.clipboard (pair.2.records.toList.map (·.2))) lim.eventQueue
+    have g := step_growth (profile := none) (p := p) (mode := mode) (i := i) cfg false born first
+    exact .inr ⟨_,_,tail,final,rfl,h,.more g (h.growth cfg g.born),done⟩
+
+/-- If a real first budget was produced, only exhaustion can fail the
+round. A busy machine witnesses the additional pending work. -/
+theorem exhausted_history {text : Option String} {err : Error}
+    (failed : roundFrom mode p (a,out) text = .error err) :
+    err = exhausted lim ∧ ∃ tail final, Tail p mode a tail final ∧
+      tail.length = lim.eventQueue ∧ final.busy = true := by
+  unfold roundFrom at failed
+  obtain ⟨tail,final,h,_,⟨_,done⟩ | ⟨count,pending,bad⟩⟩ :=
+    drain_history p mode a #[observe a out] (clipboardAfter text (out.records.toList.map (·.2)))
+      lim.eventQueue
+  · rw [failed] at done
+    contradiction
+  rw [failed] at bad
+  exact ⟨Except.error.inj bad,tail,final,h,count,pending⟩
+
+
+/-- A round of scripted inputs. Send observes only the incoming machine
+and clipboard. Each resulting transcript appends to the previous one. -/
+def follow (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) :
+    List (Windows.Input μ ρ) → Result (Round σ μ ε ρ lim)
+  | [] => .ok r
+  | i :: rest => do
+    let next ← send p r i mode
+    follow mode p {next with steps := r.steps ++ next.steps} rest
+
+theorem answer_eq (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (mode : Runtime.Mode μ) :
+    answer p r mode = follow mode p r r.pastes := by
+  unfold answer
+  dsimp only
+  generalize r.pastes = script
+  induction script generalizing r with
+  | nil => rfl
+  | cons i rest ih =>
+    rw [List.forIn_cons,follow]
+    simp only [bind,Except.bind,pure,Except.pure]
+    cases first : send p r i mode with
+    | error => rfl
+    | ok next => exact ih _
+
+/-- Fullscreen dispatch fixes the live owner and the list of messages
+before sending the first one. The host starts a fresh transcript. -/
+theorem fullScreen_eq {key : WindowKey} {on : Bool} {o : WindowRoster.Owner}
+    {w : Windows.WindowState μ lim} (owner : r.machine.state.roster.owner? key = some o)
+    (stored : r.machine.state.windows[o]? = some w) :
+    fullScreen p r key on mode =
+      follow mode p {r with steps := #[]} ((Route.fullScreen w.subscriptions on).map (.service o)) := by
+  simp only [fullScreen,owner,stored]
+  generalize Route.fullScreen w.subscriptions on = messages
+  generalize ({r with steps := #[]} : Round σ μ ε ρ lim) = initial
+  induction messages generalizing initial with
+  | nil => rfl
+  | cons msg rest ih =>
+    rw [List.forIn_cons,List.map_cons,follow]
+    simp only [bind,Except.bind,pure,Except.pure]
+    cases sent : send p initial (.service o msg) mode with
+    | error => rfl
+    | ok next => exact ih _
+
+theorem replay_eq (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (script : List (Windows.Input μ ρ)) (mode : Runtime.Mode μ) :
+    replay p cfg script mode = (start p cfg mode >>= fun first => follow mode p first script) := by
+  simp only [replay,bind,Except.bind,pure,Except.pure]
+  cases init : start p cfg mode with
+  | error => rfl
+  | ok r =>
+    dsimp only
+    suffices aux : ∀ (round : Round σ μ ε ρ lim) steps,
+        (do
+          let mut current := round
+          let mut history := steps
+          for input in script do
+            current ← send p current input mode
+            history := history ++ current.steps
+          return {current with steps := history}) = follow mode p {round with steps} script from
+      aux r r.steps
+    induction script with
+    | nil => intro _ _; rfl
+    | cons i rest ih =>
+      intro round steps
+      dsimp only
+      rw [List.forIn_cons,follow]
+      simp only [bind,Except.bind,pure,Except.pure]
+      have same : send p {round with steps} i mode = send p round i mode := rfl
+      rw [same]
+      cases sent : send p round i mode with
+      | error => rfl
+      | ok next => exact ih _ _
+
+
+theorem follow_history {script : List (Windows.Input μ ρ)}
+    (prior : Run none p cfg mode false r.machine entries) (idle : r.machine.busy = false)
+    (ok : follow mode p r script = .ok next) :
+    Recorded p cfg mode entries r.steps r.clipboard script next := by
+  induction script generalizing r entries with
+  | nil =>
+    cases ok
+    exact ⟨[],by simpa using prior,idle,rfl,by simp [transcript],rfl⟩
+  | cons i rest ih =>
+    rw [follow] at ok
+    cases sent : send p r i mode with
+    | error e => rw [sent] at ok; contradiction
+    | ok current =>
+      rw [sent] at ok
+      obtain ⟨one,run,busy,first,steps,written⟩ := send_history prior sent
+      obtain ⟨later,final,done,more,st,clip⟩ :=
+        ih (r := {current with steps := r.steps ++ current.steps}) run busy ok
+      refine ⟨one ++ later,by rwa [← List.append_assoc],done,?_,?_,?_⟩
+      · unfold inputs at first more ⊢
+        rw [List.filterMap_append,first,more]; rfl
+      · simp only [List.nil_append] at steps
+        simp only [Array.toList_append,steps,List.append_assoc] at st
+        simpa only [transcript,List.filterMap_append] using st
+      · simp only [written] at clip
+        simpa only [writes,List.foldl_append] using clip
+
+theorem answer_history (prior : Run none p cfg mode false r.machine entries)
+    (idle : r.machine.busy = false) (ok : answer p r mode = .ok next) :
+    Recorded p cfg mode entries r.steps r.clipboard r.pastes next :=
+  follow_history prior idle ((answer_eq ..).symm.trans ok)
+
+theorem fullScreen_history {key : WindowKey} {on : Bool}
+    (prior : Run none p cfg mode false r.machine entries)
+    (idle : r.machine.busy = false) (ok : fullScreen p r key on mode = .ok next) :
+    ∃ o w, r.machine.state.roster.owner? key = some o ∧ r.machine.state.windows[o]? = some w ∧
+      Recorded p cfg mode entries #[] r.clipboard
+        ((Route.fullScreen w.subscriptions on).map (.service o)) next := by
+  cases owner : r.machine.state.roster.owner? key with
+  | none => simp [fullScreen,owner,throw,throwThe,MonadExceptOf.throw] at ok
+  | some o =>
+    cases stored : r.machine.state.windows[o]? with
+    | none => simp [fullScreen,owner,stored,throw,throwThe,MonadExceptOf.throw] at ok
+    | some w =>
+      exact ⟨o,w,rfl,stored,follow_history (r := {r with steps := #[]}) prior idle
+        ((fullScreen_eq (p := p) (mode := mode) (on := on) owner stored).symm.trans ok)⟩
+
+theorem replay_history {script : List (Windows.Input μ ρ)}
+    (ok : replay p cfg script mode = .ok next) :
+    Recorded p cfg mode [] #[] none script next := by
+  rw [replay_eq] at ok
+  cases init : start p cfg mode with
+  | error err => rw [init] at ok; contradiction
+  | ok r =>
+    rw [init] at ok
+    obtain ⟨batch,prior,idle,empty,steps,clip⟩ := headless_history init
+    obtain ⟨later,run,busy,all,done,written⟩ :=
+      follow_history (r := r) (script := script) prior idle ok
+    refine ⟨batch ++ later,by simpa using run,busy,?_,?_,?_⟩
+    · unfold inputs at empty all ⊢
+      rw [List.filterMap_append,empty,all,List.nil_append]
+    · rw [done,steps,List.append_assoc]
+      simp only [transcript,List.filterMap_append]
+    · rw [written,clip]
+      simp only [writes,List.foldl_append]
+
+
+theorem Deltas.append {c : Windows.Machine σ μ ε ρ lim} (h : Deltas p cfg mode a pre b)
+    (g : Deltas p cfg mode b entries c) : Deltas p cfg mode a (pre ++ entries) c := by
+  induction h with
+  | empty => exact g
+  | more step _ ih => exact .more step (ih g)
+
+theorem Deltas.born (h : Deltas p cfg mode a pre b) (init : Born a.state) : Born b.state := by
+  induction h with
+  | empty => exact init
+  | more step _ ih => exact ih step.born
+
+/-- Paste and fullscreen batches can run under a different mode from
+their incoming history. Only the generation invariant is needed. -/
+theorem follow_deltas {script : List (Windows.Input μ ρ)} (cfg : Runtime.Config μ lim)
+    (born : Born r.machine.state) (ok : follow mode p r script = .ok next) :
+    ∃ batch, Deltas p cfg mode r.machine batch next.machine ∧ inputs batch = script := by
+  induction script generalizing r with
+  | nil => cases ok; exact ⟨[],.empty,rfl⟩
+  | cons i rest ih =>
+    rw [follow] at ok
+    cases sent : send p r i mode with
+    | error e => rw [sent] at ok; contradiction
+    | ok current =>
+      rw [sent] at ok
+      obtain ⟨_,_,err⟩ | ⟨m,o,tail,final,_,t,g,_,⟨_,done⟩ | ⟨_,_,err⟩⟩ :=
+        send_fragment p mode cfg r i born
+      · rw [sent] at err; contradiction
+      · rw [sent] at done
+        have eq : current.machine = final := congrArg Round.machine (Except.ok.inj done)
+        rw [← eq] at g
+        obtain ⟨later,delta,all⟩ := ih (r := {current with steps := r.steps ++ current.steps})
+          (g.born born) ok
+        refine ⟨_,g.append delta,?_⟩
+        have internal := t.internal
+        unfold inputs at all internal ⊢
+        rw [List.filterMap_append,List.filterMap_cons,internal,all]
+        rfl
+      · rw [sent] at err; contradiction
+
+/-- A failed batch stops on the first failing call. -/
+theorem follow_failed {script : List (Windows.Input μ ρ)} {err : Error}
+    (failed : follow mode p r script = .error err) :
+    ∃ front i rest current, script = front ++ i :: rest ∧
+      follow mode p r front = .ok current ∧ send p current i mode = .error err := by
+  induction script generalizing r with
+  | nil => contradiction
+  | cons i rest ih =>
+    rw [follow] at failed
+    cases sent : send p r i mode with
+    | error e =>
+      rw [sent] at failed
+      cases failed
+      exact ⟨[],i,rest,r,rfl,rfl,sent⟩
+    | ok current =>
+      rw [sent] at failed
+      obtain ⟨front,j,last,mid,eq,path,bad⟩ :=
+        ih (r := {current with steps := r.steps ++ current.steps}) failed
+      exact ⟨i :: front,j,last,mid,by rw [eq]; rfl,by rw [follow,sent]; exact path,bad⟩
+
+/-- Distinguish an input rejected before a budget from an exhausted
+sequence of successful budgets, even if their error values coincide. -/
+theorem send_failed {err : Error} (prior : Run none p cfg mode false r.machine entries)
+    (failed : send p r i mode = .error err) :
+    (Windows.step p r.machine i mode = .error err ∧
+      Run none p cfg mode false r.machine (entries ++ [⟨some r.machine,.rejected (.input i err),r.machine⟩])) ∨
+    (err = exhausted lim ∧ ∃ m o tail final, Windows.step p r.machine i mode = .ok (m,o) ∧
+      Tail p mode m tail final ∧
+      Run none p cfg mode false final (entries ++ (⟨some r.machine,.step i o,m⟩ :: tail)) ∧
+      tail.length = lim.eventQueue ∧ final.busy = true) := by
+  rw [send_eq] at failed
+  cases first : Windows.step p r.machine i mode with
+  | error e =>
+    rw [first] at failed
+    cases failed
+    exact .inl ⟨rfl,prior.rejected (.input first)⟩
+  | ok pair =>
+    rw [first] at failed
+    obtain ⟨err,tail,final,t,count,busy⟩ :=
+      exhausted_history (a := pair.1) (out := pair.2) (text := r.clipboard) (p := p) (mode := mode) failed
+    exact .inr ⟨err,_,_,tail,final,rfl,t,by simpa using t.run (prior.step first),count,busy⟩
+
+end LeanGtk.Headless.Multi
