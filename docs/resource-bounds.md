@@ -473,7 +473,7 @@ enough of. Each loop ends by a measure that Lean checked.
 | `Text/Markdown.scan` | One for each character. Spans do not nest, so the state is one open mark and its text, not a stack | `text_results_bounded` |
 | `Text/Search`: `compile`, `scan`, `advance` | At most two comparisons for each cluster of text and query. More matches than the limit give an error, not a shorter list | `text_results_bounded` |
 | `Text/Unicode/Tables/Lookup.upperBound` | The interval halves, so at most 14 for a table of 10 000 ranges | |
-| `Text/Fast/Rope`: `cut`, `splice`, `contents` | One for each piece. A piece is not empty, so there are at most as many as characters | `text_units_bounded` |
+| `Text/Fast/Rope`: `cut`, `splice`, `contents` | One for each piece. A piece is not empty, so there are at most as many as characters | `rope_pieces_bounded`, in the group `Correctness/Rope` |
 | `Unicode/Grapheme`, `LineBreak`, `Utf8` | One for each character or byte | `text_units_bounded` |
 | `Unicode/Bidi*`: isolates, embeddings, brackets | Loops with explicit stacks on the heap: open isolates up to the length of the text, levels up to 125, brackets up to 63 | `explicit_bound` |
 | `Text/{Shape,Paragraph,Break,Truncate,EditorLayout,BidiLayout}` | One for each cluster, glyph or row | `shape_count` |

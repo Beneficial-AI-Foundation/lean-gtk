@@ -7,7 +7,6 @@ import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.Core.Fold
 import LeanGtk.Graphics.Fuel
 import LeanGtk.Graphics.Png.Fuel
-import LeanGtk.Text.Fast.Rope
 import LeanGtk.Text.Font.Cmap
 import LeanGtk.Text.Font.Outline
 import LeanGtk.Text.Markdown
@@ -171,12 +170,10 @@ def raster_rounds_suffice : Prop :=
 
 /-- PRIMARY SPEC
 S-4. A text has at most as many clusters as bytes, and its bytes are within the limit. This is the number of
-rounds of each loop over the units of a text. The piece table of the fast editor has at most one piece for each
-character, whatever edits made it. -/
+rounds of each loop over the units of a text. -/
 def text_units_bounded : Prop :=
-  (∀ {lim : Limits} (b : TextBuffer lim),
-    b.length ≤ b.text.utf8ByteSize ∧ b.text.utf8ByteSize ≤ lim.paragraphBytes) ∧
-  ∀ {lim : Limits} (t : Rope.Table lim), t.pieces.length ≤ t.size ∧ t.size ≤ lim.paragraphBytes
+  ∀ {lim : Limits} (b : TextBuffer lim),
+    b.length ≤ b.text.utf8ByteSize ∧ b.text.utf8ByteSize ≤ lim.paragraphBytes
 
 /-- PRIMARY SPEC
 S-4. Markup and searches do not expand beyond the limits. Markup that is accepted was itself within the limit for
@@ -222,8 +219,8 @@ def cmap_rounds_suffice : Prop :=
 /-- PRIMARY SPEC
 S-6, S-7. Two loops of the DEFLATE codec have a fixed number of rounds. Both are enough. Reading one symbol takes
 at most 15 rounds, one for each bit of the longest code: for every code that the decoder accepts, more rounds read
-the same symbols and no others. Writing out the pending bits takes 3 rounds, and
-as long as fewer than 32 bits are pending more rounds change nothing. -/
+the same symbols and no others. Writing out the pending bits takes 3 rounds. While fewer than 32 bits are pending,
+more rounds change nothing. -/
 def codec_rounds_suffice : Prop :=
   (∀ (kind : Inflate.CodeKind) (lengths : Array Nat) (h : Inflate.Huffman),
     Inflate.build kind lengths = .ok h → ∀ (input : ByteArray) (pos more : Nat) (r : Nat × Nat),

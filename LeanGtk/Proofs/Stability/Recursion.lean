@@ -105,16 +105,14 @@ private theorem join_size (gs : List String) (h : ∀ g ∈ gs, g ≠ "") :
     rw [String.join_cons,String.utf8ByteSize_append,List.length_cons]
     omega
 
-/-- Clusters are not empty and make up the text. Pieces are not empty either. -/
+/-- Clusters are not empty and make up the text. -/
 theorem text_units_bounded : Spec.text_units_bounded := by
-  refine ⟨fun b => ⟨?_,b.bytes_le⟩,fun t => ⟨?_,t.fits⟩⟩
+  refine fun b => ⟨?_,b.bytes_le⟩
   · have p := Grapheme.partition b.text
     have := join_size _ fun g hg => p.2 g (Array.mem_toList_iff.mp hg)
     rw [p.1] at this
     rw [TextBuffer.length,b.segmented]
     simpa using this
-  · rw [← t.count]
-    exact Rope.pieces_length _
 
 /-- The bounds are fields of the results. -/
 theorem text_results_bounded : Spec.text_results_bounded := by

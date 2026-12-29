@@ -516,7 +516,8 @@ private def unchecked : List Case := [
     let rows := OutlineGroup.rows (μ := Nat) #[nestedOutline n] id toString (fun _ => ⟨true,fun _ => 0⟩) id
     return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
 
-private def cases : List Case := pixels ++ edges ++ keys ++ units ++ crafted ++ pictures ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
+private def cases : List Case :=
+  pixels ++ edges ++ keys ++ units ++ crafted ++ pictures ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do
