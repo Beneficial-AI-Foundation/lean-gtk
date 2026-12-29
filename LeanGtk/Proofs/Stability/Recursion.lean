@@ -31,4 +31,42 @@ theorem outline_rows_bounded : Spec.outline_rows_bounded := OutlineGroup.rows_si
 /-- The instances run the state monad on the array of nodes. -/
 theorem builder_loops : Spec.builder_loops := ⟨ViewM.forIn_list,ViewM.forIn_array,ViewM.forIn_range⟩
 
+/-! ## What a window stores between two frames -/
+
+/-- Each part of a step keeps the bound: `Runtime.update_stored`, `Runtime.publish_stored`,
+`Windows.accept_stored`, `Windows.stage_stored`, `Windows.History.flush_stored`,
+`Windows.History.publication_stored`. -/
+theorem stored_frames_bounded : Spec.stored_frames_bounded :=
+  fun _ _ _ => ⟨fun _ _ _ _ _ run => run.stored,fun _ _ _ _ run => run.stored⟩
+
+/-- Each host carries an initialized run. -/
+theorem stored_frames_bounded_hosts : Spec.stored_frames_bounded_hosts := by
+  intro σ μ ε ρ lim p cfg mode
+  refine ⟨?_,?_,?_,?_,?_⟩
+  · intro model initial s log calls
+    obtain ⟨_,_,run,_⟩ := Embed.embed_history calls
+    exact run.stored
+  · intro m calls
+    obtain ⟨_,ready,_⟩ := calls.history
+    obtain ⟨_,_,_,run,_⟩ := ready
+    exact run.stored
+  · intro script r ok
+    obtain ⟨_,run,_⟩ := Headless.Multi.replay_history ok
+    exact run.stored
+  · intro config s reports rt calls stored
+    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨cfg,_,_,_,same,run,_⟩
+    · rw [stored] at none
+      contradiction
+    · cases Option.some.inj (stored.symm.trans same)
+      exact run.stored
+  · intro profile negotiated m entries recorded
+    cases recorded with
+    | running run => exact run.stored
+
+/-- By `Transitions.update_bounded`. Pruning only removes. -/
+theorem transitions_bounded : Spec.transitions_bounded :=
+  ⟨fun _ => ⟨rfl,rfl,rfl,rfl⟩,fun _ _ _ _ _ _ _ ok =>
+    have h := Transitions.update_bounded ok
+    ⟨h,fun later stop => Transitions.State.advance_bounded h later stop⟩⟩
+
 end LeanGtk.Proofs

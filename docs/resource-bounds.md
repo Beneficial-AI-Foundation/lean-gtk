@@ -121,7 +121,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.rec.view, `Widgets/Disclosure.visit`, `View/Map`, `Tree/Env`, `Core/Fold` | Outline height, raw mapped nodes, inherited bindings, builder iteration count. These can run before validation | `unchecked_walks`, `mapped_view_refused`, `outline_rows_bounded`, `builder_loops`. The answer for each site is in [Recursion outside the checked trees](#recursion-outside-the-checked-trees-7crec) |
 | 7c.Reconcile, `Tree/Reconcile.atPath`, `withResolver`, `Tree/{Keyed,KeyedCounted,Retained,Lifecycle}` and fast equivalents | Recurse along new tree, match old children, gather callbacks, retain paths and duplicate reports | `reconcile_linear` excludes nested mixed-key reuse. `reconcile_steps` allows a factor of two per mixed block. `reconcile_depth` bounds the levels. A keyed and a positional child can select the same old child. Count table operations separately from hash/key byte work |
 | 7c.Layout, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Check,Mirror,Snap,DebugPaint}`, `Layout/Fast/Scratch` | Source height, prepared layout, boxes and snapped children, sibling folds and grid row/column counts. Preparation checks H/N/K at entry | `layout_depth`. See [levels of every tree](#levels-of-every-tree-7c). `layout_linear` is a step model. Fast paths are compared with the plain ones by tests |
-| 7c.rec.frame, `App/{Runtime,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation,PixelStore}`, `Tree/Fast/{Paint,PaintFrame}` | Snapshot walks, interpolated and outgoing trees, per-node tracks and pixel lists. Bound both previous and next tree and synthetic wrappers | Open independent depth checks for retained transition sources, fallback and rejected updates |
+| 7c.rec.frame, `App/{Runtime,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation,PixelStore}`, `Tree/Fast/{Paint,PaintFrame}` | Snapshot walks, interpolated and outgoing trees, per-node tracks and pixel lists. Bound both previous and next tree and synthetic wrappers | `stored_frames_bounded`, `stored_frames_bounded_hosts`, `transitions_bounded`. The answer for each site is in [Between two frames](#between-two-frames-7crecframe) |
 | 7c.Graphics, `Tree/Paint.buildPaint`, `compile`, `Graphics/{DisplayList,Bounds,Cull,Damage,Denote,RenderCounted}` | Display and clip nodes share N, H and K checked by `DisplayList.validate`. Group/clip/transform can expand one view into several levels | `paint_depth`. See [levels of every tree](#levels-of-every-tree-7c). `render_work_bound` covers counted rendering |
 | 7c.rec.raster, `Graphics/{Fill,Flatten,Stroke,Checksum}`, `Graphics/Fast/{DenseRow,Image,Parallel,PixelFormat,SmallSort,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Pixels, scan rows, edges, active spans, path commands, samples, dash steps and segments per curve. Input path length separate from per-curve caps | `fill_work_bound`, `stroke_work_bound`. Audit row and byte loops for tail calls, count temporary strips and all workers on fallback |
 | 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
@@ -348,7 +348,7 @@ included. The statements are in `LeanGtk/Spec/Stability/TreeDepth.lean`.
 | Measured tree, layout nodes, placed tree, `present` | d, at most | At the entry of each node in `prepare` | `layout_depth` |
 | Painted nodes | d | Not again | `paint_depth` |
 | Display list and clips | 2d to 3d + k ≤ H, where a view itself draws at most k levels | `DisplayList.validate`, after the list is built | `paint_depth` |
-| Entering and leaving transitions, full screen | The composite is ≤ H | `DisplayList.validate` again on the composite | `paint_depth` for the transitions |
+| Entering and leaving transitions, full screen | The composite is ≤ H | `DisplayList.validate` again on the composite | `paint_depth` for the transitions, boundary tests in `tree.depth` |
 | Input tree and retained tree of a session | 2d ≤ H | Only a tree that was painted is installed | `accepted_tree_depth`, `accepted_tree_depth_hosts` |
 | Pointer target with its ancestors | At most d | | `hit_depth` |
 
@@ -363,8 +363,7 @@ The lists are built before they are checked, but from a layout with at most H le
 application can return a list of any depth. The check stops one level beyond the limit.
 
 `accepted_tree_depth` covers every initialized run of one window and of a set of windows. The tree that the next
-view is compared with is `State.tree`. It is covered for one window. For a set of windows the statement is about
-the two trees that the router and the session hold. The functions `reconcile`, `build` and `Reconcile.atPath` are
+view is compared with is `State.tree`. `stored_frames_bounded` covers it for one window and for every window of a set. The functions `reconcile`, `build` and `Reconcile.atPath` are
 public and check nothing. They are for validated input, and their docstrings say so. `reconcileChecked` checks.
 
 Measured with a stack of 1 MiB (`lake exe tests --stress-probe`, cases "levels"): views, local states, drawings
@@ -421,3 +420,27 @@ the library and not tail calls there. With a stack of 1 MiB they work for 20 000
 
 **Open: the depth of a key.** A key is a `Value`, and a `Value` can contain others. `Node.check` counts the levels of
 the view but not those of its keys. Comparing two different keys with 100 000 levels overflows a stack of 1 MiB.
+
+### Between two frames (7c.rec.frame)
+
+What a window keeps for its next frame is within the limits after every input, failure and retry
+(`stored_frames_bounded`, `stored_frames_bounded_hosts`). H and N are the limits for levels and nodes.
+
+| Site | What it walks | Bound |
+|---|---|---|
+| `Runtime.needsCapture`, `ScrollMotion.install`, `Lifecycle.gather` | `State.tree` or the retained tree of a layout | At most H levels and N nodes |
+| `Transactions.collect`, `LaidOut.project`, `LaidOut.buildPaint` | The placed tree of the new frame | `layout_depth`. A snapshot has one entry for each node |
+| `PaintedTree.compile`, `Transitions.scan`, `Transitions.entering` | The painted tree of the new frame, or the one kept in `State.front` | `paint_depth` |
+| `IncrementalPaint.visit`, `sameDraw`, `Spans.run`, `Spans.layered`, `PaintedTree.prepare` | Two display lists: the new one and the one on the screen | `DisplayList.validate` accepted both |
+| `TreeArena.pack` | The retained tree | At most H levels |
+| Departed views (`Transitions.State.ghosts`) and incoming tracks | The kept drawings of all departed views together | At most H levels and N nodes together, at most N tracks. Checked on each change, or the transition is dropped (`transitions_bounded`) |
+| Animation tracks, control targets, live controls (`WindowAnimation.State`) | Arrays, in loops | At most one for each node of the accepted snapshot |
+| Tables by identity (`Lifecycle.roster`, `Controls.stage`) | One bucket of a hash table of Lean's library | One call for each earlier key in the same bucket, so at most N |
+| `Tree/PixelStore` | Bytes and rows of a picture | Loops, no stack for each round |
+
+A transition adds levels to the drawing. In full screen the bar and the content share a container under another
+clip, which is 4 levels more than the content alone in the test. If the composite has too many levels, a transition
+is dropped and the window keeps its last drawing until the next frame, and a full screen window refuses the view.
+The suite `tree.depth` tests both at one level less than the limit, at the limit and at one more.
+
+**Not covered:** the tracks of `animation.scroll`. No statement bounds how many of them a window keeps.

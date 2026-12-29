@@ -1,3 +1,24 @@
+import LeanGtk.App.Animation
+import LeanGtk.App.ControlState
+import LeanGtk.App.Runtime
+import LeanGtk.App.ScrollMotion
+import LeanGtk.App.Snapshot
+import LeanGtk.Tree.Fast.Arena
+import LeanGtk.Tree.Fast.Columns
+import LeanGtk.Tree.Fast.Cull
+import LeanGtk.Tree.Fast.LayoutSession
+import LeanGtk.Tree.Fast.LazyFonts
+import LeanGtk.Tree.Fast.Moves
+import LeanGtk.Tree.Fast.Paint
+import LeanGtk.Tree.Fast.PaintFrame
+import LeanGtk.Tree.Fast.PixelBuffer
+import LeanGtk.Tree.Fast.Reconcile
+import LeanGtk.Tree.Fast.Reflow
+import LeanGtk.Tree.Fast.Spans
+import LeanGtk.Tree.Fast.Update
+import LeanGtk.Tree.KeyedCounted
+import LeanGtk.Tree.PixelStore
+import LeanGtk.Tree.Presentation
 import LeanGtk.View.Animation
 import LeanGtk.View.Basic
 import LeanGtk.View.Binding
@@ -78,6 +99,9 @@ private inductive Bound where
   | replaced
   /-- It occurs in statements and proofs only. -/
   | statement
+  /-- A hash table updates the bucket of one key, one call for each earlier key of the same bucket. The table has
+  at most one key for each node of an accepted tree. -/
+  | bucket
   deriving Repr
 
 private def compare (area : String) (found : List String) (known : List (String × Bound)) : IO Nat := do
@@ -99,6 +123,20 @@ private def control : IO Nat := do
 private def view : List (String × Bound) := [
   ("LocalState.visit",.levels),("Node.mapMessages",.replaced),("Node.overridesAt",.statement),
   ("Node.propagate",.replaced),("OutlineGroup.visit",.replaced),("Walk.fold",.replaced)]
+
+private def frame : List (String × Bound) := [
+  ("IncrementalPaint.sameDraw",.levels),("IncrementalPaint.sameList",.levels),("IncrementalPaint.visit",.levels),
+  ("Keyed.atPathCounted",.statement),("Keyed.collect",.levels),("Keyed.resolve",.levels),
+  ("Keyed.scanCounted",.statement),("LaidOut.buildPaint",.levels),("LaidOut.matchesTree",.levels),
+  ("LaidOut.project",.levels),("Lifecycle.gather",.levels),("Lifecycle.history",.statement),
+  ("Lifecycle.roster",.bucket),("LocalState.descend",.levels),("MeasuredTree.attach",.levels),
+  ("MeasuredTree.prepare",.levels),("Node.check",.levels),("Node.count",.statement),("Node.cut",.statement),
+  ("Node.mixed",.statement),("Node.overridesAt",.statement),("Node.propagate",.replaced),
+  ("PaintedTree.compile",.levels),("PaintedTree.prepare",.levels),("Reconcile.atPath",.levels),
+  ("Retained.buildAt",.levels),("Retained.count",.statement),("Retained.shape",.levels),
+  ("Runtime.needsCapture",.levels),("ScrollMotion.install",.levels),("Spans.layered",.levels),("Spans.run",.levels),
+  ("Transactions.collect",.levels),("Transactions.presented",.statement),("Transitions.entering",.levels),
+  ("Transitions.scan",.levels),("TreeArena.pack",.levels),("WindowAnimation.Controls.stage",.bucket)]
 
 private def leaf (label : String) (n : Nat) : Node Nat :=
   {kind := .text, props := {label}, handlers := {onTap := some n}}
@@ -158,6 +196,8 @@ def suite : Suite where
   run := do
     return (← control) + (← loops) +
       (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Fold,
-        LeanGtk.Core.Walk]).2 view)
+        LeanGtk.Core.Walk]).2 view) +
+      (← compare "frame" (deepCalls% [LeanGtk.Tree,LeanGtk.App.Runtime,LeanGtk.App.ScrollMotion,
+        LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame)
 
 end Tests.Core.Recursion

@@ -415,4 +415,78 @@ theorem State.paint_fits (s : State) {src : Source μ lim} {time : Nat} {viewpor
     rw [← Except.ok.inj h]
     assumption
 
+/-! ## What the transitions of a window store (Plan.md §4.1 S-4, review/PLAN.md §7c) -/
+
+/-- The stored tracks and the drawings of all departed views are within the limits together. -/
+structure State.Bounded (s : State) (lim : Limits) : Prop where
+  /-- Every departed view fits below the level that holds them all. -/
+  levels : ∀ g ∈ s.ghosts, g.drawing.depth < lim.treeDepth
+  /-- The commands of all departed views, not of each one. -/
+  nodes : (s.ghosts.toList.map (·.drawing.nodes)).sum ≤ lim.nodes
+  /-- The views that enter or leave. -/
+  tracks : s.incoming.size + s.ghosts.size ≤ lim.nodes
+
+/-- Nothing moves. -/
+theorem State.Bounded.empty (lim : Limits) : State.Bounded {} lim :=
+  ⟨fun _ mem => (nomatch Array.mem_def.mp mem),Nat.zero_le _,Nat.zero_le _⟩
+
+/-- The check that every new set of transitions passes. -/
+theorem State.checked_bounded {s out : State} (h : s.checked lim = .ok out) : out.Bounded lim := by
+  have tracks := s.checked_bound out lim h
+  simp only [checked,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h
+  · split at h <;> try contradiction
+    rename_i valid
+    cases h
+    have fits := DisplayList.WellFormed.depth_le valid
+    refine ⟨fun g mem => ?_,?_,tracks⟩
+    · have : Nested.depth (.inl g.drawing : DisplayList ⊕ Clip) <
+          Nested.depth (.inl (.container (s.ghosts.toList.map Ghost.drawing)) : DisplayList ⊕ Clip) :=
+        Nested.depth_kid (by simp only [Nested.kids,List.mem_map]; exact ⟨_,⟨g,Array.mem_toList_iff.mpr mem,rfl⟩,rfl⟩)
+      exact Nat.lt_of_lt_of_le this fits.1
+    · have := fits.2
+      rw [DisplayList.nodes,Nested.nodes_eq] at this
+      simp only [Nested.kids,List.map_map] at this
+      exact Nat.le_trans (Nat.le_add_left _ 1) this
+  · rename_i none
+    cases h
+    have none : s.ghosts = #[] := by simpa using none
+    exact ⟨by simp [none],by simp [none],tracks⟩
+
+private theorem sum_filter {α : Type} (f : α → Nat) (p : α → Bool) (xs : List α) :
+    ((xs.filter p).map f).sum ≤ (xs.map f).sum := by
+  induction xs with
+  | nil => exact Nat.le_refl _
+  | cons x xs ih =>
+    rw [List.filter_cons]
+    split <;> simp only [List.map_cons,List.sum_cons] <;> omega
+
+/-- Pruning only removes. -/
+theorem State.advance_bounded {s : State} (h : s.Bounded lim) (time : Nat) (reduce : Bool) :
+    (s.advance time reduce).Bounded lim := by
+  unfold advance
+  split
+  · exact .empty lim
+  · refine ⟨fun g mem => h.levels g (Array.mem_filter.mp mem).1,?_,?_⟩
+    · rw [Array.toList_filter]
+      exact Nat.le_trans (sum_filter ..) h.nodes
+    · exact Nat.le_trans (Nat.add_le_add Array.size_filter_le Array.size_filter_le) h.tracks
+
+/-- Every accepted change of the views leaves bounded transitions, whatever was stored before. -/
+theorem update_bounded {old current : Source μ lim} {prior out : State} {time : Nat}
+    {explicit : Option Animation} {forceReduce : Bool}
+    (h : update old current prior time explicit forceReduce = .ok out) : out.Bounded lim := by
+  simp only [update,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first | contradiction | (cases h; exact .empty lim) | exact State.checked_bounded h
+
+/-- So does a change without departures. -/
+theorem insertions_bounded {old : Transactions.Snapshot} {current : Source μ lim} {prior out : State}
+    {time : Nat} {explicit : Option Animation} {forceReduce : Bool}
+    (h : insertions old current prior time explicit forceReduce = .ok out) : out.Bounded lim := by
+  simp only [insertions,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first | contradiction | (cases h; exact .empty lim) | exact State.checked_bounded h
+
 end LeanGtk.Transitions

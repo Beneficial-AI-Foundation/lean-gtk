@@ -2941,5 +2941,239 @@ theorem stepWith_fits (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
     (commands : List (Cmd μ ε)) (fits : s.TreeFits) : (stepWith mode p s e commands).1.TreeFits :=
   publish_fits mode p _ _ (update_fits mode p s _ commands e .grid fits)
 
+/-! ## Everything that a window stores between two frames (Plan.md §4.1 S-4, S-6, review/PLAN.md §7c)
+
+The next frame walks the retained tree, the captured paint of the last view, the drawings of departed views
+and the records of the animations, also after a refused view and after a failed frame. All of them were
+accepted by a check when they were made, and nothing makes them larger. -/
+
+/-- A drawing within the limits of `DisplayList.validate`. -/
+def DrawingFits (lim : Limits) (d : DisplayList) : Prop := d.depth ≤ lim.treeDepth ∧ d.nodes ≤ lim.nodes
+
+/-- What a window keeps for its next frame is within the limits. -/
+structure State.Stored (s : State σ μ lim) : Prop where
+  /-- The tree that the next view is reconciled with. -/
+  tree : s.TreeFits
+  /-- The drawing on the screen. -/
+  front : ∀ c, s.front = some c → DrawingFits lim c.displayList
+  /-- The paint kept for views that may depart. -/
+  capture : ∀ c, s.front.bind Cache.capture = some c →
+    Nested.Fits lim c.painted.root ∧ DrawingFits lim c.painted.displayList
+  /-- Views that enter, and the drawings of those that left. -/
+  transitions : s.transitions.Bounded lim
+  /-- The records of the animations. -/
+  animation : s.animation.Bounded lim
+
+/-- A window that was never drawn stores nothing. -/
+theorem State.Stored.blank {s : State σ μ lim} (tree : s.tree = none) (front : s.front = none)
+    (transitions : s.transitions = {}) (animation : s.animation.Bounded lim) : s.Stored where
+  tree r eq := by rw [tree] at eq; contradiction
+  front c eq := by rw [front] at eq; contradiction
+  capture c eq := by rw [front] at eq; contradiction
+  transitions := transitions ▸ .empty lim
+  animation := animation
+
+private theorem animate_bounded {s : State σ μ lim} (h : s.animation.Bounded lim) (input : HostInput μ ρ)
+    (accepted : List (μ × Option Animation)) (drive : Scheduler.Drive) :
+    (animate s input accepted drive).1.Bounded lim := by
+  unfold animate
+  dsimp only
+  split
+  · split <;> exact ⟨h.targets,h.tracks,h.controls,h.live⟩
+  · exact ⟨h.targets,h.tracks,h.controls,h.live⟩
+  · exact ⟨h.targets,h.tracks,h.controls,h.live⟩
+
+/-- Input, messages, commands, local edits and scrolling keep all of it within the limits. -/
+theorem update_stored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (commands : List (Cmd μ ε)) (input : HostInput μ ρ)
+    (drive : Scheduler.Drive) (h : s.Stored) :
+    (update mode p s incoming commands input drive).state.Stored := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).front = t.front ∧ (events.foldl window t).transitions = t.transitions := by
+    induction events generalizing t with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons x xs ih =>
+      rw [List.foldl_cons,(ih _).1,(ih _).2]
+      unfold window
+      split <;> exact ⟨rfl,rfl⟩
+  have front : (update mode p s incoming commands input drive).state.front = s.front :=
+    (kept incoming.events (detach s).2).1
+  have transitions : (update mode p s incoming commands input drive).state.transitions = s.transitions :=
+    (kept incoming.events (detach s).2).2
+  have moved := animate_bounded (s := (detach s).2) h.animation input
+    (Host.drain incoming.state).transactions drive
+  exact {
+    tree := update_fits mode p s incoming commands input drive h.tree
+    front := fun c eq => h.front c (front ▸ eq)
+    capture := fun c eq => h.capture c (front ▸ eq)
+    transitions := transitions ▸ h.transitions
+    animation := ⟨moved.targets,moved.tracks,moved.controls,moved.live⟩ }
+
+private theorem focus_stored {s : State σ μ lim} (h : s.Stored) : (applyFocus s).1.Stored := by
+  unfold applyFocus
+  split
+  · exact h
+  · exact ⟨h.tree,h.front,h.capture,h.transitions,h.animation⟩
+
+private theorem paint_valid {t : LaidOut μ lim} {scale : Scale} {input : ControlInput}
+    {samples : NodeId → Option ControlMotion.Values} {out : PaintedTree}
+    (h : t.paint scale input samples = .ok out) : out.displayList.WellFormed lim := by
+  simp only [LaidOut.paint,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  cases h
+  assumption
+
+private theorem select_bounded {s : State σ μ lim} {src : Transitions.Source μ lim} {out : Transitions.State}
+    (old : s.transitions.Bounded lim) (h : s.stageTransitions src = .ok out) : out.Bounded lim := by
+  simp only [State.stageTransitions,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i selected chosen
+  cases h
+  refine Transitions.State.advance_bounded ?_ _ _
+  simp only [State.selectTransitions,bind,Except.bind,pure,Except.pure] at chosen
+  repeat' split at chosen
+  all_goals first
+    | contradiction
+    | exact Transitions.update_bounded chosen
+    | exact Transitions.insertions_bounded chosen
+    | (cases chosen; first | exact .empty lim | exact old)
+
+/-- A prepared frame stores only what a check has accepted. -/
+theorem State.prepare_stored {s : State σ μ lim} {prepare : Snapshot.Prepare μ} {p : Program σ μ ε ρ}
+    {b : Snapshot.Batch σ μ ε} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    (old : s.transitions.Bounded lim) (built : Snapshot.buildWith prepare s.cfg.context p s.tree b = .ok f)
+    (made : s.prepare f = .ok a) :
+    Nested.Fits lim (a.frame s).tree ∧ a.painted.displayList.WellFormed lim ∧
+      (∀ c, a.capture s = some c → Nested.Fits lim c.painted.root ∧ DrawingFits lim c.painted.displayList) ∧
+      a.layers.Bounded lim ∧ (a.animation s).Bounded lim := by
+  obtain ⟨tree,_,root,_⟩ := build_fits built
+  obtain ⟨_,_,_,_,m,_,_,first,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ built
+  obtain ⟨moved,controls,_,staged,composed⟩ := s.prepare_ok f a made
+  obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ moved
+  obtain ⟨_,_,_,_,rest⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+  have painted : a.base.frame.layout.root.paint s.cfg.context.scale s.cfg.context.controls =
+      .ok a.base.frame.painted := by
+    split at rest
+    · rw [rest]; exact first
+    · exact rest.2
+  obtain ⟨interactions,_,sampled⟩ := WindowAnimation.Controls.publish_ok _ _ _ _ _ _ _ _ _ controls painted
+  have shape := State.prepare_fits made
+  have same : Nested.nodes a.base.frame.layout.root = Nested.nodes f.layout.root := by
+    split at rest
+    · rw [rest]
+    · rw [rest.1]; exact (LaidOut.present_depth ..).2
+  have levels := LaidOut.paint_depth sampled
+  have valid := paint_valid sampled
+  have fits := valid.depth_le
+  have records := WindowAnimation.State.publish_bounded moved root.2
+  have moving := WindowAnimation.Controls.stage_size interactions
+  have limit := root.2
+  refine ⟨shape.1 ▸ tree,a.layers.paint_fits (src := a.source s.cfg.context) valid composed,?_,
+    select_bounded old staged,⟨records.1,records.2,?_,?_⟩⟩
+  · intro c eq
+    unfold Prepared.capture at eq
+    split at eq <;> cases eq
+    refine ⟨⟨?_,?_⟩,fits⟩ <;> dsimp only
+    · have := levels.1; have := levels.2.1; have := levels.2.2.2.1
+      omega
+    · have := levels.2.2.1
+      omega
+  · exact Nat.le_trans moving.1 limit
+  · exact Nat.le_trans moving.2 limit
+
+private theorem install_stored (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) (tree : Nested.Fits lim f.snapshot.tree)
+    (front : DrawingFits lim f.front.displayList)
+    (capture : ∀ c, f.capture = some c →
+      Nested.Fits lim c.painted.root ∧ DrawingFits lim c.painted.displayList)
+    (transitions : f.transitions.Bounded lim) (animation : f.animation.Bounded lim) :
+    (installFrame p s f bounded).state.Stored := by
+  unfold installFrame
+  dsimp only
+  generalize hs : ({s with
+    beforeScale := none, host := _, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix
+    transitions := f.transitions, front := some _, tree := some f.snapshot.tree, subscriptions := _
+    reported := _, title := f.snapshot.title, dirty := false, cfg.target.force := false} : State σ μ lim) = next
+  have h : next.Stored := by
+    subst hs
+    exact ⟨fun _ eq => by cases eq; exact tree,fun _ eq => by cases eq; exact front,
+      fun c eq => capture c eq,transitions,animation⟩
+  have := focus_stored h
+  exact ⟨this.tree,this.front,this.capture,this.transitions,this.animation⟩
+
+/-- The end of a window drops all of it. -/
+theorem shutdown_stored (s : State σ μ lim) : (shutdown s).state.Stored :=
+  .blank rfl rfl rfl (.empty lim)
+
+/-- A kept view keeps what was stored. -/
+theorem keepView_stored {s : State σ μ lim} (h : s.Stored) : s.keepView.state.Stored :=
+  ⟨h.tree,h.front,h.capture,h.transitions,h.animation⟩
+
+private theorem failed_stored {s : State σ μ lim} (h : s.Stored) (e : Error) : (failedFrame s e).state.Stored :=
+  ⟨h.tree,h.front,h.capture,.empty lim,h.animation.targets,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩
+
+/-- A publication keeps it within the limits: a new view was accepted, a refused one changes nothing. -/
+theorem publish_stored (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : w.state.Stored) : (publish mode p incoming w).state.Stored := by
+  unfold publish
+  dsimp only
+  split
+  · exact h
+  split
+  · exact shutdown_stored _
+  split
+  · split
+    · exact failed_stored h _
+    · rename_i f ok
+      obtain ⟨target,a,built,made,shown,animation,transitions,capture,_⟩ := render_ok mode p w.state f ok
+      obtain ⟨tree,valid,captured,layers,moving⟩ := State.prepare_stored h.transitions built made
+      have info := Presentation.present_ok _ _ _ _ shown
+      exact install_stored p w.state f _ (info.1 ▸ tree) (info.2.2.1 ▸ valid.depth_le)
+        (capture ▸ captured) (transitions ▸ layers) (animation ▸ moving)
+  · exact focus_stored h
+
+/-- The same for a slot of a set of windows, also in full screen. -/
+theorem publishWindow_stored (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : s.Stored) : (publishWindow mode s w subs).state.Stored := by
+  unfold publishWindow
+  dsimp only
+  split
+  · rename_i draws
+    simp only [Bool.and_eq_true] at draws
+    have full := draws.1.1.1.1
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      rename_i f built
+      split at ok <;> try contradiction
+      rename_i a made
+      repeat' split at ok
+      all_goals try contradiction
+      rename_i valid _ accepted
+      cases ok
+      have info := Presentation.present_ok _ _ _ _ accepted
+      have built' : Snapshot.buildWith mode.prepare (s.framed w).cfg.context (windowProgram w subs)
+          (s.framed w).tree ⟨s.model,[]⟩ = .ok f := by
+        simp only [State.framed,full,↓reduceIte]; exact built
+      have made' : (s.framed w).prepare f = .ok a := by
+        simp only [State.framed,full,↓reduceIte]; exact made
+      have still : (s.framed w).transitions.Bounded lim := by
+        simp only [State.framed,full,↓reduceIte]; exact h.transitions
+      have stored := State.prepare_stored still built' made'
+      simp only [State.framed,full,↓reduceIte] at stored
+      obtain ⟨tree,_,captured,layers,moving⟩ := stored
+      exact install_stored _ s _ _ (info.1 ▸ tree) (info.2.2.1 ▸ DisplayList.WellFormed.depth_le valid)
+        captured layers moving
+    · exact failed_stored h _
+  · exact publish_stored _ _ _ _ h
+
+/-- Every step of a window. -/
+theorem stepWith_stored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ)
+    (commands : List (Cmd μ ε)) (h : s.Stored) : (stepWith mode p s e commands).1.Stored :=
+  have := publish_stored mode p (receiveInput p s e) _ (update_stored mode p s _ commands e .grid h)
+  ⟨this.tree,this.front,this.capture,this.transitions,this.animation⟩
+
 end Runtime
 end LeanGtk

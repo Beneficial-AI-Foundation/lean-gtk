@@ -1,4 +1,9 @@
+import LeanGtk.App.EmbedHistory
 import LeanGtk.App.Snapshot
+import LeanGtk.App.Stored
+import LeanGtk.Backend.HeadlessHistory
+import LeanGtk.Backend.X11.History
+import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.View.Environment
 import LeanGtk.Widgets.Disclosure
 
@@ -57,5 +62,48 @@ def builder_loops : Prop :=
   ∀ {μ β : Type} (xs : Std.Legacy.Range) (init : β) (f : Nat → β → ViewM μ (ForInStep β)),
     forIn xs init f = (@instForInOfForIn' _ _ _ _
       Std.Legacy.Range.instForIn'NatInferInstanceMembershipOfMonad).forIn xs init f
+
+/-! ## What a window stores between two frames (7c.rec.frame) -/
+
+/-- PRIMARY SPEC
+S-4, S-6. In every initialized run of one window and of a set of windows, ordinary or restricted, after every
+input, failure and retry, everything that the next frame walks is within the limits: the retained tree, the
+drawing on the screen, the paint kept for views that may depart, the drawings of all departed views together,
+and the records of the animations and of the controls (`Runtime.State.Stored`). This covers the full screen
+and a view that was refused. `area_view_exists` and `first_view_exists` show that such runs do store a view. -/
+def stored_frames_bounded : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ),
+    (∀ model initial s out entries, Runtime.History.Run p cfg mode model initial s out entries → s.Stored) ∧
+    ∀ profile serialize (m : Windows.Machine σ μ ε ρ lim) entries,
+      Windows.History.Run profile p cfg mode serialize m entries →
+      ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w →
+        Runtime.State.Stored w
+
+/-- PRIMARY SPEC
+S-4, S-6. The same after any calls of an embedded session, of the headless hosts and of both X11 hosts. -/
+def stored_frames_bounded_hosts : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ),
+    (∀ model initial s log, Embed.Calls p cfg model initial s log → s.state.Stored) ∧
+    (∀ m, Headless.Calls p cfg mode (.ok m) → m.state.Stored) ∧
+    (∀ script r, Headless.Multi.replay p cfg script mode = .ok r → r.machine.state.Stored) ∧
+    (∀ (config : X11.Backend.Config μ lim) (s : X11.Backend.State σ μ ε ρ lim) reports rt,
+      X11.Backend.Calls p config mode s reports → s.runtime = some rt → rt.Stored) ∧
+    ∀ profile negotiated (m : Windows.Machine σ μ ε ρ lim) entries,
+      X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries → m.state.Stored
+
+/-- PRIMARY SPEC
+S-4. The end of a window leaves nothing of the old drawings behind: a closed window stores no tree, no drawing
+and no transition. A change of the views is stored only if the tracks
+and the departed drawings of the old and the new transitions together are within the limits. -/
+def transitions_bounded : Prop :=
+  (∀ {σ μ : Type} {lim : Limits} (s : Runtime.State σ μ lim),
+    let ended := (Runtime.shutdown s).state
+    ended.tree = none ∧ ended.front.isNone ∧ ended.transitions.ghosts = #[] ∧
+      ended.transitions.incoming = #[]) ∧
+  ∀ {μ : Type} {lim : Limits} (old current : Transitions.Source μ lim) (prior out : Transitions.State) time
+    explicit reduce, Transitions.update old current prior time explicit reduce = .ok out →
+      out.Bounded lim ∧ ∀ later stop, (out.advance later stop).Bounded lim
 
 end LeanGtk.Spec

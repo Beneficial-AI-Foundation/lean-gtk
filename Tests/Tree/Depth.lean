@@ -1,5 +1,7 @@
 import LeanGtk.App.Runtime
+import LeanGtk.App.Windows
 import LeanGtk.Event.HitTest
+import LeanGtk.View.Transition
 import Tests.Kit.Suite
 
 /-! # Trees at and beyond the limits (Plan.md §4.1 S-4, review/PLAN.md §7c)
@@ -177,10 +179,76 @@ private def targets : IO Nat := do
       (HitTarget.paintOrder t).length == d && (hitTest t ⟨-1,5⟩).isNone))
   return bad
 
+private def config (lim : Limits) : IO (Runtime.Config Nat lim) := do
+  return {context := {fonts := ← fonts lim, constraints := .tight ⟨.ofPx 100,.ofPx 100⟩}
+          target := {w := 100,h := 100}, host.interval := 10000000}
+
+/-- A view that enters and leaves with a movement and an opacity, or nothing. -/
+private def visitor (there : Bool) : View Nat :=
+  let card : View Nat := View.transition (.emit (tower .zstack 10)) ((Transition.move .trailing).combined .opacity)
+  .emit {kind := .zstack, children := if there then (card.id "card").nodes else #[]}
+
+/-- The view before, in the middle of the transition and after it, with the levels on the screen. -/
+private structure Passage where
+  before : Option Nat
+  middle : Option Nat
+  after : Option Nat
+  errors : List Error
+  moving : Bool
+  late : List Error
+
+private def pass (limit : Nat) (enters : Bool) : IO Passage := do
+  let p : Program Nat Nat Empty Unit := {
+    init := (if enters then 0 else 1,[]), update := fun m _ => (m,[]), scene := fun k => Window "" (visitor (k == 1))}
+  let (s,_) := Runtime.start p (← config (levels limit))
+  let depth (s : Runtime.State Nat Nat (levels limit)) := s.front.map (·.displayList.depth)
+  let change := HostInput.retry [{message := if enters then 1 else 0, animation := some (.linear 100000000)}]
+  let (first,o₁) := Runtime.step p s change
+  let (mid,o₂) := Runtime.step p first (.clock 50000000)
+  let (last,o₃) := Runtime.step p {mid with dirty := true} (.clock 100000000)
+  return ⟨depth first,depth mid,depth last,o₁.errors ++ o₂.errors,mid.transitions.active,o₃.errors⟩
+
+/-- A transition draws more levels than the views before and after it. If they are too many, the window keeps the
+last view that it drew and drops the transition, and then shows the new view. -/
+private def passages : IO Nat := do
+  let mut bad := 0
+  for enters in [true,false] do
+    let name := if enters then "entering" else "leaving"
+    let free ← pass 200 enters
+    let some most := free.middle | return ← expect s!"{name} view" false
+    bad := bad + (← expect s!"{name} adds levels" (free.errors.isEmpty && free.moving &&
+      free.before.any (· < most) && free.after.any (· < most)))
+    for limit in [most+1,most] do
+      let seen ← pass limit enters
+      bad := bad + (← expect s!"{name}, {most} levels of {limit}" (seen.errors.isEmpty && seen.moving &&
+        seen.middle == some most && seen.after == free.after))
+    let seen ← pass (most-1) enters
+    bad := bad + (← expect s!"{name}, {most} levels of {most-1}" (seen.errors == [tooDeep (most-1)] &&
+      !seen.moving && seen.middle == free.before && seen.late.isEmpty && seen.after == free.after))
+  return bad
+
+/-- In full screen the content is drawn below the bar, in a container with one more clip. -/
+private def covered : IO Nat := do
+  let shown (limit : Nat) (fullScreen : Bool) : IO (Option Nat × List Error) := do
+    let p : Program Nat Nat Empty Unit := {program (fun _ => .emit (tower .zstack 12)) with
+      scene := fun _ => {Window "Deep" (.emit (tower .zstack 12)) with options := {fullScreen}}}
+    match Windows.start p (← config (levels limit)) with
+    | .error e => return (none,[e])
+    | .ok (m,o) =>
+      let front := (m.state.windows.toList.head?.bind fun x => x.2.front).map (·.displayList.depth)
+      return (front,o.errors.toList)
+  let plain := 24
+  let composite := 28
+  return (← expect "the content alone" ((← shown plain false) == (some plain,[]) &&
+      (← shown (plain-1) false) == (none,[tooDeep (plain-1)]))) +
+    (← expect "full screen, one less" ((← shown (composite+1) true) == (some composite,[]))) +
+    (← expect "full screen, at the limit" ((← shown composite true) == (some composite,[]))) +
+    (← expect "full screen, one more" ((← shown (composite-1) true) == (none,[tooDeep (composite-1)])))
+
 /-- Levels and nodes at every stage. -/
 def suite : Suite where
   name := "tree.depth"
   run := do
-    return (← declared) + (← expanded) + (← reconciled) + (← laid) + (← drawn) + (← shown) + (← targets)
+    return (← declared) + (← expanded) + (← reconciled) + (← laid) + (← drawn) + (← shown) + (← passages) + (← covered) + (← targets)
 
 end Tests.Tree.Depth

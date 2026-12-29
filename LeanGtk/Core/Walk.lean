@@ -63,7 +63,8 @@ private theorem cost_eq (s : Shape α) (a : α) : cost s a = 2 + ((s.kids a).toL
   rw [cost,← Array.toList_map,← Array.toList_map]
   simp
 
-private noncomputable def left (s : Shape α) (f : Frame α β) : Nat := 1 + ((f.below.toList.drop f.next).map (cost s)).sum
+private noncomputable def left (s : Shape α) (f : Frame α β) : Nat :=
+  1 + ((f.below.toList.drop f.next).map (cost s)).sum
 
 private theorem left_child (s : Shape α) (f : Frame α β) (h : f.next < f.below.size) :
     left s f = cost s f.below[f.next] + left s {f with next := f.next + 1} := by

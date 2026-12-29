@@ -10,8 +10,8 @@ A recursion over a tree uses stack for each level. `Nested.depth` counts the lev
 nodes, for each of the types that a view passes through. `Nested.Fits lim t` says that `t` has at most
 `treeDepth` levels and `nodes` nodes.
 
-What the application does before its view arrives is not part of this: `View.map` and every other function
-that a program applies to its own description descends what the program has built. -/
+What the application does with its description before this check, and what a window stores between two frames, is
+in `LeanGtk/Spec/Stability/Recursion.lean`. -/
 
 namespace LeanGtk.Spec
 

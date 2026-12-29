@@ -380,4 +380,52 @@ theorem implicit_iff (x y : Entry) (a : Animation) :
   simp
   grind
 
+/-! ## The size of a snapshot (Plan.md §4.1 S-6, review/PLAN.md §7c) -/
+
+private theorem collect_size (session : Lifecycle.Session μ) (input : ControlInput) (t : LaidOut μ lim)
+    (ps : List Scope) (a b : Snapshot) (h : collect session input t ps a = .ok b) :
+    b.reversed.length = a.reversed.length + Nested.nodes t := by
+  induction t using Nested.induct generalizing ps a b with | step t ih =>
+  rw [collect] at h
+  simp only [bind,Except.bind] at h
+  split at h <;> try contradiction
+  rename_i x _
+  split at h <;> try contradiction
+  rename_i next pushed
+  have one : next.reversed.length = a.reversed.length + 1 := by
+    unfold push at pushed
+    dsimp only at pushed
+    split at pushed <;> cases pushed
+    rfl
+  have all (cs : List {c // c ∈ t.children}) (acc : Snapshot)
+      (ok : cs.foldlM (fun acc child => collect session input child.val (x.scope :: ps) acc) acc = .ok b) :
+      b.reversed.length = acc.reversed.length + (cs.map fun c => Nested.nodes c.val).sum := by
+    induction cs generalizing acc with
+    | nil => cases ok; rfl
+    | cons c cs more =>
+      rw [List.foldlM_cons] at ok
+      simp only [bind,Except.bind] at ok
+      split at ok <;> try contradiction
+      rename_i mid step
+      have := ih c.val (Array.mem_toList_iff.mpr c.property) _ _ _ step
+      have := more mid ok
+      rw [List.map_cons,List.sum_cons]
+      omega
+  have rest := all _ _ h
+  have kids : (t.children.attach.toList.map fun c => Nested.nodes c.val) =
+      (Nested.kids t).map Nested.nodes := by simp [Nested.kids]
+  rw [kids] at rest
+  rw [Nested.nodes_eq]
+  omega
+
+/-- A snapshot has one entry for each view of the layout. -/
+theorem snapshot_size {session : Lifecycle.Session μ} {input : ControlInput} {root : LaidOut μ lim}
+    {s : Snapshot} (h : snapshot session root input = .ok s) : s.entries.length = Nested.nodes root := by
+  rw [Snapshot.entries,List.length_reverse,collect_size _ _ _ _ _ _ h]
+  exact Nat.zero_add _
+
+/-- At most one transaction for each view of the current layout. -/
+theorem compute_size (old current : Snapshot) (explicit : Option Animation) :
+    (compute old current explicit).length ≤ current.entries.length := List.length_filterMap_le ..
+
 end LeanGtk.Transactions
