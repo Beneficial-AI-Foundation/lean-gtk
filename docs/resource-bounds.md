@@ -95,7 +95,7 @@ byte batches from the logical receipts delivered to the host.
 | Layout, `Tree/Env`, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Grid,Snap}`, `Layout/Fast/{Boundaries,Session}` | H/N/K checks in ToLayout preparation. Environment bindings, measured nodes, proposals, boxes, grid tracks, cached hits and diagnostics cost separately | Recompute or reuse subtree, reject invalid input, preserve previous publication on failure | `layout_linear` counts operations under its model. Open grid, closure and diagnostic bytes, 7c.Layout |
 | Layout cache and scratch, `Layout/Fast/Cache.Bounded.access`, `Scratch` | Capacity in complete passes. Pool ≤ N peak slots retained, temporary pass built first | Hit leaves cache unchanged, evict oldest on miss, discard excessive buffers, reset on environment change | Structure bounds. Open byte cost per proposal and simultaneous scratch |
 | Animation and transactions, `App/{Animation,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation}`, `Anim/Timeline` | Current and captured snapshots, parent/lineage paths, tracks, control targets, scroll corrections, incoming and ghost arrays. Check combined incoming + ghosts against N | Advance/expire tracks, replace prior snapshot, reject overfull transitions. Duration and settle times cap time only | Open retained subtrees per ghost and repeated updates with stationary time |
-| Input and focus, `App/Route`, `Event/{Validate,KeyState,Focus,Grab,Shortcut,HitTest,Pointing}`, `Event/Gesture` | Q physical keys checked before insertion. Held buttons, repairs, bindings, conflicts, focus entries, gesture state, ancestor paths and deliveries additional | Release, blur, repair, cancel or revalidate against next tree. Refused input can emit repair events | `hit_depth`. Open aggregate paths, expansion and hit work, 7c.hit |
+| Input and focus, `App/Route`, `Event/{Validate,KeyState,Focus,Grab,Shortcut,HitTest,Pointing}`, `Event/Gesture` | Q physical keys checked before insertion. Held buttons, repairs, bindings, conflicts, focus entries, gesture state, ancestor paths and deliveries additional | Release, blur, repair, cancel or revalidate against next tree. Refused input can emit repair events | `hit_depth`, `hit_work_bound`. Open aggregate paths and expansion |
 | Accessibility tree, `A11y/Tree`, `A11y/Fast/Diff`, `App/Fast/Accessibility` | Derived nodes, labels, actions, entries and child lists. Diff holds old/new values and insertions | Publish or patch then replace. Rejected update can keep previous snapshot | Open bytes, descendant paths and backend copies, 7c.Event |
 | Presented front, `App/{Snapshot,Runtime,Frame}`, `Tree/{PixelStore,Paint}`, `Tree/Fast/{Paint,PaintFrame}` | Display commands, paint tree, surface 4wh, sides ≤ S on checked allocation, image sides ≤ imageSide where checked | Replace after publication. Retain prior front on failure. Damage, capture, converted pixels and exports may coexist | `surface_new_respects_side_limit`, `surface_size_bounded`, `surface_ops_keep_size`. Open combined bytes, 7b.total |
 | Layers and raster, `App/Fast/LayerFrame.layerRaster?`, `Graphics/Fast/{Tiles,Scratch}` | Target sides checked before fast canvas. Layer budget per target, tile capacity in entries, release retains ≤64S scratch bytes | Fallback on miss, evict oldest excess tiles, drop oversized scratch **after** rendering | `layer_frame_bound`. Open temporary masks, edges, gradient stops, paths, region bands and concurrent workers, 7c.Graphics |
@@ -125,7 +125,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.Graphics, `Tree/Paint.buildPaint`, `compile`, `Graphics/{DisplayList,Bounds,Cull,Damage,Denote,RenderCounted}` | Display and clip nodes share N, H and K checked by `DisplayList.validate`. Group/clip/transform can expand one view into several levels | `paint_depth`. See [levels of every tree](#levels-of-every-tree-7c). `render_work_bound` covers counted rendering |
 | 7c.rec.raster, `Graphics/{Fill,Flatten,Stroke,Checksum}`, `Graphics/Fast/{DenseRow,Image,Parallel,PixelFormat,SmallSort,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Pixels, scan rows, edges, active spans, path commands, samples, dash steps and segments per curve. Input path length separate from per-curve caps | `fill_work_bound`, `stroke_work_bound`. Audit row and byte loops for tail calls, count temporary strips and all workers on fallback |
 | 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
-| 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | Prove result equality including `none`, count calls to the arbitrary predicate separately from its implementation, derive `hit_work_bound` on accepted and rejected inputs |
+| 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
 | 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Remaining units, piece count, cluster spans, delimiter nesting and binary search interval. No P premise on arbitrary strings | Open non-tail payload paths and fuel adequacy. Bound output expansion and failure after longest prefix |
 | 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit` and table bounds are local. Audit recursion on malformed references and repeated components |
 | 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`. Open chunk accumulation, encoder recursion and peak temporaries |
@@ -371,3 +371,24 @@ Measured with a stack of 1 MiB (`lake exe tests --stress-probe`, cases "levels")
 and clips with 1 000 000 levels are refused without a crash. **Not covered** is what an application does with its
 own description first. `View.map` on 5000 levels works with 1 MiB and overflows the stack with 10 000. With the
 ordinary stack of 1 GiB 1 000 000 levels work. That is row 7c.rec.view.
+
+### Work of a hit test (7c.hit, 7c.work)
+
+`HitTarget.counted` is `hitTest` with counts, and has the same answer (`hit_work_bound`). For a tree with n nodes
+and d levels:
+
+| Step | Hit | Miss |
+|---|---|---|
+| Nodes put into the list | n | n |
+| Nodes tried, and calls of the acceptance policy | At most n | n |
+| Questions to a node or an ancestor if it lets the pointer through | At most d for each node tried | The same |
+| All steps | At most (d + 2) n | The same |
+
+The factor d is needed. Under a disabled root every node asks its whole chain, which is d(d+1)/2 questions for a
+tower of d views. An installed tree has d ≤ H/2 and n ≤ N (`hit_work_reachable`), so the work is linear in the
+nodes with a factor of 130 for the default limits.
+
+**Exception: reconciliation with mixed keys.** `reconcile_linear` holds for views in which no block of siblings has
+children with a key beside children without one. In a mixed block two new children can take the same old child, so
+the part of the old window doubles with each such block on a path (`reconcile_steps`). `event.hitwork` has an
+example that exceeds the linear bound. No general linear bound is claimed.
