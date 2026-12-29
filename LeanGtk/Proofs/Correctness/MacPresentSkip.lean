@@ -104,7 +104,8 @@ private theorem commit_handed (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
   generalize Runtime.stepWith mode p s.runtime e cs = x at h covers
   obtain ⟨rt,out⟩ := x
   dsimp only at h covers
-  open_hidden commit h
+  replace h := (hidden% commit_split h).2
+  open_hidden settle h
   cases shown : out.published with
   | false =>
     cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
@@ -209,7 +210,8 @@ private theorem commit_runs (p : Program σ μ ε ρ) (s : Mac.Backend.State σ 
     (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
     (r : Mac.Backend.State σ μ ε ρ lim × Backend.Output μ ε) (h : hidden% commit s rt out = .ok r) :
     Runs p r.1 := by
-  open_hidden commit h
+  replace h := (hidden% commit_split h).2
+  open_hidden settle h
   cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
     simp only [shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
       Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
