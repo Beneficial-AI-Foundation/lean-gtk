@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Multi
+import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
 import LeanGtk.Widgets.PixelView
@@ -349,6 +350,100 @@ private def script (fonts : Fonts) (xs : List Nat) : Bool := Option.isSome do
   let t ← quit s
   guard t.memory.isEmpty
 
+/-! ## A picture that the server refuses (docs/publications.md §8) -/
+
+/-- The label counts the messages. One from 100 on replaces the protected button, which says 1, 2, 3 … -/
+private def replacing : Program (Array Nat) Nat Nat Nat where
+  init := (#[],[])
+  update msg m := (m.push msg,[])
+  scene m :=
+    let n := (m.filter (· ≥ 100)).size
+    (Window "A" (Button (toString m.size) (n+1) |>.id n)).addWindow (.named "aux") "B" (Button "B" 60)
+      {initial := some ⟨24,20⟩}
+
+/-- What the program heard after a click `early` nanoseconds before the end of the rest, and whether the server
+had the right picture after the publication and just before the click. `refuses` is the only difference: the
+server then does not take the first picture of the new button. If `reads`, the client learns of that before
+the click, and paints again. -/
+private def refused (fonts : Fonts) (refuses reads : Bool) (early : Nat) :
+    Option (List Nat × Bool × Bool) := do
+  let cfg : X11.Backend.Config Nat lim :=
+    {startup := {title := "Test",size := ⟨32,32⟩},fonts,controlMotion := false
+     host.routing.secure := fun id => id.kind == .button}
+  let (client,_) ← (X11.Multi.start replacing cfg).toOption
+  -- The server knows the program only by its bytes. The client in this world is not used.
+  let mut client := client.share true
+  let mut world : World := {policy := {},client := (← opening fonts {share := false}).client}
+  let turn := fun (client : X11.Multi.State (Array Nat) Nat Nat Nat lim) (world : World)
+      (input : X11.Multi.Input Nat Nat) => do
+    let mut client := client
+    let mut s := world
+    let mut e := input
+    for _ in [:400] do
+      let (next,o) ← (X11.Multi.step client e).toOption
+      client := next
+      s ← s.flush o false
+      s := {s with memory := s.memory.filter fun x => !o.released.contains x.1}
+      e := .pump
+      if !o.fills.isEmpty then
+        for f in o.fills do
+          s := {s with memory := s.memory.map fun x =>
+            if x.1 == f.segment then (x.1,f.bytes.copySlice 0 x.2 f.offset f.bytes.size) else x}
+        e := .filled true
+      if !o.more then return (client,s)
+    none
+  let settle := fun client world => do
+    let mut client := client
+    let mut world : World := world
+    for _ in [:200] do
+      if world.output.isEmpty then return (client,world)
+      let bytes := world.output.foldl (· ++ ·) .empty
+      (client,world) ← turn client {world with output := #[],inFlight := []} (.display bytes)
+    none
+  let exact := fun (client : X11.Multi.State (Array Nat) Nat Nat Nat lim) (world : World) => do
+    let front ← (← (← client.runtime).state.lookup .main).front
+    let win ← world.windows.find? (·.w == 32)
+    return win.pixels == PixelFormat.bgrx.toServerRow front.surface.bytes
+  let event := fun (world : World) (code detail : UInt8) => do
+    let win ← world.windows.find? (·.w == 32)
+    let n := world.serial
+    return packet (#[code,detail,n.toUInt8,(n/256).toUInt8,1,0,0,0,42,0,0,0] ++ (Fields.w32 win.id).data ++
+      #[0,0,0,0,16,0,16,0,16,0,16,0,0,0] ++ if code == 7 then #[0,2] else #[1])
+  let rest := lim.secureDelay
+  let main : WindowRoster.Owner := ⟨.main,1⟩
+  (client,world) ← turn client world (.display hello)
+  (client,world) ← settle client world
+  -- A few frames, until the pictures go through shared memory.
+  for _ in [:8] do
+    (client,world) ← turn client world (.service main 90)
+    (client,world) ← settle client world
+  guard (world.shared > 2 && (← exact client world))
+  (client,world) ← turn client world (.display (← event world 7 0))
+  -- The new button is published at `rest`.
+  (client,world) ← turn client world (.clock rest)
+  world := {world with policy.put := !refuses}
+  (client,world) ← turn client world (.service main 100)
+  let first ← exact client world
+  (client,world) ← turn client world (.clock (2*rest-early))
+  if reads then (client,world) ← settle client world
+  let last ← exact client world
+  -- The wire keeps the order, so the refusal comes before the click, here in the same read.
+  let click := (← event world 4 1) ++ (← event world 5 1)
+  let unread := world.output.foldl (· ++ ·) .empty
+  (client,world) ← turn client {world with output := #[],inFlight := []} (.display (unread ++ click))
+  return ((← client.runtime).state.model.toList.filter (· < 90),first,last)
+
+private def refusals (fonts : Fonts) : IO Nat := do
+  let run := refused fonts
+  let a ← expect "a shown button needs its rest from the publication on"
+    (run false true 1 == some ([],true,true) && run false true 0 == some ([2],true,true))
+  -- The clock reading draws the button again as one with the pointer over it. That picture arrives.
+  let b ← expect "a refused picture and a later frame: the rest does not start with that frame"
+    (run true false 1 == some ([],false,true) && run true false 0 == some ([2],false,true))
+  let c ← expect "a refused picture and its repair: the rest does not start with the repair"
+    (run true true 1 == some ([],false,true) && run true true 0 == some ([2],false,true))
+  return a+b+c
+
 /-- Shared frames, every fallback, busy segments, resizes and errors. -/
 def suite : Suite where
   name := "x11.shmLoop"
@@ -363,6 +458,7 @@ def suite : Suite where
     let e ← expect "failed copy and refused put" (failures fonts).isSome
     let f ← expect "an unrelated error still closes" (foreign fonts).isSome
     let g ← Kit.check "random schedules" (.listOf 40 (.nat 999)) (script fonts) 40
-    return a+b+c+d+e+f+g
+    let h ← refusals fonts
+    return a+b+c+d+e+f+g+h
 
 end Tests.X11.ShmLoop

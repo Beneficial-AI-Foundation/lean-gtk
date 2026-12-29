@@ -1327,20 +1327,44 @@ private def guarded : Program Nat Note Nat Nat where
     | _ => (n,[])
 
 /-- When the secure view was pressed with success, in ms. -/
-private def presses (fonts : LayoutFonts lim) (merge : Bool) (input : List (Nat × ByteArray)) :
-    Option (List Nat × Nat) := do
+private def pressedIn (p : Program Nat Note Nat Nat) (fonts : LayoutFonts lim) (merge : Bool)
+    (input : List (Nat × ByteArray)) : Option (List Nat × Stats) := do
   let cfg : Config Note lim := {
     backend := {fonts,controlMotion := false,host := {routing := {secure := fun id => id.kind == .custom "Key"}}}
     size := ⟨32,32⟩,mergeInput := merge}
-  let s : State Nat Note Nat Nat Nat lim ← (start guarded cfg).toOption
+  let s : State Nat Note Nat Nat Nat lim ← (start p cfg).toOption
   let mut s := s
   let mut last : Later := {input := (epoch,geometry) :: input.map fun (t,b) => (epoch+t*milli,b)}
   for _ in [:1000] do
     match (perform (later (defers := false)) s).run last with
-    | .ok (.ok (.inl stats)) w => return (w.effects.map fun e => (e.2-epoch)/milli,stats.merged)
+    | .ok (.ok (.inl stats)) w => return (w.effects.map fun e => (e.2-epoch)/milli,stats)
     | .ok (.ok (.inr next)) w => s := next; last := w
     | _ => none
   none
+
+private def presses (fonts : LayoutFonts lim) (merge : Bool) (input : List (Nat × ByteArray)) :
+    Option (List Nat × Nat) :=
+  (pressedIn guarded fonts merge input).map fun (times,stats) => (times,stats.merged)
+
+/-- After 300 ms the secure view is another one that looks the same. Without `other` it is the same one. -/
+private def lookalike (other : Bool) : Program Nat Note Nat Nat := {guarded with
+  init := (0,[.after (300*milli) .ask,.after (3000*milli) .fin])
+  scene := fun n => {guarded.scene n with content := (guarded.scene n).content.id (if other then n else 0)}
+  update := fun msg n => match msg with
+    | .ask => (n+1,[])
+    | _ => guarded.update msg n}
+
+/-- The new tree is published and nothing is presented, because no pixel differs. The rest starts again all
+the same (docs/publications.md §8). -/
+private def lookalikes (fonts : LayoutFonts lim) : IO Nat := do
+  let press := fun (t : Nat) => [(t,mouse 11 9),(t,mouse 12 9)]
+  let run := fun other at_ => (pressedIn (lookalike other) fonts true ((0,mouse 8 8) :: press at_)).map
+    fun (times,stats) => (times,stats.frames,decide (stats.unchanged > 0))
+  let others := [500,799,800].map (run true)
+  let same := [499,500].map (run false)
+  expect s!"a secure view that is replaced by one with the same picture ({repr others}, {repr same})"
+    (others == [some ([],1,true),some ([],1,true),some ([800],1,true)] &&
+      same == [some ([],1,true),some ([500],1,true)])
 
 /-- The window gives a move, and every call after it fails. -/
 private def failing (fonts : LayoutFonts lim) (merge : Bool) : Option (String × Nat) := do
@@ -1606,10 +1630,11 @@ def suite : Suite where
     let x ← expect "thirty frames with the same rows ask for one menu" (quietFrames cfg).isSome
     let y ← unchanged (.single face)
     let z ← waiting (.single face)
+    let twins ← lookalikes (.single face)
     let wrong := serviceBytes 2
     let aa ← expect s!"service records, byte by byte: {wrong}" wrong.isEmpty
     let ab ← expect "bad service records in the loop, and a watched appearance" (serviceLoop cfg true).isSome
     let ac ← expect "an appearance that nobody asked for ends the run" (serviceLoop cfg false).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac+twins
 
 end Tests.Mac.Loop

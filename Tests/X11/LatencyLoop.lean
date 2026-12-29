@@ -344,6 +344,136 @@ private def digests (fonts : LayoutFonts lim) : List UInt64 :=
 
 private def small : Limits := {Limits.default with eventQueue := 24}
 
+/-! ## Protected buttons in two windows of the session (Plan.md §4.6 H-4, H-8; review/PLAN.md §6)
+
+The same stories with the ordinary launch and with the default restricted one, both with latching on and
+off. The two buttons are protected. -/
+
+namespace Guarded
+
+/-- A message from 100 on puts another button into the first window, up to x = 25. It says 1, 2, 3 … -/
+private def program : App where
+  init := (#[],[])
+  update msg m := (m.push msg,[])
+  scene m :=
+    let n := (m.filter (· ≥ 100)).size
+    (Window "A" (HStack do (Button "a" (n+1) |>.id n); Button "b" 70)).addWindow (.named "aux") "B" (Button "d" 60) {initial := some ⟨60,40⟩}
+
+private inductive Do where
+  /-- The clock says this time. -/
+  | at (time : Nat)
+  /-- The server sends these events in one read. -/
+  | read (events : List (World .default → ByteArray))
+  /-- The program gets this message. -/
+  | say (n : Nat)
+
+private structure Mode where
+  limited : Bool
+  latching : Bool
+  safe : Bool := true
+  quantum : Nat := 5
+
+private def start (fonts : LayoutFonts .default) (mode : Mode) : Option (World .default) := do
+  let cfg : X11.Backend.Config Nat .default := {
+    startup := {title := "Test",size := ⟨160,60⟩},fonts,quantum := mode.quantum,controlMotion := false
+    host.routing.secure := fun id => mode.safe && id.kind == .button}
+  let profile ← (Windows.Restricted.profile ⟨[.display,.scheduling,.shutdown]⟩).toOption
+  let (s,_) ← (if mode.limited then X11.Multi.startProfile profile (.scoped (.standard profile)) program cfg
+    else X11.Multi.start program cfg).toOption
+  let s ← World.read {client := s.latch mode.latching} [hello]
+  guard (s.windows.size == 2)
+  return s
+
+private def play (fonts : LayoutFonts .default) (mode : Mode) (script : List Do) : Option (World .default) := do
+  script.foldlM (init := ← start fonts mode) fun s act => match act with
+    | .at now => do (← World.input {s with now} (.clock now)).settle
+    | .read events => s.send events
+    | .say n => do (← s.input (.service ⟨.main,1⟩ n)).settle
+
+private def taps (s : World .default) : List Nat :=
+  ((s.client.runtime.map (·.state.model)).getD #[]).toList.filter (· < 90)
+
+private def click (window : Nat := 0) : Do := .read [press 10 window,release 10 window]
+
+private def stories (fonts : LayoutFonts .default) (mode : Mode) : List (String × Bool) :=
+  let rest := Limits.default.secureDelay
+  let half := rest/2
+  let heard (script : List Do) (said : List Nat) : Bool := (play fonts mode script).any (taps · == said)
+  -- The rest starts at `since`.
+  let opens (before : List Do) (since said : Nat) (window : Nat := 0) : Bool :=
+    heard (before ++ [.at (since+rest-1),click window]) [] && heard (before ++ [.at (since+rest),click window]) [said]
+  let both := [Do.at 0,.read [cross true 10,cross true 10 1]]
+  let held (between : List Do) := both ++ [.at rest,.read [press 10]] ++ between ++ [.read [release 10]]
+  let moves := fun window => Do.read ((List.range 40).map fun i => move (8 + i % 5) window)
+  [ ("the threshold in the first window",opens both 0 1),
+    ("and in the second",opens both 0 60 1),
+    ("a rest in one window is none in the other",
+      opens [.at 0,.read [cross true 10],.at half,.read [cross false 10,cross true 10 1]] half 60 1),
+    ("another button in one window restarts its rest",opens (both ++ [.at half,.say 100]) half 2),
+    ("and not that of the other window",opens (both ++ [.at half,.say 100]) 0 60 1),
+    ("a message that changes nothing keeps it",opens (both ++ [.at half,.say 90]) 0 1),
+    ("a short departure in one read restarts it",
+      opens (both ++ [.at half,.read [cross false 10,cross true 10]]) half 1),
+    -- Catches a skip of samples that restarts the rest without need, or that hides a departure.
+    ("many moves over the button keep it",opens (both ++ [.at half,moves 0,moves 1]) 0 1),
+    ("many moves with one beside the button do not",
+      opens (both ++ [.at half,.read [move 9,move 11,move 45,move 9,move 10]]) half 1),
+    ("a held press is released, also late",heard (held [.at (20*rest),moves 0]) [1]),
+    ("and beside another view",heard (held [.say 90]) [1]),
+    ("a held press ends with its button",heard (held [.say 100]) []),
+    ("a press that came early stays refused",
+      heard (both ++ [.at (rest-1),.read [press 10],.at (20*rest),.read [release 10]]) []),
+    ("the loss of the focus ends rest and press",heard (held [.read [focus true,focus false]]) []) ]
+
+/-- Latching skips no sample while a protected button is there. Without protection it does. -/
+private def samples (fonts : LayoutFonts .default) (limited safe : Bool) : Option Bool := do
+  let script := [Do.at 0,.read [cross true 10],.read (flood 50)]
+  let on ← play fonts {limited,latching := true,safe} script
+  let off ← play fonts {limited,latching := false,safe} script
+  return on.events.size == off.events.size
+
+/-- The connection ends behind a publication and before its upload. The new tree was installed and its
+picture never left. The same turn with a connection sends it. -/
+private def unsent (fonts : LayoutFonts .default) (limited lost : Bool) : Option (Nat × Bool × Bool) := do
+  let s ← play fonts {limited,latching := false,quantum := 1} [.at 0,.read [cross true 10]]
+  let button := fun (s : World .default) => do
+    let w ← (← s.client.runtime).state.windows[(⟨.main,1⟩ : WindowRoster.Owner)]?
+    let root ← w.host.route.root
+    return (HitTarget.paintOrder root).map HitTarget.id
+  let mut client := s.client
+  let mut input := X11.Multi.Input.service ⟨.main,1⟩ 100
+  let mut uploads := 0
+  let mut shown := false
+  for _ in [:200] do
+    let (next,o) ← (X11.Multi.step client input).toOption
+    client := next
+    uploads := uploads+o.uploaded
+    if !shown && (button {s with client}) != button s then
+      shown := true
+      -- Nothing has left for the server yet.
+      guard (uploads == 0)
+      if lost then
+        let (next,o) ← (X11.Multi.step client .disconnected).toOption
+        return (uploads+o.uploaded,shown,o.exit.isSome || next.closing)
+    input := .pump
+    if !o.more then return (uploads,shown,client.closing)
+  none
+
+private def suite (fonts : LayoutFonts .default) : IO Nat := do
+  let mut bad := 0
+  for limited in [false,true] do
+    let launch := if limited then "restricted" else "ordinary"
+    for latching in [false,true] do
+      for (name,ok) in stories fonts {limited,latching} do
+        bad := bad + (← expect s!"protected, {launch}{if latching then ", latching" else ""}: {name}" ok)
+    bad := bad + (← expect s!"protected, {launch}: no sample is skipped" (samples fonts limited true == some true))
+    bad := bad + (← expect s!"unprotected, {launch}: samples are skipped" (samples fonts limited false == some false))
+    bad := bad + (← expect s!"{launch}: a tree whose picture is never sent" (unsent fonts limited true == some (0,true,true)))
+    bad := bad + (← expect s!"{launch}: the picture is sent" ((unsent fonts limited false).any fun x => x.1 > 0 && x.2 == (true,false)))
+  return bad
+
+end Guarded
+
 /-- The switch off, random streams, floods, protected windows, a full queue and both switches. -/
 def suite : Suite where
   name := "x11.latencyLoop"
@@ -364,6 +494,7 @@ def suite : Suite where
     let h ← Kit.check "random streams with a drag gesture" gen (random fonts .drag) 30
     let i ← Kit.check "random streams with a hover handler" gen (random fonts .hover) 30
     let j ← Kit.check "random streams through a tiny queue" gen (random tiny .plain) 30
-    return a+b+c+d+e+f+g+h+i+j
+    let k ← Guarded.suite fonts
+    return a+b+c+d+e+f+g+h+i+j+k
 
 end Tests.X11.LatencyLoop

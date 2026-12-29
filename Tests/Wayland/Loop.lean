@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Wayland.Loop
+import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
 
@@ -1026,7 +1027,56 @@ private def protectedPress (fonts : LayoutFonts lim) : Check Unit := do
   expect "the rest of a lost device" (again 819) 0
   expect "a new rest" (again 820) 1
 
+/-! ### A published tree whose picture waits (docs/publications.md §8) -/
+
+/-- Each click puts another protected view of another color into the window. -/
+private def replacing : Program Model Msg String Unit := {guarded with
+  scene := fun m =>
+    let key : View Msg := .emit {
+      kind := .custom "Key"
+      props := {minimum := ⟨.ofPx 32,.ofPx 32⟩}
+      handlers := {onTap := some (.heard s!"pressed {m.count}")}}
+    Window "Secure" (key |>.id m.count |>.background (Rgba.ofRgb (if m.count % 2 == 0 then 200 else 0) 0 0))
+  update := fun m n => match m with
+    | .heard text => ({n with count := n.count+1},[.app text])
+    | _ => (n,[])}
+
+/-- The compositor has shown one picture and does not ask for the next one. The published tree goes on, and
+input belongs to it. `asks` is the only difference: with it the compositor asks before the first click. -/
+private def unasked (fonts : LayoutFonts lim) : Check Unit := do
+  let host : Host.Config Msg lim := {routing := {secure := fun id => id.kind == .custom "Key"}}
+  let start ← boot fonts (p := replacing) (host := host) (devices := 3)
+  let group := fun (r : Run lim) (time : Nat) (sent : List Sent) => do
+    let mut bytes := ByteArray.empty
+    for e in sent do bytes := bytes ++ (← r.encode e)
+    let frame ← packet (← r.id "wl_pointer") 5 [] []
+    {r with k.now := epoch+time*1000000}.show (bytes ++ frame)
+  let attached := fun (r : Run lim) => do
+    return ((← r.read).1.filter fun (_,_,iface,op) => iface == "wl_surface" && op == 1).length
+  let ask := fun (r : Run lim) => do r.show (← packet (← r.id "wl_callback") 0 [.uint] [.uint 0])
+  let said := fun (r : Run lim) => r.k.log.filter (·.startsWith "pressed")
+  let click : List Sent := [.button true,.button false]
+  let pictures ← attached start
+  for asks in [false,true] do
+    let r ← if asks then ask start else pure start
+    let r ← group r 100 [.enter]
+    let r ← group r 600 click
+    need s!"the first button: {said r}" (said r == ["pressed 0"])
+    need s!"its picture ({asks})" ((← attached r) == pictures + if asks then 1 else 0)
+    -- The rest counts from the publication, also if nobody has seen it.
+    let early ← group r 1099 click
+    need s!"before the threshold: {said early}" (said early == ["pressed 0"])
+    let due ← group r 1100 click
+    need s!"at the threshold: {said due}" (said due == ["pressed 0","pressed 1"])
+    if !asks then
+      -- No picture was sent for either publication. The next answer brings only the last one.
+      need "no picture so far" ((← attached due) == pictures)
+      let shown ← ask due
+      need "the picture that is asked for" ((← attached shown) == pictures+1)
+      need "and no other" ((← attached (← ask shown)) == pictures+1)
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
+  ("a published button whose picture waits",unasked fonts),
   ("a protected button",protectedPress fonts),
   ("one read after another",reads fonts),("every end of a read",failedReads fonts),
   ("two readers and a read together",together fonts),("every end of a write",sinks fonts),
