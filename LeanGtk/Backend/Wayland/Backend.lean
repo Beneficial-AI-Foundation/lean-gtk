@@ -3414,6 +3414,340 @@ theorem serviceGrant_snoc (live : Available s rt) (u : Session lim)
     Bool.false_eq_true,↓reduceIte,List.foldl_append,List.foldl_cons,List.foldl_nil]
   exact take_grant ..
 
+/-! ## Incoming pipe installation -/
+
+/-- The input head is still installed or retired without new pipe work,
+or an empty slot became occupied by one successful protocol read.
+The witness includes its actual display position before appending. -/
+def Pipes (prior : Option (Transfer.Reader μ lim)) (offsets : List Nat)
+    (head : Option (Transfer.Reader μ lim)) : Prop :=
+  (offsets = [] ∧ (head = prior ∨ head = none)) ∨
+  (prior = none ∧ ∃ reader, ∃ (v w : Session lim), head = some reader ∧ v.receives = [] ∧
+    v.read = .ok (.done w) ∧ offsets = [v.display.size])
+
+/-- During the live fold an active reader cannot disappear. Retirement
+is possible only at the initial disabled or stopped service branch. -/
+private def InFold (prior : Option (Transfer.Reader μ lim)) (c : Clips μ lim) : Prop :=
+  (c.session.receives = [] ∧ c.reader = prior) ∨
+  (prior = none ∧ ∃ reader, ∃ (v w : Session lim), c.reader = some reader ∧ v.receives = [] ∧
+    v.read = .ok (.done w) ∧ c.session.receives = [v.display.size])
+
+private theorem InFold.start {prior : Option (Transfer.Reader μ lim)} {c : Clips μ lim}
+    (h : InFold prior c) : InFold prior c.start := by
+  cases active : c.reader with
+  | some reader => simpa [Clips.start,active] using h
+  | none =>
+    rcases h with ⟨empty,eq⟩ | ⟨_,_,_,_,open_,_⟩
+    · have started := start_exact c
+      have missing : prior = none := eq.symm.trans active
+      simp only [Started,view,active] at started
+      cases waiting : c.waiting.readers with
+      | nil =>
+        rw [waiting] at started
+        simp at started
+        exact .inl ⟨by rw [started.1,empty],started.2.1.trans missing.symm⟩
+      | cons reader rest =>
+        rw [waiting] at started
+        cases got : c.session.read with
+        | ok answer =>
+          cases answer with
+          | refused =>
+            simp [got] at started
+            exact .inl ⟨by rw [started.1,empty],started.2.1.trans missing.symm⟩
+          | done v =>
+            simp [got] at started
+            exact .inr ⟨missing,reader,_,v,started.2.1,empty,got,by
+              rw [started.1,Session.read_receives got,empty,List.nil_append]⟩
+        | error =>
+          simp [got] at started
+          exact .inl ⟨by rw [started.1,empty],started.2.1.trans missing.symm⟩
+    · rw [active] at open_
+      contradiction
+
+private theorem InFold.ask {prior : Option (Transfer.Reader μ lim)} {c : Clips μ lim}
+    (h : InFold prior c) (reader : Transfer.Reader μ lim) : InFold prior (c.ask reader) := by
+  unfold Clips.ask
+  split
+  · exact InFold.start h
+  · exact h
+
+private theorem InFold.take {prior : Option (Transfer.Reader μ lim)} {c : Clips μ lim}
+    (h : InFold prior c) (ledger : Activation.State) (r : Commands.Receipt μ ε) :
+    InFold prior (Clips.take ledger c r) := by
+  unfold Clips.take
+  split
+  all_goals first
+    | exact h
+    | exact h.ask _
+    | (unfold Clips.copy
+       split
+       · rename_i v ok
+         simpa only [InFold,Session.copy_receives ok] using h
+       · exact h
+       · exact h)
+
+/-- Each service fold, including an empty fold that progresses a waiting
+reader after a bad reply, requests at most one new clipboard pipe. -/
+theorem service_receives {u : Session lim} (empty : u.receives = [])
+    (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (records : List (Commands.Receipt μ ε)) :
+    let c := service s rt u records
+    Pipes s.reader c.session.receives c.reader := by
+  unfold service serve
+  split
+  · exact .inl ⟨empty,.inr rfl⟩
+  split
+  · exact .inl ⟨empty,.inr rfl⟩
+  have fold (c : Clips μ lim) (valid : InFold s.reader c) :
+      InFold s.reader (records.foldl (Clips.take (rt.host.route.activation.tick lim rt.host.clock.now)) c) := by
+    induction records generalizing c with
+    | nil => exact valid
+    | cons x xs ih => exact ih _ (valid.take _ x)
+  have h := fold (Clips.start {session := u,reader := s.reader,waiting := s.waiting,grant := s.copyGrant})
+    (InFold.start (.inl ⟨empty,rfl⟩))
+  exact h.imp_left fun same => ⟨same.1,.inl same.2⟩
+
+
+private theorem controlled_receives {action : μ → Option WindowControls.Action} {v w : Session lim}
+    {msgs : List μ} (ok : controlled action v msgs = .ok w) : w.receives = v.receives := by
+  unfold controlled at ok
+  induction msgs generalizing v with
+  | nil => cases ok; rfl
+  | cons m ms ih =>
+    simp only [List.foldlM_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i u asked
+    rw [ih ok]
+    split at asked
+    all_goals first | exact Session.control_receives asked | (cases asked; rfl)
+
+private theorem prepared_receives {host : HostOutput μ ε} {v : Session lim}
+    (ok : beforeServe s rt host = .ok v) : v.receives = s.session.receives := by
+  simp only [beforeServe,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | (cases ok; rw [Session.enqueue_receives ‹_›]; rfl)
+    | (cases ok; rw [controlled_receives ‹_›]; rfl)
+    | (cases ok; rw [Session.enqueue_receives ‹_›,controlled_receives ‹_›]; rfl)
+
+private theorem yield_receives {outputs : Array (HostOutput μ ε)}
+    (ok : yieldTurn s outputs = .ok (t,out)) :
+    t.session.receives = if s.disconnected then [] else s.session.receives := by
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i gone
+    cases ok
+    simp [gone,Session.clear_receives]
+  rename_i live
+  rw [ite_eq_right live]
+  split at ok
+  · split at ok <;> try contradiction
+    cases ok
+    exact Session.finish_receives ‹_›
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    cases ok
+    exact (Session.showPointer_receives ‹_›).trans (Session.flush_receives ‹_›)
+  · split at ok <;> try contradiction
+    cases ok
+    exact Session.flush_receives ‹_›
+
+
+private theorem yield_pipes {outputs : Array (HostOutput μ ε)}
+    {prior : Option (Transfer.Reader μ lim)}
+    (ok : yieldTurn s outputs = .ok (t,out))
+    (before : Pipes prior s.session.receives s.reader)
+    (gone : s.disconnected = true → s.reader = prior ∨ s.reader = none) :
+    Pipes prior t.session.receives t.reader := by
+  rw [yield_receives ok,(yieldTurn_copied ok).2.2.2.1]
+  split
+  · exact .inl ⟨rfl,gone (by assumption)⟩
+  · exact before
+
+private theorem service_gone {u : Session lim} {records : List (Commands.Receipt μ ε)}
+    (gone : s.disconnected = true) : (service s rt u records).reader = none := by
+  cases enabled : s.cfg.clipboard with
+  | false => rw [service_disabled enabled]
+  | true =>
+    have stop : stopped s rt = true := by simp [stopped,gone]
+    rw [service_retired enabled stop]
+
+private theorem commit_pipes {pair : Runtime.State σ μ lim × HostOutput μ ε}
+    (ok : commit s pair = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader := by
+  obtain ⟨next,host⟩ := pair
+  rw [commit_split] at ok
+  simp only [bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i u before
+  exact yield_pipes ok (service_receives ((prepared_receives before).trans empty) s next host.records)
+    fun gone => .inr (service_gone (s := s) (rt := next) (u := u) (records := host.records) gone)
+
+private theorem idle_pipes (ok : yieldTurn s = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader :=
+  yield_pipes ok (.inl ⟨empty,.inl rfl⟩) fun _ => .inl rfl
+
+/-- Registry discovery never installs a clipboard pipe. -/
+theorem start_receives (ok : start p cfg mode epoch = .ok (s,out)) :
+    s.session.receives = [] := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i initial made
+  rw [yield_receives ok]
+  exact Session.start_receives made
+
+
+private theorem resize_pipes
+    (ok : resize s = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [resize,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_pipes ok empty; exact h)
+    | (have h := idle_pipes ok empty; exact h)
+
+private theorem deliver_pipes
+    (ok : deliver s = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [deliver,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_pipes ok empty; exact h)
+
+private theorem receive_pipes {f : Wire.Frame} {b : Option ByteArray}
+    (ok : receive s f b = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [receive,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i u got
+  have empty := (Session.receive_receives got).trans empty
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_pipes ok empty; exact h)
+    | (have h := resize_pipes ok empty; exact h)
+    | (have h := deliver_pipes ok empty; exact h)
+
+private theorem inspect_pipes
+    (ok : inspect s = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [inspect,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_pipes ok empty; exact h)
+    | (have h := deliver_pipes ok empty; exact h)
+    | (have h := receive_pipes ok empty; exact h)
+
+private theorem proceed_pipes {input : HostInput μ ρ}
+    (ok : proceed s input = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [proceed,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := commit_pipes ok empty; exact h)
+    | (have h := deliver_pipes ok empty; exact h)
+    | (have h := inspect_pipes ok empty; exact h)
+
+private theorem accept_pipes {input : HostInput μ ρ}
+    (ok : accept s input = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [accept,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_pipes ok empty; exact h)
+    | (have h := commit_pipes ok empty; exact h)
+    | (have h := inspect_pipes ok empty; exact h)
+
+private theorem lose_pipes {input : HostInput μ ρ}
+    (ok : lose s input = .ok (t,out)) (empty : s.session.receives = []) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [lose] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_pipes ok empty; exact h)
+    | (have h := commit_pipes ok empty; exact h)
+
+/-- A keymap completes the saved frame in a fresh display buffer. -/
+theorem keymap_pipes {bytes : ByteArray} (ok : keymap s bytes = .ok (t,out)) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [keymap,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  have h := receive_pipes ok rfl
+  exact h
+
+/-- After a descriptor is serviced, its frame obeys the same pipe rule. -/
+theorem served_pipes (ok : served s = .ok (t,out)) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [served] at ok
+  repeat (split at ok <;> try contradiction)
+  all_goals have h := receive_pipes ok rfl; exact h
+
+/-- A repeat can cause new receipts but cannot restart the current read. -/
+theorem repeated_pipes {now : Instant} (ok : repeated s now = .ok (t,out)) :
+    Pipes s.reader t.session.receives t.reader := by
+  simp only [repeated,bind,Except.bind] at ok
+  have empty {u : Session lim} (got : s.session.clear.again now = .ok u) :
+      u.receives = [] := (Session.again_receives got).trans rfl
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (have h := idle_pipes ok rfl; exact h)
+    | (have h := idle_pipes ok (empty ‹_›); exact h)
+    | (have h := commit_pipes ok (empty ‹_›); exact h)
+
+/-- No display, continuation, disconnect or direct input can replace an
+active reader with another pipe. -/
+theorem step_pipes {input : HostInput μ ρ} (ok : step s input = .ok (t,out)) :
+    Pipes s.reader t.session.receives t.reader := by
+  unfold step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · split at ok <;> try contradiction
+    have h := lose_pipes ok rfl
+    exact h
+  · split at ok
+    · have h := proceed_pipes ok rfl
+      exact h
+    · have h := accept_pipes ok
+      cases input <;> exact h rfl
+
+/-- A reply releases the previous reader before a new pipe can start,
+including progression of the waiting queue after a refusal or bad bytes.
+An unsolicited reply with no open reader emits no receive operation. -/
+theorem pasted_pipes {result : Result ByteArray} (ok : pasted s result = .ok (t,out)) :
+    Pipes none t.session.receives t.reader ∧
+    (s.reader = none → t.reader = none ∧ t.session.receives = []) := by
+  simp only [pasted,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i reader has
+    refine ⟨?_,by rw [has]; nofun⟩
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i rt runtime
+    split at ok
+    · have h := commit_pipes ok rfl
+      exact h
+    · exact yield_pipes ok (service_receives (Session.clear_receives s.session) (released s) rt [])
+        fun gone => .inr (service_gone (s := released s) (rt := rt) (u := s.session.clear)
+          (records := []) gone)
+  · rename_i missing
+    have noReader := Option.eq_none_iff_forall_ne_some.mpr missing
+    have same := yield_receives ok
+    have r := (yieldTurn_copied ok).2.2.2.1
+    have empty : t.session.receives = [] := by rw [same]; split <;> rfl
+    exact ⟨.inl ⟨empty,.inr (r.trans noReader)⟩,fun _ => ⟨r.trans noReader,empty⟩⟩
+
+
 end History
 
 end LeanGtk.Wayland.Backend
