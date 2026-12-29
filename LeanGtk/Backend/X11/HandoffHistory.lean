@@ -258,19 +258,15 @@ inductive Handoff (address : Address) (complete : Completion → Option μ) (uid
       (emission : Emission address complete uid firstBus bus profile p mode settings entries past
         bytes offset earlierCalls suffix prior u o d job req w)
 
-/-- Classify the actual scheduled write before observing success,
-refusal or an external error. Every protected singleton has an ordered
-source and an exact pending reply, including on partial continuations. -/
-theorem Evidence.pump_handoff
+/-- Classify an occupied pump even if the scheduler has not yet
+selected a retry or the next turn will disconnect the service. -/
+theorem Evidence.occupied_handoff
     (proof : Evidence address complete uid firstBus bus profile p mode
       beginning current settings entries past)
-    {host : Loop.State (Model μ ε) σ μ ε ρ} {r : Posix.Ready} {t : Instant}
-    (link : host.service = some bus)
-    (work : host.work current.display current.out r t = .ok (.write bytes offset)) :
-    bus.Writes current.display current.out r t bytes offset ∧
+    (pending : bus.pump.write? = some (bytes,offset)) :
     Handoff address complete uid firstBus bus profile p mode settings entries past bytes offset := by
-  obtain ⟨writes,pre,post,created,frame,classified⟩ := proof.portal_write link work
-  refine ⟨writes,?_⟩
+  obtain ⟨pre,post,created,frame⟩ := proof.frame pending
+  have classified := frame.portal
   cases classified with
   | start initial session same => exact .startup session (initial ▸ frame)
   | installed host before link hooks work live free ok state stored same source =>
@@ -285,6 +281,20 @@ theorem Evidence.pump_handoff
     | method app pending commit batch =>
       cases app
       exact .method (proof.emission frame before ok batch)
+
+/-- Classify the actual scheduled write before observing success,
+refusal or an external error. Every protected singleton has an ordered
+source and an exact pending reply, including on partial continuations. -/
+theorem Evidence.pump_handoff
+    (proof : Evidence address complete uid firstBus bus profile p mode
+      beginning current settings entries past)
+    {host : Loop.State (Model μ ε) σ μ ε ρ} {r : Posix.Ready} {t : Instant}
+    (link : host.service = some bus)
+    (work : host.work current.display current.out r t = .ok (.write bytes offset)) :
+    bus.Writes current.display current.out r t bytes offset ∧
+    Handoff address complete uid firstBus bus profile p mode settings entries past bytes offset := by
+  obtain ⟨writes,_⟩ := proof.write_frame link work
+  exact ⟨writes,proof.occupied_handoff writes.2.1⟩
 
 /-- Identify a protected handoff without assuming a request, owner,
 ledger or source. Both the origin at an application update and the

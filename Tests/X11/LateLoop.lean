@@ -71,6 +71,8 @@ private structure World where
   /-- Start, limit, and whether the wait had to block. -/
   waits : Array (Nat × Option Nat) := #[]
   most : Nat := 0
+  reports : Nat := 0
+  legacyWrites : Nat := 0
 
 private abbrev X := ExceptT Error (StateM World)
 private def unfinished : Error := .protocol "test" "script did not end"
@@ -150,7 +152,19 @@ private def ops (ear : Bool) (defers : Bool := true) : XHost.Ops X Bool Msg Nat 
     let bytes := b.extract off b.size
     unless bus do modify (·.accept bytes)
     return bytes.size
-  checkedWrite _ b off _ := return b.size - off
+  checkedWrite _ b off _ := do
+    modify fun s => {s with legacyWrites := s.legacyWrites + 1}
+    return b.size - off
+  checkedReport _ b off permit := do
+    if bound : off ≤ b.size then
+      if start : off = 0 then
+        let t := (← get).now
+        if ok : permit t then
+          modify fun s => {s with reports := s.reports + 1}
+          return ⟨b.size-off,some t,by omega,⟨start,ok⟩⟩
+        throw unfinished
+      else return ⟨b.size-off,none,by omega, Nat.pos_of_ne_zero start⟩
+    throw unfinished
   poll _ _ _ := throw unfinished
   pair _ _ _ _ _ := throw unfinished
   wait _ writing ns := return (← sleep false writing ns).1
@@ -267,6 +281,8 @@ private def check (fonts : LayoutFonts lim) : IO Nat := do
   let bus := run fonts .quiet (ops true) answer (bus := true)
   bad := bad + (← expect s!"the same beside a bus ({bus.text}, {bus.during (200*ms)})"
     (bus.told [7,1042,9] 0 && (bus.during (200*ms)).length == 1))
+  bad := bad + (← expect "service uses reported writes exclusively"
+    (bus.world.reports > 0 && bus.world.legacyWrites == 0))
   -- A host that cannot wake the loop: the answer comes with the next frame, or with the timer.
   let deaf := run fonts .frames (ops false) answer
   bad := bad + (← expect s!"without a bell the next frame brings it ({deaf.text})"

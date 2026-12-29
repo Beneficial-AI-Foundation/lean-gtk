@@ -212,4 +212,62 @@ def Socket.waitThree (a b c : Socket) (writeA writeB : Bool) (timeoutNs : Option
     let (x,y) := Ready.pair n.toUInt16
     return (x,y,.decode (n >>> 16).toUInt16)
 
+
+/-! ## Evidence-bearing desktop service writer
+
+The public count-only writeChecked operation remains available. The
+production X11 service uses writeReported so every accepted count keeps
+the sample and approval through the service interpreter. -/
+
+private def report (data : ByteArray) (off : Nat) (check : Nat → Bool) (sample : Option Nat)
+    (proof : match sample with
+      | some t => off = 0 ∧ check t = true
+      | none => 0 < off) (count : Nat) : IO (WriteReport data off check) :=
+  if fits : off + count ≤ data.size then pure ⟨count,sample,fits,proof⟩
+  else throw (.userError "invalid service write count")
+
+/-- Under the descriptor lock, sample the clock, check permission and
+send the original buffer. Reject invalid counts even from a buggy shim.
+An in-progress frame follows the same bounded word conversion as writePlan. -/
+def Socket.writeReported (s : Socket) (data : ByteArray) (offset : Nat)
+    (check : Nat → Bool) : IO (WriteReport data offset check) :=
+  match offset with
+  | 0 => s.withFd fun fd => do
+    let t ← now
+    if allowed : check t then
+      report data 0 check (some t) ⟨rfl,allowed⟩ (← send fd data 0)
+    else throw (.userError "service write no longer authorized")
+  | n+1 =>
+    if n+1 > data.size ∨ n+1 ≥ USize.size then throw (.userError "invalid write offset")
+    else s.withFd fun fd => do
+      report data (n+1) check none (Nat.succ_pos _) (← send fd data (n+1).toUSize)
+
+/-- The sampled branch is inside the mutex and the send is inside the
+approval branch. A successful count carries exactly that clock reading. -/
+theorem Socket.writeReported_zero (s : Socket) (data : ByteArray) (check : Nat → Bool) :
+    s.writeReported data 0 check = s.closed.atomically (m := IO) (do
+      if ← get then throw (.userError "closed local socket")
+      (show IO (WriteReport data 0 check) from do
+        let t ← now
+        if allowed : check t then
+          report data 0 check (some t) ⟨rfl,allowed⟩ (← send s.fd data 0)
+        else throw (.userError "service write no longer authorized"))) := rfl
+
+/-- Positive offsets use the original frame, exactly the word selected by
+writePlan, and no first-byte authorization for a different frame. -/
+theorem Socket.writeReported_resume (s : Socket) (data : ByteArray) (n : Nat)
+    (check : Nat → Bool) {bytes : ByteArray} {off : USize}
+    (selected : writePlan data (n+1) check = .resume bytes off) :
+    s.writeReported data (n+1) check = s.closed.atomically (m := IO) (do
+      if ← get then throw (.userError "closed local socket")
+      (show IO (WriteReport data (n+1) check) from do
+        report data (n+1) check none (Nat.succ_pos _) (← send s.fd bytes off))) := by
+  simp only [writePlan] at selected
+  split at selected
+  · contradiction
+  rename_i valid
+  cases selected
+  simp only [Socket.writeReported,valid,↓reduceIte]
+  rfl
+
 end LeanGtk.Driver.Posix

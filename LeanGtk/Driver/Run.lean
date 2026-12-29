@@ -44,6 +44,7 @@ private def operations (effect : ε → IO (Option ρ)) (late : Option (LateEffe
   read := Socket.read
   write := @Socket.write
   checkedWrite := Socket.writeChecked
+  checkedReport := Socket.writeReported
   poll := Socket.poll
   pair := Socket.pollPair
   wait := Socket.wait
@@ -59,7 +60,7 @@ private def operations (effect : ε → IO (Option ρ)) (late : Option (LateEffe
     return {fill := segment.write,attach := fun socket packet => socket.attach segment packet}
   bell := ear.map bell
 
-/-- In the production X11 operations, the service write uses the checked
+/-- In the compatibility interface, the service write uses the checked
 socket path and the permit from the same host and display snapshot. -/
 theorem operations_service_write {β : Type} (effect : ε → IO (Option ρ))
     (late : Option (LateEffects ε ρ)) (ear : Option Socket)
@@ -68,6 +69,16 @@ theorem operations_service_write {β : Type} (effect : ε → IO (Option ρ))
     (out : X11.Multi.Output μ ε) (bytes : ByteArray) (offset : Nat) :
     XHost.serviceIO (operations effect late ear jobs) bus s x out (.ok (.write bytes offset)) =
       bus.writeChecked bytes offset (s.permit x out) := rfl
+
+/-- The service turn's production call is the evidence-bearing POSIX
+writer, with the same service, display and output used by the decision. -/
+theorem operations_service_report {β : Type} (effect : ε → IO (Option ρ))
+    (late : Option (LateEffects ε ρ)) (ear : Option Socket)
+    (jobs : IO.Ref (XHost.Registry μ ρ (_root_.Task μ))) (bus : Socket)
+    (s : Loop.State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (bytes : ByteArray) (offset : Nat) :
+    XHost.serviceCall (operations effect late ear jobs) bus s x out (.ok (.write bytes offset)) =
+      bus.writeReported bytes offset (s.permit x out) := rfl
 
 private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
     (mode : Runtime.Mode μ) (bus : XHost.Channel σ μ ε) (late : Option (LateEffects ε ρ)) :
