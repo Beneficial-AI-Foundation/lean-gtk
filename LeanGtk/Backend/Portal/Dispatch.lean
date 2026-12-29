@@ -1644,7 +1644,8 @@ private theorem State.protected_emit (s : State μ ε lim) (windows : Windows.St
 private theorem State.advance_jobs (s : State μ ε lim) (windows : Windows.State σ μ lim)
     (now : Instant) (clean : s.pending? = none) :
     Quiet s (s.advance windows now).model ∨
-      s.needsCheck = true ∧ Protected s windows now (s.advance windows now) := by
+      s.needsCheck = true ∧ Protected s windows now (s.advance windows now) ∧
+      s.emit windows now = some (s.advance windows now) := by
   unfold advance
   split
   · exact .inl ⟨.inr rfl,.inr rfl,clean⟩
@@ -1654,7 +1655,7 @@ private theorem State.advance_jobs (s : State μ ε lim) (windows : Windows.Stat
   split
   · rename_i ready
     split
-    · exact .inr ⟨by simp [needsCheck,ready],s.protected_emit _ _ _ (by assumption)⟩
+    · exact .inr ⟨by simp [needsCheck,ready],s.protected_emit _ _ _ (by assumption),by assumption⟩
     · exact .inl (s.aborted _ clean).2
   · exact .inl ⟨.inr rfl,.inr rfl,clean⟩
   · exact .inl ⟨.inr rfl,.inr rfl,clean⟩
@@ -1669,18 +1670,27 @@ private theorem State.advance_jobs (s : State μ ε lim) (windows : Windows.Stat
     · exact .inl (s.aborted _ clean).2
     · exact .inl ⟨.inr rfl,.inr rfl,clean⟩
 
+private theorem State.written_emit (s : State μ ε lim) (windows : Windows.State σ μ lim)
+    (now : Instant) : s.written.emit windows now = s.emit windows now := by
+  unfold written
+  split
+  · rename_i _ _ _ phase
+    simp [emit,phase]
+  · rfl
+
 private theorem State.checked_jobs (s : State μ ε lim) (windows : Windows.State σ μ lim)
-    (now : Instant) : Quiet s (s.check windows now).model ∨ Protected s windows now (s.check windows now) := by
+    (now : Instant) : Quiet s (s.check windows now).model ∨
+      Protected s windows now (s.check windows now) ∧ s.emit windows now = some (s.check windows now) := by
   obtain ⟨job,shown,clean⟩ := s.written_jobs
   have prior : Quiet s s.written := ⟨.inr job,.inr shown,clean⟩
   unfold check
   dsimp only
   split
-  · rcases s.written.advance_jobs windows now clean with quiet | ⟨_,protectedCall⟩
+  · rcases s.written.advance_jobs windows now clean with quiet | ⟨_,protectedCall,emitted⟩
     · exact .inl (prior.trans quiet)
     unfold Protected at protectedCall
     rw [job,shown] at protectedCall
-    exact .inr protectedCall
+    exact .inr ⟨protectedCall,(s.written_emit windows now).symm.trans emitted⟩
   · rename_i w _
     have done := s.written.finished w (.cancelled w.pending.dialog)
       #[.send chore (.call (dismiss w.pending.rule))] clean
@@ -1769,7 +1779,7 @@ theorem State.application_jobs (s : State μ ε lim) (input : Input σ μ ε lim
     exact .inr (.inl ⟨_,_,_,_,_,_,rfl,empty,job,shown,clean⟩)
   | check windows now =>
     cases ok
-    exact (s.checked_jobs windows now).imp_right fun h => .inr ⟨_,_,rfl,h⟩
+    exact (s.checked_jobs windows now).imp_right fun h => .inr ⟨_,_,rfl,h.1⟩
   | abort =>
     cases ok
     obtain ⟨job,shown,clean⟩ := s.written_jobs
@@ -1786,6 +1796,20 @@ theorem State.application_pending (s : State μ ε lim) (input : Input σ μ ε 
   · simp [quiet.pending] at pending
   · simp [clean] at pending
   · exact sent
+
+/-- A newly pending application decision is exactly the result of the
+original model's emit function. No preceding dismissal, cancellation or
+other output can be prepended to this batch. -/
+theorem State.application_emit (s : State μ ε lim) (input : Input σ μ ε lim)
+    (d : Decision μ ε lim) (ok : s.application input = .ok d) (pending : d.model.callPending = true) :
+    ∃ windows now, input = .check windows now ∧ s.emit windows now = some d ∧
+      Protected s windows now d := by
+  obtain ⟨windows,now,rfl,protectedCall⟩ := s.application_pending input d ok pending
+  cases ok
+  rcases s.checked_jobs windows now with quiet | ⟨_,emitted⟩
+  · rw [← pending_eq,quiet.pending] at pending
+    contradiction
+  · exact ⟨_,_,rfl,emitted,protectedCall⟩
 
 /-- Session callbacks cannot install a batch that needs a first-byte check. -/
 theorem State.receive_pending (s : State μ ε lim) (event : Session.Event) (d : Decision μ ε lim)
