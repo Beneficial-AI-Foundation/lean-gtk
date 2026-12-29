@@ -9,13 +9,16 @@ namespace Tests.Mac.Event
 open LeanGtk LeanGtk.Mac
 
 -- Twelve little-endian words, then the 80-byte inline array, matching
--- offsetof assertions in Tests/Backend/AppKit.c.
+-- offsetof assertions in Tests/Backend/AppKit.c. The last two words are the size of the text and the number of an
+-- editor. In a record about the pointer they are whether it has a time, 1 or 2, and the time.
 private def record (tag : UInt32) (code flags rep : UInt32 := 0)
     (x y dx dy : Int32 := 0) (scale precise : UInt32 := 0)
-    (text : ByteArray := .empty) : ByteArray :=
+    (text : ByteArray := .empty) (stamp : Option UInt32 := none) : ByteArray :=
   let w := (Bytes.Writer.empty 128).u32le tag |>.u32le code |>.u32le flags |>.u32le rep
   let w := w.i32le x |>.i32le y |>.i32le dx |>.i32le dy
-  let w := w.u32le scale |>.u32le precise |>.u32le text.size.toUInt32 |>.u32le 0
+  let w := w.u32le scale |>.u32le precise
+  let w := if 8 ≤ tag && tag ≤ 13 then w.u32le (if stamp.isSome then 1 else 2) |>.u32le (stamp.getD 0)
+    else w.u32le text.size.toUInt32 |>.u32le 0
   ((w.append text).zeros (80 - text.size)).bytes
 
 private def geometry : Bool := Id.run do
@@ -68,6 +71,28 @@ private def invalid : Bool := Id.run do
       record 14 (text := ⟨#[0xff]⟩),corrupt b 44 1,corrupt b 127 1,corrupt (record 14) 40 81] do
     if (Event.decode .default bad).isOk then return false
   return !(Event.decode {Limits.default with displayReply := 127} b).isOk
+
+/-- The time of a record is beside its event, which stays the same. What says neither that there is a time nor
+that there is none is refused, so also every record of the pointer from a shim without times. -/
+private def times : Bool := Id.run do
+  for tag in [8,9,10,11,12,13] do
+    for stamp in [none,some 0,some 1,some 0x01020304,some 0xffffffff] do
+      let b := record tag (x := 4) (y := 5) (stamp := stamp)
+      if Event.stamp? b != stamp then return false
+      let (.ok e,.ok plain) := (Event.decode .default b,Event.decode .default (record tag (x := 4) (y := 5)))
+        | return false
+      if e.raw != plain.raw || e.editor != 0 || (match e.raw with | .pointer p => p.gestureTimeMs.isSome | _ => false) then
+        return false
+      for n in [0:128] do
+        if (Event.decode .default (b.extract 0 n)).isOk then return false
+    -- The old layout, marks that are neither yes nor no, and a time without the mark.
+    for (offset,value) in [(40,0),(40,3),(41,1),(43,1),(44,1),(47,1)] do
+      let bad := corrupt (record tag) offset value
+      if (Event.decode .default bad).isOk || (Event.stamp? bad).isSome then return false
+  -- In other records the first word is the size of a text, also if it is 1.
+  let key := record 14 (text := "a".toUTF8)
+  return (Event.decode .default key).isOk && (Event.stamp? key).isNone && (Event.stamp? (record 2)).isNone &&
+    !(Event.decode .default (corrupt (record 2) 40 1)).isOk && !(Event.decode .default (corrupt (record 2) 40 2)).isOk
 
 /-! ## A pinch -/
 
@@ -159,6 +184,7 @@ def suite : Suite where
     let i ← expect "AppKit pinch: other records" pinchAlone
     let j ← expect "AppKit pinch: changes multiply" pinchScale
     let k ← expect "AppKit pinch: a gesture that is cut" pinchCut
-    return a+b+c+d+e+f+g+h+i+j+k
+    let l ← expect "AppKit pointer: times" times
+    return a+b+c+d+e+f+g+h+i+j+k+l
 
 end Tests.Mac.Event

@@ -2,12 +2,16 @@ import LeanGtk.Backend.Win.Keymap
 import LeanGtk.Core.Bytes.Reader
 import LeanGtk.Core.Scale
 
-/-! # Win32 event records v1 (Plan.md §3.4, §4.10 B-1/B-6; docs/windows.md)
+/-! # Win32 event records v2 (Plan.md §3.4, §4.10 B-1/B-6; docs/windows.md)
 
-A record is 128 bytes, little endian. The shim sends device pixels, wheel units and UTF-16 as
+A record is 136 bytes, little endian. The shim sends device pixels, wheel units and UTF-16 as
 Windows gives them, and this module turns them into logical events. `parse` reads the fields,
 `check` refuses what the shim never sends, `step` is total. The host samples the time and runs
 the stream repair.
+
+A record of the pointer can say when its message was made. `stamp?` reads that for the monitor of protected
+actions (`Event/Arrival.lean`). The events that go to the program do not have it, so it changes no tap, drag
+or gesture.
 -/
 
 namespace LeanGtk.Win
@@ -61,11 +65,14 @@ structure Record where
   virtual : UInt32 := 0
   /-- The text of a key. -/
   units : List UInt16 := []
+  /-- When the message was made, in ms of a clock of Windows that wraps. -/
+  stamp : Option UInt32 := none
   deriving DecidableEq, Repr, Inhabited
 
 private def malformed (pos : Nat) (msg : String) : Error := .malformed "Win32" pos msg
 
-/-- Read the fields of the layout and check the text field, which is the only one with a length. -/
+/-- Read the fields of the layout and check the text field, which is the only one with a length, and that a
+time that is not there is 0. -/
 def parse (b : ByteArray) : Result (Record × Reader) := do
   let r := Reader.ofBytes b "Win32"
   let (tag,r) ← r.u32le
@@ -84,8 +91,12 @@ def parse (b : ByteArray) : Result (Record × Reader) := do
   let (text,r) ← r.bytesN size.toNat
   let (padding,r) ← r.bytesN (80 - size.toNat)
   if padding.data.any (· != 0) then throw (malformed (48 + size.toNat) "text padding")
+  let (stamp,r) ← r.u32le
+  let (stamped,r) ← r.u32le
+  if stamped > 1 || (stamped == 0 && stamp != 0) then throw (malformed 128 "time")
   return ({ tag, code, flags, again, x := x.toInt, y := y.toInt, dx := dx.toInt, dy := dy.toInt,
-            dpi, lines, virtual, units := Utf16.unitsLE text }, r)
+            dpi, lines, virtual, units := Utf16.unitsLE text,
+            stamp := if stamped == 1 then some stamp else none }, r)
 
 /-- Device pixels as a logical length. -/
 def length (s : Scale) (px : Int) : Len := .ofRat ((px : Rat) / s.factor)
@@ -109,6 +120,7 @@ def check (lim : Limits) (r : Record) : Result Unit := do
   if t != 13 && r.lines != 0 then throw (malformed 36 "lines")
   if r.virtual > 255 || (!key && r.virtual != 0) then throw (malformed 40 "virtual key")
   if t != 14 && !r.units.isEmpty then throw (malformed 44 "text")
+  if (t < 8 || t > 13) && r.stamp.isSome then throw (malformed 128 "unexpected time")
   if t == 1 then
     if r.x < 0 || r.y < 0 then throw (malformed 16 "negative size")
     let some s := scaleOf r.dpi | throw (malformed 32 "dots per inch")
@@ -168,7 +180,7 @@ def textFits (lim : Limits) : RawEvent → Bool
 
 /-- Decode exactly one record. The frame and the budget come before the fields. -/
 def decode (lim : Limits) (s : State) (b : ByteArray) : Result Step :=
-  if b.size ≠ 128 then .error (malformed 0 "expected one 128-byte event")
+  if b.size ≠ 136 then .error (malformed 0 "expected one 136-byte event")
   else if b.size > lim.displayReply then
     .error (.limitExceeded .displayReply b.size lim.displayReply)
   else match parse b with
@@ -184,6 +196,12 @@ def decode (lim : Limits) (s : State) (b : ByteArray) : Result Step :=
           else .error (.limitExceeded .paragraphBytes (Keymap.read s.high
             ⟨r.code, r.virtual, r.flags, true, false, r.units⟩).text.utf8ByteSize lim.paragraphBytes)
       else .error (malformed rest.pos "inconsistent event size")
+
+/-- The stamp of a record that `decode` accepts, if it has one. For any other bytes it says nothing useful. -/
+def stamp? (b : ByteArray) : Option UInt32 :=
+  match parse b with
+  | .ok (r, _) => r.stamp
+  | .error _ => none
 
 /-- The field reader reached the end of this exact input. -/
 def Consumed (b : ByteArray) : Prop := ∃ r rest, parse b = .ok (r, rest) ∧ rest.pos = b.size
@@ -218,7 +236,7 @@ private theorem clamp_text (lim : Limits) (e : RawEvent) (t : String)
 /-- What a success says about the input and the events. -/
 theorem decode_ok {lim : Limits} {s : State} {b : ByteArray} {out : Step}
     (h : decode lim s b = .ok out) :
-    b.size = 128 ∧ b.size ≤ lim.displayReply ∧ Consumed b ∧
+    b.size = 136 ∧ b.size ≤ lim.displayReply ∧ Consumed b ∧
     1 ≤ out.events.length ∧ out.events.length ≤ 2 ∧ (∀ e ∈ out.events, e.InRange lim) ∧
     ∀ t, RawEvent.text (.commit t) ∈ out.events →
       t.utf8ByteSize ≤ 123 ∧ t.utf8ByteSize ≤ lim.paragraphBytes := by
@@ -256,6 +274,64 @@ theorem decode_ok {lim : Limits} {s : State} {b : ByteArray} {out : Step}
                     simpa [textFits] using this
               · contradiction
         · contradiction
+
+/-- What the program gets of a pointer has no stamp. So taps, drags and gestures are measured by the clock of
+the program, whatever the record says. -/
+theorem decode_unstamped {lim : Limits} {s : State} {b : ByteArray} {out : Step}
+    (h : decode lim s b = .ok out) (p : PointerEvent) (mem : RawEvent.pointer p ∈ out.events) :
+    p.gestureTimeMs = none := by
+  have plain (r : Record) (q : PointerEvent) (m : RawEvent.pointer q ∈ (step s r).events) :
+      q.gestureTimeMs = none := by
+    unfold step at m
+    dsimp only at m
+    split at m
+    all_goals try (simp only [List.mem_singleton,RawEvent.pointer.injEq,reduceCtorEq] at m; subst m; rfl)
+    all_goals try (simp at m; done)
+    obtain ⟨e, shape | ⟨⟨t, shape⟩, _⟩⟩ := Keymap.events_shape s.high
+      ⟨r.code, r.virtual, r.flags, r.tag == 14, r.again == 1, r.units⟩
+    · rw [shape.1] at m; simp at m
+    · rw [shape] at m; simp at m
+  unfold decode at h
+  repeat' split at h
+  all_goals try contradiction
+  dsimp only at h
+  split at h
+  · cases h
+    obtain ⟨e, he, same⟩ := List.mem_map.mp mem
+    cases e with
+    | pointer q => cases same; exact plain _ q he
+    | window w => cases w <;> cases same
+    | _ => cases same
+  · contradiction
+
+/-- Only a record about the pointer has a stamp: one event of a pointer or of its wheel. -/
+theorem decode_stamped {lim : Limits} {s : State} {b : ByteArray} {out : Step} {t : UInt32}
+    (h : decode lim s b = .ok out) (has : stamp? b = some t) :
+    (∃ p, out.events = [.pointer p]) ∨ ∃ p, out.events = [.scroll p] := by
+  unfold decode at h
+  repeat' split at h
+  all_goals try contradiction
+  rename_i r rest read _ _ checked
+  rw [stamp?, read] at has
+  have tag : 8 ≤ r.tag.toNat ∧ r.tag.toNat ≤ 13 := by
+    refine Classical.byContradiction fun out => ?_
+    have beyond : (r.tag < 8 || r.tag > 13) = true := by
+      simp only [Bool.or_eq_true, decide_eq_true_eq, UInt32.lt_iff_toNat_lt, gt_iff_lt]
+      have : (8 : UInt32).toNat = 8 := rfl
+      have : (13 : UInt32).toNat = 13 := rfl
+      omega
+    have some_ : r.stamp.isSome = true := by rw [show r.stamp = some t from has]; rfl
+    simp only [check, beyond, some_, Bool.and_self, ↓reduceIte, bind, Except.bind, throw, throwThe,
+      MonadExceptOf.throw] at checked
+    repeat' split at checked
+    all_goals contradiction
+  dsimp only at h
+  split at h
+  · cases h
+    have cases_ : r.tag.toNat = 8 ∨ r.tag.toNat = 9 ∨ r.tag.toNat = 10 ∨ r.tag.toNat = 11 ∨
+      r.tag.toNat = 12 ∨ r.tag.toNat = 13 := by omega
+    rcases cases_ with eq | eq | eq | eq | eq | eq <;> simp [step, eq, RawEvent.clamp]
+  · contradiction
 
 end Event
 end LeanGtk.Win

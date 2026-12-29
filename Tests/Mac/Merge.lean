@@ -12,11 +12,14 @@ namespace Tests.Mac.Merge
 open LeanGtk LeanGtk.Mac Tests.Kit
 
 /-- The layout of the shim, written a second time. -/
-private def record (tag : UInt32) (code flags : UInt32 := 0) (x y dx dy : Int32 := 0) (precise : UInt32 := 0) :
-    ByteArray :=
+private def record (tag : UInt32) (code flags : UInt32 := 0) (x y dx dy : Int32 := 0) (precise : UInt32 := 0)
+    (stamp : Option UInt32 := none) : ByteArray :=
   let w := (Bytes.Writer.empty 128).u32le tag |>.u32le code |>.u32le flags |>.u32le 0
   let w := w.i32le x |>.i32le y |>.i32le dx |>.i32le dy
-  ((w.u32le 0 |>.u32le precise).zeros 88).bytes
+  let w := w.u32le 0 |>.u32le precise
+  -- Whether there is a time, and the time.
+  let w := if 8 ≤ tag && tag ≤ 13 then w.u32le (if stamp.isSome then 1 else 2) |>.u32le (stamp.getD 0) else w.zeros 8
+  (w.zeros 80).bytes
 
 private def shift : UInt32 := 0x20000
 private def move (x y : Int32) (flags : UInt32 := 0) : ByteArray := record 10 0 flags x y
@@ -89,6 +92,12 @@ private def barriers : Bool :=
   (all.map mergeable == [true, true, false, true] ++ List.replicate 12 false) &&
     (List.range all.length).all fun i => (List.range all.length).all fun j =>
       i == j || apart (all.getD i .empty) (all.getD j .empty)
+
+/-- What stands for several records has the time of the last one, or none if that has none. -/
+private def times : Bool :=
+  let at_ := fun (tag : UInt32) (stamp : Option UInt32) => if tag == 13 then record tag 0 0 64 64 0 (-5) 1 stamp else record tag 0 0 64 64 (stamp := stamp)
+  [10,13].all fun tag => [none,some 0,some 7,some 0xffffffff].all fun a => [none,some 0,some 9].all fun b =>
+    (joined (at_ tag a) (at_ tag b)).map Event.stamp? == some b
 
 private def across : Bool :=
   let list := [scroll 0 1, move 1 1, scroll 0 1, press 1 1, scroll 0 1, pinch 1, pinch 2 (phase := 8), pinch 3]
@@ -237,7 +246,7 @@ def suite : Suite where
   name := "mac.merge"
   run := do
     let checks := [("moves merge into the second one", moves), ("scrolls add up", scrolls),
-      ("clicks of a wheel never merge", wheel), ("pinches multiply", pinches),
+      ("the time of the last one stays", times), ("clicks of a wheel never merge", wheel), ("pinches multiply", pinches),
       ("only equal kinds merge", barriers), ("nothing merges across another record", across),
       ("nothing passes the limits", bounds), ("nothing passes the 32 bits of a field", field),
       ("one record stands for a limited number", counts), ("damaged records are left alone", damaged)]

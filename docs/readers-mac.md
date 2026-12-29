@@ -95,6 +95,30 @@ no pending request or an older serial is inert; another operation is an error. E
 frees the slot (`State.receive_free`). An error returns no state. Each branch ends in a finite
 number of reads. There is no loop over the input except the copy and the UTF-8 check.
 
+## Records about the pointer
+
+Tags 8 enter, 9 leave, 10 move, 11 down, 12 up and 13 scroll, 128 bytes. `Event.decode` reads them. They have no text and no
+editor, so the two words that other events use for that hold the time.
+
+| Offset | Field | Accept |
+|---|---|---|
+| 4 | u32 button | 11 and 12: at most 254. Else 0 |
+| 8 | u32 modifiers | any bits |
+| 16, 20 | i32 place in 1/64 point | cut to the limits |
+| 24, 28 | i32 distance in 1/64 point | scroll only, else 0 |
+| 36 | u32 precise | scroll only, 0 or 1 |
+| 40 | u32 stamped | 1 the record has a time, 2 it has none. **0 is refused** |
+| 44 | u32 stamp | whole ms of `NSEvent.timestamp` modulo 2^32. 0 if there is none |
+| others | | 0 |
+
+* A shim from before this change sends 0 at 40, so its records are refused and never read as "time 0". The length is still 128,
+  because all records of this shim share it.
+* The conversion is `lgtk_mac_stamp` in [lgtk_appkit.h](../c/macos/lgtk_appkit.h). A time that is not above 0, is not a number or has
+  2^53 ms or more becomes "none".
+* The program gets the event without a stamp (`Event.decode_unstamped`). `Event.stamp?` gives it to the monitor of protected
+  buttons only ([publications.md](publications.md) §4).
+* A malformed record ends the run.
+
 ## Service records
 
 All are 128 bytes.

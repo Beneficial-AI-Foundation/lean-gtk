@@ -253,7 +253,7 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode �
   let scene := p.scene p.init.1
   if !scene.additional.isEmpty then throw (.unsupported "Win32 requires a single window")
   let _ ← Settings.of lim scene
-  lim.check .displayReply 128
+  lim.check .displayReply 136
   let size ← scene.options.openingSize cfg.size lim
   let w := (Scale.one.edge size.w).toNat
   let h := (Scale.one.edge size.h).toNat
@@ -376,7 +376,7 @@ private def State.wake (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ �
   if s.stopAt.any (· ≤ now) then
     return ← State.step { s with stopAt := none } b (.native (.window .closed))
   if let some record := bytes then
-    if record.size != 128 then throw (.protocol "Win32" "wrong native event length")
+    if record.size != 136 then throw (.protocol "Win32" "wrong native event length")
     if let some drop ← Drop.notice? record then
       return ← State.step { s with dropping := some drop, preferReply := true } b (.clock now)
     if let some (serial, outcome) ← Dialog.notice? record then

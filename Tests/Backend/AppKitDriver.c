@@ -37,6 +37,8 @@ static int chosen, submitted;
 /* The seventh window takes files in its left half. These records come in order. */
 enum { DROPS = 7 };
 #define PLACE(px) .x = (px) * 64, .y = 4 * 64
+/* Of a pointer event. Nobody made these at a time. */
+#define AT(px) PLACE(px), .stamped = LGTK_MAC_UNSTAMPED
 static const lgtk_mac_event files[] = {
     {.tag = LGTK_MAC_DRAG, .code = 1, PLACE(4)}, {.tag = LGTK_MAC_DRAG, .code = 1, PLACE(28)},
     {.tag = LGTK_MAC_DRAG}, {.tag = LGTK_MAC_DRAG, .code = 2}, /* no such state */
@@ -135,10 +137,10 @@ static void stress(void) {
    wait, and not while the window is minimized. The third one is refused. No other window has a call. */
 enum { SHAPES = 11 };
 static const struct { lgtk_mac_event record; int shape; } moves[] = {
-    {{.tag = LGTK_MAC_ENTER, PLACE(4)}, 2}, {{.tag = LGTK_MAC_MOVE, PLACE(5)}, -1},
-    {{.tag = LGTK_MAC_MOVE, PLACE(20)}, 9}, {{.tag = LGTK_MAC_LEAVE, PLACE(33)}, 0},
-    {{.tag = LGTK_MAC_ENTER, PLACE(20)}, 9}, {{.tag = LGTK_MAC_UNMAPPED}, -1}, {{.tag = LGTK_MAC_EXPOSE}, -1},
-    {{.tag = LGTK_MAC_MAPPED}, 0}, {{.tag = LGTK_MAC_ENTER, PLACE(4)}, 2}, {{.tag = LGTK_MAC_CLOSE_REQUEST}, -1}
+    {{.tag = LGTK_MAC_ENTER, AT(4)}, 2}, {{.tag = LGTK_MAC_MOVE, AT(5)}, -1},
+    {{.tag = LGTK_MAC_MOVE, AT(20)}, 9}, {{.tag = LGTK_MAC_LEAVE, AT(33)}, 0},
+    {{.tag = LGTK_MAC_ENTER, AT(20)}, 9}, {{.tag = LGTK_MAC_UNMAPPED}, -1}, {{.tag = LGTK_MAC_EXPOSE}, -1},
+    {{.tag = LGTK_MAC_MAPPED}, 0}, {{.tag = LGTK_MAC_ENTER, AT(4)}, 2}, {{.tag = LGTK_MAC_CLOSE_REQUEST}, -1}
 };
 enum { MOVES = sizeof(moves) / sizeof(*moves), SHAPE_CALLS = 6 };
 static int moved, shapes, shaped;
@@ -227,11 +229,11 @@ static int waits(lgtk_mac_event *event, uint32_t ms) {
     looks += !ms;
     if (i > all + 3) return EPROTO; /* The close was read. */
     ++waited;
-    if (i == 0) *event = (lgtk_mac_event){.tag = LGTK_MAC_ENTER, PLACE(8)};
-    else if (i == part + 1) *event = (lgtk_mac_event){.tag = LGTK_MAC_DOWN, PLACE(8)};
-    else if (i == part + 2) *event = (lgtk_mac_event){.tag = LGTK_MAC_UP, PLACE(8)};
+    if (i == 0) *event = (lgtk_mac_event){.tag = LGTK_MAC_ENTER, AT(8)};
+    else if (i == part + 1) *event = (lgtk_mac_event){.tag = LGTK_MAC_DOWN, AT(8)};
+    else if (i == part + 2) *event = (lgtk_mac_event){.tag = LGTK_MAC_UP, AT(8)};
     else if (i == all + 3) *event = (lgtk_mac_event){.tag = LGTK_MAC_CLOSE_REQUEST};
-    else *event = (lgtk_mac_event){.tag = LGTK_MAC_SCROLL, PLACE(8), .dy = -64, .precise = opens == BURST};
+    else *event = (lgtk_mac_event){.tag = LGTK_MAC_SCROLL, AT(8), .dy = -64, .precise = opens == BURST};
     return 0;
 }
 

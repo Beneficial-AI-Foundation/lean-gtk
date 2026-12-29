@@ -206,7 +206,9 @@ private abbrev Turn := Loop.Action Message String Unit Nat (Result S)
 
 private def eventBytes (tag : UInt32) :=
   ((Bytes.Writer.empty 128).u32le tag |>.zeros 12 |>.u32le 128 |>.u32le 128
-    |>.zeros 8 |>.u32le (if tag == 1 then 64 else 0) |>.zeros 92).bytes
+    |>.zeros 8 |>.u32le (if tag == 1 then 64 else 0) |>.zeros 4
+    -- A record about the pointer says that it has no time.
+    |>.u32le (if 8 ≤ tag && tag ≤ 13 then 2 else 0) |>.zeros 84).bytes
 
 -- Cross rendering and runtime continuations without skipping a job or host interaction.
 private def nextAction (state : S) (time : Instant) : Option Turn := do

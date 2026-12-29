@@ -22,9 +22,12 @@ private abbrev S := State Nat Nat Nat Nat Nat lim
 @[noinline] private def timeoutNs : Nat := 10000000000
 
 private def record (tag : UInt32) (x y : Int32 := 0) (scale : UInt32 := 0)
-    (label := "") : ByteArray :=
+    (label := "") (stamp : Option UInt32 := none) : ByteArray :=
   let w := (Bytes.Writer.empty 128).u32le tag |>.zeros 12 |>.i32le x |>.i32le y
-  let w := w.zeros 8 |>.u32le scale |>.u32le 0 |>.u32le label.utf8ByteSize.toUInt32 |>.u32le 0
+  let w := w.zeros 8 |>.u32le scale |>.u32le 0
+  -- A record about the pointer says whether it has a time, and the time.
+  let w := if 8 ≤ tag && tag ≤ 13 then w.u32le (if stamp.isSome then 1 else 2) |>.u32le (stamp.getD 0)
+    else w.u32le label.utf8ByteSize.toUInt32 |>.u32le 0
   ((w.append label.toUTF8).zeros (80 - label.utf8ByteSize)).bytes
 
 private def geometry := record 1 2048 2048 64
@@ -1264,7 +1267,7 @@ private def unchanged (fonts : LayoutFonts lim) : IO Nat := do
 /-- A scroll by so many 1/64 points, as AppKit counts them. -/
 private def scroll (dy : Int32) (precise : UInt32 := 1) : ByteArray :=
   let w := (Bytes.Writer.empty 128).u32le 13 |>.zeros 12 |>.i32le (8*64) |>.i32le (8*64) |>.i32le 0 |>.i32le dy
-  (w.u32le 0 |>.u32le precise |>.zeros 88).bytes
+  (w.u32le 0 |>.u32le precise |>.u32le 2 |>.zeros 84).bytes
 
 /-- A page that a scroll moves and that can be dragged. The model is the sum of the scrolls. Each message is told,
 so the log has it. -/
@@ -1345,6 +1348,68 @@ private def pressedIn (p : Program Nat Note Nat Nat) (fonts : LayoutFonts lim) (
 private def presses (fonts : LayoutFonts lim) (merge : Bool) (input : List (Nat × ByteArray)) :
     Option (List Nat × Nat) :=
   (pressedIn guarded fonts merge input).map fun (times,stats) => (times,stats.merged)
+
+/-! ### A press that waited (docs/publications.md §4; `Spec.mac_made`, `Spec.native_press_made`) -/
+
+/-- What the user does, with the times of the events. -/
+private inductive Act where
+  /-- The pointer goes to this place. -/
+  | move (y : Int32)
+  /-- The pointer leaves. -/
+  | leave
+  /-- The pointer comes in. -/
+  | enter
+  /-- A click. -/
+  | click
+
+private def Act.records (stamp : Option UInt32) : Act → List ByteArray
+  | .move y => [record 10 (8*64) (y*64) (stamp := stamp)]
+  | .leave => [record 9 (8*64) (9*64) (stamp := stamp)]
+  | .enter => [record 8 (8*64) (9*64) (stamp := stamp)]
+  | .click => [record 11 (8*64) (9*64) (stamp := stamp),record 12 (8*64) (9*64) (stamp := stamp)]
+
+/-- `(read, made, act)`: our clock and the one of AppKit. Each refusal stands beside a script that differs in one
+number and succeeds. The refusals fail if `State.receiver` does not ask `State.late`, and the ones around a wrap
+fail if the stamps are compared as plain numbers. -/
+private def latePress (fonts : LayoutFonts lim) : IO Nat := do
+  let run := fun (script : List (Nat × Option UInt32 × Act)) =>
+    presses fonts false (script.flatMap fun (t,stamp,act) => (act.records stamp).map fun b => (t,b))
+  let expect := fun what script count => do
+    let got := run script
+    Tests.expect s!"secure: {what} ({repr got})" (got.map (·.1.length) == some count)
+  let mut bad := 0
+  -- `origin` is what the clock of AppKit shows when ours shows 0.
+  let after := fun (origin : UInt32) (read made : Nat) =>
+    [(100,some (origin+100),Act.enter),(100,some (origin+100),.move 9),(read,some (origin+made.toUInt32),.click)]
+  for origin in [0,5000,0xffffff00,0x7fffff00] do
+    bad := bad + (← expect s!"{origin}: made after 10 ms, read after 600" (after origin 700 110) 0)
+    bad := bad + (← expect s!"{origin}: made one ms too early" (after origin 700 599) 0)
+    bad := bad + (← expect s!"{origin}: made after the rest, read later" (after origin 750 600) 1)
+    bad := bad + (← expect s!"{origin}: read at once" (after origin 700 700) 1)
+  -- The old rule stays: a stamp from the future does not help.
+  bad := bad + (← expect "read too early with a late stamp" (after 0 599 5000) 0)
+  bad := bad + (← expect "read in time with a late stamp" (after 0 600 5000) 1)
+  -- The refused press is over. The same user presses again after a new rest.
+  bad := bad + (← expect "a new press" (after 0 700 110 ++ [(1201,some 1201,.click)]) 1)
+  bad := bad + (← expect "a new press that is too early" (after 0 700 110 ++ [(1199,some 1199,.click)]) 0)
+  -- An arrival starts the rest anew.
+  let arrival := fun made =>
+    [(100,some 100,Act.enter),(100,some 100,.move 9),(200,some 200,.leave),(300,some 300,.enter),(900,some made,.click)]
+  bad := bad + (← expect "after an arrival, made early" (arrival 799) 0)
+  bad := bad + (← expect "after an arrival, made late" (arrival 800) 1)
+  -- Without a stamp there is only the time of the reading. A stamp of 0 is a stamp.
+  let none' := fun read => [(100,some 100,Act.enter),(read,none,.click)]
+  bad := bad + (← expect "a press without a stamp, read late" (none' 600) 1)
+  bad := bad + (← expect "a press without a stamp, read early" (none' 599) 0)
+  bad := bad + (← expect "a press with the stamp 0" [(100,some 100,.enter),(600,some 0,.click)] 0)
+  bad := bad + (← expect "the same press with a prompt stamp" [(100,some 100,.enter),(600,some 600,.click)] 1)
+  bad := bad + (← expect "no stamp before the press" [(100,none,.enter),(600,some 7,.click)] 1)
+  -- A clock that stands still keeps the old rule, once it is clear that it does.
+  let still := fun n => (100,some 7,Act.enter) ::
+    (List.range n).map (fun i => (101+i,some 7,Act.move (if i%2 == 0 then 9 else 10))) ++ [(1000,some 7,.click)]
+  bad := bad + (← expect "a clock that stands still" (still 64) 1)
+  bad := bad + (← expect "a clock that only seems to" (still 8) 0)
+  return bad
 
 /-- After 300 ms the secure view is another one that looks the same. Without `other` it is the same one. -/
 private def lookalike (other : Bool) : Program Nat Note Nat Nat := {guarded with
@@ -1631,10 +1696,11 @@ def suite : Suite where
     let y ← unchanged (.single face)
     let z ← waiting (.single face)
     let twins ← lookalikes (.single face)
+    let waited ← latePress (.single face)
     let wrong := serviceBytes 2
     let aa ← expect s!"service records, byte by byte: {wrong}" wrong.isEmpty
     let ab ← expect "bad service records in the loop, and a watched appearance" (serviceLoop cfg true).isSome
     let ac ← expect "an appearance that nobody asked for ends the run" (serviceLoop cfg false).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac+twins
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac+twins+waited
 
 end Tests.Mac.Loop

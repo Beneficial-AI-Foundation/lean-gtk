@@ -67,9 +67,9 @@ on the screen.
   free of the bounds; leaving it restores the old place. A title that is too long or has a NUL ends
   the run, as on X11.
 
-## Event record, version 1
+## Event record, version 2
 
-128 bytes, little endian, one size for all, as on macOS. Every field is untrusted for the
+136 bytes, little endian, one size for all. Every field is untrusted for the
 decoder.
 
 | Offset | Field | Meaning |
@@ -85,6 +85,8 @@ decoder.
 | 40 | `virtual` u32 | keys only: the virtual-key code |
 | 44 | `size` u32 | bytes of text used, at most 80 |
 | 48 | `text` 80 bytes | key down only: what the key types, UTF-16LE, zero padded |
+| 128 | `stamp` u32 | tags 8 to 13 only: `GetMessageTime()` of the message, in ms. It wraps, and 0 is a time like any other |
+| 132 | `stamped` u32 | 1 if the record has a time, 0 if not. Then `stamp` is 0 too |
 
 * **Pixels stay pixels.** The decoder is given the current scale and converts to `Len`. The scale
   is `dpi / 96`. AppKit sends points; here the shim would have to divide, which is policy.
@@ -95,7 +97,12 @@ decoder.
   counted. It never ends the run. The decoder is its own module, `Core/Utf16.lean`, since the
   clipboard, dropped names and dialogs need it too; `Text/Font/Name.lean` has a strict one for
   big-endian names, private to it.
-* No time is in the record. The client samples the clock, as on macOS.
+* **The time** is only for the rest on a protected button ([publications.md](publications.md) §4). The client samples its own
+  clock, and the program gets the event without a stamp (`Event.decode_unstamped`), because a tap would else be measured
+  by another clock than before. `Event.stamp?` gives it to the monitor. `GetMessageTime()` is about the message that the
+  thread took last from its queue. So a message that was **sent** has no time, and neither has one that a loop of Windows
+  itself took (a menu, moving the window). Such a record says so.
+* Version 1 had the first 128 bytes. A record of that length is refused.
 * Tag 16 is a file drop: the place in `x` and `y`, a number that is not 0 in `code`, and nothing else.
   `Drop.notice?` reads it before the event decoder, which refuses all tags from 16 on.
 * Tag 17 is the end of a file dialog: its number in `code`, and in `x` 1 for a choice, 2 for none, 3 for
@@ -110,7 +117,7 @@ decoder.
   `lines` has the user's characters per notch. Parts of a notch are marked precise.
 * A field that does not belong to its event must be 0.
 
-What 22.4 states and proves (`Spec/Stability/WinEvent.lean`; the second reader is `fuzz win`): what `mac_event_progress` says for macOS, that is, exactly 128 bytes
+What 22.4 states and proves (`Spec/Stability/WinEvent.lean`; the second reader is `fuzz win`): what `mac_event_progress` says for macOS, here for exactly 136 bytes: they
 are consumed, text is bounded, coordinates obey `Limits`; and for the UTF-16 decoder that it is
 total, bounded by its input and inverse to an encoder on every valid string, also when the string is cut into pieces at any
 place.

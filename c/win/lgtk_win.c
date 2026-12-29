@@ -24,8 +24,9 @@
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 2
 #endif
 
-_Static_assert(sizeof(lgtk_win_event) == 128, "Win32 event ABI v1");
+_Static_assert(sizeof(lgtk_win_event) == 136, "Win32 event ABI v2");
 _Static_assert(offsetof(lgtk_win_event, text) == 48, "Win32 inline text offset");
+_Static_assert(offsetof(lgtk_win_event, stamp) == 128, "Win32 time offset");
 
 enum { GEOMETRY = 1, FOCUS, BLUR, CLOSE, SHOWN, HIDDEN, EXPOSE, ENTER, LEAVE, MOVE, DOWN, UP,
        SCROLL, KEY_DOWN, KEY_UP, DROP, DIALOG, APPEARANCE, TYPED, ACCESS };
@@ -117,6 +118,9 @@ static struct {
     HIMC context; /* Of the window, kept while the input method is off. */
     int composing;
     WCHAR half; /* The first half of a character. */
+    MSG taken; /* What the loop of the thread took last. `fresh` until the window procedure has seen it. */
+    int fresh;
+    uint32_t stamp, stamped; /* The time of the message that the window procedure is in, or 0 and 0. */
 } own;
 
 static int last_error(void) {
@@ -165,7 +169,8 @@ static void push_geometry(HWND window, UINT dpi) {
 static void push_pointer(uint32_t tag, uint32_t code, int32_t x, int32_t y) {
     own.x = x;
     own.y = y;
-    lgtk_win_event e = {.tag = tag, .code = code, .modifiers = modifiers(), .x = x, .y = y};
+    lgtk_win_event e = {.tag = tag, .code = code, .modifiers = modifiers(), .x = x, .y = y,
+                        .stamp = own.stamp, .stamped = own.stamped};
     push(&e);
 }
 
@@ -175,7 +180,7 @@ static void push_wheel(HWND window, LPARAM at, int32_t dx, int32_t dy, UINT sett
     ScreenToClient(window, &p);
     SystemParametersInfoW(setting, 0, &lines, 0);
     lgtk_win_event e = {.tag = SCROLL, .modifiers = modifiers(), .x = p.x, .y = p.y,
-                        .dx = dx, .dy = dy, .lines = lines};
+                        .dx = dx, .dy = dy, .lines = lines, .stamp = own.stamp, .stamped = own.stamped};
     push(&e);
 }
 
@@ -666,7 +671,7 @@ static int set_shape(HWND window, uint32_t shape) {
     return 0;
 }
 
-static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
+static LRESULT handle(HWND window, UINT message, WPARAM a, LPARAM b) {
     switch (message) {
     case WM_PRESENT:
         ((request *)b)->code = present(window, (const request *)b);
@@ -837,6 +842,24 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b)
     return DefWindowProcW(window, message, a, b);
 }
 
+/* GetMessageTime belongs to the message that the thread took from its queue last. So only that message has a
+   time. One that was sent has none, and neither has one that a loop of Windows itself took. A message can
+   come while another one is handled, for example from the input method before a click. */
+static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM a, LPARAM b) {
+    const uint32_t stamp = own.stamp, stamped = own.stamped;
+    const MSG *m = &own.taken;
+    own.stamp = own.stamped = 0;
+    if (own.fresh && m->hwnd == window && m->message == message && m->wParam == a && m->lParam == b) {
+        own.fresh = 0;
+        own.stamp = (uint32_t)GetMessageTime(); /* A LONG that wraps. The conversion is modulo 2^32. */
+        own.stamped = 1;
+    }
+    const LRESULT answer = handle(window, message, a, b);
+    own.stamp = stamp;
+    own.stamped = stamped;
+    return answer;
+}
+
 static int create(void) {
     HINSTANCE instance = GetModuleHandleW(NULL);
     WNDCLASSEXW class = {.cbSize = sizeof(class), .lpfnWndProc = procedure, .hInstance = instance,
@@ -884,7 +907,10 @@ static DWORD WINAPI window_thread(void *unused) {
             /* A key that the input method took. All others have their text already. */
             if (m.wParam == VK_PROCESSKEY && m.message >= WM_KEYFIRST && m.message <= WM_KEYLAST)
                 TranslateMessage(&m);
+            own.taken = m;
+            own.fresh = 1;
             DispatchMessageW(&m);
+            own.fresh = 0;
         }
     }
     drop_picture();

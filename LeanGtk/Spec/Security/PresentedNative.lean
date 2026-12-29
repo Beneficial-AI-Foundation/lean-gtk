@@ -189,7 +189,8 @@ def wayland_clock : Prop :=
 /-- PRIMARY SPEC
 H-1, H-4, H-8, H-9, V-5, V-10. Every initialized run of the Win32 loop, for every host, gives a run of
 `Runtime.Native` with the policy of the application. Its state is the stored one, and its entries are the budgets
-of the recorded operations of the backend. This driver never skips samples.
+of the recorded operations of the backend, one for each. This driver never skips samples. It starts the monitor of
+protected actions anew only before a press with a stamp, and `win_made` says why.
 
 The clock: before every record of the window the backend got a new reading, and between the two it got neither
 another reading nor another record. A reading is one budget with this time, counted from the start of the
@@ -199,12 +200,13 @@ def win_native : Prop :=
     (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past
     (s : Win.Loop.State σ μ ε ρ τ lim) w,
     Win.Loop.Transfer.Steps p cfg mode driver initial past s w → ∀ session, s.session? = some session →
-    ∃ look epoch bytes ops entries last, ∃ rc : Runtime.Config μ lim, Timely Win.Loop.tick ops ∧
+    ∃ look epoch bytes ops entries last, ∃ rc : Runtime.Config μ lim, ∃ late, Timely Win.Loop.tick ops ∧
       Win.Backend.History.Recorded p (Win.Loop.Transfer.config cfg look) mode epoch bytes ops session entries
         last ∧ rc.host = cfg.backend.host ∧
       Run mode p rc session.1.runtime (Win.Backend.History.held session.1)
-        (entries.map Win.Backend.History.native) ∧
-      (∀ x ∈ entries, (Win.Backend.History.native x).restarted = false) ∧
+        (Win.Backend.History.natives late ops entries) ∧
+      late.length = entries.length ∧ entries.length = ops.length + 1 ∧
+      Win.Backend.History.OnlyLate (Win.Backend.History.natives late ops entries) ∧
       ∀ now r, Win.Backend.step session.1 (.clock now) = .ok r → ∃ entry,
         Win.Backend.History.Recorded p (Win.Loop.Transfer.config cfg look) mode epoch bytes
           (ops ++ [.step (.clock now)]) r (entries ++ [entry]) entry.output ∧
@@ -248,7 +250,7 @@ def mac_native : Prop :=
       entries.map (·.restarted) = false :: calls.map Prod.fst ∧
       ∀ now r, Mac.Backend.step session.1 (.clock now) = .ok r → ∃ record x,
         Mac.Backend.Recorded p cfg.backend mode epoch services (calls ++ [(false,.step (.clock now))]) r
-          (records ++ [record]) (entries ++ [Mac.Backend.native false x]) ∧ x.input = .clock (now - epoch)
+          (records ++ [record]) (entries ++ [Mac.Backend.native false none x]) ∧ x.input = .clock (now - epoch)
 
 /-- PRIMARY SPEC
 H-8. Where the readings of the AppKit loop come from. If a wait brings a record that the program is to get, the
@@ -256,7 +258,7 @@ record waits, and the same turn gives the backend the time of the loop. That tim
 was read after the record had come. The time never goes back, and the backend gets a record only if it is the
 one that waited. This holds for each turn of a run. A record that was read ahead gets the later reading of its
 own wait. How long an event had waited in the system, and which moves of the pointer AppKit had already joined,
-is not known here. -/
+is not known here. `mac_made` uses the stamps of the events for the first. -/
 def mac_clock : Prop :=
   ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Loop.Config μ lim)
     (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
@@ -299,8 +301,9 @@ def mac_merge_restarts : Prop :=
                 Mac.Backend.Recorded p cfg.backend mode epoch services calls (b,o) records entries →
                 ∃ item x, Mac.Backend.Recorded p cfg.backend mode epoch services
                     (calls ++ [(true,.step (.display record))]) r (records ++ [item])
-                    (entries ++ [Mac.Backend.native true x]) ∧
-                  x.prior.host.route.gate = {} ∧ ∃ rest, (Mac.Backend.native true x).notices = .restart :: rest)
+                    (entries ++ [Mac.Backend.native true (Mac.Event.stamp? record) x]) ∧
+                  x.prior.host.route.gate = {} ∧ ∃ rest,
+                    (Mac.Backend.native true (Mac.Event.stamp? record) x).notices = .restart :: rest)
 
 /-! ### A press that waited (docs/publications.md §4) -/
 
@@ -309,8 +312,8 @@ H-8. `press_made` for the native drivers. In every run in which the driver asked
 a press on a protected target counts only if it was made after the rest: in the time at which the events were read,
 as in `native_secure_press`, and also in the time of the display, if it has a stamp (`RestedThrough`). The press is
 an event of the display in the feed of this budget. What the display had said before includes the earlier events of
-the same pointer frame. `wayland_made` says that the Wayland driver does ask. The drivers of Win32 and macOS get no
-stamps, so for them this says no more than `native_secure_press`. -/
+the same pointer frame. A stamp is in the event, or the entry has it beside the event. `wayland_made`,
+`win_made` and `mac_made` say that the drivers do ask. -/
 def native_press_made : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
@@ -327,7 +330,8 @@ def native_press_made : Prop :=
           let told := (if e.restarted then [.restart] else []) ++
             before.filterMap fun x => (Route.placed x).map (Notice.moved now)
           RestedThrough cfg.host.routing.accept (watch.next cfg.host.routing.accept told) now place.position
-            r.owner (SecureAction.heard (arrivals pre) ++ SecureAction.readings now earlier) press.gestureTimeMs
+            r.owner (SecureAction.heard (arrivals pre) ++
+              SecureAction.readings now (SecureAction.dated e.stamp earlier)) (e.stamp.or press.gestureTimeMs)
 
 /-- PRIMARY SPEC
 H-8. The Wayland driver asks before each press. Every initialized run of its loop, for every answer of the system,
@@ -343,5 +347,70 @@ def wayland_made : Prop :=
       let native := entries.map (Wayland.Backend.History.Entry.native mode p)
       Run mode p rc rt (Wayland.Backend.History.held s.program) native ∧
         SecureAction.Punctual lim (arrivals native)
+
+/-- PRIMARY SPEC
+H-8. The Win32 driver asks before each press. Every initialized run of its loop, for every host, gives a run of
+`Runtime.Native` as in `win_native`, and in it no press was read that the stamps show to be made before its rest was
+over. So `native_press_made` holds for all presses of it. The stamps are those of the records: each record that the
+window got has its own entry, with the time in its bytes (`Win.Event.stamp?`), or with none if it has none. The
+program does not get a stamp, so none of its taps and gestures depends on one. -/
+def win_made : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Win.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past
+    (s : Win.Loop.State σ μ ε ρ τ lim) w,
+    Win.Loop.Transfer.Steps p cfg mode driver initial past s w → ∀ session, s.session? = some session →
+    ∃ look epoch bytes ops entries last late, ∃ rc : Runtime.Config μ lim,
+      Win.Backend.History.Recorded p (Win.Loop.Transfer.config cfg look) mode epoch bytes ops session entries
+        last ∧ rc.host = cfg.backend.host ∧
+      let native := Win.Backend.History.natives late ops entries
+      Run mode p rc session.1.runtime (Win.Backend.History.held session.1) native ∧
+        SecureAction.Punctual lim (arrivals native) ∧
+        native.map (·.stamp) = none :: ops.map (fun
+          | .step (.display b) => Win.Event.stamp? b
+          | _ => none) ∧
+        ∀ e ∈ native, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none
+
+/-- PRIMARY SPEC
+H-8. The AppKit driver asks before each press. Every initialized run of its loop, for every host, gives a run of
+`Runtime.Native` as in `mac_native`, and in it no press was read that the stamps show to be made before its rest was
+over. So `native_press_made` holds for all presses of it. The stamps are those of the records: each record that the
+window got has its own entry, with the time in its bytes (`Mac.Event.stamp?`), or with none if it has none. A record
+that stands for several has the time of the last one. The program does not get a stamp, so none of its taps and
+gestures depends on one. -/
+def mac_made : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) initial past
+    (s : Mac.Loop.State σ μ ε ρ τ lim) w,
+    Mac.Loop.Dispatch.Steps p cfg mode services driver initial past s w →
+    ∀ session, s.session? = some session →
+    ∃ epoch calls records entries, ∃ rc : Runtime.Config μ lim,
+      Mac.Backend.Recorded p cfg.backend mode epoch services calls session records entries ∧
+      rc.host = cfg.backend.host ∧
+      Run mode p rc session.1.runtime (Mac.Backend.held session.1) entries ∧
+      SecureAction.Punctual lim (arrivals entries) ∧
+      entries.map (·.stamp) = none :: calls.map (fun
+        | (_,.step (.display b)) => Mac.Event.stamp? b
+        | _ => none) ∧
+      ∀ e ∈ entries, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none
+
+/-- SECONDARY SPEC
+H-8. On macOS a time starts the rest anew only for a press. Take any turn with a record that waits. If the window
+gets it, then with a new start exactly if the record stands for several and is no report about full screen, or if
+the window finds it late. It finds a record late only if it has a time and is read as a press of a button. -/
+def mac_late_marks : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) initial past
+    (s : Mac.Loop.State σ μ ε ρ τ lim) w,
+    Mac.Loop.Dispatch.Steps p cfg mode services driver initial past s w →
+    ∀ record, s.staging = some record → ∀ n act, Mac.Loop.OneTurn s n act →
+      n.staging = some record ∨ n.staging = none ∧ ∃ b o r, s.session? = some (b,o) ∧ n.session? = some r ∧
+        (Mac.Backend.step b (.native (.window .closed)) = .ok r ∨
+          Mac.Backend.step (b.marked
+            ((s.merged && (Mac.Service.fullScreen? record).isNone) || b.late (.display record)))
+              (.display record) = .ok r ∧
+          (b.late (.display record) = true → ∃ t e q button, Mac.Event.stamp? record = some t ∧
+            Mac.Event.decode lim record = .ok e ∧ e.raw = .pointer q ∧ q.action = .down button))
 
 end LeanGtk.Spec

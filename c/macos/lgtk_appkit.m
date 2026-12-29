@@ -199,6 +199,7 @@ static int lgtkOnMain(int (^operation)(void));
         ok = ok && lgtkFixed64(event.scrollingDeltaX, &e.dx) && lgtkFixed64(event.scrollingDeltaY, &e.dy);
         e.precise = event.hasPreciseScrollingDeltas;
     }
+    lgtk_mac_stamp(event.timestamp, &e);
     lgtkEnqueue(e, ok ? 0 : ERANGE);
 }
 
