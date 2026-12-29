@@ -1612,6 +1612,9 @@ token of that command.
   or earlier.
 * If a turn leaves the connection open and the buffer is no longer at the first byte of the
   message, because the cursor moved or the message is complete, then there was such a start.
+* When the program ends, the loop sends last words without a check. If the message is not begun,
+  they have nothing of it, only control calls such as the one that closes a dialog. Otherwise they
+  can first finish the message, which then has its start as above.
 
 `ApprovedStart` says what a start is: the same bytes, serial, window, receipt and token, a
 validated gesture of that window, and a sample no later than the deadline of its token. It does not
@@ -1649,9 +1652,15 @@ def portal_write_history : Prop :=
           (offset = 0 → ∃ sample, report.sample = some sample ∧ permit sample = true ∧
             PermitAt none p mode cfg entries current bus job req sample) ∧
           (0 < offset + report.count → Started (offset + report.count))) ∧
-      ∀ before after next, before.service = some bus →
+      (∀ before after next, before.service = some bus →
         Exchanged before current.display current.out after → after.service = some next →
-        next.pump.write? ≠ some (bytes,0) → Started bytes.size
+        next.pump.write? ≠ some (bytes,0) → Started bytes.size) ∧
+      Controls bus.pump.model.farewell ∧
+      (bus.pump.parting = .empty ∨ ∃ (wire : Session.State Limits.default)
+          (frames : List (Pump.Frame Limits.default)) (final : Session.State Limits.default),
+        Pump.Serialized wire .empty bus.pump.model.farewell.toList frames final ∧
+        bus.pump.parting = (if offset = 0 then .empty else bytes.extract offset bytes.size) ++
+          Pump.frameBytes .empty frames)
 
 /-- PRIMARY SPEC
 C-0, C-1. A message to the desktop service that is denied at its first byte is never started.

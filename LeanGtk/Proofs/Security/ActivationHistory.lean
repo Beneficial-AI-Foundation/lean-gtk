@@ -1057,7 +1057,8 @@ theorem portal_write_history : Spec.portal_write_history := by
     · obtain ⟨batch,old,sample,n,le,begun⟩ := began (Nat.pos_of_ne_zero zero)
       exact ⟨batch,old,sample,n,by omega,begun⟩
   refine ⟨settings,entries,past,earlier,suffix,prior,u,o,d,job,req,w,proof,h,h.retained,cmd,request,
-    headers,body,by rw [serial]; exact h.tracked,began,?_,?_⟩
+    headers,body,by rw [serial]; exact h.tracked,began,?_,?_,
+    bus.pump.model.farewell_controls,?_⟩
   · intro host ready time link work
     refine ⟨fun _ _ => rfl,fun n called => ?_,fun report => ⟨report.fits,?_,?_⟩⟩
     · obtain ⟨_,_,selected,report,count⟩ := called.written
@@ -1086,6 +1087,18 @@ theorem portal_write_history : Spec.portal_write_history := by
         exact ⟨batch,old,sample,n,Nat.le_trans le report.fits,begun⟩
     · obtain ⟨batch,old,sample,n,le,begun⟩ := began (Nat.pos_of_ne_zero zero)
       exact ⟨batch,old,sample,n,Nat.le_trans le (Nat.le_of_lt (Pump.State.pending cursor).1),begun⟩
+  · by_cases quiet : bus.pump.parting = .empty
+    · exact .inl quiet
+    refine .inr ?_
+    by_cases zero : offset = 0
+    · subst zero
+      obtain ⟨_,_,_,storage⟩ := Pump.State.pending cursor
+      obtain ⟨_,wire,frames,final,_,_,written,_,eq⟩ :=
+        Pump.parting_zero proof.pump.configured storage quiet
+      exact ⟨wire,frames,final,written,by rw [ite_eq_left rfl,ByteArray.empty_append]; exact eq⟩
+    · obtain ⟨_,wire,frames,final,_,_,written,_,eq⟩ :=
+        Pump.parting_partial proof.pump.configured cursor (Nat.pos_of_ne_zero zero) quiet
+      exact ⟨wire,frames,final,written,by rw [ite_eq_right zero]; exact eq⟩
 
 /-- C-0, C-1. Without a permitted sample no report exists. The error path retires the service, and
 only a new start makes another. -/

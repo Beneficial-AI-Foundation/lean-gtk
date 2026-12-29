@@ -199,9 +199,11 @@ public statements over initialized runs of the production loop.
      receipt and token, a validated gesture of that window, and its own sample of the clock no later
      than the deadline of the token. If a turn keeps the
      connection and leaves the buffer anywhere but at the first byte, there was such a start too.
-   * Counts come only from `checkedReport`. A host without this operation cannot write to the
-     service, and the count-only `serviceIO` is not used by the loop. Without a permitted sample no
-     count can be taken, not even zero.
+   * During the run counts come only from `checkedReport`. A host without this operation cannot begin a
+     message, and the loop does not use the count-only `serviceIO`. Without a permitted sample no count
+     can be taken, not even zero.
+   * On the last turn `farewell` writes with the plain writer and without a check. Its bytes hold the
+     rest of a message that was started, and then control calls. A message that is not begun is dropped.
    * A refusal ends the connection for the rest of the run. The program is told, if its queue has room.
      A new connection starts at the first byte of its own handshake, without a job.
    * A sample is permitted exactly if the application has settled, the window is live and the token is
