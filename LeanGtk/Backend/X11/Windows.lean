@@ -3197,7 +3197,7 @@ private theorem selection_connection {a b : SelectionWire.State lim} {c t : Clie
   · cases ok; rfl
 
 private theorem drop_connection {a b : XdndWire.State lim} {c t : Client.State lim}
-    {d : Sequence.Delivery} (ok : a.receive c (.response d) = .ok (b,t)) :
+    {msg : Client.Message} (ok : a.receive c msg = .ok (b,t)) :
     connection t = connection c := by
   simp only [XdndWire.State.receive,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
@@ -5953,5 +5953,312 @@ theorem State.StartupConsistent.interleaved {s : State lim} {c : Client.State li
     rintro ⟨a,b,d,e,idle,f,g⟩
     exact ⟨a,b,d,e,pass.idle idle,f,g⟩
   exact .inr hit
+
+
+/-! ## Dispatch of interleaved packets (review/PLAN.md §8a) -/
+
+/-- After the client's FIFO transition, a session handler can retire
+unrelated tickets, deliver events or queue work without issuing requests. -/
+private structure Handled (s t : State lim) extends Unchanged s t where
+  choice : t.client.choice = s.client.choice
+  seq : t.client.seq = s.client.seq
+  watch : s.client.WatchIdle → t.client.WatchIdle
+
+private theorem Handled.refl (s : State lim) : Handled s s :=
+  ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+
+private theorem Handled.trans {s u t : State lim} (a : Handled s u) (b : Handled u t) :
+    Handled s t :=
+  ⟨⟨⟨b.metadata.trans a.metadata,b.jobs.trans a.jobs,b.tickets.trans a.tickets,
+      b.data.trans a.data,b.phase.trans a.phase⟩,b.queued.trans a.queued,b.links.trans a.links,
+      b.subset.trans a.subset,b.early ∘ a.early⟩,
+    b.choice.trans a.choice,b.seq.trans a.seq,b.watch ∘ a.watch⟩
+
+private theorem Handled.consistent {s t : State lim} {root log}
+    (h : Handled s t) (valid : s.StartupConsistent root log) (live : t.client.closed = false) :
+    t.StartupConsistent root log := by
+  refine Bypasses.consistent ?_ valid h.toUnchanged
+  refine ⟨h.choice,live,h.metadata,h.watch,?_,?_,?_,?_,?_⟩
+  all_goals rw [h.seq] <;> intros <;> first | exact Nat.le_refl _ | assumption
+
+private theorem Handled.fixed {s t : State lim} (client : t.client = s.client)
+    (data : t.monitors = s.monitors) (phase : t.monitorRead = s.monitorRead)
+    (tickets : t.tickets = s.tickets) (jobs : startupQueues t = startupQueues s)
+    (early : s.discovering → t.discovering) : Handled s t := by
+  simp only [startupQueues,Prod.mk.injEq] at jobs
+  exact ⟨⟨⟨by rw [client],jobs.1,by rw [tickets],data,phase⟩,jobs.2,
+    by unfold State.linkSerials; rw [tickets],by rw [tickets]; exact .refl _,early⟩,
+    by rw [client],by rw [client],by rw [client]; exact id⟩
+
+private theorem event_handled {s t : State lim} {msg events}
+    (ok : s.event msg = .ok (t,events)) : Handled s t := by
+  have same := event_view ok
+  simp only [monitorView,Prod.mk.injEq] at same
+  refine Handled.fixed (client_eq (event_channels ok)) same.1 same.2.1 same.2.2.1
+    (event_queues ok) ?_
+  intro early
+  rw [no_target early.2.2.2.1] at ok
+  cases ok; exact early
+
+private theorem resume_handled {s t : State lim} {events}
+    (ok : s.resume = .ok (t,events)) : Handled s t := by
+  have same := resume_view ok
+  simp only [monitorView,Prod.mk.injEq] at same
+  refine Handled.fixed (client_eq (resume_channels ok)) same.1 same.2.1 same.2.2.1
+    (resume_queues ok) ?_
+  intro early
+  rcases (resume_empty early.2.2.2.1 ok).2 with rfl | rfl <;> exact early
+
+private theorem reload_handled {s t : State lim} (ok : s.reload = .ok t)
+    (late : ¬ s.discovering) : Handled s t := by
+  obtain ⟨client,data,phase,tickets,jobs⟩ := reload_jobs ok
+  exact Handled.fixed client data phase tickets (Prod.ext jobs (reload_links ok))
+    (fun h => False.elim (late h))
+
+private theorem remap_handled {s t : State lim} {covered} (ok : s.remap covered = .ok t) :
+    Handled s t := by
+  unfold State.remap at ok
+  split at ok
+  · cases ok; exact .refl _
+  rename_i ready
+  have late : ¬ s.discovering := by
+    intro h
+    simp [State.tabled,h.1,h.2.2.1] at ready
+  obtain ⟨client,data,phase,tickets,jobs⟩ := reload_jobs ok
+  have links := reload_links ok
+  exact Handled.fixed client data phase tickets (Prod.ext jobs links)
+    (fun h => False.elim (late h))
+
+private theorem keyboard_handled {s t : State lim} {n} (ok : s.keyboard n = .ok t) :
+    Handled s t := by
+  unfold State.keyboard at ok
+  split at ok
+  · cases ok; exact .refl _
+  exact remap_handled ok
+
+private theorem mapping_handled {s t : State lim} {n e} (ok : s.mapping n e = .ok t) :
+    Handled s t := by
+  unfold State.mapping at ok
+  repeat' split at ok
+  all_goals first | (cases ok; exact .refl _) | exact keyboard_handled ok | exact remap_handled ok
+
+private theorem filtered_tickets (tickets : List (Nat × Ticket)) (f : Nat × Ticket → Bool)
+    (keep : ∀ x ∈ tickets, f x = false → discoveryTicket x.2 = false ∧ link x.2 = none) :
+    (tickets.filter f).filter (discoveryTicket ·.2) = tickets.filter (discoveryTicket ·.2) ∧
+    (tickets.filter f).filterMap linkTicket = tickets.filterMap linkTicket := by
+  induction tickets with
+  | nil => exact ⟨rfl,rfl⟩
+  | cons a rest ih =>
+    obtain ⟨tag,links⟩ := ih (fun x mem => keep x (List.mem_cons_of_mem _ mem))
+    cases test : f a
+    · obtain ⟨off,none⟩ := keep a (by simp) test
+      have absent : linkTicket a = Option.none := by simp [linkTicket,none]
+      simp only [List.filter_cons,test,off,Bool.false_eq_true,↓reduceIte,tag,links,
+        List.filterMap_cons,absent,and_self]
+    simp only [List.filter_cons,test,↓reduceIte,List.filterMap_cons,tag,links,and_self]
+
+private theorem handled_filter (s : State lim) (f : Nat × Ticket → Bool)
+    (keep : ∀ x ∈ s.tickets, f x = false → discoveryTicket x.2 = false ∧ link x.2 = none) :
+    Handled s {s with tickets := s.tickets.filter f} := by
+  obtain ⟨tags,links⟩ := filtered_tickets s.tickets f keep
+  refine ⟨⟨⟨rfl,rfl,tags,rfl,rfl⟩,rfl,links,List.filter_sublist,?_⟩,rfl,rfl,id⟩
+  rintro ⟨a,b,c,d,e,jobs,ts⟩
+  exact ⟨a,b,c,d,e,jobs,fun x mem => ts x (List.mem_filter.mp mem).1⟩
+
+
+-- The recovered XKB requests are issued only after the initial scale
+-- decision. A reset can therefore start a keyboard reload without adding
+-- an early job to a connection still waiting for its scale.
+private def dispatchView (s : State lim) :=
+  (s.client.choice,s.client.seq,s.client.settings,s.client.monitors,
+    s.monitorRead,s.monitors,s.tickets,startupQueues s)
+
+private theorem Handled.then_late {s u t : State lim} (prior : Handled s u)
+    (late : ¬ s.discovering) (eq : dispatchView t = dispatchView u) : Handled s t := by
+  simp only [dispatchView,startupQueues,Prod.mk.injEq] at eq
+  obtain ⟨choice,seq,watch,metadata,phase,data,tickets,jobs,links⟩ := eq
+  refine ⟨⟨⟨metadata.trans prior.metadata,jobs.trans prior.jobs,?_,data.trans prior.data,
+    phase.trans prior.phase⟩,links.trans prior.queued,?_,?_,fun h => False.elim (late h)⟩,
+    choice.trans prior.choice,seq.trans prior.seq,?_⟩
+  · rw [tickets]; exact prior.tickets
+  · unfold State.linkSerials; rw [tickets]; exact prior.links
+  · rw [tickets]; exact prior.subset
+  · unfold Client.State.WatchIdle; rw [watch]; exact prior.watch
+
+private theorem allocate_dispatch {s t : State lim} (ok : s.allocate = .ok t) :
+    dispatchView t = dispatchView s := by
+  simp only [State.allocate] at ok
+  split at ok
+  · obtain ⟨client,data,phase,tickets,jobs⟩ := reload_jobs ok
+    simp only [dispatchView,startupQueues,client,data,phase,tickets,jobs,reload_links ok]
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  simp [dispatchView,startupQueues,State.queuedLinks,List.filterMap_append,List.filter_append,
+    linkJob,After.ticket,discoveryJob]
+
+private theorem settle_dispatch {s t : State lim} (ok : s.settle = .ok t) :
+    dispatchView t = dispatchView s := by
+  simp only [State.settle,bind,Except.bind] at ok
+  split at ok
+  · exact allocate_dispatch ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i u added
+    rw [allocate_dispatch ok]
+    simp only [State.add,bind,Except.bind,pure,Except.pure] at added
+    split at added <;> try contradiction
+    cases added
+    simp [dispatchView,startupQueues,State.queuedLinks,List.filterMap_append,List.filter_append,
+      linkJob,After.ticket,discoveryJob]
+  exact allocate_dispatch ok
+
+private theorem unmapped_handled (s : State lim) : Handled s s.unmapped := by
+  have keep : ∀ x ∈ s.tickets,
+      (!(match x.2 with | .symbols => decide (x.1 ≤ s.client.seq.acknowledged) | _ => false)) = false →
+        discoveryTicket x.2 = false ∧ link x.2 = none := by
+    rintro ⟨n,k⟩ _
+    cases k <;> simp [discoveryTicket,link]
+  simp only [State.unmapped]
+  split
+  · have step := handled_filter s _ keep
+    exact ⟨⟨⟨rfl,rfl,step.tickets,rfl,rfl⟩,step.queued,step.links,step.subset,step.early⟩,
+      step.choice,step.seq,step.watch⟩
+  exact .refl _
+
+private theorem unkeyed_handled {s t : State lim} (ok : s.unkeyed = .ok t) : Handled s t := by
+  let lost := fun x : Nat × Ticket =>
+    match x.2 with | .xkb => decide (x.1 ≤ s.client.seq.acknowledged) | _ => false
+  change (if s.tabled || !s.tickets.any lost then pure s
+    else State.settle {s with tickets := s.tickets.filter (!lost ·)}) = .ok t at ok
+  split at ok
+  · cases ok; exact .refl _
+  rename_i h
+  have removed : s.tickets.any lost := by
+    cases f : s.tickets.any lost <;> simp [f] at h ⊢
+  have late : ¬ s.discovering := by
+    intro early
+    obtain ⟨⟨n,k⟩,mem,refused⟩ := List.any_eq_true.mp removed
+    have allowed := early.2.2.2.2.2.2 _ mem
+    cases k <;> simp [lost,earlyTicket] at refused allowed
+  apply Handled.then_late _ late (settle_dispatch ok)
+  apply handled_filter
+  rintro ⟨n,k⟩ _
+  cases k <;> simp [lost,discoveryTicket,link]
+
+private theorem ignored_handled {s t : State lim} {r}
+    (ok : (s.completion r).unmapped.unkeyed = .ok t) : Handled s t := by
+  have step := (unmapped_handled _).trans (unkeyed_handled ok)
+  have complete : Handled s (s.completion r) := by
+    unfold State.completion
+    repeat' split
+    all_goals exact ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+  exact complete.trans step
+
+
+private theorem peer_handled {s t : State lim}
+    (same : connection t.client = connection s.client)
+    (jobs : t.jobs = s.jobs) (tickets : t.tickets = s.tickets)
+    (phase : t.monitorRead = s.monitorRead) (data : t.monitors = s.monitors)
+    (discovered : t.discovered = s.discovered) (closing : t.closing = s.closing)
+    (refresh : t.refresh = s.refresh) (slots : s.slots = [] → t.slots = []) :
+    Handled s t := by
+  simp only [connection,Prod.mk.injEq] at same
+  obtain ⟨_,settings,seq,choice,metadata,_⟩ := same
+  have idle : s.client.WatchIdle → t.client.WatchIdle := by
+    unfold Client.State.WatchIdle
+    rw [settings]; exact id
+  refine ⟨⟨⟨metadata,by rw [jobs],by rw [tickets],data,phase⟩,
+    by unfold State.queuedLinks; rw [jobs],by unfold State.linkSerials; rw [tickets],
+    by rw [tickets]; exact .refl _,?_⟩,choice,seq,idle⟩
+  rintro ⟨a,b,c,d,e,f,g⟩
+  exact ⟨discovered.trans a,closing.trans b,refresh.trans c,slots d,idle e,
+    jobs.symm ▸ f,tickets.symm ▸ g⟩
+
+private theorem observe_handled {s t : State lim} {msg}
+    (ok : s.observeXdnd msg = .ok t) : Handled s t := by
+  simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i pair read
+    obtain ⟨drops,c⟩ := pair
+    cases ok
+    refine peer_handled ((drop_connection read).trans ?_) rfl rfl rfl rfl rfl rfl rfl ?_
+    · first | rfl | (split <;> rfl)
+    intro slots
+    first | exact slots | simp [slots]
+
+private theorem board_handled {s : State lim} {selections c msg}
+    (ok : s.selections.receive s.client msg = .ok (selections,c)) :
+    Handled s {s with selections,client := c} :=
+  peer_handled (selection_connection ok) rfl rfl rfl rfl rfl rfl rfl id
+
+/-- Input routed away from the session response and monitor handlers.
+A consumed settings reply or a recovered peer error may be ignored here
+even though the FIFO advanced at the client layer. -/
+def eventDispatch : Client.Message → Bool
+  | .window .. | .mapping .. | .keyboard .. | .ignored => true
+  | .response .. | .monitor .. => false
+
+private theorem handle_event {s t : State lim} {c : Client.State lim} {r msg events next}
+    (keyed : s.client.receiveKeyed r = .ok (.ready c msg next))
+    (event : eventDispatch msg)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next))
+    (live : t.client.closed = false) :
+    c.closed = false ∧ Handled {s with client := c} t := by
+  simp only [State.receiveBatches,keyed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i closed
+    cases ok
+    exact False.elim (Bool.noConfusion (closed.symm.trans live))
+  rename_i open_
+  refine ⟨by simpa using open_,?_⟩
+  cases msg <;> try contradiction
+  all_goals
+    simp only at ok
+    split at ok
+    case' isFalse =>
+      split at ok <;> try contradiction
+      rename_i pair read
+      obtain ⟨board,client⟩ := pair
+      have kept := board_handled (s := {s with client := c}) read
+    case' isTrue =>
+      have kept := Handled.refl {s with client := c}
+  all_goals
+    split at ok <;> try contradiction
+    rename_i u seen
+    have good := kept.trans (observe_handled seen)
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact good
+      | exact good.trans (keyboard_handled (by assumption))
+      | exact good.trans (mapping_handled (by assumption))
+      | exact good.trans (ignored_handled (by assumption))
+      | exact good.trans (event_handled (by assumption))
+      | exact good.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+
+/-- Dispatch preserves every startup and monitor obligation established
+at the keyed client boundary. This covers both deferral and immediate
+event handling, including keyboard refresh triggered by a refusal. -/
+theorem State.event_dispatch {s t : State lim} {c : Client.State lim} {r msg events next root log}
+    (keyed : s.client.receiveKeyed r = .ok (.ready c msg next))
+    (event : eventDispatch msg)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next))
+    (live : t.client.closed = false)
+    (valid : ({s with client := c} : State lim).StartupConsistent root log) :
+    t.StartupConsistent root log :=
+  (handle_event keyed event ok live).2.consistent valid live
+
+/-- Any exception to the unchanged history must identify a real FIFO
+delivery on one of the six startup or monitor request kinds. -/
+theorem State.StartupConsistent.other_event {s t : State lim} {root log r msg events next}
+    (valid : s.StartupConsistent root log) (event : eventDispatch msg)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) (live : t.client.closed = false) :
+    t.StartupConsistent root log ∨
+    ∃ d, s.client.seq.read lim r = .ok (d,next) ∧ s.scaleRequest d.state.acknowledged := by
+  obtain ⟨c,keyed⟩ := State.batch_keyed ok
+  obtain ⟨started,step⟩ := handle_event keyed event ok live
+  exact (valid.interleaved keyed started).imp_left fun h => step.consistent h live
 
 end LeanGtk.X11.MultiSession
