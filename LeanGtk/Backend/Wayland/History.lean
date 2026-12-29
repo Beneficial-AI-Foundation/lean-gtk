@@ -335,6 +335,7 @@ inductive Call (μ ρ : Type) where
   | served
   | pasted (result : Result ByteArray)
   | repeated (time : Instant)
+  | denied (source : Registry.Handle "wl_data_source")
 
 /-- Keep errors in the result. A rejected call has no successor or report. -/
 def Call.invoke (s : State σ μ ε ρ lim) : Call μ ρ → Result (State σ μ ε ρ lim × Output μ ε)
@@ -343,6 +344,7 @@ def Call.invoke (s : State σ μ ε ρ lim) : Call μ ρ → Result (State σ μ
   | .served => Backend.served s
   | .pasted result => Backend.pasted s result
   | .repeated time => Backend.repeated s time
+  | .denied source => Backend.denied s source
 
 /-- Only an admitted host clock can change the time origin during discovery.
 A timer attempting a key repeat is a separate operation. -/
@@ -368,6 +370,7 @@ theorem Waiting.invoke {call : Call μ ρ} (wait : Waiting mode p cfg epoch s)
   | served => exact wait.served ok
   | pasted result => exact .inl (wait.pasted ok)
   | repeated now => exact .inl (wait.repeated ok)
+  | denied source => exact wait.denied ok
 
 /-- Actual finite prefixes from discovery until and including first
 configuration. The sole guard before each call is absence of a runtime. -/
@@ -659,6 +662,7 @@ theorem Running.invoke {call : Call μ ρ} (h : Running mode p cfg epoch s rt la
   | step input => exact h.step ok
   | keymap bytes => exact (h.keymap ok).2
   | served => exact (h.served ok).2
+  | denied source => exact h.denied ok
   | pasted result =>
     rcases h.paste ok with same | ⟨_,_,_,_,made⟩
     · exact .inl same

@@ -234,8 +234,7 @@ theorem Linked.callback_transport (prior : Linked p cfg mode calls s)
   obtain ⟨linked,u,staged,_,installed⟩ := prior.callback actual
   have same : u.transfers.writes = s.transfers.writes ∧ u.transfers.slots = s.transfers.slots ∧
       u.transfers.lastPipe = s.transfers.lastPipe := by
-    unfold State.Staged at staged
-    subst u
+    rw [staged.transfers]
     cases op <;> exact ⟨rfl,rfl,rfl⟩
   let base := if t.current.1.reader.isNone then u.transfers.abandon else u.transfers
   have kept : base.writes = s.transfers.writes ∧ base.slots = s.transfers.slots ∧
@@ -288,6 +287,10 @@ inductive ReadDelta (s : State σ μ ε ρ τ δ lim) :
   | expire {t : State σ μ ε ρ τ δ lim} (batch : t.pending = s.pending)
       (view : t.readerView = (s.transfers.lastPipe,s.transfers.reading.expire t.time)) :
       ReadDelta s none (.advance (.ok t)) t
+  /-- A selection request is left out of the batch. The read, if there is one, keeps its place. -/
+  | cut {t : State σ μ ε ρ τ δ lim} {start stop : Nat}
+      (batch : s.pending.cut start stop = .ok t.pending) (view : t.readerView = s.readerView) :
+      ReadDelta s none (.advance (.ok t)) t
   | read {e key cap resume answer clock} {t : State σ μ ε ρ τ δ lim}
       (ok : resume answer clock = .ok t) : ReadDelta s none (.pipeRead e key cap resume) t
   | sent {e seg resume n clock} {t : State σ μ ε ρ τ δ lim}
@@ -323,6 +326,9 @@ theorem Linked.follow (prior : Linked p cfg mode calls s) (valid : s.pending.Val
     exact ⟨none,.keep pair,batch.symm ▸ valid,.retained kept,.retained batch view⟩
   | expired pair batch kept view =>
     exact ⟨none,.keep pair,batch.symm ▸ valid,.retained kept,.expire batch view⟩
+  | cut pair batch kept view =>
+    exact ⟨none,.keep pair,(Batch.cut_exact batch).2.2.2.2.2.2.2.2 valid,
+      .retained (by rw [kept]; exact .refl _),.cut batch view⟩
   | @read _ _ _ _ _ reply clock sent =>
     obtain ⟨_,_,_,run,adv,batch,_,_,writes,_⟩ := plan_read ok reply clock
     cases Except.ok.inj (run.symm.trans sent)
@@ -1000,8 +1006,7 @@ private theorem staged_reader {u v : State σ μ ε ρ τ δ lim}
     v.transfers.reading = s.transfers.reading.afterCall op ∧
     v.transfers.closing = s.transfers.closing := by
   obtain ⟨last,read⟩ := Prod.mk.inj view
-  unfold State.Staged at stage
-  subst v
+  rw [stage.transfers]
   cases op <;> first | exact ⟨last,read,closed⟩ | exact ⟨last,rfl,closed⟩
 
 private theorem abandon_reader (x : Transfers lim) (absent : Bool) :
@@ -1158,6 +1163,10 @@ private theorem moving (ok : s.plan sample = .ok a) (change : ReadDelta s none a
     ∀ k, s.transfers.reading.owns k → t.transfers.reading.owns k := by
   cases change with
   | retained _ view =>
+    obtain ⟨last,read⟩ := Prod.mk.inj view
+    rw [read]
+    exact ⟨last,id,fun _ => id⟩
+  | cut _ view =>
     obtain ⟨last,read⟩ := Prod.mk.inj view
     rw [read]
     exact ⟨last,id,fun _ => id⟩
@@ -1367,6 +1376,8 @@ theorem ReadPath.started (path : ReadPath p cfg mode key reader calls s d)
       | none =>
         cases change with
         | retained _ view =>
+          exact absurd ((Prod.mk.inj view).2.trans asked) sent
+        | cut _ view =>
           exact absurd ((Prod.mk.inj view).2.trans asked) sent
         | expire _ view =>
           exact absurd (by rw [(Prod.mk.inj view).2,asked]; rfl) sent

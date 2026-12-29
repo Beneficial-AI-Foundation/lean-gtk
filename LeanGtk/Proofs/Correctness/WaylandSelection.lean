@@ -149,6 +149,38 @@ private theorem retire_ok {n : String} {r t : Registry.State lim} {h : Handle n}
       exact absurd ⟨a,rfl,b.symm.trans gx⟩ no
   · simp [eq]
 
+-- A number of the client's range that is free after the end of the old source was free before it.
+private theorem endSource_free {r t : Registry.State lim} {o : Option (Source lim)} {qs : List Request}
+    (ok : endSource r o = .ok (t,qs)) {i : UInt32} (low : i.toNat < 0xff000000)
+    (free : t.lookup i = none) : r.lookup i = none := by
+  cases o with
+  | none => cases ok; exact free
+  | some o =>
+    simp only [endSource,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i got
+    cases ok
+    unfold Registry.State.retire at got
+    split at got <;> try contradiction
+    split at got <;> try contradiction
+    split at got <;> cases got
+    · have eq := (lookup_insert _ _ _ _).symm.trans free
+      split at eq
+      · cases eq
+      · exact eq
+    · have eq := (lookup_erase _ _ _).symm.trans free
+      split at eq
+      · rename_i high same
+        rw [same] at low
+        exact absurd low high
+      · exact eq
+
+private theorem child_low {n p : String} {r t : Registry.State lim} {h : Handle n} {v : UInt32}
+    {parent : Handle p} (ok : r.child parent n v = .ok (t,h)) : h.id.toNat < 0xff000000 := by
+  unfold Registry.State.child at ok
+  split at ok <;> try contradiction
+  exact (Registry.State.allocated ok).2.1
+
 /-! ## Counting offers -/
 
 private instance {n : String} (r : Registry.State lim) (h : Handle n) : Decidable (Live r h) :=
@@ -463,22 +495,31 @@ private theorem act_goes {s : DataDevice.State lim} {r : Registry.State lim} {c 
   | copy p serial =>
     simp only [DataDevice.State.act,DataDevice.State.copy,bind,Except.bind] at ok
     split at ok <;> try contradiction
+    rename_i m d _ _
     split at ok
     · rw [(Step.write_ok ok).1]; exact .refl fun _ => rfl
     split at ok <;> try contradiction
-    rename_i got
+    rename_i w gone
     split at ok <;> try contradiction
-    rename_i gone
+    rename_i v got
     rw [(Step.write_ok ok).1]
     obtain ⟨_,g,all⟩ := child_ok got
     obtain ⟨g,all⟩ := fresh_quiet (by decide) g all
-    rename_i m d _ _ _ _ _ v _ _ _ _ _
-    have first : Goes (cnts s) r (cnts s) v.1
+    have next : Goes (cnts s) w.1 (cnts s) v.1
         (.createSource m.handle v.2 :: offeredTypes.map (.offer v.2) ++
           [.setSelection d.handle v.2 serial]) :=
       .quiet (fun _ => rfl) (fun _ => by simp [ends,offeredTypes]) g all
+    have both := (endSource_goes (c := cnts s) gone).trans next
     show Goes (cnts s) r (cnts s) _ _
-    simpa [List.append_assoc] using first.trans (endSource_goes gone)
+    -- The end of the old source stands last in the output. The order says nothing about offers.
+    intro good
+    obtain ⟨g₁,l₁,n₁⟩ := both good
+    refine ⟨g₁,l₁,fun h => ?_⟩
+    obtain ⟨n,x,y⟩ := n₁ h
+    refine ⟨n,?_,y⟩
+    rw [← x]
+    simp only [ends,List.count_append,List.count_cons,List.count_nil]
+    omega
   | read start =>
     simp only [DataDevice.State.act,DataDevice.State.read] at ok
     split at ok
@@ -636,11 +677,11 @@ theorem wayland_copy_requests : Spec.wayland_copy_requests := by
   · rename_i none
     refine ⟨fun _ => ?_,fun a is => absurd ((held a).mpr is) (none a)⟩
     split at ok <;> try contradiction
-    rename_i got
-    split at ok <;> try contradiction
     rename_i gone
+    split at ok <;> try contradiction
+    rename_i got
     obtain ⟨same,written⟩ := Step.write_ok ok
-    refine ⟨m,d,_,hm,hd,(child_ok got).1,?_,by rw [same]; exact written,by rw [same]⟩
+    refine ⟨m,d,_,hm,hd,endSource_free gone (child_low got) (child_ok got).1,?_,by rw [same]; exact written,by rw [same]⟩
     rw [same]
     cases h : s.source with
     | none => rw [h] at gone; cases gone; rfl

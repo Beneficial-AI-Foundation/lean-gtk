@@ -422,6 +422,19 @@ def served (state : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Ou
     receive {state with session := state.session.clear,refused := [],held := none} frame none
   | some (_,.keymap _) | none => .error (bad "no clipboard text was asked for")
 
+/-- The driver left the `set_selection` of this source out of the stream, because its approval had ended
+before the first byte. The compositor knows the source and will never select it. So the source ends here
+exactly as after `wl_data_source.cancelled`: it is destroyed, its number is retired, and the next copy makes
+a new one, even with the same serial. A source that was replaced or cancelled meanwhile is left alone. Call
+it when the state is `settled`. Drain the resulting turn like a normal step. -/
+def denied (state : State σ μ ε ρ lim) (source : Registry.Handle "wl_data_source") :
+    Result (State σ μ ε ρ lim × Output μ ε) :=
+  if state.exit.isSome || !state.settled then .error (bad "denied selection out of turn")
+  else
+    let s := {state with session := state.session.clear,refused := []}
+    if s.session.clipboard.source.any (·.handle == source) then receive s ⟨source.id,2,{}⟩ none
+    else yieldTurn s
+
 /-- One turn of the runtime with this input, as the program given to `start` makes it. -/
 def State.turn (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (input : HostInput μ ρ) :
     Runtime.State σ μ lim × HostOutput μ ε := s.advance rt input s.commands
@@ -572,7 +585,8 @@ def Turn (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
 
 /-- Turns that follow each other, with their outputs. These are all that the loop of the driver
 does with the state: `step`, `keymap` and `served` after a descriptor was handled, `pasted` after a
-read of the clipboard has ended, and `repeated` for a held key. -/
+read of the clipboard has ended, `repeated` for a held key, and `denied` after a selection request was
+left out. -/
 inductive Turns : State σ μ ε ρ lim → List (Output μ ε) → State σ μ ε ρ lim → Prop where
   | refl (s : State σ μ ε ρ lim) : Turns s [] s
   | step {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
@@ -586,6 +600,9 @@ inductive Turns : State σ μ ε ρ lim → List (Output μ ε) → State σ μ 
       Turns s (outs ++ [out]) u
   | repeated {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
       (now : Instant) (ok : Backend.repeated t now = .ok (u,out)) : Turns s (outs ++ [out]) u
+  | denied {s t u : State σ μ ε ρ lim} {outs : List (Output μ ε)} {out : Output μ ε} (h : Turns s outs t)
+      (source : Registry.Handle "wl_data_source") (ok : Backend.denied t source = .ok (u,out)) :
+      Turns s (outs ++ [out]) u
 
 private theorem Aligned.same {s t : Session lim} (a : t.cursor.inside.isSome = s.cursor.inside.isSome)
     (b : t.seat = s.seat) (h : s.Aligned) : t.Aligned := by
@@ -883,6 +900,18 @@ theorem served_turn {s t : State σ μ ε ρ lim} {out : Output μ ε} (ok : ser
   all_goals first
     | contradiction
     | (have h := receive_turn ok; exact .inr ⟨_,_,h⟩)
+
+/-- So is the end of a source that was never selected. -/
+theorem denied_turn {s t : State σ μ ε ρ lim} {source : Registry.Handle "wl_data_source"}
+    {out : Output μ ε} (ok : denied s source = .ok (t,out)) : Turn s t out := by
+  unfold denied at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  all_goals first
+    | contradiction
+    | (have h := receive_turn ok; exact .inr ⟨_,_,h⟩)
+    | (have h := idle_answered ok; exact .inl h)
 
 /-- So is the end of a read. It reads no frame. -/
 theorem pasted_turn {s t : State σ μ ε ρ lim} {result : Result ByteArray} {out : Output μ ε}
@@ -1459,6 +1488,19 @@ theorem served_ordinary {s t : State σ μ ε ρ lim} {out : Output μ ε} (ok :
     | contradiction
     | (have h := (receive_simple ok).ordinary; exact h)
 
+/-- So is the end of a source that was never selected. -/
+theorem denied_ordinary {s t : State σ μ ε ρ lim} {source : Registry.Handle "wl_data_source"}
+    {out : Output μ ε} (ok : denied s source = .ok (t,out)) : Ordinary s s.session t out := by
+  apply Ordinary.cleared
+  unfold denied at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  all_goals first
+    | contradiction
+    | (have h := (receive_simple ok).ordinary; exact h)
+    | (have h := (idle_simple ok).ordinary; exact h)
+
 /-- So is a repeat of the held key. -/
 theorem repeated_ordinary {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
     (ok : repeated s now = .ok (t,out)) : Ordinary s s.session t out := by
@@ -1867,6 +1909,19 @@ theorem Waiting.served (h : Waiting mode p cfg epoch s)
     | contradiction
     | exact waiting_receive ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
 
+
+/-- Neither does the end of a source that was never selected. -/
+theorem Waiting.denied {source : Registry.Handle "wl_data_source"} (h : Waiting mode p cfg epoch s)
+    (ok : denied s source = .ok (t,out)) : Arrival mode p cfg epoch t out := by
+  unfold Backend.denied at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  all_goals first
+    | contradiction
+    | exact waiting_receive ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+    | (obtain ⟨_,rfl,reports⟩ := yield_exact ok
+       exact .inl ⟨h.changed h.configured rfl rfl rfl rfl rfl rfl,reports⟩)
 
 /-- A read completion cannot initialize the program before configure. -/
 theorem Waiting.pasted {result : Result ByteArray} (h : Waiting mode p cfg epoch s)
@@ -2378,6 +2433,18 @@ theorem Running.served (h : Running mode p cfg epoch s rt last) (ok : served s =
     refine ⟨⟨_,u,?_,got⟩,selected_receive ok (h.changed h.configured rfl rfl rfl rfl rfl)⟩
     first | exact .inl (by assumption) | exact .inr ⟨_,by assumption⟩
 
+
+/-- Ending a source that was never selected uses the same checked receiver. -/
+theorem Running.denied {source : Registry.Handle "wl_data_source"} (h : Running mode p cfg epoch s rt last)
+    (ok : denied s source = .ok (t,out)) : Selected mode p cfg epoch rt last t out := by
+  unfold Backend.denied at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  all_goals first
+    | contradiction
+    | exact selected_receive ok (h.changed h.configured rfl rfl rfl rfl rfl)
+    | exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
 
 /-- A repeat either leaves the producer untouched or commits only a clock
 input, staging the session's repeat events after the buffered pointer prefix.
@@ -3167,6 +3234,22 @@ theorem served_grant
     | contradiction
     | (have h := receive_transfer ok; exact h)
 
+/-- Ending a source that was never selected preserves slots up to service. -/
+theorem denied_grant {source : Registry.Handle "wl_data_source"}
+    (ok : denied s source = .ok (t,out)) :
+    GrantStep s.copyGrant s.session none s.reader s.waiting t out := by
+  unfold denied at ok
+  split at ok <;> try contradiction
+  rename_i settled
+  have d : s.descriptor = none := by
+    simp [State.settled] at settled
+    simp [State.descriptor,settled]
+  rw [← d]
+  dsimp only at ok
+  split at ok
+  · have h := receive_transfer ok; exact h
+  · have h := idle_transfer ok; exact h
+
 /-- The repeated operation preserves slots up to service. -/
 theorem repeated_grant {now : Instant}
     (ok : repeated s now = .ok (t,out)) : GrantStep s.copyGrant s.session none s.reader s.waiting t out := by
@@ -3217,6 +3300,11 @@ theorem keymap_transfer {bytes : ByteArray}
 theorem served_transfer
     (ok : served s = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out :=
   (served_grant ok).transfer
+
+/-- Source and reader projection of ending a source that was never selected. -/
+theorem denied_transfer {source : Registry.Handle "wl_data_source"}
+    (ok : denied s source = .ok (t,out)) : TransferStep s.session s.descriptor s.reader s.waiting t out :=
+  (denied_grant ok).transfer
 
 /-- Source and reader projection of the repeated operation. -/
 theorem repeated_transfer {now : Instant}
@@ -3725,6 +3813,16 @@ theorem served_pipes (ok : served s = .ok (t,out)) :
   simp only [served] at ok
   repeat (split at ok <;> try contradiction)
   all_goals have h := receive_pipes ok rfl; exact h
+
+/-- Ending a source that was never selected obeys the same pipe rule. -/
+theorem denied_pipes {source : Registry.Handle "wl_data_source"} (ok : denied s source = .ok (t,out)) :
+    Pipes s.reader t.session.receives t.reader := by
+  unfold denied at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · have h := receive_pipes ok rfl; exact h
+  · have h := idle_pipes ok rfl; exact h
 
 /-- A repeat can cause new receipts but cannot restart the current read. -/
 theorem repeated_pipes {now : Instant} (ok : repeated s now = .ok (t,out)) :

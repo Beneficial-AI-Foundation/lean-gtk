@@ -20,7 +20,7 @@ variable {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ}
   {before after : List (Commands.Receipt μ ε)} {r : Commands.Receipt μ ε}
   {payload : Clipboard.Payload lim} {ledger : Activation.State}
 
-/-- Common input to the proven data-device copy gate for all five operations,
+/-- Common input to the proven data-device copy gate for all six operations,
 including the repeat timer and clipboard completions. -/
 theorem Call.copied {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) :
     Copied s.session t.session (approvals t out) := by
@@ -28,6 +28,7 @@ theorem Call.copied {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) :
   | step input => exact (step_ordinary ok).1
   | keymap bytes => exact (keymap_ordinary ok).1
   | served => exact (served_ordinary ok).1
+  | denied source => exact (denied_ordinary ok).1
   | pasted result => exact (pasted_ends ok).1
   | repeated now => exact (repeated_ordinary ok).1
 
@@ -265,8 +266,8 @@ private theorem copy_update {v : Session lim} (ok : u.copy payload = .ok (.done 
     · rw [eq]
   · rename_i none_
     split at made <;> try contradiction
-    rename_i created child
     split at made <;> try contradiction
+    rename_i created child
     obtain ⟨eq,encoded⟩ := DataDevice.Step.write_ok made
     refine ⟨⟨created.2,payload,serial⟩,has,number,actual,?_,rfl,rfl,rfl,?_,.inr
       ⟨Option.eq_none_iff_forall_ne_some.mpr none_,device.handle,?_⟩⟩
@@ -531,6 +532,7 @@ theorem Call.reader_order {op : Call μ ρ} (ready : ReadyReaders s.reader s.wai
   | step input => exact ordinary_order ready (step_slots ok)
   | keymap bytes => exact ordinary_order ready (keymap_slots ok)
   | served => exact ordinary_order ready (served_slots ok)
+  | denied _ => exact ordinary_order ready (denied_transfer ok).slots
   | repeated now => exact ordinary_order ready (repeated_slots ok)
   | pasted result =>
     rcases pasted_slots ok with ⟨none_,empty,same,quiet,_⟩ |
@@ -681,6 +683,7 @@ theorem Call.path (ok : op.invoke s = .ok (t,out)) : ServicePath s op t out := b
   | step _ => exact normal_path (step_transfer ok) rfl
   | keymap _ => exact normal_path (keymap_transfer ok) rfl
   | served => exact normal_path (served_transfer ok) rfl
+  | denied _ => exact normal_path (denied_transfer ok) rfl
   | repeated _ => exact normal_path (repeated_transfer ok) rfl
   | pasted result =>
     rcases (pasted_transfer ok).2 with ⟨quiet,same⟩ | ⟨rt,host,u,served,same⟩
@@ -701,6 +704,7 @@ theorem Call.sink (ok : op.invoke s = .ok (t,out)) (has : t.descriptor = some (.
   | step _ => exact (step_transfer ok).1 _ has
   | keymap _ => exact (keymap_transfer ok).1 _ has
   | served => exact (served_transfer ok).1 _ has
+  | denied _ => exact (denied_transfer ok).1 _ has
   | repeated _ => exact (repeated_transfer ok).1 _ has
   | pasted _ => exact .inl ((pasted_transfer ok).1.symm.trans has)
 
@@ -836,6 +840,7 @@ theorem Call.grant_path (ok : op.invoke s = .ok (t,out)) : GrantPath s t out := 
   | step _ => exact ordinary_grants (step_grant ok)
   | keymap _ => exact ordinary_grants (keymap_grant ok)
   | served => exact ordinary_grants (served_grant ok)
+  | denied _ => exact ordinary_grants (denied_grant ok)
   | repeated _ => exact ordinary_grants (repeated_grant ok)
   | pasted _ =>
     rcases (pasted_grant ok).2 with ⟨quiet,same,g,_⟩ | ⟨rt,host,u,served,same,empty⟩
@@ -1479,6 +1484,7 @@ theorem Call.pipes (ok : op.invoke s = .ok (t,out)) :
   | step _ => exact step_pipes ok
   | keymap _ => exact keymap_pipes ok
   | served => exact served_pipes ok
+  | denied _ => exact denied_pipes ok
   | repeated _ => exact repeated_pipes ok
   | pasted _ => exact (pasted_pipes ok).1
 
@@ -1558,6 +1564,7 @@ theorem Call.preserved (ok : op.invoke s = .ok (t,out))
     | step _ => exact (step_transfer ok).slots
     | keymap _ => exact (keymap_transfer ok).slots
     | served => exact (served_transfer ok).slots
+    | denied _ => exact (denied_transfer ok).slots
     | repeated _ => exact (repeated_transfer ok).slots
     | pasted _ => contradiction
   rcases path with ⟨held,_⟩ | ⟨staged,rt,host,u,active,_,served⟩
@@ -1714,6 +1721,7 @@ private theorem Call.claim_path {op : Call μ ρ} (ok : op.invoke s = .ok (t,out
   | step _ => exact ordinary (step_grant ok)
   | keymap _ => exact ordinary (keymap_grant ok)
   | served => exact ordinary (served_grant ok)
+  | denied _ => exact ordinary (denied_grant ok)
   | repeated _ => exact ordinary (repeated_grant ok)
   | pasted _ =>
     rcases (pasted_claims ok).2 with ⟨_,_,_,empty,_⟩ | ⟨_,_,_,served,_⟩

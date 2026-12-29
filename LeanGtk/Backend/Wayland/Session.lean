@@ -2599,7 +2599,179 @@ theorem Run.receive_source {xs : List (Turn lim)} (run : Run s xs t)
       · exact .inr ⟨pre,u,v,post ++ [⟨b,c⟩],by simp,read,eq,keep _ still nc⟩
     · exact .inr ⟨ys,b,v,[],rfl,read,eq,by simp⟩
 
+/-! ## A selection request in the output of a turn
 
+Everything that a turn does after a copy only appends to the output. So the frame of `set_selection` stays
+where `copyLocated` found it, until the bytes leave the process. -/
+
+/-- The output of `s` is the beginning of the output of `t`. -/
+def Grows (s t : Session lim) : Prop := ∃ more, t.display = s.display ++ more
+
+theorem Grows.refl (s : Session lim) : Grows s s := ⟨{},by simp⟩
+
+theorem Grows.trans {s t u : Session lim} (a : Grows s t) (b : Grows t u) : Grows s u := by
+  obtain ⟨x,hx⟩ := a
+  obtain ⟨y,hy⟩ := b
+  exact ⟨x ++ y,by rw [hy,hx,ByteArray.append_assoc]⟩
+
+private theorem Grows.same {s t : Session lim} (h : t.display = s.display) : Grows s t :=
+  ⟨{},by simp [h]⟩
+
+private theorem foldl_more (bs : List ByteArray) (b : ByteArray) :
+    ∃ more, bs.foldl (· ++ ·) b = b ++ more := by
+  induction bs generalizing b with
+  | nil => exact ⟨{},by simp⟩
+  | cons x xs ih =>
+    obtain ⟨more,eq⟩ := ih (b ++ x)
+    exact ⟨x ++ more,eq.trans ByteArray.append_assoc⟩
+
+private theorem Grows.append {s t : Session lim} {packets : Array ByteArray}
+    (ok : s.append packets = .ok t) : Grows s t := by
+  rw [append_ok ok]
+  obtain ⟨more,eq⟩ := foldl_more packets.toList s.display
+  exact ⟨more,by rw [← eq,Array.foldl_toList]⟩
+
+theorem copy_grows {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t)) : Grows s t := by
+  obtain ⟨_,_,out,_,_,_,rfl⟩ := copy_done ok
+  obtain ⟨more,eq⟩ := foldl_more out.packets.toList s.display
+  exact ⟨more,by rw [← eq,Array.foldl_toList]⟩
+
+theorem read_grows (ok : s.read = .ok (.done t)) : Grows s t := by
+  obtain ⟨out,_,_,rfl⟩ := read_done ok
+  obtain ⟨more,eq⟩ := foldl_more out.packets.toList s.display
+  exact ⟨more,by rw [← eq,Array.foldl_toList]⟩
+
+private theorem destroy_grows {p : Shm.Pool lim} (ok : s.destroy p = .ok t) : Grows s t := by
+  simp only [destroy,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  have h := Grows.append ok
+  exact h
+
+private theorem preparePool_grows {b : Shm.Binding} {w h : Nat}
+    (ok : s.preparePool b w h = .ok (some t)) : Grows s t := by
+  simp only [preparePool,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (cases ok; done)
+    | (cases ok
+       have h := Grows.append ‹_ = Except.ok t›
+       first
+         | exact h
+         | (have d := destroy_grows (s := s) ‹s.destroy _ = .ok _›
+            exact d.trans h))
+
+/-- Publishing the waiting image comes after everything that is in the output. -/
+theorem flush_grows (ok : s.flush = .ok t) : Grows s t := by
+  simp only [flush,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (have h := Grows.append ok
+       have prev := preparePool_grows ‹_›
+       exact prev.trans h)
+
+/-- So does the shape of the pointer. -/
+theorem showPointer_grows (ok : s.showPointer = .ok t) : Grows s t := by
+  simp only [showPointer,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _) | (have h := Grows.append ok; exact h)
+
+/-- And so does the orderly end of the connection. -/
+theorem finish_grows (ok : s.finish = .ok t) : Grows s t := by
+  have shut {u v : Session lim} (ok : u.closeShell = .ok v) : Grows u v := by
+    simp only [closeShell,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact .refl _) | (have h := Grows.append ok; exact h)
+  have pool {u v : Session lim} (ok : u.dropPool = .ok v) : Grows u v := by
+    simp only [dropPool,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | (cases ok; exact .refl _) | exact destroy_grows ok
+  have seat {u v : Session lim} (ok : u.leaveSeat = .ok v) : Grows u v := by
+    simp only [leaveSeat,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact .refl _) | (have h := Grows.append ok; exact h)
+  have clip {u v : Session lim} (ok : u.dropClipboard = .ok v) : Grows u v := by
+    simp only [dropClipboard,adopt,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    have h := Grows.append ok; exact h
+  have cursor {u v : Session lim} (ok : u.unbindCursor = .ok v) : Grows u v := by
+    simp only [unbindCursor,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    have h := Grows.append ok; exact h
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i unbound _ _ freed _ _ left _ _ dropped _ _ shell
+  cases ok
+  have e := shut shell
+  exact (cursor unbound).trans <| (clip freed).trans <| (seat left).trans <| (pool dropped).trans e
+
+/-- The last copy was made with the serial that the seat has now, and its source lives. -/
+def Holding (s : Session lim) : Prop :=
+  ∃ serial, s.seat.bind (·.serial) = some serial ∧
+    (s.clipboard.holder s.client.registry serial).isSome = true
+
+theorem copy_holding {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t)) :
+    t.Holding := by
+  obtain ⟨seat,serial,out,has,num,made,rfl⟩ := copy_done ok
+  exact ⟨serial,by simp [has,num],DataDevice.State.copy_holds made⟩
+
+theorem Holding.read (h : s.Holding) (ok : s.read = .ok (.done t)) : t.Holding := by
+  obtain ⟨serial,has,held⟩ := h
+  obtain ⟨out,made,_,rfl⟩ := read_done ok
+  refine ⟨serial,has,?_⟩
+  unfold DataDevice.State.read at made
+  repeat' split at made
+  all_goals rw [(DataDevice.Step.write_ok made).1]; exact held
+
+/-- Then another copy sends no selection request. -/
+theorem Holding.copy (h : s.Holding) {payload : Clipboard.Payload lim}
+    (ok : s.copy payload = .ok (.done t)) : (s.copyLocated payload).2 = none := by
+  obtain ⟨serial,has,held⟩ := h
+  rcases copyLocated_done ok with ⟨_,_,_,_,no,_⟩ | ⟨c,d,_,dev,_,num,_⟩
+  · exact no
+  · unfold copyLocated
+    rw [dev,has]
+    cases made : s.clipboard.copy s.client.registry payload serial with
+    | error _ => simp only [made]
+    | ok out =>
+      simp only [made]
+      split
+      · rfl
+      · exact DataDevice.State.copy_held made held _
+
+/-- The output of a copy without its selection request: the bytes before the copy, and then every other
+request of the copy, whole and in order. The objects are those of the full output. -/
+theorem copyLocated_without {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t))
+    {c : DataDevice.Claim} (mark : (s.copyLocated payload).2 = some c) :
+    ∃ (out : DataDevice.Output lim) (kept : List ByteArray),
+      s.clipboard.copy s.client.registry payload c.serial = .ok out ∧
+      t.client.registry = out.registry ∧ t.clipboard = out.state ∧
+      DataDevice.Request.Written lim t.client.registry.endian
+        (out.requests.filter DataDevice.Request.other) kept ∧
+      DataDevice.without c.start c.stop t.display = kept.foldl (· ++ ·) s.display := by
+  obtain ⟨seat,serial,out,has,num,made,rfl⟩ := copy_done ok
+  have same : serial = c.serial := by
+    rcases copyLocated_done ok with ⟨_,_,_,_,no,_⟩ | ⟨_,_,yes,_,_,n,_⟩
+    · rw [mark] at no; cases no
+    · rw [mark] at yes; cases yes
+      rw [has] at n
+      exact Option.some.inj (num.symm.trans n)
+  subst same
+  have located : DataDevice.locate s.display.size out.requests out.packets.toList = some c := by
+    unfold copyLocated at mark
+    split at mark <;> try cases mark
+    rename_i n _ now
+    rw [has] at now
+    cases Option.some.inj (num.symm.trans now)
+    rw [made] at mark
+    dsimp only at mark
+    split at mark <;> try cases mark
+    exact mark
+  obtain ⟨kept,written,eq⟩ := DataDevice.State.copy_without made s.display located
+  exact ⟨out,kept,made,rfl,rfl,written,eq⟩
 
 end Session
 end LeanGtk.Wayland
