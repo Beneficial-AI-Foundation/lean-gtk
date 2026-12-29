@@ -143,4 +143,8 @@ theorem seat_stream_accepted : Spec.seat_stream_accepted := by
     rw [at_]
     simp [kind]
 
+/-- B-1, S-6. The count of the keymap decoder agrees with it and is linear in the input. -/
+theorem wayland_keymap_work : Spec.wayland_keymap_work := fun lim b =>
+  ⟨XkbKeymap.Work.decodeW_result lim b,XkbKeymap.Work.decodeW_bound lim b,XkbKeymap.Work.decodeW_large⟩
+
 end LeanGtk.Proofs

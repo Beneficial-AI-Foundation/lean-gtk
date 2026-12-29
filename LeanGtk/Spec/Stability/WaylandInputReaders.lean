@@ -319,4 +319,23 @@ def seat_stream_accepted : Prop :=
       c.receive s.cfg.title s.cfg.appId f (some b) = .ok u → Backend.Sendable u →
       ∃ t out, Backend.keymap s b = .ok (t,out)
 
+/-- PRIMARY SPEC
+B-1, S-6. The work of the keymap decoder, for every input: a keymap, an error at any place, a cut one and
+one that is too large. `XkbKeymap.Work.decodeW` is the decoder with a count, and gives the same keymap or
+the same error as `XkbKeymap.decode`. The count is at most 115,000 for each byte and 16,000 more, and no byte
+beyond the limits counts: `displayReply` and 262,144. An input beyond them is refused for at most 9 units,
+unread.
+
+One unit is a visit of a character, a token or an entry of a table, or a fixed number of comparisons with
+words of the format. The loops over the input are counted round by round, also those before an error. What
+the library does with one string or list is charged by its size. A keysym is charged 1,024 for the fixed
+tables of names. Each operation on a tree is charged all of its entries, at most 4,096, and this makes the
+large factor. The bound assumes that a `push` costs one unit, thus that the array or string is not shared. It
+leaves out the allocator, the reading of the descriptor and the elapsed time. -/
+def wayland_keymap_work : Prop :=
+  ∀ (lim : Limits) (b : ByteArray),
+    (XkbKeymap.Work.decodeW lim b).result = XkbKeymap.decode lim b ∧
+    (XkbKeymap.Work.decodeW lim b).cost ≤ 115000 * min b.size (min lim.displayReply 262144) + 16000 ∧
+    (b.size > min lim.displayReply 262144 → (XkbKeymap.Work.decodeW lim b).cost ≤ 9)
+
 end LeanGtk.Spec
