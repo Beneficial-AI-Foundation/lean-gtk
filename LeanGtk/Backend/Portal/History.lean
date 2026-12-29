@@ -250,4 +250,198 @@ theorem expired_first_byte (run : Run profile p cfg mode serialize m entries)
     rw [valid.mint.same_time issue.mint] at late
     exact absurd deadline (Nat.not_le.mpr late)
 
+/-! ## One authenticated connection
+
+These histories concern the actual dispatch callbacks. Pump framing,
+transport locks and the origin of snapshots supplied by a particular
+driver need their own correspondence proofs. A new connection starts a
+new history. Only submission can install a job on that connection.
+-/
+
+/-- An application callback in the current connection epoch. -/
+structure Callback (σ μ ε : Type) (lim : Limits) where
+  before : Dispatch.State μ ε lim
+  input : Dispatch.Input σ μ ε lim
+  result : Decision μ ε lim
+
+/-- All model transitions after startup. An error returns no new model.
+Disconnection returns messages only and ends this connection. -/
+inductive Connection (address : DBus.Address) (caller : String) :
+    Dispatch.State μ ε lim → List (Callback σ μ ε lim) → Prop where
+  | startup {d} :
+      (config σ μ ε lim address).startup (config σ μ ε lim address).initial caller = .ok d →
+      Connection address caller d.model []
+  | issued {s calls} (prior : Connection address caller s calls) (tag serial : UInt32) :
+      Connection address caller (s.issued tag serial) calls
+  | application {s calls input d} (prior : Connection address caller s calls)
+      (ok : s.application input = .ok d) :
+      Connection address caller d.model (calls ++ [⟨s,input,d⟩])
+  | receive {s calls event d} (prior : Connection address caller s calls)
+      (ok : s.receive event = .ok d) : Connection address caller d.model calls
+
+/-- Exact submission of the retained owner, receipt, handle and parent.
+Resolution may subsequently fill the peer owner and version. -/
+def Origin (calls : List (Callback σ μ ε lim)) (j : Job μ ε) : Prop :=
+  ∃ prior windows now d w token op,
+    let input := Dispatch.Input.submit windows now (j.owner,j.receipt) j.peer.handleToken j.peer.parent
+    ⟨prior,input,d⟩ ∈ calls ∧ prior.application input = .ok d ∧
+    prior.job = none ∧ d.model.job = some ⟨j.owner,j.receipt,⟨"",j.peer.caller,
+      j.peer.handleToken,j.peer.parent,0⟩⟩ ∧
+    live windows j.owner = some w ∧ j.receipt.request = .privileged token op ∧
+    j.receipt.command = Cmd.guarded token op ∧ (ledger windows now w).accepts lim token = true
+
+/-- Both the foreground job and any already displayed dialog have an
+exact source on this connection. -/
+structure Origins (s : Dispatch.State μ ε lim) (calls : List (Callback σ μ ε lim)) : Prop where
+  job : ∀ j, s.job = some j → Origin calls j
+  shown : ∀ w, s.shown = some w → Origin calls w.job
+
+variable {s next : Dispatch.State μ ε lim} {calls : List (Callback σ μ ε lim)}
+  {d : Decision μ ε lim} {address : DBus.Address} {caller : String}
+
+private theorem Origin.push {j : Job μ ε} (h : Origin calls j) (call : Callback σ μ ε lim) :
+    Origin (calls ++ [call]) j := by
+  obtain ⟨prior,windows,now,d,w,token,op,mem,rest⟩ := h
+  exact ⟨prior,windows,now,d,w,token,op,List.mem_append_left _ mem,rest⟩
+
+private theorem Origins.keep (old : Origins s calls)
+    (job : next.job = none ∨ next.job = s.job)
+    (shown : next.shown = none ∨ next.shown = s.shown) : Origins next calls := by
+  constructor
+  · intro j hit
+    rcases job with off | same
+    · simp [off] at hit
+    exact old.job j (same.symm.trans hit)
+  · intro w hit
+    rcases shown with off | same
+    · simp [off] at hit
+    exact old.shown w (same.symm.trans hit)
+
+/-- The only creation case is the accepted submission. A refused receipt
+never becomes a new origin. -/
+theorem Origins.application (old : Origins s calls) {input : Dispatch.Input σ μ ε lim}
+    (ok : s.application input = .ok d) : Origins d.model (calls ++ [⟨s,input,d⟩]) := by
+  have prior : Origins s (calls ++ [⟨s,input,d⟩]) :=
+    ⟨fun j hit => (old.job j hit).push _,fun w hit => (old.shown w hit).push _⟩
+  rcases s.application_jobs input d ok with quiet | ⟨windows,now,source,token,parent,caller,rfl,
+    empty,installed,shown,_⟩ | ⟨_,_,_,j,_,_,_,job,_,_,_,keep,shown,_⟩
+  · exact prior.keep quiet.job quiet.shown
+  · refine ⟨?_,fun w hit => prior.shown w (shown.symm.trans hit)⟩
+    intro j hit
+    cases Option.some.inj (installed.symm.trans hit)
+    obtain ⟨_,_,_,_,refused | accepted⟩ := s.submitted _ _ _ _ _ _ ok
+    · simp [installed] at refused
+    obtain ⟨w,t,op,found,req,cmd,valid,_⟩ := accepted
+    exact ⟨s,windows,now,d,w,t,op,List.mem_append_right _ (by exact List.mem_singleton_self _),
+      ok,empty,installed,found,req,cmd,valid⟩
+  · exact prior.keep (.inr (keep.trans job.symm)) (.inr shown)
+
+/-- Name resolution, version replies and dialog confirmation preserve
+the original caller and receipt. -/
+theorem Origins.receive (old : Origins s calls) {event : DBus.Session.Event}
+    (ok : s.receive event = .ok d) : Origins d.model calls := by
+  cases s.receive_jobs event d ok with
+  | quiet quiet => exact old.keep quiet.job quiet.shown
+  | confirmed w job off _ shown _ =>
+    refine ⟨fun j hit => by simp [off] at hit,?_⟩
+    intro other hit
+    cases Option.some.inj (shown.symm.trans hit)
+    exact old.job _ job
+  | resolved j _ _ _ _ job new shown _ | version j _ _ _ job new shown _ =>
+    refine ⟨?_,fun w hit => old.shown w (shown.symm.trans hit)⟩
+    intro other hit
+    cases Option.some.inj (new.symm.trans hit)
+    exact old.job j job
+
+/-- Initialization and preservation for every prefix of one connection. -/
+theorem Connection.origins (run : Connection address caller s calls) : Origins s calls := by
+  induction run with
+  | startup ok =>
+    obtain ⟨job,shown,_⟩ := startup_jobs _ _ _ ok
+    exact ⟨fun _ hit => by simp [job] at hit,fun _ hit => by simp [shown] at hit⟩
+  | @issued before _ _ tag serial ih =>
+    obtain ⟨job,shown,_⟩ := before.issued_pending (σ := σ) tag serial
+    exact ih.keep (.inr job) (.inr shown)
+  | application _ ok ih => exact ih.application ok
+  | receive _ ok ih => exact ih.receive ok
+
+/-- A pending protected batch is the exact last application check.
+Recording the assigned serial does not change the payload or receipt. -/
+theorem Connection.pending_call (run : Connection address caller s calls)
+    (pending : s.callPending = true) :
+    ∃ pre prior windows now result j w req tag,
+      calls = pre ++ [⟨prior,.check windows now,result⟩] ∧
+      prior.application (.check windows now) = .ok result ∧
+      prior.job = some j ∧ live windows j.owner = some w ∧
+      Commands.prepare lim (ledger windows now w) j.peer j.receipt = .ok req ∧
+      result.commands = #[.send tag (.call (method req.payload))] ∧
+      s.job = some j ∧ s.pending? = some req.payload := by
+  induction run with
+  | startup ok =>
+    obtain ⟨_,_,off⟩ := startup_jobs _ _ _ ok
+    rw [← Dispatch.State.pending_eq,off] at pending
+    contradiction
+  | @issued before _ _ tag serial ih =>
+    obtain ⟨job,_,payload,_⟩ := before.issued_pending (σ := σ) tag serial
+    rw [← Dispatch.State.pending_eq,payload,Dispatch.State.pending_eq] at pending
+    rw [job,payload]
+    exact ih pending
+  | @application prior pre input result _ ok _ =>
+    obtain ⟨windows,now,rfl,j,w,req,tag,source,found,prepared,batch,job,_,_,payload,_⟩ :=
+      prior.application_pending input result ok pending
+    exact ⟨pre,prior,windows,now,result,j,w,req,tag,rfl,ok,source,found,prepared,batch,job,payload⟩
+  | @receive prior _ event result _ ok _ =>
+    rw [prior.receive_pending event result ok] at pending
+    contradiction
+
+/-- On a fresh successful byte-zero check, the same prepared request
+links the retained job, the exact method batch and the validated mint.
+The two checks can use different ledgers and time samples. -/
+theorem Connection.first_byte (connection : Connection address caller s calls)
+    (run : Run profile p cfg mode serialize m entries)
+    (now : Instant) (ok : s.firstByte m.state now = true) :
+    ∃ j w req issued pre prior windows earlier result initial tag,
+      Origin calls j ∧ s.job = some j ∧ s.pending? = some req.payload ∧
+      calls = pre ++ [⟨prior,.check windows earlier,result⟩] ∧
+      prior.application (.check windows earlier) = .ok result ∧ prior.job = some j ∧
+      live windows j.owner = some initial ∧
+      Commands.prepare lim (ledger windows earlier initial) j.peer j.receipt = .ok req ∧
+      result.commands = #[.send tag (.call (method req.payload))] ∧
+      live m.state j.owner = some w ∧
+      Commands.prepare lim (ledger m.state now w) j.peer j.receipt = .ok req ∧
+      j.receipt.command = Cmd.guarded req.token req.operation ∧
+      j.receipt.request = .privileged req.token req.operation ∧
+      req.Matches lim j.peer ∧ s.active = ruleFor req.payload ∧
+      ValidatedMint profile mode p cfg serialize entries j.owner req.token issued ∧
+      issued ≤ (ledger m.state now w).now ∧
+      (ledger m.state now w).now ≤ issued + lim.activationWindow ∧ now ≤ issued + lim.activationWindow := by
+  obtain ⟨j,w,req,issued,job,found,prepared,cmd,request,matchesReq,active,valid,_,bounds⟩ :=
+    first_byte_validated run s now ok
+  obtain ⟨pre,prior,windows,earlier,result,other,initial,first,tag,atEnd,applied,source,
+    wasLive,preparedBefore,batch,same,payload⟩ :=
+    connection.pending_call (Bool.and_eq_true _ _ |>.mp ok).1
+  cases Option.some.inj (same.symm.trans job)
+  cases prepare_unique preparedBefore prepared
+  exact ⟨_,_,_,_,_,_,_,_,_,_,_,connection.origins.job _ job,job,payload,atEnd,applied,source,
+    wasLive,preparedBefore,batch,found,prepared,cmd,request,matchesReq,active,valid,bounds⟩
+
+/-- Every disconnection answer belongs to an actual submission in the
+discarded connection. A later startup has neither the job nor the dialog. -/
+theorem Connection.disconnect (run : Connection address caller s calls) (answer : Completion)
+    (mem : answer ∈ s.disconnected) :
+    ∃ j, Origin calls j ∧
+      let reason := Error.protocol "D-Bus" "the connection to the portal was lost"
+      ((s.job = some j ∧ answer = ended j.owner j.receipt (some reason)) ∨
+       ∃ w, s.shown = some w ∧ w.job = j ∧
+        answer = .dialog j.owner (.failed w.pending.dialog reason)) := by
+  have listed : answer ∈ s.disconnected.toList := by simpa using mem
+  rw [s.disconnected_exact] at listed
+  rcases List.mem_append.mp listed with front | back
+  · obtain ⟨j,hit,rfl⟩ := List.mem_map.mp front
+    have job := Option.mem_toList.mp hit
+    exact ⟨j,run.origins.job j job,.inl ⟨job,rfl⟩⟩
+  · obtain ⟨w,hit,rfl⟩ := List.mem_map.mp back
+    have shown := Option.mem_toList.mp hit
+    exact ⟨w.job,run.origins.shown w shown,.inr ⟨w,shown,rfl,rfl⟩⟩
+
 end LeanGtk.Portal.Dispatch.History
