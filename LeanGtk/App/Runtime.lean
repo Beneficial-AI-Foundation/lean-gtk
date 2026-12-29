@@ -2262,6 +2262,91 @@ theorem publishWindow_watch (mode : Mode μ) (s : State Unit μ lim) (w : Window
     simp only [List.isEmpty_nil,Bool.true_and] at h
     exact h
 
+/-! ## A geometry that the driver stages itself (Plan.md §4.7 V-5) -/
+
+/-- An input without a scale leaves the scale, a staged one and the end of the window as they are. -/
+theorem update_staged (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ) (drive : Scheduler.Drive)
+    (other : ∀ value, e ≠ .scale value) :
+    let t := (update mode p s incoming cs e drive).state
+    t.cfg.context.scale = s.cfg.context.scale ∧ t.beforeScale = s.beforeScale ∧ t.closed = s.closed := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).cfg.context.scale = t.cfg.context.scale ∧
+        (events.foldl window t).beforeScale = t.beforeScale ∧
+        (events.foldl window t).closed = t.closed := by
+    induction events generalizing t with
+    | nil => exact ⟨rfl,rfl,rfl⟩
+    | cons x xs ih =>
+      rw [List.foldl_cons]
+      have one : (window t x).cfg.context.scale = t.cfg.context.scale ∧
+          (window t x).beforeScale = t.beforeScale ∧ (window t x).closed = t.closed := by
+        unfold window
+        split <;> exact ⟨rfl,rfl,rfl⟩
+      exact ⟨(ih _).1.trans one.1,(ih _).2.1.trans one.2.1,(ih _).2.2.trans one.2.2⟩
+  have none (t : State Unit μ lim) : scaleContext t e = (none,[]) := by
+    cases e with
+    | scale value => exact absurd rfl (other value)
+    | _ => rfl
+  obtain ⟨scale,before,closed⟩ := kept incoming.events (detach s).2
+  simp only [update,none,Option.map_none,Option.getD_none]
+  refine ⟨scale,?_,closed⟩
+  rw [show s.beforeScale = _ from before.symm]
+  cases (incoming.events.foldl window (detach s).2).beforeScale <;> rfl
+
+/-- What a publisher does to a scale that is staged with the same value on both sides. A published view
+takes it over. Without one it waits, or the window ends, or the view failed and nothing else waits. -/
+theorem publish_staged (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim)
+    (own : ∀ c, w.state.beforeScale = some c → c.scale = w.state.cfg.context.scale) :
+    let post := publish mode p incoming w
+    post.state.cfg.context.scale = w.state.cfg.context.scale ∧
+    if post.published then post.state.beforeScale = none ∧ post.state.closed = false else
+      (post.state.beforeScale = w.state.beforeScale ∧ post.state.closed = w.state.closed) ∨
+      post.state.beforeScale = none ∧
+        ((incoming.retry.isEmpty && w.state.ending) = true ∧ post.state.closed = true ∨
+          post.retry = [] ∧ post.state.host.queue.items = #[] ∧ post.state.closed = w.state.closed) := by
+  have back : w.state.rollbackScale.cfg.context.scale = w.state.cfg.context.scale := by
+    unfold State.rollbackScale
+    cases h : w.state.beforeScale with
+    | none => rfl
+    | some c => exact own c h
+  have still : w.state.restoredNews = [] := by
+    unfold State.restoredNews
+    cases h : w.state.beforeScale with
+    | none => rfl
+    | some c => simp [own c h]
+  have focus : (applyFocus w.state).1.beforeScale = w.state.beforeScale ∧
+      (applyFocus w.state).1.closed = w.state.closed := by
+    unfold applyFocus
+    split <;> exact ⟨rfl,rfl⟩
+  simp only [publish]
+  split
+  · exact ⟨rfl,.inl ⟨rfl,rfl⟩⟩
+  rename_i settled
+  have settled : incoming.retry.isEmpty = true ∧ w.state.host.queue.items.isEmpty = true := by
+    simpa using settled
+  split
+  · rename_i ends
+    refine ⟨back,.inr ⟨rfl,.inl ⟨?_,rfl⟩⟩⟩
+    simp only [State.ending,settled.1,settled.2,ends,Bool.and_self]
+  rename_i stays
+  have live : w.state.closed = false := by
+    cases h : w.state.closed
+    · rfl
+    · simp [h] at stays
+  split
+  · split
+    · refine ⟨back,.inr ⟨rfl,.inr ?_⟩⟩
+      simp only [failedFrame,State.keepView,still,Host.enqueue_nil]
+      exact ⟨trivial,by simpa using settled.2,rfl⟩
+    · have shown (s : State σ μ lim) : (applyFocus s).1.cfg = s.cfg ∧
+          (applyFocus s).1.beforeScale = s.beforeScale ∧ (applyFocus s).1.closed = s.closed := by
+        unfold applyFocus
+        split <;> exact ⟨rfl,rfl,rfl⟩
+      simp only [installFrame,shown,↓reduceIte]
+      exact ⟨trivial,trivial,live⟩
+  · exact ⟨congrArg (fun c : Config μ lim => c.context.scale) (focus_told w.state).1,.inl focus⟩
+
 /-! ## What a turn gives to the targets of the pointer (Plan.md §4.6 H-4, §3.3) -/
 
 /-- The deliveries of one input: those of the accepted events. Time, answers, a staged scale and local
@@ -2293,6 +2378,39 @@ theorem receiveInput_sent (p : Program σ μ ε ρ) (s : State σ μ lim) (e : H
     rw [show (receiveInput p s _).state.route.grab = s.host.route.grab from
       quiet _ (by intro _ eq; cases eq)]
     exact .nil _
+
+/-- One input keeps the button of the holder among those that the validator counts as held. -/
+theorem receiveInput_pressed (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ)
+    (h : s.host.route.Anchored) (pressed : s.host.route.Pressed) :
+    (receiveInput p s e).state.route.Pressed := by
+  by_cases native : ∃ raw, e = .native raw
+  · obtain ⟨raw,rfl⟩ := native
+    exact Route.batch_pressed _ s.dispatchHost.route _ [raw] h pressed
+  · have other : ∀ raw, s.heed e ≠ .native raw := by
+      intro raw eq
+      cases e with
+      | native r => exact native ⟨r,rfl⟩
+      | scale value =>
+        simp only [State.heed] at eq
+        repeat' split at eq
+        all_goals cases eq
+      | _ => cases eq
+    have grab := Host.input_grab {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host
+      s.dispatchHost (s.heed e) other
+    have still (i : HostInput μ ρ) (other : ∀ raw, i ≠ .native raw) :
+        (Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost
+          i).state.route.stream = s.host.route.stream := by
+      have stream := Host.input_stream {p with subscriptions := fun _ => s.subscriptions} s.model
+        s.cfg.host s.dispatchHost i
+      dsimp only at stream
+      rw [Host.input_events] at stream
+      cases i with
+      | native raw => exact (other raw rfl).elim
+      | _ => exact stream.state.symm
+    have none : (receiveInput p s e).state.route.stream = s.host.route.stream := still _ other
+    intro g held
+    rw [none]
+    exact pressed g (grab.symm.trans held)
 
 /-- The deliveries of a published view with this tree. A new scale cancels first, so that nothing is left
 for the repair. -/
@@ -2386,6 +2504,48 @@ theorem publish_settles (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : H
     · exact failed_settles _ _
     · exact installFrame_settles _ _ _ _ _ h
   · exact focus_grab _
+
+private theorem installFrame_pressed (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) (h : s.host.route.Anchored) (pressed : s.host.route.Pressed) :
+    (installFrame p s f bounded).state.host.route.Pressed := by
+  intro g held
+  have stream : (installFrame p s f bounded).state.host.route.stream.held = s.host.route.stream.held := by
+    rw [install_stream]
+    unfold scaledStream
+    cases s.beforeScale <;> rfl
+  rw [stream]
+  obtain ⟨root,_,trace⟩ := installFrame_settles p s f bounded true h
+  rw [held] at trace
+  rcases Grab.Paired.opened trace with ⟨was,_⟩ | ⟨pre,r,q,mid,eq,_⟩
+  · obtain ⟨x,open',same⟩ := Option.map_eq_some_iff.mp was
+    have := pressed x open'
+    rw [show x.button = g.button from congrArg Grab.Token.button same] at this
+    exact this
+  · have mem : (⟨r,.down g.button q⟩ : Grab.Delivery μ lim) ∈ drawnSent s root := by
+      rw [show drawnSent s root = _ from eq]; simp
+    have both := Route.ended_cancels (Host.routing s.cfg.host []) s.host.route root
+    simp only [drawnSent] at mem
+    split at mem
+    · obtain ⟨_,_,no⟩ := both.1 _ mem; cases no
+    · obtain ⟨_,_,no⟩ := both.2 _ mem; cases no
+
+/-- The publisher keeps the button of the holder among those that the validator counts as held. -/
+theorem publish_pressed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : w.state.host.route.Anchored) (pressed : w.state.host.route.Pressed) :
+    (publish mode p incoming w).state.host.route.Pressed := by
+  simp only [publish]
+  split
+  · exact pressed
+  split
+  · exact fun _ held => by cases held
+  split
+  · split
+    · exact pressed
+    · exact installFrame_pressed _ _ _ _ h pressed
+  · intro g held
+    rw [focus_stream]
+    rw [focus_grab] at held
+    exact pressed g held
 
 /-- The same for a slot of a window set, in full screen too. -/
 theorem publishWindow_settles (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)

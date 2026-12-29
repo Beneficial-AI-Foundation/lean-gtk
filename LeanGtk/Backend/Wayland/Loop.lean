@@ -4424,4 +4424,395 @@ theorem State.plan_keymap {sample : Instant} {e : δ} {size : UInt32}
   simp only [Nat.toUInt32_eq,UInt32.toNat_ofNat']
   omega
 
+/-! ## The clock reading before input (Plan.md §4.6 H-8, §4.10 B-7) -/
+
+/-- The bytes of the display that the loop hands to the backend next. -/
+def State.reading (s : State σ μ ε ρ τ δ lim) : Option ByteArray :=
+  s.staged.bind fun | .display bytes => some bytes | _ => none
+
+/-- The bytes that have arrived and wait for a clock reading. -/
+def State.arrived (s : State σ μ ε ρ τ δ lim) : ByteArray := s.received
+
+/-- What a turn does to the bytes that the backend gets next. They come from the bytes that had arrived,
+together with a clock reading, and nothing else puts them there. -/
+inductive Timing (s t : State σ μ ε ρ τ δ lim) : Option (Call μ ρ) → Prop where
+  /-- Every other turn. -/
+  | other {tag} : (∀ b, tag ≠ some (.step (.display b))) → (∀ n, tag ≠ some (.step (.clock n))) →
+      (t.reading = s.reading ∨ t.reading = none) → Timing s t tag
+  /-- The backend gets the time of the loop. Bytes may be chosen with it. -/
+  | clock : s.reading = none → (∀ b, t.reading = some b → ∃ rest, s.arrived = b ++ rest) →
+      Timing s t (some (.step (.clock t.time)))
+  /-- The backend gets the chosen bytes. -/
+  | display {b} : s.reading = some b → t.reading = none → Timing s t (some (.step (.display b)))
+
+/-- No clock reading waits in the loop. A reading goes to the backend at once. -/
+def State.Prompt (s : State σ μ ε ρ τ δ lim) : Prop := ∀ now, s.staged ≠ some (.clock now)
+
+-- What one turn does, from a state in which no reading waits.
+private def Turned (s t : State σ μ ε ρ τ δ lim) : Prop :=
+  s.Prompt → t.Prompt ∧ s.time ≤ t.time ∧ ∃ tag, Advance s tag t ∧ Timing s t tag
+
+private def Times (s : State σ μ ε ρ τ δ lim) (a : Planned σ μ ε ρ τ δ lim) : Prop :=
+  ∀ (d : Desk) t e, d.Gives a (.ok t) e → Turned s t
+
+private theorem install_staged {u t : State σ μ ε ρ τ δ lim} {r} (ok : u.install r = .ok t) :
+    t.staged = u.staged ∧ t.now = u.now := by
+  simp only [State.install,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals (cases ok; try exact ⟨rfl,rfl⟩)
+
+private theorem follow_staged {u t : State σ μ ε ρ τ δ lim} {r} (ok : u.follow r = .ok t) :
+    t.staged = u.staged ∧ t.now = u.now := install_staged (u := u.refuse r.1.refused) ok
+
+private theorem step_staged {u t : State σ μ ε ρ τ δ lim} {i : HostInput μ ρ} (ok : u.step i = .ok t) :
+    t.staged = u.staged ∧ t.now = u.now := by
+  simp only [State.step,bind,Except.bind] at ok
+  split at ok
+  · cases ok
+  · exact follow_staged ok
+
+-- A step with an input that is neither time nor bytes.
+private theorem step_timing {u t : State σ μ ε ρ τ δ lim} {i : HostInput μ ρ} (ok : u.step i = .ok t)
+    (pair : u.current = s.current) (kept : u.staged = s.staged ∨ u.staged = none)
+    (bytes : ∀ b, i ≠ .display b) (time : ∀ n, i ≠ .clock n)
+    (later : s.now ≤ u.now := by first | exact Nat.le_refl _ | exact Nat.le_max_left ..) :
+    Turned s t := by
+  intro prompt
+  have actual : Callback u (.step i) (.ok t) := by have := Callback.step (s := u) i; rwa [ok] at this
+  refine ⟨?_,by unfold State.time; rw [(step_staged ok).2]; exact later,_,.invoke pair actual,
+    .other (fun b no => bytes b (by cases no; rfl))
+    (fun n no => time n (by cases no; rfl)) ?_⟩
+  · unfold State.Prompt
+    rw [(step_staged ok).1]
+    exact kept.elim (fun h => by rw [h]; exact prompt) (fun h => by rw [h]; exact nofun)
+  unfold State.reading
+  rw [(step_staged ok).1]
+  exact kept.imp (fun h => by rw [h]) (fun h => by rw [h]; rfl)
+
+private theorem eof_timing {u t : State σ μ ε ρ τ δ lim} (ok : u.eof = .ok t)
+    (pair : u.current = s.current) (kept : u.staged = s.staged)
+    (later : s.now ≤ u.now := by first | exact Nat.le_refl _ | exact Nat.le_max_left ..) :
+    Turned s t := by
+  simp only [State.eof,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | exact step_timing ok pair (.inl kept) nofun nofun later
+
+private theorem still_timing {t : State σ μ ε ρ τ δ lim} (pair : t.current = s.current)
+    (kept : t.staged = s.staged)
+    (later : s.now ≤ t.now := by first | exact Nat.le_refl _ | exact Nat.le_max_left ..) : Turned s t :=
+  fun prompt => ⟨by unfold State.Prompt; rw [kept]; exact prompt,later,
+    none,.keep pair,.other nofun nofun (.inl (by unfold State.reading; rw [kept]))⟩
+
+private theorem call_timing {u t : State σ μ ε ρ τ δ lim} {op : Call μ ρ} (actual : Callback u op (.ok t))
+    (other : ∀ i, op ≠ .step i) (pair : u.current = s.current) (kept : u.staged = s.staged)
+    (time : u.now = s.now := by rfl) :
+    Turned s t := by
+  intro prompt
+  obtain ⟨_,⟨w,staged,ok,_⟩,_,_,now,_⟩ := actual.success
+  have same : w.staged = u.staged := by
+    cases op <;> simp only [State.Staged] at staged <;>
+      first | (subst w; rfl) | (obtain ⟨_,_,rfl⟩ := staged; rfl)
+  have all : t.staged = s.staged := (install_staged ok).1.trans (same.trans kept)
+  exact ⟨by unfold State.Prompt; rw [all]; exact prompt,Nat.le_of_eq (now.trans time).symm,
+    some op,.invoke pair actual,.other (fun b no => other _ (Option.some.inj no))
+      (fun n no => other _ (Option.some.inj no)) (.inl (by unfold State.reading; rw [all]))⟩
+
+private theorem paste_timing {t : State σ μ ε ρ τ δ lim} {answer} (ok : s.paste answer = .ok t) : Turned s t := by
+  have actual := Callback.paste (s := s) answer
+  rw [ok] at actual
+  exact call_timing actual (fun _ no => by cases no) rfl rfl
+
+private theorem release_timing {t : State σ μ ε ρ τ δ lim} {claim} (ok : s.release claim = .ok t) :
+    Turned s t := by
+  have actual := Callback.release (s := s) claim
+  rw [ok] at actual
+  exact call_timing actual (fun _ no => by cases no) rfl rfl
+
+private theorem again_timing {t : State σ μ ε ρ τ δ lim} (ok : s.again = .ok t) : Turned s t := by
+  have actual := Callback.again (s := s)
+  rw [ok] at actual
+  exact call_timing actual (fun _ no => by cases no) rfl rfl
+
+private theorem serve_timing {t : State σ μ ε ρ τ δ lim} (ok : s.serve = .ok t) : Turned s t := by
+  have actual := Callback.serve (s := s)
+  rw [ok] at actual
+  exact call_timing actual (fun _ no => by cases no) rfl rfl
+
+private theorem take_timing {t : State σ μ ε ρ τ δ lim} {bytes} (ok : s.take bytes = .ok t) : Turned s t := by
+  have actual := Callback.take (s := s) bytes
+  rw [ok] at actual
+  exact call_timing actual (fun _ no => by cases no) rfl rfl
+
+private theorem ready_timing {r : Result (State σ μ ε ρ τ δ lim)}
+    (all : ∀ t, r = .ok t → Turned s t) : Times s (.advance r) := by
+  intro d t e answer
+  generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+  cases answer
+  exact all t made.symm
+
+private theorem parts (bytes : ByteArray) (n : Nat) :
+    ∃ rest, bytes = bytes.extract 0 (min n bytes.size) ++ rest := by
+  refine ⟨bytes.extract (min n bytes.size) bytes.size,?_⟩
+  rw [ByteArray.extract_append_extract]
+  simp [Nat.max_eq_right (Nat.min_le_right n bytes.size)]
+
+private theorem clock_timing {t : State σ μ ε ρ τ δ lim} (ok : s.clock = .ok t) (free : s.staged = none) :
+    Turned s t := by
+  have none_ : s.reading = none := by unfold State.reading; rw [free]; rfl
+  have run {u : State σ μ ε ρ τ δ lim} (ok : u.step (.clock s.now) = .ok t) (pair : u.current = s.current)
+      (time : u.now = s.now) (calm : u.Prompt) (bytes : ∀ b, u.reading = some b → ∃ rest, s.arrived = b ++ rest) :
+      Turned s t := by
+    intro _
+    obtain ⟨staged,now⟩ := step_staged ok
+    have eq : t.time = s.now := now.trans time
+    have actual : Callback u (.step (.clock s.now)) (.ok t) := by
+      have := Callback.step (s := u) (.clock s.now : HostInput μ ρ); rwa [ok] at this
+    refine ⟨by unfold State.Prompt; rw [staged]; exact calm,Nat.le_of_eq eq.symm,
+      some (.step (.clock s.now)),.invoke pair actual,?_⟩
+    rw [← eq]
+    refine .clock none_ fun b has => bytes b ?_
+    unfold State.reading at has ⊢
+    rwa [staged] at has
+  simp only [State.clock,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  · split at ok
+    · rename_i reply _ _
+      refine run ok rfl rfl (fun n no => ?_) fun b has => ?_
+      all_goals cases reply with
+      | task => first | cases has | cases no
+      | effect _ _ answer => cases answer <;> first | cases has | cases no
+    · split at ok
+      · split at ok
+        · cases ok
+        · refine run ok rfl rfl nofun fun b has => ?_
+          cases has
+          exact parts _ _
+      · refine run ok rfl rfl (by unfold State.Prompt; rw [show State.staged _ = none from free]; exact nofun) fun b has => ?_
+        unfold State.reading at has; rw [show State.staged _ = none from free] at has; cases has
+  · split at ok
+    · split at ok
+      · cases ok
+      · refine run ok rfl rfl nofun fun b has => ?_
+        cases has
+        exact parts _ _
+    · refine run ok rfl rfl (by unfold State.Prompt; rw [show State.staged _ = none from free]; exact nofun) fun b has => ?_
+      unfold State.reading at has; rw [show State.staged _ = none from free] at has; cases has
+
+private theorem poll_timing {endpoint : δ} {writing : Bool} {ms : UInt32} {wake job beat : Option Instant} :
+    Times s (.poll endpoint writing ms (s.polled wake job beat)) := by
+  intro d t e answer
+  generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r at answer
+  cases answer
+  simp only [State.polled,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+  repeat' split at made
+  all_goals first
+    | contradiction
+    | exact eof_timing made.symm rfl rfl
+    | (cases made; exact still_timing rfl rfl)
+
+private theorem recv_timing {endpoint : δ} {cap : UInt32} : Times s (.recv endpoint cap s.recv) := by
+  intro d t e answer
+  generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r at answer
+  cases answer
+  all_goals
+    simp only [State.recv,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+    repeat' split at made
+  all_goals first
+    | contradiction
+    | exact eof_timing made.symm rfl rfl
+    | (cases made; exact still_timing rfl rfl)
+
+private theorem send_timing {endpoint : δ} {seg : Segment} : Times s (.send endpoint seg s.sent) := by
+  intro d t e answer
+  generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r at answer
+  cases answer
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at made
+  split at made <;> cases made
+  exact still_timing rfl rfl
+
+private theorem turn_timing (endpoint : δ) (place : Place) : Times s (s.turn endpoint place) := by
+  cases place <;> simp only [State.turn]
+  all_goals
+    repeat' split
+  all_goals
+    rintro _ _ _ ⟨⟩
+    exact still_timing rfl rfl
+
+private theorem answer_timing (endpoint : δ) (payload : Clipboard.Payload lim) :
+    Times s (s.answer endpoint payload) := by
+  unfold State.answer
+  repeat' split
+  · rintro _ _ _ ⟨⟩; exact still_timing rfl rfl
+  · rintro _ _ _ ⟨⟩; exact still_timing rfl rfl
+  · intro d t e answer
+    generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r at answer
+    cases answer
+    all_goals
+      simp only [State.opened,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+      repeat' split at made
+    all_goals first | contradiction | (cases made; exact still_timing rfl rfl)
+
+private theorem idle_timing (endpoint : δ) (limits : List Instant) : Times s (s.idle endpoint limits) := by
+  unfold State.idle
+  split
+  · exact ready_timing fun t ok => step_timing ok rfl (.inl rfl) nofun nofun
+  split
+  · rename_i answer _
+    exact ready_timing fun t ok => paste_timing ok
+  split
+  · rename_i claim _
+    exact ready_timing fun t ok => release_timing ok
+  split
+  · exact ready_timing fun t ok => step_timing ok rfl (.inr rfl) nofun nofun
+  split
+  · exact ready_timing fun t ok => again_timing ok
+  split
+  · rename_i input staged
+    refine ready_timing fun t ok => ?_
+    intro prompt
+    have gone : t.staged = none := (step_staged ok).1
+    have actual : Callback {s with staged := none} (.step input) (.ok t) := by
+      have := Callback.step (s := {s with staged := none}) input; rwa [ok] at this
+    refine ⟨by unfold State.Prompt; rw [gone]; exact nofun,Nat.le_of_eq (step_staged ok).2.symm,
+      some (.step input),.invoke (u := {s with staged := none}) rfl actual,?_⟩
+    have gone : t.reading = none := by unfold State.reading; rw [gone]; rfl
+    cases input with
+    | display b => exact .display (by unfold State.reading; rw [staged]; rfl) gone
+    | clock n => exact absurd staged (prompt n)
+    | _ => exact .other nofun nofun (.inr gone)
+  rename_i free
+  split
+  · intro d t e answer
+    generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+    cases answer
+    rename_i yields
+    obtain ⟨_,rfl⟩ := probe_yields yields
+    cases made
+    exact still_timing rfl rfl
+  split
+  · refine ready_timing fun t ok => clock_timing ok ?_
+    cases h : s.staged with
+    | none => rfl
+    | some x => exact absurd h (free x)
+  · exact poll_timing
+
+/-- Every turn of the loop, for every answer. The backend gets bytes of the display only after a clock
+reading that chose them. The time of the loop does not go back. -/
+theorem plan_timing {sample : Instant} (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk)
+    (prompt : s.Prompt) : t.Prompt ∧ s.time ≤ t.time ∧ ∃ tag, Advance s tag t ∧ Timing s t tag := by
+  have prior {y : State σ μ ε ρ τ δ lim} {act : Planned σ μ ε ρ τ δ lim} (h : Times y act)
+      (pair : y.current = s.current) (staged : y.staged = s.staged) (bytes : y.received = s.received)
+      (later : s.now ≤ y.now) (answer : d.Gives act (.ok t) desk) :
+      t.Prompt ∧ s.time ≤ t.time ∧ ∃ tag, Advance s tag t ∧ Timing s t tag := by
+    obtain ⟨prompt,time,tag,advance,timing⟩ := h d t desk answer (by unfold State.Prompt; rw [staged]; exact prompt)
+    refine ⟨prompt,Nat.le_trans later time,tag,advance.before pair,?_⟩
+    have same : y.reading = s.reading := by unfold State.reading; rw [staged]
+    have here : y.arrived = s.arrived := bytes
+    cases timing with
+    | other a b c => exact .other a b (by rw [← same]; exact c)
+    | clock a b => exact .clock (by rw [← same]; exact a) (by rw [← here]; exact b)
+    | display a b => exact .display (by rw [← same]; exact a) b
+  let x := {s with now := max s.now sample}
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  case h_2 => cases ok; cases answer; (refine (?_ : Turned s _) prompt; exact still_timing rfl rfl)
+  split at ok; · cases ok
+  split at ok; · cases ok; cases answer; (refine (?_ : Turned s _) prompt; exact still_timing rfl rfl)
+  split at ok; · cases ok; cases answer; (refine (?_ : Turned s _) prompt; exact still_timing rfl rfl)
+  split at ok; · cases ok; cases answer; (refine (?_ : Turned s _) prompt; exact still_timing rfl rfl)
+  split at ok
+  · cases ok
+    rename_i place rest _
+    exact prior (turn_timing (s := {x with transfers.due := rest}) _ _) rfl rfl rfl (Nat.le_max_left ..) answer
+  split at ok
+  · cases ok
+    exact prior (recv_timing (s := x)) rfl rfl rfl (Nat.le_max_left ..) answer
+  split at ok
+  · split at ok
+    · split at ok <;> cases ok
+      · refine prior (y := x) (ready_timing fun t made => ?_) rfl rfl rfl (Nat.le_max_left ..) answer
+        simp only [State.deny,bind,Except.bind,pure,Except.pure] at made
+        split at made <;> cases made
+        exact still_timing rfl rfl
+      · exact prior (send_timing (s := x)) rfl rfl rfl (Nat.le_max_left ..) answer
+    · cases ok; exact prior (poll_timing (s := x)) rfl rfl rfl (Nat.le_max_left ..) answer
+  split at ok
+  · split at ok <;> cases ok
+    rename_i issued
+    generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+    cases answer
+    rename_i yields
+    obtain ⟨_,rfl⟩ := issue_yields issued yields
+    cases made
+    (refine (?_ : Turned s _) prompt; exact still_timing rfl rfl)
+  split at ok; · cases ok; cases answer
+  split at ok
+  · split at ok
+    · cases ok
+      exact prior (y := x) (ready_timing fun t made => serve_timing made) rfl rfl rfl (Nat.le_max_left ..) answer
+    have take {n : UInt32} {e : δ} : Times x (.take e n x.take) := by
+      intro d t e answer
+      generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+      cases answer
+      exact take_timing made.symm
+    split at ok
+    · split at ok; · cases ok
+      split at ok <;> cases ok
+      · exact prior (poll_timing (s := x)) rfl rfl rfl (Nat.le_max_left ..) answer
+      · exact prior take rfl rfl rfl (Nat.le_max_left ..) answer
+    · split at ok <;> cases ok
+      · exact prior (poll_timing (s := x)) rfl rfl rfl (Nat.le_max_left ..) answer
+      · split at answer
+        · exact prior take rfl rfl rfl (Nat.le_max_left ..) answer
+        · cases answer; (refine (?_ : Turned s _) prompt; exact still_timing rfl rfl)
+        · exact prior (answer_timing (s := x) _ _) rfl rfl rfl (Nat.le_max_left ..) answer
+  cases ok
+  exact prior (idle_timing (s := x) _ _) rfl rfl rfl (Nat.le_max_left ..) answer
+
+/-- Bytes that arrive wait for a clock reading. The time of the loop is then at least the time that was read
+after they had arrived. -/
+theorem plan_arrival {sample now : Instant} {e : δ} {cap depth : UInt32} {resume} {bytes : ByteArray}
+    (ok : s.plan sample = .ok (.recv e cap resume)) (some_ : bytes.isEmpty = false)
+    (made : resume (some (bytes,depth)) now = .ok t) :
+    t.arrived = s.arrived ++ bytes ∧ now ≤ t.time ∧ t.current = s.current ∧ t.reading = s.reading := by
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  case h_2 => cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok
+  · simp only [State.turn] at ok
+    repeat' split at ok
+    all_goals cases ok
+  split at ok
+  · cases ok
+    simp only [State.recv,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,some_] at made
+    repeat' split at made
+    all_goals first | contradiction | (cases made; exact ⟨rfl,Nat.le_max_right ..,rfl,rfl⟩)
+  split at ok
+  · repeat' split at ok
+    all_goals cases ok
+  split at ok
+  · split at ok <;> cases ok
+  split at ok; · cases ok
+  split at ok
+  · simp only [State.answer] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (have ok := Except.ok.inj ok; repeat' split at ok
+         all_goals contradiction)
+  · unfold State.idle at ok
+    repeat' split at ok
+    all_goals cases ok
+
+/-- The loop starts without waiting bytes and without a waiting clock reading. -/
+theorem start_reading (ok : start p cfg mode = .ok s) : s.Prompt ∧ s.reading = none := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨nofun,rfl⟩
+
 end LeanGtk.Wayland.Loop

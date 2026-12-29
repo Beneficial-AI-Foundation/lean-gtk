@@ -1,0 +1,186 @@
+import LeanGtk.Backend.Wayland.Presented
+import LeanGtk.Spec.Security.PresentedGrab
+import LeanGtk.Spec.Security.PresentedInput
+
+/-! # The native drivers against the last published view (Plan.md §4.6 H-1, H-4, H-8, H-9, §4.7 V-5, V-10, review/PLAN.md §6)
+
+The drivers of Wayland, Win32 and macOS do not only call `Runtime.stepWith`. They stage a new scale and
+take it back, Wayland routes a whole pointer frame at one time and reports the loss of the pointing device,
+and macOS joins waiting samples. `Runtime.Native.Run` describes all of that once: real budgets from the real
+initial state, joined by what a driver may change between two of them (`Between`, `Stages`, `Stores`).
+
+The statements `native_…` are about every such run. The statements about one driver, such as
+`wayland_native`, say that every initialized run of its production loop is one, with the policy that the
+application gave. So each claim holds for each driver.
+
+`Presented.Watch` is what the monitor of protected actions must have been told. As in
+`Spec/Security/PresentedInput` it is computed from the calls and from the state before each of them, and it
+never reads the gate that is stored. Its times are those of the input clock of the window. Every driver reads
+its clock after the bytes or the message of a pointer event have arrived and gives the reading to the runtime
+before the event. How long the event had waited in the system, and which moves the system had already joined,
+no driver can know. -/
+
+namespace LeanGtk.Spec
+open Presented Runtime.Native
+
+/-- PRIMARY SPEC
+H-1, V-5, V-10. After every run of a native driver the stored window routes input against the last view that
+was published in its lifetime: the same tree, and the lifetimes registered with it. Without a view, and after
+the end, there is no tree. The policy which views take input and which are protected is that of the start.
+The view was published by exactly one budget of the run, and no later one published another or ended the
+window. Its scale is the stored scale. Only while a resize still waits for its view, it is the scale that the
+driver has saved. A resize whose view failed gives the old scale back. -/
+def native_publication : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    Run mode p cfg s saved entries →
+    s.cfg.host.routing.accept = cfg.host.routing.accept ∧
+    s.cfg.host.routing.secure = cfg.host.routing.secure ∧
+    ∃ screen, Last mode p entries screen ∧ (∀ other, Last mode p entries other → other = screen) ∧
+      s.host.route.root = screen.last?.map (·.root) ∧ s.host.route.session = screen.session ∧
+      ∀ v, screen.last? = some v → v.scale = saved.getD s.cfg.context.scale ∧
+        ∃ pre e post before, entries = pre ++ e :: post ∧ Last mode p pre before ∧
+          Did mode p e (.drawn v.toPicture) ∧
+          v.session = (Lifecycle.step before.session (some v.root.source)).1 ∧
+          ∀ d ∈ post, Did mode p d .kept
+
+/-- PRIMARY SPEC
+H-1. After every run of a native driver a fresh hit finds the front view of the last published tree of this
+lifetime, with the geometry of that view. Without a published view, and after the end, there is no hit. -/
+def native_fresh_hit : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    Run mode p cfg s saved entries →
+    ∃ screen, Last mode p entries screen ∧ ∀ (routing : Route.Config μ lim SecureAction.State) at',
+      (∀ r, freshHit routing s.dispatchHost.route at' = some r →
+        ∃ v, screen = .shown v ∧ FreshHit v routing.accept at' r) ∧
+      (screen.last? = none → freshHit routing s.dispatchHost.route at' = none)
+
+/-- PRIMARY SPEC
+H-1, H-8, H-9. After every run of a native driver the gate is exactly the monitor's replay of the expected
+samples and resets of this lifetime, and so a plain run over the samples after the last reset. Every accepted
+event of a pointer frame is a sample of its own, also when the frame is routed at one time, and so is every
+event that the validator makes up when the pointing device is lost. Samples that the driver skipped are a
+reset. The recorded pointer is the replayed one, and every sample shows a view that was the last published one
+at that place in the run. A new view starts the monitor anew exactly if its scale is another one than that of
+the view before it. -/
+def native_gate : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    Run mode p cfg s saved entries →
+    (∃ watch, Watched mode p cfg.host.routing.accept entries watch ∧
+      (∀ other, Watched mode p cfg.host.routing.accept entries other → other = watch) ∧
+      s.host.route.gate = SecureAction.replay watch.seen ∧
+      s.host.route.gate = SecureAction.run (SecureAction.sinceReset watch.seen) ∧
+      s.host.route.pointer = watch.pointer ∧ Last mode p entries watch.screen ∧
+      ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+        Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept) ∧
+    ∀ pre e post v x, entries = pre ++ e :: post → Last mode p pre (.shown v) →
+      Did mode p e (.drawn x) → ((published mode p e).rescaling.isSome = true ↔ x.scale ≠ v.scale)
+
+/-- PRIMARY SPEC
+H-1, H-8, H-9. Whenever a protected target got a press in a run of a native driver, the pointer had rested on
+this very appearance of the target for the secure delay. The press was an accepted event of one budget and not
+one that the validator made up. The stretch of samples ends with the press, at its own place. It includes the
+events of the same pointer frame that came before the press, and no reset is in it: neither one that the
+driver caused by skipped samples nor one by a new scale. So a driver cannot shorten the rest by joining
+events. With `native_grab` this covers every release and every tap of a protected target, because each of them
+answers a press of the same trace. -/
+def native_secure_press : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    Run mode p cfg s saved entries → ∀ all, Trace mode p entries all →
+    ∀ left r b place right, all = left ++ ⟨r,.down b place⟩ :: right →
+      (r.owner.id.secureDefault || cfg.host.routing.secure r.owner.id) = true →
+      ∃ pre e post watch before after, entries = pre ++ e :: post ∧
+        (∃ first rest, Trace mode p pre first ∧ left = first ++ rest) ∧
+        e.feed.events e.prior = before ++ ⟨.pointer place,false⟩ :: after ∧ place.action = .down b ∧
+        Watched mode p cfg.host.routing.accept pre watch ∧
+        let now := e.prior.host.clock.now
+        let told := (if e.restarted then [.restart] else []) ++
+          before.filterMap fun x => (Route.placed x).map (Notice.moved now)
+        (∃ rest, e.notices = told ++ .moved now (some place.position) :: rest) ∧
+        Rested cfg.host.routing.accept (watch.next cfg.host.routing.accept told) now place.position r.owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ (watch.next cfg.host.routing.accept told).seen →
+          ∃ before v, before <+: pre ∧ Last mode p before (.shown v) ∧
+            x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-4. In every run of a native driver, everything that was given to the targets of the pointer is one trace of
+presses, observations, releases and cancellations. It is a function of the entries. It begins with nothing
+held and ends with what the router of the stored window holds. So a press ends with exactly one release or one
+cancellation, both to the view that it chose, and nobody else is given anything before that. Pointer frames,
+failed resizes, a new scale and the loss of the pointing device are entries of such a run. -/
+def native_grab : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    Run mode p cfg s saved entries →
+      let held := Grab.token s.host.route.grab
+      ∃ all, Trace mode p entries all ∧ (∀ other, Trace mode p entries other → other = all) ∧
+        Grab.Paired none all held ∧ OnlyOwner all held
+
+/-- PRIMARY SPEC
+H-4. The loss of the pointing device ends a grab at once, in every run of a native driver. The budget that
+reports it gives the holder exactly one cancellation. It gives nobody a press, a release or a tap, and after
+its events nothing is held. Only Wayland reports such a loss. -/
+def native_device_loss : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    Run mode p cfg s saved entries → ∀ pre (e : Entry σ μ ε ρ lim) post,
+    entries = pre ++ e :: post → e.feed = .lost →
+      (e.feed.incoming p e.prior).state.route.grab = none ∧
+      (∀ g, e.prior.host.route.grab = some g → ∃ before r after,
+        e.feed.sent e.prior = before ++ ⟨r,.cancel g.button⟩ :: after ∧ r.owner = g.recipient.owner ∧
+          ∀ d ∈ before ++ after, Grab.observation d.signal = true) ∧
+      ∀ d ∈ e.feed.sent e.prior, (∃ b, d.signal = .cancel b) ∨ Grab.observation d.signal = true
+
+/-- SECONDARY SPEC
+V-5. Such runs exist, and they do show views. The first budget of every program is one. If it reports a
+published view, then a view is on the replayed screen, and the router has its tree. `first_view_exists` and
+`area_view_exists` say when it does report one. -/
+def native_first_view : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ),
+    let r := Runtime.startWith mode p cfg
+    ∃ entries, Run mode p cfg r.1 none entries ∧
+      (r.2.published = true → ∃ v, Last mode p entries (.shown v) ∧ r.1.host.route.root = some v.root)
+
+/-- PRIMARY SPEC
+H-1, H-4, H-8, H-9, V-5, V-10. Every initialized run of the Wayland loop, for every answer of the system,
+gives a run of `Runtime.Native` with the policy of the application. Its state is the stored one, and its
+entries are the budgets of the recorded calls of the backend.
+
+The clock: before every portion of bytes of the display the backend got a new reading, and between the two it
+got neither another reading nor other bytes. A reading is one budget with this time, counted from the start of
+the window. -/
+def wayland_native : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Wayland.Loop.State σ μ ε ρ τ δ lim) (d : Wayland.Loop.Desk),
+    Wayland.Loop.History p cfg mode s d → ∀ rt, s.program.runtime = some rt →
+    ∃ calls epoch last entries, ∃ rc : Runtime.Config μ lim, Timely Wayland.Loop.tick calls ∧
+      Wayland.Backend.History.Recorded p {cfg.backend with clipboard := true} mode 0 calls s.current epoch rt
+        last entries ∧ rc.host = cfg.backend.host ∧
+      Run mode p rc rt (Wayland.Backend.History.held s.program)
+        (entries.map (Wayland.Backend.History.Entry.native mode p)) ∧
+      ∀ now r, Wayland.Backend.step s.program (.clock now) = .ok r → ∃ next host x,
+        Wayland.Backend.History.Recorded p {cfg.backend with clipboard := true} mode 0
+          (calls ++ [.step (.clock now)]) r epoch next host (entries ++ [x]) ∧
+          x.budget = .input .direct (.clock (now - epoch))
+
+/-- PRIMARY SPEC
+H-8. Where the readings of the Wayland loop come from. Bytes that arrive are kept, and the time of the loop is
+then at least the time that was read after they had arrived. The time never goes back. The backend gets bytes
+only if they were chosen from the kept ones in a turn that gave it the time of the loop, so the reading is not
+older than the arrival. This holds for each turn, from every state in which no reading waits, and all states
+of a run are such states. How long the bytes had waited in the socket is not known here. -/
+def wayland_clock : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s t : Wayland.Loop.State σ μ ε ρ τ δ lim) (d e : Wayland.Loop.Desk)
+    sample action, Wayland.Loop.History p cfg mode s d → s.plan sample = .ok action →
+      (d.Gives action (.ok t) e → s.time ≤ t.time ∧
+        ∃ tag, Wayland.Loop.Advance s tag t ∧ Wayland.Loop.Timing s t tag) ∧
+      ∀ endpoint cap resume bytes depth now, action = .recv endpoint cap resume →
+        bytes.isEmpty = false → resume (some (bytes,depth)) now = .ok t →
+        t.arrived = s.arrived ++ bytes ∧ now ≤ t.time
+
+end LeanGtk.Spec

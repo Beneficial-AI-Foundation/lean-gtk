@@ -91,7 +91,8 @@ theorem Execution.approval_position (run : Execution p cfg mode startTime calls 
       cases recorded with
       | launch _ _ _ shown => exact ⟨_,shown⟩
       | commit _ _ _ _ shown _ _ => exact ⟨_,shown⟩
-      | quiet _ _ _ quiet =>
+      | quiet _ _ _ silent =>
+        have quiet := silent.1
         change out.outputs = #[] at quiet
         simp [quiet] at pos
     obtain ⟨report,shown⟩ := one
@@ -125,7 +126,8 @@ theorem Execution.commit_service (run : Execution p cfg mode startTime calls (.o
     subst host
     exact False.elim (Runtime.History.start_unprivileged (p := p) (mode := mode)
       (model := p.init.1) (initial := p.init.2) init inside token op req)
-  | quiet _ _ _ quiet =>
+  | quiet _ _ _ silent =>
+    have quiet := silent.1
     change out.outputs = #[] at quiet
     simp [quiet] at visible
   | commit _ _ made _ _ _ _ =>

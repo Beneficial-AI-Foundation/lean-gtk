@@ -285,6 +285,47 @@ def batchNotices (s : Runtime.State σ μ lim) (raw : List RawEvent) : List (Not
   (Validator.run lim s.host.route.stream raw).events.filterMap fun e =>
     (Route.placed e).map (.moved s.host.clock.now)
 
+/-- What the monitor has seen after some of the accepted events that are routed at one time. -/
+theorem Watch.Holds.heard {host : Host.Config μ lim} {a : Watch μ lim} {s : Runtime.State σ μ lim}
+    (h : a.Holds host s) (es : List Event) :
+    let cfg := Host.routing s.cfg.host s.subscriptions
+    let b := a.next s.cfg.host.routing.accept
+      (es.filterMap fun e => (Route.placed e).map (Notice.moved s.host.clock.now))
+    es.foldl (Route.heard cfg (Route.context cfg s.dispatchHost.route)
+      (s.dispatchHost.route.activation.tick lim s.host.clock.now).now) s.dispatchHost.route.watch =
+        (SecureAction.replay b.seen,b.pointer) := by
+  obtain ⟨screen,known,clock,rfl⟩ := h
+  rw [show (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now from
+    tick_now _ _ clock,show s.dispatchHost.route.watch = s.host.route.watch from rfl,known]
+  exact heard_moves s.cfg.host s.subscriptions s.host.clock.now _ _ a
+    (holds_context _ _ (screen.keep (Route.State.arm_shows _ _).1))
+
+/-- Several accepted events that are routed at one time, however they came about: a batch, or the repairs
+after the loss of a pointing device. The router has to say that its monitor heard exactly these. -/
+theorem Watch.Holds.moves {host : Host.Config μ lim} {a : Watch μ lim} {s : Runtime.State σ μ lim}
+    (h : a.Holds host s) (es : List Event) {τ : Type} {t : Runtime.State τ μ lim}
+    (shows : Route.Shows t.host.route s.host.route)
+    (watch : let cfg := Host.routing s.cfg.host s.subscriptions
+      t.host.route.watch = es.foldl (Route.heard cfg (Route.context cfg s.dispatchHost.route)
+        (s.dispatchHost.route.activation.tick lim s.host.clock.now).now) s.dispatchHost.route.watch)
+    (time : t.host.route.activation.now = t.host.clock.now) (cfg : t.cfg.host = s.cfg.host) :
+    (a.next host.routing.accept (es.filterMap fun e =>
+      (Route.placed e).map (Notice.moved s.host.clock.now))).Holds host t := by
+  obtain ⟨screen,known,clock,same⟩ := h
+  subst same
+  have only : ∀ n ∈ es.filterMap (fun e => (Route.placed e).map
+      (Notice.moved (μ := μ) (lim := lim) s.host.clock.now)),
+      n = .restart ∨ ∃ t at', n = .moved t at' := by
+    intro n mem
+    obtain ⟨e,_,eq⟩ := List.mem_filterMap.mp mem
+    obtain ⟨at',_,rfl⟩ := Option.map_eq_some_iff.mp eq
+    exact .inr ⟨_,at',rfl⟩
+  refine ⟨by rw [Watch.next_moved _ _ _ only]; exact screen.keep shows,?_,time,cfg⟩
+  rw [watch,show (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now from
+    tick_now _ _ clock,show s.dispatchHost.route.watch = s.host.route.watch from rfl,known]
+  exact heard_moves s.cfg.host s.subscriptions s.host.clock.now _ _ a
+    (holds_context _ _ (screen.keep (Route.State.arm_shows _ _).1))
+
 /-- Where a list of notices leaves the pointer is where the host tracks it. -/
 private theorem next_pointer (accept : Retained μ → Bool) (time : Instant) (es : List Event)
     (a : Watch μ lim) :
@@ -394,7 +435,8 @@ private theorem traced_sample {ε : Type} {Last : List ε → Screen μ lim → 
       cases new
       exact ⟨before,v,part,last,rfl⟩
 
-private theorem traced_moves {ε : Type} {Last : List ε → Screen μ lim → Prop}
+/-- Accepted events and new starts show the view that was there before them. -/
+theorem Watch.Traced.moves {ε : Type} {Last : List ε → Screen μ lim → Prop}
     {accept : Retained μ → Bool} {entries before : List ε} (ns : List (Notice μ lim))
     (only : ∀ n ∈ ns, n = .restart ∨ ∃ t at', n = .moved t at') {a : Watch μ lim}
     (h : a.Traced Last accept entries) (part : before <+: entries) (last : Last before a.screen) :
@@ -436,7 +478,7 @@ theorem Watch.Traced.snoc {ε : Type} {Last : List ε → Screen μ lim → Prop
   have still := Watch.next_moved accept ns a only
   have part : entries <+: entries ++ [e] := List.prefix_append ..
   rw [Watch.next_append]
-  refine traced_outcome (traced_moves ns only (fun x mem => ?_) part last) part
+  refine traced_outcome (Watch.Traced.moves ns only (fun x mem => ?_) part last) part
     (by rw [still]; exact last) c (by rw [still]; exact next) time ratio
   obtain ⟨before,v,pre,shown⟩ := h x mem
   exact ⟨before,v,pre.trans part,shown⟩
