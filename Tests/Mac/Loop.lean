@@ -5,6 +5,7 @@ import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
+import Tests.Fuzz.Common
 
 /-! # AppKit worker transcripts without a native display (Plan.md §3.4, §4.10 B-9)
 
@@ -1451,6 +1452,111 @@ private def waiting (fonts : LayoutFonts lim) : IO Nat := do
       log.contains "look: 14")
   return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+q+t
 
+/-! ## Service records, byte by byte (docs/readers-mac.md)
+
+Written by hand: 32 words, or 128 bytes, of which most must be zero. -/
+
+/-- A record with these first words. -/
+private def words (xs : List Nat) : ByteArray :=
+  xs.foldl (fun b x => b ++ Tests.Fuzz.Common.put false 4 x) .empty ++ Tests.Fuzz.Common.fill (128 - 4*xs.length) 0
+
+/-- The record with another value in the byte at `i`. -/
+private def with_ (b : ByteArray) (i : Nat) (x : UInt8) : ByteArray :=
+  b.extract 0 i ++ ⟨#[x]⟩ ++ b.extract (i+1) b.size
+
+private def says {α : Type} : Result α → Option Error
+  | .ok _ => none
+  | .error e => some e
+
+private def shim (place : Nat) (text : String) : Option Error := some (.malformed "AppKit" place text)
+
+/-- The records that get another answer than they should, by the decoder. -/
+private def serviceBytes (choice : Nat) : List String := Id.run do
+  let decode := LeanGtk.Mac.Service.decode lim
+  let menu := words [17,3,1,choice,1]
+  let look := words [18,5,96]
+  let full := words [19,1]
+  let about := words [23]
+  let mut tests : List (String × ByteArray × Option Error) := []
+  for (name,b) in [("menu",menu),("appearance",look),("full screen",full),("About",about)] do
+    tests := (name,b,none) :: tests
+    for n in [:128] do tests := (s!"{name}, {n} bytes",b.extract 0 n,shim 0 "expected one event") :: tests
+    for more in [ByteArray.mk #[0],b] do
+      tests := (s!"{name} and {more.size} bytes",b ++ more,shim 0 "expected one event") :: tests
+  for i in [16:128] do
+    for x in [1,0x80,0xff] do
+      tests := (s!"appearance, byte {i} is {x}",with_ look i x,shim 16 "reserved service bytes") :: tests
+      if i > 16 then
+        tests := (s!"menu, byte {i} is {x}",with_ menu i x,
+          if i < 20 then shim 16 "unknown cause of a menu choice" else shim 20 "reserved bytes of a menu choice") :: tests
+  for i in [4:128] do
+    tests := (s!"About, byte {i}",with_ about i 1,shim 4 "reserved bytes of About") :: tests
+    if i > 4 then tests := (s!"full screen, byte {i}",with_ full i 1,shim 4 "invalid full screen report") :: tests
+  for x in [2,3,0x100,0xffffffff] do
+    tests := (s!"full screen {x}",words [19,x],shim 4 "invalid full screen report") :: tests
+  -- Three bits, and a scale of 1 to 512 in 64ths.
+  for bits in [:8] do tests := (s!"bits {bits}",words [18,bits,64],none) :: tests
+  for k in [3:32] do tests := (s!"bit {k}",words [18,2^k,64],shim 4 "invalid appearance") :: tests
+  for (scale,ok) in [(0,false),(1,true),(512,true),(513,false),(0x10040,false),(0xffffffff,false)] do
+    tests := (s!"scale {scale}",words [18,0,scale],if ok then none else shim 4 "invalid appearance") :: tests
+  for i in [12:16] do tests := (s!"appearance, byte {i}",with_ look i 1,shim 4 "invalid appearance") :: tests
+  -- A choice has a row and a menu, and its cause is 0, 1 or 2.
+  for (what,xs,want) in [("no row",[17,0,1,0,1],shim 4 "invalid menu address"),
+      ("no menu",[17,1,0,0,1],shim 4 "invalid menu address"),("only the high half",[17,1,0,1,1],none),
+      ("no cause known",[17,1,1,0,0],none),("a key",[17,1,1,0,2],none),
+      ("cause 3",[17,1,1,0,3],shim 16 "unknown cause of a menu choice"),
+      ("cause 257",[17,1,1,0,257],shim 16 "unknown cause of a menu choice")] do
+    tests := (what,words xs,want) :: tests
+  -- Tags that nobody has. The last ones are 17 and 18 with another byte, or in the other byte order.
+  for tag in [0,24,99,0x111,0x112,0x11000000,0x12000000,0xffffffff] do
+    tests := (s!"tag {tag}",words [tag],shim 0 "event tag") :: tests
+  let mut wrong := []
+  for (what,b,want) in tests do
+    if says (decode b) != want then wrong := s!"{what}: {repr (says (decode b))}" :: wrong
+  -- What the accepted ones say.
+  if !((decode menu).toOption.any fun x => match x with
+    | .menu r 3 (cause := .mouse) => r.toNat == 1 + choice * 2^32
+    | _ => false) then wrong := "the choice" :: wrong
+  if !((decode look).toOption.any fun x => match x with
+    | .appearance a => a == {dark := true,reduceMotion := true,textScale := 3/2}
+    | _ => false) then wrong := "the appearance" :: wrong
+  if !(decode full matches .ok (.fullScreen true)) || !(decode (words [19]) matches .ok (.fullScreen false)) then
+    wrong := "full screen" :: wrong
+  return wrong
+
+/-- The same records through the loop. A record of another length ends the run. A bad choice, About, report about full
+screen or pinch is counted with its reason, and the loop waits again. A bad appearance ends the run. -/
+private def serviceLoop (cfg : Config Nat lim) (watch : Bool) : Option Unit := do
+  let s : S ← (start serviceApp cfg (services := {services with appearance := watch,menu := none})).toOption
+  let .openWindow _ _ _ opened ← (s.plan epoch).toOption | none
+  let .poll _ first ← ((← opened.toOption).plan epoch).toOption | none
+  let mut s ← submit (← (first (some geometry) epoch).toOption) epoch 32 32
+  if watch then
+    let .service .watchAppearance ack ← (s.plan epoch).toOption | none
+    s ← (ack .empty).toOption
+  let .poll _ wake ← (s.plan epoch).toOption | none
+  let hear := fun (b : ByteArray) => do
+    let .advance next ← ((← (wake (some b) epoch).toOption).plan epoch).toOption | none
+    return next
+  for b in [words [17,1,1,0,1],words [18,5,96],words [19,1],words [23]] do
+    for n in [:128] do
+      guard (says (wake (some (b.extract 0 n)) epoch) == some (.protocol "AppKit" "wrong native event length"))
+    guard (says (wake (some (b.push 0)) epoch) == some (.protocol "AppKit" "wrong native event length"))
+  for (b,why) in [(words [17,0,1],shim 4 "invalid menu address"),(words [17,1,1,0,3],shim 16 "unknown cause of a menu choice"),
+      (words [17,1,1,0,1,9],shim 20 "reserved bytes of a menu choice"),(words [17,1,1],some (.protocol "AppKit" "unsolicited selection")),
+      (words [23,1],shim 4 "reserved bytes of About"),(words [23],some (.protocol "AppKit" "unsolicited About")),
+      (words [19,2],shim 4 "invalid full screen report")] do
+    let next ← (← hear b).toOption
+    guard (next.stats.refused == 1 && next.stats.refusal == why)
+    let .poll _ _ ← (next.plan epoch).toOption | none
+  for (b,why) in [(words [18,8,64],shim 4 "invalid appearance"),(words [18,0,64,0,1],shim 16 "reserved service bytes"),
+      (words [99],shim 0 "event tag")] do
+    guard (says (← hear b) == why)
+  let good ← hear (words [18,5,96])
+  if watch then
+    guard (good.toOption.any (·.stats.refused == 0))
+  else guard (says good == some (.protocol "AppKit" "unsolicited appearance"))
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -1485,6 +1591,10 @@ def suite : Suite where
     let x ← expect "thirty frames with the same rows ask for one menu" (quietFrames cfg).isSome
     let y ← unchanged (.single face)
     let z ← waiting (.single face)
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z
+    let wrong := serviceBytes 2
+    let aa ← expect s!"service records, byte by byte: {wrong}" wrong.isEmpty
+    let ab ← expect "bad service records in the loop, and a watched appearance" (serviceLoop cfg true).isSome
+    let ac ← expect "an appearance that nobody asked for ends the run" (serviceLoop cfg false).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac
 
 end Tests.Mac.Loop
