@@ -371,4 +371,280 @@ theorem replyBody_fields {lim : Limits} {kind : Expected} {r s : Reader} {reply 
       rw [show 32 + 24*n.toNat + 4*total.toNat - 8 = 24 + (24*n.toNat + 4*total.toNat) by omega]
       exact Wire.chain head step
 
+/-! ### Counted reply body
+
+The logical work unit is a fixed-width read, skip, check, loop visit,
+or collection slot. Fixed blocks are prepaid, including on early error.
+A push charges the full old array plus one slot. Tree lookup and insertion
+each charge the entire current set plus one slot. This deliberately avoids
+assuming amortized pushes or logarithmic trees. A slot is a shallow value
+or reference. Primitive word operations and work per visited tree node are
+treated as constant, without modeling allocation, reclamation or CPU time.
+The counted twins are proof references, outside the runtime path. -/
+
+namespace Work
+
+/-- Per monitor or identifier allowance under a combined collection cap. -/
+def fee (k : Nat) := 64 + 3*k
+
+private def ids : Nat → Array UInt32 → Reader → Result (Array UInt32 × Reader) × Nat
+  | 0, acc, r => (.ok (acc,r),1)
+  | n+1, acc, r =>
+    match r.u32le with
+    | .error e => (.error e,2)
+    | .ok (id,t) =>
+      if id == 0 then (.error (.malformed t.source t.pos "invalid RandR output"),3)
+      else
+        let rest := ids n (acc.push id) t
+        (rest.1,4 + acc.size + rest.2)
+
+private theorem ids_spec (k n : Nat) (acc : Array UInt32) (r : Reader)
+    (fits : acc.size + n ≤ k) :
+    (ids n acc r).1 = identifiers n acc r ∧ (ids n acc r).2 ≤ 1 + n * fee k := by
+  induction n generalizing acc r with
+  | zero => exact ⟨rfl,by simp [ids]⟩
+  | succ n ih =>
+    simp only [ids,identifiers,Nat.succ_mul]
+    split
+    · exact ⟨rfl,by unfold fee; omega⟩
+    rename_i id t _
+    split
+    · exact ⟨rfl,by unfold fee; omega⟩
+    obtain ⟨eq,bound⟩ := ih (acc.push id) t (by rw [Array.size_push]; omega)
+    exact ⟨eq,by unfold fee at *; omega⟩
+
+private def rowHead (left : Nat) : Decoder (Monitor × Nat) := do
+  let name ← Reader.u32le
+  check (name != 0) "empty monitor atom"
+  let primary ← flag
+  let automatic ← flag
+  let count := (← Reader.u16le).toNat
+  check (count ≤ left) "RandR output count exceeds reply"
+  let x ← Reader.i16le
+  let y ← Reader.i16le
+  let width ← Reader.u16le
+  let height ← Reader.u16le
+  check (width > 0 && height > 0) "inactive RandR monitor"
+  let mmX ← Reader.u32le
+  let mmY ← Reader.u32le
+  return (⟨name,primary,automatic,x,y,width,height,mmX,mmY,#[]⟩,count)
+
+private theorem row_eq (left : Nat) :
+    monitor left = (do
+      let head ← rowHead left
+      let outputs ← identifiers head.2 #[]
+      return {head.1 with outputs}) := by
+  simp only [monitor,rowHead,bind_assoc,pure_bind]
+
+private theorem row_limit {left n : Nat} {r t : Reader} {m : Monitor}
+    (ok : rowHead left r = .ok ((m,n),t)) : n ≤ left := by
+  unfold rowHead at ok
+  obtain ⟨_,_,_,a⟩ := next_read ok
+  obtain ⟨_,_,_,b⟩ := next_read a
+  obtain ⟨_,_,_,c⟩ := next_read b
+  obtain ⟨_,_,_,d⟩ := next_read c
+  obtain ⟨_,_,_,e⟩ := next_read d
+  obtain ⟨_,_,h,f⟩ := next_read e
+  obtain ⟨_,_,_,g⟩ := next_read f
+  obtain ⟨_,_,_,i⟩ := next_read g
+  obtain ⟨_,_,_,j⟩ := next_read i
+  obtain ⟨_,_,_,l⟩ := next_read j
+  obtain ⟨_,_,_,u⟩ := next_read l
+  obtain ⟨_,_,_,v⟩ := next_read u
+  obtain ⟨_,_,_,done⟩ := next_read v
+  cases done
+  exact of_decide_eq_true (checked h).1
+
+private def row (left : Nat) (r : Reader) : Result (Monitor × Reader) × Nat :=
+  match rowHead left r with
+  | .error e => (.error e,32)
+  | .ok ((m,n),t) =>
+    let rest := ids n #[] t
+    (rest.1.map (fun (outputs,s) => ({m with outputs},s)),32 + rest.2)
+
+private theorem row_spec (k left : Nat) (r : Reader) (fits : left ≤ k) :
+    (row left r).1 = monitor left r ∧
+    (row left r).2 ≤ 33 + left * fee k ∧
+    ∀ m s, monitor left r = .ok (m,s) → (row left r).2 ≤ 33 + m.outputs.size * fee k := by
+  rw [row_eq]
+  unfold row
+  simp only [bind,StateT.bind]
+  cases h : rowHead left r with
+  | error e => exact ⟨rfl,by dsimp; omega,by intros; contradiction⟩
+  | ok pair =>
+    obtain ⟨⟨m,n⟩,t⟩ := pair
+    have hn := row_limit h
+    have le := Nat.mul_le_mul_right (fee k) hn
+    obtain ⟨eq,bound⟩ := ids_spec k n #[] t (by simp; omega)
+    simp only [Except.bind,eq]
+    refine ⟨?_,by omega,?_⟩
+    · cases identifiers n #[] t <;> rfl
+    · intro out s ok
+      cases hi : identifiers n #[] t with
+      | error e => rw [hi] at ok; contradiction
+      | ok pair =>
+        obtain ⟨arr,a⟩ := pair
+        rw [hi] at ok
+        cases ok
+        have len := (identifiers_ok hi).2.1
+        simp only [Array.size_empty,Nat.zero_add] at len
+        rw [len]
+        omega
+
+private def rows : Nat → Nat → Array Monitor → Std.TreeSet UInt32 → Bool →
+    Reader → Result (Array Monitor × Reader) × Nat
+  | 0, left, acc, names, primary, r => (records 0 left acc names primary r,2)
+  | n+1, left, acc, names, primary, r =>
+    let parsed := row left r
+    let cost := parsed.2 + 10 + 2*names.size + acc.size
+    match parsed.1 with
+    | .error e => (.error e,cost)
+    | .ok (m,t) =>
+      if names.contains m.name then (.error (.malformed t.source t.pos "duplicate RandR monitor"),cost)
+      else if primary && m.primary then
+        (.error (.malformed t.source t.pos "multiple primary monitors"),cost)
+      else
+        let rest := rows n (left-m.outputs.size) (acc.push m) (names.insert m.name)
+          (primary || m.primary) t
+        (rest.1,cost + rest.2)
+
+private theorem rows_spec (k n left : Nat) (acc : Array Monitor) (names : Std.TreeSet UInt32)
+    (primary : Bool) (r : Reader) (a : acc.size + n ≤ k) (b : names.size + n ≤ k)
+    (limit : left ≤ k) :
+    (rows n left acc names primary r).1 = records n left acc names primary r ∧
+    (rows n left acc names primary r).2 ≤ 2 + (n + left) * fee k := by
+  induction n generalizing left acc names primary r with
+  | zero => exact ⟨rfl,by simp [rows]⟩
+  | succ n ih =>
+    obtain ⟨eq,full,spent⟩ := row_spec k left r limit
+    have cap : (row left r).2 + 10 + 2*names.size + acc.size ≤
+        2 + (n+1 + left)*fee k := by
+      rw [Nat.add_mul,Nat.succ_mul n (fee k)]
+      unfold fee at *
+      omega
+    simp only [rows,records,eq]
+    split
+    · exact ⟨rfl,cap⟩
+    rename_i m t read
+    split
+    · exact ⟨rfl,cap⟩
+    split
+    · exact ⟨rfl,cap⟩
+    have small := (monitor_ok read).2.1
+    have paid := spent m t read
+    obtain ⟨correct,rest⟩ := ih (left-m.outputs.size) (acc.push m) (names.insert m.name)
+      (primary || m.primary) t (by rw [Array.size_push]; omega)
+      (by have := Std.TreeSet.size_insert_le (t := names) (k := m.name); omega) (by omega)
+    refine ⟨correct,?_⟩
+    rw [show n+1+left = n+(left-m.outputs.size)+m.outputs.size+1 by omega,
+      Nat.succ_mul _ (fee k),Nat.add_mul _ m.outputs.size (fee k)]
+    unfold fee at *
+    omega
+
+private def counts (lim : Limits) : Decoder (UInt32 × Nat × Nat) := do
+  let timestamp ← Reader.u32le
+  let n := (← Reader.u32le).toNat
+  let total := (← Reader.u32le).toNat
+  skip 12
+  let r ← get
+  check (24*n+4*total == r.remaining) "inconsistent RandR reply counts"
+  check (n+total ≤ lim.children) "RandR collection limit exceeded"
+  return (timestamp,n,total)
+
+private theorem counts_limit {lim : Limits} {stamp : UInt32} {n total : Nat} {r t : Reader}
+    (ok : counts lim r = .ok ((stamp,n,total),t)) : n+total ≤ lim.children := by
+  unfold counts at ok
+  obtain ⟨_,_,_,a⟩ := next_read ok
+  obtain ⟨_,_,_,b⟩ := next_read a
+  obtain ⟨_,_,_,c⟩ := next_read b
+  obtain ⟨_,_,_,d⟩ := next_read c
+  obtain ⟨_,_,_,e⟩ := next_read d
+  obtain ⟨_,_,_,f⟩ := next_read e
+  obtain ⟨_,_,h,done⟩ := next_read f
+  cases done
+  exact of_decide_eq_true (checked h).1
+
+private theorem payload_eq (lim : Limits) :
+    replyBody lim .monitors = (do
+      let head ← counts lim
+      let monitors ← records head.2.1 head.2.2 #[] {} false
+      return .monitors ⟨head.1,monitors⟩) := by
+  simp only [replyBody,snapshot,counts,bind_assoc,pure_bind]
+
+/-- Count fixed headers, attempted records, identifier reads, pushes and
+name checks. Header errors are charged even when no record is started. -/
+def payload (lim : Limits) (kind : Expected) (r : Reader) : Result (Response × Reader) × Nat :=
+  match kind with
+  | .version => (replyBody lim .version r,16)
+  | .monitors =>
+    match counts lim r with
+    | .error e => (.error e,16)
+    | .ok ((stamp,n,total),t) =>
+      let parsed := rows n total #[] {} false t
+      (parsed.1.map (fun (ms,s) => (.monitors ⟨stamp,ms⟩,s)),16 + parsed.2)
+
+/-- The two loops share the collection allowance. A failed row can spend
+its remaining identifier allowance, but no subsequent row then runs. -/
+theorem payload_spec (lim : Limits) (kind : Expected) (r : Reader) :
+    (payload lim kind r).1 = replyBody lim kind r ∧
+    (payload lim kind r).2 ≤ 18 + lim.children * fee lim.children := by
+  cases kind with
+  | version => exact ⟨rfl,by simp [payload]; omega⟩
+  | monitors =>
+    rw [payload_eq]
+    simp only [payload,bind,StateT.bind]
+    cases h : counts lim r with
+    | error e => exact ⟨rfl,by dsimp; omega⟩
+    | ok pair =>
+      obtain ⟨⟨stamp,n,total⟩,t⟩ := pair
+      have fits := counts_limit h
+      have enough := Nat.mul_le_mul_right (fee lim.children) fits
+      obtain ⟨eq,bound⟩ := rows_spec lim.children n total #[] {} false t
+        (by simp; omega) (by simp; omega) (by omega)
+      simp only [Except.bind,eq]
+      refine ⟨?_,by omega⟩
+      cases records n total #[] {} false t <;> rfl
+
+/-- The shared eight-byte skip is attempted only inside a framed packet. -/
+def framed (lim : Limits) (kind : Expected) (r : Reader) : Result (Response × Reader) × Nat :=
+  match r.skip 8 with
+  | .error e => (.error e,2)
+  | .ok (_,s) =>
+    let parsed := payload lim kind s
+    (parsed.1,2 + parsed.2)
+
+/-- Number of monitor callbacks in a complete size fold. Each callback
+reads one array size without traversing that monitor's outputs. -/
+def visits : Response → Nat
+  | .version _ => 0
+  | .monitors snap => snap.monitors.size
+
+/-- The cap for a later size fold follows from the validated header and
+array sizes. The skip and payload have a bound even on a failed parse. -/
+theorem framed_spec (lim : Limits) (kind : Expected) (r : Reader) :
+    (framed lim kind r).1 = (do (fun u => u.skip 8 : Decoder Unit); replyBody lim kind : Decoder Response) r ∧
+    (framed lim kind r).2 ≤ 20 + lim.children * fee lim.children ∧
+    ∀ data s, (framed lim kind r).1 = .ok (data,s) → visits data ≤ lim.children := by
+  simp only [framed,bind,StateT.bind]
+  cases h : r.skip 8 with
+  | error e => exact ⟨rfl,by dsimp; omega,by intros; contradiction⟩
+  | ok pair =>
+    obtain ⟨_,t⟩ := pair
+    obtain ⟨eq,bound⟩ := payload_spec lim kind t
+    simp only [eq]
+    refine ⟨rfl,by omega,?_⟩
+    intro data s ok
+    have fields := (replyBody_fields ok).1
+    cases data with
+    | version _ => exact Nat.zero_le _
+    | monitors snap =>
+      cases kind with
+      | version => contradiction
+      | monitors =>
+        obtain ⟨_,_,_,_,_,_,_,_,_,_,n,_,cap,_⟩ := fields
+        simp only [visits]
+        omega
+
+end Work
+
 end LeanGtk.X11.RandR

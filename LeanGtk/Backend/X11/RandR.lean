@@ -431,4 +431,62 @@ theorem Notification.high {ext : Extension} {root : UInt32} {e : ServerEvent} {k
     omega
   cases k <;> simp only at code <;> first | rw [code]; exact valid.1.2 | rw [code.1]; exact high
 
+namespace Work
+
+/-- The standalone reader checks the request sequence before attempting a
+body. The same fixed frame allowance as the session path covers this branch. -/
+def readW (lim : Limits) (seq : UInt16) (kind : Expected) (r : Reader) :
+    Result (Response × Reader) × Nat :=
+  match Packet.read lim r with
+  | .error err => (.error err,40)
+  | .ok (p,next) =>
+    if p.kind != .reply || p.sequence != seq then
+      (.error (.malformed r.source r.pos "unexpected RandR reply"),40)
+    else
+      let parsed := framed lim kind p.window
+      match parsed.1 with
+      | .error err => (.error err,40 + parsed.2)
+      | .ok (data,tail) =>
+        let result := if tail.atEnd then .ok (data,next)
+          else .error (.malformed r.source tail.pos "extra RandR data")
+        (result,40 + parsed.2)
+
+/-- A rejected frame also has a bounded cost. -/
+theorem readW_spec (lim : Limits) (seq : UInt16) (kind : Expected) (r : Reader) :
+    (readW lim seq kind r).1 = read lim seq kind r ∧
+    (readW lim seq kind r).2 ≤ 60 + lim.children * fee lim.children := by
+  simp only [readW,read]
+  split
+  · exact ⟨rfl,by omega⟩
+  rename_i p next _
+  split
+  · exact ⟨rfl,by omega⟩
+  obtain ⟨eq,cost,_⟩ := framed_spec lim kind p.window
+  change (framed lim kind p.window).1 = body lim kind p.window at eq
+  rw [← eq]
+  split <;> exact ⟨rfl,by omega⟩
+
+/-- The exact-buffer wrapper creates a reader and checks the final cursor.
+It neither copies nor scans trailing bytes. -/
+def exactW {α : Type} (parser : Reader → Result (α × Reader) × Nat) (input : ByteArray) :
+    Result α × Nat :=
+  let parsed := parser (Reader.ofBytes input "X11")
+  let result := match parsed.1 with
+    | .error e => .error e
+    | .ok (x,r) =>
+      if r.atEnd then .ok x else .error (.malformed r.source r.pos "trailing X11 bytes")
+  (result,parsed.2 + 4)
+
+/-- Transfer the counted stream guarantee through the final cursor check. -/
+theorem exactW_spec {α : Type} {parser : Reader → Result (α × Reader) × Nat}
+    {d : Decoder α} {cap : Nat}
+    (ok : ∀ r, (parser r).1 = d r ∧ (parser r).2 ≤ cap) (input : ByteArray) :
+    (exactW parser input).1 = Packet.exactBuffer d input ∧
+    (exactW parser input).2 ≤ cap + 4 := by
+  obtain ⟨eq,cost⟩ := ok (Reader.ofBytes input "X11")
+  simp only [exactW,Packet.exactBuffer,eq]
+  exact ⟨rfl,Nat.add_le_add_right cost 4⟩
+
+end Work
+
 end LeanGtk.X11.RandR

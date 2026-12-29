@@ -318,4 +318,32 @@ def randr_monitor_reachable : Prop :=
     t.monitorTicket? 15 = none ∧
     ∃ snap, t.monitors = some snap ∧ snap.timestamp = 9 ∧ snap.monitors.size = 1
 
+/-- PRIMARY SPEC
+B-1, S-6. Count RandR reply work for every result, including malformed,
+truncated, over-limit and trailing input. The session reader and standalone
+reader have different rejection rules. Each counted result agrees with its
+own reader, including the error or next cursor. For a combined monitor and
+output limit k the payload charge is at most 18 + k·(64 + 3k). Units cover
+fixed-width reads, skips, checks, loop visits and shallow collection slots.
+A push charges the previous array and one slot. Each name lookup and insertion
+charges the current set and one slot. The session also reconstructs wire
+size with a fold over the monitor array. This logical bound assumes constant
+primitive word operations and constant work per slot or visited tree node.
+It excludes acquisition, scheduling, allocator behavior and elapsed time. -/
+def randr_reply_work : Prop :=
+  ∀ (lim : Limits) (kind : Expected),
+    let k := lim.children
+    let cap := 60 + k * (64 + 3*k)
+    (∀ r, (Work.payload lim kind r).1 = replyBody lim kind r ∧
+      (Work.payload lim kind r).2 ≤ 18 + k * (64 + 3*k)) ∧
+    (∀ r, (Reply.randrReadW lim kind r).1 = Reply.read lim (.randr kind) r ∧
+      (Reply.randrReadW lim kind r).2 ≤ cap + 4*k) ∧
+    (∀ input, (Work.exactW (Reply.randrReadW lim kind) input).1 =
+      Reply.decode lim (.randr kind) input ∧
+      (Work.exactW (Reply.randrReadW lim kind) input).2 ≤ cap + 4*k + 4) ∧
+    ∀ seq, (∀ r, (Work.readW lim seq kind r).1 = read lim seq kind r ∧
+      (Work.readW lim seq kind r).2 ≤ cap) ∧
+    ∀ input, (Work.exactW (Work.readW lim seq kind) input).1 = decode lim seq kind input ∧
+      (Work.exactW (Work.readW lim seq kind) input).2 ≤ cap + 4
+
 end LeanGtk.Spec
