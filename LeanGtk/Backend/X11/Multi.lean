@@ -1,5 +1,6 @@
 import LeanGtk.App.Capabilities
 import LeanGtk.App.History
+import LeanGtk.App.ScopedHistory
 import LeanGtk.App.Windows
 import LeanGtk.App.Fast.Latency
 import LeanGtk.Backend.X11.Backend
@@ -8937,5 +8938,358 @@ theorem started {cfg : Backend.Config μ lim} {name data : ByteArray} {now : Ins
   exact ⟨⟨rfl,fun _ => ⟨rfl,rfl,rfl⟩,fun _ eq => nomatch eq⟩,⟨rfl,rfl,rfl⟩,rfl,rfl,rfl⟩
 
 end ScopedSlot
+
+/-! ## The budgets behind a scoped application
+
+The history of `Windows.Restricted.Scoped.Trail`, for the machine of the connection. The driver adds
+an entry only where it runs a budget, and the host gets the events of just these budgets. -/
+
+namespace ScopedTrail
+
+open Windows.Restricted.Scoped (Session Trail budgetEvents unpack? pack_unpack)
+open ScopedSlot (Launch Bound)
+
+variable {σ μ ε ρ : Type} {lim : Limits} {k : Launch σ μ ε ρ} {s t : State σ μ ε ρ lim}
+  {m n : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {entries : List (Windows.History.Entry σ μ ε ρ lim)}
+
+/-- Budgets of the scoped session from its real start, which end at this machine. -/
+def Ran (k : Launch σ μ ε ρ) (m : Windows.Machine σ μ ε ρ lim)
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) : Prop :=
+  ∃ rc, Trail k.profile k.program rc k.config k.mode m entries
+
+/-- The history belongs to the application of this connection. Before the launch it is empty. -/
+structure Kept (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim)
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) : Prop where
+  bindings : Bound k s
+  before : s.runtime = none → entries = []
+  ran : ∀ m, s.runtime = some m → Ran k m entries
+
+/-- After some work the history has more entries, and these reported exactly these events. -/
+def Grew (k : Launch σ μ ε ρ) (t : State σ μ ε ρ lim)
+    (entries : List (Windows.History.Entry σ μ ε ρ lim))
+    (events : List (Owner × Event)) : Prop :=
+  ∃ more, Kept k t (entries ++ more) ∧ budgetEvents more = events
+
+private theorem Kept.grew (h : Kept k s entries) : Grew k s entries [] :=
+  ⟨[],by rw [List.append_nil]; exact h,rfl⟩
+
+private theorem Ran.outside (h : Ran k m entries) (same : n.state = m.state)
+    (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) : Ran k n entries :=
+  ⟨h.choose,h.choose_spec.trans same slot⟩
+
+private theorem Ran.host (h : Ran k m entries) (same : Windows.Restricted.Scoped.Keeps m n)
+    (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) : Ran k n entries :=
+  ⟨h.choose,h.choose_spec.host same slot⟩
+
+private theorem Ran.pack {x : Session k.profile σ μ ε ρ lim} (h : Ran k x.machine entries) :
+    Ran k x.pack entries := h.outside rfl (.inl rfl)
+
+private theorem Kept.still (h : Kept k s entries) (g : ScopedSlot.Still s t) : Kept k t entries :=
+  ⟨g.bindings.trans h.bindings,by rw [g.runtime]; exact h.before,by rw [g.runtime]; exact h.ran⟩
+
+private theorem installed (bound : Bound k s) (h : Ran k m entries) (now : t.runtime = some m)
+    (same : t.bindings = s.bindings) : Kept k t entries :=
+  ⟨same.trans bound,fun none => by rw [now] at none; contradiction,
+    fun n eq => by cases Option.some.inj (now.symm.trans eq); exact h⟩
+
+private theorem commit (bound : Bound k s) (h : Ran k m entries) (ok : s.commit m out = .ok t) :
+    Kept k t entries := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+    exact installed (s := s) bound (h.outside (n := {m with clipboard := none}) rfl (.inr rfl)) rfl rfl
+  split at ok
+  · cases ok; exact installed (s := s) bound h rfl rfl
+  split at ok <;> try contradiction
+  rename_i armed
+  have still := ScopedSlot.arm armed
+  repeat' split at ok <;> try contradiction
+  all_goals
+    cases ok
+    exact installed (s := s) bound h still.runtime still.bindings
+
+private theorem resume (bound : Bound k s) (h : Ran k m entries) :
+    ∃ e, Ran k (s.proceed m).1 (entries ++ [e]) ∧ budgetEvents [e] = (s.proceed m).2.events := by
+  rw [bound.calls.2.2.2 m]
+  obtain ⟨rc,run⟩ := h
+  exact ⟨_,⟨rc,run.resume rfl⟩,List.append_nil _⟩
+
+private theorem deliver {e} (bound : Bound k s) (h : Ran k m entries)
+    (ok : s.deliver m e = .ok (t,out)) : Grew k t entries out.events := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i call
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  replace call := (bound.calls.1 m e).symm.trans call
+  obtain ⟨rc,run⟩ := h
+  exact ⟨_,commit bound ⟨rc,run.step call⟩ committed,by simp [budgetEvents,Windows.History.Entry.report?]⟩
+
+private theorem timed (bound : Bound k s) (h : Ran k m entries) (time : Instant) :
+    Bound k (s.timed m time).1 ∧ Ran k (s.timed m time).2 entries := by
+  have g := (ScopedSlot.relink s).bindings.trans bound
+  unfold State.timed
+  dsimp only
+  split
+  · exact ⟨g,h⟩
+  · exact ⟨g,h.outside rfl (.inl rfl)⟩
+
+private theorem observe (bound : Bound k s) (h : Ran k m entries) (e : Windows.Input μ ρ) :
+    Bound k (s.observe m e).1 ∧ Ran k (s.observe m e).2 entries := by
+  cases e <;> first | exact ⟨bound,h⟩ | exact timed bound h _
+
+private theorem started (h : Ran k m entries) (x : Taken μ ρ) : Ran k (x.start m) entries := by
+  unfold Taken.start
+  repeat' split
+  · exact h
+  · rename_i o _ _
+    obtain ⟨serial,clock,roster,ledgers⟩ := (Windows.History.Between.interrupt (m := m) o).keeps
+    exact h.host ⟨serial,clock,roster,ledgers⟩ (.inl rfl)
+  · exact h
+
+private theorem ordinary (h : Kept k s entries) (now : s.runtime = some m)
+    (ok : s.ordinary m = .ok (t,out)) : Grew k t entries out.events := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact Kept.grew ⟨h.bindings,h.before,h.ran⟩
+  obtain ⟨bound,ran⟩ := observe (s := {s with inputs := x.rest}) h.bindings (started (h.ran m now) x) x.input
+  exact deliver bound ran ok
+
+private theorem run (h : Kept k s entries) (ok : s.run = .ok (t,out)) : Grew k t entries out.events := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  have full := h.ran rt runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i c
+    cases ok
+    obtain ⟨e,ran,events⟩ := resume h.bindings full
+    exact ⟨[e],commit h.bindings ran c,events⟩
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases clock : s.tick
+  · simp only [clock,↓reduceIte] at ok
+    obtain ⟨bound,ran⟩ := timed h.bindings full (s.now-s.epoch)
+    refine deliver ?_ ran ok
+    exact bound
+  simp only [clock,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact Kept.grew ⟨h.bindings,h.before,h.ran⟩)
+    | exact ordinary h runtime ok
+    | (refine deliver ?_ full ok; exact h.bindings)
+
+private theorem drive (h : Kept k s entries) (ok : s.dropDrive = .ok t) : Kept k t entries := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact ⟨h.bindings,h.before,h.ran⟩
+    | (rename_i got
+       refine installed (s := s) h.bindings ((h.ran _ runtime).outside ?_ ?_) rfl rfl
+       · exact (Windows.Machine.fileDrop_queued _ _ _ _ got).1
+       · simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
+         obtain ⟨_,_,_,_,eq⟩ := got
+         cases eq
+         exact .inl rfl)
+
+private theorem stop (h : Kept k s entries) (lost : Bool) : Kept k (s.stop lost) entries := by
+  refine ⟨h.bindings,fun none => h.before (Option.map_eq_none_iff.mp none),fun n eq => ?_⟩
+  obtain ⟨old,found,rfl⟩ := Option.map_eq_some_iff.mp eq
+  exact (h.ran old found).outside rfl (.inr rfl)
+
+/-- Taking an input runs no budget. -/
+theorem admitted {i} (h : Kept k s entries) (ok : Admitted s i t) : Kept k t entries := by
+  unfold Admitted State.accept at ok
+  cases i
+  case disconnected => cases ok; exact stop h true
+  all_goals
+    simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨h.bindings,h.before,h.ran⟩)
+      | (refine Kept.still ?_ (ScopedSlot.enqueue ok); exact ⟨h.bindings,h.before,h.ran⟩)
+      | (refine Kept.still ?_ (ScopedSlot.refresh ok); exact ⟨h.bindings,h.before,h.ran⟩)
+
+private theorem read (h : Kept k s entries) (ok : s.read = .ok t) : Kept k t entries := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i old present
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact h.still (ScopedSlot.need ok)
+    · rename_i wire msg events rest answer got
+      have kept : Kept k (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) entries :=
+        Kept.still (s := {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg})
+          ⟨h.bindings,h.before,h.ran⟩ (ScopedSlot.heard _ answer)
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact stop kept _)
+        | exact kept.still (ScopedSlot.enqueue ok)
+        | (rename_i e _; cases ok; exact kept.still (ScopedSlot.enqueue e))
+        | (rename_i e _ _; exact kept.still ((ScopedSlot.enqueue e).trans (ScopedSlot.enqueue ok)))
+        | (rename_i e _ _; exact kept.still ((ScopedSlot.enqueue e).trans (ScopedSlot.refresh ok)))
+  · split at ok <;> try contradiction
+    split at ok
+    · exact h.still (ScopedSlot.need ok)
+    · cases ok
+      exact ⟨h.bindings,h.before,h.ran⟩
+
+private theorem settled {wire : MultiSession.State lim} {failed} {o : Owner} (bound : Bound k s)
+    (h : Ran k m entries) (ok : s.settle wire m o failed = .ok (t,out)) :
+    Grew k t entries out.events := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  obtain ⟨e,ran,events⟩ := resume bound h
+  refine ⟨[e],commit ?_ ran c,events.trans ?_⟩
+  · exact bound
+  · cases failed <;> rfl
+
+private theorem crossed (h : Kept k s entries) (g : Grant s t out) : Grew k t entries out.events := by
+  have fixed {cfg} (profile : s.profile? = some cfg) : k.profile = cfg :=
+    Option.some.inj (h.bindings.calls.2.1.symm.trans profile)
+  have opened_ {rt} {held : Session k.profile σ μ ε ρ lim} (now : s.runtime = some rt)
+      (opened : unpack? k.profile rt = some held) : Ran k held.machine entries := by
+    rw [(pack_unpack opened).1]; exact h.ran rt now
+  have checked {held bound : Session k.profile σ μ ε ρ lim} {choice}
+      (ran : Ran k held.machine entries) (prepared : held.prepare (s.now-s.epoch) = (bound,choice)) :
+      Ran k bound.machine entries := by
+    have same := held.prepare_keeps (s.now-s.epoch)
+    rw [prepared] at same
+    exact ran.host same.1 same.2
+  have quiet {n : Windows.Machine σ μ ε ρ lim} (ran : Ran k n entries) (now : t.runtime = some n)
+      (same : t.bindings = s.bindings) : Grew k t entries [] :=
+    (installed h.bindings ran now same).grew
+  cases g with
+  | submit profile session runtime slot opened fresh prepared passed call =>
+    cases fixed profile
+    have same := Session.handoff_keeps passed
+    exact quiet ((checked (opened_ runtime opened) prepared).host same.1 same.2).pack
+      rfl rfl
+  | stall profile session runtime slot opened fresh prepared passed =>
+    cases fixed profile
+    have same := Session.handoff_keeps passed
+    exact quiet ((checked (opened_ runtime opened) prepared).host same.1 same.2).pack
+      rfl rfl
+  | refuse profile session runtime slot opened fresh prepared done =>
+    cases fixed profile
+    exact settled h.bindings (checked (opened_ runtime opened) prepared).pack done
+  | lapse profile session runtime slot opened fresh prepared passed done =>
+    cases fixed profile
+    have same := Session.handoff_keeps passed
+    exact settled h.bindings
+      ((checked (opened_ runtime opened) prepared).host same.1 same.2).pack done
+  | @reject _ _ _ _ _ _ _ _ _ _ next _ sent profile session runtime slot opened fresh prepared passed call done =>
+    cases fixed profile
+    have same := Session.handoff_keeps passed
+    have gone := next.retire_keeps (Windows.Restricted.Scoped.identity sent)
+    exact settled h.bindings (((checked (opened_ runtime opened) prepared).host same.1 same.2).host
+      gone.1 gone.2).pack done
+  | @reply _ _ _ _ _ _ _ _ answer id _ _ held next profile session runtime slot opened sent took owner tag channel stored ended known told done =>
+    cases fixed profile
+    have same := held.complete_keeps (s.now-s.epoch) id (terminal answer.result)
+    rw [ended] at same
+    exact settled h.bindings ((opened_ runtime opened).host same.1 same.2).pack done
+
+private theorem launched {settings} (h : Kept k s entries) (work : s.work = .launch)
+    (call : s.launch settings = .ok (m,out)) {w : MultiSession.State lim}
+    (ok : ({s with epoch := s.now,session := some w} : State σ μ ε ρ lim).commit m out = .ok t) :
+    Grew k t entries out.events := by
+  cases h.before (Installation.launch_ready work).1
+  replace call := (h.bindings.calls.2.2.1 settings).symm.trans call
+  refine ⟨_,commit ?_ ⟨settings,.start call⟩ ok,by simp [budgetEvents,Windows.History.Entry.report?]⟩
+  exact h.bindings
+
+/-- The events that the host got in these reports. -/
+def told (outs : Array (Windows.Output μ ε)) : List (Owner × Event) :=
+  outs.toList.flatMap (·.events)
+
+private theorem told_push (outs : Array (Windows.Output μ ε)) (out : Windows.Output μ ε) :
+    told (outs.push out) = told outs ++ out.events := by simp [told]
+
+/-- Every branch of the scheduler runs at most one budget, on the machine of the connection, and
+reports the events of that budget to the host. -/
+theorem iterated {log : ScopedSlot.Log} (tied : ScopedSlot.Tied k b.1 log) (h : Kept k b.1 entries) (ok : iteration b = .ok r) :
+    ∃ more, Kept k r.value.1 (entries ++ more) ∧
+      told r.value.2.2.1 = told b.2.2.1 ++ budgetEvents more := by
+  have tell {t : State σ μ ε ρ lim} {out shown : Windows.Output μ ε} (grew : Grew k t entries out.events)
+      (same : shown.events = out.events) :
+      ∃ more, Kept k t (entries ++ more) ∧ told (b.2.2.1.push shown) = told b.2.2.1 ++ budgetEvents more := by
+    obtain ⟨more,kept,events⟩ := grew
+    exact ⟨more,kept,by rw [told_push,same,events]⟩
+  have quiet {t : State σ μ ε ρ lim} (kept : Kept k t entries) :
+      ∃ more, Kept k t (entries ++ more) ∧ told b.2.2.1 = told b.2.2.1 ++ budgetEvents more :=
+    ⟨[],by rw [List.append_nil]; exact kept,by simp [budgetEvents]⟩
+  by_cases grant : b.1.granting
+  · obtain ⟨out,call,eq⟩ := iteration_grant grant ok
+    rw [eq]
+    exact tell (crossed h (State.grant_ok call)) rfl
+  have other : ¬ b.1.handlingSlot := by
+    intro slot
+    obtain ⟨m,now,none⟩ := SlotTransfer.unscoped slot
+    obtain ⟨_,a,found,_⟩ := (tied.tracks m now).run
+    simp [unpack?,none] at found
+  unfold State.granting at grant
+  unfold State.handlingSlot at other
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    first | contradiction | skip
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact quiet h
+      | exact quiet ⟨h.bindings,h.before,h.ran⟩
+      | exact quiet (h.still (ScopedSlot.filter (by assumption)))
+      | exact quiet (drive h (by assumption))
+      | exact quiet (h.still (ScopedSlot.finish (by assumption)))
+      | exact quiet (h.still (ScopedSlot.stage (by assumption)))
+      | (rename_i call; have grew := run h call; exact tell grew rfl)
+      | exact quiet (read h (by assumption))
+      | (rename_i call
+         have grew := launched h (by assumption) (by assumption) call
+         exact tell grew rfl)
+
+/-- So does a whole turn of the connection. -/
+theorem stepped {i : Input μ ρ} {out : Output μ ε} {log : ScopedSlot.Log}
+    (tied : ScopedSlot.Tied k s log) (h : Kept k s entries) (ok : step s i = .ok (t,out)) :
+    ∃ more, Kept k t (entries ++ more) ∧ told out.outputs = budgetEvents more := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  obtain ⟨_,more,kept,events⟩ := loop_keeps
+    (fun b : Batch σ μ ε ρ lim => (∃ log, ScopedSlot.Tied k b.1 log) ∧
+      ∃ more, Kept k b.1 (entries ++ more) ∧ told b.2.2.1 = budgetEvents more)
+    (fun _ => iteration)
+    (fun _ _ _ prior call => by
+      obtain ⟨⟨_,tied⟩,more,kept,events⟩ := prior
+      obtain ⟨next,kept,again⟩ := iterated tied kept call
+      obtain ⟨log,tied,_⟩ := ScopedSlot.grows tied call
+      exact ⟨⟨log,tied⟩,more ++ next,by rw [← List.append_assoc]; exact kept,by
+        rw [again,events,Windows.Restricted.Scoped.budgetEvents_append]⟩)
+    _ _ _ ⟨⟨log,ScopedSlot.admitted tied got⟩,[],by rw [List.append_nil]; exact admitted h got,rfl⟩ loop
+  obtain ⟨runtime,outputs⟩ := Installation.complete_presence done
+  exact ⟨more,⟨(Iteration.complete_bindings done).trans kept.bindings,by rw [runtime]; exact kept.before,
+    by rw [runtime]; exact kept.ran⟩,by rw [outputs]; exact events⟩
+
+end ScopedTrail
 
 end LeanGtk.X11.Multi

@@ -271,6 +271,33 @@ theorem Live.class_ {b : Batch σ μ ε ρ lim} (h : Live k b) (waiting : b.1.aw
 
 end LeanGtk.X11.Multi.ScopedSlot
 
+namespace LeanGtk.X11.Multi.ScopedTrail
+
+open Windows.Restricted.Scoped (budgetEvents budgetEvents_append)
+open ScopedSlot (Launch Tied Log)
+
+variable {σ μ ε ρ : Type} {lim : Limits} {k : Launch σ μ ε ρ} {s t : State σ μ ε ρ lim} {log : Log}
+  {entries : List (Windows.History.Entry σ μ ε ρ lim)}
+
+/-- Any number of turns keeps the history. Its budgets reported all events that the host got, and no
+others. -/
+theorem turns {reports : List (Windows.Output μ ε)} (tied : Tied k s log) (h : Kept k s entries)
+    (run : Turns s reports t) :
+    ∃ more, Kept k t (entries ++ more) ∧ reports.flatMap (·.events) = budgetEvents more := by
+  suffices all : (∃ log, Tied k t log) ∧
+      ∃ more, Kept k t (entries ++ more) ∧ reports.flatMap (·.events) = budgetEvents more from all.2
+  induction run with
+  | refl => exact ⟨⟨log,tied⟩,[],by rw [List.append_nil]; exact h,rfl⟩
+  | step _ ok ih =>
+    obtain ⟨⟨_,tied⟩,more,kept,events⟩ := ih
+    obtain ⟨next,kept,again⟩ := stepped tied kept ok
+    obtain ⟨log,tied,_⟩ := ScopedSlot.stepped tied ok
+    refine ⟨⟨log,tied⟩,more ++ next,by rw [← List.append_assoc]; exact kept,?_⟩
+    rw [List.flatMap_append,events,budgetEvents_append]
+    exact congrArg (_ ++ ·) again
+
+end LeanGtk.X11.Multi.ScopedTrail
+
 namespace LeanGtk.Driver.XHost.Batch
 
 open X11.Multi (ClaimFrame)
@@ -357,5 +384,88 @@ theorem granted {f : ClaimFrame} {sample : Instant} {log : Log} (tied : Tied k b
   | field | application =>
     simp only [Windows.Restricted.Scoped.matchesSlot,op] at fits
     split at fits <;> simp_all
+
+/-! ## The gesture behind a scoped claim -/
+
+open Windows.Restricted.Scoped (Trail Issued Minted budgetEvents)
+open Windows.History (Entry ledger?)
+
+/-- At this sample a validated gesture of the window that asked authorizes this very text.
+
+The history has every budget of the application since its launch. Its events are those of the outputs
+that the host completed and of the one that it sends now. In this history one budget took the
+command from the queue, and one budget issued its token for a genuine event of the same window. The
+current grant is for the same window, token and bytes. After the deadline of that gesture no sample
+permits this frame. -/
+def Traced (k : Launch σ μ ε ρ) (log : Log) (initial b : Batch β σ μ ε ρ) (f : ClaimFrame)
+    (sample : Instant) : Prop :=
+  ∃ done inputs settings, ∃ entries : List (Entry σ μ ε ρ .default),
+  ∃ c wire rt r token text payload ledger issued,
+    Driven initial done inputs b ∧
+    Trail k.profile k.program settings k.config k.mode rt entries ∧
+    budgetEvents entries =
+      ((done ++ [b.out]).flatMap (·.outputs.toList)).flatMap (·.events) ∧
+    b.display.session = some wire ∧ b.display.runtime = some rt ∧ b.display.awaiting = true ∧
+    rt.clipboard = some (c.target.window,r) ∧
+    Issued k.profile k.program settings k.mode entries c.target.window r token text ∧
+    (b.display.selectionTag,c) ∈ log ∧ b.display.transfer? = some (identity c) ∧
+    c.operation = .write token payload.bytes ∧
+    wire.selections.claim? f.serial = some (c.target.window,b.display.selectionTag,payload) ∧
+    payload.bytes = Utf8.encode text ∧ rt.state.roster.live c.target.window = true ∧
+    Minted entries c.target.window token issued ∧
+    ledger? rt c.target.window = some ledger ∧ issued ≤ ledger.now ∧
+    max ledger.now (max b.display.now sample - b.display.epoch) ≤
+      issued + Limits.default.activationWindow ∧
+    ∀ later, issued + Limits.default.activationWindow < later - b.display.epoch →
+      b.display.permitClaim f later = false
+
+/-- A permitted sample on a scoped connection has all of this behind it. -/
+theorem Reached.traced {f : ClaimFrame} {sample : Instant} {log : Log}
+    (path : Reached stop initial b) (start : Tied k initial.display [])
+    (empty : initial.display.runtime = none) (reports : initial.out.outputs = #[])
+    (tied : Tied k b.display log) (permitted : b.display.permitClaim f sample = true) :
+    Traced k log initial b f sample := by
+  obtain ⟨done,inputs,driven⟩ := path.driven
+  obtain ⟨entries,kept,events⟩ := X11.Multi.ScopedTrail.turns start
+    (entries := []) ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩
+    (driven.turns reports)
+  rw [List.nil_append] at kept
+  obtain ⟨wire,rt,o,r,payload,token,text,w,session,runtime,waiting,claim,slot,request,bytes,live,
+    stored,accepted⟩ := X11.Multi.State.permitClaim_checked permitted
+  obtain ⟨c,act,wire',rt',sent,_,entry,same,op,session',runtime',_,claim',_⟩ := granted tied permitted
+  cases Option.some.inj (runtime.symm.trans runtime')
+  cases Option.some.inj (session.symm.trans session')
+  have eq := Option.some.inj (claim.symm.trans claim')
+  simp only [Prod.mk.injEq] at eq
+  obtain ⟨rfl,_,rfl⟩ := eq
+  obtain ⟨settings,run⟩ := kept.ran rt runtime
+  have ledger : ledger? rt c.target.window = some w.host.route.activation := by
+    simp only [ledger?,stored,Option.map_some]
+  obtain ⟨issued,mint,early,bound,late⟩ := run.minted ledger accepted
+  have token_ : act = token := by
+    obtain ⟨c',same',entry',held,opened,⟨_,r',full,fits⟩,_⟩ := tied.current waiting runtime
+    rw [(Windows.Restricted.Scoped.pack_unpack opened).1] at full
+    cases (tied.exact entry entry').1 rfl
+    cases Option.some.inj (slot.symm.trans full)
+    obtain ⟨_,rfl,_⟩ := Windows.Restricted.Scoped.matches_write op fits
+    cases request; rfl
+  subst act
+  refine ⟨done,inputs,settings,entries,c,wire,rt,r,token,text,payload,_,issued,driven,run,events.symm,
+    session,runtime,waiting,slot,run.issued slot request,entry,same,op,claim,bytes,live,mint,ledger,
+    early,bound,fun later expired => ?_⟩
+  refine Bool.eq_false_iff.mpr fun again => ?_
+  obtain ⟨_,rt',o',r',_,token',text',w',_,runtime',_,_,slot',request',_,_,stored',accepted'⟩ :=
+    X11.Multi.State.permitClaim_checked again
+  cases Option.some.inj (runtime.symm.trans runtime')
+  cases Option.some.inj (slot.symm.trans slot')
+  have token_ : token = token' := by
+    have same := request.symm.trans request'
+    cases same; rfl
+  subst token'
+  cases Option.some.inj (stored.symm.trans stored')
+  have none := late (max b.display.now later - b.display.epoch) (Nat.lt_of_lt_of_le expired
+    (Nat.sub_le_sub_right (Nat.le_max_right b.display.now later) _))
+  rw [none] at accepted'
+  contradiction
 
 end LeanGtk.Driver.XHost.Batch

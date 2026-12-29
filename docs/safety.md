@@ -389,6 +389,12 @@ frame. A privileged clipboard claim carries the checked text as UTF-8 and
 the live owner's token at submission. The [handoff inventory](history-sites.md)
 separates these results from native sends, clock accuracy and other platforms.
 
+These theorems are about ordinary and class-only launches. A launch with a clipboard scope runs other
+budgets and has [its own history](../LeanGtk/App/ScopedHistory.lean). On X11,
+`scoped_claim_write_history` traces each permitted first byte of a clipboard claim to the budget
+that issued its token for a genuine event of the same window, and to the budget that took the command
+from the queue. The history has exactly the events that the host got.
+
 For the single-window runtime, `single_token_history` characterizes accepted
 tokens by validated issuance and expiry. `single_receipt_history` preserves
 command order through retries. An ordinary Tab press issues authority at an
