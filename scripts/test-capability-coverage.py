@@ -194,7 +194,25 @@ def review(module, names, text):
     return hashlib.sha256(json.dumps(bodies, separators=(",", ":")).encode()).hexdigest(), sorted(sites)
 
 
+def check_scoped_window():
+    text = source("App/Windows")
+    bodies = re.findall(r"^namespace Restricted\.Scoped$([\s\S]*?)^end Restricted\.Scoped$", text, re.M)
+    if len(bodies) != 1:
+        raise SystemExit("Expected one scoped clipboard namespace")
+    body = bodies[0]
+    names = ("commands Config Session Session.reserved Session.context start withoutReads "
+             "suppress route stageInput installed forget cancel Session.blocked available "
+             "promote resume step")
+    digest, sites = review("App/Windows", names, body)
+    if digest != "40a1de49e8b69980017425e9a7822181fae4dedf7306e43e43c554b12877d6f0":
+        raise SystemExit(f"Scoped clipboard review required (docs/safety.md): {sites}\n  observed {digest}")
+    for test in ("cap != .clipboardRead", "s.authority.readSlot", "if s.blocked then"):
+        if review("App/Windows", names, body.replace(test, "true", 1))[0] == digest:
+            raise SystemExit(f"Missed a scoped clipboard change at {test}")
+
+
 def check_reviews():
+    check_scoped_window()
     changed = []
     for module, names, expected in REVIEWED:
         text = source(module)

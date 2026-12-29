@@ -335,6 +335,12 @@ cover admission and slot cleanup. The legacy completion API has no
 transfer ID, so the host must still associate each reply with the
 correct slot when a later request reuses it.
 
+The scoped window session reserves a routed read separately from the
+ordinary command queue. Its default read mode is denial. The coverage
+check reviews this namespace separately and detects changes to the
+command filter, slot check and ordering barrier. The class-only host
+continues to use its existing path while scoped transport is pending.
+
 X11 file drops use a separate selection. Without drag/drop permission the
 backend disables registration and declines delivery. It rechecks deferred work
 before polling the wire, allowing cleanup and negative responses.
