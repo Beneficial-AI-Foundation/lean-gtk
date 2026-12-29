@@ -426,3 +426,71 @@ theorem State.dispatch_field {s waiting done : State μ lim} {c : Clock lim} {r 
 
 end Pasteboard
 end LeanGtk.Mac
+
+namespace LeanGtk.Mac.Transfer
+
+variable {μ ε : Type} {lim : Limits} {c : Clock lim} {previous : UInt64}
+  {r : Commands.Receipt μ ε} {p : Packet}
+
+/-- A submit never produces a cancellation. The actual operation,
+serial and payload belong to the original receipt. A privileged packet
+carries precisely the deadline returned by the authorizer. -/
+inductive Submitted (c : Clock lim) (r : Commands.Receipt μ ε) (p : Packet) : Prop where
+  | read (kind : (∃ reply, r.request = .clipboardRead reply) ∨
+      (∃ ticket, r.request = .fieldPaste ticket))
+      (op : p.op = .read) (deadline : p.deadline = none)
+      (payload : p.bytes.extract 32 p.bytes.size = .empty)
+  | write (token : UserActivation) (text : String) (expires : UInt64)
+      (req : r.request = .privileged token (.clipboardWrite text))
+      (auth : c.authorize r token (.clipboardWrite text) = .ok expires)
+      (op : p.op = .write) (deadline : p.deadline = some expires)
+      (payload : p.bytes.extract 32 p.bytes.size = Utf8.encode text)
+  | panel (token : UserActivation) (dialog : DialogRequest) (expires : UInt64)
+      (req : r.request = .privileged token (.openDialog dialog))
+      (auth : c.authorize r token (.openDialog dialog) = .ok expires)
+      (types : dialog.validTypes = true) (title : dialog.title.contains (Char.ofNat 0) = false)
+      (op : p.op = .panel dialog.mode) (deadline : p.deadline = some expires)
+      (payload : p.bytes.extract 32 p.bytes.size = (panelText dialog).toUTF8)
+
+private theorem written {token : UserActivation} {text : String} {payload : Clipboard.Payload lim}
+    (ok : Clipboard.write lim c.ledger token text = .ok payload) :
+    payload.bytes = Utf8.encode text := by
+  simp only [Clipboard.write,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first | contradiction | exact Clipboard.decode_bytes _ _ ok
+
+theorem submit_checked (ok : submit c previous r = .ok p) :
+    previous ≠ 0xffffffffffffffff ∧ p.serial = previous + 1 ∧ Submitted c r p := by
+  have panel := @submit_panel μ ε lim c previous r p
+  have types := fun token d req => panel (t := token) (d := d) req ok
+  simp only [submit,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  rename_i limit
+  refine ⟨by simpa using limit,?_⟩
+  repeat' first | contradiction | split at ok
+  all_goals
+    cases ok
+    refine ⟨rfl,?_⟩
+    first
+    | exact .read (.inl ⟨_,by assumption⟩) rfl rfl (pack_payload ..)
+    | exact .read (.inr ⟨_,by assumption⟩) rfl rfl (pack_payload ..)
+    | (rename_i auth _ _ encoded
+       exact .write _ _ _ (by assumption) auth rfl rfl ((pack_payload ..).trans (written (c := c) encoded)))
+    | (rename_i auth
+       obtain ⟨valid,clean,eq⟩ := types _ _ (by assumption)
+       exact .panel _ _ _ (by assumption) auth valid clean rfl rfl eq)
+
+end LeanGtk.Mac.Transfer
+
+namespace LeanGtk.Mac.Pasteboard
+
+/-- Successful dispatch retains the packet of this receipt and service serial. -/
+theorem State.dispatch_submit {μ ε : Type} {lim : Limits} {s waiting : State μ lim}
+    {c : Transfer.Clock lim} {r : Commands.Receipt μ ε} {p : Transfer.Packet}
+    (ok : s.dispatch c r = .ok (waiting,p)) :
+    Transfer.submit c s.serial r = .ok p ∧ waiting.serial = p.serial ∧ waiting.busy = true := by
+  simp only [State.dispatch,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok; exact ⟨by assumption,rfl,rfl⟩
+
+end LeanGtk.Mac.Pasteboard

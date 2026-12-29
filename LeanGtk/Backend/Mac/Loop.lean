@@ -3829,4 +3829,331 @@ def cleanup [MonadFinally m] (ops : Ops m μ ε ρ τ) (s : State σ μ ε ρ τ
   try s.jobs.cleanup ops.jobs
   finally unless s.phase matches .opening .. do ops.closeWindow
 
+/-! ## Submission history (review/PLAN.md §3c) -/
+
+variable {s n tail : State σ μ ε ρ τ lim} {b : Backend.State σ μ ε ρ lim} {sample : Instant}
+  {receipt : Commands.Receipt μ ε} {packet : Transfer.Packet} {cap : UInt32}
+  {resume : ByteArray → Result (State σ μ ε ρ τ lim)}
+
+/-- The queued transfers, in execution order, without intervening jobs. -/
+def State.transfers (s : State σ μ ε ρ τ lim) : List (Commands.Receipt μ ε) :=
+  s.work.filterMap Sum.getRight?
+
+def State.pasteboard (s : State σ μ ε ρ τ lim) := s.board
+
+def State.dialogs (s : State σ μ ε ρ τ lim) := s.panels
+
+def State.session? (s : State σ μ ε ρ τ lim) :
+    Option (Backend.State σ μ ε ρ lim × Output μ ε) :=
+  match s.phase with
+  | .running session => some session
+  | _ => none
+
+def transferable (r : Commands.Receipt μ ε) : Bool :=
+  match r.request with
+  | .privileged _ (.openDialog _) | .privileged _ (.clipboardWrite _)
+  | .clipboardRead _ | .fieldPaste _ => true
+  | _ => false
+
+private theorem transfer_list (out : HostOutput μ ε) :
+    (handoff out).filterMap Sum.getRight? = out.records.filter transferable := by
+  unfold handoff
+  rw [List.filterMap_append,List.filterMap_filterMap,List.filterMap_map]
+  have cancel : ∀ l : List TaskId, l.filterMap ((Sum.getRight? :
+      Sum (Jobs.Command Unit μ ε) (Commands.Receipt μ ε) → Option (Commands.Receipt μ ε)) ∘
+      fun id => .inl (.cancel () id)) = [] := by
+    intro l
+    exact List.filterMap_eq_nil_iff.mpr (fun _ _ => rfl)
+  rw [cancel,List.append_nil]
+  rw [← List.filterMap_eq_filter]
+  congr 1
+  funext r
+  obtain ⟨_,request⟩ := r
+  cases request with
+  | privileged _ op => cases op <;> rfl
+  | _ => rfl
+
+theorem State.install_transfers {out : Output μ ε} (ok : s.install (b,out) = .ok n) :
+    n.session? = some (b,out) ∧ ∃ report, out.outputs = #[report] ∧
+      n.transfers = report.records.filter transferable := by
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; refine ⟨rfl,_,?_,transfer_list _⟩; apply Array.toList_inj.mp; assumption)
+
+/-- The actual issue operation, including disabled services and refusal. -/
+def State.dispatchTransfer (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
+    (r : Commands.Receipt μ ε) : Result (Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) :=
+  s.issue b r
+
+/-- The selected receipt is at the head of all work. The scheduler
+resamples time before popping it, leaving every other item in order. -/
+def State.TransferTurn (s : State σ μ ε ρ τ lim) (sample : Instant)
+    (b : Backend.State σ μ ε ρ lim) (r : Commands.Receipt μ ε)
+    (tail : State σ μ ε ρ τ lim) : Prop :=
+  s.program = some b ∧ s.work = .inr r :: tail.work ∧
+  tail = {s with now := s.time sample,work := tail.work} ∧
+  s.plan sample = tail.dispatchTransfer b r
+
+private theorem ready_no_submit (out : Output μ ε)
+    (h : s.ready b out = .ok (.transfer (.submit packet) cap resume)) : False := by
+  simp only [State.ready,call,bind,Except.bind,pure,Except.pure] at h
+  repeat' first | contradiction | (cases h; done) | split at h
+  all_goals
+    rename_i notice _
+    cases notice <;> simp only [State.attend] at h
+    all_goals first | (cases h; done) | (split at h <;> cases h)
+
+private theorem running_submit (out : Output μ ε)
+    (h : s.running b out = .ok (.transfer (.submit packet) cap resume)) :
+    ∃ receipt rest, s.work = .inr receipt :: rest ∧
+      State.issue {s with work := rest} b receipt = .ok (.transfer (.submit packet) cap resume) := by
+  simp only [State.running,call,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | exact absurd h (fun h => ready_no_submit _ h)
+    | split at h
+  all_goals exact ⟨_,_,by assumption,h⟩
+
+theorem State.plan_submit
+    (h : s.plan sample = .ok (.transfer (.submit packet) cap resume)) :
+    ∃ b receipt tail, s.TransferTurn sample b receipt tail ∧
+      tail.dispatchTransfer b receipt = .ok (.transfer (.submit packet) cap resume) := by
+  have planned := s.plan_only sample h rfl
+  unfold State.planned at planned
+  dsimp only at planned
+  split at planned
+  · cases planned
+  · cases planned
+  next b out phase =>
+    obtain ⟨r,rest,head,send⟩ := running_submit out planned
+    exact ⟨b,r,{s with now := s.time sample,work := rest},
+      ⟨by simp [State.program,phase],head,rfl,h.trans send.symm⟩,send⟩
+
+
+theorem State.TransferTurn.head (turn : s.TransferTurn sample b receipt tail) :
+    s.program = some b ∧ s.transfers = receipt :: tail.transfers ∧
+    tail.program = s.program ∧ tail.session? = s.session? ∧
+    tail.pasteboard = s.pasteboard ∧ tail.dialogs = s.dialogs ∧ tail.now = s.time sample := by
+  obtain ⟨active,work,same,_⟩ := turn
+  refine ⟨active,?_,?_⟩
+  · unfold State.transfers
+    rw [work]
+    rfl
+  rw [same]
+  exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+theorem State.TransferTurn.selected (turn : s.TransferTurn sample b receipt tail) :
+    s.plan sample = tail.dispatchTransfer b receipt := turn.2.2.2
+
+/-- A successful submission calls the matched dispatch method using the
+backend and sampled time of this very turn. -/
+theorem State.TransferTurn.dispatched (turn : s.TransferTurn sample b receipt tail)
+    (h : s.plan sample = .ok (.transfer (.submit packet) cap resume)) :
+    cap = (Service.TransferCall.submit packet).budget lim ∧
+    (∀ bytes, cap.toNat < bytes.size → resume bytes = .error (.protocol "AppKit" "oversized transfer reply")) ∧
+    ∃ c, b.transferClock (s.time sample) = .ok c ∧
+      ((b.services.panel.isSome = true ∧ ∃ next, s.dialogs.dispatch c receipt = .ok (next,packet)) ∨
+       (b.services.pasteboard = true ∧ ∃ next, s.pasteboard.dispatch c receipt = .ok (next,packet))) := by
+  obtain ⟨_,_,_,_,board,panels,time⟩ := turn.head
+  rw [turn.selected] at h
+  rw [← time,← board,← panels]
+  simp only [dispatchTransfer,State.issue,State.refuse,call,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at h
+  repeat' first | contradiction | (cases h; done) | split at h
+  all_goals
+    cases h
+    refine ⟨rfl,fun bytes size => ite_eq_left size,_,by assumption,?_⟩
+    first
+    | (apply Or.inl
+       refine ⟨Option.isSome_iff_exists.mpr ⟨_,by assumption⟩,_,by assumption⟩)
+    | (apply Or.inr
+       refine ⟨?_,_,by assumption⟩
+       simp_all)
+
+
+/-- Whether transfer processing was reached, independently of the
+receipt's outcome. This includes an expired receipt, a closing window
+and a missing service. All higher-priority work has already yielded. -/
+def State.transferReady (s : State σ μ ε ρ τ lim) (sample : Instant)
+    (b : Backend.State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  s.session? = some (b,out) ∧ s.verify = none ∧ s.frame = none ∧ s.wanted = s.settings ∧
+  s.unbounded = false ∧ s.screen.late (s.time sample) = false ∧
+  (s.screen.due = none ∨ (b.runtime.closed || b.runtime.closing || out.exit.isSome) = true) ∧
+  s.ime.wish = s.ime.told ∧
+  (s.pointer.due = none ∨ (b.runtime.closed || b.runtime.closing || out.exit.isSome) = true) ∧
+  s.requests = [] ∧ s.accessibility = none
+
+set_option maxHeartbeats 1000000 in
+theorem State.transfer_turn {out : Output μ ε} {rest}
+    (ready : s.transferReady sample b out) (head : s.work = .inr receipt :: rest) :
+    ∃ tail, s.TransferTurn sample b receipt tail := by
+  obtain ⟨phase,verify,frame,settings,bounds,time,screen,ime,pointer,requests,ax⟩ := ready
+  have running : s.phase = .running (b,out) := by
+    unfold State.session? at phase
+    split at phase <;> try contradiction
+    cases phase
+    assumption
+  let tail := {s with now := s.time sample,work := rest}
+  refine ⟨tail,by simp [State.program,running],head,rfl,?_⟩
+  have planned : s.planned sample = tail.issue b receipt := by
+    unfold State.time at time
+    unfold State.unbounded at bounds
+    unfold tail State.time
+    rcases screen with clear | clear <;> rcases pointer with free | free <;>
+      simp only [State.planned,running,State.running,verify,frame,settings,ne_eq,not_true_eq_false,
+        State.unbounded,bounds,time,clear,free,ime,requests,ax,head,Bool.false_eq_true,↓reduceIte]
+    all_goals cases s.screen.due <;> cases s.pointer.due <;> rfl
+  have no_wait : ∀ ms resume, tail.issue b receipt ≠ .ok (.poll ms resume) := by
+    intro ms resume eq
+    simp only [State.issue,State.refuse,call,bind,Except.bind,pure,Except.pure] at eq
+    repeat' first | contradiction | (cases eq; done) | split at eq
+  unfold State.plan State.dispatchTransfer
+  rw [planned]
+  cases s.ear
+  · rfl
+  all_goals
+    dsimp only
+    split
+    · rename_i ms resume eq
+      exact False.elim (no_wait ms resume eq)
+    · rfl
+
+/-- A successful transfer continuation consumes the selected receipt
+and keeps the rest of the queue and the installed backend. -/
+def Retained (tail : State σ μ ε ρ τ lim) (result : Result (State σ μ ε ρ τ lim)) : Prop :=
+  ∀ n, result = .ok n → n.session? = tail.session? ∧ n.transfers = tail.transfers
+
+private theorem kept_enqueue (s : State σ μ ε ρ τ lim) (msg : μ) : Retained s (s.enqueue msg) := by
+  intro n ok
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · contradiction
+  cases ok
+  exact ⟨rfl,rfl⟩
+
+private theorem kept_panel (s : State σ μ ε ρ τ lim) (notify) (bytes) :
+    Retained s (s.panelResult notify bytes) := by
+  simp only [State.panelResult,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals first
+    | exact fun _ e => by contradiction
+    | exact fun _ e => by cases e; exact ⟨rfl,rfl⟩
+    | exact kept_enqueue {s with panels := _,stats := _} _
+
+private theorem kept_call (s : State σ μ ε ρ τ lim) (request)
+    (f : ByteArray → Result (State σ μ ε ρ τ lim)) (h : ∀ bytes, Retained s (f bytes)) :
+    (call request f).Every (Retained s) := by
+  intro bytes
+  dsimp only
+  split
+  · exact fun _ e => by contradiction
+  exact h bytes
+
+theorem State.TransferTurn.kept {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+    (turn : s.TransferTurn sample b receipt tail) (h : s.plan sample = .ok act) :
+    act.Every (Retained tail) := by
+  rw [turn.selected] at h
+  simp only [dispatchTransfer,State.issue,State.refuse,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact fun _ e => by cases e; exact ⟨rfl,rfl⟩
+         | exact kept_enqueue tail _
+         | exact kept_call tail _ _ fun _ => kept_panel {tail with panels := _,panelProbed := true} _ _
+         | (refine kept_call tail _ _ fun bytes => ?_
+            repeat' split
+            all_goals first
+              | exact fun _ e => by contradiction
+              | exact fun _ e => by cases e; exact ⟨rfl,rfl⟩
+              | exact kept_enqueue {tail with board := _} _))
+
+
+def State.nextTransfer? (s : State σ μ ε ρ τ lim) : Option (Commands.Receipt μ ε) :=
+  s.work.head?.bind Sum.getRight?
+
+theorem State.transfer_ready {out : Output μ ε}
+    (ready : s.transferReady sample b out) (head : s.nextTransfer? = some receipt) :
+    ∃ tail, s.TransferTurn sample b receipt tail := by
+  unfold State.nextTransfer? at head
+  cases work : s.work with
+  | nil => rw [work] at head; contradiction
+  | cons x rest =>
+    rw [work] at head
+    cases x with
+    | inl => contradiction
+    | inr r =>
+      change some r = some receipt at head
+      cases head
+      exact State.transfer_turn ready work
+
+theorem State.TransferTurn.closing (turn : s.TransferTurn sample b receipt tail)
+    (closed : (b.runtime.closed || b.runtime.closing) = true) :
+    s.plan sample = .ok (.advance (.ok tail)) := by
+  rw [turn.selected]
+  simp only [dispatchTransfer,issue,closed,↓reduceIte]
+  rfl
+
+theorem State.TransferTurn.clock_error {err : Error} (turn : s.TransferTurn sample b receipt tail)
+    (open_ : (b.runtime.closed || b.runtime.closing) = false)
+    (failure : b.transferClock (s.time sample) = .error err) :
+    s.plan sample = .error err := by
+  rw [turn.selected]
+  rw [← turn.head.2.2.2.2.2.2] at failure
+  simp only [dispatchTransfer,issue,open_,Bool.false_eq_true,↓reduceIte,bind,Except.bind,failure]
+
+theorem State.TransferTurn.copy_refused {token : UserActivation} {text : String}
+    {clock : Transfer.Clock lim} (turn : s.TransferTurn sample b receipt tail)
+    (open_ : (b.runtime.closed || b.runtime.closing) = false)
+    (read : b.transferClock (s.time sample) = .ok clock)
+    (req : receipt.request = .privileged token (.clipboardWrite text))
+    (denied : b.services.pasteboard = false ∨ clock.ledger.deadline? lim token = none) :
+    s.plan sample = .ok (.advance (.ok (tail.counted
+      (if b.services.pasteboard then Cmd.denied else .unsupported "AppKit pasteboard")))) := by
+  rw [turn.selected]
+  rw [← turn.head.2.2.2.2.2.2] at read
+  cases enabled : b.services.pasteboard with
+  | false =>
+    simp only [dispatchTransfer,issue,open_,Bool.false_eq_true,↓reduceIte,bind,Except.bind,read,
+      req,enabled,refuse]
+    rfl
+  | true =>
+    have expired := denied.resolve_left (by simp [enabled])
+    simp only [dispatchTransfer,issue,open_,Bool.false_eq_true,↓reduceIte,bind,Except.bind,read,
+      req,enabled,expired,Option.isNone_none,refuse]
+    rfl
+
+theorem State.TransferTurn.panel_refused {token : UserActivation} {d : DialogRequest}
+    {clock : Transfer.Clock lim} (turn : s.TransferTurn sample b receipt tail)
+    (open_ : (b.runtime.closed || b.runtime.closing) = false)
+    (read : b.transferClock (s.time sample) = .ok clock)
+    (req : receipt.request = .privileged token (.openDialog d))
+    (denied : b.services.panel = none ∨ tail.dialogs.pending.isSome = true ∨
+      clock.ledger.deadline? lim token = none) :
+    (b.services.panel = none ∧
+      s.plan sample = .ok (.advance (.ok (tail.counted (.unsupported "AppKit panels"))))) ∨
+    ∃ notify next, b.services.panel = some notify ∧ s.plan sample = .ok (.advance next) ∧
+      ∀ n, next = .ok n → n.queued = tail.queued ++ [notify (.failed d)] := by
+  rw [turn.selected]
+  rw [← turn.head.2.2.2.2.2.2] at read
+  simp only [dispatchTransfer,issue,open_,Bool.false_eq_true,↓reduceIte,bind,Except.bind,read,req]
+  cases enabled : b.services.panel with
+  | none => exact .inl ⟨rfl,rfl⟩
+  | some notify =>
+    have refused : (tail.panels.pending.isSome || (clock.ledger.deadline? lim token).isNone) = true :=
+      by simpa [dialogs,enabled] using denied
+    simp only [refused,↓reduceIte,pure,Except.pure]
+    refine .inr ⟨notify,_,rfl,rfl,?_⟩
+    intro n ok
+    simp only [enqueue,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · contradiction
+    cases ok
+    rfl
+
 end LeanGtk.Mac.Loop
