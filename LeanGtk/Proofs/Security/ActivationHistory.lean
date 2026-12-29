@@ -1057,4 +1057,135 @@ theorem scoped_handoff_has_mint : Spec.scoped_handoff_has_mint := by
   obtain ⟨⟨log,tied⟩,entries,kept,events⟩ := X11.Multi.ScopedTrail.reached ok run at_
   exact ⟨log,entries,tied,events,X11.Multi.ScopedTrail.sent tied kept call fresh began observed ask⟩
 
+section PortalWriteHistory
+
+open DBus Driver Driver.XHost Driver.XHost.Source Driver.Posix Portal.Dispatch
+
+/-- C-0, C-1. The first positive count of the frame is found in the checked calls of this
+connection, or it is the present report. -/
+theorem portal_write_history : Spec.portal_write_history := by
+  intro σ μ ε ρ p mode config name data now address complete uid stop first bus initial current run
+    bytes offset msg cursor seen
+  obtain ⟨openBus,⟨x,out,requested,available,vsync,latching,start,same⟩,path,live⟩ := run
+  rw [same] at path
+  obtain ⟨settings,entries,past,proof,trace⟩ :=
+    service_checked_history requested available vsync latching openBus start path live
+  obtain ⟨earlier,suffix,prior,u,o,d,job,req,w,h,headers,body,serial⟩ :=
+    (proof.occupied_handoff cursor).observed proof.launch seen
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,request,cmd,_⟩ := h.source
+  have began : 0 < offset → _ := fun positive => h.approved_prefix openBus start trace positive |>.approved
+  rw [← h.frame.held.preserves.2.2.2.1,← serial] at began
+  rw [← same] at proof path began
+  have reported : ∀ (host : Loop.State (Model μ ε) σ μ ε ρ) ready time, host.service = some bus →
+      host.work current.display current.out ready time = .ok (.write bytes offset) →
+      ∀ report : WriteReport bytes offset (host.permit current.display current.out),
+        0 < offset + report.count → ∃ batch old sample n, n ≤ offset + report.count ∧
+          ApprovedStart address complete uid first bus p mode stop initial bytes msg.serial job req
+            batch old sample n := by
+    intro host ready time link work report positive
+    by_cases zero : offset = 0
+    · subst zero
+      obtain ⟨sample,taken,_⟩ := report.first
+      rw [serial]
+      exact ⟨current,bus,sample,report.count,by omega,
+        h.approved_now proof path live link work report taken (by omega)⟩
+    · obtain ⟨batch,old,sample,n,le,begun⟩ := began (Nat.pos_of_ne_zero zero)
+      exact ⟨batch,old,sample,n,by omega,begun⟩
+  refine ⟨settings,entries,past,earlier,suffix,prior,u,o,d,job,req,w,proof,h,h.retained,cmd,request,
+    headers,body,by rw [serial]; exact h.tracked,began,?_,?_,
+    bus.pump.model.farewell_controls,?_⟩
+  · intro host ready time link work
+    refine ⟨fun _ _ => rfl,fun n called => ?_,fun report => ⟨report.fits,?_,?_⟩⟩
+    · obtain ⟨_,_,selected,report,count⟩ := called.written
+      rw [work] at selected
+      cases selected
+      exact ⟨report,count⟩
+    · intro zero
+      subst zero
+      obtain ⟨sample,taken,permit⟩ := report.first
+      exact ⟨sample,taken,permit,(h.permit_iff proof link sample).mp permit⟩
+    · exact reported host ready time link work report
+  · intro before after next link exchange alive moved
+    by_cases zero : offset = 0
+    · subst zero
+      cases exchange with
+      | stable same =>
+        cases Option.some.inj (link.symm.trans (same.symm.trans alive))
+        exact absurd cursor moved
+      | call host ready _ same served kept =>
+        have link := same.trans link
+        obtain ⟨time,n,work,positive,called⟩ := served.moved link cursor (kept.symm.trans alive) moved
+        obtain ⟨_,_,selected,report,rfl⟩ := called.written
+        rw [work] at selected
+        cases selected
+        obtain ⟨batch,old,sample,n,le,begun⟩ := reported host ready time link work report (by omega)
+        exact ⟨batch,old,sample,n,Nat.le_trans le report.fits,begun⟩
+    · obtain ⟨batch,old,sample,n,le,begun⟩ := began (Nat.pos_of_ne_zero zero)
+      exact ⟨batch,old,sample,n,Nat.le_trans le (Nat.le_of_lt (Pump.State.pending cursor).1),begun⟩
+  · by_cases quiet : bus.pump.parting = .empty
+    · exact .inl quiet
+    refine .inr ?_
+    by_cases zero : offset = 0
+    · subst zero
+      obtain ⟨_,_,_,storage⟩ := Pump.State.pending cursor
+      obtain ⟨_,wire,frames,final,_,_,written,_,eq⟩ :=
+        Pump.parting_zero proof.pump.configured storage quiet
+      exact ⟨wire,frames,final,written,by rw [ite_eq_left rfl,ByteArray.empty_append]; exact eq⟩
+    · obtain ⟨_,wire,frames,final,_,_,written,_,eq⟩ :=
+        Pump.parting_partial proof.pump.configured cursor (Nat.pos_of_ne_zero zero) quiet
+      exact ⟨wire,frames,final,written,by rw [ite_eq_right zero]; exact eq⟩
+
+/-- C-0, C-1. Without a permitted sample no report exists. The error path retires the service, and
+only a new start makes another. -/
+theorem portal_write_refused : Spec.portal_write_refused := by
+  refine ⟨?_,?_,?_⟩
+  · intro σ μ ε ρ p mode config name data now address complete uid stop first bus initial current run
+      bytes msg host ready time seen link work
+    refine ⟨fun denied n => Witnessed.no_injection work denied n,fun err closed => ?_⟩
+    have refused := write_refused (current := current) host time bytes 0 err closed
+    refine ⟨refused.2.2.1,(peerClosed_service _ closed).2.1,?_⟩
+    obtain ⟨openBus,⟨x,out,requested,available,vsync,latching,start,rfl⟩,path,live⟩ := id run
+    obtain ⟨_,_,_,_,_,_,classify⟩ :=
+      portal_attempt_history requested available vsync latching openBus start path live link work
+    obtain ⟨_,_,_,_,_,_,job,_,_,h,_⟩ := classify msg seen
+    exact ⟨job,h.retained,fun room told answer => run.told link h.retained room err answer⟩
+  · intro β σ μ ε ρ stop lost later gone path
+    have none := path.retired gone
+    refine ⟨none,fun bus live => ?_⟩
+    cases live with
+    | pending link => rw [none] at link; contradiction
+    | collected write link =>
+      obtain ⟨_,previous⟩ := sent_prior write link
+      rw [none] at previous
+      contradiction
+  · intro σ μ ε address complete uid now fresh openBus
+    obtain ⟨queue,_,_,job,_,idle,_,wire,auth,session,storage⟩ := portal_restart openBus
+    refine ⟨queue,job,fun _ _ seen => ?_,wire,auth,session,fun bytes offset pending => ?_⟩
+    · have := seen.1
+      rw [idle] at this
+      contradiction
+    · obtain ⟨_,_,_,other⟩ := Pump.State.pending pending
+      exact ⟨other.1.symm.trans storage.1,other.2.1.symm.trans storage.2.1⟩
+
+/-- C-1. Follow a timely sample through the scheduler, the writer and the pump. -/
+theorem portal_write_permitted : Spec.portal_write_permitted := by
+  intro σ μ ε ρ p mode config name data now address complete uid stop first bus initial current run
+    bytes offset msg cursor seen
+  obtain ⟨openBus,⟨x,out,requested,available,vsync,latching,start,rfl⟩,path,live⟩ := run
+  obtain ⟨settings,entries,past,proof,trace⟩ :=
+    service_checked_history requested available vsync latching openBus start path live
+  obtain ⟨_,_,_,_,_,_,job,req,_,h,_⟩ := (proof.occupied_handoff cursor).observed proof.launch seen
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,request,_⟩ := h.source
+  refine ⟨job,req,h.retained,request,fun host link => ⟨h.permit_live proof link,?_,?_,?_⟩⟩
+  · intro ready time available writable up fine turn settled
+    exact Loop.State.work_write_iff.mpr
+      ⟨bus,link,available,cursor,fun zero _ => ⟨up,fine,settled zero⟩,writable,turn⟩
+  · refine fun n fits => ⟨fun zero sample permit => ?_,fun positive => ?_⟩
+    · exact ⟨⟨n,some sample,fits,zero,permit⟩,rfl,rfl⟩
+    · exact ⟨⟨n,none,fits,positive⟩,rfl⟩
+  · intro ready time work room report
+    exact write_accepted (trace.calls.opened (Pump.start_ok proof.launch).2.2.1) link work room report.fits
+
+end PortalWriteHistory
+
 end LeanGtk.Proofs

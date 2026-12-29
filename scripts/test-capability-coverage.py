@@ -165,8 +165,8 @@ REVIEWED = (
     ("Driver/Posix", "WritePlan writePlan Socket.withFd Socket.writeChecked report Socket.writeReported "
      "Socket.writeGuarded",
      "f4aeaf7993615dd8d8b8b49f5d7d28f5349721a398b874868b92b305ad987392"),
-    ("Driver/Run", "operations runRestricted",
-     "da5423feb31e2c38505f6e3a1d3367c138bca873a65de9b2b1869b05da84d162"),
+    ("Driver/Run", "operations target checkTarget runRestricted",
+     "0703baccd657d7f79b547d54dc9cc623e4bd5d2871a7e5ba5e79a268bb555ece"),
 )
 
 # Also catch a new helper calling one of these operations in a previously
@@ -237,6 +237,8 @@ def check_reviews():
                            "(b.loop.off-f.offset) (b.display.permitClaim f) with",
                            "if stop : b.loop.off + n ≤ f.offset then"),
             "Backend/Posix": ("offset + count ≤ data.size",),
+            "Driver/Run": ("match checkTarget target adapter with",
+                           "PlatformCapability.checkHelloTarget adapter with"),
             "Driver/Posix": ("if allowed : check t then", "off + count ≤ data.size"),
         }
         for needle in controls.get(module, ()):

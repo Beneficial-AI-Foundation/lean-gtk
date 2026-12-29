@@ -926,6 +926,7 @@ import LeanGtk.App.Publication
 import LeanGtk.App.Samples
 import LeanGtk.App.Deliveries
 import LeanGtk.App.ScopedHistory
+import LeanGtk.App.ScopedPresented
 import LeanGtk.Spec.Security.PresentedInput
 import LeanGtk.Proofs.Security.PresentedInput
 import LeanGtk.Spec.Security.PresentedGrab

@@ -183,6 +183,7 @@ import Tests.App.LateEffects
 import Tests.Driver.Late
 import Tests.X11.LateLoop
 import Tests.X11.ClaimLoop
+import Tests.X11.PortalLoop
 import Tests.X11.WmState
 import Tests.Anim.Demos
 import Tests.Widgets.WindowChrome
@@ -360,6 +361,7 @@ import Tests.Graphics.RowReuse
 import Tests.App.FrontZoom
 import Tests.Tree.IncrementalPaint
 import Tests.App.ReuseZoom
+import Tests.App.RestrictedTargets
 import Tests.Tree.IncrementalPaintFrame
 import Tests.Event.Coalescing
 import Tests.App.IncrementalFrame
@@ -610,6 +612,7 @@ def registry : List Suite := [
   App.PointerShape.suite,
   App.MenuActivationKeys.suite,
   App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite, X11.ClaimLoop.suite,
+  X11.PortalLoop.suite, App.RestrictedTargets.suite,
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,

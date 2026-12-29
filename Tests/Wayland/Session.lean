@@ -646,6 +646,12 @@ private def run (s : L) : H (LeanGtk.Result (L × UInt32)) := do
     | .error e => return .error e
   return .error (.protocol "test" "too long")
 
+/-- The wait for a descriptor in nanoseconds. A constant, so that it is made once and not at each call. -/
+@[noinline] private def tenSeconds : Nat := 10000000000
+
+/-- The clock at the start of a run. A constant, so that it is made once and not at each call. -/
+@[noinline] private def firstClock : Nat := 71000000000
+
 /-- The loop after a start, and what comes then. -/
 private def play (fonts : LayoutFonts lim) (epoch : Nat) (packets : List (ByteArray × UInt32)) (files : List ByteArray) :
     LeanGtk.Result (L × UInt32) × Host :=
@@ -701,7 +707,7 @@ private def loop (fonts : LayoutFonts lim) (epoch : Nat) : Check Unit := do
   let (result,h) := play [(header size,0)] [file]
   let (s,ms) ← lift result
   need s!"ten seconds: {ms}" (ms == 10000 && h.asked.isEmpty)
-  let late := 10000000000
+  let late := tenSeconds
   need "one nanosecond before" ((s.plan (epoch+late-1)).toOption.any fun a => a matches .poll _ false 1 _)
   match s.plan (epoch+late) with
   | .ok _ => throw "still waiting"
@@ -718,7 +724,7 @@ def suite : Suite where
   run := do
     let font ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
     let .ok face := Face.parse lim font | return ← expect "Wayland session font" false
-    let start := 71000000000
+    let start := Raw.firstClock
     let mut failed := 0
     for (what,result) in [("the global in versions 1 to 9, and the close",versions),
         ("no global, a late one",without),("no seat",seatless),
