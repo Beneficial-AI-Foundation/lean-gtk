@@ -196,3 +196,14 @@ x11ext-settings-count-two.bin	x11ext	decoder=settings	3804153361	cases=1 setting
 x11ext-settings-name-padding.bin	x11ext	decoder=settings	3051967005	cases=1 settings.bad=1	written by hand from the XSETTINGS format (8a.XSettings.test): the length of a name includes its padding
 x11ext-settings-short-value.bin	x11ext	decoder=settings	2055172593	cases=1 settings.bad=1	written by hand from the XSETTINGS format (8a.XSettings.test): a value without bytes leaves four bytes behind the last setting
 x11ext-settings-factor.bin	x11ext	decoder=settings	2848786983	cases=1 settings.good=1 senseless=1	written by hand from the XSETTINGS format (8a.XSettings.test): a window factor of 0
+desktop-attachments.bin	desktop	decoder=signal	4084630696	cases=1 commits=1 decorations=1	written by hand from the IBus format (8c.Wire.test): attachments in all three objects, high byte first
+desktop-cursor-units.bin	desktop	decoder=signal	394187610	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): the cursor fits units of UTF-16 but not characters
+desktop-range-bytes.bin	desktop	decoder=signal	4269127708	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): a decoration ends at the number of bytes
+desktop-range-backwards.bin	desktop	decoder=signal	65750911	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): a decoration ends before it starts
+desktop-hint-last.bin	desktop	decoder=signal	2069111171	cases=1 commits=1 decorations=2	written by hand from the IBus format (8c.Wire.test): the hints 7 and 256
+desktop-hint-between.bin	desktop	decoder=signal	2519441438	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): the hint 255
+desktop-mode-two.bin	desktop	decoder=signal	33972839	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): a mode at the loss of the focus that does not exist
+desktop-key-thirteen.bin	desktop	decoder=signal	1166982758	cases=1 bad=1	written by hand from the IBus format (8c.Wire.test): state bit 13 has no meaning
+desktop-foreign-malformed.bin	desktop	decoder=signal	3551685604	cases=1 ignored=1	written by hand from the IBus format (8c.Wire.test): a malformed text for context 70
+desktop-serial-order.bin	desktop	decoder=created	2511800615	cases=1 nameless=1	written by hand from the IBus format (8c.Wire.test): the serial of the call with its bytes turned round
+desktop-context-zero-first.bin	desktop	decoder=created	2835524448	cases=1 nameless=1	written by hand from the IBus format (8c.Wire.test): a context number with a zero in front
