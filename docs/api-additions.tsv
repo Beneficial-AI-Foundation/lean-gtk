@@ -13799,3 +13799,10 @@ LeanGtk.Spec.Stability.WaylandInputReaders	LeanGtk.Spec.seat_state_checked
 LeanGtk.Spec.Stability.WaylandInputReaders	LeanGtk.Spec.wayland_keymap_accepted
 LeanGtk.Spec.Stability.WaylandInputReaders	LeanGtk.Spec.wayland_keymap_checked
 LeanGtk.Spec.Stability.WaylandInputReaders	LeanGtk.Spec.wayland_keymap_framed
+LeanGtk.Proofs.Stability.WaylandInputReaders	LeanGtk.Proofs.seat_event_checked
+LeanGtk.Proofs.Stability.WaylandInputReaders	LeanGtk.Proofs.seat_event_delivered
+LeanGtk.Proofs.Stability.WaylandInputReaders	LeanGtk.Proofs.seat_frame_passed
+LeanGtk.Proofs.Stability.WaylandInputReaders	LeanGtk.Proofs.seat_state_checked
+LeanGtk.Proofs.Stability.WaylandInputReaders	LeanGtk.Proofs.wayland_keymap_accepted
+LeanGtk.Proofs.Stability.WaylandInputReaders	LeanGtk.Proofs.wayland_keymap_checked
+LeanGtk.Proofs.Stability.WaylandInputReaders	LeanGtk.Proofs.wayland_keymap_framed
