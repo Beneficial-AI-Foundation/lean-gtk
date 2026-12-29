@@ -1290,4 +1290,62 @@ theorem State.native_submitted {submitted : State μ lim} {later : Context}
     rfl
   · exact ⟨rfl,rfl,addr,time,e,events,.inr app⟩
 
+
+/-! ## Serialized window admission -/
+
+/-- The reserved read address. No payload or callback is exposed.
+The staging host stores this authority separately from earlier writes. -/
+def State.readCandidate (s : State μ lim) : Option Candidate := do
+  let g ← s.slot
+  match g.delivery with
+  | .write .. => none
+  | _ => some g.candidate
+
+/-- Prepare a host-owned read slot after older commands have drained.
+This is an internal receipt, never the result of a program command.
+Only the scoped completion path may use its callback. -/
+def State.readSlot (s : State μ lim) (ctx : Context) (rt : Runtime.State σ μ lim) :
+    Option (Commands.Receipt μ ε) := do
+  let g ← s.slot
+  guard (s.cursor == 0 && s.check (ctx.live rt) rt.dispatchHost.route g.candidate)
+  match g.delivery with
+  | .application recipient => some ⟨.announce "",.clipboardRead recipient.receive⟩
+  | .field q => some (.paste q.ticket)
+  | .write .. => none
+
+/-- A queued read can be released only at its original live destination,
+before consumption and while the original authorization still holds. -/
+theorem Run.readSlot (run : Run μ lim s log) {r : Commands.Receipt μ ε}
+    (made : s.readSlot ctx rt = some r) :
+    ∃ c, s.readCandidate = some c ∧ s.position c.serial = some 0 ∧
+      s.check (ctx.live rt) rt.dispatchHost.route c = true ∧
+      ((∃ q : Route.Pasting, c.operation = .field q ∧ r = .paste q.ticket) ∨
+       ∃ recipient, s.registered recipient ∧ c.target = recipient.target ∧
+         c.operation = .application recipient.id ∧
+         r = ⟨.announce "",.clipboardRead recipient.receive⟩) := by
+  simp [State.readSlot,Option.bind_eq_some_iff,guard] at made
+  obtain ⟨g,slot,⟨zero,check⟩,result⟩ := made
+  refine ⟨g.candidate,?_,(position_of slot).trans (by rw [zero]),check,?_⟩
+  · split at result <;> simp_all [State.readCandidate]
+  · have registered := run.ordered.callback g slot
+    split at result <;> try contradiction
+    · rename_i recipient delivery
+      cases result
+      rw [delivery] at registered
+      exact .inr ⟨recipient,registered.1,registered.2,by simp [Grant.candidate,delivery,Delivery.operation],rfl⟩
+    · rename_i q delivery
+      cases result
+      exact .inl ⟨q,by simp [Grant.candidate,delivery,Delivery.operation],rfl⟩
+
+/-- Retire the exact deferred serial without leaving a reservation that
+could block the next live gesture. -/
+theorem State.retireRead (held : s.readCandidate = some c) :
+    (s.refuse c.serial).readCandidate = none := by
+  simp only [State.readCandidate,bind,Option.bind_eq_some_iff] at held
+  obtain ⟨g,slot,found⟩ := held
+  split at found <;> cases found
+  all_goals
+    rw [State.refuse,position_of slot]
+    rfl
+
 end LeanGtk.Clipboard.Permissions

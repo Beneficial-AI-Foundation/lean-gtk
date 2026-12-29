@@ -1,3 +1,4 @@
+import LeanGtk.App.ClipboardPermissions
 import LeanGtk.App.Restricted
 import LeanGtk.App.Clipboard
 import LeanGtk.A11y.Actions
@@ -4635,4 +4636,317 @@ theorem resume_serialization (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ 
     all_goals rfl
 
 end History
+
+namespace Restricted.Scoped
+open Clipboard.Permissions
+
+/-! ## Staging reads in serialized windows
+
+The earlier class-only session is the compatibility path. Here commands
+and the ordinary paste queue have neither read class. One private read
+reservation can wait for older commands, including serialized writes.
+Only the host can promote the reservation to the machine slot.
+-/
+
+/-- A policy for ordinary command issue, never for checking the host's
+own scoped grants. Filtering also removes duplicate read declarations. -/
+def commands (cfg : Profile) : Profile :=
+  let policy : Capability.Policy := ⟨cfg.policy.grants.filter fun cap =>
+    cap != .clipboardRead && cap != .fieldPaste⟩
+  ⟨policy,List.mem_filter.mpr ⟨cfg.display,rfl⟩,List.mem_filter.mpr ⟨cfg.scheduling,rfl⟩,
+    List.mem_filter.mpr ⟨cfg.shutdown,rfl⟩⟩
+
+/-- No application command can borrow either read class from the host. -/
+theorem commands_granted (cfg : Profile) (cap : Capability) :
+    cap ∈ (commands cfg).policy.grants ↔
+      cap ∈ cfg.policy.grants ∧ cap ≠ .clipboardRead ∧ cap ≠ .fieldPaste := by
+  simp [commands]
+
+/-- The host chooses a fixed endpoint and optional application callback.
+A missing registration or an omitted mode never enables app reads. -/
+structure Config (μ : Type) where
+  reads : Reads := .deny
+  endpoint : Nat := 0
+  recipient : Option (Recipient μ) := none
+
+/-- The serialized runtime and its private read authority. There is no
+public constructor taking a machine, pending ticket or activation. -/
+structure Session (profile : Profile) (σ μ ε ρ : Type) (lim : Limits) where
+  private mk ::
+  machine : Machine σ μ ε ρ lim
+  private config : Config μ
+  private authority : Clipboard.Permissions.State μ lim
+
+variable {cfg : Profile}
+
+/-- Current read identity for the adapter. The reservation may still be
+behind an earlier command and is not itself permission to perform I/O. -/
+def Session.reserved (s : Session cfg σ μ ε ρ lim) : Option Candidate := s.authority.readCandidate
+
+/-- The address and class ceiling come from the actual machine and fixed
+host profile. The owner includes the window lifetime. -/
+def Session.context (s : Session cfg σ μ ε ρ lim) (o : Owner) (now : Instant) : Context :=
+  Context.restricted cfg s.config.reads s.machine.state.roster
+    ⟨o,.clipboard,s.config.endpoint⟩ now
+
+/-- Launch with ordinary serialization and both unscoped read classes
+removed, even when the caller opts in to the host's read gestures. -/
+def start (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim)
+    (config : Config μ := {}) (mode : Runtime.Mode μ := .ordinary) :
+    Result (Session cfg σ μ ε ρ lim × Output μ ε) := do
+  let (session,first) ← Restricted.start (commands cfg) p rc mode true
+  return (⟨session.machine,config,.initial config.recipient⟩,first)
+
+private def withoutReads (incoming : Host.Output μ lim) : Host.Output μ lim :=
+  {incoming with clips := incoming.clips.filter fun
+    | .read _ => false
+    | .write .. => true}
+
+/-- A competing or denied field read cannot steal the previous ticket.
+Other validated input, including passive handlers, remains in the budget. -/
+private def suppress (rt : Runtime.State σ μ lim) (incoming : Host.Output μ lim) :
+    Host.Output μ lim :=
+  {withoutReads incoming with state.route.pasting := rt.dispatchHost.route.pasting}
+
+private def route (s : Session cfg σ μ ε ρ lim) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (o : Owner) (w : WindowState μ lim) (raw : RawEvent) :
+    Session cfg σ μ ε ρ lim × Output μ ε :=
+  let rt := m.single w
+  let (incoming,reservation) :=
+    s.authority.receiveNative (s.context o rt.host.clock.now) p rt raw
+  let denied := reservation.isNone && !incoming.reads.isEmpty
+  let competing := reservation.isNone && s.reserved.isSome && rt.dispatchHost.route.liveField.isNone &&
+    s.config.reads == .application && incoming.events.any (pastePress · false)
+  let input := if denied then suppress rt incoming else withoutReads incoming
+  let (machine,out) := drainInput mode p m o (.native raw) w input
+  let out := if denied then refuse out o .fieldPaste
+    else if competing then refuse out o .clipboardRead else out
+  ({s with machine,authority := s.authority.after reservation},out)
+
+/-- Serve just the admitted input head. Preserve restricted cut handling
+and use the installed route for all other native input. -/
+def stageInput (s : Session cfg σ μ ε ρ lim) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    Session cfg σ μ ε ρ lim × Output μ ε :=
+  let ordinary := fun _ : Unit =>
+    let (machine,out) := Restricted.stage (commands cfg) mode p s.machine
+    ({s with machine},out)
+  match s.machine.todo with
+  | (o,.native raw) :: tail =>
+    match s.machine.state.windows[o]? with
+    | none => ordinary ()
+    | some w =>
+      if (deniedCut? (ρ := ρ) (commands cfg) (s.machine.single w) (.native raw)).isSome then
+        ordinary ()
+      else route s p mode {s.machine with todo := tail} o w raw
+  | _ => ordinary ()
+
+
+private def installed (m : Machine σ μ ε ρ lim) : Bool :=
+  match m.clipboard with
+  | some (_,{request := .clipboardRead _,..}) | some (_,{request := .fieldPaste _,..}) => true
+  | _ => false
+
+private def forget (m : Machine σ μ ε ρ lim) (c : Candidate) : Machine σ μ ε ρ lim :=
+  match c.operation,m.state.windows[c.target.window]? with
+  | .field q,some w =>
+    if w.host.route.pasting == some q then
+      let next := {w with host.route := w.host.route.answered}
+      {m with state.windows := m.state.windows.insert c.target.window next}
+    else m
+  | _,_ => m
+
+private def cancel (s : Session cfg σ μ ε ρ lim) (c : Candidate) (out : Output μ ε) :
+    Session cfg σ μ ε ρ lim × Output μ ε :=
+  let cap := match c.operation with
+    | .field _ => Capability.fieldPaste
+    | _ => Capability.clipboardRead
+  ({s with machine := forget s.machine c,authority := s.authority.refuse c.serial},
+    refuse out c.target.window cap)
+
+/-- The publication and command barrier. A pending grant can never jump
+over an in-flight write or the exact unissued command suffix. -/
+def Session.blocked (s : Session cfg σ μ ε ρ lim) : Bool :=
+  s.machine.busy || !s.machine.waiting.isEmpty || s.machine.clipboard.isSome
+
+private def available (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
+    Option (Commands.Receipt μ ε) := do
+  let o := c.target.window
+  let w ← s.machine.state.windows[o]?
+  guard (!s.machine.state.stopping && !w.closing && !w.closed)
+  let ctx := s.context o s.machine.state.global.clock.now
+  s.authority.readSlot ctx (s.machine.single w)
+
+/-- Recheck the pending read after publication, on every stalled budget
+and before placing it in the actual serialized slot. Expiry, focus loss
+or owner turnover cancels the precise ticket. An installed read awaits
+the transport's own terminal event or cancellation. -/
+def promote (s : Session cfg σ μ ε ρ lim) (out : Output μ ε) :
+    Session cfg σ μ ε ρ lim × Output μ ε :=
+  if installed s.machine then (s,out) else
+  match s.reserved with
+  | none => (s,out)
+  | some c =>
+    match available s c with
+    | none => cancel s c out
+    | some r =>
+      if s.blocked then (s,out)
+      else ({s with machine.clipboard := some (c.target.window,r)},out)
+
+/-- Continue the same restricted command and publication budget. No
+checked read is made visible in the application's ordinary output. -/
+def resume (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim)
+    (mode : Runtime.Mode μ := .ordinary) : Session cfg σ μ ε ρ lim × Output μ ε :=
+  let (staged,portion) := stageInput s p mode
+  let policy := (commands cfg).policy
+  let (m,out) := advanceWith (checkedFlush policy) p mode (staged.machine,portion)
+  let (machine,out) := checkedAsk policy m out
+  promote {staged with machine} (release (commands cfg) out)
+
+/-- Admit one scoped input. A wire reply is never an external pasted
+input. The host must finish against the occupied transfer by ID. -/
+def step (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (input : Input μ ρ)
+    (mode : Runtime.Mode μ := .ordinary) : Result (Session cfg σ μ ε ρ lim × Output μ ε) := do
+  if pasteDenied (commands cfg) input then throw (reason .fieldPaste)
+  if s.machine.busy then throw (.invalidArgument "resume the pending window input first")
+  let (m,errors) ← accept s.machine input
+  let (next,out) := resume p {s with machine := m} mode
+  return (next,{out with errors := errors.toArray ++ out.errors})
+
+/-- The sole direct paste entry is closed even to a profile that grants
+the host's field gesture. -/
+theorem direct_denied (p : Program σ μ ε ρ) (s : Session cfg σ μ ε ρ lim) (o : Owner)
+    (ticket : Nat) (text : String) (mode : Runtime.Mode μ) :
+    step p s (.pasted o ticket text) mode = .error (reason .fieldPaste) := by
+  simp [step,pasteDenied,commands_granted,throw,throwThe,MonadExceptOf.throw,bind,Except.bind]
+
+/-- A failed current check can retire a waiting ticket, but it may not
+take away any command, transfer or pending input. -/
+private theorem forget_same (m : Machine σ μ ε ρ lim) (c : Candidate) :
+    (forget m c).waiting = m.waiting ∧ (forget m c).clipboard = m.clipboard ∧
+    (forget m c).todo = m.todo := by
+  unfold forget
+  repeat' split
+  all_goals exact ⟨rfl,rfl,rfl⟩
+
+/-- Backpressure cannot reorder or replace any earlier command. -/
+theorem promote_blocked {s : Session cfg σ μ ε ρ lim} (blocked : s.blocked = true)
+    (out : Output μ ε) :
+    let m := (promote s out).1.machine
+    m.waiting = s.machine.waiting ∧ m.clipboard = s.machine.clipboard ∧ m.todo = s.machine.todo := by
+  unfold promote
+  simp only [blocked,↓reduceIte]
+  repeat' split
+  all_goals first | exact ⟨rfl,rfl,rfl⟩ | exact forget_same _ _
+
+
+/-- The private authority follows the initialized grant protocol. -/
+def Session.History (s : Session cfg σ μ ε ρ lim) : Prop :=
+  ∃ log, Clipboard.Permissions.Run μ lim s.authority log
+
+variable {s next : Session cfg σ μ ε ρ lim} {out : Output μ ε}
+
+/-- Every scoped start begins without read authority, with serialization
+enabled and the entire original restricted startup on the narrower policy. -/
+theorem start_history {p : Program σ μ ε ρ} {rc : Runtime.Config μ lim} {config : Config μ}
+    {mode : Runtime.Mode μ} (ok : start cfg p rc config mode = .ok (s,out)) :
+    s.History ∧ s.reserved = none ∧ ∃ session,
+      Restricted.start (commands cfg) p rc mode true = .ok (session,out) ∧
+      s.machine = session.machine := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨⟨[],.initial _⟩,rfl,_,by assumption,rfl⟩
+
+private theorem route_history (h : s.History) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (o : Owner) (w : WindowState μ lim) (raw : RawEvent) :
+    (route s p mode m o w raw).1.History := by
+  obtain ⟨log,run⟩ := h
+  exact ⟨log,run.receiveNative (s.context o (m.single w).host.clock.now) p (m.single w) raw⟩
+
+/-- Each consumed input keeps the initialized authority trace. -/
+theorem stage_history (h : s.History) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    (stageInput s p mode).1.History := by
+  unfold stageInput
+  repeat' split
+  all_goals first | exact h | exact route_history h _ _ _ _ _ _
+
+private theorem promote_history (h : s.History) (out : Output μ ε) :
+    (promote s out).1.History := by
+  unfold promote
+  repeat' split
+  all_goals first | exact h | skip
+  rename_i c found _ no
+  obtain ⟨log,run⟩ := h
+  exact ⟨log,run.refuse c.serial⟩
+
+/-- Continuations preserve the checked read history through publication
+and both command flushes. -/
+theorem resume_history (h : s.History) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) :
+    (resume p s mode).1.History := by
+  unfold resume
+  dsimp only
+  apply promote_history
+  exact stage_history h p mode
+
+/-- No admitted external input can inject a grant. -/
+theorem step_history {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {input : Input μ ρ}
+    (h : s.History) (ok : step p s input mode = .ok (next,out)) : next.History := by
+  simp only [step,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i m got
+  cases ok
+  exact resume_history (s := {s with machine := m.1}) h p mode
+
+
+/-- When the barrier actually fills an empty machine slot, identify the
+exact unconsumed grant and its live recipient. A command callback can
+never be substituted for the registered application recipient. -/
+theorem promoted {o : Owner} {r : Commands.Receipt μ ε} (h : s.History)
+    (free : s.machine.clipboard = none) (placed : (promote s out).1.machine.clipboard = some (o,r)) :
+    s.blocked = false ∧ ∃ c w, s.reserved = some c ∧ c.target.window = o ∧
+      s.machine.state.windows[o]? = some w ∧
+      s.authority.position c.serial = some 0 ∧
+      s.authority.check ((s.context o s.machine.state.global.clock.now).live (s.machine.single w))
+        (s.machine.single w).dispatchHost.route c = true ∧
+      ((∃ q : Route.Pasting, c.operation = .field q ∧ r = .paste q.ticket) ∨
+       ∃ recipient, s.authority.registered recipient ∧ c.target = recipient.target ∧
+         c.operation = .application recipient.id ∧
+         r = ⟨.announce "",.clipboardRead recipient.receive⟩) := by
+  simp only [promote,installed,free] at placed
+  split at placed
+  · contradiction
+  split at placed
+  · simp [free] at placed
+  rename_i c held
+  split at placed
+  · simp [cancel,(forget_same ..).2.1,free] at placed
+  rename_i receipt ready
+  split at placed
+  · simp [free] at placed
+  rename_i clear
+  cases placed
+  obtain ⟨log,run⟩ := h
+  simp only [available,bind,Option.bind_eq_some_iff] at ready
+  obtain ⟨w,found,_,_,slot⟩ := ready
+  obtain ⟨actual,candidate,pos,check,kind⟩ := run.readSlot slot
+  have reserved : s.reserved = some actual := candidate
+  cases Option.some.inj (held.symm.trans reserved)
+  exact ⟨by simpa using clear,c,w,held,rfl,found,pos,check,kind⟩
+
+/-- Before installation every barrier rechecks the current reservation,
+even while older commands prevent handoff. If no checked receipt remains,
+there is no deferred authority left. The refusal is fixed and payload-free. -/
+theorem promote_retired {c : Candidate} (held : s.reserved = some c)
+    (pending : installed s.machine = false) (unavailable : available s c = none)
+    (out : Output μ ε) :
+    let result := promote s out
+    result.1.reserved = none ∧ result.1.machine.clipboard = s.machine.clipboard ∧
+    result.1.machine.waiting = s.machine.waiting ∧
+    result.2 = refuse out c.target.window (match c.operation with
+      | .field _ => .fieldPaste
+      | _ => .clipboardRead) := by
+  simp only [promote,pending,Bool.false_eq_true,↓reduceIte,held,unavailable]
+  exact ⟨Clipboard.Permissions.State.retireRead held,(forget_same ..).2.1,(forget_same ..).1,rfl⟩
+
+end Restricted.Scoped
 end LeanGtk.Windows
