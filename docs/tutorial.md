@@ -113,9 +113,13 @@ def view (_ : Unit) : View (Update Unit) :=
 def main : IO UInt32 := do
   let fonts ← Driver.startupFonts none
   let stats ← Driver.Mac.run (App.simple () view "Notebook")
-    {backend := {fonts}, size := ⟨420,480⟩}
+    {backend := {fonts}, size := ⟨420,480⟩} (services := {pasteboard := true})
   IO.Process.exit stats.code.toUInt8
 ```
+
+`services` says what the driver may do for the program besides the window. Nothing in it is on by itself.
+`pasteboard` opens the clipboard, which copy, cut and paste need in the text fields of the later steps. The
+other settings are in [`Mac.Service.Config`](api/driver.md#macserviceconfig).
 
 AppKit wants to own the main thread, so `lake build` cannot link this program. A script does it.
 It needs Apple's command line tools. Run it from the `lean-gtk` folder:
@@ -285,8 +289,8 @@ def program : Program Model Msg Empty Unit where
 
 * `⟨m.draft, .edit⟩` is a binding written out: the current text, and the message to send for a
   new one.
-* Copy, cut, paste and undo work in the field without any code. A pasted text reaches the program like a typed one, through
-  `.edit`.
+* Copy, cut, paste and undo work in the field without any code. Only on macOS does `main` have to open the clipboard, as
+  [the one of step 1](#on-macos) does. A pasted text reaches the program like a typed one, through `.edit`.
 * `ForEach` makes a row for every entry. Its second argument gives each entry a key. The key
   tells the library which row is which when the list changes, so it must be different for every
   entry. That is why the state counts with `next`.

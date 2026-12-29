@@ -18,8 +18,9 @@ def SecureAt {μ : Type} {lim : Limits} (s : Sample μ lim) (o : Lifecycle.Owner
 H-8. Every permitted press has a nonempty, uninterrupted suffix of observations
 starting at least the secure delay before the press. The same owner, with its
 birth frame, is topmost, visible and enabled under the pointer at every such
-observation and at the press itself. Traces sample all pointer, lifecycle and
-presentation changes. -/
+observation and at the press itself. This holds for any list of observations.
+That the running program makes one at every change of the pointer, the windows
+and the picture is not part of this statement. -/
 def secure_press : Prop :=
   ∀ (μ : Type) lim (xs : List (Sample μ lim)) (ctx : Grab.Context μ lim) time target p,
     permit (run xs) ctx time target p →

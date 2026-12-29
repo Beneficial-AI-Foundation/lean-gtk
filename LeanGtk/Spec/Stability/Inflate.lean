@@ -20,9 +20,9 @@ open LeanGtk LeanGtk.Inflate
 
 /-- PRIMARY SPEC
 Decompression has a size bound chosen by the caller: whatever bytes it is given, a successful
-zlib or raw DEFLATE decode returns at most `limit` bytes. A stream that would expand further
-(a decompression bomb) is refused with a limit error before the extra bytes are allocated
-(S-7). -/
+zlib or raw DEFLATE decode returns at most `limit` bytes (S-7). That a stream which would expand
+further (a decompression bomb) gives a limit error is not part of this statement; the suite
+`Graphics.Inflate` tests it. -/
 def inflate_output_bounded : Prop :=
   ∀ (kind : LimitKind) (limit cap : Nat) (input out : ByteArray),
     (zlibDecode kind limit input cap = .ok out → out.size ≤ limit) ∧
