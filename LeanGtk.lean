@@ -239,6 +239,9 @@ import LeanGtk.Backend.Wayland.Wire.ArgumentsWork
 import LeanGtk.Backend.X11.Segments
 import LeanGtk.Spec.Stability.DisplayBounds
 import LeanGtk.Proofs.Stability.DisplayBounds
+import LeanGtk.Backend.X11.NativeRequest
+import LeanGtk.Spec.Security.NativeRequests
+import LeanGtk.Proofs.Security.NativeRequests
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

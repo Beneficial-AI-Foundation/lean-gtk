@@ -2,7 +2,7 @@ import LeanGtk.Spec.Security.NativeRequests
 
 /-! # The first native resources of an X11 launch: proofs (Plan.md §4.11 C-0, review/PLAN.md §9b) -/
 
-namespace LeanGtk
+namespace LeanGtk.Proofs
 open X11 X11.Native Spec.NativeRequests
 
 private theorem display_iff {grant : Native.Grant} {n : Nat} :
@@ -151,4 +151,4 @@ theorem native_request_witness : Spec.native_request_witness := by
     rw [display_zero]
     rfl
 
-end LeanGtk
+end LeanGtk.Proofs
