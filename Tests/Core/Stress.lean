@@ -10,7 +10,9 @@ import LeanGtk.Text.Buffer
 import LeanGtk.Text.Search
 import LeanGtk.Text.Unicode.Utf8
 import LeanGtk.View.Builder
+import LeanGtk.View.Environment
 import LeanGtk.View.Stateful
+import LeanGtk.Widgets.Disclosure
 import LeanGtk.Widgets.Divider
 import Tests.Kit.Suite
 
@@ -273,7 +275,23 @@ private def nesting : List Case := [
     refused .ordinary (own (.clip ((List.range n).foldl (fun c _ => .both c (.rect ⟨0,0,9,9⟩))
       (.rect ⟨0,0,9,9⟩)) (.container [])))⟩]
 
-private def cases : List Case := pixels ++ bytes ++ glyphs ++ children ++ nesting
+/-- An outline with `n` entries inside each other. -/
+private def nestedOutline (n : Nat) : OutlineNode Nat :=
+  (List.range (n - 1)).foldl (fun below i => {value := i + 1, children := #[below]}) {value := 0}
+
+-- What an application calls on its own description, before anything has checked the levels.
+private def unchecked : List Case := [
+  ⟨"unchecked levels, mapped messages",100000,1000000,fun n => do
+    let mapped := View.map (· + 1) (.emit (tower n))
+    return mapped.nodes.size == 1 && (← refused .ordinary mapped) &&
+      (← refused .localState (View.withLocalState (.emit (tower n))))⟩,
+  ⟨"unchecked levels, environments",100000,1000000,fun n =>
+    return ((tower n).propagate.locate [0,0,0]).isSome⟩,
+  ⟨"unchecked levels, outline",20000,1000000,fun n =>
+    let rows := OutlineGroup.rows (μ := Nat) #[nestedOutline n] id toString (fun _ => ⟨true,fun _ => 0⟩) id
+    return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
+
+private def cases : List Case := pixels ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do

@@ -73,6 +73,35 @@ theorem mapMessages_eq (f : μ → ν) (n : Node μ) :
   rw [mapMessages]
   simp
 
+/-- `mapMessages` with its unfinished nodes on the heap. An application maps a view before anything has checked
+its levels, so the levels must not use stack. -/
+def mapWalk (f : μ → ν) (n : Node μ) : Node ν :=
+  Walk.run walkShape (fun n children => { n with handlers := n.handlers.mapMessages f, children }) n
+
+/-- Compiled code maps a view of any depth in constant stack. -/
+@[csimp] theorem mapMessages_eq_mapWalk : @mapMessages = @mapWalk := by
+  funext μ ν f n
+  rw [mapWalk,Walk.run_eq]
+  induction n using Walk.Shape.induct walkShape with
+  | step n ih =>
+    rw [mapMessages_eq,Walk.fold_eq,← Array.map_congr_left ih]
+    rfl
+
+/-- Mapping keeps the levels and the nodes. -/
+theorem mapMessages_shape (f : μ → ν) (n : Node μ) :
+    Nested.depth (n.mapMessages f) = Nested.depth n ∧ Nested.nodes (n.mapMessages f) = Nested.nodes n := by
+  have kids (n : Node μ) : Nested.kids (n.mapMessages f) = (Nested.kids n).map (mapMessages f) := by
+    rw [mapMessages_eq]
+    exact Array.toList_map ..
+  induction n using Nested.induct with | step n ih =>
+  exact ⟨Nested.depth_congr (by rw [kids,List.map_map]; exact List.map_congr_left fun c mem => (ih c mem).1),
+    Nested.nodes_congr (by rw [kids,List.map_map]; exact List.map_congr_left fun c mem => (ih c mem).2)⟩
+
+/-- So the check of the limits says the same before and after. -/
+theorem mapMessages_validate (f : μ → ν) (lim : Limits) (n : Node μ) :
+    (n.mapMessages f).validate lim = n.validate lim :=
+  validate_map (mapMessages f) (fun n => by rw [mapMessages_eq]; exact ⟨rfl,rfl⟩) lim n
+
 /-- Identity leaves the full node tree unchanged. -/
 @[simp] theorem mapMessages_id (n : Node μ) : n.mapMessages id = n := by
   have hc : n.children.map (mapMessages id) = n.children.map id := by

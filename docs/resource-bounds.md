@@ -90,7 +90,7 @@ byte batches from the logical receipts delivered to the host.
 
 | Owner and source | Admission and unit | Drain, suffix and failure | Coverage and remaining work |
 |---|---|---|---|
-| View, `View/{Basic,Builder,Memo,Stateful}`, `Tree/Node.check` | Node arrays built before validation. Check H levels, N nodes and K children. Stateful body evaluated during expansion | Reject invalid build, prior frame may survive. Memo entry holds key and all nodes until replacement | `deep_tree_refused`, `accepted_tree_depth`. **Open** what an application builds and maps before validation, 7c.rec.view |
+| View, `View/{Basic,Builder,Memo,Stateful}`, `Tree/Node.check` | Node arrays built before validation. Check H levels, N nodes and K children. Stateful body evaluated during expansion | Reject invalid build, prior frame may survive. Memo entry holds key and all nodes until replacement | `deep_tree_refused`, `accepted_tree_depth`. Before validation: `mapped_view_refused`, `unchecked_walks`, `outline_rows_bounded` |
 | Reuse, `Tree/{Retained,Reconcile,Keyed,Lifecycle,ControlState}`, `Tree/Fast/{Arena,Columns,Moves,Reconcile,Spans}` | Retained nodes, IDs, parent paths, local state, editors, callback maps, old-child indices, warnings and moves. Input trees exist before matching | Replace at successful publication, transfer reused state, remove retired owners. Prior state can remain on failure | `reconcile_steps` counts work. `reconcile_depth` bounds the levels. Open path copying, node payloads and old/new overlap |
 | Layout, `Tree/Env`, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Grid,Snap}`, `Layout/Fast/{Boundaries,Session}` | H/N/K checks in ToLayout preparation. Environment bindings, measured nodes, proposals, boxes, grid tracks, cached hits and diagnostics cost separately | Recompute or reuse subtree, reject invalid input, preserve previous publication on failure | `layout_linear` counts operations under its model. Open grid, closure and diagnostic bytes, 7c.Layout |
 | Layout cache and scratch, `Layout/Fast/Cache.Bounded.access`, `Scratch` | Capacity in complete passes. Pool ≤ N peak slots retained, temporary pass built first | Hit leaves cache unchanged, evict oldest on miss, discard excessive buffers, reset on environment change | Structure bounds. Open byte cost per proposal and simultaneous scratch |
@@ -118,7 +118,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | Follow-up and traversal sites | Measure, admission and retained work | Current evidence and next check |
 |---|---|---|
 | 7c, `Tree/Node.validate`, `View/Stateful.visit` | Root level 1. Check H/N/K at current node, accumulate used count across siblings. Stateful expansion uses remaining depth | `deep_tree_refused`, `reconcile_depth`, `accepted_tree_depth`, `accepted_tree_depth_hosts`. See [levels of every tree](#levels-of-every-tree-7c) |
-| 7c.rec.view, `Widgets/Disclosure.visit`, `View/Map`, `Tree/Env`, `Core/Fold` | Outline height, raw mapped nodes, inherited bindings, builder iteration count. These can run before validation | Open pre-validation recursion. Bound inputs or use explicit stacks with checked growth |
+| 7c.rec.view, `Widgets/Disclosure.visit`, `View/Map`, `Tree/Env`, `Core/Fold` | Outline height, raw mapped nodes, inherited bindings, builder iteration count. These can run before validation | `unchecked_walks`, `mapped_view_refused`, `outline_rows_bounded`, `builder_loops`. The answer for each site is in [Recursion outside the checked trees](#recursion-outside-the-checked-trees-7crec) |
 | 7c.Reconcile, `Tree/Reconcile.atPath`, `withResolver`, `Tree/{Keyed,KeyedCounted,Retained,Lifecycle}` and fast equivalents | Recurse along new tree, match old children, gather callbacks, retain paths and duplicate reports | `reconcile_linear` excludes nested mixed-key reuse. `reconcile_steps` allows a factor of two per mixed block. `reconcile_depth` bounds the levels. A keyed and a positional child can select the same old child. Count table operations separately from hash/key byte work |
 | 7c.Layout, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Check,Mirror,Snap,DebugPaint}`, `Layout/Fast/Scratch` | Source height, prepared layout, boxes and snapped children, sibling folds and grid row/column counts. Preparation checks H/N/K at entry | `layout_depth`. See [levels of every tree](#levels-of-every-tree-7c). `layout_linear` is a step model. Fast paths are compared with the plain ones by tests |
 | 7c.rec.frame, `App/{Runtime,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation,PixelStore}`, `Tree/Fast/{Paint,PaintFrame}` | Snapshot walks, interpolated and outgoing trees, per-node tracks and pixel lists. Bound both previous and next tree and synthetic wrappers | Open independent depth checks for retained transition sources, fallback and rejected updates |
@@ -365,12 +365,11 @@ application can return a list of any depth. The check stops one level beyond the
 `accepted_tree_depth` covers every initialized run of one window and of a set of windows. The tree that the next
 view is compared with is `State.tree`. It is covered for one window. For a set of windows the statement is about
 the two trees that the router and the session hold. The functions `reconcile`, `build` and `Reconcile.atPath` are
-public and check nothing. They are for validated input.
+public and check nothing. They are for validated input, and their docstrings say so. `reconcileChecked` checks.
 
 Measured with a stack of 1 MiB (`lake exe tests --stress-probe`, cases "levels"): views, local states, drawings
-and clips with 1 000 000 levels are refused without a crash. **Not covered** is what an application does with its
-own description first. `View.map` on 5000 levels works with 1 MiB and overflows the stack with 10 000. With the
-ordinary stack of 1 GiB 1 000 000 levels work. That is row 7c.rec.view.
+and clips with 1 000 000 levels are refused without a crash. What an application does with its own description
+before the check is in the next section but one.
 
 ### Work of a hit test (7c.hit, 7c.work)
 
@@ -392,3 +391,33 @@ nodes with a factor of 130 for the default limits.
 children with a key beside children without one. In a mixed block two new children can take the same old child, so
 the part of the old window doubles with each such block on a path (`reconcile_steps`). `event.hitwork` has an
 example that exceeds the linear bound. No general linear bound is claimed.
+
+## Recursion outside the checked trees (7c.rec)
+
+Whether a call is a tail call is decided by the compiler, not by the source. `deepCalls%`
+(`Tests/Kit/DeepCalls.lean`) reads the compiled declarations of whole module trees and lists each function that
+calls itself, directly or through others, where the call is not its last action. The suite `core.recursion`
+compares the result with a list in which each function has a reason. A new function of this kind makes it fail.
+The reader sees what the compiler made. It does not see loops inside precompiled functions of Lean's library.
+
+### Before the check of a view (7c.rec.view)
+
+| Site | Stack | Statement |
+|---|---|---|
+| `Node.mapMessages`, `View.map` | Constant. Compiled code runs `mapWalk`, with the unfinished nodes in a list | `unchecked_walks`, `mapped_view_refused` |
+| `Node.propagate`, `Retained.propagate` | Constant, `propagateWalk`. `Retained.propagate` first runs `Retained.shape`, see below | `unchecked_walks` |
+| `OutlineGroup.visit`, `OutlineGroup.rows` | Constant, `rowsWalk`. At most one row for each entry, so the depth of an outline never becomes the depth of a window | `unchecked_walks`, `outline_rows_bounded` |
+| `for` in a view builder, over a list, an array or a range | Constant for the loop | `builder_loops` |
+| `LocalState.visit` | One level for each level of the expanded view, checked before the body of a state runs | `reconcile_depth` |
+| `Core/Fold` | Constant, `Fold.sum` and `Fold.weigh` are the loops that replace `List.sum` and its like | |
+| `build`, `Retained.buildAt`, `Reconcile.atPath`, `reconcile`, `Retained.shape` | One call for each level, unchecked. They need a view that `Node.validate` accepted | `accepted_tree_depth` |
+| `Node.overridesAt` | One call for each step of a path. In statements only | |
+
+A mapped view beyond the limits is refused with the same typed error as the view itself.
+
+**Exception: loops of Lean's library in a builder.** `List.foldlM` and `Nat.forM` in a view builder are functions of
+the library and not tail calls there. With a stack of 1 MiB they work for 20 000 rounds and overflow at 100 000.
+`for`, `forM` and `mapM` over lists and arrays, `while` and `ForEach` work for 1 000 000. Use `for`.
+
+**Open: the depth of a key.** A key is a `Value`, and a `Value` can contain others. `Node.check` counts the levels of
+the view but not those of its keys. Comparing two different keys with 100 000 levels overflows a stack of 1 MiB.

@@ -61,7 +61,8 @@ decreasing_by
   simp at h ⊢
   omega
 
-/-- Resolve a whole window, with the root at index zero. -/
+/-- Resolve a whole window, with the root at index zero. The tree must have passed `Node.validate`, as for
+`reconcile`. -/
 def withResolver (resolve : Resolver μ) (old : Option (Retained μ)) (v : Node μ) : Retained μ :=
   atPath resolve old v (IdPath.root.child 0 v.key)
 
@@ -140,7 +141,8 @@ decreasing_by
 
 end Reconcile
 
-/-- Reconcile a previously validated node tree with the current window. -/
+/-- Reconcile a node tree with the current window. The tree must have passed `Node.validate`: this checks no limit
+and uses stack for each level. `reconcileChecked` checks first. -/
 def reconcile (old : Option (Retained μ)) (v : Node μ) : Retained μ :=
   Reconcile.withResolver Reconcile.positional old v
 

@@ -1,4 +1,5 @@
 import LeanGtk.Core.Depth
+import LeanGtk.Core.Walk
 import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Text.Navigate
 import LeanGtk.Core.FileDrop
@@ -506,6 +507,44 @@ theorem cut_depth (n : Node μ) (keep : Nat) : Nested.depth (n.cut keep) ≤ kee
     refine Nested.depth_le.mpr fun c mem => ?_
     obtain ⟨d,_,rfl⟩ := Array.mem_map.mp (mem_kids.mp mem)
     exact ih d
+
+private theorem check_map {ν : Type} (g : Node μ → Node ν)
+    (same : ∀ n, (g n).props = n.props ∧ (g n).children = n.children.map g) (lim : Limits) (n : Node μ)
+    (level used : Nat) : check lim (g n) level used = check lim n level used := by
+  induction n using Nested.induct generalizing level used with | step n ih =>
+  rw [check,check]
+  have loop (used : Nat) :
+      forIn (m := Except Error) (g n).children.attach used (fun c a => do
+        let v ← check lim c.val (level+1) a
+        pure (.yield v)) =
+      forIn (m := Except Error) n.children.attach used (fun c a => do
+        let v ← check lim c.val (level+1) a
+        pure (.yield v)) := by
+    let f : Node ν → Nat → Result (ForInStep Nat) := fun c a => do
+      let v ← check lim c (level+1) a
+      pure (.yield v)
+    refine (Nested.loop_attach (g n).children f used).trans ?_
+    rw [(same n).2,Array.forIn_map]
+    refine (Nested.loop_attach n.children (fun c => f (g c)) used).symm.trans ?_
+    exact congrArg (forIn n.children.attach used) (funext fun c => funext fun a => by
+      simp only [f,ih c.val (mem_kids.mpr c.property) (level+1) a])
+  simp only [loop,(same n).1,show (g n).children.size = n.children.size by rw [(same n).2,Array.size_map]]
+
+/-- A change of a whole tree that keeps the properties and the shape does not change what the check says. -/
+theorem validate_map {ν : Type} (g : Node μ → Node ν)
+    (same : ∀ n, (g n).props = n.props ∧ (g n).children = n.children.map g) (lim : Limits) (n : Node μ) :
+    (g n).validate lim = n.validate lim := by
+  unfold validate
+  rw [check_map g same]
+
+/-- The children of a view, for a walk without recursion. -/
+def walkShape : Walk.Shape (Node μ) where
+  kids := Node.children
+  ends := ⟨sizeOf,fun n c h => by
+    have := Array.sizeOf_lt_of_mem h
+    cases n
+    simp at this ⊢
+    omega⟩
 
 end Node
 end LeanGtk
