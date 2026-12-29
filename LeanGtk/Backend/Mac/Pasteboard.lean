@@ -459,7 +459,8 @@ theorem decode_iff (lim : Limits) (b : ByteArray) (r : Reply) :
     have zero : ByteArray.empty.size = 0 := rfl
     rcases r with ⟨op,serial,outcome⟩
     rcases op with _ | _ | ⟨_ | _ | _⟩ <;> rcases outcome with payload | _ | _ <;>
-      simp only [Op.words,Outcome.status,Reply.payload,zero,reduceCtorEq,↓reduceIte] at t1 t2 t3 t4 t5 t6 t7 rest short room write alive <;>
+      simp only [Op.words,Outcome.status,Reply.payload,zero,reduceCtorEq,↓reduceIte]
+        at t1 t2 t3 t4 t5 t6 t7 rest short room write alive <;>
       first
       | (simp [decode,fits,t1,t2,t3,t4,t5,t6,t7,rest,short,room,finish,alive,bind,Except.bind,pure,
           Except.pure]; done)

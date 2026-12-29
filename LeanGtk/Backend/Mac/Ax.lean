@@ -467,7 +467,8 @@ private theorem finish {b : ByteArray} {q : Request} {u : Unit} (fits : check li
   exact ⟨whole,named.1,named.2,room.1,room.2,rest⟩
 
 private theorem place_record (revision handle : UInt64) (x y : Int32) (a : Action)
-    {k : UInt32} (bit : actionBit a.kind = k) (kind : a = .point ⟨⟨x.toInt⟩,⟨y.toInt⟩⟩ ∨ a = .wheel ⟨⟨x.toInt⟩,⟨y.toInt⟩⟩) :
+    {k : UInt32} (bit : actionBit a.kind = k)
+    (kind : a = .point ⟨⟨x.toInt⟩,⟨y.toInt⟩⟩ ∨ a = .wheel ⟨⟨x.toInt⟩,⟨y.toInt⟩⟩) :
     ((((word (word (((Writer.empty 24).u32le 0x3141414c).u32le k) revision) handle).i32le
       x).i32le y).bytes) = (⟨revision,handle,a⟩ : Request).record := by
   have ex := Int32.ofInt_toInt x

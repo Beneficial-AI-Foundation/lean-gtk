@@ -200,6 +200,7 @@ theorem discard_ok {u : Unit} (ok : (discard r.expectEnd : Result Unit) = .ok u)
   | error _ => rw [e] at ok; contradiction
   | ok p => exact expectEnd_ok e
 
+/-- With nothing left the end of a decoder succeeds. -/
 theorem discard_done (over : r.remaining = 0) : (discard r.expectEnd : Result Unit) = .ok () := by
   rw [expectEnd_done over]
   rfl
@@ -221,6 +222,7 @@ theorem halves (x : UInt64) : x.toUInt32.toUInt64 ||| ((x >>> 32).toUInt32.toUIn
     simp [low,e,small]
     omega
 
+/-- The two words that a 64-bit number was read from are its low and its high word. -/
 theorem joined (lo hi : UInt32) :
     let x := lo.toUInt64 ||| (hi.toUInt64 <<< 32)
     x.toUInt32 = lo ∧ (x >>> 32).toUInt32 = hi := by
