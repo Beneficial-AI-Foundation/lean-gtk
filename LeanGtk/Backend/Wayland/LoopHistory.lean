@@ -250,4 +250,141 @@ theorem Linked.callback_transport (prior : Linked p cfg mode calls s)
   · rw [eq,← kept.2.2]
     exact ⟨kept.1,kept.2.1,.inr ⟨offset,ops,fresh,rfl⟩⟩
 
+
+variable {d desk : Desk} {a : Planned σ μ ε ρ τ δ lim} {sample : Instant}
+
+/-- All ways the set of outgoing clipboard transfers can change. The
+write case retains the submitted arguments and pre-response sample.
+Opening a descriptor uses the grant selected by this backend. -/
+inductive SinkDelta (s : State σ μ ε ρ τ δ lim) (sample : Instant) :
+    Option (Call μ ρ) → Planned σ μ ε ρ τ δ lim → State σ μ ε ρ τ δ lim → Prop where
+  | retained {tag} {a : Planned σ μ ε ρ τ δ lim} {t : State σ μ ε ρ τ δ lim} :
+      List.Sublist t.transfers.writes.entries s.transfers.writes.entries → SinkDelta s sample tag a t
+  | opened {e key resume slot now payload} {t : State σ μ ε ρ τ δ lim} :
+      resume (.ok slot) now = .ok t →
+      s.program.descriptor = some (.sink payload) → key = s.transfers.lastSink + 1 →
+      t.transfers.writes.entries = s.transfers.writes.entries ++
+        [(key,{Transfer.Outgoing.start payload t.time with grant := s.program.sinkGrant})] →
+      SinkDelta s sample none (.sink e key resume) t
+  | write {t : State σ μ ε ρ τ δ lim} {e key bytes} {off len : UInt32} {resume answer clock o grant} :
+      resume answer clock = .ok t → s.transfers.writes.find key = some o →
+      o.grant = some grant → (o.offset = 0 → max s.time sample ≤ grant.deadline) →
+      bytes = o.payload.bytes → off.toNat = o.offset → len.toNat = min 65536 o.remaining →
+      (∀ other, other ≠ key → t.transfers.writes.find other = s.transfers.writes.find other) →
+      (t.transfers.writes.find key = none ∨
+        ∃ next count, answer = .ok count ∧ t.transfers.writes.find key = some next ∧
+          count.toNat ≤ len.toNat ∧ next.payload = o.payload ∧ next.grant = o.grant ∧
+          next.latest = o.latest ∧ next.offset = o.offset + count.toNat ∧ (count = 0 → next = o)) →
+      SinkDelta s sample none (.sinkWrite e key bytes off len resume) t
+
+/-- One successful answer on a linked prefix. Installation contributes
+exactly one call. Transport and task bookkeeping preserve the installed
+pair, and leave the remaining bytes valid for the next action. -/
+theorem Linked.follow (prior : Linked p cfg mode calls s) (valid : s.pending.Valid)
+    (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk) :
+    ∃ tag, Advance s tag t ∧ t.pending.Valid ∧ SinkDelta s sample tag a t := by
+  have project := plan_projection ok answer
+  cases project with
+  | quiet pair batch kept =>
+    exact ⟨none,.keep pair,batch.symm ▸ valid,.retained kept⟩
+  | sent _ pair same range =>
+    exact ⟨none,.keep pair,(range valid).valid,.retained (by rw [same]; exact .refl _)⟩
+  | opened sent pair batch selected key added =>
+    exact ⟨none,.keep pair,batch.symm ▸ valid,.opened sent selected key added⟩
+  | @wrote _ _ _ _ _ _ _ reply clock sent =>
+    obtain ⟨o,u,found,data,offset,len,_,⟨grant,has,live⟩,run,adv,batch,_,_,_,others,changed⟩ :=
+      plan_write ok reply clock
+    cases Except.ok.inj (run.symm.trans sent)
+    refine ⟨none,adv,batch.symm ▸ valid,.write sent found has live data offset len others ?_⟩
+    rcases changed with ⟨next,count,kept,_,ack,_,rest⟩ | ⟨gone,_⟩
+    · exact .inr ⟨next,count,ack,kept,rest⟩
+    · exact .inl gone
+  | @invoke _ tag _ u same writes actual =>
+    have staged : Linked p cfg mode calls u := by unfold Linked; rw [same]; exact prior
+    obtain ⟨_,fresh,kept,_⟩ := staged.callback_transport actual
+    exact ⟨some tag,(actual.advance rfl).before same,fresh,
+      .retained (by rw [kept,writes]; exact .refl _)⟩
+
+
+
+/-- A chronological projection of a finite loop history. Keep the actual
+plan and desk response at each step so the sink proof can distinguish
+descriptor conversion, partial progress, closure and later replacement. -/
+inductive Follow (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ) :
+    List (Call μ ρ) → State σ μ ε ρ τ δ lim → Desk → Prop where
+  | start {s : State σ μ ε ρ τ δ lim} :
+      start p cfg mode = .ok s → Follow p cfg mode [] s {}
+  | step {calls : List (Call μ ρ)} {s t : State σ μ ε ρ τ δ lim} {d desk : Desk}
+      {a : Planned σ μ ε ρ τ δ lim} {tag : Option (Call μ ρ)}
+      (prior : Follow p cfg mode calls s d) (sample : Instant)
+      (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk)
+      (advance : Advance s tag t) (valid : t.pending.Valid) (delta : SinkDelta s sample tag a t) :
+      Follow p cfg mode (calls ++ tag.toList) t desk
+
+/-- Every projected prefix is an actual run from loop startup and has a
+backend execution on this connection with the same current output. -/
+theorem Follow.sound (run : Follow p cfg mode calls s d) :
+    History p cfg mode s d ∧ Linked p cfg mode calls s ∧ s.pending.Valid := by
+  induction run with
+  | start ok =>
+    obtain ⟨launch,_,_,prepared,_⟩ := loop_start_history ok
+    exact ⟨.start ok,launch,prepared.2.2.1⟩
+  | step _ sample ok answer advance valid _ ih =>
+    exact ⟨.step ih.1 sample ok answer,ih.2.1.advance advance,valid⟩
+
+/-- Extension works for every next successful answer, including a reply
+that immediately exposes another task or another pending descriptor. -/
+theorem Follow.extend (run : Follow p cfg mode calls s d)
+    (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk) :
+    ∃ tag, Advance s tag t ∧ SinkDelta s sample tag a t ∧
+      Follow p cfg mode (calls ++ tag.toList) t desk := by
+  obtain ⟨_,prior,valid⟩ := run.sound
+  obtain ⟨tag,advance,fresh,delta⟩ := prior.follow valid ok answer
+  exact ⟨tag,advance,delta,.step run sample ok answer advance fresh delta⟩
+
+/-- Coverage starts with real initialization. No caller-supplied callback
+history, reachability invariant or valid cursor is required. -/
+theorem History.follow (run : History p cfg mode s d) :
+    ∃ calls, Follow p cfg mode calls s d := by
+  induction run with
+  | start ok => exact ⟨[],.start ok⟩
+  | step _ _ ok answer ih =>
+    obtain ⟨_,prior⟩ := ih
+    obtain ⟨_,_,_,next⟩ := prior.extend ok answer
+    exact ⟨_,next⟩
+
+/-- The turn failed after an action was selected. A backend call may
+itself fail, or return an output that fails installation. In the latter
+case the backend execution still includes that exact output. -/
+theorem Follow.failed {why : Error} (run : Follow p cfg mode calls s d)
+    (ok : s.plan sample = .ok a) (answer : d.Gives a (.error why) desk) :
+    ResponseFault why ∨
+    ∃ (u : State σ μ ε ρ τ δ lim) (op : Call μ ρ), u.current = s.current ∧ u.transfers.writes = s.transfers.writes ∧
+      Callback u op (.error why) ∧
+      ((op.invoke s.program = .error why ∧
+        Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.error why)) ∨
+      ∃ result staged, op.invoke s.program = .ok result ∧ u.Staged op result staged ∧
+        staged.install result = .error why ∧
+        Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.ok result)) := by
+  cases plan_projection ok answer with
+  | rejected reason => exact .inl reason
+  | @invoke _ op _ u same kept actual =>
+    have prior : Linked p cfg mode calls u := by unfold Linked; rw [same]; exact run.sound.2.1
+    have program : u.program = s.program := congrArg Prod.fst same
+    refine .inr ⟨u,op,same,kept,actual,?_⟩
+    rw [← program]
+    exact prior.failed actual
+
+/-- Before selection, at a terminal plan or on an external abort that
+returns no answer, the last installed prefix is still initialized. The
+logical endpoint's cleanup accounts once for every descriptor it made.
+This does not identify native I/O semantics with the desk model. -/
+theorem History.cleanup_prefix (run : History p cfg mode s d) :
+    (∃ calls, Linked p cfg mode calls s) ∧ d.finish.held = [] ∧
+      d.finish.closed.Perm d.made ∧ d.finish.closed.Nodup := by
+  obtain ⟨calls,projected⟩ := run.follow
+  obtain ⟨_,once,all,_⟩ := run.sound
+  exact ⟨⟨calls,projected.sound.2.1⟩,rfl,all,all.nodup_iff.mpr once⟩
+
+
 end LeanGtk.Wayland.Loop

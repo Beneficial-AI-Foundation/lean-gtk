@@ -3325,4 +3325,322 @@ theorem State.plan_max (s : State σ μ ε ρ τ δ lim) (sample : Instant) :
     s.plan (max s.time sample) = s.plan sample := by
   simp only [State.plan,State.time,← Nat.max_assoc,Nat.max_self]
 
+
+/-! ## Following the scheduler (review/PLAN.md §3c) -/
+
+/-- An action whose answer may advance or fail the loop. -/
+abbrev Planned (σ μ ε ρ τ δ : Type) (lim : Limits) :=
+  Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim))
+
+/-- Only these response checks may reject an operation locally. A pool
+preparation failure, for example, has a callback witness. -/
+inductive ResponseFault : Error → Prop where
+  | disconnect : ResponseFault (.protocol "Wayland transport" "disconnect with pending write")
+  | truncated : ResponseFault (.protocol "Wayland transport" "truncated input or unmatched descriptors")
+  | descriptors : ResponseFault (.protocol "Wayland transport" "invalid descriptor depth")
+  | capacity : ResponseFault (.protocol "Wayland transport" "receive exceeded capacity")
+  | sink : ResponseFault (.protocol "Wayland transport" "invalid sink")
+  | poll : ResponseFault (.protocol "Wayland transport" "invalid poll response")
+  | staged : ResponseFault (.protocol "Wayland transport" "staged input exhausted")
+  | decoder : ResponseFault (.protocol "Wayland transport" "decoder exhausted")
+  | count : ResponseFault (.protocol "Wayland transport" "invalid send count")
+
+/-- Exact local alternatives for a planned action. A transfer-only
+turn can forget sinks, but only opening a descriptor can append one.
+A write retains its actual response for projection by `plan_write`.
+Callback failures retain the invocation that produced them. -/
+inductive Projection (s : State σ μ ε ρ τ δ lim) :
+    Planned σ μ ε ρ τ δ lim → Result (State σ μ ε ρ τ δ lim) → Prop where
+  | quiet {a} {t : State σ μ ε ρ τ δ lim} (pair : t.current = s.current) (batch : t.pending = s.pending)
+      (kept : t.transfers.writes.entries.Sublist s.transfers.writes.entries) :
+      Projection s a (.ok t)
+  | sent {t : State σ μ ε ρ τ δ lim} {e segment resume n sample}
+      (ok : resume n sample = .ok t)
+      (pair : t.current = s.current) (kept : t.transfers.writes = s.transfers.writes)
+      (range : s.pending.Valid → s.pending.Accepted t.pending segment n) :
+      Projection s (.send e segment resume) (.ok t)
+  | opened {t : State σ μ ε ρ τ δ lim} {e key resume slot sample payload}
+      (ok : resume (.ok slot) sample = .ok t)
+      (pair : t.current = s.current) (batch : t.pending = s.pending)
+      (selected : s.program.descriptor = some (.sink payload))
+      (fresh : key = s.transfers.lastSink + 1)
+      (added : t.transfers.writes.entries = s.transfers.writes.entries ++
+        [(key,{Transfer.Outgoing.start payload t.time with grant := s.program.sinkGrant})]) :
+      Projection s (.sink e key resume) (.ok t)
+  | wrote {t : State σ μ ε ρ τ δ lim} {e key data offset length resume answer clock}
+      (ok : resume answer clock = .ok t) : Projection s (.sinkWrite e key data offset length resume) (.ok t)
+  | invoke {a op result} {u : State σ μ ε ρ τ δ lim} (pair : u.current = s.current)
+      (kept : u.transfers.writes = s.transfers.writes)
+      (actual : Callback u op result) : Projection s a result
+  | rejected {a why} : ResponseFault why → Projection s a (.error why)
+
+variable {a : Planned σ μ ε ρ τ δ lim} {d desk : Desk}
+
+private def Projects (s : State σ μ ε ρ τ δ lim) (a : Planned σ μ ε ρ τ δ lim) : Prop :=
+  ∀ d desk result, Desk.Gives d a result desk → Projection s a result
+
+private theorem Projects.before {u : State σ μ ε ρ τ δ lim} (h : Projects u a)
+    (pair : u.current = s.current) (batch : u.pending = s.pending)
+    (writes : u.transfers.writes = s.transfers.writes) (last : u.transfers.lastSink = s.transfers.lastSink) :
+    Projects s a := by
+  have program : u.program = s.program := congrArg Prod.fst pair
+  intro d desk result answer
+  cases h d desk result answer with
+  | quiet eq b subset => exact .quiet (eq.trans pair) (b.trans batch) (writes ▸ subset)
+  | sent ok eq kept range =>
+    exact .sent ok (eq.trans pair) (kept.trans writes) (by rw [← batch]; exact range)
+  | opened ok eq b selected fresh added =>
+    exact .opened ok (eq.trans pair) (b.trans batch) (program ▸ selected)
+      (by rw [← last]; exact fresh) (by rw [← writes,← program]; exact added)
+  | wrote ok => exact .wrote ok
+  | invoke eq kept actual => exact .invoke (eq.trans pair) (kept.trans writes) actual
+  | rejected why => exact .rejected why
+
+private theorem project_step {u : State σ μ ε ρ τ δ lim} {i : HostInput μ ρ}
+    (pair : u.current = s.current) (writes : u.transfers.writes = s.transfers.writes) :
+    Projection s a (u.step i) := .invoke pair writes (.step i)
+
+private theorem project_eof {u : State σ μ ε ρ τ δ lim}
+    (pair : u.current = s.current) (writes : u.transfers.writes = s.transfers.writes) :
+    Projection s a u.eof := by
+  simp only [State.eof,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+  split
+  · (apply Projection.rejected; constructor)
+  split
+  · (apply Projection.rejected; constructor)
+  apply project_step <;> assumption
+
+private theorem project_clock (s : State σ μ ε ρ τ δ lim) (a : Planned σ μ ε ρ τ δ lim) :
+    Projection s a s.clock := by
+  simp only [State.clock,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first | (apply Projection.rejected; constructor) | (apply project_step <;> rfl)
+
+
+
+private theorem project_poll (s : State σ μ ε ρ τ δ lim) {endpoint : δ}
+    {writing : Bool} {ms : UInt32} {wake job beat : Option Instant} :
+    Projects s (.poll endpoint writing ms (s.polled wake job beat)) := by
+  rintro d desk result ⟨⟩
+  -- Keep the performed action opaque while analyzing the response.
+  generalize Action.poll _ _ _ _ = a
+  simp only [State.polled,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first | (apply Projection.rejected; constructor) | (apply project_eof <;> rfl) |
+    exact .quiet rfl rfl (.refl _)
+
+private theorem project_recv (s : State σ μ ε ρ τ δ lim) {endpoint : δ} {cap : UInt32} :
+    Projects s (.recv endpoint cap s.recv) := by
+  rintro d desk result ⟨⟩
+  all_goals
+    generalize Action.recv _ _ _ = a
+    simp only [State.recv,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+    repeat' split
+  all_goals first | (apply Projection.rejected; constructor) | (apply project_eof <;> rfl) |
+    exact .quiet rfl rfl (.refl _)
+
+private theorem project_idle (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (limits : List Instant) :
+    Projects s (s.idle endpoint limits) := by
+  unfold State.idle
+  split
+  · rintro _ _ _ ⟨⟩; apply project_step <;> rfl
+  split
+  · rintro _ _ _ ⟨⟩; exact .invoke rfl rfl (.paste _)
+  split
+  · rintro _ _ _ ⟨⟩; apply project_step <;> rfl
+  split
+  · rintro _ _ _ ⟨⟩; exact .invoke rfl rfl .again
+  split
+  · rintro _ _ _ ⟨⟩; apply project_step <;> rfl
+  split
+  · rintro _ _ _ ⟨⟩
+    rename_i yields
+    obtain ⟨_,rfl⟩ := probe_yields yields
+    exact .quiet rfl rfl (.refl _)
+  split
+  · rintro _ _ _ ⟨⟩; exact project_clock _ _
+  · exact project_poll _
+
+
+
+private theorem poured_keeps (x : Transfers lim) (reply : Result (Option ByteArray)) (now : Instant) :
+    (x.poured reply now).writes = x.writes := by
+  cases x with
+  | mk reading writes slots due closing lastPipe lastSink =>
+    cases reading <;> simp only [Transfers.poured] <;> first | rfl | (split <;> rfl)
+
+private theorem drain_subset (x : Transfers lim) (key : UInt64) (now : Instant)
+    (event : Transfer.Outgoing.Event) {o : Transfer.Outgoing lim}
+    (found : x.writes.find key = some o)
+    (stop : (∃ why, event = .failed why) ∨ (event = .wrote 0 ∧ o.remaining = 0)) :
+    (x.drained key event now).1.writes.entries.Sublist x.writes.entries := by
+  have ended : ∀ next, o.step now event ≠ .more next := by
+    intro next
+    rcases stop with ⟨why,rfl⟩ | ⟨rfl,empty⟩
+    · unfold Transfer.Outgoing.step; split <;> nofun
+    have size := o.inside
+    have end_ : o.offset = o.payload.bytes.size := by unfold Transfer.Outgoing.remaining at empty; omega
+    simp [Transfer.Outgoing.step,end_]
+    split <;> nofun
+  simp only [Transfers.drained,Transfer.Sinks.step,found,Option.map_some]
+  cases eq : o.step now event with
+  | more next => exact absurd eq (ended _)
+  | done | refused => exact List.filter_sublist
+
+private theorem project_turn (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (place : Place) :
+    Projects s (s.turn endpoint place) := by
+  cases place with
+  | pipe key =>
+    simp only [State.turn]
+    split
+    · split
+      · rintro _ _ _ ⟨⟩
+        exact .quiet rfl rfl (by simp only [State.poured,State.part,poured_keeps]; exact .refl _)
+      · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+    · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  | sink key =>
+    simp only [State.turn]
+    split
+    · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+    rename_i o found
+    split
+    · rintro _ _ _ ⟨⟩
+      exact .quiet rfl rfl (drain_subset _ key _ _ found (.inl ⟨_,rfl⟩))
+    split
+    · rename_i empty
+      rintro _ _ _ ⟨⟩
+      exact .quiet rfl rfl (drain_subset s.transfers key (max s.now s.now) (.wrote 0) found (.inr ⟨rfl,by simpa using empty⟩))
+    split
+    · rintro _ _ _ ⟨⟩
+      exact .quiet rfl rfl (drain_subset _ key _ _ found (.inl ⟨_,rfl⟩))
+    · rintro _ _ _ ⟨⟩
+      rename_i reply sample
+      exact .wrote (answer := reply) (clock := sample) rfl
+
+private theorem project_opened {e : δ} {payload : Clipboard.Payload lim}
+    (selected : s.program.descriptor = some (.sink payload)) (slot : UInt32) (now : Instant) :
+    Projection s (.sink e (s.transfers.lastSink+1) (s.opened payload)) (s.opened payload (.ok slot) now) := by
+  cases ok : s.opened payload (.ok slot) now with
+  | error why =>
+    simp only [State.opened,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> cases ok
+    (apply Projection.rejected; constructor)
+  | ok u =>
+    obtain ⟨adv,batch,_⟩ := State.opened_exact ok
+    cases adv with
+    | keep pair =>
+      rcases (State.opened_grant ok).2 with ⟨added,_⟩ | ⟨kept,_⟩
+      · exact .opened ok pair batch selected rfl added
+      · exact .quiet pair batch (by rw [kept]; exact .refl _)
+
+private theorem project_answer (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (payload : Clipboard.Payload lim)
+    (selected : s.program.descriptor = some (.sink payload)) :
+    Projects s (s.answer endpoint payload) := by
+  unfold State.answer
+  split
+  · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  split
+  · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  rintro _ _ _ ⟨⟩
+  · exact project_opened selected _ _
+  · exact .quiet rfl rfl (.refl _)
+
+
+
+private theorem project_send (s : State σ μ ε ρ τ δ lim) {endpoint : δ} {seg : Segment}
+    (offer : s.batch.next = some seg) : Projects s (.send endpoint seg s.sent) := by
+  rintro _ _ _ ⟨⟩
+  rename_i n now
+  cases ok : s.sent n now with
+  | error why =>
+    simp only [State.sent,Batch.sent,offer,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+    all_goals cases ok
+    rename_i condition
+    repeat' split at condition
+    all_goals cases condition
+    (apply Projection.rejected; constructor)
+  | ok u =>
+    refine .sent ok ?_ ?_ (fun valid => (State.sent_exact valid offer ok).2.1)
+    all_goals
+      simp only [State.sent,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> cases ok
+    · rfl
+    · simp only [offer,Option.elim]
+      split
+      · rfl
+      simp only [Transfers.asked]
+      repeat' split
+      all_goals rfl
+
+private theorem expire_subset (x : Transfers lim) (now : Instant) :
+    (x.expire now).1.writes.entries.Sublist x.writes.entries := by
+  simp only [Transfers.expire]
+  repeat' split
+  all_goals exact List.filter_sublist
+
+private theorem plan_projects {sample : Instant} (ok : s.plan sample = .ok a) : Projects s a := by
+  let x := {s with now := max s.now sample}
+  have prior {act : Planned σ μ ε ρ τ δ lim} (h : Projects x act) : Projects s act :=
+    h.before (s := s) rfl rfl rfl rfl
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  case h_2 => cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  split at ok; · cases ok
+  split at ok; · cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  split at ok; · cases ok; rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+  split at ok
+  · cases ok
+    rintro _ _ _ ⟨⟩
+    exact .quiet rfl rfl (expire_subset s.transfers x.time)
+  split at ok
+  · cases ok
+    rename_i place rest _
+    exact (project_turn {x with transfers.due := rest} _ _).before (s := s) rfl rfl rfl rfl
+  split at ok
+  · cases ok
+    exact prior (project_recv x)
+  split at ok
+  · rename_i segment found
+    split at ok <;> cases ok
+    · exact prior (project_send x found)
+    · exact prior (project_poll x)
+  split at ok
+  · split at ok <;> cases ok
+    rename_i issued
+    rintro _ _ _ ⟨⟩
+    rename_i yields
+    obtain ⟨_,rfl⟩ := issue_yields issued yields
+    exact .quiet rfl rfl (.refl _)
+  split at ok; · cases ok; rintro _ _ _ ⟨⟩
+  split at ok
+  · rename_i what wanted
+    split at ok
+    · cases ok
+      rintro _ _ _ ⟨⟩
+      exact .invoke (u := x) rfl rfl .serve
+    split at ok
+    · split at ok; · cases ok
+      split at ok <;> cases ok
+      · exact prior (project_poll x)
+      · rintro _ _ _ ⟨⟩
+        exact .invoke (u := x) rfl rfl (.take _)
+    · split at ok <;> cases ok
+      · exact prior (project_poll x)
+      · split
+        · rintro _ _ _ ⟨⟩
+          exact .invoke (u := x) rfl rfl (.take _)
+        · rintro _ _ _ ⟨⟩; exact .quiet rfl rfl (.refl _)
+        · exact prior (project_answer x _ _ wanted)
+  cases ok
+  exact prior (project_idle x _ _)
+
+/-- Every admitted answer has a projection, including local transport
+errors and any failed callback or follow operation. Terminal statistics
+have no successor in the desk semantics. -/
+theorem plan_projection {sample : Instant} (ok : s.plan sample = .ok a)
+    (answer : d.Gives a outcome desk) : Projection s a outcome :=
+  plan_projects ok d desk outcome answer
+
+
 end LeanGtk.Wayland.Loop
