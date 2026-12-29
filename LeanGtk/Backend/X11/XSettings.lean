@@ -38,7 +38,8 @@ structure Preferences where
   textScale : Option Rat := none
   deriving DecidableEq, Repr
 
-private def nameOK (s : String) : Bool := Id.run do
+/-- Words of ASCII letters, digits and underscores that start without a digit, between single slashes. -/
+def nameOK (s : String) : Bool := Id.run do
   let mut first := true
   for c in s do
     if c == '/' then
@@ -59,7 +60,8 @@ def word (order : UInt8) : Decoder UInt32 :=
 def half (order : UInt8) : Decoder UInt16 :=
   if order == 0 then Reader.u16le else Reader.u16be
 
-private def payload (lim : Limits) (order tag : UInt8) (start : Nat) (r : Reader) :
+/-- The value of a record by its tag, with the padding of a string. `start` is where the record began. -/
+def payload (lim : Limits) (order tag : UInt8) (start : Nat) (r : Reader) :
     Result (Value × Reader) := do
   match tag with
   | 0 =>
@@ -79,7 +81,8 @@ private def payload (lim : Limits) (order tag : UInt8) (start : Nat) (r : Reader
     return (.color red green blue alpha,last)
   | _ => throw (bad start "unknown value type")
 
-private def record (lim : Limits) (order : UInt8) (r : Reader) (entries : Std.TreeMap String Entry) :
+/-- One record whose name is not in the map yet. -/
+def record (lim : Limits) (order : UInt8) (r : Reader) (entries : Std.TreeMap String Entry) :
     Result (String × Entry × Reader) := do
   let (tag,next) ← r.u8
   let (_,next) ← next.skip 1
@@ -93,7 +96,8 @@ private def record (lim : Limits) (order : UInt8) (r : Reader) (entries : Std.Tr
   let (value,after) ← payload lim order tag r.pos next
   return (name,⟨changed,value⟩,after)
 
-private def records (lim : Limits) (order : UInt8) :
+/-- This many records, one after the other. -/
+def records (lim : Limits) (order : UInt8) :
     Nat → Reader → Std.TreeMap String Entry → Result (Std.TreeMap String Entry × Reader)
   | 0,r,entries => .ok (entries,r)
   | n+1,r,entries =>
@@ -116,13 +120,14 @@ def decode (lim : Limits) (b : ByteArray) : Result Snapshot := do
   if !r.atEnd then throw (bad r.pos "trailing data")
   return ⟨serial,entries⟩
 
-private def integer (s : Snapshot) (name : String) : Result (Option Int) := do
+/-- The integer with this name, if there is one. -/
+def integer (s : Snapshot) (name : String) : Result (Option Int) := do
   let some e := s.entries[name]? | return none
   let .integer n := e.value | throw (.protocol "XSETTINGS" ("expected integer " ++ name))
   return some n.toInt
 
--- GNOME reports DPI in 1024ths. Avoid applying the window scale twice.
-private def textScale (s : Snapshot) : Result (Option Rat) := do
+/-- The scale of text. GNOME reports DPI in 1024ths. Avoid applying the window scale twice. -/
+def textScale (s : Snapshot) : Result (Option Rat) := do
   let unscaled ← integer s "Gdk/UnscaledDPI"
   let chosen ← if unscaled.isSome then pure unscaled else integer s "Xft/DPI"
   let some dpi := chosen | return none

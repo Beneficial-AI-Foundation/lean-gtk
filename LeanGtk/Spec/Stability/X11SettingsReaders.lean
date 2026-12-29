@@ -1,6 +1,7 @@
 import LeanGtk.Backend.X11.RandRCaller
 import LeanGtk.Backend.X11.RandR
 import LeanGtk.Backend.X11.XSettings
+import LeanGtk.Backend.X11.XSettingsWork
 import LeanGtk.Backend.X11.Scoped
 
 /-! # X11 monitor and settings readers (Plan.md §4.10 B-1, review/PLAN.md §8a) -/
@@ -425,5 +426,34 @@ def xsettings_published : Prop :=
     ∀ seen t, Multi.Turns start seen t → t.halted = false → ∀ wire, t.session = some wire → wire.SettingsShown) ∧
   ∃ (s : MultiSession.State Limits.default), ∃ w, MultiSession.PacketReachable s ∧ s.client.closed = false ∧
     s.client.settings = some w ∧ w.serial = some 5
+
+/-- PRIMARY SPEC
+B-1. The work of reading an XSETTINGS property is bounded for every sequence of bytes, whether it is accepted or
+refused. `decodeW` is the reader with a count in it, and gives the same snapshot or the same error. One unit is one
+byte or character that is looked at or copied, one field of fixed width, or one check; a search or an insertion in the
+map counts, for each level of the tree, the bytes of the new name and one more (a comparison looks at each byte at most
+twice, for order and for equality, and that is one unit). A property above the limit
+`displayReply` is refused after one unit, before any byte is read. Otherwise a byte costs at most a fixed charge that
+grows with the logarithm of the number of entries, and there are at most `eventQueue` entries, and one for every 16
+bytes. The preferences are then read from an accepted snapshot with five searches, whose fixed names have at most 23
+bytes, and three passes over the name of the theme, which is within the limit `paragraphBytes`. The third part says
+what a level is: an operation on any map of this kind visits at most `TreeWork.levels` nodes for its size, with one
+comparison at each. -/
+def xsettings_work : Prop :=
+  (∀ (lim : Limits) (b : ByteArray), (X11.XSettings.decodeW lim b).result = X11.XSettings.decode lim b ∧
+    (X11.XSettings.decodeW lim b).cost ≤
+      b.size*(2*TreeWork.levels (min lim.eventQueue (b.size/16)) + 4) + 18 ∧
+    (b.size > lim.displayReply → (X11.XSettings.decodeW lim b).cost = 1)) ∧
+  (∀ (lim : Limits) (b : ByteArray) (snap : X11.XSettings.Snapshot), X11.XSettings.decode lim b = .ok snap →
+    snap.preferencesW.result = snap.preferences ∧
+    snap.preferencesW.cost ≤
+      120*TreeWork.levels (min lim.eventQueue (b.size/16)) + 3*lim.paragraphBytes + 130) ∧
+  (∀ (map : Std.TreeMap String X11.XSettings.Entry) (name : String) (entry : X11.XSettings.Entry),
+    ((TreeWork.containsW name map.inner.inner).1 = map.contains name ∧
+      (TreeWork.containsW name map.inner.inner).2 ≤ TreeWork.levels map.size) ∧
+    ((TreeWork.getW name map.inner.inner).1 = map[name]? ∧
+      (TreeWork.getW name map.inner.inner).2 ≤ TreeWork.levels map.size) ∧
+    ((TreeWork.insertW name entry map.inner.inner map.inner.wf.balanced).1.impl = (map.insert name entry).inner.inner ∧
+      (TreeWork.insertW name entry map.inner.inner map.inner.wf.balanced).2 ≤ TreeWork.levels map.size))
 
 end LeanGtk.Spec

@@ -387,4 +387,17 @@ theorem xsettings_published : Spec.xsettings_published := by
         · cases h
       · cases h
 
+/-- The charges of the counted reader, and the depth of a balanced tree. -/
+theorem xsettings_work : Spec.xsettings_work := by
+  refine ⟨fun lim b => ⟨X11.XSettings.decodeW_result ..,X11.XSettings.decodeW_cost ..⟩,fun lim b snap ok => ?_,
+    fun map name entry => ?_⟩
+  · obtain ⟨few,short⟩ := X11.XSettings.decode_small ok
+    refine ⟨snap.preferencesW_result,Nat.le_trans snap.preferencesW_cost ?_⟩
+    have := TreeWork.levels_mono few
+    unfold X11.XSettings.entryCap at this
+    omega
+  · obtain ⟨a,b,c,_⟩ := TreeWork.operations map name entry
+    have small := TreeWork.price_le map
+    exact ⟨⟨a.1,Nat.le_trans a.2 small⟩,⟨b.1,Nat.le_trans b.2 small⟩,⟨c.1,Nat.le_trans c.2 small⟩⟩
+
 end LeanGtk.Proofs

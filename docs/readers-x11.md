@@ -1,7 +1,7 @@
 # X11 reader contracts for RandR and XSETTINGS
 
 This is the specification and caller audit for [8a](../review/PLAN.md#8-protocol-readers)
-at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). The XSETTINGS property decoder now has a matching proof. RandR packet correlation is checked through the multi-window receiver. The caller of the settings reader is covered by `xsettings_session_answer` and `xsettings_published`. The work bound of the settings reader remains open.
+at b873802, covering B-1, B-6 and B-7 where applicable. The implementation now includes [randr_reply_consumed](../LeanGtk/Spec/Stability/X11SettingsReaders.lean). The XSETTINGS property decoder now has a matching proof. RandR packet correlation is checked through the multi-window receiver. The caller of the settings reader is covered by `xsettings_session_answer` and `xsettings_published`. The work of the settings reader is bounded by `xsettings_work`.
 Use the X.Org RandR 1.5 protocol (randrproto.txt §§5.6, 6, 7 and Appendix A)
 and [XSETTINGS §4](https://specifications.freedesktop.org/xsettings/latest/) for field
 order. The limits, admission rules and fallback behavior below describe the toolkit profile.
@@ -139,6 +139,23 @@ The request numbers are absolute positions in the request stream, counted from t
 request of the connection owns such a number is a separate invariant (`PacketReachable.aux`). What is
 outside: a server that conceals a change, or that names a wrong owner. The error of a watch request
 other than BadWindow for the settings window ends the connection by the ordinary rule for errors.
+
+### Work
+
+`XSettingsWork.decodeW` is the reader with a count in it; it gives the same result, also the same error
+(`xsettings_work`). With n = min(`eventQueue`, size/16) entries and L(n) = 3·(log2 n + 1) levels:
+
+| Step | Units |
+|---|---|
+| Property above `displayReply` | 1, before any byte is read |
+| Whole property, accepted or refused at any place | at most size·(2·L(n) + 4) + 18 |
+| Preferences of an accepted snapshot | at most 120·L(n) + 3·`paragraphBytes` + 130 |
+
+A unit is one byte looked at or copied, one field or one check. The name of a record is copied, decoded, checked
+for its form, searched and inserted. The bound of the levels is proved for the balanced trees of the
+standard library in [TreeWork](../LeanGtk/Core/TreeWork.lean), for searching, inserting and erasing. No step is quadratic in the
+size of the property. The number of reads is not in this bound: the watch reads again when the owner
+announces a change, so a run costs this bound for each announcement.
 
 ## Reproduction and remaining controls
 
