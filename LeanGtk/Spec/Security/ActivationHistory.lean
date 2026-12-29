@@ -1,4 +1,6 @@
 import LeanGtk.App.History
+import LeanGtk.Backend.Win.TransferHistory
+import LeanGtk.Backend.Mac.TransferHistory
 import LeanGtk.App.EmbedHistory
 import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.App.HistoryLedger
@@ -452,5 +454,248 @@ def single_key_witness : Prop :=
       (entries ++ [Entry.mk s (.native held) out.retryCommands again.1 again.2]) ∧
     again.2.events = [⟨held,false⟩] ∧
     again.1.host.route.activation.issued = s.host.route.activation.issued
+
+open Win.Loop Win.Loop.Transfer in
+/-- PRIMARY SPEC
+C-0, C-1. For any initialized Windows trace, each copy and dialog call,
+even one that throws, has the checked payload and precise receipt position
+from a decoded native gesture. The worker sample is within the inclusive
+window and the binding receives the matching absolute deadline. Native
+timing and physical completion remain external. -/
+def win_transfer_history : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (settings : Win.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) (initial : ω),
+    let authorized := fun (s : Win.Loop.State σ μ ε ρ τ lim) (sample : Instant)
+        (tail : Win.Loop.State σ μ ε ρ τ lim) (request : Privileged) (deadline : UInt64) =>
+      ∃ snap : Win.Loop.Transfer.Snapshot σ μ ε ρ lim, ∃ receipt token clock time before after,
+        Current p settings mode s (some snap) ∧
+        Checked s sample snap.session.1 receipt tail token request clock deadline ∧
+        receipt.command = Cmd.guarded token request ∧ receipt.command.check = .ok () ∧
+        snap.visible.records = before ++ receipt :: after ∧
+        (before.filter fun x => serviced x.request) = snap.done ∧
+        (after.filter fun x => serviced x.request) = tail.transfers ∧
+        (∃ pre : List (Entry σ μ ε ρ lim), ∃ entry : Entry σ μ ε ρ lim,
+          snap.entries = pre ++ [entry] ∧ entry.output = snap.last ∧
+          snap.last.records = before ++ receipt :: after ∧
+          (Runtime.History.issueLedger entry.prior entry.input).accepts lim token = true ∧
+          p.init.2 ++ snap.entries.flatMap (Runtime.History.Entry.created mode p) =
+            (pre.flatMap Runtime.History.Entry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+            Cmd.guarded token request ::
+              ((Commands.commanded after).map Commands.Receipt.command ++ snap.last.retryCommands)) ∧
+        Win.Backend.History.Gesture p (Win.Loop.Transfer.config settings snap.look) mode snap.epoch snap.geometry snap.ops
+          snap.entries token time ∧
+        ValidatedMint p snap.entries token time ∧
+        time ≤ snap.session.1.runtime.host.clock.now ∧
+        snap.session.1.runtime.host.clock.now ≤ time + lim.activationWindow ∧
+        snap.epoch + time ≤ max s.time sample ∧ max s.time sample ≤ deadline.toNat ∧
+        deadline.toNat = snap.epoch + (time + lim.activationWindow)
+    ∀ (log : List (Option Attempt)) (result : Outcome ω σ μ ε ρ τ lim),
+      Trace p settings mode driver initial log result →
+      (∀ earlier later units deadline, log = earlier ++ some (.copy units deadline) :: later →
+        ∃ s w sample u tail value, Steps p settings mode driver initial earlier s w ∧
+          driver.now w = .ok sample u ∧ units = Win.Clipboard.bytes value ∧
+          value.contains (Char.ofNat 0) = false ∧
+          authorized s sample tail (.clipboardWrite value) deadline ∧
+          (later = [] → Win.Loop.perform driver s w = result) ∧
+          Win.Loop.perform driver s w =
+            match driver.copy units deadline u with
+            | .error err world => .error err world
+            | .ok done world => .ok (.ok (.inr (if done then tail
+                else tail.refuse (.unsupported "clipboard in use")))) world) ∧
+      (∀ earlier later serial d deadline, log = earlier ++ some (.dialog serial d deadline) :: later →
+        ∃ s w sample u tail n, Steps p settings mode driver initial earlier s w ∧
+          driver.now w = .ok sample u ∧ d.title.utf8ByteSize ≤ 4096 ∧
+          d.title.contains (Char.ofNat 0) = false ∧ d.validTypes = true ∧
+          s.tells.isSome = true ∧ s.asked = none ∧ serial = Win.Loop.State.TransferTurn.nextSerial s ∧
+          n.asked = some (serial,d) ∧ n.transfers = tail.transfers ∧ n.answers = s.answers ∧
+          authorized s sample tail (.openDialog d) deadline ∧
+          (later = [] → Win.Loop.perform driver s w = result) ∧
+          Win.Loop.perform driver s w =
+            match driver.dialog serial d deadline u with
+            | .error err world => .error err world
+            | .ok _ world => .ok (.ok (.inr n)) world)
+
+open Mac.Loop Mac.Loop.Dispatch Mac.Loop.Observation in
+/-- PRIMARY SPEC
+C-0, C-1. Every macOS protected submission to the transfer binding has an
+ordered checked command and a validated native gesture or admitted menu
+choice in this history. The binding receives the exact opcode, serial, bytes,
+budget and inclusive deadline, including on exceptions. The last sample is
+the worker's. AppKit timing and completion remain external. -/
+def mac_transfer_history : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (settings : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) (initial : ω),
+    ∀ (log : List (Option Attempt)) (result : Outcome ω σ μ ε ρ τ lim)
+      (earlier later : List (Option Attempt)) (packet : Mac.Transfer.Packet) (cap : UInt32),
+      Trace p settings mode services driver initial log result →
+      log = earlier ++ some ⟨.submit packet,cap⟩ :: later →
+      packet.op ≠ .read →
+      ∃ s w t u send k epoch pre item visible done r tail clock token op expires before after time,
+        Steps p settings mode services driver initial earlier s w ∧ driver.ops.now w = .ok t u ∧
+        driver.transfer = some send ∧ s.plan t = .ok (.transfer (.submit packet) cap k) ∧
+        cap = (Mac.Service.TransferCall.submit packet).budget lim ∧
+        Queue p settings.backend mode epoch services pre item visible done s ∧
+        s.TransferTurn t item.result.1 r tail ∧ item.result.1.transferClock (s.time t) = .ok clock ∧
+        Protected packet op ∧ packet.deadline = some expires ∧ clock.authorize r token op = .ok expires ∧
+        visible.records = before ++ r :: after ∧ before.filter transferable = done ∧
+        after.filter transferable = tail.transfers ∧
+        Mac.Backend.Authorized p mode pre item before r after token op ∧
+        r.request = .privileged token op ∧ r.command = Cmd.guarded token op ∧ r.command.check = .ok () ∧
+        p.init.2 ++ (pre ++ [item]).flatMap (fun x => x.entry.created mode p) =
+          (pre.flatMap (fun x => x.entry.decided) ++ (Commands.commanded before).map Commands.Receipt.command) ++
+          Cmd.guarded token op ::
+            ((Commands.commanded after).map Commands.Receipt.command ++ item.result.1.deferred) ∧
+        (∃ front source rest, pre ++ [item] = front ++ source :: rest ∧
+          ((Mac.Backend.NativeGrant p source.entry token time ∧
+            ∃ b call, source.source = some (b,call) ∧ call.enters b source.entry.prior source.entry.input) ∨
+           (∃ b i, source.source = some (b,Mac.Backend.Call.step i) ∧
+             Mac.Backend.MenuGrant b i source.entry token time))) ∧
+        epoch + time ≤ s.time t ∧ s.time t ≤ expires.toNat ∧
+        expires.toNat = epoch + (time + lim.activationWindow) ∧
+        (later = [] → driver.perform s w = result) ∧
+        (∀ bytes n, k bytes = .ok n →
+          Queue p settings.backend mode epoch services pre item visible (done ++ [r]) n) ∧
+        let finish := fun reply : EStateM.Result Error ω ByteArray =>
+          match reply with
+          | .error err v => EStateM.Result.error err v
+          | .ok bytes v => EStateM.Result.ok (Sum.inr (α := Stats) <$> k bytes) v
+        driver.perform s w = finish (send (.submit packet) cap u) ∧
+        ∀ native : Native ω, driver.transfer = some (Mac.Service.transfer native) →
+        match op with
+        | .clipboardWrite text => driver.perform s w = finish (native 2 packet.serial expires text.toUTF8 cap u)
+        | .openDialog d =>
+          let code : UInt32 := match d.mode with
+            | .openFile => 3
+            | .saveFile => 4
+            | .directory => 5
+          driver.perform s w = finish (native code packet.serial expires (Mac.Transfer.panelText d).toUTF8 cap u)
+        | _ => False
+
+open Win.Loop.Transfer in
+/-- SECONDARY SPEC
+C-0, C-1. Windows instrumentation preserves the exact number of calls and
+outcome in both directions. A final throwing attempt retains the actual
+binding arguments, error and host state. -/
+def win_transfer_execution : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (settings : Win.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) (initial : ω),
+    (∀ count (result : Outcome ω σ μ ε ρ τ lim),
+      Executed p settings mode driver initial count result ↔
+        ∃ log, Trace p settings mode driver initial log result ∧ log.length = count) ∧
+    (∀ earlier attempt err v,
+      Trace p settings mode driver initial (earlier ++ [some attempt]) (.error err v) →
+      ∃ s w t u, Steps p settings mode driver initial earlier s w ∧ driver.now w = .ok t u ∧
+        match attempt with
+        | .copy units deadline => driver.copy units deadline u = .error err v
+        | .dialog serial d deadline => driver.dialog serial d deadline u = .error err v)
+
+open Mac.Loop Mac.Loop.Dispatch Mac.Loop.Observation in
+/-- SECONDARY SPEC
+C-0, C-1. macOS instrumentation preserves the exact number of calls and
+outcome in both directions. A throwing binding still leaves the matching
+attempt and returns its error and host state. -/
+def mac_transfer_execution : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (settings : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) (initial : ω),
+    (∀ count (result : Outcome ω σ μ ε ρ τ lim),
+      Executed p settings mode services driver initial count result ↔
+        ∃ log, Trace p settings mode services driver initial log result ∧ log.length = count) ∧
+    (∀ earlier attempt err v,
+      Trace p settings mode services driver initial (earlier ++ [some attempt]) (.error err v) →
+      ∃ s w t u send k, Steps p settings mode services driver initial earlier s w ∧
+        driver.ops.now w = .ok t u ∧ driver.transfer = some send ∧ Chosen s t attempt k ∧
+        send attempt.request attempt.budget u = .error err v)
+
+open Mac.Loop Mac.Loop.Dispatch Mac.Loop.Observation in
+/-- SECONDARY SPEC
+C-0, C-1. A macOS panel serial identifies one submission position. Every poll
+and revocation refers to that pending opening with no intervening opening or
+revocation. A delayed completion matches the serial and mode. Cancellation
+clears the pending dialog and queued messages. -/
+def mac_panel_history : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (settings : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) (initial : ω),
+    (∀ log (result : Outcome ω σ μ ε ρ τ lim) earlier later packet cap dm,
+      Trace p settings mode services driver initial log result →
+      log = earlier ++ some ⟨.submit packet,cap⟩ :: later → packet.op = .panel dm →
+      packet.serial.toNat = Pending.count earlier + 1 ∧
+      ∀ front back other budget otherMode,
+        log = front ++ some ⟨.submit other,budget⟩ :: back → other.op = .panel otherMode →
+        packet.serial = other.serial → earlier = front ∧ packet = other ∧ cap = budget ∧ later = back) ∧
+    (∀ log (result : Outcome ω σ μ ε ρ τ lim) earlier later req cap,
+      Trace p settings mode services driver initial log result →
+      log = earlier ++ some ⟨req,cap⟩ :: later →
+      ((∃ serial, req = .pollPanel serial) ∨ ∃ packet, req = .revoke packet) →
+      ∃ s w t u send k d front gap prior world packet budget,
+        Steps p settings mode services driver initial earlier s w ∧
+        driver.ops.now w = .ok t u ∧ driver.transfer = some send ∧ (later = [] → driver.perform s w = result) ∧
+        s.plan t = .ok (.transfer req cap k) ∧ CheckedCall s req cap k ∧ s.dialogs.pending = some d ∧
+        earlier = front ++ some ⟨.submit packet,budget⟩ :: gap ∧
+        log = front ++ some ⟨.submit packet,budget⟩ :: (gap ++ some ⟨req,cap⟩ :: later) ∧
+        Steps p settings mode services driver initial front prior world ∧
+        packet.serial = s.dialogs.serial ∧ packet.op = .panel d.mode ∧
+        Pending.Opened driver world prior (some ⟨.submit packet,budget⟩) d packet.serial ∧
+        (∀ x ∈ gap, Pending.Quiet x) ∧
+        (req = .pollPanel packet.serial ∨ req = .revoke (Mac.Transfer.revoke (.panel d.mode) packet.serial))) ∧
+    (∀ earlier id cap n v,
+      Trace p settings mode services driver initial
+        (earlier ++ [some ⟨.pollPanel id,cap⟩]) (.ok (.ok (.inr n)) v) →
+      ∃ s w d front gap prior world packet budget send u bytes, ∃ notify : Mac.Panels.Completion → μ,
+        Steps p settings mode services driver initial earlier s w ∧
+        earlier = front ++ some ⟨.submit packet,budget⟩ :: gap ∧
+        Steps p settings mode services driver initial front prior world ∧
+        Pending.Opened driver world prior (some ⟨.submit packet,budget⟩) d packet.serial ∧
+        s.dialogs.pending = some d ∧ packet.serial = id ∧ packet.op = .panel d.mode ∧
+        driver.transfer = some send ∧ send (.pollPanel id) cap u = .ok bytes v ∧
+        ((n.dialogs = s.dialogs ∧ n.queued = s.queued) ∨
+          ∃ answer reply, Mac.Transfer.decode lim bytes = .ok reply ∧ reply.op = .panel d.mode ∧
+            reply.serial = id ∧ s.dialogs.receive bytes = .ok (n.dialogs,some answer) ∧
+            n.queued = s.queued ++ [notify answer] ∧ n.dialogs.pending = none ∧ n.dialogs.serial = id)) ∧
+    (∀ earlier request cap n v,
+      Trace p settings mode services driver initial
+        (earlier ++ [some ⟨.revoke request,cap⟩]) (.ok (.ok (.inr n)) v) →
+      n.dialogs.pending = none ∧ n.dialogs.serial = request.serial ∧ n.queued = [])
+
+open Mac.Loop Mac.Loop.Dispatch Mac.Loop.Observation in
+/-- SECONDARY SPEC
+C-0, C-1. Reads use a clipboard callback or field paste ticket and carry
+no protected payload. Poll and revoke use the pending panel's serial.
+All three send empty bytes and a zero deadline. No gesture check for a
+read is claimed here. -/
+def mac_transfer_controls : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (settings : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) (initial : ω)
+    (log : List (Option Attempt)) (result : Outcome ω σ μ ε ρ τ lim) (native : Native ω),
+    Trace p settings mode services driver initial log result →
+    driver.transfer = some (Mac.Service.transfer native) →
+    (∀ earlier later packet cap,
+      log = earlier ++ some ⟨.submit packet,cap⟩ :: later → packet.op = .read →
+      ∃ s w t u k b r tail,
+        Steps p settings mode services driver initial earlier s w ∧ driver.ops.now w = .ok t u ∧
+        s.plan t = .ok (.transfer (.submit packet) cap k) ∧ s.TransferTurn t b r tail ∧
+        ((∃ reply, r.request = .clipboardRead reply) ∨ ∃ ticket, r.request = .fieldPaste ticket) ∧
+        packet.deadline = none ∧ packet.bytes.extract 32 packet.bytes.size = .empty ∧
+        driver.perform s w =
+          match native 1 packet.serial 0 .empty cap u with
+          | .error err v => .error err v
+          | .ok bytes v => .ok (Sum.inr <$> k bytes) v) ∧
+    (∀ earlier later req cap,
+      log = earlier ++ some ⟨req,cap⟩ :: later →
+      ((∃ serial, req = .pollPanel serial) ∨ ∃ packet, req = .revoke packet) →
+      ∃ s w t u k code, Steps p settings mode services driver initial earlier s w ∧
+        driver.ops.now w = .ok t u ∧ s.plan t = .ok (.transfer req cap k) ∧ CheckedCall s req cap k ∧
+        s.dialogs.pending.isSome ∧
+        ((req = .pollPanel s.dialogs.serial ∧ code = 6) ∨
+          (∃ d, s.dialogs.pending = some d ∧
+            req = .revoke (Mac.Transfer.revoke (.panel d.mode) s.dialogs.serial) ∧ code = 7 ∧ cap = 0 ∧
+            ∀ bytes n, k bytes = .ok n → n.dialogs.pending = none ∧ n.queued = [])) ∧
+        driver.perform s w =
+          match native code s.dialogs.serial 0 .empty cap u with
+          | .error err v => .error err v
+          | .ok bytes v => .ok (Sum.inr <$> k bytes) v)
 
 end LeanGtk.Spec
