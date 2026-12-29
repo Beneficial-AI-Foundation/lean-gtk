@@ -44,4 +44,38 @@ theorem mac_ax_request_checked : Spec.mac_ax_request_checked := by
   cases Except.ok.inj (read.symm.trans read2)
   exact ⟨low,owner,rest⟩
 
+/-- One turn, its effect, its budget and when it is made. -/
+theorem mac_pasteboard_caller : Spec.mac_pasteboard_caller := by
+  intro σ μ ε ρ τ ω lim driver s
+  exact ⟨fun _ _ _ _ _ _ _ now enabled plan plain => Loop.Dispatch.pasteboard_perform now enabled plan plain,
+    s.settled_effect,fun _ reply plain same fits => Loop.Dispatch.reply_fits_budget plain reply same fits,
+    fun _ _ _ _ _ _ _ turn on open_ read alive sent => turn.asks on open_ read alive sent⟩
+
+/-- The wait keeps the record and the next turn delivers it. -/
+theorem mac_record_delivered : Spec.mac_record_delivered := by
+  intro σ μ ε ρ τ lim s b record
+  exact ⟨fun t sample ms resume h running live text => s.plan_record t sample ms resume record h running live text,
+    fun _ _ ready staged => ready.delivers staged⟩
+
+/-- Each kind of record has its own step. -/
+theorem mac_service_caller : Spec.mac_service_caller := by
+  intro σ μ ε ρ lim s b ready other
+  refine ⟨fun e read => Backend.step_malformed s b e ready other read,
+    fun a read => Backend.step_appearance s b a ready other read,
+    fun read room => Backend.step_about s b ready room other read,
+    fun revision tag cause read none_ => Backend.step_menu_unsolicited s b revision tag cause ready none_ other read,
+    fun on read => ?_⟩
+  obtain ⟨rfl,_⟩ := Service.decode_fullScreen read
+  exact Backend.step_fullScreen s on ready (Service.decode_size read).2
+
+/-- The service is looked at before the bytes. -/
+theorem mac_ax_unsolicited : Spec.mac_ax_unsolicited :=
+  fun _ _ _ _ _ s b ready off action => Backend.step_action_unsolicited s b ready off action
+
+/-- The turn is over when the host returns, and the deadline was checked at its sample. -/
+theorem mac_transfer_time : Spec.mac_transfer_time := by
+  intro σ μ ε ρ τ ω lim p config mode services driver s w u sample run now
+  exact ⟨fun _ _ _ _ _ _ host enabled plan plain => Loop.Dispatch.pasteboard_time host run now enabled plan plain,
+    fun _ _ _ _ _ _ turn open_ read req denied => Loop.Dispatch.refused_time now turn open_ read req denied,run.free⟩
+
 end LeanGtk.Proofs
