@@ -242,6 +242,12 @@ import LeanGtk.Proofs.Stability.DisplayBounds
 import LeanGtk.Backend.X11.NativeRequest
 import LeanGtk.Spec.Security.NativeRequests
 import LeanGtk.Proofs.Security.NativeRequests
+import LeanGtk.Core.Depth
+import LeanGtk.Event.HitWork
+import LeanGtk.Spec.Stability.HitWork
+import LeanGtk.Spec.Stability.TreeDepth
+import LeanGtk.Proofs.Stability.HitWork
+import LeanGtk.Proofs.Stability.TreeDepth
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd
