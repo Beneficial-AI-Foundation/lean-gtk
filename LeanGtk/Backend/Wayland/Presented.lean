@@ -21,25 +21,6 @@ open LeanGtk.Backend
 variable {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
   {cfg : Config μ lim} {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
 
-/-- The state that a budget really gets, after what was staged. -/
-def Budget.prior (rt : Runtime.State σ μ lim) : Budget μ ρ → Runtime.State σ μ lim
-  | .input stage _ => stage.prepare rt
-  | .pointer late _ => Runtime.Native.restrain late rt
-
-/-- What a budget is for the runtime. The empty group is the loss of the pointing device. -/
-def Budget.feed : Budget μ ρ → Runtime.Native.Feed μ ρ
-  | .input _ i => .input i
-  | .pointer _ [] => .lost
-  | .pointer _ (e :: es) => .group (e :: es)
-
-/-- Both callbacks are budgets of `Runtime.Native`. -/
-theorem Budget.run_feed (b : Budget μ ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
-    (rt : Runtime.State σ μ lim) (last : HostOutput μ ε) :
-    b.run mode p rt last = b.feed.run mode p (b.prior rt) last.retryCommands := by
-  cases b with
-  | input stage i => rfl
-  | pointer late raw => cases raw <;> rfl
-
 /-- The rest on a protected target starts anew before a budget with a press that was made too early
 (docs/publications.md §4). -/
 def Budget.restarts : Budget μ ρ → Bool
