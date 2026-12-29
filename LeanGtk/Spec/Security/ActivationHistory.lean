@@ -9,6 +9,7 @@ import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.App.HistoryLedger
 import LeanGtk.App.HistoryUnique
 import LeanGtk.Backend.X11.AuthorizedHistory
+import LeanGtk.Backend.X11.ClaimHistory
 
 /-! # Window histories and the host boundary (Plan.md §4.11 C-1, §4.7 V-10)
 
@@ -1350,6 +1351,247 @@ def wayland_loop_cleanup : Prop :=
       (d.close place).finish.closed.Perm (d.close place).made ∧
       (d.close place).finish.closed.Nodup
 
+/-! ### The Wayland selection request at its first byte -/
+
+/-- PRIMARY SPEC
+C-0, C-1, B-7. A program changes the clipboard on Wayland with the request `set_selection`. Whenever the
+loop sends bytes that contain the first byte of such a request, the time that it has sampled for this
+very attempt is not after the deadline of the key press or click that allowed the copy. The approval is that
+of the copy that made the request, with its command, text, source, device and serial, and not that of a later
+copy. The system call gets exactly these bytes. If it takes none, nothing has changed, and the next attempt is
+checked in the same way. If the first byte of the request has been taken, there was such a checked send
+earlier in the run while the same output was being sent. Only then does the rest of the request go out
+without a check, so that the compositor never gets half a request. -/
+def wayland_selection_write : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    ∃ calls, Follow p cfg mode calls s d ∧
+    (∀ sample e seg resume, s.plan sample = .ok (.send e seg resume) →
+      s.pending.Range seg ∧
+      (∀ (m : Type → Type) [Monad m] (ops : Ops m μ ε ρ τ δ),
+        ∃ k, perform ops s = (ops.now >>= k) ∧ k sample =
+          (ops.send e seg.bytes seg.offset seg.length seg.key >>= fun n => ops.now >>= fun clock =>
+            pure (resume n clock) >>= fun next => pure (Sum.inr <$> next))) ∧
+      (∀ c, s.Opens seg c → ∃ token epoch time,
+        s.program.claimGrant c = some ⟨token,epoch + (time + lim.activationWindow)⟩ ∧
+        max s.time sample ≤ epoch + (time + lim.activationWindow) ∧
+        ClaimOrigin p {cfg.backend with clipboard := true} mode 0 calls s.program s.current.2 c) ∧
+      ∀ n clock t, resume n clock = .ok t →
+        t.current = s.current ∧ s.pending.Accepted t.pending seg n ∧ (n = 0 → t.pending = s.pending)) ∧
+    ∀ c ∈ s.program.claims, s.pending.omitted = none → c.frame.start < s.pending.cursor →
+      StartedRequest p cfg mode calls s c
+
+/-- PRIMARY SPEC
+C-1, B-7. The output of a turn holds at most one selection request with a claim, and the claim names its
+bytes exactly, whatever the turn did after the copy: more commands, a new image, the shape of the pointer or
+the end of the session. The bytes that the loop sends are this output. If a range is missing, it is the whole
+frame of the claim. The remaining bytes are the frames of all other requests, in the same order, so the
+compositor still finds the start of every frame. A stream of requests that a compositor accepts is still
+accepted without its selection requests: a selection request makes no object and ends none, so every number
+stays valid. -/
+def wayland_selection_bytes : Prop :=
+  (∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    s.program.claims.length ≤ 1 ∧
+    (∀ c ∈ s.program.claims, DataDevice.Separable lim c.frame s.current.2.display) ∧
+    match s.pending.omitted with
+    | none => s.pending.data = s.current.2.display
+    | some (first,after) => ∃ c ∈ s.program.claims, first = c.frame.start ∧ after = c.frame.stop ∧
+        s.pending.data = DataDevice.without first after s.current.2.display) ∧
+  ∀ (live : UInt32 → Prop) (requests : List DataDevice.Request), DataDevice.Accepts live requests →
+    DataDevice.Accepts live (requests.filter DataDevice.Request.other)
+
+/-- PRIMARY SPEC
+C-0, C-1, B-7. If the approval of a copy is missing or has ended when the first byte of its selection
+request would go out, the loop offers no byte of the request. It leaves the whole frame out, counts one
+refused command with the reason, and goes on with all other bytes and descriptors. The only alternative is
+that a descriptor were attached to a byte inside the frame: then the run ends with an error, and still
+nothing was offered. When the rest has been sent and the work of that turn is done, the backend is told
+before new input, tasks or timers reach the program. It ends the source as if the compositor had cancelled it: the source is destroyed with a request of
+its own, its number is retired, no other clipboard object changes, and the next copy makes a new source even
+with the same serial. -/
+def wayland_selection_denied : Prop :=
+  (∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    (∀ sample seg c, s.SendReady sample seg → s.Opens seg c → ¬ s.Approves c (max s.time sample) →
+      ∃ calls next, Follow p cfg mode calls s d ∧ s.plan sample = .ok (.advance next) ∧
+      ((∃ t, next = .ok t ∧ s.Denied c t ∧ Follow p cfg mode calls t d ∧ t.pending.Valid ∧
+          t.pending.omitted = some (c.frame.start,c.frame.stop) ∧ t.pending.cursor = s.pending.cursor ∧
+          t.pending.data = DataDevice.without c.frame.start c.frame.stop s.current.2.display ∧
+          t.pending.marks.map (·.2) = s.pending.marks.map (·.2)) ∨
+        next = .error (.protocol "Wayland transport" "misplaced selection request") ∧
+          ∃ m ∈ s.pending.marks, c.frame.start ≤ m.1 ∧ m.1 < c.frame.stop)) ∧
+    ∀ sample c, s.ReleaseReady sample c →
+      s.plan sample = .ok (.advance ((s.sampled sample).release c)) ∧
+      ∀ t, (s.sampled sample).release c = .ok t →
+        Wayland.Backend.denied s.program c.frame.source = .ok t.current) ∧
+  ∀ {lim : Limits} (s t : Session lim) (title app : String) (x : DataDevice.Source lim),
+    s.clipboard.source = some x → (s.client.registry.resolve x.handle).isSome →
+    s.clipboard.manager.isSome → 2 < x.handle.id →
+    s.receive title app ⟨x.handle.id,2,{}⟩ = .ok t →
+    t.clipboard = {s.clipboard with source := none} ∧
+      s.client.registry.retire x.handle = .ok t.client.registry ∧
+      (∃ frame, DataDevice.Request.Written lim t.client.registry.endian [.destroySource x.handle] frame ∧
+        t.display = frame.foldl (· ++ ·) s.display) ∧
+      ∀ serial, t.clipboard.holder t.client.registry serial = none
+
+/-- PRIMARY SPEC
+C-1, B-7. The check costs ordinary output nothing. When the loop is about to send, and the segment contains
+no first byte of a claimed selection request or the approval still holds, it offers exactly the segment that
+the batch gives, with the same bytes, range and descriptor. Without a claim that is always so. -/
+def wayland_selection_permitted : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (s : Loop.State σ μ ε ρ τ δ lim) (sample : Instant)
+    (seg : Segment), s.SendReady sample seg →
+    ((∀ c, s.Opens seg c → s.Approves c (max s.time sample)) →
+      ∃ e resume, s.plan sample = .ok (.send e seg resume)) ∧
+    (s.program.claims = [] → ∃ e resume, s.plan sample = .ok (.send e seg resume))
+
 end WaylandHistory
+
+section X11ClaimHistory
+
+open Driver Driver.XHost Driver.Posix
+
+/-- PRIMARY SPEC
+C-0, C-1. On every X11 connection from its real start, with or without an input method, a desktop
+service or a restricted profile, and after any number of returning turns of the host: a batch that
+sets the owner of the clipboard ends with that one request.
+
+* A write that reports a count either stops before the request or comes from the guarded writer.
+* At the first byte every report, also one of zero bytes, has its own sample of the clock. At this
+  sample the window that asked is live, a validated gesture of the same window is within its
+  deadline, and the request is for the text of the command that the application issued. No sample
+  after the deadline is permitted.
+* When bytes of the request are already sent, an earlier turn of the same batch had such an approved
+  report of more than zero bytes at the first byte. The batch is unchanged since then.
+* While the command waits, nothing but the window, its token and the deadline decides, so a request
+  in time is permitted.
+
+It does not say when the bytes reach the server, or what the server does with them. -/
+def x11_claim_write_history : Prop :=
+  ∀ {β σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ .default) name data now profile ime s out
+      (requested available paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop
+      (current : Batch β σ μ ε ρ),
+    X11.Multi.Opened p cfg name data mode now profile ime s out →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share (if profile.isSome then false
+      else requested && available)).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current →
+    ∀ f, current.out.claim = some f →
+      let Report := WriteReport (current.packet f) (current.loop.off-f.offset)
+        (current.display.permitClaim f)
+      f.offset < current.out.display.size ∧
+      (∃ caps window selection time,
+        (X11.Wire.WindowRequest.setSelectionOwner window selection time).encode .default caps =
+          .ok (current.packet f)) ∧
+      (∀ n, current.loop.off < current.out.display.size → current.Wrote n →
+        current.loop.off < f.offset ∧ current.loop.off + n ≤ f.offset ∨
+        f.offset ≤ current.loop.off ∧ ∃ r : Report, r.count = n) ∧
+      (current.loop.off = f.offset → ∀ r : Report, ∃ sample, r.sample = some sample ∧
+        current.display.permitClaim f sample = true ∧
+        Batch.Approved profile p mode initial current f sample) ∧
+      (f.offset < current.loop.off → ∃ start, Batch.Begins stop initial current start f ∧
+        ∃ sample count, 0 < count ∧ f.offset + count ≤ current.loop.off ∧
+          start.display.permitClaim f sample = true ∧
+          Batch.Approved profile p mode initial start f sample) ∧
+      ∀ sample, current.display.permitClaim f sample = true ↔ current.display.awaiting = true ∧
+        ∃ rt o r token text w, current.display.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+          r.request = .privileged token (.clipboardWrite text) ∧ rt.state.roster.live o = true ∧
+          rt.state.windows[o]? = some w ∧
+          (w.host.route.activation.tick .default
+            (max current.display.now sample - current.display.epoch)).accepts .default token = true
+
+/-- PRIMARY SPEC
+C-0. A claim that is denied at its first byte never reaches the server, and the stream stays in step.
+The number of the request was given out before, so the host sends a request in its place: a batch
+with a withdrawn claim comes from a denied sample at the first byte of that claim. It has the same
+size and the same bytes before the claim. In the place of the claim is NoOperation with the same
+length field. The server takes one number for it and never answers.
+
+The next input tells the backend, unless the connection is lost, which ends everything. If the
+command still waits, its result is then a refusal, and the old owner of the selection stays. -/
+def x11_claim_refusal_history : Prop :=
+  ∀ {β σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ .default) name data now profile ime s out
+      (requested available paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop
+      (current : Batch β σ μ ε ρ),
+    X11.Multi.Opened p cfg name data mode now profile ime s out →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share (if profile.isSome then false
+      else requested && available)).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current →
+    ∀ serial, current.out.withdrawn = some serial →
+      (∃ start f sample, Batch.Reached stop initial start ∧ start.out.claim = some f ∧
+        f.serial = serial ∧ start.loop.off = f.offset ∧
+        start.display.permitClaim f sample = false ∧ current.display = start.display ∧
+        current.out = start.out.withdraw f ∧ current.out.claim = none ∧
+        current.out.display.size = start.out.display.size ∧
+        current.out.display.extract 0 f.offset = start.out.display.extract 0 f.offset ∧
+        ∃ l caps, X11.Wire.Request.readHeader (start.packet f) = .ok ⟨22,0,l⟩ ∧
+          X11.Wire.Request.readHeader (current.packet f) = .ok ⟨127,0,l⟩ ∧ l.Fits caps ∧
+          start.out.display.size = f.offset + 4*l.units) ∧
+      (∀ (ready : Loop.State β σ μ ε ρ) clock, (ready.next current.display current.out clock).2 =
+        if ready.lost then .disconnected else .withdrawn serial) ∧
+      (current.display.awaiting = true → ∀ a, X11.Multi.Admitted current.display (.withdrawn serial) a →
+        ∃ wire next rt o r token text, current.display.session = some wire ∧ a.session = some next ∧
+          a.runtime = some rt ∧ current.display.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+          r.request = .privileged token (.clipboardWrite text) ∧ next.selections.occupant? = none ∧
+          next.selections.completion =
+            some ⟨o,current.display.selectionTag,.clipboard,.error Cmd.denied⟩ ∧
+          ∀ ch, next.selections.owner? ch = wire.selections.owner? ch)
+
+/-- PRIMARY SPEC
+C-0, C-1. From its submission to its result, a clipboard command keeps its slot. While the command
+waits for a timestamp of the server, for its turn to be sent or for the answer, the window, the
+number and the text on the wire are those of the receipt in the slot. The receipt comes from a
+command that the application issued in this history, under the token that is checked again at the
+first byte. So a later command cannot borrow the frame of an earlier one, or the reverse.
+
+When a written command leaves the slot, it does so with exactly one result, the slot is empty before
+the next command enters it, and the next command gets a new number. -/
+def x11_claim_slot_history : Prop :=
+  (∀ {β σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ .default) name data now profile ime s out
+      (requested available paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop
+      (current : Batch β σ μ ε ρ),
+    X11.Multi.Opened p cfg name data mode now profile ime s out →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share (if profile.isSome then false
+      else requested && available)).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current → current.display.awaiting = true →
+    ∀ wire x, current.display.session = some wire → wire.selections.occupant? = some x →
+      ∃ seen xs entries settings rt o r,
+        X11.Multi.Iteration.Path profile p mode initial.display seen xs current.display
+          (some settings) entries ∧
+        History.Run profile p settings mode true rt entries ∧ current.display.runtime = some rt ∧
+        rt.clipboard = some (o,r) ∧
+        X11.Multi.ClaimSlot.Names o r current.display.selectionTag x ∧
+        ∀ payload, x.2.2.2 = some payload → ∃ token text, payload.bytes = Utf8.encode text ∧
+          X11.Multi.SlotTransfer.WriteOrigin profile p settings mode entries o r token text) ∧
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ lim) name data now profile ime s out
+      (requested available paced latched : Bool) seen edges final,
+    X11.Multi.Opened p cfg name data mode now profile ime s out →
+    let initial := ((s.share (if profile.isSome then false else requested && available)).pace
+      paced).latch latched
+    X11.Multi.Installation.Execution initial seen edges final →
+    ∀ edge ∈ edges, edge.1.1.handlingSlot → ¬ X11.Multi.Submission edge →
+      ∀ owner receipt token op,
+      edge.1.1.runtime.bind (·.clipboard) = some (owner,receipt) →
+      receipt.request = .privileged token op →
+      ∃ m session answer failure rt raw,
+        edge.1.1.runtime = some m ∧
+        History.proceed profile p {m with clipboard := none} mode = (rt,raw) ∧
+        X11.Multi.Installation.Committed (X11.Multi.SlotTransfer.released edge.1.1 session) rt
+          (X11.Multi.SlotTransfer.augmented owner receipt failure raw) edge.2.value.1 ∧
+        edge.2.value.1.selectionTag = edge.1.1.selectionTag + 1 ∧
+        edge.2.value.1.awaiting = false ∧
+        ((edge.1.1.awaiting = false ∧ failure.isSome = true ∧ ∃ e, answer = .error e) ∨
+         (edge.1.1.awaiting = true ∧ ∃ wire c, edge.1.1.session = some wire ∧
+          wire.selections.completion = some c ∧
+          X11.Multi.SlotTransfer.Addressed edge.1.1 owner c ∧ c.result = answer))
+
+end X11ClaimHistory
 
 end LeanGtk.Spec

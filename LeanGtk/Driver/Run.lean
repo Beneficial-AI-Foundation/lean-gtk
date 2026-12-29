@@ -45,6 +45,7 @@ private def operations (effect : ε → IO (Option ρ)) (late : Option (LateEffe
   write := @Socket.write
   checkedWrite := Socket.writeChecked
   checkedReport := Socket.writeReported
+  claimReport := Socket.writeGuarded
   poll := Socket.poll
   pair := Socket.pollPair
   wait := Socket.wait
@@ -79,6 +80,15 @@ theorem operations_service_report {β : Type} (effect : ε → IO (Option ρ))
     (out : X11.Multi.Output μ ε) (bytes : ByteArray) (offset : Nat) :
     XHost.serviceCall (operations effect late ear jobs) bus s x out (.ok (.write bytes offset)) =
       bus.writeReported bytes offset (s.permit x out) := rfl
+
+/-- A claim of the clipboard goes through the guarded POSIX writer, with the permit of the
+display state that produced it. -/
+theorem operations_claim (effect : ε → IO (Option ρ)) (late : Option (LateEffects ε ρ))
+    (ear : Option Socket) (jobs : IO.Ref (XHost.Registry μ ρ (_root_.Task μ))) (socket : Socket)
+    (x : X11.Multi.State σ μ ε ρ .default) (f : X11.Multi.ClaimFrame) (bytes : ByteArray)
+    (offset : Nat) :
+    (operations effect late ear jobs).claimReport socket bytes offset (x.permitClaim f) =
+      socket.writeGuarded bytes offset (x.permitClaim f) := rfl
 
 private def host (p : Program σ μ ε ρ) (cfg : Config) (effect : ε → IO (Option ρ))
     (mode : Runtime.Mode μ) (bus : XHost.Channel σ μ ε) (late : Option (LateEffects ε ρ)) :

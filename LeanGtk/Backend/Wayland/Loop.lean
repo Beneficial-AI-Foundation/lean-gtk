@@ -69,6 +69,8 @@ structure Batch where
   private bytes : ByteArray
   private offset : Nat := 0
   private anchors : List (Nat × UInt64) := []
+  -- The range of the display output that was left out of `bytes`.
+  private gap : Option (Nat × Nat) := none
 
 /-- Construct bounded, strictly ordered attachment points. -/
 def batch (bytes : ByteArray) (anchors : List (Nat × UInt64)) : Result Batch := do
@@ -96,6 +98,15 @@ def Batch.sent (b : Batch) (n : UInt32) : Result Batch := do
   return {b with
     offset := b.offset+n.toNat
     anchors := if segment.key == 0 then b.anchors else b.anchors.drop 1}
+
+/-- Leave the bytes between `start` and `stop` out. Only a range that has not been reached and that no
+descriptor goes with can be left out. Everything after it moves up, with its descriptors. -/
+def Batch.cut (b : Batch) (start stop : Nat) : Result Batch := do
+  if b.gap.isSome || start < b.offset || stop ≤ start || stop > b.bytes.size ||
+      b.anchors.any (fun a => start ≤ a.1 && a.1 < stop) then throw (bad "misplaced selection request")
+  return {
+    bytes := DataDevice.without start stop b.bytes,offset := b.offset,gap := some (start,stop)
+    anchors := b.anchors.map fun a => if a.1 < start then a else (a.1-(stop-start),a.2)}
 
 /-! ## Transfers of the clipboard -/
 
@@ -380,6 +391,8 @@ structure State (σ μ ε ρ τ δ : Type) (lim : Limits) where
   private writeUntil : Option Instant := none
   private fdUntil : Option Instant := none
   private stopAt : Option Instant := none
+  -- A selection request that was left out, until the backend has been told.
+  private denied : Option Backend.SelectionClaim := none
   stats : Stats := {}
 
 /-- Validate the explicit Linux Unix socket grant before opening the endpoint. -/
@@ -448,6 +461,34 @@ private def State.sent (s : State σ μ ε ρ τ δ lim) (count : UInt32) (sampl
     stats.frames := s.stats.frames+uploaded
     startup := if first then none else s.startup
     stopAt := if first then s.cfg.stopAfter.map (now+·) else s.stopAt}
+
+/-- The claim whose selection request begins in this segment, if its approval is missing or has ended at the
+time of the loop. Once the first byte of the request has been taken the compositor gets the rest of it. As
+long as no byte was taken, every new attempt is checked again. -/
+def State.blocked (s : State σ μ ε ρ τ δ lim) (segment : Segment) : Option Backend.SelectionClaim :=
+  if s.batch.gap.isSome then none
+  else s.backend.claims.find? fun c =>
+    s.batch.offset ≤ c.frame.start && c.frame.start < s.batch.offset+segment.length.toNat &&
+      !(s.backend.claimGrant c).any fun g => s.now ≤ g.deadline
+
+/-- Why a copy that the program was allowed to make has not changed the clipboard. -/
+def unapproved : Error := .protocol "Wayland" "clipboard activation missing or expired"
+
+/-- Leave the selection request out of the batch, whole, and count it as refused. If nothing else was left
+to send, the batch has gone. -/
+private def State.deny (s : State σ μ ε ρ τ δ lim) (c : Backend.SelectionClaim) :
+    Result (State σ μ ε ρ τ δ lim) := do
+  let bytes ← s.batch.cut c.frame.start c.frame.stop
+  let over := bytes.next.isNone
+  let uploaded := if over then s.out.uploaded else 0
+  let first := uploaded != 0 && s.stats.frames == 0
+  let s := s.refuse [unapproved]
+  return {s with
+    batch := bytes,denied := some c,ready := .wait
+    writeUntil := if over then none else s.writeUntil
+    stats.frames := s.stats.frames+uploaded
+    startup := if first then none else s.startup
+    stopAt := if first then s.cfg.stopAfter.map (s.now+·) else s.stopAt}
 
 private def State.eof (s : State σ μ ε ρ τ δ lim) : Result (State σ μ ε ρ τ δ lim) := do
   if s.batch.next.isSome then throw (bad "disconnect with pending write")
@@ -520,6 +561,15 @@ private def State.serve (s : State σ μ ε ρ τ δ lim) : Result (State σ μ 
 def State.paste (s : State σ μ ε ρ τ δ lim) (result : Result ByteArray) :
     Result (State σ μ ε ρ τ δ lim) := do
   State.follow {s with transfers.reading := .idle} (← Backend.pasted s.backend result)
+
+/-- The backend ends the source that was never selected. A later copy that only gave this source a new text is
+lost with it, and is counted too. -/
+def State.release (s : State σ μ ε ρ τ δ lim) (c : Backend.SelectionClaim) :
+    Result (State σ μ ε ρ τ δ lim) := do
+  let lost := s.backend.session.clipboard.source.any (·.handle == c.frame.source) &&
+    s.backend.copyGrant.map (·.token) != c.grant.map (·.token)
+  State.follow {s with denied := none,stats := s.stats.refuse (if lost then [unapproved] else [])}
+    (← Backend.denied s.backend c.frame.source)
 
 /-- The backend repeats the held key. -/
 def State.again (s : State σ μ ε ρ τ δ lim) : Result (State σ μ ε ρ τ δ lim) := do
@@ -604,6 +654,7 @@ private def State.idle (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (limits
     Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim)) :=
   if s.out.more then .advance (s.step .pump)
   else if let .ended result := s.transfers.reading then .advance (s.paste result)
+  else if let some c := s.denied then .advance (s.release c)
   else if s.stopAt.any (· ≤ s.now) then
     .advance (State.step {s with stopAt := none,staged := none} (.native (.window .closed)))
   else if s.ready == .again then .advance s.again
@@ -644,7 +695,9 @@ def State.plan (state : State σ μ ε ρ τ δ lim) (sample : Instant) :
   if s.ready = .read then
     return .recv endpoint s.capacity.toUInt32 s.recv
   if let some segment := s.batch.next then
-    if s.ready = .write then return .send endpoint segment s.sent
+    if s.ready = .write then
+      if let some c := s.blocked segment then return .advance (s.deny c)
+      return .send endpoint segment s.sent
     return .poll endpoint true (timeout now limits.min?) (s.polled none s.jobAt none)
   if let cmd::rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok {s with jobs,work := rest})
@@ -1832,6 +1885,13 @@ private theorem idle_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Cal
     refine install_track ?_ same
     exact ⟨h.live,h.closing,h.mutations,h.settled.like (by rw [reading]; rfl) (fun _ => .rfl) rfl rfl⟩
   split
+  · refine ⟨trivial,?_⟩
+    rintro r e t ⟨⟩ same
+    simp only [State.release,bind,Except.bind] at same
+    split at same <;> try contradiction
+    refine install_track ?_ same
+    exact ⟨h.live,h.closing,h.mutations,h.settled⟩
+  split
   · exact step ⟨h.live,h.closing,h.mutations,h.settled⟩
   split
   · refine ⟨trivial,?_⟩
@@ -1857,6 +1917,30 @@ private theorem idle_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Cal
   · refine ⟨trivial,?_⟩
     rintro r e t ⟨⟩ same
     exact polled_track h same
+
+private theorem cut_keys {b c : Batch} {start stop : Nat} (ok : b.cut start stop = .ok c) :
+    c.anchors.map (·.2) = b.anchors.map (·.2) := by
+  simp only [Batch.cut,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> cases ok
+  rw [List.map_map]
+  refine List.map_congr_left fun a _ => ?_
+  simp only [Function.comp]
+  split <;> rfl
+
+private theorem deny_track {s t : State σ μ ε ρ τ δ lim} {d : Desk} (h : Calm s d)
+    {c : Backend.SelectionClaim} (ok : s.deny c = .ok t) : Track t d := by
+  simp only [State.deny,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  rename_i made
+  have keys := cut_keys made
+  obtain ⟨a₁,a₂,a₃,a₄,a₅,a₆,a₇,a₈,a₉,a₁₀,anchors,distinct⟩ := h.settled
+  refine Calm.track ⟨h.live,h.closing,h.mutations,
+    ⟨a₁,a₂,a₃,a₄,a₅,a₆,a₇,a₈,a₉,a₁₀,fun a m => ?_,by rw [keys]; exact distinct⟩⟩
+  have m := List.mem_map_of_mem (f := (·.2)) m
+  rw [keys] at m
+  obtain ⟨b,mem,same⟩ := List.mem_map.mp m
+  have := anchors b mem
+  rwa [same] at this
 
 private theorem plan_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Track s d) {sample : Instant}
     {a : Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim))} (ok : s.plan sample = .ok a) :
@@ -1933,7 +2017,13 @@ private theorem plan_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Tra
   split at ok
   · rename_i segment next
     split at ok
-    · cases ok
+    · split at ok
+      · cases ok
+        refine ⟨trivial,?_⟩
+        rintro r e t ⟨⟩ same
+        refine deny_track (s := {s with now := max s.now sample,mutations := []}) ?_ same
+        exact ⟨h.live,by first | exact h.closing | rfl,by first | exact h.mutations | rfl,settled⟩
+      cases ok
       refine ⟨?_,?_⟩
       · refine (next_key next).imp id ?_
         rintro ⟨a,rest,anchors,same⟩
@@ -2193,7 +2283,9 @@ private theorem plan_fault {s : State σ μ ε ρ τ δ lim} {now : Instant} {e 
   split at h; · cases h
   rename_i reading
   split at h
-  · split at h <;> cases h
+  · split at h
+    · split at h <;> cases h
+    · cases h
   rename_i sent
   have nothing : ¬ (s.mutations ≠ [] ∨ s.ready = .read ∨ s.batch.next.isSome) := by
     rintro (a|a|a)
@@ -2516,9 +2608,9 @@ theorem plan_bears {s : State σ μ ε ρ τ δ lim} {sample : Instant}
     rw [e]; exact List.mem_append_right _ List.mem_cons_self
   split at ok; · cases ok; exact True.intro
   split at ok
-  · split at ok <;> cases ok
-    · exact True.intro
-    · exact waits (own _) (.inr rfl)
+  · split at ok
+    · split at ok <;> cases ok <;> exact True.intro
+    · cases ok; exact waits (own _) (.inr rfl)
   split at ok
   · split at ok <;> cases ok
     exact True.intro
@@ -2679,6 +2771,11 @@ private theorem idle_paces (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (li
     split at same <;> try contradiction
     rw [follow_beats same] at beats; cases beats
   split
+  · rintro d r e t ⟨⟩ same beats
+    simp only [State.release,bind,Except.bind] at same
+    split at same <;> try contradiction
+    rw [follow_beats same] at beats; cases beats
+  split
   · exact step
   split
   · rintro d r e t ⟨⟩ same beats
@@ -2741,6 +2838,12 @@ private theorem sent_beats {s t : State σ μ ε ρ τ δ lim} {n : UInt32} {sam
   split at ok <;> cases ok
   rfl
 
+private theorem deny_beats {s t : State σ μ ε ρ τ δ lim} {c : Backend.SelectionClaim}
+    (ok : s.deny c = .ok t) : t.beats = false := by
+  simp only [State.deny,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  rfl
+
 /-- Every action keeps to that. -/
 theorem plan_paces {s : State σ μ ε ρ τ δ lim} {sample : Instant}
     {a : Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim))} (ok : s.plan sample = .ok a) :
@@ -2778,10 +2881,13 @@ theorem plan_paces {s : State σ μ ε ρ τ δ lim} {sample : Instant}
   · cases ok
     rintro d r e t ⟨⟩ same beats <;> (rw [recv_beats same] at beats; cases beats)
   split at ok
-  · split at ok <;> cases ok
-    · rintro d r e t ⟨⟩ same beats
-      rw [sent_beats same] at beats; cases beats
-    · exact waits (.inl rfl)
+  · split at ok
+    · split at ok <;> cases ok
+      · rintro d r e t ⟨⟩ same beats
+        rw [deny_beats same] at beats; cases beats
+      · rintro d r e t ⟨⟩ same beats
+        rw [sent_beats same] at beats; cases beats
+    · cases ok; exact waits (.inl rfl)
   split at ok
   · split at ok <;> cases ok
     rename_i issued
@@ -3094,7 +3200,7 @@ theorem start_exact (ok : start p cfg mode = .ok s) :
   cases ok
   exact ⟨by assumption,prepare_exact made,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
-/-- Link each of the five actual callback results to its backend operation,
+/-- Link each of the six actual callback results to its backend operation,
 including calls whose backend or subsequent installation fails. -/
 inductive Callback (s : State σ μ ε ρ τ δ lim) :
     Call μ ρ → Result (State σ μ ε ρ τ δ lim) → Prop where
@@ -3102,31 +3208,52 @@ inductive Callback (s : State σ μ ε ρ τ δ lim) :
   | serve : Callback s .served s.serve
   | paste (answer) : Callback s (.pasted answer) (s.paste answer)
   | again : Callback s (.repeated s.time) s.again
+  | release (claim) : Callback s (.denied claim.frame.source) (s.release claim)
   | take (bytes) : Callback s (.keymap bytes) (s.take bytes)
 
-/-- The pre-install state used by the five callbacks. Keep the specific
+/-- The pre-install state used by the six callbacks. The end of a source that was never selected may count a
+later copy that is lost with it. Keep the specific
 descriptor accounting change for a keymap separate from the completion
 of a sink, whose descriptor has already been consumed. -/
 def State.Staged (s : State σ μ ε ρ τ δ lim) (op : Call μ ρ)
     (result : Backend.State σ μ ε ρ lim × Output μ ε) (u : State σ μ ε ρ τ δ lim) : Prop :=
-  let prior := match op with
-    | .step _ => s
-    | .served => {s with handled := false}
-    | .pasted _ => {s with transfers.reading := .idle}
-    | .repeated _ => {s with repeated := true}
-    | .keymap _ => {s with depth := s.depth - 1}
-  u = prior.refuse result.1.refused
+  match op with
+  | .step _ => u = s.refuse result.1.refused
+  | .served => u = State.refuse {s with handled := false} result.1.refused
+  | .pasted _ => u = State.refuse {s with transfers.reading := .idle} result.1.refused
+  | .repeated _ => u = State.refuse {s with repeated := true} result.1.refused
+  | .keymap _ => u = State.refuse {s with depth := s.depth - 1} result.1.refused
+  | .denied _ => ∃ why, (why = [] ∨ why = [unapproved]) ∧
+      u = State.refuse {s with denied := none,stats := s.stats.refuse why} result.1.refused
 
 variable {op : Call μ ρ} {outcome : Result (State σ μ ε ρ τ δ lim)}
+
+/-- Only the paste takes something from the transfers before the installation. -/
+theorem State.Staged.transfers {u : State σ μ ε ρ τ δ lim} (h : s.Staged op result u) :
+    u.transfers = match op with
+      | .pasted _ => {s.transfers with reading := .idle}
+      | _ => s.transfers := by
+  cases op <;> simp only [State.Staged] at h <;>
+    first | (subst u; rfl) | (obtain ⟨_,_,rfl⟩ := h; rfl)
 
 /-- A backend error is propagated directly. Otherwise the loop installs
 the same pair after charging the backend refusals exactly once. -/
 theorem Callback.factor (actual : Callback s op outcome) :
     (∃ err, op.invoke s.program = .error err ∧ outcome = .error err) ∨
     ∃ result u, op.invoke s.program = .ok result ∧ s.Staged op result u ∧ u.install result = outcome := by
-  cases actual <;>
+  cases actual with
+  | release claim =>
+    simp only [State.release,State.follow,Call.invoke,State.program,bind,Except.bind]
+    cases invoke : Backend.denied s.backend claim.frame.source with
+    | error err => exact .inl ⟨_,rfl,rfl⟩
+    | ok result =>
+      refine .inr ⟨_,_,rfl,⟨_,?_,rfl⟩,rfl⟩
+      split <;> simp
+  | step | serve | paste | again | take =>
+  all_goals
     simp only [State.step,State.serve,State.paste,State.again,State.take,State.follow,
-      Call.invoke,State.program,State.time,bind,Except.bind] <;> split
+      Call.invoke,State.program,State.time,bind,Except.bind]
+    split
   all_goals rename_i value invoke
   all_goals first
     | exact .inl ⟨_,invoke,rfl⟩
@@ -3152,7 +3279,9 @@ theorem Callback.success (actual : Callback s op (.ok t)) :
   have eq := installed.current
   subst result
   refine ⟨invoked,⟨u,staged,ok,installed⟩,?_,?_,?_,?_,?_,timed⟩
-  all_goals unfold State.Staged at staged; subst u; cases op
+  all_goals
+    cases op <;> simp only [State.Staged] at staged <;>
+      first | subst u | (obtain ⟨why,_,rfl⟩ := staged)
   all_goals first | exact installed.depth | exact installed.handled | exact installed.time |
     exact installed.endpoint | exact installed.config
 
@@ -3226,6 +3355,7 @@ structure Batch.Accepted (b c : Batch) (seg : Segment) (n : UInt32) : Prop where
   bound : n.toNat ≤ seg.length.toNat
   valid : c.Valid
   same : c.bytes = b.bytes
+  gap : c.gap = b.gap
   cursor : c.offset = b.offset + n.toNat
   blocked : n = 0 → c = b
   sent : n ≠ 0 → c.anchors = b.remaining seg.key
@@ -3242,16 +3372,70 @@ theorem Batch.accepted {b c : Batch} {seg : Segment} {n : UInt32}
   split at ok <;> cases ok
   · rename_i zero
     cases beq_iff_eq.mp zero
-    exact ⟨range,bound,valid,rfl,rfl,fun _ => rfl,fun h => absurd rfl h⟩
+    exact ⟨range,bound,valid,rfl,rfl,rfl,fun _ => rfl,fun h => absurd rfl h⟩
   have inside := range.inside
   exact ⟨range,bound,⟨valid.1,Nat.le_trans (Nat.add_le_add_left bound _) inside,range.after _ bound⟩,
-    rfl,rfl,fun h => by simp [h] at *,fun _ => rfl⟩
+    rfl,rfl,rfl,fun h => by simp [h] at *,fun _ => rfl⟩
 
 /-- The pending display batch, including its cursor and descriptor marks. -/
 def State.pending (s : State σ μ ε ρ τ δ lim) := s.batch
 
 /-- Attachment points in the remaining batch, in send order. -/
 def Batch.marks (b : Batch) := b.anchors
+
+/-- All bytes of the batch, those that were sent included. -/
+def Batch.data (b : Batch) := b.bytes
+
+/-- How many bytes have been sent. -/
+def Batch.cursor (b : Batch) := b.offset
+
+/-- The range of the display output that was left out of the batch. -/
+def Batch.omitted (b : Batch) := b.gap
+
+private theorem ordered_cut {start stop size : Nat} (a : start < stop) (b : stop ≤ size) :
+    ∀ {marks : List (Nat × UInt64)} {lower low : Nat}, Ordered size lower marks →
+      (low ≤ lower ∧ low ≤ start ∨ stop ≤ lower ∧ low ≤ lower-(stop-start)) →
+      (∀ x ∈ marks, ¬ (start ≤ x.1 ∧ x.1 < stop)) →
+      Ordered (size-(stop-start)) low
+        (marks.map fun x => if x.1 < start then x else (x.1-(stop-start),x.2))
+  | [],_,_,_,_,_ => trivial
+  | (i,key)::rest,lower,low,⟨p,q,nz,more⟩,here,free => by
+    have out := free _ List.mem_cons_self
+    have next := fun x m => free x (.tail _ m)
+    dsimp only at out
+    by_cases before : i < start
+    · simp only [List.map_cons,before,ite_true]
+      exact ⟨by omega,by omega,nz,ordered_cut a b more (.inl ⟨by omega,by omega⟩) next⟩
+    · simp only [List.map_cons,before,ite_false]
+      exact ⟨by omega,by omega,nz,ordered_cut a b more (.inr ⟨by omega,by omega⟩) next⟩
+
+/-- Leaving a range out changes nothing that was sent before, and the rest is again a valid batch with the
+same descriptors. It can happen once in a batch. -/
+theorem Batch.cut_exact {b c : Batch} {start stop : Nat} (ok : b.cut start stop = .ok c) :
+    b.omitted = none ∧ c.omitted = some (start,stop) ∧ b.cursor ≤ start ∧ start < stop ∧
+      stop ≤ b.data.size ∧ c.data = DataDevice.without start stop b.data ∧ c.cursor = b.cursor ∧
+      c.marks.map (·.2) = b.marks.map (·.2) ∧ (b.Valid → c.Valid) := by
+  have keys := cut_keys ok
+  simp only [Batch.cut,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> cases ok
+  rename_i fine
+  simp only [Bool.or_eq_true,decide_eq_true_eq,not_or,List.any_eq_true,Bool.and_eq_true,not_exists,
+    not_and,Bool.not_eq_true,Option.isSome_eq_false_iff,Option.isNone_iff_eq_none] at fine
+  obtain ⟨⟨⟨⟨fresh,low⟩,order⟩,inside⟩,free⟩ := fine
+  have low : b.offset ≤ start := by omega
+  have order : start < stop := by omega
+  have inside : stop ≤ b.bytes.size := by omega
+  refine ⟨fresh,rfl,low,order,inside,rfl,rfl,keys,fun valid => ?_⟩
+  have size : (DataDevice.without start stop b.bytes).size = b.bytes.size-(stop-start) := by
+    simp only [DataDevice.without,ByteArray.size_append,ByteArray.size_extract]; omega
+  refine ⟨?_,?_,?_⟩
+  · show (DataDevice.without start stop b.bytes).size ≤ _
+    have := valid.1; omega
+  · show b.offset ≤ (DataDevice.without start stop b.bytes).size
+    omega
+  · show Ordered (DataDevice.without start stop b.bytes).size b.offset _
+    rw [size]
+    exact ordered_cut order inside valid.2.2 (.inl ⟨Nat.le_refl _,low⟩) fun x m both => free x m both.1 both.2
 
 /-- The concrete socket callback retains the installed result, including
 on a partial send. Only a positive count can start an incoming read. -/
@@ -3347,6 +3531,7 @@ inductive ResponseFault : Error → Prop where
   | staged : ResponseFault (.protocol "Wayland transport" "staged input exhausted")
   | decoder : ResponseFault (.protocol "Wayland transport" "decoder exhausted")
   | count : ResponseFault (.protocol "Wayland transport" "invalid send count")
+  | selection : ResponseFault (.protocol "Wayland transport" "misplaced selection request")
 
 
 /-- Read identity independent of sink slots, readiness and queued closures. -/
@@ -3384,6 +3569,12 @@ inductive Projection (s : State σ μ ε ρ τ δ lim) :
   | expired {t : State σ μ ε ρ τ δ lim} (pair : t.current = s.current) (batch : t.pending = s.pending)
       (kept : t.transfers.writes.entries.Sublist s.transfers.writes.entries)
       (view : t.readerView = (s.transfers.lastPipe,s.transfers.reading.expire t.time)) :
+      Projection s (.advance (.ok t)) (.ok t)
+  /-- A selection request whose approval has ended is left out. -/
+  | cut {t : State σ μ ε ρ τ δ lim} {c : Backend.SelectionClaim} (seen : c ∈ s.program.claims)
+      (pair : t.current = s.current)
+      (batch : s.pending.cut c.frame.start c.frame.stop = .ok t.pending)
+      (kept : t.transfers.writes = s.transfers.writes) (view : t.readerView = s.readerView) :
       Projection s (.advance (.ok t)) (.ok t)
   | read {t : State σ μ ε ρ τ δ lim} {e key cap resume answer clock}
       (ok : resume answer clock = .ok t) : Projection s (.pipeRead e key cap resume) (.ok t)
@@ -3428,6 +3619,7 @@ private theorem Projects.before {u : State σ μ ε ρ τ δ lim} (h : Projects 
   | quiet eq b subset v => exact .quiet (eq.trans pair) (b.trans batch) (writes ▸ subset) (v.trans view)
   | expired eq b subset v =>
     exact .expired (eq.trans pair) (b.trans batch) (writes ▸ subset) (by rw [← pipe,← reading]; exact v)
+  | cut seen eq b kept v => exact .cut (program ▸ seen) (eq.trans pair) (batch ▸ b) (kept.trans writes) (v.trans view)
   | read ok => exact .read ok
   | sent ok eq kept range =>
     exact .sent ok (eq.trans pair) (kept.trans writes) (by rw [← batch,← pipe,← reading]; exact range)
@@ -3491,6 +3683,8 @@ private theorem project_idle (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (
   · rintro _ _ _ ⟨⟩; apply project_step <;> rfl
   split
   · rintro _ _ _ ⟨⟩; exact .invoke rfl rfl rfl rfl (by exact ‹s.transfers.reading = .ended _›) (.paste _)
+  split
+  · rintro _ _ _ ⟨⟩; exact .invoke rfl rfl rfl rfl (by trivial) (.release _)
   split
   · rintro _ _ _ ⟨⟩; apply project_step <;> rfl
   split
@@ -3673,9 +3867,29 @@ private theorem plan_projects {sample : Instant} (ok : s.plan sample = .ok a) : 
     exact prior (project_recv x)
   split at ok
   · rename_i segment found
-    split at ok <;> cases ok
-    · exact prior (project_send x found)
-    · exact prior (project_poll x)
+    split at ok
+    · split at ok <;> cases ok
+      · rintro _ _ _ ⟨⟩
+        rename_i c found _
+        have seen : c ∈ s.program.claims := by
+          unfold State.blocked at found
+          split at found
+          · cases found
+          · exact List.mem_of_find?_eq_some found
+        cases made : State.deny {s with now := max s.now sample} c with
+        | error why =>
+          simp only [State.deny,Batch.cut,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+          split at made <;> cases made
+          rename_i condition
+          split at condition <;> cases condition
+          exact .rejected .selection
+        | ok u =>
+          simp only [State.deny,bind,Except.bind,pure,Except.pure] at made
+          split at made <;> cases made
+          rename_i cut
+          exact .cut seen rfl cut rfl rfl
+      · exact prior (project_send x found)
+    · cases ok; exact prior (project_poll x)
   split at ok
   · split at ok <;> cases ok
     rename_i issued
@@ -3891,5 +4105,245 @@ def State.ExpirationReady (s : State σ μ ε ρ τ δ lim) (sample : Instant) :
   s.Connected sample ∧ s.transfers.closing = [] ∧ s.mutations = [] ∧
     s.transfers.latest.any (· ≤ max s.time sample) = true
 
+/-! ## The approval of a selection request at its first byte (review/PLAN.md §3c) -/
+
+/-- The offered bytes contain the first byte of the selection request of this claim, and the batch is still
+the whole output. -/
+def State.Opens (s : State σ μ ε ρ τ δ lim) (segment : Segment) (c : Backend.SelectionClaim) : Prop :=
+  s.pending.omitted = none ∧ c ∈ s.program.claims ∧ s.pending.cursor ≤ c.frame.start ∧
+    c.frame.start < s.pending.cursor + segment.length.toNat
+
+/-- The approval that came with the copy still holds at this time, in the clock of the loop. -/
+def State.Approves (s : State σ μ ε ρ τ δ lim) (c : Backend.SelectionClaim) (now : Instant) : Prop :=
+  ∃ g, s.program.claimGrant c = some g ∧ now ≤ g.deadline
+
+private theorem blocked_none {x : State σ μ ε ρ τ δ lim} {segment : Segment}
+    (free : x.blocked segment = none) {c : Backend.SelectionClaim} (opens : x.Opens segment c) :
+    x.Approves c x.time := by
+  obtain ⟨whole,mem,low,high⟩ := opens
+  have whole : x.batch.gap = none := whole
+  simp only [State.blocked,whole,Option.isSome_none,Bool.false_eq_true,ite_false] at free
+  have := List.find?_eq_none.mp free c mem
+  have low : x.batch.offset ≤ c.frame.start := low
+  have high : c.frame.start < x.batch.offset + segment.length.toNat := high
+  simp only [low,high,decide_true,Bool.true_and,Bool.not_eq_true',Bool.not_eq_false,Option.any_eq_true,
+    decide_eq_true_eq] at this
+  exact this
+
+private theorem blocked_some {x : State σ μ ε ρ τ δ lim} {segment : Segment} {c : Backend.SelectionClaim}
+    (found : x.blocked segment = some c) : x.Opens segment c ∧ ¬ x.Approves c x.time := by
+  unfold State.blocked at found
+  split at found
+  · cases found
+  rename_i whole
+  have test := List.find?_some found
+  have mem := List.mem_of_find?_eq_some found
+  simp only [Bool.and_eq_true,decide_eq_true_eq,Bool.not_eq_true',Option.any_eq_false] at test
+  refine ⟨⟨Option.not_isSome_iff_eq_none.mp whole,mem,test.1.1,test.1.2⟩,?_⟩
+  rintro ⟨g,has,early⟩
+  have early : x.now ≤ g.deadline := early
+  exact absurd (test.2 g has) (by simpa using early)
+
+/-- A range can always be left out if the claim names a frame ahead of the cursor of a whole batch and no
+descriptor goes with a byte of it. -/
+theorem Batch.cut_ok {b : Batch} {start stop : Nat} (whole : b.omitted = none) (low : b.cursor ≤ start)
+    (order : start < stop) (inside : stop ≤ b.data.size)
+    (free : ∀ m ∈ b.marks, ¬ (start ≤ m.1 ∧ m.1 < stop)) : ∃ c, b.cut start stop = .ok c := by
+  have whole : b.gap = none := whole
+  have low : ¬ start < b.offset := Nat.not_lt.mpr low
+  have order : ¬ stop ≤ start := Nat.not_le.mpr order
+  have inside : ¬ stop > b.bytes.size := Nat.not_lt.mpr inside
+  have free : b.anchors.any (fun a => start ≤ a.1 && a.1 < stop) = false := by
+    rw [List.any_eq_false]; intro a m
+    simpa using free a m
+  exact ⟨_,by simp only [Batch.cut,whole,low,order,inside,free,Option.isSome_none,decide_false,
+    Bool.or_self,Bool.false_eq_true,ite_false]; rfl⟩
+
+private theorem prepare_whole {pools : Pools} {t : Transfers lim} {budget : Nat} {ops : Array Operation}
+    {display : ByteArray} {draft : Draft lim} {b : Batch}
+    (ok : prepare pools t budget ops display = .ok (draft,b)) : b.gap = none := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> cases ok
+  rename_i made
+  simp only [batch,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+  split at made <;> try contradiction
+  split at made <;> cases made
+  rfl
+
+/-- A new batch is the whole output. -/
+theorem State.install_whole (ok : s.install result = .ok t) :
+    t.pending.omitted = none ∧ t.pending.data = t.current.2.display ∧ t.pending.cursor = 0 := by
+  have h := (State.install_exact ok).prepared
+  refine ⟨?_,h.1,h.2.1⟩
+  simp only [install,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i made
+  cases ok
+  exact prepare_whole made
+
+/-- So is the first one. -/
+theorem start_whole (ok : start p cfg mode = .ok s) :
+    s.pending.omitted = none ∧ s.pending.data = s.current.2.display ∧ s.pending.cursor = 0 := by
+  have h := (start_exact ok).2.1
+  refine ⟨?_,h.1,h.2.1⟩
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i made
+  cases ok
+  exact prepare_whole made
+
+/-- Every send that is planned has passed the check: if the selection request of a claim begins in the
+offered bytes, the time sampled for this very attempt is not after the deadline of the approval that came
+with the copy. An attempt that took no byte is planned again, so it is checked again. -/
+theorem State.plan_send {sample : Instant} {e : δ} {segment : Segment}
+    {resume : UInt32 → Instant → Result (State σ μ ε ρ τ δ lim)}
+    (ok : s.plan sample = .ok (.send e segment resume)) :
+    s.pending.next = some segment ∧ resume = (s.sampled sample).sent ∧
+    ∀ c, s.Opens segment c → s.Approves c (max s.time sample) := by
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  case h_2 => cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok
+  · rename_i place _ _
+    cases place <;> simp only [State.turn] at ok <;> (repeat' split at ok) <;> cases ok
+  split at ok; · cases ok
+  split at ok
+  · rename_i found
+    split at ok
+    · split at ok <;> cases ok
+      rename_i free
+      refine ⟨found,rfl,fun c opens => ?_⟩
+      refine blocked_none (x := {s with now := max s.now sample}) (c := c) ?_ opens
+      cases b : State.blocked {s with now := max s.now sample} segment with
+      | none => rfl
+      | some x => exact absurd b (free x)
+    · cases ok
+  split at ok
+  · split at ok <;> cases ok
+  split at ok; · cases ok
+  split at ok
+  · split at ok; · cases ok
+    split at ok
+    · split at ok; · cases ok
+      split at ok <;> cases ok
+    · split at ok; · cases ok
+      split at ok <;> try cases ok
+      simp only [State.answer] at ok
+      repeat' split at ok
+      all_goals cases ok
+  simp only [State.idle] at ok
+  repeat' split at ok
+  all_goals cases ok
+
+/-- Conditions under which the loop is about to send. -/
+def State.SendReady (s : State σ μ ε ρ τ δ lim) (sample : Instant) (segment : Segment) : Prop :=
+  s.Connected sample ∧ s.transfers.closing = [] ∧ s.mutations = [] ∧
+    s.transfers.latest.any (· ≤ max s.time sample) = false ∧ s.transfers.due = [] ∧ s.ready = .write ∧
+    s.pending.next = some segment
+
+/-- With an approval that holds, or without a selection request in the segment, the loop offers exactly
+this segment. So the check changes no byte and adds no call. -/
+theorem State.SendReady.send {sample : Instant} {segment : Segment} (ready : s.SendReady sample segment)
+    (approved : ∀ c, s.Opens segment c → s.Approves c (max s.time sample)) :
+    ∃ e, s.endpoint = some e ∧ s.plan sample = .ok (.send e segment (s.sampled sample).sent) := by
+  obtain ⟨⟨live,timely⟩,closing,work,early,due,read,pending⟩ := ready
+  obtain ⟨e,endpoint⟩ := Option.isSome_iff_exists.mp live
+  refine ⟨e,endpoint,?_⟩
+  have pending : s.batch.next = some segment := pending
+  unfold State.time at timely early
+  have free : State.blocked {s with now := max s.now sample} segment = none := by
+    cases b : State.blocked {s with now := max s.now sample} segment with
+    | none => rfl
+    | some c =>
+      obtain ⟨opens,no⟩ := blocked_some b
+      exact absurd (approved c opens) no
+  simp only [endpoint,work,read] at free
+  simp only [State.plan,endpoint,timely,closing,work,early,due,read,pending,free,State.sampled,
+    Bool.false_eq_true,ite_false,ite_true,reduceCtorEq]
+  rfl
+
+/-- What a denial leaves behind: the request is gone from the batch, whole, and everything else waits to be
+sent as before. The copy is counted as refused, and the backend is told next. -/
+structure State.Denied (s : State σ μ ε ρ τ δ lim) (c : Backend.SelectionClaim)
+    (t : State σ μ ε ρ τ δ lim) : Prop where
+  current : t.current = s.current
+  batch : s.pending.cut c.frame.start c.frame.stop = .ok t.pending
+  transfers : t.transfers = s.transfers
+  waits : t.denied = some c
+  refused : t.stats.refused = s.stats.refused + 1
+  reason : t.stats.refusal = (s.stats.refusal <|> some unapproved)
+  later : t.beats = false
+
+/-- Without an approval no send is planned. The loop leaves the request out instead, or ends with an error
+if the claim does not name a frame of the batch. Either way none of its bytes is offered. -/
+theorem State.SendReady.deny {sample : Instant} {segment : Segment} (ready : s.SendReady sample segment)
+    {c : Backend.SelectionClaim} (opens : s.Opens segment c) (no : ¬ s.Approves c (max s.time sample)) :
+    ∃ b next, s.Opens segment b ∧ ¬ s.Approves b (max s.time sample) ∧
+      s.plan sample = .ok (.advance next) ∧
+      ((∃ t, next = .ok t ∧ s.Denied b t) ∨
+        next = .error (.protocol "Wayland transport" "misplaced selection request") ∧
+          ∀ c, s.pending.cut b.frame.start b.frame.stop ≠ .ok c) := by
+  obtain ⟨⟨live,timely⟩,closing,work,early,due,read,pending⟩ := ready
+  obtain ⟨e,endpoint⟩ := Option.isSome_iff_exists.mp live
+  have pending : s.batch.next = some segment := pending
+  unfold State.time at timely early
+  cases found : State.blocked {s with now := max s.now sample} segment with
+  | none => exact absurd (blocked_none (x := {s with now := max s.now sample}) found opens) no
+  | some b =>
+    obtain ⟨here,stale⟩ := blocked_some found
+    refine ⟨b,State.deny {s with now := max s.now sample} b,here,stale,?_,?_⟩
+    · simp only [endpoint,work,read] at found
+      simp only [State.plan,endpoint,timely,closing,work,early,due,read,pending,found,
+        Bool.false_eq_true,ite_false,ite_true,reduceCtorEq]
+      rfl
+    · cases made : State.deny {s with now := max s.now sample} b with
+      | error why =>
+        simp only [State.deny,Batch.cut,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+        split at made <;> cases made
+        rename_i condition
+        refine .inr ⟨?_,fun c ok => ?_⟩
+        · split at condition <;> cases condition
+          rfl
+        · have ok : Batch.cut s.batch b.frame.start b.frame.stop = .ok c := ok
+          simp only [Batch.cut,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+          rw [ok] at condition
+          cases condition
+      | ok u =>
+        simp only [State.deny,bind,Except.bind,pure,Except.pure] at made
+        split at made <;> cases made
+        rename_i cut
+        exact .inl ⟨_,rfl,rfl,cut,rfl,rfl,rfl,rfl,rfl⟩
+
+/-- The batch has gone, and the backend can be told that this request was left out. -/
+def State.ReleaseReady (s : State σ μ ε ρ τ δ lim) (sample : Instant) (c : Backend.SelectionClaim) : Prop :=
+  s.Connected sample ∧ s.transfers.closing = [] ∧ s.mutations = [] ∧
+    s.transfers.latest.any (· ≤ max s.time sample) = false ∧ s.transfers.due = [] ∧ s.ready ≠ .read ∧
+    s.pending.next = none ∧ s.work = [] ∧ s.out.exit = none ∧ s.program.descriptor = none ∧
+    s.out.more = false ∧ (∀ result, s.transfers.reading ≠ .ended result) ∧ s.denied = some c
+
+/-- Then nothing goes before it: no input, no task and no timer of the program. -/
+theorem State.ReleaseReady.plan {sample : Instant} {c : Backend.SelectionClaim}
+    (ready : s.ReleaseReady sample c) :
+    s.plan sample = .ok (.advance ((s.sampled sample).release c)) ∧
+      Callback (s.sampled sample) (.denied c.frame.source) ((s.sampled sample).release c) := by
+  obtain ⟨⟨live,timely⟩,closing,work,early,due,read,pending,jobs,exit,desc,more,reading,denied⟩ := ready
+  obtain ⟨_,endpoint⟩ := Option.isSome_iff_exists.mp live
+  have pending : s.batch.next = none := pending
+  have desc : s.backend.descriptor = none := desc
+  unfold State.time at timely early
+  refine ⟨?_,.release c⟩
+  simp only [State.plan,endpoint,timely,closing,work,early,due,read,pending,jobs,exit,desc,Bool.false_eq_true,
+    ite_false]
+  cases state : s.transfers.reading with
+  | ended result => exact absurd state (reading result)
+  | _ =>
+    simp only [State.idle,more,state,denied,Bool.false_eq_true,ite_false,State.sampled,endpoint,work]
+    rfl
 
 end LeanGtk.Wayland.Loop

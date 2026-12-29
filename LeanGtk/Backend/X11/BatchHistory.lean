@@ -140,6 +140,10 @@ inductive Driven (initial : Batch β σ μ ε ρ) :
       (prior : Driven initial done inputs b)
       (ok : b.write n stop time = .ok (.retry sent keep)) :
       Driven initial done inputs (keep ready)
+  /-- A denied claim. The output, now with a harmless request at its end, still waits. -/
+  | withdraw {done inputs b f} (prior : Driven initial done inputs b)
+      (mark : b.out.claim = some f) (inside : b.loop.off < b.out.display.size)
+      (start : b.loop.off = f.offset) : Driven initial done inputs (b.withdraw f)
   | step {done inputs b n stop time sent reports advanceTo ready clock next : _}
       (prior : Driven initial done inputs b)
       (ok : b.write n stop time = .ok (.complete sent reports (.inr advanceTo)))
@@ -157,6 +161,7 @@ theorem Driven.count (path : Driven initial done inputs b) :
   induction path with
   | start => simp
   | short _ _ _ ih => exact ih
+  | withdraw _ _ _ _ ih => exact ih
   | step _ ok _ ih =>
     refine ⟨by simp [ih.1],?_⟩
     intro out mem
@@ -172,6 +177,11 @@ theorem Driven.cursor (path : Driven initial done inputs b) (fresh : initial.loo
   | short ready _ ok =>
     obtain ⟨_,out,_,lt⟩ := (retry ok).2.2 ready
     exact .inr (by rw [out]; exact lt)
+  | withdraw _ _ inside start =>
+    exact .inr (by
+      rw [show (Batch.withdraw _ _).out.display.size = _ from
+        (X11.Multi.ClaimSlot.withdrawn_batch _ _ (start ▸ Nat.le_of_lt inside)).1]
+      exact inside)
   | step _ ok go => exact .inl (advanced ok go).2.2.2.1
 
 theorem Driven.terminal (path : Driven initial done inputs b)
@@ -197,6 +207,9 @@ theorem Driven.turns (path : Driven initial done inputs b) (empty : initial.out.
   | short ready _ ok ih =>
     obtain ⟨x,out,_⟩ := (retry ok).2.2 ready
     rwa [x,out]
+  | withdraw _ _ _ _ ih =>
+    rw [List.flatMap_append,List.flatMap_singleton] at ih ⊢
+    exact ih
   | step _ ok go ih =>
     rw [List.flatMap_append,List.flatMap_singleton]
     exact .step ih (advanced ok go).2.2.2.2

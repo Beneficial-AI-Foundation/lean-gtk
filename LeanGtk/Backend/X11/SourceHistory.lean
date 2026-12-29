@@ -388,15 +388,16 @@ theorem step_service
 
 /-- Every return carries its write check before the service exchange.
 The queue of `sent` follows from `State.sent_queue`, including critical
-and zero-byte batches. -/
+and zero-byte batches. Only a denied claim returns without a write, and it leaves the loop alone. -/
 theorem Returned.service (edge : Returned stop current following) :
-    ∃ n time sent, current.loop.sent current.out n stop time current.display.critical = .ok sent ∧
+    following.loop = current.loop ∨ ∃ n time sent, current.loop.sent current.out n stop time current.display.critical = .ok sent ∧
       ServiceExchange sent.service current.display current.out following.loop.service := by
   cases edge with
-  | short write exchange =>
-    exact ⟨_,_,_,(retry_iff.mp write).1,by rw [(retry write).1]; exact short_service write exchange⟩
-  | step write stable exchange go =>
-    exact ⟨_,_,_,(complete_iff.mp write).1,step_service write stable exchange go⟩
+  | withdraw => exact .inl rfl
+  | short _ write exchange =>
+    exact .inr ⟨_,_,_,(retry_iff.mp write).1,by rw [(retry write).1]; exact short_service write exchange⟩
+  | step _ write stable exchange go =>
+    exact .inr ⟨_,_,_,(complete_iff.mp write).1,step_service write stable exchange go⟩
 
 /-- Forget the stronger service evidence to reuse the ordered batch and
 application histories. No hypothesis about display output equality or
@@ -408,8 +409,9 @@ theorem Reached.driven (path : Reached stop initial current) :
   | more _ edge ih =>
     obtain ⟨_,_,prior⟩ := ih
     cases edge with
-    | short write _ => exact ⟨_,_,.short _ prior write⟩
-    | step write _ _ go => exact ⟨_,_,.step prior write go⟩
+    | withdraw mark inside start _ => exact ⟨_,_,.withdraw prior mark inside start⟩
+    | short _ write _ => exact ⟨_,_,.short _ prior write⟩
+    | step _ write _ _ go => exact ⟨_,_,.step prior write go⟩
 
 private theorem gather_disconnect (b : Loop.Service β σ μ ε) (out : X11.Multi.Output μ ε) :
     (b.gather out).disconnect = b.disconnect := by
@@ -429,7 +431,8 @@ theorem Returned.live (edge : Returned stop current following)
     (link : following.loop.service = some next) :
     ∃ old, current.loop.service = some old ∧ next.hooks = old.hooks ∧
       next.disconnect = old.disconnect := by
-  obtain ⟨_,_,sent,ok,exchange⟩ := edge.service
+  rcases edge.service with same | ⟨_,_,sent,ok,exchange⟩
+  · exact ⟨next,by rw [← same]; exact link,rfl,rfl⟩
   rw [link] at exchange
   obtain ⟨prior,connected,_⟩ := exchange.live
   rw [connected] at exchange
@@ -584,12 +587,15 @@ theorem queue_prefix (path : Batch.Reached stop initial current)
     obtain ⟨b,previous,_,_⟩ := edge.live live
     obtain ⟨done,inputs,past,items,driven,queue,order⟩ := ih previous
     cases edge with
-    | @short n time sent keep ready write exchange =>
+    | withdraw mark inside start _ =>
+      cases Option.some.inj (live.symm.trans previous)
+      exact ⟨_,_,past,items,.withdraw driven mark inside start,queue,order⟩
+    | @short n time sent keep ready _ write exchange =>
       have action := Batch.short_service write exchange
       rw [previous,live] at action
       obtain ⟨calls,remaining⟩ := queue.exchange action
       exact ⟨_,_,calls,items,.short ready driven write,remaining,order⟩
-    | @step n time sent shown advance prepared ready clock following write stable exchange go =>
+    | @step n time sent shown advance prepared ready clock following _ write stable exchange go =>
       have action := Batch.step_service write stable exchange go
       rw [live] at action
       obtain ⟨mid,link,_⟩ := action.live
@@ -1031,7 +1037,10 @@ private theorem checked_queue (path : Batch.Reached stop initial current)
     obtain ⟨b,previous,_,_⟩ := edge.live live
     obtain ⟨done,inputs,past,items,driven,queue,order,trace⟩ := ih previous
     cases edge with
-    | @short n time sent keep ready write exchange =>
+    | withdraw mark inside start _ =>
+      cases Option.some.inj (live.symm.trans previous)
+      exact ⟨_,_,past,items,.withdraw driven mark inside start,queue,order,trace⟩
+    | @short n time sent keep ready _ write exchange =>
       have link := (Batch.retry write).1.trans previous
       have alive : ready.service = some active := by
         obtain ⟨_,_,rfl⟩ := Batch.retry_iff.mp write
@@ -1041,7 +1050,7 @@ private theorem checked_queue (path : Batch.Reached stop initial current)
       obtain ⟨calls,remaining,checked⟩ := checked_exchange path (.pending previous) front queue
         trace link exchange alive
       exact ⟨_,_,calls,items,.short ready driven write,remaining,order,checked⟩
-    | @step n time sent shown advance prepared ready clock following write stable exchange go =>
+    | @step n time sent shown advance prepared ready clock following _ write stable exchange go =>
       have action := Batch.step_service write stable exchange go
       rw [live] at action
       obtain ⟨mid,link,_⟩ := action.live

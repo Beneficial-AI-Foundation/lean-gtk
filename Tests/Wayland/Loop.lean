@@ -296,6 +296,8 @@ private def readKey : UInt32 := 47
 private def wordKey : UInt32 := 48
 private def longKey : UInt32 := 49
 private def emptyKey : UInt32 := 50
+/-- Copies, reads and paints in one turn. -/
+private def allKey : UInt32 := 51
 
 private def say (text : String) : String :=
   if text.utf8ByteSize < 20 then s!"text {text}" else s!"text of {text.utf8ByteSize}"
@@ -304,11 +306,12 @@ private def program (texts : Texts) : Program Nat Msg String Unit where
   init := (0,texts.onTick)
   scene n := Window "Test" (Text (toString n))
   update m n := match m with
-    | .key code token => (n,
+    | .key code token => (if code == allKey then n+1 else n,
         if code == readKey then [.clipboardRead .heard]
         else if code == wordKey then [.clipboardWrite token "word"]
         else if code == longKey then [.clipboardWrite token texts.long]
-        else if code == emptyKey then [.clipboardWrite token ""] else [])
+        else if code == emptyKey then [.clipboardWrite token ""]
+        else if code == allKey then [.clipboardWrite token "word",.clipboardRead .heard] else [])
     | .heard text => (n,[.app (say text)])
     | .tick => (n+1,[.app "tick"])
     | .press k => (n,[.app s!"{if !k.down then "up" else if k.repeat then "again" else "down"} {k.physical}"])
@@ -316,8 +319,9 @@ private def program (texts : Texts) : Program Nat Msg String Unit where
     | .key k => .key k.physical token
     | _ => .key 0 token]
 
-private def keymap := ("xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; <AB06>=57; <AB07>=58; };" ++
-  " xkb_symbols { key <AB04> {[v,V]}; key <AB05> {[b,B]}; key <AB06> {[n,N]}; key <AB07> {[m,M]}; }; };")
+private def keymap := ("xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; <AB06>=57; <AB07>=58; <AB08>=59; };" ++
+  " xkb_symbols { key <AB04> {[v,V]}; key <AB05> {[b,B]}; key <AB06> {[n,N]}; key <AB07> {[m,M]};" ++
+  " key <AB08> {[comma,less]}; }; };")
   |>.toUTF8.push 0
 
 private abbrev S (l : Limits) := State Nat Msg String Unit Nat Nat l
@@ -336,6 +340,14 @@ private structure Kernel where
   refuses : List UInt32 := []
   /-- Answers of `sinkWrite`. Without one everything is taken. -/
   takes : List (Except UInt32 UInt32) := []
+  /-- How long the socket stays full at each poll for writing. Without an entry not at all. -/
+  full : List Nat := []
+  /-- How many bytes each `send` takes at most. Without an entry everything is taken. -/
+  counts : List Nat := []
+  /-- Every offer of `send`: where in the output of the turn it begins, and how long it is. -/
+  offers : List (Nat × Nat) := []
+  /-- The places in the stream of the bytes that carried a pipe. -/
+  carried : List Nat := []
   sent : ByteArray := .empty
   log : List String := []
   wait : Option UInt32 := none
@@ -357,7 +369,9 @@ private def kernel : Ops M Msg String Unit Nat Nat where
   connect _ _ := return 1
   close _ := modify fun k => {k with closes := k.closes+1}
   poll _ writing ms := do
-    if writing then return 2
+    if writing then
+      modify fun k => {k with now := k.now+k.full.headD 0,full := k.full.drop 1}
+      return 2
     match (← get).polls with
     | mask :: polls => modify fun k => {k with polls,now := k.now+k.pace}; tell "poll"; return mask
     | [] => modify fun k => {k with wait := some ms}; return 0
@@ -375,11 +389,16 @@ private def kernel : Ops M Msg String Unit Nat Nat where
   dispose _ _ := pure ()
   send _ bytes offset length key := do
     let k ← get
-    let n := if key == 0 then length else 1
-    set {k with sent := k.sent ++ bytes.extract offset.toNat (offset.toNat+n.toNat)}
-    if key ≥ 0x8000000000000000 then
+    let most := if key == 0 then length else 1
+    let n := match k.counts with
+      | [] => most
+      | count :: _ => min most count.toUInt32
+    set {k with
+      counts := k.counts.drop 1,offers := k.offers ++ [(offset.toNat,length.toNat)]
+      sent := k.sent ++ bytes.extract offset.toNat (offset.toNat+n.toNat)}
+    if n != 0 && key ≥ 0x8000000000000000 then
       must "send a pipe" (k.pipe == some (key,true))
-      modify fun k => {k with pipe := some (key,false)}
+      modify fun k' => {k' with pipe := some (key,false),carried := k'.carried ++ [k.sent.size]}
       tell "send pipe"
     return n
   jobs := {
@@ -468,14 +487,21 @@ private def Run.pipes {l : Limits} (r : Run l) (masks : List UInt32) : Check (Ru
 private def packet (id : UInt32) (op : UInt16) (types : List ArgType) (args : List Arg) : Check ByteArray :=
   (Arguments.encode lim .little ⟨id,op,types⟩ args).mapError toString
 
-/-- The newest object of an interface, from the requests that made it. -/
-private def Run.id {l : Limits} (r : Run l) (iface : String) : Check UInt32 := do
+/-- What a compositor reads: every whole request with the interface of its receiver, its place in the stream
+and its opcode, and the objects that were made, newest first. Bytes that are no whole request are a fault,
+and so is a request to an object that does not live. -/
+private def Run.read {l : Limits} (r : Run l) :
+    Check (List (Nat × Nat × String × UInt16) × List (UInt32 × String)) := do
   let mut names : List (UInt32 × String) := [(2,"wl_registry")]
   let mut at_ := 0
+  let mut requests := []
+  let mut dead : List UInt32 := []
   for _ in [:400] do
     if at_ == r.k.sent.size then break
     let .ok (.done f stop) := Frame.scan lim .little r.k.sent at_ | throw "broken request"
     let args := fun types => Arguments.unpack lim .little ⟨f.objectId,f.opcode,types⟩ f
+    if dead.contains f.objectId then throw "a request to a dead object"
+    requests := (at_,stop,(names.lookup f.objectId).getD (if f.objectId ≥ 0xff000000 then "wl_data_offer" else ""),f.opcode) :: requests
     match names.lookup f.objectId,f.opcode with
     | some "wl_registry",0 =>
       if let .ok [_,.string (some name),_,.newId id] := args [.uint,.string false,.uint,.newId] then
@@ -489,15 +515,22 @@ private def Run.id {l : Limits} (r : Run l) (iface : String) : Check UInt32 := d
       if let .ok [.newId id] := args [.newId] then names := (id,"wl_data_source") :: names
     | some "wl_data_device_manager",1 =>
       if let .ok (.newId id :: _) := args [.newId,.object false] then names := (id,"wl_data_device") :: names
+    | some "wl_surface",3 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_callback") :: names
+    | some "wl_data_source",1 => dead := f.objectId :: dead
     | _,_ => pure ()
     at_ := stop
-  match names.find? (·.2 == iface) with
+  need "the whole stream" (at_ == r.k.sent.size)
+  return (requests.reverse,names)
+
+/-- The newest object of an interface, from the requests that made it. -/
+private def Run.id {l : Limits} (r : Run l) (iface : String) : Check UInt32 := do
+  match (← r.read).2.find? (·.2 == iface) with
   | some x => return x.1
   | none => throw s!"no {iface}"
 
-private def Run.key {l : Limits} (r : Run l) (code : UInt32) : Check (Run l) := do
+private def Run.key {l : Limits} (r : Run l) (code : UInt32) (serial : UInt32 := 9) : Check (Run l) := do
   let id ← r.id "wl_keyboard"
-  let one := fun state => packet id 3 [.uint,.uint,.uint,.uint] [.uint 9,.uint 9,.uint code,.uint state]
+  let one := fun state => packet id 3 [.uint,.uint,.uint,.uint] [.uint serial,.uint 9,.uint code,.uint state]
   r.show ((← one 1) ++ (← one 0))
 
 private def utf8 := "text/plain;charset=utf-8"
@@ -761,10 +794,143 @@ private def deadline (fonts : LayoutFonts lim) : Check Unit := do
   let delayed ← (← delayed.pipes [16]).logs "late first attempt" ["poll","sink 1","poll","close 1"]
   let _ ← delayed.ends "late first attempt" 1
 
+/-! ### The first byte of `set_selection` -/
+
+private def second : Nat := 1000000000
+
+/-- The clipboard requests in the bytes that were sent after `mark`, by name. -/
+private def Run.asked {l : Limits} (r : Run l) (mark : Nat) : Check (List String) := do
+  return (← r.read).1.filterMap fun (at_,_,iface,op) => if at_ < mark then none else
+    match iface,op with
+    | "wl_data_device_manager",0 => some "source"
+    | "wl_data_source",0 => some "offer"
+    | "wl_data_source",1 => some "end"
+    | "wl_data_device",1 => some "select"
+    | _,_ => none
+
+private def made := ["source","offer","offer","offer","offer","offer"]
+
+/-- Where the newest `set_selection` stands behind `mark`. -/
+private def Run.place {l : Limits} (r : Run l) (mark : Nat) : Check (Nat × Nat) := do
+  let some x := (← r.read).1.reverse.find? fun (_,_,iface,op) => iface == "wl_data_device" && op == 1
+    | throw "no selection"
+  return (x.1-mark,x.2.1-mark)
+
+private def unapproved := Error.protocol "Wayland" "clipboard activation missing or expired"
+
+/-- One key with this script of the socket. It tells the clipboard requests that went out because of it. -/
+private def Run.copies {l : Limits} (r : Run l) (what : String) (code : UInt32) (full counts : List Nat)
+    (expected : List String) (serial : UInt32 := 9) : Check (Run l) := do
+  let mark := r.k.sent.size
+  let r ← {r with k.full := full,k.counts := counts,k.offers := []}.key code serial
+  let asked ← r.asked mark
+  need s!"{what}: {asked}" (asked == expected)
+  return {r with k.log := []}
+
+/-- Each script runs up to the deadline, which is inclusive, and one nanosecond past it. The first run
+fails if the check is too strict or always refuses, the second if there is no check, if it compares with a
+time from before the wait, or if it is made only once. -/
+private def firstByte (fonts : LayoutFonts lim) (code : UInt32) : Check Unit := do
+  let start ← boot fonts
+  let mark := start.k.sent.size
+  let plain ← start.copies "at once" code [] [] (made ++ ["select"])
+  let (first,stop) ← plain.place mark
+  need "a mixed segment" (first > 0 && plain.k.offers.any fun (a,n) => a < first && first < a+n)
+  let run := fun (what : String) (counts : List Nat) (last : Nat) (sent : Bool) => do
+    -- The time passes before the last attempt.
+    let full := List.replicate counts.length 0 ++ [last]
+    let r ← start.copies what code full counts (made ++ [if sent then "select" else "end"])
+    let _ ← r.ends what (if sent then 0 else 1)
+    return r
+  for (what,counts) in [("a late socket",[]),("no byte taken",[0]),("no byte taken twice",[0,0]),
+      ("a part before the request",[5]),("all before the request",[first]),
+      ("no byte of the request",[first,0])] do
+    let live ← run what counts second true
+    need s!"{what}: the same bytes" (live.k.sent == plain.k.sent)
+    let late ← run s!"{what}, expired" counts (second+1) false
+    -- Everything before the request is as it was, and behind it stands only the end of the source.
+    need s!"{what}: the rest" (late.k.sent.extract 0 (mark+first) == plain.k.sent.extract 0 (mark+first))
+    let stats ← late.ends what 1
+    need s!"{what}: why" (stats.refusal == some unapproved)
+  -- A request that has begun is completed. This fails if the check looks at later bytes too.
+  for count in [first+1,stop-1] do
+    let r ← run s!"a part of the request, {count}" [count] (2*second) true
+    need "the whole request" (r.k.sent == plain.k.sent)
+  -- A clock that goes back revives nothing.
+  let back ← start.copies "a clock that goes back" code [0,second+1,0] [0] (made ++ ["end"])
+  let _ ← back.ends "a clock that goes back" 1
+
+/-- A denied source is gone. The next copy has the same serial, and makes a new source that is selected.
+Without the end of the source it would only change the text of a source that nobody can ask. -/
+private def afterDenial (fonts : LayoutFonts lim) : Check Unit := do
+  let r ← (← boot fonts).copies "denied" wordKey [second+1] [] (made ++ ["end"])
+  let old ← r.id "wl_data_source"
+  let r ← r.copies "again" wordKey [] [] (made ++ ["select"])
+  let r ← (← (← r.readers 1).pipes [16]).logs "the text" ["poll","sink 1","poll","write 1 at 0","close 1"]
+  -- The number of the old source is still in use, because the compositor has not freed it.
+  need "a new number" ((← r.id "wl_data_source") != old)
+  let _ ← r.ends "after a denial" 1
+  -- With a source before it: a denied request still ends the older one, as the copy asked for.
+  let r ← (← boot fonts).copies "a first copy" wordKey [] [] (made ++ ["select"])
+  let live ← r.copies "a new serial" emptyKey [second] [] (made ++ ["select","end"]) 10
+  let _ ← live.ends "a new serial" 0
+  let late ← r.copies "a new serial, expired" emptyKey [second+1] [] (made ++ ["end","end"]) 10
+  let _ ← late.ends "a new serial, expired" 1
+
+/-- A copy with the serial of the living source sends nothing, so no socket can delay it. After a denial in
+the same input the later copy is lost with its source, and is counted. -/
+private def replacement (fonts : LayoutFonts lim) : Check Unit := do
+  let r ← (← boot fonts).copies "a first copy" wordKey [] [] (made ++ ["select"])
+  let same ← r.copies "the same serial" emptyKey [2*second] [] []
+  let same ← (← same.readers 1).logs "the new text" ["poll","discard"]
+  let _ ← same.ends "the same serial" 0
+  let two := fun (r : Run lim) => do
+    let keyboard ← r.id "wl_keyboard"
+    let one := fun code state => packet keyboard 3 [.uint,.uint,.uint,.uint] [.uint 9,.uint 9,.uint code,.uint state]
+    let mark := r.k.sent.size
+    let r ← r.show ((← one wordKey 1) ++ (← one wordKey 0) ++ (← one emptyKey 1) ++ (← one emptyKey 0))
+    return ({r with k.log := []},← r.asked mark)
+  let start ← boot fonts
+  let (live,asked) ← two start
+  need s!"both: {asked}" (asked == made ++ ["select"])
+  let _ ← live.ends "both" 0
+  let (late,asked) ← two {start with k.full := [second+1]}
+  need s!"both denied: {asked}" (asked == made ++ ["end"])
+  let _ ← late.ends "both denied" 2
+  let late ← late.copies "after both" wordKey [] [] (made ++ ["select"])
+  let _ ← late.ends "after both" 2
+
+/-- A copy, a read and an image in one turn. Without the request the pipe still goes with the first byte of
+its own request, and the frame is counted. This fails if the descriptors are not moved with the bytes. -/
+private def mixed (fonts : LayoutFonts lim) : Check Unit := do
+  let start ← (← boot fonts).offer 0
+  -- The compositor asks for the next image, so that it goes out in the same turn.
+  let start ← start.show (← packet (← start.id "wl_callback") 0 [.uint] [.uint 0])
+  let start := {start with k.log := []}
+  let one := fun (what : String) (time : Nat) (expected : List String) (refused : Nat) => do
+    let mark := start.k.sent.size
+    let r ← {start with k.full := [time]}.key allKey
+    let asked ← r.asked mark
+    need s!"{what}: {asked}" (asked == expected)
+    need s!"{what}: {r.k.log}" (r.k.log == ["poll","pipe","send pipe"])
+    let reads := (← r.read).1.filter fun (at_,_,iface,op) => at_ ≥ mark && iface == "wl_data_offer" && op == 1
+    need s!"{what}: the pipe goes with {reads.map (·.1)}, not {r.k.carried}"
+      (reads.length == 1 && r.k.carried == reads.map (·.1))
+    let r ← {r with k.log := [],k.reads := [.ok (some "x".toUTF8),.ok (some .empty)]}.pipes [8,8]
+    let r ← r.logs what ["poll","read","poll","read","drop","text x"]
+    r.ends what refused
+  let live ← one "all" second (made ++ ["select"]) 0
+  let late ← one "all, expired" (second+1) (made ++ ["end"]) 1
+  need s!"the same frames {live.frames} {late.frames}" (live.frames == late.frames && live.frames == 2)
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
   ("one read after another",reads fonts),("every end of a read",failedReads fonts),
   ("two readers and a read together",together fonts),("every end of a write",sinks fonts),
-  ("deferred write activation",deadline fonts),("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
+  ("deferred write activation",deadline fonts),
+  ("the first byte of a selection request",firstByte fonts wordKey),
+  ("the first byte with an empty text",firstByte fonts emptyKey),
+  ("a copy after a denied one",afterDenial fonts),("a text for the same source",replacement fonts),
+  ("a copy, a read and an image",mixed fonts),("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
 
 end Clip
 

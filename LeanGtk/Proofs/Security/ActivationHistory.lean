@@ -899,6 +899,127 @@ theorem wayland_loop_cleanup : Spec.wayland_loop_cleanup := by
   obtain ⟨endpoint,live,cleanupEq⟩ := run.cleanup_endpoint ops used
   exact ⟨endpoint,_,⟨live,rfl⟩,cleanupEq⟩
 
+/-! ### The Wayland selection request at its first byte -/
+
+/-- C-0, C-1, B-7. Read the check off the plan, and find the earlier start in the run. -/
+theorem wayland_selection_write : Spec.wayland_selection_write := by
+  intro σ μ ε ρ τ δ lim p cfg mode s d run
+  obtain ⟨calls,prior⟩ := run.follow
+  refine ⟨calls,prior,fun sample e seg resume ok => ⟨?_,?_,?_,?_⟩,fun c seen whole begun =>
+    prior.request_started seen whole begun⟩
+  · exact Batch.next_range prior.sound.2.2 (State.plan_send ok).1
+  · intro m monad ops
+    obtain ⟨k,eq,dispatch⟩ := perform_dispatch ops s
+    have act := dispatch sample
+    rw [ok] at act
+    exact ⟨k,eq,act⟩
+  · exact fun c opens => prior.request_approved ok opens
+  · intro n clock t reply
+    have sent := State.plan_resume ok reply prior.sound.2.2
+    exact ⟨sent.1,sent.2,sent.2.blocked⟩
+
+/-- C-1, B-7. Project the claims and the batch of the run. -/
+theorem wayland_selection_bytes : Spec.wayland_selection_bytes := by
+  refine ⟨?_,fun _ _ ok => ok.without⟩
+  intro σ μ ε ρ τ δ lim p cfg mode s d run
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨one,whole⟩ := Execution.claims_display (t := s.program) (out := s.current.2) prior.sound.2.1
+  exact ⟨one,whole,prior.laid⟩
+
+/-- C-0, C-1, B-7. The denial is one step of the run, and so is the end of the source. -/
+theorem wayland_selection_denied : Spec.wayland_selection_denied := by
+  refine ⟨?_,?_⟩
+  · intro σ μ ε ρ τ δ lim p cfg mode s d run
+    obtain ⟨calls,prior⟩ := run.follow
+    refine ⟨fun sample seg c ready opens no => ?_,fun sample c ready => ⟨ready.plan.1,fun t ok => ?_⟩⟩
+    · obtain ⟨next,plan,outcome⟩ := prior.request_denied ready opens no
+      refine ⟨calls,next,prior,plan,outcome.imp ?_ id⟩
+      rintro ⟨t,eq,denied,follow,gap,cursor,bytes⟩
+      exact ⟨t,eq,denied,follow,follow.sound.2.2,gap,cursor,bytes,
+        (Batch.cut_exact denied.batch).2.2.2.2.2.2.2.1⟩
+    · have call := ready.plan.2
+      rw [ok] at call
+      exact call.success.1
+  · intro lim s t title app x source live manager own ok
+    obtain ⟨clip,retired,frame⟩ := Session.cancelled_ends source live manager own ok
+    exact ⟨clip,retired,frame,fun serial => by rw [clip]; rfl⟩
+
+/-- C-1, B-7. Follow the scheduler to the send. -/
+theorem wayland_selection_permitted : Spec.wayland_selection_permitted := by
+  intro σ μ ε ρ τ δ lim s sample seg ready
+  have go (h) := ready.send h
+  refine ⟨fun ok => ?_,fun none_ => ?_⟩
+  · obtain ⟨e,_,plan⟩ := go ok
+    exact ⟨e,_,plan⟩
+  · obtain ⟨e,_,plan⟩ := go fun c opens => by have := opens.2.1; rw [none_] at this; cases this
+    exact ⟨e,_,plan⟩
+
 end WaylandHistory
+
+section X11ClaimHistory
+
+open Driver Driver.XHost Driver.Posix
+
+/-- C-0, C-1. Follow the marked frame through the returning turns and read the approval at the
+display state of its first byte. -/
+theorem x11_claim_write_history : Spec.x11_claim_write_history := by
+  intro β σ μ ε ρ p mode cfg name data now profile ime s out requested available paced latched loop
+    stop current opened initial path f mark
+  have start := opened.host requested available paced latched
+  have all := path.tracked start (opened.unclaimed _ paced latched)
+  have claimed := all.claim f mark
+  refine ⟨claimed.inside,claimed.request,?_,?_,?_,claimed.permit_iff⟩
+  · intro n inside wrote
+    exact (wrote.guarded mark inside).imp_left And.symm
+  · intro first r
+    obtain ⟨t,seen,permitted⟩ := Batch.report_start first r
+    exact ⟨t,seen,permitted,path.approved start permitted⟩
+  · intro began
+    obtain ⟨first,same,t,n,some,permitted,le⟩ := all.started f mark began
+    exact ⟨first,same,t,n,some,le,permitted,same.reached.approved start permitted⟩
+
+/-- C-0. The denied sample, the replaced bytes and the next input belong to the same transfer. -/
+theorem x11_claim_refusal_history : Spec.x11_claim_refusal_history := by
+  intro β σ μ ε ρ p mode cfg name data now profile ime s out requested available paced latched loop
+    stop current opened initial path serial replaced
+  have start := opened.host requested available paced latched
+  obtain ⟨first,f,t,reached,mark,rfl,cursor,claimed,denied,display,sent⟩ :=
+    (path.tracked start (opened.unclaimed _ paced latched)).withdrawn serial replaced
+  obtain ⟨size,front,_,clear,_⟩ :=
+    X11.Multi.ClaimSlot.withdrawn_batch first.out f (Nat.le_of_lt claimed.inside)
+  obtain ⟨l,caps,original,blank,fits,length⟩ := claimed.in_step
+  refine ⟨⟨first,f,t,reached,mark,rfl,cursor,denied,display,sent,?_,?_,?_,l,caps,original,?_,fits,
+    length⟩,fun _ clock => Loop.State.next_withdrawn clock replaced,?_⟩
+  · rw [sent]; exact clear
+  · rw [sent]; exact size
+  · rw [sent]; exact front
+  · unfold Batch.packet
+    rw [sent,size]
+    exact blank
+  · intro waiting a step
+    rw [display] at waiting step ⊢
+    exact claimed.denied waiting step
+
+/-- C-0, C-1. The slot invariant names the command on the wire, and each completed edge empties
+the slot before the next budget. -/
+theorem x11_claim_slot_history : Spec.x11_claim_slot_history := by
+  constructor
+  · intro β σ μ ε ρ p mode cfg name data now profile ime s out requested available paced latched
+      loop stop current opened initial path waiting wire x session occupied
+    exact path.names (opened.host requested available paced latched)
+      (opened.unclaimed _ paced latched) waiting session occupied
+  · intro σ μ ε ρ lim p mode cfg name data now profile ime s out requested available paced latched
+      seen edges final opened initial execution edge mem kind absent owner receipt token op observed
+      ask
+    obtain ⟨_,_,path⟩ := X11.Multi.Iteration.multi_execution_history
+      (opened.host requested available paced latched) execution
+    obtain ⟨_,_,wire,m,session,answer,failure,_,rt,raw,_,_,_,_,done,resume,commit,tag,idle,result⟩ :=
+      X11.Multi.SlotTransfer.path_write_cleanup path mem kind absent observed ask
+    refine ⟨m,session,answer,failure,rt,raw,done.slot.runtime,resume,commit,tag,idle,?_⟩
+    rcases result with ⟨fresh,failed,e,eq,_⟩ | ⟨pending,c,_,found,address,same,_⟩
+    · exact .inl ⟨fresh,failed,e,eq⟩
+    · exact .inr ⟨pending,wire,c,done.slot.session,found,address,same⟩
+
+end X11ClaimHistory
 
 end LeanGtk.Proofs

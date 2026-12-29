@@ -519,6 +519,7 @@ import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.ServiceHistory
 import LeanGtk.Backend.X11.BatchHistory
 import LeanGtk.Backend.X11.SourceHistory
+import LeanGtk.Backend.X11.ClaimHistory
 import LeanGtk.Backend.X11.FrameHistory
 import LeanGtk.Backend.X11.PortalHistory
 import LeanGtk.Backend.X11.SingleHistory

@@ -411,8 +411,8 @@ def State.copy (s : State lim) (r : Registry.State lim) (payload : Clipboard.Pay
   | some m,some d =>
     if let some x := s.holder r serial then
       return ← Step.write {state := {s with source := some {x with payload}},registry := r}
-    let (r,h) ← r.child m.handle "wl_data_source" maxVersion
     let (r,q) ← endSource r s.source
+    let (r,h) ← r.child m.handle "wl_data_source" maxVersion
     Step.write {state := {s with source := some ⟨h,payload,serial⟩},registry := r,
                 requests := .createSource m.handle h :: offeredTypes.map (.offer h) ++
                   .setSelection d.handle h serial :: q}
@@ -673,10 +673,10 @@ theorem State.copy_frame {s : State lim} {r : Registry.State lim} {p : Clipboard
     cases ok
     exact .inl ⟨x,held,rfl,rfl,rfl,rfl,rfl⟩
   split at ok <;> try contradiction
+  rename_i gone
+  split at ok <;> try contradiction
   rename_i h new
   obtain ⟨reg,h⟩ := h
-  split at ok <;> try contradiction
-  rename_i gone
   obtain ⟨same,written⟩ := Step.write_ok ok
   have quiet : ∀ x ∈ Request.createSource m.handle h :: offeredTypes.map (.offer h),
       ∀ a b n, x ≠ .setSelection a b n := by
@@ -702,5 +702,242 @@ theorem State.copy_frame {s : State lim} {r : Registry.State lim} {p : Clipboard
       split at gone <;> try contradiction
       cases gone
       rfl
+
+/-! ## A stream without its selection request
+
+A selection request whose approval has ended is left out of the stream. Wayland numbers no request, so the
+compositor cannot miss one: it reads the frames before and after it, and the same objects come and go. -/
+
+/-- Every request but `set_selection`. -/
+def Request.other : Request → Bool
+  | .setSelection .. => false
+  | _ => true
+
+/-- The number of the object that a request makes. -/
+def Request.creates : Request → Option UInt32
+  | .bind _ _ h => some h.id
+  | .createSource _ h => some h.id
+  | .getDevice _ h _ => some h.id
+  | _ => none
+
+/-- The number of the object that a request ends. -/
+def Request.destroys : Request → Option UInt32
+  | .destroySource h => some h.id
+  | .releaseDevice h => some h.id
+  | .destroyOffer h => some h.id
+  | _ => none
+
+/-- The numbers of the objects that a request speaks of: its receiver, and the objects among its
+arguments. -/
+def Request.refers : Request → List UInt32
+  | .bind .. => []
+  | .createSource m _ => [m.id]
+  | .getDevice m _ seat => [m.id,seat.id]
+  | .offer h _ => [h.id]
+  | .destroySource h => [h.id]
+  | .setSelection d h _ => [d.id,h.id]
+  | .releaseDevice d => [d.id]
+  | .receive h _ => [h.id]
+  | .destroyOffer h => [h.id]
+
+/-- What a compositor asks of the objects in a stream of requests, when these numbers are in use: a request
+speaks only of living objects, and a new object gets a number that is free. -/
+def Accepts (live : UInt32 → Prop) : List Request → Prop
+  | [] => True
+  | q :: qs => (∀ id ∈ q.refers, live id) ∧ (∀ id, q.creates = some id → ¬ live id) ∧
+    Accepts (fun id => q.creates = some id ∨ live id ∧ q.destroys ≠ some id) qs
+
+/-- Without the selection requests the same stream is still accepted. -/
+theorem Accepts.without {live : UInt32 → Prop} {qs : List Request} (ok : Accepts live qs) :
+    Accepts live (qs.filter Request.other) := by
+  induction qs generalizing live with
+  | nil => trivial
+  | cons q qs ih =>
+    obtain ⟨a,b,c⟩ := ok
+    cases q <;> first
+      | exact ⟨a,b,ih c⟩
+      | exact ih (by simpa [Request.creates,Request.destroys] using c)
+
+private theorem written_split {e : Endian} {q : Request} {rest : List Request} :
+    ∀ {pre : List Request} {bs : List ByteArray}, Request.Written lim e (pre ++ q :: rest) bs →
+      ∃ ps b qs, bs = ps ++ b :: qs ∧ Request.Written lim e pre ps ∧ Request.Written lim e rest qs
+  | [],b :: bs,ok => ⟨[],b,bs,rfl,trivial,ok.2⟩
+  | _ :: pre,b :: bs,ok => by
+    obtain ⟨ps,x,qs,rfl,a,c⟩ := written_split (pre := pre) ok.2
+    exact ⟨b :: ps,x,qs,rfl,⟨ok.1,a⟩,c⟩
+  | [],[],ok => ok.elim
+  | _ :: _,[],ok => ok.elim
+
+private theorem written_append {e : Endian} {rs : List Request} {qs : List ByteArray}
+    (b : Request.Written lim e rs qs) : ∀ {pre : List Request} {ps : List ByteArray},
+      Request.Written lim e pre ps → Request.Written lim e (pre ++ rs) (ps ++ qs)
+  | [],[],_ => b
+  | _ :: _,_ :: _,a => ⟨a.1,written_append b a.2⟩
+  | [],_ :: _,a => a.elim
+  | _ :: _,[],a => a.elim
+
+private theorem foldl_base (bs : List ByteArray) (b : ByteArray) :
+    bs.foldl (· ++ ·) b = b ++ bs.foldl (· ++ ·) {} := by
+  induction bs generalizing b with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.foldl_cons,ih,List.foldl_cons,ih ({} ++ x)]
+    simp [ByteArray.append_assoc]
+
+private theorem locate_split {d : Handle "wl_data_device"} {h : Handle "wl_data_source"} {serial : UInt32}
+    {rest : List Request} {b : ByteArray} {qs : List ByteArray} {e : Endian} :
+    ∀ {pre : List Request} {ps : List ByteArray} (display : ByteArray),
+      Request.Written lim e pre ps → (∀ x ∈ pre, x.other = true) →
+      locate display.size (pre ++ .setSelection d h serial :: rest) (ps ++ b :: qs) =
+        some ⟨(ps.foldl (· ++ ·) display).size,(ps.foldl (· ++ ·) display).size+b.size,d,h,serial⟩
+  | [],[],_,_,_ => rfl
+  | x :: pre,p :: ps,display,ok,only => by
+    have := locate_split (d := d) (h := h) (serial := serial) (rest := rest) (b := b) (qs := qs)
+      (display ++ p) ok.2 fun a m => only a (.tail _ m)
+    rw [ByteArray.size_append] at this
+    have first := only x (.head _)
+    cases x <;> first | exact this | cases first
+  | [],_ :: _,_,ok,_ => ok.elim
+  | _ :: _,[],_,ok,_ => ok.elim
+
+/-- Take the bytes of one range out. -/
+def without (start stop : Nat) (display : ByteArray) : ByteArray :=
+  display.extract 0 start ++ display.extract stop display.size
+
+/-- Without a frame in the middle the rest stays as it is. -/
+theorem without_middle (pre frame post : ByteArray) :
+    without pre.size (pre.size + frame.size) (pre ++ frame ++ post) = pre ++ post := by
+  unfold without
+  congr 1
+  · rw [ByteArray.append_assoc,ByteArray.extract_append_eq_left rfl]
+  · rw [ByteArray.extract_append_eq_right (by simp) (by simp)]
+
+/-- Later requests do not matter to the range that is left out. -/
+theorem without_append {start stop : Nat} {display : ByteArray} (a : start ≤ stop)
+    (b : stop ≤ display.size) (more : ByteArray) :
+    without start stop (display ++ more) = without start stop display ++ more := by
+  have cut : display = display.extract 0 start ++ display.extract start stop ++
+      display.extract stop display.size := by
+    simp [Nat.max_eq_right a,Nat.max_eq_right b]
+  have left : (display.extract 0 start).size = start := by rw [ByteArray.size_extract]; omega
+  have mid : (display.extract 0 start).size + (display.extract start stop).size = stop := by
+    rw [ByteArray.size_extract,ByteArray.size_extract]; omega
+  have one := without_middle (display.extract 0 start) (display.extract start stop)
+    (display.extract stop display.size ++ more)
+  rw [mid,left,← ByteArray.append_assoc,← cut] at one
+  rw [one,← ByteArray.append_assoc]
+  rfl
+
+/-- The stream of a copy without its selection request is the encoding of all its other requests, in the
+same order. So the new source is made, its types are offered and the old source ends, and every frame of the
+stream is still whole. -/
+theorem State.copy_without {s : State lim} {r : Registry.State lim} {p : Clipboard.Payload lim}
+    {serial : UInt32} {out : Output lim} (ok : s.copy r p serial = .ok out) (display : ByteArray)
+    {c : Claim} (mark : locate display.size out.requests out.packets.toList = some c) :
+    ∃ kept, Request.Written lim out.registry.endian (out.requests.filter Request.other) kept ∧
+      without c.start c.stop (out.packets.foldl (· ++ ·) display) = kept.foldl (· ++ ·) display := by
+  rcases State.copy_frame ok display with ⟨_,_,_,_,_,none_,_⟩ | ⟨_,d,m,_,_,_,_,_,_,_,_,reqs⟩
+  · rw [mark] at none_; cases none_
+  have written := (Step.write_ok (o := out.toStep) (out := out) ?_).2
+  · generalize hp : (Request.createSource m.handle _ :: offeredTypes.map _ : List Request) = pre at reqs
+    generalize hr : (s.source.toList.map _ : List Request) = rest at reqs
+    have quiet : ∀ x ∈ pre, x.other = true := by
+      subst pre; simp [Request.other]
+    have tail : ∀ x ∈ rest, x.other = true := by
+      subst rest; simp [Request.other]
+    rw [reqs] at written mark ⊢
+    obtain ⟨ps,b,qs,eq,wp,wq⟩ := written_split written
+    rw [eq,locate_split display wp quiet] at mark
+    cases mark
+    refine ⟨ps ++ qs,?_,?_⟩
+    · rw [List.filter_append,List.filter_cons_of_neg (by simp [Request.other]),
+        List.filter_eq_self.mpr quiet,List.filter_eq_self.mpr tail]
+      exact written_append wq wp
+    · rw [← Array.foldl_toList,eq,List.foldl_append,List.foldl_cons,foldl_base qs,
+        without_middle,List.foldl_append,← foldl_base]
+  · simp only [State.copy,Bind.bind,Except.bind] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (have same := Step.write_ok ok; rw [same.1]; exact ok)
+
+/-- After a copy the living source has asked for the selection with this serial, or it was asked for
+before. So the next copy with the serial sends nothing. -/
+theorem State.copy_holds {s : State lim} {r : Registry.State lim} {p : Clipboard.Payload lim}
+    {serial : UInt32} {out : Output lim} (ok : s.copy r p serial = .ok out) :
+    (out.state.holder out.registry serial).isSome = true := by
+  simp only [State.copy,Bind.bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i x held
+    rw [(Step.write_ok ok).1]
+    unfold State.holder at held ⊢
+    have := (Option.filter_eq_some_iff.mp held).2
+    simp only [Option.filter_some]
+    rw [ite_eq_left this]; rfl
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i made
+  rw [(Step.write_ok ok).1]
+  unfold Registry.State.child at made
+  split at made <;> try contradiction
+  obtain ⟨_,_,_,⟨x,live,_⟩,_⟩ := Registry.State.allocated made
+  simp [State.holder,Option.filter_some,live]
+
+/-- A copy with the serial of the living source has no selection request. -/
+theorem State.copy_held {s : State lim} {r : Registry.State lim} {p : Clipboard.Payload lim}
+    {serial : UInt32} {out : Output lim} (ok : s.copy r p serial = .ok out)
+    (held : (s.holder r serial).isSome = true) (display : ByteArray) :
+    locate display.size out.requests out.packets.toList = none := by
+  obtain ⟨x,has⟩ := Option.isSome_iff_exists.mp held
+  simp only [State.copy,has] at ok
+  split at ok <;> try contradiction
+  have h := Step.write_ok ok
+  simp only [Step.write,Request.encodeAll,Bind.bind,Except.bind,pure,Except.pure] at ok
+  cases ok
+  rfl
+
+/-- `wl_data_source.cancelled` for the living source ends it: it is destroyed and its number is retired. No
+other object changes, and the next copy makes a new source whatever its serial is. -/
+theorem State.cancelled_ends {s : State lim} {r : Registry.State lim} {x : Source lim}
+    (source : s.source = some x) (live : (r.resolve x.handle).isSome) {out : Output lim}
+    (ok : s.receive r ⟨x.handle.id,2,{}⟩ = .ok out) :
+    out.state = {s with source := none} ∧ r.retire x.handle = .ok out.registry ∧
+      out.requests = [.destroySource x.handle] ∧ ∀ serial, out.state.holder out.registry serial = none := by
+  obtain ⟨y,has⟩ := Option.isSome_iff_exists.mp live
+  obtain ⟨found,_,name,_⟩ := Registry.State.resolved has
+  have own : s.owner r x.handle.id = some x := by
+    simp [State.owner,source,Option.filter_some,live]
+  simp only [State.receive,State.follow,found,name,State.onSource,Bind.bind,Except.bind] at ok
+  simp only [show ("wl_data_source" = "wl_data_device") = False by decide,
+    show ("wl_data_source" = "wl_data_offer") = False by decide,ite_false,ite_true,own] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i made
+  split at made <;> try contradiction
+  split at made <;> try contradiction
+  split at made <;> try contradiction
+  rename_i ended
+  cases made
+  rw [(Step.write_ok ok).1]
+  exact ⟨rfl,ended,rfl,fun _ => rfl⟩
+
+/-- The selection request of this claim stands in the output as a whole frame, and it can be left out: the
+output is some bytes, the frames of these requests and more bytes, and without the claimed range it is the
+same bytes with the frames of all the other requests. -/
+def Separable (lim : Limits) (c : Claim) (display : ByteArray) : Prop :=
+  ∃ (e : Endian) (before after : ByteArray) (requests : List Request) (packets kept : List ByteArray),
+    Request.Written lim e requests packets ∧ locate before.size requests packets = some c ∧
+    display = packets.foldl (· ++ ·) before ++ after ∧ c.In lim e display ∧
+    Request.Written lim e (requests.filter Request.other) kept ∧
+    without c.start c.stop display = kept.foldl (· ++ ·) before ++ after
+
+/-- Later output does not change that. -/
+theorem Separable.append {c : Claim} {display : ByteArray} (h : Separable lim c display) (more : ByteArray) :
+    Separable lim c (display ++ more) := by
+  obtain ⟨e,before,after,requests,packets,kept,a,b,eq,inside,k,w⟩ := h
+  have bounds := inside.bounds
+  refine ⟨e,before,after ++ more,requests,packets,kept,a,b,?_,inside.append more,k,?_⟩
+  · rw [eq,ByteArray.append_assoc]
+  · rw [without_append (Nat.le_of_lt bounds.1) bounds.2,w,ByteArray.append_assoc]
 
 end LeanGtk.Wayland.DataDevice
