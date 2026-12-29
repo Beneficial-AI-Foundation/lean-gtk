@@ -203,4 +203,32 @@ theorem win_clock : Spec.win_clock :=
   fun _ _ _ _ _ _ _ _ _ run => ⟨fun _ turn => (Win.Loop.Clocked.turn turn run.prompt).2,
     fun _ _ _ _ _ ok made free kept => Win.Loop.Clocked.arrival ok made run.prompt free kept⟩
 
+/-- By `Reachable.native`, and `Recorded.clocked` for a reading. -/
+theorem mac_native : Spec.mac_native := by
+  intro σ μ ε ρ τ ω lim p cfg mode services driver initial past s w run session active
+  obtain ⟨epoch,calls,records,entries,rc,timely,recorded,host,native⟩ := run.current.native active
+  exact ⟨epoch,calls,records,entries,rc,timely,recorded,host,native,recorded.marks,
+    fun _ _ ok => recorded.clocked ok⟩
+
+/-- By `Clocked.turn` and `Clocked.arrival`. -/
+theorem mac_clock : Spec.mac_clock :=
+  fun _ _ _ _ _ _ _ _ _ _ run => ⟨fun _ turn => (Mac.Loop.Clocked.turn turn run.current.prompt).2,
+    fun _ _ _ _ _ ok made free kept => Mac.Loop.Clocked.arrival ok made free kept⟩
+
+/-- By `Reachable.skipped`, `Reachable.waits` and `Recorded.fresh`. -/
+theorem mac_merge_restarts : Spec.mac_merge_restarts := by
+  intro σ μ ε ρ τ ω lim p cfg mode services driver initial past s w run
+  constructor
+  · intro t u ms resume n v now plan ok
+    exact run.current.skipped driver.ops driver.service driver.transfer driver.accessibility driver.surfaces now
+      plan ok
+  · intro record has several full n act turn
+    rcases run.current.waits turn has with ⟨kept,note⟩ | ⟨gone,b,o,r,found,next,did⟩
+    · exact .inl ⟨kept,note several⟩
+    refine .inr ⟨gone,b,o,r,found,next,did.imp_right fun ok => ?_⟩
+    rw [several,full] at ok
+    refine ⟨ok,fun epoch calls records entries recorded => ?_⟩
+    obtain ⟨item,x,more,_⟩ := recorded.extend (restarted := true) (call := .step (.display record)) ok
+    exact ⟨item,x,more,more.fresh (Mac.Backend.native true x) (by simp) rfl,_,rfl⟩
+
 end LeanGtk.Proofs

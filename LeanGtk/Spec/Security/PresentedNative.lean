@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Wayland.Presented
+import LeanGtk.Backend.Mac.Presented
 import LeanGtk.Backend.Win.Presented
 import LeanGtk.Spec.Security.PresentedGrab
 import LeanGtk.Spec.Security.PresentedInput
@@ -224,5 +225,80 @@ def win_clock : Prop :=
         s.reading = none → n.reading = some record →
         now ≤ n.time ∧ ∃ b o session, s.session? = some (b,o) ∧
           Win.Backend.step b (.clock n.time) = .ok session ∧ n.session? = some session
+
+/-- PRIMARY SPEC
+H-1, H-4, H-8, H-9, V-5, V-10. Every initialized run of the AppKit loop, for every host, gives a run of
+`Runtime.Native` with the policy of the application. Its state is the stored one, and its entries are the budgets
+of the recorded calls of the backend. Each entry says whether the driver started the monitor of protected actions
+anew before it, and these are the marks of the calls, in order.
+
+The clock: before every record of the shim the backend got a new reading, and between the two it got neither
+another reading nor another record. A reading is one budget with this time, counted from the start of the
+window. -/
+def mac_native : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) initial past
+    (s : Mac.Loop.State σ μ ε ρ τ lim) w,
+    Mac.Loop.Dispatch.Steps p cfg mode services driver initial past s w → ∀ session, s.session? = some session →
+    ∃ epoch calls records entries, ∃ rc : Runtime.Config μ lim, Timely Mac.Loop.tick calls ∧
+      Mac.Backend.Recorded p cfg.backend mode epoch services calls session records entries ∧
+      rc.host = cfg.backend.host ∧ Run mode p rc session.1.runtime (Mac.Backend.held session.1) entries ∧
+      entries.map (·.restarted) = false :: calls.map Prod.fst ∧
+      ∀ now r, Mac.Backend.step session.1 (.clock now) = .ok r → ∃ record x,
+        Mac.Backend.Recorded p cfg.backend mode epoch services (calls ++ [(false,.step (.clock now))]) r
+          (records ++ [record]) (entries ++ [Mac.Backend.native false x]) ∧ x.input = .clock (now - epoch)
+
+/-- PRIMARY SPEC
+H-8. Where the readings of the AppKit loop come from. If a wait brings a record that the program is to get, the
+record waits, and the same turn gives the backend the time of the loop. That time is not less than the one that
+was read after the record had come. The time never goes back, and the backend gets a record only if it is the
+one that waited. This holds for each turn of a run. A record that was read ahead gets the later reading of its
+own wait. How long an event had waited in the system, and which moves of the pointer AppKit had already joined,
+is not known here. -/
+def mac_clock : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) initial past
+    (s n : Mac.Loop.State σ μ ε ρ τ lim) w,
+    Mac.Loop.Dispatch.Steps p cfg mode services driver initial past s w →
+      (∀ act, Mac.Loop.OneTurn s n act → s.instant ≤ n.instant ∧ Mac.Loop.Timing s n) ∧
+      ∀ t ms resume record now, s.plan t = .ok (.poll ms resume) → resume (some record) now = .ok n →
+        s.staging = none → n.staging = some record →
+        now ≤ n.instant ∧ ∃ b o session, s.session? = some (b,o) ∧
+          Mac.Backend.step b (.clock n.instant) = .ok session ∧ n.session? = some session
+
+/-- PRIMARY SPEC
+H-8, H-9. On macOS a merge that skips samples is a new start of the monitor. This holds in each turn of every run,
+for every host.
+
+If a wait goes on with a record that stands for several, the loop notes it, and the record is no report about
+full screen. It then waits for the window, unless the time of `Config.stopAfter` is over. A record that waits keeps
+its place and this note in every turn, until the window closes or gets the record. If the window gets it, then
+through a call with the mark. The budget of such a call begins with a new start: the first thing that the monitor
+hears is `restart`, and the state that the budget gets has an empty monitor. So no rest from before the skipped
+places counts for a protected press (`native_secure_press`). -/
+def mac_merge_restarts : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) initial past
+    (s : Mac.Loop.State σ μ ε ρ τ lim) w,
+    Mac.Loop.Dispatch.Steps p cfg mode services driver initial past s w →
+      (∀ t u ms resume n v, driver.ops.now w = .ok t u → s.plan t = .ok (.poll ms resume) →
+        driver.perform s w = .ok (.ok (.inr n)) v → ∃ got x sample,
+          s.read driver.ops ms u = .ok got x ∧ driver.ops.now x = .ok sample v ∧ (1 < got.count →
+            n.merged = true ∧ ∃ record, got.record = some record ∧ Mac.Service.fullScreen? record = none ∧
+              (n.staging = some record ∨ s.expired (max (s.time t) sample) = true))) ∧
+      ∀ record, s.staging = some record → s.merged = true → Mac.Service.fullScreen? record = none →
+        ∀ n act, Mac.Loop.OneTurn s n act → (n.staging = some record ∧ n.merged = true) ∨
+          n.staging = none ∧ ∃ b o r, s.session? = some (b,o) ∧ n.session? = some r ∧
+            (Mac.Backend.step b (.native (.window .closed)) = .ok r ∨
+              Mac.Backend.step (b.marked true) (.display record) = .ok r ∧
+              ∀ epoch calls records entries,
+                Mac.Backend.Recorded p cfg.backend mode epoch services calls (b,o) records entries →
+                ∃ item x, Mac.Backend.Recorded p cfg.backend mode epoch services
+                    (calls ++ [(true,.step (.display record))]) r (records ++ [item])
+                    (entries ++ [Mac.Backend.native true x]) ∧
+                  x.prior.host.route.gate = {} ∧ ∃ rest, (Mac.Backend.native true x).notices = .restart :: rest)
 
 end LeanGtk.Spec
