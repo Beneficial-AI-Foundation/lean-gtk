@@ -237,6 +237,125 @@ private def names : IO Nat := do
   let (differ,known,_) := against unicode
   return a + b + (← expect s!"names and numbers of Unicode: {differ}" (differ.isEmpty && known == 9))
 
+/-! ## The format, variant by variant (docs/readers-wayland.md)
+
+The bytes are written down here. Every refusal is the exact error, and stands beside an input that differs in one
+place and is accepted. -/
+
+private def verdict (b : ByteArray) (lim : Limits := .default) : Option Error :=
+  match XkbKeymap.decode lim b with | .ok _ => none | .error e => some e
+
+private def refused (why : String) : Option Error := some (.protocol "Wayland XKB" why)
+
+/-- One key, 72 bytes with the zero at the end. -/
+private def small : String := "xkb_keymap{xkb_keycodes{<A>=9;};xkb_symbols{key <A>{repeat=No,[a,A]};};};"
+
+/-- One key with more in it: this section first, and this label for the group. -/
+private def filled (section_ : String) (label : ByteArray := "x".toUTF8) (more : String := "") : ByteArray :=
+  s!"xkb_keymap\{{section_}xkb_keycodes\{<A>=9;};xkb_symbols\{name[1]=\"".toUTF8 ++ label ++
+    s!"\";key <A>\{[a]};};{more}};\x00".toUTF8
+
+/-- The places at which one of these goes wrong: a cut of the text there, the same cut with a zero behind it, and a
+zero in place of the byte there. -/
+private def cuts (text : String) : List Nat :=
+  let whole := text.toUTF8
+  (List.range whole.size).filter fun n =>
+    let bare := if n == 0 then some (.malformed "XKB" 0 "need 1 byte(s), 0 left") else refused "missing terminator"
+    -- The last byte says what is open: a word, or a declaration without its semicolon.
+    let ended := if n == 0 then "expected one keymap"
+      else if "{}[](),;= ".toUTF8.data.contains (whole[n-1]?.getD 0) then "unterminated declaration"
+      else "incomplete keymap"
+    let cut := whole.extract 0 n
+    !(verdict cut == bare && verdict (cut.push 0) == refused ended &&
+      verdict (cut.push 0 ++ whole.extract (n+1) whole.size |>.push 0) == refused "NUL")
+
+/-- What follows the one zero, or stands before it. -/
+private def ends (text : String) : Bool :=
+  let whole := text.toUTF8.push 0
+  verdict whole == none && verdict (whole.push 0) == refused "NUL" && verdict (whole ++ whole) == refused "NUL" &&
+    (List.range 255).all (fun x => verdict (whole.push (x+1).toUInt8) == refused "missing terminator") &&
+    verdict ((text ++ " \n\t").toUTF8.push 0) == none &&
+    verdict ((text ++ text).toUTF8.push 0) == refused "expected one keymap" &&
+    verdict ((text ++ ";").toUTF8.push 0) == refused "empty declaration or item" &&
+    verdict ((text ++ "x").toUTF8.push 0) == refused "incomplete keymap"
+
+/-- The largest that is read of everything that has a bound, and one more. -/
+private def largest (text : String) : List String :=
+  let padded := fun n => text.toUTF8 ++ ⟨Array.replicate (n - 1 - text.utf8ByteSize) 32⟩ |>.push 0
+  let named := fun s => filled s!"xkb_types \"{s}\"\{};"
+  -- 35 tokens and those within the braces: 2 and 2 of the top, 4 of the types, 8 of the codes, 19 of the symbols.
+  let many := fun n => filled s!"xkb_types\{{"".pushn '=' n}};"
+  let nest := fun n => filled s!"xkb_types\{{"".pushn '{' n}{"".pushn '}' n}};"
+  let mixed := fun n => filled s!"xkb_types\{{"".pushn '[' n}(){"".pushn ']' n}};"
+  let size := text.utf8ByteSize + 1
+  [("256 KiB",verdict (padded 262144) == none),
+    ("256 KiB and a byte",verdict (padded 262145) == some (.limitExceeded .displayReply 262145 262144)),
+    ("the limit of the program",verdict (padded size) {Limits.default with displayReply := size} == none),
+    ("one less",verdict (padded size) {Limits.default with displayReply := size-1} ==
+      some (.limitExceeded .displayReply size (size-1))),
+    -- The quote that opens a word belongs to it.
+    ("a word of 256 bytes",verdict (named ("".pushn 'a' 255)) == none),
+    ("of 257",verdict (named ("".pushn 'a' 256)) == refused "token budget"),
+    ("bytes and not letters",verdict (named ("".pushn 'é' 127)) == none),
+    ("again of 257",verdict (named ("".pushn 'é' 128)) == refused "token budget"),
+    ("65536 tokens",verdict (many (65536-35)) == none),
+    ("65537 tokens",verdict (many (65537-35)) == refused "token budget"),
+    ("16 brackets",verdict (nest 14) == none), ("17 brackets",verdict (nest 15) == refused "nesting limit"),
+    ("16 of three kinds",verdict (mixed 13) == none), ("17 of three kinds",verdict (mixed 14) == refused "nesting limit"),
+    ("the wrong bracket",verdict (filled "xkb_types{[(]};") == refused "unbalanced delimiter")].filterMap
+    fun (what,ok) => if ok then none else some what
+
+/-- The one top declaration and its sections: unknown, missing and repeated ones. -/
+private def parts (keys symbols : String) : List String :=
+  let codes := s!"xkb_keycodes\{{keys}};"
+  let syms := s!"xkb_symbols\{{symbols}};"
+  let on := fun (s : String) => verdict (s.toUTF8.push 0)
+  let map := fun s => on s!"xkb_keymap\{{s}};"
+  [("two sections",map (codes ++ syms) == none), ("in the other order",map (syms ++ codes) == none),
+    ("all four",map ("xkb_types{};" ++ codes ++ "xkb_compat \"c\"{};" ++ syms) == none),
+    ("no top",on "" == refused "expected one keymap"), ("only spaces",on "  \n" == refused "expected one keymap"),
+    ("another top",on s!"xkb_keymaps\{{codes}{syms}};" == refused "keymap header"),
+    ("capitals",on s!"XKB_KEYMAP\{{codes}{syms}};" == refused "keymap header"),
+    ("geometry",map (codes ++ syms ++ "xkb_geometry{};") == refused "unknown section"),
+    ("semantics",map (codes ++ "xkb_semantics{};" ++ syms) == refused "unknown section"),
+    ("no codes",map syms == refused "missing keycodes"), ("no symbols",map codes == refused "missing symbols"),
+    ("no keys",map (codes ++ "xkb_symbols{};") == refused "no keys"),
+    ("codes twice",map (codes ++ codes ++ syms) == refused "duplicate keycodes"),
+    ("symbols twice",map (codes ++ syms ++ syms) == refused "duplicate symbols"),
+    ("types twice",map ("xkb_types{};xkb_types{};" ++ codes ++ syms) == refused "duplicate types"),
+    ("compatibility under both names",
+      map ("xkb_compat{};xkb_compatibility{};" ++ codes ++ syms) == refused "duplicate compatibility"),
+    ("an included file",map (codes ++ "include \"us\";" ++ syms) == some (.unsupported "XKB include"))].filterMap
+    fun (what,ok) => if ok then none else some what
+
+/-- Labels in UTF-8, and bytes that are none. -/
+private def encodings (label : List UInt8 → ByteArray) : Bool :=
+  [[],[0xc2,0x80],[0xc3,0xa9],[0xe0,0xa0,0x80],[0xed,0x9f,0xbf],[0xee,0x80,0x80],[0xef,0xbf,0xbf],
+    [0xf0,0x90,0x80,0x80],[0xf4,0x8f,0xbf,0xbf]].all (fun b => verdict (label b) == none) &&
+  -- Overlong, a surrogate, too large, a lonely second byte, cut short, and bytes that never occur.
+  [[0xc0,0x80],[0xc1,0xbf],[0xe0,0x9f,0xbf],[0xf0,0x8f,0xbf,0xbf],[0xed,0xa0,0x80],[0xf4,0x90,0x80,0x80],[0x80],
+    [0xc3],[0xe2,0x82],[0xf0,0x90,0x80],[0xc3,0x28],[0xf5,0x80,0x80,0x80],[0xfe],[0xff]].all
+    (fun b => verdict (label b) == refused "invalid UTF-8") &&
+  -- Latin-1 and UTF-16 are other encodings. A mark of the byte order belongs to no word of the format.
+  verdict (label [0xe9]) == refused "invalid UTF-8" && verdict (label [0x61,0]) == refused "NUL" &&
+    verdict (⟨#[0xef,0xbb,0xbf]⟩ ++ label []) == refused "keymap header"
+
+/-- The unit of a code is that of X, 8 more than the one of the kernel. -/
+private def codes (key : Char) : Bool := Id.run do
+  let one := fun (code : Nat) => XkbKeymap.decode .default
+    s!"xkb_keymap\{xkb_keycodes\{<A>={code};};xkb_symbols\{key <A>\{[{key}]};};};\x00".toUTF8
+  for (code,why) in [(7,"keycode range"),(0,"keycode range"),(4096,"keycode range"),(10000,"keycode length")] do
+    match one code with
+    | .ok _ => return false
+    | .error e => if e != .protocol "Wayland XKB" s!"{why} in: <A> = {code}" then return false
+  for code in [8,9,4095] do
+    let .ok m := one code | return false
+    -- Only this key, and only with 8 less.
+    let some k := m.translate {} (code-8).toUInt32 true | return false
+    if k.logical != .character key || (m.translate {} code.toUInt32 true).isSome ||
+      !m.repeats (code-8).toUInt32 || m.repeats code.toUInt32 then return false
+  return true
+
 /-- Decode both compiled layouts in both notations, check dispatch order and reject invalid input. -/
 def suite : Suite where
   name := "wayland.xkb"
@@ -253,6 +372,13 @@ def suite : Suite where
     let j ← expect "escapes in strings" escapes
     let k ← expect "names of groups and errors" sections
     let l ← expect "which keys repeat" repeats
-    return a+b+c+d+e+f+g+h+i+j+k+l + (← names)
+    let m ← expect s!"a small keymap cut or with a zero at these places: {cuts small}" (cuts small).isEmpty
+    let n ← expect "what may follow a keymap" (ends small)
+    let o ← expect s!"the largest keymap, word, list and depth: {largest small}" (largest small).isEmpty
+    let badParts := parts "<A>=9;" "key <A>{[a]};"
+    let p ← expect s!"unknown, missing and repeated sections: {badParts}" badParts.isEmpty
+    let q ← expect "only UTF-8" (encodings fun b => filled "" b.toByteArray)
+    let r ← expect "codes from 8 to 4095, for keys from 0 to 4087" (codes 'a')
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r + (← names)
 
 end Tests.Wayland.XkbKeymap
