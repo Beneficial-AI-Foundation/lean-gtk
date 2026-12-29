@@ -1395,6 +1395,25 @@ theorem batch_state (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
     aux (Validator.run lim s.stream raw).events
       { state := { s with activation := s.activation.tick lim now } }⟩
 
+/-- Cancellation observes the validator's repairs in order and resets its
+stream, with the same initial tick as an ordinary pointer batch. -/
+theorem cancelPointer_state (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    let out := cancelPointer cfg s now
+    Validator.Valid lim s.stream out.events out.state.stream ∧
+    out.state.session = s.session ∧
+    out.state.activation = out.events.foldl (fun a e => (a.observe e).1)
+      (s.activation.tick lim now) := by
+  have aux (es : List Event) (acc : Output μ lim α) :
+      let out := es.foldl (deliver cfg) acc
+      out.state.session = acc.state.session ∧ out.state.activation =
+        es.foldl (fun a e => (a.observe e).1) acc.state.activation := by
+    induction es generalizing acc with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons e es ih => exact ih (deliver cfg acc e)
+  exact ⟨Validator.repairs_valid lim s.stream,
+    aux (Validator.repairs lim s.stream)
+      { state := { s with activation := s.activation.tick lim now } }⟩
+
 /-- A focus request cannot replace the installed presentation. -/
 theorem requestFocus_root (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
     (requestFocus cfg s id).state.root = s.root := by

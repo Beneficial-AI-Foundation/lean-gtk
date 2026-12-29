@@ -1554,4 +1554,30 @@ theorem pasted_refused {s : State σ μ ε ρ lim} (reading : s.reader.isSome) (
     exact ⟨h.1,fun t out ok => ⟨(h.2 t out ok).1,_,(h.2 t out ok).2⟩⟩
   · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
 
+namespace History
+
+/-- The production callback for a grouped pointer delivery. The empty list
+selects regeneration of the cancellation from the current validator stream. -/
+def group (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim)
+    (raw : List RawEvent) (commands : List (Cmd μ ε)) :=
+  pointer mode p rt raw commands
+
+/-- The actual callbacks installed by discovery. -/
+def Configured (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (s : State σ μ ε ρ lim) : Prop :=
+  s.launch = Runtime.startWith mode p ∧ s.pointer = group mode p ∧
+  s.advance = fun rt e cmds => Runtime.stepWith mode p rt e cmds
+
+/-- No runtime precedes configure. The program and both callbacks have
+already been installed, including the group used for device cancellation. -/
+theorem configured_start {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ}
+    {now : Instant} {s : State σ μ ε ρ lim} {out : Output μ ε}
+    (ok : start p cfg mode now = .ok (s,out)) : Configured mode p s ∧ s.runtime = none := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨⟨rfl,rfl,rfl⟩,rfl⟩)
+
+end History
+
 end LeanGtk.Wayland.Backend
