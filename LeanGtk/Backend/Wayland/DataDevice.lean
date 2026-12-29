@@ -574,4 +574,133 @@ theorem State.release_state {s : State lim} {r : Registry.State lim} {out : Outp
   repeat (split at ok <;> try contradiction)
   rw [(Step.write_ok ok).1]
 
+/-! ## Selection frame boundaries -/
+
+/-- The half-open range of a single set_selection in the display batch.
+Handles include the generation local to this connection. -/
+structure Claim where
+  start : Nat
+  stop : Nat
+  device : Handle "wl_data_device"
+  source : Handle "wl_data_source"
+  serial : UInt32
+  deriving DecidableEq, Repr
+
+/-- Walk the actual encoded packets in parallel with the typed requests.
+Only copy calls need this walk. They have at most one source creation,
+the fixed offered types, one selection and one destruction. -/
+def locate : Nat → List Request → List ByteArray → Option Claim
+  | offset, .setSelection d h serial :: _, b :: _ =>
+    some ⟨offset,offset+b.size,d,h,serial⟩
+  | offset, _ :: qs, b :: bs => locate (offset+b.size) qs bs
+  | _,_,_ => none
+
+/-- Exact typed frame surrounded by arbitrary traffic. The start and
+stop refer to the same emitted packet, including its eight-byte header. -/
+def Claim.In (c : Claim) (lim : Limits) (e : Endian) (display : ByteArray) : Prop :=
+  let q := Request.setSelection c.device c.source c.serial
+  ∃ pre frame post : ByteArray, display = pre ++ frame ++ post ∧
+    c.start = pre.size ∧ c.stop = pre.size + frame.size ∧ 8 ≤ frame.size ∧
+    Arguments.decode lim e q.schema frame 0 = .ok q.args
+
+theorem Claim.In.append {c : Claim} {e : Endian} {display : ByteArray}
+    (atFrame : c.In lim e display) (more : ByteArray) : c.In lim e (display ++ more) := by
+  obtain ⟨pre,b,post,rfl,valid⟩ := atFrame
+  exact ⟨pre,b,post ++ more,ByteArray.append_assoc,valid⟩
+
+theorem Claim.In.bounds {c : Claim} {e : Endian} {display : ByteArray}
+    (atFrame : c.In lim e display) : c.start < c.stop ∧ c.stop ≤ display.size := by
+  obtain ⟨pre,b,post,rfl,start,stop,len,_⟩ := atFrame
+  simp only [ByteArray.size_append]
+  omega
+
+private theorem suffix (bs : List ByteArray) (b : ByteArray) :
+    ∃ post, bs.foldl (· ++ ·) b = b ++ post := by
+  induction bs generalizing b with
+  | nil => exact ⟨{},by simp⟩
+  | cons x xs ih =>
+    obtain ⟨post,eq⟩ := ih (b ++ x)
+    exact ⟨x ++ post,eq.trans ByteArray.append_assoc⟩
+
+private theorem locate_written {e : Endian} {d : Handle "wl_data_device"}
+    {h : Handle "wl_data_source"} {serial : UInt32} {bs : List ByteArray}
+    (pre rest : List Request) (display : ByteArray)
+    (only : ∀ x ∈ pre, ∀ a b n, x ≠ .setSelection a b n)
+    (written : Request.Written lim e (pre ++ .setSelection d h serial :: rest) bs) :
+    ∃ c, locate display.size (pre ++ .setSelection d h serial :: rest) bs = some c ∧
+      c.device = d ∧ c.source = h ∧ c.serial = serial ∧ display.size ≤ c.start ∧
+      c.In lim e (bs.foldl (· ++ ·) display) := by
+  induction pre generalizing bs display with
+  | nil =>
+    cases bs with
+    | nil => contradiction
+    | cons b bs =>
+      have ok := written.1
+      obtain ⟨_,_,_,frame,_⟩ := Arguments.decode_ok ok
+      have len := frame.2.2.2.1
+      obtain ⟨post,eq⟩ := suffix bs (display ++ b)
+      exact ⟨⟨display.size,display.size+b.size,d,h,serial⟩,rfl,rfl,rfl,rfl,Nat.le_refl _,
+        display,b,post,eq,rfl,rfl,len,ok⟩
+  | cons x xs ih =>
+    cases bs with
+    | nil => contradiction
+    | cons b bs =>
+      obtain ⟨c,found,dev,src,num,bound,inside⟩ :=
+        ih (bs := bs) (display ++ b) (fun a m => only a (List.mem_cons_of_mem _ m)) written.2
+      rw [ByteArray.size_append] at found bound
+      refine ⟨c,?_,dev,src,num,by omega,inside⟩
+      cases x <;> first | exact found | exact False.elim (only (.setSelection _ _ _) (.head _) _ _ _ rfl)
+
+/-- An existing source with the same serial gets the replacement payload
+without wire traffic. Every fresh claim is located in the actual batch. -/
+theorem State.copy_frame {s : State lim} {r : Registry.State lim} {p : Clipboard.Payload lim}
+    {serial : UInt32} {out : Output lim} (ok : s.copy r p serial = .ok out) (display : ByteArray) :
+    let mark := locate display.size out.requests out.packets.toList
+    let bytes := out.packets.foldl (· ++ ·) display
+    (∃ x, s.holder r serial = some x ∧ out.state.source = some {x with payload := p} ∧
+      out.requests = [] ∧ out.packets = #[] ∧ mark = none ∧ bytes = display) ∨
+    (∃ c d m, mark = some c ∧ s.device = some d ∧ s.manager = some m ∧
+      c.device = d.handle ∧ c.serial = serial ∧ display.size ≤ c.start ∧
+      out.state.source = some ⟨c.source,p,serial⟩ ∧ c.In lim out.registry.endian bytes ∧
+      out.requests = .createSource m.handle c.source :: offeredTypes.map (.offer c.source) ++
+        .setSelection d.handle c.source serial :: s.source.toList.map (fun a => .destroySource a.handle)) := by
+  simp only [State.copy,Bind.bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i m d hm hd
+  split at ok
+  · rename_i x held
+    simp only [Step.write,Request.encodeAll,Bind.bind,Except.bind,pure,Except.pure] at ok
+    cases ok
+    exact .inl ⟨x,held,rfl,rfl,rfl,rfl,rfl⟩
+  split at ok <;> try contradiction
+  rename_i h new
+  obtain ⟨reg,h⟩ := h
+  split at ok <;> try contradiction
+  rename_i gone
+  obtain ⟨same,written⟩ := Step.write_ok ok
+  have quiet : ∀ x ∈ Request.createSource m.handle h :: offeredTypes.map (.offer h),
+      ∀ a b n, x ≠ .setSelection a b n := by
+    intro x mem a b n eq
+    subst x
+    simp at mem
+  obtain ⟨c,found,dev,src,num,bound,inside⟩ :=
+    locate_written (_ :: _) _ display quiet written
+  rw [Array.foldl_toList] at inside
+  change c.source = h at src
+  subst h
+  right
+  refine ⟨c,d,m,?_,hd,hm,dev,num,bound,?_,?_,?_⟩
+  · rw [same]; exact found
+  · rw [same]
+  · rw [same]; exact inside
+  · rw [same]
+    cases hs : s.source with
+    | none => rw [hs] at gone; cases gone; rfl
+    | some old =>
+      rw [hs] at gone
+      simp only [endSource,Bind.bind,Except.bind,pure,Except.pure] at gone
+      split at gone <;> try contradiction
+      cases gone
+      rfl
+
 end LeanGtk.Wayland.DataDevice

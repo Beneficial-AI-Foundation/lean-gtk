@@ -61,6 +61,12 @@ structure Config (μ : Type) (lim : Limits) where
   in the receipts of the outputs, and the driver has to refuse them. -/
   clipboard : Bool := false
 
+/-- Selection boundary and the grant of its originating copy, in runtime
+clock units. Even a missing grant retains a boundary for fail-closed use. -/
+structure SelectionClaim where
+  frame : DataDevice.Claim
+  grant : Option Transfer.Grant
+
 /-- Internal continuations always precede another framed event. A blocked
 publication waits for the compositor independently of application timers. -/
 structure State (σ μ ε ρ : Type) (lim : Limits) where
@@ -96,11 +102,18 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   refused : List Error := []
   /-- Authority of the last successful copy in runtime clock units. -/
   copyGrant : Option Transfer.Grant := none
+  /-- Claims of this display batch only, newest first. No payload is retained. -/
+  claims : List SelectionClaim := []
 
 /-- Translate exactly the deadline issued with this source to the clock
 used by the socket loop. A descriptor never receives a fresh deadline. -/
 def State.sinkGrant (s : State σ μ ε ρ lim) : Option Transfer.Grant :=
   s.copyGrant.map fun g => {g with deadline := s.epoch + g.deadline}
+
+/-- The original claim in connection time for a first display write,
+separate from the grant now associated with the source payload. -/
+def State.claimGrant (s : State σ μ ε ρ lim) (claim : SelectionClaim) : Option Transfer.Grant :=
+  claim.grant.map fun g => {g with deadline := s.epoch + g.deadline}
 
 /-- What to do with the oldest descriptor before anything else goes on. Then call `keymap` or
 `served`. -/
@@ -139,7 +152,7 @@ private def yieldTurn (s : State σ μ ε ρ lim) (outputs : Array (HostOutput �
     else if s.exit.isSome then s.session.finish
     else if idle then do (← s.session.flush).showPointer
     else s.session.flush
-  return ({s with session},{
+  return ({s with session,claims := bif outputs.isEmpty then [] else s.claims},{
     display := session.display,uploaded := if session.uploaded then 1 else 0
     outputs,more,exit := s.exit
     wakeAt := if idle then s.wake else none
@@ -211,6 +224,7 @@ private structure Clips (μ : Type) (lim : Limits) where
   waiting : Transfer.Waiting μ lim := {}
   refused : Array Error := #[]
   grant : Option Transfer.Grant := none
+  claims : List SelectionClaim := []
 
 private def Clips.refuse (c : Clips μ lim) (why : Error) : Clips μ lim :=
   {c with refused := c.refused.push why}
@@ -242,8 +256,13 @@ def receiptGrant (lim : Limits) (ledger : Activation.State) (r : Commands.Receip
 
 private def Clips.copy (c : Clips μ lim) (payload : Clipboard.Payload lim)
     (grant : Option Transfer.Grant) : Clips μ lim :=
-  match c.session.copy payload with
-  | .ok (.done session) => {c with session,grant}
+  let located := c.session.copyLocated payload
+  match located.1 with
+  | .ok (.done session) =>
+    let claims := match located.2 with
+      | some frame => ⟨frame,grant⟩ :: c.claims
+      | none => c.claims
+    {c with session,grant,claims}
   | .ok (.refused why) | .error why => c.refuse why
 
 private def Clips.take (ledger : Activation.State) (c : Clips μ lim) (r : Commands.Receipt μ ε) :
@@ -297,7 +316,7 @@ private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim
   let t := {s with
     confirmation := if rt.closing || rt.closed then none else s.confirmation
     session := clips.session,reader := clips.reader,waiting := clips.waiting
-    refused := clips.refused.toList,copyGrant := clips.grant
+    refused := clips.refused.toList,copyGrant := clips.grant,claims := clips.claims
     runtime := some rt,commands := out.retryCommands,pending,next,installed,previous
     wake := out.wakeAt.map (s.epoch + ·),exit := out.exit}
   yieldTurn t #[passed out]
@@ -692,7 +711,7 @@ private theorem take_same (ledger : Activation.State) (c : Clips μ lim) (r : Co
   unfold Clips.take
   split
   · exact ⟨rfl,rfl⟩
-  · unfold Clips.copy
+  · simp only [Clips.copy,Session.copyLocated_answer]
     split
     · exact Session.copy_same ‹_›
     · exact ⟨rfl,rfl⟩
@@ -1082,7 +1101,7 @@ private theorem take_went (ledger : Activation.State) (c : Clips μ lim) (r : Co
   split
   · exact more (.refl _)
   · rename_i payload asked
-    unfold Clips.copy
+    simp only [Clips.copy,Session.copyLocated_answer]
     split
     · rename_i session done
       rw [request_copy asked]
@@ -1613,10 +1632,18 @@ structure Waiting (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Conf
 
 private theorem yield_exact {outputs : Array (HostOutput μ ε)}
     (ok : yieldTurn s outputs = .ok (t,out)) :
-    ∃ u, t = {s with session := u} ∧ out.outputs = outputs := by
+    ∃ u, t = {s with session := u,claims := bif outputs.isEmpty then [] else s.claims} ∧
+      out.outputs = outputs := by
   simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact ⟨_,rfl,rfl⟩)
+
+/-- Discovery returns no application report or claim. -/
+theorem start_claims (ok : Backend.start p cfg mode epoch = .ok (s,out)) : s.claims = [] := by
+  simp only [Backend.start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  obtain ⟨_,rfl,_⟩ := yield_exact ok
+  rfl
 
 /-- Successful discovery installs the supplied program, mode and clock origin
 and returns no application report. -/
@@ -2556,7 +2583,7 @@ private def afterServe (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim
   {s with
     confirmation := if rt.closing || rt.closed then none else s.confirmation
     session := clips.session,reader := clips.reader,waiting := clips.waiting
-    refused := clips.refused.toList,copyGrant := clips.grant
+    refused := clips.refused.toList,copyGrant := clips.grant,claims := clips.claims
     runtime := some (restored s rt out).1,commands := out.retryCommands
     pending := retained rt s.pending,next := Runtime.continuation rt out,installed
     previous := (restored s rt out).2
@@ -2630,11 +2657,11 @@ theorem Served.result {u : Session lim} {host : HostOutput μ ε}
 reader queue and refusal order. `serviceGrant` tracks the approval separately. -/
 def Service.take (ledger : Activation.State) (c : Service μ lim) (r : Commands.Receipt μ ε) :
     Service μ lim :=
-  view (Clips.take ledger ⟨c.session,c.reader,c.waiting,c.refused.toArray,none⟩ r)
+  view (Clips.take ledger ⟨c.session,c.reader,c.waiting,c.refused.toArray,none,[]⟩ r)
 
 private theorem begin_grant (c : Clips μ lim) (xs : List (Transfer.Reader μ lim))
-    (room : xs.length ≤ 16) (g : Option Transfer.Grant) :
-    ({c with grant := g} : Clips μ lim).begin xs room = {c.begin xs room with grant := g} := by
+    (room : xs.length ≤ 16) (g : Option Transfer.Grant) (marks : List SelectionClaim) :
+    ({c with grant := g,claims := marks} : Clips μ lim).begin xs room = {c.begin xs room with grant := g,claims := marks} := by
   induction xs generalizing c with
   | nil => rfl
   | cons _ _ ih =>
@@ -2644,29 +2671,29 @@ private theorem begin_grant (c : Clips μ lim) (xs : List (Transfer.Reader μ li
     · exact ih (c.refuse _) _
     · exact ih (c.refuse _) _
 
-private theorem start_grant (c : Clips μ lim) (g : Option Transfer.Grant) :
-    ({c with grant := g} : Clips μ lim).start = {c.start with grant := g} := by
+private theorem start_grant (c : Clips μ lim) (g : Option Transfer.Grant) (marks : List SelectionClaim) :
+    ({c with grant := g,claims := marks} : Clips μ lim).start = {c.start with grant := g,claims := marks} := by
   simp only [Clips.start]
   split
   · rfl
-  · exact begin_grant c _ _ _
+  · exact begin_grant c _ _ _ _
 
 private theorem ask_grant (c : Clips μ lim) (reader : Transfer.Reader μ lim)
-    (g : Option Transfer.Grant) :
-    ({c with grant := g} : Clips μ lim).ask reader = {c.ask reader with grant := g} := by
+    (g : Option Transfer.Grant) (marks : List SelectionClaim) :
+    ({c with grant := g,claims := marks} : Clips μ lim).ask reader = {c.ask reader with grant := g,claims := marks} := by
   simp only [Clips.ask]
   split
   · rename_i waiting _
-    exact start_grant {c with waiting} _
+    exact start_grant {c with waiting} _ _
   · rfl
 
 private theorem view_take (ledger : Activation.State) (c : Clips μ lim) (r : Commands.Receipt μ ε) :
     (view c).take ledger r = view (c.take ledger r) := by
-  have h : (view c).take ledger r = view (Clips.take ledger {c with grant := none} r) := by
+  have h : (view c).take ledger r = view (Clips.take ledger {c with grant := none,claims := []} r) := by
     simp [Service.take,view]
   rw [h]
   simp only [Clips.take]
-  split <;> first | rfl | (rw [ask_grant]; rfl) | (simp only [Clips.copy]; split <;> rfl)
+  split <;> first | rfl | (rw [ask_grant]; rfl) | (simp only [Clips.copy,Session.copyLocated_answer]; split <;> rfl)
 
 /-- Prefix law for the real service fold. It includes startup of previously
 waiting reads before the first receipt. -/
@@ -2774,7 +2801,7 @@ theorem Service.copy_result {ledger : Activation.State} {r : Commands.Receipt μ
     | .ok (.refused why) | .error why =>
       c.take ledger r = {c with refused := c.refused ++ [why]} ∧ c.sent ledger r = none := by
   have requested := (attempt_approved ok).1
-  simp only [Service.take,Clips.take,requested,Clips.copy,Service.sent,ok,bind,Option.bind]
+  simp only [Service.take,Clips.take,requested,Clips.copy,Session.copyLocated_answer,Service.sent,ok,bind,Option.bind]
   split <;> simp_all only [view,Clips.refuse,Array.toList_push,and_self]
 
 /-- A single decision maps to the real session path. Its list of applied
@@ -2783,7 +2810,7 @@ theorem Service.session_path (ledger : Activation.State) (c : Service μ lim)
     (r : Commands.Receipt μ ε) :
     ∃ xs, Session.Run c.session xs (c.take ledger r).session ∧
       xs.filterMap Session.Turn.copied = (c.sent ledger r).toList := by
-  let acc : Clips μ lim := ⟨c.session,c.reader,c.waiting,c.refused.toArray,none⟩
+  let acc : Clips μ lim := ⟨c.session,c.reader,c.waiting,c.refused.toArray,none,[]⟩
   change ∃ xs, Session.Run acc.session xs (acc.take ledger r).session ∧
     xs.filterMap Session.Turn.copied = (c.sent ledger r).toList
   have fromRead {v : Session lim} (walk : Went acc.session v []) :
@@ -2795,7 +2822,7 @@ theorem Service.session_path (ledger : Activation.State) (c : Service μ lim)
   · rename_i eq
     exact ⟨[],.refl _,by simp [Service.sent,attempt,eq]⟩
   · rename_i payload eq
-    unfold Clips.copy
+    simp only [Clips.copy,Session.copyLocated_answer]
     split
     · rename_i next done
       exact ⟨_,(Session.Run.refl acc.session).step (.copy payload)
@@ -2866,7 +2893,7 @@ private theorem start_exact (c : Clips μ lim) : Started (view c) (view c.start)
     cases xs with
     | nil =>
       cases c with
-      | mk session reader waiting refused grant =>
+      | mk session reader waiting refused grant claims =>
         cases waiting
         simp_all [Started,view,Clips.begin]
     | cons x xs =>
@@ -2921,7 +2948,7 @@ theorem Service.readers_step (c : Service μ lim) (ledger : Activation.State)
     | some reader => Asked c reader d
     | none => d.reader = c.reader ∧ d.waiting = c.waiting := by
   have ask (reader : Transfer.Reader μ lim) :=
-    ask_exact ⟨c.session,c.reader,c.waiting,c.refused.toArray,none⟩ reader
+    ask_exact ⟨c.session,c.reader,c.waiting,c.refused.toArray,none,[]⟩ reader
   simp [view] at ask
   dsimp only
   cases req : r.request with
@@ -2996,7 +3023,7 @@ def GrantStep (grant : Option Transfer.Grant) (v : Session lim) (d : Option (Anc
   (∀ payload, t.descriptor = some (.sink payload) → d = some (.sink payload) ∨
     ∃ source, v.clipboard.source = some source ∧ source.payload = payload) ∧
   ((t.reader = reader ∧ t.waiting = waiting ∧ out.outputs = #[] ∧
-    Survives v t.session ∧ t.copyGrant = grant) ∨
+    Survives v t.session ∧ t.copyGrant = grant ∧ t.claims = []) ∨
   ∃ staged rt host u, staged.reader = reader ∧ staged.waiting = waiting ∧
     Served staged rt host u t out ∧ Survives v u ∧ staged.copyGrant = grant ∧ t.descriptor = d)
 
@@ -3041,7 +3068,7 @@ private theorem idle_transfer (ok : yieldTurn s = .ok (t,out)) :
     GrantStep s.copyGrant s.session s.descriptor s.reader s.waiting t out := by
   have same := copied_quiet (yieldTurn_copied ok).1
   obtain ⟨_,rfl,outputs⟩ := yield_exact ok
-  exact ⟨fun _ has => .inl has,.inl ⟨rfl,rfl,outputs,same,rfl⟩⟩
+  exact ⟨fun _ has => .inl has,.inl ⟨rfl,rfl,outputs,same,rfl,rfl⟩⟩
 
 
 private theorem resize_transfer
@@ -3086,7 +3113,7 @@ private theorem inspect_transfer
     | (have h := receive_transfer ok; exact h)
     | (have same := copied_quiet (yieldTurn_copied ok).1
        obtain ⟨_,rfl,outputs⟩ := yield_exact ok
-       refine ⟨?_,.inl ⟨rfl,rfl,outputs,same,rfl⟩⟩
+       refine ⟨?_,.inl ⟨rfl,rfl,outputs,same,rfl,rfl⟩⟩
        intro payload sink
        change some _ = some (Ancillary.sink payload) at sink
        cases sink
@@ -3302,10 +3329,10 @@ theorem start_empty (ok : start p cfg mode epoch = .ok (s,out)) :
 /-- A late reply with no reader can retain a held descriptor, but
 cannot renew its grant. An actual callback requires a settled backend
 and therefore cannot run while a descriptor is held. -/
-theorem pasted_grant {result : Result ByteArray} (ok : pasted s result = .ok (t,out)) :
+theorem pasted_claims {result : Result ByteArray} (ok : pasted s result = .ok (t,out)) :
     t.descriptor = s.descriptor ∧
     ((out.outputs = #[] ∧ Survives s.session t.session ∧ t.copyGrant = s.copyGrant ∧
-        (s.reader = none ∨ t.descriptor = none)) ∨
+        t.claims = [] ∧ (s.reader = none ∨ t.descriptor = none)) ∨
       ∃ rt host u, Served (released s) rt host u t out ∧ Survives s.session u ∧ t.descriptor = none) := by
   have quiet (e : out.outputs = #[]) : Survives s.session t.session := by
     have h := (pasted_ends ok).1
@@ -3338,11 +3365,20 @@ theorem pasted_grant {result : Result ByteArray} (ok : pasted s result = .ok (t,
     · obtain ⟨desc,v,served,same⟩ := deliver ok
       exact ⟨desc,.inr ⟨_,_,v,served,same,desc.trans empty⟩⟩
     · obtain ⟨_,same,e⟩ := yield_exact ok
-      exact ⟨by rw [same]; rfl,.inl ⟨e,quiet e,by rw [same],.inr (by rw [same]; exact empty)⟩⟩
+      exact ⟨by rw [same]; rfl,.inl ⟨e,quiet e,by rw [same],by rw [same]; rfl,.inr (by rw [same]; exact empty)⟩⟩
   · rename_i noReader
     obtain ⟨_,same,e⟩ := yield_exact ok
-    exact ⟨by rw [same]; rfl,.inl ⟨e,quiet e,by rw [same],
+    exact ⟨by rw [same]; rfl,.inl ⟨e,quiet e,by rw [same],by rw [same]; rfl,
       .inl (Option.eq_none_iff_forall_ne_some.mpr noReader)⟩⟩
+
+/-- Preserve the grant and reader interface separately from display markers. -/
+theorem pasted_grant {result : Result ByteArray} (ok : pasted s result = .ok (t,out)) :
+    t.descriptor = s.descriptor ∧
+    ((out.outputs = #[] ∧ Survives s.session t.session ∧ t.copyGrant = s.copyGrant ∧
+        (s.reader = none ∨ t.descriptor = none)) ∨
+      ∃ rt host u, Served (released s) rt host u t out ∧ Survives s.session u ∧ t.descriptor = none) := by
+  obtain ⟨d,h⟩ := pasted_claims ok
+  exact ⟨d,h.imp_left fun ⟨e,v,g,_,r⟩ => ⟨e,v,g,r⟩⟩
 
 /-- A reply cannot manufacture a descriptor. On delivery, source
 preservation holds up to the callback's own service fold. -/
@@ -3384,19 +3420,19 @@ theorem serviceGrant_start (live : Available s rt) (u : Session lim) :
   simp only [serviceGrant,serve,enabled,connected,open_,active,Bool.not_true,Bool.false_or,
     Bool.false_eq_true,↓reduceIte,List.foldl_nil]
   let c : Clips μ lim := {session := u,reader := s.reader,waiting := s.waiting,grant := s.copyGrant}
-  exact congrArg Clips.grant (start_grant c c.grant)
+  exact congrArg Clips.grant (start_grant c c.grant c.claims)
 
 private theorem take_grant (ledger : Activation.State) (c : Clips μ lim)
     (r : Commands.Receipt μ ε) :
     (c.take ledger r).grant =
       if ((view c).sent ledger r).isSome then receiptGrant lim ledger r else c.grant := by
   have unchanged (reader : Transfer.Reader μ lim) : (c.ask reader).grant = c.grant := by
-    have same := congrArg Clips.grant (ask_grant c reader c.grant)
+    have same := congrArg Clips.grant (ask_grant c reader c.grant c.claims)
     exact same
   simp only [Clips.take,Service.sent,attempt,view,bind,Option.bind]
   split <;> rename_i req <;> simp only [req]
   · rfl
-  · simp only [Clips.copy]; split <;> rename_i copied <;> rw [copied] <;> rfl
+  · simp only [Clips.copy,Session.copyLocated_answer]; split <;> rename_i copied <;> rw [copied] <;> rfl
   · apply unchanged
   · apply unchanged
   · rfl
@@ -3479,7 +3515,7 @@ private theorem InFold.take {prior : Option (Transfer.Reader μ lim)} {c : Clips
   all_goals first
     | exact h
     | exact h.ask _
-    | (unfold Clips.copy
+    | (simp only [Clips.copy,Session.copyLocated_answer]
        split
        · rename_i v ok
          simpa only [InFold,Session.copy_receives ok] using h
@@ -3747,6 +3783,124 @@ theorem pasted_pipes {result : Result ByteArray} (ok : pasted s result = .ok (t,
     have empty : t.session.receives = [] := by rw [same]; split <;> rfl
     exact ⟨.inl ⟨empty,.inr (r.trans noReader)⟩,fun _ => ⟨r.trans noReader,empty⟩⟩
 
+
+/-! ## Selection markers on the committed display -/
+
+/-- Mark a successful selection request even when its grant is missing.
+The marker is independent of later replacements of the source text. -/
+def Service.claim (ledger : Activation.State) (c : Service μ lim) (r : Commands.Receipt μ ε) :
+    Option SelectionClaim := do
+  let payload ← c.sent ledger r
+  let frame ← (c.session.copyLocated payload).2
+  return ⟨frame,receiptGrant lim ledger r⟩
+
+/-- The actual accumulator on a prefix of this one report, newest first. -/
+def serviceClaims (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (u : Session lim)
+    (rs : List (Commands.Receipt μ ε)) := (serve s rt rs u).claims
+
+/-- Commit installs exactly this batch's claims. -/
+theorem Served.claims {host : HostOutput μ ε} {u : Session lim}
+    (ok : Served s rt host u t out) : t.claims = serviceClaims s rt u host.records := by
+  obtain ⟨_,rfl,_⟩ := yield_exact ok.2
+  rfl
+
+theorem serviceClaims_disabled (off : ¬ Available s rt) (u : Session lim)
+    (rs : List (Commands.Receipt μ ε)) : serviceClaims s rt u rs = [] := by
+  simp only [serviceClaims,serve]
+  split
+  · rfl
+  split
+  · rfl
+  rename_i enabled active
+  exact absurd (by simpa [Available,and_assoc] using And.intro enabled active) off
+
+theorem serviceClaims_start (live : Available s rt) (u : Session lim) :
+    serviceClaims s rt u [] = [] := by
+  obtain ⟨enabled,connected,open_,active⟩ := live
+  simp only [serviceClaims,serve,enabled,connected,open_,active,Bool.not_true,Bool.false_or,
+    Bool.false_eq_true,↓reduceIte,List.foldl_nil]
+  let c : Clips μ lim := {session := u,reader := s.reader,waiting := s.waiting,grant := s.copyGrant}
+  exact congrArg Clips.claims (start_grant c c.grant [])
+
+private theorem take_claims (ledger : Activation.State) (c : Clips μ lim)
+    (r : Commands.Receipt μ ε) :
+    (c.take ledger r).claims = ((view c).claim ledger r).toList ++ c.claims := by
+  have unchanged (reader : Transfer.Reader μ lim) : (c.ask reader).claims = c.claims := by
+    have same := congrArg Clips.claims (ask_grant c reader c.grant c.claims)
+    exact same
+  simp only [Clips.take,Service.claim,Service.sent,attempt,view,bind,Option.bind]
+  split <;> rename_i req <;> simp only [req]
+  · rfl
+  · rename_i payload
+    simp only [Clips.copy,Session.copyLocated_answer]
+    split <;> rename_i copied <;> rw [copied] <;> try rfl
+    simp only
+    cases (c.session.copyLocated payload).2 <;> rfl
+  · apply unchanged
+  · apply unchanged
+  · rfl
+
+/-- Position-sensitive update through all decisions, including refused
+operations and replacing the payload without another display request. -/
+theorem serviceClaims_snoc (live : Available s rt) (u : Session lim)
+    (rs : List (Commands.Receipt μ ε)) (r : Commands.Receipt μ ε) :
+    let ledger := rt.host.route.activation.tick lim rt.host.clock.now
+    serviceClaims s rt u (rs ++ [r]) =
+      ((service s rt u rs).claim ledger r).toList ++ serviceClaims s rt u rs := by
+  obtain ⟨enabled,connected,open_,active⟩ := live
+  simp only [serviceClaims,service,serve,enabled,connected,open_,active,Bool.not_true,Bool.false_or,
+    Bool.false_eq_true,↓reduceIte,List.foldl_append,List.foldl_cons,List.foldl_nil]
+  exact take_claims ..
+
+private theorem byLast {α : Type} {motive : List α → Prop} (xs : List α)
+    (nil : motive []) (append_singleton : ∀ rs x, motive rs → motive (rs ++ [x])) : motive xs := by
+  rw [← List.reverse_reverse xs]
+  generalize xs.reverse = rest
+  induction rest with
+  | nil => exact nil
+  | cons x rs ih =>
+    rw [List.reverse_cons]
+    exact append_singleton _ _ ih
+
+/-- Every marker and only a marker generated by service at a receipt
+position is present. The entry state uses exactly the preceding receipts. -/
+theorem serviceClaims_iff (live : Available s rt) (u : Session lim)
+    (rs : List (Commands.Receipt μ ε)) (claim : SelectionClaim) :
+    claim ∈ serviceClaims s rt u rs ↔ ∃ pre r post, rs = pre ++ r :: post ∧
+      (service s rt u pre).claim (rt.host.route.activation.tick lim rt.host.clock.now) r =
+        some claim := by
+  induction rs using byLast with
+  | nil => simp [serviceClaims_start live]
+  | append_singleton rs last ih =>
+    rw [serviceClaims_snoc live,List.mem_append,Option.mem_toList,ih]
+    constructor
+    · rintro (here | ⟨pre,r,post,rfl,found⟩)
+      · exact ⟨rs,last,[],rfl,here⟩
+      · exact ⟨pre,r,post ++ [last],by rw [List.append_assoc]; rfl,found⟩
+    · rintro ⟨pre,r,post,eq,found⟩
+      induction post using byLast with
+      | nil =>
+        obtain ⟨rfl,same⟩ := List.append_inj' eq (by simp)
+        cases same
+        exact .inl found
+      | append_singleton post x _ =>
+        rw [← List.cons_append,← List.append_assoc] at eq
+        exact .inr ⟨pre,r,post,(List.append_inj' eq (by simp)).1,found⟩
+
+/-- A turn retains at most one payload-free marker per actual report record. -/
+theorem Served.claims_bound {host : HostOutput μ ε} {u : Session lim}
+    (ok : Served s rt host u t out) : t.claims.length ≤ host.records.length := by
+  rw [ok.claims]
+  by_cases live : Available s rt
+  · generalize host.records = rs
+    induction rs using byLast with
+    | nil => simp [serviceClaims_start live]
+    | append_singleton rs last ih =>
+      rw [serviceClaims_snoc live,List.length_append,List.length_append,List.length_singleton]
+      have := Option.length_toList_le (o := (service s rt u rs).claim
+        (rt.host.route.activation.tick lim rt.host.clock.now) last)
+      omega
+  · simp [serviceClaims_disabled live]
 
 end History
 
