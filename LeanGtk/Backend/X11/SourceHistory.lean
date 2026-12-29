@@ -413,7 +413,8 @@ theorem Reached.driven (path : Reached stop initial current) :
     | short _ write _ => exact ⟨_,_,.short _ prior write⟩
     | step _ write _ _ go => exact ⟨_,_,.step prior write go⟩
 
-private theorem gather_disconnect (b : Loop.Service β σ μ ε) (out : X11.Multi.Output μ ε) :
+/-- Collecting the records of a batch keeps the answers for a lost connection. -/
+theorem gather_disconnect (b : Loop.Service β σ μ ε) (out : X11.Multi.Output μ ε) :
     (b.gather out).disconnect = b.disconnect := by
   change ((out.outputs.toList.flatMap (·.records.toList)).foldl Loop.Service.record b).disconnect = _
   generalize out.outputs.toList.flatMap (·.records.toList) = items
@@ -614,6 +615,27 @@ inductive Boundary (stop : Option Duration) (current : Batch β σ μ ε ρ) :
   | collected {n time sent b : _}
       (write : current.loop.sent current.out n stop time current.display.critical = .ok sent)
       (link : sent.service = some b) : Boundary stop current b
+
+/-- The answers for a lost connection are those of the grant that opened it. -/
+theorem Boundary.disconnect (live : Boundary stop current active)
+    (path : Batch.Reached stop initial current) (started : initial.loop.service = some first) :
+    active.disconnect = first.disconnect := by
+  cases live with
+  | pending link =>
+    obtain ⟨_,found,_,same⟩ := path.live link
+    cases Option.some.inj (started.symm.trans found)
+    exact same
+  | collected write link =>
+    obtain ⟨old,previous⟩ := sent_prior write link
+    obtain ⟨_,found,_,same⟩ := path.live previous
+    cases Option.some.inj (started.symm.trans found)
+    have effect := (Loop.State.sent_service write).2.2
+    split at effect
+    · cases Option.some.inj (link.symm.trans (effect.1.trans previous))
+      exact same
+    · rw [effect.1,previous] at link
+      cases Option.some.inj link
+      exact (Batch.gather_disconnect old current.out).trans same
 
 theorem boundary_queue (path : Batch.Reached stop initial current)
     (started : initial.loop.service = some first) (empty : first.queue = #[])
