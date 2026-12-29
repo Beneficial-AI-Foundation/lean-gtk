@@ -554,6 +554,19 @@ theorem State.next_rung (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε
     | exact s.tally_rung x
     | exact (State.localInput_rung _ _).trans (s.tally_rung x)
 
+private theorem State.localInput_off (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).off = s.off := by
+  simp only [State.localInput,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+/-- Every newly selected input starts its next display batch at byte zero. -/
+theorem State.next_off (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.off = 0 := by
+  simp only [State.next,Id.run,pure]
+  repeat' split
+  all_goals first | rfl | exact State.localInput_off _ _
+
 /-- One step of the service queue, retaining even over-budget records for
 later refusal. Only the first failed charge is recorded. -/
 def Service.record (b : Service β σ μ ε) (item : Owner × Receipt μ ε) : Service β σ μ ε :=
@@ -634,6 +647,155 @@ theorem State.sent_service {s next : State β σ μ ε ρ} {out : X11.Multi.Outp
     | exact ⟨rfl,rfl⟩
     | simp only [Service.gather,Service.collect_eq,State.orphans,and_self]; done
     | grind
+
+/-! ## Service scheduling and snapshots -/
+
+variable {s : State β σ μ ε ρ} {x : X11.Multi.State σ μ ε ρ .default}
+  {out : X11.Multi.Output μ ε} {t : Instant} {r : Posix.Ready}
+
+/-- A completed window budget available to the bus. Neither a closing
+display nor a pending continuation is a valid authorization snapshot. -/
+def Settled (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε)
+    (m : Windows.Machine σ μ ε ρ .default) : Prop :=
+  x.closing = false ∧ out.more = false ∧ x.runtime = some m ∧ m.busy = false
+
+private theorem snapshot_iff {windows : Snapshot σ μ} :
+    snapshot x out = some windows ↔ ∃ m, Settled x out m ∧ windows = m.state := by
+  cases rt : x.runtime with
+  | none => simp [snapshot,Settled,rt,guard]
+  | some m =>
+    cases xc : x.closing <;> cases more : out.more <;> cases busy : m.busy <;>
+      simp [snapshot,Settled,rt,xc,more,busy,guard,and_assoc,failure,Alternative.failure] <;> exact eq_comm
+
+/-- The permit predicate itself checks the protected flag and a fresh
+snapshot. Write readiness and the offset are checked in the caller. -/
+theorem State.permit_iff :
+    s.permit x out t = true ↔ ∃ b, s.service = some b ∧
+      (b.hooks.protectedWrite b.pump.model = false ∨
+        ∃ m, Settled x out m ∧ b.hooks.permit b.pump.model m.state (t-x.epoch) = true) := by
+  simp only [permit,Option.any_eq_true,Bool.or_eq_true,Bool.not_eq_true',snapshot_iff]
+  constructor
+  · rintro ⟨b,link,plain | ⟨_,⟨m,ready,rfl⟩,ok⟩⟩
+    · exact ⟨b,link,.inl plain⟩
+    exact ⟨b,link,.inr ⟨m,ready,ok⟩⟩
+  · rintro ⟨b,link,plain | ⟨m,ready,ok⟩⟩
+    · exact ⟨b,link,.inl plain⟩
+    exact ⟨b,link,.inr ⟨_,⟨m,ready,rfl⟩,ok⟩⟩
+
+/-- Check capacity failure, absolute deadlines and internal pump priority
+before either submitting an update or attempting a write. -/
+def Service.Available (b : Service β σ μ ε) (t : Instant) : Prop :=
+  b.excess = none ∧ b.pendingUntil.any (· ≤ t) = false ∧
+    b.deadline.any (· ≤ t) = false ∧ b.pump.more = false
+
+/-- Poll information that can take precedence over a submission or write. -/
+def Service.readNow (b : Service β σ μ ε) (r : Posix.Ready) : Bool :=
+  b.pump.readLimit != 0 && (r.readable || r.hangup || r.error)
+
+/-- The update before any driver-supplied entropy. A blocked service may
+still be asked to recheck its retained job without taking a new receipt. -/
+def Service.updateFor (b : Service β σ μ ε) (x : X11.Multi.State σ μ ε ρ .default)
+    (windows : Snapshot σ μ) (t : Instant) : Update σ μ ε :=
+  let source := if b.hooks.canStart b.pump.model then b.queue[0]? else none
+  let needsToken := source.any fun item => b.hooks.needsToken item.2
+  let window := ((source.bind fun item => x.session.bind (·.windowOf item.1)).map (·.id)).getD 0
+  {windows,now := t-x.epoch,source,needsToken,window}
+
+/-- Exact scheduling condition for an application update. -/
+def Service.Submits (b : Service β σ μ ε) (r : Posix.Ready) (t : Instant) : Prop :=
+  b.Available t ∧ b.pump.write? = none ∧
+    (b.dirty || b.hooks.needsCheck b.pump.model ||
+      (!b.queue.isEmpty && b.hooks.canStart b.pump.model)) = true ∧
+    b.pump.canSubmit = true ∧ (!b.preferRead || !b.readNow r) = true
+
+/-- The actual service application branch, including the empty source
+used for rechecks and the precise first queued receipt for submissions. -/
+theorem State.work_application_iff {u : Update σ μ ε} :
+    s.work x out r t = .ok (.step (.application u)) ↔
+    ∃ b m, s.service = some b ∧ b.Submits r t ∧ Settled x out m ∧
+      u = b.updateFor x m.state t := by
+  constructor
+  · intro ok
+    simp only [work,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' first | split at ok | contradiction
+    all_goals cases ok
+    all_goals
+      rename_i _ b link _ cap pending deadline more _ empty sched _ windows snap can
+      obtain ⟨m,settled,rfl⟩ := snapshot_iff.mp snap
+      refine ⟨b,m,link,?_,settled,by simp [Service.updateFor,can]⟩
+      simp only [Bool.and_eq_true] at sched
+      refine ⟨⟨?_,Bool.eq_false_iff.mpr pending,Bool.eq_false_iff.mpr deadline,
+        Bool.eq_false_iff.mpr more⟩,?_,sched.1.1,sched.1.2,sched.2⟩
+      · cases eq : b.excess with
+        | none => rfl
+        | some e => exact absurd eq (cap e)
+      · cases eq : b.pump.write? with
+        | none => rfl
+        | some pair => exact absurd eq (empty pair.1 pair.2)
+  · rintro ⟨b,m,link,⟨⟨cap,pending,deadline,more⟩,empty,runnable,submit,pref⟩,ready,rfl⟩
+    have snap : snapshot x out = some m.state := snapshot_iff.mpr ⟨m,ready,rfl⟩
+    change b.runnable = true at runnable
+    unfold Service.readNow at pref
+    simp only [work,bind,Except.bind,pure,Except.pure,link,cap,pending,deadline,more,empty,
+      runnable,submit,pref,snap,Bool.false_eq_true,Bool.true_and,ite_false,ite_true]
+    rfl
+
+/-- The exact write chosen by the pump. Only starting a protected batch
+requires a settled snapshot and an intact peer before the separate permit
+check. A continuation uses the exact pending bytes and offset. -/
+def Service.Writes (b : Service β σ μ ε) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (r : Posix.Ready) (t : Instant)
+    (bytes : ByteArray) (off : Nat) : Prop :=
+  b.Available t ∧ b.pump.write? = some (bytes,off) ∧
+    (off = 0 → b.hooks.protectedWrite b.pump.model = true →
+      r.hangup = false ∧ r.error = false ∧ ∃ m, Settled x out m) ∧
+    r.writable = true ∧ (b.preferWrite || !b.readNow r) = true
+
+/-- Write scheduling is equivalent to the precise pending and ready conditions. -/
+theorem State.work_write_iff {bytes : ByteArray} {off : Nat} :
+    s.work x out r t = .ok (.write bytes off) ↔
+    ∃ b, s.service = some b ∧ b.Writes x out r t bytes off := by
+  constructor
+  · intro ok
+    simp only [work,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' first | split at ok | contradiction
+    all_goals cases ok
+    rename_i _ b link _ cap pending deadline more _ active sched intact write
+    refine ⟨b,link,⟨?_,Bool.eq_false_iff.mpr pending,Bool.eq_false_iff.mpr deadline,
+      Bool.eq_false_iff.mpr more⟩,write,?_,(Bool.and_eq_true ..).mp sched⟩
+    · cases eq : b.excess with
+      | none => rfl
+      | some e => exact absurd eq (cap e)
+    intro zero flag
+    simp [zero,flag] at intact
+    refine ⟨intact.1,intact.2,?_⟩
+    cases snap : snapshot x out with
+    | none => simp [Service.deferred,write,zero,flag,snap] at active
+    | some windows =>
+      obtain ⟨m,settled,_⟩ := snapshot_iff.mp snap
+      exact ⟨m,settled⟩
+  · rintro ⟨b,link,⟨cap,pending,deadline,more⟩,write,secure,wr,pref⟩
+    have loss : (off == 0 && b.hooks.protectedWrite b.pump.model &&
+        (r.hangup || r.error)) = false := by
+      by_cases zero : off = 0
+      · cases flag : b.hooks.protectedWrite b.pump.model with
+        | false => simp
+        | true => simp [(secure zero flag).1,(secure zero flag).2.1]
+      · simp [zero]
+    have allowed : b.deferred x out = false := by
+      unfold Service.deferred
+      rw [write]
+      by_cases zero : off = 0
+      · cases flag : b.hooks.protectedWrite b.pump.model with
+        | false => rfl
+        | true =>
+          obtain ⟨m,ready⟩ := (secure zero flag).2.2
+          have snap : snapshot x out = some m.state := snapshot_iff.mpr ⟨m,ready,rfl⟩
+          simp [snap]
+      · simp [zero]
+    unfold Service.readNow at pref
+    simp only [work,bind,Except.bind,pure,Except.pure,link,cap,pending,deadline,more,write,
+      loss,allowed,wr,pref,Bool.false_eq_true,Bool.true_and,ite_false,ite_true]
 
 end Loop
 end LeanGtk.Driver
