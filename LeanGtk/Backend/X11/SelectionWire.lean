@@ -308,6 +308,21 @@ def receive (s : State lim) (c : Client.State lim) (msg : Client.Message) :
 
 end State
 
+/-- Identity retained while waiting to issue GetSelectionOwner. The set
+serial differs from the verification serial. Only the application clipboard
+claim can authorize a desktop write, never a primary selection or read. -/
+def State.claim? (s : State lim) (serial : Nat) : Option (Owner × Nat × Payload lim) := do
+  let task ← s.task
+  let .verify _ sent _ := task.phase | none
+  guard (sent == serial && task.serial.isNone && task.channel == .clipboard)
+  let .claim payload := task.command | none
+  return (task.owner,task.tag,payload)
+
+/-- Classify the operation actually enqueued. A forced synchronization
+packet and the later GetSelectionOwner are both ordinary writes. -/
+def setsOwner (sent : Sequence.Sent) : Bool :=
+  sent.entry.opcode == WindowRequest.opcode (.setSelectionOwner 0 0 0)
+
 private structure Plan (lim : Limits) where
   request : WindowRequest
   auth : List Handle
@@ -354,6 +369,62 @@ the scoped selection peer machine. Both paths include synchronization. -/
 def Submitted (c next : Client.State lim) (sent : Sequence.Sent) : Prop :=
   (∃ op auth w, c.issue (.window op) auth 0 = .ok (some w) ∧ next = w.state ∧ sent = w.out.sent) ∨
   (∃ w, c.issueSelection 0 = .ok (some w) ∧ next = w.state ∧ sent = w.sent)
+
+/-- Exact typed operation for an ownership frame on the shared connection. -/
+def Ownership (c next : Client.State lim) (sent : Sequence.Sent) : Prop :=
+  ∃ window selection time auth w,
+    c.issue (.window (.setSelectionOwner window selection time)) auth 0 = .ok (some w) ∧
+    next = w.state ∧ sent = w.out.sent ∧ sent.entry.sync = false ∧
+    (WindowRequest.setSelectionOwner window selection time).encode lim c.caps = .ok sent.bytes
+
+private theorem window_opcode {c : Client.State lim} {op auth w}
+    (issued : c.issue (.window op) auth 0 = .ok (some w))
+    (normal : w.out.sent.entry.sync = false) : w.out.sent.entry.opcode = op.opcode := by
+  have ok := (c.issue_ok _ _ _ _ issued).2.1
+  obtain ⟨actual,filled,code⟩ := Resources.issue_window_opcode ok normal
+  rw [(Sequence.State.issue_push (Resources.issue_ok _ _ _ _ _ _ _ _ ok).1).2.2 normal,filled]
+  exact code
+
+private theorem owner_opcode {op : WindowRequest} (h : op.opcode = 22) :
+    ∃ w a t, op = .setSelectionOwner w a t := by
+  cases op <;> simp [WindowRequest.opcode] at h
+  exact ⟨_,_,_,rfl⟩
+
+private theorem peer_opcode (addr : SelectionPeer.Address lim) (action : SelectionPeer.Action lim) :
+    ((action.operation addr).pending 0).opcode ≠ 22 := by
+  cases action <;> simp [SelectionPeer.Action.operation,Sequence.Operation.pending,WindowRequest.opcode]
+
+private theorem barrier_opcode : Sequence.barrier.opcode ≠ 22 := by decide
+
+private theorem peer_not_owner {c : Client.State lim} {w}
+    (issued : c.issueSelection 0 = .ok (some w)) : w.sent.entry.opcode ≠ 22 := by
+  obtain ⟨_,_,_,step,_,_,_,ok,_⟩ := c.issueSelection_ok _ _ issued
+  cases normal : w.sent.entry.sync
+  · rw [(Sequence.State.issue_push ok).2.2 normal]
+    exact peer_opcode step.address step.action
+  · rw [(Sequence.State.issue_push ok).2.1 normal]
+    exact barrier_opcode
+
+/-- Peer replies, barriers and verification reads cannot be mistaken for a claim.
+Every actual SetSelectionOwner in the selection queue is marked. -/
+theorem Submitted.sets_iff {c next : Client.State lim} {sent : Sequence.Sent}
+    (h : Submitted c next sent) : setsOwner sent = true ↔ Ownership c next sent := by
+  unfold setsOwner
+  rw [beq_iff_eq]
+  constructor
+  · intro marked
+    rcases h with ⟨op,auth,w,issued,rfl,rfl⟩ | ⟨w,issued,rfl,rfl⟩
+    · have ok := (c.issue_ok _ _ _ _ issued).2.1
+      cases normal : w.out.sent.entry.sync
+      · rw [window_opcode issued normal] at marked
+        obtain ⟨_,_,_,rfl⟩ := owner_opcode marked
+        exact ⟨_,_,_,_,_,issued,rfl,rfl,normal,Resources.issue_owner ok normal⟩
+      · rw [(Sequence.State.issue_push (Resources.issue_ok _ _ _ _ _ _ _ _ ok).1).2.1 normal] at marked
+        exact (barrier_opcode marked).elim
+    · exact (peer_not_owner issued marked).elim
+  · rintro ⟨win,a,t,auth,w,issued,_,rfl,normal,_⟩
+    rw [window_opcode issued normal]
+    rfl
 
 /-- The caller commits both state transitions when queuing the entire packet. -/
 structure Write (c : Client.State lim) where

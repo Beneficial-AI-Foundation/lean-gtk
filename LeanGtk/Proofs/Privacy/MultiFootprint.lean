@@ -7,11 +7,16 @@ namespace LeanGtk.Proofs
 /-- The driver's actual input type has exactly the reviewed fields. Both
 extraction paths eliminate the uninhabited effect payload in pure apps. -/
 theorem multi_display_footprint : Spec.multi_display_footprint := by
-  constructor
+  refine ⟨?_,?_,?_⟩
   · intro μ ε batch
-    refine ⟨rfl,fun _ _ => rfl,fun _ _ => rfl,rfl,?_⟩
+    refine ⟨rfl,fun _ _ => rfl,fun _ _ => rfl,fun _ _ => rfl,rfl,?_⟩
     intro o _
     exact ⟨rfl,fun _ _ => rfl,fun _ _ => rfl,rfl,rfl⟩
+  · intro σ μ ε ρ lim b wire write r t out work session poll fits ok claim done
+    obtain ⟨_,frame,_,before,packet,inside,_⟩ :=
+      X11.Multi.ClaimFrame.protected_suffix work session poll fits ok claim done
+    rw [write.checked.1] at frame
+    exact ⟨frame,before,packet,inside⟩
   · intro μ batch o _
     constructor
     · exact List.eq_nil_iff_forall_not_mem.mpr fun x _ => nomatch x.2.2
