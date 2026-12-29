@@ -60,4 +60,63 @@ def direct_paste_admission : Prop :=
     m.serializeClipboard = false → m.state.roster.owners ≠ [] → m.state.roster.live o = true →
     Windows.accept m (.pasted o ticket text) = .ok ({m with todo := [(o,.pasted ticket text)]},[])
 
+/-! ## Scoped transfers -/
+
+/-- PRIMARY SPEC
+C-1, C-5. In every state that a scoped host can reach from its real start, a
+reply ends only the transfer whose typed ID it names.
+
+* While an input is unfinished, and for every ID that is not the one in the
+  slot, nothing changes. A late or repeated reply is such a case, also when the
+  slot holds a newer transfer or a read has the same number as the write.
+* The reply for the slot frees it in every case. The commands that wait keep
+  their order, and a read that waits behind a write keeps its grant.
+* A delivery answers a read that was submitted once and is authorized at the
+  time of the reply. The text has exactly the received bytes, and it goes to the
+  field with that ticket or to the callback that the host registered at launch.
+* A confirmation belongs to a write that was submitted once and is authorized.
+* After a revocation, an expiry, a lost focus or a closed window the reply is
+  refused and queues no input. The whole state is that of a cancelled transfer.
+* A reply adds no submission. -/
+def scoped_reply : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (policy : Profile) (p : Program σ μ ε ρ)
+    (rc : Runtime.Config μ lim) (config : Scoped.Config μ) (mode : Runtime.Mode μ)
+    (s next : Scoped.Session policy σ μ ε ρ lim) reads writes now id terminal reply,
+    Scoped.Session.Reached policy p rc config mode s reads writes →
+    s.complete now id terminal = (next,reply) →
+    Scoped.Session.Reached policy p rc config mode next reads writes ∧
+    (s.machine.busy = true → reply = .busy ∧ next = s) ∧
+    (s.machine.busy = false → s.current.map Scoped.identity ≠ some id →
+      reply = .stale ∧ next = s) ∧
+    (s.machine.busy = false → ∀ c, s.current = some c → Scoped.identity c = id →
+      next.current = none ∧ next.machine.clipboard = none ∧
+      next.machine.waiting = s.machine.waiting ∧
+      (∀ serial, id = .write serial → next.reserved = s.reserved) ∧
+      (reply = .delivered ∨ next.machine.todo = []) ∧
+      (¬ s.Authorized now c → reply = .refused ∧ next = s.retire id)) ∧
+    (reply = .delivered → ∃ (c : Clipboard.Permissions.Candidate) (payload : Clipboard.Payload lim),
+      id = .read c.serial ∧ s.current = some c ∧ c ∈ reads ∧ s.Authorized now c ∧
+      (∃ index, s.position c = some (index+1)) ∧ terminal = .received payload.bytes ∧
+      ((∃ q, c.operation = .field q ∧
+          next.machine.todo = [(c.target.window,.pasted q.ticket payload.text)]) ∨
+       (∃ r, config.recipient = some r ∧ c.target = r.target ∧ c.operation = .application r.id ∧
+          next.machine.todo = [(c.target.window,.retry [⟨r.receive payload.text,none,none⟩])]))) ∧
+    (reply = .written → ∃ (c : Clipboard.Permissions.Candidate) (token : UserActivation)
+      (bytes : ByteArray), id = .write c.serial ∧ s.current = some c ∧ c ∈ writes ∧
+      s.Authorized now c ∧ (∃ index, s.position c = some (index+1)) ∧ terminal = .written ∧
+      c.operation = .write token bytes ∧ next.machine.todo = [])
+
+/-- SECONDARY SPEC
+C-5. A permitted transfer succeeds: after its submission, and as long as it is
+authorized, a field read delivers any valid text within the limit, and a write
+is confirmed. -/
+def scoped_reply_ready : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (policy : Profile)
+    (s : Scoped.Session policy σ μ ε ρ lim) now c index,
+    s.Authorized now c → s.position c = some (index+1) →
+    (∀ q (payload : Clipboard.Payload lim), c.operation = .field q →
+      (s.complete now (Scoped.identity c) (.received payload.bytes)).2 = .delivered) ∧
+    (∀ token bytes, c.operation = .write token bytes →
+      (s.complete now (Scoped.identity c) .written).2 = .written)
+
 end LeanGtk.Spec

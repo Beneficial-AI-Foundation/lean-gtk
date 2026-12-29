@@ -113,4 +113,35 @@ theorem serialized_paste_slot : Spec.serialized_paste_slot := by
       exact History.field_slot _ _ _ _ text idle slot rfl
     · simp [grant,cancel]
 
+/-! ## Scoped transfers -/
+
+theorem scoped_reply : Spec.scoped_reply := by
+  intro σ μ ε ρ lim policy p rc config mode s next reads writes now id terminal reply run done
+  have traces := run.traces
+  refine ⟨?_,fun busy => ?_,fun idle stale => ?_,fun idle c held same => ?_,?_,?_⟩
+  · have := run.complete now id terminal
+    rwa [done] at this
+  · rw [Scoped.Session.complete_busy busy] at done
+    cases done
+    exact ⟨rfl,rfl⟩
+  · rw [Scoped.Session.complete_stale idle stale] at done
+    cases done
+    exact ⟨rfl,rfl⟩
+  · subst id
+    obtain ⟨slot,free,waiting,todo,_,reserved⟩ := Scoped.Session.complete_clears idle held done
+    refine ⟨slot,free,waiting,reserved,todo,fun gone => ?_⟩
+    rw [Scoped.Session.complete_revoked idle held gone] at done
+    cases done
+    exact ⟨rfl,rfl⟩
+  · rintro rfl
+    obtain ⟨c,payload,a,b,d,e,f,g,answer⟩ := traces.delivered done
+    refine ⟨c,payload,a,b,d,e,f,g,answer.imp (fun x => x) fun ⟨r,known,rest⟩ => ⟨r,?_,rest⟩⟩
+    exact (run.registered r).mp known
+  · rintro rfl
+    exact traces.acknowledged done
+
+theorem scoped_reply_ready : Spec.scoped_reply_ready := by
+  intro σ μ ε ρ lim policy s now c index live sent
+  exact Scoped.Session.complete_ready live.holds sent live
+
 end LeanGtk.Proofs
