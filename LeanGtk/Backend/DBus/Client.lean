@@ -317,4 +317,42 @@ theorem State.receive_name {s t : State lim} {b : ByteArray} {start pos : Nat} {
       cases ok
       exact dispatch_name hp
 
+/-! ## Where a signal comes from -/
+
+private theorem dispatch_signal {s t : State lim} {m msg : Message} {sender : String}
+    {event : {ev : Event // Correlated s m ev}} (ok : dispatch s m = .ok (t,event))
+    (is : event.val = .signal sender msg) : msg = m ∧ m.kind = 4 ∧ stringField m 7 = some sender := by
+  have thrown (β : Type) (e : Error) : (throw e : Result β) = .error e := rfl
+  simp only [dispatch,thrown,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok
+  all_goals first
+    | (cases is; done)
+    | (cases is; exact ⟨rfl,eq_of_beq (by assumption),by assumption⟩)
+
+/-- A signal event is the message that was read at this place of the stream, with the sender that the bus
+wrote into it. -/
+theorem State.receive_signal {s next : State lim} {b : ByteArray} {start pos : Nat} {sender : String}
+    {m : Message} (ok : s.receive b start = .ok (.done next (.signal sender m) pos)) :
+    Message.scan lim b start = .ok (.done m pos) ∧ m.kind = 4 ∧
+      Message.lookup m.fields 7 = some (.atom (.string sender)) := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i raw h
+  cases raw with
+  | need => cases ok
+  | done read stop =>
+    dsimp only at ok
+    split at ok <;> try contradiction
+    next pair hp =>
+      obtain ⟨st,event⟩ := pair
+      simp only [Except.ok.injEq,Progress.done.injEq] at ok
+      obtain ⟨_,is,rfl⟩ := ok
+      obtain ⟨rfl,kind,name⟩ := dispatch_signal hp is
+      refine ⟨h,kind,?_⟩
+      unfold stringField at name
+      simp only [pure] at name
+      split at name <;> cases name
+      assumption
+
 end LeanGtk.DBus.Client

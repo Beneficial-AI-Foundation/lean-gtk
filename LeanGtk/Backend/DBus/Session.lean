@@ -472,4 +472,81 @@ theorem State.feed_call_before_registration {chunk : ByteArray} {r : Step lim}
     · cases ok; exact (sent rfl).elim
     · exact (dispatch_not_call ok sent read call).elim
 
+/-! ## Where a signal comes from -/
+
+/-- The bytes that were received and not read yet. -/
+def State.unread (s : State lim) : ByteArray := s.input.extract s.pos s.input.size
+
+private theorem extract_all (b : ByteArray) : b.extract 0 b.size = b := by simp
+
+private theorem append_unread (s : State lim) (chunk : ByteArray) :
+    (append s chunk).unread = s.unread ++ chunk := by
+  unfold append
+  split
+  · rename_i none_
+    have : chunk = .empty := ByteArray.size_eq_zero_iff.mp (eq_of_beq none_)
+    simp [this]
+  · dsimp only
+    split
+    · rename_i zero
+      exact (extract_all _).trans (by simp [State.unread,eq_of_beq zero])
+    · exact extract_all _
+
+private theorem dispatch_signal {c : Client.State lim} {ev : Client.Event} {r : Step lim}
+    {sender : String} {m : Message} (ok : dispatch s c ev = .ok r) (is : r.event = .signal sender m) :
+    ev = .signal sender m ∧ r.state.unread = s.unread ∧ ∃ rule : Rule, rule.accepts sender m = true := by
+  cases ev with
+  | signal who msg =>
+    simp only [dispatch,pure,Except.pure] at ok
+    split at ok
+    · rename_i found
+      cases ok
+      cases is
+      obtain ⟨rule,_,good⟩ := List.any_eq_true.mp found
+      exact ⟨rfl,rfl,rule,good⟩
+    · cases ok; cases is
+  | returned | failed =>
+    simp only [dispatch,finish,bind,Except.bind,pure,Except.pure] at ok
+    repeat' first | contradiction | split at ok
+    all_goals cases ok; cases is
+  | method who msg =>
+    simp only [dispatch,bind,Except.bind,pure,Except.pure] at ok
+    repeat' first | contradiction | split at ok
+    all_goals
+      cases ok
+      simp only [done] at is
+      first | (cases is; done) | (split at is <;> cases is)
+  | registered | ignored => cases ok; cases is
+
+/-- A signal that reaches the service is one whole message at the start of the unread bytes, and what is
+unread afterwards is the rest. Its sender is the one that the bus wrote, and it matches a rule that the
+bus has acknowledged. -/
+theorem State.feed_signal {chunk : ByteArray} {r : Step lim} {sender : String} {m : Message}
+    (ok : s.feed chunk = .ok r) (is : r.event = .signal sender m) :
+    ∃ b start stop, s.unread ++ chunk = b.extract start b.size ∧
+      Message.scan lim b start = .ok (.done m stop) ∧ r.state.unread = b.extract stop b.size ∧
+      Export.text m 7 = some sender ∧ ∃ rule : Rule, rule.accepts sender m = true := by
+  simp only [State.feed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok
+    · cases ok; cases is
+    · split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      cases ok; cases is
+  · split at ok <;> try contradiction
+    rename_i progress received
+    cases progress with
+    | need => cases ok; cases is
+    | done next event pos =>
+      dsimp only at ok
+      obtain ⟨rfl,rest,rule⟩ := dispatch_signal ok is
+      obtain ⟨scan,_,name⟩ := Client.State.receive_signal received
+      refine ⟨_,_,_,(append_unread s chunk).symm,scan,rest.trans ?_,by simp [Export.text,name],rule⟩
+      split
+      · rename_i full
+        simp [State.unread,eq_of_beq full]
+      · rfl
+
 end LeanGtk.DBus.Session
