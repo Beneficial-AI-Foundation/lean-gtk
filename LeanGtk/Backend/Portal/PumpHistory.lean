@@ -218,4 +218,134 @@ theorem Adapter.emitted (a : Adapter address cfg decode route) {d : Decision μ 
   rw [model]
   simpa [List.foldl,tag] using Dispatch.State.tracks_issued free f.tag f.write.serial
 
+/-- One complete method message, queued at offset zero. The same write
+determines the bytes, session, issued callback and nonzero reply serial.
+The socket may still fail before any byte leaves the process. -/
+def MethodWire (s : Pump.State (Dispatch.State μ ε lim) α ν lim) (d : Decision μ ε lim)
+    (out : Pump.Output (Dispatch.State μ ε lim) α ν lim) (call : Client.Call) : Prop :=
+  ∃ wire w msg, s.SessionIs wire ∧ wire.call call = .ok w ∧
+    d.commands = #[.send 0x5052544c (.call call)] ∧
+    Pump.Serialized wire .empty d.commands.toList [⟨0,wire,0x5052544c,.call call,w⟩] w.state ∧
+    out.state.SessionIs w.state ∧ out.state.model = d.model.issued 0x5052544c w.serial ∧
+    out.state.model.Tracks w.serial ∧ w.serial ≠ 0 ∧
+    out.state.write? = some (w.bytes,0) ∧ 16 ≤ w.bytes.size ∧
+    Wire.Message.encode lim msg = .ok w.bytes ∧ Wire.Message.decode lim w.bytes = .ok msg ∧
+    Pump.CallHeaders msg call ∧ msg.serial = w.serial ∧ msg.body = call.body
+
+/-- The protected singleton serialization and the message-level theorem
+describe one write because the session and request determine its result. -/
+theorem Adapter.emit_wire (a : Adapter address cfg decode route) {d : Decision μ ε lim}
+    {windows : Windows.State σ μ lim} {now : Instant}
+    (emitted : s.model.emit windows now = some d)
+    (commit : Pump.Committed cfg s (route d) .empty out) :
+    ∃ call, MethodWire s d out call := by
+  obtain ⟨wire,frame,final,call,initial,trace,cmd,_,_,tracking,_⟩ := a.emitted emitted commit
+  obtain ⟨other,w,initial',sent,session,installed,write,size,msg,encoded,decoded,headers,serial,body⟩ :=
+    commit.batch.call commit.configured ((a.commands d).trans cmd)
+  cases initial.unique initial'
+  rw [a.issued,a.model] at installed
+  have nonzero : w.serial ≠ 0 := by
+    obtain ⟨⟨_,_,represented⟩,_⟩ := Wire.Message.encoded encoded
+    have valid := represented.1
+    simp only [Wire.Message.valid,Bool.and_eq_true] at valid
+    rw [← serial]
+    simpa using valid.1.1.1.1.1.1.2
+  rw [cmd] at trace
+  change Pump.Serialized wire .empty [.send 0x5052544c (.call call)] [frame] final at trace
+  cases trace with
+  | send called budget tail =>
+    cases tail
+    change wire.call call = .ok _ at called
+    cases Except.ok.inj (called.symm.trans sent)
+    refine ⟨call,wire,_,msg,initial,sent,cmd,?_,session,installed,tracking,nonzero,
+      write,size,encoded,decoded,headers,serial,body⟩
+    rw [cmd]
+    exact .send called budget .nil
+
+/-- Every issued callback, including control frames, preserves the retained
+job, payload and first-byte decider for arbitrary later snapshots. -/
+theorem Adapter.issued_pending (a : Adapter address cfg decode route)
+    {d : Decision μ ε lim} {reply : ByteArray}
+    (commit : Pump.Committed cfg s (route d) reply out) :
+    out.state.model.job = d.model.job ∧ out.state.model.shown = d.model.shown ∧
+    out.state.model.pending? = d.model.pending? ∧
+    out.state.model.callPending = d.model.callPending ∧
+    ∀ (windows : Windows.State σ μ lim) now,
+      out.state.model.firstByte windows now = d.model.firstByte windows now := by
+  obtain ⟨_,frames,_,_,trace,order,model,storage⟩ := a.frames commit
+  rw [model,← Dispatch.State.pending_eq,← Dispatch.State.pending_eq d.model]
+  generalize d.model = m
+  clear trace order model storage
+  induction frames generalizing m with
+  | nil => exact ⟨rfl,rfl,rfl,rfl,fun _ _ => rfl⟩
+  | cons f rest ih =>
+    obtain ⟨job,shown,payload,permit⟩ := m.issued_pending (σ := σ) f.tag f.write.serial
+    obtain ⟨j,w,p,flag,first⟩ := ih (m.issued f.tag f.write.serial)
+    exact ⟨j.trans job,w.trans shown,p.trans payload,flag.trans (congrArg Option.isSome payload),
+      fun windows now => (first windows now).trans (permit windows now)⟩
+
+/-- From a protected dispatch application to the exact original job, live
+window, prepared request and issued model. Later permission must be
+re-evaluated on the then-current snapshots, including after zero writes. -/
+theorem Adapter.application_wire (a : Adapter address cfg decode route)
+    {input : Dispatch.Input σ μ ε lim} {d : Decision μ ε lim}
+    (ok : s.model.application input = .ok d) (pending : d.model.callPending = true)
+    (commit : Pump.Committed cfg s (route d) .empty out) :
+    ∃ windows now j w r, input = .check windows now ∧ s.model.emit windows now = some d ∧
+      s.model.job = some j ∧ live windows j.owner = some w ∧
+      Commands.prepare lim (ledger windows now w) j.peer j.receipt = .ok r ∧
+      out.state.model.job = some j ∧ out.state.model.shown = s.model.shown ∧
+      out.state.model.pending? = some r.payload ∧ out.state.model.firstByte windows now = true ∧
+      MethodWire s d out (method r.payload) := by
+  obtain ⟨windows,now,check,emitted,j,w,r,tag,job,found,prepared,cmd,next,shown,_,payload,first⟩ :=
+    s.model.application_emit input d ok pending
+  obtain ⟨call,wire⟩ := a.emit_wire emitted commit
+  have same : call = method r.payload := by
+    obtain ⟨_,_,_,_,_,batch,_⟩ := wire
+    have mem : Pump.Command.send 0x5052544c (.call call) ∈ d.commands := by
+      rw [batch]
+      exact Array.mem_singleton.mpr rfl
+    rw [cmd] at mem
+    exact Pump.Request.call.inj (Pump.Command.send.inj (Array.mem_singleton.mp mem)).2
+  obtain ⟨kept,displayed,retained,_,permit⟩ := a.issued_pending commit
+  exact ⟨_,_,_,_,_,check,emitted,job,found,prepared,kept.trans next,displayed.trans shown,
+    retained.trans payload,(permit windows now).trans first,same ▸ wire⟩
+
+/-- A protected batch observed immediately after an actual application
+step. Recover the check, its connection prefix and the complete method
+message from the launched pump, with no supplied dispatch history. -/
+theorem Adapter.pending_step (a : Adapter address cfg decode route)
+    (run : Pump.History.Reachable cfg uid s)
+    (ok : Pump.step s (.application value) = .ok out)
+    (pending : out.state.model.callPending = true) :
+    s.write? = none ∧
+    ∃ caller calls windows now d j w r, s.uniqueName = some caller ∧
+      Connection (σ := σ) address caller s.model calls ∧
+      decode value = .ok (.check windows now) ∧
+      s.model.application (.check (ε := ε) windows now) = .ok d ∧
+      s.model.emit windows now = some d ∧
+      s.model.job = some j ∧ live windows j.owner = some w ∧
+      Commands.prepare lim (ledger windows now w) j.peer j.receipt = .ok r ∧
+      out.state.model.job = some j ∧ out.state.model.pending? = some r.payload ∧
+      out.state.model.firstByte windows now = true ∧ MethodWire s d out (method r.payload) ∧
+      out.state.uniqueName = some caller ∧ Connection address caller out.state.model
+        (calls ++ [⟨s.model,.check windows now,d⟩]) := by
+  obtain ⟨free,ready,_⟩ := run.application ok
+  simp only [Pump.State.canSubmit,Bool.and_eq_true] at ready
+  obtain ⟨caller,named⟩ := Option.isSome_iff_exists.mp ready.2
+  obtain ⟨calls,prior⟩ := a.connection run named
+  have aligned : Aligned address s calls := by
+    unfold Aligned
+    rw [named]
+    exact prior
+  obtain ⟨input,d,decoded,applied,commit,after⟩ := a.application_step run aligned ok
+  have sent := (a.issued_pending commit).2.2.2.1.symm.trans pending
+  obtain ⟨windows,now,j,w,r,rfl,emitted,job,found,prepared,retained,_,payload,first,wire⟩ :=
+    a.application_wire applied sent commit
+  have current := commit.name.trans named
+  unfold Aligned at after
+  rw [current] at after
+  exact ⟨free,caller,calls,windows,now,d,j,w,r,named,prior,decoded,applied,emitted,job,
+    found,prepared,retained,payload,first,wire,current,after⟩
+
 end LeanGtk.Portal.Dispatch.History
