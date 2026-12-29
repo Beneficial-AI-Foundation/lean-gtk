@@ -6700,6 +6700,13 @@ that is still in progress names the slot. -/
 def Slotted (s : State σ μ ε ρ lim) : Prop :=
   Matched s.submitted s.clipboardTag s.claimFrame s.session (s.runtime.bind (·.clipboard))
 
+/-- A submitted command in progress is that of the slot. -/
+theorem Slotted.names {s : State σ μ ε ρ lim} (h : Slotted s) (waiting : s.awaiting = true)
+    {w : MultiSession.State lim} {x} (session : s.session = some w)
+    (occupied : w.selections.occupant? = some x) :
+    ∃ o r, s.runtime.bind (·.clipboard) = some (o,r) ∧ Names o r s.selectionTag x :=
+  Matched.names h waiting w x session occupied
+
 /-- The application never gives up an occupied slot by itself. -/
 def Retaining (s : State σ μ ε ρ lim) : Prop :=
   (∀ m x, m.clipboard = some x → (s.bindings.2.2.2 m).1.clipboard = some x) ∧
@@ -7311,7 +7318,7 @@ theorem stepped {i : Input μ ρ} (keep : Retaining s) (h : Slotted s)
   rw [waiting] at wait
   obtain ⟨o,g,ch,p,occupied,claimed⟩ :=
     MultiSession.SelectionWrite.claim poll sets (slotted.phased wire session)
-  obtain ⟨owner,r,slot,names⟩ := slotted.names wait wire _ session occupied
+  obtain ⟨owner,r,slot,names⟩ := slotted.names wait session occupied
   obtain ⟨token,text,request,exactText,bytes⟩ := names.claim p rfl
   obtain ⟨rt,present,full⟩ := Option.bind_eq_some_iff.mp slot
   obtain ⟨final,linked,same⟩ := Option.map_eq_some_iff.mp selections
@@ -7342,6 +7349,73 @@ theorem Claimed.permit_iff (c : Claimed t out f) (sample : Instant) :
     cases same
     rw [State.permitClaim_of_slot session runtime waiting claim slot request bytes live stored]
     exact allowed
+
+/-- No turn answers a withdrawal: only the host sets this field. -/
+theorem step_withdrawn {i : Input μ ρ} (ok : step s i = .ok (t,out)) : out.withdrawn = none := by
+  obtain ⟨_,_,_,_,done⟩ := step_body ok
+  simp only [completeBatch,pure,Except.pure] at done
+  split at done <;> cases done <;> rfl
+
+/-- No claim is marked, sent or withdrawn. -/
+structure Unclaimed (s : State σ μ ε ρ lim) (out : Output μ ε) : Prop where
+  claim : out.claim = none
+  withdrawn : out.withdrawn = none
+  mark : s.claimFrame = none
+
+theorem Unclaimed.switches (h : Unclaimed s out) (shared paced latched : Bool) :
+    Unclaimed (((s.share shared).pace paced).latch latched) out := ⟨h.claim,h.withdrawn,h.mark⟩
+
+section Start
+variable {p : Program σ μ ε ρ} {cfg : Backend.Config μ lim} {name data : ByteArray}
+  {mode : Runtime.Mode μ} {now : Instant}
+
+theorem start_unclaimed (ok : start p cfg name data mode now = .ok (s,out)) : Unclaimed s out := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
+
+theorem start_ime_unclaimed {address uid timeout}
+    (ok : startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,out)) :
+    Unclaimed s out := by
+  simp only [startWithInputMethod,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i launched
+  cases ok
+  exact ⟨rfl,rfl,(start_unclaimed launched).mark⟩
+
+theorem start_restricted_unclaimed {policy}
+    (ok : startRestricted policy p cfg name data mode now = .ok (s,out)) : Unclaimed s out := by
+  simp only [startRestricted,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i launched
+  cases ok
+  have h := start_unclaimed launched
+  exact ⟨h.claim,h.withdrawn,h.mark⟩
+
+end Start
+
+/-- A connection without a session has no command in progress. -/
+theorem slotted_start (wire : s.session = none) (idle : s.awaiting = false)
+    (quiet : Unclaimed s out) : Slotted s := by
+  refine ⟨quiet.mark,fun w eq => ?_,fun h => ?_⟩
+  · rw [wire] at eq; contradiction
+  · rw [show s.submitted = false from idle] at h; contradiction
+
+/-- The answer to `.withdrawn` ends the transaction with a refusal, before any later packet is
+read. The owner of the selection stays as it was. -/
+theorem Claimed.denied (c : Claimed t out f) (waiting : t.awaiting = true)
+    {a : State σ μ ε ρ lim} (ok : Admitted t (.withdrawn f.serial) a) :
+    ∃ wire next rt o r token text, t.session = some wire ∧ a.session = some next ∧
+      a.runtime = some rt ∧ t.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+      r.request = .privileged token (.clipboardWrite text) ∧
+      next.selections.occupant? = none ∧
+      next.selections.completion = some ⟨o,t.selectionTag,.clipboard,.error Cmd.denied⟩ ∧
+      ∀ ch, next.selections.owner? ch = wire.selections.owner? ch := by
+  obtain ⟨wire,rt,o,r,token,text,_,session,runtime,slot,request,_,_,claim⟩ := c.pending waiting
+  obtain ⟨free,answer,kept⟩ := SelectionWire.State.withdraw_claim claim
+  cases ok
+  exact ⟨wire,wire.withdrawClaim f.serial,rt,o,r,token,text,session,
+    by rw [session]; rfl,runtime,runtime,slot,request,free,answer,kept⟩
 
 /-! ### A claim that may not start -/
 

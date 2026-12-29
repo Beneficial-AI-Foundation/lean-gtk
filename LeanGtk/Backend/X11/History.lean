@@ -108,6 +108,31 @@ theorem Opened.host (opened : Opened p cfg name data mode now profile ime s out)
     Discovering profile p cfg mode now ime (((s.share shared).pace paced).latch latched) out :=
   (multi_callbacks_fixed opened).switches _ _ _
 
+/-- The callbacks of any program, profile and mode keep an occupied slot. -/
+theorem ClaimSlot.retaining (h : Callbacks profile p mode s) : ClaimSlot.Retaining s := by
+  constructor
+  · intro m x full
+    have eq : s.bindings.2.2.2 m = _root_.LeanGtk.Windows.History.proceed profile p m mode := h.proceed m
+    rw [eq]
+    apply (_root_.LeanGtk.Windows.History.proceed_release profile mode p m).retained
+    rw [(_root_.LeanGtk.Windows.History.stage_channels profile mode p m).2]
+    exact full
+  · intro m i t out x full call
+    have eq : s.bindings.1 m i = _root_.LeanGtk.Windows.History.advance profile p m i mode := h.advance m i
+    rw [eq] at call
+    obtain ⟨_,_,_,slot,released⟩ := _root_.LeanGtk.Windows.History.advance_release call
+    exact released.retained x (slot.trans full)
+
+/-- The first batch is the connection setup. It has no claim, none was withdrawn, and the switches
+of the host mark none. -/
+theorem Opened.unclaimed (opened : Opened p cfg name data mode now profile ime s out)
+    (shared paced latched : Bool) :
+    ClaimSlot.Unclaimed (((s.share shared).pace paced).latch latched) out := by
+  cases opened with
+  | ordinary ok => exact (ClaimSlot.start_unclaimed ok).switches _ _ _
+  | inputMethod ok => exact (ClaimSlot.start_ime_unclaimed ok).switches _ _ _
+  | restricted ok => exact (ClaimSlot.start_restricted_unclaimed ok).switches _ _ _
+
 /-- The two pure branches used by `XHost.run` once its IBus peer callback
 has returned. A connection error uses ordinary display startup. A peer
 that connected goes through input method startup and cannot fall back

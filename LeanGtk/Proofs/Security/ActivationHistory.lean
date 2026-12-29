@@ -901,4 +901,70 @@ theorem wayland_loop_cleanup : Spec.wayland_loop_cleanup := by
 
 end WaylandHistory
 
+section X11ClaimHistory
+
+open Driver Driver.XHost Driver.Posix
+
+/-- C-0, C-1. Follow the marked frame through the returning turns and read the approval at the
+display state of its first byte. -/
+theorem x11_claim_write_history : Spec.x11_claim_write_history := by
+  intro β σ μ ε ρ p mode cfg name data now profile ime s out requested available paced latched loop
+    stop current opened initial path f mark
+  have start := opened.host requested available paced latched
+  have all := path.tracked start (opened.unclaimed _ paced latched)
+  have claimed := all.claim f mark
+  refine ⟨claimed.inside,claimed.request,?_,?_,?_,claimed.permit_iff⟩
+  · intro n inside wrote
+    exact (wrote.guarded mark inside).imp_left And.symm
+  · intro first r
+    obtain ⟨t,seen,permitted⟩ := Batch.report_start first r
+    exact ⟨t,seen,permitted,path.approved start permitted⟩
+  · intro began
+    obtain ⟨first,same,t,n,some,permitted,le⟩ := all.started f mark began
+    exact ⟨first,same,t,n,some,le,permitted,same.reached.approved start permitted⟩
+
+/-- C-0. The denied sample, the replaced bytes and the next input belong to the same transfer. -/
+theorem x11_claim_refusal_history : Spec.x11_claim_refusal_history := by
+  intro β σ μ ε ρ p mode cfg name data now profile ime s out requested available paced latched loop
+    stop current opened initial path serial replaced
+  have start := opened.host requested available paced latched
+  obtain ⟨first,f,t,reached,mark,rfl,cursor,claimed,denied,display,sent⟩ :=
+    (path.tracked start (opened.unclaimed _ paced latched)).withdrawn serial replaced
+  obtain ⟨size,front,_,clear,_⟩ :=
+    X11.Multi.ClaimSlot.withdrawn_batch first.out f (Nat.le_of_lt claimed.inside)
+  obtain ⟨l,caps,original,blank,fits,length⟩ := claimed.in_step
+  refine ⟨⟨first,f,t,reached,mark,rfl,cursor,denied,display,sent,?_,?_,?_,l,caps,original,?_,fits,
+    length⟩,fun _ clock => Loop.State.next_withdrawn clock replaced,?_⟩
+  · rw [sent]; exact clear
+  · rw [sent]; exact size
+  · rw [sent]; exact front
+  · unfold Batch.packet
+    rw [sent,size]
+    exact blank
+  · intro waiting a step
+    rw [display] at waiting step ⊢
+    exact claimed.denied waiting step
+
+/-- C-0, C-1. The slot invariant names the command on the wire, and each completed edge empties
+the slot before the next budget. -/
+theorem x11_claim_slot_history : Spec.x11_claim_slot_history := by
+  constructor
+  · intro β σ μ ε ρ p mode cfg name data now profile ime s out requested available paced latched
+      loop stop current opened initial path waiting wire x session occupied
+    exact path.names (opened.host requested available paced latched)
+      (opened.unclaimed _ paced latched) waiting session occupied
+  · intro σ μ ε ρ lim p mode cfg name data now profile ime s out requested available paced latched
+      seen edges final opened initial execution edge mem kind absent owner receipt token op observed
+      ask
+    obtain ⟨_,_,path⟩ := X11.Multi.Iteration.multi_execution_history
+      (opened.host requested available paced latched) execution
+    obtain ⟨_,_,wire,m,session,answer,failure,_,rt,raw,_,_,_,_,done,resume,commit,tag,idle,result⟩ :=
+      X11.Multi.SlotTransfer.path_write_cleanup path mem kind absent observed ask
+    refine ⟨m,session,answer,failure,rt,raw,done.slot.runtime,resume,commit,tag,idle,?_⟩
+    rcases result with ⟨fresh,failed,e,eq,_⟩ | ⟨pending,c,_,found,address,same,_⟩
+    · exact .inl ⟨fresh,failed,e,eq⟩
+    · exact .inr ⟨pending,wire,c,done.slot.session,found,address,same⟩
+
+end X11ClaimHistory
+
 end LeanGtk.Proofs

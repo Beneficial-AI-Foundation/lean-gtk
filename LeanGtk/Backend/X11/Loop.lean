@@ -568,6 +568,18 @@ theorem State.next_off (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε 
   repeat' split
   all_goals first | rfl | exact State.localInput_off _ _
 
+/-- After a batch with a withdrawn claim the backend hears of the refusal first, unless the
+connection is lost, which ends every transaction. -/
+theorem State.next_withdrawn {s : State β σ μ ε ρ} {x : X11.Multi.State σ μ ε ρ .default}
+    {out : X11.Multi.Output μ ε} {serial : Nat} (t : Instant) (replaced : out.withdrawn = some serial) :
+    (s.next x out t).2 = if s.lost then .disconnected else .withdrawn serial := by
+  have same : (s.tally x).lost = s.lost := by
+    unfold State.tally
+    dsimp only
+    split <;> rfl
+  simp only [State.next,Id.run,pure,same,replaced]
+  split <;> rfl
+
 /-- One step of the service queue, retaining even over-budget records for
 later refusal. Only the first failed charge is recorded. -/
 def Service.record (b : Service β σ μ ε) (item : Owner × Receipt μ ε) : Service β σ μ ε :=
