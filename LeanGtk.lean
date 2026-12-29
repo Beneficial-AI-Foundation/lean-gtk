@@ -433,6 +433,7 @@ import LeanGtk.App.Fs
 import LeanGtk.Spec.Security.Grants
 import LeanGtk.Proofs.Security.Grants
 import LeanGtk.App.Clipboard
+import LeanGtk.App.ClipboardPermissions
 import LeanGtk.Backend.X11.Selection
 import LeanGtk.Spec.Security.Clipboard
 import LeanGtk.Proofs.Security.Clipboard

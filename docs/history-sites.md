@@ -531,3 +531,13 @@ descriptors at abort. It assumes the native adapter carries out cleanup.
 validated gesture and deadline for the stored grant at descriptor
 handoff. The next obligation is to follow that grant through the open
 sink table to the scheduled write.
+
+### Wayland scheduled writes, wave 51
+
+From an initialized loop history and the actual scheduled action,
+`History.write_authorized` traces a sink write back to the original
+receipt and validated gesture. A positive offset requires an earlier
+timely start and a positive acknowledgement. `WritePath.bytes` shows
+that the acknowledged chunks form the approved prefix in order.
+`History.write_response` covers reported progress and rejection.
+The proofs stop at the modeled write action and its reported result.
