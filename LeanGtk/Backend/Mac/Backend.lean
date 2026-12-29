@@ -886,7 +886,7 @@ def State.deferred (s : State σ μ ε ρ lim) := s.commands
 def State.continuation (s : State σ μ ε ρ lim) := s.next
 
 private def State.producer (s : State σ μ ε ρ lim) :=
-  (s.advance,s.commands,s.next,s.runtime.host.clock,s.runtime.host.route.stream,s.runtime.model)
+  (s.advance,s.commands,s.next,s.runtime.host.clock,s.runtime.host.route.stream,s.runtime.model,s.epoch)
 
 private theorem choose_producer {msg : μ} (h : choose s msg = .ok (t,e)) :
     t.producer = s.producer ∧ t.runtime.host.route.activation = s.runtime.host.route.activation := by
@@ -909,7 +909,7 @@ theorem Admitted.keeps (h : Admitted s input t e) :
     t.runtime.host.route.stream = s.runtime.host.route.stream ∧ t.runtime.model = s.runtime.model := by
   have eq : t.producer = s.producer := accept_producer (s := s.refusing []) h
   simp only [State.producer,Prod.mk.injEq] at eq
-  exact ⟨fun _ _ b => eq.1.trans b,eq.2⟩
+  exact ⟨fun _ _ b => eq.1.trans b,eq.2.1,eq.2.2.1,eq.2.2.2.1,eq.2.2.2.2.1,eq.2.2.2.2.2.1⟩
 
 /-- An already scheduled continuation takes precedence over leftover
 decoded events. Neither permits selection of fresh bytes. -/
@@ -1010,5 +1010,192 @@ theorem Admitted.menu {b : ByteArray} {revision : UInt64} {tag : UInt32}
     rename_i yes
     cases h
     exact ⟨by simpa [State.refusing] using yes,rfl,rfl⟩
+
+
+/-- Absolute nanoseconds at startup. Native clock inputs are translated
+relative to this origin before scheduler admission. -/
+def State.origin (s : State σ μ ε ρ lim) := s.epoch
+
+theorem Admitted.origin (h : Admitted s input t e) : t.origin = s.origin := by
+  have eq : t.producer = s.producer := accept_producer (s := s.refusing []) h
+  simp only [State.producer,Prod.mk.injEq] at eq
+  exact eq.2.2.2.2.2.2
+
+theorem Admitted.clock {now : Instant} (h : Admitted s (.clock now) t e) :
+    e = .clock (now - s.origin) := by
+  cases f : s.finished <;> cases n : s.next <;> cases l : s.pending <;>
+    simp [Admitted,admission,State.refusing,accept,f,n,l,throw,throwThe,MonadExceptOf.throw,
+      bind,Except.bind,pure,Except.pure,State.origin] at h ⊢
+  exact h.2.symm
+
+variable {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+  {rt : Runtime.State σ μ lim} {out : HostOutput μ ε}
+  {r : State σ μ ε ρ lim × Output μ ε}
+
+/-- The driver sees one report, with only its native presentation,
+scheduler and retry channels adjusted by the bridge. -/
+def Reported (out : HostOutput μ ε) (visible : Output μ ε) : Prop :=
+  ∃ present, visible.outputs = #[{out with present,retryCommands := [],retry := [],wakeAt := none,exit := none}]
+
+/-- The post-budget state after rollback, service updates and native
+presentation. The exact runtime state remains available in the proof. -/
+structure Committed (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (origin : Instant)
+    (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (r : State σ μ ε ρ lim × Output μ ε) : Prop where
+  bound : r.1.bound p mode
+  time : r.1.origin = origin
+  host : r.1.runtime.host = rt.host
+  closed : r.1.runtime.closed = rt.closed
+  suffix : r.1.deferred = out.retryCommands
+  continuation : r.1.continuation = Runtime.continuation rt out
+  reported : Reported out r.2
+
+set_option maxHeartbeats 2000000 in
+private theorem committed (bound : s.bound p mode) (h : commit s rt out = .ok r) :
+    Committed p mode s.origin rt out r := by
+  cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
+    simp only [commit,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+      Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
+  all_goals repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       refine ⟨bound,rfl,(restore_same rt _ _).2.2,(restore_same rt _ _).1,rfl,rfl,?_⟩
+       unfold Reported
+       rw [shown]
+       exact ⟨_,rfl⟩)
+
+theorem Committed.next {now : Instant} (h : Committed p mode now rt out r) :
+    r.1.continuation = Runtime.continuation r.1.runtime out := by
+  rw [h.continuation]
+  simp only [Runtime.continuation,h.host,h.closed]
+
+private theorem Committed.watch {origin : Instant} (h : Committed p mode origin rt out r) :
+    Committed p mode origin rt out ({r.1 with requests := .watchAppearance :: r.1.requests},r.2) :=
+  ⟨h.bound,h.time,h.host,h.closed,h.suffix,h.continuation,h.reported⟩
+
+theorem start_committed {cfg : Config μ lim} {geometry : ByteArray} {now : Instant}
+    {services : Service.Config σ μ} (h : start p cfg geometry mode now services = .ok r) :
+    ∃ config : Runtime.Config μ lim, ∃ initial report,
+      Runtime.startWith mode p config = (initial,report) ∧
+      Committed p mode now initial report r := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (rename_i size scale _ _ _ _ target _ _ x done _
+       have commit := committed (p := p) (mode := mode) (s := _) (by rfl) done
+       cases h
+       refine ⟨{context := {fonts := cfg.fonts,env := cfg.env,scale,constraints := .tight size},
+                 target,host := cfg.host,controlMotion := cfg.controlMotion,applicationName := cfg.applicationName},
+          _,_,rfl,?_⟩
+       first | exact commit | exact commit.watch)
+
+
+/-- The runtime input of a real turn. Delivery enqueues the reply before
+admission. Direct callbacks have no admission actions, and some have no
+idle check in this API. No global idle assumption is needed. -/
+inductive Source (s : State σ μ ε ρ lim) :
+    Option (HostInput μ ρ) → Runtime.State σ μ lim → HostInput μ ρ → Prop where
+  | admitted {i a j} (ok : Admitted s i a j) : Source s (some i) a.runtime j
+  | deliver (msg : μ) {a j} (ok : Admitted
+      (s.hosted (Host.enqueue s.runtime.host [msg]).state) .pump a j)
+      (idle : s.continuation = none) (empty : s.left = [])
+      (kept : (Host.enqueue s.runtime.host [msg]).retry = []) : Source s none a.runtime j
+  | give (raw : RawEvent) : Source s none s.runtime (.native raw)
+  | tell (on : Bool) : Source s none s.runtime (s.runtime.fullScreenInput on)
+  | paste (ticket : Nat) (text : String) (idle : s.drained = true) :
+      Source s none s.runtime (.pasted ticket text)
+
+/-- Full budget and actual input behind one outward report. -/
+def Budget (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (s : State σ μ ε ρ lim)
+    (r : State σ μ ε ρ lim × Output μ ε) : Prop :=
+  ∃ origin prior i next report, Source s origin prior i ∧
+    Runtime.stepWith mode p prior i s.deferred = (next,report) ∧
+    Committed p mode s.origin next report r
+
+theorem step_commit (bound : s.bound p mode) (ok : step s input = .ok r) :
+    ∃ a j next report, Admitted s input a j ∧
+      Runtime.stepWith mode p a.runtime j s.deferred = (next,report) ∧
+      Committed p mode s.origin next report r := by
+  cases admitted : admission s input with
+  | error err => rw [admission_error admitted] at ok; contradiction
+  | ok pair =>
+    obtain ⟨a,j⟩ := pair
+    have h : Admitted s input a j := admitted
+    have bind := h.keeps.1 p mode bound
+    unfold admission State.refusing at admitted
+    simp only [step,admitted,Bind.bind,Except.bind] at ok
+    have c := committed bind ok
+    rw [h.origin] at c
+    refine ⟨a,j,_,_,h,?_,c⟩
+    unfold State.bound at bind
+    rw [← h.keeps.2.1]
+    unfold State.deferred
+    exact (congrFun (congrFun (congrFun bind a.runtime) j) a.commands).symm
+
+private theorem direct_commit (bound : s.bound p mode) (src : Source s none s.runtime e)
+    (ok : commit (s.refusing []) (s.advance s.runtime e s.commands).1
+      (s.advance s.runtime e s.commands).2 = .ok r) : Budget p mode s r := by
+  have c := committed (s := s.refusing []) (p := p) (mode := mode) bound ok
+  refine ⟨none,_,_,_,_,src,?_,c⟩
+  unfold State.bound at bound
+  rw [bound]
+  rfl
+
+theorem State.Turn.budget (turn : s.Turn r) (bound : s.bound p mode) : Budget p mode s r := by
+  cases turn with
+  | step input ok =>
+    obtain ⟨a,j,next,report,taken,real,c⟩ := step_commit bound ok
+    exact ⟨_,_,_,next,report,.admitted taken,real,c⟩
+  | tell on ok => exact direct_commit bound (.tell on) ok
+  | give raw ok => exact direct_commit bound (.give raw) ok
+  | paste ticket text ok =>
+    unfold State.paste at ok
+    split at ok
+    · rename_i ready
+      exact direct_commit bound (.paste ticket text ready) ok
+    · contradiction
+  | write text ok =>
+    unfold State.write at ok
+    split at ok
+    · exact direct_commit bound (.give (.text text)) ok
+    · contradiction
+  | deliver msg ok =>
+    simp only [State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    rename_i ready kept
+    simp at ready kept
+    obtain ⟨a,j,next,report,taken,real,c⟩ :=
+      step_commit (s := s.hosted (Host.enqueue s.runtime.host [msg]).state) bound ok
+    exact ⟨none,_,_,next,report,.deliver msg taken ready.1.1.1 ready.1.1.2 kept,real,c⟩
+
+/-- Between budgets the driver can restart secure observation, adjust
+the remaining raw events or replace diagnostics. These updates cannot
+replace activation, advance the clock or drop the command suffix. -/
+inductive Adjustment (s : State σ μ ε ρ lim) : State σ μ ε ρ lim → Prop where
+  | interrupted : Adjustment s s.interrupted
+  | leave (events : List RawEvent) : Adjustment s (s.leave events)
+  | refusing (reasons : List Error) : Adjustment s (s.refusing reasons)
+
+theorem Adjustment.keeps (h : Adjustment s t) :
+    (∀ p mode, s.bound p mode → t.bound p mode) ∧ t.origin = s.origin ∧
+    t.runtime.host.route.activation = s.runtime.host.route.activation ∧
+    t.runtime.host.clock = s.runtime.host.clock ∧
+    t.runtime.host.route.stream = s.runtime.host.route.stream ∧
+    t.continuation = s.continuation ∧ t.deferred = s.deferred := by
+  cases h <;> exact ⟨fun _ _ b => b,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+/-- A drained queue and no continuation mean the ordinary pump enters
+the runtime unchanged. This also covers delivery after enqueue. -/
+theorem Admitted.pump_idle (h : Admitted s .pump t e) (idle : s.continuation = none)
+    (empty : s.left = []) : e = .pump := by
+  change s.next = none at idle
+  change s.pending = [] at empty
+  cases f : s.finished <;>
+    simp [Admitted,admission,State.refusing,accept,f,idle,empty,bind,Except.bind,
+      pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  exact h.2.symm
 
 end LeanGtk.Mac.Backend
