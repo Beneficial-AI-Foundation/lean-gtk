@@ -541,3 +541,12 @@ timely start and a positive acknowledgement. `WritePath.bytes` shows
 that the acknowledged chunks form the approved prefix in order.
 `History.write_response` covers reported progress and rejection.
 The proofs stop at the modeled write action and its reported result.
+
+### Wayland interpreter, wave 52
+
+`History.perform_write` and `History.perform_read` expose the requested
+adapter operations, preserving the clock sample order.
+`History.cleanup_endpoint` and `History.disposal` cover requested cleanup.
+Read and paste results still allow the no-reader branch. Establishing
+reader identity across the entire pipe lifetime remains open, as does
+review of the native driver's reference lifecycle.
