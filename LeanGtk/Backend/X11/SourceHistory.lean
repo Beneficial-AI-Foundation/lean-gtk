@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.BatchHistory
+import LeanGtk.Backend.DBus.PumpHistory
 
 /-! # X11 service scheduling (review/PLAN.md §3c)
 
@@ -468,4 +469,354 @@ theorem Reached.retired (path : Reached stop initial current)
 
 end Batch
 
+/-! ## From service startup to the pending queue -/
+
+namespace Source
+
+open WindowRoster (Owner)
+
+abbrev Call (σ μ ε : Type) := Pump.Input (Loop.Update σ μ ε)
+abbrev Item (μ ε : Type) := Owner × Commands.Receipt μ ε
+abbrev Endpoint (β σ μ ε : Type) := Pump.State β (Loop.Update σ μ ε) (Notice μ) .default
+
+/-- The ordered pump steps, retaining the actual state at the service
+call. This includes notices after display collection and before the
+step's capacity check. The first and final pump states need not differ. -/
+inductive Calls (ρ : Type) (policy : Loop.Hooks β σ μ ε) (initial : Endpoint β σ μ ε) :
+    List (Call σ μ ε) → Endpoint β σ μ ε → Prop where
+  | start : Calls ρ policy initial [] initial
+  | more {past old next x out r t i : _} (host : Loop.State β σ μ ε ρ)
+      (prior : Calls ρ policy initial past old.pump) (link : host.service = some old)
+      (hooks : old.hooks = policy)
+      (work : host.Scheduled x out r t i) (live : (host.serviceStep i t).service = some next) :
+      Calls ρ policy initial (past ++ [i]) next.pump
+
+variable {first active : Loop.Service β σ μ ε} {past : List (Call σ μ ε)}
+  {policy : Loop.Hooks β σ μ ε}
+  {startPump last : Endpoint β σ μ ε}
+  {cfg : Pump.Config β (Loop.Update σ μ ε) (Notice μ)} {uid : UInt32}
+  {gathered reports : List (Windows.Output μ ε)}
+
+theorem Calls.reachable (trace : Calls ρ policy startPump past last)
+    (launch : Pump.start .default cfg uid = .ok startPump) :
+    Pump.History.Reachable cfg uid last := by
+  induction trace with
+  | start => exact .start launch
+  | more host _ link _ _ live ih =>
+    obtain ⟨o,step,_,kept,_⟩ := Loop.State.serviceStep_live link live
+    rw [kept.pump]
+    exact .next ih step
+
+/-- All and only the collected records occur in FIFO order, with the
+successful pump submissions first and the unconsumed suffix after them.
+The gathered report list omits critical batches. -/
+structure Queue (ρ : Type) (first active : Loop.Service β σ μ ε) (past : List (Call σ μ ε))
+    (gathered : List (Windows.Output μ ε)) : Prop where
+  calls : Calls ρ first.hooks first.pump past active.pump
+  hooks : active.hooks = first.hooks
+  fifo : past.filterMap Loop.supplied ++ active.queue.toList = first.hooks.selected gathered
+
+theorem Queue.start (empty : first.queue = #[]) : Queue ρ first first [] [] :=
+  ⟨.start,rfl,by simp [empty,Loop.Hooks.selected]⟩
+
+theorem Queue.exchange (prior : Queue ρ first b past gathered)
+    (action : ServiceExchange (some b) x out (some next)) :
+    ∃ calls, Queue ρ first next calls gathered := by
+  obtain ⟨hooks,_,_⟩ := action.queue
+  obtain ⟨old,eq,step⟩ := action.live
+  cases Option.some.inj eq
+  rcases step with rfl | ⟨host,r,t,i,link,work,live⟩
+  · exact ⟨_,prior⟩
+  have fifo := (Loop.State.serviceStep_queue work link live).1
+  refine ⟨past ++ [i],.more host prior.calls link prior.hooks work live,hooks.trans prior.hooks,?_⟩
+  rw [List.filterMap_append,List.append_assoc,← prior.fifo,fifo]
+  cases selected : Loop.supplied i <;> simp [selected]
+
+/-- Account for the actual display transfer before any further step.
+This includes a final batch and a batch whose subsequent exchange or
+application step fails. -/
+theorem Queue.sent {n stop time} (prior : Queue ρ first b past gathered)
+    (link : s.service = some b) (ok : s.sent out n stop time x.critical = .ok after)
+    (live : after.service = some next) :
+    Queue ρ first next past (gathered ++
+      if s.off+n < out.display.size ∨ x.critical then [] else out.outputs.toList) := by
+  have effect := (Loop.State.sent_service ok).2.2
+  split at effect
+  · rename_i skipped
+    rw [ite_eq_left skipped,List.append_nil]
+    cases Option.some.inj (live.symm.trans (effect.1.trans link))
+    exact prior
+  · rename_i complete
+    rw [ite_eq_right complete]
+    rw [effect.1,link] at live
+    cases Option.some.inj live
+    obtain ⟨hooks,pump,items⟩ := b.gather_queue out
+    refine ⟨by rw [pump]; exact prior.calls,hooks.trans prior.hooks,?_⟩
+    rw [items,← List.append_assoc,prior.fifo,prior.hooks]
+    simp only [Loop.Hooks.selected,List.flatMap_append,List.filter_append]
+
+/-- Get the earlier service when a successful display write still
+has a service. -/
+theorem sent_prior {n stop time critical}
+    (ok : s.sent out n stop time critical = .ok after) (live : after.service = some next) :
+    ∃ b, s.service = some b := by
+  have effect := (Loop.State.sent_service ok).2.2
+  cases link : s.service with
+  | some b => exact ⟨b,rfl⟩
+  | none =>
+    split at effect <;> rw [effect.1,link] at live <;> contradiction
+
+variable {initial current : Batch β σ μ ε ρ} {stop : Option Duration}
+
+/-- Simultaneous induction over the driver history. Each short return
+extends only the service history. Each completed return advances the
+display and appends exactly its noncritical report list. -/
+theorem queue_prefix (path : Batch.Reached stop initial current)
+    (started : initial.loop.service = some first) (empty : first.queue = #[])
+    (live : current.loop.service = some active) :
+    ∃ done inputs calls gathered, Batch.Driven initial done inputs current ∧
+      Queue ρ first active calls gathered ∧ gathered.Sublist (done.flatMap (·.outputs.toList)) := by
+  induction path generalizing active with
+  | start =>
+    cases Option.some.inj (live.symm.trans started)
+    exact ⟨[],[],[],[],.start,.start empty,.slnil⟩
+  | @more batch next _ edge ih =>
+    obtain ⟨b,previous,_,_⟩ := edge.live live
+    obtain ⟨done,inputs,past,items,driven,queue,order⟩ := ih previous
+    cases edge with
+    | @short n time sent keep ready write exchange =>
+      have action := Batch.short_service write exchange
+      rw [previous,live] at action
+      obtain ⟨calls,remaining⟩ := queue.exchange action
+      exact ⟨_,_,calls,items,.short ready driven write,remaining,order⟩
+    | @step n time sent shown advance prepared ready clock following write stable exchange go =>
+      have action := Batch.step_service write stable exchange go
+      rw [live] at action
+      obtain ⟨mid,link,_⟩ := action.live
+      rw [link] at action
+      have collected := queue.sent previous (Batch.complete_iff.mp write).1 link
+      obtain ⟨calls,remaining⟩ := collected.exchange action
+      refine ⟨_,_,calls,_,.step driven write go,remaining,?_⟩
+      rw [List.flatMap_append,List.flatMap_singleton]
+      exact order.append (by split <;> first | exact List.nil_sublist _ | exact List.Sublist.refl _)
+
+/-- A connection before the write, or just after its checked collection.
+No success assumption on the rest of the host turn is required. -/
+inductive Boundary (stop : Option Duration) (current : Batch β σ μ ε ρ) :
+    Loop.Service β σ μ ε → Prop where
+  | pending {b : _} (link : current.loop.service = some b) : Boundary stop current b
+  | collected {n time sent b : _}
+      (write : current.loop.sent current.out n stop time current.display.critical = .ok sent)
+      (link : sent.service = some b) : Boundary stop current b
+
+theorem boundary_queue (path : Batch.Reached stop initial current)
+    (started : initial.loop.service = some first) (empty : first.queue = #[])
+    (live : Boundary stop current active) :
+    ∃ done inputs calls gathered, Batch.Driven initial done inputs current ∧
+      Queue ρ first active calls gathered ∧
+      gathered.Sublist (done.flatMap (·.outputs.toList) ++ current.out.outputs.toList) := by
+  cases live with
+  | pending link =>
+    obtain ⟨_,_,_,_,run,queue,order⟩ := queue_prefix path started empty link
+    exact ⟨_,_,_,_,run,queue,order.trans (List.sublist_append_left ..)⟩
+  | collected write link =>
+    obtain ⟨_,previous⟩ := sent_prior write link
+    obtain ⟨_,_,_,_,run,queue,order⟩ := queue_prefix path started empty previous
+    exact ⟨_,_,_,_,run,queue.sent previous write link,order.append (by
+      split <;> first | exact List.nil_sublist _ | exact List.Sublist.refl _)⟩
+
+abbrev Model (μ ε : Type) := Portal.Dispatch.State μ ε .default
+
+variable {address : DBus.Address} {complete : Portal.Dispatch.Completion → Option μ}
+  {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
+  {mode : Runtime.Mode μ} {entries : List (Windows.History.Entry σ μ ε ρ .default)}
+  {settings : Option (Runtime.Config μ .default)} {edges : List (X11.Multi.Edge σ μ ε ρ .default)}
+  {firstBus bus : Loop.Service (Model μ ε) σ μ ε}
+
+private theorem selected_order (hooks : Loop.Hooks β σ μ ε)
+    (order : gathered.Sublist reports) :
+    (hooks.selected gathered).Sublist (hooks.selected reports) := by
+  apply List.Sublist.filter
+  induction order with
+  | slnil => exact .slnil
+  | cons a _ ih => exact ih.trans (List.sublist_append_right ..)
+  | cons_cons a _ ih => exact ih.append_left _
+
+private theorem capture_guarded (address : DBus.Address) (complete : Portal.Dispatch.Completion → Option μ)
+    (pair : Item μ ε)
+    (cap : ((Loop.portals σ μ ε address complete).hooks.capture pair.2).isSome = true) :
+    ∃ token op, pair.2.request = .privileged token op := by
+  obtain ⟨owner,cmd,request⟩ := pair
+  cases request <;> first | exact ⟨_,_,rfl⟩ | contradiction
+
+/-- Locate every submitted or still queued portal receipt within the
+actual run. The portal's selected projection is invariant under the X11
+adapter's redaction, placeholders and extra backend denials. -/
+theorem Queue.origin (queue : Queue ρ firstBus bus past gathered)
+    (hooks : firstBus.hooks = (Loop.portals σ μ ε address complete).hooks)
+    (order : gathered.Sublist reports)
+    (aligned : X11.Multi.Iteration.Aligned profile edges
+      (entries.filterMap Windows.History.Entry.report?) reports)
+    (history : X11.Multi.Installation.Recorded profile p mode settings x.runtime entries) :
+    Batch.Origin profile p mode settings entries
+      (past.filterMap Loop.supplied ++ bus.queue.toList) := by
+  have selected := selected_order (Loop.portals σ μ ε address complete).hooks order
+  rw [queue.fifo,hooks]
+  rw [Loop.portals_selected_aligned address complete aligned] at selected
+  apply Batch.origin history
+  · rw [Batch.records_eq]
+    exact selected.trans List.filter_sublist
+  intro pair mem
+  exact capture_guarded (σ := σ) address complete pair (List.mem_filter.mp mem).2
+
+variable {beginning currentBus : Batch (Model μ ε) σ μ ε ρ}
+  {config : X11.Backend.Config μ .default} {now : Instant} {ime : Bool}
+
+/-- A single witness links the input history, collected reports, queued
+suffix and pump reached after any delay. It also applies before a
+transport attempt whose result is an error or connection retirement. -/
+structure Evidence (address : DBus.Address) (complete : Portal.Dispatch.Completion → Option μ)
+    (uid : UInt32) (firstBus bus : Loop.Service (Model μ ε) σ μ ε)
+    (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (beginning current : Batch (Model μ ε) σ μ ε ρ)
+    (settings : Option (Runtime.Config μ .default))
+    (entries : List (Windows.History.Entry σ μ ε ρ .default)) (past : List (Call σ μ ε)) : Prop where
+  initialHooks : firstBus.hooks = (Loop.portals σ μ ε address complete).hooks
+  hooks : bus.hooks = (Loop.portals σ μ ε address complete).hooks
+  launch : Pump.start .default (Loop.portals σ μ ε address complete).config uid = .ok firstBus.pump
+  pump : Pump.History.Reachable (Loop.portals σ μ ε address complete).config uid bus.pump
+  ordered : ∃ done inputs gathered edges, Batch.Driven beginning done inputs current ∧
+    Queue ρ firstBus bus past gathered ∧
+    gathered.Sublist (done.flatMap (·.outputs.toList) ++ current.out.outputs.toList) ∧
+    X11.Multi.Iteration.Path profile p mode beginning.display
+      (done.flatMap (·.outputs.toList) ++ current.out.outputs.toList)
+      edges current.display settings entries
+  history : X11.Multi.Installation.Recorded profile p mode settings current.display.runtime entries
+  origin : Batch.Origin profile p mode settings entries
+    (past.filterMap Loop.supplied ++ bus.queue.toList)
+
+theorem initialized (start : X11.Multi.Discovering profile p config mode now ime
+      beginning.display beginning.out)
+    (openBus : Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok firstBus)
+    (connected : beginning.loop.service = some firstBus)
+    (path : Batch.Reached stop beginning currentBus) (live : Boundary stop currentBus bus) :
+    ∃ settings entries past, Evidence address complete uid firstBus bus profile p mode
+      beginning currentBus settings entries past := by
+  obtain ⟨hooks,empty,_,_,_,launch⟩ := Loop.start_queue openBus
+  obtain ⟨done,inputs,calls,gathered,driven,queue,order⟩ := boundary_queue path connected empty live
+  obtain ⟨edges,settings,entries,record⟩ := driven.history start
+  exact ⟨settings,entries,calls,hooks,queue.hooks.trans hooks,launch,queue.calls.reachable launch,
+    ⟨done,inputs,gathered,edges,driven,queue,order,record⟩,
+    record.history,queue.origin hooks order record.aligned record.history⟩
+
+/-- Invert a chosen occurrence, including the successful suffix from the
+resulting pump to the delayed write. The split is positional because a
+pump can acknowledge zero bytes several times. -/
+theorem Calls.position (trace : Calls ρ policy startPump past last)
+    {left right : List (Call σ μ ε)} (split : past = left ++ i :: right) :
+    ∃ host : Loop.State β σ μ ε ρ, ∃ old next x out r t,
+      Calls ρ policy startPump left old.pump ∧ host.service = some old ∧ old.hooks = policy ∧
+      host.Scheduled x out r t i ∧ (host.serviceStep i t).service = some next ∧
+      Calls ρ policy next.pump right last := by
+  induction trace generalizing right with
+  | start => simp at split
+  | @more earlier old next x out r t j host prior link hooks work live ih =>
+    rcases List.eq_nil_or_concat right with rfl | ⟨rest,k,rfl⟩
+    · have len := congrArg List.length split
+      simp only [List.length_append,List.length_cons,List.length_nil,Nat.add_right_cancel_iff] at len
+      obtain ⟨rfl,eq⟩ := List.append_inj split len
+      cases List.cons.inj eq |>.1
+      exact ⟨host,old,next,x,out,r,t,prior,link,hooks,work,live,.start⟩
+    rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at split
+    have len := congrArg List.length split
+    simp only [List.length_append,List.length_cons,List.length_nil,Nat.add_right_cancel_iff] at len
+    obtain ⟨earlierEq,lastEq⟩ := List.append_inj split (by simpa [List.length_append] using len)
+    cases List.cons.inj lastEq |>.1
+    obtain ⟨s,b,c,y,o,r',t',prefixCalls,found,policyEq,scheduled,step,suffix⟩ := ih earlierEq
+    rw [List.concat_eq_append]
+    exact ⟨s,b,c,y,o,r',t',prefixCalls,found,policyEq,scheduled,step,.more host suffix link hooks work live⟩
+
+/-- The exact application occurrence before a delay identifies the queue
+head, the source state (including its notices), the successful callback,
+and the later sequence of inputs. The same occurrence can be used with
+`Evidence.origin` using the filtered earlier and later calls. -/
+theorem Evidence.application
+    (proof : Evidence address complete uid firstBus bus profile p mode
+      beginning currentBus settings entries past)
+    {left right : List (Call σ μ ε)} {u : Loop.Update σ μ ε} {item : Item μ ε}
+    (split : past = left ++ .application u :: right) (chosen : u.source = some item) :
+    ∃ host : Loop.State (Model μ ε) σ μ ε ρ, ∃ old next x out r t o d,
+      Calls ρ firstBus.hooks firstBus.pump left old.pump ∧ host.service = some old ∧
+      old.hooks = (Loop.portals σ μ ε address complete).hooks ∧
+      host.Scheduled x out r t (.application u) ∧ (host.serviceStep (.application u) t).service = some next ∧
+      old.queue.toList = item :: next.queue.toList ∧
+      Pump.step old.pump (.application u) = .ok o ∧ o.state = next.pump ∧
+      (Loop.portals σ μ ε address complete).config.application old.pump.model u = .ok d ∧
+      Calls ρ firstBus.hooks next.pump right bus.pump ∧
+      past.filterMap Loop.supplied ++ bus.queue.toList =
+        left.filterMap Loop.supplied ++ item :: (right.filterMap Loop.supplied ++ bus.queue.toList) := by
+  obtain ⟨_,_,_,_,_,queue,_⟩ := proof.ordered
+  obtain ⟨host,old,next,x,out,r,t,before,link,hooks,work,live,after⟩ := queue.calls.position split
+  obtain ⟨fifo,_,_,_,_,o,step,installed,_⟩ := Loop.State.serviceStep_queue work link live
+  obtain ⟨_,_,d,callback,_⟩ := (before.reachable proof.launch).application step
+  exact ⟨host,old,next,x,out,r,t,o,d,before,link,hooks.trans proof.initialHooks,work,live,
+    by simpa [Loop.supplied,chosen] using fifo,step,installed,callback,after,
+    by simp [split,List.filterMap_append,Loop.supplied,chosen]⟩
+
+/-- The next source has already passed release checks at submission,
+even when entropy acquisition, the callback or transport later fails.
+Only scheduling the update is required. -/
+theorem Evidence.pending
+    (proof : Evidence address complete uid firstBus bus profile p mode
+      beginning currentBus settings entries past)
+    {host : Loop.State (Model μ ε) σ μ ε ρ} {u : Loop.Update σ μ ε} {item : Item μ ε}
+    (link : host.service = some bus)
+    (selected : host.work currentBus.display currentBus.out r t = .ok (.step (.application u)))
+    (choice : u.source = some item) :
+    ∃ entry input report config token op,
+      entry ∈ entries ∧ settings = some config ∧
+      Windows.History.Entry.budget? p config true entry = some input ∧ entry.report? = some report ∧
+      item ∈ report.records.toList ∧ item.2.request = .privileged token op ∧
+      item.2.command = Cmd.guarded token op ∧
+      Windows.History.Released profile (Windows.History.staged profile mode p input).1 entry.result report ∧
+      Windows.History.Checked profile (Windows.History.staged profile mode p input).1 item := by
+  obtain ⟨_,_,_,_,head,_⟩ := Loop.State.work_source link selected
+  have atHead : bus.queue.toList.head? = some item := by
+    rw [List.head?_eq_getElem?,Array.getElem?_toList]
+    exact ((head item).mp choice).2
+  obtain ⟨rest,fifo⟩ := List.head?_eq_some_iff.mp atHead
+  obtain ⟨_,entry,_,_,_,cfg,input,report,token,op,all,config,budget,reported,here,
+    _,_,request,cmd,released,checked⟩ :=
+    proof.origin (past.filterMap Loop.supplied) item rest (by rw [fifo])
+  exact ⟨entry,input,report,cfg,token,op,by rw [all]; simp,config,budget,reported,
+    by rw [here]; simp,request,cmd,released,checked⟩
+
+/-- Construct the exact desktop turn used by `XHost.run` after opening
+the service and applying the transport switches to the ordinary display. -/
+def desktop (address : DBus.Address) (complete : Portal.Dispatch.Completion → Option μ)
+    (first : Loop.Service (Model μ ε) σ μ ε) (display : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (requested available vsync latching : Bool) :
+    Batch (Model μ ε) σ μ ε ρ :=
+  ⟨{service := some first,unserved := (Loop.portals σ μ ε address complete).hooks.unserved},
+    ((display.share (requested && available)).pace vsync).latch latching,out⟩
+
+/-- Real desktop initialization and any successful host prefix, including
+a checked display write before a failed or terminal host turn. The same
+witness accounts for both earlier submissions and the current queue. -/
+theorem service_source_history {name data : ByteArray}
+    (requested available vsync latching : Bool)
+    (openBus : Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok firstBus)
+    (start : X11.Multi.start p config name data mode now = .ok (x,out))
+    (path : Batch.Reached stop
+      (desktop address complete firstBus x out requested available vsync latching) currentBus)
+    (live : Boundary stop currentBus bus) :
+    ∃ settings entries past, Evidence address complete uid firstBus bus none p mode
+      (desktop address complete firstBus x out requested available vsync latching)
+      currentBus settings entries past :=
+  initialized ((X11.Multi.multi_callbacks_fixed (.ordinary start)).switches
+    (requested && available) vsync latching) openBus rfl path live
+
+end Source
 end LeanGtk.Driver.XHost
