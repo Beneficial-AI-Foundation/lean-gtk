@@ -259,4 +259,154 @@ theorem denied_dialog (turn : s.TransferTurn t b r tail)
         turn.refused_dialog active request (by simp [notify]) (.inr failed)
       exact ⟨n,planned,kept,rest,same,.inr ⟨count,by rw [notify] at reply; exact reply⟩⟩
 
+/-! ## Preservation under scheduler turns -/
+
+/-- Logical snapshot of the current installation. No operation list or
+command transcript is stored in the running scheduler. -/
+structure Snapshot (σ μ ε ρ : Type) (lim : Limits) where
+  look : Option Appearance
+  epoch : Instant
+  geometry : ByteArray
+  ops : List (Operation μ ρ)
+  session : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε
+  entries : List (Runtime.History.Entry σ μ ε ρ lim)
+  last : HostOutput μ ε
+  visible : HostOutput μ ε
+  done : List (Commands.Receipt μ ε)
+
+/-- The current scheduler phase contains both the actual backend state
+and the report of the most recent successful call. Before launch there is
+no backend and the program and mode are fixed. -/
+inductive Current (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (s : State σ μ ε ρ τ lim) : Option (Snapshot σ μ ε ρ lim) → Prop where
+  | waiting : Waiting p cfg mode s → Current p cfg mode s none
+  | running (snap : Snapshot σ μ ε ρ lim) :
+      s.session? = some snap.session →
+      Recorded p (config cfg snap.look) mode snap.epoch snap.geometry snap.ops
+        snap.session snap.entries snap.last →
+      Queue p (config cfg snap.look) mode snap.epoch snap.geometry snap.ops
+        snap.session snap.visible snap.done s →
+      Current p cfg mode s (some snap)
+
+/-- A callback either leaves the history intact, starts the window,
+consumes the head of the work queue or appends a single runtime entry.
+Only a fully consumed report can be replaced. -/
+inductive Progress (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (lim : Limits) :
+    Option (Snapshot σ μ ε ρ lim) → Option (Snapshot σ μ ε ρ lim) → Prop where
+  | same (old) : Progress p mode lim old old
+  | launch (snap : Snapshot σ μ ε ρ lim) :
+      snap.ops = [] → snap.done = [] → Progress p mode lim none (some snap)
+  | consume (old : Snapshot σ μ ε ρ lim) (receipt : Commands.Receipt μ ε) :
+      Progress p mode lim (some old) (some {old with done := old.done ++ [receipt]})
+  | advance (old : Snapshot σ μ ε ρ lim) (op : Operation μ ρ)
+      (session : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε)
+      (entry : Runtime.History.Entry σ μ ε ρ lim) (visible : HostOutput μ ε) :
+      old.visible.records.filter (fun r => serviced r.request) = old.done →
+      Edge p mode old.session.1 old.last op session entry →
+      Progress p mode lim (some old) (some {old with
+        ops := old.ops ++ [op], session, entries := old.entries ++ [entry]
+        last := entry.output, visible, done := []})
+
+variable {settings : Config μ lim} {view : Option (Snapshot σ μ ε ρ lim)}
+  {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+
+/-- A successful loop start has no preexisting activation or receipt source. -/
+theorem Current.start (ok : Loop.start p settings mode = .ok s) :
+    Current p settings mode s none :=
+  .waiting (Waiting.start ok)
+
+/-- An unchanged session and queue permit arbitrary intervening work on
+unrelated scheduler state, including the late-answer flag. -/
+theorem Current.keep (prior : Current p settings mode s view) (change : Same s n) :
+    Current p settings mode n view := by
+  cases prior with
+  | waiting before => exact .waiting (before.keep change)
+  | running snap stored run queue =>
+    have backend : n.backend? = s.backend? := by
+      rw [session_backend,session_backend,change.session]
+    exact .running snap (change.session.trans stored) run (queue.keep backend change.transfers)
+
+/-- Initial geometry and ordinary installations both recover the exact
+visible report. Every subsequent budget extends this same launch. -/
+theorem Current.change (prior : Current p settings mode s view) (transition : Change s n) :
+    ∃ next, Progress p mode lim view next ∧ Current p settings mode n next := by
+  cases transition with
+  | keep same => exact ⟨_,.same _,prior.keep same⟩
+  | @consume tail t b r turn kept =>
+    obtain ⟨⟨o,phase⟩,same⟩ := transfer_session turn
+    cases prior with
+    | waiting before => rw [before.absent] at phase; contradiction
+    | running snap stored run queue =>
+      exact ⟨_,.consume snap r,(Current.running {snap with done := snap.done ++ [r]} (same.trans stored) run
+        (queue.consume turn)).keep kept⟩
+  | @launch base bytes epoch session empty launched installed =>
+    cases prior with
+    | running snap stored => rw [empty] at stored; contradiction
+    | waiting before =>
+      have initial := Execution.start (before.launched launched)
+      obtain ⟨entries,out,run⟩ := initial.record
+      obtain ⟨visible,queue⟩ := Queue.install initial installed
+      let snap : Snapshot σ μ ε ρ lim := ⟨s.look,epoch,bytes,[],session,entries,out,visible,[]⟩
+      exact ⟨_,.launch snap rfl rfl,.running snap (install_session installed) run queue⟩
+  | @advance base b o op session stored empty called installed =>
+    cases prior with
+    | waiting before => rw [before.absent] at stored; contradiction
+    | running snap phase run queue =>
+      have eq := Option.some.inj (phase.symm.trans stored)
+      have ok : op.run snap.session.1 = .ok session := by rw [eq]; exact called
+      obtain ⟨entry,edge,after⟩ := run.extend ok
+      obtain ⟨visible,newQueue⟩ := Queue.install after.execution installed
+      have drained := queue.ordered
+      rw [empty,List.append_nil] at drained
+      exact ⟨_,.advance snap op session entry visible drained edge,
+        .running _ (install_session installed) after newQueue⟩
+
+/-- Inductive step for the production turn. All job responses, cancellations,
+poll callbacks and the optional mark after a wait use the same rule. -/
+theorem Current.turn (prior : Current p settings mode s view) (h : Turn s n act) :
+    ∃ next, Progress p mode lim view next ∧ Current p settings mode n next := by
+  obtain ⟨_,transition,kept⟩ := Transfer.turn h
+  obtain ⟨_,advanced,current⟩ := prior.change transition
+  exact ⟨_,advanced,current.keep kept⟩
+
+/-- Once initialized, no scheduler callback can relaunch the window or
+change its program settings, epoch or original geometry. The runtime
+can perform at most one new budget in a turn. -/
+theorem Progress.predecessor {old : Snapshot σ μ ε ρ lim}
+    (h : Progress p mode lim (some old) view) :
+    ∃ next, view = some next ∧ next.look = old.look ∧ next.epoch = old.epoch ∧
+      next.geometry = old.geometry ∧
+      ((next.ops = old.ops ∧ next.entries = old.entries ∧ next.session = old.session) ∨
+       (∃ op entry, next.ops = old.ops ++ [op] ∧ next.entries = old.entries ++ [entry] ∧
+         Edge p mode old.session.1 old.last op next.session entry)) := by
+  cases h with
+  | same | consume => exact ⟨_,rfl,rfl,rfl,rfl,.inl ⟨rfl,rfl,rfl⟩⟩
+  | advance _ _ _ _ _ _ edge => exact ⟨_,rfl,rfl,rfl,rfl,.inr ⟨_,_,rfl,rfl,edge⟩⟩
+
+/-- When a planner sees an active backend, the actual execution and the
+ordered transfer prefix refer to that same backend and output. -/
+theorem Current.installed (prior : Current p settings mode s view) (found : s.backend? = some b) :
+    ∃ snap, view = some snap ∧ snap.session.1 = b ∧
+      Recorded p (config settings snap.look) mode snap.epoch snap.geometry snap.ops
+        snap.session snap.entries snap.last ∧
+      Queue p (config settings snap.look) mode snap.epoch snap.geometry snap.ops
+        snap.session snap.visible snap.done s := by
+  cases prior with
+  | waiting before =>
+    rw [session_backend,before.absent] at found
+    contradiction
+  | running snap stored run queue =>
+    exact ⟨snap,rfl,Option.some.inj (queue.backend.symm.trans found),run,queue⟩
+
+/-- A successful continuing call of the driver, including all host callbacks
+and the post-wait mark, induces this same single-turn refinement. -/
+theorem Current.perform {ω : Type} {driver : Ops (EStateM Error ω) μ ε ρ τ} {start finish : ω}
+    (prior : Current p settings mode s view)
+    (ok : (Loop.perform driver s).run start = .ok (.ok (.inr n)) finish) :
+    ∃ act next, Turn s n act ∧ Progress p mode lim view next ∧ Current p settings mode n next := by
+  obtain ⟨t,act,after,plan,leads,same⟩ := perform_turn _ _ _ _ _ ok
+  have step : Turn s n act := ⟨t,after,plan,leads,same.imp_right fun h => ⟨_,h⟩⟩
+  obtain ⟨next,progress,current⟩ := prior.turn step
+  exact ⟨act,next,step,progress,current⟩
+
 end LeanGtk.Win.Loop.Transfer
