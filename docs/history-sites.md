@@ -520,3 +520,14 @@ between that sample and the native write remains possible.
 descriptor. `wayland_paste_history` covers the separate read path.
 Connecting the grant on each scheduled sink to its original approval
 through all intervening calls remains open.
+
+### Wayland scheduler and stored grants, wave 50
+
+`History.follow` projects the initialized desk history into actual backend
+calls. `Follow.failed` distinguishes response checks, failed calls and
+failed installation. `History.cleanup_prefix` accounts for logical
+descriptors at abort. It assumes the native adapter carries out cleanup.
+`Execution.sink_grant` and `GrantOrigin.receipt` recover the original
+validated gesture and deadline for the stored grant at descriptor
+handoff. The next obligation is to follow that grant through the open
+sink table to the scheduled write.
