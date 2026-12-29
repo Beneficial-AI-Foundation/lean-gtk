@@ -610,8 +610,8 @@ def registry : List Suite := [
   App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.ScaleResize.suite,
   App.PointerShape.suite,
   App.MenuActivationKeys.suite,
-  App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite, X11.ClaimLoop.suite, X11.PortalLoop.suite,
- 
+  App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite, X11.ClaimLoop.suite,
+  X11.PortalLoop.suite,
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,
