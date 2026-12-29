@@ -99,15 +99,64 @@ lock. The result counts the bytes sent, and zero means try again. -/
 def Socket.attach (s : Socket) (segment : Shm.Segment) (packet : ByteArray) : IO Nat :=
   s.withFd fun fd => segment.attach fd packet
 
+/-- The first-byte decision is suspended until the descriptor is locked
+and the clock read. A positive cursor names an already started suffix. -/
+inductive WritePlan where
+  | invalid
+  | first (authorize : Nat → Option ByteArray)
+  | resume (data : ByteArray) (offset : USize)
+
+/-- Reject cursors outside the buffer or the native offset range before
+converting to a machine word. In particular, a continuation cannot wrap
+to offset zero and bypass the first-byte check. -/
+def writePlan (data : ByteArray) (offset : Nat) (check : Nat → Bool) : WritePlan :=
+  match offset with
+  | 0 => .first fun t => if check t then some data else none
+  | n+1 =>
+    if n+1 > data.size ∨ n+1 ≥ USize.size then .invalid
+    else .resume data (n+1).toUSize
+
 /-- Check each first-byte attempt under the descriptor lock. Completing
 an already started message requires no further authorization. -/
 def Socket.writeChecked (s : Socket) (data : ByteArray) (offset : Nat)
-    (check : Nat → Bool) : IO Nat := do
-  if offset > data.size then throw (.userError "invalid write offset")
-  s.withFd fun fd => do
-    if offset == 0 then
-      unless check (← now) do throw (.userError "service write no longer authorized")
-    send fd data offset.toUSize
+    (check : Nat → Bool) : IO Nat :=
+  match writePlan data offset check with
+  | .invalid => throw (.userError "invalid write offset")
+  | .first authorize => s.withFd fun fd => do
+    let some bytes := authorize (← now) | throw (.userError "service write no longer authorized")
+    send fd bytes 0
+  | .resume bytes off => s.withFd fun fd => send fd bytes off
+
+/-- Invalid offsets fail before accessing the descriptor. -/
+theorem Socket.writeChecked_invalid (s : Socket) (data : ByteArray) (offset : Nat)
+    (check : Nat → Bool) (invalid : writePlan data offset check = .invalid) :
+    s.writeChecked data offset check = throw (IO.userError "invalid write offset") := by
+  rw [Socket.writeChecked,invalid]
+  rfl
+
+/-- The actual first-byte action reads the clock after the closed check
+inside the critical section. Each retry at zero repeats this action.
+The equality does not assert clock accuracy, mutex or syscall behavior. -/
+theorem Socket.writeChecked_zero (s : Socket) (data : ByteArray) (check : Nat → Bool) :
+    s.writeChecked data 0 check = s.closed.atomically (m := IO) (do
+      if ← get then throw (.userError "closed local socket")
+      (show IO Nat from do
+        let sample ← now
+        let some bytes := (if check sample then some data else none)
+          | throw (.userError "service write no longer authorized")
+        send s.fd bytes 0)) := by
+  rfl
+
+/-- The continuation supplies exactly the bytes and word offset selected
+by the production decision under the same descriptor lock. -/
+theorem Socket.writeChecked_resume (s : Socket) (data : ByteArray) (offset : Nat)
+    (check : Nat → Bool) {bytes : ByteArray} {off : USize}
+    (selected : writePlan data offset check = .resume bytes off) :
+    s.writeChecked data offset check = s.closed.atomically (m := IO) (do
+      if ← get then throw (.userError "closed local socket")
+      send s.fd bytes off) := by
+  rw [Socket.writeChecked,selected]
+  rfl
 
 /-- Poll for input and optionally output. None waits indefinitely. -/
 def Socket.poll (s : Socket) (writable : Bool) (timeoutMs : Option Nat) : IO Ready := do
