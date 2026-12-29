@@ -500,6 +500,7 @@ import LeanGtk.App.HistoryFresh
 import LeanGtk.App.HistoryLedger
 import LeanGtk.App.HistoryUnique
 import LeanGtk.App.SingleHistory
+import LeanGtk.App.EmbedHistory
 import LeanGtk.App.Capabilities
 import LeanGtk.App.Hello
 import LeanGtk.Spec.Correctness.WindowRuntime
@@ -517,6 +518,8 @@ import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.ServiceHistory
 import LeanGtk.Backend.X11.BatchHistory
 import LeanGtk.Backend.X11.SourceHistory
+import LeanGtk.Backend.X11.FrameHistory
+import LeanGtk.Backend.X11.PortalHistory
 import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor
@@ -645,6 +648,7 @@ import LeanGtk.Backend.Portal.Appearance
 import LeanGtk.Backend.IBus.Adapter
 import LeanGtk.Backend.Portal.Dispatch
 import LeanGtk.Backend.Portal.History
+import LeanGtk.Backend.Portal.PumpHistory
 import LeanGtk.Spec.Security.PortalDispatch
 import LeanGtk.Proofs.Security.PortalDispatch
 import LeanGtk.Backend.AtSpi.Bridge

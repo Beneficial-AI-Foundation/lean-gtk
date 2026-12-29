@@ -286,3 +286,18 @@ Headless scripts in a fixed mode project to initialized runs. For callers
 that switch modes, `send_aligned`, `Multi.send_fragment` and
 `Multi.follow_deltas` describe the individual calls. The drain proofs
 include rejection and exhaustion. Scripted input has no physical provenance.
+
+### Batch position and embedding, wave 34
+
+`Evidence.write_frame` and `FrameAt.unique` locate the generating step for
+the scheduled buffer, even after zero acknowledgments or identical earlier
+batches. `Evidence.connection` maps the exact pump input sequence to portal
+callbacks after registration. `Positions` retains the schedule and commit
+for each callback. A protected method still needs to be identified at
+that position and linked to the actual write permit.
+
+`Embed.embed_history` and `Embed.embed_handoff` use the host's initial
+model and commands and include rejected calls. A legacy clipboard reply
+is a retry. A ticketed reply uses the paste path. Neither mints authority,
+although existing valid authority can still be used. The host supplies
+input provenance and must recheck delayed operations.
