@@ -227,18 +227,18 @@ section Bounds
 private theorem Event.parseW_pays (lim : Limits) (b : ByteArray) :
     Pays (Event.parseW lim b) 275 (fun _ => True) (fun _ => 0) := by
   unfold Event.parseW
-  iterate 10 refine Work.next (by omega) fun _ _ => ?_
-  refine Work.next (by omega) fun length _ => Work.next (by omega) fun _ _ => Pays.tick (by omega) ?_
+  iterate 10 refine Pays.next (by omega) fun _ _ => ?_
+  refine Pays.next (by omega) fun length _ => Pays.next (by omega) fun _ _ => Pays.tick (by omega) ?_
   iterate 8 refine Pays.ite (fun _ => Pays.throw) fun _ => ?_
   refine Pays.ite (fun _ => Pays.throw) fun short => Pays.ite (fun _ => Pays.throw) fun _ => ?_
   have small : length.1.toNat ≤ 80 := by
     simp only [Bool.or_eq_true,not_or,decide_eq_true_eq,gt_iff_lt,UInt32.not_lt] at short
     exact UInt32.le_iff_toNat_le.mp short.1
-  refine Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ => Pays.tick (by omega) ?_
+  refine Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ => Pays.tick (by omega) ?_
   split
-  · refine Work.next (by omega) fun _ _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ =>
-      Pays.tick (by omega) <| Pays.ite (fun _ => Pays.ite (fun _ => Pays.throw) fun _ => Work.next (by omega)
-        fun _ _ => Work.next (by omega) fun _ _ => ?_) fun _ => Pays.ite (fun _ => ?_) fun _ =>
+  · refine Pays.next (by omega) fun _ _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ =>
+      Pays.tick (by omega) <| Pays.ite (fun _ => Pays.ite (fun _ => Pays.throw) fun _ => Pays.next (by omega)
+        fun _ _ => Pays.next (by omega) fun _ _ => ?_) fun _ => Pays.ite (fun _ => ?_) fun _ =>
       Pays.tick (by omega) (Pays.pure trivial (Nat.zero_le _))
     · split
       · exact Pays.pure trivial (Nat.zero_le _)
@@ -262,9 +262,9 @@ theorem Event.decodeW_cost (lim : Limits) (b : ByteArray) : (Event.decodeW lim b
 theorem Magnify.decodeW_cost (lim : Limits) (b : ByteArray) : (Magnify.decodeW lim b).cost ≤ 266 := by
   suffices Pays (Magnify.decodeW lim b) 266 (fun _ => True) (fun _ => 0) from this.1
   unfold Magnify.decodeW
-  refine Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => Work.next (by omega) fun _ _ =>
-    Work.next (by omega) fun _ _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => ?_
-  iterate 6 refine Work.next (by omega) fun _ _ => ?_
+  refine Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => Pays.next (by omega) fun _ _ =>
+    Pays.next (by omega) fun _ _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => ?_
+  iterate 6 refine Pays.next (by omega) fun _ _ => ?_
   exact Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => Pays.pure trivial (Nat.zero_le _)
 
 /-- What `Service.decode` may do with any bytes: a constant. Bytes that are not 128 are refused after one unit. -/
@@ -273,8 +273,8 @@ theorem Service.decodeW_cost (lim : Limits) (b : ByteArray) : (Service.decodeW l
   constructor
   · suffices Pays (Service.decodeW lim b) 520 (fun _ => True) (fun _ => 0) from this.1
     unfold Service.decodeW
-    refine Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => Work.next (by omega) fun _ _ =>
-      Work.next (by omega) fun _ _ => Pays.tick (by omega) <|
+    refine Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => Pays.next (by omega) fun _ _ =>
+      Pays.next (by omega) fun _ _ => Pays.tick (by omega) <|
       Pays.ite (fun _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.pure trivial (Nat.zero_le _))
         fun _ => Pays.throw) fun _ =>
       Pays.ite (fun _ => Pays.tick (by omega) ?_) fun _ =>
@@ -284,9 +284,9 @@ theorem Service.decodeW_cost (lim : Limits) (b : ByteArray) : (Service.decodeW l
       Pays.ite (fun _ => Pays.bind (good := fun _ => True) (left := fun _ => 0)
         (Pays.of (Nat.le_trans (Event.decodeW_cost lim b) (by omega)) fun _ _ => trivial)
         fun _ _ _ => Pays.pure trivial (Nat.zero_le _)) fun _ =>
-      Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ =>
-      Pays.ite (fun _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => Work.next (by omega)
-        fun _ _ => Pays.tick (by omega) ?_) fun _ => Work.next (by omega) fun _ _ => Pays.tick (by omega) <|
+      Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ =>
+      Pays.ite (fun _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ => Pays.next (by omega)
+        fun _ _ => Pays.tick (by omega) ?_) fun _ => Pays.next (by omega) fun _ _ => Pays.tick (by omega) <|
         Pays.ite (fun _ => Pays.throw) fun _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw)
         fun _ => Pays.pure trivial (Nat.zero_le _)
     · split

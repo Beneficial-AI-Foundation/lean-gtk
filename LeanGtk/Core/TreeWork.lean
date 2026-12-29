@@ -295,6 +295,28 @@ theorem operations (t : Std.TreeMap κ γ cmp) (k : κ) (v : γ) : letI : Ord κ
   have b := eraseW_spec (β := fun _ => γ) k t.inner.inner t.inner.wf.balanced
   exact ⟨containsW_spec k _,getW_spec k _,⟨congrArg _ a.1,a.2⟩,⟨congrArg _ b.1,b.2⟩⟩
 
+/-- What a search for this key visits. -/
+def sought (t : Std.TreeMap κ γ cmp) (k : κ) : Nat :=
+  letI : Ord κ := ⟨cmp⟩
+  (getW k t.inner.inner).2
+
+/-- What an insertion at this key visits. -/
+def placed (t : Std.TreeMap κ γ cmp) (k : κ) (v : γ) : Nat :=
+  letI : Ord κ := ⟨cmp⟩
+  (insertW k v t.inner.inner t.inner.wf.balanced).2
+
+/-- What the erasure of this key visits. -/
+def erased (t : Std.TreeMap κ γ cmp) (k : κ) : Nat :=
+  letI : Ord κ := ⟨cmp⟩
+  (eraseW k t.inner.inner t.inner.wf.balanced).2
+
+/-- In a table of at most `n` entries each of the three visits at most `levels n` nodes. -/
+theorem visits_le (t : Std.TreeMap κ γ cmp) (k : κ) (v : γ) {n : Nat} (small : t.size ≤ n) :
+    sought t k ≤ levels n ∧ placed t k v ≤ levels n ∧ erased t k ≤ levels n := by
+  have all := operations t k v
+  have most := Nat.le_trans (price_le t) (levels_mono small)
+  exact ⟨Nat.le_trans all.2.1.2 most,Nat.le_trans all.2.2.1.2 most,Nat.le_trans all.2.2.2.2 most⟩
+
 end Map
 
 end LeanGtk.TreeWork

@@ -89,27 +89,20 @@ theorem decodeW_result (lim : Limits) (b : ByteArray) : (decodeW lim b).result =
 section Pays
 open LeanGtk.Wayland.Count (Pays)
 
-/-- A charged step, and what its success says. -/
-theorem _root_.LeanGtk.Mac.Work.next {α β : Type} {x : Result α} {f : α → Count β} {k n : Nat} {good : β → Prop}
-    {left : β → Nat} (fits : k ≤ n) (rest : ∀ a, x = .ok a → Pays (f a) (n-k) good left) :
-    Pays (lump k x >>= f) n good left :=
-  Pays.bind (good := fun a => x = .ok a) (left := fun _ => n-k) (Pays.lump fits fun _ ok => ⟨ok,by omega⟩)
-    fun a _ ok => rest a ok
-
 /-- Two charged fields. -/
 theorem read64W_pays {β : Type} {f : UInt64 × Reader → Count β} {r : Reader} {n : Nat} {good : β → Prop}
     {left : β → Nat} (fits : 2 ≤ n) (rest : ∀ a, read64 r = .ok a → Pays (f a) (n-2) good left) :
     Pays (read64W r >>= f) n good left := by
   refine Pays.bind (good := fun a => read64 r = .ok a) (left := fun _ => n-2) ⟨?_,?_⟩ fun a _ ok => rest a ok
   · unfold read64W
-    exact (Work.next (good := fun _ => True) (left := fun _ => 0) (by omega) fun _ _ =>
-      Work.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)).1
+    exact (Pays.next (good := fun _ => True) (left := fun _ => 0) (by omega) fun _ _ =>
+      Pays.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)).1
   · intro a ok
     refine ⟨(read64W_result r).symm.trans ok,?_⟩
     have : (read64W r).cost ≤ 2 := by
       unfold read64W
-      exact (Work.next (good := fun _ => True) (left := fun _ => 0) (by omega) fun _ _ =>
-        Work.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)).1
+      exact (Pays.next (good := fun _ => True) (left := fun _ => 0) (by omega) fun _ _ =>
+        Pays.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)).1
     dsimp only; omega
 
 /-- The two fields leave no more than there was. -/
@@ -134,7 +127,7 @@ theorem decodeW_cost (lim : Limits) (b : ByteArray) :
   constructor
   · suffices Pays (decodeW lim b) (b.size + 18) (fun _ => True) (fun _ => 0) from this.1
     unfold decodeW
-    refine Work.next (by omega) fun _ _ => Work.next (by omega) fun x magic => Work.next (by omega) fun y code =>
+    refine Pays.next (by omega) fun _ _ => Pays.next (by omega) fun x magic => Pays.next (by omega) fun y code =>
       Pays.tick (by omega) ?_
     have h₁ := (Reader.u32le_step magic).remaining
     have h₂ := (Reader.u32le_step code).remaining
@@ -143,7 +136,7 @@ theorem decodeW_cost (lim : Limits) (b : ByteArray) :
     case h_6 => exact Pays.throw
     all_goals
       rw [pure_bind]
-      refine Work.next (by omega) fun z status => Work.next (by omega) fun w length => ?_
+      refine Pays.next (by omega) fun z status => Pays.next (by omega) fun w length => ?_
       dsimp only
       refine read64W_pays ?_ fun s serial => ?_
       · omega
@@ -156,8 +149,8 @@ theorem decodeW_cost (lim : Limits) (b : ByteArray) :
       have h₅ := read64_rest serial
       have h₆ := read64_rest reserved
       have all : w.1.toNat = q.2.remaining := by simp_all
-      refine Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ => Pays.tick (by omega) <|
-        Work.next (by omega) fun _ _ => Pays.tick (by omega) ?_
+      refine Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ => Pays.tick (by omega) <|
+        Pays.next (by omega) fun _ _ => Pays.tick (by omega) ?_
       split
       · exact Pays.pure trivial (Nat.zero_le _)
       · exact Pays.pure trivial (Nat.zero_le _)

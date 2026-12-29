@@ -147,11 +147,28 @@ theorem seat_stream_accepted : Spec.seat_stream_accepted := by
 theorem wayland_keymap_work : Spec.wayland_keymap_work := fun lim b =>
   ⟨XkbKeymap.Work.decodeW_result lim b,XkbKeymap.Work.decodeW_bound lim b,XkbKeymap.Work.decodeW_large⟩
 
+/-- B-1, S-6. The count of the reader of arguments agrees with it and is linear in the body. -/
+theorem wayland_arguments_work : Spec.wayland_arguments_work := fun lim e s f =>
+  ⟨Wire.Arguments.unpackW_result lim e s f,Wire.Arguments.unpackW_cost lim e s f⟩
+
+/-- B-1, S-6. One operation on the tables of the client is a fixed number of paths and one pass over the windows. -/
+theorem wayland_tables_work : Spec.wayland_tables_work := fun r c =>
+  ⟨r.table_size,c.opened_le,fun h => ⟨⟨r.resolveW_result h,r.resolveW_cost h⟩,⟨r.retireW_result h,r.retireW_cost h⟩,
+    fun name v => ⟨r.childW_result h name v,r.childW_cost h name v⟩⟩,
+    fun id name v => ⟨r.serverW_result id name v,r.serverW_cost id name v⟩,
+    fun id => ⟨r.deleteIdW_result id,r.deleteIdW_cost id⟩,
+    fun h => ⟨c.presentableW_result h,by rw [← c.price_eq]; exact c.presentableW_cost h⟩⟩
+
+private theorem price_out {a p e l k q : Nat} (price : p ≤ e + 3 * l + 100) :
+    6 * a + 6 * p + 31000 + k + q + 2 * e ≤ 6 * a + 18 * l + 31600 + k + q + 8 * e := by omega
+
 /-- B-1, S-6. The count of the seat agrees with it and is bounded, along a session by the limits alone. -/
 theorem seat_event_work : Spec.seat_event_work := by
-  refine ⟨fun table s c lookup f payload now => ⟨Seat.Work.receiveW_result ..,Seat.Work.receiveW_cost ..,
-    Seat.Work.receiveW_early⟩,fun _ _ _ _ _ _ _ start run has table c lookup f payload now => ?_⟩
-  have cost := (Session.run_small run (Session.start_desk start).1 has).cost table c lookup f payload now
-  cases payload <;> exact cost
+  refine ⟨fun s c lookup f payload now => ⟨Seat.Work.receiveW_result ..,by
+    rw [← c.price_eq]; exact Seat.Work.receiveW_cost ..,
+    Seat.Work.receiveW_early⟩,?_⟩
+  intro lim _ _ _ _ _ _ _ start run has c lookup f payload now
+  have cost := (Session.run_small run (Session.start_desk start).1 has).cost c lookup f payload now
+  cases payload <;> exact Nat.le_trans cost (price_out c.price_le)
 
 end LeanGtk.Proofs

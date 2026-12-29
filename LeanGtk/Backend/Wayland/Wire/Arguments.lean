@@ -48,17 +48,20 @@ namespace Arguments
 
 private def bad (pos : Nat) (why : String) := Error.malformed "Wayland arguments" pos why
 
-private def nonzero (e : Endian) (r : Reader) : Result (UInt32 × Reader) := do
+/-- A word that must not be zero. -/
+def nonzero (e : Endian) (r : Reader) : Result (UInt32 × Reader) := do
   let (n,next) ← e.read32 r
   if n == 0 then throw (bad r.pos "expected nonzero word")
   return (n,next)
 
-private def data (r : Reader) (n : Nat) : Result (ByteArray × Reader) := do
+/-- This many bytes and their padding. -/
+def data (r : Reader) (n : Nat) : Result (ByteArray × Reader) := do
   let (b,next) ← r.bytesN n
   let (_,done) ← next.align 4
   return (b,done)
 
-private def text (e : Endian) (r : Reader) (nullable : Bool) :
+/-- A string with its length and its terminator. Length zero is null. -/
+def text (e : Endian) (r : Reader) (nullable : Bool) :
     Result (Option String × Reader) := do
   let (n,start) ← e.read32 r
   if n == 0 then
@@ -71,7 +74,8 @@ private def text (e : Endian) (r : Reader) (nullable : Bool) :
   let (_,done) ← last.align 4
   return (some s,done)
 
-private def one (e : Endian) (t : ArgType) (slot : Nat) (r : Reader) :
+/-- One argument of this type. `slot` numbers the descriptors. -/
+def one (e : Endian) (t : ArgType) (slot : Nat) (r : Reader) :
     Result (Arg × Reader) := do
   match t with
   | .fd => return (.fd slot,r)
@@ -98,7 +102,8 @@ private def one (e : Endian) (t : ArgType) (slot : Nat) (r : Reader) :
     let (x,next) ← e.read32 r
     return (if t == .int then .int x.toInt32 else if t == .fixed then .fixed x.toInt32 else .uint x,next)
 
-private def parse (e : Endian) (s : Schema) (f : Frame) : Result (List Arg × Reader) := do
+/-- The arguments of a body in order, and the reader after them. -/
+def parse (e : Endian) (s : Schema) (f : Frame) : Result (List Arg × Reader) := do
   if f.objectId != s.objectId || f.opcode != s.opcode then throw (bad 0 "wrong object or opcode")
   let mut slot := 0
   let mut args := []

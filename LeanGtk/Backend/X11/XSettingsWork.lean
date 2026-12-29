@@ -221,12 +221,6 @@ theorem Snapshot.preferencesW_result (s : Snapshot) : s.preferencesW.result = s.
 section Pays
 open LeanGtk.Wayland.Count (Pays)
 
-/-- One charged step whose result the rest of the budget is told about. -/
-private theorem next {α β : Type} {x : Result α} {f : α → Count β} {n : Nat} {good : β → Prop} {left : β → Nat}
-    (fits : 1 ≤ n) (k : ∀ a, x = .ok a → Pays (f a) (n-1) good left) : Pays (lump 1 x >>= f) n good left :=
-  Pays.bind (good := fun a => x = .ok a) (left := fun _ => n-1) (Pays.lump fits fun _ ok => ⟨ok,by omega⟩)
-    fun a _ ok => k a ok
-
 private theorem word_rest {o : UInt8} {r : Reader} {x : UInt32 × Reader} (h : word o r = .ok x) :
     r.remaining = x.2.remaining + 4 := by
   have step : r.Step 4 x.2 := by
@@ -268,17 +262,17 @@ private theorem payloadW_pays (lim : Limits) (order tag : UInt8) (start : Nat) (
   unfold payloadW
   refine Pays.tick (by omega) ?_
   split
-  · refine next (by omega) fun x read => ?_
+  · refine Pays.next (by omega) fun x read => ?_
     have := word_rest read
     exact Pays.pure (by dsimp only; omega) (by dsimp only; omega)
-  · refine next (by omega) fun x read => next (by omega) fun _ _ => next (by omega) fun y copy => ?_
+  · refine Pays.next (by omega) fun x read => Pays.next (by omega) fun _ _ => Pays.next (by omega) fun y copy => ?_
     have a := word_rest read
     have b := (bytes_rest copy).1
-    refine Pays.tick (by omega) (next (by omega) fun z pad => ?_)
+    refine Pays.tick (by omega) (Pays.next (by omega) fun z pad => ?_)
     have := align_rest pad
     exact Pays.pure (by dsimp only; omega) (by dsimp only; omega)
-  · refine next (by omega) fun x a => next (by omega) fun y b => next (by omega) fun z c =>
-      next (by omega) fun w d => ?_
+  · refine Pays.next (by omega) fun x a => Pays.next (by omega) fun y b => Pays.next (by omega) fun z c =>
+      Pays.next (by omega) fun w d => ?_
     have := half_rest a; have := half_rest b; have := half_rest c; have := half_rest d
     exact Pays.pure (by dsimp only; omega) (by dsimp only; omega)
   · exact Pays.throw
@@ -297,8 +291,8 @@ private theorem recordW_pays {lim : Limits} {order : UInt8} {r : Reader} {entrie
       (fun x => x.2.2.remaining*byteCharge m + 9 + lookupPrice entries x.1.utf8ByteSize) := by
   unfold recordW
   have one : 1 ≤ byteCharge m := by unfold byteCharge; omega
-  refine next (by omega) fun a tag => next (by omega) fun b skip => next (by omega) fun c length =>
-    next (by omega) fun _ _ => next (by omega) fun d copy => ?_
+  refine Pays.next (by omega) fun a tag => Pays.next (by omega) fun b skip => Pays.next (by omega) fun c length =>
+    Pays.next (by omega) fun _ _ => Pays.next (by omega) fun d copy => ?_
   have h₁ := (Reader.u8_step tag).remaining
   have h₂ := (Reader.skip_step skip).remaining
   have h₃ := half_rest length
@@ -320,7 +314,7 @@ private theorem recordW_pays {lim : Limits} {order : UInt8} {r : Reader} {entrie
   · rename_i name utf
     have same : name.utf8ByteSize = c.1.toNat := (name_size utf).trans size
     refine Pays.ite (fun _ => Pays.throw) fun _ => ?_
-    refine next (by omega) fun e pad => next (by omega) fun f changed => ?_
+    refine Pays.next (by omega) fun e pad => Pays.next (by omega) fun f changed => ?_
     have h₅ := align_rest pad
     have h₆ := word_rest changed
     have less := scale (show f.2.remaining ≤ d.2.remaining by omega) one
@@ -364,9 +358,9 @@ theorem decodeW_cost (lim : Limits) (b : ByteArray) :
   · suffices Pays (decodeW lim b) (b.size*byteCharge (TreeWork.levels (entryCap lim b.size)) + 18)
       (fun _ => True) (fun _ => 0) from this.1
     unfold decodeW
-    refine next (by omega) fun _ _ => next (by omega) fun x order => Pays.tick (by omega) <|
-      Pays.ite (fun _ => Pays.throw) fun _ => next (by omega) fun y skip => next (by omega) fun z serial =>
-      next (by omega) fun w count => next (by omega) fun _ queue => Pays.tick (by omega) <|
+    refine Pays.next (by omega) fun _ _ => Pays.next (by omega) fun x order => Pays.tick (by omega) <|
+      Pays.ite (fun _ => Pays.throw) fun _ => Pays.next (by omega) fun y skip => Pays.next (by omega) fun z serial =>
+      Pays.next (by omega) fun w count => Pays.next (by omega) fun _ queue => Pays.tick (by omega) <|
       Pays.ite (fun _ => Pays.throw) fun fits => ?_
     have h₁ := (Reader.u8_step order).remaining
     have h₂ := (Reader.skip_step skip).remaining

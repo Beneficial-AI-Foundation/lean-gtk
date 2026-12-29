@@ -112,8 +112,8 @@ theorem Request.decodeW_cost (lim : Limits) (b : ByteArray) :
   constructor
   · suffices Pays (Request.decodeW lim b) (3*b.size + 16) (fun _ => True) (fun _ => 0) from this.1
     unfold Request.decodeW
-    refine Work.next (by omega) fun _ _ => Work.next (by omega) fun x magic => Pays.tick (by omega) <|
-      Pays.ite (fun _ => Pays.throw) fun _ => Work.next (by omega) fun y kind => ?_
+    refine Pays.next (by omega) fun _ _ => Pays.next (by omega) fun x magic => Pays.tick (by omega) <|
+      Pays.ite (fun _ => Pays.throw) fun _ => Pays.next (by omega) fun y kind => ?_
     have h₁ := (Reader.u32le_step magic).remaining
     have h₂ := (Reader.u32le_step kind).remaining
     have start : (Reader.ofBytes b "AppKit AX").remaining = b.size := rfl
@@ -127,7 +127,7 @@ theorem Request.decodeW_cost (lim : Limits) (b : ByteArray) :
     split
     case h_12 => exact Pays.throw
     case h_3 =>
-      refine Work.next (by omega) fun n length => Work.next (by omega) fun _ _ => Work.next (by omega) fun got copy => ?_
+      refine Pays.next (by omega) fun n length => Pays.next (by omega) fun _ _ => Pays.next (by omega) fun got copy => ?_
       have h₅ := (Reader.u32le_step length).remaining
       have h₆ := (Reader.bytesN_step copy).remaining
       have size := (Reader.bytesN_ok copy).1
@@ -137,15 +137,15 @@ theorem Request.decodeW_cost (lim : Limits) (b : ByteArray) :
       · rename_i v utf
         have same := text_size utf
         refine Pays.bind (good := fun _ => True) (left := fun _ => 1) ?_ fun _ _ _ =>
-          Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)
+          Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)
         unfold textW
-        refine Work.next (by omega) fun _ _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ =>
+        refine Pays.next (by omega) fun _ _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ =>
           Pays.pure trivial (by omega)
       · exact Pays.throw
     all_goals first
-      | exact Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)
-      | exact Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ =>
-          Work.next (by omega) fun _ _ => Work.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)
+      | exact Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)
+      | exact Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ =>
+          Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ => Pays.pure trivial (Nat.zero_le _)
   · intro large
     unfold Request.decodeW
     rw [Count.cost_bind,Count.result_lump]

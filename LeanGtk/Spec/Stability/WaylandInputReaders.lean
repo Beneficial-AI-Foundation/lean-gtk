@@ -339,41 +339,84 @@ def wayland_keymap_work : Prop :=
     (b.size > min lim.displayReply 262144 → (XkbKeymap.Work.decodeW lim b).cost ≤ 9)
 
 /-- PRIMARY SPEC
+B-1, S-6. The work of the reader of arguments, for every schema and every frame. `Arguments.unpackW` is
+`Arguments.unpack` with a count and gives the same arguments or the same error. The count is at most 3 for each
+byte of the body, 10 for each argument of the schema and 19 more, for success and for failure.
+
+One unit is one byte that is looked at or copied, one step over the list of types or of arguments, or a fixed
+number of operations on words. The copy and the search in a string are charged only when its bytes are there, so
+a false length costs nothing. The count leaves out the allocator and the elapsed time. -/
+def wayland_arguments_work : Prop :=
+  ∀ (lim : Limits) (e : Wire.Endian) (s : Wire.Schema) (f : Wire.Frame),
+    (Wire.Arguments.unpackW lim e s f).result = Wire.Arguments.unpack lim e s f ∧
+    (Wire.Arguments.unpackW lim e s f).cost ≤ 3 * f.body.size + 10 * s.types.length + 19
+
+/-- PRIMARY SPEC
+B-1, S-6. The price of one operation on the tables of the Wayland client, for every state of them.
+
+* A table has at most `lim.nodes` objects, retired ones included, and a client at most `lim.eventQueue` windows.
+  Both hold for each value of the types, so no history is needed.
+* A search for a handle, a new object of the client or of the server, a destroyed one and an acknowledged one
+  visit one, three, two, two and two paths of the tree. A path has at most `levels lim.nodes` entries, which is
+  three times the number of binary digits. To this come the names of the interfaces.
+* Whether a surface can be presented takes one pass over the windows and three searches.
+
+Each counted function gives what the real one gives, also the error. One unit is one visited entry or window, one
+character of a name, or a fixed number of operations on words. Opening and closing a window are not counted. -/
+def wayland_tables_work : Prop :=
+  ∀ {lim : Limits} (r : Registry.State lim) (c : Client.State lim),
+    let path := TreeWork.levels lim.nodes
+    r.table.size ≤ lim.nodes ∧ c.opened ≤ lim.eventQueue ∧
+    (∀ {iface : String} (h : Registry.Handle iface),
+      ((r.resolveW h).result = .ok (r.resolve h) ∧ (r.resolveW h).cost ≤ path + iface.utf8ByteSize + 5) ∧
+      ((r.retireW h).result = r.retire h ∧ (r.retireW h).cost ≤ 2 * path + iface.utf8ByteSize + 7) ∧
+      ∀ (name : String) (version : UInt32), (r.childW h name version).result = r.child h name version ∧
+        (r.childW h name version).cost ≤ 3 * path + iface.utf8ByteSize + 2 * name.length + 39) ∧
+    (∀ (id : UInt32) (name : String) (version : UInt32),
+      (r.serverW id name version).result = r.server id name version ∧
+      (r.serverW id name version).cost ≤ 2 * path + 2 * name.length + 32) ∧
+    (∀ id : UInt32, (r.deleteIdW id).result = r.deleteId id ∧ (r.deleteIdW id).cost ≤ 2 * path + 4) ∧
+    ∀ h : Registry.Handle "wl_surface", (c.presentableW h).result = .ok (c.presentable h) ∧
+      (c.presentableW h).cost ≤ c.opened + 3 * path + 100
+
+/-- PRIMARY SPEC
 B-1, S-6. The work of the seat for one frame, for every input: a good frame, an error at any place, and a
 frame that means nothing here. `Seat.Work.receiveW` is `Seat.State.receive` with a count, and gives the same
 output or the same error.
 
-* For any state the count is at most 16 for each byte of the body, 6 `table`, 80 for each button that is held,
+* For any state the count is at most 6 for each byte of the body, 6 `price`, 80 for each button that is held,
   `keysCost` and 1,500 more. `keysCost` is n·(2n + 8) for a snapshot of n keys, where n is at most a quarter of
   the body and at most `eventQueue`, then the count of the keymap decoder for the bytes of the descriptor, and 2
   for each key that is down and each key of the keymap.
 * After any history of a session from its start, the state of the seat is itself within the limits. Then the
-  bound has only the body, the bytes of the descriptor, the limits and `table` in it.
+  bound has only the body, the bytes of the descriptor and the limits in it.
 * A frame whose header is not allowed is refused for at most 8 units. An allowed one has at most 65,532 bytes.
 
-`table` is an assumption: one operation on what belongs to others costs at most `table` units. These are the
-tables of objects and of windows of the client, and the `lookup` of the caller. One unit is a visit of a key, a
-button, an event or an entry of a tree, or a fixed number of operations on words. The keys of a snapshot and
-the inputs of the pointer stream are counted round by round. The arguments of a frame are not: they are
-charged 8 for each byte of the body and 160 more. An operation on a tree is charged all of its entries. The count
-leaves out the allocator, the reading of the descriptor and the elapsed time. -/
+`price` is the number of windows, three paths in the table of objects and 100 more: one operation on the tables of
+the client costs no more (`wayland_tables_work`). The `lookup` of the caller is any function, and a call of it is
+one unit. A session passes a function that is constant. One unit is a visit of a key, a button, an event or an
+entry of a tree, or a fixed number of operations on words. The keys of a snapshot, the inputs of the pointer
+stream, the arguments of the frame and the searches in the tables are counted step by step. An operation on the
+keys that are down is charged all of them. A new request, which has at most one argument, is charged 256. The
+count leaves out the allocator, the reading of the descriptor and the elapsed time. -/
 def seat_event_work : Prop :=
-  (∀ {lim : Limits} (table : Nat) (s : Seat.State) (c : Client.State lim) (lookup : Seat.Lookup) (f : Wire.Frame)
+  (∀ {lim : Limits} (s : Seat.State) (c : Client.State lim) (lookup : Seat.Lookup) (f : Wire.Frame)
     (payload : Option ByteArray) (now : Nat),
-    let counted := Seat.Work.receiveW table s c lookup f payload now
+    let counted := Seat.Work.receiveW s c lookup f payload now
+    let price := c.opened + 3 * TreeWork.levels lim.nodes + 100
     counted.result = s.receive c lookup f payload now ∧
-    counted.cost ≤ 16 * f.body.size + 6 * table + 80 * s.stream.held.length + 1500 +
+    counted.cost ≤ 6 * f.body.size + 6 * price + 80 * s.stream.held.length + 1500 +
       Seat.Work.keysCost lim s f payload ∧
     (¬ f.header.Valid lim → counted.cost ≤ 8)) ∧
   ∀ {lim : Limits} (e : Wire.Endian) (width height : Nat) (first t : Session lim)
     (xs : List (Session.Turn lim)) (s : Seat.State),
     Session.start lim e width height = .ok first → Session.Run first xs t → t.seat = some s →
-    ∀ (table : Nat) (c : Client.State lim) (lookup : Seat.Lookup) (f : Wire.Frame) (payload : Option ByteArray)
+    ∀ (c : Client.State lim) (lookup : Seat.Lookup) (f : Wire.Frame) (payload : Option ByteArray)
       (now : Nat), let n := min (f.body.size / 4) lim.eventQueue
-      (Seat.Work.receiveW table s c lookup f payload now).cost ≤
-        16 * f.body.size + 6 * table + 31000 + n * (2 * n + 8) +
+      (Seat.Work.receiveW s c lookup f payload now).cost ≤
+        6 * f.body.size + 18 * TreeWork.levels lim.nodes + 31600 + n * (2 * n + 8) +
         (match payload with
           | none => 0
-          | some b => 115000 * min b.size (min lim.displayReply 262144) + 16000) + 2 * lim.eventQueue
+          | some b => 115000 * min b.size (min lim.displayReply 262144) + 16000) + 8 * lim.eventQueue
 
 end LeanGtk.Spec

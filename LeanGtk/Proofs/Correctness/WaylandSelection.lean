@@ -13,7 +13,7 @@ variable {lim : Limits}
 
 -- The next generation. The field is private, so it is read through the recursor.
 private noncomputable def gen (r : Registry.State lim) : Nat :=
-  Registry.State.rec (motive := fun _ => Nat) (fun _ _ _ _ _ g _ _ => g) r
+  Registry.State.rec (motive := fun _ => Nat) (fun _ _ _ _ _ g _ _ _ => g) r
 
 private abbrev OfferId := Handle "wl_data_offer"
 
@@ -597,17 +597,9 @@ private theorem run_goes {s t : DataDevice.State lim} {r u : Registry.State lim}
 private theorem start_good {e : Wire.Endian} {r : Registry.State lim} {b : ByteArray}
     (ok : Registry.start lim e = .ok (r,b)) : Good (cnts ({} : DataDevice.State lim)) r := by
   have none (h : OfferId) : ¬ Live r h := by
-    simp only [Registry.start,bind,Except.bind,pure,Except.pure] at ok
-    repeat (split at ok <;> try contradiction)
-    cases ok
     rw [live_iff]
     rintro ⟨_,x,lx,name,_⟩
-    simp only [Registry.State.lookup,lookup_insert] at lx
-    split at lx
-    · cases lx; exact absurd name (by decide)
-    · split at lx
-      · cases lx; exact absurd name (by decide)
-      · simp at lx
+    rcases Registry.State.started ok lx with e | e <;> (rw [e] at name; exact absurd name (by decide))
   exact ⟨fun h => by simp [none h]; rfl,fun h l => absurd l (none h)⟩
 
 private theorem mem_count {s : DataDevice.State lim} {r : Registry.State lim} (g : Good (cnts s) r)

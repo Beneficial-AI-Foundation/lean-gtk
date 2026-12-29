@@ -262,6 +262,12 @@ theorem Pays.charge {f : Unit → Count β} {n m k : Nat} {good : β → Prop}
     (h : Pays (f ()) m good fun _ => 0) (fits : k + m ≤ n) : Pays (Count.tick k >>= f) n good fun _ => 0 :=
   Pays.tick (by omega) (Pays.within h (by omega) fun _ g => g)
 
+/-- A charged step of a decoder, and what its success says to the rest. -/
+theorem Pays.next {x : Result α} {f : α → Count β} {k n : Nat} {good : β → Prop} {left : β → Nat} (fits : k ≤ n)
+    (rest : ∀ a, x = .ok a → Pays (f a) (n-k) good left) : Pays (Count.lump k x >>= f) n good left :=
+  Pays.bind (good := fun a => x = .ok a) (left := fun _ => n-k) (Pays.lump fits fun _ ok => ⟨ok,by omega⟩)
+    fun a _ ok => rest a ok
+
 theorem Pays.forIn {l : List α} {b : β} {f : α → β → Count (ForInStep β)} {inv : List α → β → Prop}
     {left : List α → β → Nat} (start : inv l b)
     (round : ∀ a l b, inv (a::l) b → Pays (f a b) (left (a::l) b)
