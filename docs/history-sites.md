@@ -578,3 +578,12 @@ and paste completions to the tracked reader in an initialized loop.
 identifies the positive socket acknowledgement. `ReadDelta.retirement`
 distinguishes a retained reader from abandonment or replacement, even
 for equal callback values. These are scheduler observations.
+
+### Wayland public statements, wave 56
+
+The [loop guarantees](../LeanGtk/Spec/Security/ActivationHistory.lean)
+start at initialization and expose observed read, paste, write, progress
+and cleanup actions. They identify the arguments requested from the
+interpreter. They leave execution of the native operations, time after
+the planning sample, actual descriptor ownership and peer behavior
+outside the proof.
