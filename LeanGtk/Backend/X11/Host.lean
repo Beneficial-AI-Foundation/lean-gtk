@@ -280,10 +280,41 @@ private def farewell (ops : Ops m φ μ ε ρ τ) (bus : φ) (bytes : ByteArray)
         let .ok _ ← ops.attempt (wait ops bus true (some 25000000)) | return ()
       farewell ops bus bytes tries (offset+n)
 
-private structure Turn (m : Type → Type) (φ β σ μ ε ρ : Type) where
+/-- One display output awaiting transfer. The loop can exchange service
+messages while uploading it, but cannot step the display until it completes. -/
+structure Batch (β σ μ ε ρ : Type) where
   loop : State β σ μ ε ρ
   display : Display σ μ ε ρ
   out : Output μ ε
+
+/-- Only a completed transfer supplies a continuation that may step
+the application. A terminating output supplies the exit code instead. -/
+inductive Transfer (β σ μ ε ρ : Type) where
+  | retry (sent : Loop.State β σ μ ε ρ)
+      (keep : Loop.State β σ μ ε ρ → Batch β σ μ ε ρ)
+  | complete (sent : Loop.State β σ μ ε ρ) (reports : List (Windows.Output μ ε))
+      (finish : Sum UInt32 (Loop.State β σ μ ε ρ → Instant → Result (Batch β σ μ ε ρ)))
+
+/-- Choose input only after the exchange, when the new clock is available. -/
+def Batch.advance (b : Batch β σ μ ε ρ) (ready : Loop.State β σ μ ε ρ)
+    (time : Instant) : Result (Batch β σ μ ε ρ) := do
+  let (next,input) := ready.next b.display b.out time
+  let (x,out) ← X11.Multi.step b.display input
+  return ⟨next,x,out⟩
+
+/-- Check one write, including the zero-byte case. The write cursor
+belongs to the display transfer, independently of service activity. -/
+def Batch.write (b : Batch β σ μ ε ρ) (n : Nat) (stop : Option Duration)
+    (time : Instant) : Result (Transfer β σ μ ε ρ) := do
+  let s ← b.loop.sent b.out n stop time b.display.critical
+  if s.off < b.out.display.size then
+    return .retry s fun ready => {b with loop := {ready with off := s.off}}
+  return .complete s b.out.outputs.toList (match b.out.exit with
+    | some code => .inl code
+    | none => .inr b.advance)
+
+private structure Turn (m : Type → Type) (φ β σ μ ε ρ : Type) where
+  batch : Batch β σ μ ε ρ
   memory : List (UInt32 × Memory m φ) := []
 
 /- Send the next piece of a batch. A handover that fails on this side is sent as an ordinary
@@ -315,34 +346,37 @@ private def copies (ops : Ops m φ μ ε ρ τ) (memory : List (UInt32 × Memory
 
 private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
     (stop : Option Duration) (current : Turn m φ β σ μ ε ρ) : m (Sum Stats (Turn m φ β σ μ ε ρ)) := do
-  let ⟨s,x,out,memory⟩ := current
+  let ⟨batch,memory⟩ := current
+  let ⟨s,x,out⟩ := batch
   let (n,memory) ← if s.off < out.display.size then submit ops socket memory out s.off
     else pure (0,memory)
-  let mut s ← ops.checked (s.sent out n stop (← ops.clock) x.critical)
-  if s.off < out.display.size then
-    return .inr {current with loop := ← exchange ops s socket peer x out false,memory}
-  let memory := if out.released.isEmpty then memory
-    else memory.filter fun x => !out.released.contains x.1
-  if !out.fills.isEmpty then
-    s := {s with filled := some (← copies ops memory out.fills.toList)}
-  if s.inputOpen && x.inputRetired && !x.critical then
-    s := {s with inputReady := none,inputOpen := false}
-    if let some e := x.inputError then s := diagnostic s e
-    if let some bus := peer then s ← closePeer ops bus s
-  commands ops out.outputs.toList
-  s := {s with stats := s.stats.refuse (unserved s.serves out.outputs.toList ++ out.refused)}
-  let gone := out.outputs.toList.flatMap (·.removed)
-  if !gone.isEmpty then ops.save ((← ops.get).forget gone.contains)
-  if let some code := out.exit then
-    if let some bus := peer then farewell ops bus s.parting 4 0
-    let jobs ← ops.get
-    return .inl {s.stats with
-      code,refused := s.stats.refused + jobs.refused,refusal := s.stats.refusal <|> jobs.refusal}
-  s ← replies ops s x out
-  s ← exchange ops s socket peer x out (← ops.get).running
-  let (next,input) := s.next x out (← ops.clock)
-  let (x,out) ← ops.checked (X11.Multi.step x input)
-  return .inr ⟨next,x,out,memory⟩
+  let transfer ← ops.checked (batch.write n stop (← ops.clock))
+  match transfer with
+  | .retry sent keep => return .inr ⟨keep (← exchange ops sent socket peer x out false),memory⟩
+  | .complete sent reports finish =>
+    let mut s := sent
+    let memory := if out.released.isEmpty then memory
+      else memory.filter fun x => !out.released.contains x.1
+    if !out.fills.isEmpty then
+      s := {s with filled := some (← copies ops memory out.fills.toList)}
+    if s.inputOpen && x.inputRetired && !x.critical then
+      s := {s with inputReady := none,inputOpen := false}
+      if let some e := x.inputError then s := diagnostic s e
+      if let some bus := peer then s ← closePeer ops bus s
+    commands ops reports
+    s := {s with stats := s.stats.refuse (unserved s.serves reports ++ out.refused)}
+    let gone := reports.flatMap (·.removed)
+    if !gone.isEmpty then ops.save ((← ops.get).forget gone.contains)
+    match finish with
+    | .inl code =>
+      if let some bus := peer then farewell ops bus s.parting 4 0
+      let jobs ← ops.get
+      return .inl {s.stats with
+        code,refused := s.stats.refused + jobs.refused,refusal := s.stats.refusal <|> jobs.refusal}
+    | .inr advance =>
+      s ← replies ops s x out
+      s ← exchange ops s socket peer x out (← ops.get).running
+      return .inr ⟨← ops.checked (advance s (← ops.clock)),memory⟩
 
 /-- Select the transport before starting the application. Only the IBus
 grant falls back to display-only startup on a connection error. Shared memory needs both
@@ -356,23 +390,23 @@ def run (ops : Ops m φ μ ε ρ τ) (socket : φ) (p : Program σ μ ε ρ)
   match channel with
   | .display =>
     let (x,out) ← ops.checked (ordinary (← ops.clock))
-    ops.drive (Turn.mk (β := Unit) {} x out []) (turn ops socket none stop)
+    ops.drive (Turn.mk (β := Unit) ⟨{},x,out⟩ []) (turn ops socket none stop)
   | .desktop b => ops.peer b.config.address fun result => do
     let (peer,uid) ← ops.checked result
     let t ← ops.clock
     let service ← ops.checked (Loop.start b.config uid t b.hooks)
     let (x,out) ← ops.checked (ordinary t)
-    ops.drive (Turn.mk {service := some service,unserved := b.hooks.unserved} x out []) (turn ops socket (some peer) stop)
+    ops.drive (Turn.mk ⟨{service := some service,unserved := b.hooks.unserved},x,out⟩ []) (turn ops socket (some peer) stop)
   | .ibus address timeout => ops.peer address fun result => do
     let t ← ops.clock
     match result with
     | .error e =>
       let (x,out) ← ops.checked (ordinary t)
-      ops.drive (Turn.mk (β := Unit) {stats.busError := some e} x out []) (turn ops socket none stop)
+      ops.drive (Turn.mk (β := Unit) ⟨{stats.busError := some e},x,out⟩ []) (turn ops socket none stop)
     | .ok (peer,uid) =>
       let (x,out) ← ops.checked
         (shared <$> X11.Multi.startWithInputMethod p cfg address uid name token mode t timeout)
-      ops.drive (Turn.mk (β := Unit) {inputOpen := true} x out []) (turn ops socket (some peer) stop)
+      ops.drive (Turn.mk (β := Unit) ⟨{inputOpen := true},x,out⟩ []) (turn ops socket (some peer) stop)
 
 private def withDisplay (ops : Ops m φ μ ε ρ τ) (cfg : Config)
     (launch : φ → X11.Backend.Config μ .default → ByteArray → ByteArray → m Stats) : m Stats := do
@@ -418,6 +452,6 @@ def connectRestricted (ops : Ops m φ μ Empty ρ τ) (profile : Windows.Restric
     let (x,out) ← ops.checked
       (X11.Multi.startRestricted profile p backend name token .ordinary (← ops.clock))
     let x := ((x.share false).pace cfg.vsync).latch cfg.latching
-    ops.drive (Turn.mk (β := Unit) {} x out []) (turn ops socket none cfg.stopAfter)
+    ops.drive (Turn.mk (β := Unit) ⟨{},x,out⟩ []) (turn ops socket none cfg.stopAfter)
 
 end LeanGtk.Driver.XHost
