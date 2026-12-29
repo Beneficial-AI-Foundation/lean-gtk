@@ -79,6 +79,9 @@ These contradict no statement above. All were measured in this version.
 * **Timers.** If an X11 program wakes up late and finds a delayed message (`Cmd.after`) and a periodic
   one (`Sub.every`) due, it gets all delayed ones first. The macOS, Wayland and headless code, and so
   also `UITest`, delivers by due time. A test can therefore see another order than the X11 program.
+* **Background work.** A `Cmd.task` that runs cannot be stopped. After the window is closed its message no longer
+  arrives, but a `main` that returns still waits for it, and the process keeps a processor busy without a window. End `main`
+  with `IO.Process.exit`, as in the [tutorial](tutorial.md).
 * **Hidden Wayland windows** send nothing, but the program still computes their animation frames.
 * **`Cmd.announce`** does nothing in the native drivers. Only a program that embeds the toolkit gets it.
 * **Frame pacing** by the display (`vsync`) and late input sampling (`latching`) are off unless the
