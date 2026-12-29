@@ -4410,4 +4410,392 @@ theorem cleanup_only [MonadFinally m] (ops other : Ops m μ ε ρ τ)
   unfold cleanup
   rw [jobs,close]
 
+namespace Observation
+
+/-! Instrument the transfer binding for one real turn, using auxiliary
+state only in proofs. A host exception retains the arguments of the call. -/
+
+structure Attempt where
+  request : Service.TransferCall
+  budget : UInt32
+
+structure Driver (ω μ ε ρ τ : Type) where
+  ops : Ops (EStateM Error ω) μ ε ρ τ
+  service : Option (Service.Request → EStateM Error ω ByteArray)
+  transfer : Option (Service.TransferCall → UInt32 → EStateM Error ω ByteArray)
+  accessibility : Option (UInt64 → Ax.Rows → EStateM Error ω Unit)
+  surfaces : Option (Surfaces.Ops (EStateM Error ω))
+
+variable {ω α κ : Type}
+
+/-- Attach the observation to either outcome, including a host error. -/
+def attach (tag : Option Attempt) :
+    EStateM.Result Error ω α → EStateM.Result Error (ω × Option Attempt) α
+  | .ok value world => .ok value (world,tag)
+  | .error e world => .error e (world,tag)
+
+private def lift (m : EStateM Error ω α) : EStateM Error (ω × Option Attempt) α :=
+  fun w => attach w.2 (m w.1)
+
+private def liftJobs (jobs : Jobs.Ops (EStateM Error ω) μ ε ρ τ) :
+    Jobs.Ops (EStateM Error (ω × Option Attempt)) μ ε ρ τ where
+  effect e := lift (jobs.effect e)
+  launch j := lift (jobs.launch j)
+  check t := lift (jobs.check t)
+  cancel t := lift (jobs.cancel t)
+  defer := jobs.defer.map fun f id e => lift (f id e)
+  arrived := jobs.arrived.map lift
+private theorem jobs_lift (jobs : Jobs.Ops (EStateM Error ω) μ ε ρ τ)
+    (work : Jobs.Work κ μ ε ρ τ α) (w : ω) (tag : Option Attempt) :
+    Jobs.perform (liftJobs jobs) work (w,tag) = attach tag (Jobs.perform jobs work w) := by
+  cases work with
+  | probe active resume =>
+    induction active generalizing w with
+    | nil => rfl
+    | cons a rest ih =>
+      simp only [Jobs.perform,List.forIn_cons,bind,EStateM.bind,liftJobs,lift] at ih ⊢
+      cases c : jobs.check a.2 w with
+      | error => rfl
+      | ok msg w' =>
+        cases msg with
+        | some => rfl
+        | none => exact ih w'
+  | arrived resume =>
+    cases h : jobs.arrived with
+    | none => simp [Jobs.perform,liftJobs,h]; rfl
+    | some f => simp only [Jobs.perform,liftJobs,h,Option.map,bind,EStateM.bind,lift]; cases f w <;> rfl
+  | effect e resume =>
+    rename_i late
+    cases h : jobs.defer <;> cases late <;>
+      simp only [Jobs.perform,liftJobs,h,Option.map,bind,EStateM.bind,lift]
+    all_goals first | (cases jobs.effect e w <;> rfl) | skip
+    rename_i f x
+    cases f x.1 e w with
+    | error => rfl
+    | ok a => cases a <;> rfl
+  | launch j => simp only [Jobs.perform,liftJobs,bind,EStateM.bind,lift]; cases jobs.launch j.run w <;> rfl
+  | cancel h => simp only [Jobs.perform,liftJobs,bind,EStateM.bind,lift]; cases jobs.cancel h w <;> rfl
+  | ready => rfl
+
+private def auxiliary (ops : Ops (EStateM Error ω) μ ε ρ τ) :
+    Ops (EStateM Error (ω × Option Attempt)) μ ε ρ τ where
+  now := lift ops.now
+  openWindow x y title := lift (ops.openWindow x y title)
+  configure settings := lift (ops.configure settings)
+  closeWindow := lift ops.closeWindow
+  next ms := lift (ops.next ms)
+  present x y data := lift (ops.present x y data)
+  readback x y size := lift (ops.readback x y size)
+  jobs := liftJobs ops.jobs
+  pointer := ops.pointer.map fun f a => lift (f a)
+  dragAnswer := ops.dragAnswer.map fun f a => lift (f a)
+  fullScreen := ops.fullScreen.map fun f a => lift (f a)
+  ime := ops.ime.map fun f a => lift (f a)
+
+private def layers (ops : Surfaces.Ops (EStateM Error ω)) :
+    Surfaces.Ops (EStateM Error (ω × Option Attempt)) where
+  inUse := lift ops.inUse
+  create n x y := lift (ops.create n x y)
+  write n y b := lift (ops.write n y b)
+  assign n := lift (ops.assign n)
+  clear := lift ops.clear
+
+private theorem lift_bind {β : Type} (a : EStateM Error ω α) (k : α → EStateM Error ω β) :
+    lift (a >>= k) = (lift a >>= fun x => lift (k x)) := by
+  funext w
+  simp only [lift,bind,EStateM.bind]
+  cases a w.1 <;> rfl
+
+private theorem lift_pure (a : α) : lift (pure a : EStateM Error ω α) = pure a := rfl
+
+private theorem lift_if (p : Prop) [Decidable p] (a b : EStateM Error ω α) :
+    lift (if p then a else b) = if p then lift a else lift b := by split <;> rfl
+
+open Surfaces in
+private theorem lift_upload (ops : Surfaces.Ops (EStateM Error ω)) (slot s areas) :
+    lift (upload ops slot s areas) = upload (layers ops) slot s areas := by
+  induction areas with
+  | nil => rfl
+  | cons _ _ ih => simp only [upload,lift_bind,lift_if,lift_pure,ih,layers]
+
+private theorem bind_eq {β : Type} {a b : EStateM Error ω α} {k l : α → EStateM Error ω β}
+    (eq : a = b) (next : ∀ x, k x = l x) : (a >>= k) = (b >>= l) := by rw [eq,funext next]
+
+open Surfaces in
+private theorem lift_reserve (ops : Surfaces.Ops (EStateM Error ω)) (p) :
+    lift (reserve ops p) = reserve (layers ops) p := by
+  simp only [reserve,lift_bind,lift_if,lift_pure,layers]
+  split <;> refine bind_eq rfl ?_ <;> intro busy <;> split <;> simp only [lift_bind,lift_if,lift_pure]
+
+
+open Surfaces in
+private theorem lift_present (ops : Surfaces.Ops (EStateM Error ω))
+    (image : UInt32 → UInt32 → ByteArray → EStateM Error ω Unit) (p s d) :
+    lift (present lim ops image p s d) =
+      present lim (layers ops) (fun x y b => lift (image x y b)) p s d := by
+  have resize_ok : lift (resize ops p s.w s.h) = resize (layers ops) p s.w s.h := by
+    simp only [resize,lift_if,lift_bind,lift_pure,layers]
+  simp only [present,lift_bind,resize_ok,lift_reserve]
+  refine bind_eq rfl ?_
+  intro pool
+  refine bind_eq rfl ?_
+  intro result
+  split <;> simp only [lift_bind,lift_if,lift_upload,lift_pure,layers]
+
+private theorem lift_show (ops : Ops (EStateM Error ω) μ ε ρ τ)
+    (surfaces : Option (Surfaces.Ops (EStateM Error ω))) (f p) :
+    lift (show' (lim := lim) ops surfaces f p) = show' (lim := lim) (auxiliary ops) (surfaces.map layers) f p := by
+  cases surfaces <;> simp only [show',Option.map]
+  all_goals repeat' split
+  all_goals simp only [lift_bind,lift_pure,lift_present,auxiliary]
+
+private theorem lift_on (next : EStateM Error ω (Option ByteArray)) (held count) :
+    lift (readOn lim next held count) = readOn lim (lift next) held count := by
+  induction count generalizing held with
+  | zero => rfl
+  | succ _ ih =>
+    simp only [readOn,lift_bind]
+    refine bind_eq rfl ?_
+    intro answer
+    cases answer
+    · rfl
+    rename_i b
+    dsimp only
+    cases held.add? lim b <;> first | exact ih _ | rfl
+
+private theorem lift_read (s : State σ μ ε ρ τ lim) (ops : Ops (EStateM Error ω) μ ε ρ τ) (ms) :
+    lift (s.read ops ms) = s.read (auxiliary ops) ms := by
+  cases eq : s.ahead <;> simp only [State.read,eq,lift_bind,lift_pure,auxiliary]
+  all_goals refine bind_eq rfl ?_
+  all_goals intro answer; cases answer <;> first | rfl | simp only [lift_if,lift_bind,lift_on,lift_pure]
+
+
+private theorem lift_wait (s : State σ μ ε ρ τ lim) (ops : Ops (EStateM Error ω) μ ε ρ τ) (ms resume) :
+    lift (s.wait ops ms resume) = s.wait (auxiliary ops) ms resume := by
+  have same : (liftJobs ops.jobs).arrived.isSome = ops.jobs.arrived.isSome := by simp [liftJobs]
+  simp only [State.wait,lift_bind,lift_pure,lift_read,auxiliary,same]
+
+def Driver.observe (d : Driver ω μ ε ρ τ) : Driver (ω × Option Attempt) μ ε ρ τ where
+  ops := auxiliary d.ops
+  service := d.service.map fun f req => lift (f req)
+  transfer := d.transfer.map fun f req cap w => attach (some ⟨req,cap⟩) (f req cap w.1)
+  accessibility := d.accessibility.map fun f rev rows => lift (f rev rows)
+  surfaces := d.surfaces.map layers
+
+def Driver.perform (d : Driver ω μ ε ρ τ) (s : State σ μ ε ρ τ lim) :=
+  Loop.perform d.ops s d.service d.transfer d.accessibility d.surfaces
+
+def selected : Action μ ε ρ τ α → Option Attempt
+  | .transfer request budget _ => some ⟨request,budget⟩
+  | .files serial budget _ | .opened serial budget _ => some ⟨.files serial,budget⟩
+  | _ => none
+
+def Driver.expected (d : Driver ω μ ε ρ τ) (s : State σ μ ε ρ τ lim) (w : ω) : Option Attempt :=
+  match d.ops.now w with
+  | .error .. => none
+  | .ok time _ => match s.plan time with
+    | .ok action => d.transfer.bind fun _ => selected action
+    | .error .. => none
+
+/-- The instrumented turn agrees exactly with the uninstrumented one,
+including the returned world on exceptions. -/
+theorem Driver.perform_observe (d : Driver ω μ ε ρ τ) (s : State σ μ ε ρ τ lim) (w : ω) :
+    d.observe.perform s (w,none) = attach (d.expected s w) (d.perform s w) := by
+  have now : (auxiliary d.ops).now (w,none) = attach none (d.ops.now w) := rfl
+  simp only [Driver.perform,Loop.perform,performWith,Driver.expected,Driver.observe,bind,EStateM.bind,now]
+  cases h : d.ops.now w with
+  | error => rfl
+  | ok t u =>
+    simp only [attach]
+    cases chosen : s.plan t with
+    | error => rfl
+    | ok action =>
+      cases action <;> simp only [EStateM.bind,pure,EStateM.pure,selected]
+      case transfer req cap resume =>
+        cases d.transfer with
+        | none => rfl
+        | some f =>
+          simp only [Option.map,Option.bind,EStateM.bind]
+          cases f req cap u <;> rfl
+      case files serial cap resume | opened serial cap resume =>
+        cases d.transfer with
+        | none => rfl
+        | some f =>
+          simp only [Option.map,Option.bind,EStateM.bind]
+          cases f (.files serial) cap u <;> rfl
+      all_goals rw [show (d.transfer.bind fun _ => (none : Option Attempt)) = none by cases d.transfer <;> rfl]
+      case poll ms resume =>
+        rw [← lift_wait]
+        simp only [lift]
+        cases s.wait d.ops ms resume u <;> rfl
+      case present f resume =>
+        rw [← lift_show]
+        simp only [lift,auxiliary]
+        cases show' (lim := lim) d.ops d.surfaces f s.surfaces u with
+        | error => rfl
+        | ok _ v => simp only [attach]; cases d.ops.now v <;> rfl
+      all_goals try simp only [auxiliary,lift]
+      case job work =>
+        rw [jobs_lift]
+        cases Jobs.perform d.ops.jobs work u <;> rfl
+      case openWindow x y title _ => cases d.ops.openWindow x y title u <;> rfl
+      case configure settings _ => cases d.ops.configure (s.bounds settings) u <;> rfl
+      case readback f _ => cases d.ops.readback f.width f.height f.pixels.size.toUInt32 u <;> rfl
+      case service req _ =>
+        cases d.service with
+        | none => rfl
+        | some send => simp only [Option.map,EStateM.bind,lift]; cases send req u <;> rfl
+      case accessibility publication _ =>
+        cases d.accessibility with
+        | none => rfl
+        | some f => simp only [Option.map,EStateM.bind,lift]; cases f publication.revision publication.rows u <;> rfl
+      case pointer a _ =>
+        cases d.ops.pointer with
+        | none => rfl
+        | some f => simp only [Option.map,EStateM.bind,lift]; cases f a u <;> rfl
+      case dragAnswer a _ =>
+        cases d.ops.dragAnswer with
+        | none => rfl
+        | some f => simp only [Option.map,EStateM.bind,lift]; cases f a u <;> rfl
+      case fullScreen a _ =>
+        cases d.ops.fullScreen with
+        | none => rfl
+        | some f => simp only [Option.map,EStateM.bind,lift]; cases f a u <;> rfl
+      case ime a _ =>
+        cases d.ops.ime with
+        | none => rfl
+        | some f => simp only [Option.map,EStateM.bind,lift]; cases f a u <;> rfl
+      all_goals rfl
+
+end Observation
+
+
+def PanelReply (pending : Panels.State lim) (queued : List μ) (notify : Panels.Completion → μ)
+    (bytes : ByteArray) (n : State σ μ ε ρ τ lim) : Prop :=
+  (n.dialogs = pending ∧ n.queued = queued) ∨
+  ∃ d answer reply, pending.pending = some d ∧
+    Transfer.decode lim bytes = .ok reply ∧ reply.op = .panel d.mode ∧ reply.serial = pending.serial ∧
+    pending.receive bytes = .ok (n.dialogs,some answer) ∧
+    n.queued = queued ++ [notify answer] ∧ n.dialogs.pending = none ∧ n.dialogs.serial = pending.serial
+
+private theorem receive_matching {pending next : Panels.State lim} {bytes answer}
+    (ok : pending.receive bytes = .ok (next,some answer)) :
+    ∃ d reply, pending.pending = some d ∧
+      Transfer.decode lim bytes = .ok reply ∧ reply.op = .panel d.mode ∧ reply.serial = pending.serial ∧
+      next.pending = none ∧ next.serial = pending.serial := by
+  simp only [Panels.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | (cases ok; done) | split at ok
+  all_goals
+    cases ok
+    refine ⟨_,_,by assumption,by assumption,?_,?_,rfl,rfl⟩ <;> simp_all
+
+private theorem panel_reply {bytes notify} (h : s.panelResult notify bytes = .ok n) :
+    PanelReply s.dialogs s.queued notify bytes n := by
+  simp only [State.panelResult,bind,Except.bind,pure,Except.pure] at h
+  repeat' first | contradiction | split at h
+  all_goals first | (cases h; exact .inl ⟨rfl,rfl⟩) | skip
+  rename_i panels received _ answer found
+  obtain ⟨panels,result⟩ := panels
+  dsimp only at found
+  subst result
+  obtain ⟨_,_,waiting,read,mode,serial,clear,same⟩ := receive_matching received
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · contradiction
+  cases h
+  exact .inr ⟨_,_,_,waiting,read,mode,serial,received,rfl,clear,same⟩
+
+def CheckedCall (s : State σ μ ε ρ τ lim) (req : Service.TransferCall) (cap : UInt32)
+    (resume : ByteArray → Result (State σ μ ε ρ τ lim)) : Prop :=
+  cap = req.budget lim ∧
+  (∀ bytes, cap.toNat < bytes.size → resume bytes = .error (.protocol "AppKit" "oversized transfer reply")) ∧
+  match req with
+  | .submit _ => True
+  | .files _ => False
+  | .pollPanel serial => serial = s.dialogs.serial ∧ s.dialogs.pending.isSome ∧
+      ∃ notify, ∀ bytes n, resume bytes = .ok n → PanelReply s.dialogs s.queued notify bytes n
+  | .revoke packet =>
+      ∃ d, s.dialogs.pending = some d ∧ packet = Transfer.revoke (.panel d.mode) s.dialogs.serial ∧
+        ∀ bytes n, resume bytes = .ok n →
+          n.dialogs.pending = none ∧ n.dialogs.serial = s.dialogs.serial ∧ n.queued = []
+
+private theorem checked_issue {req : Service.TransferCall} {other : State σ μ ε ρ τ lim}
+    (h : s.issue b receipt = .ok (.transfer req cap resume)) : CheckedCall other req cap resume := by
+  simp only [State.issue,State.refuse,call,bind,Except.bind,pure,Except.pure] at h
+  repeat' first | contradiction | (cases h; done) | split at h
+  all_goals cases h; exact ⟨rfl,fun _ big => ite_eq_left big,trivial⟩
+
+private theorem checked_ready {req : Service.TransferCall} {out : Output μ ε}
+    (h : s.ready b out = .ok (.transfer req cap resume)) : CheckedCall s req cap resume := by
+  simp only [State.ready,call,bind,Except.bind,pure,Except.pure] at h
+  repeat' first | contradiction | (cases h; done) | split at h
+  all_goals first
+    | (rename_i notice _; cases notice <;> simp only [State.attend] at h
+       all_goals first | (cases h; done) | (split at h <;> cases h))
+    | (cases h
+       rename_i notify _
+       refine ⟨rfl,fun _ big => ite_eq_left big,rfl,?_,notify,?_⟩
+       · unfold State.dialogs; simp_all
+       intro bytes n ok
+       dsimp only at ok
+       split at ok
+       · contradiction
+       exact panel_reply (s := {s with panelProbed := true}) ok)
+
+private theorem checked_running {req : Service.TransferCall} {out : Output μ ε}
+    (h : s.running b out = .ok (.transfer req cap resume)) : CheckedCall s req cap resume := by
+  simp only [State.running,call,bind,Except.bind,pure,Except.pure] at h
+  repeat' first
+    | contradiction
+    | (cases h; done)
+    | exact checked_ready h
+    | exact checked_issue h
+    | split at h
+  cases h
+  refine ⟨rfl,fun bytes big => ite_eq_left big,?_⟩
+  unfold State.dialogs
+  cases pending : s.panels.pending <;> simp [Panels.State.cancel,pending] at *
+  all_goals
+    rename_i matched
+    refine ⟨matched.1.symm,?_⟩
+    intro bytes n ok
+    split at ok
+    · contradiction
+    cases ok
+    exact ⟨rfl,rfl,rfl⟩
+
+theorem State.plan_checked {req : Service.TransferCall}
+    (h : s.plan sample = .ok (.transfer req cap resume)) :
+    CheckedCall s req cap resume := by
+  replace h := s.plan_only sample h rfl
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  · cases h
+  · cases h
+  · exact checked_running (s := {s with now := s.time sample}) h
+
+/-- An immediate panel reply either leaves this exact dialog pending or
+settles its serial. Both cases use the same handler as later polls. -/
+theorem State.TransferTurn.panel_response {token : UserActivation} {d : DialogRequest}
+    (turn : s.TransferTurn sample b receipt tail)
+    (request : receipt.request = .privileged token (.openDialog d))
+    (plan : s.plan sample = .ok (.transfer (.submit packet) cap resume)) :
+    ∃ clock pending notify, b.services.panel = some notify ∧ b.transferClock (s.time sample) = .ok clock ∧
+      s.dialogs.dispatch clock receipt = .ok (pending,packet) ∧
+      ∀ bytes n, resume bytes = .ok n → PanelReply pending s.queued notify bytes n := by
+  obtain ⟨_,_,_,_,_,panels,time⟩ := turn.head
+  have messages : tail.queued = s.queued := by rw [turn.2.2.1]; rfl
+  rw [turn.selected] at plan
+  rw [← panels,← time,← messages]
+  simp only [dispatchTransfer,issue,request,refuse,call,bind,Except.bind,pure,Except.pure] at plan
+  repeat' first | contradiction | (cases plan; done) | split at plan
+  cases plan
+  refine ⟨_,_,_,by assumption,by assumption,by assumption,?_⟩
+  intro bytes n ok
+  dsimp only at ok
+  split at ok
+  · contradiction
+  exact panel_reply (s := {tail with panels := _,panelProbed := true}) ok
+
 end LeanGtk.Mac.Loop
