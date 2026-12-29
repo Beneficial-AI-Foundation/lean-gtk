@@ -6261,4 +6261,214 @@ theorem State.StartupConsistent.other_event {s t : State lim} {root log r msg ev
   obtain ⟨started,step⟩ := handle_event keyed event ok live
   exact (valid.interleaved keyed started).imp_left fun h => step.consistent h live
 
+
+/-! ## Unrelated answers (review/PLAN.md §8a) -/
+
+private theorem append_dispatch {s t : State lim} {jobs}
+    (ok : s.add jobs = .ok t)
+    (neutral : ∀ j ∈ jobs, discoveryJob j = false ∧ linkJob j = none) :
+    dispatchView t = dispatchView s := by
+  have off : jobs.filter discoveryJob = [] := List.filter_eq_nil_iff.mpr
+    fun j mem => by simp [(neutral j mem).1]
+  have none : jobs.filterMap linkJob = [] := List.filterMap_eq_nil_iff.mpr
+    fun j mem => (neutral j mem).2
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  simp [dispatchView,startupQueues,State.queuedLinks,List.filterMap_append,List.filter_append,
+    off,none]
+
+private theorem release_dispatch {s t : State lim} {w} (ok : s.release w = .ok t) :
+    dispatchView t = dispatchView s := by
+  simp only [State.release,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i u added
+  cases ok
+  change dispatchView u = _
+  refine (append_dispatch added ?_).trans ?_
+  · intro j mem
+    rcases List.mem_append.mp mem with left | right
+    · rcases List.mem_append.mp left with detach | pace
+      · unfold detaching at detach
+        split at detach
+        · contradiction
+        obtain ⟨_,_,rfl⟩ := List.mem_map.mp detach
+        exact ⟨rfl,rfl⟩
+      unfold unpace at pace
+      split at pace
+      · contradiction
+      cases List.mem_singleton.mp pace
+      exact ⟨rfl,rfl⟩
+    simp only [List.mem_cons,List.not_mem_nil,or_false] at right
+    rcases right with rfl | rfl | rfl <;> exact ⟨rfl,rfl⟩
+  · let c := (s.selections.revoke s.client w.window).2
+    have first : dispatchView {s with client := c} = dispatchView s := by
+      simp only [c,SelectionWire.State.revoke]
+      repeat' split
+      all_goals rfl
+    change dispatchView {s with client :=
+      (if c.xdnd.window? == some w.window then c.cancelXdnd else c)} = _
+    split <;> exact first
+
+private theorem cleanup_dispatch {s t : State lim} (ok : s.cleanup = .ok t) :
+    dispatchView t = dispatchView s := by
+  unfold State.cleanup at ok
+  split at ok
+  · cases ok; rfl
+  split at ok
+  · exact release_dispatch ok
+  apply append_dispatch ok
+  intro j mem
+  rcases List.mem_append.mp mem with free | last
+  · obtain ⟨_,_,rfl⟩ := List.mem_map.mp free
+    exact ⟨rfl,rfl⟩
+  cases List.mem_singleton.mp last
+  exact ⟨rfl,rfl⟩
+
+
+private theorem add_version {s t : State lim} {job}
+    (ok : s.add [job] = .ok t) (early : earlyJob job)
+    (skip : discoveryJob job = false) (none : linkJob job = Option.none) : Handled s t := by
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  refine Handled.fixed rfl rfl rfl rfl ?_ ?_
+  · simp [startupQueues,State.queuedLinks,List.filterMap_append,List.filter_append,skip,none]
+  rintro ⟨a,b,c,d,e,jobs,ts⟩
+  refine ⟨a,b,c,d,e,?_,ts⟩
+  intro j mem
+  rcases List.mem_append.mp mem with old | new
+  · exact jobs j old
+  rwa [List.mem_singleton.mp new]
+
+private theorem answer_handled {s u t : State lim} {ticket data}
+    (prior : Handled s u) (ok : u.answer ticket data = .ok t)
+    (off : discoveryTicket ticket = false) (none : link ticket = Option.none)
+    (early : s.discovering → earlyTicket ticket) : Handled s t := by
+  cases ticket <;> try contradiction
+  case xkb => exact prior.then_late (fun h => Bool.noConfusion (early h)) (settle_dispatch ok)
+  case retire =>
+    simp only [State.answer] at ok
+    have same := cleanup_dispatch ok
+    exact prior.then_late (fun h => Bool.noConfusion (early h)) same
+  case origin =>
+    apply prior.then_late (fun h => Bool.noConfusion (early h))
+    simp only [State.answer,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals try cases ok; rfl
+    have same := locate_view ok
+    simp only [monitorView,Prod.mk.injEq] at same
+    rw [dispatchView,client_eq (locate_channels ok),same.1,same.2.1,same.2.2.1,locate_queues ok]
+    rfl
+  case modifiers =>
+    apply prior.then_late (fun h => Bool.noConfusion (early h))
+    simp only [State.answer,State.install,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals try cases ok; rfl
+    obtain ⟨client,data,phase,tickets,jobs⟩ := reload_jobs ok
+    simp only [dispatchView,startupQueues,client,data,phase,tickets,jobs,reload_links ok]
+    rfl
+  case finish =>
+    simp only [State.answer,pure,Except.pure] at ok
+    cases ok
+    exact ⟨⟨⟨prior.metadata,prior.jobs,prior.tickets,prior.data,prior.phase⟩,prior.queued,
+      prior.links,prior.subset,fun h => False.elim (Bool.noConfusion (early h))⟩,
+      prior.choice,prior.seq,by simp [Client.State.WatchIdle,Client.State.close]⟩
+  all_goals
+    simp only [State.answer,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals first
+      | exact prior.trans (add_version ok rfl rfl rfl)
+      | cases ok; exact prior.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+      | cases ok; exact prior.then_late (fun h => Bool.noConfusion (early h)) rfl
+
+
+private theorem response_handled {s t : State lim} {d : Sequence.Delivery}
+    (unique : (s.tickets.map Prod.fst).Nodup)
+    (skip : ¬ s.scaleRequest d.state.acknowledged)
+    (ok : s.response d = .ok t) : Handled s t := by
+  simp only [State.response] at ok
+  split at ok
+  · have absent : s.monitorTicket? d.state.acknowledged = none := by
+      cases h : s.monitorTicket? d.state.acknowledged with
+      | none => rfl
+      | some stale => exact False.elim (skip (.inr (.inr (.inr ⟨stale,h⟩))))
+    simp [State.snapshot,absent] at ok
+  split at ok
+  case h_2 => cases ok; exact .refl _
+  rename_i ticket hit
+  split at ok <;> try contradiction
+  have neutral : discoveryTicket ticket = false ∧ link ticket = none := by
+    cases ticket <;> try exact ⟨rfl,rfl⟩
+    case monitors => contradiction
+    all_goals
+      apply False.elim
+      apply skip
+      simp [State.scaleRequest,State.atomsPending,State.scalePending,State.discoveryPending,hit]
+  have prior := handled_filter s (fun x => x.1 != d.state.acknowledged) (by
+    rintro ⟨n,k⟩ mem removed
+    simp only [bne_eq_false_iff_eq] at removed
+    subst n
+    have eq := ticket_lookup unique mem
+    rw [hit] at eq
+    cases eq
+    exact neutral)
+  apply answer_handled prior ok neutral.1 neutral.2
+  intro early
+  obtain ⟨pre,post,items,_⟩ := List.lookup_eq_some_iff.mp hit
+  exact early.2.2.2.2.2.2 (d.state.acknowledged,ticket) (by simp [items])
+
+
+private theorem answer_replay {s u v t : State lim} {r next d events}
+    (path : s.ReplyPath u v t r next d events)
+    (unique : (s.tickets.map Prod.fst).Nodup)
+    (skip : ¬ s.scaleRequest d.state.acknowledged) : Handled u t := by
+  have no : ¬ u.scaleRequest d.state.acknowledged := by
+    simpa only [State.scaleRequest,State.atomsPending,State.scalePending,State.discoveryPending,
+      State.monitorTicket?,path.answered.2.1,path.phase] using skip
+  exact (response_handled (by rw [path.answered.2.1]; exact unique) no path.answered.2.2).trans
+    (resume_handled path.replayed)
+
+/-- An unrelated answer may even finish shutdown and clear the watch.
+The answer and deferred replay still preserve the client's new sequence
+state, the selected screen, and every monitor field. -/
+theorem State.ReplyPath.other_answer {s u v t : State lim} {r next d events root log}
+    (path : s.ReplyPath u v t r next d events) (valid : s.StartupConsistent root log)
+    (skip : ¬ s.scaleRequest d.state.acknowledged) :
+    t.client.seq = d.state ∧ t.client.choice = s.client.choice ∧
+    t.client.monitors = u.client.monitors ∧ t.monitorRead = s.monitorRead ∧
+    t.monitors = s.monitors ∧ (s.client.WatchIdle → t.client.WatchIdle) := by
+  have h := answer_replay path valid.1.2.2.2.2.1 skip
+  refine ⟨h.seq.trans path.seq,h.choice.trans path.choice,h.metadata,h.phase.trans path.phase,
+    h.data.trans path.snapshot,?_⟩
+  apply Function.comp h.watch
+  unfold Client.State.WatchIdle
+  rw [path.watch]; exact id
+
+/-- An ordinary reply on the live session can only change discovery
+history at a startup or monitor ticket. The delivery and the intermediate
+states are recovered from the actual batch result. -/
+theorem State.StartupConsistent.other_answer {s t : State lim} {r next events root log}
+    {d : Sequence.Delivery} {x : Reply}
+    (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t (.response d) events next))
+    (reply : d.response = .reply x) (live : t.client.closed = false)
+    (skip : ¬ s.scaleRequest d.state.acknowledged) : t.StartupConsistent root log := by
+  obtain ⟨u,v,path⟩ := State.reply_path ok reply
+  obtain ⟨c,raw,keyed,single,metadata,big⟩ := path.keyed
+  obtain ⟨read,open_,settings,seq,choice,actual,decoded,monitors,cap⟩ :=
+    Client.State.keyed_reply keyed reply
+  rw [single] at decoded
+  cases decoded
+  rcases valid.interleaved keyed open_ with ready | ⟨other,same,hit⟩
+  · have first : Handled {s with client := c} u := by
+      refine peer_handled ?_ path.answered.1 path.answered.2.1 path.phase path.snapshot
+        path.discovered path.closing path.refresh (path.slots.trans ·)
+      simp only [connection,path.live,open_,path.watch,settings,path.seq,seq,path.choice,
+        choice,metadata,monitors,big,cap]
+    exact (first.trans (answer_replay path valid.1.2.2.2.2.1 skip)).consistent ready live
+  rw [read] at same
+  cases same
+  exact False.elim (skip hit)
+
 end LeanGtk.X11.MultiSession
