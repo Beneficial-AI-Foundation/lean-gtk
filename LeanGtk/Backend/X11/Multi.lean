@@ -6091,4 +6091,221 @@ theorem step_error {i : Input μ ρ} :
       simp [loop,done,bind,Except.bind]
 
 end Iteration
+
+/-! ## Connection effects of a production display read (review/PLAN.md §8a) -/
+
+def State.incoming (s : State σ μ ε ρ lim) : Reader := s.reader
+
+def State.halted (s : State σ μ ε ρ lim) : Bool := s.stopped
+
+def State.inspecting (s : State σ μ ε ρ lim) : Bool := s.inspect
+
+/-- The actual choices applied on completing setup, before the driver
+stores the connection and processes any remaining input. -/
+def State.linked (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) : MultiSession.State lim :=
+  let w := if s.shared then wire.allowSharing else wire
+  let w := if s.vsync.isSome then w.allowPacing else w
+  (w.selectionTick s.now).xdndTick s.now
+
+theorem State.linked_choices (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) :
+    ∃ shared : Bool, s.linked wire =
+      (let w := if shared then wire.allowSharing else wire
+       let w := if s.vsync.isSome then w.allowPacing else w
+       (w.selectionTick s.now).xdndTick s.now) := ⟨s.shared,rfl⟩
+
+namespace Admission
+
+variable {s t : State σ μ ε ρ lim} {wire : MultiSession.State lim} {rest : Reader}
+
+/-- An exhausted reader is replaced by an empty buffer. Otherwise the
+decoder's actual tail, including its bounds and position, survives. -/
+structure Stored (s t : State σ μ ε ρ lim) (wire : MultiSession.State lim) (rest : Reader) : Prop where
+  session : t.session = some wire
+  reader : t.incoming = if rest.atEnd then Reader.ofBytes .empty "X11" else rest
+  inspect : t.inspecting = !rest.atEnd
+  halted : t.halted = s.halted
+
+theorem Stored.remaining (h : Stored s t wire rest) : t.buffered = rest.remaining := by
+  change t.incoming.remaining = _
+  rw [h.reader]
+  split
+  · rename_i done
+    simp [Reader.atEnd] at done
+    exact (Nat.sub_eq_zero_of_le done).symm
+  · rfl
+
+private theorem stored_heard (s : State σ μ ε ρ lim) (wire msg rest answer) :
+    Stored s (heard s wire msg rest answer) wire rest := by
+  cases answer
+  · exact ⟨rfl,rfl,rfl,rfl⟩
+  simp only [heard,State.hear,State.relink]
+  repeat' split
+  all_goals exact ⟨rfl,rfl,rfl,rfl⟩
+
+private theorem Stored.append (h : Stored s t wire rest) (xs) :
+    Stored s (appended t xs) wire rest := by
+  unfold appended
+  split <;> exact ⟨h.session,h.reader,h.inspect,h.halted⟩
+
+private theorem Stored.preferences (h : Stored s t wire rest) (old) :
+    Stored s (Admission.preferences s t old wire) wire rest := by
+  unfold Admission.preferences refreshed
+  repeat' split
+  all_goals first | exact h | exact h.append _
+
+/-- A stop retains a closed connection record. It discards the reader,
+clears the slot, and disables display input even while runtime shutdown
+work remains. No live session invariant is asserted on that record. -/
+structure Discarded (t : State σ μ ε ρ lim) (wire : MultiSession.State lim) : Prop where
+  session : t.session = some {wire with client := wire.client.close,drops := {},selections := wire.selections.disconnect}
+  halted : t.halted = true
+  reader : t.incoming = Reader.ofBytes .empty "X11"
+  inspect : t.inspecting = false
+  slot : t.awaiting = false
+  retired : t.inputRetired = true
+
+theorem stopped_wire {lost} (h : Installation.Stopped s lost t) (session : s.session = some wire) :
+    Discarded t wire := by
+  unfold Installation.Stopped at h
+  subst t
+  exact ⟨by simp only [State.stop,session,Option.map],rfl,rfl,rfl,rfl,rfl⟩
+
+theorem Discarded.closed (h : Discarded t wire) :
+    ∃ u, t.session = some u ∧ u.client.closed = true ∧
+      ∀ root log, ¬ u.MonitorConsistent root log := by
+  refine ⟨_,h.session,rfl,?_⟩
+  intro _ _ valid
+  exact Bool.noConfusion (show true = false from valid.2.1)
+
+theorem Discarded.no_input (h : Discarded t wire) (bytes : ByteArray) :
+    ∀ next, ¬ Admitted t (.display bytes) next := by
+  have stop : t.stopped = true := h.halted
+  simp [Admitted,State.accept,stop,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+
+
+
+/-- The need branch only clears inspection, and only for a strictly
+positive demand that still fits beside the retained bytes. -/
+structure Waiting (s t : State σ μ ε ρ lim) (n : Nat) : Prop where
+  positive : 0 < n
+  room : s.buffered + n ≤ lim.displayReply
+  session : t.session = s.session
+  reader : t.incoming = s.incoming
+  inspect : t.inspecting = false
+  halted : t.halted = s.halted
+  exactState : t = {s with inspect := false}
+
+private theorem waited {n} (h : s.need n = .ok t) : Waiting s t n := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i positive
+  split at h <;> try contradiction
+  rename_i room
+  cases h
+  refine ⟨by simp only [beq_iff_eq] at positive; omega,?_,rfl,rfl,rfl,rfl,rfl⟩
+  exact (Limits.check_eq_ok_iff _ _ _).mp room
+
+/-- Observable inversion of the four successful branches of the actual
+reader. A demand has a concrete source in setup or the packet receiver.
+On a terminal packet the decoded connection is stopped after the read. -/
+inductive Link (s t : State σ μ ε ρ lim) : Bool → Prop where
+  | more {n} (wait : Waiting s t n)
+      (source : (s.session = none ∧ MultiSession.connect lim s.cfg.startup s.incoming = .ok (.need n)) ∨
+        ∃ old answer, s.session = some old ∧ s.receivePointed old s.incoming = .ok (.need n,answer)) :
+      Link s t false
+  | connected {raw rest} (absent : s.session = none)
+      (setup : MultiSession.connect lim s.cfg.startup s.incoming = .ok (.ready raw rest))
+      (stored : Stored s t (s.linked raw) rest) : Link s t false
+  | events {old wire msg events rest answer} (session : s.session = some old)
+      (packet : s.receivePointed old s.incoming = .ok (.ready wire msg events rest,answer))
+      (live : wire.client.closed = false) (stored : Stored s t wire rest) : Link s t false
+  | terminal {old wire msg events rest answer} (session : s.session = some old)
+      (packet : s.receivePointed old s.incoming = .ok (.ready wire msg events rest,answer))
+      (closed : wire.client.closed = true) (safe : old.critical = false)
+      (discarded : Discarded t wire) : Link s t true
+
+theorem Read.link {stopped} (read : Read s t stopped) : Link s t stopped := by
+  cases read with
+  | more ok source => exact .more (waited ok) source
+  | connected absent setup => exact .connected absent setup ⟨rfl,rfl,rfl,rfl⟩
+  | events session packet live =>
+    exact .events session packet live (((stored_heard ..).append _).preferences _)
+  | terminal session packet closed safe stop =>
+    exact .terminal session packet closed safe (stopped_wire stop (stored_heard ..).session)
+
+
+
+/-- A packet or speculative lookahead cannot be scheduled after stop.
+The other input-only actions leave the reader and session intact. -/
+theorem Deferred.link {stopped} (path : Deferred s t stopped) :
+    (stopped = false ∧ t.session = s.session ∧ t.incoming = s.incoming ∧ t.halted = s.halted) ∨
+    (s.halted = false ∧ Read s t stopped ∧ Link s t stopped) := by
+  cases path with
+  | wait | pump => exact .inl ⟨rfl,rfl,rfl,rfl⟩
+  | filter _ _ path =>
+    obtain ⟨_,_,_,_,_,update⟩ := path
+    repeat' split at update
+    all_goals cases update; exact .inl ⟨rfl,rfl,rfl,rfl⟩
+  | packet kind _ read =>
+    refine .inr ⟨?_,read,read.link⟩
+    cases halted : s.stopped
+    · exact halted
+    simp only [State.work,halted,↓reduceIte,Id.run,pure] at kind
+    split at kind <;> simp at kind
+
+/-- Before setup or between packet reads a display admission appends
+only to the actual retained reader. -/
+theorem display_link {bytes} (ok : Admitted s (.display bytes) t) :
+    s.halted = false ∧ t.session = s.session ∧ t.halted = false ∧
+      (if bytes.isEmpty then t = s else
+        Client.append lim s.incoming bytes = .ok t.incoming ∧ t.inspecting = true) := by
+  simp only [Admitted,State.accept,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i live
+  have running := Bool.eq_false_iff.mpr live
+  split at ok
+  · rename_i empty
+    cases ok
+    exact ⟨running,rfl,running,by rw [ite_eq_left empty]⟩
+  rename_i full
+  split at ok <;> try contradiction
+  rename_i added
+  cases ok
+  rw [ite_eq_right full]
+  exact ⟨running,rfl,running,added,rfl⟩
+
+end Admission
+
+namespace Admission
+
+/-- An error of the production reader, before any possible runtime
+fallback from lookahead. The relational postcondition Read alone does
+not require that an error reply passed the terminal packet check. -/
+def ReadError (s : State σ μ ε ρ lim) : Prop := ∃ e, s.read = .error e
+
+variable {s : State σ μ ε ρ lim} {old wire : MultiSession.State lim}
+
+theorem receive_error {err} (session : s.session = some old)
+    (bad : s.receivePointed old s.incoming = .error err) : ReadError s := by
+  unfold State.incoming at bad
+  exact ⟨err,by simp [State.read,session,bad,bind,Except.bind]⟩
+
+theorem terminal_error {d : Sequence.Delivery} {events rest answer err}
+    (session : s.session = some old)
+    (packet : s.receivePointed old s.incoming = .ok (.ready wire (.response d) events rest,answer))
+    (closed : wire.client.closed = true) (failed : d.response = .error err) : ReadError s := by
+  unfold State.incoming at packet
+  cases critical : old.critical <;>
+    simp [ReadError,State.read,session,packet,closed,critical,failed,bind,Except.bind,throw,throwThe,
+      MonadExceptOf.throw]
+
+theorem ReadError.no_commit (bad : ReadError s) :
+    ∀ next, s.read ≠ .ok next := by
+  obtain ⟨_,failure⟩ := bad
+  rw [failure]
+  intro _ impossible
+  contradiction
+
+end Admission
+
 end LeanGtk.X11.Multi
