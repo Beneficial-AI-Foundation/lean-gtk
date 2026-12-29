@@ -550,3 +550,13 @@ adapter operations, preserving the clock sample order.
 Read and paste results still allow the no-reader branch. Establishing
 reader identity across the entire pipe lifetime remains open, as does
 review of the native driver's reference lifecycle.
+
+### Wayland receive offsets, wave 53
+
+`Session.Run.receive_source` identifies the successful read that produced
+a surviving receive offset or traces it to the starting buffer. Graceful
+finish preserves those offsets. Clearing the buffer drops them.
+`ReadDelta.installed` and `ReadDelta.reply` track attachment offsets,
+pipe keys, acknowledgements and abandonment at the scheduler. The
+remaining step is to identify the backend reader at each new attachment
+and preserve it until retirement.
