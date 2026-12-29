@@ -24,7 +24,7 @@ Each figure is the median of ten rounds. p95 is taken within each round.
 |---|---:|---:|---:|
 | S1, cold frame of a settings form, 1280×800 | 6 ms | 2.2 ms | 2.1 ms |
 | S1 at 3840×2160 | 25 ms | 4.0 ms | 4.3 ms |
-| S2, scrolling 100,000 rows, p95 | 8 ms | 0.84 ms | 0.83 ms |
+| S2, scrolling 100,000 rows of `LazyVStack` (drawings, not views), p95 | 8 ms | 0.84 ms | 0.83 ms |
 | S3, indexed picture at 3×, toolkit time | 2 ms | 0.35 ms | 0.39 ms |
 | S3, jitter p95 | 1 ms | 0.48 ms | 2.15 ms with the old wait loop (1) |
 | S4, scrolling four pages, p95 | 8 ms | 0.71 ms | 0.83 ms |

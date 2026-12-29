@@ -210,6 +210,16 @@ These contradict no statement above. All were measured in this version.
 * A field lays out its whole text again for every change. Measured once each on X11, on a quiet machine without a screen:
   a paste of 16 kB into a `TextField` took 0.3 s and one letter typed after it 0.6 s; with 64 kB 1.2 s and 2.6 s. In
   `TextEditor.editable` with 16 kB both took 0.1 s.
+* Scrolling a `ScrollView` with rows of views, or a `ListView`, lays out and draws the whole list again for every step of
+  the wheel, and steps that wait are worked off one after the other. Measured on X11 with an Intel i9-12900KF, ten steps of
+  the wheel keep the window busy for 1 to 3.4 s with 100 rows, 4.6 to 10.5 s with 300, and 16 to 34 s with 1,000. So keep
+  such lists to about 100 rows. [`LazyVStack`](api/widgets.md#lazyvstack) scrolls 100,000 rows without delay, but its rows
+  are drawings: no buttons in them, and no selection.
+* Filling or stroking a path on a `Canvas` is slow, and slower the larger the shape. Measured on the same machine, a change
+  of five bars with round corners on 210 by 100 points takes 0.7 to 1.1 s and of five plain rectangles 0.13 to 0.22 s. A
+  line of five segments across 600 by 300 points takes over 20 s, and the window stays black until its first picture is
+  made. A drawing that does not change is not drawn again. For pictures that change often use
+  [`PixelView`](api/widgets.md#pixelview).
 * A shadow under a `.transform`, or in a tree with a translucent group, is drawn by the slow path.
 * A window can have at most 2²⁰ nodes (`Limits.nodes`). More are refused with an error.
 
