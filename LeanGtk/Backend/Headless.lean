@@ -11,7 +11,7 @@ a completion. A paste into a text field stays open in the same way until `answer
 gives it the text of the clipboard. The continuation limit also makes cyclic application callbacks
 fail explicitly instead of hanging a test.
 
-Each budget is checked as in a native host (`Runtime.admit`, §4.1 S-7, review/PLAN.md §7b). One that asks for
+Each budget is checked as in a native host (`Runtime.permit`, §4.1 S-7, review/PLAN.md §7b). One that asks for
 more than the limits allow ends the round with the limit error, and the caller keeps the machine of before.
 -/
 
@@ -83,7 +83,7 @@ def observe (s : Runtime.State σ μ lim) (out : HostOutput μ ε) : Step μ ε 
 private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (first : Runtime.State σ μ lim × HostOutput μ ε) (clipboard : Option String := none)
     (ended : Bool := false) : Result (Machine σ μ ε lim) := do
-  Runtime.admit ended first.1 first.2
+  Runtime.permit ended first.1 first.2
   let mut result := first
   let mut ended := ended || first.2.exit.isSome
   let mut steps := #[observe first.1 first.2]
@@ -92,7 +92,7 @@ private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     let some event := Runtime.continuation (ρ := ρ) result.1 result.2
       | return ⟨result.1,result.2.retryCommands,steps,clipboard,ended⟩
     result := Runtime.stepWith mode p result.1 event result.2.retryCommands
-    Runtime.admit ended result.1 result.2
+    Runtime.permit ended result.1 result.2
     ended := ended || result.2.exit.isSome
     steps := steps.push (observe result.1 result.2)
     clipboard := clipboardAfter clipboard result.2.records
@@ -167,7 +167,7 @@ private def sample (m : Windows.Machine σ μ ε ρ lim) (out : Windows.Output �
 private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (initial : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (clipboard : Option String := none)
     (ended : Bool := false) : Result (Round σ μ ε ρ lim) := do
-  initial.1.admit ended initial.2
+  initial.1.permit ended initial.2
   let mut ended := ended || initial.2.exit.isSome
   let mut machine := initial.1
   let mut steps := #[sample machine initial.2]
@@ -175,7 +175,7 @@ private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   for _ in [:lim.eventQueue] do
     if !machine.busy then return ⟨machine,steps,clipboard,ended⟩
     let (next,out) := Windows.resume p machine mode
-    next.admit ended out
+    next.permit ended out
     ended := ended || out.exit.isSome
     machine := next
     steps := steps.push (sample next out)
@@ -244,7 +244,7 @@ continuation check after exactly the allowed number of iterations. -/
 def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (fuel : Nat)
     (current : Runtime.State σ μ lim × HostOutput μ ε) (steps : Array (Step μ ε))
     (clipboard : Option String) (ended : Bool) : Result (Machine σ μ ε lim) :=
-  match Runtime.admit ended current.1 current.2 with
+  match Runtime.permit ended current.1 current.2 with
   | .error e => .error e
   | .ok () => match Runtime.continuation (ρ := ρ) current.1 current.2 with
     | none => .ok ⟨current.1,current.2.retryCommands,steps,clipboard,ended || current.2.exit.isSome⟩
@@ -268,13 +268,13 @@ private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   induction xs generalizing first steps text ended with
   | nil =>
     unfold drain
-    cases Runtime.admit ended first.1 first.2 <;>
+    cases Runtime.permit ended first.1 first.2 <;>
       cases event : Runtime.continuation (ρ := ρ) first.1 first.2 <;>
       simp [List.forIn_nil,bind,Except.bind,pure,Except.pure,event,exhausted,
         throw,throwThe,MonadExceptOf.throw]
   | cons n xs ih =>
     rw [List.length_cons,drain]
-    cases asked : Runtime.admit ended first.1 first.2 with
+    cases asked : Runtime.permit ended first.1 first.2 with
     | error => rfl
     | ok =>
       simp only [List.forIn_cons]
@@ -284,7 +284,7 @@ private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
         dsimp only
         rw [← ih]
         simp only [bind,Except.bind]
-        cases Runtime.admit (ended || first.2.exit.isSome) (Runtime.stepWith mode p first.1 e first.2.retryCommands).1
+        cases Runtime.permit (ended || first.2.exit.isSome) (Runtime.stepWith mode p first.1 e first.2.retryCommands).1
           (Runtime.stepWith mode p first.1 e first.2.retryCommands).2 <;> rfl
 
 /-- The first output is already part of the transcript before draining. -/
@@ -313,7 +313,7 @@ budget are checked first. -/
 def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (fuel : Nat)
     (current : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (steps : Array (Sample μ ε))
     (clipboard : Option String) (ended : Bool) : Result (Round σ μ ε ρ lim) :=
-  match current.1.admit ended current.2 with
+  match current.1.permit ended current.2 with
   | .error e => .error e
   | .ok () =>
     if !current.1.busy then .ok ⟨current.1,steps,clipboard,ended || current.2.exit.isSome⟩
@@ -342,12 +342,12 @@ private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   induction xs generalizing first steps text ended with
   | nil =>
     unfold drain
-    cases first.1.admit ended first.2 <;> cases busy : first.1.busy <;>
+    cases first.1.permit ended first.2 <;> cases busy : first.1.busy <;>
       simp [List.forIn_nil,bind,Except.bind,pure,Except.pure,busy,exhausted,
         throw,throwThe,MonadExceptOf.throw]
   | cons n xs ih =>
     rw [List.length_cons,drain]
-    cases asked : first.1.admit ended first.2 with
+    cases asked : first.1.permit ended first.2 with
     | error => rfl
     | ok =>
       simp only [List.forIn_cons]
@@ -357,7 +357,7 @@ private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
         simp only [Bool.not_true,Bool.false_eq_true,↓reduceIte]
         rw [← ih]
         simp only [bind,Except.bind,observe]
-        cases (Windows.resume p first.1 mode).1.admit (ended || first.2.exit.isSome)
+        cases (Windows.resume p first.1 mode).1.permit (ended || first.2.exit.isSome)
           (Windows.resume p first.1 mode).2 <;> rfl
 
 theorem start_eq (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) :

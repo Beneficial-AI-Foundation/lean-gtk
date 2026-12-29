@@ -1114,26 +1114,26 @@ def _root_.LeanGtk.HostInput.lost : HostInput μ ρ → Bool
 
 /-- `allow` with the turns that no host refuses, so that no end fails for a limit: the one with the last
 output, and every turn after that or after the window is gone. -/
-def admit (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε)
+def permit (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε)
     (weight : Weight out.retryCommands := .count _) : Result Unit :=
   if out.exit.isNone && !ended then allow s out weight else .ok ()
 
 /-- When a turn is admitted. -/
-theorem admit_iff (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
-    admit ended s out w = .ok () ↔ (out.exit = none → ended = false → allow s out w = .ok ()) := by
-  unfold admit
+theorem permit_iff (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
+    permit ended s out w = .ok () ↔ (out.exit = none → ended = false → allow s out w = .ok ()) := by
+  unfold permit
   cases out.exit <;> cases ended <;> simp
 
 /-- What is admitted in a window in use fits. -/
-theorem admit_fits {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
-    (ok : admit ended s out w = .ok ()) (more : out.exit = none) (here : ended = false) :
-    Fits s out.retryCommands := allow_fits ((admit_iff ..).mp ok more here)
+theorem permit_fits {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    (ok : permit ended s out w = .ok ()) (more : out.exit = none) (here : ended = false) :
+    Fits s out.retryCommands := allow_fits ((permit_iff ..).mp ok more here)
 
 /-- A refusal is that of `allow`, in a window in use. -/
-theorem admit_error {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
-    {e : Error} (failed : admit ended s out w = .error e) :
+theorem permit_error {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    {e : Error} (failed : permit ended s out w = .error e) :
     out.exit = none ∧ ended = false ∧ allow s out w = .error e := by
-  unfold admit at failed
+  unfold permit at failed
   cases h : out.exit <;> cases ended <;> simp_all
 
 /-- Each receipt of a step is that of a command, or it is the open paste. -/

@@ -292,24 +292,24 @@ theorem Machine.allow_error {m : Machine σ μ ε ρ lim} {out : Output μ ε} {
 
 /-- `allow` with the turns that no host refuses, so that no end fails for a limit: the one with the last
 output, and every turn after that or after the connection is gone. -/
-def Machine.admit (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) : Result Unit :=
+def Machine.permit (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) : Result Unit :=
   if out.exit.isNone && !ended then m.allow out else .ok ()
 
 /-- When a turn is admitted. -/
-theorem Machine.admit_iff (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) :
-    m.admit ended out = .ok () ↔ (out.exit = none → ended = false → m.allow out = .ok ()) := by
-  unfold admit
+theorem Machine.permit_iff (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) :
+    m.permit ended out = .ok () ↔ (out.exit = none → ended = false → m.allow out = .ok ()) := by
+  unfold permit
   cases out.exit <;> cases ended <;> simp
 
 /-- What is admitted before the end fits. -/
-theorem Machine.admit_fits {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε}
-    (ok : m.admit ended out = .ok ()) (more : out.exit = none) (here : ended = false) : m.Fits :=
-  allow_fits ((m.admit_iff ..).mp ok more here)
+theorem Machine.permit_fits {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε}
+    (ok : m.permit ended out = .ok ()) (more : out.exit = none) (here : ended = false) : m.Fits :=
+  allow_fits ((m.permit_iff ..).mp ok more here)
 
 /-- A refusal is that of `allow`, before the end. -/
-theorem Machine.admit_error {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε} {e : Error}
-    (failed : m.admit ended out = .error e) : out.exit = none ∧ ended = false ∧ m.allow out = .error e := by
-  unfold admit at failed
+theorem Machine.permit_error {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε} {e : Error}
+    (failed : m.permit ended out = .error e) : out.exit = none ∧ ended = false ∧ m.allow out = .error e := by
+  unfold permit at failed
   cases h : out.exit <;> cases ended <;> simp_all
 
 /-- Continue without fresh input until this becomes false. Blocked commands

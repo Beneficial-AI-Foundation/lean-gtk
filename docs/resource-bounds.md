@@ -230,7 +230,7 @@ Expiry goes through the records of a window, as before.
 **Where it holds.** In the drivers of all four systems. X11 asks
 `Windows.Machine.allow` for all windows of a session together, and the loops of
 one window ask `Runtime.allow` (7b.native). So do the two hosts that a caller drives
-(7b.embed), through `Runtime.admit` and `Windows.Machine.admit`, which add the exemptions for the end.
+(7b.embed), through `Runtime.permit` and `Windows.Machine.permit`, which add the exemptions for the end.
 
 | | `Embed` | `Headless` | `Headless.Multi` |
 |---|---|---|---|

@@ -208,13 +208,13 @@ theorem field_pastes_bounded : Spec.field_pastes_bounded := by
   exact run.pastes
 
 private theorem permitted_iff {σ μ ε : Type} {lim : Limits} (ended : Bool) (s : Runtime.State σ μ lim)
-    (out : HostOutput μ ε) : Runtime.admit ended s out = .ok () ↔ Spec.Permitted ended s out := by
-  rw [Runtime.admit_iff,Runtime.allow_iff]
+    (out : HostOutput μ ε) : Runtime.permit ended s out = .ok () ↔ Spec.Permitted ended s out := by
+  rw [Runtime.permit_iff,Runtime.allow_iff]
   rfl
 
 private theorem refusal {σ μ ε : Type} {lim : Limits} {ended : Bool} {s : Runtime.State σ μ lim}
-    {out : HostOutput μ ε} {e : Error} (failed : Runtime.admit ended s out = .error e) :
-    Spec.LimitRefusal lim e := Runtime.allow_error (Runtime.admit_error failed).2.2
+    {out : HostOutput μ ε} {e : Error} (failed : Runtime.permit ended s out = .error e) :
+    Spec.LimitRefusal lim e := Runtime.allow_error (Runtime.permit_error failed).2.2
 
 theorem embed_step_admission : Spec.embed_step_admission := by
   intro σ μ ε ρ lim
@@ -227,7 +227,7 @@ theorem embed_step_admission : Spec.embed_step_admission := by
   · intro p cfg model commands
     dsimp only
     rw [← permitted_iff,Embed.startChecked_eq]
-    cases h : Runtime.admit false (Runtime.startOwned p cfg model commands).1
+    cases h : Runtime.permit false (Runtime.startOwned p cfg model commands).1
         (Runtime.startOwned p cfg model commands).2 with
     | error e =>
       refine ⟨by simp [Except.bind],?_⟩
@@ -259,7 +259,7 @@ theorem embed_backlog_progress : Spec.embed_backlog_progress := by
   · intro count bytes activations
     have ok := Runtime.Native.Feed.run_room .ordinary s.program s.state s.deferred (.input next)
       count bytes activations
-    exact Prod.exists.mp ((Embed.step_selected selected).mpr ((Runtime.admit_iff ..).mpr fun _ _ => ok))
+    exact Prod.exists.mp ((Embed.step_selected selected).mpr ((Runtime.permit_iff ..).mpr fun _ _ => ok))
 
 theorem headless_admission : Spec.headless_admission := by
   intro σ μ ε ρ lim p mode e
