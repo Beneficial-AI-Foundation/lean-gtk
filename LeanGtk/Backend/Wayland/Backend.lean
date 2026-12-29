@@ -2515,6 +2515,272 @@ theorem Running.pump_resume {i : HostInput μ ρ} (h : Running mode p cfg epoch 
     h.changed h.configured rfl rfl rfl rfl rfl
   exact (running.resume due ok).2
 
+
+/-! ## Clipboard service during a committed callback -/
+
+/-- The session at the entrance to the clipboard fold, after controls and
+any successful surface enqueue. -/
+def beforeServe (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε) :
+    Result (Session lim) := do
+  let installed := if out.published && s.previous.isSome then s.session.geometry else s.installed
+  let mut session := s.session.report out.pointer
+  if let some controls := s.cfg.controls then
+    if !rt.closed && !rt.closing && !s.disconnected then
+      session ← controlled controls.action session out.processed
+  if out.published then
+    let some front := rt.front | throw (bad "missing publication")
+    session ← session.enqueue installed front.surface (some (changed out.present))
+  return session
+
+private def afterServe (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (session : Session lim) : State σ μ ε ρ lim :=
+  let clips := serve s rt out.records session
+  let installed := if out.published && s.previous.isSome then s.session.geometry else s.installed
+  {s with
+    confirmation := if rt.closing || rt.closed then none else s.confirmation
+    session := clips.session,reader := clips.reader,waiting := clips.waiting
+    refused := clips.refused.toList
+    runtime := some (restored s rt out).1,commands := out.retryCommands
+    pending := retained rt s.pending,next := Runtime.continuation rt out,installed
+    previous := (restored s rt out).2
+    wake := out.wakeAt.map (s.epoch + ·),exit := out.exit}
+
+private theorem commit_split (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (host : HostOutput μ ε) :
+    commit s (rt,host) = (do
+      let u ← beforeServe s rt host
+      yieldTurn (afterServe s rt host u) #[passed host]) := by
+  simp only [commit,beforeServe,afterServe,restored,retained,bind,Except.bind,pure,Except.pure]
+  repeat' first | rfl | split
+
+/-- A successful clipboard service between the actual publication and
+the end of turn. Both the input session and final output are fixed. -/
+def Served (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (host : HostOutput μ ε)
+    (u : Session lim) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  beforeServe s rt host = .ok u ∧ yieldTurn (afterServe s rt host u) #[passed host] = .ok (t,out)
+
+/-- Reconstruct the actual clipboard service from a committed callback. -/
+theorem Committed.service {b : Budget μ ρ}
+    (made : Committed mode p cfg epoch rt last b t out) :
+    ∃ staged next host u, Running mode p cfg epoch staged rt last ∧
+      b.run mode p rt last = (next,host) ∧ Served staged next host u t out := by
+  obtain ⟨staged,prior,ok⟩ := made
+  cases eq : b.run mode p rt last with
+  | mk next host =>
+    rw [eq,commit_split] at ok
+    simp only [bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    exact ⟨_,_,_,_,prior,rfl,by assumption,ok⟩
+
+/-- Public view of the service state after processing any prefix of the
+report. The actual accumulator and its constructor remain private. -/
+structure Service (μ : Type) (lim : Limits) where
+  session : Session lim
+  reader : Option (Transfer.Reader μ lim)
+  waiting : Transfer.Waiting μ lim
+  refused : List Error
+
+private def view (c : Clips μ lim) : Service μ lim :=
+  ⟨c.session,c.reader,c.waiting,c.refused.toList⟩
+
+/-- The production service evaluated on a receipt prefix. -/
+def service (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (u : Session lim)
+    (records : List (Commands.Receipt μ ε)) : Service μ lim :=
+  view (serve s rt records u)
+
+/-- The live service branch. A disabled driver leaves clipboard decisions
+to its caller. A retiring runtime refuses all requests. -/
+def Available (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) : Prop :=
+  s.cfg.clipboard = true ∧ s.disconnected = false ∧ rt.closing = false ∧ rt.closed = false
+
+/-- The installed reader slots, refusal list and ledger are the ones used
+during service, including a possible presentation rollback. The subsequent
+session cleanup, flush and pointer update cannot perform any copy. -/
+theorem Served.result {u : Session lim} {host : HostOutput μ ε}
+    (ok : Served s rt host u t out) :
+    let c := service s rt u host.records
+    out.outputs = #[passed host] ∧
+    t.ledger = some (rt.host.route.activation.tick lim rt.host.clock.now) ∧
+    t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = c.refused ∧
+    Copied c.session t.session [] := by
+  obtain ⟨quiet,shown,runtime,reader,waiting,refused⟩ := yieldTurn_copied ok.2
+  refine ⟨shown,?_,reader,waiting,refused,quiet⟩
+  rw [State.ledger,runtime]
+  simp only [afterServe,Option.map_some,restored_host]
+
+
+/-- Apply one production clipboard decision. The view is lossless, including
+the refusal order. -/
+def Service.take (ledger : Activation.State) (c : Service μ lim) (r : Commands.Receipt μ ε) :
+    Service μ lim :=
+  view (Clips.take ledger ⟨c.session,c.reader,c.waiting,c.refused.toArray⟩ r)
+
+private theorem view_take (ledger : Activation.State) (c : Clips μ lim) (r : Commands.Receipt μ ε) :
+    (view c).take ledger r = view (c.take ledger r) := by
+  simp [Service.take,view]
+
+/-- Prefix law for the real service fold. It includes startup of previously
+waiting reads before the first receipt. -/
+theorem service_snoc (live : Available s rt) (u : Session lim)
+    (before : List (Commands.Receipt μ ε)) (r : Commands.Receipt μ ε) :
+    service s rt u (before ++ [r]) = (service s rt u before).take
+      (rt.host.route.activation.tick lim rt.host.clock.now) r := by
+  obtain ⟨enabled,connected,open_,active⟩ := live
+  simp only [service,serve,enabled,connected,open_,active,Bool.not_true,Bool.false_or,
+    Bool.false_eq_true,↓reduceIte,List.foldl_append,List.foldl_cons,List.foldl_nil,view_take]
+
+/-- Disabling driver clipboard support takes no copy action and stores no
+reader or refusal. -/
+theorem service_disabled (disabled : s.cfg.clipboard = false) (rt : Runtime.State σ μ lim)
+    (u : Session lim) (records : List (Commands.Receipt μ ε)) :
+    service s rt u records = ⟨u,none,{},[]⟩ := by
+  simp [service,serve,disabled,view]
+
+/-- The backend stops accepting clipboard requests at connection loss
+or as soon as shutdown begins. -/
+def stopped (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) : Bool :=
+  s.disconnected || rt.closing || rt.closed
+
+/-- Availability follows from the actual service branch conditions. -/
+theorem Available.of_active (enabled : s.cfg.clipboard = true) (active : stopped s rt = false) :
+    Available s rt := by
+  simp only [stopped,Bool.or_eq_false_iff] at active
+  exact ⟨enabled,active.1.1,active.1.2,active.2⟩
+
+/-- On retirement the old reader, waiting readers and accepted requests
+are all refused once, without attempting a copy or initiating a read. -/
+theorem service_retired (enabled : s.cfg.clipboard = true)
+    (ended : stopped s rt = true)
+    (u : Session lim) (records : List (Commands.Receipt μ ε)) :
+    service s rt u records = ⟨u,none,{},List.replicate
+      (s.reader.toList.length + s.waiting.readers.length +
+        (records.filter (Clipboard.accepted ·.request)).length)
+      (.notFound "retired clipboard window")⟩ := by
+  unfold stopped at ended
+  simp [service,serve,enabled,ended,view,retired]
+
+
+/-- The clipboard fold starts by progressing pending reads, never copies. -/
+theorem service_start (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (u : Session lim) :
+    ∃ xs, Session.Run u xs (service s rt u []).session ∧ xs.filterMap Session.Turn.copied = [] := by
+  unfold service serve
+  split
+  · exact ⟨[],.refl _,rfl⟩
+  split
+  · exact ⟨[],.refl _,rfl⟩
+  obtain ⟨xs,run,sub⟩ := start_went (μ := μ) {session := u,reader := s.reader,waiting := s.waiting}
+  exact ⟨xs,run,List.sublist_nil.mp sub⟩
+
+/-- The copy actually attempted for this receipt, after permission and
+encoding checks. A session refusal still counts as an attempt. -/
+def attempt (lim : Limits) (ledger : Activation.State) (r : Commands.Receipt μ ε) :
+    Option (Clipboard.Payload lim) :=
+  match Clipboard.request lim ledger r.request with
+  | .ok (some (.copy payload)) => some payload
+  | _ => none
+
+/-- An attempted copy has the exact payload approved by the runtime
+ledger. -/
+theorem attempt_approved {ledger : Activation.State} {r : Commands.Receipt μ ε}
+    {payload : Clipboard.Payload lim} (ok : attempt lim ledger r = some payload) :
+    Clipboard.request lim ledger r.request = .ok (some (.copy payload)) ∧
+    approved ledger r = some payload := by
+  unfold attempt at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨by assumption,request_copy (by assumption)⟩
+
+/-- A successfully applied copy. Its session may reuse the existing source
+if the compositor serial has not changed. -/
+def Service.sent (ledger : Activation.State) (c : Service μ lim) (r : Commands.Receipt μ ε) :
+    Option (Clipboard.Payload lim) := do
+  let payload ← attempt lim ledger r
+  match c.session.copy payload with
+  | .ok (.done _) => some payload
+  | _ => none
+
+/-- Permission and payload rejection leave the session and readers alone
+and append precisely the rejection reason. -/
+theorem Service.rejected {ledger : Activation.State} {r : Commands.Receipt μ ε} {why : Error}
+    (c : Service μ lim) (no : Clipboard.request lim ledger r.request = .error why) :
+    c.take ledger r = {c with refused := c.refused ++ [why]} ∧ attempt lim ledger r = none := by
+  simp [Service.take,Clips.take,Clips.refuse,no,view,attempt]
+
+/-- A denied command is inert at clipboard service, including its refusal
+list. The command receipt already carries that refusal. -/
+theorem Service.denied {ledger : Activation.State} {r : Commands.Receipt μ ε} {why : Error}
+    (c : Service μ lim) (no : r.request = .denied why) :
+    c.take ledger r = c ∧ attempt lim ledger r = none := by
+  simp [Service.take,Clips.take,Clipboard.request,no,view,attempt]
+
+/-- The precise outcome of an authorized session copy. Both session-level
+refusal and transport construction failure retain the original source and
+produce a single error at this receipt position. -/
+theorem Service.copy_result {ledger : Activation.State} {r : Commands.Receipt μ ε}
+    {payload : Clipboard.Payload lim} (c : Service μ lim)
+    (ok : attempt lim ledger r = some payload) :
+    match c.session.copy payload with
+    | .ok (.done next) =>
+      c.take ledger r = {c with session := next} ∧ c.sent ledger r = some payload
+    | .ok (.refused why) | .error why =>
+      c.take ledger r = {c with refused := c.refused ++ [why]} ∧ c.sent ledger r = none := by
+  have requested := (attempt_approved ok).1
+  simp only [Service.take,Clips.take,requested,Clips.copy,Service.sent,ok,bind,Option.bind]
+  split <;> simp_all only [view,Clips.refuse,Array.toList_push,and_self]
+
+/-- A single decision maps to the real session path. Its list of applied
+copies is empty on every failure and on all non-copy requests. -/
+theorem Service.session_path (ledger : Activation.State) (c : Service μ lim)
+    (r : Commands.Receipt μ ε) :
+    ∃ xs, Session.Run c.session xs (c.take ledger r).session ∧
+      xs.filterMap Session.Turn.copied = (c.sent ledger r).toList := by
+  let acc : Clips μ lim := ⟨c.session,c.reader,c.waiting,c.refused.toArray⟩
+  change ∃ xs, Session.Run acc.session xs (acc.take ledger r).session ∧
+    xs.filterMap Session.Turn.copied = (c.sent ledger r).toList
+  have fromRead {v : Session lim} (walk : Went acc.session v []) :
+      ∃ xs, Session.Run acc.session xs v ∧ xs.filterMap Session.Turn.copied = [] := by
+    obtain ⟨xs,run,sub⟩ := walk
+    exact ⟨xs,run,List.sublist_nil.mp sub⟩
+  unfold Clips.take
+  split
+  · rename_i eq
+    exact ⟨[],.refl _,by simp [Service.sent,attempt,eq]⟩
+  · rename_i payload eq
+    unfold Clips.copy
+    split
+    · rename_i next done
+      exact ⟨_,(Session.Run.refl acc.session).step (.copy payload)
+        (by simp [Session.act,done,Functor.map,Except.map,Answer.after]),
+        by change c.session.copy payload = _ at done
+           simp [Service.sent,attempt,eq,done,Session.Turn.copied]⟩
+    all_goals
+      rename_i why failed
+      change c.session.copy payload = _ at failed
+      exact ⟨[],.refl _,by simp [Service.sent,attempt,eq,failed]⟩
+  · rename_i deliver eq
+    simp only [Service.sent,attempt,eq,bind,Option.bind,Option.toList_none]
+    exact fromRead (ask_went ..)
+  · rename_i ticket eq
+    simp only [Service.sent,attempt,eq,bind,Option.bind,Option.toList_none]
+    exact fromRead (ask_went ..)
+  · rename_i why eq
+    exact ⟨[],.refl _,by simp [Service.sent,attempt,eq]⟩
+
+
+/-- A terminal failure is either preparation before any clipboard decision
+or failure of the final turn. Neither returns a successor or driver report. -/
+theorem commit_failure {host : HostOutput μ ε} {why : Error}
+    (failed : commit s (rt,host) = .error why) :
+    beforeServe s rt host = .error why ∨
+      ∃ u, beforeServe s rt host = .ok u ∧
+        yieldTurn (afterServe s rt host u) #[passed host] = .error why := by
+  rw [commit_split] at failed
+  simp only [bind,Except.bind] at failed
+  split at failed
+  · cases failed
+    exact .inl (by assumption)
+  · exact .inr ⟨_,by assumption,failed⟩
+
 end History
 
 end LeanGtk.Wayland.Backend
