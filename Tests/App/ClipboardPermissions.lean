@@ -174,6 +174,96 @@ private def transfer (ctx : Context) : Bool := Id.run do
     lost.position ticket.serial == none && held.position ticket.serial == some 1 &&
     (held.refresh ctx {out.state with pasting := none}).position ticket.serial == none
 
+private def refused (s : Host) (ctx : Context) (route : Win) (id : Nat) (term : Terminal) :
+    Bool := Id.run do
+  let (next,.refused) := s.complete ctx route id term | return false
+  let (_,.ignored) := next.complete ctx route id (.received (Utf8.encode "again")) | return false
+  return next.position id == none
+
+private def callback (ctx : Context) : Bool := Id.run do
+  let gesture := RawEvent.key (chord 'v')
+  let (out,some (reserved,c)) := configured.native ctx {} (Route.State.empty : Win) gesture
+    | return false
+  let payload := Terminal.received (Utf8.encode "aé")
+  let route := out.state
+  let scene : Scene Nat := Window "Paste" (Text "data")
+  let .ok ws := scene.checked lim | return false
+  let closed := WindowRoster.advance ctx.roster ws {close := [address.window]}
+  let reopened := WindowRoster.advance closed ws {reopen := [.main]}
+  let some replacement := reopened.owner? .main | return false
+  let (active,.submit _) := reserved.handoff ctx route c (.start true) | return false
+  let (active,.continue _ 1) := active.handoff ctx route c (.resume 1) | return false
+  let deadline := ctx.now + lim.activationWindow
+  let (cleared,.message 2) := active.complete {ctx with now := deadline} route c.serial payload
+    | return false
+  let (_,.ignored) := cleared.complete ctx route c.serial payload | return false
+  let (out,some (newer,d)) := cleared.native {ctx with now := deadline} {} (Route.State.empty : Win) gesture
+    | return false
+  let (current,.submit _) := newer.handoff {ctx with now := deadline} out.state d (.start true)
+    | return false
+  let (current,.ignored) := current.complete ctx route c.serial payload | return false
+  let (current,.ignored) := current.complete ctx route c.serial .failed | return false
+  let (done,.message 3) := current.complete {ctx with now := deadline} out.state d.serial
+    (.received (Utf8.encode "new")) | return false
+  return cleared.position c.serial == none && d.serial > c.serial && done.position d.serial == none &&
+    refused reserved ctx route c.serial payload && refused active ctx field c.serial payload &&
+    refused active {ctx with now := deadline+1} route c.serial payload &&
+    refused active {ctx with target.channel := .primary} route c.serial payload &&
+    refused active {ctx with target.endpoint := 4} route c.serial payload &&
+    refused active {ctx with roster := WindowRoster.empty} route c.serial payload &&
+    replacement != address.window && reopened.live replacement &&
+    refused active {ctx with roster := reopened,target.window := replacement} route c.serial payload &&
+    refused active {ctx with reads := .fields} route c.serial payload &&
+    refused active {ctx with policy := {}} route c.serial payload &&
+    refused active ctx route c.serial .failed && refused active ctx route c.serial .written &&
+    refused active ctx route c.serial (.received ⟨#[0xc0,0x80]⟩)
+
+private def fieldReply (ctx : Context) : Bool := Id.run do
+  let only := {ctx with reads := Reads.fields,policy := ⟨[.fieldPaste]⟩}
+  let (out,some (reserved,c)) := configured.native only {} field (.key (chord 'v')) | return false
+  let route := out.state
+  let some p := route.pasting | return false
+  let (active,.submit _) := reserved.handoff only route c (.start true) | return false
+  let term := Terminal.received (Utf8.encode "aé")
+  let (done,.paste ticket payload) := active.complete only route c.serial term | return false
+  let (_,.ignored) := done.complete only route c.serial term | return false
+  let edited := Route.pasted {} route ticket.ticket payload.text
+  let some f := edited.state.liveField | return false
+  let composing := (Route.native {} route ctx.now (.text (.preedit "x" 1))).state
+  let some pre := composing.liveField | return false
+  return ticket == p && payload.text == "aé" && f.text.buffer.text == "aé" &&
+    edited.state.pasting.isNone && done.position c.serial == none && pre.text.composing &&
+    refused active only {composing with pasting := some p} c.serial term &&
+    refused active only {route with focus := none} c.serial term &&
+    refused active only {route with pasting := some {p with ticket := p.ticket+1}} c.serial term &&
+    refused active only {route with pasting := some {p with owner.birth := p.owner.birth+1}} c.serial term &&
+    refused active only route c.serial (.received ⟨#[0xff]⟩) &&
+    refused active {only with reads := .deny} route c.serial term &&
+    refused active {only with policy := ⟨[.clipboardRead]⟩} route c.serial term
+
+private def writeReply (ctx : Context) : Bool := Id.run do
+  let (ledger,some token) := Activation.State.initial.choose .key | return false
+  let req : Commands.Request Nat Unit := .privileged token (.clipboardWrite "copy")
+  let some (reserved,c) := configured.copy ctx ledger req | return false
+  let route : Win := {(Route.State.empty : Win) with activation := ledger}
+  let (active,.submit _) := reserved.handoff ctx route c (.start true) | return false
+  let (done,.written) := active.complete ctx route c.serial .written | return false
+  return done.position c.serial == none && refused active ctx route c.serial .failed &&
+    refused active ctx route c.serial (.received (Utf8.encode "read")) &&
+    refused active ctx Route.State.empty c.serial .written
+
+private def bounded (ctx : Context) : Bool := Id.run do
+  let small := {lim with clipboard := 2}
+  let initial : State Nat small := State.initial (some ⟨address,41,String.length⟩)
+  let route : Route.State Nat small := Route.State.empty
+  let (out,some (reserved,c)) := initial.native ctx {} route (.key (chord 'v')) | return false
+  let (active,.submit _) := reserved.handoff ctx out.state c (.start true) | return false
+  let (_,.message 1) := active.complete ctx out.state c.serial (.received (Utf8.encode "é"))
+    | return false
+  let (done,.refused) := active.complete ctx out.state c.serial (.received (Utf8.encode "é!"))
+    | return false
+  return done.position c.serial == none
+
 /-- Binding, handoff, continuations and cleanup in the host protocol. -/
 def suite : Suite where
   name := "app.clipboardPermissions"
@@ -185,6 +275,10 @@ def suite : Suite where
     let d ← expect "field tickets, focused lifetime, composition and field repeats" (tickets ctx)
     let e ← expect "atomic handoff, retry, replay and stale retirement" (lifecycle ctx)
     let f ← expect "exact copy and field handoff after a stall" (transfer ctx)
-    return a+b+c+d+e+f
+    let g ← expect "registered callback, stale answers and revocation" (callback ctx)
+    let h ← expect "live field insertion, ticket, focus and composition" (fieldReply ctx)
+    let i ← expect "write acknowledgement and wrong response kind" (writeReply ctx)
+    let j ← expect "exact and oversized UTF-8 results" (bounded ctx)
+    return a+b+c+d+e+f+g+h+i+j
 
 end Tests.App.ClipboardPermissions
