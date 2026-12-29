@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 66 (its workers started during waves 64 and 65) — 7b.Display, 7b.OutputBytes, 7b.PartialWrites and 7b.SharedMemory with their proofs (done, merged); 7c, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7c.hit and 7c.work (wt, v66-depth); 7b.native (wt, v65-native-limits); 8a.RandR.test, 8a.XSettings.test, 8c.Wire.test and 8c.Adapter.test by a new worker who wrote no proof (wt, v65-reader-tests); 6.exit (solo, waits for CI)
+Wave 66 (its workers started during waves 64 and 65) — 7b.Display, 7b.OutputBytes, 7b.PartialWrites and 7b.SharedMemory with their proofs (done, merged); 7c, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7c.hit and 7c.work (wt, v66-depth); 7b.native (wt, v65-native-limits); 8a.RandR.test, 8a.XSettings.test, 8c.Wire.test and 8c.Adapter.test by a new worker who wrote no proof (done, merged); 9b and 9b.shim (wt, v66-native-request); 8.exit (solo); 6.exit (solo, waits for CI)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -466,11 +466,11 @@ success alone leaves the proof obligation open.
 | 8a.RandR.reachable.multi | Lift PacketReachable through Multi iterations including size, release, session stop, disconnect and reconnect | 8a.RandR.reachable.link, 8a.RandR.reachable.opcodes | Backend/X11/Multi,Backend/X11/RandRCaller,Backend/X11/Windows | wt | done (2026-12-29) |
 | 8a.RandR.reachable | Prove monitor ticket and queue consistency across initialized settings watches, barriers, deferred replies and close | 8a.RandR.events, 8a.RandR.reachable.init, 8a.RandR.reachable.poll, 8a.RandR.reachable.read, 8a.RandR.reachable.link, 8a.RandR.reachable.writers, 8a.RandR.reachable.multi | Backend/X11/Windows,Backend/X11/RandRCaller,Stability/X11SettingsReaders | wt | done (2026-12-29) |
 | 8a.RandR.work | Prove counted reference equality and work bounds for RandR success and failure | 8a.RandR | Backend/X11/RandR,Backend/X11/Wire/RandRReply,Backend/X11/Wire/Reply,Stability/X11SettingsReaders | wt | done (2026-12-29) |
-| 8a.RandR.test | Retain RandR valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.RandR.caller | Tests/X11/RandR,Tests/Fuzz/ | wt | doing (2026-12-29) |
+| 8a.RandR.test | Retain RandR valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.RandR.caller | Tests/X11/RandR,Tests/Fuzz/ | wt | done (2026-12-29) |
 | 8a.XSettings | Validate and prove lengths, count and padding, no unchecked suffix under §8 reader contract | 8a.format | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | done (2026-12-28) |
 | 8a.XSettings.caller | Prove production framing and caller rejection for XSettings without partial state or accepted event | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | done (2026-12-29) |
 | 8a.XSettings.work | Prove counted reference equality and work bounds for XSettings success and failure | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | done (2026-12-29) |
-| 8a.XSettings.test | Retain XSettings valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.XSettings.caller | Tests/X11/XSettings,Tests/Fuzz/ | wt | doing (2026-12-29) |
+| 8a.XSettings.test | Retain XSettings valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.XSettings.caller | Tests/X11/XSettings,Tests/Fuzz/ | wt | done (2026-12-29) |
 | 8b.format | Specify Wayland formats, units, accepted extensions, failures and acquisition to dispatch per §8b | — | docs/readers-wayland.md | new | done (2026-12-29) |
 | 8b.XkbKeymap | Validate and prove announced versus available keymap bytes and encoding under §8 reader contract | 8b.format | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | done (2026-12-29) |
 | 8b.XkbKeymap.caller | Prove production framing and caller rejection for XkbKeymap without partial state or accepted event | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | done (2026-12-29) |
@@ -485,11 +485,11 @@ success alone leaves the proof obligation open.
 | 8c.Wire | Validate and prove Text.decode structure and downstream ranges after D-Bus. Prove ibus_text_bounded under §8 reader contract | 8c.format | Backend/IBus/Wire,Stability/IBusText | wt | done (2026-12-29) |
 | 8c.Wire.caller | Prove production framing and caller rejection for Wire without partial state or accepted event | 8c.Wire | Backend/IBus/Wire,Stability/IBusText | wt | done (2026-12-29) |
 | 8c.Wire.work | Prove counted reference equality and work bounds for Wire success and failure | 8c.Wire | Backend/IBus/Wire,Stability/IBusText | wt | done (2026-12-29) |
-| 8c.Wire.test | Retain Wire valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Wire.caller | Tests/IBus/Wire,Tests/Fuzz/ | wt | doing (2026-12-29) |
+| 8c.Wire.test | Retain Wire valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Wire.caller | Tests/IBus/Wire,Tests/Fuzz/ | wt | done (2026-12-29) |
 | 8c.Adapter | Validate and prove supported shapes and ranges before commit under §8 reader contract | 8c.format | Backend/IBus/Adapter,Stability/IBusText | wt | done (2026-12-29) |
 | 8c.Adapter.caller | Prove production framing and caller rejection for Adapter without partial state or accepted event | 8c.Adapter, 8c.Wire | Backend/IBus/Adapter,Stability/IBusText | wt | done (2026-12-29) |
 | 8c.Adapter.work | Prove counted reference equality and work bounds for Adapter success and failure | 8c.Adapter | Backend/IBus/Adapter,Stability/IBusText | wt | done (2026-12-29) |
-| 8c.Adapter.test | Retain Adapter valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Adapter.caller | Tests/IBus/Adapter,Tests/Fuzz/ | wt | doing (2026-12-29) |
+| 8c.Adapter.test | Retain Adapter valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Adapter.caller | Tests/IBus/Adapter,Tests/Fuzz/ | wt | done (2026-12-29) |
 | 8d.format | Specify Mac formats, units, accepted extensions, failures and acquisition to dispatch per §8d | — | docs/readers-mac.md | new | done (2026-12-29) |
 | 8d.Pasteboard | Validate and prove bounded framing and request match. Prove mac_pasteboard_bounded under §8 reader contract | 8d.format | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | done (2026-12-29) |
 | 8d.Pasteboard.caller | Prove production framing and caller rejection for Pasteboard without partial state or accepted event | 8d.Pasteboard | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | done (2026-12-29) |
@@ -504,9 +504,23 @@ success alone leaves the proof obligation open.
 | 8d.Ax.work | Prove counted reference equality and work bounds for Ax success and failure | 8d.Ax | Backend/Mac/Ax,Stability/MacTransferReaders | wt | done (2026-12-29) |
 | 8d.Ax.test | Retain Ax valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz macfiles, macime, macpinch | 8d.Ax.caller | Tests/Mac/Ax,Tests/Fuzz/ | wt | done (2026-12-29) |
 | 8d.time | Bound completion, refusal and timeout under explicit host and clock assumptions | 8d.Pasteboard.caller | Stability/MacTransferReaders | wt | done (2026-12-29) |
-| 8.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 8a.format, 8a.RandR, 8a.RandR.fields, 8a.RandR.caller, 8a.RandR.ticket, 8a.RandR.events, 8a.RandR.reachable, 8a.RandR.work, 8a.RandR.collision, 8a.RandR.test, 8a.XSettings, 8a.XSettings.caller, 8a.XSettings.work, 8a.XSettings.test, 8b.format, 8b.XkbKeymap, 8b.XkbKeymap.caller, 8b.XkbKeymap.work, 8b.XkbKeymap.test, 8b.Seat, 8b.Seat.caller, 8b.Seat.work, 8b.tables, 8b.Seat.test, 8c.format, 8c.Wire, 8c.Wire.caller, 8c.Wire.work, 8c.Wire.test, 8c.Adapter, 8c.Adapter.caller, 8c.Adapter.work, 8c.Adapter.test, 8d.format, 8d.Pasteboard, 8d.Pasteboard.caller, 8d.Pasteboard.work, 8d.Pasteboard.test, 8d.Service, 8d.Service.caller, 8d.Service.work, 8d.Service.test, 8d.Ax, 8d.Ax.caller, 8d.Ax.work, 8d.Ax.test, 8d.time | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 8.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 8a.format, 8a.RandR, 8a.RandR.fields, 8a.RandR.caller, 8a.RandR.ticket, 8a.RandR.events, 8a.RandR.reachable, 8a.RandR.work, 8a.RandR.collision, 8a.RandR.test, 8a.XSettings, 8a.XSettings.caller, 8a.XSettings.work, 8a.XSettings.test, 8b.format, 8b.XkbKeymap, 8b.XkbKeymap.caller, 8b.XkbKeymap.work, 8b.XkbKeymap.test, 8b.Seat, 8b.Seat.caller, 8b.Seat.work, 8b.tables, 8b.Seat.test, 8c.format, 8c.Wire, 8c.Wire.caller, 8c.Wire.work, 8c.Wire.test, 8c.Adapter, 8c.Adapter.caller, 8c.Adapter.work, 8c.Adapter.test, 8d.format, 8d.Pasteboard, 8d.Pasteboard.caller, 8d.Pasteboard.work, 8d.Pasteboard.test, 8d.Service, 8d.Service.caller, 8d.Service.work, 8d.Service.test, 8d.Ax, 8d.Ax.caller, 8d.Ax.work, 8d.Ax.test, 8d.time | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | doing (2026-12-29) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [ ] (every point below is met; waits for the review of the verdicts B-1 and B-6 and for a green CI of wave 66)
+
+### Protocol readers exit evidence
+
+Collected on 2026-12-29 by Claude Code. All acceptance tests are by workers who wrote no proof of the reader that they test.
+
+| Point | Evidence |
+|---|---|
+| Targets `randr_reply_consumed`, `seat_event_checked`, `ibus_text_bounded`, `mac_pasteboard_bounded` | Proved, with caller lemmas for each reader (`randr_session_reply`, `xsettings_session_answer`, `seat_stream_refused`, `ibus_signal_refused`, `mac_record_delivered`) |
+| Expected formats, written apart from the code | `docs/readers-x11.md`, `docs/readers-wayland.md`, `docs/readers-ibus.md`, `docs/readers-mac.md` |
+| Work bounds | `randr_reply_work`, `xsettings_work`, `wayland_keymap_work`, `seat_event_work`, `ibus_reader_work`, `ibus_adapter_work`, `mac_pasteboard_work`, `mac_service_work`, `mac_ax_request_work` |
+| End of transfers under stated assumptions | `mac_transfer_time`, assumes `Timely driver clock D` |
+| Valid fixture and malformed variants for each reader | `Tests/X11/{RandRReader,XSettingsReader,XSettingsCaller}`, `Tests/Wayland/{XkbKeymap,Seat}`, `Tests/IBus/{WireReader,WireStream,AdapterReader,AdapterStream}`, `Tests/Mac/{Transfers,Ax}` and the suites of the macOS records |
+| Planted faults | X11 and IBus: 201 planted, 192 caught. The worker judged the other 9 to be implied by other checks. Wayland and macOS: 48 of 48 |
+| Seeds and regressions | 211 corpus inputs, 0 failures; `fuzz x11ext`, `wayland`, `desktop`, `macwire` in the gate |
 
 ## Phase 7 — Native boundary
 
@@ -521,8 +535,8 @@ systems. Record what was skipped. Reject a report that substitutes another execu
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
 | 9a | Trace Hello through grants, envscan, symbols, entry point and shims. Inventory each caller, arguments, operation, ownership, initialization, env, descriptors, sockets, SHM, brokers, children, handlers, errors and cleanup | — | docs/native-calls.md | new | done (2026-12-28) |
-| 9b | Move first acquisition policy to typed Lean request and prove native_plan_permitted for resources and modes | 9a | Backend/X11/NativeRequest,Security/NativeRequests | wt | todo |
-| 9b.shim | Restrict shim representation, verify native sizes, cleanup, interruptions and error translation. Update inventory and sanitizer coverage | 9b | Driver/Run,c/,docs/shims.md | wt | todo |
+| 9b | Move first acquisition policy to typed Lean request and prove native_plan_permitted for resources and modes | 9a | Backend/X11/NativeRequest,Security/NativeRequests | wt | doing (2026-12-29) |
+| 9b.shim | Restrict shim representation, verify native sizes, cleanup, interruptions and error translation. Update inventory and sanitizer coverage | 9b | Driver/Run,c/,docs/shims.md | wt | doing (2026-12-29) |
 | 9b.test | Reject unapproved caller and bad arguments to approved operation and exercise successful request | 9b.shim | scripts/test-hygiene.sh,Tests/Backend/NativeRequest | wt | todo |
 | 9c | Specify exact Linux sandbox, residual display/delegation powers, OS assumptions and device versus supplied picture distinction | 9a, 1b.driver | docs/restricted-linux.md | new | todo |
 | 9c.launch | Enforce before app code, retain startup and display, deny devices, inherited/received handles, brokers, delegation and unauthorized exec. Abort failed setup | 9c, 9b.shim, 8a.RandR.caller, 8a.XSettings.caller | scripts/restricted-hello.sh,c/ | wt | todo |
@@ -721,6 +735,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * When one branch changes a reader and another adds its counted twin (`…W`), the merge has no conflict but the build fails: change the twin and its bound together.
 * Two branches that each add a section at the end of the same file give interleaved conflicts, because git matches common proof lines. Do not resolve them by hand: take the whole section of each side, one after the other.
 * `scripts/check-api.sh` also fails for a name that was removed: compare in both directions.
+* Faults can be planted without touching a worktree: compile the changed module into a copy of the `.olean` tree. A fault that no test catches is either a missing test or a check that another one implies: say which.
+* A new import in a test can make `Value` ambiguous: `open LeanGtk hiding Value`.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
