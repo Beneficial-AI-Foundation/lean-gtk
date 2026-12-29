@@ -814,32 +814,70 @@ theorem LastCopy.grant (lastCopy : LastCopy p cfg mode startTime calls t out sou
 
 
 
+
+/-- A descriptor with a sink cannot coincide with service. While the
+backend is quiet it preserves the grant. Otherwise the grant reaches
+the fold unchanged, before the next copy or retirement decision. -/
+def GrantPath (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  (out.outputs = #[] ∧ Survives s.session t.session ∧ t.copyGrant = s.copyGrant) ∨
+    ∃ stage rt host u, Served stage rt host u t out ∧ Survives s.session u ∧
+      stage.copyGrant = s.copyGrant ∧ t.descriptor = none
+
+private theorem ordinary_grants (flow : GrantStep s.copyGrant s.session none s.reader s.waiting t out) :
+    GrantPath s t out := by
+  rcases flow.2 with ⟨_,_,e,same,g⟩ | ⟨_,_,_,_,_,_,served,same,g,empty⟩
+  · exact .inl ⟨e,same,g⟩
+  · exact .inr ⟨_,_,_,_,served,same,g,empty⟩
+
+/-- All public calls including malformed replies and a late reply with no
+reader preserve the incoming approval until service. -/
+theorem Call.grant_path (ok : op.invoke s = .ok (t,out)) : GrantPath s t out := by
+  cases op with
+  | step _ => exact ordinary_grants (step_grant ok)
+  | keymap _ => exact ordinary_grants (keymap_grant ok)
+  | served => exact ordinary_grants (served_grant ok)
+  | repeated _ => exact ordinary_grants (repeated_grant ok)
+  | pasted _ =>
+    rcases (pasted_grant ok).2 with ⟨quiet,same,g,_⟩ | ⟨rt,host,u,served,same,empty⟩
+    · exact .inl ⟨quiet,same,g⟩
+    · exact .inr ⟨_,_,_,_,served,same,rfl,empty⟩
+
+/-- A newly selected sink keeps the previous grant, as does a held one
+while waiting for the descriptor. -/
+theorem Call.held_grant (ok : op.invoke s = .ok (t,out))
+    (has : t.descriptor = some (.sink payload)) :
+    out.outputs = #[] ∧ t.copyGrant = s.copyGrant := by
+  rcases Call.grant_path ok with ⟨quiet,_,same⟩ | ⟨_,_,_,_,_,_,_,empty⟩
+  · exact ⟨quiet,same⟩
+  · rw [empty] at has
+    contradiction
+
 /-- No successful service copy occurred during this turn. The tail of a
 source history keeps these facts across every later real operation. -/
 def NoCopy (s : State σ μ ε ρ lim) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
   Survives s.session t.session ∧
-  (out.outputs = #[] ∨ ∃ staged rt host u, Served staged rt host u t out ∧
+  ((out.outputs = #[] ∧ t.copyGrant = s.copyGrant) ∨
+    ∃ staged rt host u, Served staged rt host u t out ∧ staged.copyGrant = s.copyGrant ∧
     (¬ Available staged rt ∨ applied staged rt u [] host.records = []))
 
 private theorem source_change (run : Execution p cfg mode startTime calls (.ok (t,out)))
     (ok : op.invoke s = .ok (t,out)) (has : t.session.clipboard.source = some source) :
     LastCopy p cfg mode startTime calls t out source ∨ NoCopy s t out := by
-  rcases Call.path ok with ⟨quiet,same,_⟩ | ⟨stage,rt,host,u,_,served,same⟩
-  · exact .inr ⟨same,.inl quiet⟩
+  rcases Call.grant_path ok with ⟨quiet,same,g⟩ | ⟨stage,rt,host,u,served,same,g,_⟩
+  · exact .inr ⟨same,.inl ⟨quiet,g⟩⟩
   rcases served.cases with ⟨live,copies,_⟩ | ⟨quiet,_,_,off⟩
   · cases eq : (applied stage rt u [] host.records).reverse with
     | nil =>
       have empty := List.reverse_eq_nil_iff.mp eq
       rw [empty] at copies
-      exact .inr ⟨fun _ h => same _ (copied_quiet copies _ h),.inr ⟨_,_,_,_,served,.inr empty⟩⟩
+      exact .inr ⟨fun _ h => same _ (copied_quiet copies _ h),.inr ⟨_,_,_,_,served,g,.inr empty⟩⟩
     | cons payload earlier =>
       have all := congrArg List.reverse eq
       rw [List.reverse_reverse,List.reverse_cons] at all
       exact .inl (last_applied run served live has all)
-  · refine .inr ⟨fun _ h => same _ (copied_quiet quiet _ h),.inr ⟨_,_,_,_,served,.inl ?_⟩⟩
+  · refine .inr ⟨fun _ h => same _ (copied_quiet quiet _ h),.inr ⟨_,_,_,_,served,g,.inl ?_⟩⟩
     rintro ⟨enabled,connected,closing,closed⟩
     simp [enabled,stopped,connected,closing,closed] at off
-
 
 /-- Exact source provenance up to the present. A successful replacement,
 even with identical text, starts a fresh history. -/
@@ -933,7 +971,6 @@ theorem Sink.authorized {pair : State σ μ ε ρ lim × Output μ ε}
     obtain ⟨priorCalls,op,tail,_,_,_,eq,run,auth⟩ := ih
     exact ⟨_,op,tail ++ [call],_,_,_,by simp [eq],run,auth⟩
 
-
 /-- Full reader order at a service prefix, with the active reader first. -/
 def Service.queue (c : Service μ lim) := c.reader.toList ++ c.waiting.readers
 
@@ -991,7 +1028,6 @@ private theorem prefix_of_snoc {α : Type} {xs pre post : List α} {x y : α}
     have xz := (List.cons.inj same).1
     subst z
     exact .inr ⟨_,rfl,split⟩
-
 
 variable {ahead tail : List (Transfer.Reader μ lim)} {reader : Transfer.Reader μ lim}
 
@@ -1060,7 +1096,6 @@ private theorem reader_position (live : Available s rt) {records : List (Command
         have h := (List.append_eq_nil_iff.mp e.symm).1
         exact ⟨[],by rw [h,added,init]⟩
       · exact preserve e
-
 
 /-- A carried reader crosses either an empty report with unchanged
 remaining FIFO or every prefix of a live service fold. -/
@@ -1152,7 +1187,6 @@ theorem Tracked.request {pair : State σ μ ε ρ lim × Output μ ε}
     obtain ⟨prior,op,later,_,_,_,_,_,_,eq,run,shown,pos,kind⟩ := ih
     exact ⟨prior,op,later ++ [call],_,_,_,_,_,_,by simp [eq],run,shown,pos,kind⟩
 
-
 /-- Exact refusal categories. An error returned by the pipe is distinct
 from rejecting an oversized or malformed completed selection. -/
 def BadReply (lim : Limits) (result : Result ByteArray) (why : Error) : Prop :=
@@ -1209,5 +1243,223 @@ theorem Execution.paste_handoff {prior : Output μ ε} {result : Result ByteArra
     · have bytesEq := Clipboard.decode_bytes _ _ decoded
       exact .inr ⟨_,_,_,e,decoded,by rw [← bytesEq]; exact payload.bounded,
         by rw [← bytesEq]; exact payload.valid,payload.exact.trans bytesEq,served⟩
+
+/-- A quiet path either retains the grant or clears it during disabled
+or retiring service. After clearing, more quiet paths cannot restore it. -/
+theorem NoCopy.grant (quiet : NoCopy s t out) :
+    t.copyGrant = s.copyGrant ∨
+    (t.copyGrant = none ∧ ∃ stage rt host u, Served stage rt host u t out ∧
+      stage.copyGrant = s.copyGrant ∧ ¬ Available stage rt) := by
+  rcases quiet.2 with ⟨_,g⟩ | ⟨stage,rt,host,u,served,same,no⟩
+  · exact .inl g
+  rcases served.quiet_grant no with kept | cleared
+  · exact .inl (kept.trans same)
+  by_cases live : Available stage rt
+  · refine .inl ?_
+    rw [served.grant,← same,← serviceGrant_start live u]
+    have kept := History.quiet_grant (pre := []) live (no.resolve_left (not_not_intro live))
+    exact kept
+  · exact .inr ⟨cleared,_,_,_,_,served,same,live⟩
+
+/-- Exact origin at offer time. Keep the activation, clock origin and
+ledger sample of the actual successful receipt even after later callbacks
+or token expiry. No present-day ledger equality is required. -/
+def IssuedGrant (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (issued : List (Call μ ρ)) (payload : Clipboard.Payload lim)
+    (epoch : Instant) (grant : Transfer.Grant) : Prop :=
+  ∃ s out source r rt last entries ledger time,
+    Execution p cfg mode startTime issued (.ok (s,out)) ∧
+    LastCopy p cfg mode startTime issued s out source ∧
+    s.session.clipboard.source = some source ∧ source.payload = payload ∧
+    Authorized p cfg mode startTime issued s out r payload ∧
+    r.request = .privileged grant.token (.clipboardWrite payload.text) ∧
+    Recorded p cfg mode startTime issued (s,out) epoch rt last entries ∧
+    Gesture p entries grant.token time ∧ s.ledger = some ledger ∧
+    (∃ discovery rest, issued = discovery ++ rest ∧ epoch = discovery.foldl Call.origin startTime) ∧
+    s.copyGrant = some ⟨grant.token,time + lim.activationWindow⟩ ∧
+    s.sinkGrant = some grant ∧ grant.deadline = epoch + (time + lim.activationWindow) ∧
+    ∀ sample, (ledger.tick lim (sample - epoch)).accepts lim grant.token = true ↔
+      sample ≤ grant.deadline
+
+/-- A real service turn after the originating copy cleared its grant.
+The source may still be in the session object table. -/
+def Clearing (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (issued calls : List (Call μ ρ)) (grant : Transfer.Grant) : Prop :=
+  ∃ pre op prev pair stage rt host u,
+    issued <+: pre ∧ pre ++ [op] <+: calls ∧
+    Execution p cfg mode startTime pre (.ok prev) ∧
+    Call.invoke prev.1 op = .ok pair ∧ prev.1.sinkGrant = some grant ∧
+    Served stage rt host u pair.1 pair.2 ∧ ¬ Available stage rt ∧
+    pair.1.copyGrant = none
+
+private theorem Clearing.later {issued : List (Call μ ρ)} {grant : Transfer.Grant}
+    (cleared : Clearing p cfg mode startTime issued calls grant) (op : Call μ ρ) :
+    Clearing p cfg mode startTime issued (calls ++ [op]) grant := by
+  obtain ⟨_,_,_,_,_,_,_,_,a,b,rest⟩ := cleared
+  exact ⟨_,_,_,_,_,_,_,_,a,b.trans (List.prefix_append ..),rest⟩
+
+/-- State of an issued grant at a subsequent operation. The discovery
+epoch is invariant even across rollback or protocol-only operations. -/
+def GrantState (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (issued calls : List (Call μ ρ))
+    (pair : State σ μ ε ρ lim × Output μ ε) (epoch : Instant) (grant : Transfer.Grant) : Prop :=
+  (∃ rt last entries, Recorded p cfg mode startTime calls pair epoch rt last entries) ∧
+  (pair.1.sinkGrant = some grant ∨
+    (pair.1.sinkGrant = none ∧ Clearing p cfg mode startTime issued calls grant))
+
+variable {pair prev : State σ μ ε ρ lim × Output μ ε}
+  {issued : List (Call μ ρ)} {epoch : Instant}
+
+private theorem GrantState.advance {grant : Transfer.Grant}
+    (h : GrantState p cfg mode startTime issued calls prev epoch grant)
+    (prior : issued <+: calls)
+    (ok : Call.invoke prev.1 op = .ok pair) (quiet : NoCopy prev.1 pair.1 pair.2) :
+    GrantState p cfg mode startTime issued (calls ++ [op]) pair epoch grant := by
+  obtain ⟨⟨_,_,_,recorded⟩,status⟩ := h
+  obtain ⟨_,_,_,next⟩ := recorded.extend ok
+  refine ⟨⟨_,_,_,next⟩,?_⟩
+  have keep (same : pair.1.copyGrant = prev.1.copyGrant) :
+      pair.1.sinkGrant = prev.1.sinkGrant := by
+    simp only [State.sinkGrant,same,next.ready.running.origin,recorded.ready.running.origin]
+  rcases quiet.grant with same | ⟨empty,stage,rt,host,u,served,_,disabled⟩
+  · rw [keep same]
+    exact status.imp_right (fun h => ⟨h.1,h.2.later op⟩)
+  · refine .inr ⟨by simp [State.sinkGrant,empty],?_⟩
+    rcases status with active | gone
+    · exact ⟨calls,op,prev,pair,stage,rt,host,u,prior,List.prefix_refl _,recorded.execution,
+        ok,active,served,disabled,empty⟩
+    · exact gone.2.later op
+
+/-- Every still-offered source has the exact grant from its latest copy
+or an explicit clearing after that copy. -/
+theorem Offered.grant (offered : Offered p cfg mode startTime source calls pair) :
+    ∃ issued epoch g, issued <+: calls ∧
+      IssuedGrant p cfg mode startTime issued source.payload epoch g ∧
+      GrantState p cfg mode startTime issued calls pair epoch g := by
+  induction offered with
+  | copied run latest live =>
+    obtain ⟨r,token,epoch,rt,last,entries,ledger,time,auth,req,recorded,gesture,found,localGrant,
+      absolute,expiry⟩ := latest.grant
+    refine ⟨_,epoch,⟨token,epoch + (time + lim.activationWindow)⟩,List.prefix_refl _,?_,
+      ⟨_,_,_,recorded⟩,.inl absolute⟩
+    exact ⟨_,_,_,r,rt,last,entries,ledger,time,run,latest,live,rfl,auth,req,recorded,gesture,
+      found,recorded.origin.2,localGrant,absolute,rfl,expiry⟩
+  | kept _ ok quiet _ ih =>
+    obtain ⟨_,_,_,prior,issued,state⟩ := ih
+    exact ⟨_,_,_,prior.trans (List.prefix_append ..),issued,state.advance prior ok quiet⟩
+
+private theorem Call.held_quiet (ok : op.invoke s = .ok (t,out))
+    (has : t.descriptor = some (.sink payload)) : NoCopy s t out := by
+  rcases Call.grant_path ok with ⟨quiet,same,g⟩ | ⟨_,_,_,_,_,_,_,empty⟩
+  · exact ⟨same,.inl ⟨quiet,g⟩⟩
+  · rw [empty] at has
+    contradiction
+
+/-- A sink is always observed strictly after its copy. Retaining a held
+sink, including across late replies, neither renews nor changes the grant. -/
+theorem Sink.grant (sink : Sink p cfg mode startTime payload calls pair) :
+    ∃ issued epoch g, issued <+: calls ∧ issued.length < calls.length ∧
+      IssuedGrant p cfg mode startTime issued payload epoch g ∧
+      GrantState p cfg mode startTime issued calls pair epoch g := by
+  induction sink with
+  | requested offered data _ ok has =>
+    obtain ⟨_,_,_,prior,issued,state⟩ := offered.grant
+    refine ⟨_,_,_,prior.trans (List.prefix_append ..),?_,data ▸ issued,
+      state.advance prior ok (Call.held_quiet ok has)⟩
+    have shorter := prior.length_le
+    simp; omega
+  | pending _ ok has ih =>
+    obtain ⟨_,_,_,prior,shorter,issued,state⟩ := ih
+    exact ⟨_,_,_,prior.trans (List.prefix_append ..),by simp; omega,issued,
+      state.advance prior ok (Call.held_quiet ok has)⟩
+
+/-- Historical evidence carried by an outgoing scheduler write. Its
+authority is fixed before the sink opens, even when an unrelated command
+or a newer source is installed before the first byte. -/
+def GrantOrigin (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (startTime : Instant) (calls : List (Call μ ρ)) (payload : Clipboard.Payload lim)
+    (grant : Transfer.Grant) : Prop :=
+  ∃ issued epoch, issued <+: calls ∧ issued.length < calls.length ∧
+    IssuedGrant p cfg mode startTime issued payload epoch grant
+
+/-- Recover authority from an observed descriptor carrying a grant,
+without supplying a ledger or an initial epoch. -/
+theorem Execution.sink_grant {g : Transfer.Grant}
+    (run : Execution p cfg mode startTime calls (.ok pair))
+    (has : pair.1.descriptor = some (.sink payload)) (stored : pair.1.sinkGrant = some g) :
+    GrantOrigin p cfg mode startTime calls payload g := by
+  obtain ⟨issued,epoch,grant,prior,shorter,origin,_,same | ⟨gone,_⟩⟩ := (run.sink has).grant
+  · cases Option.some.inj (stored.symm.trans same)
+    exact ⟨issued,epoch,prior,shorter,origin⟩
+  · rw [gone] at stored
+    contradiction
+
+/-- If a descriptor lacks a grant, there was a service clearing after
+its actual originating copy. The scheduler cannot reconstruct authority
+from the payload or the current clock. -/
+theorem Execution.sink_cleared (run : Execution p cfg mode startTime calls (.ok pair))
+    (has : pair.1.descriptor = some (.sink payload)) (missing : pair.1.sinkGrant = none) :
+    ∃ issued epoch g, issued <+: calls ∧ issued.length < calls.length ∧
+      IssuedGrant p cfg mode startTime issued payload epoch g ∧
+      Clearing p cfg mode startTime issued calls g := by
+  obtain ⟨_,_,_,prior,shorter,origin,_,same | ⟨_,cleared⟩⟩ := (run.sink has).grant
+  · rw [missing] at same
+    contradiction
+  · exact ⟨_,_,_,prior,shorter,origin,cleared⟩
+
+/-- Historical provenance persists through later call prefixes. This
+does not extend the activation window. -/
+theorem GrantOrigin.extend {g : Transfer.Grant} {later : List (Call μ ρ)}
+    (origin : GrantOrigin p cfg mode startTime calls payload g)
+    (sub : calls <+: later) : GrantOrigin p cfg mode startTime later payload g := by
+  obtain ⟨_,_,prior,shorter,issued⟩ := origin
+  exact ⟨_,_,prior.trans sub,Nat.lt_of_lt_of_le shorter sub.length_le,issued⟩
+
+/-- Project the exact successful receipt, including its position among
+duplicates. The token is the one in the stored grant and its inclusive
+deadline is equivalent to rechecking that receipt's offer ledger. -/
+theorem GrantOrigin.receipt {g : Transfer.Grant}
+    (origin : GrantOrigin p cfg mode startTime calls payload g) :
+    ∃ issued s out host pre r post epoch rt last entries ledger time,
+      issued <+: calls ∧ issued.length < calls.length ∧
+      Execution p cfg mode startTime issued (.ok (s,out)) ∧
+      out.outputs = #[host] ∧ host.records = pre ++ r :: post ∧
+      Authorized p cfg mode startTime issued s out r payload ∧
+      r.request = .privileged g.token (.clipboardWrite payload.text) ∧
+      Recorded p cfg mode startTime issued (s,out) epoch rt last entries ∧
+      Gesture p entries g.token time ∧ s.ledger = some ledger ∧
+      s.sinkGrant = some g ∧ g.deadline = epoch + (time + lim.activationWindow) ∧
+      ∀ sample, (ledger.tick lim (sample - epoch)).accepts lim g.token = true ↔
+        sample ≤ g.deadline := by
+  obtain ⟨_,_,prior,shorter,_,_,_,_,_,_,_,_,_,execution,latest,_,rfl,_,_,recorded,gesture,
+    found,_,stored,absolute,expiry,check⟩ := origin
+  obtain ⟨stage,next,host,u,pre,r,post,_,_,served,_,position,_,_,_,auth,_,_,_,_,made⟩ := latest
+  have same := made.symm.trans stored
+  have original := auth
+  obtain ⟨token,_,_,_,_,_,_,_,req,_⟩ := auth
+  rw [receiptGrant,req] at same
+  obtain ⟨_,_,eq⟩ := Option.map_eq_some_iff.mp same
+  have identity : token = g.token := congrArg Transfer.Grant.token eq
+  rw [identity] at req
+  exact ⟨_,_,_,passed host,pre,r,post,_,_,_,_,_,_,prior,shorter,execution,served.result.1,
+    position,original,req,recorded,gesture,found,absolute,expiry,check⟩
+
+/-- Even if the late call was a paste completion, a held descriptor
+cannot renew a grant or change its absolute timestamp. -/
+theorem Execution.held_unchanged (run : Execution p cfg mode startTime calls (.ok prev))
+    (ok : Call.invoke prev.1 op = .ok pair) (has : pair.1.descriptor = some (.sink payload)) :
+    pair.2.outputs = #[] ∧ pair.1.copyGrant = prev.1.copyGrant ∧
+      pair.1.sinkGrant = prev.1.sinkGrant := by
+  obtain ⟨quiet,same⟩ := Call.held_grant ok has
+  refine ⟨quiet,same,?_⟩
+  have ready : ∃ time rt last entries, Recorded p cfg mode startTime calls prev time rt last entries := by
+    rcases Call.sink ok has with old | ⟨_,live,_⟩
+    · obtain ⟨_,_,_,_,_,_,⟨_,_,_,recorded⟩,_⟩ := (run.sink old).grant
+      exact ⟨_,_,_,_,recorded⟩
+    · obtain ⟨_,_,_,_,_,⟨_,_,_,recorded⟩,_⟩ := (run.live_source live).grant
+      exact ⟨_,_,_,_,recorded⟩
+  obtain ⟨_,_,_,_,recorded⟩ := ready
+  obtain ⟨_,_,_,next⟩ := recorded.extend ok
+  simp only [State.sinkGrant,same,next.ready.running.origin,recorded.ready.running.origin]
 
 end LeanGtk.Wayland.Backend.History
