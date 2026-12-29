@@ -10880,4 +10880,124 @@ theorem run_within {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s)
 
 end Staging
 
+/-! ## The output of one step
+
+Every packet is checked against `displayReply` with what the step has collected before it is added. The
+packets that hand over shared memory go alone. They need ten words, less than any setup reply. -/
+
+namespace Sending
+
+variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
+
+/-- What one step may collect after `n` iterations. -/
+structure Within (n : Nat) (b : Batch σ μ ε ρ lim) : Prop where
+  bytes : b.2.1.size ≤ max lim.displayReply 40
+  outputs : b.2.2.1.size ≤ n
+  uploaded : b.2.2.2.1.size ≤ n
+  attach : b.2.2.2.2.1.length ≤ Shm.segments
+
+theorem Within.succ {n : Nat} {b : Batch σ μ ε ρ lim} (h : Within n b) : Within (n+1) b :=
+  ⟨h.bytes,Nat.le_succ_of_le h.outputs,Nat.le_succ_of_le h.uploaded,h.attach⟩
+
+theorem iteration_within {n : Nat} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (h : Within n b) (ok : iteration b = .ok r) : Within (n+1) r.value := by
+  have old := h.succ
+  have output (x : Windows.Output μ ε) : (b.2.2.1.push x).size ≤ n+1 := by
+    rw [Array.size_push]; exact Nat.succ_le_succ h.outputs
+  have owner (x : Owner) : (b.2.2.2.1.push x).size ≤ n+1 := by
+    rw [Array.size_push]; exact Nat.succ_le_succ h.uploaded
+  have add {p : ByteArray} (fits : ¬ b.2.1.size + p.size > lim.displayReply) :
+      (b.2.1 ++ p).size ≤ max lim.displayReply 40 := by
+    rw [ByteArray.size_append]; omega
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨old.bytes,old.outputs,old.uploaded,old.attach⟩)
+      | (cases ok; exact ⟨old.bytes,output _,old.uploaded,old.attach⟩)
+      | (cases ok; exact ⟨add (by assumption),old.outputs,old.uploaded,old.attach⟩)
+      | (cases ok; exact ⟨add (by assumption),old.outputs,owner _,old.attach⟩)
+      | (cases ok
+         have k := MultiSession.Keeping.settings_size (by assumption)
+         exact ⟨Nat.le_trans k (Nat.le_max_left ..),old.outputs,old.uploaded,old.attach⟩)
+      | (cases ok
+         exact ⟨Nat.le_trans (MultiSession.Keeping.attach_size _ _).1 (Nat.le_max_right ..),old.outputs,
+           old.uploaded,(MultiSession.Keeping.attach_size _ _).2⟩)
+
+private theorem loop_within (xs : List Nat) {n : Nat} {b c : Batch σ μ ε ρ lim} (h : Within n b)
+    (ok : forIn xs b (fun _ => iteration) = .ok c) : Within (n+xs.length) c := by
+  induction xs generalizing n b with
+  | nil => cases ok; exact h
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i r e
+    have k := iteration_within h e
+    cases r with
+    | done b =>
+      cases ok
+      exact ⟨k.bytes,Nat.le_trans k.outputs (by simp),Nat.le_trans k.uploaded (by simp),k.attach⟩
+    | yield b =>
+      have := ih k ok
+      rwa [Nat.add_assoc,Nat.add_comm 1] at this
+
+/-- The whole output of one successful step, from any state. -/
+theorem step_output {i : Input μ ρ} {out : Output μ ε} (ok : step s i = .ok (t,out)) :
+    out.display.size ≤ max lim.displayReply 40 ∧ out.outputs.size ≤ lim.eventQueue ∧
+    out.uploadedOwners.size ≤ lim.eventQueue ∧ out.attach.length ≤ Shm.segments := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have k := loop_within _ (n := 0) ⟨Nat.zero_le _,Nat.le_refl _,Nat.le_refl _,Nat.zero_le _⟩ loop
+  have few : min lim.eventQueue a.cfg.quantum ≤ lim.eventQueue := Nat.min_le_left ..
+  have o := k.outputs
+  have u := k.uploaded
+  simp only [List.length_range',Std.Legacy.Range.size,Nat.zero_add,Nat.sub_zero,Nat.add_sub_cancel,
+    Nat.div_one] at o u
+  replace o := Nat.le_trans o few
+  replace u := Nat.le_trans u few
+  simp only [completeBatch,pure,Except.pure] at done
+  repeat' split at done
+  all_goals
+    cases done
+    exact ⟨k.bytes,o,u,k.attach⟩
+
+-- The branches that ask the application.
+private theorem turn_work (live : s.stopped = false)
+    (kind : s.work = .runtime ∨ s.work = .ahead ∨ s.work = .clipboard ∨ s.work = .launch) :
+    ∃ wire, s.session = some wire ∧ wire.pending = 0 := by
+  cases session : s.session with
+  | none =>
+    exfalso
+    rcases kind with kind | kind | kind | kind <;>
+      simp [State.work,live,session,Id.run,pure,Staging.branch_eq .runtime,
+        Staging.branch_eq .ahead,Staging.branch_eq .clipboard,Staging.branch_eq .launch] at kind
+  | some wire =>
+    refine ⟨wire,rfl,?_⟩
+    by_cases zero : wire.pending = 0
+    · exact zero
+    exfalso
+    rcases kind with kind | kind | kind | kind <;>
+      simp [State.work,live,session,zero,Id.run,pure,Staging.branch_eq .runtime,
+        Staging.branch_eq .ahead,Staging.branch_eq .clipboard,Staging.branch_eq .launch] at kind
+
+/-- While the connection lives, only a scoped transfer and the end of the run can give an output of the
+application although a request still waits to be sent. -/
+theorem iteration_waits {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (live : b.1.stopped = false) (ordinary : ¬ b.1.granting) (ok : iteration b = .ok r) :
+    r.value.2.2.1 = b.2.2.1 ∨ ∃ wire, b.1.session = some wire ∧ wire.pending = 0 := by
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    rename_i kind
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact .inl rfl)
+      | exact .inr (turn_work live (by simp [kind]))
+      | exact absurd kind ordinary
+
+end Sending
+
 end LeanGtk.X11.Multi

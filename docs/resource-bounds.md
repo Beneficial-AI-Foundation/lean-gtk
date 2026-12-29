@@ -54,7 +54,7 @@ byte batches from the logical receipts delivered to the host.
 | `Multi.State.commit`, `stage`, `ahead` | Check removed plus added ≤ Q and frames ≤ Q **separately** before building actions. Up to 2Q from those tests | Stage one remove/create/metadata in order, retain rest behind wire work. Exit clears actions, errors reject | `display_changes_bounded`, `display_changes_ordered`, `display_changes_progress`. Open bytes of the frames, 7b.total |
 | `Windows.State.add`, `advance`, `openWindow`, `closeWindow`, `close` | Q pending jobs checked on add, Q tickets, Q recent keys. Packet operations, auth handles, slots, opening, refresh and retirement state separately owned | Poll transmits jobs, replies discharge tickets, removal waits on retirement, close queues cleanup. Reject invalid/overfull requests | `display_changes_bounded` for jobs, tickets and deferred events over whole runs. Open byte cost, 7b.total |
 | `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `display_changes_bounded` for the deferred events. `x11_xkbmap_bounds`, `randr_reply_consumed` are local. Open combined retained decoded size, 7b.total |
-| `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | Open setup, all packet paths and total output bytes including side arrays, 7b.OutputBytes |
+| `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | `display_output_bounded` for every step, `display_output_waits`, `frame_pixels_bounded`. Open pixels of the copies in `fills`, 7b.total |
 | `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | Open backing bytes, offset monotonicity, no duplication and conditional progress, 7b.PartialWrites |
 | `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`. Open overlapping pools, released handles, fallback copies and native cleanup, 7b.SharedMemory |
 | `Sequence.State.issue`, `read`, `Ids.insert`, `acknowledge`, `Resources`, `Atoms.checked` | Sequence capacity min(Q,65535), Q ID rows, Q atom entries and Q pending queries with D total name bytes | Barrier or reject when full. Replies retire serial prefixes, destroy waits for acknowledgement. Atom cache lives with connection | Local `Delivery.Valid`, ID and atom structure fields. Open ancestor/ref lists, operation payloads and allocation peaks |
@@ -258,3 +258,25 @@ practice.
 **Backpressure.** The application has no turn while a change of its last turn
 waits (`display_changes_ordered`), and a change is handed to the session only when
 the session has sent everything else. So the changes of two turns never add up.
+
+## Bytes for the X11 display (7b.OutputBytes)
+
+D is `displayReply`, 16 MiB by default. Nothing was limited anew here either.
+
+| Quantity | Unit | Bound | Place of the check | At the limit |
+|---|---|---|---|---|
+| Output of one step, `Output.display` | bytes | D | every branch of `Multi.iteration`, with the bytes that the step has already, before the append | the packet stays in the session for the next step. A single packet over D is `limitExceeded displayReply` |
+| Batch of the settings watch | bytes | D | `SettingsWatch.State.poll` | `limitExceeded displayReply` |
+| Handover of two segments | bytes | 40, not checked | none needed: the setup reply alone needs a larger D | |
+| Outputs of the application and finished uploads in one step | entries | Q | the number of iterations | the rest follows in the next step |
+| Pixels in the session | bytes of one frame | 4S² | `Session.frameRequests`, before any packet is made | `invalidArgument`, the frame is not kept |
+
+**Measured.** A window of 200 by 200 pixels has 160 000 bytes of pixels. With D =
+4096 the largest output has 4024 bytes, and at most 40 requests wait. With the
+default one output has 160 328 bytes. With D = 512 the frame needs 400 requests,
+which is over Q = 128 and an error. With D = 28 there is no connection at all.
+
+**Backpressure.** The application is asked only when the session has no request
+left to send (`display_output_waits`). A step waits until the host has sent the
+output of the step before (7b.PartialWrites). So one output and one session is all that
+exists for a slow server.

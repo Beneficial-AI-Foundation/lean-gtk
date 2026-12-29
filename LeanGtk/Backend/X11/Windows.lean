@@ -9074,6 +9074,57 @@ private theorem attachWith_good (h : Sound s) {ext o share a} (found : s.shares.
     obtain ⟨x,hx,same⟩ := List.mem_map.mp hit
     exact ⟨x.1,List.mem_map_of_mem hx,same⟩
 
+/-- The batch that hands over the segments of one window is ten words long at most. -/
+theorem attach_size (s : State lim) (o : Owner) :
+    (s.attach o).bytes.size ≤ 40 ∧ (s.attach o).blocks.length ≤ Shm.segments := by
+  unfold State.attach
+  dsimp only
+  split
+  case h_2 => exact ⟨Nat.zero_le _,Nat.zero_le _⟩
+  rename_i a ok
+  split at ok <;> try contradiction
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i last loop
+  have made := loop_count
+    (fun n (v : Client.State lim × ByteArray × Array (Handle × Nat) × Array Shm.Block) =>
+      v.2.1.size ≤ 16*n ∧ v.2.2.2.size = n) (n := 0)
+    ⟨Nat.le_refl _,rfl⟩ loop (by
+      intro n item a out before step
+      split at step <;> try contradiction
+      split at step <;> try contradiction
+      rename_i sent
+      split at step <;> try contradiction
+      rename_i made
+      cases step
+      refine ⟨_,rfl,?_,by simp [before.2]⟩
+      have := Client.State.issue_attach_size sent (by rw [made]; rfl)
+      have := before.1
+      simp only [ByteArray.size_append]
+      omega)
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i sent
+  split at ok <;> try contradiction
+  cases ok
+  have := Client.State.issue_fence_size sent
+  have size := made.1
+  have count := made.2
+  simp only [List.length_range',Std.Legacy.Range.size,Shm.segments] at size count
+  simp only [ByteArray.size_append,Array.length_toList,Shm.segments]
+  omega
+
+/-- A batch of the settings watch keeps to the display limit. -/
+theorem settings_size {b : ByteArray} (ok : s.pollSettings = .ok (some (t,b))) :
+    b.size ≤ lim.displayReply := by
+  simp only [State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; done) | skip
+  rename_i poll
+  cases ok
+  exact Client.State.pollSettings_size poll
+
 private theorem attach_good (h : Sound s) (o) : Good s (s.attach o).state := by
   unfold State.attach
   dsimp only

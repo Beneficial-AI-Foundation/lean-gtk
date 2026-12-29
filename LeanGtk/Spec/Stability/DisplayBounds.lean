@@ -43,4 +43,38 @@ def display_changes_progress : Prop :=
     ∀ r : ForInStep (Batch σ μ ε ρ lim), b.1.staging = true → iteration b = .ok r →
       r.value.1.due < b.1.due
 
+/-- PRIMARY SPEC
+S-7. One successful X11 step, from any state, gives the host at most `displayReply` bytes for the
+display server. The packets that hand over shared memory go alone and have at most 40 bytes, which
+matters only under a limit too small to connect. The step also returns at most `eventQueue` outputs of
+the application, `eventQueue` finished uploads and two segments. -/
+def display_output_bounded : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : State σ μ ε ρ lim) i (out : Output μ ε),
+    step s i = .ok (t,out) →
+    out.display.size ≤ max lim.displayReply 40 ∧ out.outputs.size ≤ lim.eventQueue ∧
+    out.uploadedOwners.size ≤ lim.eventQueue ∧ out.attach.length ≤ Shm.segments
+
+/-- PRIMARY SPEC
+S-7. Requests that wait hold back the application. While the connection lives, an iteration gives an
+output of the application only if the session has no request left to send. The decision about a scoped
+clipboard transfer is the one exception, since a grant can end while others wait. -/
+def display_output_waits : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (b : Batch σ μ ε ρ lim) (r : ForInStep (Batch σ μ ε ρ lim)),
+    b.1.halted = false → ¬ b.1.granting → iteration b = .ok r →
+    r.value.2.2.1 = b.2.2.1 ∨ ∃ wire, b.1.session = some wire ∧ wire.pending = 0
+
+/-- Bytes of pixels that a request carries to the server. -/
+def pixelBytes : Wire.GraphicsRequest → Nat
+  | .putImage _ _ _ _ _ _ _ _ _ pixels => pixels.size
+  | _ => 0
+
+/-- PRIMARY SPEC
+S-7. The requests of one frame together carry at most four bytes for each pixel of a square with the
+largest side, however the frame was cut into rectangles and packets. A larger frame is refused before
+any packet is made. -/
+def frame_pixels_bounded : Prop :=
+  ∀ (lim : Limits) (target : Present.Target) (pending : Nat) (ops : Array PresentOp) requests,
+    Session.frameRequests lim target pending ops = .ok requests →
+    (requests.map pixelBytes).sum ≤ 4*(lim.side*lim.side)
+
 end LeanGtk.Spec
