@@ -99,31 +99,61 @@ variable [Monad m]
 private def diagnostic (s : State β σ μ ε ρ) (reason : Error) : State β σ μ ε ρ :=
   {s with stats.busError := s.stats.busError.orElse fun _ => some reason}
 
+/-- Closing a peer can supply a diagnostic, without changing the service. -/
+def peerClosed (s : Loop.State β σ μ ε ρ) : Result Unit → Loop.State β σ μ ε ρ
+  | .error e => diagnostic s e
+  | .ok _ => s
+
 private def closePeer (ops : Ops m φ μ ε ρ τ) (bus : φ) (s : State β σ μ ε ρ) :
     m (State β σ μ ε ρ) := do
-  match ← ops.attempt (ops.close bus) with
-  | .error e => return diagnostic s e
-  | .ok _ => return s
+  return peerClosed s (← ops.attempt (ops.close bus))
+
+/-- The host can supply only the response for the selected operation.
+No callback can substitute a new application update or pump input. -/
+def ServiceReply : Result (Loop.Work σ μ ε) → Type
+  | .ok (.step (.application _)) => ByteArray
+  | .ok (.write ..) => Nat
+  | .ok (.read _) => Option ByteArray
+  | _ => Unit
+
+/-- Invoke the selected operation. A checked write carries the permit
+for this display state and output, evaluated at the transport sample. -/
+def serviceIO (ops : Ops m φ μ ε ρ τ) (bus : φ) (s : Loop.State β σ μ ε ρ)
+    (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) :
+    (work : Result (Loop.Work σ μ ε)) → m (ServiceReply work)
+  | .ok (.step (.application u)) => if u.needsToken then ops.entropy else pure .empty
+  | .ok (.write bytes offset) => ops.checkedWrite bus bytes offset (s.permit x out)
+  | .ok (.read n) => ops.read bus n
+  | .ok (.step .pump) | .ok (.step .eof) | .ok (.step (.read _)) | .ok (.step (.written _))
+  | .ok .idle | .error _ => pure ()
+
+/-- A blocked read leaves the service alone. An empty read signals EOF.
+For a submission, entropy is the only host-supplied field. -/
+def serviceDecision : (work : Result (Loop.Work σ μ ε)) → ServiceReply work →
+    Result (Option (DBus.Pump.Input (Loop.Update σ μ ε)))
+  | .error e, _ => .error e
+  | .ok .idle, _ => .ok none
+  | .ok (.step (.application u)), entropy =>
+    .ok (some (.application {u with entropy := if u.needsToken then entropy else .empty}))
+  | .ok (.step i), _ => .ok (some i)
+  | .ok (.write ..), n => .ok (some (.written n))
+  | .ok (.read _), bytes => .ok (bytes.map fun b => if b.isEmpty then .eof else .read b)
+
+/-- A transport exception and a failed work decision both retire the
+service. Only a successful input advances the pump. -/
+def serviceResult (s : Loop.State β σ μ ε ρ) (t : Instant) (work : Result (Loop.Work σ μ ε))
+    (reply : Result (ServiceReply work)) : Loop.State β σ μ ε ρ :=
+  match reply.bind (serviceDecision work) with
+  | .error e => s.failed e
+  | .ok none => s
+  | .ok (some i) => s.serviceStep i t
 
 private def serviceTurn (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (bus : φ) (r : Ready)
     (x : Display σ μ ε ρ) (out : Output μ ε) : m (State β σ μ ε ρ) := do
   let t ← ops.clock
-  let result ← ops.attempt do
-    match s.work x out r t with
-    | .error e => return s.failed e
-    | .ok .idle => return s
-    | .ok (.step (.application u)) =>
-      let entropy ← if u.needsToken then ops.entropy else pure .empty
-      return s.serviceStep (.application {u with entropy}) t
-    | .ok (.step i) => return s.serviceStep i t
-    | .ok (.write bytes offset) =>
-      let n ← ops.checkedWrite bus bytes offset (s.permit x out)
-      return s.serviceStep (.written n) t
-    | .ok (.read n) =>
-      match ← ops.read bus n with
-      | none => return s
-      | some b => return s.serviceStep (if b.isEmpty then .eof else .read b) t
-  let next := match result with | .error e => s.failed e | .ok next => next
+  let work := s.work x out r t
+  let reply ← ops.attempt (serviceIO ops bus s x out work)
+  let next := serviceResult s t work reply
   if next.service.isNone then return ← closePeer ops bus next
   return next
 
