@@ -150,8 +150,8 @@ REVIEWED = (
      "bbde8faabc863dcab778e8818f79a3682aeae16f0fe181afdd69609e0b53ecd2"),
     (X11 + "Loop", "State.sent State.work State.permit State.serviceStep State.next",
      "88831e6ab60eb9d9d979c6b97672273f6d970b3108a7002b56e9ce5eef700d97"),
-    (X11 + "Host", "Ops Channel carry commands turn supported checkRestricted connectRestricted",
-     "23c94383e490d1416956e0ef77055e2530e980e09dbca769029cbfc6804122b6"),
+    (X11 + "Host", "Ops Channel carry commands Batch Transfer Batch.write Batch.advance Turn turn run supported checkRestricted connectRestricted",
+     "d2679935c6ad4a42624982581226bb720b5982c01ba3cf646d9b8ae2a6130d52"),
     ("Backend/Jobs", "Command Ops perform",
      "01c194774c3e236859286ead5d969368a7aaf4bcfbd28540670f9b47be3c7979"),
     ("Driver/Run", "operations runRestricted",
@@ -203,6 +203,10 @@ def check_reviews():
             bypass = text.replace("!s.acceptsDrops &&", "false &&", 1)
             if review(module, names, bypass)[0] == digest:
                 raise SystemExit("Missed a disabled XDND guard inside existing work")
+        if module == X11 + "Host":
+            premature = text.replace("if s.off < b.out.display.size then", "if false then", 1)
+            if review(module, names, premature)[0] == digest:
+                raise SystemExit("Missed premature display batch completion")
         if module == "App/Capabilities":
             wrong = text.replace("some .clipboardRead", "some .display", 1)
             if review(module, names, wrong)[0] == digest:

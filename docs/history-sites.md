@@ -175,3 +175,31 @@ collection requires the control flow in `Host.turn`.
 For a single window, `Runtime.History.step_position` identifies the native
 input and validator event position. `step_actions` accounts for publication
 and shutdown. Initialization and cross-step command provenance remain open.
+
+### X11 host dispatch review, wave 29
+
+The host uses `Batch.write` for every display batch. The first check is
+`State.sent` on the submitted count. Invalid counts, timeouts and stalls
+propagate through `Ops.checked`. Short writes keep the output and cursor.
+A completed ordinary batch makes the reports available to `commands` and
+collects service records even for an empty display payload. Exit goes
+through farewell. Otherwise `Batch.advance` uses the next input and fresh
+clock after exchange. `Batch.Driven.history` separates completed outputs
+from the pending occurrence. It quantifies over exchange results and does
+not prove the IO interpreter follows the supplied continuation.
+
+The change adds no grant. Restricted startup still checks the policy and
+rejects a portal grant before display discovery. It uses bundled fonts,
+no shared memory and no service peer. The display-only greeting runs with
+the infrastructure grants. `Tests/App/Capabilities.lean` exercises that
+path and the rejected configurations. Report selection, unserved
+receipts, unsolicited input, removed owners, memory release and peer
+cleanup keep their existing order. The guard now also mutates the
+short-write branch to detect premature completion.
+
+`portals_permit_validated` uses the permission sample, which can be later
+than the scheduling sample. Stale owners and expired retries cannot pass
+the protected check. Queue origin and native send timing remain separate.
+In a single window, `step_privileged` and `retry_guarded` identify commands
+and approvals or refusals. A missing continuation still permits deferred
+commands, so subsequent inputs must preserve the command suffix.

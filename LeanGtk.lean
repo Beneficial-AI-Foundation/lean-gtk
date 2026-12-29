@@ -514,6 +514,7 @@ import LeanGtk.Backend.X11.Multi
 import LeanGtk.Backend.X11.RandRCaller
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.ServiceHistory
+import LeanGtk.Backend.X11.BatchHistory
 import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor

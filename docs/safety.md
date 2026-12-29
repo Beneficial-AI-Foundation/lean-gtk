@@ -1025,8 +1025,8 @@ The script also checks source digests for selected declarations listed in
 X11 work scheduling, selection and XDND packets, host dispatch and the
 restricted driver entry. `SINKS` adds definitions using selected calls in
 `X11/Multi` and `X11/Host`. Controls change a clipboard classification, disable
-the deferred XDND check and add a new selection handoff without changing the
-work type. Each must change the reviewed inventory.
+the deferred XDND check, force premature display batch completion and add a
+new selection handoff without changing the work type. Each must change the reviewed inventory.
 
 For a flagged change, inspect the named declarations in the diff. Trace each
 operation from its producer through deferral and retry to the packet or driver
