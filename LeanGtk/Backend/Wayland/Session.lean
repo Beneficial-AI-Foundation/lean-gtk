@@ -2773,5 +2773,43 @@ theorem copyLocated_without {payload : Clipboard.Payload lim} (ok : s.copy paylo
   obtain ⟨kept,written,eq⟩ := DataDevice.State.copy_without made s.display located
   exact ⟨out,kept,made,rfl,rfl,written,eq⟩
 
+/-- Every marked selection request can be left out of the output of the copy. -/
+theorem copyLocated_separable {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t))
+    {c : DataDevice.Claim} (mark : (s.copyLocated payload).2 = some c) :
+    DataDevice.Separable lim c t.display := by
+  obtain ⟨out,kept,made,reg,_,written,eq⟩ := copyLocated_without ok mark
+  rcases copyLocated_done ok with ⟨_,_,_,_,no,_⟩ | ⟨d,_,yes,_,_,_,_,_,inside⟩
+  · rw [mark] at no; cases no
+  rw [mark] at yes; cases yes
+  obtain ⟨seat,serial,out',has,num,made',rfl⟩ := copy_done ok
+  have serial_ : serial = c.serial := by
+    rcases copyLocated_done ok with ⟨_,_,_,_,no,_⟩ | ⟨_,_,yes,_,_,n,_⟩
+    · rw [mark] at no; cases no
+    · rw [mark] at yes; cases yes
+      rw [has] at n
+      exact Option.some.inj (num.symm.trans n)
+  subst serial_
+  cases Except.ok.inj (made.symm.trans made')
+  have located : DataDevice.locate s.display.size out.requests out.packets.toList = some c := by
+    unfold copyLocated at mark
+    split at mark <;> try cases mark
+    rename_i n _ now
+    rw [has] at now
+    cases Option.some.inj (num.symm.trans now)
+    rw [made] at mark
+    dsimp only at mark
+    split at mark <;> try cases mark
+    exact mark
+  have full := made
+  simp only [DataDevice.State.copy,bind,Except.bind] at full
+  have full : DataDevice.Request.Written lim out.registry.endian out.requests out.packets.toList := by
+    repeat' split at full
+    all_goals first
+      | contradiction
+      | (have w := DataDevice.Step.write_ok full; rw [w.1]; exact w.2)
+  refine ⟨_,s.display,{},out.requests,out.packets.toList,kept,full,located,?_,inside,written,?_⟩
+  · simp
+  · rw [eq]; simp
+
 end Session
 end LeanGtk.Wayland

@@ -1741,4 +1741,15 @@ theorem Execution.selection_claim (run : Execution p cfg mode startTime calls (.
     · simp [empty] at seen
     · exact earlier.claim_origin served seen
 
+/-- The output of an initialized backend holds at most one claimed selection request, as a whole frame
+that can be left out. -/
+theorem Execution.claims_display (run : Execution p cfg mode startTime calls (.ok (t,out))) :
+    t.claims.length ≤ 1 ∧ ∀ c ∈ t.claims, DataDevice.Separable lim c.frame out.display := by
+  cases run with
+  | start ok => simp [start_claims ok]
+  | next _ ok =>
+    rcases Call.claim_path ok with empty | ⟨_,_,_,_,served⟩
+    · simp [empty]
+    · exact served.claims_display
+
 end LeanGtk.Wayland.Backend.History

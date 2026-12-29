@@ -4000,6 +4000,135 @@ theorem Served.claims_bound {host : HostOutput μ ε} {u : Session lim}
       omega
   · simp [serviceClaims_disabled live]
 
+/-! ## The claimed frame in the bytes that leave the process -/
+
+-- What the service of a report keeps true of its claims, receipt by receipt.
+private structure Fine (c : Clips μ lim) : Prop where
+  one : c.claims.length ≤ 1
+  holds : c.claims ≠ [] → c.session.Holding
+  whole : ∀ x ∈ c.claims, DataDevice.Separable lim x.frame c.session.display
+
+private theorem Fine.moved {c d : Clips μ lim} (h : Fine c) (same : d.claims = c.claims)
+    (move : d.session = c.session ∨ c.session.read = .ok (.done d.session)) : Fine d := by
+  rcases move with eq | read
+  · exact ⟨same ▸ h.one,by rw [same,eq]; exact h.holds,by rw [same,eq]; exact h.whole⟩
+  · obtain ⟨more,eq⟩ := Session.read_grows read
+    exact ⟨same ▸ h.one,fun some_ => (h.holds (same ▸ some_)).read read,fun x m => by
+      rw [eq]; exact (h.whole x (same ▸ m)).append more⟩
+
+private theorem begin_moves (c : Clips μ lim) (xs : List (Transfer.Reader μ lim)) (room : xs.length ≤ 16) :
+    (c.begin xs room).claims = c.claims ∧ ((c.begin xs room).session = c.session ∨
+      c.session.read = .ok (.done (c.begin xs room).session)) := by
+  induction xs generalizing c with
+  | nil => exact ⟨rfl,.inl rfl⟩
+  | cons _ _ ih =>
+    unfold Clips.begin
+    split
+    · rename_i read; exact ⟨rfl,.inr read⟩
+    · exact ih (c.refuse _) _
+    · exact ih (c.refuse _) _
+
+private theorem Fine.start {c : Clips μ lim} (h : Fine c) : Fine c.start := by
+  unfold Clips.start
+  split
+  · exact h
+  · exact h.moved (begin_moves ..).1 (begin_moves ..).2
+
+private theorem Fine.take {c : Clips μ lim} (h : Fine c) (ledger : Activation.State)
+    (r : Commands.Receipt μ ε) : Fine (c.take ledger r) := by
+  have ask (reader : Transfer.Reader μ lim) : Fine (c.ask reader) := by
+    unfold Clips.ask
+    split
+    · rename_i waiting _
+      exact Fine.start (c := {c with waiting}) ⟨h.one,h.holds,h.whole⟩
+    · exact ⟨h.one,h.holds,h.whole⟩
+  unfold Clips.take
+  split
+  · exact h
+  · rename_i payload _
+    simp only [Clips.copy,Session.copyLocated_answer]
+    split
+    · rename_i session done
+      have grows := Session.copy_grows done
+      obtain ⟨more,eq⟩ := grows
+      have old : ∀ x ∈ c.claims, DataDevice.Separable lim x.frame session.display := fun x m => by
+        rw [eq]; exact (h.whole x m).append more
+      cases mark : (c.session.copyLocated payload).2 with
+      | none => exact ⟨h.one,fun _ => Session.copy_holding done,old⟩
+      | some frame =>
+        have empty : c.claims = [] := by
+          apply Classical.byContradiction
+          intro some_
+          rw [(h.holds some_).copy done] at mark
+          cases mark
+        refine ⟨by simp [empty],fun _ => Session.copy_holding done,fun x m => ?_⟩
+        rcases List.mem_cons.mp m with rfl | m
+        · exact Session.copyLocated_separable done mark
+        · exact old x m
+    · exact ⟨h.one,h.holds,h.whole⟩
+    · exact ⟨h.one,h.holds,h.whole⟩
+  · exact ask _
+  · exact ask _
+  · exact ⟨h.one,h.holds,h.whole⟩
+
+private theorem serve_fine (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (rs : List (Commands.Receipt μ ε)) (u : Session lim) : Fine (serve s rt rs u) := by
+  have none_ {c : Clips μ lim} (empty : c.claims = []) : Fine c :=
+    ⟨by simp [empty],by simp [empty],by simp [empty]⟩
+  unfold serve
+  split
+  · exact none_ rfl
+  split
+  · exact none_ rfl
+  have start : Fine (Clips.start {session := u,reader := s.reader,waiting := s.waiting,grant := s.copyGrant}) :=
+    (none_ rfl).start
+  revert start
+  generalize Clips.start _ = c
+  induction rs generalizing c with
+  | nil => exact id
+  | cons r rs ih => exact fun h => ih _ (h.take _ r)
+
+/-- What is written after the service of a report only follows it, and the output is the display of the
+session. -/
+private theorem yield_grows {outputs : Array (HostOutput μ ε)} (live : s.disconnected = false)
+    (ok : yieldTurn s outputs = .ok (t,out)) :
+    out.display = t.session.display ∧ Session.Grows s.session t.session := by
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure,live,Bool.false_eq_true,ite_false] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    cases ok
+    exact ⟨rfl,Session.finish_grows ‹_›⟩
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    cases ok
+    exact ⟨rfl,(Session.flush_grows ‹_›).trans (Session.showPointer_grows ‹_›)⟩
+  · split at ok <;> try contradiction
+    cases ok
+    exact ⟨rfl,Session.flush_grows ‹_›⟩
+
+/-- An output holds at most one selection request with a claim. The frame of the claim is in the bytes
+that the driver gets, at exactly the claimed place: later receipts, the publication of an image, the shape
+of the pointer and the end of the session only add bytes behind it. Without the frame, all other frames
+are still there. -/
+theorem Served.claims_display {host : HostOutput μ ε} {u : Session lim}
+    (ok : Served s rt host u t out) :
+    t.claims.length ≤ 1 ∧ ∀ c ∈ t.claims, DataDevice.Separable lim c.frame out.display := by
+  have fine := serve_fine s rt host.records u
+  have claims : t.claims = (serve s rt host.records u).claims := ok.claims
+  refine ⟨claims ▸ fine.one,fun c m => ?_⟩
+  rw [claims] at m
+  have live : s.disconnected = false := by
+    cases gone : s.disconnected with
+    | false => rfl
+    | true =>
+      have := serviceClaims_disabled (s := s) (rt := rt) (by simp [Available,gone]) u host.records
+      simp only [serviceClaims] at this
+      rw [this] at m; cases m
+  obtain ⟨shown,more,eq⟩ := yield_grows (s := afterServe s rt host u) live ok.2
+  rw [shown,eq]
+  exact (fine.whole c m).append more
+
 end History
 
 end LeanGtk.Wayland.Backend

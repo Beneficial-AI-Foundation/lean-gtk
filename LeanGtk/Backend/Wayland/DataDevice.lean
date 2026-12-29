@@ -921,4 +921,23 @@ theorem State.cancelled_ends {s : State lim} {r : Registry.State lim} {x : Sourc
   rw [(Step.write_ok ok).1]
   exact ⟨rfl,ended,rfl,fun _ => rfl⟩
 
+/-- The selection request of this claim stands in the output as a whole frame, and it can be left out: the
+output is some bytes, the frames of these requests and more bytes, and without the claimed range it is the
+same bytes with the frames of all the other requests. -/
+def Separable (lim : Limits) (c : Claim) (display : ByteArray) : Prop :=
+  ∃ (e : Endian) (before after : ByteArray) (requests : List Request) (packets kept : List ByteArray),
+    Request.Written lim e requests packets ∧ locate before.size requests packets = some c ∧
+    display = packets.foldl (· ++ ·) before ++ after ∧ c.In lim e display ∧
+    Request.Written lim e (requests.filter Request.other) kept ∧
+    without c.start c.stop display = kept.foldl (· ++ ·) before ++ after
+
+/-- Later output does not change that. -/
+theorem Separable.append {c : Claim} {display : ByteArray} (h : Separable lim c display) (more : ByteArray) :
+    Separable lim c (display ++ more) := by
+  obtain ⟨e,before,after,requests,packets,kept,a,b,eq,inside,k,w⟩ := h
+  have bounds := inside.bounds
+  refine ⟨e,before,after ++ more,requests,packets,kept,a,b,?_,inside.append more,k,?_⟩
+  · rw [eq,ByteArray.append_assoc]
+  · rw [without_append (Nat.le_of_lt bounds.1) bounds.2,w,ByteArray.append_assoc]
+
 end LeanGtk.Wayland.DataDevice
