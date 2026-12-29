@@ -647,4 +647,216 @@ theorem Committed.receipt (prior : Runtime.History.Aligned rt past)
   rw [Activation.Trace.append,← prior.ledger]
   exact accepts
 
+
+/-! ## Selection and reported validation -/
+
+/-- Every successful external operation on a configured runtime is quiet
+or supplies an actual committed callback, including descriptor completions
+and the deferred clock input used by key repeat. -/
+theorem Running.invoke {call : Call μ ρ} (h : Running mode p cfg epoch s rt last)
+    (ok : call.invoke s = .ok (t,out)) : Selected mode p cfg epoch rt last t out := by
+  cases call with
+  | step input => exact h.step ok
+  | keymap bytes => exact (h.keymap ok).2
+  | served => exact (h.served ok).2
+  | pasted result =>
+    rcases h.paste ok with same | ⟨_,_,_,_,made⟩
+    · exact .inl same
+    · exact .inr ⟨_,made⟩
+  | repeated now =>
+    rcases h.repeatTurn ok with same | ⟨_,_,_,made,_⟩
+    · exact .inl same
+    · exact .inr ⟨_,made⟩
+
+/-- The concrete repeat turn queues only neutral repeated presses and
+text after the earlier pointer prefix, unless the clock turn shuts down. -/
+theorem Running.repeat_queue {now : Instant} (h : Running mode p cfg epoch s rt last)
+    (ok : Backend.repeated s now = .ok (t,out)) :
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[]) ∨
+    ∃ added, added ≠ [] ∧ (∀ e ∈ added, Repeated e) ∧
+      let b := Budget.input .direct (HostInput.clock (μ := μ) (ρ := ρ) (now - epoch))
+      Committed mode p cfg epoch rt last b t out ∧
+      queue t = retained (b.run mode p rt last).1 (bufferedPointer s ++ added) := by
+  rcases h.repeatTurn ok with same | ⟨u,made,nonempty,committed,queued⟩
+  · exact .inl same
+  obtain ⟨added,eq,all⟩ := session_repeat made
+  change u.events = added at eq
+  subst added
+  exact .inr ⟨u.events,nonempty,all,committed,queued⟩
+
+/-- Neither a key repeat nor its printable text can join a pointer group. -/
+theorem Repeated.ungrouped {e : Event} (h : Repeated e) : grouped e = false := by
+  obtain ⟨ordinary,kind⟩ := h
+  unfold grouped
+  rw [ordinary]
+  cases raw : e.raw <;> try rfl
+  all_goals rw [raw] at kind; contradiction
+
+/-- A repeated event at the head is always delivered alone, preserving
+the entire remaining queue for the next turn unless closing. -/
+theorem Dequeued.repeated {stream : Validator.State} {e : Event} {tail rest : List Event}
+    (picked : Dequeued lim stream (e :: tail) b rest) (rep : Repeated e) :
+    b = .input .direct (.native e.raw) ∧ rest = tail := by
+  cases picked with
+  | pointer eq nonempty _ =>
+    rw [eq,List.takeWhile_cons,rep.ungrouped] at nonempty
+    simp at nonempty
+  | single eq _ _ => cases eq; exact ⟨rfl,rfl⟩
+  | cancel eq nonempty _ =>
+    rw [← eq,List.takeWhile_cons,rep.1] at nonempty
+    simp at nonempty
+
+/-- The public pump takes exactly the selected queue prefix, reports its
+actual validator events, and retains the post-publication stream for the
+next callback. The application sees one report even for a refused command. -/
+theorem Running.dispatch (h : Running mode p cfg epoch s rt last)
+    (prior : Runtime.History.Aligned rt past) (due : Dispatchable s)
+    (ok : Backend.step s .pump = .ok (t,out)) :
+    ∃ b rest next host, Dequeued lim rt.host.route.stream (queue s) b rest ∧
+      Committed mode p cfg epoch rt last b t out ∧
+      queue t = retained (b.run mode p rt last).1 rest ∧
+      Running mode p cfg epoch t next host ∧ out.outputs = #[passed host] ∧
+      Runtime.History.Aligned next (past ++ b.actions rt host.published) ∧
+      host.events = b.events rt ∧
+      Validator.Valid lim rt.host.route.stream host.events (b.incoming p rt).state.route.stream ∧
+      next.host.route.stream = b.stream mode p rt last host.published := by
+  obtain ⟨staged,running,queueEq,delivery⟩ := h.pump_delivery due ok
+  obtain ⟨selected,rest,picked,committed,left⟩ := running.delivery delivery
+  rw [queueEq] at picked
+  obtain ⟨next,host,live,shown,_,aligned,events,valid,stream⟩ := committed.advance prior
+  exact ⟨selected,rest,next,host,picked,committed,left,live,shown,aligned,events,valid,stream⟩
+
+/-- On actual pump delivery of a queued repeat the validator reports the
+event, yet nothing can be minted. This does not exclude an earlier gesture
+in the distinct pointer prefix. -/
+theorem Running.repeat_dispatch {e : Event} {tail : List Event}
+    (h : Running mode p cfg epoch s rt last) (due : Dispatchable s)
+    (pending : queue s = e :: tail) (rep : Repeated e)
+    (ok : Backend.step s .pump = .ok (t,out)) :
+    let result := Runtime.stepWith mode p rt (.native e.raw) last.retryCommands
+    let tick := rt.host.route.activation.tick lim rt.host.clock.now
+    out.outputs = #[passed result.2] ∧ result.2.events = [e] ∧
+      queue t = retained result.1 tail ∧ ∃ next, t.runtime = some next ∧
+        next.host.route.activation = if result.2.published then tick.tick lim rt.host.clock.now else tick := by
+  obtain ⟨_,running,eq,delivered⟩ := h.pump_delivery due ok
+  obtain ⟨_,_,picked,committed,left⟩ := running.delivery delivered
+  rw [eq,pending] at picked
+  obtain ⟨rfl,rfl⟩ := picked.repeated rep
+  obtain ⟨staged,next,host,_,ran,installed⟩ := committed.installed
+  have neutral := repeat_actions mode p rt last.retryCommands rep
+  change Runtime.stepWith mode p rt (.native e.raw) last.retryCommands = (next,host) at ran
+  dsimp only [Budget.run,Stage.prepare] at left
+  dsimp only
+  rw [ran] at neutral left ⊢
+  refine ⟨installed.reports,neutral.1,left,_,installed.active,?_⟩
+  rw [restored_host]
+  exact neutral.2
+
+
+/-- Invert an activation action at any position of a selected budget.
+Publication has no input positions. The occurrence is identified by its
+exact report prefix, even when the event is duplicated. -/
+theorem Budget.position (ok : b.run mode p rt last = (next,host))
+    {pre post : List Action} {e : Event}
+    (pos : b.actions rt host.published = pre ++ .input e :: post) :
+    ∃ before after, host.events = before ++ e :: after ∧
+      host.events = b.events rt ∧
+      Validator.Valid lim rt.host.route.stream host.events (b.incoming p rt).state.route.stream ∧
+      pre = .clock rt.host.clock.now :: before.map Action.input ∧
+      post = after.map Action.input ++ if host.published then [.clock rt.host.clock.now] else [] := by
+  have valid := validated ok
+  cases b with
+  | input stage i =>
+    simp only [Budget.run] at ok
+    cases ok
+    obtain ⟨raw,before,after,rfl,_,_,report,head,tail⟩ :=
+      Runtime.History.step_position mode p (stage.prepare rt) i last.retryCommands pos
+    rw [(stage.preserved rt).2.2] at head
+    simp only [Runtime.History.inputNow,(stage.preserved rt).2.2] at tail
+    exact ⟨before,after,report,valid.1,valid.2.1,head,tail⟩
+  | pointer raw =>
+    simp only [Budget.run] at ok
+    cases ok
+    obtain ⟨before,after,_,_,report,head,tail⟩ :=
+      group_position mode p rt raw last.retryCommands pos
+    exact ⟨before,after,report,valid.1,valid.2.1,head,tail⟩
+
+/-- Exactly the same event positions apply when a command refers to the
+pre-publication ledger. An issue-time gesture is a reported input. -/
+theorem Budget.before_position (ok : b.run mode p rt last = (next,host))
+    {pre post : List Action} {e : Event}
+    (pos : b.beforeIssue rt = pre ++ .input e :: post) :
+    ∃ before after, host.events = before ++ e :: after ∧
+      host.events = b.events rt ∧
+      Validator.Valid lim rt.host.route.stream host.events (b.incoming p rt).state.route.stream ∧
+      pre = .clock rt.host.clock.now :: before.map Action.input ∧ post = after.map Action.input := by
+  have valid := validated ok
+  cases b with
+  | input stage i =>
+    obtain ⟨raw,before,after,rfl,events,_,report,head,tail⟩ :=
+      Runtime.History.input_position p (stage.prepare rt) i pos
+    rw [(stage.preserved rt).2.2] at head
+    rw [events,(stage.preserved rt).2.1] at report
+    exact ⟨before,after,valid.1.trans report,valid.1,valid.2.1,head,tail⟩
+  | pointer raw =>
+    cases pre with
+    | nil => cases pos
+    | cons first rest =>
+      simp only [Budget.beforeIssue,List.cons_append,List.cons.injEq] at pos
+      obtain ⟨before,tail,all,left,right⟩ := List.map_eq_append_iff.mp pos.2
+      obtain ⟨f,after,split,hit,last⟩ := List.map_eq_cons_iff.mp right
+      cases hit
+      exact ⟨before,after,valid.1.trans (by rw [Budget.events,all,split]),
+        valid.1,valid.2.1,by rw [pos.1,left],last.symm⟩
+
+
+/-- A synthetic head excludes both ordinary branches. Checking just an
+initial release is insufficient, since all outstanding repairs must match. -/
+theorem Dequeued.synthetic {stream : Validator.State} {e : Event} {tail rest : List Event}
+    (picked : Dequeued lim stream (e :: tail) b rest) (synth : e.synthetic = true) :
+    b = .pointer [] ∧ (e :: tail).takeWhile (·.synthetic) = Validator.repairs lim stream ∧
+      e :: tail = Validator.repairs lim stream ++ rest := by
+  cases picked with
+  | pointer eq nonempty _ =>
+    rw [eq,List.takeWhile_cons] at nonempty
+    simp [grouped,synth] at nonempty
+  | single eq _ ordinary =>
+    cases eq
+    rw [synth] at ordinary
+    contradiction
+  | cancel eq _ order => exact ⟨rfl,eq,order⟩
+
+/-- A public pump that accepts cancellation reports the complete regenerated
+repair sequence. No repair issues authority. A mismatched queue cannot
+therefore be a successful cancellation. -/
+theorem Running.cancel_dispatch {e : Event} {tail : List Event}
+    (h : Running mode p cfg epoch s rt last) (due : Dispatchable s)
+    (pending : queue s = e :: tail) (synth : e.synthetic = true)
+    (ok : Backend.step s .pump = .ok (t,out)) :
+    let repairs := Validator.repairs lim rt.host.route.stream
+    let result := group mode p rt [] last.retryCommands
+    let tick := rt.host.route.activation.tick lim rt.host.clock.now
+    (queue s).takeWhile (·.synthetic) = repairs ∧ out.outputs = #[passed result.2] ∧
+      result.2.events = repairs ∧
+      ∃ rest next, queue s = repairs ++ rest ∧ queue t = retained result.1 rest ∧
+        t.runtime = some next ∧ next.host.route.activation =
+          if result.2.published then tick.tick lim rt.host.clock.now else tick := by
+  obtain ⟨_,running,eq,delivered⟩ := h.pump_delivery due ok
+  obtain ⟨_,rest,picked,committed,left⟩ := running.delivery delivered
+  rw [eq,pending] at picked
+  obtain ⟨rfl,repairs,order⟩ := picked.synthetic synth
+  obtain ⟨staged,next,host,_,ran,installed⟩ := committed.installed
+  have neutral := group_actions mode p rt [] last.retryCommands
+  change group mode p rt [] last.retryCommands = (next,host) at ran
+  dsimp only [Budget.run] at left
+  dsimp only
+  rw [ran] at neutral left ⊢
+  rw [pending]
+  refine ⟨repairs,installed.reports,neutral.2.1,rest,_,order,left,installed.active,?_⟩
+  rw [restored_host,neutral.2.2,actions,List.foldl_append]
+  change (if host.published then [Action.clock rt.host.clock.now] else []).foldl
+    (advance lim) (issueLedger rt []) = _
+  rw [cancellation_ledger]
+  split <;> rfl
+
 end LeanGtk.Wayland.Backend.History

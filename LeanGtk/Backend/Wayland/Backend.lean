@@ -2151,6 +2151,370 @@ private theorem selected_lose {i : HostInput μ ρ} (ok : lose s i = .ok (t,out)
   · rename_i none_
     exact False.elim (none_ _ h.active)
 
+
+/-- Pending events in their original dispatch order. -/
+def queue (s : State σ μ ε ρ lim) : List Event := s.pending
+
+/-- Pointer events that still await their frame delimiter. -/
+def bufferedPointer (s : State σ μ ε ρ lim) : List Event := s.pointerRev.reverse
+
+/-- A group stops at every key, synthetic event and non-pointer sample. -/
+def grouped (e : Event) : Bool :=
+  !e.synthetic && (e.raw matches .pointer _ | .scroll _)
+
+/-- Which nonempty prefix the callback consumes. The cancellation case
+requires equality with all outstanding validator repairs, in order. -/
+inductive Dequeued (lim : Limits) (stream : Validator.State) (pending : List Event) :
+    Budget μ ρ → List Event → Prop where
+  | pointer {block rest} : block = pending.takeWhile grouped → block ≠ [] →
+      pending = block ++ rest → Dequeued lim stream pending (.pointer (block.map (·.raw))) rest
+  | single {e rest} : pending = e :: rest → grouped e = false → e.synthetic = false →
+      Dequeued lim stream pending (.input .direct (.native e.raw)) rest
+  | cancel {rest} : pending.takeWhile (·.synthetic) = Validator.repairs lim stream →
+      Validator.repairs lim stream ≠ [] → pending = Validator.repairs lim stream ++ rest →
+      Dequeued lim stream pending (.pointer []) rest
+
+/-- Commit keeps the exact unconsumed suffix except during shutdown. -/
+def retained (rt : Runtime.State σ μ lim) (rest : List Event) : List Event :=
+  if rt.closing || rt.closed then [] else rest
+
+private theorem take_drop (pending : List Event) (test : Event → Bool) :
+    pending = pending.takeWhile test ++ pending.drop (pending.takeWhile test).length := by
+  obtain ⟨rest,eq⟩ := List.takeWhile_prefix (l := pending) test
+  have keep := congrArg (List.drop (pending.takeWhile test).length) eq
+  rw [List.drop_left] at keep
+  rw [← keep]
+  exact eq.symm
+
+private theorem committed_queue {b : Budget μ ρ}
+    (h : Running mode p cfg epoch s rt last)
+    (ok : commit s (b.run mode p rt last) = .ok (t,out)) :
+    Committed mode p cfg epoch rt last b t out ∧
+    queue t = retained (b.run mode p rt last).1 (queue s) := by
+  refine ⟨⟨s,h,ok⟩,?_⟩
+  cases eq : b.run mode p rt last with
+  | mk next host =>
+    rw [eq] at ok
+    exact (commit_installed ok).pending
+
+private theorem Running.pointer (h : Running mode p cfg epoch s rt last) (raw : List RawEvent) :
+    s.pointer rt raw s.commands = group mode p rt raw last.retryCommands := by
+  rw [h.configured.2.1,h.suffix]
+
+/-- A successful run of the private queue dispatcher. -/
+def Delivered (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop := deliver s = .ok (t,out)
+
+/-- Invert the actual dispatcher down to the selected callback, prefix,
+and exact pending queue after possible shutdown. -/
+theorem Running.delivery (h : Running mode p cfg epoch s rt last) (ok : Delivered s t out) :
+    ∃ b rest, Dequeued lim rt.host.route.stream (queue s) b rest ∧
+      Committed mode p cfg epoch rt last b t out ∧
+      queue t = retained (b.run mode p rt last).1 rest := by
+  simp only [Delivered,deliver,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i current active
+  cases Option.some.inj (active.symm.trans h.active)
+  split at ok <;> try contradiction
+  rename_i e rest head
+  let block := s.pending.takeWhile grouped
+  change (if grouped e then _ else _) = _ at ok
+  by_cases first : grouped e = true
+  · rw [ite_eq_left first] at ok
+    have nonempty : block ≠ [] := by
+      unfold block
+      rw [head,List.takeWhile_cons_of_pos (show grouped e = true from first)]
+      simp
+    refine ⟨_,_,.pointer rfl nonempty (take_drop s.pending grouped),?_⟩
+    apply committed_queue (s := {s with pending := s.pending.drop block.length})
+      (h.changed h.configured rfl rfl rfl rfl rfl)
+    rw [Budget.run,← h.pointer]
+    exact ok
+  rw [ite_eq_right first] at ok
+  have nongroup : grouped e = false := Bool.eq_false_iff.mpr first
+  split at ok
+  · rename_i ordinary
+    refine ⟨_,_,.single head nongroup (by simpa using ordinary),?_⟩
+    apply committed_queue (s := {s with pending := rest}) (h.changed h.configured rfl rfl rfl rfl rfl)
+    rw [Budget.run,Stage.prepare,← h.advance]
+    exact ok
+  rename_i synthetic
+  split at ok <;> try contradiction
+  rename_i equal
+  have repairs : s.pending.takeWhile (·.synthetic) = Validator.repairs lim rt.host.route.stream := by
+    simpa using equal
+  have nonempty : Validator.repairs lim rt.host.route.stream ≠ [] := by
+    rw [← repairs,head,List.takeWhile_cons_of_pos (p := (fun x : Event => x.synthetic))
+      (show e.synthetic = true by simpa using synthetic)]
+    simp
+  have order := take_drop s.pending (·.synthetic)
+  rw [repairs] at order
+  refine ⟨_,_,.cancel repairs nonempty order,?_⟩
+  apply committed_queue (s := {s with pending := s.pending.drop (Validator.repairs lim rt.host.route.stream).length})
+    (h.changed h.configured rfl rfl rfl rfl rfl)
+  rw [Budget.run,← h.pointer,← repairs]
+  exact ok
+
+
+private theorem selected_delivery (ok : deliver s = .ok (t,out))
+    (h : Running mode p cfg epoch s rt last) : Selected mode p cfg epoch rt last t out := by
+  obtain ⟨b,_,_,made,_⟩ := h.delivery ok
+  exact .inr ⟨b,made⟩
+
+/-- A successful decoded frame sits ahead of any following wire frames.
+Immediate delivery uses the queued pointer prefix followed by this session's
+events. Waiting and measured resize have their own paths. -/
+theorem Running.frame {f : Wire.Frame} {bytes : Option ByteArray}
+    (h : Running mode p cfg epoch s rt last) (ok : receive s f bytes = .ok (t,out)) :
+    ∃ u, s.session.receive s.cfg.title s.cfg.appId f bytes = .ok u ∧
+      ((Running mode p cfg epoch t rt last ∧ out.outputs = #[]) ∨
+        (u.resize = true ∧ Selected mode p cfg epoch rt last t out) ∨
+        (∃ staged, Running mode p cfg epoch staged rt last ∧
+          queue staged = bufferedPointer s ++ u.events ∧ Delivered staged t out)) := by
+  simp only [receive,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i u got
+  refine ⟨u,got,?_⟩
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
+    | exact .inr (.inl ⟨‹u.resize = true›,
+        selected_resize ok (h.changed h.configured rfl rfl rfl rfl rfl)⟩)
+    | exact .inr (.inr ⟨{s with session := u,pending := s.pointerRev.reverseAux u.events,pointerRev := []},
+        h.changed h.configured rfl rfl rfl rfl rfl,List.reverseAux_eq_append,ok⟩)
+
+private theorem selected_receive {f : Wire.Frame} {bytes : Option ByteArray}
+    (ok : receive s f bytes = .ok (t,out)) (h : Running mode p cfg epoch s rt last) :
+    Selected mode p cfg epoch rt last t out := by
+  obtain ⟨_,_,wait | ⟨_,selected⟩ | ⟨_,running,_,delivered⟩⟩ := h.frame ok
+  · exact .inl wait
+  · exact selected
+  · exact selected_delivery delivered running
+
+/-- Display inspection can buffer an incomplete tail, stop for a descriptor,
+drain the interrupted pointer prefix, or consume a decoded frame. -/
+theorem Running.inspect (h : Running mode p cfg epoch s rt last) (ok : inspect s = .ok (t,out)) :
+    Selected mode p cfg epoch rt last t out := by
+  simp only [Backend.inspect,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
+    | exact selected_delivery ok (h.changed h.configured rfl rfl rfl rfl rfl)
+    | exact selected_receive ok (h.changed h.configured rfl rfl rfl rfl rfl)
+
+/-- The keymap descriptor must match both the selected frame and the payload
+length. Successful delivery uses exactly that payload. -/
+theorem Running.keymap {bytes : ByteArray} (h : Running mode p cfg epoch s rt last)
+    (ok : keymap s bytes = .ok (t,out)) :
+    (∃ f u, s.held = some (f,.keymap bytes.size) ∧
+      s.session.clear.receive s.cfg.title s.cfg.appId f (some bytes) = .ok u) ∧
+      Selected mode p cfg epoch rt last t out := by
+  simp only [Backend.keymap,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i f size held
+  split at ok <;> try contradiction
+  rename_i length
+  have eq : bytes.size = size := by simpa using length
+  obtain ⟨u,got,_⟩ := receive_turn ok
+  exact ⟨⟨f,u,by rw [eq,held],got⟩,
+    selected_receive ok (h.changed h.configured rfl rfl rfl rfl rfl)⟩
+
+/-- A served or discarded descriptor consumes its selected frame without
+supplying a keymap payload. -/
+theorem Running.served (h : Running mode p cfg epoch s rt last) (ok : served s = .ok (t,out)) :
+    (∃ f u, (s.held = some (f,.discard) ∨ ∃ sink, s.held = some (f,.sink sink)) ∧
+      s.session.clear.receive s.cfg.title s.cfg.appId f none = .ok u) ∧
+      Selected mode p cfg epoch rt last t out := by
+  unfold Backend.served at ok
+  split at ok
+  all_goals try contradiction
+  all_goals
+    obtain ⟨u,got,_⟩ := receive_turn ok
+    refine ⟨⟨_,u,?_,got⟩,selected_receive ok (h.changed h.configured rfl rfl rfl rfl rfl)⟩
+    first | exact .inl (by assumption) | exact .inr ⟨_,by assumption⟩
+
+
+/-- A repeat either leaves the producer untouched or commits only a clock
+input, staging the session's repeat events after the buffered pointer prefix.
+Closing and closed runtimes discard the entire staged queue. -/
+theorem Running.repeatTurn {now : Instant} (h : Running mode p cfg epoch s rt last)
+    (ok : repeated s now = .ok (t,out)) :
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[]) ∨
+    ∃ u, s.session.clear.again now = .ok u ∧ u.events ≠ [] ∧
+      let b := Budget.input .direct (HostInput.clock (μ := μ) (ρ := ρ) (now - epoch))
+      Committed mode p cfg epoch rt last b t out ∧
+      queue t = retained (b.run mode p rt last).1 (bufferedPointer s ++ u.events) := by
+  simp only [repeated,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i current active
+    cases Option.some.inj (active.symm.trans h.active)
+    split at ok
+    · exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
+    split at ok <;> try contradiction
+    rename_i u made
+    split at ok
+    · exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
+    rename_i due
+    refine .inr ⟨u,made,by simpa using due,?_⟩
+    have time := h.origin
+    subst epoch
+    dsimp only
+    rw [show bufferedPointer s ++ u.events = s.pointerRev.reverseAux u.events from
+      List.reverseAux_eq_append.symm]
+    apply committed_queue (s := {s with
+      session := u,refused := [],
+      pending := s.pointerRev.reverseAux u.events,pointerRev := []})
+      (h.changed h.configured rfl rfl rfl rfl rfl)
+    rw [Budget.run,Stage.prepare,← h.advance]
+    exact ok
+  · rename_i none_
+    exact False.elim (none_ _ h.active)
+
+private def resumeInput : HostInput μ ρ → HostInput μ ρ
+  | .retry xs => .retry xs
+  | _ => .pump
+
+private theorem continuation_input {i : HostInput μ ρ}
+    (due : Runtime.continuation rt last = some i) :
+    resumeInput i = i := by
+  unfold Runtime.continuation at due
+  split at due
+  · cases due; rfl
+  split at due <;> cases due
+  rfl
+
+/-- A pending runtime continuation takes precedence over queued confirmation
+and display events. No retry messages are lost in the driver's normalization. -/
+theorem Running.resume {i input : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
+    (due : Runtime.continuation rt last = some i) (ok : proceed s input = .ok (t,out)) :
+    input = .pump ∧ Committed mode p cfg epoch rt last (.input .direct i) t out ∧
+    queue t = retained (Runtime.stepWith mode p rt i last.retryCommands).1 (queue s) := by
+  simp only [proceed,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i e found
+    cases Option.some.inj (found.symm.trans (h.next.trans due))
+    split at ok
+    · rename_i current active
+      cases Option.some.inj (active.symm.trans h.active)
+      refine ⟨rfl,?_⟩
+      apply committed_queue h
+      rw [Budget.run,Stage.prepare,← h.advance]
+      change commit s (s.advance rt (resumeInput i) s.commands) = .ok (t,out) at ok
+      rw [continuation_input due] at ok
+      exact ok
+    · rename_i none_
+      exact False.elim (none_ _ h.active)
+  · rename_i none_
+    exact False.elim (none_ _ (h.next.trans due))
+
+/-- Every continuation, controls confirmation, pending delivery and deferred
+frame reaches one of the two runtime callbacks or leaves the producer idle. -/
+theorem Running.proceed {input : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
+    (ok : proceed s input = .ok (t,out)) : Selected mode p cfg epoch rt last t out := by
+  cases due : Runtime.continuation (ρ := ρ) rt last with
+  | some i => exact .inr ⟨_,(h.resume due ok).2.1⟩
+  | none =>
+    simp only [Backend.proceed,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    split at ok
+    · rename_i e found
+      rw [h.next,due] at found
+      contradiction
+    split at ok
+    · rename_i msg confirmed
+      split at ok
+      · rename_i current active
+        cases Option.some.inj (active.symm.trans h.active)
+        split at ok <;> try contradiction
+        exact .inr ⟨.input (.confirmation msg) .pump,{s with confirmation := none},
+          h.changed h.configured rfl rfl rfl rfl rfl,
+          by rw [Budget.run,← h.advance]; exact ok⟩
+      · rename_i none_
+        exact False.elim (none_ _ h.active)
+    split at ok
+    · exact selected_delivery ok h
+    · exact h.inspect ok
+
+
+private theorem selected_input {i : HostInput μ ρ} (ok : accept s i = .ok (t,out))
+    (h : Running mode p cfg epoch s rt last) : Selected mode p cfg epoch rt last t out := by
+  by_cases plain : ∀ b, i ≠ .display b
+  · exact selected_accept ok h plain
+  obtain ⟨b,rfl⟩ := Classical.not_forall.mp plain |>.imp fun _ => Classical.not_not.mp
+  simp only [accept,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  refine Running.inspect ?_ ok
+  exact h.changed h.configured rfl rfl rfl rfl rfl
+
+/-- All admitted external steps select the installed runtime callbacks.
+This includes descriptor loss, partial display frames and continuations. -/
+theorem Running.step {input : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
+    (ok : step s input = .ok (t,out)) : Selected mode p cfg epoch rt last t out := by
+  unfold Backend.step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · repeat' first
+      | contradiction
+      | exact selected_lose ok (h.changed h.configured rfl rfl rfl rfl rfl)
+      | split at ok
+  split at ok
+  · refine Running.proceed ?_ ok
+    exact h.changed h.configured rfl rfl rfl rfl rfl
+  apply selected_input ok
+  cases input <;> exact h.changed h.configured rfl rfl rfl rfl rfl
+
+
+/-- The public pump reaches the queued events after continuations, controls
+and descriptors have drained. -/
+def Dispatchable (s : State σ μ ε ρ lim) : Prop :=
+  s.held = none ∧ s.next = none ∧ s.confirmation = none ∧ queue s ≠ []
+
+/-- A successful pump at a pending group feeds exactly that queue into the
+dispatcher. Clearing the prior session report changes no producer fields. -/
+theorem Running.pump_delivery (h : Running mode p cfg epoch s rt last) (due : Dispatchable s)
+    (ok : Backend.step s .pump = .ok (t,out)) :
+    ∃ staged, Running mode p cfg epoch staged rt last ∧
+      queue staged = queue s ∧ Delivered staged t out := by
+  let staged := {s with session := s.session.clear,refused := []}
+  refine ⟨staged,h.changed h.configured rfl rfl rfl rfl rfl,rfl,?_⟩
+  have held : staged.held.isSome = false := by change s.held.isSome = _; rw [due.1]; rfl
+  have pending : staged.pending.isEmpty = false := List.isEmpty_eq_false_iff.mpr due.2.2.2
+  have ready : immediate staged = true := by simp [immediate,pending]
+  unfold Backend.step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · rename_i has
+    exact False.elim (Bool.false_ne_true (held.symm.trans has))
+  change Backend.proceed staged .pump = .ok (t,out) at ok
+  have next : staged.next = none := due.2.1
+  have confirmed : staged.confirmation = none := due.2.2.1
+  simpa only [Delivered,Backend.proceed,next,confirmed,pending,Bool.not_false,↓reduceIte] using ok
+
+/-- As long as a continuation is due the public pump supplies exactly the
+retry or pump requested, preserving every queued event unless closing. -/
+theorem Running.pump_resume {i : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
+    (due : Runtime.continuation rt last = some i) (ok : Backend.step s .pump = .ok (t,out)) :
+    Committed mode p cfg epoch rt last (.input .direct i) t out ∧
+    queue t = retained (Runtime.stepWith mode p rt i last.retryCommands).1 (queue s) := by
+  let staged := {s with session := s.session.clear,refused := []}
+  have ready : immediate staged = true := by
+    have next : staged.next = some i := h.next.trans due
+    simp [immediate,next]
+  unfold Backend.step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · contradiction
+  have running : Running mode p cfg epoch staged rt last :=
+    h.changed h.configured rfl rfl rfl rfl rfl
+  exact (running.resume due ok).2
+
 end History
 
 end LeanGtk.Wayland.Backend
