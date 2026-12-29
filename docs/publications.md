@@ -112,7 +112,9 @@ A reset also sets `last := 0`. That is safe, because a reset gate has no dwell.
 
 ### 2.5 Drivers that write runtime state outside `stepWith`
 
-A theorem about `Runtime.History.Run` or `Windows.History.Run` does not cover these by itself.
+A theorem about `Runtime.History.Run` or `Windows.History.Run` does not cover these by itself. `Runtime.Native.Run` in
+[App/NativeHistory](../LeanGtk/App/NativeHistory.lean) does: it is a run of real budgets that may have such a write between two
+of them. Row 6.native proves that every run of the three production loops is one (§4, "The native drivers").
 
 | Place | Write | Tree, session, gate |
 |---|---|---|
@@ -209,8 +211,8 @@ view of the same size on top of it in a `ZStack`. The tests in `Tests/App/Frames
 cancellation must disable what is behind it, as `Sheet` does. A click is not possible through the cover, because a tap also
 needs the holder to be the front view at the place of the release.
 
-The loss of a pointing device is not in these runs. Only the Wayland backend reports one, through `Route.cancelPointer`, and that
-path belongs to row 6.native. One call of it keeps the grammar too (`Route.cancelPointer_sent`).
+The loss of a pointing device is not in these runs. Only the Wayland backend reports one, through `Route.cancelPointer`. There it
+ends the grab with one cancellation (`Spec.native_device_loss`), and the rest on a protected button is gone.
 
 Two things are told besides the trace: a completed drag of text goes to the drop target, and subscriptions hear every event.
 
@@ -227,10 +229,44 @@ is tested. The first view of a window set and the full screen view have no such 
 
 The rest is counted on the input clock of the window. [embedding.md](embedding.md) requires a fresh reading before each pointer event.
 
+### The native drivers
+
+Row 6.native is proved in `Spec/Security/PresentedNative.lean`. The statements `native_…` hold for every `Runtime.Native.Run`:
+
+* Root, session and published scale are those of the last successful publication (`native_publication`), and a new hit is one in
+  that tree (`native_fresh_hit`).
+* The gate is the replay of the expected samples and resets (`native_gate`).
+* A protected press has rested for the whole delay (`native_secure_press`), and a grab has the guarantees of row 6b.grab
+  (`native_grab`).
+
+`wayland_native`, `win_native` and `mac_native` say that every initialized run of the production loop is such a run, with the
+policy of the application. So there is one proof of each claim and not three. What differs:
+
+| | Wayland | Win32 | macOS |
+|---|---|---|---|
+| Unit of input | A pointer group. All its events have **one** time and each is a sample | One record | One record, or several merged ones |
+| Samples that we skip | None | None | Merged moves, precise scrolls and changing pinches. The monitor starts anew (`mac_merge_restarts`) |
+| Loss of the pointing device | Ends the grab and the rest | Not reported to us | Not reported to us |
+| Clock before input | Read after `recv`, and given to the backend before the bytes (`wayland_clock`) | Read after the wait, and given before the record (`win_clock`) | The same as Win32 (`mac_clock`). A record that was read ahead gets the later reading of its own wait |
+
+So each production loop does what [embedding.md](embedding.md) asks from a host: between two inputs there is always a new
+reading (`Timely`). What the drivers **assume** and nobody proves:
+
+* The time of a sample is the time at which the loop **read** the event. How long the event had waited in the socket or in the
+  queue of the system is unknown. The time stamps of the system would show it, but no driver uses them.
+  * If the move waited, the counted rest is shorter than the real one. A press may be refused that should pass.
+  * If the press waited, the counted rest is **longer** than the real one. Example: the loop reads the move at 0 ms. The user
+    presses at 10 ms, but the program is busy until 600 ms. The loop reads the press then, and the button accepts it.
+* The system may have joined moves before we see them (`WM_MOUSEMOVE`, AppKit). Such a skip cannot be seen, so it is **not** a reset.
+  A compositor may do the same.
+
+The case of the press that waited is a limit of the claim, "rest on the input clock", and not of its proof. The X11 loop also
+takes its reading when it reads, so it has the same limit.
+
 ### Open
 
-1. The private Wayland pointer path, the native staging of §2.5 and the restart of the delay after merged input on macOS (row 6.native).
-2. Physical display. This stays a trust boundary.
+1. Physical display. This stays a trust boundary.
+2. The time that an event waits before the loop reads it (above).
 
 ## 5 · Proposed witness and statements
 
@@ -289,6 +325,8 @@ through `embed_history`. The native drivers need their own rows in the coverage 
 | Published scale = `cfg.context.scale` | A scale input whose budget ends with messages still queued |
 | Published scale = `(beforeScale.getD cfg.context).scale` | The same on macOS, Win32 or Wayland, where `beforeScale` holds the **new** context |
 | Published constraints = `cfg.context.constraints` | A resize followed by a failed render on X11. Also every full-screen window |
+| On macOS, an entry for each record of the shim | Three moves in one wait are one entry, with a restart before it |
+| Each Wayland event has its own time | Enter and press in one group have the same one, so the press is refused |
 | Published tree = displayed tree | Wayland replaces a waiting image before it is submitted |
 | Equal pixels mean equal trees | macOS, §3 |
 
@@ -392,9 +430,8 @@ because two tasks never share a group file.
 * The dependency of 6a.run on 3a.x is met: 3a.x is done.
 * 6c.press depends on 6b.grab in the ledger. The press itself does not need it. Only the later message does.
   Keep the dependency if the final claim includes the message.
-* **The native drivers are in no row.** The Wayland pointer path, the staging on macOS, Win32 and Wayland, and the reset after merged input on macOS
-  (§2.5) need a proof or an explicit exclusion in the coverage table. I propose one new row after B. Without it,
-  the claims hold for the X11 window runtime, the single-window runtime, embedding and headless only.
+* **The native drivers were in no row.** Row 6.native now covers the Wayland pointer path, the staging on macOS, Win32 and
+  Wayland, and the reset after merged input on macOS (§4).
 
 If group A turns out to be too large, split it between the single-window runtime and the window set. Do not split it between
 initialization and step.
