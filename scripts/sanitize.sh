@@ -31,6 +31,9 @@ table() {
   cat <<'TABLE'
 c/lgtk_posix_common.h       | both  | lgtk_connect lgtk_connect_display lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_wait lgtk_wait3 lgtk_clock | Posix.c ShimPaths.c
 c/lgtk_posix.c              | linux | lgtk_read_fonts | Posix.c ShimPaths.c
+c/lgtk_seal.h               | linux | | Seal.c
+c/lgtk_seal.c               | linux | lgtk_seal_display | Seal.c
+c/lgtk_launch.c             | linux | main | Seal.c
 c/lgtk_shm.c                | both  | lgtk_shm_create lgtk_shm_write lgtk_shm_send | Shm.c ShimPaths.c
 c/lgtk_assets.c             | both  | lgtk_font_bytes | Assets.c
 c/lgtk_wl.h                 | linux | | WaylandTransport.c
@@ -328,6 +331,21 @@ if [[ "$system" == Linux ]]; then
   check WaylandTransport.c wayland
   build wayland-lean c/lgtk_wl.c c/lgtk_wl_lean.c Tests/Backend/WaylandLean.c "$runtime"
   check WaylandLean.c wayland-lean "$tmp/files/wayland"
+  # The sandbox without a display. The filters themselves run in an interpreter there, because the
+  # calls of the sanitizers are not in them. The pins are only for the build: no program is started.
+  printf 'static const struct { const char *path; unsigned char sha256[32]; } lgtk_pins[] = { { "/none", { 0 } } };\n' \
+    > "$tmp/lgtk_pins.h"
+  build seal Tests/Backend/Seal.c c/lgtk_seal.c "$runtime" -Wl,--wrap=getpeername
+  check Seal.c seal
+  build seal-refused -U__aarch64__ Tests/Backend/Seal.c c/lgtk_seal.c "$runtime"
+  check Seal.c seal-refused
+  # The launcher itself, up to a display that cannot exist.
+  build launch c/lgtk_launch.c
+  expected=69
+  [[ "$(uname -m)" == aarch64 ]] || expected=82
+  code=0
+  limited "$tmp/objects/launch/test" 9999999999 /none 2> "$tmp/launch.log" || code=$?
+  [[ $code == "$expected" ]] || { cat "$tmp/launch.log"; echo "sanitize: launcher: $code and not $expected" >&2; exit 1; }
   # Failures on demand, for the paths that nothing above can reach.
   faulty=(-DLGTK_FAULTS Tests/Backend/Faults.c "$runtime")
   for name in $(grep -o 'X([a-z_]*)' Tests/Backend/Faults.c | sort -u | tr -d 'X()'); do
@@ -346,7 +364,7 @@ check AppKitLean.c appkit-lean
 
 echo "== exported symbols"
 objects=("$posix" c/lgtk_shm.c c/lgtk_assets.c c/macos/lgtk_audio_lean.c c/macos/lgtk_appkit_lean.c)
-[[ "$system" != Linux ]] || objects+=(c/lgtk_wl.c c/lgtk_wl_lean.c)
+[[ "$system" != Linux ]] || objects+=(c/lgtk_seal.c c/lgtk_wl.c c/lgtk_wl_lean.c)
 for file in "${objects[@]}"; do
   "${CC:-cc}" -std=c11 -Ic -Ic/macos "-I$tmp" -isystem "$include" -c "$file" -o "$tmp/symbols.o"
   nm "$tmp/symbols.o" | grep ' [A-TV-Z] ' || true
