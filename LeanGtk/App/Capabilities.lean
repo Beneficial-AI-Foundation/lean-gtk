@@ -65,7 +65,7 @@ private def channel (present : Bool) (c : Capability) : List Capability :=
 when their contents differ from the receipts. Pattern arity tracks all fields. -/
 def host : HostOutput μ ε → Inventory Unit
   | ⟨bytes, ops, effects, tasks, cancel, records, retryCommands, retry, _events,
-      _processed, _errors, blocked, published, frame, wake, exit, _refused, pointer⟩ =>
+      _processed, _errors, blocked, published, frame, wake, exit, _refused, pointer, _added⟩ =>
     { decisions := records.map fun r => ((), receipt r)
       deferred := retryCommands.map command
       channels :=

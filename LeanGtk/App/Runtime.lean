@@ -53,6 +53,9 @@ structure HostOutput (μ ε : Type) where
   /-- The mouse pointer over the window gets this shape from now on. `none` if it keeps its shape. A
   new window starts with the arrow. A host that cannot change the shape ignores this. -/
   pointer : Option PointerShape := none
+  /-- The number and the text of the commands that this step added to those that waited. So a host can keep
+  the load of the queue without counting it anew (`Runtime.Weight.next`). -/
+  added : Commands.Load := {}
 
 /-- Why single commands of this step were refused, denied receipts first. -/
 def HostOutput.refusals {μ ε : Type} (out : HostOutput μ ε) : List Error :=
@@ -318,6 +321,8 @@ structure Work (σ μ ε : Type) (lim : Limits) where
   errors : List Error
   /-- Those of the errors that refuse a command with an accepting receipt. -/
   refused : List Error := []
+  /-- The load of the commands that are new in this portion. -/
+  added : Commands.Load := {}
 
 /-- Host time remains uncapped for timers. The independent presentation clock
 marks the terminal sample dirty even when it completes the final timeline.
@@ -403,8 +408,8 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   let (model,s) := detach s
   let batch := Snapshot.fold p model (mode.application messages)
   let h := portion.state
-  let issued := Commands.run h.route.activation h.route.session h.commands
-    (commands ++ (incoming.writes ++ batch.commands))
+  let fresh := incoming.writes ++ batch.commands
+  let issued := Commands.run h.route.activation h.route.session h.commands (commands ++ fresh)
   let (stagedDrag,dragErrors) := stageDrags s h incoming.events issued
   let (tree,errors) := match mode.edit s.tree messages with
     | .ok t => (t,[])
@@ -438,7 +443,8 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
   { state := next, processed := messages, issued
     errors := errors ++ issued.errors ++ dragErrors ++ scroll.errors ++ scaleErrors
     refused := dragErrors.filter Commands.refusable ++
-      scrollRefusals s h incoming.events issued animation.1 scroll.errors }
+      scrollRefusals s h incoming.events issued animation.1 scroll.errors
+    added := .of fresh }
 
 private theorem scrollRefusals_sublist (s : State σ μ lim) (h : Host.State μ lim)
     (events : List Event) (issued : Commands.Output μ ε lim) (animation : WindowAnimation.State)
@@ -812,7 +818,7 @@ def publishWindow (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
     match fullScreen mode p s with
     | .ok out => out
     | .error e => failedFrame s e
-  else publish mode p {state := s.host} ⟨s,[],issued,[],[]⟩
+  else publish mode p {state := s.host} ⟨s,[],issued,[],[],{}⟩
 
 /-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
 def schedule (s : State σ μ lim) (retry : List (Host.Pending μ)) : Scheduler.Plan :=
@@ -846,7 +852,8 @@ def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
     processed := w.processed, events := incoming.events, errors := incoming.errors ++ w.errors ++ post.errors
     blockedSlots := incoming.blockedSlots ++ post.blockedSlots
     frame := plan.frame, wakeAt := plan.wakeAt, exit := if done then some 0 else none
-    refused := incoming.refused ++ w.refused, pointer := if told then none else some shape })
+    refused := incoming.refused ++ w.refused, pointer := if told then none else some shape
+    added := w.added })
 
 /-- One input or continuation and at most one budget of messages.
 The optional commands are the caller's previously unissued suffix. -/
@@ -982,6 +989,123 @@ theorem step_receipts (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
       (if w.issued.retry.isEmpty then (openPaste s incoming).toList else []).map .paste ∧
     next.paste = if w.issued.retry.isEmpty then none else openPaste s incoming :=
   finish_receipts mode p s (receiveInput p s e) cs e
+
+/-! ### What waits for the host (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- The load of a queue of commands. The proof makes a stale count impossible. -/
+abbrev Weight (commands : List (Cmd μ ε)) := {l : Commands.Load // l = .of commands}
+
+/-- There is one count for a queue. -/
+instance (commands : List (Cmd μ ε)) : Subsingleton (Weight commands) :=
+  ⟨fun a b => Subtype.ext (a.property.trans b.property.symm)⟩
+
+/-- The count from the queue itself. -/
+def Weight.count (commands : List (Cmd μ ε)) : Weight commands := ⟨.of commands,rfl⟩
+
+/-- The account of a step that got `waiting`: those and the added commands are the ones with a receipt and
+the ones that wait now. -/
+def Balanced (waiting : List (Cmd μ ε)) (out : HostOutput μ ε) : Prop :=
+  (Commands.Load.of waiting).plus out.added =
+    .of ((Commands.commanded out.records).map Commands.Receipt.command ++ out.retryCommands)
+
+/-- Every budget is balanced, whatever the router made of the input. -/
+theorem finish_balanced (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ) :
+    let w := update mode p s incoming cs e
+    Balanced cs (finish incoming w (publish mode p incoming w)).2 := by
+  intro w
+  let out := (finish incoming w (publish mode p incoming w)).2
+  have retry : out.retryCommands = w.issued.retry := rfl
+  have records : out.records = w.issued.records ++
+      (if w.issued.retry.isEmpty then (openPaste s incoming).toList else []).map .paste :=
+    (finish_receipts mode p s incoming cs e).2.1
+  have own : ∀ r ∈ w.issued.records, r.request.ticket? = none :=
+    fun r mem => Commands.run_ticket _ _ _ _ _ r mem
+  have all : w.issued.commands = cs ++ (incoming.writes ++ (Snapshot.fold p (detach s).1
+      (mode.application (Host.drain incoming.state).messages)).commands) := (Commands.transcript ..).1
+  show (Commands.Load.of cs).plus w.added = .of (_ ++ out.retryCommands)
+  rw [records,retry,Commands.commanded_append _ _ own]
+  exact (Commands.Load.of_append ..).symm.trans (congrArg _ all.symm)
+
+/-- So is every step. -/
+theorem step_balanced (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ)
+    (cs : List (Cmd μ ε)) : Balanced cs (stepWith mode p s e cs).2 :=
+  finish_balanced mode p s (receiveInput p s e) cs e
+
+/-- The load after a balanced step. Only what came and what was decided is counted, never what waits. -/
+def Weight.next {waiting : List (Cmd μ ε)} (w : Weight waiting) {out : HostOutput μ ε}
+    (balanced : Balanced waiting out) : Weight out.retryCommands :=
+  ⟨(w.val.plus out.added).settle out.records,by
+    rw [w.property,balanced,Commands.Load.settle_eq,Commands.Load.foldl_drop]⟩
+
+/-- What the host of one window checks after every step, before it keeps the state or carries out the output:
+the receipts of this step and the commands that wait, by number and text (`Limits.commands`,
+`Limits.commandBytes`), and the user activations (`Limits.activations`). It is `Windows.Machine.allow` for one
+window. Over a limit nothing is cut: the host refuses the whole step with the error. The program has
+already built its lists by then, so this limits what is kept and not what an update function allocates. -/
+def allow (s : State σ μ lim) (out : HostOutput μ ε) (weight : Weight out.retryCommands := .count _) :
+    Result Unit := do
+  (out.records.foldl (fun l r => l.add r.command) weight.val).check lim
+  lim.check .activations s.host.route.activation.size
+
+/-- What the limits allow the host of one window to keep between two steps. -/
+structure Fits (s : State σ μ lim) (waiting : List (Cmd μ ε)) : Prop where
+  count : waiting.length ≤ lim.commands
+  bytes : (waiting.map Commands.bytes).sum ≤ lim.commandBytes
+  activations : s.host.route.activation.size ≤ lim.activations
+
+/-- When a step is allowed. -/
+theorem allow_iff (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
+    allow s out w = .ok () ↔
+      out.retryCommands.length + out.records.length ≤ lim.commands ∧
+      (out.retryCommands.map Commands.bytes).sum +
+        (out.records.map fun r => Commands.bytes r.command).sum ≤ lim.commandBytes ∧
+      s.host.route.activation.size ≤ lim.activations := by
+  have load : out.records.foldl (fun l r => l.add r.command) w.val =
+      ⟨out.retryCommands.length + out.records.length,(out.retryCommands.map Commands.bytes).sum +
+        (out.records.map fun r => Commands.bytes r.command).sum⟩ := by
+    have h := Commands.Load.foldl_add w.val (out.records.map (·.command))
+    rw [List.foldl_map] at h
+    rw [h,w.property]
+    simp [Commands.Load.of,Function.comp_def]
+  unfold allow
+  rw [load]
+  simp only [bind,Except.bind]
+  constructor
+  · intro ok
+    split at ok
+    · contradiction
+    · rename_i first
+      have a := (Commands.Load.check_iff ..).mp first
+      exact ⟨a.1,a.2,(Limits.check_eq_ok_iff ..).mp ok⟩
+  · rintro ⟨a,b,c⟩
+    rw [(Commands.Load.check_iff ..).mpr ⟨a,b⟩]
+    exact (Limits.check_eq_ok_iff ..).mpr c
+
+/-- What is allowed fits. -/
+theorem allow_fits {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    (ok : allow s out w = .ok ()) : Fits s out.retryCommands := by
+  obtain ⟨a,b,c⟩ := (allow_iff s out w).mp ok
+  exact ⟨by omega,by omega,c⟩
+
+/-- A refusal is a limit error that says which limit, and it is right. -/
+theorem allow_error {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands} {e : Error}
+    (failed : allow s out w = .error e) :
+    ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧ lim.get kind < n ∧
+      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations) := by
+  simp only [allow,Commands.Load.check,bind,Except.bind] at failed
+  split at failed
+  · rename_i first
+    cases failed
+    split at first
+    · rename_i one
+      cases first
+      obtain ⟨rfl,over⟩ := Limits.check_eq_error one
+      exact ⟨_,_,rfl,over,.inl rfl⟩
+    · obtain ⟨rfl,over⟩ := Limits.check_eq_error first
+      exact ⟨_,_,rfl,over,.inr (.inl rfl)⟩
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error failed
+    exact ⟨_,_,rfl,over,.inr (.inr rfl)⟩
 
 /-- Each receipt of a step is that of a command, or it is the open paste. -/
 theorem step_records (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -2268,7 +2392,7 @@ theorem publishWindow_watch (mode : Mode μ) (s : State Unit μ lim) (w : Window
       exact installFrame_watch _ _ _ _ _
     · exact failed_watch _ _
   · have h := publish_watch mode (windowProgram w subs) {state := s.host}
-      ⟨s,[],Commands.run s.host.route.activation s.host.route.session s.host.commands [],[],[]⟩
+      ⟨s,[],Commands.run s.host.route.activation s.host.route.session s.host.commands [],[],[],{}⟩
     simp only [List.isEmpty_nil,Bool.true_and] at h
     exact h
 
@@ -2576,7 +2700,7 @@ theorem publishWindow_settles (mode : Mode μ) (s : State Unit μ lim) (w : Wind
       exact installFrame_settles _ _ _ _ _ h
     · exact failed_settles _ _
   · have h := publish_settles mode (windowProgram w subs) {state := s.host}
-      ⟨s,[],Commands.run s.host.route.activation s.host.route.session s.host.commands [],[],[]⟩ h
+      ⟨s,[],Commands.run s.host.route.activation s.host.route.session s.host.commands [],[],[],{}⟩ h
     simp only [List.isEmpty_nil,Bool.true_and] at h
     exact h
 
@@ -2695,7 +2819,7 @@ theorem startWith_published (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Co
   dsimp only at work
   simp only [startWith,startOwned,stepWith,finish,quiet]
   generalize update mode p _ _ [] _ = w at work ⊢
-  obtain ⟨s,processed,issued,errors,refused⟩ := w
+  obtain ⟨s,processed,issued,errors,refused,added⟩ := w
   obtain ⟨queue,closed,closing,dirty,tree,front,model,context,tw,th,targets,tracks,controls,transitions,force,
     route⟩ := work
   dsimp only at *
@@ -2756,7 +2880,7 @@ theorem startWith_published (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Co
   have retry : (receiveInput p ({cfg,model := p.init.1,dirty := true} : State σ μ lim)
     (.pump : HostInput μ ρ)).retry = [] := rfl
   have published : (publish mode p (receiveInput p ({cfg,model := p.init.1,dirty := true} : State σ μ lim)
-      (.pump : HostInput μ ρ)) ⟨s,processed,issued,errors,refused⟩).published = true := by
+      (.pump : HostInput μ ρ)) ⟨s,processed,issued,errors,refused,added⟩).published = true := by
     simp only [publish,retry,queue,closed,closing,dirty]
     simp
     split
@@ -2765,7 +2889,7 @@ theorem startWith_published (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Co
   refine ⟨published,?_⟩
   obtain ⟨_,g,a,same,ready,_,_,root,_⟩ := publish_snapshot mode p _ _ published
   have at' := publish_model mode p (receiveInput p ({cfg,model := p.init.1,dirty := true} : State σ μ lim)
-      (.pump : HostInput μ ρ)) ⟨s,processed,issued,errors,refused⟩
+      (.pump : HostInput μ ρ)) ⟨s,processed,issued,errors,refused,added⟩
   rw [at'] at same
   dsimp only at same ready root
   rw [context,tree,model,built] at same
