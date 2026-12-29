@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Guard (Plan.md §6.1, task 0.4): specs.csv is in sync with LeanGtk/Spec, and every spec
-# (`def LeanGtk.Spec.<x> : Prop`) has exactly one theorem `LeanGtk.Proofs.<x>` of that type.
+# (`def LeanGtk.Spec.<x> : Prop`) has exactly one theorem `LeanGtk.Proofs.<x>` of that type. Each claim
+# in SPEC/Challenge restates a PRIMARY spec.
 # Needs an up-to-date `lake build`; it never builds. See docs/specs-howto.md.
 # Works on a tree with no Spec or Proofs modules (specs.csv is then the header line alone).
 set -euo pipefail
@@ -39,6 +40,31 @@ if [ "$have_modules" = 1 ]; then
   else
     fail=1
   fi
+fi
+
+if [ "$have_modules" = 1 ]; then
+  # SPEC/ is in no Lake library, so nothing else reads it. VeriLib compares each claim with the
+  # proved theorem of the same name.
+  echo "check-specs: the claims in SPEC/Challenge restate PRIMARY specs"
+  claims=0
+  tr -d '\r' <"$tmp/src.txt" >"$tmp/primary.txt"  # Python on Windows writes CR LF
+  for f in $(find SPEC/Challenge -name '*.lean' | LC_ALL=C sort); do
+    module=$(sed -e 's|^SPEC/||' -e 's|\.lean$||' -e 's|/|.|g' <<<"$f")
+    if ! grep -qxF "import $module" SPEC/Challenge.lean; then
+      echo "error: SPEC/Challenge.lean does not import $module" >&2; fail=1
+    fi
+    if ! lake env lean "$f" >"$tmp/claims.log" 2>&1; then cat "$tmp/claims.log" >&2; fail=1; fi
+    while IFS= read -r line; do
+      claims=$((claims + 1))
+      name=$(cut -d' ' -f2 <<<"$line")
+      if [ "$line" != "theorem $name : LeanGtk.Spec.$name := sorry" ] ||
+          ! grep -qxF "LeanGtk.Spec.$name" "$tmp/primary.txt"; then
+        echo "error: $f: not a PRIMARY spec under its own name: $line" >&2; fail=1
+      fi
+    done < <(grep '^theorem ' "$f")
+  done
+  echo "check-specs: $claims claims"
+  if [ "$claims" = 0 ]; then fail=1; fi
 fi
 
 if [ "$fail" = 0 ]; then echo "check-specs: OK"; else echo "check-specs: FAILED" >&2; fi

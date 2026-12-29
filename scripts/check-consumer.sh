@@ -44,7 +44,10 @@ project() {
   cp "$root/lean-toolchain" "$tmp/$1/"
   cp "$fixture/Tests/A.lean" "$fixture/Tests/Main.lean" "$tmp/$1/Tests/"
   cp "$fixture/Tests/Fuzz/Common.lean" "$tmp/$1/Tests/Fuzz/"
-  { cat "$fixture/$2"; echo; cat; } > "$tmp/$1/$2"
+  # The fixture is lakefile.lean.txt, because VeriLib refuses a second lakefile.lean in a repository.
+  local from="$fixture/$2"
+  [ -f "$from" ] || from="$from.txt"
+  { cat "$from"; echo; cat; } > "$tmp/$1/$2"
 }
 
 targets() {
