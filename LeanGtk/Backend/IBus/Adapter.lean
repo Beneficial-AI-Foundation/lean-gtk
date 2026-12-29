@@ -134,7 +134,8 @@ def State.live (s : State lim) (owner : WindowRoster.Owner) (w : Runtime.State �
     (t : Service.Ticket) : Bool :=
   s.ticket == some t && focused owner w == s.focus
 
-private def checkText (input : TextInput lim) (event : TextEvent) : Result TextEvent := do
+/-- Limits of a text of the engine, and a trial of the edit on the editor of now. A commit loses its line ends. -/
+def checkText (input : TextInput lim) (event : TextEvent) : Result TextEvent := do
   let text := match event with
     | .preedit value _ | .commit value | .replace _ value => value
     | .cancel => ""
@@ -172,5 +173,260 @@ def State.accept (s : State lim) (owner : WindowRoster.Owner) (w : Runtime.State
   | .forward t key =>
     if !s.live owner w t || key.state &&& 0x5f001fff != key.state then return idle
     return (s,some (.synthetic key))
+
+/-! ## What the adapter lets through (Plan.md §4.10 B-6, §4.6 H-10; docs/readers-ibus.md) -/
+
+/-- The text that an event brings. -/
+def content : TextEvent → String
+  | .preedit value _ | .commit value | .replace _ value => value
+  | .cancel => ""
+
+/-- The event for a field of one line. -/
+def prepared : TextEvent → TextEvent
+  | .commit value => .commit (Field.singleLine value)
+  | .replace old value => .replace old (Field.singleLine value)
+  | e => e
+
+/-- What an event must hold for this editor: the limits, no NUL, a cursor inside the text, counted in
+characters, and an edit that the editor accepts. -/
+structure Suits (input : TextInput lim) (e : TextEvent) : Prop where
+  bytes : (content e).utf8ByteSize ≤ lim.paragraphBytes
+  reply : (content e).utf8ByteSize ≤ lim.displayReply
+  nul : '\x00' ∉ (content e).toList
+  cursor : ∀ value i, e = .preedit value i → i ≤ value.length
+  edit : ∃ next, input.step (prepared e) = .ok next
+
+/-- A check of a limit is a comparison. -/
+theorem limit_ok {k : LimitKind} {n : Nat} {u : Unit} : lim.check k n = .ok u ↔ n ≤ lim.get k :=
+  Limits.check_eq_ok_iff lim k n
+
+/-- The check accepts exactly these events, and only a line end is changed. -/
+theorem checkText_iff {input : TextInput lim} {e r : TextEvent} :
+    checkText input e = .ok r ↔ r = prepared e ∧ Suits input e := by
+  constructor
+  · intro ok
+    cases e with
+    | preedit value i =>
+      simp only [checkText,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      rename_i bytes
+      split at ok <;> try contradiction
+      rename_i reply
+      split at ok <;> try contradiction
+      rename_i nul
+      split at ok <;> try contradiction
+      rename_i inside
+      split at ok <;> try contradiction
+      rename_i next step
+      cases ok
+      exact ⟨rfl,limit_ok.mp bytes,limit_ok.mp reply,by simpa [content] using nul,
+        fun _ _ h => by cases h; exact Nat.le_of_not_lt inside,next,step⟩
+    | _ =>
+      simp only [checkText,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      rename_i bytes
+      split at ok <;> try contradiction
+      rename_i reply
+      split at ok <;> try contradiction
+      rename_i nul
+      split at ok <;> try contradiction
+      rename_i next step
+      cases ok
+      exact ⟨rfl,limit_ok.mp bytes,limit_ok.mp reply,fun m => nul (by first | exact String.contains_char_eq ▸ decide_eq_true m | simp [content] at m),
+        fun _ _ h => (nomatch h),next,step⟩
+  · rintro ⟨rfl,bytes,reply,nul,cursor,next,step⟩
+    have b : lim.check .paragraphBytes (content e).utf8ByteSize = .ok () := limit_ok.mpr bytes
+    have r : lim.check .displayReply (content e).utf8ByteSize = .ok () := limit_ok.mpr reply
+    have z : (content e).contains '\x00' = false := by simpa using nul
+    unfold checkText
+    cases e with
+    | preedit value i =>
+      have inside : ¬ i > value.length := Nat.not_lt.mpr (cursor _ _ rfl)
+      simp only [content,prepared] at b r z step
+      simp only [bind,Except.bind,pure,Except.pure,b,r,z,inside,step,Bool.false_eq_true,↓reduceIte,prepared]
+    | _ =>
+      simp only [content,prepared] at b r z step
+      simp only [bind,Except.bind,pure,Except.pure,b,r,z,step,Bool.false_eq_true,↓reduceIte,prepared]
+
+/-- The field that the adapter follows. -/
+def State.Follows (s : State lim) (f : Focus) : Prop := s.focus = some f
+
+/-- What the followed field is: that of an open window, with an editor that is not secret and has no local
+composition, in the life of the view that this editor belongs to. -/
+theorem focused_public {owner : WindowRoster.Owner} {w : Runtime.State σ μ lim} {f : Focus}
+    (h : focused owner w = some f) : w.closed = false ∧ w.closing = false ∧ ∃ editor,
+      w.host.route.editor = some editor ∧ editor.input.secret = false ∧ editor.compose = .idle ∧
+      f.target.owner = owner ∧ f.lifetime = editor.owner := by
+  simp only [focused,guard,bind,Option.bind_eq_some_iff,pure,failure,Service.Target.ofEditor] at h
+  obtain ⟨_,open_,editor,ed,_,plain,t,_,_,_,_,_,target,⟨_,_,made⟩,eq⟩ := h
+  split at open_ <;> try contradiction
+  split at plain <;> try contradiction
+  rename_i a b
+  cases eq
+  cases made
+  simp only [Bool.and_eq_true,Bool.not_eq_eq_eq_not,Bool.not_true,beq_iff_eq] at a b
+  exact ⟨a.1,a.2,editor,ed,b.1,b.2,rfl,rfl⟩
+
+/-- The ticket is that of now, and its field is still the focused one: the same editor in the same life of the same
+view in the same window, and not a secret, hidden or disabled one. -/
+theorem State.live_iff {s : State lim} {owner : WindowRoster.Owner} {w : Runtime.State σ μ lim}
+    {t : Service.Ticket} : s.live owner w t = true ↔ s.ticket = some t ∧
+      ∃ f, s.Follows f ∧ focused owner w = some f := by
+  unfold State.live State.Follows
+  simp only [Bool.and_eq_true,beq_iff_eq]
+  constructor
+  · rintro ⟨ticket,same⟩
+    cases f : s.focus with
+    | none => simp [State.ticket,f] at ticket
+    | some f' => exact ⟨ticket,f',rfl,same.trans f⟩
+  · rintro ⟨ticket,f,here,same⟩
+    exact ⟨ticket,same.trans here.symm⟩
+
+/-- A text is delivered exactly for the live field, if it suits its editor. The adapter does not change. -/
+theorem State.accept_text {s next : State lim} {owner : WindowRoster.Owner} {w : Runtime.State σ μ lim}
+    {t : Service.Ticket} {e : TextEvent} {d : Delivery} :
+    s.accept owner w (.text t e) = .ok (next,some d) ↔ next = s ∧ s.live owner w t = true ∧
+      ∃ editor, w.host.route.editor = some editor ∧ d = .text (prepared e) ∧ Suits editor.input e := by
+  simp only [State.accept]
+  cases live : s.live owner w t with
+  | false => simp [pure,Except.pure]
+  | true =>
+    simp only [Bool.not_true,Bool.false_eq_true,↓reduceIte,true_and]
+    cases ed : w.host.route.editor with
+    | none => simp [pure,Except.pure]
+    | some editor =>
+      simp only [bind,Except.bind,pure,Except.pure,Option.some.injEq,exists_eq_left']
+      cases c : checkText editor.input e with
+      | error =>
+        simp only [reduceCtorEq,false_iff]
+        rintro ⟨_,_,suits⟩
+        rw [checkText_iff.mpr ⟨rfl,suits⟩] at c; cases c
+      | ok r =>
+        obtain ⟨rfl,suits⟩ := checkText_iff.mp c
+        simp only [Except.ok.injEq,Prod.mk.injEq,Option.some.injEq,suits,and_true]
+        exact ⟨fun ⟨a,b⟩ => ⟨a.symm,b.symm⟩,fun ⟨a,b⟩ => ⟨a.symm,b.symm⟩⟩
+
+/-- A key of the engine is delivered exactly for the live field and with known state bits. It stays marked as made by the engine. -/
+theorem State.accept_forward {s next : State lim} {owner : WindowRoster.Owner} {w : Runtime.State σ μ lim}
+    {t : Service.Ticket} {k : Wire.Key} {d : Delivery} :
+    s.accept owner w (.forward t k) = .ok (next,some d) ↔ next = s ∧ s.live owner w t = true ∧ k.Known ∧
+      d = .synthetic k := by
+  simp only [State.accept]
+  by_cases h : (!s.live owner w t || k.state &&& 0x5f001fff != k.state) = true
+  · simp only [h,↓reduceIte,pure,Except.pure,Except.ok.injEq,Prod.mk.injEq,reduceCtorEq,and_false,false_iff]
+    rintro ⟨_,live,known,_⟩
+    unfold Wire.Key.Known at known
+    simp [live,known] at h
+  · simp only [h,Bool.false_eq_true,↓reduceIte,pure,Except.pure,Except.ok.injEq,Prod.mk.injEq,Option.some.injEq]
+    simp only [Bool.or_eq_true,Bool.not_eq_eq_eq_not,Bool.not_true,bne_iff_ne,ne_eq,not_or,
+      Decidable.not_not,Bool.not_eq_false] at h
+    exact ⟨fun ⟨a,b⟩ => ⟨a.symm,h.1,h.2,b.symm⟩,fun ⟨a,_,_,b⟩ => ⟨a.symm,b.symm⟩⟩
+
+/-- An output for another ticket, or for a field that is no longer the focused one, gives no error and no delivery, and
+changes nothing. -/
+theorem State.accept_stale {s : State lim} {owner : WindowRoster.Owner} {w : Runtime.State σ μ lim}
+    {t : Service.Ticket} (dead : s.live owner w t = false) :
+    (∀ e, s.accept owner w (.text t e) = .ok (s,none)) ∧ (∀ k, s.accept owner w (.forward t k) = .ok (s,none)) ∧
+    ∀ id outcome, ∃ next, s.accept owner w (.key t id outcome) = .ok (next,none) := by
+  refine ⟨fun e => by simp [State.accept,dead,pure,Except.pure],
+    fun k => by simp [State.accept,dead,pure,Except.pure],fun id outcome => ?_⟩
+  simp only [State.accept,pure,Except.pure]
+  split
+  · split
+    · exact ⟨_,rfl⟩
+    · simp only [dead,Bool.and_false,Bool.false_eq_true,↓reduceIte]; exact ⟨_,rfl⟩
+  · exact ⟨_,rfl⟩
+
+/-- The only refusal is that of a text which does not suit the live editor. It has no successor. -/
+theorem State.accept_error {s : State lim} {owner : WindowRoster.Owner} {w : Runtime.State σ μ lim}
+    {out : Service.Output} : (∃ e, s.accept owner w out = .error e) ↔ ∃ t event editor, out = .text t event ∧
+      s.live owner w t = true ∧ w.host.route.editor = some editor ∧ ¬ Suits editor.input event := by
+  constructor
+  · rintro ⟨e,ok⟩
+    cases out with
+    | key t id outcome =>
+      simp only [State.accept,pure,Except.pure] at ok
+      repeat' first | contradiction | split at ok
+    | forward t k =>
+      simp only [State.accept,pure,Except.pure] at ok
+      split at ok <;> cases ok
+    | text t event =>
+      cases live : s.live owner w t with
+      | false => rw [(State.accept_stale live).1] at ok; cases ok
+      | true =>
+        cases ed : w.host.route.editor with
+        | none => simp [State.accept,live,ed,pure,Except.pure] at ok
+        | some editor =>
+          refine ⟨t,event,editor,rfl,live,rfl,fun suits => ?_⟩
+          rw [State.accept_text.mpr ⟨rfl,live,editor,ed,rfl,suits⟩] at ok
+          cases ok
+  · rintro ⟨t,event,editor,rfl,live,ed,bad⟩
+    cases c : checkText editor.input event with
+    | error e => exact ⟨e,by simp only [State.accept,live,ed,c,Bool.not_true,Bool.false_eq_true,↓reduceIte,bind,Except.bind]⟩
+    | ok r => exact (bad (checkText_iff.mp c).2).elim
+
+/-! ### A ticket that is over stays over -/
+
+/-- One use of the adapter by its host, with any window and any output. -/
+inductive Step : State lim → State lim → Prop where
+  | sync (s : State lim) (owner : WindowRoster.Owner) (w : Runtime.State σ μ lim) : Step s (s.sync owner w).1
+  | blur (s : State lim) : Step s s.blur.1
+  | offer {s t : State lim} {owner : WindowRoster.Owner} {w : Runtime.State σ μ lim} {now : Instant} {native : Native}
+      {wire : Wire.Key} {i : Option Service.Input} : s.offer owner w now native wire = .ok (t,i) → Step s t
+  | accept {s t : State lim} {owner : WindowRoster.Owner} {w : Runtime.State σ μ lim} {o : Service.Output}
+      {d : Option Delivery} : s.accept owner w o = .ok (t,d) → Step s t
+
+/-- Any number of uses. -/
+inductive Uses : State lim → State lim → Prop where
+  | refl (s : State lim) : Uses s s
+  | next {s t u : State lim} : Uses s t → Step (σ := σ) (μ := μ) t u → Uses s u
+
+private theorem change_view (s : State lim) (f : Option Focus) :
+    ((change s f).1.focus = s.focus ∧ (change s f).1.generation = s.generation) ∨
+      s.generation < (change s f).1.generation := by
+  unfold change
+  split
+  · exact .inl ⟨rfl,rfl⟩
+  · exact .inr (Nat.lt_succ_self _)
+
+private theorem step_view {s t : State lim} (h : Step (σ := σ) (μ := μ) s t) :
+    (t.focus = s.focus ∧ t.generation = s.generation) ∨ s.generation < t.generation := by
+  cases h with
+  | sync => exact change_view ..
+  | blur => exact change_view ..
+  | offer ok =>
+    simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' first | contradiction | split at ok
+    all_goals cases ok; exact .inl ⟨rfl,rfl⟩
+  | accept ok =>
+    rename_i o _
+    cases o <;> simp only [State.accept,bind,Except.bind,pure,Except.pure] at ok
+    all_goals
+      repeat' first | contradiction | split at ok
+      all_goals cases ok; exact .inl ⟨rfl,rfl⟩
+
+private theorem uses_view {s t : State lim} (h : Uses (σ := σ) (μ := μ) s t) :
+    (t.focus = s.focus ∧ t.generation = s.generation) ∨ s.generation < t.generation := by
+  induction h with
+  | refl => exact .inl ⟨rfl,rfl⟩
+  | next _ step ih =>
+    have := step_view step
+    grind
+
+/-- After the field of a ticket was left, even for a moment, this ticket is never that of the adapter again, not even
+when the same field gets the focus back. -/
+theorem Uses.retired {s t u : State lim} (first : Uses (σ := σ) (μ := μ) s t) (rest : Uses (σ := σ) (μ := μ) t u)
+    {ticket : Service.Ticket} (had : s.ticket = some ticket) (left : t.ticket ≠ some ticket) :
+    u.ticket ≠ some ticket := by
+  intro back
+  have a := uses_view first
+  have b := uses_view rest
+  obtain ⟨f,_,rfl⟩ := Option.map_eq_some_iff.mp had
+  obtain ⟨g,_,e⟩ := Option.map_eq_some_iff.mp back
+  have gen := congrArg Service.Ticket.generation e
+  dsimp only at gen
+  rcases a with ⟨a,a'⟩ | a
+  · exact left (by rw [← had]; simp only [State.ticket,a,a'])
+  · rcases b with ⟨_,b⟩ | b <;> omega
 
 end LeanGtk.IBus.Adapter
