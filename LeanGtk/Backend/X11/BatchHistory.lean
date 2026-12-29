@@ -217,3 +217,80 @@ theorem Driven.history {profile : Option Windows.Restricted.Profile} {p : Progra
   exact Iteration.multi_run_history start turns
 
 end LeanGtk.Driver.XHost.Batch
+
+namespace LeanGtk.Driver.XHost.Batch
+
+open Windows.History
+
+variable {σ μ ε ρ : Type}
+  {entries : List (Entry σ μ ε ρ .default)}
+  {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
+  {mode : Runtime.Mode μ} {cfg : Option (Runtime.Config μ .default)}
+  {machine : Option (Windows.Machine σ μ ε ρ .default)}
+  {items : List (WindowRoster.Owner × Commands.Receipt μ ε)}
+
+/-- Flatten records in entry order, preserving repeated occurrences. -/
+def records (e : Entry σ μ ε ρ .default) :=
+  e.report?.toList.flatMap (·.records.toList)
+
+theorem records_eq (entries : List (Entry σ μ ε ρ .default)) :
+    entries.flatMap records = (entries.filterMap Entry.report?).flatMap (·.records.toList) := by
+  induction entries with
+  | nil => rfl
+  | cons e rest ih => cases report : e.report? <;> simp [records,report,ih]
+
+/-- For a given occurrence, split the original raw record stream at its
+issuing entry and local offset. The prefix and suffix support the other
+selected records without sharing this occurrence. -/
+def Origin (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (cfg : Option (Runtime.Config μ .default))
+    (entries : List (Entry σ μ ε ρ .default))
+    (items : List (WindowRoster.Owner × Commands.Receipt μ ε)) : Prop :=
+  ∀ left item right, items = left ++ item :: right →
+    ∃ pre entry post front back settings input report token op,
+      entries = pre ++ entry :: post ∧ cfg = some settings ∧
+      entry.budget? p settings true = some input ∧ entry.report? = some report ∧
+      report.records.toList = front ++ item :: back ∧
+      left.Sublist (pre.flatMap records ++ front) ∧ right.Sublist (back ++ post.flatMap records) ∧
+      item.2.request = .privileged token op ∧ item.2.command = Cmd.guarded token op ∧
+      Released profile (staged profile mode p input).1 entry.result report ∧
+      Checked profile (staged profile mode p input).1 item
+
+private theorem ordered_split {α : Type} {left right xs : List α} {item : α}
+    (order : (left ++ item :: right).Sublist xs) :
+    ∃ pre post, xs = pre ++ item :: post ∧ left.Sublist pre ∧ right.Sublist post := by
+  obtain ⟨a,b,eq,before,tail⟩ := List.append_sublist_iff.mp order
+  obtain ⟨head,rest,hb,mem,after⟩ := List.cons_sublist_iff.mp tail
+  obtain ⟨front,back,headEq⟩ := List.mem_iff_append.mp mem
+  refine ⟨a ++ front,back ++ rest,?_,before.trans (List.sublist_append_left ..),
+    after.trans (List.sublist_append_right ..)⟩
+  rw [eq,hb,headEq]
+  simp only [List.append_assoc,List.cons_append]
+
+theorem origin (installed : X11.Multi.Installation.Recorded profile p mode cfg machine entries)
+    (order : items.Sublist (entries.flatMap records))
+    (privileged : ∀ item ∈ items, ∃ token op, item.2.request = .privileged token op) :
+    Origin profile p mode cfg entries items := by
+  intro left item right eq
+  obtain ⟨token,op,request⟩ := privileged item (by rw [eq]; simp)
+  rw [eq] at order
+  obtain ⟨earlier,later,split,before,after⟩ := ordered_split order
+  obtain ⟨pre,entry,post,front,back,all,here,first,last⟩ :=
+    Activation.Trace.split_occurrence records entries earlier later item split
+  rw [first] at before
+  rw [last] at after
+  have mem : entry ∈ entries := by rw [all]; simp
+  cases installed with
+  | empty => contradiction
+  | running run =>
+    cases report : entry.report? with
+    | none => simp [records,report] at here
+    | some raw =>
+      simp only [records,report,Option.toList_some,List.flatMap_singleton] at here
+      obtain ⟨input,out,source,reported,released,checked,_⟩ :=
+        run.release_checked mem (.inl ⟨raw,report,by rw [here]; simp⟩) request
+      cases Option.some.inj (reported.symm.trans report)
+      exact ⟨pre,entry,post,front,back,_,input,raw,token,op,all,rfl,source,reported,here,
+        before,after,request,(checked token op request).1,released,checked⟩
+
+end LeanGtk.Driver.XHost.Batch
