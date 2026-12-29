@@ -631,7 +631,10 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
   match Shortcut.route cfg.shortcuts (scopes t) text widget k with
   | none =>
     match t with
-    | some n => {state := scroll s n (Scroll.key · k)}
+    | some n =>
+      -- Space is text in a field, whether secret or not. Its text event comes on its own.
+      if k.logical == .space && (s.editor.isSome || (activeEditor s).isSome) then {state := s}
+      else {state := scroll s n (Scroll.key · k)}
     | none => {state := s}
   | some d =>
     match d.consumer with
