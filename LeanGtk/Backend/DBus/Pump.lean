@@ -617,4 +617,329 @@ theorem step_failure (installed : s.Configured cfg) (input : Input α) (err : Er
       cases e : s.ending <;> simp [step,closed,e,State.Ending,thrown,bind,Except.bind,pure,Except.pure]
       exact eq_comm
 
+/-! ## Exact batch serialization -/
+
+/-- Proof-only identification of the wire session, shared with the feed proofs. -/
+def State.SessionIs (s : State σ α μ lim) (wire : Session.State lim) : Prop := s.session = wire
+
+/-- The actual session operation named by one send request. -/
+def Request.Runs (req : Request) (wire : Session.State lim) (r : Result (Session.Write lim)) : Prop :=
+  match req with
+  | .call c => wire.call c = r
+  | .resolve name => wire.resolve name = r
+  | .subscribe rule => wire.subscribe rule = r
+  | .unsubscribe rule => wire.unsubscribe rule = r
+  | .signal path interface member signature body dest =>
+    wire.emit path interface member signature body dest = r
+
+private theorem send_eq (wire : Session.State lim) (req : Request) (r : Result (Session.Write lim)) :
+    send wire req = r ↔ req.Runs wire r := by
+  cases req <;> exact Iff.rfl
+
+/-- One serialized send, its original command and session, and its starting
+byte index in the batch including any protocol response. -/
+structure Frame (lim : Limits) where
+  offset : Nat
+  prior : Session.State lim
+  tag : UInt32
+  request : Request
+  write : Session.Write lim
+
+/-- Concatenation in send order, starting with the mandatory reply prefix. -/
+def frameBytes (reply : ByteArray) (frames : List (Frame lim)) : ByteArray :=
+  frames.foldl (fun bytes f => bytes ++ f.write.bytes) reply
+
+/-- One issued callback per serialized send, in order, starting at the
+service's proposed model. No callback for replies, cancellations or exports. -/
+def frameModel (cfg : Config σ α μ) (model : σ) (frames : List (Frame lim)) : σ :=
+  frames.foldl (fun m f => cfg.issued m f.tag f.write.serial) model
+
+/-- The command transcript between wire sessions. Session changes for
+cancellation and exposure remain in place without generating bytes.
+A later cancellation does not erase any bytes already in the batch. -/
+inductive Serialized {lim : Limits} :
+    Session.State lim → ByteArray → List Command → List (Frame lim) → Session.State lim → Prop where
+  | nil {wire bytes} : Serialized wire bytes [] [] wire
+  | cancel {wire bytes serial next cmds frames final} :
+      wire.cancel serial = .ok next → Serialized next bytes cmds frames final →
+      Serialized wire bytes (.cancel serial :: cmds) frames final
+  | expose {wire bytes methods next cmds frames final} :
+      wire.expose methods = .ok next → Serialized next bytes cmds frames final →
+      Serialized wire bytes (.expose methods :: cmds) frames final
+  | send {wire bytes tag req w cmds frames final} :
+      req.Runs wire (.ok w) →
+      lim.check .displayReply (bytes.size + w.bytes.size) = .ok () →
+      Serialized w.state (bytes ++ w.bytes) cmds frames final →
+      Serialized wire bytes (.send tag req :: cmds) (⟨bytes.size,wire,tag,req,w⟩ :: frames) final
+
+/-- Exact proposed result including the session and model. The cursor resets
+to zero and only the proposed messages are returned. -/
+def Installed (s : State σ α μ lim) (d : Decision σ μ) (reply : ByteArray)
+    (frames : List (Frame lim)) (final : Session.State lim) (out : Output σ α μ lim) : Prop :=
+  out = ⟨{s with
+    session := final,model := frameModel s.cfg d.model frames
+    bytes := frameBytes reply frames,offset := 0},d.messages⟩
+
+-- The body passed by decideBatch to Array.forIn. Its use on the command
+-- list below is tied to the production code by Array.forIn_toList.
+private def runCommands (cfg : Config σ α μ) (wire : Session.State lim) (bytes : ByteArray)
+    (model : σ) (cmds : List Command) : Result (ByteArray × Session.State lim × σ) :=
+  forIn cmds (bytes,wire,model) fun cmd acc => do
+    let bytes := acc.1
+    let session := acc.2.1
+    let model := acc.2.2
+    match cmd with
+    | .cancel serial => return .yield (bytes,← session.cancel serial,model)
+    | .expose methods => return .yield (bytes,← session.expose methods,model)
+    | .send tag req =>
+      let w ← send session req
+      lim.check .displayReply (bytes.size + w.bytes.size)
+      return .yield (bytes ++ w.bytes,w.state,cfg.issued model tag w.serial)
+
+private theorem decideBatch_eq (s : State σ α μ lim) (d : Decision σ μ) (reply : ByteArray) :
+    decideBatch s d reply = (do
+      lim.check .eventQueue d.commands.size
+      lim.check .eventQueue d.messages.size
+      lim.check .displayReply reply.size
+      let acc ← runCommands s.cfg s.session reply d.model d.commands.toList
+      return ⟨{s with session := acc.2.1,model := acc.2.2,bytes := acc.1,offset := 0},d.messages⟩) := by
+  unfold decideBatch runCommands
+  simp only [← Array.forIn_toList]
+
+private theorem run_cons (cfg : Config σ α μ) (wire : Session.State lim) (bytes : ByteArray)
+    (model : σ) (cmd : Command) (cmds : List Command) :
+    runCommands cfg wire bytes model (cmd :: cmds) = (do
+      match cmd with
+      | .cancel serial => runCommands cfg (← wire.cancel serial) bytes model cmds
+      | .expose methods => runCommands cfg (← wire.expose methods) bytes model cmds
+      | .send tag req =>
+        let w ← send wire req
+        lim.check .displayReply (bytes.size + w.bytes.size)
+        runCommands cfg w.state (bytes ++ w.bytes) (cfg.issued model tag w.serial) cmds) := by
+  cases cmd with
+  | cancel serial =>
+    cases ok : wire.cancel serial <;>
+      simp only [runCommands,List.forIn_cons,bind,Except.bind,pure,Except.pure,ok]
+  | expose methods =>
+    cases ok : wire.expose methods <;>
+      simp only [runCommands,List.forIn_cons,bind,Except.bind,pure,Except.pure,ok]
+  | send tag req =>
+    cases ok : send wire req with
+    | error => simp only [runCommands,List.forIn_cons,bind,Except.bind,pure,Except.pure,ok]
+    | ok w =>
+      cases fits : lim.check .displayReply (bytes.size + w.bytes.size) <;>
+        simp only [runCommands,List.forIn_cons,bind,Except.bind,pure,Except.pure,ok,fits]
+
+private theorem Serialized.runs {wire final : Session.State lim} {reply : ByteArray}
+    {cmds : List Command} {frames : List (Frame lim)}
+    (h : Serialized wire reply cmds frames final) (cfg : Config σ α μ) (model : σ) :
+    runCommands cfg wire reply model cmds =
+      .ok (frameBytes reply frames,final,frameModel cfg model frames) := by
+  induction h generalizing model with
+  | nil => rfl
+  | cancel ok _ ih | expose ok _ ih =>
+    simp only [run_cons,ok,bind,Except.bind]
+    exact ih _
+  | send ok fits _ ih =>
+    simp only [run_cons,(send_eq _ _ _).mpr ok,fits,bind,Except.bind]
+    exact ih _
+
+private theorem run_ok {wire final : Session.State lim} {reply bytes : ByteArray}
+    {cmds : List Command} {model result : σ}
+    (ok : runCommands cfg wire reply model cmds = .ok (bytes,final,result)) :
+    ∃ frames, Serialized wire reply cmds frames final ∧ bytes = frameBytes reply frames ∧
+      result = frameModel cfg model frames := by
+  induction cmds generalizing wire reply model with
+  | nil =>
+    change Except.ok _ = Except.ok _ at ok
+    cases ok
+    exact ⟨[],.nil,rfl,rfl⟩
+  | cons cmd cmds ih =>
+    rw [run_cons] at ok
+    cases cmd <;> simp only [bind,Except.bind] at ok
+    · split at ok <;> try contradiction
+      rename_i w sent
+      split at ok <;> try contradiction
+      rename_i checked fits
+      cases checked
+      obtain ⟨frames,steps,bytes,model⟩ := ih ok
+      exact ⟨_ :: frames,.send ((send_eq _ _ _).mp sent) fits steps,bytes,model⟩
+    · split at ok <;> try contradiction
+      obtain ⟨frames,steps,bytes,model⟩ := ih ok
+      exact ⟨frames,.cancel (by assumption) steps,bytes,model⟩
+    · split at ok <;> try contradiction
+      obtain ⟨frames,steps,bytes,model⟩ := ih ok
+      exact ⟨frames,.expose (by assumption) steps,bytes,model⟩
+
+/-- The three limits checked before the first command. -/
+def Fits (lim : Limits) (d : Decision σ μ) (reply : ByteArray) : Prop :=
+  lim.check .eventQueue d.commands.size = .ok () ∧
+  lim.check .eventQueue d.messages.size = .ok () ∧
+  lim.check .displayReply reply.size = .ok ()
+
+/-- Exact success criterion. Every serialized list determines an actual
+successful batch, including the zero-send case. -/
+theorem batch_iff {d : Decision σ μ} {reply : ByteArray} :
+    Batch s d reply (.ok out) ↔ Fits lim d reply ∧
+      ∃ wire frames final, s.SessionIs wire ∧ Serialized wire reply d.commands.toList frames final ∧
+        Installed s d reply frames final out := by
+  constructor
+  · intro h
+    simp only [Batch,decideBatch_eq,bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    rename_i acc ok
+    obtain ⟨bytes,final,model⟩ := acc
+    obtain ⟨frames,steps,rfl,rfl⟩ := run_ok ok
+    cases h
+    refine ⟨?_,_,frames,final,rfl,steps,rfl⟩
+    unfold Fits
+    grind
+  · rintro ⟨⟨a,b,c⟩,wire,frames,final,prior,steps,installed⟩
+    unfold State.SessionIs at prior
+    unfold Installed at installed
+    simp only [Batch,decideBatch_eq,a,b,c,prior,steps.runs,bind,Except.bind,pure,Except.pure,installed]
+
+/-- The precise failing operation. A successful send can still exceed the
+cumulative byte budget, in which case its issued callback is not committed. -/
+def Fault (wire : Session.State lim) (bytes : ByteArray) (cmd : Command) (err : Error) : Prop :=
+  match cmd with
+  | .cancel serial => wire.cancel serial = .error err
+  | .expose methods => wire.expose methods = .error err
+  | .send _ req => req.Runs wire (.error err) ∨
+    ∃ w, req.Runs wire (.ok w) ∧
+      lim.check .displayReply (bytes.size + w.bytes.size) = .error err
+
+/-- A successful provisional prefix followed immediately by the failing
+command. No suffix command is needed to reach the error. -/
+def Blocked (wire : Session.State lim) (reply : ByteArray) (cmds : List Command)
+    (err : Error) : Prop :=
+  ∃ pre cmd rest frames middle, cmds = pre ++ cmd :: rest ∧
+    Serialized wire reply pre frames middle ∧ Fault middle (frameBytes reply frames) cmd err
+
+private theorem run_failed {wire : Session.State lim} {reply : ByteArray}
+    {cmds : List Command} {model : σ} {err : Error}
+    (bad : runCommands cfg wire reply model cmds = .error err) :
+    Blocked wire reply cmds err := by
+  induction cmds generalizing wire reply model with
+  | nil => cases bad
+  | cons cmd cmds ih =>
+    have first (h : Fault wire reply cmd err) : Blocked wire reply (cmd :: cmds) err :=
+      ⟨[],cmd,cmds,[],wire,rfl,.nil,h⟩
+    rw [run_cons] at bad
+    cases cmd <;> simp only [bind,Except.bind] at bad
+    · split at bad
+      · cases bad
+        exact first (.inl ((send_eq _ _ _).mp (by assumption)))
+      rename_i w sent
+      split at bad
+      · cases bad
+        exact first (.inr ⟨w,(send_eq _ _ _).mp sent,by assumption⟩)
+      rename_i checked fits
+      cases checked
+      obtain ⟨pre,c,rest,frames,middle,rfl,steps,fault⟩ := ih bad
+      exact ⟨_ :: pre,c,rest,_ :: frames,middle,rfl,
+        .send ((send_eq _ _ _).mp sent) fits steps,fault⟩
+    · split at bad
+      · cases bad; exact first (by assumption)
+      obtain ⟨pre,c,rest,frames,middle,rfl,steps,fault⟩ := ih bad
+      exact ⟨_ :: pre,c,rest,frames,middle,rfl,.cancel (by assumption) steps,fault⟩
+    · split at bad
+      · cases bad; exact first (by assumption)
+      obtain ⟨pre,c,rest,frames,middle,rfl,steps,fault⟩ := ih bad
+      exact ⟨_ :: pre,c,rest,frames,middle,rfl,.expose (by assumption) steps,fault⟩
+
+private theorem Blocked.error {wire : Session.State lim} {reply : ByteArray}
+    {cmds : List Command} {err : Error} (h : Blocked wire reply cmds err)
+    (cfg : Config σ α μ) (model : σ) :
+    runCommands cfg wire reply model cmds = .error err := by
+  obtain ⟨pre,cmd,rest,frames,middle,rfl,steps,fault⟩ := h
+  induction steps generalizing model with
+  | nil =>
+    rw [List.nil_append,run_cons]
+    cases cmd <;> simp only [Fault,frameBytes,List.foldl_nil] at fault
+    · rcases fault with bad | ⟨w,sent,bad⟩
+      · simp only [bind,Except.bind,(send_eq _ _ _).mpr bad]
+      · simp only [bind,Except.bind,(send_eq _ _ _).mpr sent,bad]
+    all_goals simp only [bind,Except.bind,fault]
+  | cancel ok _ ih | expose ok _ ih =>
+    simp only [List.cons_append,run_cons,ok,bind,Except.bind]
+    exact ih _ fault
+  | send ok fits _ ih =>
+    simp only [List.cons_append,run_cons,(send_eq _ _ _).mpr ok,fits,bind,Except.bind]
+    exact ih _ fault
+
+/-- Every failure is precisely the first failing size check or the first
+failing operation of an otherwise well-sized batch. -/
+theorem batch_failure {d : Decision σ μ} {reply : ByteArray} {err : Error} :
+    Batch s d reply (.error err) ↔
+      lim.check .eventQueue d.commands.size = .error err ∨
+      (lim.check .eventQueue d.commands.size = .ok () ∧
+        (lim.check .eventQueue d.messages.size = .error err ∨
+        (lim.check .eventQueue d.messages.size = .ok () ∧
+          (lim.check .displayReply reply.size = .error err ∨
+          (lim.check .displayReply reply.size = .ok () ∧
+            ∃ wire, s.SessionIs wire ∧ Blocked wire reply d.commands.toList err))))) := by
+  simp only [Batch,decideBatch_eq,State.SessionIs,bind,Except.bind,pure,Except.pure]
+  split <;> simp_all
+  split <;> simp_all
+  split <;> simp_all
+  split
+  · rename_i e bad
+    exact ⟨fun eq => by cases eq; exact run_failed bad,
+      fun blocked => by cases bad.symm.trans (blocked.error _ _); rfl⟩
+  · rename_i acc ok
+    exact ⟨nofun,fun blocked => by rw [blocked.error _ _] at ok; contradiction⟩
+
+/-- Public consequences of an installation. The original batch bytes remain
+intact in the state, even if the first offset is not yet exposed by a driver. -/
+theorem Installed.result {d : Decision σ μ} {reply : ByteArray} {frames : List (Frame lim)}
+    {final : Session.State lim} (h : Installed s d reply frames final out)
+    (configured : s.Configured cfg) :
+    out.state.SessionIs final ∧ out.state.model = frameModel cfg d.model frames ∧
+    out.messages = d.messages ∧
+    ∀ bytes offset staged ending, s.Storage bytes offset staged ending →
+      out.state.Storage (frameBytes reply frames) 0 staged ending := by
+  unfold Installed at h
+  unfold State.Configured at configured
+  rw [h,configured]
+  exact ⟨rfl,rfl,rfl,fun _ _ _ _ storage => ⟨rfl,rfl,storage.2.2⟩⟩
+
+/-- All commands proposed by the configured service on voluntary shutdown. -/
+def farewell (cfg : Config σ α μ) (model : σ) : Decision σ μ :=
+  {model,commands := cfg.farewell model}
+
+/-- Byte-accurate parting behavior. Without a live name, without farewell
+commands, or on serializer failure, even a partial old batch is discarded.
+Otherwise only an already started batch contributes its unsent suffix. -/
+theorem parting_eq (configured : s.Configured cfg)
+    (storage : s.Storage bytes offset staged ending) :
+    if s.uniqueName.isNone || (cfg.farewell s.model).isEmpty then s.parting = .empty else
+      (∃ err, Batch s (farewell cfg s.model) .empty (.error err) ∧ s.parting = .empty) ∨
+      ∃ out wire frames final, Batch s (farewell cfg s.model) .empty (.ok out) ∧
+        s.SessionIs wire ∧ Serialized wire .empty (cfg.farewell s.model).toList frames final ∧
+        Installed s (farewell cfg s.model) .empty frames final out ∧
+        s.parting = (if offset = 0 then ByteArray.empty else bytes.extract offset bytes.size) ++
+          frameBytes .empty frames := by
+  have equal : s.parting =
+      if s.uniqueName.isNone || (cfg.farewell s.model).isEmpty then .empty else
+        match decideBatch s (farewell cfg s.model) .empty with
+        | .ok out =>
+          (if offset = 0 then ByteArray.empty else bytes.extract offset bytes.size) ++ out.state.bytes
+        | .error _ => .empty := by
+    unfold State.Configured at configured
+    simp only [State.parting,configured,storage.1,storage.2.1,beq_iff_eq,farewell]
+  rw [equal]
+  split
+  · rfl
+  cases ok : decideBatch s (farewell cfg s.model) .empty with
+  | error err => exact .inl ⟨err,ok,rfl⟩
+  | ok out =>
+    have batch : Batch s (farewell cfg s.model) .empty (.ok out) := ok
+    obtain ⟨_,wire,frames,final,prior,steps,installed⟩ := batch_iff.mp batch
+    exact .inr ⟨out,wire,frames,final,batch,prior,steps,installed,
+      congrArg (_ ++ ·) ((installed.result configured).2.2.2 _ _ _ _ storage).1⟩
+
 end LeanGtk.DBus.Pump
