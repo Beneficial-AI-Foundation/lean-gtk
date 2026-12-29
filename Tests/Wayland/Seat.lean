@@ -369,10 +369,13 @@ private def unknown (big : Bool) : Option Unit := do
     -- The serial counts all the same.
     let u ← (t.hears big (wire big 11 3 [0xaa,1,30,value])).toOption
     guard (u.events.isEmpty && u.o.state.keysDown == 1 && u.o.state.serial == some 0xaa)
-    let u ← (t.hears big (wire big 10 3 [0xab,1,0x111,value])).toOption
-    guard (u.events.isEmpty && u.o.state.stream.held == t.o.state.stream.held && u.o.state.serial == some 0xab)
+    -- The first button is down, and the second one is not. Neither changes.
+    for code in [0x110,0x111] do
+      let u ← (t.hears big (wire big 10 3 [0xab,1,code,value])).toOption
+      guard (u.events.isEmpty && u.o.state.stream.held == t.o.state.stream.held && u.o.state.serial == some 0xab)
     guard (t.ignores big (wire big 10 4 [1,value,2560]))
-  guard (changes (wire big 11 3 [0xaa,1,30,1]) && changes (wire big 10 3 [0xab,1,0x111,1]))
+  guard (changes (wire big 11 3 [0xaa,1,30,1]) && changes (wire big 10 3 [0xab,1,0x111,1]) &&
+    changes (wire big 10 3 [0xab,1,0x110,0]))
   for (axis,delta) in [(0,(⟨⟨0⟩,⟨640⟩⟩ : Point)),(1,⟨⟨640⟩,⟨0⟩⟩)] do
     let u ← (t.hears big (wire big 10 4 [1,axis,2560])).toOption
     let [⟨.scroll s,false⟩] := u.events | none

@@ -519,11 +519,16 @@ private def answers (serial : Nat) : List String := Id.run do
     wrong := "the text with a zero" :: wrong
   return wrong
 
-/-- The limit of the whole answer, where the text is within its own. -/
+/-- The limit of the whole answer, where the text is within its own, and the limits of the text by itself. -/
 private def replyLimit (size : Nat) : Bool :=
   let b := answer 1 2 8 1 (List.replicate 8 0x61)
   b.size == size && (Transfer.decode {lim with displayReply := size} b).isOk &&
-    refusal (Transfer.decode {lim with displayReply := size-1} b) == some (.limitExceeded .displayReply size (size-1))
+    refusal (Transfer.decode {lim with displayReply := size-1} b) == some (.limitExceeded .displayReply size (size-1)) &&
+    -- 8 bytes for the pasteboard and 32 for a panel.
+    refusal (Transfer.decode lim (answer 1 2 9 1 (List.replicate 9 0x61))) == some (.limitExceeded .clipboard 9 8) &&
+    [32,33].map (fun n => refusal (Transfer.decode {lim with displayReply := 99}
+      (answer 1 2 n 1 (List.replicate n 0x61) [0x4c,0x50,0x4e,0x31]))) ==
+      [none,some (.limitExceeded .paragraphBytes 33 32)]
 
 /-- The same through the loop: a bad answer ends the run with its reason. An answer without a text does not, and a
 program is not told of it. -/
