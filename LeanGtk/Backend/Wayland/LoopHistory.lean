@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Wayland.Loop
+import LeanGtk.Backend.Wayland.TransferHistory
 
 /-! # Wayland loop installation history (Plan.md §4.11 C-1, §4.10 B-7, review/PLAN.md §3c)
 
@@ -386,5 +387,291 @@ theorem History.cleanup_prefix (run : History p cfg mode s d) :
   obtain ⟨_,once,all,_⟩ := run.sound
   exact ⟨⟨calls,projected.sound.2.1⟩,rfl,all,all.nodup_iff.mpr once⟩
 
+/-! ## First-byte authority through deferred writes (review/PLAN.md §3c) -/
+
+open Backend.History (GrantOrigin Authorized)
+
+variable {key : UInt64} {g : Transfer.Grant} {o : Transfer.Outgoing lim}
+
+private theorem find_iff {writes : Transfer.Sinks lim} :
+    writes.find key = some o ↔ (key,o) ∈ writes.entries := by
+  have distinct := writes.distinct
+  unfold Transfer.Sinks.find
+  generalize writes.entries = xs at distinct ⊢
+  induction xs with
+  | nil => simp
+  | cons entry xs ih =>
+    obtain ⟨k,v⟩ := entry
+    simp only [List.map_cons,List.nodup_cons] at distinct
+    by_cases same : key = k
+    · subst k
+      have absent : (key,o) ∉ xs := fun h => distinct.1 (List.mem_map_of_mem h)
+      simp [absent,eq_comm]
+    simp [List.lookup_cons,same,beq_eq_false_iff_ne.mpr same,ih distinct.2]
+
+private theorem no_writes (ok : start p cfg mode = .ok s) : s.transfers.writes.entries = [] := by
+  obtain ⟨_,_,_,prepared,_⟩ := loop_start_history ok
+  rcases Assembly.pipes prepared.2.2.2 with ⟨_,_,eq⟩ | ⟨_,_,_,_,_,_,eq⟩ <;> rw [eq] <;> rfl
+
+/-- The history of one sink, from its own descriptor up to the current
+cursor. A retained step can include an unrelated clipboard replacement.
+Every change of offset has an actual write and its acknowledgement.
+Zero progress consumes neither the offset nor the first-byte check. -/
+inductive WritePath (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (key : UInt64) (g : Transfer.Grant) :
+    List (Call μ ρ) → State σ μ ε ρ τ δ lim → Desk → Transfer.Outgoing lim → ByteArray → Prop where
+  | opened {calls : List (Call μ ρ)} {s t : State σ μ ε ρ τ δ lim} {d desk : Desk}
+      {sample : Instant} {e resume slot now payload} :
+      Follow p cfg mode calls s d →
+      s.plan sample = .ok (.sink e key resume) → d.Gives (.sink e key resume : Planned σ μ ε ρ τ δ lim) (.ok t) desk →
+      resume (.ok slot) now = .ok t → key = s.transfers.lastSink + 1 →
+      s.program.descriptor = some (.sink payload) → s.program.sinkGrant = some g →
+      t.transfers.writes.find key = some {Transfer.Outgoing.start payload t.time with grant := some g} →
+      WritePath p cfg mode key g calls t desk {Transfer.Outgoing.start payload t.time with grant := some g} .empty
+  | kept {calls : List (Call μ ρ)} {s t : State σ μ ε ρ τ δ lim} {d desk : Desk}
+      {sample : Instant} {a : Planned σ μ ε ρ τ δ lim} {tag : Option (Call μ ρ)} {o : Transfer.Outgoing lim} {acc : ByteArray} :
+      WritePath p cfg mode key g calls s d o acc →
+      s.plan sample = .ok a → d.Gives a (.ok t) desk → Advance s tag t →
+      t.transfers.writes.find key = some o →
+      WritePath p cfg mode key g (calls ++ tag.toList) t desk o acc
+  | ack {calls : List (Call μ ρ)} {s t : State σ μ ε ρ τ δ lim} {d desk : Desk}
+      {sample : Instant} {e resume clock} {o next : Transfer.Outgoing lim} {off len count : UInt32} {acc : ByteArray} :
+      WritePath p cfg mode key g calls s d o acc → Follow p cfg mode calls s d →
+      s.plan sample = .ok (.sinkWrite e key o.payload.bytes off len resume) →
+      d.Gives (.sinkWrite e key o.payload.bytes off len resume : Planned σ μ ε ρ τ δ lim) (.ok t) desk →
+      resume (.ok count) clock = .ok t →
+      (o.offset = 0 → max s.time sample ≤ g.deadline) →
+      off.toNat = o.offset → len.toNat = min 65536 o.remaining →
+      t.transfers.writes.find key = some next → count.toNat ≤ len.toNat →
+      next.payload = o.payload → next.grant = o.grant → next.latest = o.latest →
+      next.offset = o.offset + count.toNat → (count = 0 → next = o) →
+      WritePath p cfg mode key g calls t desk next
+        (acc ++ o.payload.bytes.extract off.toNat (off.toNat + count.toNat))
+
+/-- Every live sink with an approval can be followed to the exact
+descriptor that introduced this key. Neither source cancellation nor
+an identical replacement can attach a newer grant to that transfer. -/
+theorem Follow.write_path (run : Follow p cfg mode calls s d)
+    (found : s.transfers.writes.find key = some o) (has : o.grant = some g) :
+    ∃ acc, WritePath p cfg mode key g calls s d o acc := by
+  induction run generalizing key o g with
+  | start ok =>
+    have h := find_iff.mp found
+    rw [no_writes ok] at h
+    cases h
+  | @step calls s t d desk a tag prior sample ok answer advance valid delta ih =>
+    have keep (prev : s.transfers.writes.find key = some o) :
+        ∃ acc, WritePath p cfg mode key g (calls ++ tag.toList) t desk o acc := by
+      obtain ⟨bytes,path⟩ := ih prev has
+      exact ⟨bytes,.kept path ok answer advance found⟩
+    cases delta with
+    | retained sub =>
+      exact keep (find_iff.mpr (sub.subset (find_iff.mp found)))
+    | opened sent selected fresh added =>
+      have mem := find_iff.mp found
+      rw [added] at mem
+      rcases List.mem_append.mp mem with prev | new
+      · exact keep (find_iff.mpr prev)
+      cases List.mem_singleton.mp new
+      rw [Option.toList_none,List.append_nil]
+      change s.program.sinkGrant = some g at has
+      rw [has] at found ⊢
+      exact ⟨_,.opened prior ok answer sent fresh selected has found⟩
+    | @write _ e own bytes off len resume reply clock old grant sent prev stored live data offset length others changed =>
+      by_cases same : key = own
+      · subst own
+        rcases changed with gone | ⟨next,n,ack,after,bound,payload,auth,latest,cursor,zero⟩
+        · rw [gone] at found; contradiction
+        cases Option.some.inj (after.symm.trans found)
+        cases Option.some.inj (stored.symm.trans (auth.symm.trans has))
+        subst bytes reply
+        rw [Option.toList_none,List.append_nil]
+        obtain ⟨bytes,path⟩ := ih prev stored
+        exact ⟨_,.ack path prior ok answer sent live offset length after bound
+          payload auth latest cursor zero⟩
+      · exact keep ((others _ same).symm.trans found)
+
+/-- The exact payload and grant still refer to a strict earlier prefix
+of the current initialized execution, even after clock and source changes. -/
+theorem WritePath.origin {acc : ByteArray} (path : WritePath p cfg mode key g calls s d o acc) :
+    GrantOrigin p {cfg.backend with clipboard := true} mode 0 calls o.payload g := by
+  induction path with
+  | opened prior _ _ _ _ selected has _ =>
+    exact Execution.sink_grant prior.sound.2.1 selected has
+  | kept _ _ _ _ _ ih => exact ih.extend (List.prefix_append ..)
+  | ack _ _ _ _ _ _ _ _ _ _ payload _ _ _ _ ih => rw [payload]; exact ih
+
+/-- The live transfer still has the original key and approval. -/
+theorem WritePath.current {acc : ByteArray} (path : WritePath p cfg mode key g calls s d o acc) :
+    s.transfers.writes.find key = some o ∧ o.grant = some g := by
+  induction path with
+  | opened _ _ _ _ _ _ _ found => exact ⟨found,rfl⟩
+  | kept _ _ _ _ found ih => exact ⟨found,ih.2⟩
+  | ack _ _ _ _ _ _ _ _ found _ _ auth _ _ _ ih => exact ⟨found,auth.trans ih.2⟩
+
+/-- A first positive acknowledgement on this key. Preserve the actual
+pre-state, planned bytes and range, desk response and next cursor.
+The receipt's deadline concerns the sample before submission. -/
+def StartedWrite (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (τ δ : Type) (calls : List (Call μ ρ)) (key : UInt64) (g : Transfer.Grant)
+    (o : Transfer.Outgoing lim) : Prop :=
+  ∃ before, ∃ u v : State σ μ ε ρ τ δ lim, ∃ old next d desk sample e off len resume count clock,
+    before <+: calls ∧ (∃ bytes, WritePath p cfg mode key g before u d old bytes) ∧ Follow p cfg mode before u d ∧
+    old.payload = o.payload ∧ old.latest = o.latest ∧ old.offset = 0 ∧
+    u.plan sample = .ok (.sinkWrite e key o.payload.bytes off len resume) ∧
+    d.Gives (.sinkWrite e key o.payload.bytes off len resume : Planned σ μ ε ρ τ δ lim) (.ok v) desk ∧
+    max u.time sample ≤ g.deadline ∧ off.toNat = 0 ∧ len.toNat = min 65536 o.payload.bytes.size ∧
+    resume (.ok count) clock = .ok v ∧ 0 < count.toNat ∧ count.toNat ≤ len.toNat ∧
+    v.transfers.writes.find key = some next ∧ next.offset = count.toNat ∧
+    count.toNat ≤ o.offset
+
+private theorem StartedWrite.later {later : List (Call μ ρ)} {next : Transfer.Outgoing lim}
+    (first : StartedWrite p cfg mode τ δ calls key g o) (sub : calls <+: later)
+    (payload : next.payload = o.payload) (deadline : next.latest = o.latest)
+    (progress : o.offset ≤ next.offset) : StartedWrite p cfg mode τ δ later key g next := by
+  obtain ⟨before,u,v,old,w,d,desk,sample,e,off,len,resume,count,clock,history,path,run,
+    same,timeout,zero,plan,answer,live,atZero,chunk,reply,pos,bounded,found,advanced,le⟩ := first
+  refine ⟨before,u,v,old,w,d,desk,sample,e,off,len,resume,count,clock,history.trans sub,path,run,?_⟩
+  rw [payload,deadline]
+  exact ⟨same,timeout,zero,plan,answer,live,atZero,chunk,reply,pos,bounded,found,advanced,
+    Nat.le_trans le progress⟩
+
+/-- No positive cursor appears without a checked first write. A run
+of zero acknowledgements cannot put a sink on the continuation path. -/
+theorem WritePath.started {acc : ByteArray} (path : WritePath p cfg mode key g calls s d o acc) (pos : 0 < o.offset) :
+    StartedWrite p cfg mode τ δ calls key g o := by
+  induction path with
+  | opened => exact absurd pos (Nat.lt_irrefl _)
+  | kept _ _ _ _ _ ih =>
+    exact (ih pos).later (List.prefix_append ..) rfl rfl (Nat.le_refl _)
+  | @ack before u v d desk sample e resume clock old next off len count acc prev run plan answer
+      reply live start length found bound payload auth latest cursor zero ih =>
+    by_cases first : old.offset = 0
+    · rw [first,Nat.zero_add] at cursor
+      refine ⟨before,u,v,old,next,d,desk,sample,e,off,len,resume,count,clock,
+        List.prefix_refl _,⟨acc,prev⟩,run,?_⟩
+      rw [payload,latest]
+      refine ⟨rfl,rfl,first,plan,answer,live first,start.trans first,?_,reply,
+        by omega,bound,found,cursor,by omega⟩
+      simpa [Transfer.Outgoing.remaining,first] using length
+    exact (ih (Nat.pos_of_ne_zero first)).later (List.prefix_refl _) payload latest (by omega)
+
+/-- Concatenating the slices acknowledged by this key yields precisely
+the prefix preceding its cursor. This includes zero and short replies. -/
+theorem WritePath.bytes {acc : ByteArray} (path : WritePath p cfg mode key g calls s d o acc) :
+    acc = o.payload.bytes.extract 0 o.offset ∧ acc.size = o.offset := by
+  have exactBytes : acc = o.payload.bytes.extract 0 o.offset := by
+    induction path with
+    | opened => exact ByteArray.extract_same.symm
+    | kept _ _ _ _ _ ih => exact ih
+    | ack _ _ _ _ _ _ off _ _ _ payload _ _ cursor _ ih =>
+      rw [ih,off,ByteArray.extract_append_extract,payload,cursor,Nat.zero_min,
+        Nat.max_eq_right (Nat.le_add_right ..)]
+  exact ⟨exactBytes,by rw [exactBytes,ByteArray.size_extract,Nat.min_eq_left o.inside,Nat.sub_zero]⟩
+
+/-- A write scheduled from a real initialized prefix carries an earlier
+successful copy receipt for these exact bytes. Each offset-zero attempt
+is live at the scheduler's monotone sample. A nonzero offset continues a
+positively acknowledged write with the same key, grant and payload. The
+model ends at scheduling and the supplied response. It does not assert
+when a native write runs or what another process receives. -/
+theorem History.write_authorized {e : δ} {data off len resume}
+    (run : History p cfg mode s d)
+    (ok : s.plan sample = .ok (.sinkWrite e key data off len resume)) :
+    ∃ calls o g acc issued state out host pre r post epoch rt last entries ledger time,
+      Follow p cfg mode calls s d ∧ WritePath p cfg mode key g calls s d o acc ∧
+      s.transfers.writes.find key = some o ∧ o.grant = some g ∧
+      data = o.payload.bytes ∧ Utf8.encode o.payload.text = data ∧
+      off.toNat = o.offset ∧ len.toNat = min 65536 o.remaining ∧
+      0 < len.toNat ∧ off.toNat + len.toNat ≤ data.size ∧
+      acc = data.extract 0 off.toNat ∧ acc.size = off.toNat ∧
+      acc ++ data.extract off.toNat (off.toNat + len.toNat) =
+        o.payload.bytes.extract 0 (o.offset + len.toNat) ∧
+      issued <+: calls ∧ issued.length < calls.length ∧
+      Execution p {cfg.backend with clipboard := true} mode 0 issued (.ok (state,out)) ∧
+      out.outputs = #[host] ∧ host.records = pre ++ r :: post ∧
+      Authorized p {cfg.backend with clipboard := true} mode 0 issued state out r o.payload ∧
+      r.request = .privileged g.token (.clipboardWrite o.payload.text) ∧
+      Recorded p {cfg.backend with clipboard := true} mode 0 issued (state,out) epoch rt last entries ∧
+      Gesture p entries g.token time ∧ state.ledger = some ledger ∧
+      state.sinkGrant = some g ∧ g.deadline = epoch + (time + lim.activationWindow) ∧
+      (∀ now, (ledger.tick lim (now - epoch)).accepts lim g.token = true ↔ now ≤ g.deadline) ∧
+      ((off.toNat = 0 ∧ max s.time sample ≤ g.deadline ∧
+        (ledger.tick lim (max s.time sample - epoch)).accepts lim g.token = true) ∨
+       (0 < off.toNat ∧ StartedWrite p cfg mode τ δ calls key g o)) := by
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨o,found,dataEq,offset,lenEq,pos,⟨g,has,live⟩,_⟩ :=
+    plan_bears ((s.plan_max sample).trans ok)
+  obtain ⟨acc,path⟩ := prior.write_path found has
+  obtain ⟨issued,state,out,host,pre,r,post,epoch,rt,last,entries,ledger,time,
+    before,earlier,exec,output,slot,auth,req,record,gesture,current,stored,deadline,recheck⟩ :=
+    path.origin.receipt
+  have bounds := run.sound.1 sample _ ok
+  obtain ⟨_,positive,_,inside⟩ := bounds
+  refine ⟨calls,o,g,acc,issued,state,out,host,pre,r,post,epoch,rt,last,entries,ledger,time,
+    prior,path,found,has,dataEq,o.payload.exact.trans dataEq.symm,offset,lenEq,positive,inside,
+    by rw [dataEq,offset,path.bytes.1],path.bytes.2.trans offset.symm,?_,
+    before,earlier,exec,output,slot,auth,req,record,gesture,current,stored,deadline,recheck,?_⟩
+  · rw [dataEq,offset,path.bytes.1,ByteArray.extract_append_extract,
+      Nat.zero_min,Nat.max_eq_right (Nat.le_add_right ..)]
+  · rw [offset]
+    by_cases first : o.offset = 0
+    · exact .inl ⟨first,live first,(recheck _).mpr (live first)⟩
+    exact .inr ⟨Nat.pos_of_ne_zero first,path.started (Nat.pos_of_ne_zero first)⟩
+
+/-- Extend the history with the actual pipe response. On progress, only
+the accepted range joins the accumulated prefix. A successful terminal
+write reconstructs the whole approved text. A refusal or timeout removes
+the key without supplying a continuation, even for a late count. -/
+theorem History.write_response {e : δ} {data off len resume}
+    (run : History p cfg mode s d)
+    (ok : s.plan sample = .ok (.sinkWrite e key data off len resume))
+    (answer : Except UInt32 UInt32) (clock : Instant) :
+    ∃ calls o g acc t,
+      WritePath p cfg mode key g calls s d o acc ∧
+      GrantOrigin p {cfg.backend with clipboard := true} mode 0 calls o.payload g ∧
+      data = o.payload.bytes ∧ off.toNat = o.offset ∧
+      (off.toNat = 0 → max s.time sample ≤ g.deadline) ∧
+      resume answer clock = .ok t ∧ Follow p cfg mode calls t d ∧
+      ((∃ next : Transfer.Outgoing lim, ∃ count, answer = .ok count ∧ count.toNat ≤ len.toNat ∧
+        next.offset = o.offset + count.toNat ∧ next.payload = o.payload ∧ next.grant = some g ∧
+        (count = 0 → next = o) ∧
+        WritePath p cfg mode key g calls t d next
+          (acc ++ data.extract off.toNat (off.toNat + count.toNat))) ∨
+        (t.transfers.writes.find key = none ∧
+          t.transfers.closing = s.transfers.closing ++ [.sink key] ∧
+          ((∃ count, answer = .ok count ∧ count.toNat ≤ len.toNat ∧
+            o.offset + count.toNat = data.size ∧
+            acc ++ data.extract off.toNat (off.toNat + count.toNat) = o.payload.bytes) ∨
+            ∃ why, t.calm = s.calm.counted t.time [why] ∧
+              (o.latest ≤ t.time → why = Transfer.late)))) := by
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨o,t,found,bytes,offset,chunk,_,⟨g,stored,early⟩,reply,advance,batch,_,_,_,others,result⟩ :=
+    plan_write ok answer clock
+  obtain ⟨acc,path⟩ := prior.write_path found stored
+  have gave : d.Gives (.sinkWrite e key data off len resume : Planned σ μ ε ρ τ δ lim) (.ok t) d := by
+    rw [← reply]
+    exact .sinkWrite ..
+  have nextRun : Follow p cfg mode calls t d := by
+    have delta : SinkDelta s sample none (.sinkWrite e key data off len resume) t := by
+      refine .write reply found stored early bytes offset chunk others ?_
+      rcases result with ⟨next,count,kept,_,ack,_,rest⟩ | ⟨gone,_⟩
+      · exact .inr ⟨next,count,ack,kept,rest⟩
+      · exact .inl gone
+    have fresh : t.pending.Valid := batch.symm ▸ prior.sound.2.2
+    simpa using Follow.step prior sample ok gave advance fresh delta
+  refine ⟨calls,o,g,acc,t,path,path.origin,bytes,offset,by rw [offset]; exact early,reply,nextRun,?_⟩
+  subst data
+  rcases result with ⟨next,n,after,_,ack,_,bound,payload,grant,latest,cursor,zero⟩ |
+    ⟨gone,closed,finished⟩
+  · subst answer
+    exact .inl ⟨next,n,rfl,bound,cursor,payload,grant.trans stored,zero,
+      .ack path prior ok gave reply early offset chunk after bound payload grant latest cursor zero⟩
+  · refine .inr ⟨gone,closed,?_⟩
+    rcases finished with ⟨n,ack,_,bound,complete⟩ | refused
+    · refine .inl ⟨n,ack,bound,complete,?_⟩
+      rw [path.bytes.1,offset,ByteArray.extract_append_extract,Nat.zero_min,
+        Nat.max_eq_right (Nat.le_add_right ..),complete,ByteArray.extract_zero_size]
+    · exact .inr refused
 
 end LeanGtk.Wayland.Loop
