@@ -488,18 +488,23 @@ inductive Run (μ : Type) (lim : Limits) : State μ lim → List Candidate → P
 
 variable {log : List Candidate}
 
+private def BoundRecipient (s : State μ lim) (target : Target) : Delivery μ lim → Prop
+  | .application r => s.registered r ∧ target = r.target
+  | _ => True
+
 private structure Ordered (s : State μ lim) (log : List Candidate) : Prop where
   increasing : log.Pairwise (fun x y => x.serial < y.serial)
   fresh : ∀ x ∈ log, x.serial < s.next
   active : ∀ g, s.slot = some g → g.serial + 1 = s.next ∧
     ((s.cursor = 0 ∧ ∀ x ∈ log, x.serial < g.serial) ∨
      (0 < s.cursor ∧ g.candidate ∈ log))
+  callback : ∀ g, s.slot = some g → BoundRecipient s g.target g.delivery
 
 private theorem Ordered.clear (h : Ordered s log) : Ordered s.clear log :=
-  ⟨h.increasing,h.fresh,by intro g slot; contradiction⟩
+  ⟨h.increasing,h.fresh,by intro g slot; contradiction,by intro g slot; contradiction⟩
 
 private theorem Ordered.offer (h : Ordered s log) {issued deadline : Instant} {d : Delivery μ lim}
-    (made : s.offer ctx issued deadline d = some (next,c)) :
+    (made : s.offer ctx issued deadline d = some (next,c)) (bound : BoundRecipient s ctx.target d) :
     Ordered next log ∧ next.holds c ∧ next.position c.serial = some 0 := by
   simp [State.offer,guard] at made
   split at made <;> try contradiction
@@ -507,7 +512,10 @@ private theorem Ordered.offer (h : Ordered s log) {issued deadline : Instant} {d
   exact ⟨⟨h.increasing,fun x mem => Nat.lt_succ_of_lt (h.fresh x mem),by
     intro g slot
     cases slot
-    exact ⟨rfl,.inl ⟨rfl,h.fresh⟩⟩⟩,⟨_,rfl,rfl⟩,by
+    exact ⟨rfl,.inl ⟨rfl,h.fresh⟩⟩,by
+    intro g slot
+    cases slot
+    cases d <;> exact bound⟩,⟨_,rfl,rfl⟩,by
       simp [State.position,guard,Grant.candidate]⟩
 
 
@@ -519,8 +527,8 @@ private theorem Ordered.native (h : Ordered s log) {cfg : Route.Config μ lim α
   repeat' split at made
   all_goals try contradiction
   all_goals simp [Option.bind_eq_some_iff,guard] at made
-  · exact h.offer made.2.2
-  · exact h.offer made.2
+  · exact h.offer made.2.2 trivial
+  · exact h.offer made.2 (by unfold BoundRecipient State.registered; exact ⟨by assumption,made.1.1⟩)
 
 private theorem Ordered.copy (h : Ordered s log) {ledger : Activation.State}
     {request : Commands.Request μ ε} (made : s.copy ctx ledger request = some (next,c)) :
@@ -529,7 +537,7 @@ private theorem Ordered.copy (h : Ordered s log) {ledger : Activation.State}
   split at made <;> try contradiction
   simp only [Option.bind_eq_some_iff] at made
   obtain ⟨_,_,_,_,_,_,offer⟩ := made
-  exact h.offer offer
+  exact h.offer offer trivial
 
 private theorem Ordered.submit (h : Ordered s log) {g : Grant μ lim}
     (slot : s.slot = some g) (zero : s.cursor = 0) :
@@ -551,10 +559,17 @@ private theorem Ordered.submit (h : Ordered s log) {g : Grant μ lim}
   · intro g' eq
     cases Option.some.inj (slot.symm.trans eq)
     exact ⟨bound,.inr ⟨Nat.succ_pos _,by simp⟩⟩
+  · intro g slot
+    have found := h.callback g slot
+    cases d : g.delivery <;> rw [d] at found <;> exact found
 
 private theorem Ordered.resume (h : Ordered s log) (valid : 0 < index ∧ s.cursor = index) :
     Ordered {s with cursor := index+1} log := by
-  refine ⟨h.increasing,h.fresh,?_⟩
+  refine ⟨h.increasing,h.fresh,?_,?_⟩
+  case refine_2 =>
+    intro g slot
+    have found := h.callback g slot
+    cases d : g.delivery <;> rw [d] at found <;> exact found
   intro g slot
   obtain ⟨bound,active⟩ := h.active g slot
   rcases active with ⟨zero,_⟩ | ⟨_,mem⟩
@@ -577,7 +592,7 @@ private theorem Ordered.handoff (h : Ordered s log) {out : Action}
 
 private theorem Run.ordered (r : Run μ lim s log) : Ordered s log := by
   induction r with
-  | initial => exact ⟨by simp,by simp,by intro g slot; contradiction⟩
+  | initial => exact ⟨by simp,by simp,by intro g slot; contradiction,by intro g slot; contradiction⟩
   | native prior ctx cfg before raw ih =>
     unfold State.after
     split
@@ -668,5 +683,239 @@ theorem State.duplicate (ok : s.check ctx route c = true)
   have cursor := Option.some.inj ((position_of slot).symm.trans pos)
   have consumed : s.cursor ≠ 0 := by omega
   simp [State.handoff,slot,ok,consumed]
+
+
+/-- A transport reports bytes, a write acknowledgement or a failure.
+Error text and peer-supplied callbacks never enter this interface. -/
+inductive Terminal where
+  | received (bytes : ByteArray)
+  | written
+  | failed
+
+/-- Only the host sees the result. A checked field payload goes to the
+ticketed input path, never to the application clipboard callback. -/
+inductive Completion (μ : Type) (lim : Limits) where
+  | ignored
+  | refused
+  | message (value : μ)
+  | paste (ticket : Route.Pasting) (payload : Payload lim)
+  | written
+
+private def Delivery.answer (d : Delivery μ lim) : Terminal → Completion μ lim
+  | .failed => .refused
+  | .written => match d with
+    | .write .. => .written
+    | _ => .refused
+  | .received bytes => match d with
+    | .write .. => .refused
+    | .application recipient => match Clipboard.decode lim bytes with
+      | .ok p => .message (recipient.receive p.text)
+      | .error _ => .refused
+    | .field ticket => match Clipboard.decode lim bytes with
+      | .ok p => .paste ticket p
+      | .error _ => .refused
+
+private def State.answer (s : State μ lim) (ctx : Context) (route : Route.State μ lim α)
+    (serial : Nat) (terminal : Terminal) : Completion μ lim :=
+  match s.slot with
+  | none => .ignored
+  | some g =>
+    if g.serial ≠ serial then .ignored
+    else if 0 < s.cursor ∧ s.check ctx route g.candidate then g.delivery.answer terminal
+    else .refused
+
+/-- Consume a terminal event. Any event for this ID retires the slot,
+even before first submission, on malformed data or after revocation.
+A stale ID has no effect. Only a currently authorized, submitted transfer
+can deliver a message, field input or write acknowledgement. -/
+def State.complete (s : State μ lim) (ctx : Context) (route : Route.State μ lim α)
+    (serial : Nat) (terminal : Terminal) : State μ lim × Completion μ lim :=
+  (s.refuse serial,s.answer ctx route serial terminal)
+
+variable {terminal : Terminal} {answer : Completion μ lim}
+
+/-- Completion is a cleanup transition in the original protocol history.
+It never changes the list of submissions. -/
+theorem Run.complete (run : Run μ lim s log)
+    (done : s.complete ctx route serial terminal = (next,answer)) : Run μ lim next log := by
+  cases done
+  exact run.refuse serial
+
+/-- No stale reply, including a late refusal, can affect the new slot. -/
+theorem State.complete_stale (absent : s.position serial = none) :
+    s.complete ctx route serial terminal = (s,.ignored) := by
+  rw [State.complete,State.stale absent]
+  unfold State.answer
+  split
+  · rfl
+  · rename_i g slot
+    have ne : g.serial ≠ serial := by
+      intro eq
+      subst serial
+      have pos : s.position g.serial = some s.cursor := position_of slot
+      rw [absent] at pos; contradiction
+    rw [ite_eq_left ne]
+
+/-- All matching terminal events erase the whole slot, regardless of
+the delivery outcome. In particular a duplicate reply is ignored. -/
+theorem State.complete_clears (present : s.position serial = some index)
+    (done : s.complete ctx route serial terminal = (next,answer))
+    (id : Nat) (later : Context) (now : Route.State μ lim α) (again : Terminal) :
+    next.position id = none ∧ next.complete later now id again = (next,.ignored) := by
+  cases done
+  have gone : (s.refuse serial).position id = none := by
+    simp only [State.refuse,present]
+    rfl
+  exact ⟨gone,State.complete_stale gone⟩
+
+
+/-- Suppress the answer for an unsubmitted or no longer eligible grant,
+even when the peer returns perfectly valid bytes. -/
+theorem State.complete_denied (bound : s.holds c)
+    (no : s.position c.serial = some 0 ∨ s.check ctx route c = false) :
+    s.complete ctx route c.serial terminal = (s.refuse c.serial,.refused) := by
+  obtain ⟨g,slot,rfl⟩ := bound
+  rcases no with reserved | denied
+  · have zero := Option.some.inj ((position_of slot).symm.trans reserved)
+    simp [State.complete,State.answer,slot,zero,Grant.candidate]
+  · simp only [State.complete,State.answer,slot,denied]
+    simp [Grant.candidate]
+
+/-- A failed transport, malformed text or an oversized answer yields no
+message, field input, diagnostic text or write acknowledgement. -/
+theorem State.complete_failed
+    (no : terminal = .failed ∨
+      ∃ bytes err, terminal = .received bytes ∧ Clipboard.decode lim bytes = .error err) :
+    (s.complete ctx route serial terminal).2 = .ignored ∨
+    (s.complete ctx route serial terminal).2 = .refused := by
+  unfold State.complete
+  dsimp only
+  unfold State.answer
+  repeat' split
+  all_goals first | exact .inl rfl | exact .inr rfl | skip
+  rename_i g slot same live
+  right
+  rcases no with rfl | ⟨bytes,err,rfl,bad⟩
+  · rfl
+  · cases g.delivery <;> simp [Delivery.answer,bad]
+
+private theorem answer_ok (done : s.complete ctx route serial terminal = (next,answer))
+    (delivered : answer ≠ .ignored) (permitted : answer ≠ .refused) :
+    ∃ g, s.slot = some g ∧ g.serial = serial ∧ 0 < s.cursor ∧
+      s.check ctx route g.candidate = true ∧ g.delivery.answer terminal = answer := by
+  have eq : s.answer ctx route serial terminal = answer := (Prod.mk.inj done).2
+  unfold State.answer at eq
+  repeat' split at eq
+  all_goals first | exact absurd eq.symm delivered | exact absurd eq.symm permitted | skip
+  rename_i g slot same ready
+  exact ⟨g,slot,by simpa using same,ready.1,ready.2,eq⟩
+
+/-- A successful callback or field output is associated with a unique
+submission in the initialized history and a live, rechecked request. -/
+theorem Run.completed (run : Run μ lim s log)
+    (done : s.complete ctx route serial terminal = (next,answer))
+    (delivered : answer ≠ .ignored) (permitted : answer ≠ .refused) :
+    ∃ c ∈ log, c.serial = serial ∧ s.check ctx route c = true ∧
+      ∀ d ∈ log, d.serial = serial → d = c := by
+  obtain ⟨g,slot,same,pos,check,_⟩ := answer_ok done delivered permitted
+  have mem := run.consumed ⟨g,slot,rfl⟩ (position_of slot) pos
+  refine ⟨g.candidate,mem,same,check,?_⟩
+  intro d member id
+  obtain ⟨i,hi,di⟩ := List.mem_iff_getElem.mp member
+  obtain ⟨j,hj,gj⟩ := List.mem_iff_getElem.mp mem
+  have heq : (log.map Candidate.serial)[i]'(by simpa using hi) =
+      (log.map Candidate.serial)[j]'(by simpa using hj) := by
+    simp only [List.getElem_map,di,gj,id,Grant.candidate,same]
+  cases run.submitted_once.getElem_inj.mp heq
+  exact di.symm.trans gj
+
+/-- Only validated bytes reach the callback registered by the host,
+with its exact target and recipient ID and no focused live field. -/
+theorem Run.message (run : Run μ lim s log) {msg : μ}
+    (done : s.complete ctx route serial terminal = (next,.message msg)) :
+    ∃ r bytes payload, s.registered r ∧ ctx.target = r.target ∧
+      terminal = .received bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
+      Utf8.encode payload.text = bytes ∧ msg = r.receive payload.text ∧
+      route.liveField = none ∧ ctx.reads = .application ∧
+      (ctx.policy.check .clipboardRead).isOk = true ∧
+      ctx.roster.live ctx.target.window = true ∧
+      (⟨ctx.target,serial,.application r.id⟩ : Candidate) ∈ log := by
+  obtain ⟨g,slot,rfl,pos,check,answer⟩ := answer_ok done (by nofun) (by nofun)
+  have registered := run.ordered.callback g slot
+  have member := run.consumed ⟨g,slot,rfl⟩ (position_of slot) pos
+  obtain ⟨target,live,perm,current⟩ := State.check_live check
+  unfold Delivery.answer at answer
+  repeat' split at answer
+  all_goals try contradiction
+  cases answer
+  rename_i bytes _ r address _ p decoded
+  rw [address] at registered
+  simp [Grant.candidate,address,Delivery.operation,Context.current,Context.permits] at member current perm
+  refine ⟨r,bytes,p,registered.1,target.trans registered.2,rfl,decoded,
+    p.exact.trans (decode_bytes _ _ decoded),rfl,current,perm.1,perm.2,?_,?_⟩
+  · rw [target]; exact live
+  · rw [target]; exact member
+
+/-- Field reads can only deliver a verified payload to the very same
+current ticket, focused owner and noncomposing editor. -/
+theorem Run.paste (run : Run μ lim s log) {ticket : Route.Pasting} {payload : Payload lim}
+    (done : s.complete ctx route serial terminal = (next,.paste ticket payload)) :
+    terminal = .received payload.bytes ∧ Clipboard.decode lim payload.bytes = .ok payload ∧
+    ctx.roster.live ctx.target.window = true ∧ ctx.reads ≠ .deny ∧
+    (ctx.policy.check .fieldPaste).isOk = true ∧
+    (⟨ctx.target,serial,.field ticket⟩ : Candidate) ∈ log ∧
+    route.pasting = some ticket ∧ ∃ f, route.liveField = some f ∧
+      f.owner = ticket.owner ∧ f.text.composing = false := by
+  obtain ⟨g,slot,rfl,pos,check,answer⟩ := answer_ok done (by nofun) (by nofun)
+  have member := run.consumed ⟨g,slot,rfl⟩ (position_of slot) pos
+  obtain ⟨target,live,perm,current⟩ := State.check_live check
+  unfold Delivery.answer at answer
+  repeat' split at answer
+  all_goals try contradiction
+  cases answer
+  rename_i bytes _ _ address decoded
+  have same := decode_bytes _ _ decoded
+  simp [Grant.candidate,address,Delivery.operation,Context.current,Context.permits] at member current perm
+  rw [target]
+  refine ⟨by rw [same],by rw [same]; exact decoded,live,perm.1,perm.2,member,current.1,?_⟩
+  cases field : route.liveField with
+  | none => simp [field] at current
+  | some f => exact ⟨f,rfl,by simpa [field] using current.2⟩
+
+
+/-- Write acknowledgement requires a current checked write. It cannot be
+obtained by sending bytes on the write channel or by completing a read. -/
+theorem Run.written (run : Run μ lim s log)
+    (done : s.complete ctx route serial terminal = (next,.written)) :
+    terminal = .written ∧ ∃ token bytes,
+      (⟨ctx.target,serial,.write token bytes⟩ : Candidate) ∈ log ∧
+      ctx.roster.live ctx.target.window = true ∧ (ctx.policy.check .clipboardWrite).isOk = true ∧
+      (route.activation.tick lim ctx.now).accepts lim token = true := by
+  obtain ⟨g,slot,rfl,pos,check,answer⟩ := answer_ok done (by nofun) (by nofun)
+  have member := run.consumed ⟨g,slot,rfl⟩ (position_of slot) pos
+  obtain ⟨target,live,perm,current⟩ := State.check_live check
+  unfold Delivery.answer at answer
+  repeat' split at answer
+  all_goals try contradiction
+  rename_i d token payload address
+  simp only [Grant.candidate,address,Delivery.operation,Context.current,Context.permits]
+    at member current perm
+  rw [target]
+  exact ⟨rfl,token,payload.bytes,member,live,perm,current⟩
+
+
+/-- An observed delivery must come from a submitted position. This
+interface allows adapters to compose the recheck with the clearing law
+without inspecting the private slot or assuming a live reader. -/
+theorem State.complete_submitted
+    (done : s.complete ctx route serial terminal = (next,answer))
+    (delivered : answer ≠ .ignored) (permitted : answer ≠ .refused) :
+    ∃ c index, c.serial = serial ∧ s.position serial = some (index+1) ∧
+      s.check ctx route c = true ∧ next.position serial = none := by
+  obtain ⟨g,slot,rfl,pos,check,_⟩ := answer_ok done delivered permitted
+  have present : s.position g.serial = some s.cursor := position_of slot
+  have gone := (State.complete_clears present done g.serial ctx route terminal).1
+  refine ⟨g.candidate,s.cursor - 1,rfl,?_,check,gone⟩
+  rw [present,Nat.sub_add_cancel pos]
 
 end LeanGtk.Clipboard.Permissions
