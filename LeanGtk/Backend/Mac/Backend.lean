@@ -1,4 +1,5 @@
 import LeanGtk.App.Fast.Latency
+import LeanGtk.App.NativeHistory
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Ime
 import LeanGtk.Backend.Mac.Pointer
@@ -1363,5 +1364,245 @@ theorem State.Turn.budget (turn : s.Turn r) (bound : s.bound p mode) : Budget p 
   obtain ⟨call,ok⟩ := turn.called
   obtain ⟨prior,i,next,report,src,_,actual,c⟩ := Call.budget ok bound
   exact ⟨_,prior,i,next,report,src,actual,c⟩
+
+/-! ## The saved geometry (Plan.md §4.7 V-5) -/
+
+/-- The context and the target of the front that is shown, while a new geometry waits for its view. -/
+def kept (s : State σ μ ε ρ lim) : Option (Snapshot.Context lim × LeanGtk.Presentation.Target) := s.previous
+
+private theorem restore_shared (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (saved : Option (Snapshot.Context lim × LeanGtk.Presentation.Target)) :
+    restore rt (if out.published || rt.closed then none else saved)
+      (Runtime.continuation (ρ := ρ) rt out).isNone = Runtime.Native.restore saved rt out := by
+  unfold restore Runtime.Native.restore
+  rw [← Runtime.Native.continuation_any (ρ := ρ)]
+  repeat' split
+  all_goals simp_all
+
+set_option maxHeartbeats 2000000 in
+/-- The rollback of a commit is the one that all native drivers share. After it a new menu may come. It changes
+which shortcuts there are, and neither which views take input nor which are protected. -/
+private theorem commit_restored (h : commit s rt out = .ok r) :
+    let back := Runtime.Native.restore (kept s) rt out
+    kept r.1 = back.2 ∧ Runtime.Native.Between false back.1 r.1.runtime ∧
+      Runtime.Native.Unscaled back.1 r.1.runtime ∧ r.1.runtime.host.queue = back.1.host.queue := by
+  dsimp only
+  rw [← restore_shared (ρ := ρ)]
+  unfold kept
+  cases shown : out.published <;> cases menu : s.services.menu <;> cases reader : s.services.accessibility <;>
+    simp only [commit,shown,menu,reader,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,
+      Bool.not_true,Bool.not_false,Bool.false_eq_true,↓reduceIte] at h
+  all_goals repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       try first | rw [ite_eq_left (by assumption)] | rw [ite_eq_right (by assumption)]
+       exact ⟨rfl,⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩,⟨rfl,rfl⟩,rfl⟩)
+
+/-- What a budget and its commit do to the geometry. Something stays saved only while the input has more
+budgets. -/
+structure Restored (saved : Option (Snapshot.Context lim × LeanGtk.Presentation.Target))
+    (rt : Runtime.State σ μ lim) (out : HostOutput μ ε) (t : State σ μ ε ρ lim) : Prop where
+  /-- The router and the clock stay. -/
+  between : Runtime.Native.Between false rt t.runtime
+  /-- The scale is kept, or the old one comes back. -/
+  stores : Runtime.Native.Stores rt out t.runtime (saved.map (·.1.scale)) ((kept t).map (·.1.scale))
+  /-- A saved geometry waits for the next budget of the same input. -/
+  waits : (kept t).isSome = true → Runtime.continuation (ρ := Unit) t.runtime out ≠ none
+
+private theorem Restored.of (h : commit s rt out = .ok r) : Restored (kept s) rt out r.1 := by
+  obtain ⟨saved,between,⟨scale,before⟩,queue⟩ := commit_restored h
+  obtain ⟨after,stores,more⟩ := Runtime.Native.restore_stores (kept s) rt out
+  rw [← saved] at stores more
+  have unscaled {t : Runtime.State σ μ lim} (same : Runtime.Native.Unscaled rt t)
+      (scale : r.1.runtime.cfg.context.scale = t.cfg.context.scale)
+      (before : r.1.runtime.beforeScale = t.beforeScale) : Runtime.Native.Unscaled rt r.1.runtime :=
+    ⟨scale.trans same.1,before.trans same.2⟩
+  refine ⟨after.trans between,?_,fun some_ no => more some_ ?_⟩
+  · generalize (kept s).map (·.1.scale) = a at stores ⊢
+    generalize (kept r.1).map (·.1.scale) = b at stores ⊢
+    cases stores with
+    | settled done same => exact .settled done (unscaled same scale before)
+    | plain same => exact .plain (unscaled same scale before)
+    | back open_ idle old none_ => exact .back open_ idle (scale.trans old) (before.trans none_)
+    | waits open_ more same => exact .waits open_ more (unscaled same scale before)
+  · unfold Runtime.continuation at no ⊢
+    rw [← queue,← between.closed]
+    exact no
+
+/-- What the driver does to the runtime before a budget, besides the time of its ledger. `mid` is the geometry
+that is saved then. A new one is staged only when nothing is left of the input before it. -/
+structure Prepared (s : State σ μ ε ρ lim) (prior : Runtime.State σ μ lim) (i : HostInput μ ρ)
+    (mid : Option (Snapshot.Context lim × LeanGtk.Presentation.Target)) : Prop where
+  /-- No record gives the runtime a scale. -/
+  plain : ∀ value, i = .scale value → s.continuation = some i
+  /-- Only the ledger of the router may change. -/
+  route : ∃ ledger, prior.host.route = {s.runtime.host.route with activation := ledger}
+  /-- No time passes. -/
+  clock : prior.host.clock = s.runtime.host.clock
+  /-- The policy stays. -/
+  host : prior.cfg.host = s.runtime.cfg.host
+  /-- The window stays open. -/
+  closed : prior.closed = s.runtime.closed
+  /-- The geometry stays, or a new one is staged. -/
+  geometry : (Runtime.Native.Unscaled s.runtime prior ∧ mid = kept s) ∨
+    (s.continuation = none ∧ mid = some (s.runtime.cfg.context,s.runtime.cfg.target) ∧
+      prior.beforeScale = if s.runtime.cfg.context.scale == prior.cfg.context.scale then none
+        else some prior.cfg.context)
+
+private theorem choose_prepared {msg : μ} (h : choose s msg = .ok (t,e)) : Prepared s t.runtime e t.previous := by
+  simp only [choose,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact ⟨fun _ no => (by cases no),⟨_,rfl⟩,rfl,rfl,rfl,.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩)
+
+set_option maxHeartbeats 2000000 in
+private theorem accept_prepared (h : accept s input = .ok (t,e)) : Prepared s t.runtime e t.previous := by
+  simp only [accept,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (have c := choose_prepared h
+       exact ⟨c.1,c.2,c.3,c.4,c.5,c.6⟩)
+    | cases h
+  all_goals refine ⟨fun value no => ?_,⟨_,rfl⟩,rfl,rfl,rfl,?_⟩
+  all_goals first
+    | exact .inl ⟨⟨rfl,rfl⟩,rfl⟩
+    | (cases no; done)
+    | (unfold State.continuation; assumption)
+    | (subst no; exact (‹∀ a, HostInput.scale value = HostInput.scale a → False› value rfl).elim)
+    | (refine .inr ⟨?_,rfl,?_⟩
+       · unfold State.continuation
+         simp_all
+       · dsimp only
+         rw [BEq.comm]
+         simp only [*]
+         try rfl)
+
+private theorem step_restored (ok : step s input = .ok r) (bound : s.bound p mode) :
+    ∃ a j, Admitted s input a j ∧ Prepared s a.runtime j (kept a) ∧ ∀ next report,
+      Runtime.stepWith mode p a.runtime j s.deferred = (next,report) → Restored (kept a) next report r.1 := by
+  cases admitted : admission s input with
+  | error err => rw [admission_error admitted] at ok; contradiction
+  | ok pair =>
+    obtain ⟨a,j⟩ := pair
+    have h : Admitted s input a j := admitted
+    have bind := h.keeps.1 p mode bound
+    have same := h.keeps.2.1
+    unfold admission at admitted
+    have before := accept_prepared admitted
+    unfold State.refusing at admitted
+    simp only [step,admitted,Bind.bind,Except.bind] at ok
+    refine ⟨a,j,h,⟨before.1,before.2,before.3,before.4,before.5,before.6⟩,fun next report real => ?_⟩
+    unfold State.bound at bind
+    unfold State.deferred at same real
+    have eq : a.advance a.runtime j a.commands = (next,report) := by rw [bind,same]; exact real
+    have ok : commit a (a.advance a.runtime j a.commands).1 (a.advance a.runtime j a.commands).2 = .ok r := ok
+    rw [eq] at ok
+    exact Restored.of ok
+
+private theorem Prepared.same {j : HostInput μ ρ} (plain : ∀ value, j ≠ .scale value) :
+    Prepared s s.runtime j (kept s) :=
+  ⟨fun value eq => (plain value eq).elim,⟨_,rfl⟩,rfl,rfl,rfl,.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩
+
+/-- What the driver does to the runtime around the budget of a call. -/
+theorem Call.changes {call : Call μ ρ} (ok : call.perform s = .ok r) (bound : s.bound p mode)
+    {prior : Runtime.State σ μ lim} {i : HostInput μ ρ} (src : Source s call.origin prior i)
+    (enters : call.enters s prior i) (real : Runtime.stepWith mode p prior i s.deferred = (rt,out)) :
+    ∃ mid, Prepared s prior i mid ∧ Restored mid rt out r.1 := by
+  have direct {j : HostInput μ ρ} (same : i = j) (here : prior = s.runtime)
+      (plain : ∀ value, j ≠ .scale value)
+      (done : commit (s.refusing []) (s.advance s.runtime j s.commands).1
+        (s.advance s.runtime j s.commands).2 = .ok r) :
+      ∃ mid, Prepared s prior i mid ∧ Restored mid rt out r.1 := by
+    subst same here
+    unfold State.bound at bound
+    unfold State.deferred at real
+    rw [bound] at done
+    dsimp only at done
+    rw [real] at done
+    exact ⟨kept s,.same plain,Restored.of (s := s.refusing []) done⟩
+  cases call with
+  | step input =>
+    obtain ⟨a,j,taken,before,after⟩ := step_restored ok bound
+    obtain ⟨b,again,rfl⟩ := enters
+    cases Except.ok.inj (taken.symm.trans again)
+    exact ⟨_,before,after _ _ real⟩
+  | tell on =>
+    have eq : i = s.runtime.fullScreenInput on := enters
+    have src : Source s none prior i := src
+    refine direct eq ?_ (fun _ no => by cases no) ok
+    cases src with
+    | deliver _ ok idle empty _ => cases (ok.pump_idle idle empty).symm.trans eq
+    | give | tell | paste => rfl
+  | give raw =>
+    have eq : i = .native raw := enters
+    refine direct eq ?_ (fun _ no => by cases no) ok
+    subst eq
+    cases src with
+    | deliver _ ok idle empty _ => cases ok.pump_idle idle empty
+    | give => rfl
+  | write text =>
+    have eq : i = .native (.text text) := enters
+    simp only [perform,State.write] at ok
+    split at ok
+    · refine direct eq ?_ (fun _ no => by cases no) ok
+      subst eq
+      cases src with
+      | deliver _ ok idle empty _ => cases ok.pump_idle idle empty
+      | give => rfl
+    · contradiction
+  | paste ticket text =>
+    have eq : i = .pasted ticket text := enters
+    simp only [perform,State.paste] at ok
+    split at ok
+    · refine direct eq ?_ (fun _ no => by cases no) ok
+      subst eq
+      cases src with
+      | deliver _ ok idle empty _ => cases ok.pump_idle idle empty
+      | paste => rfl
+    · contradiction
+  | deliver msg =>
+    obtain ⟨rfl,rfl⟩ := enters
+    simp only [perform,State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    rename_i ready _
+    simp at ready
+    have idle := ready.1.1
+    obtain ⟨a,j,taken,before,after⟩ :=
+      step_restored (s := s.hosted (Host.enqueue s.runtime.host [msg]).state) ok bound
+    cases taken.pump_idle idle.1 idle.2
+    have same : a.runtime = (s.hosted (Host.enqueue s.runtime.host [msg]).state).runtime ∧ kept a = kept s := by
+      unfold Admitted admission State.refusing State.hosted accept at taken
+      simp only [idle.1,idle.2,Option.isSome_none,List.isEmpty_nil,Bool.not_true,Bool.or_self,
+        Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at taken
+      split at taken
+      · contradiction
+      cases taken
+      exact ⟨rfl,rfl⟩
+    rw [same.1,same.2] at after
+    exact ⟨kept s,⟨fun _ no => (by cases no),⟨_,rfl⟩,rfl,rfl,rfl,.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩,after _ _ real⟩
+
+/-- The first window has nothing saved, and it has the policy that the application gave. -/
+theorem start_restored {cfg : Config μ lim} {geometry : ByteArray} {now : Instant}
+    {services : Service.Config σ μ} (h : start p cfg geometry mode now services = .ok r) :
+    ∃ config : Runtime.Config μ lim, ∃ initial report, config.host = cfg.host ∧
+      Runtime.startWith mode p config = (initial,report) ∧
+      Committed p mode now initial report r ∧ Restored none initial report r.1 := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (rename_i size scale _ _ _ _ target _ _ x done _
+       have commit := committed (p := p) (mode := mode) (s := _) (by rfl) done
+       have back := Restored.of done
+       cases h
+       refine ⟨{context := {fonts := cfg.fonts,env := cfg.env,scale,constraints := .tight size},
+                 target,host := cfg.host,controlMotion := cfg.controlMotion,applicationName := cfg.applicationName},
+          _,_,rfl,rfl,?_,?_⟩
+       · first | exact commit | exact commit.watch
+       · exact ⟨back.1,back.2,back.3⟩)
 
 end LeanGtk.Mac.Backend

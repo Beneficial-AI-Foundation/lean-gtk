@@ -236,5 +236,30 @@ theorem decode_plain {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim 
   obtain ⟨x,raw⟩ := clamp_plain _ _ _ same
   exact parse_plain lim b x _ ok raw
 
+private theorem parse_tag (lim : Limits) (b : ByteArray) (v : Event × Reader) (h : parse lim b = .ok v) :
+    ∃ tag r, (Reader.ofBytes b "AppKit").u32le = .ok (tag,r) ∧ tag ≤ 16 := by
+  unfold parse at h
+  dsimp only at h
+  cases first : (Reader.ofBytes b "AppKit").u32le with
+  | error e => rw [first] at h; cases h
+  | ok p =>
+    obtain ⟨tag,r⟩ := p
+    refine ⟨tag,r,rfl,?_⟩
+    rw [first] at h
+    apply Classical.byContradiction
+    intro over
+    have over : (tag == 0 || decide (tag > 16)) = true := by
+      have : tag > 16 := by simpa using over
+      simp [this]
+    simp only [over,bind,Except.bind,throw,throwThe,MonadExceptOf.throw,↓reduceIte] at h
+    repeat' split at h
+    all_goals contradiction
+
+/-- A record that is read here has one of the tags of its table in the first word. -/
+theorem decode_tag {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim b = .ok e) :
+    ∃ tag r, (Reader.ofBytes b "AppKit").u32le = .ok (tag,r) ∧ tag ≤ 16 := by
+  obtain ⟨_,_,⟨_,_,ok,_⟩,_⟩ := decode_ok h
+  exact parse_tag lim b _ ok
+
 end Event
 end LeanGtk.Mac

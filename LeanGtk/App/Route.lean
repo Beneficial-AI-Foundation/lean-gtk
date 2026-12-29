@@ -2443,6 +2443,11 @@ theorem native_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : In
     (h : s.Anchored) : (native cfg s now raw).state.Anchored :=
   deliver_anchored cfg _ {state := {s with activation := s.activation.tick lim now}} h
 
+/-- The same for a batch of native events. -/
+theorem batch_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent)
+    (h : s.Anchored) : (batch cfg s now raw).state.Anchored :=
+  deliver_anchored cfg _ {state := {s with activation := s.activation.tick lim now}} h
+
 /-- The same for the loss of a pointing device. -/
 theorem cancelPointer_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (h : s.Anchored) : (cancelPointer cfg s now).state.Anchored :=
@@ -5419,6 +5424,172 @@ theorem lost_sent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (h 
     simp only [eq,shown,shown',Option.elim_some,ds,
       List.filter_cons,passes,↓reduceIte] <;> rfl
 
+/-- The button of the holder is one of those that the validator counts as held. -/
+def State.Pressed (s : State μ lim α) : Prop := ∀ h, s.grab = some h → h.button ∈ s.stream.held
+
+-- One event moves the holder and the validator together.
+private theorem sent_pressed (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (v : Validator.State)
+    (h : s.Anchored) (allowed : v.Allows e.raw) (now : ∀ k, Grab.token s.grab = some k → k.button ∈ v.held)
+    {k : Grab.Token} (trace : Grab.Paired (Grab.token s.grab) (sent cfg s e) (some k)) :
+    k.button ∈ (v.advance e).held := by
+  rcases trace.opened with ⟨was,quiet⟩ | ⟨pre,r,p,mid,eq,_,_,_⟩
+  · have mem := now k was
+    obtain ⟨g,held,rfl⟩ := Option.map_eq_some_iff.mp was
+    obtain ⟨raw,y⟩ := e
+    cases raw with
+    | pointer p =>
+      by_cases up : p.action = .up g.button
+      · exfalso
+        obtain ⟨root,shown,_⟩ := h g held
+        have ctx : context cfg s = some {root,session := s.session,accept := cfg.accept} := by
+          simp [context,shown]
+        cases live : Grab.refresh {root,session := s.session,accept := cfg.accept} g.recipient with
+        | none =>
+          have one := lost_sent cfg s ⟨.pointer p,y⟩ g _ held ctx live (.inl ⟨p,rfl⟩)
+          exact Bool.noConfusion (quiet ⟨g.recipient,.cancel g.button⟩ (by rw [one]; exact List.mem_cons_self)).1
+        | some q =>
+          have one := held_sent cfg s ⟨.pointer p,y⟩ g _ q held ctx live rfl
+          simp only [up,↓reduceIte] at one
+          split at one
+          · exact Bool.noConfusion (quiet ⟨q,.cancel g.button⟩ (by rw [one]; exact List.mem_cons_self)).1
+          · obtain ⟨tap,one,_⟩ := one
+            exact Bool.noConfusion (quiet ⟨q,.up g.button p tap⟩ (by rw [one]; exact List.mem_cons_self)).1
+      · simp only [Validator.State.advance]
+        split <;> rename_i act
+        · cases y <;> exact List.mem_cons_of_mem _ mem
+        · have ne : g.button ≠ _ := fun eq => up (act.trans (congrArg _ eq.symm))
+          cases y <;> exact (List.mem_erase_of_ne ne).mpr mem
+        all_goals cases y <;> exact mem
+    | _ => exact mem
+  · obtain ⟨rfl,act,_⟩ := sent_down cfg s e ⟨r,.down k.button p⟩ k.button p (by rw [eq]; simp) rfl
+    simp [Validator.State.advance,act]
+
+private theorem dealt_pressed (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α)
+    {v t : Validator.State} (h : o.state.Anchored) (valid : Validator.Valid lim v es t)
+    (now : ∀ k, Grab.token o.state.grab = some k → k.button ∈ v.held) :
+    ∀ k, Grab.token (es.foldl (deliver cfg) o).state.grab = some k → k.button ∈ t.held := by
+  induction valid generalizing o with
+  | nil => exact now
+  | @cons v t e es _ allowed _ ih =>
+    refine ih (deliver cfg o e) (deliver_anchored cfg [e] o h) fun k held => ?_
+    have trace := deliver_sent cfg o e h
+    rw [held] at trace
+    exact sent_pressed cfg o.state e v h allowed now trace
+
+private theorem pressed_token (s : State μ lim α) :
+    s.Pressed ↔ ∀ k, Grab.token s.grab = some k → k.button ∈ s.stream.held := by
+  constructor
+  · intro h k eq
+    obtain ⟨g,held,rfl⟩ := Option.map_eq_some_iff.mp eq
+    exact h g held
+  · exact fun h g held => h ⟨g.recipient.owner,g.button⟩ (by simp [held,Grab.token])
+
+/-- A batch keeps it. -/
+theorem batch_pressed (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent)
+    (h : s.Anchored) (pressed : s.Pressed) : (batch cfg s now raw).state.Pressed :=
+  (pressed_token _).mpr (dealt_pressed cfg _ {state := {s with activation := s.activation.tick lim now}} h
+    (Validator.run_valid lim s.stream raw) ((pressed_token s).mp pressed))
+
+/-- The loss of the pointing device ends every grab of such a state. -/
+theorem cancelPointer_none (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (h : s.Anchored) (pressed : s.Pressed) : (cancelPointer cfg s now).state.grab = none := by
+  cases held : s.grab with
+  | some g =>
+    obtain ⟨root,shown,_⟩ := h g held
+    exact cancelPointer_ends cfg s now root shown pressed
+  | none =>
+    have all := dealt_pressed cfg _ {state := {s with activation := s.activation.tick lim now}} h
+      (Validator.repairs_valid lim s.stream) ((pressed_token s).mp pressed)
+    cases eq : (cancelPointer cfg s now).state.grab with
+    | none => rfl
+    | some x =>
+      have := all ⟨x.recipient.owner,x.button⟩ (by
+        change Grab.token (cancelPointer cfg s now).state.grab = _
+        rw [eq]; rfl)
+      cases this
+
+-- What the validator makes up is told as a cancellation or an observation.
+private theorem repair_sent (cfg : Config μ lim α) (s : State μ lim α) (last : Point) (a : PointerAction)
+    (kind : (∃ b, a = .up b) ∨ a = .leave) :
+    ∀ d ∈ sent cfg s (Validator.repair lim last a), (∃ b, d.signal = .cancel b) ∨
+      Grab.observation d.signal = true := by
+  intro d mem
+  simp only [sent,Validator.repair,RawEvent.clamp,RawEvent.resets,Bool.false_eq_true,↓reduceIte] at mem
+  cases shown : context cfg s with
+  | none => simp [shown] at mem
+  | some ctx =>
+    simp only [shown,Option.elim_some,List.mem_filter] at mem
+    rcases Grab.repair_deliveries ctx s.grab s.activation.now _ (by exact kind) d mem.1 with
+      one | ⟨_,eq⟩ | ⟨_,eq⟩
+    · exact .inl one
+    · exact .inr (by rw [eq]; rfl)
+    · exact .inr (by rw [eq]; rfl)
+
+/-- The loss of the pointing device gives cancellations and observations only, never a press, a release or
+a tap. -/
+theorem lost_calm (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    ∀ d ∈ lostSent cfg s now, (∃ b, d.signal = .cancel b) ∨ Grab.observation d.signal = true := by
+  have all (es : List Event) (ok : ∀ e ∈ es, ∀ t : State μ lim α, ∀ d ∈ sent cfg t e,
+      (∃ b, d.signal = .cancel b) ∨ Grab.observation d.signal = true) (t : State μ lim α) :
+      ∀ d ∈ dealt cfg t es, (∃ b, d.signal = .cancel b) ∨ Grab.observation d.signal = true := by
+    induction es generalizing t with
+    | nil => intro d mem; simp [dealt] at mem
+    | cons e es ih =>
+      intro d mem
+      rcases List.mem_append.mp mem with here | later
+      · exact ok e List.mem_cons_self t d here
+      · exact ih (fun x mem => ok x (List.mem_cons_of_mem _ mem)) _ d later
+  refine all _ (fun e mem t => ?_) _
+  simp only [Validator.repairs,Validator.cancelPinch,List.mem_append,List.mem_map] at mem
+  rcases mem with (⟨p,_,rfl⟩ | ⟨b,_,rfl⟩) | leave
+  · intro d mem
+    simp [sent,RawEvent.clamp,RawEvent.resets] at mem
+  · exact repair_sent cfg t _ _ (.inl ⟨b,rfl⟩)
+  · split at leave
+    · cases List.mem_singleton.mp leave
+      exact repair_sent cfg t _ _ (.inr rfl)
+    · cases leave
+
+/-- The holder gets exactly one cancellation when the pointing device is lost. -/
+theorem lost_cancels (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (h : s.Anchored)
+    (pressed : s.Pressed) {g : Grab.Held μ lim} (held : s.grab = some g) :
+    ∃ pre r post, lostSent cfg s now = pre ++ ⟨r,.cancel g.button⟩ :: post ∧
+      r.owner = g.recipient.owner ∧ ∀ d ∈ pre ++ post, Grab.observation d.signal = true := by
+  have calm := lost_calm cfg s now
+  have trace := cancelPointer_sent cfg s now h
+  rw [cancelPointer_none cfg s now h pressed,held] at trace
+  have quiet (ds : List (Grab.Delivery μ lim)) (calm : ∀ d ∈ ds, (∃ b, d.signal = .cancel b) ∨
+      Grab.observation d.signal = true) {c} (trace : Grab.Paired none ds c) :
+      ∀ d ∈ ds, Grab.observation d.signal = true := by
+    induction ds with
+    | nil => intro d mem; cases mem
+    | cons d ds ih =>
+      cases trace with
+      | down _ => rcases calm _ List.mem_cons_self with ⟨_,no⟩ | no <;> cases no
+      | observe obs _ rest =>
+        intro x mem
+        rcases List.mem_cons.mp mem with rfl | mem
+        · exact obs
+        · exact ih (fun x mem => calm x (List.mem_cons_of_mem _ mem)) rest x mem
+  have go (ds : List (Grab.Delivery μ lim)) (calm : ∀ d ∈ ds, (∃ b, d.signal = .cancel b) ∨
+      Grab.observation d.signal = true) {k : Grab.Token} (trace : Grab.Paired (some k) ds none) :
+      ∃ pre r post, ds = pre ++ ⟨r,.cancel k.button⟩ :: post ∧ r.owner = k.owner ∧
+        ∀ d ∈ pre ++ post, Grab.observation d.signal = true := by
+    induction ds with
+    | nil => cases trace
+    | cons d ds ih =>
+      have rest := fun x mem => calm x (List.mem_cons_of_mem _ mem)
+      cases trace with
+      | up _ => rcases calm _ List.mem_cons_self with ⟨_,no⟩ | no <;> cases no
+      | cancel tail => exact ⟨[],_,ds,rfl,rfl,quiet ds rest tail⟩
+      | observe obs _ tail =>
+        obtain ⟨pre,r,post,rfl,own,all⟩ := ih rest tail
+        refine ⟨_ :: pre,r,post,rfl,own,fun x mem => ?_⟩
+        rcases List.mem_cons.mp mem with rfl | mem
+        · exact obs
+        · exact all x mem
+  exact go _ calm trace
+
 /-- What a new view does to the holder. It keeps the grab exactly if some eligible view of the new tree
 still has the same identity and lifetime and the policy of protected actions still approves it. That it
 is covered by another view is not asked. Otherwise the holder gets one cancellation. -/
@@ -6440,6 +6611,59 @@ theorem native_down (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
       rw [← clamped] at action
       exact action
   · simp at events
+
+/-- What the accepted events before one event leave of a state, as far as the policy of protected actions
+reads it: the presented tree with its lifetimes, the time, and the monitor after these events. -/
+theorem after_watch (cfg : Config μ lim α) (s : State μ lim α) (es : List Event) :
+    (after cfg s es).root = s.root ∧ (after cfg s es).session = s.session ∧
+      (after cfg s es).activation.now = s.activation.now ∧
+      (after cfg s es).watch = es.foldl (heard cfg (context cfg s) s.activation.now) s.watch := by
+  have aux (es : List Event) (o : Output μ lim α) :
+      (es.foldl (deliver cfg) o).state.session = o.state.session ∧
+        (es.foldl (deliver cfg) o).state.activation.now = o.state.activation.now := by
+    induction es generalizing o with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons e es ih =>
+      refine ⟨(ih _).1,(ih _).2.trans ?_⟩
+      show (o.state.activation.observe e).1.now = _
+      unfold Activation.State.observe
+      split <;> rfl
+  exact ⟨deliver_root cfg es {state := s},(aux es {state := s}).1,(aux es {state := s}).2,
+    deliver_watch cfg es {state := s}⟩
+
+/-- A press that reaches its target while several events are routed at once is one of them. It names the
+front target at its own place, and the policy of protected actions allowed it there, after the monitor had
+seen every event before it and this very place. -/
+theorem dealt_down (cfg : Config μ lim α) (s : State μ lim α) (es : List Event)
+    (d : Grab.Delivery μ lim) (b : UInt8) (q : PointerEvent) (mem : d ∈ dealt cfg s es)
+    (down : d.signal = .down b q) :
+    ∃ pre post root, es = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .down b ∧ s.root = some root ∧
+      let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+      let gate := (pre.foldl (heard cfg (context cfg s) s.activation.now) s.watch).1
+      Grab.pick ctx q.position = some d.recipient ∧
+      allowed cfg ctx {s with gate := cfg.observe gate ctx s.activation.now (some q.position)}
+        d.recipient.target q.position = true := by
+  have cut (es : List Event) (t : State μ lim α) (mem : d ∈ dealt cfg t es) :
+      ∃ pre e post, es = pre ++ e :: post ∧ d ∈ sent cfg (after cfg t pre) e := by
+    induction es generalizing t with
+    | nil => simp [dealt] at mem
+    | cons e es ih =>
+      rcases List.mem_append.mp mem with here | later
+      · exact ⟨[],e,es,rfl,here⟩
+      · obtain ⟨pre,f,post,rfl,h⟩ := ih _ later
+        exact ⟨e :: pre,f,post,rfl,(by
+          unfold after
+          rw [List.foldl_cons,foldl_state]
+          exact h)⟩
+  obtain ⟨pre,e,post,rfl,here⟩ := cut es s mem
+  obtain ⟨rfl,action,ctx,shown,hit,ok⟩ := sent_down cfg _ e d b q here down
+  obtain ⟨root,session,now,watch⟩ := after_watch cfg s pre
+  simp only [context,root,session] at shown
+  obtain ⟨tree,look,rfl⟩ := Option.map_eq_some_iff.mp shown
+  refine ⟨pre,post,tree,rfl,action,look,hit,?_⟩
+  have gate : (after cfg s pre).gate = _ := congrArg Prod.fst watch
+  simp only [allowed,gate,now] at ok ⊢
+  exact ok
 
 /-- A new scale, the end of a window and a new view only ever cancel. -/
 theorem ended_cancels (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim) :

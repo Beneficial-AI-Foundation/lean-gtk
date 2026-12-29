@@ -1437,6 +1437,18 @@ private def waiting (fonts : LayoutFonts lim) : IO Nat := do
   let n ← expect s!"waiting: and does not without them ({repr open_})" (open_ == some ([1000,1499,1500],0))
   let single := presses fonts true ([(0,mouse 8 8),(1000,mouse 10 9)] ++ press 1000)
   let o ← expect s!"waiting: one move is not a merged one ({repr single})" (single == some ([1000],0))
+  -- Three moves in one wait are one with a skip, so the rest counts from them. The same moves one by one are not.
+  let moved := fun merge at_ => presses fonts merge ([(0,mouse 8 8)] ++ [7,8,9].map (fun y => (400,mouse 10 y)) ++ press at_)
+  let skips := [500,899,900].map (moved true)
+  let whole := moved false 500
+  let r ← expect s!"waiting: the rest counts from the merged move ({repr skips}, {repr whole})"
+    (skips == [some ([],2),some ([],2),some ([900],2)] && whole == some ([500],0))
+  -- A publication at another scale starts the rest anew, and one at the same scale does not.
+  let resized := fun scale at_ => presses fonts true ([(0,mouse 8 8),(400,record 1 2560 2560 scale)] ++ press at_)
+  let same := resized 64 500
+  let dense := [500,899,900].map (resized 128)
+  let u ← expect s!"waiting: a new scale starts the rest anew ({repr same}, {repr dense})"
+    (same == some ([500],0) && dense == [some ([],0),some ([],0),some ([900],0)])
   -- An error of a look ends the run, as that of the next wait would. The move is not delivered then.
   let faults := [true,false].map (failing fonts)
   let q ← expect s!"waiting: an error while a record is in hand ends the run ({repr faults})"
@@ -1450,7 +1462,7 @@ private def waiting (fonts : LayoutFonts lim) : IO Nat := do
   let t ← expect s!"waiting: a record that was read ahead goes with the window ({repr ending})"
     (ending.any fun (stats,log) => stats.code == 0 && stats.refused == 0 && heard log == ["scroll 2"] &&
       log.contains "look: 14")
-  return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+q+t
+  return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+q+r+t+u
 
 /-! ## Service records, byte by byte (docs/readers-mac.md)
 

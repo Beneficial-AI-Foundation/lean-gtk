@@ -520,6 +520,7 @@ private def Run.read {l : Limits} (r : Run l) :
     | some "wl_registry",0 =>
       if let .ok [_,.string (some name),_,.newId id] := args [.uint,.string false,.uint,.newId] then
         names := (id,name) :: names
+    | some "wl_seat",0 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_pointer") :: names
     | some "wl_seat",1 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_keyboard") :: names
     | some "wl_compositor",0 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_surface") :: names
     | some "xdg_wm_base",2 =>
@@ -565,11 +566,13 @@ private def Run.readers {l : Limits} (r : Run l) (n : Nat) : Check (Run l) := do
   r.show ((List.replicate n one).foldl (· ++ ·) .empty) n.toUInt32
 
 /-- A window with the keyboard, on a compositor with a clipboard. -/
-private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long := ""}) : Check (Run l) := do
+private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long := ""})
+    (p : Program Nat Msg String Unit := program texts) (host : Host.Config Msg l := {}) (devices : UInt32 := 2) :
+    Check (Run l) := do
   let cfg : Config Msg l := {
-    backend := {fonts,width := 32,height := 32,controlMotion := false}
+    backend := {fonts,width := 32,height := 32,controlMotion := false,host}
     path := "/tmp/wayland-test",poolBudget := 8192}
-  let s ← (start (program texts) cfg).mapError toString
+  let s ← (start p cfg).mapError toString
   let r ← Run.go {s}
   let mut globals := ByteArray.empty
   for (id,name) in [(41,"wl_compositor"),(42,"xdg_wm_base"),(43,"wl_shm"),(44,"wl_seat"),
@@ -578,7 +581,7 @@ private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long :=
       [.uint id,.string (some name),.uint (if id == 45 then 3 else 6)])
   let r ← r.show (globals ++ (← packet 3 0 [.uint] [.uint 0]))
   let r ← r.show ((← packet (← r.id "wl_shm") 0 [.uint] [.uint 0]) ++
-    (← packet (← r.id "wl_seat") 0 [.uint] [.uint 2]) ++
+    (← packet (← r.id "wl_seat") 0 [.uint] [.uint devices]) ++
     (← packet (← r.id "xdg_surface") 0 [.uint] [.uint 27]))
   let keyboard ← r.id "wl_keyboard"
   let r ← r.show ((← packet keyboard 0 [.uint,.fd,.uint] [.uint 1,.fd 0,.uint keymap.size.toUInt32]) ++
@@ -955,7 +958,76 @@ private def mixed (fonts : LayoutFonts lim) : Check Unit := do
   let late ← one "all, expired" (second+1) (made ++ ["end"]) 1
   need s!"the same frames {live.frames} {late.frames}" (live.frames == late.frames && live.frames == 2)
 
+/-! ### A protected button (Plan.md §4.6 H-8, H-9; `Spec.wayland_native`, `Spec.native_device_loss`) -/
+
+/-- One secure view over the whole window. Every press that it accepts says "pressed". -/
+private def guarded : Program Nat Msg String Unit where
+  init := (0,[])
+  scene _ := Window "Secure" (.emit {
+    kind := .custom "Key"
+    props := {minimum := ⟨.ofPx 32,.ofPx 32⟩}
+    handlers := {onTap := some (.heard "pressed")}})
+  update m n := match m with
+    | .heard text => (n,[.app text])
+    | _ => (n,[])
+
+/-- What the compositor sends at one moment. A list of lists of these is a list of pointer frames. -/
+private inductive Sent where
+  | enter | move (x : Nat) | leave | button (down : Bool) | devices (mask : UInt32)
+
+private def Run.encode {l : Limits} (r : Run l) (e : Sent) : Check ByteArray := do
+  let at_ := fun (n : Nat) => Arg.fixed (n*256).toUInt32.toInt32
+  match e with
+  | .devices mask => packet (← r.id "wl_seat") 0 [.uint] [.uint mask]
+  | .enter => packet (← r.id "wl_pointer") 0 [.uint,.object false,.fixed,.fixed] <|
+      [.uint 5,.object (← r.id "wl_surface"),at_ 8,at_ 8]
+  | .move x => packet (← r.id "wl_pointer") 2 [.uint,.fixed,.fixed] [.uint 9,at_ x,at_ 8]
+  | .leave => packet (← r.id "wl_pointer") 1 [.uint,.object false] [.uint 6,.object (← r.id "wl_surface")]
+  | .button down => packet (← r.id "wl_pointer") 3 [.uint,.uint,.uint,.uint] <|
+      [.uint 70,.uint 9,.uint 0x110,.uint (if down then 1 else 0)]
+
+/-- Play these groups at their times, in ms. How often was the button pressed with success? -/
+private def pressed (fonts : LayoutFonts lim) (script : List (Nat × List Sent)) : Check Nat := do
+  let host : Host.Config Msg lim := {routing := {secure := fun id => id.kind == .custom "Key"}}
+  let mut r ← boot fonts (p := guarded) (host := host) (devices := 3)
+  for (time,group) in script do
+    let mut bytes := ByteArray.empty
+    for e in group do bytes := bytes ++ (← r.encode e)
+    unless group.any (· matches .devices _) do
+      bytes := bytes ++ (← packet (← r.id "wl_pointer") 5 [] [])
+    -- The clock moves only here. The loop has to read it for itself.
+    r ← {r with k.now := epoch+time*1000000}.show bytes
+  return r.k.log.count "pressed"
+
+/-- Each refusal stands beside a script that differs in one place and succeeds. -/
+private def protectedPress (fonts : LayoutFonts lim) : Check Unit := do
+  let expect := fun what script count => do
+    let n ← pressed fonts script
+    need s!"{what}: {n}" (n == count)
+  let click : List Sent := [.button true,.button false]
+  -- The time of the loop, not that of the last event or of the message (which is always 9 here).
+  let rest := fun time => [(100,[Sent.enter]),(time,click)]
+  expect "a rest that is too short" (rest 599) 0
+  expect "a rest that is long enough" (rest 600) 1
+  -- One group has one time, so a rest cannot begin and be over in it.
+  expect "all in one group" [(100,[.enter,.move 9,.button true,.button false])] 0
+  expect "a group after the rest" [(100,[.enter]),(600,[.move 9,.button true,.button false])] 1
+  -- Leaving inside of one group is seen, although the group ends where it began.
+  let around := fun group => [(100,[Sent.enter]),(300,group),(600,click)]
+  expect "away and back in one group" (around [.leave,.enter]) 0
+  expect "a move in its place" (around [.move 9,.move 8]) 1
+  -- The pointing device goes while the button is held. A new one does not complete the press.
+  let lost := fun mask => [(100,[Sent.enter]),(600,[.button true]),(610,[.devices mask]),(620,[.devices 3]),
+    (630,if mask == 3 then [.button false] else [.enter,.button false])]
+  expect "the device goes during a press" (lost 2) 0
+  expect "the device stays" (lost 3) 1
+  -- The rest of a lost device is gone too.
+  let again := fun time => [(100,[Sent.enter]),(300,[.devices 2]),(310,[.devices 3]),(320,[.enter]),(time,click)]
+  expect "the rest of a lost device" (again 819) 0
+  expect "a new rest" (again 820) 1
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
+  ("a protected button",protectedPress fonts),
   ("one read after another",reads fonts),("every end of a read",failedReads fonts),
   ("two readers and a read together",together fonts),("every end of a write",sinks fonts),
   ("deferred write activation",deadline fonts),

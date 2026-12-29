@@ -5330,4 +5330,610 @@ theorem State.listens.delivers {out : Output μ ε} {record : ByteArray} (ready 
              simp only [Stats.refuse]
              omega)
 
+/-! ## The clock reading before input, and merged input (Plan.md §4.6 H-8) -/
+
+/-- The time of the loop. -/
+def State.instant (s : State σ μ ε ρ τ lim) : Instant := s.now
+
+/-- No clock reading waits in the loop. It goes to the backend at once. -/
+def State.Prompt (s : State σ μ ε ρ τ lim) : Prop := ∀ now, s.staged ≠ some (.clock now)
+
+/-- The record that waits stays, and it does not lose the note that it stands for several. -/
+def State.Holds (s n : State σ μ ε ρ τ lim) : Prop :=
+  n.staging = s.staging ∧ (s.merged = true → n.merged = true)
+
+/-- What one turn of the loop does to the backend, to the time and to the record that waits. -/
+inductive Timing (s n : State σ μ ε ρ τ lim) : Prop where
+  /-- No call. -/
+  | still : n.session? = s.session? → n.launching = s.launching → s.Holds n → Timing s n
+  /-- The first record opens the runtime. It has the geometry. -/
+  | launch {bytes session} : s.session? = none → s.launching bytes n.instant = .ok session →
+      n.session? = some session → n.staging = s.staging → Timing s n
+  /-- A call that gives the backend neither the time nor a record. -/
+  | other {b o session} (call : Backend.Call μ ρ) : s.session? = some (b,o) → call.perform b = .ok session →
+      n.session? = some session → (∀ now, call ≠ .step (.clock now)) →
+      (∀ record, call ≠ .step (.display record)) → s.Holds n → Timing s n
+  /-- The answer of a task or an effect that waited in the place of a record. -/
+  | reply {b o session} (input : HostInput μ ρ) : s.session? = some (b,o) → s.staging = none →
+      Backend.step (if s.merged then b.interrupted else b) input = .ok session → n.session? = some session →
+      (∀ now, input ≠ .clock now) → (∀ record, input ≠ .display record) → n.staging = none → Timing s n
+  /-- The time of `Config.stopAfter` is over. The window closes, and a record that waited is dropped. -/
+  | close {b o session} : s.session? = some (b,o) →
+      Backend.step b (.native (.window .closed)) = .ok session → n.session? = some session →
+      n.staging = none → Timing s n
+  /-- The backend gets the time of the loop. No record waited. -/
+  | clock {b o session} : s.session? = some (b,o) → s.staging = none →
+      Backend.step b (.clock n.instant) = .ok session → n.session? = some session → Timing s n
+  /-- The backend gets the record that waited. If it stands for several, the rest on a secure action starts anew
+  before it. A report about full screen never does. -/
+  | display {b o record session} : s.session? = some (b,o) → s.staging = some record →
+      Backend.step (if s.merged && (Service.fullScreen? record).isNone then b.interrupted else b)
+        (.display record) = .ok session →
+      n.session? = some session → n.staging = none → Timing s n
+
+namespace Clocked
+
+variable {s n : State σ μ ε ρ τ lim} {t : Instant} {b : Backend.State σ μ ε ρ lim} {o : Output μ ε}
+
+private def Timed (s : State σ μ ε ρ τ lim) (r : Result (State σ μ ε ρ τ lim)) : Prop :=
+  s.Prompt → ∀ n, r = .ok n → n.Prompt ∧ s.now ≤ n.now ∧ Timing s n
+
+private theorem failed (s : State σ μ ε ρ τ lim) (e : Error) : Timed s (.error e) :=
+  fun _ _ h => by cases h
+
+/-- A turn that leaves the installed state and what waits. -/
+private theorem still (session : n.session? = s.session?) (launch : n.launch = s.launch)
+    (staged : n.staged = s.staged) (merged : n.merged = s.merged) (later : s.now ≤ n.now) : Timed s (.ok n) := by
+  intro prompt x eq
+  cases eq
+  exact ⟨by unfold State.Prompt; rw [staged]; exact prompt,later,
+    .still session launch ⟨by unfold State.staging; rw [staged],fun h => merged.trans h⟩⟩
+
+private theorem installs {base : State σ μ ε ρ τ lim} {session : Session σ μ ε ρ lim}
+    (ok : base.install session = .ok n) :
+    n.session? = some session ∧ n.staged = base.staged ∧ n.now = base.now ∧ n.merged = base.merged := by
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl,rfl⟩)
+
+private theorem phased (phase : s.phase = .running (b,o)) : s.session? = some (b,o) := by
+  simp [State.session?,phase]
+
+/-- Any call that is no reading and no record. -/
+private theorem budget (base : State σ μ ε ρ τ lim) (phase : s.phase = .running (b,o))
+    (later : s.now ≤ base.now) (staged : base.staged = s.staged) (merged : base.merged = s.merged)
+    (call : Backend.Call μ ρ) {session : Session σ μ ε ρ lim} (ok : call.perform b = .ok session)
+    (time : ∀ now, call ≠ .step (.clock now)) (record : ∀ bytes, call ≠ .step (.display bytes)) :
+    Timed s (base.install session) := by
+  intro prompt n installed
+  obtain ⟨found,same,now,note⟩ := installs installed
+  refine ⟨by unfold State.Prompt; rw [same,staged]; exact prompt,by rw [now]; exact later,
+    .other call (phased phase) ok found time record ⟨?_,fun h => (note.trans merged).trans h⟩⟩
+  unfold State.staging
+  rw [same,staged]
+
+private theorem step (base : State σ μ ε ρ τ lim) (phase : s.phase = .running (b,o))
+    (later : s.now ≤ base.now) (staged : base.staged = s.staged) (merged : base.merged = s.merged)
+    (input : HostInput μ ρ) (time : ∀ now, input ≠ .clock now) (record : ∀ bytes, input ≠ .display bytes) :
+    Timed s (base.step b input) := by
+  simp only [State.step,bind,Except.bind]
+  split
+  · exact failed _ _
+  rename_i ok
+  refine budget _ phase ?_ ?_ ?_ (.step input) ok (fun now eq => time now (Backend.Call.step.inj eq))
+    fun bytes eq => record bytes (Backend.Call.step.inj eq)
+  · exact later
+  · exact staged
+  · exact merged
+
+private theorem close (base : State σ μ ε ρ τ lim) (phase : s.phase = .running (b,o))
+    (later : s.now ≤ base.now) (staged : base.staged = none) :
+    Timed s (base.step b (.native (.window .closed))) := by
+  simp only [State.step,bind,Except.bind]
+  split
+  · exact failed _ _
+  rename_i ok
+  intro prompt n installed
+  obtain ⟨found,same,now,_⟩ := installs installed
+  exact ⟨by unfold State.Prompt; rw [same,staged]; exact fun _ no => (by cases no),by rw [now]; exact later,
+    .close (phased phase) ok found (by unfold State.staging; rw [same,staged])⟩
+
+private theorem free (h : s.staged = none) : s.staging = none := by unfold State.staging; rw [h]
+
+/-- The clock reading. Whatever the loop stages with it is no other reading. -/
+private theorem clock (base : State σ μ ε ρ τ lim) (phase : s.phase = .running (b,o)) {time : Instant}
+    (now : base.now = time) (later : s.now ≤ time) (none_ : s.staged = none) (staged : s.Prompt → base.Prompt) :
+    Timed s (base.step b (.clock time)) := by
+  subst now
+  simp only [State.step,bind,Except.bind]
+  split
+  · exact failed _ _
+  rename_i ok
+  intro prompt n installed
+  obtain ⟨found,same,now,_⟩ := installs installed
+  refine ⟨by unfold State.Prompt; rw [same]; exact staged prompt,by rw [now]; exact later,
+    .clock (phased phase) (free none_) (by unfold State.instant; rw [now]; exact ok) found⟩
+
+/-- The input that waited. -/
+private theorem waited (base : State σ μ ε ρ τ lim) (phase : s.phase = .running (b,o))
+    (later : s.now ≤ base.now) (none_ : base.staged = none) {input : HostInput μ ρ} (was : s.staged = some input) : Timed s (base.step (s.receiver b input) input) := by
+  simp only [State.step,bind,Except.bind]
+  split
+  · exact failed _ _
+  rename_i ok
+  intro prompt n installed
+  obtain ⟨found,same,now,_⟩ := installs installed
+  have empty : n.staging = none := free (same.trans none_)
+  refine ⟨by unfold State.Prompt; rw [same,none_]; exact fun _ no => (by cases no),by rw [now]; exact later,?_⟩
+  by_cases record : ∃ bytes, input = .display bytes
+  · obtain ⟨bytes,rfl⟩ := record
+    exact .display (phased phase) (by unfold State.staging; rw [was]) ok found empty
+  have plain : reported input = none := by
+    unfold reported
+    split
+    · exact (record ⟨_,rfl⟩).elim
+    · rfl
+  refine .reply input (phased phase) ?_ ?_ found (fun now eq => prompt now (eq ▸ was))
+    (fun bytes eq => record ⟨bytes,eq⟩) empty
+  · unfold State.staging
+    rw [was]
+    split
+    · rename_i eq; exact (record ⟨_,Option.some.inj eq⟩).elim
+    · rfl
+  · unfold State.receiver at ok
+    simpa only [plain,Option.isNone_none,Bool.and_true] using ok
+
+private theorem replies (r : Jobs.Reply Unit μ ρ) (now : Instant) : r.single ≠ .clock now := by
+  cases r with
+  | task => exact fun no => by cases no
+  | effect _ _ r => cases r <;> exact fun no => by cases no
+
+private theorem noted {record : ByteArray} (h : s.note record = some n) : n.staged = s.staged ∧ n.now = s.now := by
+  unfold State.note at h
+  split at h <;> cases h <;> exact ⟨rfl,rfl⟩
+
+private theorem heard (s : State σ μ ε ρ τ lim) (record : ByteArray) : (s.hear record).now = s.now := by
+  unfold State.hear
+  split <;> rfl
+
+private theorem wake (base : State σ μ ε ρ τ lim) (phase : s.phase = .running (b,o))
+    (sample : Instant) (later : s.now ≤ max base.now sample) (none_ : s.staged = none)
+    (staged : base.staged = none) (bytes) : Timed s (base.wake b bytes sample) := by
+  have prompt {x : State σ μ ε ρ τ lim} (h : x.staged = none) : s.Prompt → x.Prompt := fun _ _ no => by
+    rw [h] at no; cases no
+  simp only [State.wake,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first
+    | exact failed _ _
+    | exact close _ phase later staged
+    | (rename_i note
+       have same := noted note
+       exact clock _ phase same.2 later none_ (prompt (same.1.trans staged)))
+    | exact clock _ phase rfl later none_ (prompt staged)
+    | exact clock _ phase (heard _ _) later none_ fun _ _ no => (by cases no)
+    | exact clock _ phase rfl later none_ fun _ _ no => replies _ _ (Option.some.inj no)
+
+private theorem geometry (d) (phase : s.phase = .geometry d) (bytes sample) :
+    Timed s (State.geometry {s with now := max s.now t} d bytes sample) := by
+  have later : s.now ≤ max (max s.now t) sample := Nat.le_trans (Nat.le_max_left ..) (Nat.le_max_left ..)
+  simp only [State.geometry,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first
+    | exact failed _ _
+    | exact still rfl rfl rfl rfl later
+    | (rename_i h
+       intro prompt next ok
+       obtain ⟨found,same,now,_⟩ := installs ok
+       exact ⟨by unfold State.Prompt; rw [same]; exact prompt,by rw [now]; exact later,
+         .launch (by simp [State.session?,phase]) (by unfold State.instant; rw [now]; exact h) found
+           (by unfold State.staging; rw [same])⟩)
+
+private theorem dropped (phase : s.phase = .running (b,o)) (serial place bytes) :
+    Timed s (State.dropped {s with now := max s.now t} b serial place bytes) := by
+  simp only [State.dropped,bind,Except.bind]
+  repeat' split
+  all_goals first
+    | exact failed _ _
+    | exact still rfl rfl rfl rfl (Nat.le_max_left ..)
+    | (rename_i ok
+       refine budget _ phase ?_ ?_ ?_ (.deliver _) ok ?_ ?_
+       · exact Nat.le_max_left ..
+       · rfl
+       · rfl
+       · exact fun _ no => (by cases no)
+       · exact fun _ no => (by cases no))
+
+private theorem opened (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (serial reply) :
+    Timed s (.ok (State.opened {s with now := max s.now t} b serial reply)) := by
+  simp only [State.opened]
+  repeat' split
+  all_goals exact still rfl rfl rfl rfl (Nat.le_max_left ..)
+
+private theorem answered (s : State σ μ ε ρ τ lim) (answer) :
+    Timed s (.ok (State.answered {s with now := max s.now t} answer)) := by
+  cases answer <;> exact still rfl rfl rfl rfl (Nat.le_max_left ..)
+
+private theorem typed (phase : s.phase = .running (b,o)) :
+    Timed s (State.typed {s with now := max s.now t} b) := by
+  simp only [State.typed,bind,Except.bind]
+  repeat' split
+  all_goals first
+    | exact failed _ _
+    | exact still rfl rfl rfl rfl (Nat.le_max_left ..)
+    | (rename_i ok
+       refine budget _ phase ?_ ?_ ?_ (.write _) ok ?_ ?_
+       · exact Nat.le_max_left ..
+       · rfl
+       · rfl
+       · exact fun _ no => (by cases no)
+       · exact fun _ no => (by cases no))
+
+/-- A turn that only takes over an answer of a service, for a state that differs in nothing named here. -/
+private structure Alike (s x : State σ μ ε ρ τ lim) : Prop where
+  phase : x.phase = s.phase
+  launch : x.launch = s.launch
+  staged : x.staged = s.staged
+  merged : x.merged = s.merged
+  later : s.now ≤ x.now
+
+private theorem Alike.timed (h : Alike s n) : Timed s (.ok n) :=
+  still (by unfold State.session?; rw [h.phase]) h.launch h.staged h.merged h.later
+
+private theorem enqueue {x : State σ μ ε ρ τ lim} (h : Alike s x) (msg) : Timed s (x.enqueue msg) := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure]
+  split
+  · exact failed _ _
+  · exact Alike.timed ⟨h.1,h.2,h.3,h.4,h.5⟩
+
+private theorem panelResult {x : State σ μ ε ρ τ lim} (h : Alike s x) (notify bytes) :
+    Timed s (x.panelResult notify bytes) := by
+  simp only [State.panelResult,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals first
+    | exact failed _ _
+    | exact h.timed
+    | (refine enqueue ?_ _
+       exact ⟨h.1,h.2,h.3,h.4,h.5⟩)
+
+private theorem called {request} {resume : ByteArray → Result (State σ μ ε ρ τ lim)}
+    (h : ∀ bytes, Timed s (resume bytes)) :
+    (call request resume : Turn σ μ ε ρ τ lim).Every (Timed s) := by
+  intro bytes
+  dsimp only
+  split
+  · exact failed _ _
+  · exact h bytes
+
+private theorem issue {x : State σ μ ε ρ τ lim} (h : Alike s x) (r : Commands.Receipt μ ε)
+    {act : Turn σ μ ε ρ τ lim} (ok : x.issue b r = .ok act) : act.Every (Timed s) := by
+  simp only [State.issue,State.refuse,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact h.timed
+         | (refine Alike.timed ?_
+            exact ⟨h.1,h.2,h.3,h.4,h.5⟩)
+         | exact enqueue h _
+         | (refine called fun _ => panelResult ?_ _ _
+            exact ⟨h.1,h.2,h.3,h.4,h.5⟩)
+         | (refine called fun bytes => ?_
+            repeat' split
+            all_goals first
+              | exact failed _ _
+              | (refine enqueue ?_ _
+                 exact ⟨h.1,h.2,h.3,h.4,h.5⟩)
+              | (refine Alike.timed ?_
+                 exact ⟨h.1,h.2,h.3,h.4,h.5⟩)))
+
+private theorem job {cmd : Jobs.Command Unit μ ε} {rest} {work : Jobs.Work Unit μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+    (ok : s.jobs.issue cmd (fun j => .ok {s with now := max s.now t,work := rest,jobs := j}) =
+      .ok work) : (Action.job work : Turn σ μ ε ρ τ lim).Every (Timed s) := by
+  have good (j : Jobs.State Unit μ ρ τ lim) :
+      Timed s (.ok {s with now := max s.now t,work := rest,jobs := j}) :=
+    still rfl rfl rfl rfl (Nat.le_max_left ..)
+  simp only [Jobs.State.issue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact good _
+         | exact fun _ => good _
+         | exact ⟨fun _ => good _, fun x e => by cases e; exact good _⟩)
+
+private theorem empty {x : Option (HostInput μ ρ)} (h : ∀ i, x = some i → False) : x = none := by
+  cases x with
+  | none => rfl
+  | some i => exact (h i rfl).elim
+
+private theorem probe (s : State σ μ ε ρ τ lim) (t : Instant) :
+    (Action.job (s.jobs.probe (ε := ε) fun j => (.ok {s with now := max s.now t,jobs := j,probed := true} :
+      Result (State σ μ ε ρ τ lim))) : Turn σ μ ε ρ τ lim).Every (Timed s) := by
+  intro r
+  dsimp only [Id.run]
+  repeat' split
+  all_goals exact still rfl rfl rfl rfl (Nat.le_max_left ..)
+
+private theorem attend (phase : s.phase = .running (b,o)) (n : Files.Notice) :
+    (State.attend {s with now := max s.now t} b n).Every (Timed s) := by
+  have later : s.now ≤ max s.now t := Nat.le_max_left ..
+  cases n <;> simp only [State.attend]
+  · split
+    · exact still rfl rfl rfl rfl later
+    · exact fun _ => dropped (t := t) phase _ _ _
+  · split
+    · exact still rfl rfl rfl rfl later
+    · exact fun _ => opened (t := t) s b _ _
+  all_goals
+    intro told
+    cases told <;> exact still rfl rfl rfl rfl later
+
+private theorem ready (phase : s.phase = .running (b,o)) {act : Turn σ μ ε ρ τ lim}
+    (h : State.ready {s with now := max s.now t} b o = .ok act) : act.Every (Timed s) := by
+  have later : s.now ≤ max s.now t := Nat.le_max_left ..
+  simp only [State.ready,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact close _ phase later rfl
+         | exact still rfl rfl rfl rfl later
+         | exact failed _ _
+         | (rename_i ok
+            refine budget _ phase ?_ ?_ ?_ (.paste _ _) ok ?_ ?_
+            · exact later
+            · rfl
+            · rfl
+            · exact fun _ no => (by cases no)
+            · exact fun _ no => (by cases no))
+         | (rename_i was; exact waited _ phase later rfl was)
+         | exact typed (t := t) phase
+         | exact attend (t := t) phase _
+         | (refine clock _ phase ?_ ?_ (empty ?_) ?_
+            · rfl
+            · exact later
+            · assumption
+            · exact id)
+         | (rename_i ok
+            refine budget _ phase ?_ ?_ ?_ (.deliver _) ok ?_ ?_
+            · exact later
+            · rfl
+            · rfl
+            · exact fun _ no => (by cases no)
+            · exact fun _ no => (by cases no))
+         | (refine called fun _ => panelResult ?_ _ _
+            exact ⟨rfl,rfl,rfl,rfl,later⟩)
+         | exact probe s t
+         | (have none_ : s.staged = none := empty (by assumption)
+            refine wake _ phase _ ?_ none_ ?_ _
+            · exact Nat.le_trans later (Nat.le_max_left ..)
+            · exact none_)
+         | (have none_ : s.staged = none := empty (by assumption)
+            refine fun _ _ => wake _ phase _ ?_ none_ ?_ _
+            · exact Nat.le_trans later (Nat.le_max_left ..)
+            · exact none_))
+
+private theorem running (phase : s.phase = .running (b,o)) {act : Turn σ μ ε ρ τ lim}
+    (h : State.running {s with now := max s.now t} b o = .ok act) : act.Every (Timed s) := by
+  have later : s.now ≤ max s.now t := Nat.le_max_left ..
+  simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | exact ready (t := t) phase h
+    | (refine issue ?_ _ h
+       exact ⟨rfl,rfl,rfl,rfl,later⟩)
+    | (rename_i ran; cases h; exact job (t := t) ran)
+    | (cases h
+       first
+         | trivial
+         | exact still rfl rfl rfl rfl later
+         | exact fun _ => still rfl rfl rfl rfl (Nat.le_trans later (Nat.le_max_left ..))
+         | exact fun _ => still rfl rfl rfl rfl later
+         | exact fun _ => answered (t := t) s _
+         | (intro bytes
+            dsimp only
+            repeat' split
+            all_goals first | exact failed _ _ | exact still rfl rfl rfl rfl later)
+         | exact called fun _ => still rfl rfl rfl rfl later
+         | (refine step _ phase ?_ ?_ ?_ _ ?_ ?_
+            · exact later
+            · rfl
+            · rfl
+            · exact fun _ no => (by cases no)
+            · exact fun _ no => (by cases no)))
+
+private theorem planned (s : State σ μ ε ρ τ lim) (t : Instant) (act : Turn σ μ ε ρ τ lim)
+    (h : s.planned t = .ok act) : act.Every (Timed s) := by
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  next e =>
+    cases h
+    exact still (by simp [State.session?,e]) rfl rfl rfl (Nat.le_max_left ..)
+  next d e =>
+    cases h
+    exact fun _ _ => geometry (t := t) d e _ _
+  next b out e => exact running (t := t) e h
+
+/-- Every way in which a planned action can go on. The backend gets a record only after a clock reading that
+was made when the record came. The time of the loop does not go back. -/
+theorem plan (s : State σ μ ε ρ τ lim) (t : Instant)
+    (act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))) (h : s.plan t = .ok act) (prompt : s.Prompt) :
+    act.Every fun result => ∀ n, result = .ok n → n.Prompt ∧ s.instant ≤ n.instant ∧ Timing s n := by
+  suffices act.Every (Timed s) from Action.Every.imp (fun r x => x prompt) this
+  rcases s.plan_cases t h with h | ⟨_,_,p,⟨_,rfl⟩ | ⟨_,rfl⟩⟩
+  · exact planned s t act h
+  · intro reply
+    dsimp only
+    split <;> exact still rfl rfl rfl rfl (Nat.le_refl _)
+  · have follows := planned s t _ p
+    exact follows
+
+/-- What a turn notes at its end changes none of this. -/
+private theorem noting {m : State σ μ ε ρ τ lim} (h : Timing s m) (session : n.session? = m.session?)
+    (launch : n.launching = m.launching) (time : n.instant = m.instant) (staging : n.staging = m.staging)
+    (merged : m.merged = true → n.merged = true) : Timing s n := by
+  have holds (k : s.Holds m) : s.Holds n := ⟨staging.trans k.1,fun h => merged (k.2 h)⟩
+  cases h with
+  | still a b c => exact .still (session.trans a) (launch.trans b) (holds c)
+  | launch a b c d => exact .launch a (by rw [time]; exact b) (session.trans c) (staging.trans d)
+  | other call a b c d e f => exact .other call a b (session.trans c) d e (holds f)
+  | reply input a b c d e f g => exact .reply input a b c (session.trans d) e f (staging.trans g)
+  | close a b c d => exact .close a b (session.trans c) (staging.trans d)
+  | clock a b c d => exact .clock a b (by rw [time]; exact c) (session.trans d)
+  | display a b c d e => exact .display a b c (session.trans d) (staging.trans e)
+
+/-- The same for a turn of the production loop, with what it notes at the end. -/
+theorem turn {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))} (h : OneTurn s n act) (prompt : s.Prompt) :
+    n.Prompt ∧ s.instant ≤ n.instant ∧ Timing s n := by
+  obtain ⟨time,mid,scheduled,leads,note⟩ := h
+  obtain ⟨clean,later,did⟩ := leads _ (plan s time act scheduled prompt) mid rfl
+  rcases note with rfl | ⟨got,asks,rfl⟩ | ⟨_,rfl⟩
+  · exact ⟨clean,later,did⟩
+  · refine ⟨clean,later,noting did rfl rfl rfl rfl fun h => ?_⟩
+    show (mid.merged || _) = true
+    rw [h]
+    rfl
+  · exact ⟨clean,later,noting did rfl rfl rfl rfl id⟩
+
+/-- The loop starts without a record and without a waiting clock reading. -/
+theorem start {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {services}
+    (ok : Loop.start p cfg mode services = .ok s) : s.Prompt ∧ s.staging = none := by
+  simp only [Loop.start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨fun _ no => (by cases no),rfl⟩)
+
+/-- A record that comes from a wait of the loop waits for its turn, and the backend gets a clock reading that is
+not older than the time that was read after the record had come. -/
+theorem arrival {ms : UInt32} {resume} {record : ByteArray} {now : Instant}
+    (ok : s.plan t = .ok (.poll ms resume)) (made : resume (some record) now = .ok n)
+    (free_ : s.staging = none) (kept : n.staging = some record) :
+    now ≤ n.instant ∧ ∃ b o session, s.session? = some (b,o) ∧
+      Backend.step b (.clock n.instant) = .ok session ∧ n.session? = some session := by
+  have full : n.staging ≠ none := fun no => Option.some_ne_none _ (kept.symm.trans no)
+  obtain ⟨_,ok⟩ := s.plan_poll t ok
+  unfold State.planned at ok
+  dsimp only at ok
+  split at ok
+  · cases ok
+  · rename_i d e
+    cases ok
+    have did := geometry (t := t) d e (some record) now
+    simp only [State.geometry,bind,Except.bind] at made
+    split at made
+    · contradiction
+    refine (full ?_).elim
+    have same := (installs made).2.1
+    unfold State.staging at free_ ⊢
+    rw [same]
+    exact free_
+  · rename_i b o phase
+    obtain ⟨none_,_,_,_,rfl,_⟩ := (State.running_waits _ _ _ _ ok).1 _ resume rfl
+    have none_ : s.staged = none := none_
+    have prompt : State.Prompt {s with now := now} := fun _ no => by
+      have no : s.staged = _ := no
+      rw [none_] at no
+      cases no
+    obtain ⟨_,le,did⟩ := wake (s := {s with now := now}) {s with now := max s.now t} phase now
+      (Nat.le_max_right ..) none_ none_ _ prompt n made
+    have empty : State.staging {s with now := now} = none := free none_
+    refine ⟨le,?_⟩
+    cases did with
+    | still _ _ same => exact absurd (same.1.trans empty) full
+    | launch absent => simp [State.session?,phase] at absent
+    | other _ _ _ _ _ _ same => exact absurd (same.1.trans empty) full
+    | reply _ _ _ _ _ _ _ gone | close _ _ _ gone | display _ _ _ _ gone => exact absurd gone full
+    | clock found _ call next => exact ⟨_,_,_,found,call,next⟩
+
+end Clocked
+
+/-- Before the window has its size, a record that a wait brings opens the runtime. -/
+theorem State.first_record {s n : State σ μ ε ρ τ lim} {t sample : Instant} {ms : UInt32} {resume}
+    {record : ByteArray} (h : s.plan t = .ok (.poll ms resume)) (absent : s.session? = none)
+    (went : resume (some record) sample = .ok n) : ∃ time session, s.launching record time = .ok session := by
+  obtain ⟨_,h⟩ := s.plan_poll t h
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  · cases h
+  · cases h
+    simp only [State.geometry,bind,Except.bind] at went
+    split at went
+    · contradiction
+    · rename_i ok; exact ⟨_,_,ok⟩
+  · rename_i phase
+    simp [State.session?,phase] at absent
+
+/-- What a wait of the production loop notes. The record that it goes on with is the one that was read, and if
+that one stands for several, the loop notes it. -/
+theorem perform_merged {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
+    (service : Option (Service.Request → EStateM Error ω ByteArray))
+    (transfer : Option (Service.TransferCall → UInt32 → EStateM Error ω ByteArray))
+    (accessibility : Option (UInt64 → Ax.Rows → EStateM Error ω Unit))
+    (surfaces : Option (Surfaces.Ops (EStateM Error ω))) (s n : State σ μ ε ρ τ lim) (w u v : ω) (t : Instant)
+    (ms : UInt32) (resume : Option ByteArray → Instant → Result (State σ μ ε ρ τ lim)) (now : ops.now w = .ok t u)
+    (p : s.plan t = .ok (.poll ms resume))
+    (h : (perform ops s service transfer accessibility surfaces).run w = .ok (.ok (.inr n)) v) :
+    ∃ got x sample next, s.read ops ms u = .ok got x ∧ ops.now x = .ok sample v ∧
+      resume got.record sample = .ok next ∧ n.session? = next.session? ∧ n.instant = next.instant ∧
+      n.staging = next.staging ∧ (1 < got.count → n.merged = true) := by
+  simp only [perform,performWith,bind,EStateM.bind,EStateM.run,pure,EStateM.pure,now,p] at h
+  split at h
+  next r _ k =>
+    obtain ⟨got,sample,x,read,clock,rfl⟩ := wait_ok ops s _ _ _ _ r k
+    obtain ⟨went,rfl⟩ := EStateM.Result.ok.inj h
+    cases e : resume got.record sample with
+    | error => rw [e] at went; cases went
+    | ok next =>
+      rw [e] at went
+      cases went
+      refine ⟨got,x,sample,next,read,clock,e,rfl,rfl,rfl,fun more => ?_⟩
+      show (next.merged || decide (1 < got.count)) = true
+      rw [decide_eq_true more,Bool.or_true]
+  next => contradiction
+
+/-- What a wait delivers for several records is what `Merge` made of them, whatever the host does. -/
+theorem State.read_several {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ) (s : State σ μ ε ρ τ lim)
+    (ms : UInt32) (u v : ω) (got : Reading) (ok : s.read ops ms u = .ok got v) (more : 1 < got.count) :
+    ∃ (first : ByteArray) (front : List ByteArray) (held : Merge.Held),
+      front.foldlM (Merge.Held.add? lim) (Merge.Held.start first) = some held ∧ got.record = some held.record ∧
+      got.count = 1 + front.length := by
+  have go : ∀ (first : Option ByteArray) (x : ω), (do
+      let some b := first | return {}
+      if s.mergeInput && merges lim b then
+        let (held,ahead) ← readOn lim (ops.next 0) (.start b) (lim.eventQueue-1)
+        return ⟨held.record,ahead,held.count⟩
+      return {record := b} : EStateM Error ω Reading) x = .ok got v →
+      ∃ (first : ByteArray) (front : List ByteArray) (held : Merge.Held),
+        front.foldlM (Merge.Held.add? lim) (Merge.Held.start first) = some held ∧ got.record = some held.record ∧
+        got.count = 1 + front.length := by
+    intro first x ok
+    cases first with
+    | none => cases ok; exact absurd more (Nat.lt_irrefl 1)
+    | some b =>
+      dsimp only at ok
+      split at ok
+      · simp only [bind,EStateM.bind,pure,EStateM.pure] at ok
+        split at ok
+        next r _ read =>
+          obtain ⟨held,left⟩ := r
+          cases ok
+          obtain ⟨front,all,count⟩ := readOn_taken _ _ _ _ _ _ _ read
+          exact ⟨b,front,held,all,rfl,count⟩
+        next => contradiction
+      · cases ok; exact absurd more (Nat.lt_irrefl 1)
+  unfold State.read at ok
+  cases a : s.ahead with
+  | some b => rw [a] at ok; exact go (some b) u ok
+  | none =>
+    rw [a] at ok
+    simp only [bind,EStateM.bind] at ok
+    split at ok
+    next first x _ => exact go first x ok
+    next => contradiction
+
 end LeanGtk.Mac.Loop

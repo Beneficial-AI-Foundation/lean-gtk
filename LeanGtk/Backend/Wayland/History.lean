@@ -477,6 +477,7 @@ theorem Installed.aligned {rt : Runtime.State σ μ lim} {host : HostOutput μ �
 /-! ## Configured callbacks and installation -/
 
 variable {rt next : Runtime.State σ μ lim} {last host : HostOutput μ ε}
+  {saved : Option (Snapshot.Context lim × LeanGtk.Presentation.Target)}
   {past : List Action} {b : Budget μ ρ}
 
 /-- Exact ledger contribution for a selected callback. -/
@@ -564,17 +565,17 @@ theorem Budget.validated (ok : b.run mode p rt last = (next,host)) :
 transition, a replayed ledger and the original producer protocol after
 rollback. The application sees the same event and receipt lists. -/
 theorem Committed.advance (prior : Runtime.History.Aligned rt past)
-    (committed : Committed mode p cfg epoch rt last b t out) :
+    (committed : Committed mode p cfg epoch saved rt last b t out) :
     ∃ next host, Running mode p cfg epoch t next host ∧
       out.outputs = #[passed host] ∧ host = (b.run mode p rt last).2 ∧
       Runtime.History.Aligned next (past ++ b.actions rt host.published) ∧
       host.events = b.events rt ∧
       Validator.Valid lim rt.host.route.stream host.events (b.incoming p rt).state.route.stream ∧
       next.host.route.stream = b.stream mode p rt last host.published := by
-  obtain ⟨staged,budget,host,running,ok,installed⟩ := committed.installed
+  obtain ⟨staged,budget,host,running,⟨free,_⟩,ok,installed⟩ := committed.installed
   have valid := Budget.validated ok
   have sync := Budget.aligned prior ok
-  refine ⟨_,host,installed.running running.configured running.config running.origin,
+  refine ⟨_,host,installed.running running.configured running.config running.origin free,
     installed.reports,by rw [ok],?_,valid.1,valid.2.1,?_⟩
   · constructor <;> rw [restored_host]
     · exact sync.ledger
@@ -633,7 +634,7 @@ theorem Budget.privileged (ok : b.run mode p rt last = (next,host))
 actual issue-time mint and inclusive deadline in the extended history.
 This does not authorize an arbitrarily delayed native operation. -/
 theorem Committed.receipt (prior : Runtime.History.Aligned rt past)
-    (committed : Committed mode p cfg epoch rt last b t out)
+    (committed : Committed mode p cfg epoch saved rt last b t out)
     {report : HostOutput μ ε} (shown : report ∈ out.outputs) {r : Commands.Receipt μ ε}
     (mem : r ∈ report.records) {token : UserActivation} {op : Privileged}
     (req : r.request = .privileged token op) :
@@ -642,7 +643,7 @@ theorem Committed.receipt (prior : Runtime.History.Aligned rt past)
     Cmd.guarded token op ∈ last.retryCommands ++ b.created mode p rt ∧
     ∃ time, Mint lim trace token time ∧ time ≤ (replay lim trace).now ∧
       (replay lim trace).now ≤ time + lim.activationWindow := by
-  obtain ⟨_,_,_,_,ok,installed⟩ := committed.installed
+  obtain ⟨_,_,_,_,_,ok,installed⟩ := committed.installed
   rw [installed.reports,Array.mem_singleton] at shown
   subst report
   obtain ⟨cmd,check,accepts,offered⟩ := Budget.privileged ok mem req
@@ -657,7 +658,7 @@ theorem Committed.receipt (prior : Runtime.History.Aligned rt past)
 or supplies an actual committed callback, including descriptor completions
 and the deferred clock input used by key repeat. -/
 theorem Running.invoke {call : Call μ ρ} (h : Running mode p cfg epoch s rt last)
-    (ok : call.invoke s = .ok (t,out)) : Selected mode p cfg epoch rt last t out := by
+    (ok : call.invoke s = .ok (t,out)) : Selected mode p cfg epoch (kept s) rt last t out := by
   cases call with
   | step input => exact h.step ok
   | keymap bytes => exact (h.keymap ok).2
@@ -676,10 +677,10 @@ theorem Running.invoke {call : Call μ ρ} (h : Running mode p cfg epoch s rt la
 text after the earlier pointer prefix, unless the clock turn shuts down. -/
 theorem Running.repeat_queue {now : Instant} (h : Running mode p cfg epoch s rt last)
     (ok : Backend.repeated s now = .ok (t,out)) :
-    (Running mode p cfg epoch t rt last ∧ out.outputs = #[]) ∨
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept s) ∨
     ∃ added, added ≠ [] ∧ (∀ e ∈ added, Repeated e) ∧
       let b := Budget.input .direct (HostInput.clock (μ := μ) (ρ := ρ) (now - epoch))
-      Committed mode p cfg epoch rt last b t out ∧
+      Committed mode p cfg epoch (kept s) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 (bufferedPointer s ++ added) := by
   rcases h.repeatTurn ok with same | ⟨u,made,nonempty,committed,queued⟩
   · exact .inl same
@@ -717,15 +718,16 @@ theorem Running.dispatch (h : Running mode p cfg epoch s rt last)
     (prior : Runtime.History.Aligned rt past) (due : Dispatchable s)
     (ok : Backend.step s .pump = .ok (t,out)) :
     ∃ b rest next host, Dequeued lim rt.host.route.stream (queue s) b rest ∧
-      Committed mode p cfg epoch rt last b t out ∧
+      Committed mode p cfg epoch (kept s) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 rest ∧
       Running mode p cfg epoch t next host ∧ out.outputs = #[passed host] ∧
       Runtime.History.Aligned next (past ++ b.actions rt host.published) ∧
       host.events = b.events rt ∧
       Validator.Valid lim rt.host.route.stream host.events (b.incoming p rt).state.route.stream ∧
       next.host.route.stream = b.stream mode p rt last host.published := by
-  obtain ⟨staged,running,queueEq,delivery⟩ := h.pump_delivery due ok
-  obtain ⟨selected,rest,picked,committed,left⟩ := running.delivery delivery
+  obtain ⟨staged,running,free,same,queueEq,delivery⟩ := h.pump_delivery due ok
+  obtain ⟨selected,rest,picked,committed,left⟩ := running.delivery free delivery
+  rw [same] at committed
   rw [queueEq] at picked
   obtain ⟨next,host,live,shown,_,aligned,events,valid,stream⟩ := committed.advance prior
   exact ⟨selected,rest,next,host,picked,committed,left,live,shown,aligned,events,valid,stream⟩
@@ -742,11 +744,11 @@ theorem Running.repeat_dispatch {e : Event} {tail : List Event}
     out.outputs = #[passed result.2] ∧ result.2.events = [e] ∧
       queue t = retained result.1 tail ∧ ∃ next, t.runtime = some next ∧
         next.host.route.activation = if result.2.published then tick.tick lim rt.host.clock.now else tick := by
-  obtain ⟨_,running,eq,delivered⟩ := h.pump_delivery due ok
-  obtain ⟨_,_,picked,committed,left⟩ := running.delivery delivered
+  obtain ⟨_,running,free,_,eq,delivered⟩ := h.pump_delivery due ok
+  obtain ⟨_,_,picked,committed,left⟩ := running.delivery free delivered
   rw [eq,pending] at picked
   obtain ⟨rfl,rfl⟩ := picked.repeated rep
-  obtain ⟨staged,next,host,_,ran,installed⟩ := committed.installed
+  obtain ⟨staged,next,host,_,_,ran,installed⟩ := committed.installed
   have neutral := repeat_actions mode p rt last.retryCommands rep
   change Runtime.stepWith mode p rt (.native e.raw) last.retryCommands = (next,host) at ran
   dsimp only [Budget.run,Stage.prepare] at left
@@ -845,11 +847,11 @@ theorem Running.cancel_dispatch {e : Event} {tail : List Event}
       ∃ rest next, queue s = repairs ++ rest ∧ queue t = retained result.1 rest ∧
         t.runtime = some next ∧ next.host.route.activation =
           if result.2.published then tick.tick lim rt.host.clock.now else tick := by
-  obtain ⟨_,running,eq,delivered⟩ := h.pump_delivery due ok
-  obtain ⟨_,rest,picked,committed,left⟩ := running.delivery delivered
+  obtain ⟨_,running,free,_,eq,delivered⟩ := h.pump_delivery due ok
+  obtain ⟨_,rest,picked,committed,left⟩ := running.delivery free delivered
   rw [eq,pending] at picked
   obtain ⟨rfl,repairs,order⟩ := picked.synthetic synth
-  obtain ⟨staged,next,host,_,ran,installed⟩ := committed.installed
+  obtain ⟨staged,next,host,_,_,ran,installed⟩ := committed.installed
   have neutral := group_actions mode p rt [] last.retryCommands
   change group mode p rt [] last.retryCommands = (next,host) at ran
   dsimp only [Budget.run] at left
@@ -950,7 +952,7 @@ theorem Launched.ready (h : Launched mode p cfg epoch s out) :
 /-- Each successful commit extends the two histories once. The prior
 ledger, stream and exact command suffix come from the preceding producer. -/
 theorem Ready.commit (h : Ready mode p cfg epoch s rt last entries)
-    (made : Committed mode p cfg epoch rt last b t out) :
+    (made : Committed mode p cfg epoch saved rt last b t out) :
     ∃ next host, Ready mode p cfg epoch t next host
       (entries ++ [⟨rt,last.retryCommands,b,host⟩]) ∧ out.outputs = #[passed host] ∧
       host = (b.run mode p rt last).2 ∧
@@ -991,12 +993,12 @@ inductive Recorded (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runti
   | quiet {ops prior origin runtime report log call r} :
       Recorded p cfg mode startTime ops prior origin runtime report log →
       Call.invoke prior.1 call = .ok r → Running mode p cfg origin r.1 runtime report →
-      r.2.outputs = #[] →
+      r.2.outputs = #[] ∧ kept r.1 = kept prior.1 →
       Recorded p cfg mode startTime (ops ++ [call]) r origin runtime report log
   | commit {ops prior origin runtime report log call r selected result output} :
       Recorded p cfg mode startTime ops prior origin runtime report log →
       Call.invoke prior.1 call = .ok r →
-      Committed mode p cfg origin runtime report selected r.1 r.2 →
+      Committed mode p cfg origin (kept prior.1) runtime report selected r.1 r.2 →
       Ready mode p cfg origin r.1 result output
         (log ++ [⟨runtime,report.retryCommands,selected,output⟩]) →
       r.2.outputs = #[passed output] → output = (selected.run mode p runtime report).2 →
@@ -1123,7 +1125,7 @@ theorem Recorded.latest (run : Recorded p cfg mode startTime calls r epoch rt la
   | launch _ _ _ shown =>
     rw [shown,Array.mem_singleton] at visible
     exact ⟨[],_,rfl,visible,rfl⟩
-  | quiet _ _ _ shown => simp [shown] at visible
+  | quiet _ _ _ shown => simp [shown.1] at visible
   | commit _ _ _ _ shown _ _ =>
     rw [shown,Array.mem_singleton] at visible
     exact ⟨_,_,rfl,visible,rfl⟩

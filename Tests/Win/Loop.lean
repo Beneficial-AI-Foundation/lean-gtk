@@ -539,6 +539,63 @@ private def lateAnswers (fonts : LayoutFonts lim) : IO Nat := do
   bad := bad + (← expect s!"an answer after the end is dropped ({after.text})" (after.told [7, 9]))
   return bad
 
+/-! ## A protected button (Plan.md §4.6 H-8; `Spec.win_native`, `Spec.win_clock`) -/
+
+/-- One secure view over the whole window. Every press that it accepts is the effect 8. -/
+private def guarded : Program Nat Msg Nat Nat where
+  init := (0, [.after (3000 * ms) .fin])
+  scene _ := Window "Secure" (.emit {
+    kind := .custom "Key"
+    props := { minimum := ⟨.ofPx 32, .ofPx 32⟩ }
+    handlers := { onTap := some .input } })
+  update msg n := match msg with
+    | .input => (n, [.app 8])
+    | .fin => (n, [.quit])
+    | _ => (n, [])
+
+/-- When the secure view was pressed with success, in ms. The loop is the real one. -/
+private def presses (fonts : LayoutFonts lim) (input : List (Nat × ByteArray)) : Option (List Nat) := do
+  let host : Host.Config Msg lim := { routing := { secure := fun id => id.kind == .custom "Key" } }
+  let cfg : Config Msg lim := { backend := { fonts, controlMotion := false, host }, size := ⟨32, 32⟩ }
+  let s : State Nat Msg Nat Nat Nat lim ← (start guarded cfg).toOption
+  let mut s := s
+  let mut last : Later := { input := (epoch, geometry) :: input.map fun (t, b) => (epoch + t * ms, b) }
+  for _ in [:1000] do
+    match (perform (later (defers := false)) s).run last with
+    | .ok (.ok (.inl _)) w => return w.effects.map fun e => (e.2 - epoch) / ms
+    | .ok (.ok (.inr next)) w => s := next; last := w
+    | _ => none
+  none
+
+private def press (t : Nat) : List (Nat × ByteArray) := [(t, mouse 11 9), (t, mouse 12 9)]
+
+/-- Each refusal has its positive control: the same script with one number changed. -/
+private def protectedPress (fonts : LayoutFonts lim) : IO Nat := do
+  -- Nothing but the records wakes this loop. Without a reading before each of them the clock would stand
+  -- still, and no press would count. With one reading for the whole wait the move would have an old time.
+  let rests := fun came at_ => presses fonts ((came, mouse 8 8) :: press at_)
+  let early := rests 100 599
+  let due := rests 100 600
+  let a ← expect s!"secure: the rest counts from the move, to the millisecond ({repr early}, {repr due})"
+    (early == some [] && due == some [600])
+  -- A publication at another scale starts the rest anew, and one at the same scale does not.
+  let resized := fun (size : Int32) dpi at_ =>
+    presses fonts ([(0, mouse 8 8), (400, geometry size size dpi)] ++ press at_)
+  let same := resized 48 96 500
+  let dense := resized 64 192 500
+  let later_ := resized 64 192 900
+  let b ← expect s!"secure: a new scale starts the rest anew ({repr same}, {repr dense}, {repr later_})"
+    (same == some [500] && dense == some [] && later_ == some [900])
+  -- Off the window and back. The shim says that as a leave and an enter.
+  let away := fun first second at_ =>
+    presses fonts ([(0, mouse 8 8), (300, mouse first 8), (301, mouse second 8)] ++ press at_)
+  let left := away 9 8 500
+  let stayed := away 10 10 500
+  let back := away 9 8 801
+  let c ← expect s!"secure: leaving ends the rest ({repr left}, {repr stayed}, {repr back})"
+    (left == some [] && stayed == some [500] && back == some [801])
+  return a + b + c
+
 /-- Turns, waits, frames and ends of the Windows loop. -/
 def suite : Suite where
   name := "win.loop"
@@ -557,6 +614,7 @@ def suite : Suite where
     let i ← expect "title, bounds and full screen follow the view" (settings cfg)
     let j ← lateAnswers (.single face)
     let k ← cursors cfg
-    return a + b + c + d + e + f + g + h + i + j + k
+    let l ← protectedPress (.single face)
+    return a + b + c + d + e + f + g + h + i + j + k + l
 
 end Tests.Win.Loop
