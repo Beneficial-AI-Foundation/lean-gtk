@@ -1,0 +1,4 @@
+envscan
+--caps --olean-dir @OUT@ --exe FxSealedMixed
+FxSealedMixed: is sealed and also reaches LeanGtk.Driver.Posix.openDisplay
+, 1 violation(s)
