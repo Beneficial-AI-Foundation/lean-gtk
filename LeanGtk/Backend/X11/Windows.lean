@@ -1946,7 +1946,7 @@ theorem connect_initial {cfg : Startup.Config} {r next : Reader} {s : State lim}
 /-- A read ticket in a consistent session identifies a specific pending
 GetMonitors entry and the entire successful negotiation preceding it.
 The subscription and the read use the very same endpoint and version. -/
-theorem State.MonitorConsistent.ticket {s : State lim} {root : UInt32} {log}
+private theorem State.MonitorConsistent.ticket_details {s : State lim} {root : UInt32} {log}
     (valid : s.MonitorConsistent root log) {serial : Nat} {stale : Bool}
     (waiting : s.monitorTicket? serial = some stale) :
     ∃ q e err n v first,
@@ -1958,7 +1958,8 @@ theorem State.MonitorConsistent.ticket {s : State lim} {root : UInt32} {log}
       0 < q ∧ q < n ∧ n < first ∧ first < serial ∧ e.valid ∧ root ≠ 0 ∧ v.supported ∧
       s.client.monitors = {extension? := some e,version := some v,selected := some first} ∧
       Client.Outstanding s.client.seq serial
-        ((Sequence.Operation.randr e root (some v) .getMonitors).pending 0) := by
+        ((Sequence.Operation.randr e root (some v) .getMonitors).pending 0) ∧
+      s.jobs.filter discoveryJob = [] ∧ s.tickets.filter (discoveryTicket ·.2) = [(serial,.monitors)] := by
   simp only [monitorTicket?] at waiting
   split at waiting <;> try contradiction
   have plan := valid.2.2.2.1
@@ -1973,12 +1974,28 @@ theorem State.MonitorConsistent.ticket {s : State lim} {root : UInt32} {log}
       rename_i same
       subst serial
       exact ⟨q,e,err,n,v,first,rfl,order.1,order.2.1,order.2.2.2.1,phase.2.1,
-        ext,target,supported,phase.1.1,phase.2.2⟩
+        ext,target,supported,phase.1.1,phase.2.2,phase.1.2⟩
   case subscribing _ _ _ _ _ _ _ _ _ _ queued _ => rw [queued] at waiting; contradiction
   all_goals
     have empty : s.beforeRead := by assumption
     rw [empty.1] at waiting
     contradiction
+
+theorem State.MonitorConsistent.ticket {s : State lim} {root : UInt32} {log}
+    (valid : s.MonitorConsistent root log) {serial : Nat} {stale : Bool}
+    (waiting : s.monitorTicket? serial = some stale) :
+    ∃ q e err n v first,
+      log = [.sent q (.graphics RandR.query),
+        .answered q (.graphics RandR.query) (.extension true e.opcode e.firstEvent err),
+        .sent n (.randr e root none .queryVersion),
+        .answered n (.randr e root none .queryVersion) (.randr (.version v)),
+        .sent first (.randr e root (some v) (.selectInput true))] ∧
+      0 < q ∧ q < n ∧ n < first ∧ first < serial ∧ e.valid ∧ root ≠ 0 ∧ v.supported ∧
+      s.client.monitors = {extension? := some e,version := some v,selected := some first} ∧
+      Client.Outstanding s.client.seq serial
+        ((Sequence.Operation.randr e root (some v) .getMonitors).pending 0) := by
+  obtain ⟨_,_,_,_,_,_,a,b,c,d,e,f,g,h,i,j,_⟩ := valid.ticket_details waiting
+  exact ⟨_,_,_,_,_,_,a,b,c,d,e,f,g,h,i,j⟩
 
 /-- The driver enables optional transports and advances both transfer
 clocks before installing its first session. These steps cannot preload
@@ -4538,5 +4555,431 @@ theorem State.StartupConsistent.discovery_tag {s : State lim} {root log}
   | query _ _ _ out | version _ _ _ _ _ _ _ _ _ out =>
     rw [out.matched read]
     rfl
+
+/-! ## Monitor replies and refresh (review/PLAN.md §8a) -/
+
+-- Deferred input may enqueue property and coordinate reads, never a
+-- startup link or another discovery operation.
+private def startupQueues (s : State lim) := (s.jobs.filter discoveryJob,s.queuedLinks)
+
+private theorem locate_queues {s t : State lim} {w : Slot} (ok : s.locate w = .ok t) :
+    startupQueues t = startupQueues s := by
+  simp only [State.locate,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; rfl
+  split at ok <;> try contradiction
+  rename_i u added
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at added
+  split at added <;> try contradiction
+  cases added
+  cases ok
+  simp [startupQueues,State.replace,State.queuedLinks,List.filterMap_append,List.filter_append,linkJob,link,After.ticket,discoveryJob,discoveryTicket,wait]
+
+private theorem position_queues {s t : State lim} {w : Slot} {e : ServerEvent}
+    (ok : s.position w e = .ok t) : startupQueues t = startupQueues s := by
+  simp only [State.position,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | exact locate_queues ok | (cases ok; rfl)
+
+private theorem event_queues {s t : State lim} {msg : Client.Message} {events : List Batch}
+    (ok : s.event msg = .ok (t,events)) : startupQueues t = startupQueues s := by
+  simp only [State.event,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals try rfl
+  all_goals try (apply position_queues; assumption)
+  rename_i added
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at added
+  split at added <;> try contradiction
+  cases added
+  simp [startupQueues,State.queuedLinks,List.filterMap_append,List.filter_append,linkJob,link,After.ticket,discoveryJob,properties]
+
+private theorem deferred_queues {α β : Type} {xs : List α} {init result : State lim × β}
+    {f : α → State lim × β → Result (ForInStep (State lim × β))}
+    (ok : forIn xs init f = .ok result)
+    (step : ∀ item acc out, f item acc = .ok out →
+      ∃ next, out = .yield next ∧ startupQueues next.1 = startupQueues acc.1) :
+    startupQueues result.1 = startupQueues init.1 := by
+  induction xs generalizing init with
+  | nil => cases ok; rfl
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i out pass
+    obtain ⟨next,rfl,same⟩ := step x init out pass
+    exact (ih ok).trans same
+
+private theorem resume_queues {s t : State lim} {events : List Batch}
+    (ok : s.resume = .ok (t,events)) : startupQueues t = startupQueues s := by
+  simp only [State.resume,bind,Except.bind,pure,Except.pure,← Array.forIn_toList] at ok
+  split at ok
+  · cases ok; rfl
+  split at ok <;> try contradiction
+  rename_i done loop
+  cases ok
+  refine deferred_queues loop ?_
+  intro item acc out pass
+  split at pass <;> try contradiction
+  rename_i pair event
+  obtain ⟨u,b⟩ := pair
+  have kept := event_queues event
+  repeat' split at pass <;> try contradiction
+  all_goals cases pass; exact ⟨_,rfl,kept⟩
+
+
+private def monitorRequest (root : UInt32) (e : RandR.Extension) (v : RandR.Version) :=
+  wait (.randr e root (some v) .getMonitors) .monitors
+
+private def refreshQueue (s : State lim) (root : UInt32) (e : RandR.Extension) (v : RandR.Version) :=
+  {s with jobs := s.jobs ++ [monitorRequest root e v],monitorRead := MonitorRead.queued}
+
+private theorem invalidate_idle {s t : State lim} {root : UInt32} {e : RandR.Extension} {v : RandR.Version}
+    (screen : s.client.choice.screen.root = root) (ext : s.client.monitors.extension? = some e)
+    (version : s.client.monitors.version = some v) (phase : s.monitorRead = .idle)
+    (live : s.closing = false) (ok : s.invalidate = .ok t) : t = refreshQueue s root e v := by
+  simp only [State.invalidate,phase,ite_eq_right (Bool.eq_false_iff.mp live),Bool.false_eq_true,↓reduceIte,State.add,State.randr,ext,
+    version,screen,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i added
+  split at added <;> try contradiction
+  cases added
+  cases ok
+  rfl
+
+private theorem refresh_early {s : State lim} {root e v} (early : s.discovering) :
+    (refreshQueue s root e v).discovering := by
+  obtain ⟨a,b,c,d,f,jobs,tickets⟩ := early
+  refine ⟨a,b,c,d,f,?_,tickets⟩
+  intro j mem
+  rcases List.mem_append.mp mem with prior | last
+  · exact jobs j prior
+  rw [List.mem_singleton.mp last]
+  rfl
+
+private theorem refresh_jobs (s : State lim) (root e v) :
+    (refreshQueue s root e v).jobs.filter discoveryJob =
+      s.jobs.filter discoveryJob ++ [monitorRequest root e v] ∧
+    (refreshQueue s root e v).queuedLinks = s.queuedLinks := by
+  simp [refreshQueue,State.queuedLinks,List.filterMap_append,monitorRequest,wait,discoveryJob,
+    linkJob,link,After.ticket]
+
+-- The old ticket has been consumed. Only a stale answer can leave the
+-- new read queued, with exactly the negotiated version and root.
+private structure FinishedMonitor (s t : State lim) (n : Nat) (root : UInt32)
+    (e : RandR.Extension) (v : RandR.Version) : Prop where
+  client : t.client = s.client
+  tickets : t.tickets = s.tickets.filter (·.1 != n)
+  links : t.queuedLinks = s.queuedLinks
+  phase : (t.monitorRead = .idle ∧ t.monitors.isSome ∧ t.jobs.filter discoveryJob = []) ∨
+    (t.monitorRead = .queued ∧ t.jobs.filter discoveryJob = [monitorRequest root e v])
+  progress : t.monitors.isSome ∨ t.discovering
+
+private theorem finish_monitor {s t : State lim} {n data root e v}
+    (screen : s.client.choice.screen.root = root) (ext : s.client.monitors.extension? = some e)
+    (version : s.client.monitors.version = some v) (jobs : s.jobs.filter discoveryJob = [])
+    (started : s.monitors.isSome ∨ s.discovering) (ok : s.snapshot n data = .ok t) :
+    FinishedMonitor s t n root e v := by
+  simp only [State.snapshot,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i closing
+    have present := started.resolve_right (fun early => by rw [early.2.1] at closing; contradiction)
+    cases ok
+    exact ⟨rfl,rfl,rfl,.inl ⟨rfl,present,jobs⟩,.inl present⟩
+  rename_i live
+  split at ok
+  · let base := {s with tickets := s.tickets.filter (·.1 != n),monitorRead := MonitorRead.idle}
+    have eq := invalidate_idle (s := base) screen ext version rfl (Bool.eq_false_iff.mpr live) ok
+    subst t
+    have queued := refresh_jobs base root e v
+    refine ⟨rfl,rfl,queued.2,.inr ⟨rfl,?_⟩,?_⟩
+    · rw [queued.1,show base.jobs.filter discoveryJob = [] from jobs]; rfl
+    rcases started with present | ⟨a,b,c,d,h,early,tickets⟩
+    · exact .inl present
+    · exact .inr (refresh_early ⟨a,b,c,d,h,early,fun x hx => tickets x (List.mem_filter.mp hx).1⟩)
+  split at ok
+  · have done := discover_effect (by exact jobs) ok
+    have present : t.monitors.isSome := by rw [done.data]; rfl
+    exact ⟨done.client,done.tickets,done.links,.inl ⟨done.read,present,done.schedule⟩,.inl present⟩
+  cases ok
+  exact ⟨rfl,rfl,rfl,.inl ⟨rfl,rfl,jobs⟩,.inl rfl⟩
+
+private theorem FinishedMonitor.resume {s u t : State lim} {n root e v events}
+    (done : FinishedMonitor s u n root e v) (ok : u.resume = .ok (t,events)) :
+    FinishedMonitor s t n root e v := by
+  have view := resume_view ok
+  have queues := resume_queues ok
+  simp only [monitorView,startupQueues,Prod.mk.injEq] at view queues
+  refine ⟨(resume_client ok).trans done.client,view.2.2.1.trans done.tickets,
+    queues.2.trans done.links,?_,?_⟩
+  · rw [view.2.1,view.1,queues.1]
+    exact done.phase
+  rcases done.progress with present | early
+  · exact .inl (view.1.symm ▸ present)
+  obtain ⟨_,rfl|rfl⟩ := resume_empty early.2.2.2.1 ok <;> exact .inr early
+
+
+private def listeningLog (root : UInt32) (q : Nat) (e : RandR.Extension) (err : UInt8)
+    (n : Nat) (v : RandR.Version) (first : Nat) :=
+  negotiated root q e err n v ++ [.sent first (.randr e root (some v) (.selectInput true))]
+
+private theorem listening_progress {s : State lim} {root q e err n v first}
+    (valid : s.StartupConsistent root (listeningLog root q e err n v first)) (supported : v.supported) :
+    s.monitors.isSome ∨ s.discovering := by
+  rcases valid.2.2 with settled | early
+  · left
+    simp [State.ScaleSettled,listeningLog,negotiated,requested,found,queried,versionOp,queryOp] at settled
+    rcases settled with done | ⟨_,_,_,_,off,_,_,rfl⟩
+    · exact done
+    · rw [supported] at off; contradiction
+  · exact .inr early
+
+/-- The live batch receiver retains the negotiated endpoint and unique
+ticket discipline after a monitor answer. The outcome distinguishes a
+fresh installation, a stale requeue and a discard during close. -/
+theorem State.StartupConsistent.monitor_reply {s t : State lim} {root log r next events}
+    {d : Sequence.Delivery} {seq : UInt16} {data : RandR.Snapshot}
+    (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t (.response d) events next))
+    (reply : d.response = .reply ⟨seq,.randr (.monitors data)⟩) :
+    MonitorOutcome s t d.state.acknowledged data ∧ t.StartupConsistent root log := by
+  obtain ⟨u,v,path⟩ := State.reply_path ok reply
+  obtain ⟨client,raw,keyed,single,monitors,_⟩ := path.keyed
+  have outcome := State.receive_monitor keyed (Client.State.keyed_reply keyed reply).2.1 reply ok
+  obtain ⟨stale,waiting,_⟩ := outcome.2
+  obtain ⟨q,e,err,n,version,first,history,a,b,c,f,ext,target,supported,metadata,_,jobs,queue⟩ :=
+    valid.1.ticket_details waiting
+  change log = listeningLog root q e err n version first at history
+  subst log
+  have info := monitors.trans ((Client.State.monitor_metadata single reply).trans metadata)
+  have progress : u.monitors.isSome ∨ u.discovering := by
+    rcases listening_progress valid supported with present | early
+    · exact .inl (by rw [path.snapshot]; exact present)
+    obtain ⟨a,b,c,d,idle,all,first⟩ := early
+    exact .inr ⟨path.discovered.trans a,path.closing.trans b,path.refresh.trans c,path.slots.trans d,
+      by unfold Client.State.WatchIdle; rw [path.watch]; exact idle,
+      by rw [path.answered.1]; exact all,by rw [path.answered.2.1]; exact first⟩
+  have answered := path.answered.2.2
+  simp only [State.response,reply] at answered
+  have screen : u.client.choice.screen.root = root := by rw [path.choice,valid.1.1]
+  have finished := finish_monitor (e := e) (v := version) screen
+    (by rw [info]) (by rw [info]) (by rw [path.answered.1]; exact jobs) progress answered
+  have done := finished.resume path.replayed
+  have seqEq : t.client.seq = d.state := by rw [done.client,path.seq]
+  have tickets : t.tickets = s.tickets.filter (·.1 != d.state.acknowledged) := by
+    rw [done.tickets,path.answered.2.1]
+  have cleared : t.tickets.filter (discoveryTicket ·.2) = [] := by
+    rw [tickets]
+    apply List.filter_eq_nil_iff.mpr
+    intro pair hit tag
+    obtain ⟨mem,other⟩ := List.mem_filter.mp hit
+    have one : pair ∈ s.tickets.filter (discoveryTicket ·.2) := List.mem_filter.mpr ⟨mem,tag⟩
+    rw [queue,List.mem_singleton] at one
+    simp [one] at other
+  have started : listeningLog root q e err n version first ≠ [] := by simp [listeningLog]
+  obtain ⟨links,serials⟩ := valid.once (.inl started)
+  obtain ⟨_,_,records,_,unique,bounds,tracked⟩ := valid.1
+  have matched := (Sequence.State.read_ok path.decoded).1
+  refine ⟨outcome,⟨by rw [done.client,screen],by rw [done.client,path.live],records,
+    .listening q e err n version first ?_ ext target supported ?_ ?_,?_,?_,?_⟩,
+    .inr ⟨?_,?_,.inl started⟩,done.progress.imp_left Or.inl⟩
+  · rw [seqEq]
+    refine ⟨a,b,by omega,c,?_⟩
+    unfold Sequence.State.next
+    omega
+  · rw [seqEq]
+    intro before
+    omega
+  · unfold State.subscribed
+    rcases done.phase with ⟨phase,present,none_⟩ | ⟨phase,queued⟩
+    · rw [phase]
+      exact ⟨⟨done.client ▸ info,none_,cleared⟩,present⟩
+    · rw [phase]
+      exact ⟨done.client ▸ info,queued,cleared⟩
+  · rw [tickets]
+    exact (List.filter_sublist.map Prod.fst).nodup unique
+  · rw [tickets,seqEq,matched.2.2.1]
+    exact fun p hp => bounds p (List.mem_filter.mp hp).1
+  · intro serial p k pending tag
+    rw [seqEq] at pending
+    rw [tickets]
+    exact keep_lookup (tracked _ _ k (pending.before_match matched) tag) pending.1
+  · rw [done.links]
+    unfold State.queuedLinks
+    rw [path.answered.1]
+    exact links
+  · unfold State.linkSerials
+    rw [tickets]
+    exact List.filterMap_eq_nil_iff.mpr fun x hx =>
+      List.filterMap_eq_nil_iff.mp serials x (List.mem_filter.mp hx).1
+
+
+private structure BeforeRefresh (s u : State lim) : Prop where
+  choice : u.client.choice = s.client.choice
+  live : u.client.closed = false
+  seq : u.client.seq = s.client.seq
+  metadata : u.client.monitors = s.client.monitors
+  jobs : u.jobs = s.jobs
+  tickets : u.tickets = s.tickets
+  phase : u.monitorRead = s.monitorRead
+  data : u.monitors = s.monitors
+  early : s.discovering → u.discovering
+
+private theorem refresh_path {s t : State lim} {r next n k events}
+    (ok : s.receiveBatches r = .ok (.ready t (.monitor n k) events next)) :
+    ∃ u, BeforeRefresh s u ∧ u.invalidate = .ok t := by
+  obtain ⟨client,keyed⟩ := State.batch_keyed ok
+  have live := (Client.State.keyed_monitor keyed).2
+  obtain ⟨screen,metadata,serial,watch⟩ := Client.State.keyed_monitor_fields keyed
+  simp only [State.receiveBatches,keyed,live,Bool.false_eq_true,↓reduceIte,bind,Except.bind,
+    pure,Except.pure] at ok
+  split at ok
+  case' isFalse =>
+    split at ok <;> try contradiction
+    rename_i pair received
+    obtain ⟨board,c⟩ := pair
+    have kept := selection_connection received
+  case' isTrue =>
+    have kept : connection client = connection client := rfl
+  all_goals
+    split at ok <;> try contradiction
+    rename_i u observed
+    split at ok <;> try contradiction
+    rename_i v done
+    cases ok
+    refine ⟨u,?_,done⟩
+    simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at observed
+    split at observed <;> try contradiction
+    rename_i pair moved
+    obtain ⟨drops,c'⟩ := pair
+    cases observed
+    have same : connection c' = connection client := by
+      simp only [XdndWire.State.receive,pure,Except.pure] at moved
+      repeat' split at moved <;> try contradiction
+      all_goals cases moved
+      all_goals refine Eq.trans ?_ kept
+      all_goals first | rfl | (split <;> rfl)
+    simp only [connection,Prod.mk.injEq] at same
+    obtain ⟨closed,settings,seq,choice,monitors,_⟩ := same
+    refine ⟨choice.trans screen,closed.trans live,seq.trans serial,monitors.trans metadata,
+      rfl,rfl,rfl,rfl,?_⟩
+    intro early
+    obtain ⟨a,b,c,d,idle,all,first⟩ := early
+    refine ⟨a,b,c,d,?_,all,first⟩
+    intro w hw
+    exact watch idle w (settings.symm.trans hw)
+
+private theorem BeforeRefresh.subscribed {s u : State lim} {root e v first}
+    (before : BeforeRefresh s u) (sub : s.subscribed root e v first) :
+    u.subscribed root e v first := by
+  simpa only [State.subscribed,State.shape,before.phase,before.seq,before.metadata,
+    before.jobs,before.data,before.tickets] using sub
+
+private theorem refresh_subscribed {s t : State lim} {root e v first}
+    (screen : s.client.choice.screen.root = root) (sub : s.subscribed root e v first)
+    (ok : s.invalidate = .ok t) :
+    t.client = s.client ∧ t.tickets = s.tickets ∧ t.queuedLinks = s.queuedLinks ∧
+    t.subscribed root e v first ∧ t.monitors = s.monitors ∧ (s.discovering → t.discovering) := by
+  cases live : s.closing
+  case true =>
+    rw [show s.invalidate = .ok s by simp [State.invalidate,live,pure,Except.pure]] at ok
+    cases ok
+    exact ⟨rfl,rfl,rfl,sub,rfl,id⟩
+  have raw := sub
+  unfold State.subscribed at raw
+  cases phase : s.monitorRead <;> rw [phase] at raw
+  case idle =>
+    obtain ⟨⟨info,no,tickets⟩,_⟩ := raw
+    have eq := invalidate_idle (e := e) (v := v) screen (by rw [info]) (by rw [info]) phase live ok
+    subst t
+    obtain ⟨jobs,links⟩ := refresh_jobs s root e v
+    rw [no] at jobs
+    exact ⟨rfl,rfl,links,⟨info,jobs,tickets⟩,rfl,refresh_early⟩
+  all_goals
+    simp only [State.invalidate,phase,ite_eq_right (Bool.eq_false_iff.mp live),pure,Except.pure] at ok
+    cases ok
+    first | exact ⟨rfl,rfl,rfl,sub,rfl,id⟩ | exact ⟨rfl,rfl,rfl,raw,rfl,fun h => h⟩
+
+
+/-- A live notification leaves the log unchanged. This includes an
+already queued refresh, supersession of a request in flight, repeated
+invalidations and every branch of the closing policy. -/
+theorem State.StartupConsistent.monitor_notification {s t : State lim} {root log r next n k events}
+    (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t (.monitor n k) events next)) :
+    s.RefreshEffect t ∧ t.StartupConsistent root log := by
+  obtain ⟨event,_,effect⟩ := State.monitor_invalidation ok
+  obtain ⟨_,_,first,_,_,selected,_⟩ := event
+  obtain ⟨u,before,changed⟩ := refresh_path ok
+  obtain ⟨screen,_,records,stage,unique,bounds,tracked⟩ := valid.1
+  refine ⟨effect,?_⟩
+  cases stage
+  case listening q e err index version start order ext target supported selection sub =>
+    have rootEq : u.client.choice.screen.root = root := by rw [before.choice,screen]
+    obtain ⟨client,tk,links,phase,data,early⟩ :=
+      refresh_subscribed rootEq (before.subscribed sub) changed
+    have tickets := tk.trans before.tickets
+    have seq : t.client.seq = s.client.seq := by rw [client,before.seq]
+    have started : listeningLog root q e err index version start ≠ [] := by simp [listeningLog]
+    obtain ⟨empty,no⟩ := valid.once (.inl started)
+    refine ⟨⟨by rw [client,rootEq],by rw [client,before.live],records,
+      .listening q e err index version start (by rw [seq]; exact order) ext target supported
+        (by rw [seq]; exact selection) phase,by rw [tickets]; exact unique,
+      by rw [seq,tickets]; exact bounds,?_⟩,.inr ⟨?_,?_,.inl started⟩,?_⟩
+    · unfold State.tracked
+      rw [seq,tickets]
+      exact tracked
+    · rw [links]
+      unfold State.queuedLinks
+      rw [before.jobs]
+      exact empty
+    · unfold State.linkSerials
+      rw [tickets]
+      exact no
+    rcases valid.2.2 with settled | prior
+    · left
+      unfold State.ScaleSettled
+      rw [data,before.data]
+      exact settled
+    · exact .inr (early (before.early prior))
+  all_goals
+    rename_i h
+    first
+      | (rw [h.1] at selected; contradiction)
+      | (rename_i shape; rw [shape.1] at selected; contradiction)
+
+
+/-- A failed monitor read cannot take any of the extension recovery
+paths. The session may have live windows, so the close batches remain
+visible. Neither reader installs a snapshot after this error. -/
+theorem PacketReachable.monitor_failure {s : State lim}
+    {r next root log} {d : Sequence.Delivery} {err : ServerError} {stale}
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (waiting : s.monitorTicket? d.state.acknowledged = some stale)
+    (read : s.client.seq.read lim r = .ok (d,next)) (failure : d.response = .error err) :
+    (∃ e, s.receiveBatches r = .error e ∧ s.receivePaced r = .error e) ∨
+    ∃ t events, s.receiveBatches r = .ok (.ready t (.response d) events next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) events next,none) ∧
+      t.client.closed = true ∧ t.closing = true ∧ t.jobs = [] ∧ t.tickets = [] ∧
+      t.slots = [] ∧ t.monitors = none ∧ t.monitorIdle ∧ d.entry.tag = 0 := by
+  obtain ⟨_,e,_,_,_,_,_,_,_,_,_,_,_,_,metadata,out⟩ := valid.1.ticket waiting
+  have matched := out.matched read
+  have distinct : s.client.recoveryOpcode d.entry.opcode = false := by
+    rw [matched]
+    exact path.opcodes.randr (e := e) (by rw [metadata])
+  cases raw : s.client.receive r with
+  | error e =>
+    have batch : s.receiveBatches r = .error e := by
+      simp only [State.receiveBatches,Client.State.receiveKeyed,Client.State.receivePeers,
+        Client.State.receiveShared,Client.State.receiveSettings,raw,bind,Except.bind]
+    exact .inl ⟨e,batch,by simp only [State.receivePaced,batch,bind,Except.bind]⟩
+  | ok progress =>
+    obtain ⟨_,rfl⟩ := Client.State.error_of_sequence read failure raw
+    obtain ⟨client,keyed,closed,paced⟩ := Client.State.monitor_fatal
+      (by rw [matched]; rfl) raw failure (by rw [matched]; rfl) distinct
+    right
+    simp only [State.receivePaced,State.receiveBatches,keyed,closed,paced,Bool.false_eq_true,
+      ↓reduceIte,bind,Except.bind,pure,Except.pure]
+    exact ⟨_,_,rfl,rfl,closed,rfl,rfl,rfl,rfl,rfl,rfl,by rw [matched]; rfl⟩
 
 end LeanGtk.X11.MultiSession

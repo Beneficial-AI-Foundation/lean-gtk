@@ -526,10 +526,10 @@ theorem live (session : s.session = some old)
     exact ⟨rfl,stored⟩
 
 private theorem reply_pointed {d : Sequence.Delivery}
-    (batch : old.receiveBatches s.incoming = .ok (.ready wire (.response d) [] next))
-    (pace : old.receivePaced s.incoming = .ok (.ready wire (.response d) [] next,none))
+    (batch : old.receiveBatches s.incoming = .ok (.ready wire (.response d) events next))
+    (pace : old.receivePaced s.incoming = .ok (.ready wire (.response d) events next,none))
     (clear : Pointer.refusal? (.response d) = none) :
-    s.receivePointed old s.incoming = .ok (.ready wire (.response d) [] next,none) := by
+    s.receivePointed old s.incoming = .ok (.ready wire (.response d) events next,none) := by
   cases hv : s.vsync.isSome <;>
     simp [Multi.State.receivePointed,Multi.State.receive,hv,batch,pace,bind,Except.bind,
       Functor.map,Except.map,pure,Except.pure,clear]
@@ -605,6 +605,60 @@ theorem discovery_link (active : Active s) (running : s.halted = false)
   obtain ⟨live,stored⟩ := accepted t stopped path
   have nextLive := stored.halted.trans running
   exact ⟨live,nextLive,wire,op,entry,stored,step active path nextLive wire stored.session,good⟩
+
+/-- The admitted reply belongs to the exact outstanding monitor request.
+Even a stale or closing reply preserves discovery and the unique refresh
+protocol through all deferred batches. -/
+theorem monitor_link (active : Active s) (running : s.halted = false)
+    (session : s.session = some old) (valid : old.StartupConsistent root log)
+    {serial : Nat} (frame : Packet.read lim s.incoming = .ok (p,next)) (tag : p.kind = .reply)
+    (waiting : pending old.client.seq = some (serial,.randr .monitors))
+    (path : Read s t stopped) :
+    stopped = false ∧ t.halted = false ∧
+    ∃ d wire data stale, Received lim old.client.seq s.incoming next .monitors serial d ∧
+      d.response = .reply ⟨serial.toUInt16,.randr (.monitors data)⟩ ∧
+      old.monitorTicket? serial = some stale ∧ MonitorOutcome old wire serial data ∧
+      Stored s t wire next ∧ PacketReachable wire ∧ wire.StartupConsistent root log := by
+  rcases installation s old frame tag waiting with bad | ⟨d,wire,_,data,cert,reply,batch,_,packet,outcome⟩
+  · exact False.elim ((rejected_read session bad).2 t stopped path)
+  have good := (valid.monitor_reply batch reply).2
+  obtain ⟨stale,ticket⟩ := pending_ticket valid.1 waiting
+  obtain ⟨live,stored⟩ := live session packet good.1.2.1 path
+  have nextLive := stored.halted.trans running
+  exact ⟨live,nextLive,d,wire,data,stale,cert,reply,ticket,outcome,stored,
+    step active path nextLive wire stored.session,good⟩
+
+/-- A monitor notification reaches the real reader as a checked event,
+with no window input or frame notice. The stored session has exactly the
+refresh effect specified by the phase of the previous request. -/
+theorem refresh_link (active : Active s) (running : s.halted = false)
+    (session : s.session = some old) (valid : old.StartupConsistent root log)
+    {n : Nat} {k : Change}
+    (packet : s.receivePointed old s.incoming = .ok (.ready wire (.monitor n k) events next,answer))
+    (path : Read s t stopped) :
+    stopped = false ∧ t.halted = false ∧
+      Client.MonitorEvent old.client s.incoming next n k ∧ events = [] ∧ answer = none ∧
+      old.RefreshEffect wire ∧ Stored s t wire next ∧ PacketReachable wire ∧
+      wire.StartupConsistent root log := by
+  obtain ⟨event,empty,no,batch,effect⟩ := invalidation s old packet
+  have good := (valid.monitor_notification batch).2
+  obtain ⟨live,stored⟩ := live session packet good.1.2.1 path
+  have nextLive := stored.halted.trans running
+  exact ⟨live,nextLive,event,empty,no,effect,stored,step active path nextLive wire stored.session,good⟩
+
+/-- An error on a pending monitor request is fatal, including when the
+ticket was already superseded by a new notification. -/
+theorem monitor_error (active : Active s) (running : s.halted = false)
+    (session : s.session = some old) (valid : old.StartupConsistent root log)
+    {stale} (waiting : old.monitorTicket? d.state.acknowledged = some stale)
+    (read : old.client.seq.read lim s.incoming = .ok (d,next))
+    {err : ServerError} (failure : d.response = .error err) : ReadError s := by
+  rcases (active running old session).monitor_failure valid waiting read failure with
+    ⟨e,batch,pace⟩ | ⟨_,_,batch,pace,closed,_,_,_,_,_,_,tag⟩
+  · exact (rejected_read session ⟨e,batch,pace⟩).1
+  have clear : Pointer.refusal? (.response d) = none := by
+    simp [Pointer.refusal?,failure,tag,Pointer.Subject.ofTag_zero]
+  exact terminal_error session (reply_pointed batch pace clear) closed failure
 
 end Link
 end LeanGtk.X11.RandR

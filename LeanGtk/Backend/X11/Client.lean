@@ -2238,4 +2238,88 @@ theorem State.Opcodes.driveXdnd {μ : Type} {s t : State lim} {ctx : Xdnd.Contex
   repeat' split at ok <;> try contradiction
   all_goals cases ok <;> exact valid
 
+/-! ## Monitor packet metadata (review/PLAN.md §8a) -/
+
+theorem State.monitor_metadata {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq data} (ok : s.receive r = .ok (.ready t (.response d) next))
+    (reply : d.response = .reply ⟨seq,.randr (.monitors data)⟩) : t.monitors = s.monitors := by
+  obtain ⟨_,_,_,_,_,keep⟩ := received_monitors ok
+  simp only [Monitors.delivered,reply,bind,Except.bind,pure,Except.pure] at keep
+  split at keep <;> try contradiction
+  exact (Except.ok.inj keep).symm
+
+theorem State.monitor_fatal {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {err : ServerError} (typed : d.entry.reply = some (.randr .monitors)) (ok : s.receive r = .ok (.ready t (.response d) next))
+    (failure : d.response = .error err) (localOp : d.entry.subject = none)
+    (distinct : s.recoveryOpcode d.entry.opcode = false) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.closed = true ∧
+      s.unpaced d = false := by
+  obtain ⟨_,closed,same,_⟩ := State.received_monitors ok
+  simp only [failure,terminal] at closed
+  simp only [recoveryOpcode,Bool.or_eq_false_iff] at distinct
+  obtain ⟨⟨shm,xkb⟩,present⟩ := distinct
+  have peer : s.stranger? d = none := by simp [stranger?,failure,localOp]
+  cases watch : t.settings <;>
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,typed,bind,Except.bind,
+      pure,Except.pure,refused,closed,peer,unkeyed,failure,terminal,shm,xkb,Bool.and_false,Bool.not_true,
+      Bool.false_eq_true,↓reduceIte,unpaced,present]
+  all_goals exact ⟨_,rfl,rfl,trivial⟩
+
+private theorem State.raw_monitor_fields {s t : State lim} {n : Nat} {k : RandR.Change}
+    {r next : Reader} (raw : s.receive r = .ok (.ready t (.monitor n k) next)) :
+    t.choice = s.choice ∧ t.monitors = s.monitors ∧ t.seq = s.seq ∧ (s.WatchIdle → t.WatchIdle) := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at raw
+  split at raw <;> try contradiction
+  split at raw <;> try contradiction
+  split at raw
+  · cases raw
+  split at raw
+  · split at raw <;> try contradiction
+    split at raw <;> try contradiction
+    injection raw with ok
+    injection ok with state route cursor
+    subst t next
+    refine ⟨rfl,rfl,rfl,?_⟩
+    intro idle w hw
+    obtain ⟨a,present,rfl⟩ := Option.map_eq_some_iff.mp hw
+    have clean := idle a present
+    suffices ∀ e o, ((Option.map (fun n => a.observe n e) o).getD a).Unissued from this _ _
+    intro e o
+    cases o with
+    | none => exact clean
+    | some n => exact clean.observe n e
+  · repeat' split at raw <;> try contradiction
+    all_goals cases raw
+
+/-- Settings watches and recoverable protocol errors cannot manufacture
+a RandR event or close the connection on one. -/
+theorem State.keyed_monitor_fields {s t : State lim} {n : Nat} {k : RandR.Change}
+    {r next : Reader} (ok : s.receiveKeyed r = .ok (.ready t (.monitor n k) next)) :
+    t.choice = s.choice ∧ t.monitors = s.monitors ∧ t.seq = s.seq ∧ (s.WatchIdle → t.WatchIdle) := by
+  obtain ⟨_,_,peer,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  rcases h with ⟨rfl,rfl⟩ | ⟨_,_,_,_,_,_,_,bad,_⟩
+  · obtain ⟨_,_,shared,h⟩ := s.receivePeers_ok _ _ _ _ peer
+    rcases h with ⟨rfl,rfl,_⟩ | ⟨_,_,_,_,bad,_⟩
+    · obtain ⟨u,settings,same,h⟩ := s.receiveShared_ok _ _ _ _ shared
+      rcases h with eq | ⟨_,_,_,_,bad,_⟩
+      · rw [eq] at same
+        change t = u at same
+        subst t
+        simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at settings
+        split at settings <;> try contradiction
+        split at settings <;> try contradiction
+        case h_2 => cases settings; exact raw_monitor_fields (by assumption)
+        rename_i state msg rest raw
+        split at settings
+        · split at settings
+          · repeat' split at settings <;> try contradiction
+            all_goals cases settings
+          · cases settings
+            exact raw_monitor_fields (t := state) raw
+        · cases settings
+          exact raw_monitor_fields raw
+      · contradiction
+    · contradiction
+  · contradiction
+
 end LeanGtk.X11.Client
