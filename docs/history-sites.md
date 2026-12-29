@@ -453,3 +453,13 @@ The Wayland `Committed.advance` proof uses `Runtime.step_stream`. A scale
 change can reproject stream coordinates and shutdown resets the stream.
 Both transformations matter when linking a subsequent validator event to
 its input history.
+
+### Menu and Wayland delivery, wave 44
+
+`mac_menu_activation_history` locates the mint in a specific input budget.
+`mac_menu_admission` distinguishes activated handlers and mouse or key causes
+from other handlers and refusals. `mac_menu_delivery_history` checks late
+choices against the current enabled row and bounds retained older revisions.
+On Wayland, `Running.invoke` projects each public operation. `Budget.position`
+distinguishes duplicate events. These individual operations still need
+induction across a complete run.

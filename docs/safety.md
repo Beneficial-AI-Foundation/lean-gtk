@@ -380,6 +380,12 @@ the modeled operations. They do not certify native execution, completion
 or the time between the worker sample and the main-thread check.
 Ordinary clipboard reads are outside these activation guarantees.
 
+A macOS menu choice can mint when a mouse or key cause reaches an
+activated handler. The backend retains at most four prior menu revisions.
+For an older revision it must match the enabled row to its current group,
+key, title and shortcut hint. It dispatches the current handler. The shim
+remains responsible for reporting the physical cause accurately.
+
 The [resource inventory](resource-bounds.md) records which queues and traversals
 still require limits or preservation proofs for S-7.
 
