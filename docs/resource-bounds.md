@@ -227,11 +227,44 @@ they are exact. A turn counts the commands that it adds and decides, never the
 ones that wait. The check for activations looks at one number for each window.
 Expiry goes through the records of a window, as before.
 
-**Where it holds.** The X11 driver of all windows is the only host that calls
-`allow`. The single-window loops of Wayland, Win32 and AppKit keep the
-commands that do not fit in lists of their own, and `Embed` and `Headless` give
-them to their caller. They need the same check.
+**Where it holds.** In the drivers of all four systems. X11 asks
+`Windows.Machine.allow` for all windows of a session together, and the loops of
+one window ask `Runtime.allow` (7b.native). `Embed` and `Headless` still give the
+commands to their caller, who has to limit them.
+
+| | X11 | Wayland | Win32 | AppKit |
+|---|---|---|---|---|
+| Place of the check | `State.commit` of `Backend/X11/Multi` | `commit` of `Backend/Wayland/Backend` | `commit` of `Backend/Win/Backend` | `commit` of `Backend/Mac/Backend` |
+| Commands and their text | per session | per window, the only one | same | same |
+| Activations | per window | per window | same | same |
+| Not checked | the last output; all after the connection is lost | the last output; all after the connection is lost | the last output; all after the window is gone | same as Win32 |
+| Tasks, effects and empty replies | `Jobs.State.issue` | same code | same code | same code |
+| Late answers that wait | `LateQueue` | none, this loop has no late answers | `LateQueue`, same code | `LateQueue`, same code |
+| Queue of the bus service | `XHost.Batch` | no bus service | no bus service | no bus service |
+| Messages of clipboard reads and dialogs | not examined in 7b.native | at most 16 reads wait | `eventQueue`, checked before the read or dialog starts (new) | `eventQueue`, checked at every message |
+| Proved for every run of the loop | `window_backlog_bounded`, `activation_ledger_bounded`, `window_backlog_progress` | `native_backlog_bounded`, `native_activation_ledger_bounded`, `native_backlog_progress` | same as Wayland, and `win_messages_bounded` | same as Wayland |
+
+`native_turn_admission` and `native_turn_checked` say what the check allows and
+where it stands. The load of the commands that wait is kept beside them. Its type
+(`Runtime.Weight`) has only one value for each queue, so it cannot be wrong.
+
+**A quit behind a full queue.** `Cmd.quit` keeps its place in the order. Behind a
+command that waits it waits too, and it is not the last output yet. So it counts
+like any other command: if the queue is full already, the turn with the quit is over
+the limit and the run ends with the limit error, as on X11.
+
+**Win32, reads and dialogs.** Before 7b.native the messages for the program were a
+list without a limit. A read of the clipboard answers at once, so a program that
+asks for two reads at every text made that list longer for ever. One read at
+every text goes on without end and without growth.
 
 **Measured before the change** with `eventQueue` 2 and one job for each key press or release: after
 200 inputs 198 commands waited, and 100 activations were live at one reading of the clock. With
 100 effects after a late answer and the same limit, 98 empty replies were queued.
+
+The three loops of one window had the same growth before 7b.native, with one job for each key press.
+Win32 and AppKit with `eventQueue` 2: after 200 inputs (100 presses) 98 commands waited, and 100 activations
+were live at one reading of the clock. After 50 inputs it was 23 and 25. Wayland with `eventQueue` 12: after 200
+presses 188 commands waited and 200 activations were live, and after 50 presses 38 and 50.
+Effects do the same: with one effect with a late answer for each press and `eventQueue` 2, Win32 and AppKit
+asked the host for 2 of 100, and 98 commands waited.
