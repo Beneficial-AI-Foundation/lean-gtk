@@ -131,7 +131,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`, `codec_rounds_suffice`, `png_chunks_bounded`. The answer for each site is in [Compressed pictures](#compressed-pictures-7crecimage) |
 | 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`, `sound_packets_bounded`, `sound_value_rounds_suffice`, `sound_reply_rounds_suffice`, `voices_work_bounded`. The answer for each site is in [Sound](#sound-7crecaudio) |
 | 7c.rec.bus, `Backend/DBus/Wire/{Signature,Message,Value}` | Signature arrays/records each default to 32, depth 64 in `Ty.bounded`. Also count values, bytes, array elements and nested variants | `bus_signature_levels`, `bus_values_bounded`, `bus_message_bounded`. The work of a refused message is argued, not proved. The answer for each site is in [Messages of a bus](#messages-of-a-bus-7crecbus) |
-| 7c.rec.display, `Backend/X11/{Present,Sequence,Wire/Xauth,Wire/RandRReply,XSettings,XkbMap}`, `Backend/Wayland/{Wire,Seat,XkbKeymap}`, `Backend/{Win,Mac}/Event` | Remaining bytes/records, pending serials, split packets, map entries and text units. Consume, suspend once for more input or fail | Reader progress and consumption are separate from complexity. Pair §8 counted decoders with fragmentation, repeated scanning and accumulated prefix-copy costs |
+| 7c.rec.display, `Backend/X11/{Present,Sequence,Wire/Xauth,Wire/RandRReply,XSettings,XkbMap}`, `Backend/Wayland/{Wire,Seat,XkbKeymap}`, `Backend/{Win,Mac}/Event` | Remaining bytes/records, pending serials, split packets, map entries and text units. Consume, suspend once for more input or fail | `segment_plan_bounded`, `mac_wait_bounded`, `mac_areas_bounded`, `randr_reply_work`, `xsettings_work`, `wayland_keymap_work`, `wayland_tables_work`. The answer for each site is in [Displays](#displays-7crecdisplay). Open: repeated scanning and copying of a prefix when packets come in parts |
 
 ## Accounting and exit checks
 
@@ -757,3 +757,23 @@ overflowed a stack of 1 MiB.
 
 The cases "bus" of `core.stress` run 1 000 000 array elements, 500 000 dictionary entries and header fields,
 3 000 000 variants inside each other, which are refused at the 65th, and signatures of 255 open brackets.
+
+### Displays (7c.rec.display)
+
+| Site | Rounds | On more | Statement |
+|---|---|---|---|
+| `X11/Wire/RandRReply.records` | One for each monitor, without using stack. The names go into a balanced tree | Typed error of `Limits.children` | `randr_reply_work` |
+| `X11/XSettings.records` | One for each setting, at most `Limits.eventQueue` | Typed error before the first one | `xsettings_work` |
+| `X11/Shm.Pool.planAll` | One for each upload that got a segment, at most 3, and one more | The frame goes through PutImage | `segment_plan_bounded` |
+| `X11/Host`: `copies`, `commands` | One for each segment of a step, and one for each output, at most `Limits.eventQueue` | | `shared_memory_step`, `display_output_bounded` |
+| `X11/Host.farewell` | At most 4 tries | The rest is dropped | |
+| `Wayland/Registry`, `Wayland/XkbKeymap` (`keycode`, `keycodes`) | Levels of a balanced tree | | `wayland_tables_work`, `wayland_keymap_work` |
+| `Wayland/DataDevice.Request.encodeAll` | The requests of one step. The source fixes their number | | |
+| `Wayland/Seat.words`, all functions `…W`, `Backend.History.applied` | For statements only | | |
+| `Mac/Loop.readOn` | One for each record that waited, at most `Limits.eventQueue` | The rest stays for the next wait | `mac_wait_bounded` |
+| `Mac/Surfaces.upload` | At most 16 areas | One write covers all | `mac_areas_bounded` |
+| `Mac/Merge.Held.run`, `Win/Clipboard.lines` | The simple definitions. Compiled code runs loops | | `Held.run_eq_fast`, `bytes_fast` |
+| `Mac/Ax.prepare`, `Mac/Menu.Build.add` | A bucket of a hash table | | |
+
+The cases "display" of `core.stress` run the longest RandR reply with 699 049 monitors, 4096 settings, a full queue of
+moves on macOS and 3 000 000 lines of copied text.
