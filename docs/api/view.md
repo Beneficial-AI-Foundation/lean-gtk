@@ -27,7 +27,8 @@ Pure builder state. The array belongs to the current block and receives its sibl
 abbrev View (μ : Type) : Type := ViewM μ PUnit
 ```
 
-A block of views emitting messages of type `μ`.
+A block of views emitting messages of type `μ`. Write its loops with `for` or `ForEach`. In a block with tens
+of thousands of rounds, `foldlM`, `foldrM` and `Nat.forM` can overflow the stack.
 
 ### `Group`
 
