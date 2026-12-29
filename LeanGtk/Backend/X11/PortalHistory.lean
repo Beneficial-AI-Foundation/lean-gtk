@@ -443,30 +443,30 @@ variable {policy : Loop.Hooks (Model μ ε) σ μ ε}
 every retry includes the original issued callbacks. -/
 inductive PortalWrite (ρ : Type) (policy : Loop.Hooks (Model μ ε) σ μ ε)
     (address : Address) (complete : Completion → Option μ) (uid : UInt32)
-    (first current : Endpoint (Model μ ε) σ μ ε) (bytes : ByteArray) :
+    (first current created : Endpoint (Model μ ε) σ μ ε) (bytes : ByteArray) :
     List (Call σ μ ε) → Prop where
-  | start {wire : _}
+  | start {wire : _} (initial : created = first)
       (session : Session.start .default address uid = .ok (wire,bytes))
       (same : current.model = (Loop.portals σ μ ε address complete).config.initial) :
-      PortalWrite ρ policy address complete uid first current bytes []
+      PortalWrite ρ policy address complete uid first current created bytes []
   | installed {left old next x out r t i o : _} (host : Loop.State (Model μ ε) σ μ ε ρ)
       (before : Calls ρ policy first left old.pump) (link : host.service = some old)
       (hooks : old.hooks = policy) (work : host.Scheduled x out r t i)
       (live : (host.serviceStep i t).service = some next)
       (free : old.pump.write? = none) (ok : Pump.step old.pump i = .ok o)
-      (state : o.state = next.pump) (same : current.model = o.state.model)
+      (state : o.state = next.pump) (stored : created = o.state) (same : current.model = o.state.model)
       (source : PortalOutput address complete old.pump i o bytes) :
-      PortalWrite ρ policy address complete uid first current bytes (left ++ [i])
+      PortalWrite ρ policy address complete uid first current created bytes (left ++ [i])
 
 theorem FrameAt.portal (frame : FrameAt ρ policy (Loop.portals σ μ ε address complete).config
     uid first past current bytes offset pre post created) :
-    PortalWrite ρ policy address complete uid first current bytes pre := by
+    PortalWrite ρ policy address complete uid first current created bytes pre := by
   obtain ⟨_,formation,held⟩ := frame
   cases formation with
   | start launch session storage =>
-    exact .start session (held.preserves.1.trans (Pump.start_ok launch).2.1)
+    exact .start rfl session (held.preserves.1.trans (Pump.start_ok launch).2.1)
   | installed host before link hooks work live free ok state event source launch =>
-    exact .installed host before link hooks work live free ok state
+    exact .installed host before link hooks work live free ok state state.symm
       (held.preserves.1.trans (congrArg (·.model) state.symm))
       (source.portal (by rw [state]; exact held.initial_write))
 
@@ -487,7 +487,7 @@ theorem Evidence.portal_write
     bus.Writes currentBus.display currentBus.out r t bytes offset ∧
     ∃ pre post created, FrameAt ρ firstBus.hooks (Loop.portals σ μ ε address complete).config
       uid firstBus.pump past bus.pump bytes offset pre post created ∧
-      PortalWrite ρ firstBus.hooks address complete uid firstBus.pump bus.pump bytes pre := by
+      PortalWrite ρ firstBus.hooks address complete uid firstBus.pump bus.pump created bytes pre := by
   obtain ⟨writes,pre,post,created,frame⟩ := proof.write_frame link work
   exact ⟨writes,pre,post,created,frame,frame.portal⟩
 
