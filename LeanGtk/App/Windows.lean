@@ -6902,34 +6902,45 @@ theorem machine_carries {P : Commands.Receipt μ ε → Prop} (rules : Rules cfg
 
 /-! ## The activation ledgers -/
 
-/-- Nothing that authorizes a gesture is different: the counter of the tokens, the clock, the roster
-and the activation ledger of every window. -/
+/-- What a window routes with: the presented tree, the lifetimes, the gate of protected actions, the
+ledger, the grab and the pointer, and the clock and host settings beside them. Only the ticket of a
+field that waits for a paste is left out. -/
+def routed (w : WindowState μ lim) :=
+  ({w.host.route with pasting := none},w.host.clock,w.cfg.host)
+
+/-- Nothing that authorizes a gesture or routes an input is different: the counter of the tokens, the
+clock, the roster, the activation ledger of every window, and the rest of what it routes with. The
+ticket of a field that waits for a paste may change. -/
 structure Keeps (m n : Machine σ μ ε ρ lim) : Prop where
   serial : n.state.serial = m.state.serial
   clock : n.state.global.clock = m.state.global.clock
   roster : n.state.roster = m.state.roster
   ledgers : ∀ o : Owner, (n.state.windows[o]?).map (·.host.route.activation) =
     (m.state.windows[o]?).map (·.host.route.activation)
+  host : n.state.cfg.host = m.state.cfg.host
+  routes : ∀ o : Owner, (n.state.windows[o]?).map routed = (m.state.windows[o]?).map routed
 
 theorem Keeps.of_state (same : t.state = m.state) : Keeps m t :=
-  ⟨by rw [same],by rw [same],by rw [same],fun _ => by rw [same]⟩
+  ⟨by rw [same],by rw [same],by rw [same],fun _ => by rw [same],by rw [same],fun _ => by rw [same]⟩
 
 theorem Keeps.trans {u : Machine σ μ ε ρ lim} (a : Keeps m t) (b : Keeps t u) : Keeps m u :=
   ⟨b.serial.trans a.serial,b.clock.trans a.clock,b.roster.trans a.roster,
-    fun o => (b.ledgers o).trans (a.ledgers o)⟩
+    fun o => (b.ledgers o).trans (a.ledgers o),b.host.trans a.host,
+    fun o => (b.routes o).trans (a.routes o)⟩
 
 private theorem forget_keeps (m : Machine σ μ ε ρ lim) (c : Candidate) : Keeps m (forget m c) := by
   unfold forget
   repeat' split
   all_goals first | exact .of_state rfl | skip
   rename_i w found _
-  refine ⟨rfl,rfl,rfl,fun o => ?_⟩
-  simp only [Std.HashMap.getElem?_insert]
-  split
-  · rename_i same
-    rw [← eq_of_beq same,found]
-    rfl
-  · rfl
+  refine ⟨rfl,rfl,rfl,fun o => ?_,rfl,fun o => ?_⟩
+  all_goals
+    simp only [Std.HashMap.getElem?_insert]
+    split
+    · rename_i same
+      rw [← eq_of_beq same,found]
+      rfl
+    · rfl
 
 private theorem Session.drop_keeps (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
     Keeps s.machine (s.drop c).machine :=
@@ -7089,6 +7100,78 @@ theorem stageMachine_staged (cfg : Profile) (p : Program σ μ ε ρ) (m : Machi
     · repeat' split
       all_goals rfl
   · exact plain_staged ..
+
+private theorem drained_view (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) (incoming : Host.Output μ lim) :
+    ∃ v, (drainInput mode p m o e w incoming).1.state.windows = m.state.windows.insert o v ∧
+      routed v = ({incoming.state.route with pasting := none},incoming.state.clock,w.cfg.host) ∧
+      v.host.route.activation = incoming.state.route.activation ∧
+      (drainInput mode p m o e w incoming).1.state.serial = incoming.state.route.activation.issued := by
+  unfold drainInput absorb
+  refine ⟨_,rfl,?_,rfl,rfl⟩
+  simp only [routed,Prod.mk.injEq]
+  exact ⟨rfl,rfl,by rw [Runtime.update_host]; rfl⟩
+
+/-- The input of a scoped budget leaves what the class-only budget leaves, up to the paste that the
+host reserved or refused. So what is known of that budget holds here too. -/
+theorem stageMachine_keeps (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) :
+    Keeps (Restricted.stage (commands cfg) mode p m).1 (stageMachine cfg p m mode).1 := by
+  unfold stageMachine
+  split
+  · exact .of_state rfl
+  rename_i s found
+  obtain ⟨rfl,_⟩ := pack_unpack found
+  unfold stageInput
+  dsimp only
+  split
+  · rename_i o raw tail todo
+    split
+    · exact .of_state rfl
+    rename_i w found
+    split
+    · exact .of_state rfl
+    rename_i allowed
+    have none : deniedCut? (ρ := ρ) (commands cfg) (s.machine.single w) (.native raw) = none := by
+      simpa using allowed
+    have plain : (Restricted.stage (commands cfg) mode p s.machine).1 =
+        (drainInput mode p {s.machine with todo := tail} o (.native raw) w
+          (Runtime.receiveInput p (s.machine.single w) (.native raw))).1 := by
+      have same : cutInput (commands cfg) p (s.machine.single w) (.native raw) =
+          Runtime.receiveInput p (s.machine.single w) (.native raw) := by
+        unfold cutInput
+        rw [none]
+      unfold Restricted.stage
+      simp only [todo,found,same]
+    rw [plain]
+    -- The scoped route drains the same input, with fewer clipboard reads.
+    obtain ⟨input,eq,route,clock⟩ : ∃ input : Host.Output μ lim,
+        (Scoped.route s p mode {s.machine with todo := tail} o w raw).1.machine =
+          (drainInput mode p {s.machine with todo := tail} o (.native raw) w input).1 ∧
+        ({input.state.route with pasting := Option.none} : Route.State μ lim _) =
+          {(Runtime.receiveInput p (s.machine.single w) (.native raw)).state.route with pasting := Option.none} ∧
+        input.state.clock =
+          (Runtime.receiveInput p (s.machine.single w) (.native raw)).state.clock := by
+      unfold Scoped.route
+      refine ⟨_,rfl,?_,?_⟩ <;> dsimp only <;> split <;> rfl
+    obtain ⟨u,windows,view,ledger,serial⟩ := drained_view mode p {s.machine with todo := tail} o
+      (.native raw) w (Runtime.receiveInput p (s.machine.single w) (.native raw))
+    obtain ⟨v,windows',view',ledger',serial'⟩ := drained_view mode p {s.machine with todo := tail} o
+      (.native raw) w input
+    have act : input.state.route.activation =
+        (Runtime.receiveInput p (s.machine.single w) (.native raw)).state.route.activation := by
+      have h := congrArg Route.State.activation route
+      exact h
+    have here : v.host.route.activation = u.host.route.activation := by rw [ledger',ledger,act]
+    have all : routed v = routed u := by rw [view',view,route,clock]
+    simp only [eq]
+    refine ⟨by rw [serial',serial,act],rfl,rfl,fun q => ?_,rfl,fun q => ?_⟩
+    all_goals
+      rw [windows,windows',Std.HashMap.getElem?_insert,Std.HashMap.getElem?_insert]
+      split
+      · first | exact congrArg some here | exact congrArg some all
+      · rfl
+  · exact .of_state rfl
 
 /-- A budget is this first part, then the class-only commands and publication, then a last action
 that changes no ledger. -/

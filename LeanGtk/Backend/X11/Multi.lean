@@ -8070,6 +8070,40 @@ private theorem settled {failed} {o : Owner} (ok : s.settle wire m o failed = .o
     refine (commit_runtime rfl c).2 ?_
     cases failed <;> exact stays
 
+/-- A step that leaves a transfer in progress gave a command to the wire. The application kept
+everything that a gesture or a route depends on, and its slot or none. -/
+theorem submitted (g : Grant s t out) (fresh : s.awaiting = false) (began : t.awaiting = true) :
+    ∃ wire rt o r next w, s.session = some wire ∧ s.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+      Windows.Restricted.Scoped.Keeps rt next ∧ (next.clipboard = rt.clipboard ∨ next.clipboard = none) ∧
+      s.submit wire next o r = .ok w ∧ t.session = some w ∧ t.runtime = some next ∧
+      t.selectionTag = s.selectionTag := by
+  have over {wire : MultiSession.State lim} {m : Windows.Machine σ μ ε ρ lim} {o : Owner} {failed}
+      (ok : s.settle wire m o failed = .ok (t,out)) : False := by
+    simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i c
+    cases ok
+    rw [(commit_runtime rfl c).1] at began
+    contradiction
+  cases g with
+  | submit profile session runtime slot opened _ prepared passed call =>
+    rename_i held _ next _ _ _
+    have first := held.prepare_keeps (s.now-s.epoch)
+    rw [prepared] at first
+    have second := Session.handoff_keeps passed
+    have same := (Windows.Restricted.Scoped.pack_unpack opened).1
+    rw [same] at first
+    refine ⟨_,_,_,_,next.pack,_,session,runtime,slot,
+      (first.1.trans second.1).trans (.of_state rfl),?_,call,rfl,rfl,rfl⟩
+    rcases second.2 with eq | none
+    · rcases first.2 with eq' | none
+      · exact .inl (eq.trans eq')
+      · exact .inr (eq.trans none)
+    · exact .inr none
+  | stall _ _ _ _ _ no => rw [show s.submitted = true from began] at no; contradiction
+  | refuse _ _ _ _ _ _ _ done | lapse _ _ _ _ _ _ _ _ done | reject _ _ _ _ _ _ _ _ _ done => exact (over done).elim
+  | reply _ _ _ _ _ sent => rw [show s.submitted = false from fresh] at sent; contradiction
+
 /-- A step for a scoped transfer keeps the log exact and adds at most the transfer that it hands
 to the wire. -/
 theorem crossed (h : Tied k s log) (g : Grant s t out) :
@@ -8240,17 +8274,10 @@ private theorem launched {settings} (h : TiedIf q k s log) (work : s.work = .lau
   rw [show s.submitted = true from wait] at idle
   contradiction
 
-/-- Every branch of the scheduler keeps the log exact. Only the scoped branch can add to it, and
-there the slot, the grant and the wire move together. No other branch starts a transfer. -/
-theorem iterated (h : Tied k b.1 log) (ok : iteration b = .ok r) :
-    ∃ log', Tied k r.value.1 log' ∧
-      ((¬ b.1.granting ∧ log' = log ∧ (r.value.1.awaiting = true → b.1.awaiting = true)) ∨ Crossed k b.1 log r.value.1 log') := by
-  by_cases kind : b.1.granting
-  · obtain ⟨out,call,_⟩ := iteration_grant kind ok
-    obtain ⟨log',tied,moved⟩ := crossed h (State.grant_ok call)
-    exact ⟨log',tied,.inr moved⟩
-  suffices all : TiedIf (b.1.awaiting = true) k r.value.1 log from
-    ⟨log,all.tied,.inl ⟨kind,rfl,all.bindings.2⟩⟩
+/-- Every other branch of the scheduler keeps the log, and starts no transfer. -/
+theorem iterated_other (h : Tied k b.1 log) (kind : ¬ b.1.granting) (ok : iteration b = .ok r) :
+    Tied k r.value.1 log ∧ (r.value.1.awaiting = true → b.1.awaiting = true) := by
+  suffices all : TiedIf (b.1.awaiting = true) k r.value.1 log from ⟨all.tied,all.bindings.2⟩
   have whole := h
   replace h := h.since
   have other : ¬ b.1.handlingSlot := by
@@ -8885,6 +8912,18 @@ private theorem completed (h : Tied k b.1 log) (ok : completeBatch b = .ok (t,ou
   · refine (Still.tied (q := True) (relink _) ?_).tied
     exact ⟨⟨h.bindings,fun _ => trivial⟩,h.before,h.tracks⟩
 
+/-- Every branch of the scheduler keeps the log exact. Only the scoped branch can add to it, and
+there the slot, the grant and the wire move together. No other branch starts a transfer. -/
+theorem iterated (h : Tied k b.1 log) (ok : iteration b = .ok r) :
+    ∃ log', Tied k r.value.1 log' ∧
+      ((¬ b.1.granting ∧ log' = log ∧ (r.value.1.awaiting = true → b.1.awaiting = true)) ∨ Crossed k b.1 log r.value.1 log') := by
+  by_cases kind : b.1.granting
+  · obtain ⟨out,call,_⟩ := iteration_grant kind ok
+    obtain ⟨log',tied,moved⟩ := crossed h (State.grant_ok call)
+    exact ⟨log',tied,.inr moved⟩
+  · obtain ⟨tied,still⟩ := iterated_other h kind ok
+    exact ⟨log,tied,.inl ⟨kind,rfl,still⟩⟩
+
 /-- One iteration only appends to the log. -/
 theorem grows (h : Tied k b.1 log) (ok : iteration b = .ok r) :
     ∃ log', Tied k r.value.1 log' ∧ log <+: log' := by
@@ -9041,14 +9080,17 @@ private theorem observe (bound : Bound k s) (h : Ran k m entries) (e : Windows.I
     Bound k (s.observe m e).1 ∧ Ran k (s.observe m e).2 entries := by
   cases e <;> first | exact ⟨bound,h⟩ | exact timed bound h _
 
-private theorem started (h : Ran k m entries) (x : Taken μ ρ) : Ran k (x.start m) entries := by
+private theorem started (h : Ran k m entries) (x : Taken μ ρ) :
+    ∃ more, Ran k (x.start m) (entries ++ more) ∧ budgetEvents more = [] := by
+  have same : ∃ more, Ran k m (entries ++ more) ∧ budgetEvents more = [] :=
+    ⟨[],by rw [List.append_nil]; exact h,rfl⟩
   unfold Taken.start
   repeat' split
-  · exact h
+  · exact same
   · rename_i o _ _
-    obtain ⟨serial,clock,roster,ledgers⟩ := (Windows.History.Between.interrupt (m := m) o).keeps
-    exact h.host ⟨serial,clock,roster,ledgers⟩ (.inl rfl)
-  · exact h
+    obtain ⟨rc,run⟩ := h
+    exact ⟨_,⟨rc,run.interrupt (.interrupt o)⟩,rfl⟩
+  · exact same
 
 private theorem ordinary (h : Kept k s entries) (now : s.runtime = some m)
     (ok : s.ordinary m = .ok (t,out)) : Grew k t entries out.events := by
@@ -9057,8 +9099,11 @@ private theorem ordinary (h : Kept k s entries) (now : s.runtime = some m)
   rename_i x _
   split at ok
   · cases ok; exact Kept.grew ⟨h.bindings,h.before,h.ran⟩
-  obtain ⟨bound,ran⟩ := observe (s := {s with inputs := x.rest}) h.bindings (started (h.ran m now) x) x.input
-  exact deliver bound ran ok
+  obtain ⟨first,ran,quiet⟩ := started (h.ran m now) x
+  obtain ⟨bound,ran⟩ := observe (s := {s with inputs := x.rest}) h.bindings ran x.input
+  obtain ⟨more,kept,events⟩ := deliver bound ran ok
+  exact ⟨first ++ more,by rw [← List.append_assoc]; exact kept,by
+    rw [Windows.Restricted.Scoped.budgetEvents_append,quiet,events]; rfl⟩
 
 private theorem run (h : Kept k s entries) (ok : s.run = .ok (t,out)) : Grew k t entries out.events := by
   unfold State.run at ok

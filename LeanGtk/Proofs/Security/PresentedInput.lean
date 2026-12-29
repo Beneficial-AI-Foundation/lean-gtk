@@ -423,4 +423,121 @@ theorem secure_press_exact : Spec.secure_press_exact := by
   · intro h
     exact ite_eq_left h
 
+section Scoped
+open Windows.Restricted
+
+/-- By `stageMachine_keeps`. -/
+theorem scoped_input_routes : Spec.scoped_input_routes :=
+  fun profile p mode m o => (Scoped.stageMachine_keeps profile p m mode).routes o
+
+/-- What the history of a scoped application says about one stored window. -/
+private theorem scoped_window {σ μ ε ρ : Type} {lim : Limits} {profile : Profile}
+    {config : Scoped.Config μ} {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim}
+    {mode : Runtime.Mode μ} {m : Windows.Machine σ μ ε ρ lim}
+    {entries : List (Windows.History.Entry σ μ ε ρ lim)}
+    (run : Scoped.Trail profile p cfg config mode m entries) {o : WindowRoster.Owner}
+    {w : Windows.WindowState μ lim} (stored : m.state.windows[o]? = some w) :
+    ∃ watch all, Scoped.Trail.Watched profile mode p cfg o entries watch ∧
+      Scoped.Trail.Trace profile mode p cfg o entries all ∧ watch.Holds cfg.host w ∧ Holding all w := by
+  obtain ⟨watch,all,watched,trace,holds,held⟩ := run.seen o
+  have holds := holds.2
+  unfold Windows.History.Handled at held
+  rw [stored] at holds held
+  exact ⟨watch,all,watched,trace,holds,held⟩
+
+/-- `hit_geometry` and `hit_topmost` on the replayed tree. -/
+theorem scoped_last_publication : Spec.scoped_last_publication := by
+  intro σ μ ε ρ lim profile config p cfg mode m entries run o w stored
+  obtain ⟨watch,_,watched,_,holds,_⟩ := scoped_window run stored
+  exact ⟨watch.screen,watched.last.1,holds.1,fresh_hit (holds.1.keep (Route.State.arm_shows _ _).1)⟩
+
+/-- The replay keeps the place of its last view. -/
+theorem scoped_publication_witness : Spec.scoped_publication_witness := by
+  intro σ μ ε ρ lim profile p cfg mode o entries screen last
+  refine ⟨fun _ other => other.unique last,?_⟩
+  intro v shown
+  obtain ⟨pre,e,post,before,rfl,prior,did,session,later⟩ := last.last shown
+  unfold Scoped.Trail.Did at did
+  generalize offer : (e.source? p cfg true).bind _ = machine at did
+  cases did with
+  | turned did =>
+    obtain ⟨x,slot,_,made⟩ := did.picture
+    exact ⟨pre,e,post,before,_,rfl,prior,session,later,offer,x,slot,made,made.scale,made.constraints⟩
+
+/-- By `Trail.seen`, and `replay_run` for the form without resets. -/
+theorem scoped_gate_from_presentations : Spec.scoped_gate_from_presentations := by
+  intro σ μ ε ρ lim profile config p cfg mode m entries run o w stored
+  obtain ⟨watch,_,replay,_,holds,_⟩ := scoped_window run stored
+  have gate : w.host.route.gate = _ := congrArg Prod.fst holds.2.1
+  exact ⟨watch,replay,fun _ other => other.unique replay,gate,gate.trans (SecureAction.replay_run _),
+    congrArg Prod.snd holds.2.1,replay.last⟩
+
+/-- The budget routes the press in a runtime that the expected samples describe. -/
+theorem scoped_secure_press_reachable : Spec.scoped_secure_press_reachable := by
+  intro σ μ ε ρ lim profile config p cfg mode m entries run t source o w v q b token turn down free
+    after began secure
+  obtain ⟨watch,_,replay,_,monitored,_⟩ := run.seen o
+  have monitored : Windows.History.Monitored cfg.host t o watch := by
+    rcases source with rfl | ⟨i,errors,ok⟩
+    · exact monitored
+    · exact Windows.History.accept_monitored ok monitored
+  have stored : t.state.windows[o]? = some w := by
+    obtain ⟨⟨_,_⟩,_,eq⟩ := Option.bind_eq_some_iff.mp turn
+    obtain ⟨_,stored,eq⟩ := Option.map_eq_some_iff.mp eq
+    cases eq
+    exact stored
+  have holds := monitored.2
+  rw [stored] at holds
+  obtain ⟨τ,p',s',route,grab,clock,keep⟩ := Scoped.stageMachine_pointer profile p t mode turn after
+  rw [route] at began
+  obtain ⟨place,clamped,rest⟩ := rested p' (keep _ _ holds) down (grab.trans free) began secure
+  rw [clock] at rest
+  exact ⟨watch,place,replay,clamped,rest,replay.last.2⟩
+
+/-- `Grab.Paired.pressed` finds the press in the trace, `Trail.press` its entry, and `rested_down` reads
+the rest from the expected samples before that entry. -/
+theorem scoped_secure_release_reachable : Spec.scoped_secure_release_reachable := by
+  intro σ μ ε ρ lim profile config p cfg mode m entries run o all trace left d right b cut last owner
+    secure
+  obtain ⟨_,all',_,trace',_,holds⟩ := run.seen o
+  cases trace'.unique trace
+  obtain ⟨c,paired⟩ : ∃ c, Grab.Paired none all c := by
+    unfold Windows.History.Handled at holds
+    split at holds
+    · exact ⟨_,holds.2⟩
+    · exact ⟨_,holds⟩
+  rw [cut] at paired
+  obtain ⟨before,r,place,mid,rfl,own,_,only⟩ := paired.pressed last
+  refine ⟨before,r,place,mid,rfl,own,only,?_⟩
+  obtain ⟨pre,e,post,watch,t,i,w,split,watched,part,source,turn,known,mem⟩ :=
+    run.press trace (d := ⟨r,.down b place⟩) (left := before) (right := mid ++ d :: right)
+      (by rw [cut]; simp) rfl
+  obtain ⟨press,rfl,down,clamped,rest⟩ := rested_down known mem (own ▸ secure)
+  rw [own] at rest
+  exact ⟨pre,e,post,watch,t,press,w,split,part,source,turn,down,clamped,watched,rest,
+    watched.last.2⟩
+
+/-- `ScopedTrail.turns` and `ScopedTrail.before` carry the history through the connection. -/
+theorem scoped_presented_x11 : Spec.scoped_presented_x11 := by
+  intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s ok run known
+  have told {m : Windows.Machine σ μ ε ρ lim} {t : X11.Multi.State σ μ ε ρ lim} {entries events}
+      (kept : X11.Multi.ScopedTrail.Kept k t entries)
+      (reported : Scoped.budgetEvents entries = events) (runtime : t.runtime = some m) :
+      known m events := by
+    obtain ⟨settings,trail⟩ := kept.ran m runtime
+    refine ⟨settings,entries,trail,reported,fun o w stored => ?_⟩
+    obtain ⟨watch,all,watched,trace,holds,held⟩ := scoped_window trail stored
+    exact ⟨watch,all,watched,holds,watched.last.1,trace,held⟩
+  constructor
+  · intro m runtime
+    obtain ⟨start,_,_,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+    obtain ⟨entries,kept,events⟩ := X11.Multi.ScopedTrail.turns start (entries := [])
+      ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩ run
+    exact told kept events.symm runtime
+  · intro i b at_ m runtime
+    obtain ⟨_,entries,kept,events⟩ := X11.Multi.ScopedTrail.reached ok run at_
+    exact told kept events runtime
+
+end Scoped
+
 end LeanGtk.Proofs
