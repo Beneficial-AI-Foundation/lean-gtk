@@ -306,4 +306,58 @@ theorem clipboard_handoff_prefix : Spec.clipboard_handoff_prefix := by
         (X11.Multi.SlotTransfer.submit_iff.mp call).2⟩
     exact .inl ⟨next,_,rfl,iteration,⟨kind,waiting⟩,session,hit.privileged run ask⟩
 
+/-- C-1. Take the actual next result and recover the validator batch before
+applying the constructive issuance direction. -/
+theorem single_token_history : Spec.single_token_history := by
+  intro σ μ ε ρ lim p cfg mode model initial s out entries run
+  refine ⟨run.accepts_iff_validated,?_⟩
+  intro idle raw before after event position genuine
+  have events := (Runtime.History.step_actions mode p s (.native raw) out.retryCommands).2.1
+  exact run.native idle raw rfl (events.trans position) genuine
+
+/-- C-0, C-1. Pair the live prefix witness with the command position in
+the entire run, preserving even the unconsumed retry suffix. -/
+theorem single_receipt_history : Spec.single_receipt_history := by
+  intro σ μ ε ρ lim p cfg mode model initial s out entries run
+  refine ⟨run.ordered,?_⟩
+  intro pre post entry before after r token op place position request
+  obtain ⟨command,checked,origin,live,mint⟩ :=
+    run.receipt_history place (r := r) (by rw [position]; simp) request
+  exact ⟨command,checked,origin,run.receipt_position place position request,live,mint⟩
+
+/-- C-0, C-1. Recover the exact operation through the embedded projection
+and retain the successful native extension of the call sequence. -/
+theorem embedded_handoff_history : Spec.embedded_handoff_history := by
+  intro σ μ ε ρ lim p cfg model initial s
+  constructor
+  · intro front rest input b left right token op calls position
+    exact Embed.embed_handoff calls position
+  · intro log raw before after event calls idle position genuine
+    exact Embed.native_accepted calls idle position genuine
+
+/-- C-0, C-1. Invert the single-window X11 report position for both the
+privileged record and gesture cases, including internal budget steps. -/
+theorem single_x11_handoff_history : Spec.single_x11_handoff_history := by
+  intro σ μ ε ρ lim p cfg mode s front rest report calls
+  constructor
+  · intro before after r token op position request
+    exact X11.Backend.single_x11_handoff calls position request
+  · intro before after event position genuine
+    exact X11.Backend.single_x11_native calls position genuine
+
+/-- C-1. Both key samples pass the validator. The repeat contributes no
+mint regardless of whether the step publishes a new frame. -/
+theorem single_key_witness : Spec.single_key_witness := by
+  intro σ μ ε ρ lim p cfg mode model initial s out entries run idle press held first again history
+  obtain ⟨started,live⟩ := (single_token_history p cfg mode model initial s out entries run).2
+    idle press [] [] ⟨press,false⟩ rfl rfl
+  have key := Runtime.History.step_actions mode p s (.native press) out.retryCommands
+  have repeatKey := Runtime.History.step_actions mode p s (.native held) out.retryCommands
+  refine ⟨started,key.2.1,live,run.step (.inl idle) rfl,repeatKey.2.1,?_⟩
+  have unchanged (published : Bool) :
+      ((Runtime.History.stepActions s (.native held : HostInput μ ρ) published).foldl
+        (Activation.Trace.advance lim) s.host.route.activation).issued =
+          s.host.route.activation.issued := by cases published <;> rfl
+  exact (congrArg Activation.State.issued repeatKey.2.2).trans (unchanged _)
+
 end LeanGtk.Proofs
