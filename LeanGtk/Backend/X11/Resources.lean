@@ -606,4 +606,26 @@ theorem issue_owner {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.Stat
   rw [filled] at encoded
   exact encoded
 
+/-- New identifiers do not make a request for a selection. So the packet is one whole request, and it
+is SetSelectionOwner only if that was asked for. -/
+theorem issue_plain {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps op auth tag = .ok (some out))
+    (other : op.claims = false) : Sequence.Plain out.sent.bytes := by
+  have valid := issue_ok _ _ _ _ _ _ _ _ ok
+  refine Sequence.State.issue_plain valid.1 ?_
+  by_cases sync : out.sent.entry.sync = true
+  · have rest := valid.2.2.2
+    rw [ite_eq_left sync] at rest
+    rw [rest.2.2]; rfl
+  have f := issue_filled ok (by simpa using sync)
+  unfold fill at f
+  split at f
+  case h_10 => rw [← Except.ok.inj f]; exact other
+  all_goals
+    simp only [bind,Except.bind,pure,Except.pure] at f
+    split at f <;> try contradiction
+    rw [← Except.ok.inj f]
+    rfl
+
 end LeanGtk.X11.Resources

@@ -1461,6 +1461,8 @@ C-0, C-1. On every X11 connection from its real start, with or without an input 
 service or a restricted profile, and after any number of returning turns of the host: a batch that
 sets the owner of the clipboard ends with that one request.
 
+* Before the request the writer without a check gets a copy of bytes that end where the request
+  begins, or earlier. So it cannot send a byte of the request, whatever it does and reports.
 * A write that reports a count either stops before the request or comes from the guarded writer.
 * At the first byte every report, also one of zero bytes, has its own sample of the clock. At this
   sample the window that asked is live, a validated gesture of the same window is within its
@@ -1488,6 +1490,12 @@ def x11_claim_write_history : Prop :=
       (∃ caps window selection time,
         (X11.Wire.WindowRequest.setSelectionOwner window selection time).encode .default caps =
           .ok (current.packet f)) ∧
+      (current.loop.off < f.offset → ∀ {m : Type → Type} [Monad m] {φ τ : Type},
+        ∃ stop, current.loop.off < stop ∧ stop ≤ f.offset ∧
+        ∀ (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ)),
+          displayCall ops socket memory current.out current.loop.off =
+            offered ops socket memory (current.out.display.extract current.loop.off stop) 0
+              (current.out.piece current.loop.off).2) ∧
       (∀ n, current.loop.off < current.out.display.size → current.Wrote n →
         current.loop.off < f.offset ∧ current.loop.off + n ≤ f.offset ∨
         f.offset ≤ current.loop.off ∧ ∃ r : Report, r.count = n) ∧
@@ -1605,6 +1613,8 @@ C-0, C-1. What `x11_claim_write_history` says for the other launches also holds 
 starts with a clipboard scope, the default of a restricted application. A batch that sets the owner
 of the clipboard ends with that one request.
 
+* Before the request the writer without a check gets a copy of bytes that end where the request
+  begins, or earlier. So it cannot send a byte of the request, whatever it does and reports.
 * A write that reports a count either stops before the request or comes from the guarded writer.
 * At the first byte every report, also one of zero bytes, has its own sample of the clock. In the
   history of the application, from its real start, one budget had a native event for the window that
@@ -1633,6 +1643,12 @@ def scoped_claim_write_history : Prop :=
       (∃ caps window selection time,
         (X11.Wire.WindowRequest.setSelectionOwner window selection time).encode .default caps =
           .ok (current.packet f)) ∧
+      (current.loop.off < f.offset → ∀ {m : Type → Type} [Monad m] {φ τ : Type},
+        ∃ stop, current.loop.off < stop ∧ stop ≤ f.offset ∧
+        ∀ (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ)),
+          displayCall ops socket memory current.out current.loop.off =
+            offered ops socket memory (current.out.display.extract current.loop.off stop) 0
+              (current.out.piece current.loop.off).2) ∧
       (∀ n, current.loop.off < current.out.display.size → current.Wrote n →
         current.loop.off < f.offset ∧ current.loop.off + n ≤ f.offset ∨
         f.offset ≤ current.loop.off ∧ ∃ r : Report, r.count = n) ∧
@@ -1649,6 +1665,36 @@ def scoped_claim_write_history : Prop :=
           rt.state.windows[o]? = some w ∧
           (w.host.route.activation.tick .default
             (max current.display.now sample - current.display.epoch)).accepts .default token = true
+
+/-- PRIMARY SPEC
+C-0. On X11 no request for a selection leaves the backend without its mark, on every launch: with or
+without an input method, a desktop service, a restricted profile or a clipboard scope. The first
+output is the setup of the connection, which holds no request. Every later batch is a sequence of
+whole requests, as the server reads them by their length fields. If it has a mark, that is so up to
+the marked frame. None of these requests has the number of SetSelectionOwner. In a batch without a
+mark that is the whole batch, also after a denied request was replaced.
+
+So the checks of `x11_claim_write_history` and `scoped_claim_write_history` cover every request that
+could take the clipboard. It is about the bytes that the host gets to send, not about the server. -/
+def x11_claims_marked : Prop :=
+  (∀ {β σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ .default) name data now profile ime s out
+      (requested available paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop
+      (current : Batch β σ μ ε ρ),
+    X11.Multi.Opened p cfg name data mode now profile ime s out →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share (if profile.isSome then false
+      else requested && available)).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current → out.claim = none ∧ (current.out = out ∨
+      X11.Sequence.Unclaiming (current.out.display.extract 0
+        (current.out.claim.elim current.out.display.size (·.offset))))) ∧
+  ∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (current : Batch β σ μ ε ρ),
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (s,out) →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share shared).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current → out.claim = none ∧ (current.out = out ∨
+      X11.Sequence.Unclaiming (current.out.display.extract 0
+        (current.out.claim.elim current.out.display.size (·.offset))))
 
 end ScopedHistory
 

@@ -968,7 +968,8 @@ theorem x11_claim_write_history : Spec.x11_claim_write_history := by
   have start := opened.host requested available paced latched
   have all := path.tracked start (opened.unclaimed _ paced latched)
   have claimed := all.claim f mark
-  refine ⟨claimed.inside,claimed.request,?_,?_,?_,claimed.permit_iff⟩
+  refine ⟨claimed.inside,claimed.request,fun outside _ _ _ _ => ?_,?_,?_,?_,claimed.permit_iff⟩
+  · exact Batch.displayCall_before mark outside (Nat.lt_trans outside claimed.inside)
   · intro n inside wrote
     exact (wrote.guarded mark inside).imp_left And.symm
   · intro first r
@@ -1036,7 +1037,8 @@ theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
   have all := path.scoped_tracked start quiet wire
   refine ⟨log,tied,fun f mark => ?_⟩
   have claimed := all.claim f mark
-  refine ⟨claimed.inside,claimed.request,?_,?_,?_,claimed.permit_iff⟩
+  refine ⟨claimed.inside,claimed.request,fun outside _ _ _ _ => ?_,?_,?_,?_,claimed.permit_iff⟩
+  · exact Batch.displayCall_before mark outside (Nat.lt_trans outside claimed.inside)
   · intro n inside wrote
     exact (wrote.guarded mark inside).imp_left And.symm
   · intro first r
@@ -1046,6 +1048,19 @@ theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
     obtain ⟨first,same,t,n,some,permitted,le⟩ := all.started f mark began
     exact ⟨first,same,t,n,some,le,permitted,
       same.reached.traced start empty reports (by rw [same.display]; exact tied) permitted⟩
+
+/-- C-0. Follow the batches through the returning turns: each producer of the backend issues typed
+requests, and the only one that can take a selection ends the batch at its mark. -/
+theorem x11_claims_marked : Spec.x11_claims_marked := by
+  constructor
+  · intro β σ μ ε ρ p mode cfg name data now profile ime s out requested available paced latched loop
+      stop current opened initial path
+    have start := opened.host requested available paced latched
+    have quiet := opened.unclaimed (if profile.isSome then false else requested && available) paced latched
+    exact ⟨quiet.claim,path.only_claim (Batch.Reached.tracked .start start quiet) quiet.claim⟩
+  · intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path
+    obtain ⟨start,quiet,wire,_,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+    exact ⟨quiet.claim,path.only_claim (Batch.Reached.scoped_tracked .start start quiet wire) quiet.claim⟩
 
 end ScopedHistory
 

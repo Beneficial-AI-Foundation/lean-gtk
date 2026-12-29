@@ -204,4 +204,36 @@ theorem Reached.names {profile : Option Windows.Restricted.Profile} {p : Program
   cases same
   exact ⟨token,text,bytes,origin⟩
 
+/-! ## The bytes before a claim, and requests without a mark -/
+
+/-- Before a claim the writer without a check gets a copy of bytes that end at the first byte of the
+claim, or earlier. Whatever it does with them and whatever it counts, the claim is not among them. -/
+theorem displayCall_before {m : Type → Type} [Monad m] {φ τ : Type} {f : ClaimFrame}
+    {out : X11.Multi.Output μ ε} {off : Nat} (mark : out.claim = some f) (outside : off < f.offset)
+    (inside : off < out.display.size) : ∃ stop, off < stop ∧ stop ≤ f.offset ∧
+      ∀ (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ)),
+        displayCall ops socket memory out off =
+          offered ops socket memory (out.display.extract off stop) 0 (out.piece off).2 := by
+  obtain ⟨stop,more,le,same⟩ := X11.Multi.Output.offer_before mark outside inside
+  exact ⟨stop,more,le,fun _ _ _ => by simp only [displayCall,same]⟩
+
+/-- Every batch after the setup asks for a selection at its mark or nowhere. -/
+theorem Reached.only_claim (path : Reached stop initial b) (base : Tracked stop initial initial)
+    (quiet : initial.out.claim = none) : b.out = initial.out ∨ b.out.OnlyClaim := by
+  induction path with
+  | start => exact .inl rfl
+  | @more b next path edge ih =>
+    have h := path.tracked_from base
+    cases edge with
+    | @withdraw f sample mark inside start denied =>
+      rcases ih with same | only
+      · rw [same,quiet] at mark; contradiction
+      · exact .inr ((h.claim f mark).withdrawn_only mark only).2
+    | @short n time sent keep ready wrote write exchange =>
+      rw [((retry write).2.2 ready).2.1]
+      exact ih
+    | step wrote write stable exchange go =>
+      obtain ⟨_,_,_,_,step⟩ := advanced write go
+      exact .inr (X11.Multi.ClaimSlot.step_only h.keep h.slot step)
+
 end LeanGtk.Driver.XHost.Batch

@@ -9337,4 +9337,168 @@ theorem stepped {i : Input μ ρ} {out : Output μ ε} {log : ScopedSlot.Log}
 
 end ScopedTrail
 
+/-! ## What the host offers, and what a batch asks for (review/PLAN.md §3c) -/
+
+/-- What a writer without a check gets from `offset` on: some bytes, and where to start in them. A
+batch without a handover and without a claim is given whole, so that nothing is copied. Otherwise
+the bytes are a copy of the next piece only, and the writer cannot see what follows it. -/
+def Output.offer (o : Output μ ε) (offset : Nat) : ByteArray × Nat :=
+  if o.attach.isEmpty && o.claim.isNone then (o.display,offset)
+  else (o.display.extract offset (o.piece offset).1,0)
+
+/-- Before a claim the piece ends at the first byte of the claim, or earlier. -/
+theorem Output.piece_before {o : Output μ ε} {f : ClaimFrame} {offset : Nat}
+    (mark : o.claim = some f) (outside : offset < f.offset) : (o.piece offset).1 ≤ f.offset := by
+  simp only [Output.piece,mark,outside,↓reduceIte]
+  exact Nat.min_le_right _ _
+
+/-- A piece is never empty. -/
+theorem Output.piece_after {o : Output μ ε} {f : ClaimFrame} {offset : Nat}
+    (mark : o.claim = some f) (outside : offset < f.offset) (inside : offset < o.display.size) :
+    offset < (o.piece offset).1 := by
+  simp only [Output.piece,mark,outside,↓reduceIte]
+  refine Nat.lt_min.mpr ⟨?_,outside⟩
+  cases found : o.attach.find? (·.offset > offset) with
+  | none => exact inside
+  | some a => simpa using List.find?_some found
+
+/-- Before a claim the writer gets a copy of bytes before the claim, and nothing of the claim. -/
+theorem Output.offer_before {o : Output μ ε} {f : ClaimFrame} {offset : Nat}
+    (mark : o.claim = some f) (outside : offset < f.offset) (inside : offset < o.display.size) :
+    ∃ stop, offset < stop ∧ stop ≤ f.offset ∧ o.offer offset = (o.display.extract offset stop,0) :=
+  ⟨_,piece_after mark outside inside,piece_before mark outside,by simp [offer,mark]⟩
+
+/-- Outside the marked frame the batch is whole requests, and none of them is SetSelectionOwner. In a
+batch without a mark that is the whole batch. -/
+def Output.OnlyClaim (o : Output μ ε) : Prop :=
+  Sequence.Unclaiming (o.display.extract 0 (o.claim.elim o.display.size (·.offset)))
+
+namespace ClaimSlot
+
+variable {s t : State σ μ ε ρ lim} {out : Output μ ε} {b : Batch σ μ ε ρ lim}
+  {r : ForInStep (Batch σ μ ε ρ lim)} {f : ClaimFrame}
+
+private theorem cursor_unclaiming {p : Pointer.State} {c : Client.State lim} {ending live}
+    {w : Pointer.Write lim} (ok : p.poll c ending live = .ok (some w)) :
+    Sequence.Unclaiming w.bytes := by
+  have other (r : Pointer.Request) : r.operation.claims = false := by cases r <;> rfl
+  unfold Pointer.State.poll at ok
+  repeat' split at ok
+  all_goals first
+    | (cases ok; done)
+    | (cases ok; exact .none)
+    | (cases ok; exact (Client.State.issue_plain (by assumption) (other _)).alone)
+
+/-- The branches of the loop that write to the display. -/
+private def Writes (s : State σ μ ε ρ lim) : Prop :=
+  s.work = .settingsWrite ∨ s.work = .attach ∨ s.work = .dropWrite ∨ s.work = .selectionWrite ∨
+    s.work = .write ∨ s.work = .cursorWrite
+
+private theorem iteration_same (none_ : ¬ Writes b.1) (ok : iteration b = .ok r) :
+    r.value.2.1 = b.2.1 := by
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals first
+    | (refine absurd ?_ none_; unfold Writes; simp_all; done)
+    | (repeat' split at ok <;> try contradiction
+       all_goals cases ok; rfl)
+
+/-- What one step of the loop adds to a batch is not SetSelectionOwner, unless it is the write of a
+claim. -/
+private theorem iteration_bytes (plain : ¬ Claiming b) (front : Sequence.Unclaiming b.2.1)
+    (ok : iteration b = .ok r) : Sequence.Unclaiming r.value.2.1 := by
+  by_cases writes : Writes b.1
+  case neg => rw [iteration_same writes ok]; exact front
+  have start := ok
+  rcases writes with work | work | work | work | work | work
+  all_goals
+    simp only [iteration,work,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals dsimp only [ForInStep.value]
+  all_goals first
+    | with_reducible exact front
+    | with_reducible exact MultiSession.State.pollSettings_unclaiming (by assumption)
+    | with_reducible exact MultiSession.State.attach_unclaiming _ _
+    | with_reducible exact front.more (MultiSession.State.pollXdnd_plain (by assumption))
+    | with_reducible exact front.more (MultiSession.State.poll_plain (by assumption))
+    | with_reducible exact front.append (cursor_unclaiming (by assumption))
+    | (refine front.more (MultiSession.SelectionWrite.plain _ ?_)
+       exact Bool.eq_false_iff.mpr (by assumption))
+    | (exfalso; exact plain ⟨_,_,by assumption,by assumption,by assumption,
+        Nat.not_lt.mp (by assumption),by assumption⟩)
+
+private theorem looped_bytes (xs : List Nat) (keep : Retaining b.1) (h : Slotted b.1)
+    (front : Sequence.Unclaiming b.2.1) {last : Batch σ μ ε ρ lim}
+    (ok : forIn xs b (fun _ => iteration) = .ok last) :
+    last.1.claimFrame = none ∧ Sequence.Unclaiming last.2.1 ∨
+      ∃ f, last.1.claimFrame = some f ∧ Sequence.Unclaiming (last.2.1.extract 0 f.offset) := by
+  induction xs generalizing b with
+  | nil =>
+    simp only [List.forIn_nil,pure,Except.pure] at ok
+    cases ok
+    exact .inl ⟨h.clear,front⟩
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i r e
+    obtain ⟨good,mark⟩ := iterated keep h e
+    by_cases claiming : Claiming b
+    · obtain ⟨_,write,work,session,poll,fits,sets⟩ := claiming
+      obtain ⟨bytes,_,_,_,_,last_,marked⟩ := ClaimFrame.selection_end work session poll fits e
+      have stop := last_.mpr (write.sets_iff.mp sets)
+      have marked := marked stop
+      rw [stop] at ok
+      cases ok
+      refine .inr ⟨_,marked,?_⟩
+      rw [bytes,ByteArray.extract_append_eq_left rfl]
+      exact front
+    · have bytes := iteration_bytes claiming front e
+      have clear := mark.resolve_right fun m => claiming m.1
+      cases r with
+      | done c => cases ok; exact .inl ⟨clear,bytes⟩
+      | yield c =>
+        refine ih (b := c) ?_ ⟨clear,good.phased,good.names⟩ bytes ok
+        unfold Retaining
+        rw [show c.1.bindings = b.1.bindings from iteration_bindings e]
+        exact keep
+
+/-- Every turn of the backend keeps to that: a request for a selection is at the mark or nowhere. -/
+theorem step_only {i : Input μ ρ} (keep : Retaining s) (h : Slotted s)
+    (ok : step s i = .ok (t,out)) : out.OnlyClaim := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have start : Retaining a := by
+    unfold Retaining
+    rw [admitted_bindings got]
+    exact keep
+  obtain ⟨display,claim,_⟩ := ClaimFrame.complete done
+  unfold Output.OnlyClaim
+  rw [display,claim]
+  rcases looped_bytes _ start (admitted h got) .none loop with ⟨clear,bytes⟩ | ⟨f,mark,bytes⟩
+  · rw [clear]; simpa using bytes
+  · rw [mark]; exact bytes
+
+/-- After a denial nothing in the batch asks for a selection. -/
+theorem Claimed.withdrawn_only (c : Claimed t out f) (mark : out.claim = some f)
+    (only : out.OnlyClaim) : (out.withdraw f).claim = none ∧ (out.withdraw f).OnlyClaim := by
+  obtain ⟨l,_,_,blank,_,size⟩ := c.in_step
+  obtain ⟨whole,front,_⟩ := withdrawn_batch out f (Nat.le_of_lt c.inside)
+  refine ⟨rfl,?_⟩
+  have before : Sequence.Unclaiming ((out.withdraw f).display.extract 0 f.offset) := by
+    rw [front]
+    unfold Output.OnlyClaim at only
+    rw [mark] at only
+    exact only
+  have last : Sequence.Plain ((out.withdraw f).display.extract f.offset out.display.size) :=
+    ⟨127,0,l,blank,by rw [ByteArray.size_extract,whole]; omega,by decide⟩
+  have all := before.more last
+  rw [ByteArray.extract_append_extract,Nat.min_eq_left (Nat.zero_le _),
+    Nat.max_eq_right (Nat.le_of_lt c.inside)] at all
+  unfold Output.OnlyClaim
+  rw [show (out.withdraw f).claim = none from rfl,Option.elim_none,whole]
+  exact all
+
+end ClaimSlot
+
 end LeanGtk.X11.Multi

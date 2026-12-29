@@ -495,22 +495,27 @@ private def certified {α : Type} : (result : Result α) → Result {v // result
   | .error e => .error e
   | .ok v => .ok ⟨v,rfl⟩
 
-/- Send the next piece of a batch. A handover that fails on this side is sent as an ordinary
-packet. The server then refuses it, and the backend goes on without shared memory. -/
-private def submit (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
-    (out : Output μ ε) (off : Nat) : m (Nat × List (UInt32 × Memory m φ)) := do
-  if out.attach.isEmpty && out.claim.isNone then return (← ops.write socket out.display off,memory)
-  let (stop,block) := out.piece off
-  let bytes := out.display.extract off stop
-  let some block := block | return (← ops.write socket bytes 0,memory)
-  let some reserve := ops.reserve | return (← ops.write socket bytes 0,memory)
+/-- Give these bytes to the writer without a check, from `start` on. The descriptor of a new segment goes
+with the first byte. A handover that fails on this side is sent as an ordinary packet. The server then
+refuses it, and the backend goes on without shared memory. -/
+def offered (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
+    (bytes : ByteArray) (start : Nat) (block : Option X11.Shm.Block) :
+    m (Nat × List (UInt32 × Memory m φ)) := do
+  let some block := block | return (← ops.write socket bytes start,memory)
+  let some reserve := ops.reserve | return (← ops.write socket bytes start,memory)
   let made ← match memory.lookup block.segment with
     | some x => pure (.ok x)
     | none => ops.attempt (reserve block.size)
-  let .ok x := made | return (← ops.write socket bytes 0,memory)
+  let .ok x := made | return (← ops.write socket bytes start,memory)
   match ← ops.attempt (x.attach socket bytes) with
   | .ok n => return (n,(block.segment,x) :: memory.filter (·.1 != block.segment))
-  | .error _ => return (← ops.write socket bytes 0,memory)
+  | .error _ => return (← ops.write socket bytes start,memory)
+
+/-- The display write of the loop without a check. The writer gets only what `Output.offer` names. -/
+def displayCall (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
+    (out : Output μ ε) (off : Nat) : m (Nat × List (UInt32 × Memory m φ)) :=
+  let (bytes,start) := out.offer off
+  offered ops socket memory bytes start (out.piece off).2
 
 /- Send the next piece, with a check at the first byte of a claim. A write before the claim that
 reports more than it was given ends the run. -/
@@ -519,11 +524,11 @@ private def transmit (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (
   if inside : b.loop.off < b.out.display.size then
     match mark : b.out.claim with
     | none =>
-      let (n,memory) ← submit ops socket memory b.out b.loop.off
+      let (n,memory) ← displayCall ops socket memory b.out b.loop.off
       return (.count n (.plain mark),memory)
     | some f =>
       if outside : b.loop.off < f.offset then
-        let (n,memory) ← submit ops socket memory b.out b.loop.off
+        let (n,memory) ← displayCall ops socket memory b.out b.loop.off
         if stop : b.loop.off + n ≤ f.offset then
           return (.count n (.before mark outside stop),memory)
         else ops.checked (.error (.protocol "X11" "display write passed its end"))

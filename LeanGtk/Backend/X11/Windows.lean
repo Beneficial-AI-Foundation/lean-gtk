@@ -409,6 +409,8 @@ the wire. Its queue entry and all per-window state remain intact. -/
 def State.poll (s : State lim) : Result (Option (Write lim)) := do
   if !s.writable then return none
   let job :: tail := s.jobs | return none
+  -- Only the clipboard asks for a selection. Its request is marked, and it never waits here.
+  if job.op.claims then .error (.protocol "X11" "selection request in the ordinary queue") else
   let some w ← s.client.issue job.op job.auth | return none
   let next ← if w.retry then pure {s with client := w.state}
     else State.advance {s with jobs := tail} job w
@@ -1431,15 +1433,18 @@ theorem State.poll_checked (s : State lim) (w : Write lim) (h : s.poll = .ok (so
   cases hj : s.jobs with
   | nil => simp [hj] at h
   | cons job tail =>
+    simp only [hj] at h
+    split at h
+    · contradiction
     cases hs : s.client.issue job.op job.auth with
-    | error => simp [hj,hs] at h
+    | error => simp [hs] at h
     | ok result =>
       cases result with
-      | none => simp [hj,hs] at h
+      | none => simp [hs] at h
       | some write =>
         have issue := (Client.State.issue_ok _ _ _ _ _ hs).2.1
         have valid := Resources.issue_ok _ _ _ _ _ _ _ _ issue
-        simp only [hj,hs] at h
+        simp only [hs] at h
         split at h
         · rename_i sync
           cases h
@@ -1515,6 +1520,7 @@ theorem State.poll_monitor {s : State lim} {w : Write lim}
   obtain ⟨ext,v,tail,jobs⟩ := head
   simp only [poll,jobs,wait,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try cases ok
+  split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok
   case h_2 => cases ok
@@ -2465,6 +2471,7 @@ theorem State.poll_consistent {s : State lim} {root log} {w : Write lim}
   case h_2 => cases poll
   rename_i job tail jobs
   split at poll <;> try contradiction
+  split at poll <;> try contradiction
   split at poll
   case h_2 => cases poll
   rename_i sent issued
@@ -2522,6 +2529,7 @@ theorem State.poll_pressure {s : State lim} {w : Write lim} (ok : s.poll = .ok (
   split at ok
   case h_2 => cases ok
   rename_i job tail jobs
+  split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok
   case h_2 => cases ok
@@ -2900,6 +2908,7 @@ theorem State.StartupConsistent.poll {s : State lim} {root log} {w : Write lim}
   split at ok
   case h_2 => cases ok
   rename_i job tail jobs
+  split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok
   case h_2 => cases ok
@@ -3991,6 +4000,7 @@ theorem State.poll_opcodes {s : State lim} {w : Write lim}
   split at poll <;> try cases poll
   split at poll
   case h_2 => cases poll
+  split at poll <;> try contradiction
   split at poll <;> try contradiction
   split at poll
   case h_2 => cases poll
@@ -5468,6 +5478,7 @@ theorem State.AuxSafe.poll {s : State lim} {w : Write lim} (valid : s.AuxSafe)
   split at ok
   case h_2 => cases ok
   split at ok <;> try contradiction
+  split at ok <;> try contradiction
   split at ok
   case h_2 => cases ok
   rename_i sent issued
@@ -5944,6 +5955,7 @@ theorem write {s : State lim} {w : Write lim}
   split at ok <;> try cases ok
   split at ok
   case h_2 => cases ok
+  split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok
   case h_2 => cases ok
@@ -7906,5 +7918,82 @@ theorem attach (o) : (s.attach o).state.LivePacket := by
   exact ⟨.step h.1 (.attach o),(valid.attach o).1.2.1⟩
 
 end State.LivePacket
+
+/-! ## Only the clipboard asks for a selection (review/PLAN.md §3c) -/
+
+/-- An ordinary write is one whole request, and it is not SetSelectionOwner. -/
+theorem State.poll_plain {s : State lim} {w : Write lim} (ok : s.poll = .ok (some w)) :
+    Sequence.Plain w.bytes := by
+  simp only [State.poll,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | (cases ok; done)
+    | (cases ok
+       exact Client.State.issue_plain (by assumption) (by simp_all))
+
+/-- A batch of the settings watch asks for no selection. -/
+theorem State.pollSettings_unclaiming {s t : State lim} {bytes : ByteArray}
+    (ok : s.pollSettings = .ok (some (t,bytes))) : Sequence.Unclaiming bytes := by
+  simp only [State.pollSettings,Client.State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try solve | cases ok
+  split at ok <;> try solve | cases ok
+  rename_i found
+  split at ok <;> try solve | cases ok
+  cases ok
+  split at found <;> try solve | cases found
+  split at found <;> try solve | cases found
+  split at found <;> try solve | cases found
+  rename_i batch
+  split at found <;> cases found
+  exact SettingsWatch.State.poll_unclaiming batch
+
+/-- A drag request asks for no selection. -/
+theorem State.pollXdnd_plain {s : State lim} {w : XdndWrite s} (ok : s.pollXdnd = .ok (some w)) :
+    Sequence.Plain w.sent.bytes := by
+  simp only [State.pollXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | (cases ok; done)
+    | (cases ok; exact XdndWire.State.poll_plain (by assumption))
+
+/-- A step of the clipboard is one whole request. It is SetSelectionOwner only if it is classified
+so, and then the loop marks it. -/
+theorem SelectionWrite.plain {s : State lim} (w : SelectionWrite s) (other : SelectionWire.setsOwner w.sent = false) :
+    Sequence.Plain w.sent.bytes := by
+  have other : w.sent.entry.opcode ≠ 22 := fun same => by
+    simp [SelectionWire.setsOwner,same,Wire.WindowRequest.opcode] at other
+  rcases w.submitted with ⟨_,_,a,issued,_,sent⟩ | ⟨a,issued,_,sent⟩
+  · rw [sent] at other ⊢
+    exact Sequence.State.issue_other
+      (Resources.issue_ok _ _ _ _ _ _ _ _ (Client.State.issue_ok _ _ _ _ _ issued).2.1).1 other
+  · rw [sent] at other ⊢
+    obtain ⟨_,_,_,_,_,_,_,call,_⟩ := Client.State.issueSelection_ok _ _ _ issued
+    exact Sequence.State.issue_other call other
+
+/-- The segments of a window are handed over without a request for a selection. -/
+theorem State.attach_unclaiming (s : State lim) (o : Owner) : Sequence.Unclaiming (s.attach o).bytes := by
+  have made {ext share a} (ok : s.attachWith ext o share = .ok a) : Sequence.Unclaiming a.bytes := by
+    simp only [attachWith,bind,Except.bind,pure,Except.pure,Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+    split at ok <;> try contradiction
+    rename_i last loop
+    have front : Sequence.Unclaiming last.2.1 := loop_preserves
+      (fun v : Client.State lim × ByteArray × Array (Handle × Nat) × Array Shm.Block =>
+        Sequence.Unclaiming v.2.1) .none loop (by
+      intro item a out before step
+      repeat' split at step <;> try contradiction
+      all_goals cases step
+      exact before.more (Client.State.issue_plain (by assumption) rfl))
+    repeat' split at ok <;> try contradiction
+    all_goals
+      cases ok
+      exact front.more (Client.State.issue_plain (by assumption) rfl)
+  unfold attach
+  dsimp only
+  split
+  · rename_i result
+    split at result
+    · exact made result
+    · contradiction
+  · exact .none
 
 end LeanGtk.X11.MultiSession
