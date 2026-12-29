@@ -454,13 +454,13 @@ def Batch.advance (b : Batch β σ μ ε ρ) (ready : Loop.State β σ μ ε ρ)
   let (x,out) ← X11.Multi.step b.display input
   return ⟨next,x,out⟩
 
-/-- Check one write, including the zero-byte case. The write cursor
-belongs to the display transfer, independently of service activity. -/
+/-- Check one write, including the zero-byte case. The write cursor and its
+deadline belong to the display transfer, independently of service activity. -/
 def Batch.write (b : Batch β σ μ ε ρ) (n : Nat) (stop : Option Duration)
     (time : Instant) : Result (Transfer β σ μ ε ρ) := do
   let s ← b.loop.sent b.out n stop time b.display.critical
   if s.off < b.out.display.size then
-    return .retry s fun ready => {b with loop := {ready with off := s.off}}
+    return .retry s fun ready => {b with loop := {ready with off := s.off,stallAt := s.stallAt}}
   return .complete s b.out.outputs.toList (match b.out.exit with
     | some code => .inl code
     | none => .inr b.advance)

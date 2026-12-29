@@ -51,12 +51,12 @@ byte batches from the logical receipts delivered to the host.
 |---|---|---|---|
 | Multi input, `Multi.State.enqueue`, `take`, `turn` | Check expanded cost against Q before appending across all windows, including each key in a batch | Empty/closing offer unchanged, over-cap reject. Delivery, replacement and shutdown remove work | `multi_input_initial`, `multi_input_admission`, `multi_pending_input_bounded` cover the starts specified in `Spec/Stability/WindowBounds`. Open payload sizes and independent restricted startup |
 | Reader, `Multi.State.accept`, `read`, `need`, `tail`, `Loop.State.localInput`, `Host.readDisplay` | D incomplete bytes checked by need, host read limit. Native read and supplied display bytes exist first | Keep partial packet and unread suffix, stage read around clock, protocol error rejects, EOF disconnects | Open combined reader, host `buf`, staged input and decode temporaries, 7b.Display |
-| `Multi.State.commit`, `stage`, `ahead` | Check removed plus added ≤ Q and frames ≤ Q **separately** before building actions. Up to 2Q from those tests | Stage one remove/create/metadata in order, retain rest behind wire work. Exit clears actions, errors reject | Open reachable action and frame payload bounds, 7b.Display |
-| `Windows.State.add`, `advance`, `openWindow`, `closeWindow`, `close` | Q pending jobs checked on add, Q tickets, Q recent keys. Packet operations, auth handles, slots, opening, refresh and retirement state separately owned | Poll transmits jobs, replies discharge tickets, removal waits on retirement, close queues cleanup. Reject invalid/overfull requests | Open joins including direct job writes, generation churn and byte cost, 7b.Display |
-| `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `x11_xkbmap_bounds`, `randr_reply_consumed` are local. Open combined retained decoded size, 7b.Display |
-| `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | Open setup, all packet paths and total output bytes including side arrays, 7b.OutputBytes |
-| `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | Open backing bytes, offset monotonicity, no duplication and conditional progress, 7b.PartialWrites |
-| `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`. Open overlapping pools, released handles, fallback copies and native cleanup, 7b.SharedMemory |
+| `Multi.State.commit`, `stage`, `ahead` | Check removed plus added ≤ Q and frames ≤ Q **separately** before building actions. Up to 2Q from those tests | Stage one remove/create/metadata in order, retain rest behind wire work. Exit clears actions, errors reject | `display_changes_bounded`, `display_changes_ordered`, `display_changes_progress`. Open bytes of the frames, 7b.total |
+| `Windows.State.add`, `advance`, `openWindow`, `closeWindow`, `close` | Q pending jobs checked on add, Q tickets, Q recent keys. Packet operations, auth handles, slots, opening, refresh and retirement state separately owned | Poll transmits jobs, replies discharge tickets, removal waits on retirement, close queues cleanup. Reject invalid/overfull requests | `display_changes_bounded` for jobs, tickets and deferred events over whole runs. Open byte cost, 7b.total |
+| `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `display_changes_bounded` for the deferred events. `x11_xkbmap_bounds`, `randr_reply_consumed` are local. Open combined retained decoded size, 7b.total |
+| `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | `display_output_bounded` for every step, `display_output_waits`, `frame_pixels_bounded`. Open pixels of the copies in `fills`, 7b.total |
+| `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | `partial_write_bounded`, `partial_write_ordered`, `partial_write_stall`, `partial_write_reads`. Open bytes that the socket holds, 7b.total |
+| `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`, `shared_memory_bounded`, `shared_memory_step`, `shared_memory_unanswered`. Open bytes of the fallback copies, 7b.total |
 | `Sequence.State.issue`, `read`, `Ids.insert`, `acknowledge`, `Resources`, `Atoms.checked` | Sequence capacity min(Q,65535), Q ID rows, Q atom entries and Q pending queries with D total name bytes | Barrier or reject when full. Replies retire serial prefixes, destroy waits for acknowledgement. Atom cache lives with connection | Local `Delivery.Valid`, ID and atom structure fields. Open ancestor/ref lists, operation payloads and allocation peaks |
 | `Pointer.State.point`, `forget`, `poll`, `SettingsWatch.State.poll`, `delivered`, `WmState`, `Startup` | Cursor cache, per-window wishes, refused requests, properties, icons and settings. D settings packet check. Icon arrays supplied by host | Replace wishes/preferences, forget window, release cursor resources, recover/refuse stale settings | Open per-connection totals, pending property words and dynamic strings, 7b.Display |
 | `SelectionWire.State.submit`, `tick`, `SelectionPeer`, `Selection`, `Windows.State.takeSelection` | One task/completion/cleanup transaction. Held clipboard and primary, sender and receiver bytes cost separately, C per checked payload | Finish, timeout or local result leaves completion until taken. Incremental transfers retain suffix. Disconnect resets state | `submit_busy` covers occupancy. Open all copies, transfer overlap and stalled peer, 7b.Display |
@@ -235,3 +235,101 @@ them to their caller. They need the same check.
 **Measured before the change** with `eventQueue` 2 and one job for each key press or release: after
 200 inputs 198 commands waited, and 100 activations were live at one reading of the clock. With
 100 effects after a late answer and the same limit, 98 empty replies were queued.
+
+## What waits for the X11 display (7b.Display)
+
+Q is `eventQueue`. Nothing was limited anew here: the checks existed, and the
+statements in `Spec/Stability/DisplayBounds.lean` say that they are enough.
+
+| Quantity | Unit | Bound over every run | Place of the check | At the limit |
+|---|---|---|---|---|
+| Changes of the windows after a turn, `State.staged` | closed windows, new windows and frames | 2Q | `State.commit`, before the queue is built | `limitExceeded eventQueue`, the turn is not kept |
+| Requests of the session that were not sent, `pending` | requests | Q | `Windows.State.add`, before the append | `limitExceeded eventQueue` |
+| Requests that wait for an answer, `awaited` | requests | Q | `Windows.State.advance` | `limitExceeded eventQueue` |
+| Events that wait for new key tables, `postponed` | events | Q | `Windows.State.receiveBatches` | `limitExceeded eventQueue` |
+
+**Measured** with Q = 128 and one iteration to a step
+(`Tests/X11/DisplayBounds.lean`): a turn that replaces 40 windows leaves 121
+changes, one that replaces 63 leaves 190, never more than 6 requests are in the
+session at once. With 64 windows beside the main one the table of resource names
+is full (two names for each window), which is an error. So 2Q is not reached in
+practice.
+
+**Backpressure.** The application has no turn while a change of its last turn
+waits (`display_changes_ordered`), and a change is handed to the session only when
+the session has sent everything else. So the changes of two turns never add up.
+
+## Bytes for the X11 display (7b.OutputBytes)
+
+D is `displayReply`, 16 MiB by default. Nothing was limited anew here either.
+
+| Quantity | Unit | Bound | Place of the check | At the limit |
+|---|---|---|---|---|
+| Output of one step, `Output.display` | bytes | D | every branch of `Multi.iteration`, with the bytes that the step has already, before the append | the packet stays in the session for the next step. A single packet over D is `limitExceeded displayReply` |
+| Batch of the settings watch | bytes | D | `SettingsWatch.State.poll` | `limitExceeded displayReply` |
+| Handover of two segments | bytes | 40, not checked | none needed: the setup reply alone needs a larger D | |
+| Outputs of the application and finished uploads in one step | entries | Q | the number of iterations | the rest follows in the next step |
+| Pixels in the session | bytes of one frame | 4S² | `Session.frameRequests`, before any packet is made | `invalidArgument`, the frame is not kept |
+
+**Measured.** A window of 200 by 200 pixels has 160 000 bytes of pixels. With D =
+4096 the largest output has 4024 bytes, and at most 40 requests wait. With the
+default one output has 160 328 bytes. With D = 512 the frame needs 400 requests,
+which is over Q = 128 and an error. With D = 28 there is no connection at all.
+
+**Backpressure.** The application is asked only when the session has no request
+left to send (`display_output_waits`). A step waits until the host has sent the
+output of the step before (7b.PartialWrites). So one output and one session is all that
+exists for a slow server.
+
+## What is left of a write that was cut short (7b.PartialWrites)
+
+| Quantity | Unit | Bound over every run of the driver | At the limit |
+|---|---|---|---|
+| Output that waits, `Batch.out.display` | bytes | D, and there is exactly one | the display takes no step, so nothing is added |
+| Sent part of it, `Loop.State.off` | bytes | less than the output, or 0 | a count past the end is `protocol "invalid display write count"` |
+| Time without a byte sent | time | 10 s after the last byte | `protocol "display write stalled"` |
+| Bytes from the server that are read meanwhile | bytes | D with what is not decoded | reading stops. If the server then takes nothing either, `protocol "display input budget"` |
+
+A short write keeps the **whole** output and an offset, not a copy of the rest. So the
+memory of a slow server is that of a fast one.
+
+**Measured** with a window of 200 by 200 pixels and a server that takes 4000 bytes
+each second: 100 writes, 40 of them short, and the same 23 requests and 160 000 bytes
+of pixels as with a fast server. A server that stops in the middle, 84 000 of
+160 328 bytes sent, is waited for with the same numbers for nine writes, and the
+tenth ends the run. One that goes on before that gets everything.
+
+**A change in the code.** The deadline of the transfer is now put back after the exchange
+with the services, as the offset was before. The exchange never changed it, but nothing
+said so. Now `partial_write_stall` does not depend on it.
+
+**What is not bounded.** A server that takes one byte every nine seconds is slow and not
+stopped. It holds one output for as long as it likes, with the memory of the table. During a
+grab of the server the time for all is half a second.
+
+## Shared memory with the X11 server (7b.SharedMemory)
+
+The limits existed. Two segments belong to a window that has kept its size for a while.
+
+| Quantity | Unit | Bound over every run | Place of the check | At the limit |
+|---|---|---|---|---|
+| Segments that the host has | segments | 2 for each open window | a window asks only when it has none, `Share.wants` | the window goes on with what it has |
+| New segments of one step | segments, bytes | 2 and 4S² | `Shm.Pool.create`, before anything is sent | no segments, the connection keeps to PutImage |
+| Segments that the server still reads | segments | part of the first row | `Share.plan` takes only free ones | the frame goes out as PutImage in the same step |
+| Segments given back | segments | the list is empty after each step | `Multi.completeBatch` | the host closes them when the output was sent |
+
+**Measured** (`Tests/X11/ShmLoop.lean`): two windows, twelve sizes with six frames
+each. The host has at most four segments at any time. This is the same for a server that
+never says that it has read one. Then 28 frames went through segments and the others
+by PutImage, with the right picture after each, against 132 with a server that answers. After
+the end the host has none.
+
+**A completion that never comes.** The segment stays with the window. It is given back when
+the window changes its size or closes. Nothing waits for the answer. The host may close its side
+earlier than the server, which has its own mapping until it has read the detach request.
+
+**What the statements do not say.** They count what the loop asks of the host. That the host
+does it is in `turn` of `Backend/X11/Host.lean`, which adds and removes by the same two lists. Closing a file
+descriptor, and the mapping of the server, are outside. While an output that hands over
+segments is being sent, the host can have the ones of closed windows and the new ones
+together: 2 for each window before the step, and 2 more.

@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 66 (its workers started during waves 64 and 65) — 7b.Display, 7b.OutputBytes, 7b.PartialWrites and 7b.SharedMemory with their proofs (wt, v64-queues); 7b.native (wt, v65-native-limits); 8a.RandR.test, 8a.XSettings.test, 8c.Wire.test and 8c.Adapter.test by a new worker who wrote no proof (wt, v65-reader-tests); 6.exit (solo, waits for CI)
+Wave 66 (its workers started during waves 64 and 65) — 7b.Display, 7b.OutputBytes, 7b.PartialWrites and 7b.SharedMemory with their proofs (done, merged); 7c, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7c.hit and 7c.work (wt, v66-depth); 7b.native (wt, v65-native-limits); 8a.RandR.test, 8a.XSettings.test, 8c.Wire.test and 8c.Adapter.test by a new worker who wrote no proof (wt, v65-reader-tests); 6.exit (solo, waits for CI)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -385,7 +385,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | done (2026-12-29) |
 | 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed | Stability/WindowBounds | wt | todo |
-| 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | todo |
+| 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | doing (2026-12-29) |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | todo |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | todo |
 | 7c.rec.raster | Check descent and prove recursion and fuel bounds for raster loops, sample count, flattening, sorting and parallel chunks per inventory | 7a.inventory | Graphics/Fill,Graphics/Flatten,Graphics/Fast/ | wt | todo |
@@ -396,17 +396,17 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7c.rec.bus | Check descent and prove recursion and fuel bounds for D-Bus depth and total signature, message and value work per inventory | 7a.inventory | Backend/DBus/Wire/ | wt | todo |
 | 7c.rec.display | Check descent and prove recursion and fuel bounds for X11, Wayland and native display parser counts per inventory | 7a.inventory | Backend/X11/Wire,Backend/Wayland/Seat,Backend/Wayland/XkbKeymap | wt | todo |
 | 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
-| 7c.hit | Count hit operations and prove reference equivalence on success and rejection | 7c | Event/HitWork,Stability/HitWork | wt | todo |
-| 7c.work | Prove hit_work_bound on success and failure and record mixed-key reconciliation exception | 7c.hit | Stability/HitWork | wt | todo |
+| 7c.hit | Count hit operations and prove reference equivalence on success and rejection | 7c | Event/HitWork,Stability/HitWork | wt | doing (2026-12-29) |
+| 7c.work | Prove hit_work_bound on success and failure and record mixed-key reconciliation exception | 7c.hit | Stability/HitWork | wt | doing (2026-12-29) |
 | 7c.test | Test §7 small limit triples, stalled peer, repeated clock/close, partial drains and wide/deep trees. Run stack and mem-test probes | 7b.total, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | Tests/Core/Stress,Tests/X11/Multi | wt | todo |
-| 7b.Display | Count simultaneous creation and frame batches up to 2Q. Audit Display cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Multi,Core/Limits | wt | doing (2026-12-29) |
-| 7b.Display.proof | Prove Display reachable bound, order and retry progress | 7b.Display, 7a.run | Stability/WindowBounds | wt | doing (2026-12-29) |
-| 7b.OutputBytes | Audit OutputBytes cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Windows,Core/Limits | wt | doing (2026-12-29) |
-| 7b.OutputBytes.proof | Prove OutputBytes reachable bound, order and retry progress | 7b.OutputBytes, 7a.run | Stability/WindowBounds | wt | doing (2026-12-29) |
-| 7b.PartialWrites | Audit PartialWrites cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Windows,Core/Limits | wt | doing (2026-12-29) |
-| 7b.PartialWrites.proof | Prove PartialWrites reachable bound, order and retry progress | 7b.PartialWrites, 7a.run | Stability/WindowBounds | wt | doing (2026-12-29) |
-| 7b.SharedMemory | Audit SharedMemory cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/,Core/Limits | wt | doing (2026-12-29) |
-| 7b.SharedMemory.proof | Prove SharedMemory reachable bound, order and retry progress | 7b.SharedMemory, 7a.run | Stability/WindowBounds | wt | doing (2026-12-29) |
+| 7b.Display | Count simultaneous creation and frame batches up to 2Q. Audit Display cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Multi,Core/Limits | wt | done (2026-12-29) |
+| 7b.Display.proof | Prove Display reachable bound, order and retry progress | 7b.Display, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
+| 7b.OutputBytes | Audit OutputBytes cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Windows,Core/Limits | wt | done (2026-12-29) |
+| 7b.OutputBytes.proof | Prove OutputBytes reachable bound, order and retry progress | 7b.OutputBytes, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
+| 7b.PartialWrites | Audit PartialWrites cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Windows,Core/Limits | wt | done (2026-12-29) |
+| 7b.PartialWrites.proof | Prove PartialWrites reachable bound, order and retry progress | 7b.PartialWrites, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
+| 7b.SharedMemory | Audit SharedMemory cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/,Core/Limits | wt | done (2026-12-29) |
+| 7b.SharedMemory.proof | Prove SharedMemory reachable bound, order and retry progress | 7b.SharedMemory, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.Commands | Audit Commands cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Windows,Core/Limits | wt | done (2026-12-29) |
 | 7b.Commands.proof | Prove Commands reachable bound, order and retry progress (window_backlog_bounded) | 7b.Commands, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.Tasks | Audit Tasks cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | done (2026-12-29) |
@@ -417,10 +417,10 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.Ledger.proof | Prove Ledger reachable bound, order and retry progress | 7b.Ledger, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.native | The limits of 7b.app hold for the X11 loop only. Call Machine.allow, or its counterpart for one window, before a turn is kept in the loops of Wayland, Win32 and AppKit, and prove the backlog and activation bounds for their runs | 7b.app | App/Runtime,Backend/{Wayland,Win,Mac}/Loop,Stability/WindowBounds,Tests/{Wayland,Win,Mac} | wt | doing (2026-12-29) |
 | 7b.embed | The same for Embed and Headless, or say in docs/embedding.md what the host must bound itself | 7b.app | App/Embed,Backend/Headless,Stability/WindowBounds,docs/embedding.md | wt | todo |
-| 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | todo |
-| 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | todo |
-| 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | todo |
-| 7c.Event | Prove depth at hit testing with rejection before unsafe descent | 7c | Event/,Stability/TreeDepth | wt | todo |
+| 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | doing (2026-12-29) |
+| 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | doing (2026-12-29) |
+| 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | doing (2026-12-29) |
+| 7c.Event | Prove depth at hit testing with rejection before unsafe descent | 7c | Event/,Stability/TreeDepth | wt | doing (2026-12-29) |
 | 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
@@ -719,6 +719,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A script for a protected press must begin with an enter: the rest does not start without one.
 * Open: in the gate of wave 65 `scripts/x11-windows.sh` once waited 5 s in vain for the first window of its second program. 23 repeats passed, 18 of them with six copies at once. The cause is not known. If it happens again, investigate before the next push.
 * When one branch changes a reader and another adds its counted twin (`…W`), the merge has no conflict but the build fails: change the twin and its bound together.
+* Two branches that each add a section at the end of the same file give interleaved conflicts, because git matches common proof lines. Do not resolve them by hand: take the whole section of each side, one after the other.
+* `scripts/check-api.sh` also fails for a name that was removed: compare in both directions.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -760,6 +762,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — Limits of what a program returns (7b.app): commands 65 536, their text 64 MiB, live activations 65 536 per window. A turn over a limit is refused whole with a typed error, before anything of it is kept. Exempt are the last output of a run and a stopped connection, so that the end of a program cannot fail for a limit. The app has built its lists by then, so its own allocation is not bounded. A refused effect now gets a typed error once eventQueue replies wait: late_effect_issue says so in a new clause. Holds on X11 only so far: rows 7b.native and 7b.embed.
 * 2026-12-29 — The human said that the full gate need not run before every push. An ordinary push needs the build, all test suites, the guards of the source and the live scripts and fuzz targets of the changed parts. The CI of Linux runs scripts/gate.sh on every push. The full gate runs here before a milestone is signed off, after a merge of main with changes, after changes to c/, lakefile.lean, the toolchain or the gate, and before the PR is marked ready. The log says what ran.
 * 2026-12-29 — 6c.late.stamps: the Win32 record grows to 136 bytes; the AppKit record keeps 128 and uses the text length and editor fields of pointer records for the time. `gestureTimeMs` stays empty on both, because the rule for taps reads it and filling it would change what counts as a tap; the stamp stands beside the event and only the monitor sees it. A message that Windows sent instead of posted has no stamp and follows the old rule. From Apple's documentation, not tried: the clock of NSEvent stops while the machine sleeps, so protected presses may be refused for up to about 21 s of use after it.
+* 2026-12-29 — The queues of the X11 output needed no new limit (7b.Display and the three after it): 2·eventQueue changes, one output of at most displayReply bytes, two segments for each open window. A server that takes one byte every nine seconds can hold its one output for as long as it likes: memory is bounded, time is not. The number of fallback pixel copies has no proof and goes to 7b.total.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.

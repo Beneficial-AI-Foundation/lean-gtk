@@ -515,6 +515,16 @@ theorem issue_window_opcode {info : Setup.Info} {s : Ids.State lim} {seq : Seque
       exact ⟨_,rfl,rfl⟩
   exact filled _ _ (issue_filled ok normal)
 
+/-- A new segment gets its identifier, and the request is otherwise sent as it was given. -/
+theorem issue_attach {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {e : Shm.Extension} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps (.shm e (.attachFd 0)) auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) : ∃ id, out.op = .shm e (.attachFd id) := by
+  have f := issue_filled ok normal
+  simp only [fill,bind,Except.bind,pure,Except.pure] at f
+  split at f <;> try contradiction
+  exact ⟨_,(Except.ok.inj f).symm⟩
+
 /-- Such a request is sent as it was given, and no other request becomes one. -/
 theorem issue_negotiates (info : Setup.Info) (s : Ids.State lim) (seq : Sequence.State)
     (caps : Request.Caps) (op : Sequence.Operation) (auth : List Handle) (tag : Nat)

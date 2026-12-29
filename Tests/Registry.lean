@@ -71,6 +71,7 @@ import Tests.Tree.Environment
 import Tests.App.Program
 import Tests.App.ActivationHistory
 import Tests.App.Bounds
+import Tests.X11.DisplayBounds
 import Tests.Tree.Keyed
 import Tests.Tree.ToLayout
 import Tests.View.Stateful
@@ -513,6 +514,7 @@ def registry : List Suite := [
   App.Program.suite,
   App.ActivationHistory.suite,
   App.Bounds.suite,
+  X11.DisplayBounds.suite,
   Tree.Keyed.suite,
   Tree.ToLayout.suite,
   View.Stateful.suite,

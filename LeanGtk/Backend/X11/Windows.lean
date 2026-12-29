@@ -4474,7 +4474,6 @@ private theorem drive_opcodes {μ : Type} {s t : State lim} {owner repair delive
 roster or enqueue work but leave the entire client unchanged. -/
 inductive LocalStep (s : State lim) : State lim → Prop
   | size (size) : LocalStep s {s with config.size := size}
-  | release : LocalStep s {s with released := []}
   | openWindow {o title options t} (ok : s.openWindow o title options = .ok t) : LocalStep s t
   | update {o title options t} (ok : s.update o title options = .ok t) : LocalStep s t
   | takeScale {o scale t} (ok : s.takeScale = some (t,o,scale)) : LocalStep s t
@@ -4497,7 +4496,7 @@ private theorem present_client {s t : State lim} {o ops}
 /-- Local session calls cannot replace the connection or update its FIFO. -/
 theorem LocalStep.client {s t : State lim} (step : LocalStep s t) : t.client = s.client := by
   cases step with
-  | size | release => rfl
+  | size => rfl
   | openWindow ok =>
     simp only [State.openWindow,bind,Except.bind,pure,Except.pure] at ok
     repeat' split at ok <;> try contradiction
@@ -4562,6 +4561,8 @@ the entire SHM attach batch, as well as local session calls and timer
 updates. This is not a driver scheduler. -/
 inductive PacketStep (s : State lim) : State lim → Prop
   | localCall {t} (call : LocalStep s t) : PacketStep s t
+  /-- The host was told which segments to close. -/
+  | release : PacketStep s {s with released := []}
   | batch {r t msg events next}
       (read : s.receiveBatches r = .ok (.ready t msg events next)) : PacketStep s t
   | paced {r t msg events next answer}
@@ -4596,6 +4597,7 @@ theorem PacketStep.opcodes {s t : State lim} (step : PacketStep s t)
     (valid : s.client.Opcodes) : t.client.Opcodes := by
   cases step with
   | localCall call => rw [call.client]; exact valid
+  | release => exact valid
   | batch read => exact State.receiveBatches_opcodes valid read
   | paced read => exact State.receivePaced_opcodes valid read
   | spared read _ =>
@@ -5388,7 +5390,7 @@ task without a serial. All other local calls preserve the three machines. -/
 theorem LocalStep.aux {s t : State lim} (step : LocalStep s t) (valid : s.AuxSafe) :
     t.AuxSafe := by
   cases step with
-  | size | release => exact valid
+  | size => exact valid
   | withdrawClaim serial =>
     exact SerialInvariant.retains valid (.refl _)
       (fun _ => Or.imp_left (SelectionWire.State.claims_withdraw serial))
@@ -5820,6 +5822,7 @@ theorem PacketStep.aux {s t : State lim} (step : PacketStep s t)
     (valid : s.AuxSafe) : t.AuxSafe := by
   cases step with
   | localCall call => exact call.aux valid
+  | release => exact valid
   | batch read => exact (valid.batch read).1
   | paced read => exact (valid.paced read).1
   | spared read _ =>
@@ -7611,7 +7614,7 @@ private theorem pacing_handled {s t : State lim} (ok : s.startPacing = .ok t) : 
 
 private theorem LocalStep.handled {s t : State lim} (step : LocalStep s t) : Handled s t := by
   cases step with
-  | size | release | withdrawClaim => exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id
+  | size | withdrawClaim => exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id
   | openWindow ok => exact open_handled ok
   | update ok => exact update_handled ok
   | prepare ok => exact prepare_handled ok
@@ -7731,6 +7734,7 @@ theorem PacketStep.consistent {s t : State lim} {root log} (step : PacketStep s 
       ∃ delta, u.StartupConsistent root (log ++ delta) := ⟨[],by simpa using good⟩
   cases step with
   | localCall call => exact same (call.consistent valid)
+  | release => exact same (writer_done valid rfl rfl rfl rfl rfl rfl rfl rfl id)
   | batch read => exact (path.batch_consistent valid read live).extend
   | paced read => exact (path.paced_consistent valid read live).extend
   | spared read own => exact same (path.spared_consistent valid (.inl read) own)
@@ -7795,6 +7799,7 @@ theorem PacketStep.live_source {s t : State lim} (step : PacketStep s t)
     (live : t.client.closed = false) : s.client.closed = false := by
   cases step with
   | localCall call => rw [call.client] at live; exact live
+  | release => exact live
   | batch read | spared read _ => exact batch_source read
   | paced read | sparedPaced read _ => exact paced_source read
   | write ok =>
@@ -7867,6 +7872,8 @@ include h
 
 theorem localCall (ok : LocalStep s t) : t.LivePacket :=
   ⟨.step h.1 (.localCall ok),ok.client ▸ h.2⟩
+
+theorem release : State.LivePacket {s with released := []} := ⟨.step h.1 .release,h.2⟩
 
 theorem close {o} (ok : s.closeWindow o = .ok t) : t.LivePacket :=
   ⟨.step h.1 (.closeWindow ok),(closeWindow_handled ok).2.trans h.2⟩
@@ -8340,6 +8347,7 @@ theorem PacketStep.watched {s t : State lim} (step : PacketStep s t) (h : Watche
     Watched t.client := by
   cases step with
   | localCall call => rw [call.client]; exact h
+  | release => exact h
   | batch read => exact h.batch read
   | paced read => exact h.paced read
   | spared read _ => have good := h.batch read; exact good
@@ -8494,5 +8502,1650 @@ theorem State.settings_answer {s t : State lim} {r next rest : Reader} {d : Sequ
   obtain ⟨v,eq,same⟩ := goal
   cases eq
   exact ⟨rfl,rfl,rfl,peer,same.trans kept⟩
+
+/-! ## What a connection keeps for the server (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- Requests that wait for their answer and are remembered by name. -/
+def State.awaited (s : State lim) : Nat := s.tickets.length
+
+/-- Events that wait for new key tables. -/
+def State.postponed (s : State lim) : Nat := s.deferred.size
+
+/-- The segments that the windows hold and that the host has not been told to close. -/
+def State.segments (s : State lim) : List UInt32 :=
+  s.shares.flatMap fun x => if x.2.refused then [] else x.2.handles.map Handle.id
+
+/-- A segment that the host must keep or has yet to be told to close. -/
+def State.Owes (s : State lim) (id : UInt32) : Prop := id ∈ s.segments ∨ id ∈ s.released
+
+namespace Keeping
+
+variable {s t u : State lim}
+
+private def face (w : Slot) : Owner × Bool := (w.owner,w.closing)
+
+private def grip (x : Owner × Shm.Share lim) : Owner × List Handle × Bool × Bool × Bool :=
+  (x.1,x.2.handles,x.2.refused,x.2.pool.isNone,x.2.pending.isEmpty)
+
+private def ending? : Ticket → Option Owner
+  | .retire o => some o
+  | _ => none
+
+private def lastJob? (j : Job) : Option Owner := match j.after with
+  | .wait t => ending? t
+  | _ => none
+
+-- The windows whose end was asked for and not yet confirmed.
+private def Ending (s : State lim) (o : Owner) : Prop :=
+  o ∈ s.jobs.filterMap lastJob? ∨ o ∈ s.tickets.filterMap (ending? ·.2)
+
+private structure Counted (s : State lim) : Prop where
+  jobs : s.jobs.length ≤ lim.eventQueue
+  tickets : s.tickets.length ≤ lim.eventQueue
+  deferred : s.deferred.size ≤ lim.eventQueue
+
+-- A step that concerns neither the set of windows nor their segments.
+private structure Quiet (s t : State lim) : Prop where
+  slots : t.slots.map face = s.slots.map face
+  opening : t.opening.map (·.owner) = s.opening.map (·.owner)
+  latest : t.latest = s.latest
+  recent : t.recent = s.recent
+  shares : t.shares.map grip = s.shares.map grip
+  released : t.released = s.released
+  ending : ∀ o, Ending t o → Ending s o
+  counted : Counted s → Counted t
+
+private theorem Quiet.refl (s : State lim) : Quiet s s := ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,id⟩
+
+private theorem Quiet.trans (a : Quiet s u) (b : Quiet u t) : Quiet s t :=
+  ⟨b.slots.trans a.slots,b.opening.trans a.opening,b.latest.trans a.latest,b.recent.trans a.recent,
+    b.shares.trans a.shares,b.released.trans a.released,fun o h => a.ending o (b.ending o h),
+    b.counted ∘ a.counted⟩
+
+private theorem add_ok {jobs : List Job} {front} (ok : s.add jobs front = .ok t) :
+    t = {s with jobs := if front then jobs ++ s.jobs else s.jobs ++ jobs} ∧
+      s.jobs.length + jobs.length ≤ lim.eventQueue := by
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · contradiction
+  rename_i fits
+  cases ok
+  exact ⟨rfl,by simpa [Limits.get,State.pending] using (Limits.check_eq_ok_iff ..).mp fits⟩
+
+private theorem Counted.add {jobs : List Job} {front} (h : Counted s) (ok : s.add jobs front = .ok t) :
+    Counted t := by
+  obtain ⟨rfl,fits⟩ := add_ok ok
+  refine ⟨?_,h.tickets,h.deferred⟩
+  dsimp only
+  split <;> rw [List.length_append] <;> omega
+
+private theorem ending_add {jobs : List Job} {front} (ok : s.add jobs front = .ok t) (o : Owner)
+    (h : Ending t o) : Ending s o ∨ o ∈ jobs.filterMap lastJob? := by
+  obtain ⟨rfl,_⟩ := add_ok ok
+  rcases h with h | h
+  · dsimp only at h
+    split at h <;> rw [List.filterMap_append,List.mem_append] at h <;> rcases h with h | h <;>
+      first | exact .inr h | exact .inl (.inl h)
+  · exact .inl (.inr h)
+
+private theorem quiet_add {jobs : List Job} {front} (ok : s.add jobs front = .ok t)
+    (plain : jobs.filterMap lastJob? = []) : Quiet s t := by
+  have more := fun o h => (ending_add ok o h).resolve_right (by rw [plain]; exact List.not_mem_nil)
+  have count := fun h : Counted s => h.add ok
+  obtain ⟨rfl,_⟩ := add_ok ok
+  exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,more,count⟩
+
+private theorem properties_plain (o : Owner) (h : Handle) (ops) :
+    (properties o h ops).filterMap lastJob? = [] := by
+  simp [properties,List.filterMap_map,Function.comp_def,lastJob?]
+
+private theorem detaching_plain (s : State lim) (o hs) :
+    (detaching s o hs).filterMap lastJob? = [] := by
+  unfold detaching
+  split
+  · rfl
+  · simp [List.filterMap_map,Function.comp_def,lastJob?]
+
+private theorem reload_quiet (ok : s.reload = .ok t) : Quiet s t := by
+  simp only [State.reload,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact .refl _
+  split at ok <;> try contradiction
+  have k := quiet_add ok (by split <;> rfl)
+  exact ⟨k.slots,k.opening,k.latest,k.recent,k.shares,k.released,k.ending,
+    fun h => k.counted ⟨h.jobs,h.tickets,h.deferred⟩⟩
+
+private theorem allocate_quiet (ok : s.allocate = .ok t) : Quiet s t := by
+  simp only [State.allocate] at ok
+  split at ok
+  · exact reload_quiet ok
+  · exact quiet_add ok rfl
+
+private theorem settle_quiet (ok : s.settle = .ok t) : Quiet s t := by
+  simp only [State.settle,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | exact allocate_quiet ok
+    | (rename_i added; exact (quiet_add added rfl).trans (allocate_quiet ok))
+
+private theorem discover_quiet (ok : s.discover = .ok t) : Quiet s t := by
+  unfold State.discover at ok
+  split at ok
+  · exact quiet_add ok rfl
+  · exact allocate_quiet ok
+
+private theorem invalidate_quiet (ok : s.invalidate = .ok t) : Quiet s t := by
+  simp only [State.invalidate,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+    | (rename_i added
+       have k := quiet_add added rfl
+       cases ok
+       exact ⟨k.slots,k.opening,k.latest,k.recent,k.shares,k.released,k.ending,
+         fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred⟩⟩)
+
+-- A window is replaced by one of the same generation. There is only one of them.
+private theorem replace_face (unique : (s.slots.map (·.owner)).Nodup) {w next : Slot}
+    (mem : w ∈ s.slots) (same : face next = face w) :
+    (s.replace next).slots.map face = s.slots.map face := by
+  simp only [State.replace,List.map_map]
+  apply List.map_congr_left
+  intro v hv
+  simp only [Function.comp_apply]
+  split
+  · rename_i eq
+    have eq := eq_of_beq eq
+    have owner : v.owner = w.owner := eq.symm.trans (congrArg Prod.fst same)
+    have key : ∀ l : List Slot, (l.map (·.owner)).Nodup → v ∈ l → w ∈ l → v = w := by
+      intro l nd a b
+      induction l with
+      | nil => contradiction
+      | cons x l ih =>
+        rw [List.map_cons,List.nodup_cons] at nd
+        rcases List.mem_cons.mp a with a₁ | a₁ <;> rcases List.mem_cons.mp b with b₁ | b₁
+        · exact a₁.trans b₁.symm
+        · exact absurd (List.mem_map.mpr ⟨w,b₁,owner.symm.trans (congrArg _ a₁)⟩) nd.1
+        · exact absurd (List.mem_map.mpr ⟨v,a₁,owner.trans (congrArg _ b₁)⟩) nd.1
+        · exact ih nd.2 a₁ b₁
+    rw [key _ unique hv mem,same]
+  · rfl
+
+private theorem quiet_replace (unique : (s.slots.map (·.owner)).Nodup) {w next : Slot}
+    (mem : w ∈ s.slots) (same : face next = face w) : Quiet s (s.replace next) :=
+  ⟨replace_face unique mem same,rfl,rfl,rfl,rfl,rfl,fun _ => id,
+    fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+
+private theorem Quiet.unique (h : Quiet s t) (unique : (s.slots.map (·.owner)).Nodup) :
+    (t.slots.map (·.owner)).Nodup := by
+  have eq := congrArg (List.map Prod.fst) h.slots
+  simp only [List.map_map] at eq
+  exact (show t.slots.map (·.owner) = s.slots.map (·.owner) from eq) ▸ unique
+
+-- The windows may change in anything but their generation and whether they are closing.
+private theorem quiet_slots (f : Slot → Slot) (same : ∀ w, face (f w) = face w) :
+    Quiet s {s with slots := s.slots.map f} :=
+  ⟨by simp [List.map_map,Function.comp_def,same],rfl,rfl,rfl,rfl,rfl,fun _ => id,
+    fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+
+private theorem lookup_mem {o w} (h : s.lookup o = some w) :
+    w ∈ s.slots ∧ w.owner = o ∧ w.closing = false := by
+  unfold State.lookup at h
+  split at h <;> try contradiction
+  have p := List.find?_some h
+  simp only [Bool.and_eq_true,beq_iff_eq,Bool.not_eq_true'] at p
+  exact ⟨List.mem_of_find?_eq_some h,p⟩
+
+private theorem locate_quiet (unique : (s.slots.map (·.owner)).Nodup) {w v : Slot}
+    (mem : w ∈ s.slots) (same : face v = face w) (ok : s.locate v = .ok t) : Quiet s t := by
+  simp only [State.locate,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact quiet_replace unique mem same
+  split at ok <;> try contradiction
+  rename_i u added
+  have k := quiet_add added rfl
+  cases ok
+  have eq := (add_ok added).1
+  exact k.trans (quiet_replace (k.unique unique) (w := w) (by rw [eq]; exact mem) same)
+
+private theorem reconsider_face (s : State lim) (w : Slot) : face (s.reconsider w) = face w := rfl
+
+private theorem position_quiet (unique : (s.slots.map (·.owner)).Nodup) {w v : Slot} {e}
+    (mem : w ∈ s.slots) (same : face v = face w) (ok : s.position v e = .ok t) : Quiet s t := by
+  simp only [State.position,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | (cases ok; exact quiet_replace unique mem same)
+    | exact locate_quiet unique mem same ok
+    | (refine locate_quiet unique mem ?_ ok; exact same)
+
+private theorem event_quiet (unique : (s.slots.map (·.owner)).Nodup) {msg events}
+    (ok : s.event msg = .ok (t,events)) : Quiet s t := by
+  simp only [State.event,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  case h_2 => cases ok; exact .refl _
+  split at ok
+  case h_2 => cases ok; exact .refl _
+  rename_i slot found
+  have mem := List.mem_of_find?_eq_some found
+  split at ok
+  · cases ok; exact .refl _
+  split at ok
+  · cases ok; exact .refl _
+  · split at ok <;> try contradiction
+    rename_i added
+    cases ok
+    exact quiet_add added (properties_plain ..)
+  split at ok <;> try contradiction
+  rename_i v walked
+  have same : face v = face slot := by
+    refine loop_preserves (fun a : Slot => face a = face slot) ?_ walked ?_
+    · rfl
+    intro item a out before step
+    split at step <;> cases step <;> exact before
+  split at ok <;> try contradiction
+  rename_i u moved
+  have k := position_quiet unique mem same moved
+  repeat' split at ok
+  all_goals cases ok; exact k
+
+private theorem resume_quiet (unique : (s.slots.map (·.owner)).Nodup) {events}
+    (ok : s.resume = .ok (t,events)) : Quiet s t := by
+  simp only [State.resume,bind,Except.bind,pure,Except.pure,← Array.forIn_toList] at ok
+  split at ok
+  · cases ok; exact .refl _
+  split at ok <;> try contradiction
+  rename_i loop
+  cases ok
+  refine loop_preserves (fun v : State lim × Array Batch × Nat => Quiet s v.1)
+    ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,Nat.zero_le _⟩⟩ loop ?_
+  intro item a out before step
+  split at step <;> try contradiction
+  rename_i one
+  have k := before.trans (event_quiet (before.unique unique) one)
+  repeat' split at step <;> try contradiction
+  all_goals cases step
+  all_goals first | exact k | exact k.trans (quiet_slots _ fun _ => rfl)
+
+private theorem remap_quiet {covered} (ok : s.remap covered = .ok t) : Quiet s t := by
+  unfold State.remap at ok
+  split at ok
+  · cases ok; exact .refl _
+  have k := reload_quiet ok
+  refine Quiet.trans ?_ k
+  exact ⟨by simp [List.map_map,Function.comp_def,face],rfl,rfl,rfl,rfl,rfl,fun _ => id,
+    fun h => ⟨h.jobs,h.tickets,by simpa using h.deferred⟩⟩
+
+private theorem keyboard_quiet {n} (ok : s.keyboard n = .ok t) : Quiet s t := by
+  unfold State.keyboard at ok
+  split at ok
+  · cases ok; exact .refl _
+  exact remap_quiet ok
+
+private theorem mapping_quiet {n e} (ok : s.mapping n e = .ok t) : Quiet s t := by
+  unfold State.mapping at ok
+  repeat' split at ok
+  all_goals first | (cases ok; exact .refl _) | exact keyboard_quiet ok | exact remap_quiet ok
+
+private theorem quiet_tickets (f : Nat × Ticket → Bool) :
+    Quiet s {s with tickets := s.tickets.filter f} := by
+  refine ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun o h => h.imp id fun h => ?_,
+    fun h => ⟨h.jobs,Nat.le_trans (List.length_filter_le ..) h.tickets,h.deferred⟩⟩
+  obtain ⟨x,mem,eq⟩ := List.mem_filterMap.mp h
+  exact List.mem_filterMap.mpr ⟨x,(List.mem_filter.mp mem).1,eq⟩
+
+private theorem unmapped_quiet (s : State lim) : Quiet s s.unmapped := by
+  unfold State.unmapped
+  dsimp only
+  split
+  · have k := quiet_tickets (s := s) (fun x => !match x.2 with
+      | .symbols => decide (x.1 ≤ s.client.seq.acknowledged) | _ => false)
+    exact ⟨k.slots,k.opening,k.latest,k.recent,k.shares,k.released,k.ending,
+      fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred⟩⟩
+  · exact .refl _
+
+private theorem unkeyed_quiet (ok : s.unkeyed = .ok t) : Quiet s t := by
+  simp only [State.unkeyed,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact .refl _
+  · exact (quiet_tickets _).trans (settle_quiet ok)
+
+private theorem quiet_shares (f : Shm.Share lim → Shm.Share lim)
+    (same : ∀ x, (f x).handles = x.handles ∧ (f x).refused = x.refused ∧
+      (f x).pool.isNone = x.pool.isNone ∧ (f x).pending = x.pending) :
+    Quiet s {s with shares := s.shares.map fun x => (x.1,f x.2)} :=
+  ⟨rfl,rfl,rfl,rfl,by simp [List.map_map,Function.comp_def,grip,same],rfl,fun _ => id,
+    fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+
+private theorem completion_quiet (s : State lim) (r) : Quiet s (s.completion r) := by
+  unfold State.completion
+  repeat' split
+  all_goals first
+    | exact .refl _
+    | exact quiet_shares (fun x => x.observe s.client.seq _) fun x => ⟨rfl,rfl,by cases h : x.pool <;> simp [Shm.Share.observe,h],rfl⟩
+
+private theorem observe_quiet {msg} (ok : s.observeXdnd msg = .ok t) : Quiet s t := by
+  simp only [State.observeXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       exact ⟨by simp only [List.map_map]
+                 apply List.map_congr_left
+                 intro w _
+                 simp only [Function.comp_apply]
+                 split <;> rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
+         fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+    | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+
+
+/-! ### The windows and their segments -/
+
+-- Generations that were used once are not opened again.
+private def Known (s : State lim) (o : Owner) : Prop :=
+  o.birth < s.latest ∨ (o.birth = s.latest ∧ o.key ∈ s.recent)
+
+private structure Sane (x : Shm.Share lim) : Prop where
+  few : x.handles.length ≤ Shm.segments
+  bare : x.pool.isNone = true → x.handles = [] ∧ x.pending = []
+
+private structure Sound (s : State lim) : Prop where
+  counted : Counted s
+  unique : (s.slots.map (·.owner)).Nodup
+  fresh : ∀ o, s.opening.map (·.owner) = some o → o ∉ s.slots.map (·.owner) ∧ ¬ Ending s o
+  known : ∀ o, o ∈ s.slots.map (·.owner) ∨ Ending s o ∨ s.opening.map (·.owner) = some o → Known s o
+  ending : ∀ o, Ending s o → ∀ w ∈ s.slots, w.owner = o → w.closing = true
+  owners : (s.shares.map Prod.fst).Nodup
+  live : ∀ x ∈ s.shares, ∃ w ∈ s.slots, w.owner = x.1 ∧ w.closing = false
+  sane : ∀ x ∈ s.shares, Sane x.2
+
+private theorem face_mem {a b : List Slot} (same : a.map face = b.map face) {w} (mem : w ∈ a) :
+    ∃ v ∈ b, v.owner = w.owner ∧ v.closing = w.closing := by
+  have h : face w ∈ b.map face := same ▸ List.mem_map_of_mem mem
+  obtain ⟨v,hv,eq⟩ := List.mem_map.mp h
+  exact ⟨v,hv,congrArg Prod.fst eq,congrArg Prod.snd eq⟩
+
+private theorem grip_mem {a b : List (Owner × Shm.Share lim)} (same : a.map grip = b.map grip) {x}
+    (mem : x ∈ a) : ∃ y ∈ b, grip y = grip x := by
+  have h : grip x ∈ b.map grip := same ▸ List.mem_map_of_mem mem
+  exact List.mem_map.mp h
+
+private theorem face_owners {a b : List Slot} (same : a.map face = b.map face) :
+    a.map (·.owner) = b.map (·.owner) := by
+  have eq := congrArg (List.map Prod.fst) same
+  simp only [List.map_map] at eq
+  exact eq
+
+private theorem Sane.same {x y : Shm.Share lim} (h : Sane x) (a : y.handles = x.handles)
+    (b : y.pool.isNone = x.pool.isNone) (c : y.pending.isEmpty = x.pending.isEmpty) : Sane y :=
+  ⟨a ▸ h.few,fun e => ⟨a.trans (h.bare (b ▸ e)).1,by
+    rw [(h.bare (b ▸ e)).2] at c
+    exact List.isEmpty_iff.mp c⟩⟩
+
+private theorem Sound.quiet (h : Sound s) (q : Quiet s t) : Sound t := by
+  have own := face_owners q.slots
+  refine ⟨q.counted h.counted,own ▸ h.unique,?_,?_,?_,?_,?_,?_⟩
+  · intro o eq
+    rw [q.opening] at eq
+    exact ⟨own ▸ (h.fresh o eq).1,fun e => (h.fresh o eq).2 (q.ending o e)⟩
+  · intro o c
+    rw [own,q.opening] at c
+    have k := h.known o (c.imp id (Or.imp (q.ending o) id))
+    unfold Known at k ⊢
+    rwa [q.latest,q.recent]
+  · intro o e w mem eq
+    obtain ⟨v,hv,a,b⟩ := face_mem q.slots mem
+    exact b ▸ h.ending o (q.ending o e) v hv (a.trans eq)
+  · have eq := congrArg (List.map Prod.fst) q.shares
+    simp only [List.map_map] at eq
+    exact (show t.shares.map Prod.fst = s.shares.map Prod.fst from eq) ▸ h.owners
+  · intro x mem
+    obtain ⟨y,hy,eq⟩ := grip_mem q.shares mem
+    obtain ⟨w,hw,a,b⟩ := h.live y hy
+    have : face w ∈ t.slots.map face := q.slots ▸ List.mem_map_of_mem hw
+    obtain ⟨v,hv,same⟩ := List.mem_map.mp this
+    exact ⟨v,hv,(congrArg Prod.fst same).trans (a.trans (congrArg (fun g => g.1) eq)),
+      (congrArg Prod.snd same).trans b⟩
+  · intro x mem
+    obtain ⟨y,hy,eq⟩ := grip_mem q.shares mem
+    simp only [grip,Prod.mk.injEq] at eq
+    exact (h.sane y hy).same eq.2.1.symm eq.2.2.2.1.symm eq.2.2.2.2.symm
+
+-- Segments that the host still has to keep or to close.
+private abbrev Owed (s : State lim) (id : UInt32) : Prop := s.Owes id
+
+private theorem mem_segments {id : UInt32} :
+    id ∈ s.segments ↔ ∃ x ∈ s.shares, x.2.refused = false ∧ ∃ h ∈ x.2.handles, h.id = id := by
+  simp only [State.segments,List.mem_flatMap]
+  constructor
+  · rintro ⟨x,mem,hit⟩
+    split at hit
+    · contradiction
+    · rename_i no
+      obtain ⟨h,hh,eq⟩ := List.mem_map.mp hit
+      exact ⟨x,mem,by simpa using no,h,hh,eq⟩
+  · rintro ⟨x,mem,no,h,hh,eq⟩
+    exact ⟨x,mem,by simpa [no] using ⟨h,hh,eq⟩⟩
+
+private theorem Quiet.owed (q : Quiet s t) {id} (h : Owed s id) : Owed t id := by
+  rcases h with h | h
+  · obtain ⟨x,mem,no,k,hk,eq⟩ := mem_segments.mp h
+    obtain ⟨y,hy,same⟩ := grip_mem q.shares.symm mem
+    simp only [grip,Prod.mk.injEq] at same
+    exact .inl (mem_segments.mpr ⟨y,hy,same.2.2.1.trans no,k,same.2.1 ▸ hk,eq⟩)
+  · exact .inr (q.released ▸ h)
+
+-- A step that keeps the account. Only the end of the connection closes it.
+private structure Good (s t : State lim) : Prop where
+  sound : Sound t
+  owed : ∀ id, Owed s id → Owed t id
+
+private theorem Quiet.good (q : Quiet s t) (h : Sound s) : Good s t := ⟨h.quiet q,fun _ => q.owed⟩
+
+private theorem Good.trans (a : Good s u) (b : Good u t) : Good s t :=
+  ⟨b.sound,fun id h => b.owed id (a.owed id h)⟩
+
+private theorem unshare_good (h : Sound s) : Good s s.unshare := by
+  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_⟩,?_⟩
+  · simpa only [State.unshare,List.map_map,Function.comp_def] using h.owners
+  · intro x mem
+    obtain ⟨y,hy,rfl⟩ := List.mem_map.mp mem
+    exact h.live y hy
+  · intro x mem
+    obtain ⟨y,hy,rfl⟩ := List.mem_map.mp mem
+    exact (h.sane y hy).same rfl rfl rfl
+  · rintro id (hit | hit)
+    · exact .inr (List.mem_append_right _ hit)
+    · exact .inr (List.mem_append_left _ hit)
+
+-- One share is replaced, for an open window. Its old segments stay or are released.
+private theorem setShare_good (h : Sound s) {o w} {x : Shm.Share lim} {gone : List UInt32}
+    (mem : w ∈ s.slots) (own : w.owner = o) (up : w.closing = false) (sane : Sane x)
+    (kept : ∀ y, (o,y) ∈ s.shares → y.refused = false → ∀ k ∈ y.handles,
+      k.id ∈ gone ∨ (x.refused = false ∧ k ∈ x.handles)) :
+    Good s (State.setShare {s with released := s.released ++ gone} o x) := by
+  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_⟩,?_⟩
+  · simp only [State.setShare,List.map_cons,List.nodup_cons]
+    refine ⟨?_,h.owners.sublist (List.filter_sublist.map _)⟩
+    rintro hit
+    obtain ⟨y,hy,eq⟩ := List.mem_map.mp hit
+    simpa [eq] using (List.mem_filter.mp hy).2
+  · intro y hy
+    rcases List.mem_cons.mp hy with rfl | hy
+    · exact ⟨w,mem,own,up⟩
+    · exact h.live y (List.mem_filter.mp hy).1
+  · intro y hy
+    rcases List.mem_cons.mp hy with rfl | hy
+    · exact sane
+    · exact h.sane y (List.mem_filter.mp hy).1
+  · rintro id (hit | hit)
+    · obtain ⟨y,hy,no,k,hk,eq⟩ := mem_segments.mp hit
+      by_cases same : y.1 = o
+      · subst same
+        rcases kept y.2 hy no k hk with a | ⟨a,b⟩
+        · exact .inr (List.mem_append_right _ (eq ▸ a))
+        · exact .inl (mem_segments.mpr ⟨_,List.mem_cons_self,a,k,b,eq⟩)
+      · exact .inl (mem_segments.mpr
+          ⟨y,List.mem_cons_of_mem _ (List.mem_filter.mpr ⟨hy,by simpa using same⟩),no,k,hk,eq⟩)
+    · exact .inr (List.mem_append_left _ hit)
+
+private theorem lookup_share {l : List (Owner × Shm.Share lim)} (unique : (l.map Prod.fst).Nodup)
+    {o x} (mem : (o,x) ∈ l) : l.lookup o = some x := by
+  induction l with
+  | nil => contradiction
+  | cons y l ih =>
+    obtain ⟨p,z⟩ := y
+    rw [List.map_cons,List.nodup_cons] at unique
+    rw [List.lookup_cons]
+    rcases List.mem_cons.mp mem with eq | there
+    · cases eq; simp
+    · have : (o == p) = false := by
+        rw [beq_eq_false_iff_ne]
+        intro same
+        exact unique.1 (List.mem_map.mpr ⟨(o,x),there,same⟩)
+      rw [this]
+      exact ih unique.2 there
+
+private theorem share_mem {l : List (Owner × Shm.Share lim)} {o x} (hit : l.lookup o = some x) :
+    (o,x) ∈ l := by
+  induction l with
+  | nil => contradiction
+  | cons y l ih =>
+    obtain ⟨p,z⟩ := y
+    rw [List.lookup_cons] at hit
+    split at hit
+    · rename_i eq
+      cases hit
+      exact eq_of_beq eq ▸ List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih hit)
+
+private theorem sane_empty : Sane (lim := lim) .empty := ⟨Nat.zero_le _,fun _ => ⟨rfl,rfl⟩⟩
+
+private theorem sane_lookup (h : Sound s) (o) : Sane ((s.shares.lookup o).getD .empty) := by
+  cases hit : s.shares.lookup o with
+  | none => exact sane_empty
+  | some x => exact h.sane _ (share_mem hit)
+
+-- The share of a window is replaced by one with the same segments.
+private theorem reshare_good (h : Sound s) {o} {x y : Shm.Share lim} (hit : s.shares.lookup o = some y)
+    (sane : Sane x) (a : x.handles = y.handles) (b : x.refused = y.refused) :
+    Good s (s.setShare o x) := by
+  obtain ⟨w,mem,own,up⟩ := h.live _ (share_mem hit)
+  have g := setShare_good (gone := []) h mem own up sane (by
+    intro z hz no k hk
+    cases (lookup_share h.owners hz).symm.trans hit
+    exact .inr ⟨b.trans no,a ▸ hk⟩)
+  simpa only [List.append_nil] using g
+
+private theorem active_ok {o w} (ok : s.active o = .ok w) :
+    w ∈ s.slots ∧ w.owner = o ∧ w.closing = false := by
+  simp only [State.active,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact lookup_mem (by assumption)
+
+private theorem present_quiet {o ops} (ok : s.present o ops = .ok t) : Quiet s t := by
+  simp only [State.present,bind,Except.bind] at ok
+  repeat' split at ok <;> try contradiction
+  exact quiet_add ok (by simp [List.filterMap_map,Function.comp_def,lastJob?])
+
+private theorem frame_ok (x : Shm.Share lim) (sane : Sane x) (w h : Nat) :
+    Sane (x.frame w h).1 ∧ ∀ k ∈ x.handles, x.refused = false →
+      k ∈ (x.frame w h).2 ∨ ((x.frame w h).1.refused = false ∧ k ∈ (x.frame w h).1.handles) := by
+  unfold Shm.Share.frame
+  split
+  · exact ⟨sane,fun k hk no => .inr ⟨no,hk⟩⟩
+  split
+  · exact ⟨⟨sane.few,sane.bare⟩,fun k hk no => .inr ⟨no,hk⟩⟩
+  · exact ⟨⟨Nat.zero_le _,fun _ => ⟨rfl,rfl⟩⟩,fun k hk no => .inl (by simpa [no] using hk)⟩
+
+private theorem plan_ok {x y : Shm.Share lim} {target ops us} (ok : x.plan target ops = some (y,us)) :
+    y.handles = x.handles ∧ y.refused = x.refused ∧ y.pool = x.pool ∧ x.pool.isNone = false := by
+  unfold Shm.Share.plan at ok
+  split at ok
+  · contradiction
+  rename_i p has
+  split at ok
+  · contradiction
+  obtain ⟨_,_,eq⟩ := Option.map_eq_some_iff.mp ok
+  cases eq
+  exact ⟨rfl,rfl,rfl,by simp [has]⟩
+
+private theorem prepare_good (h : Sound s) {o ops frame} (ok : s.prepare o ops = .ok (t,frame)) :
+    Good s t := by
+  simp only [State.prepare,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i shown
+    cases ok
+    exact (present_quiet shown).good h
+  split at ok <;> try contradiction
+  rename_i w active
+  obtain ⟨mem,own,up⟩ := active_ok active
+  split at ok <;> try contradiction
+  rename_i raster _
+  have f := frame_ok _ (sane_lookup h o) raster.w raster.h
+  have kept : ∀ y, (o,y) ∈ s.shares → y.refused = false → ∀ k ∈ y.handles,
+      k.id ∈ (((s.shares.lookup o).getD .empty).frame raster.w raster.h).2.map Handle.id ∨
+      ((((s.shares.lookup o).getD .empty).frame raster.w raster.h).1.refused = false ∧
+        k ∈ (((s.shares.lookup o).getD .empty).frame raster.w raster.h).1.handles) := by
+    intro y hy no k hk
+    have eq := lookup_share h.owners hy
+    have := f.2 k (by simpa [eq] using hk) (by simpa [eq] using no)
+    exact this.imp (fun a => List.mem_map_of_mem (f := Handle.id) a) id
+  split at ok
+  · rename_i x us plan
+    cases ok
+    obtain ⟨a,b,c,d⟩ := plan_ok plan
+    refine setShare_good h mem own up ⟨a ▸ f.1.few,fun e => ?_⟩ ?_
+    · rw [c,d] at e; contradiction
+    · intro y hy no k hk
+      rw [a,b]
+      exact kept y hy no k hk
+  · split at ok <;> try contradiction
+    rename_i u added
+    split at ok <;> try contradiction
+    rename_i shown
+    cases ok
+    have g := setShare_good h mem own up f.1 kept
+    exact (g.trans ((quiet_add added (detaching_plain ..)).good g.sound)).trans
+      ((present_quiet shown).good (g.sound.quiet (quiet_add added (detaching_plain ..))))
+
+private theorem presentShared_good (h : Sound s) {f copied} (ok : s.presentShared f copied = .ok t) :
+    Good s t := by
+  simp only [State.presentShared,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i w active
+  obtain ⟨mem,own,up⟩ := active_ok active
+  split at ok
+  · exact (quiet_add ok (by simp [List.filterMap_map,Function.comp_def,lastJob?])).good h
+  · have g := unshare_good h
+    have sane : Sane ((s.shares.lookup f.owner).getD .empty).abandon := by
+      have k := sane_lookup h f.owner
+      exact ⟨k.few,fun e => ⟨(k.bare e).1,rfl⟩⟩
+    have r := setShare_good (gone := []) (s := s.unshare) (o := f.owner) g.sound mem own up sane (by
+      intro y hy no
+      obtain ⟨z,_,eq⟩ := List.mem_map.mp hy
+      rw [← (Prod.mk.inj eq).2] at no
+      contradiction)
+    simp only [List.append_nil] at r
+    exact (g.trans r).trans ((present_quiet ok).good r.sound)
+
+private theorem revoke_same (h : Sound s) {w} (mem : w ∈ s.slots) (gone : List UInt32)
+    (kept : ∀ y, (w.owner,y) ∈ s.shares → y.refused = false → ∀ k ∈ y.handles, k.id ∈ gone)
+    (add : t = {s with
+      jobs := t.jobs,shares := s.shares.filter (·.1 != w.owner),released := s.released ++ gone
+      ticker := t.ticker,selections := t.selections,drops := t.drops,client := t.client})
+    (few : t.jobs.length ≤ lim.eventQueue)
+    (ends : ∀ o, Ending t o → Ending s o ∨ o = w.owner) :
+    Good s (t.replace {w with closing := true}) := by
+  have slots : (t.replace {w with closing := true}).slots =
+      s.slots.map fun v => if w.owner == v.owner then {w with closing := true} else v := by
+    rw [add]; rfl
+  have own : (t.replace {w with closing := true}).slots.map (·.owner) = s.slots.map (·.owner) := by
+    rw [slots,List.map_map]
+    apply List.map_congr_left
+    intro v _
+    simp only [Function.comp_apply]
+    split
+    · exact eq_of_beq (by assumption)
+    · rfl
+  have opening : (t.replace {w with closing := true}).opening = s.opening := by rw [add]; rfl
+  have shares : (t.replace {w with closing := true}).shares = s.shares.filter (·.1 != w.owner) := by
+    rw [add]; rfl
+  have released : (t.replace {w with closing := true}).released = s.released ++ gone := by rw [add]; rfl
+  have latest : (t.replace {w with closing := true}).latest = s.latest := by rw [add]; rfl
+  have recent : (t.replace {w with closing := true}).recent = s.recent := by rw [add]; rfl
+  have there : w.owner ∈ s.slots.map (·.owner) := List.mem_map_of_mem mem
+  refine ⟨⟨⟨few,?_,?_⟩,own ▸ h.unique,?_,?_,?_,?_,?_,?_⟩,?_⟩
+  · rw [add]; exact h.counted.tickets
+  · rw [add]; exact h.counted.deferred
+  · intro o eq
+    rw [opening] at eq
+    refine ⟨own ▸ (h.fresh o eq).1,fun e => ?_⟩
+    rcases ends o e with e | rfl
+    · exact (h.fresh o eq).2 e
+    · exact (h.fresh _ eq).1 there
+  · intro o c
+    rw [own,opening] at c
+    have k : Known s o := by
+      rcases c with c | c | c
+      · exact h.known o (.inl c)
+      · rcases ends o c with e | rfl
+        · exact h.known o (.inr (.inl e))
+        · exact h.known _ (.inl there)
+      · exact h.known o (.inr (.inr c))
+    unfold Known at k ⊢
+    rwa [latest,recent]
+  · intro o e v hv eq
+    rw [slots] at hv
+    obtain ⟨x,hx,rfl⟩ := List.mem_map.mp hv
+    split at eq
+    · rename_i hit; simp only [hit,↓reduceIte]
+    · rename_i miss
+      simp only [miss]
+      rcases ends o e with e | rfl
+      · exact h.ending o e x hx eq
+      · exact absurd (beq_iff_eq.mpr eq.symm) miss
+  · rw [shares]
+    exact h.owners.sublist (List.filter_sublist.map _)
+  · intro x hx
+    rw [shares] at hx
+    obtain ⟨hx,ne⟩ := List.mem_filter.mp hx
+    obtain ⟨v,hv,a,b⟩ := h.live x hx
+    refine ⟨v,?_,a,b⟩
+    rw [slots]
+    refine List.mem_map.mpr ⟨v,hv,?_⟩
+    rw [ite_eq_right]
+    intro same
+    rw [bne_iff_ne] at ne
+    exact ne (a.symm.trans (eq_of_beq same).symm)
+  · intro x hx
+    rw [shares] at hx
+    exact h.sane x (List.mem_filter.mp hx).1
+  · rintro id (hit | hit)
+    · obtain ⟨y,hy,no,k,hk,eq⟩ := mem_segments.mp hit
+      by_cases same : y.1 = w.owner
+      · refine .inr ?_
+        rw [released]
+        exact List.mem_append_right _ (eq ▸ kept y.2 (by rw [← same]; exact hy) no k hk)
+      · refine .inl (mem_segments.mpr ⟨y,?_,no,k,hk,eq⟩)
+        rw [shares]
+        exact List.mem_filter.mpr ⟨hy,by simpa using same⟩
+    · refine .inr ?_
+      rw [released]
+      exact List.mem_append_left _ hit
+
+private theorem release_good (h : Sound s) {w} (mem : w ∈ s.slots) (ok : s.release w = .ok t) :
+    Good s t := by
+  simp only [State.release,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i u added
+  cases ok
+  obtain ⟨eq,fits⟩ := add_ok added
+  refine revoke_same h mem _ ?_ (by rw [eq]) ?_ ?_
+  · intro y hy no k hk
+    rw [lookup_share h.owners hy]
+    simpa [no] using ⟨k,hk,rfl⟩
+  · rw [eq]
+    simpa using fits
+  · intro o e
+    rcases ending_add added o e with e | e
+    · exact .inl e
+    · refine .inr ?_
+      rw [List.filterMap_append,List.filterMap_append,detaching_plain] at e
+      have none : (unpace s w).filterMap lastJob? = [] := by unfold unpace; split <;> rfl
+      rw [none] at e
+      simpa [List.filterMap_cons,lastJob?,ending?,wait] using e
+
+private theorem cleanup_good (h : Sound s) (ok : s.cleanup = .ok t) : Good s t := by
+  unfold State.cleanup at ok
+  split at ok
+  · cases ok; exact (Quiet.refl s).good h
+  split at ok
+  · rename_i eq
+    exact release_good h (by rw [eq]; exact List.mem_cons_self) ok
+  exact (quiet_add ok (by
+    rw [List.filterMap_append,List.filterMap_map]
+    simp [Function.comp_def,lastJob?,ending?,wait])).good h
+
+private theorem close_good (h : Sound s) (ok : s.close = .ok t) : Good s t := by
+  simp only [State.close,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  · cases ok; exact (Quiet.refl s).good h
+  · rename_i u added
+    have k := (quiet_add added (by
+      rw [List.filterMap_map]
+      simp [Function.comp_def,lastJob?])).good h
+    refine k.trans (Good.trans ?_ (cleanup_good ?_ ok))
+    · exact Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
+        fun h => ⟨h.jobs,h.tickets,Nat.zero_le _⟩⟩ k.sound
+    · exact k.sound.quiet ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
+        fun h => ⟨h.jobs,h.tickets,Nat.zero_le _⟩⟩
+
+private theorem closeWindow_good (h : Sound s) {o} (ok : s.closeWindow o = .ok t) : Good s t := by
+  simp only [State.closeWindow,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact release_good h (active_ok (by assumption)).1 ok
+
+private theorem update_quiet (h : Sound s) {o title options} (ok : s.update o title options = .ok t) :
+    Quiet s t := by
+  simp only [State.update,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i w active
+  obtain ⟨mem,_,_⟩ := active_ok active
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i u added
+    cases ok
+    have k := quiet_add added (properties_plain ..)
+    have eq := (add_ok added).1
+    exact k.trans (quiet_replace (k.unique h.unique) (w := w) (by rw [eq]; exact mem) rfl)
+
+private theorem openWindow_good (h : Sound s) {o title options}
+    (ok : s.openWindow o title options = .ok t) : Good s t := by
+  simp only [State.openWindow,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i new
+  simp only [Bool.or_eq_true,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq,List.contains_iff_mem,
+    List.any_eq_true,not_or,not_and,not_exists] at new
+  obtain ⟨⟨late,unused⟩,apart⟩ := new
+  have unknown : ¬ Known s o := by
+    rintro (a | ⟨a,b⟩)
+    · exact late a
+    · exact unused a b
+  have more : ∀ v (l : List WindowKey), (s.latest = o.birth → l = s.recent) → Known s v →
+      v.birth < o.birth ∨ (v.birth = o.birth ∧ v.key ∈ o.key :: l) := by
+    rintro v l same (a | ⟨a,b⟩)
+    · exact .inl (by omega)
+    · by_cases eq : s.latest = o.birth
+      · exact .inr ⟨a.trans eq,List.mem_cons_of_mem _ (same eq ▸ b)⟩
+      · exact .inl (by omega)
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i u added _
+    cases ok
+    have ends : ∀ v, Ending u v → Ending s v := fun v e =>
+      (ending_add added v e).resolve_right (by simp [lastJob?])
+    have count := h.counted.add added
+    obtain ⟨rfl,_⟩ := add_ok added
+    refine ⟨⟨⟨count.jobs,count.tickets,count.deferred⟩,h.unique,?_,?_,
+      fun v e => h.ending v (ends v e),h.owners,h.live,h.sane⟩,fun _ => id⟩
+    · intro v eq
+      cases eq
+      refine ⟨fun hit => ?_,fun e => unknown (h.known o (.inr (.inl (ends o e))))⟩
+      exact unknown (h.known o (.inl hit))
+    · intro v c
+      rcases c with c | c | c
+      · exact more v _ (fun e => by simp_all) (h.known v (.inl c))
+      · exact more v _ (fun e => by simp_all) (h.known v (.inr (.inl (ends v c))))
+      · cases c
+        exact .inr ⟨rfl,List.mem_cons_self⟩
+
+private theorem takeScale_quiet (h : Sound s) {o v} (ok : s.takeScale = some (t,o,v)) : Quiet s t := by
+  simp only [State.takeScale,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i found
+  cases ok
+  exact quiet_replace h.unique (lookup_mem found).1 rfl
+
+private theorem installScale_quiet (h : Sound s) (o v) : Quiet s (s.installScale o v) := by
+  simp only [State.installScale,Id.run]
+  split
+  · split
+    · exact .refl _
+    · rename_i found _
+      exact quiet_replace h.unique (lookup_mem found).1 rfl
+  · exact .refl _
+
+private theorem quiet_client (c) (sel) (dr) :
+    Quiet s {s with client := c,selections := sel,drops := dr} :=
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+
+private theorem local_good (h : Sound s) (step : LocalStep s t) :
+    Good s t := by
+  cases step with
+  | size => exact Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
+      fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩ h
+  | openWindow ok => exact openWindow_good h ok
+  | update ok => exact (update_quiet h ok).good h
+  | takeScale ok => exact (takeScale_quiet h ok).good h
+  | installScale o v => exact (installScale_quiet h o v).good h
+  | withdrawClaim n => exact (quiet_client s.client _ s.drops).good h
+  | submitSelection ok =>
+    simp only [State.submitSelection,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok; exact (quiet_client s.client _ s.drops).good h
+  | takeSelection ok =>
+    simp only [State.takeSelection,bind,Option.bind,pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok; exact (quiet_client s.client _ s.drops).good h
+  | prepare ok => exact prepare_good h ok
+  | presentShared ok => exact presentShared_good h ok
+  | startPacing ok =>
+    unfold State.startPacing at ok
+    repeat' split at ok
+    all_goals first
+      | (cases ok; exact (Quiet.refl s).good h)
+      | exact (quiet_add ok (by rfl)).good h
+  | requestRefresh ok =>
+    unfold State.requestRefresh at ok
+    repeat' split at ok
+    all_goals first
+      | (cases ok; exact (Quiet.refl s).good h)
+      | exact (quiet_add ok (by rfl)).good h
+
+private theorem put_ok {x y : Shm.Share lim} {p n} (ok : x.put p n = .ok y) (sane : Sane x) :
+    Sane y ∧ y.handles = x.handles ∧ y.refused = x.refused := by
+  unfold Shm.Share.put at ok
+  split at ok
+  · split at ok
+    · cases ok
+      exact ⟨⟨sane.few,fun e => by cases e⟩,rfl,rfl⟩
+    · contradiction
+  · contradiction
+
+private theorem popped {j tail} (jobs : s.jobs = j :: tail) (c) :
+    Quiet s {s with jobs := tail,client := c} :=
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun o => Or.imp (fun e => by
+      rw [jobs,List.filterMap_cons]
+      split
+      · exact e
+      · exact List.mem_cons_of_mem _ e) id,
+    fun h => ⟨by have := h.jobs; rw [jobs] at this; exact Nat.le_of_succ_le this,h.tickets,h.deferred⟩⟩
+
+private theorem advance_good (h : Sound s) {j tail w} (jobs : s.jobs = j :: tail)
+    (ok : State.advance {s with jobs := tail} j w = .ok t) : Good s t := by
+  have q := popped jobs w.state
+  have g := q.good h
+  unfold State.advance at ok
+  simp only [bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact g
+  · rename_i ticket after
+    split at ok <;> try contradiction
+    rename_i fits
+    have fits := (Limits.check_eq_ok_iff ..).mp fits
+    cases ok
+    refine Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,?_,fun h => ⟨(q.counted h).jobs,by
+      simpa [Limits.get] using fits,h.deferred⟩⟩ h
+    rintro o (e | e)
+    · exact q.ending o (.inl e)
+    · rw [List.filterMap_cons] at e
+      split at e
+      · exact .inr e
+      · rename_i v eq
+        rcases List.mem_cons.mp e with rfl | e
+        · refine .inl ?_
+          rw [jobs]
+          exact List.mem_filterMap.mpr ⟨j,List.mem_cons_self,by simp only [lastJob?,after]; exact eq⟩
+        · exact .inr e
+  · split at ok <;> try contradiction
+    rename_i c _
+    refine g.trans (Quiet.good (Quiet.trans ?_ (reload_quiet ok)) g.sound)
+    exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+  · split at ok <;> try contradiction
+    exact g.trans ((quiet_add ok rfl).good g.sound)
+  · repeat' split at ok <;> try contradiction
+    refine g.trans ((quiet_add ok ?_).good g.sound)
+    rw [List.filterMap_append,properties_plain]
+    rfl
+  · split at ok <;> try contradiction
+    rename_i share found
+    split at ok <;> try contradiction
+    rename_i x put
+    cases ok
+    obtain ⟨sane,a,b⟩ := put_ok put (g.sound.sane _ (share_mem found))
+    exact g.trans (reshare_good g.sound found sane a b)
+  · split at ok <;> try contradiction
+    cases ok
+    exact g.trans (Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
+      fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩ g.sound)
+  · split at ok <;> try contradiction
+    rename_i a opening
+    cases ok
+    have k := g.sound
+    have new := k.fresh a.owner (by rw [show State.opening {s with jobs := tail,client := w.state} = _ from opening]; rfl)
+    refine g.trans ⟨⟨⟨k.counted.jobs,k.counted.tickets,k.counted.deferred⟩,?_,?_,?_,?_,k.owners,?_,k.sane⟩,fun _ => id⟩
+    · simp only [List.map_append,List.map_cons,List.map_nil]
+      rw [List.nodup_append]
+      refine ⟨k.unique,by simp,?_⟩
+      intro x hx y hy eq
+      rw [List.mem_singleton.mp hy] at eq
+      exact new.1 (eq ▸ hx)
+    · intro o eq; contradiction
+    · intro o c
+      refine k.known o ?_
+      rcases c with c | c | c
+      · simp only [List.map_append,List.map_cons,List.map_nil,List.mem_append,List.mem_singleton] at c
+        rcases c with c | rfl
+        · exact .inl c
+        · exact .inr (.inr (by rw [show State.opening {s with jobs := tail,client := w.state} = _ from opening]; rfl))
+      · exact .inr (.inl c)
+      · contradiction
+    · intro o e v hv eq
+      rcases List.mem_append.mp hv with hv | hv
+      · exact k.ending o e v hv eq
+      · rw [List.mem_singleton.mp hv] at eq
+        exact absurd e (eq ▸ new.2)
+    · intro x hx
+      obtain ⟨v,hv,r⟩ := k.live x hx
+      exact ⟨v,List.mem_append_left _ hv,r⟩
+
+private theorem poll_good (h : Sound s) {w} (ok : s.poll = .ok (some w)) : Good s w.state := by
+  simp only [State.poll,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+  split at ok
+  case h_2 => cases ok
+  rename_i job tail jobs
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 => cases ok
+  rename_i sent _
+  split at ok
+  · cases ok
+    exact (quiet_client sent.state s.selections s.drops).good h
+  split at ok <;> try contradiction
+  rename_i next moved
+  cases ok
+  exact advance_good h jobs moved
+
+private theorem loop_count {α β : Type} {xs : List α} {init result : β}
+    {f : α → β → Result (ForInStep β)} (P : Nat → β → Prop) {n} (base : P n init)
+    (ok : forIn xs init f = .ok result)
+    (step : ∀ n item a out, P n a → f item a = .ok out → ∃ b, out = .yield b ∧ P (n+1) b) :
+    P (n+xs.length) result := by
+  induction xs generalizing init n with
+  | nil => cases ok; exact base
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i out pass
+    obtain ⟨b,rfl,good⟩ := step n x init out base pass
+    have := ih good ok
+    rwa [List.length_cons,Nat.add_comm xs.length,← Nat.add_assoc]
+
+private theorem attachWith_good (h : Sound s) {ext o share a} (found : s.shares.lookup o = some share)
+    (ok : s.attachWith ext o share = .ok a) :
+    Good s a.state ∧ (share.wants = true → ∀ b ∈ a.blocks, b.segment ∈ a.state.segments) := by
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i last loop
+  have made := loop_count
+    (fun n (v : Client.State lim × ByteArray × Array (Handle × Nat) × Array Shm.Block) =>
+      v.2.2.1.size = n ∧ v.2.2.2.toList.map (·.segment) = v.2.2.1.toList.map (·.1.id)) (n := 0)
+    ⟨rfl,rfl⟩ loop (by
+      intro n item a out before step
+      repeat' split at step <;> try contradiction
+      all_goals cases step
+      refine ⟨_,rfl,?_,?_⟩
+      · simp [before.1]
+      · simp [before.2])
+  repeat' split at ok <;> try contradiction
+  rename_i sent _ _ pool _
+  cases ok
+  obtain ⟨w,mem,own,up⟩ := h.live _ (share_mem found)
+  have q : Quiet s {s with client := sent.state} := quiet_client sent.state s.selections s.drops
+  have k := h.quiet q
+  have sane := h.sane _ (share_mem found)
+  have few : (last.2.2.1.toList.map Prod.fst).length ≤ Shm.segments := by
+    have := made.1
+    simp only [List.length_map,Array.length_toList,this]
+    simp [Std.Legacy.Range.size]
+  refine ⟨(q.good h).trans ?_,?_⟩
+  · have g := setShare_good (gone := []) (x := share.attach
+        (last.2.2.1.foldl (fun p x => p.attach x.1.id x.2) pool) (last.2.2.1.toList.map Prod.fst))
+      k (o := o) mem own up ?_ ?_
+    · simpa only [List.append_nil] using g
+    · unfold Shm.Share.attach
+      split
+      · exact ⟨few,fun e => by cases e⟩
+      · exact sane
+    · intro y hy no j hj
+      cases (lookup_share h.owners hy).symm.trans found
+      unfold Shm.Share.attach
+      split
+      · rename_i bare
+        simp only [Bool.and_eq_true] at bare
+        rw [(sane.bare bare.1).1] at hj
+        contradiction
+      · exact .inr ⟨no,hj⟩
+  · intro wants b hb
+    simp only [Shm.Share.wants,Bool.and_eq_true,Bool.not_eq_true'] at wants
+    have bare := sane.bare wants.1.1
+    refine mem_segments.mpr ⟨_,List.mem_cons_self,?_⟩
+    have eq (p : Shm.Pool lim) (hs : List Handle) : (share.attach p hs).refused = share.refused ∧
+        (share.attach p hs).handles = hs := by
+      unfold Shm.Share.attach
+      rw [ite_eq_left]
+      · exact ⟨rfl,rfl⟩
+      · simp [wants.1.1,show share.pending = [] from bare.2]
+    refine ⟨(eq _ _).1.trans wants.1.2,?_⟩
+    rw [(eq _ _).2]
+    have hit : b.segment ∈ last.2.2.1.toList.map (·.1.id) := made.2 ▸ List.mem_map_of_mem hb
+    obtain ⟨x,hx,same⟩ := List.mem_map.mp hit
+    exact ⟨x.1,List.mem_map_of_mem hx,same⟩
+
+/-- The batch that hands over the segments of one window is ten words long at most. -/
+theorem attach_size (s : State lim) (o : Owner) :
+    (s.attach o).bytes.size ≤ 40 ∧ (s.attach o).blocks.length ≤ Shm.segments := by
+  unfold State.attach
+  dsimp only
+  split
+  case h_2 => exact ⟨Nat.zero_le _,Nat.zero_le _⟩
+  rename_i a ok
+  split at ok <;> try contradiction
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i last loop
+  have made := loop_count
+    (fun n (v : Client.State lim × ByteArray × Array (Handle × Nat) × Array Shm.Block) =>
+      v.2.1.size ≤ 16*n ∧ v.2.2.2.size = n) (n := 0)
+    ⟨Nat.le_refl _,rfl⟩ loop (by
+      intro n item a out before step
+      split at step <;> try contradiction
+      split at step <;> try contradiction
+      rename_i sent
+      split at step <;> try contradiction
+      rename_i made
+      cases step
+      refine ⟨_,rfl,?_,by simp [before.2]⟩
+      have := Client.State.issue_attach_size sent (by rw [made]; rfl)
+      have := before.1
+      simp only [ByteArray.size_append]
+      omega)
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i sent
+  split at ok <;> try contradiction
+  cases ok
+  have := Client.State.issue_fence_size sent
+  have size := made.1
+  have count := made.2
+  simp only [List.length_range',Std.Legacy.Range.size,Shm.segments] at size count
+  simp only [ByteArray.size_append,Array.length_toList,Shm.segments]
+  omega
+
+/-- The segments of one window together have at most four bytes for each pixel of a square with the
+largest side. -/
+theorem attach_memory (s : State lim) (o : Owner) :
+    ((s.attach o).blocks.map (·.size)).sum ≤ 4*lim.side*lim.side := by
+  unfold State.attach
+  dsimp only
+  split
+  case h_2 => exact Nat.zero_le _
+  rename_i a ok
+  split at ok <;> try contradiction
+  rename_i ext share _ _
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i last loop
+  have made := loop_count
+    (fun n (v : Client.State lim × ByteArray × Array (Handle × Nat) × Array Shm.Block) =>
+      v.2.2.1.size = n ∧ (v.2.2.2.toList.map (·.size)).sum = n*(4*share.width*share.height)) (n := 0)
+    ⟨rfl,by simp⟩ loop (by
+      intro n item a out before step
+      repeat' split at step <;> try contradiction
+      all_goals cases step
+      refine ⟨_,rfl,by simp [before.1],?_⟩
+      simp only [Array.toList_push,List.map_append,List.map_cons,List.map_nil,List.sum_append,
+        List.sum_cons,List.sum_nil,before.2,Nat.succ_mul,Nat.add_zero])
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i pool create
+  cases ok
+  have size : pool.slots.length = last.2.2.1.size ∧ pool.bytes = 4*share.width*share.height := by
+    simp only [Shm.Pool.create,bind,Except.bind,pure,Except.pure] at create
+    repeat' split at create
+    all_goals first | contradiction | (cases create; exact ⟨by simp,rfl⟩)
+  have budget := pool.budget.1
+  rw [size.1,size.2,made.1,← made.2] at budget
+  exact budget
+
+/-- A batch of the settings watch keeps to the display limit. -/
+theorem settings_size {b : ByteArray} (ok : s.pollSettings = .ok (some (t,b))) :
+    b.size ≤ lim.displayReply := by
+  simp only [State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; done) | skip
+  rename_i poll
+  cases ok
+  exact Client.State.pollSettings_size poll
+
+private theorem attach_good (h : Sound s) (o) : Good s (s.attach o).state := by
+  unfold State.attach
+  dsimp only
+  split
+  · rename_i ok
+    split at ok <;> try contradiction
+    exact (attachWith_good h (by assumption) ok).1
+  · exact unshare_good h
+
+/-- What the host is asked to make for a window that is ready for it, the window then holds. -/
+private theorem attach_blocks (h : Sound s) {o} (ready : s.attachable? = some o) {b : Shm.Block}
+    (mem : b ∈ (s.attach o).blocks) : b.segment ∈ (s.attach o).state.segments := by
+  have wants : ∃ share, s.shares.lookup o = some share ∧ share.wants = true := by
+    simp only [State.attachable?,bind,Option.bind_eq_some_iff,Option.map_eq_some_iff] at ready
+    obtain ⟨_,_,x,found,rfl⟩ := ready
+    have p := List.find?_some found
+    simp only [Bool.and_eq_true] at p
+    exact ⟨x.2,lookup_share h.owners (List.mem_of_find?_eq_some found),p.1⟩
+  obtain ⟨share,found,wants⟩ := wants
+  unfold State.attach at mem ⊢
+  dsimp only at mem ⊢
+  split at mem
+  · rename_i a ok
+    split at ok <;> try contradiction
+    rename_i hit
+    cases found.symm.trans hit
+    exact (attachWith_good h hit ok).2 wants b mem
+  · contradiction
+
+private theorem snapshot_quiet {n data} (ok : s.snapshot n data = .ok t) : Quiet s t := by
+  simp only [State.snapshot,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  have k := quiet_tickets (s := s) (·.1 != n)
+  have q : Quiet s {s with tickets := s.tickets.filter (·.1 != n),monitorRead := .idle} :=
+    ⟨rfl,rfl,rfl,rfl,rfl,rfl,k.ending,fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred⟩⟩
+  repeat' split at ok
+  · cases ok; exact q
+  · exact q.trans (invalidate_quiet ok)
+  · refine q.trans (Quiet.trans ?_ (discover_quiet ok))
+    exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+  · cases ok
+    refine q.trans ⟨by simp [List.map_map,Function.comp_def,face,State.reconsider],rfl,rfl,rfl,rfl,rfl,
+      fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+
+private theorem install_quiet {r mods} (ok : s.install r mods = .ok t) : Quiet s t := by
+  simp only [State.install,pure,Except.pure] at ok
+  have q : Quiet s {s with refresh := none} :=
+    ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+  repeat' split at ok <;> try contradiction
+  · cases ok; exact q
+  · exact q.trans (reload_quiet ok)
+  · cases ok
+    exact ⟨by simp [List.map_map,Function.comp_def,face],rfl,rfl,rfl,rfl,rfl,
+      fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+
+-- Every answer but the one that confirms the end of a window.
+private theorem answer_quiet (h : Sound s) {ticket data} (other : ending? ticket = none)
+    (ok : s.answer ticket data = .ok t) : Quiet s t := by
+  cases ticket
+  case retire => contradiction
+  case xkb => exact settle_quiet ok
+  case modifiers =>
+    simp only [State.answer] at ok
+    split at ok <;> try contradiction
+    exact install_quiet ok
+  case origin =>
+    simp only [State.answer,pure,Except.pure] at ok
+    split at ok
+    case h_2 => cases ok; exact .refl _
+    rename_i found
+    have mem := (lookup_mem found).1
+    repeat' split at ok <;> try contradiction
+    · cases ok; exact .refl _
+    · refine locate_quiet h.unique mem ?_ ok; rfl
+    · cases ok; exact quiet_replace h.unique mem rfl
+  case atoms =>
+    simp only [State.answer,bind,Except.bind,pure,Except.pure] at ok
+    have start {u v : State lim} {w} (ok : u.add (({op := Client.queryBig} ::
+        (if u.config.xkb then [{op := Client.queryKeyboard}] else []) : List Job) ++
+          [wait w .dpi]) = .ok v) : Quiet u v := quiet_add ok (by split <;> rfl)
+    repeat' split at ok <;> try contradiction
+    all_goals first
+      | (rename_i a _ _ _ b _
+         have k := (start a).trans (quiet_add b rfl)
+         first
+           | (cases ok; exact (quiet_client _ s.selections s.drops).trans k)
+           | exact (quiet_client _ s.selections s.drops).trans (k.trans (quiet_add ok rfl)))
+      | (rename_i a _ _
+         have k := start a
+         first
+           | (cases ok; exact (quiet_client _ s.selections s.drops).trans k)
+           | exact (quiet_client _ s.selections s.drops).trans (k.trans (quiet_add ok rfl)))
+  all_goals
+    simp only [State.answer,State.queryRandR,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals first
+      | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+      | exact quiet_add ok rfl
+      | exact discover_quiet ok
+      | (refine Quiet.trans ?_ (quiet_add ok rfl)
+         exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+      | (rename_i added
+         exact (quiet_add added rfl).trans (invalidate_quiet ok))
+      | (simp only [throw,throwThe,MonadExceptOf.throw] at ok; contradiction)
+      | trace_state
+
+private theorem lookup_ticket {l : List (Nat × Ticket)} {n x} (hit : l.lookup n = some x) :
+    (n,x) ∈ l := by
+  induction l with
+  | nil => contradiction
+  | cons y l ih =>
+    obtain ⟨p,z⟩ := y
+    rw [List.lookup_cons] at hit
+    split at hit
+    · rename_i eq
+      cases hit
+      exact eq_of_beq eq ▸ List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih hit)
+
+private theorem response_good (h : Sound s) {d} (ok : s.response d = .ok t) : Good s t := by
+  simp only [State.response] at ok
+  split at ok
+  · exact (snapshot_quiet ok).good h
+  split at ok
+  case h_2 => cases ok; exact (Quiet.refl s).good h
+  rename_i ticket hit
+  split at ok <;> try contradiction
+  have q := quiet_tickets (s := s) (·.1 != d.state.acknowledged)
+  have g := q.good h
+  by_cases other : ending? ticket = none
+  · exact g.trans ((answer_quiet g.sound other ok).good g.sound)
+  cases ticket <;> try (exact absurd rfl other)
+  rename_i o
+  simp only [State.answer] at ok
+  have gone := h.ending o (.inr (List.mem_filterMap.mpr ⟨_,lookup_ticket hit,rfl⟩))
+  refine g.trans (Good.trans ?_ (cleanup_good ?_ ok))
+  all_goals
+    have k := g.sound
+    have sound : Sound {s with
+        tickets := s.tickets.filter (·.1 != d.state.acknowledged)
+        slots := s.slots.filter (·.owner != o),retiring := false} := by
+      have sub : ∀ v, v ∈ (s.slots.filter (·.owner != o)).map (·.owner) → v ∈ s.slots.map (·.owner) :=
+        fun v hv => (List.filter_sublist.map _).subset hv
+      refine ⟨⟨k.counted.jobs,k.counted.tickets,k.counted.deferred⟩,
+        k.unique.sublist (List.filter_sublist.map _),
+        fun v e => ⟨fun hit => (k.fresh v e).1 (sub v hit),(k.fresh v e).2⟩,
+        fun v c => k.known v (c.imp (sub v) id),
+        fun v e w hw => k.ending v e w (List.mem_filter.mp hw).1,k.owners,?_,k.sane⟩
+      intro x hx
+      obtain ⟨w,hw,a,b⟩ := h.live x hx
+      refine ⟨w,List.mem_filter.mpr ⟨hw,?_⟩,a,b⟩
+      rw [bne_iff_ne]
+      intro eq
+      rw [gone w hw eq] at b
+      contradiction
+  · exact ⟨sound,fun _ => id⟩
+  · exact sound
+
+private theorem refusal_good (h : Sound s) (d) : Good s (s.refusal d).1 := by
+  have q := quiet_tickets (s := s) (·.1 != d.state.acknowledged)
+  exact (q.good h).trans (unshare_good (h.quiet q))
+
+private theorem share_response (x : Shm.Share lim) (n) : (x.response n false).handles = x.handles ∧
+    (x.response n false).refused = x.refused ∧ (x.response n false).pool.isNone = x.pool.isNone ∧
+    (x.response n false).pending = x.pending := by
+  unfold Shm.Share.response
+  split
+  · exact ⟨rfl,rfl,rfl,rfl⟩
+  · rename_i p has
+    simp only [Shm.Pool.response,Bool.false_and,Bool.false_eq_true,↓reduceIte]
+    simp [has]
+
+private theorem batch_good (h : Sound s) {r msg events next}
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) :
+    Sound t ∧ (t.client.closed = false → ∀ id, Owed s id → Owed t id) := by
+  obtain ⟨c,keyed⟩ := State.batch_keyed ok
+  simp only [State.receiveBatches,keyed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i closed
+    cases ok
+    refine ⟨⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,List.nodup_nil,?_,?_,?_,List.nodup_nil,?_,?_⟩,
+      fun live => by exact absurd (closed.symm.trans live) (by simp)⟩
+    · intro o e; cases e
+    · intro o c
+      rcases c with c | (c | c) | c <;> cases c
+    · intro o e w hw; cases hw
+    · intro x hx; cases hx
+    · intro x hx; cases hx
+  suffices Good s t from ⟨this.sound,fun _ => this.owed⟩
+  have q0 : Quiet s {s with client := c} := quiet_client c s.selections s.drops
+  cases msg <;> simp only at ok
+  case' response =>
+    split at ok
+    · cases ok
+      exact (q0.good h).trans (refusal_good (h.quiet q0) _)
+  all_goals
+    split at ok
+    case' isFalse =>
+      split at ok <;> try contradiction
+      rename_i pair _
+      have q1 : Quiet s {s with selections := pair.1,client := pair.2} := quiet_client pair.2 pair.1 s.drops
+    case' isTrue =>
+      have q1 : Quiet s {s with selections := s.selections,client := c} := quiet_client c s.selections s.drops
+  all_goals
+    split at ok <;> try contradiction
+    rename_i u seen
+    have q := q1.trans (observe_quiet seen)
+    have k := h.quiet q
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact q.good h
+      | exact (q.trans (invalidate_quiet (by assumption))).good h
+      | exact (q.trans (keyboard_quiet (by assumption))).good h
+      | exact (q.trans (mapping_quiet (by assumption))).good h
+      | (rename_i done
+         exact (((q.trans (completion_quiet u r)).trans (unmapped_quiet _)).trans (unkeyed_quiet done)).good h)
+      | (rename_i done; exact (q.trans (event_quiet k.unique done)).good h)
+      | (rename_i fits
+         refine Quiet.good (q.trans ?_) h
+         exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,by
+           simpa [Limits.get] using (Limits.check_eq_ok_iff ..).mp fits⟩⟩)
+      | skip
+  all_goals
+    rename_i answered _ _ resumed
+    have g (n : Nat) := (q.trans (quiet_shares (·.response n false) fun x => share_response x n)).good h
+    have g := (g _).trans (response_good (g _).sound answered)
+    exact g.trans ((resume_quiet g.sound.unique resumed).good g.sound)
+
+private theorem quiet_tick (now) : Quiet s (s.selectionTick now) := by
+  simp only [State.selectionTick,SelectionWire.State.tick]
+  repeat' split
+  all_goals exact quiet_client _ _ _
+
+private theorem spared_quiet (c) : Quiet s (s.spared c) := quiet_client _ s.selections s.drops
+
+private theorem settings_good (h : Sound s) {bytes} (ok : s.pollSettings = .ok (some (t,bytes))) : Good s t := by
+  simp only [State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals exact ((quiet_client _ s.selections s.drops).good h)
+
+private theorem selection_good (h : Sound s) {w} (ok : s.pollSelection = .ok (some w)) : Good s w.state := by
+  simp only [State.pollSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals exact ((quiet_client _ _ s.drops).good h)
+
+private theorem xdnd_good (h : Sound s) {w} (ok : s.pollXdnd = .ok (some w)) : Good s w.state := by
+  simp only [State.pollXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals exact ((quiet_client _ s.selections _).good h)
+
+private theorem configure_good (h : Sound s) {owner enabled} (ok : s.setXdnd owner enabled = .ok t) : Good s t := by
+  simp only [State.setXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals exact ((quiet_client _ s.selections _).good h)
+
+private theorem drive_good (h : Sound s) {μ : Type} {owner repair delivery} {targets : Route.FileTargets μ lim}
+    (ok : s.driveXdnd owner targets repair = some (t,delivery)) : Good s t := by
+  simp only [State.driveXdnd,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact ((quiet_client _ s.selections _).good h)
+
+private theorem step_good (step : PacketStep s t) (h : Sound s) : Sound t ∧
+    (t.client.closed = false → t = {s with released := []} ∨ ∀ id, Owed s id → Owed t id) := by
+  have good {u : State lim} (g : Good s u) : Sound u ∧
+      (u.client.closed = false → u = {s with released := []} ∨ ∀ id, Owed s id → Owed u id) :=
+    ⟨g.sound,fun _ => .inr g.owed⟩
+  cases step with
+  | localCall call => exact good (local_good h call)
+  | release =>
+    refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred⟩,h.unique,h.fresh,h.known,h.ending,
+      h.owners,h.live,h.sane⟩,fun _ => .inl rfl⟩
+  | batch read =>
+    have g := batch_good h read
+    exact ⟨g.1,fun live => .inr (g.2 live)⟩
+  | paced read =>
+    rcases (s.receivePaced_ok _ _ _ read).1 with read | ⟨_,d,_,_,_,_,read,_,_,_,same⟩
+    · have g := batch_good h read
+      exact ⟨g.1,fun live => .inr (g.2 live)⟩
+    · cases same
+      have k := quiet_tickets (s := s) (·.1 != d.state.acknowledged)
+      exact good (Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,k.ending,
+        fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred⟩⟩ h)
+  | spared | sparedPaced => exact good ((spared_quiet _).good h)
+  | write ok => exact good (poll_good h ok)
+  | settings ok => exact good (settings_good h ok)
+  | selection ok => exact good (selection_good h ok)
+  | xdnd ok => exact good (xdnd_good h ok)
+  | cursor => exact good ((quiet_client _ s.selections s.drops).good h)
+  | attach o => exact good (attach_good h o)
+  | allowPacing | allowSharing | xdndTick =>
+    exact good (Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
+      fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩ h)
+  | selectionTick now => exact good ((quiet_tick now).good h)
+  | configure ok => exact good (configure_good h ok)
+  | drive ok => exact good (drive_good h ok)
+  | closeWindow ok => exact good (closeWindow_good h ok)
+  | close ok => exact good (close_good h ok)
+
+private theorem start_sound {cfg client} (ok : start cfg client = .ok s) : Sound s := by
+  simp only [start] at ok
+  have q := quiet_add ok (by
+    rw [List.filterMap_eq_nil_iff]
+    intro j hj
+    obtain ⟨i,_,rfl⟩ := List.mem_mapIdx.mp hj
+    split <;> (split <;> rfl))
+  refine Sound.quiet (s := {client,config := cfg}) ⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,List.nodup_nil,?_,?_,?_,List.nodup_nil,?_,?_⟩ q
+  · intro o e; cases e
+  · intro o c
+    rcases c with c | (c | c) | c <;> cases c
+  · intro o e w hw; cases hw
+  · intro x hx; cases hx
+  · intro x hx; cases hx
+
+private theorem sound (path : PacketReachable s) : Sound s := by
+  induction path with
+  | setup ok =>
+    simp only [connect,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (rename_i started
+         have good := start_sound started
+         cases ok
+         exact good)
+      | cases ok
+  | step _ advance ih => exact (step_good advance ih).1
+
+private theorem segments_short (h : Sound s) :
+    s.segments.length ≤ Shm.segments * (s.slots.filter fun w => !w.closing).length := by
+  have shares : s.shares.length ≤ (s.slots.filter fun w => !w.closing).length := by
+    have := List.Nodup.length_le_of_subset (l₂ := (s.slots.filter fun w => !w.closing).map (·.owner)) h.owners (by
+      intro o ho
+      obtain ⟨x,hx,rfl⟩ := List.mem_map.mp ho
+      obtain ⟨w,hw,a,b⟩ := h.live x hx
+      exact List.mem_map.mpr ⟨w,List.mem_filter.mpr ⟨hw,by simp [b]⟩,a⟩)
+    simpa only [List.length_map] using this
+  refine Nat.le_trans ?_ (Nat.mul_le_mul_left _ shares)
+  have sane := h.sane
+  unfold State.segments
+  generalize s.shares = l at sane
+  induction l with
+  | nil => exact Nat.zero_le _
+  | cons x l ih =>
+    rw [List.flatMap_cons,List.length_append,List.length_cons,Nat.mul_succ,Nat.add_comm]
+    refine Nat.add_le_add (ih fun y hy => sane y (List.mem_cons_of_mem _ hy)) ?_
+    split
+    · exact Nat.zero_le _
+    · rw [List.length_map]; exact (sane x List.mem_cons_self).few
+
+end Keeping
+
+/-- However the connection is used, from its setup on, the requests that wait to be sent, the
+requests that wait for an answer and the events that wait for new key tables stay within the event
+limit, each on its own. -/
+theorem PacketReachable.queues {s : State lim} (path : PacketReachable s) :
+    s.pending ≤ lim.eventQueue ∧ s.awaited ≤ lim.eventQueue ∧ s.postponed ≤ lim.eventQueue :=
+  let h := (Keeping.sound path).counted
+  ⟨h.jobs,h.tickets,h.deferred⟩
+
+/-- Windows hold at most two segments each, and only windows that are open hold any. -/
+theorem PacketReachable.segments {s : State lim} (path : PacketReachable s) :
+    s.segments.length ≤ Shm.segments * (s.slots.filter fun w => !w.closing).length :=
+  Keeping.segments_short (Keeping.sound path)
+
+/-- What the host is asked to make for a window that is ready for it, the window then holds. -/
+theorem PacketReachable.attached {s : State lim} (path : PacketReachable s) {o}
+    (ready : s.attachable? = some o) {b : Shm.Block} (mem : b ∈ (s.attach o).blocks) :
+    b.segment ∈ (s.attach o).state.segments :=
+  Keeping.attach_blocks (Keeping.sound path) ready mem
+
+/-- A packet from the server drops no segment from the account while the connection lives. -/
+theorem PacketReachable.batch_owes {s t : State lim} (path : PacketReachable s) {r msg events next}
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) (live : t.client.closed = false)
+    {id} (owed : s.Owes id) : t.Owes id := (Keeping.batch_good (Keeping.sound path) ok).2 live id owed
+
+/-- The same for a connection that is paced by the display. -/
+theorem PacketReachable.paced_owes {s t : State lim} (path : PacketReachable s)
+    {r msg events next answer} (ok : s.receivePaced r = .ok (.ready t msg events next,answer))
+    (live : t.client.closed = false) {id} (owed : s.Owes id) : t.Owes id := by
+  rcases (s.receivePaced_ok _ _ _ ok).1 with read | ⟨_,_,_,_,_,_,_,_,_,_,same⟩
+  · exact path.batch_owes read live owed
+  · cases same; exact owed
+
+/-- A property of the session that every step keeps which keeps the account of the segments. Only the
+report to the host, which empties the list of released segments, is not such a step. -/
+structure Ledger (lim : Limits) where
+  holds : State lim → Prop
+  /-- What must be true while there is no session yet. -/
+  blank : Prop
+  move : ∀ {s t : State lim}, holds s → s.LivePacket → PacketStep s t → t.LivePacket →
+    (∀ id, s.Owes id → t.Owes id) → holds t
+
+/-- Nothing is recorded. -/
+def Ledger.none (lim : Limits) : Ledger lim := ⟨fun _ => True,True,fun _ _ _ _ _ => trivial⟩
+
+/-- These segments are held or have yet to be released. Before there is a session there are none. -/
+def Ledger.account (lim : Limits) (held : List UInt32) : Ledger lim :=
+  ⟨fun s => ∀ id ∈ held, s.Owes id,held = [],fun h _ _ _ keep id mem => keep id (h id mem)⟩
+
+/-- A session in use for which the record holds. -/
+def State.LiveUnder (P : Ledger lim) (s : State lim) : Prop := s.LivePacket ∧ P.holds s
+
+namespace State.LiveUnder
+open Keeping
+
+variable {P : Ledger lim} {s t : State lim} (h : s.LiveUnder P)
+
+include h
+
+private theorem go (step : PacketStep s t) (live : t.LivePacket) (good : Good s t) : t.LiveUnder P :=
+  ⟨live,P.move h.2 h.1 step live good.owed⟩
+
+private theorem base : Sound s := Keeping.sound h.1.1
+
+theorem localCall (ok : LocalStep s t) : t.LiveUnder P :=
+  h.go (.localCall ok) (h.1.localCall ok) (local_good h.base ok)
+
+theorem close {o} (ok : s.closeWindow o = .ok t) : t.LiveUnder P :=
+  h.go (.closeWindow ok) (h.1.close ok) (closeWindow_good h.base ok)
+
+theorem finish (ok : s.close = .ok t) : t.LiveUnder P :=
+  h.go (.close ok) (h.1.finish ok) (close_good h.base ok)
+
+theorem configure {o on} (ok : s.setXdnd o on = .ok t) : t.LiveUnder P :=
+  h.go (.configure ok) (h.1.configure ok) (configure_good h.base ok)
+
+theorem drive {μ : Type} {owner repair delivery} {targets : Route.FileTargets μ lim}
+    (ok : s.driveXdnd owner targets repair = some (t,delivery)) : t.LiveUnder P :=
+  h.go (.drive ok) (h.1.drive ok) (drive_good h.base ok)
+
+theorem tick (now) : ((s.selectionTick now).xdndTick now).LiveUnder P := by
+  have first : (s.selectionTick now).LivePacket := by
+    refine ⟨.step h.1.1 (.selectionTick now),?_⟩
+    simp only [State.selectionTick,SelectionWire.State.tick]
+    repeat' split
+    all_goals exact h.1.2
+  have a := h.go (.selectionTick now) first ((quiet_tick now).good h.base)
+  exact a.go (.xdndTick now) (h.1.tick now) ((quiet_client _ _ _).good a.base)
+
+theorem poll {w} (ok : s.poll = .ok (some w)) : w.state.LiveUnder P :=
+  h.go (.write ok) (h.1.poll ok) (poll_good h.base ok)
+
+theorem selection {w} (ok : s.pollSelection = .ok (some w)) : w.state.LiveUnder P :=
+  h.go (.selection ok) (h.1.selection ok) (selection_good h.base ok)
+
+theorem xdnd {w} (ok : s.pollXdnd = .ok (some w)) : w.state.LiveUnder P :=
+  h.go (.xdnd ok) (h.1.xdnd ok) (xdnd_good h.base ok)
+
+theorem settings {bytes} (ok : s.pollSettings = .ok (some (t,bytes))) : t.LiveUnder P :=
+  h.go (.settings ok) (h.1.settings ok) (settings_good h.base ok)
+
+theorem cursor {pointer : Pointer.State} {ending w}
+    (ok : pointer.poll s.client ending s.windowOf = .ok (some w)) :
+    State.LiveUnder P {s with client := w.client} :=
+  h.go (.cursor ok) (h.1.cursor ok) ((quiet_client _ s.selections s.drops).good h.base)
+
+theorem attach (o) : (s.attach o).state.LiveUnder P :=
+  h.go (.attach o) (h.1.attach o) (attach_good h.base o)
+
+end State.LiveUnder
+
+/-- A frame that no segment takes is submitted at once with the ordinary requests. -/
+theorem State.prepare_ordinary {s t : State lim} {o : Owner} {ops : Array PresentOp}
+    (ok : s.prepare o ops = .ok (t,none)) : ∃ u : State lim, u.slots = s.slots ∧ u.present o ops = .ok t := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; done) | skip
+  · rename_i sent
+    cases ok
+    exact ⟨s,rfl,sent⟩
+  · rename_i queued _ _ sent
+    cases ok
+    refine ⟨_,?_,sent⟩
+    simp only [State.add,bind,Except.bind,pure,Except.pure] at queued
+    repeat' split at queued
+    all_goals first | contradiction | (cases queued; rfl)
 
 end LeanGtk.X11.MultiSession

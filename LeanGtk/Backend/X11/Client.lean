@@ -761,6 +761,81 @@ theorem State.issue_ok (s : State lim) (op : Sequence.Operation) (auth : List Ha
   cases ok
   exact ⟨live,by assumption,rfl,rfl,rfl,live⟩
 
+/-- The question that a barrier asks is one or two words long. -/
+theorem fence_size {caps : Request.Caps} {b : ByteArray}
+    (ok : WindowRequest.getInputFocus.encode lim caps = .ok b) : b.size ≤ 8 ∧ b.size ≤ lim.displayReply := by
+  obtain ⟨_,l,_,_,_,_,_,fits,size,_⟩ := WindowRequest.wire _ _ _ _ ok
+  have : (WindowRequest.fields .getInputFocus).bodySize = 0 := rfl
+  have : l.headerSize ≤ 8 := by cases l <;> simp [Request.Length.headerSize]
+  exact ⟨by omega,fits⟩
+
+/-- The packet that hands over a segment has at most four words. -/
+theorem State.issue_attach_size {s : State lim} {e : Shm.Extension} {w : Write lim}
+    (ok : s.issue (.shm e (.attachFd 0)) = .ok (some w)) (made : w.created.isSome = true) :
+    w.bytes.size ≤ 16 := by
+  obtain ⟨_,_,encoded,rest⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ (s.issue_ok _ _ _ _ ok).2.1
+  have normal : w.out.sent.entry.sync = false := by
+    cases sync : w.out.sent.entry.sync with
+    | false => rfl
+    | true =>
+      rw [ite_eq_left sync] at rest
+      simp [Write.created,rest.2.1] at made
+  obtain ⟨id,op⟩ := Resources.issue_attach (s.issue_ok _ _ _ _ ok).2.1 normal
+  rw [op] at encoded
+  obtain ⟨_,_,l,_,_,_,_,_,_,size,_⟩ := Shm.Operation.wire encoded
+  have : ((Shm.Operation.attachFd id).fields e.opcode).bodySize = 8 := by
+    simp [Shm.Operation.fields,Fields.bodySize,Fields.w32,Fields.w16,Fields.w8]
+    rfl
+  have : l.headerSize ≤ 8 := by cases l <;> simp [Request.Length.headerSize]
+  unfold Write.bytes
+  omega
+
+/-- The answer that follows the segments is asked for with one or two words. -/
+theorem State.issue_fence_size {s : State lim} {w : Write lim}
+    (ok : s.issue (.window .getInputFocus) = .ok (some w)) : w.bytes.size ≤ 8 := by
+  have issued := (s.issue_ok _ _ _ _ ok).2.1
+  obtain ⟨_,_,encoded,rest⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ issued
+  have op : w.out.op = .window .getInputFocus := by
+    cases sync : w.out.sent.entry.sync with
+    | true => rw [ite_eq_left sync] at rest; exact rest.2.2
+    | false =>
+      obtain ⟨a,op,code⟩ := Resources.issue_window_opcode issued sync
+      rw [op]
+      cases a <;> first | rfl | (simp [WindowRequest.opcode] at code)
+  rw [op] at encoded
+  exact (fence_size encoded).1
+
+private theorem fence_issued {seq : Sequence.State} {caps : Request.Caps} {x : Sequence.Sent}
+    (ok : seq.issue lim caps (.window .getInputFocus) 0 = .ok (some x)) :
+    x.bytes.size ≤ lim.displayReply := by
+  cases sync : x.entry.sync with
+  | true => exact (fence_size ((Sequence.State.issue_ok ok).2.2.2.2.2.2.2 sync)).2
+  | false => exact (fence_size (Resources.packet_ok ok sync)).2
+
+private theorem watch_size {s : SettingsWatch.State lim} {seq : Sequence.State} {caps : Request.Caps}
+    {w : SettingsWatch.Write lim} (ok : s.poll seq caps = .ok (some w)) :
+    w.bytes.size ≤ lim.displayReply := by
+  simp only [SettingsWatch.State.poll,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; done)
+    | (cases ok; exact fence_issued (by assumption))
+    | (cases ok; exact (Limits.check_eq_ok_iff ..).mp (by assumption))
+
+/-- The settings watch keeps its whole batch within the display limit. -/
+theorem State.pollSettings_size {s t : State lim} {b : ByteArray}
+    (ok : s.pollSettings = .ok (some (t,b))) : b.size ≤ lim.displayReply := by
+  simp only [State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+  split at ok
+  case h_2 => cases ok
+  split at ok <;> try contradiction
+  rename_i poll
+  split at ok <;> cases ok
+  exact watch_size poll
+
 /-- A routed event has a unique in-window serial, and its window still
 belongs to the generation that was alive at that serial. -/
 theorem State.route_window (s : State lim) (e ev : ServerEvent) (h : Handle) (n : Nat)

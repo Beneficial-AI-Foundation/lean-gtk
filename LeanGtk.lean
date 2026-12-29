@@ -236,6 +236,9 @@ import LeanGtk.Backend.Mac.PasteboardWork
 import LeanGtk.Backend.Mac.ServiceWork
 import LeanGtk.Backend.Mac.AxWork
 import LeanGtk.Backend.Wayland.Wire.ArgumentsWork
+import LeanGtk.Backend.X11.Segments
+import LeanGtk.Spec.Stability.DisplayBounds
+import LeanGtk.Proofs.Stability.DisplayBounds
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

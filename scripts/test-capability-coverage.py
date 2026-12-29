@@ -157,7 +157,7 @@ REVIEWED = (
      "Batch.Returned Batch.Reached Batch.packet Batch.withdraw Batch.Wrote Sent Kept offered displayCall transmit "
      "Turn Turn.first certified "
      "turn run supported checkRestricted connectRestricted",
-     "08778b9fb952cf8689888d847feed8ea0deaf5ce39e4b002637c3ee07b3a5919"),
+     "6f30fd8c40ba4a83b99918511ad452e6d232afd79109b73cd474bafa505e0ba6"),
     ("Backend/Jobs", "Command Ops perform",
      "01c194774c3e236859286ead5d969368a7aaf4bcfbd28540670f9b47be3c7979"),
     ("Backend/Posix", "WriteReport ClaimReport",

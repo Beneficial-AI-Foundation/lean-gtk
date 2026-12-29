@@ -673,6 +673,39 @@ theorem State.sent_service {s next : State β σ μ ε ρ} {out : X11.Multi.Outp
     | exact ⟨by simp only [Service.gather,Service.collect_eq],rfl⟩
     | grind
 
+/-- The deadline after a short write: ten seconds after the last byte that was sent. -/
+theorem State.sent_deadline {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n : Nat}
+    {stopAfter : Option Duration} {t : Instant} {critical : Bool}
+    (ok : s.sent out n stopAfter t critical = .ok next) (short : next.off < out.display.size) :
+    ∃ d, next.stallAt = some d ∧
+      ((n ≠ 0 ∨ s.stallAt = none) ∧ d = t+10000000000 ∨ (n = 0 ∧ s.stallAt = some d ∧ t < d)) := by
+  have off := (State.sent_service ok).1
+  rw [off] at short
+  clear off
+  simp only [State.sent,short,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | split at ok | contradiction
+  all_goals
+    cases ok
+    by_cases zero : n = 0
+    · cases held : s.stallAt with
+      | none => exact ⟨t+10000000000,by simp_all [stall],.inl ⟨.inr rfl,rfl⟩⟩
+      | some d => exact ⟨d,by simp_all,.inr ⟨zero,rfl,by simp_all⟩⟩
+    · exact ⟨t+10000000000,by simp_all [stall],.inl ⟨.inl zero,rfl⟩⟩
+
+/-- While an output waits, the server's own bytes are read only as far as the decoder may hold them. -/
+theorem State.plan_read (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) (waits : s.off < out.display.size) :
+    (s.plan x out jobs t).writing = true ∧ ((s.plan x out jobs t).readLimit = 0 ∨
+      (s.plan x out jobs t).readLimit + x.buffered + s.buf.size ≤ Limits.default.displayReply) := by
+  have same : (s.plan x out jobs t).writing = (s.planned x out jobs t).writing ∧
+      (s.plan x out jobs t).readLimit = (s.planned x out jobs t).readLimit := by
+    unfold State.plan
+    dsimp only
+    split <;> exact ⟨rfl,rfl⟩
+  rw [same.1,same.2]
+  simp only [State.planned,waits,decide_true,↓reduceIte,true_and]
+  omega
+
 /-! ## Service scheduling and snapshots -/
 
 variable {s : State β σ μ ε ρ} {x : X11.Multi.State σ μ ε ρ .default}
