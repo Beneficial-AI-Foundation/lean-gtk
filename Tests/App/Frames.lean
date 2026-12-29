@@ -1,9 +1,14 @@
 import LeanGtk.Widgets.PixelView
 import LeanGtk.App.Frame
+import LeanGtk.Test.Harness
+import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
 
-/-! # Raster and native presentation across updates (Plan.md §4.7 V-5, R-4, R-10) -/
+/-! # Raster and native presentation across updates (Plan.md §4.7 V-5, R-4, R-10)
+
+The second part runs what `Spec/Security/PresentedInput.lean` states about the tree that input is tested
+against (§4.6 H-1). -/
 
 namespace Tests.App.Frames
 
@@ -87,6 +92,166 @@ private def localBatch (cfg : Cfg) : Bool := Id.run do
     b.front.surface.bytes == (Presentation.fresh target b.snapshot.displayList).bytes &&
     a.front.surface.get 3 3 == red && b.front.surface.get 3 3 == blue
 
+/-! ## The tree that input is tested against -/
+
+/-- Few levels, so that a message can ask for a view that cannot be made. -/
+private def shallow : Limits := {Limits.default with treeDepth := 24}
+
+/-- The model is the width of the only target. From 50 on the view is too deep. The message 99 asks to
+close the window. -/
+private def board (full : Bool) (start : Nat := 10) : Program Nat Nat Empty Unit where
+  init := (start,[])
+  update n _ := (n,if n == 99 then [.closeWindow] else [])
+  scene n :=
+    let leaf : View Nat := View.Spacer |>.frame (some (.ofPx n)) (some 10) |>.onTap 20
+    let content := (List.range (if n ≥ 50 then 40 else 0)).foldl (fun v _ => v.padding 0) leaf
+    {Window "Target" content with options := {initial := some ⟨80,60⟩,fullScreen := full}}
+
+/-- What a test can see of a window after one input. -/
+private structure Look where
+  /-- Whether the host got a frame of this window. -/
+  drawn : Bool
+  /-- Whether there was an error. -/
+  failed : Bool
+  /-- The frame number and the box of the presented tree, if there is one. -/
+  tree : Option (Nat × Rect)
+  /-- The stored width. It need not be that of the tree. -/
+  stored : MaxLen
+  /-- Whether a press at a place finds a target. -/
+  hit : Point → Bool
+
+private def first : WindowRoster.Owner := ⟨.main,1⟩
+private abbrev Board := Runtime.Config Nat shallow
+
+private def hits (s : Runtime.State Unit Nat shallow) (at' : Point) : Bool :=
+  ((Route.context (Host.routing s.cfg.host s.subscriptions) s.host.route).bind (Grab.pick · at')).isSome
+
+private def look (r : Headless.Multi.Round Nat Nat Empty Unit shallow) : Option Look := do
+  let w ← r.machine.state.windows[first]?
+  let route := w.host.route
+  return {
+    drawn := r.steps.any fun s => s.output.frames.any (·.owner == first)
+    failed := r.steps.any fun s => !s.output.errors.isEmpty
+    tree := route.root.map fun t => (route.session.frame,t.frame)
+    stored := w.cfg.context.constraints.maxW, hit := hits w }
+
+/-- The looks after the start and after each input. -/
+private def looks (cfg : Board) (p : Program Nat Nat Empty Unit)
+    (inputs : List (Windows.Input Nat Unit)) : Option (List Look) := do
+  let mut r ← (Headless.Multi.start p cfg).toOption
+  let mut seen := [← look r]
+  for i in inputs do
+    r ← (Headless.Multi.send p r i).toOption
+    seen := (← look r) :: seen
+  return seen.reverse
+
+private def say (n : Nat) : Windows.Input Nat Unit := .service first n
+
+private def inside : Point := ⟨5,5⟩
+
+/-- A declaration that is refused keeps the old tree and its number. The next good one replaces it. This
+catches a failure that installs the new tree, clears the old one or advances the session. -/
+private def keepsFailed (cfg : Board) (broken good : Nat) : Bool := Id.run do
+  let some [a,b,c] := looks cfg (board false) [say broken,say good] | return false
+  let (some x,some y,some z) := (a.tree,b.tree,c.tree) | return false
+  return a.drawn && !a.failed && !b.drawn && b.failed && y == x && a.hit inside && b.hit inside &&
+    c.drawn && !c.failed && z.1 == x.1+1
+
+/-- One window whose model is set first, as if a message had just changed it, and then one input. The
+result has the state before the input, the one after it, and whether a view was published. -/
+private def alone (cfg : Board) (n : Nat) (input : HostInput Nat Unit) :
+    Runtime.State Nat Nat shallow × Runtime.State Nat Nat shallow × Bool :=
+  let (s,_) := Runtime.start (board false) cfg
+  let (next,out) := Runtime.step (board false) {s with model := n} input
+  (s,next,out.published)
+
+private def shown (s : Runtime.State Nat Nat shallow) : Option (Nat × Rect) :=
+  s.host.route.root.map fun t => (s.host.route.session.frame,t.frame)
+
+private def finds (s : Runtime.State Nat Nat shallow) (at' : Point) : Bool :=
+  ((Route.context (Host.routing s.cfg.host s.subscriptions) s.host.route).bind (Grab.pick · at')).isSome
+
+/-- A window whose first view fails has no tree and no target. A good first view gives it both. This
+catches a claim that every open window has a last view. -/
+private def blankFirst (cfg : Board) (n : Nat) (failing : Bool) : Bool :=
+  let (s,out) := Runtime.start (board false n) cfg
+  out.published == !failing && (shown s).isNone == failing && finds s inside == !failing && !s.closed
+
+/-- After a resize whose view fails, the stored width is new and the tree is still the old one, so a
+place outside the new width is hit. With a view that can be made it is not. This catches a witness that
+reads the stored constraints. -/
+private def keepsGeometry (cfg : Board) (n : Nat) (failing : Bool) : Bool := Id.run do
+  let (s,next,published) := alone cfg n (.native (.window (.resized ⟨40,30⟩)))
+  let far : Point := ⟨60,25⟩
+  let (some x,some y) := (shown s,shown next) | return false
+  return published == !failing && finds s far && next.cfg.context.constraints.maxW == .finite 40 &&
+    (if failing then x == y && finds next far else y.1 == x.1+1 && y.2.x1 == 40 && !finds next far)
+
+/-- The same for a set of windows and a view that cannot be drawn, because the surface of the host is
+wider than the limit. The same event with a surface within it gives a new tree. -/
+private def keepsOversized (cfg : Board) (width : Nat) (failing : Bool) : Bool := Id.run do
+  let p := board false
+  let .ok r := Headless.Multi.start p cfg | return false
+  let r := {r with machine.state.windows := r.machine.state.windows.modify first fun w =>
+    {w with cfg.target.w := width}}
+  let .ok next := Headless.Multi.send p r (.native first (.window .expose)) | return false
+  let (some a,some b) := (look r,look next) | return false
+  let (some x,some y) := (a.tree,b.tree) | return false
+  return b.drawn == !failing && b.failed == failing && b.hit inside &&
+    (if failing then y == x else y.1 == x.1+1)
+
+/-- In full screen nothing in the bar is hit and the content below it is. In a window the same place is
+hit. This catches a witness with the stored constraints, or without the bar. -/
+private def belowBar (cfg : Board) (full : Bool) : Bool := Id.run do
+  let some [a] := looks cfg (board full) [] | return false
+  let some (_,box) := a.tree | return false
+  return !a.failed && a.stored == cfg.context.constraints.maxW && a.hit ⟨60,55⟩ &&
+    (if full then !a.hit ⟨60,2⟩ && 0 < box.y0 else a.hit ⟨60,2⟩ && box.y0 == 0)
+
+/-- A failed view at another scale is rolled back: tree, number and scale stay. A good one takes the
+scale. This catches a scale that stays although its view was never shown. -/
+private def scaleBack (cfg : Board) (n : Nat) (failing : Bool) (scale : Scale) : Bool := Id.run do
+  let (s,next,published) := alone cfg n (.scale scale)
+  let (some x,some y) := (shown s,shown next) | return false
+  return published == !failing && s.cfg.context.scale != scale && finds next inside &&
+    (if failing then x == y && next.cfg.context.scale == s.cfg.context.scale
+      else y.1 == x.1+1 && next.cfg.context.scale == scale)
+
+/-- The end of a window leaves no tree and no target. Any other event of the window keeps both. This
+catches an end that keeps the old tree. -/
+private def ends (cfg : Board) (event : WindowEvent) (closing : Bool) : Bool := Id.run do
+  let (s,next,_) := alone cfg 10 (.native (.window event))
+  return (shown s).isSome && finds s inside && (shown next).isNone == closing &&
+    finds next inside == !closing
+
+/-- A real click after a resize to half the width, beside the new width. It reaches the old target as long
+as the old view is on the screen, that is if the new one could not be made. This catches a router that
+tests a press against the stored geometry or against a view that failed. -/
+private def clicks (cfg : Board) (n : Nat) (failing : Bool) (at' : Point) (reached : Bool) : Bool :=
+  let (_,s,published) := alone cfg n (.native (.window (.resized ⟨40,30⟩)))
+  let click (s : Runtime.State Nat Nat shallow) (a : PointerAction) :=
+    (Runtime.step (board false) s (.native (.pointer {action := a,position := at'}))).1
+  let after := [PointerAction.down 1,.up 1].foldl click s
+  published == !failing && after.model == if reached then 20 else n
+
+private def presented (cfg : Board) (two : Scale) : List (String × Bool) := [
+  ("a refused declaration keeps the presented tree",keepsFailed cfg 60 30),
+  ("a failed first view presents nothing",blankFirst cfg 60 true),
+  ("a good first view is presented",blankFirst cfg 30 false),
+  ("a failed resize keeps the presented geometry",keepsGeometry cfg 60 true),
+  ("a good resize replaces it",keepsGeometry cfg 30 false),
+  ("a view that cannot be drawn keeps the tree",keepsOversized cfg (shallow.side+1) true),
+  ("the same event with a good surface replaces it",keepsOversized cfg 100 false),
+  ("a click reaches the view on the screen",clicks cfg 60 true ⟨60,25⟩ true),
+  ("a click misses a view that was replaced",clicks cfg 30 false ⟨60,25⟩ false),
+  ("a click reaches the new view",clicks cfg 30 false inside true),
+  ("full screen presents the content below the bar",belowBar cfg true),
+  ("a window has no bar",belowBar cfg false),
+  ("a failed scale is rolled back",scaleBack cfg 60 true two),
+  ("a good scale is presented",scaleBack cfg 30 false two),
+  ("a closed window presents nothing",ends cfg .closed true),
+  ("an exposed window keeps its tree",ends cfg .expose false)]
+
 /-- Exercise native transfers, incremental redraw, empty damage, exposure and local edits. -/
 def suite : Suite where
   name := "app.frames"
@@ -98,6 +263,11 @@ def suite : Suite where
     let b ← expect "resize, format, exposure, background, zero and limits" (invalidation cfg)
     let c ← expect "mixed local batch through raster" (localBatch cfg)
     let d ← expect "native frame and first-pixel transparency fallback" (nativePixels cfg)
-    return a+b+c+d
+    let .ok small := Face.parse shallow bytes | return ← expect "frame font" false
+    let board : Board := {context := {fonts := .single small,constraints := .tight ⟨80,60⟩}
+                          target := {w := 80,h := 60,format := .bgra}}
+    let mut bad := a+b+c+d
+    for (name,ok) in presented board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
+    return bad
 
 end Tests.App.Frames
