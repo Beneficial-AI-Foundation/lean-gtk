@@ -8278,6 +8278,179 @@ theorem iterated (h : Tied k b.1 log) (ok : iteration b = .ok r) :
 
 end ScopedSlot
 
+/-! ## The start of a transfer, for every launch -/
+
+namespace SlotStart
+
+variable {s t u : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+  {wire : MultiSession.State lim} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- No transfer started from the first state to the second. -/
+private def Later (s t : State σ μ ε ρ lim) : Prop := t.awaiting = true → s.awaiting = true
+
+private theorem still (h : ScopedSlot.Still s t) : Later s t := fun wait => h.waiting.symm.trans wait
+
+private theorem commit (ok : s.commit m out = .ok t) : Later s t := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact fun h => nomatch h
+  split at ok
+  · cases ok; exact id
+  split at ok <;> try contradiction
+  rename_i armed
+  have same := still (ScopedSlot.arm armed)
+  repeat' split at ok <;> try contradiction
+  all_goals
+    cases ok
+    exact same
+
+private theorem deliver {e} (ok : s.deliver m e = .ok (t,out)) : Later s t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit committed
+
+private theorem timed (m : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    Later s (s.timed m time).1 := by
+  have same := still (ScopedSlot.relink s)
+  unfold State.timed
+  dsimp only
+  split <;> exact same
+
+private theorem observe (m : Windows.Machine σ μ ε ρ lim) (e : Windows.Input μ ρ) :
+    Later s (s.observe m e).1 := by
+  cases e <;> first | exact id | exact timed m _
+
+private theorem ordinary (ok : s.ordinary m = .ok (t,out)) : Later s t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact id
+  exact fun wait => observe (s := {s with inputs := x.rest}) _ x.input (deliver ok wait)
+
+private theorem run (ok : s.run = .ok (t,out)) : Later s t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i c
+    cases ok
+    exact commit c
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases clock : s.tick
+  · simp only [clock,↓reduceIte] at ok
+    have done := deliver ok
+    exact fun wait => timed rt (s.now-s.epoch) (done wait)
+  simp only [clock,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact id)
+    | exact ordinary ok
+    | (have done := deliver ok; exact fun wait => done wait)
+
+private theorem drive (ok : s.dropDrive = .ok t) : Later s t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals exact id
+
+private theorem read (ok : s.read = .ok t) : Later s t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i old present
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact still (ScopedSlot.need ok)
+    · rename_i wire msg events rest answer got
+      have kept : Later s (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) := by
+        have same := (ScopedSlot.heard {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer).waiting
+        exact fun wait => same.symm.trans wait
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact fun h : false = true => nomatch h)
+        | exact fun wait => kept (still (ScopedSlot.enqueue ok) wait)
+        | (rename_i e _; cases ok; exact fun wait => kept (still (ScopedSlot.enqueue e) wait))
+        | (rename_i e _ _
+           exact fun wait => kept (still ((ScopedSlot.enqueue e).trans (ScopedSlot.enqueue ok)) wait))
+        | (rename_i e _ _
+           exact fun wait => kept (still ((ScopedSlot.enqueue e).trans (ScopedSlot.refresh ok)) wait))
+  · split at ok <;> try contradiction
+    split at ok
+    · exact still (ScopedSlot.need ok)
+    · cases ok
+      exact id
+
+/-- Taking an input starts no transfer. -/
+theorem admitted {i} (ok : Admitted s i t) : t.awaiting = true → s.awaiting = true := by
+  unfold Admitted State.accept at ok
+  cases i
+  case disconnected => cases ok; exact fun h => nomatch h
+  all_goals
+    simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact id)
+      | (have k := still (ScopedSlot.enqueue ok); exact fun wait => k wait)
+      | (have k := still (ScopedSlot.refresh ok); exact fun wait => k wait)
+
+/-- Only the two clipboard branches of the scheduler can start a transfer. They hand the command in
+the slot to the wire, through the one function that checks the profile. -/
+theorem iterated (ok : iteration b = .ok r) (idle : b.1.awaiting = false)
+    (began : r.value.1.awaiting = true) :
+    ∃ wire rt m o c w, b.1.session = some wire ∧ b.1.runtime = some rt ∧
+      rt.clipboard = some (o,c) ∧ m.clipboard = rt.clipboard ∧ b.1.submit wire m o c = .ok w ∧
+      r.value.1.session = some w ∧ r.value.1.runtime = some m := by
+  by_cases slot : b.1.handlingSlot
+  · obtain ⟨_,call⟩ := iteration_slot slot ok
+    obtain ⟨wire,rt,o,c,w,session,runtime,full,_,sub,after⟩ := clipboard_submitted call began
+    exact ⟨wire,rt,rt,o,c,w,session,runtime,full,rfl,sub,after,
+      (clipboard_waits began call).1.trans runtime⟩
+  by_cases grant : b.1.granting
+  · obtain ⟨_,call,_⟩ := iteration_grant grant ok
+    obtain ⟨wire,rt,o,c,session,runtime,full,⟨w,m,_,same,sub,_,eq⟩ | ⟨_,_,fresh,_,eq⟩ |
+      ⟨_,_,_,_,_,done⟩⟩ := (State.grant_ok call).outline
+    · exact ⟨wire,rt,m,o,c,w,session,runtime,full,same,sub,by rw [eq],by rw [eq]⟩
+    · rw [eq] at began
+      exact absurd (fresh.symm.trans began) (by decide)
+    · simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+      split at done <;> try contradiction
+      rename_i c
+      cases done
+      exact nomatch commit c began
+  suffices all : Later b.1 r.value.1 from absurd (idle.symm.trans (all began)) (by decide)
+  unfold State.granting at grant
+  unfold State.handlingSlot at slot
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    first | contradiction | skip
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact id
+      | exact still (ScopedSlot.filter (by assumption))
+      | exact drive (by assumption)
+      | exact still (ScopedSlot.finish (by assumption))
+      | exact still (ScopedSlot.stage (by assumption))
+      | exact run (by assumption)
+      | exact read (by assumption)
+      | (rename_i done; have k := commit done; exact fun wait => k wait)
+
+end SlotStart
+
 /-! ## The protected suffix of a display batch -/
 
 /-- The selection branch of the actual transport scheduler. -/

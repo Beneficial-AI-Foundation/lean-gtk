@@ -1,5 +1,6 @@
 import LeanGtk.Proofs.Stability.X11Setup
 import LeanGtk.Proofs.Privacy.SelectionObservation
+import LeanGtk.Backend.X11.Scoped
 import LeanGtk.Spec.Privacy.Capabilities
 
 /-! # Restricted startup proofs (Plan.md §4.11 C-0, C-2, C-5, review/PLAN.md §1b) -/
@@ -406,12 +407,137 @@ private theorem hello_decision {r : Commands.Receipt μ ε} (allowed : Spec.Allo
     cases op <;> first | exact ⟨rfl,fun _ _ => rfl⟩ | exact (write _ _ eq).elim
   | _ => exact ⟨rfl,fun _ _ => rfl⟩
 
-private theorem hello_state {s : X11.Multi.State σ μ ε ρ lim} {p : Program σ μ ε ρ}
-    {mode : Runtime.Mode μ} (active : Spec.ActiveProfile Hello.profile p mode s) :
+/-! ## The same for every restricted launch -/
+
+section Launches
+
+open Windows.Restricted.Scoped (Access)
+
+variable {access : Access μ} {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+  {s t : X11.Multi.State σ μ ε ρ lim}
+
+private theorem installed_congr (h : Spec.Installed access cfg p mode s)
+    (same : t.bindings = s.bindings) : Spec.Installed access cfg p mode t := by
+  cases access <;> exact same.trans h
+
+private theorem installed_entries (h : Spec.Installed access cfg p mode s) :
+    Authority.Entries cfg s := by
+  cases access with
+  | classOnly => exact configured_entries h
+  | «scoped» config => exact ScopedSlot.Bound.entries h
+
+/-- The profile of the backend is the one of the launch. -/
+theorem installed_profile (h : Spec.Installed access cfg p mode s) : s.profile? = some cfg := by
+  cases access <;> exact congrArg (fun b => b.2.1) h
+
+/-- What a launch leaves before the display answers. -/
+theorem launch_installed {config : X11.Backend.Config μ lim} {name data : ByteArray} {now : Instant}
+    {out : X11.Multi.Output μ ε} (ok : startProfile cfg access p config name data mode now = .ok (s,out)) :
+    Spec.Installed access cfg p mode s ∧ s.session = none ∧ s.runtime = none ∧ s.awaiting = false ∧
+      out.outputs = #[] := by
+  cases access with
+  | classOnly =>
+    obtain ⟨fixed,_,absent,idle,empty⟩ := startRestricted_profile ok
+    exact ⟨fixed,(multi_callbacks_fixed (.restricted ok)).wire,absent,idle,empty⟩
+  | «scoped» config =>
+    obtain ⟨tied,_,wire,idle,absent⟩ :=
+      ScopedSlot.started (k := ⟨cfg,p,config,mode⟩) ok false false false
+    exact ⟨tied.bindings,wire,absent,idle,startScoped_reports ok⟩
+
+private theorem launch_batch {b : Batch σ μ ε ρ lim} (h : Spec.Installed access cfg p mode s)
+    (same : b.1.bindings = s.bindings) (ok : Authority.BatchAllowed cfg b) :
+    Spec.LaunchBatch access cfg p mode b :=
+  ⟨⟨installed_congr h same,ok.1⟩,fun a mem => authorized_report ⟨(ok.2 a mem).1,channels _ _ (ok.2 a mem).2⟩⟩
+
+private theorem transfer_allowed {e : Edge σ μ ε ρ lim} (profile : e.1.1.profile? = some cfg)
+    (ok : iteration e.1 = .ok e.2) : Spec.TransferAllowed cfg e := by
+  intro idle began
+  obtain ⟨wire,rt,m,o,r,w,session,runtime,slot,same,sub,after,now⟩ := SlotStart.iterated ok idle began
+  obtain ⟨cap,kind,grant⟩ := (submit_checked profile sub).1
+  exact ⟨wire,rt,m,o,r,w,cap,session,runtime,slot,same,sub,after,now,kind,grant⟩
+
+private theorem launch_attempt (active : Spec.ActiveLaunch access cfg p mode s)
+    (i : X11.Multi.Input μ ρ) : Spec.LaunchAttempt access cfg p mode s i := by
+  obtain ⟨fixed,slot⟩ := active
+  have entry := installed_entries fixed
+  refine ⟨fun b pre => ?_,?_⟩
+  · obtain ⟨same,old⟩ := pre.allowed entry slot
+    have here := installed_congr fixed same
+    exact ⟨launch_batch fixed same old,fun r ok =>
+      ⟨launch_batch here (iteration_bindings ok) (Authority.iteration_allowed (installed_entries here) old ok),
+        transfer_allowed (installed_profile here) ok⟩⟩
+  · cases ok : X11.Multi.step s i with
+    | error e =>
+      intro xs t out trace
+      have success := trace.1
+      rw [ok] at success
+      contradiction
+    | ok result =>
+      obtain ⟨t,out⟩ := result
+      obtain ⟨next,outputs⟩ := Authority.step_allowed entry slot ok
+      refine ⟨⟨installed_congr fixed (step_bindings ok),next⟩,fun a mem => authorized_report
+        ⟨(outputs a mem).1,channels _ _ (outputs a mem).2⟩,step_trace ok,fun xs trace e mem => ?_⟩
+      obtain ⟨before,after,first,last⟩ := trace.allowed entry slot mem
+      obtain ⟨_,_,_,_,run,_⟩ := trace
+      exact ⟨launch_batch fixed before first,launch_batch fixed after last,
+        transfer_allowed (installed_profile (installed_congr fixed before)) (run.member mem).1⟩
+
+private theorem launch_turns {reports : List (Windows.Output μ ε)}
+    (start : Spec.ActiveLaunch access cfg p mode s) (run : Turns s reports t) :
+    Spec.ActiveLaunch access cfg p mode t ∧ ∀ a ∈ reports, Spec.AuthorizedReport cfg a := by
+  induction run with
+  | refl => exact ⟨start,by simp⟩
+  | step _ ok ih =>
+    obtain ⟨⟨fixed,slot⟩,old⟩ := ih
+    obtain ⟨next,outputs⟩ := Authority.step_allowed (installed_entries fixed) slot ok
+    refine ⟨⟨installed_congr fixed (step_bindings ok),next⟩,fun a mem => ?_⟩
+    rcases List.mem_append.mp mem with earlier | latest
+    · exact old a earlier
+    · have h := outputs a (by simpa using latest)
+      exact authorized_report ⟨h.1,channels _ _ h.2⟩
+
+/-- One proof for both ways to decide about the clipboard: only the callbacks differ, and both sets
+keep to the profile. -/
+theorem launch_handoff_allowed : Spec.launch_handoff_allowed := by
+  intro σ μ ε ρ lim cfg access p config name data mode now s out start
+  obtain ⟨fixed,_,absent,_,empty⟩ := launch_installed start
+  refine ⟨empty,fun initial reports final switches run => ?_⟩
+  have first : Spec.ActiveLaunch access cfg p mode initial := by
+    have none : Authority.Slot cfg s := by intro m hm; rw [absent] at hm; contradiction
+    rcases switches with rfl | ⟨paced,latched,rfl⟩
+    · exact ⟨fixed,none⟩
+    · exact ⟨installed_congr fixed rfl,none⟩
+  obtain ⟨live,history⟩ := launch_turns first run
+  exact ⟨live,installed_profile live.1,history,launch_attempt live⟩
+
+/-- The launch and the first turn do not depend on the access. -/
+theorem hello_launch_witness : Spec.hello_launch_witness := by
+  intro access fonts paced latched
+  cases access with
+  | classOnly => exact hello_startup_witness fonts paced latched
+  | «scoped» config =>
+    intro cfg
+    let init := (startScoped Hello.profile config Hello.program cfg {} {} .ordinary 0).toOption.get (by rfl)
+    let s := ((init.1.share false).pace paced).latch latched
+    let b : Batch Bool (Update Bool) Empty Unit .default := (s,ByteArray.empty,#[],#[],[],#[])
+    have ok : X11.Multi.step s .pump = completeBatch b := by
+      change (forIn [:64] b (fun _ => iteration) >>= completeBatch) = _
+      rw [Std.Legacy.Range.forIn_eq_forIn_range']
+      change (forIn (0 :: List.range' 1 63) b (fun _ => iteration) >>= completeBatch) = _
+      rw [List.forIn_cons]
+      rfl
+    let turn := (completeBatch b).toOption.get (by rfl)
+    refine ⟨init.1,init.2,turn.1,turn.2,rfl,?_,rfl,ok.trans rfl,?_,?_,?_⟩
+    · exact (x11_setup_request .default {} {} init.2.display rfl).2.2.1
+    · cases paced <;> rfl
+    · cases paced <;> rfl
+    · cases paced <;> change 0 < Limits.default.displayReply <;> decide
+
+private theorem hello_state (active : Spec.ActiveLaunch access Hello.profile p mode s) :
     Spec.NoClipboardState s := by
   refine ⟨fun rt runtime x mem => hello_decision (active.2 rt runtime x mem),?_⟩
   intro wire rt o r w submitted
-  obtain ⟨⟨cap,found,grant⟩,begun⟩ := submit_checked (configured_profile active.1) submitted
+  obtain ⟨⟨cap,found,grant⟩,begun⟩ := submit_checked (installed_profile active.1) submitted
   have none := (hello_decision (r := r) (fun c eq => by
     cases Option.some.inj (found.symm.trans eq)
     exact grant)).2.2.2.2
@@ -422,9 +548,8 @@ private theorem hello_records {a : Windows.Output μ ε} (h : Spec.AuthorizedRep
     ∀ x ∈ a.records, Spec.NoClipboardDecision x.2 :=
   fun x mem => hello_decision (h.1.1 x (Array.mem_toList_iff.mpr mem))
 
-private theorem hello_batch {b : Batch σ μ ε ρ lim} {p : Program σ μ ε ρ}
-    {mode : Runtime.Mode μ} (h : Spec.AuthorizedBatch Hello.profile p mode b) :
-    Spec.NoClipboardBatch b :=
+private theorem hello_batch {b : Batch σ μ ε ρ lim}
+    (h : Spec.LaunchBatch access Hello.profile p mode b) : Spec.NoClipboardBatch b :=
   ⟨hello_state h.1,fun a mem => hello_records (h.2 a mem)⟩
 
 private theorem hello_edge {e : Edge σ μ ε ρ lim} (old : Spec.NoClipboardState e.1.1)
@@ -441,29 +566,94 @@ private theorem hello_edge {e : Edge σ μ ε ρ lim} (old : Spec.NoClipboardSta
     dsimp only at none operation
     simp only [none,Except.ok.injEq,reduceCtorEq,false_and,exists_false,false_or] at operation
 
+private theorem hello_idle {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (old : Spec.NoClipboardState b.1) (idle : b.1.awaiting = false) (call : iteration b = .ok r) :
+    r.value.1.awaiting = false := by
+  cases after : r.value.1.awaiting with
+  | false => rfl
+  | true =>
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,sub,_⟩ := SlotStart.iterated call idle after
+    exact absurd sub (old.2 _ _ _ _ _)
+
+private theorem hello_before (active : Spec.ActiveLaunch access Hello.profile p mode s)
+    (idle : s.awaiting = false) {i : X11.Multi.Input μ ρ} {b : Batch σ μ ε ρ lim}
+    (pre : Before s i b) : b.1.awaiting = false := by
+  have safe := (launch_attempt active i).1
+  induction pre with
+  | start got =>
+    exact Bool.eq_false_iff.mpr fun wait => by
+      rw [SlotStart.admitted got wait] at idle; contradiction
+  | more run call ih => exact hello_idle (hello_state (safe _ run).1.1) ih call
+
+private theorem hello_last (active : Spec.ActiveLaunch access Hello.profile p mode s)
+    (idle : s.awaiting = false) {i : X11.Multi.Input μ ρ} {n : Nat} {b last : Batch σ μ ε ρ lim}
+    {xs : List (Edge σ μ ε ρ lim)} (run : Iterations n b xs last) (pre : Before s i b) :
+    last.1.awaiting = false := by
+  induction run with
+  | empty => exact hello_before active idle pre
+  | stop ok =>
+    exact hello_idle (hello_state ((launch_attempt active i).1 _ pre).1.1)
+      (hello_before active idle pre) ok
+  | more ok _ ih => exact ih (pre.more ok)
+
+private theorem hello_step (active : Spec.ActiveLaunch access Hello.profile p mode s)
+    (idle : s.awaiting = false) {i : X11.Multi.Input μ ρ} {out : X11.Multi.Output μ ε}
+    (ok : X11.Multi.step s i = .ok (t,out)) : t.awaiting = false := by
+  obtain ⟨_,_,got,last,run,done⟩ := (step_trace ok).choose_spec
+  exact (ClaimFrame.complete done).2.2.2.2.2.1.trans (hello_last active idle run (.start got))
+
+private theorem hello_turns {reports : List (Windows.Output μ ε)}
+    (active : Spec.ActiveLaunch access Hello.profile p mode s) (idle : s.awaiting = false)
+    (run : Turns s reports t) : t.awaiting = false := by
+  induction run with
+  | refl => exact idle
+  | step old ok ih => exact hello_step (launch_turns active old).1 ih ok
+
 /-- Every reachable state comes from the installed profile. Inspect
 intermediate accumulator states even on inputs that fail before return. -/
-theorem hello_no_clipboard : Spec.hello_no_clipboard := by
-  intro lim config name data mode now s out start
-  obtain ⟨empty,run⟩ := profile_handoff_allowed _ _ _ _ _ _ _ _ _ _ _ _ _ _ start
+theorem hello_launch_no_clipboard : Spec.hello_launch_no_clipboard := by
+  intro lim access config name data mode now s out start
+  obtain ⟨empty,run⟩ := launch_handoff_allowed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ start
   refine ⟨empty,?_⟩
   intro initial reports final switches turns
   obtain ⟨active,_,history,attempt⟩ := run initial reports final switches turns
-  refine ⟨hello_state active,fun a mem => hello_records (history a mem),?_⟩
+  have first := (run initial [] initial switches (.refl _)).1
+  have fresh : initial.awaiting = false := by
+    have idle := (launch_installed start).2.2.2.1
+    rcases switches with rfl | ⟨paced,latched,rfl⟩ <;> exact idle
+  have idle := hello_turns first fresh turns
+  refine ⟨hello_state active,idle,fun a mem => hello_records (history a mem),?_⟩
   intro i
   have safe := attempt i
   constructor
   · intro b pre
     obtain ⟨old,more⟩ := safe.1 b pre
-    exact ⟨hello_batch old,fun r call =>
-      ⟨hello_batch (more r call).1,hello_edge (hello_state old.1) call⟩⟩
+    have quiet := hello_before active idle pre
+    exact ⟨hello_batch old,quiet,fun r call => ⟨hello_batch (more r call).1,
+      hello_idle (hello_state old.1) quiet call,hello_edge (hello_state old.1) call⟩⟩
   · intro xs t next trace
     have done := safe.2
     rw [trace.1] at done
-    refine ⟨hello_state done.1.1,fun a mem => hello_records (done.2 a mem),?_⟩
+    refine ⟨hello_state done.1,hello_step active idle trace.1,
+      fun a mem => hello_records (done.2.1 a mem),?_⟩
     intro e mem
-    have before := (done.1.2.2.2 xs trace e mem).1.1
+    have before := (done.2.2.2 xs trace e mem).1.1
     obtain ⟨_,_,_,_,iterations,_⟩ := trace
     exact hello_edge (hello_state before) (iterations.member mem).1
+
+/-- The class-only launch is one of the two. -/
+theorem hello_no_clipboard : Spec.hello_no_clipboard := by
+  intro lim config name data mode now s out start
+  obtain ⟨empty,run⟩ :=
+    hello_launch_no_clipboard lim .classOnly config name data mode now s out start
+  refine ⟨empty,fun initial reports final switches turns => ?_⟩
+  obtain ⟨state,_,history,attempt⟩ := run initial reports final switches turns
+  refine ⟨state,history,fun i => ⟨fun b pre => ?_,fun xs t next trace => ?_⟩⟩
+  · obtain ⟨old,_,more⟩ := (attempt i).1 b pre
+    exact ⟨old,fun r call => ⟨(more r call).1,(more r call).2.2⟩⟩
+  · obtain ⟨state,_,rest⟩ := (attempt i).2 xs t next trace
+    exact ⟨state,rest⟩
+
+end Launches
 
 end LeanGtk.Proofs

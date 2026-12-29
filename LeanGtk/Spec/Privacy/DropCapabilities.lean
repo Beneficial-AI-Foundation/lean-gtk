@@ -71,4 +71,28 @@ def restricted_drop_denied : Prop :=
             (∃ xs, Trace final i xs t next) ∧
               ∀ xs, Trace final i xs t next → ∀ e ∈ xs, DropDenied e.1 e.2
 
+/-- PRIMARY SPEC
+C-0. `restricted_drop_denied` for every restricted launch, with a grant for each clipboard transfer
+(the default) or with the decision of the profile alone. Without permission for drag and drop the
+X11 backend cannot register a drop target, ask for a conversion through XDND or deliver dropped
+files. This holds at every point of every turn of a finite run, also before a later failure. Deferred
+work that conflicts with it fails with the reason. -/
+def launch_drop_denied : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Windows.Restricted.Profile)
+    (access : Windows.Restricted.Scoped.Access μ) (p : Program σ μ ε ρ)
+    (config : X11.Backend.Config μ lim) name data mode now s out,
+    Capability.dragDrop ∉ cfg.policy.grants →
+    startProfile cfg access p config name data mode now = .ok (s,out) →
+      s.session = none ∧ s.runtime = none ∧ out.outputs = #[] ∧
+      ∀ initial reports final, ProfileInitial s initial → Turns initial reports final →
+        final.profile? = some cfg ∧ ∀ i,
+          (∀ b, Before final i b →
+            (DropGuard.Writing b.1 → ∀ wire, b.1.session = some wire →
+              wire.drops.maintenance wire.client = false →
+              iteration b = .error (Windows.Restricted.reason .dragDrop)) ∧
+            ∀ r, iteration b = .ok r → DropDenied b r) ∧
+          ∀ t next, X11.Multi.step final i = .ok (t,next) →
+            (∃ xs, Trace final i xs t next) ∧
+              ∀ xs, Trace final i xs t next → ∀ e ∈ xs, DropDenied e.1 e.2
+
 end LeanGtk.Spec
