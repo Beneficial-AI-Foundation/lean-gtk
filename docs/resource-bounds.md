@@ -127,7 +127,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
 | 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
 | 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Clusters, pieces, spans and matches are bounded by bytes and `Limits`. Markdown does not nest spans | `text_units_bounded`, `text_results_bounded`. The answer for each site is in [Units of a text](#units-of-a-text-7crectext) |
-| 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit` and table bounds are local. Audit recursion on malformed references and repeated components |
+| 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit`, `outline_levels_suffice`, `cmap_rounds_suffice`. The answer for each site is in [Crafted fonts](#crafted-fonts-7crecfont) |
 | 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`. Open chunk accumulation, encoder recursion and peak temporaries |
 | 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`. Open counted costs for reply parsing and repeated partial input |
 | 7c.rec.bus, `Backend/DBus/Wire/{Signature,Message,Value}` | Signature arrays/records each default to 32, depth 64 in `Ty.bounded`. Also count values, bytes, array elements and nested variants | Audit dynamic nesting, malformed lengths and empty containers against reader proofs in §8. Bound even rejected work |
@@ -483,6 +483,32 @@ table as large as the text: one cluster of 1 000 000 marks, 1 000 000 open isola
 
 A piece keeps its whole source array alive. After many deletions a table can hold more memory than its text, until
 `Buffer.compact`. The drivers do not use this table.
+
+### Crafted fonts (7c.rec.font)
+
+A font is untrusted input. One recursion in `Text/Font` uses stack for each level, `outlineAux`, for glyphs that are
+made of other glyphs. All others are loops or searches that halve an interval.
+
+| Site | Rounds or levels | On more | Statement |
+|---|---|---|---|
+| `Outline.outlineAux` | At most `Limits.glyphDepth` + 1 levels, 9 by default, and at most 4097 whatever the limit is. At most 4096 visits for one outline, which count repeated and empty glyphs | Typed error for the levels, malformed for a cycle or the visits | `outline_visit`, `outline_levels_suffice` |
+| `Outline.componentsFit`, `Glyf.decodeComponents` | One for each component. The visits that are left are the fuel, so a glyph with more components is refused before an array is made | Malformed | `outline_bounds` |
+| `Outline.contourSegs`, `OutlineInt.walk` | One for each point, at most `Limits.glyphPoints` | Typed error | `outline_bounds` |
+| `Glyf.decodeFlags`, `decodeCoords`, `endPoints`, `readGlyphs` | One for each point, contour or glyph, at most 65 535 | Malformed | `glyph_record_valid`, `glyph_slice_bounds` |
+| `Cmap.seg4Find`, `group12Find` | One for each segment or group. The fuel is their number | No glyph | `cmap_rounds_suffice`, `font_cmap_bounds` |
+| `Kern.search`, `Kern.lookup`, `parse` | The interval halves in each table, and at most 65 535 tables | Malformed | `font_kerning_tables` |
+| `Gpos`, `GposMarks`, `OpenTypeLayout` | Counts of 16 bits from the table, checked against its size. The size of the table is the budget for repeated references | Malformed | |
+| `Gsub` | One budget for a whole text, at most `Limits.fontBytes` units. A lookup inside another is not followed further | Unsupported | |
+| `Gsub.coverage` | One level for each level of a balanced tree | | |
+
+Measured with a stack of 1 MiB: 3 000 levels of glyphs work and 4 000 overflow it. With 8 MiB all 4 096 work. So keep
+`Limits.glyphDepth` at 2 000 or less if a font can come from outside. `core.stress` runs crafted fonts at that limit:
+a chain of 60 000 glyphs, glyphs that double at each level, 1 000 000 groups and 65 535 kerning tables.
+
+**Open: the time for one character.** `group12Find` and `seg4Find` read the groups in order. A crafted font can have
+one group for each code point, and then a character takes about 14 ms. The groups are sorted, so a search by halves
+would do. `Kern.lookup` likewise looks into each kerning table for each pair. No statement bounds the work of
+`Gpos` for a whole text.
 
 ### Loops of the rasterizer (7c.rec.raster)
 

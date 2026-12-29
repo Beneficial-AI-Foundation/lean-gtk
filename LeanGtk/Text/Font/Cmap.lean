@@ -197,6 +197,22 @@ theorem seg4Find_lt (d : ByteArray) (base seg c : Nat) :
       · cases h
     · cases h
 
+/-- The number of segments is enough fuel. More changes nothing. -/
+theorem seg4Find_enough (d : ByteArray) (base seg c : Nat) :
+    ∀ (fuel i more : Nat), seg ≤ i + fuel →
+      seg4Find d base seg c (fuel + more) i = seg4Find d base seg c fuel i := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro i more h
+    cases more with
+    | zero => rfl
+    | succ more => rw [Nat.zero_add,seg4Find,seg4Find,ite_eq_right (by omega)]
+  | succ fuel ih =>
+    intro i more h
+    rw [Nat.succ_add]
+    simp only [seg4Find,ih (i+1) more (by omega)]
+
 /-- Format 4 lookup (raw result; `0` = missing glyph). -/
 def lookup4 (d : ByteArray) (base length seg c : Nat) : Option Nat := do
   let i ← seg4Find d base seg c seg 0

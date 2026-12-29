@@ -353,6 +353,10 @@ private inductive Bound where
   | bucket
   /-- One call for each band of a parallel frame, `parallel_bands_bounded`. -/
   | bands
+  /-- A glyph made of glyphs: at most `Limits.glyphDepth` + 1 levels, and `outline_levels_suffice`. -/
+  | visits
+  /-- Insertion into a balanced tree, one call for each of its levels. -/
+  | balanced
   /-- Row 7c.rec.image of the plan decides it. Nothing is claimed here. -/
   | later
   deriving Repr
@@ -377,6 +381,8 @@ private def core : List (String × Bound) := [
   ("Nested.depth",.statement),("Nested.nodes",.statement),("Value.decEq",.replaced),("Value.decEqFields",.replaced),
   ("Value.decEqList",.replaced),("Value.fieldsText",.replaced),("Value.listText",.replaced),
   ("Value.toText",.replaced),("Walk.fold",.replaced)]
+
+private def text : List (String × Bound) := [("Sfnt.Glyf.outlineAux",.visits),("Sfnt.Gsub.coverage",.balanced)]
 
 private def view : List (String × Bound) := [
   ("LocalState.visit",.levels),("Node.mapMessages",.replaced),("Node.overridesAt",.statement),
@@ -569,9 +575,8 @@ def suite : Suite where
   run := do
     return (← control) + (← loops) + (← rounds) + (← valueLoops) + (← libraryUse) +
       (← compare "core" (deepCalls% [LeanGtk.Core]).2 core) +
-      -- Nothing outside of the fonts uses stack for a unit of the text. The count shows that something was read.
-      (← expect "text" (((deepCalls% [LeanGtk.Text]).2.filter fun f => !f.startsWith "Sfnt.").isEmpty &&
-        (deepCalls% [LeanGtk.Text]).1 > 5000)) +
+      -- Both are functions of fonts. Nothing uses stack for a unit of a text.
+      (← compare "text" (deepCalls% [LeanGtk.Text]).2 text) +
       (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Walk]).2 view) +
       (← compare "frame" (deepCalls% [LeanGtk.Tree,LeanGtk.App.Runtime,LeanGtk.App.ScrollMotion,
         LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame) +

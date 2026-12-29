@@ -4,6 +4,7 @@ import LeanGtk.Audio.Clip
 import LeanGtk.Audio.Fast.All
 import LeanGtk.Audio.Wav
 import LeanGtk.Backend.X11.Present
+import LeanGtk.Core.Bytes.Writer
 import LeanGtk.Core.FileDrop
 import LeanGtk.Core.Fold
 import LeanGtk.Core.Storable
@@ -15,6 +16,10 @@ import LeanGtk.Text.Buffer
 import LeanGtk.Text.Edit
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Text.Fast.Rope
+import LeanGtk.Text.Font.Cmap
+import LeanGtk.Text.Font.Gsub
+import LeanGtk.Text.Font.Kern
+import LeanGtk.Text.Font.Outline
 import LeanGtk.Text.Markdown
 import LeanGtk.Text.Navigate
 import LeanGtk.Text.Search
@@ -264,6 +269,76 @@ private def units : List Case := [
     let .ok e := EditorLayout.make ((← fonts).face .body) b ⟨.ofPx 300,.ofPx n⟩ 12 16 | return false
     return e.selection.length > n / 100⟩]
 
+private def font (lim : Limits) (glyphs : Array ByteArray) : Result (Sfnt.Glyf.Font lim glyphs.size) :=
+  let (loca,data) := glyphs.foldl (fun (w,d) g =>
+    let next := d ++ g
+    (w.u32be next.size.toUInt32,next)) ((Bytes.Writer.empty 32).u32be 0,ByteArray.empty)
+  Sfnt.Glyf.readGlyphs lim data loca.bytes true glyphs.size
+
+-- A glyph made of `count` copies of glyph `gid`.
+private def madeOf (gid count : Nat) : ByteArray :=
+  ((List.range count).foldl (fun (w : Bytes.Writer) i =>
+    (w.u16be (if i + 1 == count then 2 else 34)).u16be gid.toUInt16 |>.zeros 2)
+      ((Bytes.Writer.empty 32).i16be (-1) |>.zeros 8)).bytes
+
+-- Glyph 0 is empty, and each of the others is made of the one before.
+private def chain (length : Nat) (copies : Nat := 1) : Array ByteArray :=
+  #[ByteArray.empty] ++ (Array.range length).map (madeOf · copies)
+
+private def fails {α : Type} (r : Result α) (test : Error → Bool) : Bool :=
+  match r with
+  | .ok _ => false
+  | .error e => test e
+
+/-- Crafted fonts. The limit for levels is 250 times the default in most of them, so that the visits and the
+stack are what is left. -/
+private def crafted : List Case :=
+  let deep : Limits := {Limits.default with glyphDepth := 2000}
+  [⟨"levels, glyph in a glyph",2000,2000,fun n => do
+    let .ok f := font deep (chain n) | return false
+    let .ok o := f.outline n | return false
+    return o.work.calls == n + 1⟩,
+  ⟨"levels, glyph in a glyph, too many",20000,60000,fun n => do
+    let .ok f := font deep (chain n) | return false
+    let .ok g := font .default (chain n) | return false
+    return fails (f.outline n) (· matches .limitExceeded .glyphDepth 2001 2000) &&
+      fails (g.outline n) (· matches .limitExceeded .glyphDepth 9 8) && (g.outline 8).isOk⟩,
+  -- 2^n visits without the budget.
+  ⟨"levels, glyphs that double",60,2000,fun n => do
+    let .ok f := font deep (chain n 2) | return false
+    return fails (f.outline n) (· matches .malformed "glyf" ..) && (f.outline 11).isOk⟩,
+  ⟨"components, one glyph",4095,4095,fun n => do
+    let .ok f := font .default #[ByteArray.empty,madeOf 0 n,madeOf 0 (n + 1)] | return false
+    return (f.outline 1).isOk && fails (f.outline 2) (· matches .malformed "glyf" ..)⟩,
+  ⟨"points, one contour",60000,65535,fun n => do
+    let w := (Bytes.Writer.empty (n + 32)).u16be 1 |>.zeros 8 |>.u16be (n - 1).toUInt16 |>.u16be 0
+    let flags := (List.replicate n (0x31 : UInt8)).foldl Bytes.Writer.u8 w
+    let .ok f := font .default #[flags.bytes] | return false
+    let .ok o := f.outline 0 | return false
+    return o.work.points == n⟩,
+  ⟨"records, character map",100000,1000000,fun n => do
+    let w := (Bytes.Writer.empty (12 * n + 32)).u16be 0 |>.u16be 1 |>.u16be 3 |>.u16be 10 |>.u32be 12
+      |>.u16be 12 |>.u16be 0 |>.u32be (16 + 12 * n).toUInt32 |>.u32be 0 |>.u32be n.toUInt32
+    let table := (List.range n).foldl (fun (w : Bytes.Writer) i =>
+      w.u32be i.toUInt32 |>.u32be i.toUInt32 |>.u32be 7) w
+    let .ok c := Sfnt.parseCmap table.bytes 9 | return false
+    return c.glyphOfUnicode (n - 1) == some 7 && c.glyphOfUnicode n == none⟩,
+  ⟨"records, kerning tables",20000,65535,fun n => do
+    let w := (Bytes.Writer.empty (14 * n + 32)).u16be 0 |>.u16be n.toUInt16
+    let table := (List.range n).foldl (fun (w : Bytes.Writer) _ =>
+      w.u16be 0 |>.u16be 14 |>.u16be 1 |>.zeros 8) w
+    let .ok k := Sfnt.Kern.parse table.bytes 9 | return false
+    return k.subs.size == n && (k.lookup 1 2).toOption == some 0⟩,
+  -- One lookup that joins the glyphs 2 and 3.
+  ⟨"glyphs, substitution",100000,1000000,fun n => do
+    let table := ([1,0,10,30,44, 1,0x4446,0x4c54,8, 4,0, 0,0xffff,1,0, 1,0x6c69,0x6761,8, 0,1,0, 1,4,
+      4,0,1,8, 1,8,1,14, 1,1,2, 1,4, 5,2,3] : List UInt16).foldl Bytes.Writer.u16be (Bytes.Writer.empty 128)
+    let .ok d := Sfnt.OpenTypeLayout.parse .default .gsub table.bytes 8 | return false
+    let .ok plan := d.select {features := ["liga"]} | return false
+    let input := (Array.range n).map fun i => 2 + i % 2
+    let .ok out := Sfnt.Gsub.apply plan input | return false
+    return out.glyphs.size == n / 2 && !(Sfnt.Gsub.apply plan input n).isOk⟩]
+
 private def children : List Case := [
   -- With the container this is `Limits.nodes`, 2²⁰.
   ⟨"children, layout, accessibility, hit test and focus",60000,1048575,fun n => do
@@ -405,7 +480,7 @@ private def unchecked : List Case := [
     let rows := OutlineGroup.rows (μ := Nat) #[nestedOutline n] id toString (fun _ => ⟨true,fun _ => 0⟩) id
     return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
 
-private def cases : List Case := pixels ++ edges ++ keys ++ units ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
+private def cases : List Case := pixels ++ edges ++ keys ++ units ++ crafted ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do

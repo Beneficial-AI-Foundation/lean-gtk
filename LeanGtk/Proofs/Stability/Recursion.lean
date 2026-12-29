@@ -130,4 +130,23 @@ theorem text_results_bounded : Spec.text_results_bounded := by
     rw [c]
     rfl
 
+/-! ## Fonts -/
+
+/-- `outlineAux_levels` and `outlineAux_mono`, step by step. -/
+theorem outline_levels_suffice : Spec.outline_levels_suffice := by
+  refine fun lim n f gid => ⟨fun d h => ?_,fun d more e h => ?_,fun _ _ => rfl⟩
+  · obtain ⟨k,rfl⟩ := Nat.exists_eq_add_of_lt h
+    induction k with
+    | zero => rfl
+    | succ k ih =>
+      rw [← ih (by omega)]
+      exact Sfnt.Glyf.outlineAux_levels f _ [] {} gid (by omega) (by simp only; omega)
+  · induction more with
+    | zero => exact h
+    | succ more ih => exact Sfnt.Glyf.outlineAux_mono f _ [] {} gid e ih
+
+/-- `seg4Find_enough` from the first segment. -/
+theorem cmap_rounds_suffice : Spec.cmap_rounds_suffice :=
+  fun _ _ _ _ more => Sfnt.seg4Find_enough _ _ _ _ _ 0 more (by omega)
+
 end LeanGtk.Proofs

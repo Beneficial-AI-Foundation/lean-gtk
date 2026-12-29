@@ -7,6 +7,8 @@ import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.Core.Fold
 import LeanGtk.Graphics.Fuel
 import LeanGtk.Text.Fast.Rope
+import LeanGtk.Text.Font.Cmap
+import LeanGtk.Text.Font.Outline
 import LeanGtk.Text.Markdown
 import LeanGtk.Text.Search
 import LeanGtk.View.Environment
@@ -189,5 +191,29 @@ def text_results_bounded : Prop :=
       .error (.limitExceeded .paragraphBytes source.utf8ByteSize lim.paragraphBytes)) ∧
   ∀ {lim : Limits} (r : TextSearch.Results lim), r.hits.size ≤ lim.children ∧
     r.comparisons ≤ 2 * ((Grapheme.clusters r.query).size + r.source.length)
+
+/-! ## Fonts, which are untrusted input (7c.rec.font) -/
+
+/-- PRIMARY SPEC
+S-4, T-5. A glyph can be made of other glyphs, and those again of others. For any font, the levels of this
+recursion are at most `Limits.glyphDepth` + 1, and at most `maxOutlineCalls` + 1 however large that limit is,
+because each level uses one of the visits that one outline has. Beyond this number more levels change neither the
+outline nor the error. A higher limit also never changes an outline that a lower one accepted. With no level left
+the answer is the typed error of the limit. -/
+def outline_levels_suffice : Prop :=
+  ∀ (lim : Limits) (n : Nat) (f : Sfnt.Glyf.Font lim n) (gid : Nat),
+    (∀ d, Sfnt.Glyf.maxOutlineCalls < d → Sfnt.Glyf.outlineAux f d [] {} gid =
+      Sfnt.Glyf.outlineAux f (Sfnt.Glyf.maxOutlineCalls + 1) [] {} gid) ∧
+    (∀ d more e, Sfnt.Glyf.outlineAux f d [] {} gid = .ok e →
+      Sfnt.Glyf.outlineAux f (d + more) [] {} gid = .ok e) ∧
+    ∀ path work, Sfnt.Glyf.outlineAux f 0 path work gid =
+      .error (.limitExceeded .glyphDepth (lim.glyphDepth + 1) lim.glyphDepth)
+
+/-- SECONDARY SPEC
+S-4, T-5. The search for the segment of a character in a character map of format 4 has as many rounds as the
+table has segments. That is enough: more rounds find nothing else. -/
+def cmap_rounds_suffice : Prop :=
+  ∀ (d : ByteArray) (base segments code more : Nat),
+    Sfnt.seg4Find d base segments code (segments + more) 0 = Sfnt.seg4Find d base segments code segments 0
 
 end LeanGtk.Spec
