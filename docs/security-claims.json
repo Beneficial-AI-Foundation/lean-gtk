@@ -3,7 +3,7 @@
   "claims": {
     "hello.clipboard": {
       "application": "restricted-hello",
-      "revision": "8e123966c9e4d9db7edaf62d0eb4f87e86b54da6",
+      "revision": "f10fe93df7ca9911bd2536227509ac9f4c848d0e",
       "profile": "hello",
       "platform": "linux",
       "backend": "x11",
