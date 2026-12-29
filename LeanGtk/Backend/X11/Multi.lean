@@ -10517,50 +10517,50 @@ namespace Staging
 variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
 
 -- The waiting changes stay, some first ones leave, or a connection in use got new ones.
-private def Moves (s t : State σ μ ε ρ lim) : Prop :=
+private def Shifts (s t : State σ μ ε ρ lim) : Prop :=
   (t.runtime = none → s.runtime = none) ∧
     (t.actions <:+ s.actions ∨
       (s.stopped = false ∧ t.runtime.isSome = true ∧ t.actions.length ≤ 2*lim.eventQueue))
 
-private theorem Moves.refl (s : State σ μ ε ρ lim) : Moves s s := ⟨id,.inl (List.suffix_refl _)⟩
+private theorem Shifts.refl (s : State σ μ ε ρ lim) : Shifts s s := ⟨id,.inl (List.suffix_refl _)⟩
 
 -- Only the application gets new changes accepted. All else keeps them or drops them.
-private def Keeps (s t : State σ μ ε ρ lim) : Prop :=
+private def Rests (s t : State σ μ ε ρ lim) : Prop :=
   (t.runtime = none → s.runtime = none) ∧ t.actions <:+ s.actions
 
-private theorem Keeps.moves (h : Keeps s t) : Moves s t := ⟨h.1,.inl h.2⟩
+private theorem Rests.moves (h : Rests s t) : Shifts s t := ⟨h.1,.inl h.2⟩
 
-private theorem Keeps.refl (s : State σ μ ε ρ lim) : Keeps s s := ⟨id,List.suffix_refl _⟩
+private theorem Rests.refl (s : State σ μ ε ρ lim) : Rests s s := ⟨id,List.suffix_refl _⟩
 
-private theorem stopped (s : State σ μ ε ρ lim) (lost : Bool) : Keeps s (s.stop lost) :=
+private theorem stopped (s : State σ μ ε ρ lim) (lost : Bool) : Rests s (s.stop lost) :=
   ⟨by simp [State.stop],List.nil_suffix⟩
 
-private theorem Keeps.trans {u : State σ μ ε ρ lim} (a : Keeps s u) (b : Keeps u t) : Keeps s t :=
+private theorem Rests.trans {u : State σ μ ε ρ lim} (a : Rests s u) (b : Rests u t) : Rests s t :=
   ⟨a.1 ∘ b.1,b.2.trans a.2⟩
 
-private theorem relink (s : State σ μ ε ρ lim) : Keeps s s.relink := by
+private theorem relink (s : State σ μ ε ρ lim) : Rests s s.relink := by
   unfold State.relink
   dsimp only
   repeat' split
   all_goals exact .refl _
 
-private theorem hear (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) : Keeps s (s.hear n) := by
+private theorem hear (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) : Rests s (s.hear n) := by
   cases n
   · exact .refl _
   · exact relink _
 
 private theorem timed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
-    Keeps s (s.timed rt time).1 := by
+    Rests s (s.timed rt time).1 := by
   unfold State.timed
   dsimp only
   split <;> exact relink s
 
-private theorem enqueued {xs : List (Queued μ ρ)} (ok : s.enqueue xs = .ok t) : Keeps s t := by
+private theorem enqueued {xs : List (Queued μ ρ)} (ok : s.enqueue xs = .ok t) : Rests s t := by
   simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact .refl _)
 
-private theorem refreshed {old : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) : Keeps s t := by
+private theorem refreshed {old : State σ μ ε ρ lim} (ok : s.refresh old = .ok t) : Rests s t := by
   unfold State.refresh at ok
   dsimp only at ok
   split at ok
@@ -10573,12 +10573,12 @@ private theorem timed_stopped (s : State σ μ ε ρ lim) (rt : Windows.Machine 
   dsimp only
   split <;> (unfold State.relink; dsimp only; repeat' split) <;> rfl
 
-private theorem Keeps.next {u : State σ μ ε ρ lim} (k : Keeps s u) (same : u.stopped = s.stopped)
-    (m : Moves u t) : Moves s t :=
+private theorem Rests.next {u : State σ μ ε ρ lim} (k : Rests s u) (same : u.stopped = s.stopped)
+    (m : Shifts u t) : Shifts s t :=
   ⟨k.1 ∘ m.1,m.2.imp (fun h => h.trans k.2) fun h => ⟨same ▸ h.1,h.2⟩⟩
 
 -- Input from outside adds no change of a window.
-private theorem accepted {i : Input μ ρ} (ok : Admitted s i t) : Keeps s t := by
+private theorem accepted {i : Input μ ρ} (ok : Admitted s i t) : Rests s t := by
   unfold Admitted State.accept at ok
   cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
     repeat' split at ok
@@ -10589,19 +10589,19 @@ private theorem accepted {i : Input μ ρ} (ok : Admitted s i t) : Keeps s t := 
     | (have k := enqueued ok; exact k)
     | (have k := refreshed ok; exact k)
 
-private theorem need {n : Nat} (ok : s.need n = .ok t) : Keeps s t := by
+private theorem need {n : Nat} (ok : s.need n = .ok t) : Rests s t := by
   simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact .refl _)
 
-private theorem read (ok : s.read = .ok t) : Keeps s t := by
+private theorem read (ok : s.read = .ok t) : Rests s t := by
   simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · split at ok <;> try contradiction
     split at ok <;> try contradiction
     · exact need ok
     · rename_i wire msg events rest answer _
-      have kept : Keeps s (State.hear {s.tail wire rest with
+      have kept : Rests s (State.hear {s.tail wire rest with
           driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
         hear _ answer
       revert ok kept
@@ -10618,17 +10618,17 @@ private theorem read (ok : s.read = .ok t) : Keeps s t := by
   · repeat' split at ok
     all_goals first | contradiction | exact need ok | (cases ok; exact .refl _)
 
-private theorem filter (ok : s.filter = .ok t) : Keeps s t := by
+private theorem filter (ok : s.filter = .ok t) : Rests s t := by
   simp only [State.filter,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact .refl _)
 
-private theorem finish (ok : s.finish = .ok t) : Keeps s t := by
+private theorem finish (ok : s.finish = .ok t) : Rests s t := by
   simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact .refl _)
 
-private theorem drop (ok : s.dropDrive = .ok t) : Keeps s t := by
+private theorem drop (ok : s.dropDrive = .ok t) : Rests s t := by
   simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
@@ -10636,14 +10636,14 @@ private theorem drop (ok : s.dropDrive = .ok t) : Keeps s t := by
     | (cases ok; exact .refl _)
     | (cases ok; exact ⟨(nomatch ·),List.suffix_refl _⟩)
 
-private theorem arm {rt : Windows.Machine σ μ ε ρ lim} (ok : s.arm rt = .ok t) : Keeps s t := by
+private theorem arm {rt : Windows.Machine σ μ ε ρ lim} (ok : s.arm rt = .ok t) : Rests s t := by
   simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
   all_goals first | exact .refl _ | exact relink _
 
 private theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
-    (ok : s.commit rt out = .ok t) : Moves s t := by
+    (ok : s.commit rt out = .ok t) : Shifts s t := by
   replace ok := (commit_split ok).2
   simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
@@ -10668,7 +10668,7 @@ private theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Out
   omega
 
 private theorem deliver {rt : Windows.Machine σ μ ε ρ lim} {e : Windows.Input μ ρ}
-    {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) : Moves s t := by
+    {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) : Shifts s t := by
   simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
@@ -10677,18 +10677,18 @@ private theorem deliver {rt : Windows.Machine σ μ ε ρ lim} {e : Windows.Inpu
   exact commit committed
 
 private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
-    (ok : s.ordinary rt = .ok (t,out)) : Moves s t := by
+    (ok : s.ordinary rt = .ok (t,out)) : Shifts s t := by
   simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i x _
   split at ok
   · cases ok; exact .refl _
-  have k : Keeps s (State.observe {s with inputs := x.rest} (s.started x rt) x.input).1 := by
+  have k : Rests s (State.observe {s with inputs := x.rest} (s.started x rt) x.input).1 := by
     cases x.input <;> first | exact .refl _ | exact timed _ _ _
   refine k.next ?_ (deliver ok)
   cases x.input <;> first | rfl | exact timed_stopped _ _ _
 
-private theorem run {out : Windows.Output μ ε} (ok : s.run = .ok (t,out)) : Moves s t := by
+private theorem run {out : Windows.Output μ ε} (ok : s.run = .ok (t,out)) : Shifts s t := by
   unfold State.run at ok
   split at ok <;> try contradiction
   rename_i rt runtime
@@ -10701,7 +10701,7 @@ private theorem run {out : Windows.Output μ ε} (ok : s.run = .ok (t,out)) : Mo
   simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
   by_cases tick : s.tick
   · simp only [tick,↓reduceIte] at ok
-    refine Keeps.next (u := {(s.timed rt (s.now-s.epoch)).1 with tick := false}) ?_
+    refine Rests.next (u := {(s.timed rt (s.now-s.epoch)).1 with tick := false}) ?_
       (timed_stopped s rt (s.now-s.epoch)) (deliver ok)
     exact timed s rt (s.now-s.epoch)
   simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
@@ -10712,7 +10712,7 @@ private theorem run {out : Windows.Output μ ε} (ok : s.run = .ok (t,out)) : Mo
     | (have k := ordinary ok; exact k)
     | (have k := deliver ok; exact k)
 
-private theorem clipboard {out : Windows.Output μ ε} (ok : s.clipboard = .ok (t,out)) : Moves s t := by
+private theorem clipboard {out : Windows.Output μ ε} (ok : s.clipboard = .ok (t,out)) : Shifts s t := by
   simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
   repeat' first
     | contradiction
@@ -10722,7 +10722,7 @@ private theorem clipboard {out : Windows.Output μ ε} (ok : s.clipboard = .ok (
 
 private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
     {failed : Option Error} {out : Windows.Output μ ε}
-    (ok : s.settle wire rt o failed = .ok (t,out)) : Moves s t := by
+    (ok : s.settle wire rt o failed = .ok (t,out)) : Shifts s t := by
   simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i c
@@ -10730,7 +10730,7 @@ private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ
   have m := commit c
   exact m
 
-private theorem grant {out : Windows.Output μ ε} (ok : s.grant = .ok (t,out)) : Moves s t := by
+private theorem grant {out : Windows.Output μ ε} (ok : s.grant = .ok (t,out)) : Shifts s t := by
   cases State.grant_ok ok with
   | submit | stall => exact ⟨(nomatch ·),.inl (List.suffix_refl _)⟩
   | refuse _ _ _ _ _ _ _ done => exact settled done
@@ -10792,11 +10792,11 @@ theorem iteration_staged {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ
     (r.value.1.staged <:+ b.1.staged ∨
       ((b.1.runtime = none ∨ b.1.staged = []) ∧ r.value.1.runtime.isSome = true ∧
         r.value.1.staged.length ≤ 2*lim.eventQueue)) := by
-  have keep {t : State σ μ ε ρ lim} (k : Keeps b.1 t) : (t.runtime = none → b.1.runtime = none) ∧
+  have keep {t : State σ μ ε ρ lim} (k : Rests b.1 t) : (t.runtime = none → b.1.runtime = none) ∧
       (t.staged <:+ b.1.staged ∨
         ((b.1.runtime = none ∨ b.1.staged = []) ∧ t.runtime.isSome = true ∧ t.staged.length ≤ 2*lim.eventQueue)) :=
     ⟨k.1,.inl (k.2.map _)⟩
-  have turn {t : State σ μ ε ρ lim} (m : Moves b.1 t)
+  have turn {t : State σ μ ε ρ lim} (m : Shifts b.1 t)
       (kind : b.1.work = .runtime ∨ b.1.work = .ahead ∨ b.1.work = .clipboard ∨ b.1.work = .grant ∨
         b.1.runtime = none) :
       (t.runtime = none → b.1.runtime = none) ∧ (t.staged <:+ b.1.staged ∨
@@ -10849,11 +10849,11 @@ theorem due_le (s : State σ μ ε ρ lim) : s.due ≤ 2*s.staged.length := by
     omega
 
 /-- At most twice the event limit, and none before the application has started. -/
-def Within (s : State σ μ ε ρ lim) : Prop :=
+def Limited (s : State σ μ ε ρ lim) : Prop :=
   s.staged.length ≤ 2*lim.eventQueue ∧ (s.runtime = none → s.staged = [])
 
 theorem iteration_within {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
-    (h : Within b.1) (ok : iteration b = .ok r) : Within r.value.1 := by
+    (h : Limited b.1) (ok : iteration b = .ok r) : Limited r.value.1 := by
   have k := iteration_staged ok
   refine ⟨?_,fun none => ?_⟩
   · rcases k.2 with sub | ⟨_,_,few⟩
@@ -10865,18 +10865,18 @@ theorem iteration_within {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ
       exact List.suffix_nil.mp sub
     · rw [none] at some; contradiction
 
-private theorem Keeps.within (k : Keeps s t) (h : Within s) : Within t := by
+private theorem Rests.within (k : Rests s t) (h : Limited s) : Limited t := by
   have sub : t.staged <:+ s.staged := k.2.map _
   refine ⟨Nat.le_trans sub.length_le h.1,fun none => ?_⟩
   rw [h.2 (k.1 none)] at sub
   exact List.suffix_nil.mp sub
 
 /-- One step of a connection. -/
-theorem step_within {i : Input μ ρ} {out : Output μ ε} (h : Within s) (ok : step s i = .ok (t,out)) :
-    Within t := by
+theorem step_within {i : Input μ ρ} {out : Output μ ε} (h : Limited s) (ok : step s i = .ok (t,out)) :
+    Limited t := by
   obtain ⟨a,got,last,loop,done⟩ := step_body ok
   rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
-  have k := loop_keeps (fun b : Batch σ μ ε ρ lim => Within b.1) (fun _ => iteration)
+  have k := loop_keeps (fun b : Batch σ μ ε ρ lim => Limited b.1) (fun _ => iteration)
     (fun _ _ _ inv call => iteration_within inv call) _ _ _ ((accepted got).within h) loop
   simp only [completeBatch,pure,Except.pure] at done
   repeat' split at done
@@ -10912,9 +10912,9 @@ theorem blank (h : Kept.Opened s) : s.staged = [] ∧ s.session = none := by
 
 /-- Every run of successful steps, from every start. -/
 theorem run_within {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s) (run : Turns s outs t) :
-    Within t := by
+    Limited t := by
   induction run with
-  | refl => rw [Within,(blank opened).1]; exact ⟨Nat.zero_le _,fun _ => rfl⟩
+  | refl => rw [Limited,(blank opened).1]; exact ⟨Nat.zero_le _,fun _ => rfl⟩
   | step _ ok ih => exact step_within ih ok
 
 end Staging
@@ -10929,18 +10929,18 @@ namespace Sending
 variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
 
 /-- What one step may collect after `n` iterations. -/
-structure Within (n : Nat) (b : Batch σ μ ε ρ lim) : Prop where
+structure Gathered (n : Nat) (b : Batch σ μ ε ρ lim) : Prop where
   bytes : b.2.1.size ≤ max lim.displayReply 40
   outputs : b.2.2.1.size ≤ n
   uploaded : b.2.2.2.1.size ≤ n
   attach : b.2.2.2.2.1.length ≤ Shm.segments ∧
     (b.2.2.2.2.1.map (·.size)).sum ≤ 4*lim.side*lim.side
 
-theorem Within.succ {n : Nat} {b : Batch σ μ ε ρ lim} (h : Within n b) : Within (n+1) b :=
+theorem Gathered.succ {n : Nat} {b : Batch σ μ ε ρ lim} (h : Gathered n b) : Gathered (n+1) b :=
   ⟨h.bytes,Nat.le_succ_of_le h.outputs,Nat.le_succ_of_le h.uploaded,h.attach⟩
 
 theorem iteration_within {n : Nat} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
-    (h : Within n b) (ok : iteration b = .ok r) : Within (n+1) r.value := by
+    (h : Gathered n b) (ok : iteration b = .ok r) : Gathered (n+1) r.value := by
   have old := h.succ
   have output (x : Windows.Output μ ε) : (b.2.2.1.push x).size ≤ n+1 := by
     rw [Array.size_push]; exact Nat.succ_le_succ h.outputs
@@ -10966,8 +10966,8 @@ theorem iteration_within {n : Nat} {b : Batch σ μ ε ρ lim} {r : ForInStep (B
          exact ⟨Nat.le_trans (MultiSession.Keeping.attach_size _ _).1 (Nat.le_max_right ..),old.outputs,
            old.uploaded,(MultiSession.Keeping.attach_size _ _).2,MultiSession.Keeping.attach_memory _ _⟩)
 
-private theorem loop_within (xs : List Nat) {n : Nat} {b c : Batch σ μ ε ρ lim} (h : Within n b)
-    (ok : forIn xs b (fun _ => iteration) = .ok c) : Within (n+xs.length) c := by
+private theorem loop_within (xs : List Nat) {n : Nat} {b c : Batch σ μ ε ρ lim} (h : Gathered n b)
+    (ok : forIn xs b (fun _ => iteration) = .ok c) : Gathered (n+xs.length) c := by
   induction xs generalizing n b with
   | nil => cases ok; exact h
   | cons x xs ih =>
