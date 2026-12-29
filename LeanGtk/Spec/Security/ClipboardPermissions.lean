@@ -170,6 +170,74 @@ def scoped_transport_ready : Prop :=
       ∃ t, s.grant = .ok (t,{}) ∧ t.awaiting = true ∧ t.transfer? = some (Scoped.identity c) ∧
         t.selectionTag = s.selectionTag)
 
+/-- PRIMARY SPEC
+C-1, C-5. What the clipboard slot, the start of a transfer and its end enforce, in every successful
+step at every point of every turn of a connection that started scoped.
+
+* **Start.** If a transfer starts, then the wire was free, the command in the slot was that of a
+  grant that was authorized at this moment, and its class is in the profile. `beginSelection` got
+  the window of the grant and the current tag, and accepted. The log has the grant under this tag.
+* **Backpressure.** While the wire is occupied nothing starts. The waiting grant is checked again.
+  Either it is still authorized, and then the slot, the wire and the tag stay as they are, or it is
+  refused, and its tag is used up.
+* **End.** A result ends the one transfer that the log has under the tag of the result, by the typed
+  ID that was stored at its start. That is so however often the slot was used before: every other
+  entry has another tag and another ID, and a result with another tag or owner makes the step fail.
+  Text arrives only for a grant that is still authorized, only as the bytes of this result, and only
+  at the field or callback of this grant. The application goes on from just that machine. After a
+  revocation it goes on from the machine of a cancelled transfer. -/
+def scoped_enforced : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (b : Batch σ μ ε ρ lim) r,
+    Live k b → iteration b = .ok r →
+    let s := b.1
+    let t := r.value.1
+    let now := s.now-s.epoch
+    ∃ log : Log, Tied k s log ∧
+      (s.awaiting = false → t.awaiting = true →
+        ∃ wire w m c receipt cap, ∃ held bound : Scoped.Session k.profile σ μ ε ρ lim,
+          s.session = some wire ∧ wire.selections.available = true ∧
+          s.runtime.bind (·.clipboard) = some (c.target.window,receipt) ∧
+          Scoped.matchesSlot c receipt = true ∧
+          s.runtime.bind (Scoped.unpack? k.profile) = some held ∧
+          held.prepare now = (bound,.selected c) ∧ bound.Authorized now c ∧
+          Capability.receipt receipt = some cap ∧ cap ∈ k.profile.policy.grants ∧
+          X11.Multi.beginSelection wire m c.target.window receipt s.selectionTag now = .ok w ∧
+          t.session = some w ∧ t.runtime = some m ∧ Scoped.Submitted k.profile m c ∧
+          t.selectionTag = s.selectionTag ∧ t.transfer? = some (Scoped.identity c) ∧
+          Tied k t (log ++ [(s.selectionTag,c)])) ∧
+      (s.awaiting = false → ∀ wire, s.session = some wire → wire.selections.available = false →
+        t.awaiting = false ∧ Tied k t log ∧ (s.granting →
+          t.selectionTag = s.selectionTag+1 ∨
+          t.selectionTag = s.selectionTag ∧ t.session = s.session ∧
+            t.runtime.bind (·.clipboard) = s.runtime.bind (·.clipboard) ∧
+            ∃ c, ∃ bound again : Scoped.Session k.profile σ μ ε ρ lim, bound.Authorized now c ∧
+              t.runtime = some bound.pack ∧ Scoped.unpack? k.profile bound.pack = some again ∧
+              again.current = some c)) ∧
+      (s.awaiting = true → s.granting →
+        ∃ wire w answer c reply, ∃ held next : Scoped.Session k.profile σ μ ε ρ lim,
+          s.session = some wire ∧ wire.takeSelection = some (answer,w) ∧
+          answer.tag = s.selectionTag ∧ answer.owner = c.target.window ∧ (answer.tag,c) ∈ log ∧
+          (∀ x ∈ log, x ≠ (answer.tag,c) →
+            x.1 ≠ answer.tag ∧ Scoped.identity x.2 ≠ Scoped.identity c) ∧
+          s.transfer? = some (Scoped.identity c) ∧
+          s.runtime.bind (Scoped.unpack? k.profile) = some held ∧
+          held.complete now (Scoped.identity c) (X11.Multi.terminal answer.result) = (next,reply) ∧
+          X11.Multi.ScopedSlot.Onward k next.pack t ∧
+          t.awaiting = false ∧ t.selectionTag = s.selectionTag+1 ∧ Tied k t log ∧
+          (¬ held.Authorized now c → reply = .refused ∧ next = held.retire (Scoped.identity c)) ∧
+          (reply = .refused → next.machine.todo = []) ∧
+          (reply = .written → next.machine.todo = [] ∧ held.Authorized now c ∧
+            answer.result = .ok .owned) ∧
+          (reply = .delivered → held.Authorized now c ∧
+            ∃ got payload : Clipboard.Payload lim, answer.result = .ok (.text got) ∧
+              payload.bytes = got.bytes ∧
+              ((∃ q, c.operation = .field q ∧
+                  next.machine.todo = [(c.target.window,.pasted q.ticket payload.text)]) ∨
+               (∃ to, k.config.recipient = some to ∧ c.target = to.target ∧
+                  c.operation = .application to.id ∧ next.machine.todo =
+                    [(c.target.window,.retry [⟨to.receive payload.text,none,none⟩])]))) ∧
+          (reply = .delivered ∨ reply = .written ∨ reply = .refused))
+
 /-! ## The restricted launch -/
 
 open X11.Multi (startProfile startRestricted Turns Before Authority.Slot Authority.Report

@@ -990,6 +990,28 @@ private def logged (fonts : Fonts) : Bool := Id.run do
     (last.sent.map (·.1)).Pairwise (· < ·) && last.state.selectionTag == last.sent.length &&
     writes.length == 2 && reads.length == 3 && writes.head? == reads.head?
 
+/-- The paste chord in the first window, which has no text field. -/
+private def Peer.chord (p : Peer) (time : UInt8) : Option Peer :=
+  let packet := fun tag => frame #[tag,8,serial p.state,0,time,0,0,0,42,0,0,0,
+    0,0,32,0,0,0,0,0,0,0,0,0,0,0,0,0,4,0,1]
+  p.step (.display (frame #[9,0,serial p.state,0,0,0,32] ++ packet 2 ++ packet 3))
+
+/-- Text for the application goes to the callback that the host registered, and only there. Without
+a recipient, or for a text field that lost the focus while its text was under way, nothing comes. -/
+private def recipients (fonts : Fonts) : Bool := Id.run do
+  let to := fun s => if s == "v" then 9 else 8
+  let own : Scoped.Config Nat := {reads := .application,recipient := some ⟨⟨a,.clipboard,0⟩,1,to⟩}
+  let some p := launch fonts still own | return false
+  let some none_ := launch fonts still | return false
+  let some got := p.chord 2 | return false
+  let some no := none_.chord 2 | return false
+  let some asked := p.focus >>= fun p => {p with hold := true}.paste 2 | return false
+  let some control := asked.release | return false
+  let some gone := asked.step (.display (frame #[10,0,serial asked.state,0,2,0,32])) | return false
+  let some late := gone.release | return false
+  return got.model == some 9 && got.conversions == 1 && got.idle && no.model == some 0 && no.conversions == 0 &&
+    control.model == some 5 && late.idle && late.model == some 0 && late.denials.map (·.1) == [b]
+
 /-- The two ways to launch. The standard one lets a text field paste, if the profile grants that,
 and refuses the read that the program asks for by itself. The explicit class-only one gives the
 program its text, as before. This fails if the standard launch takes the class-only callbacks. -/
@@ -1043,8 +1065,9 @@ def suite : Suite where
     let sv ← expect "scoped transfer ends with its window" (ScopedPeer.revokes fonts)
     let sw ← expect "scoped copies in order, checked at each first byte" (ScopedPeer.writes fonts)
     let sl ← expect "scoped transfers through one slot have their own tag and ID" (ScopedPeer.logged fonts)
+    let sc ← expect "scoped text reaches only its recipient" (ScopedPeer.recipients fonts)
     let sd ← expect "standard and class-only restricted launches" (ScopedPeer.deployed fonts)
-    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sl+sd+sr+ss+su+sv+sw
+    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sc+sl+sd+sr+ss+su+sv+sw
     let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
     let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
     let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome

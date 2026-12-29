@@ -7987,6 +7987,12 @@ theorem Tied.exact (h : Tied k s log) {x y : Nat × Candidate} (hx : x ∈ log) 
 
 open Windows.Restricted.Scoped (Reply matchesSlot recordRead recordWrite)
 
+/-- After a transfer ended, the application goes on from exactly this machine, with one budget of the
+scoped session. The last machine of an application that ends is not kept. -/
+def Onward (k : Launch σ μ ε ρ) (m : Windows.Machine σ μ ε ρ lim) (t : State σ μ ε ρ lim) : Prop :=
+  ∃ n raw, Windows.Restricted.Scoped.resumeMachine k.profile k.program m k.mode = (n,raw) ∧
+    (raw.exit = none → t.runtime = some n)
+
 /-- The answer of one step, in terms of the log. -/
 inductive Crossed (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Log) (t : State σ μ ε ρ lim) :
     Log → Prop where
@@ -8025,6 +8031,7 @@ inductive Crossed (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Lo
       (opened : unpack? k.profile rt = some held) (inSlot : held.Holds c)
       (ended : held.complete (s.now-s.epoch) (identity c) (terminal answer.result) = (next,reply))
       (reply : reply = .delivered ∨ reply = .written ∨ reply = .refused)
+      (onward : Onward k next.pack t)
       (after : t.awaiting = false ∧ t.selectionTag = s.selectionTag+1) : Crossed k s log t log
 
 private theorem commit_tag (idle : s.submitted = false) (ok : s.commit m out = .ok t) :
@@ -8044,7 +8051,7 @@ private theorem commit_tag (idle : s.submitted = false) (ok : s.commit m out = .
 private theorem settled {failed} {o : Owner} (ok : s.settle wire m o failed = .ok (t,out))
     (bindings : Bound k s) (run : ∃ rc, Stored k.profile k.program rc k.config k.mode m log.reads log.writes)
     (tags : (log.map (·.1)).Pairwise (· < ·)) (bound : ∀ x ∈ log, x.1 ≤ s.clipboardTag) :
-    Tied k t log ∧ t.awaiting = false ∧ t.selectionTag = s.selectionTag+1 := by
+    Tied k t log ∧ (t.awaiting = false ∧ t.selectionTag = s.selectionTag+1) ∧ Onward k m t := by
   simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i c
@@ -8055,10 +8062,12 @@ private theorem settled {failed} {o : Owner} (ok : s.settle wire m o failed = .o
       fun _ => rfl,fun h => nomatch h⟩
   have next := (Next.resume (q := True) (s := s.stop false) (k := k) (m := m) (log := log)
     ⟨⟨bindings,fun _ => trivial⟩,track⟩).tracks
-  refine ⟨(commit (q := True) ?_ c).tied,?_⟩
+  refine ⟨(commit (q := True) ?_ c).tied,⟨(commit_runtime rfl c).1,commit_tag rfl c⟩,?_⟩
   · exact ⟨⟨bindings,fun _ => trivial⟩,next⟩
-  · have idle := (commit_runtime rfl c).1
-    exact ⟨idle,commit_tag rfl c⟩
+  · have go := bindings.calls.2.2.2 m
+    refine ⟨(s.proceed m).1,(s.proceed m).2,go.symm,fun stays => ?_⟩
+    refine (commit_runtime rfl c).2 ?_
+    cases failed <;> exact stays
 
 /-- A step for a scoped transfer keeps the log exact and adds at most the transfer that it hands
 to the wire. -/
@@ -8132,7 +8141,7 @@ theorem crossed (h : Tied k s log) (g : Grant s t out) :
     obtain ⟨rc,run⟩ := reached runtime opened
     have run := (run.prepare (s.now-s.epoch))
     rw [prepared] at run
-    obtain ⟨tied,after⟩ := settled done h.bindings ⟨rc,run.pack⟩ track.tags fun x mem => (track.bound x mem).1
+    obtain ⟨tied,after,onward⟩ := settled done h.bindings ⟨rc,run.pack⟩ track.tags fun x mem => (track.bound x mem).1
     exact ⟨log,tied,.refused fresh session runtime after⟩
   | @lapse cfg wire rt o r t out e held bound next c profile session runtime slot opened fresh prepared passed done =>
     cases fixed profile
@@ -8142,7 +8151,7 @@ theorem crossed (h : Tied k s log) (g : Grant s t out) :
     rw [prepared] at run
     have run := (run.handoff passed).pack
     rw [(quiet fun _ => rfl).1,(quiet fun _ => rfl).2] at run
-    obtain ⟨tied,after⟩ := settled done h.bindings ⟨rc,run⟩ track.tags fun x mem => (track.bound x mem).1
+    obtain ⟨tied,after,onward⟩ := settled done h.bindings ⟨rc,run⟩ track.tags fun x mem => (track.bound x mem).1
     exact ⟨log,tied,.refused fresh session runtime after⟩
   | @reject cfg wire rt o r t out e held bound next c sent profile session runtime slot opened fresh prepared passed call done =>
     cases fixed profile
@@ -8158,7 +8167,7 @@ theorem crossed (h : Tied k s log) (g : Grant s t out) :
     have where_ : bound.machine = rt := (Session.prepared prepared).1.trans (Windows.Restricted.Scoped.pack_unpack opened).1
     rw [where_] at full
     cases Option.some.inj (slot.symm.trans full)
-    obtain ⟨tied,after⟩ := settled done h.bindings ⟨rc,run⟩ (by
+    obtain ⟨tied,after,onward⟩ := settled done h.bindings ⟨rc,run⟩ (by
       rw [List.map_append,List.pairwise_append]
       refine ⟨track.tags,by simp,fun a mem b last => ?_⟩
       obtain ⟨x,at_,rfl⟩ := List.mem_map.mp mem
@@ -8180,12 +8189,12 @@ theorem crossed (h : Tied k s log) (g : Grant s t out) :
     cases Option.some.inj (stored.symm.trans same)
     have run := (run.complete (s.now-s.epoch) (identity c) (terminal answer.result))
     rw [ended] at run
-    obtain ⟨tied,after⟩ := settled done h.bindings ⟨rc,run.pack⟩ track.tags fun x mem => (track.bound x mem).1
+    obtain ⟨tied,after,onward⟩ := settled done h.bindings ⟨rc,run.pack⟩ track.tags fun x mem => (track.bound x mem).1
     obtain ⟨_,r',full,_⟩ := id holds
     rw [(Windows.Restricted.Scoped.pack_unpack opened).1] at full
     cases Option.some.inj (slot.symm.trans full)
     refine ⟨log,tied,.answered sent session runtime took tag owner (by rw [tag]; exact entry) opened holds
-      ended ?_ after⟩
+      ended ?_ onward after⟩
     cases reply <;> simp at known ⊢
 
 /-- A good grant goes to a free wire in this very step, with its command. -/
@@ -8673,6 +8682,9 @@ theorem Tied.current (h : Tied k s log) (waiting : s.awaiting = true)
     ∃ c, s.transfer? = some (identity c) ∧ (s.selectionTag,c) ∈ log ∧
       Windows.Restricted.Scoped.Submitted k.profile rt c :=
   (h.tracks rt runtime).busy waiting
+
+/-- The profile that the backend checks is that of the launch. -/
+theorem Bound.profile (h : Bound k s) : s.profile? = some k.profile := h.calls.2.1
 
 /-- A result in the slot always finds its grant: with the ID that was stored at submission, it is
 neither stale nor early. So a late result cannot be taken for a newer transfer. -/

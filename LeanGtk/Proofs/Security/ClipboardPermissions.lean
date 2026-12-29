@@ -169,6 +169,87 @@ theorem scoped_transport_ready : Spec.scoped_transport_ready := by
   exact ⟨(Windows.Restricted.Scoped.Session.handoff_ready allowed first).1,fun free accepts =>
     X11.Multi.ScopedSlot.sends tied session runtime fresh opened prepared allowed first free accepts⟩
 
+-- Only a text result is received text, and only a confirmed claim is a written one.
+private theorem terminal_kind (x : Result (X11.SelectionWire.Value lim)) :
+    (∀ bytes, X11.Multi.terminal x = .received bytes → ∃ got : Clipboard.Payload lim,
+      x = .ok (.text got) ∧ bytes = got.bytes) ∧
+    (X11.Multi.terminal x = .written → x = .ok .owned) := by
+  unfold X11.Multi.terminal
+  split
+  · exact ⟨fun _ eq => ⟨_,rfl,by cases eq; rfl⟩,fun eq => nomatch eq⟩
+  · exact ⟨(fun _ eq => nomatch eq),fun _ => rfl⟩
+  all_goals exact ⟨(fun _ eq => nomatch eq),fun eq => nomatch eq⟩
+
+theorem scoped_enforced : Spec.scoped_enforced := by
+  intro σ μ ε ρ lim k b r live ok s t now
+  obtain ⟨⟨log,tied⟩,_⟩ := live.tied
+  obtain ⟨log',after,moved⟩ := X11.Multi.ScopedSlot.iterated tied ok
+  refine ⟨log,tied,fun idle waiting => ?_,fun idle wire session full => ?_,fun waiting kind => ?_⟩
+  · rcases moved with ⟨_,_,still⟩ | moved
+    · rw [show b.1.awaiting = true from still waiting] at idle; contradiction
+    cases moved with
+    | @handed wire rt receipt c held bound fresh session runtime slot fits opened prepared allowed free sent =>
+      rcases sent with ⟨_,tag,id,m,w,now_,wired,sub,call⟩ | ⟨no,_⟩
+      · obtain ⟨⟨cap,found,grant⟩,begun⟩ := X11.Multi.submit_checked tied.bindings.profile call
+        exact ⟨wire,w,m,c,receipt,cap,held,bound,session,free,by simp [s,runtime,slot],fits,
+          by simp [s,runtime,opened],prepared,allowed,found,grant,begun,wired,now_,sub,tag,id,after⟩
+      · rw [show r.value.1.awaiting = true from waiting] at no; contradiction
+    | stalled _ _ _ _ _ _ _ kept => rw [show r.value.1.awaiting = true from waiting] at kept; exact nomatch kept.1
+    | refused _ _ _ ended => rw [show r.value.1.awaiting = true from waiting] at ended; exact nomatch ended.1
+    | answered _ _ _ _ _ _ _ _ _ _ _ _ ended =>
+      rw [show r.value.1.awaiting = true from waiting] at ended; exact nomatch ended.1
+  · rcases moved with ⟨not,rfl,still⟩ | moved
+    · refine ⟨?_,after,fun kind => absurd kind not⟩
+      cases there : t.awaiting with
+      | false => rfl
+      | true => rw [show b.1.awaiting = true from still there] at idle; contradiction
+    cases moved with
+    | handed _ same _ _ _ _ _ _ free =>
+      cases Option.some.inj (session.symm.trans same)
+      rw [full] at free; contradiction
+    | @stalled wire rt c held bound fresh same runtime opened prepared allowed _ kept waits =>
+      obtain ⟨again,found,current⟩ := waits
+      refine ⟨kept.1,after,fun _ => .inr ⟨kept.2.1,kept.2.2.1,?_,c,bound,again,allowed,
+        kept.2.2.2.1,found,current⟩⟩
+      simp only [t,s,kept.2.2.2.1,runtime,Option.bind_some]
+      exact kept.2.2.2.2
+    | refused _ _ _ ended => exact ⟨ended.1,after,fun _ => .inl ended.2⟩
+    | answered waiting => rw [show b.1.awaiting = false from idle] at waiting; contradiction
+  · rcases moved with ⟨not,_⟩ | moved
+    · exact absurd kind not
+    cases moved with
+    | handed fresh => rw [show b.1.awaiting = true from waiting] at fresh; contradiction
+    | stalled fresh => rw [show b.1.awaiting = true from waiting] at fresh; contradiction
+    | refused fresh => rw [show b.1.awaiting = true from waiting] at fresh; contradiction
+    | @answered wire rt answer w c reply held next _ session runtime took tag owner entry opened
+        inSlot ended known onward done =>
+      obtain ⟨c',same,entry',_⟩ := tied.current waiting runtime
+      have eq : c' = c := congrArg Prod.snd ((tied.exact entry' entry).1 tag.symm)
+      subst eq
+      obtain ⟨rc,held',found,run⟩ := (tied.tracks rt runtime).run
+      cases Option.some.inj (opened.symm.trans found)
+      obtain ⟨_,busy,_,mine,delivered,written⟩ := scoped_reply _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ run ended
+      have quiet : held.machine.busy = false := by
+        cases there : held.machine.busy with
+        | false => rfl
+        | true => rcases known with h | h | h <;> rw [(busy there).1] at h <;> contradiction
+      obtain ⟨_,_,_,_,empty,lapsed⟩ := mine quiet c' inSlot.1 rfl
+      refine ⟨wire,w,answer,c',reply,held,next,session,took,tag,owner,entry,?_,same,
+        by simp [s,runtime,opened],ended,onward,done.1,done.2,after,lapsed,?_,?_,?_,known⟩
+      · intro x mem other
+        exact ⟨fun eq => other ((tied.exact mem entry).1 eq),fun eq => other ((tied.exact mem entry).2 eq)⟩
+      · intro no
+        exact empty.resolve_left (by rw [no]; exact fun h => nomatch h)
+      · intro yes
+        obtain ⟨d,_,_,_,now_,_,allowed,_,kind,_,todo⟩ := written yes
+        cases Option.some.inj (inSlot.1.symm.trans now_)
+        exact ⟨todo,allowed,(terminal_kind _).2 kind⟩
+      · intro yes
+        obtain ⟨d,payload,_,now_,_,allowed,_,kind,target⟩ := delivered yes
+        cases Option.some.inj (inSlot.1.symm.trans now_)
+        obtain ⟨got,result,bytes⟩ := (terminal_kind _).1 _ kind
+        exact ⟨allowed,got,payload,result,bytes,target⟩
+
 theorem scoped_launch : Spec.scoped_launch := by
   intro σ μ ε ρ lim k cfg name data now
   refine ⟨rfl,fun s out ok => ⟨X11.Multi.startScoped_reports ok,?_⟩⟩
