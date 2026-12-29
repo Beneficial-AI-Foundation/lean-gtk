@@ -81,7 +81,7 @@ Code under `LeanGtk/<Layer>/` imports neither `Spec` nor `Proofs`.
 |---|---|
 | `python3 -I scripts/make_specs_csv.py` | Regenerates `specs.csv` from the `PRIMARY SPEC` docstrings (`--stdout` prints it, `--check` fails if the file is stale, `--list` prints the PRIMARY spec names). |
 | `lake env lean --run scripts/specgraph.lean` | After `lake build`: imports every module under `LeanGtk/Spec` and `LeanGtk/Proofs` and checks rules 1–4 from the elaborated environment. Prints `PRIMARY`/`SECONDARY <spec>` lines; errors go to stderr. |
-| `scripts/check-specs.sh` | The guard: `make_specs_csv.py --check`, then (if there are Spec or Proofs modules) `lake build --no-build` to refuse stale `.olean`s, then `specgraph.lean`, then compares the PRIMARY specs found by the source scan with those in the environment. Never builds. Passes on a tree with no specs. |
+| `scripts/check-specs.sh` | The guard: `make_specs_csv.py --check`, then (if there are Spec or Proofs modules) `lake build --no-build` to refuse stale `.olean`s, then `specgraph.lean`, then compares the PRIMARY specs found by the source scan with those in the environment, then checks that `SPEC/Challenge` compiles and restates PRIMARY specs. Never builds. Passes on a tree with no specs. |
 
 `specs.csv` columns: Folder (category), Topic (group), Specification description (the
 docstring after `PRIMARY SPEC`, whitespace collapsed), Lean name (the proof,
@@ -89,6 +89,25 @@ docstring after `PRIMARY SPEC`, whitespace collapsed), Lean name (the proof,
 in the order above, groups alphabetically, specs in file order. With no specs the file is the
 header line alone. It is generated, never edited by hand; in a wave the orchestrator
 regenerates it (CLAUDE.md, shared registries).
+
+## The claims for VeriLib
+
+VeriLib certifies the theorems in `SPEC/Challenge.lean` and the files that it imports,
+`SPEC/Challenge/<Category>/<Topic>.lean`. Each is one PRIMARY spec:
+
+```lean
+/-- What a user is promised, in plain words, with its conditions and what is not covered. -/
+theorem render_eq_denote : LeanGtk.Spec.render_eq_denote := sorry
+```
+
+It stands in `namespace LeanGtk.Proofs`, so that it has the name of the proved theorem. VeriLib checks
+that both have the same statement and that the proof is complete. `:= sorry` only marks where the proof
+goes. These files are in no Lake library, so no `sorry` reaches the toolkit or a program.
+
+The text above a claim is shown with the certificate. It is written by hand for people who do not know
+the project, so it differs from `specs.csv`. When a spec with a claim changes, read its claim again: the
+guard compares the names and not the words. VeriLib allows only letters, digits and `_` in these file
+names, so the category *Privacy & Security* is the folder `Privacy_and_Security`.
 
 ## Workflow for a task
 
