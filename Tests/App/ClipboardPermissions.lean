@@ -382,7 +382,12 @@ private def scopedApp (font : Face lim) : Bool := Id.run do
   let .ok (next,_) := Scoped.step program s gesture | return false
   let some (o,⟨.announce "",.clipboardRead _⟩) := next.machine.clipboard | return false
   let some c := next.reserved | return false
-  return missing.machine.clipboard.isNone && missing.reserved.isNone && o == address.window &&
+  let (prepared,.selected guest) := next.prepare 0 | return false
+  let (same,.ignored) := prepared.handoff 0 {guest with operation := .application 42} (.start true)
+    | return false
+  let (active,.submit sent) := same.handoff 0 c (.start true) | return false
+  return decide (sent = c ∧ active.current = some c) && active.position c == some 1 &&
+    missing.machine.clipboard.isNone && missing.reserved.isNone && o == address.window &&
     decide (c.target = address) && decide (c.operation = .application 41)
 
 private def scopedBlocked (font : Face lim) : Bool := Id.run do
@@ -406,6 +411,70 @@ private def scopedBlocked (font : Face lim) : Bool := Id.run do
     quiet.records.isEmpty && expired.reserved.isNone && w.host.route.pasting.isNone &&
     refused.refusals == [reason .fieldPaste]
 
+
+private def scopedWrites (font : Face lim) : Bool := Id.run do
+  let .ok profile := grants | return false
+  let (_,some token) := Activation.State.initial.observe ⟨.key tab,false⟩ | return false
+  let p := {program with update := fun _ m =>
+    (m,[.clipboardWrite token "a",.clipboardWrite token "b",.announce "tail"])}
+  let .ok (s,_) := Scoped.start profile p (config font) fields | return false
+  let .ok (focused,_) := Scoped.step p s focus | return false
+  let .ok (writing,_) := Scoped.step p focused (.service address.window "go") | return false
+  let .ok (waiting,_) := Scoped.step p writing gesture | return false
+  let some read := waiting.reserved | return false
+  let (expired,.refused) := waiting.prepare (lim.activationWindow+1) | return false
+  let [(_,.clipboardWrite _ "b"),(_,.announce "tail")] := expired.machine.waiting | return false
+  let (first,.selected copy) := waiting.prepare 0 | return false
+  let (stalled,.stalled) := first.handoff 0 copy (.start false) | return false
+  let substitute := {copy with operation := .write token (Utf8.encode "b")}
+  let (same,.ignored) := stalled.handoff 0 substitute (.start true) | return false
+  let (same,.ignored) := same.handoff 0 read (.start true) | return false
+  let (kept,.selected retry) := (same.retire (Scoped.identity read)).prepare 1 | return false
+  let (active,.submit sent) := kept.handoff 1 retry (.start true) | return false
+  let (active,.ignored) := active.handoff 1 retry (.start true) | return false
+  let (active,.continue _ 1) := active.handoff 1 retry (.resume 1) | return false
+  let (active,.ignored) := active.handoff 1 retry (.resume 1) | return false
+  let free := active.retire (Scoped.identity sent)
+  let [(_,.clipboardWrite _ "b"),(_,.announce "tail")] := free.machine.waiting | return false
+  let (another,later) := Scoped.resume p free
+  let #[(_,⟨.announce "tail",.announce "tail"⟩)] := later.records | return false
+  let (second,.selected b) := another.prepare 2 | return false
+  let next := second.retire (Scoped.identity sent)
+  let (active,.submit nextCopy) := next.handoff 2 b (.start true) | return false
+  let (reading,_) := Scoped.resume p (active.retire (Scoped.identity b))
+  let (reader,.selected q) := reading.prepare 3 | return false
+  let (powered,.submit paste) := (reader.retire (Scoped.identity sent)).handoff 3 q (.start true)
+    | return false
+  let empty := powered.retire (Scoped.identity paste)
+  let some w := empty.machine.state.windows[address.window]? | return false
+  return expired.machine.clipboard.isNone && decide (expired.reserved = some read) &&
+    decide (retry = copy ∧ sent = copy ∧ copy.operation = .write token (Utf8.encode "a")) &&
+    decide (copy.serial = read.serial ∧ Scoped.identity copy ≠ Scoped.identity read) &&
+    active.position b == some 1 && decide (nextCopy.operation = .write token (Utf8.encode "b")) &&
+    decide (b.serial > copy.serial ∧ q = read ∧ paste = read) && another.machine.waiting.isEmpty &&
+    empty.machine.clipboard.isNone && empty.reserved.isNone && w.host.route.pasting.isNone
+
+private def scopedExpiry (font : Face lim) : Bool := Id.run do
+  let .ok profile := grants | return false
+  let .ok (s,_) := Scoped.start profile program (config font) fields | return false
+  let .ok (focused,_) := Scoped.step program s focus | return false
+  let .ok (ready,_) := Scoped.step program focused gesture | return false
+  let (bound,.selected c) := ready.prepare 0 | return false
+  let (wait,.stalled) := bound.handoff lim.activationWindow c (.start false) | return false
+  let forged := {c with target.window.birth := c.target.window.birth+1}
+  let (same,.ignored) := wait.handoff lim.activationWindow forged (.start true) | return false
+  let (active,.submit sent) := same.handoff lim.activationWindow c (.start true) | return false
+  let (dead,.retired) := active.handoff (lim.activationWindow+1) c (.resume 1) | return false
+  let (late,.retired) := same.handoff (lim.activationWindow+1) c (.start true) | return false
+  let .ok (clock,_) := Scoped.step program late (.clock (lim.activationWindow+1)) | return false
+  let .ok (again,_) := Scoped.step program clock gesture | return false
+  let (again,.selected fresh) := again.prepare (lim.activationWindow+1) | return false
+  let kept := again.retire (Scoped.identity c)
+  let (renewed,.submit replay) := kept.handoff (lim.activationWindow+1) fresh (.start true) | return false
+  return decide (sent = c ∧ fresh.serial > c.serial ∧ fresh = replay) &&
+    active.position c == some 1 && dead.position c == none && dead.machine.clipboard.isNone &&
+    late.machine.clipboard.isNone && late.reserved.isNone && renewed.position fresh == some 1
+
 /-- Binding, handoff, continuations and cleanup in the host protocol. -/
 def suite : Suite where
   name := "app.clipboardPermissions"
@@ -428,6 +497,8 @@ def suite : Suite where
     let m ← expect "window denied bare and direct reads, competing field" (scopedFields font)
     let n ← expect "window app registration required" (scopedApp font)
     let o ← expect "window deferred read expires behind ordered writes" (scopedBlocked font)
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o
+    let p ← expect "ordered writes, deferred field and disjoint IDs" (scopedWrites font)
+    let q ← expect "window stall, stale identity, expiry and renewal" (scopedExpiry font)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q
 
 end Tests.App.ClipboardPermissions
