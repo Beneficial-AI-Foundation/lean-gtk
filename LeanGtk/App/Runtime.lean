@@ -1928,5 +1928,215 @@ theorem step_stream (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
     input.state.route.stream from valid.state]
   rfl
 
+/-! ## The presented tree between two publications (Plan.md §4.6 H-1, §4.7 V-5)
+
+Only a published view installs a tree and only the end of the window removes it. Input, messages,
+scrolling, animation, a staged change of the scale and a view that could not be made keep the tree
+and the session of the last publication, whatever the stored model and geometry are by then. -/
+
+/-- One portion of input keeps the presented tree and its registered lifetimes. Only an event of the
+display can be a sample for the monitor of protected actions. -/
+theorem receiveInput_shows (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) :
+    Route.Shows (receiveInput p s e).state.route s.host.route ∧
+      ((∀ raw, e ≠ .native raw) → (receiveInput p s e).state.route.gate = s.host.route.gate) := by
+  have h := Host.input_shows {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host
+    s.dispatchHost (s.heed e)
+  refine ⟨h.1.trans (Route.State.arm_shows ..).1,fun other => h.2 ?_⟩
+  intro raw eq
+  cases e with
+  | scale value =>
+    simp only [State.heed] at eq
+    repeat' split at eq
+    all_goals cases eq
+  | native raw => exact other raw rfl
+  | _ => cases eq
+
+/-- Messages, commands, local edits, scroll motion, animation and a staged scale leave the whole
+routing state as the input left it. -/
+theorem update_route (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    (update mode p s incoming cs e drive).state.host.route = incoming.state.route := rfl
+
+/-- A publisher that is asked now ends this window instead of drawing it. -/
+def State.ending (s : State σ μ lim) : Bool :=
+  s.host.queue.items.isEmpty && (s.closed || s.closing)
+
+/-- What a call of the publisher without a published view did to the presented tree: it ended the
+window, or it kept the tree, its lifetimes and the monitor of protected actions. -/
+def Unpublished (ended : Bool) (s post : State σ μ lim) : Prop :=
+  if ended then
+    post.host.route.root = none ∧
+      post.host.route.session = (Lifecycle.step s.host.route.session none).1
+  else Route.Shows post.host.route s.host.route ∧ post.host.route.gate = s.host.route.gate
+
+/-- The end of a window removes its tree and closes every lifetime. -/
+theorem shutdown_shows (s : State σ μ lim) : Unpublished true s (shutdown s).state :=
+  Host.close_route ..
+
+/-- Giving up a staged view keeps the presented tree, also when the old geometry comes back. -/
+theorem keepView_shows (s : State σ μ lim) : Unpublished false s s.keepView.state :=
+  ⟨.refl _,rfl⟩
+
+private theorem focus_shows (s : State σ μ lim) : Unpublished false s (applyFocus s).1 := by
+  unfold applyFocus
+  split
+  · exact ⟨.refl _,rfl⟩
+  · exact Route.requestFocus_shows ..
+
+private theorem failed_shows (s : State σ μ lim) (e : Error) :
+    Unpublished false s (failedFrame s e).state := ⟨⟨rfl,rfl⟩,rfl⟩
+
+/-- Without a published view the tree stays or the window has ended. This covers waiting messages, a
+view that could not be made, a change of the focus alone and the end of the window. -/
+theorem publish_kept (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = false) :
+    Unpublished (incoming.retry.isEmpty && w.state.ending) w.state (publish mode p incoming w).state := by
+  revert h
+  simp only [publish]
+  split
+  · rename_i waits
+    intro _
+    have open' : (incoming.retry.isEmpty && w.state.ending) = false := by
+      simp only [State.ending]
+      cases a : incoming.retry.isEmpty <;> cases b : w.state.host.queue.items.isEmpty <;>
+        simp [a,b] at waits ⊢
+    rw [open']
+    exact ⟨.refl _,rfl⟩
+  rename_i settled
+  have settled : incoming.retry.isEmpty = true ∧ w.state.host.queue.items.isEmpty = true := by
+    simpa using settled
+  split
+  · rename_i ends
+    intro _
+    have over : (incoming.retry.isEmpty && w.state.ending) = true := by
+      simp only [State.ending,settled.1,settled.2,ends,Bool.and_self]
+    rw [over]
+    exact shutdown_shows _
+  rename_i open'
+  have stays : (incoming.retry.isEmpty && w.state.ending) = false := by
+    simp only [State.ending,settled.1,settled.2,Bool.true_and]
+    simpa using open'
+  rw [stays]
+  split
+  · split
+    · exact fun _ => failed_shows _ _
+    · exact nofun
+  · exact fun _ => focus_shows _
+
+/-- The trusted bar of a window in full screen. -/
+def State.chrome (s : State σ μ lim) : WindowChrome :=
+  {size := ⟨s.cfg.context.constraints.minW,s.cfg.context.constraints.minH⟩
+   identity := s.cfg.applicationName}
+
+/-- The state from which a declared window is drawn. In full screen the content gets the room below
+the bar, so its layout has other constraints than the stored ones. -/
+def State.framed (s : State Unit μ lim) (w : WindowSpec μ) : State Unit μ lim :=
+  if w.options.fullScreen then
+    {s with
+      cfg.context.constraints := .tight ⟨s.chrome.body.width,s.chrome.body.height⟩
+      cfg.context.origin := ⟨0,s.chrome.body.y0⟩
+      cfg.context.clip := some (bodyClip s.chrome s.cfg.context.clip)}
+  else s
+
+/-- The tree for input of a drawn window. In full screen the bar takes no input for the content. -/
+def State.bounded (s : State Unit μ lim) (w : WindowSpec μ) (root : LaidOut μ lim) : LaidOut μ lim :=
+  if w.options.fullScreen then guardRoot s.chrome root else root
+
+/-- A published window presents exactly the tree that was made from its declaration and the state
+handed to the publisher, and its session advances by this one tree. `publishWindow_frame` speaks of
+some drawn state. This names it. -/
+theorem publishWindow_installed (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = true) :
+    s.ending = false ∧ ∃ (f : Snapshot.Frame Unit μ Empty lim) (a : Prepared Unit μ Empty lim),
+      Snapshot.buildWith mode.prepare (s.framed w).cfg.context (windowProgram w subs) s.tree
+        ⟨s.model,[]⟩ = .ok f ∧
+      (s.framed w).prepare f = .ok a ∧
+      let root := s.bounded w (a.frame (s.framed w)).layout.root
+      (publishWindow mode s w subs).state.host.route.root = some root ∧
+      (publishWindow mode s w subs).state.host.route.session =
+        (Lifecycle.step s.host.route.session (some root.source)).1 := by
+  unfold publishWindow at h ⊢
+  dsimp only at h ⊢
+  split
+  · rename_i full
+    rw [ite_eq_left full] at h
+    simp only [Bool.and_eq_true,Bool.not_eq_true'] at full
+    refine ⟨by simp [State.ending,full.1.1.2,full.1.2],?_⟩
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      rename_i f built
+      split at ok <;> try contradiction
+      rename_i a prepared
+      repeat' split at ok
+      all_goals try contradiction
+      rename_i accepted
+      cases ok
+      have info := Presentation.present_ok _ _ _ _ accepted
+      simp only [State.framed,State.bounded,full.1.1.1.1,↓reduceIte]
+      refine ⟨f,a,built,prepared,?_⟩
+      simp only [installFrame,focus_root,(focus_registration _).2,Host.present_root,
+        (Host.present_registration _ _ _ _).2,(Host.rescale_preserves _ _ _ _).2.1,info.1]
+      exact ⟨rfl,rfl⟩
+    · rename_i bad
+      rw [bad] at h
+      contradiction
+  · rename_i plain
+    rw [ite_eq_right plain] at h
+    obtain ⟨settled,f,a,built,prepared,_,_,root,_,session,_⟩ := publish_snapshot _ _ _ _ h
+    have ordinary : w.options.fullScreen = false ∧ s.ending = false := by
+      revert h
+      simp only [publish]
+      split
+      · exact nofun
+      split
+      · exact nofun
+      rename_i open'
+      split
+      · rename_i draw
+        intro _
+        simp only [List.isEmpty_nil,Bool.true_and] at settled
+        simp only [Bool.not_eq_true,Bool.or_eq_false_iff] at open'
+        constructor
+        · cases full : w.options.fullScreen with
+          | false => rfl
+          | true =>
+            exfalso
+            apply plain
+            simp only [full,settled,open'.1,open'.2,Bool.not_false,Bool.and_self,Bool.true_and]
+            exact draw
+        · simp [State.ending,open'.1,open'.2]
+      · exact nofun
+    refine ⟨ordinary.2,f,a,?_⟩
+    simp only [State.framed,State.bounded,ordinary.1,Bool.false_eq_true,↓reduceIte]
+    exact ⟨built,prepared,root,session⟩
+
+/-- `publish_kept` for a slot of a window set, in full screen too. -/
+theorem publishWindow_kept (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = false) :
+    Unpublished s.ending s (publishWindow mode s w subs).state := by
+  unfold publishWindow at h ⊢
+  dsimp only at h ⊢
+  split
+  · rename_i full
+    rw [ite_eq_left full] at h
+    simp only [Bool.and_eq_true,Bool.not_eq_true'] at full
+    rw [show s.ending = false by simp [State.ending,full.1.1.2,full.1.2]]
+    split
+    · rename_i post ok
+      rw [ok] at h
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      contradiction
+    · exact failed_shows _ _
+  · rename_i plain
+    rw [ite_eq_right plain] at h
+    have kept := publish_kept _ _ _ _ h
+    simpa only [List.isEmpty_nil,Bool.true_and] using kept
+
 end Runtime
 end LeanGtk

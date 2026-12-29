@@ -4635,6 +4635,93 @@ theorem resume_serialization (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ 
     repeat' split
     all_goals rfl
 
+
+/-! ## What a turn does to a presented tree (Plan.md §4.6 H-1, §4.7 V-5) -/
+
+/-- A window that was never drawn: no tree, no registered lifetime and no sample of a protected view. -/
+def Blank (w : WindowState μ lim) : Prop :=
+  w.host.route.root = none ∧ w.host.route.session = Lifecycle.empty ∧ w.host.route.gate = {}
+
+/-- Every window of a successful launch is blank before the first budget. -/
+theorem seed_blank {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) (o : Owner) (w : WindowState μ lim)
+    (hit : m.state.windows[o]? = some w) : Blank w := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i windows success
+  cases ok
+  exact openAll_fresh _ _ _ _ success Blank (fun _ => ⟨rfl,rfl,rfl⟩) (by simp) o w hit
+
+/-- A selected window is the stored one, or a blank one at an address that had none. -/
+theorem selection_blank (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    ∀ x ∈ (selection p m).2.2.1.toList, m.state.windows[x.1.owner]? = some x.2 ∨
+      (m.state.windows[x.1.owner]? = none ∧ Blank x.2) :=
+  decide_all p m
+    (fun o w => m.state.windows[o]? = some w ∨ (m.state.windows[o]? = none ∧ Blank w))
+    (fun _ _ miss => .inr ⟨miss,rfl,rfl,rfl⟩) (fun _ _ hit => .inl hit)
+
+/-- The state that a slot hands to the publisher, after a change of the model asks for a new view. -/
+def offeredWindow (changed : Bool) (w : WindowState μ lim) : WindowState μ lim :=
+  {w with dirty := changed || w.dirty}
+
+/-- Whether a slot asks the publisher at all: its declaration is valid and there is a reason to draw. -/
+def asks (failed changed : Bool) (w : WindowState μ lim) : Bool :=
+  !failed && (changed || w.dirty || w.cfg.target.force || w.focus.isSome)
+
+/-- Whether a slot ends its window instead of drawing it. -/
+def endsWindow (failed changed : Bool) (w : WindowState μ lim) : Bool :=
+  asks failed changed w && w.ending
+
+/-- A slot with a published view is one real call of the publisher. -/
+theorem paint_published (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim)
+    (pub : (paint mode failed changed native x).published = true) :
+    paint mode failed changed native x =
+      Runtime.publishWindow mode (offeredWindow changed x.2) x.1.window (native x.1.window.key) := by
+  unfold paint repaint at *
+  split at pub
+  · contradiction
+  rename_i good
+  rw [ite_eq_right good]
+  split at pub
+  · rename_i draw
+    rw [ite_eq_left draw]
+    rfl
+  · contradiction
+
+/-- A slot without a published view keeps its tree or ends its window. This covers a declaration that
+failed, a view that could not be made, a window with nothing to draw and a change of the focus. -/
+theorem paint_kept (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim)
+    (quiet : (paint mode failed changed native x).published = false) :
+    Runtime.Unpublished (endsWindow failed changed x.2) x.2 (paint mode failed changed native x).state := by
+  unfold paint repaint endsWindow asks at *
+  split
+  · rename_i bad
+    simp only [bad,Bool.not_true,Bool.false_and]
+    exact ⟨.refl _,rfl⟩
+  rename_i good
+  rw [ite_eq_right good] at quiet
+  split
+  · rename_i draw
+    rw [ite_eq_left draw] at quiet
+    simp only [Bool.not_eq_true] at good
+    rw [good,draw]
+    exact Runtime.publishWindow_kept mode _ _ _ quiet
+  · rename_i idle
+    simp only [Bool.not_eq_true] at good idle
+    rw [good,idle]
+    exact ⟨.refl _,rfl⟩
+
+/-- A departure waits only for its callbacks. Its tree and lifetimes are gone. -/
+theorem departure_shows (old : Std.HashMap Owner (WindowState μ lim)) (o : Owner)
+    (next : WindowState μ lim) (hit : departure? old o = some next) :
+    ∃ w, old[o]? = some w ∧ Runtime.Unpublished true w next := by
+  obtain ⟨w,stored,rfl,_⟩ := departure_ledger old o next hit
+  exact ⟨w,stored,Runtime.shutdown_shows w⟩
+
 end History
 
 namespace Restricted.Scoped

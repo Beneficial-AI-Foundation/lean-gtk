@@ -1,0 +1,149 @@
+import LeanGtk.App.EmbedHistory
+import LeanGtk.App.Publication
+import LeanGtk.Backend.HeadlessHistory
+import LeanGtk.Backend.X11.History
+import LeanGtk.Backend.X11.SingleHistory
+
+/-! # Input against the last published view (Plan.md §4.6 H-1, §4.7 V-5, V-10, review/PLAN.md §6)
+
+`Presented.Screen` is what a window lifetime shows after a list of real entries. It is replayed from
+the published views and from the ends, and never read from the router. So these statements compare
+two independent things. A lifetime can have no view: before the first one, if the first one failed,
+and after its end. -/
+
+namespace LeanGtk.Spec
+open Presented
+
+/-- PRIMARY SPEC
+H-1, V-5, V-10. In every initialized run of a set of windows, ordinary or restricted, each stored
+window routes input against the last view that was published in its lifetime: the same tree with its
+layout, and the lifetimes registered with it. If there was none, or if the window has ended, then the
+router has no tree. A failed view, a refused declaration, a rejected call, a retry and every change of
+the host between two inputs are entries of such a run. -/
+def route_last_publication : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ o w, m.state.windows[o]? = some w →
+      ∃ screen, Windows.History.Last profile mode p cfg serialize o entries screen ∧
+        w.host.route.root = screen.last?.map (·.root) ∧ w.host.route.session = screen.session
+
+/-- PRIMARY SPEC
+H-1, V-5, V-10. The same for one window: in every run of its runtime, and so for an embedded session,
+the headless hosts and both X11 hosts after any calls. In the X11 host of several windows the machine
+is the installed one, also after shutdown. -/
+def route_last_publication_hosts : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ),
+    let single (mode : Runtime.Mode μ) (cfg : Runtime.Config μ lim) (model : σ)
+        (initial : List (Cmd μ ε)) (s : Runtime.State σ μ lim) : Prop :=
+      ∃ out entries screen, Runtime.History.Run p cfg mode model initial s out entries ∧
+        Runtime.History.Last mode p entries screen ∧ screen.Holds s.host.route
+    let several profile serialize cfg (m : Windows.Machine σ μ ε ρ lim) : Prop :=
+      ∃ entries, Windows.History.Run profile p cfg mode serialize m entries ∧
+        ∀ o w, m.state.windows[o]? = some w → ∃ screen,
+          Windows.History.Last profile mode p cfg serialize o entries screen ∧
+            screen.Holds w.host.route
+    (∀ model initial s out entries, Runtime.History.Run p cfg mode model initial s out entries →
+      ∃ screen, Runtime.History.Last mode p entries screen ∧ screen.Holds s.host.route) ∧
+    (∀ model initial s log, Embed.Calls p cfg model initial s log →
+      single .ordinary cfg model initial s.state) ∧
+    (∀ m, Headless.Calls p cfg mode (.ok m) → single mode cfg p.init.1 p.init.2 m.state) ∧
+    (∀ script r, Headless.Multi.replay p cfg script mode = .ok r → several none false cfg r.machine) ∧
+    (∀ (config : X11.Backend.Config μ lim) (s : X11.Backend.State σ μ ε ρ lim) reports rt,
+      X11.Backend.Calls p config mode s reports → s.runtime = some rt →
+      ∃ cfg, single mode cfg p.init.1 p.init.2 rt) ∧
+    (∀ profile negotiated m entries,
+      X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries →
+      ∃ cfg, negotiated = some cfg ∧ several profile true cfg m)
+
+/-- PRIMARY SPEC
+V-5, V-10. The replayed screen is a function of the entries. A view on it was published by exactly
+one place in the run, and no later entry published another one or ended the window. The view was
+built from the declaration, model and geometry that the publisher got there. Its scale is that of the
+state it was drawn from, and in full screen its constraints are the room below the bar. A scale that
+is staged later, or a resize whose view failed, does not change them. -/
+def last_publication_witness : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool) o
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) (screen : Screen μ lim),
+    Windows.History.Last profile mode p cfg serialize o entries screen →
+    (∀ other, Windows.History.Last profile mode p cfg serialize o entries other → other = screen) ∧
+    ∀ v, screen.last? = some v → ∃ pre e post before machine,
+      entries = pre ++ e :: post ∧
+      Windows.History.Last profile mode p cfg serialize o pre before ∧
+      v.session = (Lifecycle.step before.session (some v.root.source)).1 ∧
+      (∀ d ∈ post, Windows.History.Did profile mode p cfg serialize o d .kept) ∧
+      (e.source? p cfg serialize).bind (Windows.History.offered? profile mode p) = some machine ∧
+      ∃ x, Windows.History.slot? p machine o = some x ∧
+        let s := Windows.History.offeredWindow (Windows.History.remodelled p machine) x.2
+        Runtime.DrawsWindow mode s x.1.window
+          (Windows.History.heard p machine x.1.window.key) v.toPicture ∧
+        v.scale = s.cfg.context.scale ∧
+        v.constraints = if x.1.window.options.fullScreen then
+          .tight ⟨s.chrome.body.width,s.chrome.body.height⟩ else s.cfg.context.constraints
+
+/-- PRIMARY SPEC
+H-1, V-5. What cannot change the presentation. An input keeps the tree and the registered lifetimes,
+whether it scrolls, types, advances an animation, stages a scale, writes local state or is refused.
+Only an event of the display can change the monitor of protected actions there. A publisher without a
+new view keeps all three, unless it ends the window, and then no tree is left. That covers a view
+that failed, a waiting retry and an idle turn. The same holds for each address of a set of windows. -/
+def presentation_steps : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ),
+    (∀ (s : Runtime.State σ μ lim) (i : HostInput μ ρ) (cs : List (Cmd μ ε)),
+      let w := Runtime.update mode p s (Runtime.receiveInput p s i) cs i
+      Route.Shows w.state.host.route s.host.route ∧
+        ((∀ raw, i ≠ .native raw) → w.state.host.route.gate = s.host.route.gate)) ∧
+    (∀ (incoming : Host.Output μ lim) (w : Runtime.Work σ μ ε lim),
+      let post := Runtime.publish mode p incoming w
+      post.published = false →
+        Runtime.Unpublished (incoming.retry.isEmpty && w.state.ending) w.state post.state) ∧
+    (∀ (s : Runtime.State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ)),
+      let post := Runtime.publishWindow mode s w subs
+      post.published = false → Runtime.Unpublished s.ending s post.state) ∧
+    (∀ profile (m : Windows.Machine σ μ ε ρ lim) o,
+      let n := (Windows.History.staged profile mode p m).1
+      Windows.History.Steady n.state.windows[o]? m.state.windows[o]? ∧
+        ((∀ raw w, m.turn? ≠ some (o,.native raw,w)) →
+          (n.state.windows[o]?).map (·.host.route.gate) =
+            (m.state.windows[o]?).map (·.host.route.gate)))
+
+/-- PRIMARY SPEC
+H-1, H-8. The faster ways to deliver input keep the same claim. From any state whose router presents a
+known screen, a batch of native events that may be reduced, and a frame made from the newest of the
+waiting samples, publish one view, end the window or keep the presentation, exactly as replayed. -/
+def presentation_incremental : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (delivery : Coalesce.Mode) (s : Runtime.State σ μ lim) (cs : List (Cmd μ ε))
+    (screen : Screen μ lim), screen.Holds s.host.route →
+    (∀ raw,
+      let incoming := Runtime.Input.dispatch delivery s raw
+      let r := Runtime.Input.step delivery mode p s raw cs
+      ∃ c, Runtime.Delivered mode p incoming.retry.isEmpty
+          (Runtime.update mode p s incoming cs).state r.2.published c ∧
+        (c.next screen).Holds r.1.host.route) ∧
+    (∀ queue r, Runtime.Latency.step delivery mode p s queue cs = some r →
+      ∃ t c, (t = s ∨ t = Runtime.Latency.interrupt s) ∧
+        Runtime.Delivered mode p (Runtime.receiveInput p t r.held.event).retry.isEmpty
+          (Runtime.update mode p t (Runtime.receiveInput p t r.held.event) cs r.held.event).state
+          r.output.published c ∧ (c.next screen).Holds r.state.host.route)
+
+/-- SECONDARY SPEC
+V-5. The replay does show views. Every program has an initialized run of one budget. If this budget
+reports a published view, then a view is on the replayed screen, the router has its tree, and every
+target of that tree that is the last eligible one at a place is what a hit there finds. The tests
+run programs whose first budget reports one. -/
+def first_view_presented : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ),
+    let r := Runtime.startWith mode p cfg
+    ∃ entries, Runtime.History.Run p cfg mode p.init.1 p.init.2 r.1 r.2 entries ∧
+      (r.2.published = true → ∃ v, Runtime.History.Last mode p entries (.shown v) ∧
+        r.1.host.route.root = some v.root ∧
+        ∀ accept at' (n : HitTarget μ lim), n.Eligible accept at' →
+          (∃ before after, HitTarget.paintOrder v.root = before ++ n :: after ∧
+            ∀ later ∈ after, ¬later.Eligible accept at') → hitTest v.root at' accept = some n)
+
+end LeanGtk.Spec

@@ -4186,6 +4186,169 @@ def rescaledStream (lim : Limits) (ratio : Rat) (s : Validator.State) : Validato
 theorem rescale_stream (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
     (rescale cfg s ratio).state.stream = rescaledStream lim ratio s.stream := rfl
 
+/-! ## What replaces the presented tree (Plan.md §4.6 H-1, §4.7 V-5)
+
+`present` installs a tree and `close` removes it. Everything else in this file keeps the tree and
+the session of the last presentation, so a hit test between two frames asks the tree that is on
+the screen. -/
+
+/-- Both states present the same tree with the same registered lifetimes. -/
+def Shows (a b : State μ lim α) : Prop := a.root = b.root ∧ a.session = b.session
+
+/-- Every state presents what it presents. -/
+theorem Shows.refl (a : State μ lim α) : Shows a a := ⟨rfl,rfl⟩
+
+/-- Two steps that keep the presentation keep it together. -/
+theorem Shows.trans {a b c : State μ lim α} (x : Shows a b) (y : Shows b c) : Shows a c :=
+  ⟨x.1.trans y.1,x.2.trans y.2⟩
+
+private theorem lose_root (cfg : Config μ lim α) (s : State μ lim α) :
+    (lose cfg s).state.root = s.root := by
+  unfold lose
+  simp only [merge]
+  refine (track_tame ..).1.trans ((cancel_tame ..).1.trans ?_)
+  split
+  · rfl
+  · exact (dispatch_tame ..).1
+
+private theorem pointer_root (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    (pointer cfg s e).state.root = s.root := by
+  unfold pointer
+  dsimp only
+  split
+  · exact (track_tame ..).1
+  · simp only [merge]
+    refine (hover_tame ..).1.trans ?_
+    have either (c : Prop) [Decidable c] (a b : Output μ lim α) (l : a.state.root = s.root)
+        (r : b.state.root = s.root) : (if c then a else b).state.root = s.root := by
+      split <;> assumption
+    exact either _ _ _ ((focusAt_tame ..).1.trans (track_tame ..).1)
+      ((dispatch_tame ..).1.trans (track_tame ..).1)
+
+private theorem routeEvent_root (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    (routeEvent cfg s e).state.root = s.root := by
+  unfold routeEvent
+  split
+  · exact lose_root ..
+  split
+  · exact pointer_root ..
+  · exact pointer_root ..
+  · rfl
+  · split
+    · rfl
+    · have multi := (multiline_tame cfg s e none).1
+      dsimp only
+      split
+      · exact multi
+      · refine Eq.trans ?_ multi
+        unfold physical
+        repeat' split
+        all_goals first
+          | rfl
+          | exact (keys_tame ..).1
+          | exact (changed_tame ..).1
+  · repeat' split
+    all_goals first
+      | rfl
+      | exact (multiline_tame ..).1
+      | exact (changed_tame ..).1
+  · rfl
+
+private theorem deliver_root (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α) :
+    (es.foldl (deliver cfg) o).state.root = o.state.root := by
+  induction es generalizing o with
+  | nil => rfl
+  | cons e es ih =>
+    refine (ih _).trans ?_
+    show (answer (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
+      o.state e).state.root = _
+    rcases answer_cases (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
+      o.state e with eq | ⟨_,_,_,_,_,_,eq⟩
+    · rw [eq]
+      simp only [receive,Id.run,pure]
+      repeat' split
+      all_goals exact routeEvent_root ..
+    · rw [eq]
+      exact (fieldAnswer_tame ..).1
+
+/-- No input from the display replaces the tree or registers a lifetime. This covers the wheel, a
+drag, typing and a loss of the input. -/
+theorem batch_shows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent) :
+    Shows (batch cfg s now raw).state s :=
+  ⟨deliver_root cfg _ {state := {s with activation := s.activation.tick lim now}},
+    (batch_state cfg s now raw).2.1⟩
+
+/-- The same for one event. -/
+theorem native_shows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent) :
+    Shows (native cfg s now raw).state s := batch_shows cfg s now [raw]
+
+/-- The same for the loss of a pointing device. -/
+theorem cancelPointer_shows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    Shows (cancelPointer cfg s now).state s :=
+  ⟨deliver_root cfg _ {state := {s with activation := s.activation.tick lim now}},
+    (cancelPointer_state cfg s now).2.1⟩
+
+/-- Focus moves in the presented tree, and the monitor of protected actions does not hear of it. -/
+theorem requestFocus_shows (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
+    Shows (requestFocus cfg s id).state s ∧ (requestFocus cfg s id).state.gate = s.gate := by
+  simp only [requestFocus,focusAt]
+  split <;> exact ⟨⟨rfl,rfl⟩,rfl⟩
+
+/-- Time passes over the presented tree, and it is no sample for the monitor of protected actions. -/
+theorem clock_shows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    Shows (clock cfg s now).state s ∧ (clock cfg s now).state.gate = s.gate := by
+  have same (t : State μ lim α) (i : Arena.Input) :
+      (Shows (advance cfg t i).state t) ∧ (advance cfg t i).state.gate = t.gate := by
+    unfold advance
+    split <;> exact ⟨⟨rfl,rfl⟩,rfl⟩
+  have one := same {s with activation := s.activation.tick lim now}
+    (.tick (s.activation.tick lim now).now)
+  unfold clock
+  dsimp only
+  split <;> exact one
+
+/-- The text of the clipboard enters a field of the presented tree and nothing else. -/
+theorem pasted_shows (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) :
+    Shows (pasted cfg s ticket text).state s ∧ (pasted cfg s ticket text).state.gate = s.gate := by
+  have set (s : State μ lim α) o (f : FieldText lim) :
+      Shows (s.setField o f) s ∧ (s.setField o f).gate = s.gate := by
+    cases f <;> exact ⟨⟨rfl,rfl⟩,rfl⟩
+  unfold pasted
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact ⟨⟨rfl,rfl⟩,rfl⟩
+    | exact set s.answered _ _
+
+/-- A command that waits to start a drag keeps the presented tree. -/
+theorem State.arm_shows (s : State μ lim α) (drag : DragDrop.State lim) :
+    Shows (s.arm drag) s ∧ (s.arm drag).gate = s.gate := ⟨⟨rfl,rfl⟩,rfl⟩
+
+/-- A refused cut keeps the presented tree. -/
+theorem refusedCut_shows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (hit : cutTarget? s k = some f) :
+    Shows (refusedCut cfg s now k f hit).state s ∧ (refusedCut cfg s now k f hit).state.gate = s.gate :=
+  ⟨⟨rfl,rfl⟩,rfl⟩
+
+/-- A change of the scale cancels interactions with the tree but does not replace it. -/
+theorem rescale_shows (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
+    Shows (rescale cfg s ratio).state s := by
+  refine ⟨?_,rfl⟩
+  simp only [rescale,merge]
+  refine (cancel_tame ..).1.trans ?_
+  split
+  · rfl
+  · exact (dispatch_tame ..).1
+
+/-- `present` shows exactly the tree it is given, and `close` leaves none. Both advance the session
+by one step. The theorems above cover the other steps of a window. -/
+theorem replaced (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
+    ((present cfg s now root).state.root = some root ∧
+      (present cfg s now root).state.session = (Lifecycle.step s.session (some root.source)).1) ∧
+    (close cfg s).state.root = none ∧
+      (close cfg s).state.session = (Lifecycle.step s.session none).1 :=
+  ⟨⟨rfl,rfl⟩,rfl,rfl⟩
+
 end LeanGtk.Route
 
 namespace LeanGtk

@@ -780,5 +780,38 @@ theorem rescale_stream (cfg : Config μ lim) (subs : List (Sub μ)) (s : State �
       (ratio.map fun k => Route.rescaledStream lim k s.route.stream).getD s.route.stream := by
   cases ratio <;> rfl
 
+/-- No host input replaces the presented tree or registers a lifetime (H-1). Only an event of the
+display can be a sample for the monitor of protected actions. -/
+theorem input_shows (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
+    (e : HostInput μ ρ) :
+    Route.Shows (input p model cfg s e).state.route s.route ∧
+      ((∀ raw, e ≠ .native raw) → (input p model cfg s e).state.route.gate = s.route.gate) := by
+  cases e with
+  | clock t =>
+    simp only [input,clock,report_state,enqueueTransactions,offer,sample_route,register_route]
+    exact ⟨(Route.clock_shows ..).1,fun _ => (Route.clock_shows ..).2⟩
+  | native raw => exact ⟨Route.native_shows ..,fun h => (h raw rfl).elim⟩
+  | pasted ticket text =>
+    exact ⟨(Route.pasted_shows ..).1,fun _ => (Route.pasted_shows ..).2⟩
+  | _ => exact ⟨.refl _,fun _ => rfl⟩
+
+/-- A change of the scale keeps the presented tree until the next presentation. A real change makes
+the monitor of protected actions start again. -/
+theorem rescale_shows (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (ratio : Option Rat) :
+    Route.Shows (rescale cfg subs s ratio).state.route s.route ∧
+      (rescale cfg subs s ratio).state.route.gate =
+        if ratio.isSome then {} else s.route.gate := by
+  cases ratio with
+  | none => exact ⟨.refl _,rfl⟩
+  | some k => exact ⟨Route.rescale_shows _ _ k,rfl⟩
+
+/-- A closed window presents nothing, and its lifetimes have ended. -/
+theorem close_route (cfg : Config μ lim) (s : State μ lim) :
+    (close cfg s).state.route.root = none ∧
+      (close cfg s).state.route.session = (Lifecycle.step s.route.session none).1 := by
+  simp only [close,arm]
+  split <;> exact ⟨rfl,rfl⟩
+
 end Host
 end LeanGtk

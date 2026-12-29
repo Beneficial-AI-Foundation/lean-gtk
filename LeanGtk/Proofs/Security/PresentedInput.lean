@@ -1,0 +1,87 @@
+import LeanGtk.Spec.Security.PresentedInput
+
+/-! # Input against the last published view (Plan.md §4.6 H-1, §4.7 V-5, V-10, review/PLAN.md §6) -/
+
+namespace LeanGtk.Proofs
+open Presented
+
+/-- Induction over the run, with one replayed outcome for each entry. -/
+theorem route_last_publication : Spec.route_last_publication :=
+  fun _ _ _ _ _ _ _ run _ _ stored => run.window_presented stored
+
+/-- Each host carries an initialized run of its runtime. -/
+theorem route_last_publication_hosts : Spec.route_last_publication_hosts := by
+  intro σ μ ε ρ lim p cfg mode single several
+  have lone {mode : Runtime.Mode μ} {cfg : Runtime.Config μ lim} {model initial s out entries}
+      (run : Runtime.History.Run p cfg mode model initial s out entries) :
+      single mode cfg model initial s := by
+    obtain ⟨screen,last,holds⟩ := run.presented
+    exact ⟨out,entries,screen,run,last,holds⟩
+  have many {profile serialize cfg entries} {m : Windows.Machine σ μ ε ρ lim}
+      (run : Windows.History.Run profile p cfg mode serialize m entries) :
+      several profile serialize cfg m :=
+    ⟨entries,run,fun _ _ stored => run.window_presented stored⟩
+  refine ⟨fun _ _ _ _ _ run => run.presented,?_,?_,?_,?_,?_⟩
+  · intro model initial s log calls
+    obtain ⟨_,_,run,_⟩ := Embed.embed_history calls
+    exact lone run
+  · intro m calls
+    obtain ⟨_,ready,_⟩ := calls.history
+    obtain ⟨_,_,_,run,_⟩ := ready
+    exact lone run
+  · intro script r ok
+    obtain ⟨_,run,_⟩ := Headless.Multi.replay_history ok
+    exact many run
+  · intro config s reports rt calls stored
+    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨cfg,_,_,_,same,run,_⟩
+    · rw [stored] at none
+      contradiction
+    · cases Option.some.inj (stored.symm.trans same)
+      exact ⟨cfg,lone run⟩
+  · intro profile negotiated m entries recorded
+    cases recorded with
+    | running run => exact ⟨_,rfl,many run⟩
+
+/-- The replay keeps the place of its last view. -/
+theorem last_publication_witness : Spec.last_publication_witness := by
+  intro σ μ ε ρ lim profile p cfg mode serialize o entries screen last
+  refine ⟨fun _ other => other.unique last,?_⟩
+  intro v shown
+  obtain ⟨pre,e,post,before,rfl,prior,did,session,later⟩ := last.last shown
+  unfold Windows.History.Did at did
+  generalize offer : (e.source? p cfg serialize).bind _ = machine at did
+  cases did with
+  | turned did =>
+    obtain ⟨x,slot,_,made⟩ := did.picture
+    exact ⟨pre,e,post,before,_,rfl,prior,session,later,offer,x,slot,made,made.scale,made.constraints⟩
+
+/-- Every branch before and after the update keeps the route or ends it. -/
+theorem presentation_steps : Spec.presentation_steps :=
+  fun p mode => ⟨fun s i _ => Runtime.receiveInput_shows p s i,
+    fun incoming w => Runtime.publish_kept mode p incoming w,
+    fun s w subs => Runtime.publishWindow_kept mode s w subs,
+    fun profile m o => Windows.History.stage_steady profile mode p m o⟩
+
+/-- Both faster steps share the publisher with the ordinary one. -/
+theorem presentation_incremental : Spec.presentation_incremental :=
+  fun p mode delivery s cs _ prior =>
+    ⟨fun raw => Runtime.Input.step_presented delivery mode p s raw cs prior,
+      fun queue _ ok => Runtime.Latency.step_presented delivery mode p s queue cs ok prior⟩
+
+/-- A published first budget has a drawn outcome. -/
+theorem first_view_presented : Spec.first_view_presented := by
+  intro σ μ ε ρ lim p cfg mode r
+  have run := Runtime.History.Run.startWith p cfg mode (s := r.1) (out := r.2) rfl
+  refine ⟨_,run,?_⟩
+  intro published
+  obtain ⟨c,did,holds⟩ := Runtime.History.step_presented (ρ := ρ) mode p
+    (Runtime.History.seed cfg p.init.1) .pump p.init.2 (a := .blank) ⟨rfl,rfl⟩
+  have last := Replay.snoc (next := Outcome.next) (start := Screen.blank) .nil did
+  cases did with
+  | ended no _ | kept no _ => exact Bool.noConfusion (published.symm.trans no)
+  | drawn _ _ =>
+    refine ⟨_,last,holds.1,?_⟩
+    intro accept at' n eligible front
+    exact (HitTarget.hit_iff _ _ _ _).mpr ⟨eligible,front⟩
+
+end LeanGtk.Proofs
