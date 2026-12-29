@@ -3,8 +3,9 @@
 This audit maps [§3 of the verification plan](../review/PLAN.md#3-authorization-history)
 to the [public statements](../LeanGtk/Spec/Security/ActivationHistory.lean)
 and their [proofs](../LeanGtk/Proofs/Security/ActivationHistory.lean).
-**3a and 3b cover the initialized window machine. 3c remains open at three
-write boundaries** listed below. A gesture here means an event accepted by the
+**3a and 3b cover the initialized window machine. 3c covers the first byte of
+a protected write at the three boundaries** listed [below](#write-obligations),
+within the limits given there. A gesture here means an event accepted by the
 specified validator or menu path. Physical origin, user intent, consent to the
 particular operation, delivery and success in another process are separate questions.
 
@@ -184,44 +185,58 @@ The [driver](../LeanGtk/Driver/Wayland.lean) can be suspended after the
 sample. [Native descriptor management](../c/lgtk_wl_lean.c), counts and
 peer behavior remain trusted.
 
-## Open write obligations
+## Write obligations
 
-The audit found three places where earlier results stopped short of the first write. The following list tracks each correction.
+The audit found three places where earlier results stopped short of the first write. Each one now has
+public statements over initialized runs of the production loop.
 
-1. **Portal continuation provenance.** The production path now calls
-   `serviceCall` and `checkedReport`. Custom hosts without this operation
-   refuse service writes. The count-only `serviceIO` remains for compatibility.
-   `Witnessed.no_injection` excludes counts without a valid check.
-   [portal_cursor_approved](../LeanGtk/Driver/WriteHistory.lean)
-   recovers the earlier approved start of a protected partial frame.
-   `portal_reported_start` also covers completed first writes.
-   Public registration and additional negative controls remain open.
-2. **X11 selection ownership request.** `beginSelection` checks the last
-   admitted time. [SelectionWire.plan](../LeanGtk/Backend/X11/SelectionWire.lean)
-   may wait for a timestamp before the `.set` phase emits
-   `.setSelectionOwner`. `Multi.iteration` can queue that request and
-   `XHost.submit` uses the ordinary display writer without a fresh check.
-   Carry the original owner, grant and frame range through selection
-   polling, Multi and Host. Prove that reaching the first byte of that
-   request requires a fresh live, unexpired authorization, including a
-   start inside a mixed batch or after a shared-memory split. Preserve
-   framing after a positive count. Fail closed before a denied request
-   without desynchronizing sequence numbers. Test a delayed timestamp,
-   replacement, zero progress and partial writes. Later requests to read
-   from an established clipboard owner are a separate policy boundary.
-3. **Wayland selection ownership request.** [DataDevice.State.copy](../LeanGtk/Backend/Wayland/DataDevice.lean)
-   can emit `.setSelection` through [Session.copy](../LeanGtk/Backend/Wayland/Session.lean),
-   [Clips.take and commit](../LeanGtk/Backend/Wayland/Backend.lean).
-   The display segment goes through `.send`, distinct from the checked
-   `.sinkWrite`. Carry the offer grant and request range to Loop and prove
-   that each first display write crossing this request checks its deadline
-   and source identity. Preserve the started request through short writes.
-   Test delayed readiness, expired zero-count retry, same-serial replacement
-   without a new request, mixed segments and empty text.
+1. **Messages to the desktop service** (`portal_write_history`, `portal_write_refused`,
+   `portal_write_permitted`). [DesktopRun](../LeanGtk/Backend/X11/AuthorizedHistory.lean) starts where
+   `XHost.run` opens the display and the D-Bus connection, and follows any number of returning turns.
+   * A cursor past the first byte of a protected message, and every report that moves it there or
+     completes the message, has an `ApprovedStart`: an earlier or the present write on the same
+     connection that took more than zero bytes of the same message. It has the same serial, window,
+     receipt and token, a validated gesture of that window, and its own sample of the clock no later
+     than the deadline of the token. If a turn keeps the
+     connection and leaves the buffer anywhere but at the first byte, there was such a start too.
+   * Counts come only from `checkedReport`. A host without this operation cannot write to the
+     service, and the count-only `serviceIO` is not used by the loop. Without a permitted sample no
+     count can be taken, not even zero.
+   * A refusal ends the connection for the rest of the run. The program is told, if its queue has room.
+     A new connection starts at the first byte of its own handshake, without a job.
+   * A sample is permitted exactly if the application has settled, the window is live and the token is
+     accepted. Every count that fits is then acceptable, and a started message is finished also after
+     the deadline. This assumes that the loop holds no more messages for the program than its limit.
+     The loop checks the limit where it adds messages, but that this holds in every run is not proved.
 
-These gaps concern the relation between a checked start and subsequent
-writes, or a queued operation and the later start of its protocol frame.
-They are separate from unavoidable scheduling delay after a check.
+   Outside the statements: the native send, the truth of the counts that it returns, the time between
+   the sample and the send, and what the bus and the service do with the bytes. `Socket.writeReported`
+   takes the sample and sends under one lock, by definition in Lean.
+2. **X11 selection ownership request** (`x11_claim_write_history`, `x11_claim_refusal_history`,
+   `x11_claim_slot_history`). A batch that sets the owner of the clipboard ends with that request. A
+   write stops before it or comes from the guarded writer, which samples the clock at every attempt at
+   the first byte, also after a wait for the timestamp of the server and after a write of zero bytes. A
+   started request belongs to an approved report of an earlier turn on the same batch. A denied request is
+   replaced by NoOperation of the same length, so the sequence numbers stay in step, and the command
+   gets a refusal while it still waits. A command keeps its slot, so a later one cannot use its frame.
+   The statements do not say when the bytes reach the server or what it does with them. If the
+   connection is lost, that ends the transaction instead of the refusal. Requests of other clients to
+   read from an established owner are a separate policy.
+3. **Wayland selection ownership request** (`wayland_selection_write`, `wayland_selection_bytes`,
+   `wayland_selection_denied`, `wayland_selection_permitted`). The loop checks the grant of the copy at
+   the first byte of its `set_selection` request at every attempt, and a started request is finished. A
+   denied request is left out whole and all other bytes go on in order. Two limits remain:
+   * If a descriptor were attached to a byte inside the refused request, the run ends with an error
+     and nothing of the request is offered. This fails closed. That it cannot happen is not proved.
+   * The backend ends the source when it is told of the denial. `wayland_selection_denied` proves what
+     that step does once the rest has been sent and the work of the turn is done. That the loop gets
+     there after every denial is tested in [Wayland loop](../Tests/Wayland/Loop.lean), and not proved.
+
+   The native send, its counts and the compositor stay outside here too.
+
+These results concern the relation between a checked start and the writes after it, or between a queued
+operation and the later start of its protocol frame. The scheduling delay after a check is separate, and
+has no proved bound.
 
 ## Acceptance evidence
 
@@ -233,7 +248,11 @@ They are separate from unavoidable scheduling delay after a check.
 * [Portal dispatch](../Tests/Portal/Dispatch.lean), [driver retry](../Tests/Driver/Portal.lean)
   and [POSIX socket pair](../Tests/Driver/Posix.lean) cover delays, refusal,
   zero and partial counts, backpressure and continuation. The socket pair
-  is POSIX-specific. [Private portal](../Tests/Portal/Live.lean) runs
+  is POSIX-specific, and also checks that a lost peer is never a count.
+  [The X11 loop with a scripted service](../Tests/X11/PortalLoop.lean) runs the whole host against a
+  simulated clock: expiry between attempts without a byte, expiry between the choice and the write,
+  partial and complete writes, the deadline of another command, a closed window, a lost peer, a new
+  connection and a host that only counts, each beside a permitted run. [Private portal](../Tests/Portal/Live.lean) runs
   `runWithPortals` against a controlled peer with delayed return, three
   expirations and fresh activation. It requires the isolated Xvfb harness
   and opt-in environment. A default suite pass alone does not run it.
