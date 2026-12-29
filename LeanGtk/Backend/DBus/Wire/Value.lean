@@ -450,5 +450,180 @@ theorem fields_roundtrip {lim : Limits} {e : Endian} {vs : List Value} {b : Byte
     (h : encodeFields lim e vs = .ok b) : decodeFields lim e b = .ok vs :=
   recover h
 
+/-! ## The number of values -/
+
+/-- All values inside a value, itself included. A dictionary entry counts with its key and as a value of its own,
+as the reader counts it. -/
+def nodes (v : Value) : Nat :=
+  match v with
+  | .atom _ => 1
+  | .array xs | .record xs => 1 + (xs.map nodes).sum
+  | .dict entries => 1 + (entries.map fun e => 2 + nodes e.2).sum
+  | .variant _ body => 1 + nodes body
+termination_by sizeOf v
+decreasing_by
+  all_goals simp <;> try omega
+  all_goals
+    rename_i h
+    have hh := List.sizeOf_lt_of_mem h
+    first | omega | (cases e; simp at *; omega)
+
+/-- All values of a list of arguments. -/
+def nodesAll (vs : List Value) : Nat := (vs.map nodes).sum
+
+private def Counts (readOne : Read) : Prop :=
+  ∀ t s v next, readOne t s = .ok (v,next) → next.nodes = s.nodes + nodes v
+
+private theorem elements_nodes {readOne : Read} (one : Counts readOne) (t : Ty) (s : Input) (rev : List Value) :
+    ∀ {vs : List Value} {next : Input}, elements readOne t s rev = .ok (vs,next) →
+      next.nodes + nodesAll rev = s.nodes + nodesAll vs := by
+  fun_induction elements readOne t s rev with
+  | case1 s rev h =>
+    intro vs next ok
+    cases ok
+    simp [nodesAll]
+  | case2 s rev h ih =>
+    intro vs next ok
+    simp only [bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i p hp
+    split at ok <;> try contradiction
+    rename_i lt
+    have a := one _ _ _ _ hp
+    have b := ih _ _ lt ok
+    simp only [nodesAll,List.map_cons,List.sum_cons] at *
+    omega
+
+private theorem sum_reverse_cons (v : Value) (rev : List Value) :
+    nodesAll (v::rev) = nodes v + nodesAll rev := by simp [nodesAll]
+
+private theorem nodesAll_reverse (vs : List Value) : nodesAll vs.reverse = nodesAll vs := by
+  simp [nodesAll,List.sum_reverse]
+
+-- What a loop keeps, where `w` is the weight of the elements that it has passed.
+private theorem loop_keeps {α β ε : Type} {f : α → β → Except ε (ForInStep β)} (keep : Nat → β → Prop) (w : α → Nat)
+    (step : ∀ a n b r, f a b = .ok r → keep n b → ∃ c, r = .yield c ∧ keep (n + w a) c) :
+    ∀ (xs : List α) (n : Nat) (b p : β), forIn xs b f = .ok p → keep n b → keep (n + (xs.map w).sum) p := by
+  intro xs
+  induction xs with
+  | nil => intro n b p h k; cases h; simpa using k
+  | cons x xs ih =>
+    intro n b p h k
+    simp only [List.forIn_cons,bind,Except.bind] at h
+    split at h <;> try contradiction
+    rename_i r hr
+    obtain ⟨c,rfl,k⟩ := step _ _ _ _ hr k
+    have := ih _ _ _ h k
+    simpa [Nat.add_assoc] using this
+
+private theorem sequence_nodes {readOne : Read} (one : Counts readOne) (ts : List Ty) (s : Input)
+    {vs : List Value} {next : Input} (ok : sequence readOne ts s = .ok (vs,next)) :
+    next.nodes = s.nodes + nodesAll vs := by
+  simp only [sequence,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i p hp
+  cases ok
+  rw [nodesAll_reverse]
+  refine loop_keeps (fun _ p => p.2.nodes = s.nodes + nodesAll p.1) (fun _ => 0) ?_ _ 0 _ _ hp (by simp [nodesAll])
+  intro t _ b r h k
+  split at h <;> try contradiction
+  rename_i v hv
+  cases h
+  refine ⟨_,rfl,?_⟩
+  have a := one _ _ _ _ hv
+  show v.2.nodes = s.nodes + nodesAll (v.1::b.1)
+  rw [sum_reverse_cons]
+  omega
+
+private theorem pairs_nodes {items : List Value} {es : List (Atom × Value)} (ok : pairs items = .ok es) :
+    (es.map fun e => 2 + nodes e.2).sum = nodesAll items := by
+  simp only [pairs,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  rename_i p hp
+  cases ok
+  rw [List.map_reverse,List.sum_reverse]
+  have := loop_keeps (fun n p => (p.2.map fun e => 2 + nodes e.2).sum = n) nodes ?_ _ 0 _ _ hp (by simp)
+  · simpa [nodesAll] using this
+  intro item n b r h k
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  cases h
+  refine ⟨_,rfl,?_⟩
+  simp [nodes] at k ⊢
+  omega
+
+private theorem array_nodes {order : Endian} {readOne : Read} (one : Counts readOne) {t : Ty} {s next : Input}
+    {vs : List Value} (ok : readArray order readOne t s = .ok (vs,next)) :
+    next.nodes = s.nodes + nodesAll vs := by
+  simp only [readArray,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  cases ok
+  rename_i h
+  have := elements_nodes one _ _ _ h
+  simpa [nodesAll] using this
+
+private theorem readAt_nodes (lim : Limits) (order : Endian) : ∀ levels, Counts (readAt lim order levels) := by
+  intro levels
+  induction levels with
+  | zero =>
+    intro t s v next ok
+    rw [readAt] at ok
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' first | contradiction | split at ok
+    all_goals first | (cases ok; simp [nodes]) | trace_state
+  | succ n ih =>
+    intro t s v next ok
+    rw [readAt] at ok
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' first | contradiction | split at ok
+    all_goals cases ok
+    · simp [nodes]
+    · rename_i h
+      have := ih _ _ _ _ h
+      simp only [nodes] at *
+      omega
+    · rename_i h
+      have := sequence_nodes ih _ _ h
+      simp only [nodes,nodesAll] at *
+      omega
+    · rename_i h
+      have := array_nodes ih h
+      simp only [nodes,nodesAll] at *
+      omega
+    · rename_i h _ _ e
+      have := array_nodes ih h
+      have := pairs_nodes e
+      simp only [nodes] at *
+      omega
+
+private theorem checkedRead_nodes {lim : Limits} {order : Endian} {sig : Option Signature} {data : ByteArray}
+    {vs : List Value} (ok : checkedRead lim order sig data = .ok vs) : nodesAll vs ≤ lim.nodes := by
+  unfold checkedRead at ok
+  split at ok <;> try contradiction
+  rename_i all next read
+  split at ok <;> try contradiction
+  rename_i good
+  cases ok
+  have few := good.2.2.1
+  simp only [readAll,bind,Except.bind] at read
+  split at read <;> try contradiction
+  split at read
+  · have := sequence_nodes (readAt_nodes _ _ _) _ _ read
+    simp only at this
+    omega
+  · repeat' first | contradiction | split at read
+    have := elements_nodes (readAt_nodes _ _ _) _ _ _ read
+    simp [nodesAll] at this
+    simp only [nodesAll]
+    omega
+
+/-- All values of an accepted body, also those inside others, are within one budget. -/
+theorem decode_nodes {lim : Limits} {order : Endian} {sig : Signature} {data : ByteArray} {vs : List Value}
+    (ok : decode lim order sig data = .ok vs) : nodesAll vs ≤ lim.nodes := checkedRead_nodes ok
+
+/-- The same for the header fields. -/
+theorem decodeFields_nodes {lim : Limits} {order : Endian} {data : ByteArray} {vs : List Value}
+    (ok : decodeFields lim order data = .ok vs) : nodesAll vs ≤ lim.nodes := checkedRead_nodes ok
+
 end Value
 end LeanGtk.DBus.Wire

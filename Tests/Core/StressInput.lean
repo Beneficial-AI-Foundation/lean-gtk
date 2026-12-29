@@ -1,7 +1,13 @@
 import LeanGtk.Audio.Clip
 import LeanGtk.Audio.Voices
 import LeanGtk.Audio.Wav
+import LeanGtk.Backend.AtSpi.Accessible
+import LeanGtk.Backend.DBus.Wire.Message
+import LeanGtk.Backend.Mac.Loop
 import LeanGtk.Backend.Pulse.Client
+import LeanGtk.Backend.Win.Clipboard
+import LeanGtk.Backend.X11.RandR
+import LeanGtk.Backend.X11.XSettings
 
 /-! # Crafted messages and sound files on a small stack (Plan.md §4.1 S-4, review/PLAN.md §7c)
 
@@ -73,7 +79,102 @@ private def sound : List Entry := [
     let .ok again := Pulse.Wire.Value.encodeAll wide vs | return false
     return again.size == 12 * n + 2 && !(Pulse.Wire.Value.decodeAll wide (⟨#[0x50]⟩ ++ times n entry)).isOk)]
 
+/-! ## Messages of a bus -/
+
+section
+open DBus.Wire (Signature Message)
+
+private def many : Limits := {Limits.default with displayReply := 1000000000, nodes := 10000000, children := 10000000}
+
+private def le32 (n : Nat) : ByteArray := ((Bytes.Writer.empty 4).u32le n.toUInt32).bytes
+
+private def body (lim : Limits) (signature : String) (data : ByteArray) : Result (List DBus.Wire.Value) := do
+  DBus.Wire.Value.decode lim .little (← Signature.ofString signature) data
+
+/-- A body that is read and written back. `parts` is what each element gives. -/
+private def both (signature : String) (data : ByteArray) (nodes : Nat) : Bool :=
+  match Signature.ofString signature, body many signature data with
+  | .ok s,.ok vs => DBus.Wire.Value.nodesAll vs == nodes &&
+    (DBus.Wire.Value.encode many .little s vs).toOption == some data &&
+    fails (body {many with nodes := nodes - 1} signature data) (· matches .limitExceeded .nodes ..)
+  | _,_ => false
+
+private def nestedKey (n : Nat) : LeanGtk.Value :=
+  n.fold (fun i _ v => match i % 3 with
+    | 0 => .list [v]
+    | 1 => .record [("a",v)]
+    | _ => .variant "b" v) .unit
+
+private def bus : List Entry := [
+  ("bus, bytes of an array",100000,1000000,fun n =>
+    return both "ay" (le32 n ++ times n ⟨#[7]⟩) (n + 1)),
+  ("bus, entries of a dictionary",50000,500000,fun n =>
+    -- The last entry has no padding behind it.
+    let data := n.fold (fun i _ b => b ++ le32 i ++ ⟨#[5]⟩ ++ (if i + 1 < n then ⟨#[0,0,0]⟩ else .empty))
+      (le32 (8 * n - 3) ++ le32 0)
+    return both "a{uy}" data (3 * n + 1)),
+  ("bus, variants inside each other",100000,3000000,fun n =>
+    let data (k : Nat) := times k ⟨#[1,0x76,0]⟩ ++ ⟨#[1,0x79,0,5]⟩
+    return both "v" (data 63) 65 && !(body many "v" (data 64)).isOk && !(body many "v" (data n)).isOk),
+  ("bus, header fields of a message",50000,500000,fun n =>
+    let one (code : UInt8) : ByteArray := ⟨#[code,1,0x79,0,5,0,0,0]⟩
+    let last : ByteArray := ⟨#[11,1,0x79,0,5]⟩
+    -- A message of an unknown kind needs no field. The same extension twice is refused.
+    let read (fields : ByteArray) := Message.unpack many 0 ⟨.little,9,0,1,fields,.empty⟩
+    return (read (one 10 ++ last)).isOk && !(read (times n (one 10) ++ last)).isOk &&
+      (DBus.Wire.Value.decodeFields many .little (times n (one 10) ++ last)).toOption.any (·.length == n + 1)),
+  ("bus, signatures at the limit",300,10000,fun n =>
+    let text (s : String) (k : Nat) := String.join (List.replicate k s)
+    let bad := [text "a" 255,text "(" 255,text "a" 254 ++ "y",text "(" 127 ++ "y" ++ text ")" 127,text "a{y" 63 ++ "y",
+      text "(y)" 85 ++ "y",text "y" 1000000]
+    return (List.range n).all (fun i => (Signature.ofString (bad.getD (i % 7) "")).isOk == false) &&
+      (Signature.ofString (text "a" 32 ++ text "(" 32 ++ "y" ++ text ")" 32)).isOk &&
+      (Signature.ofString (text "(y)" 85)).isOk),
+  ("bus, levels inside the key of a view",99999,3000000,fun n =>
+    let id (v : LeanGtk.Value) : NodeId := ⟨IdPath.root.child 0 (some v),.text,none⟩
+    let start := (AtSpi.parityId (id .unit)).utf8ByteSize
+    -- "l1:", "r1:" with "1:a", and "v" with "1:b".
+    return (AtSpi.parityId (id (nestedKey n))).utf8ByteSize == start + n / 3 * (3 + 6 + 4))]
+
+end
+
+/-! ## Displays -/
+
+/-- A monitor without outputs. The name is its number. -/
+private def monitor (i : Nat) : ByteArray :=
+  le32 (i + 1) ++ ⟨#[0,0,0,0, 0,0,0,0, 0x80,7,0x38,4, 0,0,0,0, 0,0,0,0]⟩
+
+/-- A setting with an integer. The name has the letter `n` and seven digits. -/
+private def setting (i : Nat) : ByteArray :=
+  ⟨#[0,0,8,0]⟩ ++ ("n" ++ (toString (10000000 + i)).drop 1).toUTF8 ++ le32 1 ++ le32 i
+
+private def display : List Entry := [
+  -- 699 049 monitors fill the largest reply.
+  ("display, monitors of a reply",50000,699049,fun n =>
+    let rows := n.fold (fun i _ b => b ++ monitor i) .empty
+    let reply (count : Nat) (rows : ByteArray) := ⟨#[1,0,1,0]⟩ ++ le32 (rows.size / 4) ++ le32 5 ++ le32 count ++
+      ⟨Array.replicate 16 0⟩ ++ rows
+    let read (b : ByteArray) := X11.RandR.decode .default 1 .monitors b
+    return (match read (reply n rows) with
+        | .ok (.monitors v) => v.monitors.size == n
+        | _ => false) &&
+      !(read (reply (n + 1) (rows ++ monitor 0))).isOk),
+  ("display, settings of a manager",4096,4096,fun n =>
+    let read (n : Nat) := X11.XSettings.decode .default
+      (n.fold (fun i _ b => b ++ setting i) (⟨#[0,0,0,0]⟩ ++ le32 1 ++ le32 n))
+    return (read n).toOption.any (·.entries.size == n) && fails (read (n + 1)) (· matches .limitExceeded .eventQueue ..)),
+  ("display, moves that wait on macOS",100000,1000000,fun n => do
+    let move : ByteArray := le32 10 ++ ⟨Array.replicate 12 0⟩ ++ le32 64 ++ le32 64 ++ ⟨Array.replicate 16 0⟩ ++ le32 2 ++
+      ⟨Array.replicate 84 0⟩
+    let asked ← IO.mkRef 0
+    let next : IO (Option ByteArray) := do asked.modify (· + 1); return some move
+    let most := Limits.default.eventQueue - 1
+    let (held,left) ← Mac.Loop.readOn .default next (.start move) (if n == 0 then 0 else most)
+    return held.count == most + 1 && left.isNone && (← asked.get) == most),
+  ("display, lines of a copied text",100000,3000000,fun n =>
+    return (Win.Clipboard.bytes (String.ofList (List.replicate n '\n'))).size == 4 * n)]
+
 /-- Every case of this file. -/
-def cases : List Entry := sound
+def cases : List Entry := sound ++ bus ++ display
 
 end Tests.Core.StressInput

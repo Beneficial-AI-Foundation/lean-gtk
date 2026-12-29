@@ -87,6 +87,70 @@ decreasing_by
   · have h := List.sizeOf_lt_of_mem x.property; simp at *; omega
   · have h := List.sizeOf_lt_of_mem _mem; simp at *; omega
 
+private def keyItems (xs : List LeanGtk.Value) (rest : List (String × LeanGtk.Value)) := xs.map (("",·)) ++ rest
+private def keyFields (xs rest : List (String × LeanGtk.Value)) := xs.map (fun x => (field x.1,x.2)) ++ rest
+
+private theorem items_size (xs : List LeanGtk.Value) : (xs.map fun y => 1 + sizeOf y).sum < sizeOf xs := by
+  induction xs with
+  | nil => simp
+  | cons y ys ih => simp; omega
+
+private theorem fields_size (xs : List (String × LeanGtk.Value)) :
+    (xs.map fun y => 1 + sizeOf y.2).sum < sizeOf xs := by
+  induction xs with
+  | nil => simp
+  | cons y ys ih => obtain ⟨s,y⟩ := y; simp at *; omega
+
+-- A key can have values inside values to any depth (review/PLAN.md §7c). `out` gets the text of each value with the
+-- text before it, and the list keeps what is still to write.
+private def keyEmit : List (String × LeanGtk.Value) → String → String
+  | [],out => out
+  | (before,v)::rest,out => match v with
+    | .variant t p => keyEmit (("",p)::rest) (out ++ before ++ "v" ++ field t)
+    | .list xs => keyEmit (keyItems xs rest) (out ++ before ++ "l" ++ count xs.length)
+    | .record xs => keyEmit (keyFields xs rest) (out ++ before ++ "r" ++ count xs.length)
+    | v => keyEmit rest (out ++ before ++ keyText v)
+termination_by work => (work.map fun x => 1 + sizeOf x.2).sum
+decreasing_by
+  · simp; omega
+  · have := items_size xs
+    simp [keyItems,Function.comp_def]; omega
+  · have := fields_size xs
+    simp [keyFields,Function.comp_def]; omega
+  · simp only [List.map_cons,List.sum_cons]; omega
+
+private theorem fold_text {α : Type} (f : α → String) (xs : List α) (s : String) :
+    xs.foldl (fun s x => s ++ f x) s = s ++ String.join (xs.map f) := by
+  induction xs generalizing s with
+  | nil => simp
+  | cons x xs ih => rw [List.foldl_cons,ih,List.map_cons,String.join_cons,String.append_assoc]
+
+private theorem keyEmit_eq (work : List (String × LeanGtk.Value)) (out : String) :
+    keyEmit work out = out ++ String.join (work.map fun x => x.1 ++ keyText x.2) := by
+  induction work, out using keyEmit.induct with
+  | case1 => simp [keyEmit]
+  | case2 out before rest t p ih =>
+    rw [keyEmit,ih]
+    simp [keyText,String.append_assoc]
+  | case3 out before rest xs ih =>
+    rw [keyEmit,ih]
+    simp [keyText,keyItems,fold_text,String.append_assoc,Function.comp_def]
+  | case4 out before rest xs ih =>
+    rw [keyEmit,ih]
+    have : xs.attach.map (fun x => field x.1.1 ++ keyText x.1.2) = xs.map fun x => field x.1 ++ keyText x.2 := by
+      rw [show (fun x : {x // x ∈ xs} => field x.1.1 ++ keyText x.1.2) =
+        (fun x => field x.1 ++ keyText x.2) ∘ Subtype.val from rfl,← List.map_map,List.attach_map_subtype_val]
+    simp [keyText,keyFields,fold_text,String.append_assoc,Function.comp_def,this]
+  | case5 out before rest v _ _ _ ih =>
+    rw [keyEmit.eq_def]
+    split <;> simp_all [String.append_assoc]
+
+private def keyTextLoop (v : LeanGtk.Value) : String := keyEmit [("",v)] ""
+
+@[csimp] private theorem keyText_eq : @keyText = @keyTextLoop := by
+  funext v
+  simp [keyTextLoop,keyEmit_eq]
+
 private def kindText : NodeKind → String
   | .custom t => "custom:" ++ t
   | .group => "group" | .text => "text" | .button => "button" | .textField => "textField"
