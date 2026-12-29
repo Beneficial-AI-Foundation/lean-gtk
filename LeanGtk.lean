@@ -524,6 +524,7 @@ import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.Backend.X11.HandoffHistory
 import LeanGtk.Driver.WriteHistory
 import LeanGtk.Backend.Mac.History
+import LeanGtk.Backend.Mac.TransferHistory
 import LeanGtk.Backend.Win.History
 import LeanGtk.Backend.Win.TransferHistory
 import LeanGtk.Backend.X11.Pointer

@@ -395,3 +395,14 @@ the worker sample. Windows `plan_copy` and `plan_dialog` recover the receipt
 and authorization checks from selected actions. `Queue.handoff` links a queue
 with known origin to the validated gesture. Origin preservation across the
 actual transfer loop remains open.
+
+### Platform transfer progress, wave 39
+
+On macOS, `Dispatch.plan_submit` recovers the issuing receipt and
+sampled clock. `Protected.abi` identifies the arguments to the native
+operation. A busy or expired panel can queue a failure callback, while an
+expired copy records a refusal. On Windows, `Current.perform` preserves
+the installed session and report across continuing scheduler turns.
+The transfer queue must empty before another backend operation.
+The remaining proofs need to derive the handoff result at each observed
+action from startup, including actions whose native calls later fail.
