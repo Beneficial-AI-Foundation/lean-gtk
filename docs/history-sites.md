@@ -463,3 +463,16 @@ choices against the current enabled row and bounds retained older revisions.
 On Wayland, `Running.invoke` projects each public operation. `Budget.position`
 distinguishes duplicate events. These individual operations still need
 induction across a complete run.
+
+### Acceptance traces and Wayland runs, wave 45
+
+The activation fixture substitutes a sibling ledger with matching clock and
+counter. The command decision changes and the host relation excludes the
+edit. Portal fixtures cover delayed and duplicate replies, owner replacement,
+zero and partial writes and a fresh connection. The menu fixture distinguishes
+mouse, menu key and ordinary key issuance and checks eviction and refusal.
+
+Wayland `Execution.record` and `Execution.handoff` link a privileged report to
+the original validated event and expiry at a later sample. The clipboard
+service and descriptor loop still need to supply the actual selection and
+handoff evidence.
