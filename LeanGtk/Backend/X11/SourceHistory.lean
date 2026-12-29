@@ -416,7 +416,12 @@ theorem Reached.driven (path : Reached stop initial current) :
 /-- Collecting the records of a batch keeps the answers for a lost connection. -/
 theorem gather_disconnect (b : Loop.Service β σ μ ε) (out : X11.Multi.Output μ ε) :
     (b.gather out).disconnect = b.disconnect := by
-  change ((out.outputs.toList.flatMap (·.records.toList)).foldl Loop.Service.record b).disconnect = _
+  unfold Loop.Service.gather
+  dsimp only
+  split
+  · rfl
+  rename_i live
+  clear live
   generalize out.outputs.toList.flatMap (·.records.toList) = items
   induction items generalizing b with
   | nil => rfl
@@ -543,21 +548,24 @@ theorem Queue.sent {n stop time} (prior : Queue ρ first b past gathered)
     (link : s.service = some b) (ok : s.sent out n stop time x.critical = .ok after)
     (live : after.service = some next) :
     Queue ρ first next past (gathered ++
-      if s.off+n < out.display.size ∨ x.critical then [] else out.outputs.toList) := by
+      if s.off+n < out.display.size ∨ x.critical ∨ b.excess.isSome then [] else out.outputs.toList) := by
   have effect := (Loop.State.sent_service ok).2.2
   split at effect
   · rename_i skipped
+    have skipped : s.off+n < out.display.size ∨ x.critical ∨ b.excess.isSome :=
+      skipped.elim .inl fun h => .inr (.inl h)
     rw [ite_eq_left skipped,List.append_nil]
     cases Option.some.inj (live.symm.trans (effect.1.trans link))
     exact prior
   · rename_i complete
-    rw [ite_eq_right complete]
+    rw [not_or] at complete
     rw [effect.1,link] at live
     cases Option.some.inj live
     obtain ⟨hooks,pump,items⟩ := b.gather_queue out
     refine ⟨by rw [pump]; exact prior.calls,hooks.trans prior.hooks,?_⟩
     rw [items,← List.append_assoc,prior.fifo,prior.hooks]
-    simp only [Loop.Hooks.selected,List.flatMap_append,List.filter_append]
+    cases b.excess <;>
+      simp [complete,Loop.Hooks.selected,List.flatMap_append,List.filter_append]
 
 /-- Get the earlier service when a successful display write still
 has a service. -/
@@ -1079,7 +1087,7 @@ private theorem checked_queue (path : Batch.Reached stop initial current)
       have collected := queue.sent previous (Batch.complete_iff.mp write).1 link
       have trace' := checked_sent trace previous (Batch.complete_iff.mp write).1 link
       have order' := order.append (show
-          (if batch.loop.off+n < batch.out.display.size ∨ batch.display.critical then []
+          (if batch.loop.off+n < batch.out.display.size ∨ batch.display.critical ∨ b.excess.isSome then []
             else batch.out.outputs.toList).Sublist batch.out.outputs.toList from by
         split <;> first | exact List.nil_sublist _ | exact List.Sublist.refl _)
       have front : Prefix initial batch first mid past := ⟨done,inputs,_,driven,collected,order'⟩
@@ -1238,6 +1246,60 @@ theorem Boundary.held {bus : Loop.Service β σ μ ε} (live : Boundary stop cur
   | collected write link => exact ⟨_,.collected write ⟨rfl,rfl⟩,link⟩
 
 end Source
+
+/-! ### The queue of the service (review/PLAN.md §7b) -/
+
+/-- Whatever the transport answers, a service that is left after an exchange keeps its budget. -/
+theorem Exchanged.charged (exchange : Exchanged before x out after) (h : before.Charged) :
+    after.Charged := by
+  intro b link
+  have step := exchange.service
+  rw [link] at step
+  obtain ⟨old,had,kept⟩ := step.live
+  rcases kept with rfl | ⟨host,_,_,_,same,scheduled,live⟩
+  · exact h _ had
+  · obtain ⟨fifo,_,_,excess,cost,_⟩ := Loop.State.serviceStep_queue scheduled same live
+    exact (h _ had).step fifo excess cost
+
+/-- And in every loop state that the driver returns. -/
+theorem Batch.Reached.charged (path : Batch.Reached stop initial current) (h : initial.loop.Charged) :
+    current.loop.Charged := by
+  induction path with
+  | start => exact h
+  | more _ edge ih =>
+    cases edge with
+    | withdraw => exact ih
+    | short _ write exchange =>
+      obtain ⟨check,_,rfl⟩ := Batch.retry_iff.mp write
+      exact exchange.charged (ih.sent check)
+    | step _ write stable exchange go =>
+      have collected := ih.sent (Batch.complete_iff.mp write).1
+      have ready := exchange.charged fun b link => collected b (stable.service ▸ link)
+      intro b link
+      rw [(Batch.advanced write go).2.2.1,Loop.State.next_service] at link
+      exact ready b link
+
+/-- And in every state that a turn can have here. -/
+theorem Source.Held.charged (held : Source.Held stop current host) (path : Batch.Reached stop initial current)
+    (h : initial.loop.Charged) : host.Charged := by
+  intro b link
+  cases held with
+  | pending kept => exact path.charged h b (kept.service ▸ link)
+  | collected write kept => exact (path.charged h).sent write b (kept.service ▸ link)
+
+/-- One write adds at most the commands of its batch, and none to a service that is over its budget. -/
+theorem Source.sent_grows {n time} {sent : Loop.State β σ μ ε ρ} {old : Loop.Service β σ μ ε}
+    (path : Batch.Reached stop initial current) (h : initial.loop.Charged)
+    (write : current.loop.sent current.out n stop time current.display.critical = .ok sent)
+    (link : current.loop.service = some old) :
+    ∃ next, sent.service = some next ∧ next.queue.size ≤ old.queue.size + if old.excess.isSome then 0
+      else (current.out.outputs.toList.flatMap (·.records.toList)).length := by
+  have effect := (Loop.State.sent_service write).2.2
+  split at effect
+  · exact ⟨old,effect.1.trans link,Nat.le_add_right _ _⟩
+  · exact ⟨old.gather current.out,by rw [effect.1,link]; rfl,
+      (Loop.Service.gather_charged (path.charged h old link) _).2⟩
+
 end Room
 
 end LeanGtk.Driver.XHost

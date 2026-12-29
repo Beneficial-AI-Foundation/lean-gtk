@@ -13,9 +13,10 @@ Field names follow the `Lim.…` names used by the properties of Plan.md §4 (`L
 `Lim.springSettle`, `Lim.displayReply`, `Lim.clipboard`, `Lim.activationWindow`).
 Durations are `Nat` nanoseconds (Plan.md §3.5). Six fields are the raster caps of
 `Raster.Config` (`Raster.Config.ofLimits`, `LeanGtk.Graphics.Flatten`) with safe-pdf's defaults.
-The last seven fields bound the sound module (Plan.md §3.7, §4.15: `Lim.audioRate`,
+Seven fields bound the sound module (Plan.md §3.7, §4.15: `Lim.audioRate`,
 `Lim.audioQueue`, `Lim.audioWrite`, `Lim.audioReply`, `Lim.audioClip`, `Lim.audioStreams`,
-`Lim.audioVoices`).
+`Lim.audioVoices`). The last three bound what a program can make a session keep
+(`docs/resource-bounds.md`). They have default values, so a full record of the older fields still compiles.
 
 `LimitKind` names one field, so an error can say which limit was exceeded; `Limits.get`
 reads the field a kind names. `Limits.WellFormed` (every limit positive) is decidable, and
@@ -89,6 +90,12 @@ inductive LimitKind where
   | audioStreams
   /-- `Limits.audioVoices`: voices in one voice pool. -/
   | audioVoices
+  /-- `Limits.commands`: commands waiting or decided in one turn of a session. -/
+  | commands
+  /-- `Limits.commandBytes`: bytes of text in those commands. -/
+  | commandBytes
+  /-- `Limits.activations`: live user activations of one window. -/
+  | activations
   deriving DecidableEq, Repr, Inhabited
 
 namespace LimitKind
@@ -99,7 +106,8 @@ def all : List LimitKind :=
    imageSide, eventQueue, msgsPerFrame, clipboard, displayReply, activationWindow, secureDelay,
    animDuration, springSettle,
    rasterTol, vSamples, curveSegCap, coordLimit, arcSegCap, maxDashSteps,
-   audioRate, audioQueue, audioWrite, audioReply, audioClip, audioStreams, audioVoices]
+   audioRate, audioQueue, audioWrite, audioReply, audioClip, audioStreams, audioVoices,
+   commands, commandBytes, activations]
 
 /-- `all` lists every kind. -/
 theorem mem_all (k : LimitKind) : k ∈ all := by
@@ -142,6 +150,9 @@ def describe : LimitKind → String
   | audioClip => "sound clip bytes"
   | audioStreams => "sound streams"
   | audioVoices => "sound voices"
+  | commands => "commands of a session"
+  | commandBytes => "command text bytes"
+  | activations => "live user activations of a window"
 
 instance : ToString LimitKind := ⟨describe⟩
 
@@ -213,6 +224,12 @@ structure Limits where
   audioStreams : Nat
   /-- Most voices in one voice pool. Default 64. -/
   audioVoices : Nat
+  /-- Most commands of one session that wait or are decided in one turn, over all windows. Default 65 536. -/
+  commands : Nat := 65536
+  /-- Most bytes of UTF-8 text in those commands. Default 64 MiB. -/
+  commandBytes : Nat := 67108864
+  /-- Most user activations of one window that have not expired. Default 65 536. -/
+  activations : Nat := 65536
   deriving DecidableEq, Repr
 
 namespace Limits
@@ -251,6 +268,9 @@ def default : Limits where
   audioClip := 67108864         -- 64 MiB
   audioStreams := 8
   audioVoices := 64
+  commands := 65536             -- 2^16
+  commandBytes := 67108864      -- 64 MiB
+  activations := 65536          -- 2^16
 
 instance : Inhabited Limits := ⟨default⟩
 
@@ -287,6 +307,9 @@ def get (l : Limits) : LimitKind → Nat
   | .audioClip => l.audioClip
   | .audioStreams => l.audioStreams
   | .audioVoices => l.audioVoices
+  | .commands => l.commands
+  | .commandBytes => l.commandBytes
+  | .activations => l.activations
 
 /-- A well-formed set of limits: every limit is positive, so every bounded structure can hold
 at least one element and every timer has a non-empty window. -/
@@ -297,7 +320,8 @@ def WellFormed (l : Limits) : Prop :=
   0 < l.activationWindow ∧ 0 < l.secureDelay ∧ 0 < l.animDuration ∧ 0 < l.springSettle ∧
   0 < l.rasterTol ∧ 0 < l.vSamples ∧ 0 < l.curveSegCap ∧ 0 < l.coordLimit ∧ 0 < l.arcSegCap ∧ 0 < l.maxDashSteps ∧
   0 < l.audioRate ∧ 0 < l.audioQueue ∧ 0 < l.audioWrite ∧ 0 < l.audioReply ∧ 0 < l.audioClip ∧
-  0 < l.audioStreams ∧ 0 < l.audioVoices
+  0 < l.audioStreams ∧ 0 < l.audioVoices ∧
+  0 < l.commands ∧ 0 < l.commandBytes ∧ 0 < l.activations
 
 instance (l : Limits) : Decidable l.WellFormed := by
   unfold WellFormed; infer_instance
@@ -306,7 +330,7 @@ instance (l : Limits) : Decidable l.WellFormed := by
 theorem wellFormed_iff (l : Limits) : l.WellFormed ↔ ∀ k : LimitKind, 0 < l.get k := by
   constructor
   · intro h k
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25, h26, h27, h28, h29, h30, h31⟩ := h
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25, h26, h27, h28, h29, h30, h31, h32, h33, h34⟩ := h
     cases k <;> assumption
   · intro h
     exact ⟨h .side, h .nodes, h .treeDepth, h .children, h .paragraphBytes, h .undo,
@@ -314,7 +338,7 @@ theorem wellFormed_iff (l : Limits) : l.WellFormed ↔ ∀ k : LimitKind, 0 < l.
       h .msgsPerFrame, h .clipboard, h .displayReply, h .activationWindow, h .secureDelay,
       h .animDuration, h .springSettle, h .rasterTol, h .vSamples, h .curveSegCap, h .coordLimit, h .arcSegCap, h .maxDashSteps,
       h .audioRate, h .audioQueue, h .audioWrite, h .audioReply, h .audioClip, h .audioStreams,
-      h .audioVoices⟩
+      h .audioVoices, h .commands, h .commandBytes, h .activations⟩
 
 /-- In well-formed limits every limit is positive. -/
 theorem WellFormed.get_pos {l : Limits} (h : l.WellFormed) (k : LimitKind) : 0 < l.get k :=

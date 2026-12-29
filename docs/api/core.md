@@ -78,6 +78,9 @@ refers to.
 - `.audioClip` — `Limits.audioClip`: bytes in one sound file or clip.
 - `.audioStreams` — `Limits.audioStreams`: sound streams open in one session.
 - `.audioVoices` — `Limits.audioVoices`: voices in one voice pool.
+- `.commands` — `Limits.commands`: commands waiting or decided in one turn of a session.
+- `.commandBytes` — `Limits.commandBytes`: bytes of text in those commands.
+- `.activations` — `Limits.activations`: live user activations of one window.
 
 ### `Limits`
 
@@ -119,6 +122,9 @@ The resource limits of Plan.md §3.7. All sizes are counts or bytes; all duratio
 - `audioClip : Nat` — Most bytes accepted from one sound file, and in one decoded clip. Default 64 MiB.
 - `audioStreams : Nat` — Most sound streams open in one session. Default 8.
 - `audioVoices : Nat` — Most voices in one voice pool. Default 64.
+- `commands : Nat := 65536` — Most commands of one session that wait or are decided in one turn, over all windows. Default 65 536.
+- `commandBytes : Nat := 67108864` — Most bytes of UTF-8 text in those commands. Default 64 MiB.
+- `activations : Nat := 65536` — Most user activations of one window that have not expired. Default 65 536.
 
 ### `Limits.default`
 

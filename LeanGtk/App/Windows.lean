@@ -121,6 +121,20 @@ def Output.effects (out : Output μ ε) : List (Owner × EffectId × ε) :=
 def Output.tasks (out : Output μ ε) : List (Owner × TaskId × Task μ) :=
   out.records.toList.filterMap fun (o,r) => (Commands.task? r.request).map (o,·)
 
+/-- How much waits in the two parts of the command queue, counted once per command. The proof makes a
+stale count impossible. -/
+abbrev Weight (pending staged : List (Owner × Cmd μ ε)) :=
+  {l : Commands.Load // l = .of ((pending ++ staged.reverse).map Prod.snd)}
+
+/-- There is one count for a queue. -/
+instance (pending staged : List (Owner × Cmd μ ε)) : Subsingleton (Weight pending staged) :=
+  ⟨fun a b => Subtype.ext (a.property.trans b.property.symm)⟩
+
+private theorem weight_heq {pending s t : List (Owner × Cmd μ ε)} (h : s = t) (a : Weight pending s)
+    (b : Weight pending t) : HEq a b := by
+  subst h
+  exact heq_of_eq (Subsingleton.elim _ _)
+
 /-- Producer-side cursor. Deferred suffixes are outside each bounded host
 queue. Internal retry events retain the submitting owner until consumed. -/
 structure Machine (σ μ ε ρ : Type) (lim : Limits) where
@@ -128,6 +142,8 @@ structure Machine (σ μ ε ρ : Type) (lim : Limits) where
   todo : List (Owner × HostInput μ ρ) := []
   pending : List (Owner × Cmd μ ε) := []
   staged : List (Owner × Cmd μ ε) := []
+  /-- The number and the text bytes of `waiting`. Only what is added or removed is counted. -/
+  weight : Weight pending staged := ⟨_,rfl⟩
   changed : Bool := false
   reopen : List WindowKey := []
   added : List Owner := []
@@ -155,6 +171,118 @@ def Machine.pointer (m : Machine σ μ ε ρ lim) (o : Owner) : PointerShape :=
 
 /-- The commands that wait for execution, oldest first. -/
 def Machine.waiting (m : Machine σ μ ε ρ lim) : List (Owner × Cmd μ ε) := m.pending ++ m.staged.reverse
+
+/-- `waiting` without a copy of the queue if nothing is new. -/
+def Machine.waitingFast (m : Machine σ μ ε ρ lim) : List (Owner × Cmd μ ε) :=
+  match m.staged with
+  | [] => m.pending
+  | staged => m.pending ++ staged.reverse
+
+/-- The two give the same list. -/
+@[csimp] theorem Machine.waiting_fast : @Machine.waiting = @Machine.waitingFast := by
+  funext _ _ _ _ _ m
+  unfold waiting waitingFast
+  split
+  · rename_i none; simp [none]
+  · rfl
+
+/-- The largest number of live user activations in one window. Windows that are kept only for their
+departure count too. -/
+def Machine.activations (m : Machine σ μ ε ρ lim) : Nat :=
+  m.state.windows.fold (fun n _ w => max n w.host.route.activation.size) 0
+
+/-- What a host checks after every turn, before it keeps the machine or carries out the output: the
+commands that this turn decided and those that wait, by number and text (`Limits.commands`,
+`Limits.commandBytes`), and the activations of each window (`Limits.activations`). Over a limit nothing
+is cut: the host refuses the whole turn with the error, before any effect of it. The app has already
+built its lists by then, so this limits what is kept and not what an update function allocates. -/
+def Machine.allow (m : Machine σ μ ε ρ lim) (out : Output μ ε) : Result Unit := do
+  (out.records.foldl (fun l r => l.add r.2.command) m.weight.val).check lim
+  lim.check .activations m.activations
+
+/-- What the limits allow a machine to keep between two turns. -/
+structure Machine.Fits (m : Machine σ μ ε ρ lim) : Prop where
+  count : m.waiting.length ≤ lim.commands
+  bytes : (m.waiting.map fun x => Commands.bytes x.2).sum ≤ lim.commandBytes
+  activations : ∀ (o : Owner) w, m.state.windows[o]? = some w →
+    w.host.route.activation.size ≤ lim.activations
+
+private theorem records_load (rs : List (Owner × Commands.Receipt μ ε)) (l : Commands.Load) :
+    rs.foldl (fun l r => l.add r.2.command) l =
+      ⟨l.count + rs.length,l.bytes + (rs.map fun r => Commands.bytes r.2.command).sum⟩ := by
+  have h := Commands.Load.foldl_add l (rs.map (·.2.command))
+  rw [List.foldl_map] at h
+  simpa [Commands.Load.of,Function.comp_def] using h
+
+/-- `activations` is the largest: every window has at most so many. -/
+theorem Machine.activations_max (m : Machine σ μ ε ρ lim) (n : Nat) :
+    m.activations ≤ n ↔ ∀ (o : Owner) w, m.state.windows[o]? = some w →
+      w.host.route.activation.size ≤ n := by
+  have go (xs : List (Owner × WindowState μ lim)) (a : Nat) :
+      xs.foldl (fun n x => max n x.2.host.route.activation.size) a ≤ n ↔
+        a ≤ n ∧ ∀ x ∈ xs, x.2.host.route.activation.size ≤ n := by
+    induction xs generalizing a with
+    | nil => simp
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih,List.forall_mem_cons,Nat.max_le,and_assoc]
+  rw [Machine.activations,Std.HashMap.fold_eq_foldl_toList,go]
+  constructor
+  · intro h o w found
+    exact h.2 (o,w) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr found)
+  · intro h
+    exact ⟨Nat.zero_le _,fun x mem => h x.1 x.2 (Std.HashMap.mem_toList_iff_getElem?_eq_some.mp mem)⟩
+
+/-- When a turn is allowed: the commands that it decided and those that wait are together within both
+limits, and so are the activations of every window. -/
+theorem Machine.allow_iff (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    m.allow out = .ok () ↔
+      m.waiting.length + out.records.size ≤ lim.commands ∧
+      (m.waiting.map fun x => Commands.bytes x.2).sum +
+        (out.records.toList.map fun r => Commands.bytes r.2.command).sum ≤ lim.commandBytes ∧
+      ∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.route.activation.size ≤ lim.activations := by
+  have load : out.records.foldl (fun l r => l.add r.2.command) m.weight.val =
+      ⟨m.waiting.length + out.records.size,(m.waiting.map fun x => Commands.bytes x.2).sum +
+        (out.records.toList.map fun r => Commands.bytes r.2.command).sum⟩ := by
+    rw [← Array.foldl_toList,records_load,m.weight.property]
+    simp [Commands.Load.of,Machine.waiting,Function.comp_def]
+  unfold allow
+  rw [load]
+  simp only [bind,Except.bind]
+  constructor
+  · intro ok
+    split at ok
+    · contradiction
+    · rename_i first
+      have a := (Commands.Load.check_iff ..).mp first
+      exact ⟨a.1,a.2,(m.activations_max _).mp ((Limits.check_eq_ok_iff ..).mp ok)⟩
+  · rintro ⟨a,b,c⟩
+    rw [(Commands.Load.check_iff ..).mpr ⟨a,b⟩]
+    exact (Limits.check_eq_ok_iff ..).mpr ((m.activations_max _).mpr c)
+
+/-- What is allowed fits. -/
+theorem Machine.allow_fits {m : Machine σ μ ε ρ lim} {out : Output μ ε} (ok : m.allow out = .ok ()) :
+    m.Fits := by
+  obtain ⟨a,b,c⟩ := (m.allow_iff out).mp ok
+  exact ⟨by omega,by omega,c⟩
+
+/-- A refusal is a limit error that says which limit, and it is right. -/
+theorem Machine.allow_error {m : Machine σ μ ε ρ lim} {out : Output μ ε} {e : Error}
+    (failed : m.allow out = .error e) :
+    ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧ lim.get kind < n ∧
+      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations) := by
+  simp only [allow,Commands.Load.check,bind,Except.bind] at failed
+  split at failed
+  · rename_i first
+    cases failed
+    split at first
+    · rename_i one
+      cases first
+      obtain ⟨rfl,over⟩ := Limits.check_eq_error one
+      exact ⟨_,_,rfl,over,.inl rfl⟩
+    · obtain ⟨rfl,over⟩ := Limits.check_eq_error first
+      exact ⟨_,_,rfl,over,.inr (.inl rfl)⟩
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error failed
+    exact ⟨_,_,rfl,over,.inr (.inr rfl)⟩
 
 /-- Continue without fresh input until this becomes false. Blocked commands
 alone wait for capacity, without busy polling. -/
@@ -246,6 +374,17 @@ def queuePaste (o : Owner) (tickets : List Nat) (waiting : List (Owner × Nat)) 
   | none => waiting
   | some ticket => waiting.filter (·.1 != o) ++ [(o,ticket)]
 
+private theorem staged_load (o : Owner) (cmds : List (Cmd μ ε)) (pending staged : List (Owner × Cmd μ ε)) :
+    cmds.foldr (fun c l => l.add c) (Commands.Load.of ((pending ++ staged.reverse).map Prod.snd)) =
+      .of ((pending ++ (cmds.foldr (fun c acc => (o,c) :: acc) staged).reverse).map Prod.snd) := by
+  induction cmds with
+  | nil => rfl
+  | cons c cs ih =>
+    rw [List.foldr_cons,List.foldr_cons,ih,List.reverse_cons,← List.append_assoc]
+    generalize pending ++ (cs.foldr (fun c acc => (o,c) :: acc) staged).reverse = queue
+    rw [List.map_append]
+    exact (Commands.Load.of_concat ..).symm
+
 -- Take over the result of one portion: the model, the captured commands and the window's session.
 -- The rest of the portion stays at the head of the queue of turns.
 private def absorb (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (o : Owner)
@@ -260,6 +399,7 @@ private def absorb (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (o : O
   let state := {s with model,windows := s.windows.insert o next,serial := next.host.route.activation.issued}
   ({m with
       state,staged,todo := more,
+      weight := ⟨cmds.foldr (fun c l => l.add c) m.weight.val,by rw [m.weight.property]; exact staged_load o cmds ..⟩
       pastes := queuePaste o incoming.reads m.pastes
       changed := m.changed || !(mode.application work.processed).isEmpty},
     {processed := work.processed.map (o,·),events := incoming.events.map (o,·),
@@ -356,12 +496,65 @@ private def issueAll (serialize : Bool) (f : Flow σ μ ε lim) :
     | none => (f,(o,c) :: rest)
     | some next => issueAll serialize next rest
 
+-- The same, with the load of what is left. Only the commands that were executed are counted.
+private def issueLoad (serialize : Bool) (f : Flow σ μ ε lim) (l : Commands.Load) :
+    List (Owner × Cmd μ ε) → (Flow σ μ ε lim × List (Owner × Cmd μ ε)) × Commands.Load
+  | [] => ((f,[]),l)
+  | (o,c) :: rest =>
+    match issueOne serialize f o c with
+    | none => ((f,(o,c) :: rest),l)
+    | some next => issueLoad serialize next (l.drop c) rest
+
+private theorem issueLoad_eq (serialize : Bool) (f : Flow σ μ ε lim) (l : Commands.Load)
+    (cs : List (Owner × Cmd μ ε)) : (issueLoad serialize f l cs).1 = issueAll serialize f cs := by
+  induction cs generalizing f l with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [issueLoad,issueAll]
+    cases issueOne serialize f x.1 x.2 with
+    | none => rfl
+    | some next => exact ih _ _
+
+private theorem issueLoad_load (serialize : Bool) (f : Flow σ μ ε lim) (l : Commands.Load)
+    (cs : List (Owner × Cmd μ ε)) (exact_ : l = .of (cs.map Prod.snd)) :
+    (issueLoad serialize f l cs).2 = .of (((issueLoad serialize f l cs).1.2 ++ [].reverse).map Prod.snd) := by
+  induction cs generalizing f l with
+  | nil => exact exact_
+  | cons x xs ih =>
+    rw [issueLoad]
+    cases issueOne serialize f x.1 x.2 with
+    | none => simpa using exact_
+    | some next => exact ih _ _ (by rw [exact_]; exact Commands.Load.drop_cons ..)
+
+-- What the execution of a part of the queue leaves behind.
+private def install (m : Machine σ μ ε ρ lim) (r : (Flow σ μ ε lim × List (Owner × Cmd μ ε)) × Commands.Load)
+    (load : r.2 = .of ((r.1.2 ++ [].reverse).map Prod.snd)) : Machine σ μ ε ρ lim × Output μ ε :=
+  ({m with
+    state := r.1.1.state,clipboard := r.1.1.clipboard,pending := r.1.2,staged := [],weight := ⟨r.2,load⟩},
+    r.1.1.out)
+
+private theorem install_eq (m : Machine σ μ ε ρ lim)
+    (r : (Flow σ μ ε lim × List (Owner × Cmd μ ε)) × Commands.Load) (load)
+    (x : Flow σ μ ε lim × List (Owner × Cmd μ ε)) (eq : r.1 = x) :
+    install m r load = ({m with
+      state := x.1.state,clipboard := x.1.clipboard,pending := x.2,staged := [],weight := ⟨_,rfl⟩},x.1.out) := by
+  subst eq
+  unfold install
+  congr 2
+  exact Subsingleton.elim _ _
+
 -- No window has pending messages at this point. Commands, including retries,
 -- see the exact activation ledger of their source window and the latest clock.
 private def flush (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     Machine σ μ ε ρ lim × Output μ ε :=
-  let (f,pending) := issueAll m.serializeClipboard ⟨m.state,m.clipboard,out⟩ (m.pending ++ m.staged.reverse)
-  ({m with state := f.state,clipboard := f.clipboard,pending,staged := []},f.out)
+  install m (issueLoad m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.weight.val m.waiting)
+    (issueLoad_load _ _ _ _ m.weight.property)
+
+private theorem flush_eq (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    let r := issueAll m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
+    flush m out = ({m with state := r.1.state,clipboard := r.1.clipboard,pending := r.2,staged := []
+                           weight := ⟨_,rfl⟩},r.1.out) := by
+  exact install_eq _ _ _ _ (issueLoad_eq ..)
 
 private def merge (a b : Scheduler.Plan) : Scheduler.Plan :=
   ⟨a.frame || b.frame, (a.wakeAt.toList ++ b.wakeAt.toList).min?⟩
@@ -787,11 +980,58 @@ private def issue (policy : Capability.Policy) (serialize : Bool) (f : Flow σ �
       | none => (f,(o,c) :: rest)
       | some next => issue policy serialize next rest
 
+-- The same, with the load of what is left. Only the commands that were decided are counted.
+private def issueLoad (policy : Capability.Policy) (serialize : Bool) (f : Flow σ μ ε lim)
+    (l : Commands.Load) :
+    List (Owner × Cmd μ ε) → (Flow σ μ ε lim × List (Owner × Cmd μ ε)) × Commands.Load
+  | [] => ((f,[]),l)
+  | (o,c) :: rest =>
+    match policy.check (Capability.command c) with
+    | .error cap => issueLoad policy serialize {f with out := refuse f.out o cap} (l.drop c) rest
+    | .ok () =>
+      match issueOne serialize f o c with
+      | none => ((f,(o,c) :: rest),l)
+      | some next => issueLoad policy serialize next (l.drop c) rest
+
+private theorem issueLoad_eq (policy : Capability.Policy) (serialize : Bool) (f : Flow σ μ ε lim)
+    (l : Commands.Load) (cs : List (Owner × Cmd μ ε)) :
+    (issueLoad policy serialize f l cs).1 = issue policy serialize f cs := by
+  induction cs generalizing f l with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [issueLoad,issue]
+    split
+    · exact ih _ _
+    · cases issueOne serialize f x.1 x.2 with
+      | none => rfl
+      | some next => exact ih _ _
+
+private theorem issueLoad_load (policy : Capability.Policy) (serialize : Bool) (f : Flow σ μ ε lim)
+    (l : Commands.Load) (cs : List (Owner × Cmd μ ε)) (exact_ : l = .of (cs.map Prod.snd)) :
+    (issueLoad policy serialize f l cs).2 =
+      .of (((issueLoad policy serialize f l cs).1.2 ++ [].reverse).map Prod.snd) := by
+  induction cs generalizing f l with
+  | nil => exact exact_
+  | cons x xs ih =>
+    have less : l.drop x.2 = .of (xs.map Prod.snd) := by rw [exact_]; exact Commands.Load.drop_cons ..
+    rw [issueLoad]
+    split
+    · exact ih _ _ less
+    · cases issueOne serialize f x.1 x.2 with
+      | none => simpa using exact_
+      | some next => exact ih _ _ less
+
 /-- Flush pending and newly staged commands under the same policy. -/
 def checkedFlush (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
     Machine σ μ ε ρ lim × Output μ ε :=
-  let (f,pending) := issue policy m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
-  ({m with state := f.state,clipboard := f.clipboard,pending,staged := []},f.out)
+  install m (issueLoad policy m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.weight.val m.waiting)
+    (issueLoad_load _ _ _ _ _ m.weight.property)
+
+theorem checkedFlush_eq (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    let r := issue policy m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
+    checkedFlush policy m out = ({m with
+      state := r.1.state,clipboard := r.1.clipboard,pending := r.2,staged := [],weight := ⟨_,rfl⟩},r.1.out) := by
+  exact install_eq _ _ _ _ (issueLoad_eq ..)
 
 -- Field paste bypasses command issue. Observe the same retirement and waiting
 -- rules as ask, but never give an unauthorized ticket to the slot or output.
@@ -1409,13 +1649,14 @@ theorem flush_order (policy : Capability.Policy) (m : Machine σ μ ε ρ lim) (
   obtain ⟨trace,eq,checked,ran,stuck⟩ :=
     issue_ran policy m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
   obtain ⟨rs,records,delivered⟩ := ran.records
+  rw [checkedFlush_eq]
   refine ⟨trace,rs,?_,checked,records,delivered,?_,?_⟩
-  · simpa [checkedFlush,Machine.waiting] using eq
+  · simpa [Machine.waiting] using eq
   · intro x hx
     exact ran.authentic _ (List.mem_map.mpr ⟨x,hx,rfl⟩)
   · intro x h
     apply stuck x
-    simpa [checkedFlush,Machine.waiting] using h
+    simpa [Machine.waiting] using h
 
 private theorem paste_records (xs : List (Owner × Nat)) (out : Output μ ε) :
     (xs.foldl (fun a x => refuse a x.1 .fieldPaste) out).records.toList =
@@ -1502,7 +1743,7 @@ private theorem drainInput_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     drainInput mode p {m with todo := tail} o e w incoming = ({m with
       state := {m.state with model := batch.model,windows := m.state.windows.insert o next,
                              serial := next.host.route.activation.issued}
-      staged := (incoming.writes ++ batch.commands).reverse.map (o,·) ++ m.staged
+      staged := (incoming.writes ++ batch.commands).reverse.map (o,·) ++ m.staged,weight := ⟨_,rfl⟩
       pastes := queuePaste o incoming.reads m.pastes
       todo := if !incoming.retry.isEmpty then (o,.retry incoming.retry) :: tail
         else if !part.state.queue.items.isEmpty then (o,.pump) :: tail else tail
@@ -1521,8 +1762,13 @@ private theorem drainInput_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   change absorb mode {m with todo := tail} o incoming work = _
   unfold absorb
   rw [model]
-  simp only [foldr,List.reverse_append]
-  rfl
+  have queue : (batch.commands.reverse ++ incoming.writes.reverse).foldr (fun c acc => (o,c) :: acc) m.staged =
+      (incoming.writes ++ batch.commands).reverse.map (o,·) ++ m.staged := by
+    rw [foldr,List.reverse_append]
+  refine Prod.ext ?_ rfl
+  dsimp only
+  congr 1
+  exact weight_heq queue _ _
 
 private theorem drain_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (tail : List (Owner × HostInput μ ρ)) (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) :
@@ -1535,7 +1781,7 @@ private theorem drain_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m :
     drain mode p {m with todo := tail} o e w = ({m with
       state := {m.state with model := batch.model,windows := m.state.windows.insert o next,
                              serial := next.host.route.activation.issued}
-      staged := (incoming.writes ++ batch.commands).reverse.map (o,·) ++ m.staged
+      staged := (incoming.writes ++ batch.commands).reverse.map (o,·) ++ m.staged,weight := ⟨_,rfl⟩
       pastes := queuePaste o incoming.reads m.pastes
       todo := if !incoming.retry.isEmpty then (o,.retry incoming.retry) :: tail
         else if !part.state.queue.items.isEmpty then (o,.pump) :: tail else tail
@@ -1556,9 +1802,9 @@ private structure Served (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m n
       (m.fieldWrites p ++ (folded mode p m.state.model out.processed).commands).map (o,·)
   model : next.state.model = (folded mode p m.state.model out.processed).model
   budget : out.processed.length ≤ lim.msgsPerFrame
-  same : next = {m with
+  same : ∃ weight, next = {m with
     state := {m.state with model := next.state.model,windows := next.state.windows,serial := next.state.serial}
-    todo := next.todo,staged := next.staged,changed := next.changed,pastes := next.pastes}
+    todo := next.todo,staged := next.staged,weight,changed := next.changed,pastes := next.pastes}
   pastes : next.pastes = m.asking p
   changed : next.changed = (m.changed || !(mode.application (out.processed.map Prod.snd)).isEmpty)
   only : out = {processed := out.processed,events := out.events,errors := out.errors,refused := out.refused}
@@ -1579,7 +1825,7 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
         simp [folded,application_nil,Machine.fieldWrites,Machine.turn?,none]⟩
       model := by simp [folded,application_nil]
       budget := Nat.zero_le _
-      same := rfl
+      same := ⟨_,rfl⟩
       pastes := by simp [Machine.asking,Machine.turn?,none]
       changed := by simp [application_nil]
       only := rfl
@@ -1602,7 +1848,7 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
           List.reverse_reverse,List.append_assoc,List.map_append]
       · simp only [folded,tagged]
       · simpa using part.2
-      · rfl
+      · exact ⟨_,rfl⟩
       · simp only [Machine.asking,Machine.turn?,head,found,List.head?_cons,Option.bind_some,Option.map_some]
       · simp only [tagged]
       · rfl
@@ -1651,7 +1897,7 @@ private theorem serve_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m
           simp [folded,application_nil,Machine.waiting,Machine.fieldWrites,Machine.turn?,head,missing]⟩
         model := by simp [folded,application_nil]
         budget := Nat.zero_le _
-        same := rfl
+        same := ⟨_,rfl⟩
         pastes := by simp [Machine.asking,Machine.turn?,head,missing]
         changed := by simp [application_nil]
         only := rfl
@@ -1709,7 +1955,7 @@ private theorem Restricted.stage_queue (cfg : Restricted.Profile) (mode : Runtim
   by_cases ordinary : ∀ o e w, m.turn? = some (o,e,w) → deniedCut? cfg (m.single w) e = none
   · rw [stage_eq cfg mode p m ordinary]
     have h := serve_spec mode p m
-    exact ⟨by rw [h.only],by rw [h.same],h.pastes,h.owner⟩
+    exact ⟨by rw [h.only],by rw [h.same.choose_spec],h.pastes,h.owner⟩
   unfold stage
   split
   · rename_i empty
@@ -2222,9 +2468,11 @@ private theorem flush_spec (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
       Ran ⟨m.state,m.clipboard,out⟩ f issued ∧
       issued.map (fun x => (x.1,x.2.command)) ++ (flush m out).1.waiting = m.waiting ∧
       flush m out = ({m with state := f.state,clipboard := f.clipboard
-                             pending := (flush m out).1.pending,staged := []},f.out) := by
+                             pending := (flush m out).1.pending,staged := [],weight := ⟨_,rfl⟩},f.out) := by
   obtain ⟨issued,all,ran,_⟩ := issueAll_ran m.serializeClipboard ⟨m.state,m.clipboard,out⟩ m.waiting
-  exact ⟨issued,_,ran,by simpa [flush,Machine.waiting] using all,rfl⟩
+  refine ⟨issued,_,ran,?_,?_⟩
+  · rw [flush_eq]; simpa [Machine.waiting] using all
+  · rw [flush_eq]
 
 -- The part of a turn after the messages, for a machine without unfinished messages.
 private structure Finished (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m next : Machine σ μ ε ρ lim)
@@ -2589,8 +2837,8 @@ private theorem advance_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
   obtain ⟨o,own,mine,waiting⟩ := served.owner
   have quietly : a.records = #[] ∧ a.frames = #[] := by rw [served.only]; exact ⟨rfl,rfl⟩
   have judge : (fun o => (one.state.windows[o]?).map (·.host.route)) = m.judge p := funext served.route
-  have clip : one.clipboard = m.clipboard := by rw [served.same]
-  have cfg : one.state.cfg = m.state.cfg := by rw [served.same]
+  have clip : one.clipboard = m.clipboard := by rw [served.same.choose_spec]
+  have cfg : one.state.cfg = m.state.cfg := by rw [served.same.choose_spec]
   split
   · rename_i more
     exact {
@@ -2610,7 +2858,7 @@ private theorem advance_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
         rw [quietly.2]; simp
       source := .inl (by
         show one.state.declared = _
-        rw [served.same])
+        rw [served.same.choose_spec])
       declared := fun h => absurd quietly.2 h
       unfinished := fun _ => ⟨quietly.1,quietly.2,hn.symm⟩
       plan := rfl }
@@ -2639,7 +2887,7 @@ private theorem advance_turn (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
       rw [eq]; exact ran.refused served.refused
     have model : (flush one a).1.state.model = one.state.model := by rw [eq]; exact ran.model
     have decl : (flush one a).1.state.declared = m.state.declared := by
-      rw [eq]; exact ran.declared.trans (by rw [served.same])
+      rw [eq]; exact ran.declared.trans (by rw [served.same.choose_spec])
     have pastes : (flush one a).1.pastes = m.asking p := by rw [eq]; exact served.pastes
     have cfg2 : (flush one a).1.state.cfg = m.state.cfg := by rw [eq]; exact ran.cfg.trans cfg
     split
@@ -2866,7 +3114,7 @@ theorem resume_pointers (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : 
           split <;> simp only [List.lookup_cons,ne,ih,eq,false_or]
   have busy := serve_busy mode p m
   have served := (serve_spec mode p m)
-  have same : (serve mode p m).1.pointed = m.pointed := by rw [served.same]
+  have same : (serve mode p m).1.pointed = m.pointed := by rw [served.same.choose_spec]
   have none : (serve mode p m).2.pointers = [] := by rw [served.only]
   dsimp only
   rw [advance_eq]
@@ -3935,6 +4183,8 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     Issued profile m b.1 a b.2 := by
   cases profile with
   | none =>
+    dsimp only [flushCommands]
+    rw [flush_eq]
     obtain ⟨issued,order,ran,stuck⟩ :=
       issueAll_ran m.serializeClipboard ⟨m.state,m.clipboard,a⟩ m.waiting
     obtain ⟨rs,records,delivered⟩ := ran.records
@@ -3943,7 +4193,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
       events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts⟩
     · refine ⟨issued.map (fun x => (x.1,x.2.command,x.2)),rs,?_,records,?_,?_⟩
-      · simpa [Function.comp_def,flushCommands,flush,Machine.waiting] using order
+      · simpa [Function.comp_def,Machine.waiting] using order
       · rw [List.map_map]
         change Delivered _ (issued.map id) _ _
         rw [List.map_id]
@@ -3953,8 +4203,10 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
         exact ⟨rfl,ran.authorized r hr⟩
     · intro x h
       apply stuck x
-      simpa [flushCommands,flush,Machine.waiting] using h
+      simpa [Machine.waiting] using h
   | some cfg =>
+    dsimp only [flushCommands]
+    rw [Restricted.checkedFlush_eq]
     obtain ⟨trace,order,checked,ran,stuck⟩ :=
       Restricted.issue_ran cfg.policy m.serializeClipboard ⟨m.state,m.clipboard,a⟩ m.waiting
     obtain ⟨rs,records,delivered⟩ := ran.records
@@ -3963,12 +4215,92 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
       events,processed,fun dead => (ran.closed dead).1,⟨trace,rs,?_,records,delivered,?_⟩,?_,
       ran.cfg,ran.hosts⟩
-    · simpa [flushCommands,Restricted.checkedFlush,Machine.waiting] using order
+    · simpa [Machine.waiting] using order
     · intro x mem
       exact ⟨checked x mem,ran.authorized _ (List.mem_map.mpr ⟨x,mem,rfl⟩)⟩
     · intro x h
       apply stuck x
-      simpa [flushCommands,Restricted.checkedFlush,Machine.waiting] using h
+      simpa [Machine.waiting] using h
+
+/-- Why a command waits: its window lives, and either the clipboard slot is taken or the table of its own
+kind in that window is full. -/
+def Held (m : Machine σ μ ε ρ lim) (x : Owner × Cmd μ ε) : Prop :=
+  ∃ w, m.state.windows[x.1]? = some w ∧ m.state.roster.live x.1 = true ∧
+    ((m.serializeClipboard = true ∧ m.clipboard.isSome = true ∧ Clipboard.command x.2 = true) ∨
+      Commands.Full w.host.route.activation.now w.host.commands x.2)
+
+private theorem issueOne_held (m : Machine σ μ ε ρ lim) (a : Output μ ε) (x : Owner × Cmd μ ε)
+    (stuck : issueOne m.serializeClipboard ⟨m.state,m.clipboard,a⟩ x.1 x.2 = none) : Held m x := by
+  unfold issueOne at stuck
+  dsimp only at stuck
+  split at stuck
+  · rename_i w found
+    obtain ⟨there,live⟩ := Option.filter_eq_some_iff.mp found
+    refine ⟨w,there,live,?_⟩
+    split at stuck
+    · rename_i taken
+      simp only [Bool.and_eq_true] at taken
+      exact .inl ⟨taken.1.1,taken.1.2,taken.2⟩
+    · split at stuck
+      · rename_i left
+        rw [commandWork_issued] at left
+        have full := Commands.run_full (by simpa using left)
+        right
+        cases c : x.2 <;> rw [c] at full <;> exact full
+      · contradiction
+  · split at stuck <;> contradiction
+
+/-- A command that waits has such a reason, under either kind of runtime. -/
+theorem blocked_held {profile : Option Restricted.Profile} {m : Machine σ μ ε ρ lim} {a : Output μ ε}
+    {x : Owner × Cmd μ ε} (stuck : blocked profile m a x) : Held m x := by
+  cases profile with
+  | none => exact issueOne_held m a x stuck
+  | some cfg => exact issueOne_held m a x stuck.2
+
+/-- Every attempt makes progress. What waits afterwards is a suffix of what waited before, its first
+command has a reason to wait in the new state, and it is shorter unless the first command was held. -/
+theorem flush_progress (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    let next := (flushCommands profile m a).1
+    next.waiting <:+ m.waiting ∧
+    (∀ x, next.waiting.head? = some x → Held next x) ∧
+    ∀ x, m.waiting.head? = some x → ¬ Held m x → next.waiting.length < m.waiting.length := by
+  have all := issue_history profile m a
+  obtain ⟨trace,_,order,_⟩ := all.decisions
+  refine ⟨⟨_,order⟩,fun x h => blocked_held (all.suffix x h),fun x head free => ?_⟩
+  have goes : issueOne m.serializeClipboard ⟨m.state,m.clipboard,a⟩ x.1 x.2 ≠ none :=
+    fun stuck => free (issueOne_held m a x stuck)
+  obtain ⟨rest,cons⟩ : ∃ rest, m.waiting = x :: rest := by
+    cases eq : m.waiting with
+    | nil => rw [eq] at head; contradiction
+    | cons y rest => rw [eq] at head; cases head; exact ⟨rest,rfl⟩
+  have shorter : (flushCommands profile m a).1.waiting <:+ rest := by
+    cases profile with
+    | none =>
+      dsimp only [flushCommands]
+      rw [flush_eq,cons]
+      cases one : issueOne m.serializeClipboard ⟨m.state,m.clipboard,a⟩ x.1 x.2 with
+      | none => exact absurd one goes
+      | some f =>
+        obtain ⟨issued,order,_⟩ := issueAll_ran m.serializeClipboard f rest
+        exact ⟨issued.map fun x => (x.1,x.2.command),by simpa [issueAll,one,Machine.waiting] using order⟩
+    | some cfg =>
+      dsimp only [flushCommands]
+      rw [Restricted.checkedFlush_eq,cons]
+      by_cases grant : Capability.command x.2 ∈ cfg.policy.grants
+      · cases one : issueOne m.serializeClipboard ⟨m.state,m.clipboard,a⟩ x.1 x.2 with
+        | none => exact absurd one goes
+        | some f =>
+          obtain ⟨trace,order,_⟩ := Restricted.issue_ran cfg.policy m.serializeClipboard f rest
+          exact ⟨trace.map fun x => (x.1,x.2.1),by
+            simpa [Restricted.issue,Capability.Policy.check,grant,one,Machine.waiting] using order⟩
+      · obtain ⟨trace,order,_⟩ := Restricted.issue_ran cfg.policy m.serializeClipboard
+          {(⟨m.state,m.clipboard,a⟩ : Flow σ μ ε lim) with
+            out := Restricted.refuse a x.1 (Capability.command x.2)} rest
+        exact ⟨trace.map fun x => (x.1,x.2.1),by
+          simpa [Restricted.issue,Capability.Policy.check,grant,Machine.waiting] using order⟩
+  have := shorter.length_le
+  rw [cons,List.length_cons]
+  omega
 
 /-- The actual publication decision after the first flush. A last close
 can invoke the same command function a second time. -/
@@ -5031,7 +5363,7 @@ theorem budget_waits (profile : Option Restricted.Profile) (p : Program σ μ ε
     cases profile with
     | none =>
       have same := serve_spec mode p m
-      exact asking_waits p m o ticket (by rw [same.same]) same.pastes staged
+      exact asking_waits p m o ticket (by rw [same.same.choose_spec]) same.pastes staged
     | some cfg =>
       have same := Restricted.stage_queue cfg mode p m
       exact asking_waits p m o ticket same.2.1 same.2.2.1 staged

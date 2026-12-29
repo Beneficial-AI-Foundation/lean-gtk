@@ -58,22 +58,27 @@ structure State where
   now : Instant
   issued : Nat
   private records : List (UserActivation × Instant)
+  /-- How many records there are. It is stored, so that a host can compare it with
+  `Limits.activations` in every turn (`docs/resource-bounds.md`). -/
+  size : Nat
+  private sized : size = records.length
 
 namespace State
 
 /-- A new runtime has no outstanding authority. -/
-def initial : State := ⟨0,0,[]⟩
+def initial : State := ⟨0,0,[],0,rfl⟩
 
 /-- Advance the clock monotonically and forget expired records. Equal-to-deadline
 tokens remain valid. A backward clock reading never extends a deadline. -/
 def tick (s : State) (lim : Limits) (time : Instant) : State :=
   let now := max s.now time
-  ⟨now, s.issued, s.records.filter fun entry => decide (now ≤ entry.2 + lim.activationWindow)⟩
+  let kept := s.records.filter fun entry => decide (now ≤ entry.2 + lim.activationWindow)
+  ⟨now, s.issued, kept, kept.length, rfl⟩
 
 -- The only place that makes a token.
 private def issue (s : State) : State × Option UserActivation :=
   let token := UserActivation.mk s.issued
-  (⟨s.now, s.issued + 1, (token,s.now) :: s.records⟩, some token)
+  (⟨s.now, s.issued + 1, (token,s.now) :: s.records, s.size + 1, by simp [s.sized]⟩, some token)
 
 /-- Issue one token per accepted user gesture, timestamped by the runtime. -/
 def observe (s : State) (event : Event) : State × Option UserActivation :=
@@ -87,6 +92,22 @@ def choose (s : State) (cause : Cause) : State × Option UserActivation :=
 /-- A record ties an issued serial to its original timestamp. -/
 def Recorded (s : State) (token : UserActivation) (time : Instant) : Prop :=
   (token,time) ∈ s.records
+
+/-- `size` counts the records: one list has them all, and it is that long. -/
+theorem size_exact (s : State) : ∃ all : List (UserActivation × Instant), all.length = s.size ∧
+    ∀ token time, s.Recorded token time ↔ (token,time) ∈ all :=
+  ⟨s.records,s.sized.symm,fun _ _ => Iff.rfl⟩
+
+/-- An input adds at most one record. -/
+theorem observe_size (s : State) (event : Event) :
+    (s.observe event).1.size = s.size + if genuine event then 1 else 0 := by
+  unfold observe issue
+  split <;> simp_all
+
+/-- Time adds none. -/
+theorem tick_size (s : State) (lim : Limits) (time : Instant) : (s.tick lim time).size ≤ s.size := by
+  rw [s.sized]
+  exact List.length_filter_le ..
 
 /-- Execution-time check. Knowing an identifier alone supplies no timestamp. -/
 def accepts (s : State) (lim : Limits) (token : UserActivation) : Bool :=
@@ -194,7 +215,7 @@ theorem choose_minted (s : State) (lim : Limits) (cause : Cause) (h : cause.byUs
       out.1.Recorded token s.now ∧ out.1.accepts lim token = true := by
   unfold choose issue
   rw [ite_eq_left h]
-  have new : (⟨s.now,s.issued+1,(⟨s.issued⟩,s.now) :: s.records⟩ : State).Recorded ⟨s.issued⟩ s.now :=
+  have new : (⟨s.now,s.issued+1,(⟨s.issued⟩,s.now) :: s.records,s.size+1,by simp [s.sized]⟩ : State).Recorded ⟨s.issued⟩ s.now :=
     List.mem_cons_self
   exact ⟨rfl, _, rfl, rfl, new,
     (accepts_iff _ _ _).mpr ⟨s.now, new, Nat.le_refl _, Nat.le_add_right _ _⟩⟩

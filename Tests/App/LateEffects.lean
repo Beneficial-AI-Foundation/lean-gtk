@@ -154,10 +154,12 @@ private def random (seed : Nat) : Bool := Id.run do
       let full := m.waiting.length + m.queue.length ≥ 3
       match next with
       | .error _ =>
-        if !full || m.late then return false
+        -- After a late answer only a queue full of replies is an error.
+        if !full || (m.late && m.queue.length < 3) then return false
         -- The program never hears of it, as the loop would have ended here.
         out := id :: out
       | .ok next =>
+        if full && m.queue.length ≥ 3 then return false
         s := next
         if full then m := {m with queue := m.queue ++ [(id,none)],refused := m.refused+1}
         else if n ≥ 20 then m := {m with waiting := m.waiting ++ [id],late := true}

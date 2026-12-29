@@ -17,6 +17,82 @@ namespace LeanGtk.Commands
 
 variable {σ μ ε ρ : Type} {lim : Limits}
 
+/-! ## What a program can make a session keep
+
+`Limits.commands` and `Limits.commandBytes` bound the commands of a session by number and by the text
+in them (`docs/resource-bounds.md`). The size of an application effect, of a message and of what a
+function has captured cannot be measured: these are values of any type. -/
+
+/-- The UTF-8 bytes of the text in a command. A string knows its size, so nothing is read. An effect, a
+message and a function count as nothing. -/
+def bytes : Cmd μ ε → Nat
+  | .clipboardWrite _ text | .openURI _ text | .removeNotification _ text | .startDrag _ text
+  | .announce text => text.utf8ByteSize
+  | .notify _ r => r.id.utf8ByteSize + r.title.utf8ByteSize + r.body.utf8ByteSize
+  | .openDialog _ r => r.types.foldl (fun n t => n + t.utf8ByteSize) r.title.utf8ByteSize
+  | .app _ | .task _ | .after .. | .clipboardRead _ | .focus _ | .scrollTo .. | .closeWindow | .quit => 0
+
+/-- Commands by number and by their text. -/
+structure Load where
+  count : Nat := 0
+  bytes : Nat := 0
+  deriving DecidableEq, Repr
+
+namespace Load
+
+/-- With one more command. -/
+def add (l : Load) (c : Cmd μ ε) : Load := ⟨l.count+1,l.bytes + Commands.bytes c⟩
+
+/-- Without one command that was counted. -/
+def drop (l : Load) (c : Cmd μ ε) : Load := ⟨l.count-1,l.bytes - Commands.bytes c⟩
+
+/-- The load of a list of commands. -/
+def of (cs : List (Cmd μ ε)) : Load := ⟨cs.length,(cs.map Commands.bytes).sum⟩
+
+/-- Adding one command after the other gives the load of all. -/
+theorem foldl_add (l : Load) (cs : List (Cmd μ ε)) :
+    cs.foldl add l = ⟨l.count + (of cs).count,l.bytes + (of cs).bytes⟩ := by
+  induction cs generalizing l with
+  | nil => rfl
+  | cons c cs ih =>
+    rw [List.foldl_cons,ih]
+    simp only [add,of,List.length_cons,List.map_cons,List.sum_cons]
+    congr 1 <;> omega
+
+/-- Two lists together. -/
+theorem of_append (a b : List (Cmd μ ε)) :
+    of (a ++ b) = ⟨(of a).count + (of b).count,(of a).bytes + (of b).bytes⟩ := by
+  simp [of]
+
+/-- One command more at the end. -/
+theorem of_concat (cs : List (Cmd μ ε)) (c : Cmd μ ε) : of (cs ++ [c]) = (of cs).add c := by
+  simp [of,add]
+
+/-- The first command of a list can be taken out of its load. -/
+theorem drop_cons (c : Cmd μ ε) (cs : List (Cmd μ ε)) : (of (c :: cs)).drop c = of cs := by
+  simp [of,drop]
+
+/-- Both numbers are within the limits. A load over them is refused, never cut. -/
+def check (l : Load) (lim : Limits) : Result Unit := do
+  lim.check .commands l.count
+  lim.check .commandBytes l.bytes
+
+/-- When the check passes. -/
+theorem check_iff (l : Load) (lim : Limits) :
+    l.check lim = .ok () ↔ l.count ≤ lim.commands ∧ l.bytes ≤ lim.commandBytes := by
+  simp only [check,bind,Except.bind]
+  constructor
+  · intro ok
+    split at ok
+    · contradiction
+    · rename_i first
+      exact ⟨(Limits.check_eq_ok_iff ..).mp first,(Limits.check_eq_ok_iff ..).mp ok⟩
+  · intro h
+    rw [(Limits.check_eq_ok_iff lim .commands l.count).mpr h.1]
+    exact (Limits.check_eq_ok_iff lim .commandBytes l.bytes).mpr h.2
+
+end Load
+
 /-- A window-wide task has no local owner. A scoped job carries its birth generation. -/
 structure Job where
   id : TaskId
@@ -213,11 +289,52 @@ private def go (a : Activation.State) (session : Lifecycle.Session μ)
     | none => ⟨s,rev.reverse,cmd :: rest,owner⟩
     | some (next,r) => go a session owner next (⟨cmd,r⟩ :: rev) rest
 
+/-- The table that this command needs has no free place. No other command ever waits here. -/
+def Full (now : Instant) (s : State μ lim) : Cmd μ ε → Prop
+  | .task _ => s.jobs.length = lim.eventQueue
+  | .app _ => s.effects.length = lim.eventQueue
+  | .after d msg => (s.timers.after now d msg).2.isSome = true
+  | _ => False
+
+/-- A command waits only for a place in its own table. -/
+theorem issue_full {a : Activation.State} {session : Lifecycle.Session μ} {owner : Option Lifecycle.Owner}
+    {s : State μ lim} {c : Cmd μ ε} (stuck : issue a session owner s c = none) : Full a.now s c := by
+  cases c <;> simp only [issue,Cmd.execute,Cmd.check] at stuck
+  case app =>
+    split at stuck
+    · contradiction
+    · rename_i full; exact Nat.le_antisymm s.effectsBound (Nat.le_of_not_lt full)
+  case task =>
+    simp only [builtin] at stuck
+    repeat' split at stuck
+    all_goals first
+      | contradiction
+      | (rename_i full; exact Nat.le_antisymm s.jobsBound (Nat.le_of_not_lt full))
+  case after d msg =>
+    simp only [builtin] at stuck
+    split at stuck
+    · contradiction
+    · rename_i full; simp [Full,full]
+  all_goals
+    simp only [builtin] at stuck
+    repeat' split at stuck
+    all_goals first | contradiction | grind
+
 /-- Process an ordered batch, stopping only when a pending table or timer queue is full. -/
 def run (activation : Activation.State) (session : Lifecycle.Session μ)
     (state : State μ lim) (cmds : List (Cmd μ ε)) (owner : Option Lifecycle.Owner := none) :
     Output μ ε lim :=
   go activation session owner state [] cmds
+
+/-- The same for a batch of one: it comes back only if its table is full. -/
+theorem run_full {a : Activation.State} {session : Lifecycle.Session μ} {owner : Option Lifecycle.Owner}
+    {s : State μ lim} {c : Cmd μ ε} (stuck : (run a session s [c] owner).retry ≠ []) :
+    Full a.now s c := by
+  apply issue_full (session := session) (owner := owner)
+  unfold run go at stuck
+  split at stuck
+  · assumption
+  · exact absurd rfl stuck
 
 /-- Retire a pending request exactly once, including a fire-and-forget acknowledgment. -/
 def acknowledge (s : State μ lim) (id : EffectId) : State μ lim × Bool :=

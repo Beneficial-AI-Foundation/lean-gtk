@@ -36,4 +36,107 @@ theorem multi_pending_input_bounded : Spec.multi_pending_input_bounded := by
     · exact (init.2 shared paced latched).2
   | step _ ok ih => exact step_input_bounded ok ih
 
+/-- Both directions at the production check. -/
+theorem turn_admission : Spec.turn_admission :=
+  fun _ _ _ _ _ m out => ⟨m.allow_iff out,fun _ failed => m.allow_error failed⟩
+
+/-- Every turn establishes the bound anew, and no other step adds a command. -/
+theorem window_backlog_bounded : Spec.window_backlog_bounded := by
+  intro σ μ ε ρ lim s t reports opened run live m runtime
+  have fits := (Kept.run_within opened run).fits live runtime
+  exact ⟨fits.count,fits.bytes⟩
+
+theorem activation_ledger_bounded : Spec.activation_ledger_bounded := by
+  intro σ μ ε ρ lim s t reports opened run live m runtime o w found
+  have fits := (Kept.run_within opened run).fits live runtime
+  obtain ⟨records,size,all⟩ := w.host.route.activation.size_exact
+  exact ⟨records,size ▸ fits.activations o w found,all⟩
+
+theorem window_backlog_progress : Spec.window_backlog_progress :=
+  fun _ _ _ _ _ profile m out => Windows.History.flush_progress profile m out
+
+theorem service_queue_bounded : Spec.service_queue_bounded := by
+  intro β σ μ ε ρ stop initial current empty path
+  have start : initial.loop.Charged := by
+    intro b link _
+    obtain ⟨queue,_,cost⟩ := empty b link
+    rw [queue,cost]
+    exact ⟨Nat.zero_le _,Nat.zero_le _⟩
+  exact ⟨fun host b held link => ⟨held.charged path start b link,
+      fun e x out ready time over => Driver.Loop.State.excess_retired link over⟩,
+    fun n time sent old write link => Driver.XHost.Source.sent_grows path start write link⟩
+
+section LateAnswers
+open Backend
+
+variable {ρ : Type} {lim : Limits}
+
+private structure Exact (q : LateQueue ρ lim) : Prop where
+  running : q.phase = .running
+  size : q.size = q.contents.length
+  bound : q.contents.length ≤ lim.eventQueue
+
+private theorem put_exact {q : LateQueue ρ lim} (h : Exact q) (id : EffectId) (reply : Option ρ) :
+    if q.contents.length < lim.eventQueue
+      then ∃ next, q.put id reply = .ok next ∧ next.contents = q.contents ++ [(id,reply)] ∧ Exact next
+      else q.put id reply = .error (.limitExceeded .eventQueue (q.contents.length + 1) lim.eventQueue) := by
+  simp only [LateQueue.put,h.running,bne_self_eq_false,Bool.false_eq_true,ite_false,h.size]
+  split
+  · rename_i room
+    rw [(Limits.check_eq_ok_iff ..).mpr (show q.contents.length + 1 ≤ lim.eventQueue by omega)]
+    have eq : (⟨.running,q.front,(id,reply) :: q.back,q.contents.length + 1⟩ :
+        LateQueue ρ lim).contents = q.contents ++ [(id,reply)] := by simp [LateQueue.contents]
+    exact ⟨_,rfl,eq,rfl,by rw [eq]; simp,by rw [eq]; simp; omega⟩
+  · rename_i full
+    have over : ¬ q.contents.length + 1 ≤ lim.eventQueue := by omega
+    simp [Limits.check,Limits.get,over,bind,Except.bind]
+
+private theorem take_exact {q : LateQueue ρ lim} (h : Exact q) :
+    q.take.1 = q.contents.head? ∧ q.take.2.contents = q.contents.tail ∧ Exact q.take.2 := by
+  have size := h.size
+  have bound := h.bound
+  unfold LateQueue.take
+  cases front : q.front with
+  | cons x rest =>
+    simp only [LateQueue.contents,front,List.cons_append,List.length_cons] at size bound
+    refine ⟨by simp [LateQueue.contents,front],by simp [LateQueue.contents,front],h.running,?_,?_⟩ <;>
+      simp only [LateQueue.contents] <;> omega
+  | nil =>
+    cases back : q.back.reverse with
+    | nil => exact ⟨by simp [LateQueue.contents,front,back],by simp [LateQueue.contents,front,back],h⟩
+    | cons x rest =>
+      simp only [LateQueue.contents,front,back,List.nil_append,List.length_cons] at size bound
+      refine ⟨by simp [LateQueue.contents,front,back],by simp [LateQueue.contents,front,back],
+        h.running,?_,?_⟩ <;>
+        simp only [LateQueue.contents,List.reverse_nil,List.append_nil] <;> omega
+
+theorem late_queue_bounded : Spec.late_queue_bounded := by
+  intro ρ lim steps step q
+  have go : ∀ (q : LateQueue ρ lim), Exact q → Exact (steps.foldl step q) := by
+    induction steps with
+    | nil => exact fun _ h => h
+    | cons x xs ih =>
+      refine fun r h => ih _ ?_
+      rcases x with _ | ⟨id,reply⟩
+      · exact (take_exact h).2.2
+      · have put := put_exact h id reply
+        show Exact ((r.put id reply).toOption.getD r)
+        split at put
+        · obtain ⟨next,eq,_,exact_⟩ := put
+          rw [eq]; exact exact_
+        · rw [put]; exact h
+  have h : Exact q := go _ ⟨rfl,rfl,Nat.zero_le _⟩
+  refine ⟨h.size,h.bound,fun id reply => ?_,(take_exact h).1,(take_exact h).2.1⟩
+  have put := put_exact h id reply
+  split at put
+  · rename_i room
+    rw [ite_eq_left room]
+    obtain ⟨next,eq,all,_⟩ := put
+    exact ⟨next,eq,all⟩
+  · rename_i full
+    rw [ite_eq_right full]
+    exact put
+
+end LateAnswers
+
 end LeanGtk.Proofs

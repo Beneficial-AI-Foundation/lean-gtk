@@ -30,14 +30,14 @@ happens **after** its producer has allocated that value.
 | Host timers, `App/Scheduler.offer`, `App/Host.reconcile`, `clock` | Q timer entries before insertion, subscriptions supplied as lists | Cancel or fire, periodic timers rearm. Blocked registrations produce slots and diagnostics | `Timers.bounded`, `Host.due_limit`. Open size of subscriptions, menu rows, shortcut bindings and blocked slots, 7b.app |
 | Shared model, `App/Windows.start`, `capture`, `absorb`, `register` | One model, program environment, subscriptions, policy grants and config. No generic byte metric for σ, μ, ε, ρ, callbacks or lists | Updates replace shared model and subscriptions. Failed publication can retain old window data alongside newer model | **Open**, 7b.app must constrain producers including init, update, view and subscriptions |
 | Roster, `App/Scene.Scene.checked`, `App/WindowRoster.advance`, `App/Windows.arrange`, `publishWith` | K declarations including primary, P per checked name/title, S per device axis. Scene exists before checks | Rebuild order, births, suppression and window map, preserve surviving owners, drop omitted keys. Invalid scene keeps committed roster | Local checks. Open combined old/new windows, `added`, `reopen`, `pointed`, retired owners and key bytes, 7b.total |
-| Window driver, `App/Windows.absorb`, `drain`, `again`, `resume` | `Machine.todo` includes owner-qualified retry and publication inputs outside the host cap | Drain a prefix, retain tail and generated retries through pumps. Retired destinations need disposal | **Open** count, payload, FIFO and progress under repeated partial drains, 7b.Commands |
-| Command producer, `App/Windows.Machine.waiting`, `issueAll`, `flush`, `App/Windows.Restricted.checkedFlush` | Init and update commands already built. Pending plus reverse staged lists, no aggregate cap | Consume ordered prefix, keep blocked command and suffix, deny unauthorized records. Last close may flush during publication | `restricted_queue_order` covers a flush. **Open** `window_backlog_bounded`, 7b.app and 7b.Commands |
+| Window driver, `App/Windows.absorb`, `drain`, `again`, `resume` | `Machine.todo` includes owner-qualified retry and publication inputs outside the host cap | Drain a prefix, retain tail and generated retries through pumps. Retired destinations need disposal | `window_runtime_kept`, `window_runtime_progress` for one input. **Open** count and payload of `todo` |
+| Command producer, `App/Windows.Machine.waiting`, `issueAll`, `flush`, `App/Windows.Restricted.checkedFlush` | X11: `commands` waiting and decided in one turn, `commandBytes` of their text, checked by `Machine.allow` before the turn is kept. Stored count `Machine.weight`. Lists built by init and update exist before that | Consume ordered prefix, keep blocked command and suffix, deny unauthorized records. Over the limit the turn is a typed error | `turn_admission`, `window_backlog_bounded`, `window_backlog_progress`, `window_runtime_run`, `restricted_queue_order`. Open for Wayland, Win32, AppKit, `Embed` and `Headless`, which do not call `allow` |
 | Clipboard slot, `App/Windows.place`, `queuePaste`, `App/Clipboard.request` | One serialized owner/receipt, field tickets in `pastes`, C per checked payload. Original command can retain source text or continuation | Busy holds suffix, completion releases slot, refusal returns denial. Replacement tickets keyed by owner | `restricted_paste_denied`, `selection_observation`. Open ticket count, retained originals and completion messages, 7b.Commands |
-| Task registrations, `App/Commands.builtin`, `taskDone`, `cancelDead`, `cancelAll` | Check Q jobs before inserting. Task closure already supplied | Finish or cancel by identity. Blocked issue leaves command at producer | `jobsBound`. Open 7b.Tasks across host task handles, cancellations, results and retries |
-| Effect registrations, `App/Commands.issue`, `run`, `effectDone`, `acknowledge` | Check Q effects before insertion. Payload and receipt constructed separately | Complete by ID, preserve unissued suffix. Stale completion must not release newer work | `effectsBound`. Open 7b.Effects including suspended effects and late replies |
-| Activation per route, `App/Activation.issue`, `observe`, `choose`, `tick` | Append one serial/time per accepted gesture or menu choice. Only age limit in ns | Filter strictly expired records on tick. Failed use does not free a record. Same timestamp can retain arbitrarily many | `deadline_recorded` proves timing. **Unbounded count** at fixed time, 7b.Ledger |
-| Worker registry, `Backend/Jobs.State.issue`, `probe`, `deliver`, `pop`, `forget` | Q active plus waiting task replies, separate Q parked plus queued effect replies. Host handles opaque | Pop answers or retire owner, refusal/error paths and cleanup. Work awaiting issue belongs to driver | Local checks. Open aggregate and cancellation handoff, 7b.Tasks and 7b.Effects |
-| Late replies, `Backend/LateQueue.put`, `take`, `stop`, `Driver/Late` | Q before FIFO append to front/back representation | Reject overflow, reverse back when needed, end clears queue. Thread may still own reply | Open concurrent ownership and wakeup retries, 7b.Effects |
+| Task registrations, `App/Commands.builtin`, `taskDone`, `cancelDead`, `cancelAll` | Check Q jobs before inserting. Task closure already supplied | Finish or cancel by identity. Blocked issue leaves command at producer | `jobsBound`, and `Commands.issue_full` for the reason of a wait |
+| Effect registrations, `App/Commands.issue`, `run`, `effectDone`, `acknowledge` | Check Q effects before insertion. Payload and receipt constructed separately | Complete by ID, preserve unissued suffix. Stale completion must not release newer work | `effectsBound`, and `Commands.issue_full` for the reason of a wait |
+| Activation per route, `App/Activation.issue`, `observe`, `choose`, `tick` | One serial/time per accepted gesture or menu choice, stored count `size`. X11: at most `activations` in each window, checked by `Machine.allow` | Filter strictly expired records on tick. Failed use does not free a record. Over the limit the turn is a typed error, no live record is dropped | `activation_ledger_bounded`, `deadline_recorded`. Open for the hosts that do not call `allow` |
+| Worker registry, `Backend/Jobs.State.issue`, `probe`, `deliver`, `pop`, `forget` | Q active plus waiting task replies. Q parked effects, and 2Q parked plus queued effect replies including the empty ones of refused effects. Host handles opaque | Pop answers or retire owner. An effect over Q is refused with an empty reply, and with Q effect replies queued it is an error | `task_registry_bounded`, `late_effect_bounded`. Open: a cancelled thread may run on without a handle |
+| Late replies, `Backend/LateQueue.put`, `take`, `stop`, `Driver/Late` | Q before FIFO append to front/back representation | Reject overflow, reverse back when needed, end clears queue. Thread may still own reply | `late_queue_bounded` for the queue. Open concurrent ownership and wakeup retries |
 | Tile scheduler, `App/Tasks.State.replan`, `finish`, `plan`, `complete`, `retain` | Q waiting, `workers` running. Resident images subject to slot and cost budget. Wants built before planning | Replan cancels obsolete tasks, fill free slots, evict outside fit, keep failed cells in current plan | `Core.Valid` invariants. Open producer wants, transient decoded images and cancellation overlap |
 | Window output and embedding, `App/Windows.Output`, `App/Runtime.finish`, `App/Embed`, `Backend/Headless` | Processed messages, events, receipts, errors, refusals, frames and present ops, no batch byte cap. Headless pumps at most Q rounds | Caller owns transcript, deferred commands, blocked slots, surfaces and step history. Exhausted pump can reject | **Open** output lifetime and retained user histories, 7b.OutputBytes |
 | Optional client state, `App/Storage.Memory.run`, `App/Fs`, `App/PdfShell`, `App/NesShell`, `App/SoundBoard` | Key/value entries, directories, undo/redo, frames, drops, sounds and playing lists under program control | Replace/remove on program action, otherwise persist including after a failed action | **Open** application data. Exclude or meter explicitly in 7b.app |
@@ -63,7 +63,7 @@ byte batches from the logical receipts delivered to the host.
 | `XdndWire.State`, `XdndPeer`, `Windows.State.setXdnd`, `driveXdnd`, `xdndTick` | Wanted, posted and enabled windows, one drag protocol, file payloads and auth handles | Update advertised windows, finish or expire transfer, disconnect. Failed actions can retain prior advertisement | Open counts, URI expansion and shared selection work, 7b.Display |
 | Legacy `Backend.State.offer`, `commit`, `Session.State.add`, `receive`, `step` | Q input items, checks for jobs/tickets/deferred events, D packet batches. Separate commands, retries and uploads | Advance input or poll, defer on keymap refresh, retain blocked suffix, reject overflow | Open legacy producer and aggregate. Multi theorem does not cover this path |
 | `InputMethod.State.filter`, `drain`, `retire`, `Backend/IBus/{Adapter,Service,Wire}` | Pending keys, fallback events and text attributes. Wire checks P, D and attribute counts against K/N | Consume matching answer, timeout/retirement drains fallback. Pending key copies can coexist with bus buffers | Open combined key and text storage, 7b.Display |
-| `Loop.Service.collect`, `State.serviceStep`, `orphans`, `Host.replies` | Q queued receipts and D capture charge checked with defaults. **Even excess items and remaining captured receipts are pushed** for failure answers | Service work removes head, disconnect turns leftovers into answers. Notices, replies, entropy and staged input have separate lifetimes | **Open failure retention**, cap source batch and reserve refusal space before collect, 7b.Effects |
+| `Loop.Service.collect`, `State.serviceStep`, `orphans`, `Host.replies` | Q queued receipts and D capture charge checked with defaults. The batch that goes over is kept whole for failure answers, at most `commands` receipts through `Machine.allow`. A service that is over takes no later batch, whose commands are answered at once through `State.tooLate` | Service work removes head, disconnect turns leftovers into answers. Notices, replies, entropy and staged input have separate lifetimes | `service_queue_bounded`. Open: more than Q answers at the end are one typed `busError` and no single answers |
 
 ## Other transports and native ownership
 
@@ -147,10 +147,9 @@ resources separately. Monotone Nat counters, timestamps, IDs and arbitrary
 precision coordinates require a bit-size assumption or a bound depending on
 run length. A count of slots cannot prove constant heap use over an infinite run.
 
-Proposed missing admission units are commands per returned batch, pending
-commands and retry items per session, activation records per window, jobs and
-effects including outstanding replies, encoded payload bytes per item and in
-aggregate, and simultaneous display and mapped bytes per session. Check
+The next section has the units for commands, activation records, jobs and
+effects. Proposed missing admission units are retry items per session and
+simultaneous display and mapped bytes per session. Check
 before construction where the toolkit owns allocation. For generic app data,
 require a bounded producer representation in the restricted profile. A check
 after an arbitrary callback returns only limits retention. On saturation,
@@ -168,3 +167,71 @@ failed final child and a complete hit miss. Run the gate's 1 MiB
 These measurements sample physical stack and process memory. They cannot
 establish the logical bounds. This inventory records static inspection and
 leaves S-4, S-6 and S-7 verdicts unchanged.
+
+## What a program can return (7b.app)
+
+An update function is a value of the host language. It runs to its end and
+builds its whole result before the toolkit sees any of it. So no check here
+limits what one call allocates. The checks limit what the toolkit **keeps** and
+carries out after the call.
+
+| Quantity | Unit | Limit and default | Place of the check | At the limit |
+|---|---|---|---|---|
+| Commands of a session, all kinds together | commands that wait after a turn plus receipts of the turn | `Limits.commands`, 65 536 (new) | `Windows.Machine.allow`, first step of the X11 `State.commit` | `limitExceeded commands`, the turn is not kept |
+| Text in those commands | UTF-8 bytes of clipboard text, addresses, notification fields, dialog title and types, dragged text and announcements | `Limits.commandBytes`, 64 MiB (new) | same | `limitExceeded commandBytes` |
+| Live user activations of one window | records younger than `activationWindow` | `Limits.activations`, 65 536 (new) | same | `limitExceeded activations` |
+| Tasks of one window | jobs without a result | `eventQueue` (as before) | `Commands.issue` | the command waits, in order |
+| Effects of one window | effects without an answer | `eventQueue` (as before) | `Commands.issue` | the command waits, in order |
+| Tasks of a session | handles plus results that wait | `eventQueue` (as before) | `Jobs.State.issue`, before the launch | `limitExceeded eventQueue` |
+| Effects of a session | effects that wait for a late answer | `eventQueue` (as before) | `Jobs.State.issue`, before the host is asked | the effect gets an empty reply and is counted as refused |
+| Effect replies of a session | replies that wait for delivery, when another effect has to be refused | `eventQueue` (new check) | `Jobs.State.issue` | `limitExceeded eventQueue` |
+
+**Why new fields.** `eventQueue` cannot serve for the commands: with a small
+queue a correct program may have more commands waiting than places in one
+table (`Tests/App/WindowRuntime.lean` does). The new fields have default
+values in the structure, so a full record of the older fields still compiles.
+Only `Limits.default` builds one here. No program in the repository comes near
+the defaults.
+
+**Why an error and not a shorter list.** The statements about a window session
+say that each command is decided or still waits, and that an activation is
+accepted exactly while it is young enough. A command or activation that is
+dropped at a limit would make them false. Refusing the whole turn keeps them:
+the state before the turn is unchanged, nothing of the turn was carried out,
+and the run ends with an error that names the limit, as it does for too much
+input. Backpressure works below the limit: a command that cannot start waits
+at the head of the queue, and nothing behind it overtakes it.
+
+**Activations.** Nothing is evicted, neither the oldest nor the newest record.
+Both would refuse a permission that the user gave. That would be safe, but
+`live_ledger_replay` and `window_mint_scope` state the exact set. More than
+65 536 presses, releases and keys within one `activationWindow` do not come from
+a person. A display client that makes synthetic input can cause this error.
+
+**The end.** After a lost connection, and for the last output of a run, nothing
+is refused. The end of a run must not fail for a limit, or cancellation
+and farewell effects would be lost. No new input arrives then, so the work is
+bounded by what waits already.
+
+**What a count does not bound.** The model σ, an application effect ε, a message
+μ, a reply ρ and the values that a function has captured can have any type and
+size. A task, an effect or a timer message counts as one command and no bytes.
+The counts also say nothing about time: an update function may not end in
+reasonable time. For the model, scenes and subscriptions there is no limit
+here beyond `nodes`, `children`, `treeDepth` and `eventQueue` timers. A profile with a
+bounded message type would need its own program type. The restricted profile
+has the same limits as an ordinary program and no others.
+
+**Cost.** `Machine.weight` and `Activation.State.size` are stored with a proof that
+they are exact. A turn counts the commands that it adds and decides, never the
+ones that wait. The check for activations looks at one number for each window.
+Expiry goes through the records of a window, as before.
+
+**Where it holds.** The X11 driver of all windows is the only host that calls
+`allow`. The single-window loops of Wayland, Win32 and AppKit keep the
+commands that do not fit in lists of their own, and `Embed` and `Headless` give
+them to their caller. They need the same check.
+
+**Measured before the change** with `eventQueue` 2 and one job for each key press or release: after
+200 inputs 198 commands waited, and 100 activations were live at one reading of the clock. With
+100 effects after a late answer and the same limit, 98 empty replies were queued.
