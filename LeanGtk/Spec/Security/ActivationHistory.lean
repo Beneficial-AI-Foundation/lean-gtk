@@ -1350,6 +1350,104 @@ def wayland_loop_cleanup : Prop :=
       (d.close place).finish.closed.Perm (d.close place).made ∧
       (d.close place).finish.closed.Nodup
 
+/-! ### The Wayland selection request at its first byte -/
+
+/-- PRIMARY SPEC
+C-0, C-1, B-7. A program changes the clipboard on Wayland with the request `set_selection`. Whenever the
+loop sends bytes that contain the first byte of such a request, the time that it has sampled for this
+very attempt is not after the deadline of the key press or click that allowed the copy. The approval is that
+of the copy that made the request, with its command, text, source, device and serial, and not that of a later
+copy. The system call gets exactly these bytes. If it takes none, nothing has changed, and the next attempt is
+checked in the same way. If the first byte of the request has been taken, there was such a checked send
+earlier in the run while the same output was being sent. Only then does the rest of the request go out
+without a check, so that the compositor never gets half a request. -/
+def wayland_selection_write : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    ∃ calls, Follow p cfg mode calls s d ∧
+    (∀ sample e seg resume, s.plan sample = .ok (.send e seg resume) →
+      s.pending.Range seg ∧
+      (∀ (m : Type → Type) [Monad m] (ops : Ops m μ ε ρ τ δ),
+        ∃ k, perform ops s = (ops.now >>= k) ∧ k sample =
+          (ops.send e seg.bytes seg.offset seg.length seg.key >>= fun n => ops.now >>= fun clock =>
+            pure (resume n clock) >>= fun next => pure (Sum.inr <$> next))) ∧
+      (∀ c, s.Opens seg c → ∃ token epoch time,
+        s.program.claimGrant c = some ⟨token,epoch + (time + lim.activationWindow)⟩ ∧
+        max s.time sample ≤ epoch + (time + lim.activationWindow) ∧
+        ClaimOrigin p {cfg.backend with clipboard := true} mode 0 calls s.program s.current.2 c) ∧
+      ∀ n clock t, resume n clock = .ok t →
+        t.current = s.current ∧ s.pending.Accepted t.pending seg n ∧ (n = 0 → t.pending = s.pending)) ∧
+    ∀ c ∈ s.program.claims, s.pending.omitted = none → c.frame.start < s.pending.cursor →
+      StartedRequest p cfg mode calls s c
+
+/-- PRIMARY SPEC
+C-1, B-7. The output of a turn holds at most one selection request with a claim, and the claim names its
+bytes exactly, whatever the turn did after the copy: more commands, a new image, the shape of the pointer or
+the end of the session. The bytes that the loop sends are this output. If a range is missing, it is the whole
+frame of the claim. The remaining bytes are the frames of all other requests, in the same order, so the
+compositor still finds the start of every frame. A stream of requests that a compositor accepts is still
+accepted without its selection requests: a selection request makes no object and ends none, so every number
+stays valid. -/
+def wayland_selection_bytes : Prop :=
+  (∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    s.program.claims.length ≤ 1 ∧
+    (∀ c ∈ s.program.claims, DataDevice.Separable lim c.frame s.current.2.display) ∧
+    match s.pending.omitted with
+    | none => s.pending.data = s.current.2.display
+    | some (first,after) => ∃ c ∈ s.program.claims, first = c.frame.start ∧ after = c.frame.stop ∧
+        s.pending.data = DataDevice.without first after s.current.2.display) ∧
+  ∀ (live : UInt32 → Prop) (requests : List DataDevice.Request), DataDevice.Accepts live requests →
+    DataDevice.Accepts live (requests.filter DataDevice.Request.other)
+
+/-- PRIMARY SPEC
+C-0, C-1, B-7. If the approval of a copy is missing or has ended when the first byte of its selection
+request would go out, the loop offers no byte of the request. It leaves the whole frame out, counts one
+refused command with the reason, and goes on with all other bytes and descriptors. The only alternative is
+that a descriptor were attached to a byte inside the frame: then the run ends with an error, and still
+nothing was offered. When the rest has been sent and the work of that turn is done, the backend is told
+before new input, tasks or timers reach the program. It ends the source as if the compositor had cancelled it: the source is destroyed with a request of
+its own, its number is retired, no other clipboard object changes, and the next copy makes a new source even
+with the same serial. -/
+def wayland_selection_denied : Prop :=
+  (∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    (∀ sample seg c, s.SendReady sample seg → s.Opens seg c → ¬ s.Approves c (max s.time sample) →
+      ∃ calls next, Follow p cfg mode calls s d ∧ s.plan sample = .ok (.advance next) ∧
+      ((∃ t, next = .ok t ∧ s.Denied c t ∧ Follow p cfg mode calls t d ∧ t.pending.Valid ∧
+          t.pending.omitted = some (c.frame.start,c.frame.stop) ∧ t.pending.cursor = s.pending.cursor ∧
+          t.pending.data = DataDevice.without c.frame.start c.frame.stop s.current.2.display ∧
+          t.pending.marks.map (·.2) = s.pending.marks.map (·.2)) ∨
+        next = .error (.protocol "Wayland transport" "misplaced selection request") ∧
+          ∃ m ∈ s.pending.marks, c.frame.start ≤ m.1 ∧ m.1 < c.frame.stop)) ∧
+    ∀ sample c, s.ReleaseReady sample c →
+      s.plan sample = .ok (.advance ((s.sampled sample).release c)) ∧
+      ∀ t, (s.sampled sample).release c = .ok t →
+        Wayland.Backend.denied s.program c.frame.source = .ok t.current) ∧
+  ∀ {lim : Limits} (s t : Session lim) (title app : String) (x : DataDevice.Source lim),
+    s.clipboard.source = some x → (s.client.registry.resolve x.handle).isSome →
+    s.clipboard.manager.isSome → 2 < x.handle.id →
+    s.receive title app ⟨x.handle.id,2,{}⟩ = .ok t →
+    t.clipboard = {s.clipboard with source := none} ∧
+      s.client.registry.retire x.handle = .ok t.client.registry ∧
+      (∃ frame, DataDevice.Request.Written lim t.client.registry.endian [.destroySource x.handle] frame ∧
+        t.display = frame.foldl (· ++ ·) s.display) ∧
+      ∀ serial, t.clipboard.holder t.client.registry serial = none
+
+/-- PRIMARY SPEC
+C-1, B-7. The check costs ordinary output nothing. When the loop is about to send, and the segment contains
+no first byte of a claimed selection request or the approval still holds, it offers exactly the segment that
+the batch gives, with the same bytes, range and descriptor. Without a claim that is always so. -/
+def wayland_selection_permitted : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (s : Loop.State σ μ ε ρ τ δ lim) (sample : Instant)
+    (seg : Segment), s.SendReady sample seg →
+    ((∀ c, s.Opens seg c → s.Approves c (max s.time sample)) →
+      ∃ e resume, s.plan sample = .ok (.send e seg resume)) ∧
+    (s.program.claims = [] → ∃ e resume, s.plan sample = .ok (.send e seg resume))
+
 end WaylandHistory
 
 end LeanGtk.Spec

@@ -899,6 +899,61 @@ theorem wayland_loop_cleanup : Spec.wayland_loop_cleanup := by
   obtain ⟨endpoint,live,cleanupEq⟩ := run.cleanup_endpoint ops used
   exact ⟨endpoint,_,⟨live,rfl⟩,cleanupEq⟩
 
+/-! ### The Wayland selection request at its first byte -/
+
+/-- C-0, C-1, B-7. Read the check off the plan, and find the earlier start in the run. -/
+theorem wayland_selection_write : Spec.wayland_selection_write := by
+  intro σ μ ε ρ τ δ lim p cfg mode s d run
+  obtain ⟨calls,prior⟩ := run.follow
+  refine ⟨calls,prior,fun sample e seg resume ok => ⟨?_,?_,?_,?_⟩,fun c seen whole begun =>
+    prior.request_started seen whole begun⟩
+  · exact Batch.next_range prior.sound.2.2 (State.plan_send ok).1
+  · intro m monad ops
+    obtain ⟨k,eq,dispatch⟩ := perform_dispatch ops s
+    have act := dispatch sample
+    rw [ok] at act
+    exact ⟨k,eq,act⟩
+  · exact fun c opens => prior.request_approved ok opens
+  · intro n clock t reply
+    have sent := State.plan_resume ok reply prior.sound.2.2
+    exact ⟨sent.1,sent.2,sent.2.blocked⟩
+
+/-- C-1, B-7. Project the claims and the batch of the run. -/
+theorem wayland_selection_bytes : Spec.wayland_selection_bytes := by
+  refine ⟨?_,fun _ _ ok => ok.without⟩
+  intro σ μ ε ρ τ δ lim p cfg mode s d run
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨one,whole⟩ := Execution.claims_display (t := s.program) (out := s.current.2) prior.sound.2.1
+  exact ⟨one,whole,prior.laid⟩
+
+/-- C-0, C-1, B-7. The denial is one step of the run, and so is the end of the source. -/
+theorem wayland_selection_denied : Spec.wayland_selection_denied := by
+  refine ⟨?_,?_⟩
+  · intro σ μ ε ρ τ δ lim p cfg mode s d run
+    obtain ⟨calls,prior⟩ := run.follow
+    refine ⟨fun sample seg c ready opens no => ?_,fun sample c ready => ⟨ready.plan.1,fun t ok => ?_⟩⟩
+    · obtain ⟨next,plan,outcome⟩ := prior.request_denied ready opens no
+      refine ⟨calls,next,prior,plan,outcome.imp ?_ id⟩
+      rintro ⟨t,eq,denied,follow,gap,cursor,bytes⟩
+      exact ⟨t,eq,denied,follow,follow.sound.2.2,gap,cursor,bytes,
+        (Batch.cut_exact denied.batch).2.2.2.2.2.2.2.1⟩
+    · have call := ready.plan.2
+      rw [ok] at call
+      exact call.success.1
+  · intro lim s t title app x source live manager own ok
+    obtain ⟨clip,retired,frame⟩ := Session.cancelled_ends source live manager own ok
+    exact ⟨clip,retired,frame,fun serial => by rw [clip]; rfl⟩
+
+/-- C-1, B-7. Follow the scheduler to the send. -/
+theorem wayland_selection_permitted : Spec.wayland_selection_permitted := by
+  intro σ μ ε ρ τ δ lim s sample seg ready
+  have go (h) := ready.send h
+  refine ⟨fun ok => ?_,fun none_ => ?_⟩
+  · obtain ⟨e,_,plan⟩ := go ok
+    exact ⟨e,_,plan⟩
+  · obtain ⟨e,_,plan⟩ := go fun c opens => by have := opens.2.1; rw [none_] at this; cases this
+    exact ⟨e,_,plan⟩
+
 end WaylandHistory
 
 end LeanGtk.Proofs

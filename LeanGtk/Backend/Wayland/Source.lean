@@ -134,8 +134,8 @@ theorem act_honest {s : DataDevice.State lim} {r : Registry.State lim} {c : Caus
     · rw [(DataDevice.Step.write_ok ok).1]
       exact ⟨by simp,fun a h => .inl ⟨serial,by cases h; rfl⟩⟩
     · split at ok <;> try contradiction
-      split at ok <;> try contradiction
       rename_i gone
+      split at ok <;> try contradiction
       rw [(DataDevice.Step.write_ok ok).1]
       refine ⟨fun d h n mem => ?_,fun a h => .inl ⟨serial,by cases h; rfl⟩⟩
       have no := endSource_quiet gone d h n
