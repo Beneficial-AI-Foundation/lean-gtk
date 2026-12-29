@@ -104,9 +104,15 @@ def peerClosed (s : Loop.State β σ μ ε ρ) : Result Unit → Loop.State β �
   | .error e => diagnostic s e
   | .ok _ => s
 
+/-- An actual returned loop state with an unchanged optional service.
+The equality is erased. No field of the returned state is replaced. -/
+abbrev Stable (s : Loop.State β σ μ ε ρ) :=
+  {next : Loop.State β σ μ ε ρ // next.service = s.service}
+
 private def closePeer (ops : Ops m φ μ ε ρ τ) (bus : φ) (s : State β σ μ ε ρ) :
-    m (State β σ μ ε ρ) := do
-  return peerClosed s (← ops.attempt (ops.close bus))
+    m {next : State β σ μ ε ρ // ∃ result, next = peerClosed s result} := do
+  let result ← ops.attempt (ops.close bus)
+  return ⟨peerClosed s result,result,rfl⟩
 
 /-- The host can supply only the response for the selected operation.
 No callback can substitute a new application update or pump input. -/
@@ -148,40 +154,53 @@ def serviceResult (s : Loop.State β σ μ ε ρ) (t : Instant) (work : Result (
   | .ok none => s
   | .ok (some i) => s.serviceStep i t
 
+/-- Evidence of the actual typed response and close path. -/
+def Serviced (s : Loop.State β σ μ ε ρ) (r : Ready)
+    (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε)
+    (next : Loop.State β σ μ ε ρ) : Prop :=
+  ∃ t reply closed,
+    let sent := serviceResult s t (s.work x out r t) reply
+    next = if sent.service.isNone then peerClosed sent closed else sent
+
 private def serviceTurn (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (bus : φ) (r : Ready)
-    (x : Display σ μ ε ρ) (out : Output μ ε) : m (State β σ μ ε ρ) := do
+    (x : Display σ μ ε ρ) (out : Output μ ε) : m {next // Serviced s r x out next} := do
   let t ← ops.clock
   let work := s.work x out r t
   let reply ← ops.attempt (serviceIO ops bus s x out work)
   let next := serviceResult s t work reply
-  if next.service.isNone then return ← closePeer ops bus next
-  return next
+  if gone : next.service.isNone then
+    let closed ← closePeer ops bus next
+    return ⟨closed.val,t,reply,by
+      obtain ⟨result,eq⟩ := closed.property
+      exact ⟨result,eq.trans (ite_eq_left gone).symm⟩⟩
+  return ⟨next,t,reply,.ok (),by dsimp only; split <;> rfl⟩
 
 private def incoming (r : Ready) := r.readable || r.hangup || r.error
 
 private def inputTurn (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (bus : φ)
-    (x : Display σ μ ε ρ) (ready : Result Ready) : m (State β σ μ ε ρ) := do
+    (x : Display σ μ ε ρ) (ready : Result Ready) : m (Stable s) := do
   let s := {s with inputReady := none,preferInput := false}
-  let result ← ops.attempt do
+  let result ← ops.attempt (α := Stable s) do
     let r ← ops.checked ready
     let read := x.inputReadLimit > 0 && incoming r
     if let some (bytes,offset) := x.inputWrite? then
       if r.writable && (s.preferInputWrite || !read) then
         let n ← ops.write bus bytes offset
-        return {s with staged := some (.inputMethod (.written n)),preferInputWrite := false}
+        return ⟨{s with staged := some (.inputMethod (.written n)),preferInputWrite := false},rfl⟩
     if read then
-      let some bytes ← ops.read bus x.inputReadLimit | return s
+      let some bytes ← ops.read bus x.inputReadLimit | return ⟨s,rfl⟩
       let event := if bytes.isEmpty then X11.InputMethod.Input.eof else .read bytes
-      return {s with staged := some (.inputMethod event),preferInputWrite := true}
+      return ⟨{s with staged := some (.inputMethod event),preferInputWrite := true},rfl⟩
     if incoming r && x.inputReadLimit == 0 then
-      return {s with staged := some (.inputMethod (.failed (.protocol "IBus" "input budget")))}
-    return s
+      return ⟨{s with staged := some (.inputMethod (.failed (.protocol "IBus" "input budget")))},rfl⟩
+    return ⟨s,rfl⟩
   match result with
   | .ok next => return next
-  | .error e => return {s with staged := some (.inputMethod (.failed e))}
+  | .error e => return ⟨{s with staged := some (.inputMethod (.failed e))},rfl⟩
 
 private def readDisplay (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (socket : φ)
-    (p : Loop.Plan) (r : Ready) : m (State β σ μ ε ρ) := do
+    (p : Loop.Plan) (r : Ready) {P : State β σ μ ε ρ → Prop}
+    (keep : ∀ next, next.service = s.service → P next) : m {next // P next} := do
   if incoming r then
     if p.writing && p.readLimit == 0 && !r.writable then
       return ← ops.checked (.error (.protocol "X11" "display input budget"))
@@ -189,8 +208,8 @@ private def readDisplay (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) 
       if let some b ← ops.read socket p.readLimit then
         if p.writing && b.isEmpty then
           return ← ops.checked (.error (.protocol "X11" "display closed during upload"))
-        return {s with lost := b.isEmpty,buf := s.buf ++ b}
-  return s
+        return ⟨{s with lost := b.isEmpty,buf := s.buf ++ b},keep _ rfl⟩
+  return ⟨s,keep _ rfl⟩
 
 /- The two waits, with the wake-up kept in the state if the host has a bell. -/
 private def wait (ops : Ops m φ μ ε ρ τ) (a : φ) (writing : Bool) (ns : Option Duration) :
@@ -205,14 +224,26 @@ private def waitPair (ops : Ops m φ μ ε ρ τ) (a b : φ) (writeA writeB : Bo
   | none => return (← ops.waitPair a b writeA writeB ns,false)
   | some bell => bell.waitPair a b writeA writeB ns
 
-private def exchange (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (socket : φ)
+/-- One exchange either preserves the service or runs one typed service
+turn. The intermediate state includes any newly heard wake-up. A display
+read can change the buffer after service processing. -/
+inductive Exchanged (s : Loop.State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (next : Loop.State β σ μ ε ρ) : Prop where
+  | stable (kept : next.service = s.service)
+  | call (before : Loop.State β σ μ ε ρ) (ready : Ready) (after : Loop.State β σ μ ε ρ)
+      (same : before.service = s.service) (step : Serviced before ready x out after)
+      (kept : next.service = after.service)
+
+private def exchange (ops : Ops m φ μ ε ρ τ) (initial : State β σ μ ε ρ) (socket : φ)
     (peer : Option φ) (x : Display σ μ ε ρ) (out : Output μ ε) (jobs : Bool) :
-    m (State β σ μ ε ρ) := do
+    m {next // Exchanged initial x out next} := do
+  let s := initial
   -- A clock can start new display work. Re-poll after any such
   -- interruption so stale readiness cannot hold up a display fence.
   let input := s.inputOpen && !x.inputRetired && !x.critical && !out.more &&
     s.off == out.display.size && s.staged.isNone && (x.inputReadLimit > 0 || x.inputWrite?.isSome)
   let s := if input then s else {s with inputReady := none}
+  have same : s.service = initial.service := by unfold s; split <;> rfl
   let p := s.plan x out jobs (← ops.clock)
   if let some bus := peer then
     if p.bus then
@@ -220,9 +251,13 @@ private def exchange (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (so
           let (display,woken) ← wait ops socket p.writing p.waitNs
           pure ((display,Ready.decode 2),woken)
         else waitPair ops socket bus p.writing p.busWriting p.waitNs
-      return ← readDisplay ops (← serviceTurn ops (s.hear woken) bus service x out) socket p display
+      let next ← serviceTurn ops (s.hear woken) bus service x out
+      return ← readDisplay ops next.val socket p display
+        fun _ kept => .call (s.hear woken) service next.val same next.property kept
     if input then
-      if let some ready := s.inputReady then return ← inputTurn ops s bus x ready
+      if let some ready := s.inputReady then
+        let next ← inputTurn ops s bus x ready
+        return ⟨next.val,.stable (next.property.trans same)⟩
       -- During key backpressure the X socket may remain readable indefinitely.
       -- Only wait for the IME or the deadline that releases the held key.
       let polled ← ops.attempt <| if x.inputWaiting then do
@@ -230,16 +265,16 @@ private def exchange (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (so
           pure ((Ready.decode 0,ready),woken)
         else waitPair ops socket bus false x.inputWrite?.isSome p.waitNs
       let .ok ((display,ready),woken) := polled
-        | return {s with inputReady := some (polled.map (·.1.2))}
+        | return ⟨{s with inputReady := some (polled.map (·.1.2))},.stable same⟩
       let s := s.hear woken
-      let next ← readDisplay ops s socket p display
-      let localWork := !next.buf.isEmpty || !s.replies.isEmpty
+      let next : Stable s ← readDisplay ops s socket p display fun _ eq => eq
+      let localWork := !next.val.buf.isEmpty || !s.replies.isEmpty
       if (incoming ready || ready.writable) && (x.inputWaiting || !localWork || s.preferInput) then
-        return {next with inputReady := some (.ok ready)}
-      return {next with preferInput := true}
-  if p.readLimit == 0 && !p.writing && p.waitNs == some 0 then return s
+        return ⟨{next.val with inputReady := some (.ok ready)},.stable (next.property.trans same)⟩
+      return ⟨{next.val with preferInput := true},.stable (next.property.trans same)⟩
+  if p.readLimit == 0 && !p.writing && p.waitNs == some 0 then return ⟨s,.stable same⟩
   let (ready,woken) ← wait ops socket p.writing p.waitNs
-  readDisplay ops (s.hear woken) socket p ready
+  readDisplay ops (s.hear woken) socket p ready fun _ kept => .stable (kept.trans same)
 
 private def issue (ops : Ops m φ μ ε ρ τ) (cmd : Jobs.Command Owner μ ε) : m Unit := do
   let work ← ops.checked ((← ops.get).issue cmd id)
@@ -276,22 +311,22 @@ def refusals (outputs : List (Windows.Output μ ε)) : List Error :=
   outputs.flatMap fun o => o.refusals ++ o.records.toList.filterMap (declined ·.2)
 
 private def replies (ops : Ops m φ μ ε ρ τ) (s : State β σ μ ε ρ) (x : Display σ μ ε ρ)
-    (out : Output μ ε) : m (State β σ μ ε ρ) := do
-  if !s.checkJobs x out || !s.replies.isEmpty then return s
+    (out : Output μ ε) : m (Stable s) := do
+  if !s.checkJobs x out || !s.replies.isEmpty then return ⟨s,rfl⟩
   let jobs ← ops.get
   let ask := s.rung || (ops.bell.isNone && ops.jobs.arrived.isSome)
-  let (jobs,s) ← if ask then do
+  let (jobs,loop) ← if ask then do
       let (jobs,more) ← Jobs.perform ops.jobs (jobs.arrive Prod.mk)
-      pure (jobs,s.asked more)
-    else pure (jobs,s)
+      pure (jobs,(⟨s.asked more,rfl⟩ : Stable s))
+    else pure (jobs,(⟨s,rfl⟩ : Stable s))
   let jobs ← if jobs.pending then pure jobs else Jobs.perform ops.jobs (jobs.probe id)
   ops.save jobs
-  let some (reply,rest) := jobs.pop | return s
+  let some (reply,rest) := jobs.pop | return loop
   ops.save rest
   let input := match reply with
     | .effect o i response => response.elim (X11.Multi.Input.acknowledge o i) (.effectDone o i)
     | .task o i msg => .taskDone o i msg
-  return {s with replies := [input]}
+  return ⟨{loop.val with replies := [input]},loop.property⟩
 
 /-- The commands of these outputs that have no effect, if a service takes those that `served` names. -/
 def unserved (served : Commands.Receipt μ ε → Bool) (outputs : List (Windows.Output μ ε)) : List Error :=
@@ -343,9 +378,42 @@ def Batch.write (b : Batch β σ μ ε ρ) (n : Nat) (stop : Option Duration)
     | some code => .inl code
     | none => .inr b.advance)
 
-private structure Turn (m : Type → Type) (φ β σ μ ε ρ : Type) where
+/-- Each returning host turn either resumes a short transfer or advances
+a completed batch. In both cases the returned exchange state is used
+directly. Cleanup and reply staging preserve the collected service. -/
+inductive Batch.Returned (stop : Option Duration) (b : Batch β σ μ ε ρ) :
+    Batch β σ μ ε ρ → Prop where
+  | short {n time sent keep ready : _}
+      (write : b.write n stop time = .ok (.retry sent keep))
+      (exchange : Exchanged sent b.display b.out ready) : Batch.Returned stop b (keep ready)
+  | step {n time sent reports advance prepared ready clock next : _}
+      (write : b.write n stop time = .ok (.complete sent reports (.inr advance)))
+      (stable : prepared.service = sent.service)
+      (exchange : Exchanged prepared b.display b.out ready)
+      (go : advance ready clock = .ok next) : Batch.Returned stop b next
+
+/-- The driver carries this prefix as erased evidence, including in
+the callback passed to the abstract drive operation. -/
+inductive Batch.Reached (stop : Option Duration) (initial : Batch β σ μ ε ρ) :
+    Batch β σ μ ε ρ → Prop where
+  | start : Batch.Reached stop initial initial
+  | more {b next} (prior : Batch.Reached stop initial b) (edge : Batch.Returned stop b next) :
+      Batch.Reached stop initial next
+
+private structure Turn (m : Type → Type) (φ : Type) (initial : Batch β σ μ ε ρ)
+    (stop : Option Duration) where
   batch : Batch β σ μ ε ρ
-  memory : List (UInt32 × Memory m φ) := []
+  memory : List (UInt32 × Memory m φ)
+  history : Batch.Reached stop initial batch
+
+private def Turn.first (initial : Batch β σ μ ε ρ) {stop : Option Duration} :
+    Turn m φ initial stop := ⟨initial,[],.start⟩
+
+/-- Retain the equality through the abstract checked operation. An
+error is forwarded unchanged. -/
+private def certified {α : Type} : (result : Result α) → Result {v // result = .ok v}
+  | .error e => .error e
+  | .ok v => .ok ⟨v,rfl⟩
 
 /- Send the next piece of a batch. A handover that fails on this side is sent as an ordinary
 packet. The server then refuses it, and the backend goes on without shared memory. -/
@@ -375,38 +443,53 @@ private def copies (ops : Ops m φ μ ε ρ τ) (memory : List (UInt32 × Memory
     | .error _ => return false
 
 private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
-    (stop : Option Duration) (current : Turn m φ β σ μ ε ρ) : m (Sum Stats (Turn m φ β σ μ ε ρ)) := do
-  let ⟨batch,memory⟩ := current
-  let ⟨s,x,out⟩ := batch
+    (stop : Option Duration) {initial : Batch β σ μ ε ρ} (current : Turn m φ initial stop) :
+    m (Sum Stats (Turn m φ initial stop)) := do
+  let ⟨batch,memory,history⟩ := current
+  let s := batch.loop
+  let x := batch.display
+  let out := batch.out
   let (n,memory) ← if s.off < out.display.size then submit ops socket memory out s.off
     else pure (0,memory)
-  let transfer ← ops.checked (batch.write n stop (← ops.clock))
+  let time ← ops.clock
+  let transfer ← ops.checked (certified (batch.write n stop time))
   match transfer with
-  | .retry sent keep => return .inr ⟨keep (← exchange ops sent socket peer x out false),memory⟩
-  | .complete sent reports finish =>
-    let mut s := sent
+  | ⟨.retry sent keep,write⟩ =>
+    let ready ← exchange ops sent socket peer x out false
+    return .inr ⟨keep ready.val,memory,.more history (.short write ready.property)⟩
+  | ⟨.complete sent reports finish,write⟩ =>
+    let mut prepared : Stable sent := ⟨sent,rfl⟩
     let memory := if out.released.isEmpty then memory
       else memory.filter fun x => !out.released.contains x.1
     if !out.fills.isEmpty then
-      s := {s with filled := some (← copies ops memory out.fills.toList)}
-    if s.inputOpen && x.inputRetired && !x.critical then
-      s := {s with inputReady := none,inputOpen := false}
-      if let some e := x.inputError then s := diagnostic s e
-      if let some bus := peer then s ← closePeer ops bus s
+      prepared := ⟨{prepared.val with filled := some (← copies ops memory out.fills.toList)},prepared.property⟩
+    if prepared.val.inputOpen && x.inputRetired && !x.critical then
+      prepared := ⟨{prepared.val with inputReady := none,inputOpen := false},prepared.property⟩
+      if let some e := x.inputError then prepared := ⟨diagnostic prepared.val e,prepared.property⟩
+      if let some bus := peer then
+        let closed ← closePeer ops bus prepared.val
+        prepared := ⟨closed.val,by
+          obtain ⟨result,eq⟩ := closed.property
+          rw [eq]
+          cases result <;> exact prepared.property⟩
     commands ops reports
-    s := {s with stats := s.stats.refuse (unserved s.serves reports ++ out.refused)}
+    let s := prepared.val
+    let s := {s with stats := s.stats.refuse (unserved s.serves reports ++ out.refused)}
     let gone := reports.flatMap (·.removed)
     if !gone.isEmpty then ops.save ((← ops.get).forget gone.contains)
-    match finish with
-    | .inl code =>
+    match finish,write with
+    | .inl code,_ =>
       if let some bus := peer then farewell ops bus s.parting 4 0
       let jobs ← ops.get
       return .inl {s.stats with
         code,refused := s.stats.refused + jobs.refused,refusal := s.stats.refusal <|> jobs.refusal}
-    | .inr advance =>
-      s ← replies ops s x out
-      s ← exchange ops s socket peer x out (← ops.get).running
-      return .inr ⟨← ops.checked (advance s (← ops.clock)),memory⟩
+    | .inr advance,completed =>
+      let staged ← replies ops s x out
+      let ready ← exchange ops staged.val socket peer x out (← ops.get).running
+      let clock ← ops.clock
+      let next ← ops.checked (certified (advance ready.val clock))
+      return .inr ⟨next.val,memory,.more history
+        (.step completed (staged.property.trans prepared.property) ready.property next.property)⟩
 
 /-- Select the transport before starting the application. Only the IBus
 grant falls back to display-only startup on a connection error. Shared memory needs both
@@ -420,23 +503,23 @@ def run (ops : Ops m φ μ ε ρ τ) (socket : φ) (p : Program σ μ ε ρ)
   match channel with
   | .display =>
     let (x,out) ← ops.checked (ordinary (← ops.clock))
-    ops.drive (Turn.mk (β := Unit) ⟨{},x,out⟩ []) (turn ops socket none stop)
+    ops.drive (Turn.first (β := Unit) ⟨{},x,out⟩) (turn ops socket none stop)
   | .desktop b => ops.peer b.config.address fun result => do
     let (peer,uid) ← ops.checked result
     let t ← ops.clock
     let service ← ops.checked (Loop.start b.config uid t b.hooks)
     let (x,out) ← ops.checked (ordinary t)
-    ops.drive (Turn.mk ⟨{service := some service,unserved := b.hooks.unserved},x,out⟩ []) (turn ops socket (some peer) stop)
+    ops.drive (Turn.first ⟨{service := some service,unserved := b.hooks.unserved},x,out⟩) (turn ops socket (some peer) stop)
   | .ibus address timeout => ops.peer address fun result => do
     let t ← ops.clock
     match result with
     | .error e =>
       let (x,out) ← ops.checked (ordinary t)
-      ops.drive (Turn.mk (β := Unit) ⟨{stats.busError := some e},x,out⟩ []) (turn ops socket none stop)
+      ops.drive (Turn.first (β := Unit) ⟨{stats.busError := some e},x,out⟩) (turn ops socket none stop)
     | .ok (peer,uid) =>
       let (x,out) ← ops.checked
         (shared <$> X11.Multi.startWithInputMethod p cfg address uid name token mode t timeout)
-      ops.drive (Turn.mk (β := Unit) ⟨{inputOpen := true},x,out⟩ []) (turn ops socket (some peer) stop)
+      ops.drive (Turn.first (β := Unit) ⟨{inputOpen := true},x,out⟩) (turn ops socket (some peer) stop)
 
 private def withDisplay (ops : Ops m φ μ ε ρ τ) (cfg : Config)
     (launch : φ → X11.Backend.Config μ .default → ByteArray → ByteArray → m Stats) : m Stats := do
@@ -482,6 +565,6 @@ def connectRestricted (ops : Ops m φ μ Empty ρ τ) (profile : Windows.Restric
     let (x,out) ← ops.checked
       (X11.Multi.startRestricted profile p backend name token .ordinary (← ops.clock))
     let x := ((x.share false).pace cfg.vsync).latch cfg.latching
-    ops.drive (Turn.mk (β := Unit) ⟨{},x,out⟩ []) (turn ops socket none cfg.stopAfter)
+    ops.drive (Turn.first (β := Unit) ⟨{},x,out⟩) (turn ops socket none cfg.stopAfter)
 
 end LeanGtk.Driver.XHost
