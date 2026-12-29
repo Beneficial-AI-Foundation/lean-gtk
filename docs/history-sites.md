@@ -203,3 +203,18 @@ the protected check. Queue origin and native send timing remain separate.
 In a single window, `step_privileged` and `retry_guarded` identify commands
 and approvals or refusals. A missing continuation still permits deferred
 commands, so subsequent inputs must preserve the command suffix.
+
+### Queue, portal and single-window evidence, wave 30
+
+`State.serviceStep_consumed` identifies the submitted head and snapshot for
+a surviving service under `State.Scheduled`. The driver must establish this
+schedule because an arbitrary call to `serviceStep` could supply a different
+input. `Connection.first_byte` identifies the accepted portal job, exact
+prepared request and singleton method at dispatch, then the live owner,
+same request and validated mint at the pure byte-zero check. Control
+calls, actual pump framing and the link between these histories remain open.
+
+`Runtime.History.Run.receipt_history` derives the single-window mint at the
+issuing prefix. `receipt_position` locates the command in the concatenation
+of initial and subsequently created commands, accounting for the remaining
+retry suffix. Backend-specific transitions still need their own refinements.
