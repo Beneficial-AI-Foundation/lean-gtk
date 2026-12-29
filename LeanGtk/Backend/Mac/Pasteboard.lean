@@ -117,7 +117,8 @@ theorem Clock.authorize_recorded (c : Clock lim) (r : Commands.Receipt μ ε) (t
 private def u64 (w : Writer) (n : UInt64) :=
   (w.u32le n.toUInt32).u32le (n >>> 32).toUInt32
 
-private def read64 (r : Reader) : Result (UInt64 × Reader) := do
+/-- A number of eight bytes, low word first. -/
+def read64 (r : Reader) : Result (UInt64 × Reader) := do
   let (low,r) ← r.u32le
   let (high,r) ← r.u32le
   return (low.toUInt64 ||| (high.toUInt64 <<< 32),r)
@@ -948,5 +949,76 @@ theorem State.receive_exists {μ ε : Type} {lim : Limits} {s waiting : State μ
   have got := (State.receive_iff h _ result (done := (waiting.cancel waiting.serial).1)).2
     ⟨outcome,rfl,fits,means,rfl⟩
   exact ⟨_,result,got,means,State.receive_free got⟩
+
+/-- The bytes that this reply makes the slot read as a text: those of a success for a read that waits. -/
+def State.reads {μ : Type} {lim : Limits} (s : State μ lim) (reply : Transfer.Reply) : Option ByteArray :=
+  match s.pending,reply.outcome with
+  | some (.paste _),.success bytes | some (.field _),.success bytes =>
+    if reply.op = .read ∧ reply.serial = s.serial then some bytes else none
+  | _,_ => none
+
+/-- What the slot does with a reply when its text is known (`none` if `reads` gives no bytes). Here is no pass over any
+bytes. -/
+def State.finish {μ : Type} {lim : Limits} (s : State μ lim) (reply : Transfer.Reply) (text : Option String) :
+    Result (State μ lim × Option (Completion μ)) := do
+  if reply.op matches .panel _ then throw (.protocol "pasteboard" "unexpected service")
+  if reply.serial > s.serial then throw (.protocol "pasteboard" "future reply")
+  let some p := s.pending | return (s,none)
+  if reply.serial != s.serial then return (s,none)
+  if reply.op != p.op then throw (.protocol "pasteboard" "operation mismatch")
+  let done : State μ lim := ⟨s.serial,none⟩
+  match reply.outcome,p,text with
+  | .cancelled,_,_ => return (done,some .cancelled)
+  | .failed,_,_ => return (done,some .failed)
+  | .success _,.copy,_ => return (done,some .copied)
+  | .success _,.paste k,some t => return (done,some (.pasted (k t)))
+  | .success _,.field ticket,some t => return (done,some (.field ticket t))
+  | .success _,_,none => return (s,none)
+
+/-- `State.receive` in its steps: the reply, the text if there is one, and the rest. So its passes over the bytes are those of
+`Transfer.decode` and one `Clipboard.decode`. -/
+theorem State.receive_steps {μ : Type} {lim : Limits} (s : State μ lim) (b : ByteArray) :
+    s.receive b = (do
+      let reply ← Transfer.decode lim b
+      let text ← match s.reads reply with
+        | none => pure none
+        | some bytes => (fun p => some p.text) <$> Clipboard.decode lim bytes
+      s.finish reply text) := by
+  unfold State.receive
+  cases Transfer.decode lim b with
+  | error => rfl
+  | ok reply =>
+    obtain ⟨op,serial,outcome⟩ := reply
+    obtain ⟨last,pending⟩ := s
+    simp only [bind,Except.bind,pure,Except.pure,State.reads,State.finish]
+    by_cases order : serial > last
+    · have other : serial ≠ last := by rintro rfl; exact UInt64.lt_irrefl _ order
+      cases op <;> cases pending with
+      | none => cases outcome <;> simp [order]
+      | some p => cases p <;> cases outcome <;> simp [order,other]
+    · by_cases same : serial = last
+      · subst same
+        cases op <;> cases pending with
+        | none => cases outcome <;> simp
+        | some p =>
+          cases p <;> cases outcome <;> simp [Pending.op] <;>
+            (rename_i bytes; cases Clipboard.decode lim bytes <;> first | rfl | simp [Functor.map,Except.map])
+      · cases op <;> cases pending with
+        | none => cases outcome <;> simp [order]
+        | some p => cases p <;> cases outcome <;> simp [order,same]
+
+/-- The text comes from the payload. -/
+theorem State.reads_payload {μ : Type} {lim : Limits} {s : State μ lim} {reply : Transfer.Reply} {bytes : ByteArray}
+    (h : s.reads reply = some bytes) : bytes = reply.payload := by
+  obtain ⟨op,serial,outcome⟩ := reply
+  unfold State.reads at h
+  split at h <;> first | contradiction | skip
+  all_goals
+    rename_i same
+    dsimp only at same
+    subst same
+    split at h
+    · cases h; rfl
+    · contradiction
 
 end LeanGtk.Mac.Pasteboard

@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Mac.PasteboardWork
 import LeanGtk.Backend.Mac.TransferHistory
 
 /-! # The readers of the macOS transfers (Plan.md §4.8 C-1, §4.10 B-1, B-6; docs/readers-mac.md)
@@ -238,5 +239,19 @@ def mac_transfer_time : Prop :=
         driver.expected s w = none ∧ after = .ok (.ok (.inr (tail.counted
           (if b.services.pasteboard then Cmd.denied else .unsupported "AppKit pasteboard")))) u) ∧
     s.reading = false
+
+/-- PRIMARY SPEC
+B-1. The work of reading an answer of the pasteboard is bounded for every sequence of bytes, whether it is accepted or
+refused. `decodeW` and `receiveW` are the readers with a count in them, and give the same result or the same error.
+One unit is one byte that is looked at or copied, one field, or one check. (1) A reply above a limit of the program or
+of the project is refused after two units, before any byte is read; any other costs at most its bytes and 18. (2) With
+the check of the encoding and the characters of a text, the slot does at most three units for each byte and 25. What the
+application does with the text is not counted. -/
+def mac_pasteboard_work : Prop :=
+  ∀ (lim : Limits) (b : ByteArray),
+    ((Transfer.decodeW lim b).result = Transfer.decode lim b ∧ (Transfer.decodeW lim b).cost ≤ b.size + 18 ∧
+      (b.size > lim.displayReply ∨ b.size > Limits.default.displayReply → (Transfer.decodeW lim b).cost = 2)) ∧
+    ∀ (μ : Type) (s : Pasteboard.State μ lim),
+      (s.receiveW b).result = s.receive b ∧ (s.receiveW b).cost ≤ 3*b.size + 25
 
 end LeanGtk.Spec

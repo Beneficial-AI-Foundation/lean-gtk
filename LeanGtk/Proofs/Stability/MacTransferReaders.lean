@@ -78,4 +78,8 @@ theorem mac_transfer_time : Spec.mac_transfer_time := by
   exact ⟨fun _ _ _ _ _ _ host enabled plan plain => Loop.Dispatch.pasteboard_time host run now enabled plan plain,
     fun _ _ _ _ _ _ turn open_ read req denied => Loop.Dispatch.refused_time now turn open_ read req denied,run.free⟩
 
+/-- The charges of the counted reader and of the slot. -/
+theorem mac_pasteboard_work : Spec.mac_pasteboard_work := fun _ b =>
+  ⟨⟨Transfer.decodeW_result ..,Transfer.decodeW_cost ..⟩,fun _ s => ⟨s.receiveW_result b,s.receiveW_cost b⟩⟩
+
 end LeanGtk.Proofs

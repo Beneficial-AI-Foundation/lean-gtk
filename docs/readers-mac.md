@@ -229,13 +229,24 @@ Two limits of the claim must be stated:
 | Refusals | [mac_refusals_harmless](../LeanGtk/Spec/Correctness/Refusal.lean) |
 
 **Proved since this was written** in `Spec/Stability/MacTransferReaders.lean`, for the pasteboard, service and accessibility records,
-their callers and the time of a turn (rows 8d.Pasteboard to 8d.time). The counting of work (rows .work) is still open. The list below is
+their callers and the time of a turn (rows 8d.Pasteboard to 8d.time). The work is in the section [Work](#work). The list below is
 the state before that.
 
 **Open.** For `Transfer.decode`: layout, bounds, exact consumption. For the pasteboard: serial and operation match of
 every completion, not only of a field paste. For `Service.decode`: tag 18 in both directions, and that
 a valid menu record is accepted. For `Request.decode`: everything about the layout. For all three: work bounds. For the loop: the
 bound in time.
+
+## Work
+
+One counting model for the three readers, that of the other protocol readers (`Wayland.Count`): one unit is one byte that is looked at or
+copied, one field of fixed width, or one check. The counted reader gives the same result, also the same error. The bounds
+hold for every sequence of bytes, also a refused one.
+
+| Reader | Units | Statement |
+|---|---|---|
+| `Transfer.decode` | size + 18, and 2 above a limit | `mac_pasteboard_work` |
+| `Pasteboard.State.receive`, without the callback of the application | 3·size + 25 | `mac_pasteboard_work` |
 
 ## Proposed statements
 
