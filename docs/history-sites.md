@@ -301,3 +301,17 @@ model and commands and include rejected calls. A legacy clipboard reply
 is a retry. A ticketed reply uses the paste path. Neither mints authority,
 although existing valid authority can still be used. The host supplies
 input provenance and must recheck delayed operations.
+
+### Protected batches and single-window X11, wave 35
+
+`Evidence.portal_write` classifies a scheduled batch by the event that
+generated it. A protected singleton retains its checked request, bytes
+and callback. `MethodBatch.retry` identifies the same request on a
+successful later recheck. `Adapter.pending_step` derives the emit event
+and the serial installed by the callback. These pieces still need to be
+joined to the originating submission and current permit at the write.
+
+`single_x11_history` accounts for discovery and the ordered reports of
+the separate single-window backend. `single_x11_handoff` identifies the
+original command and validated token at the producing budget. A later
+budget in the same turn can expire it before a caller receives the report.

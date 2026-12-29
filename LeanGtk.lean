@@ -520,6 +520,7 @@ import LeanGtk.Backend.X11.BatchHistory
 import LeanGtk.Backend.X11.SourceHistory
 import LeanGtk.Backend.X11.FrameHistory
 import LeanGtk.Backend.X11.PortalHistory
+import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor
