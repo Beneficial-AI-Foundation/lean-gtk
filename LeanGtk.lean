@@ -257,6 +257,7 @@ import LeanGtk.Spec.Stability.ListBounds
 import LeanGtk.Proofs.Stability.ListBounds
 import LeanGtk.Spec.Stability.WaylandDisplayBounds
 import LeanGtk.Proofs.Stability.WaylandDisplayBounds
+import LeanGtk.Graphics.Png.Fuel
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

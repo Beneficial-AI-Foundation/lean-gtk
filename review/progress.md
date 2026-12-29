@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 70 (its workers started during wave 69) — 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (wt, v68-recursion, finished, to be merged); 7c.rec.audio, 7c.rec.bus and 7c.rec.display by a new worker (wt, v69-recursion); 7b.rest (wt, v69-rest); 9c.pin (wt, v69-pin)
+Wave 70 (its workers started during wave 69) — 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (done, merged); 7c.rec.audio, 7c.rec.bus, 7c.rec.display and 7c.rec.lookup by a new worker (wt, v69-recursion); 7b.rest (wt, v69-rest); 9c.pin (wt, v69-pin)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -389,14 +389,15 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
 | 7c.rec.raster | Check descent and prove recursion and fuel bounds for raster loops, sample count, flattening, sorting and parallel chunks per inventory | 7a.inventory | Graphics/Fill,Graphics/Flatten,Graphics/Fast/ | wt | done (2026-12-29) |
-| 7c.rec.key | Bound or make iterative the comparison, printing and hashing of nested keys and values. `FileDrop.decode` without a stack for each round. Say in the documents which library loops an application must not use in a builder | 7c.rec.view | Core/Value,Tree/Node,Event/ | wt | doing (2026-12-29) |
-| 7c.rec.text | Check descent and prove recursion and fuel bounds for text units, pieces, clusters and lookup per inventory | 7a.inventory | Text/Edit,Text/Navigate,Text/Fast/Rope | wt | doing (2026-12-29) |
-| 7c.rec.font | Check descent and prove recursion and fuel bounds for composite glyphs, outlines and font table visits per inventory | 7a.inventory | Text/Font/ | wt | doing (2026-12-29) |
-| 7c.rec.image | Check descent and prove recursion and fuel bounds for compression and chunk, row and pixel counts per inventory | 7a.inventory | Graphics/Deflate,Graphics/Inflate,Graphics/Png/ | wt | doing (2026-12-29) |
+| 7c.rec.key | Bound or make iterative the comparison, printing and hashing of nested keys and values. `FileDrop.decode` without a stack for each round. Say in the documents which library loops an application must not use in a builder | 7c.rec.view | Core/Value,Tree/Node,Event/ | wt | done (2026-12-29) |
+| 7c.rec.text | Check descent and prove recursion and fuel bounds for text units, pieces, clusters and lookup per inventory | 7a.inventory | Text/Edit,Text/Navigate,Text/Fast/Rope | wt | done (2026-12-29) |
+| 7c.rec.font | Check descent and prove recursion and fuel bounds for composite glyphs, outlines and font table visits per inventory | 7a.inventory | Text/Font/ | wt | done (2026-12-29) |
+| 7c.rec.image | Check descent and prove recursion and fuel bounds for compression and chunk, row and pixel counts per inventory | 7a.inventory | Graphics/Deflate,Graphics/Inflate,Graphics/Png/ | wt | done (2026-12-29) |
 | 7c.rec.audio | Check descent and prove recursion and fuel bounds for wave chunks, voice and frame count, Pulse nested values per inventory | 7a.inventory | Audio/,Backend/Pulse/Wire/Value | wt | doing (2026-12-29) |
 | 7c.rec.bus | Check descent and prove recursion and fuel bounds for D-Bus depth and total signature, message and value work per inventory | 7a.inventory | Backend/DBus/Wire/ | wt | doing (2026-12-29) |
 | 7c.rec.display | Check descent and prove recursion and fuel bounds for X11, Wayland and native display parser counts per inventory | 7a.inventory | Backend/X11/Wire,Backend/Wayland/Seat,Backend/Wayland/XkbKeymap | wt | doing (2026-12-29) |
-| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.key, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
+| 7c.rec.lookup | Bound the time of a lookup in crafted fonts: binary search in the groups of a cmap, work of kerning and of `Gpos` for a text. Say what bounds the size of a key and of the file given to `Png.decode` | 7c.rec.font, 7c.rec.key | Text/Font/{Cmap,Kern,Gpos} | wt | doing (2026-12-29) |
+| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.key, 7c.rec.lookup, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
 | 7c.hit | Count hit operations and prove reference equivalence on success and rejection | 7c | Event/HitWork,Stability/HitWork | wt | done (2026-12-29) |
 | 7c.work | Prove hit_work_bound on success and failure and record mixed-key reconciliation exception | 7c.hit | Stability/HitWork | wt | done (2026-12-29) |
 | 7c.test | Test §7 small limit triples, stalled peer, repeated clock/close, partial drains and wide/deep trees. Run stack and mem-test probes | 7b.total, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | Tests/Core/Stress,Tests/X11/Multi | wt | todo |
@@ -765,6 +766,9 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A runtime thread can do lazy work, such as its first allocation, after the seal. Test with that thread held back.
 * Two seccomp filters in `/proc` are no proof of the second stage: native code before the seal can set a filter that fakes the answer.
 * With three workers building, scan 1 of check-hygiene.sh (about 5 GB) can be killed for lack of memory (exit 137). Repeat the whole script alone with HYGIENE_JOBS=1; a killed scan is no pass.
+* `List.zip` of the library overflows a 1 MiB stack at 20 000 pairs: use `Fold.zip`.
+* A helper definition that only proofs use is compiled all the same. Mark it `noncomputable`, or `core.recursion` lists it.
+* A statement about an experiment module puts the module into the public API: keep it in the group of the experiment.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -823,6 +827,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — A Wayland compositor that takes one byte before each deadline of 10 s is not stopped, as on X11: it costs time, not memory.
 * 2026-12-29 — 9c.test found two false promises of the sandbox for code that runs before the seal: a device could be opened with access mode 3, and code could be made in memory or through an output file that can be read. It also found a harmless start that ended with `SIGSYS` when the event thread started late (2 of 792). All are repaired in c/lgtk_seal.h and c/lgtk_launch.c. The orchestrator had read the code of 9c.launch before and missed them. Not stopped by design: a pinned file that is written in place after its hash, and what an X11 client can do.
 * 2026-12-29 — 9c.pin must not call a build that its user can write to pinned: `.lake/build` is writable.
+* 2026-12-29 — Keys are not refused for their depth: comparison and printing are loops now, proved equal to the recursion (`value_walks`). Comparing two small nested keys takes about twice as long (37 ns for 16, a record 60 ns for 23), number and string keys are unchanged. Glyphs in glyphs still use stack for each level: 3000 levels work with 1 MiB, and the default limit is 8, so only an application that raises `Limits.glyphDepth` above about 2000 has to care.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.
