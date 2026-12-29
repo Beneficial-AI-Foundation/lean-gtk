@@ -10,6 +10,7 @@ namespace LeanGtk.Driver.Posix
 
 @[extern "lgtk_connect"] private opaque openFd (name : @& ByteArray) : IO UInt32
 @[extern "lgtk_connect_display"] private opaque openDisplay (number : UInt32) : IO UInt32
+@[extern "lgtk_seal_display"] private opaque sealDisplay (number : UInt32) : IO UInt32
 @[extern "lgtk_pair"] private opaque openPair : IO (UInt32 × UInt32)
 @[extern "lgtk_close"] private opaque closeFd (fd : UInt32) : IO Unit
 @[extern "lgtk_recv"] private opaque recv (fd count : UInt32) : IO (Option ByteArray)
@@ -57,6 +58,14 @@ def withSocket {α : Type} (display : Nat) (use : Socket → IO α) : IO α := d
 /-- Connect to the display of a checked plan. Close on success and on exceptions. -/
 def withDisplay {α : Type} (d : X11.Native.DisplayConnect) (use : Socket → IO α) : IO α := do
   let s ← openPlanned d
+  try use s finally s.close
+
+/-- As `withDisplay`, in a process that the launcher of docs/restricted-linux.md started. The connection is the one
+that the launcher made. It is given only after the second stage of the sandbox is set for every thread, and any
+failure ends the start: there is no answer that means "connected but not sealed". -/
+def withSealedDisplay {α : Type} (d : X11.Native.DisplayConnect) (use : Socket → IO α) : IO α := do
+  let closed ← Std.Mutex.new false
+  let s : Socket := ⟨← sealDisplay d.number,closed⟩
   try use s finally s.close
 
 /-- Connect only to the supplied local bus and provide the effective UID
