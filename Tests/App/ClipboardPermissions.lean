@@ -113,7 +113,68 @@ private def tickets (ctx : Context) : Bool := Id.run do
     (configured.native ctx {} composing paste).2.isNone &&
     (configured.native only {} field (.key (chord 'v' true))).2.isSome
 
-/-- Binding checks before the transfer lifecycle and backend adapters. -/
+private def lifecycle (ctx : Context) : Bool := Id.run do
+  let paste := RawEvent.key (chord 'v')
+  let (out,some (s,c)) := configured.native ctx {} (Route.State.empty : Win) paste | return false
+  let route := out.state
+  let endTime := ctx.now + lim.activationWindow
+  let exactTime := {ctx with now := endTime}
+  let expired := {ctx with now := endTime+1}
+  let closed := {ctx with roster := WindowRoster.empty}
+  let denied := {ctx with reads := Reads.deny}
+  let (waiting,.stalled) := s.handoff ctx route c (.start false) | return false
+  let (waiting,.stalled) := waiting.handoff ctx route c (.start false) | return false
+  let (expiredSlot,.retired) := waiting.handoff expired route c (.start true) | return false
+  let (started,.submit sent) := waiting.handoff exactTime route c (.start true) | return false
+  let (started,.ignored) := started.handoff exactTime route c (.start true) | return false
+  let (started,.ignored) := started.handoff exactTime route c (.resume 2) | return false
+  let (busy,.continue id 1) := started.handoff exactTime route c (.resume 1) | return false
+  let (busy,.ignored) := busy.handoff exactTime route c (.resume 1) | return false
+  let (busy,.ignored) := busy.handoff exactTime route {c with serial := c.serial+1} (.resume 2)
+    | return false
+  let (busy,.continue id' 2) := busy.handoff exactTime route c (.resume 2) | return false
+  let (stopped,.retired) := busy.handoff denied route c (.resume 3) | return false
+  let refused := busy.refuse id
+  let (_,some (reserved,newer)) := refused.native exactTime {} (Route.State.empty : Win) paste
+    | return false
+  let stale := (reserved.refuse id).refuse id
+  let (stale,.ignored) := stale.handoff exactTime route c (.start true) | return false
+  let (active,.submit next) := stale.handoff exactTime route newer (.start true) | return false
+  return decide (sent = c) && id == c.serial && id' == id &&
+    waiting.position id == some 0 && started.position id == some 1 && busy.position id == some 3 &&
+    expiredSlot.position id == none && !expiredSlot.check exactTime route c &&
+    stopped.position id == none && !stopped.check exactTime route c &&
+    ((waiting.refuse id).position id).isNone && refused.position id == none &&
+    decide (next = newer) && newer.serial > id && active.position newer.serial == some 1 &&
+    ((active.refuse id).position newer.serial == some 1) &&
+    (active.native exactTime {} (Route.State.empty : Win) paste).2.isNone &&
+    [expired,closed,denied].all fun later =>
+      (waiting.refresh later route).position id == none &&
+      (busy.refresh later route).position id == none &&
+      (busy.handoff later route c (.resume 3)).1.position id == none
+
+private def transfer (ctx : Context) : Bool := Id.run do
+  let (ledger,some token) := Activation.State.initial.choose .key | return false
+  let request : Commands.Request Nat Unit := .privileged token (.clipboardWrite "aé")
+  let some (s,c) := configured.copy ctx ledger request | return false
+  let win : Win := {(Route.State.empty : Win) with activation := ledger}
+  let (waiting,.stalled) := s.handoff ctx win c (.start false) | return false
+  let changed := {c with operation := Operation.write token (Utf8.encode "aè")}
+  let (waiting,.ignored) := waiting.handoff ctx win changed (.start true) | return false
+  let (sent,.submit actual) := waiting.handoff ctx win c (.start true) | return false
+  let (sent,.ignored) := sent.handoff ctx win changed (.resume 1) | return false
+  let (_, .continue id 1) := sent.handoff ctx win c (.resume 1) | return false
+  let (out,some (reserved,ticket)) := configured.native ctx {} field (.key (chord 'v'))
+    | return false
+  let (waiting,.stalled) := reserved.handoff ctx out.state ticket (.start false) | return false
+  let (lost,.retired) := waiting.handoff ctx {out.state with focus := none} ticket (.start true)
+    | return false
+  let (held,.submit t) := waiting.handoff ctx out.state ticket (.start true) | return false
+  return id == c.serial && decide (actual = c) && decide (ticket = t) &&
+    lost.position ticket.serial == none && held.position ticket.serial == some 1 &&
+    (held.refresh ctx {out.state with pasting := none}).position ticket.serial == none
+
+/-- Binding, handoff, continuations and cleanup in the host protocol. -/
 def suite : Suite where
   name := "app.clipboardPermissions"
   run := do
@@ -122,6 +183,8 @@ def suite : Suite where
     let b ← expect "application callback, scope, generation and exact deadline" (application ctx)
     let c ← expect "copy payload, token, endpoint and original deadline" (write ctx)
     let d ← expect "field tickets, focused lifetime, composition and field repeats" (tickets ctx)
-    return a+b+c+d
+    let e ← expect "atomic handoff, retry, replay and stale retirement" (lifecycle ctx)
+    let f ← expect "exact copy and field handoff after a stall" (transfer ctx)
+    return a+b+c+d+e+f
 
 end Tests.App.ClipboardPermissions
