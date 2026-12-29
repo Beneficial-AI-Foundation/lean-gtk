@@ -286,4 +286,130 @@ theorem Evidence.pump_handoff
       cases app
       exact .method (proof.emission frame before ok batch)
 
+/-- Identify a protected handoff without assuming a request, owner,
+ledger or source. Both the origin at an application update and the
+pending flag matter. An ignored feed can retain the same flag. -/
+theorem Handoff.application_pending
+    (handoff : Handoff address complete uid firstBus bus profile p mode settings entries past bytes offset)
+    (frame : FrameAt ρ firstBus.hooks (Loop.portals σ μ ε address complete).config uid firstBus.pump
+      past bus.pump bytes offset (earlierCalls ++ [.application u]) suffix created)
+    (pending : bus.pump.model.callPending = true) :
+    ∃ prior o d job req w, created = o.state ∧
+      Emission address complete uid firstBus bus profile p mode settings entries past
+        bytes offset earlierCalls suffix prior u o d job req w := by
+  cases handoff with
+  | startup _ other =>
+    have impossible := (frame.unique other).1
+    simp at impossible
+  | protocol other _ _ selected =>
+    have app := (List.append_singleton_inj.mp (frame.unique other).1).2
+    rcases selected.2.2 with ⟨read,_⟩ | ⟨pump,_⟩
+    · cases app.trans read
+    · cases app.trans pump
+  | controls _ _ _ _ allowed same =>
+    rw [same,allowed.pending] at pending
+    contradiction
+  | method h =>
+    obtain ⟨pre,rfl,stored⟩ := frame.unique h.frame
+    obtain ⟨rfl,app⟩ := List.append_singleton_inj.mp pre
+    cases app
+    exact ⟨_,_,_,_,_,_,stored,h⟩
+
+/-- A retained protected frame carries the pending marker across the
+entire transport suffix. -/
+theorem Emission.call_pending
+    (h : Emission address complete uid firstBus bus profile p mode settings entries past bytes offset
+      earlierCalls suffix prior u o d job req w) :
+    bus.pump.model.callPending = true := by
+  rw [h.frame.held.preserves.1,h.batch.pending]
+
+/-- Revalidation at the attempt sample, in the display's local clock
+domain, for the precise token and operation that produced the frame.
+The timestamp of the observed input is recovered from the installed run. -/
+def PermitAt (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (settings : Option (Runtime.Config μ .default))
+    (entries : List (Windows.History.Entry σ μ ε ρ .default))
+    (current : Batch (Model μ ε) σ μ ε ρ) (bus : Loop.Service (Model μ ε) σ μ ε)
+    (job : Portal.Dispatch.Job μ ε) (req : Portal.Commands.Prepared) (sample : Instant) : Prop :=
+  let relative := sample - current.display.epoch
+  ∃ m config window issued,
+    Loop.Settled current.display current.out m ∧ settings = some config ∧
+    Windows.History.Run profile p config mode true m entries ∧
+    bus.pump.model.firstByte m.state relative = true ∧
+    live m.state job.owner = some window ∧
+    Portal.Commands.prepare .default (ledger m.state relative window) job.peer job.receipt = .ok req ∧
+    job.receipt.command = Cmd.guarded req.token req.operation ∧
+    job.receipt.request = .privileged req.token req.operation ∧
+    req.Matches .default job.peer ∧ bus.pump.model.active = ruleFor req.payload ∧
+    (ledger m.state relative window).accepts .default req.token = true ∧
+    Windows.History.ValidatedMint profile mode p config true entries job.owner req.token issued ∧
+    issued ≤ (ledger m.state relative window).now ∧
+    (ledger m.state relative window).now ≤ issued + Limits.default.activationWindow ∧
+    relative ≤ issued + Limits.default.activationWindow
+
+/-- The host's permit at an arbitrary sample is equivalent to the check
+on this emission's owner and request in the actual current history. -/
+theorem Emission.permit_iff
+    (h : Emission address complete uid firstBus bus profile p mode settings entries past bytes offset
+      earlierCalls suffix prior u o d job req w)
+    (proof : Evidence address complete uid firstBus bus profile p mode
+      beginning current settings entries past)
+    {host : Loop.State (Model μ ε) σ μ ε ρ} (link : host.service = some bus) (sample : Instant) :
+    host.permit current.display current.out sample = true ↔
+      PermitAt profile p mode settings entries current bus job req sample := by
+  constructor
+  · intro permit
+    obtain ⟨m,config,j,window,r,issued,ready,cfg,run,first,found,live,prepared,cmd,request,
+      matched,rule,valid,bounds⟩ :=
+      Loop.portals_permit_validated link proof.hooks h.call_pending proof.history permit
+    cases Option.some.inj (h.retained.symm.trans found)
+    obtain ⟨other,alive,checked,_,accepted⟩ := h.recheck first
+    cases Option.some.inj (live.symm.trans alive)
+    cases prepare_unique checked prepared
+    exact ⟨m,config,window,issued,ready,cfg,run,first,live,prepared,cmd,request,matched,rule,
+      accepted,valid,bounds⟩
+  · rintro ⟨m,_,_,_,ready,_,_,first,_⟩
+    apply (Loop.State.protected_permit_iff link (by rw [proof.hooks]; exact h.call_pending)).mpr
+    exact ⟨m,ready,by rw [proof.hooks]; exact first⟩
+
+private theorem scheduled_written
+    {host : Loop.State (Model μ ε) σ μ ε ρ} {x : X11.Multi.State σ μ ε ρ .default}
+    {out : X11.Multi.Output μ ε} {r : Posix.Ready} {time : Instant} {n : Nat}
+    {i : Call σ μ ε} (work : host.Scheduled x out r time i) (eq : i = .written n) :
+    ∃ data off, host.work x out r time = .ok (.write data off) := by
+  cases work with
+  | application => contradiction
+  | read => split at eq <;> contradiction
+  | written _ chosen => exact ⟨_,_,chosen⟩
+  | direct chosen _ =>
+    rw [eq] at chosen
+    simp only [Loop.State.work,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at chosen
+    repeat' first | split at chosen | contradiction
+    all_goals cases chosen
+
+/-- For each acknowledgment, recover the exact scheduled write and its
+old and new cursors. The reply count is an external input. Scheduling
+does not establish that an authorization succeeded or bytes were sent. -/
+theorem Emission.progress
+    (h : Emission address complete uid firstBus bus profile p mode settings entries past bytes offset
+      earlierCalls suffix prior u o d job req w)
+    {left right : List (Call σ μ ε)} {n : Nat} (split : suffix = left ++ .written n :: right) :
+    let off := (left.map acknowledged).sum
+    ∃ host : Loop.State (Model μ ε) σ μ ε ρ, ∃ old next x out r time,
+      Calls ρ firstBus.hooks o.state left old.pump ∧ host.service = some old ∧
+      old.hooks = firstBus.hooks ∧ host.work x out r time = .ok (.write w.bytes off) ∧
+      (host.serviceStep (.written n) time).service = some next ∧
+      old.pump.model = o.state.model ∧ old.pump.write? = some (w.bytes,off) ∧
+      next.pump.write? = some (w.bytes,off+n) ∧ (n = 0 → next.pump = old.pump) ∧
+      Calls ρ firstBus.hooks next.pump right bus.pump := by
+  obtain ⟨host,old,next,x,out,r,time,_,before,link,hooks,work,live,_,_,_,_,_,same,
+    pending,after,zero,rest⟩ := h.frame.held.position split
+  obtain ⟨data,off,selected⟩ := scheduled_written work rfl
+  obtain ⟨service,found,writes⟩ := Loop.State.work_write_iff.mp selected
+  cases Option.some.inj (link.symm.trans found)
+  cases Option.some.inj (pending.symm.trans writes.2.1)
+  rw [h.batch.data] at selected pending after
+  exact ⟨host,old,next,x,out,r,time,before,link,hooks,selected,live,same,pending,after,
+    fun eq => zero (by rw [eq]),rest⟩
+
 end LeanGtk.Driver.XHost.Source

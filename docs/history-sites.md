@@ -96,25 +96,57 @@ internal handoff.
 
 ### From a receipt to the first byte
 
-* **Queue origin.** In [X11/Loop](../LeanGtk/Backend/X11/Loop.lean),
-  `State.sent` collects records. Prove `service_source_history` through
-  `Service.collect`, `State.work`, `serviceStep`, `failed` and `next`.
-  Cover queue retirement, delayed responses, disconnect notices and replay
-  attempts. The snapshot requires a settled, nonclosing runtime.
-* **Recheck.** Prove `portal_history_replay` by mapping owner-specific
-  reserves, clock ticks and validated inputs to
-  [Portal.Dispatch.Action](../LeanGtk/Backend/Portal/Dispatch.lean).
-  Existing `portal_first_byte` requires the ledger equality to derive a mint.
-  Supply it from the prefix at the actual check. Compose with `portal_emit`
-  and the source witness, retaining inclusive expiry and peer identity.
-* **Transport.** Prove `service_offset_history` for offset-zero retries
-  versus continuation of a partially written packet. The current
-  [Socket.writeChecked](../LeanGtk/Driver/Posix.lean) samples the clock
-  under the descriptor lock and calls the permit function only at offset
-  zero. Scheduling between that check and the native send remains outside
-  the pure proof. X11 display bytes, including selection requests, take a
-  different write path. A handoff to `submitSelection` does not establish
-  a fresh deadline at the socket write.
+The following results are checked for the X11 desktop service path. The
+display socket uses a different writer, including for X11 selection
+requests. A handoff to `submitSelection` establishes no fresh deadline
+at the display socket.
+
+* [`service_source_history`](../LeanGtk/Backend/X11/SourceHistory.lean)
+  starts with the desktop and portal service initialization and follows a
+  finite host prefix to a live service. The service can have collected the
+  display batch or still be waiting to do so. The witness retains the
+  installed window history and ordered records for that connection.
+* [`Evidence.pump_handoff`](../LeanGtk/Backend/X11/HandoffHistory.lean)
+  distinguishes session startup, protocol replies, allowlisted controls
+  and protected singleton messages. `Handoff.application_pending` uses
+  the generating application update and pending flag together. A protocol
+  reply can retain an old flag. The resulting `Emission` links the exact
+  FIFO submission and owner generation to the later check, operation,
+  prepared payload, wire bytes and tracked reply serial.
+* [`service_offset_history`](../LeanGtk/Driver/WriteHistory.lean) applies
+  to each scheduled service write, including one followed by an error.
+  `Emission.authorized_at` recovers the exact buffer and a
+  [`PermitAt`](../LeanGtk/Backend/X11/HandoffHistory.lean) witness for a
+  successful first-byte decision. The latter includes a settled machine,
+  the live owner, the same prepared request and a validated mint in that
+  machine’s input history. The ledger advances to at least the maximum
+  of the display clock and the attempt time relative to the display epoch.
+  The deadline includes its final instant. `Emission.approval_expires`
+  shows why even an unchanged display snapshot needs a new check.
+* `Emission.progress_plan` reconstructs each earlier scheduled write and
+  cursor from the same frame. A reported count of zero preserves the
+  pump. At offset zero the next attempt still requires a sample. A
+  positive offset equals the accumulated counts for that frame and
+  selects its remaining bytes without a new permit. The checked word
+  conversion cannot turn a continuation into a new start.
+
+The [production operations](../LeanGtk/Driver/Run.lean) bind service
+writes to [`Socket.writeChecked`](../LeanGtk/Driver/Posix.lean).
+`operations_service_write` and `Socket.writeChecked_zero` identify the
+Lean IO action. After checking that the locked descriptor is open, that
+action reads the clock again and uses this sample, independently of the
+earlier scheduling time. A denial raises an error before the send.
+`Socket.writeChecked_resume` passes the original buffer and positive
+cursor to the sender under the same lock.
+
+The OS may suspend the process between the check and the native send.
+No bound on that gap or on delivery time follows. The clock, lock,
+descriptor handling, native send and accuracy of the returned counts
+remain trusted. The history accepts external replies, so an acknowledgment
+alone proves neither a previous permit nor peer receipt.
+[Private socket tests](../Tests/Driver/Posix.lean) exercise refusal under
+backpressure and continuation after a partial send on POSIX platforms.
+The Windows shim refuses this socket-pair API.
 
 ## Single-window runtime and adapters
 
