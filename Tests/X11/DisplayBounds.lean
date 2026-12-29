@@ -203,6 +203,10 @@ private def slow (font : Face .default) : Bool := Option.isSome do
   guard (waited.server.pixels == 160000 && waited.server.serial == fast.server.serial)
   let held ← (s.run (pause 30 100) 39).toOption
   guard (held.steps == busy.steps && held.batch.loop.off == busy.batch.loop.off)
+  -- The transfer has its own deadline. This fails if `Batch.write` takes it from the state after the exchange.
+  let due ← busy.batch.loop.stallAt
+  let .ok (.retry _ keep) := busy.batch.write 0 none (due-1) | none
+  guard ((keep {}).loop.stallAt == some due && (keep {}).loop.off == busy.batch.loop.off)
   let .error (.protocol "X11" "display write stalled") := s.run (pause 30 100) 40 | none
 
 /-- Changes of the windows, the output of a step and what is left of a write. -/
