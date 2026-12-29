@@ -135,13 +135,13 @@ REVIEWED = (
     ("App/Route", "cutTarget? refusedCut",
      "4a17d855e51eb55e62027546fd69d2e362cd9f706060782423f77475ca208c6b"),
     ("App/Windows", "issue checkedAsk checkedFlush release pasteDenied "
-     "Session.completePaste Session.completeClipboard deniedCut? cutInput stage",
-     "abba448f8c2beed4ce3767b9bc255027c8d968f54460f25565f08b190581a881"),
-    (X11 + "Multi", "Output State.work State.commit State.stage State.output iteration "
+     "Session.completePaste Session.completeClipboard deniedCut? cutInput stage install Machine.allow",
+     "6e3cc48f4f2439dadb5ecc01be1d1e5b693642b4eeeaa6f7a4214db2545164f9"),
+    (X11 + "Multi", "Output State.work State.commit State.install State.stage State.output iteration "
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
      "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.offer Output.withdraw "
      "State.grant State.settle State.stop terminal refusal startScoped startProfile",
-     "ac548362bf12303474d1f75b98d0896b02275380f70ffb2a13a734af66f650ad"),
+     "852f8e9cab616431ac03f626f83145f1a72451e6d798c06eee6f5c08953860d9"),
     (X11 + "Windows", "State.submitSelection State.pollSelection State.setXdnd State.pollXdnd "
      "State.driveXdnd State.withdrawClaim State.poll",
      "d67b72ce396ece97ba3a55ba6aa662475a8f76b340de06c31f21cf4b1247b681"),
@@ -149,8 +149,8 @@ REVIEWED = (
      "a14f453c74194665e8410b74bb974ddcc1a85db5e6cfcb53423303acf72ad22f"),
     (X11 + "XdndWire", "configure advertise plan State.maintenance State.drive State.poll",
      "bbde8faabc863dcab778e8818f79a3682aeae16f0fe181afdd69609e0b53ecd2"),
-    (X11 + "Loop", "State.sent State.work State.permit State.serviceStep State.next",
-     "c8732af7f22930aa86986a017d4c6e26ebaa4c4ae367fb29df58a14325a7eb8d"),
+    (X11 + "Loop", "State.sent State.work State.permit State.serviceStep State.next State.tooLate State.orphans",
+     "b579238e31ce2e711b6566c9f65e39d2a9fecba15c6f0cdc7296e08100f34996"),
     (X11 + "Host", "Ops Channel carry commands Stable Serviced Exchanged exchange readDisplay replies "
      "ServiceReply ReportedReply plain serviceCall serviceTurn serviceIO serviceDecision serviceResult "
      "peerClosed closePeer Batch Transfer Batch.write Batch.advance "
@@ -229,10 +229,13 @@ def check_reviews():
         if digest != expected:
             changed.append(f"{module} ({', '.join(sites)})\n  observed {digest}")
         controls = {
+            "App/Windows": ("lim.check .activations m.activations",),
+            X11 + "Loop": ("if s.service.any (·.excess.isNone) then []",),
             X11 + "Windows": ("if job.op.claims then",),
             X11 + "Multi": ("o.claim.isNone then (o.display,offset)", "tag == s.selectionTag", "payload.bytes = Utf8.encode text",
                            "(.start wire.selections.available)", "c.owner != o || c.tag != s.clipboardTag",
-                           "| .scoped config => startScoped profile config p cfg"),
+                           "| .scoped config => startScoped profile config p cfg",
+                           "if out.exit.isNone && !s.stopped then rt.allow out"),
             X11 + "SelectionWire": ("sent == serial", "task.channel == .clipboard"),
             X11 + "Host": ("let (bytes,start) := out.offer off", "ops.checkedReport bus bytes offset (s.permit x out)",
                            "(b.loop.off-f.offset) (b.display.permitClaim f) with",

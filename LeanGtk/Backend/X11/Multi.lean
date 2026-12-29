@@ -9134,7 +9134,8 @@ variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim} {m : 
 
 /-- Installing a budget hears nothing. -/
 theorem commit (ok : s.commit m out = .ok t) : t.monitor = s.monitor := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; rfl
   split at ok
