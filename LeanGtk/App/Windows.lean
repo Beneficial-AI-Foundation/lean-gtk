@@ -41,7 +41,8 @@ inductive Input (μ ρ : Type) where
   | taskDone (owner : Owner) (id : TaskId) (msg : μ)
   | effectDone (owner : Owner) (id : EffectId) (response : ρ)
   | acknowledge (owner : Owner) (id : EffectId)
-  /-- The text of the clipboard for the request `Commands.Request.fieldPaste ticket` of this window. -/
+  /-- A direct field answer when clipboard receipts go to the output.
+  Serialized hosts answer the occupied slot through `Machine.completePaste`. -/
   | pasted (owner : Owner) (ticket : Nat) (text : String)
   | clock (time : Instant)
   | appearance (value : Appearance)
@@ -635,7 +636,11 @@ def accept (m : Machine σ μ ε ρ lim) (input : Input μ ρ) :
   | .taskDone o id msg => return (← target m o (.taskDone id msg),[])
   | .effectDone o id value => return (← target m o (.effectDone id value),[])
   | .acknowledge o id => return (← target m o (.acknowledge id),[])
-  | .pasted o ticket text => return (← target m o (.pasted ticket text),[])
+  | .pasted o ticket text =>
+    -- Cancellation frees the slot before another turn. A field can still
+    -- remember the ticket, so checking for a currently occupied slot is insufficient.
+    if m.serializeClipboard then throw (.invalidArgument "serialized paste requires slot completion")
+    return (← target m o (.pasted ticket text),[])
   | .clock now =>
     let g := Host.clock s.cfg.host s.subscriptions s.global now m.drive
     let ticks := g.state.queue.items.toList ++ g.retry
@@ -2868,6 +2873,7 @@ structure Admitted (m t : Machine σ μ ε ρ lim) : Prop where
   serial : t.state.serial = m.state.serial
   changed : t.changed = m.changed
   waiting : t.waiting = m.waiting
+  serialization : t.serializeClipboard = m.serializeClipboard
   clipboard : t.clipboard = m.clipboard
   pastes : t.pastes = m.pastes
   host : ∀ o : Owner, (t.state.windows[o]?).map (·.host) = (m.state.windows[o]?).map (·.host)
@@ -2876,7 +2882,7 @@ structure Admitted (m t : Machine σ μ ε ρ lim) : Prop where
     (m.state.windows[o]?).map (·.subscriptions)
 
 private theorem Admitted.refl (m : Machine σ μ ε ρ lim) : Admitted m m :=
-  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl⟩
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl⟩
 
 private theorem target_admitted {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
     (h : target m o e = .ok t) : Admitted m t := by
@@ -2941,7 +2947,14 @@ theorem accept_admitted {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {e
       have := target_admitted ok
       cases h
       exact {this with }
-    | service | scale | taskDone | effectDone | acknowledge | pasted =>
+    | pasted =>
+      dsimp only at h
+      split at h <;> try contradiction
+      split at h <;> try contradiction
+      rename_i ok
+      cases h
+      exact target_admitted ok
+    | service | scale | taskDone | effectDone | acknowledge =>
       dsimp only at h
       split at h <;> try contradiction
       rename_i ok
@@ -2989,9 +3002,12 @@ theorem accept_addressed {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {
   simp only [accept,bind,Except.bind,pure,Except.pure] at h
   split at h
   · cases input <;> simp only [Input.addressed?,reduceCtorEq,Option.some.injEq,Prod.mk.injEq] at to
+    case' pasted =>
+      dsimp only at h
+      split at h <;> try contradiction
     all_goals
       obtain ⟨rfl,rfl⟩ := to
-      dsimp only at h
+      try dsimp only at h
       split at h <;> try contradiction
       rename_i ok
       cases h
@@ -3008,6 +3024,9 @@ theorem accept_target {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {err
   simp only [accept,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   cases input <;> simp only [Input.addressed?,reduceCtorEq,Option.some.injEq,Prod.mk.injEq] at address
+  case' pasted =>
+    dsimp only at ok
+    split at ok <;> try contradiction
   all_goals
     obtain ⟨rfl,rfl⟩ := address
     dsimp only [target] at ok
@@ -4502,6 +4521,118 @@ theorem publication_map (profile : Option Restricted.Profile) (mode : Runtime.Mo
           .inr ⟨n,done.out,records,by rw [← hm],by rw [← hm]; rfl,dead,rfl⟩⟩,
           ran.roster.trans (by rw [← hm]),out,(ran.closed dead).trans (by rw [← hm,← hd])⟩
   · exact ⟨⟨events,processed,.inl ⟨records,rfl⟩⟩,rfl,out,by rw [← hd]⟩
+
+/-! ## Clipboard reply channel fixed at launch -/
+
+/-- A serialized machine never accepts the separate direct reply input,
+even when its slot is free and the field still remembers a ticket. -/
+theorem serialized_reject (m : Machine σ μ ε ρ lim) (o : Owner) (ticket : Nat) (text : String)
+    (fixed : m.serializeClipboard = true) :
+    ∃ why, accept m (.pasted o ticket text) = .error why := by
+  simp only [accept,fixed,↓reduceIte]
+  split <;> exact ⟨_,rfl⟩
+
+/-- A direct host still addresses the same live window and ticket. -/
+theorem direct_accept (m : Machine σ μ ε ρ lim) (o : Owner) (ticket : Nat) (text : String)
+    (direct : m.serializeClipboard = false) (open_ : m.state.roster.owners ≠ [])
+    (live : m.state.roster.live o = true) :
+    accept m (.pasted o ticket text) = .ok ({m with todo := [(o,.pasted ticket text)]},[]) := by
+  cases owners : m.state.roster.owners with
+  | nil => contradiction
+  | cons => simp [accept,direct,owners,target,live,bind,Except.bind,pure,Except.pure]
+
+/-- A host update releasing an occupied clipboard slot preserves the
+serialization switch, whether or not it queues a message. -/
+theorem clipboard_serialization {m t : Machine σ μ ε ρ lim} {o : Owner} {msg : Option μ}
+    (h : m.completeClipboard o msg = .ok t) :
+    t.serializeClipboard = m.serializeClipboard := by
+  simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h
+  · split at h
+    · rw [target_ok h]
+    · cases h; rfl
+  · cases h; rfl
+
+/-- Authorized field delivery and cancellation keep the same channel. -/
+theorem paste_serialization {m t : Machine σ μ ε ρ lim} {o : Owner} {text : Option String}
+    (h : m.completePaste o text = .ok t) :
+    t.serializeClipboard = m.serializeClipboard := by
+  simp only [Machine.completePaste,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i done
+  have keep := clipboard_serialization done
+  repeat' split at h
+  all_goals first | (rw [target_ok h]; exact keep) | cases h; exact keep
+
+/-- Successful field text enters the ordinary budget only at its live
+owner, always taking the ticket from the occupied slot. -/
+theorem field_slot (m : Machine σ μ ε ρ lim) (o : Owner) (r : Commands.Receipt μ ε)
+    (ticket : Nat) (text : String) (idle : m.busy = false)
+    (slot : m.clipboard = some (o,r)) (field : r.request = .fieldPaste ticket) :
+    m.completePaste o (some text) =
+      if m.state.roster.live o = true ∧ m.state.stopping = false then
+        .ok {m with clipboard := none,todo := [(o,.pasted ticket text)]}
+      else .ok {m with clipboard := none} := by
+  cases live : m.state.roster.live o <;> cases stop : m.state.stopping <;>
+    simp [Machine.completePaste,Machine.completeClipboard,slot,field,Commands.Request.ticket?,
+      target,idle,live,stop,bind,Except.bind,pure,Except.pure]
+
+private theorem publication_serialization (profile : Option Restricted.Profile)
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (publishWith (flushCommands profile) mode p m a).1.serializeClipboard = m.serializeClipboard := by
+  unfold publishWith
+  dsimp only
+  generalize Array.foldl _ _ _ = done
+  generalize (if (_ : Bool) = true then register m.state _ else (m.state,[])) = base
+  split
+  · split
+    · rfl
+    split
+    · rfl
+    · cases profile <;> rfl
+  · rfl
+
+private theorem after_serialization (profile : Option Restricted.Profile)
+    (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (portion : Machine σ μ ε ρ lim × Output μ ε) :
+    (afterStage profile mode p portion).1.serializeClipboard = portion.1.serializeClipboard := by
+  let b := advanceWith (flushCommands profile) p mode portion
+  have first : b.1.serializeClipboard = portion.1.serializeClipboard := by
+    simp only [b,advanceWith]
+    split
+    · rfl
+    split
+    · cases profile <;> rfl
+    · exact (publication_serialization profile p mode _ _).trans (by cases profile <;> rfl)
+  have last : (afterStage profile mode p portion).1.serializeClipboard = b.1.serializeClipboard := by
+    generalize hb : advanceWith (flushCommands profile) p mode portion = y at *
+    unfold afterStage
+    unfold b
+    rw [hb]
+    cases profile <;> simp only [Restricted.checkedAsk,ask]
+    all_goals repeat' split
+    all_goals rfl
+  exact last.trans first
+
+/-- Both budgets keep the launch channel through retries, publication,
+the final command drain and automatic field reads. -/
+theorem resume_serialization (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (mode : Runtime.Mode μ) :
+    (resume p m mode).1.serializeClipboard = m.serializeClipboard ∧
+    ∀ profile, (Restricted.resumeMachine profile p m mode).1.serializeClipboard = m.serializeClipboard := by
+  constructor
+  · apply (after_serialization none p mode (serve mode p m)).trans
+    unfold serve
+    split
+    · rfl
+    dsimp only
+    split
+    all_goals rfl
+  · intro profile
+    apply (after_serialization (some profile) p mode (Restricted.stage profile mode p m)).trans
+    unfold Restricted.stage
+    repeat' split
+    all_goals rfl
 
 end History
 end LeanGtk.Windows
