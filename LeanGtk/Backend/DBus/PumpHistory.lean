@@ -187,3 +187,193 @@ theorem Reachable.partial_write (run : Reachable cfg uid s)
       exact ⟨rfl,.inl rfl⟩
 
 end LeanGtk.DBus.Pump.History
+
+namespace LeanGtk.DBus.Pump
+
+variable {σ α μ : Type} {lim : Limits} {cfg : Config σ α μ}
+  {s : State σ α μ lim} {d : Decision σ μ} {out : Output σ α μ lim}
+  {reply : ByteArray} {frames : List (Frame lim)} {wire final : Session.State lim}
+  {cmds : List Command}
+
+/-- Send commands, keeping tags, payloads and order, excluding only the
+session table changes which do not allocate a wire serial. -/
+def sends (cmds : List Command) : List (UInt32 × Request) :=
+  cmds.filterMap fun cmd => match cmd with
+    | .send tag req => some (tag,req)
+    | _ => none
+
+/-- No spurious, skipped, duplicated or reordered send in a successful batch. -/
+theorem Serialized.order (h : Serialized wire reply cmds frames final) :
+    frames.map (fun f => (f.tag,f.request)) = sends cmds := by
+  induction h with
+  | nil => rfl
+  | cancel _ _ ih | expose _ _ ih => exact ih
+  | send _ _ _ ih => exact congrArg (List.cons _) ih
+
+/-- Recover the exact original command and both session transitions on
+either side of this particular send. Duplicate commands remain distinct. -/
+theorem Serialized.position (h : Serialized wire reply cmds frames final)
+    {before after : List (Frame lim)} {f : Frame lim} (pos : frames = before ++ f :: after) :
+    ∃ pre post, cmds = pre ++ .send f.tag f.request :: post ∧
+      Serialized wire reply pre before f.prior ∧
+      f.offset = (frameBytes reply before).size ∧
+      f.request.Runs f.prior (.ok f.write) ∧
+      lim.check .displayReply (f.offset + f.write.bytes.size) = .ok () ∧
+      Serialized f.write.state (frameBytes reply before ++ f.write.bytes) post after final := by
+  induction h generalizing before with
+  | nil => simp at pos
+  | cancel ok _ ih =>
+    obtain ⟨pre,post,rfl,left,rest⟩ := ih pos
+    exact ⟨_ :: pre,post,rfl,.cancel ok left,rest⟩
+  | expose ok _ ih =>
+    obtain ⟨pre,post,rfl,left,rest⟩ := ih pos
+    exact ⟨_ :: pre,post,rfl,.expose ok left,rest⟩
+  | send ok fits right ih =>
+    cases before with
+    | nil =>
+      cases pos
+      exact ⟨[],_,rfl,.nil,rfl,ok,fits,right⟩
+    | cons first more =>
+      obtain ⟨rfl,tail⟩ := List.cons.inj pos
+      obtain ⟨pre,post,rfl,left,rest⟩ := ih tail
+      exact ⟨_ :: pre,post,rfl,.send ok fits left,rest⟩
+
+/-- The bytes at a send position start after the protocol reply and all
+earlier frames. Each subsequent service model starts from the issued callback
+for this exact frame and tag. -/
+theorem Installed.position (h : Installed s d reply frames final out)
+    (configured : s.Configured cfg) {before after : List (Frame lim)} {f : Frame lim}
+    (pos : frames = before ++ f :: after) :
+    out.state.model = frameModel cfg
+      (cfg.issued (frameModel cfg d.model before) f.tag f.write.serial) after ∧
+    ∃ staged ending, out.state.Storage
+      (frameBytes reply before ++ f.write.bytes ++ frameBytes .empty after) 0 staged ending := by
+  obtain ⟨_,model,_,storage⟩ := h.result configured
+  obtain ⟨_,_,staged,ending,view⟩ := s.storage
+  obtain h' := storage _ _ _ _ view
+  rw [pos] at model h'
+  simp only [frameModel,frameBytes,List.foldl_append,List.foldl_cons] at model h'
+  have append (xs : List (Frame lim)) (bytes : ByteArray) :
+      frameBytes bytes xs = bytes ++ frameBytes .empty xs := by
+    have aux (xs : List (Frame lim)) (a b : ByteArray) :
+        frameBytes (a ++ b) xs = a ++ frameBytes b xs := by
+      induction xs generalizing b with
+      | nil => rfl
+      | cons f rest ih =>
+        change frameBytes (a ++ b ++ f.write.bytes) rest = a ++ frameBytes (b ++ f.write.bytes) rest
+        rw [ByteArray.append_assoc,ih]
+    simpa using aux xs bytes .empty
+  refine ⟨model,staged,ending,?_⟩
+  rw [← append]
+  exact h'
+
+/-- A singleton send has neither an earlier service frame nor an extra
+callback. The caller may still have a protocol-generated reply prefix. -/
+theorem Batch.singleton (ok : Batch s d reply (.ok out)) (configured : s.Configured cfg)
+    {tag : UInt32} {req : Request} (one : d.commands = #[.send tag req]) :
+    ∃ wire w, s.SessionIs wire ∧ req.Runs wire (.ok w) ∧
+      out.state.SessionIs w.state ∧ out.state.model = cfg.issued d.model tag w.serial ∧
+      out.messages = d.messages ∧
+      ∃ staged ending, out.state.Storage (reply ++ w.bytes) 0 staged ending := by
+  obtain ⟨_,wire,frames,final,prior,h,installed⟩ := batch_iff.mp ok
+  rw [one] at h
+  change Serialized wire reply [.send tag req] frames final at h
+  cases h with
+  | send sent _ tail =>
+    cases tail
+    obtain ⟨session,model,messages,storage⟩ := installed.result configured
+    obtain ⟨_,_,_,_,view⟩ := s.storage
+    exact ⟨wire,_,prior,sent,session,model,messages,_,_,storage _ _ _ _ view⟩
+
+/-- The ordered method headers on the wire, including the optional
+signature and interface. The local expected reply owner is session metadata. -/
+def CallHeaders (m : Wire.Message) (c : Client.Call) : Prop :=
+  let text := fun k value => Wire.Message.field k "s" (.atom (.string value))
+  let base := [Wire.Message.field 1 "o" (.atom (.objectPath c.path)),
+    text 3 c.member,text 6 c.destination]
+  let fields := match c.interface with
+    | some name => text 2 name :: base
+    | none => base
+  m.endian = .little ∧ m.kind = 1 ∧ m.flags = (if c.noReply then 1 else 0) ∧
+  m.fields = if c.signature.isEmpty then fields
+    else Wire.Message.field 8 "g" (.atom (.signature c.signature)) :: fields
+
+/-- A method send produces an encoded message with the assigned serial and
+actual call body. The wire decoder accepts exactly these bytes. -/
+theorem call_message {call : Client.Call} {w : Session.Write lim}
+    (ok : wire.call call = .ok w) :
+    16 ≤ w.bytes.size ∧
+    ∃ m, Wire.Message.encode lim m = .ok w.bytes ∧ Wire.Message.decode lim w.bytes = .ok m ∧
+      CallHeaders m call ∧ m.serial = w.serial ∧ m.body = call.body := by
+  simp only [Session.State.call,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i write made
+  cases ok
+  simp only [Client.State.call,bind,Except.bind,pure,Except.pure] at made
+  repeat' first | contradiction | split at made
+  all_goals
+    rename_i b encoded
+    cases made
+    obtain ⟨⟨frame,frameOk,_⟩,_,decoded⟩ := Wire.Message.encoded encoded
+    refine ⟨?_,_,encoded,decoded,⟨rfl,rfl,rfl,rfl⟩,rfl,rfl⟩
+    have size : 16 ≤ b.size := by
+      rw [(Wire.Frame.encoded frameOk).2.1]
+      simp only [ByteArray.size_append,Wire.Frame.fixed_size]
+      omega
+    exact size
+
+/-- A single method command with no protocol reply prefix becomes precisely
+one nonempty batch at byte zero. The same assigned serial reaches the service
+callback and appears in the decoded message. -/
+theorem Batch.call (ok : Batch s d .empty (.ok out)) (configured : s.Configured cfg)
+    {tag : UInt32} {call : Client.Call} (one : d.commands = #[.send tag (.call call)]) :
+    ∃ wire w, s.SessionIs wire ∧ wire.call call = .ok w ∧
+      out.state.SessionIs w.state ∧ out.state.model = cfg.issued d.model tag w.serial ∧
+      out.state.write? = some (w.bytes,0) ∧ 16 ≤ w.bytes.size ∧
+      ∃ m, Wire.Message.encode lim m = .ok w.bytes ∧ Wire.Message.decode lim w.bytes = .ok m ∧
+        CallHeaders m call ∧ m.serial = w.serial ∧ m.body = call.body := by
+  obtain ⟨wire,w,prior,sent,session,model,_,_,_,storage⟩ := ok.singleton configured one
+  change wire.call call = .ok w at sent
+  obtain ⟨size,msg⟩ := call_message sent
+  refine ⟨wire,w,prior,sent,session,model,?_,size,msg⟩
+  rw [ByteArray.empty_append] at storage
+  rw [storage.write,ite_eq_left (by omega)]
+
+/-- At offset zero the pump forwards no part of the untouched old batch.
+Any nonempty parting bytes come from the configured farewell. The service
+still has to prove which commands its farewell may propose. -/
+theorem parting_zero (configured : s.Configured cfg)
+    {bytes staged : ByteArray} {ending : Bool}
+    (storage : s.Storage bytes 0 staged ending) (sent : s.parting ≠ .empty) :
+    ∃ out wire frames final, Batch s (farewell cfg s.model) .empty (.ok out) ∧
+      s.SessionIs wire ∧ Serialized wire .empty (cfg.farewell s.model).toList frames final ∧
+      Installed s (farewell cfg s.model) .empty frames final out ∧
+      s.parting = frameBytes .empty frames := by
+  have h := parting_eq configured storage
+  split at h
+  · exact absurd h sent
+  rcases h with ⟨_,_,empty⟩ | ⟨out,wire,frames,final,ok,prior,trace,install,eq⟩
+  · exact absurd empty sent
+  exact ⟨out,wire,frames,final,ok,prior,trace,install,by simpa using eq⟩
+
+/-- When a farewell produces output during a partial write, the parting
+buffer starts with every remaining byte of the original batch. The guard
+on nonempty output matters because failure can terminate the connection. -/
+theorem parting_partial (configured : s.Configured cfg)
+    {bytes : ByteArray} {offset : Nat}
+    (pending : s.write? = some (bytes,offset)) (begun : 0 < offset)
+    (sent : s.parting ≠ .empty) :
+    ∃ out wire frames final, Batch s (farewell cfg s.model) .empty (.ok out) ∧
+      s.SessionIs wire ∧ Serialized wire .empty (cfg.farewell s.model).toList frames final ∧
+      Installed s (farewell cfg s.model) .empty frames final out ∧
+      s.parting = bytes.extract offset bytes.size ++ frameBytes .empty frames := by
+  obtain ⟨_,_,_,storage⟩ := State.pending pending
+  have h := parting_eq configured storage
+  split at h
+  · exact absurd h sent
+  rcases h with ⟨_,_,empty⟩ | ⟨out,wire,frames,final,ok,prior,trace,install,eq⟩
+  · exact absurd empty sent
+  exact ⟨out,wire,frames,final,ok,prior,trace,install,by simpa [Nat.ne_of_gt begun] using eq⟩
+
+end LeanGtk.DBus.Pump
