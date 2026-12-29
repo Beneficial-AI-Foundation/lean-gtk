@@ -7,6 +7,7 @@ go on, or answers in the place of the kernel. Run through scripts/test-sealed-he
 import ctypes as c
 import errno
 import fcntl
+import hashlib
 import os
 import pty
 import resource
@@ -25,7 +26,17 @@ DISPLAY, AUTHORITY = os.environ.get("DISPLAY", ""), os.environ.get("XAUTHORITY",
 if not DISPLAY or os.environ.get("LGTK_XVFB") != f"{DISPLAY}:{AUTHORITY}":
     raise SystemExit("sealed-hello: requires scripts/with-xvfb.sh")
 NUMBER = DISPLAY[1:]
-LAUNCH, HELLO = ROOT + "/.lake/build/sandbox/launch", ROOT + "/.lake/build/bin/sealed-hello"
+LAUNCH = os.environ["LGTK_SEALED_LAUNCH"]
+HELLO = os.path.dirname(LAUNCH) + "/sealed-hello"  # beside an installed launcher
+if not os.path.exists(HELLO):
+    HELLO = ROOT + "/.lake/build/bin/sealed-hello"
+
+
+def tested():
+    """For scripts/profile-evidence.py: which files this was."""
+    print("tested:", *(hashlib.sha256(open(p, "rb").read()).hexdigest() for p in (LAUNCH, HELLO)))
+
+
 
 # System calls of aarch64.
 SOCKET, CONNECT, GETPEERNAME, GETSOCKOPT, PRCTL, GETEUID, DUP3, OPENAT = 198, 203, 205, 209, 167, 175, 24, 56
@@ -408,6 +419,7 @@ def server():
             x.wait()
 
 
+tested()
 for part in (normal, launcher, program, server):
     part()
 many(100)

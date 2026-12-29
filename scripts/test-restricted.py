@@ -14,6 +14,7 @@ import concurrent.futures
 import ctypes as c
 import errno
 import faulthandler
+import hashlib
 import io
 import os
 import pty
@@ -32,7 +33,17 @@ ROOT, WORK = os.getcwd(), sys.argv[1]
 DISPLAY, AUTHORITY = os.environ.get("DISPLAY", ""), os.environ.get("XAUTHORITY", "")
 if not DISPLAY or os.environ.get("LGTK_XVFB") != f"{DISPLAY}:{AUTHORITY}":
     raise SystemExit("test-restricted: requires scripts/with-xvfb.sh")
-LAUNCH, HELLO = ROOT + "/.lake/build/sandbox/launch", ROOT + "/.lake/build/bin/sealed-hello"
+LAUNCH = os.environ["LGTK_SEALED_LAUNCH"]
+HELLO = os.path.dirname(LAUNCH) + "/sealed-hello"  # beside an installed launcher
+if not os.path.exists(HELLO):
+    HELLO = ROOT + "/.lake/build/bin/sealed-hello"
+
+
+def tested():
+    """For scripts/profile-evidence.py: which files this was."""
+    print("tested:", *(hashlib.sha256(open(p, "rb").read()).hexdigest() for p in (LAUNCH, HELLO)))
+
+
 FREE = ROOT + "/.lake/build/bin/restricted-hello"
 WITNESS, DEVICE, LOADER = WORK + "/witness", "/dev/zero", "/lib/ld-linux-aarch64.so.1"
 PAGE = os.sysconf("SC_PAGESIZE")
@@ -54,17 +65,18 @@ libc = c.CDLL(None, use_errno=True)
 libc.ptrace.restype = c.c_long
 libc.ptrace.argtypes = [c.c_long, c.c_long, c.c_void_p, c.c_void_p]
 
-passed, failures, table, starts = 0, [], [], [0]
+passed, controls, failures, table, starts = 0, 0, [], [], [0]
 # Calls that this kernel may be built without. Then the control cannot succeed, and the refusal shows less.
 OPTIONAL, uncontrolled = {"process_vm_readv", "process_vm_writev", "userfaultfd", "pkey_mprotect"}, set()
 lock = threading.Lock()
 
 
 def check(name, ok, detail=""):
-    global passed
+    global passed, controls
     with lock:
         if ok:
             passed += 1
+            controls += "control" in name
         else:
             failures.append(name)
             print(f"  FAIL {name}: {detail}", flush=True)
@@ -1338,7 +1350,7 @@ def replaced(pool):
 
 def mutations(pool, processes):
     """Each changed launcher or seal is found by the named test. The tests print FAIL, so they are silenced."""
-    global passed
+    global passed, controls
     cases = {
         "no-close-range": lambda n: inherited(n),
         "late-thread": lambda n: late_thread(processes, n),
@@ -1361,14 +1373,14 @@ def mutations(pool, processes):
         "ignored-thread": lambda n: failed(processes, n, "a thread does not follow"),
     }
     for name, test in cases.items():
-        kept, count = list(failures), passed
+        kept, count, rows = list(failures), (passed, controls), list(table)
         out, sys.stdout = sys.stdout, io.StringIO()
         try:
             good = test(f"{WORK}/mutant-{name}/launch")
         finally:
             said, sys.stdout = sys.stdout.getvalue(), out
         new = failures[len(kept):]
-        failures[:], passed = kept, count
+        failures[:], table[:], (passed, controls) = kept, rows, count
         check(f"mutation {name} is found", bool(new) and not good, "every test passed")
         print(f"  mutation {name}: {' '.join(said.split())[5:170] if new else 'NOT FOUND'}")
 
@@ -1382,6 +1394,7 @@ def main():
     global proxy, brokers
     os.umask(0o077)
     begin = time.monotonic()
+    tested()
     faulthandler.dump_traceback_later(300, exit=True)  # a test that hangs says where
     processes = concurrent.futures.ProcessPoolExecutor(4, initializer=with_parent)
     list(processes.map(abs, range(8)))  # before the threads of the mocks
@@ -1406,7 +1419,7 @@ def main():
     finally:
         proxy.close()
         processes.shutdown()
-    print(f"{' '.join(parts) or 'all parts'}: {passed} checks passed, {len(failures)} failed, {starts[0]} starts, "
+    print(f"{' '.join(parts) or 'all parts'}: {passed} checks passed, {len(failures)} failed, {controls} controls, {starts[0]} starts, "
           f"{time.monotonic() - begin:.0f} s")
     sys.exit(bool(failures))
 
