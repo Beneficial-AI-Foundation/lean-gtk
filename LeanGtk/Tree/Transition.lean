@@ -392,4 +392,27 @@ theorem update_bound (old current : Source μ lim) (prior : State) (time : Nat)
     · contradiction
     exact State.checked_bound _ _ _ h
 
+/-- The live tree has the levels and nodes of its layout. A departure adds none (Plan.md §4.1 S-4). -/
+theorem State.live_depth (s : State) (src : Source μ lim) (time : Nat) (forceReduce : Bool) :
+    Nested.depth (s.live src time forceReduce) = Nested.depth src.root ∧
+      Nested.nodes (s.live src time forceReduce) = Nested.nodes src.root ∧
+      (s.live src time forceReduce).source.children = src.root.source.children := by
+  simp only [live]
+  split
+  · exact ⟨rfl,rfl,rfl⟩
+  · exact ⟨(LaidOut.present_depth ..).1,(LaidOut.present_depth ..).2,LaidOut.present_source ..⟩
+
+/-- A composite is checked like an ordinary frame. Without one the ordinary frame is returned. -/
+theorem State.paint_fits (s : State) {src : Source μ lim} {time : Nat} {viewport : IRect}
+    {forceReduce : Bool} {out : PaintedTree} (valid : src.painted.displayList.WellFormed lim)
+    (h : s.paint src time viewport forceReduce = .ok out) : out.displayList.WellFormed lim := by
+  unfold paint at h
+  extract_lets table layers canvas live result at h
+  split at h
+  · cases h; exact valid
+  · simp only [bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    rw [← Except.ok.inj h]
+    assumption
+
 end LeanGtk.Transitions

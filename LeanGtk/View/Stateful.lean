@@ -138,5 +138,70 @@ theorem render_state (lim : Limits) (old : Option (Retained (LocalMsg μ)))
   cases h
   exact visit_state _ _ _ _ _ _ _ total result hp
 
+private theorem visit_depth {lim : Limits} {resolve : Policy μ} {old : Option (Live μ)}
+    {n : Node (LocalMsg μ)} {path : IdPath} {depth used total : Nat} {tree : Live μ}
+    (h : visit lim resolve old n path depth used = .ok (tree,total)) :
+    depth + Nested.depth tree ≤ lim.treeDepth ∧ used + Nested.nodes tree = total ∧ total ≤ lim.nodes := by
+  induction fuel : lim.treeDepth - depth generalizing old n path depth used total tree with
+  | zero =>
+    rw [visit,dite_eq_right (by omega)] at h
+    contradiction
+  | succ fuel ih =>
+    rw [visit] at h
+    split at h <;> try contradiction
+    rename_i deep
+    simp only [bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    rename_i room
+    have room : used + 1 ≤ lim.nodes := (Limits.check_eq_ok_iff ..).mp room
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    rename_i out loop
+    cases h
+    rw [← Array.forIn_toList] at loop
+    have h := Nested.loop_ok (fun _ (a : Array (Live μ) × Nat) =>
+        (∀ c ∈ a.1.toList, depth + 1 + Nested.depth c ≤ lim.treeDepth) ∧
+        used + 1 + (a.1.toList.map Nested.nodes).sum = a.2 ∧ a.2 ≤ lim.nodes)
+      ⟨by simp,by simp,room⟩ (by
+        intro front c a s _ h step
+        split at step <;> cases step
+        rename_i one
+        have t := ih one (by omega)
+        refine ⟨_,rfl,?_,?_,t.2.2⟩
+        · intro x mem
+          rw [Array.toList_push] at mem
+          rcases List.mem_append.mp mem with mem | mem
+          · exact h.1 x mem
+          · cases List.mem_singleton.mp mem
+            exact t.1
+        · rw [Array.toList_push,List.map_append,List.sum_append]
+          simp only [List.map_cons,List.map_nil,List.sum_cons,List.sum_nil]
+          omega) loop
+    obtain ⟨room,eq⟩ : ∃ k, lim.treeDepth = depth + 1 + k := ⟨lim.treeDepth - (depth+1),by omega⟩
+    refine ⟨?_,?_,h.2.2⟩
+    · have : Nested.depth (Retained.ofNode n path (Reconcile.nextState old (n.idAt path) n.initialState)
+          out.1) ≤ room + 1 :=
+        Nested.depth_le.mpr fun c mem => by have := h.1 c mem; omega
+      omega
+    · rw [Nested.nodes_eq]
+      have := h.2.1
+      simp only [Nested.kids,Retained.ofNode]
+      omega
+
+/-- An expanded tree has at most `treeDepth` levels and `nodes` nodes. The body of a state declaration
+below the limit is never evaluated, because the recursion itself ends there. -/
+theorem render_depth {lim : Limits} {old : Option (Retained (LocalMsg μ))} {v : View (LocalMsg μ)}
+    {resolve : Reconcile.Resolver (LocalMsg μ)} {tree : Retained (LocalMsg μ)}
+    (h : render lim old v resolve = .ok tree) :
+    Nested.Fits lim tree := by
+  simp only [render,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i done
+  cases h
+  have := visit_depth done
+  exact ⟨by omega,by omega⟩
+
 end LocalState
 end LeanGtk

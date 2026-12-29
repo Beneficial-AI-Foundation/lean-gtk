@@ -505,5 +505,172 @@ theorem contains_pixel (t : PaintedTree) (clip : IRegion) (s : Surface) (p : Px)
   · exact t.contains_ink p _ h
   · contradiction
 
+/-! ### The levels of a drawing (Plan.md §4.1 S-4) -/
+
+instance : Nested (PaintNode) where
+  kids t := t.children.toList
+  ends := ⟨sizeOf,fun t c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases t
+    simp at h ⊢
+    omega⟩
+
+-- A claim about every success of a stage. The join points of a long `do` block are proved once each.
+private def Post {α : Type} (P : α → Prop) (r : Result α) : Prop := ∀ v, r = .ok v → P v
+
+private theorem Post.bind {α β : Type} {P : β → Prop} {x : Result α} {f : α → Result β}
+    (h : ∀ v, x = .ok v → Post P (f v)) : Post P (x >>= f) := by
+  intro v ok
+  cases x with
+  | error => contradiction
+  | ok a => exact h a rfl v ok
+
+private theorem buildPaint_post {μ : Type} {lim : Limits} {P : Nat → Nat → Prop} (t : LaidOut μ lim)
+    (s : Scale) (input : ControlInput) (samples : NodeId → Option ControlMotion.Values)
+    (kids : ∀ extent out, forIn t.children.attach (extent,(#[] : Array PaintNode)) (fun c (a : IRect × Array PaintNode) => do
+        let child ← c.val.buildPaint s input samples
+        pure (.yield (a.1 ∪ (PaintedTree.mk child.val none).visualBounds,a.2.push child.val))) = Except.ok (ε := Error) out →
+      ∀ n : PaintNode, n.children = out.2 → P (Nested.depth n) (Nested.nodes n)) :
+    Post (fun n => P (Nested.depth n.val) (Nested.nodes n.val)) (t.buildPaint s input samples) := by
+  rw [LaidOut.buildPaint]
+  refine Post.bind fun pair _ => ?_
+  obtain ⟨base,ink⟩ := pair
+  simp (config := {zeta := false}) only []
+  extract_lets own extent active visual custom children empty j₁ j₂ j₃ selection j₄ j₅
+  clear_value own extent custom empty selection
+  let Good (jp : Unit → List DisplayList → IRect → Result _) : Prop := ∀ u own extent,
+    Post (fun n : {n : PaintNode // n.id = t.id ∧ n.frame = LaidOut.snap s t.frame ∧ n.clips = t.box.clip} =>
+      P (Nested.depth n.val) (Nested.nodes n.val)) (jp u own extent)
+  have h₁ : Good j₁ := by
+    intro _ own extent
+    refine Post.bind fun out loop => ?_
+    have h := kids extent out loop
+    dsimp only
+    split <;>
+    · intro n made
+      cases made
+      exact h _ rfl
+  clear_value j₁
+  have h₂ : Good j₂ := by
+    intro _ own extent
+    dsimp only [j₂]
+    repeat' first | exact h₁ _ _ _ | (refine Post.bind fun _ _ => ?_) | split
+  clear_value j₂
+  have h₃ : Good j₃ := by
+    intro _ own extent
+    dsimp only [j₃]
+    repeat' first | exact h₂ _ _ _ | (refine Post.bind fun _ _ => ?_) | split
+  clear_value j₃
+  have h₄ : Good j₄ := by
+    intro _ own extent
+    dsimp only [j₄]
+    repeat' first | exact h₃ _ _ _ | (refine Post.bind fun _ _ => ?_) | split
+  clear_value j₄
+  have h₅ : Good j₅ := by
+    intro _ own extent
+    dsimp only [j₅]
+    repeat' first | exact h₄ _ _ _ | (refine Post.bind fun _ _ => ?_) | split
+  clear_value j₅
+  repeat' first | exact h₅ _ _ _ | split
+
+/-- Painting follows the layout. It adds neither a level nor a node. -/
+theorem _root_.LeanGtk.LaidOut.buildPaint_depth {μ : Type} {lim : Limits} {t : LaidOut μ lim} {s : Scale}
+    {input : ControlInput} {samples : NodeId → Option ControlMotion.Values}
+    {n} (h : t.buildPaint s input samples = .ok n) :
+    Nested.depth n.val = Nested.depth t ∧ Nested.nodes n.val = Nested.nodes t := by
+  induction t using Nested.induct with | step t ih =>
+  refine buildPaint_post (P := fun d k => d = Nested.depth t ∧ k = Nested.nodes t) t s input samples ?_ n h
+  intro extent out loop m same
+  rw [← Array.forIn_toList] at loop
+  have h := Nested.loop_ok (fun (front : List {c // c ∈ t.children}) (a : IRect × Array PaintNode) =>
+      a.2.toList.map Nested.depth = front.map (fun c => Nested.depth c.val) ∧
+      a.2.toList.map Nested.nodes = front.map (fun c => Nested.nodes c.val))
+    ⟨rfl,rfl⟩ (by
+      intro front c a s _ h step
+      simp only [bind,Except.bind,pure,Except.pure] at step
+      split at step <;> cases step
+      rename_i one
+      have t := ih c.val (Array.mem_toList_iff.mpr c.property) one
+      exact ⟨_,rfl,by simp [h.1,t.1],by simp [h.2,t.2]⟩) loop
+  have plain (f : LaidOut μ lim → Nat) :
+      (t.children.attach.toList.map fun c => f c.val) = (Nested.kids t).map f := by simp [Nested.kids]
+  rw [plain,plain,← same] at h
+  exact ⟨Nested.depth_congr h.1,Nested.nodes_congr h.2⟩
+
+/-- Every painted view is two levels of the display list, its clip and its group. Partial opacity adds a
+third one. If the drawings of the views themselves have at most `k` levels, nothing else adds any. -/
+theorem displayList_depth (t : PaintedTree) :
+    2 * Nested.depth t.root ≤ t.displayList.depth ∧
+    ∀ k, (∀ n, Nested.Part t.root n → ∀ d ∈ n.own, d.depth ≤ k) →
+      t.displayList.depth ≤ 3 * Nested.depth t.root + k := by
+  obtain ⟨root,ancestor⟩ := t
+  dsimp only
+  constructor
+  · have low (n : Nat) (h : (PaintedTree.mk root ancestor).displayList.depth ≤ 2*n+1) :
+        Nested.depth root ≤ n := by
+      induction root using Nested.induct generalizing ancestor n with | step root ih =>
+      rw [displayList_eq] at h
+      have inner := Nested.depth_le.mp h (.inl _) (.tail _ (.head _))
+      have list : DisplayList.depth (.container (root.own ++ root.children.toList.map fun c =>
+          displayList ⟨c,some (visualBounds ⟨root,ancestor⟩)⟩)) ≤ 2*n := by
+        unfold group at inner
+        split at inner
+        · exact inner
+        · exact Nat.le_trans (Nat.le_of_lt (Nested.depth_kid (.head _))) inner
+      cases n with
+      | zero => exact absurd (Nested.depth_pos _) (Nat.not_lt.mpr list)
+      | succ n =>
+        refine Nested.depth_le.mpr fun c mem => ih c mem (some (visualBounds ⟨root,ancestor⟩)) n ?_
+        refine Nested.depth_le.mp list (.inl (displayList ⟨c,some (visualBounds ⟨root,ancestor⟩)⟩))
+          (List.mem_map_of_mem (List.mem_append_right _ ?_))
+        exact List.mem_map_of_mem (f := fun c => displayList ⟨c,some (visualBounds ⟨root,ancestor⟩)⟩) mem
+    have pos := Nested.depth_pos root
+    refine Nat.not_lt.mp fun over => ?_
+    have := low (Nested.depth root - 1) (by omega)
+    omega
+  · intro k own
+    induction root using Nested.induct generalizing ancestor with | step root ih =>
+    rw [displayList_eq]
+    obtain ⟨m,eq⟩ : ∃ m, Nested.depth root = m+1 :=
+      ⟨Nested.depth root-1,by have := Nested.depth_pos root; omega⟩
+    have list : DisplayList.depth (.container (root.own ++ root.children.toList.map fun c =>
+        displayList ⟨c,some (visualBounds ⟨root,ancestor⟩)⟩)) ≤ 3*m+k+1 := by
+      refine Nested.depth_le.mpr fun d mem => ?_
+      obtain ⟨d,inside,rfl⟩ := List.mem_map.mp mem
+      rcases List.mem_append.mp inside with mem | mem
+      · exact Nat.le_trans (own root .self d mem) (Nat.le_add_left ..)
+      · obtain ⟨c,kid,rfl⟩ := List.mem_map.mp mem
+        have h := ih c kid (some (visualBounds ⟨root,ancestor⟩)) fun n part => own n (part.up kid)
+        have : Nested.depth c < Nested.depth root := Nested.depth_kid kid
+        change DisplayList.depth _ ≤ _
+        omega
+    rw [eq,show 3*(m+1)+k = (3*m+k+2)+1 by omega]
+    refine Nested.depth_le.mpr fun d mem => ?_
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact Nested.depth_le.mpr fun _ mem => (nomatch mem)
+    · cases List.mem_singleton.mp mem
+      unfold group
+      split
+      · exact Nat.le_succ_of_le list
+      · refine Nested.depth_le.mpr fun d mem => ?_
+        cases List.mem_singleton.mp mem
+        exact list
+
+/-- Paint is accepted only if twice the levels of the layout are within `treeDepth`. -/
+theorem _root_.LeanGtk.LaidOut.paint_depth {μ : Type} {lim : Limits} {t : LaidOut μ lim} {s : Scale}
+    {input : ControlInput} {samples : NodeId → Option ControlMotion.Values} {out : PaintedTree}
+    (h : t.paint s input samples = .ok out) :
+    2 * Nested.depth t ≤ out.displayList.depth ∧ Nested.depth out.root = Nested.depth t ∧
+      Nested.nodes out.root = Nested.nodes t ∧ out.displayList.depth ≤ lim.treeDepth ∧
+      out.displayList.nodes ≤ lim.nodes := by
+  have fits := (t.paint_spec s out h).1.depth_le
+  simp only [LaidOut.paint,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i root built
+  split at h <;> cases h
+  have same := LaidOut.buildPaint_depth built
+  have two := (displayList_depth ⟨root.val,t.clip.map (LaidOut.snap s)⟩).1
+  exact ⟨same.1 ▸ two,same.1,same.2,fits⟩
+
 end PaintedTree
 end LeanGtk

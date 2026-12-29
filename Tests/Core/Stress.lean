@@ -10,6 +10,7 @@ import LeanGtk.Text.Buffer
 import LeanGtk.Text.Search
 import LeanGtk.Text.Unicode.Utf8
 import LeanGtk.View.Builder
+import LeanGtk.View.Stateful
 import LeanGtk.Widgets.Divider
 import Tests.Kit.Suite
 
@@ -21,6 +22,10 @@ call. This suite runs the compiled loops in a child process with a stack of 1 Mi
 at least 32 bytes on arm64, so a loop that recurses once per element is found from about 33 000
 elements on. The small stack is needed: a Lean program has a stack of 1 GiB unless
 `LEAN_STACK_SIZE_KB` says otherwise, and recursion over 10⁷ elements fits into that.
+
+Trees are the other way round: a recursion over them uses stack for each level, and `Limits.treeDepth` bounds
+the levels. The cases in `nesting` show the deepest view, and that much deeper ones are refused before
+anything descends into them.
 
 The ordinary run uses the small size of each case. With `LGTK_STRESS=1` it uses the full size: 10⁷
 elements where time and memory allow it, else the size in `cases`.
@@ -217,7 +222,58 @@ private def children : List Case := [
     for i in [0:n] do
       Divider (length := some (.ofPx (300 - i % 7))))⟩]
 
-private def cases : List Case := pixels ++ bytes ++ glyphs ++ children
+/-- `n` stacks inside each other. -/
+private def tower (n : Nat) : Node Nat :=
+  (List.range (n - 1)).foldl (fun v _ => {kind := .zstack, children := #[v]})
+    {kind := .spacer, props := {minimum := ⟨9,9⟩, background := some ink}
+     handlers := {onTap := some 1}}
+
+/-- A tree with too many levels ends with the error of the limit and shows nothing. The window is asked a
+second time, because the first refusal leaves no tree to compare with. -/
+private def refused {μ : Type} (mode : Runtime.Mode μ) (view : View μ) : IO Bool := do
+  let cfg : Runtime.Config μ .default := {
+    context := {fonts := ← fonts, constraints := .tight ⟨.ofPx 60,.ofPx 60⟩}
+    target := {w := 60,h := 60}}
+  let p : Program Unit μ Empty Unit := {
+    init := ((),[]), update := fun _ s => (s,[]), scene := fun _ => Window "" view}
+  let limit := Limits.default.treeDepth
+  let (s,o) := Runtime.startWith mode p cfg
+  let (s,_) := Runtime.stepWith mode p {s with dirty := true} .pump
+  return o.errors == [.limitExceeded .treeDepth (limit + 1) limit] && s.front.isNone && s.tree.isNone
+
+private def own (d : DisplayList) : View Nat :=
+  .emit {kind := .custom "own", props := {draw := some fun _ _ _ => d}}
+
+-- The body of each state holds the next one, so the tree has no end of its own.
+private def states : Nat → View (LocalMsg Nat)
+  | 0 => .emit {kind := .spacer}
+  | n+1 => stateful "level" n fun (_ : Nat) _ => states n
+
+private def nesting : List Case := [
+  -- The deepest view that the default limits show: two display levels for each of 127 and one for the color of
+  -- the innermost. The next one would need 257.
+  ⟨"levels, deepest view, reconciled, painted and hit",127,127,fun n => do
+    let ok ← window 300 300 (.emit (tower n))
+    let some old := (Snapshot.keyed .default none (.emit (tower n))).toOption | return false
+    let .ok tree := Snapshot.keyed .default (some old) (.emit (tower n)) | return false
+    let .ok m := tree.toLayout (← fonts) | return false
+    let .ok out := m.place (.tight ⟨300,300⟩) | return false
+    return ok && (← refused .ordinary (.emit (tower (n + 1)))) &&
+      (hitTest out.root ⟨150,150⟩).any fun h => h.ancestors.length + 1 == n⟩,
+  ⟨"levels, deepest measured tree",256,256,fun n => do
+    let .ok tree := Snapshot.keyed .default none (.emit (tower n)) | return false
+    let .ok m := tree.toLayout (← fonts) | return false
+    let .ok out := m.place (.tight ⟨300,300⟩) | return false
+    return (A11y.derive out.root).entries.length == n && (hitTest out.root ⟨-1,-1⟩).isNone⟩,
+  ⟨"levels, refused view",100000,1000000,fun n => refused .ordinary (.emit (tower n))⟩,
+  ⟨"levels, refused local state",100000,1000000,fun n => refused .localState (states n)⟩,
+  ⟨"levels, refused drawing",100000,1000000,fun n =>
+    refused .ordinary (own ((List.range n).foldl (fun d _ => .container [d]) (.container [])))⟩,
+  ⟨"levels, refused clip",100000,1000000,fun n =>
+    refused .ordinary (own (.clip ((List.range n).foldl (fun c _ => .both c (.rect ⟨0,0,9,9⟩))
+      (.rect ⟨0,0,9,9⟩)) (.container [])))⟩]
+
+private def cases : List Case := pixels ++ bytes ++ glyphs ++ children ++ nesting
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do
