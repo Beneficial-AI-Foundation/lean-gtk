@@ -1075,4 +1075,474 @@ theorem ReadDelta.reply {e : δ} {cap resume answer clock}
   have last := congrArg (fun x => x.transfers.lastPipe) calm
   exact ⟨data,read,last,pend,by rw [stamp]; exact ⟨first,second,own⟩⟩
 
+
+/-! ## The active FIFO head from installation to completion -/
+
+open Backend.History (Tracked pendingReaders)
+
+variable {reader : Transfer.Reader μ lim} {tag : Option (Call μ ρ)}
+
+/-- The last allocated key remains the identity of an ended read, even
+after closing its descriptor and clearing the driver's read buffer. -/
+def Reading.owns (key : UInt64) : Reading lim → Prop
+  | .idle => False
+  | .asked k | .flowing k _ => k = key
+  | .ended _ => True
+
+/-- At one installed prefix, the pipe and the exact FIFO head agree. -/
+def State.ReadingFor (s : State σ μ ε ρ τ δ lim) (key : UInt64)
+    (reader : Transfer.Reader μ lim) : Prop :=
+  s.program.reader = some reader ∧ s.transfers.lastPipe = key ∧ s.transfers.reading.owns key
+
+/-- A connected path starts on the fresh descriptor operation, with
+receipt provenance at that exact call. Each subsequent edge preserves
+the same head without consuming it, even when another equal request
+is waiting. All edges retain the concrete action and response. -/
+inductive ReadPath (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (key : UInt64) (reader : Transfer.Reader μ lim) :
+    List (Call μ ρ) → State σ μ ε ρ τ δ lim → Desk → Prop where
+  | opened {calls : List (Call μ ρ)} {s t : State σ μ ε ρ τ δ lim} {d desk : Desk}
+      {sample : Instant} {a : Planned σ μ ε ρ τ δ lim} {op : Call μ ρ} {offset : Nat}
+      (prior : Follow p cfg mode calls s d) (ok : s.plan sample = .ok a)
+      (answer : d.Gives a (.ok t) desk) (change : ReadDelta s (some op) a t)
+      (empty : op.priorReader s.program = none)
+      (one : t.program.session.receives = [offset]) (mark : (offset,key) ∈ t.pending.marks)
+      (fresh : key.toNat = s.transfers.lastPipe.toNat + 1)
+      (asked : t.transfers.reading = .asked key)
+      (active : t.ReadingFor key reader)
+      (origin : Tracked p {cfg.backend with clipboard := true} mode 0 reader (calls ++ [op]) t.current []) :
+      ReadPath p cfg mode key reader (calls ++ [op]) t desk
+  | kept {calls : List (Call μ ρ)} {s t : State σ μ ε ρ τ δ lim} {d desk : Desk}
+      {sample : Instant} {a : Planned σ μ ε ρ τ δ lim} {tag : Option (Call μ ρ)}
+      (prior : ReadPath p cfg mode key reader calls s d) (ok : s.plan sample = .ok a)
+      (answer : d.Gives a (.ok t) desk) (advance : Advance s tag t) (change : ReadDelta s tag a t)
+      (same : ∀ op, tag = some op → op.priorReader s.program = some reader)
+      (active : t.ReadingFor key reader) :
+      ReadPath p cfg mode key reader (calls ++ tag.toList) t desk
+
+/-- A path fixes the present reader and last allocated key. -/
+theorem ReadPath.current (path : ReadPath p cfg mode key reader calls s d) :
+    s.ReadingFor key reader := by
+  cases path <;> assumption
+
+private theorem at_head (run : Follow p cfg mode calls s d) (live : s.program.reader = some reader) :
+    Tracked p {cfg.backend with clipboard := true} mode 0 reader calls s.current [] := by
+  have exec : Execution p {cfg.backend with clipboard := true} mode 0 calls
+      (.ok (s.program,s.current.2)) := run.sound.2.1
+  have head : pendingReaders s.program = [] ++ reader :: s.program.waiting.readers :=
+    by simp [pendingReaders,live]
+  exact exec.reader_position head
+
+private theorem read_start (ok : start p cfg mode = .ok s) :
+    s.program.reader = none ∧ s.transfers.reading = .idle := by
+  obtain ⟨boot,prepared,_⟩ := start_exact ok
+  have none_ : s.program.session.receives = [] :=
+    Backend.History.start_receives (s := s.program) (out := s.current.2) boot
+  constructor
+  · cases active : s.program.reader with
+    | none => rfl
+    | some reader =>
+      obtain ⟨_,_,_,_,_,_,_,_,_,impossible,_⟩ := (at_head (.start ok) active).request
+      simp at impossible
+  · rcases Assembly.pipes prepared.2.2.2 with ⟨_,_,same⟩ | ⟨offset,one,_⟩
+    · rw [same]
+    · have eq : s.program.session.receives = [offset] := one
+      rw [none_] at eq
+      contradiction
+
+
+
+private theorem moving (ok : s.plan sample = .ok a) (change : ReadDelta s none a t) :
+    t.transfers.lastPipe = s.transfers.lastPipe ∧
+    (s.transfers.reading = .idle → t.transfers.reading = .idle) ∧
+    ∀ k, s.transfers.reading.owns k → t.transfers.reading.owns k := by
+  cases change with
+  | retained _ view =>
+    obtain ⟨last,read⟩ := Prod.mk.inj view
+    rw [read]
+    exact ⟨last,id,fun _ => id⟩
+  | expire _ view =>
+    obtain ⟨last,read⟩ := Prod.mk.inj view
+    rw [read]
+    refine ⟨last,by intro idle; rw [idle]; rfl,?_⟩
+    intro k
+    cases s.transfers.reading with
+    | flowing _ data => cases late : data.expired t.time <;> simp [Reading.expire,late,Reading.owns]
+    | _ => exact id
+  | @sent _ seg _ _ _ _ _ _ view =>
+    obtain ⟨last,read⟩ := Prod.mk.inj view
+    rw [read]
+    refine ⟨last,?_,?_⟩
+    · intro idle
+      rw [idle]
+      simp [Reading.sent]
+    · intro k
+      unfold Reading.sent
+      split
+      · exact id
+      cases s.transfers.reading with
+      | asked own =>
+        by_cases equal : seg.key = own <;> simp [equal,Reading.owns]
+      | _ => exact id
+  | read reply =>
+    obtain ⟨data,flow,last,_,_,_,result⟩ := ReadDelta.reply ok reply
+    refine ⟨last,by rw [flow]; nofun,?_⟩
+    intro k
+    rw [flow]
+    split at result <;> rw [result.1] <;> simp [Reading.owns]
+
+/-- Both sides are idle, or the active pipe has an initialized path from
+its receive operation with the same reader. -/
+def AlignedRead (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (calls : List (Call μ ρ)) (s : State σ μ ε ρ τ δ lim) (d : Desk) : Prop :=
+  (s.program.reader = none ∧ s.transfers.reading = .idle) ∨
+  ∃ key reader, ReadPath p cfg mode key reader calls s d
+
+private theorem kept_read (prior : AlignedRead p cfg mode calls s d)
+    (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk)
+    (advance : Advance s none t) (change : ReadDelta s none a t) :
+    AlignedRead p cfg mode calls t desk := by
+  obtain ⟨last,idle,move⟩ := moving ok change
+  have same : t.program = s.program := by
+    cases advance with
+    | keep eq => exact congrArg Prod.fst eq
+  rcases prior with ⟨empty,quiet⟩ | ⟨k,r,path⟩
+  · exact .inl ⟨same ▸ empty,idle quiet⟩
+  obtain ⟨held,key,own⟩ := path.current
+  have active : t.ReadingFor k r := ⟨same ▸ held,last.trans key,move k own⟩
+  exact .inr ⟨k,r,by simpa using ReadPath.kept path ok answer advance change (by simp) active⟩
+
+private theorem active_read (prior : AlignedRead p cfg mode calls s d)
+    (held : s.program.reader = some reader) :
+    ∃ k, ReadPath p cfg mode k reader calls s d := by
+  rcases prior with ⟨none_,_⟩ | ⟨k,r,path⟩
+  · rw [none_] at held; contradiction
+  cases Option.some.inj (path.current.1.symm.trans held)
+  exact ⟨k,path⟩
+
+
+
+private theorem prior_head (live : op.priorReader s.program = some reader) :
+    s.program.reader = some reader ∧
+    s.transfers.reading.afterCall op = s.transfers.reading := by
+  cases op <;> first | exact ⟨live,rfl⟩ | contradiction
+
+private theorem callback_read (prior : AlignedRead p cfg mode calls s d)
+    (prev : Follow p cfg mode calls s d) (next : Follow p cfg mode (calls ++ [op]) t desk)
+    (ok : s.plan sample = .ok a) (answer : d.Gives a (.ok t) desk)
+    (advance : Advance s (some op) t) (change : ReadDelta s (some op) a t) :
+    AlignedRead p cfg mode (calls ++ [op]) t desk := by
+  obtain ⟨_,call,_,outcome⟩ := change.installed
+  rcases outcome with ⟨empty,last,read⟩ | ⟨offset,one,mark,_,key,fresh,asked⟩
+  · have no : t.program.session.receives = [] := empty
+    cases active : t.program.reader with
+    | none =>
+      refine .inl ⟨active,?_⟩
+      simp [read,active,Reading.installed]
+    | some r =>
+      cases before : op.priorReader s.program with
+      | none =>
+        obtain ⟨offset,built⟩ := Call.opened (t := t.program) (out := t.current.2) call before active
+        rw [no] at built
+        contradiction
+      | some old =>
+        obtain ⟨held,unchanged⟩ := prior_head before
+        obtain ⟨k,path⟩ := active_read prior held
+        rcases (Call.preserved (t := t.program) (out := t.current.2) call before).2 with same | ⟨bad,_⟩
+        · have view : t.transfers.reading = s.transfers.reading := by
+            simp [read,Reading.installed,active,unchanged]
+          have tracked : t.ReadingFor k old :=
+            ⟨same,last.trans path.current.2.1,by rw [view]; exact path.current.2.2⟩
+          exact .inr ⟨k,old,.kept path ok answer advance change (by intro op eq; cases eq; exact before) tracked⟩
+        · rw [active] at bad
+          contradiction
+  · have received : t.program.session.receives = [offset] := one
+    have mem : offset ∈ t.program.session.receives := by simp [received]
+    obtain ⟨empty,_,r,active,_⟩ := Call.fresh (t := t.program) (out := t.current.2) call mem
+    have exec : Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op])
+        (.ok (t.program,t.current.2)) := next.sound.2.1
+    obtain ⟨_,_,_,actual,_,_,_,_,_,same,tracked⟩ := exec.receive_head mem
+    cases Option.some.inj (same.symm.trans active)
+    rw [← key] at mark
+    exact .inr ⟨_,_,.opened prev ok answer change empty received mark fresh asked
+      ⟨same,rfl,by rw [asked]; exact rfl⟩ tracked⟩
+
+private theorem Follow.aligned_read (run : Follow p cfg mode calls s d) :
+    AlignedRead p cfg mode calls s d := by
+  induction run with
+  | start ok => exact .inl (read_start ok)
+  | @step calls s t d desk a tag prior sample ok answer advance valid delta read ih =>
+    cases tag with
+    | none => simpa using kept_read ih ok answer advance read
+    | some op =>
+      exact callback_read ih prior (.step prior sample ok answer advance valid delta read)
+        ok answer advance read
+
+
+
+/-- Every non-idle phase has one actual active reader and the
+installation path for this pipe. FIFO position zero is tracked through
+the current callback, including during backpressure and after EOF. -/
+theorem Follow.read_path (run : Follow p cfg mode calls s d)
+    (busy : s.transfers.reading ≠ .idle) :
+    ∃ reader, s.program.reader = some reader ∧
+      ReadPath p cfg mode s.transfers.lastPipe reader calls s d ∧
+      Tracked p {cfg.backend with clipboard := true} mode 0 reader calls s.current [] := by
+  rcases run.aligned_read with ⟨_,idle⟩ | ⟨k,r,path⟩
+  · contradiction
+  exact ⟨r,path.current.1,by rw [path.current.2.1]; exact path,at_head run path.current.1⟩
+
+/-- Conversely every installed head is attached to a real read. -/
+theorem Follow.reader_path (run : Follow p cfg mode calls s d)
+    (active : s.program.reader = some reader) :
+    ReadPath p cfg mode s.transfers.lastPipe reader calls s d ∧ s.transfers.reading ≠ .idle := by
+  obtain ⟨k,path⟩ := active_read run.aligned_read active
+  obtain ⟨_,last,own⟩ := path.current
+  rw [last]
+  exact ⟨path,by intro idle; rw [idle] at own; exact own⟩
+
+/-- The head at acquisition is the original tracked request. The
+intervening calls do not contain a paste, so even equal consecutive
+tickets cannot replace the original before its completion. -/
+theorem ReadPath.origin (path : ReadPath p cfg mode key reader calls s d) :
+    ∃ earlier op later, ∃ u v : State σ μ ε ρ τ δ lim, ∃ desk dest sample a offset,
+      calls = earlier ++ [op] ++ later ∧
+      (∀ result, Call.pasted result ∉ later) ∧ Follow p cfg mode earlier u desk ∧
+      u.plan sample = .ok a ∧ desk.Gives a (.ok v) dest ∧ ReadDelta u (some op) a v ∧
+      op.priorReader u.program = none ∧ v.program.session.receives = [offset] ∧
+      (offset,key) ∈ v.pending.marks ∧ key.toNat = u.transfers.lastPipe.toNat + 1 ∧
+      v.transfers.reading = .asked key ∧ v.program.reader = some reader ∧
+      Tracked p {cfg.backend with clipboard := true} mode 0 reader (earlier ++ [op]) v.current [] := by
+  induction path with
+  | opened prior ok answer change empty one mark fresh asked active origin =>
+    exact ⟨_,_,[],_,_,_,_,_,_,_,by simp,by simp,prior,ok,answer,change,empty,one,mark,fresh,asked,
+      active.1,origin⟩
+  | @kept priorCalls u v before after now action tag path ok answer advance change same active ih =>
+    obtain ⟨earlier,op,later,x,y,desk,dest,sample,a,offset,eq,clean,rest⟩ := ih
+    refine ⟨earlier,op,later ++ tag.toList,x,y,desk,dest,sample,a,offset,by rw [eq,List.append_assoc],?_,rest⟩
+    intro result h
+    rcases List.mem_append.mp h with mem | mem
+    · exact clean result mem
+    · have bad := same (.pasted result) (by simpa using mem)
+      contradiction
+
+/-- The successful send that transferred the writer for this pipe.
+The response must acknowledge a positive, bounded range. -/
+def PipeStart (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (τ δ : Type) (key : UInt64) (reader : Transfer.Reader μ lim) (calls : List (Call μ ρ)) : Prop :=
+  ∃ earlier, ∃ u v : State σ μ ε ρ τ δ lim, ∃ d desk sample e seg resume n clock,
+    earlier <+: calls ∧ ReadPath p cfg mode key reader earlier u d ∧
+    u.transfers.reading = .asked key ∧ u.plan sample = .ok (.send e seg resume) ∧
+    d.Gives (.send e seg resume : Planned σ μ ε ρ τ δ lim) (.ok v) desk ∧ resume n clock = .ok v ∧
+    seg.key = key ∧ n ≠ 0 ∧ u.pending.Accepted v.pending seg n ∧
+    v.transfers.reading = .flowing key (.start lim v.time)
+
+
+
+private theorem callback_still (change : ReadDelta s (some op) a t)
+    (prior : op.priorReader s.program = some reader) (active : t.program.reader = some reader) :
+    t.transfers.reading = s.transfers.reading := by
+  obtain ⟨_,call,_,outcome⟩ := change.installed
+  have empty := (Call.preserved (t := t.program) (out := t.current.2) call prior).1
+  rcases outcome with ⟨_,_,view⟩ | ⟨offset,one,_⟩
+  · simp [view,Reading.installed,active,(prior_head prior).2]
+  · have eq : t.program.session.receives = [offset] := one
+    rw [empty] at eq
+    contradiction
+
+/-- A flowing or ended transfer always has an earlier successful writer
+handoff on its own path. An unrelated send or a blocked socket cannot
+manufacture that transition. -/
+theorem ReadPath.started (path : ReadPath p cfg mode key reader calls s d)
+    (sent : s.transfers.reading ≠ .asked key) :
+    PipeStart p cfg mode τ δ key reader calls := by
+  induction path with
+  | opened _ _ _ _ _ _ _ _ asked _ _ => contradiction
+  | @kept calls u v before after now action tag path ok answer advance change same active ih =>
+    by_cases asked : u.transfers.reading = .asked key
+    · cases tag with
+      | some op =>
+        rw [callback_still change (same op rfl) active.1,asked] at sent
+        contradiction
+      | none =>
+        cases change with
+        | retained _ view =>
+          exact absurd ((Prod.mk.inj view).2.trans asked) sent
+        | expire _ view =>
+          exact absurd (by rw [(Prod.mk.inj view).2,asked]; rfl) sent
+        | read reply =>
+          obtain ⟨_,flow,_⟩ := ReadDelta.reply ok reply
+          rw [asked] at flow
+          contradiction
+        | @sent e seg resume n clock _ reply accepted view =>
+          have moved := (Prod.mk.inj view).2
+          rw [asked] at moved
+          by_cases zero : n = 0
+          · simp [Reading.sent,zero] at moved
+            contradiction
+          by_cases matchKey : seg.key = key
+          · simp [Reading.sent,zero,matchKey] at moved
+            exact ⟨calls,u,v,before,after,now,e,seg,resume,n,clock,List.prefix_append ..,
+              path,asked,ok,answer,reply,matchKey,zero,accepted,moved⟩
+          · simp [Reading.sent,zero,matchKey] at moved
+            contradiction
+    · obtain ⟨earlier,x,y,b,c,m,e,seg,resume,n,clock,sub,rest⟩ := ih asked
+      exact ⟨earlier,x,y,b,c,m,e,seg,resume,n,clock,sub.trans (List.prefix_append ..),rest⟩
+
+
+
+/-- An actual scheduled read belongs to the acquired key and the
+same tracked head through a positive socket handoff. -/
+theorem History.read_owner {e : δ} {cap resume} (run : History p cfg mode s d)
+    (ok : s.plan sample = .ok (.pipeRead e key cap resume)) :
+    ∃ calls reader data, Follow p cfg mode calls s d ∧
+      d.pipe = some (key,false) ∧ s.transfers.reading = .flowing key data ∧
+      s.program.reader = some reader ∧ ReadPath p cfg mode key reader calls s d ∧
+      PipeStart p cfg mode τ δ key reader calls ∧
+      Tracked p {cfg.backend with clipboard := true} mode 0 reader calls s.current [] := by
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨data,flow,_⟩ := plan_bears ok
+  obtain ⟨r,active,path,tracked⟩ := prior.read_path (by rw [flow]; nofun)
+  have own := path.current.2.2
+  rw [flow] at own
+  have keyEq : key = s.transfers.lastPipe := own
+  rw [← keyEq] at path
+  exact ⟨calls,r,data,prior,run.pipe_reader ok,flow,active,path,path.started (by rw [flow]; nofun),tracked⟩
+
+/-- When there was a reader before the call, either this is exactly
+its completion, the active occurrence survives, or service has become
+unavailable. Only completion can immediately replace a reader. -/
+theorem ReadDelta.retirement (change : ReadDelta s (some op) a t)
+    (active : s.program.reader = some reader) :
+    (∃ result, op = .pasted result ∧ s.transfers.reading = .ended result ∧
+      ((t.program.reader = none ∧ t.transfers.reading = .idle ∧
+        t.transfers.lastPipe = s.transfers.lastPipe) ∨
+       ∃ next offset, t.program.reader = some next ∧ t.program.session.receives = [offset] ∧
+         (offset,t.transfers.lastPipe) ∈ t.pending.marks ∧
+         t.transfers.lastPipe.toNat = s.transfers.lastPipe.toNat + 1 ∧
+         t.transfers.reading = .asked t.transfers.lastPipe)) ∨
+    (op.priorReader s.program = some reader ∧ t.program.session.receives = [] ∧
+      t.transfers.lastPipe = s.transfers.lastPipe ∧
+      ((t.program.reader = some reader ∧ t.transfers.reading = s.transfers.reading) ∨
+       (t.program.reader = none ∧ t.transfers.reading = .idle ∧
+         t.transfers.closing = s.transfers.reading.abandoned s.transfers.closing ∧
+         ∃ staged rt host u, staged.reader = some reader ∧
+           Backend.History.Served staged rt host u t.program t.current.2 ∧
+           ¬Backend.History.Available staged rt))) := by
+  obtain ⟨source,call,closing,outcome⟩ := change.installed
+  by_cases prior : op.priorReader s.program = some reader
+  · obtain ⟨empty,stay⟩ := Call.preserved (t := t.program) (out := t.current.2) call prior
+    rcases outcome with ⟨_,last,read⟩ | ⟨offset,one,_⟩
+    · refine .inr ⟨prior,empty,last,?_⟩
+      rcases stay with same | ⟨gone,why⟩
+      · exact .inl ⟨same,callback_still change prior same⟩
+      · refine .inr ⟨gone,by simp [read,Reading.installed,gone],?_,why⟩
+        simpa [gone,(prior_head prior).2] using closing
+    · have impossible : t.program.session.receives = [offset] := one
+      rw [empty] at impossible
+      contradiction
+  have pasted : ∃ result, op = .pasted result := by
+    cases op <;> first | exact ⟨_,rfl⟩ | exact absurd active prior
+  obtain ⟨result,rfl⟩ := pasted
+  refine .inl ⟨result,rfl,source,?_⟩
+  rcases outcome with ⟨empty,last,read⟩ | ⟨offset,one,mark,_,key,fresh,asked⟩
+  · cases live : t.program.reader with
+    | none => exact .inl ⟨rfl,by simp [read,Reading.installed,live],last⟩
+    | some next =>
+      obtain ⟨offset,eq⟩ := Call.opened (t := t.program) (out := t.current.2) call rfl live
+      have bad : t.program.session.receives = [] := empty
+      rw [bad] at eq
+      contradiction
+  · have received : t.program.session.receives = [offset] := one
+    obtain ⟨_,_,next,live,_⟩ := Call.fresh (t := t.program) (out := t.current.2) call
+      (offset := offset) (by simp [received])
+    rw [← key] at mark
+    exact .inr ⟨next,offset,live,received,mark,fresh,asked⟩
+
+
+
+/-- A finished transfer has exactly the active reader at its origin,
+including on decode or installation failure. The successful callback
+retires that occurrence. Use `ReadDelta.retirement` on its recorded
+edge to recover the next fresh key, if any. -/
+theorem History.paste_path {result : Result ByteArray} (run : History p cfg mode s d)
+    (ready : s.PasteReady sample result) :
+    ∃ calls reader, Follow p cfg mode calls s d ∧ s.transfers.reading = .ended result ∧
+      s.program.reader = some reader ∧ ReadPath p cfg mode s.transfers.lastPipe reader calls s d ∧
+      PipeStart p cfg mode τ δ s.transfers.lastPipe reader calls ∧
+      Tracked p {cfg.backend with clipboard := true} mode 0 reader calls s.current [] ∧
+      s.plan sample = .ok (.advance ((s.sampled sample).paste result)) ∧
+      match (s.sampled sample).paste result with
+      | .ok t =>
+        ReadDelta s (some (.pasted result)) (.advance (.ok t)) t ∧
+        Backend.pasted s.program result = .ok t.current ∧
+        t.transfers.writes = s.transfers.writes ∧
+        Follow p cfg mode (calls ++ [.pasted result]) t d ∧
+        ∃ rt, s.program.runtime = some rt ∧
+          ((∃ why, Backend.History.BadReply lim result why ∧
+            let c := Backend.History.service (Backend.History.released s.program) rt s.program.session.clear []
+            t.program.reader = c.reader ∧ t.program.waiting = c.waiting ∧
+            t.program.refused = why :: c.refused ∧ t.current.2.outputs = #[] ∧
+            t.program.runtime = s.program.runtime) ∨
+          ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
+            bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧
+            let pair := s.program.turn rt (Backend.reply reader payload)
+            Backend.History.Served (Backend.History.released s.program) pair.1 pair.2 u t.program t.current.2)
+      | .error why =>
+        (Backend.pasted s.program result = .error why ∧
+          Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [.pasted result]) (.error why)) ∨
+        ∃ pair staged, Backend.pasted s.program result = .ok pair ∧
+          (s.sampled sample).Staged (.pasted result) pair staged ∧ staged.install pair = .error why ∧
+          Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [.pasted result]) (.ok pair) := by
+  obtain ⟨calls,prior,ended,plan,outcome⟩ := run.paste_completion ready
+  obtain ⟨reader,active,path,tracked⟩ := prior.read_path (by rw [ended]; nofun)
+  refine ⟨calls,reader,prior,ended,active,path,path.started (by rw [ended]; nofun),tracked,plan,?_⟩
+  cases eq : (s.sampled sample).paste result with
+  | error => rw [eq] at outcome; exact outcome
+  | ok t =>
+    rw [eq] at outcome
+    obtain ⟨call,kept,next,answer⟩ := outcome
+    have actual : Callback (s.sampled sample) (.pasted result) (.ok t) := eq ▸ Callback.paste result
+    refine ⟨.invoke (u := s.sampled sample) rfl rfl rfl ended actual,call,kept,next,?_⟩
+    rcases answer with ⟨empty,_⟩ | ⟨r,rt,head,_,runtime,reply⟩
+    · rw [active] at empty; contradiction
+    cases Option.some.inj (head.symm.trans active)
+    exact ⟨rt,runtime,reply⟩
+
+
+
+/-- Both endpoints of every installed scheduler edge have a consistent
+reader. The operation and the read delta come from the actual response.
+For callback edges `ReadDelta.retirement` distinguishes retention,
+replacement and abandonment. Even when installation fails the attempted
+operation and result belong to this exact prefix. -/
+theorem History.read_step {result : Result (State σ μ ε ρ τ δ lim)}
+    (run : History p cfg mode s d) (ok : s.plan sample = .ok a)
+    (answer : d.Gives a result desk) :
+    ∃ calls, Follow p cfg mode calls s d ∧ AlignedRead p cfg mode calls s d ∧
+    match result with
+    | .ok t => ∃ tag, Advance s tag t ∧ ReadDelta s tag a t ∧
+        Follow p cfg mode (calls ++ tag.toList) t desk ∧
+        AlignedRead p cfg mode (calls ++ tag.toList) t desk
+    | .error why =>
+      ResponseFault why ∨
+      ∃ (u : State σ μ ε ρ τ δ lim) (op : Call μ ρ), u.current = s.current ∧
+        u.readerView = s.readerView ∧ ReadSource s.transfers.reading op ∧ Callback u op (.error why) ∧
+        ((op.invoke s.program = .error why ∧
+          Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.error why)) ∨
+        ∃ pair staged, op.invoke s.program = .ok pair ∧ u.Staged op pair staged ∧
+          staged.install pair = .error why ∧
+          Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.ok pair)) := by
+  obtain ⟨calls,prior⟩ := run.follow
+  refine ⟨calls,prior,prior.aligned_read,?_⟩
+  cases result with
+  | ok t =>
+    obtain ⟨tag,advance,_,delta,next⟩ := prior.transport ok answer
+    exact ⟨tag,advance,delta,next,next.aligned_read⟩
+  | error why =>
+    rcases prior.read_failure ok answer with localFault | ⟨u,op,pair,_,same,_,source,actual,outcome⟩
+    · exact .inl localFault
+    · exact .inr ⟨u,op,pair,same,source,actual,outcome⟩
+
+
 end LeanGtk.Wayland.Loop
