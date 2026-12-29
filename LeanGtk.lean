@@ -515,6 +515,7 @@ import LeanGtk.Backend.X11.RandRCaller
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.ServiceHistory
 import LeanGtk.Backend.X11.BatchHistory
+import LeanGtk.Backend.X11.SourceHistory
 import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor
@@ -617,6 +618,7 @@ import LeanGtk.Proofs.Correctness.WaylandCursor
 import LeanGtk.Spec.Correctness.WaylandDataDevice
 import LeanGtk.Proofs.Correctness.WaylandDataDevice
 import LeanGtk.Backend.DBus.Pump
+import LeanGtk.Backend.DBus.PumpHistory
 import LeanGtk.Text.FontAsset
 import LeanGtk.Backend.Posix
 import LeanGtk.Backend.Wayland.Presentation

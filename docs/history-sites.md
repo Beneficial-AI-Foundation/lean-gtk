@@ -218,3 +218,27 @@ calls, actual pump framing and the link between these histories remain open.
 issuing prefix. `receipt_position` locates the command in the concatenation
 of initial and subsequently created commands, accounting for the remaining
 retry suffix. Backend-specific transitions still need their own refinements.
+
+### Service reply review, wave 31
+
+`serviceTurn` selects work once. `serviceIO` can supply only the corresponding
+reply type. For a submission it supplies entropy when requested. A blocked
+read changes nothing, an empty read signals EOF, and transport errors retire
+the service. A close failure can add a diagnostic without restoring it.
+`serviceDecision_iff` and `serviceTurn_change` link those responses to
+scheduled transitions. The caller still supplies IO results.
+
+Restricted startup has no portal peer. In desktop mode, `serviceIO` passes
+the selected bytes, offset and `s.permit x out` to the checked write. The
+concrete POSIX operation rejects an expired start under the descriptor lock
+and allows an authorized start. The private portal test exercises both.
+A guard mutation replaces that permit with unconditional approval.
+`Reachable.fresh_write` derives offset zero even for handshake bytes.
+`pending_step` preserves batch identity until completion. The pump consumes
+acknowledgment counts from the transport. No proof here bounds scheduling
+between the clock sample and native send.
+
+`config_controls` and `Connection.observed_method` distinguish typed control
+traffic from protected portal calls, including dismissal on farewell.
+Serialization and the link from the surrounding exchange to the initialized
+driver remain open.
