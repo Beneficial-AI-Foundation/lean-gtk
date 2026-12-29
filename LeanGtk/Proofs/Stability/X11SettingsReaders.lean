@@ -249,4 +249,12 @@ theorem randr_monitor_reachable : Spec.randr_monitor_reachable := by
       exact ⟨w,u,_,d,events,next,path (.setup setupOK) followed,alive,issued,got,serial,complete,
         live,clear,snap,stored,time,count⟩
 
+/-- B-1, S-6. Both framing policies use the same counted body. Retain
+the extra size traversal in the pending-kind production reader. -/
+theorem randr_reply_work : Spec.randr_reply_work := by
+  intro lim kind
+  have session := X11.Wire.Reply.randrReadW_spec lim kind
+  exact ⟨Work.payload_spec lim kind,session,Work.exactW_spec session,
+    fun seq => ⟨Work.readW_spec lim seq kind,Work.exactW_spec (Work.readW_spec lim seq kind)⟩⟩
+
 end LeanGtk.Proofs

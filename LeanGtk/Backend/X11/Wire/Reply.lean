@@ -571,5 +571,85 @@ theorem randr_source {lim : Limits} {r next : Reader} {kind seq data}
          repeat' split at parsed <;> try contradiction
          all_goals cases parsed)
 
+/-! ### Production RandR work, including the reconstructed size check -/
+
+private def countSize (data : RandR.Response) : Nat × Nat :=
+  match data with
+  | .version _ => (32,0)
+  | .monitors snap =>
+    snap.monitors.foldl (fun (n,w) m => (n + 24 + 4*m.outputs.size,w+4)) (32,0)
+
+private theorem countFold (ms : List RandR.Monitor) (n w : Nat) :
+    ms.foldl (fun (n,w) m => (n + 24 + 4*m.outputs.size,w+4)) (n,w) =
+      (ms.foldl (fun a m => a + 24 + 4*m.outputs.size) n,w+4*ms.length) := by
+  induction ms generalizing n w with
+  | nil => simp
+  | cons m ms ih =>
+    simp only [List.foldl_cons,List.length_cons,ih]
+    congr 1
+    omega
+
+private theorem countSize_eq (seq : UInt16) (data : RandR.Response) :
+    countSize data = ((Reply.mk seq (.randr data)).size,4*RandR.Work.visits data) := by
+  cases data with
+  | version _ => rfl
+  | monitors snap =>
+    simpa only [countSize,size,RandR.Work.visits,Array.foldl_toList,Array.length_toList,
+      Nat.zero_add] using countFold snap.monitors.toList 32 0
+
+private theorem body_counted (lim : Limits) (kind : RandR.Expected) (d : UInt8) (r : Reader) :
+    body lim (.randr kind) d r =
+      (RandR.Work.framed lim kind r).1.map (fun (data,t) => (.randr data,t)) := by
+  rw [(RandR.Work.framed_spec lim kind r).1]
+  simp only [body,skip,bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure]
+  cases r.skip 8 with
+  | error _ => rfl
+  | ok pair =>
+    obtain ⟨_,t⟩ := pair
+    simp only
+    cases RandR.replyBody lim kind t <;> rfl
+
+/-- Count the actual production reply path selected by a pending RandR
+request. Forty units cover the fixed eight-byte peek, constant-time reader
+slice, tag and envelope checks and final dispatch. Charge four operations
+per monitor in the size fold even if the cursor check could short-circuit. -/
+def randrReadW (lim : Limits) (kind : RandR.Expected) (r : Reader) :
+    Result (Reply × Reader) × Nat :=
+  match Packet.read lim r with
+  | .error e => (.error e,40)
+  | .ok (p,s) =>
+    if p.kind != .reply then (.error (.malformed r.source r.pos "expected X11 reply"),40)
+    else
+      let parsed := RandR.Work.framed lim kind p.window
+      match parsed.1 with
+      | .error e => (.error e,40 + parsed.2)
+      | .ok (data,tail) =>
+        let counted := countSize data
+        let result := if tail.atEnd && counted.1 == p.size then
+            .ok (Reply.mk p.sequence (.randr data),s)
+          else .error (.malformed r.source tail.pos "inconsistent reply size")
+        (result,40 + parsed.2 + counted.2)
+
+/-- The complete result includes any refusal reason and its byte offset.
+All three traversals are bounded on success and on failure. -/
+theorem randrReadW_spec (lim : Limits) (kind : RandR.Expected) (r : Reader) :
+    (randrReadW lim kind r).1 = read lim (.randr kind) r ∧
+    (randrReadW lim kind r).2 ≤ 60 + lim.children * RandR.Work.fee lim.children + 4*lim.children := by
+  simp only [randrReadW,read]
+  split
+  · exact ⟨rfl,by omega⟩
+  rename_i p s _
+  split
+  · exact ⟨rfl,by omega⟩
+  obtain ⟨_,cost,cap⟩ := RandR.Work.framed_spec lim kind p.window
+  rw [body_counted]
+  cases h : (RandR.Work.framed lim kind p.window).1 with
+  | error e => exact ⟨rfl,by dsimp; omega⟩
+  | ok pair =>
+    obtain ⟨data,tail⟩ := pair
+    have fits := cap data tail h
+    simp only [countSize_eq p.sequence data,Except.map]
+    exact ⟨True.intro,by omega⟩
+
 end Reply
 end LeanGtk.X11.Wire
