@@ -2037,13 +2037,11 @@ theorem State.MonitorInitial.install {s : State lim} (init : s.MonitorInitial)
   · exact d.trans absent
   · exact e.trans phase
 
-/-- Conversely, a typed monitor response in the FIFO has a live ticket.
-The serial may already be superseded. -/
-theorem State.MonitorConsistent.pending {s : State lim} {root : UInt32} {log}
-    (valid : s.MonitorConsistent root log) {serial : Nat} {p : Sequence.Pending}
-    (out : Client.Outstanding s.client.seq serial p) (kind : p.reply = some (.randr .monitors)) :
+/-- Every monitor ticket in a consistent session belongs to a current
+or superseded read, even before inspecting the packet it answers. -/
+theorem State.MonitorConsistent.pending_ticket {s : State lim} {root log serial}
+    (valid : s.MonitorConsistent root log) (ticket : s.tickets.lookup serial = some .monitors) :
     ∃ stale, s.monitorTicket? serial = some stale := by
-  have ticket : s.tickets.lookup serial = some .monitors := valid.2.2.2.2.2.2 _ _ _ out kind
   have mem : (serial,Ticket.monitors) ∈ s.tickets.filter (discoveryTicket ·.2) := by
     refine List.mem_filter.mpr ⟨?_,rfl⟩
     obtain ⟨pre,post,h,_⟩ := List.lookup_eq_some_iff.mp ticket
@@ -2065,6 +2063,14 @@ theorem State.MonitorConsistent.pending {s : State lim} {root : UInt32} {log}
       exact ⟨_,_,_,by assumption,by simp⟩
     obtain ⟨_,_,_,shape,absent⟩ := h
     exact absurd (shape.2.2 ▸ mem) absent
+
+/-- Conversely, a typed monitor response in the FIFO has a live ticket.
+The serial may already be superseded. -/
+theorem State.MonitorConsistent.pending {s : State lim} {root : UInt32} {log}
+    (valid : s.MonitorConsistent root log) {serial : Nat} {p : Sequence.Pending}
+    (out : Client.Outstanding s.client.seq serial p) (kind : p.reply = some (.randr .monitors)) :
+    ∃ stale, s.monitorTicket? serial = some stale := by
+  exact valid.pending_ticket (valid.2.2.2.2.2.2 _ _ _ out kind)
 
 /-! ## Preservation under poll -/
 
@@ -6470,5 +6476,82 @@ theorem State.StartupConsistent.other_answer {s t : State lim} {r next events ro
   rw [read] at same
   cases same
   exact False.elim (skip hit)
+
+
+/-! ## Interleaved reads (review/PLAN.md §8a) -/
+
+private theorem refusal_handled {s : State lim} {root log} {d : Sequence.Delivery}
+    (valid : s.MonitorConsistent root log) (skip : ¬ s.scaleRequest d.state.acknowledged) :
+    Handled s (s.refusal d).1 := by
+  have prior := handled_filter s (fun x => x.1 != d.state.acknowledged) (by
+    rintro ⟨n,k⟩ mem removed
+    simp only [bne_eq_false_iff_eq] at removed
+    subst n
+    have hit := ticket_lookup valid.2.2.2.2.1 mem
+    cases k <;> try exact ⟨rfl,rfl⟩
+    case monitors => exact False.elim (skip (.inr (.inr (.inr (valid.pending_ticket hit)))))
+    all_goals
+      apply False.elim
+      apply skip
+      simp [State.scaleRequest,State.atomsPending,State.scalePending,State.discoveryPending,hit])
+  exact prior.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+
+/-- A live, unrelated error disables sharing. Its serial filter neither
+removes a startup ticket nor changes the monitor or its outstanding read. -/
+theorem State.StartupConsistent.other_refusal {s t : State lim} {root log r next events}
+    {d : Sequence.Delivery} {err : ServerError}
+    (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t (.response d) events next))
+    (error : d.response = .error err) (live : t.client.closed = false)
+    (skip : ¬ s.scaleRequest d.state.acknowledged) :
+    t.sharing = false ∧ t.StartupConsistent root log := by
+  obtain ⟨c,keyed⟩ := State.batch_keyed ok
+  simp only [State.receiveBatches,keyed,error,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i closed
+    cases ok
+    exact False.elim (Bool.noConfusion (closed.symm.trans live))
+  cases ok
+  rcases valid.interleaved keyed live with ready | ⟨other,same,hit⟩
+  · exact ⟨rfl,(refusal_handled (d := d) ready.1 skip).consistent ready live⟩
+  rw [Client.State.keyed_read keyed] at same
+  cases same
+  exact False.elim (skip hit)
+
+/-- Every live batch preserves the discovery history or actually retires
+a startup or monitor request. This includes watch and peer recoveries,
+SHM refusals, monitor notifications, and readiness changes at keymap
+installation. An event watermark alone is never a delivery witness. -/
+theorem State.StartupConsistent.read_other {s t : State lim} {root log r msg next events}
+    (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next))
+    (live : t.client.closed = false) :
+    t.StartupConsistent root log ∨
+    ∃ d, s.client.seq.read lim r = .ok (d,next) ∧ s.scaleRequest d.state.acknowledged := by
+  cases msg
+  case monitor => exact .inl (valid.monitor_notification ok).2
+  case response d =>
+    by_cases hit : s.scaleRequest d.state.acknowledged
+    · obtain ⟨c,keyed⟩ := State.batch_keyed ok
+      exact .inr ⟨d,Client.State.keyed_read keyed,hit⟩
+    left
+    cases h : d.response with
+    | error _ => exact (valid.other_refusal ok h live hit).2
+    | reply _ => exact valid.other_answer ok h live hit
+  all_goals exact valid.other_event rfl ok live
+
+/-- In particular a batch that opens the readiness gate, even by
+installing a keymap, has a settled scale unless the read itself matched
+a scale request. Readiness supplies the live-client check. -/
+theorem State.StartupConsistent.read_ready {s t : State lim} {root log r msg next events}
+    (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next))
+    (ready : t.ready = true) :
+    (t.StartupConsistent root log ∧ t.ScaleSettled log) ∨
+    ∃ d, s.client.seq.read lim r = .ok (d,next) ∧ s.scaleRequest d.state.acknowledged := by
+  have live : t.client.closed = false := by
+    simp only [State.ready,Bool.and_eq_true,Bool.not_eq_true'] at ready
+    exact ready.2
+  exact (valid.read_other ok live).imp_left fun h => ⟨h,h.settled (.inl ready)⟩
 
 end LeanGtk.X11.MultiSession
