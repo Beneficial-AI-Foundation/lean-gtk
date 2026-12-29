@@ -295,4 +295,348 @@ theorem start_told (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : B
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
 
+/-! ## Runtime boundaries of the Win32 driver (review/PLAN.md §3c) -/
+
+namespace History
+
+/-- A launched backend retains its exact step function and clock origin. -/
+def Configured (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (epoch : Instant)
+    (s : State σ μ ε ρ lim) : Prop :=
+  s.advance = (fun rt input cmds => Runtime.stepWith mode p rt input cmds) ∧ s.epoch = epoch
+
+/-- Private deferred work belongs to the last unredacted runtime budget. -/
+def Stored (s : State σ μ ε ρ lim) (last : HostOutput μ ε) : Prop :=
+  s.commands = last.retryCommands ∧ s.next = Runtime.continuation s.runtime last ∧
+  s.finished = last.exit.isSome
+
+/-- Changes allowed after the runtime call. An unpublished geometry may
+restore the previous logical context and target at the last continuation. -/
+def Restored (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (next : Runtime.State σ μ lim) : Prop :=
+  next = rt ∨ ∃ context t, s.previous = some (context,t) ∧
+    (out.published || rt.closed) = false ∧ Runtime.continuation (ρ := ρ) rt out = none ∧
+    next = {rt with cfg.context := context, cfg.target := t, beforeScale := none}
+
+/-- The driver hides retry work and wake/exit metadata and replaces the
+presentation. All other fields, including ordered receipts, stay intact. -/
+def Exported (out : HostOutput μ ε) (report : Output μ ε) : Prop :=
+  ∃ present, report.outputs = #[{out with present, retryCommands := [], retry := [], wakeAt := none, exit := none}] ∧ report.exit = out.exit
+
+/-- The actual commit, including its private presentation state. -/
+def Committed (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (r : State σ μ ε ρ lim × Output μ ε) : Prop := commit s rt out = .ok r
+
+variable {s staged : State σ μ ε ρ lim} {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+  {epoch : Instant} {last out : HostOutput μ ε} {rt : Runtime.State σ μ lim}
+  {r : State σ μ ε ρ lim × Output μ ε} {input e : HostInput μ ρ}
+
+/-- A rollback preserves the entire host, including clock, validator
+state, input queue and activation ledger. -/
+theorem Restored.host {next : Runtime.State σ μ lim} (h : Restored s rt out next) :
+    next.host = rt.host := by
+  rcases h with rfl | ⟨_,_,_,_,_,rfl⟩ <;> rfl
+
+/-- Commit exposes a singleton report, preserves the program and stores
+the exact continuation and suffix of this runtime turn. -/
+theorem Committed.result (ok : Committed s rt out r) (cfg : Configured p mode epoch s) :
+    Configured p mode epoch r.1 ∧ Stored r.1 out ∧
+    Restored s rt out r.1.runtime ∧ Exported out r.2 := by
+  simp only [Committed, commit, bind, Except.bind, pure, Except.pure,
+    throw, throwThe, MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       refine ⟨cfg,⟨rfl,rfl,rfl⟩,?_,⟨_,rfl,rfl⟩⟩
+       first | exact .inl rfl | exact .inr ⟨_,_,by simp_all,by simp_all,by simp_all,rfl⟩)
+
+/-- The exact private admission relation, retained for decoder projections. -/
+def Accepted (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
+    (staged : State σ μ ε ρ lim) (e : HostInput μ ρ) : Prop :=
+  accept s input = .ok (staged,e)
+
+/-- Admission never changes the host or the retry suffix. It can stage
+geometry before the call, but cannot bypass a pending continuation. -/
+private theorem Accepted.result (ok : Accepted s input staged e)
+    (cfg : Configured p mode epoch s) (stored : Stored s last) :
+    Configured p mode epoch staged ∧ staged.runtime.host = s.runtime.host ∧
+    staged.commands = last.retryCommands ∧
+    (Runtime.continuation (ρ := ρ) s.runtime last = none ∨
+      input = .pump ∧ Runtime.continuation s.runtime last = some e) := by
+  have work : s.next = none ∨ input = .pump ∧ s.next = some e := by
+    cases h : s.next with
+    | none => exact .inl rfl
+    | some i =>
+      cases input <;> simp [Accepted,accept,h,bind,Except.bind,pure,Except.pure,
+        throw,throwThe,MonadExceptOf.throw] at ok
+      all_goals split at ok <;> first | contradiction | simp_all
+  rw [stored.2.1] at work
+  simp only [Accepted, accept, bind, Except.bind, pure, Except.pure,
+    throw, throwThe, MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨cfg,rfl,stored.1,work⟩)
+
+/-- An actual driver operation. IME, accessibility and delivery have
+separate entry points, each with its own admission checks. -/
+inductive Operation (μ ρ : Type) where
+  | step (input : HostInput μ ρ)
+  | write (text : TextEvent)
+  | resume (pending : Host.Pending μ)
+  | focus (id : NodeId)
+  | deliver (msg : μ)
+
+/-- The production result of this operation. -/
+def Operation.run (s : State σ μ ε ρ lim) : Operation μ ρ →
+    Result (State σ μ ε ρ lim × Output μ ε)
+  | .step i => Backend.step s i
+  | .write t => s.write t
+  | .resume m => s.resume m
+  | .focus id => s.focus id
+  | .deliver m => s.deliver m
+
+/-- The exact state and input used by the private step function. -/
+inductive Admitted (s : State σ μ ε ρ lim) :
+    Operation μ ρ → State σ μ ε ρ lim → HostInput μ ρ → Prop where
+  | step {input staged e : _} : Accepted s input staged e → Admitted s (.step input) staged e
+  | write (text : TextEvent) : Admitted s (.write text) s (.native (.text text))
+  | resume (pending : Host.Pending μ) : Admitted s (.resume pending) s (.retry [pending])
+  | focus (id : NodeId) : Admitted s (.focus id)
+      {s with runtime.focus := some id, runtime.dirty := true} .pump
+  | deliver (msg : μ) : (Host.enqueue s.runtime.host [msg]).retry.isEmpty = true →
+      Admitted s (.deliver msg)
+        {s with runtime.host := (Host.enqueue s.runtime.host [msg]).state} .pump
+
+/-- Decompose an ordinary step without evaluating the runtime itself. -/
+private theorem step_parts (ok : step s input = .ok r) :
+    ∃ staged e, Accepted s input staged e ∧
+      Committed staged (staged.advance staged.runtime e staged.commands).1
+        (staged.advance staged.runtime e staged.commands).2 r := by
+  simp only [step, bind, Except.bind] at ok
+  split at ok
+  · contradiction
+  rename_i pair a
+  obtain ⟨staged,e⟩ := pair
+  exact ⟨_,_,a,ok⟩
+
+private theorem idle_pump (none_ : s.next.isSome = false) (empty : s.pending.isEmpty = true)
+    (ok : step s .pump = .ok r) :
+    Committed s (s.advance s.runtime .pump s.commands).1
+      (s.advance s.runtime .pump s.commands).2 r := by
+  obtain ⟨b,i,a,commit⟩ := step_parts ok
+  simp [Accepted,accept,none_,empty,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at a
+  split at a <;> first | contradiction | (cases a; exact commit)
+
+/-- All successful entries execute one and only one runtime budget. -/
+private theorem Operation.parts {op : Operation μ ρ} (ok : op.run s = .ok r)
+    (cfg : Configured p mode epoch s) (stored : Stored s last) :
+    ∃ staged e, Admitted s op staged e ∧
+      (Runtime.continuation (ρ := ρ) s.runtime last = none ∨
+        op = .step .pump ∧ Runtime.continuation s.runtime last = some e) ∧
+      staged.runtime.host.route = s.runtime.host.route ∧
+      staged.runtime.host.clock = s.runtime.host.clock ∧
+      Configured p mode epoch staged ∧ staged.commands = last.retryCommands ∧
+      Committed staged (staged.advance staged.runtime e staged.commands).1
+        (staged.advance staged.runtime e staged.commands).2 r := by
+  have idle (h : s.next.isSome = false) : Runtime.continuation (ρ := ρ) s.runtime last = none := by
+    rw [← stored.2.1]
+    simpa using h
+  cases op with
+  | step input =>
+    obtain ⟨b,i,a,commit⟩ := step_parts ok
+    obtain ⟨installed,host,cs,work⟩ := a.result cfg stored
+    exact ⟨b,i,.step a,work.imp_right fun h => ⟨congrArg Operation.step h.1,h.2⟩,
+      congrArg (·.route) host,congrArg (·.clock) host,installed,cs,commit⟩
+  | write text =>
+    simp only [run,State.write,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok
+    · contradiction
+    rename_i live
+    simp only [Bool.or_eq_true,Bool.not_eq_true,not_or] at live
+    exact ⟨_,_,.write text,.inl (idle live.1.1),rfl,rfl,cfg,stored.1,ok⟩
+  | resume pending =>
+    simp only [run,State.resume,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok
+    · contradiction
+    rename_i live
+    simp only [Bool.or_eq_true,Bool.not_eq_true,not_or] at live
+    exact ⟨_,_,.resume pending,.inl (idle live.1.1),rfl,rfl,cfg,stored.1,ok⟩
+  | focus id =>
+    simp only [run,State.focus,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok
+    · contradiction
+    rename_i live
+    simp only [Bool.or_eq_true,Bool.not_eq_true,not_or] at live
+    exact ⟨_,_,.focus id,.inl (idle live.1),rfl,rfl,cfg,stored.1,idle_pump live.1 (by simpa using live.2) ok⟩
+  | deliver msg =>
+    simp only [run,State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok
+    · contradiction
+    rename_i live
+    split at ok <;> try contradiction
+    rename_i room
+    simp only [Bool.or_eq_true,Bool.not_eq_true,not_or] at live
+    exact ⟨_,_,.deliver msg room,.inl (idle live.1.1.1),rfl,rfl,cfg,stored.1,
+      idle_pump live.1.1.1 (by simpa using live.1.1.2) ok⟩
+
+/-- The event used by the program and the full output before Win32
+redaction. This statement exposes no private functions of the backend. -/
+theorem Operation.budget {op : Operation μ ρ} (ok : op.run s = .ok r)
+    (cfg : Configured p mode epoch s) (stored : Stored s last) :
+    ∃ staged e rt out, Admitted s op staged e ∧
+      (Runtime.continuation (ρ := ρ) s.runtime last = none ∨
+        op = .step .pump ∧ Runtime.continuation s.runtime last = some e) ∧
+      staged.runtime.host.route = s.runtime.host.route ∧
+      staged.runtime.host.clock = s.runtime.host.clock ∧
+      Runtime.stepWith mode p staged.runtime e last.retryCommands = (rt,out) ∧
+      Committed staged rt out r ∧ Configured p mode epoch r.1 ∧ Stored r.1 out ∧
+      Restored staged rt out r.1.runtime ∧ Exported out r.2 := by
+  obtain ⟨b,i,a,work,route,clock,c,cmds,committed⟩ := parts ok cfg stored
+  rw [c.1,cmds] at committed
+  exact ⟨b,i,_,_,a,work,route,clock,rfl,committed,committed.result c⟩
+
+/-- The initial configuration and decoder are determined by the first
+validated resize record and the requested style. -/
+def Geometry (cfg : Config μ lim) (bytes : ByteArray) (decoder : Win.State)
+    (config : Runtime.Config μ lim) : Prop :=
+  ∃ size dropped t, Event.decode lim {} bytes = .ok ⟨[.window (.resized size)],decoder,dropped⟩ ∧
+    target decoder.scale size cfg.background = .ok t ∧
+    config = {
+      context := {
+        fonts := cfg.fonts, env := cfg.env, scale := decoder.scale, constraints := .tight size }
+      target := t
+      host := cfg.host, controlMotion := cfg.controlMotion, applicationName := cfg.applicationName }
+
+/-- Before the initial commit there is no geometry to undo or raw input to drain. -/
+def Pristine (s : State σ μ ε ρ lim) : Prop := s.previous = none ∧ s.pending = []
+
+/-- Launch uses the configured program, mode and geometry with the
+caller's clock origin and the unmodified runtime initialization result. -/
+theorem launch {cfg : Config μ lim} {bytes : ByteArray}
+    (ok : start p cfg bytes mode epoch = .ok r) :
+    ∃ config initial rt out, Geometry cfg bytes initial.decoder config ∧
+      Runtime.startWith mode p config = (rt,out) ∧ initial.runtime = rt ∧ Pristine initial ∧
+      Committed initial rt out r ∧ Configured p mode epoch r.1 ∧ Stored r.1 out ∧
+      Restored initial rt out r.1.runtime ∧ Exported out r.2 := by
+  simp only [start,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | skip
+  rename_i t made
+  refine ⟨_,_,_,_,?_,rfl,rfl,⟨rfl,rfl⟩,ok,Committed.result ok ⟨rfl,rfl⟩⟩
+  exact ⟨_,_,_,by assumption,made,rfl⟩
+
+/-- A raw event from a validated decoder batch. -/
+def Decoded (lim : Limits) (raw : RawEvent) : Prop :=
+  ∃ before bytes result, Event.decode lim before bytes = .ok result ∧ raw ∈ result.events
+
+/-- Any buffered tail still belongs to a validated input record. -/
+def Buffered (s : State σ μ ε ρ lim) : Prop :=
+  ∀ raw ∈ s.pending, Decoded lim raw
+
+/-- Runtime admission of native events has only these three sources. -/
+inductive Source (lim : Limits) : Operation μ ρ → RawEvent → Prop where
+  | record {i : HostInput μ ρ} {raw : RawEvent} : Decoded lim raw → Source lim (.step i) raw
+  | endWindow {event : WindowEvent} : (event = .closed ∨ event = .disconnected) →
+      Source lim (.step (.native (.window event))) (.window event)
+  | ime (text : TextEvent) : Source lim (.write text) (.text text)
+
+/-- Commit clears the tail on shutdown and otherwise leaves it alone. -/
+theorem Committed.buffered (ok : Committed s rt out r) (prior : Buffered s) :
+    Buffered r.1 := by
+  simp only [Committed,commit,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; first | exact prior | exact fun _ h => by cases h)
+
+private theorem Accepted.events (a : Accepted s input staged e)
+    (stored : Stored s last) (prior : Buffered s) :
+    Buffered staged ∧ ∀ raw, e = .native raw → Source lim (.step input) raw := by
+  simp only [Accepted,accept,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at a
+  repeat' split at a
+  all_goals first | contradiction | cases a
+  all_goals first | refine ⟨prior,?_⟩ | skip
+  all_goals try (intro raw heq; cases heq)
+  · rename_i _ h
+    rw [stored.2.1] at h
+    unfold Runtime.continuation at h
+    repeat' split at h
+    all_goals cases h
+  · rename_i head rest h
+    refine ⟨fun x hx => prior x ?_,?_⟩
+    · rw [h]; exact List.mem_cons_of_mem _ hx
+    · intro x hx
+      cases hx
+      exact .record (prior _ (by rw [h]; exact List.mem_cons_self))
+  · rename_i decoded _ _ events _ _ _ _
+    exact .record ⟨_,_,_,decoded,by rw [events]; exact List.mem_cons_self⟩
+  · rename_i decoded _ _ events _ _ _ _
+    exact .record ⟨_,_,_,decoded,by rw [events]; exact List.mem_cons_self⟩
+  · rename_i decoded _ _ _ _ _ _ _ _ events
+    refine ⟨fun x hx => ⟨_,_,_,decoded,?_⟩,?_⟩
+    · rw [events]; exact List.mem_cons_of_mem _ hx
+    · intro raw h
+      cases h
+      exact .record ⟨_,_,_,decoded,by rw [events]; exact List.mem_cons_self⟩
+  · exact .endWindow (.inl rfl)
+  · exact .endWindow (.inr rfl)
+  · rename_i bad _ _ _
+    exact (bad _ rfl).elim
+
+/-- Any runtime staging by ordinary admission comes from a decoded
+singleton geometry and saves the exact context and target for rollback. -/
+theorem Accepted.geometry (a : Accepted s input staged e) :
+    staged.runtime = s.runtime ∨
+      ∃ bytes size dropped, input = .display bytes ∧ e = .native (.window (.resized size)) ∧
+        Event.decode lim s.decoder bytes = .ok ⟨[.window (.resized size)],staged.decoder,dropped⟩ ∧
+        staged.previous = some (s.runtime.cfg.context,s.runtime.cfg.target) ∧
+        let context := {s.runtime.cfg.context with scale := staged.decoder.scale}
+        staged.runtime = {s.runtime with
+          cfg.context := context
+          beforeScale := if staged.decoder.scale == s.runtime.cfg.context.scale then none else some context} := by
+  simp only [Accepted,accept,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at a
+  repeat' split at a
+  all_goals first | contradiction | (cases a; try exact .inl rfl)
+  all_goals
+    rename_i result decoded _ _ events _ _ _ density
+    refine .inr ⟨_,_,result.dropped,rfl,rfl,?_,rfl,?_⟩
+    · rw [decoded,← events]
+    · dsimp only
+      simp [density]
+
+/-- The actual input tail stays validated, even on continuation, delivery
+and accessibility budgets. Classify every admitted native input. -/
+theorem Admitted.events {op : Operation μ ρ} (a : Admitted s op staged e)
+    (stored : Stored s last) (prior : Buffered s) :
+    Buffered staged ∧ ∀ raw, e = .native raw → Source lim op raw := by
+  cases a with
+  | step accepted => exact accepted.events stored prior
+  | write text => exact ⟨prior,fun raw h => by cases h; exact .ime text⟩
+  | resume | deliver | focus => exact ⟨prior,fun raw h => by cases h⟩
+
+/-- The first commit has no older presentation to restore and no buffered input. -/
+theorem Pristine.initial (init : Pristine s) (commit : Committed s rt out r)
+    (post : Restored s rt out r.1.runtime) :
+    r.1.runtime = rt ∧ Buffered r.1 := by
+  refine ⟨?_,commit.buffered (fun raw h => by rw [init.2] at h; cases h)⟩
+  rcases post with h | ⟨_,_,prior,_⟩
+  · exact h
+  rw [init.1] at prior
+  contradiction
+
+/-- A native clock record uses the same epoch throughout the session. -/
+theorem Accepted.clock {sample : Instant} (a : Accepted s (.clock sample) staged e)
+    (cfg : Configured p mode epoch s) : staged = s ∧ e = .clock (sample - epoch) := by
+  simp only [Accepted,accept,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at a
+  repeat' split at a
+  all_goals first | contradiction | (cases a; exact ⟨rfl,by rw [cfg.2]⟩)
+
+/-- Rechecking an external operation uses this backend's runtime and the
+same epoch as the clock records. -/
+theorem Configured.permission (cfg : Configured p mode epoch s) (sample : Instant) :
+    s.permission sample = Mac.Transfer.clock s.runtime epoch sample := by
+  rw [State.permission,cfg.2]
+
+end History
 end LeanGtk.Win.Backend
