@@ -153,7 +153,7 @@ the limit. (2) Any other record that is no notice about files is kept for the wi
 are, and the loop goes on exactly if it had gone on without it. (3) When everything before it is done, the next
 turn gives the record to the window in one step. An error of that step ends the run. Otherwise the new
 window is the result of the step, the record is gone, and all refusals of the step are counted. After merged
-input the window is one whose secure actions wait again. -/
+input, and before a press that was made too early, the window is one whose secure actions wait again. -/
 def mac_record_delivered : Prop :=
   ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : Loop.State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
       (record : ByteArray),
@@ -167,7 +167,8 @@ def mac_record_delivered : Prop :=
         (resume (some record) sample).isOk = (resume none sample).isOk)) ∧
     ∀ sample out, s.listens sample b out → s.staging = some record →
       ∃ next, s.plan sample = .ok (.advance next) ∧
-        ∃ receiver, (receiver = b ∨ (s.merged = true ∧ receiver = b.interrupted)) ∧
+        ∃ receiver, (receiver = b ∨
+            ((s.merged = true ∨ b.late (.display record) = true) ∧ receiver = b.interrupted)) ∧
           (∀ e, Backend.step receiver (.display record) = .error e → next = .error e) ∧
           ∀ n, next = .ok n → ∃ r, Backend.step receiver (.display record) = .ok r ∧ n.session? = some r ∧
             n.staging = none ∧ s.stats.refused + r.1.refused.length ≤ n.stats.refused

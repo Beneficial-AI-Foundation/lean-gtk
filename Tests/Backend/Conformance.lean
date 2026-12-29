@@ -206,7 +206,9 @@ private abbrev MO := LeanGtk.Backend.Output Nat Nat
 private def nativeRecord (tag : UInt32) (x y : Int32 := 0) (scale : UInt32 := 0)
     (label : String := "") : ByteArray :=
   let w := (Bytes.Writer.empty 128).u32le tag |>.zeros 12 |>.i32le x |>.i32le y
-  let w := w.zeros 8 |>.u32le scale |>.u32le 0 |>.u32le label.utf8ByteSize.toUInt32 |>.u32le 0
+  -- A record about the pointer has no text there, but says that it has no time.
+  let size := if 8 ≤ tag && tag ≤ 13 then 2 else label.utf8ByteSize.toUInt32
+  let w := w.zeros 8 |>.u32le scale |>.u32le 0 |>.u32le size |>.u32le 0
   ((w.append label.toUTF8).zeros (80 - label.utf8ByteSize)).bytes
 
 private def macStart (fonts : LayoutFonts lim) (now : Instant := 0) : Result (M × MO) :=

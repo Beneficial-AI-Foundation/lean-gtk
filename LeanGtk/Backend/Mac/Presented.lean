@@ -6,13 +6,16 @@ import LeanGtk.Backend.Mac.TransferHistory
 Every initialized run of the AppKit loop is a run of `Runtime.Native`. So the claims about the presented view,
 the monitor of protected actions and the holder of the pointer hold here as on X11.
 
-Two things are special.
+Three things are special.
 
 * A new backing scale comes with a resize, with the new scale on both sides (`Stages.resize`), and the saved one
   comes back if the view cannot be shown (`Stores.back`).
 * A record can stand for several that waited (`Mac.Merge`). Nobody looked at the places between them. Such a
   record is given to `State.interrupted`, so the entry of its budget is `restarted`, and the monitor counts no
   rest from before it. `Recorded` keeps this mark with each call, and `Loop.Dispatch.Reachable.skipped` and `.waits` follow it through the loop.
+* A press that its stamp shows to be made before the rest was over gets the same mark (`State.late`). The stamp is
+  beside the event in its entry, because the runtime does not get it. So the runs are `Punctual`
+  (docs/publications.md §4).
 -/
 
 namespace LeanGtk.Mac.Backend
@@ -30,9 +33,15 @@ def held (s : State σ μ ε ρ lim) : Option Scale := (kept s).map (·.1.scale)
 def State.marked (s : State σ μ ε ρ lim) (restarted : Bool) : State σ μ ε ρ lim :=
   if restarted then s.interrupted else s
 
-/-- An entry of this driver as one of `Runtime.Native`. -/
-def native (restarted : Bool) (x : Runtime.History.Entry σ μ ε ρ lim) : Runtime.Native.Entry σ μ ε ρ lim :=
-  {restarted,prior := x.prior,feed := .input x.input,commands := x.commands,result := x.result,output := x.output}
+/-- The driver asked for this call: a press that was made too early is marked. The driver also gives no event to
+the window that did not come from a record. -/
+def Asks (s : State σ μ ε ρ lim) (restarted : Bool) (call : Call μ ρ) : Prop :=
+  (∀ raw, call ≠ .give raw) ∧ ∀ input, call = .step input → s.late input = true → restarted = true
+
+/-- An entry of this driver as one of `Runtime.Native`, with the stamp of its record. -/
+def native (restarted : Bool) (stamp : Option UInt32) (x : Runtime.History.Entry σ μ ε ρ lim) :
+    Runtime.Native.Entry σ μ ε ρ lim :=
+  {restarted,stamp,prior := x.prior,feed := .input x.input,commands := x.commands,result := x.result,output := x.output}
 
 /-- A run of the backend, from its start through successful calls. A call is marked if the driver started the rest
 on a secure action anew before it. `records` are the budgets of the calls, as in `Path`. -/
@@ -47,17 +56,18 @@ inductive Recorded (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runti
       (back : Restored none initial report result.1) :
       Recorded p cfg mode epoch services [] result
         [⟨none,⟨Runtime.History.seed config p.init.1,.pump,p.init.2,initial,report⟩,result⟩]
-        [native false ⟨Runtime.History.seed config p.init.1,.pump,p.init.2,initial,report⟩]
+        [native false none ⟨Runtime.History.seed config p.init.1,.pump,p.init.2,initial,report⟩]
   /-- One more call. -/
   | next {calls old records entries restarted result} {call : Call μ ρ} {x : Runtime.History.Entry σ μ ε ρ lim}
       (prior : Recorded p cfg mode epoch services calls old records entries)
+      (asks : Asks old.1 restarted call)
       (ok : call.perform (old.1.marked restarted) = .ok result)
       (src : Source (old.1.marked restarted) call.origin x.prior x.input)
       (input : call.enters (old.1.marked restarted) x.prior x.input)
       (retry : x.commands = (old.1.marked restarted).deferred) (actual : x.Actual mode p)
       (done : Committed p mode epoch x.result x.output result) :
       Recorded p cfg mode epoch services (calls ++ [(restarted,call)]) result
-        (records ++ [⟨some (old.1.marked restarted,call),x,result⟩]) (entries ++ [native restarted x])
+        (records ++ [⟨some (old.1.marked restarted,call),x,result⟩]) (entries ++ [native restarted call.stamp x])
 
 variable {calls : List (Bool × Call μ ρ)} {old : State σ μ ε ρ lim × Output μ ε}
   {records : List (Record σ μ ε ρ lim)} {entries : List (Runtime.Native.Entry σ μ ε ρ lim)}
@@ -74,16 +84,19 @@ theorem Recorded.path (run : Recorded p cfg mode epoch services calls r records 
     Path p cfg mode epoch services r.1 records := by
   induction run with
   | start ok actual _ done => exact .start ok actual done
-  | @next _ _ _ _ restarted _ _ _ _ ok src input retry actual done ih =>
+  | @next _ _ _ _ restarted _ _ _ _ _ ok src input retry actual done ih =>
     exact .turn (ih.marked restarted) ok src input retry actual done
+
+/-- The time that the record of this budget has beside its event. -/
+def Record.stamp (x : Record σ μ ε ρ lim) : Option UInt32 := x.source.bind fun s => s.2.stamp
 
 /-- Each entry is the budget of one record, and each mark is that of one call. -/
 theorem Recorded.aligned (run : Recorded p cfg mode epoch services calls r records entries) :
-    entries = ((false :: calls.map Prod.fst).zip records).map (fun x => native x.1 x.2.entry) ∧
+    entries = ((false :: calls.map Prod.fst).zip records).map (fun x => native x.1 x.2.stamp x.2.entry) ∧
       records.length = calls.length + 1 := by
   induction run with
   | start => exact ⟨rfl,rfl⟩
-  | next _ _ _ _ _ _ _ ih =>
+  | next _ _ _ _ _ _ _ _ ih =>
     obtain ⟨rfl,size⟩ := ih
     refine ⟨?_,by simp [size]⟩
     rw [List.map_append,← List.cons_append,List.zip_append (by simp [size]),List.map_append]
@@ -91,14 +104,14 @@ theorem Recorded.aligned (run : Recorded p cfg mode epoch services calls r recor
 
 /-- Every successful call is one more step. -/
 theorem Recorded.extend (run : Recorded p cfg mode epoch services calls old records entries) {restarted : Bool}
-    {call : Call μ ρ} (ok : call.perform (old.1.marked restarted) = .ok r) :
+    {call : Call μ ρ} (asks : Asks old.1 restarted call) (ok : call.perform (old.1.marked restarted) = .ok r) :
     ∃ record x, Recorded p cfg mode epoch services (calls ++ [(restarted,call)]) r (records ++ [record])
-      (entries ++ [native restarted x]) ∧ call.enters (old.1.marked restarted) x.prior x.input := by
+      (entries ++ [native restarted call.stamp x]) ∧ call.enters (old.1.marked restarted) x.prior x.input := by
   obtain ⟨_,h⟩ := (run.path.marked restarted).boundary
   obtain ⟨prior,i,next,report,src,enters,actual,c⟩ := Call.budget ok h.bound
   rw [h.time] at c
   let x : Runtime.History.Entry σ μ ε ρ lim := ⟨prior,i,(old.1.marked restarted).deferred,next,report⟩
-  exact ⟨_,x,.next (x := x) run ok src enters rfl actual c,enters⟩
+  exact ⟨_,x,.next (x := x) run asks ok src enters rfl actual c,enters⟩
 
 /-- The first record starts such a run. -/
 theorem Recorded.begin {geometry : ByteArray} (ok : Backend.start p cfg geometry mode epoch services = .ok r) :
@@ -164,7 +177,7 @@ theorem Recorded.native (run : Recorded p cfg mode epoch services calls r record
   induction run with
   | @start _ result config initial report ok actual policy done back =>
     exact ⟨config,policy,.start rfl rfl rfl rfl actual back.between back.stores,back.idle done⟩
-  | @next calls old records entries restarted result call x prior ok src input retry actual done ih =>
+  | @next calls old records entries restarted result call x prior _ ok src input retry actual done ih =>
     obtain ⟨rc,host,native,idle⟩ := ih
     obtain ⟨_,h⟩ := (prior.path.marked restarted).boundary
     have real : Runtime.stepWith mode p x.prior x.input (old.1.marked restarted).deferred = (x.result,x.output) := by
@@ -181,14 +194,14 @@ theorem Recorded.marks (run : Recorded p cfg mode epoch services calls r records
     entries.map (·.restarted) = false :: calls.map Prod.fst := by
   induction run with
   | start => rfl
-  | next _ _ _ _ _ _ _ ih => rw [List.map_append,ih,List.map_append]; rfl
+  | next _ _ _ _ _ _ _ _ ih => rw [List.map_append,ih,List.map_append]; rfl
 
 /-- The budget of a marked call gets an empty monitor. -/
 theorem Recorded.fresh (run : Recorded p cfg mode epoch services calls r records entries) :
     ∀ e ∈ entries, e.restarted = true → e.prior.host.route.gate = {} := by
   induction run with
   | start => intro e mem yes; cases List.mem_singleton.mp mem; cases yes
-  | @next calls old records entries restarted result call x prior ok src input retry actual _ ih =>
+  | @next calls old records entries restarted result call x prior _ ok src input retry actual _ ih =>
     intro e mem yes
     rcases List.mem_append.mp mem with old_ | new
     · exact ih e old_ yes
@@ -203,6 +216,64 @@ theorem Recorded.fresh (run : Recorded p cfg mode epoch services calls r records
     show x.prior.host.route.gate = {}
     rw [route]
     rfl
+
+/-- Each entry has the stamp of its record. -/
+theorem Recorded.stamps (run : Recorded p cfg mode epoch services calls r records entries) :
+    entries.map (·.stamp) = none :: calls.map (·.2.stamp) := by
+  induction run with
+  | start => rfl
+  | next _ _ _ _ _ _ _ _ ih => rw [List.map_append,ih,List.map_append]; rfl
+
+/-- The driver asked before each press, and no event that the runtime got has a stamp. -/
+theorem Recorded.punctual (run : Recorded p cfg mode epoch services calls r records entries) :
+    SecureAction.Punctual lim (Runtime.Native.arrivals entries) ∧
+    ∀ e ∈ entries, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none := by
+  suffices h : SecureAction.Punctual lim (Runtime.Native.arrivals entries) ∧
+      (∀ e ∈ entries, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none) ∧
+      r.1.Unstamped ∧ heard r.1 = SecureAction.Arrival.replay lim
+        (SecureAction.heard (Runtime.Native.arrivals entries)) from ⟨h.1,h.2.1⟩
+  induction run with
+  | start ok =>
+    obtain ⟨silent,un⟩ := start_unheard ok
+    exact ⟨SecureAction.Punctual.nil.snoc rfl,fun e mem q is => (by cases List.mem_singleton.mp mem; cases is),un,silent⟩
+  | @next calls old records entries restarted result call x prior asks ok src input retry actual _ ih =>
+    obtain ⟨punctual,plain,un,known⟩ := ih
+    obtain ⟨_,h⟩ := (prior.path.marked restarted).boundary
+    have real : Runtime.stepWith mode p x.prior x.input (old.1.marked restarted).deferred = (x.result,x.output) := by
+      rw [← retry]; exact actual
+    obtain ⟨_,before,_⟩ := Call.changes ok h.bound src input real
+    obtain ⟨un',only,hears⟩ := Call.hears ok asks.1 (by cases restarted <;> exact un) input
+    have clock : x.prior.host.clock = old.1.runtime.host.clock := by cases restarted <;> exact before.clock
+    have hears : heard result.1 = SecureAction.hearAll lim x.prior.host.clock.now
+        (SecureAction.dated call.stamp (Runtime.Native.Feed.input x.input).raw) (heard old.1) := by
+      rw [clock]; cases restarted <;> exact hears
+    rw [known] at hears
+    refine ⟨?_,?_,un',?_⟩
+    · unfold Runtime.Native.arrivals
+      rw [List.map_append]
+      refine punctual.snoc ?_
+      change SecureAction.anyLate _ _ _ _ (SecureAction.Arrival.replay lim (SecureAction.heard
+        (Runtime.Native.arrivals entries))) = false
+      rw [← known]
+      show SecureAction.anyLate lim x.prior.host.route.gate x.prior.host.clock.now
+        (SecureAction.dated call.stamp (Runtime.Native.Feed.input x.input).raw) (heard old.1) = false
+      obtain ⟨_,route⟩ := before.route
+      cases restarted with
+      | true =>
+        rw [route]
+        exact SecureAction.anyLate_empty _ _ _
+      | false =>
+        have gate : x.prior.host.route.gate = old.1.runtime.host.route.gate := by rw [route]; rfl
+        rw [gate,clock]
+        exact Call.prompt (fun i is => Bool.eq_false_iff.mpr fun yes => by cases asks.2 i is yes) input only
+    · intro e mem q is
+      rcases List.mem_append.mp mem with old_ | new
+      · exact plain e old_ q is
+      cases List.mem_singleton.mp new
+      exact only q (Runtime.Native.Feed.input.inj is)
+    · unfold Runtime.Native.arrivals
+      rw [List.map_append]
+      exact hears.trans (SecureAction.hearAll_heard _ (Runtime.Native.Entry.arrived (Backend.native restarted call.stamp x)))
 
 end LeanGtk.Mac.Backend
 
@@ -220,8 +291,10 @@ window. -/
 theorem Recorded.clocked (run : Recorded p cfg mode epoch services calls old records entries)
     (ok : Backend.step old.1 (.clock now) = .ok r) :
     ∃ record x, Recorded p cfg mode epoch services (calls ++ [(false,.step (.clock now))]) r (records ++ [record])
-      (entries ++ [Backend.native false x]) ∧ x.input = .clock (now - epoch) := by
-  obtain ⟨record,x,next,_,admitted,_⟩ := run.extend (restarted := false) (call := .step (.clock now)) ok
+      (entries ++ [Backend.native false none x]) ∧ x.input = .clock (now - epoch) := by
+  obtain ⟨record,x,next,_,admitted,_⟩ := run.extend (restarted := false) (call := .step (.clock now))
+    ⟨fun _ no => (by cases no),fun _ is late => by
+      cases is; rw [old.1.late_plain fun _ no => by cases no] at late; cases late⟩ ok
   obtain ⟨_,h⟩ := run.path.boundary
   refine ⟨record,x,next,?_⟩
   rw [← h.time]
@@ -372,31 +445,41 @@ private theorem Read.turn (h : Read p config mode services s) (later : s.instant
       rw [absent] at found; cases found
   | @running epoch calls session records entries installed run timed =>
     have extend {b o r} (restarted : Bool) (call : Call μ ρ) (found : s.session? = some (b,o))
-        (ok : call.perform (b.marked restarted) = .ok r) :=
+        (asks : Backend.Asks b restarted call) (ok : call.perform (b.marked restarted) = .ok r) :=
       run.extend (restarted := restarted) (call := call) (r := r)
+        (by rw [Option.some.inj (installed.symm.trans found)]; exact asks)
         (by rw [Option.some.inj (installed.symm.trans found)]; exact ok)
+    have calm {b : Backend.State σ μ ε ρ lim} {restarted : Bool} {input : HostInput μ ρ}
+        (no : ∀ bytes, input ≠ .display bytes) : Backend.Asks b restarted (.step input) :=
+      ⟨fun _ no => (by cases no),fun _ is late => (by
+        cases is
+        rw [b.late_plain no] at late
+        cases late)⟩
     have keep (same : n.staging = s.staging) (has : n.staging ≠ none) : s.staging ≠ none := by
       rw [← same]; exact has
     cases turn with
     | still session _ kept => exact .running (session.trans installed) run (timed.still (keep kept.1) later)
     | launch none => rw [installed] at none; cases none
-    | other call found ok next time record kept =>
-      obtain ⟨_,_,run,_⟩ := extend false call found ok
+    | other call found ok next time record direct kept =>
+      obtain ⟨_,_,run,_⟩ := extend false call found ⟨direct,fun i is late => by
+        subst is; rw [Backend.State.late_plain _ fun bytes eq => record bytes (congrArg _ eq)] at late; cases late⟩ ok
       exact .running next run (timed.other (tick_aside time record) (keep kept.1) later)
     | reply input found _ ok next time record gone =>
-      obtain ⟨_,_,run,_⟩ := extend s.merged (.step input) found ok
+      obtain ⟨_,_,run,_⟩ := extend s.merged (.step input) found (calm record) ok
       exact .running next run (timed.other
         (tick_aside (fun now eq => time now (Call.step.inj eq)) fun b eq => record b (Call.step.inj eq))
         (fun has => (has gone).elim) later)
     | close found ok next gone =>
-      obtain ⟨_,_,run,_⟩ := extend false (.step (.native (.window .closed))) found ok
+      obtain ⟨_,_,run,_⟩ := extend false (.step (.native (.window .closed))) found
+        (calm fun _ no => by cases no) ok
       exact .running next run (timed.other rfl (fun has => (has gone).elim) later)
     | clock found _ ok next =>
-      obtain ⟨_,_,run,_⟩ := extend false (.step (.clock n.instant)) found ok
+      obtain ⟨_,_,run,_⟩ := extend false (.step (.clock n.instant)) found (calm fun _ no => by cases no) ok
       exact .running next run (timed.clock rfl (Nat.le_refl _))
-    | @display _ _ record _ found has ok next gone =>
-      obtain ⟨_,_,run,_⟩ := extend (s.merged && (Service.fullScreen? record).isNone) (.step (.display record))
-        found ok
+    | @display b _ record _ found has ok next gone =>
+      obtain ⟨_,_,run,_⟩ := extend ((s.merged && (Service.fullScreen? record).isNone) || b.late (.display record))
+        (.step (.display record)) found
+        ⟨fun _ no => (by cases no),fun _ is late => (by cases is; rw [late,Bool.or_true])⟩ ok
       exact .running next run (timed.input (fun no => Option.some_ne_none _ (has.symm.trans no))
         (fun some_ => some_ gone))
 
@@ -430,19 +513,20 @@ theorem Dispatch.Reachable.native (run : Reachable p config mode services s)
     exact ⟨_,_,_,_,rc,timed.timely,recorded,host,native⟩
 
 /-- What a turn does with a record that waits: it stays, with the note that it stands for several, or the window
-closes, or the window gets it. If it stands for several, the rest on a secure action starts anew first. -/
+closes, or the window gets it. If it stands for several, or is a press that was made too early, the rest on a
+secure action starts anew first. -/
 theorem Dispatch.Reachable.waits (run : Reachable p config mode services s)
     {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))} (turn : OneTurn s n act)
     {record : ByteArray} (has : s.staging = some record) :
     (n.staging = some record ∧ (s.merged = true → n.merged = true)) ∨
     n.staging = none ∧ ∃ b o session, s.session? = some (b,o) ∧ n.session? = some session ∧
       (Backend.step b (.native (.window .closed)) = .ok session ∨
-        Backend.step (b.marked (s.merged && (Service.fullScreen? record).isNone)) (.display record) =
-          .ok session) := by
+        Backend.step (b.marked ((s.merged && (Service.fullScreen? record).isNone) || b.late (.display record)))
+          (.display record) = .ok session) := by
   have busy : s.staging ≠ none := fun no => Option.some_ne_none _ (has.symm.trans no)
   obtain ⟨prompt,read⟩ := Loop.Reachable.read run
   cases (Clocked.turn turn prompt).2.2 with
-  | still _ _ kept | other _ _ _ _ _ _ kept => exact .inl ⟨kept.1.trans has,kept.2⟩
+  | still _ _ kept | other _ _ _ _ _ _ _ kept => exact .inl ⟨kept.1.trans has,kept.2⟩
   | launch absent =>
     cases read with
     | waiting _ free => exact absurd free busy
@@ -523,7 +607,7 @@ theorem Recorded.reported (run : Recorded p cfg mode epoch services calls r reco
     ∃ e, entries.getLast? = some e ∧ Reported e.output r.2 := by
   cases run with
   | start _ _ _ done => exact ⟨_,rfl,done.reported⟩
-  | next _ _ _ _ _ _ done => exact ⟨_,List.getLast?_concat,done.reported⟩
+  | next _ _ _ _ _ _ _ done => exact ⟨_,List.getLast?_concat,done.reported⟩
 end LeanGtk.Mac.Backend
 
 namespace LeanGtk.Mac.Loop

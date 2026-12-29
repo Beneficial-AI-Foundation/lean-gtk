@@ -347,10 +347,12 @@ theorem mac_merge_restarts : Spec.mac_merge_restarts := by
     rcases run.current.waits turn has with ⟨kept,note⟩ | ⟨gone,b,o,r,found,next,did⟩
     · exact .inl ⟨kept,note several⟩
     refine .inr ⟨gone,b,o,r,found,next,did.imp_right fun ok => ?_⟩
-    rw [several,full] at ok
+    rw [several,full,Option.isNone_none,Bool.and_self,Bool.true_or] at ok
     refine ⟨ok,fun epoch calls records entries recorded => ?_⟩
-    obtain ⟨item,x,more,_⟩ := recorded.extend (restarted := true) (call := .step (.display record)) ok
-    exact ⟨item,x,more,more.fresh (Mac.Backend.native true x) (by simp) rfl,_,rfl⟩
+    obtain ⟨item,x,more,_⟩ := recorded.extend (restarted := true) (call := .step (.display record))
+      ⟨fun _ no => (by cases no),fun _ _ _ => rfl⟩ ok
+    exact ⟨item,x,more,more.fresh (Mac.Backend.native true (Mac.Event.stamp? record) x)
+      (List.mem_append_right _ List.mem_cons_self) rfl,_,rfl⟩
 
 /-- By `History.native` and `Recorded.punctual`. -/
 theorem wayland_made : Spec.wayland_made := by
@@ -366,5 +368,25 @@ theorem win_made : Spec.win_made := by
     Win.Backend.History.natives_stamps marked.length marked.each,fun e mem q is => ?_⟩
   obtain ⟨x,mem,feed⟩ := Win.Backend.History.natives_mem mem
   exact recorded.unstamped.2 x mem _ (Runtime.Native.Feed.input.inj (feed.symm.trans is)) q rfl
+
+/-- By `Reachable.native` and `Recorded.punctual`. -/
+theorem mac_made : Spec.mac_made := by
+  intro σ μ ε ρ τ ω lim p cfg mode services driver initial past s w run session active
+  obtain ⟨epoch,calls,records,entries,rc,_,recorded,host,native⟩ := run.current.native active
+  refine ⟨epoch,calls,records,entries,rc,recorded,host,native,recorded.punctual.1,?_,recorded.punctual.2⟩
+  rw [recorded.stamps]
+  congr 1
+  refine List.map_congr_left fun x _ => ?_
+  obtain ⟨_,call⟩ := x
+  cases call with
+  | step input => cases input <;> rfl
+  | _ => rfl
+
+/-- By `Reachable.waits` and what an admitted record with a time is. -/
+theorem mac_late_marks : Spec.mac_late_marks := by
+  intro σ μ ε ρ τ ω lim p cfg mode services driver initial past s w run record has n act turn
+  rcases run.current.waits turn has with ⟨kept,_⟩ | ⟨gone,b,o,r,found,next,did⟩
+  · exact .inl kept
+  · exact .inr ⟨gone,b,o,r,found,next,did.imp_right fun ok => ⟨ok,Mac.Backend.late_press⟩⟩
 
 end LeanGtk.Proofs

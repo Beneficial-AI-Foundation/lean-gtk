@@ -256,15 +256,15 @@ reading (`Timely`). What the drivers **assume** and nobody proves:
 * The time of a sample is the time at which the loop **read** the event. How long the event had waited in the socket or in the
   queue of the system is unknown.
   * If the move waited, the counted rest is shorter than the real one. A press may be refused that should pass.
-  * If the press waited, the counted rest is **longer** than the real one. X11, Wayland and Win32 correct this with the stamps of
-    the display (next section). macOS cannot yet, because its records have no stamp.
+  * If the press waited, the counted rest is **longer** than the real one. All four drivers correct this with the stamps of
+    the display (next section).
 * The system may have joined moves before we see them (`WM_MOUSEMOVE`, AppKit). Such a skip cannot be seen, so it is **not** a reset.
   A compositor may do the same.
 
 ### A press that waited
 
 **The defect.** The loop reads a move onto a protected button at 0 ms. The user presses at 10 ms, but the program is busy until 600 ms.
-The loop reads the press then, and the button took it after a rest of 10 ms. `x11.latencyLoop`, `wayland.loop` and `win.loop` have this as a test.
+The loop reads the press then, and the button took it after a rest of 10 ms. `x11.latencyLoop`, `wayland.loop`, `win.loop` and `mac.loop` have this as a test.
 
 **What we know.** The display says with a stamp when it made an event. That clock has an unknown origin, 32 bits of milliseconds, and
 need not run at our speed. So a stamp is never a time of ours, and only a **difference of two stamps** is used. For an event with
@@ -294,7 +294,7 @@ lag is at least the time since then, minus the wait of the quickest event. We do
 
 | Case | What happens |
 |---|---|
-| No stamp (Wayland `enter` and `leave`, a message that Win32 was sent and not posted, macOS, a host that has none) | Not heard. The old rule alone |
+| No stamp (Wayland `enter` and `leave`, a message that Win32 was sent and not posted, an AppKit event with the time 0, a host that has none) | Not heard. The old rule alone |
 | Wrap after 49.7 days | All differences are modulo 2³². Our clock counts the time in between, so an idle day does no harm |
 | The clock is set back, or runs slower than ours (a remote X server) | Presses look late and are refused. What was heard is forgotten after two stretches of 10.5 s **of the display's time**, so the button works again after at most about 21 s of use |
 | The clock is set forward, or runs faster | The least value follows at once. Later events seem to have waited less |
@@ -303,6 +303,7 @@ lag is at least the time since then, minus the wait of the quickest event. We do
 | A synthetic event of another client (`SendEvent`) | It can choose its stamp, but the X11 translator drops it before the monitor. Wayland has no such event |
 | XTEST, `zwlr_virtual_pointer` | The server stamps these. Whoever may use them can move the pointer and wait anyway |
 | `PostMessage`, `SendInput` | Windows stamps the first when it is posted. With the second a program can choose the time. It can also move the pointer and wait |
+| The Mac sleeps | `NSEvent.timestamp` stops during sleep and our clock goes on (as documented by Apple, not tried here). So presses look late as if the display's clock had been set back, for up to about 21 s of use. On Windows both clocks go on |
 
 The forgetting is counted in the time of the **display**. If our clock counted it, a program that is busy for 21 s would forget
 exactly when it matters.
@@ -316,10 +317,12 @@ part: `MadeAfter`, the same rest in the time of the display, for whatever real t
 * `native_press_made` and `wayland_made`: the same for `Runtime.Native.Run` and for every run of the Wayland loop. A press in the
   middle of a pointer frame is covered.
 * `win_made`: the same for every run of the Win32 loop. The stamps in it are those of the records.
+* `mac_made`: the same for every run of the AppKit loop. A record that stands for several has the stamp of the last one.
+  `mac_late_marks`: only a press with a time can be late, and only such a press or a merge starts the rest anew.
 * `press_prompt`: presses that did not wait still pass.
 
 **Where the stamp is.** X11 and Wayland put it into the event (`gestureTimeMs`). There the router also measures a tap by it. On Win32
-the event has always been without one, and so it stays: taps are measured by our clock as before. The stamp goes beside the event, only to the
+the event has always been without one, and so it stays: taps are measured by our clock as before. macOS does the same. The stamp goes beside the event, only to the
 monitor (`SecureAction.dated`, `Runtime.Native.Entry.stamp`).
 
 The proofs need that no input of the display waits **inside** the program between two budgets. This is `Run.calm`.
@@ -329,8 +332,8 @@ The proofs need that no input of the display waits **inside** the program betwee
 1. The first stamped event that a program ever reads has nothing to be compared with. On Wayland this is a press after an `enter`, with
    no motion before in the whole run. On X11 an `EnterNotify` has a stamp.
 2. If **every** event of the last 10 seconds waited, the quickest wait is not seen. The error is that wait.
-3. macOS, until its records have a stamp. The Lean function is the same for all drivers. Missing are a field for
-   `[NSEvent timestamp]`, which is in seconds since the start of the system, as whole milliseconds modulo 2³², and the call of the monitor in the loop.
+3. That the shims of Win32 and AppKit pass on the right time is C code. Only CI compiles the AppKit shim, and no test makes
+   a real press wait there.
 4. A press is judged in whole milliseconds. So it can be refused if it comes less than 1 ms after the delay.
 
 ### Open

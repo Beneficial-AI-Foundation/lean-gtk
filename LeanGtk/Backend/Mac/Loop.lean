@@ -532,10 +532,11 @@ def State.bounds (s : State σ μ ε ρ τ lim) (settings : Settings) : Settings
   if s.screen.free then {settings with most := (0,0)} else settings
 
 /-- The window that gets a staged input. Nobody looked at the places between merged records, so they must not count
-as rest on a secure action (H-8): the delay starts anew. A report about full screen never stands for several. -/
+as rest on a secure action (H-8): the delay starts anew. A report about full screen never stands for several. It
+also starts anew before a press that its stamp shows to be made too early (`State.late`, docs/publications.md §4). -/
 private def State.receiver (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Backend.State σ μ ε ρ lim :=
-  if s.merged && (reported input).isNone then b.interrupted else b
+  if (s.merged && (reported input).isNone) || b.late input then b.interrupted else b
 
 /-- The rest of `running`, when everything that a budget left is done. -/
 private def State.ready (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
@@ -2171,7 +2172,11 @@ private theorem turned_staged (s : State σ μ ε ρ τ lim) (b) (out) (phase : 
     refine ⟨k.1,.inl k.2.1,fun on u => .inr (.inr ?_)⟩
     simp only [State.untold,has,Option.bind_some] at u
     obtain ⟨o,tell,after⟩ := told on u
-    have same : s.receiver b input = b := by simp [State.receiver,u]
+    have same : s.receiver b input = b := by
+      have calm : b.late input = false := by
+        cases input <;> simp only [reported] at u <;> try contradiction
+        exact Backend.late_fullScreen b u
+      simp [State.receiver,u,calm]
     rw [same] at tell
     exact ⟨b,o,by simp [State.program,phase],tell,after⟩
 
@@ -5276,7 +5281,8 @@ kept. If the turn goes on, the window took the record in this one step, and its 
 theorem State.listens.delivers {out : Output μ ε} {record : ByteArray} (ready : s.listens sample b out)
     (staged : s.staging = some record) :
     ∃ next, s.plan sample = .ok (.advance next) ∧
-      ∃ receiver, (receiver = b ∨ (s.merged = true ∧ receiver = b.interrupted)) ∧
+      ∃ receiver, (receiver = b ∨
+          ((s.merged = true ∨ b.late (.display record) = true) ∧ receiver = b.interrupted)) ∧
         (∀ e, Backend.step receiver (.display record) = .error e → next = .error e) ∧
         ∀ n, next = .ok n → ∃ r, Backend.step receiver (.display record) = .ok r ∧ n.session? = some r ∧
           n.staging = none ∧ s.stats.refused + r.1.refused.length ≤ n.stats.refused := by
@@ -5313,7 +5319,7 @@ theorem State.listens.delivers {out : Output μ ε} {record : ByteArray} (ready 
   refine ⟨turn,s.plan_same sample planned rfl,s.receiver b (.display record),?_,fun e bad => ?_,fun n ok => ?_⟩
   · unfold State.receiver
     split
-    · next h => exact .inr ⟨(Bool.and_eq_true_iff.1 h).1,rfl⟩
+    · next h => exact .inr ⟨(Bool.or_eq_true_iff.1 h).imp_left fun h => (Bool.and_eq_true_iff.1 h).1,rfl⟩
     · exact .inl rfl
   · simp only [turn,State.step,bad,bind,Except.bind]
   · simp only [turn,State.step,bind,Except.bind] at ok
@@ -5352,7 +5358,7 @@ inductive Timing (s n : State σ μ ε ρ τ lim) : Prop where
   /-- A call that gives the backend neither the time nor a record. -/
   | other {b o session} (call : Backend.Call μ ρ) : s.session? = some (b,o) → call.perform b = .ok session →
       n.session? = some session → (∀ now, call ≠ .step (.clock now)) →
-      (∀ record, call ≠ .step (.display record)) → s.Holds n → Timing s n
+      (∀ record, call ≠ .step (.display record)) → (∀ raw, call ≠ .give raw) → s.Holds n → Timing s n
   /-- The answer of a task or an effect that waited in the place of a record. -/
   | reply {b o session} (input : HostInput μ ρ) : s.session? = some (b,o) → s.staging = none →
       Backend.step (if s.merged then b.interrupted else b) input = .ok session → n.session? = some session →
@@ -5364,11 +5370,11 @@ inductive Timing (s n : State σ μ ε ρ τ lim) : Prop where
   /-- The backend gets the time of the loop. No record waited. -/
   | clock {b o session} : s.session? = some (b,o) → s.staging = none →
       Backend.step b (.clock n.instant) = .ok session → n.session? = some session → Timing s n
-  /-- The backend gets the record that waited. If it stands for several, the rest on a secure action starts anew
-  before it. A report about full screen never does. -/
+  /-- The backend gets the record that waited. If it stands for several, or if it is a press that was made too
+  early, the rest on a secure action starts anew before it. A report about full screen never does. -/
   | display {b o record session} : s.session? = some (b,o) → s.staging = some record →
-      Backend.step (if s.merged && (Service.fullScreen? record).isNone then b.interrupted else b)
-        (.display record) = .ok session →
+      Backend.step (if (s.merged && (Service.fullScreen? record).isNone) || b.late (.display record) then
+        b.interrupted else b) (.display record) = .ok session →
       n.session? = some session → n.staging = none → Timing s n
 
 namespace Clocked
@@ -5403,12 +5409,13 @@ private theorem phased (phase : s.phase = .running (b,o)) : s.session? = some (b
 private theorem budget (base : State σ μ ε ρ τ lim) (phase : s.phase = .running (b,o))
     (later : s.now ≤ base.now) (staged : base.staged = s.staged) (merged : base.merged = s.merged)
     (call : Backend.Call μ ρ) {session : Session σ μ ε ρ lim} (ok : call.perform b = .ok session)
-    (time : ∀ now, call ≠ .step (.clock now)) (record : ∀ bytes, call ≠ .step (.display bytes)) :
+    (time : ∀ now, call ≠ .step (.clock now)) (record : ∀ bytes, call ≠ .step (.display bytes))
+    (direct : ∀ raw, call ≠ .give raw := by intro _ no; cases no) :
     Timed s (base.install session) := by
   intro prompt n installed
   obtain ⟨found,same,now,note⟩ := installs installed
   refine ⟨by unfold State.Prompt; rw [same,staged]; exact prompt,by rw [now]; exact later,
-    .other call (phased phase) ok found time record ⟨?_,fun h => (note.trans merged).trans h⟩⟩
+    .other call (phased phase) ok found time record direct ⟨?_,fun h => (note.trans merged).trans h⟩⟩
   unfold State.staging
   rw [same,staged]
 
@@ -5481,7 +5488,8 @@ private theorem waited (base : State σ μ ε ρ τ lim) (phase : s.phase = .run
     · rename_i eq; exact (record ⟨_,Option.some.inj eq⟩).elim
     · rfl
   · unfold State.receiver at ok
-    simpa only [plain,Option.isNone_none,Bool.and_true] using ok
+    have calm : b.late input = false := b.late_plain fun bytes eq => record ⟨bytes,eq⟩
+    simpa only [plain,calm,Option.isNone_none,Bool.and_true,Bool.or_false] using ok
 
 private theorem replies (r : Jobs.Reply Unit μ ρ) (now : Instant) : r.single ≠ .clock now := by
   cases r with
@@ -5781,7 +5789,7 @@ private theorem noting {m : State σ μ ε ρ τ lim} (h : Timing s m) (session 
   cases h with
   | still a b c => exact .still (session.trans a) (launch.trans b) (holds c)
   | launch a b c d => exact .launch a (by rw [time]; exact b) (session.trans c) (staging.trans d)
-  | other call a b c d e f => exact .other call a b (session.trans c) d e (holds f)
+  | other call a b c d e g f => exact .other call a b (session.trans c) d e g (holds f)
   | reply input a b c d e f g => exact .reply input a b c (session.trans d) e f (staging.trans g)
   | close a b c d => exact .close a b (session.trans c) (staging.trans d)
   | clock a b c d => exact .clock a b (by rw [time]; exact c) (session.trans d)
@@ -5845,7 +5853,7 @@ theorem arrival {ms : UInt32} {resume} {record : ByteArray} {now : Instant}
     cases did with
     | still _ _ same => exact absurd (same.1.trans empty) full
     | launch absent => simp [State.session?,phase] at absent
-    | other _ _ _ _ _ _ same => exact absurd (same.1.trans empty) full
+    | other _ _ _ _ _ _ _ same => exact absurd (same.1.trans empty) full
     | reply _ _ _ _ _ _ _ gone | close _ _ _ gone | display _ _ _ _ gone => exact absurd gone full
     | clock found _ call next => exact ⟨_,_,_,found,call,next⟩
 

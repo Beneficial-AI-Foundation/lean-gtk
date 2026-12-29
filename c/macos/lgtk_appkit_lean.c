@@ -30,6 +30,7 @@ remain untrusted until LeanGtk.Mac.Event.decode validates the record. */
 _Static_assert(sizeof(lgtk_mac_event) == 128, "AppKit event ABI v1");
 _Static_assert(offsetof(lgtk_mac_event, editor) == 44, "AppKit editor offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "AppKit inline text offset");
+_Static_assert(offsetof(lgtk_mac_event, stamped) == 40 && offsetof(lgtk_mac_event, stamp) == 44, "AppKit time offsets");
 
 static lean_obj_res lgtkMacError(const char *op, int code) {
     return lean_io_result_mk_error(

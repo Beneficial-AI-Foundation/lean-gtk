@@ -46,13 +46,32 @@ enum {
    key bytes are NSEvent.characters, not a text commit or IME decision.
    editor is the number of lgtk_mac_ime that the shim had for a KEY_DOWN, and
    0 in every other event. With a number the text comes as an LTX1 record.
+   Pointer events, the tags ENTER to SCROLL, have no text and no editor. There the same bytes are stamped and
+   stamp, as lgtk_mac_stamp makes them from NSEvent.timestamp. stamped is never 0 in them.
    The host supplies its own monotone clock for input and activation. */
 typedef struct {
     uint32_t tag, code, modifiers, repeat;
     int32_t x, y, dx, dy;
-    uint32_t scale64, precise, text_size, editor;
+    uint32_t scale64, precise;
+    union { uint32_t text_size, stamped; };
+    union { uint32_t editor, stamp; };
     uint8_t text[LGTK_MAC_KEY_BYTES];
 } lgtk_mac_event;
+
+enum { LGTK_MAC_STAMPED = 1, LGTK_MAC_UNSTAMPED = 2 };
+
+/* NSEvent.timestamp, seconds since the system started, as whole milliseconds modulo 2^32. An event that a
+   program made can have the time 0. That one, and a number that is none or is too large for whole
+   milliseconds, gives LGTK_MAC_UNSTAMPED and the stamp 0. The bound comes before the conversion, which has no
+   meaning in C for a number outside of the integer type. */
+static inline void lgtk_mac_stamp(double seconds, lgtk_mac_event *event) {
+    const double ms = seconds * 1000.0;
+    event->stamped = LGTK_MAC_UNSTAMPED;
+    event->stamp = 0;
+    if (!(seconds > 0.0 && ms < 9007199254740992.0)) return; /* 2^53. Not true for a NaN. */
+    event->stamped = LGTK_MAC_STAMPED;
+    event->stamp = (uint32_t)(uint64_t)ms;
+}
 
 static inline size_t lgtk_mac_frame_size(uint32_t w, uint32_t h) {
     if (!w || !h || w > LGTK_MAC_SIDE || h > LGTK_MAC_SIDE) return 0;
