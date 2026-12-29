@@ -138,5 +138,44 @@ theorem reset [Storable α] (resolve : Reconcile.Resolver μ) (old : Retained μ
   rw [read, Reconcile.atPath_state]
   simp [Reconcile.nextState, hid, hi]
 
+private theorem descend_depth {owner : NodeId} {v : Value} {parts : List IdPart}
+    {r next : Retained (LocalMsg μ)} (h : descend owner v r parts = .ok next) :
+    Nested.depth next = Nested.depth r ∧ Nested.nodes next = Nested.nodes r := by
+  induction parts generalizing r next with
+  | nil =>
+    rw [descend] at h
+    unfold replace at h
+    simp only [bind,Except.bind,pure,Except.pure] at h
+    repeat' split at h
+    all_goals first | contradiction | skip
+    all_goals
+      cases h
+      exact ⟨Nested.depth_congr rfl,Nested.nodes_congr rfl⟩
+  | cons part rest ih =>
+    rw [descend] at h
+    simp only [bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    rename_i i _
+    split at h <;> try contradiction
+    rename_i lt
+    split at h <;> try contradiction
+    rename_i changed selected
+    cases h
+    have same := ih selected
+    have back (f : Retained (LocalMsg μ) → Nat) (eq : f changed = f r.children[i]) :
+        (r.children.set i changed).toList.map f = r.children.toList.map f := by
+      rw [Array.toList_set,List.map_set,eq]
+      exact List.ext_getElem (by simp) fun j h₁ h₂ => by
+        rw [List.getElem_set]
+        split
+        · subst_vars; simp
+        · rfl
+    exact ⟨Nested.depth_congr (back _ same.1),Nested.nodes_congr (back _ same.2)⟩
+
+/-- A local edit neither adds a level nor a node (Plan.md §4.1 S-4). -/
+theorem write_depth {r next : Retained (LocalMsg μ)} {owner : NodeId} {v : Value}
+    (h : write r owner v = .ok next) :
+    Nested.depth next = Nested.depth r ∧ Nested.nodes next = Nested.nodes r := descend_depth h
+
 end LocalState
 end LeanGtk

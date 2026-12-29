@@ -2949,5 +2949,121 @@ theorem startWith_area (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config 
         exact ⟨⟨_,h₃⟩,⟨_,h₄⟩,⟨_,h₅⟩⟩)
   exact ⟨done.1,out.root,done.2,here.source ▸ shape,here.children⟩
 
+/-! ## The levels of what a window keeps (Plan.md §4.1 S-4, review/PLAN.md §7c) -/
+
+/-- What layout and paint have accepted is within the limits, whatever policy prepared the tree: the
+retained tree, and the tree for input with twice its levels, because each view is painted as two. -/
+theorem build_fits {prepare : Snapshot.Prepare μ} {cfg : Snapshot.Context lim} {p : Program σ μ ε ρ}
+    {old : Option (Retained μ)} {b : Snapshot.Batch σ μ ε} {f : Snapshot.Frame σ μ ε lim}
+    (h : Snapshot.buildWith prepare cfg p old b = .ok f) :
+    Nested.Fits lim f.tree ∧ f.layout.root.source = f.tree ∧ Nested.Fits lim f.layout.root ∧
+      2 * Nested.depth f.layout.root ≤ lim.treeDepth := by
+  obtain ⟨_,_,_,_,m,measured,placed,painted,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ h
+  obtain ⟨fits,source,depth,nodes,_⟩ := Retained.toLayout_depth measured
+  obtain ⟨same,levels,count⟩ := MeasuredTree.place_depth placed
+  obtain ⟨two,_,_,room,_⟩ := LaidOut.paint_depth painted
+  have := fits.2
+  exact ⟨fits,same.trans source,⟨by omega,by omega⟩,by omega⟩
+
+/-- Preparing a frame, with every animation, transition and scroll correction, keeps the retained tree and
+the shape of the layout. -/
+theorem State.prepare_fits {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    (h : s.prepare f = .ok a) :
+    (a.frame s).tree = f.tree ∧
+      Nested.depth (a.frame s).layout.root = Nested.depth f.layout.root ∧
+      Nested.nodes (a.frame s).layout.root = Nested.nodes f.layout.root ∧
+      (a.frame s).layout.root.source.children = f.layout.root.source.children := by
+  obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (s.prepare_ok f a h).1
+  obtain ⟨_,tree,_,_,rest⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+  have base : Nested.depth a.base.frame.layout.root = Nested.depth f.layout.root ∧
+      Nested.nodes a.base.frame.layout.root = Nested.nodes f.layout.root ∧
+      a.base.frame.layout.root.source.children = f.layout.root.source.children := by
+    split at rest
+    · rw [rest]; exact ⟨rfl,rfl,rfl⟩
+    · rw [rest.1]
+      exact ⟨(LaidOut.present_depth ..).1,(LaidOut.present_depth ..).2,LaidOut.present_source ..⟩
+  have live := a.layers.live_depth (a.source s.cfg.context) s.animation.clock.animation
+    s.animation.forceReduce
+  exact ⟨tree,live.1.trans base.1,live.2.1.trans base.2.1,live.2.2.trans base.2.2⟩
+
+/-- The retained tree of a window, if there is one, is within the limits. -/
+def State.TreeFits (s : State σ μ lim) : Prop := ∀ r, s.tree = some r → Nested.Fits lim r
+
+private theorem edits_fits {live next : Option (Retained (LocalMsg μ))} {messages : List (LocalMsg μ)}
+    (h : Snapshot.edits live messages = .ok next) (fits : ∀ r, live = some r → Nested.Fits lim r) :
+    ∀ r, next = some r → Nested.Fits lim r := by
+  unfold Snapshot.edits at h
+  induction messages generalizing live with
+  | nil => cases h; exact fits
+  | cons m messages ih =>
+    rw [List.foldlM_cons] at h
+    simp only [bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    rename_i one
+    refine ih h ?_
+    cases m with
+    | app => cases one; exact fits
+    | set id payload =>
+      cases live with
+      | none => contradiction
+      | some tree =>
+        dsimp only at one
+        split at one <;> cases one
+        rename_i written
+        intro r eq
+        cases eq
+        exact (fits tree rfl).congr (LocalState.write_depth written)
+    | _ => contradiction
+
+/-- Local edits and scrolling keep it within them. -/
+theorem update_fits (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (commands : List (Cmd μ ε)) (input : HostInput μ ρ)
+    (drive : Scheduler.Drive) (fits : s.TreeFits) :
+    (update mode p s incoming commands input drive).state.TreeFits := by
+  intro r eq
+  simp only [update,detach] at eq
+  obtain ⟨t,found,rfl⟩ := Option.map_eq_some_iff.mp eq
+  refine Nested.Fits.congr ?_ (ScrollMotion.Output.applyTo_depth ..)
+  split at found
+  · rename_i ok
+    cases mode with
+    | ordinary => cases ok; exact fits t found
+    | localState => exact edits_fits ok fits t found
+  · exact fits t found
+
+private theorem focus_tree (s : State σ μ lim) : (applyFocus s).1.tree = s.tree := by
+  unfold applyFocus
+  split <;> rfl
+
+/-- So does the publisher. A new tree was accepted by layout. -/
+theorem publish_fits (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) (fits : w.state.TreeFits) : (publish mode p incoming w).state.TreeFits := by
+  unfold publish
+  dsimp only
+  split
+  · exact fits
+  split
+  · exact fun _ none => (nomatch none)
+  split
+  · split
+    · exact fits
+    · rename_i f ok
+      intro r eq
+      simp only [installFrame,focus_tree] at eq
+      obtain ⟨target,a,built,made,shown,_⟩ := render_ok mode p w.state f ok
+      have tree : f.snapshot.tree = target.tree := by
+        rw [(Presentation.present_ok _ _ _ _ shown).1]
+        exact (State.prepare_fits made).1
+      cases eq
+      exact tree ▸ (build_fits built).1
+  · intro r eq
+    rw [focus_tree] at eq
+    exact fits r eq
+
+/-- So does every step of a window. -/
+theorem stepWith_fits (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ)
+    (commands : List (Cmd μ ε)) (fits : s.TreeFits) : (stepWith mode p s e commands).1.TreeFits :=
+  publish_fits mode p _ _ (update_fits mode p s _ commands e .grid fits)
+
 end Runtime
 end LeanGtk

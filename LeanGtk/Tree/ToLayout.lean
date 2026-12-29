@@ -544,4 +544,222 @@ theorem Retained.area_placed (r : Retained μ) (area : r.shape.Area) (depth : 0 
   simp only [m,MeasuredTree.place,put,fits,bind,Except.bind]
   rfl
 
+/-! ### The levels of a layout (Plan.md §4.1 S-4) -/
+
+instance : Nested (MeasuredTree μ lim) where
+  kids t := t.children.toList
+  ends := ⟨sizeOf,fun t c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases t
+    simp at h ⊢
+    omega⟩
+
+instance : Nested (LaidOut μ lim) where
+  kids t := t.children.toList
+  ends := ⟨sizeOf,fun t c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases t
+    simp at h ⊢
+    omega⟩
+
+namespace MeasuredTree
+
+-- A rule can drop its children or put another one first. It never nests them.
+private theorem policy_kids {kind : NodeKind} {state : Value} {p : NodeProps}
+    {text : Option (TextLeaf lim)} {children : List LayoutNode} {n : LayoutNode}
+    (h : policy kind state p text children = .ok n) : ∀ c ∈ n.children, c ∈ children := by
+  have wrapped (cs : List LayoutNode) : (wrap cs).children = cs := by
+    unfold wrap
+    split <;> rfl
+  have grid {g : Grid} {cs : List LayoutNode} {n : LayoutNode} (h : g.node cs = .ok n) :
+      n.children = cs := by
+    unfold Grid.node at h
+    split at h <;> cases h
+    rfl
+  unfold policy at h
+  simp only [pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+        | (rw [wrapped]; exact fun _ mem => mem)
+        | exact fun _ mem => mem
+        | exact fun _ mem => (nomatch mem)
+        | (intro c mem
+           simp only [LayoutNode.children,LayoutNode.background,LayoutNode.dynamic,List.mem_cons,
+             List.not_mem_nil,or_false] at mem ⊢
+           exact mem.symm)
+        | skip)
+    | (rw [grid (by assumption)]; exact fun _ mem => mem)
+
+private theorem localize_kids (e : LayoutEnv) (clip : Bool) (n : LayoutNode) :
+    (localize e clip n).children = n.children := by cases n; rfl
+
+private theorem prepare_depth {fonts : LayoutFonts lim} {r : Retained μ} {parent : Env}
+    {inherited : TreeStyle} {level used total : Nat} {t : MeasuredTree μ lim}
+    (h : prepare fonts r parent inherited level used = .ok (t,total)) :
+    level + Nested.depth r ≤ lim.treeDepth + 1 ∧ used + Nested.nodes r = total ∧ total ≤ lim.nodes ∧
+      Nested.depth t = Nested.depth r ∧ Nested.nodes t = Nested.nodes r ∧
+      Nested.depth t.node ≤ Nested.depth r := by
+  induction r using Nested.induct generalizing parent inherited level used total t with | step r ih =>
+  rw [prepare] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i deep
+  split at h <;> try contradiction
+  rename_i room
+  have deep : level ≤ lim.treeDepth := (Limits.check_eq_ok_iff ..).mp deep
+  have room : used + 1 ≤ lim.nodes := (Limits.check_eq_ok_iff ..).mp room
+  repeat' split at h
+  all_goals first | contradiction | skip
+  all_goals
+    rename_i loop _ node made
+    cases h
+    rw [← Array.forIn_toList] at loop
+    have h := Nested.loop_ok (fun front (a : Nat × Array (MeasuredTree μ lim)) =>
+        (∀ c ∈ front, level + 1 + Nested.depth c.val ≤ lim.treeDepth + 1) ∧
+        used + 1 + (front.map fun c => Nested.nodes c.val).sum = a.1 ∧ a.1 ≤ lim.nodes ∧
+        a.2.toList.map Nested.depth = front.map (fun c => Nested.depth c.val) ∧
+        a.2.toList.map Nested.nodes = front.map (fun c => Nested.nodes c.val) ∧
+        ∀ n ∈ a.2.toList, ∃ c ∈ front, Nested.depth n.node ≤ Nested.depth c.val)
+      ⟨by simp,by simp,room,by simp,by simp,by simp⟩ (by
+        intro front c a s _ h step
+        split at step <;> cases step
+        rename_i one
+        have t := ih c.val (Array.mem_toList_iff.mpr c.property) one
+        refine ⟨_,rfl,?_,?_,t.2.2.1,?_,?_,?_⟩
+        · intro x mem
+          rcases List.mem_append.mp mem with mem | mem
+          · exact h.1 x mem
+          · cases List.mem_singleton.mp mem
+            exact t.1
+        · simp only [List.map_append,List.map_cons,List.map_nil,List.sum_append,List.sum_cons,List.sum_nil]
+          omega
+        · simp [h.2.2.2.1,t.2.2.2.1]
+        · simp [h.2.2.2.2.1,t.2.2.2.2.1]
+        · intro n mem
+          rw [Array.toList_push] at mem
+          rcases List.mem_append.mp mem with mem | mem
+          · obtain ⟨c,mem,le⟩ := h.2.2.2.2.2 n mem
+            exact ⟨c,List.mem_append_left _ mem,le⟩
+          · cases List.mem_singleton.mp mem
+            exact ⟨c,by simp,t.2.2.2.2.2⟩) loop
+    have plain (f : Retained μ → Nat) :
+        (r.children.attach.toList.map fun c => f c.val) = (Nested.kids r).map f := by simp [Nested.kids]
+    rw [plain,plain] at h
+    obtain ⟨k,eq⟩ : ∃ k, lim.treeDepth = level + k := ⟨lim.treeDepth - level,by omega⟩
+    refine ⟨?_,?_,h.2.2.1,Nested.depth_congr h.2.2.2.1,Nested.nodes_congr h.2.2.2.2.1,?_⟩
+    · have : Nested.depth r ≤ k+1 := Nested.depth_le.mpr fun c mem => by
+        have : level + 1 + Nested.depth c ≤ lim.treeDepth + 1 :=
+          h.1 ⟨c,Array.mem_toList_iff.mp mem⟩ (Array.mem_toList_iff.mpr (Array.mem_attach ..))
+        omega
+      omega
+    · rw [Nested.nodes_eq]
+      have := h.2.1
+      omega
+    · obtain ⟨d,eq⟩ : ∃ d, Nested.depth r = d+1 := ⟨Nested.depth r-1,by have := Nested.depth_pos r; omega⟩
+      rw [eq]
+      refine Nested.depth_le.mpr fun n mem => ?_
+      have mem : n ∈ (localize _ _ node).children := mem
+      rw [localize_kids] at mem
+      obtain ⟨m,inside,rfl⟩ := List.mem_map.mp (policy_kids made n mem)
+      obtain ⟨c,_,le⟩ := h.2.2.2.2.2 m inside
+      have := Nested.depth_kid (t := r) (Array.mem_toList_iff.mpr c.property)
+      omega
+
+/-- Attachment follows the measured tree. It can add neither a level nor a node. -/
+theorem attach_depth {t : MeasuredTree μ lim} {box : Box} {origin : Point} {ancestor : Option Rect}
+    {out : LaidOut μ lim} (h : t.attach box origin ancestor = .ok out) :
+    Nested.depth out ≤ Nested.depth t ∧ Nested.nodes out ≤ Nested.nodes t := by
+  induction t using Nested.induct generalizing box origin ancestor out with | step t ih =>
+  rw [attach] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i loop
+  cases h
+  rw [← Array.forIn_toList] at loop
+  obtain ⟨front,rest,all,h⟩ := Nested.loop_front (fun (front : List {c // c ∈ t.children}) (a : Array (LaidOut μ lim) × Subarray (Placed Box)) =>
+      (∀ n ∈ a.1.toList, ∃ c ∈ front, Nested.depth n ≤ Nested.depth c.val) ∧
+      (a.1.toList.map Nested.nodes).sum ≤ (front.map fun c => Nested.nodes c.val).sum)
+    ⟨by simp,by simp⟩ (by
+      intro front c a s _ h step
+      split at step
+      · cases step; exact .inl rfl
+      split at step <;> cases step
+      rename_i one
+      have t := ih c.val (Array.mem_toList_iff.mpr c.property) one
+      refine .inr ⟨_,rfl,?_,?_⟩
+      · intro n mem
+        rw [Array.toList_push] at mem
+        rcases List.mem_append.mp mem with mem | mem
+        · obtain ⟨c,mem,le⟩ := h.1 n mem
+          exact ⟨c,List.mem_append_left _ mem,le⟩
+        · cases List.mem_singleton.mp mem
+          exact ⟨c,by simp,t.1⟩
+      · simp only [Array.toList_push,List.map_append,List.map_cons,List.map_nil,List.sum_append,
+          List.sum_cons,List.sum_nil]
+        have := h.2
+        have := t.2
+        omega) loop
+  constructor
+  · obtain ⟨d,eq⟩ : ∃ d, Nested.depth t = d+1 := ⟨Nested.depth t-1,by have := Nested.depth_pos t; omega⟩
+    rw [eq]
+    refine Nested.depth_le.mpr fun n mem => ?_
+    obtain ⟨c,_,le⟩ := h.1 n mem
+    have := Nested.depth_kid (t := t) (Array.mem_toList_iff.mpr c.property)
+    omega
+  · rw [Nested.nodes_eq,Nested.nodes_eq]
+    have plain : (t.children.attach.toList.map fun c => Nested.nodes c.val) =
+        (Nested.kids t).map Nested.nodes := by simp [Nested.kids]
+    rw [← plain,all,List.map_append,List.sum_append]
+    exact Nat.add_le_add_left (Nat.le_trans h.2 (Nat.le_add_right ..)) _
+
+private theorem attach_source {t : MeasuredTree μ lim} {box : Box} {origin : Point}
+    {ancestor : Option Rect} {out : LaidOut μ lim} (h : t.attach box origin ancestor = .ok out) :
+    out.source = t.source := by
+  rw [attach] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> cases h
+  rfl
+
+private theorem prepare_source {fonts : LayoutFonts lim} {r : Retained μ} {parent : Env}
+    {inherited : TreeStyle} {level used total : Nat} {t : MeasuredTree μ lim}
+    (h : prepare fonts r parent inherited level used = .ok (t,total)) : t.source = r := by
+  rw [prepare] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first | contradiction | (cases h; rfl)
+
+/-- A placed tree has at most the levels and nodes of the measured one, and stands for the same retained
+tree. -/
+theorem place_depth {t : MeasuredTree μ lim} {c : Constraints} {origin : Point} {clip : Option Rect}
+    {out : LayoutResult μ lim} (h : t.place c origin clip = .ok out) :
+    out.root.source = t.source ∧
+      Nested.depth out.root ≤ Nested.depth t ∧ Nested.nodes out.root ≤ Nested.nodes t := by
+  simp only [place,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i put
+  split at h <;> cases h
+  exact ⟨attach_source put,attach_depth put⟩
+
+end MeasuredTree
+
+/-- Layout accepts only a retained tree within `treeDepth` and `nodes`, whatever made it. The measured
+tree has the same shape, and the nodes that the layout pass descends have at most as many levels: a
+view kind adds none, not even an overlay, a background or a scroll view. -/
+theorem Retained.toLayout_depth {r : Retained μ} {fonts : LayoutFonts lim} {env : Env}
+    {out : MeasuredTree μ lim} (h : r.toLayout fonts env = .ok out) :
+    Nested.Fits lim r ∧ out.source = r ∧
+      Nested.depth out = Nested.depth r ∧ Nested.nodes out = Nested.nodes r ∧
+      Nested.depth out.node ≤ Nested.depth r := by
+  simp only [toLayout,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i done
+  cases h
+  have := MeasuredTree.prepare_depth done
+  exact ⟨⟨by omega,by omega⟩,MeasuredTree.prepare_source done,this.2.2.2⟩
+
 end LeanGtk

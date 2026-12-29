@@ -116,4 +116,24 @@ end Retained
 def build (v : Node μ) : Retained μ :=
   Retained.buildAt v (IdPath.root.child 0 v.key)
 
+instance : Nested (Retained μ) where
+  kids t := t.children.toList
+  ends := ⟨sizeOf,fun t c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases t
+    simp at h ⊢
+    omega⟩
+
+/-- A retained tree has the levels and nodes of its declaration. -/
+theorem Retained.shape_depth (r : Retained μ) :
+    Nested.depth r.shape = Nested.depth r ∧ Nested.nodes r.shape = Nested.nodes r := by
+  induction r using Nested.induct with | step r ih =>
+  constructor
+  · refine Nested.depth_congr ?_
+    simp only [Nested.kids,Retained.shape_children,Array.toList_map,List.map_map]
+    exact List.map_congr_left fun c mem => (ih c mem).1
+  · refine Nested.nodes_congr ?_
+    simp only [Nested.kids,Retained.shape_children,Array.toList_map,List.map_map]
+    exact List.map_congr_left fun c mem => (ih c mem).2
+
 end LeanGtk

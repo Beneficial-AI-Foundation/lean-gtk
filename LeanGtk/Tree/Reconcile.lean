@@ -200,4 +200,13 @@ theorem reconcile_stateAt (old : Option (Retained μ)) (v : Node μ) (indices : 
         Reconcile.nextState (Retained.prior old indices) entry.1 entry.2.initialState)) :=
   Reconcile.atPath_stateAt ..
 
+/-- Reconciliation neither adds a level nor a node, for every old tree and sibling policy
+(Plan.md §4.1 S-4). -/
+theorem Reconcile.atPath_depth (resolve : Reconcile.Resolver μ) (old : Option (Retained μ)) (n : Node μ)
+    (path : IdPath) : Nested.depth (Reconcile.atPath resolve old n path) = Nested.depth n ∧
+      Nested.nodes (Reconcile.atPath resolve old n path) = Nested.nodes n := by
+  have h := (Reconcile.atPath resolve old n path).shape_depth
+  rw [Reconcile.atPath_shape] at h
+  exact ⟨h.1.symm,h.2.symm⟩
+
 end LeanGtk

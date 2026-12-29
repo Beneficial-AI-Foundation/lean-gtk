@@ -220,5 +220,31 @@ theorem miss_iff (t : LaidOut μ lim) (p : Point) (accept : Retained μ → Bool
     hitTest t p accept = none ↔ ∀ n ∈ paintOrder t, ¬n.Eligible accept p := by
   simp [hitTest, frontToBack_eq, accepts_iff]
 
+/-- There is one target for each node, and its ancestors are levels of the tree. -/
+theorem paintOrder_depth (t : LaidOut μ lim) (as : List (LaidOut μ lim)) :
+    (paintOrder t as).length = Nested.nodes t ∧
+      ∀ n ∈ paintOrder t as, n.ancestors.length + Nested.depth n.node ≤ as.length + Nested.depth t := by
+  constructor
+  · induction t using Nested.induct generalizing as with | step t ih =>
+    rw [paintOrder,List.length_cons,List.length_flatMap,Nested.nodes_eq]
+    have each : (t.children.attach.toList.map fun c => (paintOrder c.val (t :: as)).length) =
+        (Nested.kids t).map Nested.nodes := by
+      rw [show (Nested.kids t).map Nested.nodes =
+        t.children.attach.toList.map (fun c => Nested.nodes c.val) by simp [Nested.kids]]
+      exact List.map_congr_left fun c _ => ih c.val (Array.mem_toList_iff.mpr c.property) _
+    rw [each]
+    omega
+  · induction t using Nested.induct generalizing as with | step t ih =>
+    intro n mem
+    rw [paintOrder] at mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact Nat.le_refl _
+    · obtain ⟨c,_,mem⟩ := List.mem_flatMap.mp mem
+      have kid : c.val ∈ Nested.kids t := Array.mem_toList_iff.mpr c.property
+      have := ih c.val kid (t :: as) n mem
+      have := Nested.depth_kid kid
+      simp only [List.length_cons] at *
+      omega
+
 end HitTarget
 end LeanGtk

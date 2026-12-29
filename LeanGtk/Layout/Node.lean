@@ -1,3 +1,4 @@
+import LeanGtk.Core.Depth
 import LeanGtk.Layout.Box
 
 /-! # Layout inputs and user layouts (Plan.md §4.5 L-14, §5.4)
@@ -147,6 +148,18 @@ def measured (summary : LayoutEnv → Intrinsics) (measure : LayoutEnv → Const
 /-- A leaf requesting its natural size with optional baseline. -/
 def leaf (summary : Intrinsics) (baseline : Option Len := none) : LayoutNode :=
   measured (fun _ => summary) fun _ _ => { size := summary.natural, baseline }
+
+/-- The children that a layout places. -/
+def children : LayoutNode → List LayoutNode
+  | .mk _ cs => cs
+
+instance : Nested LayoutNode where
+  kids := children
+  ends := ⟨sizeOf,fun n c mem => by
+    cases n
+    have := List.sizeOf_lt_of_mem mem
+    simp [children] at this ⊢
+    omega⟩
 
 end LayoutNode
 end LeanGtk

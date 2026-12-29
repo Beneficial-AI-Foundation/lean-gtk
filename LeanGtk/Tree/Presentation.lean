@@ -169,4 +169,29 @@ theorem present_consistent (t : LaidOut μ lim) (s : Samples) (a : Option Rect)
     (path : List Nat) (u : LaidOut μ lim) (found : (t.present s a).locate path = some u) :
     u.Consistent := consistent_at s t a false 0 path u found
 
+private theorem project_depth (s : Samples) (t : LaidOut μ lim) (a : Option Rect) (h : Bool) (d : Len) :
+    Nested.depth (project s t a h d) = Nested.depth t ∧ Nested.nodes (project s t a h d) = Nested.nodes t := by
+  induction t using Nested.induct generalizing a h d with | step t ih =>
+  have same (f : LaidOut μ lim → Nat) (eq : ∀ c ∈ t.children, ∀ a h d, f (project s c a h d) = f c) :
+      (project s t a h d).children.toList.map f = t.children.toList.map f := by
+    refine List.ext_getElem? fun i => ?_
+    rw [List.getElem?_map,List.getElem?_map,Array.getElem?_toList,Array.getElem?_toList,project_child]
+    cases found : t.children[i]? with
+    | none => rfl
+    | some c => exact congrArg some (eq c (Array.mem_of_getElem? found) ..)
+  exact ⟨Nested.depth_congr (same _ fun c mem _ _ _ => (ih c (Array.mem_toList_iff.mpr mem) ..).1),
+    Nested.nodes_congr (same _ fun c mem _ _ _ => (ih c (Array.mem_toList_iff.mpr mem) ..).2)⟩
+
+/-- An animated presentation has the levels and nodes of its layout (Plan.md §4.1 S-4). -/
+theorem present_depth (t : LaidOut μ lim) (s : Samples) (a : Option Rect) :
+    Nested.depth (t.present s a) = Nested.depth t ∧ Nested.nodes (t.present s a) = Nested.nodes t :=
+  project_depth s t a false 0
+
+/-- An animation changes values of the retained root, not its shape. -/
+theorem present_source (t : LaidOut μ lim) (s : Samples) (a : Option Rect) :
+    (t.present s a).source.children = t.source.children := by
+  unfold present
+  rw [project]
+  rfl
+
 end LeanGtk.LaidOut

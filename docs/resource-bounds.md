@@ -90,12 +90,12 @@ byte batches from the logical receipts delivered to the host.
 
 | Owner and source | Admission and unit | Drain, suffix and failure | Coverage and remaining work |
 |---|---|---|---|
-| View, `View/{Basic,Builder,Memo,Stateful}`, `Tree/Node.check` | Node arrays built before validation. Check H levels, N nodes and K children. Stateful body evaluated during expansion | Reject invalid build, prior frame may survive. Memo entry holds key and all nodes until replacement | **Open** construction depth and app allocation, 7c and 7b.app |
-| Reuse, `Tree/{Retained,Reconcile,Keyed,Lifecycle,ControlState}`, `Tree/Fast/{Arena,Columns,Moves,Reconcile,Spans}` | Retained nodes, IDs, parent paths, local state, editors, callback maps, old-child indices, warnings and moves. Input trees exist before matching | Replace at successful publication, transfer reused state, remove retired owners. Prior state can remain on failure | `reconcile_steps` counts work. Open path copying, node payloads, old/new overlap and depth, 7c.Reconcile |
+| View, `View/{Basic,Builder,Memo,Stateful}`, `Tree/Node.check` | Node arrays built before validation. Check H levels, N nodes and K children. Stateful body evaluated during expansion | Reject invalid build, prior frame may survive. Memo entry holds key and all nodes until replacement | `deep_tree_refused`, `accepted_tree_depth`. **Open** what an application builds and maps before validation, 7c.rec.view |
+| Reuse, `Tree/{Retained,Reconcile,Keyed,Lifecycle,ControlState}`, `Tree/Fast/{Arena,Columns,Moves,Reconcile,Spans}` | Retained nodes, IDs, parent paths, local state, editors, callback maps, old-child indices, warnings and moves. Input trees exist before matching | Replace at successful publication, transfer reused state, remove retired owners. Prior state can remain on failure | `reconcile_steps` counts work. `reconcile_depth` bounds the levels. Open path copying, node payloads and old/new overlap |
 | Layout, `Tree/Env`, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Grid,Snap}`, `Layout/Fast/{Boundaries,Session}` | H/N/K checks in ToLayout preparation. Environment bindings, measured nodes, proposals, boxes, grid tracks, cached hits and diagnostics cost separately | Recompute or reuse subtree, reject invalid input, preserve previous publication on failure | `layout_linear` counts operations under its model. Open grid, closure and diagnostic bytes, 7c.Layout |
 | Layout cache and scratch, `Layout/Fast/Cache.Bounded.access`, `Scratch` | Capacity in complete passes. Pool ≤ N peak slots retained, temporary pass built first | Hit leaves cache unchanged, evict oldest on miss, discard excessive buffers, reset on environment change | Structure bounds. Open byte cost per proposal and simultaneous scratch |
 | Animation and transactions, `App/{Animation,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation}`, `Anim/Timeline` | Current and captured snapshots, parent/lineage paths, tracks, control targets, scroll corrections, incoming and ghost arrays. Check combined incoming + ghosts against N | Advance/expire tracks, replace prior snapshot, reject overfull transitions. Duration and settle times cap time only | Open retained subtrees per ghost and repeated updates with stationary time |
-| Input and focus, `App/Route`, `Event/{Validate,KeyState,Focus,Grab,Shortcut,HitTest,Pointing}`, `Event/Gesture` | Q physical keys checked before insertion. Held buttons, repairs, bindings, conflicts, focus entries, gesture state, ancestor paths and deliveries additional | Release, blur, repair, cancel or revalidate against next tree. Refused input can emit repair events | Open aggregate paths, expansion and hit work, 7c.Event and 7c.hit |
+| Input and focus, `App/Route`, `Event/{Validate,KeyState,Focus,Grab,Shortcut,HitTest,Pointing}`, `Event/Gesture` | Q physical keys checked before insertion. Held buttons, repairs, bindings, conflicts, focus entries, gesture state, ancestor paths and deliveries additional | Release, blur, repair, cancel or revalidate against next tree. Refused input can emit repair events | `hit_depth`, `hit_work_bound`. Open aggregate paths and expansion |
 | Accessibility tree, `A11y/Tree`, `A11y/Fast/Diff`, `App/Fast/Accessibility` | Derived nodes, labels, actions, entries and child lists. Diff holds old/new values and insertions | Publish or patch then replace. Rejected update can keep previous snapshot | Open bytes, descendant paths and backend copies, 7c.Event |
 | Presented front, `App/{Snapshot,Runtime,Frame}`, `Tree/{PixelStore,Paint}`, `Tree/Fast/{Paint,PaintFrame}` | Display commands, paint tree, surface 4wh, sides ≤ S on checked allocation, image sides ≤ imageSide where checked | Replace after publication. Retain prior front on failure. Damage, capture, converted pixels and exports may coexist | `surface_new_respects_side_limit`, `surface_size_bounded`, `surface_ops_keep_size`. Open combined bytes, 7b.total |
 | Layers and raster, `App/Fast/LayerFrame.layerRaster?`, `Graphics/Fast/{Tiles,Scratch}` | Target sides checked before fast canvas. Layer budget per target, tile capacity in entries, release retains ≤64S scratch bytes | Fallback on miss, evict oldest excess tiles, drop oversized scratch **after** rendering | `layer_frame_bound`. Open temporary masks, edges, gradient stops, paths, region bands and concurrent workers, 7c.Graphics |
@@ -117,15 +117,15 @@ the entry to a child can already use **one extra call frame** on rejection.
 
 | Follow-up and traversal sites | Measure, admission and retained work | Current evidence and next check |
 |---|---|---|
-| 7c, `Tree/Node.validate`, `View/Stateful.visit` | Root level 1. Check H/N/K at current node, accumulate used count across siblings. Stateful expansion uses remaining depth | Prove `accepted_tree_depth` for ordinary and expanded trees. Reject before next unsafe descent, including failure after a wide prefix |
+| 7c, `Tree/Node.validate`, `View/Stateful.visit` | Root level 1. Check H/N/K at current node, accumulate used count across siblings. Stateful expansion uses remaining depth | `deep_tree_refused`, `reconcile_depth`, `accepted_tree_depth`, `accepted_tree_depth_hosts`. See [levels of every tree](#levels-of-every-tree-7c) |
 | 7c.rec.view, `Widgets/Disclosure.visit`, `View/Map`, `Tree/Env`, `Core/Fold` | Outline height, raw mapped nodes, inherited bindings, builder iteration count. These can run before validation | Open pre-validation recursion. Bound inputs or use explicit stacks with checked growth |
-| 7c.Reconcile, `Tree/Reconcile.atPath`, `withResolver`, `Tree/{Keyed,KeyedCounted,Retained,Lifecycle}` and fast equivalents | Recurse along new tree, match old children, gather callbacks, retain paths and duplicate reports | `reconcile_linear` excludes nested mixed-key reuse. `reconcile_steps` allows a factor of two per mixed block. A keyed and a positional child can select the same old child. Count table operations separately from hash/key byte work |
-| 7c.Layout, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Check,Mirror,Snap,DebugPaint}`, `Layout/Fast/Scratch` | Source height, prepared layout, boxes and snapped children, sibling folds and grid row/column counts. Preparation checks H/N/K at entry | `layout_linear` is a step model. Prove depth transport through proposal, placement, failed attachment and fast paths |
+| 7c.Reconcile, `Tree/Reconcile.atPath`, `withResolver`, `Tree/{Keyed,KeyedCounted,Retained,Lifecycle}` and fast equivalents | Recurse along new tree, match old children, gather callbacks, retain paths and duplicate reports | `reconcile_linear` excludes nested mixed-key reuse. `reconcile_steps` allows a factor of two per mixed block. `reconcile_depth` bounds the levels. A keyed and a positional child can select the same old child. Count table operations separately from hash/key byte work |
+| 7c.Layout, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Check,Mirror,Snap,DebugPaint}`, `Layout/Fast/Scratch` | Source height, prepared layout, boxes and snapped children, sibling folds and grid row/column counts. Preparation checks H/N/K at entry | `layout_depth`. See [levels of every tree](#levels-of-every-tree-7c). `layout_linear` is a step model. Fast paths are compared with the plain ones by tests |
 | 7c.rec.frame, `App/{Runtime,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation,PixelStore}`, `Tree/Fast/{Paint,PaintFrame}` | Snapshot walks, interpolated and outgoing trees, per-node tracks and pixel lists. Bound both previous and next tree and synthetic wrappers | Open independent depth checks for retained transition sources, fallback and rejected updates |
-| 7c.Graphics, `Tree/Paint.buildPaint`, `compile`, `Graphics/{DisplayList,Bounds,Cull,Damage,Denote,RenderCounted}` | Display and clip nodes share N, H and K checked by `DisplayList.validate`. Group/clip/transform can expand one view into several levels | `render_work_bound` covers counted rendering. Prove safe construction **before** validation and bound child-list recursion separately |
+| 7c.Graphics, `Tree/Paint.buildPaint`, `compile`, `Graphics/{DisplayList,Bounds,Cull,Damage,Denote,RenderCounted}` | Display and clip nodes share N, H and K checked by `DisplayList.validate`. Group/clip/transform can expand one view into several levels | `paint_depth`. See [levels of every tree](#levels-of-every-tree-7c). `render_work_bound` covers counted rendering |
 | 7c.rec.raster, `Graphics/{Fill,Flatten,Stroke,Checksum}`, `Graphics/Fast/{DenseRow,Image,Parallel,PixelFormat,SmallSort,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Pixels, scan rows, edges, active spans, path commands, samples, dash steps and segments per curve. Input path length separate from per-curve caps | `fill_work_bound`, `stroke_work_bound`. Audit row and byte loops for tail calls, count temporary strips and all workers on fallback |
-| 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `dispatch_route` concerns dispatch. Open pre-descent checks, projected depth and list scans including misses |
-| 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | Prove result equality including `none`, count calls to the arbitrary predicate separately from its implementation, derive `hit_work_bound` on accepted and rejected inputs |
+| 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
+| 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
 | 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Remaining units, piece count, cluster spans, delimiter nesting and binary search interval. No P premise on arbitrary strings | Open non-tail payload paths and fuel adequacy. Bound output expansion and failure after longest prefix |
 | 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit` and table bounds are local. Audit recursion on malformed references and repeated components |
 | 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`. Open chunk accumulation, encoder recursion and peak temporaries |
@@ -366,3 +366,62 @@ does it is in `turn` of `Backend/X11/Host.lean`, which adds and removes by the s
 descriptor, and the mapping of the server, are outside. While an output that hands over
 segments is being sent, the host can have the ones of closed windows and the new ones
 together: 2 for each window before the step, and 2 more.
+
+## Levels of every tree (7c)
+
+A recursion over a tree uses stack for each level. H is `Limits.treeDepth`, 256 by default, and N is
+`Limits.nodes`. `Nested.depth` counts the levels of every type below and `Nested.nodes` its nodes, the root
+included. The statements are in `LeanGtk/Spec/Stability/TreeDepth.lean`.
+
+| Stage | Levels, for a view with `d` levels | Where it is checked | Statement |
+|---|---|---|---|
+| Declared view, `Node.validate` | d ≤ H, at most N nodes | At the entry of each node, before its children. Nothing below level H+1 is read | `deep_tree_refused` |
+| Local state, `LocalState.render` | d ≤ H of the expanded tree | Before the body of a state is evaluated | `reconcile_depth` |
+| Retained tree, `Reconcile.atPath`, `LocalState.write`, scrolling | d | Not again, the shape is that of the accepted view | `reconcile_depth`, `accepted_tree_depth` |
+| Measured tree, layout nodes, placed tree, `present` | d, at most | At the entry of each node in `prepare` | `layout_depth` |
+| Painted nodes | d | Not again | `paint_depth` |
+| Display list and clips | 2d to 3d + k ≤ H, where a view itself draws at most k levels | `DisplayList.validate`, after the list is built | `paint_depth` |
+| Entering and leaving transitions, full screen | The composite is ≤ H | `DisplayList.validate` again on the composite | `paint_depth` for the transitions |
+| Input tree and retained tree of a session | 2d ≤ H | Only a tree that was painted is installed | `accepted_tree_depth`, `accepted_tree_depth_hosts` |
+| Pointer target with its ancestors | At most d | | `hit_depth` |
+
+No view kind adds a level to the layout, neither an overlay nor a scroll view. Painting adds the most: a clip and
+a group for each view, and an opacity group where the opacity is partial. **So a window shows at most H/2 = 128
+views inside each other with the default limits**, 127 if the innermost has a background. A view of 129 to
+256 levels passes the check of the declaration and is refused by the check of the drawing. In both cases the
+error is `limitExceeded .treeDepth 257 256`, and the window keeps its last view. A view near the limit can also
+be refused only while it is in a transition, because the composite has further levels.
+
+The lists are built before they are checked, but from a layout with at most H levels. A `draw` function of an
+application can return a list of any depth. The check stops one level beyond the limit.
+
+`accepted_tree_depth` covers every initialized run of one window and of a set of windows. The tree that the next
+view is compared with is `State.tree`. It is covered for one window. For a set of windows the statement is about
+the two trees that the router and the session hold. The functions `reconcile`, `build` and `Reconcile.atPath` are
+public and check nothing. They are for validated input.
+
+Measured with a stack of 1 MiB (`lake exe tests --stress-probe`, cases "levels"): views, local states, drawings
+and clips with 1 000 000 levels are refused without a crash. **Not covered** is what an application does with its
+own description first. `View.map` on 5000 levels works with 1 MiB and overflows the stack with 10 000. With the
+ordinary stack of 1 GiB 1 000 000 levels work. That is row 7c.rec.view.
+
+### Work of a hit test (7c.hit, 7c.work)
+
+`HitTarget.counted` is `hitTest` with counts, and has the same answer (`hit_work_bound`). For a tree with n nodes
+and d levels:
+
+| Step | Hit | Miss |
+|---|---|---|
+| Nodes put into the list | n | n |
+| Nodes tried, and calls of the acceptance policy | At most n | n |
+| Questions to a node or an ancestor if it lets the pointer through | At most d for each node tried | The same |
+| All steps | At most (d + 2) n | The same |
+
+The factor d is needed. Under a disabled root every node asks its whole chain, which is d(d+1)/2 questions for a
+tower of d views. An installed tree has d ≤ H/2 and n ≤ N (`hit_work_reachable`), so the work is linear in the
+nodes with a factor of 130 for the default limits.
+
+**Exception: reconciliation with mixed keys.** `reconcile_linear` holds for views in which no block of siblings has
+children with a key beside children without one. In a mixed block two new children can take the same old child, so
+the part of the old window doubles with each such block on a path (`reconcile_steps`). `event.hitwork` has an
+example that exceeds the linear bound. No general linear bound is claimed.

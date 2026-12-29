@@ -192,4 +192,26 @@ def State.repair (s : State) (installed : Route.State μ lim α) (now : Nat)
     (forceReduce : Bool := false) : Output :=
   advance s installed [] now forceReduce true
 
+private theorem install_depth (out : Output) (session : Lifecycle.Session μ) (r : Retained μ) :
+    Nested.depth (install out session r) = Nested.depth r ∧
+      Nested.nodes (install out session r) = Nested.nodes r := by
+  induction r using Nested.induct with | step r ih =>
+  rw [install]
+  constructor
+  · refine Nested.depth_congr ?_
+    simp [Nested.kids]
+    exact fun c mem => (ih c (Array.mem_toList_iff.mpr mem)).1
+  · refine Nested.nodes_congr ?_
+    simp [Nested.kids]
+    exact fun c mem => (ih c (Array.mem_toList_iff.mpr mem)).2
+
+/-- Scroll positions neither add a level nor a node (Plan.md §4.1 S-4). -/
+theorem Output.applyTo_depth (out : Output) (session : Lifecycle.Session μ) (r : Retained μ) :
+    Nested.depth (out.applyTo session r) = Nested.depth r ∧
+      Nested.nodes (out.applyTo session r) = Nested.nodes r := by
+  unfold applyTo
+  split
+  · exact ⟨rfl,rfl⟩
+  · exact install_depth ..
+
 end LeanGtk.ScrollMotion
