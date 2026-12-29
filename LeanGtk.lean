@@ -858,6 +858,9 @@ import LeanGtk.Spec.Correctness.MacCursor
 import LeanGtk.Proofs.Correctness.MacCursor
 import LeanGtk.Spec.Stability.MacMagnify
 import LeanGtk.Proofs.Stability.MacMagnify
+import LeanGtk.Backend.Mac.Framing
+import LeanGtk.Spec.Stability.MacTransferReaders
+import LeanGtk.Proofs.Stability.MacTransferReaders
 import LeanGtk.Spec.Correctness.TextReplace
 import LeanGtk.Proofs.Correctness.TextReplace
 import LeanGtk.Backend.LateQueue

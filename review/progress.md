@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and scripts/gate.sh. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 61 (started inside wave 60, as slots became free) — 2c.x.reply, 2c.x.transport, 2c.x.deploy, 2c.x.history and 2c.x (wt, v60-scoped); 8b.XkbKeymap, 8b.XkbKeymap.caller and 8b.Seat (done, merged), then 8b.Seat.caller, whose link from the byte buffer to the seat in `Backend.inspect` was missing, and both .work rows (wt, v61-readers); 8d.Pasteboard, 8d.Service, 8d.Ax, their .caller rows and 8d.time (wt, v60-mac)
+Wave 61 (started inside wave 60, as slots became free) — 2c.x.reply, 2c.x.transport, 2c.x.deploy, 2c.x.history and 2c.x (wt, v60-scoped); 8b.XkbKeymap, 8b.XkbKeymap.caller and 8b.Seat (done, merged), then 8b.Seat.caller, whose link from the byte buffer to the seat in `Backend.inspect` was missing, and both .work rows (wt, v61-readers); 8d.Pasteboard, 8d.Service, 8d.Ax, their .caller rows and 8d.time (done, merged), then 6b.grab and 6a.exists (wt, v61-grab)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -291,12 +291,12 @@ toolkit publication and display acknowledgment disagree.
 | 6a.step | Prove preservation or invalidation through failures, scroll, animation, scale rollback, local state, retries and incremental paths | 6a.init | App/Publication,App/Runtime,App/Route,App/Host,App/Windows | wt | done (2026-12-29) |
 | 6a.run | Prove route_last_publication across reachable runs | 6a.step, 3a.x | Security/PresentedInput | new | done (2026-12-29) |
 | 6b | Specialize hit_geometry and hit_topmost to fresh hits on witnessed tree | 6a.run | Security/PresentedInput | wt | done (2026-12-29) |
-| 6b.grab | Prove original grab continuity or cancellation across focus repair, modal transitions and out-of-bounds travel | 6a.run | App/Route,Security/PresentedInput | wt | todo |
+| 6b.grab | Prove original grab continuity or cancellation across focus repair, modal transitions and out-of-bounds travel | 6a.run | App/Route,Security/PresentedInput | wt | doing (2026-12-29) |
 | 6c | Define expected samples independently from lifecycle, input and publications. Preserve samples on fast path/coalescing or force normal route | 6a.init | App/Host,App/Publication | wt | done (2026-12-29) |
 | 6c.gate | Prove gate_from_presentations including resets | 6c, 6a.run | Security/PresentedInput | wt | done (2026-12-29) |
 | 6c.press | Derive secure_press_reachable uninterrupted suffix from actual configuration | 6c.gate, 6b | Security/PresentedInput | wt | done (2026-12-29) |
 | 6c.test | Exercise all §6 acceptance traces and log acknowledgment discrepancies. By someone who did not write the proofs. Also run the mutations that the comments of Tests/App/Frames name: the worker of 6c wrote them but did not run them | 6c.press | Tests/Event/SecureAction,Tests/App/Route,Tests/App/Frames,Tests/App/WindowRuntime | wt | todo |
-| 6a.exists | Prove that a run which publishes a view exists. Today the tests show it and first_view_presented assumes it. Needs a success lemma for `collect` in Tree/Transaction, because the kernel cannot evaluate the hash map there | 6a.run | Tree/Transaction,App/Publication,Security/PresentedInput | wt | todo |
+| 6a.exists | Prove that a run which publishes a view exists. Today the tests show it and first_view_presented assumes it. Needs a success lemma for `collect` in Tree/Transaction, because the kernel cannot evaluate the hash map there | 6a.run | Tree/Transaction,App/Publication,Security/PresentedInput | wt | doing (2026-12-29) |
 | 6.native | Carry the results of 6a.run and 6c.gate to the native drivers: the pointer path of Wayland, the staged scale of macOS, Win32 and Wayland, and the reset of the gate after merged input on macOS (docs/publications.md) | 6a.run, 6c.press | Backend/Wayland/,Backend/Mac/,Backend/Win/ | wt | todo |
 | 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
@@ -423,19 +423,19 @@ success alone leaves the proof obligation open.
 | 8c.Adapter.work | Prove counted reference equality and work bounds for Adapter success and failure | 8c.Adapter | Backend/IBus/Adapter,Stability/IBusText | wt | todo |
 | 8c.Adapter.test | Retain Adapter valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz desktop | 8c.Adapter.caller | Tests/IBus/Adapter,Tests/Fuzz/ | wt | todo |
 | 8d.format | Specify Mac formats, units, accepted extensions, failures and acquisition to dispatch per §8d | — | docs/readers-mac.md | new | done (2026-12-29) |
-| 8d.Pasteboard | Validate and prove bounded framing and request match. Prove mac_pasteboard_bounded under §8 reader contract | 8d.format | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | doing (2026-12-29) |
-| 8d.Pasteboard.caller | Prove production framing and caller rejection for Pasteboard without partial state or accepted event | 8d.Pasteboard | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | doing (2026-12-29) |
+| 8d.Pasteboard | Validate and prove bounded framing and request match. Prove mac_pasteboard_bounded under §8 reader contract | 8d.format | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | done (2026-12-29) |
+| 8d.Pasteboard.caller | Prove production framing and caller rejection for Pasteboard without partial state or accepted event | 8d.Pasteboard | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | done (2026-12-29) |
 | 8d.Pasteboard.work | Prove counted reference equality and work bounds for Pasteboard success and failure | 8d.Pasteboard | Backend/Mac/Pasteboard,Stability/MacTransferReaders | wt | todo |
 | 8d.Pasteboard.test | Retain Pasteboard valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz macfiles, macime, macpinch | 8d.Pasteboard.caller | Tests/Mac/Transfers,Tests/Fuzz/ | wt | todo |
-| 8d.Service | Validate and prove service framing, payload and request identity under §8 reader contract | 8d.format | Backend/Mac/Service,Stability/MacTransferReaders | wt | doing (2026-12-29) |
-| 8d.Service.caller | Prove production framing and caller rejection for Service without partial state or accepted event | 8d.Service | Backend/Mac/Service,Stability/MacTransferReaders | wt | doing (2026-12-29) |
+| 8d.Service | Validate and prove service framing, payload and request identity under §8 reader contract | 8d.format | Backend/Mac/Service,Stability/MacTransferReaders | wt | done (2026-12-29) |
+| 8d.Service.caller | Prove production framing and caller rejection for Service without partial state or accepted event | 8d.Service | Backend/Mac/Service,Stability/MacTransferReaders | wt | done (2026-12-29) |
 | 8d.Service.work | Prove counted reference equality and work bounds for Service success and failure | 8d.Service | Backend/Mac/Service,Stability/MacTransferReaders | wt | todo |
 | 8d.Service.test | Retain Service valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz macfiles, macime, macpinch | 8d.Service.caller | Tests/Mac/Transfers,Tests/Fuzz/ | wt | todo |
-| 8d.Ax | Validate and prove accessibility framing, bounded payload and target under §8 reader contract | 8d.format | Backend/Mac/Ax,Stability/MacTransferReaders | wt | doing (2026-12-29) |
-| 8d.Ax.caller | Prove production framing and caller rejection for Ax without partial state or accepted event | 8d.Ax | Backend/Mac/Ax,Stability/MacTransferReaders | wt | doing (2026-12-29) |
+| 8d.Ax | Validate and prove accessibility framing, bounded payload and target under §8 reader contract | 8d.format | Backend/Mac/Ax,Stability/MacTransferReaders | wt | done (2026-12-29) |
+| 8d.Ax.caller | Prove production framing and caller rejection for Ax without partial state or accepted event | 8d.Ax | Backend/Mac/Ax,Stability/MacTransferReaders | wt | done (2026-12-29) |
 | 8d.Ax.work | Prove counted reference equality and work bounds for Ax success and failure | 8d.Ax | Backend/Mac/Ax,Stability/MacTransferReaders | wt | todo |
 | 8d.Ax.test | Retain Ax valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz macfiles, macime, macpinch | 8d.Ax.caller | Tests/Mac/Ax,Tests/Fuzz/ | wt | todo |
-| 8d.time | Bound completion, refusal and timeout under explicit host and clock assumptions | 8d.Pasteboard.caller | Stability/MacTransferReaders | wt | doing (2026-12-29) |
+| 8d.time | Bound completion, refusal and timeout under explicit host and clock assumptions | 8d.Pasteboard.caller | Stability/MacTransferReaders | wt | done (2026-12-29) |
 | 8.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 8a.format, 8a.RandR, 8a.RandR.fields, 8a.RandR.caller, 8a.RandR.ticket, 8a.RandR.events, 8a.RandR.reachable, 8a.RandR.work, 8a.RandR.collision, 8a.RandR.test, 8a.XSettings, 8a.XSettings.caller, 8a.XSettings.work, 8a.XSettings.test, 8b.format, 8b.XkbKeymap, 8b.XkbKeymap.caller, 8b.XkbKeymap.work, 8b.XkbKeymap.test, 8b.Seat, 8b.Seat.caller, 8b.Seat.work, 8b.Seat.test, 8c.format, 8c.Wire, 8c.Wire.caller, 8c.Wire.work, 8c.Wire.test, 8c.Adapter, 8c.Adapter.caller, 8c.Adapter.work, 8c.Adapter.test, 8d.format, 8d.Pasteboard, 8d.Pasteboard.caller, 8d.Pasteboard.work, 8d.Pasteboard.test, 8d.Service, 8d.Service.caller, 8d.Service.work, 8d.Service.test, 8d.Ax, 8d.Ax.caller, 8d.Ax.work, 8d.Ax.test, 8d.time | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
@@ -620,6 +620,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * `test-capability-coverage.py` watches only the functions that it names. When a new function sends or checks something, add its name and a mutation, and not only the new digest.
 * `maxHeartbeats` counts for a whole declaration: split a proof by case and do not raise it. A fact that must unfold a private definition of `App/Windows` belongs into that file, because elsewhere the unification times out.
 * `conv at ok => lhs; whnf` opens a private function of another module, so that `split` works on it. Do `by_cases` on the bits of a mask before splitting a large handler. The kernel does not evaluate the keymap decoder on a real keymap: acceptance of concrete keymaps rests on runtime fixtures.
+* For a fixed record prove "decode = ok r iff the bytes are record r and r holds the limits": refusal of short, long and reserved bytes then follows at once.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -647,6 +648,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 
 * Wave 51 scopes application reads to a host registration and a nonrepeated paste chord with no live field. A candidate cannot create a grant. The legacy Cmd API stays explicit. Integration into actual restricted adapters is tracked under 2c.
 * 2026-12-29 — 6c.press does not need 6b.grab: the press assumes that nothing holds the pointer before it, and 6b.grab proves what happens to a grab afterwards. The dependency is removed; 6.exit still needs both. The delay of a protected button is counted on the input clock of the window and not in real time; `docs/embedding.md` requires a fresh reading before each pointer event.
+* 2026-12-29 — 8d.time holds under the named assumption `Timely driver clock D` (one clock that does not go back, and submissions that return within D). The loop has no timeout of its own, so a copy can end up to D after its deadline. A failed copy or read by the program is silent, and an appearance record with scale 513 ends the run: both are kept as they are. Nothing of 8d was run on a real Mac by us; CI builds and tests there.
 
 ## Blocked / questions for the human
 None at bootstrap.
