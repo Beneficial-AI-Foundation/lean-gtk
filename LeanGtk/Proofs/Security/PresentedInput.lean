@@ -1,3 +1,4 @@
+import LeanGtk.Proofs.Security.HitTesting
 import LeanGtk.Spec.Security.PresentedInput
 
 /-! # Input against the last published view (Plan.md §4.6 H-1, §4.7 V-5, V-10, review/PLAN.md §6) -/
@@ -67,6 +68,47 @@ theorem presentation_incremental : Spec.presentation_incremental :=
   fun p mode delivery s cs _ prior =>
     ⟨fun raw => Runtime.Input.step_presented delivery mode p s raw cs prior,
       fun queue _ ok => Runtime.Latency.step_presented delivery mode p s queue cs ok prior⟩
+
+private theorem fresh_hit {μ : Type} {lim : Limits} {screen : Screen μ lim}
+    {s : Route.State μ lim SecureAction.State} (holds : screen.Holds s)
+    (routing : Route.Config μ lim SecureAction.State) (p : Point) :
+    (∀ r, freshHit routing s p = some r →
+      ∃ v, screen = .shown v ∧ Spec.FreshHit v routing.accept p r) ∧
+    (screen.last? = none → freshHit routing s p = none) := by
+  constructor
+  · intro r hit
+    obtain ⟨v,shown,found,owner⟩ := holds.fresh routing p hit
+    obtain ⟨path,accepted,frame,visible,nonempty,all⟩ := hit_geometry _ _ _ _ _ _ found
+    exact ⟨v,shown,path,accepted,frame,visible,nonempty,all,
+      ((hit_topmost _ _ _ _ _).1 _).mp found,owner⟩
+  · intro none
+    simp [freshHit,Route.context,holds.1,none]
+
+/-- `hit_geometry` and `hit_topmost` on the replayed tree. -/
+theorem fresh_hit_presented : Spec.fresh_hit_presented := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run o w stored
+  obtain ⟨screen,last,holds⟩ := run.window_presented stored
+  exact ⟨screen,last,fresh_hit (holds.keep (Route.State.arm_shows _ _).1)⟩
+
+/-- The same for the runtime of one window. -/
+theorem fresh_hit_presented_single : Spec.fresh_hit_presented_single := by
+  intro σ μ ε ρ lim p cfg mode model initial s out entries run
+  obtain ⟨screen,last,holds⟩ := run.presented
+  exact ⟨screen,last,fresh_hit (holds.keep (Route.State.arm_shows _ _).1)⟩
+
+/-- By `Route.native_press` on the tree of the replayed view. -/
+theorem fresh_press_presented : Spec.fresh_press_presented := by
+  intro μ lim screen s routing now p q b r holds free still down up clamped hit
+  obtain ⟨v,shown,facts⟩ := (fresh_hit holds routing q.position).1 r hit
+  refine ⟨v,shown,facts,?_⟩
+  subst shown
+  have root : s.root = some v.root := holds.1
+  have press := Route.native_press routing s now v.root p q b r root free still down up clamped
+    (by simpa only [freshHit,Route.context,root,Option.map_some,Option.bind_some] using hit)
+  rw [press]
+  split
+  · exact .inl rfl
+  · exact .inr rfl
 
 /-- A published first budget has a drawn outcome. -/
 theorem first_view_presented : Spec.first_view_presented := by

@@ -130,6 +130,68 @@ def presentation_incremental : Prop :=
           (Runtime.update mode p t (Runtime.receiveInput p t r.held.event) cs r.held.event).state
           r.output.published c ∧ (c.next screen).Holds r.state.host.route)
 
+/-- What a fresh hit means for one published view: `hit_geometry` and `hit_topmost` for its tree, and an
+owner whose lifetime is registered with it. -/
+def FreshHit {μ : Type} {lim : Limits} (v : Presented.View μ lim) (accept : Retained μ → Bool)
+    (p : Point) (r : Grab.Recipient μ lim) : Prop :=
+  let n := r.target
+  HitTarget.Route v.root n.node n.ancestors ∧ accept n.node.source ∧
+  n.node.frame.contains p ∧ n.node.visibleFrame.contains p ∧ ¬n.node.visibleFrame.IsEmpty ∧
+  (∀ a ∈ n.node :: n.ancestors,
+    a.style.hidden = false ∧ a.style.disabled = false ∧
+    a.source.props.hidden = false ∧ a.source.props.disabled = false ∧
+    a.source.props.opacity ≠ 0 ∧ (a.box.clip = true → a.frame.contains p) ∧
+    ∀ c, a.clip = some c → c.contains p) ∧
+  (n.Eligible accept p ∧ ∃ before after, HitTarget.paintOrder v.root = before ++ n :: after ∧
+    ∀ later ∈ after, ¬later.Eligible accept p) ∧
+  Lifecycle.owner? v.session n.id = some r.owner
+
+/-- PRIMARY SPEC
+H-1. In every initialized run, ordinary or restricted, a fresh hit in a stored window finds the front
+view of the last published tree of this lifetime, with the geometry of that view. So nobody can be hit
+who is only in a view that failed, or in a declaration that is not yet on the screen. Without a
+published view, and after the end, there is no hit. The statement holds for the routing state that the
+next input gets, with a staged drop as well, and for any policy which views take input. A drag that
+already holds the pointer is not a fresh hit. -/
+def fresh_hit_presented : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ o w, m.state.windows[o]? = some w →
+      ∃ screen, Windows.History.Last profile mode p cfg serialize o entries screen ∧
+        ∀ (routing : Route.Config μ lim SecureAction.State) at',
+          (∀ r, freshHit routing w.dispatchHost.route at' = some r →
+            ∃ v, screen = .shown v ∧ FreshHit v routing.accept at' r) ∧
+          (screen.last? = none → freshHit routing w.dispatchHost.route at' = none)
+
+/-- PRIMARY SPEC
+H-1. The same for one window, and so for embedding and the headless host by
+`route_last_publication_hosts`. -/
+def fresh_hit_presented_single : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) model initial (s : Runtime.State σ μ lim) out entries,
+    Runtime.History.Run p cfg mode model initial s out entries →
+      ∃ screen, Runtime.History.Last mode p entries screen ∧
+        ∀ (routing : Route.Config μ lim SecureAction.State) at',
+          (∀ r, freshHit routing s.dispatchHost.route at' = some r →
+            ∃ v, screen = .shown v ∧ FreshHit v routing.accept at' r) ∧
+          (screen.last? = none → freshHit routing s.dispatchHost.route at' = none)
+
+/-- PRIMARY SPEC
+H-1, H-8. Where a press begins while nothing holds the pointer, the target of the fresh hit gets it, in
+its registered lifetime, unless the policy of protected actions refuses this target at this place. The
+place is that of the press itself, whatever was known about the pointer before. -/
+def fresh_press_presented : Prop :=
+  ∀ {μ : Type} {lim : Limits} (screen : Screen μ lim)
+    (s : Route.State μ lim SecureAction.State) (routing : Route.Config μ lim SecureAction.State)
+    (now : Instant) (p q : PointerEvent) (b : UInt8) r,
+    screen.Holds s → s.grab = none → s.transfer = none → p.action = .down b → b ∉ s.stream.held →
+    RawEvent.clamp lim (.pointer p) = .pointer q → freshHit routing s q.position = some r →
+    ∃ v, screen = .shown v ∧ FreshHit v routing.accept q.position r ∧
+      (Grab.token (Route.native routing s now (.pointer p)).state.grab = some ⟨r.owner,b⟩ ∨
+       Grab.token (Route.native routing s now (.pointer p)).state.grab = none)
+
 /-- SECONDARY SPEC
 V-5. The replay does show views. Every program has an initialized run of one budget. If this budget
 reports a published view, then a view is on the replayed screen, the router has its tree, and every

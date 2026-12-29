@@ -82,6 +82,37 @@ def Screen.Holds (a : Screen μ lim) (r : Route.State μ lim α) : Prop :=
 theorem Screen.Holds.keep {a : Screen μ lim} {r s : Route.State μ lim α} (h : a.Holds s)
     (same : Route.Shows r s) : a.Holds r := ⟨same.1.trans h.1,same.2.trans h.2⟩
 
+/-- What a fresh hit at a place resolves to: the front view that takes input there, with its lifetime.
+Without a presented tree there is none. -/
+def freshHit (cfg : Route.Config μ lim α) (r : Route.State μ lim α) (p : Point) :
+    Option (Grab.Recipient μ lim) := (Route.context cfg r).bind (Grab.pick · p)
+
+/-- A fresh hit reads the last published view and nothing else: the hit test runs on its tree, and the
+owner is registered in its session. -/
+theorem Screen.Holds.fresh {a : Screen μ lim} {r : Route.State μ lim α} (h : a.Holds r)
+    (cfg : Route.Config μ lim α) (p : Point) {t : Grab.Recipient μ lim}
+    (hit : freshHit cfg r p = some t) :
+    ∃ v, a = .shown v ∧ hitTest v.root p cfg.accept = some t.target ∧
+      Lifecycle.owner? v.session t.target.id = some t.owner := by
+  obtain ⟨root,session⟩ := h
+  simp only [freshHit,Route.context,root,session] at hit
+  cases a with
+  | blank | ended _ => simp [Screen.last?] at hit
+  | shown v =>
+    simp only [Screen.last?,Option.map_some,Option.bind_some,Grab.pick,Option.bind_eq_bind,
+      Option.bind_eq_some_iff] at hit
+    obtain ⟨n,found,_,_,o,owner,eq⟩ := hit
+    cases eq
+    refine ⟨v,rfl,found,owner.trans (congrArg some ?_)⟩
+    have same : o.id = n.id := by
+      unfold Lifecycle.owner? at owner
+      split at owner
+      · cases owner; rfl
+      · contradiction
+    cases o
+    cases same
+    rfl
+
 /-- Fold what was observed at each entry, from the oldest on. `Did` relates an entry to its
 observation and `next` applies it. -/
 inductive Replay {ε κ β : Type} (Did : ε → κ → Prop) (next : κ → β → β) (start : β) :
@@ -665,7 +696,9 @@ theorem publication_presented (profile : Option Restricted.Profile) (mode : Runt
           | true =>
             have kept := publication_retained profile mode p t out o (by simp [ledger?,stored]) live
             rw [show ledger? (publication profile mode p t out).1 o = none by
-              unfold ledger?; rw [show (publication profile mode p t out).1.state.windows[o]? = _ from gone]; rfl] at kept
+              unfold ledger?
+              rw [show (publication profile mode p t out).1.state.windows[o]? = _ from gone]
+              rfl] at kept
             contradiction
         · rw [show n.state.roster = _ from roster,(decide_owners p t).generation]
           exact Nat.le_succ_of_le (born o w stored)
@@ -777,7 +810,8 @@ theorem proceed_presented (profile : Option Restricted.Profile) (mode : Runtime.
       rw [show ledger? b.1 q = _ from ran.ledgers q,
         show ledger? part.1 q = _ from (stage_ledgers profile mode p m).2 q,miss]
       rfl
-    obtain ⟨c,did,holds⟩ := publication_presented profile mode p b.1 b.2 still o command (by simpa using work)
+    obtain ⟨c,did,holds⟩ := publication_presented profile mode p b.1 b.2 still o command
+      (by simpa using work)
     exact ⟨c,.turned did,transfer state holds⟩
 
 /-- A change outside a budget keeps every presentation: a completed clipboard transfer, a drop, the

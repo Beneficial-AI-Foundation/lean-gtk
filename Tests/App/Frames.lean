@@ -224,6 +224,16 @@ private def ends (cfg : Board) (event : WindowEvent) (closing : Bool) : Bool := 
   return (shown s).isSome && finds s inside && (shown next).isNone == closing &&
     finds next inside == !closing
 
+/-- A real click after a resize to half the width, beside the new width. It reaches the old target as long
+as the old view is on the screen, that is if the new one could not be made. This catches a router that
+tests a press against the stored geometry or against a view that failed. -/
+private def clicks (cfg : Board) (n : Nat) (failing : Bool) (at' : Point) (reached : Bool) : Bool :=
+  let (_,s,published) := alone cfg n (.native (.window (.resized ⟨40,30⟩)))
+  let click (s : Runtime.State Nat Nat shallow) (a : PointerAction) :=
+    (Runtime.step (board false) s (.native (.pointer {action := a,position := at'}))).1
+  let after := [PointerAction.down 1,.up 1].foldl click s
+  published == !failing && after.model == if reached then 20 else n
+
 private def presented (cfg : Board) (two : Scale) : List (String × Bool) := [
   ("a refused declaration keeps the presented tree",keepsFailed cfg 60 30),
   ("a failed first view presents nothing",blankFirst cfg 60 true),
@@ -232,6 +242,9 @@ private def presented (cfg : Board) (two : Scale) : List (String × Bool) := [
   ("a good resize replaces it",keepsGeometry cfg 30 false),
   ("a view that cannot be drawn keeps the tree",keepsOversized cfg (shallow.side+1) true),
   ("the same event with a good surface replaces it",keepsOversized cfg 100 false),
+  ("a click reaches the view on the screen",clicks cfg 60 true ⟨60,25⟩ true),
+  ("a click misses a view that was replaced",clicks cfg 30 false ⟨60,25⟩ false),
+  ("a click reaches the new view",clicks cfg 30 false inside true),
   ("full screen presents the content below the bar",belowBar cfg true),
   ("a window has no bar",belowBar cfg false),
   ("a failed scale is rolled back",scaleBack cfg 60 true two),
