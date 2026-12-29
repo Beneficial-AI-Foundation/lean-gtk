@@ -850,6 +850,81 @@ theorem initialized {profile : Option Windows.Restricted.Profile} {p : Program �
     contradiction
   exact ⟨h,fun run => turns_consistent h run⟩
 
+/-- Consequences of discovery at one live driver state. Serial numbers
+are absolute FIFO positions. Claims from other clients of the same FIFO
+cannot identify a monitor ticket, even after invalidation. -/
+structure MonitorQueue (s : Multi.State σ μ ε ρ lim) (old : MultiSession.State lim)
+    (log : List Client.DiscoveryRecord) : Prop where
+  reachable : PacketReachable old
+  startup : old.StartupConsistent old.client.choice.screen.root log
+  ticket : ∀ n,
+    (∃ stale, old.monitorTicket? n = some stale) ↔
+      ∃ p, Client.Outstanding old.client.seq n p ∧ p.reply = some (.randr .monitors)
+  separate : ∀ n stale, old.monitorTicket? n = some stale →
+    ¬ old.client.peers.Claims n ∧ ¬ old.client.xdnd.Claims n ∧
+    (∀ watch, old.client.settings = some watch → ¬ watch.Claims n) ∧
+    ¬ old.selections.Claims n ∧ ¬ old.drops.Claims n
+  poll : ∀ w, old.poll = .ok (some w) →
+    w.state.StartupConsistent old.client.choice.screen.root (log ++ old.discoveryWrites w) ∧
+    (w.retry = true ↔ Sequence.needsBarrier old.client.seq lim) ∧
+    (w.retry = true → old.BarrierKept w)
+  rejected : Rejected old s.incoming → ReadError s ∧ ∀ t stopped, ¬ Read s t stopped
+  failure : ∀ (d : Sequence.Delivery) stale next err,
+    old.monitorTicket? d.state.acknowledged = some stale →
+    old.client.seq.read lim s.incoming = .ok (d,next) → d.response = .error err →
+    ReadError s ∧ ∀ t stopped, Deferred s t stopped →
+      stopped = false ∧ t.session = s.session ∧ t.incoming = s.incoming ∧ t.halted = s.halted
+  read : ∀ t stopped, Read s t stopped →
+    ReadOutcome s t stopped old old.client.choice.screen.root log
+  reply : ∀ p next n t stopped, Packet.read lim s.incoming = .ok (p,next) → p.kind = .reply →
+    pending old.client.seq = some (n,.randr .monitors) → Read s t stopped →
+    stopped = false ∧ t.halted = false ∧
+    ∃ d wire data stale, Received lim old.client.seq s.incoming next .monitors n d ∧
+      d.response = .reply ⟨n.toUInt16,.randr (.monitors data)⟩ ∧
+      old.monitorTicket? n = some stale ∧ MonitorOutcome old wire n data ∧
+      Stored s t wire next ∧ PacketReachable wire ∧
+      wire.StartupConsistent old.client.choice.screen.root log
+  refresh : ∀ wire n k events next answer t stopped,
+    s.receivePointed old s.incoming = .ok (.ready wire (.monitor n k) events next,answer) →
+    Read s t stopped → stopped = false ∧ t.halted = false ∧
+      Client.MonitorEvent old.client s.incoming next n k ∧ events = [] ∧ answer = none ∧
+      old.RefreshEffect wire ∧ Stored s t wire next ∧ PacketReachable wire ∧
+      wire.StartupConsistent old.client.choice.screen.root log
+
+/-- No history premise is required of the caller. Halting can retain
+a closed record, which the scheduler never uses for another read. -/
+def Monitored (s : Multi.State σ μ ε ρ lim) : Prop :=
+  s.halted = false → ∀ wire, s.session = some wire → ∃ log, MonitorQueue s wire log
+
+theorem Consistent.monitored (h : Consistent s) : Monitored s := by
+  intro live old present
+  obtain ⟨path,log,good⟩ := h live old present
+  refine ⟨log,path,good,?_,fun _ _ => path.monitor_separate good.1,?_,rejected_read present,?_,
+    fun _ _ => read_outcome path present good,
+    fun _ _ _ _ _ => monitor_link h.active live present good,
+    fun _ _ _ _ _ _ _ _ => refresh_link h.active live present good⟩
+  · intro n
+    constructor
+    · rintro ⟨_,hit⟩
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,out⟩ := good.1.ticket hit
+      exact ⟨_,out,rfl⟩
+    rintro ⟨_,out,kind⟩
+    exact good.1.pending out kind
+  · intro w ok
+    obtain ⟨retry,kept,_⟩ := MultiSession.State.poll_pressure ok
+    exact ⟨good.poll ok,retry,kept⟩
+  intro d stale next err waiting got failed
+  have bad := monitor_error h.active live present good waiting got failed
+  refine ⟨bad,?_⟩
+  intro t stopped step
+  cases step with
+  | packet _ call _ => exact False.elim (bad.no_commit _ call)
+  | wait | pump => exact ⟨rfl,rfl,rfl,rfl⟩
+  | filter _ _ path =>
+    obtain ⟨_,_,_,_,_,update⟩ := path
+    repeat' split at update
+    all_goals cases update; exact ⟨rfl,rfl,rfl,rfl⟩
+
 end Link
 
 end LeanGtk.X11.RandR
