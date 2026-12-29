@@ -279,6 +279,16 @@ private def direct (fonts : Fonts) : Option Unit := do
   guard (edit.processed == [(editor,"ok")] && replay.processed.isEmpty &&
     after.machine.state.model == "ok")
 
+-- A serialized host must release the current slot through its completion
+-- operation. An old ticket can remain on the route after cancellation.
+private def noDirect {cfg : Profile} (s : Run cfg) (ticket : Nat) : Bool := Id.run do
+  let input : Windows.Input String Unit := .pasted editor ticket "late"
+  let .error why := step app s input | return false
+  let .error other := stepMachine cfg app s.machine input .ordinary | return false
+  let .error legacy := Windows.step app s.machine input | return false
+  return why == .invalidArgument "serialized paste requires slot completion" &&
+    other == why && legacy == why
+
 private def paste (fonts : Fonts) (grants : List Capability) : Option Unit := do
   let cfg ← (profile ⟨infrastructure ++ grants⟩).toOption
   let s ← selected fonts cfg
@@ -287,7 +297,7 @@ private def paste (fonts : Fonts) (grants : List Capability) : Option Unit := do
   let (o,r) ← t.machine.clipboard
   guard (o == editor && r.request.ticket? == some ticket && out.records.isEmpty &&
     out.processed.isEmpty && !(t.completePaste owner (some "wrong")).isOk &&
-    !(t.completeClipboard owner (some "wrong")).isOk)
+    !(t.completeClipboard owner (some "wrong")).isOk && noDirect t ticket)
   -- Independent continuations from the same occupied slot. Cancellation
   -- and callback misuse may release the slot but must never deliver text.
   for cleaned in [t.completePaste editor none,t.completeClipboard editor (some "forged")] do
@@ -295,7 +305,16 @@ private def paste (fonts : Fonts) (grants : List Capability) : Option Unit := do
     let (after,idle) := resume app free
     guard (free.machine.clipboard.isNone && free.machine.todo.isEmpty &&
       !(free.completePaste editor (some "late")).isOk && idle.processed.isEmpty &&
+      noDirect free ticket && noDirect after ticket &&
       idle.records.isEmpty && after.machine.state.model == "one")
+    let (newer,_) ← (step app after (press (.character 'v') true)).toOption
+    let (who,next) ← newer.machine.clipboard
+    let current ← next.request.ticket?
+    guard (who == editor && current != ticket && noDirect newer ticket && noDirect newer current)
+    let queued ← (newer.completePaste editor (some "fresh")).toOption
+    let (changed,report) := resume app queued
+    guard (changed.machine.clipboard.isNone && changed.machine.state.model == "fresh" &&
+      report.processed == [(editor,"fresh")])
   let ready ← (t.completePaste editor (some "ok")).toOption
   let [(who,.pasted returned "ok")] := ready.machine.todo | none
   let (done,report) := resume app ready
@@ -303,7 +322,7 @@ private def paste (fonts : Fonts) (grants : List Capability) : Option Unit := do
     done.machine.state.model == "ok" && report.processed == [(editor,"ok")] &&
     report.frames.any (fun f => f.owner == editor && !f.present.isEmpty) &&
     report.errors.isEmpty && report.records.isEmpty && done.machine.todo.isEmpty &&
-    !(done.completePaste editor (some "twice")).isOk)
+    !(done.completePaste editor (some "twice")).isOk && noDirect done ticket)
 
 -- Refusing Ctrl+X must not silently turn it into a delete. Repeat keeps the
 -- selection, issues no new activation and does not replay the refusal.
