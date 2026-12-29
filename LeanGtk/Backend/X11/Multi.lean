@@ -2,6 +2,7 @@ import LeanGtk.App.Arrivals
 import LeanGtk.App.Capabilities
 import LeanGtk.App.History
 import LeanGtk.App.ScopedHistory
+import LeanGtk.App.Tidy
 import LeanGtk.App.Windows
 import LeanGtk.App.Fast.Latency
 import LeanGtk.Backend.X11.Backend
@@ -10544,6 +10545,364 @@ theorem run_within {outs : List (Windows.Output μ ε)} (opened : Opened s) (run
   | step _ ok ih => exact step_within ih ok
 
 end Kept
+
+/-! ## What a connection keeps for its windows (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+namespace Neat
+
+variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
+
+/-- The window machine of a connection keeps its bounds, also after the end. -/
+def Whole (s : State σ μ ε ρ lim) : Prop := ∀ m, s.runtime = some m → m.Tidy
+
+/-- The functions that the start of the application chose keep the bounds. -/
+def Entries (s : State σ μ ε ρ lim) : Prop :=
+  (∀ settings m out, s.bindings.2.2.1 settings = .ok (m,out) → m.Tidy) ∧
+  (∀ m : Windows.Machine σ μ ε ρ lim, m.Tidy → (s.bindings.2.2.2 m).1.Tidy) ∧
+  (∀ (m : Windows.Machine σ μ ε ρ lim) i t out, m.Tidy → s.bindings.1 m i = .ok (t,out) → t.Tidy)
+
+private theorem stopped (h : Whole s) (lost : Bool) : Whole (s.stop lost) := by
+  intro m hm
+  simp only [State.stop,Option.map_eq_some_iff] at hm
+  obtain ⟨_,held,rfl⟩ := hm
+  exact (h _ held).freed
+
+private theorem enqueued {xs : List (Queued μ ρ)} (h : Whole s) (ok : s.enqueue xs = .ok t) : Whole t := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem refreshed {old : State σ μ ε ρ lim} (h : Whole s) (ok : s.refresh old = .ok t) : Whole t := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; exact h
+  · exact enqueued h ok
+
+/-- Input from outside. -/
+theorem admitted {i : Input μ ρ} (h : Whole s) (ok : Admitted s i t) : Whole t := by
+  unfold Admitted State.accept at ok
+  cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | (cases ok; exact stopped h _)
+    | (refine enqueued ?_ ok; exact h)
+    | (refine refreshed ?_ ok; exact h)
+
+private theorem relink (h : Whole s) : Whole s.relink := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact h
+
+private theorem heard (n : Option Vsync.Notice) (h : Whole s) : Whole (s.hear n) := by
+  cases n
+  · exact h
+  · exact relink h
+
+private theorem need {n : Nat} (h : Whole s) (ok : s.need n = .ok t) : Whole t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem read (h : Whole s) (ok : s.read = .ok t) : Whole t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact need h ok
+    · rename_i wire msg events rest answer _
+      have kept : Whole (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
+        heard answer h
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact stopped kept _)
+        | exact enqueued kept ok
+        | (rename_i e _; cases ok; exact enqueued kept e)
+        | (rename_i e _ _; exact enqueued (enqueued kept e) ok)
+        | (rename_i e _ _; exact refreshed (enqueued kept e) ok)
+  · repeat' split at ok
+    all_goals first | contradiction | exact need h ok | (cases ok; exact h)
+
+private theorem stage {wire : MultiSession.State lim} (h : Whole s) (ok : s.stage wire = .ok t) : Whole t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem filter (h : Whole s) (ok : s.filter = .ok t) : Whole t := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem finish (h : Whole s) (ok : s.finish = .ok t) : Whole t := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem drop (h : Whole s) (ok : s.dropDrive = .ok t) : Whole t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i rt rtEq
+  repeat' split at ok
+  all_goals try first | contradiction | (cases ok; exact h)
+  rename_i got
+  cases ok
+  intro m hm
+  cases hm
+  exact (h rt rtEq).dropped got
+
+private theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε} (h : rt.Tidy)
+    (ok : s.commit rt out = .ok t) : Whole t := by
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+    intro m hm
+    cases hm
+    exact h.freed
+  split at ok
+  · cases ok
+    intro m hm
+    cases hm
+    exact h
+  split at ok <;> try contradiction
+  rename_i armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  intro m hm
+  have same : some rt = some m := (arm_runtime armed).1.symm.trans hm
+  cases same
+  exact h
+
+private theorem deliver {rt : Windows.Machine σ μ ε ρ lim} {e : Windows.Input μ ρ} {out : Windows.Output μ ε}
+    (entry : Entries s) (h : rt.Tidy) (ok : s.deliver rt e = .ok (t,out)) : Whole t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i call
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit (entry.2.2 rt e _ _ h call) committed
+
+private theorem timed (s : State σ μ ε ρ lim) {rt : Windows.Machine σ μ ε ρ lim} (h : rt.Tidy) (time : Instant) :
+    (s.timed rt time).2.Tidy := by
+  unfold State.timed
+  dsimp only
+  split
+  · exact h
+  · exact h.driven _
+
+private theorem observe (s : State σ μ ε ρ lim) {rt : Windows.Machine σ μ ε ρ lim} (h : rt.Tidy)
+    (e : Windows.Input μ ρ) : (s.observe rt e).2.Tidy := by
+  cases e <;> first | exact h | exact timed _ h _
+
+private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε} (entry : Entries s)
+    (h : Whole s) (own : rt.Tidy) (ok : s.ordinary rt = .ok (t,out)) : Whole t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok; exact h
+  · refine deliver ?_ (observe _ ?_ _) ok
+    · unfold Entries
+      rw [(observe_still ..).2.2]
+      exact entry
+    · refine Windows.Machine.Tidy.restrained ?_ _ _
+      unfold Taken.start
+      repeat' split
+      all_goals first | exact own | exact own.interrupted _
+
+private theorem run {out : Windows.Output μ ε} (entry : Entries s) (h : Whole s) (ok : s.run = .ok (t,out)) :
+    Whole t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  have own := h rt runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i committed
+    cases ok
+    exact commit (entry.2.1 rt own) committed
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    refine deliver ?_ (timed s own _) ok
+    have same : Entries (s.timed rt (s.now-s.epoch)).1 := by
+      unfold Entries
+      rw [(timed_still ..).2.2]
+      exact entry
+    exact same
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | exact ordinary entry h own ok
+    | (refine deliver ?_ own ok; exact entry)
+
+private theorem finished {rt next : Windows.Machine σ μ ε ρ lim} {o : Owner} {r : Commands.Receipt μ ε}
+    {result : Result (SelectionWire.Value lim)} {err : Option Error} (h : rt.Tidy)
+    (ok : finishSelection rt o r result = .ok (next,err)) : next.Tidy := by
+  simp only [finishSelection,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> split at ok <;> try contradiction
+  · rename_i e
+    cases ok
+    exact h.pasted e
+  · rename_i e
+    cases ok
+    exact h.answered e
+
+private theorem clipboard {out : Windows.Output μ ε} (entry : Entries s) (h : Whole s)
+    (ok : s.clipboard = .ok (t,out)) : Whole t := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  have own := h rt runtime
+  repeat' first
+    | contradiction
+    | (cases ok; exact h)
+    | (rename_i done _ _ c; have k := commit (entry.2.1 _ (finished own done)) c; cases ok; exact k)
+    | split at ok
+
+private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {failed : Option Error} {out : Windows.Output μ ε} (entry : Entries s) (h : rt.Tidy)
+    (ok : s.settle wire rt o failed = .ok (t,out)) : Whole t := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  exact commit (entry.2.1 _ h) c
+
+open Windows.Restricted.Scoped in
+private theorem grant {out : Windows.Output μ ε} (entry : Entries s) (h : Whole s) (ok : s.grant = .ok (t,out)) :
+    Whole t := by
+  cases State.grant_ok ok with
+  | submit _ _ runtime _ got _ prepared passed _ =>
+    have first := Session.prepare_tidy (Session.unpack_tidy got (h _ runtime)) (s.now-s.epoch)
+    rw [prepared] at first
+    intro m hm
+    cases hm
+    exact Session.pack_tidy (Session.handoff_tidy passed first)
+  | stall _ _ runtime _ got _ prepared passed =>
+    have first := Session.prepare_tidy (Session.unpack_tidy got (h _ runtime)) (s.now-s.epoch)
+    rw [prepared] at first
+    intro m hm
+    cases hm
+    exact Session.pack_tidy (Session.handoff_tidy passed first)
+  | refuse _ _ runtime _ got _ prepared done =>
+    have first := Session.prepare_tidy (Session.unpack_tidy got (h _ runtime)) (s.now-s.epoch)
+    rw [prepared] at first
+    exact settled entry (Session.pack_tidy first) done
+  | lapse _ _ runtime _ got _ prepared passed done =>
+    have first := Session.prepare_tidy (Session.unpack_tidy got (h _ runtime)) (s.now-s.epoch)
+    rw [prepared] at first
+    exact settled entry (Session.pack_tidy (Session.handoff_tidy passed first)) done
+  | reject _ _ runtime _ got _ prepared passed _ done =>
+    have first := Session.prepare_tidy (Session.unpack_tidy got (h _ runtime)) (s.now-s.epoch)
+    rw [prepared] at first
+    exact settled entry (Session.pack_tidy (Session.retire_tidy (Session.handoff_tidy passed first) _)) done
+  | reply _ _ runtime _ got _ _ _ _ _ _ ended _ _ done =>
+    exact settled entry (Session.pack_tidy (Session.complete_tidy ended (Session.unpack_tidy got (h _ runtime)))) done
+
+/-- One iteration of the loop. -/
+theorem iteration_whole {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (entry : Entries b.1) (h : Whole b.1) (ok : iteration b = .ok r) : Whole r.value.1 := by
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact h)
+      | (rename_i e; have k := filter h e; cases ok; exact k)
+      | (rename_i e; have k := drop h e; cases ok; exact k)
+      | (rename_i e; have k := finish h e; cases ok; exact k)
+      | (rename_i e; have k := stage h e; cases ok; exact k)
+      | (rename_i e; have k := run entry h e; cases ok; exact k)
+      | (rename_i e; have k := clipboard entry h e; cases ok; exact k)
+      | (rename_i e; have k := grant entry h e; cases ok; exact k)
+      | (rename_i call _ _ c; have k := commit (entry.1 _ _ _ call) c; cases ok; exact k)
+      | (rename_i e; have k := read h e; cases ok; exact k)
+      | (rename_i e _; have k := read h e; cases ok; exact k)
+
+/-- One step of a connection. -/
+theorem step_whole {i : Input μ ρ} {out : Output μ ε} (entry : Entries s) (h : Whole s)
+    (ok : step s i = .ok (t,out)) : Whole t := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have first : Entries a := by
+    unfold Entries
+    rw [admitted_bindings got]
+    exact entry
+  have k := (loop_keeps (fun b : Batch σ μ ε ρ lim => Entries b.1 ∧ Whole b.1) (fun _ => iteration)
+    (fun _ b r inv call => ⟨by unfold Entries; rw [iteration_bindings call]; exact inv.1,
+      iteration_whole inv.1 inv.2 call⟩) _ _ _ ⟨first,admitted h got⟩ loop).2
+  simp only [completeBatch,pure,Except.pure] at done
+  repeat' split at done
+  all_goals
+    cases done
+    exact relink k
+
+private theorem start_entries {p : Program σ μ ε ρ} {cfg name data mode now} {out : Output μ ε}
+    (ok : start p cfg name data mode now = .ok (s,out)) : Entries s := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       exact ⟨fun _ _ _ call => Windows.History.launch_tidy (profile := none) call,
+         fun _ h => Windows.History.proceed_tidy none p mode h,
+         fun _ _ _ _ h call => Windows.History.advance_tidy (profile := none) call h⟩)
+
+/-- Every start chooses such functions: without a profile, with one, and with a grant for each read. -/
+theorem _root_.LeanGtk.X11.Multi.Kept.Opened.entries (h : Kept.Opened s) : Entries s := by
+  induction h with
+  | ordinary ok => exact start_entries ok
+  | inputMethod ok =>
+    simp only [startWithInputMethod,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    rename_i launched
+    have k := start_entries launched
+    cases ok
+    exact k
+  | @profile profile access p cfg name data mode now s out ok =>
+    unfold startProfile at ok
+    split at ok
+    · simp only [startScoped,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      cases ok
+      exact ⟨fun _ _ _ call => Windows.Restricted.Scoped.startMachine_tidy call,
+        fun m h => Windows.Restricted.Scoped.resumeMachine_tidy profile p m mode h,
+        fun _ _ _ _ h call => Windows.Restricted.Scoped.stepMachine_tidy call h⟩
+    · simp only [startRestricted,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      cases ok
+      exact ⟨fun _ _ _ call => Windows.History.launch_tidy (profile := some profile) call,
+        fun _ h => Windows.History.proceed_tidy (some profile) p mode h,
+        fun _ _ _ _ h call => Windows.History.advance_tidy (profile := some profile) call h⟩
+  | switches _ _ _ _ ih => exact ih
+
+/-- Every run of successful steps, from every start. -/
+theorem run_whole {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s) (run : Turns s outs t) :
+    Whole t := by
+  have both : Entries t ∧ Whole t := by
+    induction run with
+    | refl => exact ⟨opened.entries,fun m hm => by rw [opened.empty] at hm; contradiction⟩
+    | step _ ok ih =>
+      exact ⟨by unfold Entries; rw [step_bindings ok]; exact ih.1,step_whole ih.1 ih.2 ok⟩
+  exact both.2
+
+end Neat
 
 /-! ## Changes of the windows that wait for the display (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
 

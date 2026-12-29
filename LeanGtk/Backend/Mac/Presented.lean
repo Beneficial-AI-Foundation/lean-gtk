@@ -141,7 +141,7 @@ private theorem Prepared.changes {restarted : Bool} {prior : Runtime.State σ μ
     (idle : s.continuation = none → kept s = none) :
     Runtime.Native.Between restarted s.runtime prior ∧
     Runtime.Native.Stages s.runtime prior (held s) (mid.map (·.1.scale)) := by
-  obtain ⟨_,⟨ledger,route⟩,clock,host,closed,paste,geometry⟩ := h
+  obtain ⟨_,⟨ledger,route⟩,clock,host,closed,paste,stored,geometry⟩ := h
   constructor
   · have routed : ∃ gate, gate = (if restarted then {} else s.runtime.host.route.gate) ∧
         prior.host.route = {s.runtime.host.route with activation := ledger,gate} := by
@@ -151,8 +151,10 @@ private theorem Prepared.changes {restarted : Bool} {prior : Runtime.State σ μ
     have host : prior.cfg.host = s.runtime.cfg.host := by cases restarted <;> exact host
     have closed : prior.closed = s.runtime.closed := by cases restarted <;> exact closed
     have paste : prior.paste = s.runtime.paste := by cases restarted <;> exact paste
+    have stored : s.runtime.Stored → prior.Stored := by
+      cases restarted <;> exact fun h => stored {h with}
     exact ⟨by rw [eq]; exact ⟨rfl,rfl⟩,by rw [eq]; exact is,by rw [eq],by rw [eq],by rw [eq],clock,fun _ => sync,
-      by rw [host],by rw [host],closed,paste⟩
+      by rw [host],by rw [host],closed,paste,stored⟩
   · rcases geometry with ⟨same,rfl⟩ | ⟨none_,rfl,new⟩
     · have eq : (kept (s.marked restarted)).map (·.1.scale) = held s := by cases restarted <;> rfl
       rw [eq]

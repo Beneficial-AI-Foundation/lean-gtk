@@ -513,12 +513,12 @@ a judgement from reading the code, not a proof. The statements called `display_â
 
 | Row | What is missing | Total |
 |---|---|---|
-| Shortcuts and commands of `Route.Config`, given with the configuration | They are given once at the start and never grow. No limit | **No.** Exclude them, or move them to `Sub.commands` |
+| Shortcuts and commands of `Route.Config`, given with the configuration | A limit. They are given once at the start, and no input changes them (`settings_never_change`). A typed limit is not simple: Win32, AppKit and the embedded session start without a common step that can fail, and most of the configuration are functions, which have no size. With a menu of AppKit the table is that of the menu, at most `nodes` rows (`Mac/Menu`) | **No.** Exclude them, like the model. Shortcuts from subscriptions count as subscriptions |
 | Model, messages, effects, replies, captured values, `Memory`, shells, interned data | Size cannot be measured | **No.** Name them as excluded |
 | Trees and fronts of old windows beside new ones | The number of windows is stated (`window_roster_bounded`), and so is what each keeps (`stored_frames_bounded`) | Yes, by at most 2 Â· `children` windows |
-| Command in the clipboard slot, waiting pastes | Counts are bounded. No statement for the bytes of the slot. The scoped start is not covered by `field_pastes_bounded` | Yes, one command and `clipboard` bytes more |
+| Command in the clipboard slot, waiting pastes | Nothing. `windows_kept_bounded`, for every start | Yes, one command with `clipboard` bytes, and `children` + 1 pastes without a text |
 | Tasks after `cancel` | A thread may run on without a handle | **No.** Exclude it, or count such threads in the driver |
-| Tile scheduler and tile cache | Limits in the structures, no statement over several canvases | Yes, if the number of canvases is at most `nodes` |
+| Tile scheduler and tile cache | A driver keeps neither. No driver imports `App/Tasks`, and `App/Fast/Scroll` uses only functions of `Fast/Tiles`. A program that keeps one keeps it in its model. The structure bounds each one: slots times the largest tile (`tile_cache_bounds`) | **No.** Exclude them with the model |
 | `Windows.Output`, `Embed.Batch` | Receipts are bounded. Events, errors, processed messages and frames of one turn have no common statement | Yes for frames. Errors and events of one turn come from one input and are dropped with the output |
 | Transcripts of `Headless.Multi.answer`, `fullScreen` and `replay` | They grow with the script | **No.** Only tests keep them. Exclude them |
 | X11: reader, stages, requests, output, partial writes, shared memory | Counts and bytes on the wire are stated in `DisplayBounds` | Yes |
@@ -531,7 +531,7 @@ a judgement from reading the code, not a proof. The statements called `display_â
 | Win32, AppKit | Commands, activations and messages are stated. The queue of the host and what the system keeps are not | **No** for native memory. Inspection only |
 | Startup, files, sockets, mappings | Limits for each call | **No** for buffers of the system |
 | Audio, Pulse, device audio | Queues are stated, copies during conversion are not | Yes, except for the ring of the device |
-| Trees, reuse, layout, caches, animation, presented front, layers | Limits for nodes, depth, children and cache entries. What a window keeps between frames is stated (`stored_frames_bounded`, `transitions_bounded`), except the tracks of `animation.scroll` | Partly. The caches and the scroll tracks need a statement first |
+| Trees, reuse, layout, caches, animation, presented front, layers | Limits for nodes, depth, children and cache entries. What a window keeps between frames is stated (`stored_frames_bounded`, `windows_kept_bounded`, `native_window_kept_bounded`, `transitions_bounded`), with the scroll tracks and the drawn layers. The caches of layout and reuse (`Layout/Fast/{Cache,Session}`, `Tree/Fast/{Update,Reconcile,LayoutSession,Reflow}`, `App/Fast/Update`) are in no driver | Yes for what a window keeps. Exclude the other caches: only a program or a test can hold one |
 | Editor, paragraph, fonts, text caches | Limits for each text or entry, no statement for kept sources and results | Partly. A slice keeps its whole source, so each must be charged for that |
 
 ## Recursion outside the checked trees (7c.rec)
@@ -586,7 +586,10 @@ clip, which is 4 levels more than the content alone in the test. If the composit
 is dropped and the window keeps its last drawing until the next frame, and a full screen window refuses the view.
 The suite `tree.depth` tests both at one level less than the limit, at the limit and at one more.
 
-**Not covered:** the tracks of `animation.scroll`. No statement bounds how many of them a window keeps.
+The tracks of scroll views in motion are at most N, one for each view (`State.Stored`, and `scroll_tracks_kept` says
+that no accepted view loses one). The drawn layers of the front are at most N with 4SÂ² bytes together, where S is
+`side`. The sets of windows of every X11 start are in `windows_kept_bounded`, and the one window of Wayland, Win32 and
+AppKit is in `native_window_kept_bounded`.
 
 ### Loops of the rasterizer (7c.rec.raster)
 

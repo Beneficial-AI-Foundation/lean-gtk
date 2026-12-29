@@ -421,10 +421,12 @@ structure State.Bounded (s : State) (lim : Limits) : Prop where
   controls : s.controls.targets.length ≤ lim.nodes
   /-- The controls that move. -/
   live : s.controls.live.length ≤ lim.nodes
+  /-- The views that scroll by themselves. -/
+  scroll : s.scroll.tracks.length ≤ lim.nodes
 
 /-- Nothing moves. -/
 theorem State.Bounded.empty (lim : Limits) : State.Bounded {} lim :=
-  ⟨fun _ none => (nomatch none),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩
+  ⟨fun _ none => (nomatch none),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩
 
 private theorem nodes_size (t : LaidOut μ lim) : (Focus.nodes t).length = Nested.nodes t := by
   rw [Focus.nodes,A11y.nodes_eq]

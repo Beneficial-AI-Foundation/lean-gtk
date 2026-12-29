@@ -514,6 +514,9 @@ private def issueOne (serialize : Bool) (f : Flow σ μ ε lim) (o : Owner) (c :
   match s.windows[o]?.filter (fun _ => s.roster.live o) with
   | some w =>
     if serialize && f.clipboard.isSome && Clipboard.command c then none else
+    if serialize && Clipboard.command c && lim.clipboard < Commands.bytes c then
+      let refusal := Error.limitExceeded .clipboard (Commands.bytes c) lim.clipboard
+      some {f with out := {f.out with records := f.out.records.push (o,⟨c,.denied refusal⟩)}} else
     let r := commandWork s w c
     if !r.issued.retry.isEmpty then none else
     let (clipboard,out) := r.issued.records.foldl (place serialize o) (f.clipboard,f.out)
@@ -1330,6 +1333,10 @@ A retained departure window is still stored but no longer eligible. -/
 def State.liveRoute (s : State σ μ lim) (o : Owner) : Option (Route.State μ lim SecureAction.State) :=
   if s.roster.live o then (s.windows[o]?).map (·.host.route) else none
 
+/-- The text of the command in the transfer slot is within the limit for a clipboard. -/
+def SlotFits (lim : Limits) (slot : Option (Owner × Commands.Receipt μ ε)) : Prop :=
+  ∀ x, slot = some x → Commands.bytes x.2.command ≤ lim.clipboard
+
 private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Commands.Receipt μ ε)) : Prop where
   records : ∃ rs, g.out.records.toList = f.out.records.toList ++ rs ∧
     Delivered f.clipboard issued rs g.clipboard
@@ -1353,6 +1360,7 @@ private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Command
   refused : f.out.refused.toList.Sublist f.out.errors.toList →
     g.out.refused.toList.Sublist g.out.errors.toList
   hosts : ∀ o : Owner, (g.state.windows[o]?).map (·.cfg.host) = (f.state.windows[o]?).map (·.cfg.host)
+  slot : SlotFits lim f.clipboard → SlotFits lim g.clipboard
 
 -- Recover the original routing statement by forgetting the live-owner check.
 private theorem Ran.authentic {f g : Flow σ μ ε lim} {issued : List (Owner × Commands.Receipt μ ε)}
@@ -1384,6 +1392,7 @@ private theorem Ran.refl (f : Flow σ μ ε lim) : Ran f f [] where
   rest := rfl
   refused h := h
   hosts _ := rfl
+  slot h := h
 
 private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Commands.Receipt μ ε)}
     (a : Ran f g xs) (b : Ran g h ys) : Ran f h (xs ++ ys) where
@@ -1418,6 +1427,7 @@ private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Co
   rest := by rw [b.rest,a.rest]
   refused h := b.refused (a.refused h)
   hosts o := (b.hosts o).trans (a.hosts o)
+  slot h := b.slot (a.slot h)
 
 private theorem commandWork_issued (s : State σ μ lim) (w : WindowState μ lim) (c : Cmd μ ε) :
     (commandWork s w c).issued = Commands.run w.host.route.activation w.host.route.session
@@ -1529,6 +1539,14 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
     · contradiction
     rename_i free
     split at h
+    · cases h
+      exact ⟨⟨c,.denied (.limitExceeded .clipboard (Commands.bytes c) lim.clipboard)⟩,rfl,{ Ran.refl f with
+        records := ⟨_,by simp,.inl ⟨rfl,rfl⟩⟩
+        authorized := by simp [Authentic]
+        closed := fun _ => ⟨rfl,by simp [Authentic]⟩
+        rest := rfl }⟩
+    rename_i small
+    split at h
     · contradiction
     rename_i all
     cases h
@@ -1615,6 +1633,14 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
           rw [here]
           exact congrArg some (Runtime.update_host ..)
         · rfl
+      · intro old x held
+        dsimp only at held
+        split at held
+        · rename_i taken
+          cases held
+          simp only [Bool.and_eq_true] at taken
+          simpa [taken.1,accepted_command hi taken.2] using small
+        · exact old x held
   · split at h
     · cases h
       exact ⟨⟨c,.denied (.notFound "retired clipboard window")⟩,rfl,{ Ran.refl f with
@@ -4233,6 +4259,7 @@ structure Issued (profile : Option Restricted.Profile) (m next : Machine σ μ �
   cfg : next.state.cfg = m.state.cfg
   hosts : ∀ o : Owner, (next.state.windows[o]?).map (·.cfg.host) =
     (m.state.windows[o]?).map (·.cfg.host)
+  slot : SlotFits lim m.clipboard → SlotFits lim next.clipboard
 
 /-- Every successful issue, blocked suffix, policy refusal, retired command
 and slot placement preserves the per-owner routes, clocks and global allocator.
@@ -4250,7 +4277,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have events := congrArg Output.events ran.rest
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
-      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts⟩
+      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts,ran.slot⟩
     · refine ⟨issued.map (fun x => (x.1,x.2.command,x.2)),rs,?_,records,?_,?_⟩
       · simpa [Function.comp_def,Machine.waiting] using order
       · rw [List.map_map]
@@ -4273,7 +4300,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
       events,processed,fun dead => (ran.closed dead).1,⟨trace,rs,?_,records,delivered,?_⟩,?_,
-      ran.cfg,ran.hosts⟩
+      ran.cfg,ran.hosts,ran.slot⟩
     · simpa [Machine.waiting] using order
     · intro x mem
       exact ⟨checked x mem,ran.authorized _ (List.mem_map.mpr ⟨x,mem,rfl⟩)⟩
@@ -4300,6 +4327,8 @@ private theorem issueOne_held (m : Machine σ μ ε ρ lim) (a : Output μ ε) (
     · rename_i taken
       simp only [Bool.and_eq_true] at taken
       exact .inl ⟨taken.1.1,taken.1.2,taken.2⟩
+    split at stuck
+    · contradiction
     · split at stuck
       · rename_i left
         rw [commandWork_issued] at left
@@ -5444,6 +5473,79 @@ private theorem publish_pastes (profile : Option Restricted.Profile) (p : Progra
     · cases profile <;> rfl
   · rfl
 
+private theorem ask_slot (m : Machine σ μ ε ρ lim) (a : Output μ ε) (h : SlotFits lim m.clipboard) :
+    SlotFits lim (ask m a).1.clipboard := by
+  unfold ask
+  split
+  · exact h
+  dsimp only
+  split
+  · exact h
+  split
+  · split
+    · intro x held
+      cases held
+      exact Nat.zero_le _
+    · exact h
+  · exact h
+
+private theorem publish_slot (profile : Option Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (h : SlotFits lim m.clipboard) :
+    SlotFits lim (publishWith (flushCommands profile) mode p m a).1.clipboard := by
+  unfold publishWith
+  dsimp only
+  generalize Array.foldl _ _ _ = done
+  generalize (if (_ : Bool) = true then register m.state _ else (m.state,[])) = base
+  split
+  · split
+    · exact h
+    split
+    · exact h
+    · exact (issue_history profile _ _).slot h
+  · exact h
+
+private theorem after_slot (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (part : Machine σ μ ε ρ lim × Output μ ε) (h : SlotFits lim part.1.clipboard) :
+    SlotFits lim (afterStage profile mode p part).1.clipboard := by
+  have kept : SlotFits lim (advanceWith (flushCommands profile) p mode part).1.clipboard := by
+    have flush := (issue_history profile part.1 part.2).slot h
+    unfold advanceWith
+    dsimp only
+    split
+    · exact h
+    split
+    · exact flush
+    · exact publish_slot _ _ _ _ _ flush
+  unfold afterStage
+  dsimp only
+  generalize advanceWith (flushCommands profile) p mode part = b at kept ⊢
+  cases profile with
+  | none => exact ask_slot b.1 b.2 kept
+  | some cfg =>
+    simp only [Restricted.checkedAsk]
+    split
+    · exact ask_slot b.1 b.2 kept
+    split
+    · exact kept
+    split <;> exact kept
+
+private theorem stage_slotted (profile : Option Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) :
+    (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m).1.clipboard = m.clipboard := by
+  cases profile with
+  | none => have same := (serve_spec mode p m).same.choose_spec; rw [same]
+  | some cfg => exact (Restricted.stage_queue cfg mode p m).2.1
+
+/-- The transfer slot after a budget: what was there, a command within the limit, or a paste. -/
+theorem budget_slot (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (h : SlotFits lim m.clipboard) :
+    SlotFits lim (afterStage profile mode p (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m)).1.clipboard :=
+  after_slot profile p mode _ (stage_slotted profile p mode m ▸ h)
+
 private theorem ask_pastes (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
     (ask m a).1.pastes.Sublist m.pastes ∧
     ((ask m a).1.busy = false → ∀ x ∈ (ask m a).1.pastes, (ask m a).1.state.roster.live x.1 = true) := by
@@ -5469,26 +5571,12 @@ private theorem ask_pastes (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
     · exact ⟨live,fun _ => open_⟩
   · exact ⟨List.nil_sublist _,fun _ _ mem => nomatch mem⟩
 
-/-- The pastes that wait after a budget. They are some of those that waited or were asked for in it, and if the
-turn is finished, their windows are open. -/
-theorem budget_pastes (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
-    (m : Machine σ μ ε ρ lim) (h : (m.pastes.map (·.1)).Nodup) :
-    let next := (afterStage profile mode p (match (generalizing := false) profile with
-      | none => serve mode p m
-      | some cfg => Restricted.stage cfg mode p m)).1
+private theorem after_pastes (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (part : Machine σ μ ε ρ lim × Output μ ε) (apart : (part.1.pastes.map (·.1)).Nodup) :
+    let next := (afterStage profile mode p part).1
     (next.pastes.map (·.1)).Nodup ∧
-      (next.busy = false → ∀ x ∈ next.pastes, next.state.roster.live x.1 = true) := by
-  have source : (match (generalizing := false) profile with
-      | none => serve mode p m
-      | some cfg => Restricted.stage cfg mode p m).1.pastes = m.asking p := by
-    cases profile with
-    | none => exact (serve_spec mode p m).pastes
-    | some cfg => exact (Restricted.stage_queue cfg mode p m).2.2.1
-  have apart := asking_apart p m h
-  rw [← source] at apart
-  generalize (match (generalizing := false) profile with
-      | none => serve mode p m
-      | some cfg => Restricted.stage cfg mode p m) = part at apart
+      (next.busy = false → ∀ x ∈ next.pastes, next.state.roster.live x.1 = true) ∧
+      next.pastes.length ≤ part.1.pastes.length := by
   have kept : (advanceWith (flushCommands profile) p mode part).1.pastes = part.1.pastes := by
     have flush : (flushCommands profile part.1 part.2).1.pastes = part.1.pastes := by cases profile <;> rfl
     unfold advanceWith
@@ -5500,24 +5588,45 @@ theorem budget_pastes (profile : Option Restricted.Profile) (p : Program σ μ �
     · exact (publish_pastes ..).trans flush
   unfold afterStage
   dsimp only
-  rw [← kept] at apart
+  rw [← kept] at apart ⊢
   generalize advanceWith (flushCommands profile) p mode part = b at apart ⊢
   cases profile with
-  | none => exact ⟨apart.sublist ((ask_pastes b.1 b.2).1.map _),(ask_pastes b.1 b.2).2⟩
+  | none => exact ⟨apart.sublist ((ask_pastes b.1 b.2).1.map _),(ask_pastes b.1 b.2).2,(ask_pastes b.1 b.2).1.length_le⟩
   | some cfg =>
     simp only [Restricted.checkedAsk]
     split
-    · exact ⟨apart.sublist ((ask_pastes b.1 b.2).1.map _),(ask_pastes b.1 b.2).2⟩
+    · exact ⟨apart.sublist ((ask_pastes b.1 b.2).1.map _),(ask_pastes b.1 b.2).2,(ask_pastes b.1 b.2).1.length_le⟩
     split
     · rename_i stop
-      refine ⟨apart,fun idle x mem => ?_⟩
+      refine ⟨apart,fun idle x mem => ?_,Nat.le_refl _⟩
       rw [Bool.or_eq_true,List.isEmpty_iff] at stop
       rcases stop with none | busy
       · rw [none] at mem; cases mem
       · rw [idle] at busy; cases busy
     split
-    · exact ⟨apart.sublist (List.filter_sublist.map _),fun _ _ mem => (List.mem_filter.mp mem).2⟩
-    · exact ⟨List.nodup_nil,fun _ _ mem => nomatch mem⟩
+    · exact ⟨apart.sublist (List.filter_sublist.map _),fun _ _ mem => (List.mem_filter.mp mem).2,List.length_filter_le _ _⟩
+    · exact ⟨List.nodup_nil,(fun _ _ mem => nomatch mem),Nat.zero_le _⟩
+
+private theorem stage_asking (profile : Option Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) :
+    (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m).1.pastes = m.asking p := by
+  cases profile with
+  | none => exact (serve_spec mode p m).pastes
+  | some cfg => exact (Restricted.stage_queue cfg mode p m).2.2.1
+
+/-- The pastes that wait after a budget. They are some of those that waited or were asked for in it, and if the
+turn is finished, their windows are open. -/
+theorem budget_pastes (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (h : (m.pastes.map (·.1)).Nodup) :
+    let next := (afterStage profile mode p (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m)).1
+    (next.pastes.map (·.1)).Nodup ∧
+      (next.busy = false → ∀ x ∈ next.pastes, next.state.roster.live x.1 = true) :=
+  have all := after_pastes profile p mode _ (stage_asking profile p mode m ▸ asking_apart p m h)
+  ⟨all.1,all.2.1⟩
 
 /-- A budget asks for the paste of a field only for the paste key in that field. The window routed
 with this state when the key came, and the ticket is the next one of its counter. -/
@@ -5962,16 +6071,9 @@ private theorem publish_listed (profile : Option Restricted.Profile) (p : Progra
     · exact flush_listed _ _ _ first
   · exact first
 
-/-- Every budget keeps the lists of a machine within the bounds of the declaration. -/
-theorem budget_listed (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
-    (m : Machine σ μ ε ρ lim) (h : m.Listed) :
-    (afterStage profile mode p (match (generalizing := false) profile with
-      | none => serve mode p m
-      | some cfg => Restricted.stage cfg mode p m)).1.Listed := by
-  have first := stage_listed profile mode p m h
-  generalize (match (generalizing := false) profile with
-      | none => serve mode p m
-      | some cfg => Restricted.stage cfg mode p m) = part at first
+private theorem after_listed (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (part : Machine σ μ ε ρ lim × Output μ ε) (first : part.1.Listed) :
+    (afterStage profile mode p part).1.Listed := by
   have next : (advanceWith (flushCommands profile) p mode part).1.Listed := by
     unfold advanceWith
     dsimp only
@@ -6008,6 +6110,14 @@ theorem budget_listed (profile : Option Restricted.Profile) (p : Program σ μ �
     dsimp only [Restricted.checkedAsk,ask]
     repeat' split
     all_goals exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+/-- Every budget keeps the lists of a machine within the bounds of the declaration. -/
+theorem budget_listed (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (h : m.Listed) :
+    (afterStage profile mode p (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m)).1.Listed :=
+  after_listed profile p mode _ (stage_listed profile mode p m h)
 
 /-- Admission adds at most one turn for each window and one for the application. -/
 theorem accept_listed {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {errors : List Error}
@@ -8939,7 +9049,7 @@ def State.Stored (s : State σ μ lim) : Prop :=
 
 private theorem fresh_stored (cfg : Runtime.Config μ lim) (now : Instant) (a : Appearance) :
     (fresh cfg now a).Stored :=
-  .blank rfl rfl rfl ⟨fun _ none => (nomatch none),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩
+  .blank rfl rfl rfl ⟨fun _ none => (nomatch none),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩ rfl
 
 private theorem State.Stored.insert {s : State σ μ lim} (h : s.Stored) {o : Owner} {w : WindowState μ lim}
     (new : Runtime.State.Stored w) : ∀ (q : Owner) v, (s.windows.insert o w)[q]? = some v →
@@ -8958,8 +9068,8 @@ private theorem drainInput_stored (mode : Runtime.Mode μ) (p : Program σ μ ε
   dsimp only
   have next := Runtime.update_stored mode (capture p)
     {m.single w with model := (m.state.model,incoming.writes.reverse)} {incoming with clips := []} [] e m.drive
-    ⟨own.tree,own.front,own.capture,own.transitions,own.animation⟩
-  exact h.insert ⟨next.tree,next.front,next.capture,next.transitions,next.animation⟩
+    ⟨own.tree,own.front,own.capture,own.transitions,own.animation,own.corrections,own.layers⟩
+  exact h.insert ⟨next.tree,next.front,next.capture,next.transitions,next.animation,next.corrections,next.layers⟩
 
 /-- The input part of a budget, in both profiles. -/
 theorem stage_stored (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
@@ -8984,11 +9094,13 @@ private theorem issueOne_stored {serialize : Bool} {f g : Flow σ μ ε lim} {o 
   split at ok
   · rename_i w found
     split at ok <;> try contradiction
+    split at ok
+    · cases ok; exact h
     split at ok <;> try contradiction
     cases ok
     have own := h o w (Option.filter_eq_some_iff.mp found).1
     exact h.insert (Runtime.update_stored _ _ _ _ _ _ _
-      ⟨own.tree,own.front,own.capture,own.transitions,own.animation⟩)
+      ⟨own.tree,own.front,own.capture,own.transitions,own.animation,own.corrections,own.layers⟩)
   · split at ok <;> cases ok
     · exact h
     · unfold retired
@@ -9037,9 +9149,9 @@ private theorem paint_stored (mode : Runtime.Mode μ) (failed changed : Bool)
   unfold paint repaint
   split
   · have := Runtime.keepView_stored h
-    exact ⟨this.tree,this.front,this.capture,this.transitions,this.animation⟩
+    exact ⟨this.tree,this.front,this.capture,this.transitions,this.animation,this.corrections,this.layers⟩
   split
-  · exact Runtime.publishWindow_stored _ _ _ _ ⟨h.tree,h.front,h.capture,h.transitions,h.animation⟩
+  · exact Runtime.publishWindow_stored _ _ _ _ ⟨h.tree,h.front,h.capture,h.transitions,h.animation,h.corrections,h.layers⟩
   · exact h
 
 /-- The publication, with new windows, refused views and windows that go. -/
@@ -9104,7 +9216,7 @@ theorem accept_stored {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {err
           simp only [bind,Option.bind_eq_some_iff,pure,Option.some.injEq,Prod.mk.injEq] at reply
           obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := reply
           exact h _ _ stored
-        exact h.insert ⟨own.tree,own.front,own.capture,own.transitions,own.animation⟩
+        exact h.insert ⟨own.tree,own.front,own.capture,own.transitions,own.animation,own.corrections,own.layers⟩
     | _ =>
       dsimp only at ok
       repeat' split at ok
@@ -9115,5 +9227,394 @@ theorem accept_stored {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {err
            intro o w stored
            exact h o w (by simpa only [← target_state (by assumption)] using stored))
   · contradiction
+
+/-! ## Everything that a host keeps for its windows (Plan.md §4.1 S-7, review/PLAN.md §7b)
+
+One invariant for every kind of start, also for the one whose reads of the clipboard need a grant each. -/
+
+private theorem reads_native (p : Program σ μ ε ρ) (s : Runtime.State σ μ lim) {i : HostInput μ ρ}
+    (quiet : ∀ raw, i ≠ .native raw) : (Runtime.receiveInput p s i).reads = [] := by
+  have none (h : (Runtime.receiveInput p s i).clips = []) : (Runtime.receiveInput p s i).reads = [] := by
+    unfold Host.Output.reads
+    rw [h]; rfl
+  refine none ?_
+  cases i with
+  | native raw => exact (quiet raw rfl).elim
+  | clock now => exact Host.clock_clips ..
+  | pasted ticket text => exact (Route.pasted_activation _ _ ticket text).2
+  | scale value =>
+    unfold Runtime.receiveInput Runtime.State.heed
+    dsimp only
+    repeat' split
+    all_goals rfl
+  | _ => rfl
+
+/-- What a set of windows keeps between two turns is within the limits. -/
+structure Machine.Tidy (m : Machine σ μ ε ρ lim) : Prop where
+  /-- What each window keeps for its next frame. -/
+  stored : m.state.Stored
+  /-- The lists with an entry for each window. -/
+  listed : m.Listed
+  /-- The text of the command in the transfer slot. -/
+  slot : SlotFits lim m.clipboard
+  /-- At most one paste of each window waits. -/
+  pastes : (m.pastes.map (·.1)).Nodup
+  /-- Between two inputs the windows of the waiting pastes are open. -/
+  present : m.busy = false → ∀ x ∈ m.pastes, m.state.roster.live x.1 = true
+  /-- Only the next turn can be an event of the display. -/
+  calm : History.Calm {m with todo := m.todo.tail}
+  /-- There is always place for the paste that the next turn asks for. -/
+  room : m.pastes.length ≤ lim.children + 1 ∧ (¬ History.Calm m → m.pastes.length ≤ lim.children)
+
+/-- Pastes that belong to different open windows are at most as many as the windows. -/
+theorem waiting_few {m : Machine σ μ ε ρ lim} (listed : m.Listed) (apart : (m.pastes.map (·.1)).Nodup)
+    (open_ : ∀ x ∈ m.pastes, m.state.roster.live x.1 = true) : m.pastes.length ≤ lim.children := by
+  rw [← List.length_map (f := (·.1))]
+  have inside : ∀ o ∈ m.pastes.map (·.1), o ∈ m.state.roster.owners := fun o mem => by
+    obtain ⟨x,own,rfl⟩ := List.mem_map.mp mem
+    exact WindowRoster.State.live_mem (open_ x own)
+  exact Nat.le_trans (apart.length_le_of_subset inside)
+    (Nat.le_trans (List.length_filterMap_le _ _) listed.roster)
+
+/-- Another machine that keeps no more than this one. -/
+theorem Machine.Tidy.other {m t : Machine σ μ ε ρ lim} (h : m.Tidy) (stored : t.state.Stored) (listed : t.Listed)
+    (slot : t.clipboard = m.clipboard ∨ t.clipboard = none) (todo : t.todo = m.todo)
+    (roster : t.state.roster = m.state.roster) (pastes : t.pastes = m.pastes) : t.Tidy := by
+  refine ⟨stored,listed,?_,pastes ▸ h.pastes,fun idle => ?_,?_,?_⟩
+  · rcases slot with eq | eq
+    · exact eq ▸ h.slot
+    · rw [eq]; exact fun _ held => nomatch held
+  · rw [pastes,roster]
+    exact h.present (by unfold Machine.busy at idle ⊢; rwa [todo] at idle)
+  · have calm := h.calm
+    unfold History.Calm at calm ⊢
+    dsimp only at calm ⊢
+    rwa [todo]
+  · have room := h.room
+    unfold History.Calm at room ⊢
+    rwa [todo,pastes]
+
+namespace History
+
+private theorem queue_apart (o : Owner) (tickets : List Nat) {waiting : List (Owner × Nat)}
+    (h : (waiting.map (·.1)).Nodup) : ((queuePaste o tickets waiting).map (·.1)).Nodup := by
+  unfold queuePaste
+  split
+  · exact h
+  · rw [List.map_append]
+    refine List.nodup_append.mpr ⟨h.sublist (List.filter_sublist.map _),by simp,?_⟩
+    intro a old b new
+    obtain ⟨x,mem,rfl⟩ := List.mem_map.mp old
+    have other := (List.mem_filter.mp mem).2
+    simp only [List.map_cons,List.map_nil,List.mem_singleton] at new
+    subst new
+    simpa using other
+
+/-- The commands, the publication and the pastes of a budget. -/
+theorem afterStage_tidy (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (part : Machine σ μ ε ρ lim × Output μ ε) (stored : part.1.state.Stored) (listed : part.1.Listed)
+    (slot : SlotFits lim part.1.clipboard) (apart : (part.1.pastes.map (·.1)).Nodup) (calm : Calm part.1)
+    (few : part.1.pastes.length ≤ lim.children + 1) : (afterStage profile mode p part).1.Tidy := by
+  have pastes := after_pastes profile p mode part apart
+  have rest := afterStage_calm profile mode p part calm
+  refine ⟨?_,after_listed profile p mode part listed,after_slot profile p mode part slot,pastes.1,pastes.2.1,
+    fun x mem => rest x (List.mem_of_mem_tail mem),Nat.le_trans pastes.2.2 few,fun no => (no rest).elim⟩
+  rw [(output_history profile mode p part).state]
+  unfold beforeOutput
+  split
+  · exact stored
+  · exact publication_stored _ _ _ _ _ (flush_stored _ _ _ stored)
+
+private theorem queue_few (o : Owner) (tickets : List Nat) (waiting : List (Owner × Nat)) :
+    (queuePaste o tickets waiting).length ≤ waiting.length + 1 := by
+  unfold queuePaste
+  split
+  · exact Nat.le_succ _
+  · rw [List.length_append]
+    exact Nat.succ_le_succ (List.length_filter_le _ _)
+
+-- An event of the display comes when no paste of a closed window waits, and nothing else asks for a paste.
+private theorem asking_few (p : Program σ μ ε ρ) {m : Machine σ μ ε ρ lim} (h : m.Tidy) :
+    (m.asking p).length ≤ lim.children + 1 := by
+  unfold Machine.asking
+  split
+  · rename_i o e w turn
+    by_cases native : ∃ raw, e = .native raw
+    · obtain ⟨raw,rfl⟩ := native
+      refine Nat.le_trans (queue_few ..) (Nat.succ_le_succ (h.room.2 fun calm => ?_))
+      obtain ⟨⟨_,_⟩,head,eq⟩ := Option.bind_eq_some_iff.mp turn
+      obtain ⟨_,_,eq⟩ := Option.map_eq_some_iff.mp eq
+      cases eq
+      exact calm _ (List.mem_of_mem_head? head) raw rfl
+    · rw [reads_native p _ fun raw eq => native ⟨raw,eq⟩]
+      exact h.room.1
+  · exact h.room.1
+
+/-- One budget of any host without grants. -/
+theorem budget_tidy (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (h : m.Tidy) :
+    (afterStage profile mode p (match (generalizing := false) profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m)).1.Tidy := by
+  refine afterStage_tidy profile mode p _ ?_ (stage_listed profile mode p m h.listed)
+    (stage_slotted profile p mode m ▸ h.slot) (stage_asking profile p mode m ▸ asking_apart p m h.pastes) ?_
+    (stage_asking profile p mode m ▸ asking_few p h)
+  · cases profile with
+    | none => exact (stage_stored mode p m h.stored).1
+    | some cfg => exact (stage_stored mode p m h.stored).2 cfg
+  · cases profile with
+    | none => exact serve_calm mode p m h.calm
+    | some cfg => exact stage_calm cfg mode p m h.calm
+
+/-- A launch, before its first budget. -/
+theorem seed_tidy {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) : m.Tidy := by
+  have none_ : m.pastes = [] ∧ m.clipboard = none ∧ m.todo = [] := by
+    have ok := ok
+    simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
+  refine ⟨seed_stored ok,seed_listed ok,?_,by rw [none_.1]; exact List.nodup_nil,?_,?_,by rw [none_.1]; simp⟩
+  · rw [none_.2.1]; exact fun _ held => nomatch held
+  · rw [none_.1]; exact fun _ _ mem => nomatch mem
+  · unfold Calm; dsimp only; rw [none_.2.2]; exact fun _ mem => nomatch mem
+
+end History
+
+/-- One more turn, when none waits. It is no event of the display. -/
+theorem Machine.Tidy.queued {m : Machine σ μ ε ρ lim} (h : m.Tidy) (o : Owner) {e : HostInput μ ρ}
+    (quiet : ∀ raw, e ≠ .native raw) : ({m with todo := [(o,e)]} : Machine σ μ ε ρ lim).Tidy :=
+  ⟨h.stored,⟨h.listed.declared,h.listed.roster,h.listed.windows,by simp,h.listed.added,h.listed.reopen,
+    h.listed.pointed⟩,h.slot,h.pastes,(fun idle => nomatch idle),(fun _ mem => nomatch mem),h.room.1,
+    (fun no => (no fun x mem => by cases List.mem_singleton.mp mem; exact quiet).elim)⟩
+
+/-- The end of a transfer. -/
+theorem Machine.Tidy.freed {m : Machine σ μ ε ρ lim} (h : m.Tidy) :
+    ({m with clipboard := none} : Machine σ μ ε ρ lim).Tidy :=
+  h.other h.stored ⟨h.listed.declared,h.listed.roster,h.listed.windows,h.listed.todo,h.listed.added,
+    h.listed.reopen,h.listed.pointed⟩ (.inr rfl) rfl rfl rfl
+
+private theorem Machine.Tidy.target_tidy {m t : Machine σ μ ε ρ lim} (h : m.Tidy) {o : Owner} {e : HostInput μ ρ}
+    (ok : target m o e = .ok t) (quiet : ∀ raw, e ≠ .native raw) : t.Tidy := by
+  unfold target at ok
+  split at ok <;> cases ok
+  exact h.queued _ quiet
+
+/-- The result of a transfer. -/
+theorem Machine.Tidy.answered {m t : Machine σ μ ε ρ lim} (h : m.Tidy)
+    {o : Owner} {msg : Option μ} (ok : m.completeClipboard o msg = .ok t) : t.Tidy := by
+  simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok
+    · exact h.freed.target_tidy ok (fun _ no => nomatch no)
+    · cases ok; exact h.freed
+  · cases ok; exact h.freed
+
+/-- The text for a field that asked for a paste. -/
+theorem Machine.Tidy.pasted {m t : Machine σ μ ε ρ lim} (h : m.Tidy)
+    {o : Owner} {text : Option String} (ok : m.completePaste o text = .ok t) : t.Tidy := by
+  simp only [Machine.completePaste,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i first
+  have free := h.answered first
+  split at ok
+  · split at ok
+    · exact free.target_tidy ok (fun _ no => nomatch no)
+    · cases ok; exact free
+  · cases ok; exact free
+
+namespace Restricted.Scoped
+open Clipboard.Permissions
+variable {cfg : Profile} {s next : Session cfg σ μ ε ρ lim} {c : Candidate}
+
+private theorem forget_tidy {m : Machine σ μ ε ρ lim} (h : m.Tidy) (c : Candidate) : (forget m c).Tidy := by
+  unfold forget
+  repeat' split
+  all_goals first | exact h | skip
+  rename_i w _ found _
+  have own := h.stored _ w found
+  refine h.other
+    (h.stored.insert ⟨own.tree,own.front,own.capture,own.transitions,own.animation,own.corrections,own.layers⟩)
+    ⟨h.listed.declared,h.listed.roster,Nat.le_trans (History.size_of_maps (fun x : WindowState μ lim => x.cfg.host) ?_)
+      h.listed.windows,h.listed.todo,h.listed.added,h.listed.reopen,h.listed.pointed⟩ (.inl rfl) rfl rfl rfl
+  intro o
+  rw [Std.HashMap.getElem?_insert]
+  split
+  · rename_i same
+    rw [← eq_of_beq same,found]
+    rfl
+  · rfl
+
+private theorem Session.drop_tidy (h : s.machine.Tidy) (c : Candidate) : (s.drop c).machine.Tidy :=
+  (forget_tidy h c).freed
+
+/-- The input of a scoped budget. -/
+private theorem stageMachine_tidy (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) (h : m.Tidy) :
+    let part := (stageMachine cfg p m mode).1
+    part.state.Stored ∧ part.Listed ∧ SlotFits lim part.clipboard ∧ (part.pastes.map (·.1)).Nodup ∧
+      History.Calm part ∧ part.pastes.length ≤ lim.children + 1 := by
+  have plain (m : Machine σ μ ε ρ lim) (h : m.Tidy) :
+      let part := (Restricted.stage (commands cfg) mode p m).1
+      part.state.Stored ∧ part.Listed ∧ SlotFits lim part.clipboard ∧ (part.pastes.map (·.1)).Nodup ∧
+        History.Calm part ∧ part.pastes.length ≤ lim.children + 1 :=
+    ⟨(stage_stored mode p m h.stored).2 _,History.stage_listed (some (commands cfg)) mode p m h.listed,
+      History.stage_slotted (some (commands cfg)) p mode m ▸ h.slot,
+      History.stage_asking (some (commands cfg)) p mode m ▸ History.asking_apart p m h.pastes,
+      History.stage_calm (commands cfg) mode p m h.calm,
+      History.stage_asking (some (commands cfg)) p mode m ▸ History.asking_few p h⟩
+  dsimp only at plain ⊢
+  unfold stageMachine
+  split
+  · exact plain m h
+  rename_i s found
+  obtain ⟨rfl,_⟩ := pack_unpack found
+  unfold stageInput
+  dsimp only
+  split
+  · rename_i o raw tail todo
+    split
+    · exact plain _ h
+    rename_i w stored
+    split
+    · exact plain _ h
+    unfold Scoped.route
+    dsimp only
+    exact ⟨drainInput_stored mode p {s.machine with todo := tail} o _ w _ h.stored (h.stored o w stored),
+      History.drainInput_listed mode p s.machine o _ tail w _ todo stored h.listed,h.slot,
+      History.queue_apart o _ h.pastes,History.drainInput_calm _ _ _ _ _ _ _ (by
+        have calm := h.calm; rw [todo] at calm; exact calm),
+      Nat.le_trans (History.queue_few ..) (Nat.succ_le_succ (h.room.2 fun calm =>
+        calm (o,.native raw) (by rw [todo]; exact List.mem_cons_self) raw rfl))⟩
+  · exact plain _ h
+
+private theorem available_small {r : Commands.Receipt μ ε} (ok : available s c = some r) :
+    Commands.bytes r.command = 0 := by
+  simp only [available,bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨_,_,_,_,made⟩ := ok
+  simp only [Clipboard.Permissions.State.readSlot,bind,Option.bind_eq_some_iff] at made
+  obtain ⟨_,_,_,_,made⟩ := made
+  split at made <;> cases made <;> rfl
+
+private theorem promote_tidy (s : Session cfg σ μ ε ρ lim) (out : Output μ ε) (h : s.machine.Tidy) :
+    (promote s out).1.machine.Tidy := by
+  unfold promote
+  split
+  · exact h
+  split
+  · exact h
+  split
+  · exact forget_tidy h _
+  split
+  · exact h
+  · rename_i r made _
+    refine ⟨h.stored,⟨h.listed.declared,h.listed.roster,h.listed.windows,h.listed.todo,h.listed.added,
+      h.listed.reopen,h.listed.pointed⟩,fun x held => ?_,h.pastes,h.present,h.calm,h.room⟩
+    cases held
+    rw [available_small made]
+    exact Nat.zero_le _
+
+/-- The packed session keeps the same. -/
+theorem Session.pack_tidy (h : s.machine.Tidy) : s.pack.Tidy :=
+  h.other h.stored ⟨h.listed.declared,h.listed.roster,h.listed.windows,h.listed.todo,h.listed.added,
+    h.listed.reopen,h.listed.pointed⟩ (.inl rfl) rfl rfl rfl
+
+/-- The session in a machine keeps the same. -/
+theorem Session.unpack_tidy {m : Machine σ μ ε ρ lim} (found : unpack? cfg m = some s) (h : m.Tidy) :
+    s.machine.Tidy := by
+  rw [← (pack_unpack found).1] at h
+  exact h.other h.stored ⟨h.listed.declared,h.listed.roster,h.listed.windows,h.listed.todo,h.listed.added,
+    h.listed.reopen,h.listed.pointed⟩ (.inl rfl) rfl rfl rfl
+
+/-- A whole scoped budget. -/
+theorem resumeMachine_tidy (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) (h : m.Tidy) : (resumeMachine cfg p m mode).1.Tidy := by
+  obtain ⟨stored,listed,slot,apart,calm,few⟩ := stageMachine_tidy cfg p m mode h
+  have part := History.afterStage_tidy (some (commands cfg)) mode p _ stored listed slot apart calm few
+  unfold resumeMachine
+  unfold stageMachine at part
+  split
+  · rename_i none_
+    simp only [none_] at part
+    exact part
+  · rename_i s found
+    simp only [found] at part
+    dsimp only
+    rw [resume_eq]
+    exact Session.pack_tidy (promote_tidy (cfg := cfg) {(stageInput s p mode).1 with machine := (drained s p mode).1}
+      (drained s p mode).2 part)
+
+/-- The start of a scoped application. -/
+theorem startMachine_tidy {p : Program σ μ ε ρ} {rc : Runtime.Config μ lim} {config : Config μ}
+    {mode : Runtime.Mode μ} {m : Machine σ μ ε ρ lim} {out : Output μ ε}
+    (ok : startMachine cfg p rc config mode = .ok (m,out)) : m.Tidy := by
+  simp only [startMachine,start,History.restricted_seed,bind,Except.bind,pure,Except.pure] at ok
+  cases got : History.seed p rc true with
+  | error => simp [got,Except.map] at ok
+  | ok first =>
+    simp only [got,Except.map] at ok
+    cases ok
+    have done := History.budget_tidy (some (commands cfg)) mode p first (History.seed_tidy got)
+    have same : (Restricted.resume p {machine := first} mode).1.machine =
+        (History.afterStage (some (commands cfg)) mode p (Restricted.stage (commands cfg) mode p first)).1 := rfl
+    refine Session.pack_tidy ?_
+    rw [same]
+    exact done
+
+/-- Giving up a transfer. -/
+theorem Session.retire_tidy (h : s.machine.Tidy) (id : TransferId) : (s.retire id).machine.Tidy := by
+  unfold Session.retire
+  repeat' split
+  all_goals first | exact h | exact Session.drop_tidy h _
+
+/-- The check of the command in the slot. -/
+theorem Session.prepare_tidy (h : s.machine.Tidy) (now : Instant) : (s.prepare now).1.machine.Tidy := by
+  simp only [Session.prepare,Id.run,pure]
+  repeat' split
+  all_goals first | exact h | exact h.freed
+
+/-- The handoff to the transport. -/
+theorem Session.handoff_tidy {now : Instant} {attempt : Attempt} {action : Action}
+    (ok : s.handoff now c attempt = (next,action)) (h : s.machine.Tidy) : next.machine.Tidy := by
+  unfold Session.handoff at ok
+  split at ok
+  · cases ok; exact h
+  split at ok
+  · cases ok; exact Session.drop_tidy h _
+  dsimp only at ok
+  split at ok <;> cases ok
+  · exact Session.drop_tidy h _
+  · rw [(Session.replace_eq s c _).2]; exact h
+
+/-- The end of a transfer. -/
+theorem Session.complete_tidy {now : Instant} {id : TransferId} {terminal : Terminal} {reply : Reply}
+    (done : s.complete now id terminal = (next,reply)) (h : s.machine.Tidy) : next.machine.Tidy := by
+  have eq : next = (s.complete now id terminal).1 := by rw [done]
+  rw [eq]
+  clear done eq
+  unfold Session.complete
+  split
+  · exact h
+  rename_i idle
+  split
+  · exact h
+  split
+  · exact h
+  split
+  · exact Session.drop_tidy h _
+  dsimp only
+  unfold Session.settle
+  split
+  · exact h.freed.queued _ (fun _ no => nomatch no)
+  · exact h.freed.queued _ (fun _ no => nomatch no)
+  · refine ⟨h.stored,⟨h.listed.declared,h.listed.roster,h.listed.windows,Nat.zero_le _,h.listed.added,
+      h.listed.reopen,h.listed.pointed⟩,(fun _ held => nomatch held),h.pastes,fun _ => h.present ?_,
+      (fun _ mem => nomatch mem),h.room.1,fun no => (no fun _ mem => nomatch mem).elim⟩
+    simpa using idle
+  all_goals exact Session.drop_tidy h _
+
+end Restricted.Scoped
 
 end LeanGtk.Windows

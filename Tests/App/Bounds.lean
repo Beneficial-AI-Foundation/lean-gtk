@@ -368,6 +368,46 @@ private def bus (extra : Nat) : Bool := Option.isSome do
   let more ← large.batch extra 1
   guard (more.queued == some (1,true) && ends more .displayReply (bytes+1) bytes (extra+1))
 
+/-! ## The transfer slot -/
+
+/-- Copies a text of the next length in the list for each key. -/
+private def copier : Program (List Nat) UserActivation Nat Nat where
+  init := ([19,20,21,5],[])
+  update token ns := match ns with
+    | [] => ([],[])
+    | n :: rest => (rest,[.clipboardWrite token ("".pushn 'a' n)])
+  scene _ := Window "A" (Text "A")
+  subscriptions _ := [.activated (fun _ t => t)]
+
+/-- One key and all its turns: the bytes in the slot afterwards, and the refusals. -/
+private def copyKey (m : Windows.Machine (List Nat) UserActivation Nat Nat lim) :
+    Result (Windows.Machine (List Nat) UserActivation Nat Nat lim × List Error) := do
+  let press := RawEvent.key {physical := 1,logical := .tab,down := true}
+  let (m,out) ← Windows.step copier m (.native ⟨.main,1⟩ press)
+  let mut m := m
+  let mut records := out.records.toList
+  for _ in [:20] do
+    if !m.busy then break
+    let (next,out) := Windows.resume copier m
+    m := next
+    records := records ++ out.records.toList
+  return (m,records.filterMap fun x => match x.2.request with | .denied e => some e | _ => none)
+
+/-- The slot holds a text of 19 and of 20 bytes. One of 21 is refused with the error of the limit and
+never gets there, and the next copy finds the slot free. Mutation: no check in `issueOne`. -/
+private def slot (font : Face lim) : Bool := Option.isSome do
+  let cfg : Runtime.Config UserActivation lim :=
+    {context := {fonts := .single font,constraints := .tight ⟨32,32⟩},target := {w := 32,h := 32}}
+  let mut m := (← (Windows.start copier cfg .ordinary true).toOption).1
+  for n in [19,20,21,5] do
+    let (next,refused) ← (copyKey {m with clipboard := none}).toOption
+    let held := next.clipboard.map fun x => Commands.bytes x.2.command
+    if n ≤ 20 then guard (held == some n && refused.isEmpty)
+    else
+      let [.limitExceeded .clipboard value bound] := refused | none
+      guard (held.isNone && value == n && bound == 20)
+    m := next
+
 /-- Backlog, text, gestures, the registry of a loop and the queue of its service. -/
 def suite : Suite where
   name := "app.bounds"
@@ -377,6 +417,7 @@ def suite : Suite where
     let .ok twenty := Face.parse (limits 100 20 100) bytes | return ← expect "font" false
     let .ok four := Face.parse (limits 100 1000 4) bytes | return ← expect "font" false
     let .ok hundred := Face.parse narrow bytes | return ← expect "font" false
+    let .ok small := Face.parse {Limits.default with clipboard := 20} bytes | return ← expect "font" false
     let h ← expect "messages of two windows: 98, 100 and 102, subscriptions: 99, 100 and 101" (lists hundred)
     let a ← expect "waiting commands: nine, ten and eleven, and partial drains" (backlog ten)
     let b ← expect "text of commands: 19, 20 and 21 bytes" (text twenty)
@@ -385,6 +426,7 @@ def suite : Suite where
     let e ← expect "tasks and their results share a limit" (tasks 7)
     let f ← expect "late answers" (answers 7)
     let g ← expect "commands for the bus service" (bus 5)
-    return a+b+c+d+e+f+g+h
+    let i ← expect "a copy of 19, 20 and 21 bytes, and one after the refusal" (slot small)
+    return a+b+c+d+e+f+g+h+i
 
 end Tests.App.Bounds

@@ -17,7 +17,7 @@ variable {σ μ ε ρ : Type} {lim : Limits} {mode : Mode μ} {p : Program σ μ
 theorem Run.stored (run : Run p cfg mode model initial s out entries) : s.Stored := by
   induction run with
   | start ok =>
-    have h := stepWith_stored (ρ := ρ) mode p (seed cfg model) .pump initial (.blank rfl rfl rfl (.empty lim))
+    have h := stepWith_stored (ρ := ρ) mode p (seed cfg model) .pump initial (.blank rfl rfl rfl (.empty lim) rfl)
     rw [show stepWith mode p (seed cfg model) .pump initial = _ from ok] at h
     exact h
   | @step before last _ i _ _ _ _ ok ih =>
@@ -63,7 +63,7 @@ theorem Between.stored {m n : Machine σ μ ε ρ lim} {change : Change μ lim} 
     split at stored
     · obtain ⟨v,found,rfl⟩ := Option.map_eq_some_iff.mp stored
       have own := h _ v found
-      exact ⟨own.tree,own.front,own.capture,own.transitions,own.animation⟩
+      exact ⟨own.tree,own.front,own.capture,own.transitions,own.animation,own.corrections,own.layers⟩
     · exact h o w stored
 
 /-- Every window of every reachable set of windows. -/

@@ -27,9 +27,11 @@ structure State where
   order : List WindowKey
   private births : Std.HashMap WindowKey Nat
   private suppressed : Std.HashSet WindowKey
+  -- Only open windows have an entry.
+  private indexed : ∀ k : WindowKey, births[k]?.isSome = true → k ∈ order
 
 /-- Start a new application. Never reset the generation when closing the last window. -/
-def empty : State := ⟨0,[],∅,∅⟩
+def empty : State := ⟨0,[],∅,∅,fun k h => by simp at h⟩
 
 /-- Resolve a key for newly arriving input. Queued work keeps its original owner. -/
 def State.owner? (s : State) (k : WindowKey) : Option Owner :=
@@ -40,6 +42,14 @@ def State.owners (s : State) : List Owner := s.order.filterMap s.owner?
 
 /-- Gate both delivery and state reuse on the entire lifetime. -/
 def State.live (s : State) (o : Owner) : Bool := s.owner? o.key == some o
+
+/-- Every open window is in the list. -/
+theorem State.live_mem {s : State} {o : Owner} (h : s.live o = true) : o ∈ s.owners := by
+  have found : s.owner? o.key = some o := beq_iff_eq.mp h
+  refine List.mem_filterMap.mpr ⟨o.key,s.indexed _ ?_,found⟩
+  unfold State.owner? at found
+  obtain ⟨_,eq,_⟩ := Option.map_eq_some_iff.mp found
+  rw [eq]; rfl
 
 /-- A delayed focus request or result may cross a reorder but never a close. -/
 def State.deliver (s : State) (o : Owner) (value : α) : Option α :=
@@ -80,7 +90,8 @@ def advance (s : State) (ws : WindowSet μ) (changes : Changes := {}) : State :=
   let births := Std.HashMap.ofList (keys.map fun k => (k,fresh s k))
   let suppressed := Std.HashSet.ofList ((ws.windows.map WindowSpec.key).filter
     fun k => !births.contains k)
-  ⟨s.generation+1,keys,births,suppressed⟩
+  ⟨s.generation+1,keys,births,suppressed,fun k found => by
+    simpa [births,Function.comp_def] using found⟩
 
 /-- Reconcile only a successfully checked declaration. Transfer per-window
 resources by owner, and shut down the removed owners even on last close. -/

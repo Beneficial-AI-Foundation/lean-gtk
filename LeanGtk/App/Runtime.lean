@@ -3117,15 +3117,22 @@ structure State.Stored (s : State σ μ lim) : Prop where
   transitions : s.transitions.Bounded lim
   /-- The records of the animations. -/
   animation : s.animation.Bounded lim
+  /-- Scroll positions that the next update corrects. -/
+  corrections : s.scrollFix.length ≤ lim.nodes
+  /-- The drawn layers that the next frame can use again. -/
+  layers : ∀ c, s.front = some c → Presentation.LayerFits lim c.layerCache
 
 /-- A window that was never drawn stores nothing. -/
 theorem State.Stored.blank {s : State σ μ lim} (tree : s.tree = none) (front : s.front = none)
-    (transitions : s.transitions = {}) (animation : s.animation.Bounded lim) : s.Stored where
+    (transitions : s.transitions = {}) (animation : s.animation.Bounded lim)
+    (corrections : s.scrollFix = []) : s.Stored where
   tree r eq := by rw [tree] at eq; contradiction
   front c eq := by rw [front] at eq; contradiction
   capture c eq := by rw [front] at eq; contradiction
   transitions := transitions ▸ .empty lim
   animation := animation
+  corrections := by rw [corrections]; exact Nat.zero_le _
+  layers c eq := by rw [front] at eq; contradiction
 
 private theorem animate_bounded {s : State σ μ lim} (h : s.animation.Bounded lim) (input : HostInput μ ρ)
     (accepted : List (μ × Option Animation)) (drive : Scheduler.Drive) :
@@ -3133,9 +3140,9 @@ private theorem animate_bounded {s : State σ μ lim} (h : s.animation.Bounded l
   unfold animate
   dsimp only
   split
-  · split <;> exact ⟨h.targets,h.tracks,h.controls,h.live⟩
-  · exact ⟨h.targets,h.tracks,h.controls,h.live⟩
-  · exact ⟨h.targets,h.tracks,h.controls,h.live⟩
+  · split <;> exact ⟨h.targets,h.tracks,h.controls,h.live,h.scroll⟩
+  · exact ⟨h.targets,h.tracks,h.controls,h.live,h.scroll⟩
+  · exact ⟨h.targets,h.tracks,h.controls,h.live,h.scroll⟩
 
 /-- Input, messages, commands, local edits and scrolling keep all of it within the limits. -/
 theorem update_stored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -3161,13 +3168,16 @@ theorem update_stored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
     front := fun c eq => h.front c (front ▸ eq)
     capture := fun c eq => h.capture c (front ▸ eq)
     transitions := transitions ▸ h.transitions
-    animation := ⟨moved.targets,moved.tracks,moved.controls,moved.live⟩ }
+    animation := ⟨moved.targets,moved.tracks,moved.controls,moved.live,
+      (ScrollMotion.State.update_few ..).1⟩
+    corrections := Nat.zero_le _
+    layers := fun c eq => h.layers c (front ▸ eq) }
 
 private theorem focus_stored {s : State σ μ lim} (h : s.Stored) : (applyFocus s).1.Stored := by
   unfold applyFocus
   split
   · exact h
-  · exact ⟨h.tree,h.front,h.capture,h.transitions,h.animation⟩
+  · exact ⟨h.tree,h.front,h.capture,h.transitions,h.animation,h.corrections,h.layers⟩
 
 private theorem paint_valid {t : LaidOut μ lim} {scale : Scale} {input : ControlInput}
     {samples : NodeId → Option ControlMotion.Values} {out : PaintedTree}
@@ -3193,6 +3203,29 @@ private theorem select_bounded {s : State σ μ lim} {src : Transitions.Source �
     | exact Transitions.insertions_bounded chosen
     | (cases chosen; first | exact .empty lim | exact old)
 
+private theorem repairScroll_few (s : State σ μ lim) (session : Lifecycle.Session μ) (root : LaidOut μ lim) :
+    (s.repairScroll session root).state.tracks.length ≤ lim.nodes ∧
+      (s.repairScroll session root).writes.length ≤ lim.nodes := by
+  unfold State.repairScroll
+  simp only [Id.run,pure]
+  split
+  · exact ⟨Nat.zero_le _,Nat.zero_le _⟩
+  · have few := ScrollMotion.State.repair_few s.animation.scroll
+      {s.host.route with session,root := some root,shapeless := false,shapeless_ok := by simp}
+      s.animation.clock.animation s.animation.forceReduce
+    exact ⟨few.1,Nat.le_trans (List.length_filter_le ..) few.2⟩
+
+/-- The scroll tracks and the corrections of a prepared frame. -/
+theorem State.prepare_scroll {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    (made : s.prepare f = .ok a) :
+    a.scroll.state.tracks.length ≤ lim.nodes ∧ a.scroll.writes.length ≤ lim.nodes := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at made
+  repeat' split at made
+  all_goals first
+    | contradiction
+    | (cases made; exact ⟨Nat.zero_le _,Nat.zero_le _⟩)
+    | (cases made; exact repairScroll_few ..)
+
 /-- A prepared frame stores only what a check has accepted. -/
 theorem State.prepare_stored {s : State σ μ lim} {prepare : Snapshot.Prepare μ} {p : Program σ μ ε ρ}
     {b : Snapshot.Batch σ μ ε} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
@@ -3200,7 +3233,7 @@ theorem State.prepare_stored {s : State σ μ lim} {prepare : Snapshot.Prepare �
     (made : s.prepare f = .ok a) :
     Nested.Fits lim (a.frame s).tree ∧ a.painted.displayList.WellFormed lim ∧
       (∀ c, a.capture s = some c → Nested.Fits lim c.painted.root ∧ DrawingFits lim c.painted.displayList) ∧
-      a.layers.Bounded lim ∧ (a.animation s).Bounded lim := by
+      a.layers.Bounded lim ∧ (a.animation s).Bounded lim ∧ a.scroll.writes.length ≤ lim.nodes := by
   obtain ⟨tree,_,root,_⟩ := build_fits built
   obtain ⟨_,_,_,_,m,_,_,first,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ built
   obtain ⟨moved,controls,_,staged,composed⟩ := s.prepare_ok f a made
@@ -3224,7 +3257,7 @@ theorem State.prepare_stored {s : State σ μ lim} {prepare : Snapshot.Prepare �
   have moving := WindowAnimation.Controls.stage_size interactions
   have limit := root.2
   refine ⟨shape.1 ▸ tree,a.layers.paint_fits (src := a.source s.cfg.context) valid composed,?_,
-    select_bounded old staged,⟨records.1,records.2,?_,?_⟩⟩
+    select_bounded old staged,⟨records.1,records.2,?_,?_,?_⟩,?_⟩
   · intro c eq
     unfold Prepared.capture at eq
     split at eq <;> cases eq
@@ -3235,13 +3268,25 @@ theorem State.prepare_stored {s : State σ μ lim} {prepare : Snapshot.Prepare �
       omega
   · exact Nat.le_trans moving.1 limit
   · exact Nat.le_trans moving.2 limit
+  · exact (State.prepare_scroll made).1
+  · exact (State.prepare_scroll made).2
+
+private theorem render_layers {mode : Mode μ} {p : Program σ μ ε ρ} {s : State σ μ lim}
+    {f : Rendered σ μ ε lim} (ok : render mode p s = .ok f) : Presentation.LayerFits lim f.layerCache := by
+  simp only [render,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  exact Presentation.layerPresent_fits (by assumption)
 
 private theorem install_stored (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
     (bounded : f.front.surface.Bounded lim) (tree : Nested.Fits lim f.snapshot.tree)
     (front : DrawingFits lim f.front.displayList)
     (capture : ∀ c, f.capture = some c →
       Nested.Fits lim c.painted.root ∧ DrawingFits lim c.painted.displayList)
-    (transitions : f.transitions.Bounded lim) (animation : f.animation.Bounded lim) :
+    (transitions : f.transitions.Bounded lim) (animation : f.animation.Bounded lim)
+    (corrections : f.scrollFix.length ≤ lim.nodes) (layers : Presentation.LayerFits lim f.layerCache) :
     (installFrame p s f bounded).state.Stored := by
   unfold installFrame
   dsimp only
@@ -3252,20 +3297,21 @@ private theorem install_stored (p : Program σ μ ε ρ) (s : State σ μ lim) (
   have h : next.Stored := by
     subst hs
     exact ⟨fun _ eq => by cases eq; exact tree,fun _ eq => by cases eq; exact front,
-      fun c eq => capture c eq,transitions,animation⟩
+      fun c eq => capture c eq,transitions,animation,corrections,fun _ eq => by cases eq; exact layers⟩
   have := focus_stored h
-  exact ⟨this.tree,this.front,this.capture,this.transitions,this.animation⟩
+  exact ⟨this.tree,this.front,this.capture,this.transitions,this.animation,this.corrections,this.layers⟩
 
 /-- The end of a window drops all of it. -/
 theorem shutdown_stored (s : State σ μ lim) : (shutdown s).state.Stored :=
-  .blank rfl rfl rfl (.empty lim)
+  .blank rfl rfl rfl (.empty lim) rfl
 
 /-- A kept view keeps what was stored. -/
 theorem keepView_stored {s : State σ μ lim} (h : s.Stored) : s.keepView.state.Stored :=
-  ⟨h.tree,h.front,h.capture,h.transitions,h.animation⟩
+  ⟨h.tree,h.front,h.capture,h.transitions,h.animation,h.corrections,h.layers⟩
 
 private theorem failed_stored {s : State σ μ lim} (h : s.Stored) (e : Error) : (failedFrame s e).state.Stored :=
-  ⟨h.tree,h.front,h.capture,.empty lim,h.animation.targets,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩
+  ⟨h.tree,h.front,h.capture,.empty lim,⟨h.animation.targets,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,
+    Nat.zero_le _,h.layers⟩
 
 /-- A publication keeps it within the limits: a new view was accepted, a refused one changes nothing. -/
 theorem publish_stored (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
@@ -3280,11 +3326,11 @@ theorem publish_stored (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Ho
   · split
     · exact failed_stored h _
     · rename_i f ok
-      obtain ⟨target,a,built,made,shown,animation,transitions,capture,_⟩ := render_ok mode p w.state f ok
-      obtain ⟨tree,valid,captured,layers,moving⟩ := State.prepare_stored h.transitions built made
+      obtain ⟨target,a,built,made,shown,animation,transitions,capture,fixes,_⟩ := render_ok mode p w.state f ok
+      obtain ⟨tree,valid,captured,layers,moving,writes⟩ := State.prepare_stored h.transitions built made
       have info := Presentation.present_ok _ _ _ _ shown
       exact install_stored p w.state f _ (info.1 ▸ tree) (info.2.2.1 ▸ valid.depth_le)
-        (capture ▸ captured) (transitions ▸ layers) (animation ▸ moving)
+        (capture ▸ captured) (transitions ▸ layers) (animation ▸ moving) (fixes ▸ writes) (render_layers ok)
   · exact focus_stored h
 
 /-- The same for a slot of a set of windows, also in full screen. -/
@@ -3317,9 +3363,9 @@ theorem publishWindow_stored (mode : Mode μ) (s : State Unit μ lim) (w : Windo
         simp only [State.framed,full,↓reduceIte]; exact h.transitions
       have stored := State.prepare_stored still built' made'
       simp only [State.framed,full,↓reduceIte] at stored
-      obtain ⟨tree,_,captured,layers,moving⟩ := stored
+      obtain ⟨tree,_,captured,layers,moving,writes⟩ := stored
       exact install_stored _ s _ _ (info.1 ▸ tree) (info.2.2.1 ▸ DisplayList.WellFormed.depth_le valid)
-        captured layers moving
+        captured layers moving writes ⟨Nat.zero_le _,Nat.zero_le _⟩
     · exact failed_stored h _
   · exact publish_stored _ _ _ _ h
 
@@ -3327,7 +3373,7 @@ theorem publishWindow_stored (mode : Mode μ) (s : State Unit μ lim) (w : Windo
 theorem stepWith_stored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ)
     (commands : List (Cmd μ ε)) (h : s.Stored) : (stepWith mode p s e commands).1.Stored :=
   have := publish_stored mode p (receiveInput p s e) _ (update_stored mode p s _ commands e .grid h)
-  ⟨this.tree,this.front,this.capture,this.transitions,this.animation⟩
+  ⟨this.tree,this.front,this.capture,this.transitions,this.animation,this.corrections,this.layers⟩
 
 end Runtime
 end LeanGtk
