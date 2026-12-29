@@ -1,3 +1,4 @@
+import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.Wayland.LoopHistory
 import LeanGtk.Backend.Wayland.TransferHistory
 import LeanGtk.App.History
@@ -359,6 +360,87 @@ def single_receipt_history : Prop :=
       entry.result.host.route.activation.accepts lim token = true ∧
       ∃ t, ValidatedMint p (pre ++ [entry]) token t ∧ t ≤ entry.result.host.clock.now ∧
         entry.result.host.clock.now ≤ t + lim.activationWindow
+
+/-- PRIMARY SPEC
+C-0, C-1. A guarded retry in either initialized mode stays in its precise
+position behind backpressure or receives one fresh decision. A previous
+mint retains its original inclusive deadline, even on a backward sample.
+Without a live validated mint at issue the receipt is an explicit denial.
+A queued command can have been supplied by the host before the gesture. -/
+def single_retry_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (model : σ) (initial : List (Cmd μ ε)) (s : Runtime.State σ μ lim)
+    (last : HostOutput μ ε) (entries : List (Entry σ μ ε ρ lim)) (i : HostInput μ ρ)
+    (before after : List (Cmd μ ε)) (token : UserActivation) (op : Privileged),
+    Run p cfg mode model initial s last entries →
+    (Runtime.continuation (ρ := ρ) s last = none ∨ Runtime.continuation s last = some i) →
+    last.retryCommands = before ++ Cmd.guarded token op :: after →
+    let result := Runtime.stepWith mode p s i last.retryCommands
+    let history := entries ++ [Entry.mk s i last.retryCommands result.1 result.2]
+    let records := Commands.commanded result.2.records
+    let cmd : Cmd μ ε := Cmd.guarded token op
+    let tail := after ++ Runtime.History.offered mode p s i []
+    let live := (Runtime.History.issueLedger s i).accepts lim token = true
+    Run p cfg mode model initial result.1 result.2 history ∧
+    (live ↔ ∃ t, ValidatedMint p history token t ∧ t ≤ Runtime.History.inputNow s i ∧
+      Runtime.History.inputNow s i ≤ t + lim.activationWindow) ∧
+    (∀ t, ValidatedMint p entries token t →
+      (live ↔ Runtime.History.inputNow s i ≤ t + lim.activationWindow)) ∧
+    ((∃ waiting, waiting ≠ [] ∧ before = records.map Commands.Receipt.command ++ waiting ∧
+      result.2.retryCommands = waiting ++ cmd :: tail) ∨
+     (∃ (left : List (Commands.Receipt μ ε)), ∃ r right, records = left ++ r :: right ∧ left.map Commands.Receipt.command = before ∧
+      r.command = cmd ∧ right.map Commands.Receipt.command ++ result.2.retryCommands = tail ∧
+      (¬live → r.request = .denied Cmd.denied) ∧
+      (live → r.request = match cmd.check with
+        | .ok () => .privileged token op
+        | .error reason => .denied reason)))
+
+/-- PRIMARY SPEC
+C-0, C-1. Trace a simulated clipboard value in a fixed-mode Headless
+script to the last authorized write, including repetitions of the same text.
+The script starts with the program's own initialization and makes no direct
+edits to the machine. Its native input may be simulated by the test. -/
+def headless_write_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (m : Headless.Machine σ μ ε lim) (text : String),
+    Headless.Calls p cfg mode (.ok m) → m.clipboard = some text →
+    ∃ entries last pre e post before r after token,
+      Run p cfg mode p.init.1 p.init.2 m.state last entries ∧
+      Runtime.continuation (ρ := ρ) m.state last = none ∧ m.pending = last.retryCommands ∧
+      entries = pre ++ e :: post ∧ e.output.records = before ++ r :: after ∧
+      r.request = .privileged token (.clipboardWrite text) ∧
+      Headless.NoWrite after ∧ (∀ d ∈ post, Headless.NoWrite d.output.records) ∧
+      r.command = Cmd.guarded token (.clipboardWrite text) ∧ r.command.check = .ok () ∧
+      r.command ∈ p.init.2 ++ (pre ++ [e]).flatMap (Entry.created mode p) ∧
+      e.result.host.route.activation.accepts lim token = true ∧
+      ∃ t, ValidatedMint p (pre ++ [e]) token t ∧ t ≤ e.result.host.clock.now ∧
+        e.result.host.clock.now ≤ t + lim.activationWindow
+
+/-- SECONDARY SPEC
+C-1. A failed Headless script used its entire continuation allowance.
+Its internal steps form an initialized prefix still awaiting continuation.
+The failed call returns no machine. -/
+def headless_exhaustion_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (err : Error),
+    Headless.Calls p cfg mode (.error err) → Headless.Exhaustion p cfg mode err
+
+/-- SECONDARY SPEC
+C-0, C-1. Neither a host-supplied model nor startup commands can seed
+authority in the first budget. This includes startWith by choosing p.init.
+Unissued commands remain subject to a new decision at retry. -/
+def single_initial_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (model : σ) (initial : List (Cmd μ ε)),
+    let result := Runtime.startOwned p cfg model initial mode
+    let e := Entry.mk (Runtime.History.seed cfg model) (.pump : HostInput μ ρ)
+      initial result.1 result.2
+    Run p cfg mode model initial result.1 result.2 [e] ∧
+    ∀ (token : UserActivation) (op : Privileged),
+      result.1.host.route.activation.accepts lim token = false ∧
+      (∀ r ∈ result.2.records, r.request ≠ .privileged token op) ∧
+      ∀ r ∈ Commands.commanded result.2.records,
+        r.command = Cmd.guarded token op → r.request = .denied Cmd.denied
 
 open Embed in
 /-- PRIMARY SPEC

@@ -217,6 +217,154 @@ theorem fullScreen_history {m next : Machine σ μ ε lim} {on : Bool}
       next.clipboard = writes batch m.clipboard :=
   send_history (i := m.state.fullScreenInput on) ready ok
 
+/-- A fixed-mode script uses only the public calls. The machine is never
+edited between calls. An error ends the script, since every extension takes
+a successful machine from its prefix. -/
+inductive Calls (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) :
+    Result (Machine σ μ ε lim) → Prop where
+  | start : Calls p cfg mode (Headless.start p cfg mode)
+  | send {m} : Calls p cfg mode (.ok m) → (i : HostInput μ ρ) →
+      Calls p cfg mode (Headless.send p m i mode)
+  | answer {m} : Calls p cfg mode (.ok m) → Calls p cfg mode (Headless.answer p m mode)
+  | fullScreen {m} : Calls p cfg mode (.ok m) → (on : Bool) →
+      Calls p cfg mode (Headless.fullScreen p m on mode)
+
+/-- On failure the first budget ran and exactly the continuation allowance
+was spent. There is no returned machine or externally installed clipboard. -/
+def Exhaustion (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (err : Error) : Prop :=
+  err = exhausted lim ∧ ∃ (first : Runtime.State σ μ lim × HostOutput μ ε), ∃ pre tail final,
+    Run p cfg mode p.init.1 p.init.2 first.1 first.2 pre ∧
+    Tail p mode first tail final ∧ tail.length = lim.eventQueue ∧
+    Run p cfg mode p.init.1 p.init.2 final.1 final.2 (pre ++ tail) ∧
+    (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true
+
+private theorem ran_out {text : Option String} {err : Error}
+    (prior : Run p cfg mode p.init.1 p.init.2 first.1 first.2 pre)
+    (bad : roundFrom mode p first text = .error err) : Exhaustion p cfg mode err := by
+  obtain ⟨reason,tail,final,path,n,busy⟩ := exhausted_history bad
+  exact ⟨reason,first,pre,tail,final,prior,path,n,path.run prior,busy⟩
+
+private theorem send_error {m : Machine σ μ ε lim} {i : HostInput μ ρ} {err : Error}
+    (ready : Ready p cfg mode m entries) (bad : send p m i mode = .error err) :
+    Exhaustion p cfg mode err := by
+  obtain ⟨last,_,_,run,idle,retry,_⟩ := ready
+  rw [send_eq,retry] at bad
+  exact ran_out (run.step (.inl idle) rfl) bad
+
+private theorem clip_append {m next : Machine σ μ ε lim} {batch : List (Entry σ μ ε ρ lim)}
+    (prior : m.clipboard = writes entries none)
+    (step : next.clipboard = writes batch m.clipboard) :
+    next.clipboard = writes (entries ++ batch) none := by
+  rw [step,prior]
+  exact List.foldl_append.symm
+
+/-- All settled results, including an answer that adds no steps, keep
+the exact initialized history and the clipboard fold over all budgets. -/
+theorem Calls.history {result : Result (Machine σ μ ε lim)} (calls : Calls p cfg mode result) :
+    match (generalizing := false) result with
+    | .ok m => ∃ entries, Ready p cfg mode m entries ∧ m.clipboard = writes entries none
+    | .error err => Exhaustion p cfg mode err := by
+  induction calls with
+  | start =>
+    cases h : Headless.start p cfg mode with
+    | ok m =>
+      obtain ⟨es,ready,_,clip⟩ := headless_history h
+      exact ⟨es,ready,clip⟩
+    | error err =>
+      rw [start_eq] at h
+      exact ran_out (Run.startWith p cfg mode rfl) h
+  | @send m _ i ih =>
+    obtain ⟨es,ready,clip⟩ := ih
+    cases h : Headless.send p m i mode with
+    | ok next =>
+      obtain ⟨batch,ok,_,step⟩ := send_history ready h
+      exact ⟨_,ok,clip_append clip step⟩
+    | error err => exact send_error ready h
+  | @fullScreen m _ on ih =>
+    obtain ⟨es,ready,clip⟩ := ih
+    cases h : Headless.fullScreen p m on mode with
+    | ok next =>
+      obtain ⟨batch,ok,_,step⟩ := fullScreen_history ready h
+      exact ⟨_,ok,clip_append clip step⟩
+    | error err => exact send_error (i := m.state.fullScreenInput on) ready h
+  | @answer m _ ih =>
+    obtain ⟨es,ready,clip⟩ := ih
+    cases h : Headless.answer p m mode with
+    | ok next =>
+      obtain ⟨batch,ok,_,step⟩ := answer_history ready h
+      exact ⟨_,ok,clip_append clip step⟩
+    | error err =>
+      simp only [Headless.answer,bind,Except.bind,pure,Except.pure] at h
+      split at h <;> try contradiction
+      split at h <;> try contradiction
+      rename_i _ sent
+      cases h
+      exact send_error ready sent
+
+/-- Neither rejected commands nor field paste tickets count as writes. -/
+def NoWrite (records : List (Commands.Receipt μ ε)) : Prop :=
+  ∀ r ∈ records, ∀ token text, r.request ≠ .privileged token (.clipboardWrite text)
+
+private theorem last_record (records : List (Commands.Receipt μ ε)) (old : Option String) :
+    (clipboardAfter old records = old ∧ NoWrite records) ∨
+    ∃ before r after token text, records = before ++ r :: after ∧
+      r.request = .privileged token (.clipboardWrite text) ∧
+      clipboardAfter old records = some text ∧ NoWrite after := by
+  induction records generalizing old with
+  | nil => exact .inl ⟨rfl,by simp [NoWrite]⟩
+  | cons r rs ih =>
+    have reduce : clipboardAfter old (r :: rs) = clipboardAfter (clipboardAfter old [r]) rs := rfl
+    rw [reduce]
+    rcases ih (clipboardAfter old [r]) with ⟨same,tail⟩ | ⟨pre,d,post,t,x,pos,req,res,last⟩
+    · rw [same]
+      by_cases hit : ∃ t x, r.request = .privileged t (.clipboardWrite x)
+      · obtain ⟨t,x,req⟩ := hit
+        exact .inr ⟨[],r,rs,t,x,rfl,req,by simp [clipboardAfter,req],tail⟩
+      · left
+        constructor
+        · simp only [clipboardAfter,List.foldl_cons,List.foldl_nil]
+          split
+          · rename_i t x req
+            exact False.elim (hit ⟨t,x,req⟩)
+          · rfl
+        · intro d mem t x req
+          rcases List.mem_cons.mp mem with rfl | mem
+          · exact hit ⟨t,x,req⟩
+          · exact tail d mem t x req
+    · exact .inr ⟨r :: pre,d,post,t,x,by rw [pos]; rfl,req,res,last⟩
+
+private theorem last_budget (es : List (Entry σ μ ε ρ lim)) (old : Option String) :
+    (writes es old = old ∧ ∀ e ∈ es, NoWrite e.output.records) ∨
+    ∃ pre e post before r after token text, es = pre ++ e :: post ∧
+      e.output.records = before ++ r :: after ∧ r.request = .privileged token (.clipboardWrite text) ∧
+      writes es old = some text ∧ NoWrite after ∧ ∀ d ∈ post, NoWrite d.output.records := by
+  induction es generalizing old with
+  | nil => exact .inl ⟨rfl,by simp⟩
+  | cons e es ih =>
+    have reduce : writes (e :: es) old = writes es (clipboardAfter old e.output.records) := rfl
+    rw [reduce]
+    rcases ih (clipboardAfter old e.output.records) with
+      ⟨same,tail⟩ | ⟨pre,d,post,l,r,h,t,x,pos,split,req,res,last⟩
+    · rw [same]
+      rcases last_record e.output.records old with ⟨eq,none⟩ | ⟨l,r,h,t,x,split,req,res,last⟩
+      · exact .inl ⟨eq,by simp only [List.forall_mem_cons]; exact ⟨none,tail⟩⟩
+      · exact .inr ⟨[],e,es,l,r,h,t,x,rfl,split,req,res,last,tail⟩
+    · exact .inr ⟨e :: pre,d,post,l,r,h,t,x,by rw [pos]; rfl,split,req,res,last⟩
+
+/-- Find the last write by occurrence, even when the same payload was
+written more than once or later steps contain only refusals. -/
+theorem last_write {text : String} (observed : writes entries none = some text) :
+    ∃ pre e post before r after token, entries = pre ++ e :: post ∧
+      e.output.records = before ++ r :: after ∧ r.request = .privileged token (.clipboardWrite text) ∧
+      NoWrite after ∧ ∀ d ∈ post, NoWrite d.output.records := by
+  rcases last_budget entries none with
+    ⟨eq,_⟩ | ⟨pre,e,post,l,r,h,t,x,pos,split,req,res,last⟩
+  · rw [eq] at observed
+    contradiction
+  cases Option.some.inj (res.symm.trans observed)
+  exact ⟨pre,e,post,l,r,h,t,pos,split,req,last⟩
+
 end LeanGtk.Headless
 
 namespace LeanGtk.Headless.Multi
