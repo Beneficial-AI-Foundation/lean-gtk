@@ -150,6 +150,6 @@ Not on Wayland, a known limit; the issue does not need it.
 | An empty selection leaves the clipboard alone | `field_copy_empty` |
 | A `SecureField` never puts its text on the clipboard | `field_copy_secret`; on real clipboards: `scripts/x11-fields.sh`, `scripts/test-macos-driver.sh` (job `macos`) and `scripts/test-win.sh` (job `windows`) |
 | Fields of one line and of several | Suite `app.fieldClipboard` runs both; `scripts/x11-fields.sh` too |
-| All three systems | X11: `x11_paste_text`, `x11_paste_no_text`, `scripts/x11-fields.sh` with two programs. macOS: `mac_field_paste_read`, `mac_field_paste_once`, job `macos` with the real clipboard. Windows: `win_field_paste_read`, `win_field_paste_once`, job `windows`. Wayland is a known limit |
+| All three systems | X11: `x11_paste_text`, `x11_paste_no_text`, `scripts/x11-fields.sh` with two programs. macOS, for a program that sets `Mac.Service.Config.pasteboard`: `mac_field_paste_read`, `mac_field_paste_once`, job `macos` with the real clipboard. Windows: `win_field_paste_read`, `win_field_paste_once`, job `windows`. Wayland is a known limit |
 | How to check it: a `UITest` that selects a word, copies it, moves the caret and pastes | Suite `app.fieldClipboard` |
 | By hand between two programs | `scripts/x11-fields.sh` does it with made key presses. By hand |

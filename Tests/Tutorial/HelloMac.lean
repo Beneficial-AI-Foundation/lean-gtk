@@ -9,7 +9,7 @@ def view (_ : Unit) : View (Update Unit) :=
 def main : IO UInt32 := do
   let fonts ← Driver.startupFonts none
   let stats ← Driver.Mac.run (App.simple () view "Notebook")
-    {backend := {fonts}, size := ⟨420,480⟩}
+    {backend := {fonts}, size := ⟨420,480⟩} (services := {pasteboard := true})
   return stats.code
 -- doc: end
 

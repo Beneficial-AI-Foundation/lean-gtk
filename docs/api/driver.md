@@ -357,6 +357,28 @@ image path.
 - `unchanged : Nat := 0` — Publications that changed no pixel and were not presented. `frames` does not count them.
 - `merged : Nat := 0` — Records of the input that were merged into the one after them and not delivered on their own. Zero without `Config.mergeInput`.
 
+## LeanGtk.Backend.Mac.Service
+
+Defined in [LeanGtk/Backend/Mac/Service.lean](../../LeanGtk/Backend/Mac/Service.lean).
+
+### `Mac.Service.Config`
+
+```lean
+structure Mac.Service.Config (σ μ : Type) : Type
+```
+
+What the macOS driver does for the program besides the window. Each service is off unless the
+program sets it here.
+
+- `menu : Option (σ → MenuCommands.Table μ) := none` — The commands of the menu bar with their shortcuts, built together for each published model. With no menu, the application's configured routing policy is untouched.
+- `title : String → String := id` — The heading in the menu bar for the key of a group in `menu`.
+- `appearance : Bool := false` — Follow the settings of macOS for dark mode, contrast, reduced motion and text size.
+- `accessibility : Bool := false` — Publish installed accessibility nodes and accept their checked actions.
+- `pasteboard : Bool := false` — Open the clipboard to the program: for copy, cut and paste in text fields, and for `Cmd.clipboardRead` and `Cmd.clipboardWrite`. A write still needs a recent user action. When this is off, each of them is refused and counted in `Stats.refused`, and a cut still deletes the text in its field.
+- `panel : Option (Mac.Panels.Completion → μ) := none` — Opt into panels by mapping validated results to application messages.
+- `about : Option μ := none` — The message for About in the application menu. Without it the row opens the standard panel of macOS.
+- `opened : Option (FileDrop.Grant → μ) := none` — The message for a file that the user opened with the app: in the Finder with a double click or Open With, or by a drop on the icon of the app. One for each file, in order, after the first frame. The `Info.plist` of the app says which types it opens. Without a handler such files are refused and counted. It brings no `UserActivation`.
+
 ## LeanGtk.Driver.Wayland
 
 Defined in [LeanGtk/Driver/Wayland.lean](../../LeanGtk/Driver/Wayland.lean).
