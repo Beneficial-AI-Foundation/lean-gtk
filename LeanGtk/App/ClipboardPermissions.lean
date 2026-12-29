@@ -1541,4 +1541,28 @@ theorem State.registered_handoff {rt : Runtime.State σ μ lim} {out : Action}
   repeat' split at step
   all_goals cases step; exact Iff.rfl
 
+/-- A checked grant that was not submitted goes out when the transport is free, and waits otherwise. -/
+theorem State.handoff_ready (held : s.holds c) (fresh : s.position c.serial = some 0)
+    (check : s.check ctx route c = true) :
+    s.handoff ctx route c (.start false) = (s,.stalled) ∧
+    ∃ next, s.handoff ctx route c (.start true) = (next,.submit c) := by
+  obtain ⟨g,slot,rfl⟩ := held
+  have zero : s.cursor = 0 := by
+    have := position_of slot
+    exact Option.some.inj (this.symm.trans fresh)
+  unfold State.handoff
+  simp [slot,check,zero]
+
+/-- A held grant stays through every later native input. No gesture can replace it. -/
+theorem State.receive_held (held : s.holds c) (ctx : Context) (p : Program σ μ ε ρ)
+    (rt : Runtime.State σ μ lim) (raw : RawEvent) :
+    s.after (s.receiveNative ctx p rt raw).2 = s := by
+  obtain ⟨g,slot,_⟩ := held
+  have none : (s.receiveNative ctx p rt raw).2 = none := by
+    simp only [State.receiveNative,State.read,bind]
+    repeat' split
+    all_goals simp [State.offer,guard,slot]
+  rw [none]
+  rfl
+
 end LeanGtk.Clipboard.Permissions

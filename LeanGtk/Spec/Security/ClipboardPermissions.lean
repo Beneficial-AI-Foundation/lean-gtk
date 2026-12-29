@@ -1,4 +1,5 @@
 import LeanGtk.App.HistoryAdmission
+import LeanGtk.Backend.X11.Scoped
 
 /-! # Clipboard reply channels (Plan.md §4.11 C-1, C-5, review/PLAN.md §2b)
 
@@ -118,5 +119,54 @@ def scoped_reply_ready : Prop :=
       (s.complete now (Scoped.identity c) (.received payload.bytes)).2 = .delivered) ∧
     (∀ token bytes, c.operation = .write token bytes →
       (s.complete now (Scoped.identity c) .written).2 = .written)
+
+/-! ## Scoped transfers on an X11 connection -/
+
+open X11.Multi (State Batch iteration)
+open X11.Multi.ScopedSlot (Launch Live Tied Crossed Log)
+open Clipboard.Permissions (Candidate)
+
+/-- PRIMARY SPEC
+C-1, C-5. At every point of every turn of a connection that started scoped, there is an exact log of
+the transfers that were handed to the wire. While a transfer waits for its result, the wire tag and
+the stored typed ID name the same entry, which is the submitted grant in the slot. If the wire has a
+command in progress, it is that of this grant: its window, its tag and, for a write, its bytes. -/
+def scoped_transport : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (b : Batch σ μ ε ρ lim), Live k b →
+    ∃ log : Log, Tied k b.1 log ∧
+      (b.1.awaiting = true → ∀ rt, b.1.runtime = some rt → ∃ c, (b.1.selectionTag,c) ∈ log ∧
+        b.1.transfer? = some (Scoped.identity c) ∧ Scoped.Submitted k.profile rt c ∧
+        ∀ wire x, b.1.session = some wire → wire.selections.occupant? = some x →
+          x.1 = c.target.window ∧ x.2.1 = b.1.selectionTag ∧
+          ∀ payload, x.2.2.2 = some payload → ∃ token, c.operation = .write token payload.bytes)
+
+/-- PRIMARY SPEC
+C-1, C-5. What one step of the backend can do to the transfers of a scoped connection (`Crossed`).
+A transfer is handed to a free wire only in the scoped branch, with a grant that is authorized at
+that moment. With an occupied wire the grant is checked again and waits under the same ID. A result
+ends exactly the grant that is logged under the tag of the result. No other step starts a transfer. -/
+def scoped_crossing : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (b : Batch σ μ ε ρ lim) r log,
+    Live k b → Tied k b.1 log → iteration b = .ok r →
+    ∃ log', Tied k r.value.1 log' ∧ log <+: log' ∧
+      ((¬ b.1.granting ∧ log' = log ∧ (r.value.1.awaiting = true → b.1.awaiting = true)) ∨
+        Crossed k b.1 log r.value.1 log')
+
+/-- SECONDARY SPEC
+C-5. A permitted transfer is sent. While the wire is occupied the grant keeps its place, and with a
+free wire that accepts the command it is submitted in one step under the current tag. -/
+def scoped_transport_ready : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Log)
+    wire rt (held bound : Scoped.Session k.profile σ μ ε ρ lim) (c : Candidate),
+    Tied k s log → s.awaiting = false → s.session = some wire → s.runtime = some rt →
+    Scoped.unpack? k.profile rt = some held →
+    held.prepare (s.now-s.epoch) = (bound,.selected c) → bound.Authorized (s.now-s.epoch) c →
+    bound.position c = some 0 →
+    bound.handoff (s.now-s.epoch) c (.start false) = (bound,.stalled) ∧
+    (wire.selections.available = true →
+      (∀ (m : Machine σ μ ε ρ lim) r, m.clipboard = some (c.target.window,r) → m.state = rt.state →
+        rt.clipboard = some (c.target.window,r) → ∃ w, s.submit wire m c.target.window r = .ok w) →
+      ∃ t, s.grant = .ok (t,{}) ∧ t.awaiting = true ∧ t.transfer? = some (Scoped.identity c) ∧
+        t.selectionTag = s.selectionTag)
 
 end LeanGtk.Spec

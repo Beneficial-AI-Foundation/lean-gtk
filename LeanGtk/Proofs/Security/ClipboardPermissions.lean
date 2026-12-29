@@ -144,4 +144,28 @@ theorem scoped_reply_ready : Spec.scoped_reply_ready := by
   intro σ μ ε ρ lim policy s now c index live sent
   exact Scoped.Session.complete_ready live.holds sent live
 
+theorem scoped_transport : Spec.scoped_transport := by
+  intro σ μ ε ρ lim k b live
+  obtain ⟨⟨log,tied⟩,slot⟩ := live.tied
+  refine ⟨log,tied,fun waiting rt runtime => ?_⟩
+  obtain ⟨c,same,entry,sub⟩ := tied.current waiting runtime
+  refine ⟨c,entry,same,sub,fun wire x session occupied => ?_⟩
+  obtain ⟨d,mem,owner,tag,_,op⟩ := X11.Multi.ScopedSlot.wired tied slot waiting session occupied
+  have eq : d = c := congrArg Prod.snd ((tied.exact mem entry).1 tag)
+  subst eq
+  exact ⟨owner,tag,op⟩
+
+theorem scoped_crossing : Spec.scoped_crossing := by
+  intro σ μ ε ρ lim k b r log _ tied ok
+  obtain ⟨log',next,moved⟩ := X11.Multi.ScopedSlot.iterated tied ok
+  refine ⟨log',next,?_,moved⟩
+  rcases moved with ⟨_,rfl,_⟩ | moved
+  · exact List.prefix_rfl
+  · cases moved <;> first | exact List.prefix_append .. | exact List.prefix_rfl
+
+theorem scoped_transport_ready : Spec.scoped_transport_ready := by
+  intro σ μ ε ρ lim k s log wire rt held bound c tied fresh session runtime opened prepared allowed first
+  exact ⟨(Windows.Restricted.Scoped.Session.handoff_ready allowed first).1,fun free accepts =>
+    X11.Multi.ScopedSlot.sends tied session runtime fresh opened prepared allowed first free accepts⟩
+
 end LeanGtk.Proofs

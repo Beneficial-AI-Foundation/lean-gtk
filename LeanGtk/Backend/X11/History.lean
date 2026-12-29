@@ -209,6 +209,52 @@ inductive Recorded (profile : Option Windows.Restricted.Profile) (p : Program σ
   | running {settings m entries} : Run profile p settings mode true m entries →
       Recorded profile p mode (some settings) (some m) entries
 
+/-- No run of an ordinary or class-only host has a clipboard scope. -/
+theorem unscoped {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
+    {mode : Runtime.Mode μ} {settings : Runtime.Config μ lim} {serialize : Bool}
+    {m : Windows.Machine σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)}
+    (run : Run profile p settings mode serialize m entries) : m.scope = none := by
+  have turn (m : Windows.Machine σ μ ε ρ lim) : (proceed profile p m mode).1.scope = m.scope := by
+    cases profile with
+    | none => exact (resume_scope p m mode).1
+    | some policy => exact (resume_scope p m mode).2 policy
+  induction run with
+  | start ok =>
+    rw [launch_seed] at ok
+    cases first : seed p settings serialize with
+    | error => rw [first] at ok; contradiction
+    | ok initial =>
+      rw [first] at ok
+      have eq := congrArg Prod.fst (Except.ok.inj ok)
+      exact (congrArg Windows.Machine.scope eq).symm.trans ((turn initial).trans (seed_scope first))
+  | step _ ok ih =>
+    obtain ⟨_,middle,errors,report,accepted,done,_⟩ := advance_accepted ok
+    have eq := congrArg Prod.fst done
+    exact (congrArg Windows.Machine.scope eq).symm.trans
+      ((turn middle).trans ((host_scope.2.2.2 _ _ accepted).trans ih))
+  | resume _ ok ih =>
+    have eq := congrArg Prod.fst ok
+    exact (congrArg Windows.Machine.scope eq).symm.trans ((turn _).trans ih)
+  | host _ change ih =>
+    refine Eq.trans ?_ ih
+    cases change with
+    | clipboard h => exact host_scope.1 _ _ h
+    | paste h => exact host_scope.2.1 _ _ h
+    | drop h => exact host_scope.2.2.1 _ _ h
+    | drive | interrupt | discard => rfl
+  | rejected _ _ ih => exact ih
+
+/-- So the scoped branch of the driver belongs to scoped launches alone. -/
+theorem Recorded.not_granting {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
+    {mode : Runtime.Mode μ} {before : Option (Runtime.Config μ lim)} {s : State σ μ ε ρ lim}
+    {entries : List (Entry σ μ ε ρ lim)} (h : Recorded profile p mode before s.runtime entries) :
+    ¬ s.granting := by
+  intro kind
+  obtain ⟨_,m,_,_,_,live,_,_,opened,_⟩ := SlotTransfer.granting kind
+  rw [live] at h
+  cases h with
+  | running run => rw [unscoped run] at opened; contradiction
+
 variable {settings : Runtime.Config μ lim} {m : Windows.Machine σ μ ε ρ lim}
   {entries : List (Entry σ μ ε ρ lim)} {report : Windows.Output μ ε}
   {negotiated : Option (Runtime.Config μ lim)}
@@ -1870,6 +1916,7 @@ theorem multi_iteration_history (callbacks : Callbacks profile p mode b.1)
     refine ⟨_,_,_,.budget kind live ext,history,?_⟩
     rw [done]
     exact Array.toList_push
+  | grant kind => exact absurd kind prior.not_granting
   | slot kind =>
     obtain ⟨_,suffix,report,step,history,done⟩ :=
       SlotTransfer.multi_reply_history callbacks prior kind ok
@@ -2001,7 +2048,7 @@ theorem multi_iteration_failure (callbacks : Callbacks profile p mode b.1)
       Attempt profile p mode b e before after last suffix ∧
       Recorded profile p mode after last (entries ++ suffix) := by
   refine ⟨fun _ ok => by rw [failed] at ok; contradiction,?_⟩
-  rcases failure_site failed with early | kind | budget | slot
+  rcases failure_site failed with early | kind | budget | slot | granted
   · exact ⟨_,_,_,.early early,by simpa using prior⟩
   · obtain ⟨empty,_,_,wire,session,_⟩ := launch_ready kind
     rw [empty] at prior
@@ -2019,6 +2066,7 @@ theorem multi_iteration_failure (callbacks : Callbacks profile p mode b.1)
   · obtain ⟨_,m,suffix,attempt,history⟩ :=
       SlotTransfer.multi_reply_failure callbacks prior slot failed
     exact ⟨_,_,suffix,.slot slot attempt,history⟩
+  · exact absurd granted prior.not_granting
 
 /-! ## Reaching a failed iteration in the bounded loop -/
 
