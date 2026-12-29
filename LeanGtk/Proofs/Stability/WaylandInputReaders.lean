@@ -75,4 +75,83 @@ theorem seat_frame_passed : Spec.seat_frame_passed := by
     · rw [a] at bad; cases bad; exact c
     · rw [a] at bad; cases bad
 
+/-- Each step reads at the place that the last one left. -/
+theorem seat_stream_read : Spec.seat_stream_read :=
+  ⟨fun _ _ _ _ _ _ b ok fits => Backend.start_incoming ok b fits,
+    fun _ b idle fits => Backend.settled_incoming idle b fits,
+    fun _ _ _ busy inc ok => Backend.pump_waits busy inc ok,fun _ _ _ _ inc => Backend.step_reads inc⟩
+
+private theorem callback_error {σ μ ε ρ τ δ : Type} {lim : Limits} {s : Loop.State σ μ ε ρ τ δ lim}
+    {op : Backend.History.Call μ ρ} {why : Error} (bad : op.invoke s.program = .error why)
+    {outcome : Result (Loop.State σ μ ε ρ τ δ lim)} (actual : Loop.Callback s op outcome) :
+    outcome = .error why := by
+  rcases actual.factor with ⟨err,a,c⟩ | ⟨_,_,a,_⟩
+  · rw [a] at bad; cases bad; exact c
+  · rw [a] at bad; cases bad
+
+private theorem idle_group {lim : Limits} {g : Bool} {c : Session lim} {f : Wire.Frame}
+    (free : g = false ∨ Backend.pointing c f = true) : ¬ (g = true ∧ Backend.pointing c f = false) := by
+  rintro ⟨a,b⟩
+  rcases free with h | h
+  · rw [a] at h; cases h
+  · rw [b] at h; cases h
+
+private theorem asks_nothing {lim : Limits} {c : Session lim} {f : Wire.Frame} (mine : c.isInput f = true)
+    (asked : c.ancillary f = .ok none) : c.keymapSize f = .ok none := Session.ancillary_none mine asked
+
+/-- The error passes the session, the step and the callback unchanged. -/
+theorem seat_stream_refused : Spec.seat_stream_refused := by
+  intro σ μ ε ρ τ δ lim l
+  refine ⟨?_,?_⟩
+  · intro input b k stop f p seat why inc got free mine asked shown has refuses
+    have r := Backend.step_reads inc
+    dsimp only at r
+    rw [got] at r
+    dsimp only at r
+    rw [ite_eq_right (idle_group free),asked] at r
+    dsimp only at r
+    rw [Session.receive_refused (keymap := none) mine (asks_nothing mine asked) (Nat.zero_le _) shown has refuses] at r
+    exact ⟨r,fun _ actual => callback_error (op := .step input) r actual⟩
+  · intro b n f waits what
+    have r := Backend.keymap_reads b waits what
+    refine ⟨fun ne => ?_,?_⟩
+    · obtain ⟨why,bad⟩ := r.1 ne
+      exact ⟨why,bad,fun _ actual => callback_error (op := .keymap b) bad actual⟩
+    · intro p seat why eq mine asked shown has refuses
+      have r := r.2 eq
+      rw [Session.receive_refused mine (by rw [asked,← eq]; rfl) (Nat.zero_le _) shown has refuses] at r
+      exact ⟨r,fun _ actual => callback_error (op := .keymap b) r actual⟩
+
+/-- Nothing that the step does after the session can fail here. -/
+theorem seat_stream_accepted : Spec.seat_stream_accepted := by
+  intro σ μ ε ρ lim s c linked
+  refine ⟨fun input b k stop f inc got free => ⟨?_,?_⟩,?_⟩
+  · intro u alive mine asked took sent calm
+    obtain ⟨going,none_⟩ := Backend.incoming_free inc
+    obtain ⟨t,out,ok,samples,waits⟩ := Backend.step_accepts inc got free asked took
+      ⟨linked,going,alive,Session.receive_still mine took,calm⟩ sent
+    exact ⟨t,out,ok,samples,waits.trans none_⟩
+  · intro what v asked sent
+    exact Backend.step_halts inc got free asked linked sent
+  · intro b f u going alive waits what free mine took sent
+    have r := (Backend.keymap_reads b waits what).2 rfl
+    rw [took] at r
+    obtain ⟨_,x,_,_,at_,kind,_,_,_,_,_,quiet,_⟩ := Session.receive_keymap took
+    refine r.2 ⟨linked,going,alive,Session.receive_still mine took,
+      .inr ⟨.inl ?_,free,quiet⟩⟩ sent
+    change ((c.client.registry.lookup f.objectId).any fun x => x.iface == "wl_pointer" && !x.retired) = false
+    rw [at_]
+    simp [kind]
+
+/-- B-1, S-6. The count of the keymap decoder agrees with it and is linear in the input. -/
+theorem wayland_keymap_work : Spec.wayland_keymap_work := fun lim b =>
+  ⟨XkbKeymap.Work.decodeW_result lim b,XkbKeymap.Work.decodeW_bound lim b,XkbKeymap.Work.decodeW_large⟩
+
+/-- B-1, S-6. The count of the seat agrees with it and is bounded, along a session by the limits alone. -/
+theorem seat_event_work : Spec.seat_event_work := by
+  refine ⟨fun table s c lookup f payload now => ⟨Seat.Work.receiveW_result ..,Seat.Work.receiveW_cost ..,
+    Seat.Work.receiveW_early⟩,fun _ _ _ _ _ _ _ start run has table c lookup f payload now => ?_⟩
+  have cost := (Session.run_small run (Session.start_desk start).1 has).cost table c lookup f payload now
+  cases payload <;> exact cost
+
 end LeanGtk.Proofs
