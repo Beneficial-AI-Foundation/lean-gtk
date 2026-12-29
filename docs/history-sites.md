@@ -484,3 +484,12 @@ receipt and its validated token at actual admission. `Served.copies`
 distinguishes a source replacement from a new selection request and
 preserves the order of the payloads. This does not show when another
 client reads a previously offered selection.
+
+### Wayland callbacks and reader order, wave 47
+
+`loop_start_history` and `Linked.advance` relate installation and the five
+callback forms to actual backend execution. `ReaderLog.order` places
+completed and pending readers in order among the emitted records.
+`Execution.delivery` recovers the field ticket or callback and the
+validated bytes for a visible paste. Matching each occurrence through
+the descriptor loop and proving transport behavior remain open.
