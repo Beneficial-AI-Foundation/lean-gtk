@@ -6308,4 +6308,263 @@ theorem ReadError.no_commit (bad : ReadError s) :
 
 end Admission
 
+
+/-! ## Live packet provenance through the host scheduler (§8a) -/
+
+/-- An active driver retains only initialized live connections. A stopped
+driver may still hold a closed session for local shutdown callbacks.
+Recording the earlier halt bit rules out reviving a stopped driver. -/
+def State.Packets (s : State σ μ ε ρ lim) (prior : Bool) : Prop :=
+  s.halted = false → prior = false ∧ ∀ wire, s.session = some wire → wire.LivePacket
+
+namespace State.Packets
+
+variable {prior : Bool} {s t : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim}
+  {out : Windows.Output μ ε} {wire next : MultiSession.State lim}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+private theorem put (h : s.Packets prior) (found : s.session = some wire)
+    (move : wire.LivePacket → next.LivePacket) :
+    s.halted = false → prior = false ∧ ∀ w, some next = some w → w.LivePacket := by
+  intro live
+  refine ⟨(h live).1,?_⟩
+  intro w eq
+  cases eq
+  exact move ((h live).2 wire found)
+
+private theorem relink (h : s.Packets prior) : s.relink.Packets prior := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact h
+
+private theorem timed (h : s.Packets prior) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    (s.timed rt time).1.Packets prior := by
+  unfold State.timed
+  dsimp only
+  split <;> exact h.relink
+
+private theorem arm (h : s.Packets prior) (ok : s.arm m = .ok t) : t.Packets prior := by
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact h | exact h.relink | skip
+  rename_i present _ _ sent
+  exact h.relink.put present (fun a => a.localCall (.requestRefresh sent))
+
+private theorem commit (h : s.Packets prior) (ok : s.commit m out = .ok t) : t.Packets prior := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact h
+  split at ok
+  · cases ok; exact h
+  split at ok <;> try contradiction
+  rename_i armed
+  have good := arm (by exact h) armed
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact good
+
+private theorem deliver {e} (h : s.Packets prior) (ok : s.deliver m e = .ok (t,out)) : t.Packets prior := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact h.commit (by assumption)
+
+private theorem observe (h : s.Packets prior) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) : (s.observe rt e).1.Packets prior := by
+  cases e <;> first | exact h | exact h.timed _ _
+
+private theorem ordinary (h : s.Packets prior) (ok : s.ordinary m = .ok (t,out)) : t.Packets prior := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact h
+  exact (observe (s := {s with inputs := x.rest}) h (x.start m) x.input).deliver ok
+
+private theorem scale {o value} (h : s.Packets prior)
+    (found : s.session.bind (·.takeScale) = some (next,o,value)) :
+    State.Packets {s with session := some next} prior := by
+  obtain ⟨wire,present,took⟩ := Option.bind_eq_some_iff.mp found
+  exact h.put present (fun a => a.localCall (.takeScale took))
+
+private theorem run (h : s.Packets prior) (ok : s.run = .ok (t,out)) : t.Packets prior := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt _
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i c
+    cases ok
+    exact h.commit c
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases clock : s.tick
+  · simp only [clock,↓reduceIte] at ok
+    exact deliver (by exact h.timed rt (s.now-s.epoch)) ok
+  simp only [clock,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | (exact deliver (by exact h) ok)
+    | exact h.ordinary ok
+    | (rename_i found _; cases ok; exact h.scale found)
+    | (rename_i found _; exact deliver (by exact h.scale found) ok)
+
+private theorem stage (h : s.Packets prior) (present : s.session = some wire)
+    (ok : s.stage wire = .ok t) : t.Packets prior := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | (rename_i call; exact h.put present (fun a => a.close call))
+    | (rename_i call; exact h.put present (fun a => a.localCall (.openWindow call)))
+    | (rename_i call; exact h.put present (fun a => a.localCall (.prepare call)))
+    | exact h.put present (fun a =>
+        (a.localCall (.installScale _ _)).localCall (.update (by assumption)))
+    | exact h.put present (fun a =>
+        ((a.localCall (.installScale _ _)).localCall (.update (by assumption))).configure
+          (by assumption))
+
+private theorem drive (h : s.Packets prior) (ok : s.dropDrive = .ok t) : t.Packets prior := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i present
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact h
+    | (rename_i call; exact h.put present (fun a => a.configure call))
+    | exact h.put present (fun a => a.drive (by assumption))
+
+private theorem clipboard (h : s.Packets prior) (ok : s.clipboard = .ok (t,out)) : t.Packets prior := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i present
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | (rename_i submitted
+       obtain ⟨_,_,_,_,call⟩ := SlotTransfer.submit_iff.mp submitted
+       exact h.put present (fun a => a.localCall (.submitSelection call)))
+    | (refine commit ?_ (by assumption); first
+         | exact h.put present id
+         | exact h.put present (fun a => a.localCall (.takeSelection (by assumption))))
+
+private theorem finish (h : s.Packets prior) (ok : s.finish = .ok t) : t.Packets prior := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact h.put (by assumption) (fun a => a.finish (by assumption))
+
+private theorem filter (h : s.Packets prior) (ok : s.filter = .ok t) : t.Packets prior := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact h
+
+private theorem tick (h : s.Packets prior) (time : Instant) :
+    s.halted = false → prior = false ∧ ∀ w, s.session.map (fun old => (old.selectionTick time).xdndTick time) =
+      some w → w.LivePacket := by
+  intro live
+  refine ⟨(h live).1,?_⟩
+  intro w eq
+  obtain ⟨old,present,rfl⟩ := Option.map_eq_some_iff.mp eq
+  exact ((h live).2 old present).tick time
+
+private theorem enqueue {xs} (h : s.Packets prior) (ok : s.enqueue xs = .ok t) : t.Packets prior := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact h
+
+/-- Successful admission either keeps the session, performs a local
+presentation or tick, or halts on disconnect. -/
+theorem admitted {i} (h : s.Packets prior) (ok : Admitted s i t) : t.Packets prior := by
+  unfold Admitted State.accept at ok
+  cases i
+  case disconnected =>
+    cases ok
+    intro live
+    contradiction
+  case clock time =>
+    simp only [State.offer,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | (cases ok; exact h.tick (max s.now time))
+      | exact enqueue (by exact h.tick (max s.now time)) ok
+  case filled =>
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    exact h.put (by assumption) (fun a => a.localCall (.presentShared (by assumption)))
+  all_goals
+    simp only [State.refresh,State.offer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact h) | exact enqueue (by exact h) ok
+
+private theorem read {u : State σ μ ε ρ lim}
+    (receive : ∀ {v stop}, Admission.Read s v stop → v.Packets prior)
+    (ok : s.read = .ok u) : u.Packets prior := by
+  obtain ⟨_,path⟩ := Admission.read ok
+  exact receive path
+
+/-- The reader's connection invariant suffices to cover all scheduler
+branches. Early stops leave any refused output entirely uncommitted. -/
+theorem advance (h : b.1.Packets prior)
+    (receive : ∀ {v stop}, Admission.Read b.1 v stop → v.Packets prior)
+    (ok : iteration b = .ok r) : r.value.1.Packets prior := by
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact h
+      | exact h.filter (by assumption)
+      | exact h.drive (by assumption)
+      | exact h.finish (by assumption)
+      | exact h.stage (by assumption) (by assumption)
+      | exact h.run (by assumption)
+      | exact h.clipboard (by assumption)
+      | exact read receive (by assumption)
+      | (refine commit ?_ (by assumption)
+         exact h.put (by assumption) (fun a => a.localCall (.size _)))
+      | exact h.put (by assumption) (fun a => a.settings (by assumption))
+      | exact h.put (by assumption) (fun a => a.attach _)
+      | exact h.put (by assumption) (fun a => a.localCall (.startPacing (by assumption)))
+      | exact h.put (by assumption) (fun a => a.xdnd (by assumption))
+      | exact h.put (by assumption) (fun a => a.selection (by assumption))
+      | exact h.put (by assumption) (fun a => a.poll (by assumption))
+      | exact h.put (by assumption) (fun a => a.cursor (by assumption))
+
+private theorem release (h : s.Packets prior) :
+    s.halted = false → prior = false ∧ ∀ w, s.session.map (fun old => {old with released := []}) = some w →
+      w.LivePacket := by
+  intro live
+  refine ⟨(h live).1,?_⟩
+  intro w eq
+  obtain ⟨old,present,rfl⟩ := Option.map_eq_some_iff.mp eq
+  exact ((h live).2 old present).localCall .release
+
+theorem complete {result} (h : b.1.Packets prior) (ok : completeBatch b = .ok (t,result)) :
+    t.Packets prior := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  · exact relink (by exact h.release)
+  exact relink (by exact h)
+
+/-- The range fold may stop after any iteration, including a terminal
+read. Completion can still drain the release list after that stop. -/
+theorem turn {i result} (h : s.Packets prior)
+    (receive : ∀ {u v : State σ μ ε ρ lim} {stop}, u.Packets prior → Admission.Read u v stop → v.Packets prior)
+    (ok : step s i = .ok (t,result)) : t.Packets prior := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have kept := loop_keeps (fun b : Batch σ μ ε ρ lim => b.1.Packets prior)
+    (fun _ => iteration) (fun _ _ _ prev call => advance prev (receive prev) call)
+    _ _ _ (h.admitted got) loop
+  exact complete kept done
+
+end State.Packets
+
 end LeanGtk.X11.Multi

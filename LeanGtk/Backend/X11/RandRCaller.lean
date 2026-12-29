@@ -756,5 +756,100 @@ theorem display_consistent {bytes} (before : Consistent s)
   obtain ⟨running,same,_⟩ := display_link ok
   exact fun _ wire stored => before running wire (same.symm.trans stored)
 
+/-! ## Initialized transport histories -/
+
+variable {prior : Bool} {i : Multi.Input μ ρ} {reports : List (Windows.Output μ ε)}
+  {b : Multi.Batch σ μ ε ρ lim} {result : ForInStep (Multi.Batch σ μ ε ρ lim)}
+  {edges : List (Multi.Edge σ μ ε ρ lim)} {edge : Multi.Edge σ μ ε ρ lim}
+
+theorem Consistent.active (h : Consistent s) : Active s :=
+  fun live w found => (h live w found).1
+
+private theorem packets (h : Consistent s) : s.Packets s.halted := by
+  intro live
+  refine ⟨live,?_⟩
+  intro w found
+  obtain ⟨path,_,good⟩ := h live w found
+  exact ⟨path,good.1.2.1⟩
+
+/-- Recover the full chronological startup witness from reachability
+and liveness, independently of any assumed discovery phase. -/
+theorem of_packets (h : s.Packets prior) : Consistent s := by
+  intro live w found
+  obtain ⟨path,alive⟩ := (h live).2 w found
+  exact ⟨path,path.consistent alive⟩
+
+private theorem receive_packets (h : s.Packets prior) (path : Read s t stopped) :
+    t.Packets prior := by
+  intro live
+  have old : s.halted = false := by
+    cases path.link with
+    | more wait => exact wait.halted.symm.trans live
+    | connected _ _ kept | events _ _ _ kept => exact kept.halted.symm.trans live
+    | terminal _ _ _ _ stop => rw [stop.halted] at live; contradiction
+  exact ⟨(h old).1,(packets (read_consistent (of_packets h) path) live).2⟩
+
+theorem iteration_consistent (h : Consistent b.1) (ok : iteration b = .ok result) :
+    Consistent result.value.1 :=
+  of_packets ((packets h).advance (receive_packets (packets h)) ok)
+
+private theorem many (h : s.Packets prior) (run : Turns s reports t) : t.Packets prior := by
+  induction run with
+  | refl => exact h
+  | step _ ok ih => exact ih.turn receive_packets ok
+
+/-- A disconnected driver can drain local callbacks, but even subsequent
+inputs and successful turns cannot restart it with a different setup. -/
+theorem halted_forever (stop : s.halted = true) (run : Turns s reports t) :
+    t.halted = true := by
+  have h : s.Packets true := by intro live; rw [stop] at live; contradiction
+  cases live : t.halted
+  · have bad := (many h run live).1
+    contradiction
+  rfl
+
+theorem turns_consistent (h : Consistent s) (run : Turns s reports t) : Consistent t :=
+  of_packets (many (packets h) run)
+
+/-- Includes a prefix of a failed or interrupted turn. A failed iteration
+provides no new state for later transport operations. -/
+theorem before_consistent (h : Consistent s) (pre : Before s i b) : Consistent b.1 := by
+  induction pre with
+  | start got => exact of_packets ((packets h).admitted got)
+  | more _ call ih => exact iteration_consistent ih call
+
+/-- Both ends of every committed edge, including an early done result. -/
+theorem member_consistent (h : Consistent s) (run : Installation.Execution s reports edges t)
+    (mem : edge ∈ edges) :
+    iteration edge.1 = .ok edge.2 ∧ Consistent edge.1.1 ∧ Consistent edge.2.value.1 := by
+  induction run with
+  | empty => simp at mem
+  | more earlier trace ih =>
+    rcases List.mem_append.mp mem with old | recent
+    · exact ih old
+    obtain ⟨_,_,got,_,loop,_⟩ := trace
+    have ok := (loop.member recent).1
+    have pre := before_consistent (turns_consistent h earlier.turns) (loop.before (.start got) recent)
+    exact ⟨ok,pre,iteration_consistent pre ok⟩
+
+/-- Ordinary, input method and restricted starts, with every host switch.
+On a fresh start there is no inherited wire or pending reply. -/
+theorem initialized {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
+    {cfg : Backend.Config μ lim} {name data : ByteArray} {mode : Runtime.Mode μ} {now : Instant}
+    {ime : Bool} {out : Multi.Output μ ε}
+    (ok : Multi.Opened p cfg name data mode now profile ime s out)
+    (requested available paced latched : Bool) :
+    let shared := if profile.isSome then false else requested && available
+    let m := ((s.share shared).pace paced).latch latched
+    Consistent m ∧ ∀ {seen t}, Turns m seen t → Consistent t := by
+  intro shared m
+  have empty : m.session = none := (opened ok requested available paced latched).1
+  have h : Consistent m := by
+    intro live w present
+    rw [empty] at present
+    contradiction
+  exact ⟨h,fun run => turns_consistent h run⟩
+
 end Link
+
 end LeanGtk.X11.RandR

@@ -4453,6 +4453,8 @@ private theorem drive_opcodes {μ : Type} {s t : State lim} {owner repair delive
 /-- Local session calls in between packets that may change the window
 roster or enqueue work but leave the entire client unchanged. -/
 inductive LocalStep (s : State lim) : State lim → Prop
+  | size (size) : LocalStep s {s with config.size := size}
+  | release : LocalStep s {s with released := []}
   | openWindow {o title options t} (ok : s.openWindow o title options = .ok t) : LocalStep s t
   | update {o title options t} (ok : s.update o title options = .ok t) : LocalStep s t
   | takeScale {o scale t} (ok : s.takeScale = some (t,o,scale)) : LocalStep s t
@@ -4474,6 +4476,7 @@ private theorem present_client {s t : State lim} {o ops}
 /-- Local session calls cannot replace the connection or update its FIFO. -/
 theorem LocalStep.client {s t : State lim} (step : LocalStep s t) : t.client = s.client := by
   cases step with
+  | size | release => rfl
   | openWindow ok =>
     simp only [State.openWindow,bind,Except.bind,pure,Except.pure] at ok
     repeat' split at ok <;> try contradiction
@@ -5363,6 +5366,7 @@ task without a serial. All other local calls preserve the three machines. -/
 theorem LocalStep.aux {s t : State lim} (step : LocalStep s t) (valid : s.AuxSafe) :
     t.AuxSafe := by
   cases step with
+  | size | release => exact valid
   | openWindow ok =>
     simp only [State.openWindow,bind,Except.bind,pure,Except.pure] at ok
     repeat' split at ok <;> try contradiction
@@ -7340,6 +7344,7 @@ private theorem pacing_handled {s t : State lim} (ok : s.startPacing = .ok t) : 
 
 private theorem LocalStep.handled {s t : State lim} (step : LocalStep s t) : Handled s t := by
   cases step with
+  | size | release => exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id
   | openWindow ok => exact open_handled ok
   | update ok => exact update_handled ok
   | prepare ok => exact prepare_handled ok
@@ -7582,5 +7587,69 @@ theorem PacketReachable.consistent {s : State lim} (path : PacketReachable s)
     obtain ⟨_,next⟩ := advance.consistent before good live
     rw [next.1.1]
     exact ⟨_,next⟩
+
+
+/-- A session the running driver may continue to use. -/
+def State.LivePacket (s : State lim) : Prop := PacketReachable s ∧ s.client.closed = false
+
+namespace State.LivePacket
+
+variable {s t : State lim} (h : s.LivePacket)
+
+include h
+
+theorem localCall (ok : LocalStep s t) : t.LivePacket :=
+  ⟨.step h.1 (.localCall ok),ok.client ▸ h.2⟩
+
+theorem close {o} (ok : s.closeWindow o = .ok t) : t.LivePacket :=
+  ⟨.step h.1 (.closeWindow ok),(closeWindow_handled ok).2.trans h.2⟩
+
+theorem finish (ok : s.close = .ok t) : t.LivePacket :=
+  ⟨.step h.1 (.close ok),(close_handled ok).2.trans h.2⟩
+
+theorem configure {o on} (ok : s.setXdnd o on = .ok t) : t.LivePacket :=
+  ⟨.step h.1 (.configure ok),(configure_handled ok).2.trans h.2⟩
+
+theorem drive {μ : Type} {owner repair delivery} {targets : Route.FileTargets μ lim}
+    (ok : s.driveXdnd owner targets repair = some (t,delivery)) : t.LivePacket :=
+  ⟨.step h.1 (.drive ok),(drive_handled ok).2.trans h.2⟩
+
+theorem tick (now) : ((s.selectionTick now).xdndTick now).LivePacket := by
+  refine ⟨.step (.step h.1 (.selectionTick now)) (.xdndTick now),?_⟩
+  have prior : (s.selectionTick now).client.closed = false := by
+    simp only [State.selectionTick,SelectionWire.State.tick]
+    repeat' split
+    all_goals exact h.2
+  simp only [State.xdndTick,XdndWire.State.tick]
+  repeat' split
+  all_goals exact prior
+
+theorem poll {w} (ok : s.poll = .ok (some w)) : w.state.LivePacket := by
+  obtain ⟨_,valid⟩ := h.1.consistent h.2
+  exact ⟨.step h.1 (.write ok),(valid.poll ok).1.2.1⟩
+
+theorem selection {w} (ok : s.pollSelection = .ok (some w)) : w.state.LivePacket := by
+  obtain ⟨_,valid⟩ := h.1.consistent h.2
+  exact ⟨.step h.1 (.selection ok),(valid.pollSelection ok).1.2.1⟩
+
+theorem xdnd {w} (ok : s.pollXdnd = .ok (some w)) : w.state.LivePacket := by
+  obtain ⟨_,valid⟩ := h.1.consistent h.2
+  exact ⟨.step h.1 (.xdnd ok),(valid.pollXdnd ok).1.2.1⟩
+
+theorem settings {bytes} (ok : s.pollSettings = .ok (some (t,bytes))) : t.LivePacket := by
+  obtain ⟨_,valid⟩ := h.1.consistent h.2
+  exact ⟨.step h.1 (.settings ok),(valid.pollSettings ok).1.2.1⟩
+
+theorem cursor {pointer : Pointer.State} {ending w}
+    (ok : pointer.poll s.client ending s.windowOf = .ok (some w)) :
+    State.LivePacket {s with client := w.client} := by
+  obtain ⟨_,valid⟩ := h.1.consistent h.2
+  exact ⟨.step h.1 (.cursor ok),(valid.cursor ok).1.2.1⟩
+
+theorem attach (o) : (s.attach o).state.LivePacket := by
+  obtain ⟨_,valid⟩ := h.1.consistent h.2
+  exact ⟨.step h.1 (.attach o),(valid.attach o).1.2.1⟩
+
+end State.LivePacket
 
 end LeanGtk.X11.MultiSession
