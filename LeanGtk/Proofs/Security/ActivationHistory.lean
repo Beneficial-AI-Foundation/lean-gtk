@@ -743,6 +743,97 @@ theorem wayland_paste_history : Spec.wayland_paste_history := by
       · exact .inl failed
       · exact .inr ⟨_,_,_,received,decoded,size,valid,exactBytes,served,served.result.1⟩
 
+open Wayland.Loop
+
+/-- C-1, B-7. Project each initialized prefix and its next response. -/
+theorem wayland_loop_history : Spec.wayland_loop_history := by
+  intro σ μ ε ρ τ δ lim p cfg mode s
+  refine ⟨fun ok => loop_start_history ok,fun d run => ?_⟩
+  obtain ⟨calls,prior⟩ := run.follow
+  refine ⟨⟨calls,prior,prior.sound.2.2,prior.sound.2.1⟩,?_⟩
+  intro sample a result desk ok answer
+  cases result <;> exact run.read_step ok answer
+
+/-- C-1, B-7. Invert the exact tracked head at the acquisition prefix,
+then retain the current head and the actual driver call. -/
+theorem wayland_loop_read : Spec.wayland_loop_read := by
+  intro σ μ ε ρ τ δ lim p cfg mode s d run m monad ops
+  obtain ⟨k,performEq,dispatch⟩ := run.perform_read ops
+  refine ⟨k,performEq,?_⟩
+  intro sample e key cap resume ok
+  obtain ⟨action,pipe,positive,bounded,_⟩ := dispatch sample e key cap resume ok
+  refine ⟨action,pipe,positive,bounded,?_,?_⟩
+  · obtain ⟨calls,reader,data,prior,_,flow,active,path,sent,head⟩ := run.read_owner ok
+    obtain ⟨earlier,op,later,u,v,desk,dest,time,a,offset,eq,clean,pre,plan,given,change,
+      empty,one,mark,fresh,asked,live,origin⟩ := path.origin
+    exact ⟨calls,reader,data,prior,flow,active,path,sent,head,earlier,op,later,u,v,desk,dest,
+      time,a,offset,eq,clean,pre,plan,given,change,empty,one,mark,fresh,asked,live,origin,origin.request⟩
+  · intro answer clock
+    obtain ⟨_,data,t,_,_,flow,reply,next,batch,_,_,writes,result⟩ := run.read_response ok answer clock
+    exact ⟨data,t,flow,reply,next.sound.1,batch,writes,result⟩
+
+/-- C-1, B-7. A ready paste in an initialized loop has a receiver,
+including the failure and suppressed delivery cases. -/
+theorem wayland_loop_paste : Spec.wayland_loop_paste := by
+  intro σ μ ε ρ τ δ lim p cfg mode s d run sample result ready
+  exact run.paste_path ready
+
+/-- C-0, C-1, B-7. Identify the original command and validated mint with
+the token and payload of the live sink, including deferred writes. -/
+theorem wayland_loop_write : Spec.wayland_loop_write := by
+  intro σ μ ε ρ τ δ lim p cfg mode s d run m monad ops
+  obtain ⟨k,performEq,dispatch⟩ := run.perform_write ops
+  refine ⟨k,performEq,?_⟩
+  intro sample e key data off len resume ok
+  obtain ⟨action,_,_,_,_,_,_,present,_⟩ := dispatch sample e key data off len resume ok
+  obtain ⟨calls,o,g,acc,issued,state,out,host,pre,r,post,epoch,rt,last,entries,ledger,time,
+    prior,path,found,grant,bytes,encoded,offset,length,positive,bounded,prefixEq,size,chunk,
+    before,earlier,exec,report,receipt,auth,request,record,gesture,rest⟩ := run.write_authorized ok
+  have command : r.command = Cmd.guarded g.token (.clipboardWrite o.payload.text) ∧
+      r.command.check = .ok () := by
+    obtain ⟨_,_,_,_,_,_,_,_,req,cmd,check,_⟩ := auth
+    rw [request] at req
+    cases req
+    exact ⟨cmd,check⟩
+  exact ⟨action,present,calls,o,g,acc,issued,state,out,host,pre,r,post,epoch,rt,last,entries,
+    ledger,time,prior,path,found,grant,bytes,encoded,offset,length,positive,bounded,prefixEq,size,
+    chunk,before,earlier,exec,report,receipt,auth,request,command.1,command.2,record,gesture,
+    gesture.mint,rest⟩
+
+/-- C-1, B-7. Interpret the actual count at the post-call sample. -/
+theorem wayland_loop_progress : Spec.wayland_loop_progress := by
+  intro σ μ ε ρ τ δ lim p cfg mode s d run sample e key data off len resume ok answer clock
+  obtain ⟨calls,o,g,acc,t,path,origin,bytes,offset,early,reply,next,result⟩ :=
+    run.write_response ok answer clock
+  obtain ⟨x,u,found,_,_,_,_,_,eq,_,pending,first,second,read,other,change⟩ :=
+    plan_write ok answer clock
+  cases Option.some.inj (found.symm.trans path.current.1)
+  cases Except.ok.inj (eq.symm.trans reply)
+  refine ⟨calls,_,g,acc,_,path,origin,bytes,offset,early,reply,next,path.current.1,path.current.2,
+    first,second,pending,read,other,?_,result⟩
+  intro late
+  rcases change with ⟨_,_,_,_,_,live,_⟩ | ⟨gone,closing,terminal⟩
+  · exact absurd live (Nat.not_lt_of_le late)
+  refine ⟨gone,closing,?_⟩
+  rcases terminal with ⟨_,_,live,_⟩ | ⟨why,counted,timeout⟩
+  · exact absurd live (Nat.not_lt_of_le late)
+  · rw [timeout late] at counted
+    exact counted
+
+/-- B-7, C-1. Pair logical ownership and disposal with the interpreter
+equation and the cleanup action for the saved state. -/
+theorem wayland_loop_cleanup : Spec.wayland_loop_cleanup := by
+  intro σ μ ε ρ τ δ lim p cfg mode s d run
+  obtain ⟨allowed,made,_,handed,owned,_,queue,_⟩ := run.sound
+  obtain ⟨_,empty,all,once⟩ := run.cleanup_prefix
+  refine ⟨allowed,queue,made,handed,owned,empty,all,once,?_,fun _ ready => run.expiration ready,
+    fun _ _ _ connected head => run.disposal connected head⟩
+  intro m monad final ops
+  refine ⟨perform_dispatch ops s,cleanup_calm ops s,?_⟩
+  intro used
+  obtain ⟨endpoint,live,cleanupEq⟩ := run.cleanup_endpoint ops used
+  exact ⟨endpoint,_,⟨live,rfl⟩,cleanupEq⟩
+
 end WaylandHistory
 
 end LeanGtk.Proofs

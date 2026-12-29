@@ -1,3 +1,4 @@
+import LeanGtk.Backend.Wayland.LoopHistory
 import LeanGtk.Backend.Wayland.TransferHistory
 import LeanGtk.App.History
 import LeanGtk.Backend.Win.TransferHistory
@@ -1026,6 +1027,246 @@ def wayland_paste_history : Prop :=
           bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧
           let pair := s.turn rt (reply reader payload)
           Served (released s) pair.1 pair.2 u t next ∧ next.outputs = #[passed pair.2]))
+
+open Wayland.Loop
+
+/-- PRIMARY SPEC
+C-1, B-7. Discovery starts with no application output. Every admitted
+Wayland loop prefix projects to the actual backend execution from time
+zero, with the installed output, valid byte cursor and active readers.
+Every next scheduled response either preserves the projection or fails
+locally, at the backend, or during installation of its exact result. -/
+def wayland_loop_history : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim),
+    (Loop.start p cfg mode = .ok s →
+      Execution p {cfg.backend with clipboard := true} mode 0 [] (.ok s.current) ∧
+      s.program.runtime = none ∧ s.current.2.outputs = #[] ∧
+      s.Prepared {} ∧ s.queued = 0 ∧ s.linked = false ∧ s.time = 0) ∧
+    ∀ d, Loop.History p cfg mode s d →
+      (∃ calls, Follow p cfg mode calls s d ∧ s.pending.Valid ∧
+        Execution p {cfg.backend with clipboard := true} mode 0 calls (.ok s.current)) ∧
+      ∀ sample a result desk, s.plan sample = .ok a → d.Gives a result desk →
+        ∃ calls, Follow p cfg mode calls s d ∧ AlignedRead p cfg mode calls s d ∧
+        match result with
+        | .ok t => ∃ tag, Advance s tag t ∧ ReadDelta s tag a t ∧
+            Follow p cfg mode (calls ++ tag.toList) t desk ∧
+            AlignedRead p cfg mode (calls ++ tag.toList) t desk
+        | .error why =>
+          ResponseFault why ∨
+          ∃ (u : Loop.State σ μ ε ρ τ δ lim) (op : Call μ ρ), u.current = s.current ∧
+            u.readerView = s.readerView ∧ ReadSource s.transfers.reading op ∧ Callback u op (.error why) ∧
+            ((op.invoke s.program = .error why ∧
+              Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.error why)) ∨
+            ∃ pair staged, op.invoke s.program = .ok pair ∧ u.Staged op pair staged ∧
+              staged.install pair = .error why ∧
+              Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [op]) (.ok pair))
+
+/-- PRIMARY SPEC
+C-1, B-7. Each scheduled read names the open pipe after a positive
+writer handoff. Its fresh key, attachment point and tracked FIFO head
+lead to the exact issuing receipt, even with identical pending callbacks.
+The interpreter calls the supplied operation with this key and a bounded
+capacity. A terminal response schedules closure before the paste. -/
+def wayland_loop_read : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    ∀ (m : Type → Type) [Monad m] (ops : Ops m μ ε ρ τ δ),
+    ∃ k, perform ops s = (ops.now >>= k) ∧ ∀ sample e key cap resume,
+      s.plan sample = .ok (.pipeRead e key cap resume) →
+      k sample = (ops.pipeRead e key cap >>= fun x => ops.now >>= fun clock =>
+        pure (resume x clock) >>= fun next => pure (Sum.inr <$> next)) ∧
+      d.pipe = some (key,false) ∧ 0 < cap.toNat ∧ cap.toNat ≤ 65536 ∧
+      (∃ calls reader data, Follow p cfg mode calls s d ∧ s.transfers.reading = .flowing key data ∧
+        s.program.reader = some reader ∧ ReadPath p cfg mode key reader calls s d ∧
+        PipeStart p cfg mode τ δ key reader calls ∧
+        Tracked p {cfg.backend with clipboard := true} mode 0 reader calls s.current [] ∧
+        ∃ earlier op later, ∃ u v : Loop.State σ μ ε ρ τ δ lim, ∃ desk dest time a offset,
+          calls = earlier ++ [op] ++ later ∧ (∀ result, Call.pasted result ∉ later) ∧
+          Follow p cfg mode earlier u desk ∧ u.plan time = .ok a ∧ desk.Gives a (.ok v) dest ∧
+          ReadDelta u (some op) a v ∧ op.priorReader u.program = none ∧
+          v.program.session.receives = [offset] ∧ (offset,key) ∈ v.pending.marks ∧
+          key.toNat = u.transfers.lastPipe.toNat + 1 ∧ v.transfers.reading = .asked key ∧
+          v.program.reader = some reader ∧
+          Tracked p {cfg.backend with clipboard := true} mode 0 reader (earlier ++ [op]) v.current [] ∧
+          ∃ before issue rest state report host pre r post,
+            earlier ++ [op] = before ++ issue :: rest ∧
+            Execution p {cfg.backend with clipboard := true} mode 0 (before ++ [issue]) (.ok (state,report)) ∧
+            report.outputs = #[host] ∧ host.records = pre ++ r :: post ∧
+            ((∃ ticket, r.request = .fieldPaste ticket ∧ reader = .field ticket) ∨
+              ∃ reply, r.request = .clipboardRead reply ∧ reader = .paste (fun payload => reply payload.text))) ∧
+      ∀ answer clock, ∃ data t, s.transfers.reading = .flowing key data ∧
+        resume answer clock = .ok t ∧ Loop.History p cfg mode t d ∧
+        t.pending = s.pending ∧ t.transfers.writes = s.transfers.writes ∧
+        match data.step t.time (Transfers.event answer) with
+        | .more next => t.transfers.reading = .flowing key next ∧ t.transfers.closing = s.transfers.closing
+        | .done text => t.transfers.reading = .ended (.ok text) ∧
+            t.transfers.closing = s.transfers.closing ++ [.pipe key]
+        | .refused why => t.transfers.reading = .ended (.error why) ∧
+            t.transfers.closing = s.transfers.closing ++ [.pipe key]
+
+/-- PRIMARY SPEC
+C-1, B-7. The exact ended read at the front of the loop has an active
+reader with an earlier writer handoff. A valid reply reaches this
+reader through the ordinary runtime. Rejection retains the runtime
+and reports the reason. Failure during installation preserves the
+backend result without supplying a new loop state. -/
+def wayland_loop_paste : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    ∀ sample result, s.PasteReady sample result →
+    ∃ calls reader, Follow p cfg mode calls s d ∧ s.transfers.reading = .ended result ∧
+      s.program.reader = some reader ∧ ReadPath p cfg mode s.transfers.lastPipe reader calls s d ∧
+      PipeStart p cfg mode τ δ s.transfers.lastPipe reader calls ∧
+      Tracked p {cfg.backend with clipboard := true} mode 0 reader calls s.current [] ∧
+      s.plan sample = .ok (.advance ((s.sampled sample).paste result)) ∧
+      match (s.sampled sample).paste result with
+      | .ok t =>
+        ReadDelta s (some (.pasted result)) (.advance (.ok t)) t ∧
+        Wayland.Backend.pasted s.program result = .ok t.current ∧
+        t.transfers.writes = s.transfers.writes ∧
+        Follow p cfg mode (calls ++ [.pasted result]) t d ∧
+        ∃ rt, s.program.runtime = some rt ∧
+          ((∃ why, Wayland.Backend.History.BadReply lim result why ∧
+            let c := Wayland.Backend.History.service (Wayland.Backend.History.released s.program) rt s.program.session.clear []
+            t.program.reader = c.reader ∧ t.program.waiting = c.waiting ∧
+            t.program.refused = why :: c.refused ∧ t.current.2.outputs = #[] ∧
+            t.program.runtime = s.program.runtime) ∨
+          ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
+            bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧
+            let pair := s.program.turn rt (Wayland.Backend.reply reader payload)
+            Wayland.Backend.History.Served (Wayland.Backend.History.released s.program) pair.1 pair.2 u t.program t.current.2)
+      | .error why =>
+        (Wayland.Backend.pasted s.program result = .error why ∧
+          Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [.pasted result]) (.error why)) ∨
+        ∃ pair staged, Wayland.Backend.pasted s.program result = .ok pair ∧
+          (s.sampled sample).Staged (.pasted result) pair staged ∧ staged.install pair = .error why ∧
+          Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [.pasted result]) (.ok pair)
+
+/-- PRIMARY SPEC
+C-0, C-1, B-7. Every scheduled Wayland write uses the original checked
+command, gesture, payload and sink key. Every offset-zero attempt,
+including a retry, uses a fresh sample with the inclusive deadline.
+Later offsets require an earlier successful start on that transfer.
+The interpreter passes precisely this slice to the supplied operation.
+The native call can run later. Neither its timing nor the receiving
+process's behavior follows from the scheduler equation. -/
+def wayland_loop_write : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    ∀ (m : Type → Type) [Monad m] (ops : Ops m μ ε ρ τ δ),
+    ∃ k, perform ops s = (ops.now >>= k) ∧ ∀ sample e key data off len resume,
+      s.plan sample = .ok (.sinkWrite e key data off len resume) →
+      k sample = (ops.sinkWrite e key data off len >>= fun x => ops.now >>= fun clock =>
+        pure (resume x clock) >>= fun next => pure (Sum.inr <$> next)) ∧
+      key ∈ d.sinks.map (·.1) ∧
+      ∃ calls o g acc issued state out host pre, ∃ r : Commands.Receipt μ ε, ∃ post epoch rt last entries ledger time,
+        Follow p cfg mode calls s d ∧ WritePath p cfg mode key g calls s d o acc ∧
+        s.transfers.writes.find key = some o ∧ o.grant = some g ∧
+        data = o.payload.bytes ∧ Utf8.encode o.payload.text = data ∧
+        off.toNat = o.offset ∧ len.toNat = min 65536 o.remaining ∧
+        0 < len.toNat ∧ off.toNat + len.toNat ≤ data.size ∧
+        acc = data.extract 0 off.toNat ∧ acc.size = off.toNat ∧
+        acc ++ data.extract off.toNat (off.toNat + len.toNat) =
+          o.payload.bytes.extract 0 (o.offset + len.toNat) ∧
+        issued <+: calls ∧ issued.length < calls.length ∧
+        Execution p {cfg.backend with clipboard := true} mode 0 issued (.ok (state,out)) ∧
+        out.outputs = #[host] ∧ host.records = pre ++ r :: post ∧
+        Authorized p {cfg.backend with clipboard := true} mode 0 issued state out r o.payload ∧
+        r.request = .privileged g.token (.clipboardWrite o.payload.text) ∧
+        r.command = Cmd.guarded g.token (.clipboardWrite o.payload.text) ∧ r.command.check = .ok () ∧
+        Recorded p {cfg.backend with clipboard := true} mode 0 issued (state,out) epoch rt last entries ∧
+        Gesture p entries g.token time ∧ Mint lim (entries.flatMap WEntry.actions) g.token time ∧
+        state.ledger = some ledger ∧
+        state.sinkGrant = some g ∧ g.deadline = epoch + (time + lim.activationWindow) ∧
+        (∀ now, (ledger.tick lim (now - epoch)).accepts lim g.token = true ↔ now ≤ g.deadline) ∧
+        ((off.toNat = 0 ∧ max s.time sample ≤ g.deadline ∧
+          (ledger.tick lim (max s.time sample - epoch)).accepts lim g.token = true) ∨
+         (0 < off.toNat ∧ StartedWrite p cfg mode τ δ calls key g o))
+
+/-- PRIMARY SPEC
+C-1, B-7. Each reported write count either advances the same payload
+within its offered range or ends the transfer and schedules disposal.
+Zero progress on a live transfer preserves the cursor. A successful
+completion reconstructs all bytes.
+A timeout takes precedence over a count returned after expiry. -/
+def wayland_loop_progress : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    ∀ sample e key data off len resume, s.plan sample = .ok (.sinkWrite e key data off len resume) →
+    ∀ answer clock,
+    ∃ calls o g acc t,
+      WritePath p cfg mode key g calls s d o acc ∧
+      GrantOrigin p {cfg.backend with clipboard := true} mode 0 calls o.payload g ∧
+      data = o.payload.bytes ∧ off.toNat = o.offset ∧
+      (off.toNat = 0 → max s.time sample ≤ g.deadline) ∧
+      resume answer clock = .ok t ∧ Follow p cfg mode calls t d ∧
+      s.transfers.writes.find key = some o ∧ o.grant = some g ∧
+      sample ≤ t.time ∧ clock ≤ t.time ∧ t.pending = s.pending ∧
+      t.transfers.reading = s.transfers.reading ∧
+      (∀ other, other ≠ key → t.transfers.writes.find other = s.transfers.writes.find other) ∧
+      (o.latest ≤ t.time → t.transfers.writes.find key = none ∧
+        t.transfers.closing = s.transfers.closing ++ [.sink key] ∧
+        t.calm = s.calm.counted t.time [Transfer.late]) ∧
+      ((∃ next : Transfer.Outgoing lim, ∃ count, answer = .ok count ∧ count.toNat ≤ len.toNat ∧
+        next.offset = o.offset + count.toNat ∧ next.payload = o.payload ∧ next.grant = some g ∧
+        (count = 0 → next = o) ∧
+        WritePath p cfg mode key g calls t d next
+          (acc ++ data.extract off.toNat (off.toNat + count.toNat))) ∨
+        (t.transfers.writes.find key = none ∧
+          t.transfers.closing = s.transfers.closing ++ [.sink key] ∧
+          ((∃ count, answer = .ok count ∧ count.toNat ≤ len.toNat ∧
+            o.offset + count.toNat = data.size ∧
+            acc ++ data.extract off.toNat (off.toNat + count.toNat) = o.payload.bytes) ∨
+            ∃ why, t.calm = s.calm.counted t.time [why] ∧
+              (o.latest ≤ t.time → why = Transfer.late))))
+
+/-- PRIMARY SPEC
+B-7, C-1. At any initialized prefix, including an interrupted operation,
+logical cleanup accounts for all modeled descriptors exactly once.
+Expiration queues the late keys and disposal consumes the front one.
+The interpreter samples the clock before dispatch. With outstanding
+descriptor history the saved cleanup action installs endpoint close as
+its finalizer. These equations do not assume that a native driver or
+the operating system actually completes the effects. -/
+def wayland_loop_cleanup : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim) (d : Desk),
+    Loop.History p cfg mode s d →
+    (∀ now action, s.plan now = .ok action → d.Allows action) ∧
+    d.queue.length = s.queued ∧ d.made.Nodup ∧ d.handed.Nodup ∧
+    (∀ fd ∈ d.handed, fd ∈ d.made ∧ ∀ n, fd ≠ .received n) ∧
+    d.finish.held = [] ∧ d.finish.closed.Perm d.made ∧ d.finish.closed.Nodup ∧
+    (∀ (m : Type → Type) [Monad m] [MonadFinally m] (ops : Ops m μ ε ρ τ δ),
+      (∃ k, perform ops s = (ops.now >>= k) ∧ ∀ now, Dispatches ops (s.plan now) (k now)) ∧
+      cleanup ops s.calm = cleanup ops s ∧
+      (d.made ≠ [] → ∃ endpoint jobs, s.CleanupArgs ops endpoint jobs ∧
+        cleanup ops s.calm = (do try jobs finally ops.close endpoint))) ∧
+    (∀ sample, s.ExpirationReady sample →
+      ∃ calls t, Follow p cfg mode calls s d ∧ s.plan sample = .ok (.advance (.ok t)) ∧
+        Follow p cfg mode calls t d ∧ t.pending = s.pending ∧ t.time = max s.time sample ∧
+        t.transfers = (s.transfers.expire t.time).1 ∧
+        (∀ first, t.transfers.latest = some first → t.time < first) ∧
+        (∀ key data, s.transfers.reading = .flowing key data → data.expired t.time →
+          t.transfers.reading = .ended (.error Transfer.late)) ∧
+        let pipes := match s.transfers.reading with
+          | .flowing key data => if data.expired t.time then [Place.pipe key] else []
+          | _ => []
+        let sinks := (s.transfers.writes.entries.filter (·.2.expired t.time)).map (·.1)
+        t.transfers.writes.entries = s.transfers.writes.entries.filter (!·.2.expired t.time) ∧
+        t.transfers.closing = pipes ++ sinks.map Place.sink ∧
+        t.transfers.slots = s.transfers.slots.filter (!sinks.contains ·.1)) ∧
+    ∀ sample place rest, s.Connected sample → s.transfers.closing = place :: rest →
+    ∃ calls e t, Follow p cfg mode calls s d ∧ s.plan sample = .ok (.close e place (.ok t)) ∧
+      d.Has place ∧ t.transfers = {s.transfers with closing := rest} ∧
+      Follow p cfg mode calls t (d.close place) ∧ t.pending = s.pending ∧
+      (d.close place).finish.held = [] ∧
+      (d.close place).finish.closed.Perm (d.close place).made ∧
+      (d.close place).finish.closed.Nodup
 
 end WaylandHistory
 
