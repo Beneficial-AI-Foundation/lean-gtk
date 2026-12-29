@@ -1,3 +1,6 @@
+import LeanGtk.Backend.Mac.TransferHistory
+import LeanGtk.Backend.Wayland.Presented
+import LeanGtk.Backend.Win.TransferHistory
 import LeanGtk.Backend.X11.Multi
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Backend.X11.SourceHistory
@@ -149,5 +152,122 @@ def service_queue_bounded : Prop :=
       current.loop.service = some old →
       ∃ next, sent.service = some next ∧ next.queue.size ≤ old.queue.size + if old.excess.isSome then 0
         else (current.out.outputs.toList.flatMap (·.records.toList)).length
+
+/-! ## The same for the loops of one window (review/PLAN.md §7b)
+
+Wayland, Win32 and AppKit run `App/Runtime` for one window. `State.deferred` are the commands that wait in it,
+`State.inUse` says that the native window or connection is there and the last output has not been made, and
+`State.lost` that the window or connection is gone. -/
+
+/-- PRIMARY SPEC
+S-4, S-7. What the hosts of one window ask before they keep the result of a turn or carry out any of it. The
+turn is allowed exactly if the commands that it decided and the commands that still wait are together
+at most `commands`, the text in them is at most `commandBytes` bytes, and the window has at most
+`activations` live user activations. Otherwise the answer is a limit error that names an exceeded limit
+with the size found. This is `turn_admission` for one window, and what has no size there has none here. The
+load that the host carries beside the queue is the load of the queue: there is only one value for it. -/
+def native_turn_admission : Prop :=
+  ∀ (σ μ ε : Type) (lim : Limits) (s : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (weight : Runtime.Weight out.retryCommands),
+    weight.val = .of out.retryCommands ∧
+    (Runtime.allow s out weight = .ok () ↔
+      out.retryCommands.length + out.records.length ≤ lim.commands ∧
+      (out.retryCommands.map Commands.bytes).sum +
+        (out.records.map fun r => Commands.bytes r.command).sum ≤ lim.commandBytes ∧
+      s.host.route.activation.size ≤ lim.activations) ∧
+    ∀ e, Runtime.allow s out weight = .error e → ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧
+      lim.get kind < n ∧ (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations)
+
+/-- PRIMARY SPEC
+S-7. Where the three hosts ask. `Turned` is the end of a turn in the code, with any result of the runtime.
+`Settled` is the same without the check. A turn over a limit is an error, and nothing of it is kept or handed to
+the driver. A turn within the limits goes on as if there were no check, so a program that stays within them never
+meets it. Two turns are not checked, so that no end fails for a limit: the one with the last output, and
+every turn after the native window or the connection is gone. -/
+def native_turn_checked : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε),
+    (∀ (s : Wayland.Backend.State σ μ ε ρ lim) result, Wayland.Backend.Turned s rt out result ↔
+      if out.exit = none ∧ s.lost = false then
+        (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
+          Runtime.allow rt out = .ok () ∧ Wayland.Backend.Settled s rt out result
+      else Wayland.Backend.Settled s rt out result) ∧
+    (∀ (s : Win.Backend.State σ μ ε ρ lim) result, Win.Backend.History.Turned s rt out result ↔
+      if out.exit = none ∧ s.lost = false then
+        (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
+          Runtime.allow rt out = .ok () ∧ Win.Backend.History.Settled s rt out result
+      else Win.Backend.History.Settled s rt out result) ∧
+    ∀ (s : Mac.Backend.State σ μ ε ρ lim) result, Mac.Backend.Turned s rt out result ↔
+      if out.exit = none ∧ s.lost = false then
+        (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
+          Runtime.allow rt out = .ok () ∧ Mac.Backend.Settled s rt out result
+      else Mac.Backend.Settled s rt out result
+
+/-- What the three loops can reach from their real start: the state of the window in the loop, whatever the
+system, the jobs and the clock have answered. -/
+inductive NativeWindow {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) :
+    (inUse : Bool) → Runtime.State σ μ lim → List (Cmd μ ε) → Prop where
+  | wayland {τ δ : Type} {cfg mode} {s : Wayland.Loop.State σ μ ε ρ τ δ lim} {desk rt}
+      (run : Wayland.Loop.History p cfg mode s desk) (started : s.program.runtime = some rt) :
+      NativeWindow p s.program.inUse rt s.program.deferred
+  | win {τ ω : Type} {cfg mode} {driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ} {initial past}
+      {s : Win.Loop.State σ μ ε ρ τ lim} {w b}
+      (run : Win.Loop.Transfer.Steps p cfg mode driver initial past s w) (opened : s.backend? = some b) :
+      NativeWindow p b.inUse b.runtime b.deferred
+  | mac {τ : Type} {cfg mode services} {s : Mac.Loop.State σ μ ε ρ τ lim} {b}
+      (run : Mac.Loop.Dispatch.Reachable p cfg mode services s) (opened : s.program = some b) :
+      NativeWindow p b.inUse b.runtime b.deferred
+
+/-- PRIMARY SPEC
+S-7. In every state that the loop of Wayland, Win32 or AppKit reaches from its start, the commands that wait are at
+most `commands` and have at most `commandBytes` bytes of text, as long as the window is in use. So a program
+that issues commands faster than they can be carried out ends with the error of `native_turn_admission` and does
+not fill the memory. -/
+def native_backlog_bounded : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) waiting,
+    NativeWindow p true rt waiting →
+    waiting.length ≤ lim.commands ∧ (waiting.map Commands.bytes).sum ≤ lim.commandBytes
+
+/-- PRIMARY SPEC
+S-7, V-9. In every such state the window remembers at most `activations` user activations, also if any number of
+gestures come at one reading of the clock. No unexpired record is dropped for this. -/
+def native_activation_ledger_bounded : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) waiting,
+    NativeWindow p true rt waiting →
+    ∃ records : List (UserActivation × Instant), records.length ≤ lim.activations ∧
+      ∀ token time, rt.host.route.activation.Recorded token time ↔ (token,time) ∈ records
+
+/-- PRIMARY SPEC
+S-7, C-0. In every run of the three hosts, a turn moves the queue as `Runtime.Native.Feed.Moves` says. What
+waited is tried again in order, and then the commands that the program adds. What waits afterwards is the end of
+that, and its first command found its table full: `eventQueue` jobs, `eventQueue` effects without an answer,
+or the timers. If the first command that waited had a place, at least one was decided. On Wayland a frame
+of the protocol without news for the program leaves the queue alone. -/
+def native_backlog_progress : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ),
+    (∀ cfg time calls (r next : Wayland.Backend.State σ μ ε ρ lim × Backend.Output μ ε) op rt,
+      Wayland.Backend.History.Execution p cfg mode time calls (.ok r) → r.1.runtime = some rt →
+      Wayland.Backend.History.Call.invoke r.1 op = .ok next →
+      (next.2.outputs = #[] ∧ next.1.deferred = r.1.deferred) ∨
+      ∃ b : Wayland.Backend.History.Budget μ ρ,
+        b.feed.Moves mode p (b.prior rt) r.1.deferred next.1.deferred) ∧
+    (∀ cfg epoch bytes ops (r next : Win.Backend.State σ μ ε ρ lim × Backend.Output μ ε) op,
+      Win.Backend.History.Execution p cfg mode epoch bytes ops (.ok r) →
+      Win.Backend.History.Operation.run r.1 op = .ok next →
+      ∃ b i, Win.Backend.History.Admitted r.1 op b i ∧
+        (Runtime.Native.Feed.input i).Moves mode p b.runtime r.1.deferred next.1.deferred) ∧
+    ∀ cfg now services (s : Mac.Backend.State σ μ ε ρ lim) log (call : Mac.Backend.Call μ ρ) next,
+      Mac.Backend.Calls p cfg mode now services s log → call.perform s = .ok next →
+      ∃ prior i, call.enters s prior i ∧
+        (Runtime.Native.Feed.input i).Moves mode p prior s.deferred next.1.deferred
+
+/-- PRIMARY SPEC
+S-7. In every state that the loop of Win32 reaches from its start, at most `eventQueue` messages wait for the
+program: the texts of its reads of the clipboard and the ends of its dialogs. A dialog that is shown counts as
+one, because its end will need a place. A program that asks for more at every answer ends with a limit error. -/
+def win_messages_bounded : Prop :=
+  ∀ (σ μ ε ρ τ ω : Type) (lim : Limits) (p : Program σ μ ε ρ) cfg mode
+    (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past (s : Win.Loop.State σ μ ε ρ τ lim) w,
+    Win.Loop.Transfer.Steps p cfg mode driver initial past s w →
+    s.answers.length + (if s.asked.isSome then 1 else 0) ≤ lim.eventQueue
 
 end LeanGtk.Spec

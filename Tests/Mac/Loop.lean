@@ -5,6 +5,7 @@ import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
+import Tests.Mac.Backlog
 import Tests.Fuzz.Common
 
 /-! # AppKit worker transcripts without a native display (Plan.md §3.4, §4.10 B-9)
@@ -1701,6 +1702,6 @@ def suite : Suite where
     let aa ← expect s!"service records, byte by byte: {wrong}" wrong.isEmpty
     let ab ← expect "bad service records in the loop, and a watched appearance" (serviceLoop cfg true).isSome
     let ac ← expect "an appearance that nobody asked for ends the run" (serviceLoop cfg false).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac+twins+waited
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac+twins+waited+(← Backlog.checks bytes)
 
 end Tests.Mac.Loop

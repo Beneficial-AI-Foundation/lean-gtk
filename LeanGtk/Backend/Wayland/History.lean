@@ -1,3 +1,4 @@
+import LeanGtk.App.NativeHistory
 import LeanGtk.Backend.Wayland.Backend
 import LeanGtk.App.SingleHistory
 
@@ -1454,5 +1455,62 @@ theorem Execution.handoff (run : Execution p cfg mode startTime calls (.ok r))
     eq.2.mpr ⟨time,gesture,lo,hi⟩,gesture,by rw [eq.1]; exact lo,by rw [eq.1]; exact hi,?_⟩
   intro sample
   rw [recorded.recheck found gesture,and_iff_right (Nat.add_le_add_left hi _)]
+
+/-! ## What a program can make the window keep (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- After every successful call of a run, what a window in use keeps is within the limits. -/
+theorem Execution.sound (run : Execution p cfg mode startTime calls (.ok r)) : r.1.Sound := by
+  generalize heq : (Except.ok r : Result _) = result at run
+  induction run generalizing r with
+  | start ok => cases heq; exact start_sound ok
+  | @next _ previous op _ _ ok ih =>
+    cases heq
+    have before := ih rfl
+    cases op with
+    | step input => exact step_sound ok before
+    | keymap bytes => exact keymap_sound ok before
+    | served => exact served_sound ok before
+    | pasted result => exact pasted_sound ok before
+    | repeated time => exact repeated_sound ok before
+    | denied source => exact denied_sound ok before
+
+/-- The state that a budget really gets, after what was staged. -/
+def Budget.prior (rt : Runtime.State σ μ lim) : Budget μ ρ → Runtime.State σ μ lim
+  | .input stage _ => stage.prepare rt
+  | .pointer late _ => Runtime.Native.restrain late rt
+
+/-- What a budget is for the runtime. The empty group is the loss of the pointing device. -/
+def Budget.feed : Budget μ ρ → Runtime.Native.Feed μ ρ
+  | .input _ i => .input i
+  | .pointer _ [] => .lost
+  | .pointer _ (e :: es) => .group (e :: es)
+
+/-- Both callbacks are budgets of `Runtime.Native`. -/
+theorem Budget.run_feed (b : Budget μ ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (rt : Runtime.State σ μ lim) (last : HostOutput μ ε) :
+    b.run mode p rt last = b.feed.run mode p (b.prior rt) last.retryCommands := by
+  cases b with
+  | input stage i => rfl
+  | pointer late raw => cases raw <;> rfl
+
+/-- Every successful call of a run in which the program has started leaves the queue alone or moves it:
+`Runtime.Native.Feed.Moves`. -/
+theorem Execution.moves (run : Execution p cfg mode startTime calls (.ok previous))
+    {rt : Runtime.State σ μ lim} (active : previous.1.runtime = some rt)
+    (ok : op.invoke previous.1 = .ok r) :
+    (r.2.outputs = #[] ∧ r.1.deferred = previous.1.deferred) ∨
+    ∃ b : Budget μ ρ, b.feed.Moves mode p (b.prior rt) previous.1.deferred r.1.deferred := by
+  rcases run.record with ⟨_,absent,_⟩ | ⟨epoch,now,last,_,recorded⟩
+  · rw [absent] at active; cases active
+  have prior := recorded.ready
+  cases Option.some.inj (active.symm.trans prior.running.active)
+  rcases prior.running.invoke ok with ⟨same,quiet⟩ | ⟨b,made⟩
+  · exact .inl ⟨quiet.1,same.suffix.trans prior.running.suffix.symm⟩
+  obtain ⟨_,next,host,_,_,call,installed⟩ := made.installed
+  refine .inr ⟨b,?_⟩
+  have h := Runtime.Native.Feed.run_progress mode p (b.prior rt) last.retryCommands b.feed
+  rw [← b.run_feed,call] at h
+  rw [State.deferred,State.deferred,prior.running.suffix,installed.suffix]
+  exact h
 
 end LeanGtk.Wayland.Backend.History

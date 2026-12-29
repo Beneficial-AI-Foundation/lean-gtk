@@ -139,4 +139,62 @@ theorem late_queue_bounded : Spec.late_queue_bounded := by
 
 end LateAnswers
 
+/-! ## The loops of one window -/
+
+/-- Both directions at the production check. -/
+theorem native_turn_admission : Spec.native_turn_admission :=
+  fun _ _ _ _ s out w => ⟨w.property,Runtime.allow_iff s out w,fun _ failed => Runtime.allow_error failed⟩
+
+theorem native_turn_checked : Spec.native_turn_checked :=
+  fun _ _ _ _ _ rt out => ⟨fun s r => Wayland.Backend.turn_checked s rt out r,
+    fun s r => Win.Backend.History.turn_checked s rt out r,fun s r => Mac.Backend.turn_checked s rt out r⟩
+
+/-- Every state of a loop belongs to an execution of its backend, and there each turn establishes the limits. -/
+private theorem native_fits {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {rt : Runtime.State σ μ lim}
+    {waiting : List (Cmd μ ε)} {live : Bool} (h : Spec.NativeWindow p live rt waiting) (use : live = true) :
+    Runtime.Fits rt waiting := by
+  cases h with
+  | wayland run started =>
+    obtain ⟨_,follow⟩ := Wayland.Loop.History.follow run
+    exact Wayland.Backend.History.Execution.sound follow.sound.2.1 use _ started
+  | win run opened =>
+    obtain ⟨_,current⟩ := run.current
+    obtain ⟨_,_,rfl,recorded,_⟩ := current.installed opened
+    exact recorded.execution.fits use
+  | mac run opened =>
+    rcases run.attached with ⟨absent,_⟩ | ⟨_,_,_,_,_,queue⟩
+    · simp [Mac.Loop.State.program,Mac.Loop.State.session?] at opened absent
+      split at opened <;> simp_all
+    · have same := (Mac.Loop.Dispatch.session_program queue.installed).symm.trans opened
+      cases same
+      exact queue.path.fits use
+
+theorem native_backlog_bounded : Spec.native_backlog_bounded := by
+  intro σ μ ε ρ lim p rt waiting h
+  have fits := native_fits h rfl
+  exact ⟨fits.count,fits.bytes⟩
+
+theorem native_activation_ledger_bounded : Spec.native_activation_ledger_bounded := by
+  intro σ μ ε ρ lim p rt waiting h
+  obtain ⟨records,size,all⟩ := rt.host.route.activation.size_exact
+  exact ⟨records,size ▸ (native_fits h rfl).activations,all⟩
+
+theorem native_backlog_progress : Spec.native_backlog_progress := by
+  intro σ μ ε ρ lim p mode
+  refine ⟨fun _ _ _ _ _ _ _ run started ok => run.moves started ok,fun _ _ _ _ _ _ _ run ok => run.moves ok,?_⟩
+  intro _ _ _ _ _ _ _ run ok
+  obtain ⟨_,path,_⟩ := run.path
+  exact path.moves ok
+
+/-- The bound is an invariant of the turn, whatever the host answers. -/
+theorem win_messages_bounded : Spec.win_messages_bounded := by
+  intro σ μ ε ρ τ ω lim p cfg mode driver initial past s w run
+  show s.load ≤ lim.eventQueue
+  induction run with
+  | start ok => rw [Win.Loop.Messages.start ok]; exact Nat.zero_le _
+  | @more _ s _ next v tag _ observed ih =>
+    obtain ⟨actual,_⟩ := Win.Loop.Transfer.observation (tag := tag) (result := .ok (.ok (.inr next)) v) observed
+    obtain ⟨t,act,after,plan,leads,same⟩ := Win.Loop.perform_turn _ _ _ _ _ actual
+    exact Win.Loop.Messages.turn ⟨t,after,plan,leads,same.imp_right fun h => ⟨_,h⟩⟩ ih
+
 end LeanGtk.Proofs

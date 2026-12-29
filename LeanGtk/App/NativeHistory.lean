@@ -68,6 +68,57 @@ theorem Feed.run_host (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
   (publish_watch mode p (f.incoming p s) (update mode p s (f.incoming p s) cs f.host)).1.trans
     (update_host mode p s _ cs f.host .grid)
 
+/-- The host of a window just before a budget tries its commands: after the input and the messages. -/
+def Feed.ready (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Feed μ ρ) : Host.State μ lim :=
+  (Host.drain (f.incoming p s).state).state
+
+/-- The tables of tasks, effects and timers just after a budget has tried its commands. -/
+def Feed.tables (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (cs : List (Cmd μ ε))
+    (f : Feed μ ρ) : Commands.State μ lim := (update mode p s (f.incoming p s) cs f.host).issued.state
+
+/-- Every budget of a driver is balanced (`Runtime.Balanced`). -/
+theorem Feed.run_balanced (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (cs : List (Cmd μ ε))
+    (f : Feed μ ρ) : Balanced cs (f.run mode p s cs).2 := finish_balanced mode p s (f.incoming p s) cs f.host
+
+/-- The commands that a budget adds behind those that wait: the texts of fields and what `update` returns. -/
+def Feed.fresh (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Feed μ ρ) : List (Cmd μ ε) :=
+  (update mode p s (f.incoming p s) [] f.host).issued.commands
+
+/-- What a budget does with the queue, if `old` waited before it and `new` waits after it. What waited is
+tried again in order, and then the new commands. `new` is the end of that. Its first command found its table
+full. If the first command of `old` had a place, at least one command was decided. -/
+def Feed.Moves (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Feed μ ρ)
+    (old new : List (Cmd μ ε)) : Prop :=
+  let host := f.ready p s
+  let now := host.route.activation.now
+  new <:+ old ++ f.fresh mode p s ∧
+  (∀ c, new.head? = some c → Commands.Full now (f.tables mode p s old) c) ∧
+  ∀ c, old.head? = some c → ¬ Commands.Full now host.commands c →
+    new.length < old.length + (f.fresh mode p s).length
+
+/-- Every budget of a driver moves the queue in this way. -/
+theorem Feed.run_progress (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (cs : List (Cmd μ ε))
+    (f : Feed μ ρ) : f.Moves mode p s cs (f.run mode p s cs).2.retryCommands := by
+  obtain ⟨fresh,run⟩ : ∃ fresh, ∀ cs : List (Cmd μ ε), (update mode p s (f.incoming p s) cs f.host).issued =
+      Commands.run (f.ready p s).route.activation (f.ready p s).route.session (f.ready p s).commands
+        (cs ++ fresh) := ⟨_,fun _ => rfl⟩
+  have made : f.fresh mode p s = fresh := by
+    unfold Feed.fresh
+    rw [run]
+    exact (Commands.transcript ..).1
+  have issued := made.symm ▸ run cs
+  have h := Commands.run_progress (f.ready p s).route.activation (f.ready p s).route.session none
+    (f.ready p s).commands (cs ++ f.fresh mode p s)
+  refine ⟨?_,?_,fun c head room => ?_⟩
+  · show (update mode p s (f.incoming p s) cs f.host).issued.retry <:+ _
+    rw [issued]; exact h.1
+  · show ∀ c, (update mode p s (f.incoming p s) cs f.host).issued.retry.head? = some c → _
+    unfold Feed.tables
+    rw [issued]; exact h.2.1
+  · show (update mode p s (f.incoming p s) cs f.host).issued.retry.length < _
+    rw [issued,← List.length_append]
+    exact h.2.2 c (by rw [List.head?_append,head]; rfl) room
+
 /-- The events that the validator accepts or makes up for a feed. -/
 def Feed.events (s : State σ μ lim) : Feed μ ρ → List Event
   | .input i => History.inputEvents s i

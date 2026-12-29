@@ -1,3 +1,4 @@
+import LeanGtk.App.NativeHistory
 import LeanGtk.App.SingleHistory
 import LeanGtk.Backend.Mac.Backend
 
@@ -901,5 +902,30 @@ theorem Calls.transfer_authorized {sample : Instant} {expires : UInt64} {clock :
   rw [epoch] at expiry
   exact ⟨records,time,path,seen,path.recorded (Activation.State.tick_recorded _ _ _ stored),
     by omega,by omega,expiry⟩
+
+/-! ## What a program can make the window keep (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- After every turn and every change between turns, what a window in use keeps is within the limits. -/
+theorem Path.fits (path : Path p cfg mode now services s records) (use : s.inUse = true) :
+    Runtime.Fits s.runtime s.deferred := by
+  induction path with
+  | start _ _ done => exact done.fits use
+  | turn _ _ _ _ _ _ done _ => exact done.fits use
+  | adjust _ change ih =>
+    have f := ih (change.inUse ▸ use)
+    obtain ⟨_,_,ledger,_,_,_,same⟩ := change.keeps
+    exact ⟨same ▸ f.count,same ▸ f.bytes,by rw [ledger]; exact f.activations⟩
+
+/-- Every successful call moves the queue: `Runtime.Native.Feed.Moves`. -/
+theorem Path.moves (path : Path p cfg mode now services s records) {call : Call μ ρ}
+    {r : State σ μ ε ρ lim × Output μ ε} (ok : call.perform s = .ok r) :
+    ∃ prior i, call.enters s prior i ∧ (Runtime.Native.Feed.input i).Moves mode p prior s.deferred r.1.deferred := by
+  obtain ⟨_,h⟩ := path.boundary
+  obtain ⟨prior,i,next,report,_,enters,actual,c⟩ := Call.budget ok h.bound
+  refine ⟨prior,i,enters,?_⟩
+  have h := Runtime.Native.Feed.run_progress mode p prior s.deferred (.input i)
+  rw [Runtime.Native.Feed.run_input,actual] at h
+  rw [c.suffix]
+  exact h
 
 end LeanGtk.Mac.Backend
