@@ -1022,4 +1022,31 @@ theorem x11_claim_slot_history : Spec.x11_claim_slot_history := by
 
 end X11ClaimHistory
 
+section ScopedHistory
+
+open Driver Driver.XHost Driver.Posix
+
+/-- C-0, C-1. The history of the scoped budgets follows the connection through the returning turns,
+and the ledger of the window that asked leads back to the budget that issued the token. -/
+theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
+  intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path
+  obtain ⟨start,quiet,wire,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  have reports := X11.Multi.startScoped_reports ok
+  obtain ⟨log,tied,_⟩ := path.tied start
+  have all := path.scoped_tracked start quiet wire
+  refine ⟨log,tied,fun f mark => ?_⟩
+  have claimed := all.claim f mark
+  refine ⟨claimed.inside,claimed.request,?_,?_,?_,claimed.permit_iff⟩
+  · intro n inside wrote
+    exact (wrote.guarded mark inside).imp_left And.symm
+  · intro first r
+    obtain ⟨t,seen,permitted⟩ := Batch.report_start first r
+    exact ⟨t,seen,permitted,path.traced start empty reports tied permitted⟩
+  · intro began
+    obtain ⟨first,same,t,n,some,permitted,le⟩ := all.started f mark began
+    exact ⟨first,same,t,n,some,le,permitted,
+      same.reached.traced start empty reports (by rw [same.display]; exact tied) permitted⟩
+
+end ScopedHistory
+
 end LeanGtk.Proofs

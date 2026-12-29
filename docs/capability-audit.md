@@ -56,7 +56,12 @@ activation, lifetime, backend or server check.
   `ProfileAttempt` covers all admitted prefixes and successful iterations,
   including those before a later error. An error yields no completed trace.
   This says nothing about rollback of IO already performed by the host.
-* **C-5.** `hello_no_clipboard` excludes read callbacks, field tickets and
+  `launch_handoff_allowed` proves the same for `startProfile` with every
+  `access`, so also for the default launch with a grant for each transfer.
+  There a transfer that starts is seen from the state (`TransferAllowed`),
+  not from the scheduler branch, because a scoped transfer has its own.
+* **C-5.** `hello_launch_no_clipboard`, for every `access`, and
+  `hello_no_clipboard`, for `.classOnly`, exclude read callbacks, field tickets and
   write claims as **accepted decisions** in reports and the serialized slot.
   Even an arbitrary supplied receipt cannot pass the active submission guard.
   [selection_observation](../LeanGtk/Spec/Privacy/SelectionObservation.lean)
@@ -81,7 +86,7 @@ the reservation function. [XHost.connectRestricted](../LeanGtk/Backend/X11/Host.
 checks grants, shared memory and font directory before `withDisplay`.
 It runs `Multi.startProfile` in ordinary mode with no optional bus. With the default
 `access` that is `Multi.startScoped`, where every clipboard transfer needs its own grant;
-with `.classOnly` it is `Multi.startRestricted`, which `restricted-hello` uses.
+with `.classOnly` it is `Multi.startRestricted`. `restricted-hello` uses the default.
 `Multi.start` constructs discovery bytes before restricted closures replace
 the ordinary closures. No application runs in that interval. `Host.turn`
 writes display output, executes permitted records and loops via `Multi.step`.
@@ -101,7 +106,7 @@ evidence for the restricted binary.
 
 | Control read at this revision | What it establishes if green |
 |---|---|
-| `hello_startup_witness` | A real 12-byte anonymous setup and first pump for supplied fonts and switch values. Its 320×240 config precedes a server response. It does not render the executable's 300×196 window. |
+| `hello_launch_witness` (every `access`), `hello_startup_witness` (`.classOnly`) | A real 12-byte anonymous setup and first pump for supplied fonts and switch values. Its 320×240 config precedes a server response. It does not render the executable's 300×196 window. |
 | `app.capabilities` | Constructor mapping and deny-by-default checks, legacy read, missing grants, unsupported targets, startup rendering, blocked retry with wrong-generation refusal, exact denial count, real button press/release, changed greeting text in the view, changed surface and graceful close. |
 | `Tests/X11/Multi.restrictedFields` and `allowedField` | First-window read before publication and second-window Ctrl+V denied, empty slot, no selection packet and continuing edit/repaint. Granting field paste alone starts a real backend transaction. The packet test also recognizes atom discovery, so this positive case alone does not establish completed conversion. |
 | [Private peer](../scripts/test-restricted-hello.py), [launcher](../scripts/x11-clipboard.sh) | The observer owns PRIMARY and CLIPBOARD before startup and through exit. A distinct connection forces SelectionRequest and SelectionClear on both before and after the runs. It compares two stable 300×196 frames byte-for-byte with ordinary Hello and sends WM_DELETE_WINDOW. Rejected server requests, local results and unrelated selections lie outside this observation. |

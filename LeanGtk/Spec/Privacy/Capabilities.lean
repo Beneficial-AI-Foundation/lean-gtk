@@ -306,4 +306,118 @@ def hello_no_clipboard : Prop :=
             (∀ a ∈ next.outputs, ∀ x ∈ a.records, NoClipboardDecision x.2) ∧
             ∀ e ∈ xs, NoClipboardEdge e
 
+/-! ## The same for every restricted launch
+
+`startProfile` is what `App.runRestricted` runs. Its `access` says who decides about the clipboard:
+each transfer has its own grant (the default), or the profile decides about a class. The statements
+above are about the second launch, those below about both. -/
+
+open Windows.Restricted.Scoped (Access)
+
+/-- The callbacks that a restricted launch with this access installs. -/
+def Installed (access : Access μ) (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (s : X11.Multi.State σ μ ε ρ lim) : Prop :=
+  match access with
+  | .classOnly => Configured s cfg p mode
+  | .scoped config => ScopedSlot.Bound ⟨cfg,p,config,mode⟩ s
+
+/-- The callbacks are those of the launch, and the command in the slot is of a granted class. -/
+def ActiveLaunch (access : Access μ) (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (s : X11.Multi.State σ μ ε ρ lim) : Prop :=
+  Installed access cfg p mode s ∧ Authority.Slot cfg s
+
+/-- The same at a point within a turn, with all reports up to this point. -/
+def LaunchBatch (access : Access μ) (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (b : Batch σ μ ε ρ lim) : Prop :=
+  ActiveLaunch access cfg p mode b.1 ∧ ∀ a ∈ b.2.2.1, AuthorizedReport cfg a
+
+/-- A transfer that starts in this iteration is the command in the slot, handed to the wire by the
+submission function, and its class is granted. This does not ask which branch of the scheduler ran.
+A scoped launch first notes the grant in its machine, which keeps the slot. -/
+def TransferAllowed (cfg : Profile) (e : Edge σ μ ε ρ lim) : Prop :=
+  let before := e.1.1
+  let after := e.2.value.1
+  before.awaiting = false → after.awaiting = true →
+    ∃ wire rt m o r w cap, before.session = some wire ∧ before.runtime = some rt ∧
+      rt.clipboard = some (o,r) ∧ m.clipboard = rt.clipboard ∧ before.submit wire m o r = .ok w ∧
+      after.session = some w ∧ after.runtime = some m ∧
+      Capability.receipt r = some cap ∧ cap ∈ cfg.policy.grants
+
+/-- Every possible next input, also one that fails. The first part covers every point that a turn
+reaches, before a later failure too. The second is about a turn that returns. -/
+def LaunchAttempt (access : Access μ) (cfg : Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (s : X11.Multi.State σ μ ε ρ lim) (i : X11.Multi.Input μ ρ) : Prop :=
+  (∀ b, Before s i b → LaunchBatch access cfg p mode b ∧
+    ∀ r, iteration b = .ok r → LaunchBatch access cfg p mode r.value ∧ TransferAllowed cfg (b,r)) ∧
+  match X11.Multi.step s i with
+  | .error _ => ∀ xs t out, ¬ Trace s i xs t out
+  | .ok (t,out) => ActiveLaunch access cfg p mode t ∧ (∀ a ∈ out.outputs, AuthorizedReport cfg a) ∧
+      (∃ xs, Trace s i xs t out) ∧
+      ∀ xs, Trace s i xs t out → ∀ e ∈ xs, LaunchBatch access cfg p mode e.1 ∧
+        LaunchBatch access cfg p mode e.2.value ∧ TransferAllowed cfg e
+
+/-- PRIMARY SPEC
+C-0. `profile_handoff_allowed` for every restricted launch, with a grant for each transfer or with
+the decision of the profile alone. The launch reports nothing. The host may set its switches, and
+then any finite number of turns run.
+
+* Every reported decision and every automatic output channel is permitted by the profile. Without a
+  task grant the host gets no job and no cancellation.
+* The program, the profile and the access never change, and the command in the slot is of a granted
+  class.
+* This holds at every point of every next turn, also in a turn that fails later. A transfer that
+  starts there is the command in the slot, and its class is granted. -/
+def launch_handoff_allowed : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : Profile) (access : Access μ) (p : Program σ μ ε ρ)
+    (config : X11.Backend.Config μ lim) (name data : ByteArray) (mode : Runtime.Mode μ) (now : Instant)
+    (s : X11.Multi.State σ μ ε ρ lim) (out : X11.Multi.Output μ ε),
+    startProfile cfg access p config name data mode now = .ok (s,out) →
+      out.outputs = #[] ∧
+      ∀ initial reports final, ProfileInitial s initial → Turns initial reports final →
+        ActiveLaunch access cfg p mode final ∧ final.profile? = some cfg ∧
+        (∀ a ∈ reports, AuthorizedReport cfg a) ∧
+        ∀ i, LaunchAttempt access cfg p mode final i
+
+/-- SECONDARY SPEC
+C-0. The restricted greeting starts with every access: it sends the 12-byte setup of an anonymous
+connection, and its first turn succeeds under every pacing setting of the host. So the statements
+about its runs are not empty. -/
+def hello_launch_witness : Prop :=
+  ∀ (access : Access (Update Bool)) (fonts : LayoutFonts .default) (paced latched : Bool),
+    let cfg : X11.Backend.Config (Update Bool) .default :=
+      {startup := {title := "",size := ⟨320,240⟩,xsettings := true,xkb := true},fonts}
+    ∃ s out t next,
+      startProfile Hello.profile access Hello.program cfg {} {} .ordinary 0 = .ok (s,out) ∧
+      out.display.size = 12 ∧ out.outputs = #[] ∧
+      X11.Multi.step (((s.share false).pace paced).latch latched) .pump = .ok (t,next) ∧
+      t.profile? = some Hello.profile ∧ t.runtime = none ∧ next.readLimit > 0
+
+/-- PRIMARY SPEC
+C-0, C-5. `hello_no_clipboard` for every restricted launch of Hello, so also for the default one, and
+with one result more. In every finite run:
+
+* no report and no slot has a request to read or write the clipboard or to paste into a field;
+* the backend refuses to submit any command, and no iteration submits a read or a claim;
+* no transfer is in progress at any point.
+
+This holds at every point of every turn, also before a later failure. The display can still send
+selection events, and the connection answers its protocol. -/
+def hello_launch_no_clipboard : Prop :=
+  ∀ (lim : Limits) (access : Access (Update Bool)) (config : X11.Backend.Config (Update Bool) lim)
+    (name data : ByteArray) (mode : Runtime.Mode (Update Bool)) (now : Instant)
+    (s : X11.Multi.State Bool (Update Bool) Empty Unit lim) (out : X11.Multi.Output (Update Bool) Empty),
+    startProfile Hello.profile access Hello.program config name data mode now = .ok (s,out) →
+      out.outputs = #[] ∧
+      ∀ initial reports final, ProfileInitial s initial → Turns initial reports final →
+        NoClipboardState final ∧ final.awaiting = false ∧
+        (∀ a ∈ reports, ∀ x ∈ a.records, NoClipboardDecision x.2) ∧
+        ∀ i,
+          (∀ b, Before final i b → NoClipboardBatch b ∧ b.1.awaiting = false ∧
+            ∀ r, iteration b = .ok r →
+              NoClipboardBatch r.value ∧ r.value.1.awaiting = false ∧ NoClipboardEdge (b,r)) ∧
+          ∀ xs t next, Trace final i xs t next →
+            NoClipboardState t ∧ t.awaiting = false ∧
+            (∀ a ∈ next.outputs, ∀ x ∈ a.records, NoClipboardDecision x.2) ∧
+            ∀ e ∈ xs, NoClipboardEdge e
+
 end LeanGtk.Spec

@@ -298,9 +298,10 @@ display, scheduling and shutdown. The X11 backend has two opt-in launches. By de
 and one deadline, and `Cmd.clipboardRead` of the program is refused
 ([proofs](../LeanGtk/Spec/Security/ClipboardPermissions.lean)). With `.classOnly`
 (`Multi.startRestricted`) the profile alone decides about a class. Both recheck the transfer slot
-before selection submission. The run proof, the drop proof and `hello_no_clipboard` below are
-about `.classOnly`; for the default launch `scoped_launch` proves the authority of every report
-and of the slot, and the rest is open (row 2c.x.launch in review/progress.md).
+before selection submission. The proofs of the run, of the drops and of Hello below cover both
+launches: `launch_handoff_allowed`, `launch_drop_denied` and `hello_launch_no_clipboard` hold for
+every `access`. The earlier `profile_handoff_allowed`, `restricted_drop_denied` and
+`hello_no_clipboard` say the same about `.classOnly` alone.
 Incoming display events can still arrive. The startup proof covers the first window handoffs.
 The [run proof](../LeanGtk/Spec/Privacy/Capabilities.lean) derives policy and transfer
 slot authority from startup through every finite sequence of successful X11 turns.
@@ -366,10 +367,11 @@ It still uses the local display, authority discovery and X11 settings. Applicati
 use the ordinary APIs unless they choose this entry point. The process has no
 camera sandbox from this policy alone.
 
-In the pure X11 backend, `hello_no_clipboard` excludes clipboard reads, field
+In the pure X11 backend, `hello_launch_no_clipboard` excludes clipboard reads, field
 paste and claims from Hello's reports, slots and selection submissions, including
-prefixes before failure. The server may still send events and receive replies.
-`hello_startup_witness` gives a successful setup and first pump. Rendering after
+prefixes before failure. No transfer is ever in progress. This covers the default launch,
+which `restricted-hello` uses, and `.classOnly`. The server may still send events and receive
+replies. `hello_launch_witness` gives a successful setup and first pump for both. Rendering after
 a server response is exercised separately by the peer test.
 
 The [window history](../LeanGtk/Spec/Security/ActivationHistory.lean) projects
@@ -386,6 +388,12 @@ offset zero needs a fresh sample. A positive offset continues the same
 frame. A privileged clipboard claim carries the checked text as UTF-8 and
 the live owner's token at submission. The [handoff inventory](history-sites.md)
 separates these results from native sends, clock accuracy and other platforms.
+
+These theorems are about ordinary and class-only launches. A launch with a clipboard scope runs other
+budgets and has [its own history](../LeanGtk/App/ScopedHistory.lean). On X11,
+`scoped_claim_write_history` traces each permitted first byte of a clipboard claim to the budget
+that issued its token for a genuine event of the same window, and to the budget that took the command
+from the queue. The history has exactly the events that the host got.
 
 For the single-window runtime, `single_token_history` characterizes accepted
 tokens by validated issuance and expiry. `single_receipt_history` preserves

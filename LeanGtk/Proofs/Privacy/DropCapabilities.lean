@@ -1,5 +1,6 @@
 import LeanGtk.Spec.Privacy.DropCapabilities
 import LeanGtk.Proofs.Correctness.X11Windows
+import LeanGtk.Proofs.Privacy.Capabilities
 
 /-! # File-drop denial along actual X11 runs (Plan.md §4.11 C-0, review/PLAN.md §1b) -/
 
@@ -69,28 +70,23 @@ private theorem denied {σ μ ε ρ : Type} {lim : Limits} {b : Batch σ μ ε �
 
 /-- The installed callbacks fix the policy independently of the active
 window set. Apply the same local result even before a later turn error. -/
-theorem restricted_drop_denied : Spec.restricted_drop_denied := by
-  intro σ μ ε ρ lim cfg p config name data mode now s out missing start
-  have base := multi_callbacks_fixed (.restricted start)
-  refine ⟨base.wire,base.runtime,base.reports,?_⟩
+theorem launch_drop_denied : Spec.launch_drop_denied := by
+  intro σ μ ε ρ lim cfg access p config name data mode now s out missing start
+  obtain ⟨_,wire,runtime,_,reports⟩ := launch_installed start
+  refine ⟨wire,runtime,reports,?_⟩
   intro initial reports final switches run
-  have first : Callbacks (some cfg) p mode initial := by
-    rcases switches with rfl | ⟨paced,latched,rfl⟩
-    · exact base.callbacks
-    · exact (base.switches false paced latched).callbacks
-  have active := first.turns run
-  refine ⟨active.fixed,?_⟩
-  intro i
-  constructor
-  · intro b pre
-    have fixed := (active.before pre).fixed
+  obtain ⟨_,fixed,_,attempt⟩ := (launch_handoff_allowed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ start).2
+    initial reports final switches run
+  refine ⟨fixed,fun i => ⟨fun b pre => ?_,fun t next ok => ⟨step_trace ok,fun xs trace e mem => ?_⟩⟩⟩
+  · have fixed := installed_profile ((attempt i).1 b pre).1.1.1
     exact ⟨fun kind _ present conflict => DropGuard.refused fixed missing kind present conflict,
       fun _ call => denied (DropGuard.iteration_blocked fixed missing call)⟩
-  · intro t next ok
-    refine ⟨step_trace ok,?_⟩
-    intro xs trace e mem
-    obtain ⟨_,_,got,_,iterations,_⟩ := trace
-    have fixed := (active.before (iterations.before (.start got) mem)).fixed
+  · obtain ⟨_,_,got,_,iterations,_⟩ := trace
+    have fixed := installed_profile ((attempt i).1 _ (iterations.before (.start got) mem)).1.1.1
     exact denied (DropGuard.iteration_blocked fixed missing (iterations.member mem).1)
+
+/-- The class-only launch is one of the two. -/
+theorem restricted_drop_denied : Spec.restricted_drop_denied :=
+  fun σ μ ε ρ lim cfg => launch_drop_denied σ μ ε ρ lim cfg .classOnly
 
 end LeanGtk.Proofs

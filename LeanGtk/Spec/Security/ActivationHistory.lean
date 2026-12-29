@@ -10,6 +10,7 @@ import LeanGtk.App.HistoryLedger
 import LeanGtk.App.HistoryUnique
 import LeanGtk.Backend.X11.AuthorizedHistory
 import LeanGtk.Backend.X11.ClaimHistory
+import LeanGtk.Backend.X11.Scoped
 
 /-! # Window histories and the host boundary (Plan.md §4.11 C-1, §4.7 V-10)
 
@@ -1593,5 +1594,62 @@ def x11_claim_slot_history : Prop :=
           X11.Multi.SlotTransfer.Addressed edge.1.1 owner c ∧ c.result = answer))
 
 end X11ClaimHistory
+
+section ScopedHistory
+
+open Driver Driver.XHost Driver.Posix
+open X11.Multi.ScopedSlot (Launch Log Tied)
+
+/-- PRIMARY SPEC
+C-0, C-1. What `x11_claim_write_history` says for the other launches also holds for a connection that
+starts with a clipboard scope, the default of a restricted application. A batch that sets the owner
+of the clipboard ends with that one request.
+
+* A write that reports a count either stops before the request or comes from the guarded writer.
+* At the first byte every report, also one of zero bytes, has its own sample of the clock. In the
+  history of the application, from its real start, one budget had a native event for the window that
+  asked as its input, and the ledger that this window really had issued the token for a genuine event
+  of the validator. The events in the history are exactly those that the host got. One budget, which
+  can be the same, took the command from the queue under this token. The grant and the request are for the same window, token and text. The sample is within the
+  deadline of the gesture. No sample after the deadline is permitted.
+* When bytes of the request are already sent, an earlier turn of the same batch had such an approved
+  report of more than zero bytes at the first byte. The batch is unchanged since then.
+* While the command waits, nothing but the window, its token and the deadline decides, so a request
+  in time is permitted.
+
+It does not say that a person caused the event, when the bytes reach the server, or what the server
+does with them. -/
+def scoped_claim_write_history : Prop :=
+  ∀ (β σ μ ε ρ : Type) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ .default) name data now s out
+      (shared paced latched : Bool) (loop : Loop.State β σ μ ε ρ) stop (current : Batch β σ μ ε ρ),
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (s,out) →
+    let initial : Batch β σ μ ε ρ := ⟨loop,((s.share shared).pace paced).latch latched,out⟩
+    Batch.Reached stop initial current →
+    ∃ log : Log, Tied k current.display log ∧ ∀ f, current.out.claim = some f →
+      let Report := WriteReport (current.packet f) (current.loop.off-f.offset)
+        (current.display.permitClaim f)
+      f.offset < current.out.display.size ∧
+      (∃ caps window selection time,
+        (X11.Wire.WindowRequest.setSelectionOwner window selection time).encode .default caps =
+          .ok (current.packet f)) ∧
+      (∀ n, current.loop.off < current.out.display.size → current.Wrote n →
+        current.loop.off < f.offset ∧ current.loop.off + n ≤ f.offset ∨
+        f.offset ≤ current.loop.off ∧ ∃ r : Report, r.count = n) ∧
+      (current.loop.off = f.offset → ∀ r : Report, ∃ sample, r.sample = some sample ∧
+        current.display.permitClaim f sample = true ∧
+        Batch.Traced k log initial current f sample) ∧
+      (f.offset < current.loop.off → ∃ start, Batch.Begins stop initial current start f ∧
+        ∃ sample count, 0 < count ∧ f.offset + count ≤ current.loop.off ∧
+          start.display.permitClaim f sample = true ∧
+          Batch.Traced k log initial start f sample) ∧
+      ∀ sample, current.display.permitClaim f sample = true ↔ current.display.awaiting = true ∧
+        ∃ rt o r token text w, current.display.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+          r.request = .privileged token (.clipboardWrite text) ∧ rt.state.roster.live o = true ∧
+          rt.state.windows[o]? = some w ∧
+          (w.host.route.activation.tick .default
+            (max current.display.now sample - current.display.epoch)).accepts .default token = true
+
+end ScopedHistory
 
 end LeanGtk.Spec

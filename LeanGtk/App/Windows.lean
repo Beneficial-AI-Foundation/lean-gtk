@@ -6900,5 +6900,284 @@ theorem machine_carries {P : Commands.Receipt μ ε → Prop} (rules : Rules cfg
         rw [(accept_admitted got).clipboard,(pack_unpack found).1]
         exact slot)
 
+/-! ## The activation ledgers -/
+
+/-- Nothing that authorizes a gesture is different: the counter of the tokens, the clock, the roster
+and the activation ledger of every window. -/
+structure Keeps (m n : Machine σ μ ε ρ lim) : Prop where
+  serial : n.state.serial = m.state.serial
+  clock : n.state.global.clock = m.state.global.clock
+  roster : n.state.roster = m.state.roster
+  ledgers : ∀ o : Owner, (n.state.windows[o]?).map (·.host.route.activation) =
+    (m.state.windows[o]?).map (·.host.route.activation)
+
+theorem Keeps.of_state (same : t.state = m.state) : Keeps m t :=
+  ⟨by rw [same],by rw [same],by rw [same],fun _ => by rw [same]⟩
+
+theorem Keeps.trans {u : Machine σ μ ε ρ lim} (a : Keeps m t) (b : Keeps t u) : Keeps m u :=
+  ⟨b.serial.trans a.serial,b.clock.trans a.clock,b.roster.trans a.roster,
+    fun o => (b.ledgers o).trans (a.ledgers o)⟩
+
+private theorem forget_keeps (m : Machine σ μ ε ρ lim) (c : Candidate) : Keeps m (forget m c) := by
+  unfold forget
+  repeat' split
+  all_goals first | exact .of_state rfl | skip
+  rename_i w found _
+  refine ⟨rfl,rfl,rfl,fun o => ?_⟩
+  simp only [Std.HashMap.getElem?_insert]
+  split
+  · rename_i same
+    rw [← eq_of_beq same,found]
+    rfl
+  · rfl
+
+private theorem Session.drop_keeps (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
+    Keeps s.machine (s.drop c).machine :=
+  (forget_keeps s.machine c).trans (.of_state rfl)
+
+/-- Giving up a transfer changes no ledger. The slot is empty or as before. -/
+theorem Session.retire_keeps (s : Session cfg σ μ ε ρ lim) (id : TransferId) :
+    Keeps s.machine (s.retire id).machine ∧
+      ((s.retire id).machine.clipboard = s.machine.clipboard ∨ (s.retire id).machine.clipboard = none) := by
+  unfold Session.retire
+  repeat' split
+  all_goals first
+    | exact ⟨.of_state rfl,.inl rfl⟩
+    | exact ⟨s.drop_keeps _,.inr rfl⟩
+
+/-- Nor does the check of the command in the slot. -/
+theorem Session.prepare_keeps (s : Session cfg σ μ ε ρ lim) (now : Instant) :
+    Keeps s.machine (s.prepare now).1.machine ∧
+      ((s.prepare now).1.machine.clipboard = s.machine.clipboard ∨
+        (s.prepare now).1.machine.clipboard = none) := by
+  simp only [Session.prepare,Id.run,pure]
+  repeat' split
+  all_goals first
+    | exact ⟨.of_state rfl,.inl rfl⟩
+    | exact ⟨.of_state rfl,.inr rfl⟩
+
+/-- Nor does the step that gives the command to the wire. -/
+theorem Session.handoff_keeps (ok : s.handoff now c attempt = (next,action)) :
+    Keeps s.machine next.machine ∧
+      (next.machine.clipboard = s.machine.clipboard ∨ next.machine.clipboard = none) := by
+  unfold Session.handoff at ok
+  split at ok
+  · cases ok; exact ⟨.of_state rfl,.inl rfl⟩
+  split at ok
+  · cases ok; exact ⟨s.drop_keeps _,.inr rfl⟩
+  dsimp only at ok
+  split at ok <;> cases ok
+  · exact ⟨s.drop_keeps _,.inr rfl⟩
+  · have same := fun bank => (Session.replace_eq s c bank).2
+    exact ⟨.of_state (congrArg Machine.state (same _)),.inl (congrArg Machine.clipboard (same _))⟩
+
+/-- Nor does the end of a transfer. A reply becomes an input, which a later budget takes. -/
+theorem Session.complete_keeps (s : Session cfg σ μ ε ρ lim) (now : Instant) (id : TransferId)
+    (terminal : Terminal) :
+    Keeps s.machine (s.complete now id terminal).1.machine ∧
+      ((s.complete now id terminal).1.machine.clipboard = s.machine.clipboard ∨
+        (s.complete now id terminal).1.machine.clipboard = none) := by
+  unfold Session.complete
+  split
+  · exact ⟨.of_state rfl,.inl rfl⟩
+  split
+  · exact ⟨.of_state rfl,.inl rfl⟩
+  split
+  · exact ⟨.of_state rfl,.inl rfl⟩
+  split
+  · exact ⟨s.drop_keeps _,.inr rfl⟩
+  dsimp only
+  unfold Session.settle
+  split <;> first
+    | exact ⟨.of_state rfl,.inr rfl⟩
+    | exact ⟨s.drop_keeps _,.inr rfl⟩
+
+/-- The last action of a budget changes no ledger and no event, and it never puts a privileged
+command in the slot. -/
+private theorem promote_keeps (s : Session cfg σ μ ε ρ lim) (out : Output μ ε) :
+    Keeps s.machine (promote s out).1.machine ∧ (promote s out).2.events = out.events ∧
+    ∀ o r token op, (promote s out).1.machine.clipboard = some (o,r) →
+      r.request = .privileged token op → s.machine.clipboard = some (o,r) := by
+  unfold promote
+  split
+  · exact ⟨.of_state rfl,rfl,fun _ _ _ _ h _ => h⟩
+  split
+  · exact ⟨.of_state rfl,rfl,fun _ _ _ _ h _ => h⟩
+  rename_i c _
+  split
+  · exact ⟨forget_keeps _ c,rfl,fun _ _ _ _ h _ => (forget_same s.machine c).2.1.symm.trans h⟩
+  · rename_i receipt ready
+    split
+    · exact ⟨.of_state rfl,rfl,fun _ _ _ _ h _ => h⟩
+    · refine ⟨.of_state rfl,rfl,fun o r token op full ask => ?_⟩
+      cases full
+      simp only [available,bind,Option.bind_eq_some_iff] at ready
+      obtain ⟨_,_,_,_,made⟩ := ready
+      rcases Clipboard.Permissions.State.readSlot_class made with ⟨_,_,rfl⟩ | ⟨_,_,rfl⟩ <;>
+        contradiction
+
+/-- The first part of a budget: one input, before any command. -/
+def stageMachine (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim × Output μ ε :=
+  match unpack? cfg m with
+  | none => Restricted.stage (commands cfg) mode p m
+  | some s =>
+    let (next,out) := stageInput s p mode
+    (next.machine,out)
+
+/-- What one input did to the machine, for the ledgers. The window gets the ledger that the ordinary
+runtime computes for this input, whatever the host reserved or refused for the clipboard. -/
+structure Staged (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (part : Machine σ μ ε ρ lim × Output μ ε) : Prop where
+  roster : part.1.state.roster = m.state.roster
+  global : part.1.state.global = m.state.global
+  slot : part.1.clipboard = m.clipboard
+  idle : m.turn? = none → part.1.state = m.state ∧ part.2.events = []
+  turn : ∀ o i w, m.turn? = some (o,i,w) →
+    let incoming := Runtime.receiveInput p (m.single w) i
+    ∃ updated, part.1.state.windows = m.state.windows.insert o updated ∧
+      part.1.state.serial = updated.host.route.activation.issued ∧
+      part.2.events = incoming.events.map (o,·) ∧
+      updated.host.route.activation = incoming.state.route.activation
+
+private theorem plain_staged (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) : Staged p m (Restricted.stage cfg mode p m) := by
+  unfold Restricted.stage
+  cases todo : m.todo with
+  | nil =>
+    exact ⟨rfl,rfl,rfl,fun _ => ⟨rfl,rfl⟩,fun o i w turn => by simp [Machine.turn?,todo] at turn⟩
+  | cons x tail =>
+    obtain ⟨o,i⟩ := x
+    dsimp only
+    cases found : m.state.windows[o]? with
+    | none =>
+      exact ⟨rfl,rfl,rfl,fun _ => ⟨rfl,rfl⟩,fun _ _ _ turn => by simp [Machine.turn?,todo,found] at turn⟩
+    | some w =>
+      have cut := cutInput_spec cfg p (m.single w) i
+      refine ⟨rfl,rfl,rfl,fun none => by simp [Machine.turn?,todo,found] at none,fun _ _ _ turn => ?_⟩
+      simp only [Machine.turn?,todo,List.head?_cons,Option.bind_some,found,Option.map_some,
+        Option.some.injEq,Prod.mk.injEq] at turn
+      obtain ⟨rfl,rfl,rfl⟩ := turn
+      exact ⟨_,rfl,rfl,congrArg (List.map (_,·)) cut.1,cut.2.1⟩
+
+/-- Every budget starts so. -/
+theorem stageMachine_staged (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) : Staged p m (stageMachine cfg p m mode) := by
+  unfold stageMachine
+  split
+  · exact plain_staged ..
+  rename_i s found
+  obtain ⟨rfl,_⟩ := pack_unpack found
+  unfold stageInput
+  dsimp only
+  split
+  · rename_i o raw tail todo
+    split
+    · exact plain_staged ..
+    rename_i w found
+    split
+    · exact plain_staged ..
+    refine ⟨rfl,rfl,rfl,fun none => by simp [Machine.turn?,todo,found] at none,fun _ _ _ turn => ?_⟩
+    simp only [Machine.turn?,todo,List.head?_cons,Option.bind_some,found,Option.map_some,
+      Option.some.injEq,Prod.mk.injEq] at turn
+    obtain ⟨rfl,rfl,rfl⟩ := turn
+    unfold route
+    dsimp only
+    refine ⟨_,rfl,rfl,?_,?_⟩
+    · repeat' split
+      all_goals rfl
+    · repeat' split
+      all_goals rfl
+  · exact plain_staged ..
+
+/-- A budget is this first part, then the class-only commands and publication, then a last action
+that changes no ledger. -/
+theorem resumeMachine_budget (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) :
+    let r := History.afterStage (some (commands cfg)) mode p (stageMachine cfg p m mode)
+    let done := resumeMachine cfg p m mode
+    Keeps r.1 done.1 ∧ done.2.events = r.2.events ∧
+    ∀ o x token op, done.1.clipboard = some (o,x) → x.request = .privileged token op →
+      r.1.clipboard = some (o,x) := by
+  unfold resumeMachine stageMachine
+  split
+  · exact ⟨.of_state rfl,rfl,fun _ _ _ _ h _ => h⟩
+  rename_i s _
+  dsimp only
+  rw [resume_eq]
+  obtain ⟨same,events,slot⟩ :=
+    promote_keeps {(stageInput s p mode).1 with machine := (drained s p mode).1} (drained s p mode).2
+  exact ⟨same.trans (.of_state rfl),events,slot⟩
+
+/-- An input is admitted first, and then its budget runs. -/
+theorem stepMachine_budget {input : Input μ ρ} (ok : stepMachine cfg p m input mode = .ok (t,out)) :
+    m.busy = false ∧ ∃ u errors, accept m input = .ok (u,errors) ∧
+      (resumeMachine cfg p u mode).1 = t ∧ (resumeMachine cfg p u mode).2.events = out.events := by
+  cases found : unpack? cfg m with
+  | none =>
+    simp only [stepMachine,found] at ok
+    have idle : m.busy = false := by
+      cases busy : m.busy with
+      | false => rfl
+      | true =>
+        simp only [Restricted.stepMachine,Restricted.step,busy,↓reduceIte,bind,Except.bind,
+          throw,throwThe,MonadExceptOf.throw] at ok
+        split at ok <;> try contradiction
+        rename_i denied
+        split at denied <;> contradiction
+    obtain ⟨u,errors,a,got,_,eq,rfl⟩ := Restricted.stepMachine_resume ok
+    have none : unpack? cfg u = none := by
+      unfold unpack? at found ⊢
+      rw [(accept_admitted got).scope,Option.map_eq_none_iff.mp found]; rfl
+    refine ⟨idle,u,errors,got,?_⟩
+    simp only [resumeMachine,none,eq,and_self]
+  | some s =>
+    obtain ⟨rfl,_⟩ := pack_unpack found
+    simp only [stepMachine,found,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i done
+    cases ok
+    simp only [step,bind,Except.bind,pure,Except.pure] at done
+    repeat (split at done <;> try contradiction)
+    rename_i idle _ x got
+    cases done
+    obtain ⟨u,errors⟩ := x
+    have here : unpack? cfg u = some {s with machine := u} := by
+      obtain ⟨v,has,eq⟩ := Option.map_eq_some_iff.mp found
+      unfold unpack?
+      rw [(accept_admitted got).scope,has]
+      rw [← eq]; rfl
+    refine ⟨by simpa using idle,u,errors,got,?_⟩
+    simp only [resumeMachine,here,and_self]
+
+/-- The launch is the first budget of the opened windows. -/
+theorem startMachine_budget (ok : startMachine cfg p rc config mode = .ok (m,out)) :
+    ∃ first, History.seed p rc true = .ok first ∧ Keeps (resumeMachine cfg p first mode).1 m ∧
+      m.clipboard = (resumeMachine cfg p first mode).1.clipboard ∧
+      out = (resumeMachine cfg p first mode).2 := by
+  simp only [startMachine,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i begun
+  cases ok
+  obtain ⟨_,_,session,begun,same⟩ := start_history begun
+  rw [History.restricted_seed] at begun
+  cases found : History.seed p rc true with
+  | error e => rw [found] at begun; contradiction
+  | ok first =>
+    rw [found] at begun
+    have none : unpack? cfg first = none := by
+      simp only [History.seed,bind,Except.bind,pure,Except.pure] at found
+      repeat (split at found <;> try contradiction)
+      cases found
+      rfl
+    have go : Restricted.resumeMachine (commands cfg) p first mode = (session.machine,_) :=
+      congrArg (fun r => (r.1.machine,r.2)) (Except.ok.inj begun)
+    refine ⟨first,rfl,?_⟩
+    simp only [resumeMachine,none]
+    rw [go]
+    have state := congrArg Machine.state same
+    have slot := congrArg Machine.clipboard same
+    exact ⟨.of_state state,slot,rfl⟩
+
 end Restricted.Scoped
 end LeanGtk.Windows
