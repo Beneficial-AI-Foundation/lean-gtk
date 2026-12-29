@@ -128,7 +128,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
 | 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Clusters, pieces, spans and matches are bounded by bytes and `Limits`. Markdown does not nest spans | `text_units_bounded`, `text_results_bounded`. The answer for each site is in [Units of a text](#units-of-a-text-7crectext) |
 | 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit`, `outline_levels_suffice`, `cmap_rounds_suffice`. The answer for each site is in [Crafted fonts](#crafted-fonts-7crecfont) |
-| 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`. Open chunk accumulation, encoder recursion and peak temporaries |
+| 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`, `codec_rounds_suffice`, `png_chunks_bounded`. The answer for each site is in [Compressed pictures](#compressed-pictures-7crecimage) |
 | 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`. Open counted costs for reply parsing and repeated partial input |
 | 7c.rec.bus, `Backend/DBus/Wire/{Signature,Message,Value}` | Signature arrays/records each default to 32, depth 64 in `Ty.bounded`. Also count values, bytes, array elements and nested variants | Audit dynamic nesting, malformed lengths and empty containers against reader proofs in §8. Bound even rejected work |
 | 7c.rec.display, `Backend/X11/{Present,Sequence,Wire/Xauth,Wire/RandRReply,XSettings,XkbMap}`, `Backend/Wayland/{Wire,Seat,XkbKeymap}`, `Backend/{Win,Mac}/Event` | Remaining bytes/records, pending serials, split packets, map entries and text units. Consume, suspend once for more input or fail | Reader progress and consumption are separate from complexity. Pair §8 counted decoders with fragmentation, repeated scanning and accumulated prefix-copy costs |
@@ -527,7 +527,32 @@ would do. `Kern.lookup` likewise looks into each kerning table for each pair. No
 
 **Repaired:** the sum of the dash rounds used `List.sum`, which is not a loop. A dashed path with 40 000 subpaths
 overflowed a stack of 1 MiB. The cases "edges" of `core.stress` run 1 000 000 subpaths and edges with this stack.
-`Graphics/{Deflate,Inflate,Png}` belong to 7c.rec.image. The suite lists their functions but gives no bound.
 
 **Not proved:** the memory of the strips in `Fast/Parallel`. Each band works on a copy of its rows, so together
 they hold the drawn rows a second time until they are joined. The runtime does not use this renderer.
+
+### Compressed pictures (7c.rec.image)
+
+A PNG file is untrusted input. No function that the decoder or the encoder runs uses stack for each byte, row, block
+or chunk.
+
+| Site | Rounds | Statement |
+|---|---|---|
+| `Inflate.blocks`, `codes`, `stored`, `copyBack` | Bits of the input, and bytes of the output up to the limit | `inflate_work_bounded`, `inflate_output_bounded` |
+| `Inflate.decodeGo`, `decodeSym` | At most 15, one for each bit of a code. More read nothing else | `codec_rounds_suffice` |
+| `Inflate.readLengths`, `readClLengths`, `build` | At most 316 code lengths, 19 and 288 symbols | `inflate_work_bounded` |
+| `Inflate.{blocksW,codesW,decodeGoW,readLengthsW}` | They count the steps for `inflate_work_bounded` and use stack. Only statements and one test on small input use them | |
+| `Deflate.deflateStoredFrom` | The specification, one call for each block of 65 535 bytes. Compiled code runs `storedGo`, a loop | `deflateStored_eq_fast` |
+| `Deflate.fixedGo`, `matchLen` | One for each byte. A match has at most 258 bytes, the most that the format has | |
+| `Deflate.BitW.flush` | 3, enough for fewer than 32 pending bits. The encoder adds at most 16 bits to at most 7 | `codec_rounds_suffice` |
+| `Deflate.Ref.rev` | At most 9 levels, for the codes of the fixed table. Runs once | |
+| `Png/Chunks.readRest` | One for each chunk, which has at least 12 bytes. The joined data are not larger than the file | `png_chunks_bounded` |
+| `Png/Encode.idatGo`, `scanlines` | One for each chunk of 1 MiB, one for each byte | `png_framing_round_trip` |
+| `Png/Pixels.unfilter`, `reconstruct`, `plainRows` | Bytes of a row, rows and pixels. The sides are checked before inflation | `png_stored_round_trip` |
+
+**Memory of one decode:** the file, its joined compressed data (at most as large again), the decompressed rows (at
+most what the header promises, after the check of `Limits.imageSide` and `Limits.side`) and the surface (4 bytes for
+each pixel) can exist at the same time. The file itself has no limit in `Png.decode`. The caller chose what to read.
+
+The cases "chunks", "blocks", "rows" and "bytes" of `core.stress` run 1 000 000 chunks with one byte each, 1 000 000
+empty blocks, 1 000 000 rows and data that expand to 100 MB, with a stack of 1 MiB.

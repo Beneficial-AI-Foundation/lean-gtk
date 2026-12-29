@@ -8,8 +8,10 @@ import LeanGtk.Core.Bytes.Writer
 import LeanGtk.Core.FileDrop
 import LeanGtk.Core.Fold
 import LeanGtk.Core.Storable
+import LeanGtk.Graphics.Deflate
 import LeanGtk.Graphics.Fast.Fill
 import LeanGtk.Graphics.Fast.Stroke
+import LeanGtk.Graphics.Inflate
 import LeanGtk.Graphics.Png.Decode
 import LeanGtk.Graphics.Png.Encode
 import LeanGtk.Text.Buffer
@@ -339,6 +341,40 @@ private def crafted : List Case :=
     let .ok out := Sfnt.Gsub.apply plan input | return false
     return out.glyphs.size == n / 2 && !(Sfnt.Gsub.apply plan input n).isOk⟩]
 
+private def decoded (lim : Limits) (w h : Nat) (kind : UInt8) (interlace : UInt8) (chunks : ByteArray) : Bool :=
+  let head := Png.be32 w.toUInt32 ++ Png.be32 h.toUInt32 ++ ⟨#[8,kind,0,0,interlace]⟩
+  match Png.decode lim (Png.signature ++ Png.chunk Png.tIHDR head ++ chunks ++ Png.chunk Png.tIEND .empty) with
+  | .ok s => s.w == w && s.h == h
+  | .error _ => false
+
+/-- Crafted pictures: each has one kind of part as often as possible. -/
+private def pictures : List Case :=
+  let wide : Limits := {Limits.default with side := 1000000, imageSide := 1000000}
+  let gray (n : Nat) (filter : UInt8) : ByteArray := ⟨Array.replicate n filter⟩
+  [⟨"chunks, one byte of data in each",100000,1000000,fun n =>
+    -- 11 bytes are around the one stored block, and a row begins with its filter.
+    let data := Deflate.zlibFixed (gray (n + 1) 0) (lz77 := false)
+    let chunks := (List.range data.size).foldl (fun out i =>
+      out ++ Png.chunk Png.tIDAT (data.extract i (i + 1))) ByteArray.empty
+    return data.size > n / 2 && decoded wide n 1 0 0 chunks⟩,
+  ⟨"chunks, empty and unknown",100000,1000000,fun n =>
+    let none := (List.range n).foldl (fun out _ => out ++ Png.chunk "teXt".toUTF8 .empty) ByteArray.empty
+    return decoded .default 1 1 0 0 (none ++ Png.chunk Png.tIDAT (Deflate.zlibStored (gray 2 0)))⟩,
+  ⟨"blocks, empty",100000,1000000,fun n =>
+    let none := (List.range n).foldl (fun out _ => out ++ Deflate.storedHeader false 0) ByteArray.empty
+    let last := Deflate.storedBlock true (gray 2 0)
+    return decoded .default 1 1 0 0 (Png.chunk Png.tIDAT (Deflate.zlibWrap (none ++ last) (gray 2 0)))⟩,
+  ⟨"rows, one pixel in each",100000,1000000,fun n =>
+    let data := Png.chunk Png.tIDAT (Deflate.zlibFixed (gray (2 * n) 4))
+    return decoded wide 1 n 0 0 data && decoded wide 1 n 0 1 data &&
+      -- One row more than the data have.
+      !decoded wide 1 (n - 1) 0 0 data⟩,
+  -- About 1000 times the size of the file. The limit is the size that the header promises.
+  ⟨"bytes, data that expand",1000000,100000000,fun n =>
+    let data := Deflate.zlibFixed (gray n 0)
+    return data.size < n / 50 && (Inflate.zlibDecode .imageSide n data).isOk &&
+      fails (Inflate.zlibDecode .imageSide 1000 data) (· matches .limitExceeded .imageSide ..)⟩]
+
 private def children : List Case := [
   -- With the container this is `Limits.nodes`, 2²⁰.
   ⟨"children, layout, accessibility, hit test and focus",60000,1048575,fun n => do
@@ -480,7 +516,7 @@ private def unchecked : List Case := [
     let rows := OutlineGroup.rows (μ := Nat) #[nestedOutline n] id toString (fun _ => ⟨true,fun _ => 0⟩) id
     return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
 
-private def cases : List Case := pixels ++ edges ++ keys ++ units ++ crafted ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
+private def cases : List Case := pixels ++ edges ++ keys ++ units ++ crafted ++ pictures ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do

@@ -6,6 +6,7 @@ import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.Core.Fold
 import LeanGtk.Graphics.Fuel
+import LeanGtk.Graphics.Png.Fuel
 import LeanGtk.Text.Fast.Rope
 import LeanGtk.Text.Font.Cmap
 import LeanGtk.Text.Font.Outline
@@ -215,5 +216,28 @@ table has segments. That is enough: more rounds find nothing else. -/
 def cmap_rounds_suffice : Prop :=
   ∀ (d : ByteArray) (base segments code more : Nat),
     Sfnt.seg4Find d base segments code (segments + more) 0 = Sfnt.seg4Find d base segments code segments 0
+
+/-! ## Compressed pictures, which are untrusted input (7c.rec.image) -/
+
+/-- PRIMARY SPEC
+S-6, S-7. Two loops of the DEFLATE codec have a fixed number of rounds. Both are enough. Reading one symbol takes
+at most 15 rounds, one for each bit of the longest code: for every code that the decoder accepts, more rounds read
+the same symbols and no others. Writing out the pending bits takes 3 rounds, and
+as long as fewer than 32 bits are pending more rounds change nothing. -/
+def codec_rounds_suffice : Prop :=
+  (∀ (kind : Inflate.CodeKind) (lengths : Array Nat) (h : Inflate.Huffman),
+    Inflate.build kind lengths = .ok h → ∀ (input : ByteArray) (pos more : Nat) (r : Nat × Nat),
+      Inflate.decodeGo input h (15 + more) 1 0 0 0 pos = .ok r ↔
+        Inflate.decodeGo input h 15 1 0 0 0 pos = .ok r) ∧
+  ∀ (more : Nat) (done : ByteArray) (bits count : UInt64), count.toNat < 32 →
+    Deflate.BitW.flush (3 + more) done bits count = Deflate.BitW.flush 3 done bits count
+
+/-- PRIMARY SPEC
+S-7. What the chunks of a PNG file leave in memory is not larger than the file, for any number and order of
+chunks: the joined compressed data and the palette of an accepted file have together at most its size. The size of
+the decompressed data has its own bound, `inflate_output_bounded`. -/
+def png_chunks_bounded : Prop :=
+  ∀ (lim : Limits) (input : ByteArray) (c : Png.Chunks), Png.parseChunks lim input = .ok c →
+    c.idat.size + c.palette.size ≤ input.size
 
 end LeanGtk.Spec

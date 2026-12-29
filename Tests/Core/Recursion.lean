@@ -133,6 +133,7 @@ import LeanGtk.Graphics.Png.ChunkLemmas
 import LeanGtk.Graphics.Png.Chunks
 import LeanGtk.Graphics.Png.Decode
 import LeanGtk.Graphics.Png.Encode
+import LeanGtk.Graphics.Png.Fuel
 import LeanGtk.Graphics.Png.ParseLemmas
 import LeanGtk.Graphics.Png.PixelLemmas
 import LeanGtk.Graphics.Png.Pixels
@@ -357,8 +358,8 @@ private inductive Bound where
   | visits
   /-- Insertion into a balanced tree, one call for each of its levels. -/
   | balanced
-  /-- Row 7c.rec.image of the plan decides it. Nothing is claimed here. -/
-  | later
+  /-- One call for each bit of a code of the fixed Huffman table, at most 9. It fills the table once. -/
+  | bits
   deriving Repr
 
 private def compare (area : String) (found : List String) (known : List (String × Bound)) : IO Nat := do
@@ -404,13 +405,13 @@ private def frame : List (String × Bound) := [
 
 private def raster : List (String × Bound) := [
   ("Clip.bounds",.levels),("Clip.cov",.levels),("Damage.nested",.levels),("Damage.same",.levels),
-  ("Damage.sameChildren",.levels),("Damage.siblings",.levels),("Deflate.Ref.rev",.later),
-  ("Deflate.deflateStoredFrom",.later),("DisplayList.Bounds.atMap",.levels),
+  ("Damage.sameChildren",.levels),("Damage.siblings",.levels),("Deflate.Ref.rev",.bits),
+  ("Deflate.deflateStoredFrom",.replaced),("DisplayList.Bounds.atMap",.levels),
   ("DisplayList.Bounds.children",.levels),("DisplayList.checkChildren",.levels),
   ("DisplayList.checkClip",.levels),("DisplayList.checkNode",.levels),("DisplayList.cull",.levels),
   ("DisplayList.cullChildren",.levels),("DisplayList.depth",.statement),("DisplayList.eval",.levels),
-  ("DisplayList.evalChildren",.levels),("DisplayList.nodes",.statement),("Inflate.blocksW",.later),
-  ("Inflate.codesW",.later),("Inflate.decodeGoW",.later),("Inflate.readLengthsW",.later),
+  ("DisplayList.evalChildren",.levels),("DisplayList.nodes",.statement),("Inflate.blocksW",.statement),
+  ("Inflate.codesW",.statement),("Inflate.decodeGoW",.statement),("Inflate.readLengthsW",.statement),
   ("Occlusion.select?",.levels),("Parallel.bands",.bands),("Parallel.run",.levels),("Parallel.start",.bands),
   ("Raster.Coverage.natSum",.statement),("Raster.FillProof.psum",.statement),
   ("Raster.SmallSort.before",.statement),("Raster.SmallSort.behind",.statement),

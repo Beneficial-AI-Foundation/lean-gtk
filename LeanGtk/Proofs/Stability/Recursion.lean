@@ -149,4 +149,15 @@ theorem outline_levels_suffice : Spec.outline_levels_suffice := by
 theorem cmap_rounds_suffice : Spec.cmap_rounds_suffice :=
   fun _ _ _ _ more => Sfnt.seg4Find_enough _ _ _ _ _ 0 more (by omega)
 
+/-! ## Compressed pictures -/
+
+/-- `Inflate.decodeGo_enough` from the first bit of a code, and `Deflate.flush_enough`. -/
+theorem codec_rounds_suffice : Spec.codec_rounds_suffice :=
+  ⟨fun _ _ h ok input pos more r =>
+    Inflate.decodeGo_enough input h more 15 1 0 0 0 pos r (by rw [Inflate.build_counts ok]; decide) (Nat.le_refl _),
+    fun more done bits count => Deflate.flush_enough more done bits count⟩
+
+/-- `Png.parseChunks_size`. -/
+theorem png_chunks_bounded : Spec.png_chunks_bounded := fun _ _ _ => Png.parseChunks_size
+
 end LeanGtk.Proofs
