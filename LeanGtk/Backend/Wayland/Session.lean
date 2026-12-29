@@ -2841,5 +2841,653 @@ theorem cancelled_ends {title app : String} {x : DataDevice.Source lim} (source 
   rw [append_ok ok]
   exact ⟨state,registry,out.packets.toList,w,by simp⟩
 
+/-! ## A keymap frame is no other event -/
+
+section
+open Wire
+
+private theorem bind_ok {α β : Type} {x : Result α} {g : α → Result β} {b : β} (ok : (x >>= g) = .ok b) :
+    ∃ a, x = .ok a ∧ g a = .ok b := by
+  cases x with
+  | error => cases ok
+  | ok a => exact ⟨a,rfl,ok⟩
+
+private theorem read32_pos {e : Endian} {r s : Bytes.Reader} {x : UInt32} (ok : e.read32 r = .ok (x,s)) :
+    s.pos = r.pos + 4 := by
+  cases e
+  · exact (Bytes.Reader.u32le_step ok).pos
+  · exact (Bytes.Reader.u32be_step ok).pos
+
+-- One round of the loop over the arguments, whatever reads one of them.
+private theorem peel {one : ArgType → Nat → Bytes.Reader → Result (Arg × Bytes.Reader)} {t : ArgType}
+    {ts : List ArgType} {slot : Nat} {args : List Arg} {r : Bytes.Reader} {st : Nat × List Arg × Bytes.Reader}
+    (ran : (forIn (m := Result) (t::ts) (slot,args,r) fun t s => do
+      let (x,next) ← one t s.1 s.2.2
+      if t == .fd then return .yield (s.1+1,x::s.2.1,next)
+      return .yield (s.1,x::s.2.1,next)) = .ok st) :
+    ∃ x next slot', one t slot r = .ok (x,next) ∧ (forIn (m := Result) ts (slot',x::args,next) fun t s => do
+      let (x,next) ← one t s.1 s.2.2
+      if t == .fd then return .yield (s.1+1,x::s.2.1,next)
+      return .yield (s.1,x::s.2.1,next)) = .ok st := by
+  rw [List.forIn_cons] at ran
+  obtain ⟨a,got,ran⟩ := bind_ok ran
+  obtain ⟨⟨x,next⟩,one_,got⟩ := bind_ok got
+  dsimp only at got
+  split at got <;> cases got
+  · exact ⟨x,next,_,one_,ran⟩
+  · exact ⟨x,next,_,one_,ran⟩
+
+-- The arguments are read one after the other from the start of the body to its end.
+private theorem unpack_reads {e : Endian} {f : Wire.Frame} {lim : Limits} {args : List Arg} {s : Schema}
+    (ok : Arguments.unpack lim e s f = .ok args) : ∃ (one : ArgType → Nat → Bytes.Reader →
+      Result (Arg × Bytes.Reader)) (st : Nat × List Arg × Bytes.Reader),
+    (∀ slot r x n, one .uint slot r = .ok (x,n) → n.pos = r.pos + 4) ∧
+    (∀ slot r x n, one .int slot r = .ok (x,n) → n.pos = r.pos + 4) ∧
+    (∀ slot r x n, one (.object false) slot r = .ok (x,n) → n.pos = r.pos + 4) ∧
+    (∀ slot r x n, one .fd slot r = .ok (x,n) → n.pos = r.pos) ∧
+    (∀ slot r x n, one .array slot r = .ok (x,n) → r.pos + 4 ≤ n.pos) ∧
+    (∀ slot r x n, one (.string false) slot r = .ok (x,n) → r.pos + 4 ≤ n.pos) ∧
+    f.body.size = st.2.2.pos ∧
+    (forIn (m := Result) s.types (0,[],.ofBytes f.body "Wayland arguments") fun t s => do
+      let (x,next) ← one t s.1 s.2.2
+      if t == .fd then return .yield (s.1+1,x::s.2.1,next)
+      return .yield (s.1,x::s.2.1,next)) = .ok st := by
+  obtain ⟨_,_,_,_,_,_,_,r,whole,pos⟩ := Arguments.unpack_ok ok
+  replace whole : (if (f.objectId != s.objectId || f.opcode != s.opcode) = true then _ else _) = Except.ok _ := whole
+  split at whole
+  · cases whole
+  obtain ⟨st,ran,last⟩ := bind_ok whole
+  cases last
+  refine ⟨_,st,?_,?_,?_,?_,?_,?_,pos.symm,ran⟩
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok ok
+    cases l; exact read32_pos k
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok ok
+    cases l; exact read32_pos k
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok ok
+    cases l
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok k
+    replace l : (if _ then _ else _) = Except.ok _ := l
+    split at l <;> cases l
+    exact read32_pos k
+  · intro slot r x n ok
+    cases ok; rfl
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok ok
+    obtain ⟨⟨_,_⟩,d,l⟩ := bind_ok l
+    cases l
+    obtain ⟨⟨_,a⟩,b,d⟩ := bind_ok d
+    obtain ⟨⟨_,_⟩,al,d⟩ := bind_ok d
+    cases d
+    have := read32_pos k
+    have := (Bytes.Reader.bytesN_step b).pos
+    have := (Bytes.Reader.skip_step al).pos
+    omega
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,t,l⟩ := bind_ok ok
+    cases l
+    obtain ⟨⟨w,_⟩,k,t⟩ := bind_ok t
+    have := read32_pos k
+    replace t : (if _ then _ else _) = Except.ok _ := t
+    split at t
+    · cases t
+    obtain ⟨⟨_,_⟩,b,t⟩ := bind_ok t
+    obtain ⟨⟨_,_⟩,z,t⟩ := bind_ok t
+    have := (Bytes.Reader.bytesN_step b).pos
+    have := (Bytes.Reader.u8_step z).pos
+    replace t : (if _ then _ else _) = Except.ok _ := t
+    split at t
+    · cases t
+    dsimp only at t
+    split at t
+    · obtain ⟨⟨_,_⟩,al,t⟩ := bind_ok t
+      cases t
+      have := (Bytes.Reader.skip_step al).pos
+      dsimp only at *
+      omega
+    · cases t
+
+-- The body of a keymap frame has eight bytes, so it is no other event.
+private theorem keymap_body {e : Endian} {f : Wire.Frame} {lim : Limits} {args : List Arg} {id : UInt32}
+    {op : UInt16} (ok : Arguments.unpack lim e ⟨id,op,[.uint,.fd,.uint]⟩ f = .ok args) : f.body.size = 8 := by
+  obtain ⟨one,st,u,_,_,d,_,_,size,ran⟩ := unpack_reads ok
+  obtain ⟨_,_,_,a,ran⟩ := peel ran
+  obtain ⟨_,_,_,b,ran⟩ := peel ran
+  obtain ⟨_,_,_,c,ran⟩ := peel ran
+  cases ran
+  have := u _ _ _ _ a
+  have := d _ _ _ _ b
+  have := u _ _ _ _ c
+  simp only [Bytes.Reader.ofBytes] at *
+  omega
+
+private theorem other_body {e : Endian} {f : Wire.Frame} {lim : Limits} {args : List Arg} {s : Schema}
+    (types : s.types ∈ [[.uint],[.object false],[.int,.int,.array],[.uint,.string false,.uint]])
+    (ok : Arguments.unpack lim e s f = .ok args) : f.body.size ≠ 8 := by
+  obtain ⟨one,st,u,i,o,_,arr,str,size,ran⟩ := unpack_reads ok
+  simp only [List.mem_cons,List.not_mem_nil,or_false] at types
+  rcases types with h | h | h | h <;> rw [h] at ran
+  · obtain ⟨_,_,_,a,ran⟩ := peel ran
+    cases ran
+    have := u _ _ _ _ a
+    simp only [Bytes.Reader.ofBytes] at *
+    omega
+  · obtain ⟨_,_,_,a,ran⟩ := peel ran
+    cases ran
+    have := o _ _ _ _ a
+    simp only [Bytes.Reader.ofBytes] at *
+    omega
+  · obtain ⟨_,_,_,a,ran⟩ := peel ran
+    obtain ⟨_,_,_,b,ran⟩ := peel ran
+    obtain ⟨_,_,_,c,ran⟩ := peel ran
+    cases ran
+    have := i _ _ _ _ a
+    have := i _ _ _ _ b
+    have := arr _ _ _ _ c
+    simp only [Bytes.Reader.ofBytes] at *
+    omega
+  · obtain ⟨_,_,_,a,ran⟩ := peel ran
+    obtain ⟨_,_,_,b,ran⟩ := peel ran
+    obtain ⟨_,_,_,c,ran⟩ := peel ran
+    cases ran
+    have := u _ _ _ _ a
+    have := str _ _ _ _ b
+    have := u _ _ _ _ c
+    simp only [Bytes.Reader.ofBytes] at *
+    omega
+
+-- So the client passes it on, or drops it if its keyboard was destroyed.
+private theorem keymap_client {c : Client.State lim} {f : Wire.Frame} {x : Registry.Entry} {args : List Arg}
+    {o : Client.Output lim} (at_ : c.registry.lookup f.objectId = some x) (code : f.opcode = 0)
+    (read : Arguments.unpack lim c.registry.endian ⟨f.objectId,0,[.uint,.fd,.uint]⟩ f = .ok args)
+    (ok : c.receive f = .ok o) : o.state = c ∧ o.requests = #[] ∧
+      (o.notice = .none ∧ x.retired = true ∨ o.notice = .external x ∧ x.retired = false) := by
+  obtain ⟨id,op,body⟩ := f
+  dsimp only at code
+  subst code
+  have eight := keymap_body read
+  -- Every other reader of this frame stops at its arguments.
+  have no (types : List ArgType) (t : types ∈ [[.uint],[.object false],[.int,.int,.array],
+      [.uint,.string false,.uint]]) : ∃ e : UInt32 → UInt16 → Error, ∀ i op,
+      Arguments.unpack lim c.registry.endian ⟨i,op,types⟩ ⟨id,0,body⟩ = .error (e i op) := by
+    have one i op : ∃ e, Arguments.unpack lim c.registry.endian ⟨i,op,types⟩ ⟨id,0,body⟩ = .error e := by
+      cases h : Arguments.unpack lim c.registry.endian ⟨i,op,types⟩ ⟨id,0,body⟩ with
+      | error e => exact ⟨e,rfl⟩
+      | ok => exact absurd eight (other_body t h)
+    exact ⟨fun i op => (one i op).choose,fun i op => (one i op).choose_spec⟩
+  obtain ⟨_,n1⟩ := no [.uint] (by simp)
+  obtain ⟨_,n2⟩ := no [.object false] (by simp)
+  obtain ⟨_,n3⟩ := no [.int,.int,.array] (by simp)
+  obtain ⟨_,n4⟩ := no [.uint,.string false,.uint] (by simp)
+  simp only [Client.State.receive,at_,n1,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · exfalso
+    split at ok <;> try contradiction
+    rename_i got
+    simp only [Registry.State.receive,n4,bind,Except.bind,pure,Except.pure] at got
+    repeat' split at got
+    all_goals first
+      | contradiction
+      | simp_all
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok; exact ⟨rfl,rfl,.inl ⟨rfl,‹_›⟩⟩
+  rename_i live
+  have live : x.retired = false := Bool.eq_false_iff.mpr live
+  suffices last : o = {state := c,notice := .external x} by
+    subst last; exact ⟨rfl,rfl,.inr ⟨rfl,live⟩⟩
+  repeat' split at ok
+  all_goals try contradiction
+  -- An event of a window. The function is private there, but its first step shows it.
+  all_goals
+    conv at ok => lhs; whnf
+    simp only [n1,n2,n3,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · repeat' split at ok
+      all_goals contradiction
+    · cases ok; rfl
+end
+
+/-! ## What the seat accepts (Plan.md §4.10 B-1, B-6)
+
+A frame of the seat, the keyboard or the pointer passes `Seat.State.receive` with the same payload, and
+its events and the new seat come together. If anything refuses the frame, there is no new session. -/
+
+/-- The interfaces whose events the seat reads. -/
+def inputs : List String := ["wl_seat","wl_keyboard","wl_pointer"]
+
+/-- The frame comes from a live object of the table with one of these interfaces. The seat accepted it with
+this payload, and `t` has the seat of that step and its events after the ones of `s`. -/
+def Passed (s : Session lim) (f : Wire.Frame) (keymap : Option ByteArray) (t : Session lim) : Prop :=
+  ∃ x p seat o, s.client.registry.lookup f.objectId = some x ∧ x.retired = false ∧ x.iface ∈ inputs ∧
+    s.presentation = some p ∧ s.seat = some seat ∧
+    seat.receive s.client (fun _ => some p.surface) f keymap s.now = .ok o ∧
+    t.seat = some o.state ∧ t.events = s.events ++ o.deliveries.toList.flatMap (·.events)
+
+/-- The client gives this frame to the seat. -/
+def isInput (s : Session lim) (f : Wire.Frame) : Bool :=
+  match s.client.receive f with
+  | .ok ⟨_,.external x,_⟩ => x.iface ∈ inputs
+  | _ => false
+
+/-- The seat comes new from the table, or there is none. -/
+def Renewed (t : Session lim) : Prop :=
+  t.seat = none ∨ ∃ r o, Seat.bindSeat (lim := lim) r = .ok o ∧ t.seat = some o.state
+
+private theorem install_events {s t : Session lim} {o : Seat.Output lim} (ok : s.install o = .ok t) :
+    t.events = s.events ++ o.deliveries.toList.flatMap (·.events) := by
+  simp only [install,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+
+private theorem adopt_events {s t : Session lim} {o : DataDevice.Output lim} (ok : s.adopt o = .ok t) :
+    t.events = s.events := by
+  unfold adopt at ok
+  rw [append_ok ok]
+
+private theorem clip_foreign {s : Session lim} {f : Wire.Frame} (ours : s.forClipboard f = true)
+    {o : Client.Output lim} (got : s.client.receive f = .ok o) :
+    (∀ x, o.notice = .external x → x.iface ∉ inputs) ∧ ∀ e, o.notice ≠ .core e := by
+  simp only [forClipboard,DataDevice.handles,Bool.and_eq_true,decide_eq_true_eq] at ours
+  obtain ⟨⟨big,_⟩,ours⟩ := ours
+  refine ⟨fun x n m => ?_,fun e n => ?_⟩
+  · rw [(Client.State.receive_sender got n).1] at ours
+    simp only [inputs,List.mem_cons,List.not_mem_nil,or_false] at m
+    rcases m with h | h | h <;> simp [h] at ours
+  · rcases Client.State.receive_core got n with h | h <;> rw [h] at big <;> exact absurd big (by decide)
+
+private theorem bindSeat_renews {s t : Session lim} (ok : s.bindSeat = .ok t) :
+    t.seat = s.seat ∨ s.seat = none ∧ t.Renewed := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact .inl rfl
+  · rename_i none_
+    split at ok <;> try contradiction
+    rename_i bound
+    refine .inr ⟨by cases h : s.seat <;> simp_all,.inr ⟨_,_,bound,install_seat ok⟩⟩
+
+private theorem openWindow_renews {s t : Session lim} {title app : String}
+    (ok : s.openWindow title app = .ok t) : t.seat = s.seat ∨ s.seat = none ∧ t.Renewed := by
+  simp only [openWindow,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i shm _ _ seat _ _ _ _ _ _ _ _ shown _ _ bound
+  have d : t.seat = _ := (bindClipboard_same ok).2.1.trans ((bindCursor_seat bound).trans (append_same shown).2.1)
+  have k := bindSeat_renews seat
+  rw [(append_same shm).2.1] at k
+  unfold Renewed at *
+  rw [d]
+  exact k
+
+private theorem external_seat {s t : Session lim} {iface : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (ok : s.external iface f keymap = .ok t) : ∃ p, s.presentation = some p ∧
+      (iface ∈ inputs → s.seatEvent p.surface iface f keymap = .ok t) ∧
+      (iface ∉ inputs → t.seat = s.seat) := by
+  simp only [external,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i p shown
+  refine ⟨p,shown,?_⟩
+  split at ok <;> try contradiction
+  all_goals
+    first
+      | exact ⟨fun _ => ok,fun n => absurd (by simp [inputs]) n⟩
+      | exact ⟨fun m => absurd m (by decide),fun _ => (release_same ok).2⟩
+      | (refine ⟨fun m => absurd m (by decide),fun _ => ?_⟩
+         repeat' split at ok
+         all_goals first | contradiction | (cases ok; rfl))
+
+/-- A frame that the seat has to read is accepted by the seat, or by nobody. Any other frame leaves the seat
+as it is, unless there was none or the compositor takes it back. Then a new one may come. -/
+theorem receive_seat {s t : Session lim} {title app : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (ok : s.receive title app f keymap = .ok t) :
+    if s.isInput f then s.Passed f keymap t
+    else t.seat = s.seat ∧ s.vacated f = false ∨ (s.seat = none ∨ s.vacated f = true) ∧ t.Renewed := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i ours
+    split at ok <;> try contradiction
+    have quiet : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated
+      cases got : s.client.receive f with
+      | error => exact ⟨rfl,by cases s.seat <;> rfl⟩
+      | ok o =>
+        obtain ⟨c,n,q⟩ := o
+        have k := clip_foreign ours got
+        cases n with
+        | external x => exact ⟨by simpa using k.1 x rfl,by cases s.seat <;> rfl⟩
+        | core e => exact absurd rfl (k.2 e)
+        | _ => exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [quiet.1,ite_eq_right (by decide)]
+    exact .inl ⟨(adopt_same ok).2,quiet.2⟩
+  split at ok <;> try contradiction
+  rename_i o got
+  split at ok <;> try contradiction
+  rename_i u sent
+  have a := append_same sent
+  obtain ⟨c,n,q⟩ := o
+  have still : s.vacated f = false ∨ s.vacated f = true := by cases s.vacated f <;> simp
+  split at ok
+  · next eq =>
+    cases eq
+    have dull : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated; rw [got]; exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [dull.1,dull.2,ite_eq_right (by decide)]
+    have k := openWindow_renews ok
+    rw [a.2.1] at k
+    exact k.elim (fun e => .inl ⟨e,rfl⟩) fun ⟨e,r⟩ => .inr ⟨.inl e,r⟩
+  · next eq =>
+    cases eq; cases ok
+    have dull : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated; rw [got]; exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [dull.1,dull.2,ite_eq_right (by decide)]
+    exact .inl ⟨a.2.1,rfl⟩
+  · next eq =>
+    cases eq; cases ok
+    have dull : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated; rw [got]; exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [dull.1,dull.2,ite_eq_right (by decide)]
+    exact .inl ⟨a.2.1,rfl⟩
+  · next x eq =>
+    cases eq
+    have v : s.vacated f = false := by unfold vacated; rw [got]; cases s.seat <;> rfl
+    have i : s.isInput f = decide (x.iface ∈ inputs) := by unfold isInput; rw [got]
+    have same := Client.State.receive_external got rfl
+    dsimp only at same
+    rw [append_ok sent,same] at ok
+    obtain ⟨p,shown,input,other⟩ := external_seat ok
+    by_cases m : x.iface ∈ inputs
+    · rw [i,ite_eq_left (by simpa using m)]
+      obtain ⟨seat,o,w,has,took,done,last⟩ := seatEvent_ok (input m)
+      obtain ⟨at_,live⟩ := Client.State.receive_sender got rfl
+      refine ⟨x,p,seat,o,at_,live,m,shown,has,took,?_⟩
+      have a := install_seat done
+      have b := install_events done
+      dsimp only at b
+      rcases last with rfl | ⟨y,_,last⟩
+      · exact ⟨a,b⟩
+      · exact ⟨(adopt_same last).2.trans a,(adopt_events last).trans b⟩
+    · rw [i,ite_eq_right (by simpa using m)]
+      exact .inl ⟨other m,v⟩
+  · next eq =>
+    cases eq
+    have dull : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated; rw [got]; exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [dull.1,dull.2,ite_eq_right (by decide)]
+    split at ok
+    · split at ok <;> try contradiction
+      rename_i seat
+      split at ok <;> try contradiction
+      rename_i cursor
+      have d : t.seat = _ := (bindClipboard_same ok).2.1.trans (bindCursor_seat cursor)
+      have k := bindSeat_renews seat
+      rw [a.2.1] at k
+      unfold Renewed at *
+      rw [d]
+      exact k.elim (fun e => .inl ⟨e,rfl⟩) fun ⟨e,r⟩ => .inr ⟨.inl e,r⟩
+    · cases ok; exact .inl ⟨a.2.1,rfl⟩
+  · next g eq =>
+    cases eq
+    have dull : s.isInput f = false := by unfold isInput; rw [got]
+    rw [dull,ite_eq_right (by decide)]
+    split at ok
+    · rename_i seat has
+      have v : s.vacated f = (seat.global == g) := by unfold vacated; rw [got,← a.2.1,has]
+      split at ok
+      · rename_i mine
+        repeat (split at ok <;> try contradiction)
+        rename_i bound
+        refine .inr ⟨.inr (v.trans mine),?_⟩
+        unfold Renewed
+        rw [(bindClipboard_same ok).2.1]
+        rcases bindSeat_renews bound with e | ⟨_,e⟩
+        · exact .inl e
+        · exact e
+      · rename_i other
+        exact .inl ⟨(swapCursor_seat ok).trans a.2.1,v.trans (Bool.eq_false_iff.mpr other)⟩
+    · rename_i no
+      refine .inl ⟨(swapCursor_seat ok).trans a.2.1,?_⟩
+      unfold vacated
+      rw [← a.2.1]
+      cases e : u.seat with
+      | none => rfl
+      | some seat => exact absurd e (no seat)
+  · next far _ _ _ _ _ =>
+    cases ok
+    have i : s.isInput f = false := by
+      unfold isInput; rw [got]
+      cases n <;> simp_all
+    have v : s.vacated f = false := by
+      unfold vacated; rw [got]
+      cases s.seat with
+      | none => rfl
+      | some => cases n with
+        | core e => cases e <;> simp_all
+        | _ => rfl
+    rw [i,v,ite_eq_right (by decide)]
+    exact .inl ⟨a.2.1,rfl⟩
+
+/-- A keymap that comes with a frame has the size that the frame announces, and that is within the limits.
+A live keyboard gives it to the seat, which has this keymap or none afterwards. If the keyboard was
+destroyed, the bytes are dropped. Neither says anything to the window. -/
+theorem receive_keymap {s t : Session lim} {title app : String} {f : Wire.Frame} {bytes : ByteArray}
+    (ok : s.receive title app f (some bytes) = .ok t) :
+    s.keymapSize f = .ok (some bytes.size) ∧ ∃ x format size,
+      s.client.registry.lookup f.objectId = some x ∧ x.iface = "wl_keyboard" ∧ f.opcode = 0 ∧
+      Wire.Arguments.unpack lim s.client.registry.endian ⟨f.objectId,0,[.uint,.fd,.uint]⟩ f =
+        .ok [.uint format,.fd 0,.uint size] ∧
+      size.toNat = bytes.size ∧ bytes.size ≤ lim.displayReply ∧ bytes.size ≤ 262144 ∧
+      t.events = s.events ∧
+      (x.retired = true ∧ t.seat = s.seat ∨ x.retired = false ∧ ∃ seat, t.seat = some seat ∧
+        seat.repeats.held = none ∧
+        if format = 1 then ∃ map, XkbKeymap.decode lim bytes = .ok map ∧ seat.keymap = some map
+        else seat.keymap = none) := by
+  have whole := ok
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i asked sized
+  split at ok <;> try contradiction
+  rename_i equal
+  have equal : asked = some bytes.size := by simpa using equal
+  rw [equal] at sized
+  refine ⟨sized,?_⟩
+  simp only [keymapSize,bind,Except.bind,pure,Except.pure] at sized
+  split at sized
+  · cases sized
+  rename_i theirs
+  split at sized <;> try contradiction
+  rename_i x at_
+  split at sized
+  · cases sized
+  rename_i board
+  simp only [Bool.or_eq_true,bne_iff_ne,ne_eq,not_or,Decidable.not_not] at board
+  split at sized <;> try contradiction
+  split at sized <;> try contradiction
+  rename_i format size read
+  split at sized <;> try contradiction
+  rename_i fits
+  split at sized <;> try contradiction
+  rename_i small
+  have length : size.toNat = bytes.size := by simpa [pure,Except.pure] using sized
+  refine ⟨x,format,size,at_,board.1,board.2,read,length,length ▸ (Limits.check_eq_ok_iff ..).mp fits,
+    length ▸ Nat.le_of_not_lt small,?_⟩
+  rw [ite_eq_right (by simpa using theirs)] at ok
+  split at ok <;> try contradiction
+  rename_i o got
+  obtain ⟨same,none_,notice⟩ := keymap_client at_ board.2 read got
+  rcases notice with ⟨notice,gone⟩ | ⟨notice,live⟩
+  · split at ok <;> try contradiction
+    rename_i u sent
+    rw [notice] at ok
+    dsimp only at ok
+    cases ok
+    rw [append_ok sent]
+    exact ⟨rfl,.inl ⟨gone,rfl⟩⟩
+  · have mine : s.isInput f = true := by
+      obtain ⟨c,n,q⟩ := o
+      dsimp only at notice
+      subst notice
+      unfold isInput; rw [got]
+      simp [board.1,inputs]
+    have k := receive_seat whole
+    rw [ite_eq_left mine] at k
+    obtain ⟨y,p,seat,o,_,_,_,_,has,took,now_,events⟩ := k
+    obtain ⟨_,_,who,args,sender,_,kind,_⟩ := Seat.State.receive_checked took
+    obtain ⟨rfl,_⟩ := kind.mp rfl
+    obtain ⟨format',size',b,e,read',_,_,_,map,held,quiet,_⟩ := Seat.State.receive_keymapped took sender board.2
+    cases e
+    rw [read] at read'
+    cases read'
+    refine ⟨by rw [events,quiet]; simp,.inr ⟨live,o.state,now_,held,map⟩⟩
+
+/-- The mask of a `wl_seat.capabilities` event that the seat reads. -/
+def capability (s : Session lim) (f : Wire.Frame) : Option UInt32 :=
+  if s.isInput f then s.seat.bind (·.capability s.client.registry f) else none
+
+/-- The devices that the compositor said the present seat has: the mask of its last
+`wl_seat.capabilities`, and 0 before the first. -/
+def devices (xs : List (Turn lim)) : UInt32 :=
+  xs.foldl (fun last x => match x.cause with
+    | .frame _ _ f _ => if x.before.vacated f then 0 else (x.before.capability f).getD last
+    | _ => last) 0
+
+private def Equipped (s : Session lim) (mask : UInt32) : Prop :=
+  match s.seat with
+  | none => mask = 0
+  | some seat => seat.Closed ∧ seat.pointer.isSome = (mask &&& 1 != 0) ∧
+      seat.keyboard.isSome = (mask &&& 2 != 0)
+
+private theorem Equipped.same {s t : Session lim} {mask : UInt32} (h : s.Equipped mask)
+    (e : t.seat = s.seat) : t.Equipped mask := by
+  unfold Equipped at *
+  rw [e]; exact h
+
+private theorem Renewed.equipped {t : Session lim} (h : t.Renewed) : t.Equipped 0 := by
+  unfold Equipped
+  rcases h with e | ⟨r,o,bound,e⟩
+  · rw [e]
+  · rw [e]
+    obtain ⟨a,b,c,_⟩ := Seat.bindSeat_closed bound
+    refine ⟨a,?_,?_⟩
+    · rw [b]; rfl
+    · rw [c]; rfl
+
+private theorem act_equipped {s t : Session lim} {c : Cause lim} {mask : UInt32} (h : s.Equipped mask)
+    (ok : s.act c = .ok t) : t.Equipped (match c with
+      | .frame _ _ f _ => if s.vacated f then 0 else (s.capability f).getD mask
+      | _ => mask) := by
+  cases c with
+  | frame title app f keymap =>
+    dsimp only
+    have k := receive_seat ok
+    by_cases mine : s.isInput f = true
+    · rw [ite_eq_left mine] at k
+      obtain ⟨x,p,seat,o,at_,_,_,_,has,took,now_,_⟩ := k
+      have v : s.vacated f = false := by
+        unfold isInput at mine
+        unfold vacated
+        split at mine
+        · rename_i got; rw [got,has]
+        · cases mine
+      rw [v,ite_eq_right (by decide)]
+      unfold Equipped at h ⊢
+      rw [has] at h
+      rw [now_]
+      unfold capability
+      rw [ite_eq_left mine,has]
+      have d := (Seat.State.receive_devices took).2
+      refine ⟨Seat.State.receive_closed h.1 took,?_⟩
+      simp only [Option.bind_some]
+      split at d
+      · rename_i e; rw [e]; exact d
+      · rename_i e; rw [e]; exact ⟨(congrArg _ d.1).trans h.2.1,(congrArg _ d.2).trans h.2.2⟩
+    · rw [ite_eq_right mine] at k
+      have none_ : s.capability f = none := by unfold capability; exact ite_eq_right mine
+      rw [none_]
+      rcases k with ⟨e,v⟩ | ⟨why,new⟩
+      · rw [v]; exact h.same e
+      · have e := new.equipped
+        split
+        · exact e
+        · rename_i v
+          rcases why with n | n
+          · unfold Equipped at h
+            rw [n] at h
+            cases h
+            exact e
+          · exact absurd n v
+  | clear | report | clock => cases ok; exact h.same rfl
+  | showPointer => exact h.same (showPointer_sends ok).2.1
+  | control => exact h.same (control_same ok).2
+  | enqueue => exact h.same (enqueue_same ok).2
+  | flush => exact h.same (flush_same ok).2
+  | again now =>
+    simp only [act,again,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · rename_i seat has
+      split at ok <;> try contradiction
+      rename_i got
+      have e := install_seat ok
+      unfold Equipped at h ⊢
+      rw [has] at h
+      rw [e]
+      have d := Seat.State.again_devices got
+      exact ⟨Seat.State.again_closed h.1 got,(congrArg _ d.1).trans h.2.1,(congrArg _ d.2).trans h.2.2⟩
+    · cases ok; exact h.same rfl
+  | copy payload =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact h.same rfl
+    | done u => exact h.same (copy_same got).2
+  | read =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact h.same rfl
+    | done u => exact h.same (read_same got).2
+
+/-- Along a history the seat has the devices that the compositor said last, and the stream of its pointer is
+closed when no window has the pointer. -/
+theorem run_devices {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) (fresh : s.seat = none)
+    {seat : Seat.State} (has : t.seat = some seat) : seat.Closed ∧
+      seat.pointer.isSome = (devices xs &&& 1 != 0) ∧ seat.keyboard.isSome = (devices xs &&& 2 != 0) := by
+  have all : t.Equipped (devices xs) := by
+    clear has
+    induction run with
+    | refl => unfold Equipped; rw [fresh]; rfl
+    | step run c ok ih =>
+      have k := act_equipped ih ok
+      unfold devices at k ⊢
+      rw [List.foldl_append]
+      cases c <;> exact k
+  unfold Equipped at all
+  rw [has] at all
+  exact all
+
+/-- Every frame of a history that the seat has to read was accepted by the seat. So a frame that the seat
+refuses has no place in one. -/
+theorem Run.passed {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) {x : Turn lim} (m : x ∈ xs)
+    {title app : String} {f : Wire.Frame} {keymap : Option ByteArray} (cause : x.cause = .frame title app f keymap)
+    (mine : x.before.isInput f = true) :
+    ∃ after, x.before.receive title app f keymap = .ok after ∧ x.before.Passed f keymap after := by
+  induction run with
+  | refl => cases m
+  | step run c ok ih =>
+    rcases List.mem_append.mp m with m | m
+    · exact ih m
+    · cases List.mem_singleton.mp m
+      dsimp only at cause
+      subst cause
+      have k := receive_seat ok
+      rw [ite_eq_left mine] at k
+      exact ⟨_,ok,k⟩
+
 end Session
 end LeanGtk.Wayland

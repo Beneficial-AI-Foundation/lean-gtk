@@ -231,6 +231,85 @@ theorem run_valid (lim : Limits) (s : State) (raw : List RawEvent) :
     Valid lim s (run lim s raw).events (run lim s raw).state :=
   loop_valid lim raw s s [] (.nil _)
 
+/-- A stream is validated one input after the other. -/
+theorem run_cons (lim : Limits) (s : State) (e : RawEvent) (es : List RawEvent) :
+    run lim s (e :: es) = ⟨(run lim (step lim s e).state es).state,
+      (step lim s e).events ++ (run lim (step lim s e).state es).events⟩ := by
+  have go (raw : List RawEvent) : ∀ (s : State) (rev : List Event),
+      loop lim s rev raw = ⟨(loop lim s [] raw).state,rev.reverse ++ (loop lim s [] raw).events⟩ := by
+    induction raw with
+    | nil => intro s rev; simp [loop]
+    | cons e es ih =>
+      intro s rev
+      rw [loop,ih,loop,ih (rev := (step lim s e).events.reverseAux [])]
+      simp [List.reverseAux_eq]
+  unfold run
+  rw [loop,go]
+  simp [List.reverseAux_eq]
+
+/-- Without input nothing happens. -/
+theorem run_nil (lim : Limits) (s : State) : run lim s [] = ⟨s,[]⟩ := rfl
+
+/-- A stream of one input is one step. -/
+theorem run_one (lim : Limits) (s : State) (e : RawEvent) : run lim s [e] = step lim s e := by
+  rw [run_cons,run_nil]
+  simp
+
+/-- An input that is no barrier and no pinch is delivered as it is or not at all. -/
+theorem step_plain (lim : Limits) (s : State) (raw : RawEvent) (calm : raw.resets = false)
+    (still : ∀ p, raw ≠ .magnify p) : step lim s raw =
+      if s.Allows (raw.clamp lim) then ⟨s.advance ⟨raw.clamp lim,false⟩,[⟨raw.clamp lim,false⟩]⟩ else ⟨s,[]⟩ := by
+  have calm : (raw.clamp lim).resets = false := by
+    cases raw with
+    | window w => cases w <;> simp_all [RawEvent.clamp,RawEvent.resets]
+    | _ => rfl
+  have refused : State.refuse lim s (raw.clamp lim) = ⟨s,[]⟩ := by
+    cases raw with
+    | magnify p => exact absurd rfl (still p)
+    | window w => cases w <;> rfl
+    | _ => rfl
+  unfold step
+  dsimp only
+  rw [ite_eq_right (by simp [calm]),refused]
+
+/-- So everything that is delivered of such inputs is one of them. -/
+theorem run_plain (lim : Limits) {raw : List RawEvent} (calm : ∀ e ∈ raw, e.resets = false)
+    (still : ∀ e ∈ raw, ∀ p, e ≠ .magnify p) (s : State) :
+    ∀ e ∈ (run lim s raw).events, ∃ x ∈ raw, e = ⟨x.clamp lim,false⟩ := by
+  induction raw generalizing s with
+  | nil => intro e m; rw [run_nil] at m; cases m
+  | cons x xs ih =>
+    intro e m
+    rw [run_cons,step_plain lim s x (calm x (.head _)) (still x (.head _))] at m
+    rcases List.mem_append.mp m with m | m
+    · split at m
+      · exact ⟨x,.head _,by simpa using m⟩
+      · cases m
+    · obtain ⟨y,has,eq⟩ := ih (fun e m => calm e (.tail _ m)) (fun e m => still e (.tail _ m)) _ e m
+      exact ⟨y,.tail _ has,eq⟩
+
+/-- They deliver no more than they are. -/
+theorem run_plain_length (lim : Limits) {raw : List RawEvent} (calm : ∀ e ∈ raw, e.resets = false)
+    (still : ∀ e ∈ raw, ∀ p, e ≠ .magnify p) (s : State) : (run lim s raw).events.length ≤ raw.length := by
+  induction raw generalizing s with
+  | nil => rw [run_nil]; exact Nat.le_refl 0
+  | cons x xs ih =>
+    rw [run_cons,step_plain lim s x (calm x (.head _)) (still x (.head _))]
+    have k := ih (fun e m => calm e (.tail _ m)) (fun e m => still e (.tail _ m))
+    split <;> simp only [List.length_append,List.length_cons,List.length_nil] <;>
+      exact Nat.le_trans (Nat.add_le_add_left (k _) _) (by omega)
+
+/-- Every repair is marked as one. -/
+theorem repairs_synthetic (lim : Limits) (s : State) : ∀ e ∈ repairs lim s, e.synthetic = true := by
+  intro e m
+  simp only [repairs,cancelPinch,List.mem_append,List.mem_map] at m
+  rcases m with (⟨_,_,rfl⟩ | ⟨_,_,rfl⟩) | m
+  · rfl
+  · rfl
+  · split at m
+    · cases List.mem_singleton.mp m; rfl
+    · cases m
+
 /-- The state after a whole stream is the fold of the single steps. -/
 theorem run_state (lim : Limits) (s : State) (raw : List RawEvent) :
     (run lim s raw).state = raw.foldl (fun s e => (step lim s e).state) s := by
