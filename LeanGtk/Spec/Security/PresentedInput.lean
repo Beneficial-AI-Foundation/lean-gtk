@@ -3,6 +3,8 @@ import LeanGtk.App.Deliveries
 import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.App.ScopedPresented
+import LeanGtk.Backend.X11.Scoped
 import LeanGtk.Spec.Security.SecureActions
 
 /-! # Input against the last published view (Plan.md §4.6 H-1, §4.7 V-5, V-10, review/PLAN.md §6)
@@ -472,5 +474,166 @@ def secure_press_exact : Prop :=
         (Grab.token (Runtime.receiveInput p s (.native (.pointer q))).state.route.grab =
             some ⟨r.owner,b⟩ ↔
           SecureAction.permit gate ctx s.host.clock.now r.target place.position = true)
+
+/-! ## The default launch of a restricted application
+
+A connection that starts with a clipboard scope runs other budgets than those of `Windows.History.Run`.
+Its history is `Trail`, and the definitions of the replay in `Trail` read only the calls and the machines
+before them, as above. -/
+
+section Scoped
+open Windows.Restricted
+
+/-- SECONDARY SPEC
+H-1, H-8, C-1. Why the statements above carry over. Whatever the host reserves or refuses for the
+clipboard, the input of a scoped budget leaves every window with the tree, lifetimes, gate, ledger, grab,
+pointer, clock and settings that the class-only budget leaves for the same input. Only the ticket of a
+field that waits for a paste can differ. -/
+def scoped_input_routes : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Windows.Machine σ μ ε ρ lim) (o : WindowRoster.Owner),
+    ((Scoped.stageMachine profile p m mode).1.state.windows[o]?).map Scoped.routed =
+      ((Windows.Restricted.stage (Scoped.commands profile) mode p m).1.state.windows[o]?).map Scoped.routed
+
+/-- PRIMARY SPEC
+H-1, V-5, V-10, C-1. `route_last_publication` and `fresh_hit_presented` for a scoped application, the
+default of a restricted launch. In every machine of its history each stored window routes against the last
+view that was published in its lifetime. A fresh hit finds the front view of that tree, with its geometry
+and its registered lifetime. Without a published view, and after the end, there is no hit. A grant that
+is refused, a paste that is cancelled and a restart of the monitor are part of such a history. -/
+def scoped_last_publication : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Profile) (config : Scoped.Config μ)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Scoped.Trail profile p cfg config mode m entries →
+    ∀ o w, m.state.windows[o]? = some w →
+      ∃ screen, Scoped.Trail.Last profile mode p cfg o entries screen ∧
+        screen.Holds w.host.route ∧
+        ∀ (routing : Route.Config μ lim SecureAction.State) at',
+          (∀ r, freshHit routing w.dispatchHost.route at' = some r →
+            ∃ v, screen = .shown v ∧ FreshHit v routing.accept at' r) ∧
+          (screen.last? = none → freshHit routing w.dispatchHost.route at' = none)
+
+/-- PRIMARY SPEC
+V-5, V-10. `last_publication_witness` for a scoped application. The replayed screen is a function of the
+entries. A view on it was published by exactly one place of the history, from the declaration, model and
+geometry that the publisher got there, and no later entry published another one or ended the window. -/
+def scoped_publication_witness : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Profile) (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) o
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) (screen : Screen μ lim),
+    Scoped.Trail.Last profile mode p cfg o entries screen →
+    (∀ other, Scoped.Trail.Last profile mode p cfg o entries other → other = screen) ∧
+    ∀ v, screen.last? = some v → ∃ pre e post before machine,
+      entries = pre ++ e :: post ∧ Scoped.Trail.Last profile mode p cfg o pre before ∧
+      v.session = (Lifecycle.step before.session (some v.root.source)).1 ∧
+      (∀ d ∈ post, Scoped.Trail.Did profile mode p cfg o d .kept) ∧
+      (e.source? p cfg true).bind (Scoped.Trail.offered? profile mode p) = some machine ∧
+      ∃ x, Windows.History.slot? p machine o = some x ∧
+        let s := Windows.History.offeredWindow (Windows.History.remodelled p machine) x.2
+        Runtime.DrawsWindow mode s x.1.window
+          (Windows.History.heard p machine x.1.window.key) v.toPicture ∧
+        v.scale = s.cfg.context.scale ∧
+        v.constraints = if x.1.window.options.fullScreen then
+          .tight ⟨s.chrome.body.width,s.chrome.body.height⟩ else s.cfg.context.constraints
+
+/-- PRIMARY SPEC
+H-1, H-8, H-9, C-1. `gate_from_presentations` for a scoped application. The gate and the pointer of each
+stored window are the replay of the samples and resets that the entries of its history give, and every
+sample shows a view that was the last published one at that place. -/
+def scoped_gate_from_presentations : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Profile) (config : Scoped.Config μ)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Scoped.Trail profile p cfg config mode m entries →
+    ∀ o w, m.state.windows[o]? = some w → ∃ watch,
+      Scoped.Trail.Watched profile mode p cfg o entries watch ∧
+      (∀ other, Scoped.Trail.Watched profile mode p cfg o entries other → other = watch) ∧
+      w.host.route.gate = SecureAction.replay watch.seen ∧
+      w.host.route.gate = SecureAction.run (SecureAction.sinceReset watch.seen) ∧
+      w.host.route.pointer = watch.pointer ∧
+      Scoped.Trail.Last profile mode p cfg o entries watch.screen ∧
+      ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+        Scoped.Trail.Last profile mode p cfg o before (.shown v) ∧
+        x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-1, H-8, H-9, C-1. `secure_press_reachable` for a scoped application. If the next budget routes a press
+while nothing holds the pointer, and afterwards a protected target holds it, then the pointer has rested
+on this very appearance of the target for the secure delay. The budget is that of the machine, or of the
+machine after it admitted an input. The time is the input clock of the window. -/
+def scoped_secure_press_reachable : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Profile) (config : Scoped.Config μ)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Scoped.Trail profile p cfg config mode m entries →
+    ∀ (t : Windows.Machine σ μ ε ρ lim), (t = m ∨ ∃ i errors, Windows.accept m i = .ok (t,errors)) →
+    ∀ o w v q b token, t.turn? = some (o,.native (.pointer q),w) → q.action = .down b →
+      w.host.route.grab = none →
+      (Scoped.stageMachine profile p t mode).1.state.windows[o]? = some v →
+      Grab.token v.host.route.grab = some token →
+      (token.owner.id.secureDefault || cfg.host.routing.secure token.owner.id) = true →
+      ∃ watch place, Scoped.Trail.Watched profile mode p cfg o entries watch ∧
+        RawEvent.clamp lim (.pointer q) = .pointer place ∧
+        Rested cfg.host.routing.accept watch w.host.clock.now place.position token.owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+          Scoped.Trail.Last profile mode p cfg o before (.shown v) ∧
+          x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-4, H-8, H-9, C-1. `secure_release_reachable` for a scoped application. Whatever ends the hold of a
+protected target was preceded in the same window lifetime by a press of the same button on the same
+lifetime of the target, and between them only this target was given anything. The press came from an input
+that one entry of the history really routed, and at that moment the pointer had rested on this very
+appearance of the target for the secure delay. -/
+def scoped_secure_release_reachable : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Profile) (config : Scoped.Config μ)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Scoped.Trail profile p cfg config mode m entries →
+    ∀ o all, Scoped.Trail.Trace profile mode p cfg o entries all →
+    ∀ left d right b, all = left ++ d :: right →
+      (d.signal = .cancel b ∨ ∃ q tap, d.signal = .up b q tap) →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ before r place mid, left = before ++ ⟨r,.down b place⟩ :: mid ∧ r.owner = owner ∧
+        (∀ x ∈ mid, Grab.observation x.signal ∧ x.recipient.owner = owner) ∧
+      ∃ pre e post watch t press w, entries = pre ++ e :: post ∧
+        (∃ first rest, Scoped.Trail.Trace profile mode p cfg o pre first ∧ before = first ++ rest) ∧
+        e.source? p cfg true = some t ∧ t.turn? = some (o,.native (.pointer press),w) ∧
+        press.action = .down b ∧ RawEvent.clamp lim (.pointer press) = .pointer place ∧
+        Scoped.Trail.Watched profile mode p cfg o pre watch ∧
+        Rested cfg.host.routing.accept watch w.host.clock.now place.position owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: pre ∧
+          Scoped.Trail.Last profile mode p cfg o before (.shown v) ∧
+          x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-1, H-4, H-8, H-9, C-1. The X11 connection of the default restricted launch has such a history. This is
+so after any turns, and also at each point within the next one, even if that turn fails later. The history
+begins with the real launch, its budgets reported exactly the events that the host got, and each stored
+window is where the replay says: the last published view, the gate, the pointer and the grab. So the
+statements above and `scoped_grab_trace` hold for the connection. The host may share memory, pace frames
+and release late frames or not. -/
+def scoped_presented_x11 : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (k : X11.Multi.ScopedSlot.Launch σ μ ε ρ)
+    (cfg : X11.Backend.Config μ lim) name data now first out (shared paced latched : Bool) reports
+    (s : X11.Multi.State σ μ ε ρ lim),
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (first,out) →
+    X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
+    let known (m : Windows.Machine σ μ ε ρ lim) (events : List (WindowRoster.Owner × Event)) : Prop :=
+      ∃ settings entries, Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
+        Scoped.budgetEvents entries = events ∧
+        ∀ o w, m.state.windows[o]? = some w → ∃ watch all,
+          Scoped.Trail.Watched k.profile k.mode k.program settings o entries watch ∧
+          watch.Holds settings.host w ∧
+          Scoped.Trail.Last k.profile k.mode k.program settings o entries watch.screen ∧
+          Scoped.Trail.Trace k.profile k.mode k.program settings o entries all ∧ Holding all w
+    (∀ m, s.runtime = some m → known m (reports.flatMap (·.events))) ∧
+    ∀ i b, X11.Multi.Before s i b → ∀ m, b.1.runtime = some m →
+      known m (reports.flatMap (·.events) ++ b.2.2.1.toList.flatMap (·.events))
+
+end Scoped
 
 end LeanGtk.Spec

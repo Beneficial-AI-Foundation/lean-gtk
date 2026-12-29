@@ -1470,6 +1470,9 @@ private def says {α : Type} : Result α → Option Error
 
 private def shim (place : Nat) (text : String) : Option Error := some (.malformed "AppKit" place text)
 
+/-- The size of a word. A constant, so that it is made once and not at each call. -/
+@[noinline] private def wordSize : Nat := 2^32
+
 /-- The records that get another answer than they should, by the decoder. -/
 private def serviceBytes (choice : Nat) : List String := Id.run do
   let decode := LeanGtk.Mac.Service.decode lim
@@ -1515,7 +1518,7 @@ private def serviceBytes (choice : Nat) : List String := Id.run do
     if says (decode b) != want then wrong := s!"{what}: {repr (says (decode b))}" :: wrong
   -- What the accepted ones say.
   if !((decode menu).toOption.any fun x => match x with
-    | .menu r 3 (cause := .mouse) => r.toNat == 1 + choice * 2^32
+    | .menu r 3 (cause := .mouse) => r.toNat == 1 + choice * wordSize
     | _ => false) then wrong := "the choice" :: wrong
   if !((decode look).toOption.any fun x => match x with
     | .appearance a => a == {dark := true,reduceMotion := true,textScale := 3/2}

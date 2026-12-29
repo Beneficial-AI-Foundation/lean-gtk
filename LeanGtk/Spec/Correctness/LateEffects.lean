@@ -202,8 +202,9 @@ are issued and whatever the host answers, at once or late, under known, unknown 
 for each id, the replies delivered, the replies in the queue, the effects that wait and those that
 were given up with their window are together as many as the times that it was issued. And the late
 replies that the registry took are never more than the `later` answers for the same id; the
-difference is what still waits or was given up. Ids are unique in a run of the runtime, so there
-the number is 1 and a program gets at most one reply for an effect. -/
+difference is what still waits or was given up. So an id that is issued once gets at most one reply.
+That the runtime never issues an id twice in a run is not part of this statement; `commands_channels`
+says it for one batch of commands. -/
 def late_effect_once : Prop :=
   ∀ (κ μ ε ρ τ : Type) [BEq κ] [LawfulBEq κ] (lim : Limits) (handle : τ)
     (steps : List (Step κ μ ε ρ)) (i : EffectId),

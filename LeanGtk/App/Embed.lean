@@ -1,4 +1,5 @@
 import LeanGtk.App.Runtime
+import LeanGtk.App.Restricted
 
 /-! # Embedding a single window in a host effect system (Plan.md §3.3, §4.11 C-0, §5.8)
 
@@ -139,6 +140,15 @@ session. This entry point deliberately never evaluates program.init. -/
 def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (model : σ)
     (commands : List (Cmd μ ε) := []) : Session σ μ ε ρ lim × Batch μ ε :=
   pack p (Runtime.startOwned p cfg model commands)
+
+/-- Embedding refuses a restricted application, whatever the profile grants. In a session the host answers
+`Op.clipboardRead` with a message of its own, and nothing ties this message to a grant or to the text that was
+read. So there is no session that takes a profile and ignores it. A restricted application needs
+`Driver.runRestricted`. -/
+def startRestricted (_profile : Windows.Restricted.Profile) (_p : Program σ μ ε ρ)
+    (_cfg : Runtime.Config μ lim) (_model : σ) (_commands : List (Cmd μ ε) := []) :
+    Result (Session σ μ ε ρ lim × Batch μ ε) :=
+  .error (.unsupported "a restricted application cannot be embedded")
 
 /-- Process one input or continuation and return the next host transaction.
 A command blocked on capacity is retried on every subsequent step. -/

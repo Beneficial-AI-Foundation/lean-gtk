@@ -43,14 +43,26 @@ theorem portal_dialog_sent : Spec.portal_dialog_sent := by
   obtain ⟨same,_⟩ := LeanGtk.Commands.Request.privileged.inj (request.symm.trans decision)
   exact ⟨v,hv,same ▸ accepted⟩
 
-/-- The hook of the loop is `firstByte` (C-1). -/
+/-- The hook of the loop is `firstByte`, and it is asked about the windows of the settled display (C-1). -/
 theorem portal_dialog_permit : Spec.portal_dialog_permit := by
   intro σ μ ε ρ address complete s b x out t hs hooks pending ok
   simp only [Driver.Loop.State.permit,hs,Option.any_some,hooks,Bool.or_eq_true,Bool.not_eq_true'] at ok
   rcases ok with ok | ok
   · exact absurd (pending.symm.trans ok) (by simp)
-  · obtain ⟨windows,_,first⟩ := (Option.any_eq_true _ _).mp ok
-    exact ⟨windows,first⟩
+  · obtain ⟨windows,here,first⟩ := (Option.any_eq_true _ _).mp ok
+    -- The function that takes the snapshot is private to the loop. This is its definition.
+    replace here : (do
+      guard (!x.closing && !out.more)
+      let rt ← x.runtime
+      guard (!rt.busy)
+      return rt.state) = some windows := here
+    simp only [guard,Option.bind_eq_bind,Option.bind_eq_some_iff,Bool.and_eq_true,Bool.not_eq_true'] at here
+    obtain ⟨_,settled,rt,runtime,_,rested,same⟩ := here
+    split at settled <;> cases settled
+    split at rested <;> cases rested
+    cases same
+    rename_i settled rested
+    exact ⟨settled.1,settled.2,rt,runtime,rested,first⟩
 
 /-- Follow the grant back to the command (C-1, C-3). -/
 theorem portal_dialog_origin : Spec.portal_dialog_origin := by

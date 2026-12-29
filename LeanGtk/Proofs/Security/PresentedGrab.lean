@@ -146,4 +146,16 @@ theorem grab_click : Spec.grab_click :=
   fun cfg s now later root p p' q q' r m a b c d e f g h i j k l n o x y z =>
     Route.native_click cfg s now later root p p' q q' r m a b c d e f g h i j k l n o x y z
 
+/-- Induction over the history of the scoped budgets, with one list of deliveries for each entry. -/
+theorem scoped_grab_trace : Spec.scoped_grab_trace := by
+  intro σ μ ε ρ lim profile config p cfg mode m entries run o held
+  obtain ⟨_,all,_,trace,_,holds⟩ := run.seen o
+  have paired : Grab.Paired none all held := by
+    unfold Windows.History.Handled at holds
+    simp only [held]
+    cases stored : m.state.windows[o]? with
+    | none => rw [stored] at holds; exact holds
+    | some w => rw [stored] at holds; exact holds.2
+  exact ⟨all,trace,fun _ other => other.unique trace,paired,only_owner paired⟩
+
 end LeanGtk.Proofs

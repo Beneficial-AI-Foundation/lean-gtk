@@ -352,4 +352,17 @@ theorem scoped_first_byte : Spec.scoped_first_byte := by
     · rw [sent]; exact size
     · rw [sent]; exact front
 
+/-- By definition of the two entry points. -/
+theorem embed_restricted_refused : Spec.embed_restricted_refused := by
+  intro σ μ ε ρ lim
+  refine ⟨fun _ _ _ _ _ => ⟨_,rfl⟩,fun s m idle => ?_⟩
+  have selected : s.select (.clipboardReply m) = .ok (.retry [{message := m}]) := by
+    cases pending : s.pending with
+    | none => simp [Embed.Session.select,pending]
+    | some => simp [Embed.Session.more,pending] at idle
+  refine ⟨selected,?_⟩
+  unfold Embed.Session.step
+  rw [selected]
+  exact ⟨_,_,rfl⟩
+
 end LeanGtk.Proofs

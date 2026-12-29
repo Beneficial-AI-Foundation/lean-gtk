@@ -541,6 +541,28 @@ private def scopedCallback (font : Face lim) : Bool := Id.run do
     | return false
   return (Scoped.resume program done).1.machine.state.model == "registered text"
 
+/-- The rest of the pointer on a protected button under scoped budgets, with a grant in between. A press
+one nanosecond before `rest` does nothing, and the press at `rest` works (`scoped_secure_press_reachable`).
+Dropping the gate from the scoped budget makes the first press work. -/
+private def scopedPress (font : Face lim) (rest : Nat) : Bool := Id.run do
+  let .ok profile := grants | return false
+  let p := {program with scene := fun value => Window "Edit" (HStack (do
+    TextField "Field" ⟨value,id⟩ |>.frame (some 100) (some 160)
+    Button "Allow" "allowed" |>.frame (some 140) (some 160)) (spacing := 0))}
+  let cfg := {config font with host.routing.secure := fun id => id.kind == .button}
+  let at_ (now : Nat) (action : PointerAction) : List (Windows.Input String Unit) :=
+    [.clock now,.native address.window (.pointer {position := ⟨170,80⟩,action})]
+  let .ok (first,_) := Scoped.start profile p cfg fields | return false
+  let run := fun (s : Scoped.Session profile String String Empty Unit lim) inputs =>
+    inputs.foldlM (init := s) fun s i => do
+      let (next,_) ← (Scoped.step p s i).toOption
+      return (List.range 4).foldl (fun s _ => (Scoped.resume p s).1) next
+  let some asked := run first ([focus,gesture] ++ at_ 0 .enter ++ at_ 0 .move) | return false
+  let some early := run asked (at_ (rest-1) (.down 1) ++ at_ (rest-1) (.up 1)) | return false
+  let some late := run early (at_ rest (.down 1) ++ at_ rest (.up 1)) | return false
+  return asked.reserved.isSome && early.machine.state.model == "" &&
+    late.machine.state.model == "allowed"
+
 /-- Binding, handoff, continuations and cleanup in the host protocol. -/
 def suite : Suite where
   name := "app.clipboardPermissions"
@@ -567,6 +589,8 @@ def suite : Suite where
     let q ← expect "window stall, stale identity, expiry and renewal" (scopedExpiry font)
     let r ← expect "window replies by typed ID, ordered suffix, revocation" (scopedReply font)
     let t ← expect "window application callback" (scopedCallback font)
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t
+    let u ← expect "protected press between grants, at the delay and one before"
+      (scopedPress font lim.secureDelay && !scopedPress font (lim.secureDelay-1))
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u
 
 end Tests.App.ClipboardPermissions

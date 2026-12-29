@@ -257,4 +257,19 @@ theorem randr_reply_work : Spec.randr_reply_work := by
   exact ⟨Work.payload_spec lim kind,session,Work.exactW_spec session,
     fun seq => ⟨Work.readW_spec lim seq kind,Work.exactW_spec (Work.readW_spec lim seq kind)⟩⟩
 
+/-- B-1, B-3. The invariant needs only a start without a session, whatever the callbacks are. -/
+theorem scoped_randr_monitor_reachable : Spec.scoped_randr_monitor_reachable := by
+  intro σ μ ε ρ lim k cfg name data now first out shared paced latched ok start
+  obtain ⟨_,_,empty,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  have good : Link.Consistent start := by
+    intro _ _ present
+    rw [show start.session = none from empty] at present
+    contradiction
+  refine ⟨empty,fun seen t run => ?_,fun seen edges t run edge mem => ?_⟩
+  · have good := Link.turns_consistent good run
+    exact ⟨good.monitored,fun _ _ pre => (Link.before_consistent good pre).monitored,
+      fun stop _ _ => Link.halted_forever stop⟩
+  · obtain ⟨call,before,after⟩ := Link.member_consistent good run mem
+    exact ⟨call,before.monitored,after.monitored⟩
+
 end LeanGtk.Proofs

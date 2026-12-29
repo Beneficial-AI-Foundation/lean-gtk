@@ -1,5 +1,6 @@
 import LeanGtk.App.HistoryAdmission
 import LeanGtk.App.Hello
+import LeanGtk.App.Embed
 import LeanGtk.Backend.X11.Scoped
 
 /-! # Clipboard reply channels (Plan.md §4.11 C-1, C-5, review/PLAN.md §2b)
@@ -390,5 +391,18 @@ def scoped_first_byte : Prop :=
           current.out.display.extract 0 f.offset = start.out.display.extract 0 f.offset
 
 end ScopedHost
+
+/-- PRIMARY SPEC
+C-1. The embedding interface has no restricted mode, and says so. With any profile, program, model and
+commands the restricted start is an error: there is no session, no picture and no operation for the
+host. The second clause is the reason. An ordinary session without unfinished work takes any message as the
+answer to a clipboard read, also if nobody asked for one, and gives it to the program. -/
+def embed_restricted_refused : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits),
+    (∀ (profile : Profile) (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) model commands,
+      ∃ why, Embed.startRestricted profile p cfg model commands = .error (.unsupported why)) ∧
+    ∀ (s : Embed.Session σ μ ε ρ lim) (m : μ), s.more = false →
+      s.select (.clipboardReply m) = .ok (.retry [{message := m}]) ∧
+      ∃ next batch, s.step (.clipboardReply m) = .ok (next,batch)
 
 end LeanGtk.Spec

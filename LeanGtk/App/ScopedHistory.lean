@@ -20,8 +20,9 @@ variable {σ μ ε ρ : Type} {lim : Limits} {cfg : Profile} {p : Program σ μ 
   {o : Owner} {token : UserActivation} {time : Instant}
 
 /-- Every machine of a scoped application, with its budgets in order. Between two budgets the host
-may change what no gesture depends on (`Keeps`), and it may empty the slot but not fill it. This is
-more than a transport does, so what is proved for these histories holds for each of them. -/
+may change what no gesture and no route depends on (`Keeps`), and it may empty the slot but not fill
+it. This is more than a transport does, so what is proved for these histories holds for each of them.
+It may also restart the monitor of protected actions in one window, which the history records. -/
 inductive Trail (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim) (config : Config μ)
     (mode : Runtime.Mode μ) : Machine σ μ ε ρ lim → List (Entry σ μ ε ρ lim) → Prop where
   | start {m : Machine σ μ ε ρ lim} {out : Output μ ε} : startMachine cfg p rc config mode = .ok (m,out) →
@@ -34,6 +35,9 @@ inductive Trail (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config �
       Trail cfg p rc config mode n (entries ++ [⟨some m,.resume out,n⟩])
   | host {m n : Machine σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)} : Trail cfg p rc config mode m entries → Keeps m n →
       (n.clipboard = m.clipboard ∨ n.clipboard = none) → Trail cfg p rc config mode n entries
+  | interrupt {m n : Machine σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)} {o : Owner} : Trail cfg p rc config mode m entries →
+      Between m (.interrupt o) n →
+      Trail cfg p rc config mode n (entries ++ [⟨some m,.host (.interrupt o),n⟩])
 
 /-- The gesture that issued a token. One budget of the history had a native event for this window as
 its input, and the window was open. The report of the budget has exactly the events that the
@@ -186,10 +190,14 @@ private structure Known (m : Machine σ μ ε ρ lim) (entries : List (Entry σ 
   minted : ∀ o s, ledger? m o = some s → ∀ token time, s.Recorded token time →
     Minted entries o token time
 
+private theorem Known.same (h : Known m entries) (roster : n.state.roster = m.state.roster)
+    (ledgers : ∀ o, ledger? n o = ledger? m o) : Known n entries :=
+  ⟨h.born.transfer roster fun o miss => (ledgers o).trans miss,
+    fun o s found => h.replayed o s ((ledgers o).symm.trans found),
+    fun o s found => h.minted o s ((ledgers o).symm.trans found)⟩
+
 private theorem Known.keeps (h : Known m entries) (same : Keeps m n) : Known n entries :=
-  ⟨h.born.transfer same.roster fun o miss => (same.ledgers o).trans miss,
-    fun o s found => h.replayed o s ((same.ledgers o).symm.trans found),
-    fun o s found => h.minted o s ((same.ledgers o).symm.trans found)⟩
+  h.same same.roster same.ledgers
 
 private theorem known (run : Trail cfg p rc config mode m entries) : Known m entries := by
   induction run with
@@ -243,6 +251,13 @@ private theorem known (run : Trail cfg p rc config mode m entries) : Known m ent
         rfl,rfl,stored,.inr ⟨rfl,turn⟩,report,
         drained event raw w (by rw [order]; simp),real,order,hit⟩
   | host _ same _ ih => exact ih.keeps same
+  | interrupt _ change ih =>
+    obtain ⟨_,_,roster,ledgers⟩ := change.keeps
+    have h := ih.same roster ledgers
+    exact ⟨h.born,h.replayed,fun o s found token time seen => (h.minted o s found token time seen).append _⟩
+
+/-- Every window of a history was declared by a budget of it. -/
+theorem Trail.born (run : Trail cfg p rc config mode m entries) : Born m.state := (known run).born
 
 /-- A token that the ledger of a window accepts at a sample was issued for a gesture in that window,
 not after the clock of the ledger, and the sample is within its deadline. No sample after the
@@ -363,6 +378,9 @@ theorem Trail.issued (run : Trail cfg p rc config mode m entries) {r : Commands.
     rcases slot with same | none
     · exact ih (same.symm.trans full)
     · rw [none] at full; contradiction
+  | interrupt _ change ih =>
+    cases change
+    exact (ih full).kept full full
 
 theorem Trail.trans (run : Trail cfg p rc config mode m entries) (same : n.state = m.state)
     (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) : Trail cfg p rc config mode n entries :=

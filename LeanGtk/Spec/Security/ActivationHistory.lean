@@ -1652,6 +1652,42 @@ def scoped_claim_write_history : Prop :=
 
 end ScopedHistory
 
+section ScopedHandoff
+
+/-- PRIMARY SPEC
+C-0, C-1. The clipboard half of `handoff_has_mint` for a connection that starts with a clipboard scope,
+the default of a restricted application. Take any point of any turn after any turns, also of a turn that
+fails later. If the next step gives a privileged command to the wire, then:
+
+* The command is a write of some text. In the history of the application, from its real launch, one
+  budget took it from the queue after every check, and one budget issued its token for a genuine event
+  of the validator in the same window.
+* That window is live, and at this step its ledger still accepts the token, within the deadline.
+* The wire got exactly this text for this window, under the tag of the slot.
+* The grant of the step names the same window, token and bytes. It is the one new entry in the log of
+  transfers.
+
+The grant of a read is the subject of `Security/ClipboardPermissions`. The portal half of
+`handoff_has_mint` is about a launch without a profile and has no counterpart here: the restricted host
+(`XHost.connectRestricted`) connects no service. -/
+def scoped_handoff_has_mint : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (k : X11.Multi.ScopedSlot.Launch σ μ ε ρ)
+    (cfg : X11.Backend.Config μ lim) name data now first out (shared paced latched : Bool) reports
+    (s : X11.Multi.State σ μ ε ρ lim) i (b : X11.Multi.Batch σ μ ε ρ lim) r,
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (first,out) →
+    X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
+    X11.Multi.Before s i b → X11.Multi.iteration b = .ok r →
+    b.1.awaiting = false → r.value.1.awaiting = true →
+    ∀ owner receipt token op, b.1.runtime.bind (·.clipboard) = some (owner,receipt) →
+      receipt.request = .privileged token op →
+      ∃ log entries, X11.Multi.ScopedSlot.Tied k b.1 log ∧
+        Windows.Restricted.Scoped.budgetEvents entries =
+          reports.flatMap (·.events) ++ b.2.2.1.toList.flatMap (·.events) ∧
+        X11.Multi.ScopedTrail.Sent k b.1 r.value.1 log entries owner receipt token op
+
+end ScopedHandoff
+
 section PortalWriteHistory
 
 open DBus Driver Driver.XHost Driver.XHost.Source Driver.Posix Portal.Dispatch

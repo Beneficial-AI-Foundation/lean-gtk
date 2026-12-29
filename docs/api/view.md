@@ -302,7 +302,8 @@ Replace the spoken label.
 def ViewM.onTap {μ α : Type} [TapAction α μ] (v : ViewM μ PUnit) (action : α) : View μ
 ```
 
-Register the message sent on activation.
+Register the message sent on activation. A tap on a view lasts at most 250 ms and moves at most 8
+pixels. A button has no such limits: it acts whenever the mouse button is released over it.
 
 ### `ViewM.onHover`
 

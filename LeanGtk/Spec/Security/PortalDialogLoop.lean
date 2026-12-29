@@ -36,7 +36,9 @@ def portal_dialog_sent : Prop :=
 
 /-- PRIMARY SPEC
 C-1. While a call that needs a permission has not begun, the loop of `Driver.runWithPortals` permits the
-write only if `firstByte` holds for the present windows and the present time. -/
+write only if `firstByte` holds for the windows of the display and the time that it is asked about, and never
+while this display closes or has work left to do. That the loop asks about the present display and the
+present time is not part of this statement. -/
 def portal_dialog_permit : Prop :=
   ∀ (σ μ ε ρ : Type) (address : Address) (complete : Completion → Option μ)
     (s : Driver.Loop.State (State μ ε .default) σ μ ε ρ)
@@ -44,12 +46,14 @@ def portal_dialog_permit : Prop :=
     (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε) (t : Instant),
     s.service = some b → b.hooks = (Driver.Loop.portals σ μ ε address complete).hooks →
     b.pump.model.callPending = true → s.permit x out t = true →
-    ∃ windows : Windows.State σ μ .default, b.pump.model.firstByte windows (t - x.epoch) = true
+    x.closing = false ∧ out.more = false ∧ ∃ rt, x.runtime = some rt ∧ rt.busy = false ∧
+      b.pump.model.firstByte rt.state (t - x.epoch) = true
 
 /-- PRIMARY SPEC
 C-1, C-3. A grant comes only out of an event from the bus, and there is all of this behind it: an accepted
-`openDialog` of the window that gets the grant, with a token that was accepted when its call was made; the
-call prepared for it; the reply that confirmed the handle of this call; and a `Response` signal from the
+`openDialog` of the window that gets the grant, with a token that some state of the windows accepts at some
+time (`portal_dialog_sent` says of each call that its token was accepted when it was made); the call prepared
+for it; the reply that confirmed the handle of this call; and a `Response` signal from the
 same portal on that handle. The event is this signal or, if the signal came first, the reply. The grant
 names the dialog of that command, and its path is a valid path with a type that the dialog allows. -/
 def portal_dialog_origin : Prop :=

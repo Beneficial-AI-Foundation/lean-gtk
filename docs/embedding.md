@@ -147,6 +147,19 @@ host that ignores the operation loses only the paste.
 
 A `match` on all cases of `Embed.Op` or `Embed.Input` needs the new case.
 
+## No restricted applications
+
+A session cannot run under a restricted profile. `Embed.startRestricted` takes one and always returns
+`Error.unsupported`, so there is no session, no picture and no operation. The reason is the answer to
+`.clipboardRead k`: the host makes a message from the text, and the session cannot check that this message
+belongs to a live grant or was made from the text of that read. `LeanGtk.Proofs.embed_restricted_refused`
+states both. `Embed.start` is for applications that the host trusts with its answers. Do not call it in place
+of a refused start.
+
+Use `Driver.runRestricted` for a restricted application. It runs on Linux X11 only. For any other host or
+adapter (`.win32`, `.appKit`, `.linuxWayland`, `.embedded`) it fails before it opens a window or runs the
+program (`Driver.runRestricted_refused`).
+
 ## What C-0 covers
 
 `LeanGtk.Proofs.embedded_footprint` relates startup and accepted steps to
