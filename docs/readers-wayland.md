@@ -258,6 +258,11 @@ C code returns the bytes of the file stays an assumption, covered by the C tests
 
 ## Work
 
+**Proved since this was written:** `wayland_keymap_work` and `seat_event_work` in
+`Spec/Stability/WaylandInputReaders.lean`. Both take `table`, the price of one operation on the object and
+window tables of the client, as an assumption, and `Arguments.unpack` is charged by size (row 8b.tables).
+The text below is the state before that.
+
 Quantities, not proved: a frame has at most 65,532 bytes. `enter` inserts at most
 min(16,378, `eventQueue`) keys into a tree. One accepted frame should deliver at most three events more than the
 buttons held in the stream. The decoder looks at each byte once and at each token once for every level of the grammar, of
