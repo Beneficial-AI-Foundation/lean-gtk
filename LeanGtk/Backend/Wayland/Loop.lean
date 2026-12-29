@@ -567,7 +567,7 @@ lost with it, and is counted too. -/
 def State.release (s : State σ μ ε ρ τ δ lim) (c : Backend.SelectionClaim) :
     Result (State σ μ ε ρ τ δ lim) := do
   let lost := s.backend.session.clipboard.source.any (·.handle == c.frame.source) &&
-    s.backend.copyGrant.map (·.deadline) != c.grant.map (·.deadline)
+    s.backend.copyGrant.map (·.token) != c.grant.map (·.token)
   State.follow {s with denied := none,stats := s.stats.refuse (if lost then [unapproved] else [])}
     (← Backend.denied s.backend c.frame.source)
 
