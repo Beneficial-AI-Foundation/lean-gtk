@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 65 (its workers started during wave 64) — 8a.XSettings.caller, 8a.XSettings.work, 8d.Pasteboard.work, 8d.Service.work, 8d.Ax.work and 8b.tables (done, merged); 8a.RandR.test, 8a.XSettings.test, 8c.Wire.test and 8c.Adapter.test by a new worker who wrote no proof (wt, v65-reader-tests); 6c.late.stamps (wt, v64-stamps); 7b.Display, 7b.OutputBytes, 7b.PartialWrites and 7b.SharedMemory with their proofs (wt, v64-queues)
+Wave 65 (its workers started during wave 64) — 8a.XSettings.caller, 8a.XSettings.work, 8d.Pasteboard.work, 8d.Service.work, 8d.Ax.work and 8b.tables (done, merged); 8a.RandR.test, 8a.XSettings.test, 8c.Wire.test and 8c.Adapter.test by a new worker who wrote no proof (wt, v65-reader-tests); 6c.late.stamps (done, merged); 7b.native (wt, v65-native-limits); 7b.Display, 7b.OutputBytes, 7b.PartialWrites and 7b.SharedMemory with their proofs (wt, v64-queues)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -344,10 +344,28 @@ toolkit publication and display acknowledgment disagree.
 | 6a.exists | Prove that a run which publishes a view exists. Today the tests show it and first_view_presented assumes it. Needs a success lemma for `collect` in Tree/Transaction, because the kernel cannot evaluate the hash map there | 6a.run | Tree/Transaction,App/Publication,Security/PresentedInput | wt | done (2026-12-29) |
 | 6.native | Carry the results of 6a.run and 6c.gate to the native drivers: the pointer path of Wayland, the staged scale of macOS, Win32 and Wayland, and the reset of the gate after merged input on macOS (docs/publications.md). Also the grabs of 6b.grab, with the loss of a pointing device on Wayland | 6a.run, 6c.press | Backend/Wayland/,Backend/Mac/,Backend/Win/ | wt | done (2026-12-29) |
 | 6c.late | A press on a protected button must not count if it happened before the rest was over, also if the program was busy and read it later. Today both ends of the rest are times at which the loop read an event. Use the time stamps of the display besides the clock of the loop, fail closed, on X11, Wayland, macOS and Windows, or record per system why not | 6.native | Event/SecureAction,App/Route,App/Host,Security/PresentedInput,Security/PresentedNative,docs/publications.md | wt | done (2026-12-29) |
-| 6c.late.stamps | The part of 6c.late that macOS and Windows still miss: the pointer records of both shims carry no time stamp, so a press that waited is judged by the time of reading alone. Add GetMessageTime() (tags 8 to 13) and [NSEvent timestamp] as ms modulo 2^32 to the records, fill gestureTimeMs, ask SecureAction.anyLate in both loops and prove the same as wayland_made for them | 6c.late | c/,Backend/{Win,Mac}/{Event,Presented,Loop},Security/PresentedNative,Tests/{Win,Mac} | wt | doing (2026-12-29) |
-| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 6c.late.stamps | The part of 6c.late that macOS and Windows still miss: the pointer records of both shims carry no time stamp, so a press that waited is judged by the time of reading alone. Add GetMessageTime() (tags 8 to 13) and [NSEvent timestamp] as ms modulo 2^32 to the records, fill gestureTimeMs, ask SecureAction.anyLate in both loops and prove the same as wayland_made for them | 6c.late | c/,Backend/{Win,Mac}/{Event,Presented,Loop},Security/PresentedNative,Tests/{Win,Mac} | wt | done (2026-12-29) |
+| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | doing (2026-12-29) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [ ] (every point below is met; waits for a green CI of wave 65 on Linux, macOS and Windows, the first run of the new native time stamps)
+
+### Frames and input exit evidence
+
+Collected on 2026-12-29 by Claude Code. The acceptance tests are by a worker who wrote no proof (6c.test).
+
+| Point | Evidence |
+|---|---|
+| Target `route_last_publication`, `gate_from_presentations`, `secure_press_reachable` | Proved for every initialized X11 run, also restricted and scoped (`scoped_…`); for the other loops `native_publication`, `native_gate`, `native_secure_press` |
+| Not vacuous | `first_view_exists`, `area_view_exists`, `native_first_view`, `secure_press_exact`, `press_prompt` |
+| Tree replacement under a stationary pointer, same key with a new lifetime | `Tests/App/Frames` ("another button under a resting pointer", "the old button comes back with the same key and a new lifetime"), `Tests/Event/SecureAction` |
+| Later overlay, disappearing target, held grab | `Tests/App/Frames` ("a covered button keeps the grab, but its release is no tap", "a button that is gone is cancelled once"), `Tests/App/Route` |
+| Delayed frame, failed redraw | `Tests/App/Frames`, `Tests/App/WindowRuntime` |
+| Two windows | `Tests/App/WindowRuntime`, `Tests/X11/LatencyLoop` |
+| Just before and at the threshold | All of these, and `latePress` in the loops of X11, Wayland, Win32 and AppKit |
+| Publication and display disagree | `docs/publications.md` §8. One case has no test: `BitBlt` fails on Win32 |
+
+H-1 and H-8 stay PARTLY PROVED: no display system says when the user sees a view. H-9 is PROVED. Two choices about covers and long presses wait for
+the human under "Blocked / questions for the human"; today's behaviour is documented.
 
 ## Phase 5 — Resource bounds
 
@@ -397,7 +415,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.Effects.proof | Prove Effects reachable bound, order and retry progress | 7b.Effects, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.Ledger | Include repeated issuance at one instant. Audit Ledger cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Activation,Core/Limits | wt | done (2026-12-29) |
 | 7b.Ledger.proof | Prove Ledger reachable bound, order and retry progress | 7b.Ledger, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
-| 7b.native | The limits of 7b.app hold for the X11 loop only. Call Machine.allow, or its counterpart for one window, before a turn is kept in the loops of Wayland, Win32 and AppKit, and prove the backlog and activation bounds for their runs | 7b.app | App/Runtime,Backend/{Wayland,Win,Mac}/Loop,Stability/WindowBounds,Tests/{Wayland,Win,Mac} | wt | todo |
+| 7b.native | The limits of 7b.app hold for the X11 loop only. Call Machine.allow, or its counterpart for one window, before a turn is kept in the loops of Wayland, Win32 and AppKit, and prove the backlog and activation bounds for their runs | 7b.app | App/Runtime,Backend/{Wayland,Win,Mac}/Loop,Stability/WindowBounds,Tests/{Wayland,Win,Mac} | wt | doing (2026-12-29) |
 | 7b.embed | The same for Embed and Headless, or say in docs/embedding.md what the host must bound itself | 7b.app | App/Embed,Backend/Headless,Stability/WindowBounds,docs/embedding.md | wt | todo |
 | 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | todo |
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | todo |
@@ -697,6 +715,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * When a function on the capability review list is split, add the new half to the list, or its body is no longer reviewed.
 * A size bound as a proof field of a private structure replaces an invariant over all histories and costs nothing at run time.
 * `omega` and `generalize` can reach the recursion limit beside literals like 262144: put the arithmetic into a lemma over variables.
+* When the layout of a native record changes, search the fuzz corpus, Tests/Backend/Conformance and scripts/macos-fixtures too. `scripts/test-macos-driver.sh` runs on Linux and exercises the AppKit fixtures.
+* A script for a protected press must begin with an enter: the rest does not start without one.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -737,6 +757,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — 6c.late compares differences between the stamps of the display and our clock, never a stamp with a time of ours. The rule only refuses. It cannot see a wait that every event of the last 10 seconds shared, nor judge the first stamped event of a run (docs/publications.md §4). macOS and Windows have no stamps in their records yet: row 6c.late.stamps, which 6.exit needs.
 * 2026-12-29 — Limits of what a program returns (7b.app): commands 65 536, their text 64 MiB, live activations 65 536 per window. A turn over a limit is refused whole with a typed error, before anything of it is kept. Exempt are the last output of a run and a stopped connection, so that the end of a program cannot fail for a limit. The app has built its lists by then, so its own allocation is not bounded. A refused effect now gets a typed error once eventQueue replies wait: late_effect_issue says so in a new clause. Holds on X11 only so far: rows 7b.native and 7b.embed.
 * 2026-12-29 — The human said that the full gate need not run before every push. An ordinary push needs the build, all test suites, the guards of the source and the live scripts and fuzz targets of the changed parts. The CI of Linux runs scripts/gate.sh on every push. The full gate runs here before a milestone is signed off, after a merge of main with changes, after changes to c/, lakefile.lean, the toolchain or the gate, and before the PR is marked ready. The log says what ran.
+* 2026-12-29 — 6c.late.stamps: the Win32 record grows to 136 bytes; the AppKit record keeps 128 and uses the text length and editor fields of pointer records for the time. `gestureTimeMs` stays empty on both, because the rule for taps reads it and filling it would change what counts as a tap; the stamp stands beside the event and only the monitor sees it. A message that Windows sent instead of posted has no stamp and follows the old rule. From Apple's documentation, not tried: the clock of NSEvent stops while the machine sleeps, so protected presses may be refused for up to about 21 s of use after it.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.

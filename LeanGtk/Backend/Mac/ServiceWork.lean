@@ -37,11 +37,16 @@ def Event.parseW (lim : Limits) (b : ByteArray) : Count (Event × Reader) := do
   if tag != 1 && (tag < 8 || tag > 13) && (x != 0 || y != 0) then
     throw (.malformed "AppKit" 16 "unexpected position")
   if tag != 13 && (dx != 0 || dy != 0) then throw (.malformed "AppKit" 24 "unexpected scroll")
+  let pointing := 8 ≤ tag && tag ≤ 13
+  if pointing && (length == 0 || length > 2 || (length == 2 && editor != 0)) then
+    throw (.malformed "AppKit" 40 "time")
   if tag != 1 && scale != 0 then throw (.malformed "AppKit" 32 "unexpected scale")
   if precise > 1 || (tag != 13 && precise != 0) then throw (.malformed "AppKit" 36 "precision")
-  if length > 80 || (tag != 14 && tag != 15 && length != 0) then
+  if length > 80 || (!pointing && tag != 14 && tag != 15 && length != 0) then
     throw (.malformed "AppKit" 40 "key label length")
-  if tag != 14 && editor != 0 then throw (.malformed "AppKit" 44 "unexpected editor")
+  if !pointing && tag != 14 && editor != 0 then throw (.malformed "AppKit" 44 "unexpected editor")
+  let length := if pointing then 0 else length
+  let editor := if pointing then 0 else editor
   lump 1 (lim.check .paragraphBytes length.toNat)
   let (bytes,r) ← lump 1 (r.bytesN length.toNat)
   tick (2*length.toNat)
@@ -164,7 +169,7 @@ theorem Event.parseW_result (lim : Limits) (b : ByteArray) : (Event.parseW lim b
   unfold Event.parseW Event.parse
   iterate 12 refine Count.twin_bind rfl fun _ => ?_
   refine Count.twin_tick ?_
-  iterate 10 refine Count.twin_ite (fun _ => rfl) fun _ => ?_
+  iterate 11 refine Count.twin_ite (fun _ => rfl) fun _ => ?_
   refine Count.twin_bind rfl fun _ => Count.twin_bind rfl fun got => Count.twin_tick ?_
   obtain ⟨bytes,r⟩ := got
   dsimp only
@@ -229,11 +234,16 @@ private theorem Event.parseW_pays (lim : Limits) (b : ByteArray) :
   unfold Event.parseW
   iterate 10 refine Pays.next (by omega) fun _ _ => ?_
   refine Pays.next (by omega) fun length _ => Pays.next (by omega) fun _ _ => Pays.tick (by omega) ?_
-  iterate 8 refine Pays.ite (fun _ => Pays.throw) fun _ => ?_
+  iterate 9 refine Pays.ite (fun _ => Pays.throw) fun _ => ?_
   refine Pays.ite (fun _ => Pays.throw) fun short => Pays.ite (fun _ => Pays.throw) fun _ => ?_
-  have small : length.1.toNat ≤ 80 := by
+  -- A record of the pointer has no text.
+  have small (pointing : Bool) : (if pointing then 0 else length.1).toNat ≤ 80 := by
     simp only [Bool.or_eq_true,not_or,decide_eq_true_eq,gt_iff_lt,UInt32.not_lt] at short
-    exact UInt32.le_iff_toNat_le.mp short.1
+    cases pointing with
+    | false => exact UInt32.le_iff_toNat_le.mp short.1
+    | true => exact Nat.zero_le _
+  extract_lets text _
+  replace small : text.toNat ≤ 80 := small _
   refine Pays.next (by omega) fun _ _ => Pays.next (by omega) fun _ _ => Pays.tick (by omega) ?_
   split
   · refine Pays.next (by omega) fun _ _ => Pays.tick (by omega) <| Pays.ite (fun _ => Pays.throw) fun _ =>
