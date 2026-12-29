@@ -128,4 +128,18 @@ theorem randr_poll_consistency : Spec.randr_poll_consistency := by
   obtain ⟨after,serial,p,push,sync⟩ := X11.MultiSession.State.poll_consistent valid ok
   exact ⟨after,serial,p,push,fun h => (sync h).1⟩
 
+/-- Compose the actual FIFO read with the paced and cursor wrappers
+before tracking the session and unread suffix through admission. -/
+theorem randr_read_consistency : Spec.randr_read_consistency := by
+  intro σ μ ε ρ lim s
+  constructor
+  · intro old session
+    refine ⟨Link.rejected_read session,?_⟩
+    intro root log reachable valid
+    exact ⟨fun _ _ _ _ _ => Link.pointed_history reachable valid,
+      fun _ _ => Link.read_outcome reachable session valid⟩
+  intro before t
+  exact ⟨fun _ => Link.read_consistent before,fun _ => Link.deferred_consistent before,
+    fun _ => Link.display_consistent before⟩
+
 end LeanGtk.Proofs

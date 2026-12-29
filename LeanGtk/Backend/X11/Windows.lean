@@ -5902,14 +5902,15 @@ private structure Bypasses (s : State lim) (c : Client.State lim) : Prop where
   stays : ∀ {n p k}, Client.Outstanding s.client.seq n p → p.reply = some k →
     s.scaleRequest n → Client.Outstanding c.seq n p
 
-private theorem bypass_keyed {s : State lim} {c : Client.State lim} {root log r msg next}
-    (valid : s.MonitorConsistent root log) (keyed : s.client.receiveKeyed r = .ok (.ready c msg next))
+private theorem bypass_transport {s : State lim} {c : Client.State lim} {root log r next}
+    (valid : s.MonitorConsistent root log)
+    (transport : s.client.Interleaved c r next) (basis : s.client.Basis c)
     (live : c.closed = false) :
     Bypasses s c ∨ ∃ d, s.client.seq.read lim r = .ok (d,next) ∧
       s.scaleRequest d.state.acknowledged := by
-  obtain ⟨choice,idle,⟨same,metadata⟩ | ⟨d,read,seq,keep⟩⟩ := Client.State.interleaved keyed
+  obtain ⟨choice,idle,⟨same,metadata⟩ | ⟨d,read,seq,keep⟩⟩ := transport
   · left
-    refine ⟨choice,live,metadata,idle,Client.State.keyed_basis keyed,?_,?_,?_,?_,?_⟩
+    refine ⟨choice,live,metadata,idle,basis,?_,?_,?_,?_,?_⟩
     all_goals rw [same] <;> intros <;> first | exact Nat.le_refl _ | assumption
   by_cases hit : s.scaleRequest d.state.acknowledged
   · exact .inr ⟨d,read,hit⟩
@@ -5917,7 +5918,7 @@ private theorem bypass_keyed {s : State lim} {c : Client.State lim} {root log r 
   have metadata := keep (fun eq => hit (query_request valid eq))
     fun _ typed => hit (randr_request valid (Client.Outstanding.of_read read) typed)
   left
-  refine ⟨choice,live,metadata,idle,Client.State.keyed_basis keyed,?_,?_,?_,?_,?_⟩
+  refine ⟨choice,live,metadata,idle,basis,?_,?_,?_,?_,?_⟩
   all_goals rw [seq]
   · exact matched.2.2.1
   · exact Nat.le_of_lt matched.2.1
@@ -6015,7 +6016,7 @@ theorem State.StartupConsistent.interleaved {s : State lim} {c : Client.State li
     (keyed : s.client.receiveKeyed r = .ok (.ready c msg next)) (live : c.closed = false) :
     ({s with client := c} : State lim).StartupConsistent root log ∨
     ∃ d, s.client.seq.read lim r = .ok (d,next) ∧ s.scaleRequest d.state.acknowledged := by
-  rcases bypass_keyed valid.1 keyed live with pass | hit
+  rcases bypass_transport valid.1 (Client.State.interleaved keyed) (Client.State.keyed_basis keyed) live with pass | hit
   · left
     refine pass.consistent valid ⟨⟨pass.metadata,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,?_⟩
     rintro ⟨a,b,d,e,idle,f,g⟩
@@ -6547,20 +6548,25 @@ theorem State.StartupConsistent.other_answer {s t : State lim} {r next events ro
 
 /-! ## Interleaved reads (review/PLAN.md §8a) -/
 
-private theorem refusal_handled {s : State lim} {root log} {d : Sequence.Delivery}
-    (valid : s.MonitorConsistent root log) (skip : ¬ s.scaleRequest d.state.acknowledged) :
-    Handled s (s.refusal d).1 := by
-  have prior := handled_filter s (fun x => x.1 != d.state.acknowledged) (by
-    rintro ⟨n,k⟩ mem removed
+private theorem filter_other {s : State lim} {root log n}
+    (valid : s.MonitorConsistent root log) (skip : ¬ s.scaleRequest n) :
+    Handled s {s with tickets := s.tickets.filter (·.1 != n)} := by
+  apply handled_filter
+  · rintro ⟨i,k⟩ mem removed
     simp only [bne_eq_false_iff_eq] at removed
-    subst n
+    subst i
     have hit := ticket_lookup valid.2.2.2.2.1 mem
     cases k <;> try exact ⟨rfl,rfl⟩
     case monitors => exact False.elim (skip (.inr (.inr (.inr (valid.pending_ticket hit)))))
     all_goals
       apply False.elim
       apply skip
-      simp [State.scaleRequest,State.atomsPending,State.scalePending,State.discoveryPending,hit])
+      simp [State.scaleRequest,State.atomsPending,State.scalePending,State.discoveryPending,hit]
+
+private theorem refusal_handled {s : State lim} {root log} {d : Sequence.Delivery}
+    (valid : s.MonitorConsistent root log) (skip : ¬ s.scaleRequest d.state.acknowledged) :
+    Handled s (s.refusal d).1 := by
+  have prior := filter_other valid skip
   exact prior.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id,rfl,rfl⟩
 
 /-- A live, unrelated error disables sharing. Its serial filter neither
@@ -6814,5 +6820,192 @@ theorem State.StartupConsistent.link_reply {s t : State lim} {root log}
     effect.early before.2.2.2.2.2.1,?_⟩
   rw [tickets]
   exact before.2.2.2.2.2.2
+
+
+/-! ## Complete batch and paced reads (review/PLAN.md §8a) -/
+
+/-- A live read can extend the discovery log only by the actual answer
+to an outstanding discovery request. No record is appended on a monitor
+snapshot, invalidation, startup continuation or recovered error. -/
+def State.ReadHistory (s t : State lim) (root : UInt32) (log : List Client.DiscoveryRecord)
+    (r : Reader) (msg : Client.Message) (next : Reader) : Prop :=
+  t.StartupConsistent root log ∨
+  ∃ d : Sequence.Delivery, ∃ op : Sequence.Operation, ∃ x : Reply,
+    s.discoveryPending d.state.acknowledged ∧ s.client.seq.read lim r = .ok (d,next) ∧
+    msg = .response d ∧ d.response = .reply x ∧ d.entry = op.pending 0 ∧
+    t.StartupConsistent root (log ++ [.answered d.state.acknowledged op x.data])
+
+private theorem monitor_data {lim : Limits} {r next : Reader} {x : Reply}
+    (ok : Reply.read lim (.randr .monitors) r = .ok (x,next)) :
+    ∃ seq data, x = ⟨seq,.randr (.monitors data)⟩ := by
+  cases frame : Packet.read lim r with
+  | error e => simp [Reply.read,frame] at ok
+  | ok pair =>
+    obtain ⟨p,t⟩ := pair
+    by_cases kind : p.kind = .reply
+    · obtain ⟨_,data,_,_,bodyOk,_,rfl,_⟩ := (Reply.read_randr_iff frame kind .monitors x next).mp ok
+      have fields := (RandR.replyBody_fields bodyOk).1
+      cases data
+      · exact False.elim fields
+      exact ⟨_,_,rfl⟩
+    · simp [Reply.read,frame,kind] at ok
+
+private theorem monitor_delivered {s t : State lim} {root log r msg next events}
+    {d : Sequence.Delivery} {stale} {x : Reply}
+    (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next))
+    (read : s.client.seq.read lim r = .ok (d,next))
+    (hit : s.monitorTicket? d.state.acknowledged = some stale) (reply : d.response = .reply x) :
+    t.StartupConsistent root log := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,out⟩ := valid.1.ticket hit
+  have typed : d.entry.reply = some (.randr .monitors) := by rw [out.matched read]; rfl
+  have decoded := (Sequence.State.read_ok read).2
+  simp only [Sequence.Delivery.Valid,reply,typed] at decoded
+  obtain ⟨k,kind,parsed⟩ := decoded
+  cases kind
+  obtain ⟨_,_,rfl⟩ := monitor_data parsed
+  obtain ⟨c,keyed⟩ := State.batch_keyed ok
+  cases single : s.client.receive r with
+  | error =>
+    simp only [Client.State.receiveKeyed,Client.State.receivePeers,Client.State.receiveShared,
+      Client.State.receiveSettings,single,bind,Except.bind] at keyed
+    contradiction
+  | ok progress =>
+    obtain ⟨_,rfl⟩ := Client.State.reply_of_sequence read reply single
+    obtain ⟨_,same,_⟩ := Client.State.keyed_randr single typed reply
+    rw [keyed] at same
+    cases same
+    exact (valid.monitor_reply ok reply).2
+
+theorem PacketReachable.batch_consistent {s t : State lim} {root log r msg next events}
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next))
+    (live : t.client.closed = false) : s.ReadHistory t root log r msg next := by
+  rcases valid.read_other ok live with same | ⟨d,read,hit⟩
+  · exact .inl same
+  have cases_ : (s.atomsPending d.state.acknowledged ∨ s.scalePending d.state.acknowledged) ∨
+      s.discoveryPending d.state.acknowledged ∨ ∃ stale, s.monitorTicket? d.state.acknowledged = some stale :=
+    or_assoc.mpr hit
+  cases response : d.response with
+  | error err =>
+    rcases cases_ with link | discovery | ⟨_,monitor⟩
+    · rcases path.link_failure valid link read response with ⟨_,bad,_⟩ | ⟨_,batch,_,closed,_⟩
+      · rw [ok] at bad; contradiction
+      rw [ok] at batch; cases batch; exact False.elim (Bool.noConfusion (closed.symm.trans live))
+    · rcases path.discovery_failure valid discovery read response with ⟨_,bad,_⟩ | ⟨_,batch,_,closed,_⟩
+      · rw [ok] at bad; contradiction
+      rw [ok] at batch; cases batch; exact False.elim (Bool.noConfusion (closed.symm.trans live))
+    rcases path.monitor_failure valid monitor read response with ⟨_,bad,_⟩ | ⟨_,_,batch,_,closed,_⟩
+    · rw [ok] at bad; contradiction
+    rw [ok] at batch; cases batch; exact False.elim (Bool.noConfusion (closed.symm.trans live))
+  | reply x =>
+    rcases cases_ with link | discovery | ⟨_,monitor⟩
+    · rcases valid.route_link link read response with ⟨_,bad,_⟩ | ⟨_,_,_,batch,_⟩
+      · rw [ok] at bad; contradiction
+      rw [ok] at batch; cases batch
+      exact .inl (valid.link_reply link ok response).2
+    · rcases valid.route_discovery discovery read response with ⟨_,bad,_⟩ | ⟨_,op,batch,_,entry,after⟩
+      · rw [ok] at bad; contradiction
+      rw [ok] at batch; cases batch
+      exact .inr ⟨d,op,x,discovery,read,rfl,response,entry,after⟩
+    exact .inl (monitor_delivered valid ok read monitor response)
+
+
+/-- A scale request cannot have the tag of a cursor operation or the
+opcode of a recoverable extension, even while a snapshot is stale. -/
+theorem PacketReachable.scale_identity {s : State lim} {root log r next} {d : Sequence.Delivery}
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (read : s.client.seq.read lim r = .ok (d,next)) (hit : s.scaleRequest d.state.acknowledged) :
+    d.entry.tag = 0 ∧ s.client.recoveryOpcode d.entry.opcode = false := by
+  rcases or_assoc.mpr hit with link | discovery | ⟨_,monitor⟩
+  · constructor
+    · obtain ⟨_,a,lookup,stage,_⟩ := startup_ticket link
+      obtain ⟨_,_,_,_,_,out,_,⟨_,request⟩,_⟩ := valid.2.1.1.claim lookup stage
+      rw [out.matched read,request]
+      cases a <;> rfl
+    rcases valid.link_entry link read with ⟨_,code,_⟩ | ⟨_,code,_⟩ | ⟨_,code,_⟩
+    · exact path.opcodes.core (by rw [code]; decide)
+    · exact path.opcodes.core (by rw [code]; decide)
+    exact path.opcodes.big_code code
+  · refine ⟨valid.discovery_tag discovery read,?_⟩
+    rcases (valid.discovery_request discovery read).2.2 with code | ⟨_,installed,code⟩
+    · exact path.opcodes.core (by rw [code]; decide)
+    rw [code]
+    exact path.opcodes.randr installed
+  obtain ⟨_,e,_,_,_,_,_,_,_,_,_,_,_,_,metadata,out⟩ := valid.1.ticket monitor
+  rw [out.matched read]
+  exact ⟨rfl,path.opcodes.randr (e := e) (by rw [metadata])⟩
+
+private theorem spared_error {s t : State lim} {root log r next events err} {d : Sequence.Delivery}
+    (valid : s.StartupConsistent root log)
+    (batch : s.receiveBatches r = .ok (.ready t (.response d) events next))
+    (bad : d.response = .error err) (skip : ¬ s.scaleRequest d.state.acknowledged) :
+    (s.spared t.client).StartupConsistent root log := by
+  obtain ⟨c,keyed⟩ := State.batch_keyed batch
+  have same : t.client = c := by
+    simp only [State.receiveBatches,keyed,bad,bind,Except.bind,pure,Except.pure] at batch
+    split at batch <;> cases batch <;> rfl
+  rw [same]
+  let live := {c with closed := false}
+  have transport : s.client.Interleaved live r next := Client.State.interleaved (t := c) keyed
+  have basis : s.client.Basis live := Client.State.keyed_basis (t := c) keyed
+  rcases bypass_transport valid.1 transport basis rfl with pass | ⟨_,read,hit⟩
+  · refine pass.consistent valid ⟨⟨pass.metadata,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,?_⟩
+    rintro ⟨a,b,d,e,idle,f,g⟩
+    exact ⟨a,b,d,e,pass.idle idle,f,g⟩
+  rw [Client.State.keyed_read keyed] at read
+  cases read
+  exact False.elim (skip hit)
+
+private theorem cursor_error {s t : State lim} {root log r msg next events}
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (batch : s.receiveBatches r = .ok (.ready t msg events next))
+    (own : (Pointer.refusal? msg).isSome) :
+    (s.spared t.client).StartupConsistent root log := by
+  cases msg <;> try contradiction
+  rename_i d
+  cases bad : d.response with
+  | reply => simp [Pointer.refusal?,bad] at own
+  | error err =>
+    apply spared_error valid batch bad
+    intro hit
+    obtain ⟨_,keyed⟩ := State.batch_keyed batch
+    have zero := (path.scale_identity valid (Client.State.keyed_read keyed) hit).1
+    simp [Pointer.refusal?,bad,zero,Pointer.Subject.ofTag_zero] at own
+
+/-- Includes the Present refusal path which reopens the connection,
+retains the prior session and removes precisely the refused serial. -/
+theorem PacketReachable.paced_consistent {s t : State lim} {root log r msg next events answer}
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (ok : s.receivePaced r = .ok (.ready t msg events next,answer))
+    (live : t.client.closed = false) : s.ReadHistory t root log r msg next := by
+  rcases (s.receivePaced_ok _ _ _ ok).1 with batch | ⟨u,d,_,ext,_,_,batch,bad,installed,code,same⟩
+  · exact path.batch_consistent valid batch live
+  cases same
+  have skip : ¬ s.scaleRequest d.state.acknowledged := by
+    intro hit
+    obtain ⟨_,keyed⟩ := State.batch_keyed batch
+    have off := (path.scale_identity valid (Client.State.keyed_read keyed) hit).2
+    simp [Client.State.recoveryOpcode,installed,code] at off
+  have reopened := spared_error valid batch bad skip
+  have h := filter_other (n := d.state.acknowledged) reopened.1 skip
+  left
+  apply Handled.consistent _ reopened live
+  exact h.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id,rfl,rfl⟩
+
+/-- Cursor recovery retains the actual client FIFO after the packet,
+including when called through the pacing wrapper. -/
+theorem PacketReachable.spared_consistent {s t : State lim} {root log r msg next events}
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (ok : s.receiveBatches r = .ok (.ready t msg events next) ∨
+      ∃ answer, s.receivePaced r = .ok (.ready t msg events next,answer))
+    (own : (Pointer.refusal? msg).isSome) : (s.spared t.client).StartupConsistent root log := by
+  rcases ok with batch | ⟨_,paced⟩
+  · exact cursor_error path valid batch own
+  rcases (s.receivePaced_ok _ _ _ paced).1 with batch | ⟨_,_,_,_,_,_,batch,_,_,_,same⟩
+  · exact cursor_error path valid batch own
+  cases same
+  have h := cursor_error path valid batch own
+  exact h
 
 end LeanGtk.X11.MultiSession

@@ -263,4 +263,26 @@ def randr_poll_consistency : Prop :=
         ∃ p, Sequence.Push s.client.seq w.state.client.seq p ∧
           (w.retry = true → p = Sequence.barrier)
 
+/-- PRIMARY SPEC
+B-1, B-3. Every live packet admitted on a reachable X11 connection
+preserves the startup history or extends it by a matched discovery
+answer. Partial input retains the packet. Terminal input discards
+the reader and leaves a closed record. A rejected packet has no
+successful admission. Deferred processing, cursor and pacing recoveries
+and display input preserve consistency of live connections. -/
+def randr_read_consistency : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s : Multi.State σ μ ε ρ lim),
+    (∀ old, s.session = some old →
+      (Rejected old s.incoming →
+        Multi.Admission.ReadError s ∧ ∀ t stopped, ¬ Multi.Admission.Read s t stopped) ∧
+      ∀ root log, MultiSession.PacketReachable old → old.StartupConsistent root log →
+        (∀ wire msg events rest answer,
+          s.receivePointed old s.incoming = .ok (.ready wire msg events rest,answer) →
+          wire.client.closed = false → old.ReadHistory wire root log s.incoming msg rest) ∧
+        ∀ t stopped, Multi.Admission.Read s t stopped → Link.ReadOutcome s t stopped old root log) ∧
+    (Link.Consistent s → ∀ t,
+      (∀ stopped, Multi.Admission.Read s t stopped → Link.Consistent t) ∧
+      (∀ stopped, Multi.Admission.Deferred s t stopped → Link.Consistent t) ∧
+      (∀ bytes, Multi.Admitted s (.display bytes) t → Link.Consistent t))
+
 end LeanGtk.Spec
