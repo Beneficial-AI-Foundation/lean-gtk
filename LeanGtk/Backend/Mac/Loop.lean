@@ -3447,13 +3447,13 @@ def OneTurn (s n : State σ μ ε ρ τ lim) (act : Action μ ε ρ τ (Result (
   ∃ t next, s.plan t = .ok act ∧ act.Leads next ∧ next.Noted n
 
 /-- What the driver runs is such a turn, whatever the host does. -/
-theorem perform_turn {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
+theorem perform_planned {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
     (service : Option (Service.Request → EStateM Error ω ByteArray))
     (transfer : Option (Service.TransferCall → UInt32 → EStateM Error ω ByteArray))
     (accessibility : Option (UInt64 → Ax.Rows → EStateM Error ω Unit))
     (surfaces : Option (Surfaces.Ops (EStateM Error ω))) (s n : State σ μ ε ρ τ lim) (w v : ω)
     (h : (perform ops s service transfer accessibility surfaces).run w = .ok (.ok (.inr n)) v) :
-    ∃ act, OneTurn s n act := by
+    ∃ time u act mid, ops.now w = .ok time u ∧ s.plan time = .ok act ∧ act.Leads mid ∧ mid.Noted n := by
   have inner : ∀ r : Result (State σ μ ε ρ τ lim),
       (Sum.inr (α := Stats) <$> r) = .ok (.inr n) → r = .ok n := by
     intro r h
@@ -3476,7 +3476,7 @@ theorem perform_turn {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
     | ok act =>
       simp only [p] at h
       suffices ∃ next, act.Leads next ∧ next.Noted n by
-        obtain ⟨next,k⟩ := this; exact ⟨act,t,next,p,k⟩
+        obtain ⟨next,k⟩ := this; exact ⟨t,u,act,next,rfl,p,k⟩
       cases act
       case job =>
         simp only [EStateM.bind,EStateM.pure] at h
@@ -3508,6 +3508,17 @@ theorem perform_turn {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
              | exact ⟨n,fun P good => k ▸ good _,.inl rfl⟩
              | (obtain ⟨x,e,rfl⟩ := mapped _ _ k
                 exact ⟨x,fun P good => e ▸ good _,.inr (.inr ⟨_,rfl⟩)⟩))
+
+theorem perform_turn {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
+    (service : Option (Service.Request → EStateM Error ω ByteArray))
+    (transfer : Option (Service.TransferCall → UInt32 → EStateM Error ω ByteArray))
+    (accessibility : Option (UInt64 → Ax.Rows → EStateM Error ω Unit))
+    (surfaces : Option (Surfaces.Ops (EStateM Error ω))) (s n : State σ μ ε ρ τ lim) (w v : ω)
+    (h : (perform ops s service transfer accessibility surfaces).run w = .ok (.ok (.inr n)) v) :
+    ∃ act, OneTurn s n act := by
+  obtain ⟨t,_,act,mid,_,plan,leads,noted⟩ :=
+    perform_planned ops service transfer accessibility surfaces s n w v h
+  exact ⟨act,t,mid,plan,leads,noted⟩
 
 /-- On a host without late answers a turn leaves the loop unmarked, whatever the host does. -/
 theorem perform_ear {ω : Type} (ops : Ops (EStateM Error ω) μ ε ρ τ)
@@ -4798,4 +4809,212 @@ theorem State.TransferTurn.panel_response {token : UserActivation} {d : DialogRe
   · contradiction
   exact panel_reply (s := {tail with panels := _,panelProbed := true}) ok
 
+namespace Dialog
+
+/-- A turn unrelated to the panel service. -/
+def Other : Action μ ε ρ τ α → Prop
+  | .transfer (.submit packet) _ _ => ∀ mode, packet.op ≠ .panel mode
+  | .transfer .. => False
+  | _ => True
+
+private def Unchanged (p : Panels.State lim) (result : Result (State σ μ ε ρ τ lim)) : Prop :=
+  ∀ n, result = .ok n → n.dialogs = p
+
+private theorem kept (s : State σ μ ε ρ τ lim) : Unchanged s.dialogs (.ok s) :=
+  fun _ e => by cases e; rfl
+
+private theorem failed (p : Panels.State lim) (e : Error) : Unchanged (σ := σ) (μ := μ)
+    (ε := ε) (ρ := ρ) (τ := τ) p (.error e) := fun _ h => by contradiction
+
+private theorem installed (s : State σ μ ε ρ τ lim) (session) :
+    Unchanged s.dialogs (s.install session) := by
+  intro n ok
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem stepped (s : State σ μ ε ρ τ lim) (b input) :
+    Unchanged s.dialogs (s.step b input) := by
+  simp only [State.step,bind,Except.bind]
+  split
+  · exact failed _ _
+  · exact installed _ _
+
+private theorem note (s n : State σ μ ε ρ τ lim) (r) (h : s.note r = some n) :
+    n.dialogs = s.dialogs := by
+  simp only [State.note] at h
+  split at h <;> cases h <;> rfl
+
+private theorem hear (s : State σ μ ε ρ τ lim) (r) : (s.hear r).dialogs = s.dialogs := by
+  unfold State.hear
+  split <;> rfl
+
+private theorem wake (s : State σ μ ε ρ τ lim) (b bytes t) : Unchanged s.dialogs (s.wake b bytes t) := by
+  have heard := fun s : State σ μ ε ρ τ lim => hear s
+  simp only [State.wake,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+  generalize State.hear (σ := σ) (μ := μ) (ε := ε) (ρ := ρ) (τ := τ) (lim := lim) = f at heard ⊢
+  repeat' split
+  all_goals first
+    | with_reducible exact failed _ _
+    | exact stepped _ _ _
+    | (intro n ok
+       refine (stepped _ _ _ n ok).trans ?_
+       first | exact heard _ _ | (rename_i _ h; have eq := note _ _ _ h; exact eq))
+
+private theorem queued (s : State σ μ ε ρ τ lim) (msg) : Unchanged s.dialogs (s.enqueue msg) := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure]
+  split
+  · exact failed _ _
+  · exact kept _
+
+private theorem panel {pending : Panels.State lim} {clock : Transfer.Clock lim}
+    {token : UserActivation} {d : DialogRequest}
+    (req : receipt.request = .privileged token (.openDialog d))
+    (selected : s.panels.dispatch clock receipt = .ok (pending,packet)) :
+    packet.op = .panel d.mode := by
+  simp only [Panels.State.dispatch,req,bind,Except.bind,pure,Except.pure] at selected
+  repeat' first | contradiction | split at selected
+  cases selected
+  rename_i sent
+  obtain ⟨_,_,sub⟩ := Transfer.submit_checked sent
+  cases sub with
+  | panel _ _ _ h _ _ _ op => rw [req] at h; cases h; exact op
+  | write _ _ _ h => rw [req] at h; cases h
+  | read h => rw [req] at h; simp at h
+
+private theorem issue (s : State σ μ ε ρ τ lim) (b r act) (h : s.issue b r = .ok act)
+    (other : Other act) : act.Every (Unchanged s.dialogs) := by
+  simp only [State.issue,State.refuse,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact kept _
+         | exact queued _ _
+         | (rename_i chosen
+            exact False.elim (other _ (panel (s := s) (by assumption) chosen)))
+         | (intro bytes
+            dsimp only [call]
+            repeat' split
+            all_goals first | exact failed _ _ | exact kept _ | exact queued _ _))
+
+private theorem attend (s : State σ μ ε ρ τ lim) (b n) :
+    (s.attend b n).Every (Unchanged s.dialogs) := by
+  cases n <;> simp only [State.attend]
+  repeat' split
+  all_goals first
+    | exact kept _
+    | exact fun _ => kept _
+    | (intro reply
+       simp only [State.dropped,State.opened,bind,Except.bind]
+       repeat' split
+       all_goals first | exact kept _ | exact failed _ _ | exact installed _ _)
+
+private theorem typed (s : State σ μ ε ρ τ lim) (b) :
+    Unchanged s.dialogs (s.typed b) := by
+  simp only [State.typed,bind,Except.bind]
+  repeat' split
+  all_goals first | exact kept _ | exact failed _ _ | exact installed _ _
+
+private theorem probe (s : State σ μ ε ρ τ lim) :
+    WorkEvery (ε := ε) (Unchanged s.dialogs)
+      (s.jobs.probe fun j => .ok {s with jobs := j,probed := true}) := by
+  intro r
+  dsimp only [Id.run]
+  repeat' split
+  all_goals exact kept _
+
+private theorem ready (s : State σ μ ε ρ τ lim) (b out act) (h : s.ready b out = .ok act)
+    (other : Other act) : act.Every (Unchanged s.dialogs) := by
+  simp only [State.ready,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact False.elim other
+         | exact attend s b _
+         | exact stepped _ _ _
+         | exact installed _ _
+         | exact typed s b
+         | exact probe s
+         | exact wake s b _ _
+         | exact fun _ _ => wake s b _ _
+         | exact failed _ _
+         | exact kept _)
+
+
+private theorem job (s : State σ μ ε ρ τ lim) (jobs : Jobs.State Unit μ ρ τ lim)
+    (cmd : Jobs.Command Unit μ ε) (f : Jobs.State Unit μ ρ τ lim → State σ μ ε ρ τ lim)
+    (same : ∀ j, (f j).dialogs = s.dialogs) (work) (h : jobs.issue cmd (fun j => .ok (f j)) = .ok work) :
+    WorkEvery (Unchanged s.dialogs) work := by
+  have good : ∀ j, Unchanged s.dialogs (.ok (f j)) := fun j => by rw [← same j]; exact kept _
+  simp only [Jobs.State.issue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact good _
+         | exact fun _ => good _
+         | exact ⟨fun _ => good _,fun x e => by cases e; exact good _⟩)
+
+private theorem running (s : State σ μ ε ρ τ lim) (b out act) (h : s.running b out = .ok act)
+    (other : Other act) : act.Every (Unchanged s.dialogs) := by
+  simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | trivial
+         | exact False.elim other
+         | exact kept _
+         | exact fun _ => kept _
+         | exact stepped _ _ _
+         | (intro answer; cases answer <;> exact kept _)
+         | (intro bytes
+            dsimp only
+            repeat' split
+            all_goals first | exact kept _ | exact failed _ _))
+    | (have issued := issue _ b _ _ h other; exact issued)
+    | (rename_i w; cases h; exact job s s.jobs _ (fun j => {s with work := _,jobs := j}) (fun _ => rfl) _ w)
+    | exact ready s b out act h other
+
+private theorem planned {act : Turn σ μ ε ρ τ lim} (h : s.planned sample = .ok act)
+    (other : Other act) : act.Every (Unchanged s.dialogs) := by
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  · cases h
+    exact kept _
+  · cases h
+    intro bytes t
+    simp only [State.geometry,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+    repeat' split
+    all_goals first | exact kept _ | exact failed _ _ | exact installed _ _
+  · exact running {s with now := max s.now sample} _ _ _ h other
+
+theorem unrelated {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))} {mid}
+    (plan : s.plan sample = .ok act) (leads : act.Leads mid) (noted : mid.Noted n)
+    (other : Other act) : n.dialogs = s.dialogs := by
+  have same : act.Every (Unchanged s.dialogs) := by
+    rcases s.plan_cases sample plan with h | ⟨_,_,p,⟨_,rfl⟩ | ⟨_,rfl⟩⟩
+    · exact planned h other
+    · intro reply
+      dsimp only
+      split <;> exact kept _
+    · have poll := planned p trivial
+      exact poll
+  have base := leads _ same mid rfl
+  rcases noted with rfl | ⟨_,_,rfl⟩ | ⟨_,rfl⟩ <;> exact base
+
+theorem initial {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode services}
+    (ok : start p cfg mode services = .ok s) : s.dialogs = Panels.State.empty lim := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+end Dialog
 end LeanGtk.Mac.Loop
