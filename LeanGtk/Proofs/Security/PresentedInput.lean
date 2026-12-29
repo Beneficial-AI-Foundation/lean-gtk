@@ -127,6 +127,28 @@ theorem first_view_presented : Spec.first_view_presented := by
     intro accept at' n eligible front
     exact (HitTarget.hit_iff _ _ _ _).mpr ⟨eligible,front⟩
 
+/-- By `Runtime.startWith_published`, and `first_view_presented` for the replayed screen. -/
+theorem first_view_exists : Spec.first_view_exists := by
+  intro σ μ ε ρ lim p cfg mode f quiet wide high built distinct fit r
+  obtain ⟨published,root⟩ := Runtime.startWith_published mode p cfg quiet wide high f built distinct
+    (fun t mem => (fit t mem).1) (fun t mem => (fit t mem).2.2.2)
+  obtain ⟨entries,run,shown⟩ := first_view_presented p cfg mode
+  obtain ⟨v,last,installed,_⟩ := shown published
+  exact ⟨published,entries,v,run,last,Option.some.inj (installed.symm.trans root)⟩
+
+/-- By `Runtime.startWith_area`. An area is the only target of its tree. -/
+theorem area_view_exists : Spec.area_view_exists := by
+  intro σ μ ε ρ lim p cfg mode quiet area wide high depth nodes children readable r
+  obtain ⟨published,root,here,shape,leaf⟩ := Runtime.startWith_area mode p cfg quiet area wide high
+    depth nodes children readable
+  obtain ⟨entries,run,shown⟩ := first_view_presented p cfg mode
+  obtain ⟨v,last,installed,hits⟩ := shown published
+  cases Option.some.inj (installed.symm.trans here)
+  refine ⟨published,entries,v,run,last,installed,shape,fun accept at' eligible => ?_⟩
+  refine hits accept at' _ eligible ⟨[],[],?_,by simp⟩
+  rw [HitTarget.paintOrder]
+  simp [leaf]
+
 /-- By `Run.window_watched`, and `replay_run` for the form without resets. -/
 theorem gate_from_presentations : Spec.gate_from_presentations := by
   intro σ μ ε ρ lim profile p cfg mode serialize m entries run o w stored

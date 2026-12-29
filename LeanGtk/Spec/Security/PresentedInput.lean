@@ -203,8 +203,8 @@ def fresh_press_presented : Prop :=
 /-- SECONDARY SPEC
 V-5. The replay does show views. Every program has an initialized run of one budget. If this budget
 reports a published view, then a view is on the replayed screen, the router has its tree, and every
-target of that tree that is the last eligible one at a place is what a hit there finds. The tests
-run programs whose first budget reports one. -/
+target of that tree that is the last eligible one at a place is what a hit there finds.
+`first_view_exists` and `area_view_exists` say when the first budget does report one. -/
 def first_view_presented : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ),
@@ -215,6 +215,47 @@ def first_view_presented : Prop :=
         ∀ accept at' (n : HitTarget μ lim), n.Eligible accept at' →
           (∃ before after, HitTarget.paintOrder v.root = before ++ n :: after ∧
             ∀ later ∈ after, ¬later.Eligible accept at') → hitTest v.root at' accept = some n)
+
+/-- PRIMARY SPEC
+V-5, V-7. The first budget of a program publishes a view if its first scene can be laid out and painted.
+Besides that, the device surface has to fit its limit, the program must not start with commands, the
+nodes of the scene need distinct identities that its retained tree registers, and they must be able to
+read their color scheme, contrast and motion setting. The router then has the tree of exactly this scene.
+This is a statement about one window. -/
+def first_view_exists : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (f : Snapshot.Frame σ μ ε lim),
+    p.init.2 = [] → cfg.target.w ≤ lim.side → cfg.target.h ≤ lim.side →
+    Snapshot.buildWith mode.prepare (Runtime.firstContext cfg) p none ⟨p.init.1,[]⟩ = .ok f →
+    ((Transactions.presented f.layout.root).map LaidOut.id).Nodup →
+    (∀ t ∈ Transactions.presented f.layout.root, t.id ∈ (Lifecycle.roster (some f.tree)).ids ∧
+      t.env.Readable) →
+    let r := Runtime.startWith mode p cfg
+    r.2.published = true ∧ ∃ entries v,
+      Runtime.History.Run p cfg mode p.init.1 p.init.2 r.1 r.2 entries ∧
+      Runtime.History.Last mode p entries (.shown v) ∧ v.root = f.layout.root
+
+/-- PRIMARY SPEC
+V-5, H-1. Runs that publish a view exist, without any assumption about layout or paint. Take any program
+that starts without commands and whose first scene is a plain area: a spacer of any size, color, opacity,
+clip, offset, key and state, with any handlers. Its model, its messages, its update function, its
+subscriptions and all later scenes are free, and so are the fonts, the constraints, the scale, the clip
+and the policies of the host. The limits must allow a tree of four levels and five nodes, and the
+settings of the host must be readable. Then the first budget publishes a view, the tree on the screen
+declares exactly this area, and a hit at each place where the area is eligible finds it. -/
+def area_view_exists : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ),
+    p.init.2 = [] → (p.scene p.init.1).content.one.Area →
+    cfg.target.w ≤ lim.side → cfg.target.h ≤ lim.side →
+    4 ≤ lim.treeDepth → 5 ≤ lim.nodes → 1 ≤ lim.children → cfg.context.env.Readable →
+    let r := Runtime.startWith mode p cfg
+    r.2.published = true ∧ ∃ entries v,
+      Runtime.History.Run p cfg mode p.init.1 p.init.2 r.1 r.2 entries ∧
+      Runtime.History.Last mode p entries (.shown v) ∧ r.1.host.route.root = some v.root ∧
+      v.root.source.shape = (p.scene p.init.1).content.one ∧
+      ∀ accept at', (⟨v.root,[]⟩ : HitTarget μ lim).Eligible accept at' →
+        hitTest v.root at' accept = some ⟨v.root,[]⟩
 
 /-- PRIMARY SPEC
 H-1, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted, the gate of each

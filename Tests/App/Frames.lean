@@ -461,6 +461,41 @@ private def releases (cfg : Board) : List (String × Bool) :=
     ("a rest between press and release does not help",
       (guarded cfg true (enter ++ [point (.down 1),at' rest,point (.up 1)])).map (·.1) == some 10)]
 
+/-! ## A first view exists (§4.7 V-5) -/
+
+/-- The usual colored area with a tap is one of those that `area_view_exists` speaks of. -/
+example (size : Size) (weight : Nat) (color : ColorValue) (message : Nat) :
+    (View.Spacer size weight |>.background color |>.onTap message : View Nat).one.Area := by
+  have one (n : Node Nat) (f : Node Nat → Node Nat) : (ViewM.emit n).mapNodes f = .emit (f n) := by
+    simp [ViewM.mapNodes,ViewM.emit,ViewM.nodes]
+  change (ViewM.mapNodes _ (ViewM.mapNodes _ (ViewM.emit _))).one.Area
+  rw [one,one,ViewM.one_emit]
+  cases color <;> constructor <;> rfl
+
+private def area (color : Rgba) : Program Nat Nat Empty Unit where
+  init := (0,[])
+  update m _ := (m,[])
+  scene _ := Window "Area" (View.Spacer |>.background color |>.onTap 7)
+
+/-- Whether the first budget publishes a view, and whether a click on it is heard. -/
+private def begins {lim : Limits} (cfg : Runtime.Config Nat lim) : Bool × Bool :=
+  let (s,out) := Runtime.start (area red) cfg
+  let click (s : Runtime.State Nat Nat lim) (a : PointerAction) :=
+    (Runtime.step (area red) s (.native (.pointer {action := a,position := inside}))).1
+  (out.published,([PointerAction.down 1,.up 1].foldl click s).model == 7)
+
+/-- The first scene of the theorem at its bounds. The failures stand beside the same window that fits. -/
+private def existing (cfg : Board) (two : Scale) : List (String × Bool) :=
+  let oversized := {cfg with target.w := shallow.side+1}
+  let unreadable := {cfg with context.env := ⟨[(EnvKey.reduceMotion.name,.string "maybe")]⟩}
+  [ ("a plain area is published and can be clicked",begins cfg == (true,true)),
+    ("at another scale too",begins {cfg with context.scale := two} == (true,true)),
+    ("as large as the limit",begins {cfg with target.w := shallow.side,target.h := 1} == (true,true)),
+    -- Catches a theorem without the bound of the surface, and a runtime that ignores it.
+    ("a surface above the limit is not published",begins oversized == (false,false)),
+    -- Catches a theorem that forgets the settings that only the animation reads.
+    ("an unreadable setting is not published",begins unreadable == (false,false))]
+
 /-- Exercise native transfers, incremental redraw, empty damage, exposure and local edits. -/
 def suite : Suite where
   name := "app.frames"
@@ -480,6 +515,7 @@ def suite : Suite where
     for (name,ok) in rested board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
     for (name,ok) in grabbed board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
     for (name,ok) in releases board do bad := bad + (← expect name ok)
+    for (name,ok) in existing board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
     return bad
 
 end Tests.App.Frames

@@ -296,6 +296,56 @@ theorem paint_spec (t : LaidOut μ lim) (scale : Scale) (out : PaintedTree)
       cases h
       exact ⟨hv, rfl, root.property⟩
 
+/-- A plain area can always be painted where the color scheme and the contrast can be read, as long as
+no key focus is on it. Four levels and five nodes of a display list are enough. -/
+theorem Area.painted {t : LaidOut μ lim} {r : Retained μ} {env : Env} (h : t.Area r env)
+    (area : r.shape.Area) (depth : 4 ≤ lim.treeDepth) (nodes : 5 ≤ lim.nodes)
+    (children : 1 ≤ lim.children) {scheme contrast} (h₁ : env.read .colorScheme = .ok scheme)
+    (h₂ : env.read .contrast = .ok contrast) (s : Scale) (input : ControlInput)
+    (calm : input.focused = none) : ∃ out, t.paint s input = .ok out := by
+  obtain ⟨kind,_,_,_,image,draw,editor,_,_,_⟩ := area
+  rw [Retained.shape] at kind image draw editor
+  dsimp only at kind image draw editor
+  obtain ⟨rfl,same,leaf,silent⟩ := h
+  have k : t.source.kind = .spacer := kind
+  have same : t.env = env := by cases h : t.env; cases env; simp_all
+  subst same
+  have dull : (input.resolve t.id t.style.disabled).focused = false := by
+    unfold ControlInput.resolve
+    split <;> simp [calm]
+  have no₁ : (NodeKind.spacer == .button) = false := rfl
+  have no₂ : (NodeKind.spacer == .textField) = false := rfl
+  have no₃ : (NodeKind.spacer == .scrollView) = false := rfl
+  have deco (frame : IRect) : ∃ ds ink, decoration t s frame input none = .ok (ds,ink) ∧
+      (ds = [] ∨ ∃ r c, ds = [.roundedRect r 0 (.solid c)]) := by
+    simp only [decoration,h₁,h₂,k,no₁,no₂,Bool.or_false,Bool.false_and,Bool.or_self,
+      Bool.false_eq_true,ite_false,bind,Except.bind,pure,Except.pure]
+    split
+    · exact ⟨_,_,rfl,.inr ⟨_,_,rfl⟩⟩
+    · exact ⟨_,_,rfl,.inl rfl⟩
+  obtain ⟨ds,ink,deco,fill⟩ := deco (snap s t.frame)
+  have built : ∃ n, buildPaint t s input = .ok n ∧ n.val.own = ds ∧ n.val.children = #[] := by
+    obtain ⟨source,env,style,box,origin,clip,paragraph,text,children⟩ := t
+    dsimp only at leaf k image draw editor silent dull
+    subst leaf silent
+    rw [buildPaint]
+    simp only [ite_self,deco,k,image,draw,editor,no₃,dull,ringVisible,Bool.and_false,
+      Bool.false_eq_true,ite_false,bind,Except.bind,pure,Except.pure]
+    have over {β : Type} (b : β) (f) :
+        forIn (m := Except Error) (#[] : Array (LaidOut μ lim)).attach b f = .ok b := by simp; rfl
+    rw [over]
+    by_cases hide : style.hidden = true <;> simp only [hide,ite_true,ite_false,Bool.false_eq_true] <;>
+      exact ⟨_,rfl,rfl,rfl⟩
+  obtain ⟨n,built,own,none⟩ := built
+  have fits : (PaintedTree.mk n.val (t.clip.map (snap s))).displayList.validate lim = .ok () := by
+    rw [PaintedTree.displayList_eq,PaintedTree.group,own,none]
+    have valid := fun b => DisplayList.validate_fill depth nodes children b ds fill
+    split
+    · simpa using (valid _).1
+    · simpa using (valid _).2 _
+  simp only [paint,built,fits,bind,Except.bind]
+  exact ⟨_,rfl⟩
+
 end LaidOut
 namespace PaintedTree
 

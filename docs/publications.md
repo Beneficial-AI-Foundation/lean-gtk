@@ -214,13 +214,23 @@ path belongs to row 6.native. One call of it keeps the grammar too (`Route.cance
 
 Two things are told besides the trace: a completed drag of text goes to the drop target, and subscriptions hear every event.
 
+Row 6a.exists is proved for one window, in `Spec/Security/PresentedInput.lean`:
+
+* The first budget publishes a view if the first scene can be laid out and painted, fits the surface, has distinct and
+  registered identities and readable settings, and no command comes first (`first_view_exists`).
+* Such programs exist without any assumption about layout and paint (`area_view_exists`). The family is every program that
+  starts without commands and shows a plain area first (`Node.Area`): a spacer of any size, look, key and handlers. Fonts,
+  constraints, scale, clip and policies are free. A hit finds the area wherever it is eligible.
+
+Text, images and nested views are covered by the first statement only. That their layout succeeds depends on the font, and
+is tested. The first view of a window set and the full screen view have no such statement.
+
 The rest is counted on the input clock of the window. [embedding.md](embedding.md) requires a fresh reading before each pointer event.
 
 ### Open
 
-1. That a run which publishes a view exists is tested only (row 6a.exists).
-2. The private Wayland pointer path, the native staging of §2.5 and the restart of the delay after merged input on macOS (row 6.native).
-3. Physical display. This stays a trust boundary.
+1. The private Wayland pointer path, the native staging of §2.5 and the restart of the delay after merged input on macOS (row 6.native).
+2. Physical display. This stays a trust boundary.
 
 ## 5 · Proposed witness and statements
 
