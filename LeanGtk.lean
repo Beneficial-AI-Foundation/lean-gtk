@@ -230,6 +230,12 @@ import LeanGtk.Proofs.Stability.IBusText
 import LeanGtk.Event.Arrival
 import LeanGtk.App.Arrivals
 import LeanGtk.App.NativePastes
+import LeanGtk.Core.TreeWork
+import LeanGtk.Backend.X11.XSettingsWork
+import LeanGtk.Backend.Mac.PasteboardWork
+import LeanGtk.Backend.Mac.ServiceWork
+import LeanGtk.Backend.Mac.AxWork
+import LeanGtk.Backend.Wayland.Wire.ArgumentsWork
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

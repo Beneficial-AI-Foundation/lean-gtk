@@ -64,8 +64,11 @@ The reasons, and what protects you meanwhile, are in
     it. The proof checks client fields and the wire flag. The display server
     can still fabricate input. Queue consistency holds at initialization
     and across session polling. Reads and other writers remain open.
-    XSETTINGS properties have exact record and padding coverage. Watch ownership
-    and publication after a second owner query remain open.
+    XSETTINGS properties have exact record and padding coverage. A live X11
+    session shows only defaults or preferences of one accepted whole read,
+    confirmed by a later owner query that named the same window without news
+    in between (`xsettings_published`). A refused answer gives no event and
+    leaves nothing behind (`xsettings_session_answer`).
   * C-0, C-1, C-3, C-5: the last step to the system. For protected requests on X11 and Wayland the
     statements reach from the input to the first byte offered to the socket. The driver behind it
     is `IO` code. The [capability guard](#reproducing-the-capability-guard) and review cover it.
