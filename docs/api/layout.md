@@ -609,3 +609,11 @@ def LayoutNode.leaf (summary : Intrinsics) (baseline : Option Len := none) : Lay
 ```
 
 A leaf requesting its natural size with optional baseline.
+
+### `LayoutNode.children`
+
+```lean
+def LayoutNode.children : LayoutNode → List LayoutNode
+```
+
+The children that a layout places.
