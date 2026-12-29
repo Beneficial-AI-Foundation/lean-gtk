@@ -20,7 +20,7 @@ A field of a password may take text from the clipboard, so nothing here asks whe
 
 **Not said.** That the host answers. A paste without an answer stays open and is in nobody's way: it
 changes nothing, and the next one takes its place. The loops for X11, macOS and Windows carry out the
-request, an embedding host gets it as an operation, and the loop for Wayland refuses it.
+request, an embedding host gets it as an operation, and the loop for Wayland asks the source of the selection.
 -/
 
 namespace LeanGtk.Spec

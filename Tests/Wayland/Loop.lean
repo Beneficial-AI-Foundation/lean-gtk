@@ -567,7 +567,7 @@ private def Run.readers {l : Limits} (r : Run l) (n : Nat) : Check (Run l) := do
 
 /-- A window with the keyboard, on a compositor with a clipboard. -/
 private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long := ""})
-    (p : Program Nat Msg String Unit := program texts) (host : Host.Config Msg l := {}) (devices : UInt32 := 2) :
+    (p : Program Model Msg String Unit := program texts) (host : Host.Config Msg l := {}) (devices : UInt32 := 2) :
     Check (Run l) := do
   let cfg : Config Msg l := {
     backend := {fonts,width := 32,height := 32,controlMotion := false,host}
@@ -961,8 +961,8 @@ private def mixed (fonts : LayoutFonts lim) : Check Unit := do
 /-! ### A protected button (Plan.md §4.6 H-8, H-9; `Spec.wayland_native`, `Spec.native_device_loss`) -/
 
 /-- One secure view over the whole window. Every press that it accepts says "pressed". -/
-private def guarded : Program Nat Msg String Unit where
-  init := (0,[])
+private def guarded : Program Model Msg String Unit where
+  init := ({},[])
   scene _ := Window "Secure" (.emit {
     kind := .custom "Key"
     props := {minimum := ⟨.ofPx 32,.ofPx 32⟩}

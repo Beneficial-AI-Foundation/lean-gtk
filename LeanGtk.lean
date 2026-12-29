@@ -217,6 +217,12 @@ import LeanGtk.Tree.Env
 import LeanGtk.View.Environment
 import LeanGtk.Spec.Correctness.Environment
 import LeanGtk.Proofs.Correctness.Environment
+import LeanGtk.App.NativeHistory
+import LeanGtk.Backend.Wayland.Presented
+import LeanGtk.Backend.Win.Presented
+import LeanGtk.Backend.Mac.Presented
+import LeanGtk.Spec.Security.PresentedNative
+import LeanGtk.Proofs.Security.PresentedNative
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd
