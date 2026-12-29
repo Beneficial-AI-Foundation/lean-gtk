@@ -526,7 +526,7 @@ a judgement from reading the code, not a proof. The statements called `display_â
 | X11: contents of a transfer | `clipboard` bytes for each payload, no statement for all copies | Yes, a fixed number of copies |
 | X11: the older `Backend/X11/Backend` for one window | Not covered by any statement of this section | **No.** Retire it or exclude it. The driver does not use it |
 | Bus service | Queue stated. More than `eventQueue` answers at the end are one error | Yes |
-| Wayland: registry, reader, seat, clipboard, output, buffers | Counts and bytes are stated in `WaylandDisplayBounds`. The tables of a keymap and of the seat have local limits only | Yes. The tables of the seat follow from one keymap file of at most 262144 bytes, but that sum is not stated |
+| Wayland: registry, reader, seat, clipboard, output, buffers | Nothing. Counts and bytes are stated in `WaylandDisplayBounds`, and the keymap, keys and buttons of the seat in `WaylandSeatBounds` | Yes |
 | D-Bus, portal, accessibility | Limits for each message and queue, no sum | Partly. The object and path tables follow the tree, so `nodes` |
 | Win32, AppKit | Commands, activations and messages are stated. The queue of the host and what the system keeps are not | **No** for native memory. Inspection only |
 | Startup, files, sockets, mappings | Limits for each call | **No** for buffers of the system |
