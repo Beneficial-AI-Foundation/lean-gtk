@@ -287,11 +287,12 @@ theorem Execution.applied_position (run : Execution p cfg mode startTime calls (
       Authorized p cfg mode startTime calls t out receipt payload ∧
       let prior := service s rt u pre
       prior.session.copy payload = .ok (.done next) ∧ SourceUpdate prior.session next payload ∧
-      service s rt u (pre ++ [receipt]) = {prior with session := next} := by
+      service s rt u (pre ++ [receipt]) = {prior with session := next} ∧
+      prior.sent (sampled rt) receipt = some payload := by
   obtain ⟨pre,receipt,post,order,front,sent,back⟩ := History.applied_position pos
   rw [List.nil_append] at sent back
   obtain ⟨_,yes,next,done,changed⟩ := Service.sent_ok sent
-  refine ⟨pre,receipt,post,next,order,front,back,?_,done,copy_update done,?_⟩
+  refine ⟨pre,receipt,post,next,order,front,back,?_,done,copy_update done,?_,sent⟩
   · exact run.authorized (host := passed host) (by simp [served.result.1])
       (by change receipt ∈ host.records; rw [order]; simp) served.result.2.1 yes
   · rw [service_snoc live]; exact changed
@@ -704,6 +705,33 @@ theorem Call.sink (ok : op.invoke s = .ok (t,out)) (has : t.descriptor = some (.
   | pasted _ => exact .inl ((pasted_transfer ok).1.symm.trans has)
 
 
+/-- A suffix with no successful copy preserves the approved source,
+including refusals, paste requests and empty batches. -/
+theorem quiet_grant {pre rs : List (Commands.Receipt μ ε)} (live : Available s rt)
+    (quiet : applied s rt u pre rs = []) :
+    serviceGrant s rt u (pre ++ rs) = serviceGrant s rt u pre := by
+  induction rs generalizing pre with
+  | nil => simp
+  | cons r rs ih =>
+    rw [applied,List.append_eq_nil_iff,Option.toList_eq_nil_iff] at quiet
+    have kept := ih quiet.2
+    rw [List.append_assoc,List.singleton_append] at kept
+    rw [kept,serviceGrant_snoc live]
+    unfold sampled at quiet
+    simp [quiet.1]
+
+/-- Active service with no successful copy preserves the prior grant.
+An unavailable service clears it, so no authority can be created. -/
+theorem Served.quiet_grant (served : Served s rt host u t out)
+    (no : ¬ Available s rt ∨ applied s rt u [] host.records = []) :
+    t.copyGrant = s.copyGrant ∨ t.copyGrant = none := by
+  rw [served.grant]
+  by_cases live : Available s rt
+  · left
+    exact (History.quiet_grant live (no.resolve_left (not_not_intro live))).trans
+      (serviceGrant_start live u)
+  · exact .inr (serviceGrant_disabled live _ _)
+
 /-- This exact receipt occurrence performed the last successful copy in a
 service batch. Its source, serial, and payload persist through the suffix. -/
 def LastCopy (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
@@ -718,7 +746,8 @@ def LastCopy (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mod
     let prior := service s rt u pre
     prior.session.copy source.payload = .ok (.done next) ∧
     SourceUpdate prior.session next source.payload ∧ next.clipboard.source = some source ∧
-    service s rt u (pre ++ [r]) = {prior with session := next}
+    service s rt u (pre ++ [r]) = {prior with session := next} ∧
+    t.copyGrant = receiptGrant lim (sampled rt) r
 
 private theorem last_applied (run : Execution p cfg mode startTime calls (.ok (t,out)))
     (served : Served s rt host u t out) (live : Available s rt)
@@ -726,7 +755,7 @@ private theorem last_applied (run : Execution p cfg mode startTime calls (.ok (t
     {earlier : List (Clipboard.Payload lim)}
     (eq : applied s rt u [] host.records = earlier ++ [payload]) :
     LastCopy p cfg mode startTime calls t out source := by
-  obtain ⟨pre,r,post,next,position,left,right,auth,copied,updated,changed⟩ :=
+  obtain ⟨pre,r,post,next,position,left,right,auth,copied,updated,changed,sent⟩ :=
     run.applied_position served live (right := []) eq
   have final := copied_quiet served.result.2.2.2.2.2 _ has
   obtain ⟨xs,path,quiet⟩ := path_from live u (pre ++ [r]) post
@@ -739,7 +768,51 @@ private theorem last_applied (run : Execution p cfg mode startTime calls (.ok (t
     cases Option.some.inj (kept.symm.trans same)
     exact identity
   subst payload
-  exact ⟨_,_,_,_,_,_,_,_,_,served,live,position,eq,left,right,auth,copied,updated,kept,changed⟩
+  refine ⟨_,_,_,_,_,_,_,_,_,served,live,position,eq,left,right,auth,copied,updated,kept,changed,?_⟩
+  have stable := quiet_grant live right
+  rw [List.append_assoc,List.singleton_append,← position] at stable
+  rw [served.grant,stable,serviceGrant_snoc live]
+  unfold sampled at *
+  simp [sent]
+
+/-- The successful source's stored grant belongs to the very same
+receipt and mint, with the absolute deadline under the discovery epoch.
+The ledger test is an equivalence at every later sample. -/
+theorem LastCopy.grant (lastCopy : LastCopy p cfg mode startTime calls t out source) :
+    ∃ r token epoch rt last entries ledger time,
+      Authorized p cfg mode startTime calls t out r source.payload ∧
+      r.request = .privileged token (.clipboardWrite source.payload.text) ∧
+      Recorded p cfg mode startTime calls (t,out) epoch rt last entries ∧
+      Gesture p entries token time ∧ t.ledger = some ledger ∧
+      t.copyGrant = some ⟨token,time + lim.activationWindow⟩ ∧
+      t.sinkGrant = some ⟨token,epoch + (time + lim.activationWindow)⟩ ∧
+      ∀ sample, (ledger.tick lim (sample - epoch)).accepts lim token = true ↔
+        sample ≤ epoch + (time + lim.activationWindow) := by
+  obtain ⟨s,rt,host,u,pre,r,post,next,earlier,served,_,_,_,_,_,auth,_,_,_,_,stored⟩ := lastCopy
+  have approvedCopy := auth
+  obtain ⟨token,epoch,runtime,last,entries,ledger,time,run,req,_,_,found,_,_,accept,
+    gesture,_,_,expiry⟩ := auth
+  have same : sampled rt = ledger := Option.some.inj (served.result.2.1.symm.trans found)
+  have deadline : ledger.deadline? lim token = some (time + lim.activationWindow) := by
+    obtain ⟨d,hit⟩ := Option.isSome_iff_exists.mp ((ledger.deadline_isSome lim token).trans accept)
+    obtain ⟨stamp,record,_,_,rfl⟩ := ledger.deadline_recorded lim token hit
+    have minted : Activation.Trace.Mint lim (entries.flatMap Entry.actions) token stamp := by
+      rw [State.ledger,run.ready.running.active,Option.map_some] at found
+      cases Option.some.inj found
+      have prior := Activation.State.tick_recorded _ _ _ record
+      rw [run.ready.aligned.ledger] at prior
+      exact Activation.Trace.recorded prior
+    rw [gesture.mint.same_time minted]
+    exact hit
+  have grant : t.copyGrant = some ⟨token,time + lim.activationWindow⟩ := by
+    simp [stored,same,receiptGrant,req,deadline]
+  refine ⟨r,token,epoch,runtime,last,entries,ledger,time,?_,req,run,gesture,found,grant,?_,expiry⟩
+  · exact approvedCopy
+  · simp only [State.sinkGrant,grant,Option.map_some]
+    have origin := run.ready.running.origin
+    rw [origin]
+
+
 
 /-- No successful service copy occurred during this turn. The tail of a
 source history keeps these facts across every later real operation. -/

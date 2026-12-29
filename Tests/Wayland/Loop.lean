@@ -738,10 +738,33 @@ private def heldKey (fonts : LayoutFonts lim) : Check Unit := do
   -- The window goes with a held key.
   let _ ← late.ends "a window with a held key" 1
 
+/-- Two old sinks and one replacement for identical bytes. The transport
+timeout starts later than the activation, so a refusal at offset zero
+cannot be attributed to the ordinary pipe timeout. -/
+private def deadline (fonts : LayoutFonts lim) : Check Unit := do
+  let initial ← (← boot fonts).key wordKey
+  let pending ← {initial with k.now := epoch+500000000,k.log := []}.readers 2
+  let pending ← pending.logs "two old sinks" ["poll","sink 1","sink 2"]
+  let replaced ← {pending with k.now := epoch+750000000}.key wordKey
+  let replaced ← (← replaced.readers 1).logs "same bytes" ["poll","poll","sink 3"]
+  -- At the inclusive deadline one old sink stalls and the other starts.
+  let live ← {replaced with k.now := epoch+1000000000,k.takes := [.ok 0,.ok 1]}.pipes [48]
+  let live ← live.logs "inclusive" ["poll","write 1 at 0","write 2 at 0"]
+  -- A rollback after the deadline cannot revive the first sink.
+  let late ← {live with k.now := epoch+1000000001}.pipes [0]
+  let late ← {late with k.now := epoch+900000000}.pipes [112]
+  let late ← late.logs "expired, continuation, fresh" ["poll","poll","close 1",
+    "write 2 at 1","close 2","write 3 at 0","close 3"]
+  let stats ← late.ends "expired retry" 1
+  need "activation" (stats.refusal == some (.protocol "Wayland" "clipboard activation missing or expired"))
+  let delayed ← {initial with k.now := epoch+1000000001,k.log := []}.readers 1
+  let delayed ← (← delayed.pipes [16]).logs "late first attempt" ["poll","sink 1","poll","close 1"]
+  let _ ← delayed.ends "late first attempt" 1
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
   ("one read after another",reads fonts),("every end of a read",failedReads fonts),
   ("two readers and a read together",together fonts),("every end of a write",sinks fonts),
-  ("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
+  ("deferred write activation",deadline fonts),("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
 
 end Clip
 

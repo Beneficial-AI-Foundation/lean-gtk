@@ -128,7 +128,7 @@ theorem write_range (o : Transfer.Outgoing lim) (now : Instant) (answer : Except
     match o.step now (Transfers.writeEvent answer) with
     | .more next => ∃ count, answer = .ok count ∧ now < o.latest ∧
         count.toNat ≤ min 65536 o.remaining ∧ next.payload = o.payload ∧
-        next.latest = o.latest ∧ next.offset = o.offset + count.toNat ∧
+        next.grant = o.grant ∧ next.latest = o.latest ∧ next.offset = o.offset + count.toNat ∧
         (count = 0 → next = o)
     | .done _ => ∃ count, answer = .ok count ∧ now < o.latest ∧
         count.toNat ≤ min 65536 o.remaining ∧ o.offset + count.toNat = o.payload.bytes.size
@@ -157,21 +157,23 @@ theorem plan_write {sample : Instant} {e : δ} {key data offset length resume}
     (answer : Except UInt32 UInt32) (clock : Instant) :
     ∃ o t, s.transfers.writes.find key = some o ∧ data = o.payload.bytes ∧
       offset.toNat = o.offset ∧ length.toNat = min 65536 o.remaining ∧ 0 < o.remaining ∧
+      (∃ g, o.grant = some g ∧ (o.offset = 0 → max s.time sample ≤ g.deadline)) ∧
       resume answer clock = .ok t ∧ Advance s none t ∧ t.pending = s.pending ∧
       sample ≤ t.time ∧ clock ≤ t.time ∧ t.transfers.reading = s.transfers.reading ∧
       (∀ other, other ≠ key → t.transfers.writes.find other = s.transfers.writes.find other) ∧
       ((∃ next count, t.transfers.writes.find key = some next ∧
         t.transfers.closing = s.transfers.closing ∧ answer = .ok count ∧
         t.time < o.latest ∧ count.toNat ≤ length.toNat ∧ next.payload = o.payload ∧
-        next.latest = o.latest ∧ next.offset = o.offset + count.toNat ∧ (count = 0 → next = o)) ∨
+        next.grant = o.grant ∧ next.latest = o.latest ∧ next.offset = o.offset + count.toNat ∧ (count = 0 → next = o)) ∨
       (t.transfers.writes.find key = none ∧ t.transfers.closing = s.transfers.closing ++ [.sink key] ∧
         ((∃ count, answer = .ok count ∧ t.time < o.latest ∧ count.toNat ≤ length.toNat ∧
             o.offset + count.toNat = o.payload.bytes.size) ∨
           ∃ why, t.calm = s.calm.counted t.time [why] ∧ (o.latest ≤ t.time → why = Transfer.late)))) := by
-  obtain ⟨o,found,bytes,off,len,pos,all⟩ := plan_bears ok
+  rw [← s.plan_max sample] at ok
+  obtain ⟨o,found,bytes,off,len,pos,grant,all⟩ := plan_bears ok
   obtain ⟨u,time,run,first,second,read,other,own⟩ := all answer clock
   have bounds := write_range o time answer
-  refine ⟨o,u,found,bytes,off,len,pos,run,?_⟩
+  refine ⟨o,u,found,bytes,off,len,pos,grant,run,?_⟩
   rw [len]
   split at own <;> rename_i step <;> rw [step] at bounds
   all_goals
@@ -179,7 +181,7 @@ theorem plan_write {sample : Instant} {e : δ} {key data offset length resume}
     obtain ⟨adv,pend,stamp⟩ := Advance.counted calm
     refine ⟨adv,pend,?_⟩
     rw [stamp]
-    refine ⟨first,second,read,other,?_⟩
+    refine ⟨Nat.le_trans (Nat.le_max_right ..) first,second,read,other,?_⟩
   · obtain ⟨n,eq,rest⟩ := bounds
     exact .inl ⟨_,n,lookup,close,eq,rest⟩
   · exact .inr ⟨lookup,close,.inl bounds⟩

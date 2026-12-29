@@ -221,11 +221,12 @@ def full (t : Transfers lim) : Option Error :=
   else none
 
 /-- The descriptor of a reader has become the sink of the next key. -/
-def opened (t : Transfers lim) (slot : UInt32) (payload : Clipboard.Payload lim) (now : Instant) :
+def opened (t : Transfers lim) (slot : UInt32) (payload : Clipboard.Payload lim) (now : Instant)
+    (grant : Option Transfer.Grant := none) :
     Transfers lim × List Error :=
   let key := t.lastSink+1
   let t := {t with lastSink := key}
-  match t.writes.add key payload now with
+  match t.writes.add key payload now grant with
   | .ok writes => ({t with writes,slots := t.slots ++ [(key,slot)]},[])
   | .error why => ({t with closing := t.closing ++ [.sink key]},[why])
 
@@ -505,7 +506,7 @@ private def State.opened (s : State σ μ ε ρ τ δ lim) (payload : Clipboard.
   match answer with
   | .ok slot =>
     if slot ≥ 8 || s.transfers.slots.any (·.2 == slot) then throw (bad "invalid sink")
-    return s.settle (s.transfers.opened slot payload s.now)
+    return s.settle (s.transfers.opened slot payload s.now s.backend.sinkGrant)
   | .error errno => return s.refuse [Transfers.gone errno]
 
 private def State.discarded (s : State σ μ ε ρ τ δ lim) (why : List Error) : State σ μ ε ρ τ δ lim :=
@@ -564,6 +565,11 @@ private def State.take (s : State σ μ ε ρ τ δ lim) (bytes : ByteArray) :
     Result (State σ μ ε ρ τ δ lim) := do
   State.follow {s with depth := s.depth-1} (← Backend.keymap s.backend bytes)
 
+/-- The first byte spends the original approval. Backpressure leaves
+the offset at zero, so the next attempt needs the same check. -/
+def writeAllowed (o : Transfer.Outgoing lim) (now : Instant) : Bool :=
+  o.grant.any fun g => o.offset != 0 || now ≤ g.deadline
+
 -- Serve one thing that the last poll found ready. It may have ended since.
 private def State.turn (s : State σ μ ε ρ τ δ lim) (endpoint : δ) :
     Place → Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim))
@@ -578,6 +584,9 @@ private def State.turn (s : State σ μ ε ρ τ δ lim) (endpoint : δ) :
         .advance (.ok (s.settle (s.transfers.drained key
           (.failed (.unsupported "a clipboard text of 4 GiB")) s.now)))
       else if o.remaining == 0 then .advance (.ok (s.drained key (.ok 0) s.now))
+      else if !writeAllowed o s.now then
+        .advance (.ok (s.settle (s.transfers.drained key
+          (.failed (.protocol "Wayland" "clipboard activation missing or expired")) s.now)))
       else .sinkWrite endpoint key o.payload.bytes o.offset.toUInt32 (min 65536 o.remaining).toUInt32
         fun answer sample => .ok (s.drained key answer sample)
 
@@ -1288,9 +1297,9 @@ private theorem expire_settled (h : Settled depth pools t anchors d) (none_ : t.
 
 private theorem opened_settled (h : Settled depth pools t anchors d) (none_ : t.closing = [])
     (ready : d.queue ≠ []) (small : t.lastSink ≠ 0xffffffffffffffff) (slot : UInt32)
-    (payload : Clipboard.Payload lim) (now : Instant) :
-    Shuts (Settled (depth-1) pools (t.opened slot payload now).1 anchors)
-      (t.opened slot payload now).1.closing (d.serve (t.lastSink+1)) := by
+    (payload : Clipboard.Payload lim) (now : Instant) (grant : Option Transfer.Grant) :
+    Shuts (Settled (depth-1) pools (t.opened slot payload now grant).1 anchors)
+      (t.opened slot payload now grant).1.closing (d.serve (t.lastSink+1)) := by
   have next : (t.lastSink+1).toNat = t.lastSink.toNat+1 := by
     have := t.lastSink.toNat_lt
     have : t.lastSink.toNat ≠ 18446744073709551615 := fun e => small (UInt64.toNat_inj.mp e)
@@ -1737,6 +1746,9 @@ private theorem turn_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Cal
     split
     · refine ⟨trivial,?_⟩; rintro r e t ⟨⟩ same; cases same; exact drained_track h ..
     rename_i left
+    split
+    · refine ⟨trivial,?_⟩; rintro r e t ⟨⟩ same; cases same
+      exact Track.of h.live h.mutations settled.fair (drained_settled settled h.closing key _ _)
     refine ⟨⟨settled.has.mpr (by simp [found]),?_⟩,?_⟩
     · have := o.inside
       have small : ¬ o.payload.bytes.size > 4294967295 := size
@@ -2331,6 +2343,7 @@ def State.Bears (s : State σ μ ε ρ τ δ lim) (now : Instant) :
   | .sinkWrite _ key data offset length resume => ∃ o, s.transfers.writes.find key = some o ∧
       data = o.payload.bytes ∧ offset.toNat = o.offset ∧
       length.toNat = min 65536 o.remaining ∧ 0 < o.remaining ∧
+      (∃ g, o.grant = some g ∧ (o.offset = 0 → now ≤ g.deadline)) ∧
       ∀ answer sample, ∃ t time, resume answer sample = .ok t ∧ now ≤ time ∧ sample ≤ time ∧
         t.transfers.reading = s.transfers.reading ∧
         (∀ other, other ≠ key → t.transfers.writes.find other = s.transfers.writes.find other) ∧
@@ -2401,9 +2414,19 @@ private theorem turn_bears (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (pl
     rename_i size
     split
     · exact True.intro
+    rename_i nz
+    split
+    · exact True.intro
+    rename_i allowed
+    have grant : ∃ g, o.grant = some g ∧ (o.offset = 0 → s.now ≤ g.deadline) := by
+      cases h : o.grant with
+      | none => simp [writeAllowed,h] at allowed
+      | some g =>
+        refine ⟨g,rfl,fun eq => ?_⟩
+        simpa [writeAllowed,h,eq] using allowed
     have inside := o.inside
     refine ⟨o,found,rfl,Nat.mod_eq_of_lt (by omega),Nat.mod_eq_of_lt (by omega),
-      by rename_i nz; simp at nz; omega,fun answer sample =>
+      by simp at nz; omega,grant,fun answer sample =>
       ⟨_,max s.now sample,rfl,Nat.le_max_left ..,Nat.le_max_right ..,?_⟩⟩
     simp only [State.drained,State.settle,State.refuse,Transfers.drained]
     generalize Transfers.writeEvent answer = event
@@ -2458,8 +2481,8 @@ theorem plan_bears {s : State σ μ ε ρ τ δ lim} {sample : Instant}
       rintro ⟨data,r,all⟩
       exact ⟨data,r,fun x y => let ⟨t,time,a,b,c⟩ := all x y; ⟨t,time,a,Nat.le_trans le b,c⟩⟩
     case sinkWrite =>
-      rintro ⟨o,r,p,q,l,pos,all⟩
-      exact ⟨o,r,p,q,l,pos,fun x y => let ⟨t,time,a,b,c⟩ := all x y; ⟨t,time,a,Nat.le_trans le b,c⟩⟩
+      rintro ⟨o,r,p,q,l,pos,⟨g,eq,early⟩,all⟩
+      exact ⟨o,r,p,q,l,pos,⟨g,eq,fun h => Nat.le_trans le (early h)⟩,fun x y => let ⟨t,time,a,b,c⟩ := all x y; ⟨t,time,a,Nat.le_trans le b,c⟩⟩
     case poll =>
       rintro ⟨all,masks⟩
       exact ⟨fun x y => let ⟨time,b,c⟩ := all x y; ⟨time,Nat.le_trans le b,c⟩,masks⟩
@@ -3266,7 +3289,7 @@ theorem State.opened_exact {payload : Clipboard.Payload lim} {answer : Except UI
     {sample : Instant} (ok : s.opened payload answer sample = .ok t) :
     Advance s none t ∧ t.pending = s.pending ∧ t.queued = s.queued-1 ∧ t.handled = true ∧
     t.time = max s.time sample ∧ t.transfers = match answer with
-      | .ok slot => (s.transfers.opened slot payload t.time).1
+      | .ok slot => (s.transfers.opened slot payload t.time s.backend.sinkGrant).1
       | .error _ => s.transfers := by
   cases answer with
   | error => cases ok; exact ⟨.keep rfl,rfl,rfl,rfl,rfl,rfl⟩
@@ -3274,4 +3297,32 @@ theorem State.opened_exact {payload : Clipboard.Payload lim} {answer : Except UI
     simp only [State.opened,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
     split at ok <;> cases ok
     exact ⟨.keep rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+/-- A converted descriptor appends just the selected payload and its
+original absolute deadline, even if the same data was offered earlier.
+A refused transfer closes the descriptor without appending a write. -/
+theorem State.opened_grant {payload : Clipboard.Payload lim} {slot : UInt32}
+    {sample : Instant} (ok : s.opened payload (.ok slot) sample = .ok t) :
+    let key := s.transfers.lastSink + 1
+    t.transfers.lastSink = key ∧
+    ((t.transfers.writes.entries = s.transfers.writes.entries ++
+      [(key,{Transfer.Outgoing.start payload t.time with grant := s.program.sinkGrant})] ∧
+      t.transfers.slots = s.transfers.slots ++ [(key,slot)]) ∨
+      (t.transfers.writes = s.transfers.writes ∧
+        t.transfers.closing = s.transfers.closing ++ [.sink key])) := by
+  rw [(State.opened_exact ok).2.2.2.2.2]
+  simp only [Transfers.opened]
+  split
+  · rename_i added
+    unfold Transfer.Sinks.add at added
+    split at added <;> try contradiction
+    split at added <;> cases added
+    exact ⟨rfl,.inl ⟨rfl,rfl⟩⟩
+  · exact ⟨rfl,.inr ⟨rfl,rfl⟩⟩
+
+/-- A backward clock sample does not weaken the planner’s handoff check. -/
+theorem State.plan_max (s : State σ μ ε ρ τ δ lim) (sample : Instant) :
+    s.plan (max s.time sample) = s.plan sample := by
+  simp only [State.plan,State.time,← Nat.max_assoc,Nat.max_self]
+
 end LeanGtk.Wayland.Loop
