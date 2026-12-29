@@ -38,6 +38,20 @@ structure Entry where
   retired : Bool := false
   deriving DecidableEq, Repr
 
+private def clients (entries : Std.TreeMap UInt32 Entry) : Nat :=
+  entries.toList.countP fun p => decide (p.1.toNat < 0xff000000)
+
+-- What every table within the limits satisfies. An ID below `next` is either in use or free, so the list of the
+-- free ones cannot grow without a limit.
+private structure Tidy (lim : Limits) (entries : Std.TreeMap UInt32 Entry) (free : List UInt32) (next : Nat)
+    (offers : Std.TreeMap UInt32 Global) (names : Nat) : Prop where
+  objects : entries.size ≤ lim.nodes
+  ids : clients entries + free.length + 1 = next
+  range : next ≤ lim.nodes + 1
+  globals : offers.size ≤ lim.nodes
+  text : names = (offers.toList.map (·.2.iface.utf8ByteSize)).sum
+  budget : names ≤ lim.displayReply
+
 /-- Connection state. The two initial slots are wl_display and the one
 wl_registry created on startup. All high-water marks use widened counts. -/
 structure State (lim : Limits) where
@@ -50,6 +64,7 @@ structure State (lim : Limits) where
   private generation : Nat := 3
   private offers : Std.TreeMap UInt32 Global := ∅
   private nameBytes : Nat := 0
+  private tidy : Tidy lim entries free clientNext offers nameBytes
 
 variable {lim : Limits} {iface : String}
 
@@ -59,14 +74,128 @@ def display : Handle "wl_display" := ⟨1,1⟩
 /-- The registry requested by start. -/
 def registry : Handle "wl_registry" := ⟨2,2⟩
 
+section Tables
+open Std
+
+variable {β : Type}
+
+private theorem pairs_nodup (t : TreeMap UInt32 β) : t.toList.Nodup :=
+  (TreeMap.distinct_keys_toList (t := t)).imp fun h e => h (by rw [e]; exact ReflCmp.compare_self)
+
+private theorem pairs_insert (t : TreeMap UInt32 β) (k : UInt32) (v : β) :
+    (t.insert k v).toList.Perm ((k,v) :: t.toList.filter (fun p => p.1 != k)) := by
+  refine (TreeMap.toList_insert_perm (t := t) (k := k) (v := v)).trans (.of_eq ?_)
+  congr 1
+  apply List.filter_congr
+  intro p _
+  by_cases h : k = p.1
+  · simp [h]
+  · simp [h,Ne.symm h]
+
+private theorem pairs_erase (t : TreeMap UInt32 β) (k : UInt32) :
+    (t.erase k).toList.Perm (t.toList.filter (fun p => p.1 != k)) := by
+  rw [List.perm_ext_iff_of_nodup (pairs_nodup _) ((pairs_nodup _).filter _)]
+  rintro ⟨a,b⟩
+  simp only [List.mem_filter,TreeMap.mem_toList_iff_getElem?_eq_some,TreeMap.getElem?_erase,bne_iff_ne]
+  by_cases h : k = a
+  · simp [h]
+  · simp [h,Std.LawfulEqCmp.compare_eq_iff_eq]
+    exact fun _ e => h e.symm
+
+private theorem pairs_split {t : TreeMap UInt32 β} {k : UInt32} {v : β} (h : t[k]? = some v) :
+    t.toList.Perm ((k,v) :: t.toList.filter (fun p => p.1 != k)) := by
+  rw [List.perm_ext_iff_of_nodup (pairs_nodup _) (List.nodup_cons.mpr ⟨by simp,(pairs_nodup _).filter _⟩)]
+  rintro ⟨a,b⟩
+  simp only [List.mem_filter,TreeMap.mem_toList_iff_getElem?_eq_some,bne_iff_ne,List.mem_cons,Prod.mk.injEq]
+  by_cases e : a = k
+  · subst e; simp [h,eq_comm]
+  · simp [e]
+
+private theorem pairs_fresh {t : TreeMap UInt32 β} {k : UInt32} (h : t[k]? = none) :
+    t.toList.filter (fun p => p.1 != k) = t.toList := by
+  apply List.filter_eq_self.mpr
+  rintro ⟨a,b⟩ m
+  rw [TreeMap.mem_toList_iff_getElem?_eq_some] at m
+  simp only [bne_iff_ne]
+  rintro rfl
+  rw [h] at m; cases m
+
+private theorem size_fresh (t : TreeMap UInt32 β) (k : UInt32) (v : β) : (t.insert k v).size ≤ t.size + 1 :=
+  TreeMap.size_insert_le
+
+end Tables
+
+private def low (id : UInt32) : Nat := if id.toNat < 0xff000000 then 1 else 0
+
+private theorem clients_add {t : Std.TreeMap UInt32 Entry} {k : UInt32} (v : Entry) (h : t[k]? = none) :
+    clients (t.insert k v) = clients t + low k := by
+  unfold clients low
+  rw [(pairs_insert t k v).countP_eq,pairs_fresh h,List.countP_cons]
+  simp
+
+private theorem clients_take {t : Std.TreeMap UInt32 Entry} {k : UInt32} {v : Entry} (h : t[k]? = some v) :
+    clients (t.erase k) + low k = clients t := by
+  unfold clients low
+  rw [(pairs_erase t k).countP_eq,(pairs_split h).countP_eq,List.countP_cons]
+  simp
+
+private theorem clients_same {t : Std.TreeMap UInt32 Entry} {k : UInt32} {v : Entry} (w : Entry)
+    (h : t[k]? = some v) : clients (t.insert k w) = clients t := by
+  unfold clients
+  rw [(pairs_insert t k w).countP_eq,(pairs_split h).countP_eq,List.countP_cons,List.countP_cons]
+
+private theorem clients_size (t : Std.TreeMap UInt32 Entry) : clients t ≤ t.size := by
+  rw [← Std.TreeMap.length_toList]; exact List.countP_le_length
+
+-- The number of occupied IDs stays the same.
+private theorem size_same {t : Std.TreeMap UInt32 Entry} {k : UInt32} {v : Entry} (w : Entry)
+    (h : t[k]? = some v) : (t.insert k w).size = t.size := by
+  rw [← Std.TreeMap.length_toList,← Std.TreeMap.length_toList,(pairs_insert t k w).length_eq,
+    (pairs_split h).length_eq]
+  simp
+
+private theorem Tidy.start (room : 2 ≤ lim.nodes) (a b : Entry) :
+    Tidy lim (((∅ : Std.TreeMap UInt32 Entry).insert 1 a).insert 2 b) [] 3 ∅ 0 := by
+  have one : clients ((∅ : Std.TreeMap UInt32 Entry).insert 1 a) = 1 := by
+    rw [clients_add a (by simp)]; rfl
+  have two : clients (((∅ : Std.TreeMap UInt32 Entry).insert 1 a).insert 2 b) = 2 := by
+    rw [clients_add b (by simp),one]; rfl
+  refine ⟨?_,by rw [two]; rfl,by omega,Nat.zero_le _,rfl,Nat.zero_le _⟩
+  refine Nat.le_trans (size_fresh ..) (Nat.le_trans (Nat.succ_le_succ (size_fresh ..)) ?_)
+  exact room
+
+/-- The registry stays within the limits: its objects, with those that wait for `delete_id`, the free IDs, the
+announced globals and their names. It is part of every registry, so it needs no assumption. -/
+theorem State.bounded (s : State lim) :
+    s.entries.size ≤ lim.nodes ∧ s.free.length ≤ lim.nodes ∧ s.offers.size ≤ lim.nodes ∧
+      (s.offers.toList.map (·.2.iface.utf8ByteSize)).sum ≤ lim.displayReply :=
+  ⟨s.tidy.objects,by have := s.tidy.ids; have := s.tidy.range; omega,s.tidy.globals,
+    s.tidy.text ▸ s.tidy.budget⟩
+
+/-- How many IDs are in use. Those that wait for `delete_id` count. -/
+def State.objects (s : State lim) : Nat := s.entries.size
+
+/-- How many IDs were given back and can be used again. -/
+def State.spare (s : State lim) : Nat := s.free.length
+
+/-- The globals that the compositor announced and did not withdraw. -/
+def State.globals (s : State lim) : List Global := s.offers.toList.map (·.2)
+
+/-- `globals` lists each offer once. -/
+theorem State.count_globals (s : State lim) : s.offers.toList.length = s.offers.size := Std.TreeMap.length_toList
+
+-- `check` with what it found.
+private def within (lim : Limits) (kind : LimitKind) (n : Nat) : Result (PLift (n ≤ lim.get kind)) :=
+  if h : n ≤ lim.get kind then .ok ⟨h⟩ else .error (.limitExceeded kind n (lim.get kind))
+
 /-- Reserve both singleton slots and send wl_display.get_registry. -/
 def start (lim : Limits) (e : Endian) : Result (State lim × ByteArray) := do
-  lim.check .nodes 2
+  let room ← within lim .nodes 2
   let bytes ← Arguments.encode lim e ⟨1,1,[.newId]⟩ [.newId 2]
   let entries : Std.TreeMap UInt32 Entry := ∅
   let entries := entries.insert 1 {iface := "wl_display",version := 1,generation := 1}
   let entries := entries.insert 2 {iface := "wl_registry",version := 1,generation := 2}
-  return ({endian := e,entries},bytes)
+  return ({endian := e,entries,tidy := .start room.down ..},bytes)
 
 /-- Includes tombstones reserved for pending delete_id acknowledgements. -/
 def State.lookup (s : State lim) (id : UInt32) := s.entries[id]?
@@ -128,21 +257,40 @@ private def choose (s : State lim) : Nat × List UInt32 × Nat :=
   | id::tail => (id.toNat,tail,s.clientNext)
   | [] => (s.clientNext,[],s.clientNext+1)
 
+private theorem Tidy.allocate {s : State lim} {c : Nat × List UInt32 × Nat} (chosen : choose s = c) (x : Entry)
+    (room : s.entries.size+1 ≤ lim.nodes) (small : ¬ (c.1 ≥ 0xff000000 || c.1.toUInt32.toNat < 3) = true)
+    (fresh : ¬ (s.lookup c.1.toUInt32).isSome = true) :
+    Tidy lim (s.entries.insert c.1.toUInt32 x) c.2.1 c.2.2 s.offers s.nameBytes := by
+  have h := s.tidy
+  simp only [Bool.or_eq_true,decide_eq_true_eq,not_or,Nat.not_le] at small
+  have same : c.1.toUInt32.toNat = c.1 := by
+    rw [Nat.toUInt32,UInt32.toNat_ofNat',Nat.mod_eq_of_lt (by omega)]
+  have more := clients_add (t := s.entries) x (by simpa [State.lookup] using fresh)
+  have one : low c.1.toUInt32 = 1 := by unfold low; rw [same,ite_eq_left small.1]
+  rw [one] at more
+  have ids := h.ids
+  have range := h.range
+  have most := clients_size s.entries
+  refine ⟨Nat.le_trans (size_fresh ..) room,?_,?_,h.globals,h.text,h.budget⟩ <;> (try rw [more]) <;>
+    (clear more same small fresh; unfold choose at chosen; split at chosen <;> subst chosen <;> rename_i free <;>
+      simp only [free,List.length_cons,List.length_nil] at ids ⊢ <;> omega)
+
 /-- Allocate one client object. The caller commits the resulting state
 along with the corresponding constructor request. -/
 def State.allocate (s : State lim) (name : String) (version : UInt32)
     (origin : Option Global := none) : Result (State lim × Handle name) := do
   checkInterface name
   if version == 0 then throw (bad "zero interface version")
-  lim.check .nodes (s.entries.size+1)
-  let (n,free,next) := choose s
-  let id := n.toUInt32
-  if n ≥ 0xff000000 || id.toNat < 3 then throw (bad "client ID range")
-  if (s.lookup id).isSome then throw (bad "occupied client ID")
-  let x : Entry := ⟨name,version,s.generation,origin,false⟩
-  return ({s with
-    entries := s.entries.insert id x,free,clientNext := next,
-    generation := s.generation+1},⟨id,s.generation⟩)
+  let room ← within lim .nodes (s.entries.size+1)
+  let c := choose s
+  let id := c.1.toUInt32
+  if small : c.1 ≥ 0xff000000 || id.toNat < 3 then throw (bad "client ID range")
+  else if taken : (s.lookup id).isSome then throw (bad "occupied client ID")
+  else
+    let x : Entry := ⟨name,version,s.generation,origin,false⟩
+    return ({s with
+      entries := s.entries.insert id x,free := c.2.1,clientNext := c.2.2,
+      generation := s.generation+1,tidy := .allocate rfl x room.down small taken},⟨id,s.generation⟩)
 
 /-- Allocation never issues a reserved, live or unacknowledged ID. -/
 theorem State.allocated {s t : State lim} {h : Handle iface} {v : UInt32} {o : Option Global}
@@ -151,30 +299,23 @@ theorem State.allocated {s t : State lim} {h : Handle iface} {v : UInt32} {o : O
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
-  cases hc : choose s with
-  | mk n p =>
-    obtain ⟨free,next⟩ := p
-    rw [hc] at ok
-    dsimp only at ok
-    split at ok <;> try contradiction
-    rename_i bounds
-    split at ok <;> try contradiction
-    rename_i fresh
-    cases ok
-    simp only [Bool.or_eq_true,decide_eq_true_eq] at bounds
-    have exactId : n.toUInt32.toNat = n := by
-      rw [Nat.toUInt32,UInt32.toNat_ofNat',Nat.mod_eq_of_lt (by omega)]
-    have nz : n.toUInt32 ≠ 0 := by
-      intro eq
-      rw [eq] at exactId
-      change 0 = n at exactId
-      subst n
-      contradiction
-    refine ⟨by change 2 ≤ n.toUInt32.toNat; omega,by change n.toUInt32.toNat < 0xff000000; omega,?_,?_,?_⟩
-    · simpa using fresh
-    · simp [resolve,lookup,nz]
-    · intro id ne
-      exact other_insert _ _ _ _ ne
+  split at ok <;> try contradiction
+  rename_i bounds
+  split at ok <;> try contradiction
+  rename_i fresh
+  cases ok
+  simp only [Bool.or_eq_true,decide_eq_true_eq] at bounds
+  have exactId : (choose s).1.toUInt32.toNat = (choose s).1 := by
+    rw [Nat.toUInt32,UInt32.toNat_ofNat',Nat.mod_eq_of_lt (by omega)]
+  have nz : (choose s).1.toUInt32 ≠ 0 := by
+    intro eq
+    rw [eq] at bounds
+    exact bounds (.inr (by decide))
+  refine ⟨by dsimp only; omega,by dsimp only; omega,?_,?_,?_⟩
+  · simpa using fresh
+  · simp [resolve,lookup,nz]
+  · intro id ne
+    exact other_insert _ _ _ _ ne
 
 /-- Child interfaces inherit the parent's negotiated version up to the
 child's own supported maximum. -/
@@ -183,28 +324,72 @@ def State.child (s : State lim) (parent : Handle iface) (name : String) (maxVers
   let some x := s.resolve parent | throw (bad "stale parent")
   s.allocate name (min x.version maxVersion)
 
+private theorem Tidy.server {s : State lim} {id : UInt32} {v : UInt32} (x : Entry)
+    (room : s.entries.size+1 ≤ lim.nodes)
+    (good : ¬ (id < 0xff000000 || id.toNat > s.serverNext || v == 0 || (s.lookup id).isSome) = true) :
+    Tidy lim (s.entries.insert id x) s.free s.clientNext s.offers s.nameBytes := by
+  have h := s.tidy
+  simp only [Bool.or_eq_true,decide_eq_true_eq,not_or] at good
+  have high : ¬ id.toNat < 0xff000000 := fun l => good.1.1.1 (UInt32.lt_iff_toNat_lt.mpr l)
+  have more := clients_add (t := s.entries) x (by simpa [State.lookup] using good.2)
+  have none_ : low id = 0 := by unfold low; rw [ite_eq_right high]
+  rw [none_] at more
+  exact ⟨Nat.le_trans (size_fresh ..) room,by rw [more]; exact h.ids,h.range,h.globals,h.text,h.budget⟩
+
 /-- Server-created objects occupy the high ID range, also densely on first use. -/
 def State.server (s : State lim) (id : UInt32) (name : String) (version : UInt32) :
     Result (State lim × Handle name) := do
   checkInterface name
-  lim.check .nodes (s.entries.size+1)
-  if id < 0xff000000 || id.toNat > s.serverNext || version == 0 || (s.lookup id).isSome then
+  let room ← within lim .nodes (s.entries.size+1)
+  if good : id < 0xff000000 || id.toNat > s.serverNext || version == 0 || (s.lookup id).isSome then
     throw (bad "invalid server ID or version")
-  let x : Entry := ⟨name,version,s.generation,none,false⟩
-  return ({s with
-    entries := s.entries.insert id x,serverNext := max s.serverNext (id.toNat+1),
-    generation := s.generation+1},⟨id,s.generation⟩)
+  else
+    let x : Entry := ⟨name,version,s.generation,none,false⟩
+    return ({s with
+      entries := s.entries.insert id x,serverNext := max s.serverNext (id.toNat+1),
+      generation := s.generation+1,tidy := .server x room.down good},⟨id,s.generation⟩)
+
+private theorem State.held {s : State lim} {h : Handle iface} {x : Entry} (found : s.resolve h = some x) :
+    s.entries[h.id]? = some x := by
+  exact (State.resolved found).1
+
+private theorem Tidy.tombstone {s : State lim} {id : UInt32} {x : Entry} (y : Entry)
+    (found : s.entries[id]? = some x) :
+    Tidy lim (s.entries.insert id y) s.free s.clientNext s.offers s.nameBytes := by
+  have h := s.tidy
+  exact ⟨by rw [size_same y found]; exact h.objects,by rw [clients_same y found]; exact h.ids,h.range,h.globals,
+    h.text,h.budget⟩
+
+private theorem Tidy.leave {s : State lim} {id : UInt32} {x : Entry} (found : s.entries[id]? = some x)
+    (high : ¬ id.toNat < 0xff000000) :
+    Tidy lim (s.entries.erase id) s.free s.clientNext s.offers s.nameBytes := by
+  have h := s.tidy
+  have less := clients_take found
+  have none_ : low id = 0 := by unfold low; rw [ite_eq_right high]
+  rw [none_,Nat.add_zero] at less
+  exact ⟨Nat.le_trans Std.TreeMap.size_erase_le h.objects,by rw [less]; exact h.ids,h.range,h.globals,h.text,
+    h.budget⟩
+
+private theorem Tidy.delete {s : State lim} {id : UInt32} {x : Entry} (found : s.lookup id = some x)
+    (client : id.toNat < 0xff000000) :
+    Tidy lim (s.entries.erase id) (id :: s.free) s.clientNext s.offers s.nameBytes := by
+  have h := s.tidy
+  have less := clients_take found
+  have one : low id = 1 := by unfold low; rw [ite_eq_left client]
+  have ids := h.ids
+  exact ⟨Nat.le_trans Std.TreeMap.size_erase_le h.objects,by rw [List.length_cons]; omega,h.range,h.globals,
+    h.text,h.budget⟩
 
 /-- A client destructor reserves the slot until acknowledgement. A
 server-allocated object needs no delete_id and leaves immediately. -/
 def State.retire (s : State lim) (h : Handle iface) : Result (State lim) :=
-  match s.resolve h with
+  match found : s.resolve h with
   | none => .error (bad "stale object")
   | some x =>
     if h.id < 3 then .error (bad "cannot retire singleton")
-    else if h.id.toNat < 0xff000000 then
-      .ok {s with entries := s.entries.insert h.id {x with retired := true}}
-    else .ok {s with entries := s.entries.erase h.id}
+    else if client : h.id.toNat < 0xff000000 then
+      .ok {s with entries := s.entries.insert h.id {x with retired := true},tidy := .tombstone _ (s.held found)}
+    else .ok {s with entries := s.entries.erase h.id,tidy := .leave (s.held found) client}
 
 /-- A retired client object stops resolving but remains in the occupied table. -/
 theorem State.retired {s t : State lim} {h : Handle iface} (client : h.id.toNat < 0xff000000)
@@ -218,11 +403,11 @@ theorem State.retired {s t : State lim} {h : Handle iface} (client : h.id.toNat 
 
 /-- Consume a display.delete_id event. Never free a live, unknown or server ID. -/
 def State.deleteId (s : State lim) (id : UInt32) : Result (State lim) :=
-  match s.lookup id with
+  match found : s.lookup id with
   | none => .error (bad "unknown delete_id")
   | some x =>
-    if 3 ≤ id.toNat ∧ id.toNat < 0xff000000 ∧ x.retired = true then
-      .ok {s with entries := s.entries.erase id,free := id :: s.free}
+    if own : 3 ≤ id.toNat ∧ id.toNat < 0xff000000 ∧ x.retired = true then
+      .ok {s with entries := s.entries.erase id,free := id :: s.free,tidy := .delete found own.2.1}
     else .error (bad "unexpected delete_id")
 
 /-- Removal needs a tombstone in the client namespace. -/
@@ -244,23 +429,48 @@ def State.global? (s : State lim) (name : UInt32) := s.offers[name]?
 def State.find? (s : State lim) (name : String) (minimum : UInt32 := 1) : Option Global :=
   (s.offers.toList.find? fun (_,g) => g.iface == name && g.version ≥ minimum).map Prod.snd
 
+private theorem Tidy.announce {s : State lim} {name : UInt32} (g : Global) {b : Bool}
+    (new : ¬ (b || (s.global? name).isSome) = true) (room : s.offers.size+1 ≤ lim.nodes)
+    (budget : s.nameBytes + g.iface.utf8ByteSize ≤ lim.displayReply) :
+    Tidy lim s.entries s.free s.clientNext (s.offers.insert name g) (s.nameBytes + g.iface.utf8ByteSize) := by
+  have h := s.tidy
+  have fresh : s.offers[name]? = none := by
+    simp only [Bool.or_eq_true,not_or] at new
+    simpa [State.global?] using new.2
+  refine ⟨h.objects,h.ids,h.range,Nat.le_trans (size_fresh ..) room,?_,budget⟩
+  rw [((pairs_insert s.offers name g).map _).sum_nat,pairs_fresh fresh,List.map_cons,List.sum_cons,← h.text]
+  exact Nat.add_comm ..
+
+private theorem Tidy.withdraw {s : State lim} {name : UInt32} {g : Global} (found : s.global? name = some g) :
+    Tidy lim s.entries s.free s.clientNext (s.offers.erase name) (s.nameBytes - g.iface.utf8ByteSize) := by
+  have h := s.tidy
+  refine ⟨h.objects,h.ids,h.range,Nat.le_trans Std.TreeMap.size_erase_le h.globals,?_,
+    Nat.le_trans (Nat.sub_le ..) h.budget⟩
+  rw [((pairs_erase s.offers name).map _).sum_nat,h.text,((pairs_split found).map _).sum_nat,List.map_cons,
+    List.sum_cons]
+  exact Nat.add_sub_cancel_left ..
+
 /-- Announcements have an aggregate text budget and a count cap. -/
 def State.announce (s : State lim) (name : UInt32) (iface : String) (version : UInt32) :
     Result (State lim × Global) := do
   checkInterface iface
-  if version == 0 || (s.global? name).isSome then throw (bad "invalid or duplicate global")
-  lim.check .nodes (s.offers.size+1)
-  let total := s.nameBytes + iface.utf8ByteSize
-  lim.check .displayReply total
-  let g := Global.mk name iface version s.generation
-  return ({s with
-    offers := s.offers.insert name g,nameBytes := total,generation := s.generation+1},g)
+  if new : version == 0 || (s.global? name).isSome then throw (bad "invalid or duplicate global")
+  else
+    let room ← within lim .nodes (s.offers.size+1)
+    let total := s.nameBytes + iface.utf8ByteSize
+    let budget ← within lim .displayReply total
+    let g := Global.mk name iface version s.generation
+    return ({s with
+      offers := s.offers.insert name g,nameBytes := total,generation := s.generation+1
+      tidy := .announce g new room.down budget.down},g)
 
 /-- Removing an offer never recycles IDs for existing bindings. -/
 def State.withdraw (s : State lim) (name : UInt32) : Result (State lim × Global) := do
-  let some g := s.global? name | throw (bad "unknown global_remove")
-  return ({s with
-    offers := s.offers.erase name,nameBytes := s.nameBytes-g.iface.utf8ByteSize},g)
+  match found : s.global? name with
+  | none => throw (bad "unknown global_remove")
+  | some g =>
+    return ({s with
+      offers := s.offers.erase name,nameBytes := s.nameBytes-g.iface.utf8ByteSize,tidy := .withdraw found},g)
 
 /-- Chosen version is the highest shared by this implementation and server. -/
 def negotiate (g : Global) (iface : String) (minimum maximum : UInt32) : Result UInt32 :=

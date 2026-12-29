@@ -69,13 +69,13 @@ byte batches from the logical receipts delivered to the host.
 
 | Owner and source | Admission and unit | Drain, suffix and failure | Coverage and remaining work |
 |---|---|---|---|
-| Wayland objects, `Backend/Wayland/Registry.State.allocate`, `server`, `announce`, `Client.State.openWindow` | N entries and N offers, D aggregate name bytes on announcement, Q windows | Retire waits for delete_id before client ID reuse, withdraw global, close window. Reject stale or excessive allocation | `wayland_registry_retirement`. Open free list, server IDs and aggregate storage |
-| Wayland reader, `Backend/Wayland/Backend.accept`, `inspect`, `Loop.State.recv` | D before concatenation, host capacity min(65536, remaining), descriptor depth ≤28 after native receive | Keep unread tail and one ancillary frame, consume descriptors in order, EOF with outstanding work can fail | Open combined fragments, held packet, native FIFO and cleanup, 7b.Display |
-| Wayland seat and repeat (#55), `Seat.keyboardEvent`, `Output.check`, `KeyRepeat.press`, `step`, `Backend.receive` in `Backend/Wayland` | Q held keys on new press, keymap ≤ min(D,262144) bytes. Q aggregate events checked after expansion. One repeat key, effective rate ≤200 Hz | Release/blur/stop, one due repeat advances from now. Hold `pointerRev` until frame then deliver `pending` groups, reject excess | Open keymap tables, simultaneous pointer/repeat work and callback amplification. Test same-clock and no-frame cases |
-| Wayland clipboard (#55), `Backend/Wayland/DataDevice.State.follow`, `copy`, `read`, `unfocus`, `release` | Registry owns handles. Offer flags, active source payload C, selection and drag offers retained across events | End old offers, replace/release sources, reject invalid references. Outstanding sends can retain old payloads | Open simultaneous source, readers, encodings and outstanding descriptor handoffs |
-| Wayland pipes (#55), `Backend/Wayland/Transfer.Incoming.step`, `Outgoing.step`, `Waiting.add`, `Sinks.add` | C before appending a read, C backing per send, ≤16 waiting readers, ≤8 sinks | Read through EOF, write from offset, idle retains transfer, refusal or timeout ends it. Pop next reader, remove ended sinks | `wayland_transfer_bounded`, `wayland_transfer_ends`, structure bounds. Open callback bytes, stalled peer and host cleanup |
-| Wayland output, `Backend/Wayland/Session.append`, `enqueue`, `flush`, `Loop.batch`, `Batch.next`, `sent` | Check D aggregate display bytes after packet creation. Frame, operations, anchors, mutations, driver work and staged input separate | Retain waiting damage and byte suffix, split at descriptor anchors and 64 KiB. Reject bad offset, wait or timeout on stall | Open complete output including command suffix and pool lifetimes, 7b.OutputBytes and 7b.PartialWrites |
-| Wayland buffers, `Backend/Wayland/Shm.Binding.create`, `Pool.refresh`, `Loop.Draft.add`, `c/lgtk_wl.c` | Double buffer 8wh ≤ 0x7fffffff, w,h ≤ S, damage area cap min(16,Q). Before scheduling allocation check at most two live pools and total ≤ poolBudget bytes | Busy until release, merge missed areas, destroy pool when allowed. Resizing may overlap old pools | `upload_bounds`, `patches_bounded`. Open correspondence to live/closing native mappings, cursor and path on failed creation, 7b.SharedMemory |
+| Wayland objects, `Backend/Wayland/Registry.State.allocate`, `server`, `announce`, `Client.State.openWindow` | N entries and N offers, D aggregate name bytes on announcement, Q windows | Retire waits for delete_id before client ID reuse, withdraw global, close window. Reject stale or excessive allocation | `wayland_registry_retirement`, `wayland_objects_bounded` for objects, free IDs, globals and their names |
+| Wayland reader, `Backend/Wayland/Backend.accept`, `inspect`, `Loop.State.recv` | D before concatenation, host capacity min(65536, remaining), descriptor depth ≤28 after native receive | Keep unread tail and one ancillary frame, consume descriptors in order, EOF with outstanding work can fail | `wayland_input_bounded`, `wayland_descriptors_bounded`. Open: the buffers of the C code and of the socket |
+| Wayland seat and repeat (#55), `Seat.keyboardEvent`, `Output.check`, `KeyRepeat.press`, `step`, `Backend.receive` in `Backend/Wayland` | Q held keys on new press, keymap ≤ min(D,262144) bytes. Q aggregate events checked after expansion. One repeat key, effective rate ≤200 Hz | Release/blur/stop, one due repeat advances from now. Hold `pointerRev` until frame then deliver `pending` groups, reject excess | `wayland_input_bounded` for the events. Open keymap tables and callback amplification. Test same-clock and no-frame cases |
+| Wayland clipboard (#55), `Backend/Wayland/DataDevice.State.follow`, `copy`, `read`, `unfocus`, `release` | Registry owns handles. Offer flags, active source payload C, selection and drag offers retained across events | End old offers, replace/release sources, reject invalid references. Outstanding sends can retain old payloads | `wayland_offers_bounded`: three offers. One source with one payload. Older payloads are held by the writes, see the next row |
+| Wayland pipes (#55), `Backend/Wayland/Transfer.Incoming.step`, `Outgoing.step`, `Waiting.add`, `Sinks.add` | C before appending a read, C backing per send, ≤16 waiting readers, ≤8 sinks | Read through EOF, write from offset, idle retains transfer, refusal or timeout ends it. Pop next reader, remove ended sinks | `wayland_transfer_bounded`, `wayland_transfer_ends`, structure bounds, `wayland_descriptors_bounded`, `wayland_descriptor_once` for the cleanup. Open callback bytes |
+| Wayland output, `Backend/Wayland/Session.append`, `enqueue`, `flush`, `Loop.batch`, `Batch.next`, `sent` | Check D aggregate display bytes after packet creation. Frame, operations, anchors, mutations, driver work and staged input separate | Retain waiting damage and byte suffix, split at descriptor anchors and 64 KiB. Reject bad offset, wait or timeout on stall | `wayland_changes_bounded`, `wayland_output_bounded`, `wayland_write_stall` |
+| Wayland buffers, `Backend/Wayland/Shm.Binding.create`, `Pool.refresh`, `Loop.Draft.add`, `c/lgtk_wl.c` | Double buffer 8wh ≤ 0x7fffffff, w,h ≤ S, damage area cap min(16,Q). Before scheduling allocation check at most two live pools and total ≤ poolBudget bytes | Busy until release, merge missed areas, destroy pool when allowed. Resizing may overlap old pools | `upload_bounds`, `patches_bounded`, `wayland_memory_bounded`, `wayland_buffer_unreleased`. Open: no proof connects the model of the mappings with the C code |
 | D-Bus, `Backend/DBus/{Auth,Client,Session,Pump,Export}` | Pending ≤ Q and <65536. Auth chunks, replies and writes checked against D, pump commands/messages against Q, export methods against N | Keep incomplete input, staged sends, rules, controls and serial table until dispatch/reply or disconnect. Reject failed checks | `dbus_client_replies`, pending invariant. Open aggregate, retained arguments, rule/path strings and failure answer batches |
 | Portal and accessibility, `Backend/Portal/{Dispatch,Appearance,FileChooser,Notify}`, `Backend/AtSpi/Accessible` | Early appearance signals checked against Q and D, dialog paths C, notification strings P/D, derived object/child/path tables built from tree | Replace snapshot, consume signals and answers, clear on teardown. Refusal may retain current snapshot | Open path expansion, object maps and all pending service bytes, 7b.Effects |
 | Win32 and AppKit, `Backend/{Win,Mac}/{Backend,Loop}` | Check Q events on decoded batches. Commands, pending events, launch, work, replies, pasted text and pixel copies retained separately | Consume one input then pump tail, close clears pending events. Reject malformed batch | Open host queue and cross-thread aggregate including IME, menu and accessibility, 7b.Display |
@@ -310,7 +310,47 @@ presses 188 commands waited and 200 activations were live, and after 50 presses 
 Effects do the same: with one effect with a late answer for each press and `eventQueue` 2, Win32 and AppKit
 asked the host for 2 of 100, and 98 commands waited.
 
-## Rows without a bound or without a statement (state after 7b.lists)
+## What waits for the Wayland compositor (7b.wl)
+
+Q is `eventQueue`, D is `displayReply`, N is `nodes`, S is `side`, C is `clipboard`. Nothing was limited anew: the
+checks existed, and `Spec/Stability/WaylandDisplayBounds.lean` says for every run of the loop that they are
+enough. The compositor, the system and other programs may answer anything.
+
+| Quantity | Unit | Bound at every moment | Place of the check | At the limit |
+|---|---|---|---|---|
+| Work on shared memory, `Loop.State.unfinished` | pieces | 3 + max(1, min(16, Q)) · S, and one pipe | none needed, it follows from one image in a turn | |
+| Pixels in that work | bytes | 4S² | `Shm.Binding.create` | `limitExceeded side` |
+| Output, `Loop.State.pending` | bytes | D, and there is exactly one | `Session.append`, before the state is kept | `limitExceeded displayReply`, the turn is not kept |
+| Time without a byte sent | time | 10 s after the last byte | `Loop.State.plan` | `protocol "startup, write or descriptor timeout"` |
+| Bytes read, staged and in the decoder | bytes | D each. What arrived and the next read are at most D together | `Loop.State.capacity`, `Backend.accept` | reading asks for less, more is `protocol "receive exceeded capacity"` |
+| Descriptors that came and wait | descriptors | 28 | `Loop.State.recv` | `protocol "invalid descriptor depth"` |
+| Events for the runtime | events | Q in a growing group of the pointer, Q + max(1, Q) behind it | `Session.install`, `Backend.receive` | `limitExceeded eventQueue` |
+| Pools and their mappings | pools, bytes | 2, `poolBudget` together | `Loop.Draft.add`, before the native call | `protocol "pool budget exceeded"` |
+| Images that wait for a buffer | images | 1, both sides at most S | `Session.enqueue` | a newer image takes its place |
+| Open descriptors beside the socket | descriptors | 40 = 28 + 2 pools + 2 ends of a pipe + 8 readers | see above, `Transfers.full` | a ninth reader is one refusal |
+| Offers and source of the clipboard | objects | 3 and 1 | structure of `DataDevice.State` | `wayland_offers_bounded` |
+| Contents of transfers | bytes | C for the read, C for each of 8 writes, C for the source | `Transfer.Incoming.step`, `Session.copy` | `wayland_transfer_bounded` |
+| Objects, IDs that can be used again, globals | entries | N each | `Registry.State.allocate`, `server`, `announce` | `limitExceeded nodes` |
+| Names of globals | bytes | D | `Registry.State.announce` | `limitExceeded displayReply` |
+
+**A compositor that stops reading.** One output waits, and the run ends 10 s after the last byte. An answer without a
+byte does not move that time.
+
+**A compositor that reads slowly.** One that takes a byte before each deadline is not stopped. It costs time and
+no more memory than the one output. The loop goes on reading meanwhile.
+
+**A compositor that never releases a buffer.** Two images go out. Then one waits, and each newer one takes its place
+(`wayland_buffer_unreleased`). After a change of the size there is a second pool, and no third one before the first
+is free. Such a window shows an old picture for as long as the compositor likes. That is not an error.
+
+**Measured** (`Tests/Wayland/DisplayBounds.lean`, 32 by 32 pixels, a new picture each second for a minute): 60
+images with a compositor that releases, 2 with one that does not, and in both runs one pool of 8192 bytes,
+at most 2 pieces of work and 204 bytes of output.
+
+**What is not bounded.** The buffers of the socket and of the compositor, and what the C code allocates inside one
+call. `Loop.Desk` is a model of the C code, and no proof connects the two.
+
+## Rows without a bound or without a statement (state after 7b.wl)
 
 "Total" says whether 7b.total can close the row as it is planned, as a sum over parts that have bounds. This column is
 a judgement from reading the code, not a proof. The statements called `display_…`, `frame_…`, `partial_…` and
@@ -331,7 +371,7 @@ a judgement from reading the code, not a proof. The statements called `display_�
 | X11: contents of a transfer | `clipboard` bytes for each payload, no statement for all copies | Yes, a fixed number of copies |
 | X11: the older `Backend/X11/Backend` for one window | Not covered by any statement of this section | **No.** Retire it or exclude it. The driver does not use it |
 | Bus service | Queue stated. More than `eventQueue` answers at the end are one error | Yes |
-| Wayland: registry, reader, seat, clipboard, output, buffers | Limits in the code. Statements only for the registry, transfers and patches | **No.** Wayland has no `DisplayBounds` yet, one row like that of X11 |
+| Wayland: registry, reader, seat, clipboard, output, buffers | Counts and bytes are stated in `WaylandDisplayBounds`. The tables of a keymap and of the seat have local limits only | Yes. The tables of the seat follow from one keymap file of at most 262144 bytes, but that sum is not stated |
 | D-Bus, portal, accessibility | Limits for each message and queue, no sum | Partly. The object and path tables follow the tree, so `nodes` |
 | Win32, AppKit | Commands, activations and messages are stated. The queue of the host and what the system keeps are not | **No** for native memory. Inspection only |
 | Startup, files, sockets, mappings | Limits for each call | **No** for buffers of the system |

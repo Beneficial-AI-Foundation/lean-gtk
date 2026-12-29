@@ -816,6 +816,8 @@ structure Desk where
   /-- Received and not used yet, oldest first. -/
   queue : List Nat := []
   pools : List UInt64 := []
+  /-- The memory that is mapped for them, each with its size in bytes. -/
+  mapped : List (UInt64 × Nat) := []
   /-- The pipe, and whether its write end is still here. -/
   pipe : Option (UInt64 × Bool) := none
   /-- The sinks, each with the number of its descriptor. -/
@@ -844,7 +846,7 @@ def held (d : Desk) : List Fd :=
 
 /-- What closing the endpoint does. -/
 def finish (d : Desk) : Desk :=
-  {d with queue := [],pools := [],pipe := none,sinks := [],closed := d.closed ++ d.held}
+  {d with queue := [],pools := [],mapped := [],pipe := none,sinks := [],closed := d.closed ++ d.held}
 
 /-- The native code accepts this work on a pool or a new pipe. -/
 def Accepts (d : Desk) : Mutation → Prop
@@ -858,8 +860,16 @@ def Has (d : Desk) : Place → Prop
   | .pipe key => ∃ writer, d.pipe = some (key,writer)
   | .sink key => key ∈ d.sinks.map (·.1)
 
+/-- What a piece of work does to the mapped memory. -/
+def remap (m : List (UInt64 × Nat)) : Mutation → List (UInt64 × Nat)
+  | .alloc key size => (key,size.toNat) :: m
+  | .dispose key => m.eraseP (·.1 == key)
+  | _ => m
+
 /-- Do it. -/
-def mutate (d : Desk) : Mutation → Desk
+def mutate (d : Desk) (op : Mutation) : Desk :=
+  let d := {d with mapped := remap d.mapped op}
+  match op with
   | .alloc key _ => {d with pools := key :: d.pools,lastPool := key.toNat,made := d.made ++ [.pool key]}
   | .write .. => d
   | .dispose key => {d with pools := d.pools.erase key,closed := d.closed ++ [.pool key]}
@@ -4814,5 +4824,746 @@ theorem start_reading (ok : start p cfg mode = .ok s) : s.Prompt ∧ s.reading =
   repeat' split at ok <;> try contradiction
   cases ok
   exact ⟨nofun,rfl⟩
+
+/-! ## How much the loop keeps (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- The pixels that a piece of native work carries, in bytes. -/
+def Mutation.pixels : Mutation → Nat
+  | .write _ _ pixels => pixels.size
+  | _ => 0
+
+/-- The native work of this turn that has not been done. -/
+def State.unfinished (s : State σ μ ε ρ τ δ lim) : List Mutation := s.mutations
+
+/-- When the run fails if the compositor has not taken a byte until then. -/
+def State.sendBy (s : State σ μ ε ρ τ δ lim) : Option Instant := s.writeUntil
+
+/-- What the limits allow the loop to keep, whatever the compositor does. -/
+structure State.Modest (s : State σ μ ε ρ τ δ lim) : Prop where
+  program : s.program.Modest
+  /-- The bytes for the compositor, those that were sent included. -/
+  batch : s.pending.data.size ≤ lim.displayReply
+  arrived : s.arrived.size ≤ lim.displayReply
+  reading : ∀ bytes, s.reading = some bytes → bytes.size ≤ lim.displayReply
+  /-- The loop asks for no more bytes than the decoder can take. -/
+  window : s.current.2.readLimit + s.program.unread.1.size ≤ lim.displayReply
+  queued : s.queued ≤ 28
+  count : s.unfinished.length ≤ Session.mostChanges lim + 1
+  pixels : (s.unfinished.map (·.pixels)).sum ≤ 4*(lim.side*lim.side)
+  deadline : s.linked = true → s.pending.next.isSome = true → s.sendBy.isSome = true
+
+-- At most two mappings, together within the budget.
+private def Small (budget : Nat) (m : List (UInt64 × Nat)) : Prop :=
+  m.length ≤ 2 ∧ (m.map (·.2)).sum ≤ budget
+
+-- This work leads from the mappings `m` to `live`, and stays within the budget on the way.
+private def Fills (budget : Nat) (live : List (UInt64 × Nat)) : List Mutation → List (UInt64 × Nat) → Prop
+  | [],m => m = live ∧ Small budget m
+  | op :: ops,m => Small budget m ∧ Fills budget live ops (Desk.remap m op)
+
+private theorem Fills.push {budget : Nat} {live : List (UInt64 × Nat)} {op : Mutation}
+    (small : Small budget (Desk.remap live op)) : ∀ {ops : List Mutation} {m : List (UInt64 × Nat)},
+      Fills budget live ops m → Fills budget (Desk.remap live op) (ops ++ [op]) m
+  | [],_,h => by obtain ⟨rfl,s⟩ := h; exact ⟨s,rfl,small⟩
+  | _ :: _,_,h => ⟨h.1,Fills.push small h.2⟩
+
+private theorem Fills.small {budget : Nat} {live : List (UInt64 × Nat)} :
+    ∀ {ops : List Mutation} {m : List (UInt64 × Nat)}, Fills budget live ops m → Small budget m
+  | [],_,h => h.2
+  | _ :: _,_,h => h.1
+
+private theorem sum_from (l : List (UInt64 × Nat)) (n : Nat) :
+    l.foldl (fun n p => n+p.2) n = n + (l.map (·.2)).sum := by
+  induction l generalizing n with
+  | nil => rfl
+  | cons x l ih => rw [List.foldl_cons,ih,List.map_cons,List.sum_cons,Nat.add_assoc]
+
+private theorem Small.erase {budget : Nat} {m : List (UInt64 × Nat)} (h : Small budget m) (key : UInt64) :
+    Small budget (m.eraseP (·.1 == key)) := by
+  refine ⟨Nat.le_trans (List.length_eraseP_le ..) h.1,Nat.le_trans ?_ h.2⟩
+  have less (l : List (UInt64 × Nat)) : ((l.eraseP (·.1 == key)).map (·.2)).sum ≤ (l.map (·.2)).sum := by
+    induction l with
+    | nil => exact Nat.le_refl _
+    | cons x l ih =>
+      rw [List.eraseP_cons]
+      split
+      · rw [List.map_cons,List.sum_cons]; exact Nat.le_add_left ..
+      · rw [List.map_cons,List.map_cons,List.sum_cons,List.sum_cons]; exact Nat.add_le_add_left ih _
+  exact less m
+
+private theorem Draft.add_fills {budget : Nat} {a b : Draft lim} {op : Operation} {m : List (UInt64 × Nat)}
+    (ok : a.add budget op = .ok b) (small : Small budget a.pools.live)
+    (h : Fills budget a.pools.live a.actions.toList m) :
+    Small budget b.pools.live ∧ Fills budget b.pools.live b.actions.toList m := by
+  cases op with
+  | allocate handle size offset =>
+    simp only [Draft.add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> try contradiction
+    rename_i key named
+    split at ok <;> try contradiction
+    rename_i new
+    split at ok <;> cases ok
+    rename_i fits
+    simp only [Bool.or_eq_true,decide_eq_true_eq,not_or,Nat.not_le] at new
+    simp only [Bool.or_eq_true,decide_eq_true_eq,not_or,Nat.not_lt,sum_from] at fits
+    have exact_ : size.toUInt32.toNat = size := by
+      rw [Nat.toUInt32,UInt32.toNat_ofNat',Nat.mod_eq_of_lt (by omega)]
+    have next : Desk.remap a.pools.live (.alloc key size.toUInt32) = (key,size) :: a.pools.live := by
+      simp only [Desk.remap,exact_]
+    have more : Small budget ((key,size) :: a.pools.live) :=
+      ⟨by rw [List.length_cons]; omega,by rw [List.map_cons,List.sum_cons]; exact fits.2⟩
+    refine ⟨more,?_⟩
+    rw [Array.toList_push]
+    have := Fills.push (op := .alloc key size.toUInt32) (by rw [next]; exact more) h
+    rwa [next] at this
+  | write handle offset pixels =>
+    simp only [Draft.add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok <;> cases ok
+    refine ⟨small,?_⟩
+    rw [Array.toList_push]
+    exact Fills.push (op := .write ..) small h
+  | dispose handle =>
+    simp only [Draft.add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> try contradiction
+    rename_i key named
+    split at ok <;> cases ok
+    refine ⟨small.erase key,?_⟩
+    rw [Array.toList_push]
+    exact Fills.push (op := .dispose key) (small.erase key) h
+  | receive offset =>
+    simp only [Draft.add,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    have idle : a.transfers.reading = .idle := by
+      cases reading : a.transfers.reading with
+      | idle => rfl
+      | asked | flowing | ended => simp [reading] at ok
+    have room : a.transfers.lastPipe ≠ 0xffffffffffffffff := fun e => by simp [e] at ok
+    simp only [idle,beq_eq_false_iff_ne.mpr room,Bool.not_true,Bool.or_false,Bool.false_eq_true,
+      ite_false,Except.ok.injEq] at ok
+    subst ok
+    refine ⟨small,?_⟩
+    rw [Array.toList_push]
+    exact Fills.push (op := .pipe _) small h
+
+private theorem prepare_fills {pools : Pools} {x : Transfers lim} {budget : Nat} {ops : Array Operation}
+    {display : ByteArray} {b : Draft lim} {bytes : Batch}
+    (ok : prepare pools x budget ops display = .ok (b,bytes)) (small : Small budget pools.live) :
+    Fills budget b.pools.live b.actions.toList pools.live := by
+  have all : ∀ (ops : List Operation) {a b : Draft lim}, ops.foldlM (Draft.add budget) a = .ok b →
+      Small budget a.pools.live → Fills budget a.pools.live a.actions.toList pools.live →
+      Fills budget b.pools.live b.actions.toList pools.live := by
+    intro ops
+    induction ops with
+    | nil => intro a b ok _ h; cases ok; exact h
+    | cons op ops ih =>
+      intro a b ok small h
+      rw [List.foldlM_cons] at ok
+      simp only [bind,Except.bind] at ok
+      split at ok <;> try contradiction
+      rename_i one
+      have next := Draft.add_fills one small h
+      exact ih ok next.1 next.2
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i made
+  split at ok <;> cases ok
+  exact all _ made small ⟨rfl,small⟩
+
+private theorem upto_one (c : Prop) [Decidable c] : (if c then 1 else 0) ≤ 1 := by split <;> decide
+
+-- One turn asks for one pipe at most, and nothing is added to what the session asked for.
+private theorem Assembly.weight {base next : Transfers lim} {ops work marks}
+    (made : Assembly base ops work marks next) :
+    work.length ≤ (ops.filter fun op => (Session.receiveOffset op).isNone).length +
+        (if base.reading matches .idle then 1 else 0) ∧
+      (work.map (·.pixels)).sum =
+        ((ops.filter fun op => (Session.receiveOffset op).isNone).map (·.pixels)).sum := by
+  induction made with
+  | nil => exact ⟨Nat.zero_le _,rfl⟩
+  | allocate _ _ _ _ _ _ _ ih | dispose _ _ _ _ _ ih =>
+    rw [List.filter_cons_of_pos (by rfl)]
+    refine ⟨by rw [List.length_cons,List.length_cons]; have := ih.1; omega,?_⟩
+    exact congrArg (0 + ·) ih.2
+  | write _ _ _ _ _ _ _ ih =>
+    rw [List.filter_cons_of_pos (by rfl)]
+    refine ⟨by rw [List.length_cons,List.length_cons]; have := ih.1; omega,?_⟩
+    exact congrArg (_ + ·) ih.2
+  | receive _ idle _ _ ih =>
+    rw [List.filter_cons_of_neg (by simp [Session.receiveOffset])]
+    refine ⟨?_,?_⟩
+    · rw [List.length_cons,idle]
+      exact Nat.succ_le_succ ih.1
+    · exact (Nat.zero_add _).trans ih.2
+
+-- The endpoint has the mappings that the loop thinks it has.
+private structure Full (budget : Nat) (s : State σ μ ε ρ τ δ lim) (d : Desk) : Prop extends s.Modest where
+  cap : s.cfg.poolBudget = budget
+  maps : Fills s.cfg.poolBudget s.pools.live s.mutations d.mapped
+  keys : d.pools = d.mapped.map (·.1)
+
+variable {budget : Nat}
+
+-- The parts of a state that only a turn of the backend changes.
+private def State.core (s : State σ μ ε ρ τ δ lim) :=
+  (s.cfg,s.endpoint,s.backend,s.out,s.pools,s.mutations,s.batch,s.writeUntil)
+
+private def Stays (d e : Desk) : Prop := e.pools = d.pools ∧ e.mapped = d.mapped
+
+private theorem Full.still {d e : Desk} (h : Full budget s d) (stays : Stays d e) (core : t.core = s.core)
+    (arrived : t.received.size ≤ lim.displayReply := by exact h.arrived)
+    (reading : ∀ bytes, t.reading = some bytes → bytes.size ≤ lim.displayReply := by exact h.reading)
+    (queued : t.depth ≤ 28 := by exact h.queued) : Full budget t e := by
+  simp only [State.core,Prod.mk.injEq] at core
+  obtain ⟨a,b,c,o,p,m,k,w⟩ := core
+  refine ⟨⟨?_,?_,arrived,reading,?_,queued,?_,?_,?_⟩,a ▸ h.cap,?_,?_⟩
+  · unfold State.program; rw [c]; exact h.program
+  · unfold State.pending; rw [k]; exact h.batch
+  · unfold State.program State.current; rw [c,o]; exact h.window
+  · unfold State.unfinished; rw [m]; exact h.count
+  · unfold State.unfinished; rw [m]; exact h.pixels
+  · unfold State.linked State.pending State.sendBy; rw [b,k,w]; exact h.deadline
+  · rw [a,p,m,stays.2]; exact h.maps
+  · rw [stays.1,stays.2]; exact h.keys
+
+private theorem install_full {u : State σ μ ε ρ τ δ lim} {r : Backend.State σ μ ε ρ lim × Output μ ε} {d : Desk}
+    (h : Full budget u d) (calm : u.mutations = []) (program : r.1.Modest) (display : r.2.display = r.1.session.display)
+    (window : r.2.readLimit + r.1.unread.1.size ≤ lim.displayReply) (ok : u.install r = .ok t) : Full budget t d := by
+  have exact_ := State.install_exact ok
+  obtain ⟨bytes,_,_,made⟩ := exact_.prepared
+  have staged := (install_staged ok).1
+  have pair : (t.backend,t.out) = r := exact_.current
+  have back : t.backend = r.1 := congrArg Prod.fst pair
+  have out : t.out = r.2 := congrArg Prod.snd pair
+  have weight := made.weight
+  rw [back] at weight
+  have live : d.mapped = u.pools.live ∧ Small u.cfg.poolBudget d.mapped := by
+    have := h.maps; rw [calm] at this; exact this
+  refine ⟨⟨by unfold State.program; rw [back]; exact program,?_,?_,?_,?_,?_,?_,?_,?_⟩,?_,?_,h.keys⟩
+  · show t.batch.bytes.size ≤ _
+    rw [bytes,out,display]; exact program.session.display
+  · unfold State.arrived; rw [exact_.received]; exact h.arrived
+  · unfold State.reading; rw [staged]; exact h.reading
+  · unfold State.program State.current; rw [back,out]; exact window
+  · rw [exact_.depth]; exact h.queued
+  · refine Nat.le_trans weight.1 ?_
+    exact Nat.add_le_add program.session.count (upto_one _)
+  · show (t.mutations.map _).sum ≤ _
+    rw [weight.2]; exact program.session.bytes
+  · intro _ some_
+    unfold State.sendBy
+    rw [exact_.sending]
+    exact (congrArg Option.isSome (ite_eq_left (show t.batch.next.isSome = true from some_))).trans rfl
+  · refine Eq.trans ?_ h.cap
+    simp only [State.install,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    cases ok; rfl
+  · simp only [State.install,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i prepared
+    cases ok
+    rw [live.1]
+    exact prepare_fills prepared (live.1 ▸ live.2)
+
+private theorem callback_full {u : State σ μ ε ρ τ δ lim} {d : Desk} {op : Call μ ρ} (h : Full budget u d)
+    (calm : u.mutations = []) (actual : Callback u op (.ok t)) : Full budget t d := by
+  obtain ⟨call,⟨w,staged,ok,_⟩,_⟩ := actual.success
+  have here : Full budget w d ∧ w.mutations = [] := by
+    cases op with
+    | keymap =>
+      simp only [State.Staged] at staged; subst w
+      exact ⟨h.still ⟨rfl,rfl⟩ rfl h.arrived h.reading (Nat.le_trans (Nat.sub_le ..) h.queued),calm⟩
+    | denied =>
+      simp only [State.Staged] at staged; obtain ⟨_,_,rfl⟩ := staged
+      exact ⟨h.still ⟨rfl,rfl⟩ rfl,calm⟩
+    | step | served | pasted | repeated =>
+      simp only [State.Staged] at staged; subst w
+      exact ⟨h.still ⟨rfl,rfl⟩ rfl,calm⟩
+  have shown : t.backend.Modest ∧ t.out.display = t.backend.session.display ∧
+      t.out.readLimit + t.backend.unread.1.size ≤ lim.displayReply := by
+    have all := Backend.History.invoke_modest (t := t.backend) (out := t.out) h.program
+    cases op with
+    | step input => exact all.1 input call
+    | keymap bytes => exact all.2.1 bytes call
+    | served => exact all.2.2.1 call
+    | pasted result => exact all.2.2.2.1 result call
+    | repeated now => exact all.2.2.2.2.1 now call
+    | denied source => exact all.2.2.2.2.2 source call
+  exact install_full here.1 here.2 shown.1 shown.2.1 shown.2.2 ok
+
+-- What one turn does when no work on descriptors is left.
+private def Passes (s t : State σ μ ε ρ τ δ lim) : Prop :=
+  s.mutations = [] → ∀ (budget : Nat) d e, Stays d e → Full budget s d → Full budget t e
+
+private def Passing (s : State σ μ ε ρ τ δ lim) (a : Planned σ μ ε ρ τ δ lim) : Prop :=
+  ∀ (d : Desk) t e, d.Gives a (.ok t) e → Passes s t ∧ Stays d e
+
+private theorem Full.onto {d e : Desk} (h : Full budget s d) (stays : Stays d e) : Full budget s e := h.still stays rfl
+
+-- A callback from a state that differs from `s` in nothing that counts here.
+private theorem call_passes {u : State σ μ ε ρ τ δ lim} {op : Call μ ρ} (actual : Callback u op (.ok t))
+    (core : u.core = s.core := by rfl) (received : u.received = s.received := by rfl)
+    (depth : u.depth = s.depth := by rfl) (staged : u.staged = s.staged ∨ u.staged = none := by exact .inl rfl) :
+    Passes s t := by
+  intro calm budget d e stays h
+  refine callback_full (h.still stays core (by rw [received]; exact h.arrived) ?_ (by rw [depth]; exact h.queued))
+    ?_ actual
+  · intro bytes has
+    unfold State.reading at has
+    rcases staged with e | e <;> rw [e] at has
+    · exact h.reading bytes has
+    · cases has
+  · simp only [State.core,Prod.mk.injEq] at core
+    rw [core.2.2.2.2.2.1]; exact calm
+
+private theorem step_passes {u : State σ μ ε ρ τ δ lim} {i : HostInput μ ρ} (ok : u.step i = .ok t)
+    (core : u.core = s.core := by rfl) (received : u.received = s.received := by rfl)
+    (depth : u.depth = s.depth := by rfl) (staged : u.staged = s.staged ∨ u.staged = none := by exact .inl rfl) :
+    Passes s t := by
+  have actual := Callback.step (s := u) i
+  rw [ok] at actual
+  exact call_passes actual core received depth staged
+
+private theorem ready_passes {r : Result (State σ μ ε ρ τ δ lim)}
+    (all : ∀ t, r = .ok t → Passes s t) : Passing s (.advance r) := by
+  intro d t e answer
+  generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+  cases answer
+  exact ⟨all t made.symm,rfl,rfl⟩
+
+private theorem still_passes (core : t.core = s.core) (received : t.received = s.received := by rfl)
+    (depth : t.depth ≤ s.depth := by exact Nat.le_refl _) (staged : t.staged = s.staged := by rfl) :
+    Passes s t := fun _ _ _ _ stays h =>
+  h.still stays core (by rw [received]; exact h.arrived) (by unfold State.reading; rw [staged]; exact h.reading)
+    (Nat.le_trans depth h.queued)
+
+private theorem eof_passes {u : State σ μ ε ρ τ δ lim} (ok : u.eof = .ok t)
+    (core : u.core = s.core) (received : u.received = s.received) (staged : u.staged = s.staged) :
+    Passes s t := by
+  simp only [State.eof,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i empty
+  simp only [Bool.or_eq_true,not_or,bne_iff_ne,ne_eq,Decidable.not_not] at empty
+  have zero : u.depth = 0 := empty.1.2
+  -- The queue of descriptors is empty then.
+  intro calm budget d e stays h
+  have actual := Callback.step (s := {u with stats.disconnected := true,startup := none})
+    (.native (.window .disconnected) : HostInput μ ρ)
+  rw [show State.step _ _ = _ from ok] at actual
+  refine callback_full (h.still stays (by exact core) (by rw [show State.received _ = _ from received]; exact h.arrived)
+    (by unfold State.reading; rw [show State.staged _ = _ from staged]; exact h.reading)
+    (by rw [show State.depth _ = 0 from zero]; exact Nat.zero_le _)) ?_ actual
+  simp only [State.core,Prod.mk.injEq] at core
+  exact core.2.2.2.2.2.1.trans calm
+
+private theorem clock_passes (ok : s.clock = .ok t) : Passes s t := by
+  have run {u : State σ μ ε ρ τ δ lim} (ok : u.step (.clock s.now) = .ok t) (core : u.core = s.core)
+      (depth : u.depth = s.depth) (less : u.received.size ≤ s.received.size)
+      (bytes : ∀ b, u.reading = some b → s.reading = some b ∨ b.size ≤ s.received.size) : Passes s t := by
+    intro calm budget d e stays h
+    have actual := Callback.step (s := u) (.clock s.now : HostInput μ ρ)
+    rw [ok] at actual
+    refine callback_full (h.still stays core (Nat.le_trans less h.arrived) (fun b has => ?_)
+      (by rw [depth]; exact h.queued)) ?_ actual
+    · exact (bytes b has).elim (h.reading b) fun x => Nat.le_trans x h.arrived
+    · simp only [State.core,Prod.mk.injEq] at core
+      rw [core.2.2.2.2.2.1]; exact calm
+  have cut (a b : Nat) : (s.received.extract a b).size ≤ s.received.size := by
+    rw [ByteArray.size_extract]; omega
+  simp only [State.clock,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  · split at ok
+    · rename_i reply _ _
+      refine run ok rfl rfl (Nat.le_refl _) fun b has => ?_
+      cases reply with
+      | task => cases has
+      | effect _ _ answer => cases answer <;> cases has
+    · split at ok
+      · split at ok
+        · cases ok
+        · refine run ok rfl rfl (cut ..) fun b has => ?_
+          cases has; exact .inr (cut ..)
+      · exact run ok rfl rfl (Nat.le_refl _) fun b has => .inl has
+  · split at ok
+    · split at ok
+      · cases ok
+      · refine run ok rfl rfl (cut ..) fun b has => ?_
+        cases has; exact .inr (cut ..)
+    · exact run ok rfl rfl (Nat.le_refl _) fun b has => .inl has
+
+private theorem poll_passes {endpoint : δ} {writing : Bool} {ms : UInt32} {wake job beat : Option Instant} :
+    Passing s (.poll endpoint writing ms (s.polled wake job beat)) := by
+  intro d t e answer
+  generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r at answer
+  cases answer
+  refine ⟨?_,rfl,rfl⟩
+  simp only [State.polled,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+  repeat' split at made
+  all_goals first
+    | contradiction
+    | exact eof_passes made.symm rfl rfl rfl
+    | (cases made; exact still_passes rfl)
+
+private theorem capacity_room (h : s.Modest) : s.received.size + s.capacity ≤ lim.displayReply := by
+  have a : s.received.size ≤ _ := h.arrived
+  have b : s.out.readLimit + _ ≤ _ := h.window
+  unfold State.capacity
+  dsimp only
+  split <;> omega
+
+private theorem recv_passes {endpoint : δ} {cap : UInt32} : Passing s (.recv endpoint cap s.recv) := by
+  intro d t e answer
+  generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r at answer
+  cases answer
+  all_goals
+    refine ⟨?_,rfl,rfl⟩
+    simp only [State.recv,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+  · cases made; exact still_passes rfl
+  · split at made <;> try contradiction
+    rename_i sane
+    split at made
+    · exact eof_passes made.symm rfl rfl rfl
+    split at made <;> cases made
+    rename_i fits
+    simp only [Bool.or_eq_true,decide_eq_true_eq,not_or,UInt32.not_lt] at sane
+    intro _ _ _ _ stays h
+    refine h.still stays rfl ?_ h.reading (UInt32.le_iff_toNat_le.mp sane.1)
+    show (s.received ++ _).size ≤ _
+    rw [ByteArray.size_append]
+    exact Nat.le_trans (Nat.add_le_add_left (Nat.not_lt.mp fits) _) (capacity_room h.toModest)
+
+private theorem hand_stays (d : Desk) (key : UInt64) : Stays d (d.hand key) := by
+  unfold Desk.hand
+  repeat' split
+  all_goals exact ⟨rfl,rfl⟩
+
+private theorem send_passes {endpoint : δ} {seg : Segment} (some_ : s.batch.next.isSome = true) :
+    Passing s (.send endpoint seg s.sent) := by
+  intro d t e answer
+  generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r at answer
+  cases answer
+  rename_i n now
+  refine ⟨?_,by split <;> first | exact ⟨rfl,rfl⟩ | exact hand_stays ..⟩
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at made
+  split at made <;> cases made
+  rename_i b sent
+  intro calm budget d e stays h
+  have g := h.onto stays
+  have bytes : b.bytes = s.batch.bytes := by
+    simp only [Batch.sent,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at sent
+    repeat' split at sent
+    all_goals first | contradiction | (cases sent; rfl)
+  refine ⟨⟨g.program,by show b.bytes.size ≤ _; rw [bytes]; exact g.batch,g.arrived,g.reading,g.window,
+    g.queued,g.count,g.pixels,fun live more => ?_⟩,g.cap,g.maps,g.keys⟩
+  have more : b.next.isSome = true := more
+  show (if b.next.isNone then none else if n == 0 then s.writeUntil else some _).isSome = true
+  have : b.next.isNone = false := by cases x : b.next <;> simp_all
+  rw [this]
+  simp only [Bool.false_eq_true,ite_false]
+  split
+  · exact g.deadline live some_
+  · rfl
+
+private theorem deny_passes {c : Backend.SelectionClaim} (some_ : s.batch.next.isSome = true)
+    (ok : s.deny c = .ok t) : Passes s t := by
+  simp only [State.deny,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  rename_i b cut
+  intro calm budget d e stays h
+  have g := h.onto stays
+  obtain ⟨_,_,_,_,_,bytes,_⟩ := Batch.cut_exact cut
+  have less : b.bytes.size ≤ s.batch.bytes.size := by
+    show b.data.size ≤ _
+    rw [bytes]
+    simp only [DataDevice.without,ByteArray.size_append,ByteArray.size_extract,Batch.data]
+    omega
+  refine ⟨⟨g.program,Nat.le_trans less g.batch,g.arrived,g.reading,g.window,
+    g.queued,g.count,g.pixels,fun live more => ?_⟩,g.cap,g.maps,g.keys⟩
+  have more : b.next.isSome = true := more
+  show (if b.next.isNone then none else s.writeUntil).isSome = true
+  have : b.next.isNone = false := by cases x : b.next <;> simp_all
+  rw [this]
+  exact g.deadline live some_
+
+private theorem turn_passes (endpoint : δ) (place : Place) : Passing s (s.turn endpoint place) := by
+  cases place <;> simp only [State.turn]
+  all_goals
+    repeat' split
+  all_goals
+    rintro _ _ _ ⟨⟩
+    exact ⟨still_passes rfl,rfl,rfl⟩
+
+private theorem answer_passes (endpoint : δ) (payload : Clipboard.Payload lim) :
+    Passing s (s.answer endpoint payload) := by
+  unfold State.answer
+  repeat' split
+  · rintro _ _ _ ⟨⟩; exact ⟨still_passes rfl rfl (Nat.sub_le ..),rfl,rfl⟩
+  · rintro _ _ _ ⟨⟩; exact ⟨still_passes rfl rfl (Nat.sub_le ..),rfl,rfl⟩
+  · intro d t e answer
+    generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r at answer
+    cases answer
+    all_goals
+      refine ⟨?_,rfl,rfl⟩
+      simp only [State.opened,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+      repeat' split at made
+    all_goals first | contradiction | (cases made; exact still_passes rfl rfl (Nat.sub_le ..))
+
+private theorem idle_passes (endpoint : δ) (limits : List Instant) : Passing s (s.idle endpoint limits) := by
+  unfold State.idle
+  split
+  · exact ready_passes fun t ok => step_passes ok
+  split
+  · rename_i answer _
+    refine ready_passes fun t ok => ?_
+    have actual := Callback.paste (s := s) answer
+    rw [ok] at actual; exact call_passes actual
+  split
+  · rename_i claim _
+    refine ready_passes fun t ok => ?_
+    have actual := Callback.release (s := s) claim
+    rw [ok] at actual; exact call_passes actual
+  split
+  · exact ready_passes fun t ok => step_passes ok (staged := .inr rfl)
+  split
+  · refine ready_passes fun t ok => ?_
+    have actual := Callback.again (s := s)
+    rw [ok] at actual; exact call_passes actual
+  split
+  · exact ready_passes fun t ok => step_passes ok (staged := .inr rfl)
+  split
+  · intro d t e answer
+    generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+    cases answer
+    rename_i yields
+    obtain ⟨_,rfl⟩ := probe_yields yields
+    cases made
+    exact ⟨still_passes rfl,rfl,rfl⟩
+  split
+  · exact ready_passes fun t ok => clock_passes ok
+  · exact poll_passes
+
+private theorem plan_full {sample : Instant} {desk : Desk} (h : Full budget s d) (ok : s.plan sample = .ok a)
+    (answer : d.Gives a (.ok t) desk) : Full budget t desk := by
+  let x := {s with now := max s.now sample}
+  have here : Full budget x d := h.still ⟨rfl,rfl⟩ rfl
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  case h_2 =>
+    cases ok; cases answer
+    exact ⟨⟨h.program,h.batch,h.arrived,h.reading,h.window,h.queued,h.count,h.pixels,fun _ _ => rfl⟩,h.cap,h.maps,h.keys⟩
+  split at ok; · cases ok
+  split at ok
+  · rename_i place _ _
+    cases ok; cases answer
+    exact h.still (by cases place <;> exact ⟨rfl,rfl⟩) rfl
+  split at ok
+  · rename_i op rest work
+    cases ok; cases answer
+    have work : s.mutations = op :: rest := work
+    have maps := h.maps
+    have count := h.count
+    have pixels := h.pixels
+    unfold State.unfinished at count pixels
+    rw [work] at maps count pixels
+    refine ⟨⟨h.program,h.batch,h.arrived,h.reading,h.window,h.queued,Nat.le_of_succ_le count,
+      Nat.le_trans (Nat.le_add_left ..) pixels,h.deadline⟩,h.cap,?_,?_⟩
+    · have : (d.mutate op).mapped = Desk.remap d.mapped op := by cases op <;> rfl
+      rw [this]; exact maps.2
+    · cases op with
+      | alloc | write | pipe => simp [Desk.mutate,Desk.remap,h.keys]
+      | dispose key => simp only [Desk.mutate,Desk.remap,erase_keys,h.keys]
+  rename_i free
+  have calm : s.mutations = [] := by
+    cases work : s.mutations with
+    | nil => rfl
+    | cons op rest => exact absurd work (free op rest)
+  have prior {y : State σ μ ε ρ τ δ lim} {act : Planned σ μ ε ρ τ δ lim} (g : Passing y act)
+      (same : Full budget y d) (none_ : y.mutations = []) (answer : d.Gives act (.ok t) desk) : Full budget t desk := by
+    obtain ⟨pass,stays⟩ := g d t desk answer
+    exact pass none_ _ d desk stays same
+  split at ok; · cases ok; cases answer; exact here.still ⟨rfl,rfl⟩ rfl
+  split at ok
+  · cases ok
+    rename_i place rest _
+    exact prior (turn_passes (s := {x with transfers.due := rest}) _ _) (here.still ⟨rfl,rfl⟩ rfl) calm answer
+  split at ok
+  · cases ok; exact prior (recv_passes (s := x)) here calm answer
+  split at ok
+  · rename_i seg next
+    have some_ : x.batch.next.isSome = true := by rw [show x.batch.next = _ from next]; rfl
+    split at ok
+    · split at ok <;> cases ok
+      · exact prior (y := x) (ready_passes fun t made => deny_passes some_ made) here calm answer
+      · exact prior (send_passes (s := x) some_) here calm answer
+    · cases ok; exact prior (poll_passes (s := x)) here calm answer
+  split at ok
+  · split at ok <;> cases ok
+    rename_i issued
+    generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+    cases answer
+    rename_i yields
+    obtain ⟨_,rfl⟩ := issue_yields issued yields
+    cases made
+    exact here.still ⟨rfl,rfl⟩ rfl
+  split at ok; · cases ok; cases answer
+  split at ok
+  · split at ok
+    · cases ok
+      refine prior (y := x) (ready_passes fun t made => ?_) here calm answer
+      have actual := Callback.serve (s := x)
+      rw [show x.serve = _ from made] at actual; exact call_passes actual
+    have take {n : UInt32} {e : δ} : Passing x (.take e n x.take) := by
+      intro d t e answer
+      generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+      cases answer
+      rename_i bytes
+      have actual := Callback.take (s := x) bytes
+      rw [← made] at actual
+      exact ⟨call_passes actual,rfl,rfl⟩
+    split at ok
+    · split at ok; · cases ok
+      split at ok <;> cases ok
+      · exact prior (poll_passes (s := x)) here calm answer
+      · exact prior take here calm answer
+    · split at ok <;> cases ok
+      · exact prior (poll_passes (s := x)) here calm answer
+      · split at answer
+        · exact prior take here calm answer
+        · cases answer; exact here.still ⟨rfl,rfl⟩ rfl here.arrived here.reading (Nat.le_trans (Nat.sub_le ..) h.queued)
+        · exact prior (answer_passes (s := x) _ _) here calm answer
+  cases ok
+  exact prior (idle_passes (s := x) _ _) here calm answer
+
+private theorem start_full (ok : start p cfg mode = .ok s) : Full cfg.poolBudget s {} := by
+  have boot := (start_exact ok).1
+  obtain ⟨program,display,window⟩ := Backend.History.start_modest boot
+  obtain ⟨bytes,_,_,made⟩ := (start_exact ok).2.1
+  have weight := made.weight
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals try contradiction
+  rename_i prepared
+  cases ok
+  refine ⟨⟨program,?_,Nat.zero_le _,nofun,window,Nat.zero_le _,?_,?_,nofun⟩,rfl,
+    prepare_fills prepared ⟨Nat.zero_le _,Nat.zero_le _⟩,rfl⟩
+  · exact Nat.le_trans (Nat.le_of_eq (congrArg ByteArray.size (bytes.trans display))) program.session.display
+  · refine Nat.le_trans weight.1 ?_
+    exact Nat.add_le_add program.session.count (upto_one _)
+  · exact Nat.le_trans (Nat.le_of_eq weight.2) program.session.bytes
+
+private theorem History.full (run : History p cfg mode s d) : Full cfg.poolBudget s d := by
+  induction run with
+  | start ok => exact start_full ok
+  | step _ _ ok answer ih => exact plan_full ih ok answer
+
+/-- In every run of the loop, with any answers of the system and the compositor, what the loop keeps stays
+within the limits. -/
+theorem History.modest (run : History p cfg mode s d) : s.Modest := run.full.toModest
+
+/-- The mappings of the endpoint are those of its pools: at most two, together within the budget, also in
+the middle of a turn. -/
+theorem History.mapped (run : History p cfg mode s d) :
+    d.mapped.map (·.1) = d.pools ∧ d.mapped.length ≤ 2 ∧ (d.mapped.map (·.2)).sum ≤ cfg.poolBudget := by
+  have h := run.full
+  have small := h.maps.small
+  exact ⟨h.keys.symm,small.1,h.cap ▸ small.2⟩
+
+/-- The loop asks for no more bytes than there is room for. -/
+theorem State.Modest.recv {sample : Instant} {e : δ} {cap : UInt32}
+    {resume : Option (ByteArray × UInt32) → Instant → Result (State σ μ ε ρ τ δ lim)}
+    (h : s.Modest) (ok : s.plan sample = .ok (.recv e cap resume)) :
+    s.arrived.size + cap.toNat ≤ lim.displayReply := by
+  have room := capacity_room h
+  have here : cap = s.capacity.toUInt32 := by
+    simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; rfl)
+      | (cases ok; done)
+      | ((try simp only [State.turn,State.answer,State.idle] at ok)
+         repeat' split at ok
+         all_goals cases ok)
+  have less : s.capacity.toUInt32.toNat ≤ s.capacity := by
+    rw [Nat.toUInt32,UInt32.toNat_ofNat']; exact Nat.mod_le ..
+  rw [here]
+  exact Nat.le_trans (Nat.add_le_add_left less _) room
+
+/-- At its deadline a write that waits ends the run, whatever else there is to do. -/
+theorem State.plan_late {deadline sample : Instant} (live : s.linked = true) (has : s.sendBy = some deadline)
+    (late : deadline ≤ sample) : ∃ e, s.plan sample = .error e := by
+  obtain ⟨endpoint,here⟩ := Option.isSome_iff_exists.mp live
+  have has : s.writeUntil = some deadline := has
+  have over : ([s.startup,s.writeUntil,s.fdUntil].reduceOption.any (· ≤ max s.now sample)) = true := by
+    rw [List.any_eq_true]
+    refine ⟨deadline,?_,decide_eq_true (Nat.le_trans late (Nat.le_max_right ..))⟩
+    simp [List.reduceOption,has]
+  exact ⟨_,by
+    simp only [State.plan,here,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+    rw [ite_eq_left over]⟩
+
+/-- What a send does to the deadline while bytes are left. -/
+theorem State.plan_sendBy {sample : Instant} {e : δ} {seg : Segment}
+    {resume : UInt32 → Instant → Result (State σ μ ε ρ τ δ lim)}
+    (ok : s.plan sample = .ok (.send e seg resume)) {n : UInt32} {clock : Instant}
+    (reply : resume n clock = .ok t) (left : t.pending.next.isSome = true) :
+    t.sendBy = if n = 0 then s.sendBy else some (max (max s.time sample) clock + 10000000000) := by
+  rw [(State.plan_send ok).2.1] at reply
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at reply
+  split at reply <;> cases reply
+  rename_i b _
+  have more : b.next.isNone = false := by
+    have : b.next.isSome = true := left
+    cases x : b.next <;> simp_all
+  show (if b.next.isNone then none else if n == 0 then s.writeUntil else some _) = _
+  rw [more]
+  by_cases zero : n = 0
+  · subst zero; rfl
+  · simp only [Bool.false_eq_true,ite_false,beq_eq_false_iff_ne.mpr zero,zero]
+    rfl
+
+private theorem Desk.Gives.readers {d e : Desk} {α : Type} {a : Action δ μ ε ρ τ α} {r : α}
+    (g : d.Gives a r e) (can : d.Allows a) (h : d.sinks.length ≤ 8) : e.sinks.length ≤ 8 := by
+  cases g with
+  | mutate _ op => cases op <;> exact h
+  | close _ place =>
+    cases place with
+    | pipe => exact h
+    | sink => exact Nat.le_trans (List.length_filter_le ..) h
+  | sink _ key =>
+    have room := can.2.1
+    show (d.sinks ++ d.queue.head?.toList.map _).length ≤ 8
+    rw [List.length_append,List.length_map]
+    have : d.queue.head?.toList.length ≤ 1 := by cases d.queue.head? <;> simp
+    omega
+  | send _ segment _ n =>
+    split
+    · exact h
+    · unfold Desk.hand
+      repeat' split
+      all_goals exact h
+  | _ => exact h
+
+/-- How many descriptors are open, by kind and together. -/
+theorem History.few (run : History p cfg mode s d) :
+    d.queue.length ≤ 28 ∧ d.pools.length ≤ 2 ∧ d.sinks.length ≤ 8 ∧ d.held.length ≤ 40 := by
+  have queue : d.queue.length ≤ 28 := by
+    rw [run.sound.2.2.2.2.2.2.1]; exact run.modest.queued
+  have pools : d.pools.length ≤ 2 := by
+    have h := run.mapped
+    rw [← h.1,List.length_map]; exact h.2.1
+  have sinks : d.sinks.length ≤ 8 := by
+    clear queue pools
+    induction run with
+    | start => exact Nat.zero_le _
+    | step run _ ok answer ih => exact answer.readers (run.sound.1 _ _ ok) ih
+  refine ⟨queue,pools,sinks,?_⟩
+  have pipe : (Desk.ends d.pipe).length ≤ 2 := by
+    unfold Desk.ends; split <;> simp
+  simp only [Desk.held,List.length_append,List.length_map]
+  omega
 
 end LeanGtk.Wayland.Loop

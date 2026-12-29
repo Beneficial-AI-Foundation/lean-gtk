@@ -13,7 +13,7 @@ variable {lim : Limits}
 
 -- The next generation. The field is private, so it is read through the recursor.
 private noncomputable def gen (r : Registry.State lim) : Nat :=
-  Registry.State.rec (motive := fun _ => Nat) (fun _ _ _ _ _ g _ _ => g) r
+  Registry.State.rec (motive := fun _ => Nat) (fun _ _ _ _ _ g _ _ _ => g) r
 
 private abbrev OfferId := Handle "wl_data_offer"
 
