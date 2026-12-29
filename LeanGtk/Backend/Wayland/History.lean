@@ -470,4 +470,181 @@ theorem Installed.aligned {rt : Runtime.State σ μ lim} {host : HostOutput μ �
     · exact prior.sync
   · rw [restored_host]
 
+
+/-! ## Configured callbacks and installation -/
+
+variable {rt next : Runtime.State σ μ lim} {last host : HostOutput μ ε}
+  {past : List Action} {b : Budget μ ρ}
+
+/-- Exact ledger contribution for a selected callback. -/
+def Budget.actions (rt : Runtime.State σ μ lim) (published : Bool) :
+    Budget μ ρ → List Action
+  | .input stage i => Runtime.History.stepActions (stage.prepare rt) i published
+  | .pointer raw => History.actions rt raw published
+
+/-- Validator output computed from the prior runtime, before any publication. -/
+def Budget.events (rt : Runtime.State σ μ lim) : Budget μ ρ → List Event
+  | .input _ i => Runtime.History.inputEvents rt i
+  | .pointer raw => History.events rt raw
+
+/-- Input to command processing, after any staged resize or confirmation. -/
+def Budget.incoming (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) :
+    Budget μ ρ → Host.Output μ lim
+  | .input stage i => Runtime.receiveInput p (stage.prepare rt) i
+  | .pointer raw => History.incoming rt raw
+
+/-- The actual work used by the publisher. -/
+def Budget.work (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim)
+    (last : HostOutput μ ε) : Budget μ ρ → Runtime.Work σ μ ε lim
+  | .input stage i => Runtime.update mode p (stage.prepare rt)
+      (Runtime.receiveInput p (stage.prepare rt) i) last.retryCommands i
+  | .pointer raw => Runtime.update mode p rt (History.incoming rt raw) last.retryCommands
+
+/-- Replay the validator, then account for publication, scale and shutdown
+with the actual pre-publication work. -/
+def Budget.stream (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim)
+    (last : HostOutput μ ε) (published : Bool) (b : Budget μ ρ) : Validator.State :=
+  Runtime.publishedStream (b.incoming p rt) (b.work mode p rt last) published
+    ((b.events rt).foldl Validator.State.advance rt.host.route.stream)
+
+/-- All staged inputs start at the same history and time. -/
+theorem Stage.aligned (stage : Stage μ) (prior : Runtime.History.Aligned rt past) :
+    Runtime.History.Aligned (stage.prepare rt) past := by
+  cases stage <;> exact ⟨prior.ledger,prior.sync⟩
+
+/-- Both forms of runtime execution preserve exact activation replay. -/
+theorem Budget.aligned (prior : Runtime.History.Aligned rt past)
+    (ok : b.run mode p rt last = (next,host)) :
+    Runtime.History.Aligned next (past ++ b.actions rt host.published) := by
+  cases b with
+  | input stage i =>
+    exact (stage.aligned prior).step (mode := mode) (p := p)
+      (i := i) (cs := last.retryCommands) ok
+  | pointer raw =>
+    exact aligned_group (mode := mode) (p := p) (raw := raw)
+      (cs := last.retryCommands) prior ok
+
+/-- Geometry and confirmation staging cannot insert or remove a validated
+event. The producer starts its next budget at the post-publication stream. -/
+theorem Budget.validated (ok : b.run mode p rt last = (next,host)) :
+    host.events = b.events rt ∧
+    Validator.Valid lim rt.host.route.stream host.events (b.incoming p rt).state.route.stream ∧
+    next.host.route.stream = b.stream mode p rt last host.published := by
+  cases b with
+  | input stage i =>
+    have eq := Runtime.History.step_actions mode p (stage.prepare rt) i last.retryCommands
+    have valid := Runtime.step_stream mode p (stage.prepare rt) i last.retryCommands
+    simp only [Budget.run] at ok
+    rw [ok] at eq valid
+    have same : Runtime.History.inputEvents (stage.prepare rt) i = Runtime.History.inputEvents rt i := by
+      cases i <;> simp only [Runtime.History.inputEvents,(stage.preserved rt).2.1]
+    have reported := eq.2.1.trans same
+    dsimp only at valid
+    rw [(stage.preserved rt).2.1] at valid
+    refine ⟨reported,valid.1,?_⟩
+    rw [valid.2,reported]
+    rfl
+  | pointer raw =>
+    let input := History.incoming rt raw
+    let w := Runtime.update mode p rt input last.retryCommands
+    let post := Runtime.publish mode p input w
+    have valid := incoming_exact rt raw
+    simp only [Budget.run] at ok
+    cases ok
+    refine ⟨valid.1,valid.2.1,?_⟩
+    change post.state.host.route.stream = Runtime.publishedStream input w post.published
+      ((History.events rt raw).foldl Validator.State.advance rt.host.route.stream)
+    rw [← valid.1,valid.2.1.state]
+    exact Runtime.publish_stream mode p input w
+
+/-- Every successful commit has a reported callback, an exact validator
+transition, a replayed ledger and the original producer protocol after
+rollback. The application sees the same event and receipt lists. -/
+theorem Committed.advance (prior : Runtime.History.Aligned rt past)
+    (committed : Committed mode p cfg epoch rt last b t out) :
+    ∃ next host, Running mode p cfg epoch t next host ∧
+      out.outputs = #[passed host] ∧ host = (b.run mode p rt last).2 ∧
+      Runtime.History.Aligned next (past ++ b.actions rt host.published) ∧
+      host.events = b.events rt ∧
+      Validator.Valid lim rt.host.route.stream host.events (b.incoming p rt).state.route.stream ∧
+      next.host.route.stream = b.stream mode p rt last host.published := by
+  obtain ⟨staged,budget,host,running,ok,installed⟩ := committed.installed
+  have valid := Budget.validated ok
+  have sync := Budget.aligned prior ok
+  refine ⟨_,host,installed.running running.configured running.config running.origin,
+    installed.reports,by rw [ok],?_,valid.1,valid.2.1,?_⟩
+  · constructor <;> rw [restored_host]
+    · exact sync.ledger
+    · exact sync.sync
+  · rw [restored_host,valid.2.2]
+
+
+/-- Actions before issue, excluding the optional publication sample. -/
+def Budget.beforeIssue (rt : Runtime.State σ μ lim) : Budget μ ρ → List Action
+  | .input stage i => Runtime.History.inputActions (stage.prepare rt) i
+  | .pointer raw => .clock rt.host.clock.now :: (History.events rt raw).map Action.input
+
+/-- Commands newly created in this budget, separate from older retries. -/
+def Budget.created (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) :
+    Budget μ ρ → List (Cmd μ ε)
+  | .input stage i => Runtime.History.offered mode p (stage.prepare rt) i []
+  | .pointer raw => History.offered mode p rt raw []
+
+/-- Every decision, including a refusal, accounts for one offered command.
+The rest are passed to the controller as the next exact suffix. -/
+theorem Budget.partition (ok : b.run mode p rt last = (next,host)) :
+    (Commands.commanded host.records).map Commands.Receipt.command ++ host.retryCommands =
+      last.retryCommands ++ b.created mode p rt := by
+  cases b with
+  | input stage i =>
+    have order := (Runtime.History.step_transcript mode p (stage.prepare rt) i last.retryCommands).1
+    simp only [Budget.run] at ok
+    rw [ok] at order
+    exact order
+  | pointer raw =>
+    have order := (group_transcript mode p rt raw last.retryCommands).1
+    simp only [Budget.run] at ok
+    rw [ok] at order
+    exact order
+
+/-- Issuance uses the pre-publication replay for both callbacks. A matching
+guarded command was among those offered, including any earlier retries. -/
+theorem Budget.privileged (ok : b.run mode p rt last = (next,host))
+    {r : Commands.Receipt μ ε} (mem : r ∈ host.records) {token : UserActivation}
+    {op : Privileged} (req : r.request = .privileged token op) :
+    r.command = Cmd.guarded token op ∧ r.command.check = .ok () ∧
+    ((b.beforeIssue rt).foldl (advance lim) rt.host.route.activation).accepts lim token = true ∧
+    Cmd.guarded token op ∈ last.retryCommands ++ b.created mode p rt := by
+  cases b with
+  | input stage i =>
+    simp only [Budget.run] at ok
+    cases ok
+    rw [← (stage.preserved rt).1]
+    exact Runtime.History.step_privileged mode p (stage.prepare rt) i last.retryCommands r mem req
+  | pointer raw =>
+    simp only [Budget.run] at ok
+    cases ok
+    exact group_privileged mode p rt raw last.retryCommands r mem req
+
+/-- A privileged receipt in the report returned to the driver has an
+actual issue-time mint and inclusive deadline in the extended history.
+This does not authorize an arbitrarily delayed native operation. -/
+theorem Committed.receipt (prior : Runtime.History.Aligned rt past)
+    (committed : Committed mode p cfg epoch rt last b t out)
+    {report : HostOutput μ ε} (shown : report ∈ out.outputs) {r : Commands.Receipt μ ε}
+    (mem : r ∈ report.records) {token : UserActivation} {op : Privileged}
+    (req : r.request = .privileged token op) :
+    let trace := past ++ b.beforeIssue rt
+    r.command = Cmd.guarded token op ∧ r.command.check = .ok () ∧
+    Cmd.guarded token op ∈ last.retryCommands ++ b.created mode p rt ∧
+    ∃ time, Mint lim trace token time ∧ time ≤ (replay lim trace).now ∧
+      (replay lim trace).now ≤ time + lim.activationWindow := by
+  obtain ⟨_,_,_,_,ok,installed⟩ := committed.installed
+  rw [installed.reports,Array.mem_singleton] at shown
+  subst report
+  obtain ⟨cmd,check,accepts,offered⟩ := Budget.privileged ok mem req
+  refine ⟨cmd,check,offered,(accepts_iff_mint _ _ _).mp ?_⟩
+  rw [Activation.Trace.append,← prior.ledger]
+  exact accepts
+
 end LeanGtk.Wayland.Backend.History

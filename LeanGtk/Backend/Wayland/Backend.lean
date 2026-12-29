@@ -1902,6 +1902,255 @@ theorem Running.turn {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
     s.turn rt input = Runtime.stepWith mode p rt input last.retryCommands := by
   rw [State.turn,h.configured.2.2,h.suffix]
 
+
+variable {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
+
+/-- The only changes made to the runtime before selecting an input. -/
+inductive Stage (μ : Type) where
+  | direct
+  | resize (scale : Scale)
+  | confirmation (msg : μ)
+
+/-- Staging a scale stores the new scale on both sides. Wayland sends logical
+pointer positions, so the ratio on installation is one. -/
+def Stage.prepare (rt : Runtime.State σ μ lim) : Stage μ → Runtime.State σ μ lim
+  | .direct => rt
+  | .resize scale =>
+    let ctx := {rt.cfg.context with scale}
+    {rt with
+      cfg.context := ctx
+      beforeScale := if rt.cfg.context.scale == scale then none else some ctx}
+  | .confirmation msg => {rt with host := (Host.enqueue rt.host [msg]).state}
+
+/-- Preparing geometry or enqueuing a control confirmation leaves the
+ledger, validation state and clock alone. -/
+theorem Stage.preserved (rt : Runtime.State σ μ lim) (stage : Stage μ) :
+    (stage.prepare rt).host.route.activation = rt.host.route.activation ∧
+    (stage.prepare rt).host.route.stream = rt.host.route.stream ∧
+    (stage.prepare rt).host.clock = rt.host.clock := by
+  cases stage <;> exact ⟨rfl,rfl,rfl⟩
+
+/-- Which runtime callback and input actually consumed a budget. -/
+inductive Budget (μ ρ : Type) where
+  | input (stage : Stage μ) (i : HostInput μ ρ)
+  | pointer (raw : List RawEvent)
+
+/-- Both callbacks consume exactly the saved command suffix. -/
+def Budget.run (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim)
+    (last : HostOutput μ ε) : Budget μ ρ → Runtime.State σ μ lim × HostOutput μ ε
+  | .input stage i => Runtime.stepWith mode p (stage.prepare rt) i last.retryCommands
+  | .pointer raw => group mode p rt raw last.retryCommands
+
+/-- A witness for the runtime call and the actual successful backend commit.
+The argument state includes any framing, queue or geometry edits made before
+that call. -/
+def Committed (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (epoch : Instant) (rt : Runtime.State σ μ lim) (last : HostOutput μ ε)
+    (b : Budget μ ρ) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  ∃ staged, Running mode p cfg epoch staged rt last ∧
+    commit staged (b.run mode p rt last) = .ok (t,out)
+
+/-- Either an unchanged producer with no runtime report or one exact
+callback and installation. -/
+def Selected (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (epoch : Instant) (rt : Runtime.State σ μ lim) (last : HostOutput μ ε)
+    (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  (Running mode p cfg epoch t rt last ∧ out.outputs = #[]) ∨
+    ∃ b, Committed mode p cfg epoch rt last b t out
+
+/-- Invert a commit without assuming any properties of the result ledger. -/
+theorem Committed.installed {b : Budget μ ρ}
+    (h : Committed mode p cfg epoch rt last b t out) :
+    ∃ staged next host, Running mode p cfg epoch staged rt last ∧
+      b.run mode p rt last = (next,host) ∧ Installed staged next host t out := by
+  obtain ⟨staged,prior,ok⟩ := h
+  cases eq : b.run mode p rt last with
+  | mk next host =>
+    rw [eq] at ok
+    exact ⟨_,_,_,prior,rfl,commit_installed ok⟩
+
+private theorem Running.changed (h : Running mode p cfg epoch s rt last)
+    (callbacks : Configured mode p t) (config : t.cfg = s.cfg) (time : t.epoch = s.epoch)
+    (active : t.runtime = s.runtime) (suffix : t.commands = s.commands) (next : t.next = s.next) :
+    Running mode p cfg epoch t rt last :=
+  ⟨callbacks,config.trans h.config,time.trans h.origin,active.trans h.active,
+    suffix.trans h.suffix,next.trans h.next⟩
+
+private theorem running_yield (ok : yieldTurn s = .ok (t,out))
+    (h : Running mode p cfg epoch s rt last) :
+    Running mode p cfg epoch t rt last ∧ out.outputs = #[] := by
+  obtain ⟨_,rfl,reports⟩ := yield_exact ok
+  exact ⟨h.changed h.configured rfl rfl rfl rfl rfl,reports⟩
+
+private theorem running_direct {i : HostInput μ ρ}
+    (ok : commit s (s.turn rt i) = .ok (t,out)) (h : Running mode p cfg epoch s rt last) :
+    Committed mode p cfg epoch rt last (.input .direct i) t out := by
+  rw [h.turn] at ok
+  exact ⟨s,h,ok⟩
+
+private theorem Running.advance (h : Running mode p cfg epoch s rt last)
+    (before : Runtime.State σ μ lim) (i : HostInput μ ρ) :
+    s.advance before i s.commands = Runtime.stepWith mode p before i last.retryCommands := by
+  rw [h.configured.2.2,h.suffix]
+
+/-- Actual measured geometry dispatch with the previous target saved
+for rollback. Unchanged geometry does not call the program. -/
+theorem Running.resize (h : Running mode p cfg epoch s rt last)
+    (ok : resize s = .ok (t,out)) :
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ s.installed == s.session.geometry) ∨
+    ∃ surface d, s.session.presentation = some surface ∧
+      surface.measure s.session.geometry.width s.session.geometry.height = .ok d ∧
+      (s.installed == s.session.geometry) = false ∧
+      let g := s.session.geometry
+      let size : Size := ⟨.ofPx g.width,.ofPx g.height⟩
+      let b := Budget.input (.resize d.scale) (HostInput.native (ρ := ρ) (.window (.resized size)))
+      let staged := {s with previous := some (rt.cfg.context,rt.cfg.target)}
+      commit staged (b.run mode p rt last) = .ok (t,out) := by
+  simp only [Backend.resize,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i surface present
+  split at ok <;> try contradiction
+  rename_i d measured
+  split at ok
+  · rename_i actual found
+    cases Option.some.inj (found.symm.trans h.active)
+    split at ok
+    · exact .inl ⟨(running_yield ok h).1,(running_yield ok h).2,by assumption⟩
+    · refine .inr ⟨surface,d,present,measured,by simp_all only [Bool.not_eq_true],?_⟩
+      dsimp only [Budget.run,Stage.prepare]
+      rw [← h.advance]
+      exact ok
+  · rename_i absent
+    exact False.elim (absent _ h.active)
+
+
+private theorem selected_resize (ok : resize s = .ok (t,out))
+    (h : Running mode p cfg epoch s rt last) :
+    Selected mode p cfg epoch rt last t out := by
+  rcases h.resize ok with ⟨same,reports,_⟩ | ⟨_,d,_,_,_,made⟩
+  · exact .inl ⟨same,reports⟩
+  · exact .inr ⟨_,{s with previous := some (rt.cfg.context,rt.cfg.target)},
+      h.changed h.configured rfl rfl rfl rfl rfl,made⟩
+
+/-- The clock subtraction uses the fixed origin from discovery. Other
+admitted inputs pass through unchanged. -/
+def adjusted (epoch : Instant) : HostInput μ ρ → HostInput μ ρ
+  | .clock now => .clock (now - epoch)
+  | i => i
+
+private theorem running_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,out))
+    (h : Running mode p cfg epoch s rt last) (plain : ∀ b, i ≠ .display b) :
+    Committed mode p cfg epoch rt last (.input .direct (adjusted epoch i)) t out := by
+  simp only [accept,bind,Except.bind] at ok
+  split at ok
+  all_goals try contradiction
+  all_goals try exact False.elim (plain _ rfl)
+  all_goals split at ok
+  all_goals first
+    | exact False.elim (‹∀ a, s.runtime ≠ some a› rt h.active)
+    | (rename_i actual found
+       cases Option.some.inj (found.symm.trans h.active)
+       have time := h.origin
+       subst epoch
+       first
+         | exact ⟨s,h,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
+         | exact ⟨{s with disconnected := true},h.changed h.configured rfl rfl rfl rfl rfl,
+             by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
+         | exact ⟨{s with disconnected := false},h.changed h.configured rfl rfl rfl rfl rfl,
+             by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩)
+
+
+/-- A successful direct external step at rest is exactly the adjusted
+input, including a clock rollback or a refused completion. Display fragments
+pass through the frame decoder separately. -/
+theorem Running.direct {i : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
+    (idle : s.settled = true) (plain : ∀ b, i ≠ .display b)
+    (ok : step s i = .ok (t,out)) :
+    Committed mode p cfg epoch rt last (.input .direct (adjusted epoch i)) t out := by
+  simp only [State.settled,Bool.and_eq_true,Bool.not_eq_true'] at idle
+  have exit : s.exit.isSome = false := by simpa using idle.1.1
+  have held : s.held.isSome = false := by simpa using idle.1.2
+  unfold step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · rename_i found
+    change s.held.isSome = true at found
+    rw [held] at found
+    contradiction
+  split at ok
+  · rename_i found
+    change immediate s = true at found
+    rw [idle.2] at found
+    contradiction
+  refine running_accept ok ?_ plain
+  cases i <;> exact h.changed h.configured rfl rfl rfl rfl rfl
+
+/-- Paste completion either commits the precise decoded answer or returns
+without any runtime output. An invalid payload never enters the application. -/
+theorem Running.paste {result : Result ByteArray} (h : Running mode p cfg epoch s rt last)
+    (ok : pasted s result = .ok (t,out)) :
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[]) ∨
+    ∃ reader payload, s.reader = some reader ∧ result.bind (Clipboard.decode lim) = .ok payload ∧
+      Committed mode p cfg epoch rt last (.input .direct (reply reader payload)) t out := by
+  simp only [pasted,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i reader found
+    split at ok <;> try contradiction
+    split at ok
+    · rename_i current live
+      cases Option.some.inj (live.symm.trans h.active)
+      split at ok
+      · rename_i payload decoded
+        exact .inr ⟨reader,payload,found,decoded,
+          running_direct ok (h.changed h.configured rfl rfl rfl rfl rfl)⟩
+      · exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
+    · rename_i none_
+      exact False.elim (none_ _ h.active)
+  · exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
+
+/-- The external scale input is rejected even if the backend is waiting
+for a descriptor or continuation. Only measured display geometry can
+select the resize path. -/
+theorem scale_rejected (s : State σ μ ε ρ lim) (scale : Scale) :
+    ∃ why, step s (.scale scale) = .error why := by
+  simp only [step,State.timed]
+  repeat' split
+  all_goals first | contradiction | exact ⟨_,rfl⟩
+
+/-- An unsuccessful read or malformed payload cannot replace the program,
+clock or validator stream, consume command work, or emit any receipt. -/
+theorem Running.refused {result : Result ByteArray} {why : Error}
+    (h : Running mode p cfg epoch s rt last)
+    (failed : result.bind (Clipboard.decode lim) = .error why)
+    (ok : pasted s result = .ok (t,out)) :
+    Running mode p cfg epoch t rt last ∧ out.outputs = #[] := by
+  rcases h.paste ok with same | ⟨_,_,_,decoded,_⟩
+  · exact same
+  rw [failed] at decoded
+  contradiction
+
+
+private theorem selected_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,out))
+    (h : Running mode p cfg epoch s rt last) (plain : ∀ b, i ≠ .display b) :
+    Selected mode p cfg epoch rt last t out :=
+  .inr ⟨_,running_accept ok h plain⟩
+
+private theorem selected_lose {i : HostInput μ ρ} (ok : lose s i = .ok (t,out))
+    (h : Running mode p cfg epoch s rt last) :
+    Selected mode p cfg epoch rt last t out := by
+  unfold lose at ok
+  split at ok
+  · rename_i actual found
+    cases Option.some.inj (found.symm.trans h.active)
+    exact .inr ⟨.input .direct i,
+      {s with disconnected := true,held := none,buffered := {},offset := 0,inspect := false},
+      h.changed h.configured rfl rfl rfl rfl rfl,
+      by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
+  · rename_i none_
+    exact False.elim (none_ _ h.active)
+
 end History
 
 end LeanGtk.Wayland.Backend

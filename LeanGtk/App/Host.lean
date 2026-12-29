@@ -749,5 +749,36 @@ theorem present_tasks (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ
   simp only [present,report_state,cancels,routed,enqueueTransactions,offer,aux]
   exact ⟨rfl,Commands.cancelled _ _⟩
 
+/-- All host inputs advance the stream by exactly the validated events
+in their report, including any repairs on reset. -/
+theorem input_stream (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim)
+    (s : State μ lim) (e : HostInput μ ρ) :
+    let out := input p model cfg s e
+    Validator.Valid lim s.route.stream out.events out.state.route.stream := by
+  cases e with
+  | native raw => exact (native_state cfg _ s raw).2.2.2.1
+  | clock t =>
+    dsimp only; rw [input_events]
+    simp only [input,clock,report_state,enqueueTransactions,offer,sample_route,register_route,
+      Route.clock_stream]
+    exact .nil _
+  | pasted ticket text =>
+    dsimp only; rw [input_events]
+    simp only [input,pasted,routed,enqueueTransactions,offer,Route.pasted_stream]
+    exact .nil _
+  | _ => exact .nil _
+
+/-- Presenting a view preserves the stream, including after grab repair. -/
+theorem present_stream (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) : (present cfg subs s root).state.route.stream = s.route.stream := by
+  simp only [present,report_state]
+  exact (Route.present_follows (routing cfg subs) s.route s.clock.now root).2.1
+
+/-- A presentation with no pending scale leaves coordinates unchanged. -/
+theorem rescale_stream (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (ratio : Option Rat) : (rescale cfg subs s ratio).state.route.stream =
+      (ratio.map fun k => Route.rescaledStream lim k s.route.stream).getD s.route.stream := by
+  cases ratio <;> rfl
+
 end Host
 end LeanGtk

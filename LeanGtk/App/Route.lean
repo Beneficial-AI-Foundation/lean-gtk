@@ -4149,6 +4149,43 @@ theorem State.arm_liveField (s : State μ lim α) (drag : DragDrop.State lim) :
   repeat' split
   all_goals rfl
 
+/-- Focus and its notifications leave validation to actual input. -/
+theorem requestFocus_stream (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
+    (requestFocus cfg s id).state.stream = s.stream := (focusAt_tame ..).2.2.2
+
+/-- A timer can settle a gesture without changing the validated stream. -/
+theorem clock_stream (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    (clock cfg s now).state.stream = s.stream := by
+  have same := (advance_tame cfg {s with activation := s.activation.tick lim now}
+    (.tick (s.activation.tick lim now).now)).2.2.2
+  unfold clock
+  dsimp only
+  split <;> exact same
+
+/-- Accepting or refusing a field reply leaves the validated stream intact. -/
+theorem pasted_stream (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) :
+    (pasted cfg s ticket text).state.stream = s.stream := by
+  have set (s : State μ lim α) o (f : FieldText lim) : (s.setField o f).stream = s.stream := by
+    cases f <;> rfl
+  unfold pasted
+  dsimp only
+  repeat' split
+  all_goals first | rfl | exact set _ _ _
+
+/-- Geometry changes reproject only the retained coordinates. Held buttons
+and pointer crossing state keep their existing validation history. -/
+def rescaledStream (lim : Limits) (ratio : Rat) (s : Validator.State) : Validator.State :=
+  let edge := fun x : Len =>
+    let n := Len.ofRat (x.toRat * ratio)
+    let side := (lim.side : Int)*64
+    Len.mk (max (-side) (min side n.units))
+  let point := fun p : Point => (⟨edge p.x,edge p.y⟩ : Point)
+  {s with last := point s.last,pinch := s.pinch.map point}
+
+/-- Exact stream projection of the scale handoff. -/
+theorem rescale_stream (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
+    (rescale cfg s ratio).state.stream = rescaledStream lim ratio s.stream := rfl
+
 end LeanGtk.Route
 
 namespace LeanGtk

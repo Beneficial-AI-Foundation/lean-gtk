@@ -1856,5 +1856,77 @@ theorem publishWindow_activation (mode : Mode μ) (s : State Unit μ lim) (w : W
     · exact ⟨rfl,rfl⟩
   · exact publish_activation _ _ _ _
 
+/-- Validation occurs before application update or any changes of geometry. -/
+theorem receive_stream (p : Program σ μ ε ρ) (s : State σ μ lim) (i : HostInput μ ρ) :
+    let input := receiveInput p s i
+    Validator.Valid lim s.host.route.stream input.events input.state.route.stream :=
+  Host.input_stream {p with subscriptions := fun _ => s.subscriptions}
+    s.model s.cfg.host s.dispatchHost (s.heed i)
+
+private theorem focus_stream (s : State σ μ lim) :
+    (applyFocus s).1.host.route.stream = s.host.route.stream := by
+  unfold applyFocus
+  split
+  · rfl
+  · exact Route.requestFocus_stream _ _ _
+
+/-- Reproject the two retained coordinates on a successful scale publication. -/
+def scaledStream (s : State σ μ lim) (stream : Validator.State) : Validator.State :=
+  let ratio := s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor
+  (ratio.map fun k => Route.rescaledStream lim k stream).getD stream
+
+private theorem install_stream (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (f : Rendered σ μ ε lim) (bounded : f.front.surface.Bounded lim) :
+    (installFrame p s f bounded).state.host.route.stream = scaledStream s s.host.route.stream := by
+  simp only [installFrame,focus_stream,Host.present_stream,Host.rescale_stream]
+  rfl
+
+/-- The validator stream after publication, driven by backlog, closure and
+the publication bit. A failed render does not apply the proposed scale. -/
+def publishedStream (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
+    (published : Bool) (stream : Validator.State) : Validator.State :=
+  if !(incoming.retry.isEmpty && w.state.host.queue.items.isEmpty) then stream
+  else if w.state.closed || w.state.closing then {}
+  else if published then scaledStream w.state stream
+  else stream
+
+/-- Exhaustive stream behavior for the actual publisher, including the
+empty stream after shutdown and the projection on installation. -/
+theorem publish_stream (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) :
+    let post := publish mode p incoming w
+    post.state.host.route.stream =
+      publishedStream incoming w post.published w.state.host.route.stream := by
+  simp only [publish,publishedStream]
+  split
+  · rfl
+  split
+  · rfl
+  split
+  · split
+    · rfl
+    · exact install_stream _ _ _ _
+  · exact focus_stream _
+
+/-- The final stream is determined by folding the validated report,
+then applying exactly the publisher's geometry or closure action. -/
+theorem step_stream (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let input := receiveInput p s i
+    let w := update mode p s input cs i
+    let (next,out) := stepWith mode p s i cs
+    Validator.Valid lim s.host.route.stream out.events input.state.route.stream ∧
+    next.host.route.stream =
+      publishedStream input w out.published (out.events.foldl Validator.State.advance s.host.route.stream) := by
+  intro input w
+  have valid := receive_stream p s i
+  refine ⟨valid,?_⟩
+  change (publish mode p input w).state.host.route.stream =
+    publishedStream input w (publish mode p input w).published
+      (input.events.foldl Validator.State.advance s.host.route.stream)
+  rw [publish_stream,show input.events.foldl Validator.State.advance s.host.route.stream =
+    input.state.route.stream from valid.state]
+  rfl
+
 end Runtime
 end LeanGtk
