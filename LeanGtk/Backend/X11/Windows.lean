@@ -2568,9 +2568,9 @@ private def link : Ticket → Option Link
   | .big => some .big
   | _ => none
 
-private def linkJob (j : Job) : Option (Link × Option ReplyKind) := do
+private def linkJob (j : Job) : Option (Link × Sequence.Pending) := do
   let ticket ← j.after.ticket
-  return (← link ticket,(j.op.pending 0).reply)
+  return (← link ticket,j.op.pending 0)
 
 private def linkTicket (t : Nat × Ticket) : Option (Nat × Link) :=
   (link t.2).map (t.1,·)
@@ -2578,11 +2578,25 @@ private def linkTicket (t : Nat × Ticket) : Option (Nat × Link) :=
 private def State.queuedLinks (s : State lim) := s.jobs.filterMap linkJob
 private def State.linkSerials (s : State lim) := s.tickets.filterMap linkTicket
 
+-- The root for RESOURCE_MANAGER is screen zero, independently of the
+-- screen selected for the application's windows.
+private def Link.entry (a : Link) (info : Setup.Info) (code : UInt8) : Sequence.Pending :=
+  match a with
+  | .atoms => ⟨16,some .internAtom,0,false,0,none⟩
+  | .dpi => ⟨20,some .getProperty,0,false,0,info.screens[0]?.map (·.root)⟩
+  | .big => ⟨code,some .bigRequestsEnable,0,false,0,none⟩
+
+private theorem Link.entry_kind (a : Link) (info code) :
+    (a.entry info code).reply = some a.kind := by cases a <;> rfl
+
 private def State.upstream (s : State lim) : Prop :=
   ∃ a : Link,
-    (s.queuedLinks = [(a,some a.kind)] ∧ s.linkSerials = []) ∨
+    ((∃ k, s.queuedLinks = [(a,a.entry s.client.info k)]) ∧ s.linkSerials = []) ∨
     (s.queuedLinks = [] ∧ ∃ n entry, s.linkSerials = [(n,a)] ∧
-      Client.Outstanding s.client.seq n entry ∧ entry.reply = some a.kind)
+      Client.Outstanding s.client.seq n entry ∧ entry.reply = some a.kind ∧
+      (∃ k, entry = a.entry s.client.info k) ∧
+      (a = .big → s.client.big.opcode = some entry.opcode) ∧
+      (a = .dpi → entry.subject.isSome))
 
 private def State.order (s : State lim) (log : List Client.DiscoveryRecord) : Prop :=
   (log = [] ∧ s.jobs.filter discoveryJob = [] ∧ s.upstream) ∨
@@ -2617,7 +2631,7 @@ def State.ScaleSettled (s : State lim) (log : List Client.DiscoveryRecord) : Pro
 the preconditions for opening the independent peer and settings writers. -/
 def State.StartupConsistent (s : State lim) (root : UInt32)
     (log : List Client.DiscoveryRecord) : Prop :=
-  s.MonitorConsistent root log ∧ s.order log ∧ (s.ScaleSettled log ∨ s.discovering)
+  s.MonitorConsistent root log ∧ (s.order log ∧ (log = [] → s.client.big.Stable)) ∧ (s.ScaleSettled log ∨ s.discovering)
 
 /-- Every successful setup has exactly the final atom job in the chain,
 including when optional settings names lengthen the initial batch. -/
@@ -2625,13 +2639,14 @@ theorem start_order {cfg : Startup.Config} {info : Setup.Info} {client : Client.
     {s : State lim} (fresh : Client.start lim info cfg.screen = .ok client)
     (init : start cfg client = .ok s) : s.StartupConsistent s.client.choice.screen.root [] := by
   obtain ⟨monitor,_,_,_,before,_⟩ := start_initial fresh init
-  refine ⟨monitor,.inl ⟨rfl,before,?_⟩,.inr ?_⟩
+  refine ⟨monitor,⟨.inl ⟨rfl,before,?_⟩,?_⟩,.inr ?_⟩
   all_goals
     simp only [start,State.add,bind,Except.bind,pure,Except.pure] at init
     split at init <;> try contradiction
     cases init
-  · refine ⟨.atoms,.inl ⟨?_,rfl⟩⟩
+  · refine ⟨.atoms,.inl ⟨⟨0,?_⟩,rfl⟩⟩
     cases on : cfg.xsettings <;> rfl
+  · exact fun _ => Client.start_stable fresh
   · refine ⟨rfl,rfl,rfl,rfl,Client.start_idle fresh,?_,by simp⟩
     intro j mem
     simp only [Bool.false_eq_true,↓reduceIte,List.nil_append] at mem
@@ -2673,7 +2688,7 @@ theorem State.StartupConsistent.once {s : State lim} {root log}
     (valid : s.StartupConsistent root log)
     (started : log ≠ [] ∨ s.jobs.filter discoveryJob ≠ []) :
     s.queuedLinks = [] ∧ s.linkSerials = [] := by
-  rcases valid.2.1 with ⟨h,j,_⟩ | ⟨a,b,_⟩
+  rcases valid.2.1.1 with ⟨h,j,_⟩ | ⟨a,b,_⟩
   · simp [h,j] at started
   · exact ⟨a,b⟩
 
@@ -2736,21 +2751,25 @@ private theorem early_advance {s t : State lim} {job : Job} {tail} {sent : Clien
 
 private theorem State.upstream.carry {s t : State lim} {p}
     (old : s.upstream) (push : Sequence.Push s.client.seq t.client.seq p)
-    (queued : s.queuedLinks = t.queuedLinks) (tickets : t.linkSerials = s.linkSerials) :
+    (queued : s.queuedLinks = t.queuedLinks) (tickets : t.linkSerials = s.linkSerials)
+    (info : t.client.info = s.client.info) (code : t.client.big.opcode = s.client.big.opcode) :
     t.upstream := by
   obtain ⟨a,front | pending⟩ := old
-  · exact ⟨a,.inl ⟨queued.symm.trans front.1,tickets.trans front.2⟩⟩
-  · obtain ⟨j,n,entry,items,out,kind⟩ := pending
+  · obtain ⟨k,same⟩ := front.1
+    exact ⟨a,.inl ⟨⟨k,by rw [info,← queued,same]⟩,tickets.trans front.2⟩⟩
+  · obtain ⟨j,n,entry,items,out,kind,request,installed,rooted⟩ := pending
     exact ⟨a,.inr ⟨queued.symm.trans j,n,entry,tickets.trans items,
-      (Client.outstanding_push push).mpr (.inl out),kind⟩⟩
+      (Client.outstanding_push push).mpr (.inl out),kind,by rw [info]; exact request,
+      by rw [code]; exact installed,rooted⟩⟩
 
 private theorem order_barrier {s t : State lim} {p log} (order : s.order log)
     (push : Sequence.Push s.client.seq t.client.seq p) (jobs : t.jobs = s.jobs)
-    (tickets : t.tickets = s.tickets) : t.order log := by
+    (tickets : t.tickets = s.tickets) (info : t.client.info = s.client.info)
+    (code : t.client.big.opcode = s.client.big.opcode) : t.order log := by
   have queued : s.queuedLinks = t.queuedLinks := by simp only [State.queuedLinks,jobs]
   have issued : t.linkSerials = s.linkSerials := by simp only [State.linkSerials,tickets]
   rcases order with ⟨a,b,c⟩ | ⟨a,b,c⟩
-  · exact .inl ⟨a,jobs.symm ▸ b,c.carry push queued issued⟩
+  · exact .inl ⟨a,jobs.symm ▸ b,c.carry push queued issued info code⟩
   · exact .inr ⟨queued.symm.trans a,issued.trans b,by rw [jobs]; exact c⟩
 
 private theorem link_advance {s t : State lim} {job : Job} {tail} {sent : Client.Write lim}
@@ -2771,6 +2790,15 @@ private theorem link_advance {s t : State lim} {job : Job} {tail} {sent : Client
       cases lk : link ticket <;>
         simp [linkJob,tag,lk,State.insertTicket,linkTicket]
 
+private theorem property_address {op : Sequence.Operation}
+    (kind : (op.pending 0).reply = some .getProperty) : (op.pending 0).subject.isSome := by
+  cases op <;> simp only [Sequence.Operation.pending] at kind
+  case window x => cases x <;> first | rfl | cases kind
+  case graphics x => cases x <;> cases kind
+  case randr _ _ _ x => cases x <;> cases kind
+  case xkb _ x => cases x <;> cases kind
+  all_goals first | cases kind | split at kind <;> cases kind
+
 private theorem upstream_advance {s t : State lim} {job : Job} {tail} {sent : Client.Write lim}
     (jobs : s.jobs = job :: tail) (issued : s.client.issue job.op job.auth 0 = .ok (some sent))
     (normal : sent.retry = false) (ok : State.advance {s with jobs := tail} job sent = .ok t)
@@ -2779,26 +2807,40 @@ private theorem upstream_advance {s t : State lim} {job : Job} {tail} {sent : Cl
   have push : Sequence.Push s.client.seq t.client.seq sent.out.sent.entry :=
     by rw [(advance_jobs ok).client]; exact facts.push
   obtain ⟨queue,tickets⟩ := link_advance jobs ok
+  obtain ⟨info,code,_,big⟩ := Client.State.issue_basis issued
+  have client := (advance_jobs ok).client
   cases h : linkJob job with
   | none =>
     rw [h] at queue tickets
-    exact old.carry push queue tickets
+    exact old.carry push queue tickets (by rw [client,info]) (by rw [client,code])
   | some pair =>
     obtain ⟨a,kind⟩ := pair
     rw [h] at queue tickets
-    obtain ⟨link,⟨j,b⟩ | ⟨j,_⟩⟩ := old
-    · have eq : (a,kind) :: t.queuedLinks = [(link,some link.kind)] := queue.symm.trans j
+    obtain ⟨link,⟨⟨k,j⟩,b⟩ | ⟨j,_⟩⟩ := old
+    · have eq : (a,kind) :: t.queuedLinks = [(link,link.entry s.client.info k)] := queue.symm.trans j
       injection eq with hd tl
       cases hd
-      refine ⟨a,.inr ⟨by assumption,s.client.seq.next,sent.out.sent.entry,?_,
-        (Client.outstanding_push push).mpr (.inr ⟨rfl,rfl⟩),?_⟩⟩
-      · rw [tickets,b,facts.serial]; rfl
-      · rw [(Client.State.issue_startup issued).2 normal]
+      have pending : job.op.pending 0 = a.entry s.client.info k := by
         simp only [linkJob,bind,Option.bind,pure] at h
         split at h <;> try contradiction
         dsimp only at h
         split at h <;> try contradiction
         exact congrArg Prod.snd (Option.some.inj h)
+      have typed : (job.op.pending 0).reply = some a.kind := by rw [pending,Link.entry_kind]
+      have actual := Resources.issue_pending
+        (s.client.issue_ok _ _ _ _ issued).2.1 normal typed
+      refine ⟨a,.inr ⟨by assumption,s.client.seq.next,sent.out.sent.entry,?_,
+        (Client.outstanding_push push).mpr (.inr ⟨rfl,rfl⟩),actual ▸ typed,
+        ⟨k,by rw [client,info,actual,pending]⟩,?_,?_⟩⟩
+      · rw [tickets,b,facts.serial]; rfl
+      · intro eq
+        subst a
+        rw [client]
+        exact big normal (by rw [actual,typed]; rfl)
+      · intro eq
+        subst a
+        rw [actual]
+        exact property_address typed
     · rw [j] at queue
       contradiction
 
@@ -2858,7 +2900,10 @@ theorem State.StartupConsistent.poll {s : State lim} {root log} {w : Write lim}
     rename_i t done
     cases ok
     simp only [discoveryWrites,Bool.false_eq_true,↓reduceIte,jobs]
-    refine ⟨order_advance jobs issued retry done valid.2.1,?_⟩
+    refine ⟨⟨order_advance jobs issued retry done valid.2.1.1,?_⟩,?_⟩
+    · intro nil
+      rw [(advance_jobs done).client]
+      exact (Client.State.issue_basis issued).2.2.1 (valid.2.1.2 (List.append_eq_nil_iff.mp nil).1)
     rcases valid.2.2 with settled | early
     · exact .inl (settled.extend (t := t) (advance_jobs done).data _)
     · exact .inr (early_advance jobs issued done early)
@@ -2866,7 +2911,9 @@ theorem State.StartupConsistent.poll {s : State lim} {root log} {w : Write lim}
     cases ok
     simp only [discoveryWrites,↓reduceIte,List.append_nil]
     have push := (Client.State.monitor_write issued).push
-    refine ⟨order_barrier (t := {s with client := sent.state}) valid.2.1 push rfl rfl,?_⟩
+    obtain ⟨info,code,stable,_⟩ := Client.State.issue_basis issued
+    refine ⟨⟨order_barrier (t := {s with client := sent.state}) valid.2.1.1 push rfl rfl info code,
+      stable ∘ valid.2.1.2⟩,?_⟩
     rcases valid.2.2 with settled | early
     · exact .inl settled
     · obtain ⟨off,live,refresh,slots,idle,work,old⟩ := early
@@ -2882,9 +2929,10 @@ private theorem startup_install {s t : State lim} (order : s.StartupConsistent s
     (jobs : t.jobs = s.jobs) (tickets : t.tickets = s.tickets) (seq : t.client.seq = s.client.seq)
     (slots : t.slots = s.slots) (refresh : t.refresh = s.refresh)
     (closing : t.closing = s.closing) (off : t.discovered = s.discovered)
-    (data : t.monitors = s.monitors) : t.StartupConsistent t.client.choice.screen.root [] := by
+    (data : t.monitors = s.monitors) (info : t.client.info = s.client.info)
+    (big : t.client.big = s.client.big) : t.StartupConsistent t.client.choice.screen.root [] := by
   refine ⟨initial.1,?_,?_⟩
-  · simpa only [State.order,State.upstream,State.queuedLinks,State.linkSerials,jobs,tickets,seq]
+  · simpa only [State.order,State.upstream,State.queuedLinks,State.linkSerials,jobs,tickets,seq,info,big]
       using order.2.1
   · simpa only [State.ScaleSettled,State.discovering,Client.State.WatchIdle,
       settings,jobs,tickets,slots,refresh,closing,off,data] using order.2.2
@@ -2903,12 +2951,14 @@ theorem connect_installed {cfg : Startup.Config} {r next : Reader} {s : State li
   generalize hw : (if paced then (if shared then s.allowSharing else s).allowPacing
     else if shared then s.allowSharing else s) = w at init ⊢
   have clocks : ((w.selectionTick now).xdndTick now).client.settings = w.client.settings ∧
-      ((w.selectionTick now).xdndTick now).client.seq = w.client.seq := by
+      ((w.selectionTick now).xdndTick now).client.seq = w.client.seq ∧
+      ((w.selectionTick now).xdndTick now).client.info = w.client.info ∧
+      ((w.selectionTick now).xdndTick now).client.big = w.client.big := by
     simp only [State.selectionTick,State.xdndTick,SelectionWire.State.tick,XdndWire.State.tick]
     repeat' split
-    all_goals exact ⟨rfl,rfl⟩
+    all_goals exact ⟨rfl,rfl,rfl,rfl⟩
   apply startup_install order init
-  all_goals try first | rw [clocks.1] | rw [clocks.2]
+  all_goals try first | rw [clocks.1] | rw [clocks.2.1] | rw [clocks.2.2.1] | rw [clocks.2.2.2]
   all_goals subst w; cases shared <;> cases paced <;> rfl
 
 private theorem State.order.claim {s : State lim} {log n ticket a}
@@ -2916,16 +2966,19 @@ private theorem State.order.claim {s : State lim} {log n ticket a}
     (stage : link ticket = some a) :
     log = [] ∧ s.jobs.filter discoveryJob = [] ∧ s.queuedLinks = [] ∧
     (s.tickets.filter (·.1 != n)).filterMap linkTicket = [] ∧
-    ∃ entry, Client.Outstanding s.client.seq n entry ∧ entry.reply = some a.kind := by
+    ∃ entry, Client.Outstanding s.client.seq n entry ∧ entry.reply = some a.kind ∧
+      (∃ k, entry = a.entry s.client.info k) ∧
+      (a = .big → s.client.big.opcode = some entry.opcode) ∧
+      (a = .dpi → entry.subject.isSome) := by
   have mem : (n,a) ∈ s.linkSerials := by
     obtain ⟨pre,post,h,_⟩ := List.lookup_eq_some_iff.mp lookup
     exact List.mem_filterMap.mpr ⟨(n,ticket),by simp [h],by simp [linkTicket,stage]⟩
   rcases order with ⟨empty,jobs,b,queued | pending⟩ | ⟨_,off,_⟩
   · simp [queued.2] at mem
-  · obtain ⟨no,m,p,items,out,kind⟩ := pending
+  · obtain ⟨no,m,p,items,out,kind,basis⟩ := pending
     rw [items,List.mem_singleton,Prod.mk.injEq] at mem
     obtain ⟨rfl,rfl⟩ := mem
-    refine ⟨empty,jobs,no,?_,p,out,kind⟩
+    refine ⟨empty,jobs,no,?_,p,out,kind,basis⟩
     apply List.filterMap_eq_nil_iff.mpr
     intro pair kept
     obtain ⟨old,different⟩ := List.mem_filter.mp kept
@@ -2975,7 +3028,7 @@ private theorem scale_answer {s t : State lim} {data : ReplyData} {ticket : Tick
           discoveryJob = [] := by
         rw [List.filter_append,before]
         rfl
-      refine ⟨.inl ⟨rfl,jobs,.big,.inl ⟨?_,none⟩⟩,.inl ⟨rfl,opcode,found,rfl,jobs⟩⟩
+      refine ⟨.inl ⟨rfl,jobs,.big,.inl ⟨⟨opcode,?_⟩,none⟩⟩,.inl ⟨rfl,opcode,found,rfl,jobs⟩⟩
       simp only [State.queuedLinks,Bool.false_eq_true,↓reduceIte,List.filterMap_append,show s.jobs.filterMap linkJob = [] from links]
       rfl
     · rename_i missing
@@ -3034,7 +3087,7 @@ theorem State.StartupConsistent.scale_handoff {s u t : State lim} {root log} {d 
     · exact ⟨.dpi,.dpi,h,rfl,.inl rfl,.inl rfl⟩
     · exact ⟨.big,.big,h,rfl,.inr rfl,.inr rfl⟩
   obtain ⟨ticket,a,lookup,stage,step,kind⟩ := info
-  obtain ⟨empty,jobs,queued,removed,p,out,reply⟩ := valid.2.1.claim lookup stage
+  obtain ⟨empty,jobs,queued,removed,p,out,reply,_⟩ := valid.2.1.1.claim lookup stage
   obtain ⟨data,done⟩ := handled_answer (by rcases step with rfl | rfl <;> simp) lookup ok
   have before : u.jobs.filter discoveryJob = [] := by rw [ok.1,jobs]
   have links : u.queuedLinks = [] := by simp only [queuedLinks,ok.1]; exact queued
@@ -3045,19 +3098,22 @@ theorem State.StartupConsistent.scale_handoff {s u t : State lim} {root log} {d 
   simpa only [Option.some.injEq] using h.2
 
 private def State.awaitingDpi (s : State lim) : Prop :=
-  s.jobs.filter discoveryJob = [] ∧ s.queuedLinks = [(.dpi,some .getProperty)] ∧
+  s.jobs.filter discoveryJob = [] ∧ s.queuedLinks = [(.dpi,Link.entry .dpi s.client.info 0)] ∧
     s.linkSerials = [] ∧ s.client.WatchIdle
 
 private theorem resource_kind {c : Client.State lim} {dpi : WindowRequest}
-    (ok : Wm.resourceQuery c = .ok dpi) : dpi.reply = some .getProperty := by
+    (ok : Wm.resourceQuery c = .ok dpi) :
+    (Sequence.Operation.window dpi).pending 0 = Link.entry .dpi c.info 0 := by
   simp only [Wm.resourceQuery,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
+  rename_i screen found _ _ _
+  simp [Link.entry,found]
   rfl
 
 private theorem queue_dpi {s t : State lim} {dpi : WindowRequest}
     (jobs : s.jobs.filter discoveryJob = []) (links : s.queuedLinks = []) (none : s.linkSerials = [])
-    (idle : s.client.WatchIdle) (kind : dpi.reply = some .getProperty)
+    (idle : s.client.WatchIdle) (kind : (Sequence.Operation.window dpi).pending 0 = Link.entry .dpi s.client.info 0)
     (ok : s.add ({op := Client.queryBig} ::
         (if s.config.xkb then [{op := Client.queryKeyboard}] else []) ++ [wait (.window dpi) .dpi]) =
       .ok t) : t.awaitingDpi := by
@@ -3069,7 +3125,7 @@ private theorem queue_dpi {s t : State lim} {dpi : WindowRequest}
     split <;> rfl
   · unfold State.queuedLinks at *
     simp only [Bool.false_eq_true,↓reduceIte,List.filterMap_append,links]
-    split <;> simp [linkJob,After.ticket,wait,link,Sequence.Operation.pending,kind]
+    split <;> simp [linkJob,After.ticket,wait,link,kind]
 
 private theorem State.awaitingDpi.more {s t : State lim} {job : Job}
     (h : s.awaitingDpi) (quiet : discoveryJob job = false) (other : linkJob job = none)
@@ -3155,14 +3211,14 @@ theorem State.StartupConsistent.atom_handoff {s u t : State lim} {root log} {d :
     log = [] ∧ s.jobs.filter discoveryJob = [] ∧
     (∃ p, Client.Outstanding s.client.seq d.state.acknowledged p ∧ p.reply = some .internAtom) ∧
     t.order [] ∧ t.awaitingDpi := by
-  obtain ⟨empty,jobs,queued,removed,p,out,reply⟩ :=
-    valid.2.1.claim (ticket := .atoms) (a := .atoms) pending rfl
+  obtain ⟨empty,jobs,queued,removed,p,out,reply,_⟩ :=
+    valid.2.1.1.claim (ticket := .atoms) (a := .atoms) pending rfl
   obtain ⟨data,done⟩ := handled_answer (ticket := .atoms) (by simp) pending ok
   have before : u.jobs.filter discoveryJob = [] := by rw [ok.1,jobs]
   have links : u.queuedLinks = [] := by simp only [queuedLinks,ok.1]; exact queued
   have h := atom_answer (s := {u with tickets := s.tickets.filter (·.1 != d.state.acknowledged)})
     before links removed idle done
-  exact ⟨empty,jobs,⟨p,out,reply⟩,.inl ⟨rfl,h.1,.dpi,.inl ⟨h.2.1,h.2.2.1⟩⟩,h⟩
+  exact ⟨empty,jobs,⟨p,out,reply⟩,.inl ⟨rfl,h.1,.dpi,.inl ⟨⟨0,h.2.1⟩,h.2.2.1⟩⟩,h⟩
 
 /-! ## Startup responses through the batch reader -/
 
@@ -3186,7 +3242,7 @@ theorem State.batch_keyed {s t : State lim} {r next : Reader} {msg : Client.Mess
 -- Peer processing can update clipboard and XDND bookkeeping, but these
 -- fields belong to the original client read.
 private def connection (s : Client.State lim) :=
-  (s.closed,s.settings,s.seq,s.choice,s.monitors,s.big)
+  (s.closed,s.settings,s.seq,s.choice,s.monitors,s.big,s.info)
 
 private theorem selection_connection {a b : SelectionWire.State lim} {c t : Client.State lim}
     {msg : Client.Message} (ok : a.receive c msg = .ok (b,t)) :
@@ -3235,6 +3291,7 @@ structure State.ReplyPath (s u v t : State lim) (r next : Reader) (d : Sequence.
     s.client.receiveKeyed r = .ok (.ready client (.response d) next) ∧
     s.client.receive r = .ok (.ready raw (.response d) next) ∧
     u.client.monitors = raw.monitors ∧ u.client.big = raw.big
+  info : u.client.info = s.client.info
   watch : u.client.settings = s.client.settings
   live : u.client.closed = false
   choice : u.client.choice = s.client.choice
@@ -3274,14 +3331,15 @@ theorem State.reply_path {s t : State lim} {r next : Reader} {d : Sequence.Deliv
     obtain ⟨jobs,tickets,slots,refresh,closing,phase,snapshot,discovered,same⟩ := response_observed observed
     have eq := same.trans kept
     simp only [connection,Prod.mk.injEq] at eq
-    obtain ⟨closed,settings,queue,screen,monitorInfo,caps⟩ := eq
+    obtain ⟨closed,settings,queue,screen,monitorInfo,caps,info⟩ := eq
     split at ok <;> try contradiction
     rename_i v answered
     split at ok <;> try contradiction
     rename_i pair resumed
     cases ok
     refine ⟨{u with shares := u.shares.map fun y => (y.1,y.2.response d.state.acknowledged false)},v,
-      decoded,⟨client,raw,keyed,single,monitorInfo.trans monitors,caps.trans big⟩,settings.trans watch,
+      decoded,⟨client,raw,keyed,single,monitorInfo.trans monitors,caps.trans big⟩,
+      info.trans (Client.State.keyed_basis keyed).1,settings.trans watch,
       closed.trans live,screen.trans choice,queue.trans seq,slots,refresh,closing,
       phase,snapshot,discovered,⟨jobs,tickets,answered⟩,resumed⟩
 
@@ -3345,12 +3403,12 @@ private theorem State.StartupConsistent.before_link {s : State lim} {root log se
     (stage : link ticket = some a) :
     log = [] ∧ s.discovering ∧
     ∃ entry, Client.Outstanding s.client.seq serial entry ∧ entry.reply = some a.kind := by
-  obtain ⟨rfl,_,_,_,out⟩ := valid.2.1.claim lookup stage
+  obtain ⟨rfl,_,_,_,p,out,kind,_⟩ := valid.2.1.1.claim lookup stage
   have absent : s.monitors = none := by
     have plan := valid.1.2.2.2.1
     cases plan
     all_goals exact (by assumption : s.beforeRead).2
-  refine ⟨rfl,valid.2.2.resolve_left ?_,out⟩
+  refine ⟨rfl,valid.2.2.resolve_left ?_,p,out,kind⟩
   simp [State.ScaleSettled,absent]
 
 private theorem scale_settings {s t : State lim} {data : ReplyData} {ticket : Ticket}
@@ -3625,7 +3683,7 @@ private theorem State.StartupConsistent.receipt {s u v t : State lim}
   obtain ⟨links,serials⟩ := valid.once (.inl started)
   obtain ⟨screen,_,records,_,unique,bounds,tracked⟩ := valid.1
   refine ⟨silent,⟨by rw [client,path.choice,screen],by rw [client,path.live],?_,
-    plan seq data step.read shape,?_,?_,?_⟩,.inr ⟨?_,?_,.inl (by simp)⟩,?_⟩
+    plan seq data step.read shape,?_,?_,?_⟩,⟨.inr ⟨?_,?_,.inl (by simp)⟩,by simp⟩,?_⟩
   · simpa only [List.forall_mem_append,List.forall_mem_singleton] using And.intro records realized
   · rw [tickets]
     exact (List.filter_sublist.map Prod.fst).nodup unique
@@ -4805,7 +4863,7 @@ theorem State.StartupConsistent.monitor_reply {s t : State lim} {root log r next
   have matched := (Sequence.State.read_ok path.decoded).1
   refine ⟨outcome,⟨by rw [done.client,screen],by rw [done.client,path.live],records,
     .listening q e err n version first ?_ ext target supported ?_ ?_,?_,?_,?_⟩,
-    .inr ⟨?_,?_,.inl started⟩,done.progress.imp_left Or.inl⟩
+    ⟨.inr ⟨?_,?_,.inl started⟩,fun h => False.elim (started h)⟩,done.progress.imp_left Or.inl⟩
   · rw [seqEq]
     refine ⟨a,b,by omega,c,?_⟩
     unfold Sequence.State.next
@@ -4948,7 +5006,7 @@ theorem State.StartupConsistent.monitor_notification {s t : State lim} {root log
     refine ⟨⟨by rw [client,rootEq],by rw [client,before.live],records,
       .listening q e err index version start (by rw [seq]; exact order) ext target supported
         (by rw [seq]; exact selection) phase,by rw [tickets]; exact unique,
-      by rw [seq,tickets]; exact bounds,?_⟩,.inr ⟨?_,?_,.inl started⟩,?_⟩
+      by rw [seq,tickets]; exact bounds,?_⟩,⟨.inr ⟨?_,?_,.inl started⟩,fun h => False.elim (started h)⟩,?_⟩
     · unfold State.tracked
       rw [seq,tickets]
       exact tracked
@@ -5835,6 +5893,7 @@ private structure Bypasses (s : State lim) (c : Client.State lim) : Prop where
   live : c.closed = false
   metadata : c.monitors = s.client.monitors
   idle : s.client.WatchIdle → c.WatchIdle
+  basis : s.client.Basis c
   number : c.seq.next = s.client.seq.next
   ack : s.client.seq.acknowledged ≤ c.seq.acknowledged
   before : ∀ {n p}, Client.Outstanding c.seq n p → Client.Outstanding s.client.seq n p
@@ -5850,7 +5909,7 @@ private theorem bypass_keyed {s : State lim} {c : Client.State lim} {root log r 
       s.scaleRequest d.state.acknowledged := by
   obtain ⟨choice,idle,⟨same,metadata⟩ | ⟨d,read,seq,keep⟩⟩ := Client.State.interleaved keyed
   · left
-    refine ⟨choice,live,metadata,idle,?_,?_,?_,?_,?_⟩
+    refine ⟨choice,live,metadata,idle,Client.State.keyed_basis keyed,?_,?_,?_,?_,?_⟩
     all_goals rw [same] <;> intros <;> first | exact Nat.le_refl _ | assumption
   by_cases hit : s.scaleRequest d.state.acknowledged
   · exact .inr ⟨d,read,hit⟩
@@ -5858,7 +5917,7 @@ private theorem bypass_keyed {s : State lim} {c : Client.State lim} {root log r 
   have metadata := keep (fun eq => hit (query_request valid eq))
     fun _ typed => hit (randr_request valid (Client.Outstanding.of_read read) typed)
   left
-  refine ⟨choice,live,metadata,idle,?_,?_,?_,?_,?_⟩
+  refine ⟨choice,live,metadata,idle,Client.State.keyed_basis keyed,?_,?_,?_,?_,?_⟩
   all_goals rw [seq]
   · exact matched.2.2.1
   · exact Nat.le_of_lt matched.2.1
@@ -5932,13 +5991,16 @@ private theorem Bypasses.consistent {s t : State lim} {root log}
     refine ((List.mem_filter (p := fun z : Nat × Ticket => discoveryTicket z.2)).mp ?_).1
     rw [h.tickets]
     exact List.mem_filter.mpr ⟨by simp [items],by cases k <;> rfl⟩
-  · unfold State.order
+  · refine ⟨?_,fun empty => (pass.basis.2 (valid.2.1.2 empty)).1⟩
+    unfold State.order
     rw [h.queued,h.links,h.jobs]
-    rcases valid.2.1 with ⟨empty,off,a,front | pending⟩ | done
-    · exact .inl ⟨empty,off,a,.inl ⟨h.queued.trans front.1,h.links.trans front.2⟩⟩
-    · obtain ⟨j,n,entry,items,out,kind⟩ := pending
+    rcases valid.2.1.1 with ⟨empty,off,a,front | pending⟩ | done
+    · exact .inl ⟨empty,off,a,.inl ⟨by rw [pass.basis.1,h.queued]; exact front.1,
+        h.links.trans front.2⟩⟩
+    · obtain ⟨j,n,entry,items,out,kind,request,installed,rooted⟩ := pending
       exact .inl ⟨empty,off,a,.inr ⟨h.queued.trans j,n,entry,h.links.trans items,
-        pass.stays out kind (link_request valid.1 items),kind⟩⟩
+        pass.stays out kind (link_request valid.1 items),kind,by rw [pass.basis.1]; exact request,
+        fun eq => (pass.basis.2 (valid.2.1.2 empty)).2 _ (installed eq),rooted⟩⟩
     exact .inr done
   exact valid.2.2.imp (fun done => by
     unfold State.ScaleSettled
@@ -5969,22 +6031,26 @@ private structure Handled (s t : State lim) extends Unchanged s t where
   choice : t.client.choice = s.client.choice
   seq : t.client.seq = s.client.seq
   watch : s.client.WatchIdle → t.client.WatchIdle
+  info : t.client.info = s.client.info
+  big : t.client.big = s.client.big
 
 private theorem Handled.refl (s : State lim) : Handled s s :=
-  ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+  ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id,rfl,rfl⟩
 
 private theorem Handled.trans {s u t : State lim} (a : Handled s u) (b : Handled u t) :
     Handled s t :=
   ⟨⟨⟨b.metadata.trans a.metadata,b.jobs.trans a.jobs,b.tickets.trans a.tickets,
       b.data.trans a.data,b.phase.trans a.phase⟩,b.queued.trans a.queued,b.links.trans a.links,
       b.subset.trans a.subset,b.early ∘ a.early⟩,
-    b.choice.trans a.choice,b.seq.trans a.seq,b.watch ∘ a.watch⟩
+    b.choice.trans a.choice,b.seq.trans a.seq,b.watch ∘ a.watch,
+    b.info.trans a.info,b.big.trans a.big⟩
 
 private theorem Handled.consistent {s t : State lim} {root log}
     (h : Handled s t) (valid : s.StartupConsistent root log) (live : t.client.closed = false) :
     t.StartupConsistent root log := by
   refine Bypasses.consistent ?_ valid h.toUnchanged
-  refine ⟨h.choice,live,h.metadata,h.watch,?_,?_,?_,?_,?_⟩
+  refine ⟨h.choice,live,h.metadata,h.watch,⟨h.info,by rw [h.big]; exact fun old => ⟨old,fun _ eq => eq⟩⟩,
+    ?_,?_,?_,?_,?_⟩
   all_goals rw [h.seq] <;> intros <;> first | exact Nat.le_refl _ | assumption
 
 private theorem Handled.fixed {s t : State lim} (client : t.client = s.client)
@@ -5994,7 +6060,7 @@ private theorem Handled.fixed {s t : State lim} (client : t.client = s.client)
   simp only [startupQueues,Prod.mk.injEq] at jobs
   exact ⟨⟨⟨by rw [client],jobs.1,by rw [tickets],data,phase⟩,jobs.2,
     by unfold State.linkSerials; rw [tickets],by rw [tickets]; exact .refl _,early⟩,
-    by rw [client],by rw [client],by rw [client]; exact id⟩
+    by rw [client],by rw [client],by rw [client]; exact id,by rw [client],by rw [client]⟩
 
 private theorem event_handled {s t : State lim} {msg events}
     (ok : s.event msg = .ok (t,events)) : Handled s t := by
@@ -6067,7 +6133,7 @@ private theorem handled_filter (s : State lim) (f : Nat × Ticket → Bool)
     (keep : ∀ x ∈ s.tickets, f x = false → discoveryTicket x.2 = false ∧ link x.2 = none) :
     Handled s {s with tickets := s.tickets.filter f} := by
   obtain ⟨tags,links⟩ := filtered_tickets s.tickets f keep
-  refine ⟨⟨⟨rfl,rfl,tags,rfl,rfl⟩,rfl,links,List.filter_sublist,?_⟩,rfl,rfl,id⟩
+  refine ⟨⟨⟨rfl,rfl,tags,rfl,rfl⟩,rfl,links,List.filter_sublist,?_⟩,rfl,rfl,id,rfl,rfl⟩
   rintro ⟨a,b,c,d,e,jobs,ts⟩
   exact ⟨a,b,c,d,e,jobs,fun x mem => ts x (List.mem_filter.mp mem).1⟩
 
@@ -6076,16 +6142,16 @@ private theorem handled_filter (s : State lim) (f : Nat × Ticket → Bool)
 -- decision. A reset can therefore start a keyboard reload without adding
 -- an early job to a connection still waiting for its scale.
 private def dispatchView (s : State lim) :=
-  (s.client.choice,s.client.seq,s.client.settings,s.client.monitors,
+  (s.client.choice,s.client.seq,s.client.settings,s.client.monitors,s.client.info,s.client.big,
     s.monitorRead,s.monitors,s.tickets,startupQueues s)
 
 private theorem Handled.then_late {s u t : State lim} (prior : Handled s u)
     (late : ¬ s.discovering) (eq : dispatchView t = dispatchView u) : Handled s t := by
   simp only [dispatchView,startupQueues,Prod.mk.injEq] at eq
-  obtain ⟨choice,seq,watch,metadata,phase,data,tickets,jobs,links⟩ := eq
+  obtain ⟨choice,seq,watch,metadata,info,big,phase,data,tickets,jobs,links⟩ := eq
   refine ⟨⟨⟨metadata.trans prior.metadata,jobs.trans prior.jobs,?_,data.trans prior.data,
     phase.trans prior.phase⟩,links.trans prior.queued,?_,?_,fun h => False.elim (late h)⟩,
-    choice.trans prior.choice,seq.trans prior.seq,?_⟩
+    choice.trans prior.choice,seq.trans prior.seq,?_,info.trans prior.info,big.trans prior.big⟩
   · rw [tickets]; exact prior.tickets
   · unfold State.linkSerials; rw [tickets]; exact prior.links
   · rw [tickets]; exact prior.subset
@@ -6129,7 +6195,7 @@ private theorem unmapped_handled (s : State lim) : Handled s s.unmapped := by
   split
   · have step := handled_filter s _ keep
     exact ⟨⟨⟨rfl,rfl,step.tickets,rfl,rfl⟩,step.queued,step.links,step.subset,step.early⟩,
-      step.choice,step.seq,step.watch⟩
+      step.choice,step.seq,step.watch,step.info,step.big⟩
   exact .refl _
 
 private theorem unkeyed_handled {s t : State lim} (ok : s.unkeyed = .ok t) : Handled s t := by
@@ -6158,7 +6224,7 @@ private theorem ignored_handled {s t : State lim} {r}
   have complete : Handled s (s.completion r) := by
     unfold State.completion
     repeat' split
-    all_goals exact ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+    all_goals exact ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id,rfl,rfl⟩
   exact complete.trans step
 
 
@@ -6170,13 +6236,13 @@ private theorem peer_handled {s t : State lim}
     (refresh : t.refresh = s.refresh) (slots : s.slots = [] → t.slots = []) :
     Handled s t := by
   simp only [connection,Prod.mk.injEq] at same
-  obtain ⟨_,settings,seq,choice,metadata,_⟩ := same
+  obtain ⟨_,settings,seq,choice,metadata,big,info⟩ := same
   have idle : s.client.WatchIdle → t.client.WatchIdle := by
     unfold Client.State.WatchIdle
     rw [settings]; exact id
   refine ⟨⟨⟨metadata,by rw [jobs],by rw [tickets],data,phase⟩,
     by unfold State.queuedLinks; rw [jobs],by unfold State.linkSerials; rw [tickets],
-    by rw [tickets]; exact .refl _,?_⟩,choice,seq,idle⟩
+    by rw [tickets]; exact .refl _,?_⟩,choice,seq,idle,info,big⟩
   rintro ⟨a,b,c,d,e,f,g⟩
   exact ⟨discovered.trans a,closing.trans b,refresh.trans c,slots d,idle e,
     jobs.symm ▸ f,tickets.symm ▸ g⟩
@@ -6242,7 +6308,7 @@ private theorem handle_event {s t : State lim} {c : Client.State lim} {r msg eve
       | exact good.trans (mapping_handled (by assumption))
       | exact good.trans (ignored_handled (by assumption))
       | exact good.trans (event_handled (by assumption))
-      | exact good.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+      | exact good.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id,rfl,rfl⟩
 
 /-- Dispatch preserves every startup and monitor obligation established
 at the keyed client boundary. This covers both deferral and immediate
@@ -6379,13 +6445,14 @@ private theorem answer_handled {s u t : State lim} {ticket data}
     cases ok
     exact ⟨⟨⟨prior.metadata,prior.jobs,prior.tickets,prior.data,prior.phase⟩,prior.queued,
       prior.links,prior.subset,fun h => False.elim (Bool.noConfusion (early h))⟩,
-      prior.choice,prior.seq,by simp [Client.State.WatchIdle,Client.State.close]⟩
+      prior.choice,prior.seq,by simp [Client.State.WatchIdle,Client.State.close],
+      prior.info,prior.big⟩
   all_goals
     simp only [State.answer,pure,Except.pure] at ok
     repeat' split at ok <;> try contradiction
     all_goals first
       | exact prior.trans (add_version ok rfl rfl rfl)
-      | cases ok; exact prior.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+      | cases ok; exact prior.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id,rfl,rfl⟩
       | cases ok; exact prior.then_late (fun h => Bool.noConfusion (early h)) rfl
 
 
@@ -6471,7 +6538,7 @@ theorem State.StartupConsistent.other_answer {s t : State lim} {r next events ro
       refine peer_handled ?_ path.answered.1 path.answered.2.1 path.phase path.snapshot
         path.discovered path.closing path.refresh (path.slots.trans ·)
       simp only [connection,path.live,open_,path.watch,settings,path.seq,seq,path.choice,
-        choice,metadata,monitors,big,cap]
+        choice,metadata,monitors,big,cap,path.info,(Client.State.keyed_basis keyed).1]
     exact (first.trans (answer_replay path valid.1.2.2.2.2.1 skip)).consistent ready live
   rw [read] at same
   cases same
@@ -6494,7 +6561,7 @@ private theorem refusal_handled {s : State lim} {root log} {d : Sequence.Deliver
       apply False.elim
       apply skip
       simp [State.scaleRequest,State.atomsPending,State.scalePending,State.discoveryPending,hit])
-  exact prior.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id⟩
+  exact prior.trans ⟨⟨⟨rfl,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,id⟩,rfl,rfl,id,rfl,rfl⟩
 
 /-- A live, unrelated error disables sharing. Its serial filter neither
 removes a startup ticket nor changes the monitor or its outstanding read. -/
@@ -6553,5 +6620,199 @@ theorem State.StartupConsistent.read_ready {s t : State lim} {root log r msg nex
     simp only [State.ready,Bool.and_eq_true,Bool.not_eq_true'] at ready
     exact ready.2
   exact (valid.read_other ok live).imp_left fun h => ⟨h,h.settled (.inl ready)⟩
+
+
+/-! ## Failure of pre-discovery links (review/PLAN.md §8a) -/
+
+/-- Each startup continuation supplies its own error target and major
+opcode. The resource property uses the root of screen zero. -/
+theorem State.StartupConsistent.link_entry {s : State lim} {root log}
+    {r next} {d : Sequence.Delivery}
+    (valid : s.StartupConsistent root log)
+    (pending : s.atomsPending d.state.acknowledged ∨ s.scalePending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) :
+    (d.entry.reply = some .internAtom ∧ d.entry.opcode = 16 ∧ d.entry.subject = none) ∨
+    (d.entry.reply = some .getProperty ∧ d.entry.opcode = 20 ∧
+      ∃ screen, s.client.info.screens[0]? = some screen ∧ d.entry.subject = some screen.root) ∨
+    (d.entry.reply = some .bigRequestsEnable ∧ s.client.big.opcode = some d.entry.opcode ∧
+      d.entry.subject = none) := by
+  obtain ⟨_,a,lookup,stage,_⟩ := startup_ticket pending
+  obtain ⟨_,_,_,_,p,out,_,⟨k,request⟩,big,dpi⟩ := valid.2.1.1.claim lookup stage
+  rw [out.matched read]
+  cases a
+  · rw [request]; exact .inl ⟨rfl,rfl,rfl⟩
+  · have present := dpi rfl
+    rw [request] at present ⊢
+    cases screen : s.client.info.screens[0]? with
+    | none => simp [Link.entry,screen] at present
+    | some w => exact .inr (.inl ⟨rfl,rfl,w,rfl,by simp [Link.entry,screen]⟩)
+  · specialize big rfl
+    rw [request] at big ⊢
+    exact .inr (.inr ⟨rfl,big,rfl⟩)
+
+private theorem root_local {c : Client.State lim} {d : Sequence.Delivery} {screen}
+    (root : c.info.screens[0]? = some screen) (subject : d.entry.subject = some screen.root) :
+    c.stranger? d = none := by
+  cases hit : c.stranger? d with
+  | none => rfl
+  | some peer =>
+    obtain ⟨_,target,foreign,_⟩ := (c.stranger_iff d peer).mp hit
+    rw [subject] at target
+    cases target
+    obtain ⟨lt,eq⟩ := getElem?_eq_some_iff.mp root
+    simp only [SelectionPeer.foreign,Bool.and_eq_true,Bool.not_eq_true'] at foreign
+    have excluded := foreign.2
+    have present : (c.info.screens.any fun s => s.root == screen.root ||
+        s.defaultColormap == screen.root ||
+        s.depths.any fun a => a.visuals.any fun v => v.id == screen.root) = true :=
+      Array.any_eq_true.mpr ⟨0,lt,by simp [eq]⟩
+    rw [present] at excluded
+    contradiction
+
+/-- A matched startup error cannot be hidden by the watch, deferred
+as a peer failure, or mistaken for a recoverable extension refusal. -/
+theorem PacketReachable.link_failure {s : State lim}
+    {r next root log} {d : Sequence.Delivery} {err : ServerError}
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (pending : s.atomsPending d.state.acknowledged ∨ s.scalePending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) (failure : d.response = .error err) :
+    (∃ e, s.receiveBatches r = .error e ∧ s.receivePaced r = .error e) ∨
+    ∃ t, s.receiveBatches r = .ok (.ready t (.response d) [] next) ∧
+      s.receivePaced r = .ok (.ready t (.response d) [] next,none) ∧
+      t.client.closed = true ∧ t.closing = true ∧ t.jobs = [] ∧ t.tickets = [] ∧
+      t.slots = [] ∧ t.monitors = none ∧ t.monitorRead = .idle := by
+  obtain ⟨_,_,lookup,stage,_⟩ := startup_ticket pending
+  obtain ⟨_,early,_⟩ := valid.before_link lookup stage
+  have codes := path.opcodes
+  have safe : s.client.stranger? d = none ∧ s.client.recoveryOpcode d.entry.opcode = false := by
+    rcases valid.link_entry pending read with ⟨_,op,off⟩ | ⟨_,op,_,root,target⟩ | ⟨_,installed,off⟩
+    · exact ⟨by simp [Client.State.stranger?,off,failure],codes.core (by rw [op]; decide)⟩
+    · exact ⟨root_local root target,codes.core (by rw [op]; decide)⟩
+    exact ⟨by simp [Client.State.stranger?,off,failure],codes.big_code installed⟩
+  obtain ⟨peer,own⟩ := safe
+  cases raw : s.client.receive r with
+  | error e =>
+    have batch : s.receiveBatches r = .error e := by
+      simp only [State.receiveBatches,Client.State.receiveKeyed,Client.State.receivePeers,
+        Client.State.receiveShared,Client.State.receiveSettings,raw,bind,Except.bind]
+    exact .inl ⟨e,batch,by simp only [State.receivePaced,batch,bind,Except.bind]⟩
+  | ok progress =>
+    obtain ⟨_,rfl⟩ := Client.State.error_of_sequence read failure raw
+    obtain ⟨client,keyed,closed,paced⟩ := early.2.2.2.2.1.fatal_local raw failure peer own
+    right
+    simp only [State.receivePaced,State.receiveBatches,keyed,closed,early.2.2.2.1,List.filter_nil,List.map_nil,
+      paced,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure]
+    exact ⟨_,rfl,rfl,closed,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+
+private def linkView (s : State lim) :=
+  (s.client.choice,s.client.closed,s.client.big,s.client.seq,s.client.monitors,
+    s.monitorRead,s.monitors,s.tickets,s.discovered,s.closing,s.refresh)
+
+private structure LinkEffect (s t : State lim) : Prop where
+  same : linkView t = linkView s
+  early : (∀ j ∈ s.jobs, earlyJob j) → ∀ j ∈ t.jobs, earlyJob j
+
+private theorem LinkEffect.add {s u t : State lim} {jobs}
+    (ok : u.add jobs = .ok t) (fresh : jobs.all earlyJob) (prior : LinkEffect s u) :
+    LinkEffect s t := by
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  refine ⟨prior.same,?_⟩
+  intro old j mem
+  rcases List.mem_append.mp mem with kept | added
+  · exact prior.early old j kept
+  exact List.all_eq_true.mp fresh j added
+
+private theorem link_effect {s t : State lim} {data : ReplyData} {ticket : Ticket}
+    (stage : ticket = .atoms ∨ ticket = .dpi ∨ ticket = .big)
+    (ok : s.answer ticket data = .ok t) : LinkEffect s t := by
+  rcases stage with rfl | rfl | rfl
+  · simp only [State.answer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals try cases ok
+    all_goals
+      repeat' refine LinkEffect.add (by assumption) ?_ ?_
+      all_goals first | rfl | exact ⟨rfl,id⟩ | split <;> rfl
+  · simp only [State.answer,State.queryRandR] at ok
+    split at ok <;> exact LinkEffect.add ok rfl ⟨rfl,id⟩
+  · exact LinkEffect.add (s := s) (u := s) (jobs := [wait queryOp .randr]) ok rfl ⟨rfl,id⟩
+
+
+/-- On an atom, DPI or BIG reply, the actual continuation either keeps
+the initial phase or queues the first RandR query. It does not append a
+discovery record before that request has really been issued. -/
+theorem State.StartupConsistent.link_reply {s t : State lim} {root log}
+    {d : Sequence.Delivery} {r next events} {x : Reply}
+    (valid : s.StartupConsistent root log)
+    (pending : s.atomsPending d.state.acknowledged ∨ s.scalePending d.state.acknowledged)
+    (ok : s.receiveBatches r = .ok (.ready t (.response d) events next))
+    (reply : d.response = .reply x) :
+    events = [] ∧ t.StartupConsistent root log := by
+  obtain ⟨rfl,_,_,read,_,empty,slots,idle,order,u,v,path,_,same,atom,scale⟩ :=
+    valid.receive_link pending ok reply
+  obtain ⟨ticket,a,lookup,stage,kind⟩ := startup_ticket pending
+  obtain ⟨_,early,p,out,expect⟩ := valid.before_link lookup stage
+  obtain ⟨data,answer⟩ := handled_answer (by rcases kind with rfl | rfl | rfl <;> simp)
+    lookup path.answered
+  have effect : LinkEffect (retired s u d) t := by
+    rcases same with rfl | rfl
+    · exact link_effect kind answer
+    have h := link_effect kind answer
+    exact ⟨h.same,h.early⟩
+  have fields := effect.same
+  simp only [linkView,retired,Prod.mk.injEq] at fields
+  obtain ⟨choice,closed,big,seq,monitors,phase,snapshot,tickets,off,closing,refresh⟩ := fields
+  have matched := (Sequence.State.read_ok read).1
+  have serial := seq.trans path.seq
+  have before := path.discovering early
+  obtain ⟨screen,_,records,plan,unique,bounds,tracked⟩ := valid.1
+  have initial : s.beforeRead ∧ s.client.monitors = {} ∧
+      s.tickets.filter (discoveryTicket ·.2) = [] := by
+    cases plan <;> rename_i initial shape <;> exact ⟨initial,shape.1,shape.2.2⟩
+  obtain ⟨c,raw,keyed,single,metadata,caps⟩ := path.keyed
+  obtain ⟨_,_,_,_,_,actual,decoded,clientInfo,cap⟩ := Client.State.keyed_reply keyed reply
+  rw [single] at decoded
+  cases decoded
+  have codes : t.client.monitors = {} := by
+    rw [monitors,metadata,← clientInfo,← initial.2.1]
+    rcases (Client.State.interleaved keyed).2.2 with same | ⟨d',eq,_,keep⟩
+    · exact same.2
+    rw [read] at eq
+    cases eq
+    apply keep
+    · rw [initial.2.1]; intro h; cases h
+    intro k tag
+    rw [out.matched read,expect] at tag
+    cases a <;> cases tag
+  have blank : t.beforeRead :=
+    ⟨phase.trans (path.phase.trans initial.1.1),snapshot.trans (path.snapshot.trans initial.1.2)⟩
+  have tags : t.tickets.filter (discoveryTicket ·.2) = [] := by
+    rw [tickets]
+    exact List.filter_eq_nil_iff.mpr fun pair h =>
+      List.filter_eq_nil_iff.mp initial.2.2 pair (List.mem_filter.mp h).1
+  refine ⟨empty,⟨by rw [choice,path.choice,screen],closed.trans path.live,records,?_,?_,?_,?_⟩,
+    ⟨order,?_⟩,.inr ?_⟩
+  · rcases pending with hit | hit
+    · exact .initial blank ⟨codes,(atom hit).1,tags⟩
+    rcases (scale hit).2 with ⟨_,_,_,_,jobs⟩ | ⟨_,jobs⟩
+    · exact .initial blank ⟨codes,jobs,tags⟩
+    exact .queued blank ⟨codes,jobs,tags⟩
+  · rw [tickets]
+    exact (List.filter_sublist.map Prod.fst).nodup unique
+  · rw [tickets,serial,matched.2.2.1]
+    exact fun pair mem => bounds pair (List.mem_filter.mp mem).1
+  · intro n entry k active typed
+    rw [serial] at active
+    rw [tickets]
+    exact keep_lookup (tracked n entry k (active.before_match matched) typed) active.1
+  · intro _
+    rw [big,caps,← cap]
+    exact ((Client.State.keyed_basis keyed).2 (valid.2.1.2 rfl)).1
+  refine ⟨off.trans before.1,closing.trans before.2.1,refresh.trans before.2.2.1,slots,idle,
+    effect.early before.2.2.2.2.2.1,?_⟩
+  rw [tickets]
+  exact before.2.2.2.2.2.2
 
 end LeanGtk.X11.MultiSession

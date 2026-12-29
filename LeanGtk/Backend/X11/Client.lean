@@ -1948,9 +1948,9 @@ def State.recoveryOpcode (s : State lim) (opcode : UInt8) : Bool :=
 
 /-- An error without a foreign window, watch ticket or recovery opcode
 survives all decoder wrappers unchanged and closes the connection. -/
-theorem State.WatchIdle.fatal {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+theorem State.WatchIdle.fatal_local {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
     {err : ServerError} (idle : s.WatchIdle) (ok : s.receive r = .ok (.ready t (.response d) next))
-    (failure : d.response = .error err) (localOp : d.entry.subject = none)
+    (failure : d.response = .error err) (peer : s.stranger? d = none)
     (distinct : s.recoveryOpcode d.entry.opcode = false) :
     ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.closed = true ∧
       s.unpaced d = false := by
@@ -1958,7 +1958,6 @@ theorem State.WatchIdle.fatal {s t : State lim} {r next : Reader} {d : Sequence.
   simp only [failure,terminal] at closed
   simp only [recoveryOpcode,Bool.or_eq_false_iff] at distinct
   obtain ⟨⟨shm,xkb⟩,present⟩ := distinct
-  have peer : s.stranger? d = none := by simp [stranger?,failure,localOp]
   have clear : t.WatchIdle := by unfold State.WatchIdle; rw [same]; exact idle
   cases watch : t.settings with
   | none =>
@@ -1972,6 +1971,16 @@ theorem State.WatchIdle.fatal {s t : State lim} {r next : Reader} {d : Sequence.
       pure,Except.pure,refused,closed,peer,unkeyed,failure,terminal,shm,xkb,Bool.and_false,
       Bool.false_and,Bool.false_eq_true,↓reduceIte,unpaced,present]
     exact ⟨_,rfl,rfl,trivial⟩
+
+/-- An error without a foreign window, watch ticket or recovery opcode
+survives all decoder wrappers unchanged and closes the connection. -/
+theorem State.WatchIdle.fatal {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {err : ServerError} (idle : s.WatchIdle) (ok : s.receive r = .ok (.ready t (.response d) next))
+    (failure : d.response = .error err) (localOp : d.entry.subject = none)
+    (distinct : s.recoveryOpcode d.entry.opcode = false) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.closed = true ∧
+      s.unpaced d = false := by
+  exact idle.fatal_local ok failure (by simp [stranger?,failure,localOp]) distinct
 
 /-! ## Extension opcode separation -/
 
@@ -2621,6 +2630,128 @@ theorem State.interleaved {s t : State lim} {r next msg}
     obtain ⟨a,settings,same,_⟩ := s.receiveShared_ok _ _ _ _ shared
     rw [same]
     exact (interleaved_settings settings : s.Interleaved a r next)
+  rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact valid
+
+
+/-! ## Startup link provenance -/
+
+/-- An installed BIG opcode has no query left to replace it. -/
+def Big.Stable (b : Big) : Prop := b.opcode = none ∨ b.query = none
+
+theorem start_stable {info : Setup.Info} {screen} {s : State lim}
+    (ok : start lim info screen = .ok s) : s.big.Stable := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact .inl rfl
+
+theorem State.issue_basis {s : State lim} {op auth tag} {w : Write lim}
+    (ok : s.issue op auth tag = .ok (some w)) :
+    w.state.info = s.info ∧ w.state.big.opcode = s.big.opcode ∧
+      (s.big.Stable → w.state.big.Stable) ∧
+      (w.retry = false → w.out.sent.entry.reply = some .bigRequestsEnable →
+        w.state.big.opcode = some w.out.sent.entry.opcode) := by
+  simp only [State.issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i out issued _ big b _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+  refine ⟨rfl,Big.codes_issued b,?_,?_⟩
+  · unfold Big.issued at b
+    repeat' split at b <;> try contradiction
+    all_goals cases b
+    all_goals first | exact id | skip
+    rename_i guard
+    simp [Bool.or_eq_true] at guard
+    exact fun _ => .inl guard.2
+  intro normal typed
+  change out.sent.entry.sync = false at normal
+  change out.sent.entry.reply = some .bigRequestsEnable at typed
+  change big.opcode = some out.sent.entry.opcode
+  have exactOp := (Sequence.State.issue_push (Resources.issue_ok _ _ _ _ _ _ _ _ issued).1).2.2 normal
+  rw [exactOp] at typed ⊢
+  generalize out.op = op' at b typed ⊢
+  cases op' <;> simp only [Sequence.Operation.pending] at typed
+  case graphics x =>
+    cases x <;> try cases typed
+    simp only [Big.issued] at b
+    split at b <;> try contradiction
+    rename_i permitted
+    cases b
+    simp only [Bool.and_eq_true,beq_iff_eq] at permitted
+    exact permitted.1.1
+  case window x => cases x <;> cases typed
+  case randr _ _ _ x => cases x <;> cases typed
+  case xkb _ x => cases x <;> cases typed
+  all_goals first | cases typed | split at typed <;> cases typed
+
+theorem State.Opcodes.big_code {s : State lim} {code}
+    (valid : s.Opcodes) (installed : s.big.opcode = some code) :
+    s.recoveryOpcode code = false := by
+  simp only [recoveryOpcode,Bool.or_eq_false_iff,Option.any_eq_false,beq_eq_false_iff_ne]
+  refine ⟨⟨?_,?_⟩,?_⟩ <;> intro ext hit
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.1.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.2.2.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1.1.1
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.2.1.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1.1
+
+
+/-- A read can learn the BIG opcode once, and no later delivery can
+replace it. The first setup screen remains the resource query's target. -/
+def State.Basis (s t : State lim) : Prop :=
+  t.info = s.info ∧ (s.big.Stable → t.big.Stable ∧
+    ∀ k, s.big.opcode = some k → t.big.opcode = some k)
+
+private theorem Big.delivered_stable {a b : Big} {d}
+    (ok : a.delivered d = .ok b) (old : a.Stable) :
+    b.Stable ∧ ∀ k, a.opcode = some k → b.opcode = some k := by
+  unfold Big.delivered at ok
+  dsimp only at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact ⟨old,fun _ h => h⟩ | skip
+  all_goals refine ⟨.inr rfl,?_⟩
+  all_goals intro k same
+  all_goals rcases old with no | off
+  all_goals try rw [same] at no; contradiction
+  all_goals simp [off] at *
+
+private theorem receive_basis {s t : State lim} {r next msg}
+    (ok : s.receive r = .ok (.ready t msg next)) : s.Basis t := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact ⟨rfl,fun old => ⟨old,fun _ h => h⟩⟩ | skip
+  exact ⟨rfl,Big.delivered_stable (by assumption)⟩
+
+private theorem settings_basis {s t : State lim} {r next msg}
+    (ok : s.receiveSettings r = .ok (.ready t msg next)) : s.Basis t := by
+  simp only [State.receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  have facts := receive_basis raw
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact facts
+
+theorem State.keyed_basis {s t : State lim} {r next msg}
+    (ok : s.receiveKeyed r = .ok (.ready t msg next)) : s.Basis t := by
+  obtain ⟨u,_,read,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  suffices s.Basis u by
+    rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact this
+  obtain ⟨v,_,shared,branch⟩ := s.receivePeers_ok _ _ _ _ read
+  have valid : s.Basis v := by
+    obtain ⟨a,settings,same,_⟩ := s.receiveShared_ok _ _ _ _ shared
+    rw [same]
+    exact (settings_basis settings : s.Basis a)
   rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact valid
 
 end LeanGtk.X11.Client

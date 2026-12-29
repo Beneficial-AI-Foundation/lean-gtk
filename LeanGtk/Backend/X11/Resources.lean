@@ -575,4 +575,21 @@ theorem issue_reply {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.Stat
     rw [← Except.ok.inj f]
     rfl
 
+
+/-- Only void creation requests allocate placeholder IDs. In particular
+a non-barrier startup read retains its complete pending entry, including
+the opcode and the window to which an error would refer. -/
+theorem issue_pending {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} {kind}
+    (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) (typed : (op.pending tag).reply = some kind) :
+    out.sent.entry = op.pending tag := by
+  rw [(Sequence.State.issue_push (issue_ok _ _ _ _ _ _ _ _ ok).1).2.2 normal]
+  have f := issue_filled ok normal
+  unfold fill at f
+  split at f
+  case h_10 => rw [Except.ok.inj f]
+  all_goals contradiction
+
 end LeanGtk.X11.Resources
