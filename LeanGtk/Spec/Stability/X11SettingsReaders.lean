@@ -285,4 +285,37 @@ def randr_read_consistency : Prop :=
       (∀ stopped, Multi.Admission.Deferred s t stopped → Link.Consistent t) ∧
       (∀ bytes, Multi.Admitted s (.display bytes) t → Link.Consistent t))
 
+
+/-- PRIMARY SPEC
+B-1, B-3. Across all host choices and actual turns, every live session
+has a realized discovery history. Its outstanding monitor entries are
+exactly its tickets. The same serial cannot belong to a watch, clipboard
+or drop operation. Barriers preserve the retry, monitor errors cannot
+commit a read, and closing and stale replies follow MonitorOutcome.
+Both endpoints of each recorded iteration and all admitted prefixes
+of interrupted turns are covered. A halted driver cannot restart.
+A concrete setup reaches ticket 15 and installs a one-monitor snapshot. -/
+def randr_monitor_reachable : Prop :=
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ)
+    (cfg : Backend.Config μ lim) name data mode now policy ime initial out,
+    Multi.Opened p cfg name data mode now policy ime initial out →
+    ∀ (requested available paced latched : Bool),
+    let shared := if policy.isSome then false else requested && available
+    let start := ((initial.share shared).pace paced).latch latched
+    start.session = none ∧
+    (∀ seen t, Multi.Turns start seen t →
+      Link.Monitored t ∧
+      (∀ i b, Multi.Before t i b → Link.Monitored b.1) ∧
+      (t.halted = true → ∀ later u, Multi.Turns t later u → u.halted = true)) ∧
+    (∀ seen edges t, Multi.Installation.Execution start seen edges t →
+      ∀ edge ∈ edges, Multi.iteration edge.1 = .ok edge.2 ∧
+        Link.Monitored edge.1.1 ∧ Link.Monitored edge.2.value.1)) ∧
+  ∃ (s t : MultiSession.State Limits.default), ∃ r d events next,
+    MultiSession.PacketReachable s ∧ s.client.closed = false ∧
+    s.monitorTicket? 15 = some false ∧
+    s.receiveBatches r = .ok (.ready t (.response d) events next) ∧
+    d.state.acknowledged = 15 ∧ next.atEnd = true ∧ t.client.closed = false ∧
+    t.monitorTicket? 15 = none ∧
+    ∃ snap, t.monitors = some snap ∧ snap.timestamp = 9 ∧ snap.monitors.size = 1
+
 end LeanGtk.Spec

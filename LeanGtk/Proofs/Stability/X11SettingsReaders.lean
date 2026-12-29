@@ -142,4 +142,111 @@ theorem randr_read_consistency : Spec.randr_read_consistency := by
   exact ⟨fun _ => Link.read_consistent before,fun _ => Link.deferred_consistent before,
     fun _ => Link.display_consistent before⟩
 
+namespace RandRDriver
+open X11
+
+-- A packed TrueColor setup followed by nine InternAtom replies, BIG
+-- and DPI fallback, QueryExtension and QueryVersion. See Tests.X11.Multi
+-- and Tests.X11.RandRSession for the corresponding transport fixtures.
+private def setup : ByteArray :=
+  ⟨#[1,0,11,0,0,0,29,0,
+     7,0,0,0, 0,0,32,0, 255,255,31,0, 0,0,0,0,
+     3,0,255,255, 1,1,0,1, 32,32,8,9, 0,0,0,0,
+     88,89,90,0,
+     24,32,32,0,0,0,0,0,
+     42,0,0,0, 44,0,0,0, 255,255,255,0, 0,0,0,0, 0,0,0,0,
+     0,4,0,3, 16,1,204,0, 1,0,1,0, 53,0,0,0, 0,1,24,1,
+     24,0,1,0,0,0,0,0,
+     53,0,0,0, 4,8,0,1, 0,0,255,0, 0,255,0,0, 255,0,0,0, 0,0,0,0]⟩
+
+private def packet (p : Array UInt8) : ByteArray := ⟨p ++ Array.replicate (32-p.size) 0⟩
+
+private def discovery : ByteArray := Id.run do
+  let mut b := setup
+  for i in [1:10] do
+    b := b ++ packet #[1,0,i.toUInt8,0,0,0,0,0,100+i.toUInt8]
+  return b ++ packet #[1,0,10] ++ packet #[1,0,11] ++ packet #[1,0,12,0,0,0,0,0,1,140,90] ++
+    packet #[1,0,13,0,0,0,0,0,1,0,0,0,5]
+
+open Bytes MultiSession
+
+private abbrev S := MultiSession.State Limits.default
+private def config : Startup.Config := {title := "Test",size := ⟨32,32⟩}
+
+private def follow (s : S) (r : Reader) : List Bool → Option S
+  | [] => some s
+  | true :: rest => match s.poll with
+    | .ok (some w) => follow w.state r rest
+    | _ => none
+  | false :: rest => match s.receiveBatches r with
+    | .ok (.ready t _ _ next) => follow t next rest
+    | _ => none
+
+private def script : List Bool :=
+  List.replicate 9 true ++ List.replicate 9 false ++
+    [true,true,false,false,true,false,true,false,true,true]
+
+private def snapshot : ByteArray :=
+  packet #[1,0,15,0,7,0,0,0,9,0,0,0,1,0,0,0,1] ++
+    ⟨#[11,0,0,0,1,0,1,0, 0,0,0,0,192,3,224,1,254,0,0,0,127,0,0,0,21,0,0,0]⟩
+
+private def reached : Bool :=
+  match connect Limits.default config (Reader.ofBytes discovery) with
+  | .ok (.ready s r) =>
+    match follow s r script with
+    | some w =>
+      match w.receiveBatches (Reader.ofBytes snapshot) with
+      | .ok (.ready u (.response d) _ next) =>
+        !w.client.closed && w.monitorTicket? 15 == some false && !u.client.closed &&
+          d.state.acknowledged == 15 && next.atEnd && u.monitorTicket? 15 == none &&
+          u.monitors.any (fun snap => snap.timestamp == 9 && snap.monitors.size == 1)
+      | _ => false
+    | none => false
+  | _ => false
+
+-- Evaluate only a closed Boolean. The path itself follows the real
+-- writer and reader equations, with no assumed consistency premise.
+private theorem witness : reached = true := by decide +kernel
+
+private theorem path {s t : S} {r : Reader} {xs : List Bool}
+    (init : PacketReachable s) (ok : follow s r xs = some t) : PacketReachable t := by
+  induction xs generalizing s r with
+  | nil => cases ok; exact init
+  | cons send _ ih =>
+    cases send <;> simp only [follow] at ok <;> split at ok <;> try contradiction
+    · rename_i call
+      exact ih (.step init (.batch call)) ok
+    rename_i call
+    exact ih (.step init (.write call)) ok
+
+end RandRDriver
+
+/-- Derive FIFO agreement at every scheduler prefix, then exhibit
+a checked connection that negotiates, requests and installs a monitor. -/
+theorem randr_monitor_reachable : Spec.randr_monitor_reachable := by
+  constructor
+  · intro σ μ ε ρ lim p cfg name data mode now policy ime initial out ok requested available paced latched
+    obtain ⟨start,all⟩ := Link.initialized ok requested available paced latched
+    refine ⟨(Link.opened ok requested available paced latched).1,?_,?_⟩
+    · intro seen t run
+      have good := all run
+      exact ⟨good.monitored,fun _ _ pre => (Link.before_consistent good pre).monitored,
+        fun stop _ _ => Link.halted_forever stop⟩
+    intro seen edges t run edge mem
+    obtain ⟨call,before,after⟩ := Link.member_consistent start run mem
+    exact ⟨call,before.monitored,after.monitored⟩
+  · open RandRDriver in
+      have h := witness
+      unfold reached at h
+      split at h <;> try contradiction
+      rename_i s r setupOK
+      split at h <;> try contradiction
+      rename_i w followed
+      split at h <;> try contradiction
+      rename_i u d events next got
+      simp only [Bool.and_eq_true,Bool.not_eq_true',beq_iff_eq,Option.any_eq_true] at h
+      obtain ⟨⟨⟨⟨⟨⟨alive,issued⟩,live⟩,serial⟩,complete⟩,clear⟩,snap,stored,time,count⟩ := h
+      exact ⟨w,u,_,d,events,next,path (.setup setupOK) followed,alive,issued,got,serial,complete,
+        live,clear,snap,stored,time,count⟩
+
 end LeanGtk.Proofs
