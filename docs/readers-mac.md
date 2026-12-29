@@ -317,6 +317,9 @@ The timeout is the one requirement that cannot be met as written. It needs an en
 
 ## Malformed variants, reproduction and remaining controls
 
+The rows .test (2026-12-29) added the cases that this table calls missing, with bytes written by hand, and the fuzz target
+`macwire` with kept inputs. The table is the state before that.
+
 Tests are in [Transfers](../Tests/Mac/Transfers.lean), [Ax](../Tests/Mac/Ax.lean), [Loop](../Tests/Mac/Loop.lean),
 [Menu](../Tests/Mac/Menu.lean) and the C files [AppKit.c](../Tests/Backend/AppKit.c) and [AppKitLean.c](../Tests/Backend/AppKitLean.c).
 

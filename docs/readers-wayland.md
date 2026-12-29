@@ -274,6 +274,8 @@ same two modules and can cite the result.
 
 ## Malformed variants
 
+The rows .test (2026-12-29) added the cases that this table calls missing, with bytes written by hand. The table is the state before that.
+
 "Fuzz" means that the generator or the model of `fuzz wayland` has the case. It is not a fixed test.
 
 | Variant of §8 | Keymap: present | Keymap: missing | Seat: present | Seat: missing |
