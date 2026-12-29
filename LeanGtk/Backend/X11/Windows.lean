@@ -4528,4 +4528,15 @@ theorem PacketReachable.discovery_failure {s : State lim}
       t.slots = [] ∧ t.monitors = none ∧ t.monitorRead = .idle :=
   valid.discovery_failure path.opcodes pending read failure
 
+/-- A discovery request uses the ordinary zero tag. A server error for
+that request cannot be handled as a cursor refusal by the driver. -/
+theorem State.StartupConsistent.discovery_tag {s : State lim} {root log}
+    {r next : Reader} {d : Sequence.Delivery}
+    (valid : s.StartupConsistent root log) (pending : s.discoveryPending d.state.acknowledged)
+    (read : s.client.seq.read lim r = .ok (d,next)) : d.entry.tag = 0 := by
+  cases valid.discovery_at pending with
+  | query _ _ _ out | version _ _ _ _ _ _ _ _ _ out =>
+    rw [out.matched read]
+    rfl
+
 end LeanGtk.X11.MultiSession

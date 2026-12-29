@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.Multi
+import LeanGtk.Backend.X11.History
 
 /-! # Production RandR reply reception (Plan.md §4.10 B-1, B-3, review/PLAN.md §8a)
 
@@ -340,4 +341,270 @@ theorem pending_ticket {s : MultiSession.State lim} {root : UInt32} {log} {seria
   obtain ⟨_,out,kind⟩ := pending_outstanding waiting
   exact valid.pending out kind
 
+
+/-! ## Connection to the production admission path (review/PLAN.md §8a) -/
+
+namespace Link
+open Multi Multi.Admission MultiSession
+
+variable {σ μ ε ρ : Type} {s t : Multi.State σ μ ε ρ lim} {old wire : MultiSession.State lim}
+  {msg : Client.Message} {events : List MultiSession.Batch} {answer : Option Vsync.Notice}
+  {stopped : Bool} {root : UInt32} {log : List Client.DiscoveryRecord}
+
+/-- Pacing and cursor recovery are actual packet transitions. No arbitrary
+replacement of the packet state is admitted by the outer receiver. -/
+theorem pointed_step
+    (ok : s.receivePointed old r = .ok (.ready wire msg events next,answer)) :
+    PacketStep old wire := by
+  have path {wire msg events answer}
+      (ok : s.receive old r = .ok (.ready wire msg events next,answer)) :
+      PacketStep old wire ∧ ((Pointer.refusal? msg).isSome → PacketStep old (old.spared wire.client)) := by
+    unfold Multi.State.receive at ok
+    split at ok
+    · exact ⟨.paced ok,.sparedPaced ok⟩
+    cases batch : old.receiveBatches r with
+    | error => rw [batch] at ok; contradiction
+    | ok got =>
+      rw [batch] at ok
+      cases ok
+      exact ⟨.batch batch,.spared batch⟩
+  cases source : s.receive old r with
+  | error => simp [Multi.State.receivePointed,source,bind,Except.bind] at ok
+  | ok pair =>
+    obtain ⟨got,notice⟩ := pair
+    cases got with
+    | need => simp [Multi.State.receivePointed,source,bind,Except.bind,pure,Except.pure] at ok
+    | ready =>
+      simp only [Multi.State.receivePointed,source,bind,Except.bind,pure,Except.pure] at ok
+      split at ok
+      · cases ok; exact (path source).2 (by assumption)
+      · cases ok; exact (path source).1
+
+/-- Successful setup starts the history with an empty discovery log,
+before the first extension request. The applied sharing and pacing
+choices and both ticks occur in the packet-level trace. -/
+theorem linked (s : Multi.State σ μ ε ρ lim)
+    (ok : MultiSession.connect lim s.cfg.startup s.incoming = .ok (.ready wire next)) :
+    let installed := s.linked wire
+    installed.MonitorInitial ∧ installed.StartupConsistent installed.client.choice.screen.root [] ∧
+    PacketReachable installed ∧
+    ∃ info client, Setup.read lim s.incoming = .ok (.success info,next) ∧
+      Client.start lim info s.cfg.startup.screen = .ok client ∧
+      MultiSession.start s.cfg.startup client = .ok wire := by
+  obtain ⟨shared,eq⟩ := s.linked_choices wire
+  obtain ⟨first,witness⟩ := connect_initial ok
+  rw [eq]
+  refine ⟨first.install shared s.vsync.isSome s.now,connect_installed ok shared s.vsync.isSome s.now,?_,witness⟩
+  refine .step (.step ?_ (.selectionTick _)) (.xdndTick _)
+  have h : PacketReachable (if shared then wire.allowSharing else wire) := by
+    split
+    · exact .step (.setup ok) .allowSharing
+    · exact .setup ok
+  split
+  · exact .step h .allowPacing
+  · exact h
+
+/-- The live part of a driver state can only refer to a connection
+built from a setup reply. A stopped driver retains a closed record. -/
+def Active (m : Multi.State σ μ ε ρ lim) : Prop :=
+  m.halted = false → ∀ wire, m.session = some wire → PacketReachable wire
+
+theorem opened {profile : Option Windows.Restricted.Profile} {p : Program σ μ ε ρ}
+    {cfg : Backend.Config μ lim} {name data : ByteArray} {mode : Runtime.Mode μ} {now : Instant}
+    {ime : Bool} {out : Multi.Output μ ε}
+    (ok : Multi.Opened p cfg name data mode now profile ime s out)
+    (requested available paced latched : Bool) :
+    let shared := if profile.isSome then false else requested && available
+    let m := ((s.share shared).pace paced).latch latched
+    m.session = none ∧ Active m := by
+  have empty := (ok.host requested available paced latched).wire
+  refine ⟨empty,fun _ _ session => ?_⟩
+  rw [empty] at session
+  contradiction
+
+theorem display {bytes} (active : Active s) (ok : Multi.Admitted s (.display bytes) t) : Active t := by
+  obtain ⟨running,session,_⟩ := display_link ok
+  intro _ wire live
+  exact active running wire (session.symm.trans live)
+
+/-- No session is created by an incomplete setup. A complete setup
+stores the decoder tail and establishes startup consistency with an
+empty log, even for a disabled extension or optional scheduling features. -/
+theorem setup (path : Read s t stopped) (empty : s.session = none) :
+    stopped = false ∧
+    ((∃ n, Waiting s t n ∧
+      MultiSession.connect lim s.cfg.startup s.incoming = .ok (.need n)) ∨
+    ∃ raw rest info client,
+      Setup.read lim s.incoming = .ok (.success info,rest) ∧
+      Client.start lim info s.cfg.startup.screen = .ok client ∧
+      MultiSession.start s.cfg.startup client = .ok raw ∧
+      Stored s t (s.linked raw) rest ∧ (s.linked raw).MonitorInitial ∧
+      (s.linked raw).StartupConsistent (s.linked raw).client.choice.screen.root [] ∧
+      PacketReachable (s.linked raw)) := by
+  cases path.link with
+  | more wait source =>
+    rcases source with ⟨_,need⟩ | ⟨_,_,present,_⟩
+    · exact ⟨rfl,.inl ⟨_,wait,need⟩⟩
+    · rw [empty] at present; contradiction
+  | connected _ ok kept =>
+    obtain ⟨initial,consistent,reachable,_,_,raw,fresh,start⟩ := linked s ok
+    exact ⟨rfl,.inr ⟨_,_,_,_,raw,fresh,start,kept,initial,consistent,reachable⟩⟩
+  | events present | terminal present => rw [empty] at present; contradiction
+
+theorem step (active : Active s) (path : Read s t stopped) : Active t := by
+  intro live wire session
+  cases path.link with
+  | more wait =>
+    exact active (wait.halted.symm.trans live) wire (wait.session.symm.trans session)
+  | connected _ ok kept =>
+    obtain rfl := Option.some.inj (session.symm.trans kept.session)
+    exact (linked s ok).2.2.1
+  | events prior read _ kept =>
+    obtain rfl := Option.some.inj (session.symm.trans kept.session)
+    exact .step (active (kept.halted.symm.trans live) _ prior) (pointed_step read)
+  | terminal _ _ _ _ stop => rw [stop.halted] at live; contradiction
+
+theorem deferred (active : Active s) (path : Deferred s t stopped) : Active t := by
+  rcases path.link with ⟨_,same,_,halted⟩ | ⟨_,read,_⟩
+  · exact fun live wire session => active (halted.symm.trans live) wire (same.symm.trans session)
+  · exact step active read
+
+/-- On a terminal read the last decoded packet state is reachable.
+The record kept by stop is closed, with no live monitor invariant. -/
+theorem terminal (active : Active s) (running : s.halted = false) (path : Read s t true) :
+    ∃ old wire msg events rest answer, s.session = some old ∧
+      s.receivePointed old s.incoming = .ok (.ready wire msg events rest,answer) ∧
+      PacketReachable wire ∧ wire.client.closed = true ∧ Discarded t wire := by
+  cases path.link with
+  | terminal session read closed _ stop =>
+    exact ⟨_,_,_,_,_,_,session,read,.step (active running _ session) (pointed_step read),closed,stop⟩
+
+/-- A partial packet preserves the same live session and the entire
+startup invariant, not just the current monitor list. -/
+theorem partial_packet {n : Nat} (session : s.session = some old)
+    (valid : old.StartupConsistent root log)
+    (short : Packet.inspect lim s.incoming = .ok (.need n))
+    (path : Read s t stopped) :
+    stopped = false ∧ Waiting s t n ∧ t.session = some old ∧ old.StartupConsistent root log := by
+  have need := pointed_need s old valid.1.2.1 short
+  cases path.link with
+  | more wait source =>
+    rcases source with ⟨empty,_⟩ | ⟨_,_,present,packet⟩
+    · rw [empty] at session; contradiction
+    cases Option.some.inj (present.symm.trans session)
+    rw [need] at packet
+    cases packet
+    exact ⟨rfl,wait,wait.session.trans session,valid⟩
+  | connected empty => rw [empty] at session; contradiction
+  | terminal present packet | events present packet =>
+    cases Option.some.inj (present.symm.trans session)
+    rw [need] at packet
+    cases packet
+
+theorem live (session : s.session = some old)
+    (packet : s.receivePointed old s.incoming = .ok (.ready wire msg events next,answer))
+    (running : wire.client.closed = false) (path : Read s t stopped) :
+    stopped = false ∧ Stored s t wire next := by
+  cases path.link with
+  | more _ source =>
+    rcases source with ⟨empty,_⟩ | ⟨_,_,present,received⟩
+    · rw [empty] at session; contradiction
+    cases Option.some.inj (present.symm.trans session)
+    rw [packet] at received
+    cases received
+  | connected empty => rw [empty] at session; contradiction
+  | terminal present received closed =>
+    cases Option.some.inj (present.symm.trans session)
+    rw [packet] at received
+    cases received
+    rw [running] at closed
+    contradiction
+  | events present received _ stored =>
+    cases Option.some.inj (present.symm.trans session)
+    rw [packet] at received
+    cases received
+    exact ⟨rfl,stored⟩
+
+private theorem reply_pointed {d : Sequence.Delivery}
+    (batch : old.receiveBatches s.incoming = .ok (.ready wire (.response d) [] next))
+    (pace : old.receivePaced s.incoming = .ok (.ready wire (.response d) [] next,none))
+    (clear : Pointer.refusal? (.response d) = none) :
+    s.receivePointed old s.incoming = .ok (.ready wire (.response d) [] next,none) := by
+  cases hv : s.vsync.isSome <;>
+    simp [Multi.State.receivePointed,Multi.State.receive,hv,batch,pace,bind,Except.bind,
+      Functor.map,Except.map,pure,Except.pure,clear]
+
+variable {d : Sequence.Delivery}
+
+/-- A rejected packet cannot explain even the weaker Read relation,
+which omits some admission-time checks on terminal packet errors. -/
+theorem rejected_read (session : s.session = some old) (bad : Rejected old s.incoming) :
+    ReadError s ∧ ∀ t stopped, ¬ Read s t stopped := by
+  obtain ⟨_,failure⟩ := pointed_rejected s bad
+  refine ⟨receive_error session failure,?_⟩
+  intro t stopped path
+  cases path.link with
+  | more _ source =>
+    rcases source with ⟨empty,_⟩ | ⟨_,_,present,packet⟩
+    · rw [empty] at session; contradiction
+    cases Option.some.inj (present.symm.trans session)
+    rw [failure] at packet
+    contradiction
+  | connected empty => rw [empty] at session; contradiction
+  | terminal present packet | events present packet =>
+    cases Option.some.inj (present.symm.trans session)
+    rw [failure] at packet
+    contradiction
+
+/-- A successful discovery reply either fails in the session reader or
+extends the original log. Every admission of that reply stores precisely
+the returned session and decoder tail, including the fallback cases. -/
+theorem discovery (session : s.session = some old) (valid : old.StartupConsistent root log)
+    (waiting : old.discoveryPending d.state.acknowledged)
+    (read : old.client.seq.read lim s.incoming = .ok (d,next))
+    {x : Reply} (reply : d.response = .reply x) :
+    (ReadError s ∧ ∀ t stopped, ¬ Read s t stopped) ∨
+    ∃ wire op, s.receivePointed old s.incoming = .ok (.ready wire (.response d) [] next,none) ∧
+      d.entry = op.pending 0 ∧ wire.StartupConsistent root (log ++ [.answered d.state.acknowledged op x.data]) ∧
+      ∀ t stopped, Read s t stopped → stopped = false ∧ Stored s t wire next := by
+  rcases valid.route_discovery waiting read reply with ⟨err,batch,pace⟩ | ⟨wire,op,batch,pace,entry,good⟩
+  · exact .inl (rejected_read session ⟨err,batch,pace⟩)
+  have packet := reply_pointed batch pace (by simp [Pointer.refusal?,reply])
+  exact .inr ⟨wire,op,packet,entry,good,fun _ _ path => live session packet good.1.2.1 path⟩
+
+/-- Neither a conflicting extension opcode nor cursor recovery can
+resurrect a failed discovery request. The setup-derived opcode invariant
+and the zero-tag request establish both exclusions. -/
+theorem discovery_error (active : Active s) (running : s.halted = false)
+    (session : s.session = some old) (valid : old.StartupConsistent root log)
+    (waiting : old.discoveryPending d.state.acknowledged)
+    (read : old.client.seq.read lim s.incoming = .ok (d,next))
+    {err : ServerError} (failure : d.response = .error err) : ReadError s := by
+  rcases (active running old session).discovery_failure valid waiting read failure with
+    ⟨e,batch,pace⟩ | ⟨_,batch,pace,closed,_⟩
+  · obtain ⟨_,failed⟩ := pointed_rejected s (s := old) (r := s.incoming) ⟨e,batch,pace⟩
+    exact receive_error session failed
+  have clear : Pointer.refusal? (.response d) = none := by
+    simp [Pointer.refusal?,failure,valid.discovery_tag waiting read,Pointer.Subject.ofTag_zero]
+  exact terminal_error session (reply_pointed batch pace clear) closed failure
+
+
+/-- In particular a committed discovery answer on an active driver
+retains a reachable connection with the same root and the extended
+monitor proof. No equality of the stored session is assumed. -/
+theorem discovery_link (active : Active s) (running : s.halted = false)
+    (session : s.session = some old) (valid : old.StartupConsistent root log)
+    (waiting : old.discoveryPending d.state.acknowledged)
+    (read : old.client.seq.read lim s.incoming = .ok (d,next))
+    {x : Reply} (reply : d.response = .reply x) (path : Read s t stopped) :
+    stopped = false ∧ t.halted = false ∧
+    ∃ wire op, d.entry = op.pending 0 ∧ Stored s t wire next ∧ PacketReachable wire ∧
+      wire.StartupConsistent root (log ++ [.answered d.state.acknowledged op x.data]) := by
+  rcases discovery session valid waiting read reply with ⟨_,impossible⟩ | ⟨wire,op,_,entry,good,accepted⟩
+  · exact False.elim (impossible t stopped path)
+  obtain ⟨live,stored⟩ := accepted t stopped path
+  have nextLive := stored.halted.trans running
+  exact ⟨live,nextLive,wire,op,entry,stored,step active path nextLive wire stored.session,good⟩
+
+end Link
 end LeanGtk.X11.RandR
