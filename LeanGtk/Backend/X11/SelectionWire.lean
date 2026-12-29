@@ -403,4 +403,153 @@ theorem Write.checked {c : Client.State lim} (w : Write c) :
     rw [client,seq,sent]
     exact ⟨serial,rfl,bound,pending⟩
 
+
+/-! ## Absolute request serials (review/PLAN.md §8a) -/
+
+namespace State
+variable {s t : State lim} {c u : Client.State lim} {n : Nat}
+
+/-- The task's current request serial, including the lower bound kept
+for INCR events. Ownership timestamps and peer event watermarks are not
+pending conversion requests. -/
+def Claims (s : State lim) (n : Nat) : Prop :=
+  s.task.bind (·.serial) = some n
+
+theorem claims_empty (n : Nat) : ¬ ({} : State lim).Claims n := by
+  simp [Claims]
+
+theorem claims_disconnect (s : State lim) (n : Nat) : ¬ s.disconnect.Claims n := by
+  simp [disconnect,Claims]
+
+theorem claims_completion (s : State lim) (n : Nat) :
+    ({s with completion := none} : State lim).Claims n ↔ s.Claims n := Iff.rfl
+
+private theorem discover_clear (s : State lim) (task : Task lim) (c : Client.State lim) :
+    ¬ (s.discover task c).Claims n := by
+  unfold discover
+  repeat' split
+  all_goals simp [Claims,finish,next]
+
+/-- The task starts without a serial, even for a local completion. -/
+theorem claims_submit {owner window tag ch command}
+    (ok : s.submit c owner window tag ch command = .ok t) : ¬ t.Claims n := by
+  simp only [submit,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' first | contradiction |
+    (cases ok; first | apply discover_clear | solve | simp [Claims,finish]) | split at ok
+
+theorem claims_tick (now : Nat) : (s.tick c now).1.Claims n → s.Claims n := by
+  simp only [tick]
+  repeat' split
+  all_goals first | exact id | simp [Claims,finish]
+
+theorem claims_revoke (h : Handle) : (s.revoke c h).1.Claims n → s.Claims n := by
+  simp only [revoke]
+  repeat' split
+  all_goals first | exact id | simp [Claims,finish]
+
+private theorem response_claim {task : Task lim} {serial data}
+    (current : s.task = some task) : (s.response c task serial data).Claims n → s.Claims n := by
+  simp only [response,Id.run]
+  repeat' split
+  all_goals first | exact id | exact fun h => False.elim (discover_clear _ _ _ h) |
+    (change task.serial = some n → s.Claims n; simp [Claims,current]) |
+    (intro h; change none = some n at h; contradiction)
+
+private theorem event_claim {task : Task lim} {h seq e} :
+    (s.event task h seq e).Claims n → s.Claims n := by
+  simp only [event,Id.run]
+  repeat' split
+  all_goals first | exact id | (intro h; change none = some n at h; contradiction)
+
+private theorem clear_claim {h seq e} :
+    (s.clear c h seq e).Claims n → s.Claims n := by
+  simp only [clear,Id.run]
+  repeat' split
+  all_goals first | exact id | (unfold put; split <;> exact id)
+
+theorem claims_receive {msg} (ok : s.receive c msg = .ok (t,u)) :
+    t.Claims n → s.Claims n := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  case' h_1 =>
+    split at ok <;> try contradiction
+  all_goals
+    cases ok
+    split
+    all_goals
+      repeat' split
+      all_goals first
+        | exact id
+        | exact response_claim (by assumption)
+        | exact clear_claim
+        | exact fun h => clear_claim (event_claim h)
+
+end State
+
+
+private theorem plan_claim {s t : State lim} {c : Client.State lim} {job : Plan lim}
+    {w : Client.Write lim} {n} (proposal : plan s c = some job) (commit : job.commit w = .ok t) :
+    t.Claims n → s.Claims n ∨ n = w.out.sent.serial := by
+  cases clean : s.cleanup with
+  | some x =>
+    cases x <;> simp only [plan,clean] at proposal <;> cases proposal <;> cases commit
+    all_goals exact Or.inl
+  | none =>
+    cases current : s.task with
+    | none => simp [plan,clean,current] at proposal
+    | some task =>
+      cases phase : task.phase <;>
+        simp [plan,clean,current,phase,guard,bind,Option.bind,pure] at proposal
+      all_goals
+        repeat' split at proposal <;> try contradiction
+        all_goals cases proposal
+        all_goals try simp only [Except.pure] at commit
+        all_goals repeat' split at commit <;> try contradiction
+        all_goals cases commit
+        all_goals intro hit
+        all_goals first
+          | (change none = some n at hit; contradiction)
+          | exact Or.inr (Option.some.inj hit).symm
+
+/-- Only a committed non-retry operation can establish a new request
+serial. Synchronization, peer writes and cleanup keep the existing one. -/
+theorem State.claims_poll {s : State lim} {c : Client.State lim} {w : Write c} {n}
+    (ok : s.poll c = .ok (some w)) :
+    w.state.Claims n → s.Claims n ∨ n = w.sent.serial ∧ w.sent.entry.sync = false := by
+  simp only [poll,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try solve | cases ok
+  split at ok
+  · rename_i job proposal
+    split at ok <;> try solve | cases ok
+    rename_i x issued
+    cases sync : x.retry <;> simp only [sync,Bool.false_eq_true,↓reduceIte] at ok
+    · split at ok <;> try contradiction
+      rename_i state commit
+      cases ok
+      exact fun h => (plan_claim proposal commit h).imp_right fun eq => ⟨eq,sync⟩
+    cases ok
+    exact Or.inl
+  split at ok <;> try solve | cases ok
+  cases ok
+  split <;> exact Or.inl
+
+
+/-- An unrelated response acts exactly like an ignored packet on this
+wire. The independent peer reply path still runs and can fail. -/
+theorem State.unclaimed_response (s : State lim) (c : Client.State lim) (d : Sequence.Delivery)
+    (free : ¬ s.Claims d.state.acknowledged) :
+    s.receive c (.response d) = s.receive c .ignored := by
+  cases packet : d.response with
+  | error => simp only [receive,packet]
+  | reply x =>
+    cases current : s.task with
+    | none => simp only [receive,packet,current]
+    | some task =>
+      have ne : task.serial ≠ some d.state.acknowledged := by
+        simpa only [Claims,current,Option.bind_some] using free
+      have unchanged : s.response c task d.state.acknowledged x.data = s := by
+        simp only [response,bne_iff_ne.mpr ne,↓reduceIte]
+        rfl
+      simp only [receive,packet,current,unchanged]
+
 end LeanGtk.X11.SelectionWire
