@@ -230,6 +230,9 @@ private def limits (_ : Unit) : List (String × Bool) :=
 
 /-! ## Framing: what a stream still needs, and where a reply ends -/
 
+/-- 32 bytes and 2³² − 1 words. A function would parse so large a number again on every call. -/
+@[noinline] private def longest : Nat := 17179869212
+
 private def framing (_ : Unit) : List (String × Bool) := Id.run do
   let needs := fun (b : ByteArray) (n : Nat) =>
     match Packet.inspect Limits.default (Reader.ofBytes b) with | .ok (.need k) => k == n | _ => false
@@ -247,7 +250,7 @@ private def framing (_ : Unit) : List (String × Bool) := Id.run do
         .error (.limitExceeded .displayReply 16777220 16777216)),
     ("the largest length there is, with the head alone",
       Packet.inspect Limits.default (Reader.ofBytes (head [0xFF,0xFF,0xFF,0xFF])) matches
-        .error (.limitExceeded .displayReply 17179869212 16777216)),
+        .error (.limitExceeded .displayReply longest 16777216)),
     ("a reply leaves the next one alone",
       stop 0x012A .monitors (monitors ++ version) == some 92 &&
         stop 0x0207 .version (version ++ monitors) == some 32),
