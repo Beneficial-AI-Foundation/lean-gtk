@@ -331,6 +331,10 @@ def State.buffered (s : State σ μ ε ρ lim) : Nat := s.reader.remaining
 def State.closing (s : State σ μ ε ρ lim) : Bool :=
   s.stopped || s.exitCode.isSome || s.runtime.any (·.state.stopping)
 
+/-- The display is connected and the last output has not been made. A program that is closing its windows
+is still in use. -/
+def State.inUse (s : State σ μ ε ρ lim) : Bool := !s.stopped && s.exitCode.isNone
+
 private def State.stop (s : State σ μ ε ρ lim) (lost : Bool) : State σ μ ε ρ lim :=
   {s with
     inputs := if s.ime.isSome then [] else s.inputs,ime := none,tick := false
@@ -455,7 +459,7 @@ private def State.config (s : State σ μ ε ρ lim) (wire : MultiSession.State 
     target := {raster with background := s.cfg.background}
     host := s.cfg.host,controlMotion := s.cfg.controlMotion,applicationName := s.cfg.applicationName}
 
-private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+private def State.install (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
     (out : Windows.Output μ ε) : Result (State σ μ ε ρ lim) := do
   let ime := if rt.state.stopping || out.exit.isSome then none
     else s.ime.map (·.sync rt.state)
@@ -473,6 +477,38 @@ private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ
   let actions := out.removed.map Action.remove ++ out.added.map Action.create ++
     out.frames.toList.map Action.metadata
   return {next with actions}
+
+-- Every turn of the application comes through here. One that asks for more than the limits allow is an
+-- error before anything of it is kept or carried out. The last output and the turns after a lost
+-- connection are not refused: nothing new comes in then, and the end must not fail for a limit.
+private def State.commit (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (out : Windows.Output μ ε) : Result (State σ μ ε ρ lim) := do
+  if out.exit.isNone && !s.stopped then rt.allow out
+  s.install rt out
+
+private theorem commit_split {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) :
+    (out.exit = none → s.stopped = false → rt.allow out = .ok ()) ∧ s.install rt out = .ok t := by
+  simp only [State.commit,bind,Except.bind] at ok
+  split at ok
+  · split at ok
+    · contradiction
+    · rename_i fits; exact ⟨fun _ _ => fits,ok⟩
+  · rename_i ending
+    exact ⟨fun last lives => absurd (by simp [last,lives]) ending,ok⟩
+
+-- Neither the last output nor a stopped connection meets the limits.
+private theorem commit_ending {s : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
+    {out : Windows.Output μ ε} (ending : out.exit.isSome = true ∨ s.stopped = true) :
+    s.commit rt out = s.install rt out := by
+  have skip : (out.exit.isNone && !s.stopped) = false := by
+    rcases ending with h | h
+    · cases e : out.exit with
+      | none => rw [e] at h; contradiction
+      | some _ => rfl
+    · rw [h]; simp
+  rw [State.commit,skip]
+  rfl
 
 -- All typed actions are submitted behind older packets. Opening must wait
 -- for the retirement reply, even if the previous DestroyWindow was written.
@@ -1571,7 +1607,8 @@ private theorem arm_keeps {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ
 
 private theorem commit_keeps {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
     {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : Keeps s t := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; exact .refl _
   split at ok
@@ -1812,7 +1849,8 @@ private theorem arm_runtime {s t : State σ μ ε ρ lim} {rt : Windows.Machine 
 private theorem commit_runtime {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
     {out : Windows.Output μ ε} (idle : s.submitted = false) (ok : s.commit rt out = .ok t) :
     t.awaiting = false ∧ (out.exit = none → t.runtime = some rt) := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · rename_i gone
     cases ok
@@ -2337,7 +2375,8 @@ private theorem arm_still {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ
 
 private theorem commit_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
     {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : BoundedMoves s [] t := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; exact .drop rfl rfl rfl
   split at ok
@@ -2728,7 +2767,8 @@ private theorem commit_points {s t : State σ μ ε ρ lim} {rt : Windows.Machin
     {out : Windows.Output μ ε} (ok : s.commit rt out = .ok t) : Points s (shapes out.pointers) t := by
   obtain ⟨xs,run,_,all⟩ := s.pointer.points_run (shapes out.pointers)
   refine ⟨xs,?_,all⟩
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; exact run
   split at ok
@@ -3121,7 +3161,8 @@ private theorem commit {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ
     {out : Windows.Output μ ε} (h : Ready cfg rt out) (ok : s.commit rt out = .ok t) :
     Slot cfg t ∧ Report cfg out := by
   refine ⟨?_,h.2⟩
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok
     intro m hm
@@ -3651,7 +3692,8 @@ private theorem arm_status (ok : s.arm rt = .ok t) :
 /-- Covers installation while draining an already stopped connection, as
 well as ordinary publication, frame clock rearming and immediate exit. -/
 theorem commit (ok : Committed s rt out t) : Installed s rt out t := by
-  simp only [Committed,State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · rename_i exit
     cases ok
@@ -3682,15 +3724,18 @@ in the publication path leaves no installed result for that call. -/
 theorem commit_failure {e : Error} (failed : s.commit rt out = .error e) :
     out.exit = none ∧ s.stopped = false ∧ ∀ t, ¬ Committed s rt out t := by
   refine ⟨?_,?_,fun t ok => ?_⟩
-  · simp only [State.commit,bind,Except.bind,pure,Except.pure] at failed
-    split at failed <;> try contradiction
-    rename_i live
-    simpa using live
-  · simp only [State.commit,bind,Except.bind,pure,Except.pure] at failed
-    split at failed <;> try contradiction
-    split at failed <;> try contradiction
-    rename_i live
-    simpa using live
+  · cases last : out.exit with
+    | none => rfl
+    | some _ =>
+      rw [commit_ending (.inl (by rw [last]; rfl))] at failed
+      simp only [State.install,last,Option.isSome_some,↓reduceIte,pure,Except.pure] at failed
+      contradiction
+  · cases stop : s.stopped with
+    | false => rfl
+    | true =>
+      rw [commit_ending (.inr stop)] at failed
+      simp only [State.install,stop,↓reduceIte,pure,Except.pure] at failed
+      split at failed <;> contradiction
   · unfold Committed at ok
     rw [failed] at ok
     contradiction
@@ -5243,7 +5288,8 @@ theorem continuation (done : Committed s next out t) : Continuation s out t := b
   have drain (stopped : s.stopped = true) :
       t.work = if out.exit.isSome then .idle else .runtime := by
     simp only [State.work,installed.stopped,stopped,installed.status,↓reduceIte,Id.run,pure]
-  simp only [Committed,State.commit,bind,Except.bind,pure,Except.pure] at done
+  replace done := (commit_split done).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at done
   split at done
   · rename_i exit
     cases done
@@ -5287,7 +5333,8 @@ theorem resume_drain (drain : Draining b.1) (live : b.1.runtime = some m)
     obtain ⟨t,out,ok,rfl⟩ := budget_ok site result
     obtain ⟨next,_,done⟩ := resume_ok live busy ok
     refine ⟨_,rfl,?_⟩
-    simp only [Committed,State.commit,drain.1,↓reduceIte,pure,Except.pure] at done
+    replace done := (commit_split done).2
+    simp only [State.install,drain.1,↓reduceIte,pure,Except.pure] at done
     split at done <;> cases done <;> rfl
 
 end RuntimeBudget
@@ -6417,7 +6464,8 @@ theorem released_commit (done : Committed (released s after) rt raw t) :
     t.selectionTag = s.selectionTag + 1 ∧ t.awaiting = false ∧
       ∃ wire, t.session = some wire ∧ wire.selections = after.selections := by
   have idle := (commit_runtime rfl done).1
-  simp only [Committed,State.commit,bind,Except.bind,pure,Except.pure] at done
+  replace done := (commit_split done).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at done
   split at done
   · cases done; exact ⟨rfl,idle,after,rfl,rfl⟩
   split at done
@@ -6889,7 +6937,8 @@ private theorem arm (h : s.Packets prior) (ok : s.arm m = .ok t) : t.Packets pri
   exact h.relink.put present (fun a => a.localCall (.requestRefresh sent))
 
 private theorem commit (h : s.Packets prior) (ok : s.commit m out = .ok t) : t.Packets prior := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; exact h
   split at ok
@@ -7226,7 +7275,8 @@ private theorem arm (h : Slotted s) (ok : s.arm m = .ok t) : Slotted t := by
 /-- The state to commit, with the slot of the machine that takes its place. -/
 private theorem commit (h : Matched s.submitted s.clipboardTag s.claimFrame s.session m.clipboard)
     (ok : s.commit m out = .ok t) : Slotted t := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; exact h.idle _
   split at ok
@@ -7712,7 +7762,8 @@ private theorem arm (ok : s.arm m = .ok t) : Still s t := by
     | exact (relink s).trans ⟨rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem commit (h : Next q k s m log) (ok : s.commit m out = .ok t) : TiedIf q k t log := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok
     refine ⟨⟨h.bindings.1,(fun h => nomatch h)⟩,(fun none => nomatch none),fun n eq => ?_⟩
@@ -8046,7 +8097,8 @@ inductive Crossed (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (log : Lo
 
 private theorem commit_tag (idle : s.submitted = false) (ok : s.commit m out = .ok t) :
     t.clipboardTag = s.clipboardTag := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure,idle] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure,idle] at ok
   split at ok
   · cases ok; rfl
   split at ok
@@ -8332,7 +8384,8 @@ private def Later (s t : State σ μ ε ρ lim) : Prop := t.awaiting = true → 
 private theorem still (h : ScopedSlot.Still s t) : Later s t := fun wait => h.waiting.symm.trans wait
 
 private theorem commit (ok : s.commit m out = .ok t) : Later s t := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; exact fun h => nomatch h
   split at ok
@@ -9065,7 +9118,8 @@ private theorem installed (bound : Bound k s) (h : Ran k m entries) (now : t.run
 
 private theorem commit (bound : Bound k s) (h : Ran k m entries) (ok : s.commit m out = .ok t) :
     Kept k t entries := by
-  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok
     exact installed (s := s) bound (h.outside (n := {m with clipboard := none}) rfl rfl (.inr rfl)) rfl rfl
@@ -9776,5 +9830,303 @@ theorem write_iteration {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
   simp [external,State.selectionOutput,h.bindings.calls.2.1]
 
 end ScopedSlot
+
+/-! ## What a program can make a connection keep (review/PLAN.md §7b) -/
+
+namespace Kept
+
+variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
+
+/-- The window machine of a connection that is in use is within the limits. After the last output and
+after a lost connection nothing is refused, because the end must not fail for a limit. -/
+def Within (s : State σ μ ε ρ lim) : Prop :=
+  s.stopped = false → s.exitCode = none → ∀ m, s.runtime = some m → m.Fits
+
+/-- The same with the public name of the condition. -/
+theorem Within.fits (h : Within s) (live : s.inUse = true) {m} (runtime : s.runtime = some m) :
+    m.Fits := by
+  simp only [State.inUse,Bool.and_eq_true,Bool.not_eq_true',Option.isNone_iff_eq_none] at live
+  exact h live.1 live.2 m runtime
+
+private theorem stopped (s : State σ μ ε ρ lim) (lost : Bool) : Within (s.stop lost) :=
+  fun h => nomatch h
+
+private theorem enqueued {xs : List (Queued μ ρ)} (h : Within s) (ok : s.enqueue xs = .ok t) :
+    Within t := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem refreshed {old : State σ μ ε ρ lim} (h : Within s) (ok : s.refresh old = .ok t) :
+    Within t := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; exact h
+  · exact enqueued h ok
+
+/-- Input from outside installs no machine. -/
+theorem admitted {i : Input μ ρ} (h : Within s) (ok : Admitted s i t) : Within t := by
+  unfold Admitted State.accept at ok
+  cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | (cases ok; exact stopped _ _)
+    | (refine enqueued ?_ ok; exact h)
+    | (refine refreshed ?_ ok; exact h)
+
+private theorem relink (h : Within s) : Within s.relink := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact h
+
+private theorem heard (n : Option Vsync.Notice) (h : Within s) : Within (s.hear n) := by
+  cases n
+  · exact h
+  · exact relink h
+
+private theorem need {n : Nat} (h : Within s) (ok : s.need n = .ok t) : Within t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem read (h : Within s) (ok : s.read = .ok t) : Within t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact need h ok
+    · rename_i wire msg events rest answer _
+      have kept : Within (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
+        heard answer h
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact stopped _ _)
+        | exact enqueued kept ok
+        | (rename_i e _; cases ok; exact enqueued kept e)
+        | (rename_i e _ _; exact enqueued (enqueued kept e) ok)
+        | (rename_i e _ _; exact refreshed (enqueued kept e) ok)
+  · repeat' split at ok
+    all_goals first | contradiction | exact need h ok | (cases ok; exact h)
+
+private theorem stage {wire : MultiSession.State lim} (h : Within s) (ok : s.stage wire = .ok t) :
+    Within t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem filter (h : Within s) (ok : s.filter = .ok t) : Within t := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h)
+
+private theorem finish (h : Within s) (ok : s.finish = .ok t) : Within t := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h) | (cases ok; exact fun _ gone => nomatch gone)
+
+private theorem drop (h : Within s) (ok : s.dropDrive = .ok t) : Within t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i rt rtEq
+  repeat' split at ok
+  all_goals try first | contradiction | (cases ok; exact h)
+  rename_i got
+  simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
+  obtain ⟨_,_,_,_,eq⟩ := got
+  cases eq
+  cases ok
+  intro lives stays m hm
+  cases hm
+  have old := h lives stays rt rtEq
+  exact ⟨old.count,old.bytes,old.activations⟩
+
+/-- Every turn of the application establishes the bound anew. Nothing is assumed about its machine or
+about the state before. -/
+theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.commit rt out = .ok t) : Within t := by
+  have h := Installation.commit ok
+  intro lives stays m hm
+  rw [h.stopped] at lives
+  rw [h.status] at stays
+  rw [h.runtime,stays] at hm
+  cases hm
+  exact Windows.Machine.allow_fits ((commit_split ok).1 stays lives)
+
+private theorem deliver {rt : Windows.Machine σ μ ε ρ lim} {e : Windows.Input μ ρ}
+    {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) : Within t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit committed
+
+private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (h : Within s) (ok : s.ordinary rt = .ok (t,out)) : Within t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok; exact h
+  · exact deliver ok
+
+private theorem run {out : Windows.Output μ ε} (h : Within s) (ok : s.run = .ok (t,out)) :
+    Within t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i committed
+    cases ok
+    exact commit committed
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    exact deliver ok
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | exact ordinary h ok
+    | exact deliver ok
+
+private theorem clipboard {out : Windows.Output μ ε} (h : Within s) (ok : s.clipboard = .ok (t,out)) :
+    Within t := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first
+    | contradiction
+    | (cases ok; exact h)
+    | (rename_i done _ _ c; have k := commit c; cases ok; exact k)
+    | split at ok
+
+open Windows.Restricted.Scoped in
+-- A grant changes the permission scope of the machine and nothing else.
+private theorem packed {cfg : Windows.Restricted.Profile} {rt : Windows.Machine σ μ ε ρ lim}
+    {held next : Session cfg σ μ ε ρ lim} (opened : unpack? cfg rt = some held)
+    (same : next.machine = held.machine) (h : rt.Fits) : next.pack.Fits := by
+  have eq : next.machine = rt := same.trans (pack_unpack opened).1
+  cases eq
+  exact ⟨h.count,h.bytes,h.activations⟩
+
+private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {failed : Option Error} {out : Windows.Output μ ε}
+    (ok : s.settle wire rt o failed = .ok (t,out)) : Within t := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  exact commit c
+
+open Windows.Restricted.Scoped in
+private theorem grant {out : Windows.Output μ ε} (h : Within s) (ok : s.grant = .ok (t,out)) :
+    Within t := by
+  cases State.grant_ok ok with
+  | submit _ _ runtime _ opened _ prepared passed _ =>
+    intro lives stays m hm
+    cases hm
+    exact packed opened ((Session.submitted passed).2.2.2.1.trans (Session.prepared prepared).1)
+      (h lives stays _ runtime)
+  | stall _ _ runtime _ opened _ prepared passed =>
+    intro lives stays m hm
+    cases hm
+    cases (Session.stalled passed).2.1
+    exact packed opened (Session.prepared prepared).1 (h lives stays _ runtime)
+  | refuse _ _ _ _ _ _ _ done => exact settled done
+  | lapse _ _ _ _ _ _ _ _ done => exact settled done
+  | reject _ _ _ _ _ _ _ _ _ done => exact settled done
+  | reply _ _ _ _ _ _ _ _ _ _ _ _ _ _ done => exact settled done
+
+/-- One iteration of the loop. So the bound holds between the turns inside a step too. -/
+theorem iteration_within {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (h : Within b.1) (ok : iteration b = .ok r) : Within r.value.1 := by
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact h)
+      | (rename_i e; have k := filter h e; cases ok; exact k)
+      | (rename_i e; have k := drop h e; cases ok; exact k)
+      | (rename_i e; have k := finish h e; cases ok; exact k)
+      | (rename_i e; have k := stage h e; cases ok; exact k)
+      | (rename_i e; have k := run h e; cases ok; exact k)
+      | (rename_i e; have k := clipboard h e; cases ok; exact k)
+      | (rename_i e; have k := grant h e; cases ok; exact k)
+      | (rename_i call _ _ c; have k := commit c; cases ok; exact k)
+      | (rename_i e; have k := read h e; cases ok; exact k)
+      | (rename_i e _; have k := read h e; cases ok; exact k)
+
+/-- One step of a connection. -/
+theorem step_within {i : Input μ ρ} {out : Output μ ε} (h : Within s) (ok : step s i = .ok (t,out)) :
+    Within t := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have k := loop_keeps (fun b : Batch σ μ ε ρ lim => Within b.1) (fun _ => iteration)
+    (fun _ _ _ inv call => iteration_within inv call) _ _ _ (admitted h got) loop
+  simp only [completeBatch,pure,Except.pure] at done
+  repeat' split at done
+  all_goals
+    cases done
+    exact relink k
+
+/-- Every way to open a connection for a program. -/
+inductive Opened : State σ μ ε ρ lim → Prop where
+  | ordinary {p : Program σ μ ε ρ} {cfg name data mode now s out}
+      (ok : start p cfg name data mode now = .ok (s,out)) : Opened s
+  | inputMethod {p : Program σ μ ε ρ} {cfg address uid name data mode now timeout s out}
+      (ok : startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,out)) : Opened s
+  | profile {profile access} {p : Program σ μ ε ρ} {cfg name data mode now s out}
+      (ok : startProfile profile access p cfg name data mode now = .ok (s,out)) : Opened s
+  /-- The switches that the driver sets before the first step. -/
+  | switches {s : State σ μ ε ρ lim} (h : Opened s) (shared paced latched : Bool) :
+      Opened (((s.share shared).pace paced).latch latched)
+
+private theorem start_empty {p : Program σ μ ε ρ} {cfg name data mode now} {out : Output μ ε}
+    (ok : start p cfg name data mode now = .ok (s,out)) : s.runtime = none := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+/-- A connection has no window machine before the display server has answered. -/
+theorem Opened.empty (h : Opened s) : s.runtime = none := by
+  induction h with
+  | ordinary ok => exact start_empty ok
+  | inputMethod ok =>
+    simp only [startWithInputMethod,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    rename_i launched
+    have empty := start_empty launched
+    cases ok
+    exact empty
+  | profile ok =>
+    unfold startProfile startScoped startRestricted at ok
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (rename_i launched; have empty := start_empty launched; cases ok; exact empty)
+  | switches _ _ _ _ ih => exact ih
+
+/-- Every run of successful steps, from every start. -/
+theorem run_within {outs : List (Windows.Output μ ε)} (opened : Opened s) (run : Turns s outs t) :
+    Within t := by
+  induction run with
+  | refl => intro _ _ m hm; rw [opened.empty] at hm; contradiction
+  | step _ ok ih => exact step_within ih ok
+
+end Kept
 
 end LeanGtk.X11.Multi
