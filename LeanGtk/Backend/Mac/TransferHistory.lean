@@ -221,4 +221,132 @@ theorem Protected.abi {m : Type → Type}
     simp only [Service.transfer,kind,deadline,bytes]
     cases d.mode <;> rfl
 
+/-- Before geometry, the launch closure still belongs to this program.
+After geometry, the queue comes from its initialized backend history. -/
+def Attached (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (mode : Runtime.Mode μ)
+    (services : Service.Config σ μ) (s : State σ μ ε ρ τ lim) : Prop :=
+  (s.session? = none ∧ s.transfers = [] ∧
+    s.launching = fun bytes time => Backend.start p cfg bytes mode time services) ∨
+  ∃ epoch pre item visible done, Queue p cfg mode epoch services pre item visible done s
+
+theorem Attached.keep (a : Attached p cfg mode services s)
+    (same : n.session? = s.session?) (order : n.transfers = s.transfers) (bind : n.launching = s.launching) :
+    Attached p cfg mode services n := by
+  rcases a with ⟨empty,none_,init⟩ | ⟨_,_,_,_,_,q⟩
+  · exact .inl ⟨same.trans empty,order.trans none_,bind.trans init⟩
+  · exact .inr ⟨_,_,_,_,_,q.keep same order⟩
+
+private theorem attach_install (path : Backend.Path p cfg mode epoch services item.result.1 (pre ++ [item]))
+    (installed : s.install item.result = .ok n) : Attached p cfg mode services n := by
+  obtain ⟨_,q⟩ := Queue.install path installed
+  exact .inr ⟨_,_,_,_,_,q⟩
+
+theorem Queue.advance (q : Queue p cfg mode epoch services pre item visible done s)
+    (phase : s.session? = some (b,out)) (progress : Progress b out s.transfers n) :
+    Attached p cfg mode services n := by
+  have session := Option.some.inj (phase.symm.trans q.installed)
+  cases progress with
+  | same eq rest => exact .inr ⟨_,_,_,_,_,q.keep (eq.trans phase.symm) rest⟩
+  | @consume r eq head =>
+    refine .inr ⟨epoch,pre,item,visible,done ++ [r],q.path,eq.trans phase.symm |>.trans q.installed,
+      q.report,?_⟩
+    rw [q.order,head,List.append_assoc,List.singleton_append]
+  | @turn base receiver result _ change cmd ok installed =>
+    have path : Backend.Path p cfg mode epoch services b (pre ++ [item]) := by
+      rw [show b = item.result.1 from congrArg Prod.fst session]
+      exact q.path
+    have adjusted : Backend.Path p cfg mode epoch services receiver (pre ++ [item]) := by
+      rcases change with rfl | rfl
+      · exact path
+      · exact path.adjust .interrupted
+    obtain ⟨_,h⟩ := adjusted.boundary
+    obtain ⟨prior,i,next,report,src,enters,actual,c⟩ := Backend.Call.budget ok h.bound
+    rw [h.time] at c
+    let x : Runtime.History.Entry σ μ ε ρ lim := ⟨prior,i,receiver.deferred,next,report⟩
+    exact attach_install (pre := pre ++ [item]) (item := ⟨some (receiver,cmd),x,result⟩)
+      (.turn (x := x) adjusted ok src enters rfl actual c) installed
+
+theorem Attached.move (a : Attached p cfg mode services s) (h : Movement s n) :
+    Attached p cfg mode services n := by
+  cases h with
+  | stay same order init => exact a.keep same order init
+  | @launch base bytes time result empty ok installed =>
+    rcases a with ⟨_,_,init⟩ | ⟨_,_,_,_,_,q⟩
+    · rw [init] at ok
+      obtain ⟨conf,initial,report,actual,_,done,_⟩ := Backend.mac_initial ok
+      let x : Runtime.History.Entry σ μ ε ρ lim :=
+        ⟨Runtime.History.seed conf p.init.1,.pump,p.init.2,initial,report⟩
+      exact attach_install (epoch := time) (pre := []) (item := ⟨none,x,result⟩)
+        (.start ok actual done) installed
+    · exact False.elim (by have := q.installed; rw [empty] at this; contradiction)
+  | active running progress =>
+    rcases a with ⟨empty,_⟩ | ⟨_,_,_,_,_,q⟩
+    · rw [empty] at running
+      contradiction
+    · exact q.advance running progress
+
+
+/-- Every nonterminal return of the scheduler is a prefix. Failure and
+shutdown stop at the last such state, whose plan still determines any
+outbound handoff, even when its reply fails. -/
+inductive Reachable (p : Program σ μ ε ρ) (config : Config μ lim) (mode : Runtime.Mode μ)
+    (services : Service.Config σ μ) : State σ μ ε ρ τ lim → Prop where
+  | initial {next} (ok : start p config mode services = .ok next) : Reachable p config mode services next
+  | step {prior next act} (old : Reachable p config mode services prior) (turn : OneTurn prior next act) :
+      Reachable p config mode services next
+
+variable {config : Config μ lim}
+
+theorem Reachable.perform_next {ω : Type} (run : Reachable p config mode services s)
+    (ops : Ops (EStateM Error ω) μ ε ρ τ)
+    (service : Option (Service.Request → EStateM Error ω ByteArray))
+    (transfer : Option (Service.TransferCall → UInt32 → EStateM Error ω ByteArray))
+    (accessibility : Option (UInt64 → Ax.Rows → EStateM Error ω Unit))
+    (surfaces : Option (Surfaces.Ops (EStateM Error ω))) (w v : ω)
+    (h : (perform ops s service transfer accessibility surfaces).run w = .ok (.ok (.inr n)) v) :
+    Reachable p config mode services n := by
+  obtain ⟨_,turn⟩ := perform_turn ops service transfer accessibility surfaces s n w v h
+  exact .step run turn
+
+theorem Reachable.attached (run : Reachable p config mode services s) :
+    Attached p config.backend mode services s := by
+  induction run with
+  | initial ok => exact .inl (start_launch ok)
+  | step _ turn ih =>
+    obtain ⟨_,move,noted⟩ := turn.movement
+    obtain ⟨session,order,bind⟩ := noted.same
+    exact (ih.move move).keep session order bind
+
+theorem Reachable.submission (run : Reachable p config mode services s)
+    (plan : s.plan sample = .ok (.transfer (.submit packet) cap resume)) :
+    ∃ epoch pre item visible done, Queue p config.backend mode epoch services pre item visible done s := by
+  rcases run.attached with ⟨_,empty,_⟩ | valid
+  · obtain ⟨_,_,_,turn,_⟩ := State.plan_submit plan
+    have eq := turn.head.2.1
+    rw [empty] at eq
+    contradiction
+  · exact valid
+
+/-- Protected submission from the actual loop, with no assumed backend
+history, activation ledger, session identity or queue discipline. -/
+theorem mac_transfer_history (run : Reachable p config mode services s)
+    (plan : s.plan sample = .ok (.transfer (.submit packet) cap resume))
+    (protectedOp : packet.op ≠ .read) :
+    ∃ epoch pre item visible done, Queue p config.backend mode epoch services pre item visible done s ∧
+    ∃ r tail clock token op expires before after time,
+      s.TransferTurn sample item.result.1 r tail ∧
+      item.result.1.transferClock (s.time sample) = .ok clock ∧
+      Protected packet op ∧ packet.deadline = some expires ∧
+      clock.authorize r token op = .ok expires ∧
+      visible.records = before ++ r :: after ∧ before.filter transferable = done ∧
+      after.filter transferable = tail.transfers ∧
+      Backend.Authorized p mode pre item before r after token op ∧
+      Backend.Issued p (pre ++ [item]) token time ∧
+      epoch + time ≤ s.time sample ∧ s.time sample ≤ expires.toNat ∧
+      expires.toNat = epoch + (time + lim.activationWindow) ∧
+      ∀ bytes n, resume bytes = .ok n →
+        Queue p config.backend mode epoch services pre item visible (done ++ [r]) n := by
+  obtain ⟨_,_,_,_,_,q⟩ := run.submission plan
+  exact ⟨_,_,_,_,_,q,q.handoff plan protectedOp⟩
+
 end LeanGtk.Mac.Loop.Dispatch

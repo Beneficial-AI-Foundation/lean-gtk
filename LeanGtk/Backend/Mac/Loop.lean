@@ -4052,11 +4052,9 @@ private theorem kept_call (s : State σ μ ε ρ τ lim) (request)
   · exact fun _ e => by contradiction
   exact h bytes
 
-theorem State.TransferTurn.kept {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
-    (turn : s.TransferTurn sample b receipt tail) (h : s.plan sample = .ok act) :
-    act.Every (Retained tail) := by
-  rw [turn.selected] at h
-  simp only [dispatchTransfer,State.issue,State.refuse,bind,Except.bind,pure,Except.pure,
+private theorem retained_issue {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+    (h : tail.issue b receipt = .ok act) : act.Every (Retained tail) := by
+  simp only [State.issue,State.refuse,bind,Except.bind,pure,Except.pure,
     throw,throwThe,MonadExceptOf.throw] at h
   repeat' split at h
   all_goals first
@@ -4073,6 +4071,12 @@ theorem State.TransferTurn.kept {act : Action μ ε ρ τ (Result (State σ μ �
               | exact fun _ e => by cases e; exact ⟨rfl,rfl⟩
               | exact kept_enqueue {tail with board := _} _))
 
+
+theorem State.TransferTurn.kept {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+    (turn : s.TransferTurn sample b receipt tail) (h : s.plan sample = .ok act) :
+    act.Every (Retained tail) := by
+  rw [turn.selected] at h
+  exact retained_issue h
 
 def State.nextTransfer? (s : State σ μ ε ρ τ lim) : Option (Commands.Receipt μ ε) :=
   s.work.head?.bind Sum.getRight?
@@ -4155,5 +4159,255 @@ theorem State.TransferTurn.panel_refused {token : UserActivation} {d : DialogReq
     · contradiction
     cases ok
     rfl
+
+
+/-! Every actual callback, including late job answers, leaves an ordered suffix
+of the installed transfers or installs the next backend report. -/
+
+def State.launching (s : State σ μ ε ρ τ lim) := s.launch
+
+inductive Progress (b : Backend.State σ μ ε ρ lim) (out : Output μ ε)
+    (work : List (Commands.Receipt μ ε)) : State σ μ ε ρ τ lim → Prop where
+  | same {next} (session : next.session? = some (b,out)) (rest : next.transfers = work) : Progress b out work next
+  | consume {next r} (session : next.session? = some (b,out)) (head : work = r :: next.transfers) :
+      Progress b out work next
+  | turn {next base receiver result} (empty : work = []) (change : receiver = b ∨ receiver = b.interrupted)
+      (cmd : Backend.Call μ ρ) (called : cmd.perform receiver = .ok result)
+      (install : State.install base result = .ok next) : Progress b out work next
+
+private def Advanced (b : Backend.State σ μ ε ρ lim) (out : Output μ ε)
+    (work : List (Commands.Receipt μ ε)) (result : Result (State σ μ ε ρ τ lim)) : Prop :=
+  ∀ n, result = .ok n → Progress b out work n
+
+variable {out : Output μ ε} {work : List (Commands.Receipt μ ε)}
+
+private theorem adv_ok (n : State σ μ ε ρ τ lim) (e : n.phase = .running (b,out))
+    (eq : n.transfers = work) : Advanced b out work (.ok n) := by
+  intro next h
+  cases h
+  exact .same (by simp [State.session?,e]) eq
+
+private theorem adv_err (err : Error) : Advanced (τ := τ) b out work (.error err) :=
+  fun _ e => by contradiction
+
+private theorem adv_step (a : State σ μ ε ρ τ lim) (receiver) (input)
+    (empty : work = []) (change : receiver = b ∨ receiver = b.interrupted) :
+    Advanced b out work (a.step receiver input) := by
+  intro n h
+  simp only [State.step,bind,Except.bind] at h
+  split at h
+  · contradiction
+  exact .turn empty change (.step input) (by assumption) h
+
+private theorem adv_wake (s : State σ μ ε ρ τ lim) (b) (bytes) (t) (empty : work = []) :
+    Advanced b out work (s.wake b bytes t) := by
+  simp only [State.wake,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+  repeat' split
+  all_goals first
+    | with_reducible exact adv_err _
+    | exact adv_step _ _ _ empty (.inl rfl)
+
+private theorem adv_typed (s : State σ μ ε ρ τ lim) (e : s.phase = .running (b,out))
+    (empty : s.transfers = []) : Advanced b out s.transfers (s.typed b) := by
+  simp only [State.typed,bind,Except.bind]
+  split
+  · exact adv_ok _ e rfl
+  next ime text _ =>
+    split
+    · exact adv_err _
+    exact fun _ h => .turn empty (.inl rfl) (.write text) (by assumption) h
+
+private theorem adv_attend (s : State σ μ ε ρ τ lim) (e : s.phase = .running (b,out))
+    (empty : s.transfers = []) (notice) : (s.attend b notice).Every (Advanced b out s.transfers) := by
+  cases notice <;> simp only [State.attend]
+  repeat' split
+  all_goals first
+    | exact adv_ok _ e rfl
+    | exact fun _ => adv_ok _ e rfl
+    | (intro reply
+       simp only [State.dropped,State.opened,bind,Except.bind]
+       repeat' split
+       all_goals first
+         | exact adv_ok _ e rfl
+         | exact adv_err _
+         | (rename_i msg _ _ _ _
+            exact fun _ h => .turn empty (.inl rfl) (.deliver msg) (by assumption) h))
+
+
+private theorem adv_deliver (a : State σ μ ε ρ τ lim) (msg) {result} (empty : work = [])
+    (h : b.deliver msg = .ok result) : Advanced b out work (a.install result) :=
+  fun _ next => .turn empty (.inl rfl) (.deliver msg) h next
+
+private theorem adv_paste (a : State σ μ ε ρ τ lim) (ticket text) {result} (empty : work = [])
+    (h : b.paste ticket text = .ok result) : Advanced b out work (a.install result) :=
+  fun _ next => .turn empty (.inl rfl) (.paste ticket text) h next
+
+private theorem adv_probe (s : State σ μ ε ρ τ lim) (e : s.phase = .running (b,out)) :
+    WorkEvery (ε := ε) (Advanced b out s.transfers)
+      (s.jobs.probe fun j => .ok {s with jobs := j,probed := true}) := by
+  intro r
+  dsimp only [Id.run]
+  repeat' split
+  all_goals exact adv_ok _ e rfl
+
+private theorem adv_panel (s : State σ μ ε ρ τ lim) (e : s.phase = .running (b,out)) (notify) :
+    (call (.pollPanel s.panels.serial) (State.panelResult {s with panelProbed := true} notify)).Every
+      (Advanced b out s.transfers) := by
+  refine Action.Every.imp ?_ (kept_call _ _ _ fun _ => kept_panel {s with panelProbed := true} notify _)
+  intro _ h n next
+  exact .same ((h n next).1.trans (show s.session? = _ by simp [State.session?,e])) (h n next).2
+
+private theorem adv_ready (s : State σ μ ε ρ τ lim) (e : s.phase = .running (b,out))
+    (empty : s.transfers = []) (act) (h : s.ready b out = .ok act) :
+    act.Every (Advanced b out s.transfers) := by
+  simp only [State.ready,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact adv_attend s e empty _
+         | exact adv_step _ _ _ empty (.inl rfl)
+         | exact adv_step _ _ _ empty (by unfold State.receiver; split <;> simp)
+         | exact adv_typed s e empty
+         | exact adv_panel s e _
+         | exact adv_probe s e
+         | exact adv_wake s b _ _ empty
+         | exact fun _ _ => adv_wake s b _ _ empty
+         | exact adv_err _
+         | exact adv_ok _ e rfl
+         | (rename_i ok; exact adv_paste _ _ _ empty ok)
+         | (rename_i ok; exact adv_deliver _ _ empty ok))
+
+
+private theorem adv_job (s : State σ μ ε ρ τ lim) (e : s.phase = .running (b,out)) (cmd rest)
+    (head : s.work = .inl cmd :: rest) (job)
+    (h : s.jobs.issue cmd (fun j => .ok {s with jobs := j,work := rest}) = .ok job) :
+    WorkEvery (Advanced b out s.transfers) job := by
+  have good : ∀ j, Advanced (τ := τ) b out s.transfers (.ok {s with jobs := j,work := rest}) :=
+    fun _ => adv_ok _ e (by unfold State.transfers; rw [head]; rfl)
+  simp only [Jobs.State.issue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | exact good _
+         | exact fun _ => good _
+         | exact ⟨fun _ => good _,fun x e => by cases e; exact good _⟩)
+
+private theorem drained (s : State σ μ ε ρ τ lim)
+    (a : ∀ r rest, s.work ≠ .inr r :: rest) (j : ∀ c rest, s.work ≠ .inl c :: rest) :
+    s.transfers = [] := by
+  unfold State.transfers
+  cases eq : s.work with
+  | nil => rfl
+  | cons x rest =>
+    cases x
+    · exact False.elim (j _ _ eq)
+    · exact False.elim (a _ _ eq)
+
+private theorem adv_issue (s : State σ μ ε ρ τ lim) (e : s.phase = .running (b,out)) (r rest)
+    (head : s.work = .inr r :: rest) (act) (h : State.issue {s with work := rest} b r = .ok act) :
+    act.Every (Advanced b out s.transfers) := by
+  refine Action.Every.imp ?_ (retained_issue h)
+  intro _ kept n ok
+  obtain ⟨same,remaining⟩ := kept n ok
+  refine .consume (r := r) (same.trans (show s.session? = _ by simp [State.session?,e])) ?_
+  rw [remaining]
+  unfold State.transfers
+  rw [head]
+  rfl
+
+private theorem adv_running (s : State σ μ ε ρ τ lim) (e : s.phase = .running (b,out))
+    (act) (h : s.running b out = .ok act) : act.Every (Advanced b out s.transfers) := by
+  simp only [State.running,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+         | trivial
+         | exact adv_ok _ e rfl
+         | exact fun _ => adv_ok _ e rfl
+         | exact adv_step _ _ _ (drained s (by assumption) (by assumption)) (.inl rfl)
+         | (intro answer; cases answer <;> exact adv_ok _ e rfl)
+         | (intro bytes
+            dsimp only
+            repeat' split
+            all_goals first | exact adv_ok _ e rfl | exact adv_err _))
+    | (refine adv_issue s e _ _ ?_ _ h; assumption)
+    | (rename_i w; cases h; refine adv_job s e _ _ ?_ _ w; assumption)
+    | exact adv_ready s e (drained s (by assumption) (by assumption)) act h
+
+
+inductive Movement (s : State σ μ ε ρ τ lim) : State σ μ ε ρ τ lim → Prop where
+  | stay {next} (same : next.session? = s.session?) (order : next.transfers = s.transfers)
+      (binding : next.launching = s.launching) : Movement s next
+  | launch {next base bytes time result} (opening : s.session? = none)
+      (ok : s.launching bytes time = .ok result) (installed : State.install base result = .ok next) :
+      Movement s next
+  | active {next backend report} (running : s.session? = some (backend,report))
+      (progress : Progress backend report s.transfers next) : Movement s next
+
+theorem start_launch {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode services}
+    (ok : start p cfg mode services = .ok s) :
+    s.session? = none ∧ s.transfers = [] ∧
+    s.launching = fun bytes time => Backend.start p cfg.backend bytes mode time services := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl⟩)
+
+private theorem planned_movement {act : Turn σ μ ε ρ τ lim}
+    (h : s.planned sample = .ok act) : act.Every fun r => ∀ n, r = .ok n → Movement s n := by
+  unfold State.planned at h
+  dsimp only at h
+  split at h
+  next e =>
+    cases h
+    intro n ok
+    cases ok
+    exact .stay (by simp [State.session?,e]) rfl rfl
+  next deadline e =>
+    cases h
+    intro bytes t n ok
+    simp only [State.geometry,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact .stay rfl rfl rfl)
+      | (rename_i launched; exact .launch (by simp [State.session?,e]) launched ok)
+  next backend report e =>
+    refine Action.Every.imp ?_ (adv_running {s with now := max s.now sample}
+      (b := backend) (out := report) e act h)
+    exact fun _ advanced n ok => .active (by simp [State.session?,e]) (advanced n ok)
+
+theorem State.plan_movement {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+    (h : s.plan sample = .ok act) : act.Every fun r => ∀ n, r = .ok n → Movement s n := by
+  rcases s.plan_cases sample h with h | ⟨_,_,p,⟨_,rfl⟩ | ⟨_,rfl⟩⟩
+  · exact planned_movement h
+  · intro reply n e
+    dsimp only at e
+    split at e <;> cases e <;> exact .stay rfl rfl rfl
+  · have poll := planned_movement p
+    exact poll
+
+theorem State.Noted.same (h : s.Noted n) :
+    n.session? = s.session? ∧ n.transfers = s.transfers ∧ n.launching = s.launching := by
+  rcases h with rfl | ⟨_,_,rfl⟩ | ⟨_,rfl⟩ <;> exact ⟨rfl,rfl,rfl⟩
+
+theorem OneTurn.movement {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+    (h : OneTurn s n act) : ∃ mid, Movement s mid ∧ mid.Noted n := by
+  obtain ⟨_,mid,plan,leads,notes⟩ := h
+  exact ⟨mid,leads _ (State.plan_movement plan) mid rfl,notes⟩
+
+
+/-- Even after an error, queued transfers cannot select a transfer callback
+during cleanup. Only job cleanup and closing the window use the host. -/
+theorem cleanup_only [MonadFinally m] (ops other : Ops m μ ε ρ τ)
+    (jobs : ops.jobs = other.jobs) (close : ops.closeWindow = other.closeWindow) :
+    cleanup ops s = cleanup other s := by
+  unfold cleanup
+  rw [jobs,close]
 
 end LeanGtk.Mac.Loop
