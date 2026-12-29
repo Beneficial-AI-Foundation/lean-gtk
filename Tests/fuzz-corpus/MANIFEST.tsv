@@ -207,3 +207,7 @@ desktop-key-thirteen.bin	desktop	decoder=signal	1166982758	cases=1 bad=1	written
 desktop-foreign-malformed.bin	desktop	decoder=signal	3551685604	cases=1 ignored=1	written by hand from the IBus format (8c.Wire.test): a malformed text for context 70
 desktop-serial-order.bin	desktop	decoder=created	2511800615	cases=1 nameless=1	written by hand from the IBus format (8c.Wire.test): the serial of the call with its bytes turned round
 desktop-context-zero-first.bin	desktop	decoder=created	2835524448	cases=1 nameless=1	written by hand from the IBus format (8c.Wire.test): a context number with a zero in front
+desktop-field-full.bin	desktop	decoder=field held=27	2238054377	cases=1 fits=1	written by hand from the IBus format (8c.Adapter.test): a character of three bytes fills the field of thirty
+desktop-field-over.bin	desktop	decoder=field held=28	2238054377	cases=1 overfull=1	written by hand from the IBus format (8c.Adapter.test): the same character and one byte less room
+desktop-field-lines.bin	desktop	decoder=field held=26	2718876486	cases=1 fits=1	written by hand from the IBus format (8c.Adapter.test): five bytes with two line ends become four
+desktop-field-composed.bin	desktop	decoder=field held=30	3688158148	cases=1 fits=1	written by hand from the IBus format (8c.Adapter.test): a composition over a full field is not part of it

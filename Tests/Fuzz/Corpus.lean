@@ -291,6 +291,7 @@ def replay (on : Bench) (k : Kept) : Except String String := do
     let c ← match ← k.text "decoder", ← messages b with
       | "signal", [m] => pure (Desktop.Case.signal m)
       | "created", [m] => pure (.created m)
+      | "field", [m] => pure (.field (← k.number "held") m)
       | "settings", m :: changes => pure (.settings (← k.number "serial") m changes)
       | _, _ => throw "no case of this decoder"
     return brief (toString (repr (← c.check {})))
@@ -377,6 +378,7 @@ def keep (on : Bench) (target : String) (seed index : Nat) : Except String Kept 
     let args := match c with
       | .signal _ => [("decoder", "signal")]
       | .created _ => [("decoder", "created")]
+      | .field held _ => [("decoder", "field"), ("held", toString held)]
       | .settings serial .. => [("decoder", "settings"), ("serial", toString serial)]
     -- The generator also makes tables with a key that is there twice. No message can have them.
     let _ ← (messages c.bytes).mapError ("no message can carry this case: " ++ ·)

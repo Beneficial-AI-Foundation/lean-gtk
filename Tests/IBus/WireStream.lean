@@ -40,6 +40,11 @@ def dispatch (m : Machine) (e : Windows.Input Msg Unit) : Option Machine := do
   guard (!m.busy && out.errors.isEmpty)
   return m
 
+/-- The user closes the window. -/
+def close (m : Machine) (o : Owner) : Option Machine := do
+  let (m,_) ← (Windows.step app m (.native o (.window .closeRequested))).toOption
+  return m
+
 /-! ## The bus -/
 
 /-- Writes everything that waits. -/

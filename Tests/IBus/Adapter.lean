@@ -1,6 +1,8 @@
 import LeanGtk.Backend.IBus.Adapter
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.SecureField
+import Tests.IBus.AdapterReader
+import Tests.IBus.AdapterStream
 import Tests.Kit.Suite
 
 /-! # IBus at the installed editor boundary (Plan.md §4.6 H-10, §4.9 X-6) -/
@@ -115,6 +117,9 @@ def suite : Suite where
     let b ← expect "service timeout and exactly once local fallback" (timeout w)
     let c ← expect "scalar cursor, transient preedit and validated commit" (edit w)
     let d ← expect "bounded local queue and handled release" (capacity w)
-    return a+b+c+d
+    -- One output at a time, and the bytes of the daemon up to the field.
+    let e ← Tests.IBus.AdapterReader.suite.run
+    let f ← Tests.IBus.AdapterStream.suite.run
+    return a+b+c+d+e+f
 
 end Tests.IBus.Adapter

@@ -178,7 +178,8 @@ private def shapes (c : Context) : List (String × Bool) :=
     let whole := signal member sig body
     -- A damaged context, sender or interface: the message is for somebody else, whatever is in it.
     let foreign := fun (body : List T) (sig : String) =>
-      [signal member sig body (path := place ++ "0"),signal member sig body (path := "/org/freedesktop/IBus/InputContext_8"),
+      [signal member sig body (path := place ++ "0"),
+        signal member sig body (path := "/org/freedesktop/IBus/InputContext_8"),
         signal member sig body (path := "/org/freedesktop/IBus"),signal member sig body (sender := ":1.43"),
         signal member sig body (sender := ":1.420"),
         signal member sig body (sender := "org.freedesktop.IBus"),
