@@ -419,13 +419,14 @@ def headless_write_history : Prop :=
         e.result.host.clock.now ≤ t + lim.activationWindow
 
 /-- SECONDARY SPEC
-C-1. A failed Headless script used its entire continuation allowance.
-Its internal steps form an initialized prefix still awaiting continuation.
-The failed call returns no machine. -/
+C-1. A failed Headless script used its entire continuation allowance, or the limits refused its last
+budget (`headless_admission`). Its internal steps form an initialized prefix, in the first case still
+awaiting continuation. The failed call returns no machine. -/
 def headless_exhaustion_history : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ) (err : Error),
-    Headless.Calls p cfg mode (.error err) → Headless.Exhaustion p cfg mode err
+    Headless.Calls p cfg mode (.error err) →
+      Headless.Exhaustion p cfg mode err ∨ Headless.Refusal p cfg mode err
 
 /-- SECONDARY SPEC
 C-0, C-1. Neither a host-supplied model nor startup commands can seed
@@ -449,7 +450,8 @@ open Embed in
 C-0, C-1. In an embedded session, every privileged operation handed to the
 host matches its precise checked command, receipt and live validated gesture.
 Count successful batches in order even around failed attempts. An idle session
-accepts a qualifying native input and gives its token live authority. -/
+whose limits allow the turn accepts a qualifying native input and gives its token live authority.
+Otherwise the call is the error of the limits. -/
 def embedded_handoff_history : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (model : σ) (initial : List (Cmd μ ε)) (s : Embed.Session σ μ ε ρ lim),
@@ -477,10 +479,11 @@ def embedded_handoff_history : Prop :=
       Calls p cfg model initial s log → s.pending = none →
       (Validator.run lim s.state.host.route.stream [raw]).events = before ++ event :: after →
       Activation.genuine event = true →
-    ∃ next b tok, s.step (.native raw) = .ok (next,b) ∧
+    (s.verdict (.native raw) = .ok () ∧ ∃ next b tok, s.step (.native raw) = .ok (next,b) ∧
       Calls p cfg model initial next (log ++ [(some (.native raw),.ok b)]) ∧
       s.state.host.route.activation.issued ≤ tok.serial ∧
-      next.state.host.route.activation.accepts lim tok = true)
+      next.state.host.route.activation.accepts lim tok = true) ∨
+    ∃ e, s.verdict (.native raw) = .error e ∧ s.step (.native raw) = .error e)
 
 open X11.Backend in
 /-- PRIMARY SPEC

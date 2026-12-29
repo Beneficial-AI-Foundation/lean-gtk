@@ -31,8 +31,8 @@ def restricted_queue_order : Prop :=
 
 /-- PRIMARY SPEC
 C-5. With field paste denied, the automatic paste stage leaves the clipboard
-slot alone. While the window runtime is busy or commands wait, it does
-nothing. Otherwise it clears the tickets and adds one refusal for each
+slot alone. While the window runtime is busy, it does nothing. While commands wait, it
+only drops the tickets of closed windows. Otherwise it clears the tickets and adds one refusal for each
 live owner in order. -/
 def restricted_paste_denied : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (policy : Capability.Policy)
@@ -40,7 +40,9 @@ def restricted_paste_denied : Prop :=
     Capability.fieldPaste ∉ policy.grants →
     let result := checkedAsk policy m out
     result.1.clipboard = m.clipboard ∧
-    if m.busy || !m.waiting.isEmpty then result = (m,out) else
+    if m.busy then result = (m,out) else
+    if !m.waiting.isEmpty then
+      result = ({m with pastes := m.pastes.filter (m.state.roster.live ·.1)},out) else
       result.1 = {m with pastes := []} ∧
       result.2.records.toList = out.records.toList ++
         (m.pastes.filter (m.state.roster.live ·.1)).map

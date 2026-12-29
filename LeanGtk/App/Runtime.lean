@@ -1107,6 +1107,35 @@ theorem allow_error {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight o
   · obtain ⟨rfl,over⟩ := Limits.check_eq_error failed
     exact ⟨_,_,rfl,over,.inr (.inr rfl)⟩
 
+/-- Whether this input says that the window or its connection is gone. -/
+def _root_.LeanGtk.HostInput.lost : HostInput μ ρ → Bool
+  | .native (.window .closed) | .native (.window .disconnected) => true
+  | _ => false
+
+/-- `allow` with the turns that no host refuses, so that no end fails for a limit: the one with the last
+output, and every turn after that or after the window is gone. -/
+def permit (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε)
+    (weight : Weight out.retryCommands := .count _) : Result Unit :=
+  if out.exit.isNone && !ended then allow s out weight else .ok ()
+
+/-- When a turn is admitted. -/
+theorem permit_iff (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
+    permit ended s out w = .ok () ↔ (out.exit = none → ended = false → allow s out w = .ok ()) := by
+  unfold permit
+  cases out.exit <;> cases ended <;> simp
+
+/-- What is admitted in a window in use fits. -/
+theorem permit_fits {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    (ok : permit ended s out w = .ok ()) (more : out.exit = none) (here : ended = false) :
+    Fits s out.retryCommands := allow_fits ((permit_iff ..).mp ok more here)
+
+/-- A refusal is that of `allow`, in a window in use. -/
+theorem permit_error {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    {e : Error} (failed : permit ended s out w = .error e) :
+    out.exit = none ∧ ended = false ∧ allow s out w = .error e := by
+  unfold permit at failed
+  cases h : out.exit <;> cases ended <;> simp_all
+
 /-- Each receipt of a step is that of a command, or it is the open paste. -/
 theorem step_records (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :

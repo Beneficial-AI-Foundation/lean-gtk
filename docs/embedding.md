@@ -44,8 +44,11 @@ the supplied interpreter enforces the host's own policy.
 ## Drive one session
 
 1. Create a fresh model and startup commands. Call
-   `let (session, batch) := Embed.start program cfg model commands`.
-   This uses `Runtime.startOwned`. It skips `program.init`, so supply
+   `Embed.startChecked program cfg model commands`. It gives
+   `.ok (session, batch)`, or the limit error of step 5 and no session.
+   `Embed.start` gives the pair without the question. If its commands are
+   over a limit, every later step fails until the end.
+   Both use `Runtime.startOwned`. It skips `program.init`, so supply
    every startup command explicitly. Avoid keeping the model in a captured
    closure. Use well-formed limits and configure the font context, logical
    constraints and target pixel size for the window.
@@ -70,6 +73,62 @@ the supplied interpreter enforces the host's own policy.
 5. Every successful step returns `.ok (next, batch)`. A call in the wrong
    order returns `.error` without consuming input. Keep the original
    session and event, correct the ordering and retry.
+   `.error (.limitExceeded kind n bound)` with the kind `commands`,
+   `commandBytes` or `activations` means that the program asked for more
+   than the session may keep. See the next section.
+
+## Limits of a session, and limits of the host
+
+A session keeps some things between two calls, and it bounds them itself.
+Before a turn is kept, `Session.step` and `Embed.startChecked` ask three questions:
+
+| Kept in the session | Limit | Default |
+| --- | --- | --- |
+| Commands that wait, with those that this turn decided | `Limits.commands` | 65 536 |
+| Bytes of text in them | `Limits.commandBytes` | 64 MiB |
+| Live user activations | `Limits.activations` | 65 536 |
+
+A turn over a limit is an error. Nothing is cut, nothing is handed out, and you
+still have the session from before. The drivers of the toolkit treat this as the
+end of the program, and so may you.
+
+- If you had submitted fresh input, the same input fails again until something else has
+  made room: the end of a task, the answer to an effect, a timer, or for the
+  activations a later `.clock`. You may submit those first and retry. Or submit
+  `.native (.window .closed)`, which is not refused, and drain the end.
+- If you had submitted `.resume`, `session.more` is still true. So no other input is
+  accepted, and the same `.resume` fails again. Cancel your tasks and drop the
+  session.
+
+A turn with the exit code is never refused, and neither is any turn after it or
+after `.closed` or `.disconnected`. So the end cannot fail for a limit.
+`Session.ended` tells whether that time has come. Drop the session soon after:
+nothing bounds it any more.
+
+`embed_step_admission`, `embed_backlog_bounded` and `embed_backlog_progress` in
+`LeanGtk.Proofs` state this for every run of a session.
+
+The session cannot see what the host keeps. The host must bound this itself:
+
+- **Its queue of external arrivals**, which grows while `session.more` is true.
+  Pointer moves may be joined (see "Protected buttons" for the condition).
+  Presses, releases and keys may not be dropped.
+- **Its own copies of `batch.ops`.** One batch has at most `Limits.commands`
+  operations, and one more for a paste. The session holds at most
+  `Limits.eventQueue` tasks and as many effects without an answer. But an
+  operation without an answer (`.clipboardRead`, `.fieldPaste`,
+  `.privileged` and `.announce`) leaves the session at once, and the next turn may bring
+  as many again. If your desktop is slower than the program, limit what
+  waits for it and refuse the rest. An unanswered read does no harm.
+- **Replies.** Take one reply for each task and effect. A reply to an unknown identifier does
+  nothing, but it waits in your queue.
+- **Texts of the clipboard**, by `Clipboard.decode lim`. A `.clipboardReply message`
+  is a value of the program, whose size the session cannot measure.
+- **Batches and pixels.** `batch.present` belongs to the host after the
+  call. Copy it to the window or drop it. Do not collect batches.
+- **Startup.** The commands and the model that you pass exist before the check.
+- **Work of the program.** One call of `update` or of the scene runs to its end. No limit
+  stops it or measures the model, an effect or what a function has captured.
 
 ## Protected buttons
 

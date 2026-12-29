@@ -136,7 +136,7 @@ REVIEWED = (
      "4a17d855e51eb55e62027546fd69d2e362cd9f706060782423f77475ca208c6b"),
     ("App/Windows", "issue checkedAsk checkedFlush release pasteDenied "
      "Session.completePaste Session.completeClipboard deniedCut? cutInput stage install Machine.allow",
-     "6e3cc48f4f2439dadb5ecc01be1d1e5b693642b4eeeaa6f7a4214db2545164f9"),
+     "d4e02e5b040d95e4f5963dbb146bbbb6a67d592a33cdf9d6e69130c7f35c5ee2"),
     (X11 + "Multi", "Output State.work State.commit State.install State.stage State.output iteration "
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
      "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.offer Output.withdraw "

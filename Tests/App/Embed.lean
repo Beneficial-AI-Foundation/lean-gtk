@@ -1,6 +1,7 @@
 import LeanGtk.App.Embed
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.TextField
+import Tests.App.HostedBacklog
 import Tests.Docs.Blocks
 import Tests.Docs.Embedding
 import Tests.Kit.Suite
@@ -190,6 +191,7 @@ def suite : Suite where
     let f ← expect "an answer to a paste waits for unfinished work" (busy narrow)
     let g ← expect "copy and cut in a field are clipboard writes" (copies narrow)
     let h ← Tests.Docs.check "docs/embedding.md"
-    return a + b + c + d + e + f + g + h
+    let i ← Tests.App.HostedBacklog.embed bytes
+    return a + b + c + d + e + f + g + h + i
 
 end Tests.App.Embed

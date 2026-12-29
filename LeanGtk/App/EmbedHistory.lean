@@ -23,15 +23,40 @@ theorem select_pending (pending : s.pending = some j) :
     s.select i = .ok j ↔ i = .resume := by
   cases i <;> simp [Session.select,pending]
 
+/-- A call fails for its order, or because the limits refuse its turn. -/
 theorem step_error {err : Error} :
-    s.step i = .error err ↔ s.select i = .error err := by
-  unfold Session.step
-  cases s.select i <;> simp
+    s.step i = .error err ↔
+      s.select i = .error err ∨ ∃ next, s.select i = .ok next ∧ s.verdict next = .error err := by
+  rw [Session.step_eq]
+  cases s.select i with
+  | error => simp [Except.bind]
+  | ok next => cases h : s.verdict next <;> simp [Except.bind,h]
+
+/-- The order of the calls is wrong exactly for a resume without work and for a fresh input before the rest. -/
+theorem select_refused :
+    (∃ err, s.select i = .error err) ↔
+      (s.more = true ∧ i ≠ .resume) ∨ (s.more = false ∧ i = .resume) := by
+  cases pending : s.pending <;> cases i <;> simp [Session.more,Session.select,pending]
 
 theorem step_refused :
     (∃ err, s.step i = .error err) ↔
-      (s.more = true ∧ i ≠ .resume) ∨ (s.more = false ∧ i = .resume) := by
-  cases pending : s.pending <;> cases i <;> simp [step_error,Session.more,Session.select,pending]
+      (s.more = true ∧ i ≠ .resume) ∨ (s.more = false ∧ i = .resume) ∨
+        ∃ next err, s.select i = .ok next ∧ s.verdict next = .error err := by
+  rw [← or_assoc,← select_refused]
+  simp only [step_error]
+  constructor
+  · rintro ⟨e,h | ⟨n,a,b⟩⟩
+    · exact .inl ⟨e,h⟩
+    · exact .inr ⟨n,e,a,b⟩
+  · rintro (⟨e,h⟩ | ⟨n,e,a,b⟩)
+    · exact ⟨e,.inl h⟩
+    · exact ⟨e,.inr ⟨n,a,b⟩⟩
+
+/-- In the right order the limits alone decide. -/
+theorem step_selected (selected : s.select i = .ok j) :
+    (∃ turn, s.step i = .ok turn) ↔ s.verdict j = .ok () := by
+  rw [Session.step_eq,selected]
+  cases h : s.verdict j <;> simp [Except.bind,h]
 
 /-- The private packer copies the actual retry suffix and continuation
 into the next session, while handing off the exact batch once. -/
@@ -45,16 +70,37 @@ theorem start_packed (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mo
     Packed p (Runtime.startOwned p cfg model initial) (start p cfg model initial).1
       (start p cfg model initial).2 := ⟨rfl,rfl,rfl,rfl,rfl⟩
 
-theorem step_packed (ok : s.step i = .ok (next,b)) :
-    ∃ selected, s.select i = .ok selected ∧
+/-- The checked start hands out exactly the plain one, or a refusal. -/
+theorem startChecked_ok {turn : Session σ μ ε ρ lim × Batch μ ε}
+    (ok : startChecked p cfg model initial = .ok turn) : turn = start p cfg model initial ∧
+      Runtime.permit false (Runtime.startOwned p cfg model initial).1
+        (Runtime.startOwned p cfg model initial).2 = .ok () := by
+  rw [startChecked_eq] at ok
+  cases h : Runtime.permit false (Runtime.startOwned p cfg model initial).1
+    (Runtime.startOwned p cfg model initial).2 <;> rw [h] at ok <;> cases ok
+  exact ⟨rfl,rfl⟩
+
+theorem step_admitted (ok : s.step i = .ok (next,b)) :
+    ∃ selected, s.select i = .ok selected ∧ s.verdict selected = .ok () ∧
+      next.ended = (s.ended || selected.lost || b.exit.isSome) ∧
       Packed s.program (Runtime.step s.program s.state selected s.deferred) next b := by
-  unfold Session.step at ok
+  rw [Session.step_eq] at ok
   cases h : s.select i with
   | error => rw [h] at ok; contradiction
   | ok selected =>
     rw [h] at ok
-    cases ok
-    exact ⟨selected,rfl,rfl,rfl,rfl,rfl,rfl⟩
+    cases v : s.verdict selected with
+    | error => simp [Except.bind,v] at ok
+    | ok =>
+      simp only [Except.bind,v] at ok
+      cases ok
+      exact ⟨selected,rfl,v,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+theorem step_packed (ok : s.step i = .ok (next,b)) :
+    ∃ selected, s.select i = .ok selected ∧
+      Packed s.program (Runtime.step s.program s.state selected s.deferred) next b :=
+  let ⟨selected,h,_,_,pack⟩ := step_admitted ok
+  ⟨selected,h,pack⟩
 
 /-- A startup has no external input. A failed attempt keeps the entire
 session. A successful call stores only the host-visible batch here. -/
@@ -242,29 +288,54 @@ theorem embed_handoff {front rest : List (Attempt μ ε ρ)} {input : Option (In
   exact ⟨pre,entry,before,r,after,history,earlier,congrArg some here.symm,place,l,rgt,req,
     cmd,checked,by simpa using command,live,mint⟩
 
+/-- What the limits hold together in a run. The end has come, or everything that the session keeps is within
+the limits. Only the plain `start` can hand out more than that, and then no later turn is kept. -/
+theorem Calls.fits (calls : Calls p cfg model initial s log)
+    (began : (∃ turn, startChecked p cfg model initial = .ok turn) ∨
+      ∃ i b, (some i,.ok b) ∈ log) (live : s.ended = false) :
+    Runtime.Fits s.state s.deferred := by
+  induction calls with
+  | start =>
+    rcases began with ⟨turn,ok⟩ | ⟨_,_,mem⟩
+    · exact Runtime.permit_fits (startChecked_ok ok).2
+        (Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp live)) rfl
+    · simp at mem
+  | refused _ _ ih =>
+    refine ih (began.imp_right fun ⟨i,b,mem⟩ => ⟨i,b,?_⟩) live
+    simpa using mem
+  | @step s log i next b _ ok ih =>
+    obtain ⟨selected,_,admitted,over,_,state,deferred,_,out⟩ := step_admitted ok
+    rw [state,deferred]
+    rw [live,out] at over
+    simp only [Bool.false_eq,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,Option.isNone_iff_eq_none] at over
+    exact Runtime.permit_fits admitted over.2 (by simp [over.1])
+
 /-- A genuine event in the actual validator batch of an idle session
-can proceed and supplies a usable token, including at the initial time. -/
+can proceed and supplies a usable token, including at the initial time. The
+one other answer is the refusal of a turn that is over a limit. -/
 theorem native_accepted (calls : Calls p cfg model initial s log) (idle : s.pending = none)
     {raw : RawEvent} {before after : List Event} {event : Event}
     (position : (Validator.run lim s.state.host.route.stream [raw]).events = before ++ event :: after)
     (genuine : Activation.genuine event = true) :
-    ∃ next b tok, s.step (.native raw) = .ok (next,b) ∧
+    (s.verdict (.native raw) = .ok () ∧ ∃ next b tok, s.step (.native raw) = .ok (next,b) ∧
       Calls p cfg model initial next (log ++ [(some (.native raw),.ok b)]) ∧
       s.state.host.route.activation.issued ≤ tok.serial ∧
-      next.state.host.route.activation.accepts lim tok = true := by
+      next.state.host.route.activation.accepts lim tok = true) ∨
+    ∃ e, s.verdict (.native raw) = .error e ∧ s.step (.native raw) = .error e := by
   obtain ⟨out,entries,run,program,deferred,pending,_⟩ := embed_history calls
   cases sent : s.step (.native raw) with
   | error e =>
     have failed := step_error.mp sent
-    simp [Session.select,idle] at failed
+    simp only [Session.select,idle,reduceCtorEq,Except.ok.injEq,false_or,exists_eq_left'] at failed
+    exact .inr ⟨e,failed,rfl⟩
   | ok pair =>
-    obtain ⟨j,selected,_,state,_⟩ := step_packed sent
+    obtain ⟨j,selected,admitted,_,_,state,_⟩ := step_admitted sent
     simp [Session.select,idle] at selected
     subst j
     rw [program,deferred] at state
     have events := (step_actions .ordinary p s.state (.native raw) out.retryCommands).2.1
     obtain ⟨_,tok,fresh,live,_⟩ := run.native (pending.symm.trans idle) raw rfl
       (events.trans position) genuine
-    exact ⟨pair.1,pair.2,tok,rfl,calls.step sent,fresh,by rw [state]; exact live⟩
+    exact .inl ⟨admitted,pair.1,pair.2,tok,rfl,calls.step sent,fresh,by rw [state]; exact live⟩
 
 end LeanGtk.Embed

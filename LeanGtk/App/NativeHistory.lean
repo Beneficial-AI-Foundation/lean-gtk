@@ -119,6 +119,39 @@ theorem Feed.run_progress (mode : Mode μ) (p : Program σ μ ε ρ) (s : State 
     rw [issued,← List.length_append]
     exact h.2.2 c (by rw [List.head?_append,head]; rfl) room
 
+/-- A budget with room is allowed. The commands that waited and the new ones are together below `commands`,
+which leaves a place for the paste of a text field, and their text and the user activations are within their
+limits. -/
+theorem Feed.run_room (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (cs : List (Cmd μ ε))
+    (f : Feed μ ρ) (count : cs.length + (f.fresh mode p s).length < lim.commands)
+    (bytes : ((cs ++ f.fresh mode p s).map Commands.bytes).sum ≤ lim.commandBytes)
+    (activations : (f.run mode p s cs).1.host.route.activation.size ≤ lim.activations)
+    (w : Weight (f.run mode p s cs).2.retryCommands := .count _) :
+    allow (f.run mode p s cs).1 (f.run mode p s cs).2 w = .ok () := by
+  let issued := (update mode p s (f.incoming p s) cs f.host).issued
+  have all : issued.records.map Commands.Receipt.command ++ issued.retry = cs ++ f.fresh mode p s := by
+    refine (Commands.transcript ..).1.trans (congrArg (cs ++ ·) ?_)
+    exact (Commands.transcript ..).1.symm
+  obtain ⟨retry,records,_⟩ := finish_receipts mode p s (f.incoming p s) cs f.host
+  change (f.run mode p s cs).2.retryCommands = issued.retry at retry
+  have total := congrArg List.length all
+  have text := congrArg (fun cs => (cs.map Commands.bytes).sum) all
+  simp only [List.length_append,List.length_map,List.map_append,List.sum_append,List.map_map] at total text bytes
+  have one (o : Option Nat) (b : Bool) : ((if b then o.toList else []).map (Commands.Receipt.paste (μ := μ)
+      (ε := ε))).length ≤ 1 := by cases o <;> cases b <;> simp
+  have none (o : Option Nat) (b : Bool) : (((if b then o.toList else []).map (Commands.Receipt.paste (μ := μ)
+      (ε := ε))).map fun r => Commands.bytes r.command).sum = 0 := by
+    cases o <;> cases b <;> simp [Commands.Receipt.paste,Commands.bytes]
+  obtain ⟨extra,records,few,silent⟩ : ∃ extra, (f.run mode p s cs).2.records = issued.records ++ extra ∧
+      extra.length ≤ 1 ∧ (extra.map fun r => Commands.bytes r.command).sum = 0 :=
+    ⟨_,records,one _ _,none _ _⟩
+  refine (allow_iff ..).mpr ⟨?_,?_,activations⟩
+  · rw [retry,records,List.length_append]
+    omega
+  · rw [retry,records,List.map_append,List.sum_append,silent]
+    simp only [Function.comp_def] at text
+    omega
+
 /-- The events that the validator accepts or makes up for a feed. -/
 def Feed.events (s : State σ μ lim) : Feed μ ρ → List Event
   | .input i => History.inputEvents s i

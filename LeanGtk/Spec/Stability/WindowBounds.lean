@@ -1,3 +1,6 @@
+import LeanGtk.App.EmbedHistory
+import LeanGtk.App.NativeHistory
+import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.Mac.TransferHistory
 import LeanGtk.Backend.Wayland.Presented
 import LeanGtk.Backend.Win.TransferHistory
@@ -269,5 +272,128 @@ def win_messages_bounded : Prop :=
     (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past (s : Win.Loop.State σ μ ε ρ τ lim) w,
     Win.Loop.Transfer.Steps p cfg mode driver initial past s w →
     s.answers.length + (if s.asked.isSome then 1 else 0) ≤ lim.eventQueue
+
+/-- PRIMARY SPEC
+S-7. The pastes into text fields that the host does not know yet, in every run of a program with several windows,
+ordinary or with a restricted profile, and so in every connection to X11 that has no scope for the clipboard.
+Each window has at most one. After a finished turn they all belong to open windows, so there are no more than
+open windows, also while a command waits for a long time and windows come and go. On X11 at
+most one transfer is under way. The machine has one place for it, and the others wait. -/
+def field_pastes_bounded : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (profile : Option Windows.Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Windows.Machine σ μ ε ρ lim) entries,
+    ((∃ cfg serialize, Windows.History.Run profile p cfg mode serialize m entries) ∨
+      ∃ negotiated, X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries) →
+    (m.pastes.map (·.1)).Nodup ∧
+    (m.busy = false → ∀ x ∈ m.pastes, m.state.roster.live x.1 = true)
+
+/-! ## The hosts that a caller drives -/
+
+/-- The three questions of `native_turn_admission` for one window, with the end as the exception: after the exit
+code or the loss of the window nothing is refused. -/
+def Permitted {σ μ ε : Type} {lim : Limits} (ended : Bool) (s : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) : Prop :=
+  out.exit = none → ended = false →
+    out.retryCommands.length + out.records.length ≤ lim.commands ∧
+    (out.retryCommands.map Commands.bytes).sum +
+      (out.records.map fun r => Commands.bytes r.command).sum ≤ lim.commandBytes ∧
+    s.host.route.activation.size ≤ lim.activations
+
+/-- A limit error that names an exceeded limit of the program with the size found. -/
+def LimitRefusal (lim : Limits) (e : Error) : Prop :=
+  ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧ lim.get kind < n ∧
+    (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations)
+
+/-- PRIMARY SPEC
+S-4, S-7. What an embedded session asks before it keeps a turn or hands anything to its host. The first clause is
+about any session and any input in the right order. The step succeeds exactly if the commands that the turn
+decided and those that still wait are at most `commands` with at most `commandBytes` bytes of text, and the
+window has at most `activations` live user activations. Otherwise it is a limit error, and the host has
+only the session of before. Turns after the end and the turn with the exit code are not refused. The second
+clause is the same for `startChecked`, which otherwise gives the result of `start`. -/
+def embed_step_admission : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits),
+    (∀ (s : Embed.Session σ μ ε ρ lim) input next, s.select input = .ok next →
+      let turn := Runtime.step s.program s.state next s.deferred
+      ((∃ result, s.step input = .ok result) ↔ Permitted (s.ended || next.lost) turn.1 turn.2) ∧
+      ∀ e, s.step input = .error e → LimitRefusal lim e) ∧
+    ∀ (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) model commands,
+      let turn := Runtime.startOwned p cfg model commands
+      (Embed.startChecked p cfg model commands = .ok (Embed.start p cfg model commands) ↔
+        Permitted false turn.1 turn.2) ∧
+      ∀ r, Embed.startChecked p cfg model commands = r → match r with
+        | .ok result => result = Embed.start p cfg model commands
+        | .error e => LimitRefusal lim e
+
+/-- PRIMARY SPEC
+S-7, V-9. In every run of an embedded session, whatever its host calls and also with refused calls between, the
+session keeps at most `commands` commands with at most `commandBytes` bytes of text and at most `activations`
+user activations, until the end. The run began with `startChecked`, or at least one step after a plain `start`
+was accepted. A plain `start` has no answer to give, so before that step the session has what the start
+commands made. -/
+def embed_backlog_bounded : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) model commands
+    (s : Embed.Session σ μ ε ρ lim) log,
+    Embed.Calls p cfg model commands s log → s.ended = false →
+    ((∃ turn, Embed.startChecked p cfg model commands = .ok turn) ∨ ∃ input batch, (some input,.ok batch) ∈ log) →
+    s.deferred.length ≤ lim.commands ∧ (s.deferred.map Commands.bytes).sum ≤ lim.commandBytes ∧
+    ∃ records : List (UserActivation × Instant), records.length ≤ lim.activations ∧
+      ∀ token time, s.state.host.route.activation.Recorded token time ↔ (token,time) ∈ records
+
+/-- PRIMARY SPEC
+S-7, C-0. A step of an embedded session moves its queue as `Runtime.Native.Feed.Moves` says: what waited is
+tried again in order, and then the commands that the program adds. And ordinary runs are not refused. A
+step succeeds if the commands that waited and the new ones are together fewer than `commands`, with at most
+`commandBytes` bytes of text, and the window has at most `activations` live user activations after it. -/
+def embed_backlog_progress : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s : Embed.Session σ μ ε ρ lim) input next,
+    s.select input = .ok next →
+    let feed := Runtime.Native.Feed.input next
+    let fresh := feed.fresh .ordinary s.program s.state
+    (∀ after batch, s.step input = .ok (after,batch) →
+      feed.Moves .ordinary s.program s.state s.deferred after.deferred) ∧
+    (s.deferred.length + fresh.length < lim.commands →
+      ((s.deferred ++ fresh).map Commands.bytes).sum ≤ lim.commandBytes →
+      (Runtime.step s.program s.state next s.deferred).1.host.route.activation.size ≤ lim.activations →
+      ∃ after batch, s.step input = .ok (after,batch))
+
+/-- PRIMARY SPEC
+S-4, S-7. Why a round without a display fails, for one window and for several. The input was not
+possible (several windows only), or there was work left after `eventQueue` more budgets, or the limits refused
+the turn of a budget of this round, as `native_turn_admission` and `turn_admission` say. So a round whose
+budgets all stay within the limits is never refused by them. The caller still has the machine of before. -/
+def headless_admission : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (e : Error),
+    (∀ (m : Headless.Machine σ μ ε lim) (input : HostInput μ ρ),
+      Headless.send p m input mode = .error e →
+      ∃ tail final, Headless.Tail p mode (Runtime.stepWith mode p m.state input m.pending) tail final ∧
+        tail.length ≤ lim.eventQueue ∧
+        (e = Headless.exhausted lim ∧ tail.length = lim.eventQueue ∧
+            (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true ∨
+          Runtime.allow final.1 final.2 = .error e ∧ LimitRefusal lim e)) ∧
+    ∀ (r : Headless.Multi.Round σ μ ε ρ lim) input, Headless.Multi.send p r input mode = .error e →
+      Windows.step p r.machine input mode = .error e ∨
+      ∃ first out tail final, Windows.step p r.machine input mode = .ok (first,out) ∧
+        Headless.Multi.Tail p mode first tail final ∧ tail.length ≤ lim.eventQueue ∧
+        (e = Headless.exhausted lim ∧ tail.length = lim.eventQueue ∧ final.busy = true ∨
+          final.allow (Headless.Multi.latest out tail) = .error e ∧ LimitRefusal lim e)
+
+/-- PRIMARY SPEC
+S-7, V-9. In every script without a display, for one window and for several, a machine that the script gets
+keeps at most `commands` commands with at most `commandBytes` bytes of text, and each window at most
+`activations` user activations, until the end: the exit code, or the loss of the only window or of the
+connection. The script uses the public calls and does not edit the machine. -/
+def headless_backlog_bounded : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ),
+    (∀ cfg mode (m : Headless.Machine σ μ ε lim), Headless.Calls p cfg mode (.ok m) → m.ended = false →
+      m.pending.length ≤ lim.commands ∧ (m.pending.map Commands.bytes).sum ≤ lim.commandBytes ∧
+      ∃ records : List (UserActivation × Instant), records.length ≤ lim.activations ∧
+        ∀ token time, m.state.host.route.activation.Recorded token time ↔ (token,time) ∈ records) ∧
+    ∀ r : Headless.Multi.Round σ μ ε ρ lim, Headless.Multi.Calls p (.ok r) → r.ended = false →
+      r.machine.waiting.length ≤ lim.commands ∧
+      (r.machine.waiting.map fun x => Commands.bytes x.2).sum ≤ lim.commandBytes ∧
+      ∀ (o : WindowRoster.Owner) w, r.machine.state.windows[o]? = some w →
+        ∃ records : List (UserActivation × Instant), records.length ≤ lim.activations ∧
+          ∀ token time, w.host.route.activation.Recorded token time ↔ (token,time) ∈ records
 
 end LeanGtk.Spec
