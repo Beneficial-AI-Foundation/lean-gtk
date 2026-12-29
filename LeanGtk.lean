@@ -924,8 +924,11 @@ import LeanGtk.Proofs.Stability.X11SettingsReaders
 import LeanGtk.Proofs.Stability.WaylandInputReaders
 import LeanGtk.App.Publication
 import LeanGtk.App.Samples
+import LeanGtk.App.Deliveries
 import LeanGtk.Spec.Security.PresentedInput
 import LeanGtk.Proofs.Security.PresentedInput
+import LeanGtk.Spec.Security.PresentedGrab
+import LeanGtk.Proofs.Security.PresentedGrab
 
 /-!
 # lean-gtk umbrella module
