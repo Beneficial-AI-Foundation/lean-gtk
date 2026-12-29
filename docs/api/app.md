@@ -843,6 +843,20 @@ def Embed.start {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
 Transfer a fresh model and initial commands to an ordinary single-window
 session. This entry point deliberately never evaluates program.init.
 
+### `Embed.startRestricted`
+
+```lean
+def Embed.startRestricted {σ μ ε ρ : Type} {lim : Limits}
+    (_profile : Windows.Restricted.Profile) (_p : Program σ μ ε ρ)
+    (_cfg : Runtime.Config μ lim) (_model : σ) (_commands : List (Cmd μ ε) := []) : Result
+    (Embed.Session σ μ ε ρ lim × Embed.Batch μ ε)
+```
+
+Embedding refuses a restricted application, whatever the profile grants. In a session the host answers
+`Op.clipboardRead` with a message of its own, and nothing ties this message to a grant or to the text that was
+read. So there is no session that takes a profile and ignores it. A restricted application needs
+`Driver.runRestricted`.
+
 ### `Embed.Session.step`
 
 ```lean
