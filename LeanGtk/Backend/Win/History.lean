@@ -1,3 +1,4 @@
+import LeanGtk.App.NativeHistory
 import LeanGtk.App.SingleHistory
 import LeanGtk.Backend.Win.Backend
 
@@ -594,5 +595,35 @@ theorem Execution.genuine (run : Execution p cfg mode epoch bytes ops (.ok r))
   obtain ⟨time,gesture,_⟩ := (history.accepts_iff tok).mp accepted
   exact ⟨entries,out,e,raw,tok,time,history,by simp [split],native,
     genuine_raw occurrence real,lo,hit,accepted,gesture⟩
+
+/-! ## What a program can make the window keep (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- After every successful call of a run, what a window in use keeps is within the limits. -/
+theorem Execution.fits (run : Execution p cfg mode epoch bytes ops (.ok r)) (use : r.1.inUse = true) :
+    Runtime.Fits r.1.runtime r.1.deferred := by
+  obtain ⟨_,_,recorded⟩ := run.record
+  cases recorded with
+  | start ok _ _ _ ready =>
+    obtain ⟨_,_,_,_,_,_,_,_,commit,_,stored,moved,_⟩ := launch ok
+    exact commit.fits stored moved use
+  | next _ edge ready =>
+    obtain ⟨_,_,_,commit,moved⟩ := edge.staged
+    exact commit.fits ready.stored moved use
+
+/-- Every successful operation of a run moves the queue: `Runtime.Native.Feed.Moves`. -/
+theorem Execution.moves (run : Execution p cfg mode epoch bytes ops (.ok previous))
+    (ok : op.run previous.1 = .ok r) :
+    ∃ b i, Admitted previous.1 op b i ∧
+      (Runtime.Native.Feed.input i).Moves mode p b.runtime previous.1.deferred r.1.deferred := by
+  obtain ⟨_,last,recorded⟩ := run.record
+  have ready := recorded.ready
+  obtain ⟨b,i,rt,out,admitted,_,_,_,call,_,_,stored,_⟩ := Operation.budget ok ready.configured ready.stored
+  refine ⟨b,i,admitted,?_⟩
+  have h := Runtime.Native.Feed.run_progress mode p b.runtime previous.1.deferred (.input i)
+  have waited : previous.1.deferred = last.retryCommands := ready.stored.1
+  have waits : r.1.deferred = out.retryCommands := stored.1
+  rw [Runtime.Native.Feed.run_input,waited,call] at h
+  rw [waited,waits]
+  exact h
 
 end LeanGtk.Win.Backend.History

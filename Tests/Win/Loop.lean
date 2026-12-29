@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Win.Loop
 import LeanGtk.View.Primitives
+import Tests.Win.Backlog
 import Tests.Win.Event
 
 /-! # The Win32 loop against a stand-in for the shim (Plan.md §3.4, §4.10 B-8, B-9; docs/windows.md)
@@ -678,6 +679,7 @@ def suite : Suite where
     let k ← cursors cfg
     let l ← protectedPress (.single face)
     let m ← latePress (.single face)
-    return a + b + c + d + e + f + g + h + i + j + k + l + m
+    let n ← Backlog.checks bytes
+    return a + b + c + d + e + f + g + h + i + j + k + l + m + n
 
 end Tests.Win.Loop

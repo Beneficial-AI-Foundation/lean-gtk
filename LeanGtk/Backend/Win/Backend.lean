@@ -53,6 +53,11 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   damage : IRect := .empty
   private epoch : Instant
   private commands : List (Cmd μ ε) := []
+  -- The number and the text bytes of `commands`. A turn counts what it adds and decides, not what waits.
+  private weight : Runtime.Weight commands := .count _
+  private balanced : ∀ rt e cmds, Runtime.Balanced cmds (advance rt e cmds).2
+  -- The host has said that the native window is gone. Nothing new comes in then.
+  private gone : Bool := false
   private next : Option (HostInput μ ρ) := none
   private pending : List RawEvent := []
   private previous : Option (Snapshot.Context lim × Presentation.Target) := none
@@ -67,8 +72,10 @@ private def target (scale : Scale) (size : Size) (bg : Rgba) : Result Presentati
   Limits.default.check .side (max w h)
   return { w, h, background := bg }
 
-private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
-    (out : HostOutput μ ε) : Result (State σ μ ε ρ lim × Output μ ε) := do
+-- What a turn does with its result, when the limits allow it.
+private def settle (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (weight : Runtime.Weight out.retryCommands) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
   let mut present := #[]
   let mut damage : IRect := .empty
   if out.published then
@@ -91,7 +98,7 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
       else (rt, previous)
     | none => (rt, none)
   let state := { s with
-    runtime := rt, commands := out.retryCommands, next, pending, finished, previous, damage }
+    runtime := rt, commands := out.retryCommands, weight, next, pending, finished, previous, damage }
   let idle := !more && !finished
   let external := { out with
     present, retryCommands := [], retry := [], wakeAt := none, exit := none }
@@ -99,6 +106,50 @@ private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
     outputs := #[external], uploaded := present.size, more, exit := out.exit
     readLimit := if idle then 136 else 0
     wakeAt := if idle then out.wakeAt.map (s.epoch + ·) else none })
+
+-- Every turn of the program comes through here. One that asks for more than the limits allow is an error
+-- before anything of it is kept or carried out. The last output, and the turns after the window is gone, are not
+-- refused, because the end must not fail for a limit.
+private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (weight : Runtime.Weight out.retryCommands := .count _) :
+    Result (State σ μ ε ρ lim × Output μ ε) := do
+  if out.exit.isNone && !s.gone then Runtime.allow rt out weight
+  settle s rt out weight
+
+private theorem commit_split {s : State σ μ ε ρ lim} {rt : Runtime.State σ μ lim} {out : HostOutput μ ε}
+    {w : Runtime.Weight out.retryCommands} {r : State σ μ ε ρ lim × Output μ ε}
+    (h : commit s rt out w = .ok r) :
+    (out.exit = none → s.gone = false → Runtime.allow rt out w = .ok ()) ∧ settle s rt out w = .ok r := by
+  simp only [commit,bind,Except.bind] at h
+  split at h
+  · split at h
+    · contradiction
+    · exact ⟨fun _ _ => by assumption,h⟩
+  · rename_i free
+    exact ⟨fun last lives => absurd (by rw [last,lives]; rfl) free,h⟩
+
+-- One turn of the program with this input. Here the load of what waits is counted anew.
+private def turn (s : State σ μ ε ρ lim) (e : HostInput μ ρ) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  let r := s.advance s.runtime e s.commands
+  commit s r.1 r.2
+
+-- What runs: the load is carried on.
+private def turnFast (s : State σ μ ε ρ lim) (e : HostInput μ ρ) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  let r := s.advance s.runtime e s.commands
+  commit s r.1 r.2 (s.weight.next (s.balanced s.runtime e s.commands))
+
+@[csimp] private theorem turn_fast : @turn = @turnFast := by
+  funext _ _ _ _ _ s e
+  exact congrArg (fun w => commit s _ _ w) (Subsingleton.elim _ _)
+
+/-- The commands that wait: their table was full in the last turn. -/
+def State.deferred (s : State σ μ ε ρ lim) : List (Cmd μ ε) := s.commands
+
+/-- The native window is gone. The turns that are left only end the program. -/
+def State.lost (s : State σ μ ε ρ lim) : Bool := s.gone
+
+/-- The window is there and the last output has not been made. -/
+def State.inUse (s : State σ μ ε ρ lim) : Bool := !s.gone && !s.finished
 
 /-- Launch from the first geometry record. Runtime time starts at zero at the host's sample. -/
 def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
@@ -116,7 +167,8 @@ def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : ByteArray)
   let (rt, out) := Runtime.startWith mode p config
   commit {
     runtime := rt, epoch := now, decoder
-    advance := fun s e cmds => Runtime.stepWith mode p s e cmds } rt out
+    advance := fun s e cmds => Runtime.stepWith mode p s e cmds
+    balanced := fun s e cmds => Runtime.step_balanced mode p s e cmds } rt out
 
 private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × HostInput μ ρ) := do
@@ -149,7 +201,7 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     return ({ s with
       decoder, pending := rest, runtime := Runtime.Native.restrain late s.runtime
       arrivals := SecureAction.hearAll lim s.runtime.host.clock.now said s.arrivals }, .native e)
-  | .native (.window .closed) | .native (.window .disconnected) => return (s, input)
+  | .native (.window .closed) | .native (.window .disconnected) => return ({ s with gone := true }, input)
   | .native _ | .scale _ | .retry _ =>
     throw (.invalidArgument "Win32 requires validated native records")
   | .clock time => return (s, .clock (time - s.epoch))
@@ -159,8 +211,7 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
 def step (state : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let (s, e) ← accept state input
-  let (rt, out) := s.advance s.runtime e s.commands
-  commit s rt out
+  turn s e
 
 /-- The runtime's clock and its record of user input at this moment, for a check just before a
 protected request is handed over. -/
@@ -183,8 +234,7 @@ def State.write (s : State σ μ ε ρ lim) (text : TextEvent) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   if s.next.isSome || !s.pending.isEmpty || s.finished then
     throw (.protocol "Win32" "unexpected text of an input method")
-  let (rt, out) := s.advance s.runtime (.native (.text text)) s.commands
-  commit s rt out
+  turn s (.native (.text text))
 
 /-- Give the program a message of an accessibility action, with the lifetime of its view.
 `Uia.State.action` has checked it. -/
@@ -192,8 +242,7 @@ def State.resume (s : State σ μ ε ρ lim) (pending : Host.Pending μ) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   if s.next.isSome || !s.pending.isEmpty || s.finished then
     throw (.protocol "Win32" "unexpected accessibility action")
-  let (rt, out) := s.advance s.runtime (.retry [pending]) s.commands
-  commit s rt out
+  turn s (.retry [pending])
 
 /-- Move the focus for an accessibility action. -/
 def State.focus (s : State σ μ ε ρ lim) (id : NodeId) :
@@ -215,7 +264,8 @@ def Told (old : Runtime.State σ μ lim) (r : State σ μ ε ρ lim × Output μ
 private theorem commit_told (s : State σ μ ε ρ lim) (old rt : Runtime.State σ μ lim)
     (out : HostOutput μ ε) (r : State σ μ ε ρ lim × Output μ ε) (h : commit s rt out = .ok r)
     (tells : s.Tells) (f : Pointer.Follows old rt out.pointer) : Told old r := by
-  simp only [commit, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
+  replace h := (commit_split h).2
+  simp only [settle, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at h
   repeat' split at h
   all_goals first
     | contradiction
@@ -353,7 +403,8 @@ the exact continuation and suffix of this runtime turn. -/
 theorem Committed.result (ok : Committed s rt out r) (cfg : Configured p mode epoch s) :
     Configured p mode epoch r.1 ∧ Stored r.1 out ∧
     Restored s rt out r.1.runtime ∧ Exported out r.2 := by
-  simp only [Committed, commit, bind, Except.bind, pure, Except.pure,
+  replace ok := (commit_split ok).2
+  simp only [settle, bind, Except.bind, pure, Except.pure,
     throw, throwThe, MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first
@@ -361,6 +412,49 @@ theorem Committed.result (ok : Committed s rt out r) (cfg : Configured p mode ep
     | (cases ok
        refine ⟨cfg,⟨rfl,rfl,rfl⟩,?_,⟨_,rfl,rfl⟩⟩
        first | exact .inl rfl | exact .inr ⟨_,_,by simp_all,by simp_all,by simp_all,rfl⟩)
+
+/-- The actual end of a turn with this result of the runtime, also when it fails. -/
+def Turned (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) : Prop := commit s rt out = result
+
+/-- What a turn does with its result when no limit is in the way. -/
+def Settled (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) : Prop := settle s rt out (.count _) = result
+
+/-- The check of the limits comes first in every turn. It is left out for the last output and after the window
+is gone. A turn over a limit is an error with nothing kept. Any other turn is what it would be without the
+check. -/
+theorem turn_checked (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
+    (result : Result (State σ μ ε ρ lim × Output μ ε)) :
+    Turned s rt out result ↔
+      if out.exit = none ∧ s.lost = false then
+        (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
+          Runtime.allow rt out = .ok () ∧ Settled s rt out result
+      else Settled s rt out result := by
+  unfold Turned Settled State.lost
+  simp only [commit,bind,Except.bind]
+  cases last : out.exit <;> cases gone : s.gone <;> simp
+  cases Runtime.allow rt out <;> simp [eq_comm]
+
+/-- In a window in use every turn was allowed. -/
+theorem Committed.allowed (ok : Committed s rt out r) (use : r.1.inUse = true) :
+    Runtime.allow rt out = .ok () := by
+  obtain ⟨first,done⟩ := commit_split ok
+  simp only [settle, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at done
+  repeat' split at done
+  all_goals first
+    | contradiction
+    | (cases done
+       simp only [State.inUse,Bool.and_eq_true,Bool.not_eq_true'] at use
+       exact first (by simpa using use.2) use.1)
+
+/-- So what it keeps fits. -/
+theorem Committed.fits (ok : Committed s rt out r) (stored : Stored r.1 out)
+    (moved : Restored s rt out r.1.runtime) (use : r.1.inUse = true) :
+    Runtime.Fits r.1.runtime r.1.deferred := by
+  have f := Runtime.allow_fits (ok.allowed use)
+  have same : r.1.deferred = out.retryCommands := stored.1
+  exact ⟨same ▸ f.count,same ▸ f.bytes,by rw [moved.host]; exact f.activations⟩
 
 /-- The exact private admission relation, retained for decoder projections. -/
 def Accepted (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
@@ -572,7 +666,8 @@ theorem Tail.map {P Q : RawEvent → Prop} (prior : Tail s P)
 /-- A commit cannot introduce new raw events. -/
 theorem Committed.tail {P : RawEvent → Prop} (ok : Committed s rt out r) (prior : Tail s P) :
     Tail r.1 P := by
-  simp only [Committed,commit,bind,Except.bind,pure,Except.pure,
+  replace ok := (commit_split ok).2
+  simp only [settle,bind,Except.bind,pure,Except.pure,
     throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; first | exact prior | exact fun _ h => by cases h)
@@ -737,7 +832,8 @@ theorem Committed.restored (ok : Committed s rt out r) :
     (r.1.runtime,kept r.1) = Runtime.Native.restore (kept s) rt out := by
   unfold Runtime.Native.restore History.kept
   rw [← Runtime.Native.continuation_any (ρ := ρ)]
-  simp only [Committed, commit, bind, Except.bind, pure, Except.pure,
+  replace ok := (commit_split ok).2
+  simp only [settle, bind, Except.bind, pure, Except.pure,
     throw, throwThe, MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; simp_all)
@@ -750,7 +846,8 @@ theorem Pristine.unheard (h : Pristine s) : heard s = none := h.2.2
 
 /-- A commit keeps what was heard. -/
 theorem Committed.heard (ok : Committed s rt out r) : heard r.1 = heard s := by
-  simp only [Committed,commit,bind,Except.bind,pure,Except.pure,
+  replace ok := (commit_split ok).2
+  simp only [settle,bind,Except.bind,pure,Except.pure,
     throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; rfl)
