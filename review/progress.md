@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and scripts/gate.sh. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 61 (started inside wave 60, as slots became free) — 2c.x.reply, 2c.x.transport, 2c.x.deploy, 2c.x.history and 2c.x (wt, v60-scoped); 8b.XkbKeymap, 8b.XkbKeymap.caller, 8b.Seat and 8b.Seat.caller (wt, v60-readers); 8d.Pasteboard, 8d.Service, 8d.Ax, their .caller rows and 8d.time (wt, v60-mac)
+Wave 61 (started inside wave 60, as slots became free) — 2c.x.reply, 2c.x.transport, 2c.x.deploy, 2c.x.history and 2c.x (wt, v60-scoped); 8b.XkbKeymap, 8b.XkbKeymap.caller and 8b.Seat (done, merged), then 8b.Seat.caller, whose link from the byte buffer to the seat in `Backend.inspect` was missing, and both .work rows (wt, v61-readers); 8d.Pasteboard, 8d.Service, 8d.Ax, their .caller rows and 8d.time (wt, v60-mac)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -405,13 +405,13 @@ success alone leaves the proof obligation open.
 | 8a.XSettings.work | Prove counted reference equality and work bounds for XSettings success and failure | 8a.XSettings | Backend/X11/XSettings,Stability/X11SettingsReaders | wt | todo |
 | 8a.XSettings.test | Retain XSettings valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz x11ext | 8a.XSettings.caller | Tests/X11/XSettings,Tests/Fuzz/ | wt | todo |
 | 8b.format | Specify Wayland formats, units, accepted extensions, failures and acquisition to dispatch per §8b | — | docs/readers-wayland.md | new | done (2026-12-29) |
-| 8b.XkbKeymap | Validate and prove announced versus available keymap bytes and encoding under §8 reader contract | 8b.format | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | doing (2026-12-29) |
-| 8b.XkbKeymap.caller | Prove production framing and caller rejection for XkbKeymap without partial state or accepted event | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | doing (2026-12-29) |
-| 8b.XkbKeymap.work | Prove counted reference equality and work bounds for XkbKeymap success and failure | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | todo |
+| 8b.XkbKeymap | Validate and prove announced versus available keymap bytes and encoding under §8 reader contract | 8b.format | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | done (2026-12-29) |
+| 8b.XkbKeymap.caller | Prove production framing and caller rejection for XkbKeymap without partial state or accepted event | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | done (2026-12-29) |
+| 8b.XkbKeymap.work | Prove counted reference equality and work bounds for XkbKeymap success and failure | 8b.XkbKeymap | Backend/Wayland/XkbKeymap,Stability/WaylandInputReaders | wt | doing (2026-12-29) |
 | 8b.XkbKeymap.test | Retain XkbKeymap valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz wayland | 8b.XkbKeymap.caller | Tests/Wayland/XkbKeymap,Tests/Fuzz/ | wt | todo |
-| 8b.Seat | Validate and prove object, kind, arguments, focus, capabilities. Prove seat_event_checked under §8 reader contract | 8b.format | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | doing (2026-12-29) |
+| 8b.Seat | Validate and prove object, kind, arguments, focus, capabilities. Prove seat_event_checked under §8 reader contract | 8b.format | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | done (2026-12-29) |
 | 8b.Seat.caller | Prove production framing and caller rejection for Seat without partial state or accepted event | 8b.Seat, 8b.XkbKeymap | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | doing (2026-12-29) |
-| 8b.Seat.work | Prove counted reference equality and work bounds for Seat success and failure | 8b.Seat | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | todo |
+| 8b.Seat.work | Prove counted reference equality and work bounds for Seat success and failure | 8b.Seat | Backend/Wayland/Seat,Stability/WaylandInputReaders | wt | doing (2026-12-29) |
 | 8b.Seat.test | Retain Seat valid and all §8 malformed variants, seeds and minimized regressions. Run fuzz wayland | 8b.Seat.caller | Tests/Wayland/Seat,Tests/Fuzz/ | wt | todo |
 | 8c.format | Specify IBus formats, units, accepted extensions, failures and acquisition to dispatch per §8c | — | docs/readers-ibus.md | new | todo |
 | 8c.Wire | Validate and prove Text.decode structure and downstream ranges after D-Bus. Prove ibus_text_bounded under §8 reader contract | 8c.format | Backend/IBus/Wire,Stability/IBusText | wt | todo |
@@ -619,6 +619,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A denied X11 request whose sequence number is used needs a replacement of the same length, and the length field can have the six-byte form. In a scripted X server derive atom ids from the whole serial. A second press of the same key is a repeat and no gesture.
 * `test-capability-coverage.py` watches only the functions that it names. When a new function sends or checks something, add its name and a mutation, and not only the new digest.
 * `maxHeartbeats` counts for a whole declaration: split a proof by case and do not raise it. A fact that must unfold a private definition of `App/Windows` belongs into that file, because elsewhere the unification times out.
+* `conv at ok => lhs; whnf` opens a private function of another module, so that `split` works on it. Do `by_cases` on the bits of a mask before splitting a large handler. The kernel does not evaluate the keymap decoder on a real keymap: acceptance of concrete keymaps rests on runtime fixtures.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.

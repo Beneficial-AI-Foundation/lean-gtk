@@ -915,7 +915,9 @@ import LeanGtk.Proofs.Security.ClipboardPermissions
 import LeanGtk.Spec.Stability.WindowBounds
 import LeanGtk.Proofs.Stability.WindowBounds
 import LeanGtk.Spec.Stability.X11SettingsReaders
+import LeanGtk.Spec.Stability.WaylandInputReaders
 import LeanGtk.Proofs.Stability.X11SettingsReaders
+import LeanGtk.Proofs.Stability.WaylandInputReaders
 import LeanGtk.App.Publication
 import LeanGtk.App.Samples
 import LeanGtk.Spec.Security.PresentedInput
