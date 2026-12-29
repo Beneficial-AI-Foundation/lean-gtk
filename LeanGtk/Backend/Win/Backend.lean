@@ -1,3 +1,4 @@
+import LeanGtk.App.NativeHistory
 import LeanGtk.Backend.Win.Clipboard
 import LeanGtk.Backend.Interface
 import LeanGtk.Backend.Mac.Surfaces
@@ -708,6 +709,84 @@ theorem Admitted.tail {P : RawEvent → Prop} {op : Operation μ ρ} (a : Admitt
       (fun b result eq => record b result (congrArg Operation.step eq))
   | write t => exact ⟨prior,fun _ h => by cases h; exact text t⟩
   | resume | deliver | focus => exact ⟨prior,fun _ h => by cases h⟩
+
+/-! ## The saved geometry (Plan.md §4.7 V-5) -/
+
+/-- The context and the target of the front that is shown, while a new geometry waits for its view. -/
+def kept (s : State σ μ ε ρ lim) : Option (Snapshot.Context lim × LeanGtk.Presentation.Target) := s.previous
+
+/-- The first window has nothing saved. -/
+theorem Pristine.kept (h : Pristine s) : kept s = none := h.1
+
+/-- The rollback of a commit is the one that all native drivers share. -/
+theorem Committed.restored (ok : Committed s rt out r) :
+    (r.1.runtime,kept r.1) = Runtime.Native.restore (kept s) rt out := by
+  unfold Runtime.Native.restore History.kept
+  rw [← Runtime.Native.continuation_any (ρ := ρ)]
+  simp only [Committed, commit, bind, Except.bind, pure, Except.pure,
+    throw, throwThe, MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; simp_all)
+
+/-- What an admitted step does to the geometry. A new one is staged only when nothing is left of the input
+before it. No input with a scale comes to the runtime. -/
+private theorem Accepted.saves (a : Accepted s input staged e) (stored : Stored s last) :
+    (∀ value, e ≠ .scale value) ∧
+    ((staged.runtime = s.runtime ∧ kept staged = kept s) ∨
+      (s.next = none ∧ kept staged = some (s.runtime.cfg.context,s.runtime.cfg.target) ∧
+        let context := {s.runtime.cfg.context with scale := staged.decoder.scale}
+        staged.runtime = {s.runtime with
+          cfg.context := context
+          beforeScale := if staged.decoder.scale == s.runtime.cfg.context.scale then none else some context})) := by
+  have deferred : ∀ value, s.next ≠ some (.scale value) := by
+    intro value eq
+    rw [stored.2.1] at eq
+    unfold Runtime.continuation at eq
+    repeat' split at eq
+    all_goals cases eq
+  simp only [Accepted,accept,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at a
+  repeat' split at a
+  all_goals first
+    | contradiction
+    | (cases a
+       refine ⟨fun v no => ?_,?_⟩
+       · first
+           | (cases no; done)
+           | exact deferred v (by simp_all)
+           | simp_all
+       · first
+           | exact .inl ⟨rfl,rfl⟩
+           | (rename_i density
+              refine .inr ⟨by simp_all,rfl,?_⟩
+              dsimp only
+              simp [density]))
+
+/-- What the driver does before a budget, as a change of `Runtime.Native`. -/
+theorem Admitted.changes {op : Operation μ ρ} (a : Admitted s op staged e) (stored : Stored s last)
+    (settled : (kept s).isSome = true → Runtime.continuation (ρ := Unit) s.runtime last ≠ none) :
+    Runtime.Native.Between false s.runtime staged.runtime ∧
+    Runtime.Native.Stages s.runtime staged.runtime ((kept s).map (·.1.scale)) ((kept staged).map (·.1.scale)) ∧
+    ∀ value, e ≠ .scale value := by
+  cases a with
+  | write | resume => exact ⟨.refl _,.same ⟨rfl,rfl⟩,fun _ no => by cases no⟩
+  | focus | deliver =>
+    exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩,.same ⟨rfl,rfl⟩,fun _ no => by cases no⟩
+  | step accepted =>
+    obtain ⟨plain,⟨same,saved⟩ | ⟨idle,saved,new⟩⟩ := accepted.saves stored
+    · rw [same,saved]
+      exact ⟨.refl _,.same ⟨rfl,rfl⟩,plain⟩
+    have none_ : kept s = none := by
+      cases h : kept s with
+      | none => rfl
+      | some x =>
+        refine absurd (Option.isNone_iff_eq_none.mp ?_) (settled (by rw [h]; rfl))
+        rw [← Runtime.Native.continuation_any (ρ := ρ),← stored.2.1,idle]
+        rfl
+    rw [none_,saved,new]
+    refine ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩,.resize ?_,plain⟩
+    dsimp only
+    rw [BEq.comm]
 
 end History
 end LeanGtk.Win.Backend

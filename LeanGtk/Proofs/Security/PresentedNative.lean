@@ -191,4 +191,16 @@ theorem wayland_clock : Spec.wayland_clock := by
   obtain ⟨arrived,later,_⟩ := Wayland.Loop.plan_arrival ok some_ made
   exact ⟨arrived,later⟩
 
+/-- By `Steps.native`, and `Recorded.clocked` for a reading. -/
+theorem win_native : Spec.win_native := by
+  intro σ μ ε ρ τ ω lim p cfg mode driver initial past s w run session active
+  obtain ⟨look,epoch,bytes,ops,entries,last,rc,timely,recorded,host,native⟩ := run.native active
+  exact ⟨look,epoch,bytes,ops,entries,last,rc,timely,recorded,host,native,fun _ _ => rfl,
+    fun _ _ ok => recorded.clocked ok⟩
+
+/-- By `Clocked.turn` and `Clocked.arrival`. -/
+theorem win_clock : Spec.win_clock :=
+  fun _ _ _ _ _ _ _ _ _ run => ⟨fun _ turn => (Win.Loop.Clocked.turn turn run.prompt).2,
+    fun _ _ _ _ _ ok made free kept => Win.Loop.Clocked.arrival ok made run.prompt free kept⟩
+
 end LeanGtk.Proofs

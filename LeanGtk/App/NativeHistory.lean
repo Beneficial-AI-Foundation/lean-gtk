@@ -190,6 +190,10 @@ def restore (saved : Option (Snapshot.Context lim × Presentation.Target)) (rt :
     else (rt,some (ctx,target))
   | none => (rt,none)
 
+/-- Without saved geometry nothing changes. -/
+theorem restore_none (rt : State σ μ lim) (out : HostOutput μ ε) : restore none rt out = (rt,none) := by
+  unfold restore; rw [ite_self]
+
 /-- That is one of the ways of `Stores`, and something stays saved only while the input has more budgets. -/
 theorem restore_stores (saved : Option (Snapshot.Context lim × Presentation.Target)) (rt : State σ μ lim)
     (out : HostOutput μ ε) :

@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Wayland.Presented
+import LeanGtk.Backend.Win.Presented
 import LeanGtk.Spec.Security.PresentedGrab
 import LeanGtk.Spec.Security.PresentedInput
 
@@ -182,5 +183,46 @@ def wayland_clock : Prop :=
       ∀ endpoint cap resume bytes depth now, action = .recv endpoint cap resume →
         bytes.isEmpty = false → resume (some (bytes,depth)) now = .ok t →
         t.arrived = s.arrived ++ bytes ∧ now ≤ t.time
+
+/-- PRIMARY SPEC
+H-1, H-4, H-8, H-9, V-5, V-10. Every initialized run of the Win32 loop, for every host, gives a run of
+`Runtime.Native` with the policy of the application. Its state is the stored one, and its entries are the budgets
+of the recorded operations of the backend. This driver never skips samples.
+
+The clock: before every record of the window the backend got a new reading, and between the two it got neither
+another reading nor another record. A reading is one budget with this time, counted from the start of the
+window. -/
+def win_native : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Win.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past
+    (s : Win.Loop.State σ μ ε ρ τ lim) w,
+    Win.Loop.Transfer.Steps p cfg mode driver initial past s w → ∀ session, s.session? = some session →
+    ∃ look epoch bytes ops entries last, ∃ rc : Runtime.Config μ lim, Timely Win.Loop.tick ops ∧
+      Win.Backend.History.Recorded p (Win.Loop.Transfer.config cfg look) mode epoch bytes ops session entries
+        last ∧ rc.host = cfg.backend.host ∧
+      Run mode p rc session.1.runtime (Win.Backend.History.held session.1)
+        (entries.map Win.Backend.History.native) ∧
+      (∀ x ∈ entries, (Win.Backend.History.native x).restarted = false) ∧
+      ∀ now r, Win.Backend.step session.1 (.clock now) = .ok r → ∃ entry,
+        Win.Backend.History.Recorded p (Win.Loop.Transfer.config cfg look) mode epoch bytes
+          (ops ++ [.step (.clock now)]) r (entries ++ [entry]) entry.output ∧
+          entry.input = .clock (now - epoch)
+
+/-- PRIMARY SPEC
+H-8. Where the readings of the Win32 loop come from. If a wait brings a record that the program is to get, the
+record waits, and the same turn gives the backend the time of the loop. That time is not less than the one that
+was read after the record had come. The time never goes back, and the backend gets a record only if it is the
+one that waited. This holds for each turn of a run. How long the event had waited in the system, and which moves
+of the pointer the system had already joined, is not known here. -/
+def win_clock : Prop :=
+  ∀ {σ μ ε ρ τ ω : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Win.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past
+    (s n : Win.Loop.State σ μ ε ρ τ lim) w,
+    Win.Loop.Transfer.Steps p cfg mode driver initial past s w →
+      (∀ act, Win.Loop.Turn s n act → s.time ≤ n.time ∧ Win.Loop.Timing s n) ∧
+      ∀ t ns resume record now, s.plan t = .ok (.poll ns resume) → resume (some record) now = .ok n →
+        s.reading = none → n.reading = some record →
+        now ≤ n.time ∧ ∃ b o session, s.session? = some (b,o) ∧
+          Win.Backend.step b (.clock n.time) = .ok session ∧ n.session? = some session
 
 end LeanGtk.Spec
