@@ -360,4 +360,81 @@ theorem single_key_witness : Spec.single_key_witness := by
           s.host.route.activation.issued := by cases published <;> rfl
   exact (congrArg Activation.State.issued repeatKey.2.2).trans (unchanged _)
 
+/-- C-0, C-1. Both Windows bindings use the same replayed issuance time
+and the same token for the command and the fresh worker check. -/
+theorem win_transfer_history : Spec.win_transfer_history := by
+  intro σ μ ε ρ τ ω lim p settings mode driver initial authorized log result run
+  have validated : ∀ s t tail op deadline,
+      Win.Loop.Transfer.Authorized p settings mode s t tail op deadline →
+        authorized s t tail op deadline := by
+    intro s t tail op deadline auth
+    obtain ⟨snap,r,token,clock,time,before,after,installed,checked,cmd,ok,pos,left,right,
+      order,gesture,timing⟩ := auth
+    exact ⟨snap,r,token,clock,time,before,after,installed,checked,cmd,ok,pos,left,right,
+      order,gesture,gesture.validated,timing⟩
+  constructor
+  · intro earlier later units deadline split
+    obtain ⟨s,w,t,u,tail,value,prior,now,bytes,nul,auth,call⟩ := run.copy split
+    exact ⟨s,w,t,u,tail,value,prior,now,bytes,nul,validated _ _ _ _ _ auth,call⟩
+  · intro earlier later serial d deadline split
+    obtain ⟨s,w,t,u,tail,n,prior,now,size,nul,types,tells,idle,id,pending,rest,answers,auth,call⟩ :=
+      run.dialog split
+    exact ⟨s,w,t,u,tail,n,prior,now,size,nul,types,tells,idle,id,pending,rest,answers,
+      validated _ _ _ _ _ auth,call⟩
+
+/-- C-0, C-1. Obtain authorization from the selected turn before using
+the concrete binding equation to recover the native arguments. -/
+theorem mac_transfer_history : Spec.mac_transfer_history := by
+  intro σ μ ε ρ τ ω lim p settings mode services driver initial log result earlier later packet cap
+    run split kind
+  obtain ⟨s,w,t,u,send,k,steps,now,enabled,plan,checked,last,actual⟩ :=
+    run.bound split (by intro serial bad; cases bad)
+  obtain ⟨epoch,pre,item,visible,done,q,r,tail,clock,token,op,expires,before,after,time,
+    turn,read,payload,deadline,authorized,order,front,rest,allowed,issued,low,high,expiry,resume⟩ :=
+      Mac.Loop.Dispatch.mac_transfer_history steps.current plan kind
+  refine ⟨s,w,t,u,send,k,epoch,pre,item,visible,done,r,tail,clock,token,op,expires,before,after,time,
+    steps,now,enabled,plan,checked.1,q,turn,read,payload,deadline,authorized,order,front,rest,
+    allowed,allowed.request,allowed.command,allowed.checked,allowed.order,issued,
+    low,high,expiry,last,resume,actual,?_⟩
+  intro native bound
+  have eq := Option.some.inj (enabled.symm.trans bound)
+  subst send
+  have abi := Mac.Loop.Dispatch.Protected.abi native payload deadline cap
+  cases op <;> cases payload <;> dsimp only at abi ⊢ <;> rw [abi] at actual <;> exact actual
+
+/-- C-0, C-1. The Windows observation preserves errors as well as continuations. -/
+theorem win_transfer_execution : Spec.win_transfer_execution := by
+  intro σ μ ε ρ τ ω lim p settings mode driver initial
+  refine ⟨fun _ _ => Win.Loop.Transfer.Executed.iff_trace,?_⟩
+  intro earlier attempt err v run
+  cases attempt <;> exact run.service_loss
+
+/-- C-0, C-1. A macOS binding exception is observable in the last turn. -/
+theorem mac_transfer_execution : Spec.mac_transfer_execution := by
+  intro σ μ ε ρ τ ω lim p settings mode services driver initial
+  exact ⟨fun _ _ => Mac.Loop.Dispatch.Executed.iff_trace,fun _ _ _ _ run => run.service_loss⟩
+
+open Mac.Loop.Dispatch in
+/-- C-0, C-1. Count attempts up to each opening and invert the pending
+state for later polls, delayed results and cancellation. -/
+theorem mac_panel_history : Spec.mac_panel_history := by
+  intro σ μ ε ρ τ ω lim p settings mode services driver initial
+  refine ⟨?_,?_,?_,?_⟩
+  · intro log result earlier later packet cap dm run split kind
+    exact ⟨Pending.index run split kind,
+      fun _ _ _ _ _ split' kind' => Pending.unique run split kind split' kind'⟩
+  · intro log result earlier later req cap run split control
+    exact Pending.control_origin run split control
+  · intro earlier id cap n v run
+    exact Pending.delayed run
+  · intro earlier request cap n v run
+    exact Pending.cancelled run
+
+/-- C-0, C-1. Separate the ABI arguments of reads and panel controls
+from those of the two protected submissions. -/
+theorem mac_transfer_controls : Spec.mac_transfer_controls := by
+  intro σ μ ε ρ τ ω lim p settings mode services driver initial log result native run bound
+  exact ⟨fun _ _ _ _ split => run.read_abi split bound,
+    fun _ _ _ _ split => run.control_abi split bound⟩
+
 end LeanGtk.Proofs
