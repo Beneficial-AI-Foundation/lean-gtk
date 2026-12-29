@@ -214,4 +214,116 @@ def replay (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (inputs : Lis
   return {r with steps := history}
 
 end Multi
+
+/-! ## Exact equations for the continuation loops -/
+
+/-- Work still remains after the allowed extra budgets. -/
+def exhausted (lim : Limits) : Error :=
+  .limitExceeded .eventQueue (lim.eventQueue+1) lim.eventQueue
+
+/-- Structural form of the single-window loop, including its last
+continuation check after exactly the allowed number of iterations. -/
+def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (fuel : Nat)
+    (current : Runtime.State σ μ lim × HostOutput μ ε) (steps : Array (Step μ ε))
+    (clipboard : Option String) : Result (Machine σ μ ε lim) :=
+  match Runtime.continuation (ρ := ρ) current.1 current.2 with
+  | none => .ok ⟨current.1,current.2.retryCommands,steps,clipboard⟩
+  | some event => match fuel with
+    | 0 => .error (exhausted lim)
+    | n+1 =>
+      let next := Runtime.stepWith mode p current.1 event current.2.retryCommands
+      drain mode p n next (steps.push (observe next.1 next.2))
+        (clipboardAfter clipboard next.2.records)
+
+private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (first : Runtime.State σ μ lim × HostOutput μ ε) (clipboard : Option String) :
+    settle mode p first clipboard = drain mode p lim.eventQueue first
+      #[observe first.1 first.2] (clipboardAfter clipboard first.2.records) := by
+  simp only [settle,Std.Legacy.Range.forIn_eq_forIn_range']
+  have size : (List.range' 0 ([:lim.eventQueue]).size).length = lim.eventQueue := by simp
+  conv => rhs; arg 3; rw [← size]
+  generalize List.range' 0 ([:lim.eventQueue]).size = xs
+  generalize #[observe first.1 first.2] = steps
+  generalize clipboardAfter clipboard first.2.records = text
+  induction xs generalizing first steps text with
+  | nil =>
+    cases event : Runtime.continuation (ρ := ρ) first.1 first.2 <;>
+      simp [List.forIn_nil,bind,Except.bind,pure,Except.pure,event,drain,exhausted,
+        throw,throwThe,MonadExceptOf.throw]
+  | cons n xs ih =>
+    rw [List.forIn_cons,List.length_cons,drain]
+    cases event : Runtime.continuation (ρ := ρ) first.1 first.2 with
+    | none => rfl
+    | some e => exact ih _ _ _
+
+/-- The first output is already part of the transcript before draining. -/
+def roundFrom (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (first : Runtime.State σ μ lim × HostOutput μ ε) (clipboard : Option String) :=
+  drain mode p lim.eventQueue first #[observe first.1 first.2] (clipboardAfter clipboard first.2.records)
+
+theorem start_eq (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) :
+    start p cfg mode = roundFrom mode p (Runtime.startWith mode p cfg) none :=
+  settle_eq ..
+
+theorem send_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε lim)
+    (event : HostInput μ ρ) (mode : Runtime.Mode μ) :
+    send p m event mode =
+      roundFrom mode p (Runtime.stepWith mode p m.state event m.pending) m.clipboard :=
+  settle_eq ..
+
+namespace Multi
+
+/-- One observed publication with exactly the surfaces selected by the loop. -/
+def observe (m : Windows.Machine σ μ ε ρ lim) (out : Windows.Output μ ε) := sample m out
+
+/-- Structural form of the window-loop continuation budget. -/
+def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (fuel : Nat)
+    (machine : Windows.Machine σ μ ε ρ lim) (steps : Array (Sample μ ε))
+    (clipboard : Option String) : Result (Round σ μ ε ρ lim) :=
+  if !machine.busy then .ok ⟨machine,steps,clipboard⟩
+  else match fuel with
+    | 0 => .error (exhausted lim)
+    | n+1 =>
+      let next := Windows.resume p machine mode
+      drain mode p n next.1 (steps.push (observe next.1 next.2))
+        (clipboardAfter clipboard (next.2.records.toList.map (·.2)))
+
+/-- The first budget is charged once, separately from the continuations. -/
+def roundFrom (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (first : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (clipboard : Option String) :=
+  drain mode p lim.eventQueue first.1 #[observe first.1 first.2]
+    (clipboardAfter clipboard (first.2.records.toList.map (·.2)))
+
+private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (first : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (clipboard : Option String) :
+    settle mode p first clipboard = roundFrom mode p first clipboard := by
+  simp only [settle,roundFrom,observe,Std.Legacy.Range.forIn_eq_forIn_range']
+  have size : (List.range' 0 ([:lim.eventQueue]).size).length = lim.eventQueue := by simp
+  conv => rhs; arg 3; rw [← size]
+  generalize List.range' 0 ([:lim.eventQueue]).size = xs
+  generalize #[sample first.1 first.2] = steps
+  generalize clipboardAfter clipboard (first.2.records.toList.map (·.2)) = text
+  generalize first.1 = m
+  induction xs generalizing m steps text with
+  | nil =>
+    cases busy : m.busy <;>
+      simp [List.forIn_nil,bind,Except.bind,pure,Except.pure,busy,drain,exhausted,
+        throw,throwThe,MonadExceptOf.throw]
+  | cons n xs ih =>
+    rw [List.forIn_cons,List.length_cons,drain]
+    cases busy : m.busy with
+    | false => rfl
+    | true => exact ih _ _ _
+
+theorem start_eq (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) :
+    start p cfg mode = (Windows.start p cfg mode >>= fun first => roundFrom mode p first none) := by
+  simp only [start,settle_eq]
+
+theorem send_eq (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim)
+    (event : Windows.Input μ ρ) (mode : Runtime.Mode μ) :
+    send p r event mode = (Windows.step p r.machine event mode >>= fun first =>
+      roundFrom mode p first r.clipboard) := by
+  simp only [send,settle_eq]
+
+end Multi
 end LeanGtk.Headless
