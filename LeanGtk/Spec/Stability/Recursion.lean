@@ -81,11 +81,13 @@ def value_walks : Prop :=
   (∀ a b : Value, Value.same a b = true ↔ a = b) ∧ ∀ v : Value, v.toTextWalk = v.toText
 
 /-- SECONDARY SPEC
-S-4. The loops that replace functions of Lean's library in compiled code have the same results: the sum of a list
-and the pairs of two lists. -/
+S-4. The loops that replace functions of Lean's library in compiled code have the same results: the sum of a list,
+the pairs of two lists, and the test that something holds of every element of a list. -/
 def library_loops : Prop :=
   (∀ {α : Type} [Add α] [Zero α] (xs : List α), Fold.sum xs = xs.sum) ∧
-  ∀ {α β : Type} (xs : List α) (ys : List β), Fold.zip xs ys = xs.zip ys
+  (∀ {α β : Type} (xs : List α) (ys : List β), Fold.zip xs ys = xs.zip ys) ∧
+  ∀ {α : Type} (p : α → Prop) [DecidablePred p] (xs : List α),
+    @decide _ (Fold.ball p xs) = true ↔ ∀ x ∈ xs, p x
 
 /-! ## What a window stores between two frames (7c.rec.frame) -/
 

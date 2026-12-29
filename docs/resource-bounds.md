@@ -129,7 +129,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Clusters, pieces, spans and matches are bounded by bytes and `Limits`. Markdown does not nest spans | `text_units_bounded`, `text_results_bounded`. The answer for each site is in [Units of a text](#units-of-a-text-7crectext) |
 | 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit`, `outline_levels_suffice`, `cmap_rounds_suffice`. The answer for each site is in [Crafted fonts](#crafted-fonts-7crecfont) |
 | 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`, `codec_rounds_suffice`, `png_chunks_bounded`. The answer for each site is in [Compressed pictures](#compressed-pictures-7crecimage) |
-| 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`. Open counted costs for reply parsing and repeated partial input |
+| 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`, `sound_packets_bounded`, `sound_value_rounds_suffice`, `sound_reply_rounds_suffice`, `voices_work_bounded`. The answer for each site is in [Sound](#sound-7crecaudio) |
 | 7c.rec.bus, `Backend/DBus/Wire/{Signature,Message,Value}` | Signature arrays/records each default to 32, depth 64 in `Ty.bounded`. Also count values, bytes, array elements and nested variants | Audit dynamic nesting, malformed lengths and empty containers against reader proofs in §8. Bound even rejected work |
 | 7c.rec.display, `Backend/X11/{Present,Sequence,Wire/Xauth,Wire/RandRReply,XSettings,XkbMap}`, `Backend/Wayland/{Wire,Seat,XkbKeymap}`, `Backend/{Win,Mac}/Event` | Remaining bytes/records, pending serials, split packets, map entries and text units. Consume, suspend once for more input or fail | Reader progress and consumption are separate from complexity. Pair §8 counted decoders with fragmentation, repeated scanning and accumulated prefix-copy costs |
 
@@ -556,3 +556,34 @@ each pixel) can exist at the same time. The file itself has no limit in `Png.dec
 
 The cases "chunks", "blocks", "rows" and "bytes" of `core.stress` run 1 000 000 chunks with one byte each, 1 000 000
 empty blocks, 1 000 000 rows and data that expand to 100 MB, with a stack of 1 MiB.
+
+### Sound (7c.rec.audio)
+
+A wave file, the messages of a sound server and the replies of a sound device are untrusted input. No function that
+reads them uses stack for each byte, chunk, packet, value or frame.
+
+| Site | Rounds | On more | Statement |
+|---|---|---|---|
+| `Audio/Wav.walk` | One for each chunk, at most one for 8 bytes of a file. The file is at most `Limits.audioClip` | Typed error, from the size alone | `wav_decode_work_bounded`, `wav_decode_bounded` |
+| `Audio/Wav.chunksBytes` | One call for each chunk. It writes reference files for statements and tests | | |
+| `Audio/Pcm.decodePairs` | The simple definition. Compiled code runs `decodePairsTR` | | `decodePairs_eq_decodePairsTR` |
+| `Audio/Voices`: `render`, `cycleGo` | At most 64 frames read for each voice and each frame asked for, with at most `audioVoices` voices and `audioQueue` frames | Typed error | `voices_work_bounded`, `voices_pool_bounded` |
+| `Pulse/Client.scanFrom` | One for each packet, and each takes 21 bytes or more of what was received | A malformed packet ends the session | `sound_packets_bounded` |
+| `Pulse/Client.frames` | The simple definition. It uses stack and copies the rest for each packet. Only statements use it | | `sound_packets_bounded` |
+| `Pulse/Client.State.receive` | It keeps less than `audioReply` + 20 bytes. Each read copies these and what has arrived | | `sound_packets_bounded`, `pulse_client_bounded` |
+| `Pulse/Wire/Value`: `readSeq`, `readProps`, `readWords`, `zeroFrom` | The bytes of the packet, at most `audioReply`. Volumes have at most 255 | Typed error | `sound_value_rounds_suffice`, `pulse_value_progress` |
+| `Audio/Mac.carry` | Three levels of replies. One call for each command of a step, and a step has a few for each stream | | `sound_reply_rounds_suffice` |
+
+**Values do not nest.** A property list has entries, and an entry holds bytes. So there are no levels to bound.
+
+**Repaired:** the check of a property list before it is sent used `List.decidableBAll` of Lean's library, which is not
+a loop. A list with 100 000 entries overflowed a stack of 1 MiB. `Fold.ball` replaces it in compiled code of
+every module that imports `Core/Fold`. Only lists that this side sends were affected.
+
+**The slowest input.** A voice that repeats a clip of one frame at 64 times the speed copies each frame alone. Four such voices take
+about 2 s for the largest request, 262 144 frames, which is 5 s of sound at 48 kHz. The speed is a choice of the program,
+not of the file. A server that sends one packet byte by byte makes the client copy the kept part for each byte, which
+takes less than 10 ms for 65 000 bytes.
+
+The cases "sound" of `core.stress` run 3 000 000 empty chunks, 3 000 000 packets, 10 000 000 values and
+1 000 000 entries with a stack of 1 MiB.

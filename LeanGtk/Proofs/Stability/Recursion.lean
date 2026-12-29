@@ -37,9 +37,9 @@ theorem builder_loops : Spec.builder_loops := ⟨ViewM.forIn_list,ViewM.forIn_ar
 theorem value_walks : Spec.value_walks :=
   ⟨Value.same_iff,fun v => (congrFun Value.toText_eq_toTextWalk v).symm⟩
 
-/-- `Fold.sum_eq` and `Fold.zip_eq`. -/
+/-- `Fold.sum_eq` and `Fold.zip_eq`. The third loop is a decision of the statement itself. -/
 theorem library_loops : Spec.library_loops :=
-  ⟨fun xs => by rw [Fold.sum_eq],fun xs ys => by rw [Fold.zip_eq]⟩
+  ⟨fun xs => by rw [Fold.sum_eq],fun xs ys => by rw [Fold.zip_eq],fun _ _ _ => @decide_eq_true_iff _ (_)⟩
 
 /-! ## What a window stores between two frames -/
 

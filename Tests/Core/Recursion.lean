@@ -17,6 +17,37 @@ import LeanGtk.App.Fast.Blit
 import LeanGtk.App.Runtime
 import LeanGtk.App.ScrollMotion
 import LeanGtk.App.Snapshot
+import LeanGtk.Audio.Clip
+import LeanGtk.Audio.Convert
+import LeanGtk.Audio.Fast.All
+import LeanGtk.Audio.Fast.Convert
+import LeanGtk.Audio.Fast.Gain
+import LeanGtk.Audio.Fast.Mix
+import LeanGtk.Audio.Fast.Resample
+import LeanGtk.Audio.Fast.Sample
+import LeanGtk.Audio.Format
+import LeanGtk.Audio.Gain
+import LeanGtk.Audio.Mix
+import LeanGtk.Audio.Pcm
+import LeanGtk.Audio.Queue
+import LeanGtk.Audio.Request
+import LeanGtk.Audio.Resample
+import LeanGtk.Audio.Session
+import LeanGtk.Audio.Stream
+import LeanGtk.Audio.Time
+import LeanGtk.Audio.Voices
+import LeanGtk.Audio.Wav
+import LeanGtk.Backend.Audio.Mac
+import LeanGtk.Backend.Audio.Null
+import LeanGtk.Backend.Pulse.Address
+import LeanGtk.Backend.Pulse.Client
+import LeanGtk.Backend.Pulse.Loop
+import LeanGtk.Backend.Pulse.Stream
+import LeanGtk.Backend.Pulse.Wire.Frame
+import LeanGtk.Backend.Pulse.Wire.Message
+import LeanGtk.Backend.Pulse.Wire.Request
+import LeanGtk.Backend.Pulse.Wire.RequestModel
+import LeanGtk.Backend.Pulse.Wire.Value
 import LeanGtk.Core.Affine
 import LeanGtk.Core.Basic
 import LeanGtk.Core.Bytes.Lemmas
@@ -360,6 +391,9 @@ private inductive Bound where
   | balanced
   /-- One call for each bit of a code of the fixed Huffman table, at most 9. It fills the table once. -/
   | bits
+  /-- The library's loop over the commands of one step calls itself through the monad: one command for each stream,
+  at most `Limits.audioStreams`. At most three levels, `sound_reply_rounds_suffice`. -/
+  | replies
   deriving Repr
 
 private def compare (area : String) (found : List String) (known : List (String × Bound)) : IO Nat := do
@@ -418,6 +452,10 @@ private def raster : List (String × Bound) := [
   ("RenderWork.clipNodes",.statement),("RenderWork.measure",.statement),
   ("RenderWork.measureChildren",.statement),("RenderWork.visit",.statement),
   ("RenderWork.visitChildren",.statement),("instDecidableEqClip.decEq",.levels)]
+
+private def audio : List (String × Bound) := [
+  ("Audio.Mac.carry",.replies),("Audio.Wav.chunksBytes",.statement),("Audio.decodePairs",.replaced),
+  ("Pulse.Client.frames",.statement)]
 
 private def leaf (label : String) (n : Nat) : Node Nat :=
   {kind := .text, props := {label}, handlers := {onTap := some n}}
@@ -528,6 +566,8 @@ private inductive LibraryBound where
   | monad
   /-- A bucket of a hash table. -/
   | bucket
+  /-- `Mac.carry`, one round for each command of one step of a sound device. -/
+  | commands
   /-- In statements and checks of tests only. -/
   | statement
   deriving Repr
@@ -536,14 +576,15 @@ private def library : List (String × LibraryBound) := [
   ("Array.foldlMUnsafe.fold",.monad),("Array.foldrMUnsafe.fold",.monad),("Array.mapFinIdxMUnsafe.map",.monad),
   ("Array.mapMUnsafe.map",.monad),("List.MergeSort.Internal.mergeSortTR₂.run",.halving),
   ("List.MergeSort.Internal.mergeSortTR₂.run'",.halving),("List.decidableBAll",.short),
-  ("List.decidableBEx",.statement),("List.foldr",.statement),("List.instDecidablePairwise",.short),
+  ("List.decidableBEx",.statement),("List.foldlM",.commands),("List.foldr",.statement),("List.instDecidablePairwise",.short),
   ("List.mapM.loop",.monad),("Std.DHashMap.Internal.AssocList.foldlM",.bucket),
   ("Std.DHashMap.Internal.AssocList.replace",.bucket),("Std.DTreeMap.Internal.Impl.maxView",.halving),
   ("Std.DTreeMap.Internal.Impl.minView",.halving),("Subarray.mergeSort",.halving)]
 
 private def libraryUse : IO Nat := do
   let found := libraryCalls% [LeanGtk.Core,LeanGtk.Tree,LeanGtk.View,LeanGtk.Event,LeanGtk.Widgets,LeanGtk.Layout,
-    LeanGtk.Style,LeanGtk.Anim,LeanGtk.A11y,LeanGtk.Text,LeanGtk.Graphics]
+    LeanGtk.Style,LeanGtk.Anim,LeanGtk.A11y,LeanGtk.Text,LeanGtk.Graphics,LeanGtk.Audio,LeanGtk.Backend.Pulse,
+    LeanGtk.Backend.Audio]
   let planted := libraryCalls% [Tests.Kit.DeepControl]
   let names := library.map (·.1)
   let new := found.filter (!names.contains ·)
@@ -581,6 +622,7 @@ def suite : Suite where
       (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Walk]).2 view) +
       (← compare "frame" (deepCalls% [LeanGtk.Tree,LeanGtk.App.Runtime,LeanGtk.App.ScrollMotion,
         LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame) +
-      (← compare "raster" (deepCalls% [LeanGtk.Graphics,LeanGtk.App.Fast.Blit]).2 raster)
+      (← compare "raster" (deepCalls% [LeanGtk.Graphics,LeanGtk.App.Fast.Blit]).2 raster) +
+      (← compare "audio" (deepCalls% [LeanGtk.Audio,LeanGtk.Backend.Pulse,LeanGtk.Backend.Audio]).2 audio)
 
 end Tests.Core.Recursion
