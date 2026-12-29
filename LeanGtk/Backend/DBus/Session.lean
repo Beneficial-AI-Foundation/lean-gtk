@@ -266,4 +266,157 @@ def State.eof (s : State lim) : Result Unit := do
     if s.buffered != 0 then throw (.protocol "D-Bus" "truncated message")
     if c.outstanding != 0 then throw (.protocol "D-Bus" "disconnect with unanswered calls")
 
+/-! ## Identity over one authenticated connection -/
+
+variable {s t : State lim} {w : Write lim}
+
+/-- A connection still waiting for authentication has no registered name. -/
+theorem start_name {address : Address} {uid : UInt32} {bytes : ByteArray}
+    (ok : start lim address uid = .ok (s,bytes)) : s.uniqueName = none := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok; rfl
+
+private theorem live_phase {c : Client.State lim} (ok : live s = .ok c) :
+    s.phase = .binary c := by
+  unfold live at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok; assumption
+
+/-- Replacing the exported method table retains the connection identity. -/
+theorem State.expose_name {methods : List Export.Method}
+    (ok : s.expose methods = .ok t) : t.uniqueName = s.uniqueName := by
+  simp only [State.expose,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok; rfl
+
+/-- A method call cannot replace the registered identity. -/
+theorem State.call_name {c : Client.Call} (ok : s.call c = .ok w) :
+    w.state.uniqueName = s.uniqueName := by
+  simp only [State.call,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i client active
+  split at ok <;> try contradiction
+  rename_i sent issued
+  cases ok
+  simp only [State.uniqueName,live_phase active,Client.State.call_phase issued]
+
+/-- A cancellation drops tracking, preserving the registered name. -/
+theorem State.cancel_name {serial : UInt32} (ok : s.cancel serial = .ok t) :
+    t.uniqueName = s.uniqueName := by
+  simp only [State.cancel,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · contradiction
+  split at ok <;> try contradiction
+  rename_i client active
+  split at ok <;> try contradiction
+  rename_i next retired
+  cases ok
+  simp only [State.uniqueName,live_phase active,Client.State.cancel_phase retired]
+
+/-- Emitting a signal preserves the registered identity. -/
+theorem State.emit_name {path intf member signature : String} {body : List Value}
+    {dest : Option String} (ok : s.emit path intf member signature body dest = .ok w) :
+    w.state.uniqueName = s.uniqueName := by
+  simp only [State.emit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i client active
+  split at ok <;> try contradiction
+  rename_i sent issued
+  cases ok
+  simp only [State.uniqueName,live_phase active,Client.State.emit_phase issued]
+
+private theorem control_name {member arg : String} {op : Operation}
+    (ok : control s member arg op = .ok w) : w.state.uniqueName = s.uniqueName := by
+  simp only [control,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i sent issued
+  cases ok
+  exact State.call_name (w := sent) issued
+
+/-- Resolving a peer does not change our own bus name. -/
+theorem State.resolve_name {name : String} (ok : s.resolve name = .ok w) :
+    w.state.uniqueName = s.uniqueName := by
+  simp only [State.resolve,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact control_name ok
+
+/-- Adding and removing match rules preserve the registered name. -/
+theorem rule_name {rule : Rule} {add : Bool}
+    (ok : (if add then s.subscribe rule else s.unsubscribe rule) = .ok w) :
+    w.state.uniqueName = s.uniqueName := by
+  cases add <;> simp only [Bool.false_eq_true,↓reduceIte,State.subscribe,State.unsubscribe,
+    change,bind,Except.bind,pure,Except.pure] at ok
+  all_goals repeat' first | contradiction | exact control_name ok | split at ok
+
+/-- Only successful registration gains a name. No event can change an
+existing name and no protocol response accompanies registration or need. -/
+def Identity (before : Option String) (r : Step lim) : Prop :=
+  match r.event with
+  | .registered name => before = none ∧ r.state.uniqueName = some name ∧ r.send = .empty
+  | .need => r.state.uniqueName = before ∧ r.send = .empty
+  | _ => r.state.uniqueName = before
+
+private theorem finish_identity {serial : UInt32} {m : Message} {failed : Bool}
+    {r : Step lim} (ok : finish s serial m failed = .ok r) : Identity s.uniqueName r := by
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok; rfl
+
+private theorem dispatch_identity {client next : Client.State lim} {event : Client.Event}
+    {r : Step lim} (ok : dispatch s next event = .ok r)
+    (name : Client.NameStep client next event) : Identity client.phase.name? r := by
+  cases event <;> simp only [Client.NameStep] at name
+  case registered =>
+    cases ok
+    simp only [Identity,done,State.uniqueName,name.1,name.2,Client.Phase.name?,and_self]
+  all_goals
+    simp only [dispatch,bind,Except.bind,pure,Except.pure] at ok
+    first
+    | rw [← name]; exact finish_identity ok
+    | repeat' first | contradiction | split at ok
+  all_goals
+    cases ok
+    first
+    | exact name
+    | simp only [Identity,done,State.uniqueName]
+      rw [Client.State.emit_phase (s := next) (by assumption)]
+      exact name
+
+private theorem append_name (s : State lim) (chunk : ByteArray) :
+    (append s chunk).uniqueName = s.uniqueName := by
+  unfold append; split <;> rfl
+
+/-- The registered identity is acquired on exactly the Hello event and
+retained through every later checked session feed. -/
+theorem State.feed_identity {chunk : ByteArray} {r : Step lim}
+    (ok : s.feed chunk = .ok r) : Identity s.uniqueName r := by
+  simp only [State.feed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i waiting auth
+    have empty : s.uniqueName = none := by simp [State.uniqueName,auth]
+    rw [empty]
+    split at ok <;> try contradiction
+    split at ok
+    · cases ok; exact ⟨rfl,rfl⟩
+    · split at ok <;> try contradiction
+      rename_i write hello
+      split at ok <;> try contradiction
+      cases ok
+      simp only [Identity,done,State.uniqueName,Client.hello_phase hello]
+  · rename_i client phase
+    have old : s.uniqueName = client.phase.name? := by
+      simp only [State.uniqueName,phase]
+      cases client.phase <;> rfl
+    split at ok <;> try contradiction
+    rename_i progress received
+    cases progress with
+    | need =>
+      cases ok
+      exact ⟨append_name _ _,rfl⟩
+    | done next event pos =>
+      rw [old]
+      exact dispatch_identity ok (Client.State.receive_name received)
+
 end LeanGtk.DBus.Session
