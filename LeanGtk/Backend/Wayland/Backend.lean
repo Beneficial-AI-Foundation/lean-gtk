@@ -1578,6 +1578,330 @@ theorem configured_start {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode :
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact ⟨⟨rfl,rfl,rfl⟩,rfl⟩)
 
+
+variable {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {cfg : Config μ lim}
+  {s t : State σ μ ε ρ lim} {out : Output μ ε} {epoch : Instant}
+
+/-- Discovery can process frames and advance the time origin. No runtime,
+continuation, staged presentation or unissued application command exists yet. -/
+structure Waiting (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (epoch : Instant) (s : State σ μ ε ρ lim) : Prop where
+  configured : Configured mode p s
+  config : s.cfg = cfg
+  origin : s.epoch = epoch
+  absent : s.runtime = none
+  idle : s.next = none
+  empty : s.commands = []
+  unstaged : s.previous = none
+
+private theorem yield_exact {outputs : Array (HostOutput μ ε)}
+    (ok : yieldTurn s outputs = .ok (t,out)) :
+    ∃ u, t = {s with session := u} ∧ out.outputs = outputs := by
+  simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨_,rfl,rfl⟩)
+
+/-- Successful discovery installs the supplied program, mode and clock origin
+and returns no application report. -/
+theorem waiting_start (ok : start p cfg mode epoch = .ok (s,out)) :
+    Waiting mode p cfg epoch s ∧ out.outputs = #[] := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  obtain ⟨_,rfl,reports⟩ := yield_exact ok
+  exact ⟨⟨⟨rfl,rfl,rfl⟩,rfl,rfl,rfl,rfl,rfl,rfl⟩,reports⟩
+
+/-- The tentative geometry remains during continuation. An unpublished
+settled turn restores the saved context and target. -/
+def restored (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (host : HostOutput μ ε) :
+    Runtime.State σ μ lim × Option (Snapshot.Context lim × LeanGtk.Presentation.Target) :=
+  let previous := if host.published || rt.closed then none else s.previous
+  match previous with
+  | some (ctx,target) =>
+    if (Runtime.continuation (ρ := ρ) rt host).isNone then
+      ({rt with cfg.context := ctx,cfg.target := target,beforeScale := none},none)
+    else (rt,previous)
+  | none => (rt,none)
+
+/-- Restoration cannot edit the clock, validator stream, activation ledger
+or any other host component. -/
+theorem restored_host (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (host : HostOutput μ ε) : (restored s rt host).1.host = rt.host := by
+  unfold restored
+  dsimp only
+  repeat' split
+  all_goals rfl
+
+/-- Projection of the actual commit, including the exact commands for the
+next call, the continuation, and shutdown's disposal of pending events. -/
+structure Installed (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (host : HostOutput μ ε) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop where
+  callbacks : ∀ {mode p}, Configured mode p s → Configured mode p t
+  config : t.cfg = s.cfg
+  origin : t.epoch = s.epoch
+  active : t.runtime = some (restored s rt host).1
+  staged : t.previous = (restored s rt host).2
+  suffix : t.commands = host.retryCommands
+  next : t.next = Runtime.continuation rt host
+  pending : t.pending = if rt.closing || rt.closed then [] else s.pending
+  reports : out.outputs = #[passed host]
+  wake : t.wake = host.wakeAt.map (s.epoch + ·)
+
+private theorem commit_installed {rt : Runtime.State σ μ lim} {host : HostOutput μ ε}
+    (ok : commit s (rt,host) = .ok (t,out)) : Installed s rt host t out := by
+  simp only [commit,bind,Except.bind] at ok
+  repeat' first
+    | contradiction
+    | (obtain ⟨_,rfl,reports⟩ := yield_exact ok
+       exact ⟨fun h => h,rfl,rfl,rfl,rfl,rfl,rfl,rfl,reports,rfl⟩)
+    | split at ok
+
+
+/-- Configuration passed to the application at the first measured surface. -/
+def initial (cfg : Config μ lim) (g : Geometry) (d : Presentation.Extent lim) :
+    Runtime.Config μ lim :=
+  let size : Size := ⟨.ofPx g.width,.ofPx g.height⟩
+  {context := {fonts := cfg.fonts,env := cfg.env,scale := d.scale,constraints := .tight size}
+   target := {w := d.width,h := d.height,background := cfg.background}
+   host := cfg.host,controlMotion := cfg.controlMotion,applicationName := cfg.appId}
+
+/-- Evidence of the first runtime call, including the checked display
+transition and the successful commit of the resulting initial report. -/
+def Launched (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (epoch : Instant) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  ∃ s : State σ μ ε ρ lim, Waiting mode p cfg epoch s ∧
+    (∃ u : Session lim, ∃ f b, u.receive cfg.title cfg.appId f b = .ok s.session) ∧
+    s.session.resize = true ∧
+    ∃ surface d rt host, s.session.presentation = some surface ∧
+      surface.measure s.session.geometry.width s.session.geometry.height = .ok d ∧
+      Runtime.startWith mode p (initial cfg s.session.geometry d) = (rt,host) ∧
+      Installed s rt host t out
+
+/-- A successful pre-configure turn either waits without application output,
+or starts the one measured runtime. -/
+def Arrival (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (epoch : Instant) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
+  (Waiting mode p cfg epoch t ∧ out.outputs = #[]) ∨ Launched mode p cfg epoch t out
+
+private theorem Waiting.changed (h : Waiting mode p cfg epoch s)
+    (callbacks : Configured mode p t) (config : t.cfg = s.cfg) (origin : t.epoch = s.epoch)
+    (absent : t.runtime = s.runtime) (idle : t.next = s.next)
+    (empty : t.commands = s.commands) (unstaged : t.previous = s.previous) :
+    Waiting mode p cfg epoch t :=
+  ⟨callbacks,config.trans h.config,origin.trans h.origin,absent.trans h.absent,
+    idle.trans h.idle,empty.trans h.empty,unstaged.trans h.unstaged⟩
+
+private theorem waiting_yield (ok : yieldTurn s = .ok (t,out)) (h : Waiting mode p cfg epoch s) :
+    Arrival mode p cfg epoch t out := by
+  obtain ⟨_,rfl,reports⟩ := yield_exact ok
+  exact .inl ⟨h.changed h.configured rfl rfl rfl rfl rfl rfl,reports⟩
+
+private theorem waiting_resize (ok : resize s = .ok (t,out)) (h : Waiting mode p cfg epoch s)
+    (received : ∃ u : Session lim, ∃ f b, u.receive cfg.title cfg.appId f b = .ok s.session)
+    (resizing : s.session.resize = true) : Arrival mode p cfg epoch t out := by
+  simp only [resize,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i surface shown
+  split at ok <;> try contradiction
+  rename_i d measured
+  let rc := initial s.cfg s.session.geometry d
+  obtain ⟨rt,host,made⟩ : ∃ rt host, Runtime.startWith mode p rc = (rt,host) := ⟨_,_,rfl⟩
+
+  split at ok
+  · rename_i rt found
+    rw [h.absent] at found
+    contradiction
+  change commit {s with installed := s.session.geometry} (s.launch rc) = .ok (t,out) at ok
+  have eq : s.launch rc = (rt,host) := by rw [h.configured.1,made]
+  rw [eq] at ok
+  refine .inr ⟨{s with installed := s.session.geometry},
+    h.changed h.configured rfl rfl rfl rfl rfl rfl,received,resizing,surface,d,rt,host,
+    shown,measured,?_,commit_installed ok⟩
+  rw [← h.config]
+  exact made
+
+private theorem no_delivery (ok : deliver s = .ok (t,out)) (absent : s.runtime = none) : False := by
+  unfold deliver at ok
+  split at ok
+  · rename_i rt found
+    rw [absent] at found
+    contradiction
+  · contradiction
+
+private theorem waiting_receive {frame : Wire.Frame} {b : Option ByteArray}
+    (ok : receive s frame b = .ok (t,out)) (h : Waiting mode p cfg epoch s) :
+    Arrival mode p cfg epoch t out := by
+  simp only [receive,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i u made
+  rw [h.config] at made
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | exact False.elim (no_delivery ok h.absent)
+    | exact waiting_yield ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+    | exact waiting_resize ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+        ⟨_,_,_,made⟩ (by exact ‹u.resize = true›)
+
+
+private theorem waiting_inspect (ok : inspect s = .ok (t,out)) (h : Waiting mode p cfg epoch s) :
+    Arrival mode p cfg epoch t out := by
+  simp only [inspect,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | exact False.elim (no_delivery ok h.absent)
+    | exact waiting_yield ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+    | exact waiting_receive ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+
+/-- Before configure only clock inputs can raise the origin. Old samples
+are ignored. A clock input that requires a pending pump is refused. -/
+def origin (epoch : Instant) : HostInput μ ρ → Instant
+  | .clock now => max epoch now
+  | _ => epoch
+
+private theorem waiting_proceed {i : HostInput μ ρ} (ok : proceed s i = .ok (t,out))
+    (h : Waiting mode p cfg epoch s) : Arrival mode p cfg (origin epoch i) t out := by
+  simp only [proceed,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | exact False.elim ((Option.eq_none_iff_forall_ne_some.mp h.absent) _ ‹s.runtime = some _›)
+    | exact False.elim (no_delivery ok h.absent)
+    | exact waiting_inspect ok h
+
+private theorem waiting_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,out))
+    (h : Waiting mode p cfg epoch s) : Arrival mode p cfg (origin epoch i) t out := by
+  simp only [accept,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | exact False.elim ((Option.eq_none_iff_forall_ne_some.mp h.absent) _ ‹s.runtime = some _›)
+    | exact waiting_inspect ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+    | exact waiting_yield ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+    | exact waiting_yield ok ⟨h.configured,h.config,by simp [origin,h.origin] <;> grind,
+        h.absent,h.idle,h.empty,h.unstaged⟩
+
+private theorem waiting_lose {i : HostInput μ ρ} (ok : lose s i = .ok (t,out))
+    (h : Waiting mode p cfg epoch s) : Arrival mode p cfg epoch t out := by
+  unfold lose at ok
+  split at ok
+  · exact False.elim ((Option.eq_none_iff_forall_ne_some.mp h.absent) _ ‹s.runtime = some _›)
+  exact waiting_yield ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+
+/-- Every successful backend step in discovery preserves the pending
+initializer, or starts precisely the measured program with that epoch. -/
+theorem Waiting.step {i : HostInput μ ρ} (h : Waiting mode p cfg epoch s)
+    (ok : step s i = .ok (t,out)) : Arrival mode p cfg (History.origin epoch i) t out := by
+  unfold Backend.step at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok
+  · repeat' first
+      | contradiction
+      | exact waiting_lose ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+      | split at ok
+  split at ok
+  · exact waiting_proceed ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+  apply waiting_accept ok
+  cases i <;> exact h.changed h.configured rfl rfl rfl rfl rfl rfl
+
+/-- Descriptors can complete discovery via the same checked frame receiver. -/
+theorem Waiting.keymap {bytes : ByteArray} (h : Waiting mode p cfg epoch s)
+    (ok : keymap s bytes = .ok (t,out)) : Arrival mode p cfg epoch t out := by
+  simp only [Backend.keymap,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | exact waiting_receive ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+
+/-- Completing a descriptor write does not bypass the configure check. -/
+theorem Waiting.served (h : Waiting mode p cfg epoch s)
+    (ok : served s = .ok (t,out)) : Arrival mode p cfg epoch t out := by
+  unfold Backend.served at ok
+  split at ok
+  all_goals first
+    | contradiction
+    | exact waiting_receive ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
+
+
+/-- A read completion cannot initialize the program before configure. -/
+theorem Waiting.pasted {result : Result ByteArray} (h : Waiting mode p cfg epoch s)
+    (ok : pasted s result = .ok (t,out)) : Waiting mode p cfg epoch t ∧ out.outputs = #[] := by
+  simp only [Backend.pasted,bind,Except.bind] at ok
+  repeat' first
+    | contradiction
+    | exact False.elim ((Option.eq_none_iff_forall_ne_some.mp h.absent) _ ‹s.runtime = some _›)
+    | (obtain ⟨_,rfl,reports⟩ := yield_exact ok
+       exact ⟨h.changed h.configured rfl rfl rfl rfl rfl rfl,reports⟩)
+    | split at ok
+
+/-- A repeat timer cannot initialize the program or change its time origin. -/
+theorem Waiting.repeated {now : Instant} (h : Waiting mode p cfg epoch s)
+    (ok : repeated s now = .ok (t,out)) : Waiting mode p cfg epoch t ∧ out.outputs = #[] := by
+  simp only [Backend.repeated,bind,Except.bind] at ok
+  repeat' first
+    | contradiction
+    | exact False.elim ((Option.eq_none_iff_forall_ne_some.mp h.absent) _ ‹s.runtime = some _›)
+    | (obtain ⟨_,rfl,reports⟩ := yield_exact ok
+       exact ⟨h.changed h.configured rfl rfl rfl rfl rfl rfl,reports⟩)
+    | split at ok
+
+/-- A configured runtime retains the program, origin and exact work owed
+to the next call. -/
+structure Running (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (epoch : Instant) (t : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (last : HostOutput μ ε) : Prop where
+  configured : Configured mode p t
+  config : t.cfg = cfg
+  origin : t.epoch = epoch
+  active : t.runtime = some rt
+  suffix : t.commands = last.retryCommands
+  next : t.next = Runtime.continuation rt last
+
+/-- The first commit cannot roll back to a previous geometry, even if
+publication fails or command issue leaves a continuation. -/
+theorem Launched.running (h : Launched mode p cfg epoch t out) :
+    ∃ g d rt host, Runtime.startWith mode p (initial cfg g d) = (rt,host) ∧
+      Running mode p cfg epoch t rt host ∧ t.previous = none ∧
+      out.outputs = #[passed host] ∧ t.wake = host.wakeAt.map (epoch + ·) := by
+  obtain ⟨s,wait,_,_,_,d,rt,host,_,_,made,installed⟩ := h
+  have same : restored s rt host = (rt,none) := by simp [restored,wait.unstaged]
+  have active := installed.active
+  have unstaged := installed.staged
+  rw [same] at active unstaged
+  exact ⟨_,d,rt,host,made,
+    ⟨installed.callbacks wait.configured,installed.config.trans wait.config,
+      installed.origin.trans wait.origin,active,installed.suffix,installed.next⟩,
+    unstaged,installed.reports,by rw [installed.wake,wait.origin]⟩
+
+
+/-- Restoring geometry changes neither the retry input nor the need for
+another pump. -/
+theorem restored_continuation (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+    (host : HostOutput μ ε) :
+    Runtime.continuation (ρ := ρ) (restored s rt host).1 host = Runtime.continuation rt host := by
+  unfold restored
+  dsimp only
+  repeat' split
+  all_goals rfl
+
+/-- Every successful installation preserves the program, mode, epoch
+and the exact producer protocol, including a rolled-back presentation. -/
+theorem Installed.running {rt : Runtime.State σ μ lim} {host : HostOutput μ ε}
+    (installed : Installed s rt host t out) (program : Configured mode p s)
+    (config : s.cfg = cfg) (time : s.epoch = epoch) :
+    Running mode p cfg epoch t (restored s rt host).1 host :=
+  ⟨installed.callbacks program,installed.config.trans config,installed.origin.trans time,
+    installed.active,installed.suffix,installed.next.trans (restored_continuation s rt host).symm⟩
+
+
+/-- A direct runtime turn consumes the entire command suffix of the
+previous report using the original program and mode. -/
+theorem Running.turn {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
+    (h : Running mode p cfg epoch s rt last) (input : HostInput μ ρ) :
+    s.turn rt input = Runtime.stepWith mode p rt input last.retryCommands := by
+  rw [State.turn,h.configured.2.2,h.suffix]
+
 end History
 
 end LeanGtk.Wayland.Backend

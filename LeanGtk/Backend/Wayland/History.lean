@@ -323,4 +323,151 @@ theorem group_mint (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   rw [eq]
   exact input_mint lim _ before e after g
 
+
+/-! ## From discovery to the first runtime call -/
+
+open LeanGtk.Backend
+
+/-- All external operations that can return a successor of a Wayland backend. -/
+inductive Call (μ ρ : Type) where
+  | step (input : HostInput μ ρ)
+  | keymap (bytes : ByteArray)
+  | served
+  | pasted (result : Result ByteArray)
+  | repeated (time : Instant)
+
+/-- Keep errors in the result. A rejected call has no successor or report. -/
+def Call.invoke (s : State σ μ ε ρ lim) : Call μ ρ → Result (State σ μ ε ρ lim × Output μ ε)
+  | .step input => Backend.step s input
+  | .keymap bytes => Backend.keymap s bytes
+  | .served => Backend.served s
+  | .pasted result => Backend.pasted s result
+  | .repeated time => Backend.repeated s time
+
+/-- Only an admitted host clock can change the time origin during discovery.
+A timer attempting a key repeat is a separate operation. -/
+def Call.origin (epoch : Instant) : Call μ ρ → Instant
+  | .step input => History.origin epoch input
+  | _ => epoch
+
+variable {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {cfg : Config μ lim}
+  {s t : State σ μ ε ρ lim} {out : Output μ ε} {epoch : Instant}
+
+/-- A successful discovery call cannot lower the clock origin. -/
+theorem Call.monotone (epoch : Instant) (call : Call μ ρ) : epoch ≤ call.origin epoch := by
+  cases call with
+  | step input => cases input <;> simp [Call.origin,History.origin,Nat.le_max_left]
+  | _ => exact Nat.le_refl _
+
+/-- Pre-configure preservation for the entire external interface. -/
+theorem Waiting.invoke {call : Call μ ρ} (wait : Waiting mode p cfg epoch s)
+    (ok : call.invoke s = .ok (t,out)) : Arrival mode p cfg (call.origin epoch) t out := by
+  cases call with
+  | step input => exact wait.step ok
+  | keymap bytes => exact wait.keymap ok
+  | served => exact wait.served ok
+  | pasted result => exact .inl (wait.pasted ok)
+  | repeated now => exact .inl (wait.repeated ok)
+
+/-- Actual finite prefixes from discovery until and including first
+configuration. The sole guard before each call is absence of a runtime. -/
+inductive Discovery (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
+    (startTime : Instant) :
+    List (Call μ ρ) → State σ μ ε ρ lim → Output μ ε → Prop where
+  | start {s out : _} : Backend.start p cfg mode startTime = .ok (s,out) →
+      Discovery mode p cfg startTime [] s out
+  | call {calls s last op t out : _} : Discovery mode p cfg startTime calls s last →
+      s.runtime = none → Call.invoke s op = .ok (t,out) →
+      Discovery mode p cfg startTime (calls ++ [op]) t out
+
+/-- A configured result has a runtime, ruling it out at every proper
+prefix of discovery. -/
+theorem Arrival.waiting (h : Arrival mode p cfg epoch s out) (absent : s.runtime = none) :
+    Waiting mode p cfg epoch s ∧ out.outputs = #[] := by
+  rcases h with wait | launched
+  · exact wait
+  obtain ⟨_,_,_,_,_,running,_⟩ := launched.running
+  exact False.elim ((Option.eq_none_iff_forall_ne_some.mp absent) _ running.active)
+
+/-- Arbitrary discovery prefixes use the original callbacks and precisely
+the maximum origin accumulated over the accepted clock samples. -/
+theorem Discovery.arrival {calls : List (Call μ ρ)} (h : Discovery mode p cfg epoch calls s out) :
+    Arrival mode p cfg (calls.foldl Call.origin epoch) s out ∧
+    epoch ≤ calls.foldl Call.origin epoch := by
+  induction h with
+  | start ok => exact ⟨.inl (waiting_start ok),Nat.le_refl _⟩
+  | call _ absent ok ih =>
+    rw [List.foldl_append,List.foldl_cons,List.foldl_nil]
+    exact ⟨(ih.1.waiting absent).1.invoke ok,Nat.le_trans ih.2 (Call.monotone _ _)⟩
+
+/-- The first measured runtime uses the application's initializer and owes
+exactly the undecided suffix. Its local clock and ledger start at zero,
+even when discovery accumulated a nonzero origin. The public report cannot
+contain a privileged request. -/
+theorem Launched.initialized (h : Launched mode p cfg epoch t out) :
+    ∃ g d rt host, Running mode p cfg epoch t rt host ∧
+      out.outputs = #[passed host] ∧
+      let rc := initial cfg g d
+      let entry : Runtime.History.Entry σ μ ε ρ lim :=
+        ⟨Runtime.History.seed rc p.init.1,.pump,p.init.2,rt,host⟩
+      Runtime.History.Run p rc mode p.init.1 p.init.2 rt host [entry] ∧
+      Runtime.History.Aligned rt entry.actions ∧
+      rt.host.route.activation = Activation.State.initial ∧ rt.host.clock.now = 0 ∧
+      entry.decided ++ host.retryCommands = p.init.2 ++ entry.created mode p ∧
+      ∀ report ∈ out.outputs, ∀ r ∈ report.records, ∀ token op, r.request ≠ .privileged token op := by
+  obtain ⟨g,d,rt,host,made,running,_,reports,_⟩ := h.running
+  let rc := initial cfg g d
+  let entry : Runtime.History.Entry σ μ ε ρ lim :=
+    ⟨Runtime.History.seed rc p.init.1,.pump,p.init.2,rt,host⟩
+  have run := Runtime.History.Run.startWith p rc mode made
+  have aligned : Runtime.History.Aligned rt entry.actions := by
+    have eq := run.aligned
+    rw [List.flatMap_singleton] at eq
+    exact eq
+  have ledger : rt.host.route.activation = Activation.State.initial := by
+    rw [aligned.ledger]
+    change replay lim (Runtime.History.stepActions (Runtime.History.seed rc p.init.1)
+      (HostInput.pump (ρ := ρ)) host.published) = _
+    cases host.published <;> rfl
+  refine ⟨g,d,rt,host,running,reports,run,aligned,ledger,?_,?_,?_⟩
+  · rw [← aligned.sync,ledger]; rfl
+  · have order := run.ordered
+    rw [List.flatMap_singleton,List.flatMap_singleton] at order
+    exact order
+  · rw [reports]
+    intro report mem r record token op
+    simp only [Array.mem_singleton] at mem
+    subst report
+    exact Runtime.History.start_unprivileged (p := p) (mode := mode) (cfg := rc)
+      (model := p.init.1) (initial := p.init.2) made record token op
+
+/-- The first configured state of a real discovery prefix has empty
+authority, including through the backend's extra time check. -/
+theorem Discovery.first {calls : List (Call μ ρ)} (h : Discovery mode p cfg epoch calls s out)
+    {rt : Runtime.State σ μ lim} (active : s.runtime = some rt) :
+    Launched mode p cfg (calls.foldl Call.origin epoch) s out ∧
+    s.ledger = some Activation.State.initial ∧ rt.host.clock.now = 0 ∧
+    ∀ report ∈ out.outputs, ∀ r ∈ report.records, ∀ token op, r.request ≠ .privileged token op := by
+  rcases h.arrival.1 with wait | launched
+  · exact False.elim ((Option.eq_none_iff_forall_ne_some.mp wait.1.absent) _ active)
+  obtain ⟨_,_,_,_,running,_,_,_,ledger,time,_,safe⟩ := launched.initialized
+  cases Option.some.inj (active.symm.trans running.active)
+  refine ⟨launched,?_,time,safe⟩
+  rw [State.ledger,active,Option.map_some]
+  rw [ledger,time]
+  rfl
+
+/-- A presentation rollback retains the exact replay of the committed
+runtime. No continuation or clock hypothesis is necessary. -/
+theorem Installed.aligned {rt : Runtime.State σ μ lim} {host : HostOutput μ ε}
+    {actions : List Action} (installed : Installed s rt host t out)
+    (prior : Runtime.History.Aligned rt actions) :
+    ∃ next, t.runtime = some next ∧ Runtime.History.Aligned next actions ∧
+      next.host.route.stream = rt.host.route.stream := by
+  refine ⟨_,installed.active,?_,?_⟩
+  · constructor <;> rw [restored_host]
+    · exact prior.ledger
+    · exact prior.sync
+  · rw [restored_host]
+
 end LeanGtk.Wayland.Backend.History
