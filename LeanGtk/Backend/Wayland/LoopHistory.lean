@@ -288,8 +288,8 @@ inductive ReadDelta (s : State σ μ ε ρ τ δ lim) :
       (view : t.readerView = (s.transfers.lastPipe,s.transfers.reading.expire t.time)) :
       ReadDelta s none (.advance (.ok t)) t
   /-- A selection request is left out of the batch. The read, if there is one, keeps its place. -/
-  | cut {t : State σ μ ε ρ τ δ lim} {start stop : Nat}
-      (batch : s.pending.cut start stop = .ok t.pending) (view : t.readerView = s.readerView) :
+  | cut {t : State σ μ ε ρ τ δ lim} {c : Backend.SelectionClaim} (seen : c ∈ s.program.claims)
+      (batch : s.pending.cut c.frame.start c.frame.stop = .ok t.pending) (view : t.readerView = s.readerView) :
       ReadDelta s none (.advance (.ok t)) t
   | read {e key cap resume answer clock} {t : State σ μ ε ρ τ δ lim}
       (ok : resume answer clock = .ok t) : ReadDelta s none (.pipeRead e key cap resume) t
@@ -326,9 +326,9 @@ theorem Linked.follow (prior : Linked p cfg mode calls s) (valid : s.pending.Val
     exact ⟨none,.keep pair,batch.symm ▸ valid,.retained kept,.retained batch view⟩
   | expired pair batch kept view =>
     exact ⟨none,.keep pair,batch.symm ▸ valid,.retained kept,.expire batch view⟩
-  | cut pair batch kept view =>
+  | cut seen pair batch kept view =>
     exact ⟨none,.keep pair,(Batch.cut_exact batch).2.2.2.2.2.2.2.2 valid,
-      .retained (by rw [kept]; exact .refl _),.cut batch view⟩
+      .retained (by rw [kept]; exact .refl _),.cut seen batch view⟩
   | @read _ _ _ _ _ reply clock sent =>
     obtain ⟨_,_,_,run,adv,batch,_,_,writes,_⟩ := plan_read ok reply clock
     cases Except.ok.inj (run.symm.trans sent)
@@ -1166,7 +1166,7 @@ private theorem moving (ok : s.plan sample = .ok a) (change : ReadDelta s none a
     obtain ⟨last,read⟩ := Prod.mk.inj view
     rw [read]
     exact ⟨last,id,fun _ => id⟩
-  | cut _ view =>
+  | cut _ _ view =>
     obtain ⟨last,read⟩ := Prod.mk.inj view
     rw [read]
     exact ⟨last,id,fun _ => id⟩
@@ -1377,7 +1377,7 @@ theorem ReadPath.started (path : ReadPath p cfg mode key reader calls s d)
         cases change with
         | retained _ view =>
           exact absurd ((Prod.mk.inj view).2.trans asked) sent
-        | cut _ view =>
+        | cut _ _ view =>
           exact absurd ((Prod.mk.inj view).2.trans asked) sent
         | expire _ view =>
           exact absurd (by rw [(Prod.mk.inj view).2,asked]; rfl) sent
@@ -1555,5 +1555,184 @@ theorem History.read_step {result : Result (State σ μ ε ρ τ δ lim)}
     · exact .inl localFault
     · exact .inr ⟨u,op,pair,same,source,actual,outcome⟩
 
+/-! ## The first byte of a selection request (review/PLAN.md §3c) -/
+
+/-- The bytes of the batch are the display output of the last turn of the backend. If a range was left out,
+it is the frame of a claim of that turn, and nothing else is missing. -/
+def State.Laid (s : State σ μ ε ρ τ δ lim) : Prop :=
+  match s.pending.omitted with
+  | none => s.pending.data = s.current.2.display
+  | some (start,stop) => ∃ c ∈ s.program.claims, start = c.frame.start ∧ stop = c.frame.stop ∧
+      s.pending.data = DataDevice.without start stop s.current.2.display
+
+private theorem kept_program (same : t.current = s.current) : t.program = s.program :=
+  congrArg Prod.fst same
+
+private theorem State.Laid.keep (h : s.Laid) (same : t.current = s.current)
+    (whole : t.pending.omitted = s.pending.omitted) (bytes : t.pending.data = s.pending.data) : t.Laid := by
+  unfold State.Laid at h ⊢
+  rw [whole,bytes,same,kept_program same]
+  exact h
+
+private theorem Advance.current (h : Advance s none t) : t.current = s.current := by
+  cases h with
+  | keep eq => exact eq
+
+private theorem invoked_whole {u : State σ μ ε ρ τ δ lim} (actual : Callback u op (.ok t)) :
+    t.pending.omitted = none ∧ t.pending.data = t.current.2.display ∧ t.pending.cursor = 0 := by
+  obtain ⟨_,⟨_,_,done,_⟩,_⟩ := actual.success
+  exact State.install_whole done
+
+/-- Every prefix of a run has its batch from the output that the backend has made last. -/
+theorem Follow.laid (run : Follow p cfg mode calls s d) : s.Laid := by
+  induction run with
+  | start ok =>
+    obtain ⟨whole,bytes,_⟩ := start_whole ok
+    unfold State.Laid; rw [whole]; exact bytes
+  | step _ sample ok _ advance _ _ read ih =>
+    cases read with
+    | retained batch _ => exact ih.keep advance.current (by rw [batch]) (by rw [batch])
+    | expire batch _ => exact ih.keep advance.current (by rw [batch]) (by rw [batch])
+    | sent _ accepted _ => exact ih.keep advance.current accepted.gap accepted.same
+    | @read _ _ _ _ answer clock _ reply =>
+      obtain ⟨_,_,_,again,_,batch,_⟩ := plan_read ok answer clock
+      cases Except.ok.inj (again.symm.trans reply)
+      exact ih.keep advance.current (by rw [batch]) (by rw [batch])
+    | @cut _ c seen batch _ =>
+      obtain ⟨before,after,_,_,_,bytes,_⟩ := Batch.cut_exact batch
+      unfold State.Laid at ih ⊢
+      rw [before] at ih
+      have ih : _ = _ := ih
+      rw [after]
+      exact ⟨c,by rw [kept_program advance.current]; exact seen,rfl,rfl,by rw [bytes,ih,advance.current]⟩
+    | invoke _ _ _ _ actual =>
+      obtain ⟨whole,bytes,_⟩ := invoked_whole actual
+      unfold State.Laid; rw [whole]; exact bytes
+
+/-- The send that gave the compositor the first byte of the selection request of this claim. It was planned
+in this run while the same output was being sent, at a time at which the approval of the copy still held, and
+at least the first byte was taken. -/
+def StartedRequest (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (calls : List (Call μ ρ)) (s : State σ μ ε ρ τ δ lim) (c : Backend.SelectionClaim) : Prop :=
+  ∃ earlier, ∃ u v : State σ μ ε ρ τ δ lim, ∃ d desk sample e seg resume n clock,
+    earlier <+: calls ∧ Follow p cfg mode earlier u d ∧ u.current = s.current ∧
+    u.plan sample = .ok (.send e seg resume) ∧
+    d.Gives (.send e seg resume : Planned σ μ ε ρ τ δ lim) (.ok v) desk ∧ resume n clock = .ok v ∧
+    u.pending.Accepted v.pending seg n ∧ u.Opens seg c ∧ u.Approves c (max u.time sample) ∧
+    c.frame.start < v.pending.cursor
+
+private theorem StartedRequest.later {c : Backend.SelectionClaim} {more : List (Call μ ρ)}
+    (h : StartedRequest p cfg mode calls s c) (same : t.current = s.current) :
+    StartedRequest p cfg mode (calls ++ more) t c := by
+  obtain ⟨earlier,u,v,d,desk,sample,e,seg,resume,n,clock,sub,run,eq,rest⟩ := h
+  exact ⟨earlier,u,v,d,desk,sample,e,seg,resume,n,clock,sub.trans (List.prefix_append ..),run,
+    eq.trans same.symm,rest⟩
+
+/-- If a byte of the request has been sent, its first byte was sent with the approval. So the rest of the
+frame, which goes out without another check, only completes a request that was allowed. -/
+theorem Follow.request_started (run : Follow p cfg mode calls s d) {c : Backend.SelectionClaim}
+    (seen : c ∈ s.program.claims) (whole : s.pending.omitted = none)
+    (begun : c.frame.start < s.pending.cursor) : StartedRequest p cfg mode calls s c := by
+  induction run with
+  | start ok =>
+    obtain ⟨_,_,zero⟩ := start_whole ok
+    rw [zero] at begun; exact absurd begun (Nat.not_lt_zero _)
+  | @step calls s t d desk a tag prior sample ok answer advance _ _ read ih =>
+    have carried (same : t.current = s.current) (batch : t.pending = s.pending) :
+        StartedRequest p cfg mode (calls ++ tag.toList) t c :=
+      (ih (kept_program same ▸ seen) (batch ▸ whole) (batch ▸ begun)).later same
+    cases read with
+    | retained batch _ => exact carried advance.current batch
+    | expire batch _ => exact carried advance.current batch
+    | @read _ _ _ _ reply clock _ got =>
+      obtain ⟨_,_,_,again,_,batch,_⟩ := plan_read ok reply clock
+      cases Except.ok.inj (again.symm.trans got)
+      exact carried advance.current batch
+    | cut _ batch _ =>
+      rw [(Batch.cut_exact batch).2.1] at whole
+      cases whole
+    | invoke _ _ _ _ actual =>
+      rw [(invoked_whole actual).2.2] at begun
+      exact absurd begun (Nat.not_lt_zero _)
+    | @sent e seg resume n clock _ reply accepted _ =>
+      have same := advance.current
+      have mem : c ∈ s.program.claims := kept_program same ▸ seen
+      have before : s.pending.omitted = none := accepted.gap.symm.trans whole
+      by_cases already : c.frame.start < s.pending.cursor
+      · exact (ih mem before already).later same
+      have cursor : t.pending.cursor = s.pending.cursor + n.toNat := accepted.cursor
+      have opens : s.Opens seg c :=
+        ⟨before,mem,Nat.le_of_not_lt already,by have := accepted.bound; omega⟩
+      exact ⟨calls,s,t,d,desk,sample,e,seg,resume,n,clock,List.prefix_append ..,prior,same.symm,ok,answer,
+        reply,accepted,opens,(State.plan_send ok).2.2 c opens,begun⟩
+
+/-- A send of an initialized run that contains the first byte of the request of a claim is planned only
+while the approval of the original copy holds, at a time sampled for this attempt. If no byte is taken, the
+batch is the same as before, so the next attempt is checked again. -/
+theorem Follow.request_approved (run : Follow p cfg mode calls s d) {e : δ} {seg resume}
+    (ok : s.plan sample = .ok (.send e seg resume)) {c : Backend.SelectionClaim} (opens : s.Opens seg c) :
+    ∃ token epoch time, s.program.claimGrant c = some ⟨token,epoch + (time + lim.activationWindow)⟩ ∧
+      max s.time sample ≤ epoch + (time + lim.activationWindow) ∧
+      Backend.History.ClaimOrigin p {cfg.backend with clipboard := true} mode 0 calls s.program
+        s.current.2 c := by
+  have origin := Execution.selection_claim (t := s.program) (out := s.current.2) run.sound.2.1 opens.2.1
+  obtain ⟨g,has,early⟩ := (State.plan_send ok).2.2 c opens
+  have copy := origin
+  obtain ⟨_,_,_,_,_,_,_,_,_,token,epoch,_,_,_,_,time,_,_,_,_,_,_,_,_,_,grant,_⟩ := origin
+  rw [grant] at has
+  cases has
+  exact ⟨token,epoch,time,grant,early,copy⟩
+
+/-- When an approval has ended, the request can be left out as long as no descriptor goes with a byte of
+its frame. Then the run goes on with a valid batch of all the other frames. -/
+theorem Follow.request_denied (run : Follow p cfg mode calls s d) {seg : Segment}
+    (ready : s.SendReady sample seg) {c : Backend.SelectionClaim} (opens : s.Opens seg c)
+    (no : ¬ s.Approves c (max s.time sample)) :
+    ∃ next, s.plan sample = .ok (.advance next) ∧
+      ((∃ t, next = .ok t ∧ s.Denied c t ∧ Follow p cfg mode calls t d ∧
+          t.pending.omitted = some (c.frame.start,c.frame.stop) ∧ t.pending.cursor = s.pending.cursor ∧
+          t.pending.data = DataDevice.without c.frame.start c.frame.stop s.current.2.display) ∨
+        next = .error (.protocol "Wayland transport" "misplaced selection request") ∧
+          ∃ m ∈ s.pending.marks, c.frame.start ≤ m.1 ∧ m.1 < c.frame.stop) := by
+  obtain ⟨one,inside⟩ := Execution.claims_display (t := s.program) (out := s.current.2) run.sound.2.1
+  obtain ⟨b,next,here,_,plan,outcome⟩ := ready.deny opens no
+  have same : b = c := by
+    have x := here.2.1
+    have y := opens.2.1
+    generalize s.program.claims = claims at one x y
+    match claims,one with
+    | [],_ => cases x
+    | [z],_ => rw [List.mem_singleton.mp x,List.mem_singleton.mp y]
+    | _ :: _ :: _,one => simp at one
+  subst same
+  have laid := run.laid
+  unfold State.Laid at laid
+  rw [opens.1] at laid
+  have laid : s.pending.data = s.current.2.display := laid
+  refine ⟨next,plan,?_⟩
+  rcases outcome with ⟨t,rfl,denied⟩ | ⟨rfl,never⟩
+  · obtain ⟨_,after,_,_,_,bytes,cursor,_⟩ := Batch.cut_exact denied.batch
+    have view : t.readerView = s.readerView := by unfold State.readerView; rw [denied.transfers]
+    have follow := Follow.step run sample plan (.advance _) (.keep denied.current)
+      ((Batch.cut_exact denied.batch).2.2.2.2.2.2.2.2 run.sound.2.2)
+      (.retained (by rw [denied.transfers]; exact .refl _)) (.cut opens.2.1 denied.batch view)
+    exact .inl ⟨t,rfl,denied,by simpa using follow,after,cursor,by rw [bytes,laid]⟩
+  · refine .inr ⟨rfl,?_⟩
+    apply Classical.byContradiction
+    intro free
+    obtain ⟨_,_,_,_,_,_,_,_,_,here,_⟩ := inside b opens.2.1
+    have bounds := here.bounds
+    obtain ⟨x,made⟩ := Batch.cut_ok opens.1 opens.2.2.1 bounds.1 (laid ▸ bounds.2)
+      fun m mem both => free ⟨m,mem,both⟩
+    exact never x made
+
+/-- The answer to a planned send only moves the cursor of the batch by the count. -/
+theorem State.plan_resume {e : δ} {seg : Segment} {resume : UInt32 → Instant → Result (State σ μ ε ρ τ δ lim)}
+    (ok : s.plan sample = .ok (.send e seg resume)) {n : UInt32} {clock : Instant}
+    (reply : resume n clock = .ok t) (valid : s.pending.Valid) :
+    t.current = s.current ∧ s.pending.Accepted t.pending seg n := by
+  rw [(State.plan_send ok).2.1] at reply
+  obtain ⟨moved,accepted,_⟩ := State.sent_exact (s := s.sampled sample) valid (State.plan_send ok).1 reply
+  exact ⟨moved.current,accepted⟩
 
 end LeanGtk.Wayland.Loop

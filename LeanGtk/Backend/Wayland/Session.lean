@@ -2811,5 +2811,35 @@ theorem copyLocated_separable {payload : Clipboard.Payload lim} (ok : s.copy pay
   · simp
   · rw [eq]; simp
 
+/-- The end of the living source, as the loop makes it after a denied selection request: the source is
+destroyed and its number is retired, no other clipboard object changes, and no later copy finds it. So the
+next copy makes a new source, even with the same serial. -/
+theorem cancelled_ends {title app : String} {x : DataDevice.Source lim} (source : s.clipboard.source = some x)
+    (live : (s.client.registry.resolve x.handle).isSome) (manager : s.clipboard.manager.isSome)
+    (own : 2 < x.handle.id) (ok : s.receive title app ⟨x.handle.id,2,{}⟩ = .ok t) :
+    t.clipboard = {s.clipboard with source := none} ∧
+      s.client.registry.retire x.handle = .ok t.client.registry ∧
+      ∃ frame, DataDevice.Request.Written lim t.client.registry.endian [.destroySource x.handle] frame ∧
+        t.display = frame.foldl (· ++ ·) s.display := by
+  obtain ⟨y,has⟩ := Option.isSome_iff_exists.mp live
+  obtain ⟨found,_,name,_⟩ := Registry.State.resolved has
+  have clip : s.forClipboard ⟨x.handle.id,2,{}⟩ = true := by
+    simp [forClipboard,DataDevice.handles,manager,own,found,name]
+  simp only [receive,bind,Except.bind,clip,ite_true] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i out made
+  obtain ⟨state,registry,requests,_⟩ := DataDevice.State.cancelled_ends source live made
+  have written := made
+  simp only [DataDevice.State.receive,bind,Except.bind] at written
+  split at written <;> try contradiction
+  have w := DataDevice.Step.write_ok written
+  have w : DataDevice.Request.Written lim out.registry.endian out.requests out.packets.toList := by
+    rw [w.1]; exact w.2
+  rw [requests] at w
+  rw [append_ok ok]
+  exact ⟨state,registry,out.packets.toList,w,by simp⟩
+
 end Session
 end LeanGtk.Wayland

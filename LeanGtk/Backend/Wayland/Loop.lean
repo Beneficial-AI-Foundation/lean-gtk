@@ -3571,8 +3571,9 @@ inductive Projection (s : State σ μ ε ρ τ δ lim) :
       (view : t.readerView = (s.transfers.lastPipe,s.transfers.reading.expire t.time)) :
       Projection s (.advance (.ok t)) (.ok t)
   /-- A selection request whose approval has ended is left out. -/
-  | cut {t : State σ μ ε ρ τ δ lim} {start stop : Nat} (pair : t.current = s.current)
-      (batch : s.pending.cut start stop = .ok t.pending)
+  | cut {t : State σ μ ε ρ τ δ lim} {c : Backend.SelectionClaim} (seen : c ∈ s.program.claims)
+      (pair : t.current = s.current)
+      (batch : s.pending.cut c.frame.start c.frame.stop = .ok t.pending)
       (kept : t.transfers.writes = s.transfers.writes) (view : t.readerView = s.readerView) :
       Projection s (.advance (.ok t)) (.ok t)
   | read {t : State σ μ ε ρ τ δ lim} {e key cap resume answer clock}
@@ -3618,7 +3619,7 @@ private theorem Projects.before {u : State σ μ ε ρ τ δ lim} (h : Projects 
   | quiet eq b subset v => exact .quiet (eq.trans pair) (b.trans batch) (writes ▸ subset) (v.trans view)
   | expired eq b subset v =>
     exact .expired (eq.trans pair) (b.trans batch) (writes ▸ subset) (by rw [← pipe,← reading]; exact v)
-  | cut eq b kept v => exact .cut (eq.trans pair) (batch ▸ b) (kept.trans writes) (v.trans view)
+  | cut seen eq b kept v => exact .cut (program ▸ seen) (eq.trans pair) (batch ▸ b) (kept.trans writes) (v.trans view)
   | read ok => exact .read ok
   | sent ok eq kept range =>
     exact .sent ok (eq.trans pair) (kept.trans writes) (by rw [← batch,← pipe,← reading]; exact range)
@@ -3869,7 +3870,12 @@ private theorem plan_projects {sample : Instant} (ok : s.plan sample = .ok a) : 
     split at ok
     · split at ok <;> cases ok
       · rintro _ _ _ ⟨⟩
-        rename_i c _ _
+        rename_i c found _
+        have seen : c ∈ s.program.claims := by
+          unfold State.blocked at found
+          split at found
+          · cases found
+          · exact List.mem_of_find?_eq_some found
         cases made : State.deny {s with now := max s.now sample} c with
         | error why =>
           simp only [State.deny,Batch.cut,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
@@ -3881,7 +3887,7 @@ private theorem plan_projects {sample : Instant} (ok : s.plan sample = .ok a) : 
           simp only [State.deny,bind,Except.bind,pure,Except.pure] at made
           split at made <;> cases made
           rename_i cut
-          exact .cut rfl cut rfl rfl
+          exact .cut seen rfl cut rfl rfl
       · exact prior (project_send x found)
     · cases ok; exact prior (project_poll x)
   split at ok
@@ -4138,13 +4144,63 @@ private theorem blocked_some {x : State σ μ ε ρ τ δ lim} {segment : Segmen
   have early : x.now ≤ g.deadline := early
   exact absurd (test.2 g has) (by simpa using early)
 
+/-- A range can always be left out if the claim names a frame ahead of the cursor of a whole batch and no
+descriptor goes with a byte of it. -/
+theorem Batch.cut_ok {b : Batch} {start stop : Nat} (whole : b.omitted = none) (low : b.cursor ≤ start)
+    (order : start < stop) (inside : stop ≤ b.data.size)
+    (free : ∀ m ∈ b.marks, ¬ (start ≤ m.1 ∧ m.1 < stop)) : ∃ c, b.cut start stop = .ok c := by
+  have whole : b.gap = none := whole
+  have low : ¬ start < b.offset := Nat.not_lt.mpr low
+  have order : ¬ stop ≤ start := Nat.not_le.mpr order
+  have inside : ¬ stop > b.bytes.size := Nat.not_lt.mpr inside
+  have free : b.anchors.any (fun a => start ≤ a.1 && a.1 < stop) = false := by
+    rw [List.any_eq_false]; intro a m
+    simpa using free a m
+  exact ⟨_,by simp only [Batch.cut,whole,low,order,inside,free,Option.isSome_none,decide_false,
+    Bool.or_self,Bool.false_eq_true,ite_false]; rfl⟩
+
+private theorem prepare_whole {pools : Pools} {t : Transfers lim} {budget : Nat} {ops : Array Operation}
+    {display : ByteArray} {draft : Draft lim} {b : Batch}
+    (ok : prepare pools t budget ops display = .ok (draft,b)) : b.gap = none := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> cases ok
+  rename_i made
+  simp only [batch,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
+  split at made <;> try contradiction
+  split at made <;> cases made
+  rfl
+
+/-- A new batch is the whole output. -/
+theorem State.install_whole (ok : s.install result = .ok t) :
+    t.pending.omitted = none ∧ t.pending.data = t.current.2.display ∧ t.pending.cursor = 0 := by
+  have h := (State.install_exact ok).prepared
+  refine ⟨?_,h.1,h.2.1⟩
+  simp only [install,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i made
+  cases ok
+  exact prepare_whole made
+
+/-- So is the first one. -/
+theorem start_whole (ok : start p cfg mode = .ok s) :
+    s.pending.omitted = none ∧ s.pending.data = s.current.2.display ∧ s.pending.cursor = 0 := by
+  have h := (start_exact ok).2.1
+  refine ⟨?_,h.1,h.2.1⟩
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i made
+  cases ok
+  exact prepare_whole made
+
 /-- Every send that is planned has passed the check: if the selection request of a claim begins in the
 offered bytes, the time sampled for this very attempt is not after the deadline of the approval that came
 with the copy. An attempt that took no byte is planned again, so it is checked again. -/
 theorem State.plan_send {sample : Instant} {e : δ} {segment : Segment}
     {resume : UInt32 → Instant → Result (State σ μ ε ρ τ δ lim)}
     (ok : s.plan sample = .ok (.send e segment resume)) :
-    s.pending.next = some segment ∧
+    s.pending.next = some segment ∧ resume = (s.sampled sample).sent ∧
     ∀ c, s.Opens segment c → s.Approves c (max s.time sample) := by
   simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   split at ok
@@ -4162,7 +4218,7 @@ theorem State.plan_send {sample : Instant} {e : δ} {segment : Segment}
     split at ok
     · split at ok <;> cases ok
       rename_i free
-      refine ⟨found,fun c opens => ?_⟩
+      refine ⟨found,rfl,fun c opens => ?_⟩
       refine blocked_none (x := {s with now := max s.now sample}) (c := c) ?_ opens
       cases b : State.blocked {s with now := max s.now sample} segment with
       | none => rfl
@@ -4231,7 +4287,8 @@ theorem State.SendReady.deny {sample : Instant} {segment : Segment} (ready : s.S
     ∃ b next, s.Opens segment b ∧ ¬ s.Approves b (max s.time sample) ∧
       s.plan sample = .ok (.advance next) ∧
       ((∃ t, next = .ok t ∧ s.Denied b t) ∨
-        next = .error (.protocol "Wayland transport" "misplaced selection request")) := by
+        next = .error (.protocol "Wayland transport" "misplaced selection request") ∧
+          ∀ c, s.pending.cut b.frame.start b.frame.stop ≠ .ok c) := by
   obtain ⟨⟨live,timely⟩,closing,work,early,due,read,pending⟩ := ready
   obtain ⟨e,endpoint⟩ := Option.isSome_iff_exists.mp live
   have pending : s.batch.next = some segment := pending
@@ -4250,12 +4307,43 @@ theorem State.SendReady.deny {sample : Instant} {segment : Segment} (ready : s.S
         simp only [State.deny,Batch.cut,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at made
         split at made <;> cases made
         rename_i condition
-        split at condition <;> cases condition
-        exact .inr rfl
+        refine .inr ⟨?_,fun c ok => ?_⟩
+        · split at condition <;> cases condition
+          rfl
+        · have ok : Batch.cut s.batch b.frame.start b.frame.stop = .ok c := ok
+          simp only [Batch.cut,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+          rw [ok] at condition
+          cases condition
       | ok u =>
         simp only [State.deny,bind,Except.bind,pure,Except.pure] at made
         split at made <;> cases made
         rename_i cut
         exact .inl ⟨_,rfl,rfl,cut,rfl,rfl,rfl,rfl,rfl⟩
+
+/-- The batch has gone, and the backend can be told that this request was left out. -/
+def State.ReleaseReady (s : State σ μ ε ρ τ δ lim) (sample : Instant) (c : Backend.SelectionClaim) : Prop :=
+  s.Connected sample ∧ s.transfers.closing = [] ∧ s.mutations = [] ∧
+    s.transfers.latest.any (· ≤ max s.time sample) = false ∧ s.transfers.due = [] ∧ s.ready ≠ .read ∧
+    s.pending.next = none ∧ s.work = [] ∧ s.out.exit = none ∧ s.program.descriptor = none ∧
+    s.out.more = false ∧ (∀ result, s.transfers.reading ≠ .ended result) ∧ s.denied = some c
+
+/-- Then nothing goes before it: no input, no task and no timer of the program. -/
+theorem State.ReleaseReady.plan {sample : Instant} {c : Backend.SelectionClaim}
+    (ready : s.ReleaseReady sample c) :
+    s.plan sample = .ok (.advance ((s.sampled sample).release c)) ∧
+      Callback (s.sampled sample) (.denied c.frame.source) ((s.sampled sample).release c) := by
+  obtain ⟨⟨live,timely⟩,closing,work,early,due,read,pending,jobs,exit,desc,more,reading,denied⟩ := ready
+  obtain ⟨_,endpoint⟩ := Option.isSome_iff_exists.mp live
+  have pending : s.batch.next = none := pending
+  have desc : s.backend.descriptor = none := desc
+  unfold State.time at timely early
+  refine ⟨?_,.release c⟩
+  simp only [State.plan,endpoint,timely,closing,work,early,due,read,pending,jobs,exit,desc,Bool.false_eq_true,
+    ite_false]
+  cases state : s.transfers.reading with
+  | ended result => exact absurd state (reading result)
+  | _ =>
+    simp only [State.idle,more,state,denied,Bool.false_eq_true,ite_false,State.sampled,endpoint,work]
+    rfl
 
 end LeanGtk.Wayland.Loop
