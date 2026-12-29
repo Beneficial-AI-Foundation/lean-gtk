@@ -114,6 +114,26 @@ def run {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (cfg : Config := {})
   if System.Platform.isWindows then Win.runWith p cfg effect mode late
   else host p cfg effect mode .display late
 
+/-- The system that the program runs on, with the connection that `run` opens there. -/
+def target : PlatformCapability.Target :=
+  if System.Platform.isWindows then .win32
+  else if System.Platform.isOSX then .macX11
+  else if System.Platform.isLinux then .linuxX11
+  else .unsupported
+
+/-- Whether a restricted application can start on this host with this adapter. Only X11 on Linux ties every
+clipboard transfer to a grant. AppKit, Win32, Wayland and an embedding host have no path for a profile, so
+they are refused, also on Linux. -/
+def checkTarget (host adapter : PlatformCapability.Target) : Result Unit :=
+  match PlatformCapability.checkHelloTarget host,PlatformCapability.checkHelloTarget adapter with
+  | .ok (),.ok () => .ok ()
+  | _,_ => .error (.unsupported "restricted applications require Linux X11")
+
+/-- Both have to be X11 on Linux. -/
+theorem checkTarget_ok {host adapter : PlatformCapability.Target} :
+    checkTarget host adapter = .ok () ↔ host = .linuxX11 ∧ adapter = .linuxX11 := by
+  cases host <;> cases adapter <;> simp [checkTarget,PlatformCapability.checkHelloTarget]
+
 /-- Run a restricted application on Linux X11. Choose the profile and the
 configuration in trusted host code. Set `sharedMemory := false` and leave
 `fontDirectory` unset. The host still resolves the local display, reads its
@@ -127,19 +147,53 @@ application read also needs a recipient, which the host registers with
 refused then. For a program that uses this command, choose `.classOnly`: there
 the profile alone decides for all requests of a class.
 
-An unsupported target or grant fails before display setup. The restriction
+A host that chooses between adapters passes its choice as `adapter`. Every other one than `.linuxX11`, and
+every other system, is refused before anything else happens (`runRestricted_refused`). An unsupported grant
+fails before display setup. The restriction
 covers application requests. The host and its native calls require separate
 deployment controls. -/
 def runRestricted (profile : Windows.Restricted.Profile) (p : Program σ μ Empty ρ)
-    (cfg : Config) (access : Windows.Restricted.Scoped.Access μ := .scoped (.standard profile)) :
-    IO Stats := do
-  let target := if System.Platform.isLinux then PlatformCapability.Target.linuxX11 else .unsupported
-  if let .error _ := PlatformCapability.checkHelloTarget target then
-    return ← checked (.error (.unsupported "restricted applications require Linux X11"))
-  let jobs ← IO.mkRef ({} : XHost.Registry μ ρ (_root_.Task μ))
-  let ops := operations (ε := Empty) Empty.elim none none jobs
-  try XHost.connectRestricted {ops with reserve := none} profile p cfg access
-  finally (← jobs.get).cleanup ops.jobs
+    (cfg : Config) (access : Windows.Restricted.Scoped.Access μ := .scoped (.standard profile))
+    (adapter : PlatformCapability.Target := .linuxX11) : IO Stats :=
+  match checkTarget target adapter with
+  | .error e => checked (.error e)
+  | .ok () => do
+    let jobs ← IO.mkRef ({} : XHost.Registry μ ρ (_root_.Task μ))
+    let ops := operations (ε := Empty) Empty.elim none none jobs
+    try XHost.connectRestricted {ops with reserve := none} profile p cfg access
+    finally (← jobs.get).cleanup ops.jobs
+
+/-- C-1. The refusal is the whole action. On another system than Linux, or for another adapter than X11, a
+restricted launch is equal to one `throw`. So it opens no display or window, reads no clock or file, and never
+looks at the program, and it does not fall back to `run`. -/
+theorem runRestricted_refused (profile : Windows.Restricted.Profile) (p : Program σ μ Empty ρ)
+    (cfg : Config) (access : Windows.Restricted.Scoped.Access μ) {adapter : PlatformCapability.Target}
+    (other : target ≠ .linuxX11 ∨ adapter ≠ .linuxX11) :
+    runRestricted profile p cfg access adapter =
+      throw (IO.userError (toString (Error.unsupported "restricted applications require Linux X11"))) := by
+  have no : checkTarget target adapter =
+      .error (.unsupported "restricted applications require Linux X11") := by
+    cases check : checkTarget target adapter with
+    | ok => exact absurd (checkTarget_ok.mp check) (by grind)
+    | error e =>
+      unfold checkTarget at check
+      split at check
+      · contradiction
+      · exact check.symm
+  unfold runRestricted
+  rw [no]
+  rfl
+
+/-- On Linux with X11 the launch is the restricted X11 host with the same profile and the same access. -/
+theorem runRestricted_x11 (profile : Windows.Restricted.Profile) (p : Program σ μ Empty ρ)
+    (cfg : Config) (access : Windows.Restricted.Scoped.Access μ) (linux : target = .linuxX11) :
+    runRestricted profile p cfg access = (do
+      let jobs ← IO.mkRef ({} : XHost.Registry μ ρ (_root_.Task μ))
+      let ops := operations (ε := Empty) Empty.elim none none jobs
+      try XHost.connectRestricted {ops with reserve := none} profile p cfg access
+      finally (← jobs.get).cleanup ops.jobs) := by
+  unfold runRestricted
+  rw [checkTarget_ok.mpr ⟨linux,rfl⟩]
 
 /-- Explicitly grant a second Unix connection and trusted pure service
 callbacks alongside the display. Check Stats.busError on return. `late` is as in `run`. -/

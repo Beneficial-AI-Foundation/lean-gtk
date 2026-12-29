@@ -1,4 +1,5 @@
 import LeanGtk.App.Deliveries
+import LeanGtk.App.ScopedPresented
 
 /-! # Who holds the pointer (Plan.md §4.6 H-1, H-4, H-8, §3.3, review/PLAN.md §6)
 
@@ -206,5 +207,22 @@ def grab_click : Prop :=
     let t := (Route.native cfg s now (.pointer press)).state
     let token := ((t.activation.tick lim later).observe ⟨.pointer place',false⟩).2
     cfg.told token r.target m ∈ (Route.native cfg t later (.pointer release)).messages
+
+/-- PRIMARY SPEC
+H-4, C-1. `grab_trace` for a scoped application, the default of a restricted launch. For each window
+lifetime, everything that was given to the targets of the pointer is one trace, a function of the entries
+of its history. It ends with what the router of the stored window holds, and with nothing held if the
+window is gone. So a press ends with exactly one release or one cancellation, both to the view that it
+chose, and nobody else is given anything before that. `scoped_presented_x11` gives such a history for the
+X11 connection. -/
+def scoped_grab_trace : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Windows.Restricted.Profile)
+    (config : Windows.Restricted.Scoped.Config μ) (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.Restricted.Scoped.Trail profile p cfg config mode m entries →
+    ∀ o, let held := (m.state.windows[o]?).bind fun w => Grab.token w.host.route.grab
+      ∃ all, Windows.Restricted.Scoped.Trail.Trace profile mode p cfg o entries all ∧
+        (∀ other, Windows.Restricted.Scoped.Trail.Trace profile mode p cfg o entries other → other = all) ∧
+        Grab.Paired none all held ∧ OnlyOwner all held
 
 end LeanGtk.Spec

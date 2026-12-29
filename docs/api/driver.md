@@ -62,12 +62,31 @@ This entry point only opens the display connection. On Windows it opens one Win3
 With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
 answered later from another thread (`Driver.Late`).
 
+### `Driver.target`
+
+```lean
+def Driver.target : PlatformCapability.Target
+```
+
+The system that the program runs on, with the connection that `run` opens there.
+
+### `Driver.checkTarget`
+
+```lean
+def Driver.checkTarget (host adapter : PlatformCapability.Target) : Result Unit
+```
+
+Whether a restricted application can start on this host with this adapter. Only X11 on Linux ties every
+clipboard transfer to a grant. AppKit, Win32, Wayland and an embedding host have no path for a profile, so
+they are refused, also on Linux.
+
 ### `Driver.runRestricted`
 
 ```lean
 def Driver.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
     (p : Program σ μ Empty ρ) (cfg : Driver.Config)
     (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    (adapter : PlatformCapability.Target := PlatformCapability.Target.linuxX11)
     : IO Driver.Stats
 ```
 
@@ -84,7 +103,9 @@ application read also needs a recipient, which the host registers with
 refused then. For a program that uses this command, choose `.classOnly`: there
 the profile alone decides for all requests of a class.
 
-An unsupported target or grant fails before display setup. The restriction
+A host that chooses between adapters passes its choice as `adapter`. Every other one than `.linuxX11`, and
+every other system, is refused before anything else happens (`runRestricted_refused`). An unsupported grant
+fails before display setup. The restriction
 covers application requests. The host and its native calls require separate
 deployment controls.
 

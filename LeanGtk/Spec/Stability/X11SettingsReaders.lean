@@ -1,6 +1,7 @@
 import LeanGtk.Backend.X11.RandRCaller
 import LeanGtk.Backend.X11.RandR
 import LeanGtk.Backend.X11.XSettings
+import LeanGtk.Backend.X11.Scoped
 
 /-! # X11 monitor and settings readers (Plan.md §4.10 B-1, review/PLAN.md §8a) -/
 
@@ -345,5 +346,25 @@ def randr_reply_work : Prop :=
       (Work.readW lim seq kind r).2 ≤ cap) ∧
     ∀ input, (Work.exactW (Work.readW lim seq kind) input).1 = decode lim seq kind input ∧
       (Work.exactW (Work.readW lim seq kind) input).2 ≤ cap + 4
+
+/-- PRIMARY SPEC
+B-1, B-3, C-1. The reachable half of `randr_monitor_reachable` for a connection that starts with a
+clipboard scope, the default of a restricted application. Every live session has a realized discovery
+history, and its outstanding monitor entries are exactly its tickets. This holds after any turns, at both
+ends of each recorded iteration, and at every point of an interrupted turn. A halted driver cannot
+restart. The witness of `randr_monitor_reachable` is about the session alone, so it serves here too. -/
+def scoped_randr_monitor_reachable : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Multi.ScopedSlot.Launch σ μ ε ρ)
+    (cfg : Backend.Config μ lim) name data now first out (shared paced latched : Bool),
+    Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (first,out) →
+    let start := ((first.share shared).pace paced).latch latched
+    start.session = none ∧
+    (∀ seen t, Multi.Turns start seen t →
+      Link.Monitored t ∧ (∀ i b, Multi.Before t i b → Link.Monitored b.1) ∧
+      (t.halted = true → ∀ later u, Multi.Turns t later u → u.halted = true)) ∧
+    ∀ seen edges t, Multi.Installation.Execution start seen edges t →
+      ∀ edge ∈ edges, Multi.iteration edge.1 = .ok edge.2 ∧
+        Link.Monitored edge.1.1 ∧ Link.Monitored edge.2.value.1
 
 end LeanGtk.Spec

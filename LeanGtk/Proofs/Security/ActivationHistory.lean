@@ -1049,6 +1049,14 @@ theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
 
 end ScopedHistory
 
+/-- C-0, C-1. The history follows the connection to this point, and the step itself is the one that
+checks the grant and calls the wire. -/
+theorem scoped_handoff_has_mint : Spec.scoped_handoff_has_mint := by
+  intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s i b r ok run at_ call
+    fresh began owner receipt token op observed ask
+  obtain ⟨⟨log,tied⟩,entries,kept,events⟩ := X11.Multi.ScopedTrail.reached ok run at_
+  exact ⟨log,entries,tied,events,X11.Multi.ScopedTrail.sent tied kept call fresh began observed ask⟩
+
 section PortalWriteHistory
 
 open DBus Driver Driver.XHost Driver.XHost.Source Driver.Posix Portal.Dispatch

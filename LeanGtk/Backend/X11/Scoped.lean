@@ -296,6 +296,125 @@ theorem turns {reports : List (Windows.Output μ ε)} (tied : Tied k s log) (h :
     rw [List.flatMap_append,events,budgetEvents_append]
     exact congrArg (_ ++ ·) again
 
+/-- So does every point of a turn, also of one that later fails. -/
+theorem before {i : Input μ ρ} {b : Batch σ μ ε ρ lim} (tied : Tied k s log) (h : Kept k s entries)
+    (run : Before s i b) :
+    (∃ log, Tied k b.1 log) ∧
+      ∃ more, Kept k b.1 (entries ++ more) ∧ told b.2.2.1 = budgetEvents more := by
+  induction run with
+  | start got =>
+    exact ⟨⟨log,ScopedSlot.admitted tied got⟩,[],by rw [List.append_nil]; exact admitted h got,rfl⟩
+  | more _ call ih =>
+    obtain ⟨⟨_,tied⟩,more,kept,events⟩ := ih
+    obtain ⟨next,kept,again⟩ := iterated tied kept call
+    obtain ⟨log,tied,_⟩ := ScopedSlot.grows tied call
+    exact ⟨⟨log,tied⟩,more ++ next,by rw [← List.append_assoc]; exact kept,
+      again.trans (by rw [events,budgetEvents_append])⟩
+
+/-- The history of the application at a point of a scoped connection: after any turns, and then any
+iterations of the next turn. Its budgets reported exactly the events that the host got. -/
+theorem reached {cfg : Backend.Config μ lim} {name data : ByteArray} {now : Instant}
+    {first : State σ μ ε ρ lim} {out : Output μ ε} {shared paced latched : Bool}
+    {reports : List (Windows.Output μ ε)} {i : Input μ ρ} {b : Batch σ μ ε ρ lim}
+    (ok : startScoped k.profile k.config k.program cfg name data k.mode now = .ok (first,out))
+    (run : Turns (((first.share shared).pace paced).latch latched) reports s) (at_ : Before s i b) :
+    (∃ log, Tied k b.1 log) ∧ ∃ entries, Kept k b.1 entries ∧
+      budgetEvents entries = reports.flatMap (·.events) ++ told b.2.2.1 := by
+  obtain ⟨start,_,_,_,empty⟩ := ScopedSlot.started ok shared paced latched
+  have fresh : Kept k (((first.share shared).pace paced).latch latched) [] :=
+    ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩
+  obtain ⟨entries,kept,events⟩ := turns start fresh run
+  obtain ⟨_,tied,_⟩ := ScopedSlot.turns start run
+  obtain ⟨tied,more,kept,again⟩ := before tied kept at_
+  exact ⟨tied,_,kept,by rw [List.nil_append,budgetEvents_append,events,again]⟩
+
+/-- The step that gives a privileged command to the wire. The history of the application, from its
+real start, has the budget that took this command from the queue after its checks, and the budget
+that issued its token for a genuine event of the same window. The ledger of that window still accepts
+the token at this step, and the wire got the text that the program gave. The grant of the step names
+the same window, token and text, and it is the new entry of the log. -/
+def Sent (k : Launch σ μ ε ρ) (s t : State σ μ ε ρ lim) (log : Log)
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) (o : WindowRoster.Owner)
+    (r : Commands.Receipt μ ε) (token : UserActivation) (op : Privileged) : Prop :=
+  ∃ settings wire m next text ledger payload issued c, ∃ held : Windows.Machine σ μ ε ρ lim,
+    s.session = some wire ∧ s.runtime = some m ∧ t.session = some next ∧ t.runtime = some held ∧
+    t.selectionTag = s.selectionTag ∧
+    Windows.Restricted.Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
+    Windows.Restricted.Scoped.Trail k.profile k.program settings k.config k.mode held entries ∧
+    op = .clipboardWrite text ∧ r.command = .clipboardWrite token text ∧
+    Windows.Restricted.Scoped.Issued k.profile k.program settings k.mode entries o r token text ∧
+    m.state.roster.live o = true ∧ Windows.History.ledger? m o = some ledger ∧
+    (ledger.tick lim (s.now-s.epoch)).accepts lim token = true ∧
+    Windows.Restricted.Scoped.Minted entries o token issued ∧ issued ≤ ledger.now ∧
+    max ledger.now (s.now-s.epoch) ≤ issued + lim.activationWindow ∧
+    payload.text = text ∧ payload.bytes = Utf8.encode text ∧
+    wire.submitSelection o s.selectionTag .clipboard (.claim payload) = .ok next ∧
+    c.target.window = o ∧ c.operation = .write token payload.bytes ∧
+    Tied k t (log ++ [(s.selectionTag,c)])
+
+private theorem matched {c : Clipboard.Permissions.Candidate} {r : Commands.Receipt μ ε}
+    {token : UserActivation} {text : String}
+    (fits : Windows.Restricted.Scoped.matchesSlot c r = true)
+    (ask : r.request = .privileged token (.clipboardWrite text)) :
+    c.operation = .write token (Utf8.encode text) := by
+  cases op : c.operation with
+  | write act sent =>
+    obtain ⟨_,rfl,eq⟩ := Windows.Restricted.Scoped.matches_write op fits
+    cases ask
+    rw [eq]
+  | field | application =>
+    simp only [Windows.Restricted.Scoped.matchesSlot,op] at fits
+    split at fits <;> simp_all
+
+/-- Every privileged command that a scoped connection gives to the wire has all of this behind it. -/
+theorem sent {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)} {o : WindowRoster.Owner}
+    {receipt : Commands.Receipt μ ε} {token : UserActivation} {op : Privileged}
+    (tied : Tied k b.1 log) (h : Kept k b.1 entries) (ok : iteration b = .ok r)
+    (fresh : b.1.awaiting = false) (began : r.value.1.awaiting = true)
+    (observed : b.1.runtime.bind (·.clipboard) = some (o,receipt))
+    (ask : receipt.request = .privileged token op) :
+    Sent k b.1 r.value.1 log entries o receipt token op := by
+  obtain ⟨log',after,⟨_,_,still⟩ | moved⟩ := ScopedSlot.iterated tied ok
+  · rw [still began] at fresh; contradiction
+  have kind : b.1.granting := by
+    by_cases kind : b.1.granting
+    · exact kind
+    · rw [(ScopedSlot.iterated_other tied kind ok).2 began] at fresh; contradiction
+  obtain ⟨_,call,_⟩ := iteration_grant kind ok
+  obtain ⟨wire,m,o',r',next,w,session,runtime,slot,same,kept,submit,session',runtime',tag⟩ :=
+    ScopedSlot.submitted (State.grant_ok call) fresh began
+  rw [runtime,Option.bind_some,slot] at observed
+  cases observed
+  cases moved with
+  | stalled _ _ _ _ _ _ _ no | refused _ _ _ no | answered _ _ _ _ _ _ _ _ _ _ _ _ no =>
+    rw [no.1] at began; contradiction
+  | @handed _ rt r c _ _ _ session₂ runtime₂ slot₂ fits =>
+    cases Option.some.inj (runtime.symm.trans runtime₂)
+    have eq := Option.some.inj (slot.symm.trans slot₂)
+    simp only [Prod.mk.injEq] at eq
+    obtain ⟨rfl,rfl⟩ := eq
+    obtain ⟨settings,run⟩ := h.ran m runtime
+    have run' := run.host same kept
+    obtain ⟨_,ledger,command,checked,wired⟩ := SlotTransfer.submit_iff.mp submit
+    have write : ∃ payload, command = .claim payload := by
+      rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
+      · exact ⟨payload,rfl⟩
+      · rcases checked.read with ⟨⟨_,eq⟩,_⟩ | ⟨⟨_,eq⟩,_⟩ <;> rw [ask] at eq <;> contradiction
+    obtain ⟨payload,rfl⟩ := write
+    obtain ⟨act,text,_,req,_,accepted,_,_,_,exactText,bytes⟩ := checked.write
+    cases ask.symm.trans req
+    have issued := run.issued slot ask
+    have stored : Windows.History.ledger? m c.target.window = some ledger :=
+      (same.ledgers _).symm.trans checked.stored
+    obtain ⟨time,mint,early,bound,_⟩ := run.minted stored accepted
+    have live := checked.live
+    rw [same.roster] at live
+    have operation : c.operation = .write token payload.bytes := by
+      rw [bytes]; exact matched fits ask
+    exact ⟨settings,wire,m,w,text,ledger,payload,time,c,next,session,runtime,session',runtime',tag,
+      run,run',rfl,issued.2.1,issued,live,stored,accepted,mint,early,bound,exactText,bytes,wired,rfl,
+      operation,after⟩
+
 end LeanGtk.X11.Multi.ScopedTrail
 
 namespace LeanGtk.Driver.XHost.Batch
