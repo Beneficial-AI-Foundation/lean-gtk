@@ -167,14 +167,17 @@ private def target (c : Client.State lim) (lookup : Lookup) (id : UInt32) :
   guard (id == h.id && (c.presentable h).isSome)
   return h
 
-private def fixed (x : Int32) : Len := ⟨x.toInt / 4⟩
+/-- A coordinate of the protocol in 1/256 becomes one in 1/64, rounded down. -/
+def fixed (x : Int32) : Len := ⟨x.toInt / 4⟩
 
-private def mods (s : State) : Modifiers :=
+/-- The modifiers that the last `wl_keyboard.modifiers` event left active, with the usual bits of evdev. -/
+def mods (s : State) : Modifiers :=
   let m := s.modifiers.depressed ||| s.modifiers.latched ||| s.modifiers.locked
   {shift := m &&& 1 != 0,capsLock := m &&& 2 != 0,control := m &&& 4 != 0,
    alt := m &&& 8 != 0,numLock := m &&& 16 != 0,«meta» := m &&& 64 != 0}
 
-private def button : UInt32 → Option UInt8
+/-- The number of a mouse button for its code in Linux: left, right, middle, back and forward. -/
+def button : UInt32 → Option UInt8
   | 0x110 => some 1
   | 0x111 => some 3
   | 0x112 => some 2
@@ -239,6 +242,22 @@ def State.keymapSize (s : State) (r : Registry.State lim) (f : Frame) : Result N
   let some h := s.keyboard | throw (bad "missing keyboard")
   if (r.resolve h).isNone then throw (bad "stale keyboard")
   return (← keymapHeader lim r.endian h.id f).2
+
+/-- The words of an array of keys, from here on, as many as `n`. -/
+def words (e : Endian) : Nat → Bytes.Reader → List UInt32
+  | 0,_ => []
+  | n+1,r => match e.read32 r with
+    | .ok (x,next) => x :: words e n next
+    | .error _ => []
+
+/-- The keys that a `wl_keyboard.enter` event says are down. -/
+def announced (e : Endian) (bytes : ByteArray) : List UInt32 :=
+  words e (bytes.size / 4) (.ofBytes bytes "Wayland key array")
+
+/-- The array of keys of a `wl_keyboard.enter` event is a list of whole words, within the limit, and names
+no key twice. -/
+def Snapshot (lim : Limits) (e : Endian) (bytes : ByteArray) : Prop :=
+  bytes.size % 4 = 0 ∧ bytes.size / 4 ≤ lim.eventQueue ∧ (announced e bytes).Nodup
 
 private def keys (lim : Limits) (e : Endian) (bytes : ByteArray) :
     Result (Std.TreeMap UInt32 Unit) := do
@@ -412,6 +431,183 @@ def Followed (s : State) (r : Registry.State lim) (f : Frame) (o : Output lim) :
       Arguments.unpack lim r.endian ⟨h.id,0,[.uint,.object false,.fixed,.fixed]⟩ f =
         .ok [.uint serial,.object id,.fixed x,.fixed y]
 
+/-! ## What an event may mean (Plan.md §4.10 B-1, B-6)
+
+The table of events of `docs/readers-wayland.md`. Everything speaks of the state in which the frame
+begins (`State.begun`): a window that is not shown any more has lost the pointer and the focus. -/
+
+/-- The objects of a seat that send events. -/
+inductive Sender where
+  | keyboard | pointer | seat
+  deriving DecidableEq, Repr
+
+/-- The object of this seat that sent the frame, if one did. -/
+def State.sender (s : State) (f : Frame) : Option Sender :=
+  if s.keyboard.any (·.id == f.objectId) then some .keyboard
+  else if s.pointer.any (·.id == f.objectId) then some .pointer
+  else if f.objectId == s.seat.id then some .seat
+  else none
+
+/-- The table of objects has this object of the seat, in this generation and not destroyed. -/
+def Sender.Live (who : Sender) (s : State) (r : Registry.State lim) : Prop :=
+  match who with
+  | .keyboard => ∃ h, s.keyboard = some h ∧ (r.resolve h).isSome
+  | .pointer => ∃ h, s.pointer = some h ∧ (r.resolve h).isSome
+  | .seat => (r.resolve s.seat).isSome
+
+/-- The arguments of the events of version 5 of `wl_seat`. Any other number has none here. -/
+def Sender.types : Sender → UInt16 → Option (List ArgType)
+  | .seat,0 => some [.uint]
+  | .seat,1 => some [.string false]
+  | .pointer,0 => some [.uint,.object false,.fixed,.fixed]
+  | .pointer,1 => some [.uint,.object false]
+  | .pointer,2 => some [.uint,.fixed,.fixed]
+  | .pointer,3 => some [.uint,.uint,.uint,.uint]
+  | .pointer,4 => some [.uint,.uint,.fixed]
+  | .pointer,5 => some []
+  | .pointer,6 => some [.uint]
+  | .pointer,7 => some [.uint,.uint]
+  | .pointer,8 => some [.uint,.int]
+  | .keyboard,0 => some [.uint,.fd,.uint]
+  | .keyboard,1 => some [.uint,.object false,.array]
+  | .keyboard,2 => some [.uint,.object false]
+  | .keyboard,3 => some [.uint,.uint,.uint,.uint]
+  | .keyboard,4 => some [.uint,.uint,.uint,.uint,.uint]
+  | .keyboard,5 => some [.int,.int]
+  | _,_ => none
+
+/-- The state in which a frame begins: without the pointer over a window that is not shown, and without
+its focus. -/
+def State.begun (s : State) (c : Client.State lim) : State :=
+  let t := if s.hover.any (fun h => (c.presentable h).isNone) then s.depart else s
+  if t.focus.any (fun h => (c.presentable h).isNone) then t.blur else t
+
+/-- The compositor said that this key is down. -/
+def State.pressed (s : State) (code : UInt32) : Bool := s.held.contains code
+
+/-- How many keys are down. -/
+def State.keysDown (s : State) : Nat := s.held.size
+
+/-- `t.Means lookup who opcode args h raw`: in the state `t` this event of this object, with these
+arguments, says `raw` to the window `h`. -/
+inductive State.Means (t : State) (lookup : Lookup) :
+    Sender → UInt16 → List Arg → Handle "wl_surface" → RawEvent → Prop where
+  /-- The pointer enters. No other window has it. -/
+  | entered {serial id : UInt32} {x y : Int32} {h : Handle "wl_surface"} (free : t.hover = none)
+      (found : lookup id = some h) (same : h.id = id) :
+      State.Means t lookup .pointer 0 [.uint serial,.object id,.fixed x,.fixed y] h
+        (.pointer ⟨.enter,⟨fixed x,fixed y⟩,mods t,none⟩)
+  /-- The pointer leaves the window that has it, and no button is down. -/
+  | left {serial id : UInt32} {h : Handle "wl_surface"} (over : t.hover = some h) (same : h.id = id)
+      (none_ : t.stream.held = []) : State.Means t lookup .pointer 1 [.uint serial,.object id] h
+        (.pointer ⟨.leave,t.stream.last,{},none⟩)
+  | moved {time : UInt32} {x y : Int32} {h : Handle "wl_surface"} (over : t.hover = some h) :
+      State.Means t lookup .pointer 2 [.uint time,.fixed x,.fixed y] h
+        (.pointer ⟨.move,⟨fixed x,fixed y⟩,mods t,some time⟩)
+  /-- A button that is known goes down or up, where the pointer is. -/
+  | clicked {serial time code value : UInt32} {b : UInt8} {h : Handle "wl_surface"}
+      (over : t.hover = some h) (known : button code = some b) (small : value ≤ 1) :
+      State.Means t lookup .pointer 3 [.uint serial,.uint time,.uint code,.uint value] h
+        (.pointer ⟨if value == 1 then .down b else .up b,t.stream.last,mods t,some time⟩)
+  | scrolled {time axis : UInt32} {d : Int32} {h : Handle "wl_surface"} (over : t.hover = some h)
+      (small : axis ≤ 1) : State.Means t lookup .pointer 4 [.uint time,.uint axis,.fixed d] h
+        (.scroll ⟨t.stream.last,if axis == 0 then ⟨0,fixed d⟩ else ⟨fixed d,0⟩,mods t,true⟩)
+  /-- The loss of the focus closed the crossing of the pointer, but the pointer is still there. So the next
+  motion, button or scroll of it says first that it enters, where it was last. -/
+  | returned {op : UInt16} {args : List Arg} {h : Handle "wl_surface"} {raw : RawEvent}
+      (closed : t.stream.inside = false) (later : op ≠ 0 ∧ op ≠ 1)
+      (real : State.Means t lookup .pointer op args h raw) :
+      State.Means t lookup .pointer op args h (.pointer ⟨.enter,t.stream.last,mods t,none⟩)
+  /-- The keyboard comes. No other window has it. -/
+  | focused {serial id : UInt32} {keys : ByteArray} {h : Handle "wl_surface"} (free : t.focus = none)
+      (found : lookup id = some h) (same : h.id = id) :
+      State.Means t lookup .keyboard 1 [.uint serial,.object id,.array keys] h (.window (.focus true))
+  /-- The keyboard leaves the window that has it. -/
+  | blurred {serial id : UInt32} {h : Handle "wl_surface"} (has : t.focus = some h) (same : h.id = id) :
+      State.Means t lookup .keyboard 2 [.uint serial,.object id] h (.window (.focus false))
+  /-- A key of the window with the focus goes down or up, and it was not so before. It says what the keymap
+  has for it with the present modifiers. -/
+  | struck {serial time code value : UInt32} {h : Handle "wl_surface"} {map : XkbKeymap} {raw : RawEvent}
+      (has : t.focus = some h) (mapped : t.keymap = some map) (small : value ≤ 1)
+      (new : t.pressed code ≠ (value == 1)) (says : raw ∈ map.events t.modifiers code (value == 1)) :
+      State.Means t lookup .keyboard 3 [.uint serial,.uint time,.uint code,.uint value] h raw
+  /-- The seat has no keyboard any more, so the window loses it. -/
+  | unplugged {mask : UInt32} {h : Handle "wl_surface"} (has : t.focus = some h) (gone : mask &&& 2 = 0) :
+      State.Means t lookup .seat 0 [.uint mask] h (.window (.focus false))
+
+/-- `e` ends something that the stream of the pointer over `h` has open: a button or the crossing. Only
+the loss of the pointer, of the focus or of a device does that. -/
+def State.Repair (lim : Limits) (t : State) (who : Sender) (op : UInt16) (h : Handle "wl_surface")
+    (e : Event) : Prop :=
+  ((who = .pointer ∧ op = 1) ∨ (who = .keyboard ∧ op = 2) ∨ (who = .seat ∧ op = 0)) ∧
+    t.hover = some h ∧ e ∈ Validator.repairs lim t.stream
+
+/-- An event for this window that this frame accounts for. -/
+def State.Accounts (lim : Limits) (t : State) (lookup : Lookup) (who : Sender) (op : UInt16)
+    (args : List Arg) (h : Handle "wl_surface") (e : Event) : Prop :=
+  if e.synthetic then t.Repair lim who op h e
+  else ∃ raw, t.Means lookup who op args h raw ∧ e.raw = raw.clamp lim
+
+private theorem beginStep_begun {s : State} {c : Client.State lim} {o : Output lim}
+    (ok : beginStep s c = .ok o) : (c.registry.resolve s.seat).isSome ∧ o.state = s.begun c ∧
+      o.registry = c.registry ∧ o.requests = #[] ∧ o.deliveries = #[] := by
+  simp only [beginStep,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i live
+  have live : (c.registry.resolve s.seat).isSome := by
+    cases h : c.registry.resolve s.seat <;> simp_all
+  refine ⟨live,?_⟩
+  unfold State.begun
+  repeat' split at ok
+  all_goals cases ok; simp_all
+
+/-- In the state in which a frame begins, the windows with the pointer and the focus are shown. -/
+theorem State.begun_shown (s : State) (c : Client.State lim) :
+    (∀ h, (s.begun c).hover = some h → (c.presentable h).isSome) ∧
+    (∀ h, (s.begun c).focus = some h → (c.presentable h).isSome) := by
+  have shown {o : Option (Handle "wl_surface")} (n : ¬ o.any (fun h => (c.presentable h).isNone) = true) :
+      ∀ h, o = some h → (c.presentable h).isSome := by
+    rintro h rfl
+    cases e : c.presentable h <;> simp_all
+  unfold State.begun
+  dsimp only
+  split <;> split <;> constructor
+  all_goals first
+    | exact shown ‹_›
+    | (intro h e; simp [State.depart,State.blur] at e; done)
+    | (intro h e; exact shown ‹_› h (by simpa [State.depart,State.blur] using e))
+
+private theorem send_eq (o : Output lim) (h : Handle "wl_surface") (raw : List RawEvent) (rep : Bool) :
+    (o.send h raw rep).deliveries = o.deliveries ∨ ∃ d : Delivery lim,
+      (o.send h raw rep).deliveries = o.deliveries.push d ∧ d.surface = h ∧ d.events ≠ [] ∧
+      d.events = (Validator.run lim (if o.state.hover = some h then o.state.stream else {}) raw).events.filter
+        (fun e => !rep || e.synthetic) := by
+  by_cases over : o.state.hover = some h
+  all_goals
+    simp only [Output.send,Id.run,pure,beq_iff_eq,over,ite_true,ite_false]
+    split
+    · exact .inl rfl
+    · rename_i some_
+      exact .inr ⟨_,rfl,rfl,by simpa using some_,rfl⟩
+
+private def Fair (c : Client.State lim) (P : Handle "wl_surface" → Event → Prop) (o : Output lim) : Prop :=
+  ∀ d ∈ o.deliveries, d.events ≠ [] ∧ (c.presentable d.surface).isSome ∧ ∀ e ∈ d.events, P d.surface e
+
+private theorem Fair.send {c : Client.State lim} {P : Handle "wl_surface" → Event → Prop} {o : Output lim}
+    (fair : Fair c P o) {h : Handle "wl_surface"} (shown : (c.presentable h).isSome) (raw : List RawEvent)
+    (rep : Bool) (each : ∀ e ∈ (Validator.run lim (if o.state.hover = some h then o.state.stream else {})
+      raw).events, (!rep || e.synthetic) = true → P h e) : Fair c P (o.send h raw rep) := by
+  rcases send_eq o h raw rep with e | ⟨d,e,at_,some_,has⟩
+  · unfold Fair; rw [e]; exact fair
+  · intro x m
+    rw [e] at m
+    rcases Array.mem_push.mp m with m | rfl
+    · exact fair x m
+    · refine ⟨some_,at_ ▸ shown,fun v m => ?_⟩
+      rw [has,List.mem_filter] at m
+      rw [at_]
+      exact each v m.1 m.2
+
 private theorem send_same (o : Output lim) (h : Handle "wl_surface") (raw : List RawEvent)
     (repairs : Bool) : (o.send h raw repairs).state.hover = o.state.hover ∧
       (o.send h raw repairs).crossing = o.crossing ∧
@@ -426,6 +622,306 @@ private theorem strike_eq {o t : Output lim} {h : Handle "wl_surface"} {raw : Li
   split at ok
   · contradiction
   · cases ok; rfl
+
+-- What the loss of the focus says to the window: the repairs of its pointer, and then the loss.
+private theorem blur_fair {t : State} {c : Client.State lim} {lookup : Lookup} {who : Sender} {op : UInt16}
+    {args : List Arg} {o : Output lim} (fair : Fair c (t.Accounts lim lookup who op args) o)
+    (shown : ∀ h, o.state.focus = some h → (c.presentable h).isSome)
+    (stream : ∀ h, o.state.hover = some h → t.hover = some h ∧ o.state.stream = t.stream)
+    (kind : (who = .keyboard ∧ op = 2) ∨ (who = .seat ∧ op = 0))
+    (means : ∀ h, o.state.focus = some h → t.Means lookup who op args h (.window (.focus false))) :
+    Fair c (t.Accounts lim lookup who op args) o.blur := by
+  simp only [Output.blur,Id.run,pure]
+  split
+  · rename_i h focus
+    refine Fair.send fair (shown h focus) _ _ fun e m _ => ?_
+    rw [Validator.run_one,Validator.step_reset _ _ _ rfl] at m
+    rcases List.mem_append.mp m with m | m
+    · have mark := Validator.repairs_synthetic lim _ e m
+      unfold State.Accounts
+      rw [ite_eq_left mark]
+      split at m
+      · rename_i over
+        obtain ⟨a,b⟩ := stream h over
+        exact ⟨.inr kind,a,b ▸ m⟩
+      · cases m
+    · cases List.mem_singleton.mp m
+      exact ⟨_,means h focus,rfl⟩
+  · exact fair
+
+private theorem depart_fair {t : State} {c : Client.State lim} {lookup : Lookup} {who : Sender} {op : UInt16}
+    {args : List Arg} {o : Output lim} {lost : Bool} (fair : Fair c (t.Accounts lim lookup who op args) o)
+    (shown : ∀ h, t.hover = some h → (c.presentable h).isSome)
+    (hover : o.state.hover = t.hover) (stream : o.state.stream = t.stream)
+    (kind : (who = .pointer ∧ op = 1) ∨ (who = .seat ∧ op = 0 ∧ lost = true))
+    (means : ∀ h, t.hover = some h → lost = false → t.stream.held = [] →
+      t.Means lookup who op args h (.pointer ⟨.leave,t.stream.last,{},none⟩)) :
+    Fair c (t.Accounts lim lookup who op args) (o.depart lost) := by
+  simp only [Output.depart,Id.run,pure]
+  split
+  · rename_i h over
+    rw [hover] at over
+    split
+    · refine Fair.send fair (shown h over) _ _ fun e m mark => ?_
+      rw [Validator.run_one,Validator.step_reset _ _ _ rfl] at m
+      have mark : e.synthetic = true := by simpa using mark
+      rcases List.mem_append.mp m with m | m
+      · unfold State.Accounts
+        rw [ite_eq_left mark]
+        rw [ite_eq_left (hover.trans over),stream] at m
+        exact ⟨by rcases kind with k | k; exact .inl k; exact .inr (.inr ⟨k.1,k.2.1⟩),over,m⟩
+      · cases List.mem_singleton.mp m
+        cases mark
+    · rename_i calm
+      simp only [Bool.or_eq_true,not_or,Bool.not_eq_true,Bool.not_eq_true',stream] at calm
+      refine Fair.send fair (shown h over) _ _ fun e m _ => ?_
+      obtain ⟨x,has,rfl⟩ := Validator.run_plain lim (by simp [RawEvent.resets]) (by simp) _ e m
+      cases List.mem_singleton.mp has
+      rw [stream]
+      exact ⟨_,means h over calm.1 (by simpa using calm.2),rfl⟩
+  · exact fair
+
+-- The arguments of a frame, as the table of events has them.
+private def Read (lim : Limits) (r : Registry.State lim) (who : Sender) (f : Frame) (args : List Arg) : Prop :=
+  match who.types f.opcode with
+  | some ts => Arguments.unpack lim r.endian ⟨f.objectId,f.opcode,ts⟩ f = .ok args
+  | none => args = []
+
+private theorem events_calm (map : XkbKeymap) (now : XkbKeymap.State) (code : UInt32) (down again : Bool) :
+    (∀ e ∈ map.events now code down again, e.resets = false) ∧
+    (∀ e ∈ map.events now code down again, ∀ p, e ≠ .magnify p) := by
+  unfold XkbKeymap.events
+  split
+  · simp
+  · constructor
+    · intro e m
+      rcases List.mem_cons.mp m with rfl | m
+      · rfl
+      · obtain ⟨_,_,rfl⟩ := List.mem_map.mp m; rfl
+    · intro e m p
+      rcases List.mem_cons.mp m with rfl | m
+      · nofun
+      · obtain ⟨_,_,rfl⟩ := List.mem_map.mp m; nofun
+
+private theorem keyboardEvent_fair {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {b : Option ByteArray} {now : Nat} (fresh : o.deliveries = #[])
+    (focus : ∀ h, o.state.focus = some h → (c.presentable h).isSome)
+    (ok : keyboardEvent o c lookup f b now = .ok x) : ∃ args, Read lim o.registry .keyboard f args ∧
+      Fair c (o.state.Accounts lim lookup .keyboard f.opcode args) x := by
+  have none_ {P} : Fair c P o := by unfold Fair; rw [fresh]; simp
+  have keep {P} {y : Output lim} (e : y.deliveries = o.deliveries) : Fair c P y := by
+    unfold Fair; rw [e,fresh]; simp
+  simp only [keyboardEvent,bind,Except.bind,pure,Except.pure] at ok
+  unfold Read
+  split at ok
+  · rename_i code
+    simp only [keymapHeader,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i header
+    split at header <;> try contradiction
+    split at header <;> try contradiction
+    rename_i format size read
+    rw [code] at ⊢
+    refine ⟨_,read,?_⟩
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact keep rfl)
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i serial id keys_ read
+    rw [code] at read ⊢
+    refine ⟨_,read,?_⟩
+    split at ok <;> try contradiction
+    split at ok
+    · rename_i h found
+      split at ok <;> cases ok
+      rename_i free
+      have free : o.state.focus = none := by simpa using free
+      simp only [target,bind,Option.bind_eq_some_iff,guard,pure] at found
+      obtain ⟨w,at_,_,same,e⟩ := found
+      cases e
+      split at same <;> cases same
+      rename_i both
+      simp only [Bool.and_eq_true,beq_iff_eq] at both
+      refine Fair.send ?_ both.2 _ _ fun e m _ => ?_
+      · exact keep rfl
+      obtain ⟨y,has,rfl⟩ := Validator.run_plain lim (by simp [RawEvent.resets]) (by simp) _ e m
+      cases List.mem_singleton.mp has
+      exact ⟨_,.focused free at_ both.1.symm,rfl⟩
+    · cases ok; exact keep rfl
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i serial id read
+    rw [code] at read ⊢
+    refine ⟨_,read,?_⟩
+    split at ok <;> cases ok
+    · rename_i mine
+      refine blur_fair none_ focus (fun h e => ⟨e,rfl⟩) (.inl ⟨rfl,rfl⟩) fun h e => ?_
+      rw [e] at mine
+      exact .blurred e (by simpa using mine)
+    · exact none_
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i serial time key value read
+    rw [code] at read ⊢
+    refine ⟨_,read,?_⟩
+    split at ok
+    · rename_i h has
+      split at ok
+      · cases ok; exact none_
+      rename_i new
+      simp only [Bool.or_eq_true,decide_eq_true_eq,not_or,beq_iff_eq] at new
+      have struck {map : XkbKeymap} {y : Output lim} (mapped : o.state.keymap = some map)
+          (ok : y.strike h (map.events o.state.modifiers key (value == 1)) = .ok x)
+          (e : y.deliveries = o.deliveries) :
+          Fair c (o.state.Accounts lim lookup .keyboard 3 [.uint serial,.uint time,.uint key,.uint value]) x := by
+        rw [strike_eq ok]
+        have calm := events_calm map o.state.modifiers key (value == 1) false
+        refine Fair.send (keep e) (focus h has) _ _ fun e m _ => ?_
+        obtain ⟨z,says,rfl⟩ := Validator.run_plain lim calm.1 calm.2 _ e m
+        exact ⟨z,.struck has mapped (UInt32.not_lt.mp new.1) new.2 says,rfl⟩
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | exact struck ‹_› ok rfl
+        | (cases ok; exact keep rfl)
+    · cases ok; exact none_
+  all_goals
+    rename_i code
+    first
+      | (split at ok <;> try contradiction
+         split at ok <;> try contradiction
+         rename_i read
+         rw [code] at read ⊢
+         refine ⟨_,read,?_⟩
+         repeat' split at ok
+         all_goals first | contradiction | (cases ok; exact keep rfl))
+      | (cases ok
+         refine ⟨[],?_,none_⟩
+         split
+         · rename_i e
+           unfold Sender.types at e
+           split at e <;> simp_all
+         · rfl)
+
+private theorem pointerEvent_fair {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    (fresh : o.deliveries = #[]) (hover : ∀ h, o.state.hover = some h → (c.presentable h).isSome)
+    (ok : pointerEvent o c lookup f = .ok x) : ∃ args, Read lim o.registry .pointer f args ∧
+      Fair c (o.state.Accounts lim lookup .pointer f.opcode args) x := by
+  have none_ {P} : Fair c P o := by unfold Fair; rw [fresh]; simp
+  have point {op : UInt16} {args : List Arg} {e : RawEvent} (later : op ≠ 0 ∧ op ≠ 1)
+      (calm : e.resets = false) (still : ∀ p, e ≠ .magnify p)
+      (means : ∀ h, o.state.hover = some h → o.state.Means lookup .pointer op args h e) :
+      Fair c (o.state.Accounts lim lookup .pointer op args) (match o.state.hover with
+        | none => o
+        | some h => o.send h (if o.state.stream.inside then [e] else
+            [.pointer ⟨.enter,o.state.stream.last,mods o.state,none⟩,e])) := by
+    split
+    · exact none_
+    · rename_i h over
+      refine Fair.send none_ (hover h over) _ _ fun v m _ => ?_
+      rw [ite_eq_left over] at m
+      split at m
+      · obtain ⟨y,has,rfl⟩ := Validator.run_plain lim (by simpa using calm) (by simpa using still) _ v m
+        cases List.mem_singleton.mp has
+        exact ⟨_,means h over,rfl⟩
+      · rename_i closed
+        obtain ⟨y,has,rfl⟩ := Validator.run_plain lim (by simpa [RawEvent.resets] using calm)
+          (by simpa using still) _ v m
+        simp only [List.mem_cons,List.not_mem_nil,or_false] at has
+        rcases has with rfl | rfl
+        · exact ⟨_,.returned (by simpa using closed) later (means h over),rfl⟩
+        · exact ⟨_,means h over,rfl⟩
+  simp only [pointerEvent,bind,Except.bind,pure,Except.pure] at ok
+  unfold Read
+  split at ok
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i serial id x y read
+    rw [code] at read ⊢
+    refine ⟨_,read,?_⟩
+    split at ok
+    · rename_i h found
+      split at ok <;> cases ok
+      rename_i free
+      have free : o.state.hover = none := by simpa using free
+      simp only [target,bind,Option.bind_eq_some_iff,guard,pure] at found
+      obtain ⟨w,at_,_,same,e⟩ := found
+      cases e
+      split at same <;> cases same
+      rename_i both
+      simp only [Bool.and_eq_true,beq_iff_eq] at both
+      refine Fair.send ?_ both.2 _ _ fun e m _ => ?_
+      · unfold Fair; simp [fresh]
+      obtain ⟨y,has,rfl⟩ := Validator.run_plain lim (by simp [RawEvent.resets]) (by simp) _ e m
+      cases List.mem_singleton.mp has
+      exact ⟨_,.entered free at_ both.1.symm,rfl⟩
+    · cases ok; exact none_
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i serial id read
+    rw [code] at read ⊢
+    refine ⟨_,read,?_⟩
+    split at ok <;> cases ok
+    · rename_i mine
+      refine depart_fair none_ hover rfl rfl (.inl ⟨rfl,rfl⟩) fun h e _ calm => ?_
+      rw [e] at mine
+      exact .left e (by simpa using mine) calm
+    · exact none_
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i time x y read
+    rw [code] at read ⊢
+    refine ⟨_,read,?_⟩
+    cases ok
+    exact point (by decide) rfl nofun fun h e => .moved e
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i serial time key value read
+    rw [code] at read ⊢
+    refine ⟨_,read,?_⟩
+    split at ok
+    · rename_i b known
+      split at ok <;> cases ok
+      · exact none_
+      · rename_i small
+        exact point (by decide) rfl nofun fun h e => .clicked e known (UInt32.not_lt.mp small)
+    · cases ok; exact none_
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i time axis d read
+    rw [code] at read ⊢
+    refine ⟨_,read,?_⟩
+    split at ok <;> cases ok
+    · exact none_
+    · rename_i small
+      exact point (by decide) rfl nofun fun h e => .scrolled e (UInt32.not_lt.mp small)
+  all_goals
+    rename_i code
+    first
+      | (split at ok <;> try contradiction
+         rename_i read
+         rw [code]
+         simp only [discard,Functor.discard,Functor.mapConst,Except.map,Function.comp,Function.const] at read
+         split at read <;> cases read
+         rename_i read
+         rw [code] at read
+         cases ok
+         exact ⟨_,read,none_⟩)
+      | (cases ok
+         refine ⟨[],?_,none_⟩
+         split
+         · rename_i e
+           unfold Sender.types at e
+           split at e <;> simp_all
+         · rfl)
 
 private theorem blur_same (o : Output lim) :
     o.blur.state.hover = o.state.hover ∧ o.blur.crossing = o.crossing := by
@@ -827,8 +1323,8 @@ private theorem beginStep_sound {s : State} {c : Client.State lim} {o : Output l
 
 -- A key and its text go through the validator as they are.
 private theorem events_plain (lim : Limits) (map : XkbKeymap) (now : XkbKeymap.State) (code : UInt32)
-    (s : Validator.State) : Validator.run lim s (map.events now code true true) =
-      ⟨s,(map.events now code true true).map (⟨·,false⟩)⟩ := by
+    (down again : Bool) (s : Validator.State) : Validator.run lim s (map.events now code down again) =
+      ⟨s,(map.events now code down again).map (⟨·,false⟩)⟩ := by
   have key (k : KeyEvent) : Validator.step lim s (.key k) = ⟨s,[⟨.key k,false⟩]⟩ := by
     simp [Validator.step,RawEvent.clamp,RawEvent.resets,Validator.State.Allows,Validator.State.advance]
   have text (t : TextEvent) : Validator.step lim s (.text t) = ⟨s,[⟨.text t,false⟩]⟩ := by
@@ -1376,5 +1872,1343 @@ theorem bindSeat_sound {r : Registry.State lim} {o : Output lim} (ok : bindSeat 
   repeat (split at ok <;> try contradiction)
   cases ok
   rfl
+
+/-! ## What a frame delivers -/
+
+private theorem blur_devices (o : Output lim) : o.blur.state.pointer = o.state.pointer ∧
+    o.blur.state.keyboard = o.state.keyboard := by
+  simp only [Output.blur,Id.run,pure]
+  split
+  · exact ⟨(send_rest ..).2.2,congrArg (·.2.1) (send_board ..)⟩
+  · exact ⟨rfl,rfl⟩
+
+private theorem depart_devices (o : Output lim) (lost : Bool) : (o.depart lost).state.pointer = o.state.pointer ∧
+    (o.depart lost).state.keyboard = o.state.keyboard := by
+  refine ⟨?_,congrArg (·.2.1) (depart_board o lost)⟩
+  simp only [Output.depart,Id.run,pure]
+  split
+  · split <;> exact (send_rest ..).2.2
+  · rfl
+
+private theorem capabilities_fair {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {mask : UInt32}
+    (fresh : o.deliveries = #[]) (hover : ∀ h, o.state.hover = some h → (c.presentable h).isSome)
+    (focus : ∀ h, o.state.focus = some h → (c.presentable h).isSome) (ok : capabilities o mask = .ok x) :
+    Fair c (o.state.Accounts lim lookup .seat 0 [.uint mask]) x := by
+  have none_ : Fair c (o.state.Accounts lim lookup .seat 0 [.uint mask]) o := by unfold Fair; rw [fresh]; simp
+  have away := depart_fair (lost := true) none_ hover rfl rfl (.inr ⟨rfl,rfl,rfl⟩) fun _ _ e => by cases e
+  have over : ∀ h, (o.depart true).state.hover = some h → False := by
+    intro h e
+    rcases depart_followed o true with ⟨a,b⟩ | ⟨_,b⟩
+    · rw [a,b] at e; cases e
+    · rw [b] at e; cases e
+  have still : (o.depart true).state.focus = o.state.focus := congrArg (·.2.2.1) (depart_board o true)
+  -- The second half, from any state after the first.
+  have second {y z : Output lim} (fair : Fair c (o.state.Accounts lim lookup .seat 0 [.uint mask]) y)
+      (a : y.state.focus = o.state.focus)
+      (b : ∀ h, y.state.hover = some h → o.state.hover = some h ∧ y.state.stream = o.state.stream)
+      (off : ¬ (mask &&& 2 != 0) = true) (e : z.deliveries = y.blur.deliveries) :
+      Fair c (o.state.Accounts lim lookup .seat 0 [.uint mask]) z := by
+    have k := blur_fair fair (fun h e => focus h (a ▸ e)) b (.inr ⟨rfl,rfl⟩) fun h e =>
+      .unplugged (a ▸ e) (by simpa using off)
+    unfold Fair at k ⊢
+    rw [e]; exact k
+  by_cases on : (mask &&& 1 != 0) = true <;> by_cases off : (mask &&& 2 != 0) = true
+  all_goals
+    simp only [capabilities,bind,Except.bind,pure,Except.pure,on,off,ite_true] at ok
+    repeat' split at ok
+  all_goals try contradiction
+  all_goals cases ok
+  all_goals first
+    | with_reducible exact none_
+    | with_reducible exact away
+    | exact none_
+    | exact away
+    | (refine second ?_ ?_ ?_ off (Eq.refl _)
+       · first | exact none_ | exact away
+       · first | exact rfl | exact still
+       · first | exact fun h e => ⟨e,rfl⟩ | exact fun h e => (over h e).elim)
+
+-- The seat has each device if the mask has its bit.
+private theorem capabilities_devices {o x : Output lim} {mask : UInt32} (ok : capabilities o mask = .ok x) :
+    x.state.pointer.isSome = (mask &&& 1 != 0) ∧ x.state.keyboard.isSome = (mask &&& 2 != 0) := by
+  have there {α : Type} {d : Option α} (h : ¬ d.isNone = true) : d.isSome = true := by cases d <;> simp_all
+  have gone {α : Type} {d : Option α} (h : ∀ x, d = some x → False) : d.isSome = false := by
+    cases d with
+    | none => rfl
+    | some x => exact absurd rfl (h x)
+  have d := depart_devices o true
+  have e := blur_devices o
+  have g := blur_devices (o.depart true)
+  by_cases on : (mask &&& 1 != 0) = true <;> by_cases off : (mask &&& 2 != 0) = true
+  all_goals
+    simp only [capabilities,bind,Except.bind,pure,Except.pure,on,off,ite_true] at ok ⊢
+    repeat' split at ok
+  all_goals try contradiction
+  all_goals cases ok
+  all_goals constructor
+  all_goals first
+    | with_reducible rfl
+    | with_reducible exact there ‹_›
+    | with_reducible exact gone ‹_›
+    | (simp only [State.blur,(blur_devices _).1,(blur_devices _).2,(depart_devices _ _).2,
+         Option.isSome_some,Option.isSome_none]
+       first | done | exact there ‹_› | exact gone ‹_› | simp_all)
+
+-- Which handler a frame has, and what was checked before.
+private inductive Handled (s : State) (c : Client.State lim) (lookup : Lookup) (f : Frame)
+    (keymap : Option ByteArray) (now : Nat) (b o : Output lim) : Sender → Prop where
+  | keyboard {h : Handle "wl_keyboard"} (has : s.keyboard = some h) (mine : f.objectId = h.id)
+      (live : (c.registry.resolve h).isSome) (bare : f.opcode ≠ 0 → keymap = none)
+      (ok : keyboardEvent b c lookup f keymap now = .ok o) : Handled s c lookup f keymap now b o .keyboard
+  | pointer {h : Handle "wl_pointer"} (has : s.pointer = some h) (mine : f.objectId = h.id)
+      (live : (c.registry.resolve h).isSome) (bare : keymap = none)
+      (ok : pointerEvent b c lookup f = .ok o) : Handled s c lookup f keymap now b o .pointer
+  | devices {mask : UInt32} (bare : keymap = none) (code : f.opcode = 0)
+      (read : Arguments.unpack lim c.registry.endian ⟨f.objectId,0,[.uint]⟩ f = .ok [.uint mask])
+      (ok : capabilities b mask = .ok o) : Handled s c lookup f keymap now b o .seat
+  | name {args : List Arg} (bare : keymap = none) (code : f.opcode = 1)
+      (read : Arguments.unpack lim c.registry.endian ⟨f.objectId,1,[.string false]⟩ f = .ok args)
+      (same : o = b) : Handled s c lookup f keymap now b o .seat
+  | unknown (bare : keymap = none) (code : f.opcode ≠ 0 ∧ f.opcode ≠ 1) (same : o = b) :
+      Handled s c lookup f keymap now b o .seat
+
+private theorem discard_ok {α : Type} {x : Result α} {u : Unit} (ok : discard x = .ok u) : ∃ a, x = .ok a := by
+  cases x with
+  | error => cases ok
+  | ok a => exact ⟨a,rfl⟩
+
+private theorem live_of {α : Type} {x : Option α} (h : ¬ x.isNone = true) : x.isSome = true := by
+  cases x <;> simp_all
+
+private theorem dispatch_handled {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {o : Output lim} (ok : s.dispatch c lookup f keymap now = .ok o) :
+    f.header.Valid lim ∧ ∃ b who, beginStep s c = .ok b ∧ s.sender f = some who ∧
+      Handled s c lookup f keymap now b o who := by
+  have seated {b : Output lim} (bare : keymap = none) (sender : f.objectId = s.seat.id)
+      (ok : (match f.opcode with
+        | 0 => (do
+          let [.uint mask] ← Arguments.unpack lim c.registry.endian ⟨s.seat.id,0,[.uint]⟩ f
+            | throw (bad "capabilities")
+          return ← (← capabilities b mask).check)
+        | 1 => do
+          discard (Arguments.unpack lim c.registry.endian ⟨s.seat.id,1,[.string false]⟩ f)
+          return b
+        | _ => return b : Result (Output lim)) = .ok o) : Handled s c lookup f keymap now b o .seat := by
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    rw [← sender] at ok
+    split at ok
+    · rename_i code
+      split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      rename_i read
+      split at ok <;> try contradiction
+      rename_i changed
+      rw [check_eq ok]
+      exact .devices bare code read changed
+    · rename_i code
+      split at ok <;> cases ok
+      rename_i got
+      obtain ⟨args,read⟩ := discard_ok got
+      exact .name bare code read rfl
+    · cases ok; exact .unknown bare ⟨by assumption,by assumption⟩ rfl
+  have rest {b : Output lim} (away : s.keyboard.any (·.id == f.objectId) = false)
+      (made : (do
+        if keymap.isSome then throw (bad "unexpected descriptor")
+        if let some h := s.pointer then
+          if f.objectId == h.id then
+            if (c.registry.resolve h).isNone then throw (bad "stale pointer")
+            return ← (← pointerEvent b c lookup f).check
+        if f.objectId != s.seat.id then throw (bad "foreign seat event")
+        match f.opcode with
+        | 0 =>
+          let [.uint mask] ← Arguments.unpack lim c.registry.endian ⟨s.seat.id,0,[.uint]⟩ f
+            | throw (bad "capabilities")
+          return ← (← capabilities b mask).check
+        | 1 =>
+          discard (Arguments.unpack lim c.registry.endian ⟨s.seat.id,1,[.string false]⟩ f)
+          return b
+        | _ => return b : Result (Output lim)) = .ok o) :
+      ∃ who, s.sender f = some who ∧ Handled s c lookup f keymap now b o who := by
+    simp only [bind,Except.bind,pure,Except.pure] at made
+    split at made <;> try contradiction
+    rename_i bare
+    have bare : keymap = none := by
+      cases keymap with
+      | none => rfl
+      | some => exact absurd rfl bare
+    have other (h : s.pointer.any (·.id == f.objectId) = false) (sender : f.objectId = s.seat.id) :
+        s.sender f = some .seat := by
+      unfold State.sender
+      rw [ite_eq_right (by rw [away]; decide),ite_eq_right (by rw [h]; decide),ite_eq_left (by simp [sender])]
+    split at made
+    · rename_i h pointer
+      split at made
+      · rename_i sender
+        repeat (split at made <;> try contradiction)
+        rename_i live _ _ _
+        rw [check_eq made]
+        refine ⟨.pointer,?_,.pointer pointer (eq_of_beq sender) (live_of live) bare ‹_›⟩
+        unfold State.sender
+        rw [ite_eq_right (by rw [away]; decide),ite_eq_left (by simp [pointer,eq_of_beq sender])]
+      · rename_i no
+        split at made <;> try contradiction
+        rename_i sender
+        have sender : f.objectId = s.seat.id := by simpa using sender
+        refine ⟨.seat,other ?_ sender,seated bare sender made⟩
+        simp only [pointer,Option.any_some,beq_eq_false_iff_ne]
+        exact fun e => no (beq_iff_eq.mpr e.symm)
+    · rename_i none_
+      split at made <;> try contradiction
+      rename_i sender
+      have sender : f.objectId = s.seat.id := by simpa using sender
+      refine ⟨.seat,other ?_ sender,seated bare sender made⟩
+      cases h : s.pointer with
+      | none => rfl
+      | some w => exact absurd h (none_ w)
+  simp only [State.dispatch,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i header
+  split at ok <;> try contradiction
+  rename_i b began
+  refine ⟨(Frame.Header.check_iff ..).mp header,b,?_⟩
+  split at ok
+  · rename_i w live
+    split at ok
+    · rename_i sender
+      split at ok <;> try contradiction
+      rename_i there
+      split at ok <;> try contradiction
+      rename_i bare
+      split at ok <;> try contradiction
+      rename_i made
+      rw [check_eq ok]
+      refine ⟨.keyboard,began,?_,.keyboard live (eq_of_beq sender) (live_of there) ?_ made⟩
+      · unfold State.sender
+        simp [live,eq_of_beq sender]
+      · intro n
+        simpa [n] using bare
+    · rename_i other
+      obtain ⟨who,a,b⟩ := rest (by
+        simp only [live,Option.any_some,beq_eq_false_iff_ne]
+        exact fun e => other (beq_iff_eq.mpr e.symm)) ok
+      exact ⟨who,began,a,b⟩
+  · rename_i none_
+    obtain ⟨who,a,b⟩ := rest (by
+      cases h : s.keyboard with
+      | none => rfl
+      | some w => exact absurd h (none_ w)) ok
+    exact ⟨who,began,a,b⟩
+
+private theorem Handled.live {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {b o : Output lim} {who : Sender}
+    (h : Handled s c lookup f keymap now b o who) (seat : (c.registry.resolve s.seat).isSome) :
+    who.Live s c.registry := by
+  cases h with
+  | keyboard has _ live => exact ⟨_,has,live⟩
+  | pointer has _ live => exact ⟨_,has,live⟩
+  | _ => exact seat
+
+private theorem keyboardEvent_payload {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {b : Option ByteArray} {now : Nat} (ok : keyboardEvent o c lookup f b now = .ok x) (code : f.opcode = 0) :
+    ∃ format size bytes, b = some bytes ∧
+      Arguments.unpack lim o.registry.endian ⟨f.objectId,0,[.uint,.fd,.uint]⟩ f =
+        .ok [.uint format,.fd 0,.uint size] ∧
+      bytes.size = size.toNat ∧ bytes.size ≤ lim.displayReply ∧ bytes.size ≤ 262144 ∧
+      (if format = 1 then ∃ map, XkbKeymap.decode lim bytes = .ok map ∧ x.state.keymap = some map
+       else x.state.keymap = none) ∧
+      x.state.repeats.held = none ∧ x.deliveries = o.deliveries ∧ x.requests = o.requests := by
+  simp only [keyboardEvent,code,keymapHeader,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i header
+  split at header <;> try contradiction
+  split at header <;> try contradiction
+  rename_i format size read
+  split at header <;> try contradiction
+  rename_i fits
+  split at header <;> cases header
+  rename_i small
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i bytes
+  split at ok <;> try contradiction
+  rename_i length
+  have length : bytes.size = size.toNat := by simpa using length
+  refine ⟨format,size,bytes,rfl,read,length,length ▸ (Limits.check_eq_ok_iff ..).mp fits,
+    length ▸ Nat.le_of_not_lt small,?_⟩
+  by_cases one : format = 1
+  · rw [ite_eq_left (by simp [one])] at ok
+    rw [ite_eq_left one]
+    cases got : XkbKeymap.decode lim bytes with
+    | error => rw [got] at ok; cases ok
+    | ok map => rw [got] at ok; cases ok; exact ⟨⟨map,rfl,rfl⟩,rfl,rfl,rfl⟩
+  · rw [ite_eq_right (by simp [one])] at ok
+    rw [ite_eq_right one]
+    cases ok
+    exact ⟨rfl,rfl,rfl,rfl⟩
+
+/-- Everything that was checked before a frame changed the seat or reached a window. -/
+theorem State.receive_checked {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {o : Output lim} (ok : s.receive c lookup f keymap now = .ok o) :
+    f.header.Valid lim ∧ (c.registry.resolve s.seat).isSome ∧
+    ∃ who args, s.sender f = some who ∧ who.Live s c.registry ∧
+      (keymap.isSome = true ↔ who = .keyboard ∧ f.opcode = 0) ∧
+      (match who.types f.opcode with
+        | some ts => Arguments.unpack lim c.registry.endian ⟨f.objectId,f.opcode,ts⟩ f = .ok args
+        | none => args = []) ∧
+      ∀ d ∈ o.deliveries, d.events ≠ [] ∧ (c.presentable d.surface).isSome ∧
+        ∀ e ∈ d.events, e.raw.InRange lim ∧
+          (s.begun c).Accounts lim lookup who f.opcode args d.surface e := by
+  obtain ⟨x,made,rfl⟩ := receive_dispatch ok
+  obtain ⟨header,b,who,began,sender,h⟩ := dispatch_handled made
+  obtain ⟨seat,state,registry,_,fresh⟩ := beginStep_begun began
+  have shown := s.begun_shown c
+  rw [← state] at shown
+  suffices k : ∃ args, (keymap.isSome = true ↔ who = .keyboard ∧ f.opcode = 0) ∧
+      Read lim c.registry who f args ∧ Fair c ((s.begun c).Accounts lim lookup who f.opcode args) x by
+    obtain ⟨args,a,read,fair⟩ := k
+    refine ⟨header,seat,who,args,sender,h.live seat,a,read,fun d m => ?_⟩
+    obtain ⟨p,q,r⟩ := fair d m
+    exact ⟨p,q,fun e m => ⟨d.bounded e m,r e m⟩⟩
+  cases h with
+  | keyboard has mine live bare ok =>
+    obtain ⟨args,read,fair⟩ := keyboardEvent_fair (lookup := lookup) fresh shown.2 ok
+    rw [registry] at read
+    rw [state] at fair
+    refine ⟨args,⟨fun some_ => ⟨rfl,?_⟩,fun ⟨_,code⟩ => ?_⟩,read,fair⟩
+    · by_cases code : f.opcode = 0
+      · exact code
+      · rw [bare code] at some_; cases some_
+    · obtain ⟨_,_,_,e,_⟩ := keyboardEvent_payload ok code
+      rw [e]; rfl
+  | pointer has mine live bare ok =>
+    obtain ⟨args,read,fair⟩ := pointerEvent_fair (lookup := lookup) fresh shown.1 ok
+    rw [registry] at read
+    rw [state] at fair
+    exact ⟨args,by simp [bare],read,fair⟩
+  | devices bare code read ok =>
+    have fair := capabilities_fair (lookup := lookup) fresh shown.1 shown.2 ok
+    rw [state] at fair
+    refine ⟨_,by simp [bare],?_,code ▸ fair⟩
+    unfold Read
+    rw [code]
+    exact read
+  | @name args bare code read same =>
+    refine ⟨args,by simp [bare],?_,?_⟩
+    · unfold Read; rw [code]; exact read
+    · unfold Fair; rw [same,fresh]; simp
+  | unknown bare code same =>
+    refine ⟨[],by simp [bare],?_,?_⟩
+    · unfold Read
+      split
+      · rename_i e
+        unfold Sender.types at e
+        split at e <;> simp_all
+      · rfl
+    · unfold Fair; rw [same,fresh]; simp
+
+private theorem bind_ok {α β : Type} {x : Result α} {g : α → Result β} {b : β} (ok : (x >>= g) = .ok b) :
+    ∃ a, x = .ok a ∧ g a = .ok b := by
+  cases x with
+  | error => cases ok
+  | ok a => exact ⟨a,rfl,ok⟩
+
+private theorem read32_step {e : Endian} {r s : Bytes.Reader} {x : UInt32} (ok : e.read32 r = .ok (x,s)) :
+    r.Step 4 s := by
+  cases e
+  · exact Bytes.Reader.u32le_step ok
+  · exact Bytes.Reader.u32be_step ok
+
+private theorem read32_has {e : Endian} {r : Bytes.Reader} (room : 4 ≤ r.remaining) :
+    ∃ x s, e.read32 r = .ok (x,s) := by
+  have : (e.read32 r).isOk = true := by
+    cases e
+    · exact (Bytes.Reader.u32le_isOk_iff r).mpr room
+    · exact (Bytes.Reader.u32be_isOk_iff r).mpr room
+  cases h : e.read32 r with
+  | error => rw [h] at this; cases this
+  | ok v => exact ⟨v.1,v.2,rfl⟩
+
+-- The loop of `keys` reads the words and stops at the first one that it has already.
+private theorem keys_loop {e : Endian} (xs : List Nat) : ∀ (held : Std.TreeMap UInt32 Unit) (r : Bytes.Reader),
+    4 * xs.length ≤ r.remaining →
+    let run := forIn (m := Result) xs (held,r) fun _ s => do
+      let (code,next) ← e.read32 s.2
+      if s.1.contains code then throw (bad "duplicate snapshot key")
+      return .yield (s.1.insert code (),next)
+    ((∃ t, run = .ok t) ↔ (words e xs.length r).Nodup ∧ ∀ x ∈ words e xs.length r, held.contains x = false) ∧
+    ∀ t, run = .ok t → ∀ x, t.1.contains x = (held.contains x || (words e xs.length r).contains x) := by
+  induction xs with
+  | nil =>
+    intro held r _
+    refine ⟨by simp [words,pure,Except.pure],?_⟩
+    intro t ok x
+    cases ok
+    simp [words]
+  | cons a xs ih =>
+    intro held r room
+    simp only [List.length_cons] at room
+    obtain ⟨x,s,read⟩ := read32_has (e := e) (r := r) (by omega)
+    have left := (read32_step read).remaining
+    simp only [List.forIn_cons,List.length_cons,words,read,bind,Except.bind,pure,Except.pure]
+    by_cases old : held.contains x = true
+    · simp [old,throw,throwThe,MonadExceptOf.throw]
+    · obtain ⟨a,b⟩ := ih (held.insert x ()) s (by omega)
+      simp only [bind,Except.bind,pure,Except.pure] at a b
+      simp only [old,Bool.false_eq_true,ite_false]
+      refine ⟨a.trans ?_,fun t ok y => ?_⟩
+      · simp only [Std.TreeMap.contains_insert,List.nodup_cons,List.mem_cons,forall_eq_or_imp]
+        constructor
+        · rintro ⟨p,q⟩
+          refine ⟨⟨fun m => ?_,p⟩,Bool.eq_false_iff.mpr old,fun y m => ?_⟩
+          · simpa using q x m
+          · have := q y m; simp_all
+        · rintro ⟨⟨p,q⟩,_,k⟩
+          refine ⟨q,fun y m => ?_⟩
+          have : x ≠ y := fun e => p (e ▸ m)
+          simp [this,k y m]
+      · rw [b t ok y,Std.TreeMap.contains_insert,List.contains_cons]
+        by_cases e : x = y
+        · subst e; simp
+        · have a : (y == x) = false := beq_eq_false_iff_ne.mpr fun k => e k.symm
+          have b : (compare x y == .eq) = false := by simpa using e
+          rw [a,b]
+          simp
+
+private theorem keys_iff {lim : Limits} {e : Endian} {bytes : ByteArray} :
+    ((∃ held, keys lim e bytes = .ok held) ↔ Snapshot lim e bytes) ∧
+    ∀ held, keys lim e bytes = .ok held → ∀ x, held.contains x = (announced e bytes).contains x := by
+  unfold Snapshot
+  by_cases whole : bytes.size % 4 = 0
+  · by_cases room : bytes.size / 4 ≤ lim.eventQueue
+    · obtain ⟨a,b⟩ := keys_loop (e := e) (List.range' 0 (bytes.size / 4) 1) ∅
+        (.ofBytes bytes "Wayland key array") (by
+          simp only [List.length_range',Bytes.Reader.remaining,Bytes.Reader.ofBytes]
+          omega)
+      have free (x : UInt32) : (∅ : Std.TreeMap UInt32 Unit).contains x = false := by simp
+      rw [List.length_range'] at a b
+      have run : keys lim e bytes = (do
+          let t ← forIn (m := Result) (List.range' 0 (bytes.size / 4) 1)
+            ((∅ : Std.TreeMap UInt32 Unit),Bytes.Reader.ofBytes bytes "Wayland key array") fun _ s => do
+              let (code,next) ← e.read32 s.2
+              if s.1.contains code then throw (bad "duplicate snapshot key")
+              return .yield (s.1.insert code (),next)
+          return t.1) := by
+        unfold keys
+        rw [ite_eq_right (by simp [whole]),(Limits.check_eq_ok_iff ..).mpr room]
+        simp [Std.Legacy.Range.forIn_eq_forIn_range',Std.Legacy.Range.size]
+        rfl
+      rw [run]
+      constructor
+      · constructor
+        · rintro ⟨held,ok⟩
+          obtain ⟨t,ok,_⟩ := bind_ok ok
+          exact ⟨whole,room,(a.mp ⟨t,ok⟩).1⟩
+        · rintro ⟨_,_,once⟩
+          obtain ⟨t,ok⟩ := a.mpr ⟨once,fun x _ => free x⟩
+          exact ⟨t.1,by rw [ok]; rfl⟩
+      · intro held ok
+        obtain ⟨t,ran,last⟩ := bind_ok ok
+        cases last
+        intro x
+        have k := b t ran x
+        rw [free,Bool.false_or] at k
+        exact k
+    · have no : ∀ held, keys lim e bytes ≠ .ok held := by
+        intro held ok
+        unfold keys at ok
+        rw [ite_eq_right (by simp [whole])] at ok
+        obtain ⟨_,fits,_⟩ := bind_ok ok
+        exact room ((Limits.check_eq_ok_iff ..).mp fits)
+      exact ⟨⟨fun ⟨h,ok⟩ => absurd ok (no h),fun h => absurd h.2.1 room⟩,fun h ok => absurd ok (no h)⟩
+  · have no : ∀ held, keys lim e bytes ≠ .ok held := by
+      intro held ok
+      unfold keys at ok
+      rw [ite_eq_left (by simp [whole])] at ok
+      cases ok
+    exact ⟨⟨fun ⟨h,ok⟩ => absurd ok (no h),fun h => absurd h.1 whole⟩,fun h ok => absurd ok (no h)⟩
+
+/-- What a frame needs of the limits and of its array, besides the rules of the protocol. -/
+def State.Room (lim : Limits) (e : Endian) (t : State) (who : Sender) (args : List Arg) : Prop :=
+  2 + (Validator.repairs lim t.stream).length ≤ lim.eventQueue ∧
+  match who,args with
+  | .keyboard,[.uint _,.object _,.array keys] => Snapshot lim e keys
+  | .keyboard,[.uint _,.uint _,.uint code,.uint value] => t.keysDown + 1 ≤ lim.eventQueue ∧
+    ∀ map, t.keymap = some map → ∀ text, RawEvent.text (.commit text) ∈ map.events t.modifiers code (value == 1) →
+      text.utf8ByteSize ≤ lim.paragraphBytes
+  | _,_ => True
+
+/-- The stream of the pointer has a place for this event: a button goes down that was up, or up that was
+down, and only a crossing that is open can end. -/
+def State.Fits (t : State) : RawEvent → Prop
+  | .pointer p => match p.action with
+    | .down b => b ∉ t.stream.held
+    | .up b => b ∈ t.stream.held
+    | .leave => t.stream.inside = true
+    | _ => True
+  | _ => True
+
+/-- Without a window under the pointer its stream has nothing open. -/
+def State.Closed (s : State) : Prop := s.hover = none → s.stream = {}
+
+/-! ## What is accepted -/
+
+private theorem beginStep_ok {s : State} {c : Client.State lim} (live : (c.registry.resolve s.seat).isSome) :
+    ∃ o, beginStep s c = .ok o := by
+  have no : (c.registry.resolve s.seat).isNone = false := by cases h : c.registry.resolve s.seat <;> simp_all
+  simp only [beginStep,no,bind,Except.bind,pure,Except.pure,Bool.false_eq_true,ite_false]
+  split <;> split <;> exact ⟨_,rfl⟩
+
+private theorem check_ok {o : Output lim} (few : o.requests.size ≤ lim.eventQueue)
+    (short : o.requests.foldl (fun n b => n + b.size) 0 ≤ lim.displayReply)
+    (room : o.deliveries.foldl (fun n d => n + d.events.length) 0 ≤ lim.eventQueue) : o.check = .ok o := by
+  unfold Output.check
+  rw [(Limits.check_eq_ok_iff ..).mpr few,(Limits.check_eq_ok_iff ..).mpr short,
+    (Limits.check_eq_ok_iff ..).mpr room]
+  rfl
+
+private theorem receive_ok {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {o : Output lim} (ok : s.dispatch c lookup f keymap now = .ok o) :
+    s.receive c lookup f keymap now =
+      .ok {o with state := {o.state with serial := s.stamp c.registry f <|> s.serial}} := by
+  unfold State.receive
+  rw [ok]
+  rfl
+
+private theorem dispatch_keyboard {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {b o : Output lim} (header : f.header.Valid lim)
+    (began : beginStep s c = .ok b) (sender : s.sender f = some .keyboard)
+    (live : Sender.keyboard.Live s c.registry) (bare : f.opcode ≠ 0 → keymap = none)
+    (ok : keyboardEvent b c lookup f keymap now = .ok o) (fits : o.check = .ok o) :
+    s.dispatch c lookup f keymap now = .ok o := by
+  obtain ⟨h,has,there⟩ := live
+  have mine : f.objectId = h.id := by
+    unfold State.sender at sender
+    split at sender
+    · rename_i k; rw [has] at k; exact (beq_iff_eq.mp k).symm
+    · repeat' split at sender
+      all_goals cases sender
+  have there : (c.registry.resolve h).isNone = false := by cases e : c.registry.resolve h <;> simp_all
+  have quiet : (f.opcode != 0 && keymap.isSome) = false := by
+    by_cases z : f.opcode = 0
+    · simp [z]
+    · simp [bare z]
+  simp only [State.dispatch,(Frame.Header.check_iff ..).mpr header,began,has,mine,there,quiet,ok,fits,bind,
+    Except.bind,pure,Except.pure,beq_self_eq_true,ite_true,Bool.false_eq_true,ite_false]
+
+private theorem dispatch_pointer {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {now : Nat} {b o : Output lim} (header : f.header.Valid lim)
+    (began : beginStep s c = .ok b) (sender : s.sender f = some .pointer)
+    (live : Sender.pointer.Live s c.registry)
+    (ok : pointerEvent b c lookup f = .ok o) (fits : o.check = .ok o) :
+    s.dispatch c lookup f none now = .ok o := by
+  obtain ⟨h,has,there⟩ := live
+  have away : s.keyboard.any (·.id == f.objectId) = false := by
+    unfold State.sender at sender
+    split at sender
+    · cases sender
+    · exact Bool.eq_false_iff.mpr ‹_›
+  have mine : f.objectId = h.id := by
+    unfold State.sender at sender
+    rw [ite_eq_right (by simp [away])] at sender
+    split at sender
+    · rename_i k; rw [has] at k; exact (beq_iff_eq.mp k).symm
+    · split at sender <;> cases sender
+  have there : (c.registry.resolve h).isNone = false := by cases e : c.registry.resolve h <;> simp_all
+  have other : ∀ w, s.keyboard = some w → (h.id == w.id) = false := by
+    intro w k
+    rw [k,mine] at away
+    exact beq_eq_false_iff_ne.mpr fun e => absurd away (by simp [e])
+  cases k : s.keyboard with
+  | none =>
+    simp only [State.dispatch,(Frame.Header.check_iff ..).mpr header,began,has,mine,there,ok,fits,bind,k,
+      Except.bind,pure,Except.pure,beq_self_eq_true,ite_true,Bool.false_eq_true,ite_false,Option.isSome_none]
+  | some w =>
+    simp only [State.dispatch,(Frame.Header.check_iff ..).mpr header,began,has,mine,there,ok,fits,bind,k,
+      other w k,Except.bind,pure,Except.pure,beq_self_eq_true,ite_true,Bool.false_eq_true,ite_false,
+      Option.isSome_none]
+
+/-- A keymap frame that keeps the rules is accepted. -/
+theorem State.receive_keymap {s : State} {c : Client.State lim} (lookup : Lookup) {f : Frame} (now : Nat)
+    {format size : UInt32} {b : ByteArray} (header : f.header.Valid lim)
+    (seat : (c.registry.resolve s.seat).isSome) (sender : s.sender f = some .keyboard)
+    (live : Sender.keyboard.Live s c.registry) (code : f.opcode = 0)
+    (read : Arguments.unpack lim c.registry.endian ⟨f.objectId,0,[.uint,.fd,.uint]⟩ f =
+      .ok [.uint format,.fd 0,.uint size])
+    (length : b.size = size.toNat) (fits : b.size ≤ lim.displayReply) (small : b.size ≤ 262144)
+    (good : format = 1 → ∃ map, XkbKeymap.decode lim b = .ok map) :
+    ∃ o, s.receive c lookup f (some b) now = .ok o := by
+  obtain ⟨o,began⟩ := beginStep_ok seat
+  have registry := (beginStep_begun began).2.2.1
+  have none_ := (beginStep_begun began).2.2.2.1
+  have fresh := (beginStep_begun began).2.2.2.2
+  rw [← registry] at read
+  have header' : keymapHeader lim o.registry.endian f.objectId f = .ok (format,size.toNat) := by
+    unfold keymapHeader
+    rw [read]
+    change (do lim.check .displayReply size.toNat; _) = _
+    rw [(Limits.check_eq_ok_iff ..).mpr (length ▸ fits)]
+    change (if size.toNat > 262144 then _ else _) = _
+    rw [ite_eq_right (by omega)]
+    rfl
+  suffices k : ∃ x, keyboardEvent o c lookup f (some b) now = .ok x ∧ x.requests = #[] ∧ x.deliveries = #[] by
+    obtain ⟨x,ok,r,d⟩ := k
+    refine ⟨_,receive_ok (dispatch_keyboard header began sender live (fun n => absurd code n) ok
+      (check_ok (by simp [r]) (by simp [r]) (by simp [d])))⟩
+  simp only [keyboardEvent,code,header',bind,Except.bind,pure,Except.pure]
+  rw [ite_eq_right (by simp [length])]
+  by_cases one : format = 1
+  · obtain ⟨map,decoded⟩ := good one
+    rw [ite_eq_left (by simp [one]),decoded]
+    exact ⟨_,rfl,none_,fresh⟩
+  · rw [ite_eq_right (by simp [one])]
+    exact ⟨_,rfl,none_,fresh⟩
+
+
+/-- What an accepted keymap frame had, and what it did. -/
+theorem State.receive_keymapped {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {payload : Option ByteArray} {now : Nat} {o : Output lim} (ok : s.receive c lookup f payload now = .ok o)
+    (sender : s.sender f = some .keyboard) (code : f.opcode = 0) :
+    ∃ format size b, payload = some b ∧
+      Arguments.unpack lim c.registry.endian ⟨f.objectId,0,[.uint,.fd,.uint]⟩ f =
+        .ok [.uint format,.fd 0,.uint size] ∧
+      b.size = size.toNat ∧ b.size ≤ lim.displayReply ∧ b.size ≤ 262144 ∧
+      (if format = 1 then ∃ map, XkbKeymap.decode lim b = .ok map ∧ o.state.keymap = some map
+       else o.state.keymap = none) ∧
+      o.state.repeats.held = none ∧ o.deliveries = #[] ∧ o.requests = #[] := by
+  obtain ⟨x,made,rfl⟩ := receive_dispatch ok
+  obtain ⟨_,b,who,began,same,h⟩ := dispatch_handled made
+  cases sender.symm.trans same
+  obtain ⟨_,_,registry,none_,fresh⟩ := beginStep_begun began
+  cases h with
+  | keyboard _ _ _ _ ok =>
+    obtain ⟨format,size,bytes,p,read,length,fits,small,map,quiet,d,r⟩ := keyboardEvent_payload ok code
+    rw [registry] at read
+    exact ⟨format,size,bytes,p,read,length,fits,small,map,quiet,d.trans fresh,r.trans none_⟩
+
+/-! ## What is delivered -/
+
+-- The validator lets an event through that fits, and says first that the pointer enters if it has to.
+private theorem send_has {o : Output lim} {h : Handle "wl_surface"} {raw : List RawEvent} {e : Event}
+    (has : e ∈ (Validator.run lim (if o.state.hover = some h then o.state.stream else {}) raw).events) :
+    ∃ d : Delivery lim, (o.send h raw).deliveries = o.deliveries.push d ∧ d.surface = h ∧ e ∈ d.events ∧
+      d.events.length = (Validator.run lim (if o.state.hover = some h then o.state.stream else {})
+        raw).events.length := by
+  have plain (l : List Event) : l.filter (fun e => !false || e.synthetic) = l := by simp
+  by_cases over : o.state.hover = some h
+  all_goals
+    simp only [over,ite_true,ite_false] at has
+    simp only [Output.send,Id.run,pure,beq_iff_eq,over,ite_true,ite_false]
+    split
+    · rename_i empty
+      rw [plain] at empty
+      rw [List.isEmpty_iff.mp empty] at has
+      cases has
+    · refine ⟨_,rfl,rfl,?_,congrArg List.length (plain _)⟩
+      dsimp only
+      rw [plain]
+      exact has
+
+private def Delivers (lim : Limits) (h : Handle "wl_surface") (raw : RawEvent) (x : Output lim) : Prop :=
+  x.requests = #[] ∧ ∃ d : Delivery lim, x.deliveries = #[d] ∧ d.surface = h ∧
+    ⟨raw.clamp lim,false⟩ ∈ d.events ∧ d.events.length ≤ lim.eventQueue
+
+private theorem Delivers.check {h : Handle "wl_surface"} {raw : RawEvent} {x : Output lim}
+    (k : Delivers lim h raw x) : x.check = .ok x := by
+  obtain ⟨r,d,e,_,_,room⟩ := k
+  exact check_ok (by simp [r]) (by simp [r]) (by simpa [e] using room)
+
+private theorem Delivers.send {o : Output lim} {h : Handle "wl_surface"} {raw : List RawEvent} {e : RawEvent}
+    (none_ : o.requests = #[]) (fresh : o.deliveries = #[])
+    (has : ⟨e.clamp lim,false⟩ ∈
+      (Validator.run lim (if o.state.hover = some h then o.state.stream else {}) raw).events)
+    (room : (Validator.run lim (if o.state.hover = some h then o.state.stream else {}) raw).events.length ≤
+      lim.eventQueue) : Delivers lim h e (o.send h raw) := by
+  obtain ⟨d,a,b,m,n⟩ := send_has has
+  refine ⟨?_,d,by rw [a,fresh]; rfl,b,m,n ▸ room⟩
+  simp only [Output.send,Id.run,pure]
+  split <;> split <;> exact none_
+
+private theorem strike_ok {o : Output lim} {h : Handle "wl_surface"} {raw : List RawEvent}
+    (room : ∀ text, RawEvent.text (.commit text) ∈ raw → text.utf8ByteSize ≤ lim.paragraphBytes) :
+    o.strike h raw = .ok (o.send h raw) := by
+  have go : ∀ l : List RawEvent, (∀ text, RawEvent.text (.commit text) ∈ l →
+      text.utf8ByteSize ≤ lim.paragraphBytes) → (forIn (m := Result) l PUnit.unit fun ev _ => do
+        if let .text (.commit text) := ev then lim.check .paragraphBytes text.utf8ByteSize
+        return .yield PUnit.unit) = .ok PUnit.unit := by
+    intro l
+    induction l with
+    | nil => intro _; rfl
+    | cons e l ih =>
+      intro room
+      have rest := ih fun t m => room t (.tail _ m)
+      rw [List.forIn_cons]
+      split
+      · rename_i text
+        rw [(Limits.check_eq_ok_iff ..).mpr (room text (.head _))]
+        exact rest
+      · exact rest
+  unfold Output.strike
+  exact congrArg (· >>= fun _ => pure (o.send h raw)) (go raw room)
+
+-- What the pointer over the window does arrives, and before it the enter that it may need.
+private theorem point_run {v : Validator.State} {last : Point} {m : Modifiers} {e : RawEvent}
+    (calm : e.resets = false) (still : ∀ p, e ≠ .magnify p) :
+    let raw := if v.inside then [e] else [.pointer ⟨.enter,last,m,none⟩,e]
+    (Validator.run lim v raw).events.length ≤ 2 ∧
+      ((∀ w : Validator.State, w.inside = true → w.held = v.held → w.Allows (e.clamp lim)) →
+        ⟨e.clamp lim,false⟩ ∈ (Validator.run lim v raw).events) ∧
+      (v.inside = false → ⟨RawEvent.clamp lim (.pointer ⟨.enter,last,m,none⟩),false⟩ ∈
+        (Validator.run lim v raw).events) := by
+  dsimp only
+  have short := Validator.run_plain_length lim (raw := if v.inside then [e] else [.pointer ⟨.enter,last,m,none⟩,e])
+    (by split
+        · simpa using calm
+        · simpa using ⟨rfl,calm⟩) (by split <;> simp [still]) v
+  refine ⟨Nat.le_trans short (by split <;> simp),?_⟩
+  by_cases inside : v.inside = true
+  · rw [ite_eq_left inside,Validator.run_one,Validator.step_plain lim _ _ calm still]
+    refine ⟨fun allowed => ?_,fun n => by rw [inside] at n; cases n⟩
+    rw [ite_eq_left (allowed v inside rfl)]
+    exact .head _
+  · have closed : v.Allows (RawEvent.clamp lim (.pointer ⟨.enter,last,m,none⟩)) := Bool.eq_false_iff.mpr inside
+    rw [ite_eq_right inside,Validator.run_cons,Validator.step_plain lim _ _ rfl (fun p e => by cases e),
+      ite_eq_left closed]
+    refine ⟨fun allowed => ?_,fun _ => .head _⟩
+    dsimp only
+    rw [Validator.run_one,Validator.step_plain lim _ _ calm still,ite_eq_left
+      (allowed (v.advance ⟨RawEvent.clamp lim (.pointer ⟨.enter,last,m,none⟩),false⟩) rfl rfl)]
+    exact .tail _ (.head _)
+
+-- The events after the enter go one way: one event for the window, after an enter if the crossing is closed.
+private theorem pointerEvent_sends {o : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {who : Sender} {op : UInt16} {args : List Arg} {h : Handle "wl_surface"} {raw : RawEvent}
+    (means : o.state.Means lookup who op args h raw) (mine : who = .pointer) (code : f.opcode = op)
+    (later : op ≠ 0 ∧ op ≠ 1) (read : Read lim o.registry .pointer f args) :
+    o.state.hover = some h ∧ ∃ e, e.resets = false ∧ (∀ p, e ≠ .magnify p) ∧
+      pointerEvent o c lookup f = .ok (o.send h (if o.state.stream.inside then [e] else
+        [.pointer ⟨.enter,o.state.stream.last,mods o.state,none⟩,e])) ∧
+      ((raw = e ∧ (o.state.Fits e → ∀ w : Validator.State, w.inside = true →
+          w.held = o.state.stream.held → w.Allows (e.clamp lim))) ∨
+        o.state.stream.inside = false ∧ raw = .pointer ⟨.enter,o.state.stream.last,mods o.state,none⟩) := by
+  unfold Read at read
+  induction means with
+  | entered => exact absurd rfl later.1
+  | left => exact absurd rfl later.2
+  | returned closed _ _ ih =>
+    obtain ⟨over,e,calm,still,ok,_⟩ := ih mine code later read
+    exact ⟨over,e,calm,still,ok,.inr ⟨closed,rfl⟩⟩
+  | moved over =>
+    rw [code] at read
+    refine ⟨over,_,rfl,(fun p e => by cases e),?_,.inl ⟨rfl,fun _ w inside _ => .inl inside⟩⟩
+    simp only [pointerEvent,code,bind,Except.bind,pure,Except.pure,show Arguments.unpack lim o.registry.endian
+      ⟨f.objectId,2,[.uint,.fixed,.fixed]⟩ f = _ from read,over]
+  | scrolled over small =>
+    rw [code] at read
+    refine ⟨over,_,rfl,(fun p e => by cases e),?_,.inl ⟨rfl,fun _ w inside _ => .inl inside⟩⟩
+    simp only [pointerEvent,code,bind,Except.bind,pure,Except.pure,show Arguments.unpack lim o.registry.endian
+      ⟨f.objectId,4,[.uint,.uint,.fixed]⟩ f = _ from read,over]
+    rw [ite_eq_right (UInt32.not_lt.mpr small)]
+  | @clicked _ _ _ value _ _ over known small =>
+    rw [code] at read
+    refine ⟨over,_,rfl,(fun p e => by cases e),?_,.inl ⟨rfl,fun fits w inside held => ?_⟩⟩
+    · simp only [pointerEvent,code,bind,Except.bind,pure,Except.pure,show Arguments.unpack lim o.registry.endian
+        ⟨f.objectId,3,[.uint,.uint,.uint,.uint]⟩ f = _ from read,over,known]
+      rw [ite_eq_right (UInt32.not_lt.mpr small)]
+    · by_cases down : (value == 1) = true
+      · simp only [down,ite_true] at fits ⊢
+        exact fun m => fits (held ▸ m)
+      · simp only [down,Bool.false_eq_true,ite_false] at fits ⊢
+        change _ ∈ w.held
+        rw [held]
+        exact fits
+  | _ => cases mine
+
+private theorem target_ok {c : Client.State lim} {lookup : Lookup} {id : UInt32} {h : Handle "wl_surface"}
+    (found : lookup id = some h) (same : h.id = id) (shown : (c.presentable h).isSome) :
+    target c lookup id = some h := by
+  simp [target,found,same,shown,guard]
+
+private theorem pointerEvent_delivers {o : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {args : List Arg} {h : Handle "wl_surface"} {raw : RawEvent}
+    (none_ : o.requests = #[]) (fresh : o.deliveries = #[])
+    (closed : o.state.Closed) (read : Read lim o.registry .pointer f args)
+    (room : 2 ≤ lim.eventQueue) (shown : (c.presentable h).isSome)
+    (means : o.state.Means lookup .pointer f.opcode args h raw) (fits : o.state.Fits raw) :
+    ∃ x, pointerEvent o c lookup f = .ok x ∧ Delivers lim h raw x := by
+  by_cases later : f.opcode ≠ 0 ∧ f.opcode ≠ 1
+  · obtain ⟨over,e,calm,still,ok,what⟩ := pointerEvent_sends (c := c) means rfl rfl later read
+    obtain ⟨short,a,b⟩ := point_run (lim := lim) (v := o.state.stream) (last := o.state.stream.last)
+      (m := mods o.state) calm still
+    refine ⟨_,ok,Delivers.send none_ fresh ?_ ?_⟩
+    · rw [ite_eq_left over]
+      rcases what with ⟨rfl,k⟩ | ⟨shut,rfl⟩
+      · exact a (k fits)
+      · exact b shut
+    · rw [ite_eq_left over]
+      exact Nat.le_trans short room
+  · unfold Read at read
+    generalize code : f.opcode = op at read means later
+    cases means with
+    | @entered serial id x y _ free found same =>
+      have empty : o.state.stream = {} := closed free
+      have ran := Validator.step_plain lim {} (.pointer ⟨.enter,⟨fixed x,fixed y⟩,mods o.state,none⟩) rfl
+        (fun p e => by cases e)
+      rw [ite_eq_left (show Validator.State.Allows {} (RawEvent.clamp lim
+        (.pointer ⟨.enter,⟨fixed x,fixed y⟩,mods o.state,none⟩)) from rfl)] at ran
+      have d := Delivers.send (o := {o with state := {o.state with hover := some h},crossing := .enter serial})
+        (h := h) (raw := [.pointer ⟨.enter,⟨fixed x,fixed y⟩,mods o.state,none⟩])
+        (e := .pointer ⟨.enter,⟨fixed x,fixed y⟩,mods o.state,none⟩) none_ fresh
+        (by dsimp only; rw [ite_eq_left rfl,empty,Validator.run_one,ran]; exact .head _)
+        (by dsimp only; rw [ite_eq_left rfl,empty,Validator.run_one,ran]; exact Nat.le_of_succ_le room)
+      refine ⟨_,?_,d⟩
+      simp only [pointerEvent,code,bind,Except.bind,pure,Except.pure,show Arguments.unpack lim o.registry.endian
+        ⟨f.objectId,0,[.uint,.object false,.fixed,.fixed]⟩ f = _ from read,target_ok found same shown,free,
+        Option.isSome_none,Bool.false_eq_true,ite_false]
+    | left over same calm =>
+      have run : pointerEvent o c lookup f = .ok (o.depart false) := by
+        simp only [pointerEvent,code,bind,Except.bind,pure,Except.pure,show Arguments.unpack lim o.registry.endian
+          ⟨f.objectId,1,[.uint,.object false]⟩ f = _ from read,over]
+        rw [ite_eq_left (by simp [same])]
+      have ran := Validator.step_plain lim o.state.stream (.pointer ⟨.leave,o.state.stream.last,{},none⟩) rfl
+        (fun p e => by cases e)
+      rw [ite_eq_left (show Validator.State.Allows _ (RawEvent.clamp lim (.pointer ⟨.leave,_,_,_⟩)) from fits)] at ran
+      refine ⟨_,run,?_⟩
+      have d := Delivers.send (o := o) (h := h) (raw := [.pointer ⟨.leave,o.state.stream.last,{},none⟩])
+        (e := .pointer ⟨.leave,o.state.stream.last,{},none⟩) none_ fresh
+        (by rw [ite_eq_left over,Validator.run_one,ran]; exact .head _)
+        (by rw [ite_eq_left over,Validator.run_one,ran]; exact Nat.le_of_succ_le room)
+      simp only [Output.depart,Id.run,pure,over,calm,List.isEmpty_nil,Bool.not_true,Bool.or_false,
+        Bool.false_eq_true,ite_false]
+      exact d
+    | returned _ l => exact absurd l later
+    | _ => exact absurd ⟨by decide,by decide⟩ later
+
+private theorem events_short (map : XkbKeymap) (now : XkbKeymap.State) (code : UInt32) (down again : Bool) :
+    (map.events now code down again).length ≤ 2 := by
+  unfold XkbKeymap.events
+  split
+  · decide +revert
+  · rename_i k _
+    cases X11.Keymap.text? k <;> simp
+
+private theorem keyboardEvent_delivers {o : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {args : List Arg} {h : Handle "wl_surface"} {raw : RawEvent} {now : Nat}
+    (none_ : o.requests = #[]) (fresh : o.deliveries = #[])
+    (read : Read lim o.registry .keyboard f args)
+    (room : o.state.Room lim o.registry.endian .keyboard args) (shown : (c.presentable h).isSome)
+    (means : o.state.Means lookup .keyboard f.opcode args h raw) :
+    ∃ x, keyboardEvent o c lookup f none now = .ok x ∧ Delivers lim h raw x := by
+  unfold Read at read
+  generalize code : f.opcode = op at read means
+  obtain ⟨room,more⟩ := room
+  cases means with
+  | @focused serial id bytes _ free found same =>
+    obtain ⟨held,has⟩ := keys_iff.1.mpr more
+    have ran (v : Validator.State) := Validator.step_plain lim v (.window (.focus true)) rfl
+      (fun p e => by cases e)
+    have open_ (v : Validator.State) : v.Allows (RawEvent.clamp lim (.window (.focus true))) := fun e => by cases e
+    have d := Delivers.send (o := {o with state := {o.state with focus := some h,held}}) (h := h)
+      (raw := [.window (.focus true)]) (e := .window (.focus true)) none_ fresh
+      (by rw [Validator.run_one,ran,ite_eq_left (open_ _)]; exact .head _)
+      (by rw [Validator.run_one,ran,ite_eq_left (open_ _)]; exact Nat.le_trans (Nat.le_add_right 1 _)
+            (Nat.le_trans (Nat.add_le_add_right (Nat.le_succ 1) _) room))
+    refine ⟨_,?_,d⟩
+    simp only [keyboardEvent,code,bind,Except.bind,pure,Except.pure,show Arguments.unpack lim o.registry.endian
+      ⟨f.objectId,1,[.uint,.object false,.array]⟩ f = _ from read,has,target_ok found same shown,free,
+      Option.isSome_none,Bool.false_eq_true,ite_false]
+  | @blurred serial id _ has same =>
+    have few : (Validator.repairs lim (if o.state.hover = some h then o.state.stream else {})).length + 1 ≤
+        lim.eventQueue := by
+      split
+      · omega
+      · exact Nat.le_trans (Nat.le_succ 1) (Nat.le_trans (Nat.le_add_right 2 _) room)
+    have d := Delivers.send (o := o) (h := h) (raw := [.window (.focus false)]) (e := .window (.focus false))
+      none_ fresh
+      (by rw [Validator.run_one,Validator.step_reset _ _ _ rfl]; exact List.mem_append_right _ (.head _))
+      (by rw [Validator.run_one,Validator.step_reset _ _ _ rfl,List.length_append]; exact few)
+    refine ⟨o.blur,?_,?_⟩
+    · simp only [keyboardEvent,code,bind,Except.bind,pure,Except.pure,show Arguments.unpack lim o.registry.endian
+        ⟨f.objectId,2,[.uint,.object false]⟩ f = _ from read,has]
+      rw [ite_eq_left (by simp [same])]
+    · simp only [Output.blur,Id.run,pure,has]
+      exact d
+  | @struck serial time key value _ map _ has mapped small new says =>
+    obtain ⟨fits,texts⟩ := more
+    have sent (y : Output lim) (a : y.requests = #[]) (b : y.deliveries = #[]) :
+        ∃ x, y.strike h (map.events o.state.modifiers key (value == 1)) = .ok x ∧ Delivers lim h raw x := by
+      refine ⟨_,strike_ok (texts map mapped),Delivers.send a b ?_ ?_⟩
+      · rw [events_plain]
+        have same : raw.clamp lim = raw := by
+          revert says
+          unfold XkbKeymap.events
+          split
+          · intro m; cases m
+          · intro m
+            rcases List.mem_cons.mp m with rfl | m
+            · rfl
+            · obtain ⟨_,_,rfl⟩ := List.mem_map.mp m; rfl
+        rw [same]
+        exact List.mem_map.mpr ⟨raw,says,rfl⟩
+      · rw [events_plain,List.length_map]
+        exact Nat.le_trans (events_short ..) (Nat.le_trans (Nat.le_add_right 2 _) room)
+    simp only [keyboardEvent,code,bind,Except.bind,pure,Except.pure,show Arguments.unpack lim o.registry.endian
+      ⟨f.objectId,3,[.uint,.uint,.uint,.uint]⟩ f = _ from read,has]
+    have changes : (decide (value > 1) || o.state.held.contains key == (value == 1)) = false := by
+      rw [Bool.or_eq_false_iff]
+      exact ⟨decide_eq_false (UInt32.not_lt.mpr small),beq_eq_false_iff_ne.mpr new⟩
+    rw [changes]
+    by_cases down : (value == 1) = true
+    · rw [down] at sent
+      simp only [down,Bool.false_eq_true,ite_false,ite_true,
+        (Limits.check_eq_ok_iff lim .eventQueue (o.state.held.size + 1)).mpr fits,mapped]
+      exact sent _ none_ fresh
+    · have down : (value == 1) = false := Bool.eq_false_iff.mpr down
+      rw [down] at sent
+      simp only [down,Bool.false_eq_true,ite_false,mapped]
+      exact sent _ none_ fresh
+
+/-- An event that the protocol has here, of a live object and within the limits, is delivered. -/
+theorem State.receive_delivers {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {who : Sender} {args : List Arg} {h : Handle "wl_surface"} {raw : RawEvent} (now : Nat)
+    (closed : s.Closed) (header : f.header.Valid lim) (seat : (c.registry.resolve s.seat).isSome)
+    (sender : s.sender f = some who) (live : who.Live s c.registry) (device : who ≠ .seat)
+    (read : match who.types f.opcode with
+      | some ts => Arguments.unpack lim c.registry.endian ⟨f.objectId,f.opcode,ts⟩ f = .ok args
+      | none => args = [])
+    (shown : (c.presentable h).isSome) (room : (s.begun c).Room lim c.registry.endian who args)
+    (means : (s.begun c).Means lookup who f.opcode args h raw) (fits : (s.begun c).Fits raw) :
+    ∃ o, s.receive c lookup f none now = .ok o ∧
+      ∃ d ∈ o.deliveries, d.surface = h ∧ ⟨raw.clamp lim,false⟩ ∈ d.events := by
+  obtain ⟨b,began⟩ := beginStep_ok seat
+  obtain ⟨_,state,registry,none_,fresh⟩ := beginStep_begun began
+  have begun : (s.begun c).Closed := by
+    unfold State.begun State.Closed
+    dsimp only
+    repeat' split
+    all_goals first | exact closed | exact fun _ => rfl
+  rw [← state] at room means fits begun
+  rw [← registry] at read room
+  cases who with
+  | seat => exact absurd rfl device
+  | pointer =>
+    obtain ⟨x,ok,k⟩ := pointerEvent_delivers (c := c) none_ fresh begun read
+      (Nat.le_trans (Nat.le_add_right 2 _) room.1) shown means fits
+    refine ⟨_,receive_ok (dispatch_pointer header began sender live ok k.check),?_⟩
+    obtain ⟨_,d,e,at_,m,_⟩ := k
+    exact ⟨d,by simp [e],at_,m⟩
+  | keyboard =>
+    obtain ⟨x,ok,k⟩ := keyboardEvent_delivers (c := c) (now := now) none_ fresh read room shown means
+    refine ⟨_,receive_ok (dispatch_keyboard header began sender live (fun _ => rfl) ok k.check),?_⟩
+    obtain ⟨_,d,e,at_,m,_⟩ := k
+    exact ⟨d,by simp [e],at_,m⟩
+
+/-! ## The devices, the focus and the pointer after a frame -/
+
+private theorem send_closed {o : Output lim} (h : o.state.Closed) (w : Handle "wl_surface")
+    (raw : List RawEvent) (rep : Bool) : (o.send w raw rep).state.Closed := by
+  unfold State.Closed at *
+  simp only [Output.send,Id.run,pure,beq_iff_eq]
+  split <;> split <;> rename_i a b
+  all_goals first
+    | exact h
+    | exact fun e => absurd (b.symm.trans e) nofun
+    | exact fun e => absurd (a.symm.trans e) nofun
+
+private theorem blur_closed {o : Output lim} (h : o.state.Closed) : o.blur.state.Closed := by
+  simp only [Output.blur,Id.run,pure]
+  split
+  · exact send_closed h _ _ _
+  · exact h
+
+private theorem depart_closed {o : Output lim} (h : o.state.Closed) (lost : Bool) :
+    (o.depart lost).state.Closed := by
+  simp only [Output.depart,Id.run,pure]
+  split
+  · exact fun _ => rfl
+  · exact h
+
+private theorem begun_closed {s : State} (c : Client.State lim) (h : s.Closed) : (s.begun c).Closed := by
+  unfold State.begun State.Closed
+  dsimp only
+  repeat' split
+  all_goals first | exact h | exact fun _ => rfl
+
+private theorem capabilities_closed {o x : Output lim} {mask : UInt32} (h : o.state.Closed)
+    (ok : capabilities o mask = .ok x) : x.state.Closed := by
+  simp only [capabilities,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact h
+         | exact depart_closed h true
+         | exact blur_closed h
+         | exact blur_closed (depart_closed h true))
+
+private theorem keyboardEvent_closed {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {b : Option ByteArray} {now : Nat} (h : o.state.Closed) (ok : keyboardEvent o c lookup f b now = .ok x) :
+    x.state.Closed := by
+  simp only [keyboardEvent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact h
+         | exact blur_closed h
+         | (refine send_closed ?_ _ _ _; exact h))
+    | (rw [strike_eq ok]; refine send_closed ?_ _ _ _; exact h)
+
+private theorem pointerEvent_closed {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    (h : o.state.Closed) (ok : pointerEvent o c lookup f = .ok x) : x.state.Closed := by
+  simp only [pointerEvent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | with_reducible exact h
+         | with_reducible exact depart_closed h false
+         | with_reducible exact send_closed h _ _ _
+         | (refine send_closed (fun e => ?_) _ _ _; cases e))
+
+/-- A frame leaves the stream of the pointer closed when no window has it. -/
+theorem State.receive_closed {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {o : Output lim} (h : s.Closed)
+    (ok : s.receive c lookup f keymap now = .ok o) : o.state.Closed := by
+  obtain ⟨x,made,rfl⟩ := receive_dispatch ok
+  obtain ⟨_,b,who,began,_,k⟩ := dispatch_handled made
+  have shut := begun_closed c h
+  rw [← (beginStep_begun began).2.1] at shut
+  suffices last : x.state.Closed from last
+  cases k with
+  | keyboard _ _ _ _ ok => exact keyboardEvent_closed shut ok
+  | pointer _ _ _ _ ok => exact pointerEvent_closed shut ok
+  | devices _ _ _ ok => exact capabilities_closed shut ok
+  | name _ _ _ same => rw [same]; exact shut
+  | unknown _ _ same => rw [same]; exact shut
+
+/-- So does a repeat. -/
+theorem State.again_closed {s : State} {c : Client.State lim} {now : Nat} {o : Output lim} (h : s.Closed)
+    (ok : s.again c now = .ok o) : o.state.Closed := by
+  simp only [again,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i b began
+  have shut := begun_closed c h
+  rw [← (beginStep_begun began).2.1] at shut
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i struck
+    rw [check_eq ok,strike_eq struck]
+    refine send_closed ?_ _ _ _
+    exact shut
+  · cases ok
+    exact shut
+
+/-- A new seat has no window under the pointer, and nothing is open. -/
+theorem bindSeat_closed {r : Registry.State lim} {o : Output lim} (ok : bindSeat r = .ok o) :
+    o.state.Closed ∧ o.state.pointer = none ∧ o.state.keyboard = none ∧ o.state.focus = none := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok
+  exact ⟨fun _ => rfl,rfl,rfl,rfl⟩
+
+private theorem keyboardEvent_devices {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {b : Option ByteArray} {now : Nat} (ok : keyboardEvent o c lookup f b now = .ok x) :
+    x.state.pointer = o.state.pointer ∧ x.state.keyboard = o.state.keyboard := by
+  have sent (y : Output lim) (h raw) : (y.send h raw).state.pointer = y.state.pointer ∧
+      (y.send h raw).state.keyboard = y.state.keyboard :=
+    ⟨(send_rest ..).2.2,congrArg (·.2.1) (send_board ..)⟩
+  simp only [keyboardEvent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact ⟨rfl,rfl⟩
+         | exact blur_devices o
+         | exact sent _ _ _)
+    | (rw [strike_eq ok]; exact sent _ _ _)
+
+private theorem pointerEvent_devices {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    (ok : pointerEvent o c lookup f = .ok x) :
+    x.state.pointer = o.state.pointer ∧ x.state.keyboard = o.state.keyboard := by
+  refine ⟨?_,congrArg (·.2.1) (pointerEvent_board ok)⟩
+  simp only [pointerEvent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | with_reducible rfl
+         | with_reducible exact (depart_devices o false).1
+         | exact (send_rest ..).2.2)
+
+private theorem begun_devices (s : State) (c : Client.State lim) :
+    (s.begun c).pointer = s.pointer ∧ (s.begun c).keyboard = s.keyboard := by
+  unfold State.begun
+  dsimp only
+  repeat' split
+  all_goals exact ⟨rfl,rfl⟩
+
+/-- The mask of a `wl_seat.capabilities` event of this seat. -/
+def State.capability (s : State) (r : Registry.State lim) (f : Frame) : Option UInt32 :=
+  if s.sender f = some .seat ∧ f.opcode = 0 then
+    match Arguments.unpack lim r.endian ⟨f.objectId,0,[.uint]⟩ f with
+    | .ok [.uint mask] => some mask
+    | _ => none
+  else none
+
+/-- `wl_seat.capabilities` decides which devices the seat has. No other frame changes them. -/
+theorem State.receive_devices {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {o : Output lim} (ok : s.receive c lookup f keymap now = .ok o) :
+    (s.sender f = some .seat ∧ f.opcode = 0 → (s.capability c.registry f).isSome) ∧
+    match s.capability c.registry f with
+    | some mask => o.state.pointer.isSome = (mask &&& 1 != 0) ∧ o.state.keyboard.isSome = (mask &&& 2 != 0)
+    | none => o.state.pointer = s.pointer ∧ o.state.keyboard = s.keyboard := by
+  obtain ⟨x,made,rfl⟩ := receive_dispatch ok
+  obtain ⟨_,b,who,began,sender,k⟩ := dispatch_handled made
+  have same := begun_devices s c
+  rw [← (beginStep_begun began).2.1] at same
+  unfold State.capability
+  cases k with
+  | keyboard _ _ _ _ ok =>
+    rw [ite_eq_right (by rw [sender]; exact fun e => by cases e.1)]
+    have held := keyboardEvent_devices ok
+    exact ⟨by rw [sender]; exact fun e => (by cases e.1),held.1.trans same.1,held.2.trans same.2⟩
+  | pointer _ _ _ _ ok =>
+    rw [ite_eq_right (by rw [sender]; exact fun e => by cases e.1)]
+    have held := pointerEvent_devices ok
+    exact ⟨by rw [sender]; exact fun e => (by cases e.1),held.1.trans same.1,held.2.trans same.2⟩
+  | devices _ code read ok =>
+    rw [ite_eq_left ⟨sender,code⟩,read]
+    have held := capabilities_devices ok
+    exact ⟨fun _ => rfl,held⟩
+  | name _ code _ kept =>
+    rw [ite_eq_right (by rw [code]; exact fun e => by cases e.2),kept]
+    exact ⟨by rw [code]; exact fun e => (by cases e.2),same⟩
+  | unknown _ code kept =>
+    rw [ite_eq_right (fun e => code.1 e.2),kept]
+    exact ⟨fun e => absurd e.2 code.1,same⟩
+
+/-- A repeat keeps the devices. -/
+theorem State.again_devices {s : State} {c : Client.State lim} {now : Nat} {o : Output lim}
+    (ok : s.again c now = .ok o) : o.state.pointer = s.pointer ∧ o.state.keyboard = s.keyboard := by
+  refine ⟨(again_exact ok).2.2.2.2.2,?_⟩
+  simp only [again,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i b began
+  have same := (begun_devices s c).2
+  rw [← (beginStep_begun began).2.1] at same
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i struck
+    rw [check_eq ok,strike_eq struck]
+    refine (congrArg (·.2.1) (send_board ..) : _ = _).trans ?_
+    exact same
+  · cases ok
+    exact same
+
+/-- `wl_keyboard.repeat_info` gives the rate and the delay of the repeats, and neither is negative. -/
+theorem State.receive_info {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {o : Output lim} (ok : s.receive c lookup f keymap now = .ok o)
+    (sender : s.sender f = some .keyboard) (code : f.opcode = 5) :
+    ∃ rate delay, Arguments.unpack lim c.registry.endian ⟨f.objectId,5,[.int,.int]⟩ f = .ok [.int rate,.int delay] ∧
+      0 ≤ rate.toInt ∧ 0 ≤ delay.toInt ∧
+      o.state.repeats = (s.begun c).repeats.info rate.toInt.toNat delay.toInt.toNat := by
+  obtain ⟨x,made,rfl⟩ := receive_dispatch ok
+  obtain ⟨_,b,who,began,same,k⟩ := dispatch_handled made
+  cases sender.symm.trans same
+  obtain ⟨_,state,registry,_,_⟩ := beginStep_begun began
+  cases k with
+  | keyboard _ _ _ _ ok =>
+    simp only [keyboardEvent,code,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i rate delay read
+    split at ok <;> try contradiction
+    rename_i good
+    cases ok
+    simp only [Bool.or_eq_true,decide_eq_true_eq,not_or] at good
+    rw [registry] at read
+    refine ⟨rate,delay,read,?_,?_,by rw [← state]⟩
+    · exact Int.not_lt.mp fun l => good.1 (Int32.lt_iff_toInt_lt.mpr l)
+    · exact Int.not_lt.mp fun l => good.2 (Int32.lt_iff_toInt_lt.mpr l)
+
+private theorem send_place (o : Output lim) (h : Handle "wl_surface") (raw : List RawEvent) (rep : Bool) :
+    (o.send h raw rep).state.focus = o.state.focus ∧ (o.send h raw rep).state.held = o.state.held :=
+  ⟨congrArg (·.2.2.1) (send_board ..),congrArg (·.2.2.2.1) (send_board ..)⟩
+
+private theorem blur_focus (o : Output lim) : o.blur.state.focus = none := by
+  simp only [Output.blur,Id.run,pure]
+  split
+  · rfl
+  · exact Option.eq_none_iff_forall_ne_some.mpr ‹_›
+
+private theorem target_some {c : Client.State lim} {lookup : Lookup} {id : UInt32} {h : Handle "wl_surface"}
+    (found : target c lookup id = some h) : id = h.id ∧ lookup id = some h ∧ (c.presentable h).isSome := by
+  simp only [target,bind,Option.bind_eq_some_iff,guard,pure] at found
+  obtain ⟨w,at_,_,same,e⟩ := found
+  cases e
+  split at same <;> cases same
+  rename_i both
+  simp only [Bool.and_eq_true,beq_iff_eq] at both
+  exact ⟨both.1,at_,both.2⟩
+
+private theorem keyboardEvent_place {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {b : Option ByteArray} {now : Nat} (ok : keyboardEvent o c lookup f b now = .ok x) :
+    x.state.hover = o.state.hover ∧ ∀ h, x.state.focus = some h → o.state.focus = some h ∨
+      f.opcode = 1 ∧ (c.presentable h).isSome ∧ lookup h.id = some h ∧
+      ∃ serial keys, Arguments.unpack lim o.registry.endian ⟨f.objectId,1,[.uint,.object false,.array]⟩ f =
+          .ok [.uint serial,.object h.id,.array keys] ∧ Snapshot lim o.registry.endian keys ∧
+        ∀ code, x.state.pressed code = (announced o.registry.endian keys).contains code := by
+  have same {y : Output lim} (a : y.state.hover = o.state.hover) (b : y.state.focus = o.state.focus) :
+      y.state.hover = o.state.hover ∧ ∀ h, y.state.focus = some h → o.state.focus = some h ∨
+        f.opcode = 1 ∧ (c.presentable h).isSome ∧ lookup h.id = some h ∧
+        ∃ serial keys, Arguments.unpack lim o.registry.endian ⟨f.objectId,1,[.uint,.object false,.array]⟩ f =
+            .ok [.uint serial,.object h.id,.array keys] ∧ Snapshot lim o.registry.endian keys ∧
+          ∀ code, y.state.pressed code = (announced o.registry.endian keys).contains code :=
+    ⟨a,fun h e => .inl (b ▸ e)⟩
+  simp only [keyboardEvent,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact same rfl rfl)
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i serial id bytes read
+    split at ok <;> try contradiction
+    rename_i held has
+    split at ok
+    · rename_i w found
+      split at ok <;> cases ok
+      obtain ⟨rfl,at_,shown⟩ := target_some found
+      rw [code] at read
+      refine ⟨(send_same ..).1,fun h e => .inr ?_⟩
+      rw [(send_place ..).1] at e
+      cases e
+      refine ⟨code,shown,at_,serial,bytes,read,keys_iff.1.mp ⟨held,has⟩,fun key => ?_⟩
+      unfold State.pressed
+      rw [(send_place ..).2]
+      exact keys_iff.2 held has key
+    · cases ok; exact same rfl rfl
+  · repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok
+         first
+           | exact same rfl rfl
+           | exact ⟨(blur_same o).1,fun h e => by rw [blur_focus] at e; cases e⟩)
+  · repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact same rfl rfl)
+      | (rw [strike_eq ok]; exact same (send_same ..).1 (send_place ..).1)
+  all_goals
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact same rfl rfl)
+
+private theorem pointerEvent_place {o x : Output lim} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    (ok : pointerEvent o c lookup f = .ok x) :
+    x.state.focus = o.state.focus ∧ ∀ h, x.state.hover = some h → o.state.hover = some h ∨
+      f.opcode = 0 ∧ (c.presentable h).isSome ∧ lookup h.id = some h ∧
+      ∃ serial x y, Arguments.unpack lim o.registry.endian
+        ⟨f.objectId,0,[.uint,.object false,.fixed,.fixed]⟩ f =
+          .ok [.uint serial,.object h.id,.fixed x,.fixed y] := by
+  refine ⟨congrArg (·.2.2.1) (pointerEvent_board ok),fun h => ?_⟩
+  simp only [pointerEvent,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i code
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i serial id x y read
+    split at ok
+    · rename_i w found
+      split at ok <;> cases ok
+      obtain ⟨rfl,at_,shown⟩ := target_some found
+      rw [code] at read
+      intro e
+      rw [(send_same ..).1] at e
+      cases e
+      exact .inr ⟨code,shown,at_,serial,x,y,read⟩
+    · cases ok; exact .inl
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok
+         first
+           | with_reducible exact .inl
+           | (rw [(send_same ..).1]; exact .inl)
+           | (intro e
+              rcases depart_followed o false with ⟨a,b⟩ | ⟨_,b⟩
+              · rw [a,b] at e; cases e
+              · rw [b] at e; cases e))
+
+private theorem capabilities_place {o x : Output lim} {mask : UInt32} (ok : capabilities o mask = .ok x)
+    (h : Handle "wl_surface") : (x.state.hover = some h → o.state.hover = some h) ∧
+      (x.state.focus = some h → o.state.focus = some h) := by
+  have away : (o.depart true).state.hover = some h → o.state.hover = some h := by
+    intro e
+    rcases depart_followed o true with ⟨a,b⟩ | ⟨_,b⟩
+    · rw [a,b] at e; cases e
+    · rw [b] at e; cases e
+  have still : (o.depart true).state.focus = o.state.focus := congrArg (·.2.2.1) (depart_board o true)
+  -- After the pointer the keyboard goes, from any state that has the same or less.
+  have second {y z : Output lim} (a : y.state.hover = some h → o.state.hover = some h)
+      (e : z.state.hover = y.blur.state.hover) (n : z.state.focus = none) :
+      (z.state.hover = some h → o.state.hover = some h) ∧ (z.state.focus = some h → o.state.focus = some h) := by
+    rw [e,n,(blur_same y).1]
+    exact ⟨a,fun e => by cases e⟩
+  by_cases on : (mask &&& 1 != 0) = true <;> by_cases off : (mask &&& 2 != 0) = true
+  all_goals
+    simp only [capabilities,bind,Except.bind,pure,Except.pure,on,off,ite_true] at ok
+    repeat' split at ok
+  all_goals try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact ⟨id,id⟩
+    | exact ⟨away,fun e => still ▸ e⟩
+    | (refine second ?_ (Eq.refl _) (Eq.refl _)
+       first | exact id | exact away)
+
+/-- A window gets the pointer only from `wl_pointer.enter`, and the focus only from `wl_keyboard.enter`,
+which also says what keys are down. Both name a window of the table that is shown. -/
+theorem State.receive_place {s : State} {c : Client.State lim} {lookup : Lookup} {f : Frame}
+    {keymap : Option ByteArray} {now : Nat} {o : Output lim} (ok : s.receive c lookup f keymap now = .ok o)
+    (h : Handle "wl_surface") :
+    (o.state.hover = some h → (s.begun c).hover = some h ∨
+      s.sender f = some .pointer ∧ f.opcode = 0 ∧ (c.presentable h).isSome ∧ lookup h.id = some h ∧
+      ∃ serial x y, Arguments.unpack lim c.registry.endian
+        ⟨f.objectId,0,[.uint,.object false,.fixed,.fixed]⟩ f =
+          .ok [.uint serial,.object h.id,.fixed x,.fixed y]) ∧
+    (o.state.focus = some h → (s.begun c).focus = some h ∨
+      s.sender f = some .keyboard ∧ f.opcode = 1 ∧ (c.presentable h).isSome ∧ lookup h.id = some h ∧
+      ∃ serial keys, Arguments.unpack lim c.registry.endian ⟨f.objectId,1,[.uint,.object false,.array]⟩ f =
+          .ok [.uint serial,.object h.id,.array keys] ∧ Snapshot lim c.registry.endian keys ∧
+        ∀ code, o.state.pressed code = (announced c.registry.endian keys).contains code) := by
+  obtain ⟨x,made,rfl⟩ := receive_dispatch ok
+  obtain ⟨_,b,who,began,sender,k⟩ := dispatch_handled made
+  obtain ⟨_,state,registry,_,_⟩ := beginStep_begun began
+  rw [← state,← registry]
+  cases k with
+  | keyboard _ _ _ _ ok =>
+    have p := keyboardEvent_place ok
+    refine ⟨fun e => .inl (p.1 ▸ e),fun e => ?_⟩
+    rcases p.2 h e with e | e
+    · exact .inl e
+    · exact .inr ⟨sender,e⟩
+  | pointer _ _ _ _ ok =>
+    have p := pointerEvent_place ok
+    refine ⟨fun e => ?_,fun e => .inl (p.1 ▸ e)⟩
+    rcases p.2 h e with e | e
+    · exact .inl e
+    · exact .inr ⟨sender,e⟩
+  | devices _ _ _ ok =>
+    have p := capabilities_place ok h
+    exact ⟨fun e => .inl (p.1 e),fun e => .inl (p.2 e)⟩
+  | name _ _ _ kept => rw [kept]; exact ⟨.inl,.inl⟩
+  | unknown _ _ kept => rw [kept]; exact ⟨.inl,.inl⟩
 
 end LeanGtk.Wayland.Seat

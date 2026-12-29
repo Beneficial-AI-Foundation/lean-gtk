@@ -4346,4 +4346,82 @@ theorem State.ReleaseReady.plan {sample : Instant} {c : Backend.SelectionClaim}
     simp only [State.idle,more,state,denied,Bool.false_eq_true,ite_false,State.sampled,endpoint,work]
     rfl
 
+/-! ## Keymap and seat frames up to the driver (review/PLAN.md §8b) -/
+
+private theorem bind_ok {α β : Type} {x : Result α} {g : α → Result β} {b : β} (ok : (x >>= g) = .ok b) :
+    ∃ a, x = .ok a ∧ g a = .ok b := by
+  cases x with
+  | error => cases ok
+  | ok a => exact ⟨a,rfl,ok⟩
+
+/-- The backend takes the bytes of a keymap only for the frame that waits for them, with the size that this
+frame announced, and only if the session accepts both. That holds before the first configure, too. -/
+theorem keymap_accepted {s t : Backend.State σ μ ε ρ lim} {bytes : ByteArray} {out : Output μ ε}
+    (ok : Backend.keymap s bytes = .ok (t,out)) : s.descriptor = some (.keymap bytes.size) ∧
+      ∃ f u, s.session.clear.receive s.cfg.title s.cfg.appId f (some bytes) = .ok u := by
+  simp only [Backend.keymap,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i f size held
+  split at ok <;> try contradiction
+  rename_i length
+  have eq : bytes.size = size := by simpa using length
+  refine ⟨?_,f,?_⟩
+  · unfold Backend.State.descriptor
+    rw [held,eq]
+    rfl
+  · obtain ⟨u,got,_⟩ := bind_ok ok
+    exact ⟨u,got⟩
+
+/-- Whatever the loop asks of the backend, the session takes the steps of a history, and after it closes
+the window at most. -/
+theorem invoke_history {s t : Backend.State σ μ ε ρ lim} {op : Call μ ρ} {out : Output μ ε}
+    (ok : op.invoke s = .ok (t,out)) :
+    ∃ xs u, Session.Run s.session xs u ∧ (t.session = u ∨ u.finish = .ok t.session) := by
+  have all {texts} (h : Backend.Copied s.session t.session texts) :
+      ∃ xs u, Session.Run s.session xs u ∧ (t.session = u ∨ u.finish = .ok t.session) := by
+    obtain ⟨xs,u,run,_,last⟩ := h
+    exact ⟨xs,u,run,last⟩
+  cases op with
+  | step input => exact all (Backend.step_ordinary ok).1
+  | keymap bytes => exact all (Backend.keymap_ordinary ok).1
+  | served => exact all (Backend.served_ordinary ok).1
+  | pasted result => exact all (Backend.pasted_ends ok).1
+  | repeated now => exact all (Backend.repeated_ordinary ok).1
+  | denied source => exact all (Backend.denied_ordinary ok).1
+
+/-- The loop asks the driver for exactly the bytes that the frame announced, and gives the answer to the
+backend. -/
+theorem State.plan_keymap {sample : Instant} {e : δ} {size : UInt32}
+    {resume : ByteArray → Result (State σ μ ε ρ τ δ lim)} {n : Nat}
+    (ok : s.plan sample = .ok (.take e size resume)) (what : s.program.descriptor = some (.keymap n)) :
+    n ≤ 262144 ∧ size.toNat = n ∧
+      ∀ bytes, Callback (s.sampled sample) (.keymap bytes) (resume bytes) := by
+  have what : s.backend.descriptor = some (.keymap n) := what
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  case h_2 => cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  split at ok
+  · simp only [State.turn] at ok
+    repeat' split at ok
+    all_goals cases ok
+  split at ok; · cases ok
+  split at ok
+  · repeat' split at ok
+    all_goals cases ok
+  split at ok
+  · split at ok <;> cases ok
+  split at ok; · cases ok
+  simp only [what] at ok
+  split at ok; · cases ok
+  split at ok; · cases ok
+  rename_i small
+  split at ok <;> cases ok
+  refine ⟨Nat.le_of_not_lt small,?_,fun bytes => .take bytes⟩
+  simp only [Nat.toUInt32_eq,UInt32.toNat_ofNat']
+  omega
+
 end LeanGtk.Wayland.Loop

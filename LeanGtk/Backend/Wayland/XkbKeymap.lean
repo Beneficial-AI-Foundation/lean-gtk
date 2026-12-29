@@ -526,5 +526,281 @@ def events (map : XkbKeymap) (state : State) (code : UInt32) (down : Bool)
   | none => []
   | some key => .key key :: (X11.Keymap.text? key).toList.map (fun s => .text (.commit s))
 
+/-! ## What an accepted keymap is (Plan.md §4.10 B-1) -/
+
+/-- The bytes are one string in UTF-8 and then the one zero that ends it. -/
+def Terminated (b : ByteArray) : Prop :=
+  ∃ text : String, b = text.toUTF8.push 0 ∧ '\x00' ∉ text.toList
+
+private theorem bind_ok {α β : Type} {x : Result α} {f : α → Result β} {b : β}
+    (ok : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
+  cases x with
+  | error => cases ok
+  | ok a => exact ⟨a,rfl,ok⟩
+
+-- What each round of a loop keeps is true at its end.
+private theorem loop_keeps {α β : Type} {P : β → Prop} {f : α → β → Result (ForInStep β)}
+    {l : List α} {a b : β} (step : ∀ x a r, P a → f x a = .ok r → P r.value)
+    (start : P a) (ok : forIn l a f = .ok b) : P b := by
+  induction l generalizing a with
+  | nil => cases ok; exact start
+  | cons x l ih =>
+    simp only [List.forIn_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i r got
+    have k := step x a r start got
+    cases r with
+    | done => cases ok; exact k
+    | yield => exact ih k ok
+
+-- What each round that goes on needs is true of every element, if no round ends the loop.
+private theorem loop_all {α β : Type} {P : α → Prop} {f : α → β → Result (ForInStep β)}
+    {l : List α} {a b : β} (step : ∀ x a r, f x a = .ok r → P x ∧ ∃ c, r = .yield c)
+    (ok : forIn l a f = .ok b) : ∀ x ∈ l, P x := by
+  induction l generalizing a with
+  | nil => nofun
+  | cons x l ih =>
+    simp only [List.forIn_cons,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    rename_i r got
+    obtain ⟨k,c,rfl⟩ := step x a r got
+    exact List.forall_mem_cons.mpr ⟨k,ih ok⟩
+
+-- A round that does not end the loop.
+private def Goes {β : Type} (x : Result (ForInStep β)) : Prop := ∀ r, x = .ok r → ∃ c, r = .yield c
+
+private theorem goes_pure {β : Type} {b : β} : Goes (pure (.yield b)) := fun _ e => by
+  cases e; exact ⟨b,rfl⟩
+
+private theorem goes_throw {α β : Type} {e : Error} {f : α → Result (ForInStep β)} :
+    Goes ((throw e : Result α) >>= f) := nofun
+
+private theorem goes_ite {β : Type} {c : Prop} [Decidable c] {x y : Result (ForInStep β)}
+    (a : Goes x) (b : Goes y) : Goes (if c then x else y) := by split <;> assumption
+
+private theorem tokenize_clean {text : String} {ts : List String} (ok : tokenize text = .ok ts) :
+    '\x00' ∉ text.toList := by
+  unfold tokenize at ok
+  obtain ⟨_,done,_⟩ := bind_ok ok
+  rw [String.forIn_eq_forIn_toList] at done
+  intro has
+  refine loop_all (P := (· ≠ '\x00')) ?_ done _ has rfl
+  intro x a r got
+  refine ⟨fun zero => ?_,?_⟩
+  · subst zero; cases got
+  · revert r
+    show Goes _
+    repeat' first
+      | exact goes_throw
+      | exact goes_pure
+      | refine goes_ite ?_ ?_
+
+private theorem naming_ok {α : Type} {row : List String} {r : Result α} {x : α}
+    (ok : naming row r = .ok x) : r = .ok x := by
+  unfold naming at ok
+  split at ok
+  · contradiction
+  · exact ok
+
+private theorem number_range {s : String} {n : Nat} (ok : number s = .ok n) : 8 ≤ n ∧ n ≤ 4095 := by
+  simp only [number,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; simp_all)
+
+-- Every code of the table can be one of X11.
+private def Ranged (codes : Std.TreeMap String Nat) : Prop :=
+  ∀ (name : String) (n : Nat), codes[name]? = some n → 8 ≤ n ∧ n ≤ 4095
+
+private theorem keycode_ranged {c d : Codes} {row : List String} (h : Ranged c.codes)
+    (ok : keycode c row = .ok d) : Ranged d.codes := by
+  simp only [keycode,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | (cases ok
+       intro name n has
+       have r := number_range ‹_›
+       simp only [Std.TreeMap.getElem?_insert] at has
+       split at has
+       · cases has; exact r
+       · exact h name n has)
+
+private theorem keycodes_ranged {ts : List String} {codes : Std.TreeMap String Nat}
+    (ok : keycodes ts = .ok codes) : Ranged codes := by
+  simp only [keycodes,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i done
+  split at ok <;> try contradiction
+  cases ok
+  rw [← Array.forIn_toList] at done
+  refine loop_keeps (P := fun c : Codes => Ranged c.codes) ?_ ?_ done
+  · intro row c r h got
+    split at got <;> try contradiction
+    cases got
+    exact keycode_ranged h (naming_ok ‹_›)
+  · intro name n has
+    simp at has
+
+-- Every key has a code that X11 can have.
+private def Coded (entries : Std.TreeMap Nat XkbKey) : Prop :=
+  ∀ n, entries.contains n = true → 8 ≤ n ∧ n ≤ 4095
+
+private theorem symbol_coded {codes : Std.TreeMap String Nat} {r t : Rows} {row : List String}
+    (ranged : Ranged codes) (h : Coded r.entries) (ok : symbol codes r row = .ok t) :
+    Coded t.entries := by
+  simp only [symbol,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | (cases ok
+       intro n has
+       simp only [Std.TreeMap.contains_insert,Bool.or_eq_true,beq_iff_eq,
+         Std.LawfulEqCmp.compare_eq_iff_eq] at has
+       rcases has with rfl | has
+       · exact ranged _ _ ‹_›
+       · exact h n has)
+
+private theorem symbols_coded {codes : Std.TreeMap String Nat} {ts : List String} {map : XkbKeymap}
+    (ranged : Ranged codes) (ok : symbols codes ts = .ok map) : Coded map.entries := by
+  simp only [symbols,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i done
+  split at ok <;> try contradiction
+  cases ok
+  rw [← Array.forIn_toList] at done
+  refine loop_keeps (P := fun r : Rows => Coded r.entries) ?_ ?_ done
+  · intro row c r h got
+    split at got <;> try contradiction
+    cases got
+    exact symbol_coded ranged h (naming_ok ‹_›)
+  · intro n has
+    simp at has
+
+-- The reads of `decode`, in their order.
+private theorem decode_parts {lim : Limits} {b : ByteArray} {map : XkbKeymap}
+    (ok : decode lim b = .ok map) : lim.check .displayReply b.size = .ok () ∧ b.size ≤ 262144 ∧
+      ∃ data r rest text ts keys table,
+        (Bytes.Reader.ofBytes b "XKB").bytesN (b.size - 1) = .ok (data,r) ∧ r.u8 = .ok (0,rest) ∧
+        String.fromUTF8? data = some text ∧ tokenize text = .ok ts ∧ Ranged table ∧
+        symbols table keys = .ok map := by
+  unfold decode at ok
+  obtain ⟨_,fits,ok⟩ := bind_ok ok
+  extract_lets jp at ok
+  by_cases large : b.size > 262144
+  · rw [ite_eq_left large] at ok; cases ok
+  rw [ite_eq_right large] at ok
+  obtain ⟨⟨data,r⟩,read,ok⟩ := bind_ok ok
+  obtain ⟨⟨nul,rest⟩,ended,ok⟩ := bind_ok ok
+  replace ok : (if (nul != 0) = true then _ else _) = Except.ok map := ok
+  by_cases zero : (nul != 0) = true
+  · rw [ite_eq_left zero] at ok; cases ok
+  rw [ite_eq_right zero] at ok
+  have zero : nul = 0 := by simpa using zero
+  subst zero
+  cases valid : String.fromUTF8? data with
+  | none => rw [valid] at ok; cases ok
+  | some text =>
+  rw [valid] at ok
+  obtain ⟨ts,tokens,ok⟩ := bind_ok ok
+  obtain ⟨⟨rows⟩,_,ok⟩ := bind_ok ok
+  rcases rows with _ | ⟨top,_ | ⟨_,_⟩⟩
+  · cases ok
+  · replace ok : (match top with
+      | "xkb_keymap" :: rest => (_ : Result XkbKeymap)
+      | _ => _) = .ok map := ok
+    split at ok
+    · obtain ⟨_,_,ok⟩ := bind_ok ok
+      obtain ⟨parts,_,ok⟩ := bind_ok ok
+      obtain ⟨⟨codes,syms,_⟩,done,ok⟩ := bind_ok ok
+      cases codes with
+      | none => cases ok
+      | some table =>
+      cases syms with
+      | none => cases ok
+      | some keys =>
+      refine ⟨fits,Nat.le_of_not_lt large,data,r,rest,text,ts,keys,table,read,ended,valid,tokens,?_,ok⟩
+      rw [← Array.forIn_toList] at done
+      refine loop_keeps (P := fun x : Option (Std.TreeMap String Nat) × Option (List String) × Bool × Bool =>
+        ∀ table, x.1 = some table → Ranged table) ?_ ?_ done table rfl
+      · intro part a r h got
+        simp only [bind,Except.bind,pure,Except.pure] at got
+        repeat' split at got
+        all_goals first
+          | contradiction
+          | (cases got; exact h)
+          | (cases got; intro _ e; cases e; exact keycodes_ranged ‹_›)
+      · intro _ e
+        cases e
+    · cases ok
+  · cases ok
+
+/-- What was accepted is within both limits and is one string with its zero at the end. -/
+theorem decode_framed {lim : Limits} {b : ByteArray} {map : XkbKeymap} (ok : decode lim b = .ok map) :
+    b.size ≤ lim.displayReply ∧ b.size ≤ 262144 ∧ Terminated b := by
+  obtain ⟨fits,small,data,r,_,text,_,_,_,read,ended,valid,tokens,_,_⟩ := decode_parts ok
+  refine ⟨(Limits.check_eq_ok_iff ..).mp fits,small,text,?_,tokenize_clean tokens⟩
+  unfold String.fromUTF8? at valid
+  split at valid <;> cases valid
+  unfold Bytes.Reader.bytesN Bytes.Reader.take at read
+  split at read <;> cases read
+  rename_i valid
+  unfold Bytes.Reader.u8 Bytes.Reader.take at ended
+  split at ended <;> try contradiction
+  rename_i more
+  have last := congrArg Prod.fst (Except.ok.inj ended)
+  simp only [Bytes.Reader.byte,Bytes.Reader.advance,Bytes.Reader.ofBytes] at last more
+  have whole : (String.fromUTF8 _ valid).toUTF8 = b.extract 0 (0 + (b.size - 1)) := rfl
+  refine Eq.trans ?_ (congrArg (ByteArray.push · 0) whole).symm
+  refine ByteArray.ext_getElem ?_ fun i h k => ?_
+  · simp only [ByteArray.size_push,ByteArray.size_extract]; omega
+  · simp only [ByteArray.getElem_eq_getElem_data,ByteArray.data_push,Array.getElem_push]
+    split
+    · simp
+    · rename_i away
+      simp only [ByteArray.size_data,ByteArray.size_extract] at away
+      have : i = 0 + (b.size - 1) + 0 := by omega
+      subst this
+      exact last
+
+private theorem decode_coded {lim : Limits} {b : ByteArray} {map : XkbKeymap}
+    (ok : decode lim b = .ok map) : Coded map.entries := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,ranged,made⟩ := decode_parts ok
+  exact symbols_coded ranged made
+
+/-- A key that repeats has a code of the keymap. -/
+theorem decode_repeats {lim : Limits} {b : ByteArray} {map : XkbKeymap} (ok : decode lim b = .ok map)
+    {code : UInt32} (yes : map.repeats code = true) : code.toNat ≤ 4087 := by
+  unfold repeats at yes
+  cases has : map.entries[code.toNat + 8]? with
+  | none => simp [has] at yes
+  | some =>
+    have := decode_coded ok (code.toNat + 8) (by
+      rw [Std.TreeMap.contains_eq_isSome_getElem?,has]; rfl)
+    omega
+
+/-- A key event names the key that the compositor named, one that the keymap has, and says whether it
+went down. Only the first group gives any. -/
+theorem decode_translate {lim : Limits} {b : ByteArray} {map : XkbKeymap} (ok : decode lim b = .ok map)
+    {state : State} {code : UInt32} {down again : Bool} {key : KeyEvent}
+    (gives : map.translate state code down again = some key) :
+    state.group = 0 ∧ code.toNat ≤ 4087 ∧ key.physical = code ∧ key.down = down := by
+  unfold translate at gives
+  obtain ⟨_,zero,gives⟩ := Option.bind_eq_some_iff.mp gives
+  obtain ⟨row,has,gives⟩ := Option.bind_eq_some_iff.mp gives
+  obtain ⟨_,_,gives⟩ := Option.bind_eq_some_iff.mp gives
+  obtain ⟨_,_,gives⟩ := Option.bind_eq_some_iff.mp gives
+  cases gives
+  have := decode_coded ok (code.toNat + 8) (by
+    rw [Std.TreeMap.contains_eq_isSome_getElem?,has]; rfl)
+  refine ⟨?_,by omega,rfl,rfl⟩
+  unfold guard at zero
+  split at zero
+  · exact eq_of_beq ‹_›
+  · cases zero
+
 end XkbKeymap
 end LeanGtk.Wayland
