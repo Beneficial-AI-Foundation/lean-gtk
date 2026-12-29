@@ -5,7 +5,8 @@ to the [public statements](../LeanGtk/Spec/Security/ActivationHistory.lean)
 and their [proofs](../LeanGtk/Proofs/Security/ActivationHistory.lean).
 **3a and 3b cover the initialized window machine. 3c covers the first byte of
 a protected write at the three boundaries** listed [below](#write-obligations),
-within the limits given there. A gesture here means an event accepted by the
+within the limits given there and in the
+[audit of 2026-12-29](#audit-of-the-first-byte-2026-12-29). A gesture here means an event accepted by the
 specified validator or menu path. Physical origin, user intent, consent to the
 particular operation, delivery and success in another process are separate questions.
 
@@ -187,8 +188,9 @@ peer behavior remain trusted.
 
 ## Write obligations
 
-The audit found three places where earlier results stopped short of the first write. Each one now has
-public statements over initialized runs of the production loop.
+An earlier audit found three places where the results stopped short of the first write. Each one now has
+public statements over initialized runs of the production loop. For X11 with the default restricted
+launch only the approval of the first byte is stated, not the refusal (see item 2).
 
 1. **Messages to the desktop service** (`portal_write_history`, `portal_write_refused`,
    `portal_write_permitted`). [DesktopRun](../LeanGtk/Backend/X11/AuthorizedHistory.lean) starts where
@@ -210,19 +212,22 @@ public statements over initialized runs of the production loop.
      accepted. Every count that fits is then acceptable, and a started message is finished also after
      the deadline. This assumes that the loop holds no more messages for the program than its limit.
      The loop checks the limit where it adds messages, but that this holds in every run is not proved.
+     Without room the connection ends, so this fails closed.
 
    Outside the statements: the native send, the truth of the counts that it returns, the time between
    the sample and the send, and what the bus and the service do with the bytes. `Socket.writeReported`
    takes the sample and sends under one lock, by definition in Lean.
 2. **X11 selection ownership request** (`x11_claim_write_history`, `x11_claim_refusal_history`,
-   `x11_claim_slot_history`). A batch that sets the owner of the clipboard ends with that request. A
-   write stops before it or comes from the guarded writer, which samples the clock at every attempt at
+   `x11_claim_slot_history`, and `scoped_claim_write_history` for the default restricted launch). A
+   batch that is marked with a claim ends with that request. A write whose reported count stops before it
+   is plain, and every other write comes from the guarded writer, which samples the clock at every attempt at
    the first byte, also after a wait for the timestamp of the server and after a write of zero bytes. A
    started request belongs to an approved report of an earlier turn on the same batch. A denied request is
    replaced by NoOperation of the same length, so the sequence numbers stay in step, and the command
    gets a refusal while it still waits. A command keeps its slot, so a later one cannot use its frame.
    The statements do not say when the bytes reach the server or what it does with them. If the
-   connection is lost, that ends the transaction instead of the refusal. Requests of other clients to
+   connection is lost, that ends the transaction instead of the refusal. The refusal and the slot are
+   stated for ordinary, input-method and class-only launches (`Opened`), not for a scoped one. Requests of other clients to
    read from an established owner are a separate policy.
 3. **Wayland selection ownership request** (`wayland_selection_write`, `wayland_selection_bytes`,
    `wayland_selection_denied`, `wayland_selection_permitted`). The loop checks the grant of the copy at
@@ -239,6 +244,118 @@ public statements over initialized runs of the production loop.
 These results concern the relation between a checked start and the writes after it, or between a queued
 operation and the later start of its protocol frame. The scheduling delay after a check is separate, and
 has no proved bound.
+
+## Audit of the first byte, 2026-12-29
+
+An independent check of the three paths, by someone who wrote none of the code or proofs. **It found no run that
+sends the first byte of a protected request without a live permission.** It found one gap in the X11
+statements that only tests close, and one launch with fewer statements than the others.
+
+### Every writer
+
+Read from the code. The C functions behind these calls pass the bytes to one `send` or `sendmsg` and
+keep nothing for later.
+
+| Connection | Call | Why it cannot begin a protected request |
+|---|---|---|
+| X11 display | `submit` in [Host](../LeanGtk/Backend/X11/Host.lean), plain writer, no claim in the batch | `iteration` marks every packet of the selection queue that sets an owner (`Submitted.sets_iff`). Only `SelectionWire` builds that request. For the other queues (setup, windows, images, cursor, XDND, settings) this is by reading |
+| X11 display | `submit` before a claim, plain writer or shared memory handover, also after a failed handover | `Output.piece` ends the bytes at the claim. Tested, not proved (gap 1) |
+| X11 display | `transmit` at the claim, `claimReport` | The guarded writer: clock, check and send under one lock |
+| X11 display | INCR pieces and replies to other clients | Same selection queue. They answer for an owner that is already established |
+| D-Bus, portal | `serviceCall`, `checkedReport` | The only write during a run, from the handshake on. Clock, check and send under one lock |
+| D-Bus, portal | `farewell`, plain writer | `Pump.parting` drops a message that has not begun, and adds only control calls (`portal_write_history`) |
+| D-Bus, IBus | `inputTurn`, plain writer | A connection of its own, which exists only without a desktop service. It has no portal calls |
+| D-Bus, accessibility and settings | `runWithBus` | Fixed calls of the toolkit without a program command. Hooks that a host passes here itself are trusted |
+| Wayland | `perform`, `send` in [Wayland loop](../LeanGtk/Backend/Wayland/Loop.lean) | The only write to the display socket, also at the start. `plan` samples the clock first and checks a claim in the segment |
+| Wayland | `sinkWrite` | Goes to the pipe of a reader, not to the display. It has its own check |
+
+A lost connection is never reused: a new one starts with its own handshake. Closing writes nothing.
+
+### What the statements say about the code that runs
+
+* `Turn` in `XHost.run` carries `Batch.Reached`, and `WriteReport` and `ClaimReport` carry the sample. So
+  the types force the history of a turn, and `operations_service_report` and `operations_claim` tie the
+  two reports to the socket. That the first batch of `XHost.run` is the one in `Opened` and `DesktopRun` is
+  by reading. No theorem says it.
+* `portal_write_history` speaks about calls that are pending and decode as one method call.
+  `portal_handoff_coverage` shows that nothing falls between this and the harmless kinds.
+* Wayland statements follow `State.plan` and its answers. The driver performs exactly these plans.
+* The statements are not empty: the permitted cases have theorems (`portal_write_permitted`,
+  `wayland_selection_permitted`, the last part of `x11_claim_write_history`), and the loop tests have such runs. All eleven depend only on `propext`,
+  `Classical.choice` and `Quot.sound`.
+
+**Gap 1.** The X11 statements bound the *count* of a write before the claim, not the bytes that were
+offered. `transmit` compares the count after the write. As an experiment `Output.piece` was changed to run
+past the claim. `Security.ActivationHistory` and `Privacy.MultiFootprint` still checked without a change,
+although a real socket would then take the claim unchecked before the run ends with an error. The code is
+right, and three tests and the reviewed list in `scripts/test-capability-coverage.py` hold it. The
+missing lemma, `(o.piece off).1 ≤ f.offset` before the claim, was proved in a scratch file.
+
+**Gap 2.** `scoped_claim_write_history` covers the first byte for the default restricted launch, but no
+statement covers what a refusal sends and reports there, or the slot. The code is the same.
+
+### Removed checks
+
+Each change was made in a copy, and the unchanged copy passed all 13 suites that were run.
+
+| Change | Result |
+|---|---|
+| X11: permit every claim, or judge it at the time before the wait | `x11.claim-loop` and `x11.multi` fail |
+| X11: do not mark the ownership request | both fail, and `Multi` no longer checks |
+| X11: do not stop before the claim | `x11.claim-loop` fails, the proofs do not |
+| X11: do not tell the backend of a refusal | `x11.claim-loop` fails |
+| X11: do not look the window up in the roster | nothing fails: a closed window has no ledger either, and the test with a closed window still refuses |
+| Portal: permit every message, or judge it at the time before the wait | `x11.portal-loop`, `driver.portal`, `portal.dialog-loop` fail |
+| Portal: do not wait for the application to settle, or send an unstarted message at the end | `portal.dialog-loop` fails. For the second, `Pump` no longer checks |
+| Portal: go on after the peer is lost | `x11.portal-loop` fails |
+| Portal: do not compare the active kind of request | nothing fails. It is a second check, and `portal_write_history` states it |
+| Socket: send without a permission, in either writer | `driver.posix` fails |
+| Wayland: no check, or none when a segment begins with the request | `wayland.loop` fails |
+| Wayland: keep the source after a denial, or do not tell the backend | `wayland.loop` fails |
+| Wayland: accept a claim without a grant | nothing fails: `ClaimOrigin` proves that there is one |
+| Wayland: use the grant of the latest copy, not of the request | no test fails, but `Loop` no longer checks |
+
+### Limits, and what to do about them
+
+* **Wayland, a descriptor inside a refused request ends the run.** Acceptable. Nothing of the request is
+  sent. By reading it cannot happen, because descriptors belong to the first byte of other requests.
+* **Wayland, the end of the source after a denial is tested, not proved.** Acceptable. No request can start
+  through this. At worst a later copy with the same input is lost, and it is counted.
+* **Portal, room for messages.** Acceptable, since it fails closed, but "a started message is finished"
+  depends on it. Each step that adds messages was shown to keep the limit in a scratch file. The
+  induction over a run is missing.
+* A started request is finished *as long as the connection goes on*. A stall, a lost peer or the end of
+  the program can cut it. `farewell` tries four times only.
+* The permission is judged on the state that the loop has. A close request that is still unread, or
+  not yet carried out, does not count.
+* The clocks do not count time in which the computer sleeps, so a permission can outlast it.
+* The time between the sample and the native send has no bound, and neither native counts nor what the
+  peer does with the bytes are covered.
+
+### Acceptance of §3, point by point
+
+| Point | Evidence | Met |
+|---|---|---|
+| Two windows with interleaved gestures | `interleave` in [Activation history](../Tests/App/ActivationHistory.lean) | yes |
+| Close and reopen with the same key | `replace`, same file | yes |
+| Clock forward and back | `expiry`, same file. "A clock that goes back" in the [Wayland loop](../Tests/Wayland/Loop.lean) | yes |
+| Delayed portal reply | [Portal loop](../Tests/X11/PortalLoop.lean), [dialog loop](../Tests/Portal/DialogLoop.lean) and [Private portal](../Tests/Portal/Live.lean) (opt-in, not run in this audit) | yes |
+| Retry after expiry | Portal loop, [claim loop](../Tests/X11/ClaimLoop.lean), Wayland loop and [Posix](../Tests/Driver/Posix.lean) | yes |
+| Menu path | [Menu](../Tests/Mac/Menu.lean), simulated, and `menu_activation_trace` | yes |
+| Positive trace with a real reservation gap | `interleave` finds the skipped serial in the ledger of the first window | yes |
+| Changing only a ledger is no host transition | `window_host_ledgers`, and `tampered` as negative control | yes |
+| Origin and consent stay separate | Stated at the top of this page | yes |
+| §3c: check at offset zero, finish a started frame, sample the clock | The statements above | yes, with gap 1 closed by tests only |
+| §3c: a successful run as well as a refusal | Permitted theorems for portal and Wayland. The last part of `x11_claim_write_history` permits a request in time. Timely runs in all three loop tests | yes |
+| §3c: results for the single window and the menu | `single_token_history`, `win_transfer_history`, `mac_transfer_history` | yes |
+
+### macOS and Windows
+
+Neither has a stream with a first byte. The equivalent is one native call: `take_text` on Windows checks
+the deadline before `EmptyClipboard`. macOS checks before `clearContents` and again before `setString`, so an
+expiry between them leaves an empty clipboard. The Lean side is proved up to the binding
+(`win_transfer_history`, `mac_transfer_history`). The C code is reviewed, not proved. Scoped launches
+there belong to rows that are still open in phase 2.
 
 ## Acceptance evidence
 
