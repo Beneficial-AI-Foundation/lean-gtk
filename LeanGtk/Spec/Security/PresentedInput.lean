@@ -1,15 +1,23 @@
 import LeanGtk.App.EmbedHistory
-import LeanGtk.App.Publication
+import LeanGtk.App.Samples
 import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.Spec.Security.SecureActions
 
 /-! # Input against the last published view (Plan.md §4.6 H-1, §4.7 V-5, V-10, review/PLAN.md §6)
 
 `Presented.Screen` is what a window lifetime shows after a list of real entries. It is replayed from
 the published views and from the ends, and never read from the router. So these statements compare
 two independent things. A lifetime can have no view: before the first one, if the first one failed,
-and after its end. -/
+and after its end.
+
+`Presented.Watch` is what the monitor of protected actions must have been told after the same entries:
+one sample for each accepted event of the pointer, each published view and the end, and a reset where
+samples were skipped or the scale changed. It never reads the gate that the router stores. Its times are
+those of the input clock of the window, that is of the last `.clock` input. They are not real time: a
+host that delivers pointer input without a fresh clock reading makes them late. `docs/embedding.md`
+requires the reading. Nothing here says that a person could see the button. -/
 
 namespace LeanGtk.Spec
 open Presented
@@ -207,5 +215,93 @@ def first_view_presented : Prop :=
         ∀ accept at' (n : HitTarget μ lim), n.Eligible accept at' →
           (∃ before after, HitTarget.paintOrder v.root = before ++ n :: after ∧
             ∀ later ∈ after, ¬later.Eligible accept at') → hitTest v.root at' accept = some n)
+
+/-- PRIMARY SPEC
+H-1, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted, the gate of each
+stored window is exactly the monitor's replay of the expected samples and resets of this lifetime. So it
+is a plain run over the samples after the last reset. The recorded pointer is the replayed one, the
+expected list is a function of the entries, its screen is the last published view, and every sample
+shows a view that was the last published one at that place in the run. Failed views, refused calls,
+retries, denied edits, a new scale and samples that a host skipped are entries of such a run. -/
+def gate_from_presentations : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ o w, m.state.windows[o]? = some w → ∃ watch,
+      Windows.History.Watched profile mode p cfg serialize o entries watch ∧
+      (∀ other, Windows.History.Watched profile mode p cfg serialize o entries other → other = watch) ∧
+      w.host.route.gate = SecureAction.replay watch.seen ∧
+      w.host.route.gate = SecureAction.run (SecureAction.sinceReset watch.seen) ∧
+      w.host.route.pointer = watch.pointer ∧
+      Windows.History.Last profile mode p cfg serialize o entries watch.screen ∧
+      ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+        Windows.History.Last profile mode p cfg serialize o before (.shown v) ∧
+        x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-1, H-8, H-9. The same for one window: in every run of its runtime, and so for an embedded session, the
+headless hosts and both X11 hosts after any calls. -/
+def gate_from_presentations_hosts : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ),
+    let single (mode : Runtime.Mode μ) (cfg : Runtime.Config μ lim) (model : σ)
+        (initial : List (Cmd μ ε)) (s : Runtime.State σ μ lim) : Prop :=
+      ∃ out entries watch, Runtime.History.Run p cfg mode model initial s out entries ∧
+        Runtime.History.Watched mode p cfg.host.routing.accept entries watch ∧
+        watch.Holds cfg.host s
+    let several profile serialize cfg (m : Windows.Machine σ μ ε ρ lim) : Prop :=
+      ∃ entries, Windows.History.Run profile p cfg mode serialize m entries ∧
+        ∀ o w, m.state.windows[o]? = some w → ∃ watch,
+          Windows.History.Watched profile mode p cfg serialize o entries watch ∧
+            watch.Holds cfg.host w
+    (∀ model initial s out entries, Runtime.History.Run p cfg mode model initial s out entries →
+      ∃ watch, Runtime.History.Watched mode p cfg.host.routing.accept entries watch ∧
+        (∀ other, Runtime.History.Watched mode p cfg.host.routing.accept entries other →
+          other = watch) ∧
+        s.host.route.gate = SecureAction.replay watch.seen ∧
+        s.host.route.pointer = watch.pointer ∧ Runtime.History.Last mode p entries watch.screen ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+          Runtime.History.Last mode p before (.shown v) ∧
+          x.ctx = v.context cfg.host.routing.accept) ∧
+    (∀ model initial s log, Embed.Calls p cfg model initial s log →
+      single .ordinary cfg model initial s.state) ∧
+    (∀ m, Headless.Calls p cfg mode (.ok m) → single mode cfg p.init.1 p.init.2 m.state) ∧
+    (∀ script r, Headless.Multi.replay p cfg script mode = .ok r → several none false cfg r.machine) ∧
+    (∀ (config : X11.Backend.Config μ lim) (s : X11.Backend.State σ μ ε ρ lim) reports rt,
+      X11.Backend.Calls p config mode s reports → s.runtime = some rt →
+      ∃ cfg, single mode cfg p.init.1 p.init.2 rt) ∧
+    (∀ profile negotiated m entries,
+      X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries →
+      ∃ cfg, negotiated = some cfg ∧ several profile true cfg m)
+
+/-- PRIMARY SPEC
+H-8, H-9. The faster ways to deliver input tell the monitor everything or start it again. From any state
+that the expected samples describe:
+
+* A batch that may be reduced has the gate of all its samples, or the empty gate after them. The second
+  is possible only if no target of the presented tree is protected.
+* A frame from the newest of the waiting samples is the ordinary turn, or it starts with a reset, and
+  then no target of the tree was protected.
+* `allowed`, which the hosts ask before they skip a sample, says no if the tree has a protected target,
+  and `interrupt`, which they call after a skip, is exactly one reset. -/
+def gate_fast_paths : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (delivery : Coalesce.Mode) (host : Host.Config μ lim) (s : Runtime.State σ μ lim)
+    (watch : Watch μ lim), watch.Holds host s →
+    let next := Watch.next host.routing.accept
+    let unprotected := ∀ root, s.host.route.root = some root → ∀ t ∈ HitTarget.frontToBack root,
+      (Host.routing s.cfg.host s.subscriptions).secure t.id = false
+    (∀ raw, let out := (Runtime.Input.dispatch delivery s raw).state
+      let all := batchNotices s raw
+      out.route.gate = SecureAction.replay (next all watch).seen ∨
+        (unprotected ∧ out.route.gate = SecureAction.replay (next (all ++ [.restart]) watch).seen)) ∧
+    (∀ queue cs r, Runtime.Latency.step delivery mode p s queue cs = some r → ∃ ns,
+      (next ns watch).Holds host r.state ∧
+      (Runtime.History.Noted mode p ⟨s,r.held.event,cs,r.state,r.output⟩ ns ∨
+        (unprotected ∧ ∃ rest, ns = .restart :: rest ∧ Runtime.History.Noted mode p
+          ⟨Runtime.Latency.interrupt s,r.held.event,cs,r.state,r.output⟩ rest))) ∧
+    (Runtime.Latency.allowed delivery s = true → unprotected) ∧
+    (next [.restart] watch).Holds host (Runtime.Latency.interrupt s)
 
 end LeanGtk.Spec
