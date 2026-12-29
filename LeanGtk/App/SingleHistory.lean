@@ -208,4 +208,314 @@ theorem step_position (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ �
     obtain ⟨raw,before,after,native,events,valid,split,left,right⟩ := input_position p s i head
     exact ⟨raw,before,after,native,events,valid,split,left,tail.2.trans (by rw [right])⟩
 
+/-! ## Issue and release -/
+
+/-- The input contribution before any publication clock sample. -/
+def issueLedger (s : State σ μ lim) (i : HostInput μ ρ) : Activation.State :=
+  (inputActions s i).foldl (advance lim) s.host.route.activation
+
+/-- Complete batch offered for issue, derived from the input and the producer's
+previous suffix, independently of the resulting records. -/
+def offered (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε)) : List (Cmd μ ε) :=
+  let incoming := receiveInput p s i
+  let messages := (Host.drain incoming.state).messages
+  cs ++ (incoming.writes ++ (Snapshot.fold p s.model (mode.application messages)).commands)
+
+/-- Decisions from the pre-publication ledger, with the live session and
+command tables after any completion admitted by this input. -/
+def decisions (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε)) : Commands.Output μ ε lim :=
+  let h := (receiveInput p s i).state
+  Commands.run (issueLedger s i) h.route.session h.commands (offered mode p s i cs)
+
+/-- The actual update uses this exact batch for any scheduler drive. -/
+theorem update_issued (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε)) (drive : Scheduler.Drive) :
+    (update mode p s (receiveInput p s i) cs i drive).issued = decisions mode p s i cs := by
+  unfold decisions issueLedger
+  rw [← receive_actions p]
+  rfl
+
+/-- No publication path edits a receipt or consumes the deferred suffix.
+The only extra record possible is the field paste, which has no command. -/
+theorem step_decisions (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let issued := decisions mode p s i cs
+    let paste := openPaste s (receiveInput p s i)
+    let out := (stepWith mode p s i cs).2
+    let next := (stepWith mode p s i cs).1
+    out.retryCommands = issued.retry ∧
+    Commands.commanded out.records = issued.records ∧
+    out.records = issued.records ++
+      (if issued.retry.isEmpty then paste.toList else []).map .paste ∧
+    next.paste = if issued.retry.isEmpty then none else paste := by
+  have h := step_receipts mode p s i cs
+  dsimp only at h
+  rw [update_issued] at h
+  refine ⟨h.1,?_,h.2⟩
+  rw [h.2.1]
+  exact Commands.commanded_append _ _ (Commands.run_ticket _ _ _ _ _)
+
+/-- Recover the original command order including refusals and a blocked head.
+The failed issue is against the tables at the end of command processing,
+before shutdown or publication can free resources. -/
+theorem step_transcript (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let out := (stepWith mode p s i cs).2
+    let records := Commands.commanded out.records
+    let session := (receiveInput p s i).state.route.session
+    records.map Commands.Receipt.command ++ out.retryCommands = offered mode p s i cs ∧
+    (∀ r ∈ records, ∃ u v : Commands.State μ lim,
+      Commands.issue (issueLedger s i) session none u r.command = some (v,r.request)) ∧
+    (out.retryCommands = [] ∨ ∃ c rest, out.retryCommands = c :: rest ∧
+      Commands.issue (issueLedger s i) session none (decisions mode p s i cs).state c = none) := by
+  have eq := step_decisions mode p s i cs
+  dsimp only at eq ⊢
+  rw [eq.1,eq.2.1]
+  let h := (receiveInput p s i).state
+  have t := Commands.transcript (issueLedger s i) h.route.session none h.commands (offered mode p s i cs)
+  exact ⟨t.1,t.2.2⟩
+
+/-- Exact decision for an issued guarded command. A stale token is refused
+even if the payload would independently fail validation. -/
+theorem guarded_decision (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε)) (token : UserActivation) (op : Privileged)
+    (r : Commands.Receipt μ ε)
+    (mem : r ∈ Commands.commanded (stepWith mode p s i cs).2.records)
+    (cmd : r.command = Cmd.guarded token op) :
+    r.request = if (issueLedger s i).accepts lim token then
+        match r.command.check with
+        | .ok () => .privileged token op
+        | .error reason => .denied reason
+      else .denied Cmd.denied := by
+  obtain ⟨u,v,ran⟩ := (step_transcript mode p s i cs).2.1 r mem
+  unfold Commands.issue at ran
+  rw [cmd,Cmd.execute_guarded] at ran
+  rw [cmd]
+  cases hit : (issueLedger s i).accepts lim token <;>
+    cases checked : (Cmd.guarded token op : Cmd μ ε).check <;>
+    simp only [hit,checked,Bool.false_eq_true,↓reduceIte] at ran ⊢ <;>
+    exact (congrArg Prod.snd (Option.some.inj ran)).symm
+
+/-- A privileged record in the returned list names its exact source command
+and payload. It passed both the time check and the payload check at issue. -/
+theorem step_privileged (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε)) (r : Commands.Receipt μ ε)
+    (mem : r ∈ (stepWith mode p s i cs).2.records) {token : UserActivation} {op : Privileged}
+    (req : r.request = .privileged token op) :
+    r.command = Cmd.guarded token op ∧ r.command.check = .ok () ∧
+    (issueLedger s i).accepts lim token = true ∧
+    Cmd.guarded token op ∈ offered mode p s i cs := by
+  have receipt : r ∈ Commands.commanded (stepWith mode p s i cs).2.records :=
+    List.mem_filter.mpr ⟨mem,by rw [req]; rfl⟩
+  have t := step_transcript mode p s i cs
+  obtain ⟨u,v,ran⟩ := t.2.1 r receipt
+  rw [req] at ran
+  obtain ⟨cmd,live⟩ := Cmd.execute_checked _ _ _ _ _ (Commands.issued_guard _ _ _ u v _ _ _ ran)
+  refine ⟨cmd,Commands.issued_check _ _ _ u v _ _ _ ran,live,?_⟩
+  rw [← cmd,← t.1]
+  exact List.mem_append_left _ (List.mem_map_of_mem receipt)
+
+/-! ## Time at publication -/
+
+/-- When the scheduler and ledger agree on entry, command issue uses the exact
+current scheduler sample, including rollback and a validator batch with repairs. -/
+theorem issue_now (s : State σ μ lim) (i : HostInput μ ρ)
+    (sync : s.host.route.activation.now = s.host.clock.now) :
+    (issueLedger s i).now = inputNow s i := by
+  have events (a : Activation.State) (xs : List Event) :
+      ((xs.map Action.input).foldl (advance lim) a).now = a.now := by
+    induction xs generalizing a with
+    | nil => rfl
+    | cons e rest ih =>
+      rw [List.map_cons,List.foldl_cons,ih,advance,Activation.State.observe]
+      split <;> rfl
+  cases i with
+  | native raw =>
+    simp only [issueLedger,inputActions,List.foldl_cons,events,inputNow,advance,
+      Activation.State.tick,sync,Nat.max_self]
+  | clock t =>
+    simp only [issueLedger,inputActions,List.foldl_cons,List.foldl_nil,inputNow,advance,
+      Activation.State.tick,Scheduler.Clock.tick,sync]
+    exact Nat.max_eq_right (Nat.le_max_left _ _)
+  | _ => exact sync
+
+private theorem same_sample (a : Activation.State) (token : UserActivation) :
+    (a.tick lim a.now).accepts lim token = true ↔ a.accepts lim token = true := by
+  rw [Activation.State.accepts_iff,Activation.State.accepts_iff]
+  constructor
+  · rintro ⟨t,mem,lo,hi⟩
+    exact ⟨t,a.tick_recorded lim _ mem,by simpa [Activation.State.tick] using lo,
+      by simpa [Activation.State.tick] using hi⟩
+  · rintro ⟨t,mem,lo,hi⟩
+    refine ⟨t,?_,by simpa [Activation.State.tick] using lo,by simpa [Activation.State.tick] using hi⟩
+    exact List.mem_filter.mpr ⟨mem,by simp [hi]⟩
+
+/-- A synchronized single-window step preserves synchronization and every
+issue-time authorization through publication. The final comparison is useful
+to a caller that sees the returned state only. It gives no extra lifetime
+to a token while a host waits. -/
+theorem step_sync (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (cs : List (Cmd μ ε))
+    (sync : s.host.route.activation.now = s.host.clock.now) :
+    let next := (stepWith mode p s i cs).1
+    next.host.route.activation.now = next.host.clock.now ∧
+    ∀ token, next.host.route.activation.accepts lim token = true ↔
+      (issueLedger s i).accepts lim token = true := by
+  have eq := step_actions mode p s i cs
+  dsimp only at eq ⊢
+  rw [eq.1,eq.2.2,stepActions,List.foldl_append,← issue_now s i sync]
+  change _ ∧ ∀ token, _ ↔ _
+  split
+  · refine ⟨?_,same_sample _⟩
+    simp only [List.foldl_cons,List.foldl_nil,advance,Activation.State.tick,issueLedger,Nat.max_self]
+  · exact ⟨rfl,fun _ => Iff.rfl⟩
+
+/-! ## Carrying work into another budget -/
+
+/-- Retry messages take precedence. A closed state with a blocked command
+suffix must still be pumped when no messages remain. -/
+theorem continuation_cases (s : State σ μ lim) (last : HostOutput μ ε) (i : HostInput μ ρ)
+    (next : continuation s last = some i) :
+    (last.retry ≠ [] ∧ i = .retry last.retry) ∨
+      (last.retry = [] ∧ i = .pump ∧
+        (s.host.queue.items ≠ #[] ∨ (s.closed = true ∧ last.retryCommands ≠ []))) := by
+  unfold continuation at next
+  split at next
+  · rename_i h
+    exact .inl ⟨by simpa using h,(Option.some.inj next).symm⟩
+  split at next
+  · rename_i empty more
+    exact .inr ⟨by simpa using empty,(Option.some.inj next).symm,by simpa using more⟩
+  · contradiction
+
+/-- No immediate continuation means no pending messages. It does not imply
+that all commands were issued. The remaining suffix must accompany a later input. -/
+theorem continuation_idle (s : State σ μ lim) (last : HostOutput μ ε) :
+    continuation (ρ := ρ) s last = none ↔
+      last.retry = [] ∧ s.host.queue.items = #[] ∧ (s.closed = true → last.retryCommands = []) := by
+  simp [continuation]
+  split <;> simp_all [ite_eq_right_iff]
+
+/-- A continuation uses the exact previous suffix before newly produced
+commands. It has no validator batch or field writes and cannot mint a token.
+A successful publication can still sample the current scheduler time. -/
+theorem continuation_step (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (last : HostOutput μ ε) (i : HostInput μ ρ) (more : continuation s last = some i) :
+    let next := (stepWith mode p s i last.retryCommands).1
+    let out := (stepWith mode p s i last.retryCommands).2
+    let batch := Snapshot.fold p s.model (mode.application out.processed)
+    (Commands.commanded out.records).map Commands.Receipt.command ++ out.retryCommands =
+      last.retryCommands ++ batch.commands ∧
+    out.events = [] ∧ issueLedger s i = s.host.route.activation ∧
+    next.host.clock.now = s.host.clock.now ∧
+    next.host.route.activation = if out.published then
+      s.host.route.activation.tick lim s.host.clock.now else s.host.route.activation := by
+  have order := (step_transcript mode p s i last.retryCommands).1
+  have eq := step_actions mode p s i last.retryCommands
+  dsimp only at eq order ⊢
+  rw [order,eq.1,eq.2.1,eq.2.2]
+  rcases continuation_cases s last i more with ⟨_,rfl⟩ | ⟨_,rfl,_⟩
+  all_goals
+    refine ⟨rfl,rfl,rfl,rfl,?_⟩
+    unfold stepActions
+    split <;> rfl
+
+/-- A guarded command cannot itself be the reason a suffix remains blocked. -/
+private theorem guarded_ready (a : Activation.State) (session : Lifecycle.Session μ)
+    (u : Commands.State μ lim) (token : UserActivation) (op : Privileged) :
+    Commands.issue a session none u (Cmd.guarded token op : Cmd μ ε) ≠ none := by
+  unfold Commands.issue
+  rw [Cmd.execute_guarded]
+  cases (Cmd.guarded token op : Cmd μ ε).check <;> cases a.accepts lim token <;> simp
+
+/-- Follow one particular queued command across the next input, whether a
+continuation or a fresh sample. Indices distinguish equal commands. It either
+waits behind an earlier blocked command, or receives a fresh decision at that
+same position. Newly offered commands come after the entire original suffix. -/
+theorem retry_guarded (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (i : HostInput μ ρ) (last : HostOutput μ ε) (before after : List (Cmd μ ε))
+    (token : UserActivation) (op : Privileged)
+    (queued : last.retryCommands = before ++ Cmd.guarded token op :: after) :
+    let out := (stepWith mode p s i last.retryCommands).2
+    let records := Commands.commanded out.records
+    let cmd : Cmd μ ε := Cmd.guarded token op
+    let tail := after ++ offered mode p s i []
+    (∃ waiting, waiting ≠ [] ∧ before = records.map Commands.Receipt.command ++ waiting ∧
+      out.retryCommands = waiting ++ cmd :: tail) ∨
+    (∃ left r right, records = left ++ r :: right ∧
+      left.map Commands.Receipt.command = before ∧ r.command = cmd ∧
+      right.map Commands.Receipt.command ++ out.retryCommands = tail ∧
+      r.request = if (issueLedger s i).accepts lim token then
+        match cmd.check with
+        | .ok () => .privileged token op
+        | .error reason => .denied reason
+      else .denied Cmd.denied) := by
+  intro out records cmd tail
+  have t := step_transcript mode p s i last.retryCommands
+  have order : records.map Commands.Receipt.command ++ out.retryCommands =
+      before ++ cmd :: tail := by
+    rw [show records.map Commands.Receipt.command ++ out.retryCommands = _ from t.1]
+    change last.retryCommands ++ offered mode p s i [] = _
+    rw [queued,List.append_assoc,List.cons_append]
+  have cannot : out.retryCommands ≠ cmd :: tail := by
+    intro queue
+    rcases t.2.2 with empty | ⟨c,rest,head,blocked⟩
+    · cases queue.symm.trans empty
+    · have eq := (List.cons.inj (head.symm.trans queue)).1
+      rw [eq] at blocked
+      exact guarded_ready _ _ _ _ _ blocked
+  rcases List.append_eq_append_iff.mp order with ⟨waiting,pre,post⟩ | ⟨more,pre,post⟩
+  · refine .inl ⟨waiting,?_,pre,post⟩
+    rintro rfl
+    exact cannot post
+  cases more with
+  | nil => exact False.elim (cannot post.symm)
+  | cons first rest =>
+    simp only [List.cons_append,List.cons.injEq] at post
+    obtain ⟨left,rs,split,head,suffix⟩ := List.map_eq_append_iff.mp pre
+    obtain ⟨r,right,eq,source,rem⟩ := List.map_eq_cons_iff.mp suffix
+    rw [eq] at split
+    have actual : r.command = cmd := source.trans post.1.symm
+    have mem : r ∈ records := by rw [split]; simp
+    refine .inr ⟨left,r,right,split,head,actual,by rw [rem,post.2],?_⟩
+    rw [← actual]
+    exact guarded_decision mode p s i _ token op r mem actual
+
+/-- The check used by a clock retry uses the new monotone time. The witness
+must still be in the old ledger, and the last accepted instant is inclusive.
+This also covers arbitrary initial states with differing ledger and host clocks. -/
+theorem clock_retry_iff (s : State σ μ lim) (sample : Instant) (token : UserActivation) :
+    let a := s.host.route.activation
+    let now := max a.now (max s.host.clock.now sample)
+    (issueLedger s (.clock sample : HostInput μ ρ)).accepts lim token = true ↔
+      ∃ t, a.Recorded token t ∧ t ≤ now ∧ now ≤ t + lim.activationWindow := by
+  intro a now
+  change (a.tick lim (max s.host.clock.now sample)).accepts lim token = true ↔ _
+  rw [Activation.State.accepts_iff]
+  constructor
+  · rintro ⟨t,mem,lo,hi⟩
+    exact ⟨t,a.tick_recorded lim _ mem,lo,hi⟩
+  · rintro ⟨t,mem,lo,hi⟩
+    exact ⟨t,List.mem_filter.mpr ⟨mem,decide_eq_true hi⟩,lo,hi⟩
+
+/-- A clock retry after the inclusive deadline cannot authorize an expired
+record. The command can remain behind backpressure, but any receipt of the
+guarded command must be an explicit activation refusal. -/
+theorem clock_expired (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (sample : Instant) (cs : List (Cmd μ ε)) (token : UserActivation) (op : Privileged)
+    (expired : ∀ t, s.host.route.activation.Recorded token t → t + lim.activationWindow < sample)
+    (r : Commands.Receipt μ ε)
+    (mem : r ∈ Commands.commanded (stepWith mode p s (.clock sample) cs).2.records)
+    (cmd : r.command = Cmd.guarded token op) :
+    r.request = .denied Cmd.denied := by
+  rw [guarded_decision mode p s _ cs token op r mem cmd]
+  split
+  · rename_i hit
+    obtain ⟨t,old,_,hi⟩ := (clock_retry_iff (ρ := ρ) s sample token).mp hit
+    exact False.elim ((Nat.not_le_of_lt (expired t old))
+      (Nat.le_trans (Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_right _ _)) hi))
+  · rfl
+
 end LeanGtk.Runtime.History

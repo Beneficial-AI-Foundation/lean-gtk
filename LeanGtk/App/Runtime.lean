@@ -944,6 +944,35 @@ private theorem publish_paste (mode : Mode μ) (p : Program σ μ ε ρ) (s : St
     · simp only [installFrame,focus_paste]
   · exact focus_paste _
 
+/-- Exact records and waiting slot after publication and finish. A failed
+frame or shutdown cannot change the command decisions. A pending field paste
+appears once, at the end, only when no command is blocked. -/
+theorem step_receipts (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+    let incoming := receiveInput p s e
+    let w := update mode p s incoming cs e
+    let (next,out) := stepWith mode p s e cs
+    out.retryCommands = w.issued.retry ∧
+    out.records = w.issued.records ++
+      (if w.issued.retry.isEmpty then (openPaste s incoming).toList else []).map .paste ∧
+    next.paste = if w.issued.retry.isEmpty then none else openPaste s incoming := by
+  let incoming := receiveInput p s e
+  let w := update mode p s incoming cs e
+  have waits : openPaste (publish mode p incoming w).state incoming = openPaste s incoming := by
+    unfold openPaste
+    rw [publish_paste mode p s incoming cs e]
+  refine ⟨rfl,?_,?_⟩
+  · change (stepWith mode p s e cs).2.records = w.issued.records ++
+      (if w.issued.retry.isEmpty then (openPaste s incoming).toList else []).map .paste
+    rw [← waits]
+    show w.issued.records ++ (if w.issued.retry.isEmpty then _ else _ : List Nat × Option Nat).1.map .paste = _
+    split <;> rfl
+  · change (stepWith mode p s e cs).1.paste =
+      if w.issued.retry.isEmpty then none else openPaste s incoming
+    rw [← waits]
+    show (if w.issued.retry.isEmpty then _ else _ : List Nat × Option Nat).2 = _
+    split <;> rfl
+
 /-- Each receipt of a step is that of a command, or it is the open paste. -/
 theorem step_records (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)) :
@@ -1008,19 +1037,12 @@ theorem step_order (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
     w.issued.effects.toArray.toList = _ ∧
     w.issued.tasks.toArray.toList = _ ∧
     w.issued.effects.toArray.toList.map Prod.snd = _
-  have waits : openPaste (publish mode p incoming w).state incoming = openPaste s incoming := by
-    unfold openPaste
-    rw [publish_paste mode p s incoming cs e]
   have made : (stepWith mode p s e cs).2.records = w.issued.records ++
-      (if w.issued.retry.isEmpty then (openPaste s incoming).toList else []).map .paste := by
-    rw [← waits]
-    show w.issued.records ++ (if w.issued.retry.isEmpty then _ else _ : List Nat × Option Nat).1.map .paste = _
-    split <;> rfl
+      (if w.issued.retry.isEmpty then (openPaste s incoming).toList else []).map .paste :=
+    (step_receipts mode p s e cs).2.1
   have later : (stepWith mode p s e cs).1.paste =
-      if w.issued.retry.isEmpty then none else openPaste s incoming := by
-    rw [← waits]
-    show (if w.issued.retry.isEmpty then _ else _ : List Nat × Option Nat).2 = _
-    split <;> rfl
+      if w.issued.retry.isEmpty then none else openPaste s incoming :=
+    (step_receipts mode p s e cs).2.2
   have none (β : Type) (f : Commands.Receipt μ ε → Option β) (h : ∀ t, f (.paste t) = none) (ts : List Nat) :
       (ts.map Commands.Receipt.paste).filterMap f = [] := by
     induction ts with
