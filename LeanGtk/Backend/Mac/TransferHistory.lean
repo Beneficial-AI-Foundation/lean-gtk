@@ -719,4 +719,352 @@ theorem Trace.control_abi {native : Native ω} {req : Service.TransferCall}
       ⟨d,pending,rfl,rfl,checked.1,?_⟩,actual⟩
     exact fun bytes n ok => ⟨(clean bytes n ok).1,(clean bytes n ok).2.2⟩
 
+
+/-! ## Pending panel origins
+
+Count submissions, including those completed synchronously. A pending
+request must survive every later continuing turn with its exact original
+serial and dialog. A poll can finish the request but cannot replace it. -/
+
+namespace Pending
+
+def increment : Option Attempt → Nat
+  | some ⟨.submit packet,_⟩ => match packet.op with
+    | .panel _ => 1
+    | _ => 0
+  | _ => 0
+
+def Quiet (tag : Option Attempt) : Prop :=
+  increment tag = 0 ∧ ∀ packet budget, tag ≠ some ⟨.revoke packet,budget⟩
+
+/-- The predecessor, the exact observed position and the command that
+produced a pending dialog. -/
+def Opened (driver : Driver ω μ ε ρ τ) (w : ω) (s : State σ μ ε ρ τ lim) (tag : Option Attempt) (d : DialogRequest) (serial : UInt64) : Prop :=
+  ∃ packet cap t k b r tail token u, driver.ops.now w = .ok t u ∧
+    tag = some ⟨.submit packet,cap⟩ ∧ packet.serial = serial ∧ packet.op = .panel d.mode ∧
+    s.plan t = .ok (.transfer (.submit packet) cap k) ∧ s.TransferTurn t b r tail ∧
+    r.request = .privileged token (.openDialog d)
+
+structure Change (driver : Driver ω μ ε ρ τ) (w : ω) (s n : State σ μ ε ρ τ lim) (tag : Option Attempt) : Prop where
+  serial : n.dialogs.serial.toNat = s.dialogs.serial.toNat + increment tag
+  pending : ∀ d, n.dialogs.pending = some d →
+    (s.dialogs = n.dialogs ∧ Quiet tag) ∨ Opened driver w s tag d n.dialogs.serial
+
+private theorem steady (same : n.dialogs = s.dialogs) (quiet : Quiet tag) : Change driver w s n tag :=
+  ⟨by rw [same,quiet.1,Nat.add_zero],fun _ _ => .inl ⟨same.symm,quiet⟩⟩
+
+private theorem complete (cleared : n.dialogs.pending = none)
+    (same : n.dialogs.serial = s.dialogs.serial) (zero : increment tag = 0) : Change driver w s n tag :=
+  ⟨by rw [same,zero,Nat.add_zero],fun _ eq => by rw [cleared] at eq; contradiction⟩
+
+private theorem submitted {dialogMode : DialogMode} {bytes}
+    {u : ω} (now : driver.ops.now w = .ok sample u) (plan : s.plan sample = .ok (.transfer (.submit packet) cap resume))
+    (kind : packet.op = .panel dialogMode) (ok : resume bytes = .ok n) :
+    Change driver w s n (some ⟨.submit packet,cap⟩) := by
+  obtain ⟨_,_,b,r,tail,_,_,turn,_,_,_,_,sub,_⟩ := plan_submit plan
+  cases sub with
+  | read _ op | write _ _ _ _ _ op => rw [kind] at op; contradiction
+  | panel token d _ req _ _ _ op =>
+    obtain ⟨_,pending,_,_,_,dispatch,replies⟩ := turn.panel_response req plan
+    obtain ⟨send,same⟩ := panel_submit dispatch
+    obtain ⟨room,serial,_⟩ := Transfer.submit_checked send
+    obtain ⟨_,_,actual,waiting,_⟩ := Panels.State.dispatch_types dispatch
+    rw [req] at actual
+    cases actual
+    have response := replies bytes n ok
+    have id : n.dialogs.serial = packet.serial := by
+      rcases response with ⟨eq,_⟩ | ⟨_,_,_,_,_,_,_,_,_,_,eq⟩
+      · rw [eq,same]
+      · exact eq.trans same
+    constructor
+    · rw [id,serial]
+      simp only [increment,kind]
+      have lt := s.dialogs.serial.toNat_lt
+      have neq : s.dialogs.serial.toNat ≠ 18446744073709551615 := fun h => room (UInt64.toNat_inj.mp h)
+      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by change s.dialogs.serial.toNat + 1 < 18446744073709551616; omega)]
+      rfl
+    intro dialog live
+    rcases response with ⟨eq,_⟩ | ⟨_,_,_,_,_,_,_,_,_,clear,_⟩
+    · rw [eq,waiting] at live
+      cases live
+      exact .inr ⟨packet,cap,sample,resume,b,r,tail,token,u,now,rfl,id.symm,op,plan,turn,req⟩
+    · rw [clear] at live
+      contradiction
+
+private theorem control {req : Service.TransferCall} {bytes}
+    {u : ω} (now : driver.ops.now w = .ok sample u) (plan : s.plan sample = .ok (.transfer req cap resume))
+    (ok : resume bytes = .ok n) (related : ¬ Dialog.Other (Action.transfer req cap resume : Action μ ε ρ τ _)) :
+    Change driver w s n (some ⟨req,cap⟩) := by
+  have check := (State.plan_checked plan).2.2
+  cases req with
+  | files => contradiction
+  | submit packet =>
+    unfold Dialog.Other at related
+    obtain ⟨_,op⟩ := Classical.not_forall.mp related
+    exact submitted now plan (Classical.byContradiction op) ok
+  | pollPanel serial =>
+    obtain ⟨_,_,notify,reply⟩ := check
+    rcases reply bytes n ok with ⟨same,_⟩ | ⟨_,_,_,_,_,_,_,_,_,clear,id⟩
+    · exact steady same ⟨rfl,by intro packet budget eq; cases eq⟩
+    · exact complete clear id rfl
+  | revoke packet =>
+    obtain ⟨_,_,_,revoke⟩ := check
+    obtain ⟨clear,id,_⟩ := revoke bytes n ok
+    exact complete clear id rfl
+
+private theorem quiet {act : Action μ ε ρ τ (Result (State σ μ ε ρ τ lim))}
+    (other : Dialog.Other act) : Quiet (driver.transfer.bind fun _ => selected act) := by
+  cases driver.transfer
+  · exact ⟨rfl,by intro packet budget eq; cases eq⟩
+  cases act <;> try exact ⟨rfl,by intro packet budget eq; cases eq⟩
+  rename_i req cap k
+  cases req <;> try contradiction
+  rename_i packet
+  refine ⟨?_,by intro packet budget eq; cases eq⟩
+  simp only [Option.bind,selected,increment]
+  cases op : packet.op
+  · rfl
+  · rfl
+  · exact False.elim (other _ op)
+
+
+theorem change (observed : driver.observe.perform s (w,none) = .ok (.ok (.inr n)) (v,tag)) :
+    Change driver w s n tag := by
+  obtain ⟨actual,rfl⟩ := observation (result := .ok (.ok (.inr n)) v) (tag := tag) observed
+  obtain ⟨t,u,act,mid,now,plan,leads,noted⟩ := perform_planned driver.ops driver.service driver.transfer
+    driver.accessibility driver.surfaces s n w v actual
+  simp only [Driver.expected,now,plan]
+  by_cases other : Dialog.Other act
+  · exact steady (Dialog.unrelated plan leads noted other) (quiet other)
+  cases act <;> try exact False.elim (other trivial)
+  rename_i req budget k
+  cases enabled : driver.transfer with
+  | none =>
+    rw [(missing_binding now enabled plan).2] at actual
+    cases actual
+  | some send =>
+    have called := (Chosen.transfer plan).perform now enabled
+    rw [called] at actual
+    split at actual
+    · contradiction
+    rename_i bytes _ _
+    cases ok : k bytes <;> rw [ok] at actual <;> cases actual
+    exact control now plan ok other
+
+def count (log : List (Option Attempt)) : Nat := (log.map increment).sum
+
+theorem count_append (front back : List (Option Attempt)) :
+    count (front ++ back) = count front + count back := by simp [count]
+
+theorem serial (steps : Steps p settings mode services driver initial past s w) :
+    s.dialogs.serial.toNat = count past := by
+  induction steps with
+  | start ok => rw [Dialog.initial ok]; rfl
+  | more _ observed ih => rw [(change observed).serial,ih,count_append]; rfl
+
+/-- Every continuing prefix with a pending dialog identifies the exact
+submission and state before it. Every later position lacks a revoke
+and any new panel submission. -/
+theorem origin {d : DialogRequest} (steps : Steps p settings mode services driver initial past s w)
+    (pending : s.dialogs.pending = some d) :
+    ∃ front back prior world packet budget,
+      past = front ++ some ⟨.submit packet,budget⟩ :: back ∧
+      Steps p settings mode services driver initial front prior world ∧
+      packet.serial = s.dialogs.serial ∧ packet.op = .panel d.mode ∧
+      Opened driver world prior (some ⟨.submit packet,budget⟩) d packet.serial ∧
+      packet.serial.toNat = count front + 1 ∧ ∀ x ∈ back, Quiet x := by
+  induction steps with
+  | start ok => rw [Dialog.initial ok] at pending; contradiction
+  | @more past prev world next v tag before obs ih =>
+    have moved := change obs
+    rcases moved.pending d pending with ⟨same,quiet⟩ | opened
+    · rw [← same] at pending ⊢
+      obtain ⟨front,back,prior,u,packet,budget,eq,h,serial,kind,opened,pos,others⟩ := ih pending
+      refine ⟨front,back ++ [tag],prior,u,packet,budget,?_,h,serial,kind,opened,pos,?_⟩
+      · rw [eq,List.append_assoc,List.cons_append]
+      intro x mem
+      rcases List.mem_append.mp mem with earlier | last
+      · exact others x earlier
+      · rw [List.mem_singleton.mp last]; exact quiet
+    · obtain ⟨packet,budget,t,k,b,r,tail,token,u,now,rfl,same,kind,plan,turn,req⟩ := opened
+      refine ⟨past,[],prev,world,packet,budget,rfl,before,same,kind,
+        ⟨packet,budget,t,k,b,r,tail,token,u,now,rfl,rfl,kind,plan,turn,req⟩,?_,by simp⟩
+      rw [same,moved.serial,serial before]
+      simp [increment,kind]
+
+
+/-- Even an interrupted last submission occupies the next serial.
+No wrapping arithmetic is used in this count. -/
+theorem index {dm : DialogMode} (run : Trace p settings mode services driver initial log result)
+    (split : log = earlier ++ some ⟨.submit packet,cap⟩ :: later) (kind : packet.op = .panel dm) :
+    packet.serial.toNat = count earlier + 1 := by
+  obtain ⟨s,_,_,_,_,_,_,_,_,_,_,_,before,_,_,_,_,_,_,_,room,next,_⟩ := run.panel split kind
+  have lt := s.dialogs.serial.toNat_lt
+  have neq : s.dialogs.serial.toNat ≠ 18446744073709551615 := fun h => room (UInt64.toNat_inj.mp h)
+  rw [next,UInt64.toNat_add, Nat.mod_eq_of_lt (by change s.dialogs.serial.toNat + 1 < 18446744073709551616; omega),
+    serial before]
+  rfl
+
+private theorem equal_position {a b : Option Attempt} {front back : List (Option Attempt)}
+    (first : increment a = 1) (second : increment b = 1)
+    (same : earlier ++ a :: later = front ++ b :: back)
+    (eq : count earlier = count front) : earlier = front ∧ a = b ∧ later = back := by
+  rcases List.append_eq_append_iff.mp same with ⟨gap,h,k⟩ | ⟨gap,h,k⟩
+  · cases gap with
+    | nil => simp at h k; exact ⟨h.symm,k⟩
+    | cons x xs =>
+      obtain rfl : a = x := (List.cons.inj k).1
+      rw [h,count_append,show count (a :: xs) = 1 + count xs by simp [count,first]] at eq
+      omega
+  · cases gap with
+    | nil => simp at h k; exact ⟨h,k.1.symm,k.2.symm⟩
+    | cons x xs =>
+      obtain rfl : b = x := (List.cons.inj k).1
+      rw [h,count_append,show count (b :: xs) = 1 + count xs by simp [count,second]] at eq
+      omega
+
+theorem unique {dm otherMode : DialogMode} {other : Transfer.Packet} {budget}
+    {front back : List (Option Attempt)} (run : Trace p settings mode services driver initial log result)
+    (split : log = earlier ++ some ⟨.submit packet,cap⟩ :: later) (kind : packet.op = .panel dm)
+    (split' : log = front ++ some ⟨.submit other,budget⟩ :: back) (kind' : other.op = .panel otherMode)
+    (same : packet.serial = other.serial) :
+    earlier = front ∧ packet = other ∧ cap = budget ∧ later = back := by
+  have one := index run split kind
+  have two := index run split' kind'
+  rw [same,two] at one
+  obtain ⟨rfl,e,rfl⟩ := equal_position (same := split.symm.trans split')
+    (by simp [increment,kind]) (by simp [increment,kind']) (Nat.add_right_cancel one.symm)
+  cases e
+  exact ⟨rfl,rfl,rfl,rfl⟩
+
+
+/-- At the earlier submission, the original command identifies the full
+dialog, even where different dialogs have the same native rendering. -/
+theorem Opened.authority {d : DialogRequest}
+    (opened : Opened driver w s (some ⟨.submit packet,cap⟩) d packet.serial)
+    (steps : Steps p settings mode services driver initial earlier s w) :
+    ∃ t u k epoch pre item visible done r tail token before after time expires,
+      driver.ops.now w = .ok t u ∧ s.plan t = .ok (.transfer (.submit packet) cap k) ∧
+      Queue p settings.backend mode epoch services pre item visible done s ∧
+      s.TransferTurn t item.result.1 r tail ∧ r.request = .privileged token (.openDialog d) ∧
+      Backend.Authorized p mode pre item before r after token (.openDialog d) ∧
+      Backend.Issued p (pre ++ [item]) token time ∧ Protected packet (.openDialog d) ∧
+      packet.deadline = some expires ∧ epoch + time ≤ s.time t ∧ s.time t ≤ expires.toNat ∧
+      expires.toNat = epoch + (time + lim.activationWindow) ∧
+      ∀ native : Native ω, driver.transfer = some (Service.transfer native) →
+        let code : UInt32 := match d.mode with
+          | .openFile => 3
+          | .saveFile => 4
+          | .directory => 5
+        driver.perform s w =
+          match native code packet.serial expires (Transfer.panelText d).toUTF8 cap u with
+          | .error err v => .error err v
+          | .ok bytes v => .ok (Sum.inr <$> k bytes) v := by
+  obtain ⟨_,_,t,k,b,r,tail,token,u,now,tag,_,kind,plan,turn,req⟩ := opened
+  cases tag
+  obtain ⟨epoch,pre,item,visible,done,q,r',tail',clock,token',op,expires,before,after,time,
+    turn',_,payload,deadline,auth,_,_,_,authorized,issued,lo,hi,expiry,_⟩ :=
+      mac_transfer_history steps.current plan (by rw [kind]; intro eq; cases eq)
+  obtain rfl : r = r' := (List.cons.inj (turn.head.2.1.symm.trans turn'.head.2.1)).1
+  have exactRequest := (command auth).1
+  rw [req] at exactRequest
+  cases exactRequest
+  refine ⟨t,u,k,epoch,pre,item,visible,done,r,tail',token,before,after,time,expires,now,plan,q,
+    turn',req,authorized,issued,payload,deadline,lo,hi,expiry,?_⟩
+  intro native bound
+  have actual := (Chosen.transfer plan).perform now bound
+  have abi := Protected.abi native payload deadline cap
+  dsimp only at abi actual ⊢
+  rw [abi] at actual
+  exact actual
+
+/-- An actual poll or cancellation, including a failed last call, targets
+the unique preceding submission of this pending dialog. The log between
+them contains neither a new panel submission nor a revocation. -/
+theorem control_origin {req : Service.TransferCall}
+    (run : Trace p settings mode services driver initial log result)
+    (split : log = earlier ++ some ⟨req,cap⟩ :: later)
+    (related : (∃ serial, req = .pollPanel serial) ∨ ∃ packet, req = .revoke packet) :
+    ∃ s w t u send k d front gap prior world packet budget,
+      Steps p settings mode services driver initial earlier s w ∧
+      driver.ops.now w = .ok t u ∧ driver.transfer = some send ∧ (later = [] → driver.perform s w = result) ∧
+      s.plan t = .ok (.transfer req cap k) ∧ CheckedCall s req cap k ∧ s.dialogs.pending = some d ∧
+      earlier = front ++ some ⟨.submit packet,budget⟩ :: gap ∧
+      log = front ++ some ⟨.submit packet,budget⟩ :: (gap ++ some ⟨req,cap⟩ :: later) ∧
+      Steps p settings mode services driver initial front prior world ∧
+      packet.serial = s.dialogs.serial ∧ packet.op = .panel d.mode ∧
+      Opened driver world prior (some ⟨.submit packet,budget⟩) d packet.serial ∧
+      (∀ x ∈ gap, Quiet x) ∧
+      (req = .pollPanel packet.serial ∨ req = .revoke (Transfer.revoke (.panel d.mode) packet.serial)) := by
+  obtain ⟨s,w,t,u,send,k,steps,now,enabled,plan,checked,last,_⟩ :=
+    run.bound split (by intro serial bad; rcases related with ⟨_,rfl⟩ | ⟨_,rfl⟩ <;> contradiction)
+  have matchDialog : ∃ d, s.dialogs.pending = some d ∧
+      (req = .pollPanel s.dialogs.serial ∨ req = .revoke (Transfer.revoke (.panel d.mode) s.dialogs.serial)) := by
+    rcases related with ⟨serial,rfl⟩ | ⟨packet,rfl⟩
+    · obtain ⟨rfl,pending,_⟩ := checked.2.2
+      obtain ⟨d,h⟩ := Option.isSome_iff_exists.mp pending
+      exact ⟨d,h,.inl rfl⟩
+    · obtain ⟨d,pending,rfl,_⟩ := checked.2.2
+      exact ⟨d,pending,.inr rfl⟩
+  obtain ⟨d,pending,matched⟩ := matchDialog
+  obtain ⟨front,gap,prior,world,packet,budget,eq,before,id,kind,opened,_,quiet⟩ := origin steps pending
+  exact ⟨s,w,t,u,send,k,d,front,gap,prior,world,packet,budget,steps,now,enabled,last,plan,checked,pending,eq,
+    by rw [split,eq,List.append_assoc,List.cons_append],before,id,kind,opened,quiet,by rw [id]; exact matched⟩
+
+
+/-- For the actual successful callback (not an arbitrary possible
+answer), a poll either leaves the pending dialog and replies unchanged
+or queues a completion decoded for the originating serial and mode. -/
+theorem delayed {id : UInt64}
+    (run : Trace p settings mode services driver initial
+      (earlier ++ [some ⟨.pollPanel id,cap⟩]) (.ok (.ok (.inr n)) v)) :
+    ∃ s w d front gap prior world packet budget send u bytes, ∃ notify : Panels.Completion → μ,
+      Steps p settings mode services driver initial earlier s w ∧
+      earlier = front ++ some ⟨.submit packet,budget⟩ :: gap ∧
+      Steps p settings mode services driver initial front prior world ∧
+      Opened driver world prior (some ⟨.submit packet,budget⟩) d packet.serial ∧
+      s.dialogs.pending = some d ∧ packet.serial = id ∧ packet.op = .panel d.mode ∧
+      driver.transfer = some send ∧ send (.pollPanel id) cap u = .ok bytes v ∧
+      ((n.dialogs = s.dialogs ∧ n.queued = s.queued) ∨
+        ∃ answer reply, Transfer.decode lim bytes = .ok reply ∧ reply.op = .panel d.mode ∧
+          reply.serial = id ∧ s.dialogs.receive bytes = .ok (n.dialogs,some answer) ∧
+          n.queued = s.queued ++ [notify answer] ∧ n.dialogs.pending = none ∧ n.dialogs.serial = id) := by
+  obtain ⟨s,w,t,u,send,k,d,front,gap,prior,world,packet,budget,steps,now,enabled,last,
+    plan,checked,pending,split,_,before,same,kind,opened,_,_⟩ :=
+      control_origin (req := .pollPanel id) (earlier := earlier) (later := []) run rfl (.inl ⟨id,rfl⟩)
+  obtain ⟨rfl,_,notify,reply⟩ := checked.2.2
+  have actual := last rfl
+  rw [(Chosen.transfer plan).perform now enabled] at actual
+  split at actual
+  · contradiction
+  rename_i bytes _ got
+  cases ok : k bytes <;> rw [ok] at actual <;> cases actual
+  refine ⟨s,w,d,front,gap,prior,world,packet,budget,send,u,bytes,notify,steps,split,before,
+    opened,pending,same,kind,enabled,got,?_⟩
+  rcases reply _ _ ok with idle | ⟨_,_,_,waiting,read,mode,id,receive,queued,clear,serial⟩
+  · exact .inl idle
+  · rw [pending] at waiting
+    cases waiting
+    exact .inr ⟨_,_,read,mode,id,receive,queued,clear,serial⟩
+
+/-- Revocation removes the pending dialog on every successful callback.
+An interrupted callback is already covered by control_origin and
+Trace.service_loss. -/
+theorem cancelled {request : Transfer.Packet}
+    (run : Trace p settings mode services driver initial
+      (earlier ++ [some ⟨.revoke request,cap⟩]) (.ok (.ok (.inr n)) v)) :
+    n.dialogs.pending = none ∧ n.dialogs.serial = request.serial ∧ n.queued = [] := by
+  obtain ⟨s,_,_,_,_,k,_,_,_,_,_,_,_,_,now,enabled,last,plan,checked,_⟩ :=
+    control_origin (req := .revoke request) (earlier := earlier) (later := []) run rfl (.inr ⟨request,rfl⟩)
+  obtain ⟨d,_,rfl,cleared⟩ := checked.2.2
+  have actual := last rfl
+  rw [(Chosen.transfer plan).perform now enabled] at actual
+  split at actual
+  · contradiction
+  rename_i bytes _ _
+  cases ok : k bytes <;> rw [ok] at actual <;> cases actual
+  exact cleared _ _ ok
+
+end Pending
+
 end LeanGtk.Mac.Loop.Dispatch
