@@ -167,32 +167,34 @@ lean_lib LeanGtk where
   moreLinkArgs := if System.Platform.isLinux then #["-pthread"]
     else if System.Platform.isWindows then #["-lgdi32", "-luser32", "-lshell32", "-lole32", "-ladvapi32"] else #[]
 
-/-- Single-window greeting through the local X11 driver. -/
+/-- Every program except the test runner. `lake build` builds them through this target and not as
+default targets of their own: each root defines `main`, and VeriLib, which certifies the claims in
+`SPEC/Challenge.lean`, loads the default targets that are libraries or programs into one environment. -/
 @[default_target]
+target executables pkg : Unit := do
+  return Job.mixArray (← (pkg.leanExes.filter (·.name != `tests)).mapM (·.exe.fetch))
+
+/-- Single-window greeting through the local X11 driver. -/
 lean_exe «demo-hello» where
   srcDir := "apps"
   root := `DemoHello
 
 /-- Animated 256×240 buffer with measured client submissions per second. -/
-@[default_target]
 lean_exe «demo-pixels» where
   srcDir := "apps"
   root := `DemoPixels
 
 /-- Indexed mock console with headless and X11 pacing measurements. -/
-@[default_target]
 lean_exe «demo-nes» where
   srcDir := "apps"
   root := `NesShellDemo
 
 /-- Eight pads with sounds computed in Lean, mixed into one stream. -/
-@[default_target]
 lean_exe «demo-sound» where
   srcDir := "apps"
   root := `DemoSound
 
 /-- Mock document viewer with asynchronous page tiles. -/
-@[default_target]
 lean_exe «demo-pdf» where
   srcDir := "apps"
   root := `PdfShellDemo
@@ -212,50 +214,42 @@ meta if get_config? libraryOnly != some "true" then do
 
   /-- The client that `scripts/test-audio.sh` runs against private sound servers. Built by
   `lake build`, because `scripts/check-hygiene.sh` needs every root built. -/
-  @[default_target]
   lean_exe «tests-sound-client» where
     srcDir := "apps"
     root := `TestsSoundClient
 
   /-- Renders a scene of `Tests/Scenes.lean` to PNG (`lgtk-snap <scene> [out.png]`). Built by
   `lake build` (the capability scan of `scripts/check-hygiene.sh` needs it built). -/
-  @[default_target]
   lean_exe «lgtk-snap» where
     srcDir := "apps"
     root := `Snap
 
   /-- Deterministic local parser property campaigns (Plan.md §9). -/
-  @[default_target]
   lean_exe fuzz where
     srcDir := "apps"
     root := `Fuzz
 
   /-- Interactive version of the Counter used in the headless tests. -/
-  @[default_target]
   lean_exe «demo-counter» where
     srcDir := "apps"
     root := `DemoCounter
 
   /-- The widget gallery, with selectable theme, text scale and reading direction. -/
-  @[default_target]
   lean_exe «demo-gallery» where
     srcDir := "apps"
     root := `DemoGallery
 
   /-- Field Notes and its independent X11 clipboard reader. -/
-  @[default_target]
   lean_exe «demo-notes» where
     srcDir := "apps"
     root := `DemoNotes
 
   /-- Mixed-direction print journal with editable text and live search. -/
-  @[default_target]
   lean_exe «demo-editor» where
     srcDir := "apps"
     root := `DemoEditor
 
   /-- Deterministic performance scenarios and native Counter probe. -/
-  @[default_target]
   lean_exe bench where
     srcDir := "apps"
     root := `Bench
