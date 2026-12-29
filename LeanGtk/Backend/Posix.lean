@@ -68,4 +68,11 @@ theorem WriteReport.first {bytes : ByteArray} {check : Nat → Bool} (r : WriteR
   | none => rw [found] at proof; exact False.elim (Nat.lt_irrefl _ proof)
   | some t => rw [found] at proof; exact ⟨_,rfl,proof.2⟩
 
+/-- The answer to a guarded write. A refusal at the first byte sends nothing and returns the
+sample that was denied, so that the caller can replace the frame. A frame in progress is never
+refused. -/
+inductive ClaimReport (data : ByteArray) (offset : Nat) (permit : Nat → Bool) where
+  | sent (report : WriteReport data offset permit)
+  | refused (sample : Nat) (start : offset = 0) (denied : permit sample = false)
+
 end LeanGtk.Driver.Posix

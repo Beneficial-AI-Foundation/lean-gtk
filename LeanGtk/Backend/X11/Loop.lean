@@ -513,6 +513,7 @@ def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
   let s := s.tally x
   let s := {s with off := 0}
   if s.lost then return ({s with lost := false},.disconnected)
+  if let some serial := out.withdrawn then return (s,.withdrawn serial)
   if let some copied := s.filled then return ({s with filled := none},.filled copied)
   if out.more then return (s,.pump)
   if x.critical then

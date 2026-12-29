@@ -40,8 +40,9 @@ selection work shares the ordinary connection's sequence fences and budget.
 
 An output carrying `claim` ends with SetSelectionOwner. Stop before its
 offset and call `State.permitClaim` on the returned state with a fresh
-sample at each attempt to begin the request. A denied start requires
-closing the connection since its sequence number is already committed.
+sample at each attempt to begin the request. The sequence number of the
+request is already committed, so a denied start sends `Output.withdraw`
+instead, and the next input is `.withdrawn`.
 
 With `State.pace` the clock of `App/Fast/Vsync` decides when animations draw. It hears every
 clock reading, every completion for the one window that is asked, and every publication, and it
@@ -90,6 +91,8 @@ inductive Input (μ ρ : Type) where
   | pump
   /-- The answer to `Output.fills`: true if every copy succeeded. -/
   | filled (copied : Bool)
+  /-- The host replaced the claim with this serial, see `Output.withdraw`. -/
+  | withdrawn (serial : Nat)
 
 /-- SetSelectionOwner ends the batch. All earlier bytes are outside
 the protected frame. The serial identifies its pending wire transaction. -/
@@ -118,12 +121,27 @@ structure Output (μ ε : Type) where
   released : List UInt32 := []
   /-- Why the server did not give a cursor. The pointer keeps its shape and the run goes on. -/
   refused : List Error := []
+  /-- The serial of a claim that the host replaced in `display`. Answer with `.withdrawn` instead
+  of `.pump`. A turn never sets it. -/
+  withdrawn : Option Nat := none
 
 /-- The next bytes to send from `offset`: the end of the piece, and the segment whose
-descriptor goes with its first byte. A piece never runs over the start of another handover. -/
+descriptor goes with its first byte. A piece never runs over the start of another handover
+or of a claim. -/
 def Output.piece (o : Output μ ε) (offset : Nat) : Nat × Option Shm.Block :=
   let stop := (o.attach.find? (·.offset > offset)).elim o.display.size (·.offset)
+  let stop := match o.claim with
+    | some f => if offset < f.offset then min stop f.offset else stop
+    | none => stop
   (stop,o.attach.find? (·.offset == offset))
+
+/-- Put a request without effect and of the same length in the place of the claim. Its sequence
+number is already given to the claim, so a gap would shift every later answer. -/
+def Output.withdraw (o : Output μ ε) (f : ClaimFrame) : Output μ ε :=
+  {o with
+    display := o.display.extract 0 f.offset ++
+      SelectionWire.blank (o.display.extract f.offset o.display.size)
+    claim := none,withdrawn := some f.serial}
 
 /-- Number of nonempty frames whose final packet is in this batch. -/
 def Output.uploaded (o : Output μ ε) : Nat := o.uploadedOwners.size
@@ -353,6 +371,7 @@ private def State.accept (s : State σ μ ε ρ lim) (input : Input μ ρ) :
     let wire ← wire.presentShared f copied
     return {s with session := some wire,remaining := wire.pending,transfer := none}
   | .disconnected => return s.stop true
+  | .withdrawn serial => return {s with session := s.session.map (·.withdrawClaim serial)}
   | .inputMethod result =>
     let some ime := s.ime | throw (.invalidArgument "no input method connection")
     if s.closing || s.session.any (·.critical) then
@@ -1023,7 +1042,7 @@ def step (state : State σ μ ε ρ lim) (input : Input μ ρ) :
   if state.critical && (input matches .disconnected) then
     throw (.protocol "X11" "disconnected during settings grab")
   match input with
-  | .pump | .disconnected | .filled _ => pure ()
+  | .pump | .disconnected | .filled _ | .withdrawn _ => pure ()
   | _ =>
     if state.work.runnable then throw (.invalidArgument "pump X11 continuations first")
   if state.inputWaiting && (input matches .display _) then
@@ -3964,7 +3983,7 @@ def enter (s : State σ μ ε ρ lim) (i : Input μ ρ) : Result (State σ μ ε
   if s.critical && (i matches .disconnected) then
     throw (.protocol "X11" "disconnected during settings grab")
   match i with
-  | .pump | .disconnected | .filled _ => pure ()
+  | .pump | .disconnected | .filled _ | .withdrawn _ => pure ()
   | _ =>
     if s.work.runnable then throw (.invalidArgument "pump X11 continuations first")
   if s.inputWaiting && (i matches .display _) then
@@ -4029,6 +4048,7 @@ def Accepted (s : State σ μ ε ρ lim) (t : State σ μ ε ρ lim) : Input μ 
       wire.presentShared f copied = .ok next ∧
       t = {s with session := some next,remaining := next.pending,transfer := none}
   | .disconnected => Installation.Stopped s true t
+  | .withdrawn serial => t = {s with session := s.session.map (·.withdrawClaim serial)}
   | .inputMethod result => ∃ ime, s.ime = some ime ∧
       (s.closing || s.session.any (·.critical)) = false ∧
       t = {s with ime := some (ime.step s.now result)}
@@ -4079,6 +4099,7 @@ theorem accepted (ok : Admitted s i t) : Accepted s t i := by
     rw [ite_eq_right nonempty]
     exact ⟨_,done,rfl⟩
   case pump => exact (Except.ok.inj ok).symm
+  case withdrawn => exact (Except.ok.inj ok).symm
   all_goals exact enqueued ok
 
 /-- Disconnect is the only host input that clears a slot. All other
@@ -6570,6 +6591,13 @@ theorem admitted {i} (h : s.Packets prior) (ok : Admitted s i t) : t.Packets pri
     repeat' split at ok <;> try contradiction
     all_goals cases ok
     exact h.put (by assumption) (fun a => a.localCall (.presentShared (by assumption)))
+  case withdrawn serial =>
+    cases ok
+    intro live
+    refine ⟨(h live).1,?_⟩
+    intro w eq
+    obtain ⟨old,present,rfl⟩ := Option.map_eq_some_iff.mp eq
+    exact ((h live).2 old present).localCall (.withdrawClaim serial)
   all_goals
     simp only [State.refresh,State.offer,bind,Except.bind,pure,Except.pure] at ok
     repeat' split at ok
@@ -6639,6 +6667,403 @@ theorem turn {i result} (h : s.Packets prior)
   exact complete kept done
 
 end State.Packets
+
+/-! ## The claim in progress and the clipboard slot (Plan.md §4.11 C-0)
+
+From `beginSelection` to the result, the command on the wire is the one in the slot of the
+application: the same window generation, tag and text. The slot also holds the token, so
+`State.permitClaim` at the first byte asks about the very command that was submitted. -/
+
+namespace ClaimSlot
+
+open SelectionWire (Command)
+
+/-- The command in progress on the wire is this receipt of this window, under this tag. -/
+structure Names (o : Owner) (r : Commands.Receipt μ ε) (tag : Nat)
+    (x : Owner × Nat × Clipboard.Channel × Option (Clipboard.Payload lim)) : Prop where
+  owner : x.1 = o
+  tag : x.2.1 = tag
+  channel : x.2.2.1 = .clipboard
+  claim : ∀ p, x.2.2.2 = some p → ∃ token text,
+    r.request = .privileged token (.clipboardWrite text) ∧ p.text = text ∧ p.bytes = Utf8.encode text
+
+private structure Matched (waiting : Bool) (tag : Nat) (mark : Option ClaimFrame)
+    (session : Option (MultiSession.State lim)) (slot : Option (Owner × Commands.Receipt μ ε)) :
+    Prop where
+  clear : mark = none
+  phased : ∀ w, session = some w → w.selections.Phased
+  names : waiting = true → ∀ w x, session = some w → w.selections.occupant? = some x →
+    ∃ o r, slot = some (o,r) ∧ Names o r tag x
+
+/-- Between two steps no frame is marked, only a claim can set an owner, and a submitted command
+that is still in progress names the slot. -/
+def Slotted (s : State σ μ ε ρ lim) : Prop :=
+  Matched s.submitted s.clipboardTag s.claimFrame s.session (s.runtime.bind (·.clipboard))
+
+/-- The application never gives up an occupied slot by itself. -/
+def Retaining (s : State σ μ ε ρ lim) : Prop :=
+  (∀ m x, m.clipboard = some x → (s.bindings.2.2.2 m).1.clipboard = some x) ∧
+  ∀ m i t out x, m.clipboard = some x → s.bindings.1 m i = .ok (t,out) → t.clipboard = some x
+
+variable {s t : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim}
+  {out : Windows.Output μ ε} {wire next : MultiSession.State lim}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+  {waiting : Bool} {tag : Nat} {mark : Option ClaimFrame}
+  {session after : Option (MultiSession.State lim)}
+  {slot kept : Option (Owner × Commands.Receipt μ ε)}
+
+private theorem Matched.move (h : Matched waiting tag mark session slot)
+    (follow : ∀ w, after = some w → ∃ old, session = some old ∧ old.selections.Follows w.selections)
+    (keep : ∀ x, slot = some x → kept = some x) : Matched waiting tag mark after kept := by
+  refine ⟨h.clear,?_,?_⟩
+  · intro w eq
+    obtain ⟨old,found,f⟩ := follow w eq
+    exact f.2 (h.phased old found)
+  · intro wait w x eq occupied
+    obtain ⟨old,found,f⟩ := follow w eq
+    obtain ⟨o,r,full,names⟩ := h.names wait old x found (f.1 x occupied)
+    exact ⟨o,r,keep _ full,names⟩
+
+private theorem Matched.keep (h : Matched waiting tag mark session slot)
+    (keep : ∀ x, slot = some x → kept = some x) : Matched waiting tag mark session kept :=
+  h.move (fun w eq => ⟨w,eq,.refl _⟩) keep
+
+private theorem Matched.put (h : Matched waiting tag mark session slot) (found : session = some wire)
+    (move : wire.selections.Follows next.selections) :
+    Matched waiting tag mark (some next) slot :=
+  h.move (fun _ eq => by cases eq; exact ⟨wire,found,move⟩) (fun _ => id)
+
+private theorem Matched.map {f : MultiSession.State lim → MultiSession.State lim}
+    (h : Matched waiting tag mark session slot)
+    (move : ∀ w : MultiSession.State lim, w.selections.Follows (f w).selections) :
+    Matched waiting tag mark (session.map f) slot := by
+  refine h.move (fun w eq => ?_) (fun _ => id)
+  obtain ⟨old,found,rfl⟩ := Option.map_eq_some_iff.mp eq
+  exact ⟨old,found,move old⟩
+
+private theorem Matched.idle (h : Matched waiting tag mark session slot) (n : Nat) :
+    Matched false n mark session kept := ⟨h.clear,h.phased,fun h => nomatch h⟩
+
+private theorem relink (h : Slotted s) : Slotted s.relink := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact h
+
+private theorem arm (h : Slotted s) (ok : s.arm m = .ok t) : Slotted t := by
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact h | exact relink h | skip
+  rename_i present _ _ sent
+  exact (relink h).put present (MultiSession.Follows.requestRefresh sent)
+
+/-- The state to commit, with the slot of the machine that takes its place. -/
+private theorem commit (h : Matched s.submitted s.clipboardTag s.claimFrame s.session m.clipboard)
+    (ok : s.commit m out = .ok t) : Slotted t := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact h.idle _
+  split at ok
+  · cases ok; exact h
+  split at ok <;> try contradiction
+  rename_i armed
+  have good := arm (by exact h) armed
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact good
+
+private theorem deliver {e} (keep : Retaining s)
+    (h : Matched s.submitted s.clipboardTag s.claimFrame s.session m.clipboard)
+    (ok : s.deliver m e = .ok (t,out)) : Slotted t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i call
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit (h.keep fun x full => keep.2 _ _ _ _ x full call) committed
+
+private theorem slot_timed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    (s.timed rt time).2.clipboard = rt.clipboard := by
+  unfold State.timed
+  dsimp only
+  split <;> rfl
+
+private theorem timed (h : Matched s.submitted s.clipboardTag s.claimFrame s.session m.clipboard)
+    (time : Instant) :
+    Matched (s.timed m time).1.submitted (s.timed m time).1.clipboardTag (s.timed m time).1.claimFrame
+      (s.timed m time).1.session (s.timed m time).2.clipboard := by
+  rw [slot_timed]
+  unfold State.timed State.relink
+  dsimp only
+  repeat' split
+  all_goals exact h
+
+private theorem observe (h : Matched s.submitted s.clipboardTag s.claimFrame s.session m.clipboard)
+    (e : Windows.Input μ ρ) :
+    Matched (s.observe m e).1.submitted (s.observe m e).1.clipboardTag (s.observe m e).1.claimFrame
+      (s.observe m e).1.session (s.observe m e).2.clipboard := by
+  cases e <;> first | exact h | exact timed h _
+
+private theorem ordinary (keep : Retaining s)
+    (h : Matched s.submitted s.clipboardTag s.claimFrame s.session m.clipboard) (old : Slotted s)
+    (ok : s.ordinary m = .ok (t,out)) : Slotted t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact old
+  have start : (x.start m).clipboard = m.clipboard := by
+    unfold Taken.start
+    repeat' split
+    all_goals rfl
+  refine deliver ?_ (observe (s := {s with inputs := x.rest}) (by rw [start]; exact h) x.input) ok
+  unfold Retaining
+  rw [(observe_still ..).2.2]
+  exact keep
+
+private theorem run (keep : Retaining s) (h : Slotted s) (ok : s.run = .ok (t,out)) : Slotted t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  have full : Matched s.submitted s.clipboardTag s.claimFrame s.session rt.clipboard := by
+    simpa only [Slotted,runtime,Option.bind_some] using h
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i c
+    cases ok
+    exact commit (full.keep fun x h => keep.1 _ x h) c
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases clock : s.tick
+  · simp only [clock,↓reduceIte] at ok
+    refine deliver ?_ ?_ ok
+    case refine_2 => exact timed full (s.now-s.epoch)
+    have same : Retaining (s.timed rt (s.now-s.epoch)).1 := by
+      unfold Retaining
+      rw [(timed_still ..).2.2]
+      exact keep
+    exact same
+  simp only [clock,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  have scale {w o value} (found : s.session.bind (·.takeScale) = some (w,o,value)) :
+      Matched s.submitted s.clipboardTag s.claimFrame (some w) rt.clipboard := by
+    obtain ⟨wire,present,took⟩ := Option.bind_eq_some_iff.mp found
+    exact full.put present (MultiSession.Follows.takeScale took)
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | exact ordinary keep full h ok
+    | (rename_i found _; cases ok; have k := scale found
+       simpa only [Slotted,runtime,Option.bind_some] using k)
+    | (rename_i found _; refine deliver ?_ ?_ ok; exact keep; exact scale found)
+    | (refine deliver ?_ ?_ ok; exact keep; exact full)
+
+private theorem stage (h : Slotted s) (present : s.session = some wire)
+    (ok : s.stage wire = .ok t) : Slotted t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | (rename_i call; exact h.put present (MultiSession.Follows.closeWindow call))
+    | (rename_i call; exact h.put present (MultiSession.Follows.openWindow call))
+    | (rename_i call; exact h.put present (MultiSession.Follows.prepare call))
+    | exact h.put present ((MultiSession.Follows.installScale ..).trans
+        (MultiSession.Follows.update (by assumption)))
+    | exact h.put present (((MultiSession.Follows.installScale ..).trans
+        (MultiSession.Follows.update (by assumption))).trans
+          (MultiSession.Follows.configure (by assumption)))
+
+private theorem drive (h : Slotted s) (ok : s.dropDrive = .ok t) : Slotted t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i present
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  have full : Matched s.submitted s.clipboardTag s.claimFrame s.session rt.clipboard := by
+    simpa only [Slotted,runtime,Option.bind_some] using h
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact h
+    | (rename_i call; exact h.put present (MultiSession.Follows.configure call))
+    | (rename_i got
+       simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
+       obtain ⟨_,_,_,_,eq⟩ := got
+       cases eq
+       exact full.put present (MultiSession.Follows.drive (by assumption)))
+    | exact h.put present (MultiSession.Follows.drive (by assumption))
+
+/-- An accepted submission opens the slot's own transaction. -/
+theorem submitted {w : MultiSession.State lim} {o : Owner} {r : Commands.Receipt μ ε}
+    (sub : s.submit wire m o r = .ok w) :
+    w.selections.Phased ∧ ∀ x, w.selections.occupant? = some x → Names o r s.selectionTag x := by
+  obtain ⟨_,_,_,checked,call⟩ := SlotTransfer.submit_iff.mp sub
+  obtain ⟨phased,own⟩ := MultiSession.State.submit_occupant call
+  refine ⟨phased,fun x occupied => ?_⟩
+  cases own x occupied
+  refine ⟨rfl,rfl,rfl,?_⟩
+  intro p claim
+  rcases checked.classified with ⟨q,rfl,_⟩ | ⟨rfl,_⟩
+  · cases claim
+    obtain ⟨token,text,_,request,_,_,_,_,_,exactText,bytes⟩ := checked.write
+    exact ⟨token,text,request,exactText,bytes⟩
+  · contradiction
+
+private theorem clipboard (h : Slotted s) (ok : s.clipboard = .ok (t,out)) : Slotted t := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i present
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  split at ok <;> try contradiction
+  rename_i o r slot
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | (refine commit ?_ (by assumption); first
+         | exact (h.put present (.refl _)).idle _
+         | exact (h.put present (MultiSession.Follows.takeSelection (by assumption))).idle _)
+    | (rename_i sub
+       obtain ⟨phased,names⟩ := submitted sub
+       refine ⟨h.clear,fun w eq => by cases eq; exact phased,?_⟩
+       intro _ w x eq occupied
+       cases eq
+       exact ⟨o,r,by rw [runtime]; exact slot,names x occupied⟩)
+
+private theorem finish (h : Slotted s) (ok : s.finish = .ok t) : Slotted t := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact h.put (by assumption) (MultiSession.Follows.close (by assumption))
+
+private theorem filter (h : Slotted s) (ok : s.filter = .ok t) : Slotted t := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact h
+
+private theorem enqueue {xs} (h : Slotted s) (ok : s.enqueue xs = .ok t) : Slotted t := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact h
+
+private theorem refresh {old} (h : Slotted s) (ok : s.refresh old = .ok t) : Slotted t := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; exact h
+  · exact enqueue h ok
+
+/-- Losing the connection drops the command, the slot and the offer together. -/
+private theorem stop (h : Slotted s) (lost : Bool) : Slotted (s.stop lost) := by
+  refine ⟨h.clear,?_,fun h => nomatch h⟩
+  intro w eq
+  obtain ⟨old,found,rfl⟩ := Option.map_eq_some_iff.mp eq
+  exact SelectionWire.State.follows_disconnect.2 (h.phased old found)
+
+theorem admitted {i} (h : Slotted s) (ok : Admitted s i t) : Slotted t := by
+  unfold Admitted State.accept at ok
+  cases i
+  case disconnected => cases ok; exact stop h true
+  case clock time =>
+    simp only [State.offer,pure,Except.pure] at ok
+    have good := h.map fun w => MultiSession.Follows.tick w (max s.now time)
+    repeat' split at ok
+    all_goals first | (cases ok; exact good) | exact enqueue (by exact good) ok
+  case filled =>
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    exact h.put (by assumption) (MultiSession.Follows.presentShared (by assumption))
+  case withdrawn serial =>
+    cases ok
+    exact h.map fun w => SelectionWire.State.follows_withdraw serial
+  all_goals
+    simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact h)
+      | exact enqueue (by exact h) ok
+      | exact refresh (by exact h) ok
+
+private theorem need {n : Nat} (h : Slotted s) (ok : s.need n = .ok t) : Slotted t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact h
+
+private theorem heard (h : Slotted s) (n : Option Vsync.Notice) : Slotted (s.hear n) := by
+  cases n
+  · exact h
+  · exact relink (by exact h)
+
+private theorem pointed {rd msg events rest answer}
+    (ok : s.receivePointed wire rd = .ok (.ready next msg events rest,answer)) :
+    wire.selections.Follows next.selections := by
+  have base {w ms es rs an} (ok : s.receive wire rd = .ok (.ready w ms es rs,an)) :
+      wire.selections.Follows w.selections := by
+    unfold State.receive at ok
+    split at ok
+    · exact MultiSession.Follows.paced ok
+    · cases read : wire.receiveBatches rd with
+      | error => rw [read] at ok; cases ok
+      | ok v =>
+        rw [read] at ok
+        cases ok
+        exact MultiSession.Follows.batch read
+  simp only [State.receivePointed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i got
+  split at ok
+  · split at ok
+    · cases ok; exact .refl _
+    · cases ok; exact base got
+  · cases ok; exact base got
+
+private theorem read (h : Slotted s) (ok : s.read = .ok t) : Slotted t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i old present
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact need h ok
+    · rename_i wire msg events rest answer got
+      have kept : Slotted (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
+        heard (by exact h.put present (pointed got)) answer
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact stop kept _)
+        | exact enqueue kept ok
+        | (rename_i e _; cases ok; exact enqueue kept e)
+        | (rename_i e _ _; exact enqueue (enqueue kept e) ok)
+        | (rename_i e _ _; exact refresh (enqueue kept e) ok)
+  · rename_i absent
+    split at ok <;> try contradiction
+    rename_i got
+    split at ok
+    · exact need h ok
+    · rename_i raw rest
+      cases ok
+      have free : (s.linked raw).selections.Phased ∧
+          ∀ x, (s.linked raw).selections.occupant? ≠ some x := by
+        have start : raw.selections = {} := MultiSession.connect_free got
+        have f : raw.selections.Follows (s.linked raw).selections := by
+          unfold State.linked
+          refine SelectionWire.State.Follows.trans ?_ (MultiSession.Follows.tick _ _)
+          repeat' split
+          all_goals exact .refl _
+        rw [start] at f
+        exact ⟨f.2 SelectionWire.State.phased_empty,fun x h => nomatch f.1 x h⟩
+      refine ⟨h.clear,?_,?_⟩
+      · intro w eq; cases eq; exact free.1
+      · intro _ w x eq occupied; cases eq; exact (free.2 x occupied).elim
+
+end ClaimSlot
 
 /-! ## The protected suffix of a display batch -/
 
@@ -6723,5 +7148,239 @@ theorem protected_suffix (work : b.1.writingSelection) (session : b.1.session = 
     exact ⟨_,_,_,Wire.WindowRequest.decode_encode _ _ _ _ enc⟩
 
 end ClaimFrame
+
+/-! ## The claim that the host receives -/
+
+namespace ClaimSlot
+
+variable {s t : State σ μ ε ρ lim} {out : Output μ ε} {b : Batch σ μ ε ρ lim}
+  {r : ForInStep (Batch σ μ ε ρ lim)} {f : ClaimFrame}
+
+/-- This iteration queued the request that sets an owner. -/
+def Claiming (b : Batch σ μ ε ρ lim) : Prop :=
+  ∃ wire, ∃ write : MultiSession.SelectionWrite wire, b.1.writingSelection ∧
+    b.1.session = some wire ∧ wire.pollSelection = .ok (some write) ∧
+    b.2.1.size + write.sent.bytes.size ≤ lim.displayReply ∧
+    SelectionWire.setsOwner write.sent = true
+
+/-- The application starts with an empty slot. -/
+private theorem launched {u : State σ μ ε ρ lim} {wire last : MultiSession.State lim}
+    {m : Windows.Machine σ μ ε ρ lim} {o : Windows.Output μ ε} (h : Slotted s)
+    (work : s.work = .launch) (present : s.session = some wire)
+    (waiting : u.submitted = s.submitted) (tag : u.clipboardTag = s.clipboardTag)
+    (mark : u.claimFrame = s.claimFrame) (move : wire.selections.Follows last.selections)
+    (ok : ({u with session := some last}).commit m o = .ok t) : Slotted t := by
+  have empty := (Installation.launch_ready work).1
+  have base := h.put present move
+  rw [empty,← waiting,← tag,← mark] at base
+  exact commit (base.keep fun _ full => nomatch full) ok
+
+/-- Every branch of the scheduler keeps the slot and the command on the wire together. Only the
+write of a claim marks a frame. -/
+theorem iterated (keep : Retaining b.1) (h : Slotted b.1) (ok : iteration b = .ok r) :
+    Slotted {r.value.1 with claimFrame := none} ∧
+      (r.value.1.claimFrame = none ∨ Claiming b ∧ r = .done r.value) := by
+  have good {t : State σ μ ε ρ lim} (h : Slotted t) :
+      Slotted {t with claimFrame := none} ∧ t.claimFrame = none :=
+    ⟨⟨rfl,h.phased,h.names⟩,h.clear⟩
+  by_cases mark : Claiming b
+  · have whole := mark
+    obtain ⟨wire,write,work,session,poll,fits,sets⟩ := mark
+    unfold State.writingSelection at work
+    have follow := MultiSession.Follows.selection poll
+    simp only [iteration,work,session,poll,bind,Except.bind,pure,Except.pure,
+      show ¬ b.2.1.size + write.sent.bytes.size > lim.displayReply from Nat.not_lt.mpr fits,
+      ↓reduceIte,sets] at ok
+    split at ok <;> try contradiction
+    cases ok
+    exact ⟨⟨rfl,(h.put session follow).phased,(h.put session follow).names⟩,.inr ⟨whole,rfl⟩⟩
+  suffices plain : Slotted r.value.1 from ⟨(good plain).1,.inl (good plain).2⟩
+  have start := ok
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact h
+      | exact filter h (by assumption)
+      | exact drive h (by assumption)
+      | exact finish h (by assumption)
+      | exact stage h (by assumption) (by assumption)
+      | exact run keep h (by assumption)
+      | exact clipboard h (by assumption)
+      | exact read h (by assumption)
+      | exact h.put (by assumption) (MultiSession.Follows.settings (by assumption))
+      | exact h.put (by assumption) (MultiSession.Follows.attach _ _)
+      | exact h.put (by assumption) (MultiSession.Follows.startPacing (by assumption))
+      | exact h.put (by assumption) (MultiSession.Follows.xdnd (by assumption))
+      | exact h.put (by assumption) (MultiSession.Follows.selection (by assumption))
+      | exact h.put (by assumption) (MultiSession.Follows.write (by assumption))
+      | (refine Matched.put h (by assumption) ?_; exact SelectionWire.State.Follows.refl _)
+      | (rename_i wire present _ _ _ _ _ _ _ _ committed
+         refine launched (u := {b.1 with epoch := b.1.now}) (wire := wire) h (by assumption)
+           present rfl rfl rfl ?_ committed
+         exact SelectionWire.State.Follows.refl _)
+      | (exfalso; exact mark ⟨_,_,by assumption,by assumption,by assumption,
+          Nat.not_lt.mp (by assumption),by assumption⟩)
+
+/-- What the host may rely on when a batch carries a claim. The frame is the end of the batch and
+exactly one encoded SetSelectionOwner request. While the submission still waits, its serial names the
+transaction of the slot, with the window generation, tag and text that were submitted. -/
+structure Claimed (t : State σ μ ε ρ lim) (out : Output μ ε) (f : ClaimFrame) : Prop where
+  inside : f.offset < out.display.size
+  request : ∃ caps window selection time,
+    (Wire.WindowRequest.setSelectionOwner window selection time).encode lim caps =
+      .ok (out.display.extract f.offset out.display.size)
+  pending : t.awaiting = true → ∃ wire rt o r token text p, t.session = some wire ∧
+    t.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+    r.request = .privileged token (.clipboardWrite text) ∧
+    p.text = text ∧ p.bytes = Utf8.encode text ∧
+    wire.selections.claim? f.serial = some (o,t.selectionTag,p)
+
+private theorem relinked (s : State σ μ ε ρ lim) : s.relink.claimFrame = s.claimFrame ∧
+    s.relink.submitted = s.submitted ∧ s.relink.clipboardTag = s.clipboardTag ∧
+    s.relink.session = s.session ∧ s.relink.runtime = s.runtime := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem completed (h : Slotted {b.1 with claimFrame := none})
+    (ok : completeBatch b = .ok (t,out)) : Slotted t := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  · exact relink ⟨rfl,(h.map (f := fun w => {w with released := []}) fun _ => .refl _).phased,
+      (h.map (f := fun w => {w with released := []}) fun _ => .refl _).names⟩
+  · exact relink ⟨rfl,h.phased,h.names⟩
+
+private theorem looped (xs : List Nat) (keep : Retaining b.1) (h : Slotted b.1)
+    {last : Batch σ μ ε ρ lim} (ok : forIn xs b (fun _ => iteration) = .ok last) :
+    Slotted {last.1 with claimFrame := none} ∧ (last.1.claimFrame = none ∨
+      ∃ before, Slotted before.1 ∧ Claiming before ∧ iteration before = .ok (.done last)) := by
+  induction xs generalizing b with
+  | nil =>
+    simp only [List.forIn_nil,pure,Except.pure] at ok
+    cases ok
+    exact ⟨⟨rfl,h.phased,h.names⟩,.inl h.clear⟩
+  | cons x xs ih =>
+    simp only [List.forIn_cons,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i r e
+    obtain ⟨good,mark⟩ := iterated keep h e
+    cases r with
+    | done c =>
+      cases ok
+      exact ⟨good,mark.imp_right fun m => ⟨b,h,m.1,e⟩⟩
+    | yield c =>
+      rcases mark with clear | ⟨_,stop⟩
+      · refine ih (b := c) ?_ ⟨clear,good.phased,good.names⟩ ok
+        unfold Retaining
+        rw [show c.1.bindings = b.1.bindings from iteration_bindings e]
+        exact keep
+      · cases stop
+
+/-- One turn of the connection, from any slot state that the driver can reach. -/
+theorem stepped {i : Input μ ρ} (keep : Retaining s) (h : Slotted s)
+    (ok : step s i = .ok (t,out)) :
+    Retaining t ∧ Slotted t ∧ ∀ f, out.claim = some f → Claimed t out f := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have start : Retaining a := by
+    unfold Retaining
+    rw [admitted_bindings got]
+    exact keep
+  have kept : t.bindings = s.bindings := by
+    rw [Iteration.complete_bindings done]
+    have same := loop_keeps (fun b : Batch σ μ ε ρ lim => b.1.bindings = a.bindings)
+      (fun _ => iteration) (fun _ _ _ eq call => (iteration_bindings call).trans eq) _ _ _ rfl loop
+    exact same.trans (admitted_bindings got)
+  obtain ⟨good,mark⟩ := looped _ start (admitted h got) loop
+  refine ⟨by unfold Retaining; rw [kept]; exact keep,completed good done,?_⟩
+  intro f claim
+  obtain ⟨_,frame,_⟩ := ClaimFrame.complete done
+  rcases mark with clear | ⟨before,slotted,⟨wire,write,work,session,poll,fits,sets⟩,call⟩
+  · rw [frame,clear] at claim; contradiction
+  have own := write.sets_iff.mp sets
+  obtain ⟨window,selection,time,_,_,_,_,_,_,encoded⟩ := id own
+  obtain ⟨_,mark,display,_,packet,inside,_,runtime,tag,waiting,
+    selections⟩ := ClaimFrame.protected_suffix work session poll fits call own done
+  cases Option.some.inj (claim.symm.trans mark)
+  refine ⟨inside,⟨_,window,selection,time,by rw [packet]; exact encoded⟩,?_⟩
+  intro wait
+  rw [waiting] at wait
+  obtain ⟨o,g,ch,p,occupied,claimed⟩ :=
+    MultiSession.SelectionWrite.claim poll sets (slotted.phased wire session)
+  obtain ⟨owner,r,slot,names⟩ := slotted.names wait wire _ session occupied
+  obtain ⟨token,text,request,exactText,bytes⟩ := names.claim p rfl
+  obtain ⟨rt,present,full⟩ := Option.bind_eq_some_iff.mp slot
+  obtain ⟨final,linked,same⟩ := Option.map_eq_some_iff.mp selections
+  cases names.owner
+  refine ⟨final,rt,_,r,token,text,p,linked,runtime.trans present,full,request,exactText,bytes,?_⟩
+  rw [same,tag,claimed names.channel]
+  exact congrArg (fun n => some (_,n,p)) names.tag
+
+/-- At the first byte of a claim, the answer of the host is that of the activation ledger of the
+window that asked, at the time of the sample: nothing else can refuse a claim that still waits. -/
+theorem Claimed.permit_iff (c : Claimed t out f) (sample : Instant) :
+    t.permitClaim f sample = true ↔ t.awaiting = true ∧
+      ∃ rt o r token text w, t.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
+        r.request = .privileged token (.clipboardWrite text) ∧ rt.state.roster.live o = true ∧
+        rt.state.windows[o]? = some w ∧
+        (w.host.route.activation.tick lim (max t.now sample - t.epoch)).accepts lim token = true := by
+  constructor
+  · intro ok
+    obtain ⟨_,rt,o,r,_,token,text,w,_,runtime,waiting,_,slot,request,_,live,stored,allowed⟩ :=
+      State.permitClaim_checked ok
+    exact ⟨waiting,rt,o,r,token,text,w,runtime,slot,request,live,stored,allowed⟩
+  · rintro ⟨waiting,rt,o,r,token,text,w,runtime,slot,request,live,stored,allowed⟩
+    obtain ⟨wire,rt',o',r',token',text',p,session,runtime',slot',request',_,bytes,claim⟩ :=
+      c.pending waiting
+    cases Option.some.inj (runtime.symm.trans runtime')
+    cases Option.some.inj (slot.symm.trans slot')
+    have same := request.symm.trans request'
+    cases same
+    rw [State.permitClaim_of_slot session runtime waiting claim slot request bytes live stored]
+    exact allowed
+
+/-! ### A claim that may not start -/
+
+/-- The replacement has the size of the batch it replaces. Bytes before the frame stay, the frame
+becomes one NoOperation of the same length, and the next input ends the transaction. -/
+theorem withdrawn_batch (out : Output μ ε) (f : ClaimFrame) (inside : f.offset ≤ out.display.size) :
+    (out.withdraw f).display.size = out.display.size ∧
+    (out.withdraw f).display.extract 0 f.offset = out.display.extract 0 f.offset ∧
+    (out.withdraw f).display.extract f.offset out.display.size =
+      SelectionWire.blank (out.display.extract f.offset out.display.size) ∧
+    (out.withdraw f).claim = none ∧ (out.withdraw f).withdrawn = some f.serial ∧
+    (out.withdraw f).outputs = out.outputs := by
+  have front : (out.display.extract 0 f.offset).size = f.offset := by
+    rw [ByteArray.size_extract]; omega
+  have size : (SelectionWire.blank (out.display.extract f.offset out.display.size)).size =
+      out.display.size - f.offset := by
+    rw [SelectionWire.blank_size,ByteArray.size_extract]; omega
+  refine ⟨?_,?_,?_,rfl,rfl,rfl⟩
+  · simp only [Output.withdraw,ByteArray.size_append,front,size]; omega
+  · simp only [Output.withdraw]
+    rw [ByteArray.extract_append_eq_left front.symm]
+  · simp only [Output.withdraw]
+    rw [ByteArray.extract_append_eq_right front.symm (by rw [front,size]; omega)]
+
+/-- The server reads the replacement as one request of the same bytes: NoOperation, which has no
+answer. So every later sequence number still names the request that the backend gave it to. -/
+theorem Claimed.in_step (c : Claimed t out f) :
+    ∃ l caps, Wire.Request.readHeader (out.display.extract f.offset out.display.size) = .ok ⟨22,0,l⟩ ∧
+      Wire.Request.readHeader ((out.withdraw f).display.extract f.offset out.display.size) =
+        .ok ⟨127,0,l⟩ ∧ l.Fits caps ∧ out.display.size = f.offset + 4*l.units := by
+  obtain ⟨caps,_,_,_,encoded⟩ := c.request
+  obtain ⟨l,original,replaced,fits,size,_⟩ := SelectionWire.blank_framed encoded
+  refine ⟨l,caps,original,?_,fits,?_⟩
+  · rw [(withdrawn_batch out f (Nat.le_of_lt c.inside)).2.2.1]
+    exact replaced
+  · have inside := c.inside
+    rw [ByteArray.size_extract] at size
+    omega
+
+end ClaimSlot
 
 end LeanGtk.X11.Multi

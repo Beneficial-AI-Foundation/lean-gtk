@@ -10,6 +10,14 @@ method. For IBus, save readiness only until a clock has run, then check the
 current transport state again. Never perform service work during a settings
 grab. The first-byte permit function must run under the descriptor lock.
 
+**Claims of the clipboard.** A batch may end with the request that makes a window the owner of the
+clipboard (`Output.claim`). Its first byte needs a permit for a fresh sample of the clock
+(`Ops.claimReport`); a write before the frame stops at the frame, and a write that sends nothing
+asks again. After the first byte the same frame is finished without another check. The sequence
+number of the request is already used, so a denied claim is replaced by NoOperation of the same
+length (`Output.withdraw`), and the backend then ends the transaction. A batch without a claim is
+written as before.
+
 **Late answers** (`Backend/Jobs.lean`). A host with `Ops.bell` can end every wait of this loop from
 another thread. No wake-up is lost, because of two orders:
 
@@ -69,6 +77,10 @@ structure Ops (m : Type → Type) (φ μ ε ρ τ : Type) where
   checkedReport : φ → (data : ByteArray) → (offset : Nat) → (permit : Instant → Bool) →
     m (WriteReport data offset permit) := fun _ _ _ _ =>
       checked (.error (.unsupported "missing checked service writer"))
+  /-- Write a claim of the clipboard. An abstract host without this operation cannot send one. -/
+  claimReport : φ → (data : ByteArray) → (offset : Nat) → (permit : Instant → Bool) →
+    m (ClaimReport data offset permit) := fun _ _ _ _ =>
+      checked (.error (.unsupported "missing checked clipboard writer"))
   poll : φ → Bool → Option Nat → m Ready
   pair : φ → φ → Bool → Bool → Option Nat → m (Ready × Ready)
   /-- As `poll`, with the time in nanoseconds. It must not end early. By default it uses
@@ -385,6 +397,36 @@ structure Batch (β σ μ ε ρ : Type) where
   display : Display σ μ ε ρ
   out : Output μ ε
 
+/-- The frame of a claim, which is the end of its batch. -/
+def Batch.packet (b : Batch β σ μ ε ρ) (f : X11.Multi.ClaimFrame) : ByteArray :=
+  b.out.display.extract f.offset b.out.display.size
+
+/-- The same transfer with NoOperation in the place of a denied claim. -/
+def Batch.withdraw (b : Batch β σ μ ε ρ) (f : X11.Multi.ClaimFrame) : Batch β σ μ ε ρ :=
+  {b with out := b.out.withdraw f}
+
+/-- How the count of one display write came about. Within a claim it comes only from a report,
+which at the first byte holds an approved sample. -/
+inductive Batch.Wrote (b : Batch β σ μ ε ρ) : Nat → Prop where
+  /-- Everything was sent before. -/
+  | done (all : b.out.display.size ≤ b.loop.off) : Batch.Wrote b 0
+  /-- The batch has no claim. -/
+  | plain {n} (none : b.out.claim = none) : Batch.Wrote b n
+  /-- The write ended before the claim, or at it. -/
+  | before {n f} (mark : b.out.claim = some f) (outside : b.loop.off < f.offset)
+      (stop : b.loop.off + n ≤ f.offset) : Batch.Wrote b n
+  /-- The write began at the claim or within it. -/
+  | claim {f} (mark : b.out.claim = some f) (within : f.offset ≤ b.loop.off)
+      (report : WriteReport (b.packet f) (b.loop.off-f.offset) (b.display.permitClaim f)) :
+      Batch.Wrote b report.count
+
+/-- One attempt to send. A refused claim sent nothing. -/
+private inductive Sent (b : Batch β σ μ ε ρ) where
+  | count (n : Nat) (wrote : b.Wrote n)
+  | refused (f : X11.Multi.ClaimFrame) (sample : Instant) (mark : b.out.claim = some f)
+      (inside : b.loop.off < b.out.display.size) (start : b.loop.off = f.offset)
+      (denied : b.display.permitClaim f sample = false)
+
 /-- Only a completed transfer supplies a continuation that may step
 the application. A terminating output supplies the exit code instead. -/
 inductive Transfer (β σ μ ε ρ : Type) where
@@ -416,14 +458,19 @@ a completed batch. In both cases the returned exchange state is used
 directly. Cleanup and reply staging preserve the collected service. -/
 inductive Batch.Returned (stop : Option Duration) (b : Batch β σ μ ε ρ) :
     Batch β σ μ ε ρ → Prop where
-  | short {n time sent keep ready : _}
+  | short {n time sent keep ready : _} (wrote : b.Wrote n)
       (write : b.write n stop time = .ok (.retry sent keep))
       (exchange : Exchanged sent b.display b.out ready) : Batch.Returned stop b (keep ready)
-  | step {n time sent reports advance prepared ready clock next : _}
+  | step {n time sent reports advance prepared ready clock next : _} (wrote : b.Wrote n)
       (write : b.write n stop time = .ok (.complete sent reports (.inr advance)))
       (stable : prepared.service = sent.service)
       (exchange : Exchanged prepared b.display b.out ready)
       (go : advance ready clock = .ok next) : Batch.Returned stop b next
+  /-- The permit was denied at the first byte of a claim. Nothing was sent, and the transfer goes
+  on with a harmless request in the same place. -/
+  | withdraw {f sample} (mark : b.out.claim = some f) (inside : b.loop.off < b.out.display.size)
+      (start : b.loop.off = f.offset) (denied : b.display.permitClaim f sample = false) :
+      Batch.Returned stop b (b.withdraw f)
 
 /-- The driver carries this prefix as erased evidence, including in
 the callback passed to the abstract drive operation. -/
@@ -452,7 +499,7 @@ private def certified {α : Type} : (result : Result α) → Result {v // result
 packet. The server then refuses it, and the backend goes on without shared memory. -/
 private def submit (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
     (out : Output μ ε) (off : Nat) : m (Nat × List (UInt32 × Memory m φ)) := do
-  if out.attach.isEmpty then return (← ops.write socket out.display off,memory)
+  if out.attach.isEmpty && out.claim.isNone then return (← ops.write socket out.display off,memory)
   let (stop,block) := out.piece off
   let bytes := out.display.extract off stop
   let some block := block | return (← ops.write socket bytes 0,memory)
@@ -464,6 +511,30 @@ private def submit (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UI
   match ← ops.attempt (x.attach socket bytes) with
   | .ok n => return (n,(block.segment,x) :: memory.filter (·.1 != block.segment))
   | .error _ => return (← ops.write socket bytes 0,memory)
+
+/- Send the next piece, with a check at the first byte of a claim. A write before the claim that
+reports more than it was given ends the run. -/
+private def transmit (ops : Ops m φ μ ε ρ τ) (socket : φ) (memory : List (UInt32 × Memory m φ))
+    (b : Batch β σ μ ε ρ) : m (Sent b × List (UInt32 × Memory m φ)) := do
+  if inside : b.loop.off < b.out.display.size then
+    match mark : b.out.claim with
+    | none =>
+      let (n,memory) ← submit ops socket memory b.out b.loop.off
+      return (.count n (.plain mark),memory)
+    | some f =>
+      if outside : b.loop.off < f.offset then
+        let (n,memory) ← submit ops socket memory b.out b.loop.off
+        if stop : b.loop.off + n ≤ f.offset then
+          return (.count n (.before mark outside stop),memory)
+        else ops.checked (.error (.protocol "X11" "display write passed its end"))
+      else
+        have within := Nat.le_of_not_lt outside
+        match ← ops.claimReport socket (b.packet f) (b.loop.off-f.offset) (b.display.permitClaim f) with
+        | .sent report => return (.count report.count (.claim mark within report),memory)
+        | .refused sample start denied =>
+          return (.refused f sample mark inside (Nat.le_antisymm (Nat.sub_eq_zero_iff_le.mp start) within)
+            denied,memory)
+  else return (.count 0 (.done (Nat.le_of_not_lt inside)),memory)
 
 private def copies (ops : Ops m φ μ ε ρ τ) (memory : List (UInt32 × Memory m φ))
     (fills : List X11.Shm.Fill) : m Bool := do
@@ -479,17 +550,19 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
     (stop : Option Duration) {initial : Batch β σ μ ε ρ} (current : Turn m φ initial stop) :
     m (Sum Stats (Turn m φ initial stop)) := do
   let ⟨batch,memory,history⟩ := current
-  let s := batch.loop
   let x := batch.display
   let out := batch.out
-  let (n,memory) ← if s.off < out.display.size then submit ops socket memory out s.off
-    else pure (0,memory)
+  let (result,memory) ← transmit ops socket memory batch
+  match result with
+  | .refused f _ mark inside start denied =>
+    return .inr ⟨batch.withdraw f,memory,.more history (.withdraw mark inside start denied)⟩
+  | .count n wrote =>
   let time ← ops.clock
   let transfer ← ops.checked (certified (batch.write n stop time))
   match transfer with
   | ⟨.retry sent keep,write⟩ =>
     let ready ← exchange ops sent socket peer x out false
-    return .inr ⟨keep ready.val,memory,.more history (.short write ready.property)⟩
+    return .inr ⟨keep ready.val,memory,.more history (.short wrote write ready.property)⟩
   | ⟨.complete sent reports finish,write⟩ =>
     let mut prepared : Stable sent := ⟨sent,rfl⟩
     let memory := if out.released.isEmpty then memory
@@ -522,7 +595,7 @@ private def turn (ops : Ops m φ μ ε ρ τ) (socket : φ) (peer : Option φ)
       let clock ← ops.clock
       let next ← ops.checked (certified (advance ready.val clock))
       return .inr ⟨next.val,memory,.more history
-        (.step completed (staged.property.trans prepared.property) ready.property next.property)⟩
+        (.step wrote completed (staged.property.trans prepared.property) ready.property next.property)⟩
 
 /-- Select the transport before starting the application. Only the IBus
 grant falls back to display-only startup on a connection error. Shared memory needs both

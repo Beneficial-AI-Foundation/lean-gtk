@@ -26,7 +26,8 @@ def WindowFootprint {μ ε : Type} (o : Windows.Output μ ε) : Prop :=
 /-- PRIMARY SPEC
 C-0. Every batch the multi-window driver can receive has only display bytes,
 an optional claim boundary, per-owner upload accounting, ordered window
-outputs, polling controls, display memory work and cursor refusals. The
+outputs, polling controls, display memory work, cursor refusals and the number of a
+withdrawn claim. The
 claim marker on a committed selection ownership request is determined by
 the length of the preceding display bytes and the next connection sequence
 number. It carries no clipboard text or token. Memory work identifies the
@@ -38,7 +39,7 @@ def multi_display_footprint : Prop :=
   (∀ (μ ε : Type) (batch : X11.Multi.Output μ ε),
     batch = X11.Multi.Output.mk batch.display batch.claim batch.uploadedOwners batch.outputs batch.more
       batch.wakeAt batch.readLimit batch.exit batch.attach batch.fills batch.released
-      batch.refused ∧
+      batch.refused batch.withdrawn ∧
     (∀ f ∈ batch.claim, f = X11.Multi.ClaimFrame.mk f.offset f.serial) ∧
     (∀ b ∈ batch.attach, b = X11.Shm.Block.mk b.offset b.segment b.size) ∧
     (∀ f ∈ batch.fills, f = X11.Shm.Fill.mk f.segment f.offset f.bytes) ∧
