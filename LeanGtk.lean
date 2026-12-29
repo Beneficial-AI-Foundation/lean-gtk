@@ -325,6 +325,7 @@ import LeanGtk.Backend.X11.Wire.GraphicsRequest
 import LeanGtk.Spec.Correctness.X11Graphics
 import LeanGtk.Proofs.Correctness.X11Graphics
 import LeanGtk.Backend.Headless
+import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Test.Trace
 import LeanGtk.Test.Harness
 import LeanGtk.Backend.X11.Keysym

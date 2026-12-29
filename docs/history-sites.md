@@ -267,3 +267,22 @@ farewell bytes only when a live name exists, farewell commands are present
 and serialization succeeds. Otherwise the connection can end without
 finishing that batch. No subsequent request can reuse that connection
 through the retired service.
+
+### Source and registration evidence, wave 33
+
+`Source.service_source_history` starts with the actual desktop portal and X11
+launches. At a live service boundary it recovers ordered pump inputs and the
+window transcript. `Evidence.origin` locates consumed and pending receipts
+among captured records. `Evidence.application` identifies the submitting
+state, queue head, application callback and succeeding pump calls. The
+remaining link must locate a wire method at the correct occurrence in
+this sequence, including repeated identical inputs.
+
+`Reachable.registered_induction` starts the service at Hello registration
+and keeps its caller identity. `Feeding.bytes` accounts for session replies
+even on ignored events. A pending job alone cannot identify a write.
+
+Headless scripts in a fixed mode project to initialized runs. For callers
+that switch modes, `send_aligned`, `Multi.send_fragment` and
+`Multi.follow_deltas` describe the individual calls. The drain proofs
+include rejection and exhaustion. Scripted input has no physical provenance.
