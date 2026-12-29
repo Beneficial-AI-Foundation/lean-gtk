@@ -406,3 +406,18 @@ the installed session and report across continuing scheduler turns.
 The transfer queue must empty before another backend operation.
 The remaining proofs need to derive the handoff result at each observed
 action from startup, including actions whose native calls later fail.
+
+### Observations on initialized paths, wave 40
+
+`portal_handoff_has_mint` uses a scheduled zero-offset write, pending
+flag, decoded method call and successful permit. `Emission.observed_start`
+shows why a permitted protected start has this form. Ignored protocol
+traffic can keep a pending flag, but a protocol call of this kind would
+require an unregistered session. The proof recovers the original job,
+command, checked payload, reply serial, live owner and validated mint.
+
+On Windows, `Executed.iff_trace` projects observations to the original
+host result and state, including errors. `Trace.copy` and `Trace.dialog`
+cover each observed occurrence. On macOS, `mac_transfer_history` links
+each planned protected packet to an initialized queue and authorization.
+Actual main-thread timing remains outside these Lean results.
