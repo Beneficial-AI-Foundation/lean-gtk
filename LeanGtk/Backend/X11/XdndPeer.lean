@@ -416,4 +416,156 @@ theorem State.repair_empty (s : State lim) (ctx : Xdnd.Context μ lim)
     simp only [Drag.input,pure] at input
     split at input <;> cases input
 
+namespace State
+
+/-! ## Reply serials (review/PLAN.md §8a)
+
+The advertisement serial, motion lower bound and last status serial
+constrain incoming events. Only the two queries below wait for replies. -/
+
+private def waiting (t : Drag lim) : Option Nat :=
+  match t.stage with
+  | .types n | .translating n => some n
+  | _ => none
+
+/-- Absolute serial of the current type probe or coordinate translation. -/
+def Claims (s : State lim) (n : Nat) : Prop := s.active.bind waiting = some n
+
+variable {s : State lim} {n : Nat}
+
+/-- No replies are awaited before a request is sent. -/
+theorem empty_no_claim (n : Nat) : ¬ (empty (lim := lim)).Claims n := by
+  intro h
+  contradiction
+
+/-- Cancellation clears every pending reply claim. -/
+theorem cancel_no_claim : ¬ s.cancel.Claims n := by
+  intro h
+  contradiction
+
+private theorem filter_claim {f : Drag lim → Bool} :
+    (s.active.filter f).bind waiting = some n → s.Claims n := by
+  cases h : s.active <;> simp only [Claims,h,Option.filter]
+  · exact id
+  split
+  · exact id
+  · exact nofun
+
+/-- Peer loss never adds a serial to the active drag. -/
+theorem claims_leave {source} : (s.leave source).Claims n → s.Claims n :=
+  filter_claim
+
+private theorem claims_remove {id} : (s.remove id).Claims n → s.Claims n :=
+  filter_claim
+
+/-- Advertisement changes and window destruction cannot start a query. -/
+theorem claims_issued {ids cache serial op} :
+    (s.issued ids cache serial op).Claims n → s.Claims n := by
+  simp only [issued,Id.run,pure]
+  repeat' split
+  all_goals first
+    | exact id
+    | exact claims_remove
+    | exact fun h => False.elim (cancel_no_claim h)
+    | apply filter_claim
+
+private theorem update_claim {t : Drag lim} {serial kind flags a b c} :
+    (t.update serial kind flags a b c).bind waiting = some n → waiting t = some n := by
+  simp only [Drag.update,Id.run,pure]
+  repeat' split
+  all_goals first | exact id | (intro h; contradiction)
+
+/-- Decoding a message may queue a position or replace a drag, but does
+not provide a reply serial for either type discovery or translation. -/
+theorem claims_observe {info ids cache seq e r next}
+    {decoded : ServerEvent.read lim r = .ok (e,next)} :
+    (s.observe info ids cache seq e decoded).Claims n → s.Claims n := by
+  simp only [observe,Id.run,pure]
+  repeat' split
+  all_goals try first | exact id | (intro h; contradiction)
+  rename_i t active _
+  simp only [Claims,active,Option.bind]
+  exact update_claim
+
+/-- Matched deliveries can retire an existing serial, never create one.
+This includes invalid translations and transport errors. -/
+theorem claims_delivered {d seq r next}
+    {decoded : Sequence.State.read seq lim r = .ok (d,next)} :
+    (s.delivered d decoded).Claims n → s.Claims n := by
+  simp only [delivered,Id.run,pure]
+  repeat' split
+  all_goals first | exact id | (intro h; contradiction)
+
+/-- A reply outside the active query cannot advance any stage. -/
+theorem delivered_unclaimed {d : Sequence.Delivery} {seq : Sequence.State} {r next reply}
+    (decoded : seq.read lim r = .ok (d,next)) (ok : d.response = .reply reply)
+    (free : ¬ s.Claims d.state.acknowledged) : s.delivered d decoded = s := by
+  simp only [delivered,ok,Id.run,pure]
+  cases active : s.active with
+  | none => rfl
+  | some t =>
+    simp only [Claims,active,Option.bind,waiting] at free
+    cases stage : t.stage <;> simp only [stage] at free ⊢ <;> try rfl
+    all_goals simp_all
+
+/-- A committed query waits only on the serial assigned to that step.
+A status or finished message leaves no such claim. -/
+theorem claims_step_iff {serial step} (ok : s.step? serial = some step) :
+    step.after.Claims n ↔ n = serial ∧
+      (step.action = .readTypes ∨ ∃ x y, step.action = .translate x y) := by
+  cases active : s.active <;> simp only [step?,active,bind,Option.bind,pure] at ok
+  · contradiction
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals simp [Claims,waiting,cancel,eq_comm]
+
+/-- Every outstanding serial is inherited or allocated by this very step. -/
+theorem claims_step {serial step} (ok : s.step? serial = some step) :
+    step.after.Claims n → s.Claims n ∨ n = serial :=
+  fun h => .inr ((claims_step_iff ok).mp h).1
+
+/-- A server error clears outstanding authority along with the drag. -/
+theorem delivered_error {d : Sequence.Delivery} {seq : Sequence.State} {r next err}
+    (decoded : seq.read lim r = .ok (d,next)) (bad : d.response = .error err) :
+    s.delivered d decoded = empty := by simp only [delivered,bad,Id.run,pure]
+
+/-- Each outstanding serial has an expected query kind. A response at
+that serial and kind consumes the claim, including a translation that
+cancels the drag. -/
+theorem claim_retired (claim : s.Claims n) :
+    ∃ kind, (kind = ReplyKind.getProperty ∨ kind = .translateCoordinates) ∧
+      ∀ (d : Sequence.Delivery) {seq : Sequence.State} {r next}
+        (decoded : seq.read lim r = .ok (d,next)), d.state.acknowledged = n →
+        d.entry.reply = some kind → ∀ k, ¬ (s.delivered d decoded).Claims k := by
+  cases active : s.active with
+  | none => simp [Claims,active] at claim
+  | some t =>
+    cases stage : t.stage <;> simp [Claims,active,waiting,stage] at claim
+    · refine ⟨.getProperty,.inl rfl,?_⟩
+      intro d seq r next decoded ack reply k
+      cases response : d.response <;>
+        simp [delivered,response,active,stage,claim,ack,reply,Claims,waiting,empty]
+    · refine ⟨.translateCoordinates,.inr rfl,?_⟩
+      intro d seq r next decoded ack reply k
+      cases response : d.response <;>
+        simp [delivered,response,active,stage,claim,ack,reply,Claims,empty]
+      split <;> simp [cancel,waiting]
+
+/-- Receiving, repairing and completing a drop can schedule a query but
+only a later committed write can assign its serial. -/
+theorem claims_drive {ctx : Xdnd.Context μ lim} {toPoint command out}
+    (ok : s.drive ctx toPoint command = some out) : out.state.Claims n → s.Claims n := by
+  simp only [drive,bind,Option.bind,pure] at ok
+  split at ok <;> try contradiction
+  rename_i t active
+  dsimp only at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  simp only [Claims,active]
+  repeat' split
+  all_goals first | exact id | (intro h; contradiction)
+
+end State
+
 end LeanGtk.X11.XdndPeer

@@ -322,5 +322,208 @@ def Action.cleanup : Action lim → Bool
   | .unwatch | .sharedCleanup => true
   | _ => false
 
+namespace State
+
+/-! ## Reply serials (review/PLAN.md §8a)
+
+Only the focus barrier waits for a reply. The lower bound in the
+deletion phase orders events and cannot intercept a server reply. -/
+
+private def waiting (t : Transfer lim) : Option Nat :=
+  match t.phase with
+  | .waiting n _ => some n
+  | _ => none
+
+/-- Absolute serial that can advance the active sender on a matching reply. -/
+def Claims (s : State lim) (n : Nat) : Prop := s.active.bind waiting = some n
+
+/-- No serial is reserved at startup. -/
+theorem empty_no_claim (n : Nat) : ¬ (empty (lim := lim)).Claims n := by
+  intro h
+  contradiction
+
+variable {s t : State lim} {n : Nat}
+
+private theorem update_claim {f : Transfer lim → Option (Transfer lim)}
+    (kept : ∀ x, (f x).bind waiting = some n → waiting x = some n) :
+    (s.update f).Claims n → s.Claims n := by
+  simp only [Claims,update]
+  cases s.active with
+  | none => exact id
+  | some x => exact kept x
+
+private theorem revoked (x : Transfer lim) : (revoke x).bind waiting ≠ some n := by
+  unfold revoke
+  split <;> intro h <;> contradiction
+
+/-- Sharing an event mask does not affect reply matching. -/
+theorem claims_share {window} : (s.share window).Claims n ↔ s.Claims n := by
+  simp only [Claims,share,update]
+  cases s.active <;> rfl
+
+/-- Cancelling removes every outstanding reply claim, even during cleanup. -/
+theorem cancel_no_claim : ¬ s.cancel.Claims n := by
+  simp only [cancel,Claims,update]
+  cases s.active with
+  | none => exact nofun
+  | some x => exact revoked x
+
+/-- A fault of one requestor cannot add a serial to the remaining peer. -/
+theorem claims_leave {peer gone} : (s.leave peer gone).Claims n → s.Claims n := by
+  apply update_claim
+  intro x
+  split
+  · exact id
+  split
+  · exact nofun
+  exact fun h => False.elim (revoked x h)
+
+/-- A retired owner may lose the active sender but cannot add a reply. -/
+theorem claims_prune {ids} : (s.prune ids).Claims n → s.Claims n := by
+  unfold prune
+  apply update_claim
+  intro x
+  split
+  · exact id
+  exact fun h => False.elim (revoked x h)
+
+/-- Ownership and generation changes on actual writes only revoke claims. -/
+theorem claims_issued {ids op} : (s.issued ids op).Claims n → s.Claims n := by
+  unfold issued
+  split
+  · intro h
+    apply claims_prune (ids := ids)
+    revert h
+    apply update_claim
+    intro x
+    split
+    · exact fun bad => False.elim (revoked x bad)
+    exact id
+  · exact claims_prune
+
+private theorem enqueue_claim {a} (ok : s.enqueue a = .ok t) : t.Claims n → s.Claims n := by
+  unfold enqueue at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact id) | (cases ok; exact nofun)
+
+private theorem deletion_claim {serial window property} :
+    (s.deletion serial window property).Claims n → s.Claims n := by
+  apply update_claim
+  intro x
+  simp only [Id.run,pure]
+  repeat' split
+  all_goals first | exact id | exact fun h => False.elim (revoked x h) | (intro h; contradiction)
+
+/-- An incoming selection request or event never introduces a reply serial. -/
+theorem claims_observe {info ids seq e r next}
+    {decoded : ServerEvent.read lim r = .ok (e,next)}
+    (ok : s.observe info ids seq e decoded = .ok t) : t.Claims n → s.Claims n := by
+  simp only [observe,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals try first
+    | exact enqueue_claim ok
+    | (cases ok; exact id)
+    | (cases ok; exact deletion_claim)
+    | (cases ok; exact claims_leave)
+  cases ok
+  apply update_claim
+  intro x
+  split
+  · exact fun bad => False.elim (revoked x bad)
+  exact id
+
+/-- A delivery consumes a claim or leaves it in place. Errors clear the peer. -/
+theorem claims_delivered {d seq r next}
+    {decoded : Sequence.State.read seq lim r = .ok (d,next)} :
+    (s.delivered d decoded).Claims n → s.Claims n := by
+  unfold delivered
+  split
+  · exact fun h => False.elim (empty_no_claim n h)
+  apply update_claim
+  intro x
+  repeat' split
+  all_goals first | exact id | exact nofun
+
+private theorem same_active {f : Transfer lim → Option (Transfer lim)}
+    (same : s.active.bind f = s.active) : s.update f = s := by
+  cases s
+  simp only [update]
+  congr 1
+
+/-- An unrelated reply leaves every part of the sender untouched. -/
+theorem delivered_unclaimed {d : Sequence.Delivery} {seq : Sequence.State} {r next reply}
+    (decoded : seq.read lim r = .ok (d,next)) (ok : d.response = .reply reply)
+    (free : ¬ s.Claims d.state.acknowledged) : s.delivered d decoded = s := by
+  simp only [delivered,ok]
+  apply same_active
+  simp only [Claims] at free
+  cases h : s.active <;> rw [h] at free
+  · rfl
+  · rename_i x
+    simp only [Option.bind,waiting] at free
+    simp only [Option.bind]
+    cases phase : x.phase <;> simp only [phase] at free ⊢ <;> try rfl
+    simp_all
+
+/-- An owner decision can prepare writes but cannot anticipate a future serial. -/
+theorem claims_answer {cache caps owner board}
+    (ok : s.answer cache caps owner board = .ok t) : t.Claims n → s.Claims n := by
+  simp only [answer,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; apply update_claim; intro x h; contradiction)
+
+private theorem active_claim {serial step} (ok : s.activeStep? serial = some step) :
+    step.after.Claims n → n = serial ∧ step.action = .check := by
+  cases ha : s.active <;> simp only [activeStep?,ha,bind,Option.bind,pure] at ok
+  · contradiction
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals repeat' split
+  all_goals simp only [Claims,update,ha,Option.bind,waiting,Option.some.injEq,
+    reduceCtorEq,false_implies,eq_comm,and_true]
+  exact id
+
+/-- Only the committed active step can add its allocated serial.
+A concurrent refusal may instead retain the earlier active claim. -/
+theorem claims_step_check {serial step} (ok : s.step? serial = some step) :
+    step.after.Claims n → s.Claims n ∨ (n = serial ∧ step.action = .check) := by
+  simp only [step?,pure] at ok
+  split at ok
+  · rename_i found
+    cases ok
+    exact fun h => .inr (active_claim found h)
+  split at ok
+  · contradiction
+  cases ok
+  exact Or.inl
+
+/-- Every outstanding serial is inherited or allocated by this very step. -/
+theorem claims_step {serial step} (ok : s.step? serial = some step) :
+    step.after.Claims n → s.Claims n ∨ n = serial :=
+  fun h => (claims_step_check ok h).imp_right And.left
+
+/-- A server error clears outstanding authority along with the entire sender. -/
+theorem delivered_error {d : Sequence.Delivery} {seq : Sequence.State} {r next err}
+    (decoded : seq.read lim r = .ok (d,next)) (bad : d.response = .error err) :
+    s.delivered d decoded = empty := by simp only [delivered,bad]
+
+/-- A delivery at the exact focus barrier retires the claim.
+An earlier peer error would already have removed the claim. -/
+theorem delivered_focus {d : Sequence.Delivery} {seq : Sequence.State} {r next}
+    (decoded : seq.read lim r = .ok (d,next)) (kind : d.entry.reply = some .getInputFocus)
+    (claimed : s.Claims d.state.acknowledged) : ¬ (s.delivered d decoded).Claims n := by
+  cases response : d.response with
+  | error _ => rw [delivered_error decoded response]; exact empty_no_claim _
+  | reply _ =>
+    simp only [delivered,response,Claims,update] at claimed ⊢
+    cases active : s.active <;> rw [active] at claimed
+    · contradiction
+    · rename_i x
+      simp only [Option.bind,waiting] at claimed ⊢
+      cases phase : x.phase <;> simp [phase,kind] at claimed ⊢
+      simp [claimed,waiting]
+
+end State
+
 end SelectionPeer
 end LeanGtk.X11
