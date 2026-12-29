@@ -1782,14 +1782,10 @@ theorem State.issue_startup {s : State lim} {op : Sequence.Operation} {auth : Li
   all_goals cases ok
   rfl
 
-/-- A normal reply cannot originate in a settings recovery or be altered
-by peer, shared-memory or keyboard recovery. Recover the same packet,
-negotiation result and connection metadata from the actual client read. -/
-theorem State.keyed_reply {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
-    {x : Reply} (keyed : s.receiveKeyed r = .ok (.ready t (.response d) next))
-    (reply : d.response = .reply x) :
-    s.seq.read lim r = .ok (d,next) ∧ t.closed = false ∧ t.settings = s.settings ∧
-    t.seq = d.state ∧ t.choice = s.choice ∧
+private theorem State.keyed_delivery {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    (keyed : s.receiveKeyed r = .ok (.ready t (.response d) next)) :
+    s.seq.read lim r = .ok (d,next) ∧ (∀ x, d.response = .reply x → t.closed = false) ∧
+    t.settings = s.settings ∧ t.seq = d.state ∧ t.choice = s.choice ∧
     ∃ raw, s.receive r = .ok (.ready raw (.response d) next) ∧
       t.monitors = raw.monitors ∧ t.big = raw.big := by
   obtain ⟨_,_,peer,h⟩ := s.receiveKeyed_ok _ _ _ _ keyed
@@ -1799,10 +1795,12 @@ theorem State.keyed_reply {s t : State lim} {r next : Reader} {d : Sequence.Deli
   rcases h with ⟨rfl,rfl,_⟩ | ⟨_,_,_,_,bad,_⟩
   case inr => contradiction
   obtain ⟨u,settings,same,h⟩ := s.receiveShared_ok _ _ _ _ shared
-  rcases h with live | ⟨_,_,_,_,bad,err,_⟩
-  case inr => cases bad; rw [reply] at err; contradiction
-  have eq : t = u := by rw [live] at same; exact same
-  subst t
+  have pass : ∀ x, d.response = .reply x → t.closed = u.closed := by
+    intro x reply
+    rcases h with live | ⟨_,_,_,_,bad,err,_⟩
+    · exact live
+    cases bad; rw [reply] at err; contradiction
+  rw [same]
   simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at settings
   split at settings <;> try contradiction
   split at settings
@@ -1815,8 +1813,29 @@ theorem State.keyed_reply {s t : State lim} {r next : Reader} {d : Sequence.Deli
   all_goals cases settings
   all_goals
     obtain ⟨read,closed,watch,seq,choice,_⟩ := received_monitors raw
-    simp only [reply,terminal] at closed
-    exact ⟨read,closed,watch,seq,choice,_,raw,rfl,rfl⟩
+    refine ⟨read,?_,watch,seq,choice,_,raw,rfl,rfl⟩
+    intro x reply
+    exact (pass x reply).trans (by simpa only [reply,terminal] using closed)
+
+/-- A visible response, including a recovered SHM refusal, has exactly the
+delivery and reader suffix of the original FIFO read. -/
+theorem State.keyed_read {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    (keyed : s.receiveKeyed r = .ok (.ready t (.response d) next)) :
+    s.seq.read lim r = .ok (d,next) :=
+  (State.keyed_delivery keyed).1
+
+/-- A normal reply cannot originate in a settings recovery or be altered
+by peer, shared-memory or keyboard recovery. Recover the same packet,
+negotiation result and connection metadata from the actual client read. -/
+theorem State.keyed_reply {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {x : Reply} (keyed : s.receiveKeyed r = .ok (.ready t (.response d) next))
+    (reply : d.response = .reply x) :
+    s.seq.read lim r = .ok (d,next) ∧ t.closed = false ∧ t.settings = s.settings ∧
+    t.seq = d.state ∧ t.choice = s.choice ∧
+    ∃ raw, s.receive r = .ok (.ready raw (.response d) next) ∧
+      t.monitors = raw.monitors ∧ t.big = raw.big := by
+  obtain ⟨read,live,rest⟩ := State.keyed_delivery keyed
+  exact ⟨read,live x reply,rest⟩
 
 /-- Conversely, an idle watch cannot hide a startup reply. In particular
 the watch has no claim on a resource property read. -/
