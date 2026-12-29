@@ -31,9 +31,16 @@ private def cookies : Bool := Id.run do
   for bytes in [wild ++ localRecord,localRecord ++ wild] do
     let .ok (method,data) := select bytes | return false
     if method != "MIT-MAGIC-COOKIE-1".toUTF8 || data != token.toUTF8 then return false
+  -- GNOME's compositor writes both records with an empty number, which stands for any display.
+  let anyLocal := record 256 "unit" "" token
+  let anyWild := record 65535 "" "" "FEDCBA9876543210"
+  for bytes in [anyLocal,anyLocal ++ anyWild,anyWild ++ anyLocal] do
+    let .ok (_,data) := select bytes | return false
+    if data != token.toUTF8 then return false
   let tiny := {Limits.default with displayReply := localRecord.size - 1}
-  return (select wild).isOk && !(Startup.authority tiny 11 "unit" localRecord).isOk &&
+  return (select wild).isOk && (select anyWild).isOk && !(Startup.authority tiny 11 "unit" localRecord).isOk &&
     [record 256 "unit" "12" token, record 256 "other" "11" token, record 0 "unit" "11" token,
+     record 256 "other" "" token, record 0 "unit" "" token,
      record 256 "unit" "11" "short",localRecord.push 0].all fun b => !(select b).isOk
 
 private def chain : Program Nat Nat Nat Nat where
