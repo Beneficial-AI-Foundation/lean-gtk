@@ -6143,13 +6143,13 @@ private theorem handled_filter (s : State lim) (f : Nat × Ticket → Bool)
 -- decision. A reset can therefore start a keyboard reload without adding
 -- an early job to a connection still waiting for its scale.
 private def dispatchView (s : State lim) :=
-  (s.client.choice,s.client.seq,s.client.settings,s.client.monitors,s.client.info,s.client.big,
+  (s.client.closed,s.client.choice,s.client.seq,s.client.settings,s.client.monitors,s.client.info,s.client.big,
     s.monitorRead,s.monitors,s.tickets,startupQueues s)
 
 private theorem Handled.then_late {s u t : State lim} (prior : Handled s u)
     (late : ¬ s.discovering) (eq : dispatchView t = dispatchView u) : Handled s t := by
   simp only [dispatchView,startupQueues,Prod.mk.injEq] at eq
-  obtain ⟨choice,seq,watch,metadata,info,big,phase,data,tickets,jobs,links⟩ := eq
+  obtain ⟨_,choice,seq,watch,metadata,info,big,phase,data,tickets,jobs,links⟩ := eq
   refine ⟨⟨⟨metadata.trans prior.metadata,jobs.trans prior.jobs,?_,data.trans prior.data,
     phase.trans prior.phase⟩,links.trans prior.queued,?_,?_,fun h => False.elim (late h)⟩,
     choice.trans prior.choice,seq.trans prior.seq,?_,info.trans prior.info,big.trans prior.big⟩
@@ -7007,5 +7007,580 @@ theorem PacketReachable.spared_consistent {s t : State lim} {root log r msg next
   cases same
   have h := cursor_error path valid batch own
   exact h
+
+
+/-! ## Independent writers on the shared FIFO (review/PLAN.md §8a) -/
+
+/-- A single independent push leaves the handshake untouched. It must
+neither submit a RandR request nor alter the installed monitor metadata. -/
+private theorem State.StartupConsistent.independent {s : State lim} {c : Client.State lim}
+    {root log p} (valid : s.StartupConsistent root log)
+    (push : Sequence.Push s.client.seq c.seq p) (clean : SettingsWatch.Independent p)
+    (screen : c.choice.screen.root = s.client.choice.screen.root) (live : c.closed = false)
+    (metadata : c.monitors = s.client.monitors) (info : c.info = s.client.info)
+    (code : c.big.opcode = s.client.big.opcode) (stable : s.client.big.Stable → c.big.Stable)
+    (idle : s.discovering → c.WatchIdle) :
+    ({s with client := c} : State lim).StartupConsistent root log := by
+  let t := {s with client := c}
+  have keep : Stable s t := ⟨metadata,rfl,rfl,rfl,rfl⟩
+  have phase := valid.1.2.2.2.1.keep keep push
+  have monitor : t.MonitorConsistent root log := by
+    simpa only [List.append_nil] using extend_consistency (t := t) (a := none) (delta := [])
+      valid.1 screen live push rfl (fun k bad => False.elim (clean k bad))
+      (by simp) (by simpa using phase)
+  refine ⟨monitor,⟨order_barrier (t := t) valid.2.1.1 push rfl rfl info code,
+    stable ∘ valid.2.1.2⟩,valid.2.2.imp (fun h => h) ?_⟩
+  intro early
+  exact ⟨early.1,early.2.1,early.2.2.1,early.2.2.2.1,idle early,early.2.2.2.2.2⟩
+
+private theorem State.StartupConsistent.issue_other {s : State lim} {root log op auth tag}
+    {w : Client.Write lim} (valid : s.StartupConsistent root log)
+    (ok : s.client.issue op auth tag = .ok (some w)) (other : Client.monitorOp op = false) :
+    ({s with client := w.state} : State lim).StartupConsistent root log := by
+  have write := Client.State.monitor_write_tagged ok
+  obtain ⟨metadata,clean⟩ := write.unchanged (.inr other)
+  obtain ⟨info,code,stable,_⟩ := Client.State.issue_basis ok
+  have same : w.state.settings = s.client.settings := by
+    simp only [Client.State.issue,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    rfl
+  refine valid.independent write.push clean write.root write.live metadata info code stable ?_
+  intro early
+  unfold Client.State.WatchIdle
+  rw [same]
+  exact early.2.2.2.2.1
+
+private theorem State.StartupConsistent.appends {s : State lim} {root log q}
+    (valid : s.StartupConsistent root log) (batch : SettingsWatch.Appends s.client.seq q) :
+    ({s with client.seq := q} : State lim).StartupConsistent root log := by
+  generalize eq : s.client.seq = start at batch
+  induction batch generalizing s with
+  | refl => rw [← eq]; exact valid
+  | @cons start u t p push clean rest ih =>
+    subst start
+    have step := valid.independent (c := {s.client with seq := u}) push clean rfl valid.1.2.1
+      rfl rfl rfl id (fun early => early.2.2.2.2.1)
+    exact ih (s := {s with client.seq := u}) step rfl
+
+/-- Selection and drag traffic can update wire continuations as well as
+the client. This final step transports the unchanged session fields. -/
+private theorem writer_done {s t : State lim} {root log}
+    (valid : s.StartupConsistent root log) (same : connection t.client = connection s.client)
+    (jobs : t.jobs = s.jobs) (tickets : t.tickets = s.tickets)
+    (data : t.monitors = s.monitors) (phase : t.monitorRead = s.monitorRead)
+    (off : t.discovered = s.discovered) (closing : t.closing = s.closing)
+    (refresh : t.refresh = s.refresh) (slots : s.slots = [] → t.slots = []) :
+    t.StartupConsistent root log := by
+  have step := peer_handled same jobs tickets phase data off closing refresh slots
+  simp only [connection,Prod.mk.injEq] at same
+  exact step.consistent valid (same.1.trans valid.1.2.1)
+
+/-- Selection writes, including pressure barriers, never create
+a discovery record or displace an outstanding monitor request. -/
+theorem State.StartupConsistent.pollSelection {s : State lim} {w : SelectionWrite s}
+    {root log} (valid : s.StartupConsistent root log)
+    (ok : s.pollSelection = .ok (some w)) : w.state.StartupConsistent root log := by
+  have after : ({s with client := w.state.client} : State lim).StartupConsistent root log := by
+    have steps := valid.appends (.cons w.auxiliary.push w.auxiliary.clean (.refl _))
+    rcases w.submitted with ⟨_,_,_,issued,client,_⟩ | ⟨_,issued,client,_⟩
+    · rw [client]; exact valid.issue_other issued rfl
+    rw [client] at steps ⊢
+    simp only [Client.State.issueSelection,bind,Except.bind,pure,Except.pure] at issued
+    repeat' split at issued <;> try contradiction
+    all_goals cases issued
+    all_goals exact writer_done steps rfl rfl rfl rfl rfl rfl rfl rfl id
+  simp only [State.pollSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact writer_done after rfl rfl rfl rfl rfl rfl rfl rfl id
+
+/-- Drag-and-drop writes, including pressure barriers, never create
+a discovery record or displace an outstanding monitor request. -/
+theorem State.StartupConsistent.pollXdnd {s : State lim} {w : XdndWrite s}
+    {root log} (valid : s.StartupConsistent root log)
+    (ok : s.pollXdnd = .ok (some w)) : w.state.StartupConsistent root log := by
+  have after : ({s with client := w.state.client} : State lim).StartupConsistent root log := by
+    have steps := valid.appends (.cons w.auxiliary.push w.auxiliary.clean (.refl _))
+    rcases w.submitted with ⟨_,_,_,issued,client,_⟩ | ⟨_,issued,client,_⟩
+    · rw [client]; exact valid.issue_other issued rfl
+    rw [client] at steps ⊢
+    simp only [Client.State.issueXdnd,bind,Except.bind,pure,Except.pure] at issued
+    repeat' split at issued <;> try contradiction
+    all_goals cases issued
+    all_goals exact writer_done steps rfl rfl rfl rfl rfl rfl rfl rfl id
+  simp only [State.pollXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  exact writer_done after rfl rfl rfl rfl rfl rfl rfl rfl id
+
+
+/-- A batch of manager-watch packets has at least one real request. Its
+first push can install the new settings state because the connection was
+already ready. Track every remaining serial with the same discovery log. -/
+private theorem settings_batch {s : State lim} {root log q}
+    (valid : s.StartupConsistent root log) (ready : s.ready)
+    (steps : SettingsWatch.Appends s.client.seq q) (lt : s.client.seq.next < q.next)
+    (next : Option (SettingsWatch.State lim)) (peers : SelectionPeer.State lim) :
+    ({s with client := {s.client with seq := q,settings := next,peers}} : State lim).StartupConsistent
+      root log := by
+  generalize eq : s.client.seq = start at steps lt
+  cases steps with
+  | refl => exact False.elim ((Nat.lt_irrefl _) lt)
+  | @cons start u _ p push clean tail =>
+    subst start
+    let c := {s.client with seq := u,settings := next,peers}
+    have first := valid.independent (c := c) push clean rfl valid.1.2.1 rfl rfl rfl id
+      (by intro early; simp [State.ready,early.1] at ready)
+    have h := first.appends tail
+    exact h
+
+theorem State.StartupConsistent.pollSettings {s t : State lim} {bytes root log}
+    (valid : s.StartupConsistent root log)
+    (ok : s.pollSettings = .ok (some (t,bytes))) : t.StartupConsistent root log := by
+  obtain ⟨steps,lt,_⟩ := State.pollSettings_serials ok
+  simp only [State.pollSettings,Client.State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  have active : s.ready := by
+    cases h : s.ready <;> simp [State.settingsWritable,h] at ok ⊢
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i inner
+  repeat' split at inner <;> try contradiction
+  all_goals cases inner
+  exact settings_batch valid active steps lt _ _
+
+theorem State.StartupConsistent.cursor {s : State lim} {root log} {pointer : Pointer.State}
+    {ending w} (valid : s.StartupConsistent root log)
+    (ok : pointer.poll s.client ending s.windowOf = .ok (some w)) :
+    ({s with client := w.client} : State lim).StartupConsistent root log := by
+  unfold Pointer.State.poll at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact valid | skip
+  all_goals apply valid.issue_other (by assumption)
+  all_goals exact (show ∀ x : Pointer.Request, Client.monitorOp x.operation = false from
+    by intro x; cases x <;> rfl) _
+
+
+private theorem attach_history {s : State lim} {a : Attach lim} {ext o share root log}
+    (valid : s.StartupConsistent root log) (ok : s.attachWith ext o share = .ok a) :
+    a.state.StartupConsistent root log := by
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i done loop
+  have safe := loop_preserves (fun v : Client.State lim × ByteArray × Array (Handle × Nat) ×
+      Array Shm.Block => ({s with client := v.1} : State lim).StartupConsistent root log)
+      (by exact valid) loop (by
+    intro item a out before step
+    repeat' split at step <;> try contradiction
+    all_goals cases step
+    rename_i w issued _ _ _
+    have after := before.issue_other (op := .shm ext (.attachFd 0)) (auth := []) (tag := 0)
+      (w := w) issued rfl
+    exact after)
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i w issued _ _ _
+  have fenced := safe.issue_other (op := .window .getInputFocus) (auth := []) (tag := 0)
+    (w := w) issued rfl
+  exact writer_done fenced rfl rfl rfl rfl rfl rfl rfl rfl id
+
+/-- An attach batch includes every segment and the final focus fence.
+A failed batch discards its partial queue and returns to normal uploads. -/
+theorem State.StartupConsistent.attach {s : State lim} {root log}
+    (valid : s.StartupConsistent root log) (o : Owner) :
+    (s.attach o).state.StartupConsistent root log := by
+  unfold State.attach
+  dsimp only
+  split
+  · rename_i a ok
+    split at ok <;> try contradiction
+    exact attach_history valid ok
+  exact writer_done valid rfl rfl rfl rfl rfl rfl rfl rfl id
+
+private theorem frame_quiet {target pending ops requests}
+    (ok : Session.frameRequests lim target pending ops = .ok requests) :
+    ∀ req ∈ requests, req ≠ RandR.query := by
+  simp only [Session.frameRequests,bind,Except.bind,pure,Except.pure,← Array.forIn_toList] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  · simp
+  rename_i result loop
+  have quiet := loop_preserves (fun xs : List GraphicsRequest => ∀ req ∈ xs, req ≠ RandR.query)
+    (by simp) loop (by
+      intro op acc out before step
+      repeat' split at step <;> try contradiction
+      all_goals cases step
+      rename_i inner result
+      exact loop_preserves (fun xs : List GraphicsRequest => ∀ req ∈ xs, req ≠ RandR.query)
+        before result (by
+          intro chunk prev out prior step
+          cases step
+          exact List.forall_mem_cons.mpr ⟨by simp [Present.Chunk.request,RandR.query],prior⟩))
+  simpa using quiet
+
+
+private theorem append_handled {s t : State lim} {jobs} (ok : s.add jobs = .ok t)
+    (neutral : ∀ j ∈ jobs, discoveryJob j = false ∧ linkJob j = none ∧ earlyJob j) :
+    Handled s t := by
+  have view := append_dispatch ok (fun j mem => ⟨(neutral j mem).1,(neutral j mem).2.1⟩)
+  simp only [dispatchView,Prod.mk.injEq] at view
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  refine Handled.fixed rfl rfl rfl rfl view.2.2.2.2.2.2.2.2.2.2 ?_
+  rintro ⟨a,b,c,d,e,old,ts⟩
+  refine ⟨a,b,c,d,e,?_,ts⟩
+  intro j mem
+  rcases List.mem_append.mp mem with prior | fresh
+  · exact old j prior
+  exact (neutral j fresh).2.2
+
+private theorem present_handled {s t : State lim} {o ops}
+    (ok : s.present o ops = .ok t) : Handled s t := by
+  simp only [State.present,bind,Except.bind] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i requests frame
+  apply append_handled ok
+  intro j mem
+  obtain ⟨req,hit,rfl⟩ := List.mem_map.mp mem
+  exact ⟨by simp [discoveryJob,frame_quiet frame req hit],rfl,rfl⟩
+
+private theorem prepare_handled {s t : State lim} {o ops frame}
+    (ok : s.prepare o ops = .ok (t,frame)) : Handled s t := by
+  simp only [State.prepare,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i _ sent
+    cases ok; exact present_handled sent
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok; exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id
+  split at ok <;> try contradiction
+  rename_i u added
+  split at ok <;> try contradiction
+  rename_i _ sent
+  cases ok
+  refine Handled.trans ?_ (present_handled sent)
+  refine Handled.trans ?_ (append_handled added ?_)
+  · exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id
+  intro j mem
+  unfold detaching at mem
+  split at mem
+  · contradiction
+  obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+  exact ⟨rfl,rfl,rfl⟩
+
+private theorem shared_handled {s t : State lim} {frame copied}
+    (ok : s.presentShared frame copied = .ok t) : Handled s t := by
+  simp only [State.presentShared,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i slot active
+  split at ok
+  · have late : ¬ s.discovering := by
+      intro early
+      simp [State.active,State.lookup,State.ready,early.1,bind,Except.bind] at active
+      split at active <;> contradiction
+    apply (Handled.refl s).then_late late (append_dispatch ok ?_)
+    intro j mem
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+    exact ⟨rfl,rfl⟩
+  refine Handled.trans ?_ (present_handled ok)
+  exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id
+
+private theorem open_handled {s t : State lim} {o title options}
+    (ok : s.openWindow o title options = .ok t) : Handled s t := by
+  simp only [State.openWindow,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i ready
+  have late : ¬ s.discovering := by
+    intro early
+    simp [State.canOpen,State.ready,early.1] at ready
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i u added _
+    cases ok
+    have same := append_dispatch added (by
+      intro j mem
+      cases List.mem_singleton.mp mem
+      exact ⟨rfl,rfl⟩)
+    exact (Handled.refl s).then_late late same
+
+private theorem update_handled {s t : State lim} {o title options}
+    (ok : s.update o title options = .ok t) : Handled s t := by
+  simp only [State.update,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals
+    rename_i u added
+    cases ok
+    refine Handled.trans (append_handled added ?_) ?_
+    · intro j mem
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+      exact ⟨rfl,rfl,rfl⟩
+    exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl (fun h => by simp [State.replace,h])
+
+
+private theorem pacing_handled {s t : State lim} (ok : s.startPacing = .ok t) : Handled s t := by
+  unfold State.startPacing at ok
+  split at ok
+  case h_2 => cases ok; exact .refl _
+  rename_i slot selected
+  have late : ¬ s.discovering := by
+    intro early
+    simp [State.pacable?,State.canOpen,State.ready,early.1,guard] at selected
+    contradiction
+  split at ok
+  case h_2 => cases ok; exact .refl _
+  apply (Handled.refl s).then_late late (append_dispatch ok ?_)
+  intro j mem
+  cases List.mem_singleton.mp mem
+  exact ⟨rfl,rfl⟩
+
+private theorem LocalStep.handled {s t : State lim} (step : LocalStep s t) : Handled s t := by
+  cases step with
+  | openWindow ok => exact open_handled ok
+  | update ok => exact update_handled ok
+  | prepare ok => exact prepare_handled ok
+  | presentShared ok => exact shared_handled ok
+  | startPacing ok => exact pacing_handled ok
+  | requestRefresh ok =>
+    unfold State.requestRefresh at ok
+    repeat' split at ok
+    all_goals try cases ok; exact .refl _
+    apply append_handled ok
+    intro j mem
+    cases List.mem_singleton.mp mem
+    exact ⟨rfl,rfl,rfl⟩
+  | takeScale ok =>
+    simp only [State.takeScale,bind,Option.bind,pure] at ok
+    repeat' split at ok <;> try contradiction
+    dsimp only at ok
+    split at ok <;> try contradiction
+    all_goals cases ok
+    exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl (fun h => by simp [State.replace,h])
+  | installScale =>
+    simp only [State.installScale,Id.run,pure]
+    repeat' split
+    all_goals first
+      | exact .refl _
+      | exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl (fun h => by simp [State.replace,h])
+  | submitSelection ok =>
+    simp only [State.submitSelection,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok; exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id
+  | takeSelection ok =>
+    simp only [State.takeSelection,bind,Option.bind,pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok; exact peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id
+
+/-- Window updates, presentation, pacing, clipboard and scale callbacks
+can add ordinary work. They preserve the monitor queue and the original
+startup log, including during discovery when no windows exist. -/
+theorem LocalStep.consistent {s t : State lim} {root log} (step : LocalStep s t)
+    (valid : s.StartupConsistent root log) : t.StartupConsistent root log :=
+  step.handled.consistent valid (by rw [step.client]; exact valid.1.2.1)
+
+
+private theorem configure_handled {s t : State lim} {owner enabled}
+    (ok : s.setXdnd owner enabled = .ok t) : Handled s t ∧ t.client.closed = s.client.closed := by
+  simp only [State.setXdnd,XdndWire.State.configure,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact ⟨.refl _,rfl⟩ | skip
+  rename_i w _ _ _ configured
+  repeat' split at configured <;> try contradiction
+  all_goals cases configured
+  all_goals first | exact ⟨peer_handled rfl rfl rfl rfl rfl rfl rfl rfl id,rfl⟩ | skip
+  have eq : connection (if s.client.xdnd.window? == some w.window then s.client.cancelXdnd
+      else s.client) = connection s.client := by split <;> rfl
+  exact ⟨peer_handled eq rfl rfl rfl rfl rfl rfl rfl id,congrArg Prod.fst eq⟩
+
+private theorem drive_handled {μ : Type} {s t : State lim} {owner repair delivery}
+    {targets : Route.FileTargets μ lim}
+    (ok : s.driveXdnd owner targets repair = some (t,delivery)) :
+    Handled s t ∧ t.client.closed = s.client.closed := by
+  simp only [State.driveXdnd,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i out _
+  obtain ⟨_,_,step⟩ := out.applied
+  have eq : connection out.client = connection s.client := by
+    simp only [Client.State.driveXdnd,bind,Option.bind,pure] at step
+    repeat' split at step <;> try contradiction
+    all_goals simp only [Option.some.injEq,Prod.mk.injEq] at step; rw [← step.1]; rfl
+  exact ⟨peer_handled eq rfl rfl rfl rfl rfl rfl rfl id,congrArg Prod.fst eq⟩
+
+private theorem closeWindow_handled {s t : State lim} {owner}
+    (ok : s.closeWindow owner = .ok t) : Handled s t ∧ t.client.closed = s.client.closed := by
+  simp only [State.closeWindow,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i w active
+  have late : ¬ s.discovering := by
+    intro early
+    simp [State.active,State.lookup,State.ready,early.1,bind,Except.bind] at active
+    split at active <;> contradiction
+  exact ⟨(Handled.refl s).then_late late (release_dispatch ok),
+    congrArg Prod.fst (release_dispatch ok)⟩
+
+private theorem close_handled {s t : State lim}
+    (ok : s.close = .ok t) : Handled s t ∧ t.client.closed = s.client.closed := by
+  simp only [State.close,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  · cases ok; exact ⟨.refl _,rfl⟩
+  rename_i u added
+  have late : ¬ s.discovering := by
+    intro early
+    simp [State.ready,early.1] at *
+  have jobs := append_dispatch added (by
+    intro j mem
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+    exact ⟨rfl,rfl⟩)
+  have eq := (cleanup_dispatch ok).trans jobs
+  exact ⟨(Handled.refl s).then_late late eq,congrArg Prod.fst eq⟩
+
+
+private theorem State.ReadHistory.extend {s t : State lim} {root log r msg next}
+    (good : s.ReadHistory t root log r msg next) :
+    ∃ delta, t.StartupConsistent root (log ++ delta) := by
+  rcases good with same | ⟨_,_,_,_,_,_,_,_,after⟩
+  · exact ⟨[],by simpa using same⟩
+  exact ⟨_,after⟩
+
+/-- Each live transition extends the previous discovery log. Only the
+ordinary writer and the matched response reader can add records. -/
+theorem PacketStep.consistent {s t : State lim} {root log} (step : PacketStep s t)
+    (path : PacketReachable s) (valid : s.StartupConsistent root log)
+    (live : t.client.closed = false) : ∃ delta, t.StartupConsistent root (log ++ delta) := by
+  have same {u : State lim} (good : u.StartupConsistent root log) :
+      ∃ delta, u.StartupConsistent root (log ++ delta) := ⟨[],by simpa using good⟩
+  cases step with
+  | localCall call => exact same (call.consistent valid)
+  | batch read => exact (path.batch_consistent valid read live).extend
+  | paced read => exact (path.paced_consistent valid read live).extend
+  | spared read own => exact same (path.spared_consistent valid (.inl read) own)
+  | sparedPaced read own => exact same (path.spared_consistent valid (.inr ⟨_,read⟩) own)
+  | write ok => exact ⟨_,valid.poll ok⟩
+  | settings ok => exact same (valid.pollSettings ok)
+  | selection ok => exact same (valid.pollSelection ok)
+  | xdnd ok => exact same (valid.pollXdnd ok)
+  | cursor ok => exact same (valid.cursor ok)
+  | attach o => exact same (valid.attach o)
+  | allowPacing | allowSharing =>
+    exact same (writer_done valid rfl rfl rfl rfl rfl rfl rfl rfl id)
+  | selectionTick _ =>
+    simp only [State.selectionTick,SelectionWire.State.tick]
+    repeat' split
+    all_goals exact same (writer_done valid rfl rfl rfl rfl rfl rfl rfl rfl id)
+  | xdndTick _ =>
+    simp only [State.xdndTick,XdndWire.State.tick]
+    repeat' split
+    all_goals exact same (writer_done valid rfl rfl rfl rfl rfl rfl rfl rfl id)
+  | configure ok => exact same ((configure_handled ok).1.consistent valid live)
+  | drive ok => exact same ((drive_handled ok).1.consistent valid live)
+  | closeWindow ok => exact same ((closeWindow_handled ok).1.consistent valid live)
+  | close ok => exact same ((close_handled ok).1.consistent valid live)
+
+private theorem batch_source {s t : State lim} {r msg events next}
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) : s.client.closed = false := by
+  obtain ⟨_,keyed⟩ := State.batch_keyed ok
+  cases single : s.client.receive r with
+  | error =>
+    simp only [Client.State.receiveKeyed,Client.State.receivePeers,Client.State.receiveShared,
+      Client.State.receiveSettings,single,bind,Except.bind] at keyed
+    contradiction
+  | ok progress => exact (s.client.receive_ok _ _ single).1
+
+private theorem paced_source {s t : State lim} {r msg events next answer}
+    (ok : s.receivePaced r = .ok (.ready t msg events next,answer)) : s.client.closed = false := by
+  rcases (s.receivePaced_ok _ _ _ ok).1 with batch | ⟨_,_,_,_,_,_,batch,_⟩ <;>
+    exact batch_source batch
+
+
+private theorem attach_source {s : State lim} {a : Attach lim} {ext o share}
+    (ok : s.attachWith ext o share = .ok a) : s.client.closed = false := by
+  simp only [State.attachWith,bind,Except.bind,pure,Except.pure,
+    Std.Legacy.Range.forIn_eq_forIn_range'] at ok
+  split at ok <;> try contradiction
+  rename_i done loop
+  have safe := loop_preserves (fun v : Client.State lim × ByteArray × Array (Handle × Nat) ×
+      Array Shm.Block => v.1.closed = false → s.client.closed = false) id loop (by
+    intro item a out before step
+    repeat' split at step <;> try contradiction
+    all_goals cases step
+    rename_i w issued _ _ _
+    exact fun _ => before (a.1.issue_ok _ _ _ _ issued).1)
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i w issued _ _ _
+  exact safe (done.1.issue_ok _ _ _ _ issued).1
+
+/-- No writer, callback or receive path can reopen a closed connection. -/
+theorem PacketStep.live_source {s t : State lim} (step : PacketStep s t)
+    (live : t.client.closed = false) : s.client.closed = false := by
+  cases step with
+  | localCall call => rw [call.client] at live; exact live
+  | batch read | spared read _ => exact batch_source read
+  | paced read | sparedPaced read _ => exact paced_source read
+  | write ok =>
+    obtain ⟨_,_,_,_,_,issued,_⟩ := State.poll_pressure ok
+    exact (s.client.issue_ok _ _ _ _ issued).1
+  | settings ok =>
+    cases closed : s.client.closed
+    · rfl
+    simp [State.pollSettings,State.settingsWritable,State.ready,closed,pure,Except.pure] at ok
+  | selection ok =>
+    cases closed : s.client.closed
+    · rfl
+    simp [State.pollSelection,State.selectionWritable,State.ready,closed,pure,Except.pure] at ok
+  | xdnd ok =>
+    cases closed : s.client.closed
+    · rfl
+    simp [State.pollXdnd,State.xdndWritable,State.ready,closed,pure,Except.pure] at ok
+  | cursor ok =>
+    unfold Pointer.State.poll at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first | exact live | exact (s.client.issue_ok _ _ _ _ (by assumption)).1
+  | attach o =>
+    unfold State.attach at live
+    dsimp only at live
+    split at live
+    · rename_i a ok
+      split at ok <;> try contradiction
+      exact attach_source ok
+    exact live
+  | allowPacing | allowSharing => exact live
+  | selectionTick now =>
+    have eq : (s.selectionTick now).client.closed = s.client.closed := by
+      simp only [State.selectionTick,SelectionWire.State.tick]
+      repeat' split
+      all_goals rfl
+    exact eq.symm.trans live
+  | xdndTick _ =>
+    simp only [State.xdndTick,XdndWire.State.tick] at live
+    repeat' split at live
+    all_goals exact live
+  | configure ok => exact (configure_handled ok).2.symm.trans live
+  | drive ok => exact (drive_handled ok).2.symm.trans live
+  | closeWindow ok => exact (closeWindow_handled ok).2.symm.trans live
+  | close ok => exact (close_handled ok).2.symm.trans live
+
+/-- For every live prefix from setup, the real discovery and monitor
+queues agree with a realized startup log. Closed clients are terminal
+for this property, even if their local callbacks keep running. -/
+theorem PacketReachable.consistent {s : State lim} (path : PacketReachable s)
+    (live : s.client.closed = false) :
+    ∃ log, s.StartupConsistent s.client.choice.screen.root log := by
+  induction path with
+  | setup ok => exact ⟨_,connect_order ok⟩
+  | step before advance ih =>
+    obtain ⟨_,good⟩ := ih (advance.live_source live)
+    obtain ⟨_,next⟩ := advance.consistent before good live
+    rw [next.1.1]
+    exact ⟨_,next⟩
 
 end LeanGtk.X11.MultiSession

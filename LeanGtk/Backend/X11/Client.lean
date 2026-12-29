@@ -1659,8 +1659,8 @@ private theorem core_window (op : WindowRequest) : typed op.reply = false := by
 private theorem core_graphics (op : GraphicsRequest) : typed op.reply = false := by
   cases op <;> rfl
 
-private theorem other_reply {op : Sequence.Operation} (off : monitorOp op = false)
-    (k : RandR.Expected) : (op.pending 0).reply ≠ some (.randr k) := by
+private theorem other_reply {tag : Nat} {op : Sequence.Operation} (off : monitorOp op = false)
+    (k : RandR.Expected) : (op.pending tag).reply ≠ some (.randr k) := by
   revert off
   cases op
   case randr => simp [monitorOp]
@@ -1704,20 +1704,21 @@ private theorem unrelated_metadata {m u : Monitors} {root : UInt32} {n : Nat}
 
 /-- The submitted packet advances a live connection by one. A barrier
 and an unrelated operation both preserve the monitor handshake. -/
-structure MonitorWrite (s : State lim) (op : Sequence.Operation) (w : Write lim) : Prop where
+structure MonitorWrite (s : State lim) (op : Sequence.Operation) (w : Write lim)
+    (tag : Nat := 0) : Prop where
   root : w.state.choice.screen.root = s.choice.screen.root
   live : w.state.closed = false
   serial : w.out.sent.serial = s.seq.next
   push : Sequence.Push s.seq w.state.seq w.out.sent.entry
   barrier : w.retry = true → w.out.sent.entry = Sequence.barrier
-  normal : w.retry = false → w.out.sent.entry = w.out.op.pending 0
+  normal : w.retry = false → w.out.sent.entry = w.out.op.pending tag
   unchanged : w.retry = true ∨ monitorOp op = false →
     w.state.monitors = s.monitors ∧ ∀ k, w.out.sent.entry.reply ≠ some (.randr k)
 
 /-- The resource guard cannot turn unrelated requests into a discovery
 query or a typed RandR packet by filling in an ID. -/
-theorem State.monitor_write {s : State lim} {op : Sequence.Operation} {auth : List Handle}
-    {w : Write lim} (ok : s.issue op auth 0 = .ok (some w)) : MonitorWrite s op w := by
+theorem State.monitor_write_tagged {s : State lim} {op : Sequence.Operation} {auth : List Handle}
+    {tag} {w : Write lim} (ok : s.issue op auth tag = .ok (some w)) : MonitorWrite s op w tag := by
   obtain ⟨_,sent,seq,_,_,live⟩ := s.issue_ok _ _ _ _ ok
   obtain ⟨issue,serial,_,check⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ sent
   obtain ⟨push,barrier,normal⟩ := Sequence.State.issue_push issue
@@ -1749,6 +1750,11 @@ theorem State.monitor_write {s : State lim} {op : Sequence.Operation} {auth : Li
   · rw [ite_eq_left retry] at check
     have quiet : monitorOp w.out.op = false := by rw [check.2.2]; rfl
     exact ⟨unrelated_metadata quiet state.2,by rw [barrier retry]; intro k; simp [Sequence.barrier]⟩
+
+/-- The ordinary job queue uses zero as its request tag. -/
+theorem State.monitor_write {s : State lim} {op : Sequence.Operation} {auth : List Handle}
+    {w : Write lim} (ok : s.issue op auth 0 = .ok (some w)) : MonitorWrite s op w :=
+  State.monitor_write_tagged ok
 
 /-- No settings request has been submitted during display discovery. -/
 def State.WatchIdle (s : State lim) : Prop :=
