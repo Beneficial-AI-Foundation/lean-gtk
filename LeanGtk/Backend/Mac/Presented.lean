@@ -1,4 +1,4 @@
-import LeanGtk.App.NativeHistory
+import LeanGtk.App.NativePastes
 import LeanGtk.Backend.Mac.TransferHistory
 
 /-! # The presented view on macOS (Plan.md §4.6 H-1, H-4, H-8, H-9, §4.11 C-1, review/PLAN.md §6)
@@ -128,7 +128,7 @@ private theorem Prepared.changes {restarted : Bool} {prior : Runtime.State σ μ
     (idle : s.continuation = none → kept s = none) :
     Runtime.Native.Between restarted s.runtime prior ∧
     Runtime.Native.Stages s.runtime prior (held s) (mid.map (·.1.scale)) := by
-  obtain ⟨_,⟨ledger,route⟩,clock,host,closed,geometry⟩ := h
+  obtain ⟨_,⟨ledger,route⟩,clock,host,closed,paste,geometry⟩ := h
   constructor
   · have routed : ∃ gate, gate = (if restarted then {} else s.runtime.host.route.gate) ∧
         prior.host.route = {s.runtime.host.route with activation := ledger,gate} := by
@@ -137,8 +137,9 @@ private theorem Prepared.changes {restarted : Bool} {prior : Runtime.State σ μ
     have clock : prior.host.clock = s.runtime.host.clock := by cases restarted <;> exact clock
     have host : prior.cfg.host = s.runtime.cfg.host := by cases restarted <;> exact host
     have closed : prior.closed = s.runtime.closed := by cases restarted <;> exact closed
+    have paste : prior.paste = s.runtime.paste := by cases restarted <;> exact paste
     exact ⟨by rw [eq]; exact ⟨rfl,rfl⟩,by rw [eq]; exact is,by rw [eq],by rw [eq],by rw [eq],clock,fun _ => sync,
-      by rw [host],by rw [host],closed⟩
+      by rw [host],by rw [host],closed,paste⟩
   · rcases geometry with ⟨same,rfl⟩ | ⟨none_,rfl,new⟩
     · have eq : (kept (s.marked restarted)).map (·.1.scale) = held s := by cases restarted <;> rfl
       rw [eq]
@@ -506,4 +507,64 @@ theorem Dispatch.Reachable.skipped {ω : Type} (run : Reachable p config mode se
       rw [right.1 wrong] at went
       cases went
 
+end LeanGtk.Mac.Loop
+
+/-! ## The paste key behind a field paste (Plan.md §4.11 C-1) -/
+
+namespace LeanGtk.Mac.Backend
+open LeanGtk.Backend
+variable {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+  {cfg : Config μ lim} {services : Service.Config σ μ} {epoch : Instant}
+  {r : State σ μ ε ρ lim × Output μ ε} {calls : List (Bool × Call μ ρ)}
+  {records : List (Record σ μ ε ρ lim)} {entries : List (Runtime.Native.Entry σ μ ε ρ lim)}
+
+/-- The last entry has the report that the last call returned. -/
+theorem Recorded.reported (run : Recorded p cfg mode epoch services calls r records entries) :
+    ∃ e, entries.getLast? = some e ∧ Reported e.output r.2 := by
+  cases run with
+  | start _ _ _ done => exact ⟨_,rfl,done.reported⟩
+  | next _ _ _ _ _ _ done => exact ⟨_,List.getLast?_concat,done.reported⟩
+end LeanGtk.Mac.Backend
+
+namespace LeanGtk.Mac.Loop
+open LeanGtk.Backend LeanGtk.Mac.Loop.Dispatch
+variable {σ μ ε ρ τ : Type} {lim : Limits} {p : Program σ μ ε ρ} {settings : Config μ lim}
+  {mode : Runtime.Mode μ} {services : Service.Config σ μ} {s tail : State σ μ ε ρ τ lim} {sample : Instant}
+  {b : Backend.State σ μ ε ρ lim} {r : Commands.Receipt μ ε} {ticket : Nat}
+
+/-- The window of this loop, as a run of the backend and of `Runtime.Native`, and the one budget in it that asked
+for the field paste with this ticket. -/
+def PasteKey (p : Program σ μ ε ρ) (settings : Config μ lim) (mode : Runtime.Mode μ)
+    (services : Service.Config σ μ) (b : Backend.State σ μ ε ρ lim) (r : Commands.Receipt μ ε)
+    (ticket : Nat) : Prop :=
+  ∃ epoch calls out records entries, ∃ rc : Runtime.Config μ lim, ∃ e turn,
+    Backend.Recorded p settings.backend mode epoch services calls (b,out) records entries ∧
+    entries.getLast? = some e ∧ r ∈ e.output.records ∧ rc.host = settings.backend.host ∧
+    Runtime.Native.Run mode p rc b.runtime (Backend.held b) entries ∧
+    Runtime.Native.Pressed entries ticket turn ∧
+    ∀ other, Runtime.Native.Pressed entries ticket other → other = turn
+
+/-- The paste of a text field that the loop is about to carry out has the key press that asked for it. -/
+theorem Dispatch.Reachable.paste_key (run : Reachable p settings mode services s)
+    (turn : s.TransferTurn sample b r tail) (is : r.request = .fieldPaste ticket) :
+    PasteKey p settings mode services b r ticket := by
+  rcases run.attached with ⟨_,empty,_⟩ | ⟨_,pre,item,visible,done,q⟩
+  · have := turn.head.2.1
+    rw [empty] at this; cases this
+  obtain ⟨epoch,calls,records,entries,rc,_,recorded,host,native⟩ := Reachable.native run q.installed
+  obtain ⟨e,last,present,one⟩ := recorded.reported
+  have same := one.symm.trans q.report
+  have records : visible.records = e.output.records := by
+    have := Array.mk.inj same
+    cases List.cons.inj this |>.1
+    rfl
+  have mem : r ∈ e.output.records := by
+    rw [← records]
+    refine (List.mem_filter.mp (?_ : r ∈ visible.records.filter transferable)).1
+    rw [q.order,turn.head.2.1]; simp
+  have program : b = item.result.1 :=
+    Option.some.inj (turn.head.1.symm.trans (session_program q.installed))
+  subst program
+  obtain ⟨at_,h,only⟩ := native.pressed_last last mem is
+  exact ⟨epoch,calls,item.result.2,_,entries,rc,e,at_,recorded,last,mem,host,native,h,only⟩
 end LeanGtk.Mac.Loop

@@ -322,7 +322,12 @@ The proofs need that no input of the display waits **inside** the program betwee
 1. The first stamped event that a program ever reads has nothing to be compared with. On Wayland this is a press after an `enter`, with
    no motion before in the whole run. On X11 an `EnterNotify` has a stamp.
 2. If **every** event of the last 10 seconds waited, the quickest wait is not seen. The error is that wait.
-3. macOS and Win32, until their records have a stamp. The function is the same for all drivers.
+3. macOS and Win32, until their records have a stamp. The Lean function is the same for all drivers. Missing are:
+   * **Win32:** a field for the 32-bit ms of `GetMessageTime()` in the records of the pointer (tags 8 to 13). The shim never
+     asks for it.
+   * **AppKit:** a field for `[NSEvent timestamp]`, which is in seconds since the start of the system, as whole milliseconds modulo 2³².
+     The shim never passes it on.
+   * In both `Event.lean` files `gestureTimeMs`, which is always `none` now, and in both loops the call of the monitor.
 4. A press is judged in whole milliseconds. So it can be refused if it comes less than 1 ms after the delay.
 
 ### Open

@@ -1,4 +1,4 @@
-import LeanGtk.App.NativeHistory
+import LeanGtk.App.NativePastes
 import LeanGtk.Backend.Wayland.LoopHistory
 
 /-! # The presented view on Wayland (Plan.md §4.6 H-1, H-4, H-8, H-9, §4.11 C-1, review/PLAN.md §6)
@@ -60,7 +60,7 @@ private theorem Budget.between (b : Budget μ ρ) (rt : Runtime.State σ μ lim)
     Runtime.Native.Between b.restarts rt (b.prior rt) := by
   cases b with
   | pointer late raw => exact Runtime.Native.restrain_between late rt
-  | input stage i => cases stage <;> exact ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩
+  | input stage i => cases stage <;> exact ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩
 
 private theorem Budget.stages (b : Budget μ ρ)
     {before now : Kept lim} (saves : b.Saves rt last before now)
@@ -318,3 +318,57 @@ theorem History.native (run : History p cfg mode s d) {rt : Runtime.State σ μ 
     exact ⟨calls,epoch,last,entries,rc,timely,recorded,host,native⟩
 
 end LeanGtk.Wayland.Loop
+
+/-! ## The paste key behind a field paste (Plan.md §4.11 C-1) -/
+
+namespace LeanGtk.Wayland.Backend.History
+open LeanGtk.Backend
+variable {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+  {cfg : Config μ lim} {startTime epoch : Instant} {calls : List (Call μ ρ)}
+  {r : State σ μ ε ρ lim × Output μ ε} {rt : Runtime.State σ μ lim} {last visible : HostOutput μ ε}
+  {entries : List (Entry σ μ ε ρ lim)}
+
+/-- If the last call returned a report, it is that of the last entry. -/
+theorem Recorded.reported (run : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (one : r.2.outputs = #[visible]) :
+    ∃ e, (entries.map (Entry.native mode p)).getLast? = some e ∧ e.output.records = visible.records := by
+  cases run with
+  | launch _ _ _ shown =>
+    have := Array.mk.inj (shown.symm.trans one)
+    cases List.cons.inj this |>.1
+    exact ⟨_,rfl,rfl⟩
+  | quiet _ _ _ quiet => rw [quiet.1] at one; simp at one
+  | commit _ _ _ _ shown =>
+    have := Array.mk.inj (shown.symm.trans one)
+    cases List.cons.inj this |>.1
+    exact ⟨_,by rw [List.map_append]; exact List.getLast?_concat,rfl⟩
+
+/-- The call that returned the receipt of a field paste with this ticket, as the end of a run of the backend and
+of `Runtime.Native`, and the one budget in it that asked for this paste. -/
+def PasteKey (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ) (startTime : Instant)
+    (calls : List (Call μ ρ)) (ticket : Nat) : Prop :=
+  ∃ earlier op later, ∃ made : State σ μ ε ρ lim × Output μ ε, ∃ visible receipt epoch rt last entries,
+    ∃ rc : Runtime.Config μ lim, ∃ turn, calls = earlier ++ op :: later ∧
+    Recorded p cfg mode startTime (earlier ++ [op]) made epoch rt last entries ∧
+    made.2.outputs = #[visible] ∧ receipt ∈ visible.records ∧ receipt.request = .fieldPaste ticket ∧
+    rc.host = cfg.host ∧
+    Runtime.Native.Run mode p rc rt (held made.1) (entries.map (Entry.native mode p)) ∧
+    Runtime.Native.Pressed (entries.map (Entry.native mode p)) ticket turn ∧
+    ∀ other, Runtime.Native.Pressed (entries.map (Entry.native mode p)) ticket other → other = turn
+
+/-- The reader of a field paste, active or waiting, has the key press that asked for it. -/
+theorem Tracked.paste_key {ticket : Nat} {ahead}
+    (tracked : Tracked p cfg mode startTime (.field ticket) calls r ahead) :
+    PasteKey p cfg mode startTime calls ticket := by
+  obtain ⟨earlier,op,later,state,report,visible,before,receipt,after,split,run,one,pos,kind⟩ := tracked.request
+  obtain ⟨t,is,eq⟩ := kind.resolve_right fun ⟨_,_,no⟩ => by cases no
+  cases eq
+  have mem : receipt ∈ visible.records := by rw [pos]; simp
+  rcases run.record with ⟨_,_,none_⟩ | ⟨epoch,rt,last,entries,recorded⟩
+  · rw [show report.outputs = #[] from none_] at one; simp at one
+  obtain ⟨rc,host,native⟩ := recorded.native
+  obtain ⟨e,final,same⟩ := recorded.reported one
+  obtain ⟨turn,h,only⟩ := native.pressed_last final (by rw [same]; exact mem) is
+  exact ⟨earlier,op,later,_,visible,receipt,epoch,rt,last,entries,rc,turn,split,recorded,one,mem,is,host,
+    native,h,only⟩
+end LeanGtk.Wayland.Backend.History

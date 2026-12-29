@@ -9,7 +9,7 @@ about the presented view, the monitor of protected actions and the holder of the
 * `Feed` is what one budget gets: an ordinary input, a whole group of native events, or the loss of the
   pointing device. The last two exist on Wayland only.
 * `Between` is what a driver may change between two budgets: geometry, focus, the message queue, the menu
-  and the activation ledger. The router keeps its tree, lifetimes, pointer and holder. The gate stays, or it
+  and the activation ledger. A field paste that waits stays. The router keeps its tree, lifetimes, pointer and holder. The gate stays, or it
   starts anew if the driver skipped samples.
 * `Run` joins real budgets by such changes, from the real initial state.
 * `Run.watched` and `Run.traced` are the replays of `App/Publication`, `App/Samples` and `App/Deliveries`
@@ -130,10 +130,12 @@ structure Between (restarted : Bool) (s t : State σ μ lim) : Prop where
   secure : t.cfg.host.routing.secure = s.cfg.host.routing.secure
   /-- Only a budget ends the window. -/
   closed : t.closed = s.closed
+  /-- The same field paste waits. -/
+  paste : t.paste = s.paste
 
 /-- A driver may do nothing. -/
 theorem Between.refl (s : State σ μ lim) : Between false s s :=
-  ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩
+  ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩
 
 /-- Two changes without a new start are one, also before a third one with it. -/
 theorem Between.trans {restarted : Bool} {s t u : State σ μ lim} (h : Between false s t)
@@ -141,7 +143,7 @@ theorem Between.trans {restarted : Bool} {s t u : State σ μ lim} (h : Between 
   ⟨⟨k.shows.1.trans h.shows.1,k.shows.2.trans h.shows.2⟩,
     k.gate.trans (by cases restarted; exact h.gate; rfl),k.pointer.trans h.pointer,
     k.grab.trans h.grab,k.held.trans h.held,k.clock.trans h.clock,fun now => k.sync (h.sync now),k.accept.trans h.accept,
-    k.secure.trans h.secure,k.closed.trans h.closed⟩
+    k.secure.trans h.secure,k.closed.trans h.closed,k.paste.trans h.paste⟩
 
 /-- The same scale, and the same one is staged. -/
 def Unscaled (s t : State σ μ lim) : Prop :=
@@ -213,7 +215,7 @@ theorem restore_stores (saved : Option (Snapshot.Context lim × Presentation.Tar
       dsimp only
       split
       · rename_i idle
-        exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩,
+        exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,
           .back done (Option.isNone_iff_eq_none.mp idle) rfl rfl,nofun⟩
       · rename_i more
         have more : continuation (ρ := Unit) rt out ≠ none := fun no => more (by rw [no]; rfl)

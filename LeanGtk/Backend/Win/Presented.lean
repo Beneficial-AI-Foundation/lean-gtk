@@ -1,4 +1,4 @@
-import LeanGtk.App.NativeHistory
+import LeanGtk.App.NativePastes
 import LeanGtk.Backend.Win.TransferHistory
 
 /-! # The presented view on Win32 (Plan.md §4.6 H-1, H-4, H-8, H-9, §4.11 C-1, review/PLAN.md §6)
@@ -179,3 +179,60 @@ theorem Recorded.clocked (run : Recorded p cfg mode epoch bytes ops previous ent
   | step accepted => exact ⟨entry,next,(accepted.clock run.ready.configured).2⟩
 
 end LeanGtk.Win.Backend.History
+
+/-! ## The paste key behind a field paste (Plan.md §4.11 C-1) -/
+
+namespace LeanGtk.Win.Backend.History
+open LeanGtk.Backend
+variable {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
+  {cfg : Config μ lim} {epoch : Instant} {bytes : ByteArray} {ops : List (Operation μ ρ)}
+  {r : State σ μ ε ρ lim × Output μ ε} {entries : List (Runtime.History.Entry σ μ ε ρ lim)}
+  {last : HostOutput μ ε}
+
+/-- The last entry has the report that the last call returned. -/
+theorem Recorded.reported (run : Recorded p cfg mode epoch bytes ops r entries last) :
+    ∃ e, (entries.map History.native).getLast? = some e ∧ e.output = last := by
+  cases run with
+  | start => exact ⟨_,rfl,rfl⟩
+  | next => exact ⟨_,by rw [List.map_append]; exact List.getLast?_concat,rfl⟩
+end LeanGtk.Win.Backend.History
+
+namespace LeanGtk.Win.Loop
+open LeanGtk.Backend
+open Backend.History Loop.Transfer
+variable {σ μ ε ρ τ ω : Type} {lim : Limits} {p : Program σ μ ε ρ} {settings : Config μ lim}
+  {mode : Runtime.Mode μ} {driver : Ops (EStateM Error ω) μ ε ρ τ} {initial w : ω}
+  {past : List (Option Attempt)} {s tail : State σ μ ε ρ τ lim} {sample : Instant}
+  {b : Backend.State σ μ ε ρ lim} {r : Commands.Receipt μ ε} {ticket : Nat}
+
+/-- The window of this loop, as a run of the backend and of `Runtime.Native`, and the one budget in it that asked
+for the field paste with this ticket. -/
+def PasteKey (p : Program σ μ ε ρ) (settings : Config μ lim) (mode : Runtime.Mode μ)
+    (b : Backend.State σ μ ε ρ lim) (r : Commands.Receipt μ ε) (ticket : Nat) : Prop :=
+  ∃ look epoch bytes ops out entries last, ∃ rc : Runtime.Config μ lim, ∃ turn,
+    Recorded p (config settings look) mode epoch bytes ops (b,out) entries last ∧ r ∈ last.records ∧
+    rc.host = settings.backend.host ∧
+    Runtime.Native.Run mode p rc b.runtime (held b) (entries.map Backend.History.native) ∧
+    Runtime.Native.Pressed (entries.map Backend.History.native) ticket turn ∧
+    ∀ other, Runtime.Native.Pressed (entries.map Backend.History.native) ticket other → other = turn
+
+/-- The paste of a text field that the loop is about to carry out has the key press that asked for it. -/
+theorem Transfer.Steps.paste_key (run : Steps p settings mode driver initial past s w)
+    (turn : s.TransferTurn sample b r tail) (is : r.request = .fieldPaste ticket) :
+    PasteKey p settings mode b r ticket := by
+  obtain ⟨view,current⟩ := run.current
+  obtain ⟨snap,rfl,eq,recorded,queue⟩ := current.installed turn.fields.1
+  obtain ⟨_,_,_,pos,_⟩ := queue.position turn
+  subst eq
+  obtain ⟨rc,host,native⟩ := recorded.native
+  obtain ⟨visible,one,records,_⟩ := recorded.exported.records
+  have same : visible = snap.visible := by
+    have := one.symm.trans queue.report
+    simpa using this
+  have mem : r ∈ snap.last.records := by rw [← records,same,pos]; simp
+  obtain ⟨e,last,out⟩ := recorded.reported
+  obtain ⟨at_,h,only⟩ := native.pressed_last last (by rw [out]; exact mem) is
+  exact ⟨snap.look,snap.epoch,snap.geometry,snap.ops,snap.session.2,snap.entries,snap.last,rc,at_,
+    recorded,mem,host,native,h,only⟩
+
+end LeanGtk.Win.Loop

@@ -572,6 +572,44 @@ private def replies (fonts : LayoutFonts hostLimits) : Option Unit := do
       guard (third.op == .panel .saveFile)
       let .poll 16 _ ← nextAction (← (opened .empty).toOption) now | none
 
+/-! ### The key behind a field paste (Plan.md §4.11 C-1; `Spec.mac_paste_key`) -/
+
+/-- Play these records. The pasteboard always has the text "p". How often was it read, and what did the program
+hear? -/
+private def reads (state : F) (records : List ByteArray) : Option (Nat × List String) := do
+  let mut s := state
+  let mut count := 0
+  let mut log := []
+  for record in records do
+    s ← press s record epoch
+    for _ in [:8] do
+      match ← settled s epoch with
+      | (.transfer (.submit read) _ resume,_) =>
+        guard (read.op matches .read)
+        count := count+1
+        s ← (resume (packet "LPB1" 1 2 count.toUInt32 "p".toUTF8)).toOption
+      | (.job (.effect e ack),_) => log := log ++ [e]; s ← (ack none).toOption
+      | (.poll ..,now) => s := now; break
+      | _ => none
+  return (count,log)
+
+/-- One press of the paste key is one read. Each script stands beside one that differs in one place. -/
+private def pasteKeys (fonts : LayoutFonts hostLimits) : Option Unit := do
+  let start ← focused fonts
+  let letter := key 9 0 "v"
+  let other := key 8 command "c"
+  guard ((← reads start [pasteKey]) == (1,["p"]))
+  guard ((← reads start [letter]) == (0,["v"]))
+  guard ((← reads start [other]) == (0,[]))
+  guard ((← reads start [pasteKey,other,key 123 0 "\uf702"]) == (1,["p"]))
+  guard ((← reads start [pasteKey,letter,pasteKey]) == (2,["p","pv","pvp"]))
+  -- The same key without a field that has the keyboard.
+  let s : F ← (Loop.start (fieldProgram false) {backend := {fonts,controlMotion := false},size := ⟨64,32⟩}
+    (services := {pasteboard := true})).toOption
+  let .openWindow _ _ _ next ← (s.plan epoch).toOption | none
+  let plain ← press (← next.toOption) (eventBytes 1) epoch
+  guard ((← reads plain [pasteKey]) == (0,[]))
+
 /-- Independent wire, authorization, cancellation and provenance checks. -/
 def suite : Suite where
   name := "mac.transfers"
@@ -597,6 +635,7 @@ def suite : Suite where
     let n ← expect s!"answers of the pasteboard, byte by byte: {wrong}" wrong.isEmpty
     let o ← expect "an answer as long as the limit" (replyLimit 40)
     let p ← expect "bad answers and answers without a text, in the loop" (replies (.single face)).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p
+    let q ← expect "one read for one press of the paste key" (pasteKeys (.single face)).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q
 
 end Tests.Mac.Transfers

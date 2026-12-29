@@ -1070,7 +1070,71 @@ private def latePress (fonts : LayoutFonts lim) : Check Unit := do
     [(1700+1000*wait,(1700+1000*wait).toUInt32,click)]
   expect "a clock that was set" (back 25) 1
 
+/-! ### The key behind a field paste (Plan.md §4.11 C-1; `Spec.wayland_paste_key`) -/
+
+/-- A text field that is always empty, so each paste says its own text. Any other message reads the clipboard for
+the program itself. -/
+private def fielded : Program Model Msg String Unit where
+  init := ({},[])
+  scene _ := Window "Field" (TextField "Field" ⟨"",.heard⟩)
+  update m n := match m with
+    | .heard text => (n,[.app (say text)])
+    | .tick => (n,[.clipboardRead fun text => .heard ("for the program: " ++ text)])
+    | _ => (n,[])
+  subscriptions _ := [.rawKeys fun k => if k.physical == wordKey && k.down then .tick else .press k]
+
+/-- What the user does at the field. -/
+private inductive Typed where
+  /-- A key goes down and up, with Control or without it. -/
+  | key (code : UInt32) (control : Bool)
+  /-- The pointer moves. A whole frame of it is one budget. -/
+  | move (x : Nat)
+  /-- The pointing device goes away. -/
+  | lose
+
+/-- Click into the field if `focus`, and play these. How many reads began, how many were answered with a text for
+the field, and with one for the program? The clipboard always has the text "p". -/
+private def pastes (fonts : LayoutFonts lim) (script : List Typed) (focus : Bool := true) :
+    Check (Nat × Nat × Nat) := do
+  let r ← (← boot fonts (p := fielded) (devices := 3)).offer 0
+  let frame := fun (r : Run lim) (events : List Sent) => do
+    let mut bytes := ByteArray.empty
+    for e in events do bytes := bytes ++ (← r.encode 0 e)
+    r.show (bytes ++ (← packet (← r.id "wl_pointer") 5 [] []))
+  let mut r ← if focus then frame r [.enter,.button true,.button false] else frame r [.enter]
+  for typed in script do
+    r := {r with k.reads := [.ok (some "p".toUTF8),.ok (some .empty)]}
+    match typed with
+    | .move x => r ← frame r [.move x]
+    | .lose => r ← r.show (← r.encode 0 (.devices 2))
+    | .key code control =>
+      let id ← r.id "wl_keyboard"
+      let modifiers := fun (mask : UInt32) => packet id 4 [.uint,.uint,.uint,.uint,.uint]
+        [.uint 8,.uint mask,.uint 0,.uint 0,.uint 0]
+      r ← r.show (← modifiers (if control then 4 else 0))
+      r ← r.key code
+      r ← r.show (← modifiers 0)
+    if r.k.pipe.isSome then r ← r.pipes [8,8]
+  return (r.k.log.count "pipe",r.k.log.count "text p",r.k.log.count "text for the program: p")
+
+/-- Each script stands beside one that differs in one place. -/
+private def pasteKeys (fonts : LayoutFonts lim) : Check Unit := do
+  let expect := fun what script counts focus => do
+    let n ← pastes fonts script focus
+    need s!"{what}: {n}" (n == counts)
+  expect "the key" [.key readKey true] (1,1,0) true
+  expect "the letter" [.key readKey false] (0,0,0) true
+  expect "another key with Control" [.key longKey true] (0,0,0) true
+  expect "a field without the keyboard" [.key readKey true] (0,0,0) false
+  -- One press is one read, whatever comes after it.
+  expect "other input after the key" [.key readKey true,.move 9,.move 8,.key longKey true,.lose] (1,1,0) true
+  expect "the key twice" [.key readKey true,.move 9,.key readKey true] (2,2,0) true
+  -- A read of the program is not one of the field.
+  expect "a read of the program" [.key wordKey true] (1,0,1) true
+  expect "both" [.key wordKey true,.key readKey true] (2,1,1) true
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
+  ("the key behind a field paste",pasteKeys fonts),
   ("a press that waited",latePress fonts),
   ("a protected button",protectedPress fonts),
   ("one read after another",reads fonts),("every end of a read",failedReads fonts),
