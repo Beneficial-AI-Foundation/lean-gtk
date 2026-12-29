@@ -1,4 +1,6 @@
 import LeanGtk.App.History
+import LeanGtk.App.EmbedHistory
+import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.App.HistoryLedger
 import LeanGtk.App.HistoryUnique
 import LeanGtk.Backend.X11.AuthorizedHistory
@@ -300,5 +302,155 @@ def clipboard_handoff_prefix : Prop :=
             b.1 wire m owner receipt next token op) ∨
          ∃ e, b.1.submit wire m owner receipt = .error e ∧
            X11.Multi.SlotTransfer.Refusal b.1 wire m owner receipt e)
+
+open Runtime.History
+
+/-- PRIMARY SPEC
+C-1. From the single-window start in either mode, a token is accepted exactly
+when a validated native gesture issued it and its inclusive deadline still holds.
+A qualifying event at the next idle input actually issues a fresh, accepted token. -/
+def single_token_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (model : σ) (initial : List (Cmd μ ε)) (s : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (entries : List (Entry σ μ ε ρ lim)),
+    Run p cfg mode model initial s out entries →
+    (∀ token, s.host.route.activation.accepts lim token = true ↔
+      ∃ t, ValidatedMint p entries token t ∧ t ≤ s.host.clock.now ∧
+        s.host.clock.now ≤ t + lim.activationWindow) ∧
+    (Runtime.continuation (ρ := ρ) s out = none →
+      ∀ (raw : RawEvent) (before after : List Event) (event : Event),
+      (Validator.run lim s.host.route.stream [raw]).events = before ++ event :: after →
+      Activation.genuine event = true →
+      let result := Runtime.stepWith mode p s (.native raw) out.retryCommands
+      let history := entries ++ [Entry.mk s (.native raw) out.retryCommands result.1 result.2]
+      Run p cfg mode model initial result.1 result.2 history ∧
+      ∃ token, s.host.route.activation.issued ≤ token.serial ∧
+        result.1.host.route.activation.accepts lim token = true ∧
+        ValidatedMint p history token s.host.clock.now)
+
+/-- PRIMARY SPEC
+C-0, C-1. Single-window command decisions plus the still pending suffix exactly
+reconstruct the original order. Each privileged receipt at any position has
+the same checked command and payload, with a validated mint already live at
+that decision. This concerns the receipt, before a host acts on it. -/
+def single_receipt_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (model : σ) (initial : List (Cmd μ ε)) (s : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (entries : List (Entry σ μ ε ρ lim)),
+    Run p cfg mode model initial s out entries →
+    entries.flatMap Entry.decided ++ out.retryCommands =
+      initial ++ entries.flatMap (Entry.created mode p) ∧
+    ∀ (pre post : List (Entry σ μ ε ρ lim)) (entry : Entry σ μ ε ρ lim)
+      (before after : List (Commands.Receipt μ ε)) (r : Commands.Receipt μ ε)
+      (token : UserActivation) (op : Privileged),
+      entries = pre ++ entry :: post → entry.output.records = before ++ r :: after →
+      r.request = .privileged token op →
+      r.command = Cmd.guarded token op ∧ r.command.check = .ok () ∧
+      r.command ∈ initial ++ (pre ++ [entry]).flatMap (Entry.created mode p) ∧
+      initial ++ entries.flatMap (Entry.created mode p) =
+        (pre.flatMap Entry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+        Cmd.guarded token op ::
+          ((Commands.commanded after).map Commands.Receipt.command ++
+            post.flatMap Entry.decided ++ out.retryCommands) ∧
+      entry.result.host.route.activation.accepts lim token = true ∧
+      ∃ t, ValidatedMint p (pre ++ [entry]) token t ∧ t ≤ entry.result.host.clock.now ∧
+        entry.result.host.clock.now ≤ t + lim.activationWindow
+
+open Embed in
+/-- PRIMARY SPEC
+C-0, C-1. In an embedded session, every privileged operation handed to the
+host matches its precise checked command, receipt and live validated gesture.
+Count successful batches in order even around failed attempts. An idle session
+accepts a qualifying native input and gives its token live authority. -/
+def embedded_handoff_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (model : σ) (initial : List (Cmd μ ε)) (s : Embed.Session σ μ ε ρ lim),
+    (∀ (front rest : List (Attempt μ ε ρ)) (input : Option (Embed.Input μ ρ)) (b : Batch μ ε)
+      (left right : List (Op μ ε)) (token : UserActivation) (op : Privileged),
+      Calls p cfg model initial s (front ++ (input,.ok b) :: rest) →
+      b.ops = left ++ .privileged token op :: right →
+    ∃ pre entry before r after,
+      Run p cfg .ordinary model initial entry.result entry.output (pre ++ [entry]) ∧
+      pre.map visible = front.filterMap delivered ∧
+      delivered (input,.ok b) = some (visible entry) ∧
+      entry.output.records = before ++ r :: after ∧
+      before.filterMap (fun x => operation x.request) = left ∧
+      after.filterMap (fun x => operation x.request) = right ∧
+      r.request = .privileged token op ∧ r.command = Cmd.guarded token op ∧
+      r.command.check = .ok () ∧
+      initial ++ (pre ++ [entry]).flatMap (Entry.created .ordinary p) =
+        (pre.flatMap Entry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+        Cmd.guarded token op ::
+          ((Commands.commanded after).map Commands.Receipt.command ++ entry.output.retryCommands) ∧
+      entry.result.host.route.activation.accepts lim token = true ∧
+      ∃ t, ValidatedMint p (pre ++ [entry]) token t ∧ t ≤ entry.result.host.clock.now ∧
+        entry.result.host.clock.now ≤ t + lim.activationWindow) ∧
+    (∀ (log : List (Attempt μ ε ρ)) (raw : RawEvent) (before after : List Event) (event : Event),
+      Calls p cfg model initial s log → s.pending = none →
+      (Validator.run lim s.state.host.route.stream [raw]).events = before ++ event :: after →
+      Activation.genuine event = true →
+    ∃ next b tok, s.step (.native raw) = .ok (next,b) ∧
+      Calls p cfg model initial next (log ++ [(some (.native raw),.ok b)]) ∧
+      s.state.host.route.activation.issued ≤ tok.serial ∧
+      next.state.host.route.activation.accepts lim tok = true)
+
+open X11.Backend in
+/-- PRIMARY SPEC
+C-0, C-1. Each privileged record in a single-window X11 report has an ordered
+checked command and live validated mint in the corresponding runtime prefix.
+Every qualifying event in a report issues a fresh accepted token there. The
+host remains responsible for later execution. -/
+def single_x11_handoff_history : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : X11.Backend.Config μ lim)
+    (mode : Runtime.Mode μ) (s : X11.Backend.State σ μ ε ρ lim)
+    (front rest : List (HostOutput μ ε)) (report : HostOutput μ ε),
+    Calls p cfg mode s (front ++ report :: rest) →
+    (∀ (before after : List (Commands.Receipt μ ε)) (r : Commands.Receipt μ ε)
+      (token : UserActivation) (op : Privileged),
+      report.records = before ++ r :: after → r.request = .privileged token op →
+    ∃ config : Runtime.Config μ lim, ∃ pre entry, Run p config mode p.init.1 p.init.2 entry.result entry.output
+      (pre ++ [entry]) ∧ pre.map reported = front ∧ reported entry = report ∧
+      entry.output.records = before ++ r :: after ∧
+      r.command = Cmd.guarded token op ∧ r.command.check = .ok () ∧
+      p.init.2 ++ (pre ++ [entry]).flatMap (Entry.created mode p) =
+        (pre.flatMap Entry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+        Cmd.guarded token op ::
+          ((Commands.commanded after).map Commands.Receipt.command ++ entry.output.retryCommands) ∧
+      entry.result.host.route.activation.accepts lim token = true ∧
+      ∃ time, ValidatedMint p (pre ++ [entry]) token time ∧ time ≤ entry.result.host.clock.now ∧
+        entry.result.host.clock.now ≤ time + lim.activationWindow) ∧
+    (∀ (before after : List Event) (event : Event),
+      report.events = before ++ event :: after → Activation.genuine event = true →
+    ∃ config : Runtime.Config μ lim, ∃ pre : List (Entry σ μ ε ρ lim), ∃ entry raw token,
+      Run p config mode p.init.1 p.init.2 entry.result entry.output (pre ++ [entry]) ∧
+      pre.map reported = front ∧ reported entry = report ∧ entry.input = .native raw ∧
+      entry.prior.host.route.activation.issued ≤ token.serial ∧
+      entry.result.host.route.activation.accepts lim token = true ∧
+      ValidatedMint p (pre ++ [entry]) token entry.prior.host.clock.now)
+
+/-- SECONDARY SPEC
+C-1. At any initialized single-window input opportunity, an ordinary Tab
+press produces an accepted token. Changing just the repeat bit still delivers
+the event but leaves the issuance count unchanged. -/
+def single_key_witness : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (model : σ) (initial : List (Cmd μ ε)) (s : Runtime.State σ μ lim)
+    (out : HostOutput μ ε) (entries : List (Entry σ μ ε ρ lim)),
+    Run p cfg mode model initial s out entries →
+    Runtime.continuation (ρ := ρ) s out = none →
+    let press : RawEvent := .key {physical := 1, logical := .tab, down := true}
+    let held : RawEvent := .key {physical := 1, logical := .tab, down := true, «repeat» := true}
+    let first := Runtime.stepWith mode p s (.native press) out.retryCommands
+    let again := Runtime.stepWith mode p s (.native held) out.retryCommands
+    let history := entries ++ [Entry.mk s (.native press) out.retryCommands first.1 first.2]
+    Run p cfg mode model initial first.1 first.2 history ∧
+    first.2.events = [⟨press,false⟩] ∧
+    (∃ token, s.host.route.activation.issued ≤ token.serial ∧
+      first.1.host.route.activation.accepts lim token = true ∧
+      ValidatedMint p history token s.host.clock.now) ∧
+    Run p cfg mode model initial again.1 again.2
+      (entries ++ [Entry.mk s (.native held) out.retryCommands again.1 again.2]) ∧
+    again.2.events = [⟨held,false⟩] ∧
+    again.1.host.route.activation.issued = s.host.route.activation.issued
 
 end LeanGtk.Spec
