@@ -5764,4 +5764,194 @@ theorem PacketReachable.monitor_separate {s : State lim} {root log n stale}
     fun w hw h => apart (.inl (.inr (.inr ⟨w,hw,h⟩))),
     fun h => apart (.inr (.inl h)),fun h => apart (.inr (.inr h))⟩
 
+
+/-! ## Interleaved input during and after discovery (review/PLAN.md §8a) -/
+
+/-- All positions that carry a startup continuation or a monitor read. -/
+def State.scaleRequest (s : State lim) (n : Nat) : Prop :=
+  s.atomsPending n ∨ s.scalePending n ∨ s.discoveryPending n ∨
+    ∃ stale, s.monitorTicket? n = some stale
+
+private theorem ticket_lookup {tickets : List (Nat × Ticket)} {n k}
+    (unique : (tickets.map Prod.fst).Nodup) (hit : (n,k) ∈ tickets) :
+    tickets.lookup n = some k := by
+  induction tickets with
+  | nil => contradiction
+  | cons p ps ih =>
+    obtain ⟨m,t⟩ := p
+    obtain ⟨fresh,rest⟩ := List.nodup_cons.mp unique
+    rcases List.mem_cons.mp hit with eq | mem
+    · cases eq; simp
+    have ne : m ≠ n := by
+      intro same
+      subst m
+      exact fresh (List.mem_map.mpr ⟨_,mem,rfl⟩)
+    simp [List.lookup_cons,beq_eq_false_iff_ne.mpr (Ne.symm ne),ih rest mem]
+
+private theorem query_request {s : State lim} {root log q}
+    (valid : s.MonitorConsistent root log) (query : s.client.monitors.query = some q) :
+    s.scaleRequest q := by
+  cases valid.2.2.2.1
+  case asking serial _ shape _ =>
+    rw [shape.1] at query
+    cases query
+    exact .inr (.inr (.inl (.inl (ticket_lookup valid.2.2.2.2.1
+      (List.mem_filter.mp (by rw [shape.2.2]; simp)).1))))
+  case listening _ _ _ _ _ _ _ _ _ _ _ phase =>
+    unfold State.subscribed at phase
+    cases h : s.monitorRead <;> rw [h] at phase
+    all_goals first | (rw [phase.1.1] at query; contradiction) | (rw [phase.1] at query; contradiction)
+  case version _ _ _ _ _ _ _ _ shape _ => rw [shape.1] at query; contradiction
+  all_goals rename_i shape; rw [shape.1] at query; contradiction
+
+private theorem randr_request {s : State lim} {root log n p k}
+    (valid : s.MonitorConsistent root log) (out : Client.Outstanding s.client.seq n p)
+    (typed : p.reply = some (.randr k)) : s.scaleRequest n := by
+  cases k
+  · exact .inr (.inr (.inl (.inr (valid.2.2.2.2.2.2 n p _ out typed))))
+  exact .inr (.inr (.inr (valid.pending out typed)))
+
+private theorem link_request {s : State lim} {root log n a}
+    (valid : s.MonitorConsistent root log) (linkAt : s.linkSerials = [(n,a)]) :
+    s.scaleRequest n := by
+  obtain ⟨⟨m,t⟩,mem,eq⟩ := List.mem_filterMap.mp
+    (show (n,a) ∈ s.linkSerials by rw [linkAt]; simp)
+  have hit := ticket_lookup valid.2.2.2.2.1 mem
+  cases t <;> simp [linkTicket,link] at eq
+  all_goals
+    obtain ⟨rfl,rfl⟩ := eq
+    first | exact .inl hit | exact .inr (.inl (.inl hit)) | exact .inr (.inl (.inr hit))
+
+/-- Effect on the queue when a matched packet does not belong to the
+startup chain, negotiation, or a live or superseded monitor ticket. -/
+private structure Bypasses (s : State lim) (c : Client.State lim) : Prop where
+  choice : c.choice = s.client.choice
+  live : c.closed = false
+  metadata : c.monitors = s.client.monitors
+  idle : s.client.WatchIdle → c.WatchIdle
+  number : c.seq.next = s.client.seq.next
+  ack : s.client.seq.acknowledged ≤ c.seq.acknowledged
+  before : ∀ {n p}, Client.Outstanding c.seq n p → Client.Outstanding s.client.seq n p
+  later : ∀ {n p}, Client.Outstanding s.client.seq n p → c.seq.acknowledged < n →
+    Client.Outstanding c.seq n p
+  stays : ∀ {n p k}, Client.Outstanding s.client.seq n p → p.reply = some k →
+    s.scaleRequest n → Client.Outstanding c.seq n p
+
+private theorem bypass_keyed {s : State lim} {c : Client.State lim} {root log r msg next}
+    (valid : s.MonitorConsistent root log) (keyed : s.client.receiveKeyed r = .ok (.ready c msg next))
+    (live : c.closed = false) :
+    Bypasses s c ∨ ∃ d, s.client.seq.read lim r = .ok (d,next) ∧
+      s.scaleRequest d.state.acknowledged := by
+  obtain ⟨choice,idle,⟨same,metadata⟩ | ⟨d,read,seq,keep⟩⟩ := Client.State.interleaved keyed
+  · left
+    refine ⟨choice,live,metadata,idle,?_,?_,?_,?_,?_⟩
+    all_goals rw [same] <;> intros <;> first | exact Nat.le_refl _ | assumption
+  by_cases hit : s.scaleRequest d.state.acknowledged
+  · exact .inr ⟨d,read,hit⟩
+  have matched := (Sequence.State.read_ok read).1
+  have metadata := keep (fun eq => hit (query_request valid eq))
+    fun _ typed => hit (randr_request valid (Client.Outstanding.of_read read) typed)
+  left
+  refine ⟨choice,live,metadata,idle,?_,?_,?_,?_,?_⟩
+  all_goals rw [seq]
+  · exact matched.2.2.1
+  · exact Nat.le_of_lt matched.2.1
+  · exact fun out => out.before_match matched
+  · exact fun out h => out.after_match matched h
+  intro n p k out kind req
+  exact out.still_pending matched kind fun eq => hit (eq.symm ▸ req)
+
+
+private theorem Bypasses.subscribed {s t : State lim} {root log e v first}
+    (pass : Bypasses s t.client) (valid : s.MonitorConsistent root log)
+    (h : Stable s t) (phase : s.subscribed root e v first) : t.subscribed root e v first := by
+  unfold State.subscribed at *
+  rw [h.phase]
+  cases read : s.monitorRead <;> rw [read] at phase
+  · exact ⟨h.shape phase.1,h.data.symm ▸ phase.2⟩
+  · exact h.shape phase
+  all_goals exact ⟨h.shape phase.1,phase.2.1,
+    pass.stays phase.2.2 rfl (randr_request valid phase.2.2 (k := .monitors) rfl)⟩
+
+private theorem Bypasses.discovery {s t : State lim} {root log}
+    (pass : Bypasses s t.client) (valid : s.MonitorConsistent root log)
+    (h : Stable s t) : Discovery t root log := by
+  have ack := pass.ack
+  cases valid.2.2.2.1 with
+  | initial b a => exact .initial (h.beforeRead b) (h.shape a)
+  | queued b a => exact .queued (h.beforeRead b) (h.shape a)
+  | asking q b a p =>
+    exact .asking q (h.beforeRead b) (h.shape a)
+      (pass.stays p rfl (query_request valid (by rw [a.1])))
+  | absent q major first err order b a =>
+    exact .absent q major first err ⟨order.1,Nat.le_trans order.2 ack⟩ (h.beforeRead b) (h.shape a)
+  | present q e err order ext b a =>
+    exact .present q e err ⟨order.1,Nat.le_trans order.2 ack⟩ ext (h.beforeRead b) (h.shape a)
+  | version q e err n order ext target b a p =>
+    exact .version q e err n ⟨order.1,Nat.le_trans order.2 ack⟩ ext target
+      (h.beforeRead b) (h.shape a) (pass.stays p rfl (randr_request valid p (k := .version) rfl))
+  | fallback q e err n v order ext target old b a =>
+    exact .fallback q e err n v ⟨order.1,order.2.1,Nat.le_trans order.2.2 ack⟩ ext target old
+      (h.beforeRead b) (h.shape a)
+  | subscribing q e err n v order ext target supported empty queued a =>
+    exact .subscribing q e err n v ⟨order.1,order.2.1,Nat.le_trans order.2.2 ack⟩ ext target supported
+      (h.data.trans empty) (h.phase.trans queued) (h.shape a)
+  | listening q e err n v first order ext target supported selection phase =>
+    refine .listening q e err n v first ?_ ext target supported ?_ (pass.subscribed valid h phase)
+    · exact ⟨order.1,order.2.1,Nat.le_trans order.2.2.1 ack,order.2.2.2.1,
+        by rw [pass.number]; exact order.2.2.2.2⟩
+    exact fun lt => pass.later (selection (Nat.lt_of_le_of_lt ack lt)) lt
+
+/-- Fields unrelated handlers must preserve. Ordinary ticket removal and
+additional local work are allowed when discovery projections agree. -/
+private structure Unchanged (s t : State lim) extends Stable s t where
+  queued : t.queuedLinks = s.queuedLinks
+  links : t.linkSerials = s.linkSerials
+  subset : t.tickets.Sublist s.tickets
+  early : s.discovering → t.discovering
+
+private theorem Bypasses.consistent {s t : State lim} {root log}
+    (pass : Bypasses s t.client) (valid : s.StartupConsistent root log)
+    (h : Unchanged s t) : t.StartupConsistent root log := by
+  have unique := (h.subset.map Prod.fst).nodup valid.1.2.2.2.2.1
+  refine ⟨⟨by rw [pass.choice,valid.1.1],pass.live,valid.1.2.2.1,
+    pass.discovery valid.1 h.toStable,unique,?_,?_⟩,?_,?_⟩
+  · intro entry mem
+    rw [pass.number]
+    exact valid.1.2.2.2.2.2.1 entry (h.subset.subset mem)
+  · intro n p k out typed
+    have hit := valid.1.2.2.2.2.2.2 n p k (pass.before out) typed
+    obtain ⟨pre,post,items,_⟩ := List.lookup_eq_some_iff.mp hit
+    apply ticket_lookup unique
+    refine ((List.mem_filter (p := fun z : Nat × Ticket => discoveryTicket z.2)).mp ?_).1
+    rw [h.tickets]
+    exact List.mem_filter.mpr ⟨by simp [items],by cases k <;> rfl⟩
+  · unfold State.order
+    rw [h.queued,h.links,h.jobs]
+    rcases valid.2.1 with ⟨empty,off,a,front | pending⟩ | done
+    · exact .inl ⟨empty,off,a,.inl ⟨h.queued.trans front.1,h.links.trans front.2⟩⟩
+    · obtain ⟨j,n,entry,items,out,kind⟩ := pending
+      exact .inl ⟨empty,off,a,.inr ⟨h.queued.trans j,n,entry,h.links.trans items,
+        pass.stays out kind (link_request valid.1 items),kind⟩⟩
+    exact .inr done
+  exact valid.2.2.imp (fun done => by
+    unfold State.ScaleSettled
+    rw [h.data]
+    exact done) h.early
+
+/-- A keyed read either retired one of the named startup or monitor
+requests, or left all of them outstanding. This includes ignored replies,
+settings-watch progress, peer refusals, and events without a reply. -/
+theorem State.StartupConsistent.interleaved {s : State lim} {c : Client.State lim}
+    {root log r msg next} (valid : s.StartupConsistent root log)
+    (keyed : s.client.receiveKeyed r = .ok (.ready c msg next)) (live : c.closed = false) :
+    ({s with client := c} : State lim).StartupConsistent root log ∨
+    ∃ d, s.client.seq.read lim r = .ok (d,next) ∧ s.scaleRequest d.state.acknowledged := by
+  rcases bypass_keyed valid.1 keyed live with pass | hit
+  · left
+    refine pass.consistent valid ⟨⟨pass.metadata,rfl,rfl,rfl,rfl⟩,rfl,rfl,.refl _,?_⟩
+    rintro ⟨a,b,d,e,idle,f,g⟩
+    exact ⟨a,b,d,e,pass.idle idle,f,g⟩
+  exact .inr hit
+
 end LeanGtk.X11.MultiSession

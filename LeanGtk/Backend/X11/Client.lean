@@ -2480,4 +2480,128 @@ theorem claims_keyed {r next msg} (ok : s.receiveKeyed r = .ok (.ready t msg nex
 
 end State
 
+
+/-! ## Interleaved packets during discovery (review/PLAN.md §8a) -/
+
+/-- The real FIFO entry at each matched absolute serial. -/
+theorem Outstanding.of_read {q : Sequence.State} {r next : Reader} {d : Sequence.Delivery}
+    (read : q.read lim r = .ok (d,next)) : Outstanding q d.state.acknowledged d.entry := by
+  obtain ⟨_,lo,hi,pre,items,_,position⟩ := (Sequence.State.read_ok read).1
+  refine ⟨lo,by rw [← hi]; unfold Sequence.State.next; omega,?_⟩
+  rw [items,show d.state.acknowledged - (q.acknowledged + 1) = pre.length by omega,
+    List.getElem?_append_right (by omega)]
+  simp
+
+/-- Requests with replies cannot be skipped. The matched serial can
+pass earlier void requests, including SelectInput. -/
+theorem Outstanding.after_match {q t : Sequence.State} {n seq p entry}
+    (out : Outstanding q n p) (matched : Sequence.Matched q seq entry t)
+    (later : t.acknowledged < n) : Outstanding t n p := by
+  obtain ⟨_,_,hi,pre,items,_,position⟩ := matched
+  obtain ⟨_,bound,hit⟩ := out
+  refine ⟨later,hi ▸ bound,?_⟩
+  rw [items,List.getElem?_append_right (by omega),
+    show n - (q.acknowledged + 1) - pre.length = n - (t.acknowledged + 1) + 1 by omega] at hit
+  exact hit
+
+theorem Outstanding.still_pending {q t : Sequence.State} {n seq p entry k}
+    (out : Outstanding q n p) (matched : Sequence.Matched q seq entry t)
+    (kind : p.reply = some k) (other : t.acknowledged ≠ n) : Outstanding t n p := by
+  apply out.after_match matched
+  obtain ⟨_,_,_,pre,items,void,position⟩ := matched
+  obtain ⟨lower,_,hit⟩ := out
+  apply Classical.byContradiction
+  intro h
+  rw [items,List.getElem?_append_left (by omega)] at hit
+  have skipped := List.all_eq_true.mp void p (List.mem_of_getElem? hit)
+  simp [kind] at skipped
+
+theorem randr_entry {q : Sequence.State} {r next : Reader} {d : Sequence.Delivery} {seq data}
+    (read : q.read lim r = .ok (d,next)) (reply : d.response = .reply ⟨seq,.randr data⟩) :
+    ∃ k, d.entry.reply = some (.randr k) := by
+  have valid := (Sequence.State.read_ok read).2
+  simp only [Sequence.Delivery.Valid,reply] at valid
+  obtain ⟨k,kind,decode⟩ := valid
+  obtain ⟨x,rfl⟩ := Reply.randr_source decode
+  exact ⟨x,kind⟩
+
+private theorem Monitors.unchanged {m u : Monitors} {big} {d : Sequence.Delivery}
+    {q : Sequence.State} {r next : Reader}
+    (read : q.read lim r = .ok (d,next)) (delivered : m.delivered big d = .ok u)
+    (other : m.query ≠ some d.state.acknowledged) (no : SettingsWatch.Independent d.entry) :
+    u = m := by
+  simp only [Monitors.delivered,beq_eq_false_iff_ne.mpr other,Bool.false_eq_true,
+    ↓reduceIte,bind,Except.bind,pure,Except.pure] at delivered
+  split at delivered
+  case h_2 =>
+    rename_i reply
+    obtain ⟨k,kind⟩ := randr_entry read reply
+    exact False.elim (no k kind)
+  all_goals
+    repeat' split at delivered <;> try contradiction
+    all_goals cases delivered; rfl
+
+/-- Even an ignored message can retire a real FIFO entry. Preserve the
+actual decoder witness through all recovery wrappers. -/
+def State.Interleaved (s t : State lim) (r next : Reader) : Prop :=
+  t.choice = s.choice ∧ (s.WatchIdle → t.WatchIdle) ∧
+  ((t.seq = s.seq ∧ t.monitors = s.monitors) ∨
+    ∃ d, s.seq.read lim r = .ok (d,next) ∧ t.seq = d.state ∧
+      (s.monitors.query ≠ some d.state.acknowledged → SettingsWatch.Independent d.entry →
+        t.monitors = s.monitors))
+
+private theorem interleaved_raw {s t : State lim} {r next msg}
+    (ok : s.receive r = .ok (.ready t msg next)) : s.Interleaved t r next := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rotate_left 2
+  · rename_i read
+    exact ⟨rfl,id,.inr ⟨_,read,rfl,Monitors.unchanged read (by assumption)⟩⟩
+  all_goals
+    refine ⟨rfl,?_,.inl ⟨rfl,rfl⟩⟩
+    intro idle w hw
+    obtain ⟨a,present,rfl⟩ := Option.map_eq_some_iff.mp hw
+    have clean := idle a present
+    suffices ∀ e o, ((Option.map (fun n => a.observe n e) o).getD a).Unissued from this _ _
+    intro e o
+    cases o with
+    | none => exact clean
+    | some n => exact clean.observe n e
+
+private theorem interleaved_settings {s t : State lim} {r next msg}
+    (ok : s.receiveSettings r = .ok (.ready t msg next)) : s.Interleaved t r next := by
+  simp only [State.receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  have facts := interleaved_raw raw
+  split at ok
+  · rename_i w present
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first | exact facts | skip
+    all_goals
+      refine ⟨facts.1,?_,facts.2.2⟩
+      intro idle
+      have miss := (facts.2.1 idle w present).unmatched
+      simp only [miss,Bool.false_and,Bool.false_eq_true] at *
+  cases ok; exact facts
+
+theorem State.interleaved {s t : State lim} {r next msg}
+    (ok : s.receiveKeyed r = .ok (.ready t msg next)) : s.Interleaved t r next := by
+  obtain ⟨u,_,read,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  suffices s.Interleaved u r next by
+    rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact this
+  obtain ⟨v,_,shared,branch⟩ := s.receivePeers_ok _ _ _ _ read
+  have valid : s.Interleaved v r next := by
+    obtain ⟨a,settings,same,_⟩ := s.receiveShared_ok _ _ _ _ shared
+    rw [same]
+    exact (interleaved_settings settings : s.Interleaved a r next)
+  rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact valid
+
 end LeanGtk.X11.Client
