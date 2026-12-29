@@ -2215,4 +2215,33 @@ theorem config_controls (address : Address) (s : State μ ε lim) :
   ⟨fun caller d ok => (startup_controls address s caller d (σ := σ) ok).2,
     s.receive_controls,s.application_controls,s.farewell_controls,s.disconnected_exact⟩
 
+/-- Proof interface for the private correlation serial. Zero means that
+there is no serial assigned yet. -/
+def State.Tracks (s : State μ ε lim) (serial : UInt32) : Prop :=
+  s.serial = serial
+
+/-- Each model has exactly one correlation serial, including the idle value. -/
+theorem State.tracks_exists (s : State μ ε lim) : ∃ n, s.Tracks n ∧ ∀ m, s.Tracks m → m = n :=
+  ⟨s.serial,rfl,fun _ h => Eq.symm h⟩
+
+/-- The tracking tag records a serial only when the slot is free. -/
+theorem State.tracks_issued {s : State μ ε lim} {prior : UInt32} (h : s.Tracks prior)
+    (tag serial : UInt32) :
+    (s.issued tag serial).Tracks (if tag == 0x5052544c && prior == 0 then serial else prior) := by
+  unfold Tracks at h ⊢
+  subst prior
+  unfold issued track
+  split <;> rfl
+
+/-- A protected emission prepares a free correlation slot and exactly one
+method carrying the tracking tag. -/
+theorem State.emit_tracking {s : State μ ε lim} {windows : Windows.State σ μ lim}
+    {now : Instant} {d : Decision μ ε lim} (ok : s.emit windows now = some d) :
+    d.model.Tracks 0 ∧ ∃ call, d.commands = #[.send 0x5052544c (.call call)] := by
+  unfold emit at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,_,rfl⟩
+
 end LeanGtk.Portal.Dispatch
