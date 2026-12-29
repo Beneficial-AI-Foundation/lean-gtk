@@ -1,5 +1,6 @@
 import LeanGtk.App.Clipboard
 import LeanGtk.App.Runtime
+import LeanGtk.Backend.Mac.Framing
 import LeanGtk.Core.Bytes.Lemmas
 import LeanGtk.Core.Bytes.Reader
 import LeanGtk.Core.Bytes.Writer
@@ -11,14 +12,20 @@ writing the general pasteboard or presenting a panel, the main thread must
 recheck the inclusive deadline against the same monotonic clock. Reject
 a retired window or cancelled serial even before the deadline. An open
 panel can complete later. Keep both service counters across window
-lifetimes and cancel outstanding work at teardown. On malformed input
-report the error and cancel the current operation before continuing.
+lifetimes and cancel outstanding work at teardown. A malformed reply is an
+error, and the loop then ends the run: nothing is decoded in part and no
+state is kept.
 
 LPB1 (pasteboard) and LPN1 (panels) share a 32-byte little-endian header.
 ASCII magic, u32 operation, u32 status, u32 payload byte count, u64 serial,
-u64 absolute deadline in ns. LPB1 operations 1/2 read/write text. LPN1
-operations 1/2/3 open file/save file/select directory. Status 0 submits,
-1 revokes, 2 succeeds, 3 cancels and 4 fails. Only protected submissions
+u64 reserved. The shim answers with this header (`Transfer.Reply.record`) and
+the reserved field is zero there. LPB1 operations 1/2 read/write text. LPN1
+operations 1/2/3 open file/save file/select directory. In a reply status 2
+succeeds, 3 cancels and 4 fails. Lean builds the same layout for a request,
+with status 0 for a submission and 1 for a revocation and the absolute
+deadline in ns in the last field, but only as a transcript: the shim gets the
+operation, the serial, the deadline and the payload as typed arguments
+(`Service.transfer`), and no header. Only protected submissions
 use the deadline. Check it even when its numeric value is zero. Payloads
 are exact UTF-8 bytes without a terminator. A paste into a text field (`Commands.Request.fieldPaste`)
 is an ordinary read of text on the wire. Only this side knows the ticket and that the text is for the
@@ -41,7 +48,8 @@ inductive Op where
   | read | write | panel (mode : DialogMode)
   deriving DecidableEq, Repr
 
-private def Op.words : Op → UInt32 × UInt32
+/-- The magic, "LPB1" or "LPN1", and the number of an operation in a record. -/
+def Op.words : Op → UInt32 × UInt32
   | .read => (0x3142504c,1)
   | .write => (0x3142504c,2)
   | .panel .openFile => (0x314e504c,1)
@@ -249,6 +257,215 @@ def decode (lim : Limits) (b : ByteArray) : Result Reply := do
   | 3 => return ⟨op,serial,.cancelled⟩
   | 4 => return ⟨op,serial,.failed⟩
   | _ => throw (bad "unknown status")
+
+/-- The number of an outcome in a record. -/
+def Outcome.status : Outcome → UInt32
+  | .success _ => 2
+  | .cancelled => 3
+  | .failed => 4
+
+/-- The bytes after the header: those of a success, and none otherwise. -/
+def Reply.payload (r : Reply) : ByteArray :=
+  match r.outcome with
+  | .success bytes => bytes
+  | _ => .empty
+
+/-- The bytes of a reply as the shim writes them: magic, operation, status, length, serial (low word
+first), eight zero bytes, and the payload. The specification of `decode`. -/
+def Reply.record (r : Reply) : ByteArray :=
+  ((((((((((Writer.empty (32 + r.payload.size)).u32le r.op.words.1).u32le r.op.words.2).u32le
+    r.outcome.status).u32le r.payload.size.toUInt32).u32le r.serial.toUInt32).u32le
+    (r.serial >>> 32).toUInt32).u32le 0).u32le 0).append r.payload).bytes
+
+/-- The replies that are accepted: a serial that is not zero, no payload for a write, and sizes within the
+limits of the program and within those of the project. -/
+def Reply.Fits (lim : Limits) (r : Reply) : Prop :=
+  let n := r.payload.size
+  let kind : LimitKind := if r.op = .read then .clipboard else .paragraphBytes
+  r.serial ≠ 0 ∧ (r.op = .write → n = 0) ∧ n ≤ lim.get kind ∧ n ≤ Limits.default.get kind ∧
+    32 + n ≤ lim.displayReply ∧ 32 + n ≤ Limits.default.displayReply
+
+/-- A size passes when both the limits of the program and those of the project allow it. -/
+theorem check_ok {lim : Limits} {kind : LimitKind} {n : Nat} :
+    check lim kind n = .ok () ↔ n ≤ lim.get kind ∧ n ≤ Limits.default.get kind := by
+  simp only [check,bind,Except.bind]
+  cases first : lim.check kind n with
+  | error e =>
+    refine ⟨fun h => by contradiction,fun h => ?_⟩
+    rw [(Limits.check_eq_ok_iff ..).2 h.1] at first
+    contradiction
+  | ok u => exact ⟨fun h => ⟨(Limits.check_eq_ok_iff ..).1 first,(Limits.check_eq_ok_iff ..).1 h⟩,
+      fun h => (Limits.check_eq_ok_iff ..).2 h.2⟩
+
+private theorem u64_eq (w : Writer) (x : UInt64) :
+    u64 w x = (w.u32le x.toUInt32).u32le (x >>> 32).toUInt32 := rfl
+
+open Framing in
+private theorem front_read {b : ByteArray} {w : Writer} {r s : Reader} {x : UInt64} (h : Front b w r)
+    (ok : read64 r = .ok (x,s)) : Front b (u64 w x) s := by
+  simp only [read64,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · contradiction
+  next lo first =>
+    split at ok
+    · contradiction
+    next hi second =>
+      cases ok
+      have e := joined lo.1 hi.1
+      rw [u64_eq,e.1,e.2]
+      exact (h.read32 first).read32 second
+
+open Framing in
+private theorem front_write {b : ByteArray} {w : Writer} {r : Reader} {x : UInt64} (h : Front b w r)
+    (more : (u64 w x).Extends b) : ∃ s, read64 r = .ok (x,s) ∧ Front b (u64 w x) s := by
+  obtain ⟨r1,t1,f1⟩ := h.write32 ((Writer.extends_u32le _ _).trans more)
+  obtain ⟨r2,t2,f2⟩ := f1.write32 more
+  exact ⟨r2,by simp only [read64,t1,t2,bind,Except.bind,pure,Except.pure,halves],f2⟩
+
+private def Reply.header (r : Reply) : Writer :=
+  u64 (u64 ((((Writer.empty (32 + r.payload.size)).u32le r.op.words.1).u32le r.op.words.2).u32le
+    r.outcome.status |>.u32le r.payload.size.toUInt32) r.serial) 0
+
+private theorem Reply.record_eq (r : Reply) : r.record = (r.header.append r.payload).bytes := rfl
+
+private theorem Reply.header_size (r : Reply) : r.header.size = 32 := by
+  have empty : (Writer.empty (32 + r.payload.size)).size = 0 := rfl
+  simp only [Reply.header,u64,Writer.size_u32le,empty]
+
+/-- The size of a record: a header of 32 bytes and the payload. -/
+theorem Reply.record_size (r : Reply) : r.record.size = 32 + r.payload.size := by
+  rw [← r.header_size]
+  exact (Writer.append_spec r.header r.payload).1
+
+private theorem finish_reply {lim : Limits} {b payload : ByteArray} {op : Op} {status length : UInt32}
+    {serial reserved : UInt64} {r6 r7 : Reader} {u v : Unit} {r : Reply}
+    (fits : check lim .displayReply b.size = .ok u)
+    (header : ¬ (reserved != 0 || serial == 0 || length.toNat != r6.remaining) = true)
+    (empty : ¬ (length != 0 && (status != 2 || op == .write)) = true)
+    (room : check lim (if op == .read then .clipboard else .paragraphBytes) length.toNat = .ok v)
+    (size : payload.size = length.toNat)
+    (f7 : Framing.Front b ((u64 (u64 ((((Writer.empty (32 + payload.size)).u32le op.words.1).u32le
+      op.words.2).u32le status |>.u32le length) serial) reserved).append payload) r7)
+    (over : (discard r7.expectEnd : Result Unit) = .ok ())
+    (h : (match status with
+      | 2 => pure ⟨op,serial,.success payload⟩
+      | 3 => pure ⟨op,serial,.cancelled⟩
+      | 4 => pure ⟨op,serial,.failed⟩
+      | _ => throw (bad "unknown status") : Result Reply) = .ok r) :
+    b = r.record ∧ r.Fits lim := by
+  have whole := f7.finish (Framing.discard_ok over)
+  simp only [Bool.or_eq_true,bne_iff_ne,ne_eq,beq_iff_eq,not_or,Decidable.not_not] at header
+  obtain ⟨⟨rfl,alive⟩,_⟩ := header
+  have same : payload.size.toUInt32 = length := by rw [size]; exact UInt32.ofNat_toNat
+  replace fits := check_ok.1 fits
+  replace room := check_ok.1 room
+  have total : b.size = 32 + payload.size := by
+    rw [whole]
+    refine (Writer.append_spec _ payload).1.trans ?_
+    have none_ : (Writer.empty (32 + payload.size)).size = 0 := rfl
+    simp only [u64,Writer.size_u32le,none_]
+  rw [total] at fits
+  rw [← size] at room
+  subst same
+  simp only [beq_iff_eq] at room
+  have refused (other : status ≠ 2 ∨ op = .write) : payload.size = 0 := by
+    have zero : payload.size.toUInt32 = 0 := by
+      rcases other with other | other <;> simpa [other] using empty
+    rw [size,zero]
+    rfl
+  have none_ (z : payload.size = 0) : payload = .empty := ByteArray.size_eq_zero_iff.mp z
+  split at h
+  · cases h
+    exact ⟨whole,alive,fun w => refused (.inr w),room.1,room.2,fits.1,fits.2⟩
+  · cases h
+    cases none_ (refused (.inl (by decide)))
+    exact ⟨whole,alive,fun _ => rfl,room.1,room.2,fits.1,fits.2⟩
+  · cases h
+    cases none_ (refused (.inl (by decide)))
+    exact ⟨whole,alive,fun _ => rfl,room.1,room.2,fits.1,fits.2⟩
+  · contradiction
+
+/-- What is accepted is exactly the record of the reply that is returned. So the magic, the operation, the
+status, the length, the reserved field and the end are all checked, and no byte is ignored. -/
+theorem decode_iff (lim : Limits) (b : ByteArray) (r : Reply) :
+    decode lim b = .ok r ↔ b = r.record ∧ r.Fits lim := by
+  constructor
+  · intro h
+    unfold decode at h
+    obtain ⟨_,fits,h⟩ := Framing.bind_ok h
+    obtain ⟨⟨magic,r1⟩,t1,h⟩ := Framing.bind_ok h
+    dsimp only at h
+    obtain ⟨⟨code,r2⟩,t2,h⟩ := Framing.bind_ok h
+    dsimp only at h
+    split at h
+    all_goals
+      obtain ⟨op,named,h⟩ := Framing.bind_ok h
+      cases named
+    all_goals
+      obtain ⟨⟨status,r3⟩,t3,h⟩ := Framing.bind_ok h
+      dsimp only at h
+      obtain ⟨⟨length,r4⟩,t4,h⟩ := Framing.bind_ok h
+      dsimp only at h
+      obtain ⟨⟨serial,r5⟩,t5,h⟩ := Framing.bind_ok h
+      dsimp only at h
+      obtain ⟨⟨reserved,r6⟩,t6,h⟩ := Framing.bind_ok h
+      dsimp only at h
+      split at h
+      · contradiction
+      rename_i header
+      split at h
+      · contradiction
+      rename_i empty
+      obtain ⟨_,room,h⟩ := Framing.bind_ok h
+      obtain ⟨⟨payload,r7⟩,t7,h⟩ := Framing.bind_ok h
+      dsimp only at h
+      obtain ⟨_,over,h⟩ := Framing.bind_ok h
+      have start := Framing.Front.start b (32 + payload.size) "AppKit transfer"
+      have f4 := (((start.read32 t1).read32 t2).read32 t3).read32 t4
+      obtain ⟨size,f7⟩ := (front_read (front_read f4 t5) t6).readBytes t7
+      exact finish_reply fits header empty room size f7 over h
+  · rintro ⟨same,alive,write,room1,room2,fits1,fits2⟩
+    have total : b.size = 32 + r.payload.size := by rw [same,r.record_size]
+    have short : r.payload.size.toUInt32.toNat = r.payload.size := by
+      have : Limits.default.displayReply = 16777216 := rfl
+      simp only [Nat.toUInt32,UInt32.toNat_ofNat']
+      omega
+    have e9 : (r.header.append r.payload).Extends b := by rw [same]; exact Writer.Extends.refl _
+    have e8 := (Writer.append_spec r.header r.payload).2.1.trans e9
+    unfold Reply.header at e8
+    have e6 := ((Writer.extends_u32le _ _).trans (Writer.extends_u32le _ _)).trans e8
+    have e4 := ((Writer.extends_u32le _ _).trans (Writer.extends_u32le _ _)).trans e6
+    have e3 := (Writer.extends_u32le _ _).trans e4
+    have e2 := (Writer.extends_u32le _ _).trans e3
+    have e1 := (Writer.extends_u32le _ _).trans e2
+    have f0 := Framing.Front.start b (32 + r.payload.size) "AppKit transfer"
+    obtain ⟨r1,t1,f1⟩ := f0.write32 e1
+    obtain ⟨r2,t2,f2⟩ := f1.write32 e2
+    obtain ⟨r3,t3,f3⟩ := f2.write32 e3
+    obtain ⟨r4,t4,f4⟩ := f3.write32 e4
+    obtain ⟨r5,t5,f5⟩ := front_write f4 e6
+    obtain ⟨r6,t6,f6⟩ := front_write f5 e8
+    obtain ⟨r7,t7,f7⟩ := f6.writeBytes e9
+    have rest : r6.remaining = r.payload.size := by
+      rw [f6.left,total]
+      exact (congrArg (32 + r.payload.size - ·) r.header_size).trans (by omega)
+    have over : r7.remaining = 0 := by
+      have e : ((r.header).append r.payload).size = 32 + r.payload.size := r.record_size
+      exact f7.left.trans (by rw [total]; exact (congrArg (32 + r.payload.size - ·) e).trans (by omega))
+    have fits := check_ok.2 ⟨(show b.size ≤ lim.get .displayReply by rw [total]; exact fits1),
+      (show b.size ≤ Limits.default.get .displayReply by rw [total]; exact fits2)⟩
+    have room := check_ok.2 ⟨room1,room2⟩
+    have finish := Framing.discard_done over
+    have zero : ByteArray.empty.size = 0 := rfl
+    rcases r with ⟨op,serial,outcome⟩
+    rcases op with _ | _ | ⟨_ | _ | _⟩ <;> rcases outcome with payload | _ | _ <;>
+      simp only [Op.words,Outcome.status,Reply.payload,zero,reduceCtorEq,↓reduceIte] at t1 t2 t3 t4 t5 t6 t7 rest short room write alive <;>
+      first
+      | (simp [decode,fits,t1,t2,t3,t4,t5,t6,t7,rest,short,room,finish,alive,bind,Except.bind,pure,
+          Except.pure]; done)
+      | (cases ByteArray.size_eq_zero_iff.mp (write trivial)
+         simp only [zero] at t7 room short rest t4
+         simp [decode,fits,t1,t2,t3,t4,t5,t6,t7,rest,room,finish,alive,bind,Except.bind,pure,Except.pure])
 
 end Transfer
 
@@ -492,5 +709,243 @@ theorem State.dispatch_submit {μ ε : Type} {lim : Limits} {s waiting : State �
   simp only [State.dispatch,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   repeat' first | contradiction | split at ok
   all_goals cases ok; exact ⟨by assumption,rfl,rfl⟩
+
+/-- What an answer with this outcome is for the request that the slot was taken for. A read that succeeded
+needs valid UTF-8, and its text goes to the field with this ticket, or through the callback of the original
+command. A write brings no text. -/
+def Completes {μ ε : Type} (r : Commands.Receipt μ ε) : Transfer.Outcome → Completion μ → Prop
+  | .cancelled, c => c = .cancelled
+  | .failed, c => c = .failed
+  | .success bytes, c =>
+    match r.request.ticket?,r.command with
+    | some ticket,_ => Utf8.validate bytes = true ∧ c = .field ticket (Utf8.decode bytes)
+    | none,.clipboardRead k => Utf8.validate bytes = true ∧ c = .pasted (k (Utf8.decode bytes))
+    | none,_ => c = .copied
+
+private theorem State.dispatch_waits {μ ε : Type} {lim : Limits} {s waiting : State μ lim}
+    {c : Transfer.Clock lim} {r : Commands.Receipt μ ε} {packet : Transfer.Packet}
+    (h : s.dispatch c r = .ok (waiting,packet)) :
+    packet.serial ≠ 0 ∧ 32 ≤ lim.displayReply ∧ ∃ p, waiting.pending = some p ∧ p.op = packet.op ∧
+      match r.request.ticket?,r.command with
+      | some ticket,_ => p = .field ticket
+      | none,.clipboardRead k => p = .paste k
+      | none,_ => p = .copy := by
+  obtain ⟨send,_,_⟩ := State.dispatch_submit h
+  obtain ⟨room,serial,_⟩ := Transfer.submit_checked send
+  have alive : packet.serial ≠ 0 := by
+    rw [serial]
+    intro z
+    apply room
+    apply UInt64.toNat.inj
+    have := congrArg UInt64.toNat z
+    have lt := s.serial.toNat_lt
+    simp only [UInt64.toNat_add] at this
+    change (s.serial.toNat + 1) % 18446744073709551616 = 0 at this
+    change s.serial.toNat = 18446744073709551615
+    omega
+  have fits : 32 ≤ lim.displayReply := by
+    simp only [Transfer.submit,bind,Except.bind] at send
+    repeat' first | contradiction | split at send
+    all_goals
+      have fits := (Transfer.check_ok.1 (by assumption)).1
+      simp only [Limits.get] at fits
+      omega
+  refine ⟨alive,fits,?_⟩
+  clear alive fits serial room
+  obtain ⟨command,request⟩ := r
+  cases request with
+  | clipboardRead reply =>
+    simp only [Transfer.submit,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at send
+    simp only [State.dispatch,Commands.Request.ticket?,bind,Except.bind,pure,Except.pure,throw,throwThe,
+      MonadExceptOf.throw] at h
+    repeat' split at send
+    all_goals try contradiction
+    all_goals cases send
+    all_goals simp only at h
+    all_goals repeat' split at h
+    all_goals first | contradiction | (cases h; exact ⟨_,rfl,rfl,rfl⟩)
+  | fieldPaste ticket =>
+    obtain ⟨_,field,_⟩ := State.dispatch_pending h
+    obtain ⟨waits,sent⟩ := field ticket rfl
+    exact ⟨_,waits,by rw [sent]; rfl,rfl⟩
+  | privileged token op =>
+    cases (Transfer.submit_checked send).2.2 with
+    | read kind => rcases kind with ⟨_,e⟩ | ⟨_,e⟩ <;> cases e
+    | panel _ _ _ req =>
+      cases req
+      simp only [State.dispatch,Clipboard.accepted,bind,Except.bind,pure,Except.pure,throw,throwThe,
+        MonadExceptOf.throw] at h
+      repeat' split at h
+      all_goals contradiction
+    | write _ _ _ req auth kind =>
+      cases req
+      cases command <;>
+        simp only [State.dispatch,Commands.Request.ticket?,bind,Except.bind,pure,Except.pure,throw,throwThe,
+          MonadExceptOf.throw] at h
+      case clipboardRead =>
+        simp only [Transfer.Clock.authorize,Cmd.execute,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]
+          at auth
+        repeat' split at auth
+        all_goals contradiction
+      case clipboardWrite =>
+        repeat' split at h
+        all_goals first | contradiction | (cases h; exact ⟨_,rfl,kind.symm,rfl⟩)
+      all_goals
+        repeat' split at h
+        all_goals contradiction
+  | _ => simp [Transfer.submit,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at send; repeat' split at send
+         all_goals contradiction
+
+private theorem clip_text {lim : Limits} {bytes : ByteArray} {q : Clipboard.Payload lim}
+    (h : Clipboard.decode lim bytes = .ok q) : Utf8.validate bytes = true ∧ q.text = Utf8.decode bytes := by
+  have same := Clipboard.decode_bytes _ _ h
+  exact ⟨same ▸ q.valid,by rw [Clipboard.Payload.text,same]⟩
+
+private theorem clip_ok {lim : Limits} {bytes : ByteArray} (small : bytes.size ≤ lim.clipboard)
+    (valid : Utf8.validate bytes = true) :
+    ∃ q, Clipboard.decode lim bytes = .ok q ∧ q.text = Utf8.decode bytes :=
+  ⟨⟨bytes,small,valid⟩,by simp [Clipboard.decode,small,valid],rfl⟩
+
+/-- The answers that end a wait, and what each of them is: exactly the records of a reply with the operation
+and the serial of the submission that hold the limits, with the outcome of the record. The slot is then free
+and keeps its serial. -/
+theorem State.receive_iff {μ ε : Type} {lim : Limits} {s waiting done : State μ lim}
+    {c : Transfer.Clock lim} {r : Commands.Receipt μ ε} {packet : Transfer.Packet}
+    (h : s.dispatch c r = .ok (waiting,packet)) (b : ByteArray) (result : Completion μ) :
+    waiting.receive b = .ok (done,some result) ↔ ∃ outcome,
+      let reply : Transfer.Reply := ⟨packet.op,packet.serial,outcome⟩
+      b = reply.record ∧ reply.Fits lim ∧ Completes r outcome result ∧
+        done = (waiting.cancel waiting.serial).1 := by
+  obtain ⟨_,_,p,waits,op,kind⟩ := State.dispatch_waits h
+  have serial := (State.dispatch_submit h).2.1
+  have free : (waiting.cancel waiting.serial).1 = ⟨waiting.serial,none⟩ := by
+    simp [State.cancel,waits,Id.run,pure]
+  have plain : ∀ mode, packet.op ≠ .panel mode := by
+    intro mode e
+    rw [e] at op
+    cases p <;> cases op
+  have means : ∀ bytes, Completes r (.success bytes) result ↔ match (generalizing := false) p with
+      | .copy => result = .copied
+      | .paste k => Utf8.validate bytes = true ∧ result = .pasted (k (Utf8.decode bytes))
+      | .field ticket => Utf8.validate bytes = true ∧ result = .field ticket (Utf8.decode bytes) := by
+    intro bytes
+    clear waits op
+    simp only [Completes]
+    generalize r.request.ticket? = asked at kind ⊢
+    generalize r.command = command at kind ⊢
+    cases asked
+    · cases command <;> (dsimp only at kind; subst kind; exact Iff.rfl)
+    · dsimp only at kind; subst kind; exact Iff.rfl
+  rw [free,← op,← serial]
+  clear op kind plain
+  constructor
+  · intro got
+    simp only [State.receive,waits,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at got
+    split at got
+    · contradiction
+    rename_i reply read
+    obtain ⟨record,fits⟩ := (Transfer.decode_iff lim b reply).1 read
+    rcases reply with ⟨o,n,outcome⟩
+    dsimp only at got
+    split at got
+    · first | contradiction | (split at got <;> contradiction)
+    split at got
+    · contradiction
+    split at got
+    · contradiction
+    split at got
+    · cases got
+    split at got
+    · contradiction
+    rename_i n_ o_
+    have n_ : n = waiting.serial := by simpa using n_
+    have o_ : o = p.op := by simpa using o_
+    subst n_ o_
+    refine ⟨outcome,record,fits,?_⟩
+    split at got
+    · cases got; exact ⟨rfl,rfl⟩
+    · cases got; exact ⟨rfl,rfl⟩
+    · rw [means]
+      split at got
+      · cases got; exact ⟨rfl,rfl⟩
+      all_goals
+        split at got
+        · contradiction
+        · cases got
+          obtain ⟨valid,text⟩ := clip_text (by assumption)
+          exact ⟨⟨valid,by rw [text]⟩,rfl⟩
+  · rintro ⟨outcome,rfl,fits,means',rfl⟩
+    have read := (Transfer.decode_iff lim _ _).2 ⟨rfl,fits⟩
+    generalize Transfer.Reply.record _ = b at read
+    have same : ¬ waiting.serial < waiting.serial := UInt64.lt_irrefl _
+    have small := fits.2.2.1
+    simp only [Transfer.Reply.payload] at small
+    simp only [State.receive,read,waits,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+    cases outcome with
+    | cancelled | failed =>
+      cases means'
+      cases p <;> simp [Pending.op,same]
+    | success bytes =>
+      rw [means] at means'
+      cases p with
+      | copy => cases means'; simp [Pending.op,same]
+      | paste k | field ticket =>
+        obtain ⟨valid,rfl⟩ := means'
+        obtain ⟨q,ok,text⟩ := clip_ok (lim := lim) small valid
+        simp [Pending.op,same,ok,text]
+
+/-- The answers that have no effect: those of an older transaction of this service. -/
+theorem State.receive_old {μ ε : Type} {lim : Limits} {s waiting done : State μ lim}
+    {c : Transfer.Clock lim} {r : Commands.Receipt μ ε} {packet : Transfer.Packet}
+    (h : s.dispatch c r = .ok (waiting,packet)) (b : ByteArray) :
+    waiting.receive b = .ok (done,none) ↔ done = waiting ∧ ∃ reply, Transfer.decode lim b = .ok reply ∧
+      (∀ mode, reply.op ≠ .panel mode) ∧ reply.serial < packet.serial := by
+  obtain ⟨_,_,p,waits,_⟩ := State.dispatch_waits h
+  rw [← (State.dispatch_submit h).2.1]
+  simp only [State.receive,waits,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw]
+  constructor
+  · intro got
+    repeat' split at got
+    all_goals first | contradiction | (cases got; done) | skip
+    all_goals cases got
+    rename_i v read _ plain _ high other
+    exact ⟨rfl,v,read,fun mode e => plain mode e,
+      UInt64.lt_of_le_of_ne (UInt64.not_lt.1 high) (by simpa using other)⟩
+  · rintro ⟨rfl,reply,read,plain,old⟩
+    have low : ¬ reply.serial > done.serial := fun hi => UInt64.lt_asymm old hi
+    have other : reply.serial ≠ done.serial := UInt64.ne_of_lt old
+    rcases reply with ⟨_ | _ | mode,serial,outcome⟩
+    · simp [read,low,other]
+    · simp [read,low,other]
+    · exact absurd rfl (plain mode)
+
+/-- Whatever was asked for, the slot can be finished by a refusal, by a cancellation and by a success without
+bytes: each has a record that the slot takes. So no limit that lets a request out closes the way back. -/
+theorem State.receive_exists {μ ε : Type} {lim : Limits} {s waiting : State μ lim}
+    {c : Transfer.Clock lim} {r : Commands.Receipt μ ε} {packet : Transfer.Packet}
+    (h : s.dispatch c r = .ok (waiting,packet)) (outcome : Transfer.Outcome)
+    (plain : outcome = .failed ∨ outcome = .cancelled ∨ outcome = .success .empty) :
+    ∃ done result, waiting.receive (⟨packet.op,packet.serial,outcome⟩ : Transfer.Reply).record =
+      .ok (done,some result) ∧ Completes r outcome result ∧ done.busy = false := by
+  obtain ⟨alive,room,_⟩ := State.dispatch_waits h
+  have most : 32 ≤ Limits.default.displayReply := by decide
+  have fits : (⟨packet.op,packet.serial,outcome⟩ : Transfer.Reply).Fits lim := by
+    have none_ : (⟨packet.op,packet.serial,outcome⟩ : Transfer.Reply).payload.size = 0 := by
+      rcases plain with rfl | rfl | rfl <;> rfl
+    simp only [Transfer.Reply.Fits,none_]
+    exact ⟨alive,fun _ => trivial,Nat.zero_le _,Nat.zero_le _,room,most⟩
+  obtain ⟨result,means⟩ : ∃ result, Completes r outcome result := by
+    rcases plain with rfl | rfl | rfl
+    · exact ⟨_,rfl⟩
+    · exact ⟨_,rfl⟩
+    · have valid : Utf8.validate .empty = true := by decide
+      simp only [Completes]
+      split
+      · exact ⟨_,valid,rfl⟩
+      · exact ⟨_,valid,rfl⟩
+      · exact ⟨_,rfl⟩
+  have got := (State.receive_iff h _ result (done := (waiting.cancel waiting.serial).1)).2
+    ⟨outcome,rfl,fits,means,rfl⟩
+  exact ⟨_,result,got,means,State.receive_free got⟩
 
 end LeanGtk.Mac.Pasteboard
