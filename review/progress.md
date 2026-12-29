@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and scripts/gate.sh. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 64 (started while the gate of wave 63 ran) — 2c.test and 2c.peer (done, merged) and 6c.test (wt, v64-frames-test), each by a new worker who wrote no proof; 6c.late and 2c.paste.native (wt, v64-late); 8c.format, 8c.Wire, 8c.Adapter with their caller and work rows (wt, v64-ibus); 3.exit (solo, waits for CI)
+Wave 64 (started while the gate of wave 63 ran) — 2c.test and 2c.peer (done, merged) and 6c.test (done, merged), each by a new worker who wrote no proof; 6c.late and 2c.paste.native (wt, v64-late); 8c.format, 8c.Wire, 8c.Adapter with their caller and work rows (wt, v64-ibus); 7b.app, 7b.Commands, 7b.Tasks, 7b.Effects and 7b.Ledger with their proofs (wt, v64-bounds); 3.exit (solo, waits for CI)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -321,7 +321,7 @@ toolkit publication and display acknowledgment disagree.
 | 6c | Define expected samples independently from lifecycle, input and publications. Preserve samples on fast path/coalescing or force normal route | 6a.init | App/Host,App/Publication | wt | done (2026-12-29) |
 | 6c.gate | Prove gate_from_presentations including resets | 6c, 6a.run | Security/PresentedInput | wt | done (2026-12-29) |
 | 6c.press | Derive secure_press_reachable uninterrupted suffix from actual configuration | 6c.gate, 6b | Security/PresentedInput | wt | done (2026-12-29) |
-| 6c.test | Exercise all §6 acceptance traces and log acknowledgment discrepancies. By someone who did not write the proofs. Also run the mutations that the comments of Tests/App/Frames name: the worker of 6c wrote them but did not run them | 6c.press | Tests/Event/SecureAction,Tests/App/Route,Tests/App/Frames,Tests/App/WindowRuntime | wt | doing (2026-12-29) |
+| 6c.test | Exercise all §6 acceptance traces and log acknowledgment discrepancies. By someone who did not write the proofs. Also run the mutations that the comments of Tests/App/Frames name: the worker of 6c wrote them but did not run them | 6c.press | Tests/Event/SecureAction,Tests/App/Route,Tests/App/Frames,Tests/App/WindowRuntime | wt | done (2026-12-29) |
 | 6a.exists | Prove that a run which publishes a view exists. Today the tests show it and first_view_presented assumes it. Needs a success lemma for `collect` in Tree/Transaction, because the kernel cannot evaluate the hash map there | 6a.run | Tree/Transaction,App/Publication,Security/PresentedInput | wt | done (2026-12-29) |
 | 6.native | Carry the results of 6a.run and 6c.gate to the native drivers: the pointer path of Wayland, the staged scale of macOS, Win32 and Wayland, and the reset of the gate after merged input on macOS (docs/publications.md). Also the grabs of 6b.grab, with the loss of a pointing device on Wayland | 6a.run, 6c.press | Backend/Wayland/,Backend/Mac/,Backend/Win/ | wt | done (2026-12-29) |
 | 6c.late | A press on a protected button must not count if it happened before the rest was over, also if the program was busy and read it later. Today both ends of the rest are times at which the loop read an event. Use the time stamps of the display besides the clock of the loop, fail closed, on X11, Wayland, macOS and Windows, or record per system why not | 6.native | Event/SecureAction,App/Route,App/Host,Security/PresentedInput,Security/PresentedNative,docs/publications.md | wt | doing (2026-12-29) |
@@ -345,7 +345,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7a | Prove enqueue cost bound and initial pending input bound against eventQueue | — | Backend/X11/Multi,Stability/WindowBounds | wt | done (2026-12-28) |
 | 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | done (2026-12-28) |
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
-| 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | todo |
+| 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | doing (2026-12-29) |
 | 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof | Stability/WindowBounds | wt | todo |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | todo |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | todo |
@@ -369,14 +369,14 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.PartialWrites.proof | Prove PartialWrites reachable bound, order and retry progress | 7b.PartialWrites, 7a.run | Stability/WindowBounds | wt | todo |
 | 7b.SharedMemory | Audit SharedMemory cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/,Core/Limits | wt | todo |
 | 7b.SharedMemory.proof | Prove SharedMemory reachable bound, order and retry progress | 7b.SharedMemory, 7a.run | Stability/WindowBounds | wt | todo |
-| 7b.Commands | Audit Commands cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Windows,Core/Limits | wt | todo |
-| 7b.Commands.proof | Prove Commands reachable bound, order and retry progress (window_backlog_bounded) | 7b.Commands, 7a.run | Stability/WindowBounds | wt | todo |
-| 7b.Tasks | Audit Tasks cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | todo |
-| 7b.Tasks.proof | Prove Tasks reachable bound, order and retry progress | 7b.Tasks, 7a.run | Stability/WindowBounds | wt | todo |
-| 7b.Effects | Include Loop.Service.collect failure suffix and receipts. Audit Effects cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | todo |
-| 7b.Effects.proof | Prove Effects reachable bound, order and retry progress | 7b.Effects, 7a.run | Stability/WindowBounds | wt | todo |
-| 7b.Ledger | Include repeated issuance at one instant. Audit Ledger cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Activation,Core/Limits | wt | todo |
-| 7b.Ledger.proof | Prove Ledger reachable bound, order and retry progress | 7b.Ledger, 7a.run | Stability/WindowBounds | wt | todo |
+| 7b.Commands | Audit Commands cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Windows,Core/Limits | wt | doing (2026-12-29) |
+| 7b.Commands.proof | Prove Commands reachable bound, order and retry progress (window_backlog_bounded) | 7b.Commands, 7a.run | Stability/WindowBounds | wt | doing (2026-12-29) |
+| 7b.Tasks | Audit Tasks cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | doing (2026-12-29) |
+| 7b.Tasks.proof | Prove Tasks reachable bound, order and retry progress | 7b.Tasks, 7a.run | Stability/WindowBounds | wt | doing (2026-12-29) |
+| 7b.Effects | Include Loop.Service.collect failure suffix and receipts. Audit Effects cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Commands,Core/Limits | wt | doing (2026-12-29) |
+| 7b.Effects.proof | Prove Effects reachable bound, order and retry progress | 7b.Effects, 7a.run | Stability/WindowBounds | wt | doing (2026-12-29) |
+| 7b.Ledger | Include repeated issuance at one instant. Audit Ledger cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | App/Activation,Core/Limits | wt | doing (2026-12-29) |
+| 7b.Ledger.proof | Prove Ledger reachable bound, order and retry progress | 7b.Ledger, 7a.run | Stability/WindowBounds | wt | doing (2026-12-29) |
 | 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | todo |
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | todo |
 | 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | todo |
@@ -667,6 +667,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A test script for a native loop has to send what the shim sends: an enter after a leave, or the validator drops the move. When two branches extend one test file, build the tests right after the merge.
 * No suite in `Tests/Registry.lean` may import `LeanGtk.Driver.Mac`, also not through a helper: its C code exists only on macOS, and the test program then does not link on Windows. Linux does not show this. CI of 1209a54 failed so. A check over all drivers goes into a test file that no program imports (Tests/App/NativeProfiles).
 * To show that nothing was requested, let the program do a permitted transfer through the same slot afterwards and check the order. Do not wait, and do not only count. In a scripted X server a release and a press with the same time are a held key.
+* A planted fault behind a second check looks uncaught: call the inner function directly, or remove both checks. A repair by the validator can hide a missing cancellation, so test `Route.close` without a native event before it.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -705,7 +706,10 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — wayland_claims_marked counts the typed requests of the clipboard. That no packet of another module of the Wayland client is a set_selection was only read, not proved.
 
 ## Blocked / questions for the human
-None at bootstrap.
+None of these blocks a row. The present behaviour stays until there is an answer.
+
+* 2026-12-29 (6c.test) — An approved press on a protected button has no time limit since #68: it counts whenever it ends over the button. If the button gets another message during the press but keeps its key, the release sends the new message. Should a press on a protected button be cancelled when its message changes, or after some time?
+* 2026-12-29 (6b.grab, 6c.test) — A layer that appears over a protected button during a press does not cancel the press. If the layer takes no input, the release still clicks. Should anything that covers a held protected button cancel the press?
 
 ## Log (append-only)
 * 2026-12-28 — wave 0 (phase 1, PR pending). Gate allowed 1% weekly, no 300-minute window reported, both thresholds 95%. Validated 167 task IDs and acyclic dependencies. Next 1a, 10a and 8a.format. Commit "wave 0: ledger".

@@ -496,6 +496,195 @@ private def existing (cfg : Board) (two : Scale) : List (String × Bool) :=
     -- Catches a theorem that forgets the settings that only the animation reads.
     ("an unreadable setting is not published",begins unreadable == (false,false))]
 
+/-! ## A protected button whose window changes (§4.6 H-4, H-8; review/PLAN.md §6, acceptance)
+
+Every refused story stands beside one that differs in one step and is let through. The times are one
+nanosecond before the threshold and at it. -/
+
+namespace Guarded
+
+/-- What the window shows. The protected button "a" is on the left in `plain`. -/
+private inductive Face where
+  | plain | relabelled | gone | renewed | disabled | hidden | moved | veil | cover | sheet | broken
+  deriving DecidableEq
+
+private def faces : List Face :=
+  [.plain,.relabelled,.gone,.renewed,.disabled,.hidden,.moved,.veil,.cover,.sheet,.broken]
+
+/-- A message from 100 on shows a face, 90 does nothing, and the others are kept as taps. -/
+private def ask (f : Face) : Nat := 100 + faces.idxOf f
+
+/-- The protected buttons say 1, or 5 with another label, and 6 if another button is in the place. The
+right half says 2, a cover 3 and a sheet 4. None of these three is protected. -/
+private def program : Program (Face × List Nat) Nat Empty Unit where
+  init := ((.plain,[]),[])
+  update n s := match faces[n-100]? with
+    | some f => if n < 100 then (if n == 90 then s else (s.1,s.2 ++ [n]),[]) else ((f,s.2),[])
+    | none => (s,[])
+  scene s :=
+    let half (key : String) (tap : Nat) : View Nat := Button "" tap |>.frame (some 40) (some 60) |>.id key
+    let empty : View Nat := View.Spacer |>.frame (some 40) (some 60) |>.id "nobody"
+    let a := match s.1 with
+      | .relabelled => half "a" 5
+      | .gone => empty
+      | .renewed => half "another" 6
+      | .disabled => (half "a" 1).disabled
+      | .hidden => (half "a" 1).hidden
+      -- The view that fails would say something else.
+      | .broken => (List.range 40).foldl (fun v _ => v.padding 0) (half "a" 5)
+      | _ => half "a" 1
+    let other := View.Spacer |>.frame (some 40) (some 60) |>.onTap 2 |>.id "b"
+    let row := HStack (do if s.1 == .moved then other; a else a; other) (spacing := 0)
+    -- Neither takes any input. The first one has a handler.
+    let above := View.Spacer |>.frame (some 80) (some 60) |>.id "above"
+    let content := ZStack do
+      row
+      if s.1 == .cover then above.onTap 3
+      if s.1 == .veil then above
+    Window "Guarded" (if s.1 == .sheet then Sheet ⟨80,60⟩ content "ask" ⟨20,20⟩ (View.Spacer |>.onTap 4) else content)
+
+variable {lim : Limits}
+
+private def cfg (board : Runtime.Config Nat lim) : Runtime.Config Nat lim :=
+  {board with host.routing.secure := fun id => id.kind == .button}
+
+/-- The state after these steps, with all their continuations. -/
+private def go (first : Runtime.State (Face × List Nat) Nat lim) (acts : List Act) :
+    Runtime.State (Face × List Nat) Nat lim := Id.run do
+  let mut s := first
+  for act in acts do
+    match act with
+    | .skip => s := Runtime.Latency.interrupt s
+    | .input i =>
+      let mut (next,out) := Runtime.step program s i
+      for _ in [:8] do
+        let some more := Runtime.continuation (ρ := Unit) next out | break
+        (next,out) := Runtime.step program next more
+      s := next
+  return s
+
+private def taps (board : Runtime.Config Nat lim) (acts : List Act) : List Nat :=
+  (go (Runtime.start program (cfg board)).1 acts).model.2
+
+/-- Over the button on the left, and over what is on the right. -/
+private def inside : Point := ⟨20,30⟩
+private def beside : Point := ⟨60,30⟩
+private def point (a : PointerAction) (p : Point := inside) : Act :=
+  .input (.native (.pointer {action := a,position := p}))
+private def turn (f : Face) : Act := .input (.retry [{message := ask f}])
+private def down (p : Point := inside) : Act := point (.down 1) p
+private def up (p : Point := inside) : Act := point (.up 1) p
+
+/-- Changes before the press. The pointer enters at 0 and does not move. -/
+private def before (board : Board) : List (String × Bool) :=
+  let half := rest/2
+  let enter := [at' 0,point .enter]
+  -- The window shows these faces, one after another, and then comes a click at this time.
+  let click (shows : List (Nat × Face)) (time : Nat) : List Nat :=
+    taps board (enter ++ shows.flatMap (fun (t,f) => [at' t,turn f]) ++ [at' time,down,up])
+  -- The rest of the last button starts at `since`.
+  let anew (name : String) (shows : List (Nat × Face)) (since tap : Nat) : String × Bool :=
+    (name,click shows (since+rest-1) == [] && click shows (since+rest) == [tap])
+  -- The rest that began at 0 goes on.
+  let kept (name : String) (shows : List (Nat × Face)) (tap : Nat) : String × Bool :=
+    (name,click shows (rest-1) == [] && click shows rest == [tap])
+  [ kept "the threshold with nothing in between" [] 1,
+    kept "the same view again" [(half,.plain)] 1,
+    anew "another button under a resting pointer" [(half,.renewed)] half 6,
+    anew "the old button comes back with the same key and a new lifetime" [(half,.renewed),(half+1,.plain)] (half+1) 1,
+    ("a button that is gone takes no press",click [(half,.gone)] (2*rest) == []),
+    anew "the same place after an empty view" [(half,.gone),(half+1,.plain)] (half+1) 1,
+    anew "disabled for a moment" [(half,.disabled),(half+1,.plain)] (half+1) 1,
+    ("a disabled button takes no press",click [(half,.disabled)] (2*rest) == []),
+    anew "hidden for a moment" [(half,.hidden),(half+1,.plain)] (half+1) 1,
+    -- A cover without a handler blocks the press as well.
+    ("a later layer that takes no input blocks the press",click [(half,.veil)] (2*rest) == []),
+    anew "and its removal starts the rest" [(half,.veil),(half+1,.plain)] (half+1) 1,
+    ("a layer that comes after the whole rest blocks too",click [(rest,.veil)] rest == []),
+    ("a cover gets the press itself",click [(rest,.cover)] rest == [3]),
+    anew "covered for a moment" [(half,.cover),(half+1,.plain)] (half+1) 1,
+    anew "behind a sheet for a moment" [(half,.sheet),(half+1,.plain)] (half+1) 1,
+    -- A failed redraw neither shows its button nor touches the rest of the old one.
+    kept "a view that cannot be made keeps button, message and rest" [(half,.broken)] 1,
+    anew "a good view after a failed one" [(half,.broken),(half+1,.renewed)] (half+1) 6,
+    anew "a failed view after a good one" [(half,.renewed),(half+1,.broken)] half 6,
+    -- What the code does: the lifetime counts, and not what the button says.
+    kept "another label and message keep the rest" [(half,.relabelled)] 5,
+    ("a button that moves away is not pressed",click [(half,.moved)] rest == [2]),
+    ("a button that moves under the pointer has no rest yet",
+      let come := fun time => taps board ([at' 0,point .enter beside,at' half,turn .moved,at' time,down beside,up beside])
+      come (half+rest-1) == [] && come (half+rest) == [1]) ]
+
+/-- Changes between an approved press and its release, and what a control makes of a long press. -/
+private def during (board : Board) (two : Scale) : List (String × Bool) :=
+  let enter := [at' 0,point .enter,at' rest]
+  let held (acts : List Act) : List Nat := taps board (enter ++ [down] ++ acts ++ [up])
+  let late := at' (20*rest)
+  [ ("an approved press is a click",held [] == [1]),
+    -- A control has no limits of time and movement.
+    ("also after a long time",held [late] == [1]),
+    ("also after a way around",held [point .move beside,point .move ⟨500,-40⟩,late,point .move] == [1]),
+    ("not beside the button",taps board (enter ++ [down,point .move beside,up beside]) == []),
+    -- The same three with a press that came too early. The long hold does not replace the rest.
+    ("a refused press is none after a long time",
+      taps board [at' 0,point .enter,at' (rest-1),down,late,up] == []),
+    ("nor after a way around",
+      taps board [at' 0,point .enter,at' (rest-1),down,point .move beside,late,point .move,up] == []),
+    ("but its hold is a rest for the next press",
+      taps board [at' 0,point .enter,at' (rest-1),down,at' rest,up,down,up] == [1]),
+    ("a press that began on another button is none",
+      taps board [at' 0,point .enter beside,down beside,point .move,late,up] == []),
+    ("the rest under a held pointer counts from the arrival",
+      let slide := fun time => taps board
+        [at' 0,point .enter beside,down beside,at' 7,point .move,at' (7+time),up,down,up]
+      slide (rest-1) == [] && slide rest == [1]),
+    ("the same view keeps the press",held [turn .plain] == [1]),
+    ("a failed redraw keeps the press and its message",held [turn .broken] == [1]),
+    ("a button that is gone is not released",held [turn .gone] == []),
+    ("nor another one in its place",held [turn .renewed] == []),
+    ("nor the same key with a new lifetime",held [turn .gone,turn .plain,late] == []),
+    ("nor a button that was disabled for a moment",held [turn .disabled,turn .plain,late] == []),
+    ("nor one that was hidden for a moment",held [turn .hidden,turn .plain,late] == []),
+    ("nor one that was behind a sheet",held [turn .sheet,turn .plain,late] == []),
+    ("a button that moved is not under the pointer",held [turn .moved] == []),
+    ("a cover with a handler takes the click",held [turn .cover] == []),
+    ("and gives it back",held [turn .cover,turn .plain] == [1]),
+    -- What the code does, and a reader may not expect: a layer that takes no input stops a press but not a
+    -- release (docs/publications.md §8).
+    ("a cover without a handler does not take the click",held [turn .veil] == [1]),
+    ("a release says what the button says now",held [turn .relabelled] == [5]),
+    ("a new scale ends the press",held [.input (.scale two)] == []),
+    ("a lost focus ends the press",held [.input (.native (.window (.focus false))),point .enter,late] == []),
+    ("a focus that comes does not",held [.input (.native (.window (.focus true))),late] == [1]),
+    ("after a lost press the next one needs its own rest",
+      let next := fun time => held [turn .gone,turn .plain,up,at' (rest+time),down]
+      next (rest-1) == [] && next rest == [1]) ]
+
+/-- The model has a new button, but other messages keep the old view for a while. A press then belongs to
+the button that is still shown. The rest on the new one begins with its publication and not with its
+message. This catches a router that looks at the model. `wait` is the only difference. -/
+private def delayed (board : Runtime.Config Nat lim) (wait : Bool) (after : Nat) :
+    Option (List Nat × List Nat) := do
+  let s := go (Runtime.start program (cfg board)).1 [at' 0,point .enter,at' (rest/2)]
+  let late := {s with host := (Host.offer s.host ((List.replicate (if wait then 6 else 0) 90).map ({message := ·}))).state}
+  -- One message in each step, so the later ones still wait.
+  let step (s : Runtime.State (Face × List Nat) Nat lim) (i : HostInput Nat Unit) := (Runtime.step program s i).1
+  let s := step {late with model := (.renewed,[]),dirty := true} (if wait then .clock (rest/2) else .pump)
+  let s := [at' rest,down,up].foldl (init := s) fun s act => match act with
+    | .input i => step s i
+    | .skip => s
+  let s := go s [.input .pump]
+  return (s.model.2,(go s [at' after,down,up]).model.2)
+
+private def delays (board : Runtime.Config Nat lim) : List (String × Bool) :=
+  [ ("a press during a delayed frame belongs to the shown button",
+      delayed board true (2*rest-1) == some ([1],[1])),
+    ("the rest on the new button counts from its publication",delayed board true (2*rest) == some ([1],[1,6])),
+    ("without the delay the press is refused",delayed board false (rest+rest/2-1) == some ([],[])),
+    ("and the rest counts from the earlier publication",delayed board false (rest+rest/2) == some ([],[6]))]
+
+end Guarded
+
 /-- Exercise native transfers, incremental redraw, empty damage, exposure and local edits. -/
 def suite : Suite where
   name := "app.frames"
@@ -516,6 +705,12 @@ def suite : Suite where
     for (name,ok) in grabbed board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
     for (name,ok) in releases board do bad := bad + (← expect name ok)
     for (name,ok) in existing board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
+    for (name,ok) in Guarded.before board do bad := bad + (← expect s!"before a protected press: {name}" ok)
+    let .ok slow := Face.parse {shallow with msgsPerFrame := 1} bytes | return ← expect "frame font" false
+    for (name,ok) in Guarded.delays {context := {fonts := .single slow,constraints := .tight ⟨80,60⟩}
+                                     target := board.target} do
+      bad := bad + (← expect s!"a delayed frame: {name}" ok)
+    for (name,ok) in Guarded.during board ⟨2,by decide⟩ do bad := bad + (← expect s!"during a protected press: {name}" ok)
     return bad
 
 end Tests.App.Frames
