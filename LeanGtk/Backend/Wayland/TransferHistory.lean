@@ -1462,4 +1462,132 @@ theorem Execution.held_unchanged (run : Execution p cfg mode startTime calls (.o
   obtain ⟨_,_,_,next⟩ := recorded.extend ok
   simp only [State.sinkGrant,same,next.ready.running.origin,recorded.ready.running.origin]
 
+
+/-! ## Fresh and retained clipboard pipes -/
+
+/-- Only a pasted result consumes the incoming head before service.
+This distinction also applies to two identical consecutive readers. -/
+def Call.priorReader (s : State σ μ ε ρ lim) : Call μ ρ → Option (Transfer.Reader μ lim)
+  | .pasted _ => none
+  | _ => s.reader
+
+/-- Exactly the reader left after handling a possible completion is the
+one whose pipe can be retained on this call. -/
+theorem Call.pipes (ok : op.invoke s = .ok (t,out)) :
+    Pipes (op.priorReader s) t.session.receives t.reader := by
+  cases op with
+  | step _ => exact step_pipes ok
+  | keymap _ => exact keymap_pipes ok
+  | served => exact served_pipes ok
+  | repeated _ => exact repeated_pipes ok
+  | pasted _ => exact (pasted_pipes ok).1
+
+/-- A retained or retired active head never asks the loop for a second
+pipe on a call that did not consume that head. -/
+theorem Call.retained (ok : op.invoke s = .ok (t,out))
+    (prior : op.priorReader s = some reader) :
+    t.session.receives = [] ∧ (t.reader = some reader ∨ t.reader = none) := by
+  rcases Call.pipes ok with same | ⟨none_,_⟩
+  · rwa [prior] at same
+  · rw [prior] at none_; contradiction
+
+/-- Installing a head when no pipe was retained always emits one offset.
+In particular a missing read operation cannot be treated as acquisition. -/
+theorem Call.opened (ok : op.invoke s = .ok (t,out))
+    (empty : op.priorReader s = none) (active : t.reader = some reader) :
+    ∃ offset, t.session.receives = [offset] := by
+  rcases Call.pipes ok with ⟨_,same⟩ | ⟨_,_,_,_,_,_,_,one⟩
+  · simp [empty,active] at same
+  · exact ⟨_,one⟩
+
+/-- Each observed receive starts its one active reader. The old head
+was absent or consumed by this exact pasted call. -/
+theorem Call.fresh (ok : op.invoke s = .ok (t,out)) {offset : Nat}
+    (has : offset ∈ t.session.receives) :
+    op.priorReader s = none ∧ t.session.receives = [offset] ∧
+    ∃ reader, t.reader = some reader ∧
+      ∃ v w : Session lim, v.receives = [] ∧ v.read = .ok (.done w) ∧ offset = v.display.size := by
+  rcases Call.pipes ok with ⟨empty,_⟩ | ⟨prior,reader,v,w,active,empty,got,one⟩
+  · simp [empty] at has
+  · rw [one] at has
+    obtain rfl := List.mem_singleton.mp has
+    exact ⟨prior,one,reader,active,v,w,empty,got,rfl⟩
+
+private theorem take_head {c : Service μ lim} (active : c.reader = some reader)
+    (ledger : Activation.State) (r : Commands.Receipt μ ε) :
+    (c.take ledger r).reader = some reader := by
+  have h := c.readers_step ledger r
+  dsimp only at h
+  split at h
+  · unfold Asked at h
+    split at h
+    · simp only [Started,active] at h
+      rw [h]
+    · rw [h]; exact active
+  · exact h.1.trans active
+
+private theorem service_head (live : Available s rt) (active : s.reader = some reader)
+    (u : Session lim) (records : List (Commands.Receipt μ ε)) :
+    (service s rt u records).reader = some reader := by
+  rw [← List.reverse_reverse records]
+  generalize records.reverse = xs
+  induction xs with
+  | nil =>
+    have h := service_readers live u
+    simp only [Started,active] at h
+    simp only [List.reverse_nil,h]
+  | cons r rs ih =>
+    rw [List.reverse_cons,service_snoc live]
+    exact take_head ih _ r
+
+/-- Except on completion, a reader stays in place through every service
+prefix. Its disappearance requires the disabled or retired branch. -/
+theorem Call.preserved (ok : op.invoke s = .ok (t,out))
+    (prior : op.priorReader s = some reader) :
+    t.session.receives = [] ∧
+    (t.reader = some reader ∨ (t.reader = none ∧ ∃ staged rt host u,
+      staged.reader = some reader ∧ Served staged rt host u t out ∧ ¬Available staged rt)) := by
+  obtain ⟨empty,same⟩ := Call.retained ok prior
+  refine ⟨empty,?_⟩
+  rcases same with held | dropped
+  · exact .inl held
+  refine .inr ⟨dropped,?_⟩
+  have path : Flow (some reader) s.waiting t out := by
+    rw [← prior]
+    cases op with
+    | step _ => exact (step_transfer ok).slots
+    | keymap _ => exact (keymap_transfer ok).slots
+    | served => exact (served_transfer ok).slots
+    | repeated _ => exact (repeated_transfer ok).slots
+    | pasted _ => contradiction
+  rcases path with ⟨held,_⟩ | ⟨staged,rt,host,u,active,_,served⟩
+  · rw [dropped] at held; contradiction
+  · refine ⟨staged,rt,host,u,active,served,?_⟩
+    intro live
+    have impossible := served.result.2.2.1.trans (service_head live active u host.records)
+    rw [dropped] at impossible
+    contradiction
+
+/-- Every incoming pipe in an initialized result belongs to the new head
+at FIFO position zero. Its insertion history determines the exact issuing
+receipt, even when an earlier callback or field ticket was identical. -/
+theorem Execution.receive_head (run : Execution p cfg mode startTime calls (.ok pair))
+    {offset : Nat} (has : offset ∈ pair.1.session.receives) :
+    ∃ earlier prev op reader, calls = earlier ++ [op] ∧
+      Execution p cfg mode startTime earlier (.ok prev) ∧ op.invoke prev.1 = .ok pair ∧
+      op.priorReader prev.1 = none ∧ pair.1.session.receives = [offset] ∧
+      pair.1.reader = some reader ∧ Tracked p cfg mode startTime reader calls pair [] := by
+  generalize eq : (Except.ok pair : Result _) = result at run
+  cases run with
+  | start ok =>
+    cases eq
+    simp [start_receives ok] at has
+  | next prior ok =>
+    cases eq
+    obtain ⟨empty,one,reader,active,_⟩ := Call.fresh ok has
+    refine ⟨_,_,_,reader,rfl,prior,ok,empty,one,active,?_⟩
+    apply (Execution.next prior ok).reader_position (tail := pair.1.waiting.readers)
+    simp [pendingReaders,active]
+
+
 end LeanGtk.Wayland.Backend.History
