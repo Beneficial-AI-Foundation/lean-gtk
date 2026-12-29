@@ -409,7 +409,7 @@ def embed_restricted_refused : Prop :=
 
 section Targets
 
-open X11.Multi (Opened Submission)
+open X11.Multi (Opened)
 
 /-- PRIMARY SPEC
 C-1, C-5, B-7, X-6. What stands behind a read of the clipboard on X11, at the step that hands it to
@@ -427,8 +427,7 @@ the wire. The step is at any point of any turn after a real start, also of a tur
   class-only launch its class is in the profile, and that is all that permits it. In an ordinary launch
   nothing restricts it.
 
-`Submission` is each call that the wire accepted (`selection_observation`). The other adapters refuse
-the restricted mode. For their ordinary runs this is not proved: `wayland_paste_history` leads a read
+The other adapters refuse the restricted mode. For their ordinary runs this is not proved: `wayland_paste_history` leads a read
 back to a request of the application, but not to the key, and `mac_transfer_history` and
 `win_transfer_history` are about privileged commands and not about reads. -/
 def read_has_grant : Prop :=
@@ -453,11 +452,62 @@ def read_has_grant : Prop :=
     let initial := ((first.share (if profile.isSome then false else requested && available)).pace
       paced).latch latched
     X11.Multi.Installation.Execution initial seen edges s → Before s i b →
-    iteration b = .ok r → Submission (b,r) →
+    iteration b = .ok r → b.1.awaiting = false → r.value.1.awaiting = true →
     b.1.runtime.bind (·.clipboard) = some (owner,receipt) →
     ((∃ ticket, receipt.request = .fieldPaste ticket) ∨ ∃ f, receipt.request = .clipboardRead f) →
     ∃ before done entries, X11.Multi.Iteration.Path profile p mode initial seen edges s before done ∧
       done <+: entries ∧ X11.Multi.SlotTransfer.Read profile p mode b.1 r.value.1 entries owner receipt)
+
+open X11.Multi (Admitted) in
+open X11.Multi.Installation (Execution) in
+open X11.Multi.Iteration (initialBatch) in
+open X11.Multi.ScopedCount (handed delivered) in
+/-- PRIMARY SPEC
+C-1, C-5. Every transfer of a scoped launch happens at most once. `edges` is each step of the backend
+since the real start, in order, up to any point of any turn, also of a turn that fails later. `handed`
+is the ID that a step gave to the wire, and `delivered` is the ID whose text a step gave to the
+application.
+
+* **Count.** No ID is handed over twice. The deliveries are some of the handovers, in the same order.
+  So each ID has at most one of both, and a delivery only after its handover. The clipboard slot can be
+  used again any number of times in between.
+* **Continuation.** While a transfer goes on, each step keeps its tag and its ID. Such a step is no
+  handover, whatever the wire does for the transfer.
+* **Late and repeated replies.** Take any transfer that was ever handed over, and any session state
+  that does not have it in the slot, also one with a newer transfer there. A reply under the old ID
+  delivers nothing and confirms nothing. If the slot has no transfer with this ID, nothing changes. -/
+def read_at_most_once : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ lim) name data now
+      first out (shared paced latched : Bool) seen before more (s a : State σ μ ε ρ lim) i n
+      (b : Batch σ μ ε ρ lim),
+    startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (first,out) →
+    Execution (((first.share shared).pace paced).latch latched) seen before s → Admitted s i a →
+    X11.Multi.Iterations n (initialBatch a) more b →
+    let edges := before ++ more
+    (edges.filterMap handed).Nodup ∧
+    (edges.filterMap (delivered k)).Sublist (edges.filterMap handed) ∧
+    (∀ r, iteration b = .ok r → b.1.awaiting = true → r.value.1.awaiting = true →
+      handed (b,r) = none ∧ r.value.1.transfer? = b.1.transfer? ∧
+        r.value.1.selectionTag = b.1.selectionTag) ∧
+    ∃ log, Tied k b.1 log ∧ (∀ id ∈ edges.filterMap handed, ∃ x ∈ log, Scoped.identity x.2 = id) ∧
+      ∀ x ∈ log, ∀ (held next : Scoped.Session k.profile σ μ ε ρ lim) at_ terminal reply,
+        b.1.runtime.bind (Scoped.unpack? k.profile) = some held → held.current ≠ some x.2 →
+        held.complete at_ (Scoped.identity x.2) terminal = (next,reply) →
+        reply ≠ .delivered ∧ reply ≠ .written ∧
+          (held.current.map Scoped.identity ≠ some (Scoped.identity x.2) → next = held)
+
+/-- SECONDARY SPEC
+C-5. A granted read is delivered. At any point of a scoped connection, if the wire has the text for the
+read in progress and its grant is still authorized, then the step that takes the result delivers it, for
+a text field and for the callback of the host. `scoped_transport_ready` is the same for the handover. -/
+def granted_read_delivered : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (b : Batch σ μ ε ρ lim) r wire answer w text
+      (held : Scoped.Session k.profile σ μ ε ρ lim) c serial,
+    Live k b → b.1.granting → b.1.awaiting = true → iteration b = .ok r →
+    b.1.session = some wire → wire.takeSelection = some (answer,w) → answer.result = .ok (.text text) →
+    b.1.runtime.bind (Scoped.unpack? k.profile) = some held → held.Authorized (b.1.now-b.1.epoch) c →
+    Scoped.identity c = .read serial →
+    X11.Multi.ScopedCount.delivered k (b,r) = some (.read serial)
 
 end Targets
 

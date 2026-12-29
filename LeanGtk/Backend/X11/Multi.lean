@@ -1337,6 +1337,9 @@ def State.handlingSlot (s : State σ μ ε ρ lim) : Prop := s.work = .clipboard
 /-- The branch for a scoped transfer. A class-only or unrestricted slot never takes it. -/
 def State.granting (s : State σ μ ε ρ lim) : Prop := s.work = .grant
 
+instance (s : State σ μ ε ρ lim) : Decidable s.granting :=
+  inferInstanceAs (Decidable (s.work = .grant))
+
 /-- This branch runs exactly the scoped transition. -/
 theorem iteration_grant {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     (kind : b.1.granting) (ok : iteration b = .ok r) :
@@ -7973,6 +7976,12 @@ private theorem same_entry {α β : Type} {f : α → β} {l : List α} (once : 
     · exact absurd (List.mem_map.mpr ⟨x,later,by rw [eq,head]⟩) once.1
     · exact ih once.2 later tail
 
+/-- No typed ID is handed to the wire twice. -/
+theorem Tied.once (h : Tied k s log) : (log.map fun x => identity x.2).Nodup := by
+  cases now : s.runtime with
+  | none => rw [(h.before now).1]; exact List.nodup_nil
+  | some m => exact (h.tracks m now).once
+
 /-- A wire tag names one grant, and a grant crosses under one wire tag. So a result, which carries
 the tag, can only be for that grant, however often the slot was used. -/
 theorem Tied.exact (h : Tied k s log) {x y : Nat × Candidate} (hx : x ∈ log) (hy : y ∈ log) :
@@ -8438,30 +8447,13 @@ theorem admitted {i} (ok : Admitted s i t) : t.awaiting = true → s.awaiting = 
       | (have k := still (ScopedSlot.enqueue ok); exact fun wait => k wait)
       | (have k := still (ScopedSlot.refresh ok); exact fun wait => k wait)
 
-/-- Only the two clipboard branches of the scheduler can start a transfer. They hand the command in
-the slot to the wire, through the one function that checks the profile. -/
-theorem iterated (ok : iteration b = .ok r) (idle : b.1.awaiting = false)
-    (began : r.value.1.awaiting = true) :
-    ∃ wire rt m o c w, b.1.session = some wire ∧ b.1.runtime = some rt ∧
-      rt.clipboard = some (o,c) ∧ m.clipboard = rt.clipboard ∧ b.1.submit wire m o c = .ok w ∧
-      r.value.1.session = some w ∧ r.value.1.runtime = some m := by
+/-- Only the two clipboard branches of the scheduler can start a transfer. -/
+theorem branch (ok : iteration b = .ok r) (idle : b.1.awaiting = false) (began : r.value.1.awaiting = true) :
+    b.1.handlingSlot ∨ b.1.granting := by
   by_cases slot : b.1.handlingSlot
-  · obtain ⟨_,call⟩ := iteration_slot slot ok
-    obtain ⟨wire,rt,o,c,w,session,runtime,full,_,sub,after⟩ := clipboard_submitted call began
-    exact ⟨wire,rt,rt,o,c,w,session,runtime,full,rfl,sub,after,
-      (clipboard_waits began call).1.trans runtime⟩
+  · exact .inl slot
   by_cases grant : b.1.granting
-  · obtain ⟨_,call,_⟩ := iteration_grant grant ok
-    obtain ⟨wire,rt,o,c,session,runtime,full,⟨w,m,_,same,sub,_,eq⟩ | ⟨_,_,fresh,_,eq⟩ |
-      ⟨_,_,_,_,_,done⟩⟩ := (State.grant_ok call).outline
-    · exact ⟨wire,rt,m,o,c,w,session,runtime,full,same,sub,by rw [eq],by rw [eq]⟩
-    · rw [eq] at began
-      exact absurd (fresh.symm.trans began) (by decide)
-    · simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
-      split at done <;> try contradiction
-      rename_i c
-      cases done
-      exact nomatch commit c began
+  · exact .inr grant
   suffices all : Later b.1 r.value.1 from absurd (idle.symm.trans (all began)) (by decide)
   unfold State.granting at grant
   unfold State.handlingSlot at slot
@@ -8480,6 +8472,30 @@ theorem iterated (ok : iteration b = .ok r) (idle : b.1.awaiting = false)
       | exact run (by assumption)
       | exact read (by assumption)
       | (rename_i done; have k := commit done; exact fun wait => k wait)
+
+/-- The branch that starts a transfer hands the command in
+the slot to the wire, through the one function that checks the profile. -/
+theorem iterated (ok : iteration b = .ok r) (idle : b.1.awaiting = false)
+    (began : r.value.1.awaiting = true) :
+    ∃ wire rt m o c w, b.1.session = some wire ∧ b.1.runtime = some rt ∧
+      rt.clipboard = some (o,c) ∧ m.clipboard = rt.clipboard ∧ b.1.submit wire m o c = .ok w ∧
+      r.value.1.session = some w ∧ r.value.1.runtime = some m := by
+  rcases branch ok idle began with slot | grant
+  · obtain ⟨_,call⟩ := iteration_slot slot ok
+    obtain ⟨wire,rt,o,c,w,session,runtime,full,_,sub,after⟩ := clipboard_submitted call began
+    exact ⟨wire,rt,rt,o,c,w,session,runtime,full,rfl,sub,after,
+      (clipboard_waits began call).1.trans runtime⟩
+  · obtain ⟨_,call,_⟩ := iteration_grant grant ok
+    obtain ⟨wire,rt,o,c,session,runtime,full,⟨w,m,_,same,sub,_,eq⟩ | ⟨_,_,fresh,_,eq⟩ |
+      ⟨_,_,_,_,_,done⟩⟩ := (State.grant_ok call).outline
+    · exact ⟨wire,rt,m,o,c,w,session,runtime,full,same,sub,by rw [eq],by rw [eq]⟩
+    · rw [eq] at began
+      exact absurd (fresh.symm.trans began) (by decide)
+    · simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
+      split at done <;> try contradiction
+      rename_i c
+      cases done
+      exact nomatch commit c began
 
 end SlotStart
 
@@ -8908,13 +8924,21 @@ theorem Tied.known (h : Tied k s log) (waiting : s.awaiting = true)
   · exact .inr (.inl h)
   · exact .inr (.inr h.1)
 
-private theorem completed (h : Tied k b.1 log) (ok : completeBatch b = .ok (t,out)) : Tied k t log := by
+/-- The end of a turn keeps the log. -/
+theorem completed (h : Tied k b.1 log) (ok : completeBatch b = .ok (t,out)) : Tied k t log := by
   simp only [completeBatch,pure,Except.pure] at ok
   split at ok <;> cases ok
   · refine (Still.tied (q := True) (relink _) ?_).tied
     exact ⟨⟨h.bindings,fun _ => trivial⟩,h.before,h.tracks⟩
   · refine (Still.tied (q := True) (relink _) ?_).tied
     exact ⟨⟨h.bindings,fun _ => trivial⟩,h.before,h.tracks⟩
+
+/-- Nor does it start or end a transfer. -/
+theorem completed_awaiting (ok : completeBatch b = .ok (t,out)) : t.awaiting = b.1.awaiting := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  split at ok <;> cases ok
+  · exact (relink _).waiting
+  · exact (relink _).waiting
 
 /-- Every branch of the scheduler keeps the log exact. Only the scoped branch can add to it, and
 there the slot, the grant and the wire move together. No other branch starts a transfer. -/

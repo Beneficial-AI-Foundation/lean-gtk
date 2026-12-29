@@ -1505,6 +1505,24 @@ theorem State.complete_field (held : s.holds c) (sent : s.position c.serial = so
   simp only [State.complete,State.answer,slot,same,cursor,live,and_self,↓reduceIte,ne_eq,
     not_true_eq_false,addr,Delivery.answer,whole]
 
+/-- A submitted and still authorized read of the program gives its text to the callback. -/
+theorem State.complete_application {id : Nat} (held : s.holds c)
+    (sent : s.position c.serial = some (index+1))
+    (live : s.check ctx route c = true) (op : c.operation = .application id) :
+    ∃ msg, (s.complete ctx route c.serial (.received payload.bytes)).2 = .message msg := by
+  obtain ⟨g,slot,rfl⟩ := held
+  have cursor : 0 < s.cursor := by
+    have := (position_of slot).symm.trans sent
+    simp at this
+    omega
+  cases d : g.delivery <;> simp [Grant.candidate,d,Delivery.operation] at op
+  have whole : Clipboard.decode lim payload.bytes = .ok payload := by
+    simp [Clipboard.decode,payload.bounded,payload.valid]
+  have same : g.candidate.serial = g.serial := rfl
+  simp only [State.complete,State.answer,slot,same,cursor,live,and_self,↓reduceIte,ne_eq,
+    not_true_eq_false,d,Delivery.answer,whole]
+  exact ⟨_,rfl⟩
+
 /-- A submitted and still authorized write accepts its acknowledgement. -/
 theorem State.complete_write {token : UserActivation} {bytes : ByteArray} (held : s.holds c)
     (sent : s.position c.serial = some (index+1))

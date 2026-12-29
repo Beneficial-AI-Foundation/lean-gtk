@@ -6389,6 +6389,27 @@ theorem Session.complete_ready {index : Nat} (bound : (s.bank c).holds c)
     cases answer
     rfl
 
+/-- So does a read of the program: with any valid text within the limit it is delivered. -/
+theorem Session.read_ready {index serial : Nat} (bound : (s.bank c).holds c)
+    (sent : s.position c = some (index+1)) (live : s.Authorized now c) (read : identity c = .read serial)
+    (payload : Clipboard.Payload lim) :
+    (s.complete now (identity c) (.received payload.bytes)).2 = .delivered := by
+  cases op : c.operation with
+  | field q => exact (complete_ready bound sent live).1 q payload op
+  | write => simp [identity,op] at read
+  | application id =>
+    obtain ⟨idle,held,⟨r,slot,fits⟩,w,found,going,opened,active,check,_⟩ := live
+    have matched : s.matched c = some w := by
+      simp [Session.matched,slot,fits,Session.window,found,going,opened,active,guard]
+    obtain ⟨msg,answer⟩ := Clipboard.Permissions.State.complete_application (payload := payload)
+      bound sent check op
+    unfold Session.complete
+    simp only [idle,Bool.false_eq_true,↓reduceIte,held,ne_eq,not_true_eq_false,matched]
+    generalize Clipboard.Permissions.State.complete .. = pair at answer
+    obtain ⟨bank,_⟩ := pair
+    cases answer
+    rfl
+
 /-- The proposal in the slot is the held grant of its own bank. -/
 theorem Session.Authorized.holds (live : s.Authorized now c) : (s.bank c).holds c := by
   obtain ⟨_,held,⟨r,slot,fits⟩,w,found,going,opened,active,_⟩ := live

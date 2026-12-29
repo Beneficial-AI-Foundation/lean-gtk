@@ -376,11 +376,59 @@ theorem read_has_grant : Spec.read_has_grant := by
     obtain ⟨_,_,_,_,_,_,_,_,_,asked,_⟩ := id read
     exact ⟨log,entries,c,deadline,turn,tied,events,read,fun _ other => other.unique asked⟩
   · intro σ μ ε ρ lim p mode cfg name data now profile ime first out requested available paced latched
-      seen edges s i b r owner receipt opened initial execution pre call sent observed ask
+      seen edges s i b r owner receipt opened initial execution pre call fresh began observed ask
     obtain ⟨before,done,path⟩ := X11.Multi.Iteration.multi_execution_history
       (opened.host requested available paced latched) execution
     obtain ⟨_,_,_,_,_,acc,_⟩ := path.admitted pre
     exact ⟨before,done,_,path,List.prefix_append ..,
-      X11.Multi.SlotTransfer.read acc.callbacks acc.history call sent observed ask⟩
+      X11.Multi.SlotTransfer.read acc.callbacks acc.history call fresh began observed ask⟩
+
+theorem read_at_most_once : Spec.read_at_most_once := by
+  intro σ μ ε ρ lim k cfg name data now first out shared paced latched seen before more s a i n b ok run got
+    steps edges
+  obtain ⟨start,_,_,idle,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  obtain ⟨once,sub,log,tied,known⟩ := X11.Multi.ScopedCount.counts start idle run got steps
+  refine ⟨once,sub,fun r call wait still => ⟨by simp [X11.Multi.ScopedCount.handed,wait],
+    X11.Multi.ScopedCount.goes_on tied call wait still⟩,log,tied,known,?_⟩
+  intro x mem held next at_ terminal reply opened other done
+  obtain ⟨rt,runtime,opened⟩ := Option.bind_eq_some_iff.mp opened
+  obtain ⟨rc,held',found,reached⟩ := (tied.tracks rt runtime).run
+  cases Option.some.inj (opened.symm.trans found)
+  obtain ⟨_,busy,stale,_,delivered,written⟩ := scoped_reply _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ reached done
+  -- The answered grant is an entry of the log with the ID of `x`, so it is that of `x`.
+  have same {c : Clipboard.Permissions.Candidate} (held_ : held.current = some c) (logged : c ∈ log.map (·.2))
+      (eq : Scoped.identity x.2 = Scoped.identity c) : False := by
+    obtain ⟨y,entry,eq'⟩ := List.mem_map.mp logged
+    rw [← eq'] at eq
+    exact other (by rw [held_,(tied.exact mem entry).2 eq,eq'])
+  refine ⟨fun yes => ?_,fun yes => ?_,fun absent => ?_⟩
+  · obtain ⟨c,_,id,now_,listed,_⟩ := delivered yes
+    obtain ⟨logged,kind⟩ := List.mem_filter.mp listed
+    refine same now_ logged (id.trans ?_)
+    unfold X11.Multi.ScopedSlot.reading Scoped.identity at kind
+    unfold Scoped.identity
+    split <;> simp_all
+  · obtain ⟨c,_,_,id,now_,listed,_⟩ := written yes
+    obtain ⟨logged,kind⟩ := List.mem_filter.mp listed
+    refine same now_ logged (id.trans ?_)
+    unfold X11.Multi.ScopedSlot.reading Scoped.identity at kind
+    unfold Scoped.identity
+    split <;> simp_all
+  · cases going : held.machine.busy with
+    | true => exact (busy going).2
+    | false => exact (stale going absent).2
+
+theorem granted_read_delivered : Spec.granted_read_delivered := by
+  intro σ μ ε ρ lim k b r wire answer w text held c serial live kind waiting _ session took result opened
+    allowed read
+  obtain ⟨⟨log,tied⟩,_⟩ := live.tied
+  obtain ⟨rt,runtime,found⟩ := Option.bind_eq_some_iff.mp opened
+  obtain ⟨d,same,_,held',opened',⟨current,_⟩,sent⟩ := tied.current waiting runtime
+  cases Option.some.inj (found.symm.trans opened')
+  cases Option.some.inj (allowed.2.1.symm.trans current)
+  have done := Scoped.Session.read_ready (index := 0) allowed.holds sent allowed read text
+  rw [read] at done same
+  simp only [X11.Multi.ScopedCount.delivered,same,opened,session,Option.bind_some,took,result,kind,waiting,
+    X11.Multi.terminal,done,and_self,↓reduceIte]
 
 end LeanGtk.Proofs
