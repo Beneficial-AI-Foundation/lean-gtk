@@ -430,7 +430,7 @@ theorem task_registry_bounded : Spec.task_registry_bounded := by
         have some_ := List.length_pos_of_mem mem
         rw [hn]
         simp only [held,hh,hq,List.filterMap_append,List.length_append] at ih ⊢
-        simp [Reply.task?,List.filterMap_cons] at ih one ⊢
+        simp [Reply.task?] at ih one ⊢
         omega
   | pop =>
     cases hq : r.jobs.queued with

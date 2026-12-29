@@ -1,5 +1,6 @@
 import LeanGtk.Backend.X11.Multi
 import LeanGtk.Backend.LateQueue
+import LeanGtk.Backend.X11.SourceHistory
 
 /-! # Capacity of X11 window input (Plan.md §4.1 S-7, review/PLAN.md §7a) -/
 
@@ -126,5 +127,27 @@ def late_queue_bounded : Prop :=
       then ∃ next, q.put id reply = .ok next ∧ next.contents = q.contents ++ [(id,reply)]
       else q.put id reply = .error (.limitExceeded .eventQueue (q.contents.length + 1) lim.eventQueue)) ∧
     q.take.1 = q.contents.head? ∧ q.take.2.contents = q.contents.tail
+
+/-- PRIMARY SPEC
+S-7, C-2. The commands that wait for the bus service of the X11 loop, in every loop state of a run that
+begins with an empty queue. While the service is within its budget they are at most `eventQueue`
+commands with `displayReply` bytes. A batch that goes over it is still kept whole, because the answers to
+its commands are made from the queue when the service ends. Then the queue is longer by at most the commands of that one batch, which
+`turn_admission` limits, and no later batch adds to it. The next turn of the service is an error, and
+with it the queue is gone. -/
+def service_queue_bounded : Prop :=
+  ∀ (β σ μ ε ρ : Type) (stop : Option Duration) (initial current : Driver.XHost.Batch β σ μ ε ρ),
+    (∀ b, initial.loop.service = some b → b.queue = #[] ∧ b.excess = none ∧ b.cost = 0) →
+    Driver.XHost.Batch.Reached stop initial current →
+    (∀ host b, Driver.XHost.Source.Held stop current host → host.service = some b →
+      (b.excess = none → b.queue.size ≤ Limits.default.eventQueue ∧
+        b.cost ≤ Limits.default.displayReply) ∧
+      ∀ e x out ready time, b.excess = some e →
+        host.work x out ready time = .error e ∧ (host.failed e).service = none) ∧
+    ∀ n time sent old,
+      current.loop.sent current.out n stop time current.display.critical = .ok sent →
+      current.loop.service = some old →
+      ∃ next, sent.service = some next ∧ next.queue.size ≤ old.queue.size + if old.excess.isSome then 0
+        else (current.out.outputs.toList.flatMap (·.records.toList)).length
 
 end LeanGtk.Spec

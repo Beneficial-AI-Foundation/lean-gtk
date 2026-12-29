@@ -55,6 +55,17 @@ theorem activation_ledger_bounded : Spec.activation_ledger_bounded := by
 theorem window_backlog_progress : Spec.window_backlog_progress :=
   fun _ _ _ _ _ profile m out => Windows.History.flush_progress profile m out
 
+theorem service_queue_bounded : Spec.service_queue_bounded := by
+  intro β σ μ ε ρ stop initial current empty path
+  have start : initial.loop.Charged := by
+    intro b link _
+    obtain ⟨queue,_,cost⟩ := empty b link
+    rw [queue,cost]
+    exact ⟨Nat.zero_le _,Nat.zero_le _⟩
+  exact ⟨fun host b held link => ⟨held.charged path start b link,
+      fun e x out ready time over => Driver.Loop.State.excess_retired link over⟩,
+    fun n time sent old write link => Driver.XHost.Source.sent_grows path start write link⟩
+
 section LateAnswers
 open Backend
 

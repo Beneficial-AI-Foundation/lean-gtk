@@ -73,7 +73,8 @@ theorem complete_iff :
 theorem complete_queue (ok : b.write n stop time = .ok (.complete sent reports finish)) :
     b.loop.off + n = b.out.display.size ∧
     sent.service.map (·.queue.toList) = b.loop.service.map fun service =>
-      service.queue.toList ++ if b.display.critical then [] else service.hooks.selected reports := by
+      service.queue.toList ++ if b.display.critical ∨ service.excess.isSome then []
+        else service.hooks.selected reports := by
   obtain ⟨check,size,rfl,_⟩ := complete_iff.mp ok
   have eq := (Loop.State.sent_service check).1.symm.trans size
   exact ⟨eq,by simpa only [eq,Nat.lt_irrefl,false_or] using Loop.State.sent_queue check⟩
@@ -84,7 +85,8 @@ theorem zero (initial : b.loop.off = 0) (empty : b.out.display.size = 0)
     (ordinary : b.display.critical = false) (stop : Option Duration) (time : Instant) :
     ∃ sent finish, b.write 0 stop time = .ok (.complete sent b.out.outputs.toList finish) ∧
       sent.service.map (·.queue.toList) = b.loop.service.map fun service =>
-        service.queue.toList ++ service.hooks.selected b.out.outputs.toList := by
+        service.queue.toList ++ if service.excess.isSome then []
+          else service.hooks.selected b.out.outputs.toList := by
   have check : ∃ sent, b.loop.sent b.out 0 stop time b.display.critical = .ok sent := by
     simp [Loop.State.sent,ordinary,initial,empty,pure,Except.pure]
     split <;> exact ⟨_,rfl⟩

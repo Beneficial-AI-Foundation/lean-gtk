@@ -50,11 +50,17 @@ private theorem Service.fold_queue (b : Service β σ μ ε) (items : List (Owne
     rfl
 
 /-- Completion preserves the pump and appends exactly the selected sequence
-even if a charge failed. The queue alone does not authorize transmission. -/
+even if a charge failed in it. If one failed in an earlier batch, nothing is
+appended, and `State.orphans` has the answers. The queue alone does not authorize transmission. -/
 theorem Service.gather_queue (b : Service β σ μ ε) (out : X11.Multi.Output μ ε) :
     (b.gather out).hooks = b.hooks ∧ (b.gather out).pump = b.pump ∧
-    (b.gather out).queue.toList = b.queue.toList ++ b.hooks.selected out.outputs.toList :=
-  b.fold_queue _
+    (b.gather out).queue.toList = b.queue.toList ++
+      if b.excess.isSome then [] else b.hooks.selected out.outputs.toList := by
+  unfold gather
+  dsimp only
+  split
+  · exact ⟨rfl,rfl,(List.append_nil _).symm⟩
+  · exact b.fold_queue _
 
 /-- If a charge has already failed, every suffix keeps the first error
 and leaves the cost frozen at the last successfully charged prefix. -/
@@ -76,17 +82,101 @@ theorem State.sent_queue {s next : State β σ μ ε ρ} {out : X11.Multi.Output
     {stopAfter : Option Duration} {t : Instant} {critical : Bool}
     (ok : s.sent out n stopAfter t critical = .ok next) :
     next.service.map (·.queue.toList) = s.service.map fun b =>
-      b.queue.toList ++ if s.off+n < out.display.size ∨ critical then []
+      b.queue.toList ++ if s.off+n < out.display.size ∨ critical ∨ b.excess.isSome then []
         else b.hooks.selected out.outputs.toList := by
   have result := (sent_service ok).2.2
   split at result
   · rename_i short
-    simp [result.1,short]
+    rw [result.1]
+    cases s.service with
+    | none => rfl
+    | some b =>
+      have skip : s.off+n < out.display.size ∨ critical ∨ b.excess.isSome :=
+        short.elim .inl fun h => .inr (.inl h)
+      simp [skip]
   · rename_i done
     rw [result.1]
     cases s.service with
     | none => rfl
-    | some b => simp [done,(b.gather_queue out).2.2]
+    | some b =>
+      rw [not_or] at done
+      simp [done,(b.gather_queue out).2.2]
+
+/-! ## What a service keeps (Plan.md §4.14 S-7, review/PLAN.md §7b) -/
+
+/-- Without an excess the queue of a service is within `eventQueue` commands and `displayReply` bytes. -/
+def Service.Charged (b : Service β σ μ ε) : Prop :=
+  b.excess = none → b.queue.size ≤ Limits.default.eventQueue ∧ b.cost ≤ Limits.default.displayReply
+
+private theorem Service.record_charged {b : Service β σ μ ε} (h : b.Charged) (item : Owner × Receipt μ ε) :
+    (b.record item).Charged ∧ (b.record item).queue.size ≤ b.queue.size + 1 := by
+  unfold record
+  cases b.hooks.capture item.2 with
+  | none => exact ⟨h,Nat.le_succ _⟩
+  | some n =>
+    dsimp only
+    split
+    · rename_i over
+      refine ⟨fun none => ?_,by simp⟩
+      have none : b.excess = Option.none := none
+      rw [none] at over
+      contradiction
+    cases count : Limits.default.check .eventQueue (b.queue.size+1) with
+    | error e => refine ⟨fun none => ?_,?_⟩ <;> first | contradiction | simp
+    | ok _ =>
+      dsimp only
+      cases size : Limits.default.check .displayReply (b.cost+n) with
+      | error e => refine ⟨fun none => ?_,?_⟩ <;> first | contradiction | simp
+      | ok _ =>
+        exact ⟨fun _ => ⟨by simpa [Limits.get] using (Limits.check_eq_ok_iff ..).mp count,
+          (Limits.check_eq_ok_iff ..).mp size⟩,by simp⟩
+
+private theorem Service.fold_charged {b : Service β σ μ ε} (h : b.Charged)
+    (items : List (Owner × Receipt μ ε)) :
+    (items.foldl Service.record b).Charged ∧
+      (items.foldl Service.record b).queue.size ≤ b.queue.size + items.length := by
+  induction items generalizing b with
+  | nil => exact ⟨h,Nat.le_refl _⟩
+  | cons item items ih =>
+    obtain ⟨one,size⟩ := record_charged h item
+    obtain ⟨all,more⟩ := ih one
+    exact ⟨all,by rw [List.foldl_cons,List.length_cons]; omega⟩
+
+/-- Collecting a batch keeps the budget, or marks the excess. The queue grows by the commands of one batch
+at most, and by nothing once there is an excess. So it never has more than the limit and one batch. -/
+theorem Service.gather_charged {b : Service β σ μ ε} (h : b.Charged) (out : X11.Multi.Output μ ε) :
+    (b.gather out).Charged ∧ (b.gather out).queue.size ≤
+      b.queue.size + if b.excess.isSome then 0
+        else (out.outputs.toList.flatMap (·.records.toList)).length := by
+  unfold gather
+  dsimp only
+  split
+  · exact ⟨h,Nat.le_refl _⟩
+  · exact fold_charged h _
+
+/-- Consuming the head of the queue releases its charge. -/
+theorem Service.Charged.step {b next : Service β σ μ ε} {i : DBus.Pump.Input (Update σ μ ε)} {n : Nat}
+    (h : b.Charged) (fifo : b.queue.toList = (supplied i).toList ++ next.queue.toList)
+    (excess : next.excess = b.excess) (cost : next.cost = b.cost - n) : next.Charged := by
+  intro none
+  obtain ⟨size,bytes⟩ := h (excess ▸ none)
+  have len := congrArg List.length fifo
+  simp only [Array.length_toList,List.length_append] at len
+  exact ⟨by omega,by omega⟩
+
+/-- The same for the service of a loop, if it has one. -/
+def State.Charged (s : State β σ μ ε ρ) : Prop := ∀ b, s.service = some b → b.Charged
+
+/-- A display write keeps it. -/
+theorem State.Charged.sent {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n stop t critical}
+    (h : s.Charged) (ok : s.sent out n stop t critical = .ok next) : next.Charged := by
+  have effect := (State.sent_service ok).2.2
+  intro b link
+  split at effect
+  · exact h b (effect.1 ▸ link)
+  · rw [effect.1] at link
+    obtain ⟨old,had,rfl⟩ := Option.map_eq_some_iff.mp link
+    exact (Service.gather_charged (h old had) out).1
 
 open X11.Multi
 

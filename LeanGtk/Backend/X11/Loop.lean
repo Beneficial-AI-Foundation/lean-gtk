@@ -263,11 +263,20 @@ structure State (β σ μ ε ρ : Type) where
 def State.serves (s : State β σ μ ε ρ) (r : Receipt μ ε) : Bool :=
   s.service.any fun b => (b.hooks.capture r).isSome
 
+/-- The answer to a command that comes too late for the service. A service that is over its budget gives
+the answer that its queue would get, a lost one the answer that the host has set. -/
+def State.tooLate (s : State β σ μ ε ρ) (item : Owner × Receipt μ ε) : Option (Notice μ) :=
+  match s.service with
+  | none => s.unserved item
+  | some b => if (b.hooks.capture item.2).isSome then b.hooks.unserved item <|> b.hooks.rejected item.1
+    else none
+
 /-- The answers to the commands of a batch that a lost service would have taken, within the limit for
-notices. Empty while there is a service. -/
+notices. Empty while there is a service. A service whose queue went over its budget counts as lost here:
+it takes no further batch, and its next turn ends it with an error. -/
 def State.orphans (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) : List (Notice μ) :=
-  if s.service.isSome then []
-  else (out.outputs.toList.flatMap fun o => o.records.toList.filterMap s.unserved).take
+  if s.service.any (·.excess.isNone) then []
+  else (out.outputs.toList.flatMap fun o => o.records.toList.filterMap s.tooLate).take
     (Limits.default.eventQueue - s.notices.length)
 
 /-- What to send to the bus when the program ends, at most once and without waiting for a reply. -/
@@ -304,7 +313,9 @@ def State.sent (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) (n : Na
   if critical then return {s with off,stallAt := none}
   let changed := out.outputs.any fun o =>
     !o.processed.isEmpty || !o.frames.isEmpty || !o.removed.isEmpty || !o.added.isEmpty
-  let service := s.service.map fun b => {b.collect out with dirty := changed || b.dirty}
+  let service := s.service.map fun b =>
+    -- After an excess the queue only waits for its answers. A later batch does not make it longer.
+    {(if b.excess.isSome then b else b.collect out) with dirty := changed || b.dirty}
   let next := {s with off,stallAt := none,service,notices := s.notices ++ s.orphans out}
   if out.uploaded == 0 then return next
   let first := s.stats.frames == 0
@@ -620,12 +631,13 @@ private theorem Service.collect_eq (b : Service β σ μ ε) (out : X11.Multi.Ou
       cases Limits.default.check .displayReply (cur.cost+n) <;> rfl
 
 /-- Service state when an entire ordinary batch has reached the display.
-Records are read from the visible reports, in order, including duplicates. -/
+Records are read from the visible reports, in order, including duplicates.
+A service that is already over its budget takes nothing. -/
 def Service.gather (b : Service β σ μ ε) (out : X11.Multi.Output μ ε) :=
   let changed := out.outputs.any fun o =>
     !o.processed.isEmpty || !o.frames.isEmpty || !o.removed.isEmpty || !o.added.isEmpty
   let records := out.outputs.toList.flatMap (·.records.toList)
-  {records.foldl Service.record b with dirty := changed || b.dirty}
+  {(if b.excess.isSome then b else records.foldl Service.record b) with dirty := changed || b.dirty}
 
 /-- Error precedence for the display send. A failure exits before collection. -/
 theorem State.sent_error (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) (n : Nat)
@@ -658,7 +670,7 @@ theorem State.sent_service {s next : State β σ μ ε ρ} {out : X11.Multi.Outp
   all_goals refine ⟨rfl, Nat.le_of_not_gt (by assumption), ?_⟩
   all_goals split <;> first
     | exact ⟨rfl,rfl⟩
-    | simp only [Service.gather,Service.collect_eq,State.orphans,and_self]; done
+    | exact ⟨by simp only [Service.gather,Service.collect_eq],rfl⟩
     | grind
 
 /-! ## Service scheduling and snapshots -/

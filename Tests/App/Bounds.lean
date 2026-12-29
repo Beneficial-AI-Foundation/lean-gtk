@@ -1,6 +1,7 @@
 import LeanGtk.Backend.X11.Multi
 import LeanGtk.Backend.Jobs
 import LeanGtk.Backend.LateQueue
+import LeanGtk.Backend.X11.Loop
 import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
 import Tests.Kit.Suite
@@ -280,7 +281,60 @@ private def answers (n : Nat) : Bool := Option.isSome do
     q ← (next.put (3+i) (some (3+i))).toOption
   guard (q.contents.map (·.1) == [n,n+1,n+2])
 
-/-- Backlog, text, gestures, and the registry of a loop. -/
+private abbrev Host := Driver.Loop.State Nat Nat Nat Nat Nat
+
+/-- A service that takes pastes, each for as many bytes as its number says. -/
+private def service : Option Host := do
+  let address ← (DBus.Address.parse .default "unix:path=/tmp/example").toOption
+  let cfg : DBus.Pump.Config Nat (Driver.Loop.Update Nat Nat Nat) (Driver.Notice Nat) := {
+    address,initial := 0
+    startup := fun s _ => .ok {model := s}
+    receive := fun s _ => .ok {model := s}
+    application := fun s _ => .ok {model := s} }
+  let b ← (Driver.Loop.start cfg 42 0 {
+    capture := fun r => r.request.ticket?
+    rejected := fun o => some (.message o 7) }).toOption
+  return {service := some b}
+
+private def Host.batch (s : Host) (count bytes : Nat) : Option Host :=
+  (s.sent {outputs := #[{records := Array.replicate count (⟨.main,1⟩,.paste bytes)}]} 0 none 0).toOption
+
+private def Host.queued (s : Host) : Option (Nat × Bool) :=
+  s.service.map fun b => (b.queue.size,b.excess.isSome)
+
+/-- The commands for a service at both of its limits. The batch that goes over is whole, the next ones
+add nothing and are answered at once, and then the service ends. Mutations: `gather` that also collects
+after an excess, or `orphans` that says nothing then. -/
+private def bus (extra : Nat) : Bool := Option.isSome do
+  let s ← service
+  let most := Limits.default.eventQueue
+  let bytes := Limits.default.displayReply
+  let ends := fun (t : Host) (kind : LimitKind) (value bound answers : Nat) => Option.isSome do
+    let b ← t.service
+    let e ← b.excess
+    guard (over (.error e : Result Unit) kind value bound)
+    let after := t.failed e
+    guard (after.service.isNone && after.stats.busError.isSome && after.notices.length == answers)
+  for n in [most-1,most] do guard ((← s.batch n 0).queued == some (n,false))
+  let over ← s.batch (most+1) 0
+  guard (over.queued == some (most+1,true) && ends over .eventQueue (most+1) most 0)
+  -- In two batches, and with room in between.
+  let near ← s.batch (most-1) 0
+  let full ← near.batch 1 0
+  guard (full.queued == some (most,false) && full.notices.isEmpty)
+  let mut late ← full.batch extra 0
+  guard (late.queued == some (most+extra,true) && late.notices.isEmpty)
+  for i in [:3] do
+    late ← late.batch extra 0
+    guard (late.queued == some (most+extra,true) && late.notices.length == (i+1)*extra)
+  -- The bytes. Few commands are left, so each of them has its own answer.
+  for n in [bytes-1,bytes] do guard ((← s.batch 1 n).queued == some (1,false))
+  let large ← s.batch 1 (bytes+1)
+  guard (large.queued == some (1,true) && ends large .displayReply (bytes+1) bytes 1)
+  let more ← large.batch extra 1
+  guard (more.queued == some (1,true) && ends more .displayReply (bytes+1) bytes (extra+1))
+
+/-- Backlog, text, gestures, the registry of a loop and the queue of its service. -/
 def suite : Suite where
   name := "app.bounds"
   run := do
@@ -294,6 +348,7 @@ def suite : Suite where
     let d ← expect "refused effects have a limit of their own" (refusals 7)
     let e ← expect "tasks and their results share a limit" (tasks 7)
     let f ← expect "late answers" (answers 7)
-    return a+b+c+d+e+f
+    let g ← expect "commands for the bus service" (bus 5)
+    return a+b+c+d+e+f+g
 
 end Tests.App.Bounds
