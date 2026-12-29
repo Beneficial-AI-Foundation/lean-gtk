@@ -304,4 +304,78 @@ def gate_fast_paths : Prop :=
     (Runtime.Latency.allowed delivery s = true → unprotected) ∧
     (next [.restart] watch).Holds host (Runtime.Latency.interrupt s)
 
+/-- The pointer has rested on one appearance of a target. The expected samples, with the press as the
+last one, end with an uninterrupted stretch: no reset is in it, it began at least the secure delay
+before the press, and at each of its samples this owner was enabled, visible in the tree and the topmost
+layer under the pointer. -/
+def Rested {μ : Type} {lim : Limits} (accept : Retained μ → Bool) (watch : Watch μ lim)
+    (now : Instant) (at' : Point) (o : Lifecycle.Owner) : Prop :=
+  ∃ view, watch.screen = .shown view ∧ ∃ before first rest,
+    watch.seen ++ [.sample ⟨view.context accept,now,some at'⟩] =
+      before ++ (first :: rest).map SecureAction.Observation.sample ∧
+    first.time + lim.secureDelay ≤ now ∧
+    ∀ x ∈ first :: rest, SecureAt x o ∧ first.time ≤ x.time ∧ x.time ≤ now
+
+/-- PRIMARY SPEC
+H-1, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted: if the next budget
+routes a press while nothing holds the pointer, and afterwards a protected target holds it, then the
+pointer has rested on this very appearance of the target for the secure delay. Protected is what the
+settings of the launch or the view itself says. The stretch ends with the press, at its own place, and
+each of its samples shows a view that was the last published one of this lifetime. The budget is that of
+the machine, or of the machine after it admitted an input. The time is the input clock of the window. -/
+def secure_press_reachable : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ (t : Windows.Machine σ μ ε ρ lim), (t = m ∨ ∃ i errors, Windows.accept m i = .ok (t,errors)) →
+    ∀ o w v q b token, t.turn? = some (o,.native (.pointer q),w) → q.action = .down b →
+      w.host.route.grab = none →
+      (Windows.History.staged profile mode p t).1.state.windows[o]? = some v →
+      Grab.token v.host.route.grab = some token →
+      (token.owner.id.secureDefault || cfg.host.routing.secure token.owner.id) = true →
+      ∃ watch place, Windows.History.Watched profile mode p cfg serialize o entries watch ∧
+        RawEvent.clamp lim (.pointer q) = .pointer place ∧
+        Rested cfg.host.routing.accept watch w.host.clock.now place.position token.owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+          Windows.History.Last profile mode p cfg serialize o before (.shown v) ∧
+          x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-1, H-8, H-9. The same for one window, and so for embedding and the headless host by
+`gate_from_presentations_hosts`. -/
+def secure_press_reachable_single : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) model initial (s : Runtime.State σ μ lim) out entries,
+    Runtime.History.Run p cfg mode model initial s out entries →
+    ∀ q b token, q.action = .down b → s.host.route.grab = none →
+      Grab.token (Runtime.receiveInput p s (.native (.pointer q))).state.route.grab = some token →
+      (token.owner.id.secureDefault || cfg.host.routing.secure token.owner.id) = true →
+      ∃ watch place, Runtime.History.Watched mode p cfg.host.routing.accept entries watch ∧
+        RawEvent.clamp lim (.pointer q) = .pointer place ∧
+        Rested cfg.host.routing.accept watch s.host.clock.now place.position token.owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+          Runtime.History.Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept
+
+/-- SECONDARY SPEC
+H-8. The rule does let presses through. From any state that the expected samples describe, with nothing
+held and no staged drag, a press on a protected target without a protected ancestor begins a grab exactly
+if the replay of the expected samples and of the press itself permits it. -/
+def secure_press_exact : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (host : Host.Config μ lim)
+    (s : Runtime.State σ μ lim) (watch : Watch μ lim), watch.Holds host s →
+    let routing := Host.routing s.cfg.host s.subscriptions
+    ∀ q place b r, s.dispatchHost.route.grab = none → s.dispatchHost.route.transfer = none →
+      q.action = .down b → b ∉ s.host.route.stream.held →
+      RawEvent.clamp lim (.pointer q) = .pointer place →
+      freshHit routing s.dispatchHost.route place.position = some r →
+      routing.secure r.target.id = true → (∀ a ∈ r.target.ancestors, routing.secure a.id = false) →
+      ∃ view, watch.screen = .shown view ∧
+        let ctx := view.context host.routing.accept
+        let gate := SecureAction.replay
+          (watch.seen ++ [.sample ⟨ctx,s.host.clock.now,some place.position⟩])
+        (Grab.token (Runtime.receiveInput p s (.native (.pointer q))).state.route.grab =
+            some ⟨r.owner,b⟩ ↔
+          SecureAction.permit gate ctx s.host.clock.now r.target place.position = true)
+
 end LeanGtk.Spec

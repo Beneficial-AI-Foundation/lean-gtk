@@ -60,7 +60,9 @@ the supplied interpreter enforces the host's own policy.
    message budget. Yield to the host scheduler between budgets if needed.
    Queue external arrivals in the host until the continuation is drained.
 4. Once idle, honor frame demand and `wakeAt` on the session's monotone
-   nanosecond timeline. Submit `.clock now` when due. Submit `.native e`
+   nanosecond timeline. Submit `.clock now` when due. Always submit
+   `.clock now` with a fresh reading before `.native e` for a pointer event
+   (see "Protected buttons" below). Submit `.native e`
    for a decoded input from the trusted host event source, `.appearance a`
    for preferences or `.scale s` for a density change. Never fabricate
    user activation from document data. Do not spin on blocked commands.
@@ -68,6 +70,26 @@ the supplied interpreter enforces the host's own policy.
 5. Every successful step returns `.ok (next, batch)`. A call in the wrong
    order returns `.error` without consuming input. Keep the original
    session and event, correct the ordering and retry.
+
+## Protected buttons
+
+A protected button takes a press only after the pointer has rested on it for
+`Limits.secureDelay`. The session has no clock of its own. It counts the rest
+from the last `.clock` input, so the rule is as good as these readings:
+
+- Read the monotone clock when a pointer event arrives, submit `.clock now`,
+  and then submit the event. Do this for each move, crossing, scroll and press.
+  Several events that arrived together may share one reading.
+- Without this a press can come too early. Example: the last reading was 0 ms.
+  The pointer reaches the button at 600 ms and the host sends no reading. The
+  host then sends 610 ms and a press. The session sees a rest of 610 ms, but
+  the real rest was 10 ms.
+- If the host skips waiting pointer samples, it must first ask
+  `Runtime.Latency.allowed` and must call `Runtime.Latency.interrupt` after
+  the skip. A session does not skip any by itself.
+
+`Spec.secure_press_reachable_single` states what is proved. Its times are the
+readings that the host submitted, not real time.
 
 ## Complete operations
 

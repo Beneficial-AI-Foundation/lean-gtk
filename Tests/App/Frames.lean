@@ -1,4 +1,5 @@
 import LeanGtk.Widgets.PixelView
+import LeanGtk.App.Fast.Latency
 import LeanGtk.App.Frame
 import LeanGtk.Test.Harness
 import LeanGtk.View.Modifiers
@@ -8,7 +9,7 @@ import Tests.Kit.Suite
 /-! # Raster and native presentation across updates (Plan.md §4.7 V-5, R-4, R-10)
 
 The second part runs what `Spec/Security/PresentedInput.lean` states about the tree that input is tested
-against (§4.6 H-1). -/
+against (§4.6 H-1), and about the rest before a press on a protected target (H-8). -/
 
 namespace Tests.App.Frames
 
@@ -234,6 +235,75 @@ private def clicks (cfg : Board) (n : Nat) (failing : Bool) (at' : Point) (reach
   let after := [PointerAction.down 1,.up 1].foldl click s
   published == !failing && after.model == if reached then 20 else n
 
+/-! ## The rest before a press on a protected target (§4.6 H-8) -/
+
+/-- A step of a host: an input, or the reset that follows skipped samples. -/
+private inductive Act where
+  | input (i : HostInput Nat Unit)
+  | skip
+
+private def rest : Nat := shallow.secureDelay
+private def at' (time : Instant) : Act := .input (.clock time)
+private def point (a : PointerAction) (p : Point := inside) : Act :=
+  .input (.native (.pointer {action := a,position := p}))
+
+/-- The only target is protected if `safe`. The result is the state after these steps, and whether the
+router says that samples may be skipped there. -/
+private def guarded (cfg : Board) (safe : Bool) (acts : List Act) : Option (Nat × Bool) := do
+  let (s,_) := Runtime.start (board false) cfg
+  let r ← (Route.context (Host.routing s.cfg.host s.subscriptions) s.host.route).bind (Grab.pick · inside)
+  let cfg := {cfg with host.routing.secure := fun id => safe && id == r.target.id}
+  let (s,_) := Runtime.start (board false) cfg
+  let done := acts.foldl (init := s) fun s act => match act with
+    | .input i => (Runtime.step (board false) s i).1
+    | .skip => Runtime.Latency.interrupt s
+  return (done.model,Runtime.Latency.allowed .hover done)
+
+/-- Whether the click after these steps reaches the target. -/
+private def pressed (cfg : Board) (acts : List Act) (safe : Bool := true) : Option Bool :=
+  (guarded cfg safe (acts ++ [point (.down 1),point (.up 1)])).map (·.1 == 20)
+
+/-- The denied traces stand beside one that differs in one step and is let through. -/
+private def rested (cfg : Board) (two : Scale) : List (String × Bool) :=
+  let enter := [at' 0,point .enter,point .move]
+  let half := at' (rest/2)
+  let later := at' (rest/2+rest)
+  -- The same view again, and the same view at another scale.
+  let expose := Act.input (.native (.window .expose))
+  let scale := Act.input (.scale two)
+  [ -- Catches a gate that never permits.
+    ("a press after the rest is let through",pressed cfg (enter ++ [at' rest]) == some true),
+    -- Catches a policy that ignores the time.
+    ("a press just before the end of the rest is not",pressed cfg (enter ++ [at' (rest-1)]) == some false),
+    ("without protection it is",pressed cfg (enter ++ [at' (rest-1)]) false == some true),
+    -- Catches a press that is judged without a sample before it.
+    ("a press without a rest is not",pressed cfg [at' rest] == some false),
+    -- Catches a view that resets the rest although nothing changed.
+    ("a new view of the same target keeps the rest",
+      pressed cfg (enter ++ [half,expose,at' rest]) == some true),
+    -- Catches a change of the scale that keeps the old rest.
+    ("another scale starts the rest again",pressed cfg (enter ++ [half,scale,at' rest]) == some false),
+    ("and it can be completed",pressed cfg (enter ++ [half,scale,later]) == some true),
+    -- Catches a departure that is not a sample.
+    ("a departure starts the rest again",
+      pressed cfg (enter ++ [half,point .leave,point .enter,at' rest]) == some false),
+    ("and after it too",
+      pressed cfg (enter ++ [half,point .leave,point .enter,later]) == some true),
+    -- Catches an `interrupt` that keeps the dwell.
+    ("a skip starts the rest again",
+      pressed cfg (enter ++ [half,.skip,point .move,at' rest]) == some false),
+    ("and after a skip too",
+      pressed cfg (enter ++ [half,.skip,point .move,later]) == some true),
+    -- Catches an `allowed` that does not look for protected targets.
+    ("no sample is skipped above a protected target",(guarded cfg true enter).map (·.2) == some false),
+    ("without protection one may be",(guarded cfg false enter).map (·.2) == some true),
+    -- The reason for the clock reading that docs/embedding.md requires. The pointer comes just before the
+    -- press in both traces, and only the first host says so.
+    ("a clock reading before the pointer input counts the real rest",
+      pressed cfg [at' 0,at' rest,point .enter] == some false),
+    ("without it the rest counts from the last reading",
+      pressed cfg [at' 0,point .enter,at' rest] == some true)]
+
 private def presented (cfg : Board) (two : Scale) : List (String × Bool) := [
   ("a refused declaration keeps the presented tree",keepsFailed cfg 60 30),
   ("a failed first view presents nothing",blankFirst cfg 60 true),
@@ -268,6 +338,7 @@ def suite : Suite where
                           target := {w := 80,h := 60,format := .bgra}}
     let mut bad := a+b+c+d
     for (name,ok) in presented board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
+    for (name,ok) in rested board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
     return bad
 
 end Tests.App.Frames

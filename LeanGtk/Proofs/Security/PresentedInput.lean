@@ -206,4 +206,129 @@ theorem gate_fast_paths : Spec.gate_fast_paths := by
     simp only [Runtime.Latency.allowed,Bool.and_eq_true] at ok
     exact unprotected ok.2
 
+private theorem owner_id {μ : Type} {s : Lifecycle.Session μ} {id : NodeId} {o : Lifecycle.Owner}
+    (h : Lifecycle.owner? s id = some o) : o.id = id := by
+  unfold Lifecycle.owner? at h
+  split at h
+  · cases h; rfl
+  · contradiction
+
+/-- The press is one more expected sample, and `secure_press` reads the rest from the replay. -/
+private theorem rested {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
+    {host : Host.Config μ lim} {s : Runtime.State σ μ lim} {watch : Watch μ lim}
+    (holds : watch.Holds host s) {q : PointerEvent} {b : UInt8} {token : Grab.Token}
+    (down : q.action = .down b) (free : s.host.route.grab = none)
+    (began : Grab.token (Runtime.receiveInput p s (.native (.pointer q))).state.route.grab = some token)
+    (secure : (token.owner.id.secureDefault || host.routing.secure token.owner.id) = true) :
+    ∃ place, RawEvent.clamp lim (.pointer q) = .pointer place ∧
+      Spec.Rested host.routing.accept watch s.host.clock.now place.position token.owner := by
+  obtain ⟨screen,known,clock,rfl⟩ := holds
+  let routing := Host.routing s.cfg.host s.subscriptions
+  obtain ⟨root,place,r,shown,clamped,hit,rfl,_,ok⟩ :=
+    Route.native_admits routing s.dispatchHost.route s.host.clock.now q b token free down began
+  refine ⟨place,clamped,?_⟩
+  have now : (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now :=
+    tick_now _ _ clock
+  have gate : s.dispatchHost.route.gate = SecureAction.replay watch.seen := congrArg Prod.fst known
+  have arm : watch.screen.Holds s.dispatchHost.route := screen.keep (Route.State.arm_shows _ _).1
+  obtain ⟨view,look,_,owner⟩ := arm.fresh routing place.position (t := r)
+    (by simp only [freshHit,Route.context,shown,Option.map_some,Option.bind_some]; exact hit)
+  have tree : root = view.root := by
+    have h := arm.1
+    rw [shown,look] at h
+    exact Option.some.inj h
+  have lifetimes : s.dispatchHost.route.session = view.session := by rw [arm.2,look]; rfl
+  subst tree
+  have same : r.owner.id = r.target.id := owner_id owner
+  have permitted := (Route.allowed_press _ _ _ _ _ ok).2 (by
+    show (r.target.id.secureDefault || s.cfg.host.routing.secure r.target.id) = true
+    rw [← same]
+    exact secure)
+  dsimp only at permitted
+  rw [now,gate,lifetimes] at permitted
+  let press : SecureAction.Sample μ lim :=
+    ⟨view.context s.cfg.host.routing.accept,s.host.clock.now,some place.position⟩
+  have step : SecureAction.observe (SecureAction.replay watch.seen) press.ctx press.time press.point =
+      SecureAction.run (SecureAction.sinceReset (watch.seen ++ [.sample press])) := by
+    rw [← SecureAction.replay_run]
+    simp [SecureAction.replay,SecureAction.Observation.next]
+  change SecureAction.permit (SecureAction.observe (SecureAction.replay watch.seen) press.ctx press.time
+    press.point) press.ctx s.host.clock.now r.target place.position = true at permitted
+  rw [step] at permitted
+  obtain ⟨o,pre,first,rest,id,⟨_,t,_,_,_,_,_,_,found,live⟩,split',delay,all⟩ :=
+    secure_press _ _ _ _ _ _ _ permitted
+  have it : o = r.owner := by
+    rw [found,← id] at live
+    exact Option.some.inj (live.symm.trans owner)
+  subst it
+  obtain ⟨before,whole,_⟩ := SecureAction.sinceReset_suffix (watch.seen ++ [.sample press])
+  refine ⟨view,look,before ++ pre.map .sample,first,rest,?_,delay,all⟩
+  rw [split',List.map_append,← List.append_assoc] at whole
+  exact whole
+
+/-- The budget routes the press in a runtime that the expected samples describe. -/
+theorem secure_press_reachable : Spec.secure_press_reachable := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run t source o w v q b token turn down free
+    after began secure
+  obtain ⟨watch,replay,monitored⟩ := run.monitored o
+  have monitored : Windows.History.Monitored cfg.host t o watch := by
+    rcases source with rfl | ⟨i,errors,ok⟩
+    · exact monitored
+    · exact Windows.History.accept_monitored ok monitored
+  have stored : t.state.windows[o]? = some w := by
+    obtain ⟨⟨_,_⟩,_,eq⟩ := Option.bind_eq_some_iff.mp turn
+    obtain ⟨_,stored,eq⟩ := Option.map_eq_some_iff.mp eq
+    cases eq
+    exact stored
+  have holds := monitored.2
+  rw [stored] at holds
+  obtain ⟨τ,p',s',route,grab,clock,keep⟩ := Windows.History.stage_pointer profile mode p t turn after
+  rw [route] at began
+  obtain ⟨place,clamped,rest⟩ := rested p' (keep _ _ holds) down (grab.trans free) began secure
+  rw [clock] at rest
+  exact ⟨watch,place,replay,clamped,rest,replay.last.2⟩
+
+/-- The same for the runtime of one window. -/
+theorem secure_press_reachable_single : Spec.secure_press_reachable_single := by
+  intro σ μ ε ρ lim p cfg mode model initial s out entries run q b token down free began secure
+  obtain ⟨watch,replay,holds⟩ := run.watched
+  obtain ⟨place,clamped,rest⟩ := rested p holds down free began secure
+  exact ⟨watch,place,replay,clamped,rest,replay.last.2⟩
+
+/-- By `Route.native_press`, whose gate is the replay. -/
+theorem secure_press_exact : Spec.secure_press_exact := by
+  intro σ μ ε ρ lim p host s watch holds routing q place b r free still down up clamped hit secure outer
+  obtain ⟨screen,known,clock,rfl⟩ := holds
+  have arm : watch.screen.Holds s.dispatchHost.route := screen.keep (Route.State.arm_shows _ _).1
+  obtain ⟨view,look,_⟩ := arm.fresh routing place.position hit
+  refine ⟨view,look,?_⟩
+  have shown : s.dispatchHost.route.root = some view.root := by rw [arm.1,look]; rfl
+  have lifetimes : s.dispatchHost.route.session = view.session := by rw [arm.2,look]; rfl
+  have now : (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now :=
+    tick_now _ _ clock
+  have gate : s.dispatchHost.route.gate = SecureAction.replay watch.seen := congrArg Prod.fst known
+  have press := Route.native_press routing s.dispatchHost.route s.host.clock.now view.root q place b r
+    shown free still down up clamped
+    (by simpa only [freshHit,Route.context,shown,Option.map_some,Option.bind_some] using hit)
+  have none : (r.target.ancestors.any fun a => routing.secure a.id) = false :=
+    List.any_eq_false.mpr fun a mem => by simp [outer a mem]
+  simp only [Route.allowed,none,secure,Bool.not_false,Bool.not_true,Bool.true_and,Bool.false_or,
+    now,gate,lifetimes] at press
+  intro ctx after
+  have same : after = SecureAction.observe (SecureAction.replay watch.seen) ctx s.host.clock.now
+      (some place.position) := by
+    simp [after,SecureAction.replay,SecureAction.Observation.next]
+  rw [same]
+  change Grab.token (Route.native routing s.dispatchHost.route s.host.clock.now
+    (.pointer q)).state.grab = _ ↔ _
+  rw [press]
+  change (if SecureAction.permit _ _ _ _ _ = true then _ else _) = _ ↔ _
+  constructor
+  · intro h
+    split at h
+    · assumption
+    · contradiction
+  · intro h
+    exact ite_eq_left h
+
 end LeanGtk.Proofs
