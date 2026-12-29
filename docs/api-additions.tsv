@@ -9132,3 +9132,5 @@ LeanGtk.Spec.Correctness.MacMergeLoop	LeanGtk.Spec.MacMergeLoop.Feeds.some
 LeanGtk.Spec.Correctness.MacMergeLoop	LeanGtk.Spec.MacMergeLoop.Turns.none
 LeanGtk.Spec.Correctness.MacMergeLoop	LeanGtk.Spec.MacMergeLoop.Turns.other
 LeanGtk.Spec.Correctness.MacMergeLoop	LeanGtk.Spec.MacMergeLoop.Turns.read
+LeanGtk.Event.Grab	LeanGtk.Grab.control
+LeanGtk.Event.Grab	LeanGtk.Grab.control_tap

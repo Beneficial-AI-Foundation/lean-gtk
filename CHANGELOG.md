@@ -19,12 +19,15 @@
   whose smallest and largest size are equal cannot be resized.
 * **X11:** a program also starts when there is no `~/.Xauthority`, as on a display that asks for no
   password. A file named by `Config.authority` or `$XAUTHORITY` must still exist.
+* **X11:** a program opens under GNOME's Wayland session (Ubuntu, Debian and others). GNOME's compositor leaves
+  the display number out of the authority file for XWayland, and such a record was refused before.
 * **X11:** `Driver.Config.icons` gives the windows an icon, and `windowClass` the name by which the desktop
   groups them and finds their menu entry.
 * **X11:** another program that closes while it reads the clipboard, or while it drops something, no longer
   ends the program. Only that transfer ends (#47).
 * **Copy, cut and paste work in text fields** (`TextField`, `SecureField`, `TextEditor.editable`) with Control+C, X and V, or ⌘ on
-  macOS, on X11, macOS and Windows, without code in the program (#49). A cut or a paste is one undo step, and a held
+  macOS. On X11 and Windows this needs no code in the program (#49). On macOS `main` has to open the clipboard with
+  `services := {pasteboard := true}`, as [the tutorial](docs/tutorial.md#on-macos) does. A cut or a paste is one undo step, and a held
   paste key pastes again. A password field
   takes a paste and never copies. `UITest.setClipboard` and `UITest.clipboard` stand for the clipboard in a test.
 * **Wayland:** the native driver has the clipboard. `Cmd.clipboardWrite`, `Cmd.clipboardRead` and copy, cut and paste in
@@ -56,6 +59,9 @@
 * A custom drawing that is one clipped image now scrolls vertically by copying the frame before, as a drawing in a container already did.
 * **macOS:** an action of VoiceOver or of another assistive program that arrives after a new frame reaches its view, or is
   counted if the view is gone or no longer offers it.
+* **Changed:** a button, switch, checkbox, segment, link or list row acts whenever the mouse button is released over it. Until
+  now a click was lost, without any sign, if the button was held for more than 250 ms or moved by more than 8 pixels. A release
+  outside still does nothing. Views with `.onTap` keep both limits.
 * **macOS:** a shortcut that another program sends, for example `osascript`, no longer ends the program with
   "not a modifier".
 * A view with `.onFileDrop`, `.onDropFiles`, `.onDrop` or `.onDropText` also takes a drop on what is inside it, such

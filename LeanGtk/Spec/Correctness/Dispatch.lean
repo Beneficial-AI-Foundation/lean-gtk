@@ -80,7 +80,12 @@ def dispatch_pointer : Prop :=
       ∃ tap, released.deliveries = [⟨q,.up h.button sample tap⟩]
 
 /-- SECONDARY SPEC
-Every delivered tap satisfies the configured movement and time limits.
+When a press counts as a tap. A control is a node of the kind button: buttons,
+switches, checkboxes, segments, steppers, links and the rows of lists and menus.
+A genuine release of the primary button is a tap on a control exactly if the
+frontmost target at the release is the lifetime that was pressed, however long the
+press was and wherever the pointer went in between. On any other view a tap needs
+the same, and also satisfies the configured movement and time limits.
 Paired device timestamps measure elapsed milliseconds with wraparound.
 Without paired readings, host time bounds the duration (H-6). -/
 def dispatch_tap_bounds : Prop :=
@@ -88,12 +93,15 @@ def dispatch_tap_bounds : Prop :=
       (now : Nat) (p : Point) (mods : Modifiers) (stamp : Option UInt32)
       (q : Grab.Recipient μ lim),
     let sample := PointerEvent.mk (.up h.button) p mods stamp
-    (Grab.step ctx (some h) now ⟨.pointer sample,false⟩).deliveries =
-      [⟨q,.up h.button sample true⟩] →
-    ∃ stroke first, h.gesture = .held stroke first ∧
-      stroke.peak ≤ ctx.slop ^ 2 ∧ Gesture.Press.distSq stroke.start.pos p ≤ ctx.slop ^ 2 ∧
-      match h.downTimeMs, stamp with
-      | some start, some stop => (stop - start).toNat * 1000000 ≤ ctx.tapLimit
-      | _, _ => now ≤ stroke.start.time + ctx.tapLimit
+    let out := (Grab.step ctx (some h) now ⟨.pointer sample,false⟩).deliveries
+    let over := (Grab.pick ctx p).map Grab.Recipient.owner = some h.recipient.owner
+    (Grab.refresh ctx h.recipient = some q → q.target.node.source.kind = .button →
+      h.button = ctx.primary → ∃ tap, out = [⟨q,.up h.button sample tap⟩] ∧ (tap = true ↔ over)) ∧
+    (out = [⟨q,.up h.button sample true⟩] → h.button = ctx.primary ∧ over ∧
+      (q.target.node.source.kind ≠ .button → ∃ stroke first, h.gesture = .held stroke first ∧
+        stroke.peak ≤ ctx.slop ^ 2 ∧ Gesture.Press.distSq stroke.start.pos p ≤ ctx.slop ^ 2 ∧
+        match h.downTimeMs, stamp with
+        | some start, some stop => (stop - start).toNat * 1000000 ≤ ctx.tapLimit
+        | _, _ => now ≤ stroke.start.time + ctx.tapLimit))
 
 end LeanGtk.Spec

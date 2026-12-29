@@ -323,9 +323,10 @@ private def digest (s : World lim) : UInt64 :=
     (mixHash (hash ((s.client.runtime.map (·.state.model)).getD #[]).toList)
       (hash (reprStr (s.events.toList.map (·.2))))))
 
-/-- Recorded at commit 55e84d4, before this switch, with the same script. -/
+/-- Recorded at commit 55e84d4, before this switch, with the same script. The third is newer: since a button
+acts on every release over it, that script has one click more. -/
 private def golden : List UInt64 :=
-  [6553979506719328090,8772401093298559725,5902021533293037588]
+  [6553979506719328090,8772401093298559725,3590935241943501580]
 
 private def fixed (seed : Nat) : List Nat := Id.run do
   let mut r := Kit.Rng.ofSeed seed

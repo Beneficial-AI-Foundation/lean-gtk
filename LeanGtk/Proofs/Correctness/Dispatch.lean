@@ -38,9 +38,14 @@ theorem dispatch_pointer : Spec.dispatch_pointer := by
   have m := Grab.motion ctx h now p mods stamp q live
   exact ⟨Grab.refresh_owner ctx _ _ live,m.1,m.2,Grab.releases ctx h now p mods stamp q live⟩
 
-/-- The delivered tap bit is backed by the press recognizer's validity check. -/
+/-- On a control the delivered tap bit is the comparison of owners. On another view it is also backed
+by the press recognizer's validity check. -/
 theorem dispatch_tap_bounds : Spec.dispatch_tap_bounds := by
-  intro μ lim
-  exact Grab.tap_bounds
+  intro μ lim ctx h now p mods stamp q sample out over
+  refine ⟨fun live kind primary => ⟨_,Grab.control_tap ctx h now p mods stamp q live
+    (by simp [Grab.control,kind]) primary,?_⟩,fun tap => ?_⟩
+  · simp [over,Grab.refresh_owner ctx _ _ live]
+  · obtain ⟨primary,front,limits⟩ := Grab.tap_bounds ctx h now p mods stamp q tap
+    exact ⟨primary,front,fun kind => limits (by simp [Grab.control,kind])⟩
 
 end LeanGtk.Proofs
