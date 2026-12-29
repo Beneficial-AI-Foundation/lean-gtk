@@ -139,29 +139,31 @@ REVIEWED = (
      "abba448f8c2beed4ce3767b9bc255027c8d968f54460f25565f08b190581a881"),
     (X11 + "Multi", "Output State.work State.commit State.stage State.output iteration "
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
-     "startRestricted",
-     "e3ccd2704ef0db08da1225a38f4cc7afe1fd7e80430ec132b1a4efb9b30676e0"),
+     "startRestricted State.permitClaim completeBatch ClaimFrame",
+     "c30954f92e776715a2d231ad1ebbf75b2de4c62dad05636dad890a1c58c069d7"),
     (X11 + "Windows", "State.submitSelection State.pollSelection State.setXdnd State.pollXdnd "
      "State.driveXdnd",
      "0b0a10311b8cc303b972c1e7403f4d86ffeb1d57ae5cfb7133ddbed20500b840"),
-    (X11 + "SelectionWire", "Command submit plan State.poll",
-     "5f353787d689274e0c4fa16e653196f541165939272be016a904b623109c44fb"),
+    (X11 + "SelectionWire", "Command submit plan State.poll State.claim? setsOwner",
+     "a14f453c74194665e8410b74bb974ddcc1a85db5e6cfcb53423303acf72ad22f"),
     (X11 + "XdndWire", "configure advertise plan State.maintenance State.drive State.poll",
      "bbde8faabc863dcab778e8818f79a3682aeae16f0fe181afdd69609e0b53ecd2"),
     (X11 + "Loop", "State.sent State.work State.permit State.serviceStep State.next",
      "88831e6ab60eb9d9d979c6b97672273f6d970b3108a7002b56e9ce5eef700d97"),
     (X11 + "Host", "Ops Channel carry commands Stable Serviced Exchanged exchange readDisplay replies "
-     "ServiceReply serviceTurn serviceIO serviceDecision serviceResult "
+     "ServiceReply ReportedReply plain serviceCall serviceTurn serviceIO serviceDecision serviceResult "
      "peerClosed closePeer Batch Transfer Batch.write Batch.advance "
      "Batch.Returned Batch.Reached Turn Turn.first certified "
      "turn run supported checkRestricted connectRestricted",
-     "902016e7550a146e10e6071b7de4d2836d2097c88d66a121a351fc40cd329707"),
+     "65b2210096c6014485a106b31d036e52793e1ca50e2511ccdf1faaa429a2256f"),
     ("Backend/Jobs", "Command Ops perform",
      "01c194774c3e236859286ead5d969368a7aaf4bcfbd28540670f9b47be3c7979"),
-    ("Driver/Posix", "WritePlan writePlan Socket.withFd Socket.writeChecked",
-     "bfb2d1a457f4a76f69b0af90441bc14b128ab2e9b202ac92de706a23e8b74669"),
+    ("Backend/Posix", "WriteReport",
+     "6898c835bb9c71bfd1781f0c15aeba5a3d7e3c0c2241e15e2bda5347d82b6b93"),
+    ("Driver/Posix", "WritePlan writePlan Socket.withFd Socket.writeChecked report Socket.writeReported",
+     "0c130dad9bb6cc759421e31f05fde15f122257b996676054eb220edffab76574"),
     ("Driver/Run", "operations runRestricted",
-     "8b445902ccbefc215e1fd562f97202a850de45d1f2aa48fd8eeabca5bac8e850"),
+     "5b226b978de99cf745f2a3944fc88b376d384d3d779b0c44a89899b531163232"),
 )
 
 # Also catch a new helper calling one of these operations in a previously
@@ -169,7 +171,7 @@ REVIEWED = (
 SINKS = {
     X11 + "Multi": r"\.(?:submitSelection|pollSelection|pollXdnd|setXdnd|driveXdnd|fileDrop|"
                    r"pollSettings|attach|startPacing|poll|prepare|openWindow|closeWindow)\b",
-    X11 + "Host": r"\b(?:ops\.(?:write|checkedWrite|reserve|display|peer|entropy|startupFonts|"
+    X11 + "Host": r"\b(?:ops\.(?:write|checkedWrite|checkedReport|reserve|display|peer|entropy|startupFonts|"
                   r"credentials)|Jobs\.perform)\b",
 }
 
@@ -223,6 +225,21 @@ def check_reviews():
         digest, sites = review(module, names, text)
         if digest != expected:
             changed.append(f"{module} ({', '.join(sites)})\n  observed {digest}")
+        controls = {
+            X11 + "Multi": ("tag == s.selectionTag", "payload.bytes = Utf8.encode text"),
+            X11 + "SelectionWire": ("sent == serial", "task.channel == .clipboard"),
+            X11 + "Host": ("ops.checkedReport bus bytes offset (s.permit x out)",),
+            "Backend/Posix": ("offset + count ≤ data.size",),
+            "Driver/Posix": ("if allowed : check t then", "off + count ≤ data.size"),
+        }
+        for needle in controls.get(module, ()):
+            if review(module, names, text.replace(needle, "false"))[0] == digest:
+                raise SystemExit(f"Missed changed protection at {module} {needle}")
+        if module == "Driver/Posix":
+            head, rest = text.split("def Socket.writeReported ", 1)
+            wrap = head + "def Socket.writeReported " + rest.replace(" ∨ n+1 ≥ USize.size", "", 1)
+            if review(module, names, wrap)[0] == digest:
+                raise SystemExit("Missed a removed reported offset bound")
         if module == X11 + "Multi":
             # A new handoff needs review even without a new Work variant.
             extra = "\nprivate def newHandoff (wire : MultiSession.State lim) := wire.pollSelection\n"

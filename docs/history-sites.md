@@ -129,7 +129,7 @@ sample. It describes authorization to start, without asserting native success.
    the same frame and selects its remaining bytes. Word conversion preserves
    the cursor. An error retires the service even on close failure. By
    `retired_boundary` and `portal_restart`, a new connection starts empty.
-4. `operations_service_write` and [Socket.writeChecked_zero and Socket.writeChecked_resume](../LeanGtk/Driver/Posix.lean)
+4. `operations_service_report` and [Socket.writeReported_zero and Socket.writeReported_resume](../LeanGtk/Driver/Posix.lean)
    identify the Lean IO actions. The open descriptor is locked, the zero
    offset path samples again independently of scheduling time and denial
    throws before sending. The positive path retains the buffer and offset.
@@ -186,22 +186,16 @@ peer behavior remain trusted.
 
 ## Open write obligations
 
-The following interfaces are proposed follow-ups. None is a checked result.
+The audit found three places where earlier results stopped short of the first write. The following list tracks each correction.
 
-1. **Portal continuation provenance.** `XHost.Serviced` existentially
-   records a typed reply. A successful reported count in `Batch.Reached`
-   need not carry the clock sample or permit that preceded it. A positive
-   [Attempt](../LeanGtk/Backend/X11/AuthorizedHistory.lean) recovers earlier
-   work and progress for the same frame. It cannot recover an earlier
-   approved start from that count alone. Refine `serviceTurn` in X11/Host
-   and the `Call` history in X11/SourceHistory using the production
-   checked-write path in Driver/Run and Driver/Posix. Prove in
-   Driver/WriteHistory that each reachable positive protected cursor
-   implies an earlier offset-zero approval with positive progress, same
-   connection, owner, receipt, serial, bytes and deadline. Include a full
-   first write that has no later cursor. Reject an injected acknowledgment
-   without approval, and test zero progress, expiry, partial progress,
-   disconnect and fresh connection.
+1. **Portal continuation provenance.** The production path now calls
+   `serviceCall` and `checkedReport`. Custom hosts without this operation
+   refuse service writes. The count-only `serviceIO` remains for compatibility.
+   `Witnessed.no_injection` excludes counts without a valid check.
+   [portal_cursor_approved](../LeanGtk/Driver/WriteHistory.lean)
+   recovers the earlier approved start of a protected partial frame.
+   `portal_reported_start` also covers completed first writes.
+   Public registration and additional negative controls remain open.
 2. **X11 selection ownership request.** `beginSelection` checks the last
    admitted time. [SelectionWire.plan](../LeanGtk/Backend/X11/SelectionWire.lean)
    may wait for a timestamp before the `.set` phase emits
