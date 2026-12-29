@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 69 (its workers started during wave 68) — 9c.test by a new worker (wt, v67-attack); 7b.lists and 7b.wl (done, merged); 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (wt, v68-recursion)
+Wave 69 (its workers started during wave 68) — 9c.test by a new worker (done, merged); 9c.pin (wt, v69-pin); 7b.rest (wt, v69-rest); 7b.lists and 7b.wl (done, merged); 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (wt, v68-recursion)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -420,7 +420,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.embed | The same for Embed and Headless, or say in docs/embedding.md what the host must bound itself | 7b.app | App/Embed,Backend/Headless,Stability/WindowBounds,docs/embedding.md | wt | done (2026-12-29) |
 | 7b.lists | Bound the messages of one input that wait and the lists that a program returns in one turn, or refuse them before anything is kept. Say what cannot be bounded | 7b.embed | App/Host,App/Windows,App/Runtime,Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.wl | The counterpart of DisplayBounds for Wayland: changes, output, unfinished writes, buffers, descriptors and offers | 7b.native | Backend/Wayland/,Stability/WaylandDisplayBounds | wt | done (2026-12-29) |
-| 7b.rest | State what is kept together for the tables of the Wayland keymap and seat, the X11 key map, monitors, settings, icons, input method and drag and drop, the caches of layout and text, the tracks of `animation.scroll`, the bytes of the clipboard slot, and shortcuts given with the configuration. Limit what has no limit | 7b.lists, 7b.wl, 7c.rec.frame | Backend/Wayland/{Seat,XkbKeymap},Backend/X11,App/Animation,Text,Layout | wt | todo |
+| 7b.rest | State what is kept together for the tables of the Wayland keymap and seat, the X11 key map, monitors, settings, icons, input method and drag and drop, the caches of layout and text, the tracks of `animation.scroll`, the bytes of the clipboard slot, and shortcuts given with the configuration. Limit what has no limit | 7b.lists, 7b.wl, 7c.rec.frame | Backend/Wayland/{Seat,XkbKeymap},Backend/X11,App/Animation,Text,Layout | wt | doing (2026-12-29) |
 | 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | done (2026-12-29) |
@@ -544,8 +544,8 @@ systems. Record what was skipped. Reject a report that substitutes another execu
 | 9b.test | Reject unapproved caller and bad arguments to approved operation and exercise successful request | 9b.shim | scripts/test-hygiene.sh,Tests/Backend/NativeRequest | wt | done (2026-12-29) |
 | 9c | Specify exact Linux sandbox, residual display/delegation powers, OS assumptions and device versus supplied picture distinction | 9a, 1b.driver | docs/restricted-linux.md | new | done (2026-12-29) |
 | 9c.launch | Enforce before app code, retain startup and display, deny devices, inherited/received handles, brokers, delegation and unauthorized exec. Abort failed setup | 9c, 9b.shim, 8a.RandR.caller, 8a.XSettings.caller | scripts/restricted-hello.sh,c/,Driver/Posix,Driver/Run,scripts/envscan.lean,lakefile.lean | wt | done (2026-12-29) |
-| 9c.test | Run §9 isolated fake device, mock broker and allowed controls, startup/render, policy failure, handle cleanup, interruption and exit | 9c.launch | scripts/test-restricted.sh,Tests/Backend/Restricted | wt | doing (2026-12-29) |
-| 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | todo |
+| 9c.test | Run §9 isolated fake device, mock broker and allowed controls, startup/render, policy failure, handle cleanup, interruption and exit | 9c.launch | scripts/test-restricted.sh,Tests/Backend/Restricted | wt | done (2026-12-29) |
+| 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | doing (2026-12-29) |
 | 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
@@ -761,6 +761,9 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A bound that is a proof field of the state needs no invariant through every caller (`Wayland.Registry.State.tidy`).
 * Keep protected checks written out in the function that the capability guard reviews, or it reports them missing.
 * The first commit of a Wayland surface has no image: a fake compositor counts attached buffers, not commits.
+* Landlock asks for what a descriptor may read or write. `open` with access mode 3 asks for neither, so it opens every device: filter the flags of `openat` too.
+* A runtime thread can do lazy work, such as its first allocation, after the seal. Test with that thread held back.
+* Two seccomp filters in `/proc` are no proof of the second stage: native code before the seal can set a filter that fakes the answer.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -817,6 +820,8 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — `parallel_bands_bounded` is in Correctness/Parallel and not in Stability/Recursion, because `Fast/Parallel` is outside the umbrella. The strip memory of that renderer and the tracks of `animation.scroll` have no proved bound (docs/resource-bounds.md); 7b.total has to count the tracks or exclude them.
 * 2026-12-29 — The limit for messages without room in a queue and for the total of a subscription list is the existing `nodes`, not `eventQueue`: a valid list of 5000 rows with `onAppear` exceeds 4096. `turn_admission`, `native_turn_admission`, `embed_step_admission` and `headless_admission` ask for both now, and `embed_backlog_progress` has them as further premises. What `init`, `update`, `view` and `subscriptions` allocate before the check cannot be bounded.
 * 2026-12-29 — A Wayland compositor that takes one byte before each deadline of 10 s is not stopped, as on X11: it costs time, not memory.
+* 2026-12-29 — 9c.test found two false promises of the sandbox for code that runs before the seal: a device could be opened with access mode 3, and code could be made in memory or through an output file that can be read. It also found a harmless start that ended with `SIGSYS` when the event thread started late (2 of 792). All are repaired in c/lgtk_seal.h and c/lgtk_launch.c. The orchestrator had read the code of 9c.launch before and missed them. Not stopped by design: a pinned file that is written in place after its hash, and what an X11 client can do.
+* 2026-12-29 — 9c.pin must not call a build that its user can write to pinned: `.lake/build` is writable.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.
