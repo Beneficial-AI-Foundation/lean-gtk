@@ -33,7 +33,7 @@ Guards (each exists once its task has landed; a guard that does not exist yet is
 ```sh
 scripts/check-hygiene.sh       # proof hygiene, axioms, environment and capability scans
 scripts/test-hygiene.sh        # the hygiene guard catches planted violations
-scripts/check-specs.sh         # specs.csv matches LeanGtk/Spec; every spec has one proof
+scripts/check-specs.sh         # specs.csv and SPEC/Challenge match LeanGtk/Spec; every spec has one proof
 scripts/check-probes.sh        # probes still elaborate
 scripts/check-codegen.sh       # generated C has no known slow pattern
 scripts/x11-smoke.sh           # X11 smoke test on a private display
@@ -57,7 +57,8 @@ The verified tree is everything under `LeanGtk/` except `LeanGtk/Driver/` and
 `axiom`, `sorry`, `panic!`, `unreachable!`, any `!` accessor (`get!`, `xs[i]!`, `.get!`,
 `head!`), `native_decide`, `decide +native`, `Float`, or iteration over a hash map whose order
 can reach an output. In `LeanGtk/Proofs/` also no `bv_decide`. Everywhere: no `sorry`, no
-`skipKernelTC`. `scripts/check-hygiene.sh` enforces this.
+`skipKernelTC`; only the claims in `SPEC/Challenge/` leave out their proofs.
+`scripts/check-hygiene.sh` enforces this.
 
 * Top-level theorems depend only on `propext`, `Classical.choice`, `Quot.sound`.
 * A requirement or theorem that cannot be met as stated is never weakened silently: leave it

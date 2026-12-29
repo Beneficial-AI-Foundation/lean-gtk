@@ -15,7 +15,7 @@ gotchas and decisions live in [progress.md](progress.md) (the ledger, maintained
 | Tests in N parallel parts (run all of them) | `lake exe tests --shard I/N` for I = 1…N |
 | Guard: proof hygiene, axioms, environment and capability scans | `scripts/check-hygiene.sh` (task 0.2, 0.3) |
 | Guard: the guard catches planted violations | `scripts/test-hygiene.sh` (task 0.2) |
-| Guard: `specs.csv` matches `LeanGtk/Spec` and every spec has one proof (needs an up-to-date `lake build`; it never builds) | `scripts/check-specs.sh` (task 0.4) |
+| Guard: `specs.csv` matches `LeanGtk/Spec`, every spec has one proof, and `SPEC/Challenge` restates PRIMARY specs (needs an up-to-date `lake build`; it never builds) | `scripts/check-specs.sh` (task 0.4) |
 | Guard: probes still elaborate | `scripts/check-probes.sh` (task 0.7) |
 | Guard: a package that requires lean-gtk can have its own `Tests.*` modules (needs `lake build` and `lake build tests`) | `scripts/check-consumer.sh` (task 23.1) |
 | Guard: generated C has no known slow pattern | `scripts/check-codegen.sh` (task 15.3) |
@@ -89,6 +89,9 @@ share a group file.
   (Plan.md §3.1 lists the order).
 * `LeanGtk/Spec/` — statements (`def … : Prop`). `LeanGtk/Proofs/` — one theorem per statement.
   Code imports neither.
+* `SPEC/Challenge.lean`, `SPEC/Challenge/` — the claims for a VeriLib certificate: some PRIMARY specs
+  under the names of their proofs, in words for users, each ending in `:= sorry`. In no Lake library
+  ([docs/specs-howto.md](docs/specs-howto.md)). `veriapps-build.toml` tells VeriLib what to check.
 * `LeanGtk/Driver/` — the IO loop. `LeanGtk/Dev/` — `#preview`, debug tools. Not in the
   verified tree, but still no `sorry`.
 * `apps/` — executable roots only (`main` and nothing else of substance).
@@ -102,6 +105,7 @@ In the verified tree, never: `IO`, `partial`, `unsafe`, `extern`, `implemented_b
 `sorry`, `panic!`, `unreachable!`, any `!` accessor (`get!`, `xs[i]!`, `.get!`, `head!`),
 `native_decide`, `decide +native`, `Float`, or iteration over a hash map whose order can reach
 an output. In `LeanGtk/Proofs/` also no `bv_decide`. Everywhere: no `sorry`, no `skipKernelTC`.
+The only exception is `SPEC/Challenge/`, where `:= sorry` stands for the proof in `LeanGtk/Proofs`.
 
 Top-level theorems depend only on `propext`, `Classical.choice`, `Quot.sound`.
 

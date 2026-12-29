@@ -1,0 +1,13 @@
+# What VeriLib needs to certify lean-gtk: it checks the claims in SPEC/Challenge.lean against the
+# proofs in LeanGtk/Proofs. There are no downloads yet, so there is no [build] section, no
+# [platform.*] section and no output.
+
+[app]
+slug = "lean-gtk"
+lean_toolchain = "leanprover/lean4:v4.36.0"   # must equal lean-toolchain
+
+# The Lean code the certificate is about. The Lake project is the repository root. LeanGtk holds the
+# toolkit, its specifications (LeanGtk.Spec) and their proofs (LeanGtk.Proofs).
+[lean]
+src_dir = "."
+modules = ["LeanGtk"]

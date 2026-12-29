@@ -10,7 +10,8 @@ Standard library only; run with `python3 -I`.
 
 What is scanned: `LeanGtk.lean`, every `.lean` file under `LeanGtk/`, `Tests/` and `apps/`, and the
 `.lean` files directly in `scripts/` (not its subdirectories, so the planted fixtures under
-`scripts/hygiene-fixtures/` are never part of the real scan). `docs/` is not scanned. Comments,
+`scripts/hygiene-fixtures/` are never part of the real scan). `docs/` is not scanned, nor `SPEC/`, whose
+claims for VeriLib leave out their proofs (docs/specs-howto.md). Comments,
 string literals and character literals are blanked out before matching, so prose may name the
 forbidden constructs.
 
