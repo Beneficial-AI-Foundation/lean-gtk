@@ -37,6 +37,99 @@ private def receive (s : Socket) (size : Nat) : IO ByteArray := do
     buf := buf ++ b
   throw (.userError "incomplete response")
 
+-- A zero return or an unrelated socket error must never count as a refusal.
+private def refused (action : IO Nat) (expected : String) : IO Unit := do
+  match ← action.toBaseIO with
+  | .error (.userError message) => check (message == expected) s!"unexpected refusal: {message}"
+  | .error other => throw other
+  | .ok n => throw (.userError s!"expected {expected}, write returned {n}")
+
+private def denied := "service write no longer authorized"
+
+-- Fill the private stream with whole one-byte messages. Stop only after
+-- observing both an actual zero and backpressure, independent of capacity.
+private def zeroRetry : IO Unit := withPair fun tx rx => do
+  let marker : ByteArray := ⟨#[0x5a]⟩
+  let start ← now
+  let mut count := 0
+  let mut full := false
+  for _ in [:1000000] do
+    let n ← tx.writeChecked marker 0 (start ≤ ·)
+    check (n ≤ 1) "bad single-byte count"
+    count := count + n
+    if n == 0 then
+      unless (← tx.poll true (some 0)).writable do
+        full := true
+        break
+  check (full && count > 0) "no checked write returned zero under backpressure"
+  -- The same offset-zero retry must fail even while the socket is full.
+  -- Once drained, an unchecked retry would put an extra byte on the wire.
+  refused (tx.writeChecked marker 0 (fun _ => false)) denied
+  check ((← receive rx count) == ⟨Array.replicate count 0x5a⟩) "backpressure prefix changed"
+  check (← tx.poll true (some 2000)).writable "pair did not drain"
+  refused (tx.writeChecked marker 0 (fun _ => false)) denied
+  check (← rx.read 1).isNone "denied retry leaked a byte"
+  check ((← tx.writeChecked marker 0 (start ≤ ·)) == 1) "authorized retry made no progress"
+  check ((← receive rx 1) == marker) "retry delivered a different byte"
+  check (← rx.read 1).isNone "duplicate retry"
+
+-- Match each acknowledged range against its absolute position, even
+-- if a single native write requires multiple reads.
+private def drainRange (rx : Socket) (frame : ByteArray) (lo hi : Nat) : IO Unit := do
+  let mut pos := lo
+  -- The shim maps an interrupted read to none. Allow bounded retries.
+  for _ in [:hi - lo + 8] do
+    if pos == hi then return
+    let some chunk ← rx.read (hi - pos) | continue
+    check (!chunk.isEmpty && pos + chunk.size ≤ hi) "invalid checked read size"
+    check (chunk == frame.extract pos (pos + chunk.size)) "checked suffix changed"
+    pos := pos + chunk.size
+  throw (.userError "incomplete checked range")
+
+-- Grow the frame until the kernel really accepts a proper prefix.
+-- The unique first and final bytes distinguish a restart from a suffix.
+private def continuation : IO Unit := withPair fun tx rx => do
+  let mut body : ByteArray := ⟨Array.replicate 65536 0x77⟩
+  while body.size ≤ Limits.default.displayReply do
+    let frame := (body.set! 0 0x11).set! (body.size - 1) 0xfe
+    let mut offset := 0
+    let mut partialSeen := false
+    for _ in [:65536] do
+      check (← tx.poll true (some 2000)).writable "stalled private pair"
+      let n ← tx.writeChecked frame offset (fun _ => offset == 0)
+      check (offset + n ≤ frame.size) "checked send exceeded buffer"
+      drainRange rx frame offset (offset + n)
+      offset := offset + n
+      if offset == frame.size then break
+      if offset > 0 then partialSeen := true
+    check (offset == frame.size) "incomplete checked send"
+    check (← rx.read 1).isNone "trailing continuation bytes"
+    if partialSeen then
+      refused (tx.writeChecked frame 0 (fun _ => false)) denied
+      check (← rx.read 1).isNone "continuation authorized a new frame"
+      return
+    if 2 * body.size > Limits.default.displayReply then break
+    body := body ++ body
+  throw (.userError "no partial checked send within the display limit")
+
+private def checkedWrites : IO Unit := do
+  if System.Platform.isWindows then
+    -- This target has no POSIX pair. Check the platform refusal itself.
+    let .error (.unsupportedOperation ..) ← (withPair fun _ _ => pure ()).toBaseIO
+      | throw (.userError "unexpected Windows socket-pair result")
+    return
+  withPair fun tx rx => do
+    let frame : ByteArray := ⟨#[0,0x41,0xff,0x42,0]⟩
+    let start ← now
+    refused (tx.writeChecked frame 0 (· < start)) denied
+    refused (tx.writeChecked frame (frame.size + 1) (fun _ => true)) "invalid write offset"
+    check (← rx.read 1).isNone "bytes after fresh denial or invalid offset"
+    check ((← tx.writeChecked frame 0 (start ≤ ·)) == frame.size) "short permitted frame"
+    check ((← receive rx frame.size) == frame) "wrong permitted bytes"
+    check (← rx.read 1).isNone "extra permitted bytes"
+  zeroRetry
+  continuation
+
 private def handshake (s : Socket) (request : ByteArray) : IO ByteArray := do
   check (← s.read 1).isNone "read should initially block"
   check (← s.poll true (some 500)).writable "expected writable socket"
@@ -87,14 +180,15 @@ private def exercise (display : Nat) (authority : ByteArray) : IO Unit := do
   check (← fails (s.read 1)) "read after close"
   check (← fails (s.write .empty)) "write after close"
 
-/-- Validate clock and display-number bounds. Use only an explicitly supplied
-private test display for the connection and disconnect cases. -/
+/-- Validate checked writes, clock and display-number bounds. Use only an
+explicitly supplied private test display for connection and disconnect. -/
 def suite : Suite where
   name := "driver.posix"
   run := do
     let t ← now
     let a ← expect "monotonic ns" (t ≤ (← now))
     let b ← expect "display number bounds" (← fails (connect 0x100000000))
+    checkedWrites
     let some address ← IO.getEnv "LGTK_TEST_DISPLAY" | return a + b
     let some file ← IO.getEnv "LGTK_TEST_AUTH" | return a + b + 1
     let some n := (address.dropPrefix ":").toString.toNat? | return a + b + 1
