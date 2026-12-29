@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 70 (its workers started during wave 69) — 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (done, merged); 7c.rec.audio, 7c.rec.bus, 7c.rec.display and 7c.rec.lookup by a new worker (wt, v69-recursion); 7b.rest (wt, v69-rest); 9c.pin (wt, v69-pin)
+Wave 70 (its workers started during wave 69) — 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (done, merged); 7c.rec.audio, 7c.rec.bus, 7c.rec.display and 7c.rec.lookup by a new worker (wt, v69-recursion); 7b.rest (wt, v69-rest); 9c.pin (done, merged); 9.exit (solo, waits for the gate and CI); 4a and 4a.app by a new worker (wt, v70-login)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -546,10 +546,22 @@ systems. Record what was skipped. Reject a report that substitutes another execu
 | 9c | Specify exact Linux sandbox, residual display/delegation powers, OS assumptions and device versus supplied picture distinction | 9a, 1b.driver | docs/restricted-linux.md | new | done (2026-12-29) |
 | 9c.launch | Enforce before app code, retain startup and display, deny devices, inherited/received handles, brokers, delegation and unauthorized exec. Abort failed setup | 9c, 9b.shim, 8a.RandR.caller, 8a.XSettings.caller | scripts/restricted-hello.sh,c/,Driver/Posix,Driver/Run,scripts/envscan.lean,lakefile.lean | wt | done (2026-12-29) |
 | 9c.test | Run §9 isolated fake device, mock broker and allowed controls, startup/render, policy failure, handle cleanup, interruption and exit | 9c.launch | scripts/test-restricted.sh,Tests/Backend/Restricted | wt | done (2026-12-29) |
-| 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | doing (2026-12-29) |
-| 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | done (2026-12-29) |
+| 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | doing (2026-12-29) |
 
 Exit criterion checked: [ ]
+
+| Point | Evidence |
+|---|---|
+| Target `native_plan_permitted` | Proved, with `native_start_permitted` and `native_start_refused` for the whole start on X11 |
+| Startup and a permitted render | `scripts/test-sealed-hello.sh`: 75 checks, two exact frames, a click, 100 starts |
+| Denied requests with a control that succeeds | `scripts/test-restricted.sh`: 49 attempts after the seal on two threads, and before it from a constructor and an initializer. A device in the messages of the display and three mock brokers, each of which logs its control |
+| Inherited handles, failed policy load, interruption, normal end | The same script: seven descriptor numbers, 12 kinds of streams, 17 injected failures, about 250 points of interruption, cleanup after each |
+| Unapproved caller and disallowed argument | `scripts/test-hygiene.sh`, `Tests/Backend/NativeRequest`, `scripts/x11-native-request.sh` |
+| Sanitizers | `scripts/sanitize.sh`: 78 functions run, 97 skipped here because they need macOS or Windows |
+| Another executable or policy is refused | `scripts/profile-evidence.py verify`, 118 planted cases. A real record of an installation owned by root was accepted |
+| Not tested | x86_64, other kernels, a real camera. Four calls have no control on this kernel (`docs/restricted-linux.md`) |
+| Not covered | Other X11 clients, a pinned file written in place, the kernel and the trusted C code |
 
 ## Phase 8 — Password confidentiality
 
@@ -562,8 +574,8 @@ app effect. For the positive case, test two distinct edits that the program actu
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 4a | Specify §4 observer and data flow for every channel, messages, retained state, undo, schedule, timing, OS input and explicit release | 1a | docs/login-observer.md | new | todo |
-| 4a.app | Build restricted two-window sign-in, separate secrets and clear reachable secret/undo at logout | 4a, 1b | App/Login | wt | todo |
+| 4a | Specify §4 observer and data flow for every channel, messages, retained state, undo, schedule, timing, OS input and explicit release | 1a | docs/login-observer.md | new | doing (2026-12-29) |
+| 4a.app | Build restricted two-window sign-in, separate secrets and clear reachable secret/undo at logout | 4a, 1b | App/Login | wt | doing (2026-12-29) |
 | 4a.observe | Compare all §4 outputs, public host access, refusals, termination and length. Prove inaccessible omitted fields and disabled channels absent | 4a.app | App/LoginObserver | wt | todo |
 | 4b | Define input relation without output assumptions, justify shape/public context, prove initialization and distinct related edits | 4a.observe, 2c.deny, 6c.press | App/LoginRelation | wt | todo |
 | 4b.edit | Prove edit, paste, composition and undo preservation via secret_fields and secret_values. Fix byte-limit divergence | 4b | App/LoginRelation | wt | todo |
@@ -633,7 +645,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 | 6 | Security/PresentedInput, route_last_publication, gate_from_presentations, secure_press_reachable | pending | unaudited |
 | 7 | Stability/WindowBounds, Stability/TreeDepth, Stability/HitWork, multi_input_initial and multi_input_admission. multi_pending_input_bounded across Multi.Turns. Expanded count only, window_backlog_bounded, accepted_tree_depth, hit_work_bound | docs/resource-bounds.md inventory, X11 input cost proofs | Physical memory, native stack and producers require separate evidence |
 | 8 | Stability/X11SettingsReaders, Stability/WaylandInputReaders, Stability/IBusText, Stability/MacTransferReaders, randr_reply_consumed, randr_monitor_fields, seat_event_checked, ibus_text_bounded, mac_pasteboard_bounded | randr_reply_consumed, xsettings_property_consumed, x11.randr, x11.xsettings and fuzz x11ext. randr_wire_agreement, randr_stream_framing, randr_session_reply and randr_backend_reply at 802537a. randr_negotiation, randr_monitor_ticket, randr_monitor_installation and session controls at 3f8d267. randr_monitor_invalidation and negative subscription/version fixtures at 62613bc. randr_monitor_initial and conditional randr_ticket_consistency at cea46d7, randr_poll_consistency at 5c43b0e. StartupConsistent.poll and scale_handoff at f93d580. StartupConsistent.route_link and receive_link at 64f0113. StartupConsistent.route_discovery and discovery_error at 9205fa9 with opcode conflict case. PacketReachable.opcodes and discovery_failure at 8fcb23f exclude conflicts on packet histories. Admission.Read.link, Link.discovery_link, discovery_error and terminal at 6cd7928 with 20000 x11ext streams. StartupConsistent.monitor_reply, monitor_notification, Link.refresh_link and monitor_error at f345494. SerialSafe.no_ticket, SelectionWrite.auxiliary, XdndWrite.auxiliary and pollSettings_serials at 742d981. SelectionPeer and XdndPeer claims_step and delivered_unclaimed at bacf96e, SelectionWire and XdndWire claims_poll, claims_receive and unclaimed_monitor at 4cb378c. PacketReachable.aux and monitor_separate at 1d6d22c. Reply.randr_source and StartupConsistent.interleaved at e0208ed. State.event_dispatch and StartupConsistent.other_event at f938646. StartupConsistent.other_answer and ReplyPath.other_answer at 6a49816. StartupConsistent.read_other and read_ready at 8940fdb. PacketReachable.link_failure and StartupConsistent.link_reply at ebf4717. randr_read_consistency and Link.display_consistent at 587db03. PacketReachable.consistent and PacketStep.consistent at 1886ebd. RandR.Link.initialized, before_consistent and member_consistent at 5e5315a. randr_monitor_reachable and positive transcript at 6b5ddf3. Collision controls and valid negotiation at 521a353. randr_reply_work at 0e2f6b5 | unaudited |
-| 9 | Security/NativeRequests, native_plan_permitted | docs/native-calls.md, static ELF inspection f92df0b | unaudited |
+| 9 | Security/NativeRequests, native_plan_permitted, native_start_permitted, native_start_refused | docs/native-calls.md, docs/restricted-linux.md, docs/restricted-policy.json, the table of phase 7 | Kernel, launcher, loader, C library, Lean runtime. aarch64 Linux with X11 only |
 | 4 | Privacy/SecretTrace, login_public_step, login_public_trace | pending | unaudited |
 | 5 | Security/AuthSession, Privacy/AuthObservation, auth_reply_once, auth_owner_live, auth_result_only | pending | unaudited |
 | 10 | registry checks | scripts/check-claims.py and six negative controls passed. Draft only | unaudited |
@@ -769,6 +781,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * `List.zip` of the library overflows a 1 MiB stack at 20 000 pairs: use `Fold.zip`.
 * A helper definition that only proofs use is compiled all the same. Mark it `noncomputable`, or `core.recursion` lists it.
 * A statement about an experiment module puts the module into the public API: keep it in the group of the experiment.
+* `cmd | grep -q` under `pipefail` fails when `cmd` is expected to fail.
+* After a change to a file named in docs/restricted-policy.json run `python3 -I scripts/profile-evidence.py policy` and review the difference, or the gate stops.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -828,6 +842,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — 9c.test found two false promises of the sandbox for code that runs before the seal: a device could be opened with access mode 3, and code could be made in memory or through an output file that can be read. It also found a harmless start that ended with `SIGSYS` when the event thread started late (2 of 792). All are repaired in c/lgtk_seal.h and c/lgtk_launch.c. The orchestrator had read the code of 9c.launch before and missed them. Not stopped by design: a pinned file that is written in place after its hash, and what an X11 client can do.
 * 2026-12-29 — 9c.pin must not call a build that its user can write to pinned: `.lake/build` is writable.
 * 2026-12-29 — Keys are not refused for their depth: comparison and printing are loops now, proved equal to the recursion (`value_walks`). Comparing two small nested keys takes about twice as long (37 ns for 16, a record 60 ns for 23), number and string keys are unchanged. Glyphs in glyphs still use stack for each level: 3000 levels work with 1 MiB, and the default limit is 8, so only an application that raises `Limits.glyphDepth` above about 2000 has to care.
+* 2026-12-29 — The answer about the camera is "No, not by itself" and not "No", because sealed code is a full X11 client and could use another program on the same screen. It holds for an installation owned by root that `profile-evidence.py verify` accepts. The repository has the policy and no evidence file, as the hashes fit one build on one system. An evidence file has no signature: 10b.pin has to say by which trusted way it comes.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.
