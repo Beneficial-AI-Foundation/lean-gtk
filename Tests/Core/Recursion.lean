@@ -1,8 +1,81 @@
 import LeanGtk.App.Animation
 import LeanGtk.App.ControlState
+import LeanGtk.App.Fast.Blit
 import LeanGtk.App.Runtime
 import LeanGtk.App.ScrollMotion
 import LeanGtk.App.Snapshot
+import LeanGtk.Graphics.Blur
+import LeanGtk.Graphics.Bounds
+import LeanGtk.Graphics.Checksum
+import LeanGtk.Graphics.Clip
+import LeanGtk.Graphics.Composite
+import LeanGtk.Graphics.Coverage
+import LeanGtk.Graphics.Cull
+import LeanGtk.Graphics.Damage
+import LeanGtk.Graphics.Deflate
+import LeanGtk.Graphics.Denote
+import LeanGtk.Graphics.DisplayList
+import LeanGtk.Graphics.Fast.Bilinear
+import LeanGtk.Graphics.Fast.Blend
+import LeanGtk.Graphics.Fast.BlendRows
+import LeanGtk.Graphics.Fast.Border
+import LeanGtk.Graphics.Fast.DenseRow
+import LeanGtk.Graphics.Fast.Fill
+import LeanGtk.Graphics.Fast.Filters
+import LeanGtk.Graphics.Fast.Flatten
+import LeanGtk.Graphics.Fast.GridDraw
+import LeanGtk.Graphics.Fast.Image
+import LeanGtk.Graphics.Fast.ImageRow
+import LeanGtk.Graphics.Fast.Inflate
+import LeanGtk.Graphics.Fast.Layers
+import LeanGtk.Graphics.Fast.Nearest
+import LeanGtk.Graphics.Fast.Occlusion
+import LeanGtk.Graphics.Fast.PageShift
+import LeanGtk.Graphics.Fast.Paint
+import LeanGtk.Graphics.Fast.Parallel
+import LeanGtk.Graphics.Fast.PathInt
+import LeanGtk.Graphics.Fast.PathIntRect
+import LeanGtk.Graphics.Fast.PixelFormat
+import LeanGtk.Graphics.Fast.Rounded
+import LeanGtk.Graphics.Fast.RowBlocks
+import LeanGtk.Graphics.Fast.RowReuse
+import LeanGtk.Graphics.Fast.Scratch
+import LeanGtk.Graphics.Fast.Scroll
+import LeanGtk.Graphics.Fast.SmallSort
+import LeanGtk.Graphics.Fast.Solid
+import LeanGtk.Graphics.Fast.SolidRow
+import LeanGtk.Graphics.Fast.Stroke
+import LeanGtk.Graphics.Fast.Tiles
+import LeanGtk.Graphics.Fast.Transfer
+import LeanGtk.Graphics.Fast.Triple
+import LeanGtk.Graphics.Fast.TripleCursor
+import LeanGtk.Graphics.Fill
+import LeanGtk.Graphics.FillLemmas
+import LeanGtk.Graphics.Flatten
+import LeanGtk.Graphics.FlattenClosed
+import LeanGtk.Graphics.Fuel
+import LeanGtk.Graphics.Image
+import LeanGtk.Graphics.Inflate
+import LeanGtk.Graphics.Mask
+import LeanGtk.Graphics.Notation
+import LeanGtk.Graphics.Opaque
+import LeanGtk.Graphics.Paint
+import LeanGtk.Graphics.Path
+import LeanGtk.Graphics.PixelFormat
+import LeanGtk.Graphics.Png.ChunkLemmas
+import LeanGtk.Graphics.Png.Chunks
+import LeanGtk.Graphics.Png.Decode
+import LeanGtk.Graphics.Png.Encode
+import LeanGtk.Graphics.Png.ParseLemmas
+import LeanGtk.Graphics.Png.PixelLemmas
+import LeanGtk.Graphics.Png.Pixels
+import LeanGtk.Graphics.Png.RoundTrip
+import LeanGtk.Graphics.Render
+import LeanGtk.Graphics.RenderCounted
+import LeanGtk.Graphics.Stroke
+import LeanGtk.Graphics.StrokeLemmas
+import LeanGtk.Graphics.Surface
+import LeanGtk.Tree.Env
 import LeanGtk.Tree.Fast.Arena
 import LeanGtk.Tree.Fast.Columns
 import LeanGtk.Tree.Fast.Cull
@@ -76,7 +149,6 @@ import LeanGtk.Widgets.Toolbar
 import LeanGtk.Widgets.Tooltip
 import LeanGtk.Widgets.WindowChrome
 import LeanGtk.Widgets.WindowControls
-import LeanGtk.Tree.Env
 import Tests.Kit.DeepCalls
 import Tests.Kit.DeepControl
 import Tests.Kit.Suite
@@ -102,6 +174,10 @@ private inductive Bound where
   /-- A hash table updates the bucket of one key, one call for each earlier key of the same bucket. The table has
   at most one key for each node of an accepted tree. -/
   | bucket
+  /-- One call for each band of a parallel frame, `parallel_bands_bounded`. -/
+  | bands
+  /-- Row 7c.rec.image of the plan decides it. Nothing is claimed here. -/
+  | later
   deriving Repr
 
 private def compare (area : String) (found : List String) (known : List (String × Bound)) : IO Nat := do
@@ -137,6 +213,22 @@ private def frame : List (String × Bound) := [
   ("Runtime.needsCapture",.levels),("ScrollMotion.install",.levels),("Spans.layered",.levels),("Spans.run",.levels),
   ("Transactions.collect",.levels),("Transactions.presented",.statement),("Transitions.entering",.levels),
   ("Transitions.scan",.levels),("TreeArena.pack",.levels),("WindowAnimation.Controls.stage",.bucket)]
+
+private def raster : List (String × Bound) := [
+  ("Clip.bounds",.levels),("Clip.cov",.levels),("Damage.nested",.levels),("Damage.same",.levels),
+  ("Damage.sameChildren",.levels),("Damage.siblings",.levels),("Deflate.Ref.rev",.later),
+  ("Deflate.deflateStoredFrom",.later),("DisplayList.Bounds.atMap",.levels),
+  ("DisplayList.Bounds.children",.levels),("DisplayList.checkChildren",.levels),
+  ("DisplayList.checkClip",.levels),("DisplayList.checkNode",.levels),("DisplayList.cull",.levels),
+  ("DisplayList.cullChildren",.levels),("DisplayList.depth",.statement),("DisplayList.eval",.levels),
+  ("DisplayList.evalChildren",.levels),("DisplayList.nodes",.statement),("Inflate.blocksW",.later),
+  ("Inflate.codesW",.later),("Inflate.decodeGoW",.later),("Inflate.readLengthsW",.later),
+  ("Occlusion.select?",.levels),("Parallel.bands",.bands),("Parallel.run",.levels),("Parallel.start",.bands),
+  ("Raster.Coverage.natSum",.statement),("Raster.FillProof.psum",.statement),
+  ("Raster.SmallSort.before",.statement),("Raster.SmallSort.behind",.statement),
+  ("RenderWork.clipNodes",.statement),("RenderWork.measure",.statement),
+  ("RenderWork.measureChildren",.statement),("RenderWork.visit",.statement),
+  ("RenderWork.visitChildren",.statement),("instDecidableEqClip.decEq",.levels)]
 
 private def leaf (label : String) (n : Nat) : Node Nat :=
   {kind := .text, props := {label}, handlers := {onTap := some n}}
@@ -190,14 +282,33 @@ private def loops : IO Nat := do
   return bad + (← expect "the trees differ" (texts 9 (bush 5 7) != texts 9 (bush 5 11) &&
     (texts 9 (bush 5 7)).length > 20))
 
+/-- A dashed line has all its edges after the rounds that the stroker allows. Half of them are not enough, so the
+check can fail. -/
+private def rounds : IO Nat := do
+  let pen := Raster.Stroke.Pen.make (Raster.Stroke.userToSub Aff.id) (1/2) {}
+  let mut bad := 0
+  for (name,dash,offset) in [("even",#[3,2],0),("odd",#[1,2,5],-7),("dots",#[0,4],0),("late",#[2,9,1,1],12)] do
+    let some (arr,per,ph) := Raster.Stroke.dashSetup {dash, dashOffset := offset} |
+      return ← expect s!"dash pattern {name}" false
+    let points := #[(⟨0,0⟩,false),(⟨9000,300⟩,false),(⟨9000,300⟩,true),(⟨40,7000⟩,false)]
+    let segs := Raster.Stroke.mkSegs pen .pen points
+    let st := Raster.Stroke.dashStartGo arr ph arr.size 0 0
+    let walk (n : Nat) := Raster.Stroke.dashLoop {cap := .round} 0 pen segs arr n {idx := st.1, rem := st.2} #[]
+    let most := segs.size + Raster.Stroke.dashEstimate arr per segs + 1
+    bad := bad + (← expect s!"dash pattern {name}, all rounds"
+      ((walk most).size > 20 && (walk most).size == (walk (4 * most)).size))
+    bad := bad + (← expect s!"dash pattern {name}, half the rounds" ((walk (most / 2)).size < (walk most).size))
+  return bad
+
 /-- Functions that use stack, and the loops that replaced some of them. -/
 def suite : Suite where
   name := "core.recursion"
   run := do
-    return (← control) + (← loops) +
+    return (← control) + (← loops) + (← rounds) +
       (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Fold,
         LeanGtk.Core.Walk]).2 view) +
       (← compare "frame" (deepCalls% [LeanGtk.Tree,LeanGtk.App.Runtime,LeanGtk.App.ScrollMotion,
-        LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame)
+        LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame) +
+      (← compare "raster" (deepCalls% [LeanGtk.Graphics,LeanGtk.App.Fast.Blit]).2 raster)
 
 end Tests.Core.Recursion

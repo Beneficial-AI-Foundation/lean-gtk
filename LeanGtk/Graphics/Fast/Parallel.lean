@@ -810,4 +810,16 @@ theorem even_length (workers grain : Nat) (clip : IRegion) (s : Surface) (lo hi 
   have le : count workers grain clip s ≤ workers := Nat.min_le_left ..
   exact Nat.le_trans this (by omega)
 
+/-- An automatic partition starts at most one task for each row, however many workers there are. -/
+theorem even_rows (workers grain : Nat) (clip : IRegion) (s : Surface) (lo hi : Nat)
+    (h : 1 < count workers grain clip s) :
+    (bands (even (count workers grain clip s) clip s) lo hi).length ≤ s.h := by
+  have := bands_length (even (count workers grain clip s) clip s) lo hi
+  rw [even,List.length_replicate] at this
+  have le : count workers grain clip s ≤ s.h := by
+    refine Nat.le_trans (Nat.min_le_right ..) (Nat.le_trans (Nat.min_le_left ..) ?_)
+    simp only [clipHi]
+    omega
+  exact Nat.le_trans this (by omega)
+
 end LeanGtk.Parallel

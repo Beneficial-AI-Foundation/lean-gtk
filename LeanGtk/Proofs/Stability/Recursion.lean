@@ -69,4 +69,18 @@ theorem transitions_bounded : Spec.transitions_bounded :=
     have h := Transitions.update_bounded ok
     ⟨h,fun later stop => Transitions.State.advance_bounded h later stop⟩⟩
 
+/-! ## Loops of the rasterizer -/
+
+/-- By `Raster.Stroke.dash_fuel`: a line crosses at most `⌊length / period⌋ + 1` whole periods. -/
+theorem dash_rounds_suffice : Spec.dash_rounds_suffice :=
+  fun line dm pen metric pts arr _ ph extra es h =>
+    ⟨Raster.Stroke.dashStart_fuel arr ph extra arr.size 0 0 (Nat.le_add_left ..),
+      Raster.Stroke.dash_fuel line dm pen metric pts h extra es⟩
+
+/-- Each loop has its lemma in `Graphics/Fuel`. -/
+theorem raster_rounds_suffice : Spec.raster_rounds_suffice :=
+  ⟨fun es bot idx extra act => Raster.activate_fuel es bot extra es.size idx act (Nat.le_add_left ..),
+    fun es extra a b c d => Raster.edgeBBox_fuel es extra es.size 0 a b c d (Nat.le_add_left ..),
+    Raster.Stroke.cubicPts_end,Raster.segCount_spec,Raster.Stroke.arcCount_spec⟩
+
 end LeanGtk.Proofs

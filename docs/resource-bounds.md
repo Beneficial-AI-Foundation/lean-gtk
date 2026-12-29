@@ -123,7 +123,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.Layout, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Check,Mirror,Snap,DebugPaint}`, `Layout/Fast/Scratch` | Source height, prepared layout, boxes and snapped children, sibling folds and grid row/column counts. Preparation checks H/N/K at entry | `layout_depth`. See [levels of every tree](#levels-of-every-tree-7c). `layout_linear` is a step model. Fast paths are compared with the plain ones by tests |
 | 7c.rec.frame, `App/{Runtime,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation,PixelStore}`, `Tree/Fast/{Paint,PaintFrame}` | Snapshot walks, interpolated and outgoing trees, per-node tracks and pixel lists. Bound both previous and next tree and synthetic wrappers | `stored_frames_bounded`, `stored_frames_bounded_hosts`, `transitions_bounded`. The answer for each site is in [Between two frames](#between-two-frames-7crecframe) |
 | 7c.Graphics, `Tree/Paint.buildPaint`, `compile`, `Graphics/{DisplayList,Bounds,Cull,Damage,Denote,RenderCounted}` | Display and clip nodes share N, H and K checked by `DisplayList.validate`. Group/clip/transform can expand one view into several levels | `paint_depth`. See [levels of every tree](#levels-of-every-tree-7c). `render_work_bound` covers counted rendering |
-| 7c.rec.raster, `Graphics/{Fill,Flatten,Stroke,Checksum}`, `Graphics/Fast/{DenseRow,Image,Parallel,PixelFormat,SmallSort,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Pixels, scan rows, edges, active spans, path commands, samples, dash steps and segments per curve. Input path length separate from per-curve caps | `fill_work_bound`, `stroke_work_bound`. Audit row and byte loops for tail calls, count temporary strips and all workers on fallback |
+| 7c.rec.raster, `Graphics/{Fill,Flatten,Stroke,Checksum}`, `Graphics/Fast/{DenseRow,Image,Parallel,PixelFormat,SmallSort,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Pixels, scan rows, edges, active spans, path commands, samples, dash steps and segments per curve. Input path length separate from per-curve caps | `fill_work_bound`, `stroke_work_bound`, `dash_rounds_suffice`, `raster_rounds_suffice`, `parallel_bands_bounded`. The answer for each site is in [Loops of the rasterizer](#loops-of-the-rasterizer-7crecraster) |
 | 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
 | 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
 | 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Remaining units, piece count, cluster spans, delimiter nesting and binary search interval. No P premise on arbitrary strings | Open non-tail payload paths and fuel adequacy. Bound output expansion and failure after longest prefix |
@@ -444,3 +444,25 @@ is dropped and the window keeps its last drawing until the next frame, and a ful
 The suite `tree.depth` tests both at one level less than the limit, at the limit and at one more.
 
 **Not covered:** the tracks of `animation.scroll`. No statement bounds how many of them a window keeps.
+
+### Loops of the rasterizer (7c.rec.raster)
+
+| Site | Rounds | Stack | Statement |
+|---|---|---|---|
+| `Graphics/Fill`, `Fast/DenseRow`, sparse rows: rows, sample lines, bytes of a row | The number of rows, of samples (`Config.samples`), of columns. The argument is the count itself | Constant | `fill_eq_coverage_spec`, `fill_work_bound` |
+| `activate`, `edgeBBox.go` | The number of edges, enough to reach the last one | Constant | `raster_rounds_suffice` |
+| `segCount`, `arcCount` | Up to `segCap` and `arcCap`. The result is fine enough or it is the cap | Constant | `raster_rounds_suffice` |
+| `cubicLoop`, `cubicLoopFD`, `cubicLoopFDW`, `Stroke.cubicPts` | One for each chord, the last point is the end of the curve | Constant | `raster_rounds_suffice` for `cubicPts` |
+| `Stroke.dashStartGo`, `Stroke.dashLoop` | The elements of the pattern, and segments + `dashEstimate` + 1. More rounds change nothing | Constant | `dash_rounds_suffice` |
+| `Stroke.strokeDPath`, sum of the dash rounds | One for each subpath | Constant, `Fold.sum` | |
+| `Fast/SmallSort`, `sortEdges` | Up to 64 entries by insertion, in loops. Above that `Array.mergeSort` of Lean's library | Constant, or one level for each halving | `sortBy_eq` |
+| `Fast/Parallel.bands`, `start` | One for each band | One call for each band, at most the workers and at most the rows of the surface | `parallel_bands_bounded`, in the group `Correctness/Parallel` |
+| `Parallel.run`, `Damage`, `Cull`, `Bounds`, `Occlusion.select?`, `Clip.cov` | Levels of a drawing or clip | At most H levels, siblings in loops | `paint_depth` |
+| `Checksum`, `Fast/{Image,PixelFormat,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Bytes or pixels, by a measure that falls | Constant | |
+
+**Repaired:** the sum of the dash rounds used `List.sum`, which is not a loop. A dashed path with 40 000 subpaths
+overflowed a stack of 1 MiB. The cases "edges" of `core.stress` run 1 000 000 subpaths and edges with this stack.
+`Graphics/{Deflate,Inflate,Png}` belong to 7c.rec.image. The suite lists their functions but gives no bound.
+
+**Not proved:** the memory of the strips in `Fast/Parallel`. Each band works on a copy of its rows, so together
+they hold the drawn rows a second time until they are joined. The runtime does not use this renderer.

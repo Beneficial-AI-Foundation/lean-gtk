@@ -46,4 +46,13 @@ def parallel_bounded : Prop :=
     (Parallel.bands (Parallel.even (Parallel.count workers grain clip s) clip s) lo hi).length
       ≤ workers
 
+/-- SECONDARY SPEC
+S-4. Starting the bands of a parallel frame uses stack for each band. An automatic partition has at most as many
+bands as workers, and at most as many as the surface has rows, whatever the number of workers. -/
+def parallel_bands_bounded : Prop :=
+  ∀ (workers grain : Nat) (clip : IRegion) (s : Surface) (lo hi : Nat),
+    1 < Parallel.count workers grain clip s →
+    let bands := Parallel.bands (Parallel.even (Parallel.count workers grain clip s) clip s) lo hi
+    bands.length ≤ workers ∧ bands.length ≤ s.h
+
 end LeanGtk.Spec

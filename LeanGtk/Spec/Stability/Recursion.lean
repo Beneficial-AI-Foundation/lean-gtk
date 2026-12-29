@@ -4,6 +4,7 @@ import LeanGtk.App.Stored
 import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.Graphics.Fuel
 import LeanGtk.View.Environment
 import LeanGtk.Widgets.Disclosure
 
@@ -105,5 +106,41 @@ def transitions_bounded : Prop :=
   ∀ {μ : Type} {lim : Limits} (old current : Transitions.Source μ lim) (prior out : Transitions.State) time
     explicit reduce, Transitions.update old current prior time explicit reduce = .ok out →
       out.Bounded lim ∧ ∀ later stop, (out.advance later stop).Bounded lim
+
+/-! ## Loops of the rasterizer (7c.rec.raster) -/
+
+/-- PRIMARY SPEC
+S-4, S-6. The number of rounds that the stroker allows for a dashed line is always enough: for every line, pen,
+dash pattern and offset, more rounds draw the same edges. So a dash pattern is never cut off in the middle of a
+line. The same holds for the search of the place in the pattern where a line starts. A pattern too fine for
+`maxDashSteps` is drawn solid before any round (`stroke_work_bound`). -/
+def dash_rounds_suffice : Prop :=
+  ∀ (line : StrokeStyle) (dm : Int) (pen : Raster.Stroke.Pen) (metric : Raster.Stroke.Metric)
+    (pts : Array (Raster.FPt × Bool)) (arr : Array Rat) (per ph : Rat) (extra : Nat) (es : Array Raster.Edge),
+    Raster.Stroke.dashSetup line = some (arr,per,ph) →
+    let segs := Raster.Stroke.mkSegs pen metric pts
+    let st := Raster.Stroke.dashStartGo arr ph arr.size 0 0
+    let rounds := segs.size + Raster.Stroke.dashEstimate arr per segs + 1
+    Raster.Stroke.dashStartGo arr ph (arr.size+extra) 0 0 = st ∧
+    Raster.Stroke.dashLoop line dm pen segs arr (rounds+extra) {idx := st.1, rem := st.2} es =
+      Raster.Stroke.dashLoop line dm pen segs arr rounds {idx := st.1, rem := st.2} es
+
+/-- PRIMARY SPEC
+S-4, S-6. The other loops of the rasterizer that count rounds also reach their end. The filler activates every
+edge that it should and reads every edge for the bounding box. A curve gets exactly the points of its count, and
+the last one is the end of the curve. The number of chords of a curve and of a round cap is fine enough for the
+tolerance, or it is the cap of the configuration. -/
+def raster_rounds_suffice : Prop :=
+  (∀ (es : Array Raster.Edge) (bot : Int) (idx extra : Nat) (act : Array Raster.Edge),
+    Raster.activate es bot (es.size+extra) idx act = Raster.activate es bot es.size idx act) ∧
+  (∀ (es : Array Raster.Edge) (extra : Nat) (a b c d : Int),
+    Raster.edgeBBox.go es (es.size+extra) 0 a b c d = Raster.edgeBBox.go es es.size 0 a b c d) ∧
+  (∀ (n : Nat) (a b c d : Raster.FPt) (acc : Array (Raster.FPt × Bool)), 0 < n →
+    (Raster.Stroke.cubicPts n a b c d n 1 acc).size = acc.size + n ∧
+      (Raster.Stroke.cubicPts n a b c d n 1 acc).back? = some (d,false)) ∧
+  (∀ cap m tol : Nat, 1 ≤ cap → let n := Raster.segCount cap m tol
+    1 ≤ n ∧ n ≤ cap ∧ (3 * m ≤ 4 * tol * (n * n) ∨ n = cap)) ∧
+  ∀ (cap : Nat) (r2 : Rat) (tol : Nat), 1 ≤ cap → let n := Raster.Stroke.arcCount cap r2 tol
+    1 ≤ n ∧ n ≤ cap ∧ (r2 ≤ 4 * (tol : Rat) * tol * ((n : Rat) * n * n * n) ∨ n = cap)
 
 end LeanGtk.Spec
