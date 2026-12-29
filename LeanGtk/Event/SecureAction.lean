@@ -73,4 +73,65 @@ def permit (s : State) (ctx : Grab.Context μ lim) (time : Nat)
 def run (xs : List (Sample μ lim)) : State :=
   xs.foldl (fun s x => observe s x.ctx x.time x.point) {}
 
+/-- What a window tells its monitor. A sample is one presented state. A reset says that something was
+not observed, or that the geometry changed, so that every dwell starts anew. -/
+inductive Observation (μ : Type) (lim : Limits) where
+  /-- The presented tree with the pointer at one time. -/
+  | sample (x : Sample μ lim)
+  /-- Whatever was seen before does not count any more. -/
+  | reset
+
+/-- One observation. -/
+def Observation.next (s : State) : Observation μ lim → State
+  | .sample x => observe s x.ctx x.time x.point
+  | .reset => {}
+
+/-- The monitor after these observations, from the oldest on. -/
+def replay (xs : List (Observation μ lim)) : State := xs.foldl Observation.next {}
+
+/-- The samples after the last reset. -/
+def sinceReset (xs : List (Observation μ lim)) : List (Sample μ lim) :=
+  xs.foldl (fun acc x => match x with
+    | .sample x => acc ++ [x]
+    | .reset => []) []
+
+/-- One more sample is the last one. -/
+theorem sinceReset_sample (xs : List (Observation μ lim)) (x : Sample μ lim) :
+    sinceReset (xs ++ [.sample x]) = sinceReset xs ++ [x] := by
+  simp only [sinceReset,List.foldl_append,List.foldl_cons,List.foldl_nil]
+
+private theorem split_last {α : Type} (P : List α → Prop) (nil : P [])
+    (snoc : ∀ xs x, P xs → P (xs ++ [x])) (xs : List α) : P xs := by
+  rw [← List.reverse_reverse xs]
+  generalize xs.reverse = ys
+  induction ys with
+  | nil => exact nil
+  | cons y ys ih => rw [List.reverse_cons]; exact snoc _ _ ih
+
+/-- A replay with resets is an ordinary run over the samples after the last one. -/
+theorem replay_run (xs : List (Observation μ lim)) : replay xs = run (sinceReset xs) := by
+  refine split_last (fun xs => replay xs = run (sinceReset xs)) rfl ?_ xs
+  intro xs x ih
+  cases x with
+  | sample x =>
+    rw [sinceReset_sample]
+    simp only [replay,run,List.foldl_append,List.foldl_cons,List.foldl_nil,Observation.next] at ih ⊢
+    rw [ih]
+  | reset => simp [replay,run,sinceReset,Observation.next]
+
+/-- The samples after the last reset are the end of the observations, in the same order. What is
+before them is nothing or ends with a reset. -/
+theorem sinceReset_suffix (xs : List (Observation μ lim)) :
+    ∃ pre, xs = pre ++ (sinceReset xs).map .sample ∧ (pre = [] ∨ ∃ p, pre = p ++ [.reset]) := by
+  refine split_last (fun xs => ∃ pre, xs = pre ++ (sinceReset xs).map .sample ∧
+    (pre = [] ∨ ∃ p, pre = p ++ [.reset])) ⟨[],rfl,.inl rfl⟩ ?_ xs
+  intro xs x ih
+  cases x with
+  | sample x =>
+    obtain ⟨pre,eq,last⟩ := ih
+    refine ⟨pre,?_,last⟩
+    rw [sinceReset_sample,List.map_append,← List.append_assoc,← eq]
+    rfl
+  | reset => exact ⟨xs ++ [.reset],by simp [sinceReset],.inr ⟨xs,rfl⟩⟩
+
 end LeanGtk.SecureAction

@@ -1390,6 +1390,23 @@ theorem update_subs (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
       split <;> rfl
   exact kept incoming.events (detach s).2
 
+/-- Nor do they change the host settings, and so the policy of protected actions. -/
+theorem update_host (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
+    (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
+    (drive : Scheduler.Drive) :
+    (update mode p s incoming cs e drive).state.cfg.host = s.cfg.host := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).cfg.host = t.cfg.host := by
+    induction events generalizing t with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih]
+      unfold window
+      split <;> rfl
+  have scaled (t : State Unit μ lim) (c : Snapshot.Context lim) :
+      ({t with cfg.context := c} : State Unit μ lim).cfg.host = t.cfg.host := rfl
+  exact kept incoming.events (detach s).2
+
 /-- A publication installs the program's list for the published model, resolved for `.main`. Without
 a publication the old list stays, and a closed window hears nothing. -/
 theorem publish_subs (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
@@ -2137,6 +2154,113 @@ theorem publishWindow_kept (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
     rw [ite_eq_right plain] at h
     have kept := publish_kept _ _ _ _ h
     simpa only [List.isEmpty_nil,Bool.true_and] using kept
+
+/-! ## What a publication tells the monitor of protected actions (Plan.md §4.6 H-8) -/
+
+/-- The change of the scale that the next published view brings, if one is staged. -/
+def State.rescaling (s : State σ μ lim) : Option Rat :=
+  s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor
+
+/-- What one call of the publisher did to the monitor and the pointer of a window. A published view is
+one observation of its tree, after a reset if the scale changed. The end of the window is one without a
+pointer. Everything else is none. -/
+def Watched (published ended : Bool) (s post : State σ μ lim) : Prop :=
+  post.cfg.host = s.cfg.host ∧
+  let cfg := Host.routing s.cfg.host []
+  let r := s.host.route
+  let q := post.host.route
+  if published then ∃ root, q.root = some root ∧
+    let at' := s.rescaling.elim r.pointer fun k => r.pointer.map (Route.rescaledPoint lim k)
+    q.watch = Route.seen cfg (some {root, session := q.session, accept := s.cfg.host.routing.accept})
+      (r.activation.tick lim s.host.clock.now).now
+      (if s.rescaling.isSome then {} else r.gate,at') at'
+  else if ended then q.watch = Route.seen cfg (Route.context cfg r) r.activation.now r.watch none
+  else q.watch = r.watch
+
+private theorem focus_watch (s : State σ μ lim) :
+    (applyFocus s).1.host.route.watch = s.host.route.watch ∧ (applyFocus s).1.cfg = s.cfg := by
+  refine ⟨?_,(focus_told s).1⟩
+  unfold applyFocus
+  split
+  · rfl
+  · exact Prod.ext (Route.requestFocus_shows ..).2 ((Route.quiet_pointer (Host.routing _ _) _).1 _)
+
+private theorem installFrame_watch (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) (ended : Bool) :
+    Watched true ended s (installFrame p s f bounded).state := by
+  refine ⟨by simp only [installFrame,(focus_watch _).2],f.snapshot.layout.root,?_,?_⟩
+  · simp only [installFrame,focus_root,Host.present_root]
+  · simp only [installFrame,(focus_watch _).1,(focus_registration _).2,Host.present_watch,
+      (Host.present_registration _ _ _ _).2,Host.rescale_watch,Host.rescale_now,
+      (Host.rescale_preserves _ _ _ _).1,(Host.rescale_preserves _ _ _ _).2.1]
+    rw [show (Host.rescale s.cfg.host s.subscriptions _ _).state.route.pointer = _ from
+      congrArg Prod.snd (Host.rescale_watch ..)]
+    rfl
+
+/-- The end of a window, also of one that waits for its last callbacks. -/
+theorem shutdown_watch (s : State σ μ lim) : Watched false true s (shutdown s).state :=
+  ⟨rfl,Host.close_watch ..⟩
+
+private theorem failed_watch (s : State σ μ lim) (e : Error) :
+    Watched false false s (failedFrame s e).state := ⟨rfl,rfl⟩
+
+/-- Every branch of the publisher of a single window. -/
+theorem publish_watch (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Work σ μ ε lim) :
+    let post := publish mode p incoming w
+    Watched post.published (incoming.retry.isEmpty && w.state.ending) w.state post.state := by
+  simp only [publish]
+  split
+  · rename_i waits
+    have open' : (incoming.retry.isEmpty && w.state.ending) = false := by
+      simp only [State.ending]
+      cases a : incoming.retry.isEmpty <;> cases b : w.state.host.queue.items.isEmpty <;>
+        simp [a,b] at waits ⊢
+    rw [open']
+    exact ⟨rfl,rfl⟩
+  rename_i settled
+  have settled : incoming.retry.isEmpty = true ∧ w.state.host.queue.items.isEmpty = true := by
+    simpa using settled
+  split
+  · rename_i ends
+    have over : (incoming.retry.isEmpty && w.state.ending) = true := by
+      simp only [State.ending,settled.1,settled.2,ends,Bool.and_self]
+    rw [over]
+    exact shutdown_watch _
+  rename_i open'
+  have stays : (incoming.retry.isEmpty && w.state.ending) = false := by
+    simp only [State.ending,settled.1,settled.2,Bool.true_and]
+    simpa using open'
+  rw [stays]
+  split
+  · split
+    · exact failed_watch _ _
+    · exact installFrame_watch _ _ _ _ _
+  · exact ⟨congrArg Config.host (focus_watch _).2,(focus_watch _).1⟩
+
+/-- The same for a slot of a window set, in full screen too. The staged scale is that of the state which
+the slot hands over. -/
+theorem publishWindow_watch (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) :
+    let post := publishWindow mode s w subs
+    Watched post.published s.ending s post.state := by
+  simp only [publishWindow]
+  split
+  · rename_i full
+    simp only [Bool.and_eq_true,Bool.not_eq_true'] at full
+    rw [show s.ending = false by simp [State.ending,full.1.1.2,full.1.2]]
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact installFrame_watch _ _ _ _ _
+    · exact failed_watch _ _
+  · have h := publish_watch mode (windowProgram w subs) {state := s.host}
+      ⟨s,[],Commands.run s.host.route.activation s.host.route.session s.host.commands [],[],[]⟩
+    simp only [List.isEmpty_nil,Bool.true_and] at h
+    exact h
 
 end Runtime
 end LeanGtk

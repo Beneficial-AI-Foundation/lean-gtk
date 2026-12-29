@@ -4349,6 +4349,542 @@ theorem replaced (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) 
       (close cfg s).state.session = (Lifecycle.step s.session none).1 :=
   ⟨⟨rfl,rfl⟩,rfl,rfl⟩
 
+/-! ## What the monitor of protected actions hears (Plan.md §4.6 H-8)
+
+`Config.observe` is called in one place, with the presented tree. These theorems say which steps call
+it, with what, and that the recorded pointer moves with it. -/
+
+-- A reaction to an event neither moves the pointer nor speaks to the monitor.
+private def Calm (a b : State μ lim α) : Prop :=
+  a.gate = b.gate ∧ a.pointer = b.pointer ∧ a.activation = b.activation ∧ a.session = b.session
+
+private theorem Calm.rfl {a : State μ lim α} : Calm a a := ⟨Eq.refl _,Eq.refl _,Eq.refl _,Eq.refl _⟩
+
+private theorem Calm.trans {a b c : State μ lim α} (x : Calm a b) (y : Calm b c) : Calm a c :=
+  ⟨x.1.trans y.1,x.2.1.trans y.2.1,x.2.2.1.trans y.2.2.1,x.2.2.2.trans y.2.2.2⟩
+
+private theorem focusAt_calm (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
+    Calm (focusAt s f m p).state s := by
+  dsimp only [focusAt]
+  split <;> exact .rfl
+
+private theorem advance_calm (cfg : Config μ lim α) (s : State μ lim α) (i : Arena.Input) :
+    Calm (advance cfg s i).state s := by
+  unfold advance
+  split <;> exact .rfl
+
+private theorem cancel_calm (cfg : Config μ lim α) (s : State μ lim α) :
+    Calm (cancelContest cfg s).state s := advance_calm cfg s .cancel
+
+private theorem begin_calm (cfg : Config μ lim α) (s : State μ lim α)
+    (r : Grab.Recipient μ lim) (p : Option Point) : Calm (beginContest cfg s r p).state s := by
+  have start (o : Output μ lim α) (h : Calm o.state s) :
+      Calm (beginContest.start cfg s r p o).state s := by
+    unfold beginContest.start
+    dsimp only
+    split <;> exact h
+  unfold beginContest
+  split
+  · split
+    · exact .rfl
+    · exact start _ (cancel_calm cfg s)
+  · exact start _ .rfl
+
+private theorem multiline_calm (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (r : Option Lifecycle.Owner) : Calm (multilineInput cfg s e r).2.state s := by
+  simp only [multilineInput,Id.run,pure]
+  repeat' split
+  all_goals exact .rfl
+
+private theorem notify_calm (cfg : Config μ lim α) (s : State μ lim α)
+    (d : Grab.Delivery μ lim) : Calm (notify cfg s d).state s := by
+  unfold notify
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact .rfl
+    | exact multiline_calm ..
+
+private theorem hover_calm (cfg : Config μ lim α) (s : State μ lim α)
+    (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
+    Calm (hover cfg s n m y p).state s := by
+  obtain ⟨_,_,h⟩ := hover_state cfg s n m y p
+  rw [h]
+  exact .rfl
+
+private theorem scroll_calm (s : State μ lim α) (t : HitTarget μ lim)
+    (f : Scroll.State → Option Scroll.State) : Calm (scroll s t f) s := by
+  simp only [scroll,Id.run,bind,pure]
+  generalize t.node :: t.ancestors = xs
+  split
+  · rename_i r e
+    refine forIn_keeps (fun r : Option (State μ lim α) × Unit => ∀ x ∈ r.1, Calm x s) _ ?_ xs
+      (none,()) (by simp) r e
+    intro t b h
+    repeat' split
+    all_goals first
+      | exact h
+      | (intro x hx; cases hx; exact .rfl)
+      | (intro x hx; cases hx)
+  · exact .rfl
+
+private theorem dragSelection_calm (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
+    Calm (dragSelection s r p) s := by
+  simp only [dragSelection,Id.run,pure]
+  repeat' split
+  all_goals exact .rfl
+
+private theorem delivery_calm (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) (d : Grab.Delivery μ lim) : Calm (delivery cfg ctx s d).state s := by
+  unfold delivery
+  dsimp only
+  split
+  · simp only [merge]
+    exact (notify_calm ..).trans ((cancel_calm ..).trans .rfl)
+  · split
+    · exact (cancel_calm ..).trans .rfl
+    · simp only [merge]
+      refine (notify_calm ..).trans ((advance_calm ..).trans ((begin_calm ..).trans ?_))
+      split
+      · refine (focusAt_calm ..).trans ?_
+        simp only [Id.run,pure]
+        repeat' split
+        all_goals exact .rfl
+      · simp only [Id.run,pure]
+        repeat' split
+        all_goals exact .rfl
+  · simp only [merge]
+    exact (notify_calm ..).trans (Calm.trans .rfl (advance_calm ..))
+  · have same : ∀ e, Calm (merge (advance cfg s (.event s.activation.now e))
+        (notify cfg (advance cfg s (.event s.activation.now e)).state d)).state s := by
+      intro e
+      simp only [merge]
+      exact (notify_calm ..).trans (advance_calm ..)
+    repeat' split
+    all_goals first
+      | exact same _
+      | exact (scroll_calm ..).trans (same _)
+      | exact (dragSelection_calm ..).trans (same _)
+  · exact notify_calm ..
+
+private theorem dispatch_calm (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start) :
+    Calm (dispatch cfg ctx s batch).state s := by
+  unfold dispatch
+  suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
+      Calm (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state o.state from
+    this _ _
+  intro ds
+  induction ds with
+  | nil => exact fun _ => .rfl
+  | cons d ds ih => exact fun o => (ih _).trans (delivery_calm ..)
+
+private theorem changed_calm (cfg : Config μ lim α) (s : State μ lim α)
+    (r : Result (TextInput lim)) : Calm (changed cfg s r).state s := by
+  unfold changed
+  split <;> exact .rfl
+
+private theorem keys_calm (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
+    Calm (keys cfg s k).state s := by
+  unfold keys
+  have same : Calm (if k.down then s else
+      {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}) s := by
+    split <;> exact .rfl
+  generalize (if k.down then s else
+    {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}) = t at *
+  dsimp only
+  refine Calm.trans ?_ same
+  repeat' split
+  all_goals first
+    | exact .rfl
+    | exact scroll_calm ..
+    | exact changed_calm ..
+    | exact focusAt_calm ..
+
+private theorem fieldAnswer_calm (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool)
+    (s : State μ lim α) (f : LiveField μ lim) (action : TextField.Action) :
+    Calm (fieldAnswer cfg token held s f action).state s := by
+  have set (text : FieldText lim) : Calm (s.setField f.owner text) s := by cases text <;> exact .rfl
+  unfold fieldAnswer
+  repeat' split
+  all_goals first
+    | exact .rfl
+    | exact set _
+
+-- Where the pointer is does not change whose lifetimes are registered.
+private theorem track_calm (cfg : Config μ lim α) (s : State μ lim α) (at' : Option Point)
+    (m y : Bool) (p : Option Point) : (track cfg s at' m y p).state.activation = s.activation ∧
+      (track cfg s at' m y p).state.session = s.session := by
+  unfold track
+  split <;> exact (hover_calm ..).2.2
+
+/-- Where an accepted event leaves the pointer. An event that loses the input takes it out of the
+window, like a departure. `none` is an event that the monitor does not hear of. -/
+def placed (e : Event) : Option (Option Point) :=
+  if e.raw.resets then some none else
+  match e.raw with
+  | .pointer p => some (if p.action == .leave then none else some p.position)
+  | .scroll p => some (some p.position)
+  | _ => none
+
+/-- The monitor and the pointer after the pointer was seen at a place. Without a presented tree there
+is nothing to observe, but the pointer is still recorded. -/
+def seen (cfg : Config μ lim α) (ctx : Option (Grab.Context μ lim)) (now : Instant)
+    (a : α × Option Point) (at' : Option Point) : α × Option Point :=
+  ((ctx.map fun c => cfg.observe a.1 c now at').getD a.1,at')
+
+/-- The same after one accepted event. -/
+def heard (cfg : Config μ lim α) (ctx : Option (Grab.Context μ lim)) (now : Instant)
+    (a : α × Option Point) (e : Event) : α × Option Point :=
+  (placed e).elim a (seen cfg ctx now a)
+
+/-- What the monitor and the pointer are now. -/
+def State.watch (s : State μ lim α) : α × Option Point := (s.gate,s.pointer)
+
+private theorem Calm.watch {a b : State μ lim α} (h : Calm a b) : a.watch = b.watch :=
+  Prod.ext h.1 h.2.1
+
+private theorem track_watch (cfg : Config μ lim α) (s : State μ lim α) (at' : Option Point)
+    (m y : Bool) (p : Option Point) :
+    (track cfg s at' m y p).state.watch = seen cfg (context cfg s) s.activation.now s.watch at' := by
+  unfold track
+  split
+  · rename_i none
+    rw [none]
+    exact (hover_calm ..).watch
+  · rename_i ctx here
+    rw [here]
+    exact (hover_calm ..).watch
+
+private theorem lose_watch (cfg : Config μ lim α) (s : State μ lim α) :
+    (lose cfg s).state.watch = seen cfg (context cfg s) s.activation.now s.watch none := by
+  unfold lose
+  simp only [merge]
+  rw [track_watch]
+  generalize same : (match context cfg s with
+    | none => ({state := s} : Output μ lim α)
+    | some ctx => dispatch cfg ctx s (Grab.finish s.grab)) = o
+  have calm : Calm o.state s := by
+    rw [← same]
+    split
+    · exact .rfl
+    · exact dispatch_calm ..
+  have root : o.state.root = s.root := by
+    rw [← same]
+    split
+    · rfl
+    · exact (dispatch_tame ..).1
+  have whole := (cancel_calm cfg o.state).trans calm
+  have shown := (cancel_tame cfg o.state).1.trans root
+  have here : context cfg s = context cfg (cancelContest cfg o.state).state := by
+    simp only [context,shown,whole.2.2.2]
+  rw [here,← whole.2.2.1,← whole.watch]
+  rfl
+
+private theorem pointer_watch (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (kind : e.raw.resets = false) (mine : (placed e).isSome) :
+    (pointer cfg s e).state.watch = heard cfg (context cfg s) s.activation.now s.watch e := by
+  have start (m y : Bool) (p : Option Point) (at' : Option Point) := track_watch cfg s at' m y p
+  have rest (a : Output μ lim α) (at' : Option Point) (c : Grab.Context μ lim → Bool) :
+      (match context cfg a.state with
+        | none => a
+        | some ctx =>
+          let routed := Grab.step ctx a.state.grab s.activation.now e
+          let out := if c ctx then focusAt a.state none false else dispatch cfg ctx a.state routed
+          merge a (merge out (hover cfg out.state (at'.bind (Grab.hoverAt ctx out.state.grab))))).state.watch =
+        a.state.watch := by
+    split
+    · rfl
+    · simp only [merge]
+      refine (hover_calm ..).watch.trans ?_
+      split
+      · exact (focusAt_calm ..).watch
+      · exact (dispatch_calm ..).watch
+  unfold pointer
+  dsimp only
+  refine (rest _ _ fun ctx => _).trans ((start ..).trans ?_)
+  obtain ⟨raw,y⟩ := e
+  cases raw <;> simp_all [heard,placed]
+
+private theorem routeEvent_watch (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    (routeEvent cfg s e).state.watch = heard cfg (context cfg s) s.activation.now s.watch e := by
+  unfold routeEvent
+  split
+  · rename_i lost
+    simp only [heard,placed,lost,↓reduceIte,Option.elim_some,reset,merge]
+    exact lose_watch cfg (endPinch s).state
+  rename_i kept
+  have kept : e.raw.resets = false := by simpa using kept
+  split
+  · rename_i eq
+    exact pointer_watch cfg s e kept (by simp [placed,eq,RawEvent.resets])
+  · rename_i eq
+    exact pointer_watch cfg s e kept (by simp [placed,eq,RawEvent.resets])
+  · rename_i eq
+    simp only [heard,placed,eq]
+    rfl
+  · rename_i eq
+    simp only [heard,placed,eq]
+    change _ = s.watch
+    split
+    · rfl
+    · have multi := multiline_calm cfg s e none
+      split
+      · exact multi.watch
+      · refine Eq.trans ?_ multi.watch
+        unfold physical
+        repeat' split
+        all_goals first
+          | rfl
+          | exact (keys_calm ..).watch
+          | exact (changed_calm ..).watch
+  · rename_i eq
+    simp only [heard,placed,eq]
+    change _ = s.watch
+    repeat' split
+    all_goals first
+      | rfl
+      | exact (multiline_calm ..).watch
+      | exact (changed_calm ..).watch
+  · rename_i eq
+    rw [eq] at kept
+    simp only [heard,placed,eq,kept]
+    rfl
+
+private theorem answer_watch (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) : (answer (cfg.during token) token s e).state.watch =
+      heard cfg (context cfg s) s.activation.now s.watch e := by
+  rcases answer_cases (cfg.during token) token s e with eq | ⟨k,_,_,rfl,_,_,eq⟩
+  · rw [eq]
+    simp only [receive,Id.run,pure]
+    repeat' split
+    all_goals exact routeEvent_watch (cfg.during token) _ e
+  · rw [eq]
+    exact (fieldAnswer_calm ..).watch
+
+private theorem deliver_watch (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α) :
+    (es.foldl (deliver cfg) o).state.watch =
+      es.foldl (heard cfg (context cfg o.state) o.state.activation.now) o.state.watch := by
+  induction es generalizing o with
+  | nil => rfl
+  | cons e es ih =>
+    rw [List.foldl_cons,ih,List.foldl_cons]
+    have one : (deliver cfg o e).state.watch = _ :=
+      answer_watch cfg (o.state.activation.observe e).2 o.state e
+    have now : (deliver cfg o e).state.activation.now = o.state.activation.now := by
+      show (o.state.activation.observe e).1.now = _
+      unfold Activation.State.observe
+      split <;> rfl
+    have here : context cfg (deliver cfg o e).state = context cfg o.state := by
+      have root : (deliver cfg o e).state.root = o.state.root := deliver_root cfg [e] o
+      simp only [context,root]
+      rfl
+    rw [one,now,here]
+
+/-- The monitor hears exactly the accepted events of the pointer, in order, each with the presented
+tree and the time of the batch. An event that is dropped is not heard, and a repair is. -/
+theorem batch_watch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent) :
+    (batch cfg s now raw).state.watch =
+      (Validator.run lim s.stream raw).events.foldl
+        (heard cfg (context cfg s) (s.activation.tick lim now).now) s.watch :=
+  deliver_watch cfg _ {state := {s with activation := s.activation.tick lim now}}
+
+/-- The whole batch is routed at one time. -/
+theorem batch_now (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent) :
+    (batch cfg s now raw).state.activation.now = (s.activation.tick lim now).now := by
+  have all (es : List Event) (o : Output μ lim α) :
+      (es.foldl (deliver cfg) o).state.activation.now = o.state.activation.now := by
+    induction es generalizing o with
+    | nil => rfl
+    | cons e es ih =>
+      rw [List.foldl_cons,ih]
+      show (o.state.activation.observe e).1.now = _
+      unfold Activation.State.observe
+      split <;> rfl
+  exact all _ _
+
+/-- The same for the loss of a pointing device. -/
+theorem cancelPointer_watch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    (cancelPointer cfg s now).state.watch =
+      (Validator.repairs lim s.stream).foldl
+        (heard cfg (context cfg s) (s.activation.tick lim now).now) s.watch :=
+  deliver_watch cfg _ {state := {s with activation := s.activation.tick lim now}}
+
+/-- A new view is one observation, of the new tree at the resting pointer. -/
+theorem present_watch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (root : LaidOut μ lim) :
+    (present cfg s now root).state.watch =
+      seen cfg (some {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept})
+        (s.activation.tick lim now).now s.watch s.pointer := by
+  unfold present
+  simp only [merge]
+  refine (focusAt_calm ..).watch.trans ?_
+  show (track cfg _ s.pointer).state.watch = _
+  rw [track_watch]
+  generalize same : refreshContest cfg _ _ = o
+  have refreshed (ctx : Grab.Context μ lim) (t : State μ lim α) :
+      Calm (refreshContest cfg ctx t).state t ∧ (refreshContest cfg ctx t).state.root = t.root := by
+    unfold refreshContest
+    repeat' split
+    all_goals first
+      | exact ⟨.rfl,rfl⟩
+      | exact ⟨cancel_calm ..,(cancel_tame ..).1⟩
+  have calm := (congrArg (fun o : Output μ lim α => o.state) same) ▸
+    (refreshed _ _).1.trans (dispatch_calm ..)
+  have shown := (congrArg (fun o : Output μ lim α => o.state) same) ▸
+    (refreshed _ _).2.trans (dispatch_tame ..).1
+  have here : context cfg o.state =
+      some {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept} := by
+    simp only [context,shown,calm.2.2.2,Option.map_some]
+  rw [here,calm.2.2.1,calm.watch]
+  rfl
+
+/-- The end of a window is one observation without a pointer, if it presented a tree. -/
+theorem close_watch (cfg : Config μ lim α) (s : State μ lim α) :
+    (close cfg s).state.watch = seen cfg (context cfg s) s.activation.now s.watch none := by
+  have h := congrArg Prod.fst (lose_watch cfg (endPinch s).state)
+  exact Prod.ext h rfl
+
+/-- A press that begins a grab was put to the policy of protected actions: the owner of the grab is the
+front target at the place of the press, and `allowed` accepted it after the monitor had seen this very
+place. Nothing is assumed about a staged drag or the place that was known before. -/
+theorem native_admits (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (p : PointerEvent) (b : UInt8) (t : Grab.Token) (free : s.grab = none)
+    (down : p.action = .down b)
+    (began : Grab.token (native cfg s now (.pointer p)).state.grab = some t) :
+    ∃ root q r, s.root = some root ∧ RawEvent.clamp lim (.pointer p) = .pointer q ∧
+      let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+      let activation := s.activation.tick lim now
+      Grab.pick ctx q.position = some r ∧ t = ⟨r.owner,b⟩ ∧
+      (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] ∧
+      allowed cfg ctx {s with activation, gate := cfg.observe s.gate ctx activation.now (some q.position)}
+        r.target q.position := by
+  obtain ⟨q,clamped⟩ : ∃ q, RawEvent.clamp lim (.pointer p) = .pointer q := ⟨_,rfl⟩
+  have action : q.action = .down b := by
+    simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
+    rw [← clamped]
+    exact down
+  have ok : s.stream.Allows (.pointer q) := by
+    cases yes : decide (s.stream.Allows (.pointer q)) with
+    | true => exact of_decide_eq_true yes
+    | false =>
+      have events : (Validator.run lim s.stream [.pointer p]).events = [] := by
+        change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
+        simp [Validator.step,clamped,RawEvent.resets,of_decide_eq_false yes,Validator.State.refuse]
+      simp [native,batch,events,free,Grab.token] at began
+  have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
+    change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
+    simp [Validator.step,clamped,RawEvent.resets,ok]
+  let activation := s.activation.tick lim now
+  let cfg' := cfg.during (activation.observe ⟨.pointer q,false⟩).2
+  obtain ⟨x,reach⟩ : ∃ x, (native cfg s now (.pointer p)).state.grab =
+      (pointer cfg' {s with activation,transfer := x} ⟨.pointer q,false⟩).state.grab := by
+    have received : (native cfg s now (.pointer p)).state.grab =
+        (receive cfg' {s with activation} ⟨.pointer q,false⟩).state.grab := by
+      simp [native,batch,events,deliver,answer,fieldKey,activation,cfg']
+    rw [received]
+    simp only [receive,Id.run,pure]
+    repeat' split
+    all_goals exact ⟨_,rfl⟩
+  rw [reach] at began
+  -- Without a target the press begins nothing.
+  have idle (h : ((context cfg' s).bind fun c => Grab.pick c q.position) = none) : False := by
+    let u : State μ lim α := {s with activation,transfer := x}
+    have zero (o : Output μ lim α) (h : Tame o.state u) : o.state.grab = none := by
+      rcases h.2.1 with e | e
+      · exact e.trans free
+      · exact e
+    have still : (pointer cfg' u ⟨.pointer q,false⟩).state.grab = none := by
+      unfold pointer
+      dsimp only
+      split
+      · exact zero _ (track_tame ..)
+      · rename_i ctx here
+        simp only [merge]
+        refine (hover_tame ..).2.1.elim (fun e => e.trans ?_) id
+        have either (c : Prop) [Decidable c] (a b : Output μ lim α) (l : a.state.grab = none)
+            (r : b.state.grab = none) : (if c then a else b).state.grab = none := by
+          split <;> assumption
+        refine either _ _ _ ?_ ?_
+        · refine (focusAt_tame ..).2.1.elim (fun e => e.trans (zero _ (track_tame ..))) id
+        · refine (dispatch_tame ..).2.1.elim (fun e => e.trans ?_) id
+          have none := zero _ (track_tame cfg' u
+            (if (q.action == .leave) = true then Option.none else some q.position)
+            (q.action == .move) false (some q.position))
+          have same : context cfg' s = some ctx := by
+            rw [← here]
+            have root := (track_tame cfg' u
+              (if (q.action == .leave) = true then Option.none else some q.position)
+              (q.action == .move) false (some q.position)).1
+            have session := (track_calm cfg' u
+              (if (q.action == .leave) = true then Option.none else some q.position)
+              (q.action == .move) false (some q.position)).2
+            simp only [context,root,session]
+            rfl
+          rw [same] at h
+          rcases q with ⟨_,at',mods,stamp⟩
+          cases action
+          dsimp only at none ⊢
+          rw [none]
+          exact Grab.misses ctx u.activation.now b at' mods stamp h
+    rw [still] at began
+    cases began
+  rcases Option.eq_none_or_eq_some s.root with shown | ⟨root,shown⟩
+  · exact (idle (by simp [context,shown])).elim
+  let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+  have here : context cfg' s = some ctx := by simp only [context,shown]; rfl
+  rcases Option.eq_none_or_eq_some (Grab.pick ctx q.position) with hit | ⟨r,hit⟩
+  · exact (idle (by rw [here]; exact hit)).elim
+  have press := press_routed cfg' {s with activation,transfer := x} root q b r shown free action hit
+  rw [press] at began
+  split at began
+  · rename_i ok
+    exact ⟨root,q,r,shown,clamped,hit,(Option.some.inj began).symm,events,ok⟩
+  · contradiction
+
+/-- One coordinate of a resting pointer in the geometry of another scale. -/
+def rescaledPoint (lim : Limits) (ratio : Rat) (p : Point) : Point :=
+  let edge := fun x : Len =>
+    let n := Len.ofRat (x.toRat * ratio)
+    let side := (lim.side : Int)*64
+    Len.mk (max (-side) (min side n.units))
+  ⟨edge p.x,edge p.y⟩
+
+/-- A change of the scale is no observation. It moves the recorded pointer to the new geometry. -/
+theorem rescale_watch (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
+    (rescale cfg s ratio).state.watch = (s.gate,s.pointer.map (rescaledPoint lim ratio)) := by
+  refine Prod.ext ?_ rfl
+  simp only [rescale,merge]
+  refine (cancel_calm ..).1.trans ?_
+  split
+  · rfl
+  · exact (dispatch_calm ..).1
+
+/-- Focus, time, pasted text, a staged drag and a refused cut leave the pointer where it was. That they
+are no observations is part of the theorems above. -/
+theorem quiet_pointer (cfg : Config μ lim α) (s : State μ lim α) :
+    (∀ id, (requestFocus cfg s id).state.pointer = s.pointer) ∧
+    (∀ now, (clock cfg s now).state.pointer = s.pointer) ∧
+    (∀ ticket text, (pasted cfg s ticket text).state.pointer = s.pointer) ∧
+    (∀ drag, (s.arm drag).pointer = s.pointer) ∧
+    ∀ now k f hit, (refusedCut cfg s now k f hit).state.pointer = s.pointer := by
+  refine ⟨fun id => (focusAt_calm ..).2.1,?_,?_,fun _ => rfl,fun _ _ _ _ => rfl⟩
+  · intro now
+    have one := (advance_calm cfg {s with activation := s.activation.tick lim now}
+      (.tick (s.activation.tick lim now).now)).2.1
+    unfold clock
+    dsimp only
+    split <;> exact one
+  · intro ticket text
+    have set (s : State μ lim α) o (f : FieldText lim) : (s.setField o f).pointer = s.pointer := by
+      cases f <;> rfl
+    unfold pasted
+    dsimp only
+    repeat' split
+    all_goals first
+      | rfl
+      | exact set s.answered _ _
+
 end LeanGtk.Route
 
 namespace LeanGtk

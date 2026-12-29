@@ -491,6 +491,12 @@ theorem starts (ctx : Context μ lim) (now : Nat) (b : UInt8) (p : Point)
     out.deliveries = [⟨r,.down b ⟨.down b,p,mods,stamp⟩⟩] := by
   simp [step, Batch.thenDo, repair, idle, route, RawEvent.resets, start, pickOk, token]
 
+/-- A genuine down without a live target starts none. -/
+theorem misses (ctx : Context μ lim) (now : Nat) (b : UInt8) (p : Point)
+    (mods : Modifiers) (stamp : Option UInt32) (pickNone : pick ctx p = none) :
+    (step ctx none now ⟨.pointer ⟨.down b,p,mods,stamp⟩,false⟩).state = none := by
+  simp [step, Batch.thenDo, repair, idle, route, RawEvent.resets, start, pickNone]
+
 /-- Motion goes to the live grab owner, independently of hit testing at this point. -/
 theorem motion (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point)
     (mods : Modifiers) (stamp : Option UInt32) (q : Recipient μ lim)

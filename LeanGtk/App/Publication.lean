@@ -317,6 +317,48 @@ theorem Input.dispatch_shows (delivery : Coalesce.Mode) (s : State σ μ lim) (r
     · exact full
   · exact full
 
+/-- A batch is routed at the clock of its window, reduced or not. -/
+theorem Input.dispatch_now (delivery : Coalesce.Mode) (s : State σ μ lim) (raw : List RawEvent) :
+    (Input.dispatch delivery s raw).state.route.activation.now =
+      (s.host.route.activation.tick lim s.host.clock.now).now := by
+  have batch (xs : List RawEvent) : (Route.batch (Host.routing s.cfg.host s.subscriptions)
+      s.dispatchHost.route s.host.clock.now xs).state.activation.now =
+        (s.host.route.activation.tick lim s.host.clock.now).now := Route.batch_now _ _ _ _
+  unfold Input.dispatch
+  change ((?f : _ → Host.Output μ lim) (@ite ?D ?c ?i ?x ?y)).state.route.activation.now = _
+  split
+  · dsimp only
+    split
+    · split
+      · exact batch _
+      · exact batch _
+    · exact batch _
+  · exact batch _
+
+/-- A reduced batch empties the gate and leaves the pointer where the whole batch does. Only a tree
+without a protected or path-sensitive target allows it. -/
+theorem Input.dispatch_reduced (delivery : Coalesce.Mode) (s : State σ μ lim) (raw : List RawEvent) :
+    Input.dispatch delivery s raw = Input.reference s raw ∨
+      (Input.eligible delivery s = true ∧
+        (Input.dispatch delivery s raw).state.route.gate = {} ∧
+        (Input.dispatch delivery s raw).state.route.pointer =
+          (Validator.run lim s.host.route.stream raw).events.foldl Coalesce.track
+            s.host.route.pointer) := by
+  generalize eq : Input.dispatch delivery s raw = out
+  unfold Input.dispatch at eq
+  change (?f : _ → Host.Output μ lim) (@ite ?D ?c ?i ?x ?y) = _ at eq
+  split at eq
+  · rename_i allowed
+    dsimp only at eq
+    split at eq
+    · split at eq
+      · rename_i h
+        subst eq
+        exact .inr ⟨allowed,rfl,h.2.2.trans ((Coalesce.trace .hover _ _).position _)⟩
+      · exact .inl eq.symm
+    · exact .inl eq.symm
+  · exact .inl eq.symm
+
 /-- One budget with a batch of native events, where a caller may allow that samples are skipped. -/
 theorem Input.step_presented (delivery : Coalesce.Mode) (mode : Mode μ) (p : Program σ μ ε ρ)
     (s : State σ μ lim) (raw : List RawEvent) (cs : List (Cmd μ ε)) {a : Screen μ lim}
@@ -645,7 +687,7 @@ theorem publication_presented (profile : Option Restricted.Profile) (mode : Runt
         rw [show n.state.roster = _ from roster]
         exact (decide_owners p t).live x mem
       unfold Holds at prior
-      rcases selection_blank p t x mem with stored | ⟨none,blank⟩
+      rcases selection_blank p t x mem with stored | ⟨none,blank,_⟩
       · rw [stored] at prior
         exact prior
       · rw [none] at prior
@@ -867,7 +909,7 @@ theorem Run.presented (run : Run profile p cfg mode serialize m entries) (o : Ow
         unfold Holds
         split
         · rename_i w stored
-          have blank := seed_blank found o w stored
+          have blank := ((seed_blank found).2 o w stored).1
           exact ⟨blank.1,blank.2.1⟩
         · exact .inl rfl
       obtain ⟨c,did,holds⟩ := proceed_presented profile mode p first (seed_opened found).born o fresh

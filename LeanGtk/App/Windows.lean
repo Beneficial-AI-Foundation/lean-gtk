@@ -1060,6 +1060,7 @@ private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Command
   rest : g.out = {f.out with records := g.out.records,errors := g.out.errors,refused := g.out.refused}
   refused : f.out.refused.toList.Sublist f.out.errors.toList →
     g.out.refused.toList.Sublist g.out.errors.toList
+  hosts : ∀ o : Owner, (g.state.windows[o]?).map (·.cfg.host) = (f.state.windows[o]?).map (·.cfg.host)
 
 -- Recover the original routing statement by forgetting the live-owner check.
 private theorem Ran.authentic {f g : Flow σ μ ε lim} {issued : List (Owner × Commands.Receipt μ ε)}
@@ -1090,6 +1091,7 @@ private theorem Ran.refl (f : Flow σ μ ε lim) : Ran f f [] where
   closed _ := ⟨rfl,fun _ h => (List.not_mem_nil h).elim⟩
   rest := rfl
   refused h := h
+  hosts _ := rfl
 
 private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Commands.Receipt μ ε)}
     (a : Ran f g xs) (b : Ran g h ys) : Ran f h (xs ++ ys) where
@@ -1123,6 +1125,7 @@ private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Co
     exact ⟨eq'.trans eq,fun x hx => (List.mem_append.mp hx).elim (auth x) (auth' x)⟩
   rest := by rw [b.rest,a.rest]
   refused h := b.refused (a.refused h)
+  hosts o := (b.hosts o).trans (a.hosts o)
 
 private theorem commandWork_issued (s : State σ μ lim) (w : WindowState μ lim) (c : Cmd μ ε) :
     (commandWork s w c).issued = Commands.run w.host.route.activation w.host.route.session
@@ -1311,6 +1314,15 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
       · split <;> rfl
       · intro sub
         split <;> simpa using sub.append errs
+      · intro x
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i eq
+          cases eq_of_beq eq
+          rw [here]
+          exact congrArg some (Runtime.update_host ..)
+        · rfl
   · split at h
     · cases h
       exact ⟨⟨c,.denied (.notFound "retired clipboard window")⟩,rfl,{ Ran.refl f with
@@ -2044,9 +2056,16 @@ private theorem arrange_slots (s : State σ μ lim) (delta : Delta μ)
     repeat' split at ok
     all_goals first | contradiction | (cases ok; rfl)
 
+private theorem opening_host {cfg next : Runtime.Config μ lim} {w : WindowSpec μ}
+    (ok : opening cfg w = .ok next) : next.host = cfg.host := by
+  simp only [opening,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · contradiction
+  · cases ok; rfl
+
 private theorem arrange_all (s : State σ μ lim) (delta : Delta μ)
     (slots : Array (Slot μ × WindowState μ lim)) (h : arrange s delta = .ok slots)
-    (P : Owner → WindowState μ lim → Prop) (new : ∀ (o : Owner) cfg,
+    (P : Owner → WindowState μ lim → Prop) (new : ∀ (o : Owner) cfg, cfg.host = s.cfg.host →
       s.windows[o]? = none → P o (fresh cfg s.global.clock.now s.appearance))
     (old : ∀ (o : Owner) w, s.windows[o]? = some w → P o w) : ∀ x ∈ slots.toList, P x.1.owner x.2 := by
   have aux {α β : Type} (f : α → Result β) (Q : β → Prop) (xs : List α) (ys : List β)
@@ -2082,8 +2101,9 @@ private theorem arrange_all (s : State σ μ lim) (delta : Delta μ)
     rw [there] at ok
     dsimp only at ok
     split at ok <;> try contradiction
+    rename_i opened
     cases ok
-    exact new _ _ there
+    exact new _ _ (opening_host opened) there
 
 private theorem candidate_ok (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (ws : WindowSet μ)
     (d : Delta μ) (slots : Array (Slot μ × WindowState μ lim)) (h : candidate p m = .ok (ws,d,slots)) :
@@ -2163,7 +2183,7 @@ private theorem decide_spec (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ l
       exact info.2.1 x.1 ((sub _).subset (List.mem_map_of_mem (by simpa using hx)))
 
 private theorem decide_all (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
-    (P : Owner → WindowState μ lim → Prop) (new : ∀ (o : Owner) cfg,
+    (P : Owner → WindowState μ lim → Prop) (new : ∀ (o : Owner) cfg, cfg.host = m.state.cfg.host →
       m.state.windows[o]? = none → P o (fresh cfg m.state.global.clock.now m.state.appearance))
     (old : ∀ (o : Owner) w, m.state.windows[o]? = some w → P o w) :
     ∀ x ∈ (decide p m).2.2.1.toList, P x.1.owner x.2 := by
@@ -2249,7 +2269,7 @@ private theorem publish_spec (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
     Finished mode p m (publish mode p m a).1 a (publish mode p m a).2 := by
   obtain ⟨distinct,specs,dead,declared⟩ := decide_spec p m
   have mine := fun h : m.Heard p => decide_all p m (fun o w => Hears p o.key w.subscriptions)
-    (fun _ _ _ => .inl rfl) h.2
+    (fun _ _ _ _ => .inl rfl) h.2
   have filled := decide_slots p m
   unfold publish publishWith
   generalize decide p m = r at *
@@ -2881,9 +2901,12 @@ structure Admitted (m t : Machine σ μ ε ρ lim) : Prop where
   subs : t.state.subscriptions = m.state.subscriptions
   hears : ∀ o : Owner, (t.state.windows[o]?).map (·.subscriptions) =
     (m.state.windows[o]?).map (·.subscriptions)
+  hosting : t.state.cfg.host = m.state.cfg.host
+  hosts : ∀ o : Owner, (t.state.windows[o]?).map (·.cfg.host) =
+    (m.state.windows[o]?).map (·.cfg.host)
 
 private theorem Admitted.refl (m : Machine σ μ ε ρ lim) : Admitted m m :=
-  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl⟩
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl,fun _ => rfl⟩
 
 private theorem target_admitted {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
     (h : target m o e = .ok t) : Admitted m t := by
@@ -2926,6 +2949,14 @@ private theorem assist_admitted (m : Machine σ μ ε ρ lim) (o : Owner) (a : A
           rw [there]; rfl
         · rfl
       hears := fun x => by
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i same
+          cases eq_of_beq same
+          rw [there]; rfl
+        · rfl
+      hosts := fun x => by
         dsimp only
         rw [Std.HashMap.getElem?_insert]
         split
@@ -3128,7 +3159,7 @@ theorem Admitted.kept {m t : Machine σ μ ε ρ lim} (a : Admitted m t) (rest :
 
 private theorem openAll_fresh (cfg : Runtime.Config μ lim) (slots : List (Slot μ))
     (a b : Std.HashMap Owner (WindowState μ lim)) (ok : openAll cfg slots a = .ok b)
-    (P : WindowState μ lim → Prop) (new : ∀ cfg, P (fresh cfg 0 {}))
+    (P : WindowState μ lim → Prop) (new : ∀ cfg', cfg'.host = cfg.host → P (fresh cfg' 0 {}))
     (old : ∀ (o : Owner) w, a[o]? = some w → P w) : ∀ (o : Owner) w, b[o]? = some w → P w := by
   induction slots generalizing a with
   | nil => cases ok; exact old
@@ -3136,11 +3167,12 @@ private theorem openAll_fresh (cfg : Runtime.Config μ lim) (slots : List (Slot 
     simp only [openAll,bind,Except.bind] at ok
     split at ok
     · contradiction
-    · refine ih _ ok ?_
+    · rename_i opened
+      refine ih _ ok ?_
       intro o w
       rw [Std.HashMap.getElem?_insert]
       split
-      · intro eq; cases eq; exact new _
+      · intro eq; cases eq; exact new _ (opening_host opened)
       · exact old o w
 
 /-- `start` is one turn of a machine that has the program's initial model and commands, no message
@@ -3164,10 +3196,10 @@ theorem start_ok {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {mode :
     rename_i windows opened
     refine ⟨_,first,(Except.ok.inj h).symm,rfl,rfl,by simp [Machine.waiting],rfl,rfl,?_,declared,?_⟩
     · intro o w there more
-      exact absurd (openAll_fresh cfg _ _ _ opened (·.host.queue.items = #[]) (fun _ => rfl)
+      exact absurd (openAll_fresh cfg _ _ _ opened (·.host.queue.items = #[]) (fun _ _ => rfl)
         (by simp) o w there) more
     · exact openAll_fresh cfg _ _ _ opened (∀ token, ·.host.route.activation.accepts lim token = false)
-        (fun _ _ => rfl) (by simp)
+        (fun _ _ _ => rfl) (by simp)
   · contradiction
 
 /-- Each window has only its own part of the program's subscriptions from the start on, and whatever
@@ -3193,7 +3225,7 @@ theorem heard_kept (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) :
       dsimp only at this
       rw [← this]
       refine (resume_heard mode p _).1 ⟨.inl rfl,fun o w there => .inl ?_⟩
-      exact openAll_fresh cfg _ _ _ opened (·.subscriptions = []) (fun _ => rfl) (by simp) o w there
+      exact openAll_fresh cfg _ _ _ opened (·.subscriptions = []) (fun _ _ => rfl) (by simp) o w there
     · contradiction
   · obtain ⟨_,t,errors,accepted,rfl,_⟩ := step_ok ok
     have admitted := accept_admitted accepted
@@ -3871,6 +3903,9 @@ structure Issued (profile : Option Restricted.Profile) (m next : Machine σ μ �
     Delivered m.clipboard (trace.map fun x => (x.1,x.2.2)) rs next.clipboard ∧
     ∀ x ∈ trace, classified profile x ∧ Authentic m.state.liveRoute (x.1,x.2.2)
   suffix : ∀ x, next.waiting.head? = some x → blocked profile next after x
+  cfg : next.state.cfg = m.state.cfg
+  hosts : ∀ o : Owner, (next.state.windows[o]?).map (·.cfg.host) =
+    (m.state.windows[o]?).map (·.cfg.host)
 
 /-- Every successful issue, blocked suffix, policy refusal, retired command
 and slot placement preserves the per-owner routes, clocks and global allocator.
@@ -3886,7 +3921,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have events := congrArg Output.events ran.rest
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
-      events,processed,fun dead => (ran.closed dead).1,?_,?_⟩
+      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts⟩
     · refine ⟨issued.map (fun x => (x.1,x.2.command,x.2)),rs,?_,records,?_,?_⟩
       · simpa [Function.comp_def,flushCommands,flush,Machine.waiting] using order
       · rw [List.map_map]
@@ -3906,7 +3941,8 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have events := congrArg Output.events ran.rest
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
-      events,processed,fun dead => (ran.closed dead).1,⟨trace,rs,?_,records,delivered,?_⟩,?_⟩
+      events,processed,fun dead => (ran.closed dead).1,⟨trace,rs,?_,records,delivered,?_⟩,?_,
+      ran.cfg,ran.hosts⟩
     · simpa [flushCommands,Restricted.checkedFlush,Machine.waiting] using order
     · intro x mem
       exact ⟨checked x mem,ran.authorized _ (List.mem_map.mpr ⟨x,mem,rfl⟩)⟩
@@ -4102,7 +4138,7 @@ theorem decide_owners (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
           ((none : Option Error) = none ∧ m.state.windows[o]? = none ∧
            w.host.clock.now = m.state.global.clock.now ∧
            w.host.route.activation = Activation.State.initial.tick lim m.state.global.clock.now))
-        (fun _ _ miss => .inr ⟨rfl,miss,rfl,rfl⟩) (fun _ _ hit => .inl hit)
+        (fun _ _ _ miss => .inr ⟨rfl,miss,rfl,rfl⟩) (fun _ _ hit => .inl hit)
   | error err =>
     refine ⟨⟨_,_,rfl⟩,nofun,?_,?_,?_⟩
     · intro slot mem w stored
@@ -4161,7 +4197,7 @@ private theorem opened (cfg : Runtime.Config μ lim) (ws : WindowSet μ)
   obtain ⟨slot,mem,rfl⟩ := List.mem_map.mp ((domain o).mp ⟨w,hit⟩)
   exact ⟨slot_live empty ws {} slot mem,openAll_fresh _ _ _ _ ok
     (fun v => v.host.clock.now = 0 ∧ v.host.route.activation = Activation.State.initial.tick lim 0)
-    (fun _ => ⟨rfl,rfl⟩) (by simp) _ w hit⟩
+    (fun _ _ => ⟨rfl,rfl⟩) (by simp) _ w hit⟩
 
 /-- The production initialization up to the first budget, including
 the first owner's queued commands. Both call sites below are related to
@@ -4638,29 +4674,67 @@ theorem resume_serialization (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ 
 
 /-! ## What a turn does to a presented tree (Plan.md §4.6 H-1, §4.7 V-5) -/
 
-/-- A window that was never drawn: no tree, no registered lifetime and no sample of a protected view. -/
+/-- A window that was never drawn: no tree, no registered lifetime, no pointer and no sample of a
+protected view. Its activation clock is the clock of the window. -/
 def Blank (w : WindowState μ lim) : Prop :=
-  w.host.route.root = none ∧ w.host.route.session = Lifecycle.empty ∧ w.host.route.gate = {}
+  w.host.route.root = none ∧ w.host.route.session = Lifecycle.empty ∧ w.host.route.gate = {} ∧
+    w.host.route.pointer = none ∧ w.host.route.activation.now = w.host.clock.now
 
-/-- Every window of a successful launch is blank before the first budget. -/
+/-- Every window of a successful launch is blank before the first budget and has the host settings of
+the launch. -/
 theorem seed_blank {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
-    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) (o : Owner) (w : WindowState μ lim)
-    (hit : m.state.windows[o]? = some w) : Blank w := by
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) :
+    m.state.cfg = cfg ∧ ∀ (o : Owner) (w : WindowState μ lim),
+      m.state.windows[o]? = some w → Blank w ∧ w.cfg.host = cfg.host := by
   simp only [seed,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   rename_i windows success
   cases ok
-  exact openAll_fresh _ _ _ _ success Blank (fun _ => ⟨rfl,rfl,rfl⟩) (by simp) o w hit
+  exact ⟨rfl,openAll_fresh _ _ _ _ success (fun w => Blank w ∧ w.cfg.host = cfg.host)
+    (fun _ same => ⟨⟨rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (by simp)⟩
 
-/-- A selected window is the stored one, or a blank one at an address that had none. -/
+/-- A selected window is the stored one, or a blank one at an address that had none, with the host
+settings of the application. -/
 theorem selection_blank (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
     ∀ x ∈ (selection p m).2.2.1.toList, m.state.windows[x.1.owner]? = some x.2 ∨
-      (m.state.windows[x.1.owner]? = none ∧ Blank x.2) :=
+      (m.state.windows[x.1.owner]? = none ∧ Blank x.2 ∧ x.2.cfg.host = m.state.cfg.host) :=
   decide_all p m
-    (fun o w => m.state.windows[o]? = some w ∨ (m.state.windows[o]? = none ∧ Blank w))
-    (fun _ _ miss => .inr ⟨miss,rfl,rfl,rfl⟩) (fun _ _ hit => .inl hit)
+    (fun o w => m.state.windows[o]? = some w ∨
+      (m.state.windows[o]? = none ∧ Blank w ∧ w.cfg.host = m.state.cfg.host))
+    (fun _ _ same miss => .inr ⟨miss,⟨rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (fun _ _ hit => .inl hit)
+
+/-- No publication changes the settings that the application was launched with. -/
+theorem publication_cfg (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (publication profile mode p m a).1.state.cfg = m.state.cfg := by
+  simp only [publication]
+  split
+  · rfl
+  unfold publishWith
+  generalize decide p m = r
+  obtain ⟨ws,delta,slots,failed⟩ := r
+  dsimp only
+  generalize (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+    if (m.changed && failed.isNone || !m.added.isEmpty) = true then
+      Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+    else m.state.subscriptions) = subs
+  generalize hb : (if (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) ||
+    !m.added.isEmpty) = true then register m.state subs else (m.state,[])) = base
+  have keep : base.1.cfg = m.state.cfg := by
+    rw [← hb]
+    split <;> rfl
+  obtain ⟨base,errs⟩ := base
+  dsimp only at keep ⊢
+  generalize Array.foldl _ _ _ = done
+  split
+  · split
+    · exact keep
+    · split
+      · exact keep
+      · exact (issue_history profile _ done.out).cfg.trans keep
+  · exact keep
 
 /-- The state that a slot hands to the publisher, after a change of the model asks for a new view. -/
 def offeredWindow (changed : Bool) (w : WindowState μ lim) : WindowState μ lim :=
@@ -4714,6 +4788,69 @@ theorem paint_kept (mode : Runtime.Mode μ) (failed changed : Bool)
     simp only [Bool.not_eq_true] at good idle
     rw [good,idle]
     exact ⟨.refl _,rfl⟩
+
+private theorem drainInput_hosts (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (q : Owner) (e : HostInput μ ρ) (w : WindowState μ lim)
+    (incoming : Host.Output μ lim) (stored : m.state.windows[q]? = some w) (o : Owner) :
+    ((drainInput mode p m q e w incoming).1.state.windows[o]?).map (·.cfg.host) =
+      (m.state.windows[o]?).map (·.cfg.host) := by
+  unfold drainInput absorb
+  dsimp only
+  rw [Std.HashMap.getElem?_insert]
+  split
+  · rename_i same
+    cases eq_of_beq same
+    rw [stored,Option.map_some,Option.map_some,Runtime.update_host]
+    rfl
+  · rfl
+
+/-- The input part of a budget keeps the host settings of every window, in both profiles. -/
+theorem stage_hosts (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (o : Owner) :
+    ((serve mode p m).1.state.windows[o]?).map (·.cfg.host) =
+        (m.state.windows[o]?).map (·.cfg.host) ∧
+      ∀ cfg, ((Restricted.stage cfg mode p m).1.state.windows[o]?).map (·.cfg.host) =
+        (m.state.windows[o]?).map (·.cfg.host) := by
+  unfold serve Restricted.stage
+  cases m.todo with
+  | nil => exact ⟨rfl,fun _ => rfl⟩
+  | cons x tail =>
+    obtain ⟨q,i⟩ := x
+    dsimp only
+    split
+    · rename_i w stored
+      exact ⟨drainInput_hosts mode p {m with todo := tail} q i w _ stored o,
+        fun _ => drainInput_hosts mode p {m with todo := tail} q i w _ stored o⟩
+    · exact ⟨rfl,fun _ => rfl⟩
+
+/-- What a slot tells the monitor of protected actions, by the rule of the publisher that it calls. A
+slot that draws nothing tells it nothing. -/
+theorem paint_watch (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim) :
+    let post := paint mode failed changed native x
+    Runtime.Watched post.published (endsWindow failed changed x.2) x.2 post.state := by
+  unfold paint repaint endsWindow asks
+  split
+  · rename_i bad
+    simp only [bad,Bool.not_true,Bool.false_and]
+    exact ⟨rfl,rfl⟩
+  rename_i good
+  simp only [Bool.not_eq_true] at good
+  split
+  · rename_i draw
+    rw [good,draw]
+    exact Runtime.publishWindow_watch mode (offeredWindow changed x.2) x.1.window (native x.1.window.key)
+  · rename_i idle
+    simp only [Bool.not_eq_true] at idle
+    rw [good,idle]
+    exact ⟨rfl,rfl⟩
+
+/-- A departure is the end of its window for the monitor too. -/
+theorem departure_watch (old : Std.HashMap Owner (WindowState μ lim)) (o : Owner)
+    (next : WindowState μ lim) (hit : departure? old o = some next) :
+    ∃ w, old[o]? = some w ∧ Runtime.Watched false true w next := by
+  obtain ⟨w,stored,rfl,_⟩ := departure_ledger old o next hit
+  exact ⟨w,stored,Runtime.shutdown_watch w⟩
 
 /-- A departure waits only for its callbacks. Its tree and lifetimes are gone. -/
 theorem departure_shows (old : Std.HashMap Owner (WindowState μ lim)) (o : Owner)

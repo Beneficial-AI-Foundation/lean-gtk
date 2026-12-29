@@ -806,6 +806,60 @@ theorem rescale_shows (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ
   | none => exact ⟨.refl _,rfl⟩
   | some k => exact ⟨Route.rescale_shows _ _ k,rfl⟩
 
+/-- A native event is told to the monitor of protected actions as `Route.batch_watch` says, at the time
+of the last clock sample. -/
+theorem native_watch (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (raw : RawEvent) :
+    (native cfg subs s raw).state.route.watch =
+      (Validator.run lim s.route.stream [raw]).events.foldl
+        (Route.heard (routing cfg subs) (Route.context (routing cfg subs) s.route)
+          (s.route.activation.tick lim s.clock.now).now) s.route.watch :=
+  Route.batch_watch _ _ _ _
+
+/-- No other input moves the pointer. -/
+theorem input_pointer (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
+    (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) :
+    (input p model cfg s e).state.route.pointer = s.route.pointer := by
+  cases e with
+  | clock t =>
+    simp only [input,clock,report_state,enqueueTransactions,offer,sample_route,register_route]
+    exact (Route.quiet_pointer (routing cfg (p.subscriptions model)) s.route).2.1 _
+  | native raw => exact (other raw rfl).elim
+  | pasted ticket text =>
+    exact (Route.quiet_pointer (routing cfg (p.subscriptions model)) s.route).2.2.1 ticket text
+  | _ => rfl
+
+/-- A published view is one observation of its tree, by the resting pointer at the last clock sample. -/
+theorem present_watch (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (root : LaidOut μ lim) :
+    (present cfg subs s root).state.route.watch =
+      Route.seen (routing cfg subs)
+        (some {root, session := (Lifecycle.step s.route.session (some root.source)).1
+               accept := cfg.routing.accept})
+        (s.route.activation.tick lim s.clock.now).now s.route.watch s.route.pointer := by
+  simp only [present,report_state]
+  exact Route.present_watch ..
+
+/-- A real change of the scale resets the monitor and moves the resting pointer with the geometry. -/
+theorem rescale_watch (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
+    (ratio : Option Rat) :
+    (rescale cfg subs s ratio).state.route.watch =
+      (if ratio.isSome then {} else s.route.gate,
+        ratio.elim s.route.pointer fun k => s.route.pointer.map (Route.rescaledPoint lim k)) := by
+  cases ratio with
+  | none => rfl
+  | some k =>
+    have h := congrArg Prod.snd (Route.rescale_watch (routing cfg subs) s.route k)
+    exact Prod.ext rfl h
+
+/-- The end of a window is one observation without a pointer. -/
+theorem close_watch (cfg : Config μ lim) (s : State μ lim) :
+    (close cfg s).state.route.watch =
+      Route.seen (routing cfg []) (Route.context (routing cfg []) s.route) s.route.activation.now
+        s.route.watch none := by
+  have h := Route.close_watch (routing cfg []) s.route
+  simp only [close,arm]
+  split <;> exact h
+
 /-- A closed window presents nothing, and its lifetimes have ended. -/
 theorem close_route (cfg : Config μ lim) (s : State μ lim) :
     (close cfg s).state.route.root = none ∧
