@@ -82,4 +82,8 @@ theorem mac_transfer_time : Spec.mac_transfer_time := by
 theorem mac_pasteboard_work : Spec.mac_pasteboard_work := fun _ b =>
   ⟨⟨Transfer.decodeW_result ..,Transfer.decodeW_cost ..⟩,fun _ s => ⟨s.receiveW_result b,s.receiveW_cost b⟩⟩
 
+/-- The charges of the counted reader. -/
+theorem mac_service_work : Spec.mac_service_work := fun lim b =>
+  ⟨Service.decodeW_result lim b,Service.decodeW_cost lim b⟩
+
 end LeanGtk.Proofs

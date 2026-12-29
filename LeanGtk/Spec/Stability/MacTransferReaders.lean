@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Mac.PasteboardWork
+import LeanGtk.Backend.Mac.ServiceWork
 import LeanGtk.Backend.Mac.TransferHistory
 
 /-! # The readers of the macOS transfers (Plan.md §4.8 C-1, §4.10 B-1, B-6; docs/readers-mac.md)
@@ -253,5 +254,15 @@ def mac_pasteboard_work : Prop :=
       (b.size > lim.displayReply ∨ b.size > Limits.default.displayReply → (Transfer.decodeW lim b).cost = 2)) ∧
     ∀ (μ : Type) (s : Pasteboard.State μ lim),
       (s.receiveW b).result = s.receive b ∧ (s.receiveW b).cost ≤ 3*b.size + 25
+
+/-- PRIMARY SPEC
+B-1. The work of reading a record of the window (a menu choice, the settings of the system, full screen, About, and
+also a pinch and ordinary input) is at most 520 units, for every sequence of bytes, whether it is accepted or refused.
+Bytes that are not 128 are refused after one unit. `decodeW` is the reader with a count in it, and gives the same input
+or the same error. The units are those of `mac_pasteboard_work`. Building the only valid record of a choice and
+comparing it are counted byte by byte. -/
+def mac_service_work : Prop :=
+  ∀ (lim : Limits) (b : ByteArray), (Service.decodeW lim b).result = Service.decode lim b ∧
+    (Service.decodeW lim b).cost ≤ 520 ∧ (b.size ≠ 128 → (Service.decodeW lim b).cost = 1)
 
 end LeanGtk.Spec

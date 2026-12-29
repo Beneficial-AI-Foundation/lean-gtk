@@ -247,6 +247,7 @@ hold for every sequence of bytes, also a refused one.
 |---|---|---|
 | `Transfer.decode` | size + 18, and 2 above a limit | `mac_pasteboard_work` |
 | `Pasteboard.State.receive`, without the callback of the application | 3·size + 25 | `mac_pasteboard_work` |
+| `Service.decode`, with `Event.decode` and `Magnify.decode` | 520, and 1 for a size other than 128 | `mac_service_work` |
 
 ## Proposed statements
 
