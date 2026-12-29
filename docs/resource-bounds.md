@@ -166,7 +166,7 @@ failed final child and a complete hit miss. Run the gate's 1 MiB
 `Tests/Core/Stress.lean` probe and `scripts/mem-test.sh` where supported.
 These measurements sample physical stack and process memory. They cannot
 establish the logical bounds. This inventory records static inspection and
-leaves S-4, S-6 and S-7 verdicts unchanged.
+left the S-4, S-6 and S-7 verdicts unchanged. S-4 is partly proved since 7c.
 
 ## What a program can return (7b.app)
 

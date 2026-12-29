@@ -19,9 +19,9 @@ each: the verdict, the names of the statements, and what they leave out.
 | Verdict | Properties |
 |---|---:|
 | Proved | 90 |
-| Partly proved | 19 |
+| Partly proved | 20 |
 | Only tested | 7 |
-| Deferred | 1 |
+| Deferred | 0 |
 
 The theorems are about the Lean code. They depend on no axioms but the three standard ones of Lean
 (`propext`, `Classical.choice`, `Quot.sound`). They do not cover the C shims, the `IO` code of the
@@ -32,14 +32,16 @@ drivers, Lean's compiler and runtime, the display server, or how a screen looks 
 The reasons, and what protects you meanwhile, are in
 [property-map.md](property-map.md#deferred-and-partly-proved).
 
-* **Deferred:** S-4, no recursion so deep that it exhausts the stack. Trees deeper than 256 levels are
-  refused, and a suite runs the loops over large data on a stack of 1 MiB.
 * **Only tested:**
   * S-1, S-2, S-3: no forbidden construct and no other axiom. A scan checks this on every commit.
   * S-5: the same result on every platform. CI has x86-64 Linux, x86-64 Windows and arm64 macOS, but no arm64 Linux.
   * B-9, P-7, M-11: programs against real servers, golden images, and the sound paths compared.
 * **Partly proved:**
-  * S-6, linear work: not for hit testing, not for all decoders, and
+  * S-4, no recursion so deep that it exhausts the stack: proved for the views of a window, which
+    are refused if they are too deep. Not for what a program does with a view before that
+    (`View.map` overflows a stack of 1 MiB at 10 000 levels), nor for all other code. A suite
+    runs the loops over large data on a stack of 1 MiB.
+  * S-6, linear work: not for all decoders, by a factor of the depth for hit testing, and
     [not for one kind of view](#speed).
   * S-7, bounded storage: only for the named queues and caches.
     The X11 input queue starts empty. Each successful step preserves the eventQueue
