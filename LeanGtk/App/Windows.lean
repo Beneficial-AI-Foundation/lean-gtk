@@ -4695,6 +4695,18 @@ theorem seed_blank {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {seri
   exact ⟨rfl,openAll_fresh _ _ _ _ success (fun w => Blank w ∧ w.cfg.host = cfg.host)
     (fun _ same => ⟨⟨rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (by simp)⟩
 
+/-- Nothing holds the pointer before the first budget. -/
+theorem seed_free {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) :
+    ∀ (o : Owner) (w : WindowState μ lim), m.state.windows[o]? = some w → w.host.route.grab = none := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i windows success
+  cases ok
+  exact openAll_fresh _ _ _ _ success (fun w => w.host.route.grab = none) (fun _ _ => rfl) (by simp)
+
 /-- A selected window is the stored one, or a blank one at an address that had none, with the host
 settings of the application. -/
 theorem selection_blank (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
@@ -4822,6 +4834,40 @@ theorem stage_hosts (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
       exact ⟨drainInput_hosts mode p {m with todo := tail} q i w _ stored o,
         fun _ => drainInput_hosts mode p {m with todo := tail} q i w _ stored o⟩
     · exact ⟨rfl,fun _ => rfl⟩
+
+/-- A selected window is the stored one, or nothing holds the pointer in it. -/
+theorem selection_free (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    ∀ x ∈ (selection p m).2.2.1.toList, m.state.windows[x.1.owner]? = some x.2 ∨
+      (m.state.windows[x.1.owner]? = none ∧ x.2.host.route.grab = none) :=
+  decide_all p m
+    (fun o w => m.state.windows[o]? = some w ∨ (m.state.windows[o]? = none ∧ w.host.route.grab = none))
+    (fun _ _ _ miss => .inr ⟨miss,rfl⟩) (fun _ _ hit => .inl hit)
+
+/-- What a slot does to the grab of its window, by the rule of the publisher that it calls. A slot that
+draws nothing leaves it. -/
+theorem paint_settles (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim)
+    (h : x.2.host.route.Anchored) :
+    let post := paint mode failed changed native x
+    Runtime.Settles post.published (endsWindow failed changed x.2) x.2 post.state ∧
+      post.state.host.route.Anchored := by
+  unfold paint repaint endsWindow asks
+  split
+  · rename_i bad
+    simp only [bad,Bool.not_true,Bool.false_and]
+    exact ⟨rfl,h⟩
+  rename_i good
+  simp only [Bool.not_eq_true] at good
+  split
+  · rename_i draw
+    rw [good,draw]
+    exact ⟨Runtime.publishWindow_settles mode (offeredWindow changed x.2) x.1.window
+        (native x.1.window.key) h,
+      Runtime.publishWindow_anchored mode (offeredWindow changed x.2) x.1.window _ (.inr h)⟩
+  · rename_i idle
+    simp only [Bool.not_eq_true] at idle
+    rw [good,idle]
+    exact ⟨rfl,h⟩
 
 /-- What a slot tells the monitor of protected actions, by the rule of the publisher that it calls. A
 slot that draws nothing tells it nothing. -/

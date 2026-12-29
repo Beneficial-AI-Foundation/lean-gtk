@@ -214,19 +214,21 @@ private theorem owner_id {μ : Type} {s : Lifecycle.Session μ} {id : NodeId} {o
   · contradiction
 
 /-- The press is one more expected sample, and `secure_press` reads the rest from the replay. -/
-private theorem rested {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
+private theorem rested_at {σ μ : Type} {lim : Limits}
     {host : Host.Config μ lim} {s : Runtime.State σ μ lim} {watch : Watch μ lim}
-    (holds : watch.Holds host s) {q : PointerEvent} {b : UInt8} {token : Grab.Token}
-    (down : q.action = .down b) (free : s.host.route.grab = none)
-    (began : Grab.token (Runtime.receiveInput p s (.native (.pointer q))).state.route.grab = some token)
-    (secure : (token.owner.id.secureDefault || host.routing.secure token.owner.id) = true) :
-    ∃ place, RawEvent.clamp lim (.pointer q) = .pointer place ∧
-      Spec.Rested host.routing.accept watch s.host.clock.now place.position token.owner := by
+    (holds : watch.Holds host s) {place : PointerEvent} {root : LaidOut μ lim} {r : Grab.Recipient μ lim}
+    (shown : s.dispatchHost.route.root = some root)
+    (secure : (r.owner.id.secureDefault || host.routing.secure r.owner.id) = true) :
+    let routing := Host.routing s.cfg.host s.subscriptions
+    let ctx : Grab.Context μ lim := {root,session := s.dispatchHost.route.session,accept := routing.accept}
+    let activation := s.dispatchHost.route.activation.tick lim s.host.clock.now
+    Grab.pick ctx place.position = some r →
+    Route.allowed routing ctx {s.dispatchHost.route with
+      activation, gate := routing.observe s.dispatchHost.route.gate ctx activation.now (some place.position)}
+      r.target place.position = true →
+    Spec.Rested host.routing.accept watch s.host.clock.now place.position r.owner := by
+  intro routing ctx activation hit ok
   obtain ⟨screen,known,clock,rfl⟩ := holds
-  let routing := Host.routing s.cfg.host s.subscriptions
-  obtain ⟨root,place,r,shown,clamped,hit,rfl,_,ok⟩ :=
-    Route.native_admits routing s.dispatchHost.route s.host.clock.now q b token free down began
-  refine ⟨place,clamped,?_⟩
   have now : (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now :=
     tick_now _ _ clock
   have gate : s.dispatchHost.route.gate = SecureAction.replay watch.seen := congrArg Prod.fst known
@@ -244,7 +246,7 @@ private theorem rested {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε
     show (r.target.id.secureDefault || s.cfg.host.routing.secure r.target.id) = true
     rw [← same]
     exact secure)
-  dsimp only at permitted
+  dsimp only [ctx] at permitted
   rw [now,gate,lifetimes] at permitted
   let press : SecureAction.Sample μ lim :=
     ⟨view.context s.cfg.host.routing.accept,s.host.clock.now,some place.position⟩
@@ -265,6 +267,34 @@ private theorem rested {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε
   refine ⟨view,look,before ++ pre.map .sample,first,rest,?_,delay,all⟩
   rw [split',List.map_append,← List.append_assoc] at whole
   exact whole
+
+private theorem rested {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
+    {host : Host.Config μ lim} {s : Runtime.State σ μ lim} {watch : Watch μ lim}
+    (holds : watch.Holds host s) {q : PointerEvent} {b : UInt8} {token : Grab.Token}
+    (down : q.action = .down b) (free : s.host.route.grab = none)
+    (began : Grab.token (Runtime.receiveInput p s (.native (.pointer q))).state.route.grab = some token)
+    (secure : (token.owner.id.secureDefault || host.routing.secure token.owner.id) = true) :
+    ∃ place, RawEvent.clamp lim (.pointer q) = .pointer place ∧
+      Spec.Rested host.routing.accept watch s.host.clock.now place.position token.owner := by
+  obtain ⟨root,place,r,shown,clamped,hit,rfl,_,ok⟩ :=
+    Route.native_admits (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route s.host.clock.now q b
+      token free down began
+  exact ⟨place,clamped,rested_at holds shown secure hit ok⟩
+
+/-- The same for a press that is only known from the trace, whatever was held before. -/
+private theorem rested_down {σ μ ρ : Type} {lim : Limits} {host : Host.Config μ lim}
+    {s : Runtime.State σ μ lim} {watch : Watch μ lim} (holds : watch.Holds host s) {i : HostInput μ ρ}
+    {r : Grab.Recipient μ lim} {b : UInt8} {place : PointerEvent}
+    (mem : (⟨r,.down b place⟩ : Grab.Delivery μ lim) ∈ Runtime.inputSent s i)
+    (secure : (r.owner.id.secureDefault || host.routing.secure r.owner.id) = true) :
+    ∃ press, i = .native (.pointer press) ∧ press.action = .down b ∧
+      RawEvent.clamp lim (.pointer press) = .pointer place ∧
+      Spec.Rested host.routing.accept watch s.host.clock.now place.position r.owner := by
+  cases i with
+  | native raw =>
+    obtain ⟨root,press,rfl,down,shown,clamped,hit,ok⟩ := Route.native_down _ _ _ _ _ _ _ mem rfl
+    exact ⟨press,rfl,down,clamped,rested_at holds shown secure hit ok⟩
+  | _ => cases mem
 
 /-- The budget routes the press in a runtime that the expected samples describe. -/
 theorem secure_press_reachable : Spec.secure_press_reachable := by
@@ -294,6 +324,46 @@ theorem secure_press_reachable_single : Spec.secure_press_reachable_single := by
   obtain ⟨watch,replay,holds⟩ := run.watched
   obtain ⟨place,clamped,rest⟩ := rested p holds down free began secure
   exact ⟨watch,place,replay,clamped,rest,replay.last.2⟩
+
+/-- `Grab.Paired.pressed` finds the press in the trace, `Run.press` its entry, and `rested_down` reads the
+rest from the expected samples before that entry. -/
+theorem secure_release_reachable : Spec.secure_release_reachable := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run o all trace left d right b cut last owner
+    secure
+  obtain ⟨all',trace',holds⟩ := run.handled o
+  cases trace'.unique trace
+  obtain ⟨c,paired⟩ : ∃ c, Grab.Paired none all c := by
+    unfold Windows.History.Handled at holds
+    split at holds
+    · exact ⟨_,holds.2⟩
+    · exact ⟨_,holds⟩
+  rw [cut] at paired
+  obtain ⟨before,r,place,mid,rfl,own,_,only⟩ := paired.pressed last
+  refine ⟨before,r,place,mid,rfl,own,only,?_⟩
+  obtain ⟨pre,e,post,watch,t,i,w,split,watched,part,source,turn,known,mem⟩ :=
+    run.press trace (d := ⟨r,.down b place⟩) (left := before) (right := mid ++ d :: right)
+      (by rw [cut]; simp) rfl
+  obtain ⟨press,rfl,down,clamped,rest⟩ := rested_down known mem (own ▸ secure)
+  rw [own] at rest
+  exact ⟨pre,e,post,watch,t,press,w,split,part,source,turn,down,clamped,watched,rest,
+    watched.last.2⟩
+
+/-- The same for the runtime of one window. -/
+theorem secure_release_reachable_single : Spec.secure_release_reachable_single := by
+  intro σ μ ε ρ lim p cfg mode model initial s out entries run all trace left d right b cut last owner
+    secure
+  obtain ⟨all',trace',holds⟩ := run.traced
+  cases trace'.unique trace
+  have paired := holds.2
+  rw [cut] at paired
+  obtain ⟨before,r,place,mid,rfl,own,_,only⟩ := paired.pressed last
+  refine ⟨before,r,place,mid,rfl,own,only,?_⟩
+  obtain ⟨pre,e,post,watch,split,watched,known,part,mem⟩ :=
+    run.press trace (d := ⟨r,.down b place⟩) (left := before) (right := mid ++ d :: right)
+      (by rw [cut]; simp) rfl
+  obtain ⟨press,input,down,clamped,rest⟩ := rested_down known mem (own ▸ secure)
+  rw [own] at rest
+  exact ⟨pre,e,post,watch,press,split,part,input,down,clamped,watched,rest,watched.last.2⟩
 
 /-- By `Route.native_press`, whose gate is the replay. -/
 theorem secure_press_exact : Spec.secure_press_exact := by

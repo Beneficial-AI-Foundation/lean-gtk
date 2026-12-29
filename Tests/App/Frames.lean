@@ -1,15 +1,18 @@
 import LeanGtk.Widgets.PixelView
+import LeanGtk.App.Deliveries
 import LeanGtk.App.Fast.Latency
 import LeanGtk.App.Frame
 import LeanGtk.Test.Harness
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
+import LeanGtk.Widgets.Sheet
 import Tests.Kit.Suite
 
 /-! # Raster and native presentation across updates (Plan.md §4.7 V-5, R-4, R-10)
 
 The second part runs what `Spec/Security/PresentedInput.lean` states about the tree that input is tested
-against (§4.6 H-1), and about the rest before a press on a protected target (H-8). -/
+against (§4.6 H-1), and about the rest before a press on a protected target (H-8). The third part runs
+what `Spec/Security/PresentedGrab.lean` states about the view that holds the pointer (H-4). -/
 
 namespace Tests.App.Frames
 
@@ -322,6 +325,142 @@ private def presented (cfg : Board) (two : Scale) : List (String × Bool) := [
   ("a closed window presents nothing",ends cfg .closed true),
   ("an exposed window keeps its tree",ends cfg .expose false)]
 
+/-! ## Who holds the pointer (§4.6 H-4) -/
+
+/-- What stands around the button "a" on the left half. The button "b" on the right half is always there. -/
+private inductive Scene where
+  | plain | gone | disabled | hidden | covered | sheet | renewed | broken
+  deriving DecidableEq
+
+private structure Stage where
+  scene : Scene := .plain
+  taps : List Nat := []
+
+private def stage : Program Stage Nat Empty Unit where
+  init := ({},[])
+  update n s := ({s with taps := s.taps ++ [n]},[])
+  scene s :=
+    let half (key : String) (tap : Nat) : View Nat :=
+      View.Spacer |>.frame (some 40) (some 60) |>.onTap tap |>.id key
+    let a := match s.scene with
+      | .gone => View.Spacer |>.frame (some 40) (some 60) |>.id "nobody"
+      | .renewed => half "another" 1
+      | .disabled => (half "a" 1).disabled
+      | .hidden => (half "a" 1).hidden
+      | .broken => (List.range 40).foldl (fun v _ => v.padding 0) (half "a" 1)
+      | _ => half "a" 1
+    let row := HStack (do a; half "b" 2) (spacing := 0)
+    let cover : View Nat := View.Spacer |>.frame (some 80) (some 60) |>.onTap 3 |>.id "cover"
+    let content := ZStack do
+      row
+      if s.scene == .covered then cover
+    Window "Grab" (if s.scene == .sheet then Sheet ⟨80,60⟩ content "ask" ⟨20,20⟩ (half "yes" 4) else content)
+
+/-- A step of the story: an input, or a new declaration that is published at once. -/
+private inductive Beat where
+  | input (i : HostInput Nat Unit)
+  | show (scene : Scene)
+
+private def left : Point := ⟨5,5⟩
+private def right : Point := ⟨60,5⟩
+private def outside : Point := ⟨500,-40⟩
+private def mouse (a : PointerAction) (p : Point) : Beat :=
+  .input (.native (.pointer {action := a,position := p}))
+
+private def signalName : EventDispatch.Signal → String
+  | .down .. => "down"
+  | .up _ _ true => "tap"
+  | .up .. => "up"
+  | .cancel _ => "cancel"
+  | _ => "sees"
+
+/-- The deliveries of a story by the definitions of the specification, the messages of the program, and
+whether the pointer is held at the end. "a" is the button that a fresh hit finds on the left at first. -/
+private def tell (cfg : Board) (beats : List Beat) : Option (List String × List Nat × Bool) := do
+  let start := (Runtime.start stage cfg).1
+  let find (p : Point) :=
+    (Route.context (Host.routing start.cfg.host start.subscriptions) start.host.route).bind (Grab.pick · p)
+  let (a,b) := (← find left,← find right)
+  let name (d : Grab.Delivery Nat shallow) : String :=
+    let who := if d.recipient.owner == a.owner then "a" else if d.recipient.owner == b.owner then "b" else "?"
+    s!"{who} {signalName d.signal}"
+  let mut s := start
+  let mut told := []
+  for beat in beats do
+    let (prior,i) : Runtime.State Stage Nat shallow × HostInput Nat Unit := match beat with
+      | .input i => (s,i)
+      | .show scene => ({s with model := {s.model with scene},dirty := true},.pump)
+    let given := (Runtime.update .ordinary stage prior (Runtime.receiveInput stage prior i) [] i).state
+    let (next,out) := Runtime.step stage prior i
+    let turn := if out.published then (next.host.route.root.map (Runtime.drawnSent given)).getD []
+      else if next.closed then Runtime.endedSent given else []
+    told := told ++ (Runtime.inputSent prior i ++ turn).map name
+    s := next
+  return (told,s.model.taps,s.host.route.grab.isSome)
+
+private def grabbed (cfg : Board) (two : Scale) : List (String × Bool) :=
+  let story (beats : List Beat) (told : List String) (taps : List Nat) (held : Bool) : Bool :=
+    tell cfg beats == some (told,taps,held)
+  let press := mouse (.down 1) left
+  let release := mouse (.up 1) left
+  let window (e : WindowEvent) := Beat.input (.native (.window e))
+  -- The holder is lost in the middle. A release after it activates nobody.
+  let lost (b : Beat) := story [press,b,release] ["a down","a cancel"] [] false
+  let kept (b : Beat) := story [press,b,release] ["a down","a tap"] [1] false
+  [ -- The positive control of all traces below. Catches a router that never delivers.
+    ("a click is a press and a tap of the same button",kept (.show .plain)),
+    -- Catches a grab that is dropped or handed over when the pointer moves.
+    ("a move over another button stays with the holder",
+      story [press,mouse .move right,mouse .move left] ["a down","a sees","a sees"] [] true),
+    -- Catches a release that goes to the view under the pointer, or a tap that ignores the place.
+    ("a release over another button goes to the holder without a tap",
+      story [press,mouse (.up 1) right] ["a down","a up"] [] false),
+    ("the other button does answer its own press",
+      story [mouse (.down 1) right,mouse (.up 1) right] ["b down","b tap"] [2] false),
+    -- Catches a grab that ends at the edge of the window.
+    ("outside the window the holder still sees moves and the release",
+      story [press,mouse .move outside,mouse (.up 1) outside] ["a down","a sees","a up"] [] false),
+    ("leaving the window keeps the grab",
+      story [mouse .enter left,press,mouse .leave left,mouse .move outside,mouse (.up 1) outside]
+        ["a sees","a down","a sees","a sees","a up"] [] false),
+    ("the wheel belongs to the holder too",
+      story [press,.input (.native (.scroll {position := right,delta := ⟨0,1⟩}))]
+        ["a down","a sees"] [] true),
+    -- Catches a press that steals a grab.
+    ("another button of the mouse is an observation of the holder",
+      story [press,mouse (.down 3) right,mouse (.up 3) right] ["a down","a sees","a sees"] [] true),
+    -- Each of these catches a repair that leaves out its reason, or that tells twice.
+    ("a button that is gone is cancelled once",lost (.show .gone)),
+    ("another button in its place gets nothing",lost (.show .renewed)),
+    ("a disabled button is cancelled once",lost (.show .disabled)),
+    ("a hidden button is cancelled once",lost (.show .hidden)),
+    ("a sheet cancels what is behind it",lost (.show .sheet)),
+    ("a new scale cancels",lost (.input (.scale two))),
+    ("the loss of the focus cancels",lost (window (.focus false))),
+    ("the end of the window cancels",
+      story [press,window .closed] ["a down","a cancel"] [] false),
+    -- The other side. Catches a cancellation that comes too often.
+    ("a view that cannot be made keeps the grab",kept (.show .broken)),
+    ("an exposure keeps the grab",kept (window .expose)),
+    ("a focus that comes keeps the grab",kept (window (.focus true))),
+    -- What the code does although a reader may expect a cancellation: covering is not asked. Catches a
+    -- release that runs the covered button or the cover.
+    ("a covered button keeps the grab, but its release is no tap",
+      story [press,.show .covered,release] ["a down","a up"] [] false),
+    ("a cover that goes away again leaves the click",
+      story [press,.show .covered,.show .plain,release] ["a down","a tap"] [1] false),
+    -- Catches a grab without an owner.
+    ("a press on nothing holds nothing",story [mouse (.down 1) outside] [] [] false),
+    ("a press on a button holds",story [press] ["a down"] [] true)]
+
+/-- What a protected button sends on release needs the rest before its press, not before its release. -/
+private def releases (cfg : Board) : List (String × Bool) :=
+  let enter := [at' 0,point .enter,point .move]
+  [ ("a rested press is released with its message",pressed cfg (enter ++ [at' rest]) == some true),
+    -- Catches a gate that is asked at the release only.
+    ("a rest between press and release does not help",
+      (guarded cfg true (enter ++ [point (.down 1),at' rest,point (.up 1)])).map (·.1) == some 10)]
+
 /-- Exercise native transfers, incremental redraw, empty damage, exposure and local edits. -/
 def suite : Suite where
   name := "app.frames"
@@ -339,6 +478,8 @@ def suite : Suite where
     let mut bad := a+b+c+d
     for (name,ok) in presented board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
     for (name,ok) in rested board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
+    for (name,ok) in grabbed board ⟨2,by decide⟩ do bad := bad + (← expect name ok)
+    for (name,ok) in releases board do bad := bad + (← expect name ok)
     return bad
 
 end Tests.App.Frames

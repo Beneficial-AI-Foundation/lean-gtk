@@ -1,5 +1,5 @@
 import LeanGtk.App.EmbedHistory
-import LeanGtk.App.Samples
+import LeanGtk.App.Deliveries
 import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
@@ -355,6 +355,60 @@ def secure_press_reachable_single : Prop :=
         RawEvent.clamp lim (.pointer q) = .pointer place ∧
         Rested cfg.host.routing.accept watch s.host.clock.now place.position token.owner ∧
         ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: entries ∧
+          Runtime.History.Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-4, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted: whatever ends the
+hold of a protected target, a release with or without a tap or a cancellation, was preceded in the same
+window lifetime by a press of the same button on the same lifetime of the target. Between them only this
+target was given anything. The press came from an input that one entry of the run really routed, and at
+that moment the pointer had rested on this very appearance of the target for the secure delay. So a
+message that a protected button sends on release comes from a press that had its rest. The rest was
+before the press. Nothing is said about how long ago the press was. -/
+def secure_release_reachable : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ o all, Windows.History.Trace profile mode p cfg serialize o entries all →
+    ∀ left d right b, all = left ++ d :: right →
+      (d.signal = .cancel b ∨ ∃ q tap, d.signal = .up b q tap) →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ before r place mid, left = before ++ ⟨r,.down b place⟩ :: mid ∧ r.owner = owner ∧
+        (∀ x ∈ mid, Grab.observation x.signal ∧ x.recipient.owner = owner) ∧
+      ∃ pre e post watch t press w, entries = pre ++ e :: post ∧
+        (∃ first rest, Windows.History.Trace profile mode p cfg serialize o pre first ∧
+          before = first ++ rest) ∧
+        e.source? p cfg serialize = some t ∧ t.turn? = some (o,.native (.pointer press),w) ∧
+        press.action = .down b ∧ RawEvent.clamp lim (.pointer press) = .pointer place ∧
+        Windows.History.Watched profile mode p cfg serialize o pre watch ∧
+        Rested cfg.host.routing.accept watch w.host.clock.now place.position owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: pre ∧
+          Windows.History.Last profile mode p cfg serialize o before (.shown v) ∧
+          x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-4, H-8, H-9. The same for one window, and so for embedding and the headless host by
+`gate_from_presentations_hosts`. -/
+def secure_release_reachable_single : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) model initial (s : Runtime.State σ μ lim) out entries,
+    Runtime.History.Run p cfg mode model initial s out entries →
+    ∀ all, Runtime.History.Trace mode p entries all →
+    ∀ left d right b, all = left ++ d :: right →
+      (d.signal = .cancel b ∨ ∃ q tap, d.signal = .up b q tap) →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ before r place mid, left = before ++ ⟨r,.down b place⟩ :: mid ∧ r.owner = owner ∧
+        (∀ x ∈ mid, Grab.observation x.signal ∧ x.recipient.owner = owner) ∧
+      ∃ pre e post watch press, entries = pre ++ e :: post ∧
+        (∃ first rest, Runtime.History.Trace mode p pre first ∧ before = first ++ rest) ∧
+        e.input = .native (.pointer press) ∧
+        press.action = .down b ∧ RawEvent.clamp lim (.pointer press) = .pointer place ∧
+        Runtime.History.Watched mode p cfg.host.routing.accept pre watch ∧
+        Rested cfg.host.routing.accept watch e.prior.host.clock.now place.position owner ∧
+        ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: pre ∧
           Runtime.History.Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept
 
 /-- SECONDARY SPEC

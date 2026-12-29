@@ -177,14 +177,50 @@ Rows 6a.init to 6c.press are proved, in `Spec/Security/PresentedInput.lean`:
 * The gate is the replay of the expected samples and resets (`gate_from_presentations`, `gate_from_presentations_hosts`, `gate_fast_paths`).
 * A press on a protected target has an uninterrupted rest behind it (`secure_press_reachable`, `secure_press_reachable_single`), and valid presses pass (`secure_press_exact`).
 
+Row 6b.grab is proved, in `Spec/Security/PresentedGrab.lean` and `Spec/Security/PresentedInput.lean`. The list of what every
+entry gave to the targets of the pointer is `Runtime.History.Trace` and `Windows.History.Trace` in
+[App/Deliveries](../LeanGtk/App/Deliveries.lean):
+
+* Over whole runs, each window lifetime has one trace of presses, observations, releases and cancellations. It ends with the
+  grab that the router stores (`grab_trace`, `grab_trace_single`).
+* While the holder is in the tree, it alone gets moves, scrolls and the release, wherever the pointer is (`grab_continues`).
+* Only a press that hits a view starts a grab (`grab_begins`).
+* The holder gets exactly one cancellation if it cannot stay, by the table below (`grab_ends`). Nothing else ends a grab
+  (`grab_quiet`).
+* The handlers of the holder are told each delivery (`grab_heard`), and every message of a pointer event has a known source
+  (`grab_speakers`). A click works (`grab_click`).
+* What a protected button sends on release comes from a press that had its rest (`secure_release_reachable`,
+  `secure_release_reachable_single`).
+
+| What happens during a grab | What the holder gets |
+|---|---|
+| Its view disappears, or another lifetime takes its place | One cancellation, with the next published view |
+| It or a view around it is disabled, hidden or fully transparent, or it is clipped away | The same |
+| A `Sheet` opens. It disables everything behind it | The same |
+| The policy of protected actions no longer approves it | The same |
+| The scale changes | One cancellation, with the view at the new scale |
+| The window ends, or loses the focus or its display | One cancellation at once |
+| **Another view only covers it** | **Nothing. The grab stays.** The release goes to the holder, and it is no tap |
+| A view fails or is refused, a turn is idle, the focus moves or is repaired | Nothing. The grab stays |
+| The pointer leaves the window | The holder sees it. The grab stays |
+
+The covered button is the one row that a reader may not expect. The smallest example is a button, a press on it, and then a second
+view of the same size on top of it in a `ZStack`. The tests in `Tests/App/Frames.lean` run it. A modal view that wants a
+cancellation must disable what is behind it, as `Sheet` does. A click is not possible through the cover, because a tap also
+needs the holder to be the front view at the place of the release.
+
+The loss of a pointing device is not in these runs. Only the Wayland backend reports one, through `Route.cancelPointer`, and that
+path belongs to row 6.native. One call of it keeps the grammar too (`Route.cancelPointer_sent`).
+
+Two things are told besides the trace: a completed drag of text goes to the drop target, and subscriptions hear every event.
+
 The rest is counted on the input clock of the window. [embedding.md](embedding.md) requires a fresh reading before each pointer event.
 
 ### Open
 
 1. That a run which publishes a view exists is tested only (row 6a.exists).
-2. What happens to a grab after the press (row 6b.grab).
-3. The private Wayland pointer path, the native staging of §2.5 and the restart of the delay after merged input on macOS (row 6.native).
-4. Physical display. This stays a trust boundary.
+2. The private Wayland pointer path, the native staging of §2.5 and the restart of the delay after merged input on macOS (row 6.native).
+3. Physical display. This stays a trust boundary.
 
 ## 5 · Proposed witness and statements
 

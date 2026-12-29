@@ -1,0 +1,210 @@
+import LeanGtk.App.Deliveries
+
+/-! # Who holds the pointer (Plan.md §4.6 H-1, H-4, H-8, §3.3, review/PLAN.md §6)
+
+A press chooses a view, and that view holds the pointer until the release. `Trace` lists what every entry
+of a real run gave to the targets of the pointer. It is computed from the calls and from the state before
+each of them, and never from the grab that is stored after them. So `grab_trace` compares two things.
+
+`grab_continues`, `grab_begins`, `grab_ends` and `grab_quiet` say what one step does, from any state.
+`grab_heard` and `grab_speakers` connect the deliveries with the messages of the program.
+
+What the code does **not** do: it does not cancel a grab because another view lies over the holder. An
+overlay that leaves the button enabled leaves it the pointer. A release over the overlay still goes to the
+button, but it is no tap. A sheet disables what is behind it, and so it does cancel. -/
+
+namespace LeanGtk.Spec
+open Presented
+
+/-- What the grammar of a trace means. Each release and each cancellation answers a press of the same
+button on the same lifetime, and between the two nobody but this lifetime was given anything, and only
+observations. If the pointer is held, then by the last press, and since then only the holder was given
+something. -/
+def OnlyOwner {μ : Type} {lim : Limits} (all : List (Grab.Delivery μ lim)) (held : Option Grab.Token) :
+    Prop :=
+  (∀ pre d rest b, all = pre ++ d :: rest →
+    (d.signal = .cancel b ∨ ∃ p tap, d.signal = .up b p tap) →
+    ∃ before r p mid, pre = before ++ ⟨r,.down b p⟩ :: mid ∧ r.owner = d.recipient.owner ∧
+      ∀ x ∈ mid, Grab.observation x.signal ∧ x.recipient.owner = d.recipient.owner) ∧
+  ∀ k, held = some k → ∃ pre r p mid, all = pre ++ ⟨r,.down k.button p⟩ :: mid ∧ r.owner = k.owner ∧
+    ∀ x ∈ mid, Grab.observation x.signal ∧ x.recipient.owner = k.owner
+
+/-- PRIMARY SPEC
+H-4. In every initialized run of a set of windows, ordinary or restricted, and for each window lifetime,
+everything that was given to the targets of the pointer is one trace of presses, observations, releases
+and cancellations. It is a function of the entries. It begins with nothing held and ends with what the
+router of the stored window holds, and with nothing held if the window is gone. So a press ends with
+exactly one release or one cancellation, both to the view that it chose, and nobody else is given
+anything before that. Views that fail, disappear or are replaced, refused calls, retries, a new scale and
+the end of the window are entries of such a run. -/
+def grab_trace : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ o, let held := (m.state.windows[o]?).bind fun w => Grab.token w.host.route.grab
+      ∃ all, Windows.History.Trace profile mode p cfg serialize o entries all ∧
+        (∀ other, Windows.History.Trace profile mode p cfg serialize o entries other → other = all) ∧
+        Grab.Paired none all held ∧ OnlyOwner all held
+
+/-- PRIMARY SPEC
+H-4. The same for one window, and so for embedding, the headless hosts and X11 by
+`route_last_publication_hosts`. -/
+def grab_trace_single : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) model initial (s : Runtime.State σ μ lim) out entries,
+    Runtime.History.Run p cfg mode model initial s out entries →
+      let held := Grab.token s.host.route.grab
+      ∃ all, Runtime.History.Trace mode p entries all ∧
+        (∀ other, Runtime.History.Trace mode p entries other → other = all) ∧
+        Grab.Paired none all held ∧ OnlyOwner all held
+
+/-- PRIMARY SPEC
+H-4, H-8. What an accepted event gives while a view holds the pointer, in any state. If the holder is
+still in the presented tree, then it gets the event, and nobody else gets anything, wherever the pointer
+is: over another view, outside the window or on the way out. The release of its button ends the grab, and
+one that the validator made up is a cancellation. The release is a tap only if the front view at its place
+is the holder. If the holder is no longer there, then it gets one cancellation first, and the event does
+what it does while nothing is held. -/
+def grab_continues : Prop :=
+  ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (e : Event)
+    (h : Grab.Held μ lim) (ctx : Grab.Context μ lim), s.grab = some h →
+    Route.context cfg s = some ctx →
+    ((∃ p, e.raw = .pointer p) ∨ ∃ p, e.raw = .scroll p) →
+    (∀ q, Grab.refresh ctx h.recipient = some q → q.owner = h.recipient.owner ∧
+      match e.raw with
+      | .pointer p =>
+        if p.action = .up h.button then
+          if e.synthetic then Route.sent cfg s e = [⟨q,.cancel h.button⟩]
+          else ∃ tap, Route.sent cfg s e = [⟨q,.up h.button p tap⟩] ∧
+            (tap = true → (Grab.pick ctx p.position).map Grab.Recipient.owner = some h.recipient.owner)
+        else Route.sent cfg s e = [⟨q,.input e⟩] ∨ Route.sent cfg s e = [⟨q,.chord p⟩]
+      | _ => Route.sent cfg s e = [⟨q,.input e⟩]) ∧
+    (Grab.refresh ctx h.recipient = none → Route.sent cfg s e =
+      ⟨h.recipient,.cancel h.button⟩ :: Route.sent cfg {s with grab := none} e)
+
+/-- PRIMARY SPEC
+H-1, H-4. Only a press that hits a view starts a grab. If nothing was held and one input of the display
+leaves the pointer held, then the input was a press of that button, and the holder is the view that a
+fresh hit finds at its place in the presented tree. So a press that hits nothing starts no grab. -/
+def grab_begins : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (s : Runtime.State σ μ lim) (raw : RawEvent),
+    s.host.route.grab = none →
+    ∀ t, Grab.token (Runtime.receiveInput p s (.native raw)).state.route.grab = some t →
+      ∃ press place r, raw = .pointer press ∧ press.action = .down t.button ∧
+        RawEvent.clamp lim raw = .pointer place ∧
+        freshHit (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route place.position = some r ∧
+        r.owner = t.owner
+
+/-- PRIMARY SPEC
+H-4, H-8, H-9. When a turn ends a grab, from any state. The end of the window gives the holder one
+cancellation. A new view gives it nothing or one cancellation. It gives nothing exactly if the scale
+stayed, a view with the same identity and lifetime is still eligible at the corner of its own visible
+frame, and the policy of protected actions still approves it. A view that is hidden, disabled, fully
+transparent or does not take input, itself or by a view around it, is eligible nowhere. That another view
+lies over the holder is not asked. -/
+def grab_ends : Prop :=
+  ∀ {σ μ : Type} {lim : Limits} (s : Runtime.State σ μ lim) (h : Grab.Held μ lim),
+    s.host.route.Anchored → s.host.route.grab = some h →
+    Runtime.endedSent s = [⟨h.recipient,.cancel h.button⟩] ∧
+    (∀ root, let routing := Host.routing s.cfg.host []
+      let ctx : Grab.Context μ lim :=
+        {root, session := (Lifecycle.step s.host.route.session (some root.source)).1,
+          accept := routing.accept}
+      (Runtime.drawnSent s root = [] ∨ Runtime.drawnSent s root = [⟨h.recipient,.cancel h.button⟩]) ∧
+      (Runtime.drawnSent s root = [] ↔ s.rescaling = none ∧
+        ∃ q, Grab.refresh ctx h.recipient = some q ∧
+          (∀ a ∈ q.target.ancestors, routing.secure a.id = false) ∧
+          (routing.secure q.target.id = true → s.host.route.approved = some q.owner)) ∧
+      (Grab.refresh ctx h.recipient = none ↔
+        Lifecycle.owner? ctx.session h.recipient.target.id ≠ some h.recipient.owner ∨
+        ∀ n ∈ HitTarget.frontToBack root, n.id = h.recipient.target.id →
+          EventDispatch.soundPath n = true →
+          ¬n.Eligible ctx.accept ⟨n.node.visibleFrame.x0,n.node.visibleFrame.y0⟩)) ∧
+    ∀ (n : HitTarget μ lim) accept at',
+      ((∃ a ∈ n.node :: n.ancestors, a.style.hidden = true ∨ a.style.disabled = true ∨
+        a.source.props.hidden = true ∨ a.source.props.disabled = true ∨ a.source.props.opacity = 0) ∨
+        accept n.node.source = false) → ¬n.Eligible accept at'
+
+/-- PRIMARY SPEC
+H-4. What leaves a grab alone. Every input that is not an event of the display keeps it: time, answers of
+the clipboard, a staged scale, messages. A publisher that shows no new view keeps it too, unless it ends
+the window. That covers a view that failed, a waiting retry, an idle turn and a repair of the focus. A
+request for the focus keeps it as well. -/
+def grab_quiet : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ),
+    (∀ (s : Runtime.State σ μ lim) (i : HostInput μ ρ), s.host.route.Anchored → (∀ raw, i ≠ .native raw) →
+      Runtime.inputSent s i = [] ∧ Grab.token (Runtime.receiveInput p s i).state.route.grab =
+        Grab.token s.host.route.grab) ∧
+    (∀ (incoming : Host.Output μ lim) (w : Runtime.Work σ μ ε lim), w.state.host.route.Anchored →
+      let post := Runtime.publish mode p incoming w
+      post.published = false → (incoming.retry.isEmpty && w.state.ending) = false →
+        post.state.host.route.grab = w.state.host.route.grab) ∧
+    (∀ (s : Runtime.State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ)), s.host.route.Anchored →
+      let post := Runtime.publishWindow mode s w subs
+      post.published = false → s.ending = false → post.state.host.route.grab = s.host.route.grab) ∧
+    ∀ {α : Type} (cfg : Route.Config μ lim α) (r : Route.State μ lim α) id,
+      (Route.requestFocus cfg r id).state.grab = r.grab
+
+/-- PRIMARY SPEC
+H-4. Every delivery is told. For each delivery of a batch of native events, of a new view, of a new scale
+and of the end of a window, the handlers of its target ran, and the program gets all their messages. A
+release may be told without its tap, if a gesture or a drag has claimed the press. -/
+def grab_heard : Prop :=
+  ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant),
+    (∀ raw, let start := {s with activation := s.activation.tick lim now}
+      ∀ pre e post, (Validator.run lim s.stream raw).events = pre ++ e :: post →
+        let before := Route.after cfg start pre
+        ∀ d ∈ Route.sent cfg before e, Route.Hears (cfg.during (before.activation.observe e).2) d
+          (Route.batch cfg s now raw).messages) ∧
+    (∀ root, ∀ d ∈ Route.presentSent cfg s root,
+      Route.Hears cfg d (Route.present cfg s now root).messages) ∧
+    ∀ ratio, ∀ d ∈ Route.settled cfg s, Route.Hears cfg d (Route.rescale cfg s ratio).messages ∧
+      Route.Hears cfg d (Route.close cfg s).messages
+
+/-- PRIMARY SPEC
+H-4, H-8. Nobody else speaks. A message of a batch of native events belongs to one accepted event. If that
+is an event of the pointer, then the message comes from a handler, an adjustment or an edit of a view that
+was given the event, from a gesture or a drag of such a view or of the one whose gesture was open, from a
+view that the pointer enters, leaves or hovers over, from the target of a completed drop, or from a
+subscription. A cancellation and a release without a tap run no ordinary handler. -/
+def grab_speakers : Prop :=
+  (∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant) raw,
+    let start := {s with activation := s.activation.tick lim now}
+    ∀ m ∈ (Route.batch cfg s now raw).messages, ∃ pre e post,
+      (Validator.run lim s.stream raw).events = pre ++ e :: post ∧
+      (((∃ p, e.raw = .pointer p) ∨ ∃ p, e.raw = .scroll p) →
+        Route.Speaker cfg (Route.after cfg start pre) e m)) ∧
+  ∀ {μ : Type} {lim : Limits} id (slot : EventDispatch.Slot μ lim) b p,
+    EventDispatch.controls id (.cancel b) slot = {} ∧ EventDispatch.controls id (.up b p false) slot = {}
+
+/-- SECONDARY SPEC
+H-4, H-8. A click does work. From any state with nothing held or pending, a press and a release of the left
+button on the same view give the message of its tap handler, for the token of the release. The policy of
+protected actions must allow the press. No recognizer and no drag competes for it, the release comes in
+time and near the press, and the view is eligible at the corner of its own visible frame. -/
+def grab_click : Prop :=
+  ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α)
+    (now later : Instant) (root : LaidOut μ lim) (press release place place' : PointerEvent)
+    (r : Grab.Recipient μ lim) (m : μ),
+    s.root = some root → s.grab = none → s.contest = none → s.transfer = none → s.dragClaim = none →
+    1 ∉ s.stream.held → press.action = .down 1 → release.action = .up 1 →
+    RawEvent.clamp lim (.pointer press) = .pointer place →
+    RawEvent.clamp lim (.pointer release) = .pointer place' →
+    release.gestureTimeMs = press.gestureTimeMs → later ≤ max s.activation.now now + 250000000 →
+    Gesture.Press.distSq place.position place'.position ≤ 512 ^ 2 →
+    cfg.handler = EventDispatch.controls → r.target.handlers.onTap = some m →
+    cfg.recognizers r.target = [] →
+    (∀ n ∈ r.target.node :: r.target.ancestors, n.source.handlers.drag = none) →
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    let ledger := s.activation.tick lim now
+    Grab.pick ctx place.position = some r → Grab.pick ctx place'.position = some r →
+    Grab.refresh ctx r = some r →
+    Route.allowed cfg ctx {s with
+      activation := ledger, gate := cfg.observe s.gate ctx ledger.now (some place.position)}
+      r.target place.position = true →
+    let t := (Route.native cfg s now (.pointer press)).state
+    let token := ((t.activation.tick lim later).observe ⟨.pointer place',false⟩).2
+    cfg.told token r.target m ∈ (Route.native cfg t later (.pointer release)).messages
+
+end LeanGtk.Spec

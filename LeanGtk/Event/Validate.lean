@@ -330,6 +330,49 @@ theorem step_reset (lim : Limits) (s : State) (raw : RawEvent) (h : raw.resets =
     | _ => contradiction
   simp [step, hc, h]
 
+/-- Only an input of the pointer gives a genuine event of the pointer. What the validator makes up is
+marked. -/
+theorem step_pointer (lim : Limits) (s : State) (raw : RawEvent) (q : PointerEvent)
+    (other : ∀ p, raw ≠ .pointer p) : (⟨.pointer q,false⟩ : Event) ∉ (step lim s raw).events := by
+  intro mem
+  cases calm : raw.resets with
+  | true =>
+    rw [step_reset lim s raw calm] at mem
+    rcases List.mem_append.mp mem with mem | mem
+    · exact Bool.noConfusion (repairs_synthetic lim s _ mem)
+    · have eq := congrArg Event.raw (List.mem_singleton.mp mem)
+      exact other q eq.symm
+  | false =>
+    have shape : ∀ p, raw.clamp lim ≠ .pointer p := by
+      intro p eq
+      cases raw with
+      | pointer p => exact other p rfl
+      | window w => cases w <;> cases eq
+      | _ => cases eq
+    have made : ∀ e ∈ cancelPinch lim s, e.synthetic = true := by
+      intro e mem
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+      rfl
+    unfold step at mem
+    dsimp only at mem
+    generalize raw.clamp lim = e at mem shape
+    have only : (⟨.pointer q,false⟩ : Event) ∉ ([⟨e,false⟩] : List Event) := fun mem =>
+      shape q (congrArg Event.raw (List.mem_singleton.mp mem)).symm
+    split at mem
+    · rcases List.mem_append.mp mem with mem | mem
+      · exact Bool.noConfusion (repairs_synthetic lim s _ mem)
+      · exact only mem
+    split at mem
+    · exact only mem
+    unfold State.refuse at mem
+    split at mem
+    · split at mem
+      · rcases List.mem_append.mp mem with mem | mem
+        · exact Bool.noConfusion (made _ mem)
+        · exact only mem
+      · cases mem
+    · cases mem
+
 /-- A channel whose events must alternate: one specific button, the window boundary or the pinch. -/
 inductive Channel where
   | button (id : UInt8)
