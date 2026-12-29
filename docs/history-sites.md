@@ -315,3 +315,17 @@ joined to the originating submission and current permit at the write.
 the separate single-window backend. `single_x11_handoff` identifies the
 original command and validated token at the producing budget. A later
 budget in the same turn can expire it before a caller receives the report.
+
+### Pump handoff and platform inputs, wave 36
+
+`Evidence.pump_handoff` recovers a protected method's accepted submission,
+FIFO release, prepared payload, singleton wire method and tracked serial.
+`Emission.cursor` locates each retry in the same frame. Scheduling alone
+does not establish that the native transport accepted the operation.
+
+Mac `Admitted.delta` accounts for every accepted input. Resolved menu
+handlers sample the clock even when no token is issued. `Admitted.choice`
+recovers the handler and cause, and `late_rows` relates the retained and
+current rows. Win `Ready.start` and `Ready.step` establish initial and
+per-operation replay with the actual staged geometry, focus and buffered
+decoder output. Whole-run and transfer evidence still needs composition.

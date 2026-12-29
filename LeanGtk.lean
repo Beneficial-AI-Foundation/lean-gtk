@@ -521,6 +521,9 @@ import LeanGtk.Backend.X11.SourceHistory
 import LeanGtk.Backend.X11.FrameHistory
 import LeanGtk.Backend.X11.PortalHistory
 import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.Backend.X11.HandoffHistory
+import LeanGtk.Backend.Mac.History
+import LeanGtk.Backend.Win.History
 import LeanGtk.Backend.X11.Pointer
 import LeanGtk.Text.EditorLayout
 import LeanGtk.Widgets.TextEditor
