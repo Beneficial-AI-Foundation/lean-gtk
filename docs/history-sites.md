@@ -189,8 +189,7 @@ peer behavior remain trusted.
 ## Write obligations
 
 An earlier audit found three places where the results stopped short of the first write. Each one now has
-public statements over initialized runs of the production loop. For X11 with the default restricted
-launch only the approval of the first byte is stated, not the refusal (see item 2).
+public statements over initialized runs of the production loop.
 
 1. **Messages to the desktop service** (`portal_write_history`, `portal_write_refused`,
    `portal_write_permitted`). [DesktopRun](../LeanGtk/Backend/X11/AuthorizedHistory.lean) starts where
@@ -210,29 +209,31 @@ launch only the approval of the first byte is stated, not the refusal (see item 
      A new connection starts at the first byte of its own handshake, without a job.
    * A sample is permitted exactly if the application has settled, the window is live and the token is
      accepted. Every count that fits is then acceptable, and a started message is finished also after
-     the deadline. This assumes that the loop holds no more messages for the program than its limit.
-     The loop checks the limit where it adds messages, but that this holds in every run is not proved.
-     Without room the connection ends, so this fails closed.
+     the deadline. That needs room for the messages to the program. `portal_write_permitted` proves that
+     every loop state of a run (`Held`) has it, so nothing is assumed about them.
 
    Outside the statements: the native send, the truth of the counts that it returns, the time between
    the sample and the send, and what the bus and the service do with the bytes. `Socket.writeReported`
    takes the sample and sends under one lock, by definition in Lean.
 2. **X11 selection ownership request** (`x11_claim_write_history`, `x11_claim_refusal_history`,
-   `x11_claim_slot_history`, and `scoped_claim_write_history` for the default restricted launch). A
-   batch that is marked with a claim ends with that request. A write whose reported count stops before it
-   is plain, and every other write comes from the guarded writer, which samples the clock at every attempt at
+   `x11_claim_slot_history`, `x11_claims_marked`, and for the default restricted launch
+   `scoped_claim_write_history`, `scoped_claim_refusal_history` and `scoped_claim_slot_history`). A
+   batch without a mark holds no such request. A batch that is marked with a claim ends with that request. A write whose reported count stops before it
+   is plain and is offered only bytes before the request, and every other write comes from the guarded writer, which samples the clock at every attempt at
    the first byte, also after a wait for the timestamp of the server and after a write of zero bytes. A
    started request belongs to an approved report of an earlier turn on the same batch. A denied request is
    replaced by NoOperation of the same length, so the sequence numbers stay in step, and the command
    gets a refusal while it still waits. A command keeps its slot, so a later one cannot use its frame.
    The statements do not say when the bytes reach the server or what it does with them. If the
-   connection is lost, that ends the transaction instead of the refusal. The refusal and the slot are
-   stated for ordinary, input-method and class-only launches (`Opened`), not for a scoped one. Requests of other clients to
+   connection is lost, that ends the transaction instead of the refusal. Requests of other clients to
    read from an established owner are a separate policy.
 3. **Wayland selection ownership request** (`wayland_selection_write`, `wayland_selection_bytes`,
-   `wayland_selection_denied`, `wayland_selection_permitted`). The loop checks the grant of the copy at
+   `wayland_selection_denied`, `wayland_selection_permitted`, `wayland_claims_marked`). The loop checks the grant of the copy at
    the first byte of its `set_selection` request at every attempt, and a started request is finished. A
-   denied request is left out whole and all other bytes go on in order. Two limits remain:
+   denied request is left out whole and all other bytes go on in order. A call of the backend records
+   exactly as many claims as it makes `set_selection` requests, and the start makes none. Three limits remain:
+   * That count is of the typed requests of the clipboard session. That the packets of the other modules
+     go to their own objects, and so are no `set_selection` in bytes, is by reading.
    * If a descriptor were attached to a byte inside the refused request, the run ends with an error
      and nothing of the request is offered. This fails closed. That it cannot happen is not proved.
    * The backend ends the source when it is told of the denial. `wayland_selection_denied` proves what
@@ -249,7 +250,8 @@ has no proved bound.
 
 An independent check of the three paths, by someone who wrote none of the code or proofs. **It found no run that
 sends the first byte of a protected request without a live permission.** It found one gap in the X11
-statements that only tests close, and one launch with fewer statements than the others.
+statements that only tests closed, one launch with fewer statements than the others, and one assumption
+that was not proved. All three are closed since then, by the author of the audit. Each place below says how.
 
 ### Every writer
 
@@ -258,8 +260,8 @@ keep nothing for later.
 
 | Connection | Call | Why it cannot begin a protected request |
 |---|---|---|
-| X11 display | `submit` in [Host](../LeanGtk/Backend/X11/Host.lean), plain writer, no claim in the batch | `iteration` marks every packet of the selection queue that sets an owner (`Submitted.sets_iff`). Only `SelectionWire` builds that request. For the other queues (setup, windows, images, cursor, XDND, settings) this is by reading |
-| X11 display | `submit` before a claim, plain writer or shared memory handover, also after a failed handover | `Output.piece` ends the bytes at the claim. Tested, not proved (gap 1) |
+| X11 display | `offered` in [Host](../LeanGtk/Backend/X11/Host.lean), plain writer, no claim in the batch | `iteration` marks every packet of the selection queue that sets an owner (`Submitted.sets_iff`). Only `SelectionWire` builds that request. A batch without a mark has none from any queue (`x11_claims_marked`) |
+| X11 display | `displayCall` before a claim, plain writer or shared memory handover, also after a failed handover | It is given only the bytes that `Output.offer` cuts off at the claim (`x11_claim_write_history`, `scoped_claim_write_history`) |
 | X11 display | `transmit` at the claim, `claimReport` | The guarded writer: clock, check and send under one lock |
 | X11 display | INCR pieces and replies to other clients | Same selection queue. They answer for an owner that is already established |
 | D-Bus, portal | `serviceCall`, `checkedReport` | The only write during a run, from the handshake on. Clock, check and send under one lock |
@@ -284,15 +286,16 @@ A lost connection is never reused: a new one starts with its own handshake. Clos
   `wayland_selection_permitted`, the last part of `x11_claim_write_history`), and the loop tests have such runs. All eleven depend only on `propext`,
   `Classical.choice` and `Quot.sound`.
 
-**Gap 1.** The X11 statements bound the *count* of a write before the claim, not the bytes that were
-offered. `transmit` compares the count after the write. As an experiment `Output.piece` was changed to run
-past the claim. `Security.ActivationHistory` and `Privacy.MultiFootprint` still checked without a change,
-although a real socket would then take the claim unchecked before the run ends with an error. The code is
-right, and three tests and the reviewed list in `scripts/test-capability-coverage.py` hold it. The
-missing lemma, `(o.piece off).1 ≤ f.offset` before the claim, was proved in a scratch file.
+**Gap 1, closed.** The X11 statements bounded the *count* of a write before the claim, not the bytes that
+were offered. With `Output.piece` changed to run past the claim, all proofs still checked. Only three
+tests and the list in `scripts/test-capability-coverage.py` noticed it. Now `displayCall` gives the writer a copy that ends at or before the claim.
+`x11_claim_write_history` and `scoped_claim_write_history` say so, and the same change breaks the proof of
+`Output.piece_before`. `x11_claims_marked` adds that a batch without a mark holds no ownership request, for
+every launch, and `wayland_claims_marked` says the same of Wayland requests. For X11 the ordinary queue also
+refuses such a request with an error, where before only reading showed that none gets there.
 
-**Gap 2.** `scoped_claim_write_history` covers the first byte for the default restricted launch, but no
-statement covers what a refusal sends and reports there, or the slot. The code is the same.
+**Gap 2, closed.** `scoped_claim_refusal_history` and `scoped_claim_slot_history` state for the default
+restricted launch what a refusal sends and reports, and that a command keeps its slot.
 
 ### Removed checks
 
@@ -302,7 +305,7 @@ Each change was made in a copy, and the unchanged copy passed all 13 suites that
 |---|---|
 | X11: permit every claim, or judge it at the time before the wait | `x11.claim-loop` and `x11.multi` fail |
 | X11: do not mark the ownership request | both fail, and `Multi` no longer checks |
-| X11: do not stop before the claim | `x11.claim-loop` fails, the proofs do not |
+| X11: do not stop before the claim | `x11.claim-loop` fails. Since gap 1 is closed `Multi` no longer checks either |
 | X11: do not tell the backend of a refusal | `x11.claim-loop` fails |
 | X11: do not look the window up in the roster | nothing fails: a closed window has no ledger either, and the test with a closed window still refuses |
 | Portal: permit every message, or judge it at the time before the wait | `x11.portal-loop`, `driver.portal`, `portal.dialog-loop` fail |
@@ -313,7 +316,7 @@ Each change was made in a copy, and the unchanged copy passed all 13 suites that
 | Wayland: no check, or none when a segment begins with the request | `wayland.loop` fails |
 | Wayland: keep the source after a denial, or do not tell the backend | `wayland.loop` fails |
 | Wayland: accept a claim without a grant | nothing fails: `ClaimOrigin` proves that there is one |
-| Wayland: use the grant of the latest copy, not of the request | no test fails, but `Loop` no longer checks |
+| Wayland: use the grant of the latest copy, not of the request | `Loop` no longer checks. With that check left out of the way, `wayland.loop` fails in "two copies with two deadlines" (added after the audit) |
 
 ### Limits, and what to do about them
 
@@ -321,9 +324,8 @@ Each change was made in a copy, and the unchanged copy passed all 13 suites that
   sent. By reading it cannot happen, because descriptors belong to the first byte of other requests.
 * **Wayland, the end of the source after a denial is tested, not proved.** Acceptable. No request can start
   through this. At worst a later copy with the same input is lost, and it is counted.
-* **Portal, room for messages.** Acceptable, since it fails closed, but "a started message is finished"
-  depends on it. Each step that adds messages was shown to keep the limit in a scratch file. The
-  induction over a run is missing.
+* **Portal, room for messages. Closed.** `Batch.Reached.room` is the induction over a run, and
+  `portal_write_permitted` no longer assumes the room for a loop state of the run.
 * A started request is finished *as long as the connection goes on*. A stall, a lost peer or the end of
   the program can cut it. `farewell` tries four times only.
 * The permission is judged on the state that the loop has. A close request that is still unread, or
@@ -345,7 +347,7 @@ Each change was made in a copy, and the unchanged copy passed all 13 suites that
 | Positive trace with a real reservation gap | `interleave` finds the skipped serial in the ledger of the first window | yes |
 | Changing only a ledger is no host transition | `window_host_ledgers`, and `tampered` as negative control | yes |
 | Origin and consent stay separate | Stated at the top of this page | yes |
-| §3c: check at offset zero, finish a started frame, sample the clock | The statements above | yes, with gap 1 closed by tests only |
+| §3c: check at offset zero, finish a started frame, sample the clock | The statements above | yes |
 | §3c: a successful run as well as a refusal | Permitted theorems for portal and Wayland. The last part of `x11_claim_write_history` permits a request in time. Timely runs in all three loop tests | yes |
 | §3c: results for the single window and the menu | `single_token_history`, `win_transfer_history`, `mac_transfer_history` | yes |
 
