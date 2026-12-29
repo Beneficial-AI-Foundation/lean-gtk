@@ -569,3 +569,12 @@ immediately promote a waiting request, even after a failed transfer.
 `Execution.receive_head` recovers that reader's insertion history.
 The loop still needs to follow this identity from installation to
 retirement.
+
+### Wayland pipe identity, wave 55
+
+`History.read_owner` and `History.paste_path` connect observed pipe reads
+and paste completions to the tracked reader in an initialized loop.
+`ReadPath.origin` locates the fresh key and offset. `ReadPath.started`
+identifies the positive socket acknowledgement. `ReadDelta.retirement`
+distinguishes a retained reader from abandonment or replacement, even
+for equal callback values. These are scheduler observations.
