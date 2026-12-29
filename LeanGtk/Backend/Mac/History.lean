@@ -443,4 +443,463 @@ theorem Reported.records {visible : Output μ ε} {report : HostOutput μ ε}
   subst report
   exact ⟨rfl,rfl,rfl,rfl,rfl⟩
 
+
+/-! ## Initialized histories of the single AppKit window -/
+
+/-- A visible result of initialization or one successful callback. The
+actual callback argument distinguishes otherwise identical results. -/
+abbrev Return (μ ε ρ : Type) := Option (Call μ ρ) × Output μ ε
+
+/-- Host projection. Errors do not expose a new budget. A caller retaining
+the last immutable state can still be analyzed after a refused attempt. -/
+inductive Calls (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (now : Instant) (services : Service.Config σ μ) :
+    State σ μ ε ρ lim → List (Return μ ε ρ) → Prop where
+  | start {geometry result} : Backend.start p cfg geometry mode now services = .ok result →
+      Calls p cfg mode now services result.1 [(none,result.2)]
+  | turn {old log result} {call : Call μ ρ} : Calls p cfg mode now services old log →
+      call.perform old = .ok result →
+      Calls p cfg mode now services result.1 (log ++ [(some call,result.2)])
+  | adjust {old log next} : Calls p cfg mode now services old log → Adjustment old next →
+      Calls p cfg mode now services next log
+  | failed {old log err} {call : Call μ ρ} : Calls p cfg mode now services old log →
+      call.perform old = .error err → Calls p cfg mode now services old log
+
+/-- One full budget including its source, private report and public return. -/
+structure Record (σ μ ε ρ : Type) (lim : Limits) where
+  source : Option (State σ μ ε ρ lim × Call μ ρ)
+  entry : Entry σ μ ε ρ lim
+  result : State σ μ ε ρ lim × Output μ ε
+
+variable {cfg : Config μ lim} {services : Service.Config σ μ}
+  {log : List (Return μ ε ρ)} {records pre post : List (Record σ μ ε ρ lim)}
+  {item : Record σ μ ε ρ lim}
+
+def Record.visible (x : Record σ μ ε ρ lim) : Return μ ε ρ :=
+  (x.source.map Prod.snd,x.result.2)
+
+def Record.admission (x : Record σ μ ε ρ lim) : List Happening :=
+  match x.source with
+  | none => []
+  | some (prior,call) => beforeBudget prior call.origin
+
+def Record.changes (x : Record σ μ ε ρ lim) := x.admission ++ budgetActions x.entry
+
+/-- A refinement recording the unstripped output of each actual call.
+Only driver adjustments leave the list unchanged. -/
+inductive Path (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
+    (now : Instant) (services : Service.Config σ μ) :
+    State σ μ ε ρ lim → List (Record σ μ ε ρ lim) → Prop where
+  | start {geometry result config initial report}
+      (ok : Backend.start p cfg geometry mode now services = .ok result)
+      (actual : Runtime.startWith mode p config = (initial,report))
+      (done : Committed p mode now initial report result) :
+      Path p cfg mode now services result.1
+        [⟨none,⟨seed config p.init.1,.pump,p.init.2,initial,report⟩,result⟩]
+  | turn {old earlier result} {call : Call μ ρ} {x : Entry σ μ ε ρ lim}
+      (prior : Path p cfg mode now services old earlier)
+      (ok : call.perform old = .ok result)
+      (src : Source old call.origin x.prior x.input)
+      (input : call.enters old x.prior x.input)
+      (retry : x.commands = old.deferred)
+      (actual : x.Actual mode p)
+      (done : Committed p mode now x.result x.output result) :
+      Path p cfg mode now services result.1 (earlier ++ [⟨some (old,call),x,result⟩])
+  | adjust {old earlier next} (prior : Path p cfg mode now services old earlier)
+      (change : Adjustment old next) : Path p cfg mode now services next earlier
+
+theorem Path.boundary (path : Path p cfg mode now services s records) :
+    ∃ last, Boundary p mode now s (records.flatMap Record.changes) last := by
+  induction path with
+  | @start _ result config initial report _ actual done =>
+    let first : Entry σ μ ε ρ lim := ⟨seed config p.init.1,.pump,p.init.2,initial,report⟩
+    refine ⟨report,?_⟩
+    rw [List.flatMap_singleton]
+    exact done.boundary (entry := first) (actions := []) actual rfl rfl
+  | @turn old earlier result call x _ _ src _ _ actual done ih =>
+    obtain ⟨last,prior⟩ := ih
+    obtain ⟨base,sync,_⟩ := src.replay prior.ledger prior.sync
+    refine ⟨x.output,?_⟩
+    rw [List.flatMap_append,List.flatMap_singleton,Record.changes,← List.append_assoc]
+    exact done.boundary (entry := x) actual base sync
+  | adjust _ change ih =>
+    obtain ⟨last,prior⟩ := ih
+    exact ⟨last,prior.adjust change⟩
+
+theorem Calls.path (calls : Calls p cfg mode now services s log) :
+    ∃ records, Path p cfg mode now services s records ∧ records.map Record.visible = log := by
+  induction calls with
+  | start ok =>
+    obtain ⟨conf,initial,report,actual,_,done,_⟩ := mac_initial ok
+    exact ⟨_,.start ok actual done,rfl⟩
+  | @turn old earlier result call _ ok ih =>
+    obtain ⟨records,path,rfl⟩ := ih
+    obtain ⟨_,h⟩ := path.boundary
+    obtain ⟨prior,i,next,report,src,enters,actual,c⟩ := Call.budget ok h.bound
+    rw [h.time] at c
+    let x : Entry σ μ ε ρ lim := ⟨prior,i,old.deferred,next,report⟩
+    exact ⟨_,.turn (x := x) path ok src enters rfl actual c,by rw [List.map_append]; rfl⟩
+  | adjust _ change ih =>
+    obtain ⟨records,path,seen⟩ := ih
+    exact ⟨_,path.adjust change,seen⟩
+  | failed _ _ ih => exact ih
+
+theorem Path.ordered (path : Path p cfg mode now services s records) :
+    records.flatMap (fun x => x.entry.decided) ++ s.deferred =
+      p.init.2 ++ records.flatMap (fun x => x.entry.created mode p) := by
+  induction path with
+  | @start _ result config initial report _ actual done =>
+    rw [done.suffix,List.flatMap_singleton,List.flatMap_singleton]
+    exact Entry.Actual.commands (mode := mode) (p := p)
+      (entry := ⟨seed config p.init.1,.pump,p.init.2,initial,report⟩) actual
+  | @turn old earlier result call x _ _ _ _ retry actual done ih =>
+    simp only [List.flatMap_append,List.flatMap_singleton,done.suffix,List.append_assoc]
+    rw [actual.commands,retry,← List.append_assoc,ih,List.append_assoc]
+  | adjust _ change ih => rw [change.keeps.2.2.2.2.2.2]; exact ih
+
+theorem Path.prefix (path : Path p cfg mode now services s records)
+    (cut : pre ++ [item] <+: records) :
+    Path p cfg mode now services item.result.1 (pre ++ [item]) := by
+  induction path with
+  | @start _ result config initial report ok actual done =>
+    let first : Record σ μ ε ρ lim :=
+      ⟨none,⟨seed config p.init.1,.pump,p.init.2,initial,report⟩,result⟩
+    change pre ++ [item] <+: [] ++ [first] at cut
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at cut
+    rcases cut with ⟨rfl,rfl⟩ | bad
+    · exact .start ok actual done
+    · simp at bad
+  | turn prior ok src input retry actual done ih =>
+    rw [List.prefix_concat_iff,List.append_singleton_inj] at cut
+    rcases cut with ⟨rfl,rfl⟩ | short
+    · exact .turn prior ok src input retry actual done
+    · exact ih short
+  | adjust _ _ ih => exact ih cut
+
+
+/-- Exact ordered prefix, with a complete output and a committed state
+for the selected visible report. An adjustment emits no report. -/
+theorem Path.last (path : Path p cfg mode now services s records)
+    (split : records = pre ++ [item]) :
+    item.entry.Actual mode p ∧
+    Committed p mode now item.entry.result item.entry.output item.result ∧
+    item.entry.prior.host.route.activation.now = item.entry.prior.host.clock.now ∧
+    item.entry.prior.host.route.activation =
+      Activation.State.history lim (pre.flatMap Record.changes ++ item.admission) := by
+  induction path with
+  | @start _ result config initial report _ actual c =>
+    let first : Record σ μ ε ρ lim :=
+      ⟨none,⟨seed config p.init.1,.pump,p.init.2,initial,report⟩,result⟩
+    change [] ++ [first] = _ at split
+    obtain ⟨rfl,rfl⟩ := List.append_singleton_inj.mp split
+    exact ⟨actual,c,rfl,rfl⟩
+  | turn prior _ src _ _ real done _ =>
+    obtain ⟨rfl,rfl⟩ := List.append_singleton_inj.mp split
+    obtain ⟨_,h⟩ := prior.boundary
+    obtain ⟨old,sync,_⟩ := src.replay h.ledger h.sync
+    exact ⟨real,done,sync,old⟩
+  | adjust _ _ ih => exact ih split
+
+variable {token : UserActivation} {time : Instant}
+
+/-- An issued token at an exact position in a real validated event list.
+The prior ledger is taken from the input state of this very budget. -/
+def NativeGrant (p : Program σ μ ε ρ) (x : Entry σ μ ε ρ lim) (token : UserActivation)
+    (time : Instant) : Prop :=
+  ∃ raw before event after,
+    x.input = .native raw ∧
+    x.output.events = (Validator.run lim x.prior.host.route.stream [raw]).events ∧
+    Validator.Valid lim x.prior.host.route.stream x.output.events
+      (Runtime.receiveInput p x.prior x.input).state.route.stream ∧
+    x.output.events = before ++ event :: after ∧ Activation.genuine event = true ∧
+    let prior := (before.map Activation.Trace.Action.input).foldl
+      (Activation.Trace.advance lim)
+      (x.prior.host.route.activation.tick lim x.prior.host.clock.now)
+    (prior.observe event).2 = some token ∧ prior.now = time
+
+private theorem native_recorded (actual : entry.Actual mode p)
+    (stored : entry.result.host.route.activation.Recorded token time) :
+    entry.prior.host.route.activation.Recorded token time ∨ NativeGrant p entry token time := by
+  unfold Entry.Actual at actual
+  have delta := step_actions mode p entry.prior entry.input entry.commands
+  rw [actual] at delta
+  rw [delta.2.2] at stored
+  rcases Activation.Trace.provenance _ _ stored with old | ⟨front,event,back,eq,g,hit,stamp,_⟩
+  · exact .inl old
+  have pos := step_position mode p entry.prior entry.input entry.commands
+    (pre := front) (post := back) (e := event)
+  rw [actual] at pos
+  obtain ⟨raw,before,after,native,valid,stream,split,rfl,_⟩ := pos eq
+  exact .inr ⟨raw,before,event,after,native,valid,stream,split,g,hit,stamp⟩
+
+/-- The decoded menu record, the resolved current handler and its
+queued message. Delayed choices use the old and current menus through
+late, with the row correspondence proved by late_rows. -/
+def MenuGrant (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
+    (entry : Entry σ μ ε ρ lim) (token : UserActivation) (time : Instant) : Prop :=
+  let a := s.runtime.host.route.activation.tick lim s.runtime.host.clock.now
+  ∃ rev tag current msg handler why t, input = .display (Service.menuRecord rev tag why) ∧
+    Service.decode lim (Service.menuRecord rev tag why) = .ok (.menu rev tag (cause := why)) ∧
+    (why = .mouse ∨ why = .key) ∧
+    s.installed.resolve rev tag = some current ∧
+    s.installed.target s.installed.revision current = some (msg,some handler) ∧
+    s.installed.late a rev tag why = some ((a.choose why).1,handler token) ∧
+    (a.choose why).2 = some token ∧ a.now = time ∧
+    Admitted s input t .pump ∧ entry.input = .pump ∧ entry.prior = t.runtime ∧
+    let queued := Host.enqueue {s.runtime.host with route.activation := (a.choose why).1}
+      [handler token]
+    queued.retry = [] ∧ t = (s.refusing []).hosted queued.state
+
+private theorem ordinary_menu (absent : ¬ ∃ why, Happening.choice why ∈ admissionActions s input) :
+    admissionActions s input = [] ∨ admissionActions s input = [.clock s.runtime.host.clock.now] := by
+  simp only [admissionActions,menuActions] at absent ⊢
+  repeat' split
+  all_goals simp_all
+
+private theorem admitted_recorded (h : Admitted s input t e)
+    (stored : t.runtime.host.route.activation.Recorded token time)
+    (prior : entry.prior = t.runtime) (sent : entry.input = e) :
+    s.runtime.host.route.activation.Recorded token time ∨ MenuGrant s input entry token time := by
+  by_cases choice : ∃ why, Happening.choice why ∈ admissionActions s input
+  · obtain ⟨why,mem⟩ := choice
+    obtain ⟨rev,tag,current,msg,f,tok,raw,_,_,decode,_,resolve,target,who,issued,_,_,late,
+      ledger,_,_,rfl,queued⟩ := h.choice mem
+    rw [ledger] at stored
+    rcases Activation.State.choose_recorded _ why stored with old | ⟨_,hit,stamp⟩
+    · exact .inl (Activation.State.tick_recorded _ _ _ old)
+    cases Option.some.inj (issued.symm.trans hit)
+    exact .inr ⟨rev,tag,current,msg,f,why,t,raw,decode,who,resolve,target,late,
+      issued,stamp.symm,h,sent,prior,queued⟩
+  rw [h.delta] at stored
+  rcases ordinary_menu choice with empty | sample
+  · rw [empty] at stored
+    exact .inl stored
+  rw [sample] at stored
+  exact .inl (Activation.State.tick_recorded _ _ _ stored)
+
+
+/-- Position of the issuing call and its actual cause, distinguishing
+validated raw input from a menu selection. -/
+def Issued (p : Program σ μ ε ρ) (records : List (Record σ μ ε ρ lim))
+    (token : UserActivation) (time : Instant) : Prop :=
+  ∃ pre item post, records = pre ++ item :: post ∧
+    ((NativeGrant p item.entry token time ∧
+      ∃ s call, item.source = some (s,call) ∧ call.enters s item.entry.prior item.entry.input) ∨
+     (∃ s i, item.source = some (s,Call.step i) ∧ MenuGrant s i item.entry token time))
+
+theorem Issued.extend (h : Issued p records token time) (suffix : List (Record σ μ ε ρ lim)) :
+    Issued p (records ++ suffix) token time := by
+  obtain ⟨pre,item,post,rfl,grant⟩ := h
+  exact ⟨pre,item,post ++ suffix,by simp,grant⟩
+
+private theorem source_recorded {call : Call μ ρ}
+    (src : Source s call.origin entry.prior entry.input)
+    (stored : entry.prior.host.route.activation.Recorded token time) :
+    s.runtime.host.route.activation.Recorded token time ∨
+      ∃ i, call = .step i ∧ MenuGrant s i entry token time := by
+  cases call with
+  | step i =>
+    have admitted : ∃ t, Admitted s i t entry.input ∧ entry.prior = t.runtime := by
+      generalize entry.prior = rt at src ⊢
+      cases src with
+      | admitted h => exact ⟨_,h,rfl⟩
+    obtain ⟨t,h,prior⟩ := admitted
+    rw [prior] at stored
+    rcases admitted_recorded h stored prior rfl with old | grant
+    · exact .inl old
+    exact .inr ⟨i,rfl,grant⟩
+  | deliver | give | tell | write | paste =>
+    have plain : Source s none entry.prior entry.input := src
+    generalize entry.prior = rt at plain stored
+    generalize entry.input = i at plain
+    apply Or.inl
+    cases plain with
+    | deliver msg ok _ _ _ =>
+      rw [(ok.not_display (by simp)).2] at stored
+      exact stored
+    | give | tell | paste => exact stored
+
+theorem Path.recorded (path : Path p cfg mode now services s records)
+    (stored : s.runtime.host.route.activation.Recorded token time) : Issued p records token time := by
+  induction path with
+  | @start _ result config initial report _ actual done =>
+    rw [done.host] at stored
+    let first : Entry σ μ ε ρ lim := ⟨seed config p.init.1,.pump,p.init.2,initial,report⟩
+    rcases native_recorded (entry := first) (mode := mode) (p := p) actual stored with old | grant
+    · exact False.elim (Activation.State.initial_empty _ _ old)
+    obtain ⟨raw,_,_,_,native,_⟩ := grant
+    contradiction
+  | @turn old earlier result call x prior ok src selected retry real done ih =>
+    rw [done.host] at stored
+    rcases native_recorded real stored with prev | grant
+    · rcases source_recorded (entry := x) (call := call) src prev with old | ⟨i,rfl,menu⟩
+      · exact (ih old).extend _
+      exact ⟨earlier,_,[],rfl,.inr ⟨_,i,rfl,menu⟩⟩
+    exact ⟨earlier,_,[],rfl,.inl ⟨grant,_,_,rfl,selected⟩⟩
+  | adjust _ change ih =>
+    rw [change.keeps.2.2.1] at stored
+    exact ih stored
+
+
+/-- Authorization in the retained backend ledger, including after
+interruption. Useful when checking a delayed transfer after another turn. -/
+theorem Path.accepted (path : Path p cfg mode now services s records)
+    (live : s.runtime.host.route.activation.accepts lim token = true) :
+    ∃ time, Issued p records token time ∧ time ≤ s.runtime.host.clock.now ∧
+      s.runtime.host.clock.now ≤ time + lim.activationWindow := by
+  obtain ⟨_,h⟩ := path.boundary
+  obtain ⟨time,stored,lo,hi⟩ := (Activation.State.accepts_iff _ _ _).mp live
+  rw [← h.sync]
+  exact ⟨time,path.recorded stored,lo,hi⟩
+
+/-- Reachability, activation replay, retry conservation and an exact
+input source for every accepted token at every initialized prefix. -/
+theorem mac_history (calls : Calls p cfg mode now services s log) :
+    ∃ records last, Path p cfg mode now services s records ∧
+      records.map Record.visible = log ∧
+      Boundary p mode now s (records.flatMap Record.changes) last ∧
+      records.flatMap (fun x => x.entry.decided) ++ s.deferred =
+        p.init.2 ++ records.flatMap (fun x => x.entry.created mode p) ∧
+      ∀ token, s.runtime.host.route.activation.accepts lim token = true →
+        ∃ time, Issued p records token time ∧ time ≤ s.runtime.host.clock.now ∧
+          s.runtime.host.clock.now ≤ time + lim.activationWindow := by
+  obtain ⟨records,path,seen⟩ := calls.path
+  obtain ⟨last,h⟩ := path.boundary
+  exact ⟨records,last,path,seen,h,path.ordered,fun _ => path.accepted⟩
+
+variable {op : Privileged} {receipt : Commands.Receipt μ ε}
+  {before after : List (Commands.Receipt μ ε)}
+
+/-- The command decision, including its original position. Equal
+commands and receipts are distinguished by their respective prefixes.
+Use only the initialized prefix ending at this report for authorization. -/
+structure Authorized (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (pre : List (Record σ μ ε ρ lim)) (item : Record σ μ ε ρ lim)
+    (before : List (Commands.Receipt μ ε)) (receipt : Commands.Receipt μ ε)
+    (after : List (Commands.Receipt μ ε)) (token : UserActivation) (op : Privileged) : Prop where
+  position : item.entry.output.records = before ++ receipt :: after
+  request : receipt.request = .privileged token op
+  command : receipt.command = Cmd.guarded token op
+  checked : receipt.command.check = .ok ()
+  order : p.init.2 ++ (pre ++ [item]).flatMap (fun x => x.entry.created mode p) =
+    (pre.flatMap (fun x => x.entry.decided) ++ (Commands.commanded before).map Commands.Receipt.command) ++
+      Cmd.guarded token op ::
+        ((Commands.commanded after).map Commands.Receipt.command ++ item.result.1.deferred)
+  live : item.result.1.runtime.host.route.activation.accepts lim token = true
+  grant : ∃ time, Issued p (pre ++ [item]) token time ∧
+    time ≤ item.result.1.runtime.host.clock.now ∧
+    item.result.1.runtime.host.clock.now ≤ time + lim.activationWindow
+
+theorem Path.authorized (path : Path p cfg mode now services item.result.1 (pre ++ [item]))
+    (position : item.entry.output.records = before ++ receipt :: after)
+    (req : receipt.request = .privileged token op) :
+    Authorized p mode pre item before receipt after token op := by
+  obtain ⟨actual,done,sync,_⟩ := path.last (pre := pre) (item := item) rfl
+  have guarded := step_privileged mode p item.entry.prior item.entry.input item.entry.commands receipt
+  have aligned := step_sync mode p item.entry.prior item.entry.input item.entry.commands sync
+  unfold Entry.Actual at actual
+  rw [actual] at guarded aligned
+  obtain ⟨cmd,check,issued,_⟩ := guarded (by rw [position]; simp) req
+  have live : item.result.1.runtime.host.route.activation.accepts lim token = true := by
+    rw [done.host]
+    exact (aligned.2 token).mpr issued
+  refine ⟨position,req,cmd,check,?_,live,path.accepted live⟩
+  have localEq : item.entry.decided = (Commands.commanded before).map Commands.Receipt.command ++
+      Cmd.guarded token op :: (Commands.commanded after).map Commands.Receipt.command := by
+    simp [Entry.decided,Commands.commanded,position,List.filter_append,req,Commands.Request.ticket?,cmd]
+  rw [← path.ordered,List.flatMap_append,List.flatMap_singleton]
+  simp only [localEq,List.append_assoc,List.cons_append]
+
+/-- The exact outward handoff, even when later turns have already
+expired its authority. Execution and any delayed recheck are separate. -/
+theorem mac_handoff {front back : List (Return μ ε ρ)} {call : Option (Call μ ρ)}
+    {visible : Output μ ε} {report : HostOutput μ ε}
+    (calls : Calls p cfg mode now services s (front ++ (call,visible) :: back))
+    (mem : report ∈ visible.outputs) (position : report.records = before ++ receipt :: after)
+    (req : receipt.request = .privileged token op) :
+    ∃ pre item post, Path p cfg mode now services s (pre ++ item :: post) ∧
+      pre.map Record.visible = front ∧ item.visible = (call,visible) ∧ post.map Record.visible = back ∧
+      Path p cfg mode now services item.result.1 (pre ++ [item]) ∧
+      Authorized p mode pre item before receipt after token op := by
+  obtain ⟨records,path,seen⟩ := calls.path
+  obtain ⟨startList,tail,split,earlier,later⟩ := List.map_eq_append_iff.mp seen
+  obtain ⟨item,post,cons,here,more⟩ := List.map_eq_cons_iff.mp later
+  rw [split,cons] at path
+  have cut := path.prefix (pre := startList) (item := item) ⟨post,by simp⟩
+  have done := (cut.last (pre := startList) (item := item) rfl).2.1
+  have eq : item.result.2 = visible := congrArg Prod.snd here
+  rw [← eq] at mem
+  rw [(done.reported.records mem).1] at position
+  exact ⟨startList,item,post,path,earlier,here,more,cut,cut.authorized position req⟩
+
+
+/-- Constructor for loop branches already expressed as State.Turn. -/
+theorem Calls.follow (calls : Calls p cfg mode now services s log) (turn : s.Turn r) :
+    ∃ call, Calls p cfg mode now services r.1 (log ++ [(some call,r.2)]) := by
+  obtain ⟨call,ok⟩ := turn.called
+  exact ⟨call,calls.turn ok⟩
+
+/-- Relate the worker's sample to the original launch epoch, even after
+interruptions, adjustments and late transfers. -/
+theorem Path.sample {sample : Instant} {clock : Transfer.Clock lim}
+    (path : Path p cfg mode now services s records)
+    (read : s.transferClock sample = .ok clock) :
+    s.runtime.closed = false ∧ s.runtime.closing = false ∧
+    now + s.runtime.host.clock.now ≤ sample ∧ sample ≤ 0xffffffffffffffff ∧
+    clock.epoch = now ∧ clock.ledger = s.runtime.host.route.activation.tick lim (sample - now) ∧
+    clock.ledger.now = sample - now := by
+  obtain ⟨_,h⟩ := path.boundary
+  rw [← h.time]
+  simp only [State.transferClock,Transfer.clock,Transfer.sample,bind,Except.bind,pure,Except.pure,
+    throw,throwThe,MonadExceptOf.throw] at read
+  repeat' split at read
+  all_goals first | contradiction | skip
+  rename_i active valid
+  simp at active valid
+  cases read
+  refine ⟨active.1.1,active.1.2,active.2,valid.2,rfl,rfl,?_⟩
+  change max s.runtime.host.route.activation.now (sample - s.origin) = _
+  rw [Nat.max_eq_right]
+  unfold State.origin
+  omega
+
+/-- Deadline availability on the fresh worker sample produces an
+initialized mint, independent of the earlier issue check. -/
+theorem Path.deadline {sample deadline : Instant} {clock : Transfer.Clock lim}
+    (path : Path p cfg mode now services s records)
+    (read : s.transferClock sample = .ok clock)
+    (found : clock.ledger.deadline? lim token = some deadline) :
+    ∃ time, Issued p records token time ∧ deadline = time + lim.activationWindow ∧
+      now + time ≤ sample ∧ sample ≤ now + deadline := by
+  obtain ⟨_,_,lo,_,_,ledger,stamp⟩ := path.sample read
+  obtain ⟨time,stored,before,after,eq⟩ := clock.ledger.deadline_recorded lim token found
+  rw [ledger] at stored
+  rw [stamp] at before after
+  have enough : now ≤ sample := Nat.le_trans (Nat.le_add_right _ _) lo
+  change (time : Nat) ≤ (sample : Nat) - now at before
+  unfold Instant at *
+  exact ⟨time,path.recorded (Activation.State.tick_recorded _ _ _ stored),eq,by omega,by omega⟩
+
+/-- Successful authorization ties the native absolute expiry to the
+sampled runtime and actual issuer. Receipt queue correspondence and
+physical execution remain separate obligations for the driver. -/
+theorem Calls.transfer_authorized {sample : Instant} {expires : UInt64} {clock : Transfer.Clock lim}
+    (calls : Calls p cfg mode now services s log)
+    (read : s.transferClock sample = .ok clock)
+    (authorized : clock.authorize receipt token op = .ok expires) :
+    ∃ records time, Path p cfg mode now services s records ∧ records.map Record.visible = log ∧
+      Issued p records token time ∧ now + time ≤ sample ∧ sample ≤ expires.toNat ∧
+      expires.toNat = now + (time + lim.activationWindow) := by
+  obtain ⟨records,path,seen⟩ := calls.path
+  obtain ⟨_,_,lo,_,epoch,ledger,stamp⟩ := path.sample read
+  obtain ⟨time,stored,before,after,expiry⟩ := clock.authorize_recorded receipt token op expires authorized
+  rw [ledger] at stored
+  rw [stamp] at before after
+  have enough : now ≤ sample := Nat.le_trans (Nat.le_add_right _ _) lo
+  change (time : Nat) ≤ (sample : Nat) - now at before
+  unfold Instant at *
+  rw [epoch] at expiry
+  exact ⟨records,time,path,seen,path.recorded (Activation.State.tick_recorded _ _ _ stored),
+    by omega,by omega,expiry⟩
+
 end LeanGtk.Mac.Backend

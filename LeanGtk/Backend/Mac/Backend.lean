@@ -1134,43 +1134,6 @@ theorem step_commit (bound : s.bound p mode) (ok : step s input = .ok r) :
     unfold State.deferred
     exact (congrFun (congrFun (congrFun bind a.runtime) j) a.commands).symm
 
-private theorem direct_commit (bound : s.bound p mode) (src : Source s none s.runtime e)
-    (ok : commit (s.refusing []) (s.advance s.runtime e s.commands).1
-      (s.advance s.runtime e s.commands).2 = .ok r) : Budget p mode s r := by
-  have c := committed (s := s.refusing []) (p := p) (mode := mode) bound ok
-  refine ⟨none,_,_,_,_,src,?_,c⟩
-  unfold State.bound at bound
-  rw [bound]
-  rfl
-
-theorem State.Turn.budget (turn : s.Turn r) (bound : s.bound p mode) : Budget p mode s r := by
-  cases turn with
-  | step input ok =>
-    obtain ⟨a,j,next,report,taken,real,c⟩ := step_commit bound ok
-    exact ⟨_,_,_,next,report,.admitted taken,real,c⟩
-  | tell on ok => exact direct_commit bound (.tell on) ok
-  | give raw ok => exact direct_commit bound (.give raw) ok
-  | paste ticket text ok =>
-    unfold State.paste at ok
-    split at ok
-    · rename_i ready
-      exact direct_commit bound (.paste ticket text ready) ok
-    · contradiction
-  | write text ok =>
-    unfold State.write at ok
-    split at ok
-    · exact direct_commit bound (.give (.text text)) ok
-    · contradiction
-  | deliver msg ok =>
-    simp only [State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
-    repeat' split at ok
-    all_goals first | contradiction | skip
-    rename_i ready kept
-    simp at ready kept
-    obtain ⟨a,j,next,report,taken,real,c⟩ :=
-      step_commit (s := s.hosted (Host.enqueue s.runtime.host [msg]).state) bound ok
-    exact ⟨none,_,_,next,report,.deliver msg taken ready.1.1.1 ready.1.1.2 kept,real,c⟩
-
 /-- Between budgets the driver can restart secure observation, adjust
 the remaining raw events or replace diagnostics. These updates cannot
 replace activation, advance the clock or drop the command suffix. -/
@@ -1197,5 +1160,118 @@ theorem Admitted.pump_idle (h : Admitted s .pump t e) (idle : s.continuation = n
     simp [Admitted,admission,State.refusing,accept,f,idle,empty,bind,Except.bind,
       pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
   exact h.2.symm
+
+/-- Keep the actual call argument in the trace, even when two callbacks
+could have produced equal native results. -/
+inductive Call (μ ρ : Type) where
+  | step (i : HostInput μ ρ)
+  | deliver (message : μ)
+  | tell (on : Bool)
+  | give (raw : RawEvent)
+  | write (text : TextEvent)
+  | paste (ticket : Nat) (text : String)
+
+def Call.perform (s : State σ μ ε ρ lim) : Call μ ρ → Result (State σ μ ε ρ lim × Output μ ε)
+  | .step i => Backend.step s i
+  | .deliver msg => s.deliver msg
+  | .tell on => s.tell on
+  | .give raw => s.give raw
+  | .write text => s.write text
+  | .paste ticket text => s.paste ticket text
+
+def Call.origin : Call μ ρ → Option (HostInput μ ρ)
+  | .step i => some i
+  | _ => none
+
+/-- Exact correspondence of direct callbacks and admitted raw input. -/
+def Call.enters (s : State σ μ ε ρ lim) (prior : Runtime.State σ μ lim)
+    (j : HostInput μ ρ) : Call μ ρ → Prop
+  | .step i => ∃ a, Admitted s i a j ∧ prior = a.runtime
+  | .deliver msg => j = .pump ∧ prior = (s.hosted (Host.enqueue s.runtime.host [msg]).state).runtime
+  | .tell on => j = s.runtime.fullScreenInput on
+  | .give raw => j = .native raw
+  | .write text => j = .native (.text text)
+  | .paste ticket text => j = .pasted ticket text
+
+theorem State.Turn.called (turn : s.Turn r) : ∃ call : Call μ ρ, call.perform s = .ok r := by
+  cases turn with
+  | step i h => exact ⟨.step i,h⟩
+  | deliver msg h => exact ⟨.deliver msg,h⟩
+  | tell on h => exact ⟨.tell on,h⟩
+  | give raw h => exact ⟨.give raw,h⟩
+  | write text h => exact ⟨.write text,h⟩
+  | paste ticket text h => exact ⟨.paste ticket text,h⟩
+
+theorem Call.turn {call : Call μ ρ} (ok : call.perform s = .ok r) : s.Turn r := by
+  cases call with
+  | step i => exact .step i ok
+  | deliver msg => exact .deliver msg ok
+  | tell on => exact .tell on ok
+  | give raw => exact .give raw ok
+  | write text => exact .write text ok
+  | paste ticket text => exact .paste ticket text ok
+
+private theorem direct_actual (bound : s.bound p mode)
+    (ok : commit (s.refusing []) (s.advance s.runtime e s.commands).1
+      (s.advance s.runtime e s.commands).2 = .ok r) :
+    ∃ next report, Runtime.stepWith mode p s.runtime e s.deferred = (next,report) ∧
+      Committed p mode s.origin next report r := by
+  have c := committed (s := s.refusing []) (p := p) (mode := mode) bound ok
+  refine ⟨_,_,?_,c⟩
+  unfold State.bound at bound
+  rw [bound]
+  rfl
+
+theorem Call.budget {call : Call μ ρ} (ok : call.perform s = .ok r) (bound : s.bound p mode) :
+    ∃ prior i next report, Source s call.origin prior i ∧ call.enters s prior i ∧
+      Runtime.stepWith mode p prior i s.deferred = (next,report) ∧
+      Committed p mode s.origin next report r := by
+  cases call with
+  | step input =>
+    obtain ⟨a,j,next,report,taken,real,c⟩ := step_commit (input := input) bound ok
+    exact ⟨_,_,next,report,.admitted taken,⟨a,taken,rfl⟩,real,c⟩
+  | tell on =>
+    obtain ⟨_,_,real,c⟩ := direct_actual (e := s.runtime.fullScreenInput on) bound ok
+    exact ⟨_,_,_,_,.tell on,rfl,real,c⟩
+  | give raw =>
+    obtain ⟨_,_,real,c⟩ := direct_actual (e := .native raw) bound ok
+    exact ⟨_,_,_,_,.give raw,rfl,real,c⟩
+  | paste ticket text =>
+    simp only [perform,State.paste] at ok
+    split at ok
+    · rename_i ready
+      obtain ⟨_,_,real,c⟩ := direct_actual (e := .pasted ticket text) bound ok
+      exact ⟨_,_,_,_,.paste ticket text ready,rfl,real,c⟩
+    · contradiction
+  | write text =>
+    simp only [perform,State.write] at ok
+    split at ok
+    · obtain ⟨_,_,real,c⟩ := direct_actual (e := .native (.text text)) bound ok
+      exact ⟨_,_,_,_,.give (.text text),rfl,real,c⟩
+    · contradiction
+  | deliver msg =>
+    simp only [perform,State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    rename_i ready kept
+    simp at ready kept
+    obtain ⟨a,j,next,report,taken,real,c⟩ :=
+      step_commit (s := s.hosted (Host.enqueue s.runtime.host [msg]).state) bound ok
+    have idle := ready.1.1
+    have pump := taken.pump_idle idle.1 idle.2
+    have same : a.runtime = (s.hosted (Host.enqueue s.runtime.host [msg]).state).runtime := by
+      unfold Admitted admission State.refusing State.hosted accept at taken
+      simp only [idle.1,idle.2,Option.isSome_none,List.isEmpty_nil,Bool.not_true,Bool.or_self,
+        Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at taken
+      split at taken
+      · contradiction
+      cases taken
+      rfl
+    exact ⟨_,_,next,report,.deliver msg taken idle.1 idle.2 kept,⟨pump,same⟩,real,c⟩
+
+theorem State.Turn.budget (turn : s.Turn r) (bound : s.bound p mode) : Budget p mode s r := by
+  obtain ⟨call,ok⟩ := turn.called
+  obtain ⟨prior,i,next,report,src,_,actual,c⟩ := Call.budget ok bound
+  exact ⟨_,prior,i,next,report,src,actual,c⟩
 
 end LeanGtk.Mac.Backend
