@@ -348,3 +348,18 @@ callbacks and restoration. On Windows, `Execution.handoff` links an
 authorized report to the actual decoded input and deadline. It still
 takes the permission and authorization results as premises. The Windows
 loop must derive both from the selected action.
+
+### Transfer evidence, wave 38
+
+The private POSIX pair in `driver.posix` reaches actual backpressure and a
+partial send. It checks refusal on both sides of draining, compares the
+continued suffix byte for byte and rejects a new frame without permission.
+Temporary unchecked-retry and shifted-offset mutations both failed. The
+Windows branch checks the unsupported local-pair result.
+
+`mac_history` and `mac_handoff` recover command and activation positions,
+including the exact menu callback. `Calls.transfer_authorized` accounts for
+the worker sample. Windows `plan_copy` and `plan_dialog` recover the receipt
+and authorization checks from selected actions. `Queue.handoff` links a queue
+with known origin to the validated gesture. Origin preservation across the
+actual transfer loop remains open.
