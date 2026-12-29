@@ -476,3 +476,11 @@ Wayland `Execution.record` and `Execution.handoff` link a privileged report to
 the original validated event and expiry at a later sample. The clipboard
 service and descriptor loop still need to supply the actual selection and
 handoff evidence.
+
+### Wayland service, wave 46
+
+`Execution.copy_decision` and `Execution.applied_position` recover a copy
+receipt and its validated token at actual admission. `Served.copies`
+distinguishes a source replacement from a new selection request and
+preserves the order of the payloads. This does not show when another
+client reads a previously offered selection.
