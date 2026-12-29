@@ -1667,10 +1667,9 @@ fails later. If the next step gives a privileged command to the wire, then:
 * The grant of the step names the same window, token and bytes. It is the one new entry in the log of
   transfers.
 
-Such a step happens for every write that `scoped_claim_write_history` later sees on the wire. A read
-needs no gesture ledger, and its grant is the subject of `Security/ClipboardPermissions`. The portal half
-of `handoff_has_mint` is about an application without a profile. A restricted launch does not give a
-portal command to a service (`profile_handoff_allowed`). -/
+The grant of a read is the subject of `Security/ClipboardPermissions`. The portal half of
+`handoff_has_mint` is about a launch without a profile and has no counterpart here: the restricted host
+(`XHost.connectRestricted`) connects no service. -/
 def scoped_handoff_has_mint : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (k : X11.Multi.ScopedSlot.Launch σ μ ε ρ)
     (cfg : X11.Backend.Config μ lim) name data now first out (shared paced latched : Bool) reports
