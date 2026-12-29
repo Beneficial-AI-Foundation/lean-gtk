@@ -598,6 +598,15 @@ private def together (fonts : LayoutFonts lim) : Check Unit := do
   let r ← boot fonts {long,onTick := [.after 100000000 .tick]}
   let r ← (← (← r.key longKey).offer 0).key readKey
   let r ← (← {r with k.log := []}.readers 2).logs "two readers" ["poll","sink 1","sink 2"]
+  -- Even with 150000 bytes remaining only the offered count can be accepted.
+  let branch ← (← boot fonts {long}).key longKey
+  let branch ← (← {branch with k.log := []}.readers 2).logs "sinks" ["poll","sink 1","sink 2"]
+  let bad ← {branch with k.takes := [.ok 65537,.ok 65536]}.pipes [48,32,32]
+  let bad ← bad.logs "over the offered chunk" ["poll","write 1 at 0","close 1","write 2 at 0",
+    "poll","write 2 at 65536","poll","write 2 at 131072","close 2"]
+  let stats ← bad.ends "one impossible count" 1
+  need "oversize count" (stats.refusal ==
+    some (.invalidArgument "clipboard write count exceeds the offered chunk"))
   let chunk : LeanGtk.Result (Option ByteArray) := .ok (some ⟨Array.replicate 65536 97⟩)
   let r ← {r with k.reads := [chunk,chunk],k.takes := [.ok 65536,.ok 100,.ok 0]}.pipes [56,56]
   let r ← r.logs "all at once" ["poll","read","write 1 at 0","write 2 at 0",
