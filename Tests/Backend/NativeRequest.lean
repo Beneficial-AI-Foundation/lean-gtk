@@ -351,6 +351,38 @@ private def offline (dir : System.FilePath) : IO Nat := do
     (system (← start {cfg with authority := some kept} ⟨.only most,.only kept⟩))
   return a + b + c + d
 
+/-! ## The sealed start (docs/restricted-linux.md) -/
+
+/-- What the launcher may give to a sealed program, and other forms of the same. -/
+private def arguments : List (List String × Option (Nat × String)) := [
+  (["7","/run/auth"],some (7,"/run/auth")),
+  (["0","/run/auth"],some (0,"/run/auth")),
+  (["07","/run/auth"],none),(["+7","/run/auth"],none),(["7_0","/run/auth"],none),(["","/run/auth"],none),
+  ([":7","/run/auth"],none),(["7","run/auth"],none),(["7",""],none),
+  (["7"],none),(["7","/run/auth","x"],none),([],none)]
+
+/-- This process has no launcher, so also the start with the right names ends, and it ends in the seal. The other
+two differ from it in one name, and end before. -/
+private def unsealed (dir : System.FilePath) : IO Nat := do
+  let mut bad := 0
+  for (args,want) in arguments do
+    bad := bad + (← expect s!"sealed: arguments {args}" ((sealedArguments args).toOption == want))
+  unless target == .linuxX11 do return bad
+  let kept := (dir / "sealed").toString
+  IO.FS.writeBinFile kept (record "4294967295" method "0123456789abcdef".toUTF8)
+  let start := fun (number : Nat) (file : String) => do
+    let cfg : Driver.Config := {display := some ":4294967295",authority := some kept}
+    let act := runSealed Hello.profile Hello.program
+      {cfg with size := ⟨96,64⟩,sharedMemory := false,stopAfter := some 20000000} number file
+    return (← act.toBaseIO).mapError toString
+  let r ← start most kept
+  bad := bad + (← expect "sealed: no launcher" (match r with
+    | .ok _ => false
+    | .error e => (e.splitOn "sealed display").length > 1))
+  bad := bad + (← expect "sealed: another display" (refusedBy .display (← start 7 kept)))
+  bad := bad + (← expect "sealed: another file" (refusedBy .authority (← start most (kept ++ "x"))))
+  return bad
+
 /-- On a private server, with `LGTK_TEST_DISPLAY` and `LGTK_TEST_AUTH` equal to `DISPLAY` and `XAUTHORITY`.
 Each refused start is one change away from the start that draws a frame. -/
 def live : IO UInt32 := do
@@ -395,7 +427,7 @@ def suite : Suite where
     let .ok face := Face.parse .default bytes | return ← expect "native request font" false
     let a ← decision
     let b ← hosted (.single face)
-    let (c,d) ← IO.FS.withTempDir fun dir => return (← files dir,← offline dir)
-    return a + b + c + d
+    let (c,d,e) ← IO.FS.withTempDir fun dir => return (← files dir,← offline dir,← unsealed dir)
+    return a + b + c + d + e
 
 end Tests.Backend.NativeRequest

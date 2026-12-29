@@ -1,7 +1,7 @@
 /* The first stage of the sandbox (docs/restricted-linux.md, "The order of the start").
      launch NUMBER AUTHORITY
    connects to the display NUMBER, gives up every right that the sealed Hello does not need, and
-   becomes that program. lgtk_pins.h, written by scripts/restricted-hello.sh, names the program, the
+   becomes that program. lgtk_pins.h, written by scripts/sandbox-pins.py, names the program, the
    loader and the libraries with their SHA-256. Every failed step ends the start with a code of its
    own, before execve. There is no option to go on. */
 #define _GNU_SOURCE

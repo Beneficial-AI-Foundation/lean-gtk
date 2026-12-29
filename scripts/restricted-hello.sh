@@ -15,36 +15,7 @@ fi
 lake build sealed-hello >&2
 out="$PWD/.lake/build/sandbox"
 mkdir -p "$out"
-python3 -I - "$PWD/.lake/build/bin/sealed-hello" "$out/lgtk_pins.h" <<'PY'
-"""The pinned files: the program, its loader, then the libraries that the loader finds."""
-import hashlib
-import re
-import subprocess
-import sys
-
-program, header = sys.argv[1:]
-LOADER = "/lib/ld-linux-aarch64.so.1"
-LIBRARIES = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1"}
-if (LOADER.encode() + b"\0") not in open(program, "rb").read():
-    raise SystemExit(f"restricted-hello: the program has another loader than {LOADER}")
-listed = subprocess.run([LOADER, "--list", program], env={}, check=True, capture_output=True, text=True).stdout
-found = dict(re.findall(r"^\s*(\S+) => (/\S+) \(0x", listed, re.M))
-if set(found) != LIBRARIES:
-    raise SystemExit(f"restricted-hello: expected the libraries {sorted(LIBRARIES)}, found {sorted(found)}")
-
-
-def text(path):
-    return "".join(chr(b) if chr(b).isalnum() and b < 128 or chr(b) in "/._-+" else f"\\{b:03o}" for b in path.encode())
-
-
-with open(header, "w", encoding="ascii") as f:
-    f.write("/* Written by scripts/restricted-hello.sh. The program and the loader come first. */\n"
-            "static const struct { const char *path; unsigned char sha256[32]; } lgtk_pins[] = {\n")
-    for path in [program, LOADER, *(found[n] for n in sorted(found))]:
-        digest = hashlib.sha256(open(path, "rb").read()).digest()
-        f.write(f'    {{ "{text(path)}", {{ {", ".join(map(str, digest))} }} }},\n')
-    f.write("};\n")
-PY
+python3 -I scripts/sandbox-pins.py "$PWD/.lake/build/bin/sealed-hello" "$out/lgtk_pins.h"
 # Static, so that nothing but this file decides what the launcher does.
 "${CC:-cc}" -std=c11 -O2 -static -Wall -Wextra -Werror -Ic "-I$out" c/lgtk_launch.c -o "$out/launch"
 [[ "${1:-}" != --build ]] || exit 0
