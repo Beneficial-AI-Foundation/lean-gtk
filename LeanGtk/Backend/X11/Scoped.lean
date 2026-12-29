@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.ClaimHistory
+import LeanGtk.Backend.X11.History
 
 /-! # Scoped clipboard transfers on a connection (Plan.md §4.11 C-1, C-5; review/PLAN.md §2)
 
@@ -381,7 +382,7 @@ theorem sent {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     · exact kind
     · rw [(ScopedSlot.iterated_other tied kind ok).2 began] at fresh; contradiction
   obtain ⟨_,call,_⟩ := iteration_grant kind ok
-  obtain ⟨wire,m,o',r',next,w,session,runtime,slot,same,kept,submit,session',runtime',tag⟩ :=
+  obtain ⟨wire,m,o',r',next,w,session,runtime,slot,same,less,kept,submit,session',runtime',tag⟩ :=
     ScopedSlot.submitted (State.grant_ok call) fresh began
   rw [runtime,Option.bind_some,slot] at observed
   cases observed
@@ -394,7 +395,7 @@ theorem sent {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     simp only [Prod.mk.injEq] at eq
     obtain ⟨rfl,rfl⟩ := eq
     obtain ⟨settings,run⟩ := h.ran m runtime
-    have run' := run.host same kept
+    have run' := run.host same less kept
     obtain ⟨_,ledger,command,checked,wired⟩ := SlotTransfer.submit_iff.mp submit
     have write : ∃ payload, command = .claim payload := by
       rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
@@ -415,7 +416,138 @@ theorem sent {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
       run,run',rfl,issued.2.1,issued,live,stored,accepted,mint,early,bound,exactText,bytes,wired,rfl,
       operation,after⟩
 
+/-- The step that hands a read to the wire, for the grant `c`. The history of the application, from its
+real start, has the input that asked for this grant (`turn`). The host has no other pending read. The grant is
+the one of the command in the slot. At this step its deadline is not over, its window is live and its
+class is in the profile. The wire got one request for text, under the current tag, which the log had
+not used. The stored ID is that of the grant. -/
+def Read (k : Launch σ μ ε ρ) (s t : State σ μ ε ρ lim) (log : Log)
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) (c : Clipboard.Permissions.Candidate)
+    (deadline : Instant) (turn : Nat) : Prop :=
+  ∃ settings, ∃ m : Windows.Machine σ μ ε ρ lim, ∃ receipt wire next,
+    s.runtime = some m ∧ s.session = some wire ∧ t.session = some next ∧
+    Windows.Restricted.Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
+    Windows.Restricted.Scoped.Asked k.config entries c deadline turn ∧
+    Windows.Restricted.Scoped.pendingRead m = some (c,deadline) ∧
+    m.clipboard = some (c.target.window,receipt) ∧
+    Windows.Restricted.Scoped.matchesSlot c receipt = true ∧
+    s.now-s.epoch ≤ deadline ∧ m.state.roster.live c.target.window = true ∧
+    ((∃ q, c.operation = .field q ∧ Capability.fieldPaste ∈ k.profile.policy.grants) ∨
+      ∃ r, c.operation = .application r ∧ Capability.clipboardRead ∈ k.profile.policy.grants) ∧
+    wire.submitSelection c.target.window s.selectionTag .clipboard (.read .utf8) = .ok next ∧
+    t.selectionTag = s.selectionTag ∧
+    t.transfer? = some (Windows.Restricted.Scoped.identity c) ∧
+    Tied k t (log ++ [(s.selectionTag,c)]) ∧
+    ∀ x ∈ log, x.1 ≠ s.selectionTag ∧
+      Windows.Restricted.Scoped.identity x.2 ≠ Windows.Restricted.Scoped.identity c
+
+/-- Every read that a scoped connection gives to the wire has all of this behind it. -/
+theorem read {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    {x : WindowRoster.Owner × Commands.Receipt μ ε}
+    (tied : Tied k b.1 log) (h : Kept k b.1 entries) (ok : iteration b = .ok r)
+    (fresh : b.1.awaiting = false) (began : r.value.1.awaiting = true)
+    (observed : b.1.runtime.bind (·.clipboard) = some x)
+    (ask : (∃ ticket, x.2.request = .fieldPaste ticket) ∨ ∃ f, x.2.request = .clipboardRead f) :
+    ∃ c deadline turn, Read k b.1 r.value.1 log entries c deadline turn := by
+  obtain ⟨log',after,⟨_,_,still⟩ | moved⟩ := ScopedSlot.iterated tied ok
+  · rw [still began] at fresh; contradiction
+  cases moved with
+  | stalled _ _ _ _ _ _ _ no | refused _ _ _ no | answered _ _ _ _ _ _ _ _ _ _ _ _ no =>
+    rw [no.1] at began; contradiction
+  | @handed wire m receipt c held bound _ session runtime slot fits opened prepared allowed _ sent =>
+    rcases sent.symm with ⟨no,_⟩ | ⟨_,tag,id,m',w,_,session',_,submit⟩
+    · rw [no] at began; contradiction
+    rw [runtime,Option.bind_some,slot] at observed
+    cases observed
+    dsimp only at ask
+    obtain ⟨settings,run⟩ := h.ran m runtime
+    -- A read in the slot has a grant of the read kind.
+    have kind : ∃ serial, Windows.Restricted.Scoped.identity c = .read serial := by
+      cases op : c.operation with
+      | field | application => exact ⟨c.serial,by simp [Windows.Restricted.Scoped.identity,op]⟩
+      | write =>
+        obtain ⟨_,rfl,_⟩ := Windows.Restricted.Scoped.matches_write op fits
+        rcases ask with ⟨_,eq⟩ | ⟨_,eq⟩ <;> cases eq
+    obtain ⟨serial,kind⟩ := kind
+    obtain ⟨deadline,pending,time,live,class_⟩ := allowed.read kind
+    have same := (Windows.Restricted.Scoped.Session.prepared prepared).1
+    have less := held.prepare_narrows (b.1.now-b.1.epoch)
+    obtain ⟨here,packed⟩ := Windows.Restricted.Scoped.pack_unpack opened
+    rw [prepared,packed] at less
+    rw [same,here] at live
+    have pending := less.pending _ pending
+    obtain ⟨_,ledger,command,checked,wired⟩ := SlotTransfer.submit_iff.mp submit
+    have read : command = .read .utf8 := by
+      rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
+      · obtain ⟨_,_,_,req,_⟩ := checked.write
+        rcases ask with ⟨_,eq⟩ | ⟨_,eq⟩ <;> rw [req] at eq <;> cases eq
+      · rfl
+    subst read
+    obtain ⟨turn,origin⟩ := run.asked.2 _ _ pending
+    refine ⟨c,deadline,turn,settings,m,receipt,wire,w,runtime,session,session',run,origin,
+      pending,slot,fits,time,live,class_,wired,tag,id,after,fun x mem => ?_⟩
+    have less := ((tied.tracks m runtime).bound x mem).2 fresh
+    refine ⟨Nat.ne_of_lt less,fun eq => ?_⟩
+    have one := (after.exact (List.mem_append_left _ mem) (List.mem_append_right _
+      (List.mem_singleton.mpr rfl))).2 eq
+    rw [one] at less
+    exact Nat.lt_irrefl _ less
+
 end LeanGtk.X11.Multi.ScopedTrail
+
+/-! ## Reads of the other launches -/
+
+namespace LeanGtk.X11.Multi.SlotTransfer
+open Windows WindowRoster
+
+variable {σ μ ε ρ : Type} {lim : Limits} {profile : Option Restricted.Profile} {p : Program σ μ ε ρ}
+  {mode : Runtime.Mode μ}
+
+/-- The step that hands a read to the wire in an ordinary or a class-only connection, for the command
+`r` in the slot. `entries` is the history of the application from its real start. The window is live,
+and the wire got one request for text under the current tag. With a profile its class is granted.
+
+The paste of a text field comes from the paste key in that window, in one budget of the history, and
+its ticket names that budget. A read of the program has no gesture. -/
+def Read (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (s t : State σ μ ε ρ lim) (entries : List (Windows.History.Entry σ μ ε ρ lim)) (o : Owner)
+    (r : Commands.Receipt μ ε) : Prop :=
+  ∃ settings, ∃ m : Machine σ μ ε ρ lim, ∃ wire next, s.runtime = some m ∧ s.session = some wire ∧
+    t.session = some next ∧ Windows.History.Run profile p settings mode true m entries ∧
+    m.clipboard = some (o,r) ∧ m.state.roster.live o = true ∧
+    wire.submitSelection o s.selectionTag .clipboard (.read .utf8) = .ok next ∧
+    (∀ cfg, profile = some cfg → ∃ cap, Capability.receipt r = some cap ∧ cap ∈ cfg.policy.grants) ∧
+    ((∃ k, r.request = .clipboardRead k) ∨ ∃ ticket turn, r.request = .fieldPaste ticket ∧
+      Windows.History.Pressed entries o ticket turn ∧
+      ∀ other, Windows.History.Pressed entries o ticket other → other = turn)
+
+/-- Every read that such a connection gives to the wire has all of this behind it. -/
+theorem read {b : Batch σ μ ε ρ lim} {result : ForInStep (Batch σ μ ε ρ lim)} {before}
+    {entries : List (Windows.History.Entry σ μ ε ρ lim)} {o : Owner} {r : Commands.Receipt μ ε}
+    (callbacks : Callbacks profile p mode b.1)
+    (prior : Installation.Recorded profile p mode before b.1.runtime entries) (ok : iteration b = .ok result)
+    (sent : Submission (b,result)) (observed : b.1.runtime.bind (·.clipboard) = some (o,r))
+    (ask : (∃ ticket, r.request = .fieldPaste ticket) ∨ ∃ f, r.request = .clipboardRead f) :
+    Read profile p mode b.1 result.value.1 entries o r := by
+  obtain ⟨_,_,_,_,wire,m,o',r',w,settings,hit,session,_,_,run,grant⟩ :=
+    multi_selection_history callbacks prior ok sent
+  rw [hit.slot.runtime,Option.bind_some,hit.slot.slot] at observed
+  cases observed
+  obtain ⟨_,command,checked,wired⟩ := hit.checked
+  have read : command = .read .utf8 := by
+    rcases checked.classified with ⟨payload,rfl,_⟩ | ⟨rfl,_⟩
+    · obtain ⟨_,_,_,req,_⟩ := checked.write
+      rcases ask with ⟨_,eq⟩ | ⟨_,eq⟩ <;> rw [req] at eq <;> cases eq
+    · rfl
+  subst read
+  refine ⟨settings,m,wire,w,hit.slot.runtime,hit.slot.session,session,run,hit.slot.slot,checked.live,
+    wired,grant,?_⟩
+  rcases ask with ⟨ticket,eq⟩ | read
+  · obtain ⟨turn,pressed⟩ := run.pressed _ ticket (.inr ⟨_,hit.slot.slot,eq⟩)
+    exact .inr ⟨ticket,turn,eq,pressed,fun _ other => other.unique pressed⟩
+  · exact .inl read
+
+end LeanGtk.X11.Multi.SlotTransfer
 
 namespace LeanGtk.Driver.XHost.Batch
 

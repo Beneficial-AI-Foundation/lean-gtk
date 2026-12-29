@@ -405,4 +405,60 @@ def embed_restricted_refused : Prop :=
       s.select (.clipboardReply m) = .ok (.retry [{message := m}]) ∧
       ∃ next batch, s.step (.clipboardReply m) = .ok (next,batch)
 
+/-! ## The three targets of review/PLAN.md §2 -/
+
+section Targets
+
+open X11.Multi (Opened Submission)
+
+/-- PRIMARY SPEC
+C-1, C-5, B-7, X-6. What stands behind a read of the clipboard on X11, at the step that hands it to
+the wire. The step is at any point of any turn after a real start, also of a turn that fails later.
+
+* **Scoped launch**, the default of a restricted application. The read has a grant, and `turn` is the
+  one budget in the history of the application that asked for it: the paste key was pressed in the
+  window that the grant names, in the text field that it names or for the callback that the host
+  registered (`Asked`). The host has no other pending read. The deadline is not over, the window is
+  live and the class is in the profile. The log has the grant as its new entry, and no older entry has
+  its tag or its ID (`ScopedTrail.Read`).
+* **Ordinary and class-only launch.** There are no grants. The paste of a text field has a ticket, and
+  `turn` is the one budget that asked for it: the paste key was pressed in that window, in a text field
+  without an open composition (`Pressed`). A read that the program asks for itself has no gesture. In a
+  class-only launch its class is in the profile, and that is all that permits it. In an ordinary launch
+  nothing restricts it.
+
+`Submission` is each call that the wire accepted (`selection_observation`). The other adapters refuse
+the restricted mode. For their ordinary runs this is not proved: `wayland_paste_history` leads a read
+back to a request of the application, but not to the key, and `mac_transfer_history` and
+`win_transfer_history` are about privileged commands and not about reads. -/
+def read_has_grant : Prop :=
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ lim) name data now
+      first out (shared paced latched : Bool) reports (s : State σ μ ε ρ lim) i
+      (b : Batch σ μ ε ρ lim) r x,
+    startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (first,out) →
+    Turns (((first.share shared).pace paced).latch latched) reports s → Before s i b →
+    iteration b = .ok r → b.1.awaiting = false → r.value.1.awaiting = true →
+    b.1.runtime.bind (·.clipboard) = some x →
+    ((∃ ticket, x.2.request = .fieldPaste ticket) ∨ ∃ f, x.2.request = .clipboardRead f) →
+    ∃ log entries c deadline turn, Tied k b.1 log ∧
+      Scoped.budgetEvents entries =
+        reports.flatMap (·.events) ++ b.2.2.1.toList.flatMap (·.events) ∧
+      X11.Multi.ScopedTrail.Read k b.1 r.value.1 log entries c deadline turn ∧
+      ∀ other, Scoped.Asked k.config entries c deadline other → other = turn) ∧
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ lim) name data now profile ime first out
+      (requested available paced latched : Bool) seen edges (s : State σ μ ε ρ lim) i
+      (b : Batch σ μ ε ρ lim) r owner receipt,
+    Opened p cfg name data mode now profile ime first out →
+    let initial := ((first.share (if profile.isSome then false else requested && available)).pace
+      paced).latch latched
+    X11.Multi.Installation.Execution initial seen edges s → Before s i b →
+    iteration b = .ok r → Submission (b,r) →
+    b.1.runtime.bind (·.clipboard) = some (owner,receipt) →
+    ((∃ ticket, receipt.request = .fieldPaste ticket) ∨ ∃ f, receipt.request = .clipboardRead f) →
+    ∃ before done entries, X11.Multi.Iteration.Path profile p mode initial seen edges s before done ∧
+      done <+: entries ∧ X11.Multi.SlotTransfer.Read profile p mode b.1 r.value.1 entries owner receipt)
+
+end Targets
+
 end LeanGtk.Spec

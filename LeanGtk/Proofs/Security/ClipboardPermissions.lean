@@ -365,4 +365,22 @@ theorem embed_restricted_refused : Spec.embed_restricted_refused := by
   rw [selected]
   exact ⟨_,_,rfl⟩
 
+/-! ## The three targets -/
+
+theorem read_has_grant : Spec.read_has_grant := by
+  refine ⟨?_,?_⟩
+  · intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s i b r x ok run at_ call
+      fresh began observed ask
+    obtain ⟨⟨log,tied⟩,entries,kept,events⟩ := X11.Multi.ScopedTrail.reached ok run at_
+    obtain ⟨c,deadline,turn,read⟩ := X11.Multi.ScopedTrail.read tied kept call fresh began observed ask
+    obtain ⟨_,_,_,_,_,_,_,_,_,asked,_⟩ := id read
+    exact ⟨log,entries,c,deadline,turn,tied,events,read,fun _ other => other.unique asked⟩
+  · intro σ μ ε ρ lim p mode cfg name data now profile ime first out requested available paced latched
+      seen edges s i b r owner receipt opened initial execution pre call sent observed ask
+    obtain ⟨before,done,path⟩ := X11.Multi.Iteration.multi_execution_history
+      (opened.host requested available paced latched) execution
+    obtain ⟨_,_,_,_,_,acc,_⟩ := path.admitted pre
+    exact ⟨before,done,_,path,List.prefix_append ..,
+      X11.Multi.SlotTransfer.read acc.callbacks acc.history call sent observed ask⟩
+
 end LeanGtk.Proofs

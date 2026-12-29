@@ -370,7 +370,7 @@ theorem Trail.seen (run : Trail cfg p rc config mode m entries) (o : Owner) :
     obtain ⟨c,did,screen,grab⟩ := resumeMachine_seen cfg p _ mode before.born prior held
     rw [ok] at screen grab
     exact ⟨_,_,watched.snoc ⟨c,did,rfl⟩,trace.snoc ⟨c,did,rfl⟩,screen,grab⟩
-  | host _ same _ ih =>
+  | host _ same _ _ ih =>
     obtain ⟨a,all,watched,trace,prior,held⟩ := ih
     exact ⟨a,all,watched,trace,monitored_same prior same.roster same.host (same.routes o),
       handled_same held (same.routes o)⟩
@@ -420,7 +420,7 @@ theorem Trail.before (run : Trail cfg p rc config mode m entries) (o : Owner)
     cases source
     obtain ⟨a,_,watched,_,prior,_⟩ := before.seen o
     exact ⟨a,watched,prior⟩
-  | host _ _ _ ih => exact ih cut
+  | host _ _ _ _ ih => exact ih cut
   | interrupt _ _ ih => exact last cut (fun source => by cases source) (fun eq => ih eq)
 
 /-- A press in the trace of an address came from the input of one entry to its window, with a known

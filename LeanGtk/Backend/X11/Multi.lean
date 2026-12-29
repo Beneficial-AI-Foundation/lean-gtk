@@ -8074,7 +8074,8 @@ private theorem settled {failed} {o : Owner} (ok : s.settle wire m o failed = .o
 everything that a gesture or a route depends on, and its slot or none. -/
 theorem submitted (g : Grant s t out) (fresh : s.awaiting = false) (began : t.awaiting = true) :
     ∃ wire rt o r next w, s.session = some wire ∧ s.runtime = some rt ∧ rt.clipboard = some (o,r) ∧
-      Windows.Restricted.Scoped.Keeps rt next ∧ (next.clipboard = rt.clipboard ∨ next.clipboard = none) ∧
+      Windows.Restricted.Scoped.Keeps rt next ∧ Windows.Restricted.Scoped.Narrows rt next ∧
+      (next.clipboard = rt.clipboard ∨ next.clipboard = none) ∧
       s.submit wire next o r = .ok w ∧ t.session = some w ∧ t.runtime = some next ∧
       t.selectionTag = s.selectionTag := by
   have over {wire : MultiSession.State lim} {m : Windows.Machine σ μ ε ρ lim} {o : Owner} {failed}
@@ -8091,10 +8092,13 @@ theorem submitted (g : Grant s t out) (fresh : s.awaiting = false) (began : t.aw
     have first := held.prepare_keeps (s.now-s.epoch)
     rw [prepared] at first
     have second := Session.handoff_keeps passed
-    have same := (Windows.Restricted.Scoped.pack_unpack opened).1
+    obtain ⟨same,packed⟩ := Windows.Restricted.Scoped.pack_unpack opened
+    have less := held.prepare_narrows (s.now-s.epoch)
+    rw [prepared,packed] at less
     rw [same] at first
     refine ⟨_,_,_,_,next.pack,_,session,runtime,slot,
-      (first.1.trans second.1).trans (.of_state rfl),?_,call,rfl,rfl,rfl⟩
+      (first.1.trans second.1).trans (.of_state rfl),less.trans (Session.handoff_narrows passed),
+      ?_,call,rfl,rfl,rfl⟩
     rcases second.2 with eq | none
     · rcases first.2 with eq' | none
       · exact .inl (eq.trans eq')
@@ -9014,16 +9018,18 @@ def Grew (k : Launch σ μ ε ρ) (t : State σ μ ε ρ lim)
 private theorem Kept.grew (h : Kept k s entries) : Grew k s entries [] :=
   ⟨[],by rw [List.append_nil]; exact h,rfl⟩
 
-private theorem Ran.outside (h : Ran k m entries) (same : n.state = m.state)
+private theorem Ran.outside (h : Ran k m entries) (same : n.state = m.state) (scope : n.scope = m.scope)
     (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) : Ran k n entries :=
-  ⟨h.choose,h.choose_spec.trans same slot⟩
+  ⟨h.choose,h.choose_spec.trans same scope slot⟩
 
-private theorem Ran.host (h : Ran k m entries) (same : Windows.Restricted.Scoped.Keeps m n)
-    (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) : Ran k n entries :=
-  ⟨h.choose,h.choose_spec.host same slot⟩
-
-private theorem Ran.pack {x : Session k.profile σ μ ε ρ lim} (h : Ran k x.machine entries) :
-    Ran k x.pack entries := h.outside rfl (.inl rfl)
+/-- What the host does with a session between two budgets: it keeps what a gesture depends on, grants
+no read, and leaves or empties the slot. -/
+private theorem Ran.host {x y : Session k.profile σ μ ε ρ lim} (h : Ran k x.pack entries)
+    (same : Windows.Restricted.Scoped.Keeps x.machine y.machine ∧
+      (y.machine.clipboard = x.machine.clipboard ∨ y.machine.clipboard = none))
+    (less : Windows.Restricted.Scoped.Narrows x.pack y.pack) : Ran k y.pack entries :=
+  ⟨h.choose,h.choose_spec.host ⟨same.1.serial,same.1.clock,same.1.roster,same.1.ledgers,same.1.host,
+    same.1.routes⟩ less same.2⟩
 
 private theorem Kept.still (h : Kept k s entries) (g : ScopedSlot.Still s t) : Kept k t entries :=
   ⟨g.bindings.trans h.bindings,by rw [g.runtime]; exact h.before,by rw [g.runtime]; exact h.ran⟩
@@ -9038,7 +9044,7 @@ private theorem commit (bound : Bound k s) (h : Ran k m entries) (ok : s.commit 
   simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok
-    exact installed (s := s) bound (h.outside (n := {m with clipboard := none}) rfl (.inr rfl)) rfl rfl
+    exact installed (s := s) bound (h.outside (n := {m with clipboard := none}) rfl rfl (.inr rfl)) rfl rfl
   split at ok
   · cases ok; exact installed (s := s) bound h rfl rfl
   split at ok <;> try contradiction
@@ -9074,7 +9080,7 @@ private theorem timed (bound : Bound k s) (h : Ran k m entries) (time : Instant)
   dsimp only
   split
   · exact ⟨g,h⟩
-  · exact ⟨g,h.outside rfl (.inl rfl)⟩
+  · exact ⟨g,h.outside rfl rfl (.inl rfl)⟩
 
 private theorem observe (bound : Bound k s) (h : Ran k m entries) (e : Windows.Input μ ρ) :
     Bound k (s.observe m e).1 ∧ Ran k (s.observe m e).2 entries := by
@@ -9141,8 +9147,9 @@ private theorem drive (h : Kept k s entries) (ok : s.dropDrive = .ok t) : Kept k
   all_goals first
     | exact ⟨h.bindings,h.before,h.ran⟩
     | (rename_i got
-       refine installed (s := s) h.bindings ((h.ran _ runtime).outside ?_ ?_) rfl rfl
+       refine installed (s := s) h.bindings ((h.ran _ runtime).outside ?_ ?_ ?_) rfl rfl
        · exact (Windows.Machine.fileDrop_queued _ _ _ _ got).1
+       · exact Windows.History.host_scope.2.2.1 _ _ got
        · simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
          obtain ⟨_,_,_,_,eq⟩ := got
          cases eq
@@ -9151,7 +9158,7 @@ private theorem drive (h : Kept k s entries) (ok : s.dropDrive = .ok t) : Kept k
 private theorem stop (h : Kept k s entries) (lost : Bool) : Kept k (s.stop lost) entries := by
   refine ⟨h.bindings,fun none => h.before (Option.map_eq_none_iff.mp none),fun n eq => ?_⟩
   obtain ⟨old,found,rfl⟩ := Option.map_eq_some_iff.mp eq
-  exact (h.ran old found).outside rfl (.inr rfl)
+  exact (h.ran old found).outside rfl rfl (.inr rfl)
 
 /-- Taking an input runs no budget. -/
 theorem admitted {i} (h : Kept k s entries) (ok : Admitted s i t) : Kept k t entries := by
@@ -9213,47 +9220,45 @@ private theorem crossed (h : Kept k s entries) (g : Grant s t out) : Grew k t en
   have fixed {cfg} (profile : s.profile? = some cfg) : k.profile = cfg :=
     Option.some.inj (h.bindings.calls.2.1.symm.trans profile)
   have opened_ {rt} {held : Session k.profile σ μ ε ρ lim} (now : s.runtime = some rt)
-      (opened : unpack? k.profile rt = some held) : Ran k held.machine entries := by
-    rw [(pack_unpack opened).1]; exact h.ran rt now
+      (opened : unpack? k.profile rt = some held) : Ran k held.pack entries := by
+    rw [(pack_unpack opened).2]; exact h.ran rt now
   have checked {held bound : Session k.profile σ μ ε ρ lim} {choice}
-      (ran : Ran k held.machine entries) (prepared : held.prepare (s.now-s.epoch) = (bound,choice)) :
-      Ran k bound.machine entries := by
+      (ran : Ran k held.pack entries) (prepared : held.prepare (s.now-s.epoch) = (bound,choice)) :
+      Ran k bound.pack entries := by
     have same := held.prepare_keeps (s.now-s.epoch)
-    rw [prepared] at same
-    exact ran.host same.1 same.2
+    have less := held.prepare_narrows (s.now-s.epoch)
+    rw [prepared] at same less
+    exact ran.host same less
   have quiet {n : Windows.Machine σ μ ε ρ lim} (ran : Ran k n entries) (now : t.runtime = some n)
       (same : t.bindings = s.bindings) : Grew k t entries [] :=
     (installed h.bindings ran now same).grew
   cases g with
   | submit profile session runtime slot opened fresh prepared passed call =>
     cases fixed profile
-    have same := Session.handoff_keeps passed
-    exact quiet ((checked (opened_ runtime opened) prepared).host same.1 same.2).pack
-      rfl rfl
+    exact quiet ((checked (opened_ runtime opened) prepared).host (Session.handoff_keeps passed)
+      (Session.handoff_narrows passed)) rfl rfl
   | stall profile session runtime slot opened fresh prepared passed =>
     cases fixed profile
-    have same := Session.handoff_keeps passed
-    exact quiet ((checked (opened_ runtime opened) prepared).host same.1 same.2).pack
-      rfl rfl
+    exact quiet ((checked (opened_ runtime opened) prepared).host (Session.handoff_keeps passed)
+      (Session.handoff_narrows passed)) rfl rfl
   | refuse profile session runtime slot opened fresh prepared done =>
     cases fixed profile
-    exact settled h.bindings (checked (opened_ runtime opened) prepared).pack done
+    exact settled h.bindings (checked (opened_ runtime opened) prepared) done
   | lapse profile session runtime slot opened fresh prepared passed done =>
     cases fixed profile
-    have same := Session.handoff_keeps passed
-    exact settled h.bindings
-      ((checked (opened_ runtime opened) prepared).host same.1 same.2).pack done
+    exact settled h.bindings ((checked (opened_ runtime opened) prepared).host
+      (Session.handoff_keeps passed) (Session.handoff_narrows passed)) done
   | @reject _ _ _ _ _ _ _ _ _ _ next _ sent profile session runtime slot opened fresh prepared passed call done =>
     cases fixed profile
-    have same := Session.handoff_keeps passed
-    have gone := next.retire_keeps (Windows.Restricted.Scoped.identity sent)
-    exact settled h.bindings (((checked (opened_ runtime opened) prepared).host same.1 same.2).host
-      gone.1 gone.2).pack done
+    exact settled h.bindings (((checked (opened_ runtime opened) prepared).host
+      (Session.handoff_keeps passed) (Session.handoff_narrows passed)).host
+        (next.retire_keeps (Windows.Restricted.Scoped.identity sent)) (next.retire_narrows _)) done
   | @reply _ _ _ _ _ _ _ _ answer id _ _ held next profile session runtime slot opened sent took owner tag channel stored ended known told done =>
     cases fixed profile
     have same := held.complete_keeps (s.now-s.epoch) id (terminal answer.result)
-    rw [ended] at same
-    exact settled h.bindings ((opened_ runtime opened).host same.1 same.2).pack done
+    have less := held.complete_narrows (s.now-s.epoch) id (terminal answer.result)
+    rw [ended] at same less
+    exact settled h.bindings ((opened_ runtime opened).host same less) done
 
 private theorem launched {settings} (h : Kept k s entries) (work : s.work = .launch)
     (call : s.launch settings = .ok (m,out)) {w : MultiSession.State lim}

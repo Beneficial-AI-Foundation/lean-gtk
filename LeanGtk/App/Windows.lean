@@ -3345,6 +3345,17 @@ theorem completeClipboard_ok {m t : Machine σ μ ε ρ lim} {o : Owner} {msg : 
     · cases h; exact ⟨rfl,rfl,rfl⟩
   · cases h; exact ⟨rfl,rfl,rfl⟩
 
+/-- The pastes of the fields keep waiting. -/
+theorem completeClipboard_pastes {m t : Machine σ μ ε ρ lim} {o : Owner} {msg : Option μ}
+    (h : m.completeClipboard o msg = .ok t) : t.pastes = m.pastes := by
+  simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h
+  · split at h
+    · rw [target_ok h]
+    · cases h; rfl
+  · cases h; rfl
+
 /-- The answer to a paste forgets nothing either. It gives the text to the window that asked, with the
 ticket of its request, or it only frees the slot. -/
 theorem completePaste_ok {m t : Machine σ μ ε ρ lim} {o : Owner} {text : Option String}
@@ -4771,6 +4782,170 @@ theorem seed_scope {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {seri
   simp only [seed,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; rfl)
+
+/-! ### The pastes that wait -/
+
+/-- The paste of a field waits with this ticket, in the queue of the window or in the transfer slot. -/
+def Waits (m : Machine σ μ ε ρ lim) (o : Owner) (ticket : Nat) : Prop :=
+  (o,ticket) ∈ m.pastes ∨ ∃ r, m.clipboard = some (o,r) ∧ r.request = .fieldPaste ticket
+
+private theorem flush_waits (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim)
+    (a : Output μ ε) (o : Owner) (ticket : Nat) (h : Waits (flushCommands profile m a).1 o ticket) :
+    Waits m o ticket := by
+  rcases h with queued | ⟨r,full,ask⟩
+  · exact .inl (by cases profile <;> exact queued)
+  · obtain ⟨_,_,_,_,delivered,real⟩ := (issue_history profile m a).decisions
+    rcases delivered with ⟨_,same⟩ | ⟨_,before,x,after,all,_,taken,_⟩
+    · exact .inr ⟨r,same.symm.trans full,ask⟩
+    -- No command asks for the paste of a field.
+    · cases Option.some.inj (taken.symm.trans full)
+      obtain ⟨y,mem,eq⟩ := List.mem_map.mp (show (o,r) ∈ List.map _ _ by rw [all]; simp)
+      have auth := (real y mem).2
+      rw [show (y.1,y.2.2) = (o,r) from eq] at auth
+      rcases auth with ⟨_,_,_,_,made⟩ | ⟨_,_,_,op⟩ | ⟨_,op⟩ | ⟨_,op⟩
+      · have none := Commands.issue_ticket _ _ _ _ _ _ _ made
+        rw [show (o,r).2.request = _ from ask] at none
+        contradiction
+      all_goals rw [show (o,r).2.request = _ from ask] at op; contradiction
+
+private theorem publish_waits (profile : Option Restricted.Profile) (p : Program σ μ ε ρ)
+    (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (o : Owner) (ticket : Nat)
+    (h : Waits (publishWith (flushCommands profile) mode p m a).1 o ticket) : Waits m o ticket := by
+  unfold publishWith at h
+  dsimp only at h
+  generalize Array.foldl _ _ _ = done at h
+  generalize (if (_ : Bool) = true then register m.state _ else (m.state,[])) = base at h
+  split at h
+  · split at h
+    · exact h
+    split at h
+    · exact h
+    · have before := flush_waits profile _ _ o ticket h
+      exact before
+  · exact h
+
+private theorem ask_waits (m : Machine σ μ ε ρ lim) (a : Output μ ε) (o : Owner) (ticket : Nat)
+    (h : Waits (ask m a).1 o ticket) : Waits m o ticket := by
+  obtain ⟨clip,pastes,rs,asked,eq,delivered,less,_⟩ := ask_spec m a
+  rw [eq] at h
+  rcases h with queued | ⟨r,full,request⟩
+  · exact .inl (less.subset (List.mem_append_right _ queued))
+  · rcases delivered with ⟨_,same⟩ | ⟨_,before,x,after,all,_,taken,_⟩
+    · exact .inr ⟨r,same.symm.trans full,request⟩
+    · cases Option.some.inj (taken.symm.trans full)
+      obtain ⟨⟨_,t⟩,mem,hit⟩ := List.mem_map.mp (show (o,r) ∈ List.map _ _ by rw [all]; simp)
+      cases hit
+      cases request
+      exact .inl (less.subset (List.mem_append_left _ mem))
+
+/-- The commands, the publication and the choice of the next paste never ask for one. -/
+theorem after_waits (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (part : Machine σ μ ε ρ lim × Output μ ε) (o : Owner) (ticket : Nat)
+    (h : Waits (afterStage profile mode p part).1 o ticket) : Waits part.1 o ticket := by
+  have first (h : Waits (advanceWith (flushCommands profile) p mode part).1 o ticket) :
+      Waits part.1 o ticket := by
+    unfold advanceWith at h
+    dsimp only at h
+    split at h
+    · exact h
+    refine flush_waits profile part.1 part.2 o ticket ?_
+    generalize flushCommands profile part.1 part.2 = b at h ⊢
+    split at h
+    · exact h
+    · exact publish_waits profile p mode b.1 b.2 o ticket h
+  refine first ?_
+  unfold afterStage at h
+  dsimp only at h
+  generalize advanceWith (flushCommands profile) p mode part = b at h ⊢
+  cases profile with
+  | none => exact ask_waits _ _ o ticket h
+  | some cfg =>
+    simp only [Restricted.checkedAsk] at h
+    split at h
+    · exact ask_waits _ _ o ticket h
+    · split at h
+      · exact h
+      · rcases h with queued | full
+        · exact nomatch queued
+        · exact .inr full
+
+private theorem asking_waits (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner) (ticket : Nat)
+    {n : Machine σ μ ε ρ lim} (slot : n.clipboard = m.clipboard) (pastes : n.pastes = m.asking p)
+    (h : Waits n o ticket) : Waits m o ticket ∨ ∃ i w, m.turn? = some (o,i,w) ∧
+      ticket ∈ (Runtime.receiveInput p (m.single w) i).reads := by
+  rcases h with queued | full
+  · rw [pastes] at queued
+    unfold Machine.asking at queued
+    split at queued
+    · rename_i q i w turn
+      unfold queuePaste at queued
+      split at queued
+      · exact .inl (.inl queued)
+      · rename_i t last
+        rcases List.mem_append.mp queued with old | new
+        · exact .inl (.inl (List.mem_filter.mp old).1)
+        · cases List.mem_singleton.mp new
+          exact .inr ⟨i,w,turn,List.mem_of_getLast? last⟩
+    · exact .inl (.inl queued)
+  · rw [slot] at full
+    exact .inl (.inr full)
+
+/-- A budget asks for the paste of a field only for the paste key in that field. The window routed
+with this state when the key came, and the ticket is the next one of its counter. -/
+theorem budget_waits (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+    (m : Machine σ μ ε ρ lim) (o : Owner) (ticket : Nat)
+    (h : Waits (afterStage profile mode p (match profile with
+      | none => serve mode p m
+      | some cfg => Restricted.stage cfg mode p m)).1 o ticket) :
+    Waits m o ticket ∨ ∃ k w f, m.turn? = some (o,.native (.key k),w) ∧
+      Route.fieldChord k = some .paste ∧ w.host.route.liveField = some f ∧
+      f.text.composing = false ∧ ticket = w.host.route.tickets := by
+  have staged := after_waits profile p mode _ o ticket h
+  have source : Waits m o ticket ∨ ∃ i w, m.turn? = some (o,i,w) ∧
+      ticket ∈ (Runtime.receiveInput p (m.single w) i).reads := by
+    cases profile with
+    | none =>
+      have same := serve_spec mode p m
+      exact asking_waits p m o ticket (by rw [same.same]) same.pastes staged
+    | some cfg =>
+      have same := Restricted.stage_queue cfg mode p m
+      exact asking_waits p m o ticket same.2.1 same.2.2.1 staged
+  rcases source with old | ⟨i,w,turn,reads⟩
+  · exact .inl old
+  obtain ⟨clip,mem,eq⟩ := List.mem_filterMap.mp reads
+  cases clip with
+  | write => cases eq
+  | read t =>
+    cases eq
+    cases i with
+    | native raw =>
+      obtain ⟨same,k,f,rfl,chord,live,free⟩ := Route.native_reads _
+        ((m.single w).host.route.arm (m.single w).stagedDrag) _ raw ticket mem
+      rw [Route.State.arm_liveField] at live
+      exact .inr ⟨k,w,f,turn,chord,live,free,same⟩
+    | clock now => exact (List.not_mem_nil (Host.clock_clips .. ▸ mem)).elim
+    | pasted ticket text =>
+      have none : (Runtime.receiveInput p (m.single w) (.pasted ticket text)).clips = [] :=
+        (Route.pasted_activation _ _ ticket text).2
+      exact (List.not_mem_nil (none ▸ mem)).elim
+    | scale value =>
+      have none : (Runtime.receiveInput p (m.single w) (.scale value)).clips = [] := by
+        unfold Runtime.receiveInput Runtime.State.heed
+        dsimp only
+        repeat' split
+        all_goals rfl
+      exact (List.not_mem_nil (none ▸ mem)).elim
+    | _ => exact (List.not_mem_nil mem).elim
+
+/-- A new application waits for no paste. -/
+theorem seed_waits {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) (o : Owner) (ticket : Nat) :
+    ¬ Waits m o ticket ∧ m.todo = [] := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact ⟨fun h => by simp [Waits] at h,rfl⟩)
 
 /-! ## What a turn does to a presented tree (Plan.md §4.6 H-1, §4.7 V-5) -/
 
@@ -7261,6 +7436,228 @@ theorem startMachine_budget (ok : startMachine cfg p rc config mode = .ok (m,out
     have state := congrArg Machine.state same
     have slot := congrArg Machine.clipboard same
     exact ⟨.of_state state,slot,rfl⟩
+
+/-! ## The gesture behind a read -/
+
+/-- The read that the host reserved or has under way, with the last instant at which it authorizes. An
+ordinary or class-only machine has none. -/
+def pendingRead (m : Machine σ μ ε ρ lim) : Option (Candidate × Instant) :=
+  m.scope.bind (·.authority.pending)
+
+/-- What the host decided about reads at launch: the mode, and the callback that it registered. -/
+def readSettings (m : Machine σ μ ε ρ lim) : Option (Reads × Option (Recipient μ)) :=
+  m.scope.map fun v => (v.reads,v.authority.registration)
+
+/-- The decision of the host stands, and no read was granted. A grant may be gone. -/
+structure Narrows (m n : Machine σ μ ε ρ lim) : Prop where
+  settings : readSettings n = readSettings m
+  pending : ∀ x, pendingRead n = some x → pendingRead m = some x
+
+theorem Narrows.of_scope (same : t.scope = m.scope) : Narrows m t :=
+  ⟨by simp only [readSettings,same],fun _ h => by simpa only [pendingRead,same] using h⟩
+
+theorem Narrows.trans {u : Machine σ μ ε ρ lim} (a : Narrows m t) (b : Narrows t u) : Narrows m u :=
+  ⟨b.settings.trans a.settings,fun x h => a.pending x (b.pending x h)⟩
+
+private theorem Session.replace_narrows {bank : Clipboard.Permissions.State μ lim}
+    (keep : bank.registration = (s.bank c).registration ∧
+      ∀ x, bank.pending = some x → (s.bank c).pending = some x) :
+    Narrows s.pack (s.replaceBank c bank).pack := by
+  unfold Session.bank at keep
+  unfold Session.replaceBank
+  split
+  · exact ⟨rfl,fun _ h => h⟩
+  · rename_i id
+    rw [id] at keep
+    exact ⟨congrArg (fun r => some (s.config.reads,r)) keep.1,keep.2⟩
+
+private theorem Session.drop_narrows (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
+    Narrows s.pack (s.drop c).pack :=
+  (Session.replace_narrows ((s.bank c).refuse_pending c.serial)).trans (.of_scope rfl)
+
+/-- Giving up a transfer grants no read. -/
+theorem Session.retire_narrows (s : Session cfg σ μ ε ρ lim) (id : TransferId) :
+    Narrows s.pack (s.retire id).pack := by
+  unfold Session.retire
+  repeat' split
+  all_goals first
+    | exact ⟨rfl,fun _ h => h⟩
+    | exact s.drop_narrows _
+
+/-- Nor does the check of the command in the slot. -/
+theorem Session.prepare_narrows (s : Session cfg σ μ ε ρ lim) (now : Instant) :
+    Narrows s.pack (s.prepare now).1.pack := by
+  simp only [Session.prepare,Id.run,pure]
+  repeat' split
+  all_goals exact ⟨rfl,fun _ h => h⟩
+
+/-- Nor does the step that gives the command to the wire. -/
+theorem Session.handoff_narrows (ok : s.handoff now c attempt = (next,action)) :
+    Narrows s.pack next.pack := by
+  unfold Session.handoff at ok
+  split at ok
+  · cases ok; exact ⟨rfl,fun _ h => h⟩
+  split at ok
+  · cases ok; exact s.drop_narrows _
+  generalize result : Clipboard.Permissions.State.handoffInput .. = pair at ok
+  obtain ⟨bank,act⟩ := pair
+  have keep := Clipboard.Permissions.State.handoff_pending result
+  cases act <;> cases ok
+  all_goals first
+    | exact s.drop_narrows _
+    | exact Session.replace_narrows keep
+
+/-- Nor does the end of a transfer. -/
+theorem Session.complete_narrows (s : Session cfg σ μ ε ρ lim) (now : Instant) (id : TransferId)
+    (terminal : Terminal) : Narrows s.pack (s.complete now id terminal).1.pack := by
+  unfold Session.complete
+  split
+  · exact ⟨rfl,fun _ h => h⟩
+  split
+  · exact ⟨rfl,fun _ h => h⟩
+  rename_i c _
+  split
+  · exact ⟨rfl,fun _ h => h⟩
+  split
+  · exact s.drop_narrows _
+  rename_i w _
+  have keep := (s.bank c).refuse_pending c.serial
+  dsimp only
+  cases result : (s.bank c).complete ((s.atTime c.target.window now).live (s.machine.single w))
+    (s.machine.single w).dispatchHost.route c.serial terminal
+  rename_i bank answer
+  have same : bank = (s.bank c).refuse c.serial := (congrArg Prod.fst result).symm
+  subst same
+  unfold Session.settle
+  split <;> first
+    | exact s.drop_narrows _
+    | (rename_i eq; cases eq; exact (Session.replace_narrows keep).trans (.of_scope rfl))
+
+private theorem promote_narrows (s : Session cfg σ μ ε ρ lim) (out : Output μ ε) :
+    Narrows s.pack (promote s out).1.pack := by
+  unfold promote
+  repeat' split
+  all_goals first
+    | exact ⟨rfl,fun _ h => h⟩
+    | skip
+  rename_i c _ _ _
+  have keep := s.authority.refuse_pending c.serial
+  exact ⟨congrArg (fun r => some (s.config.reads,r)) keep.1,keep.2⟩
+
+/-- Where a read can come from. A budget keeps the grant that there was, or there was none and its
+input is the paste key of the window that the new grant names (`Asks`). The grant ends one activation
+window after the time that the host had then. -/
+theorem resumeMachine_reads (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) :
+    let n := (resumeMachine cfg p m mode).1
+    readSettings n = readSettings m ∧ ∀ c deadline, pendingRead n = some (c,deadline) →
+      pendingRead m = some (c,deadline) ∨
+      pendingRead m = none ∧ ∃ raw w reads recipient, readSettings m = some (reads,recipient) ∧
+        m.turn? = some (c.target.window,.native raw,w) ∧
+        m.state.roster.live c.target.window = true ∧
+        deadline = max w.host.clock.now w.host.route.activation.now + lim.activationWindow ∧
+        Asks reads recipient w.host.route
+          (Runtime.receiveInput p (m.single w) (.native raw)).events c := by
+  unfold resumeMachine
+  split
+  · have same := (History.resume_scope p m mode).2 (commands cfg)
+    exact ⟨(Narrows.of_scope same).settings,fun c d h => .inl ((Narrows.of_scope same).pending _ h)⟩
+  rename_i s found
+  obtain ⟨here,packed⟩ := pack_unpack found
+  have settings : readSettings m = some (s.config.reads,s.authority.registration) := by
+    rw [← packed]; rfl
+  have pending : pendingRead m = s.authority.pending := by rw [← packed]; rfl
+  dsimp only
+  -- After the input nothing grants a read.
+  suffices staged : (stageInput s p mode).1.config = s.config ∧
+      (stageInput s p mode).1.authority.registration = s.authority.registration ∧
+      ∀ c deadline, (stageInput s p mode).1.authority.pending = some (c,deadline) →
+        s.authority.pending = some (c,deadline) ∨
+        s.authority.pending = none ∧ ∃ raw w, m.turn? = some (c.target.window,.native raw,w) ∧
+          m.state.roster.live c.target.window = true ∧
+          deadline = max w.host.clock.now w.host.route.activation.now + lim.activationWindow ∧
+          Asks s.config.reads s.authority.registration w.host.route
+            (Runtime.receiveInput p (m.single w) (.native raw)).events c by
+    obtain ⟨config,callback,source⟩ := staged
+    unfold resume
+    dsimp only
+    have last := fun (x : Machine σ μ ε ρ lim) (out : Output μ ε) =>
+      promote_narrows (cfg := cfg) {(stageInput s p mode).1 with machine := x} out
+    refine ⟨(last _ _).settings.trans ?_,fun c d h => ?_⟩
+    · rw [settings,← config,← callback]; rfl
+    · rw [pending,settings]
+      rcases source c d ((last _ _).pending _ h) with old | ⟨free,raw,w,rest⟩
+      · exact .inl old
+      · exact .inr ⟨free,raw,w,_,_,rfl,rest⟩
+  unfold stageInput
+  dsimp only
+  split
+  · rename_i o raw tail todo
+    split
+    · exact ⟨rfl,rfl,fun _ _ h => .inl h⟩
+    rename_i w stored
+    split
+    · exact ⟨rfl,rfl,fun _ _ h => .inl h⟩
+    unfold route
+    dsimp only
+    cases made : (s.authority.receiveNative (s.context o
+        (({s.machine with todo := tail} : Machine σ μ ε ρ lim).single w).host.clock.now) p
+        (({s.machine with todo := tail} : Machine σ μ ε ρ lim).single w) raw).2 with
+    | none => exact ⟨rfl,rfl,fun _ _ h => .inl h⟩
+    | some x =>
+      obtain ⟨bank,c⟩ := x
+      obtain ⟨free,full,callback,target,live,asks⟩ :=
+        Clipboard.Permissions.State.receiveNative_asks made
+      refine ⟨rfl,callback,fun d deadline h => .inr ⟨free,raw,w,?_⟩⟩
+      cases Option.some.inj (full.symm.trans h)
+      have window : c.target.window = o := congrArg Target.window target
+      subst here
+      refine ⟨?_,live,rfl,asks⟩
+      rw [window]
+      simp only [Machine.turn?,todo,List.head?_cons,Option.bind_some,stored,Option.map_some]
+  · exact ⟨rfl,rfl,fun _ _ h => .inl h⟩
+
+/-- A launch grants nothing, and it fixes the decision of the host. -/
+theorem startMachine_reads (ok : startMachine cfg p rc config mode = .ok (m,out)) :
+    pendingRead m = none ∧ readSettings m = some (config.reads,config.recipient) := by
+  simp only [startMachine,start,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i first
+  repeat (split at first <;> try contradiction)
+  cases first
+  cases ok
+  exact ⟨rfl,rfl⟩
+
+/-- An authorized read is the pending one, not after its deadline. Its class is in the profile. -/
+theorem Session.Authorized.read (h : s.Authorized now c) {serial : Nat}
+    (kind : identity c = .read serial) :
+    ∃ deadline, pendingRead s.pack = some (c,deadline) ∧ now ≤ deadline ∧
+      s.machine.state.roster.live c.target.window = true ∧
+      ((∃ q, c.operation = .field q ∧ Capability.fieldPaste ∈ cfg.policy.grants) ∨
+       ∃ r, c.operation = .application r ∧ Capability.clipboardRead ∈ cfg.policy.grants) := by
+  obtain ⟨_,_,_,w,_,_,_,_,check,_,live,permits,_⟩ := h
+  simp only [Session.bank,kind] at check
+  obtain ⟨deadline,held,time⟩ := Clipboard.Permissions.State.check_pending check
+  refine ⟨deadline,held,?_,live,?_⟩
+  · refine Nat.le_trans ?_ time
+    refine Nat.le_trans ?_ (Nat.le_max_left _ _)
+    exact Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)
+  · have granted {cap : Capability} (ok : (cfg.policy.check cap).isOk = true) :
+        cap ∈ cfg.policy.grants := by
+      unfold Capability.Policy.check at ok
+      split at ok
+      · assumption
+      · contradiction
+    cases op : c.operation with
+    | write => simp [identity,op] at kind
+    | field q =>
+      rw [op] at permits
+      simp only [Context.permits,Bool.and_eq_true] at permits
+      exact .inl ⟨q,rfl,granted permits.2⟩
+    | application r =>
+      rw [op] at permits
+      simp only [Context.permits,Bool.and_eq_true] at permits
+      exact .inr ⟨r,rfl,granted permits.2⟩
 
 end Restricted.Scoped
 end LeanGtk.Windows
