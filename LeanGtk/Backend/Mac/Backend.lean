@@ -855,4 +855,160 @@ theorem start_empty (p : Program σ μ ε ρ) (cfg : Config μ lim) (geometry : 
 /-- The same transition for scripts and the native driver. -/
 def interface : Interface (State σ μ ε ρ lim) μ ε ρ := ⟨step⟩
 
+/-! ## Single-window admission history
+
+Admission can enqueue a message, stage a geometry transaction or change
+focus before the next budget. Only a delivered menu row can affect the
+activation ledger here. Ordinary input runs through the validator later.
+-/
+
+variable {s t : State σ μ ε ρ lim} {input e : HostInput μ ρ}
+
+/-- The actual first operation of step, with old refusals cleared. -/
+def admission (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
+    Result (State σ μ ε ρ lim × HostInput μ ρ) :=
+  accept (s.refusing []) input
+
+abbrev Admitted (s : State σ μ ε ρ lim) (input : HostInput μ ρ)
+    (t : State σ μ ε ρ lim) (e : HostInput μ ρ) : Prop := admission s input = .ok (t,e)
+
+theorem admission_error {err : Error} (failure : admission s input = .error err) :
+    step s input = .error err := by
+  unfold admission State.refusing at failure
+  simp only [step,failure,bind,Except.bind]
+
+/-- Callback and producer state carried through every accepted record. -/
+def State.bound (s : State σ μ ε ρ lim) (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) : Prop :=
+  s.advance = fun rt i cmds => Runtime.stepWith mode p rt i cmds
+
+def State.deferred (s : State σ μ ε ρ lim) := s.commands
+
+def State.continuation (s : State σ μ ε ρ lim) := s.next
+
+private def State.producer (s : State σ μ ε ρ lim) :=
+  (s.advance,s.commands,s.next,s.runtime.host.clock,s.runtime.host.route.stream,s.runtime.model)
+
+private theorem choose_producer {msg : μ} (h : choose s msg = .ok (t,e)) :
+    t.producer = s.producer ∧ t.runtime.host.route.activation = s.runtime.host.route.activation := by
+  simp only [choose,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first | contradiction | (cases h; exact ⟨rfl,rfl⟩)
+
+set_option maxHeartbeats 2000000 in
+private theorem accept_producer (h : accept s input = .ok (t,e)) : t.producer = s.producer := by
+  simp only [accept,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; rfl)
+    | exact (choose_producer h).1
+
+theorem Admitted.keeps (h : Admitted s input t e) :
+    (∀ p mode, s.bound p mode → t.bound p mode) ∧ t.deferred = s.deferred ∧
+    t.continuation = s.continuation ∧ t.runtime.host.clock = s.runtime.host.clock ∧
+    t.runtime.host.route.stream = s.runtime.host.route.stream ∧ t.runtime.model = s.runtime.model := by
+  have eq : t.producer = s.producer := accept_producer (s := s.refusing []) h
+  simp only [State.producer,Prod.mk.injEq] at eq
+  exact ⟨fun _ _ b => eq.1.trans b,eq.2⟩
+
+/-- An already scheduled continuation takes precedence over leftover
+decoded events. Neither permits selection of fresh bytes. -/
+theorem Admitted.resume {next : HostInput μ ρ} (h : Admitted s input t e)
+    (waiting : s.continuation = some next) :
+    input = .pump ∧ t = s.refusing [] ∧ e = next := by
+  change s.next = some next at waiting
+  simp only [Admitted,admission,State.refusing,accept,waiting,Option.isSome_some,
+    Bool.true_or,↓reduceIte,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first | contradiction | (cases h; exact ⟨rfl,by simp only [State.refusing,waiting],rfl⟩)
+
+theorem Admitted.queued {event : RawEvent} {rest : List RawEvent} (h : Admitted s input t e)
+    (idle : s.continuation = none) (left : s.left = event :: rest) :
+    input = .pump ∧ t = (s.refusing []).leave rest ∧ e = .native event := by
+  change s.next = none at idle
+  change s.pending = event :: rest at left
+  simp only [Admitted,admission,State.refusing,accept,idle,left,Option.isSome_none,List.isEmpty_cons,
+    Bool.not_false,Bool.false_or,↓reduceIte,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first | contradiction | (cases h; exact ⟨rfl,by simp only [State.refusing,State.leave,idle],rfl⟩)
+
+
+set_option maxHeartbeats 2000000 in
+private theorem accept_change (h : accept s input = .ok (t,e))
+    (changed : t.runtime.host.route.activation ≠ s.runtime.host.route.activation) :
+    ∃ b revision tag cause msg, input = .display b ∧ Service.isAction b = false ∧
+      s.services.menu.isSome = true ∧ Service.decode lim b = .ok (.menu revision tag (cause := cause)) ∧
+      s.menu.late (s.runtime.host.route.activation.tick lim s.runtime.host.clock.now)
+        revision tag cause = some (t.runtime.host.route.activation,msg) := by
+  simp only [accept,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact False.elim (changed rfl))
+    | exact False.elim (changed (choose_producer h).2)
+
+    | skip
+  rename_i b action _ _ rev tag cause read on _ ledger msg late
+  refine ⟨b,rev,tag,cause,msg,rfl,by simpa using action,?_,read,?_⟩
+  · cases m : s.services.menu <;> simp [m] at on ⊢
+  · have eq : t.runtime.host.route.activation = ledger := (choose_producer h).2
+    rw [eq]
+    exact late
+
+theorem Admitted.changed (h : Admitted s input t e)
+    (changed : t.runtime.host.route.activation ≠ s.runtime.host.route.activation) :
+    ∃ b revision tag cause msg, input = .display b ∧ Service.isAction b = false ∧
+      s.services.menu.isSome = true ∧ Service.decode lim b = .ok (.menu revision tag (cause := cause)) ∧
+      s.installed.late (s.runtime.host.route.activation.tick lim s.runtime.host.clock.now)
+        revision tag cause = some (t.runtime.host.route.activation,msg) :=
+  accept_change (s := s.refusing []) h changed
+
+theorem Admitted.display {b : ByteArray} (h : Admitted s (.display b) t e) : s.drained = true := by
+  cases finished : s.finished with
+  | true =>
+    simp only [Admitted,admission,State.refusing,accept,finished,↓reduceIte,throw,throwThe,
+      MonadExceptOf.throw] at h
+    contradiction
+  | false =>
+    cases wait : s.continuation with
+    | some next => exact nomatch (h.resume wait).1
+    | none =>
+      cases left : s.left with
+      | cons event rest => exact nomatch (h.queued wait left).1
+      | nil =>
+        change s.next = none at wait
+        change s.pending = [] at left
+        simp [State.drained,finished,wait,left]
+
+/-- The actual chosen message is enqueued with its new ledger, or a
+missing row records refusal. There is no queue-capacity assumption. -/
+theorem Admitted.menu {b : ByteArray} {revision : UInt64} {tag : UInt32}
+    {cause : Activation.Cause} (h : Admitted s (.display b) t e)
+    (action : Service.isAction b = false) (has : s.services.menu.isSome = true)
+    (read : Service.decode lim b = .ok (.menu revision tag (cause := cause))) :
+    match s.installed.late (s.runtime.host.route.activation.tick lim s.runtime.host.clock.now)
+        revision tag cause with
+    | none => t = s.refusing [.notFound "row of a menu choice"] ∧ e = .pump
+    | some (ledger,msg) =>
+      let offered := Host.enqueue {s.runtime.host with route.activation := ledger} [msg]
+      offered.retry = [] ∧ t = (s.refusing []).hosted offered.state ∧ e = .pump := by
+  have ready := h.display
+  unfold Admitted admission at h
+  cases late : s.installed.late (s.runtime.host.route.activation.tick lim s.runtime.host.clock.now)
+      revision tag cause with
+  | none =>
+    rw [accept_menu (s.refusing []) b revision tag cause ready has read action late] at h
+    cases h
+    exact ⟨rfl,rfl⟩
+  | some result =>
+    obtain ⟨ledger,msg⟩ := result
+    rw [accept_menu (s.refusing []) b revision tag cause ready has read action late] at h
+    simp only [choose,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
+    split at h
+    · contradiction
+    rename_i yes
+    cases h
+    exact ⟨by simpa [State.refusing] using yes,rfl,rfl⟩
+
 end LeanGtk.Mac.Backend
