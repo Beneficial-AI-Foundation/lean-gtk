@@ -569,6 +569,9 @@ def suite : Suite where
   run := do
     return (← control) + (← loops) + (← rounds) + (← valueLoops) + (← libraryUse) +
       (← compare "core" (deepCalls% [LeanGtk.Core]).2 core) +
+      -- Nothing outside of the fonts uses stack for a unit of the text. The count shows that something was read.
+      (← expect "text" (((deepCalls% [LeanGtk.Text]).2.filter fun f => !f.startsWith "Sfnt.").isEmpty &&
+        (deepCalls% [LeanGtk.Text]).1 > 5000)) +
       (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Walk]).2 view) +
       (← compare "frame" (deepCalls% [LeanGtk.Tree,LeanGtk.App.Runtime,LeanGtk.App.ScrollMotion,
         LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame) +

@@ -6,6 +6,9 @@ import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.Core.Fold
 import LeanGtk.Graphics.Fuel
+import LeanGtk.Text.Fast.Rope
+import LeanGtk.Text.Markdown
+import LeanGtk.Text.Search
 import LeanGtk.View.Environment
 import LeanGtk.Widgets.Disclosure
 
@@ -160,5 +163,31 @@ def raster_rounds_suffice : Prop :=
     1 ≤ n ∧ n ≤ cap ∧ (3 * m ≤ 4 * tol * (n * n) ∨ n = cap)) ∧
   ∀ (cap : Nat) (r2 : Rat) (tol : Nat), 1 ≤ cap → let n := Raster.Stroke.arcCount cap r2 tol
     1 ≤ n ∧ n ≤ cap ∧ (r2 ≤ 4 * (tol : Rat) * tol * ((n : Rat) * n * n * n) ∨ n = cap)
+
+/-! ## Units of a text (7c.rec.text) -/
+
+/-- PRIMARY SPEC
+S-4. A text has at most as many clusters as bytes, and its bytes are within the limit. This is the number of
+rounds of each loop over the units of a text. The piece table of the fast editor has at most one piece for each
+character, whatever edits made it. -/
+def text_units_bounded : Prop :=
+  (∀ {lim : Limits} (b : TextBuffer lim),
+    b.length ≤ b.text.utf8ByteSize ∧ b.text.utf8ByteSize ≤ lim.paragraphBytes) ∧
+  ∀ {lim : Limits} (t : Rope.Table lim), t.pieces.length ≤ t.size ∧ t.size ≤ lim.paragraphBytes
+
+/-- PRIMARY SPEC
+S-4. Markup and searches do not expand beyond the limits. Markup that is accepted was itself within the limit for
+bytes, and so are the text and the number of spans that it gives. Longer markup is refused with the typed error
+before it is read. A search finds at most as many places as the limit for children, and it makes at most two
+comparisons for each cluster of the text and of the query. -/
+def text_results_bounded : Prop :=
+  (∀ (lim : Limits) (source : String) (opt : Markdown.Options) (r : Attributed lim),
+    Markdown.parse lim source opt = .ok r → source.utf8ByteSize ≤ lim.paragraphBytes ∧
+      r.text.utf8ByteSize ≤ lim.paragraphBytes ∧ r.spans.size ≤ lim.children) ∧
+  (∀ (lim : Limits) (source : String) (opt : Markdown.Options), lim.paragraphBytes < source.utf8ByteSize →
+    Markdown.parse lim source opt =
+      .error (.limitExceeded .paragraphBytes source.utf8ByteSize lim.paragraphBytes)) ∧
+  ∀ {lim : Limits} (r : TextSearch.Results lim), r.hits.size ≤ lim.children ∧
+    r.comparisons ≤ 2 * ((Grapheme.clusters r.query).size + r.source.length)
 
 end LeanGtk.Spec

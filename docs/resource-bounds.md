@@ -126,7 +126,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.rec.raster, `Graphics/{Fill,Flatten,Stroke,Checksum}`, `Graphics/Fast/{DenseRow,Image,Parallel,PixelFormat,SmallSort,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Pixels, scan rows, edges, active spans, path commands, samples, dash steps and segments per curve. Input path length separate from per-curve caps | `fill_work_bound`, `stroke_work_bound`, `dash_rounds_suffice`, `raster_rounds_suffice`, `parallel_bands_bounded`. The answer for each site is in [Loops of the rasterizer](#loops-of-the-rasterizer-7crecraster) |
 | 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
 | 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
-| 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Remaining units, piece count, cluster spans, delimiter nesting and binary search interval. No P premise on arbitrary strings | Open non-tail payload paths and fuel adequacy. Bound output expansion and failure after longest prefix |
+| 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Clusters, pieces, spans and matches are bounded by bytes and `Limits`. Markdown does not nest spans | `text_units_bounded`, `text_results_bounded`. The answer for each site is in [Units of a text](#units-of-a-text-7crectext) |
 | 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit` and table bounds are local. Audit recursion on malformed references and repeated components |
 | 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`. Open chunk accumulation, encoder recursion and peak temporaries |
 | 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`. Open counted costs for reply parsing and repeated partial input |
@@ -458,6 +458,31 @@ is dropped and the window keeps its last drawing until the next frame, and a ful
 The suite `tree.depth` tests both at one level less than the limit, at the limit and at one more.
 
 **Not covered:** the tracks of `animation.scroll`. No statement bounds how many of them a window keeps.
+
+### Units of a text (7c.rec.text)
+
+`deepCalls%` lists no function under `Text/` that uses stack for each round, except in the fonts. The number of
+rounds is the number of units, and a text has at most as many clusters as bytes (`text_units_bounded`). The
+default limit for a paragraph is 16 MiB. No function outside the fonts has fuel, so there is nothing to show
+enough of. Each loop ends by a measure that Lean checked.
+
+| Site | Rounds | Statement |
+|---|---|---|
+| `Text/Edit`: `leftWhile`, `rightWhile` | At most the clusters between the caret and the end of the word or line | `text_units_bounded` |
+| `Text/Navigate`: `firstOf`, `after`, `cell`, `vertical` | At most the clusters of the text, or the rows | `text_units_bounded` |
+| `Text/Markdown.scan` | One for each character. Spans do not nest, so the state is one open mark and its text, not a stack | `text_results_bounded` |
+| `Text/Search`: `compile`, `scan`, `advance` | At most two comparisons for each cluster of text and query. More matches than the limit give an error, not a shorter list | `text_results_bounded` |
+| `Text/Unicode/Tables/Lookup.upperBound` | The interval halves, so at most 14 for a table of 10 000 ranges | |
+| `Text/Fast/Rope`: `cut`, `splice`, `contents` | One for each piece. A piece is not empty, so there are at most as many as characters | `text_units_bounded` |
+| `Unicode/Grapheme`, `LineBreak`, `Utf8` | One for each character or byte | `text_units_bounded` |
+| `Unicode/Bidi*`: isolates, embeddings, brackets | Loops with explicit stacks on the heap: open isolates up to the length of the text, levels up to 125, brackets up to 63 | `explicit_bound` |
+| `Text/{Shape,Paragraph,Break,Truncate,EditorLayout,BidiLayout}` | One for each cluster, glyph or row | `shape_count` |
+
+The cases "characters" and "glyphs" of `core.stress` run these with texts that make one unit, one nesting or one
+table as large as the text: one cluster of 1 000 000 marks, 1 000 000 open isolates or brackets, 1 000 000 pieces.
+
+A piece keeps its whole source array alive. After many deletions a table can hold more memory than its text, until
+`Buffer.compact`. The drivers do not use this table.
 
 ### Loops of the rasterizer (7c.rec.raster)
 

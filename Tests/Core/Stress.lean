@@ -12,6 +12,11 @@ import LeanGtk.Graphics.Fast.Stroke
 import LeanGtk.Graphics.Png.Decode
 import LeanGtk.Graphics.Png.Encode
 import LeanGtk.Text.Buffer
+import LeanGtk.Text.Edit
+import LeanGtk.Text.EditorLayout
+import LeanGtk.Text.Fast.Rope
+import LeanGtk.Text.Markdown
+import LeanGtk.Text.Navigate
 import LeanGtk.Text.Search
 import LeanGtk.Text.Unicode.Utf8
 import LeanGtk.View.Builder
@@ -207,6 +212,58 @@ private def glyphs : List Case := [
   ⟨"glyphs, one long line",40000,200000,fun n =>
     return (← paragraph (String.ofList (List.replicate n 'a')) {lineHeight := 16}) == some (1,n)⟩]
 
+private def cyc (s : String) (n : Nat) : String := String.join (List.replicate (n / s.length) s)
+
+private def order (s : String) : Nat :=
+  match Bidi.resolveString .default s with
+  | .ok ps => ps.foldl (fun k p => k + p.line.order.length) 0
+  | .error _ => 0
+
+private def buffer (s : String) (e : Edit) : Option (TextBuffer .default) :=
+  (TextBuffer.ofString .default s >>= (·.apply e)).toOption
+
+/-- Texts that make one unit, one nesting or one table as large as the text itself. -/
+private def units : List Case := [
+  ⟨"characters, one cluster",100000,1000000,fun n =>
+    return (Grapheme.clusters ("a" ++ cyc "\u0301" n)).size == 1⟩,
+  ⟨"characters, nested isolates",100000,1000000,fun n => return order (cyc "\u2066" n) == n⟩,
+  ⟨"characters, open brackets",100000,1000000,fun n => return order ("א" ++ cyc "(" n) == n + 1⟩,
+  ⟨"characters, closed isolates",99999,999999,fun n => return order (cyc "\u2067a\u2069" n) == n⟩,
+  ⟨"characters, paragraphs",100000,1000000,fun n => return order (cyc "a\u2029" n) == n⟩,
+  ⟨"characters, open marks of Markdown",100000,1000000,fun n => do
+    let .ok a := Markdown.parse .default (cyc "[a" n) | return false
+    return a.spans.size == 1 && a.text.length == n⟩,
+  ⟨"characters, spans of Markdown",100000,1000000,fun n => do
+    let .ok a := Markdown.parse .default (cyc "*a*b" n) | return false
+    return a.spans.size == n / 2 && a.text.length == n / 2⟩,
+  ⟨"characters, one word",100000,1000000,fun n => do
+    let some b := buffer (cyc "a" n) (.select n n) | return false
+    let .ok c := b.apply (.move .word .backward) | return false
+    return c.caret == 0 && Navigate.wordRangeAt b (n / 2) == (0,n)⟩,
+  ⟨"characters, one line",100000,1000000,fun n => do
+    let some b := buffer ("\n" ++ cyc "a" n) (.select n n) | return false
+    let .ok c := b.apply (.move .line .backward) | return false
+    return c.caret == 0⟩,
+  -- Each comparison that fails near the end falls back through the whole table.
+  ⟨"characters, search with a long prefix",100000,1000000,fun n => do
+    let .ok r := TextSearch.inString .default (cyc "a" n) (cyc "a" (n / 2) ++ "b") | return false
+    return r.hits.isEmpty && r.comparisons > 2 * n⟩,
+  ⟨"characters, pieces of a table",100000,1000000,fun n => do
+    let mut b : Rope.Buffer .default := .contextual (.empty _)
+    for _ in [0:n] do
+      let .ok c := b.apply (.insert "x") | return false
+      b := c
+    -- The middle edit walks half of the pieces, and all of them are joined again.
+    let .ok c := b.apply (.select (n / 2) (n / 2)) | return false
+    let .ok d := c.apply (.insert "yz") | return false
+    let .table t := d | return false
+    return t.pieces.length == n + 1 && d.compact.abs.length == n + 2⟩,
+  -- The window is as high as the text, because only visible rows are marked.
+  ⟨"characters, marked rows of an editor",20000,100000,fun n => do
+    let some b := buffer (cyc "ab cd " n) .selectAll | return false
+    let .ok e := EditorLayout.make ((← fonts).face .body) b ⟨.ofPx 300,.ofPx n⟩ 12 16 | return false
+    return e.selection.length > n / 100⟩]
+
 private def children : List Case := [
   -- With the container this is `Limits.nodes`, 2²⁰.
   ⟨"children, layout, accessibility, hit test and focus",60000,1048575,fun n => do
@@ -348,7 +405,7 @@ private def unchecked : List Case := [
     let rows := OutlineGroup.rows (μ := Nat) #[nestedOutline n] id toString (fun _ => ⟨true,fun _ => 0⟩) id
     return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
 
-private def cases : List Case := pixels ++ edges ++ keys ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
+private def cases : List Case := pixels ++ edges ++ keys ++ units ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do

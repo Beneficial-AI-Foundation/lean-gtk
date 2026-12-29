@@ -93,4 +93,41 @@ theorem raster_rounds_suffice : Spec.raster_rounds_suffice :=
     fun es extra a b c d => Raster.edgeBBox_fuel es extra es.size 0 a b c d (Nat.le_add_left ..),
     Raster.Stroke.cubicPts_end,Raster.segCount_spec,Raster.Stroke.arcCount_spec⟩
 
+/-! ## Units of a text -/
+
+private theorem join_size (gs : List String) (h : ∀ g ∈ gs, g ≠ "") :
+    gs.length ≤ (String.join gs).utf8ByteSize := by
+  induction gs with
+  | nil => exact Nat.zero_le _
+  | cons g gs ih =>
+    have pos : g.utf8ByteSize ≠ 0 := fun e => h g List.mem_cons_self (String.utf8ByteSize_eq_zero_iff.mp e)
+    have := ih fun x hx => h x (List.mem_cons_of_mem g hx)
+    rw [String.join_cons,String.utf8ByteSize_append,List.length_cons]
+    omega
+
+/-- Clusters are not empty and make up the text. Pieces are not empty either. -/
+theorem text_units_bounded : Spec.text_units_bounded := by
+  refine ⟨fun b => ⟨?_,b.bytes_le⟩,fun t => ⟨?_,t.fits⟩⟩
+  · have p := Grapheme.partition b.text
+    have := join_size _ fun g hg => p.2 g (Array.mem_toList_iff.mp hg)
+    rw [p.1] at this
+    rw [TextBuffer.length,b.segmented]
+    simpa using this
+  · rw [← t.count]
+    exact Rope.pieces_length _
+
+/-- The bounds are fields of the results. -/
+theorem text_results_bounded : Spec.text_results_bounded := by
+  refine ⟨fun lim source opt r h => ⟨?_,r.bytes,r.count⟩,fun lim source opt h => ?_,fun r => ⟨r.hitBound,r.work⟩⟩
+  · unfold Markdown.parse at h
+    cases c : lim.check .paragraphBytes source.utf8ByteSize with
+    | ok u => cases u; exact (lim.check_eq_ok_iff _ _).mp c
+    | error e => rw [c] at h; cases h
+  · have c : lim.check .paragraphBytes source.utf8ByteSize =
+        .error (.limitExceeded .paragraphBytes source.utf8ByteSize lim.paragraphBytes) := by
+      simp [Limits.check,Limits.get,Nat.not_le.mpr h]
+    unfold Markdown.parse
+    rw [c]
+    rfl
+
 end LeanGtk.Proofs
