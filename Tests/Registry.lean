@@ -183,6 +183,7 @@ import Tests.App.LateEffects
 import Tests.Driver.Late
 import Tests.X11.LateLoop
 import Tests.X11.ClaimLoop
+import Tests.X11.PortalLoop
 import Tests.X11.WmState
 import Tests.Anim.Demos
 import Tests.Widgets.WindowChrome
@@ -609,7 +610,8 @@ def registry : List Suite := [
   App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.ScaleResize.suite,
   App.PointerShape.suite,
   App.MenuActivationKeys.suite,
-  App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite, X11.ClaimLoop.suite,
+  App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite, X11.ClaimLoop.suite, X11.PortalLoop.suite,
+ 
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,

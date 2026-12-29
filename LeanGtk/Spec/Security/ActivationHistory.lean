@@ -1652,4 +1652,159 @@ def scoped_claim_write_history : Prop :=
 
 end ScopedHistory
 
+section PortalWriteHistory
+
+open DBus Driver Driver.XHost Driver.XHost.Source Driver.Posix Portal.Dispatch
+
+/-- PRIMARY SPEC
+C-0, C-1. Links, notifications and file dialogs go to the desktop service as D-Bus messages. Take
+any run of the loop of `runWithPortals` from its real start, and any such message in its buffer.
+The message is the call for one command of the application, with the window, the receipt and the
+token of that command.
+
+* If the cursor is past the first byte, an earlier turn on the same connection wrote the first
+  bytes of this same message, more than zero, with its own permitted sample of the clock.
+* Every count for the message comes from the guarded writer. At the first byte each report, also
+  one of zero bytes, has a sample of its own that is permitted now. A report that brings the
+  cursor past the first byte, in particular one that completes the message, has such a start, now
+  or earlier.
+* If a turn leaves the connection open and the buffer is no longer at the first byte of the
+  message, because the cursor moved or the message is complete, then there was such a start.
+* When the program ends, the loop sends last words without a check. If the message is not begun,
+  they have nothing of it, only control calls such as the one that closes a dialog. Otherwise they
+  can first finish the message, which then has its start as above.
+
+`ApprovedStart` says what a start is: the same bytes, serial, window, receipt and token, a
+validated gesture of that window, and a sample no later than the deadline of its token. It does not
+say that the native call sent the bytes that it counted, how long it took after the sample, or what
+the service does with the message. -/
+def portal_write_history : Prop :=
+  ∀ {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (config : X11.Backend.Config μ .default) (name data : ByteArray) (now : Instant)
+      (address : Address) (complete : Completion → Option μ) (uid : UInt32)
+      (stop : Option Duration) (first bus : Loop.Service (Model μ ε) σ μ ε)
+      (initial current : Batch (Model μ ε) σ μ ε ρ),
+    DesktopRun p mode config name data now address complete uid stop first initial current bus →
+    ∀ bytes offset msg, bus.pump.write? = some (bytes,offset) → PendingCall bus bytes msg →
+    ∃ cfg entries past earlier suffix prior u o d job req w,
+      Evidence address complete uid first bus none p mode initial current cfg entries past ∧
+      Emission address complete uid first bus none p mode cfg entries past bytes offset
+        earlier suffix prior u o d job req w ∧
+      bus.pump.model.job = some job ∧ job.receipt.command = Cmd.guarded req.token req.operation ∧
+      job.receipt.request = .privileged req.token req.operation ∧
+      Pump.CallHeaders msg (method req.payload) ∧ msg.body = (method req.payload).body ∧
+      bus.pump.model.Tracks msg.serial ∧
+      let Started := fun count => ∃ batch old sample n, n ≤ count ∧
+        ApprovedStart address complete uid first bus p mode stop initial bytes msg.serial job req
+          batch old sample n
+      (0 < offset → Started offset) ∧
+      (∀ (host : Loop.State (Model μ ε) σ μ ε ρ) ready time, host.service = some bus →
+        host.work current.display current.out ready time = .ok (.write bytes offset) →
+        let permit := host.permit current.display current.out
+        (∀ {m : Type → Type} [Monad m] {φ τ : Type} (ops : Ops m φ μ ε ρ τ) (socket : φ),
+          serviceCall ops socket host current.display current.out (.ok (.write bytes offset)) =
+            ops.checkedReport socket bytes offset permit) ∧
+        (∀ n, Witnessed host current.display current.out ready time (.written n) →
+          ∃ report : WriteReport bytes offset permit, report.count = n) ∧
+        ∀ report : WriteReport bytes offset permit, offset + report.count ≤ bytes.size ∧
+          (offset = 0 → ∃ sample, report.sample = some sample ∧ permit sample = true ∧
+            PermitAt none p mode cfg entries current bus job req sample) ∧
+          (0 < offset + report.count → Started (offset + report.count))) ∧
+      (∀ before after next, before.service = some bus →
+        Exchanged before current.display current.out after → after.service = some next →
+        next.pump.write? ≠ some (bytes,0) → Started bytes.size) ∧
+      Controls bus.pump.model.farewell ∧
+      (bus.pump.parting = .empty ∨ ∃ (wire : Session.State Limits.default)
+          (frames : List (Pump.Frame Limits.default)) (final : Session.State Limits.default),
+        Pump.Serialized wire .empty bus.pump.model.farewell.toList frames final ∧
+        bus.pump.parting = (if offset = 0 then .empty else bytes.extract offset bytes.size) ++
+          Pump.frameBytes .empty frames)
+
+/-- PRIMARY SPEC
+C-0, C-1. A message to the desktop service that is denied at its first byte is never started.
+Without a permitted sample the loop can take no count for it, not even zero. The refusal of the
+writer ends the connection, also if closing it fails, and no later turn of the run has a
+connection again. If there is room for its messages, the program is told how the command ended.
+
+A new connection starts with nothing of an old one: its queue is empty, it has no job and no
+message of a command, and its cursor is at the first byte of its own handshake. -/
+def portal_write_refused : Prop :=
+  (∀ {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (config : X11.Backend.Config μ .default) (name data : ByteArray) (now : Instant)
+      (address : Address) (complete : Completion → Option μ) (uid : UInt32)
+      (stop : Option Duration) (first bus : Loop.Service (Model μ ε) σ μ ε)
+      (initial current : Batch (Model μ ε) σ μ ε ρ),
+    DesktopRun p mode config name data now address complete uid stop first initial current bus →
+    ∀ bytes msg (host : Loop.State (Model μ ε) σ μ ε ρ) ready time, PendingCall bus bytes msg →
+      host.service = some bus →
+      host.work current.display current.out ready time = .ok (.write bytes 0) →
+      ((∀ sample, host.permit current.display current.out sample = false) →
+        ∀ n, ¬ Witnessed host current.display current.out ready time (.written n)) ∧
+      ∀ err closed,
+        let failed := serviceResult host time (.ok (.write bytes 0)) (.error err)
+        (peerClosed failed closed).service = none ∧
+        (peerClosed failed closed).notices = failed.notices ∧
+        ∃ job, bus.pump.model.job = some job ∧
+          (host.notices.length + (bus.disconnect bus.pump.model).size + bus.queue.size ≤
+              Limits.default.eventQueue →
+            ∀ told, complete (ended job.owner job.receipt
+                (some (.protocol "D-Bus" "the connection to the portal was lost"))) = some told →
+              .message job.owner told ∈ failed.notices)) ∧
+  (∀ {β σ μ ε ρ : Type} (stop : Option Duration) (lost later : Batch β σ μ ε ρ),
+    lost.loop.service = none → Batch.Reached stop lost later →
+      later.loop.service = none ∧ ∀ bus, ¬ Boundary stop later bus) ∧
+  ∀ {σ μ ε : Type} (address : Address) (complete : Completion → Option μ) (uid : UInt32)
+      (now : Instant) (fresh : Loop.Service (Model μ ε) σ μ ε),
+    Loop.start (Loop.portals σ μ ε address complete).config uid now
+      (Loop.portals σ μ ε address complete).hooks = .ok fresh →
+    fresh.queue = #[] ∧ fresh.pump.model.job = none ∧ (∀ bytes msg, ¬ PendingCall fresh bytes msg) ∧
+    ∃ wire auth, Session.start .default address uid = .ok (wire,auth) ∧
+      ∀ bytes offset, fresh.pump.write? = some (bytes,offset) → bytes = auth ∧ offset = 0
+
+/-- PRIMARY SPEC
+C-1. A message to the desktop service that starts in time is permitted, and it completes. Once the
+message is in the buffer, nothing but its window, its token and the deadline decides about the
+first byte: a sample is permitted exactly if the application has settled, the window is live and
+the token is accepted at that time.
+
+A peer that can take bytes makes the loop select the write, unless a read has its turn. Every count
+that fits is then an acceptable answer of the writer: at the first byte after a permitted sample,
+and past it without another check, so a started message is finished also after the deadline. The
+count moves the cursor by exactly that much and keeps the connection and the job. The last count
+empties the buffer, and the job waits for its reply. The room that is asked for is that the loop
+does not already hold more messages for the program than its own limit allows. -/
+def portal_write_permitted : Prop :=
+  ∀ {σ μ ε ρ : Type} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (config : X11.Backend.Config μ .default) (name data : ByteArray) (now : Instant)
+      (address : Address) (complete : Completion → Option μ) (uid : UInt32)
+      (stop : Option Duration) (first bus : Loop.Service (Model μ ε) σ μ ε)
+      (initial current : Batch (Model μ ε) σ μ ε ρ),
+    DesktopRun p mode config name data now address complete uid stop first initial current bus →
+    ∀ bytes offset msg, bus.pump.write? = some (bytes,offset) → PendingCall bus bytes msg →
+    ∃ job, ∃ req : Portal.Commands.Prepared, bus.pump.model.job = some job ∧
+      job.receipt.request = .privileged req.token req.operation ∧
+      ∀ host : Loop.State (Model μ ε) σ μ ε ρ, host.service = some bus →
+        let permit := host.permit current.display current.out
+        (∀ sample, permit sample = true ↔
+          ∃ m window, Loop.Settled current.display current.out m ∧
+            live m.state job.owner = some window ∧
+            (ledger m.state (sample - current.display.epoch) window).accepts .default req.token = true) ∧
+        (∀ (ready : Ready) time, bus.Available time → ready.writable = true → ready.hangup = false →
+          ready.error = false → (bus.preferWrite || !bus.readNow ready) = true →
+          (offset = 0 → ∃ m, Loop.Settled current.display current.out m) →
+          host.work current.display current.out ready time = .ok (.write bytes offset)) ∧
+        (∀ n, offset + n ≤ bytes.size →
+          (offset = 0 → ∀ sample, permit sample = true →
+            ∃ report : WriteReport bytes offset permit, report.count = n ∧ report.sample = some sample) ∧
+          (0 < offset → ∃ report : WriteReport bytes offset permit, report.count = n)) ∧
+        ∀ ready time, host.work current.display current.out ready time = .ok (.write bytes offset) →
+          host.notices.length ≤ Limits.default.eventQueue →
+          ∀ report : WriteReport bytes offset permit, ∃ next,
+            (serviceResult host time (.ok (.write bytes offset)) (.ok report.count)).service = some next ∧
+            next.pump.model = bus.pump.model ∧
+            next.pump.write? = if offset + report.count < bytes.size
+              then some (bytes,offset + report.count) else none
+
+end PortalWriteHistory
+
 end LeanGtk.Spec

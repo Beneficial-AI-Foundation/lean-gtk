@@ -144,6 +144,17 @@ private def continuation (send : Writer) : IO Unit := withPair fun tx rx => do
     body := body ++ body
   throw (.userError "no partial checked send within the display limit")
 
+-- A peer that is gone is an error of the writer, at a continuation and at a permitted first byte.
+-- It never becomes a count. The control is the same write before the peer goes.
+private def peerLost (send : Writer) : IO Unit := withPair fun tx rx => do
+  let frame : ByteArray := ⟨#[0x31,0x32,0x33]⟩
+  let start ← now
+  check ((← send tx (frame.extract 0 1) 0 (start ≤ ·)) == 1) "no write before the peer went"
+  check ((← receive rx 1) == frame.extract 0 1) "wrong byte before the peer went"
+  rx.close
+  check (← fails (send tx frame 1 (fun _ => false))) "a continuation without a peer was counted"
+  check (← fails (send tx frame 0 (start ≤ ·))) "a start without a peer was counted"
+
 private def checkedWrites : IO Unit := do
   if System.Platform.isWindows then
     -- This target has no POSIX pair. Check the platform refusal itself.
@@ -162,6 +173,7 @@ private def checkedWrites : IO Unit := do
       check (← rx.read 1).isNone "extra permitted bytes"
     zeroRetry send
     continuation send
+    peerLost send
 
 private def handshake (s : Socket) (request : ByteArray) : IO ByteArray := do
   check (← s.read 1).isNone "read should initially block"
