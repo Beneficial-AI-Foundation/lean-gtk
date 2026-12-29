@@ -348,4 +348,30 @@ theorem input_mint (lim : Limits) (s : State) (pre : List Event) (e : Event) (po
       List.mem_filter.mpr ⟨saved,decide_eq_true live⟩,
       Nat.le_trans (Nat.le_of_eq clock.symm) (Nat.le_max_left _ _),live⟩
 
+/-- Recover the exact entry and its local offset for an occurrence in the
+flat list. Equal event values at different positions need not be unique. -/
+theorem split_occurrence {α β : Type} (f : α → List β)
+    (xs : List α) (left right : List β) (event : β)
+    (eq : xs.flatMap f = left ++ event :: right) :
+    ∃ pre x post front back, xs = pre ++ x :: post ∧ f x = front ++ event :: back ∧
+      left = pre.flatMap f ++ front ∧ right = back ++ post.flatMap f := by
+  induction xs generalizing left with
+  | nil => simp at eq
+  | cons x xs ih =>
+    have tail (rest : List β) (l : left = f x ++ rest)
+        (r : xs.flatMap f = rest ++ event :: right) :
+        ∃ pre y post front back, x :: xs = pre ++ y :: post ∧ f y = front ++ event :: back ∧
+          left = pre.flatMap f ++ front ∧ right = back ++ post.flatMap f := by
+      obtain ⟨pre,y,post,front,back,all,loc,before,after⟩ := ih rest r
+      exact ⟨x :: pre,y,post,front,back,by rw [all]; rfl,loc,
+        by rw [l,before,List.flatMap_cons,List.append_assoc],after⟩
+    rw [List.flatMap_cons] at eq
+    rcases List.append_eq_append_iff.mp eq with ⟨rest,l,r⟩ | ⟨more,l,r⟩
+    · exact tail rest l r
+    cases more with
+    | nil => exact tail [] (by simp [l]) r.symm
+    | cons b bs =>
+      obtain ⟨rfl,after⟩ := List.cons.inj r
+      exact ⟨[],x,xs,left,bs,rfl,l,rfl,after⟩
+
 end LeanGtk.Activation.Trace
