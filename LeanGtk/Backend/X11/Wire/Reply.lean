@@ -546,5 +546,30 @@ theorem read_keySymbols {lim : Limits} {first last : UInt8} {r s : Reader} {p : 
 def decode (lim : Limits) (kind : ReplyKind) (input : ByteArray) : Result Reply :=
   Packet.exactBuffer (read lim kind) input
 
+/-- Inversion at the actual dispatch table. No core reply, including the
+settings property decoder, can be mistaken for an extension payload. -/
+theorem randr_source {lim : Limits} {r next : Reader} {kind seq data}
+    (ok : read lim kind r = .ok (⟨seq,.randr data⟩,next)) :
+    ∃ k, kind = .randr k := by
+  unfold read at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i parsed
+  dsimp only at ok
+  split at ok <;> try contradiction
+  cases ok
+  cases kind
+  case randr => exact ⟨_,rfl⟩
+  all_goals
+    simp only [body,property,bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure] at parsed
+    repeat' split at parsed <;> try contradiction
+    all_goals first
+      | cases parsed
+      | (simp only [bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure] at parsed
+         split at parsed <;> try contradiction
+         repeat' split at parsed <;> try contradiction
+         all_goals cases parsed)
+
 end Reply
 end LeanGtk.X11.Wire
