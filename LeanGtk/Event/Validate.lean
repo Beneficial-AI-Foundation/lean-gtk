@@ -418,4 +418,92 @@ theorem Valid.before {lim : Limits} {s t : State} (pre : List Event) (e : Event)
       obtain ⟨u,prev,ok⟩ := ih tail
       exact ⟨u,.cons hr ha prev,ok⟩
 
+/-! ## Work (Plan.md §4.10 B-1) -/
+
+/-- The charge of a step: the list of held buttons is searched, copied into repairs and shortened, each a
+fixed number of times, and the events are put before the earlier ones. -/
+def stepCost (lim : Limits) (s : State) (raw : RawEvent) : Nat :=
+  8 * s.held.length + 32 + (step lim s raw).events.length
+
+private def loopW (lim : Limits) (s : State) (rev : List Event) : List RawEvent → Batch × Nat
+  | [] => (⟨s,rev.reverse⟩,rev.length + 1)
+  | e :: es =>
+    let b := step lim s e
+    let x := loopW lim b.state (b.events.reverseAux rev) es
+    (x.1,stepCost lim s e + x.2)
+
+/-- `run` with a count, input by input. -/
+def runW (lim : Limits) (s : State) (raw : List RawEvent) : Batch × Nat := loopW lim s [] raw
+
+/-- The counted text gives what `run` gives. -/
+theorem runW_result (lim : Limits) (s : State) (raw : List RawEvent) : (runW lim s raw).1 = run lim s raw := by
+  have go (raw : List RawEvent) : ∀ (s : State) (rev : List Event),
+      (loopW lim s rev raw).1 = loop lim s rev raw := by
+    induction raw with
+    | nil => exact fun _ _ => rfl
+    | cons e es ih => exact fun _ _ => ih _ _
+  exact go raw s []
+
+/-- One input delivers at most the repairs and itself, and holds at most one button more. -/
+theorem step_size (lim : Limits) (s : State) (raw : RawEvent) :
+    (step lim s raw).events.length ≤ s.held.length + 3 ∧
+    (step lim s raw).state.held.length ≤ s.held.length + 1 := by
+  have pinch : (cancelPinch lim s).length ≤ 1 := by
+    unfold cancelPinch; cases s.pinch <;> simp
+  unfold step
+  dsimp only
+  split
+  · simp only [repairs,List.length_append,List.length_map,List.length_cons,List.length_nil]
+    split <;> simp only [List.length_cons,List.length_nil] <;> omega
+  · split
+    · refine ⟨by simp,?_⟩
+      unfold State.advance
+      have := List.length_erase_le (a := (0 : UInt8)) (l := s.held)
+      repeat' split
+      all_goals first
+        | (simp only [List.length_cons]; omega)
+        | exact Nat.le_trans (List.length_erase_le ..) (Nat.le_succ _)
+    · rw [(State.refuse_kept ..).2]
+      unfold State.refuse
+      repeat' split
+      all_goals simp only [List.length_append,List.length_cons,List.length_nil]; omega
+
+/-- The events of a stream, and the buttons held after it. -/
+theorem run_size (lim : Limits) (raw : List RawEvent) : ∀ s : State,
+    (run lim s raw).events.length ≤ raw.length * (s.held.length + raw.length + 3) ∧
+    (run lim s raw).state.held.length ≤ s.held.length + raw.length := by
+  induction raw with
+  | nil => intro s; simp [run_nil]
+  | cons e es ih =>
+    intro s
+    obtain ⟨a,b⟩ := step_size lim s e
+    obtain ⟨c,d⟩ := ih (step lim s e).state
+    rw [run_cons]
+    simp only [List.length_append,List.length_cons]
+    refine ⟨?_,by omega⟩
+    have more := Nat.mul_le_mul_left es.length
+      (show (step lim s e).state.held.length + es.length + 3 ≤ s.held.length + (es.length + 1) + 3 by omega)
+    rw [Nat.succ_mul]
+    omega
+
+/-- The count is explicit in the inputs and the held buttons. -/
+theorem runW_cost (lim : Limits) (s : State) (raw : List RawEvent) :
+    (runW lim s raw).2 ≤ raw.length * (10 * (s.held.length + raw.length) + 40) + 1 := by
+  have go (raw : List RawEvent) : ∀ (s : State) (rev : List Event), (loopW lim s rev raw).2 ≤
+      rev.length + raw.length * (10 * (s.held.length + raw.length) + 40) + 1 := by
+    induction raw with
+    | nil => intro s rev; simp [loopW]
+    | cons e es ih =>
+      intro s rev
+      obtain ⟨a,b⟩ := step_size lim s e
+      have k := ih (step lim s e).state ((step lim s e).events.reverseAux rev)
+      have more := Nat.mul_le_mul_left es.length (show 10 * ((step lim s e).state.held.length + es.length) + 40 ≤
+        10 * (s.held.length + (es.length + 1)) + 40 by omega)
+      simp only [List.reverseAux_eq,List.length_append,List.length_reverse] at k
+      have split : (es.length + 1) * (10 * (s.held.length + (es.length + 1)) + 40) = _ := Nat.succ_mul ..
+      simp only [loopW,stepCost,List.length_cons,List.reverseAux_eq]
+      omega
+  have := go raw s []
+  simpa [runW] using this
+
 end LeanGtk.Validator

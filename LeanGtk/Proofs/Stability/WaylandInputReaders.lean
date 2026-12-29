@@ -147,4 +147,11 @@ theorem seat_stream_accepted : Spec.seat_stream_accepted := by
 theorem wayland_keymap_work : Spec.wayland_keymap_work := fun lim b =>
   ⟨XkbKeymap.Work.decodeW_result lim b,XkbKeymap.Work.decodeW_bound lim b,XkbKeymap.Work.decodeW_large⟩
 
+/-- B-1, S-6. The count of the seat agrees with it and is bounded, along a session by the limits alone. -/
+theorem seat_event_work : Spec.seat_event_work := by
+  refine ⟨fun table s c lookup f payload now => ⟨Seat.Work.receiveW_result ..,Seat.Work.receiveW_cost ..,
+    Seat.Work.receiveW_early⟩,fun _ _ _ _ _ _ _ start run has table c lookup f payload now => ?_⟩
+  have cost := (Session.run_small run (Session.start_desk start).1 has).cost table c lookup f payload now
+  cases payload <;> exact cost
+
 end LeanGtk.Proofs

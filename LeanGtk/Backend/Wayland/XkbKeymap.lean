@@ -811,6 +811,9 @@ does not. -/
 def repeats (map : XkbKeymap) (code : UInt32) : Bool :=
   map.entries[code.toNat + 8]?.any (·.repeats)
 
+/-- How many keys the keymap has. -/
+def size (map : XkbKeymap) : Nat := map.entries.size
+
 /-- A physical event and its optional printable companion in dispatch order.
 Use the same control, meta and Alt suppression as the X11 keyboard. -/
 def events (map : XkbKeymap) (state : State) (code : UInt32) (down : Bool)
@@ -2014,6 +2017,12 @@ theorem decodeW_bound (lim : Limits) (b : ByteArray) :
   · rw [Nat.min_eq_left (Nat.le_of_not_lt large)]; exact decodeW_cost lim b
 
 end Work
+
+/-- A keymap that was read has no more keys than there are codes. -/
+theorem decode_size {lim : Limits} {b : ByteArray} {map : XkbKeymap} (ok : decode lim b = .ok map) :
+    map.size ≤ 4096 := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,ranged,read⟩ := decode_parts ok
+  exact Work.small_table map.entries fun n has => (symbols_coded ranged read n has).2
 
 end XkbKeymap
 end LeanGtk.Wayland

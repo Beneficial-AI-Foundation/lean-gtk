@@ -3471,6 +3471,71 @@ theorem run_devices {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t
   rw [has] at all
   exact all
 
+private def Light (s : Session lim) : Prop := ∀ seat, s.seat = some seat → seat.Small lim
+
+private theorem Light.same {s t : Session lim} (h : s.Light) (e : t.seat = s.seat) : t.Light := by
+  unfold Light at *
+  rw [e]; exact h
+
+private theorem act_light {s t : Session lim} {c : Cause lim} (h : s.Light) (ok : s.act c = .ok t) : t.Light := by
+  cases c with
+  | frame title app f keymap =>
+    have k := receive_seat ok
+    by_cases mine : s.isInput f = true
+    · rw [ite_eq_left mine] at k
+      obtain ⟨x,p,seat,o,_,_,_,_,has,took,now_,_⟩ := k
+      intro next e
+      rw [now_] at e
+      cases e
+      exact Seat.State.receive_small (h seat has) took
+    · rw [ite_eq_right mine] at k
+      rcases k with ⟨e,_⟩ | ⟨_,e | ⟨r,o,bound,e⟩⟩
+      · exact h.same e
+      · intro _ has; rw [e] at has; cases has
+      · intro _ has; rw [e] at has; cases has; exact Seat.bindSeat_small bound
+  | clear | report | clock => cases ok; exact h.same rfl
+  | showPointer => exact h.same (showPointer_sends ok).2.1
+  | control => exact h.same (control_same ok).2
+  | enqueue => exact h.same (enqueue_same ok).2
+  | flush => exact h.same (flush_same ok).2
+  | again now =>
+    simp only [act,again,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · rename_i seat has
+      split at ok <;> try contradiction
+      rename_i got
+      have e := install_seat ok
+      intro next n
+      rw [e] at n
+      cases n
+      exact Seat.State.again_small (h seat has) got
+    · cases ok; exact h.same rfl
+  | copy payload =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact h.same rfl
+    | done u => exact h.same (copy_same got).2
+  | read =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact h.same rfl
+    | done u => exact h.same (read_same got).2
+
+/-- Along a history what the seat holds stays within the limits. -/
+theorem run_small {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) (fresh : s.seat = none)
+    {seat : Seat.State} (has : t.seat = some seat) : seat.Small lim := by
+  suffices all : t.Light from all seat has
+  clear has
+  induction run with
+  | refl => intro _ e; rw [fresh] at e; cases e
+  | step _ _ ok ih => exact act_light ih ok
+
 /-- Every frame of a history that the seat has to read was accepted by the seat. So a frame that the seat
 refuses has no place in one. -/
 theorem Run.passed {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) {x : Turn lim} (m : x ∈ xs)
