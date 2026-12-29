@@ -1215,6 +1215,8 @@ def Copied (s t : Session lim) (texts : List (Clipboard.Payload lim)) : Prop :=
   ∃ xs u, Session.Run s xs u ∧ (xs.filterMap Session.Turn.copied).Sublist texts ∧
     (t = u ∨ u.finish = .ok t)
 
+private theorem Copied.refl {s : Session lim} : Copied s s [] := ⟨[],s,.refl s,.refl _,.inl rfl⟩
+
 private theorem Went.copied {s t u : Session lim} {a : List (Clipboard.Payload lim)} (h : Went s t a)
     (k : Copied t u []) : Copied s u a := by
   obtain ⟨xs,run,sub⟩ := h
@@ -3085,10 +3087,9 @@ theorem copied_quiet {v w : Session lim} (h : Copied v w []) : Survives v w := b
     rw [(Session.finish_quiet finish).2] at live
     contradiction
 
-private theorem prepared_source {host : HostOutput μ ε} {v : Session lim}
-    (ok : beforeServe s rt host = .ok v) : Survives s.session v := by
+private theorem prepared_quiet {host : HostOutput μ ε} {v : Session lim}
+    (ok : beforeServe s rt host = .ok v) : Went s.session v [] := by
   have told : Went s.session (s.session.report host.pointer) [] := .act (.report _) rfl
-  apply Went.source
   simp only [beforeServe,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
@@ -3119,19 +3120,23 @@ def GrantStep (grant : Option Transfer.Grant) (v : Session lim) (d : Option (Anc
   (∀ payload, t.descriptor = some (.sink payload) → d = some (.sink payload) ∨
     ∃ source, v.clipboard.source = some source ∧ source.payload = payload) ∧
   ((t.reader = reader ∧ t.waiting = waiting ∧ out.outputs = #[] ∧
-    Survives v t.session ∧ t.copyGrant = grant ∧ t.claims = []) ∨
+    Copied v t.session [] ∧ t.copyGrant = grant ∧ t.claims = []) ∨
   ∃ staged rt host u, staged.reader = reader ∧ staged.waiting = waiting ∧
-    Served staged rt host u t out ∧ Survives v u ∧ staged.copyGrant = grant ∧ t.descriptor = d)
+    Served staged rt host u t out ∧ Copied v u [] ∧ staged.copyGrant = grant ∧ t.descriptor = d)
 
 private theorem GrantStep.pre {v w : Session lim} {grant d reader waiting}
-    (h : GrantStep grant w d reader waiting t out) (prev : Survives v w) :
+    (h : GrantStep grant w d reader waiting t out) (prev : Went v w []) :
     GrantStep grant v d reader waiting t out := by
   refine ⟨fun p has => (h.1 p has).imp_right ?_,?_⟩
   · rintro ⟨source,current,eq⟩
-    exact ⟨_,prev _ current,eq⟩
+    exact ⟨_,Went.source prev _ current,eq⟩
   · rcases h.2 with ⟨r,q,e,same,g⟩ | ⟨stage,next,host,u,r,q,ok,same,g,desc⟩
-    · exact .inl ⟨r,q,e,fun x h => prev x (same x h),g⟩
-    · exact .inr ⟨stage,next,host,u,r,q,ok,fun x h => prev x (same x h),g,desc⟩
+    · exact .inl ⟨r,q,e,Went.copied prev same,g⟩
+    · exact .inr ⟨stage,next,host,u,r,q,ok,Went.copied prev same,g,desc⟩
+
+private theorem GrantStep.cleared {v : Session lim} {grant d reader waiting}
+    (h : GrantStep grant v.clear d reader waiting t out) : GrantStep grant v d reader waiting t out :=
+  h.pre (.act .clear rfl)
 
 /-- Project to the existing reader and source interface after accounting
 for any descriptor that the operation consumed. -/
@@ -3139,8 +3144,8 @@ theorem GrantStep.transfer {v : Session lim} {grant reader waiting d}
     (h : GrantStep grant v none reader waiting t out) : TransferStep v d reader waiting t out := by
   refine ⟨fun p has => (h.1 p has).imp_left (fun no => by contradiction),?_⟩
   rcases h.2 with ⟨r,q,e,same,_⟩ | ⟨stage,next,host,u,r,q,ok,same,_⟩
-  · exact .inl ⟨r,q,e,same⟩
-  · exact .inr ⟨stage,next,host,u,r,q,ok,same⟩
+  · exact .inl ⟨r,q,e,copied_quiet same⟩
+  · exact .inr ⟨stage,next,host,u,r,q,ok,copied_quiet same⟩
 /-- Projection preserving the original slot interface. -/
 theorem TransferStep.slots {v : Session lim} {reader waiting d}
     (h : TransferStep v d reader waiting t out) : Flow reader waiting t out := by
@@ -3158,11 +3163,11 @@ private theorem commit_transfer {pair : Runtime.State σ μ lim × HostOutput μ
     obtain ⟨_,rfl,_⟩ := yield_exact ok
     rfl
   exact ⟨fun _ has => .inl (desc.symm.trans has),
-    .inr ⟨s,_,_,_,rfl,rfl,⟨by assumption,ok⟩,prepared_source (by assumption),rfl,desc⟩⟩
+    .inr ⟨s,_,_,_,rfl,rfl,⟨by assumption,ok⟩,(prepared_quiet (by assumption)).copied .refl,rfl,desc⟩⟩
 
 private theorem idle_transfer (ok : yieldTurn s = .ok (t,out)) :
     GrantStep s.copyGrant s.session s.descriptor s.reader s.waiting t out := by
-  have same := copied_quiet (yieldTurn_copied ok).1
+  have same := (yieldTurn_copied ok).1
   obtain ⟨_,rfl,outputs⟩ := yield_exact ok
   exact ⟨fun _ has => .inl has,.inl ⟨rfl,rfl,outputs,same,rfl,rfl⟩⟩
 
@@ -3190,7 +3195,7 @@ private theorem receive_transfer {f : Wire.Frame} {b : Option ByteArray}
   split at ok <;> try contradiction
   rename_i u got
   have first : Went s.session u [] := .act (.frame ..) got
-  refine GrantStep.pre ?_ (Went.source first)
+  refine GrantStep.pre ?_ first
   repeat' split at ok
   all_goals first
     | contradiction
@@ -3207,7 +3212,7 @@ private theorem inspect_transfer
     | (have h := idle_transfer ok; exact h)
     | (have h := deliver_transfer ok; exact h)
     | (have h := receive_transfer ok; exact h)
-    | (have same := copied_quiet (yieldTurn_copied ok).1
+    | (have same := (yieldTurn_copied ok).1
        obtain ⟨_,rfl,outputs⟩ := yield_exact ok
        refine ⟨?_,.inl ⟨rfl,rfl,outputs,same,rfl,rfl⟩⟩
        intro payload sink
@@ -3242,8 +3247,8 @@ private theorem lose_transfer {input : HostInput μ ρ}
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := idle_transfer ok; exact h)
-    | (have h := commit_transfer ok; exact h)
+    | (have h := idle_transfer ok; first | exact h | exact h.cleared)
+    | (have h := commit_transfer ok; first | exact h | exact h.cleared)
 
 /-- The keymap operation preserves slots up to service. -/
 theorem keymap_grant {bytes : ByteArray}
@@ -3252,7 +3257,7 @@ theorem keymap_grant {bytes : ByteArray}
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := receive_transfer ok; exact h)
+    | (have h := receive_transfer ok; first | exact h | exact h.cleared)
 
 /-- The served operation preserves slots up to service. -/
 theorem served_grant
@@ -3261,7 +3266,7 @@ theorem served_grant
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := receive_transfer ok; exact h)
+    | (have h := receive_transfer ok; first | exact h | exact h.cleared)
 
 /-- Ending a source that was never selected preserves slots up to service. -/
 theorem denied_grant {source : Registry.Handle "wl_data_source"}
@@ -3276,15 +3281,15 @@ theorem denied_grant {source : Registry.Handle "wl_data_source"}
   rw [← d]
   dsimp only at ok
   split at ok
-  · have h := receive_transfer ok; exact h
-  · have h := idle_transfer ok; exact h
+  · have h := receive_transfer ok; first | exact h | exact h.cleared
+  · have h := idle_transfer ok; first | exact h | exact h.cleared
 
 /-- The repeated operation preserves slots up to service. -/
 theorem repeated_grant {now : Instant}
     (ok : repeated s now = .ok (t,out)) : GrantStep s.copyGrant s.session none s.reader s.waiting t out := by
   simp only [repeated,bind,Except.bind] at ok
   have same {v : Session lim} (got : s.session.clear.again now = .ok v) :
-      Survives s.session v := Went.source (v := s.session.clear) (Went.act (s := s.session.clear) (.again now) got)
+      Went s.session v [] := (Went.act .clear rfl).quiet (.act (s := s.session.clear) (.again now) got)
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   rename_i settled
@@ -3295,7 +3300,7 @@ theorem repeated_grant {now : Instant}
   repeat' split at ok
   all_goals first
     | contradiction
-    | (have h := idle_transfer ok; exact h)
+    | (have h := idle_transfer ok; first | exact h | exact h.cleared)
     | (have h := idle_transfer ok; exact h.pre (same ‹_›))
     | (have h := commit_transfer ok; exact h.pre (same ‹_›))
 
@@ -3308,7 +3313,7 @@ theorem step_grant {input : HostInput μ ρ}
   split at ok
   · split at ok <;> try contradiction
     have h := lose_transfer ok
-    exact h
+    first | exact h | exact h.cleared
   · rename_i empty
     have d : s.descriptor = none := by
       change ¬ s.held.isSome = true at empty
@@ -3316,9 +3321,11 @@ theorem step_grant {input : HostInput μ ρ}
     rw [← d]
     split at ok
     · have h := proceed_transfer ok
-      exact h
+      first | exact h | exact h.cleared
     · have h := accept_transfer ok
-      cases input <;> exact h
+      cases input with
+      | clock now => exact (h.pre (.act (s := s.session.clear) (.clock now) rfl)).cleared
+      | _ => exact h.cleared
 
 /-- Source and reader projection of the keymap operation. -/
 theorem keymap_transfer {bytes : ByteArray}
@@ -3448,18 +3455,18 @@ cannot renew its grant. An actual callback requires a settled backend
 and therefore cannot run while a descriptor is held. -/
 theorem pasted_claims {result : Result ByteArray} (ok : pasted s result = .ok (t,out)) :
     t.descriptor = s.descriptor ∧
-    ((out.outputs = #[] ∧ Survives s.session t.session ∧ t.copyGrant = s.copyGrant ∧
+    ((out.outputs = #[] ∧ Copied s.session t.session [] ∧ t.copyGrant = s.copyGrant ∧
         t.claims = [] ∧ (s.reader = none ∨ t.descriptor = none)) ∨
-      ∃ rt host u, Served (released s) rt host u t out ∧ Survives s.session u ∧ t.descriptor = none) := by
-  have quiet (e : out.outputs = #[]) : Survives s.session t.session := by
+      ∃ rt host u, Served (released s) rt host u t out ∧ Copied s.session u [] ∧ t.descriptor = none) := by
+  have quiet (e : out.outputs = #[]) : Copied s.session t.session [] := by
     have h := (pasted_ends ok).1
     have empty : approvals t out = [] := by unfold approvals; split <;> simp [e]
     rw [empty] at h
-    exact copied_quiet h
+    exact h
   have deliver {pair : Runtime.State σ μ lim × HostOutput μ ε}
       (committed : commit (released s) pair = .ok (t,out)) :
       t.descriptor = s.descriptor ∧ ∃ v, Served (released s) pair.1 pair.2 v t out ∧
-        Survives s.session v := by
+        Copied s.session v [] := by
     obtain ⟨next,host⟩ := pair
     rw [commit_split] at committed
     simp only [bind,Except.bind] at committed
@@ -3468,7 +3475,7 @@ theorem pasted_claims {result : Result ByteArray} (ok : pasted s result = .ok (t
     have desc : t.descriptor = s.descriptor := by
       obtain ⟨_,rfl,_⟩ := yield_exact committed
       rfl
-    exact ⟨desc,v,⟨before,committed⟩,prepared_source (s := released s) before⟩
+    exact ⟨desc,v,⟨before,committed⟩,Went.copied (.act .clear rfl) (Went.copied (prepared_quiet (s := released s) before) .refl)⟩
   simp only [pasted,bind,Except.bind] at ok
   split at ok <;> try contradiction
   split at ok
@@ -3495,7 +3502,8 @@ theorem pasted_grant {result : Result ByteArray} (ok : pasted s result = .ok (t,
         (s.reader = none ∨ t.descriptor = none)) ∨
       ∃ rt host u, Served (released s) rt host u t out ∧ Survives s.session u ∧ t.descriptor = none) := by
   obtain ⟨d,h⟩ := pasted_claims ok
-  exact ⟨d,h.imp_left fun ⟨e,v,g,_,r⟩ => ⟨e,v,g,r⟩⟩
+  exact ⟨d,h.imp (fun ⟨e,v,g,_,r⟩ => ⟨e,copied_quiet v,g,r⟩)
+    fun ⟨rt,host,u,ok,v,e⟩ => ⟨rt,host,u,ok,copied_quiet v,e⟩⟩
 
 /-- A reply cannot manufacture a descriptor. On delivery, source
 preservation holds up to the callback's own service fold. -/
@@ -4157,6 +4165,14 @@ theorem Served.claims_display {host : HostOutput μ ε} {u : Session lim}
   obtain ⟨shown,more,eq⟩ := yield_grows (s := afterServe s rt host u) live ok.2
   rw [shown,eq]
   exact (fine.whole c m).append more
+
+/-- Discovery starts with the first session, and copies nothing. -/
+theorem start_copied (ok : Backend.start p cfg mode epoch = .ok (s,out)) :
+    ∃ first, Session.start lim cfg.endian cfg.width cfg.height = .ok first ∧
+      Copied first s.session [] := by
+  simp only [Backend.start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  exact ⟨_,by assumption,(yieldTurn_copied ok).1⟩
 
 end History
 

@@ -954,6 +954,18 @@ theorem wayland_selection_permitted : Spec.wayland_selection_permitted := by
   · obtain ⟨e,_,plan⟩ := go fun c opens => by have := opens.2.1; rw [none_] at this; cases this
     exact ⟨e,_,plan⟩
 
+/-- C-0, B-7. Only a copy makes a selection request, and the service marks it from the packets of that
+very copy. -/
+theorem wayland_claims_marked : Spec.wayland_claims_marked := by
+  intro σ μ ε ρ lim p cfg mode startTime calls s out run
+  refine ⟨?_,fun op t next ok => Call.selections ok⟩
+  intro none_
+  cases run with
+  | start ok =>
+    obtain ⟨first,made,quiet⟩ := start_copied ok
+    exact ⟨start_claims ok,first,made,Copied.unselected quiet⟩
+  | next _ _ => simp at none_
+
 end WaylandHistory
 
 section X11ClaimHistory
@@ -1048,6 +1060,41 @@ theorem scoped_claim_write_history : Spec.scoped_claim_write_history := by
     obtain ⟨first,same,t,n,some,permitted,le⟩ := all.started f mark began
     exact ⟨first,same,t,n,some,le,permitted,
       same.reached.traced start empty reports (by rw [same.display]; exact tied) permitted⟩
+
+/-- C-0. The invariant of the batches does not depend on the launch, so the argument is that of the other
+launches. -/
+theorem scoped_claim_refusal_history : Spec.scoped_claim_refusal_history := by
+  intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path serial
+    replaced
+  obtain ⟨start,quiet,wire,_,_⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+  obtain ⟨first,f,t,reached,mark,rfl,cursor,claimed,denied,display,sent⟩ :=
+    (path.scoped_tracked start quiet wire).withdrawn serial replaced
+  obtain ⟨size,front,_,clear,_⟩ :=
+    X11.Multi.ClaimSlot.withdrawn_batch first.out f (Nat.le_of_lt claimed.inside)
+  obtain ⟨l,caps,original,blank,fits,length⟩ := claimed.in_step
+  refine ⟨⟨first,f,t,reached,mark,rfl,cursor,denied,display,sent,?_,?_,?_,l,caps,original,?_,fits,
+    length⟩,fun _ clock => Loop.State.next_withdrawn clock replaced,?_⟩
+  · rw [sent]; exact clear
+  · rw [sent]; exact size
+  · rw [sent]; exact front
+  · unfold Batch.packet
+    rw [sent,size]
+    exact blank
+  · intro waiting a step
+    rw [display] at waiting step ⊢
+    exact claimed.denied waiting step
+
+/-- C-0, C-1. The slot invariant names the command on the wire, the history of the scoped budgets has its
+origin, and each step for the slot is one of the transitions of the grant. -/
+theorem scoped_claim_slot_history : Spec.scoped_claim_slot_history := by
+  constructor
+  · intro β σ μ ε ρ k cfg name data now s out shared paced latched loop stop current ok initial path waiting
+      wire x session occupied
+    exact path.scoped_names ok waiting session occupied
+  · intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s i b r ok run at_ call kind
+      rt owner receipt token op runtime slot ask
+    obtain ⟨⟨_,tied⟩,_⟩ := X11.Multi.ScopedTrail.reached ok run at_
+    exact X11.Multi.ScopedSlot.write_iteration tied kind call runtime slot ask
 
 /-- C-0. Follow the batches through the returning turns: each producer of the backend issues typed
 requests, and the only one that can take a selection ends the batch at its mark. -/

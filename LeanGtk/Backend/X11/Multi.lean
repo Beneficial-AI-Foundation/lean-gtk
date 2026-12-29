@@ -9501,4 +9501,163 @@ theorem Claimed.withdrawn_only (c : Claimed t out f) (mark : out.claim = some f)
 
 end ClaimSlot
 
+/-! ## How a scoped command leaves its slot (review/PLAN.md §3c) -/
+
+namespace ScopedSlot
+
+open Windows.Restricted.Scoped (unpack? matchesSlot)
+
+variable {k : Launch σ μ ε ρ} {s t : State σ μ ε ρ lim} {log : Log} {out : Windows.Output μ ε}
+  {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- The command left the slot with one result. The application went on from a machine with an empty
+slot, in exactly one budget. A refusal is the first record of the report, without the command. The
+number is used up. A command that waited for the wire ends with the answer that has its number, its
+window and its channel, and it ends without a refusal only if the server confirmed the owner. -/
+def Released (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim) (o : Owner) (t : State σ μ ε ρ lim)
+    (out : Windows.Output μ ε) : Prop :=
+  ∃ m n raw failure, m.clipboard = none ∧
+    Windows.Restricted.Scoped.resumeMachine k.profile k.program m k.mode = (n,raw) ∧
+    (raw.exit = none → t.runtime = some n) ∧ t.awaiting = false ∧
+    t.selectionTag = s.selectionTag+1 ∧
+    out.records = (failure.toList.map fun e => (o,Windows.Restricted.denial e)).toArray ++ raw.records ∧
+    ((s.awaiting = false ∧ failure.isSome = true) ∨
+     (s.awaiting = true ∧ ∃ wire c, s.session = some wire ∧ wire.selections.completion = some c ∧
+      c.owner = o ∧ c.tag = s.selectionTag ∧ c.channel = .clipboard ∧
+      (failure = none → c.result = .ok .owned)))
+
+private theorem settled_release {wire : MultiSession.State lim} {m : Windows.Machine σ μ ε ρ lim}
+    {o : Owner} {failed : Option Error} (bindings : Bound k s) (empty : m.clipboard = none)
+    (ok : s.settle wire m o failed = .ok (t,out))
+    (ending : (s.awaiting = false ∧ failed.isSome = true) ∨
+     (s.awaiting = true ∧ ∃ wire c, s.session = some wire ∧ wire.selections.completion = some c ∧
+      c.owner = o ∧ c.tag = s.selectionTag ∧ c.channel = .clipboard ∧
+      (failed = none → c.result = .ok .owned))) : Released k s o t out := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  have go := bindings.calls.2.2.2 m
+  refine ⟨m,(s.resume m).1,(s.resume m).2,failed,empty,go.symm,fun stays => ?_,
+    (commit_runtime rfl c).1,commit_tag rfl c,?_,ending⟩
+  · refine (commit_runtime rfl c).2 ?_
+    cases failed <;> exact stays
+  · cases failed <;> simp
+
+private theorem not_read {c : Clipboard.Permissions.Candidate} {r : Commands.Receipt μ ε}
+    {token : UserActivation} {op : Privileged} (fits : matchesSlot c r = true)
+    (ask : r.request = .privileged token op)
+    (reads : (∃ q, c.operation = .field q) ∨ ∃ id, c.operation = .application id) : False := by
+  rcases reads with ⟨_,op⟩ | ⟨_,op⟩
+  all_goals
+    simp only [matchesSlot,op] at fits
+    split at fits <;> simp_all
+
+/-- Every step for a write in the slot gives it to the wire under its number, waits because the wire
+is occupied, or ends it. -/
+theorem write_step {rt : Windows.Machine σ μ ε ρ lim} {o : Owner} {r : Commands.Receipt μ ε}
+    {token : UserActivation} {op : Privileged} (h : Tied k s log) (g : Grant s t out)
+    (runtime : s.runtime = some rt) (slot : rt.clipboard = some (o,r))
+    (ask : r.request = .privileged token op) :
+    (s.awaiting = false ∧ t.awaiting = true ∧ t.selectionTag = s.selectionTag) ∨
+    (s.awaiting = false ∧ t.awaiting = false ∧ t.selectionTag = s.selectionTag ∧ out = {} ∧
+      t.session = s.session ∧ (∃ wire, s.session = some wire ∧ wire.selections.available = false) ∧
+      ∃ m, t.runtime = some m ∧ m.clipboard = some (o,r)) ∨
+    Released k s o t out := by
+  open Windows.Restricted.Scoped in
+  have fixed {cfg} (profile : s.profile? = some cfg) : k.profile = cfg :=
+    Option.some.inj (h.bindings.calls.2.1.symm.trans profile)
+  have same {m : Windows.Machine σ μ ε ρ lim} {o' r'} (now : s.runtime = some m)
+      (full : m.clipboard = some (o',r')) : o' = o ∧ r' = r := by
+    cases Option.some.inj (runtime.symm.trans now)
+    have eq := Option.some.inj (slot.symm.trans full)
+    simp only [Prod.mk.injEq] at eq
+    exact ⟨eq.1.symm,eq.2.symm⟩
+  cases g with
+  | submit _ _ _ _ _ fresh => exact .inl ⟨fresh,rfl,rfl⟩
+  | stall _ session now full opened fresh prepared passed =>
+    obtain ⟨rfl,rfl⟩ := same now full
+    obtain ⟨_,rfl,busy,_⟩ := Session.stalled passed
+    refine .inr (.inl ⟨fresh,fresh,rfl,rfl,rfl,⟨_,session,by simpa using busy⟩,_,rfl,?_⟩)
+    rw [← full,← (pack_unpack opened).1,← (Session.prepared prepared).1]
+    rfl
+  | refuse profile _ now full _ fresh prepared done =>
+    obtain ⟨rfl,rfl⟩ := same now full
+    cases fixed profile
+    refine .inr (.inr (settled_release h.bindings ?_ done (.inl ⟨fresh,rfl⟩)))
+    cases (Session.prepare_refused prepared).1
+    rfl
+  | lapse profile _ now full _ fresh _ passed done =>
+    obtain ⟨rfl,rfl⟩ := same now full
+    cases fixed profile
+    refine .inr (.inr (settled_release h.bindings ?_ done (.inl ⟨fresh,rfl⟩)))
+    obtain ⟨here,rfl⟩ := Session.handoff_retired passed
+    exact (Session.retired here).2.1
+  | reject profile _ now full _ fresh _ passed _ done =>
+    obtain ⟨rfl,rfl⟩ := same now full
+    cases fixed profile
+    refine .inr (.inr (settled_release h.bindings ?_ done (.inl ⟨fresh,rfl⟩)))
+    exact (Session.retired (Session.submitted_current passed)).2.1
+  | @reply cfg wire rt' o' r' _ _ w answer id reply failed held next profile session now full opened sent took owner tag channel stored ended known told done =>
+    obtain ⟨rfl,rfl⟩ := same now full
+    cases fixed profile
+    have track := h.tracks rt' now
+    obtain ⟨rc,a,found,run⟩ := track.run
+    cases Option.some.inj (opened.symm.trans found)
+    obtain ⟨c,named,_,held',found,holds,_⟩ := track.busy sent
+    cases Option.some.inj (opened.symm.trans found)
+    cases Option.some.inj (stored.symm.trans named)
+    obtain ⟨current,r'',filled,fits⟩ := id holds
+    rw [(pack_unpack opened).1] at filled
+    have eq := Option.some.inj (full.symm.trans filled)
+    simp only [Prod.mk.injEq] at eq
+    obtain ⟨_,rfl⟩ := eq
+    have idle : held.machine.busy = false := by
+      cases busy : held.machine.busy with
+      | false => rfl
+      | true => rw [Session.complete_busy busy] at ended; cases ended; exact absurd rfl known.1
+    have complete : wire.selections.completion = some answer := by
+      simp only [MultiSession.State.takeSelection,bind,Option.bind_eq_some_iff,pure,Option.some.injEq,
+        Prod.mk.injEq] at took
+      obtain ⟨_,found,rfl,_⟩ := took
+      exact found
+    have empty : next.pack.clipboard = none := (Session.complete_clears idle current ended).2.1
+    refine .inr (.inr (settled_release h.bindings empty done
+      (.inr ⟨sent,wire,answer,session,complete,owner,tag,channel,fun none_ => ?_⟩)))
+    have owned : terminal answer.result = .written := by
+      rcases told.mp none_ with rfl | rfl
+      · exfalso
+        obtain ⟨c',_,_,current',_,_,_,_,shape⟩ := run.traces.delivered ended
+        cases Option.some.inj (current.symm.trans current')
+        rcases shape with ⟨_,op,_⟩ | ⟨_,_,_,op,_⟩
+        · exact not_read fits ask (.inl ⟨_,op⟩)
+        · exact not_read fits ask (.inr ⟨_,op⟩)
+      · obtain ⟨_,_,_,_,_,_,_,_,term,_⟩ := run.traces.acknowledged ended
+        exact term
+    unfold terminal at owned
+    split at owned <;> first | contradiction | assumption
+
+/-- The same for the iteration of the loop, with the report that the host gets. -/
+theorem write_iteration {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {receipt : Commands.Receipt μ ε} {token : UserActivation} {op : Privileged} (h : Tied k b.1 log)
+    (kind : b.1.granting) (ok : iteration b = .ok r) (runtime : b.1.runtime = some rt)
+    (slot : rt.clipboard = some (o,receipt)) (ask : receipt.request = .privileged token op) :
+    ∃ out shown, r.value.2.2.1 = b.2.2.1.push shown ∧ shown.events = out.events ∧
+      shown.records = out.records.map (fun x => match x.2.request with
+        | .denied e => (x.1,Windows.Restricted.denial e)
+        | _ => x) ∧
+      ((b.1.awaiting = false ∧ r.value.1.awaiting = true ∧
+          r.value.1.selectionTag = b.1.selectionTag) ∨
+       (b.1.awaiting = false ∧ r.value.1.awaiting = false ∧
+          r.value.1.selectionTag = b.1.selectionTag ∧ out = {} ∧ r.value.1.session = b.1.session ∧
+          (∃ wire, b.1.session = some wire ∧ wire.selections.available = false) ∧
+          ∃ m, r.value.1.runtime = some m ∧ m.clipboard = some (o,receipt)) ∨
+       Released k b.1 o r.value.1 out) := by
+  obtain ⟨out,call,same⟩ := iteration_grant kind ok
+  refine ⟨out,external (b.1.selectionOutput out),by rw [same]; rfl,rfl,?_,
+    write_step h (State.grant_ok call) runtime slot ask⟩
+  simp [external,State.selectionOutput,h.bindings.calls.2.1]
+
+end ScopedSlot
+
 end LeanGtk.X11.Multi

@@ -298,33 +298,47 @@ private def longKey : UInt32 := 49
 private def emptyKey : UInt32 := 50
 /-- Copies, reads and paints in one turn. -/
 private def allKey : UInt32 := 51
+/-- Keeps the approval of this key press for later. -/
+private def keepKey : UInt32 := 52
+/-- Copies twice in one turn: first with the approval that was kept, then with its own. -/
+private def twoKey : UInt32 := 53
 
 private def say (text : String) : String :=
   if text.utf8ByteSize < 20 then s!"text {text}" else s!"text of {text.utf8ByteSize}"
 
-private def program (texts : Texts) : Program Nat Msg String Unit where
-  init := (0,texts.onTick)
-  scene n := Window "Test" (Text (toString n))
+private structure Model where
+  count : Nat := 0
+  kept : Option UserActivation := none
+
+private def program (texts : Texts) : Program Model Msg String Unit where
+  init := ({},texts.onTick)
+  scene n := Window "Test" (Text (toString n.count))
   update m n := match m with
-    | .key code token => (if code == allKey then n+1 else n,
+    | .key code token => (
+        if code == allKey then {n with count := n.count+1}
+        else if code == keepKey then {n with kept := some token} else n,
         if code == readKey then [.clipboardRead .heard]
         else if code == wordKey then [.clipboardWrite token "word"]
         else if code == longKey then [.clipboardWrite token texts.long]
         else if code == emptyKey then [.clipboardWrite token ""]
-        else if code == allKey then [.clipboardWrite token "word",.clipboardRead .heard] else [])
+        else if code == allKey then [.clipboardWrite token "word",.clipboardRead .heard]
+        else if code == twoKey then (n.kept.toList.map (.clipboardWrite · "old")) ++ [.clipboardWrite token "word"]
+        else [])
     | .heard text => (n,[.app (say text)])
-    | .tick => (n+1,[.app "tick"])
+    | .tick => ({n with count := n.count+1},[.app "tick"])
     | .press k => (n,[.app s!"{if !k.down then "up" else if k.repeat then "again" else "down"} {k.physical}"])
   subscriptions _ := (if texts.keys then [.rawKeys .press] else []) ++ [.activated fun e token => match e.raw with
     | .key k => .key k.physical token
     | _ => .key 0 token]
 
-private def keymap := ("xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; <AB06>=57; <AB07>=58; <AB08>=59; };" ++
+private def keymap := ("xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; <AB06>=57; <AB07>=58; <AB08>=59;" ++
+  " <AB09>=60; <AB10>=61; };" ++
   " xkb_symbols { key <AB04> {[v,V]}; key <AB05> {[b,B]}; key <AB06> {[n,N]}; key <AB07> {[m,M]};" ++
-  " key <AB08> {[comma,less]}; }; };")
+  " key <AB08> {[comma,less]}; key <AB09> {[period,greater]};" ++
+  " key <AB10> {[slash,question]}; }; };")
   |>.toUTF8.push 0
 
-private abbrev S (l : Limits) := State Nat Msg String Unit Nat Nat l
+private abbrev S (l : Limits) := State Model Msg String Unit Nat Nat l
 
 /-- The kernel, the compositor and the other programs. It refuses every call that names something that
 is not open, and it stops the test at a poll for which there is no answer. -/
@@ -900,6 +914,24 @@ private def replacement (fonts : LayoutFonts lim) : Check Unit := do
   let late ← late.copies "after both" wordKey [] [] (made ++ ["select"])
   let _ ← late.ends "after both" 2
 
+/-- Two copies in one turn with the same serial and different deadlines. The first uses an approval that the
+program kept, the second one of its own turn. The one request on the wire is that of the first copy, so it
+waits no longer than the first deadline allows, although the text in the source is approved for longer. This
+fails if the request is checked with the approval of the latest copy. -/
+private def twoDeadlines (fonts : LayoutFonts lim) : Check Unit := do
+  let half := second/2
+  let kept ← (← boot fonts).key keepKey
+  let r := {kept with k.now := epoch+half,k.log := []}
+  let live ← r.copies "the first deadline" twoKey [half] [] (made ++ ["select"])
+  let _ ← live.ends "the first deadline" 0
+  let late ← r.copies "past the first deadline" twoKey [half+1] [] (made ++ ["end"])
+  let stats ← late.ends "past the first deadline" 2
+  need "why" (stats.refusal == some unapproved)
+  -- At this time the approval of the second copy still holds: alone it is sent, up to its own deadline.
+  for (time,sent) in [(half+1,true),(second,true),(second+1,false)] do
+    let r ← r.copies s!"the second alone, {time}" wordKey [time] [] (made ++ [if sent then "select" else "end"])
+    let _ ← r.ends "the second alone" (if sent then 0 else 1)
+
 /-- A copy, a read and an image in one turn. Without the request the pipe still goes with the first byte of
 its own request, and the frame is counted. This fails if the descriptors are not moved with the bytes. -/
 private def mixed (fonts : LayoutFonts lim) : Check Unit := do
@@ -930,6 +962,7 @@ private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
   ("the first byte of a selection request",firstByte fonts wordKey),
   ("the first byte with an empty text",firstByte fonts emptyKey),
   ("a copy after a denied one",afterDenial fonts),("a text for the same source",replacement fonts),
+  ("two copies with two deadlines",twoDeadlines fonts),
   ("a copy, a read and an image",mixed fonts),("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
 
 end Clip
