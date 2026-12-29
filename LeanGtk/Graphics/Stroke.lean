@@ -1,3 +1,4 @@
+import LeanGtk.Core.Fold
 import LeanGtk.Graphics.Fast.PathIntRect
 
 /-!
@@ -697,6 +698,7 @@ def strokeDPath (cfg : Config) (geo : Geo) (style : StrokeStyle) (p : DPath) : A
   | none => strokeSubs style dm geo.pen none (sg.map fun x => (x.1, x.2, 0)) #[]
   | some dp =>
     let ests := sg.map fun x => (x.1, x.2, dashEstimate dp.1 dp.2.1 x.1)
+    -- One term for each subpath. `Fold.sum_eq` makes this a loop.
     if (ests.map (·.2.2)).sum ≤ cfg.maxDashSteps then
       strokeSubs style dm geo.pen (some dp) ests #[]
     else strokeSubs style dm geo.pen none (sg.map fun x => (x.1, x.2, 0)) #[]

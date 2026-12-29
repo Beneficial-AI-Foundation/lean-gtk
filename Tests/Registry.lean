@@ -71,6 +71,7 @@ import Tests.Tree.Environment
 import Tests.App.Program
 import Tests.App.ActivationHistory
 import Tests.App.Bounds
+import Tests.Core.Recursion
 import Tests.Backend.NativeRequest
 import Tests.Event.HitWork
 import Tests.Tree.Depth
@@ -517,6 +518,7 @@ def registry : List Suite := [
   App.Program.suite,
   App.ActivationHistory.suite,
   App.Bounds.suite,
+  Core.Recursion.suite,
   Tests.Backend.NativeRequest.suite,
   Event.HitWork.suite,
   Tree.Depth.suite,

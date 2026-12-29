@@ -248,6 +248,11 @@ import LeanGtk.Spec.Stability.HitWork
 import LeanGtk.Spec.Stability.TreeDepth
 import LeanGtk.Proofs.Stability.HitWork
 import LeanGtk.Proofs.Stability.TreeDepth
+import LeanGtk.Core.Walk
+import LeanGtk.App.Stored
+import LeanGtk.Graphics.Fuel
+import LeanGtk.Spec.Stability.Recursion
+import LeanGtk.Proofs.Stability.Recursion
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

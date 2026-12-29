@@ -4,13 +4,17 @@ import LeanGtk.Audio.Clip
 import LeanGtk.Audio.Fast.All
 import LeanGtk.Audio.Wav
 import LeanGtk.Backend.X11.Present
+import LeanGtk.Graphics.Fast.Fill
+import LeanGtk.Graphics.Fast.Stroke
 import LeanGtk.Graphics.Png.Decode
 import LeanGtk.Graphics.Png.Encode
 import LeanGtk.Text.Buffer
 import LeanGtk.Text.Search
 import LeanGtk.Text.Unicode.Utf8
 import LeanGtk.View.Builder
+import LeanGtk.View.Environment
 import LeanGtk.View.Stateful
+import LeanGtk.Widgets.Disclosure
 import LeanGtk.Widgets.Divider
 import Tests.Kit.Suite
 
@@ -222,6 +226,22 @@ private def children : List Case := [
     for i in [0:n] do
       Divider (length := some (.ofPx (300 - i % 7))))⟩]
 
+/-- A path of `n` short lines, each a subpath of its own. -/
+private def lines (n : Nat) : Path := ⟨(Array.range n).flatMap fun i =>
+  let x : Rat := (i % 300 : Nat)
+  let y : Rat := (i / 300 % 300 : Nat)
+  #[.moveTo ⟨x,y⟩,.lineTo ⟨x + 1,y + 1/2⟩]⟩
+
+/-- Loops over the subpaths and edges of one path. A path has no limit of its own. -/
+private def edges : List Case := [
+  ⟨"edges, dashed lines",40000,1000000,fun n =>
+    return (Raster.FastStroke.strokePath {} Aff.id {dash := #[4,4]} (lines n)).size == 4 * n⟩,
+  ⟨"edges, solid lines",40000,1000000,fun n =>
+    return (Raster.FastStroke.strokePath {} Aff.id {} (lines n)).size == 4 * n⟩,
+  ⟨"edges, filled",40000,1000000,fun n =>
+    let shape := Raster.FastStroke.strokePath {} Aff.id {} (lines n)
+    return (Raster.Sparse.fill shape .nonzero ⟨0,0,300,300⟩ {}).data.size ≥ 300 * min 300 (n / 300)⟩]
+
 /-- `n` stacks inside each other. -/
 private def tower (n : Nat) : Node Nat :=
   (List.range (n - 1)).foldl (fun v _ => {kind := .zstack, children := #[v]})
@@ -273,7 +293,23 @@ private def nesting : List Case := [
     refused .ordinary (own (.clip ((List.range n).foldl (fun c _ => .both c (.rect ⟨0,0,9,9⟩))
       (.rect ⟨0,0,9,9⟩)) (.container [])))⟩]
 
-private def cases : List Case := pixels ++ bytes ++ glyphs ++ children ++ nesting
+/-- An outline with `n` entries inside each other. -/
+private def nestedOutline (n : Nat) : OutlineNode Nat :=
+  (List.range (n - 1)).foldl (fun below i => {value := i + 1, children := #[below]}) {value := 0}
+
+-- What an application calls on its own description, before anything has checked the levels.
+private def unchecked : List Case := [
+  ⟨"unchecked levels, mapped messages",100000,1000000,fun n => do
+    let mapped := View.map (· + 1) (.emit (tower n))
+    return mapped.nodes.size == 1 && (← refused .ordinary mapped) &&
+      (← refused .localState (View.withLocalState (.emit (tower n))))⟩,
+  ⟨"unchecked levels, environments",100000,1000000,fun n =>
+    return ((tower n).propagate.locate [0,0,0]).isSome⟩,
+  ⟨"unchecked levels, outline",20000,1000000,fun n =>
+    let rows := OutlineGroup.rows (μ := Nat) #[nestedOutline n] id toString (fun _ => ⟨true,fun _ => 0⟩) id
+    return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
+
+private def cases : List Case := pixels ++ edges ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do

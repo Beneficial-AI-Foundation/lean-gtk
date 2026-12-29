@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 68 (its workers started during wave 67) — 9c.launch (done, merged); 9c.test by a new worker (wt, v67-attack); 7c.rec.view, 7c.rec.frame and 7c.rec.raster (wt, v67-recursion); 7b.lists and 7b.wl (wt, v67-lists)
+Wave 68 (its workers started during wave 67) — 9c.launch (done, merged); 9c.test by a new worker (wt, v67-attack); 7c.rec.view, 7c.rec.frame and 7c.rec.raster (done, merged); 7c.rec.key, 7c.rec.text, 7c.rec.font and 7c.rec.image (wt, v68-recursion); 7b.lists and 7b.wl (wt, v67-lists)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -386,16 +386,17 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | done (2026-12-29) |
 | 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl | Stability/WindowBounds | wt | todo |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | done (2026-12-29) |
-| 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | doing (2026-12-29) |
-| 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | doing (2026-12-29) |
-| 7c.rec.raster | Check descent and prove recursion and fuel bounds for raster loops, sample count, flattening, sorting and parallel chunks per inventory | 7a.inventory | Graphics/Fill,Graphics/Flatten,Graphics/Fast/ | wt | doing (2026-12-29) |
-| 7c.rec.text | Check descent and prove recursion and fuel bounds for text units, pieces, clusters and lookup per inventory | 7a.inventory | Text/Edit,Text/Navigate,Text/Fast/Rope | wt | todo |
-| 7c.rec.font | Check descent and prove recursion and fuel bounds for composite glyphs, outlines and font table visits per inventory | 7a.inventory | Text/Font/ | wt | todo |
-| 7c.rec.image | Check descent and prove recursion and fuel bounds for compression and chunk, row and pixel counts per inventory | 7a.inventory | Graphics/Deflate,Graphics/Inflate,Graphics/Png/ | wt | todo |
+| 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
+| 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
+| 7c.rec.raster | Check descent and prove recursion and fuel bounds for raster loops, sample count, flattening, sorting and parallel chunks per inventory | 7a.inventory | Graphics/Fill,Graphics/Flatten,Graphics/Fast/ | wt | done (2026-12-29) |
+| 7c.rec.key | Bound or make iterative the comparison, printing and hashing of nested keys and values. `FileDrop.decode` without a stack for each round. Say in the documents which library loops an application must not use in a builder | 7c.rec.view | Core/Value,Tree/Node,Event/ | wt | doing (2026-12-29) |
+| 7c.rec.text | Check descent and prove recursion and fuel bounds for text units, pieces, clusters and lookup per inventory | 7a.inventory | Text/Edit,Text/Navigate,Text/Fast/Rope | wt | doing (2026-12-29) |
+| 7c.rec.font | Check descent and prove recursion and fuel bounds for composite glyphs, outlines and font table visits per inventory | 7a.inventory | Text/Font/ | wt | doing (2026-12-29) |
+| 7c.rec.image | Check descent and prove recursion and fuel bounds for compression and chunk, row and pixel counts per inventory | 7a.inventory | Graphics/Deflate,Graphics/Inflate,Graphics/Png/ | wt | doing (2026-12-29) |
 | 7c.rec.audio | Check descent and prove recursion and fuel bounds for wave chunks, voice and frame count, Pulse nested values per inventory | 7a.inventory | Audio/,Backend/Pulse/Wire/Value | wt | todo |
 | 7c.rec.bus | Check descent and prove recursion and fuel bounds for D-Bus depth and total signature, message and value work per inventory | 7a.inventory | Backend/DBus/Wire/ | wt | todo |
 | 7c.rec.display | Check descent and prove recursion and fuel bounds for X11, Wayland and native display parser counts per inventory | 7a.inventory | Backend/X11/Wire,Backend/Wayland/Seat,Backend/Wayland/XkbKeymap | wt | todo |
-| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
+| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.key, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
 | 7c.hit | Count hit operations and prove reference equivalence on success and rejection | 7c | Event/HitWork,Stability/HitWork | wt | done (2026-12-29) |
 | 7c.work | Prove hit_work_bound on success and failure and record mixed-key reconciliation exception | 7c.hit | Stability/HitWork | wt | done (2026-12-29) |
 | 7c.test | Test §7 small limit triples, stalled peer, repeated clock/close, partial drains and wide/deep trees. Run stack and mem-test probes | 7b.total, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | Tests/Core/Stress,Tests/X11/Multi | wt | todo |
@@ -754,6 +755,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * In a theorem statement `match` captures hypotheses that depend on it: use `(generalizing := false)`.
 * Make a Landlock rule from the descriptor that was hashed and not from the path: a file that takes the name later has no rule.
 * A seccomp user-notification filter can fail any single step of an unmodified program.
+* `List.sum`, `List.foldlM` and `Nat.forM` of the library are not loops in compiled code and overflow a 1 MiB stack from about 30 000 rounds. Use `Core/Fold` or `for`. The suite `core.recursion` reads the compiled code and fails on a new function that uses stack for each round; it does not see loops inside the precompiled library.
+* A view that was not validated can have any depth: a function that runs before the check uses `Core/Walk`.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -807,6 +810,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — Repaired: pastes into text fields of closed windows stayed as long as any command waited, without a limit. The scoped clipboard start runs the same code but `field_pastes_bounded` does not cover it.
 * 2026-12-29 — Excluded from 7b.total by name: the size of a model, its messages, effects and captured values, threads that run on after a cancel, native memory, transcripts of Headless, and the older X11 backend for one window.
 * 2026-12-29 — The sandbox runs a program of its own, `sealed-hello`; `restricted-hello` is unchanged and nowhere called sandboxed. Launcher and seal are 365 new lines of C, for which the plan has no size budget (docs/shims.md). aarch64 Linux only, every other system refuses. That a pinned file is not written to in place after its hash is assumed. 9c.pin has to record `lgtk_pins.h` too, because each build changes the hashes.
+* 2026-12-29 — `parallel_bands_bounded` is in Correctness/Parallel and not in Stability/Recursion, because `Fast/Parallel` is outside the umbrella. The strip memory of that renderer and the tracks of `animation.scroll` have no proved bound (docs/resource-bounds.md); 7b.total has to count the tracks or exclude them.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.

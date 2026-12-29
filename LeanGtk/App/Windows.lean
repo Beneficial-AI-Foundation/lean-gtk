@@ -8500,4 +8500,192 @@ theorem Session.Authorized.read (h : s.Authorized now c) {serial : Nat}
       exact .inr ⟨r,rfl,granted permits.2⟩
 
 end Restricted.Scoped
+/-! ## Everything that a set of windows stores (Plan.md §4.1 S-4, S-6, review/PLAN.md §7c)
+
+`Runtime.State.Stored` for each window of a machine, also for one that is closing. Each part of a budget keeps
+it: the input, the commands and the publication. -/
+
+/-- What each window keeps for its next frame is within the limits. -/
+def State.Stored (s : State σ μ lim) : Prop :=
+  ∀ (o : Owner) (w : WindowState μ lim), s.windows[o]? = some w → Runtime.State.Stored w
+
+private theorem fresh_stored (cfg : Runtime.Config μ lim) (now : Instant) (a : Appearance) :
+    (fresh cfg now a).Stored :=
+  .blank rfl rfl rfl ⟨fun _ none => (nomatch none),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩
+
+private theorem State.Stored.insert {s : State σ μ lim} (h : s.Stored) {o : Owner} {w : WindowState μ lim}
+    (new : Runtime.State.Stored w) : ∀ (q : Owner) v, (s.windows.insert o w)[q]? = some v →
+      Runtime.State.Stored v := by
+  intro q v found
+  rw [Std.HashMap.getElem?_insert] at found
+  split at found
+  · cases found; exact new
+  · exact h q v found
+
+private theorem drainInput_stored (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) (incoming : Host.Output μ lim)
+    (h : m.state.Stored) (own : Runtime.State.Stored w) :
+    (drainInput mode p m o e w incoming).1.state.Stored := by
+  unfold drainInput absorb
+  dsimp only
+  have next := Runtime.update_stored mode (capture p)
+    {m.single w with model := (m.state.model,incoming.writes.reverse)} {incoming with clips := []} [] e m.drive
+    ⟨own.tree,own.front,own.capture,own.transitions,own.animation⟩
+  exact h.insert ⟨next.tree,next.front,next.capture,next.transitions,next.animation⟩
+
+/-- The input part of a budget, in both profiles. -/
+theorem stage_stored (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (h : m.state.Stored) : (serve mode p m).1.state.Stored ∧
+      ∀ cfg, (Restricted.stage cfg mode p m).1.state.Stored := by
+  unfold serve Restricted.stage
+  cases m.todo with
+  | nil => exact ⟨h,fun _ => h⟩
+  | cons x tail =>
+    obtain ⟨q,i⟩ := x
+    dsimp only
+    split
+    · rename_i w stored
+      exact ⟨drainInput_stored mode p {m with todo := tail} q i w _ h (h q w stored),
+        fun _ => drainInput_stored mode p {m with todo := tail} q i w _ h (h q w stored)⟩
+    · exact ⟨h,fun _ => h⟩
+
+private theorem issueOne_stored {serialize : Bool} {f g : Flow σ μ ε lim} {o : Owner} {c : Cmd μ ε}
+    (h : f.state.Stored) (ok : issueOne serialize f o c = some g) : g.state.Stored := by
+  unfold issueOne at ok
+  dsimp only at ok
+  split at ok
+  · rename_i w found
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    cases ok
+    have own := h o w (Option.filter_eq_some_iff.mp found).1
+    exact h.insert (Runtime.update_stored _ _ _ _ _ _ _
+      ⟨own.tree,own.front,own.capture,own.transitions,own.animation⟩)
+  · split at ok <;> cases ok
+    · exact h
+    · unfold retired
+      cases c <;> exact h
+
+private theorem issueAll_stored (serialize : Bool) (f : Flow σ μ ε lim) (cs : List (Owner × Cmd μ ε))
+    (h : f.state.Stored) : (issueAll serialize f cs).1.state.Stored := by
+  induction cs generalizing f with
+  | nil => exact h
+  | cons x cs ih =>
+    rw [issueAll]
+    split
+    · exact h
+    · exact ih _ (issueOne_stored h (by assumption))
+
+private theorem Restricted.issue_stored (policy : Capability.Policy) (serialize : Bool) (f : Flow σ μ ε lim)
+    (cs : List (Owner × Cmd μ ε)) (h : f.state.Stored) : (issue policy serialize f cs).1.state.Stored := by
+  induction cs generalizing f with
+  | nil => exact h
+  | cons x cs ih =>
+    rw [issue]
+    split
+    · exact ih _ h
+    · split
+      · exact h
+      · exact ih _ (issueOne_stored h (by assumption))
+
+namespace History
+
+/-- The commands of a budget. -/
+theorem flush_stored (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim) (a : Output μ ε)
+    (h : m.state.Stored) : (flushCommands profile m a).1.state.Stored := by
+  cases profile with
+  | none =>
+    dsimp only [flushCommands]
+    rw [flush_eq]
+    exact issueAll_stored _ _ _ h
+  | some cfg =>
+    dsimp only [flushCommands]
+    rw [Restricted.checkedFlush_eq]
+    exact Restricted.issue_stored _ _ _ _ h
+
+private theorem paint_stored (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim) (h : Runtime.State.Stored x.2) :
+    Runtime.State.Stored (paint mode failed changed native x).state := by
+  unfold paint repaint
+  split
+  · have := Runtime.keepView_stored h
+    exact ⟨this.tree,this.front,this.capture,this.transitions,this.animation⟩
+  split
+  · exact Runtime.publishWindow_stored _ _ _ _ ⟨h.tree,h.front,h.capture,h.transitions,h.animation⟩
+  · exact h
+
+/-- The publication, with new windows, refused views and windows that go. -/
+theorem publication_stored (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) (h : m.state.Stored) :
+    (publication profile mode p m a).1.state.Stored := by
+  have result := (publication_map profile mode p m a).2
+  split at result
+  · rw [result]; exact h
+  obtain ⟨_,out,windows⟩ := result
+  intro o w stored
+  rw [windows,posted_lookup] at stored
+  split at stored
+  · rename_i x found
+    cases stored
+    obtain ⟨mem,rfl⟩ := paintedSlot_mem found
+    exact paint_stored _ _ _ _ x (decide_all p m (fun _ w => Runtime.State.Stored w)
+      (fun _ _ _ _ => fresh_stored ..) h x mem)
+  · split at stored <;> try contradiction
+    obtain ⟨v,_,rfl,_⟩ := departure_ledger _ _ _ stored
+    exact Runtime.shutdown_stored v
+
+/-- A launch, before its first budget. -/
+theorem seed_stored {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) : m.state.Stored := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i windows success
+  cases ok
+  exact openAll_fresh _ _ _ _ success (fun w => Runtime.State.Stored w)
+    (fun _ _ => fresh_stored ..) (by simp)
+
+end History
+
+private theorem target_state {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
+    (ok : target m o e = .ok t) : t.state = m.state := by
+  unfold target at ok
+  split at ok <;> cases ok
+  rfl
+
+/-- An accepted input changes no stored view. -/
+theorem accept_stored {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {errors : List Error}
+    (ok : accept m input = .ok (t,errors)) (h : m.state.Stored) : t.state.Stored := by
+  simp only [accept,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases input with
+    | assist o a =>
+      cases ok
+      unfold assist
+      split
+      · exact h
+      · exact h
+      · rename_i w _ id _ reply
+        have own : Runtime.State.Stored w := by
+          simp only [assistReply] at reply
+          split at reply <;> try contradiction
+          split at reply <;> try contradiction
+          rename_i v stored
+          split at reply <;> try contradiction
+          simp only [bind,Option.bind_eq_some_iff,pure,Option.some.injEq,Prod.mk.injEq] at reply
+          obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := reply
+          exact h _ _ stored
+        exact h.insert ⟨own.tree,own.front,own.capture,own.transitions,own.animation⟩
+    | _ =>
+      dsimp only at ok
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact h)
+        | (cases ok
+           intro o w stored
+           exact h o w (by simpa only [← target_state (by assumption)] using stored))
+  · contradiction
+
 end LeanGtk.Windows
