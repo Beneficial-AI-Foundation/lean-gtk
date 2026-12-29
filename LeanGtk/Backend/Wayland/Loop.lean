@@ -3643,4 +3643,176 @@ theorem plan_projection {sample : Instant} (ok : s.plan sample = .ok a)
   plan_projects ok d desk outcome answer
 
 
+
+/-! ## Driver boundary and completed reads (review/PLAN.md §3c) -/
+
+private def continued (r : Result (State σ μ ε ρ τ δ lim)) :
+    m (Result (Stats ⊕ State σ μ ε ρ τ δ lim)) :=
+  pure r >>= fun next => pure (Sum.inr <$> next)
+
+/-- The exact native calls requested by a plan. The equations keep
+the answer, the subsequent clock sample, and the continuation in order.
+They require no laws for the monad or assumptions about native answers. -/
+def Dispatches (ops : Ops m μ ε ρ τ δ) (action : Result (Planned σ μ ε ρ τ δ lim))
+    (work : m (Result (Stats ⊕ State σ μ ε ρ τ δ lim))) : Prop :=
+  match action with
+  | .error why => work = pure (.error why)
+  | .ok (.done stats) => work = pure (.ok (.inl stats))
+  | .ok (.advance next) => work = continued next
+  | .ok (.job job) => work = (Jobs.perform ops.jobs job >>= fun r => pure (Sum.inr <$> r))
+  | .ok (.connect path budget resume) => work = (ops.connect path budget >>= fun e => continued (resume e))
+  | .ok (.mutate e op next) => match op with
+    | .alloc key size => work = (ops.alloc e key size >>= fun _ => continued next)
+    | .write key offset pixels => work = (ops.write e key offset pixels >>= fun _ => continued next)
+    | .dispose key => work = (ops.dispose e key >>= fun _ => continued next)
+    | .pipe key => work = (ops.pipe e key >>= fun _ => continued next)
+  | .ok (.close e place next) => match place with
+    | .pipe key => work = (ops.pipeDrop e key >>= fun _ => continued next)
+    | .sink key => work = (ops.sinkClose e key >>= fun _ => continued next)
+  | .ok (.pipeRead e key cap resume) =>
+    work = (ops.pipeRead e key cap >>= fun x => ops.now >>= fun clock => continued (resume x clock))
+  | .ok (.sink e key resume) =>
+    work = (ops.sink e key >>= fun x => ops.now >>= fun clock => continued (resume x clock))
+  | .ok (.sinkWrite e key data off len resume) =>
+    work = (ops.sinkWrite e key data off len >>= fun x => ops.now >>= fun clock => continued (resume x clock))
+  | .ok (.take e size resume) => work = (ops.take e size >>= fun x => continued (resume x))
+  | .ok (.poll e writing ms resume) =>
+    work = (ops.poll e writing ms >>= fun x => ops.now >>= fun clock => continued (resume x clock))
+  | .ok (.recv e cap resume) =>
+    work = (ops.recv e cap >>= fun x => ops.now >>= fun clock => continued (resume x clock))
+  | .ok (.send e seg resume) =>
+    work = (ops.send e seg.bytes seg.offset seg.length seg.key >>= fun x =>
+      ops.now >>= fun clock => continued (resume x clock))
+
+/-- The actual interpreter samples the clock and dispatches the exact
+result of the scheduler. In particular every retry samples again. -/
+theorem perform_dispatch (ops : Ops m μ ε ρ τ δ) (s : State σ μ ε ρ τ δ lim) :
+    ∃ k, perform ops s = (ops.now >>= k) ∧ ∀ now, Dispatches ops (s.plan now) (k now) := by
+  unfold perform
+  refine ⟨_,rfl,fun now => ?_⟩
+  cases s.plan now with
+  | error => rfl
+  | ok action =>
+    cases action <;> try rfl
+    case mutate op _ => cases op <;> rfl
+    case close place _ => cases place <;> rfl
+
+/-- The driver retains the calm state while an action is running.
+Removing the transfer buffers leaves exactly the same cleanup action. -/
+theorem cleanup_calm [MonadFinally m] (ops : Ops m μ ε ρ τ δ) (s : State σ μ ε ρ τ δ lim) :
+    cleanup ops s.calm = cleanup ops s := rfl
+
+/-- If any modeled descriptor has been made, the saved state names a
+connection and its cleanup installs that endpoint's close as finalizer.
+The native effect of closing it remains the driver's responsibility. -/
+theorem History.cleanup_endpoint [MonadFinally m] (ops : Ops m μ ε ρ τ δ)
+    (run : History p cfg mode s d) (made : d.made ≠ []) :
+    ∃ endpoint, s.endpoint = some endpoint ∧
+      cleanup ops s.calm = (do
+        try s.jobs.cleanup ops.jobs
+        finally ops.close endpoint) := by
+  have live := run.sound.2.2.2.2.2.1 made
+  obtain ⟨endpoint,eq⟩ := Option.isSome_iff_exists.mp live
+  refine ⟨endpoint,eq,?_⟩
+  rw [cleanup_calm]
+  simp only [cleanup,eq]
+
+/-- Conditions at the front of the actual scheduler under which an
+ended pipe becomes the next paste callback. Work ahead of it, including
+queued descriptor closures and backend continuations, has drained. -/
+def State.PasteReady (s : State σ μ ε ρ τ δ lim) (sample : Instant) (result : Result ByteArray) : Prop :=
+  let now := max s.now sample
+  s.endpoint.isSome ∧ [s.startup,s.writeUntil,s.fdUntil].reduceOption.any (· ≤ now) = false ∧
+  s.transfers.closing = [] ∧ s.mutations = [] ∧ s.transfers.latest.any (· ≤ now) = false ∧
+  s.transfers.due = [] ∧ s.ready ≠ .read ∧ s.batch.next = none ∧ s.work = [] ∧
+  s.out.exit = none ∧ s.backend.descriptor = none ∧ s.out.more = false ∧
+  s.transfers.reading = .ended result
+
+/-- The only change before invoking paste at the front of the queue. -/
+def State.sampled (s : State σ μ ε ρ τ δ lim) (sample : Instant) :=
+  {s with now := max s.now sample}
+
+/-- No timeout, unrelated work, or different result can intervene once
+this reader is ready at the front of the scheduler. -/
+theorem State.PasteReady.plan {sample : Instant} {result : Result ByteArray}
+    (ready : s.PasteReady sample result) :
+    s.plan sample = .ok (.advance ((s.sampled sample).paste result)) := by
+  obtain ⟨live,timely,closing,work,early,due,read,pending,jobs,exit,desc,more,ended⟩ := ready
+  obtain ⟨_,endpoint⟩ := Option.isSome_iff_exists.mp live
+  simp only [State.plan,endpoint,timely,closing,work,early,due,read,pending,jobs,exit,desc,
+    more,ended,State.idle,State.sampled,Bool.false_eq_true,ite_false]
+  rfl
+
+
+
+/-- The exact reader is open. Its writer has already been handed off
+before the first read and every subsequent retry. -/
+theorem History.pipe_reader {sample : Instant} {e : δ} {key cap resume}
+    (run : History p cfg mode s d)
+    (ok : s.plan sample = .ok (.pipeRead e key cap resume)) :
+    d.pipe = some (key,false) := by
+  obtain ⟨data,read,_⟩ := plan_bears ok
+  have work := run.track.2.2
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  case h_2 => cases ok
+  split at ok <;> try contradiction
+  cases closing : s.transfers.closing with
+  | cons place rest => simp only [closing] at ok; cases ok
+  | nil =>
+  simp only [closing] at ok
+  cases mutations : s.mutations with
+  | cons op rest => simp only [mutations] at ok; cases ok
+  | nil =>
+  rw [closing,mutations] at work
+  have settled : Settled s.depth s.pools s.transfers s.batch.anchors d := work
+  rw [settled.pipe,read]
+  rfl
+
+
+
+/-- A connection is present and the global timeout does not abort
+the loop before the next descriptor operation. -/
+def State.Connected (s : State σ μ ε ρ τ δ lim) (sample : Instant) : Prop :=
+  s.endpoint.isSome ∧
+    [s.startup,s.writeUntil,s.fdUntil].reduceOption.any (· ≤ max s.time sample) = false
+
+/-- Once connected, closing the front descriptor takes priority over
+all new work. The tail of the closure queue is retained unchanged. -/
+theorem State.Connected.close {sample : Instant} {place rest}
+    (ready : s.Connected sample) (head : s.transfers.closing = place :: rest) :
+    ∃ e t, s.endpoint = some e ∧ s.plan sample = .ok (.close e place (.ok t)) ∧
+      t.transfers = {s.transfers with closing := rest} ∧ Advance s none t ∧
+      t.pending = s.pending ∧ t.time = max s.time sample := by
+  obtain ⟨live,timely⟩ := ready
+  obtain ⟨e,endpoint⟩ := Option.isSome_iff_exists.mp live
+  unfold State.time at timely
+  refine ⟨e,{s.sampled sample with transfers.closing := rest},endpoint,?_,rfl,.keep rfl,rfl,rfl⟩
+  simp only [State.plan,State.sampled,endpoint,timely,head,Bool.false_eq_true,ite_false]
+  rfl
+
+/-- After descriptor mutations drain, expiration runs ahead of further
+pipe work, even when a pipe was marked ready. -/
+theorem State.Connected.expire {sample : Instant} (ready : s.Connected sample)
+    (clean : s.transfers.closing = []) (empty : s.mutations = [])
+    (late : s.transfers.latest.any (· ≤ max s.time sample) = true) :
+    ∃ t, s.plan sample = .ok (.advance (.ok t)) ∧
+      t.transfers = (s.transfers.expire (max s.time sample)).1 ∧ Advance s none t ∧
+      t.pending = s.pending ∧ t.time = max s.time sample := by
+  obtain ⟨live,timely⟩ := ready
+  obtain ⟨e,endpoint⟩ := Option.isSome_iff_exists.mp live
+  unfold State.time at timely late
+  refine ⟨(s.sampled sample).settle (s.transfers.expire (max s.time sample)),?_,rfl,.keep rfl,rfl,rfl⟩
+  simp only [State.plan,State.sampled,State.time,endpoint,timely,clean,empty,late,Bool.false_eq_true,ite_false,ite_true]
+  rfl
+
+
+
+/-- Once outstanding descriptor work drains, the earliest transfer is
+due for expiration at the next sample. -/
+def State.ExpirationReady (s : State σ μ ε ρ τ δ lim) (sample : Instant) : Prop :=
+  s.Connected sample ∧ s.transfers.closing = [] ∧ s.mutations = [] ∧
+    s.transfers.latest.any (· ≤ max s.time sample) = true
+
+
 end LeanGtk.Wayland.Loop

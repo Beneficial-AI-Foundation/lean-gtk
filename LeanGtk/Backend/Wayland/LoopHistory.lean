@@ -674,4 +674,226 @@ theorem History.write_response {e : δ} {data off len resume}
         Nat.max_eq_right (Nat.le_add_right ..),complete,ByteArray.extract_zero_size]
     · exact .inr refused
 
+
+/-! ## Completed reads at the front of the loop -/
+
+/-- The selected paste contributes exactly one operation. It cannot
+change any outstanding sink even when it starts the next reader. -/
+theorem Follow.paste {result : Result ByteArray} (prior : Follow p cfg mode calls s d)
+    (ready : s.PasteReady sample result) (ok : (s.sampled sample).paste result = .ok t) :
+    s.plan sample = .ok (.advance (.ok t)) ∧
+    Backend.pasted s.program result = .ok t.current ∧
+    t.transfers.writes = s.transfers.writes ∧ Follow p cfg mode (calls ++ [.pasted result]) t d := by
+  have actual : Callback (s.sampled sample) (.pasted result) (.ok t) := ok ▸ Callback.paste result
+  have origin : Linked p cfg mode calls (s.sampled sample) := prior.sound.2.1
+  obtain ⟨_,valid,kept,_⟩ := origin.callback_transport actual
+  have advance := (actual.advance rfl).before (s := s) rfl
+  have plan := ready.plan
+  rw [ok] at plan
+  refine ⟨plan,actual.success.1,kept,.step prior sample plan (.advance _) advance valid (.retained ?_)⟩
+  rw [kept]
+  exact .refl _
+
+/-- On a real initialized loop the exact completed text or pipe error
+is submitted to the backend. A successful call may still fail during
+installation. Only an installed result advances the loop. -/
+theorem History.paste_completion {result : Result ByteArray} (run : History p cfg mode s d)
+    (ready : s.PasteReady sample result) :
+    ∃ calls, Follow p cfg mode calls s d ∧ s.transfers.reading = .ended result ∧
+      s.plan sample = .ok (.advance ((s.sampled sample).paste result)) ∧
+      match (s.sampled sample).paste result with
+      | .ok t =>
+        Backend.pasted s.program result = .ok t.current ∧
+        t.transfers.writes = s.transfers.writes ∧
+        Follow p cfg mode (calls ++ [.pasted result]) t d ∧
+        ((s.program.reader = none ∧ t.program.reader = none ∧ t.program.waiting.readers = [] ∧
+          t.current.2.outputs = #[] ∧ t.program.runtime = s.program.runtime ∧ t.program.refused = []) ∨
+        ∃ reader rt, s.program.reader = some reader ∧
+          Backend.History.Tracked p {cfg.backend with clipboard := true} mode 0 reader calls s.current [] ∧
+          s.program.runtime = some rt ∧
+          ((∃ why, Backend.History.BadReply lim result why ∧
+            let c := Backend.History.service (Backend.History.released s.program) rt s.program.session.clear []
+            t.program.reader = c.reader ∧ t.program.waiting = c.waiting ∧
+            t.program.refused = why :: c.refused ∧ t.current.2.outputs = #[] ∧
+            t.program.runtime = s.program.runtime) ∨
+          ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
+            bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧
+            let pair := s.program.turn rt (Backend.reply reader payload)
+            Backend.History.Served (Backend.History.released s.program) pair.1 pair.2 u t.program t.current.2))
+      | .error why =>
+        (Backend.pasted s.program result = .error why ∧
+          Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [.pasted result]) (.error why)) ∨
+        ∃ pair staged, Backend.pasted s.program result = .ok pair ∧
+          (s.sampled sample).Staged (.pasted result) pair staged ∧ staged.install pair = .error why ∧
+          Execution p {cfg.backend with clipboard := true} mode 0 (calls ++ [.pasted result]) (.ok pair) := by
+  obtain ⟨calls,prior⟩ := run.follow
+  refine ⟨calls,prior,?_,ready.plan,?_⟩
+  · obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,ended⟩ := ready
+    exact ended
+  cases eq : (s.sampled sample).paste result with
+  | ok t =>
+    obtain ⟨_,call,kept,next⟩ := prior.paste ready eq
+    refine ⟨call,kept,next,?_⟩
+    have exec : Execution p {cfg.backend with clipboard := true} mode 0 calls
+        (.ok (s.program,s.current.2)) := prior.sound.2.1
+    exact (exec.paste_handoff (t := t.program) (out := t.current.2) call).2
+  | error why =>
+    have actual : Callback (s.sampled sample) (.pasted result) (.error why) :=
+      eq ▸ Callback.paste result
+    have exec : Linked p cfg mode calls (s.sampled sample) := prior.sound.2.1
+    exact exec.failed actual
+
+
+
+variable {m : Type → Type} [Monad m]
+
+/-- In the actual interpreter an observed write calls the sink with
+the exact authorized bytes and range. Every call at offset zero, even
+a retry, checks the current plan sample. A later offset requires an
+earlier positive acknowledgement of a write scheduled within the
+deadline. The equation stops at the driver. -/
+theorem History.perform_write (ops : Ops m μ ε ρ τ δ) (run : History p cfg mode s d) :
+    ∃ k, perform ops s = (ops.now >>= k) ∧ ∀ now e key data off len resume,
+      s.plan now = .ok (.sinkWrite e key data off len resume) →
+      k now = (ops.sinkWrite e key data off len >>= fun x => ops.now >>= fun clock =>
+        pure (resume x clock) >>= fun next => pure (Sum.inr <$> next)) ∧
+      ∃ calls o g acc, Follow p cfg mode calls s d ∧ WritePath p cfg mode key g calls s d o acc ∧
+        key ∈ d.sinks.map (·.1) ∧ s.transfers.writes.find key = some o ∧ o.grant = some g ∧
+        data = o.payload.bytes ∧ off.toNat = o.offset ∧ len.toNat = min 65536 o.remaining ∧
+        acc = data.extract 0 off.toNat ∧
+        ((off.toNat = 0 ∧ max s.time now ≤ g.deadline) ∨
+          (0 < off.toNat ∧ StartedWrite p cfg mode τ δ calls key g o)) := by
+  obtain ⟨k,eq,actions⟩ := perform_dispatch ops s
+  refine ⟨k,eq,?_⟩
+  intro now e key data off len resume ok
+  have action := actions now
+  rw [ok] at action
+  obtain ⟨openKey,_⟩ := run.sound.1 now _ ok
+  obtain ⟨calls,o,g,acc,_,_,_,_,_,_,_,_,_,_,_,_,_,
+    prior,path,found,has,bytes,_,offset,length,_,_,pre,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,live⟩ :=
+    run.write_authorized ok
+  refine ⟨action,calls,o,g,acc,prior,path,openKey,found,has,bytes,offset,length,pre,?_⟩
+  rcases live with ⟨first,time,_⟩ | later
+  · exact .inl ⟨first,time⟩
+  · exact .inr later
+
+
+
+/-- Every read dispatch names the open reader after handoff of the
+writer. The backend log records the precise FIFO position of any
+current request, including repeated equal requests. -/
+theorem History.perform_read (ops : Ops m μ ε ρ τ δ) (run : History p cfg mode s d) :
+    ∃ k, perform ops s = (ops.now >>= k) ∧ ∀ now e key cap resume,
+      s.plan now = .ok (.pipeRead e key cap resume) →
+      k now = (ops.pipeRead e key cap >>= fun x => ops.now >>= fun clock =>
+        pure (resume x clock) >>= fun next => pure (Sum.inr <$> next)) ∧
+      d.pipe = some (key,false) ∧ 0 < cap.toNat ∧ cap.toNat ≤ 65536 ∧
+      ∃ calls data, Follow p cfg mode calls s d ∧ s.transfers.reading = .flowing key data ∧
+        (s.program.reader = none ∨ ∃ reader, s.program.reader = some reader ∧
+          Backend.History.Tracked p {cfg.backend with clipboard := true} mode 0 reader calls s.current []) := by
+  obtain ⟨k,eq,actions⟩ := perform_dispatch ops s
+  refine ⟨k,eq,?_⟩
+  intro now e key cap resume ok
+  have action := actions now
+  rw [ok] at action
+  obtain ⟨_,pos,small⟩ := run.sound.1 now _ ok
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨data,read,_⟩ := plan_bears ok
+  refine ⟨action,run.pipe_reader ok,pos,small,calls,data,prior,read,?_⟩
+  cases active : s.program.reader with
+  | none => exact .inl rfl
+  | some reader =>
+    have exec : Execution p {cfg.backend with clipboard := true} mode 0 calls
+        (.ok (s.program,s.current.2)) := prior.sound.2.1
+    have head : Backend.History.pendingReaders s.program = [] ++ reader :: s.program.waiting.readers :=
+      by simp [Backend.History.pendingReaders,active]
+    exact .inr ⟨reader,rfl,exec.reader_position head⟩
+
+/-- No answer, even an error returned by the driver, changes the
+backend log. Only a continuing transfer keeps the pipe flowing. A final
+answer queues closure of that exact key ahead of the paste callback. -/
+theorem History.read_response {e : δ} {cap resume}
+    (run : History p cfg mode s d)
+    (ok : s.plan sample = .ok (.pipeRead e key cap resume))
+    (answer : Result (Option ByteArray)) (clock : Instant) :
+    ∃ calls data t, Follow p cfg mode calls s d ∧ d.pipe = some (key,false) ∧
+      s.transfers.reading = .flowing key data ∧ resume answer clock = .ok t ∧
+      Follow p cfg mode calls t d ∧ t.pending = s.pending ∧ sample ≤ t.time ∧ clock ≤ t.time ∧
+      t.transfers.writes = s.transfers.writes ∧
+      match data.step t.time (Transfers.event answer) with
+      | .more next => t.transfers.reading = .flowing key next ∧ t.transfers.closing = s.transfers.closing
+      | .done text => t.transfers.reading = .ended (.ok text) ∧ t.transfers.closing = s.transfers.closing ++ [.pipe key]
+      | .refused why => t.transfers.reading = .ended (.error why) ∧ t.transfers.closing = s.transfers.closing ++ [.pipe key] := by
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨data,t,read,reply,advance,batch,first,second,writes,result⟩ := plan_read ok answer clock
+  have gave : d.Gives (.pipeRead e key cap resume : Planned σ μ ε ρ τ δ lim) (.ok t) d := by
+    rw [← reply]
+    exact .pipeRead ..
+  have fresh : t.pending.Valid := batch.symm ▸ prior.sound.2.2
+  refine ⟨calls,data,t,prior,run.pipe_reader ok,read,reply,?_,batch,first,second,writes,result⟩
+  have delta : SinkDelta s sample none (.pipeRead e key cap resume) t := by
+    apply SinkDelta.retained
+    rw [writes]
+    exact .refl _
+  simpa using Follow.step prior sample ok gave advance fresh delta
+
+
+
+/-- Expiration removes exactly late entries, scheduling the pipe first
+if it too expired. No callback intervenes and the pending batch is intact. -/
+theorem History.expiration (run : History p cfg mode s d) (ready : s.ExpirationReady sample) :
+    ∃ calls t, Follow p cfg mode calls s d ∧ s.plan sample = .ok (.advance (.ok t)) ∧
+      Follow p cfg mode calls t d ∧ t.pending = s.pending ∧ t.time = max s.time sample ∧
+      t.transfers = (s.transfers.expire t.time).1 ∧
+      (∀ first, t.transfers.latest = some first → t.time < first) ∧
+      (∀ key data, s.transfers.reading = .flowing key data → data.expired t.time →
+        t.transfers.reading = .ended (.error Transfer.late)) ∧
+      let pipes := match s.transfers.reading with
+        | .flowing key data => if data.expired t.time then [Place.pipe key] else []
+        | _ => []
+      let sinks := (s.transfers.writes.entries.filter (·.2.expired t.time)).map (·.1)
+      t.transfers.writes.entries = s.transfers.writes.entries.filter (!·.2.expired t.time) ∧
+      t.transfers.closing = pipes ++ sinks.map Place.sink ∧
+      t.transfers.slots = s.transfers.slots.filter (!sinks.contains ·.1) := by
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨live,clean,empty,late⟩ := ready
+  obtain ⟨t,plan,exactEq,advance,batch,time⟩ := live.expire clean empty late
+  have fresh : t.pending.Valid := batch.symm ▸ prior.sound.2.2
+  rw [← time] at exactEq
+  obtain ⟨next,due,_⟩ := expire_late s.transfers t.time
+  have exactKeys := expire_keys s.transfers t.time
+  simp only [clean,List.nil_append] at exactKeys
+  refine ⟨calls,t,prior,plan,?_,batch,time,exactEq,?_⟩
+  · have delta : SinkDelta s sample none (.advance (.ok t)) t := by
+      apply SinkDelta.retained
+      rw [exactEq,exactKeys.1]
+      exact List.filter_sublist
+    simpa using Follow.step prior sample plan (.advance _) advance fresh delta
+  · rw [exactEq]
+    exact ⟨next,due,exactKeys⟩
+
+/-- The queue head is open. Successful disposal consumes that one
+entry and preserves the call log. The remaining logical descriptors
+still admit complete cleanup without duplicates, including on abort. -/
+theorem History.disposal {place rest} (run : History p cfg mode s d)
+    (ready : s.Connected sample) (head : s.transfers.closing = place :: rest) :
+    ∃ calls e t, Follow p cfg mode calls s d ∧ s.plan sample = .ok (.close e place (.ok t)) ∧
+      d.Has place ∧ t.transfers = {s.transfers with closing := rest} ∧
+      Follow p cfg mode calls t (d.close place) ∧ t.pending = s.pending ∧
+      (d.close place).finish.held = [] ∧
+      (d.close place).finish.closed.Perm (d.close place).made ∧
+      (d.close place).finish.closed.Nodup := by
+  obtain ⟨calls,prior⟩ := run.follow
+  obtain ⟨e,t,_,plan,transfers,advance,batch,_⟩ := ready.close head
+  have fresh : t.pending.Valid := batch.symm ▸ prior.sound.2.2
+  have delta : SinkDelta s sample none (.close e place (.ok t)) t := by
+    apply SinkDelta.retained
+    rw [transfers]
+    exact .refl _
+  have next : Follow p cfg mode calls t (d.close place) := by
+    simpa using Follow.step prior sample plan (.close ..) advance fresh delta
+  exact ⟨calls,e,t,prior,plan,run.sound.1 sample _ plan,transfers,next,batch,
+    next.sound.1.cleanup_prefix.2⟩
+
+
 end LeanGtk.Wayland.Loop
