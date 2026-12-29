@@ -35,4 +35,7 @@ def folds (xs : List Nat) : Nat := xs.foldl (· + ·) 0
 /-- The call is hidden in a loop of the library that was specialized for this function. -/
 def sums (xs : List Nat) : Nat := xs.sum
 
+/-- The library compiled its own pairing of lists, and that one is no loop. -/
+def pairs (xs : List Nat) : List (Nat × Nat) := xs.zip xs
+
 end Tests.Kit.DeepControl

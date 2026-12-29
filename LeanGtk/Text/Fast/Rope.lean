@@ -114,6 +114,15 @@ private theorem splice_eq (ps : List Piece) (size first last : Nat) (cs : List C
     simp [contents,front,List.reverseAux_eq]
   simp only [splice,rev,insertPiece_eq,left,right,show front [] = [] from rfl,List.append_nil]
 
+/-- Every descriptor stands for at least one character, so there are never more of them than characters. -/
+theorem pieces_length (ps : List Piece) : ps.length ≤ (contents ps).length := by
+  induction ps with
+  | nil => exact Nat.zero_le _
+  | cons p ps ih =>
+    rw [contents_cons,List.length_append,piece_length,List.length_cons]
+    have := p.pos
+    omega
+
 /-- Each character is a certified one-byte singleton that can be juxtaposed
 with every other character in this class. CR is deliberately excluded. -/
 def Simple (cs : List Char) : Prop := ∀ c ∈ cs, (Grapheme.Fast.singleton? c).isSome = true

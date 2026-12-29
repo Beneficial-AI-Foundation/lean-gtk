@@ -1,4 +1,5 @@
 import LeanGtk.Anim.Transaction
+import LeanGtk.Core.Fold
 import LeanGtk.Tree.ControlState
 import LeanGtk.Tree.ToLayout
 import LeanGtk.Tree.Lifecycle

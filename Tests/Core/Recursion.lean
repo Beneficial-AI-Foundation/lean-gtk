@@ -1,9 +1,76 @@
+import LeanGtk.A11y.Actions
+import LeanGtk.A11y.Fast.Diff
+import LeanGtk.A11y.Roles
+import LeanGtk.A11y.Tree
+import LeanGtk.Anim.Animatable
+import LeanGtk.Anim.Curve
+import LeanGtk.Anim.Presentation
+import LeanGtk.Anim.ReduceMotion
+import LeanGtk.Anim.ScrollPhysics
+import LeanGtk.Anim.Spring
+import LeanGtk.Anim.Timeline
+import LeanGtk.Anim.Transaction
+import LeanGtk.Anim.Transition
 import LeanGtk.App.Animation
 import LeanGtk.App.ControlState
 import LeanGtk.App.Fast.Blit
 import LeanGtk.App.Runtime
 import LeanGtk.App.ScrollMotion
 import LeanGtk.App.Snapshot
+import LeanGtk.Core.Affine
+import LeanGtk.Core.Basic
+import LeanGtk.Core.Bytes.Lemmas
+import LeanGtk.Core.Bytes.Reader
+import LeanGtk.Core.Bytes.Writer
+import LeanGtk.Core.Color
+import LeanGtk.Core.Decimal
+import LeanGtk.Core.Depth
+import LeanGtk.Core.Error
+import LeanGtk.Core.Fast.EdgeInt
+import LeanGtk.Core.Fast.Region
+import LeanGtk.Core.FastInt
+import LeanGtk.Core.FileDrop
+import LeanGtk.Core.Fold
+import LeanGtk.Core.Geom
+import LeanGtk.Core.Intern
+import LeanGtk.Core.Lawful
+import LeanGtk.Core.Len
+import LeanGtk.Core.Limits
+import LeanGtk.Core.Magnify
+import LeanGtk.Core.PointerShape
+import LeanGtk.Core.Region
+import LeanGtk.Core.Scale
+import LeanGtk.Core.Storable
+import LeanGtk.Core.Utf16
+import LeanGtk.Core.Value
+import LeanGtk.Core.Walk
+import LeanGtk.Event.Arrival
+import LeanGtk.Event.Check
+import LeanGtk.Event.Compose
+import LeanGtk.Event.Dispatch
+import LeanGtk.Event.DragDrop
+import LeanGtk.Event.EditorInput
+import LeanGtk.Event.Fast.Coalesce
+import LeanGtk.Event.FileDrop
+import LeanGtk.Event.Focus
+import LeanGtk.Event.Gesture.Arena
+import LeanGtk.Event.Gesture.Drag
+import LeanGtk.Event.Gesture.Press
+import LeanGtk.Event.Grab
+import LeanGtk.Event.HitTest
+import LeanGtk.Event.HitWork
+import LeanGtk.Event.Input
+import LeanGtk.Event.KeyState
+import LeanGtk.Event.Keys
+import LeanGtk.Event.Magnify
+import LeanGtk.Event.ModalScope
+import LeanGtk.Event.Pointing
+import LeanGtk.Event.Scroll
+import LeanGtk.Event.SecureAction
+import LeanGtk.Event.Shortcut
+import LeanGtk.Event.TextInput
+import LeanGtk.Event.TextSelection
+import LeanGtk.Event.Validate
 import LeanGtk.Graphics.Blur
 import LeanGtk.Graphics.Bounds
 import LeanGtk.Graphics.Checksum
@@ -66,6 +133,7 @@ import LeanGtk.Graphics.Png.ChunkLemmas
 import LeanGtk.Graphics.Png.Chunks
 import LeanGtk.Graphics.Png.Decode
 import LeanGtk.Graphics.Png.Encode
+import LeanGtk.Graphics.Png.Fuel
 import LeanGtk.Graphics.Png.ParseLemmas
 import LeanGtk.Graphics.Png.PixelLemmas
 import LeanGtk.Graphics.Png.Pixels
@@ -75,6 +143,100 @@ import LeanGtk.Graphics.RenderCounted
 import LeanGtk.Graphics.Stroke
 import LeanGtk.Graphics.StrokeLemmas
 import LeanGtk.Graphics.Surface
+import LeanGtk.Layout.Align
+import LeanGtk.Layout.Box
+import LeanGtk.Layout.Check
+import LeanGtk.Layout.Constraints
+import LeanGtk.Layout.DebugPaint
+import LeanGtk.Layout.Distribute
+import LeanGtk.Layout.Fast.Boundaries
+import LeanGtk.Layout.Fast.Cache
+import LeanGtk.Layout.Fast.Scratch
+import LeanGtk.Layout.Fast.Session
+import LeanGtk.Layout.Frame
+import LeanGtk.Layout.Grid
+import LeanGtk.Layout.Lawful
+import LeanGtk.Layout.Mirror
+import LeanGtk.Layout.Node
+import LeanGtk.Layout.Overlay
+import LeanGtk.Layout.Place
+import LeanGtk.Layout.Protocol
+import LeanGtk.Layout.Scroll
+import LeanGtk.Layout.Snap
+import LeanGtk.Layout.Stack
+import LeanGtk.Layout.Target
+import LeanGtk.Layout.TextLeaf
+import LeanGtk.Layout.Viewport
+import LeanGtk.Style.Contrast
+import LeanGtk.Style.Fast.LazyIcon
+import LeanGtk.Style.Symbols
+import LeanGtk.Style.Theme
+import LeanGtk.Style.Tokens
+import LeanGtk.Style.Typography
+import LeanGtk.Text.Attributed
+import LeanGtk.Text.BidiLayout
+import LeanGtk.Text.BidiPaint
+import LeanGtk.Text.Break
+import LeanGtk.Text.Buffer
+import LeanGtk.Text.Caret
+import LeanGtk.Text.Edit
+import LeanGtk.Text.EditCommands
+import LeanGtk.Text.EditorLayout
+import LeanGtk.Text.Fast.Atlas
+import LeanGtk.Text.Fast.AtlasRead
+import LeanGtk.Text.Fast.AtlasRender
+import LeanGtk.Text.Fast.Boundaries
+import LeanGtk.Text.Fast.CachedLayout
+import LeanGtk.Text.Fast.Editor
+import LeanGtk.Text.Fast.GlyphCache
+import LeanGtk.Text.Fast.Grapheme
+import LeanGtk.Text.Fast.Insert
+import LeanGtk.Text.Fast.LazyFace
+import LeanGtk.Text.Fast.ParagraphCache
+import LeanGtk.Text.Fast.Relayout
+import LeanGtk.Text.Fast.Reshape
+import LeanGtk.Text.Fast.Rope
+import LeanGtk.Text.Fast.Segments
+import LeanGtk.Text.Fast.ShapeCache
+import LeanGtk.Text.Font.Cmap
+import LeanGtk.Text.Font.Discovery
+import LeanGtk.Text.Font.Face
+import LeanGtk.Text.Font.Fallback
+import LeanGtk.Text.Font.Glyf
+import LeanGtk.Text.Font.Gpos
+import LeanGtk.Text.Font.GposMarks
+import LeanGtk.Text.Font.Gsub
+import LeanGtk.Text.Font.Kern
+import LeanGtk.Text.Font.Metrics
+import LeanGtk.Text.Font.Name
+import LeanGtk.Text.Font.OpenTypeLayout
+import LeanGtk.Text.Font.Outline
+import LeanGtk.Text.Font.Post
+import LeanGtk.Text.Font.Sfnt
+import LeanGtk.Text.Font.Tables
+import LeanGtk.Text.FontAsset
+import LeanGtk.Text.History
+import LeanGtk.Text.Markdown
+import LeanGtk.Text.Measure
+import LeanGtk.Text.Navigate
+import LeanGtk.Text.Paragraph
+import LeanGtk.Text.Render
+import LeanGtk.Text.Search
+import LeanGtk.Text.Shape
+import LeanGtk.Text.Shape2
+import LeanGtk.Text.Truncate
+import LeanGtk.Text.Unicode.Bidi
+import LeanGtk.Text.Unicode.BidiExplicit
+import LeanGtk.Text.Unicode.BidiPairs
+import LeanGtk.Text.Unicode.Grapheme
+import LeanGtk.Text.Unicode.LineBreak
+import LeanGtk.Text.Unicode.Mirroring
+import LeanGtk.Text.Unicode.Tables.Lookup
+import LeanGtk.Text.Unicode.Tables.Properties
+import LeanGtk.Text.Unicode.Utf8
+import LeanGtk.Tree.BundledFonts
+import LeanGtk.Tree.ControlMotion
+import LeanGtk.Tree.ControlState
 import LeanGtk.Tree.Env
 import LeanGtk.Tree.Fast.Arena
 import LeanGtk.Tree.Fast.Columns
@@ -89,9 +251,23 @@ import LeanGtk.Tree.Fast.Reconcile
 import LeanGtk.Tree.Fast.Reflow
 import LeanGtk.Tree.Fast.Spans
 import LeanGtk.Tree.Fast.Update
+import LeanGtk.Tree.Field
+import LeanGtk.Tree.FontDiscovery
+import LeanGtk.Tree.Id
+import LeanGtk.Tree.Keyed
 import LeanGtk.Tree.KeyedCounted
+import LeanGtk.Tree.Lifecycle
+import LeanGtk.Tree.Node
+import LeanGtk.Tree.Paint
 import LeanGtk.Tree.PixelStore
 import LeanGtk.Tree.Presentation
+import LeanGtk.Tree.Reconcile
+import LeanGtk.Tree.Retained
+import LeanGtk.Tree.Scroll
+import LeanGtk.Tree.State
+import LeanGtk.Tree.ToLayout
+import LeanGtk.Tree.Transaction
+import LeanGtk.Tree.Transition
 import LeanGtk.View.Animation
 import LeanGtk.View.Basic
 import LeanGtk.View.Binding
@@ -116,6 +292,8 @@ import LeanGtk.Widgets.ContentOverlay
 import LeanGtk.Widgets.ControlState
 import LeanGtk.Widgets.Disclosure
 import LeanGtk.Widgets.Divider
+import LeanGtk.Widgets.Fast.Editor
+import LeanGtk.Widgets.Fast.Lazy
 import LeanGtk.Widgets.FileChooser
 import LeanGtk.Widgets.FindBar
 import LeanGtk.Widgets.Form
@@ -176,8 +354,12 @@ private inductive Bound where
   | bucket
   /-- One call for each band of a parallel frame, `parallel_bands_bounded`. -/
   | bands
-  /-- Row 7c.rec.image of the plan decides it. Nothing is claimed here. -/
-  | later
+  /-- A glyph made of glyphs: at most `Limits.glyphDepth` + 1 levels, and `outline_levels_suffice`. -/
+  | visits
+  /-- Insertion into a balanced tree, one call for each of its levels. -/
+  | balanced
+  /-- One call for each bit of a code of the fixed Huffman table, at most 9. It fills the table once. -/
+  | bits
   deriving Repr
 
 private def compare (area : String) (found : List String) (known : List (String × Bound)) : IO Nat := do
@@ -195,6 +377,13 @@ private def control : IO Nat := do
   return (← expect "planted functions" (found == ["Tests.Kit.DeepControl.Tree.count",
       "Tests.Kit.DeepControl.Tree.countAll","Tests.Kit.DeepControl.adds","Tests.Kit.DeepControl.sums"])) +
     (← expect "planted loops were read" (count > 6))
+
+private def core : List (String × Bound) := [
+  ("Nested.depth",.statement),("Nested.nodes",.statement),("Value.decEq",.replaced),("Value.decEqFields",.replaced),
+  ("Value.decEqList",.replaced),("Value.fieldsText",.replaced),("Value.listText",.replaced),
+  ("Value.toText",.replaced),("Walk.fold",.replaced)]
+
+private def text : List (String × Bound) := [("Sfnt.Glyf.outlineAux",.visits),("Sfnt.Gsub.coverage",.balanced)]
 
 private def view : List (String × Bound) := [
   ("LocalState.visit",.levels),("Node.mapMessages",.replaced),("Node.overridesAt",.statement),
@@ -216,13 +405,13 @@ private def frame : List (String × Bound) := [
 
 private def raster : List (String × Bound) := [
   ("Clip.bounds",.levels),("Clip.cov",.levels),("Damage.nested",.levels),("Damage.same",.levels),
-  ("Damage.sameChildren",.levels),("Damage.siblings",.levels),("Deflate.Ref.rev",.later),
-  ("Deflate.deflateStoredFrom",.later),("DisplayList.Bounds.atMap",.levels),
+  ("Damage.sameChildren",.levels),("Damage.siblings",.levels),("Deflate.Ref.rev",.bits),
+  ("Deflate.deflateStoredFrom",.replaced),("DisplayList.Bounds.atMap",.levels),
   ("DisplayList.Bounds.children",.levels),("DisplayList.checkChildren",.levels),
   ("DisplayList.checkClip",.levels),("DisplayList.checkNode",.levels),("DisplayList.cull",.levels),
   ("DisplayList.cullChildren",.levels),("DisplayList.depth",.statement),("DisplayList.eval",.levels),
-  ("DisplayList.evalChildren",.levels),("DisplayList.nodes",.statement),("Inflate.blocksW",.later),
-  ("Inflate.codesW",.later),("Inflate.decodeGoW",.later),("Inflate.readLengthsW",.later),
+  ("DisplayList.evalChildren",.levels),("DisplayList.nodes",.statement),("Inflate.blocksW",.statement),
+  ("Inflate.codesW",.statement),("Inflate.decodeGoW",.statement),("Inflate.readLengthsW",.statement),
   ("Occlusion.select?",.levels),("Parallel.bands",.bands),("Parallel.run",.levels),("Parallel.start",.bands),
   ("Raster.Coverage.natSum",.statement),("Raster.FillProof.psum",.statement),
   ("Raster.SmallSort.before",.statement),("Raster.SmallSort.behind",.statement),
@@ -282,6 +471,87 @@ private def loops : IO Nat := do
   return bad + (← expect "the trees differ" (texts 9 (bush 5 7) != texts 9 (bush 5 11) &&
     (texts 9 (bush 5 7)).length > 20))
 
+/-- Values of every kind, with an order and a depth that matter. -/
+private def values : Nat → List Value
+  | 0 => [.unit,.bool true,.bool false,.int 3,.int (-3),.string "a\"b",.string "",.bytes ⟨#[1,2]⟩,.list [],.record []]
+  | n+1 =>
+    let xs := values n
+    let some := xs.take 4 ++ xs.drop (xs.length - 3)
+    xs ++ some.map (fun v => .list [v]) ++ some.map (fun v => .list [v,.unit]) ++ some.map (fun v => .list [.unit,v]) ++
+      some.map (fun v => .record [("x",v),("y",.int 1)]) ++ some.map (fun v => .record [("y",v),("x",.int 1)]) ++
+      some.map (.variant "x") ++ some.map (.variant "y")
+
+-- The recursions again, because compiled code of the library uses the loops.
+private def alike : Nat → Value → Value → Bool
+  | 0,_,_ => false
+  | d+1,a,b => match a, b with
+    | .unit,.unit => true
+    | .bool x,.bool y => x == y
+    | .int x,.int y => x == y
+    | .string x,.string y => x == y
+    | .bytes x,.bytes y => x == y
+    | .list xs,.list ys => xs.length == ys.length && (xs.zip ys).all fun p => alike d p.1 p.2
+    | .record xs,.record ys => xs.length == ys.length &&
+      (xs.zip ys).all fun p => p.1.1 == p.2.1 && alike d p.1.2 p.2.2
+    | .variant s x,.variant t y => s == t && alike d x y
+    | _,_ => false
+
+private def printed : Nat → Value → String
+  | 0,_ => ""
+  | d+1,v => match v with
+    | .unit => "Value.unit"
+    | .bool b => s!"(Value.bool {b})"
+    | .int i => s!"(Value.int {i})"
+    | .string t => s!"(Value.string {t.quote})"
+    | .bytes b => s!"(Value.bytes {b.data.toList})"
+    | .list xs => s!"(Value.list [{", ".intercalate (xs.map (printed d))}])"
+    | .record fs => s!"(Value.record [{", ".intercalate (fs.map fun f => s!"({f.1.quote}, {printed d f.2})")}])"
+    | .variant t p => s!"(Value.variant {t.quote} {printed d p})"
+
+private def valueLoops : IO Nat := do
+  let vs := values 3
+  let wrong := vs.flatMap fun a => (vs.filter fun b => (a == b) != alike 9 a b).map fun b => (a,b)
+  let texts := vs.filter fun v => v.toText != printed 9 v
+  return (← expect s!"{vs.length} values, {vs.eraseDups.length} different" (vs.eraseDups.length ≥ 100)) +
+    (← expect s!"comparison, {wrong.length} wrong" wrong.isEmpty) +
+    (← expect s!"text, {texts.length} wrong" texts.isEmpty)
+
+/-- What bounds the stack of a function of Lean's library. -/
+private inductive LibraryBound where
+  /-- One call for each halving of the input, or for each level of a balanced tree. -/
+  | halving
+  /-- A short input: tables of a font (256), characters of a replacement (`TextEvent.replaceable`), pressed buttons
+  and the path from the root to one view. -/
+  | short
+  /-- The loop calls itself through the monad. Here the monad is `Id` or `Option`, and the call is the last action.
+  Cases of `core.stress` run it for 1,000,000 rounds. -/
+  | monad
+  /-- A bucket of a hash table. -/
+  | bucket
+  /-- In statements and checks of tests only. -/
+  | statement
+  deriving Repr
+
+private def library : List (String × LibraryBound) := [
+  ("Array.foldlMUnsafe.fold",.monad),("Array.foldrMUnsafe.fold",.monad),("Array.mapFinIdxMUnsafe.map",.monad),
+  ("Array.mapMUnsafe.map",.monad),("List.MergeSort.Internal.mergeSortTR₂.run",.halving),
+  ("List.MergeSort.Internal.mergeSortTR₂.run'",.halving),("List.decidableBAll",.short),
+  ("List.decidableBEx",.statement),("List.foldr",.statement),("List.instDecidablePairwise",.short),
+  ("List.mapM.loop",.monad),("Std.DHashMap.Internal.AssocList.foldlM",.bucket),
+  ("Std.DHashMap.Internal.AssocList.replace",.bucket),("Std.DTreeMap.Internal.Impl.maxView",.halving),
+  ("Std.DTreeMap.Internal.Impl.minView",.halving),("Subarray.mergeSort",.halving)]
+
+private def libraryUse : IO Nat := do
+  let found := libraryCalls% [LeanGtk.Core,LeanGtk.Tree,LeanGtk.View,LeanGtk.Event,LeanGtk.Widgets,LeanGtk.Layout,
+    LeanGtk.Style,LeanGtk.Anim,LeanGtk.A11y,LeanGtk.Text,LeanGtk.Graphics]
+  let planted := libraryCalls% [Tests.Kit.DeepControl]
+  let names := library.map (·.1)
+  let new := found.filter (!names.contains ·)
+  let gone := names.filter (!found.contains ·)
+  return (← expect s!"library functions without a reason: {new}" new.isEmpty) +
+    (← expect s!"library functions that are gone: {gone}" gone.isEmpty) +
+    (← expect s!"planted library call, {planted}" (planted == ["List.zip"]))
+
 /-- A dashed line has all its edges after the rounds that the stroker allows. Half of them are not enough, so the
 check can fail. -/
 private def rounds : IO Nat := do
@@ -304,9 +574,11 @@ private def rounds : IO Nat := do
 def suite : Suite where
   name := "core.recursion"
   run := do
-    return (← control) + (← loops) + (← rounds) +
-      (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Fold,
-        LeanGtk.Core.Walk]).2 view) +
+    return (← control) + (← loops) + (← rounds) + (← valueLoops) + (← libraryUse) +
+      (← compare "core" (deepCalls% [LeanGtk.Core]).2 core) +
+      -- Both are functions of fonts. Nothing uses stack for a unit of a text.
+      (← compare "text" (deepCalls% [LeanGtk.Text]).2 text) +
+      (← compare "view" (deepCalls% [LeanGtk.View,LeanGtk.Widgets,LeanGtk.Tree.Env,LeanGtk.Core.Walk]).2 view) +
       (← compare "frame" (deepCalls% [LeanGtk.Tree,LeanGtk.App.Runtime,LeanGtk.App.ScrollMotion,
         LeanGtk.App.Animation,LeanGtk.App.ControlState,LeanGtk.App.Snapshot]).2 frame) +
       (← compare "raster" (deepCalls% [LeanGtk.Graphics,LeanGtk.App.Fast.Blit]).2 raster)

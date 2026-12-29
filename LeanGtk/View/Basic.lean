@@ -29,7 +29,12 @@ instance : Monad (ViewM μ) where
 The library's `for` binds the first round to the rest of the loop. In this monad every round then
 waits on the stack for the next one. Run the loop on the array of nodes instead, where the compiler
 turns it into a real loop. `forIn_list`, `forIn_array` and `forIn_range` show that nothing changes
-but the stack. -/
+but the stack.
+
+This works for `for` only. `xs.foldlM`, `xs.foldrM` and `n.forM` are functions of Lean's library that call the
+monad's bind for each round, so in a view builder they use stack for each round. With a stack of 1 MiB they fail
+between 5,000 and 100,000 rounds. Use `for` with `let mut` in place of them. `forM` and `mapM` over a list or an
+array are loops. -/
 
 /-- `for` in a view builder, in constant stack for each collection whose loop is a tail call. -/
 @[always_inline] instance (priority := high) ViewM.instForIn {ρ : Type _} {α : Type _}
@@ -87,7 +92,8 @@ theorem ViewM.forIn_range {β : Type} (xs : Std.Legacy.Range) (init : β)
   refine congrArg ViewM.mk (funext fun acc => ?_)
   rw [Std.Legacy.Range.forIn_eq_forIn_range']
 
-/-- A block of views emitting messages of type `μ`. -/
+/-- A block of views emitting messages of type `μ`. Write its loops with `for` or `ForEach`. In a block with tens
+of thousands of rounds, `foldlM`, `foldrM` and `Nat.forM` can overflow the stack. -/
 abbrev View (μ : Type) := ViewM μ PUnit
 
 namespace ViewM

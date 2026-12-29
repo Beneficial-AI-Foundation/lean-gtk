@@ -4,11 +4,26 @@ import LeanGtk.Audio.Clip
 import LeanGtk.Audio.Fast.All
 import LeanGtk.Audio.Wav
 import LeanGtk.Backend.X11.Present
+import LeanGtk.Core.Bytes.Writer
+import LeanGtk.Core.FileDrop
+import LeanGtk.Core.Fold
+import LeanGtk.Core.Storable
+import LeanGtk.Graphics.Deflate
 import LeanGtk.Graphics.Fast.Fill
 import LeanGtk.Graphics.Fast.Stroke
+import LeanGtk.Graphics.Inflate
 import LeanGtk.Graphics.Png.Decode
 import LeanGtk.Graphics.Png.Encode
 import LeanGtk.Text.Buffer
+import LeanGtk.Text.Edit
+import LeanGtk.Text.EditorLayout
+import LeanGtk.Text.Fast.Rope
+import LeanGtk.Text.Font.Cmap
+import LeanGtk.Text.Font.Gsub
+import LeanGtk.Text.Font.Kern
+import LeanGtk.Text.Font.Outline
+import LeanGtk.Text.Markdown
+import LeanGtk.Text.Navigate
 import LeanGtk.Text.Search
 import LeanGtk.Text.Unicode.Utf8
 import LeanGtk.View.Builder
@@ -16,6 +31,8 @@ import LeanGtk.View.Environment
 import LeanGtk.View.Stateful
 import LeanGtk.Widgets.Disclosure
 import LeanGtk.Widgets.Divider
+import LeanGtk.Widgets.TabView
+import LeanGtk.Widgets.Toggle
 import Tests.Kit.Suite
 
 /-!
@@ -202,6 +219,162 @@ private def glyphs : List Case := [
   ⟨"glyphs, one long line",40000,200000,fun n =>
     return (← paragraph (String.ofList (List.replicate n 'a')) {lineHeight := 16}) == some (1,n)⟩]
 
+private def cyc (s : String) (n : Nat) : String := String.join (List.replicate (n / s.length) s)
+
+private def order (s : String) : Nat :=
+  match Bidi.resolveString .default s with
+  | .ok ps => ps.foldl (fun k p => k + p.line.order.length) 0
+  | .error _ => 0
+
+private def buffer (s : String) (e : Edit) : Option (TextBuffer .default) :=
+  (TextBuffer.ofString .default s >>= (·.apply e)).toOption
+
+/-- Texts that make one unit, one nesting or one table as large as the text itself. -/
+private def units : List Case := [
+  ⟨"characters, one cluster",100000,1000000,fun n =>
+    return (Grapheme.clusters ("a" ++ cyc "\u0301" n)).size == 1⟩,
+  ⟨"characters, nested isolates",100000,1000000,fun n => return order (cyc "\u2066" n) == n⟩,
+  ⟨"characters, open brackets",100000,1000000,fun n => return order ("א" ++ cyc "(" n) == n + 1⟩,
+  ⟨"characters, closed isolates",99999,999999,fun n => return order (cyc "\u2067a\u2069" n) == n⟩,
+  ⟨"characters, paragraphs",100000,1000000,fun n => return order (cyc "a\u2029" n) == n⟩,
+  ⟨"characters, open marks of Markdown",100000,1000000,fun n => do
+    let .ok a := Markdown.parse .default (cyc "[a" n) | return false
+    return a.spans.size == 1 && a.text.length == n⟩,
+  ⟨"characters, spans of Markdown",100000,1000000,fun n => do
+    let .ok a := Markdown.parse .default (cyc "*a*b" n) | return false
+    return a.spans.size == n / 2 && a.text.length == n / 2⟩,
+  ⟨"characters, one word",100000,1000000,fun n => do
+    let some b := buffer (cyc "a" n) (.select n n) | return false
+    let .ok c := b.apply (.move .word .backward) | return false
+    return c.caret == 0 && Navigate.wordRangeAt b (n / 2) == (0,n)⟩,
+  ⟨"characters, one line",100000,1000000,fun n => do
+    let some b := buffer ("\n" ++ cyc "a" n) (.select n n) | return false
+    let .ok c := b.apply (.move .line .backward) | return false
+    return c.caret == 0⟩,
+  -- Each comparison that fails near the end falls back through the whole table.
+  ⟨"characters, search with a long prefix",100000,1000000,fun n => do
+    let .ok r := TextSearch.inString .default (cyc "a" n) (cyc "a" (n / 2) ++ "b") | return false
+    return r.hits.isEmpty && r.comparisons > 2 * n⟩,
+  ⟨"characters, pieces of a table",100000,1000000,fun n => do
+    let mut b : Rope.Buffer .default := .contextual (.empty _)
+    for _ in [0:n] do
+      let .ok c := b.apply (.insert "x") | return false
+      b := c
+    -- The middle edit walks half of the pieces, and all of them are joined again.
+    let .ok c := b.apply (.select (n / 2) (n / 2)) | return false
+    let .ok d := c.apply (.insert "yz") | return false
+    let .table t := d | return false
+    return t.pieces.length == n + 1 && d.compact.abs.length == n + 2⟩,
+  -- The window is as high as the text, because only visible rows are marked.
+  ⟨"characters, marked rows of an editor",20000,100000,fun n => do
+    let some b := buffer (cyc "ab cd " n) .selectAll | return false
+    let .ok e := EditorLayout.make ((← fonts).face .body) b ⟨.ofPx 300,.ofPx n⟩ 12 16 | return false
+    return e.selection.length > n / 100⟩]
+
+private def font (lim : Limits) (glyphs : Array ByteArray) : Result (Sfnt.Glyf.Font lim glyphs.size) :=
+  let (loca,data) := glyphs.foldl (fun (w,d) g =>
+    let next := d ++ g
+    (w.u32be next.size.toUInt32,next)) ((Bytes.Writer.empty 32).u32be 0,ByteArray.empty)
+  Sfnt.Glyf.readGlyphs lim data loca.bytes true glyphs.size
+
+-- A glyph made of `count` copies of glyph `gid`.
+private def madeOf (gid count : Nat) : ByteArray :=
+  ((List.range count).foldl (fun (w : Bytes.Writer) i =>
+    (w.u16be (if i + 1 == count then 2 else 34)).u16be gid.toUInt16 |>.zeros 2)
+      ((Bytes.Writer.empty 32).i16be (-1) |>.zeros 8)).bytes
+
+-- Glyph 0 is empty, and each of the others is made of the one before.
+private def chain (length : Nat) (copies : Nat := 1) : Array ByteArray :=
+  #[ByteArray.empty] ++ (Array.range length).map (madeOf · copies)
+
+private def fails {α : Type} (r : Result α) (test : Error → Bool) : Bool :=
+  match r with
+  | .ok _ => false
+  | .error e => test e
+
+/-- Crafted fonts. The limit for levels is 250 times the default in most of them, so that the visits and the
+stack are what is left. -/
+private def crafted : List Case :=
+  let deep : Limits := {Limits.default with glyphDepth := 2000}
+  [⟨"levels, glyph in a glyph",2000,2000,fun n => do
+    let .ok f := font deep (chain n) | return false
+    let .ok o := f.outline n | return false
+    return o.work.calls == n + 1⟩,
+  ⟨"levels, glyph in a glyph, too many",20000,60000,fun n => do
+    let .ok f := font deep (chain n) | return false
+    let .ok g := font .default (chain n) | return false
+    return fails (f.outline n) (· matches .limitExceeded .glyphDepth 2001 2000) &&
+      fails (g.outline n) (· matches .limitExceeded .glyphDepth 9 8) && (g.outline 8).isOk⟩,
+  -- 2^n visits without the budget.
+  ⟨"levels, glyphs that double",60,2000,fun n => do
+    let .ok f := font deep (chain n 2) | return false
+    return fails (f.outline n) (· matches .malformed "glyf" ..) && (f.outline 11).isOk⟩,
+  ⟨"components, one glyph",4095,4095,fun n => do
+    let .ok f := font .default #[ByteArray.empty,madeOf 0 n,madeOf 0 (n + 1)] | return false
+    return (f.outline 1).isOk && fails (f.outline 2) (· matches .malformed "glyf" ..)⟩,
+  ⟨"points, one contour",60000,65535,fun n => do
+    let w := (Bytes.Writer.empty (n + 32)).u16be 1 |>.zeros 8 |>.u16be (n - 1).toUInt16 |>.u16be 0
+    let flags := (List.replicate n (0x31 : UInt8)).foldl Bytes.Writer.u8 w
+    let .ok f := font .default #[flags.bytes] | return false
+    let .ok o := f.outline 0 | return false
+    return o.work.points == n⟩,
+  ⟨"records, character map",100000,1000000,fun n => do
+    let w := (Bytes.Writer.empty (12 * n + 32)).u16be 0 |>.u16be 1 |>.u16be 3 |>.u16be 10 |>.u32be 12
+      |>.u16be 12 |>.u16be 0 |>.u32be (16 + 12 * n).toUInt32 |>.u32be 0 |>.u32be n.toUInt32
+    let table := (List.range n).foldl (fun (w : Bytes.Writer) i =>
+      w.u32be i.toUInt32 |>.u32be i.toUInt32 |>.u32be 7) w
+    let .ok c := Sfnt.parseCmap table.bytes 9 | return false
+    return c.glyphOfUnicode (n - 1) == some 7 && c.glyphOfUnicode n == none⟩,
+  ⟨"records, kerning tables",20000,65535,fun n => do
+    let w := (Bytes.Writer.empty (14 * n + 32)).u16be 0 |>.u16be n.toUInt16
+    let table := (List.range n).foldl (fun (w : Bytes.Writer) _ =>
+      w.u16be 0 |>.u16be 14 |>.u16be 1 |>.zeros 8) w
+    let .ok k := Sfnt.Kern.parse table.bytes 9 | return false
+    return k.subs.size == n && (k.lookup 1 2).toOption == some 0⟩,
+  -- One lookup that joins the glyphs 2 and 3.
+  ⟨"glyphs, substitution",100000,1000000,fun n => do
+    let table := ([1,0,10,30,44, 1,0x4446,0x4c54,8, 4,0, 0,0xffff,1,0, 1,0x6c69,0x6761,8, 0,1,0, 1,4,
+      4,0,1,8, 1,8,1,14, 1,1,2, 1,4, 5,2,3] : List UInt16).foldl Bytes.Writer.u16be (Bytes.Writer.empty 128)
+    let .ok d := Sfnt.OpenTypeLayout.parse .default .gsub table.bytes 8 | return false
+    let .ok plan := d.select {features := ["liga"]} | return false
+    let input := (Array.range n).map fun i => 2 + i % 2
+    let .ok out := Sfnt.Gsub.apply plan input | return false
+    return out.glyphs.size == n / 2 && !(Sfnt.Gsub.apply plan input n).isOk⟩]
+
+private def decoded (lim : Limits) (w h : Nat) (kind : UInt8) (interlace : UInt8) (chunks : ByteArray) : Bool :=
+  let head := Png.be32 w.toUInt32 ++ Png.be32 h.toUInt32 ++ ⟨#[8,kind,0,0,interlace]⟩
+  match Png.decode lim (Png.signature ++ Png.chunk Png.tIHDR head ++ chunks ++ Png.chunk Png.tIEND .empty) with
+  | .ok s => s.w == w && s.h == h
+  | .error _ => false
+
+/-- Crafted pictures: each has one kind of part as often as possible. -/
+private def pictures : List Case :=
+  let wide : Limits := {Limits.default with side := 1000000, imageSide := 1000000}
+  let gray (n : Nat) (filter : UInt8) : ByteArray := ⟨Array.replicate n filter⟩
+  [⟨"chunks, one byte of data in each",100000,1000000,fun n =>
+    -- 11 bytes are around the one stored block, and a row begins with its filter.
+    let data := Deflate.zlibFixed (gray (n + 1) 0) (lz77 := false)
+    let chunks := (List.range data.size).foldl (fun out i =>
+      out ++ Png.chunk Png.tIDAT (data.extract i (i + 1))) ByteArray.empty
+    return data.size > n / 2 && decoded wide n 1 0 0 chunks⟩,
+  ⟨"chunks, empty and unknown",100000,1000000,fun n =>
+    let none := (List.range n).foldl (fun out _ => out ++ Png.chunk "teXt".toUTF8 .empty) ByteArray.empty
+    return decoded .default 1 1 0 0 (none ++ Png.chunk Png.tIDAT (Deflate.zlibStored (gray 2 0)))⟩,
+  ⟨"blocks, empty",100000,1000000,fun n =>
+    let none := (List.range n).foldl (fun out _ => out ++ Deflate.storedHeader false 0) ByteArray.empty
+    let last := Deflate.storedBlock true (gray 2 0)
+    return decoded .default 1 1 0 0 (Png.chunk Png.tIDAT (Deflate.zlibWrap (none ++ last) (gray 2 0)))⟩,
+  ⟨"rows, one pixel in each",100000,1000000,fun n =>
+    let data := Png.chunk Png.tIDAT (Deflate.zlibFixed (gray (2 * n) 4))
+    return decoded wide 1 n 0 0 data && decoded wide 1 n 0 1 data &&
+      -- One row more than the data have.
+      !decoded wide 1 (n - 1) 0 0 data⟩,
+  -- About 1000 times the size of the file. The limit is the size that the header promises.
+  ⟨"bytes, data that expand",1000000,100000000,fun n =>
+    let data := Deflate.zlibFixed (gray n 0)
+    return data.size < n / 50 && (Inflate.zlibDecode .imageSide n data).isOk &&
+      fails (Inflate.zlibDecode .imageSide 1000 data) (· matches .limitExceeded .imageSide ..)⟩]
+
 private def children : List Case := [
   -- With the container this is `Limits.nodes`, 2²⁰.
   ⟨"children, layout, accessibility, hit test and focus",60000,1048575,fun n => do
@@ -231,6 +404,40 @@ private def lines (n : Nat) : Path := ⟨(Array.range n).flatMap fun i =>
   let x : Rat := (i % 300 : Nat)
   let y : Rat := (i / 300 % 300 : Nat)
   #[.moveTo ⟨x,y⟩,.lineTo ⟨x + 1,y + 1/2⟩]⟩
+
+/-- Lists inside each other. -/
+private def nested (n : Nat) : Value := (List.range n).foldl (fun v _ => .list [v]) .unit
+
+/-- A key can have any depth. It is compared, hashed and kept between frames. -/
+private def keys : List Case := [
+  ⟨"key levels, compared",100000,1000000,fun n =>
+    return nested n == nested n && nested n != nested (n + 1)⟩,
+  ⟨"key levels, printed",100000,1000000,fun n =>
+    return (nested n).toText.length == 15 * n + 10⟩,
+  ⟨"key levels, two windows",100000,1000000,fun n => do
+    let page (k : Nat) : Node Nat := {kind := .zstack, children := #[{kind := .spacer, key := some (nested k)}]}
+    let cfg : Runtime.Config Nat .default := {
+      context := {fonts := ← fonts, constraints := .tight ⟨.ofPx 9,.ofPx 9⟩}, target := {w := 9,h := 9}}
+    let p : Program Nat Nat Empty Unit := {
+      init := (n,[]), update := fun m _ => (m,[]), scene := fun k => Window "" (.emit (page k))}
+    let (s,o) := Runtime.start p cfg
+    let (s,q) := Runtime.step p s (.retry [{message := n + 1}])
+    return o.errors.isEmpty && q.errors.isEmpty && s.front.isSome⟩,
+  ⟨"items, tabs and radio buttons",100000,1000000,fun n =>
+    let options := (Array.range n).map fun i => (i,"x")
+    let tabs := (TabView (μ := Nat) ⟨n - 1,id⟩ options fun _ => pure ()).one
+    let radio := (RadioGroup (μ := Nat) "x" ⟨n - 1,id⟩ options).one
+    return (tabs.children[0]?.map (·.children.size)) == some n && radio.children.size == n + 1⟩,
+  ⟨"items, list of a local state",100000,1000000,fun n =>
+    return ((Storable.decode (Storable.encode (List.replicate n 1)) : Option (List Nat)).map List.length) == some n⟩,
+  ⟨"items, pairs of two lists",100000,1000000,fun n =>
+    return ((List.replicate n 1).zip (List.replicate n 2)).length == n⟩,
+  ⟨"items, URI list",20000,100000,fun n =>
+    let lim : Limits := {Limits.default with children := n, clipboard := 100 * n}
+    let text := (List.range n).foldl (fun s i => s ++ s!"file:///f{i}\r\n") ""
+    return match FileDrop.decode lim text.toUTF8 with
+      | .ok p => p.files.size == n
+      | .error _ => false⟩]
 
 /-- Loops over the subpaths and edges of one path. A path has no limit of its own. -/
 private def edges : List Case := [
@@ -309,7 +516,8 @@ private def unchecked : List Case := [
     let rows := OutlineGroup.rows (μ := Nat) #[nestedOutline n] id toString (fun _ => ⟨true,fun _ => 0⟩) id
     return rows.size == n && rows.back?.any fun r => r.key == some (.int 0)⟩]
 
-private def cases : List Case := pixels ++ edges ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
+private def cases : List Case :=
+  pixels ++ edges ++ keys ++ units ++ crafted ++ pictures ++ bytes ++ glyphs ++ children ++ nesting ++ unchecked
 
 /-- Best time of five runs, in nanoseconds. -/
 private def best (act : IO Bool) : IO Nat := do

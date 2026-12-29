@@ -4,7 +4,13 @@ import LeanGtk.App.Stored
 import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.Core.Fold
 import LeanGtk.Graphics.Fuel
+import LeanGtk.Graphics.Png.Fuel
+import LeanGtk.Text.Font.Cmap
+import LeanGtk.Text.Font.Outline
+import LeanGtk.Text.Markdown
+import LeanGtk.Text.Search
 import LeanGtk.View.Environment
 import LeanGtk.Widgets.Disclosure
 
@@ -63,6 +69,23 @@ def builder_loops : Prop :=
   ∀ {μ β : Type} (xs : Std.Legacy.Range) (init : β) (f : Nat → β → ViewM μ (ForInStep β)),
     forIn xs init f = (@instForInOfForIn' _ _ _ _
       Std.Legacy.Range.instForIn'NatInferInstanceMembershipOfMonad).forIn xs init f
+
+/-! ## Values inside a key (7c.rec.key) -/
+
+/-- PRIMARY SPEC
+S-4. A key, a local state and an environment value can have lists inside lists to any depth, and the check of a
+view does not count these levels. The loop that compares two values answers whether they are equal, and the loop
+that prints a value, whose text is also the hash of a key, gives exactly the text of the plain recursion. So no
+key has to be refused for its depth. -/
+def value_walks : Prop :=
+  (∀ a b : Value, Value.same a b = true ↔ a = b) ∧ ∀ v : Value, v.toTextWalk = v.toText
+
+/-- SECONDARY SPEC
+S-4. The loops that replace functions of Lean's library in compiled code have the same results: the sum of a list
+and the pairs of two lists. -/
+def library_loops : Prop :=
+  (∀ {α : Type} [Add α] [Zero α] (xs : List α), Fold.sum xs = xs.sum) ∧
+  ∀ {α β : Type} (xs : List α) (ys : List β), Fold.zip xs ys = xs.zip ys
 
 /-! ## What a window stores between two frames (7c.rec.frame) -/
 
@@ -142,5 +165,76 @@ def raster_rounds_suffice : Prop :=
     1 ≤ n ∧ n ≤ cap ∧ (3 * m ≤ 4 * tol * (n * n) ∨ n = cap)) ∧
   ∀ (cap : Nat) (r2 : Rat) (tol : Nat), 1 ≤ cap → let n := Raster.Stroke.arcCount cap r2 tol
     1 ≤ n ∧ n ≤ cap ∧ (r2 ≤ 4 * (tol : Rat) * tol * ((n : Rat) * n * n * n) ∨ n = cap)
+
+/-! ## Units of a text (7c.rec.text) -/
+
+/-- PRIMARY SPEC
+S-4. A text has at most as many clusters as bytes, and its bytes are within the limit. This is the number of
+rounds of each loop over the units of a text. -/
+def text_units_bounded : Prop :=
+  ∀ {lim : Limits} (b : TextBuffer lim),
+    b.length ≤ b.text.utf8ByteSize ∧ b.text.utf8ByteSize ≤ lim.paragraphBytes
+
+/-- PRIMARY SPEC
+S-4. Markup and searches do not expand beyond the limits. Markup that is accepted was itself within the limit for
+bytes, and so are the text and the number of spans that it gives. Longer markup is refused with the typed error
+before it is read. A search finds at most as many places as the limit for children, and it makes at most two
+comparisons for each cluster of the text and of the query. -/
+def text_results_bounded : Prop :=
+  (∀ (lim : Limits) (source : String) (opt : Markdown.Options) (r : Attributed lim),
+    Markdown.parse lim source opt = .ok r → source.utf8ByteSize ≤ lim.paragraphBytes ∧
+      r.text.utf8ByteSize ≤ lim.paragraphBytes ∧ r.spans.size ≤ lim.children) ∧
+  (∀ (lim : Limits) (source : String) (opt : Markdown.Options), lim.paragraphBytes < source.utf8ByteSize →
+    Markdown.parse lim source opt =
+      .error (.limitExceeded .paragraphBytes source.utf8ByteSize lim.paragraphBytes)) ∧
+  ∀ {lim : Limits} (r : TextSearch.Results lim), r.hits.size ≤ lim.children ∧
+    r.comparisons ≤ 2 * ((Grapheme.clusters r.query).size + r.source.length)
+
+/-! ## Fonts, which are untrusted input (7c.rec.font) -/
+
+/-- PRIMARY SPEC
+S-4, T-5. A glyph can be made of other glyphs, and those again of others. For any font, the levels of this
+recursion are at most `Limits.glyphDepth` + 1, and at most `maxOutlineCalls` + 1 however large that limit is,
+because each level uses one of the visits that one outline has. Beyond this number more levels change neither the
+outline nor the error. A higher limit also never changes an outline that a lower one accepted. With no level left
+the answer is the typed error of the limit. -/
+def outline_levels_suffice : Prop :=
+  ∀ (lim : Limits) (n : Nat) (f : Sfnt.Glyf.Font lim n) (gid : Nat),
+    (∀ d, Sfnt.Glyf.maxOutlineCalls < d → Sfnt.Glyf.outlineAux f d [] {} gid =
+      Sfnt.Glyf.outlineAux f (Sfnt.Glyf.maxOutlineCalls + 1) [] {} gid) ∧
+    (∀ d more e, Sfnt.Glyf.outlineAux f d [] {} gid = .ok e →
+      Sfnt.Glyf.outlineAux f (d + more) [] {} gid = .ok e) ∧
+    ∀ path work, Sfnt.Glyf.outlineAux f 0 path work gid =
+      .error (.limitExceeded .glyphDepth (lim.glyphDepth + 1) lim.glyphDepth)
+
+/-- SECONDARY SPEC
+S-4, T-5. The search for the segment of a character in a character map of format 4 has as many rounds as the
+table has segments. That is enough: more rounds find nothing else. -/
+def cmap_rounds_suffice : Prop :=
+  ∀ (d : ByteArray) (base segments code more : Nat),
+    Sfnt.seg4Find d base segments code (segments + more) 0 = Sfnt.seg4Find d base segments code segments 0
+
+/-! ## Compressed pictures, which are untrusted input (7c.rec.image) -/
+
+/-- PRIMARY SPEC
+S-6, S-7. Two loops of the DEFLATE codec have a fixed number of rounds. Both are enough. Reading one symbol takes
+at most 15 rounds, one for each bit of the longest code: for every code that the decoder accepts, more rounds read
+the same symbols and no others. Writing out the pending bits takes 3 rounds. While fewer than 32 bits are pending,
+more rounds change nothing. -/
+def codec_rounds_suffice : Prop :=
+  (∀ (kind : Inflate.CodeKind) (lengths : Array Nat) (h : Inflate.Huffman),
+    Inflate.build kind lengths = .ok h → ∀ (input : ByteArray) (pos more : Nat) (r : Nat × Nat),
+      Inflate.decodeGo input h (15 + more) 1 0 0 0 pos = .ok r ↔
+        Inflate.decodeGo input h 15 1 0 0 0 pos = .ok r) ∧
+  ∀ (more : Nat) (done : ByteArray) (bits count : UInt64), count.toNat < 32 →
+    Deflate.BitW.flush (3 + more) done bits count = Deflate.BitW.flush 3 done bits count
+
+/-- PRIMARY SPEC
+S-7. What the chunks of a PNG file leave in memory is not larger than the file, for any number and order of
+chunks: the joined compressed data and the palette of an accepted file have together at most its size. The size of
+the decompressed data has its own bound, `inflate_output_bounded`. -/
+def png_chunks_bounded : Prop :=
+  ∀ (lim : Limits) (input : ByteArray) (c : Png.Chunks), Png.parseChunks lim input = .ok c →
+    c.idat.size + c.palette.size ≤ input.size
 
 end LeanGtk.Spec

@@ -1,4 +1,5 @@
 import LeanGtk.Core.Error
+import LeanGtk.Core.Fold
 
 /-!
 # Local file drop data (Plan.md §3.7, §4.11 C-3, C-4)
