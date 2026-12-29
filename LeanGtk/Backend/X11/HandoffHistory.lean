@@ -241,7 +241,7 @@ inductive Handoff (address : Address) (complete : Completion → Option μ) (uid
       (selected : Pump.History.Feeding prior i chunk) (session : prior.SessionIs wire)
       (fed : wire.feed chunk = .ok reply)
       (event : reply.event = .ignored ∨ ∃ guid, reply.event = .authenticated guid)
-      (data : bytes = reply.send)
+      (data : bytes = reply.send) (same : bus.pump.model = prior.model)
   | controls {prior base : Endpoint (Model μ ε) σ μ ε} {pre post i d reply o : _}
       (frame : FrameAt ρ firstBus.hooks (Loop.portals σ μ ε address complete).config uid firstBus.pump
         past bus.pump bytes offset (pre ++ [i]) post o.state)
@@ -276,8 +276,8 @@ theorem Evidence.pump_handoff
   | installed host before link hooks work live free ok state stored same source =>
     subst created
     cases source with
-    | protocol selected session fed event data =>
-      exact .protocol frame before ok selected session fed event data
+    | protocol selected session fed event data unchanged =>
+      exact .protocol frame before ok selected session fed event data (same.trans unchanged)
     | service selected session fed prepared _ controls =>
       exact .controls frame before ok (.inl ⟨_,_,_,selected,session,fed,prepared,rfl⟩) controls same
     | control app decode callback controls =>

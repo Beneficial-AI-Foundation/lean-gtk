@@ -419,4 +419,57 @@ theorem State.feed_identity {chunk : ByteArray} {r : Step lim}
       rw [old]
       exact dispatch_identity ok (Client.State.receive_name received)
 
+/-! ## Distinguishing a protocol reply from a service call -/
+
+private theorem emit_not_call {c : Client.State lim} {m decoded : Message}
+    {sent : Client.Write lim} (emit : c.emit m = .ok sent)
+    (read : Message.decode lim sent.bytes = .ok decoded) : decoded.kind ≠ 1 := by
+  simp only [Client.State.emit,bind,Except.bind,pure,Except.pure] at emit
+  split at emit <;> try contradiction
+  split at emit <;> try contradiction
+  rename_i valid
+  split at emit <;> try contradiction
+  split at emit <;> try contradiction
+  split at emit <;> try contradiction
+  rename_i bytes encoded
+  cases emit
+  cases Except.ok.inj ((Message.encoded encoded).2.2.symm.trans read)
+  intro eq
+  change m.kind = 1 at eq
+  simp [eq] at valid
+
+private theorem finish_empty {serial : UInt32} {m : Message} {failed : Bool}
+    {r : Step lim} (ok : finish s serial m failed = .ok r) : r.send = .empty := by
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok; rfl
+
+private theorem dispatch_not_call {client : Client.State lim} {event : Client.Event}
+    {r : Step lim} {decoded : Message} (ok : dispatch s client event = .ok r)
+    (sent : r.send ≠ .empty) (read : Message.decode lim r.send = .ok decoded) :
+    decoded.kind ≠ 1 := by
+  cases event <;> simp only [dispatch,bind,Except.bind,pure,Except.pure] at ok
+  all_goals first
+    | exact (sent (finish_empty ok)).elim
+    | repeat' first | contradiction | split at ok
+  all_goals cases ok
+  all_goals first | exact (sent rfl).elim | exact emit_not_call (by assumption) read
+
+/-- A nonempty protocol response that decodes to a method call must
+precede registration. A registered session can answer an incoming
+method even on an ignored event, but its reply is never another call. -/
+theorem State.feed_call_before_registration {chunk : ByteArray} {r : Step lim}
+    {decoded : Message} (ok : s.feed chunk = .ok r) (sent : r.send ≠ .empty)
+    (read : Message.decode lim r.send = .ok decoded) (call : decoded.kind = 1) :
+    s.uniqueName = none := by
+  simp only [State.feed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i waiting auth
+    simp [State.uniqueName,auth]
+  · split at ok <;> try contradiction
+    split at ok
+    · cases ok; exact (sent rfl).elim
+    · exact (dispatch_not_call ok sent read call).elim
+
 end LeanGtk.DBus.Session
