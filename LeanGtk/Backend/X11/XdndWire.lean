@@ -553,4 +553,216 @@ theorem maintenance_poll (allow : Bool) (h : s.maintenance c = true) {w : Write 
     all_goals cases ok <;> exact .inl ⟨_,_,_,issued,rfl,rfl,kind⟩
 
 end State
+
+/-! ## Absolute request serials (review/PLAN.md §8a) -/
+
+namespace State
+variable {s t : State lim} {c u : Client.State lim} {n : Nat}
+
+/-- Both serials inspected by the response handler. A retained INCR
+lower bound is covered even after its FIFO entry has been retired. -/
+def Claims (s : State lim) (n : Nat) : Prop :=
+  s.intern = some n ∨ s.transfer.bind (·.serial) = some n
+
+theorem claims_empty (n : Nat) : ¬ ({} : State lim).Claims n := by simp [Claims]
+
+private theorem claims_align (s : State lim) (c : Client.State lim) :
+    (s.align c).Claims n → s.Claims n := by
+  simp only [align,Id.run]
+  repeat' split
+  all_goals first
+    | exact id
+    | exact fun h => False.elim (claims_empty n h)
+    | (rintro (hit | hit)
+       · exact .inl hit
+       change none = some n at hit
+       contradiction)
+
+theorem claims_tick (now : Nat) : (s.tick c now).1.Claims n → s.Claims n := by
+  let start := {s with now := max s.now now}
+  have aligned := claims_align (n := n) start c
+  simp only [tick]
+  split
+  all_goals split
+  all_goals first
+    | exact aligned
+    | (rintro (hit | hit)
+       · exact aligned (.inl hit)
+       change none = some n at hit
+       contradiction)
+
+theorem claims_revoke (h : Handle) : (s.revoke c h).1.Claims n → s.Claims n :=
+  claims_align {s with wanted := s.wanted.erase h,posted := s.posted.erase h}
+    (if c.xdnd.window? == some h then c.cancelXdnd else c)
+
+theorem claims_configure {h on busy} (ok : s.configure c h on busy = .ok (t,u)) :
+    t.Claims n → s.Claims n := by
+  simp only [configure,abandon,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact id
+    | (intro hit; have old := claims_align _ _ hit; exact old)
+
+theorem claims_drive {ctx : Xdnd.Context μ lim} {point repair} {out : Update c ctx}
+    (ok : s.drive c ctx point repair = some out) : out.state.Claims n → s.Claims n := by
+  simp only [drive,bind,Option.bind,pure,guard] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals
+    intro hit
+    first
+      | (have old := claims_align _ _ hit; exact old)
+      | (rcases hit with hit | hit
+         · exact claims_align s _ (.inl hit)
+         change none = some n at hit
+         contradiction)
+
+private theorem response_serial (task : Transfer lim) (seq : Nat) (data : ReplyData) :
+    (response task seq data).serial = some n → task.serial = some n := by
+  simp only [response,Id.run]
+  repeat' split
+  all_goals first | exact id | (intro h; change none = some n at h; contradiction)
+
+private theorem event_serial (task : Transfer lim) (h : Handle) (seq : Nat) (e : ServerEvent) :
+    (event task h seq e).serial = some n → task.serial = some n := by
+  simp only [event,Id.run]
+  repeat' split
+  all_goals first | exact id | (intro h; change none = some n at h; contradiction)
+
+private theorem mapped {f : Transfer lim → Transfer lim} {intern}
+    (kept : intern = some n → s.intern = some n)
+    (serial : ∀ task, (f task).serial = some n → task.serial = some n) :
+    ({s with intern,transfer := s.transfer.map f} : State lim).Claims n → s.Claims n := by
+  rintro (hit | hit)
+  · exact .inl (kept hit)
+  right
+  cases task : s.transfer with
+  | none => simp [task] at hit
+  | some x =>
+    simp only [task,Option.map_some,Option.bind_some] at hit
+    exact serial x hit
+
+theorem claims_receive {msg} (ok : s.receive c msg = .ok (t,u)) :
+    t.Claims n → s.Claims n := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  generalize (if c.xdnd.window?.any (fun h => !s.enabled h) then c.cancelXdnd else c) = client at ok
+  have aligned := claims_align (n := n) s client
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact aligned
+    | exact fun h => False.elim (claims_empty n h)
+    | (intro h; exact aligned (mapped id (fun x => event_serial x _ _ _) h))
+    | (intro h; exact aligned (mapped (fun hit => (Option.filter_eq_some_iff.mp hit).1)
+        (fun x => response_serial x _ _) h))
+
+end State
+
+
+private theorem advertise_claim {s t : State lim} {c : Client.State lim} {job : Plan lim}
+    {w : Client.Write lim} {n} (proposal : advertise s c = some job)
+    (commit : job.commit w = .ok t) :
+    t.Claims n → s.Claims n ∨ n = w.out.sent.serial := by
+  simp only [advertise,bind,Option.bind,pure,guard] at proposal
+  repeat' first | contradiction | split at proposal | dsimp only at proposal
+  all_goals cases proposal
+  all_goals cases commit
+  all_goals first
+    | exact Or.inl
+    | (rintro (hit | hit)
+       · exact Or.inr (Option.some.inj hit).symm
+       exact Or.inl (.inr hit))
+
+private theorem plan_claim {s t : State lim} {c : Client.State lim} {job : Plan lim}
+    {w : Client.Write lim} {n allow} (proposal : plan s c allow = some job)
+    (commit : job.commit w = .ok t) :
+    t.Claims n → s.Claims n ∨ n = w.out.sent.serial := by
+  cases clean : s.cleanup with
+  | some x =>
+    cases x <;> simp only [plan,clean] at proposal <;> cases proposal <;> cases commit
+    all_goals exact Or.inl
+  | none =>
+    cases current : s.transfer with
+    | none =>
+      apply advertise_claim (c := c) _ commit
+      simpa [plan,clean,current] using proposal
+    | some task =>
+      cases busy : task.serial.isSome
+      case true =>
+        apply advertise_claim (c := c) _ commit
+        simpa [plan,clean,current,busy] using proposal
+      cases phase : task.phase <;>
+        simp only [plan,clean,current,busy,phase,Bool.false_eq_true,↓reduceIte,guard,
+          bind,Option.bind,pure] at proposal
+      all_goals
+        repeat' first | contradiction | split at proposal | dsimp only at proposal
+        all_goals first
+          | exact advertise_claim proposal commit
+          | cases proposal
+        all_goals try simp only [Except.bind,Except.pure] at commit
+        all_goals repeat' split at commit <;> try contradiction
+        all_goals cases commit
+        all_goals rintro (hit | hit)
+        all_goals first
+          | exact Or.inl (.inl hit)
+          | exact Or.inr (Option.some.inj hit).symm
+          | (left; right; simp only [current,Option.bind_some]; exact hit)
+
+/-- The transfer and intern serials can advance only on a real, non-retry
+commit. A barrier leaves the old slots in place, and peer responses can
+retire a transfer without allocating either serial. -/
+theorem State.claims_poll {s : State lim} {c : Client.State lim} {w : Write c} {n allow}
+    (ok : s.poll c allow = .ok (some w)) :
+    w.state.Claims n → s.Claims n ∨ n = w.sent.serial ∧ w.sent.entry.sync = false := by
+  simp only [poll,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try solve | cases ok
+  split at ok <;> try solve | cases ok
+  · rename_i x issued
+    cases ok
+    exact fun h => .inl (claims_align _ x.state h)
+  split at ok <;> try solve | cases ok
+  rename_i job proposal
+  split at ok <;> try solve | cases ok
+  rename_i x issued
+  cases sync : x.retry <;> simp only [sync,Bool.false_eq_true,↓reduceIte] at ok
+  · split at ok <;> try contradiction
+    rename_i state commit
+    cases ok
+    exact fun h => (plan_claim proposal commit h).imp_right fun eq => ⟨eq,sync⟩
+  cases ok
+  exact Or.inl
+
+
+/-- For an unrelated monitor reply the transfer and atom lookup receive
+exactly the ordinary ignored-packet treatment. This still aligns the
+transfer to the current peer and retires an abandoned requestor. -/
+theorem State.unclaimed_monitor (s : State lim) (c : Client.State lim) (d : Sequence.Delivery)
+    {seq data} (reply : d.response = .reply ⟨seq,.randr (.monitors data)⟩)
+    (free : ¬ s.Claims d.state.acknowledged) :
+    s.receive c (.response d) = s.receive c .ignored := by
+  simp only [receive,reply]
+  generalize (if c.xdnd.window?.any (fun h => !s.enabled h) then c.cancelXdnd else c) = client
+  have clear : ¬ (s.align client).Claims d.state.acknowledged :=
+    fun h => free (claims_align s client h)
+  generalize s.align client = a at *
+  have ne : a.intern ≠ some d.state.acknowledged := fun h => clear (.inl h)
+  have intern : a.intern.filter (· != d.state.acknowledged) = a.intern := by
+    cases eq : a.intern
+    · rfl
+    rename_i serial
+    have different : serial ≠ d.state.acknowledged := fun h => ne (eq.trans (congrArg some h))
+    simp [different]
+  have transfer : a.transfer.map (fun t =>
+      response t d.state.acknowledged (.randr (.monitors data))) = a.transfer := by
+    cases eq : a.transfer
+    · rfl
+    rename_i task
+    have different : task.serial ≠ some d.state.acknowledged := by
+      intro hit
+      exact clear (.inr (by simp [eq,hit]))
+    simp only [Option.map_some,response,bne_iff_ne.mpr different,↓reduceIte]
+    rfl
+  simp only [beq_eq_false_iff_ne.mpr ne,Bool.false_eq_true,↓reduceIte,intern,transfer]
+
 end LeanGtk.X11.XdndWire
