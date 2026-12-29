@@ -78,6 +78,13 @@ end Incoming
 
 /-! ## Writes -/
 
+/-- The original activation and inclusive deadline of a successful copy.
+The backend translates the runtime clock into connection time before
+passing a grant to a sink. -/
+structure Grant where
+  token : UserActivation
+  deadline : Instant
+
 /-- An open write: a text, how much of it the pipe has taken, and the time in nanoseconds at which it
 ends at the latest. -/
 structure Outgoing (lim : Limits) where
@@ -89,6 +96,8 @@ structure Outgoing (lim : Limits) where
   latest : Nat
   /-- The offset is a place in the payload. -/
   inside : offset ≤ payload.bytes.size
+  /-- Immutable even if another copy replaces the live source. -/
+  grant : Option Grant := none
 
 namespace Outgoing
 
@@ -103,7 +112,7 @@ inductive Event where
 
 /-- A write that begins at `now`. -/
 def start (payload : Payload lim) (now : Nat) : Outgoing lim :=
-  ⟨payload,0,now + lim.activationWindow,Nat.zero_le _⟩
+  ⟨payload,0,now + lim.activationWindow,Nat.zero_le _,none⟩
 
 /-- How many bytes are still to be written. When it is 0 (an empty text), there is nothing to write:
 report `wrote 0`, which completes the transfer. -/
@@ -142,10 +151,11 @@ namespace Sinks
 def find (s : Sinks lim) (key : UInt64) : Option (Outgoing lim) := s.entries.lookup key
 
 /-- Begin a write at `now`. A ninth write, or a key that is in use, is refused: close its descriptor. -/
-def add (s : Sinks lim) (key : UInt64) (payload : Payload lim) (now : Nat) : Result (Sinks lim) :=
+def add (s : Sinks lim) (key : UInt64) (payload : Payload lim) (now : Nat)
+    (grant : Option Grant := none) : Result (Sinks lim) :=
   if room : s.entries.length < 8 then
     if fresh : key ∉ s.entries.map (·.1) then
-      .ok ⟨s.entries ++ [(key,.start payload now)],by
+      .ok ⟨s.entries ++ [(key,{Outgoing.start payload now with grant})],by
         rw [List.length_append]; exact room,by
         simpa [List.nodup_append,s.distinct] using fun a o h (same : a = key) =>
           fresh (List.mem_map.mpr ⟨(a,o),h,same⟩)⟩
