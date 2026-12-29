@@ -1,4 +1,5 @@
 import LeanGtk.Spec.Stability.DisplayBounds
+import LeanGtk.Backend.X11.BatchHistory
 
 /-! # What waits for the X11 display (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
 
@@ -111,5 +112,67 @@ theorem frame_pixels_bounded : Spec.frame_pixels_bounded := by
   simp only [List.map_nil,List.sum_nil,Nat.zero_add] at sum bytes
   rw [List.map_reverse,List.sum_reverse]
   omega
+
+/-- A turn of the driver is a short write, a withdrawn claim or a step. -/
+theorem partial_write_ordered : Spec.partial_write_ordered := by
+  intro β σ μ ε ρ stop b next edge
+  cases edge with
+  | short wrote write exchange =>
+    obtain ⟨_,_,same⟩ := Driver.XHost.Batch.retry write
+    obtain ⟨x,out,off,left⟩ := same _
+    exact .inl ⟨x,out,_,wrote,off,left⟩
+  | withdraw mark inside start denied =>
+    exact .inr (.inl ⟨_,mark,start,rfl,
+      (ClaimSlot.withdrawn_batch _ _ (start ▸ Nat.le_of_lt inside)).1⟩)
+  | step wrote write stable exchange go =>
+    obtain ⟨_,_,_,fresh,step⟩ := Driver.XHost.Batch.advanced write go
+    exact .inr (.inr ⟨_,_,wrote,(Driver.XHost.Batch.complete_queue write).1,fresh,step⟩)
+
+/-- The setup request is checked, and so is every later output. -/
+theorem partial_write_bounded : Spec.partial_write_bounded := by
+  intro β σ μ ε ρ stop initial current opened fresh run
+  have first : initial.out.display.size ≤ Limits.default.displayReply := by
+    obtain ⟨s,⟨p,cfg,name,data,mode,now,ok⟩ | ⟨p,cfg,address,uid,name,data,mode,now,timeout,ok⟩ |
+      ⟨profile,access,p,cfg,name,data,mode,now,ok⟩⟩ := opened
+    · exact Sending.start_output ok
+    · exact Sending.start_input_output ok
+    · exact Sending.start_profile_output ok
+  induction run with
+  | start => exact ⟨first,.inl fresh⟩
+  | more _ edge ih =>
+    cases edge with
+    | short wrote write exchange =>
+      obtain ⟨_,_,same⟩ := Driver.XHost.Batch.retry write
+      obtain ⟨_,out,_,left⟩ := same _
+      rw [out]
+      exact ⟨ih.1,.inr left⟩
+    | withdraw mark inside start denied =>
+      have size := (ClaimSlot.withdrawn_batch _ _ (start ▸ Nat.le_of_lt inside)).1
+      exact ⟨Nat.le_trans (Nat.le_of_eq size) ih.1,.inr (Nat.lt_of_lt_of_eq inside size.symm)⟩
+    | step wrote write stable exchange go =>
+      obtain ⟨_,_,_,fresh,step⟩ := Driver.XHost.Batch.advanced write go
+      exact ⟨(Sending.step_output step).1,.inl fresh⟩
+
+/-- Only the write itself sets the deadline. The exchange in between cannot. -/
+theorem partial_write_stall : Spec.partial_write_stall := by
+  intro β σ μ ε ρ b stop time
+  refine ⟨fun n sent keep ok => Driver.XHost.Batch.retry_deadline ok,fun d waits held late => ?_⟩
+  cases ok : b.write 0 stop time with
+  | error e => exact ⟨e,rfl⟩
+  | ok out =>
+    exfalso
+    cases out with
+    | retry =>
+      obtain ⟨_,_,⟨h,_⟩ | ⟨_,same,early⟩⟩ := Driver.XHost.Batch.retry_deadline ok
+      · rw [held] at h; simp at h
+      · cases held.symm.trans same
+        exact absurd early (Nat.not_lt.mpr late)
+    | complete =>
+      have := (Driver.XHost.Batch.complete_queue ok).1
+      omega
+
+/-- The budget of a read subtracts what is there. -/
+theorem partial_write_reads : Spec.partial_write_reads :=
+  fun _ _ _ _ _ s x out jobs time waits => (s.plan_read x out jobs time waits).2
 
 end LeanGtk.Proofs

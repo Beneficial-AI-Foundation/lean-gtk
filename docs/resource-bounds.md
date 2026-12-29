@@ -55,7 +55,7 @@ byte batches from the logical receipts delivered to the host.
 | `Windows.State.add`, `advance`, `openWindow`, `closeWindow`, `close` | Q pending jobs checked on add, Q tickets, Q recent keys. Packet operations, auth handles, slots, opening, refresh and retirement state separately owned | Poll transmits jobs, replies discharge tickets, removal waits on retirement, close queues cleanup. Reject invalid/overfull requests | `display_changes_bounded` for jobs, tickets and deferred events over whole runs. Open byte cost, 7b.total |
 | `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `display_changes_bounded` for the deferred events. `x11_xkbmap_bounds`, `randr_reply_consumed` are local. Open combined retained decoded size, 7b.total |
 | `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | `display_output_bounded` for every step, `display_output_waits`, `frame_pixels_bounded`. Open pixels of the copies in `fills`, 7b.total |
-| `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | Open backing bytes, offset monotonicity, no duplication and conditional progress, 7b.PartialWrites |
+| `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | `partial_write_bounded`, `partial_write_ordered`, `partial_write_stall`, `partial_write_reads`. Open bytes that the socket holds, 7b.total |
 | `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`. Open overlapping pools, released handles, fallback copies and native cleanup, 7b.SharedMemory |
 | `Sequence.State.issue`, `read`, `Ids.insert`, `acknowledge`, `Resources`, `Atoms.checked` | Sequence capacity min(Q,65535), Q ID rows, Q atom entries and Q pending queries with D total name bytes | Barrier or reject when full. Replies retire serial prefixes, destroy waits for acknowledgement. Atom cache lives with connection | Local `Delivery.Valid`, ID and atom structure fields. Open ancestor/ref lists, operation payloads and allocation peaks |
 | `Pointer.State.point`, `forget`, `poll`, `SettingsWatch.State.poll`, `delivered`, `WmState`, `Startup` | Cursor cache, per-window wishes, refused requests, properties, icons and settings. D settings packet check. Icon arrays supplied by host | Replace wishes/preferences, forget window, release cursor resources, recover/refuse stale settings | Open per-connection totals, pending property words and dynamic strings, 7b.Display |
@@ -280,3 +280,29 @@ which is over Q = 128 and an error. With D = 28 there is no connection at all.
 left to send (`display_output_waits`). A step waits until the host has sent the
 output of the step before (7b.PartialWrites). So one output and one session is all that
 exists for a slow server.
+
+## What is left of a write that was cut short (7b.PartialWrites)
+
+| Quantity | Unit | Bound over every run of the driver | At the limit |
+|---|---|---|---|
+| Output that waits, `Batch.out.display` | bytes | D, and there is exactly one | the display takes no step, so nothing is added |
+| Sent part of it, `Loop.State.off` | bytes | less than the output, or 0 | a count past the end is `protocol "invalid display write count"` |
+| Time without a byte sent | time | 10 s after the last byte | `protocol "display write stalled"` |
+| Bytes from the server that are read meanwhile | bytes | D with what is not decoded | reading stops. If the server then takes nothing either, `protocol "display input budget"` |
+
+A short write keeps the **whole** output and an offset, not a copy of the rest. So the
+memory of a slow server is that of a fast one.
+
+**Measured** with a window of 200 by 200 pixels and a server that takes 4000 bytes
+each second: 100 writes, 40 of them short, and the same 23 requests and 160 000 bytes
+of pixels as with a fast server. A server that stops in the middle, 84 000 of
+160 328 bytes sent, is waited for with the same numbers for nine writes, and the
+tenth ends the run. One that goes on before that gets everything.
+
+**A change in the code.** The deadline of the transfer is now put back after the exchange
+with the services, as the offset was before. The exchange never changed it, but nothing
+said so. Now `partial_write_stall` does not depend on it.
+
+**What is not bounded.** A server that takes one byte every nine seconds is slow and not
+stopped. It holds one output for as long as it likes, with the memory of the table. During a
+grab of the server the time for all is half a second.

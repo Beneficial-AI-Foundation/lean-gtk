@@ -1,4 +1,4 @@
-import LeanGtk.Backend.X11.Multi
+import LeanGtk.Backend.X11.Host
 import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
 import Tests.Kit.Suite
@@ -145,14 +145,76 @@ private def output (narrow : Face tight) (wide : Face small) : Bool := Option.is
   let t ← (opened wide 64 200).toOption
   guard (t.bytes > 160000 && t.pixels == 160000)
 
-/-- Changes of the windows and the output of a step. -/
+/-- The driver before a server that takes `rate time` bytes of one write. -/
+private structure Slow where
+  batch : Driver.XHost.Batch Unit Panels Panels Nat Nat
+  server : World .default
+  time : Instant := 0
+  writes : Nat := 0
+  /-- Writes that ended before their output did, and outputs that were sent whole. -/
+  short : Nat := 0
+  steps : Nat := 0
+
+private def second : Nat := 1000000000
+
+/-- `count` writes, one each second. A short write must leave the display and its output alone. -/
+private def Slow.run (rate : Nat → Nat) (s : Slow) : Nat → Result Slow
+  | 0 => return s
+  | count+1 => do
+    let b := s.batch
+    let left := b.out.display.size - b.loop.off
+    let n := min left (rate s.writes)
+    let s := {s with writes := s.writes+1,time := s.time+second}
+    match ← b.write n none s.time with
+    | .retry sent keep =>
+      let next := keep sent
+      if next.loop.off != b.loop.off+n || next.out.display != b.out.display then throw (.notFound "the rest")
+      Slow.run rate {s with batch := next,short := s.short+1} count
+    | .complete sent _ (.inr go) =>
+      let server ← s.server.batch b.out.display
+      let answers := server.output.foldl (· ++ ·) .empty
+      let next ← go {sent with buf := sent.buf ++ answers} s.time
+      Slow.run rate {s with batch := next,server := {server with output := #[]},steps := s.steps+1} count
+    | .complete .. => throw (.notFound "the end of the run")
+
+/-- The first output is the setup request, and the server has said hello. -/
+private def Slow.start (font : Face .default) : Result Slow := do
+  let cfg : X11.Backend.Config Panels .default :=
+    {startup := {title := "Test",size := ⟨200,200⟩},fonts := .single font}
+  let (client,out) ← X11.Multi.start panels cfg
+  let first : Driver.XHost.Batch Unit Panels Panels Nat Nat := ⟨{},client,out⟩
+  let .complete sent _ (.inr go) ← first.write out.display.size none 0 | throw (.notFound "setup")
+  return {batch := ← go {sent with buf := hello} 0,server := {client}}
+
+/-- A server that takes 4000 bytes each second gets the same bytes as a fast one, and the application
+waits meanwhile. One that takes nothing for nine seconds is waited for. After ten seconds the run ends
+with an error, and until then nothing was added to the output. -/
+private def slow (font : Face .default) : Bool := Option.isSome do
+  let s ← (Slow.start font).toOption
+  let fast ← (s.run (fun _ => 1000000) 60).toOption
+  guard (fast.server.pixels == 160000 && fast.short == 0)
+  let slow ← (s.run (fun _ => 4000) 100).toOption
+  guard (slow.server.pixels == 160000 && slow.short ≥ 40 && slow.server.serial == fast.server.serial)
+  -- Every write from the twentieth to the last of the pause reports nothing.
+  let pause := fun first last i => if first ≤ i && i < last then 0 else 4000
+  let busy ← (s.run (fun _ => 4000) 30).toOption
+  guard (0 < busy.batch.loop.off && busy.batch.loop.off < busy.batch.out.display.size)
+  let waited ← (s.run (pause 30 39) 120).toOption
+  guard (waited.server.pixels == 160000 && waited.server.serial == fast.server.serial)
+  let held ← (s.run (pause 30 100) 39).toOption
+  guard (held.steps == busy.steps && held.batch.loop.off == busy.batch.loop.off)
+  let .error (.protocol "X11" "display write stalled") := s.run (pause 30 100) 40 | none
+
+/-- Changes of the windows, the output of a step and what is left of a write. -/
 def suite : Suite where
   name := "x11.display-bounds"
   run := do
     let bytes ← IO.FS.readBinFile "assets/fonts/Inter-Regular.ttf"
     let .ok wide := Face.parse small bytes | return ← expect "font" false
+    let .ok usual := Face.parse .default bytes | return ← expect "font" false
     let .ok narrow := Face.parse tight bytes | return ← expect "font" false
     return (← expect "63 and 64 windows replaced in one turn" (changes wide)) +
-      (← expect "a frame larger than the output limit" (output narrow wide))
+      (← expect "a frame larger than the output limit" (output narrow wide)) +
+      (← expect "a slow and a stopped server" (slow usual))
 
 end Tests.X11.DisplayBounds

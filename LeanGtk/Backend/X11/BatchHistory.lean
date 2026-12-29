@@ -32,7 +32,7 @@ theorem retry_iff :
     b.write n stop time = .ok (.retry sent keep) ↔
       b.loop.sent b.out n stop time b.display.critical = .ok sent ∧
       sent.off < b.out.display.size ∧
-      keep = fun s => {b with loop := {s with off := sent.off}} := by
+      keep = fun s => {b with loop := {s with off := sent.off,stallAt := sent.stallAt}} := by
   cases check : b.loop.sent b.out n stop time b.display.critical with
   | error => simp [write,check,bind,Except.bind]
   | ok s =>
@@ -50,6 +50,16 @@ theorem retry (ok : b.write n stop time = .ok (.retry sent keep)) :
   obtain ⟨off,_,unchanged⟩ := Loop.State.sent_service check
   rw [ite_eq_left (.inl (off ▸ short))] at unchanged
   exact ⟨unchanged.1,unchanged.2,fun _ => ⟨rfl,rfl,off,short⟩⟩
+
+/-- A short write that reports nothing leaves the deadline of the transfer as it was, and is an error
+from that time on. Only a byte that was sent sets a new one. -/
+theorem retry_deadline (ok : b.write n stop time = .ok (.retry sent keep)) :
+    ∃ d, (∀ s, (keep s).loop.stallAt = some d) ∧
+      ((n ≠ 0 ∨ b.loop.stallAt = none) ∧ d = time+10000000000 ∨ (n = 0 ∧ b.loop.stallAt = some d ∧ time < d)) := by
+  obtain ⟨check,short,rfl⟩ := retry_iff.mp ok
+  have d := Loop.State.sent_deadline check short
+  obtain ⟨d,here,why⟩ := d
+  exact ⟨d,fun _ => here,why⟩
 
 /-- The entire output array is passed to command processing once the
 last byte has been accepted. Only a nonterminal batch offers a step. -/

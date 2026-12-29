@@ -1,4 +1,5 @@
 import LeanGtk.Backend.X11.RandRCaller
+import LeanGtk.Backend.X11.Host
 
 /-! # What waits for the X11 display (Plan.md §4.1 S-7, review/PLAN.md §7b)
 
@@ -76,5 +77,60 @@ def frame_pixels_bounded : Prop :=
   ∀ (lim : Limits) (target : Present.Target) (pending : Nat) (ops : Array PresentOp) requests,
     Session.frameRequests lim target pending ops = .ok requests →
     (requests.map pixelBytes).sum ≤ 4*(lim.side*lim.side)
+
+/-- PRIMARY SPEC
+S-7. In every finite run of the X11 driver from an ordinary, input-method, restricted or scoped start,
+whatever the socket reports and the services do, exactly one output waits for the server. It has at
+most `displayReply` bytes, and what is left of a write that was cut short is an end of it. -/
+def partial_write_bounded : Prop :=
+  ∀ (β σ μ ε ρ : Type) (stop : Option Duration) (initial current : Driver.XHost.Batch β σ μ ε ρ),
+    (∃ s : State σ μ ε ρ .default, (∃ (p : Program σ μ ε ρ), ∃ cfg name data mode now,
+        start p cfg name data mode now = .ok (s,initial.out)) ∨
+      (∃ (p : Program σ μ ε ρ), ∃ cfg address uid name data mode now timeout,
+        startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,initial.out)) ∨
+      (∃ profile access, ∃ (p : Program σ μ ε ρ), ∃ cfg name data mode now,
+        startProfile profile access p cfg name data mode now = .ok (s,initial.out))) →
+    initial.loop.off = 0 → Driver.XHost.Batch.Reached stop initial current →
+    current.out.display.size ≤ Limits.default.displayReply ∧
+    (current.loop.off = 0 ∨ current.loop.off < current.out.display.size)
+
+/-- PRIMARY SPEC
+S-7. A write that was cut short leaves everything in its place. Each turn of the X11 driver that goes on
+keeps the display, the application output and the bytes, and the next write starts right after the last
+byte sent. Or a clipboard claim was denied before its first byte, and a request of the same length without
+effect takes its place. Only when the last byte was sent does the display take one more step, and then
+the output of that step waits from its first byte. -/
+def partial_write_ordered : Prop :=
+  ∀ (β σ μ ε ρ : Type) (stop : Option Duration) (b next : Driver.XHost.Batch β σ μ ε ρ),
+    Driver.XHost.Batch.Returned stop b next →
+    (next.display = b.display ∧ next.out = b.out ∧
+      ∃ n, b.Wrote n ∧ next.loop.off = b.loop.off + n ∧ next.loop.off < b.out.display.size) ∨
+    (∃ claim, b.out.claim = some claim ∧ b.loop.off = claim.offset ∧ next = b.withdraw claim ∧
+      next.out.display.size = b.out.display.size) ∨
+    (∃ n input, b.Wrote n ∧ b.loop.off + n = b.out.display.size ∧ next.loop.off = 0 ∧
+      step b.display input = .ok (next.display,next.out))
+
+/-- PRIMARY SPEC
+S-7. A server that takes no bytes cannot hold the driver for ever. After each short write the transfer
+has a deadline. The first short write of an output and each one that sends a byte set it ten seconds
+ahead. One that sends nothing keeps the old deadline, which has not passed. A write that reports nothing at or after the deadline ends the run with an
+error. -/
+def partial_write_stall : Prop :=
+  ∀ (β σ μ ε ρ : Type) (b : Driver.XHost.Batch β σ μ ε ρ) (stop : Option Duration) (time : Instant),
+    (∀ n sent keep, b.write n stop time = .ok (.retry sent keep) →
+      ∃ deadline, (∀ ready, (keep ready).loop.stallAt = some deadline) ∧
+        ((n ≠ 0 ∨ b.loop.stallAt = none) ∧ deadline = time+10000000000 ∨
+          (n = 0 ∧ b.loop.stallAt = some deadline ∧ time < deadline))) ∧
+    ∀ deadline, b.loop.off < b.out.display.size → b.loop.stallAt = some deadline → deadline ≤ time →
+      ∃ e, b.write 0 stop time = .error e
+
+/-- SECONDARY SPEC
+S-7. While an output waits, the driver still reads what the server sends, since a server may wait for
+that. With what is unread or half decoded this is at most `displayReply` bytes. -/
+def partial_write_reads : Prop :=
+  ∀ (β σ μ ε ρ : Type) (s : Driver.Loop.State β σ μ ε ρ) (x : State σ μ ε ρ .default)
+    (out : Output μ ε) (jobs : Bool) (time : Instant), s.off < out.display.size →
+    (s.plan x out jobs time).readLimit = 0 ∨
+      (s.plan x out jobs time).readLimit + x.buffered + s.buf.size ≤ Limits.default.displayReply
 
 end LeanGtk.Spec

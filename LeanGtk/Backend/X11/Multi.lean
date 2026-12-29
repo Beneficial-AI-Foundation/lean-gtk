@@ -10998,6 +10998,55 @@ theorem iteration_waits {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ 
       | exact .inr (turn_work live (by simp [kind]))
       | exact absurd kind ordinary
 
+private theorem setup_size {name data b : ByteArray} (ok : Wire.Setup.request lim name data = .ok b) :
+    b.size ≤ lim.displayReply := by
+  have put (w : Bytes.Writer) (x : ByteArray) :
+      (Wire.putPadded w x).size = w.size + Wire.Setup.paddedSize x.size := by
+    unfold Wire.putPadded Wire.Setup.paddedSize
+    rw [(Bytes.Writer.zeros_spec ..).1,(Bytes.Writer.append_spec ..).1,Nat.add_assoc]
+  unfold Wire.Setup.request at ok
+  dsimp only at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i fits
+  cases ok
+  change (Wire.putPadded _ _).size ≤ _
+  simp only [put,Bytes.Writer.size_u8,Bytes.Writer.size_u16le]
+  have none (n : Nat) : (Bytes.Writer.empty n).size = 0 := rfl
+  rw [none]
+  omega
+
+/-- The first output is the setup request, which is checked before it is made. -/
+theorem start_output {p : Program σ μ ε ρ} {cfg name data mode now} {out : Output μ ε}
+    (ok : start p cfg name data mode now = .ok (s,out)) : out.display.size ≤ lim.displayReply := by
+  simp only [start,Startup.begin,bind,Except.bind,pure,Except.pure,throw,throwThe,
+    MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact setup_size (by assumption))
+
+/-- The same with an input method. -/
+theorem start_input_output {p : Program σ μ ε ρ} {cfg address uid name data mode now timeout}
+    {out : Output μ ε}
+    (ok : startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,out)) :
+    out.display.size ≤ lim.displayReply := by
+  simp only [startWithInputMethod,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i launched
+  have k := start_output launched
+  cases ok
+  exact k
+
+/-- The same under a restricted or scoped profile. -/
+theorem start_profile_output {profile access} {p : Program σ μ ε ρ} {cfg name data mode now}
+    {out : Output μ ε} (ok : startProfile profile access p cfg name data mode now = .ok (s,out)) :
+    out.display.size ≤ lim.displayReply := by
+  unfold startProfile startScoped startRestricted at ok
+  simp only [bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (rename_i launched; have k := start_output launched; cases ok; exact k)
+
 end Sending
 
 end LeanGtk.X11.Multi
