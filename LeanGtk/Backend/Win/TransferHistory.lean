@@ -409,4 +409,449 @@ theorem Current.perform {ω : Type} {driver : Ops (EStateM Error ω) μ ε ρ τ
   obtain ⟨next,progress,current⟩ := prior.turn step
   exact ⟨act,next,step,progress,current⟩
 
+/-! ## Observing the real driver calls
+
+The extra state is a proof device. Only the two privileged callback wrappers
+write it. The correspondence below includes a failure returned by the
+operation itself, so no successful continuation is required to see the call.
+-/
+
+open LeanGtk.Backend
+
+/-- Arguments at a protected operation boundary. -/
+inductive Attempt where
+  | copy (units : ByteArray) (deadline : UInt64)
+  | dialog (serial : UInt32) (request : DialogRequest) (deadline : UInt64)
+
+variable {ω α κ : Type}
+
+/-- Attach the observation to either outcome, including a host error. -/
+def attach (tag : Option Attempt) :
+    EStateM.Result Error ω α → EStateM.Result Error (ω × Option Attempt) α
+  | .ok value world => .ok value (world,tag)
+  | .error e world => .error e (world,tag)
+
+private def lift (m : EStateM Error ω α) : EStateM Error (ω × Option Attempt) α :=
+  fun w => attach w.2 (m w.1)
+
+private def liftJobs (jobs : Jobs.Ops (EStateM Error ω) μ ε ρ τ) :
+    Jobs.Ops (EStateM Error (ω × Option Attempt)) μ ε ρ τ where
+  effect e := lift (jobs.effect e)
+  launch j := lift (jobs.launch j)
+  check t := lift (jobs.check t)
+  cancel t := lift (jobs.cancel t)
+  defer := jobs.defer.map fun f id e => lift (f id e)
+  arrived := jobs.arrived.map lift
+
+/-- Instrument just the two transfer operations. Pass the actual callback
+its original arguments and world, retaining the attempt on either outcome. -/
+def observe (driver : Ops (EStateM Error ω) μ ε ρ τ) :
+    Ops (EStateM Error (ω × Option Attempt)) μ ε ρ τ where
+  now := lift driver.now
+  openWindow x y title := lift (driver.openWindow x y title)
+  configure settings := lift (driver.configure settings)
+  closeWindow := lift driver.closeWindow
+  next ns := lift (driver.next ns)
+  present x y row data := lift (driver.present x y row data)
+  readback x y := lift (driver.readback x y)
+  copy u d w := attach (some (.copy u d)) (driver.copy u d w.1)
+  paste limit := lift (driver.paste limit)
+  files id := lift (driver.files id)
+  dialog serial req d w := attach (some (.dialog serial req d)) (driver.dialog serial req d w.1)
+  chosen := lift driver.chosen
+  appearance := lift driver.appearance
+  ime ask := lift (driver.ime ask)
+  publish rev rows := lift (driver.publish rev rows)
+  request := lift driver.request
+  jobs := liftJobs driver.jobs
+  pointer := driver.pointer.map fun f shape => lift (f shape)
+
+private theorem jobs_lift (jobs : Jobs.Ops (EStateM Error ω) μ ε ρ τ)
+    (work : Jobs.Work κ μ ε ρ τ α) (w : ω) (tag : Option Attempt) :
+    Jobs.perform (liftJobs jobs) work (w,tag) = attach tag (Jobs.perform jobs work w) := by
+  cases work with
+  | probe active resume =>
+    induction active generalizing w with
+    | nil => rfl
+    | cons a rest ih =>
+      simp only [Jobs.perform,List.forIn_cons,bind,EStateM.bind,liftJobs,lift] at ih ⊢
+      cases c : jobs.check a.2 w with
+      | error => rfl
+      | ok msg w' =>
+        cases msg with
+        | some => rfl
+        | none => exact ih w'
+  | arrived resume =>
+    cases h : jobs.arrived with
+    | none => simp [Jobs.perform,liftJobs,h]; rfl
+    | some f => simp only [Jobs.perform,liftJobs,h,Option.map,bind,EStateM.bind,lift]; cases f w <;> rfl
+  | effect e resume =>
+    rename_i late
+    cases h : jobs.defer <;> cases late <;>
+      simp only [Jobs.perform,liftJobs,h,Option.map,bind,EStateM.bind,lift]
+    all_goals first | (cases jobs.effect e w <;> rfl) | skip
+    rename_i f x
+    cases f x.1 e w with
+    | error => rfl
+    | ok a => cases a <;> rfl
+  | launch j => simp only [Jobs.perform,liftJobs,bind,EStateM.bind,lift]; cases jobs.launch j.run w <;> rfl
+  | cancel h => simp only [Jobs.perform,liftJobs,bind,EStateM.bind,lift]; cases jobs.cancel h w <;> rfl
+  | ready => rfl
+
+/-- A planned action need not advance the loop. -/
+def selected : Action μ ε ρ τ α → Option Attempt
+  | .copy u d _ => some (.copy u d)
+  | .dialog serial req d _ => some (.dialog serial req d)
+  | _ => none
+
+/-- The planner projection uses the same real clock call as the driver. -/
+def expected (driver : Ops (EStateM Error ω) μ ε ρ τ) (s : State σ μ ε ρ τ lim)
+    (w : ω) : Option Attempt :=
+  match driver.now w with
+  | .error .. => none
+  | .ok t _ => match s.plan t with
+    | .ok a => selected a
+    | .error .. => none
+
+/-- Instrumenting one actual driver call preserves its entire result and
+world and observes exactly the protected action selected at this call.
+This includes clock failure, protocol errors and throwing host callbacks. -/
+theorem perform_observe (driver : Ops (EStateM Error ω) μ ε ρ τ)
+    (s : State σ μ ε ρ τ lim) (w : ω) :
+    Loop.perform (observe driver) s (w,none) =
+      attach (expected driver s w) (Loop.perform driver s w) := by
+  simp only [Loop.perform,expected,bind,EStateM.bind,observe,lift]
+  cases h : driver.now w with
+  | error => rfl
+  | ok t u =>
+    simp only [attach]
+    cases chosen : s.plan t with
+    | error => rfl
+    | ok action =>
+      cases action <;> simp only [EStateM.bind,pure,EStateM.pure,selected,lift]
+      case job work =>
+        rw [jobs_lift]
+        cases Jobs.perform driver.jobs work u <;> rfl
+      case pointer shape resume =>
+        cases driver.pointer with
+        | none => rfl
+        | some f => simp only [Option.map,EStateM.bind,lift]; cases f shape u <;> rfl
+      case openWindow x y title _ => cases driver.openWindow x y title u <;> rfl
+      case configure settings _ => cases driver.configure settings u <;> rfl
+      case readback f _ => cases driver.readback f.image.w.toUInt32 f.image.h.toUInt32 u <;> rfl
+      case copy units deadline _ => cases driver.copy units deadline u <;> rfl
+      case paste limit _ => cases driver.paste limit u <;> rfl
+      case files serial _ => cases driver.files serial u <;> rfl
+      case dialog serial d deadline _ => cases driver.dialog serial d deadline u <;> rfl
+      case chosen => cases driver.chosen u <;> rfl
+      case follow => cases driver.appearance u <;> rfl
+      case ime ask _ => cases driver.ime ask u <;> rfl
+      case publish tree _ => cases driver.publish tree.revision tree.rows u <;> rfl
+      case request => cases driver.request u <;> rfl
+      case present f _ =>
+        cases driver.present f.image.w.toUInt32 f.image.h.toUInt32 f.row.toUInt32 f.rows u with
+        | error => rfl
+        | ok _ v => simp only [attach]; cases driver.now v <;> rfl
+      case poll ns _ =>
+        have same : (liftJobs driver.jobs).arrived.isSome = driver.jobs.arrived.isSome := by
+          simp [liftJobs]
+        rw [same]
+        cases driver.next ns u with
+        | error => rfl
+        | ok _ v => simp only [attach]; cases driver.now v <;> rfl
+      all_goals rfl
+
+/-- The original driver outcome, including the outer host error and the
+inner protocol error. -/
+abbrev Outcome (ω σ μ ε ρ τ : Type) (lim : Limits) :=
+  EStateM.Result Error ω (Result (Sum Stats (State σ μ ε ρ τ lim)))
+
+variable {driver : Ops (EStateM Error ω) μ ε ρ τ} {w v initial : ω}
+  {result : Outcome ω σ μ ε ρ τ lim} {tag : Option Attempt}
+
+/-- Recover both the uninstrumented return and the action projection.
+The world is threaded through exactly once and the tag starts empty. -/
+theorem observation (ok : Loop.perform (observe driver) s (w,none) = attach tag result) :
+    Loop.perform driver s w = result ∧ expected driver s w = tag := by
+  rw [perform_observe] at ok
+  cases h : Loop.perform driver s w <;> rw [h] at ok <;> cases result <;>
+    simp [attach] at ok ⊢ <;> grind
+
+/-- All continuing driver calls, from actual initialization, in order.
+A blank position is retained for every call without a protected attempt. -/
+inductive Steps (p : Program σ μ ε ρ) (settings : Config μ lim) (mode : Runtime.Mode μ)
+    (driver : Ops (EStateM Error ω) μ ε ρ τ) (initial : ω) :
+    List (Option Attempt) → State σ μ ε ρ τ lim → ω → Prop where
+  | start {s : _} : Loop.start p settings mode = .ok s →
+      Steps p settings mode driver initial [] s initial
+  | more {past s w next v tag : _} : Steps p settings mode driver initial past s w →
+      Loop.perform (observe driver) s (w,none) = .ok (.ok (.inr next)) (v,tag) →
+      Steps p settings mode driver initial (past ++ [tag]) next v
+
+/-- The final attempted call can have *any* outcome. In particular no
+continuation, reply or successful service connection is assumed. -/
+inductive Trace (p : Program σ μ ε ρ) (settings : Config μ lim) (mode : Runtime.Mode μ)
+    (driver : Ops (EStateM Error ω) μ ε ρ τ) (initial : ω) :
+    List (Option Attempt) → Outcome ω σ μ ε ρ τ lim → Prop where
+  | call {past s w tag result : _} : Steps p settings mode driver initial past s w →
+      Loop.perform (observe driver) s (w,none) = attach tag result →
+      Trace p settings mode driver initial (past ++ [tag]) result
+
+variable {past log earlier later : List (Option Attempt)} {attempt : Attempt}
+
+/-- Any ordinary continuing return has an instrumented successor. -/
+theorem Steps.extend (run : Steps p settings mode driver initial past s w)
+    (ok : Loop.perform driver s w = .ok (.ok (.inr n)) v) :
+    Steps p settings mode driver initial (past ++ [expected driver s w]) n v :=
+  .more run (by rw [perform_observe,ok]; rfl)
+
+/-- Every actual final call admits an observation, independent of success. -/
+theorem Steps.finish (run : Steps p settings mode driver initial past s w) :
+    Trace p settings mode driver initial (past ++ [expected driver s w]) (Loop.perform driver s w) :=
+  .call run (perform_observe driver s w)
+
+/-- No scheduler or backend invariants need be supplied by the caller. -/
+theorem Steps.current (run : Steps p settings mode driver initial past s w) :
+    ∃ view, Current p settings mode s view := by
+  induction run with
+  | start ok => exact ⟨none,.start ok⟩
+  | @more past s w next v tag prior observed ih =>
+    obtain ⟨_,current⟩ := ih
+    obtain ⟨actual,_⟩ := observation (tag := tag) (result := .ok (.ok (.inr next)) v) observed
+    obtain ⟨_,_,_,_,installed⟩ := current.perform actual
+    exact ⟨_,installed⟩
+
+private theorem Steps.position (run : Steps p settings mode driver initial log n v)
+    (split : log = earlier ++ some attempt :: later) :
+    ∃ s w result, Steps p settings mode driver initial earlier s w ∧
+      Loop.perform (observe driver) s (w,none) = attach (some attempt) result := by
+  induction run generalizing later with
+  | start => simp at split
+  | @more past s w next v tag prior observed ih =>
+    rcases List.eq_nil_or_concat later with rfl | ⟨rest,k,rfl⟩
+    · obtain ⟨rfl,rfl⟩ := List.append_singleton_inj.mp split
+      exact ⟨s,w,.ok (.ok (.inr next)) v,prior,observed⟩
+    rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at split
+    exact ih (List.append_singleton_inj.mp split).1
+
+/-- Select the exact observation position, distinguishing duplicate calls
+and keeping the uninstrumented return of the selected call. -/
+theorem Trace.position (run : Trace p settings mode driver initial log result)
+    (split : log = earlier ++ some attempt :: later) :
+    ∃ s w, Steps p settings mode driver initial earlier s w ∧
+      expected driver s w = some attempt ∧ (later = [] → Loop.perform driver s w = result) := by
+  cases run with
+  | call prior observed =>
+    rcases List.eq_nil_or_concat later with rfl | ⟨rest,k,rfl⟩
+    · obtain ⟨rfl,rfl⟩ := List.append_singleton_inj.mp split
+      obtain ⟨actual,found⟩ := observation observed
+      exact ⟨_,_,prior,found,fun _ => actual⟩
+    rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at split
+    obtain ⟨_,_,_,prefixRun,seen⟩ := prior.position (List.append_singleton_inj.mp split).1
+    exact ⟨_,_,prefixRun,(observation seen).2,by simp⟩
+
+/-- The receipt is tied to an exact command position, the installed
+report and the earlier decoded gesture. The deadline is inclusive in
+the native clock domain. -/
+def Authorized (p : Program σ μ ε ρ) (settings : Config μ lim) (mode : Runtime.Mode μ)
+    (s : State σ μ ε ρ τ lim) (sample : Instant) (tail : State σ μ ε ρ τ lim)
+    (request : Privileged) (deadline : UInt64) : Prop :=
+  ∃ snap : Snapshot σ μ ε ρ lim, ∃ receipt token clock time before after,
+    Current p settings mode s (some snap) ∧
+    Checked s sample snap.session.1 receipt tail token request clock deadline ∧
+    receipt.command = Cmd.guarded token request ∧ receipt.command.check = .ok () ∧
+    snap.visible.records = before ++ receipt :: after ∧
+    (before.filter fun x => serviced x.request) = snap.done ∧
+    (after.filter fun x => serviced x.request) = tail.transfers ∧
+    (∃ pre entry, snap.entries = pre ++ [entry] ∧ entry.output = snap.last ∧
+      snap.last.records = before ++ receipt :: after ∧
+      (Runtime.History.issueLedger entry.prior entry.input).accepts lim token = true ∧
+      p.init.2 ++ snap.entries.flatMap (Runtime.History.Entry.created mode p) =
+        (pre.flatMap Runtime.History.Entry.decided ++ (Commands.commanded before).map Commands.Receipt.command) ++
+        Cmd.guarded token request ::
+          ((Commands.commanded after).map Commands.Receipt.command ++ snap.last.retryCommands)) ∧
+    Gesture p (config settings snap.look) mode snap.epoch snap.geometry snap.ops
+      snap.entries token time ∧
+    time ≤ snap.session.1.runtime.host.clock.now ∧
+    snap.session.1.runtime.host.clock.now ≤ time + lim.activationWindow ∧
+    snap.epoch + time ≤ max s.time sample ∧ max s.time sample ≤ deadline.toNat ∧
+    deadline.toNat = snap.epoch + (time + lim.activationWindow)
+
+/-- The same token and time justify issue and handoff, even if delivery
+to the shim happened many scheduler calls after command issue. -/
+theorem Current.authorized (current : Current p settings mode s view)
+    (check : Checked s t b r tail token request clock deadline) :
+    Authorized p settings mode s t tail request deadline := by
+  obtain ⟨snap,rfl,eq,run,queue⟩ := current.installed check.turn.fields.1
+  subst b
+  obtain ⟨_,cmd,payload,⟨before,after,pos,first,remaining⟩,_⟩ := queue.handoff check
+  obtain ⟨_,_,_,⟨time,mint,lo,hi⟩,position⟩ := run.privileged queue.report pos check.asked
+  obtain ⟨atTime,found,valid⟩ := run.authorize check.permission check.authorized
+  cases mint.validated.mint.same_time found.validated.mint
+  exact ⟨snap,r,token,clock,time,before,after,current,check,cmd,payload,pos,
+    first,remaining,position,mint,lo,hi,valid⟩
+
+/-- Invert a callback observation into the same sample and plan. The
+host state at the callback is the state returned by that clock operation. -/
+theorem Trace.planned (run : Trace p settings mode driver initial log result)
+    (split : log = earlier ++ some attempt :: later) :
+    ∃ s w t u act, Steps p settings mode driver initial earlier s w ∧
+      driver.now w = .ok t u ∧ s.plan t = .ok act ∧ selected act = some attempt ∧
+      (later = [] → Loop.perform driver s w = result) := by
+  obtain ⟨s,w,prior,observed,last⟩ := run.position split
+  unfold expected at observed
+  split at observed
+  · contradiction
+  rename_i sample u read
+  split at observed
+  · rename_i act planned
+    exact ⟨s,w,sample,u,act,prior,read,planned,observed,last⟩
+  contradiction
+
+private theorem perform_copy {resume : Bool → Result (State σ μ ε ρ τ lim)}
+    (now : driver.now w = .ok t v)
+    (plan : s.plan t = .ok (.copy units deadline resume)) :
+    Loop.perform driver s w =
+      match driver.copy units deadline v with
+      | .error err world => .error err world
+      | .ok done world => .ok (Sum.inr <$> resume done) world := by
+  simp only [Loop.perform,bind,EStateM.bind,pure,EStateM.pure,now,plan]
+  cases driver.copy units deadline v <;> rfl
+
+private theorem perform_dialog {serial : UInt32}
+    (now : driver.now w = .ok t v)
+    (plan : s.plan t = .ok (.dialog serial d deadline (.ok n))) :
+    Loop.perform driver s w =
+      match driver.dialog serial d deadline v with
+      | .error err world => .error err world
+      | .ok _ world => .ok (.ok (.inr n)) world := by
+  simp only [Loop.perform,bind,EStateM.bind,pure,EStateM.pure,now,plan]
+  cases driver.dialog serial d deadline v <;> rfl
+
+/-- Every observed copy has an exact original payload and a validated
+gesture. The call can throw, be refused by the clipboard, or succeed.
+The statement applies to any position, including a throwing final call. -/
+theorem Trace.copy (run : Trace p settings mode driver initial log result)
+    (split : log = earlier ++ some (.copy units deadline) :: later) :
+    ∃ s w sample u tail value, Steps p settings mode driver initial earlier s w ∧
+      driver.now w = .ok sample u ∧ units = Clipboard.bytes value ∧
+      value.contains (Char.ofNat 0) = false ∧
+      Authorized p settings mode s sample tail (.clipboardWrite value) deadline ∧
+      (later = [] → Loop.perform driver s w = result) ∧
+      Loop.perform driver s w =
+        match driver.copy units deadline u with
+        | .error err world => .error err world
+        | .ok done world => .ok (.ok (.inr (if done then tail
+            else tail.refuse (.unsupported "clipboard in use")))) world := by
+  obtain ⟨s,w,sample,u,act,prior,now,planned,seen,last⟩ := run.planned split
+  cases act <;> simp only [selected,Option.some.injEq,Attempt.copy.injEq] at seen <;> try contradiction
+  obtain ⟨rfl,rfl⟩ := seen
+  obtain ⟨_,_,tail,_,value,_,check,_,payload,clean,success,failure⟩ := plan_copy planned
+  obtain ⟨_,current⟩ := prior.current
+  refine ⟨s,w,sample,u,tail,value,prior,now,payload,clean,current.authorized check,last,?_⟩
+  rw [perform_copy now planned]
+  split
+  · rfl
+  rename_i done _ _
+  cases done <;> simp [success,failure] <;> rfl
+
+/-- Every observed dialog is the authorized request at this position,
+including its serial, checked title, file types and deadline. A throwing
+submission returns the error without installing a successful continuation. -/
+theorem Trace.dialog {serial : UInt32} (run : Trace p settings mode driver initial log result)
+    (split : log = earlier ++ some (.dialog serial d deadline) :: later) :
+    ∃ s w sample u tail n, Steps p settings mode driver initial earlier s w ∧
+      driver.now w = .ok sample u ∧ d.title.utf8ByteSize ≤ 4096 ∧
+      d.title.contains (Char.ofNat 0) = false ∧ d.validTypes = true ∧
+      s.tells.isSome = true ∧ s.asked = none ∧ serial = State.TransferTurn.nextSerial s ∧
+      n.asked = some (serial,d) ∧ n.transfers = tail.transfers ∧ n.answers = s.answers ∧
+      Authorized p settings mode s sample tail (.openDialog d) deadline ∧
+      (later = [] → Loop.perform driver s w = result) ∧
+      Loop.perform driver s w =
+        match driver.dialog serial d deadline u with
+        | .error err world => .error err world
+        | .ok _ world => .ok (.ok (.inr n)) world := by
+  obtain ⟨s,w,sample,u,act,prior,now,planned,seen,last⟩ := run.planned split
+  cases act <;> simp only [selected,Option.some.injEq,Attempt.dialog.injEq] at seen <;> try contradiction
+  obtain ⟨rfl,rfl,rfl⟩ := seen
+  obtain ⟨_,_,tail,_,_,check,_,size,clean,types,notify,free,number,n,rfl,asked,_,queue,answers⟩ :=
+    plan_dialog planned
+  obtain ⟨_,current⟩ := prior.current
+  exact ⟨s,w,sample,u,tail,n,prior,now,size,clean,types,notify,free,number,
+    asked,queue,answers,current.authorized check,last,perform_dialog now planned⟩
+
+/-- The ordinary uninstrumented driver. Only a successful continuation
+can start another call. A terminal outcome can be observed but cannot be
+followed by an operation in this execution. -/
+inductive Executed (p : Program σ μ ε ρ) (settings : Config μ lim) (mode : Runtime.Mode μ)
+    (driver : Ops (EStateM Error ω) μ ε ρ τ) (initial : ω) :
+    Nat → Outcome ω σ μ ε ρ τ lim → Prop where
+  | first {s : _} : Loop.start p settings mode = .ok s →
+      Executed p settings mode driver initial 1 (Loop.perform driver s initial)
+  | next {count s w : _} : Executed p settings mode driver initial count (.ok (.ok (.inr s)) w) →
+      Executed p settings mode driver initial (count+1) (Loop.perform driver s w)
+
+/-- A continuing observed call preserves its tag and produces the exact
+world and state for the next clock sample. -/
+theorem Trace.continues (run : Trace p settings mode driver initial log (.ok (.ok (.inr s)) w)) :
+    Steps p settings mode driver initial log s w := by
+  cases run with
+  | call prior observed => exact .more prior observed
+
+/-- Erasing the tags recovers each ordinary call with no skipped budget. -/
+theorem Trace.executed (run : Trace p settings mode driver initial log result) :
+    Executed p settings mode driver initial log.length result := by
+  cases run with
+  | @call past s w tag result prior observed =>
+    obtain ⟨rfl,rfl⟩ := observation observed
+    rw [List.length_append,List.length_singleton]
+    clear observed
+    induction prior with
+    | start ok => exact .first ok
+    | @more past s w n v tag before step ih =>
+      obtain ⟨actual,_⟩ := observation (tag := tag) (result := .ok (.ok (.inr n)) v) step
+      rw [actual] at ih
+      rw [List.length_append,List.length_singleton]
+      exact .next ih
+
+/-- Complete coverage of finite executions, including the last callback
+on service loss. The count includes turns without transfers. -/
+theorem Executed.iff_trace {count : Nat} :
+    Executed p settings mode driver initial count result ↔
+      ∃ log, Trace p settings mode driver initial log result ∧ log.length = count := by
+  constructor
+  · intro execution
+    induction execution with
+    | first ok =>
+      exact ⟨_,(Steps.start (driver := driver) (initial := initial) ok).finish,rfl⟩
+    | next _ ih =>
+      obtain ⟨_,trace,rfl⟩ := ih
+      exact ⟨_,trace.continues.finish,by simp⟩
+  · rintro ⟨_,trace,rfl⟩
+    exact trace.executed
+
+/-- When the observed final operation fails, the error and host state
+come from that exact callback. The gesture proofs still apply. -/
+theorem Trace.service_loss {err : Error}
+    (run : Trace p settings mode driver initial (earlier ++ [some attempt]) (.error err v)) :
+    ∃ s w t u, Steps p settings mode driver initial earlier s w ∧ driver.now w = .ok t u ∧
+      match attempt with
+      | .copy units deadline => driver.copy units deadline u = .error err v
+      | .dialog serial d deadline => driver.dialog serial d deadline u = .error err v := by
+  cases attempt with
+  | copy units deadline =>
+    obtain ⟨s,w,t,u,_,_,prior,now,_,_,_,last,call⟩ :=
+      run.copy (earlier := earlier) (later := []) rfl
+    rw [last rfl] at call
+    refine ⟨s,w,t,u,prior,now,?_⟩
+    cases h : driver.copy units deadline u <;> rw [h] at call <;> cases call
+    exact h
+  | dialog serial d deadline =>
+    obtain ⟨s,w,t,u,_,_,prior,now,_,_,_,_,_,_,_,_,_,_,last,call⟩ :=
+      run.dialog (earlier := earlier) (later := []) rfl
+    rw [last rfl] at call
+    refine ⟨s,w,t,u,prior,now,?_⟩
+    cases h : driver.dialog serial d deadline u <;> rw [h] at call <;> cases call
+    exact h
+
 end LeanGtk.Win.Loop.Transfer
