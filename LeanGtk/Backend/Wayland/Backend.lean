@@ -1,3 +1,4 @@
+import LeanGtk.App.Arrivals
 import LeanGtk.Backend.Interface
 import LeanGtk.Widgets.WindowControls
 import LeanGtk.Backend.Wayland.Session
@@ -94,6 +95,8 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private installed : Geometry
   private confirmation : Option μ := none
   private previous : Option (Snapshot.Context lim × LeanGtk.Presentation.Target) := none
+  /-- What the stamps of the display say about how long its events wait (docs/publications.md §4). -/
+  private arrivals : Option SecureAction.Arrival := none
   /-- Who gets the text of the open read. None if no read is open. -/
   reader : Option (Transfer.Reader μ lim) := none
   /-- The reads that wait for the open one. -/
@@ -378,8 +381,13 @@ private def deliver (s : State σ μ ε ρ lim) :
   if !e.synthetic && (e.raw matches .pointer _ | .scroll _) then
     let group := s.pending.takeWhile fun v =>
       !v.synthetic && (v.raw matches .pointer _ | .scroll _)
-    return ← commit {s with pending := s.pending.drop group.length}
-      (s.pointer rt (group.map (·.raw)) s.commands)
+    let raw := group.map (·.raw)
+    -- A press that was made before the rest of its target was over starts that rest anew.
+    let late := Runtime.Native.late rt s.arrivals raw
+    return ← commit {s with
+        pending := s.pending.drop group.length
+        arrivals := SecureAction.hearAll lim rt.host.clock.now raw s.arrivals}
+      (s.pointer (Runtime.Native.restrain late rt) raw s.commands)
   if !e.synthetic then return ← commit {s with pending := rest} (s.advance rt (.native e.raw) s.commands)
   let repairs := s.pending.takeWhile (·.synthetic)
   if repairs != Validator.repairs lim rt.host.route.stream then throw (bad "inconsistent cancellation")
@@ -1300,18 +1308,19 @@ private def State.Same (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim
 /-- The output comes from one turn of the runtime that was given nothing from the clipboard: the start
 of the program, events of the pointer, or an input that is neither `HostInput.pasted` nor any message
 that the runtime had not given back itself. At most the message about a changed window
-(`Controls.confirmed`) was added to its queue. -/
+(`Controls.confirmed`) was added to its queue. Before events of the pointer the rest on a protected target
+may start anew. -/
 def State.Plain (s : State σ μ ε ρ lim) (o : HostOutput μ ε) : Prop :=
   (∃ cfg, o = passed (s.launch cfg).2) ∨
-  (∃ rt raw, s.Same rt ∧ o = passed (s.pointer rt raw s.commands).2) ∨
+  (∃ rt late raw, s.Same rt ∧ o = passed (s.pointer (Runtime.Native.restrain late rt) raw s.commands).2) ∨
   ∃ rt e, s.Same rt ∧ (∀ ticket text, e ≠ .pasted ticket text) ∧
     (∀ xs, e = .retry xs → s.next = some (.retry xs)) ∧ o = passed (s.turn rt e).2
 
 -- The same without a message in front and without a continuation. The rest of the state is not asked.
 private def Bare (s : State σ μ ε ρ lim) (o : HostOutput μ ε) : Prop :=
   (∃ cfg, o = passed (s.launch cfg).2) ∨
-  (∃ rt old raw, s.runtime = some old ∧ rt.host = old.host ∧
-    o = passed (s.pointer rt raw s.commands).2) ∨
+  (∃ rt old late raw, s.runtime = some old ∧ rt.host = old.host ∧
+    o = passed (s.pointer (Runtime.Native.restrain late rt) raw s.commands).2) ∨
   ∃ rt old e, s.runtime = some old ∧ rt.host = old.host ∧ (∀ ticket text, e ≠ .pasted ticket text) ∧
     (∀ xs, e ≠ .retry xs) ∧ o = passed (s.advance rt e s.commands).2
 
@@ -1321,13 +1330,14 @@ private theorem Bare.turn {s : State σ μ ε ρ lim} {rt old : Runtime.State σ
     Bare s (passed (s.advance rt e s.commands).2) := .inr (.inr ⟨rt,old,e,has,same,a,b,rfl⟩)
 
 private theorem Bare.samples {s : State σ μ ε ρ lim} {rt old : Runtime.State σ μ lim}
-    {raw : List RawEvent} (has : s.runtime = some old) (same : rt.host = old.host) :
-    Bare s (passed (s.pointer rt raw s.commands).2) := .inr (.inl ⟨rt,old,raw,has,same,rfl⟩)
+    {raw : List RawEvent} (late : Bool) (has : s.runtime = some old) (same : rt.host = old.host) :
+    Bare s (passed (s.pointer (Runtime.Native.restrain late rt) raw s.commands).2) :=
+  .inr (.inl ⟨rt,old,late,raw,has,same,rfl⟩)
 
 private theorem Bare.plain {s : State σ μ ε ρ lim} {o : HostOutput μ ε} (h : Bare s o) : s.Plain o := by
-  rcases h with h | ⟨rt,old,raw,has,same,h⟩ | ⟨rt,old,e,has,same,a,b,h⟩
+  rcases h with h | ⟨rt,old,late,raw,has,same,h⟩ | ⟨rt,old,e,has,same,a,b,h⟩
   · exact .inl h
-  · exact .inr (.inl ⟨rt,raw,⟨old,has,.inl same⟩,h⟩)
+  · exact .inr (.inl ⟨rt,late,raw,⟨old,has,.inl same⟩,h⟩)
   · exact .inr (.inr ⟨rt,e,⟨old,has,.inl same⟩,a,fun xs eq => absurd eq (b xs),h⟩)
 
 /-- A turn that began with the session `u`: what it copied was approved, and its outputs come from the
@@ -1373,7 +1383,9 @@ private theorem deliver_simple {s t : State σ μ ε ρ lim} {out : Output μ ε
   all_goals first
     | contradiction
     | (have h := commit_simple ok <| by
-        apply Bare.samples <;> first | assumption | rfl
+        first
+          | exact Bare.samples _ (by assumption) rfl
+          | exact Bare.samples false (by assumption) rfl
        exact h)
     | (have h := commit_simple ok <| by
         apply Bare.turn <;> first | assumption | rfl | (intros; intro h; cases h)
@@ -1702,6 +1714,7 @@ structure Waiting (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Conf
   idle : s.next = none
   empty : s.commands = []
   unstaged : s.previous = none
+  unheard : s.arrivals = none
 
 private theorem yield_exact {outputs : Array (HostOutput μ ε)}
     (ok : yieldTurn s outputs = .ok (t,out)) :
@@ -1725,7 +1738,7 @@ theorem waiting_start (ok : start p cfg mode epoch = .ok (s,out)) :
   simp only [start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
   obtain ⟨_,rfl,reports⟩ := yield_exact ok
-  exact ⟨⟨⟨rfl,rfl,rfl⟩,rfl,rfl,rfl,rfl,rfl,rfl⟩,reports⟩
+  exact ⟨⟨⟨rfl,rfl,rfl⟩,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩,reports⟩
 
 /-- The tentative geometry remains during continuation. An unpublished
 settled turn restores the saved context and target. -/
@@ -1757,6 +1770,7 @@ structure Installed (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
   origin : t.epoch = s.epoch
   active : t.runtime = some (restored s rt host).1
   staged : t.previous = (restored s rt host).2
+  heard : t.arrivals = s.arrivals
   held : t.held = s.held
   suffix : t.commands = host.retryCommands
   next : t.next = Runtime.continuation rt host
@@ -1770,7 +1784,7 @@ private theorem commit_installed {rt : Runtime.State σ μ lim} {host : HostOutp
   repeat' first
     | contradiction
     | (obtain ⟨_,rfl,reports⟩ := yield_exact ok
-       exact ⟨fun h => h,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,reports,rfl⟩)
+       exact ⟨fun h => h,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,reports,rfl⟩)
     | split at ok
 
 
@@ -1803,10 +1817,10 @@ def Arrival (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ 
 private theorem Waiting.changed (h : Waiting mode p cfg epoch s)
     (callbacks : Configured mode p t) (config : t.cfg = s.cfg) (origin : t.epoch = s.epoch)
     (absent : t.runtime = s.runtime) (idle : t.next = s.next)
-    (empty : t.commands = s.commands) (unstaged : t.previous = s.previous) :
-    Waiting mode p cfg epoch t :=
+    (empty : t.commands = s.commands) (unstaged : t.previous = s.previous)
+    (unheard : t.arrivals = s.arrivals := by rfl) : Waiting mode p cfg epoch t :=
   ⟨callbacks,config.trans h.config,origin.trans h.origin,absent.trans h.absent,
-    idle.trans h.idle,empty.trans h.empty,unstaged.trans h.unstaged⟩
+    idle.trans h.idle,empty.trans h.empty,unstaged.trans h.unstaged,unheard.trans h.unheard⟩
 
 private theorem waiting_yield (ok : yieldTurn s = .ok (t,out)) (h : Waiting mode p cfg epoch s) :
     Arrival mode p cfg epoch t out := by
@@ -1912,7 +1926,7 @@ private theorem waiting_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,o
     | exact waiting_inspect ok (h.changed h.configured rfl rfl rfl rfl rfl rfl) free
     | exact waiting_yield ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
     | exact waiting_yield ok ⟨h.configured,h.config,by simp [origin,h.origin] <;> grind,
-        h.absent,h.idle,h.empty,h.unstaged⟩
+        h.absent,h.idle,h.empty,h.unstaged,h.unheard⟩
 
 private theorem waiting_lose {i : HostInput μ ρ} (ok : lose s i = .ok (t,out))
     (h : Waiting mode p cfg epoch s) : Arrival mode p cfg epoch t out := by
@@ -2032,6 +2046,19 @@ theorem Launched.running (h : Launched mode p cfg epoch t out) :
     unstaged,installed.reports,by rw [installed.wake,wait.origin]⟩
 
 
+/-- What the backend keeps beside the runtime of the program: `kept`. -/
+abbrev Kept (lim : Limits) :=
+  Option (Snapshot.Context lim × LeanGtk.Presentation.Target) × Option SecureAction.Arrival
+
+/-- The geometry to go back to if the view with a new one cannot be shown, and what the stamps of the display
+say about how long its events wait. -/
+def kept (s : State σ μ ε ρ lim) : Kept lim := (s.previous,s.arrivals)
+
+/-- The first budget comes before every event of the pointer. -/
+theorem Launched.unheard (h : Launched mode p cfg epoch t out) : (kept t).2 = none := by
+  obtain ⟨_,wait,_,_,_,_,_,_,_,_,_,_,installed⟩ := h
+  exact installed.heard.trans wait.unheard
+
 /-- Restoring geometry changes neither the retry input nor the need for
 another pump. -/
 theorem restored_continuation (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
@@ -2062,7 +2089,7 @@ theorem Running.turn {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
 
 
 variable {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
-  {saved : Option (Snapshot.Context lim × LeanGtk.Presentation.Target)}
+  {saved : Kept lim}
 
 /-- The only changes made to the runtime before selecting an input. -/
 inductive Stage (μ : Type) where
@@ -2092,52 +2119,56 @@ theorem Stage.preserved (rt : Runtime.State σ μ lim) (stage : Stage μ) :
 /-- Which runtime callback and input actually consumed a budget. -/
 inductive Budget (μ ρ : Type) where
   | input (stage : Stage μ) (i : HostInput μ ρ)
-  | pointer (raw : List RawEvent)
+  /-- Events of the pointer. `late` says that the rest on a protected target starts anew before them. -/
+  | pointer (late : Bool) (raw : List RawEvent)
 
 /-- Both callbacks consume exactly the saved command suffix. -/
 def Budget.run (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim)
     (last : HostOutput μ ε) : Budget μ ρ → Runtime.State σ μ lim × HostOutput μ ε
   | .input stage i => Runtime.stepWith mode p (stage.prepare rt) i last.retryCommands
-  | .pointer raw => group mode p rt raw last.retryCommands
+  | .pointer late raw => group mode p (Runtime.Native.restrain late rt) raw last.retryCommands
 
-/-- The geometry to go back to if the view with a new one cannot be shown. -/
-def kept (s : State σ μ ε ρ lim) : Option (Snapshot.Context lim × LeanGtk.Presentation.Target) := s.previous
+/-- An input of its own is never a scale (`scale_rejected`) and never an event of the pointer, which comes in
+a group. -/
+def Aside (i : HostInput μ ρ) : Prop := (∀ value, i ≠ .scale value) ∧ ∀ q, i ≠ .native (.pointer q)
 
 /-- What the backend saves for the case that the view with a new geometry cannot be shown. Only a resize
 saves something, and none starts while a continuation is due. The geometry never comes as an input with a
-scale: `scale_rejected`. -/
+scale: `scale_rejected`. And only events of the pointer say something about the clock of the display. The rest
+starts anew exactly if one of them is a press that was made too early. -/
 def Budget.Saves (rt : Runtime.State σ μ lim) (last : HostOutput μ ε)
-    (before now : Option (Snapshot.Context lim × LeanGtk.Presentation.Target)) : Budget μ ρ → Prop
+    (before now : Kept lim) : Budget μ ρ → Prop
   | .input (.resize _) i => Runtime.continuation (ρ := ρ) rt last = none ∧
-      now = some (rt.cfg.context,rt.cfg.target) ∧ ∀ value, i ≠ .scale value
-  | .input _ i => now = before ∧ ∀ value, i ≠ .scale value
-  | .pointer _ => now = before
+      now = (some (rt.cfg.context,rt.cfg.target),before.2) ∧ Aside i
+  | .input _ i => now = before ∧ Aside i
+  | .pointer late raw => now = (before.1,SecureAction.hearAll lim rt.host.clock.now raw before.2) ∧
+      late = Runtime.Native.late rt before.2 raw
 
 /-- A witness for the runtime call and the actual successful backend commit.
 The argument state includes any framing, queue or geometry edits made before
-that call. `saved` is the geometry that was saved before. -/
+that call. `saved` is what was kept before. -/
 def Committed (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
-    (epoch : Instant) (saved : Option (Snapshot.Context lim × LeanGtk.Presentation.Target))
+    (epoch : Instant) (saved : Kept lim)
     (rt : Runtime.State σ μ lim) (last : HostOutput μ ε)
     (b : Budget μ ρ) (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
   ∃ staged, Running mode p cfg epoch staged rt last ∧
-    (staged.held = none ∧ b.Saves rt last saved staged.previous) ∧
+    (staged.held = none ∧ b.Saves rt last saved (kept staged)) ∧
     commit staged (b.run mode p rt last) = .ok (t,out)
 
 /-- Either an unchanged producer with no runtime report or one exact
 callback and installation. -/
 def Selected (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
-    (epoch : Instant) (saved : Option (Snapshot.Context lim × LeanGtk.Presentation.Target))
+    (epoch : Instant) (saved : Kept lim)
     (rt : Runtime.State σ μ lim) (last : HostOutput μ ε)
     (t : State σ μ ε ρ lim) (out : Output μ ε) : Prop :=
-  (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ t.previous = saved) ∨
+  (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = saved) ∨
     ∃ b, Committed mode p cfg epoch saved rt last b t out
 
 /-- Invert a commit without assuming any properties of the result ledger. -/
 theorem Committed.installed {b : Budget μ ρ}
     (h : Committed mode p cfg epoch saved rt last b t out) :
     ∃ staged next host, Running mode p cfg epoch staged rt last ∧
-      (staged.held = none ∧ b.Saves rt last saved staged.previous) ∧
+      (staged.held = none ∧ b.Saves rt last saved (kept staged)) ∧
       b.run mode p rt last = (next,host) ∧ Installed staged next host t out := by
   obtain ⟨staged,prior,kept,ok⟩ := h
   cases eq : b.run mode p rt last with
@@ -2160,16 +2191,16 @@ private theorem Running.changed (h : Running mode p cfg epoch s rt last)
 
 private theorem running_yield (ok : yieldTurn s = .ok (t,out))
     (h : Running mode p cfg epoch s rt last)
-    (same : s.previous = saved := by rfl) :
-    Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ t.previous = saved := by
+    (same : kept s = saved := by rfl) :
+    Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = saved := by
   subst same
   obtain ⟨_,rfl,reports⟩ := yield_exact ok
   exact ⟨h.changed h.configured rfl rfl rfl rfl rfl,reports,rfl⟩
 
 private theorem running_direct {i : HostInput μ ρ}
     (ok : commit s (s.turn rt i) = .ok (t,out)) (h : Running mode p cfg epoch s rt last)
-    (free : s.held = none) (plain : ∀ value, i ≠ .scale value)
-    (same : s.previous = saved := by rfl) :
+    (free : s.held = none) (plain : Aside i)
+    (same : kept s = saved := by rfl) :
     Committed mode p cfg epoch saved rt last (.input .direct i) t out := by
   subst same
   rw [h.turn] at ok
@@ -2184,7 +2215,7 @@ private theorem Running.advance (h : Running mode p cfg epoch s rt last)
 for rollback. Unchanged geometry does not call the program. -/
 theorem Running.resize (h : Running mode p cfg epoch s rt last)
     (ok : resize s = .ok (t,out)) :
-    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ t.previous = s.previous ∧
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept s ∧
       s.installed == s.session.geometry) ∨
     ∃ surface d, s.session.presentation = some surface ∧
       surface.measure s.session.geometry.width s.session.geometry.height = .ok d ∧
@@ -2215,14 +2246,14 @@ theorem Running.resize (h : Running mode p cfg epoch s rt last)
 
 private theorem selected_resize (ok : resize s = .ok (t,out))
     (h : Running mode p cfg epoch s rt last) (free : s.held = none) (idle : s.next = none)
-    (same : s.previous = saved := by rfl) :
+    (same : kept s = saved := by rfl) :
     Selected mode p cfg epoch saved rt last t out := by
   subst same
   rcases h.resize ok with ⟨same,reports,kept,_⟩ | ⟨_,d,_,_,_,made⟩
   · exact .inl ⟨same,reports,kept⟩
   · exact .inr ⟨.input (.resize d.scale) _,{s with previous := some (rt.cfg.context,rt.cfg.target)},
       h.changed h.configured rfl rfl rfl rfl rfl,
-      ⟨free,h.next.symm.trans idle,rfl,fun _ no => by cases no⟩,made⟩
+      ⟨free,h.next.symm.trans idle,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,made⟩
 
 /-- The clock subtraction uses the fixed origin from discovery. Other
 admitted inputs pass through unchanged. -/
@@ -2232,7 +2263,7 @@ def adjusted (epoch : Instant) : HostInput μ ρ → HostInput μ ρ
 
 private theorem running_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,out))
     (h : Running mode p cfg epoch s rt last) (free : s.held = none) (plain : ∀ b, i ≠ .display b)
-    (same : s.previous = saved := by rfl) :
+    (same : kept s = saved := by rfl) :
     Committed mode p cfg epoch saved rt last (.input .direct (adjusted epoch i)) t out := by
   subst same
   simp only [accept,bind,Except.bind] at ok
@@ -2247,11 +2278,11 @@ private theorem running_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,o
        have time := h.origin
        subst epoch
        first
-         | exact ⟨s,h,⟨free,rfl,fun _ no => by cases no⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
+         | exact ⟨s,h,⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
          | exact ⟨{s with disconnected := true},h.changed h.configured rfl rfl rfl rfl rfl,
-             ⟨free,rfl,fun _ no => by cases no⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
+             ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
          | exact ⟨{s with disconnected := false},h.changed h.configured rfl rfl rfl rfl rfl,
-             ⟨free,rfl,fun _ no => by cases no⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩)
+             ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩)
 
 
 /-- A successful direct external step at rest is exactly the adjusted
@@ -2260,7 +2291,7 @@ pass through the frame decoder separately. -/
 theorem Running.direct {i : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
     (idle : s.settled = true) (plain : ∀ b, i ≠ .display b)
     (ok : step s i = .ok (t,out)) :
-    Committed mode p cfg epoch s.previous rt last (.input .direct (adjusted epoch i)) t out := by
+    Committed mode p cfg epoch (kept s) rt last (.input .direct (adjusted epoch i)) t out := by
   simp only [State.settled,Bool.and_eq_true,Bool.not_eq_true'] at idle
   have exit : s.exit.isSome = false := by simpa using idle.1.1
   have held : s.held.isSome = false := by simpa using idle.1.2
@@ -2305,9 +2336,9 @@ theorem Running.clock {now : Instant} (h : Running mode p cfg epoch s rt last)
 without any runtime output. An invalid payload never enters the application. -/
 theorem Running.paste {result : Result ByteArray} (h : Running mode p cfg epoch s rt last)
     (ok : pasted s result = .ok (t,out)) :
-    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ t.previous = s.previous) ∨
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept s) ∨
     ∃ reader payload, s.reader = some reader ∧ result.bind (Clipboard.decode lim) = .ok payload ∧
-      Committed mode p cfg epoch s.previous rt last (.input .direct (reply reader payload)) t out := by
+      Committed mode p cfg epoch (kept s) rt last (.input .direct (reply reader payload)) t out := by
   simp only [pasted,bind,Except.bind] at ok
   split at ok <;> try contradiction
   split at ok
@@ -2323,7 +2354,7 @@ theorem Running.paste {result : Result ByteArray} (h : Running mode p cfg epoch 
       · rename_i payload decoded
         exact .inr ⟨reader,payload,found,decoded,
           running_direct ok (h.changed h.configured rfl rfl rfl rfl rfl) free
-            (by cases reader <;> exact fun _ no => by cases no)⟩
+            (by cases reader <;> exact ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩)⟩
       · exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
     · rename_i none_
       exact False.elim (none_ _ h.active)
@@ -2353,12 +2384,12 @@ theorem Running.refused {result : Result ByteArray} {why : Error}
 
 private theorem selected_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,out))
     (h : Running mode p cfg epoch s rt last) (free : s.held = none) (plain : ∀ b, i ≠ .display b) :
-    Selected mode p cfg epoch s.previous rt last t out :=
+    Selected mode p cfg epoch (kept s) rt last t out :=
   .inr ⟨_,running_accept ok h free plain⟩
 
 private theorem selected_lose {i : HostInput μ ρ} (ok : lose s i = .ok (t,out))
-    (h : Running mode p cfg epoch s rt last) (plain : ∀ value, i ≠ .scale value)
-    (same : s.previous = saved := by rfl) :
+    (h : Running mode p cfg epoch s rt last) (plain : Aside i)
+    (same : kept s = saved := by rfl) :
     Selected mode p cfg epoch saved rt last t out := by
   subst same
   unfold lose at ok
@@ -2387,13 +2418,13 @@ def grouped (e : Event) : Bool :=
 requires equality with all outstanding validator repairs, in order. -/
 inductive Dequeued (lim : Limits) (stream : Validator.State) (pending : List Event) :
     Budget μ ρ → List Event → Prop where
-  | pointer {block rest} : block = pending.takeWhile grouped → block ≠ [] →
-      pending = block ++ rest → Dequeued lim stream pending (.pointer (block.map (·.raw))) rest
+  | pointer {late block rest} : block = pending.takeWhile grouped → block ≠ [] →
+      pending = block ++ rest → Dequeued lim stream pending (.pointer late (block.map (·.raw))) rest
   | single {e rest} : pending = e :: rest → grouped e = false → e.synthetic = false →
       Dequeued lim stream pending (.input .direct (.native e.raw)) rest
   | cancel {rest} : pending.takeWhile (·.synthetic) = Validator.repairs lim stream →
       Validator.repairs lim stream ≠ [] → pending = Validator.repairs lim stream ++ rest →
-      Dequeued lim stream pending (.pointer []) rest
+      Dequeued lim stream pending (.pointer false []) rest
 
 /-- Commit keeps the exact unconsumed suffix except during shutdown. -/
 def retained (rt : Runtime.State σ μ lim) (rest : List Event) : List Event :=
@@ -2409,20 +2440,18 @@ private theorem take_drop (pending : List Event) (test : Event → Bool) :
 
 private theorem committed_queue {b : Budget μ ρ}
     (h : Running mode p cfg epoch s rt last) (free : s.held = none)
-    (saves : b.Saves rt last s.previous s.previous)
-    (ok : commit s (b.run mode p rt last) = .ok (t,out))
-    (same : s.previous = saved := by rfl) :
+    (saves : b.Saves rt last saved (kept s))
+    (ok : commit s (b.run mode p rt last) = .ok (t,out)) :
     Committed mode p cfg epoch saved rt last b t out ∧
     queue t = retained (b.run mode p rt last).1 (queue s) := by
-  subst same
   refine ⟨⟨s,h,⟨free,saves⟩,ok⟩,?_⟩
   cases eq : b.run mode p rt last with
   | mk next host =>
     rw [eq] at ok
     exact (commit_installed ok).pending
 
-private theorem Running.pointer (h : Running mode p cfg epoch s rt last) (raw : List RawEvent) :
-    s.pointer rt raw s.commands = group mode p rt raw last.retryCommands := by
+private theorem Running.pointer (h : Running mode p cfg epoch s rt last) (before : Runtime.State σ μ lim)
+    (raw : List RawEvent) : s.pointer before raw s.commands = group mode p before raw last.retryCommands := by
   rw [h.configured.2.1,h.suffix]
 
 /-- A successful run of the private queue dispatcher. -/
@@ -2433,7 +2462,7 @@ and exact pending queue after possible shutdown. -/
 theorem Running.delivery (h : Running mode p cfg epoch s rt last) (free : s.held = none)
     (ok : Delivered s t out) :
     ∃ b rest, Dequeued lim rt.host.route.stream (queue s) b rest ∧
-      Committed mode p cfg epoch s.previous rt last b t out ∧
+      Committed mode p cfg epoch (kept s) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 rest := by
   simp only [Delivered,deliver,bind,Except.bind] at ok
   split at ok <;> try contradiction
@@ -2449,10 +2478,13 @@ theorem Running.delivery (h : Running mode p cfg epoch s rt last) (free : s.held
       unfold block
       rw [head,List.takeWhile_cons_of_pos (show grouped e = true from first)]
       simp
-    refine ⟨_,_,.pointer rfl nonempty (take_drop s.pending grouped),?_⟩
-    refine committed_queue (s := {s with pending := s.pending.drop block.length})
+    refine ⟨_,_,.pointer (late := Runtime.Native.late rt s.arrivals (block.map (·.raw))) rfl nonempty
+      (take_drop s.pending grouped),?_⟩
+    refine committed_queue (s := {s with
+        pending := s.pending.drop block.length
+        arrivals := SecureAction.hearAll lim rt.host.clock.now (block.map (·.raw)) s.arrivals})
       (h.changed h.configured rfl rfl rfl rfl rfl) free ?_ ?_
-    · exact rfl
+    · exact ⟨rfl,rfl⟩
     rw [Budget.run,← h.pointer]
     exact ok
   rw [ite_eq_right first] at ok
@@ -2462,7 +2494,11 @@ theorem Running.delivery (h : Running mode p cfg epoch s rt last) (free : s.held
     refine ⟨_,_,.single head nongroup (by simpa using ordinary),?_⟩
     refine committed_queue (s := {s with pending := rest}) (h.changed h.configured rfl rfl rfl rfl rfl)
       free ?_ ?_
-    · exact ⟨rfl,fun _ no => by cases no⟩
+    · refine ⟨rfl,fun _ no => (by cases no),fun q no => ?_⟩
+      have raw : e.raw = .pointer q := HostInput.native.inj no
+      have plain : e.synthetic = false := by simpa using ordinary
+      rw [grouped,plain,raw] at nongroup
+      cases nongroup
     rw [Budget.run,Stage.prepare,← h.advance]
     exact ok
   rename_i synthetic
@@ -2479,14 +2515,14 @@ theorem Running.delivery (h : Running mode p cfg epoch s rt last) (free : s.held
   refine ⟨_,_,.cancel repairs nonempty order,?_⟩
   refine committed_queue (s := {s with pending := s.pending.drop (Validator.repairs lim rt.host.route.stream).length})
     (h.changed h.configured rfl rfl rfl rfl rfl) free ?_ ?_
-  · exact rfl
+  · exact ⟨rfl,rfl⟩
   rw [Budget.run,← h.pointer,← repairs]
   exact ok
 
 
 private theorem selected_delivery (ok : deliver s = .ok (t,out))
     (h : Running mode p cfg epoch s rt last) (free : s.held = none)
-    (same : s.previous = saved := by rfl) :
+    (same : kept s = saved := by rfl) :
     Selected mode p cfg epoch saved rt last t out := by
   subst same
   obtain ⟨b,_,_,made,_⟩ := h.delivery free ok
@@ -2499,10 +2535,10 @@ theorem Running.frame {f : Wire.Frame} {bytes : Option ByteArray}
     (h : Running mode p cfg epoch s rt last) (free : s.held = none) (idle : s.next = none)
     (ok : receive s f bytes = .ok (t,out)) :
     ∃ u, s.session.receive s.cfg.title s.cfg.appId f bytes = .ok u ∧
-      ((Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ t.previous = s.previous) ∨
-        (u.resize = true ∧ Selected mode p cfg epoch s.previous rt last t out) ∨
+      ((Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept s) ∨
+        (u.resize = true ∧ Selected mode p cfg epoch (kept s) rt last t out) ∨
         (∃ staged, Running mode p cfg epoch staged rt last ∧ staged.held = none ∧
-          staged.previous = s.previous ∧ queue staged = bufferedPointer s ++ u.events ∧ Delivered staged t out)) := by
+          kept staged = kept s ∧ queue staged = bufferedPointer s ++ u.events ∧ Delivered staged t out)) := by
   simp only [receive,bind,Except.bind] at ok
   split at ok <;> try contradiction
   rename_i u got
@@ -2519,7 +2555,7 @@ theorem Running.frame {f : Wire.Frame} {bytes : Option ByteArray}
 private theorem selected_receive {f : Wire.Frame} {bytes : Option ByteArray}
     (ok : receive s f bytes = .ok (t,out)) (h : Running mode p cfg epoch s rt last)
     (free : s.held = none) (idle : s.next = none)
-    (same : s.previous = saved := by rfl) : Selected mode p cfg epoch saved rt last t out := by
+    (same : kept s = saved := by rfl) : Selected mode p cfg epoch saved rt last t out := by
   subst same
   obtain ⟨_,_,wait | ⟨_,selected⟩ | ⟨_,running,open',same,_,delivered⟩⟩ := h.frame free idle ok
   · exact .inl wait
@@ -2530,7 +2566,7 @@ private theorem selected_receive {f : Wire.Frame} {bytes : Option ByteArray}
 drain the interrupted pointer prefix, or consume a decoded frame. -/
 theorem Running.inspect (h : Running mode p cfg epoch s rt last) (free : s.held = none)
     (idle : s.next = none) (ok : inspect s = .ok (t,out))
-    (same : s.previous = saved := by rfl) :
+    (same : kept s = saved := by rfl) :
     Selected mode p cfg epoch saved rt last t out := by
   subst same
   simp only [Backend.inspect,bind,Except.bind] at ok
@@ -2547,7 +2583,7 @@ theorem Running.keymap {bytes : ByteArray} (h : Running mode p cfg epoch s rt la
     (ok : keymap s bytes = .ok (t,out)) :
     (∃ f u, s.held = some (f,.keymap bytes.size) ∧
       s.session.clear.receive s.cfg.title s.cfg.appId f (some bytes) = .ok u) ∧
-      Selected mode p cfg epoch s.previous rt last t out := by
+      Selected mode p cfg epoch (kept s) rt last t out := by
   simp only [Backend.keymap,bind,Except.bind] at ok
   split at ok <;> try contradiction
   rename_i f size held
@@ -2564,7 +2600,7 @@ supplying a keymap payload. -/
 theorem Running.served (h : Running mode p cfg epoch s rt last) (ok : served s = .ok (t,out)) :
     (∃ f u, (s.held = some (f,.discard) ∨ ∃ sink, s.held = some (f,.sink sink)) ∧
       s.session.clear.receive s.cfg.title s.cfg.appId f none = .ok u) ∧
-      Selected mode p cfg epoch s.previous rt last t out := by
+      Selected mode p cfg epoch (kept s) rt last t out := by
   unfold Backend.served at ok
   split at ok
   all_goals try contradiction
@@ -2578,7 +2614,7 @@ theorem Running.served (h : Running mode p cfg epoch s rt last) (ok : served s =
 
 /-- Ending a source that was never selected uses the same checked receiver. -/
 theorem Running.denied {source : Registry.Handle "wl_data_source"} (h : Running mode p cfg epoch s rt last)
-    (ok : denied s source = .ok (t,out)) : Selected mode p cfg epoch s.previous rt last t out := by
+    (ok : denied s source = .ok (t,out)) : Selected mode p cfg epoch (kept s) rt last t out := by
   unfold Backend.denied at ok
   split at ok <;> try contradiction
   rename_i turn
@@ -2598,10 +2634,10 @@ input, staging the session's repeat events after the buffered pointer prefix.
 Closing and closed runtimes discard the entire staged queue. -/
 theorem Running.repeatTurn {now : Instant} (h : Running mode p cfg epoch s rt last)
     (ok : repeated s now = .ok (t,out)) :
-    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ t.previous = s.previous) ∨
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept s) ∨
     ∃ u, s.session.clear.again now = .ok u ∧ u.events ≠ [] ∧
       let b := Budget.input .direct (HostInput.clock (μ := μ) (ρ := ρ) (now - epoch))
-      Committed mode p cfg epoch s.previous rt last b t out ∧
+      Committed mode p cfg epoch (kept s) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 (bufferedPointer s ++ u.events) := by
   simp only [repeated,bind,Except.bind] at ok
   split at ok <;> try contradiction
@@ -2628,7 +2664,7 @@ theorem Running.repeatTurn {now : Instant} (h : Running mode p cfg epoch s rt la
       session := u,refused := [],
       pending := s.pointerRev.reverseAux u.events,pointerRev := []})
       (h.changed h.configured rfl rfl rfl rfl rfl) free ?_ ?_
-    · exact ⟨rfl,fun _ no => by cases no⟩
+    · exact ⟨rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩
     rw [Budget.run,Stage.prepare,← h.advance]
     exact ok
   · rename_i none_
@@ -2639,12 +2675,12 @@ private def resumeInput : HostInput μ ρ → HostInput μ ρ
   | _ => .pump
 
 private theorem continuation_plain {i : HostInput μ ρ} (due : Runtime.continuation rt last = some i) :
-    ∀ value, i ≠ .scale value := by
+    Aside i := by
   unfold Runtime.continuation at due
   split at due
-  · cases due; exact fun _ no => by cases no
+  · cases due; exact ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩
   split at due <;> cases due
-  exact fun _ no => by cases no
+  exact ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩
 
 private theorem continuation_input {i : HostInput μ ρ}
     (due : Runtime.continuation rt last = some i) :
@@ -2660,7 +2696,7 @@ and display events. No retry messages are lost in the driver's normalization. -/
 theorem Running.resume {i input : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
     (free : s.held = none)
     (due : Runtime.continuation rt last = some i) (ok : proceed s input = .ok (t,out)) :
-    input = .pump ∧ Committed mode p cfg epoch s.previous rt last (.input .direct i) t out ∧
+    input = .pump ∧ Committed mode p cfg epoch (kept s) rt last (.input .direct i) t out ∧
     queue t = retained (Runtime.stepWith mode p rt i last.retryCommands).1 (queue s) := by
   simp only [proceed,bind,Except.bind] at ok
   split at ok <;> try contradiction
@@ -2687,7 +2723,7 @@ frame reaches one of the two runtime callbacks or leaves the producer idle. -/
 theorem Running.proceed {input : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
     (free : s.held = none)
     (ok : proceed s input = .ok (t,out))
-    (same : s.previous = saved := by rfl) : Selected mode p cfg epoch saved rt last t out := by
+    (same : kept s = saved := by rfl) : Selected mode p cfg epoch saved rt last t out := by
   subst same
   cases due : Runtime.continuation (ρ := ρ) rt last with
   | some i => exact .inr ⟨_,(h.resume free due ok).2.1⟩
@@ -2706,7 +2742,7 @@ theorem Running.proceed {input : HostInput μ ρ} (h : Running mode p cfg epoch 
         split at ok <;> try contradiction
         exact .inr ⟨.input (.confirmation msg) .pump,{s with confirmation := none},
           h.changed h.configured rfl rfl rfl rfl rfl,
-          ⟨free,rfl,fun _ no => by cases no⟩,by rw [Budget.run,← h.advance]; exact ok⟩
+          ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,by rw [Budget.run,← h.advance]; exact ok⟩
       · rename_i none_
         exact False.elim (none_ _ h.active)
     split at ok
@@ -2716,7 +2752,7 @@ theorem Running.proceed {input : HostInput μ ρ} (h : Running mode p cfg epoch 
 
 private theorem selected_input {i : HostInput μ ρ} (ok : accept s i = .ok (t,out))
     (h : Running mode p cfg epoch s rt last) (free : s.held = none) (idle : s.next = none)
-    (same : s.previous = saved := by rfl) :
+    (same : kept s = saved := by rfl) :
     Selected mode p cfg epoch saved rt last t out := by
   subst same
   by_cases plain : ∀ b, i ≠ .display b
@@ -2730,7 +2766,7 @@ private theorem selected_input {i : HostInput μ ρ} (ok : accept s i = .ok (t,o
 /-- All admitted external steps select the installed runtime callbacks.
 This includes descriptor loss, partial display frames and continuations. -/
 theorem Running.step {input : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
-    (ok : step s input = .ok (t,out)) : Selected mode p cfg epoch s.previous rt last t out := by
+    (ok : step s input = .ok (t,out)) : Selected mode p cfg epoch (kept s) rt last t out := by
   unfold Backend.step at ok
   split at ok <;> try contradiction
   dsimp only at ok
@@ -2738,7 +2774,7 @@ theorem Running.step {input : HostInput μ ρ} (h : Running mode p cfg epoch s r
   · repeat' first
       | contradiction
       | exact selected_lose (s := {s with session := s.session.clear,refused := []}) ok
-          (h.changed h.configured rfl rfl rfl rfl rfl) (fun _ no => by cases no)
+          (h.changed h.configured rfl rfl rfl rfl rfl) ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩
       | split at ok
   rename_i free
   have free : s.held = none := by simpa using free
@@ -2765,7 +2801,7 @@ dispatcher. Clearing the prior session report changes no producer fields. -/
 theorem Running.pump_delivery (h : Running mode p cfg epoch s rt last) (due : Dispatchable s)
     (ok : Backend.step s .pump = .ok (t,out)) :
     ∃ staged, Running mode p cfg epoch staged rt last ∧ staged.held = none ∧
-      staged.previous = s.previous ∧ queue staged = queue s ∧ Delivered staged t out := by
+      kept staged = kept s ∧ queue staged = queue s ∧ Delivered staged t out := by
   let staged := {s with session := s.session.clear,refused := []}
   refine ⟨staged,h.changed h.configured rfl rfl rfl rfl rfl,due.1,rfl,rfl,?_⟩
   have held : staged.held.isSome = false := by change s.held.isSome = _; rw [due.1]; rfl
@@ -2786,7 +2822,7 @@ theorem Running.pump_delivery (h : Running mode p cfg epoch s rt last) (due : Di
 retry or pump requested, preserving every queued event unless closing. -/
 theorem Running.pump_resume {i : HostInput μ ρ} (h : Running mode p cfg epoch s rt last)
     (due : Runtime.continuation rt last = some i) (ok : Backend.step s .pump = .ok (t,out)) :
-    Committed mode p cfg epoch s.previous rt last (.input .direct i) t out ∧
+    Committed mode p cfg epoch (kept s) rt last (.input .direct i) t out ∧
     queue t = retained (Runtime.stepWith mode p rt i last.retryCommands).1 (queue s) := by
   let staged := {s with session := s.session.clear,refused := []}
   have ready : immediate staged = true := by

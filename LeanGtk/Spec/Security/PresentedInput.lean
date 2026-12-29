@@ -3,6 +3,7 @@ import LeanGtk.App.Deliveries
 import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.App.Arrivals
 import LeanGtk.App.ScopedPresented
 import LeanGtk.Backend.X11.Scoped
 import LeanGtk.Spec.Security.SecureActions
@@ -635,5 +636,126 @@ def scoped_presented_x11 : Prop :=
       known m (reports.flatMap (·.events) ++ b.2.2.1.toList.flatMap (·.events))
 
 end Scoped
+
+/-! ### A press that waited (docs/publications.md §4)
+
+The statements above count the rest from the time at which events were read. An event can wait: the program was
+busy and reads a press long after the button went down. The display puts its own time on its events, so the
+driver can tell. `Punctual` says that a history has no press that the driver knew to be too early, and
+`MadeAfter` says what that means in the time of the display. -/
+
+/-- `Rested`, and the press was made after the rest too. `seen` is what the display had said before the press,
+and `stamp` is the time that the display put on the press. Without a stamp this says no more than `Rested`. -/
+def RestedThrough {μ : Type} {lim : Limits} (accept : Retained μ → Bool) (watch : Watch μ lim)
+    (now : Instant) (at' : Point) (o : Lifecycle.Owner) (seen : List SecureAction.Reading)
+    (stamp : Option UInt32) : Prop :=
+  ∃ view, watch.screen = .shown view ∧ ∃ before first rest,
+    watch.seen ++ [.sample ⟨view.context accept,now,some at'⟩] =
+      before ++ (first :: rest).map SecureAction.Observation.sample ∧
+    first.time + lim.secureDelay ≤ now ∧
+    (∀ x ∈ first :: rest, SecureAt x o ∧ first.time ≤ x.time ∧ x.time ≤ now) ∧
+    ∀ t, stamp = some t → SecureAction.MadeAfter lim seen ⟨now,t⟩ first.time
+
+/-- Every press that a protected target of the window `o` got came from the input of one entry, and it was made
+after its rest: `RestedThrough`, with everything that the display had said before that entry. `Trace` and
+`Watched` are the replays of the history that `entries` belongs to. -/
+def PressesMade {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (serialize : Bool) (o : WindowRoster.Owner)
+    (Trace : List (Windows.History.Entry σ μ ε ρ lim) → List (Grab.Delivery μ lim) → Prop)
+    (Watched : List (Windows.History.Entry σ μ ε ρ lim) → Watch μ lim → Prop)
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) : Prop :=
+  ∀ all, Trace entries all → ∀ left r b place right, all = left ++ ⟨r,.down b place⟩ :: right →
+    (r.owner.id.secureDefault || cfg.host.routing.secure r.owner.id) = true →
+    ∃ pre e post watch t press w, entries = pre ++ e :: post ∧
+      (∃ first rest, Trace pre first ∧ left = first ++ rest) ∧
+      e.source? p cfg serialize = some t ∧ t.turn? = some (o,.native (.pointer press),w) ∧
+      press.action = .down b ∧ RawEvent.clamp lim (.pointer press) = .pointer place ∧ Watched pre watch ∧
+      RestedThrough cfg.host.routing.accept watch w.host.clock.now place.position r.owner
+        (SecureAction.heard (Windows.History.arrivals pre)) press.gestureTimeMs
+
+/-- PRIMARY SPEC
+H-8. A press on a protected target counts only if it was made after the rest, and not only read after it. This
+is about every initialized run of a set of windows, ordinary or restricted, in which the driver asked before each
+press (`Punctual`; `press_made_reachable` says that the X11 driver does). Take any press that a protected target
+got. The pointer had rested on this very appearance of the target for the secure delay, in the time at which the
+events were read, as in `secure_press_reachable`. And if the press has a stamp of the display, then the same is
+true in the time of the display, for whatever real times fit the stamps (`Arrival.Stamped`):
+
+* If the rest began with an event of the display, the display counted the whole delay from this event to the press.
+* If it began with a publication or a new start of the monitor, then every event of the last seconds bounds the
+  time of the press: it was read, and then the display counted at least the rest of the delay up to the press.
+
+So a press that was already waiting when the button appeared does not count, once the display has said anything
+in the last seconds that did not wait as long. If every event of the last seconds waited as long as the press,
+nobody can tell, and only the first part holds. -/
+def press_made : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries, 0 < lim.secureDelay →
+    Windows.History.Run profile p cfg mode serialize m entries →
+    SecureAction.Punctual lim (Windows.History.arrivals entries) →
+    ∀ o, PressesMade p cfg serialize o (Windows.History.Trace profile mode p cfg serialize o)
+      (Windows.History.Watched profile mode p cfg serialize o) entries
+
+/-- PRIMARY SPEC
+H-8. The X11 driver asks before each press, in every run. After any turns from a real start, ordinary, with an
+input method or restricted, and at each point within the next turn, the machine of the driver has a history whose
+reports are those that the host got, and in this history no press was read that the stamps show to be made before
+its rest was over. So `press_made` holds for all presses of it. For the default restricted launch, whose
+clipboard is scoped, the same is said directly. -/
+def press_made_reachable : Prop :=
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+      (cfg : X11.Backend.Config μ lim) name data now profile ime first out
+      (requested available paced latched : Bool) reports s,
+    X11.Multi.Opened p cfg name data mode now profile ime first out →
+    X11.Multi.Turns (((first.share (if profile.isSome then false else requested && available)).pace
+      paced).latch latched) reports s →
+    let known m reports := ∃ settings entries, ∃ edges : List (X11.Multi.Edge σ μ ε ρ lim),
+      Windows.History.Run profile p settings mode true m entries ∧
+      X11.Multi.Iteration.Aligned profile edges (entries.filterMap Windows.History.Entry.report?) reports ∧
+      SecureAction.Punctual lim (Windows.History.arrivals entries)
+    (∀ m, s.runtime = some m → known m reports) ∧
+    ∀ i b, X11.Multi.Before s i b → ∀ m, b.1.runtime = some m → known m (reports ++ b.2.2.1.toList)) ∧
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (k : X11.Multi.ScopedSlot.Launch σ μ ε ρ)
+    (cfg : X11.Backend.Config μ lim) name data now first out (shared paced latched : Bool) reports
+    (s : X11.Multi.State σ μ ε ρ lim), 0 < lim.secureDelay →
+    X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
+      .ok (first,out) →
+    X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
+    let known m events := ∃ settings entries,
+      Windows.Restricted.Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
+      Windows.Restricted.Scoped.budgetEvents entries = events ∧
+      SecureAction.Punctual lim (Windows.History.arrivals entries) ∧
+      ∀ o, PressesMade k.program settings true o
+        (Windows.Restricted.Scoped.Trail.Trace k.profile k.mode k.program settings o)
+        (Windows.Restricted.Scoped.Trail.Watched k.profile k.mode k.program settings o) entries
+    (∀ m, s.runtime = some m → known m (reports.flatMap (·.events))) ∧
+    ∀ i b, X11.Multi.Before s i b → ∀ m, b.1.runtime = some m →
+      known m (reports.flatMap (·.events) ++ b.2.2.1.toList.flatMap (·.events))
+
+/-- SECONDARY SPEC
+H-8. The new condition lets ordinary presses through. If the display put no stamp on a press, the driver changes
+nothing before it, so that `secure_press_exact` decides as before. With a stamp the same holds if the rest was a
+full millisecond longer than the delay (stamps are whole milliseconds, so less cannot be told), in each of these
+cases:
+
+* The press is the first event with a stamp.
+* The clock of the display stands still: 64 events in a row had this stamp.
+* The press waited no longer than each event before it, for some real times that fit the stamps. -/
+def press_prompt : Prop :=
+  ∀ {lim : Limits} (gate : SecureAction.State) (now : Nat) (q : PointerEvent)
+    (seen : List SecureAction.Reading),
+    let past := SecureAction.Arrival.replay lim seen
+    let early := SecureAction.anyLate lim gate now [.pointer q] past
+    (q.gestureTimeMs = none → early = false) ∧
+    ((∀ o start, gate.dwell = some (o,start) → start + lim.secureDelay ≤ now →
+        start + lim.secureDelay + 1000000 ≤ now) →
+      ∀ t, q.gestureTimeMs = some t →
+        (seen = [] ∨
+          (∃ a, past = some a ∧ t = a.last ∧ SecureAction.Arrival.frozen ≤ a.same + 1) ∨
+          ∃ (xs : List (SecureAction.Reading × Nat)) (made : Nat), xs.map Prod.fst = seen ∧
+            SecureAction.Arrival.Stamped (xs ++ [(⟨now,t⟩,made)]) ∧
+            ∀ x ∈ xs, ((now / 1000000 : Nat) : Int) - made ≤ x.1.ms - x.2) →
+        early = false)
 
 end LeanGtk.Spec

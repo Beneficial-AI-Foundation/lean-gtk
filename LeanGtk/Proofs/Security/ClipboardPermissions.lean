@@ -449,7 +449,8 @@ theorem read_denied_silent : Spec.read_denied_silent := by
     · obtain ⟨log,tied,call⟩ := X11.Multi.ScopedCount.step_tied start run got steps split
       obtain ⟨rt,c,deadline,runtime,pending,_,time_⟩ := X11.Multi.ScopedCount.handed_pending tied call gave
       exact absurd (over c deadline (by rw [runtime]; exact pending)) (Nat.not_lt.mpr time_)
-    · have all := X11.Multi.ScopedCount.denied start empty run got steps split kind found holds read no
+    · have all := X11.Multi.ScopedCount.denied start empty
+        (X11.Multi.ScopedSlot.started_deaf ok shared paced latched) run got steps split kind found holds read no
       rwa [read] at all
 
 theorem write_payload_exact : Spec.write_payload_exact := by
@@ -538,5 +539,48 @@ theorem scoped_copy_secret : Spec.scoped_copy_secret := by
     (field_copy_secret μ _ lim (Host.routing rt.cfg.host rt.subscriptions) rt.dispatchHost.route
       rt.dispatchHost.clock.now).1 t raw at_ secret
   exact ⟨none,by rw [(cutInput_spec profile p rt (.native raw)).2.2]; exact none⟩
+
+/-! ### The paste key on Wayland, Windows and macOS -/
+
+theorem native_paste_key : Spec.native_paste_key := by
+  intro σ μ ε ρ lim mode p cfg s saved entries run
+  refine ⟨fun pre post e r mem ticket split is => run.pressed split (Runtime.Native.Entry.paste_mem mem is),?_⟩
+  intro a b c x y first second i j split gives _ early later
+  refine ⟨?_,run.apart split gives later⟩
+  obtain ⟨pre,_,post,_,_,eq,rfl,_⟩ := early
+  have := congrArg List.length eq
+  simp at this
+  omega
+
+theorem native_paste_answers : Spec.native_paste_answers :=
+  fun _ _ _ _ _ _ _ _ _ _ actual fed chord live free ready => actual.answers fed chord live free ready
+
+theorem wayland_paste_key : Spec.wayland_paste_key := by
+  constructor
+  · intro σ μ ε ρ lim p cfg mode startTime calls s out run ticket waits
+    obtain ⟨ahead,tail,split⟩ := List.append_of_mem waits
+    exact (run.reader_position (reader := .field ticket) split).paste_key
+  · intro σ μ ε ρ τ δ lim p cfg mode s d sample e pipe cap resume run plan
+    obtain ⟨calls,reader,_,follow,_,_,active,_,_,tracked⟩ := run.read_owner plan
+    refine ⟨calls,reader,follow,active,?_⟩
+    cases reader with
+    | paste k => exact .inl ⟨k,rfl⟩
+    | field ticket => exact .inr ⟨ticket,rfl,tracked.paste_key⟩
+
+theorem win_paste_key : Spec.win_paste_key := by
+  intro σ μ ε ρ τ ω lim p settings mode driver initial w past s sample most resume run plan
+  obtain ⟨b,r,tail,turn,queue,kind⟩ := Win.Loop.State.plan_paste plan
+  refine ⟨b,r,tail,turn,queue,kind.imp_right fun ⟨ticket,is,text⟩ => 
+    ⟨ticket,is,run.paste_key turn is,fun bytes value ok => ⟨_,text bytes value ok,rfl⟩⟩⟩
+
+theorem mac_paste_key : Spec.mac_paste_key := by
+  intro σ μ ε ρ τ ω lim p settings mode services driver initial w past s sample packet cap resume run plan kind
+  obtain ⟨_,_,b,r,tail,_,_,turn,_,_,_,_,submitted,_⟩ := Mac.Loop.Dispatch.plan_submit plan
+  refine ⟨b,r,tail,turn,turn.head.2.1,?_⟩
+  rcases Mac.Loop.Dispatch.packet_cases submitted with ⟨reads,_⟩ | ⟨_,_,_,payload,_⟩
+  · exact reads.imp_right fun ⟨ticket,is⟩ => ⟨ticket,is,run.current.paste_key turn is⟩
+  · cases payload with
+    | write _ op => rw [kind] at op; cases op
+    | panel _ op => rw [kind] at op; cases op
 
 end LeanGtk.Proofs

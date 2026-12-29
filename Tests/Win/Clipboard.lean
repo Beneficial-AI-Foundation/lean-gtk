@@ -327,6 +327,27 @@ private def chords (fonts : LayoutFonts lim) : Option Unit := do
   let d ← (← d.take LEFT).take (down 0x58 CONTROL [0x18] 1)
   guard (d.writes == 0 && d.state.stats.refused == 0 && (d.state.backend?.map (·.runtime.model.line)) == some "pp")
 
+/-! ### The key behind a field paste (Plan.md §4.11 C-1; `Spec.win_paste_key`) -/
+
+/-- One press of the paste key is one read, and nothing else reads. Each record has the number of reads after it. -/
+private def pasteKeys (fonts : LayoutFonts lim) : Option Unit := do
+  let start ← desk fonts
+  let play := fun (d : Desk) (script : List (ByteArray × Nat)) => do
+    let mut d := { d with board := text "p" }
+    for (record, reads) in script do
+      d ← d.take record
+      guard (d.reads == reads)
+    return d
+  let move := fun (x : Int32) => Event.record 8 (x := x) (y := 9)
+  let d ← play start [(move 9, 0), (down 0x56 0 [0x76], 0), (PASTE, 1), (move 10, 1), (COPY, 1), (END, 1),
+    (PASTE, 2), (move 11, 2)]
+  guard (d.state.backend?.map (·.runtime.model.line) == some "vpp")
+  -- The same keys without a field that has the keyboard.
+  let state : F ← (LeanGtk.Win.Loop.start FieldLive.program
+    { backend := { fonts, controlMotion := false }, size := ⟨200, 80⟩ }).toOption
+  let d ← play (← Desk.take { state } (Event.record 1 (x := 200) (y := 80) (dpi := 96))) [(PASTE, 0), (move 9, 0)]
+  guard (d.state.backend?.map (·.runtime.model.line) == some "")
+
 def suite : Suite where
   name := "win.clipboard"
   run := do
@@ -345,6 +366,7 @@ def suite : Suite where
     let g ← expect "every end of a read for a text field" (ends (.single wide)).isSome
     let h ← expect "a window that ends while a paste waits" (closing (.single wide)).isSome
     let i ← expect "AltGr is no Control, and no control character is typed" (chords (.single wide)).isSome
-    return a + b + c + d + e + f + g + h + i
+    let j ← expect "one read for one press of the paste key" (pasteKeys (.single wide)).isSome
+    return a + b + c + d + e + f + g + h + i + j
 
 end Tests.Win.Clipboard

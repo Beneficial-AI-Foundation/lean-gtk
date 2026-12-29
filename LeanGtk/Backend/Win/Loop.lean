@@ -840,6 +840,25 @@ theorem State.plan_transfer (s : State σ μ ε ρ τ lim) (t : Instant) :
          cases e
          exact ⟨b, r, rest, c, act, hb, hr, q, now ▸ found, p, by simpa [same] using free⟩)
 
+/-- A read of the clipboard serves the first receipt that waits, and only that one. If it is a paste of a field, a
+text that the limits permit is kept with the ticket of this receipt. -/
+theorem State.plan_paste {s : State σ μ ε ρ τ lim} {t : Instant} {most : Nat}
+    {resume : Option ByteArray → Result (State σ μ ε ρ τ lim)} (plan : s.plan t = .ok (.paste most resume)) :
+    ∃ b r tail, s.TransferTurn t b r tail ∧ s.transfers = r :: tail.transfers ∧
+      ((∃ k, r.request = .clipboardRead k) ∨ ∃ ticket, r.request = .fieldPaste ticket ∧
+        ∀ bytes value, Clipboard.paste lim bytes = .ok value →
+          resume (some bytes) = .ok {tail with pasted := tail.pasted ++ [(ticket,value)]}) := by
+  obtain ⟨b,r,tail,turn,eq⟩ := s.plan_issuing t _ plan (.inr (.inl ⟨_,_,rfl⟩))
+  refine ⟨b,r,tail,turn,turn.fields.2.2.1,?_⟩
+  simp only [State.issue,bind,Except.bind] at eq
+  repeat' split at eq
+  all_goals first
+    | contradiction
+    | (rename_i k is; cases eq; exact .inl ⟨k,is⟩)
+    | (rename_i ticket is
+       cases eq
+       exact .inr ⟨ticket,is,fun bytes value ok => by dsimp only; rw [ok]⟩)
+
 private theorem picked_ends (s : State σ μ ε ρ τ lim) (d : DialogRequest) (bytes : Option ByteArray) :
     ∃ answer, (s.picked d bytes).asked = none ∧
       (s.picked d bytes).answers = s.answers ++ (s.tells.map (· answer)).toList ∧

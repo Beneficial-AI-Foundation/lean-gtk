@@ -771,7 +771,7 @@ theorem Admitted.changes {op : Operation μ ρ} (a : Admitted s op staged e) (st
   cases a with
   | write | resume => exact ⟨.refl _,.same ⟨rfl,rfl⟩,fun _ no => by cases no⟩
   | focus | deliver =>
-    exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩,.same ⟨rfl,rfl⟩,fun _ no => by cases no⟩
+    exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,.same ⟨rfl,rfl⟩,fun _ no => by cases no⟩
   | step accepted =>
     obtain ⟨plain,⟨same,saved⟩ | ⟨idle,saved,new⟩⟩ := accepted.saves stored
     · rw [same,saved]
@@ -784,7 +784,7 @@ theorem Admitted.changes {op : Operation μ ρ} (a : Admitted s op staged e) (st
         rw [← Runtime.Native.continuation_any (ρ := ρ),← stored.2.1,idle]
         rfl
     rw [none_,saved,new]
-    refine ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl⟩,.resize ?_,plain⟩
+    refine ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,.resize ?_,plain⟩
     dsimp only
     rw [BEq.comm]
 

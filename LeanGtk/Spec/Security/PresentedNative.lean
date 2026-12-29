@@ -1,3 +1,4 @@
+import LeanGtk.App.Arrivals
 import LeanGtk.Backend.Wayland.Presented
 import LeanGtk.Backend.Mac.Presented
 import LeanGtk.Backend.Win.Presented
@@ -300,5 +301,47 @@ def mac_merge_restarts : Prop :=
                     (calls ++ [(true,.step (.display record))]) r (records ++ [item])
                     (entries ++ [Mac.Backend.native true x]) ∧
                   x.prior.host.route.gate = {} ∧ ∃ rest, (Mac.Backend.native true x).notices = .restart :: rest)
+
+/-! ### A press that waited (docs/publications.md §4) -/
+
+/-- PRIMARY SPEC
+H-8. `press_made` for the native drivers. In every run in which the driver asked before each press (`Punctual`),
+a press on a protected target counts only if it was made after the rest: in the time at which the events were read,
+as in `native_secure_press`, and also in the time of the display, if it has a stamp (`RestedThrough`). The press is
+an event of the display in the feed of this budget. What the display had said before includes the earlier events of
+the same pointer frame. `wayland_made` says that the Wayland driver does ask. The drivers of Win32 and macOS get no
+stamps, so for them this says no more than `native_secure_press`. -/
+def native_press_made : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    0 < lim.secureDelay → Run mode p cfg s saved entries → SecureAction.Punctual lim (arrivals entries) →
+    ∀ all, Trace mode p entries all → ∀ left r b place right, all = left ++ ⟨r,.down b place⟩ :: right →
+      (r.owner.id.secureDefault || cfg.host.routing.secure r.owner.id) = true →
+      ∃ pre e post watch before after, entries = pre ++ e :: post ∧
+        (∃ first rest, Trace mode p pre first ∧ left = first ++ rest) ∧
+        e.feed.events e.prior = before ++ ⟨.pointer place,false⟩ :: after ∧
+        Watched mode p cfg.host.routing.accept pre watch ∧
+        ∃ earlier press later, e.feed.raw = earlier ++ .pointer press :: later ∧ press.action = .down b ∧
+          RawEvent.clamp lim (.pointer press) = .pointer place ∧
+          let now := e.prior.host.clock.now
+          let told := (if e.restarted then [.restart] else []) ++
+            before.filterMap fun x => (Route.placed x).map (Notice.moved now)
+          RestedThrough cfg.host.routing.accept (watch.next cfg.host.routing.accept told) now place.position
+            r.owner (SecureAction.heard (arrivals pre) ++ SecureAction.readings now earlier) press.gestureTimeMs
+
+/-- PRIMARY SPEC
+H-8. The Wayland driver asks before each press. Every initialized run of its loop, for every answer of the system,
+gives a run of `Runtime.Native` as in `wayland_native`, and in it no press was read that the stamps show to be made
+before its rest was over. So `native_press_made` holds for all presses of it. -/
+def wayland_made : Prop :=
+  ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Wayland.Loop.State σ μ ε ρ τ δ lim) (d : Wayland.Loop.Desk),
+    Wayland.Loop.History p cfg mode s d → ∀ rt, s.program.runtime = some rt →
+    ∃ calls epoch last entries, ∃ rc : Runtime.Config μ lim,
+      Wayland.Backend.History.Recorded p {cfg.backend with clipboard := true} mode 0 calls s.current epoch rt
+        last entries ∧ rc.host = cfg.backend.host ∧
+      let native := entries.map (Wayland.Backend.History.Entry.native mode p)
+      Run mode p rc rt (Wayland.Backend.History.held s.program) native ∧
+        SecureAction.Punctual lim (arrivals native)
 
 end LeanGtk.Spec

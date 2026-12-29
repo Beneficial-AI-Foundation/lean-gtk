@@ -227,6 +227,9 @@ import LeanGtk.Backend.IBus.History
 import LeanGtk.Backend.IBus.Work
 import LeanGtk.Spec.Stability.IBusText
 import LeanGtk.Proofs.Stability.IBusText
+import LeanGtk.Event.Arrival
+import LeanGtk.App.Arrivals
+import LeanGtk.App.NativePastes
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

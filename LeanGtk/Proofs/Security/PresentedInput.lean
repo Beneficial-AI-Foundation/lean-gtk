@@ -235,8 +235,9 @@ private theorem owner_id {μ : Type} {s : Lifecycle.Session μ} {id : NodeId} {o
   · cases h; rfl
   · contradiction
 
-/-- The press is one more expected sample, and `secure_press` reads the rest from the replay. -/
-private theorem rested_at {σ μ : Type} {lim : Limits}
+/-- The press is one more expected sample, and `secure_press_start` reads the rest from the replay, with the start
+that the monitor keeps. -/
+private theorem rested_start {σ μ : Type} {lim : Limits}
     {host : Host.Config μ lim} {s : Runtime.State σ μ lim} {watch : Watch μ lim}
     (holds : watch.Holds host s) {place : PointerEvent} {root : LaidOut μ lim} {r : Grab.Recipient μ lim}
     (shown : s.dispatchHost.route.root = some root)
@@ -248,7 +249,12 @@ private theorem rested_at {σ μ : Type} {lim : Limits}
     Route.allowed routing ctx {s.dispatchHost.route with
       activation, gate := routing.observe s.dispatchHost.route.gate ctx activation.now (some place.position)}
       r.target place.position = true →
-    Spec.Rested host.routing.accept watch s.host.clock.now place.position r.owner := by
+    ∃ view, watch.screen = .shown view ∧ ∃ before first rest,
+      watch.seen ++ [.sample ⟨view.context host.routing.accept,s.host.clock.now,some place.position⟩] =
+        before ++ (first :: rest).map SecureAction.Observation.sample ∧
+      first.time + lim.secureDelay ≤ s.host.clock.now ∧
+      (∀ x ∈ first :: rest, Spec.SecureAt x r.owner ∧ first.time ≤ x.time ∧ x.time ≤ s.host.clock.now) ∧
+      (0 < lim.secureDelay → s.host.route.gate.dwell = some (r.owner,first.time)) := by
   intro routing ctx activation hit ok
   obtain ⟨screen,known,clock,rfl⟩ := holds
   have now : (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now :=
@@ -279,16 +285,38 @@ private theorem rested_at {σ μ : Type} {lim : Limits}
   change SecureAction.permit (SecureAction.observe (SecureAction.replay watch.seen) press.ctx press.time
     press.point) press.ctx s.host.clock.now r.target place.position = true at permitted
   rw [step] at permitted
-  obtain ⟨o,pre,first,rest,id,⟨_,t,_,_,_,_,_,_,found,live⟩,split',delay,all⟩ :=
-    secure_press _ _ _ _ _ _ _ permitted
+  obtain ⟨o,pre,first,rest,dwell,id,⟨_,t,_,_,_,_,_,_,found,live⟩,split',delay,all⟩ :=
+    secure_press_start _ _ _ _ _ permitted
   have it : o = r.owner := by
     rw [found,← id] at live
     exact Option.some.inj (live.symm.trans owner)
   subst it
   obtain ⟨before,whole,_⟩ := SecureAction.sinceReset_suffix (watch.seen ++ [.sample press])
-  refine ⟨view,look,before ++ pre.map .sample,first,rest,?_,delay,all⟩
-  rw [split',List.map_append,← List.append_assoc] at whole
-  exact whole
+  refine ⟨view,look,before ++ pre.map .sample,first,rest,?_,delay,all,fun positive => ?_⟩
+  · rw [split',List.map_append,← List.append_assoc] at whole
+    exact whole
+  · rw [← step] at dwell
+    rcases SecureAction.observe_start dwell with old | new
+    · exact (congrArg SecureAction.State.dwell gate).trans old
+    · have : first.time = s.host.clock.now := new
+      omega
+
+private theorem rested_at {σ μ : Type} {lim : Limits}
+    {host : Host.Config μ lim} {s : Runtime.State σ μ lim} {watch : Watch μ lim}
+    (holds : watch.Holds host s) {place : PointerEvent} {root : LaidOut μ lim} {r : Grab.Recipient μ lim}
+    (shown : s.dispatchHost.route.root = some root)
+    (secure : (r.owner.id.secureDefault || host.routing.secure r.owner.id) = true) :
+    let routing := Host.routing s.cfg.host s.subscriptions
+    let ctx : Grab.Context μ lim := {root,session := s.dispatchHost.route.session,accept := routing.accept}
+    let activation := s.dispatchHost.route.activation.tick lim s.host.clock.now
+    Grab.pick ctx place.position = some r →
+    Route.allowed routing ctx {s.dispatchHost.route with
+      activation, gate := routing.observe s.dispatchHost.route.gate ctx activation.now (some place.position)}
+      r.target place.position = true →
+    Spec.Rested host.routing.accept watch s.host.clock.now place.position r.owner := by
+  intro routing ctx activation hit ok
+  obtain ⟨view,look,before,first,rest,split,delay,all,_⟩ := rested_start holds shown secure hit ok
+  exact ⟨view,look,before,first,rest,split,delay,all⟩
 
 private theorem rested {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
     {host : Host.Config μ lim} {s : Runtime.State σ μ lim} {watch : Watch μ lim}
@@ -524,7 +552,7 @@ theorem scoped_presented_x11 : Spec.scoped_presented_x11 := by
       (kept : X11.Multi.ScopedTrail.Kept k t entries)
       (reported : Scoped.budgetEvents entries = events) (runtime : t.runtime = some m) :
       known m events := by
-    obtain ⟨settings,trail⟩ := kept.ran m runtime
+    obtain ⟨settings,trail,_⟩ := kept.ran m runtime
     refine ⟨settings,entries,trail,reported,fun o w stored => ?_⟩
     obtain ⟨watch,all,watched,trace,holds,held⟩ := scoped_window trail stored
     exact ⟨watch,all,watched,holds,watched.last.1,trace,held⟩
@@ -532,12 +560,134 @@ theorem scoped_presented_x11 : Spec.scoped_presented_x11 := by
   · intro m runtime
     obtain ⟨start,_,_,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
     obtain ⟨entries,kept,events⟩ := X11.Multi.ScopedTrail.turns start (entries := [])
-      ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩ run
+      (.fresh start.bindings empty (X11.Multi.ScopedSlot.started_deaf ok shared paced latched)) run
     exact told kept events.symm runtime
   · intro i b at_ m runtime
     obtain ⟨_,entries,kept,events⟩ := X11.Multi.ScopedTrail.reached ok run at_
     exact told kept events runtime
 
 end Scoped
+
+/-! ### A press that waited -/
+
+section Waited
+open SecureAction Windows.History
+
+/-- The gate of the entry has the start of the rest, so `Punctual.made` speaks about this very rest. -/
+private theorem made_down {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim}
+    {serialize : Bool} {pre post : List (Windows.History.Entry σ μ ε ρ lim)}
+    {e : Windows.History.Entry σ μ ε ρ lim} {watch : Watch μ lim} {t : Windows.Machine σ μ ε ρ lim}
+    {i : HostInput μ ρ} {w : Windows.WindowState μ lim} {o : WindowRoster.Owner} {r : Grab.Recipient μ lim}
+    {b : UInt8} {place : PointerEvent} (positive : 0 < lim.secureDelay)
+    (direct : Direct (pre ++ e :: post)) (punctual : Punctual lim (arrivals (pre ++ e :: post)))
+    (source : e.source? p cfg serialize = some t) (turn : t.turn? = some (o,i,w))
+    (holds : watch.Holds cfg.host (t.single w))
+    (mem : (⟨r,.down b place⟩ : Grab.Delivery μ lim) ∈ Runtime.inputSent (t.single w) i)
+    (secure : (r.owner.id.secureDefault || cfg.host.routing.secure r.owner.id) = true) :
+    ∃ press, i = .native (.pointer press) ∧ press.action = .down b ∧
+      RawEvent.clamp lim (.pointer press) = .pointer place ∧
+      Spec.RestedThrough cfg.host.routing.accept watch w.host.clock.now place.position r.owner
+        (heard (arrivals pre)) press.gestureTimeMs := by
+  cases i with
+  | native raw =>
+    obtain ⟨root,press,rfl,down,shown,clamped,hit,ok⟩ := Route.native_down _ _ _ _ _ _ _ mem rfl
+    obtain ⟨view,look,before,first,rest,split,delay,all,start⟩ := rested_start holds shown secure hit ok
+    refine ⟨press,rfl,down,clamped,view,look,before,first,rest,split,delay,all,fun stamp has => ?_⟩
+    obtain ⟨n,out,prior,stage,stored⟩ := direct.native (by simp) source turn
+    have here : e.arrived = some ⟨w.host.route.gate,w.host.clock.now,[.pointer press]⟩ := by
+      simp [Entry.arrived,prior,stage,Windows.Machine.arrived,stored]
+    have cut : arrivals (pre ++ e :: post) =
+        arrivals pre ++ ⟨w.host.route.gate,w.host.clock.now,[] ++ .pointer press :: []⟩ :: arrivals post := by
+      rw [arrivals_append]
+      simp [arrivals,here]
+    rw [cut] at punctual
+    have made := punctual.made (r := ⟨w.host.clock.now,stamp⟩) (by simp [isPress,down])
+      (by simp [reading,has]) (start positive) delay
+    rwa [readings,List.filterMap_nil,List.append_nil] at made
+  | _ => cases mem
+
+/-- By `Run.press`, `Run.calm` and `Punctual.made`. -/
+theorem press_made : Spec.press_made := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries positive run punctual o all trace left r b place right
+    cut secure
+  obtain ⟨pre,e,post,watch,t,i,w,rfl,watched,part,source,turn,known,mem⟩ := run.press trace cut rfl
+  obtain ⟨press,rfl,down,clamped,rest⟩ :=
+    made_down positive run.calm.2 punctual source turn known mem secure
+  exact ⟨pre,e,post,watch,t,press,w,rfl,part,source,turn,down,clamped,watched,rest⟩
+
+/-- By `Path.attended` and `Kept.attended`. -/
+theorem press_made_reachable : Spec.press_made_reachable := by
+  constructor
+  · intro σ μ ε ρ lim p mode cfg name data now profile ime first out requested available paced latched reports s
+      opened run known
+    have start := opened.host requested available paced latched
+    obtain ⟨xs,after,entries,path⟩ := X11.Multi.Iteration.multi_run_history start run
+    constructor
+    · intro m runtime
+      have recorded := path.history
+      rw [runtime] at recorded
+      cases recorded with
+      | running ran => exact ⟨_,_,xs,ran,path.aligned,(path.attended start.deaf).punctual⟩
+    · intro i b at_ m runtime
+      obtain ⟨settings,all,ys,recorded,attended,aligned⟩ := path.attended_before start.deaf at_
+      rw [runtime] at recorded
+      cases recorded with
+      | running ran => exact ⟨_,_,ys,ran,aligned,attended.punctual⟩
+  · intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s positive ok run known
+    have told {m : Windows.Machine σ μ ε ρ lim} {t : X11.Multi.State σ μ ε ρ lim} {entries events}
+        (kept : X11.Multi.ScopedTrail.Kept k t entries)
+        (reported : Windows.Restricted.Scoped.budgetEvents entries = events) (runtime : t.runtime = some m) :
+        known m events := by
+      obtain ⟨settings,trail,_,direct⟩ := kept.ran m runtime
+      have punctual := kept.attended.punctual
+      refine ⟨settings,entries,trail,reported,punctual,fun o all trace left r b place right cut secure => ?_⟩
+      obtain ⟨pre,e,post,watch,t,i,w,rfl,watched,part,source,turn,holds,mem⟩ := trail.press trace cut rfl
+      obtain ⟨press,rfl,down,clamped,rest⟩ :=
+        made_down positive direct punctual source turn holds mem secure
+      exact ⟨pre,e,post,watch,t,press,w,rfl,part,source,turn,down,clamped,watched,rest⟩
+    constructor
+    · intro m runtime
+      obtain ⟨start,_,_,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
+      obtain ⟨entries,kept,events⟩ := X11.Multi.ScopedTrail.turns start (entries := [])
+        (.fresh start.bindings empty (X11.Multi.ScopedSlot.started_deaf ok shared paced latched)) run
+      exact told kept events.symm runtime
+    · intro i b at_ m runtime
+      obtain ⟨_,entries,kept,events⟩ := X11.Multi.ScopedTrail.reached ok run at_
+      exact told kept events runtime
+
+/-- By `Arrival.prompt`. -/
+theorem press_prompt : Spec.press_prompt := by
+  intro lim gate now q seen past early
+  constructor
+  · intro none_
+    simp [early,anyLate,reading,none_]
+  intro whole t has cases_
+  have quiet {a : Arrival} (quick : a.lag ⟨now,t⟩ = 0) : a.late lim gate ⟨now,t⟩ = false := by
+    cases rest : gate.dwell with
+    | none => simp [Arrival.late,rest]
+    | some x =>
+      obtain ⟨o,start⟩ := x
+      by_cases long : start + lim.secureDelay ≤ now
+      · refine Arrival.prompt quick fun o' start' eq => ?_
+        have := whole o' start' eq
+        rw [rest] at eq
+        cases eq
+        have := this long
+        simp only [Reading.ms]
+        omega
+      · simp [Arrival.late,rest,long]
+  have one (quick : (Arrival.hear lim ⟨now,t⟩ past).lag ⟨now,t⟩ = 0) : early = false := by
+    simp [early,anyLate,reading,has,quiet quick]
+  apply one
+  rcases cases_ with rfl | ⟨a,some_,same,long⟩ | ⟨xs,made,rfl,fits,quick⟩
+  · exact Arrival.lag_first _
+  · rw [some_]; exact Arrival.lag_frozen same long
+  · have ran : Arrival.replay lim ((xs ++ [((⟨now,t⟩ : Reading),made)]).map Prod.fst) =
+        some (Arrival.hear lim ⟨now,t⟩ past) := by
+      rw [List.map_append,Arrival.replay_append]
+      rfl
+    exact Arrival.lag_quick (n := (⟨now,t⟩,made)) fits ran quick
+
+end Waited
 
 end LeanGtk.Proofs

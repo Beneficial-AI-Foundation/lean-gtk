@@ -79,7 +79,9 @@ def latency_loop_exact : Prop :=
 /-- PRIMARY SPEC
 H-9. Switched off means unchanged. A new loop is switched off, and switching it off changes nothing.
 While it is off, no packet is decoded ahead, the oldest input is always the next one, and
-the application's state reaches it untouched. A turn cannot switch it on. -/
+the application's state reaches it untouched. A turn cannot switch it on. One thing is the same in both modes and
+comes after this step: a press that was made before the rest on a protected target was over starts that rest anew
+(`press_made_reachable`). -/
 def latency_loop_off : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits},
     (∀ (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (name data : ByteArray)

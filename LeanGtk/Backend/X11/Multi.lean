@@ -1,3 +1,4 @@
+import LeanGtk.App.Arrivals
 import LeanGtk.App.Capabilities
 import LeanGtk.App.History
 import LeanGtk.App.ScopedHistory
@@ -219,6 +220,11 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   latching : Bool := false
   /-- The mouse pointer over the windows, and the cursors of the connection. -/
   pointer : Pointer.State := {}
+  /-- What the events that the application got say about the clock of the display. -/
+  private arrivals : Option SecureAction.Arrival := none
+
+/-- What the loop knows about the clock of the display. -/
+def State.monitor (s : State σ μ ε ρ lim) : Option SecureAction.Arrival := s.arrivals
 
 /-- The policy installed alongside the runtime closures. No profile means
 the original unrestricted host. -/
@@ -622,7 +628,9 @@ private def State.deliver (s : State σ μ ε ρ lim) (rt : Windows.Machine σ �
 private def State.observe (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
     Windows.Input μ ρ → State σ μ ε ρ lim × Windows.Machine σ μ ε ρ lim
   | .native o raw =>
-    ({s with ime := s.ime.map (fun ime => InputMethod.State.observe ime o raw)},rt)
+    ({s with
+      ime := s.ime.map (fun ime => InputMethod.State.observe ime o raw)
+      arrivals := rt.hear (ρ := ρ) (.native o raw) s.arrivals},rt)
   | .clock time => s.timed rt time
   | _ => (s,rt)
 
@@ -667,12 +675,17 @@ def Taken.start (t : Taken μ ρ) (rt : Windows.Machine σ μ ε ρ lim) : Windo
       {rt with state.windows := rt.state.windows.modify o Runtime.Latency.interrupt}
     | _ => rt
 
+/-- The machine that gets a taken input. A press that was made before the rest of its target was over must not
+count because the program read it late. So its window forgets the rest first. -/
+def State.started (s : State σ μ ε ρ lim) (t : Taken μ ρ) (rt : Windows.Machine σ μ ε ρ lim) :
+    Windows.Machine σ μ ε ρ lim := (t.start rt).restrain s.monitor t.input
+
 private def State.ordinary (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) :
     Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
   let t ← s.take rt
   let next := {s with inputs := t.rest}
   if (addressed t.input).any (fun o => !rt.state.roster.live o) then return (next,{})
-  let (next,rt) := next.observe (t.start rt) t.input
+  let (next,rt) := next.observe (s.started t rt) t.input
   next.deliver rt t.input
 
 private def State.run (s : State σ μ ε ρ lim) : Result (State σ μ ε ρ lim × Windows.Output μ ε) := do
@@ -1688,7 +1701,7 @@ private theorem ordinary_keeps {s t : State σ μ ε ρ lim} {rt : Windows.Machi
   rename_i x _
   split at ok
   · cases ok; exact .refl _
-  · exact (observe_keeps {s with inputs := x.rest} (x.start rt) x.input).trans (deliver_keeps ok)
+  · exact (observe_keeps {s with inputs := x.rest} (s.started x rt) x.input).trans (deliver_keeps ok)
 
 private theorem run_keeps {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
     (ok : s.run = .ok (t,out)) : Keeps s t := by
@@ -2533,12 +2546,19 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
     split at ok <;> try contradiction
     rename_i done
     cases ok
-    have seen := observe_still {s with inputs := x.rest} (x.start rt) x.input
+    have seen := observe_still {s with inputs := x.rest} (s.started x rt) x.input
     refine ((step _ ?_).congr seen).then (commit_moves done)
     intro skipped fair count
     refine .inr ⟨_,_,_,(congrFun (congrFun (congrArg Prod.fst seen.2.2) _) _).symm.trans given,rfl,fun ne => ?_⟩
     obtain ⟨on,skips⟩ := fair ne
     refine ⟨on,rt,skips,fun o raw next => ?_⟩
+    have quiet : ∀ p e, x.input = .native p e → SecureAction.isPress e = false := by
+      obtain ⟨_,q,_,input,move,_⟩ := skips
+      intro p e eq
+      rw [input] at eq
+      cases eq
+      simp only [SecureAction.isPress,move]
+    simp only [State.started,Windows.Machine.restrain_quiet quiet]
     simp only [next,State.observe,Taken.start,count ne,↓reduceIte]
     rw [Std.HashMap.getElem?_modify]
     simp
@@ -2717,6 +2737,19 @@ private theorem timed_pointer (s : State σ μ ε ρ lim) (rt : Windows.Machine 
   dsimp only
   split <;> exact h
 
+private theorem relink_monitor (s : State σ μ ε ρ lim) : s.relink.monitor = s.monitor := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals rfl
+
+private theorem timed_monitor (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (time : Instant) : (s.timed rt time).1.monitor = s.monitor := by
+  have h := relink_monitor s
+  unfold State.timed
+  dsimp only
+  split <;> exact h
+
 private theorem arm_pointer {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
     (ok : s.arm rt = .ok t) : t.pointer = s.pointer := by
   have h := relink_pointer s
@@ -2851,7 +2884,7 @@ private theorem ordinary_points {s t : State σ μ ε ρ lim} {rt : Windows.Mach
   rename_i x _
   split at ok
   · cases ok; exact .same rfl
-  · exact .after (observe_pointer {s with inputs := x.rest} (x.start rt) x.input) (deliver_points ok)
+  · exact .after (observe_pointer {s with inputs := x.rest} (s.started x rt) x.input) (deliver_points ok)
 
 private theorem run_points {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε}
     (ok : s.run = .ok (t,out)) : Points s (shapes out.pointers) t := by
@@ -3177,7 +3210,7 @@ private theorem ordinary {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ 
     · unfold Entries
       rw [(observe_still ..).2.2]
       exact entry
-    · rw [observe]
+    · rw [observe,State.started,(Windows.Machine.restrain_rest ..).1]
       unfold Taken.start
       repeat' split
       all_goals exact slot
@@ -4934,7 +4967,7 @@ observed machine followed by installation of the raw budget result. -/
 theorem ordinary (ok : Ordinary s m t out) :
     ∃ x skipped, Selected s m x skipped ∧
       (Stale s m x t out ∨ (Current m x ∧
-        let (host,rt) := Pacing.observed (consumed s x) (x.start m) x.input
+        let (host,rt) := Pacing.observed (consumed s x) (s.started x m) x.input
         ∃ next, host.bindings.1 rt x.input = .ok (next,out) ∧
           Installation.Committed host next out t)) := by
   simp only [Ordinary,State.ordinary,bind,Except.bind,pure,Except.pure] at ok
@@ -4962,7 +4995,7 @@ theorem ordinary (ok : Ordinary s m t out) :
 or commit. Staleness alone returns success without delivering. -/
 theorem ordinary_failed (failed : s.ordinary m = .error e) :
     s.take m = .error e ∨ ∃ x skipped, Selected s m x skipped ∧ Current m x ∧
-      let (host,rt) := Pacing.observed (consumed s x) (x.start m) x.input
+      let (host,rt) := Pacing.observed (consumed s x) (s.started x m) x.input
       host.bindings.1 rt x.input = .error e ∨ ∃ next report,
         host.bindings.1 rt x.input = .ok (next,report) ∧ host.commit next report = .error e ∧
         ∀ t, ¬ Installation.Committed host next report t := by
@@ -6593,6 +6626,13 @@ theorem complete_bindings {out : Output μ ε} (ok : completeBatch b = .ok (t,ou
   repeat' split at ok
   all_goals cases ok; exact (Pacing.relink _).1.bindings
 
+/-- The end of a turn hears nothing. -/
+theorem complete_monitor {out : Output μ ε} (ok : completeBatch b = .ok (t,out)) :
+    t.monitor = b.1.monitor := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals cases ok; exact relink_monitor _
+
 /-- Even though Admitted alone omits the outer guards, a successful
 step used exactly the same accepted state after passing all guards. -/
 theorem entered_step {i : Input μ ρ} {a : State σ μ ε ρ lim} {out : Output μ ε}
@@ -6916,7 +6956,7 @@ private theorem ordinary (h : s.Packets prior) (ok : s.ordinary m = .ok (t,out))
   rename_i x _
   split at ok
   · cases ok; exact h
-  exact (observe (s := {s with inputs := x.rest}) h (x.start m) x.input).deliver ok
+  exact (observe (s := {s with inputs := x.rest}) h (s.started x m) x.input).deliver ok
 
 private theorem scale {o value} (h : s.Packets prior)
     (found : s.session.bind (·.takeScale) = some (next,o,value)) :
@@ -7278,7 +7318,8 @@ private theorem ordinary (keep : Retaining s)
   rename_i x _
   split at ok
   · cases ok; exact old
-  have start : (x.start m).clipboard = m.clipboard := by
+  have start : (s.started x m).clipboard = m.clipboard := by
+    rw [State.started,(Windows.Machine.restrain_rest ..).1]
     unfold Taken.start
     repeat' split
     all_goals rfl
@@ -7679,19 +7720,20 @@ private structure Still (s t : State σ μ ε ρ lim) : Prop where
   waiting : t.awaiting = s.awaiting
   tag : t.selectionTag = s.selectionTag
   id : t.transfer? = s.transfer?
+  monitor : t.monitor = s.monitor
 
 private theorem Still.trans {u : State σ μ ε ρ lim} (h : Still s t) (g : Still t u) : Still s u :=
   ⟨g.bindings.trans h.bindings,g.runtime.trans h.runtime,g.waiting.trans h.waiting,g.tag.trans h.tag,
-    g.id.trans h.id⟩
+    g.id.trans h.id,g.monitor.trans h.monitor⟩
 
 private theorem Still.tied (g : Still s t) (h : TiedIf q k s log) : TiedIf q k t log := by
-  obtain ⟨bindings,runtime,waiting,tag,id⟩ := g
+  obtain ⟨bindings,runtime,waiting,tag,id,_⟩ := g
   refine ⟨h.bindings.move bindings waiting,?_,?_⟩
   · rw [runtime,waiting,id]; exact h.before
   · rw [runtime,waiting,tag,id]; exact h.tracks
 
 private theorem Still.next (g : Still s t) (h : Next q k s m log) : Next q k t m log := by
-  obtain ⟨bindings,_,waiting,tag,id⟩ := g
+  obtain ⟨bindings,_,waiting,tag,id,_⟩ := g
   refine ⟨h.bindings.move bindings waiting,?_⟩
   rw [waiting,tag,id]
   exact h.tracks
@@ -7700,16 +7742,16 @@ private theorem relink (s : State σ μ ε ρ lim) : Still s s.relink := by
   unfold State.relink
   dsimp only
   repeat' split
-  all_goals exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  all_goals exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem arm (ok : s.arm m = .ok t) : Still s t := by
   simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
   all_goals first
-    | exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+    | exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
     | exact relink s
-    | exact (relink s).trans ⟨rfl,rfl,rfl,rfl,rfl⟩
+    | exact (relink s).trans ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem commit (h : Next q k s m log) (ok : s.commit m out = .ok t) : TiedIf q k t log := by
   simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
@@ -7789,8 +7831,11 @@ private theorem ordinary (h : Next q k s m log) (old : TiedIf q k s log)
   split at ok
   · cases ok; exact ⟨old.bindings,old.before,old.tracks⟩
   refine deliver (observe (s := {s with inputs := x.rest}) ?_ x.input) ok
+  obtain ⟨slot,scope,_⟩ := Windows.Machine.restrain_rest (x.start m) s.monitor x.input
   refine ⟨h.bindings,h.tracks.outside ?_ ?_⟩
   all_goals
+    unfold State.started
+    first | rw [slot] | rw [scope]
     unfold Taken.start
     repeat' split
     all_goals rfl
@@ -7824,7 +7869,7 @@ private theorem stage (ok : s.stage wire = .ok t) : Still s t := by
   simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
-  all_goals exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  all_goals exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem drive (h : TiedIf q k s log) (ok : s.dropDrive = .ok t) : TiedIf q k t log := by
   simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
@@ -7846,23 +7891,23 @@ private theorem finish (ok : s.finish = .ok t) : Still s t := by
   simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
   all_goals cases ok
-  exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem filter (ok : s.filter = .ok t) : Still s t := by
   simp only [State.filter,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
-  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem enqueue {xs} (ok : s.enqueue xs = .ok t) : Still s t := by
   simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
-  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem refresh {old} (ok : s.refresh old = .ok t) : Still s t := by
   unfold State.refresh at ok
   dsimp only at ok
   split at ok
-  · cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  · cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
   · exact enqueue ok
 
 private theorem stop (h : TiedIf q k s log) (lost : Bool) : TiedIf q k (s.stop lost) log := by
@@ -7887,12 +7932,12 @@ private theorem admits {i} (h : TiedIf q k s log) (ok : Admitted s i t) : TiedIf
 private theorem need {n : Nat} (ok : s.need n = .ok t) : Still s t := by
   simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok <;> try contradiction
-  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  all_goals cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem heard (s : State σ μ ε ρ lim) (n : Option Vsync.Notice) : Still s (s.hear n) := by
   cases n
-  · exact ⟨rfl,rfl,rfl,rfl,rfl⟩
-  · exact (relink s).trans ⟨rfl,rfl,rfl,rfl,rfl⟩
+  · exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
+  · exact (relink s).trans ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem read (h : TiedIf q k s log) (ok : s.read = .ok t) : TiedIf q k t log := by
   simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
@@ -9004,12 +9049,184 @@ theorem started {cfg : Backend.Config μ lim} {name data : ByteArray} {now : Ins
   cases ok
   exact ⟨⟨rfl,fun _ => ⟨rfl,rfl,rfl⟩,fun _ eq => nomatch eq⟩,⟨rfl,rfl,rfl⟩,rfl,rfl,rfl⟩
 
+/-- Nor did the loop hear anything of the clock of the display. -/
+theorem started_deaf {cfg : Backend.Config μ lim} {name data : ByteArray} {now : Instant}
+    (ok : startScoped k.profile k.config k.program cfg name data k.mode now = .ok (s,out))
+    (shared paced latched : Bool) : (((s.share shared).pace paced).latch latched).monitor = none := by
+  simp only [startScoped,start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | skip
+  rename_i got
+  repeat' split at got
+  all_goals first | contradiction | skip
+  cases got
+  cases ok
+  rfl
+
 end ScopedSlot
 
 /-! ## The budgets behind a scoped application
 
 The history of `Windows.Restricted.Scoped.Trail`, for the machine of the connection. The driver adds
 an entry only where it runs a budget, and the host gets the events of just these budgets. -/
+
+/-! ## What the loop hears of the clock of the display
+
+Only the ordinary queue tells it something. -/
+
+namespace Hearing
+
+variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim} {m : Windows.Machine σ μ ε ρ lim}
+  {out : Windows.Output μ ε} {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+
+/-- Installing a budget hears nothing. -/
+theorem commit (ok : s.commit m out = .ok t) : t.monitor = s.monitor := by
+  simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; rfl
+  split at ok
+  · cases ok; rfl
+  split at ok <;> try contradiction
+  rename_i armed
+  have still := ScopedSlot.arm armed
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact still.monitor
+
+/-- Nor does the choice of a drive. -/
+theorem timed (time : Instant) : (s.timed m time).1.monitor = s.monitor := timed_monitor ..
+
+/-- The loop hears exactly the input that it hands to the application. -/
+theorem observe (i : Windows.Input μ ρ) : (Pacing.observed s m i).1.monitor = m.hear i s.monitor := by
+  cases i <;> first | rfl | exact timed_monitor ..
+
+private theorem read (ok : s.read = .ok t) : t.monitor = s.monitor := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i old present
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact (ScopedSlot.need ok).monitor
+    · rename_i wire msg events rest answer got
+      have kept : (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer).monitor = s.monitor :=
+        (ScopedSlot.heard _ answer).monitor
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact kept)
+        | exact (ScopedSlot.enqueue ok).monitor.trans kept
+        | (rename_i e _; cases ok; exact (ScopedSlot.enqueue e).monitor.trans kept)
+        | (rename_i e _ _; exact ((ScopedSlot.enqueue e).trans (ScopedSlot.enqueue ok)).monitor.trans kept)
+        | (rename_i e _ _; exact ((ScopedSlot.enqueue e).trans (ScopedSlot.refresh ok)).monitor.trans kept)
+  · split at ok <;> try contradiction
+    split at ok
+    · exact (ScopedSlot.need ok).monitor
+    · cases ok; rfl
+
+private theorem drive (ok : s.dropDrive = .ok t) : t.monitor = s.monitor := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+/-- Admission of an input to the queue hears nothing yet. -/
+theorem admitted {i : Input μ ρ} (ok : Admitted s i t) : t.monitor = s.monitor := by
+  unfold Admitted State.accept at ok
+  cases i
+  case disconnected => cases ok; rfl
+  all_goals
+    simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; rfl)
+      | exact (ScopedSlot.enqueue ok).monitor
+      | exact (ScopedSlot.refresh ok).monitor
+
+private theorem settle {wire : MultiSession.State lim} {o : Owner} {failed}
+    (ok : s.settle wire m o failed = .ok (t,out)) : t.monitor = s.monitor := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  have k := commit c
+  exact k
+
+private theorem clipboard (ok : s.clipboard = .ok (t,out)) : t.monitor = s.monitor := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | exact settle ok
+    | (rename_i c; cases ok; have k := commit c; exact k)
+    | (rename_i c _ _; cases ok; have k := commit c; exact k)
+    | (rename_i c _ _ _; cases ok; have k := commit c; exact k)
+
+private theorem elsewhere {w : Work} (kind : s.work = w) (other : w ≠ .runtime ∧ w ≠ .ahead ∧ w ≠ .grant) :
+    ¬ RuntimeBudget.Site s ∧ ¬ s.granting := by
+  unfold RuntimeBudget.Site State.granting
+  rw [kind]
+  exact ⟨fun h => h.elim other.1 fun h => other.2.1 h.1,other.2.2⟩
+
+/-- These steps run no budget of the queue. -/
+theorem others (kind : Iteration.Transport s ∨ Installation.Launching s ∨ Installation.ShuttingDown s ∨ DropGuard.Driving s ∨ s.handlingSlot) :
+    ¬ RuntimeBudget.Site s ∧ ¬ s.granting := by
+  rcases kind with kind | kind | kind | kind | kind
+  · cases kind <;> exact elsewhere (by assumption) (by decide)
+  all_goals exact elsewhere kind (by decide)
+
+/-- Nor does work on input before it is delivered. -/
+theorem deferred {stopped : Bool} (path : Admission.Deferred s t stopped) : t.monitor = s.monitor := by
+  cases path with
+  | wait | pump => rfl
+  | filter _ ok _ => exact (ScopedSlot.filter ok).monitor
+  | packet _ ok _ => exact read ok
+
+/-- A step of the scheduler that runs no budget of the queue hears nothing. -/
+theorem iteration (site : ¬ RuntimeBudget.Site b.1) (grant : ¬ b.1.granting)
+    (ok : Multi.iteration b = .ok r) : r.value.1.monitor = b.1.monitor := by
+  unfold State.granting at grant
+  simp only [Multi.iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    first | contradiction | skip
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | rfl
+      | exact (ScopedSlot.filter (by assumption)).monitor
+      | exact drive (by assumption)
+      | exact (ScopedSlot.finish (by assumption)).monitor
+      | exact (ScopedSlot.stage (by assumption)).monitor
+      | exact (site (.inl (by assumption))).elim
+      | exact (site (.inr ⟨by assumption,_,by assumption⟩)).elim
+      | exact read (by assumption)
+      | exact clipboard (by assumption)
+      | (rename_i c; have k := commit c; exact k)
+
+/-- After the check, the loop hears the input, and the history gets it with the same machine. -/
+theorem input {entries : List (Windows.History.Entry σ μ ε ρ lim)} (known : Windows.History.Attended s.monitor entries) (i : Windows.Input μ ρ) :
+    let r := Pacing.observed s (m.restrain s.monitor i) i
+    ∀ out n, Windows.History.Attended r.1.monitor (entries ++ [⟨some r.2,.step i out,n⟩]) := by
+  intro r out n
+  cases i with
+  | native o raw =>
+    exact known.input (m := m.restrain s.monitor (.native o raw)) (next := n) (out := out)
+      fun b now => m.restrain_punctual _ _ now
+  | clock time =>
+    have same : r.1.monitor = s.monitor := timed_monitor ..
+    rw [same]
+    obtain ⟨deaf,quiet⟩ := Windows.Machine.mute (m := r.2) (a := s.monitor) (i := (.clock time : Windows.Input μ ρ))
+      fun _ _ no => nomatch no
+    have next := known.input (m := r.2) (next := n) (out := out) quiet
+    rwa [deaf] at next
+  | _ =>
+    exact known.quiet fun e mem => by cases List.mem_singleton.mp mem; rfl
+
+end Hearing
 
 namespace ScopedTrail
 
@@ -9021,10 +9238,12 @@ variable {σ μ ε ρ : Type} {lim : Limits} {k : Launch σ μ ε ρ} {s t : Sta
   {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
   {entries : List (Windows.History.Entry σ μ ε ρ lim)}
 
-/-- Budgets of the scoped session from its real start, which end at this machine. -/
+/-- Budgets of the scoped session from its real start, which end at this machine. No event of the display waited
+between two of them. -/
 def Ran (k : Launch σ μ ε ρ) (m : Windows.Machine σ μ ε ρ lim)
     (entries : List (Windows.History.Entry σ μ ε ρ lim)) : Prop :=
-  ∃ rc, Trail k.profile k.program rc k.config k.mode m entries
+  ∃ rc, Trail k.profile k.program rc k.config k.mode m entries ∧ Windows.History.Calm m ∧
+    Windows.History.Direct entries
 
 /-- The history belongs to the application of this connection. Before the launch it is empty. -/
 structure Kept (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim)
@@ -9032,6 +9251,11 @@ structure Kept (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim)
   bindings : Bound k s
   before : s.runtime = none → entries = []
   ran : ∀ m, s.runtime = some m → Ran k m entries
+  attended : Windows.History.Attended s.monitor entries
+
+/-- A connection without an application has the empty history. -/
+theorem Kept.fresh (bound : Bound k s) (empty : s.runtime = none) (deaf : s.monitor = none) : Kept k s [] :=
+  ⟨bound,fun _ => rfl,fun _ eq => (nomatch empty.symm.trans eq),by rw [deaf]; exact .nil⟩
 
 /-- After some work the history has more entries, and these reported exactly these events. -/
 def Grew (k : Launch σ μ ε ρ) (t : State σ μ ε ρ lim)
@@ -9043,27 +9267,60 @@ private theorem Kept.grew (h : Kept k s entries) : Grew k s entries [] :=
   ⟨[],by rw [List.append_nil]; exact h,rfl⟩
 
 private theorem Ran.outside (h : Ran k m entries) (same : n.state = m.state) (scope : n.scope = m.scope)
-    (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) : Ran k n entries :=
-  ⟨h.choose,h.choose_spec.trans same scope slot⟩
+    (slot : n.clipboard = m.clipboard ∨ n.clipboard = none)
+    (calm : Windows.History.Calm m → Windows.History.Calm n := by exact id) : Ran k n entries :=
+  let ⟨rc,run,old,direct⟩ := h
+  ⟨rc,run.trans same scope slot,calm old,direct⟩
 
 /-- What the host does with a session between two budgets: it keeps what a gesture depends on, grants
 no read, and leaves or empties the slot. -/
 private theorem Ran.host {x y : Session k.profile σ μ ε ρ lim} (h : Ran k x.pack entries)
     (same : Windows.Restricted.Scoped.Keeps x.machine y.machine ∧
       (y.machine.clipboard = x.machine.clipboard ∨ y.machine.clipboard = none))
-    (less : Windows.Restricted.Scoped.Narrows x.pack y.pack) : Ran k y.pack entries :=
-  ⟨h.choose,h.choose_spec.host ⟨same.1.serial,same.1.clock,same.1.roster,same.1.ledgers,same.1.host,
-    same.1.routes⟩ less same.2⟩
+    (less : Windows.Restricted.Scoped.Narrows x.pack y.pack)
+    (calm : Windows.History.Calm x.machine → Windows.History.Calm y.machine) : Ran k y.pack entries :=
+  let ⟨rc,run,old,direct⟩ := h
+  ⟨rc,run.host ⟨same.1.serial,same.1.clock,same.1.roster,same.1.ledgers,same.1.host,
+    same.1.routes⟩ less same.2,calm old,direct⟩
+
+private theorem Ran.resume (h : Ran k m entries) {n : Windows.Machine σ μ ε ρ lim} {out}
+    (turn : Windows.Restricted.Scoped.resumeMachine k.profile k.program m k.mode = (n,out)) :
+    Ran k n (entries ++ [⟨some m,.resume out,n⟩]) := by
+  obtain ⟨rc,run,calm,direct⟩ := h
+  have next := Windows.Restricted.Scoped.resumeMachine_calm k.profile k.program m k.mode calm.tail
+  rw [turn] at next
+  exact ⟨rc,run.resume turn,next,direct.snoc fun _ eq => by cases eq; exact calm⟩
+
+private theorem Ran.interrupt (h : Ran k m entries) {n : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    (change : Windows.History.Between m (.interrupt o) n) :
+    Ran k n (entries ++ [⟨some m,.host (.interrupt o),n⟩]) := by
+  obtain ⟨rc,run,calm,direct⟩ := h
+  refine ⟨rc,run.interrupt change,?_,direct.snoc fun _ eq => by cases eq; exact calm⟩
+  cases change
+  exact calm
 
 private theorem Kept.still (h : Kept k s entries) (g : ScopedSlot.Still s t) : Kept k t entries :=
-  ⟨g.bindings.trans h.bindings,by rw [g.runtime]; exact h.before,by rw [g.runtime]; exact h.ran⟩
+  ⟨g.bindings.trans h.bindings,by rw [g.runtime]; exact h.before,by rw [g.runtime]; exact h.ran,
+    by rw [g.monitor]; exact h.attended⟩
 
-private theorem installed (bound : Bound k s) (h : Ran k m entries) (now : t.runtime = some m)
-    (same : t.bindings = s.bindings) : Kept k t entries :=
-  ⟨same.trans bound,fun none => by rw [now] at none; contradiction,
-    fun n eq => by cases Option.some.inj (now.symm.trans eq); exact h⟩
+/-- The program of the connection, and what its loop knows about the clock of the display. -/
+private structure Bound' (k : Launch σ μ ε ρ) (s : State σ μ ε ρ lim)
+    (entries : List (Windows.History.Entry σ μ ε ρ lim)) : Prop where
+  bound : Bound k s
+  attended : Windows.History.Attended s.monitor entries
 
-private theorem commit (bound : Bound k s) (h : Ran k m entries) (ok : s.commit m out = .ok t) :
+private theorem Kept.linked (h : Kept k s entries) : Bound' k s entries := ⟨h.bindings,h.attended⟩
+
+private theorem Bound'.resumed (h : Bound' k s entries) {n : Windows.Machine σ μ ε ρ lim} {out} :
+    Bound' k s (entries ++ [⟨some m,.resume out,n⟩]) :=
+  ⟨h.bound,h.attended.quiet fun e mem => by cases List.mem_singleton.mp mem; rfl⟩
+
+private theorem installed (bound : Bound' k s entries) (h : Ran k m entries) (now : t.runtime = some m)
+    (same : t.bindings = s.bindings) (heard : t.monitor = s.monitor := by rfl) : Kept k t entries :=
+  ⟨same.trans bound.bound,fun none => by rw [now] at none; contradiction,
+    fun n eq => by cases Option.some.inj (now.symm.trans eq); exact h,by rw [heard]; exact bound.attended⟩
+
+private theorem commit (bound : Bound' k s entries) (h : Ran k m entries) (ok : s.commit m out = .ok t) :
     Kept k t entries := by
   simp only [State.commit,bind,Except.bind,pure,Except.pure] at ok
   split at ok
@@ -9077,15 +9334,24 @@ private theorem commit (bound : Bound k s) (h : Ran k m entries) (ok : s.commit 
   repeat' split at ok <;> try contradiction
   all_goals
     cases ok
-    exact installed (s := s) bound h still.runtime still.bindings
+    exact installed (s := s) bound h still.runtime still.bindings still.monitor
 
-private theorem resume (bound : Bound k s) (h : Ran k m entries) :
-    ∃ e, Ran k (s.proceed m).1 (entries ++ [e]) ∧ budgetEvents [e] = (s.proceed m).2.events := by
-  rw [bound.calls.2.2.2 m]
-  obtain ⟨rc,run⟩ := h
-  exact ⟨_,⟨rc,run.resume rfl⟩,List.append_nil _⟩
+private theorem resume (bound : Bound' k s entries) (h : Ran k m entries) :
+    ∃ e, Ran k (s.proceed m).1 (entries ++ [e]) ∧ Bound' k s (entries ++ [e]) ∧ budgetEvents [e] = (s.proceed m).2.events := by
+  rw [bound.bound.calls.2.2.2 m]
+  exact ⟨_,h.resume rfl,bound.resumed,List.append_nil _⟩
 
-private theorem deliver {e} (bound : Bound k s) (h : Ran k m entries)
+/-- An input that says nothing about the display. -/
+private theorem Bound'.mute (h : Bound' k s entries) {e : Windows.Input μ ρ}
+    (mute : ∀ o raw, e = .native o raw → ∀ now, SecureAction.reading now raw = none) :
+    ∀ out n, Windows.History.Attended s.monitor (entries ++ [⟨some m,.step e out,n⟩]) := by
+  intro out n
+  obtain ⟨same,quiet⟩ := Windows.Machine.mute (m := m) (a := s.monitor) mute
+  have next := h.attended.input (m := m) (next := n) (i := e) (out := out) quiet
+  rwa [same] at next
+
+private theorem deliver {e} (bound : Bound k s)
+    (heard : ∀ out n, Windows.History.Attended s.monitor (entries ++ [⟨some m,.step e out,n⟩])) (h : Ran k m entries)
     (ok : s.deliver m e = .ok (t,out)) : Grew k t entries out.events := by
   simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
@@ -9094,8 +9360,13 @@ private theorem deliver {e} (bound : Bound k s) (h : Ran k m entries)
   rename_i committed
   cases ok
   replace call := (bound.calls.1 m e).symm.trans call
-  obtain ⟨rc,run⟩ := h
-  exact ⟨_,commit bound ⟨rc,run.step call⟩ committed,by simp [budgetEvents,Windows.History.Entry.report?]⟩
+  obtain ⟨rc,run,calm,direct⟩ := h
+  obtain ⟨_,u,_,got,next,_⟩ := Windows.Restricted.Scoped.stepMachine_budget call
+  have after := Windows.Restricted.Scoped.resumeMachine_calm k.profile k.program u k.mode
+    (Windows.History.accept_calm got calm)
+  rw [next] at after
+  exact ⟨_,commit ⟨bound,heard _ _⟩ ⟨rc,run.step call,after,
+    direct.snoc fun _ eq => by cases eq; exact calm⟩ committed,by simp [budgetEvents,Windows.History.Entry.report?]⟩
 
 private theorem timed (bound : Bound k s) (h : Ran k m entries) (time : Instant) :
     Bound k (s.timed m time).1 ∧ Ran k (s.timed m time).2 entries := by
@@ -9111,16 +9382,32 @@ private theorem observe (bound : Bound k s) (h : Ran k m entries) (e : Windows.I
   cases e <;> first | exact ⟨bound,h⟩ | exact timed bound h _
 
 private theorem started (h : Ran k m entries) (x : Taken μ ρ) :
-    ∃ more, Ran k (x.start m) (entries ++ more) ∧ budgetEvents more = [] := by
-  have same : ∃ more, Ran k m (entries ++ more) ∧ budgetEvents more = [] :=
-    ⟨[],by rw [List.append_nil]; exact h,rfl⟩
+    ∃ more, Ran k (x.start m) (entries ++ more) ∧ budgetEvents more = [] ∧ ∀ e ∈ more, e.arrived = none := by
+  have same : ∃ more, Ran k m (entries ++ more) ∧ budgetEvents more = [] ∧ ∀ e ∈ more, e.arrived = none :=
+    ⟨[],by rw [List.append_nil]; exact h,rfl,by simp⟩
   unfold Taken.start
   repeat' split
   · exact same
   · rename_i o _ _
-    obtain ⟨rc,run⟩ := h
-    exact ⟨_,⟨rc,run.interrupt (.interrupt o)⟩,rfl⟩
+    exact ⟨_,h.interrupt (.interrupt o),rfl,fun e mem => by cases List.mem_singleton.mp mem; rfl⟩
   · exact same
+
+/-- A late press starts the rest anew. That is one more change between two budgets. -/
+private theorem restrained (h : Ran k m entries) (a : Option SecureAction.Arrival) (i : Windows.Input μ ρ) :
+    ∃ more, Ran k (m.restrain a i) (entries ++ more) ∧ budgetEvents more = [] ∧
+      ∀ e ∈ more, e.arrived = none := by
+  cases late : m.late a i with
+  | none =>
+    refine ⟨[],?_,rfl,by simp⟩
+    rw [List.append_nil]
+    unfold Windows.Machine.restrain
+    rw [late]
+    exact h
+  | some o =>
+    refine ⟨[⟨some m,.host (.interrupt o),_⟩],h.interrupt (Windows.Machine.restrain_between late),rfl,?_⟩
+    intro e mem
+    cases List.mem_singleton.mp mem
+    rfl
 
 private theorem ordinary (h : Kept k s entries) (now : s.runtime = some m)
     (ok : s.ordinary m = .ok (t,out)) : Grew k t entries out.events := by
@@ -9128,12 +9415,15 @@ private theorem ordinary (h : Kept k s entries) (now : s.runtime = some m)
   split at ok <;> try contradiction
   rename_i x _
   split at ok
-  · cases ok; exact Kept.grew ⟨h.bindings,h.before,h.ran⟩
-  obtain ⟨first,ran,quiet⟩ := started (h.ran m now) x
+  · cases ok; exact Kept.grew ⟨h.bindings,h.before,h.ran,h.attended⟩
+  obtain ⟨first,ran,quiet,deaf⟩ := started (h.ran m now) x
+  obtain ⟨second,ran,quiet',deaf'⟩ := restrained ran s.monitor x.input
   obtain ⟨bound,ran⟩ := observe (s := {s with inputs := x.rest}) h.bindings ran x.input
-  obtain ⟨more,kept,events⟩ := deliver bound ran ok
-  exact ⟨first ++ more,by rw [← List.append_assoc]; exact kept,by
-    rw [Windows.Restricted.Scoped.budgetEvents_append,quiet,events]; rfl⟩
+  have known := (h.attended.quiet deaf).quiet deaf'
+  obtain ⟨more,kept,events⟩ := deliver bound (Hearing.input (s := {s with inputs := x.rest}) known x.input) ran ok
+  exact ⟨first ++ (second ++ more),by rw [← List.append_assoc,← List.append_assoc]; exact kept,by
+    rw [Windows.Restricted.Scoped.budgetEvents_append,Windows.Restricted.Scoped.budgetEvents_append,quiet,
+      quiet',events]; rfl⟩
 
 private theorem run (h : Kept k s entries) (ok : s.run = .ok (t,out)) : Grew k t entries out.events := by
   unfold State.run at ok
@@ -9145,21 +9435,35 @@ private theorem run (h : Kept k s entries) (ok : s.run = .ok (t,out)) : Grew k t
     split at ok <;> try contradiction
     rename_i c
     cases ok
-    obtain ⟨e,ran,events⟩ := resume h.bindings full
-    exact ⟨[e],commit h.bindings ran c,events⟩
+    obtain ⟨e,ran,bound,events⟩ := resume h.linked full
+    exact ⟨[e],commit bound ran c,events⟩
   simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
   by_cases clock : s.tick
   · simp only [clock,↓reduceIte] at ok
     obtain ⟨bound,ran⟩ := timed h.bindings full (s.now-s.epoch)
-    refine deliver ?_ ran ok
-    exact bound
+    refine deliver ?_ (fun out n => ?_) ran ok
+    · exact bound
+    · have same : (s.timed rt (s.now-s.epoch)).1.monitor = s.monitor := timed_monitor ..
+      refine (same ▸ h.linked.mute (m := (s.timed rt (s.now-s.epoch)).2) ?_ out n)
+      exact fun _ _ no => nomatch no
   simp only [clock,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | (cases ok; exact Kept.grew ⟨h.bindings,h.before,h.ran⟩)
+    | (cases ok; exact Kept.grew ⟨h.bindings,h.before,h.ran,h.attended⟩)
     | exact ordinary h runtime ok
-    | (refine deliver ?_ full ok; exact h.bindings)
+    | (refine deliver ?_ (fun out n => ?_) full ok
+       · exact h.bindings
+       · refine h.linked.mute (fun _ _ no => ?_) out n
+         cases no; done)
+    | (rename_i drained
+       refine deliver ?_ (fun out n => ?_) full ok
+       · exact h.bindings
+       refine h.linked.mute (fun _ _ eq now => ?_) out n
+       obtain ⟨_,_,_,_,_,_,kind⟩ := InputMethod.State.drain_current (Prod.ext rfl drained)
+       rcases kind with ⟨_,_,_,_,_,key⟩ | ⟨_,text⟩
+       · cases eq.symm.trans key; rfl
+       · cases eq.symm.trans text; rfl)
 
 private theorem drive (h : Kept k s entries) (ok : s.dropDrive = .ok t) : Kept k t entries := by
   simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
@@ -9169,18 +9473,21 @@ private theorem drive (h : Kept k s entries) (ok : s.dropDrive = .ok t) : Kept k
   repeat' split at ok <;> try contradiction
   all_goals cases ok
   all_goals first
-    | exact ⟨h.bindings,h.before,h.ran⟩
+    | exact ⟨h.bindings,h.before,h.ran,h.attended⟩
     | (rename_i got
-       refine installed (s := s) h.bindings ((h.ran _ runtime).outside ?_ ?_ ?_) rfl rfl
+       refine installed (s := s) h.linked ((h.ran _ runtime).outside ?_ ?_ ?_ fun _ => ?_) rfl rfl
        · exact (Windows.Machine.fileDrop_queued _ _ _ _ got).1
        · exact Windows.History.host_scope.2.2.1 _ _ got
        · simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
          obtain ⟨_,_,_,_,eq⟩ := got
          cases eq
-         exact .inl rfl)
+         exact .inl rfl
+       · obtain ⟨_,_,_,_,_,one⟩ := Windows.Machine.fileDrop_queued _ _ _ _ got
+         intro x mem
+         rw [one] at mem; cases List.mem_singleton.mp mem; exact fun _ no => nomatch no)
 
 private theorem stop (h : Kept k s entries) (lost : Bool) : Kept k (s.stop lost) entries := by
-  refine ⟨h.bindings,fun none => h.before (Option.map_eq_none_iff.mp none),fun n eq => ?_⟩
+  refine ⟨h.bindings,fun none => h.before (Option.map_eq_none_iff.mp none),fun n eq => ?_,h.attended⟩
   obtain ⟨old,found,rfl⟩ := Option.map_eq_some_iff.mp eq
   exact (h.ran old found).outside rfl rfl (.inr rfl)
 
@@ -9194,9 +9501,9 @@ theorem admitted {i} (h : Kept k s entries) (ok : Admitted s i t) : Kept k t ent
     repeat' split at ok
     all_goals first
       | contradiction
-      | (cases ok; exact ⟨h.bindings,h.before,h.ran⟩)
-      | (refine Kept.still ?_ (ScopedSlot.enqueue ok); exact ⟨h.bindings,h.before,h.ran⟩)
-      | (refine Kept.still ?_ (ScopedSlot.refresh ok); exact ⟨h.bindings,h.before,h.ran⟩)
+      | (cases ok; exact ⟨h.bindings,h.before,h.ran,h.attended⟩)
+      | (refine Kept.still ?_ (ScopedSlot.enqueue ok); exact ⟨h.bindings,h.before,h.ran,h.attended⟩)
+      | (refine Kept.still ?_ (ScopedSlot.refresh ok); exact ⟨h.bindings,h.before,h.ran,h.attended⟩)
 
 private theorem read (h : Kept k s entries) (ok : s.read = .ok t) : Kept k t entries := by
   simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
@@ -9210,7 +9517,7 @@ private theorem read (h : Kept k s entries) (ok : s.read = .ok t) : Kept k t ent
           driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) entries :=
         Kept.still (s := {s.tail wire rest with
           driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg})
-          ⟨h.bindings,h.before,h.ran⟩ (ScopedSlot.heard _ answer)
+          ⟨h.bindings,h.before,h.ran,h.attended⟩ (ScopedSlot.heard _ answer)
       revert ok kept
       generalize State.hear _ answer = u
       intro ok kept
@@ -9226,18 +9533,18 @@ private theorem read (h : Kept k s entries) (ok : s.read = .ok t) : Kept k t ent
     split at ok
     · exact h.still (ScopedSlot.need ok)
     · cases ok
-      exact ⟨h.bindings,h.before,h.ran⟩
+      exact ⟨h.bindings,h.before,h.ran,h.attended⟩
 
-private theorem settled {wire : MultiSession.State lim} {failed} {o : Owner} (bound : Bound k s)
+private theorem settled {wire : MultiSession.State lim} {failed} {o : Owner} (bound : Bound' k s entries)
     (h : Ran k m entries) (ok : s.settle wire m o failed = .ok (t,out)) :
     Grew k t entries out.events := by
   simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i c
   cases ok
-  obtain ⟨e,ran,events⟩ := resume bound h
+  obtain ⟨e,ran,bound,events⟩ := resume bound h
   refine ⟨[e],commit ?_ ran c,events.trans ?_⟩
-  · exact bound
+  · exact ⟨bound.bound,bound.attended⟩
   · cases failed <;> rfl
 
 private theorem crossed (h : Kept k s entries) (g : Grant s t out) : Grew k t entries out.events := by
@@ -9251,38 +9558,40 @@ private theorem crossed (h : Kept k s entries) (g : Grant s t out) : Grew k t en
       Ran k bound.pack entries := by
     have same := held.prepare_keeps (s.now-s.epoch)
     have less := held.prepare_narrows (s.now-s.epoch)
-    rw [prepared] at same less
-    exact ran.host same less
+    have calm := held.prepare_calm (s.now-s.epoch)
+    rw [prepared] at same less calm
+    exact ran.host same less calm
   have quiet {n : Windows.Machine σ μ ε ρ lim} (ran : Ran k n entries) (now : t.runtime = some n)
-      (same : t.bindings = s.bindings) : Grew k t entries [] :=
-    (installed h.bindings ran now same).grew
+      (same : t.bindings = s.bindings) (heard : t.monitor = s.monitor := by rfl) : Grew k t entries [] :=
+    (installed h.linked ran now same heard).grew
   cases g with
   | submit profile session runtime slot opened fresh prepared passed call =>
     cases fixed profile
     exact quiet ((checked (opened_ runtime opened) prepared).host (Session.handoff_keeps passed)
-      (Session.handoff_narrows passed)) rfl rfl
+      (Session.handoff_narrows passed) (Session.handoff_calm passed)) rfl rfl
   | stall profile session runtime slot opened fresh prepared passed =>
     cases fixed profile
     exact quiet ((checked (opened_ runtime opened) prepared).host (Session.handoff_keeps passed)
-      (Session.handoff_narrows passed)) rfl rfl
+      (Session.handoff_narrows passed) (Session.handoff_calm passed)) rfl rfl
   | refuse profile session runtime slot opened fresh prepared done =>
     cases fixed profile
-    exact settled h.bindings (checked (opened_ runtime opened) prepared) done
+    exact settled h.linked (checked (opened_ runtime opened) prepared) done
   | lapse profile session runtime slot opened fresh prepared passed done =>
     cases fixed profile
-    exact settled h.bindings ((checked (opened_ runtime opened) prepared).host
-      (Session.handoff_keeps passed) (Session.handoff_narrows passed)) done
+    exact settled h.linked ((checked (opened_ runtime opened) prepared).host
+      (Session.handoff_keeps passed) (Session.handoff_narrows passed) (Session.handoff_calm passed)) done
   | @reject _ _ _ _ _ _ _ _ _ _ next _ sent profile session runtime slot opened fresh prepared passed call done =>
     cases fixed profile
-    exact settled h.bindings (((checked (opened_ runtime opened) prepared).host
-      (Session.handoff_keeps passed) (Session.handoff_narrows passed)).host
-        (next.retire_keeps (Windows.Restricted.Scoped.identity sent)) (next.retire_narrows _)) done
+    exact settled h.linked (((checked (opened_ runtime opened) prepared).host
+      (Session.handoff_keeps passed) (Session.handoff_narrows passed) (Session.handoff_calm passed)).host
+        (next.retire_keeps (Windows.Restricted.Scoped.identity sent)) (next.retire_narrows _) (next.retire_calm _)) done
   | @reply _ _ _ _ _ _ _ _ answer id _ _ held next profile session runtime slot opened sent took owner tag channel stored ended known told done =>
     cases fixed profile
     have same := held.complete_keeps (s.now-s.epoch) id (terminal answer.result)
     have less := held.complete_narrows (s.now-s.epoch) id (terminal answer.result)
-    rw [ended] at same less
-    exact settled h.bindings ((opened_ runtime opened).host same less) done
+    have calm := held.complete_calm (s.now-s.epoch) id (terminal answer.result)
+    rw [ended] at same less calm
+    exact settled h.linked ((opened_ runtime opened).host same less calm) done
 
 open Windows.Restricted.Scoped (identity) in
 /-- A grant that no longer authorizes ends in the next step of the scoped branch, whether it waits for
@@ -9304,17 +9613,17 @@ theorem denied {rt : Windows.Machine σ μ ε ρ lim} {held : Session k.profile 
       ScopedSlot.Onward k (held.retire (identity c)).pack t ∧
       ∃ e, Kept k t (entries ++ [e]) ∧ e.prior = some (held.retire (identity c)).pack := by
     have after := ran.host (held.retire_keeps (identity c)) (held.retire_narrows (identity c))
+      (held.retire_calm (identity c))
     simp only [State.settle,bind,Except.bind,pure,Except.pure] at done
     split at done <;> try contradiction
     rename_i commits
     cases done
     have go := h.bindings.calls.2.2.2 (held.retire (identity c)).pack
-    obtain ⟨rc,run⟩ := after
     refine ⟨(commit_runtime rfl commits).1,held.retire_todo idle _,
       ⟨_,_,go.symm,fun stays => (commit_runtime rfl commits).2 ?_⟩,_,
-      commit ?_ ⟨rc,run.resume go.symm⟩ commits,rfl⟩
+      commit ?_ (after.resume go.symm) commits,rfl⟩
     · cases failed <;> exact stays
-    · exact h.bindings
+    · exact ⟨h.bindings,h.linked.resumed.attended⟩
   -- The command in the slot has this grant, so the check of the slot selects it.
   have picked {bound : Session k.profile σ μ ε ρ lim} {choice}
       (prepared : held.prepare (s.now-s.epoch) = (bound,choice)) (going : choice ≠ .idle) :=
@@ -9378,8 +9687,10 @@ private theorem launched {settings} (h : Kept k s entries) (work : s.work = .lau
     Grew k t entries out.events := by
   cases h.before (Installation.launch_ready work).1
   replace call := (h.bindings.calls.2.2.1 settings).symm.trans call
-  refine ⟨_,commit ?_ ⟨settings,.start call⟩ ok,by simp [budgetEvents,Windows.History.Entry.report?]⟩
-  exact h.bindings
+  refine ⟨_,commit ?_ ⟨settings,.start call,Windows.Restricted.Scoped.startMachine_calm call,
+    .snoc .nil fun _ no => nomatch no⟩ ok,by simp [budgetEvents,Windows.History.Entry.report?]⟩
+  exact ⟨h.bindings,h.attended.quiet (more := [⟨none,.start out,m⟩]) fun e mem => by
+    cases List.mem_singleton.mp mem; rfl⟩
 
 /-- The events that the host got in these reports. -/
 def told (outs : Array (Windows.Output μ ε)) : List (Owner × Event) :=
@@ -9420,7 +9731,7 @@ theorem iterated {log : ScopedSlot.Log} (tied : ScopedSlot.Tied k b.1 log) (h : 
     all_goals cases ok
     all_goals first
       | exact quiet h
-      | exact quiet ⟨h.bindings,h.before,h.ran⟩
+      | exact quiet ⟨h.bindings,h.before,h.ran,h.attended⟩
       | exact quiet (h.still (ScopedSlot.filter (by assumption)))
       | exact quiet (drive h (by assumption))
       | exact quiet (h.still (ScopedSlot.finish (by assumption)))
@@ -9450,7 +9761,8 @@ theorem stepped {i : Input μ ρ} {out : Output μ ε} {log : ScopedSlot.Log}
     _ _ _ ⟨⟨log,ScopedSlot.admitted tied got⟩,[],by rw [List.append_nil]; exact admitted h got,rfl⟩ loop
   obtain ⟨runtime,outputs⟩ := Installation.complete_presence done
   exact ⟨more,⟨(Iteration.complete_bindings done).trans kept.bindings,by rw [runtime]; exact kept.before,
-    by rw [runtime]; exact kept.ran⟩,by rw [outputs]; exact events⟩
+    by rw [runtime]; exact kept.ran,by rw [Iteration.complete_monitor done]; exact kept.attended⟩,
+    by rw [outputs]; exact events⟩
 
 end ScopedTrail
 

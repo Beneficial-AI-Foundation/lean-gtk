@@ -50,7 +50,10 @@ The reasons, and what protects you meanwhile, are in
   * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons
     and text fields.
   * H-1: that nothing replaces the tree for input between two frames.
-  * H-8: that the gate for secure actions knows the true history of what was shown.
+  * H-8: on macOS and Windows, that a press which waited while the program was busy was made after the
+    rest on a protected button. There it counts as made when it was read. On X11 and Wayland the time
+    stamps of the display are checked (`press_made`), with the limits in
+    [publications.md](publications.md) §4.
   * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
     For RandR the first pending request expecting a reply fixes the operation and
@@ -331,8 +334,10 @@ Three theorems cover the clipboard reads of a scoped X11 launch, at every step o
 
 `write_payload_exact` says that the claim for a permitted copy has exactly the bytes of the grant and of
 the command. It does not follow these bytes to the program that pastes them. Embedding, macOS, Windows
-and Wayland refuse the restricted mode. That a field paste in their ordinary runs comes from its key
-press is proved for the router (`field_paste_private`), and not for their whole runs.
+and Wayland refuse the restricted mode. In every ordinary run of the drivers for macOS, Windows and Wayland,
+each read of the clipboard for a text field has its one press of the paste key in that field, and two
+pastes never share a press (`native_paste_key`, `mac_paste_key`, `win_paste_key`, `wayland_paste_key`). A
+read that the program asks for itself needs no key there. The embedding interface is not covered by this.
 
 Incoming display events can still arrive. The startup proof covers the first window handoffs.
 The [run proof](../LeanGtk/Spec/Privacy/Capabilities.lean) derives policy and transfer
@@ -444,7 +449,8 @@ dialog attempts in the Lean worker loops, including calls that fail.
 The observation proofs preserve the original result and host state for
 the modeled operations. They do not certify native execution, completion
 or the time between the worker sample and the main-thread check.
-Ordinary clipboard reads are outside these activation guarantees.
+Ordinary clipboard reads are outside these activation guarantees. The key press behind a read for a
+text field is covered by `win_paste_key` and `mac_paste_key`.
 
 A macOS menu choice can mint when a mouse or key cause reaches an
 activated handler. The backend retains at most four prior menu revisions.

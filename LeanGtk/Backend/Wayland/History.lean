@@ -477,32 +477,33 @@ theorem Installed.aligned {rt : Runtime.State σ μ lim} {host : HostOutput μ �
 /-! ## Configured callbacks and installation -/
 
 variable {rt next : Runtime.State σ μ lim} {last host : HostOutput μ ε}
-  {saved : Option (Snapshot.Context lim × LeanGtk.Presentation.Target)}
+  {saved : Kept lim}
   {past : List Action} {b : Budget μ ρ}
 
 /-- Exact ledger contribution for a selected callback. -/
 def Budget.actions (rt : Runtime.State σ μ lim) (published : Bool) :
     Budget μ ρ → List Action
   | .input stage i => Runtime.History.stepActions (stage.prepare rt) i published
-  | .pointer raw => History.actions rt raw published
+  | .pointer _ raw => History.actions rt raw published
 
 /-- Validator output computed from the prior runtime, before any publication. -/
 def Budget.events (rt : Runtime.State σ μ lim) : Budget μ ρ → List Event
   | .input _ i => Runtime.History.inputEvents rt i
-  | .pointer raw => History.events rt raw
+  | .pointer _ raw => History.events rt raw
 
 /-- Input to command processing, after any staged resize or confirmation. -/
 def Budget.incoming (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) :
     Budget μ ρ → Host.Output μ lim
   | .input stage i => Runtime.receiveInput p (stage.prepare rt) i
-  | .pointer raw => History.incoming rt raw
+  | .pointer late raw => History.incoming (Runtime.Native.restrain late rt) raw
 
 /-- The actual work used by the publisher. -/
 def Budget.work (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim)
     (last : HostOutput μ ε) : Budget μ ρ → Runtime.Work σ μ ε lim
   | .input stage i => Runtime.update mode p (stage.prepare rt)
       (Runtime.receiveInput p (stage.prepare rt) i) last.retryCommands i
-  | .pointer raw => Runtime.update mode p rt (History.incoming rt raw) last.retryCommands
+  | .pointer late raw => Runtime.update mode p (Runtime.Native.restrain late rt)
+      (History.incoming (Runtime.Native.restrain late rt) raw) last.retryCommands
 
 /-- Replay the validator, then account for publication, scale and shutdown
 with the actual pre-publication work. -/
@@ -524,9 +525,9 @@ theorem Budget.aligned (prior : Runtime.History.Aligned rt past)
   | input stage i =>
     exact (stage.aligned prior).step (mode := mode) (p := p)
       (i := i) (cs := last.retryCommands) ok
-  | pointer raw =>
+  | pointer late raw =>
     exact aligned_group (mode := mode) (p := p) (raw := raw)
-      (cs := last.retryCommands) prior ok
+      (rt := Runtime.Native.restrain late rt) (cs := last.retryCommands) ⟨prior.ledger,prior.sync⟩ ok
 
 /-- Geometry and confirmation staging cannot insert or remove a validated
 event. The producer starts its next budget at the post-publication stream. -/
@@ -548,16 +549,19 @@ theorem Budget.validated (ok : b.run mode p rt last = (next,host)) :
     refine ⟨reported,valid.1,?_⟩
     rw [valid.2,reported]
     rfl
-  | pointer raw =>
-    let input := History.incoming rt raw
-    let w := Runtime.update mode p rt input last.retryCommands
+  | pointer late raw =>
+    let before := Runtime.Native.restrain late rt
+    let input := History.incoming before raw
+    let w := Runtime.update mode p before input last.retryCommands
     let post := Runtime.publish mode p input w
-    have valid := incoming_exact rt raw
+    have valid := incoming_exact before raw
     simp only [Budget.run] at ok
     cases ok
     refine ⟨valid.1,valid.2.1,?_⟩
     change post.state.host.route.stream = Runtime.publishedStream input w post.published
       ((History.events rt raw).foldl Validator.State.advance rt.host.route.stream)
+    change _ = Runtime.publishedStream input w post.published
+      ((History.events before raw).foldl Validator.State.advance before.host.route.stream)
     rw [← valid.1,valid.2.1.state]
     exact Runtime.publish_stream mode p input w
 
@@ -586,13 +590,13 @@ theorem Committed.advance (prior : Runtime.History.Aligned rt past)
 /-- Actions before issue, excluding the optional publication sample. -/
 def Budget.beforeIssue (rt : Runtime.State σ μ lim) : Budget μ ρ → List Action
   | .input stage i => Runtime.History.inputActions (stage.prepare rt) i
-  | .pointer raw => .clock rt.host.clock.now :: (History.events rt raw).map Action.input
+  | .pointer _ raw => .clock rt.host.clock.now :: (History.events rt raw).map Action.input
 
 /-- Commands newly created in this budget, separate from older retries. -/
 def Budget.created (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) :
     Budget μ ρ → List (Cmd μ ε)
   | .input stage i => Runtime.History.offered mode p (stage.prepare rt) i []
-  | .pointer raw => History.offered mode p rt raw []
+  | .pointer late raw => History.offered mode p (Runtime.Native.restrain late rt) raw []
 
 /-- Every decision, including a refusal, accounts for one offered command.
 The rest are passed to the controller as the next exact suffix. -/
@@ -605,8 +609,8 @@ theorem Budget.partition (ok : b.run mode p rt last = (next,host)) :
     simp only [Budget.run] at ok
     rw [ok] at order
     exact order
-  | pointer raw =>
-    have order := (group_transcript mode p rt raw last.retryCommands).1
+  | pointer late raw =>
+    have order := (group_transcript mode p (Runtime.Native.restrain late rt) raw last.retryCommands).1
     simp only [Budget.run] at ok
     rw [ok] at order
     exact order
@@ -625,10 +629,10 @@ theorem Budget.privileged (ok : b.run mode p rt last = (next,host))
     cases ok
     rw [← (stage.preserved rt).1]
     exact Runtime.History.step_privileged mode p (stage.prepare rt) i last.retryCommands r mem req
-  | pointer raw =>
+  | pointer late raw =>
     simp only [Budget.run] at ok
     cases ok
-    exact group_privileged mode p rt raw last.retryCommands r mem req
+    exact group_privileged mode p (Runtime.Native.restrain late rt) raw last.retryCommands r mem req
 
 /-- A privileged receipt in the report returned to the driver has an
 actual issue-time mint and inclusive deadline in the extended history.
@@ -780,11 +784,11 @@ theorem Budget.position (ok : b.run mode p rt last = (next,host))
     rw [(stage.preserved rt).2.2] at head
     simp only [Runtime.History.inputNow,(stage.preserved rt).2.2] at tail
     exact ⟨before,after,report,valid.1,valid.2.1,head,tail⟩
-  | pointer raw =>
+  | pointer late raw =>
     simp only [Budget.run] at ok
     cases ok
     obtain ⟨before,after,_,_,report,head,tail⟩ :=
-      group_position mode p rt raw last.retryCommands pos
+      group_position mode p (Runtime.Native.restrain late rt) raw last.retryCommands pos
     exact ⟨before,after,report,valid.1,valid.2.1,head,tail⟩
 
 /-- Exactly the same event positions apply when a command refers to the
@@ -804,7 +808,7 @@ theorem Budget.before_position (ok : b.run mode p rt last = (next,host))
     rw [(stage.preserved rt).2.2] at head
     rw [events,(stage.preserved rt).2.1] at report
     exact ⟨before,after,valid.1.trans report,valid.1,valid.2.1,head,tail⟩
-  | pointer raw =>
+  | pointer late raw =>
     cases pre with
     | nil => cases pos
     | cons first rest =>
@@ -820,7 +824,7 @@ theorem Budget.before_position (ok : b.run mode p rt last = (next,host))
 initial release is insufficient, since all outstanding repairs must match. -/
 theorem Dequeued.synthetic {stream : Validator.State} {e : Event} {tail rest : List Event}
     (picked : Dequeued lim stream (e :: tail) b rest) (synth : e.synthetic = true) :
-    b = .pointer [] ∧ (e :: tail).takeWhile (·.synthetic) = Validator.repairs lim stream ∧
+    b = .pointer false [] ∧ (e :: tail).takeWhile (·.synthetic) = Validator.repairs lim stream ∧
       e :: tail = Validator.repairs lim stream ++ rest := by
   cases picked with
   | pointer eq nonempty _ =>
@@ -854,7 +858,7 @@ theorem Running.cancel_dispatch {e : Event} {tail : List Event}
   obtain ⟨staged,next,host,_,_,ran,installed⟩ := committed.installed
   have neutral := group_actions mode p rt [] last.retryCommands
   change group mode p rt [] last.retryCommands = (next,host) at ran
-  dsimp only [Budget.run] at left
+  change queue t = retained (group mode p rt [] last.retryCommands).1 rest at left
   dsimp only
   rw [ran] at neutral left ⊢
   rw [pending]
@@ -1213,7 +1217,7 @@ theorem Entry.publication (x : Entry σ μ ε ρ lim)
     refine ⟨⟨_,rfl⟩,?_⟩
     rw [List.foldl_append]
     split <;> simp only [List.foldl_cons,List.foldl_nil,advance,Activation.State.tick,now,Nat.max_self]
-  | pointer raw =>
+  | pointer late raw =>
     simp only [actions,issue,Budget.actions,Budget.beforeIssue,History.actions]
     refine ⟨⟨_,rfl⟩,?_⟩
     rw [List.foldl_append]
@@ -1341,7 +1345,7 @@ private theorem issue_events (ok : b.run mode p rt last = (next,host))
     b.beforeIssue rt = .clock rt.host.clock.now :: host.events.map Action.input := by
   rw [(Budget.validated ok).1] at has ⊢
   cases b with
-  | pointer raw => rfl
+  | pointer late raw => rfl
   | input stage i =>
     cases i <;> try exact False.elim (has rfl)
     simp only [Budget.beforeIssue,Runtime.History.inputActions,Budget.events,

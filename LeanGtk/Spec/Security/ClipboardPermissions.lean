@@ -2,6 +2,9 @@ import LeanGtk.App.HistoryAdmission
 import LeanGtk.App.Hello
 import LeanGtk.App.Embed
 import LeanGtk.Backend.X11.Scoped
+import LeanGtk.Backend.Wayland.Presented
+import LeanGtk.Backend.Mac.Presented
+import LeanGtk.Backend.Win.Presented
 
 /-! # Clipboard reply channels (Plan.md §4.11 C-1, C-5, review/PLAN.md §2b)
 
@@ -427,9 +430,8 @@ the wire. The step is at any point of any turn after a real start, also of a tur
   class-only launch its class is in the profile, and that is all that permits it. In an ordinary launch
   nothing restricts it.
 
-The other adapters refuse the restricted mode. For their ordinary runs this is not proved:
-`wayland_paste_history` leads a read back to a request of the application, but not to the key, and
-`mac_transfer_history` and `win_transfer_history` are about privileged commands and not about reads. -/
+The other adapters refuse the restricted mode. For the field pastes of their ordinary runs see
+`native_paste_key`, `wayland_paste_key`, `win_paste_key` and `mac_paste_key`. -/
 def read_has_grant : Prop :=
   (∀ (σ μ ε ρ : Type) (lim : Limits) (k : Launch σ μ ε ρ) (cfg : X11.Backend.Config μ lim) name data now
       first out (shared paced latched : Bool) reports (s : State σ μ ε ρ lim) i
@@ -643,5 +645,116 @@ def scoped_copy_secret : Prop :=
     ∀ x ∈ (cutInput profile p rt (.native raw)).clips, ∃ ticket, x = .read ticket
 
 end Targets
+
+/-! ### The paste key on Wayland, Windows and macOS
+
+These adapters refuse the restricted mode, so their pastes have no grants. The paste of a text field has a
+ticket, as in an ordinary launch on X11. `Runtime.Native.Run` is what the three drivers have in common: real
+budgets from the real start, and what a driver may do between two of them. -/
+
+section Keys
+
+/-- PRIMARY SPEC
+C-1. Only the user can ask for the paste of a text field, over a whole run of a native driver. Take any budget
+that hands the paste of a field to the driver.
+
+* It hands over this one only, and exactly one budget of the run asked for it, this one or an earlier one
+  (`Runtime.Native.Pressed`). The input of that budget was the paste key. A text field without an open
+  composition had the keyboard, and the ticket is the next one of the router. The paste has waited since then.
+* Two pastes never share a key press. The key of the later one was pressed after the earlier one was handed
+  over.
+
+So no command of the program, no pointer event, no loss of a device and nothing that the driver does between two
+budgets can ask for such a paste. A read that the program asks for itself (`Cmd.clipboardRead`) is another
+request, and it needs no key. -/
+def native_paste_key : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (s : Runtime.State σ μ lim) saved (entries : List (Runtime.Native.Entry σ μ ε ρ lim)),
+    Runtime.Native.Run mode p cfg s saved entries →
+    (∀ (pre post : List (Runtime.Native.Entry σ μ ε ρ lim)) (e : Runtime.Native.Entry σ μ ε ρ lim),
+      ∀ r ∈ e.output.records, ∀ ticket, entries = pre ++ e :: post →
+      r.request = .fieldPaste ticket →
+      e.pastes = [ticket] ∧ ∃ turn, Runtime.Native.Pressed (pre ++ [e]) ticket turn ∧
+        ∀ other, Runtime.Native.Pressed (pre ++ [e]) ticket other → other = turn) ∧
+    ∀ (a b c : List (Runtime.Native.Entry σ μ ε ρ lim)) (x y : Runtime.Native.Entry σ μ ε ρ lim)
+      first second i j, entries = a ++ x :: b ++ y :: c → first ∈ x.pastes → second ∈ y.pastes →
+      Runtime.Native.Pressed (a ++ [x]) first i → Runtime.Native.Pressed (a ++ x :: b ++ [y]) second j →
+      i ≤ a.length ∧ a.length < j
+
+/-- SECONDARY SPEC
+C-1. The key works, so `native_paste_key` is not about nothing. In any budget the paste key in a text field with
+the keyboard and without an open composition asks for a paste. If no command waits after the budget, the budget
+hands it over, and else it waits in the runtime. Only a key that repeats while a paste is open does nothing. -/
+def native_paste_answers : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (e : Runtime.Native.Entry σ μ ε ρ lim) key field, e.Actual mode p →
+    e.feed = .input (.native (.key key)) → Route.fieldChord key = some .paste →
+    e.prior.host.route.liveField = some field → field.text.composing = false →
+    (key.repeat = false ∨ e.prior.host.route.pasting = none) →
+    if e.output.retryCommands.isEmpty then
+      e.pastes = [e.prior.host.route.tickets] ∧ e.result.paste = none
+    else e.pastes = [] ∧ e.result.paste = some e.prior.host.route.tickets
+
+open Wayland.Backend.History in
+/-- PRIMARY SPEC
+C-1. On Wayland every read of the clipboard for a text field comes from one press of the paste key in that field.
+This holds from the real start through every sequence of successful calls.
+
+* **In the backend** each reader that is active or waits for its turn, and has the ticket of a field, has its
+  budget (`PasteKey`): an earlier call returned the receipt with this ticket, and exactly one budget up to that
+  call asked for it, as in `native_paste_key`.
+* **In the loop** a read from the pipe serves the active reader. It is a request of the program, or it is the
+  paste of a field and has its key press.
+
+`wayland_loop_paste` leads the text to the same reader. -/
+def wayland_paste_key : Prop :=
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : Wayland.Backend.Config μ lim)
+      (mode : Runtime.Mode μ) startTime (calls : List (Call μ ρ)) (s : Wayland.Backend.State σ μ ε ρ lim) out,
+    Execution p cfg mode startTime calls (.ok (s,out)) →
+    ∀ ticket, Wayland.Transfer.Reader.field ticket ∈ pendingReaders s →
+      PasteKey p cfg mode startTime calls ticket) ∧
+  ∀ (σ μ ε ρ τ δ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : Wayland.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Wayland.Loop.State σ μ ε ρ τ δ lim) d sample e pipe cap resume,
+    Wayland.Loop.History p cfg mode s d → s.plan sample = .ok (.pipeRead e pipe cap resume) →
+    ∃ calls reader, Wayland.Loop.Follow p cfg mode calls s d ∧ s.program.reader = some reader ∧
+      ((∃ k, reader = .paste k) ∨ ∃ ticket, reader = .field ticket ∧
+        PasteKey p {cfg.backend with clipboard := true} mode 0 calls ticket)
+
+/-- PRIMARY SPEC
+C-1. On Windows every read of the clipboard for a text field comes from one press of the paste key in that field.
+Take any initialized run of the loop and the moment at which it is about to read. The read serves the first
+receipt that waits, and takes this one away. It is a request of the program, or it is the paste of a field. Then
+the last report of the window has this receipt, and exactly one budget of the window up to now asked for it
+(`Win.Loop.PasteKey`, as in `native_paste_key`). A text that the limits permit is kept with its ticket. -/
+def win_paste_key : Prop :=
+  ∀ (σ μ ε ρ τ ω : Type) (lim : Limits) (p : Program σ μ ε ρ) (settings : Win.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) (initial w : ω) past
+    (s : Win.Loop.State σ μ ε ρ τ lim) sample most resume,
+    Win.Loop.Transfer.Steps p settings mode driver initial past s w →
+    s.plan sample = .ok (.paste most resume) →
+    ∃ b r tail, s.TransferTurn sample b r tail ∧ s.transfers = r :: tail.transfers ∧
+      ((∃ k, r.request = .clipboardRead k) ∨ ∃ ticket, r.request = .fieldPaste ticket ∧
+        Win.Loop.PasteKey p settings mode b r ticket ∧
+        ∀ bytes value, Win.Clipboard.paste lim bytes = .ok value →
+          ∃ next, resume (some bytes) = .ok next ∧ next.texts = tail.texts ++ [(ticket,value)])
+
+/-- PRIMARY SPEC
+C-1. On macOS every read of the pasteboard for a text field comes from one press of the paste key in that field.
+Take any initialized run of the loop and the moment at which it is about to submit a read. The read serves the
+first receipt that waits, and takes this one away. It is a request of the program, or it is the paste of a field.
+Then the last report of the window has this receipt, and exactly one budget of the window up to now asked for it
+(`Mac.Loop.PasteKey`, as in `native_paste_key`). -/
+def mac_paste_key : Prop :=
+  ∀ (σ μ ε ρ τ ω : Type) (lim : Limits) (p : Program σ μ ε ρ) (settings : Mac.Loop.Config μ lim)
+    (mode : Runtime.Mode μ) (services : Mac.Service.Config σ μ)
+    (driver : Mac.Loop.Observation.Driver ω μ ε ρ τ) (initial w : ω) past
+    (s : Mac.Loop.State σ μ ε ρ τ lim) sample (packet : Mac.Transfer.Packet) cap resume,
+    Mac.Loop.Dispatch.Steps p settings mode services driver initial past s w →
+    s.plan sample = .ok (.transfer (.submit packet) cap resume) → packet.op = .read →
+    ∃ b r tail, s.TransferTurn sample b r tail ∧ s.transfers = r :: tail.transfers ∧
+      ((∃ k, r.request = .clipboardRead k) ∨ ∃ ticket, r.request = .fieldPaste ticket ∧
+        Mac.Loop.PasteKey p settings mode services b r ticket)
+
+end Keys
 
 end LeanGtk.Spec

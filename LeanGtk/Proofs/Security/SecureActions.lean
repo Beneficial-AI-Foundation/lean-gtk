@@ -77,22 +77,32 @@ private theorem recorded (rev : List (Sample μ lim)) (o : Lifecycle.Owner) (sta
         next => cases h; exact fresh
       next => cases h; exact fresh
 
-/-- Recover the full qualifying suffix and check the final press independently. -/
-theorem secure_press : Spec.secure_press := by
-  intro μ lim xs ctx time target p hp
-  unfold permit at hp
-  split at hp
+/-- The start that the monitor keeps is the time of the first sample of the rest. -/
+theorem secure_press_start (xs : List (Sample μ lim)) (ctx : Grab.Context μ lim) (time target p)
+    (ok : permit (run xs) ctx time target p) :
+    ∃ o pre first rest, (run xs).dwell = some (o,first.time) ∧ target.id = o.id ∧
+      Spec.SecureAt ⟨ctx,time,some p⟩ o ∧
+      xs = pre ++ first :: rest ∧ first.time + lim.secureDelay ≤ time ∧
+      ∀ x ∈ first :: rest, Spec.SecureAt x o ∧ first.time ≤ x.time ∧ x.time ≤ time := by
+  unfold permit at ok
+  split at ok
   · contradiction
   next o start hs =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hp
-    obtain ⟨⟨⟨⟨le,delay⟩,id⟩,_⟩,hit⟩ := hp
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at ok
+    obtain ⟨⟨⟨⟨le,delay⟩,id⟩,_⟩,hit⟩ := ok
     have hh := recorded xs.reverse o start (by simpa using hs)
     rw [List.reverse_reverse] at hh
     obtain ⟨pre,first,rest,split,rfl,all⟩ := hh
-    refine ⟨o,pre,first,rest,id,geometry hit,split,delay,?_⟩
+    refine ⟨o,pre,first,rest,hs,id,geometry hit,split,delay,?_⟩
     intro x hx
     obtain ⟨atX,a,b⟩ := all x hx
     exact ⟨atX,a,Nat.le_trans b le⟩
+
+/-- Recover the full qualifying suffix and check the final press independently. -/
+theorem secure_press : Spec.secure_press := by
+  intro μ lim xs ctx time target p hp
+  obtain ⟨o,pre,first,rest,_,all⟩ := secure_press_start xs ctx time target p hp
+  exact ⟨o,pre,first,rest,all⟩
 
 /-- No press can inherit an old generation's qualifying interval. -/
 theorem secure_replacement : Spec.secure_replacement := by

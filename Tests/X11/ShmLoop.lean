@@ -404,11 +404,12 @@ private def refused (fonts : Fonts) (refuses reads : Bool) (early : Nat) :
     let front ← (← (← client.runtime).state.lookup .main).front
     let win ← world.windows.find? (·.w == 32)
     return win.pixels == PixelFormat.bgrx.toServerRow front.surface.bytes
-  let event := fun (world : World) (code detail : UInt8) => do
+  -- An event is made at this time.
+  let event := fun (world : World) (code detail : UInt8) (time : Nat) => do
     let win ← world.windows.find? (·.w == 32)
     let n := world.serial
-    return packet (#[code,detail,n.toUInt8,(n/256).toUInt8,1,0,0,0,42,0,0,0] ++ (Fields.w32 win.id).data ++
-      #[0,0,0,0,16,0,16,0,16,0,16,0,0,0] ++ if code == 7 then #[0,2] else #[1])
+    return packet (#[code,detail,n.toUInt8,(n/256).toUInt8] ++ (Fields.w32 (time/1000000).toUInt32).data ++
+      #[42,0,0,0] ++ (Fields.w32 win.id).data ++ #[0,0,0,0,16,0,16,0,16,0,16,0,0,0] ++ if code == 7 then #[0,2] else #[1])
   let rest := lim.secureDelay
   let main : WindowRoster.Owner := ⟨.main,1⟩
   (client,world) ← turn client world (.display hello)
@@ -418,7 +419,7 @@ private def refused (fonts : Fonts) (refuses reads : Bool) (early : Nat) :
     (client,world) ← turn client world (.service main 90)
     (client,world) ← settle client world
   guard (world.shared > 2 && (← exact client world))
-  (client,world) ← turn client world (.display (← event world 7 0))
+  (client,world) ← turn client world (.display (← event world 7 0 0))
   -- The new button is published at `rest`.
   (client,world) ← turn client world (.clock rest)
   world := {world with policy.put := !refuses}
@@ -428,7 +429,7 @@ private def refused (fonts : Fonts) (refuses reads : Bool) (early : Nat) :
   if reads then (client,world) ← settle client world
   let last ← exact client world
   -- The wire keeps the order, so the refusal comes before the click, here in the same read.
-  let click := (← event world 4 1) ++ (← event world 5 1)
+  let click := (← event world 4 1 (2*rest-early)) ++ (← event world 5 1 (2*rest-early))
   let unread := world.output.foldl (· ++ ·) .empty
   (client,world) ← turn client {world with output := #[],inFlight := []} (.display (unread ++ click))
   return ((← client.runtime).state.model.toList.filter (· < 90),first,last)

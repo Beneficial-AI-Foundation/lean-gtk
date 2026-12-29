@@ -84,6 +84,9 @@ from the last `.clock` input, so the rule is as good as these readings:
   The pointer reaches the button at 600 ms and the host sends no reading. The
   host then sends 610 ms and a press. The session sees a rest of 610 ms, but
   the real rest was 10 ms.
+- A press counts as made when you read it. If it waited while your program was
+  busy, the session cannot know that. The X11 and Wayland drivers check the time
+  stamps of the display for this (`Spec.press_made`). A session does not.
 - If the host skips waiting pointer samples, it must first ask
   `Runtime.Latency.allowed` and must call `Runtime.Latency.interrupt` after
   the skip. A session does not skip any by itself.

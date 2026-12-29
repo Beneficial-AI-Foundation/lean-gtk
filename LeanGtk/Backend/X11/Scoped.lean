@@ -323,7 +323,7 @@ theorem reached {cfg : Backend.Config μ lim} {name data : ByteArray} {now : Ins
       budgetEvents entries = reports.flatMap (·.events) ++ told b.2.2.1 := by
   obtain ⟨start,_,_,_,empty⟩ := ScopedSlot.started ok shared paced latched
   have fresh : Kept k (((first.share shared).pace paced).latch latched) [] :=
-    ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩
+    .fresh start.bindings empty (ScopedSlot.started_deaf ok shared paced latched)
   obtain ⟨entries,kept,events⟩ := turns start fresh run
   obtain ⟨_,tied,_⟩ := ScopedSlot.turns start run
   obtain ⟨tied,more,kept,again⟩ := before tied kept at_
@@ -394,7 +394,7 @@ theorem sent {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     have eq := Option.some.inj (slot.symm.trans slot₂)
     simp only [Prod.mk.injEq] at eq
     obtain ⟨rfl,rfl⟩ := eq
-    obtain ⟨settings,run⟩ := h.ran m runtime
+    obtain ⟨settings,run,_⟩ := h.ran m runtime
     have run' := run.host same less kept
     obtain ⟨_,ledger,command,checked,wired⟩ := SlotTransfer.submit_iff.mp submit
     have write : ∃ payload, command = .claim payload := by
@@ -460,7 +460,7 @@ theorem read {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     rw [runtime,Option.bind_some,slot] at observed
     cases observed
     dsimp only at ask
-    obtain ⟨settings,run⟩ := h.ran m runtime
+    obtain ⟨settings,run,_⟩ := h.ran m runtime
     -- A read in the slot has a grant of the read kind.
     have kind : ∃ serial, Windows.Restricted.Scoped.identity c = .read serial := by
       cases op : c.operation with
@@ -721,7 +721,8 @@ private theorem Chain.kept {xs : List (Edge σ μ ε ρ lim)} (tied : Tied k s l
     obtain ⟨⟨log,tied⟩,more,kept⟩ := ih
     obtain ⟨runtime,_⟩ := Installation.complete_presence ok
     exact ⟨⟨log,ScopedSlot.completed tied ok⟩,more,(Iteration.complete_bindings ok).trans kept.bindings,
-      by rw [runtime]; exact kept.before,by rw [runtime]; exact kept.ran⟩
+      by rw [runtime]; exact kept.before,by rw [runtime]; exact kept.ran,
+      by rw [Iteration.complete_monitor ok]; exact kept.attended⟩
   | step _ ok ih =>
     obtain ⟨⟨_,tied⟩,more,kept⟩ := ih
     obtain ⟨log,next,_⟩ := ScopedSlot.grows tied ok
@@ -800,7 +801,7 @@ private theorem lost {xs ys : List (Edge σ μ ε ρ lim)} {b : Batch σ μ ε �
   obtain ⟨number,deadline,pending⟩ := holds.read read
   rw [(Windows.Restricted.Scoped.pack_unpack opened).2] at pending
   have past : ∃ x ∈ entries, ∃ d deadline, pendingRead x.result = some (d,deadline) ∧ d.serial = serial := by
-    obtain ⟨_,trail⟩ := kept.ran rt runtime
+    obtain ⟨_,trail,_⟩ := kept.ran rt runtime
     obtain ⟨_,_,entry,_,_,_,_,_,split,_,_,_,_,full,_⟩ := trail.asked.2 _ _ pending
     exact ⟨entry,by rw [split]; simp,c,deadline,full,number⟩
   have never (e) (mem : e ∈ ys) : handed e ≠ some (.read serial) := by
@@ -809,7 +810,7 @@ private theorem lost {xs ys : List (Edge σ μ ε ρ lim)} {b : Batch σ μ ε �
     obtain ⟨between,call,_⟩ := later.split rfl
     obtain ⟨⟨_,there⟩,more,kept'⟩ := between.kept after next
     obtain ⟨rt',d,_,runtime',pending',same,_⟩ := handed_pending there call again
-    obtain ⟨_,trail⟩ := kept'.ran rt' runtime'
+    obtain ⟨_,trail,_⟩ := kept'.ran rt' runtime'
     refine trail.gone (serial := serial) entries e₀ more (by simp) past (fun x _ left => ?_) d _ pending' same
     rw [prior] at left
     exact Windows.Restricted.Scoped.Session.retire_gone holds.1 read left
@@ -829,6 +830,7 @@ goes on without the grant and without an input, and no later step has a transfer
 theorem denied {seen : List (Windows.Output μ ε)} {before more xs ys : List (Edge σ μ ε ρ lim)}
     {i : Input μ ρ} {a : State σ μ ε ρ lim} {n : Nat} {b last : Batch σ μ ε ρ lim}
     {r : ForInStep (Batch σ μ ε ρ lim)} (start : Tied k s []) (empty : s.runtime = none)
+    (deaf : s.monitor = none)
     (run : Installation.Execution s seen before t) (got : Admitted t i a)
     (steps : Iterations n (Iteration.initialBatch a) more last)
     (split : before ++ more = xs ++ (b,r) :: ys) (kind : b.1.granting)
@@ -842,7 +844,7 @@ theorem denied {seen : List (Windows.Output μ ε)} {before more xs ys : List (E
     ∀ e ∈ ys, handed e ≠ some (.read serial) ∧ delivered k e ≠ some (.read serial) := by
   have all := Chain.iterations (b := Iteration.initialBatch a) ((Chain.execution run).input got) steps
   rw [split] at all
-  exact lost start ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩ all kind
+  exact lost start (.fresh start.bindings empty deaf) all kind
     found holds read no
 
 /-- Before every step of a run the state is tied to a log. -/
@@ -1049,12 +1051,12 @@ def Traced (k : Launch σ μ ε ρ) (log : Log) (initial b : Batch β σ μ ε �
 /-- A permitted sample on a scoped connection has all of this behind it. -/
 theorem Reached.traced {f : ClaimFrame} {sample : Instant} {log : Log}
     (path : Reached stop initial b) (start : Tied k initial.display [])
-    (empty : initial.display.runtime = none) (reports : initial.out.outputs = #[])
+    (empty : initial.display.runtime = none) (deaf : initial.display.monitor = none) (reports : initial.out.outputs = #[])
     (tied : Tied k b.display log) (permitted : b.display.permitClaim f sample = true) :
     Traced k log initial b f sample := by
   obtain ⟨done,inputs,driven⟩ := path.driven
   obtain ⟨entries,kept,events⟩ := X11.Multi.ScopedTrail.turns start
-    (entries := []) ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩
+    (entries := []) (.fresh start.bindings empty deaf)
     (driven.turns reports)
   rw [List.nil_append] at kept
   obtain ⟨wire,rt,o,r,payload,token,text,w,session,runtime,waiting,claim,slot,request,bytes,live,
@@ -1065,7 +1067,7 @@ theorem Reached.traced {f : ClaimFrame} {sample : Instant} {log : Log}
   have eq := Option.some.inj (claim.symm.trans claim')
   simp only [Prod.mk.injEq] at eq
   obtain ⟨rfl,_,rfl⟩ := eq
-  obtain ⟨settings,run⟩ := kept.ran rt runtime
+  obtain ⟨settings,run,_⟩ := kept.ran rt runtime
   have ledger : ledger? rt c.target.window = some w.host.route.activation := by
     simp only [ledger?,stored,Option.map_some]
   obtain ⟨issued,mint,early,bound,late⟩ := run.minted ledger accepted
@@ -1115,12 +1117,12 @@ theorem Reached.scoped_names {loop : Loop.State β σ μ ε ρ} {cfg : X11.Backe
   obtain ⟨start,quiet,none_,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
   obtain ⟨done,inputs,driven⟩ := path.driven
   obtain ⟨entries,kept,_⟩ := X11.Multi.ScopedTrail.turns start
-    (entries := []) ⟨start.bindings,fun _ => rfl,fun _ eq => by rw [empty] at eq; contradiction⟩
+    (entries := []) (.fresh start.bindings empty (X11.Multi.ScopedSlot.started_deaf ok shared paced latched))
     (driven.turns (X11.Multi.startScoped_reports ok))
   rw [List.nil_append] at kept
   obtain ⟨o,r,slot,names⟩ := (path.scoped_tracked start quiet none_).slot.names waiting session occupied
   obtain ⟨rt,runtime,full⟩ := Option.bind_eq_some_iff.mp slot
-  obtain ⟨settings,run⟩ := kept.ran rt runtime
+  obtain ⟨settings,run,_⟩ := kept.ran rt runtime
   refine ⟨entries,settings,rt,o,r,run,runtime,full,names,fun payload eq => ?_⟩
   obtain ⟨token,text,request,_,bytes⟩ := names.claim payload eq
   exact ⟨token,text,bytes,request,run.issued full request⟩
