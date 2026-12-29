@@ -103,6 +103,13 @@ private def restarted : Bool :=
   !allowed cut c 59 && allowed cut c 60 && !allowed whole c 49 && allowed whole c 50 &&
     !allowed (replay [seen 0,.reset]) c 500
 
+/-- A press is older than the last sample. The rest would be long enough for it, but it is not after what was
+seen. This catches a `permit` that does not compare the two times. -/
+private def outOfOrder : Bool :=
+  let c := window
+  let seen := run [⟨c,10,some p⟩,⟨c,100,some p⟩]
+  !allowed seen c 99 && allowed seen c 100 && allowed (run [⟨c,10,some p⟩]) c 99
+
 /-- Check the press deadline, changes without motion, and reused addresses. -/
 def suite : Suite where
   name := "event.secureAction"
@@ -112,6 +119,7 @@ def suite : Suite where
     let c ← expect "no dwell transfer across owner replacement" replacement
     let d ← expect "another button and a later layer under a resting pointer" stationary
     let e ← expect "a reset starts the rest again" restarted
-    return a + b + c + d + e
+    let f ← expect "a press that is older than the last sample" outOfOrder
+    return a + b + c + d + e + f
 
 end Tests.Event.SecureAction

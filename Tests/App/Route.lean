@@ -178,6 +178,22 @@ private def secondary : Bool :=
   play delay mixed == [] && play delay (mixed ++ [.down 1,.up 1]) == [1] &&
     play (delay-1) (mixed ++ [.down 1,.up 1]) == [] && play (delay-1) [.down 1,.down 3,.up 1,.up 3] == []
 
+/-- The program ends a window by `close`, and no event of the display comes first that would let go. This
+catches an end that does not tell the holder, tells it twice, or leaves the rest behind. -/
+private def ends : Bool :=
+  let button : NodeId → Bool := fun id => id.kind == .button
+  let handler : EventDispatch.Handler Nat .default := fun target signal slot =>
+    if slot.phase == .bubble && slot.node.id == target && (signal matches .cancel _) then {message := some 5}
+    else EventDispatch.controls target signal slot
+  let cfg : Guard := {guarding button with handler}
+  let delay := Limits.default.secureDelay
+  let s := (Route.present cfg (.initial {}) 0 (scene 1)).state
+  let s := (Route.native cfg s 0 (pointer .enter)).state
+  let held := (Route.native cfg s delay (pointer (.down 1))).state
+  let closed := fun s => (Route.close cfg s).messages.filter (· < 10)
+  held.grab.isSome && held.gate.dwell.isSome && closed held == [5] && closed s == [] &&
+    (Route.close cfg held).state.gate.dwell.isNone
+
 /-- Exercise validator repairs, controls, edit priority, lifetimes, arenas and gates. -/
 def suite : Suite where
   name := "app.route"
@@ -190,6 +206,7 @@ def suite : Suite where
     let f ← expect "secure dwell at press, late release and interrupted visibility" secureTiming
     let mut bad := a + b + c + d + e + f
     for (name,ok) in policies do bad := bad + (← expect s!"a held protected press: {name}" ok)
-    return bad + (← expect "a held protected press: the right button approves no click" secondary)
+    bad := bad + (← expect "a held protected press: the right button approves no click" secondary)
+    return bad + (← expect "a held protected press: a window that the program ends" ends)
 
 end Tests.App.Route
