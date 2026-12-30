@@ -5,7 +5,7 @@ import LeanGtk.Backend.Authentication.Link
 `Desk` is for a driver with one window. It puts the readings of the driver (the window, its presses and the time)
 beside the connection. A driver changes it only with `Desk.step`, and gets outcomes only as `Told`. No other
 module can make a `Told`, so every answer that a driver gives with `Door.reply` has gone through
-`Authentication.step`. `Door.elsewhere` is for all other drivers. -/
+`Authentication.step`. A `Told` has no `Reason`: that is in `Desk.why`, for the host. `Door.elsewhere` is for all other drivers. -/
 
 namespace LeanGtk.Authentication
 open DBus
@@ -44,7 +44,7 @@ def window : Owner := ⟨.main,1⟩
 structure Desk (lim : Limits) where
   private mk ::
   link : Link.State lim
-  notices : List Notice
+  notices : List Report
   /-- The window is there. -/
   opened : Bool
   /-- When the clock of the window started, and its presses. `none` before the window has appeared. -/
@@ -84,7 +84,11 @@ def step (cfg : Config) (d : Desk lim) : Input → Desk lim
 def next (d : Desk lim) : Option (Told × Desk lim) :=
   match d.notices with
   | [] => none
-  | n :: notices => some (⟨n.effect,n.outcome⟩,{d with notices})
+  | n :: notices => some (⟨n.notice.effect,n.notice.outcome⟩,{d with notices})
+
+/-- Why the outcome that `next` would give is `unavailable`. A driver gives it to the host and to nobody else:
+`Door.reply` has no place for it. -/
+def why (d : Desk lim) : Option Reason := d.notices.head?.bind (·.why)
 
 /-- When the open request ends by itself, as a time of the system. -/
 def wakeAt (d : Desk lim) : Option Instant := do
@@ -98,31 +102,53 @@ inductive Run (cfg : Config) : List Told → Desk lim → Prop where
   | next {fetched d t d'} (before : Run cfg fetched d) (eq : d.next = some (t,d')) :
       Run cfg (fetched ++ [t]) d'
 
-/-- What a driver fetched is a beginning of what a session of the adapter told, in the same order. -/
-theorem Run.adapter {cfg : Config} {fetched : List Told} {d : Desk lim} (run : Run cfg fetched d) :
-    ∃ log rest, Polkit.Run cfg log d.link.adapter ∧
-      (Link.told log).map (fun n => (n.effect,n.outcome)) = fetched.map (fun t => (t.effect,t.outcome)) ++ rest := by
-  suffices ∃ notices, Link.Run cfg notices d.link ∧ notices.map (fun n => (n.effect,n.outcome)) =
-      fetched.map (fun t => (t.effect,t.outcome)) ++ d.notices.map (fun n => (n.effect,n.outcome)) by
-    obtain ⟨_,link,eq⟩ := this
-    obtain ⟨log,adapter,rfl⟩ := link.adapter
-    exact ⟨log,_,adapter,eq⟩
+/-- What was fetched and what waits, together, is what a session of the adapter told. -/
+private theorem Run.split {cfg : Config} {fetched : List Told} {d : Desk lim} (run : Run cfg fetched d) :
+    ∃ log past, Polkit.Run cfg log d.link.adapter ∧ Link.reported log = past ++ d.notices ∧
+      past.map (fun r => (r.notice.effect,r.notice.outcome)) = fetched.map (fun t => (t.effect,t.outcome)) := by
+  suffices ∃ past, Link.Run cfg (past ++ d.notices) d.link ∧
+      past.map (fun r => (r.notice.effect,r.notice.outcome)) = fetched.map (fun t => (t.effect,t.outcome)) by
+    obtain ⟨past,link,eq⟩ := this
+    obtain ⟨log,adapter,all⟩ := link.adapter
+    exact ⟨log,past,adapter,all.symm,eq⟩
   induction run with
   | start => exact ⟨[],.start,rfl⟩
   | step _ i ih =>
-    obtain ⟨notices,link,eq⟩ := ih
+    obtain ⟨past,link,eq⟩ := ih
     cases i with
-    | presses => exact ⟨notices,link,eq⟩
-    | shut => exact ⟨notices,link,eq⟩
-    | step time i => exact ⟨_,link.turn _ i,by simp [Desk.step,eq]⟩
+    | presses => exact ⟨past,link,eq⟩
+    | shut => exact ⟨past,link,eq⟩
+    | step time i => exact ⟨past,by simpa [Desk.step] using link.turn _ i,eq⟩
   | @next fetched d t d' _ got ih =>
-    obtain ⟨notices,link,eq⟩ := ih
+    obtain ⟨past,link,eq⟩ := ih
     unfold Desk.next at got
     split at got
     · cases got
     · rename_i n rest waits
       cases got
-      exact ⟨notices,link,by simp [eq,waits]⟩
+      exact ⟨past ++ [n],by simpa [waits] using link,by simp [eq]⟩
+
+/-- What a driver fetched is a beginning of what a session of the adapter told, in the same order. -/
+theorem Run.adapter {cfg : Config} {fetched : List Told} {d : Desk lim} (run : Run cfg fetched d) :
+    ∃ log rest, Polkit.Run cfg log d.link.adapter ∧
+      (Link.told log).map (fun n => (n.effect,n.outcome)) = fetched.map (fun t => (t.effect,t.outcome)) ++ rest := by
+  obtain ⟨log,past,adapter,all,eq⟩ := run.split
+  refine ⟨log,d.notices.map (fun r => (r.notice.effect,r.notice.outcome)),adapter,?_⟩
+  rw [← Link.reported_told,all,← eq]
+  simp [Function.comp_def]
+
+/-- The host has a reason exactly when the program is told `unavailable`. -/
+theorem Run.why {cfg : Config} {fetched : List Told} {d d' : Desk lim} {t : Told} (run : Run cfg fetched d)
+    (got : d.next = some (t,d')) : d.why.isSome = true ↔ t.outcome = .unavailable := by
+  obtain ⟨log,past,_,all,_⟩ := run.split
+  unfold Desk.next at got
+  split at got
+  · cases got
+  · rename_i n rest waits
+    cases got
+    have mem : n ∈ Link.reported log := by simp [all,waits]
+    obtain ⟨x,_,mem⟩ := List.mem_flatMap.mp mem
+    simpa [Desk.why,waits] using Polkit.Moment.reports_why mem
 
 end Desk
 

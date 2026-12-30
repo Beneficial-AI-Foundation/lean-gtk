@@ -1,4 +1,4 @@
-import LeanGtk.App.Authentication
+import LeanGtk.Backend.Authentication.Reason
 import LeanGtk.Backend.DBus.Pump
 
 /-! # polkit behind the protocol of trusted authentication (Plan.md §4.10 B-3, §4.11 C-1, C-5; docs/authentication.md)
@@ -17,7 +17,8 @@ through the serial and through the address of the sender, which the bus writes. 
 for. Its question goes to the address that owned `org.freedesktop.PolicyKit1`, not to the name.
 
 **What gets out.** `State.step` gives the host outcomes of `Authentication.step` and nothing else. The texts of
-details and errors are read here and dropped here. -/
+details and errors are read here and dropped here. For the host `Moment.reports` adds a `Reason`, whose only text is the
+checked name of an error. -/
 
 namespace LeanGtk.Authentication.Polkit
 open DBus DBus.Wire
@@ -135,9 +136,11 @@ structure State (lim : Limits) where
   bus : Bus
   queue : List Pump.Command
   job : Option Job
+  /-- Why there is no service, if there is none. It decides nothing. -/
+  trouble : Trouble
 
 /-- Nothing is known and nothing was asked. -/
-def State.initial : State lim := ⟨.initial,false,.down,[],none⟩
+def State.initial : State lim := ⟨.initial,false,.down,[],none,.starting⟩
 
 /-- The service that may be asked. There is none before the session was checked. -/
 def State.channel (s : State lim) : Option Channel :=
@@ -213,9 +216,13 @@ structure Output (lim : Limits) where
 /-- What the application is told. -/
 def Output.told (o : Output lim) : List Notice := o.turns.flatMap (·.output.told)
 
+/-- Another compositor is the first cause, whatever the system bus says. -/
+def State.blame (s : State lim) (why : Trouble) : Trouble := if s.trouble = .compositor then .compositor else why
+
 /-- What a message changes in the knowledge of the service. -/
 def State.hear (s : State lim) : Session.Event → State lim
-  | .registered me => {s with bus := .joined me,queue := s.queue ++ [.send 0 (.subscribe watch)]}
+  | .registered me =>
+    {s with bus := .joined me,trouble := s.blame .starting,queue := s.queue ++ [.send 0 (.subscribe watch)]}
   | .changed _ rule true =>
     if rule = watch then {s with queue := s.queue ++ [.send 0 (.resolve service)]} else s
   | .owner _ name owner =>
@@ -228,14 +235,17 @@ def State.hear (s : State lim) : Session.Event → State lim
     if sender = Client.bus then
       match successor m,s.bus with
       | some new,.joined me | some new,.ready me _ =>
-        {s with bus := if validUniqueName new then .ready me new else .joined me}
+        {s with bus := if validUniqueName new then .ready me new else .joined me,trouble := s.blame .noPolkit}
       | _,_ => s
     else s
   | .failed serial m =>
     match s.job,s.bus with
     | some j,.ready me _ =>
       -- The bus could not deliver the question.
-      if j.serial = some serial ∧ Export.text m 7 ≠ some j.owner then {s with bus := .joined me} else s
+      if j.serial = some serial ∧ Export.text m 7 ≠ some j.owner then
+        {s with bus := .joined me,trouble := s.blame .noPolkit} else s
+    -- The bus knows no owner of the name.
+    | _,.joined _ => {s with trouble := s.blame .noPolkit}
     | _,_ => s
   | _ => s
 
@@ -267,6 +277,21 @@ def State.take (cfg : Config) (p : Place) (s : State lim) (e : Session.Event) : 
         ({s with job := if s.auth.phase.busy then s.job else none},[turn])
       | _,_ => (s,[])
 
+/-- What the end of the connection means. Only the first end counts. -/
+def State.fallen (s : State lim) : Trouble :=
+  match s.trouble with
+  | .starting | .noPolkit => if !s.seated then .session else if s.bus = .down then .bus else .lost
+  | first => first
+
+/-- What an input changes before the protocol sees it. -/
+def State.learn (s : State lim) : Input → State lim
+  | .seat ok =>
+    let trouble := if !ok then .compositor else if s.trouble = .compositor then .starting else s.trouble
+    {s with seated := ok,trouble}
+  | .lost => {s with bus := .down,trouble := s.fallen}
+  | .event e => s.hear e
+  | _ => s
+
 /-- One step. What has ended by itself is settled before a message is looked at. -/
 def State.step (cfg : Config) (p : Place) (s : State lim) : Input → State lim × Output lim
   | .poll =>
@@ -276,10 +301,10 @@ def State.step (cfg : Config) (p : Place) (s : State lim) : Input → State lim 
     let (s,turn) := s.protocol cfg p (.effect owner id e)
     (s,⟨[turn]⟩)
   | .seat ok =>
-    let (s,turn) := {s with seated := ok}.protocol cfg p .poll
+    let (s,turn) := (s.learn (.seat ok)).protocol cfg p .poll
     (s,⟨[turn]⟩)
   | .lost =>
-    let (s,turn) := {s with bus := .down}.protocol cfg p .poll
+    let (s,turn) := (s.learn .lost).protocol cfg p .poll
     ({s with queue := [],job := none},⟨[turn]⟩)
   | .issued tag serial =>
     ({s with
@@ -300,6 +325,28 @@ def State.wakeAt (s : State lim) : Option Instant :=
   | .outstanding r => some (r.deadline+1)
   | _ => none
 
+/-! ## For the host -/
+
+private def errorName (m : Message) : Option ErrorName := (Export.text m 4).bind ErrorName.of?
+
+/-- Why a turn of the protocol told this. `s` is the state after `learn`, `job` the question that was open. -/
+def explain (s : State lim) (job : Option Job) (input : Input) (t : Turn lim) (n : Notice) : Option Reason :=
+  -- The request was open, and its service went away.
+  let gone := match input with
+    | .event (.failed k m) => if job.any (·.serial = some k) then .undelivered (errorName m) else .interrupted
+    | _ => if s.bus = .down then .disconnected else .interrupted
+  if n.outcome = .unavailable then some (match t.input,t.output.decision with
+    | .effect ..,.refused why =>
+      if n.number ≠ t.before.next then gone else if why = .noService then .service s.trouble else .request why
+    | .reply _,_ => match input with
+      | .event (.failed _ m) => .error (errorName m)
+      | .event (.returned _ m) => match read m with
+        | some v => if v.authorized then .alreadyAuthorized else .noAgent
+        | none => .malformed
+      | _ => .malformed
+    | _,_ => gone)
+  else none
+
 /-! ## Histories -/
 
 /-- One step as it happened. -/
@@ -308,6 +355,23 @@ structure Moment (lim : Limits) where
   place : Place
   input : Input
   output : Output lim
+
+/-- What the application is told in a step, and for the host why. -/
+def Moment.reports (x : Moment lim) : List Report :=
+  x.output.turns.flatMap fun t => t.output.told.map fun n =>
+    ⟨n,explain (x.before.learn x.input) x.before.job x.input t n⟩
+
+/-- The reasons change nothing in what the application is told. -/
+theorem Moment.reports_told (x : Moment lim) : x.reports.map (·.notice) = x.output.told := by
+  simp [Moment.reports,Output.told,List.map_flatMap,Function.comp_def]
+
+/-- Exactly the outcome `unavailable` has a reason. -/
+theorem Moment.reports_why {x : Moment lim} {r : Report} (mem : r ∈ x.reports) :
+    r.why.isSome = true ↔ r.notice.outcome = .unavailable := by
+  simp only [Moment.reports,List.mem_flatMap,List.mem_map] at mem
+  obtain ⟨t,_,n,_,rfl⟩ := mem
+  simp only [explain]
+  split <;> simp_all
 
 /-- A session of the adapter from its start, with any inputs. Messages may come from anywhere and say anything. -/
 inductive Run (cfg : Config) : List (Moment lim) → State lim → Prop where
@@ -372,8 +436,8 @@ theorem Run.protocol {cfg : Config} {log : List (Moment lim)} {s : State lim} (r
     cases input with
     | poll => exact one p _ ih
     | effect o i e => exact one p _ ih
-    | seat ok => exact one (u := {s with seated := ok}) p _ ih
-    | lost => exact one (u := {s with bus := .down}) p _ ih
+    | seat ok => exact one (u := s.learn (.seat ok)) p _ ih
+    | lost => exact one (u := s.learn .lost) p _ ih
     | issued => simpa [State.step] using ih
     | event e =>
       have h := one (u := s.hear e) p .poll (by simpa using ih)
@@ -488,7 +552,7 @@ theorem Run.traced {cfg : Config} {log : List (Moment lim)} {s : State lim} (run
     intro j eq
     cases input with
     | poll => exact keep (poll_job eq) _
-    | seat ok => exact keep (poll_job (s := {s with seated := ok}) eq) _
+    | seat ok => exact keep (poll_job (s := s.learn (.seat ok)) eq) _
     | effect o i e =>
       rcases protocol_job cfg p s _ eq with h | ⟨_,h,n⟩
       · exact keep h _
@@ -580,7 +644,7 @@ theorem Run.linked {cfg : Config} {log : List (Moment lim)} {s : State lim} (run
     cases input with
     | poll => exact protocol_linked cfg p ih .poll
     | effect => exact protocol_linked cfg p ih _
-    | seat ok => exact protocol_linked cfg p (s := {s with seated := ok}) ih .poll
+    | seat ok => exact protocol_linked cfg p (s := s.learn (.seat ok)) ih .poll
     | lost => intro j r eq; cases eq
     | issued tag serial =>
       intro j r eq phase
@@ -667,14 +731,15 @@ private theorem protocol_asking (cfg : Config) (p : Place) {s : State lim} (h : 
     · exact h
 
 private theorem hear_asking {s : State lim} (h : s.Asking) (e : Session.Event) : (s.hear e).Asking := by
-  have more : ∀ (bus : Bus) r, State.Asking {s with bus,queue := s.queue ++ [.send 0 r]} := by
-    intro bus r c mem ask
+  have more : ∀ (bus : Bus) (trouble : Trouble) r,
+      State.Asking {s with bus,trouble,queue := s.queue ++ [.send 0 r]} := by
+    intro bus trouble r c mem ask
     rcases List.mem_append.mp mem with mem | mem
     · exact h c mem ask
     · rw [List.mem_singleton.mp mem] at ask; simp [asks] at ask
   unfold State.hear
   repeat' split
-  all_goals first | exact h | exact more _ _
+  all_goals first | exact h | exact more _ _ _ | exact more s.bus s.trouble _
 
 /-- In every session. -/
 theorem Run.asking {cfg : Config} {log : List (Moment lim)} {s : State lim} (run : Run cfg log s) :
@@ -686,7 +751,7 @@ theorem Run.asking {cfg : Config} {log : List (Moment lim)} {s : State lim} (run
     cases input with
     | poll => exact protocol_asking cfg p ih .poll
     | effect => exact protocol_asking cfg p ih _
-    | seat ok => exact protocol_asking cfg p (s := {s with seated := ok}) ih .poll
+    | seat ok => exact protocol_asking cfg p (s := s.learn (.seat ok)) ih .poll
     | lost => intro c mem; cases mem
     | issued tag serial =>
       intro c mem ask
@@ -778,9 +843,9 @@ theorem Run.unseated {cfg : Config} {log : List (Moment lim)} {s : State lim} (r
     | poll => exact quiet seat job .poll
     | effect o i e => exact quiet seat job _
     | seat ok => cases ok with
-      | false => exact quiet (u := {s with seated := false}) rfl job .poll
+      | false => exact quiet (u := s.learn (.seat false)) rfl job .poll
       | true => exact absurd rfl here
-    | lost => exact ⟨(quiet (u := {s with bus := .down}) seat job .poll).1,rfl⟩
+    | lost => exact ⟨(quiet (u := s.learn .lost) seat job .poll).1,rfl⟩
     | issued => exact ⟨seat,by simp [State.step,job]⟩
     | event e =>
       have := quiet (u := s.hear e) (by simpa using seat) (by simpa using job) .poll

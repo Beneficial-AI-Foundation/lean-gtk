@@ -30,6 +30,7 @@ step "lake exe tests" lake exe tests
 step "capability coverage" python3 -I scripts/test-capability-coverage.py
 step "claim schema" python3 -I scripts/check-claims.py
 step "claim controls" python3 -I scripts/test-claims.py
+step "security report controls" python3 -I scripts/test-security-report.py
 step "payload stress" env LGTK_STRESS=1 LEAN_STACK_SIZE_KB=1024 lake exe tests --stress-probe
 step "lake exe fuzz diff" lake exe fuzz diff
 step "lake exe fuzz dbus" lake exe fuzz dbus 20000
@@ -49,6 +50,9 @@ guard scripts/check-hygiene.sh
 guard scripts/test-hygiene.sh
 guard scripts/check-specs.sh
 step "property map" python3 -I scripts/check-property-map.py
+# Fails for a claim that is refused and for a page that is out of date. A review that nobody has made yet is "unknown"
+# and passes. Only the CI job on Linux runs this: the answers come from the sources, which are the same everywhere.
+step "security report" python3 -I scripts/security-report.py --check
 guard scripts/check-probes.sh
 guard scripts/check-tutorial.sh
 guard scripts/check-consumer.sh

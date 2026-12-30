@@ -34,6 +34,9 @@ inductive Buses where
 /-- What a host gives to `Driver.Wayland.run`: how the program asks, for which purposes, and where. -/
 structure Grant (ε ρ : Type) extends Door ε ρ where
   buses : Buses := .system
+  /-- For the host: why the request of this effect is `unavailable`, once for each. The program does not get it. It runs
+  in the thread of the service, which waits for it. An exception is dropped. -/
+  report : EffectId → Reason → IO Unit := fun _ _ => pure ()
 
 private def Buses.addresses (user : UInt32) : Buses → Result (Address × Address)
   | .explicit systemBus sessionBus => .ok (systemBus,sessionBus)
@@ -75,13 +78,16 @@ private def Hall.tell (h : Hall ε ρ lim) (i : Link.Input) : IO Unit := do
 /-- Give the outcomes to the loop, the oldest first. False if its queue is full: then they wait here. -/
 private def Hall.deliver (h : Hall ε ρ lim) : IO Bool := do
   repeat
-    let some (told,_) := (← h.shared.atomically get).desk.next | return true
+    let desk := (← h.shared.atomically get).desk
+    let some (told,_) := desk.next | return true
     if (← h.late.answer told.effect (some (h.grant.reply told))) matches .error (.limitExceeded ..) then
       return false
     -- Only this thread fetches, so the oldest one is still the same.
     h.shared.atomically (modify fun s => match s.desk.next with
       | some (_,desk) => {s with desk}
       | none => s)
+    if let some why := desk.why then
+      try h.grant.report told.effect why catch _ => pure ()
   return true
 
 /-- Move bytes once, or wait for the bus, for the loop of the window or for this time. The answer is what the
@@ -100,21 +106,21 @@ private def exchange {α : Type} (socket ear : Posix.Socket) (write : Option (By
   if bus.hangup || bus.error then return some .eof
   return none
 
-/-- Ask the session bus about the compositor. Any doubt is a no. -/
-private def Hall.seated (h : Hall ε ρ lim) (address : Address) (peer : UInt64) : IO Bool :=
+/-- Ask the session bus about the compositor. `none` if there is no answer in time. -/
+private def Hall.seated (h : Hall ε ρ lim) (address : Address) (peer : UInt64) : IO (Option Bool) :=
   Posix.withBus address fun socket user => do
     let facts : Compositor.Facts := ⟨peer.toUInt32,(peer >>> 32).toUInt32,← IO.Process.getPID,user⟩
     let mut pump ← checked (Pump.start Limits.default (Compositor.service address facts) user)
     let latest := (← IO.monoNanosNow) + patience
     repeat
-      if (← h.shared.atomically get).ended.isSome || (← IO.monoNanosNow) ≥ latest then return false
+      if (← h.shared.atomically get).ended.isSome || (← IO.monoNanosNow) ≥ latest then return none
       let input ← if pump.more then pure (some .pump)
         else exchange socket h.ear pump.write? pump.readLimit (some latest)
       if let some input := input then
         let out ← checked (Pump.step pump input)
-        if let some answer := out.messages[0]? then return answer
+        if let some answer := out.messages[0]? then return some answer
         pump := out.state
-    return false
+    return none
 
 /-- Serve the adapter on the system bus, until that is lost or the window has gone. -/
 private def Hall.converse (h : Hall ε ρ lim) (address : Address) : IO Unit :=
@@ -145,9 +151,9 @@ private def Hall.converse (h : Hall ε ρ lim) (address : Address) : IO Unit :=
 private def Hall.work (h : Hall ε ρ lim) (peer : UInt64) : IO Unit := do
   try
     let (systemBus,sessionBus) ← checked (h.grant.buses.addresses (peer >>> 32).toUInt32)
-    if ← h.seated sessionBus peer then
-      h.tell (.adapter (.seat true))
-      h.converse systemBus
+    if let some seat ← h.seated sessionBus peer then
+      h.tell (.adapter (.seat seat))
+      if seat then h.converse systemBus
   catch _ => pure ()
   h.tell .broken
   -- No bus is left. The requests that still come are refused by the protocol.
