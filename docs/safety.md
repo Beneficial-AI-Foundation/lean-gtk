@@ -34,7 +34,8 @@ The reasons, and what protects you meanwhile, are in
 
 * **Only tested:**
   * S-1, S-2, S-3: no forbidden construct and no other axiom. A scan checks this on every commit.
-  * S-5: the same result on every platform. CI has x86-64 Linux, x86-64 Windows and arm64 macOS, but no arm64 Linux.
+  * S-5: the same result on every platform. CI runs the suites and compares the pictures on x86-64 Linux, x86-64 Windows
+    and arm64 macOS. On arm64 Linux it builds three programs, attacks the sandbox and checks the C shims, but runs no suite.
   * B-9, P-7, M-11: programs against real servers, golden images, and the sound paths compared.
 * **Partly proved:**
   * S-4, no recursion so deep that it exhausts the stack: proved for the views of a window, which
@@ -55,7 +56,10 @@ The reasons, and what protects you meanwhile, are in
     reach the tolerance.
   * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons
     and text fields.
-  * H-1: that nothing replaces the tree for input between two frames.
+  * H-1: that the user sees the view that input is tested against. Proved is that this is always the view that was published last
+    (`route_last_publication`, `native_publication`), and that no input and no failed view replaces it in between
+    (`presentation_steps`). But no display says when the user sees a picture, so the one on the screen can be older.
+    [publications.md](publications.md) §8 lists the cases.
   * H-8: that a press which waited while the program was busy was made after the rest on a protected
     button, if the display gives no time stamp with it. Then it counts as made when it was read. The stamps
     are checked on all systems (`press_made`, `wayland_made`, `win_made`, `mac_made`), with the limits in
@@ -70,7 +74,7 @@ The reasons, and what protects you meanwhile, are in
     A view that enters, leaves or fades on or around the button makes it wait: when the transition is over, the full rest
     begins. A button that is always translucent can never be pressed. Leave room around a protected button: ink of a
     neighbouring text that reaches it blocks it as long as it is there. The usual 8 pixels are enough for the stock fonts; borders and focus rings
-    of the stock widgets stay inside their frames. [The rules](publications.md#covers-and-long-presses). Proved is that at each
+    of the stock widgets stay inside their frames. [How to protect a button](protected-buttons.md), and [the rules](publications.md#covers-and-long-presses). Proved is that at each
     publication nothing is painted over the button (`secure_unpainted`), and that every tree on a screen has its picture
     (`screen_composed`). That nothing is drawn between two publications was found by reading.
     In a protected view that is not a button (a stack with a tap), a press on a child without a handler is refused,

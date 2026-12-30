@@ -8,6 +8,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -17,7 +18,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 S = runpy.run_path(str(ROOT / "scripts/security-report.py"))
-load_registry = runpy.run_path(str(ROOT / "scripts/check-claims.py"))["load_registry"]
+SCHEMA = runpy.run_path(str(ROOT / "scripts/check-claims.py"))
+load_registry = SCHEMA["load_registry"]
 HEAD, OTHER, POLICY = "a" * 40, "b" * 40, "docs/restricted-policy.json"
 HOST, LEAN = "linux-aarch64", "lean:v1"
 
@@ -25,7 +27,7 @@ HOST, LEAN = "linux-aarch64", "lean:v1"
 def claim(app, profile, target, backend, prop, theorems, static, suites, denials, controls=()):
     def group(name, values, **more):
         return {"status": "required" if values else "unknown", name: list(values), **more}
-    return {
+    c = {
         "application": app, "profile": profile, "platform": target, "backend": backend, "revision": HEAD,
         "operation": "An operation", "permitted_differences": [], "exclusions": ["Everything else."], "dependencies": [],
         "properties": [prop], "capabilities": [], "question": f"Does {app} do it?", "answer": f"{app} does not do it.",
@@ -34,6 +36,7 @@ def claim(app, profile, target, backend, prop, theorems, static, suites, denials
             "tests": group("suites", suites, denials=[{"suite": s, "test": t} for s, t in denials]),
             "manual": group("reviews", []),
             "deployment": group("controls", controls, policy=POLICY if controls else None)}}
+    return {**c, "files": sorted(SCHEMA["needed"](c))}
 
 
 def spec(name, prop):
@@ -82,6 +85,7 @@ def inputs():
         "installation": {"status": "accepted", "why": [], "revision": HEAD, "policy": "7" * 64, "launcher": "8", "program": "9"},
         "revisions": {HEAD: True}, "documents": {}, "test_files": {
             "t.small": {"Tests/S.lean": "1" * 64}, "t.big": {"Tests/B.lean": "2" * 64}, "test-restricted": {}}}
+    x["files"] = {f: "3" * 64 for c in x["registry"]["claims"].values() for f in c["files"]}
     x["primary"] = [(s["proofs"][0]["name"], S["words"](s["doc"][12:])) for s in x["graph"]["specs"]]
     return x
 
@@ -210,6 +214,19 @@ class ReportTest(unittest.TestCase):
         self.x["graph"]["constants"]["LeanGtk.c"]["sha"] = "changed"
         self.lost("refused", "a definition in LeanGtk/App/Deep.lean that a statement uses", kept=("narrow", "release"))
 
+    def test_changed_file(self):
+        """A script of a static check, C code and the start of a program: no result shows that one of them changed."""
+        for file, lost in (("scripts/hygiene.py", {"wide", "release"}), ("scripts/specgraph.lean", {"narrow"}),
+                           ("apps/RestrictedHello.lean", {"wide"}), ("c/lgtk_posix.c", {"wide", "release"}), ("c/lgtk_seal.c", {"release"})):
+            with self.subTest(file):
+                self.x["files"][file] = "4" * 64
+                for key in lost:
+                    self.lost("unknown", f"review: changed since the review: the file {file}", key, set(self.claims) - lost)
+                self.x["files"][file] = "3" * 64
+        self.x["files"]["c/lgtk_wl.c"] = "4" * 64  # No claim lists it.
+        self.x["files"]["c/lgtk_seal.c"] = None
+        self.lost("refused", "there is no file c/lgtk_seal.c", "release", ("narrow", "wide"))
+
     def test_changed_axioms(self):
         self.x["graph"]["specs"][0]["axioms"] = ["Classical.choice"]
         self.lost("refused", "the axioms of LeanGtk.Proofs.big")
@@ -296,6 +313,94 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(list(S["broken_links"](text, ROOT / "docs")), ["safety.md#no-such-place", "gone.md", "../../out.md"])
 
 
+# What the fixed text of the page has to tell a reader, by heading. A better wording changes this list too, and whoever
+# does that decides again whether the sentence still says the same.
+MEANING = {
+    "Read this first": (
+        'An answer is about one program, one system and one kind of display.',
+        'For every other system, for a changed program and for a build that did not pass its checks, the answer is "unknown".',
+        '"Unknown" does not mean "no", and it does not mean "yes".', 'It means that nobody has shown it.',
+        'No proof certifies an English sentence.', 'A proof is about a statement in the language Lean.',
+        'That a sentence here says no more than its evidence is the judgment of a person.', 'Each answer says who made it and when.',
+        'Without that person the answer is "unknown", and the sentence is only a proposal.',
+        'A review is about what the person saw.',
+        'That is the sentence with its exceptions, the statements with their descriptions, the definitions that they use, the files '
+        'of the tests that are named, and the files that the answer lists: the scripts that check the code and, for a program, the '
+        'file that starts it and its C code.',
+        'When one of these changes, the answer is gone until a person looks again.',
+        'A changed proof or a comment in Lean code is no such change.',
+        'Some things cannot be detected here.', 'A computer program that calls itself a person in a review looks like a person.',
+        'Results of checks and reviews carry no signature, so somebody who invents them with care is not found out.',
+        'They are worth as much as the people and the way by which they came.',
+        '| supported | Everything that the answer names is there, and a person reviewed the sentence. |',
+        '| supported in part | The same. But the sentence is a part of a larger promise, and the whole promise is not proved. |',
+        '| unknown | Something is missing: the review, a test, or what only your own installation can show. '
+        'Or a test, a listed file or a description changed after the review. |',
+        '| refused | The evidence does not fit the sentence, or the sentence, a statement or a definition changed after the review. '
+        'Do not rely on it. |'),
+    "What you cannot conclude": (
+        'Nothing here is about a program that is not named, also if it uses lean-gtk.',
+        'Nothing here is about another program on your computer, or about one that somebody changed.',
+        'A question that is not on this page has the answer "unknown".',
+        'Lean, the operating system, the display server and the C code between them are trusted.'),
+    "Ask about your own build": ('This page cannot know your build.',),
+}
+# A sentence with one of these words says something about the answers, so it has to be in the list.
+WEIGHTY = r"(?i)unknown|\bsafe\b|secure\b|support|refuse|proof|prove|guarantee|certif|trust|person|nothing|nobody|always|never|cannot"
+
+
+def lost_meaning(text):
+    """The sentences that the page lacks under their heading, and those about the answers that nobody listed."""
+    sections = {}
+    for part in re.split(r"^## ", text, flags=re.M)[1:]:
+        title, _, body = part.partition("\n")
+        body = re.sub(r"```.*?```", "", body, flags=re.S)
+        body = re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", body).replace("**", "")
+        sections[title] = S["words"](re.sub(r"^\* ", "", body, flags=re.M))
+    for title, sentences in MEANING.items():
+        rest = sections.get(title, "")
+        for sentence in sentences:
+            if rest.count(sentence) != 1:
+                yield f"{title}: lacks: {sentence}"
+            rest = rest.replace(sentence, "\n")
+        for sentence in re.split(r"\n|(?<=[.!?]) ", rest):
+            if re.search(WEIGHTY, sentence):
+                yield f"{title}: not in the list: {sentence.strip()}"
+
+
+class MeaningTest(unittest.TestCase):
+    """The table and the answers follow from the registry, and other tests cover them. Here is the text around them."""
+
+    def text(self):
+        x = inputs()
+        return S["page"](S["stable"](S["build"](x)), sorted(x["registry"]["claims"]))
+
+    def test_meaning(self):
+        self.assertEqual(list(lost_meaning(self.text())), [])
+        systems = re.findall(r"^\* \*\*System:\*\* .*$", self.text(), re.M)
+        self.assertEqual([s.endswith(". Everywhere else: unknown.") for s in systems], [True] * 3)
+
+    def test_changed_meaning(self):
+        for part, old, new in (
+                ("HEAD", '**"Unknown" does not mean "no", and it does not mean "yes".** It means that nobody has shown it.',
+                 '**"Unknown" means that you are safe.**'),
+                ("HEAD", "It means that nobody has shown it.", "It means that nobody has shown it. So the program is safe."),
+                ("HEAD", 'answer is "unknown", and the sentence is only a proposal', "answer holds as well"),
+                ("HEAD", "| refused | The evidence does not fit", "| refused | The evidence may not fit"),
+                ("HEAD", "a person reviewed the sentence. |", "a model reviewed the sentence. |"),
+                ("TAIL", "display server and the C code between them are trusted", "display server and the C code between them are proved"),
+                ("TAIL", "* Nothing here is about another program on your computer, or about one that somebody changed.\n", ""),
+                ("TAIL", "* A question that is not", "* Every program that uses lean-gtk is supported.\n* A question that is not")):
+            with self.subTest(new or old):
+                names, good = S["page"].__globals__, S[part]
+                self.assertEqual(good.count(old), 1)
+                names[part] = good.replace(old, new)
+                try:
+                    self.assertTrue(list(lost_meaning(self.text())))
+                finally:
+                    names[part] = good
+
+
 class VerifierTest(unittest.TestCase):
     """The answers of profile-evidence.py. Its own test plants the substitutions."""
 
@@ -352,7 +457,7 @@ class ElaboratedTest(unittest.TestCase):
 
     def print_of(self, changed={}, code=0):
         c = claim("lean-gtk", "pulse-request-encoder", "lean", "pulse", "S-1", ["LeanGtk.Proofs.good"], [], [], [])
-        return S["fingerprint"](c, {"graph": self.graph(changed, code), "toolchain": LEAN, "policies": {}})
+        return S["fingerprint"](c, {"graph": self.graph(changed, code), "toolchain": LEAN, "policies": {}, "files": {}})
 
     def test_fingerprint(self):
         base = self.print_of()

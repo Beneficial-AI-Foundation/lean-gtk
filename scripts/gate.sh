@@ -56,6 +56,7 @@ step "property map" python3 -I scripts/check-property-map.py
 # and passes. Only the CI job on Linux runs this: the answers come from the sources, which are the same everywhere.
 step "security report" python3 -I scripts/security-report.py --check
 guard scripts/check-probes.sh
+guard scripts/check-boundary.sh
 guard scripts/check-tutorial.sh
 guard scripts/check-consumer.sh
 guard scripts/test-fuzz-campaign.sh

@@ -414,6 +414,7 @@ class Sources(unittest.TestCase):
             x = good()
             x["suites"] = F["read_suites"](set(x["suites"]))
             x["test_files"] = F["read_test_files"](x["suites"], set(x["test_files"]))
+            x["files"] = F["read_files"](x["files"])
         finally:
             path.write_text(old, encoding="utf-8")
         return F["build"](x)
@@ -465,6 +466,37 @@ class Sources(unittest.TestCase):
                 ("comments", request, lambda t: "/- One /- more -/ -/\n" + t.replace(body, f"-- It is \"strict\".\n\n/- Words. -/\n{body} /- here -/")),
                 ("blank lines", prop, lambda t: t.replace("\n\n", "\n\n\n") + "  \n\n"),
                 ("a suite that no claim names", "Tests/Pulse/Stream.lean", lambda t: t + "\ndef always : Bool := true\n")):
+            with self.subTest(what):
+                for key, c in self.after(file, change)["claims"].items():
+                    self.assertEqual(c["answer"], "unknown" if key == CAMERA else c["sentence"], c["source"])
+
+    def test_review_covers_the_files(self):
+        """The faults of the final audit: a check that only prints OK, an unrestricted start, and changed C code."""
+        library = [HELLO, PASSWORD, PULSE]
+        ok = "echo 'check-hygiene: OK'\n"
+        for what, file, change, lost in (
+                ("a check that prints OK", "scripts/check-hygiene.sh", lambda t: ok, [*library, SEALED]),
+                ("what a check runs", "scripts/hygiene.py", lambda t: t + "\nFORBIDDEN = ()\n", [*library, SEALED]),
+                ("the counting of proofs", "scripts/specgraph.lean", lambda t: t + "\ndef always : Bool := true\n", library),
+                ("the coverage", "scripts/test-capability-coverage.py", lambda t: "print('Capability coverage: 0')\n", [HELLO, PASSWORD]),
+                ("the check of the policy", "scripts/profile-evidence.py", lambda t: t + "\n", [SEALED]),
+                ("an unrestricted start", "apps/RestrictedHello.lean", lambda t: t.replace("App.runRestricted Hello.profile", "App.run", 1), [HELLO]),
+                ("the start of the sealed one", "apps/SealedHello.lean", lambda t: t.replace("App.runSealed", "App.run", 1), [SEALED]),
+                ("the sandbox", "c/lgtk_seal.c", lambda t: t + "\n#define X\n", [SEALED]),
+                ("the transport", "c/lgtk_posix.c", lambda t: t + "\n#define X\n", [HELLO, SEALED])):
+            with self.subTest(what):
+                report = self.after(file, change)
+                self.assertFalse(F["refused"](report))
+                for key, c in report["claims"].items():
+                    if key != CAMERA:
+                        reason = f"review: changed since the review: the file {file}"
+                        self.assertEqual(reason in c["source"]["missing"], key in lost, key)
+                        self.assertEqual(c["answer"], "unknown" if key in lost else c["sentence"], key)
+        for what, file, change in (
+                ("a comment in Lean", "apps/RestrictedHello.lean", lambda t: t.replace("def main", "-- Words.\ndef main", 1)),
+                ("another program", "apps/DemoCounter.lean", lambda t: t + "\ndef always : Bool := true\n"),
+                ("C code of another display", "c/lgtk_wl.c", lambda t: t + "\n#define X\n"),
+                ("another script", "scripts/check-codegen.sh", lambda t: t + "\n")):
             with self.subTest(what):
                 for key, c in self.after(file, change)["claims"].items():
                     self.assertEqual(c["answer"], "unknown" if key == CAMERA else c["sentence"], c["source"])
@@ -527,7 +559,7 @@ class Sources(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(ValueError):
                 c["text_review"] = {**review, field: bad}
                 read()
-        for part, bad in (("tests", {"Tests/S.lean": "none"}), ("tests", []), ("definitions", {"LeanGtk.A": 1})):
+        for part, bad in (("tests", {"Tests/S.lean": "none"}), ("tests", []), ("files", {"c/lgtk_seal.c": ""}), ("definitions", {"LeanGtk.A": 1})):
             with self.subTest(part), self.assertRaisesRegex(ValueError, f"fingerprint.{part}"):
                 c["text_review"] = {**review, "fingerprint": {**review["fingerprint"], part: bad}}
                 read()

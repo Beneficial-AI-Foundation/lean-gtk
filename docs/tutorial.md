@@ -732,5 +732,6 @@ It works with a path as well: write `path = "../lean-gtk"` instead of the lines 
 * [The gallery](gallery/README.md) shows the common controls with their code.
 * [The API reference](api/README.md) describes what an application can use.
 * [sound.md](sound.md) explains how to play sound.
+* [protected-buttons.md](protected-buttons.md) shows how to protect a button for a payment or a deletion.
 * The programs in [apps](../apps) are larger examples. [The README](../README.md) says how to run
   some of them.

@@ -138,7 +138,9 @@ The session cannot see what the host keeps. The host must bound this itself:
 ## Protected buttons
 
 A protected button takes a press only after the pointer has rested on it for
-`Limits.secureDelay`. The session has no clock of its own. It counts the rest
+`Limits.secureDelay`. [protected-buttons.md](protected-buttons.md) says how an
+application protects a button; here the setting is `routing.secure` in the `host`
+of the runtime's configuration. The session has no clock of its own. It counts the rest
 from the last `.clock` input, so the rule is as good as these readings:
 
 - Read the monotone clock when a pointer event arrives, submit `.clock now`,
@@ -149,8 +151,9 @@ from the last `.clock` input, so the rule is as good as these readings:
   host then sends 610 ms and a press. The session sees a rest of 610 ms, but
   the real rest was 10 ms.
 - A press counts as made when you read it. If it waited while your program was
-  busy, the session cannot know that. The X11 and Wayland drivers check the time
-  stamps of the display for this (`Spec.press_made`). A session does not.
+  busy, the session cannot know that. The drivers for X11, Wayland,
+  Windows and macOS check the time stamps of the display for this
+  (`Spec.press_made`, `Spec.native_press_made`). A session does not.
 - If the host skips waiting pointer samples, it must first ask
   `Runtime.Latency.allowed` and must call `Runtime.Latency.interrupt` after
   the skip. A session does not skip any by itself.
