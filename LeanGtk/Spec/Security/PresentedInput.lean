@@ -26,11 +26,12 @@ namespace LeanGtk.Spec
 open Presented
 
 /-- PRIMARY SPEC
-H-1, V-5, V-10. In every initialized run of a set of windows, ordinary or restricted, each stored
-window routes input against the last view that was published in its lifetime: the same tree with its
-layout, and the lifetimes registered with it. If there was none, or if the window has ended, then the
-router has no tree. A failed view, a refused declaration, a rejected call, a retry and every change of
-the host between two inputs are entries of such a run. -/
+H-1, V-5, V-10. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
+allowed by class alone, each stored window routes input against the last view that was published in its lifetime: the
+same tree with its layout, and the lifetimes registered with it. If there was none, or if the window has ended, then
+the router has no tree. A failed view, a refused declaration, a rejected call, a retry and every change of the host
+between two inputs are entries of such a run. The default restricted launch, with a grant for each transfer, is in
+`scoped_last_publication`. -/
 def route_last_publication : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -43,7 +44,8 @@ def route_last_publication : Prop :=
 /-- PRIMARY SPEC
 H-1, V-5, V-10. The same for one window: in every run of its runtime, and so for an embedded session,
 the headless hosts and both X11 hosts after any calls. In the X11 host of several windows the machine
-is the installed one, also after shutdown. -/
+is the installed one, also after shutdown. For the start of that host with a grant for each transfer see
+`scoped_presented_x11`. -/
 def route_last_publication_hosts : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ),
@@ -158,12 +160,13 @@ def FreshHit {μ : Type} {lim : Limits} (v : Presented.View μ lim) (accept : Re
   Lifecycle.owner? v.session n.id = some r.owner
 
 /-- PRIMARY SPEC
-H-1. In every initialized run, ordinary or restricted, a fresh hit in a stored window finds the front
-view of the last published tree of this lifetime, with the geometry of that view. So nobody can be hit
-who is only in a view that failed, or in a declaration that is not yet on the screen. Without a
-published view, and after the end, there is no hit. The statement holds for the routing state that the
-next input gets, with a staged drop as well, and for any policy which views take input. A drag that
-already holds the pointer is not a fresh hit. -/
+H-1. In every initialized run, started without a profile or with one whose clipboard is allowed by class alone, a
+fresh hit in a stored window finds the front view of the last published tree of this lifetime, with the geometry of
+that view. So nobody can be hit who is only in a view that failed, or in a declaration that is not yet on the screen.
+Without a published view, and after the end, there is no hit. The statement holds for the routing state that the next
+input gets, with a staged drop as well, and for any policy which views take input. A drag that already holds the
+pointer is not a fresh hit. The default restricted launch, with a grant for each transfer, is in
+`scoped_last_publication`. -/
 def fresh_hit_presented : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -261,12 +264,13 @@ def area_view_exists : Prop :=
         hitTest v.root at' accept = some ⟨v.root,[]⟩
 
 /-- PRIMARY SPEC
-H-1, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted, the gate of each
-stored window is exactly the monitor's replay of the expected samples and resets of this lifetime. So it
-is a plain run over the samples after the last reset. The recorded pointer is the replayed one, the
-expected list is a function of the entries, its screen is the last published view, and every sample
-shows a view that was the last published one at that place in the run. Failed views, refused calls,
-retries, denied edits, a new scale and samples that a host skipped are entries of such a run. -/
+H-1, H-8, H-9. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
+allowed by class alone, the gate of each stored window is exactly the monitor's replay of the expected samples and
+resets of this lifetime. So it is a plain run over the samples after the last reset. The recorded pointer is the
+replayed one, the expected list is a function of the entries, its screen is the last published view, and every sample
+shows a view that was the last published one at that place in the run. Failed views, refused calls, retries, denied
+edits, a new scale and samples that a host skipped are entries of such a run. The default restricted launch, with a
+grant for each transfer, is in `scoped_gate_from_presentations`. -/
 def gate_from_presentations : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -285,7 +289,8 @@ def gate_from_presentations : Prop :=
 
 /-- PRIMARY SPEC
 H-1, H-8, H-9. The same for one window: in every run of its runtime, and so for an embedded session, the
-headless hosts and both X11 hosts after any calls. -/
+headless hosts and both X11 hosts after any calls. For the start on X11 with a grant for each transfer see
+`scoped_presented_x11`. -/
 def gate_from_presentations_hosts : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ),
@@ -361,12 +366,13 @@ def Rested {μ : Type} {lim : Limits} (accept : Retained μ → Bool) (watch : W
     ∀ x ∈ first :: rest, SecureAt x o ∧ first.time ≤ x.time ∧ x.time ≤ now
 
 /-- PRIMARY SPEC
-H-1, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted: if the next budget
-routes a press while nothing holds the pointer, and afterwards a protected target holds it, then the
-pointer has rested on this very appearance of the target for the secure delay. Protected is what the
-settings of the launch or the view itself says. The stretch ends with the press, at its own place, and
-each of its samples shows a view that was the last published one of this lifetime. The budget is that of
-the machine, or of the machine after it admitted an input. The time is the input clock of the window. -/
+H-1, H-8, H-9. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
+allowed by class alone: if the next budget routes a press while nothing holds the pointer, and afterwards a protected
+target holds it, then the pointer has rested on this very appearance of the target for the secure delay. Protected is
+what the settings of the launch or the view itself says. The stretch ends with the press, at its own place, and each
+of its samples shows a view that was the last published one of this lifetime. The budget is that of the machine, or of
+the machine after it admitted an input. The time is the input clock of the window. The
+default restricted launch, with a grant for each transfer, is in `scoped_secure_press_reachable`. -/
 def secure_press_reachable : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -402,14 +408,14 @@ def secure_press_reachable_single : Prop :=
           Runtime.History.Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept
 
 /-- PRIMARY SPEC
-H-4, H-8, H-9. In every initialized run of a set of windows, ordinary or restricted: whatever ends the
-hold of a protected target, a release with or without a tap or a cancellation, was preceded in the same
-window lifetime by a press of the same button on the same lifetime of the target. Between them only this
-target was given anything. The press came from an input that one entry of the run really routed, and at
-that moment the pointer had rested on this very appearance of the target for the secure delay. So a
-message that a protected button sends on release comes from a press that had its rest. The rest was
-before the press. How long ago the press was, and that nothing covered the target since then, is in
-`secure_hold_reachable`. -/
+H-4, H-8, H-9. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
+allowed by class alone: whatever ends the hold of a protected target, a release with or without a tap or a
+cancellation, was preceded in the same window lifetime by a press of the same button on the same lifetime of the
+target. Between them only this target was given anything. The press came from an input that one entry of the run
+really routed, and at that moment the pointer had rested on this very appearance of the target for the secure delay.
+So a message that a protected button sends on release comes from a press that had its rest. The rest was before the
+press. How long ago the press was, and that nothing covered the target since then, is in `secure_hold_reachable`. The
+default restricted launch, with a grant for each transfer, is in `scoped_secure_release_reachable`. -/
 def secure_release_reachable : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -470,13 +476,14 @@ def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) 
     ∀ x, SecureAction.Observation.sample x ∈ rest → SecureAction.Uncovered x.ctx.root owner.id
 
 /-- PRIMARY SPEC
-H-4, H-8. In every initialized run of a set of windows, ordinary or restricted: if a protected target got the
-release of a press, with or without a tap, then the hold was short and nothing covered the target in it.
-The release came from an input that one entry of the run really routed. At that moment the press was less
-than `Limits.secureHold` old on the input clock of the window, and no view that was published since the press
-had another layer over any part of the target, also none that takes no input (`HeldShort`). Every other hold
-of a protected target ends with a cancellation, which sends nothing (`grab_trace`, `grab_speakers`). That the
-message is still the one shown at the press is **not** said here. -/
+H-4, H-8. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
+allowed by class alone: if a protected target got the release of a press, with or without a tap, then the hold was
+short and nothing covered the target in it. The release came from an input that one entry of the run really routed. At
+that moment the press was less than `Limits.secureHold` old on the input clock of the window, and no view that was
+published since the press had another layer over any part of the target, also none that takes no input (`HeldShort`).
+Every other hold of a protected target ends with a cancellation, which sends nothing (`grab_trace`, `grab_speakers`).
+That the message is still the one shown at the press is **not** said here. The default restricted launch, with a grant
+for each transfer, is in `scoped_secure_hold_reachable`. -/
 def secure_hold_reachable : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -750,12 +757,13 @@ def PressesMade {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (c
         (SecureAction.heard (Windows.History.arrivals pre)) press.gestureTimeMs
 
 /-- PRIMARY SPEC
-H-8. A press on a protected target counts only if it was made after the rest, and not only read after it. This
-is about every initialized run of a set of windows, ordinary or restricted, in which the driver asked before each
-press (`Punctual`; `press_made_reachable` says that the X11 driver does). Take any press that a protected target
-got. The pointer had rested on this very appearance of the target for the secure delay, in the time at which the
-events were read, as in `secure_press_reachable`. And if the press has a stamp of the display, then the same is
-true in the time of the display, for whatever real times fit the stamps (`Arrival.Stamped`):
+H-8. A press on a protected target counts only if it was made after the rest, and not only read after it. This is
+about every initialized run of a set of windows, started without a profile or with one whose clipboard is allowed by
+class alone, in which the driver asked before each press (`Punctual`; `press_made_reachable` says that the X11 driver
+does). Take any press that a protected target got. The pointer had rested on this very appearance of the target for
+the secure delay, in the time at which the events were read, as in `secure_press_reachable`. And if the press has a
+stamp of the display, then the same is true in the time of the display, for whatever real times fit the stamps
+(`Arrival.Stamped`):
 
 * If the rest began with an event of the display, the display counted the whole delay from this event to the press.
 * If it began with a publication or a new start of the monitor, then every event of the last seconds bounds the
@@ -763,7 +771,8 @@ true in the time of the display, for whatever real times fit the stamps (`Arriva
 
 So a press that was already waiting when the button appeared does not count, once the display has said anything
 in the last seconds that did not wait as long. If every event of the last seconds waited as long as the press,
-nobody can tell, and only the first part holds. -/
+nobody can tell, and only the first part holds. The same for the default restricted launch, with a grant for each
+transfer, is in `press_made_reachable`. -/
 def press_made : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)

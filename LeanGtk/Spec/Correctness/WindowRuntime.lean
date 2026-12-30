@@ -108,7 +108,10 @@ receipts, put in one list, without the pastes into a text field, and the command
 commands of `init` followed by those of all updates. Between these are only clipboard writes that the keys of a text field asked for (`Mixed`);
 `window_runtime_order` says for each turn which they are, and which pastes there are. The host got each
 of these receipts, also those of the pastes, once and in order, through the outputs or through the
-clipboard slot. -/
+clipboard slot.
+
+**Covered:** the runtime without a profile. The budgets of a restricted application are other functions, and this
+statement does not cover them. -/
 def window_runtime_run : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (seen : List (Owner × μ))
@@ -127,7 +130,10 @@ V-5. In every run the declared windows, from which all frames are drawn, are tho
 the model: the value after all messages so far, or an earlier one if the last declaration was
 refused, if the application is ending, or if the current input is not finished. So all windows that
 one turn draws show the same value. A window that is not drawn, or whose drawing failed, keeps its
-old picture. -/
+old picture.
+
+**Covered:** the runtime without a profile. The budgets of a restricted application are other functions, and this
+statement does not cover them. -/
 def window_runtime_source : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (seen : List (Owner × μ))

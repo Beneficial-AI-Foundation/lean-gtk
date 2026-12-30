@@ -66,7 +66,10 @@ settings of the host, any profile, inputs and answers, where the host itself bri
 or a field that never had one. In each window at the end, the views have the handlers of the program, an editor of one line
 belongs to the text field with the keyboard, this view has no editor of several lines, and a password field has no handler
 for taps. The last part of the statement says more about the tree: no view edits a text of several lines, and no text field
-has a handler for taps. -/
+has a handler for taps.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def login_route_run : Prop :=
   ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Windows.Restricted.Profile)
     (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim)

@@ -20,6 +20,7 @@ apart from stale documents.
    bound: a view that is too deep is refused before it is laid out.
    *Repair:* one more statement over `KeptWindows` and `NativeWindow`, as `kept_screen_bounded` has it. Until then
    correct the exit table, the descriptions, row S-4 of `docs/property-map.md` and row 7c of `docs/resource-bounds.md`.
+   **Repaired** in 3d2efa8c (`kept_tree_depth`, `kept_hit_work`, `headless_windows_kept`, `tree_hit_work`).
 
 2. **Nothing notices if the restricted Hello is no longer restricted.** I changed `apps/RestrictedHello.lean` to start
    the program with the ordinary `App.run`. The build, the coverage script, the check of the claims' form, the
@@ -84,6 +85,17 @@ Statements:
     exists and protects no real machine. The documents say this openly. *Repair:* the first sentence of the description.
 17. `multi_pending_input_bounded` covers only the ordinary X11 starts and those with IBus. `x11_total_bounded` covers the
     others. *Repair:* name it in the description.
+
+18. **Statements about "every run" that leave out the default restricted launch.** Found after the audit, while finding 1 was
+    repaired. `App.runRestricted` gives each clipboard transfer its own grant unless the caller asks for less. Its history is
+    `Windows.Restricted.Scoped.Trail`, and `Windows.History.Run` has only the ordinary budgets and those of a profile that
+    allows the clipboard by class. A script unfolded all 1364 `Prop` definitions of `LeanGtk/Spec` and listed those that
+    reach a relation of runs, a start or a profile, and I read each that speaks of "restricted", "every run", "any run" or
+    "every program". The table is [below](#finding-18-which-launches-a-statement-covers). For the statements in part (c) no
+    theorem says anything about the default restricted launch. I know of no run that breaks one of them.
+    *Repair:* **descriptions repaired** in the commit that adds this finding: they name the starts and the neighbour, or what is
+    not covered. **Open:** the proofs. Rows 3.scoped (activation history, `serialized_paste_input`, window runtime),
+    4b.kept.scoped (`editor_kept`, `single_line_*`) and 4b.scoped (sign-in program).
 
 ## Faults that I planted
 
@@ -304,3 +316,40 @@ Demands that hold for every section (runs from the real start, a witness, a pair
 | 9.16 | Sanitizers and platform jobs, skips recorded | `scripts/sanitize.sh`; CI | met, limit NOT named | No CI job tests the sandbox; the user documents do not say it (finding 4) |
 | 9.17 | Another program or policy is refused | `scripts/profile-evidence.py`; `scripts/test-sealed-hello.sh` | met | Skipping the hash check was planted and caught |
 | 9.18 | Evidence for each system | `docs/restricted-linux.md` | met, limit named | One aarch64 machine. Named |
+
+### Finding 18: which launches a statement covers
+
+The question is whether the default restricted launch on X11, with a grant for each transfer, is covered (a) by the
+statement itself, (b) by another one with a name, or (c) by nothing.
+
+| Statement | Covered | By |
+|---|---|---|
+| `route_last_publication`, `route_last_publication_hosts`, `fresh_hit_presented` | (b) | `scoped_last_publication`, `scoped_presented_x11` |
+| `last_publication_witness` | (b) | `scoped_publication_witness` |
+| `presentation_steps`, last part | (b) | `scoped_input_routes` |
+| `gate_from_presentations`, `gate_from_presentations_hosts` | (b) | `scoped_gate_from_presentations`, `scoped_presented_x11` |
+| `secure_press_reachable`, `secure_release_reachable`, `secure_hold_reachable` | (b) | the statements with `scoped_` before the name |
+| `press_made` | (b) | `press_made_reachable`, second part |
+| `press_made_reachable` | (a) | |
+| `grab_trace` | (b) | `scoped_grab_trace` |
+| `handoff_has_mint`, `clipboard_handoff_prefix` | (b) | `scoped_handoff_has_mint` for the clipboard. The restricted host has no desktop service |
+| `x11_claim_write_history`, `x11_claim_slot_history`, `x11_claim_refusal_history` | (b) | the statements with `scoped_` before the name |
+| `x11_claims_marked`, `read_has_grant`, `launch_handoff_allowed`, `launch_drop_denied` | (a) | |
+| `hello_no_clipboard`, `profile_handoff_allowed`, `restricted_drop_denied` | (b) | `hello_launch_no_clipboard`, `launch_handoff_allowed`, `launch_drop_denied` |
+| `accepted_tree_depth`, `hit_work_reachable`, `screen_text_bounded`, and their `_hosts` | (b) | `kept_tree_depth`, `kept_hit_work`, `kept_screen_bounded` |
+| `field_pastes_bounded` | (b) | `windows_kept_bounded` |
+| `window_roster_bounded`, `multi_pending_input_bounded` | (b) | `windows_kept_bounded` and `x11_total_bounded` |
+| `stored_frames_bounded`, `stored_frames_bounded_hosts` | (b) | `windows_kept_bounded` |
+| `settings_never_change`, `activation_ledger_bounded`, `window_backlog_bounded`, `window_lists_bounded`, `x11_*_bounded`, `display_changes_bounded`, `shared_memory_bounded`, `partial_write_bounded`, `xsettings_published` | (a) | |
+| `randr_monitor_reachable` | (b) | `scoped_randr_monitor_reachable` |
+| `login_route` and its parts, `login_frame_now`, `login_frame_next`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | (a) | They are about one call or one moment. The conditions of `login_route` are proved only by `login_route_run` |
+| `window_runtime_order` and the other statements about one turn | in part | `scoped_commands` and `restricted_queue_order` have the order of the commands |
+| `editor_kept`, `single_line_editor`, `single_line_seated`, `single_line_password` | **(c)** | |
+| `login_channels`, `login_origin`, `login_route_run`, `login_step_telling` | **(c)** | |
+| `login_relation_start`, `login_step_changes`, `login_step_window`, `login_step_level` | **(c)** | |
+| `live_ledger_replay`, `serial_unique_across_windows`, `window_mint_scope`, `window_host_ledgers`, `window_history_prefix` | **(c)** | `scoped_handoff_has_mint` has the token of a command that reaches the wire, and no more |
+| `serialized_paste_input` | **(c)** | The lemma `Scoped.direct_denied` proves it, but no statement says it |
+| `window_runtime_run`, `window_runtime_source` | **(c)** | Also not for a profile that allows the clipboard by class |
+
+`window_history_projection` and `window_host_counterexample` say "ordinary" and are about that alone. The statements about
+Wayland, Windows, macOS and one window are about hosts that have no such launch, and are not in the table.
