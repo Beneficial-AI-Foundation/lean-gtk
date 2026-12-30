@@ -728,7 +728,7 @@ private def audio : List (String × Bound) := [
   ("Pulse.Client.frames",.statement)]
 
 private def bus : List (String × Bound) := [
-  ("AtSpi.buildWithBirth",.bucket),("AtSpi.keyText",.replaced),("DBus.Client.State.cancel",.balanced),
+  ("AtSpi.keyText",.replaced),("AtSpi.visit",.bucket),("DBus.Client.State.cancel",.balanced),
   ("DBus.Client.hello",.balanced),("DBus.Export.build",.balanced),("DBus.Export.invoke",.balanced),
   ("DBus.Wire.Message.indices",.busLevels),("DBus.Wire.Message.unique",.balanced),
   ("DBus.Wire.Signature.Stack.size",.statement),("DBus.Wire.Ty.bounded",.signature),
@@ -753,7 +753,8 @@ private def wayland : List (String × Bound) := [
   ("Wayland.XkbKeymap.Work.decodeW",.statement),("Wayland.XkbKeymap.Work.keycodesW",.statement),
   ("Wayland.XkbKeymap.Work.levelsW",.statement),("Wayland.XkbKeymap.Work.splitW",.statement),
   ("Wayland.XkbKeymap.Work.symbolW",.statement),("Wayland.XkbKeymap.Work.symbolsW",.statement),
-  ("Wayland.XkbKeymap.Work.tokenizeW",.statement),("Wayland.XkbKeymap.keycode",.balanced),
+  ("Wayland.XkbKeymap.Work.tokenizeW",.statement),("Wayland.XkbKeymap.cells",.statement),
+  ("Wayland.XkbKeymap.keycode",.balanced),
   ("Wayland.XkbKeymap.keycodes",.balanced)]
 
 private def desktop : List (String × Bound) := [

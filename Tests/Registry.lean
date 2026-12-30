@@ -71,6 +71,7 @@ import Tests.Tree.Environment
 import Tests.App.Program
 import Tests.App.ActivationHistory
 import Tests.App.Bounds
+import Tests.App.Authentication
 import Tests.Core.LimitTriples
 import Tests.App.Login
 import Tests.App.LoginObserver
@@ -522,6 +523,7 @@ def registry : List Suite := [
   App.Program.suite,
   App.ActivationHistory.suite,
   App.Bounds.suite,
+  App.Authentication.suite,
   Core.LimitTriples.suite,
   App.Login.suite,
   App.Login.Channels.suite,

@@ -141,14 +141,14 @@ REVIEWED = (
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
      "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.offer Output.withdraw "
      "State.grant State.settle State.stop terminal refusal startScoped startProfile",
-     "852f8e9cab616431ac03f626f83145f1a72451e6d798c06eee6f5c08953860d9"),
+     "0f4c20cc257abf518b87c6db5f684e467f927452b8cb08581f1cc656cfb69187"),
     (X11 + "Windows", "State.submitSelection State.pollSelection State.setXdnd State.pollXdnd "
      "State.driveXdnd State.withdrawClaim State.poll",
      "d67b72ce396ece97ba3a55ba6aa662475a8f76b340de06c31f21cf4b1247b681"),
     (X11 + "SelectionWire", "Command submit plan State.poll State.claim? setsOwner",
      "a14f453c74194665e8410b74bb974ddcc1a85db5e6cfcb53423303acf72ad22f"),
     (X11 + "XdndWire", "configure advertise plan State.maintenance State.drive State.poll",
-     "bbde8faabc863dcab778e8818f79a3682aeae16f0fe181afdd69609e0b53ecd2"),
+     "db1c7e8d04153f14b7af7a3b2a1e174dce09d12dca67ac3aba48b28316742509"),
     (X11 + "Loop", "State.sent State.work State.permit State.serviceStep State.next State.tooLate State.orphans",
      "b579238e31ce2e711b6566c9f65e39d2a9fecba15c6f0cdc7296e08100f34996"),
     (X11 + "Host", "Ops Channel carry commands Stable Serviced Exchanged exchange readDisplay replies "
@@ -242,7 +242,9 @@ def check_reviews():
             X11 + "Multi": ("o.claim.isNone then (o.display,offset)", "tag == s.selectionTag", "payload.bytes = Utf8.encode text",
                            "(.start wire.selections.available)", "c.owner != o || c.tag != s.clipboardTag",
                            "| .scoped config => startScoped profile config p cfg",
-                           "if out.exit.isNone && !s.stopped then rt.allow out"),
+                           "if out.exit.isNone && !s.stopped then rt.allow out",
+                           "keep rt.state.roster.live lim.children"),
+            X11 + "XdndWire": ("room lim (s.wanted.length+1)", "s.posted.length + 1 ≤ lim.eventQueue"),
             X11 + "SelectionWire": ("sent == serial", "task.channel == .clipboard"),
             X11 + "Host": ("let (bytes,start) := out.offer off", "ops.checkedReport bus bytes offset (s.permit x out)",
                            "(b.loop.off-f.offset) (b.display.permitClaim f) with",

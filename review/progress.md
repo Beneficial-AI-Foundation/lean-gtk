@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 71 (its workers started during wave 70) — 9.exit (solo, waits for CI of the commit of wave 70); 4a and 4a.app (done, merged); 4a.leaks and 4a.observe (done, merged); 4b and 4b.edit (wt, v72-relation); 7c.rec.audio, 7c.rec.bus and 7c.rec.display (done, merged); 7c.rec.app, 7c.rec.cmap, 7c.rec.kern, 7c.rec.size, 7c.rec and 7c.test (done, merged); 5a, 5b, 5b.once, 5b.owner and 5c.test by a new worker (wt, v72-auth); 7b.rest (wt, v69-rest)
+Wave 71 (its workers started during wave 70) — 9.exit (done: milestone 7 checked); 4a and 4a.app (done, merged); 4a.leaks and 4a.observe (done, merged); 4b and 4b.edit (wt, v72-relation); 7c.rec.audio, 7c.rec.bus and 7c.rec.display (done, merged); 7c.rec.app, 7c.rec.cmap, 7c.rec.kern, 7c.rec.size, 7c.rec and 7c.test (done, merged); 5a, 5b, 5b.once, 5b.owner and 5c.test (done, merged); 5c.late and 5c (wt, v72-service); 7b.rest (done, merged); 7b.x11 and 7b.total (wt, v72-total)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -384,7 +384,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | done (2026-12-28) |
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | done (2026-12-29) |
-| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest | Stability/WindowBounds | wt | todo |
+| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest, 7b.x11 | Stability/WindowBounds | wt | doing (2026-12-30) |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
@@ -425,7 +425,8 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.embed | The same for Embed and Headless, or say in docs/embedding.md what the host must bound itself | 7b.app | App/Embed,Backend/Headless,Stability/WindowBounds,docs/embedding.md | wt | done (2026-12-29) |
 | 7b.lists | Bound the messages of one input that wait and the lists that a program returns in one turn, or refuse them before anything is kept. Say what cannot be bounded | 7b.embed | App/Host,App/Windows,App/Runtime,Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.wl | The counterpart of DisplayBounds for Wayland: changes, output, unfinished writes, buffers, descriptors and offers | 7b.native | Backend/Wayland/,Stability/WaylandDisplayBounds | wt | done (2026-12-29) |
-| 7b.rest | State what is kept together for the tables of the Wayland keymap and seat, the X11 key map, monitors, settings, icons, input method and drag and drop, the caches of layout and text, the tracks of `animation.scroll`, the bytes of the clipboard slot, and shortcuts given with the configuration. Limit what has no limit | 7b.lists, 7b.wl, 7c.rec.frame | Backend/Wayland/{Seat,XkbKeymap},Backend/X11,App/Animation,Text,Layout | wt | doing (2026-12-29) |
+| 7b.rest | State what is kept together for the tables of the Wayland keymap and seat, the X11 key map, monitors, settings, icons, input method and drag and drop, the caches of layout and text, the tracks of `animation.scroll`, the bytes of the clipboard slot, and shortcuts given with the configuration. Limit what has no limit | 7b.lists, 7b.wl, 7c.rec.frame | Backend/Wayland/{Seat,XkbKeymap},Backend/X11,App/Animation,Text,Layout | wt | done (2026-12-30) |
+| 7b.x11 | State the bytes of the waiting X11 requests, the pictures of the waiting frames and the unread bytes while no output waits, over every run | 7b.rest | Backend/X11/,Stability/X11KeptBounds | wt | doing (2026-12-30) |
 | 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | done (2026-12-29) |
@@ -551,9 +552,9 @@ systems. Record what was skipped. Reject a report that substitutes another execu
 | 9c.launch | Enforce before app code, retain startup and display, deny devices, inherited/received handles, brokers, delegation and unauthorized exec. Abort failed setup | 9c, 9b.shim, 8a.RandR.caller, 8a.XSettings.caller | scripts/restricted-hello.sh,c/,Driver/Posix,Driver/Run,scripts/envscan.lean,lakefile.lean | wt | done (2026-12-29) |
 | 9c.test | Run §9 isolated fake device, mock broker and allowed controls, startup/render, policy failure, handle cleanup, interruption and exit | 9c.launch | scripts/test-restricted.sh,Tests/Backend/Restricted | wt | done (2026-12-29) |
 | 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | done (2026-12-29) |
-| 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | doing (2026-12-29) |
+| 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-30) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x]
 
 | Point | Evidence |
 |---|---|
@@ -564,6 +565,8 @@ Exit criterion checked: [ ]
 | Unapproved caller and disallowed argument | `scripts/test-hygiene.sh`, `Tests/Backend/NativeRequest`, `scripts/x11-native-request.sh` |
 | Sanitizers | `scripts/sanitize.sh`: 78 functions run, 97 skipped here because they need macOS or Windows |
 | Another executable or policy is refused | `scripts/profile-evidence.py verify`, 118 planted cases. A real record of an installation owned by root was accepted |
+| Full gate on the matching system | 3951bb1, aarch64 Linux: 60 of 60 steps, `review/Boundary.lean` and sanitizers. a22b3c4 differs from it in this ledger only |
+| Platform CI | Run 52643030965 on a22b3c4: green on Linux, macOS and Windows. Its Linux is x86_64, where the sandbox refuses to start, as it should. So `test-sealed-hello.sh`, `test-restricted.sh` and `test-profile-evidence.sh` skip the rest there: the evidence for the sandbox is the gate on aarch64 above and not CI |
 | Not tested | x86_64, other kernels, a real camera. Four calls have no control on this kernel (`docs/restricted-linux.md`) |
 | Not covered | Other X11 clients, a pinned file written in place, the kernel and the trusted C code |
 
@@ -603,15 +606,18 @@ Treat this test as supporting evidence alongside the proof and platform isolatio
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 5a | Select real trusted service, diagram process, toolkit, compositor and service. Review global observation, clipboard, capture, IME and accessibility isolation | 9a | docs/authentication.md | new | doing (2026-12-30) |
-| 5b | Define five-state protocol, scoped unique requests, deadlines and outcome-only interface. Reject mismatches, replay, obsolete owners and unsolicited replies | 5a | App/Authentication | new | doing (2026-12-30) |
-| 5b.once | Prove auth_reply_once on reachable sessions including cancellation and expiry | 5b | Security/AuthSession | new | doing (2026-12-30) |
-| 5b.owner | Prove auth_owner_live for scope and service origin | 5b.once | Security/AuthSession | wt | doing (2026-12-30) |
-| 5c | Validate real platform response, isolate transport, unavailable on unsupported systems including shared X11, no fallback | 5b.owner, 9c.pin, 4c | Backend/Authentication,Driver/Authentication | wt | todo |
-| 5c.trace | Prove auth_result_only for equal outcomes and public schedules including other app inputs during prompt | 5c | Privacy/AuthObservation | new | todo |
-| 5c.test | Test close cancellation, timeout, service loss, reordering, repeated prompts, bad origin and malformed replies | 5b | Tests/App/Authentication | new | doing (2026-12-30) |
-| 5c.live | Verify real independent success with controlled service, disposable identity and synthetic canary absent from callbacks and logs | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | todo |
-| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.live | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 5a | Select real trusted service, diagram process, toolkit, compositor and service. Review global observation, clipboard, capture, IME and accessibility isolation | 9a | docs/authentication.md | new | done (2026-12-30) |
+| 5b | Define five-state protocol, scoped unique requests, deadlines and outcome-only interface. Reject mismatches, replay, obsolete owners and unsolicited replies | 5a | App/Authentication | new | done (2026-12-30) |
+| 5b.once | Prove auth_reply_once on reachable sessions including cancellation and expiry | 5b | Security/AuthSession | new | done (2026-12-30) |
+| 5b.owner | Prove auth_owner_live for scope and service origin | 5b.once | Security/AuthSession | wt | done (2026-12-30) |
+| 5c.late | Late replies of effects in the Wayland driver, as X11, Windows and macOS have them | 5a | Driver/Wayland,Driver/Late,Backend/Wayland/ | wt | doing (2026-12-30) |
+| 5c | Validate real platform response, isolate transport, unavailable on unsupported systems including shared X11, no fallback | 5b.owner, 5c.late, 9c.pin | Backend/Authentication,Driver/Authentication | wt | doing (2026-12-30) |
+| 5c.trace | Prove auth_result_only for equal outcomes and public schedules including other app inputs during prompt | 5c, 4c | Privacy/AuthObservation | new | todo |
+| 5c.test | Test close cancellation, timeout, service loss, reordering, repeated prompts, bad origin and malformed replies | 5b | Tests/App/Authentication | new | done (2026-12-30) |
+| 5c.live | Verify real independent success with controlled service, disposable identity and synthetic canary absent from callbacks and logs | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | split (into 5c.live.service, 5c.live.prompt) |
+| 5c.live.service | A real success with polkitd, its helper, PAM and a text agent in a throwaway container, a disposable user, and a canary password that no callback and no log contains | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | todo |
+| 5c.live.prompt | The same with the prompt of GNOME Shell, headless, if a container can run it. Otherwise record the isolation of the prompt as an assumption from the review of 5a | 5c.live.service | docs/authentication.md,scripts/test-auth.sh | wt | todo |
+| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.late, 5c.live.service, 5c.live.prompt | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -795,6 +801,9 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * The host of the sign-in program on Wayland must leave `Config.controls` unset, because it receives the messages. docs/probes/login-observer.lean lists everything that reads the events or the messages of an output.
 * A new limit needs an answer in Tests/Core/LimitTriples.lean, and a new module must be read by a list in Tests/Core/Recursion.lean or RecursionUnlinked.lean.
 * A script outside the gate breaks unnoticed: scripts/mem-test.py had missed an object of a new bench module.
+* Run scripts/test-capability-coverage.py after each group of changes: it accepts one `Restricted.Scoped` block and one declaration of each reviewed name.
+* A bound in the type or in an invariant that is carried already is much cheaper than a new induction. Split a long `do` function into steps before proving something about it.
+* `LeanGtk.Env` exists already. A constructor named `step` in a `Run` hides the function `step` in the namespace of its theorems.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -860,6 +869,11 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — `field_paste_once` and `field_paste_refused` say more about a field for a secret since 4a.leaks: its program hears of a paste that leaves the text the same, its limits are `Limits.secretLength` (16 384 characters) and `Limits.secretCharacterBytes` (1 024 bytes), and it has one error, `Error.secretRefused`. For ordinary fields they say the same as before.
 * 2026-12-30 — What remains visible of the text of a password: that one character has more than 1 024 bytes, and that unfinished text of an input method is over the same limits. A program that lowers `paragraphBytes` alone brings the limit on bytes back.
 * 2026-12-30 — A font with more than 1024 tables of pairs for kerning is refused as unsupported. The pinned fonts have at most 5. The size of a view key has no bound by memory, because a key can share its parts; docs/resource-bounds.md says so. A text of 16 MiB in the worst accepted font for kerning can still take minutes: its work is bounded, its time is not small.
+* 2026-12-30 — 5a chooses polkit with the agent inside GNOME Shell on Wayland. Every other system, each X11 session included, answers "unavailable", and there is no field for a password in the process. Main assumption: no hostile process of the same user runs outside a sandbox, because it could register an agent of its own. An imitation of the prompt is not prevented.
+* 2026-12-30 — A request for authentication is an application effect (`Cmd.app`) and no new command, so no existing statement changes. The host lists the purposes, none by default. Each prompt needs a press of the user, and one press opens one prompt.
+* 2026-12-30 — 5c does not need 4c. The statement about traces, 5c.trace, does.
+* 2026-12-30 — The older `Backend/X11/Backend` is run by no driver. It is outside the sum of 7b.total, and it can be retired in a task of its own after this campaign.
+* 2026-12-30 — A clipboard text above `Limits.clipboard` is refused with a typed error before it reaches the slot. Shortcuts and commands of the configuration have no limit: the application gives them once and they never change (`settings_never_change`).
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.
