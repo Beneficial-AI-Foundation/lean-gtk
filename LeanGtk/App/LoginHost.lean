@@ -350,27 +350,31 @@ theorem Quiet.plain {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) :
     exact (given.during token).commands.shortcuts b mem
   subscriptions _ _ := by unfold Route.subscribed; split <;> rfl
 
+/-- **A view that edits one line of text is the password field.** -/
+theorem focused_field {s : Route.State Msg lim SecureAction.State} {k : Nat} {o : WindowRoster.Owner} (ready : s.Ready (Held k o))
+    (tell : ∀ r, s.root = some r → r.Each Telling) (some_ : s.editor.isSome = true) :
+    ∃ t field secret, Route.focused s = some t ∧ t.handlers = fieldHandlers field secret := by
+  obtain ⟨t,found,kind,_⟩ := ready.seated.1 some_
+  have held : Held k o t.handlers := Route.focused_every ready.every found t.node (by simp)
+  rcases held with ⟨_,none,_⟩ | ⟨_,field,secret,_,eq⟩
+  · obtain ⟨root,shown,mem⟩ : ∃ root, s.root = some root ∧ t ∈ HitTarget.frontToBack root := by
+      have found := found
+      unfold Route.focused at found
+      simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at found
+      obtain ⟨_,_,root,shown,found⟩ := found
+      exact ⟨root,shown,List.mem_of_find?_eq_some found⟩
+    have := t.nature_of_mem (tell root shown) mem kind
+    change t.handlers.onChange.isSome = true at this
+    rw [none] at this
+    cases this
+  · exact ⟨t,field,secret,found,eq⟩
+
 /-- What they ask of a route holds in every run. -/
 theorem said {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) {s : Route.State Msg lim SecureAction.State} {k : Nat}
     {o : WindowRoster.Owner} [Unicode.LineEndsAlone] (ready : s.Ready (Held k o))
     (tell : ∀ r, s.root = some r → r.Each Telling) :
     s.Telling Msg.Plain (EditOf ((number s).getD 0)) (Host.routing cfg []) := by
-  have view (some_ : s.editor.isSome = true) : ∃ t field secret, Route.focused s = some t ∧
-      t.handlers = fieldHandlers field secret := by
-    obtain ⟨t,found,kind,_⟩ := ready.seated.1 some_
-    have held : Held k o t.handlers := Route.focused_every ready.every found t.node (by simp)
-    rcases held with ⟨_,none,_⟩ | ⟨_,field,secret,_,eq⟩
-    · obtain ⟨root,shown,mem⟩ : ∃ root, s.root = some root ∧ t ∈ HitTarget.frontToBack root := by
-        have found := found
-        unfold Route.focused at found
-        simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at found
-        obtain ⟨_,_,root,shown,found⟩ := found
-        exact ⟨root,shown,List.mem_of_find?_eq_some found⟩
-      have := t.nature_of_mem (tell root shown) mem kind
-      change t.handlers.onChange.isSome = true at this
-      rw [none] at this
-      cases this
-    · exact ⟨t,field,secret,found,eq⟩
+  have view := focused_field ready tell
   constructor
   · exact (ready.plain.fielded ready.seated).one
   · intro some_

@@ -10597,28 +10597,31 @@ private theorem again_posted {o : Owner} {post : Runtime.Publication Unit μ lim
 
 /-- **What a publication leaves besides the windows.** Each input that waits is a messageless one or brings back what a
 published or a closed window could not place. If no command waited, none waits. The subscriptions stay or are the ones of the
-publication. -/
+publication, and the timers of the application send nothing new otherwise. -/
 theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (a : Output μ ε) (busy : publicationIdle m = false) :
     let next := (publication profile mode p m a).1
     (∀ x ∈ next.todo, Leftover mode p m x) ∧ (m.waiting = [] → next.waiting = []) ∧
       (next.state.subscriptions = m.state.subscriptions ∨
-        next.state.subscriptions = publicationSubs p m (selection p m).2.1 (selection p m).2.2.2) := by
+        next.state.subscriptions = publicationSubs p m (selection p m).2.1 (selection p m).2.2.2) ∧
+      ∀ (P : Handlers μ → Prop) (Q : μ → Prop), m.state.global.Every P Q →
+        (∀ x ∈ publicationSubs p m (selection p m).2.1 (selection p m).2.2.2, x.Gives Q) → next.state.global.Every P Q := by
   intro next
   have flushed (n : Machine σ μ ε ρ lim) (b : Output μ ε) : (flushCommands profile n b).1.state.subscriptions =
-      n.state.subscriptions ∧ (n.waiting = [] → (flushCommands profile n b).1.waiting = []) := by
+      n.state.subscriptions ∧ (n.waiting = [] → (flushCommands profile n b).1.waiting = []) ∧
+        (flushCommands profile n b).1.state.global = n.state.global := by
     cases profile with
     | none =>
       dsimp only [flushCommands]
       rw [flush_eq]
       obtain ⟨_,_,ran,_⟩ := issueAll_ran n.serializeClipboard ⟨n.state,n.clipboard,b⟩ n.waiting
-      refine ⟨ran.subs,fun none_ => ?_⟩
+      refine ⟨ran.subs,fun none_ => ?_,ran.global⟩
       rw [none_]; rfl
     | some cfg =>
       dsimp only [flushCommands]
       rw [Restricted.checkedFlush_eq]
       obtain ⟨_,_,_,ran,_⟩ := Restricted.issue_ran cfg.policy n.serializeClipboard ⟨n.state,n.clipboard,b⟩ n.waiting
-      refine ⟨ran.subs,fun none_ => ?_⟩
+      refine ⟨ran.subs,fun none_ => ?_,ran.global⟩
       rw [none_]; rfl
   have gone (os : List Owner) (b : Posting μ ε ρ lim) (h : ∀ x ∈ b.todo, Leftover mode p m x) :
       ∀ x ∈ (os.foldl (Posting.remove m.state.windows) b).todo, Leftover mode p m x := by
@@ -10666,7 +10669,7 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
   rw [busy]
   simp only [Bool.false_eq_true,↓reduceIte]
   unfold publishWith
-  change (_ ∧ _ ∧ _)
+  change (_ ∧ _ ∧ _ ∧ _)
   unfold publicationSubs selection at all ⊢
   generalize decide p m = r at all ⊢
   obtain ⟨ws,delta,slots,failed⟩ := r
@@ -10682,8 +10685,15 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
     split
     · exact .inr rfl
     · exact .inl rfl
+  have timers : ∀ (P : Handlers μ → Prop) (Q : μ → Prop), m.state.global.Every P Q → (∀ x ∈ subs, x.Gives Q) →
+      base.1.global.Every P Q := by
+    intro P Q every gives
+    rw [← hb]
+    split
+    · exact register_every (P := fun _ => P) (Q := fun _ => Q) (fun _ => every) (fun x mem _ => gives x mem) ⟨.main,0⟩
+    · exact every
   obtain ⟨base,errs⟩ := base
-  dsimp only at heard ⊢
+  dsimp only at heard timers ⊢
   generalize ({a with
     removed := if m.added.isEmpty then delta.removed else []
     added := m.added.filter delta.state.live ++ delta.added
@@ -10693,13 +10703,97 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
   have todo : ∀ x ∈ done.todo.reverse, Leftover mode p m x := fun x mem => all x (List.mem_reverse.mp mem)
   split
   · split
-    · exact ⟨todo,id,heard⟩
+    · exact ⟨todo,id,heard,timers⟩
     split
-    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard⟩
-    · refine ⟨fun x mem => todo x (by rw [flush_todo] at mem; exact mem),fun none_ => (flushed _ _).2 none_,?_⟩
-      rw [(flushed _ _).1]
-      exact heard
-  · exact ⟨todo,id,heard⟩
+    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard,timers⟩
+    · refine ⟨fun x mem => todo x (by rw [flush_todo] at mem; exact mem),fun none_ => (flushed _ _).2.1 none_,?_,?_⟩
+      · rw [(flushed _ _).1]
+        exact heard
+      · rw [(flushed _ _).2.2]
+        exact timers
+  · exact ⟨todo,id,heard,timers⟩
+
+/-- A window that was never drawn hears nothing, keeps nothing and has no messages. -/
+def Unused (host : Host.Config μ lim) (w : WindowState μ lim) : Prop :=
+  w.subscriptions = [] ∧ w.host.queue.items = #[] ∧ w.host.route.root = none ∧ w.cfg.host = host ∧
+    ∀ (P : Handlers μ → Prop) (Q : μ → Prop), host.routing.Gives Q → Runtime.State.Every P Q w
+
+/-- A selected window is the stored one, or a new one at an address that had none. -/
+theorem selection_unused (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    ∀ x ∈ (selection p m).2.2.1.toList, m.state.windows[x.1.owner]? = some x.2 ∨
+      (m.state.windows[x.1.owner]? = none ∧ Unused m.state.cfg.host x.2) :=
+  decide_all p m
+    (fun o w => m.state.windows[o]? = some w ∨ (m.state.windows[o]? = none ∧ Unused m.state.cfg.host w))
+    (fun _ _ same miss => .inr ⟨miss,rfl,rfl,rfl,same,fun P Q given =>
+      fresh_every (P := fun _ => P) (Q := fun _ => Q) (o := ⟨.main,0⟩) (same ▸ given) _ _⟩) (fun _ _ hit => .inl hit)
+
+/-- So is every window of a launch before its first budget. -/
+theorem seed_unused {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool} {m : Machine σ μ ε ρ lim}
+    (ok : seed p cfg serialize = .ok m) :
+    m.state.subscriptions = [] ∧ ∀ (o : Owner) w, m.state.windows[o]? = some w → Unused cfg.host w := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i windows success
+  cases ok
+  exact ⟨rfl,openAll_fresh _ _ _ _ success (Unused cfg.host) (fun _ same => ⟨rfl,rfl,rfl,same,fun P Q given =>
+    fresh_every (P := fun _ => P) (Q := fun _ => Q) (o := ⟨.main,0⟩) (same ▸ given) _ _⟩) (by simp)⟩
+
+/-- Only a request to open a window again looks at the declaration. -/
+theorem accept_declared {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {errors : List Error}
+    (ok : accept m input = .ok (t,errors)) (ws : WindowSet μ) :
+    (∃ key, input = .reopen key ∧ t = {m with reopen := [key]}) ∨
+      accept {m with state.declared := ws} input = .ok ({t with state.declared := ws},errors) := by
+  simp only [accept,bind,Except.bind,pure,Except.pure] at ok ⊢
+  split at ok <;> try contradiction
+  have aim (o : Owner) (e : HostInput μ ρ) : target {m with state.declared := ws} o e =
+      (target m o e).map fun t => {t with state.declared := ws} := by
+    unfold target; dsimp only; split <;> rfl
+  cases input with
+  | reopen key =>
+    dsimp only at ok
+    split at ok <;> try contradiction
+    cases ok
+    exact .inl ⟨key,rfl,rfl⟩
+  | assist o a =>
+    cases ok
+    refine .inr ?_
+    have same : assist {m with state.declared := ws} o a = {assist m o a with state.declared := ws} := by
+      have reply : assistReply {m with state.declared := ws} o a = assistReply m o a := rfl
+      unfold assist
+      rw [reply]
+      split <;> rfl
+    exact congrArg (fun t => Except.ok (t,[])) same
+  | clock | appearance | pump | quit => cases ok; exact .inr rfl
+  | pasted o ticket text =>
+    refine .inr ?_
+    dsimp only at ok ⊢
+    split at ok <;> try contradiction
+    rename_i free
+    rw [ite_eq_right free,aim]
+    cases same : target m o (.pasted ticket text) <;> rw [same] at ok <;> cases ok
+    rfl
+  | _ =>
+    refine .inr ?_
+    dsimp only at ok ⊢
+    rw [aim]
+    generalize target m _ _ = r at ok ⊢
+    cases r <;> cases ok
+    rfl
+
+/-- If no command waits, their turn changes nothing. -/
+theorem flush_idle (profile : Option Restricted.Profile) {m : Machine σ μ ε ρ lim} (a : Output μ ε) (none_ : m.waiting = []) :
+    flushCommands profile m a = ({m with pending := [],staged := [],weight := ⟨_,rfl⟩},a) := by
+  cases profile with
+  | none =>
+    dsimp only [flushCommands]
+    rw [flush_eq,none_]
+    rfl
+  | some cfg =>
+    dsimp only [flushCommands]
+    rw [Restricted.checkedFlush_eq,none_]
+    rfl
 
 end History
 
