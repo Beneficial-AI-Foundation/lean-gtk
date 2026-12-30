@@ -261,25 +261,39 @@ private theorem turnWindow {m : Machine σ μ ε ρ lim} {o : Owner} {i : HostIn
   cases eq
   exact stored
 
+/-- The first part of a budget of an ordinary or class-only application does to the ledgers what
+`Staged` says. A scoped application has its own first part, for which `stageMachine_staged` says the
+same. So the lemmas about `Staged` hold for each launch. -/
+theorem staged_portion (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    Restricted.Scoped.Staged p m (staged profile mode p m) := by
+  obtain ⟨roster,global,rest⟩ := stage_actions profile mode p m
+  refine ⟨roster,global,?_,fun none => by rw [none] at rest; exact rest,fun o i w turn => ?_⟩
+  · simp only [staged,serve,Restricted.stage]
+    cases m.todo with
+    | nil => cases profile <;> rfl
+    | cons pair rest => cases profile <;> simp only <;> split <;> rfl
+  · rw [turn] at rest
+    obtain ⟨updated,windows,serial,events,_,ledger⟩ := rest
+    exact ⟨updated,windows,serial,events,ledger.trans (drain_actions p m w i).symm⟩
+
 /-- Pointwise action history for every stored generation, including
 retained departures. Absent windows stay absent. The global reservation
 counter is monotone regardless of the prior per-window counters. -/
-theorem stage_ledgers (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
-    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
-    let next := (staged profile mode p m).1
+theorem portion_ledgers {p : Program σ μ ε ρ} {m : Machine σ μ ε ρ lim}
+    {part : Machine σ μ ε ρ lim × Output μ ε} (h : Restricted.Scoped.Staged p m part) :
+    let next := part.1
     m.state.serial ≤ next.state.serial ∧ ∀ owner,
       ledger? next owner = (ledger? m owner).map
         (fun s => (stageActions m owner).foldl (Activation.Trace.advance lim) s) := by
   intro next
-  have h := (stage_actions profile mode p m).2.2
   cases turn : m.turn? with
   | none =>
-    rw [turn] at h
-    simp [next,ledger?,h.1,stageActions,turn,Function.comp_def]
+    simp [next,ledger?,(h.idle turn).1,stageActions,turn,Function.comp_def]
   | some x =>
     obtain ⟨o,i,w⟩ := x
-    rw [turn] at h
-    obtain ⟨updated,windows,serial,_,_,ledger⟩ := h
+    obtain ⟨updated,windows,serial,_,ledger⟩ := h.turn _ _ _ turn
+    rw [drain_actions] at ledger
     constructor
     · rw [show next.state.serial = _ from serial,ledger]
       exact Nat.le_trans (single_reserves m w).2.1
@@ -290,6 +304,37 @@ theorem stage_ledgers (profile : Option Restricted.Profile) (mode : Runtime.Mode
       · subst owner
         simp [turnWindow turn,ledger]
       · simp [same,Function.comp_def]
+
+/-- `portion_ledgers` for the ordinary and the class-only first part. -/
+theorem stage_ledgers (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    let next := (staged profile mode p m).1
+    m.state.serial ≤ next.state.serial ∧ ∀ owner,
+      ledger? next owner = (ledger? m owner).map
+        (fun s => (stageActions m owner).foldl (Activation.Trace.advance lim) s) :=
+  portion_ledgers (staged_portion profile mode p m)
+
+/-- An input among the actions of the first part is an event of the batch that the validator made of
+the native input at the head of the queue, and the first part reports this batch. -/
+theorem portion_input {p : Program σ μ ε ρ} {m : Machine σ μ ε ρ lim}
+    {part : Machine σ μ ε ρ lim × Output μ ε} (h : Restricted.Scoped.Staged p m part)
+    {o : Owner} {e : Event} (inside : Action.input e ∈ stageActions m o) :
+    ∃ raw w, m.turn? = some (o,.native raw,w) ∧ m.state.windows[o]? = some w ∧
+      part.2.events = (Validator.run lim w.host.route.stream [raw]).events.map (o,·) ∧
+      e ∈ (Validator.run lim w.host.route.stream [raw]).events := by
+  simp only [stageActions] at inside
+  split at inside
+  · contradiction
+  rename_i owner i w turn
+  split at inside
+  · rename_i same
+    subst owner
+    obtain ⟨_,_,_,events,_⟩ := h.turn _ _ _ turn
+    simp only [drainActions,List.mem_cons,reduceCtorEq,false_or] at inside
+    obtain ⟨raw,rfl,validated,_,mem⟩ := input_valid p _ _ _ inside
+    rw [validated] at events mem
+    exact ⟨raw,w,turn,turnWindow turn,events,mem⟩
+  · contradiction
 
 /-- A staged input action identifies the actual recipient, native call
 and validator batch, including the stream installed after a denied cut. -/
