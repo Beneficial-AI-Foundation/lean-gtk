@@ -84,7 +84,7 @@ private def User.acts (u : User) : List Act :=
   key u.dead.1 30 {} .start ++ key u.dead.2 31 {} .continuation ++
   key (.character 'v') 40 ctrl ++ [.paste u.pasted] ++ key .left ++ key .backspace ++ key .up ++ key .delete ++
   key (.character 'z') 41 ctrl ++ key (.character 'z') 41 ctrl ++ key (.character 'y') 42 ctrl ++
-  key .left 9 {control := true,shift := true} ++ key .end ++
+  key .end ++ key .left 9 {control := true,shift := true} ++ key .end ++
   [.input (.native main (.text (.preedit u.pasted 1))),.input (.native main (.text .cancel))] ++
   key .tab ++ key .enter
 
