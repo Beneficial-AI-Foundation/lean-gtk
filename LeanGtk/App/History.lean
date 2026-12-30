@@ -172,6 +172,29 @@ theorem Between.keeps {m next : Machine σ μ ε ρ lim} {change : Change μ lim
       cases m.state.windows[k]? <;> rfl
     · rfl
 
+/-- Nor does it change what the program said, the windows that it declared, their scale or the commands that wait. The
+transfer slot stays or becomes free. -/
+theorem Between.said {m next : Machine σ μ ε ρ lim} {change : Change μ lim} (h : Between m change next) :
+    next.state.model = m.state.model ∧ next.state.declared = m.state.declared ∧
+    next.state.cfg.context.scale = m.state.cfg.context.scale ∧ next.waiting = m.waiting ∧
+    (next.clipboard = m.clipboard ∨ next.clipboard = none) := by
+  cases h with
+  | clipboard ok =>
+    obtain ⟨_,eq,wait,slot⟩ := completeClipboard_ok ok
+    rw [eq]
+    exact ⟨rfl,rfl,rfl,wait,.inr slot⟩
+  | paste ok =>
+    obtain ⟨_,eq,wait,_,slot,_⟩ := completePaste_ok ok
+    rw [eq]
+    exact ⟨rfl,rfl,rfl,wait,.inr slot⟩
+  | drop ok =>
+    obtain ⟨_,targets,msg,found,delivered,_⟩ := Machine.fileDrop_queued _ _ _ _ ok
+    simp [Machine.fileDrop,found,delivered] at ok
+    subst next
+    exact ⟨rfl,rfl,rfl,rfl,.inl rfl⟩
+  | drive | interrupt => exact ⟨rfl,rfl,rfl,rfl,.inl rfl⟩
+  | discard => exact ⟨rfl,rfl,rfl,rfl,.inr rfl⟩
+
 /-- The ledger passed to an actual drain uses the trace reservation operation.
 It starts at or above the current application serial, without importing grants.
 No bound on the incoming window or equality to a trace is required. -/

@@ -110,8 +110,8 @@ commands of `init` followed by those of all updates. Between these are only clip
 of these receipts, also those of the pastes, once and in order, through the outputs or through the
 clipboard slot.
 
-**Covered:** the runtime without a profile. The budgets of a restricted application are other functions, and this
-statement does not cover them. -/
+**Covered:** the runtime without a profile. The budgets of a restricted application are other functions, and
+`restricted_runtime_run` is about them. -/
 def window_runtime_run : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (seen : List (Owner × μ))
@@ -132,8 +132,8 @@ refused, if the application is ending, or if the current input is not finished. 
 one turn draws show the same value. A window that is not drawn, or whose drawing failed, keeps its
 old picture.
 
-**Covered:** the runtime without a profile. The budgets of a restricted application are other functions, and this
-statement does not cover them. -/
+**Covered:** the runtime without a profile. The budgets of a restricted application are other functions, and
+`restricted_runtime_source` is about them. -/
 def window_runtime_source : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (seen : List (Owner × μ))

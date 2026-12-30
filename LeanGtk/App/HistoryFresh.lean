@@ -68,36 +68,43 @@ private theorem sample_serial (lim : Limits) (xs : List Instant) (s : Activation
 /-- A serviced lifetime cannot overshoot the allocator even if the replay
 begins below the incoming window's serial, or if no stored ledger survives.
 Idle addresses make no reservation at all. -/
-theorem budget_ceiling (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
-    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner) (s : Activation.State)
-    (bound : s.issued ≤ m.state.serial) :
-    let c := budget profile mode p m
+theorem portion_ceiling (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    {part : Machine σ μ ε ρ lim × Output μ ε} (h : Restricted.Scoped.Staged p m part)
+    (o : Owner) (s : Activation.State) (bound : s.issued ≤ m.state.serial) :
+    let c := budgetFrom profile mode p m part
     ((c.actions o).foldl (Activation.Trace.advance lim) s).issued ≤ c.serial := by
   have stagedBound : ((stageActions m o).foldl (Activation.Trace.advance lim) s).issued ≤
-      (staged profile mode p m).1.state.serial := by
-    have mono := Nat.le_trans bound (stage_ledgers profile mode p m).1
-    have actual := (stage_actions profile mode p m).2.2
+      part.1.state.serial := by
+    have mono := Nat.le_trans bound (portion_ledgers h).1
     unfold stageActions
     cases turn : m.turn? with
     | none => exact mono
     | some x =>
       obtain ⟨owner,input,w⟩ := x
-      rw [turn] at actual
-      obtain ⟨updated,_,serial,_,_,ledger⟩ := actual
+      obtain ⟨updated,_,serial,_,ledger⟩ := h.turn _ _ _ turn
+      rw [drain_actions] at ledger
       dsimp only
       split
       · rw [serial,ledger]
         apply issued_fold lim (inputActions (m.single w) input)
         exact Nat.max_le.mpr ⟨Nat.le_trans bound (Nat.le_max_right _ _),Nat.le_max_right _ _⟩
       · exact mono
-  simp only [budget]
+  simp only [budgetFrom]
   split
   · exact stagedBound
   · dsimp only
-    let t := staged profile mode p m
+    let t := part
     obtain ⟨samples,_,eq⟩ := publication_clocks mode p (flushCommands profile t.1 t.2).1 o
     rw [List.foldl_append,eq,sample_serial]
     exact stagedBound
+
+/-- `portion_ceiling` for the ordinary and the class-only budget. -/
+theorem budget_ceiling (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner) (s : Activation.State)
+    (bound : s.issued ≤ m.state.serial) :
+    let c := budget profile mode p m
+    ((c.actions o).foldl (Activation.Trace.advance lim) s).issued ≤ c.serial := by
+  exact portion_ceiling profile mode (staged_portion profile mode p m) o s bound
 
 private theorem no_departure (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
     (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε)
@@ -133,23 +140,23 @@ structure Growth (m n : Machine σ μ ε ρ lim) (c : Contribution) : Prop exten
 
 /-- The busy path skips publication altogether. On the settled path the
 two command drains leave the generation and storage observations intact. -/
-theorem resume_growth (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
-    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (born : Born m.state) :
-    Growth m (proceed profile p m mode).1 (budget profile mode p m) := by
-  have effect := resume_effect profile mode p m born
+theorem portion_growth (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    {part : Machine σ μ ε ρ lim × Output μ ε} (staged : Restricted.Scoped.Staged p m part)
+    (born : Born m.state) :
+    Growth m (afterStage profile mode p part).1 (budgetFrom profile mode p m part) := by
+  have effect := portion_effect profile mode staged born
   refine { toBudgetEffect := effect
-           ceiling := fun o s h => Nat.le_trans (budget_ceiling profile mode p m o s h)
+           ceiling := fun o s h => Nat.le_trans (portion_ceiling profile mode staged o s h)
              (Nat.le_of_eq effect.serial.symm)
            generation := ?_
            retained := ?_
            missing := ?_ }
   all_goals
-    let part := staged profile mode p m
-    have roster : part.1.state.roster = m.state.roster := (stage_actions profile mode p m).1
+    have roster : part.1.state.roster = m.state.roster := staged.roster
     have stored (o : Owner) : (ledger? part.1 o).isSome = (ledger? m o).isSome := by
-      simp [part,(stage_ledgers profile mode p m).2]
-    have state := (proceed_state profile p m mode).state
-    change (proceed profile p m mode).1.state = (beforeOutput profile mode p part).1.state at state
+      simp [(portion_ledgers staged).2]
+    have state := (output_history profile mode p part).state
+    change (afterStage profile mode p part).1.state = (beforeOutput profile mode p part).1.state at state
     simp only [beforeOutput] at state
     let b := flushCommands profile part.1 part.2
     have ran := issue_history profile part.1 part.2
@@ -175,19 +182,26 @@ theorem resume_growth (profile : Option Restricted.Profile) (mode : Runtime.Mode
 
   · intro o absent
     have mid : ledger? part.1 o = none := by
-      rw [show ledger? part.1 o = _ from (stage_ledgers profile mode p m).2 o,absent]; rfl
+      rw [show ledger? part.1 o = _ from (portion_ledgers staged).2 o,absent]; rfl
     have missing : ledger? b.1 o = none := (ran.ledgers o).trans mid
     have still : Born b.1.state := born.transfer same fun q miss => by
       rw [show ledger? b.1 q = _ from ran.ledgers q,
-        show ledger? part.1 q = _ from (stage_ledgers profile mode p m).2 q,miss]; rfl
+        show ledger? part.1 q = _ from (portion_ledgers staged).2 q,miss]; rfl
     have noTurn := stage_missing m o absent
     unfold ledger?
     rw [state]
-    simp only [budget]
+    simp only [budgetFrom]
     split
     · exact ⟨fun _ => mid,fun _ => noTurn⟩
     · simp only [noTurn,List.nil_append]
       exact no_departure profile mode p b.1 b.2 still o missing
+
+/-- `portion_growth` for the ordinary and the class-only budget. -/
+theorem resume_growth (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (born : Born m.state) :
+    Growth m (proceed profile p m mode).1 (budget profile mode p m) := by
+  rw [proceed_eq]
+  exact portion_growth profile mode (staged_portion profile mode p m) born
 
 /-- A successful input admission changes neither the allocator nor the
 stored addresses, then runs exactly the selected continuation. -/
@@ -306,12 +320,16 @@ structure Fresh (m : Machine σ μ ε ρ lim) (entries : List (Entry σ μ ε ρ
 
 variable {entries : List (Entry σ μ ε ρ lim)}
 
+/-- The actions of one lifetime, when `c` says what each call contributes. `traceActions` is this for
+the contributions of an ordinary and of a class-only application. -/
+def traceBy (c : Entry σ μ ε ρ lim → Contribution) (entries : List (Entry σ μ ε ρ lim)) (o : Owner) :
+    List Action := entries.flatMap fun e => (c e).actions o
+
 /-- Inductive step for the serial bounds with no hypothesis equating a
 trace to a ledger. The two bounds are advanced independently. -/
-theorem Fresh.step {e : Entry σ μ ε ρ lim}
-    (prior : Fresh m entries (traceActions profile mode p cfg serialize entries))
-    (step : Growth m e.result (e.contribution profile mode p cfg serialize)) :
-    Fresh e.result (entries ++ [e]) (traceActions profile mode p cfg serialize (entries ++ [e])) := by
+theorem Fresh.stepBy {c : Entry σ μ ε ρ lim → Contribution} {e : Entry σ μ ε ρ lim}
+    (prior : Fresh m entries (traceBy c entries)) (step : Growth m e.result (c e)) :
+    Fresh e.result (entries ++ [e]) (traceBy c (entries ++ [e])) := by
   have now : Progress m e.result := ⟨step.serialMono,step.timeMono,step.generation,step.retired,
     fun o old dead miss => (step.missing o miss).1 (step.retired o dead old).1,
     step.retained,fun _ _ _ h k => step.toBudgetEffect.progress h k⟩
@@ -327,23 +345,89 @@ theorem Fresh.step {e : Entry σ μ ε ρ lim}
     | none => exact Nat.zero_le _
     | some before => exact prior.stored o _ old
   · intro o
-    have eq : traceActions profile mode p cfg serialize (entries ++ [e]) o =
-        traceActions profile mode p cfg serialize entries o ++
-          (e.contribution profile mode p cfg serialize).actions o := by
-      rw [traceActions,List.flatMap_append,List.flatMap_singleton]; rfl
+    have eq : traceBy c (entries ++ [e]) o =
+        traceBy c entries o ++
+          (c e).actions o := by
+      rw [traceBy,List.flatMap_append,List.flatMap_singleton]; rfl
     rw [eq,Activation.Trace.append]
     exact step.ceiling o _ (prior.replayed o)
   · rw [List.pairwise_append]
     exact ⟨prior.ordered,by simp,fun earlier mem b h => by
       cases List.mem_singleton.mp h; exact all earlier mem⟩
 
-/-- Explicit evidence for every constructor of real initialized histories,
-including a failed input attempt and every host-only state change. -/
-theorem Run.fresh (run : Run profile p cfg mode serialize m entries) :
-    Fresh m entries (traceActions profile mode p cfg serialize entries) := by
+/-- `Fresh.stepBy` for the contributions of an ordinary and of a class-only application. -/
+theorem Fresh.step {e : Entry σ μ ε ρ lim}
+    (prior : Fresh m entries (traceActions profile mode p cfg serialize entries))
+    (step : Growth m e.result (e.contribution profile mode p cfg serialize)) :
+    Fresh e.result (entries ++ [e]) (traceActions profile mode p cfg serialize (entries ++ [e])) :=
+  Fresh.stepBy (c := Entry.contribution profile mode p cfg serialize) prior step
+
+/-! ### One relation for every launch
+
+`Calls c m entries` says that `m` was reached by `entries`, where every call is `Sound`: its contribution
+`c` explains the ledgers, reserves its own serials and has only the events that the validator made of
+its native input. The history of an ordinary and of a class-only application is one (`Run.calls`), and
+so is that of a scoped application (`Restricted.Scoped.Trail.calls`). What follows from it is
+proved once, here and in `HistoryLedger` and `HistoryUnique`. -/
+
+/-- The event of an input action. Reservations and clock samples have none. -/
+def eventOf? : Action → Option Event
+  | .input e => some e
+  | _ => none
+
+/-- Only one lifetime gets inputs in a call, and its actions begin with the reservation of `n`. -/
+def Reserved (n : Nat) (c : Contribution) : Prop :=
+  ∀ o e, Action.input e ∈ c.actions o →
+    (∃ rest, c.actions o = .reserve n :: rest) ∧
+    ∀ q f, Action.input f ∈ c.actions q → o = q
+
+/-- The events of these actions are the whole batch that the validator made of the native input of this
+call for this window, in order, and the call reports this batch. -/
+def Reported (entry : Entry σ μ ε ρ lim) (o : Owner) (actions : List Action) : Prop :=
+  ∃ prior raw w out, entry.prior = some prior ∧ prior.state.windows[o]? = some w ∧
+    entry.report? = some out ∧
+    ((entry.stage = .step (.native o raw) out ∧ prior.state.roster.live o = true) ∨
+     (entry.stage = .resume out ∧ prior.turn? = some (o,.native raw,w))) ∧
+    actions.filterMap eventOf? = (Validator.run lim w.host.route.stream [raw]).events ∧
+    out.events = (Validator.run lim w.host.route.stream [raw]).events.map (o,·)
+
+/-- What a call from `m` has to satisfy. -/
+structure Sound (m : Machine σ μ ε ρ lim) (e : Entry σ μ ε ρ lim) (c : Contribution) : Prop where
+  growth : Growth m e.result c
+  reserved : Reserved m.state.serial c
+  reported : ∀ o x, Action.input x ∈ c.actions o → Reported e o (c.actions o)
+
+/-- What the launch has to satisfy: it issued nothing. -/
+structure Initial (m : Machine σ μ ε ρ lim) (c : Contribution) : Prop where
+  born : Born m.state
+  serial : m.state.serial = 0
+  samples : ∀ o, ∀ a ∈ c.actions o, a = .clock 0
+  empty : ∀ o, replay lim (c.actions o) = Activation.State.initial
+  ledger : ∀ o, ledger? m o = if c.stores o then some (replay lim (c.actions o)) else none
+
+/-- A launch, sound calls, and changes that are not recorded because they touch no ledger. -/
+inductive Calls (c : Entry σ μ ε ρ lim → Contribution) :
+    Machine σ μ ε ρ lim → List (Entry σ μ ε ρ lim) → Prop where
+  | start {e : Entry σ μ ε ρ lim} : Initial e.result (c e) → Calls c e.result [e]
+  | call {m : Machine σ μ ε ρ lim} {entries} {e : Entry σ μ ε ρ lim} : Calls c m entries →
+      Sound m e (c e) → Calls c e.result (entries ++ [e])
+  | quiet {m n : Machine σ μ ε ρ lim} {entries} : Calls c m entries → Restricted.Scoped.Keeps m n →
+      Calls c n entries
+
+private theorem Progress.of_keeps (same : Restricted.Scoped.Keeps m n) : Progress m n := by
+  have ledgers : ∀ o, ledger? n o = ledger? m o := same.ledgers
+  refine ⟨Nat.le_of_eq same.serial.symm,Nat.le_of_eq (by rw [same.clock]),
+    Nat.le_of_eq (by rw [same.roster]),fun _ dead old => by rw [same.roster]; exact ⟨dead,old⟩,
+    fun o _ _ h => (ledgers o).trans h,fun o h _ => by rw [ledgers]; exact h,fun o a b left right => ?_⟩
+  cases Option.some.inj (left.symm.trans ((ledgers o).symm.trans right))
+  exact ⟨Nat.le_refl _,Nat.le_refl _⟩
+
+/-- The serial bounds and the chronology hold after every launch. -/
+theorem Calls.fresh {c : Entry σ μ ε ρ lim → Contribution} (run : Calls c m entries) :
+    Fresh m entries (traceBy c entries) := by
   induction run with
-  | start ok =>
-    have start := windows_initial_history ok
+  | @start e start =>
+    have one (o : Owner) : traceBy c [e] o = (c e).actions o := List.flatMap_singleton ..
     refine ⟨start.born,?_,?_,by simpa using start.born,by simp,by simp [Progress.refl]⟩
     · intro o s hit
       rw [start.ledger,start.empty] at hit
@@ -351,19 +435,173 @@ theorem Run.fresh (run : Run profile p cfg mode serialize m entries) :
       cases hit
       exact Nat.zero_le _
     · intro o
-      rw [start.empty]
+      rw [one,start.empty]
       exact Nat.zero_le _
-  | @step m _ i next out _ ok ih =>
-    exact ih.step (e := ⟨some m,.step i out,next⟩) (step_growth cfg serialize ih.born ok)
-  | @resume m _ next out _ ok ih =>
-    have step := resume_growth profile mode p _ ih.born
-    rw [ok] at step
-    exact ih.step (e := ⟨some m,.resume out,next⟩) step
-  | @host m _ change next _ ok ih =>
+  | call _ sound ih => exact ih.stepBy sound.growth
+  | quiet _ same ih =>
+    have ledgers := same.ledgers
+    refine ⟨ih.born.transfer same.roster fun o miss => (ledgers o).trans miss,fun o s hit => ?_,
+      fun o => by rw [same.serial]; exact ih.replayed o,ih.bounded,ih.ordered,
+      fun e mem => (ih.prior e mem).trans (.of_keeps same) (ih.bounded e mem)⟩
+    rw [same.serial]
+    exact ih.stored o s ((ledgers o).symm.trans hit)
+
+/-- No mint of the history, also an expired one of a retired address, has the next serial. -/
+theorem Calls.minted_below {c : Entry σ μ ε ρ lim → Contribution} (run : Calls c m entries)
+    {o : Owner} {token : UserActivation} {t : Instant} (mint : Mint lim (traceBy c entries o) token t) :
+    token.serial < m.state.serial := Nat.lt_of_lt_of_le mint.bounds.1 (run.fresh.replayed o)
+
+/-- Every input among the contributions was reported by its call. -/
+theorem Calls.reported {c : Entry σ μ ε ρ lim → Contribution} (run : Calls c m entries)
+    {o : Owner} {entry : Entry σ μ ε ρ lim} (member : entry ∈ entries)
+    {event : Event} (inside : Action.input event ∈ (c entry).actions o) :
+    Reported entry o ((c entry).actions o) := by
+  induction run with
+  | start init =>
+    cases List.mem_singleton.mp member
+    exact nomatch init.samples o _ inside
+  | call _ sound ih =>
+    rcases List.mem_append.mp member with old | last
+    · exact ih old
+    cases List.mem_singleton.mp last
+    exact sound.reported o event inside
+  | quiet _ _ ih => exact ih member
+
+/-- A change that no ledger, clock or counter sees is a sound call without actions. -/
+theorem silent_sound {stage : Stage μ ε ρ lim} (born : Born m.state) (serial : n.state.serial = m.state.serial)
+    (clock : n.state.global.clock = m.state.global.clock) (roster : n.state.roster = m.state.roster)
+    (ledgers : ∀ o, ledger? n o = ledger? m o) : Sound m ⟨some m,stage,n⟩ (silentContribution m) :=
+  ⟨silent_growth born serial clock roster ledgers,fun _ _ h => (List.not_mem_nil h).elim,
+    fun _ _ h => (List.not_mem_nil h).elim⟩
+
+private theorem Growth.keeps {t : Machine σ μ ε ρ lim} {c : Contribution} (h : Growth m n c)
+    (same : Restricted.Scoped.Keeps n t) : Growth m t c := by
+  have ledgers : ∀ o, ledger? t o = ledger? n o := same.ledgers
+  have time : t.state.global.clock.now = n.state.global.clock.now := by rw [same.clock]
+  refine { born := h.born.transfer same.roster fun o miss => (ledgers o).trans miss
+           serial := same.serial.trans h.serial
+           time := time.trans h.time
+           serialMono := by rw [same.serial]; exact h.serialMono
+           timeMono := by rw [time]; exact h.timeMono
+           retired := by rw [same.roster]; exact h.retired
+           ledgers := fun o => (ledgers o).trans (h.ledgers o)
+           generation := by rw [same.roster]; exact h.generation
+           retained := fun o old live => by rw [ledgers]; exact h.retained o old (by rwa [same.roster] at live)
+           missing := fun o miss => by rw [ledgers,same.roster]; exact h.missing o miss
+           ceiling := by rw [same.serial]; exact h.ceiling }
+
+private theorem portion_reserved {part : Machine σ μ ε ρ lim × Output μ ε}
+    (staged : Restricted.Scoped.Staged p m part) :
+    Reserved m.state.serial (budgetFrom profile mode p m part) := by
+  intro o e inside
+  obtain ⟨raw,w,turn,_⟩ := portion_input staged (portion_action inside)
+  constructor
+  · have head : stageActions m o = .reserve m.state.serial ::
+        inputActions (ρ := ρ) (m.single w) (.native raw) := by
+      simp [stageActions,turn,drainActions]
+    simp only [budgetFrom]
+    split <;> simp [head]
+  · intro q f other
+    obtain ⟨_,_,same,_⟩ := portion_input staged (portion_action other)
+    rw [turn] at same
+    cases same
+    rfl
+
+private theorem portion_batch {part : Machine σ μ ε ρ lim × Output μ ε} {o : Owner} {raw : RawEvent}
+    {w : WindowState μ lim} (turn : m.turn? = some (o,.native raw,w)) :
+    ((budgetFrom profile mode p m part).actions o).filterMap eventOf? =
+      (Validator.run lim w.host.route.stream [raw]).events := by
+  have batch : (stageActions m o).filterMap eventOf? =
+      (Validator.run lim w.host.route.stream [raw]).events := by
+    simp [stageActions,turn,drainActions,inputActions,eventOf?,Machine.single,
+      List.filterMap_cons,List.filterMap_map,Function.comp_def]
+  simp only [budgetFrom]
+  split
+  · exact batch
+  obtain ⟨samples,_,eq⟩ := publication_clocks mode p (flushCommands profile part.1 part.2).1 o
+  simp [eq,batch,List.filterMap_map,Function.comp_def,eventOf?]
+
+/-- The rest of an input is a sound call. The last part of the budget may be anything that changes no
+ledger, as the reservation of a clipboard transfer. -/
+theorem resume_sound {part : Machine σ μ ε ρ lim × Output μ ε} {out : Output μ ε}
+    (staged : Restricted.Scoped.Staged p m part) (born : Born m.state)
+    (same : Restricted.Scoped.Keeps (afterStage profile mode p part).1 n)
+    (events : out.events = (afterStage profile mode p part).2.events) :
+    Sound m ⟨some m,.resume out,n⟩ (budgetFrom profile mode p m part) := by
+  refine ⟨(portion_growth profile mode staged born).keeps same,portion_reserved staged,fun o e inside => ?_⟩
+  obtain ⟨raw,w,turn,stored,batch,_⟩ := portion_input staged (portion_action inside)
+  exact ⟨m,raw,w,out,rfl,stored,rfl,.inr ⟨rfl,turn⟩,portion_batch turn,
+    events.trans ((portion_events profile mode p part).trans batch)⟩
+
+/-- So is a new input. It is admitted, and then its first budget runs. -/
+theorem step_sound {part : Machine σ μ ε ρ lim × Output μ ε} {out : Output μ ε} {i : Input μ ρ}
+    {t : Machine σ μ ε ρ lim} {errors} (idle : m.busy = false) (accepted : accept m i = .ok (t,errors))
+    (staged : Restricted.Scoped.Staged p t part) (born : Born m.state)
+    (same : Restricted.Scoped.Keeps (afterStage profile mode p part).1 n)
+    (events : out.events = (afterStage profile mode p part).2.events) :
+    Sound m ⟨some m,.step i out,n⟩ (budgetFrom profile mode p t part) := by
+  obtain ⟨serial,roster,ledgers,_,_,later⟩ := admit_history accepted
+  have after := resume_sound (out := out) staged
+    (born.transfer roster fun q miss => (ledgers q).trans miss) same events
+  have grown := after.growth
+  refine ⟨?_,by rw [← serial]; exact after.reserved,fun o e inside => ?_⟩
+  · refine { born := grown.born
+             serial := grown.serial
+             time := grown.time
+             serialMono := by rw [← serial]; exact grown.serialMono
+             timeMono := Nat.le_trans later grown.timeMono
+             retired := by rw [← roster]; exact grown.retired
+             ledgers := fun o => by rw [← ledgers o]; exact grown.ledgers o
+             generation := by rw [← roster]; exact grown.generation
+             retained := fun o h => grown.retained o (by rw [ledgers]; exact h)
+             missing := fun o h => grown.missing o ((ledgers o).trans h)
+             ceiling := fun o s h => grown.ceiling o s (by rw [serial]; exact h) }
+  · obtain ⟨_,raw,w,_,prior,stored,report,address,batch,reported⟩ := after.reported o e inside
+    cases prior
+    cases report
+    rcases address with ⟨no,_⟩ | ⟨_,turn⟩
+    · exact nomatch no
+    obtain ⟨⟨owner,event⟩,head,hit⟩ := Option.bind_eq_some_iff.mp turn
+    obtain ⟨_,_,eq⟩ := Option.map_eq_some_iff.mp hit
+    cases eq
+    rcases native_origin accepted (List.mem_of_mem_head? head) with previous | rfl
+    · have empty : m.todo = [] := by simpa [Machine.busy] using idle
+      simp [empty] at previous
+    · exact ⟨m,raw,w,out,rfl,(accept_addressed accepted rfl).2.1 ▸ stored,rfl,
+        .inl ⟨rfl,(accept_target accepted rfl).1⟩,batch,reported⟩
+
+/-- The history of an ordinary and of a class-only application. -/
+theorem Run.calls (run : Run profile p cfg mode serialize m entries) :
+    Calls (Entry.contribution profile mode p cfg serialize) m entries := by
+  induction run with
+  | @start m out ok =>
+    have init := windows_initial_history ok
+    have one (o : Owner) : traceActions profile mode p cfg serialize [⟨none,.start out,m⟩] o =
+        (Entry.contribution profile mode p cfg serialize ⟨none,.start out,m⟩).actions o :=
+      List.flatMap_singleton ..
+    exact .start (e := ⟨none,.start out,m⟩) ⟨init.born,init.serial,fun o => one o ▸ init.samples o,
+      fun o => one o ▸ init.empty o,fun o => one o ▸ init.ledger o⟩
+  | @step m entries i next out _ ok ih =>
+    obtain ⟨idle,t,_,report,accepted,turn,reported⟩ := advance_accepted ok
+    rw [proceed_eq] at turn
+    refine ih.call (e := ⟨some m,.step i out,next⟩) ?_
+    simp only [Entry.contribution,accepted]
+    exact step_sound idle accepted (staged_portion profile mode p t) ih.fresh.born
+      (.of_state (by rw [turn]) (by rw [turn])) (by rw [turn,reported])
+  | @resume m entries next out _ ok ih =>
+    rw [proceed_eq] at ok
+    exact ih.call (e := ⟨some m,.resume out,next⟩) (resume_sound (staged_portion profile mode p m) ih.fresh.born
+      (.of_state (by rw [ok]) (by rw [ok])) (by rw [ok]))
+  | @host m entries change next _ ok ih =>
     obtain ⟨serial,clock,roster,ledgers⟩ := ok.keeps
-    exact ih.step (e := ⟨some m,.host change,next⟩) (silent_growth ih.born serial clock roster ledgers)
-  | @rejected m _ failure _ _ ih =>
-    exact ih.step (e := ⟨some m,.rejected failure,m⟩) (silent_growth ih.born rfl rfl rfl fun _ => rfl)
+    exact ih.call (e := ⟨some m,.host change,next⟩) (silent_sound ih.fresh.born serial clock roster ledgers)
+  | @rejected m entries failure _ _ ih =>
+    exact ih.call (e := ⟨some m,.rejected failure,m⟩) (silent_sound ih.fresh.born rfl rfl rfl fun _ => rfl)
+
+/-- Explicit evidence for every constructor of real initialized histories,
+including a failed input attempt and every host-only state change. -/
+theorem Run.fresh (run : Run profile p cfg mode serialize m entries) :
+    Fresh m entries (traceActions profile mode p cfg serialize entries) := run.calls.fresh
 
 /-- No historical mint, including an expired one from a retired address,
 can use the next global serial. -/

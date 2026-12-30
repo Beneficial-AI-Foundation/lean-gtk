@@ -33,7 +33,10 @@ input was handed to the application's `Windows.step`, and its answer is in the t
 order of the log. An input for a window that has closed is the exception. It is dropped with an
 empty answer. Skipped samples are never handed over: the input after them is, with the secure dwell of
 its window started again. The remaining answers of the turn, such as those to continuations and
-to keys released by the input method, are not described here. -/
+to keys released by the input method, are not described here.
+
+That the function is `Windows.step` is said for the ordinary start (`start`). A restricted application has another
+function there, and no statement names it. The rest is about every loop. -/
 def latency_loop_received : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits},
     (∀ (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (name data : ByteArray)
@@ -81,7 +84,10 @@ H-9. Switched off means unchanged. A new loop is switched off, and switching it 
 While it is off, no packet is decoded ahead, the oldest input is always the next one, and
 the application's state reaches it untouched. A turn cannot switch it on. One thing is the same in both modes and
 comes after this step: a press that was made before the rest on a protected target was over starts that rest anew
-(`press_made_reachable`). -/
+(`press_made_reachable`).
+
+What is said about a new loop is about the ordinary start (`start`). For the starts of a restricted application no
+statement says it. -/
 def latency_loop_off : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits},
     (∀ (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (name data : ByteArray)
