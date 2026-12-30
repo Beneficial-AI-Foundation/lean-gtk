@@ -335,8 +335,9 @@ def login_public_trace : Prop :=
   counts for nothing. 4b.turn has to show that a turn keeps this.
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
   proved for the answer to a paste (`login_route_paste`), a text event (`login_route_text`), a key (`login_route_keys`), a
-  refused cut (`login_route_refused_cut`) and a request for the focus (`login_route_request_focus`). Open are the pointer,
-  the clock, a new view, a new scale and the end of a window. The statements about text and keys ask that an editor of
+  refused cut (`login_route_refused_cut`), a request for the focus (`login_route_request_focus`), a new scale
+  (`login_route_rescale`) and the end of a window (`login_route_close`). Open are the pointer, the clock and a new view.
+  The statements about text and keys ask that an editor of
   one line is there only while a text field has the keyboard. `single_line_seated` proves this for every run.
 * The statement about keys asks for two more things (`State.Fielded`). A view with an editor of one line has none of
   several lines, and a password field has no handler for taps. Otherwise Space would press the field and a letter would

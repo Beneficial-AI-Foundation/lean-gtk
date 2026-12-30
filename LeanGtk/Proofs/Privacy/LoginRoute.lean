@@ -32,6 +32,12 @@ theorem login_route_refused_cut : Spec.login_route_refused_cut := fun cfg _ _ no
 
 theorem login_route_request_focus : Spec.login_route_request_focus := fun cfg _ _ id same => requestFocus_alike cfg same id
 
+theorem login_route_rescale : Spec.login_route_rescale := fun _ _ _ ratio blind unread same =>
+  rescale_alike .same unread blind.tells same ratio
+
+theorem login_route_close : Spec.login_route_close := fun _ _ _ blind unread same =>
+  close_alike .same unread blind.tells same
+
 theorem login_route_settings : Spec.login_route_settings := fun _ quiet =>
   ⟨fun subs => ⟨quiet.blind subs,quiet.unread subs⟩,quiet.deaf⟩
 

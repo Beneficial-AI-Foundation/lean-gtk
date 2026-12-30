@@ -4,6 +4,7 @@ import LeanGtk.App.LoginRoute.Text
 import LeanGtk.App.LoginRoute.Focus
 import LeanGtk.App.LoginRoute.Keys
 import LeanGtk.App.LoginRoute.Dispatch
+import LeanGtk.App.LoginRoute.End
 
 /-! # The router in two runs of the sign-in program (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.route)
 
