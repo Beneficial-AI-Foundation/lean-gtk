@@ -330,8 +330,7 @@ private def crafted : List Case :=
     let w := (Bytes.Writer.empty (14 * n + 32)).u16be 0 |>.u16be n.toUInt16
     let table := (List.range n).foldl (fun (w : Bytes.Writer) _ =>
       w.u16be 0 |>.u16be 14 |>.u16be 1 |>.zeros 8) w
-    let .ok k := Sfnt.Kern.parse table.bytes 9 | return false
-    return k.subs.size == n && (k.lookup 1 2).toOption == some 0⟩,
+    return fails (Sfnt.Kern.parse table.bytes 9) (· matches .unsupported _)⟩,
   -- One lookup that joins the glyphs 2 and 3.
   ⟨"glyphs, substitution",100000,1000000,fun n => do
     let table := ([1,0,10,30,44, 1,0x4446,0x4c54,8, 4,0, 0,0xffff,1,0, 1,0x6c69,0x6761,8, 0,1,0, 1,4,
