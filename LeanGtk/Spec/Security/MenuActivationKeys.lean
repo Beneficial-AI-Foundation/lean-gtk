@@ -46,7 +46,7 @@ def menu_keys_shortcut : Prop :=
     let e : Event := ⟨.key k,false⟩
     let out := Route.native cfg s now (.key k)
     cfg.commands = table.commands →
-    s.transfer = none → s.multiline = [] → s.editor = none →
+    s.transfer = none → s.multiline = .empty → s.editor = none →
     k.down = true → k.repeat = false → k.composition = .plain →
     Shortcut.resolve table.shortcuts (Route.scopes (Route.focused s)) k = some b →
     ∃ cmd ∈ cmds, (cmd.row model).binding = some b ∧ cmd.enabled model = true ∧
@@ -66,7 +66,7 @@ def menu_keys_row_key : Prop :=
     let e : Event := ⟨.key k,false⟩
     let out := Route.native cfg s now (.key k)
     cfg.commands = table.commands → cfg.keyReply = EventDispatch.widgetReply →
-    s.transfer = none → s.multiline = [] → s.editor = none →
+    s.transfer = none → s.multiline = .empty → s.editor = none →
     k.down = true → k.repeat = false → k.composition = .plain →
     (k.modifiers.shift = false ∧ k.modifiers.control = false ∧ k.modifiers.alt = false ∧
       k.modifiers.meta = false) → (k.logical = .enter ∨ k.logical = .space) →

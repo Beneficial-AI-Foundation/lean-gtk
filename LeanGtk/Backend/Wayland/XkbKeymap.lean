@@ -820,6 +820,9 @@ def repeats (map : XkbKeymap) (code : UInt32) : Bool :=
 /-- How many keys the keymap has. -/
 def size (map : XkbKeymap) : Nat := map.entries.size
 
+/-- How many levels all its keys have together. A level is one meaning of a key, of fixed size. -/
+def cells (map : XkbKeymap) : Nat := (map.entries.toList.map fun e => e.2.levels.size).sum
+
 /-- A physical event and its optional printable companion in dispatch order.
 Use the same control, meta and Alt suppression as the X11 keyboard. -/
 def events (map : XkbKeymap) (state : State) (code : UInt32) (down : Bool)
@@ -1072,6 +1075,99 @@ private theorem decode_coded {lim : Limits} {b : ByteArray} {map : XkbKeymap}
     (ok : decode lim b = .ok map) : Coded map.entries := by
   obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,ranged,made⟩ := decode_parts ok
   exact symbols_coded ranged made
+
+-- No key has more than eight levels.
+private def Narrow (entries : Std.TreeMap Nat XkbKey) : Prop :=
+  ∀ (n : Nat) (k : XkbKey), entries[n]? = some k → k.levels.size ≤ 8
+
+private theorem mapM_length {α β : Type} {f : α → Result β} :
+    ∀ {l : List α} {out : List β}, l.mapM f = .ok out → out.length = l.length
+  | [],_,ok => by cases ok; rfl
+  | x :: l,_,ok => by
+    rw [List.mapM_cons] at ok
+    obtain ⟨_,_,ok⟩ := bind_ok ok
+    obtain ⟨_,rest,ok⟩ := bind_ok ok
+    cases ok
+    exact congrArg (· + 1) (mapM_length rest)
+
+private theorem levels_few {ts : List String} {row : Array XkbLevel} (ok : levels ts = .ok row) : row.size ≤ 8 := by
+  unfold levels at ok
+  obtain ⟨_,_,ok⟩ := bind_ok ok
+  obtain ⟨rows,_,ok⟩ := bind_ok ok
+  extract_lets at ok
+  split at ok
+  · cases ok
+  rename_i few
+  have sized {f : List String → Result XkbLevel} (ok : rows.mapM f = .ok row) : row.size = rows.size := by
+    rw [Array.mapM_eq_mapM_toList] at ok
+    cases made : rows.toList.mapM f with
+    | error => rw [made] at ok; cases ok
+    | ok out => rw [made] at ok; cases ok; exact mapM_length made
+  have := sized ok
+  omega
+
+private theorem property_few {key next : Key} {row : List String} (h : key.first.size ≤ 8)
+    (ok : property key row = .ok next) : next.first.size ≤ 8 := by
+  simp only [property,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok
+       first
+         | exact h
+         | exact levels_few ‹_›
+         | (dsimp only; split <;> first | exact h | exact levels_few ‹_›))
+
+private theorem properties_few : ∀ {rows : List (List String)} {key next : Key}, key.first.size ≤ 8 →
+    rows.foldlM property key = .ok next → next.first.size ≤ 8
+  | [],_,_,h,ok => by cases ok; exact h
+  | _ :: _,_,_,h,ok => by
+    rw [List.foldlM_cons] at ok
+    obtain ⟨_,one,rest⟩ := bind_ok ok
+    exact properties_few (property_few h one) rest
+
+private theorem symbol_narrow {codes : Std.TreeMap String Nat} {r t : Rows} {row : List String}
+    (h : Narrow r.entries) (ok : symbol codes r row = .ok t) : Narrow t.entries := by
+  simp only [symbol,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | (cases ok
+       rename_i made
+       rw [← Array.foldlM_toList] at made
+       have few := properties_few (Nat.zero_le _) made
+       intro n k has
+       simp only [Std.TreeMap.getElem?_insert] at has
+       split at has
+       · cases has; exact few
+       · exact h n k has)
+
+private theorem symbols_narrow {codes : Std.TreeMap String Nat} {ts : List String} {map : XkbKeymap}
+    (ok : symbols codes ts = .ok map) : Narrow map.entries := by
+  simp only [symbols,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i done
+  split at ok <;> try contradiction
+  cases ok
+  rw [← Array.forIn_toList] at done
+  refine loop_keeps (P := fun r : Rows => Narrow r.entries) ?_ ?_ done
+  · intro row c r h got
+    split at got <;> try contradiction
+    cases got
+    exact symbol_narrow h (naming_ok ‹_›)
+  · intro n k has
+    simp at has
+
+private theorem sum_cap {α : Type} (f : α → Nat) (c : Nat) :
+    ∀ {l : List α}, (∀ x ∈ l, f x ≤ c) → (l.map f).sum ≤ c * l.length
+  | [],_ => Nat.zero_le _
+  | x :: l,h => by
+    have a := h x List.mem_cons_self
+    have b := sum_cap f c fun y mem => h y (List.mem_cons_of_mem _ mem)
+    rw [List.map_cons,List.sum_cons,List.length_cons,Nat.mul_succ]
+    omega
 
 /-- A key that repeats has a code of the keymap. -/
 theorem decode_repeats {lim : Limits} {b : ByteArray} {map : XkbKeymap} (ok : decode lim b = .ok map)
@@ -2029,6 +2125,16 @@ theorem decode_size {lim : Limits} {b : ByteArray} {map : XkbKeymap} (ok : decod
     map.size ≤ 4096 := by
   obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,ranged,read⟩ := decode_parts ok
   exact Work.small_table map.entries fun n has => (symbols_coded ranged read n has).2
+
+/-- It has at most eight levels for each key. -/
+theorem decode_cells {lim : Limits} {b : ByteArray} {map : XkbKeymap} (ok : decode lim b = .ok map) :
+    map.cells ≤ 32768 := by
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,read⟩ := decode_parts ok
+  have each := sum_cap (l := map.entries.toList) (fun e => e.2.levels.size) 8 fun e mem =>
+    symbols_narrow read e.1 e.2 (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp mem)
+  have few : map.entries.toList.length ≤ 4096 := by rw [Std.TreeMap.length_toList]; exact decode_size ok
+  unfold cells
+  omega
 
 end XkbKeymap
 end LeanGtk.Wayland

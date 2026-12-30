@@ -145,37 +145,55 @@ private def applyInput (limits : Limits) (v : Viewport) (now : Nat)
   | none => return v.start dst
   | some a => return old.scrollTo limits v.reduce now a dst
 
+/-- The tracks after a step in reverse order, before the limit, with the errors in reverse order. -/
+private structure Gathered where
+  tracks : List (Lifecycle.Owner × Anim.ScrollPhysics.State) := []
+  errors : List Error := []
+  dirty : Bool := false
+
+-- A track goes on while its owner lives and is an available scroll view.
+private def Gathered.carry (route : Route.State μ lim α) (nodes : List (LaidOut μ lim)) (force : Bool)
+    (now : Nat) (g : Gathered) (x : Lifecycle.Owner × Anim.ScrollPhysics.State) : Gathered :=
+  if Lifecycle.owner? route.session x.1.id != some x.1 then g else
+  match lookup route nodes force x.1.id with
+  | .error (.unsupported _) => g
+  | .error e => {g with errors := e :: g.errors}
+  | .ok v => {g with tracks := (v.owner,v.adjust now x.2) :: g.tracks}
+
+-- An input replaces the track of its view.
+private def Gathered.drive (route : Route.State μ lim α) (nodes : List (LaidOut μ lim)) (force : Bool)
+    (now : Nat) (g : Gathered) (input : Input) : Gathered :=
+  match lookup route nodes force input.request.id with
+  | .error e => {g with errors := e :: g.errors}
+  | .ok v =>
+    let old := (g.tracks.lookup v.owner).getD (v.start v.position)
+    match applyInput lim v now old input with
+    | .error e => {g with errors := e :: g.errors}
+    | .ok next =>
+      { tracks := (v.owner,next) :: g.tracks.filter (fun pair => pair.1 != v.owner)
+        errors := next.diagnostic.toList ++ g.errors
+        dirty := true }
+
+private def views (route : Route.State μ lim α) : List (LaidOut μ lim) :=
+  (route.root.map Focus.nodes).getD [] |>.filter (·.source.kind == .scrollView)
+
+private def gather (s : State) (route : Route.State μ lim α) (inputs : List Input)
+    (now : Nat) (force : Bool) : Gathered :=
+  inputs.foldl (Gathered.drive route (views route) force now)
+    (s.tracks.foldl (Gathered.carry route (views route) force now) {})
+
+-- `take` never cuts a track of a view within the limits (`advance_whole`).
 private def advance (s : State) (route : Route.State μ lim α) (inputs : List Input)
-    (now : Nat) (force committing : Bool) : Output := Id.run do
-  if s.tracks.isEmpty && inputs.isEmpty then return {state := {}}
-  let nodes := (route.root.map Focus.nodes).getD [] |>.filter (·.source.kind == .scrollView)
-  let mut tracks := []
-  let mut errors := []
-  let mut dirty := false
-  for (owner,old) in s.tracks do
-    if Lifecycle.owner? route.session owner.id != some owner then continue
-    match lookup route nodes force owner.id with
-    | .error (.unsupported _) => continue
-    | .error e => errors := e :: errors
-    | .ok v => tracks := (v.owner,v.adjust now old) :: tracks
-  for input in inputs do
-    match lookup route nodes force input.request.id with
-    | .error e => errors := e :: errors
-    | .ok v =>
-      let old := (tracks.lookup v.owner).getD (v.start v.position)
-      match applyInput lim v now old input with
-      | .error e => errors := e :: errors
-      | .ok next =>
-        if let some e := next.diagnostic then errors := e :: errors
-        tracks := (v.owner,next) :: tracks.filter (fun pair => pair.1 != v.owner)
-        dirty := true
-  let ordered := tracks.reverse
+    (now : Nat) (force committing : Bool) : Output :=
+  if s.tracks.isEmpty && inputs.isEmpty then {state := {}} else
+  let nodes := views route
+  let g := gather s route inputs now force
+  let ordered := g.tracks.reverse.take lim.nodes
   let writes := ordered.map fun (o,t) => (o,t.sample now)
-  for (owner,x) in writes do
-    if let some v := nodes.find? (·.id == owner.id) then
-      if x != v.box.scrollState.offset then dirty := true
+  let moved := writes.any fun (owner,x) =>
+    (nodes.find? (·.id == owner.id)).any fun v => x != v.box.scrollState.offset
   let live := if committing then ordered.filter (fun p => p.2.active now) else ordered
-  return ⟨⟨live⟩,writes,dirty,errors.reverse⟩
+  ⟨⟨live⟩,writes,g.dirty || moved,g.errors.reverse⟩
 
 /-- Process one host step. Pass the route immediately before input, the
 resulting route, Host.Output.events, and only the commands actually issued
@@ -191,6 +209,209 @@ publish the corrected retained positions on the next frame. -/
 def State.repair (s : State) (installed : Route.State μ lim α) (now : Nat)
     (forceReduce : Bool := false) : Output :=
   advance s installed [] now forceReduce true
+
+/-- All tracks after a step, in order, before the limit cuts the list. `State.update_whole` says that it
+cuts nothing. -/
+def State.updated (s : State) (before after : Route.State μ lim α) (events : List Event)
+    (commands : List Request) (now : Nat) (forceReduce : Bool := false) :
+    List (Lifecycle.Owner × Anim.ScrollPhysics.State) :=
+  (gather s after ((routed before after events).toList ++ commands.map (fun r => {request := r}))
+    now forceReduce).tracks.reverse
+
+/-! ## What the tracks take (Plan.md §4.1 S-7) -/
+
+private theorem advance_few (s : State) (route : Route.State μ lim α) (inputs : List Input)
+    (now : Nat) (force committing : Bool) :
+    let out := advance s route inputs now force committing
+    out.state.tracks.length ≤ lim.nodes ∧ out.writes.length ≤ lim.nodes := by
+  unfold advance
+  dsimp only
+  split
+  · exact ⟨Nat.zero_le _,Nat.zero_le _⟩
+  · have most := List.length_take_le lim.nodes (gather s route inputs now force).tracks.reverse
+    refine ⟨?_,by rw [List.length_map]; exact most⟩
+    dsimp only
+    split
+    · exact Nat.le_trans (List.length_filter_le ..) most
+    · exact most
+
+/-- A step keeps at most `nodes` tracks and writes at most as many positions. -/
+theorem State.update_few (s : State) (before after : Route.State μ lim α) (events : List Event)
+    (commands : List Request) (now : Nat) (force : Bool) :
+    (s.update before after events commands now force).state.tracks.length ≤ lim.nodes ∧
+      (s.update before after events commands now force).writes.length ≤ lim.nodes := advance_few ..
+
+/-- So does a repair. -/
+theorem State.repair_few (s : State) (installed : Route.State μ lim α) (now : Nat) (force : Bool) :
+    (s.repair installed now force).state.tracks.length ≤ lim.nodes ∧
+      (s.repair installed now force).writes.length ≤ lim.nodes := advance_few ..
+
+/-- One track for each owner. -/
+def State.Distinct (s : State) : Prop := (s.tracks.map (·.1)).Nodup
+
+-- Different owners, each the present owner of the identifier of a view in the list.
+private def Placed (route : Route.State μ lim α) (nodes : List (LaidOut μ lim))
+    (tracks : List (Lifecycle.Owner × Anim.ScrollPhysics.State)) : Prop :=
+  (tracks.map (·.1)).Nodup ∧ ∀ x ∈ tracks, Lifecycle.owner? route.session x.1.id = some x.1 ∧
+    x.1.id ∈ nodes.map (·.id)
+
+private theorem owner_id {session : Lifecycle.Session μ} {id : NodeId} {o : Lifecycle.Owner}
+    (h : Lifecycle.owner? session id = some o) : o.id = id := by
+  unfold Lifecycle.owner? at h
+  split at h <;> cases h
+  rfl
+
+private theorem lookup_ok {route : Route.State μ lim α} {nodes : List (LaidOut μ lim)} {force : Bool}
+    {id : NodeId} {v : Viewport} (h : lookup route nodes force id = .ok v) :
+    v.owner.id = id ∧ Lifecycle.owner? route.session id = some v.owner ∧ id ∈ nodes.map (·.id) := by
+  simp only [lookup,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i owner found
+  split at h <;> try contradiction
+  rename_i t only
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  cases h
+  have mem : t ∈ nodes.filter (·.id == id) := by rw [only]; exact List.mem_singleton_self _
+  obtain ⟨mem,same⟩ := List.mem_filter.mp mem
+  exact ⟨owner_id found,found,List.mem_map.mpr ⟨t,mem,eq_of_beq same⟩⟩
+
+private theorem Placed.cons {route : Route.State μ lim α} {nodes : List (LaidOut μ lim)}
+    {tracks : List (Lifecycle.Owner × Anim.ScrollPhysics.State)} (h : Placed route nodes tracks)
+    {force : Bool} {id : NodeId} {v : Viewport} (ok : lookup route nodes force id = .ok v)
+    (new : v.owner ∉ tracks.map (·.1)) (p : Anim.ScrollPhysics.State) :
+    Placed route nodes ((v.owner,p) :: tracks) := by
+  obtain ⟨same,own,mem⟩ := lookup_ok ok
+  refine ⟨by rw [List.map_cons,List.nodup_cons]; exact ⟨new,h.1⟩,fun x hx => ?_⟩
+  rcases List.mem_cons.mp hx with rfl | hx
+  · dsimp only; rw [same]; exact ⟨own,mem⟩
+  · exact h.2 x hx
+
+private theorem carry_placed (route : Route.State μ lim α) (nodes : List (LaidOut μ lim)) (force : Bool)
+    (now : Nat) (xs : List (Lifecycle.Owner × Anim.ScrollPhysics.State)) (g : Gathered)
+    (h : Placed route nodes g.tracks) (apart : (g.tracks.map (·.1) ++ xs.map (·.1)).Nodup) :
+    Placed route nodes (xs.foldl (Gathered.carry route nodes force now) g).tracks := by
+  induction xs generalizing g with
+  | nil => exact h
+  | cons x xs ih =>
+    have rest : (g.tracks.map (·.1) ++ xs.map (·.1)).Nodup :=
+      apart.sublist (List.Sublist.append (List.Sublist.refl _) (List.sublist_cons_self ..))
+    rw [List.foldl_cons]
+    unfold Gathered.carry
+    split
+    · exact ih _ h rest
+    rename_i live
+    have live : Lifecycle.owner? route.session x.1.id = some x.1 := by simpa using live
+    split
+    · exact ih _ h rest
+    · exact ih _ h rest
+    · rename_i v ok
+      have own : v.owner = x.1 := Option.some.inj ((lookup_ok ok).2.1.symm.trans live)
+      have moved := List.perm_middle.nodup_iff.mp apart
+      rw [List.nodup_cons] at moved
+      refine ih _ (h.cons ok (fun mem => moved.1 (List.mem_append_left _ (show x.1 ∈ _ from own ▸ mem))) _) ?_
+      dsimp only
+      rw [List.map_cons,List.cons_append,List.nodup_cons,own]
+      exact moved
+
+private theorem drive_placed (route : Route.State μ lim α) (nodes : List (LaidOut μ lim)) (force : Bool)
+    (now : Nat) (xs : List Input) (g : Gathered) (h : Placed route nodes g.tracks) :
+    Placed route nodes (xs.foldl (Gathered.drive route nodes force now) g).tracks := by
+  induction xs generalizing g with
+  | nil => exact h
+  | cons x xs ih =>
+    rw [List.foldl_cons]
+    refine ih _ ?_
+    unfold Gathered.drive
+    split
+    · exact h
+    rename_i v ok
+    dsimp only
+    split
+    · exact h
+    · have kept : Placed route nodes (g.tracks.filter fun pair => pair.1 != v.owner) :=
+        ⟨h.1.sublist (List.filter_sublist.map _),fun x hx => h.2 x (List.mem_filter.mp hx).1⟩
+      refine kept.cons ok (fun mem => ?_) _
+      obtain ⟨y,hy,same⟩ := List.mem_map.mp mem
+      simpa [same] using (List.mem_filter.mp hy).2
+
+private theorem gather_placed {s : State} (h : s.Distinct) (route : Route.State μ lim α)
+    (inputs : List Input) (now : Nat) (force : Bool) :
+    Placed route (views route) (gather s route inputs now force).tracks :=
+  drive_placed _ _ _ _ _ _ (carry_placed _ _ _ _ _ _ ⟨List.nodup_nil,fun _ h => nomatch h⟩ (by simpa [State.Distinct] using h))
+
+private theorem Placed.few {route : Route.State μ lim α} {nodes : List (LaidOut μ lim)}
+    {tracks : List (Lifecycle.Owner × Anim.ScrollPhysics.State)} (h : Placed route nodes tracks) :
+    tracks.length ≤ nodes.length := by
+  have ids : (tracks.map (·.1.id)).Nodup := by
+    obtain ⟨apart,own⟩ := h
+    induction tracks with
+    | nil => exact List.nodup_nil
+    | cons x xs ih =>
+      rw [List.map_cons,List.nodup_cons] at apart ⊢
+      refine ⟨fun mem => apart.1 ?_,ih apart.2 fun y hy => own y (List.mem_cons_of_mem _ hy)⟩
+      obtain ⟨y,hy,same⟩ := List.mem_map.mp mem
+      have a := (own x List.mem_cons_self).1
+      have b := (own y (List.mem_cons_of_mem _ hy)).1
+      rw [same,a] at b
+      exact List.mem_map.mpr ⟨y,hy,(Option.some.inj b).symm⟩
+  have := ids.length_le_of_subset (l₂ := nodes.map (·.id)) (by
+    intro i mem
+    obtain ⟨x,hx,rfl⟩ := List.mem_map.mp mem
+    exact (h.2 x hx).2)
+  simpa using this
+
+private theorem advance_whole {s : State} (h : s.Distinct) (route : Route.State μ lim α)
+    (inputs : List Input) (now : Nat) (force committing : Bool)
+    (fits : ∀ r, route.root = some r → (Focus.nodes r).length ≤ lim.nodes) :
+    (advance s route inputs now force committing).state.Distinct ∧
+      (gather s route inputs now force).tracks.reverse.take lim.nodes =
+        (gather s route inputs now force).tracks.reverse := by
+  have placed := gather_placed h route inputs now force
+  have few : (views route).length ≤ lim.nodes := by
+    refine Nat.le_trans (List.length_filter_le ..) ?_
+    cases root : route.root with
+    | none => exact Nat.zero_le _
+    | some r => exact fits r root
+  have whole := List.take_of_length_le (l := (gather s route inputs now force).tracks.reverse)
+    (by rw [List.length_reverse]; exact Nat.le_trans placed.few few)
+  refine ⟨?_,whole⟩
+  unfold advance
+  dsimp only
+  split
+  · exact List.nodup_nil
+  rw [whole]
+  have back : ((gather s route inputs now force).tracks.reverse.map (·.1)).Nodup := by
+    rw [List.map_reverse]; exact (List.reverse_perm _).nodup_iff.mpr placed.1
+  unfold State.Distinct
+  dsimp only
+  split
+  · exact back.sublist (List.filter_sublist.map _)
+  · exact back
+
+/-- In a view of at most `nodes` nodes the limit cuts no track. Each owner has one track. -/
+theorem State.update_whole {s : State} (h : s.Distinct) (before after : Route.State μ lim α)
+    (events : List Event) (commands : List Request) (now : Nat) (force : Bool)
+    (fits : ∀ r, after.root = some r → (Focus.nodes r).length ≤ lim.nodes) :
+    (s.update before after events commands now force).state.Distinct ∧
+      (s.update before after events commands now force).state.tracks =
+        s.updated before after events commands now force := by
+  have whole := advance_whole h after
+    ((routed before after events).toList ++ commands.map (fun r => {request := r})) now force false fits
+  refine ⟨whole.1,?_⟩
+  unfold State.update State.updated advance
+  dsimp only
+  split
+  · rename_i none
+    rw [Bool.and_eq_true,List.isEmpty_iff,List.isEmpty_iff] at none
+    rw [gather,none.1,none.2]
+    rfl
+  · exact whole.2
+
+/-- A repair keeps one track for each owner. -/
+theorem State.repair_distinct {s : State} (h : s.Distinct) (installed : Route.State μ lim α) (now : Nat)
+    (force : Bool) (fits : ∀ r, installed.root = some r → (Focus.nodes r).length ≤ lim.nodes) :
+    (s.repair installed now force).state.Distinct := (advance_whole h installed [] now force true fits).1
 
 private theorem install_depth (out : Output) (session : Lifecycle.Session μ) (r : Retained μ) :
     Nested.depth (install out session r) = Nested.depth r ∧

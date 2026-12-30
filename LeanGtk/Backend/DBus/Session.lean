@@ -1,3 +1,4 @@
+import LeanGtk.Core.Depth
 import LeanGtk.Backend.DBus.Auth
 import LeanGtk.Backend.DBus.Export
 
@@ -131,7 +132,9 @@ def State.emit (s : State lim) (path interface member : String) (signature : Str
   let w ← c.emit ⟨.little,4,1,0,Export.withSignature signature fields,body⟩
   return ⟨{s with phase := .binary w.state},w.serial,w.bytes⟩
 
+-- Each of them is a pending call, so the check fails only where `call` would.
 private def control (s : State lim) (member arg : String) (op : Operation) : Result (Write lim) := do
+  lim.check .eventQueue (s.controls.length + 1)
   let w ← s.call {
     destination := Client.bus, path := "/org/freedesktop/DBus", interface := some Client.bus,
     member, signature := "s", body := [.atom (.string arg)] }
@@ -329,6 +332,7 @@ theorem State.emit_name {path intf member signature : String} {body : List Value
 private theorem control_name {member arg : String} {op : Operation}
     (ok : control s member arg op = .ok w) : w.state.uniqueName = s.uniqueName := by
   simp only [control,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
   split at ok <;> try contradiction
   rename_i sent issued
   cases ok
@@ -548,5 +552,291 @@ theorem State.feed_signal {chunk : ByteArray} {r : Step lim} {sender : String} {
       · rename_i full
         simp [State.unread,eq_of_beq full]
       · rfl
+
+/-! ## What a session keeps (Plan.md §4.1 S-6) -/
+
+/-- The rules that the bus was asked to add and has not confirmed. -/
+private def adding (controls : List (UInt32 × Operation)) : List Rule := controls.filterMap fun
+  | (_,.change rule true) => some rule
+  | _ => none
+
+/-- The bytes of the path of a rule. Its names and its signature have at most 255 bytes each. -/
+def Rule.pathBytes (r : Rule) : Nat := (r.path.getD "").utf8ByteSize
+
+/-- A session keeps at most `displayReply` bytes that it received, `eventQueue` own requests to the bus, as many
+rules, active or requested, whose paths have at most `displayReply` bytes together, and one table of methods. -/
+structure State.Small (s : State lim) : Prop where
+  private mk ::
+  /-- The buffer, with the part that was read already. -/
+  input : s.input.size ≤ lim.displayReply
+  private controls : s.controls.length ≤ lim.eventQueue
+  private rules : s.rules.length + (adding s.controls).length ≤ lim.eventQueue
+  private paths : (s.rules.map Rule.pathBytes).sum + ((adding s.controls).map Rule.pathBytes).sum ≤ lim.displayReply
+  /-- The exported methods. -/
+  methods : ∃ t : Export.Table, s.methods = t ∧ t.Small lim
+
+/-- What the application asked the bus and still waits for, and the rules, with the bytes of their paths. -/
+def State.counts (s : State lim) : Nat × Nat × Nat :=
+  (s.controls.length,s.rules.length + (adding s.controls).length,
+    (s.rules.map Rule.pathBytes).sum + ((adding s.controls).map Rule.pathBytes).sum)
+
+/-- The bytes of the buffer. -/
+def State.inputBytes (s : State lim) : Nat := s.input.size
+
+/-- The table of the exported methods. -/
+def State.exports (s : State lim) : Export.Table := s.methods
+
+/-- The bounds in terms of the public measures. -/
+theorem State.Small.bounds (h : s.Small) :
+    s.inputBytes ≤ lim.displayReply ∧ s.counts.1 ≤ lim.eventQueue ∧ s.counts.2.1 ≤ lim.eventQueue ∧
+      s.counts.2.2 ≤ lim.displayReply ∧ s.exports.Small lim := by
+  obtain ⟨_,rfl,small⟩ := h.methods
+  exact ⟨h.input,h.controls,h.rules,h.paths,small⟩
+
+/-- A new session. -/
+theorem start_small {address : Address} {uid : UInt32} {bytes : ByteArray}
+    (ok : start lim address uid = .ok (s,bytes)) : s.Small ∧ bytes.size ≤ lim.displayReply := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i first
+  cases ok
+  exact ⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,_,rfl,.inl rfl⟩,Auth.start_size first⟩
+
+/-- New exports take the place of the old ones. -/
+theorem State.expose_small {methods : List Export.Method} (h : s.Small) (ok : s.expose methods = .ok t) :
+    t.Small := by
+  simp only [State.expose,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨h.input,h.controls,h.rules,h.paths,_,rfl,Export.build_small (by assumption)⟩
+
+/-- A call changes only the client. -/
+theorem State.call_small {c : Client.Call} (h : s.Small) (ok : s.call c = .ok w) : w.state.Small := by
+  simp only [State.call,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  cases ok
+  exact {h with}
+
+/-- So does the end of a call. -/
+theorem State.cancel_small {serial : UInt32} (h : s.Small) (ok : s.cancel serial = .ok t) : t.Small := by
+  simp only [State.cancel,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  cases ok
+  exact {h with}
+
+/-- So does a signal. -/
+theorem State.emit_small {path intf member signature : String} {body : List Value}
+    {dest : Option String} (h : s.Small) (ok : s.emit path intf member signature body dest = .ok w) :
+    w.state.Small := by
+  simp only [State.emit,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals
+    cases ok
+    exact {h with}
+
+private theorem control_small {member arg : String} {op : Operation} (h : s.Small)
+    (rules : s.rules.length + (adding ((0,op) :: s.controls)).length ≤ lim.eventQueue)
+    (paths : (s.rules.map Rule.pathBytes).sum + ((adding ((0,op) :: s.controls)).map Rule.pathBytes).sum ≤
+      lim.displayReply)
+    (ok : control s member arg op = .ok w) : w.state.Small := by
+  simp only [control,State.call,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  rename_i room _ _ called
+  have room := (Limits.check_eq_ok_iff ..).mp room
+  cases ok
+  repeat' first | contradiction | split at called
+  cases called
+  have same (n : UInt32) : adding ((n,op) :: s.controls) = adding ((0,op) :: s.controls) := by
+    cases op with
+    | owner => rfl
+    | change _ add => cases add <;> rfl
+  exact ⟨h.input,room,by dsimp only; rw [same]; exact rules,by dsimp only; rw [same]; exact paths,h.methods⟩
+
+/-- The question for an owner is one request more. -/
+theorem State.resolve_small {name : String} (h : s.Small) (ok : s.resolve name = .ok w) : w.state.Small := by
+  simp only [State.resolve,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact control_small (op := .owner name) h h.rules h.paths ok
+
+private theorem change_small {rule : Rule} {add : Bool} (h : s.Small) (ok : change s rule add = .ok w) :
+    w.state.Small := by
+  simp only [change,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i one
+  have one := Nested.loop_ok (fun front (a : Nat) => a = (front.map Rule.pathBytes).sum) rfl (by
+    intro front r a t _ h step
+    cases step
+    refine ⟨_,rfl,?_⟩
+    simp [h,Rule.pathBytes]) one
+  split at ok <;> try contradiction
+  rename_i two
+  have two := Nested.loop_ok (fun front (a : Nat × Nat) =>
+      a.1 = s.rules.length + (adding front).length ∧
+      a.2 = (s.rules.map Rule.pathBytes).sum + ((adding front).map Rule.pathBytes).sum) ⟨rfl,one⟩ (by
+    intro front r a t _ h step
+    obtain ⟨n,op⟩ := r
+    simp only [adding,List.filterMap_append,List.length_append,List.map_append,List.sum_append] at h ⊢
+    repeat' first | contradiction | split at step
+    all_goals
+      cases step
+      refine ⟨_,rfl,?_⟩
+      simp_all [Rule.pathBytes,Nat.add_assoc]) two
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i count
+    split at ok <;> try contradiction
+    rename_i bytes
+    have count : _ ≤ lim.eventQueue := (Limits.check_eq_ok_iff ..).mp count
+    have bytes : _ ≤ lim.displayReply := (Limits.check_eq_ok_iff ..).mp bytes
+    cases show add = true by assumption
+    refine control_small h ?_ ?_ ok <;>
+      simp only [adding,List.filterMap_cons,List.length_cons,List.map_cons,List.sum_cons,Rule.pathBytes] at * <;> omega
+  · rename_i no
+    cases add with
+    | true => exact absurd rfl no
+    | false => exact control_small (op := .change rule false) h h.rules h.paths ok
+
+/-- A rule is asked for only if there is room for it. -/
+theorem State.subscribe_small {rule : Rule} (h : s.Small) (ok : s.subscribe rule = .ok w) : w.state.Small :=
+  change_small h ok
+
+/-- A rule stays until the bus has confirmed that it is gone. -/
+theorem State.unsubscribe_small {rule : Rule} (h : s.Small) (ok : s.unsubscribe rule = .ok w) : w.state.Small :=
+  change_small h ok
+
+-- An answered request leaves the list, and a confirmed rule changes from one list to the other.
+private theorem answered (f : Rule → Nat) (controls : List (UInt32 × Operation)) (serial : UInt32) :
+    ((adding (controls.filter fun x => x.1 != serial)).map f).sum ≤ ((adding controls).map f).sum ∧
+    ∀ rule n, controls.find? (fun x => x.1 == serial) = some (n,.change rule true) →
+      f rule + ((adding (controls.filter fun x => x.1 != serial)).map f).sum ≤ ((adding controls).map f).sum := by
+  induction controls with
+  | nil => simp [adding]
+  | cons x xs ih =>
+    obtain ⟨n,op⟩ := x
+    obtain ⟨less,found⟩ := ih
+    by_cases same : n = serial
+    · subst same
+      simp only [List.filter_cons,bne_self_eq_false,Bool.false_eq_true,↓reduceIte,List.find?_cons,beq_self_eq_true,
+        Option.some.injEq,Prod.mk.injEq]
+      have split : ((adding ((n,op) :: xs)).map f).sum =
+          ((adding [(n,op)]).map f).sum + ((adding xs).map f).sum := by
+        rw [show (n,op) :: xs = [(n,op)] ++ xs from rfl]
+        simp only [adding,List.filterMap_append,List.map_append,List.sum_append]
+      rw [split]
+      refine ⟨by omega,?_⟩
+      rintro rule _ ⟨rfl,rfl⟩
+      simp only [adding,List.filterMap_cons,List.filterMap_nil,List.map_cons,List.map_nil,List.sum_cons,List.sum_nil]
+      exact Nat.add_le_add_left less _
+    · have one : (n != serial) = true := by simpa using same
+      have two : (n == serial) = false := by simpa using same
+      simp only [List.filter_cons,one,↓reduceIte,List.find?_cons,two]
+      have split (ys : List (UInt32 × Operation)) : ((adding ((n,op) :: ys)).map f).sum =
+          ((adding [(n,op)]).map f).sum + ((adding ys).map f).sum := by
+        rw [show (n,op) :: ys = [(n,op)] ++ ys from rfl]
+        simp only [adding,List.filterMap_append,List.map_append,List.sum_append]
+      rw [split xs,split (xs.filter fun x => x.1 != serial)]
+      refine ⟨by omega,fun rule m at' => ?_⟩
+      have := found rule m at'
+      omega
+
+private theorem finish_small {serial : UInt32} {m : Message} {failed : Bool} {r : Step lim} (h : s.Small)
+    (ok : finish s serial m failed = .ok r) : r.state.Small := by
+  have ones (xs : List Rule) : (xs.map fun _ => 1).sum = xs.length := by induction xs <;> simp_all [Nat.add_comm]
+  have few := answered (fun _ => 1) s.controls serial
+  have small := answered Rule.pathBytes s.controls serial
+  simp only [ones] at few
+  have rest : (s.controls.filter fun x => x.1 != serial).length ≤ lim.eventQueue :=
+    Nat.le_trans (List.length_filter_le ..) h.controls
+  have rules := h.rules
+  have paths := h.paths
+  have less : State.Small {s with controls := s.controls.filter fun x => x.1 != serial} :=
+    ⟨h.input,rest,by dsimp only; omega,by dsimp only; omega,h.methods⟩
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok
+  all_goals first | exact less | skip
+  · rename_i rule adds found _ yes
+    cases yes
+    have few := few.2 rule _ found
+    have small := small.2 rule _ found
+    refine ⟨h.input,rest,?_,?_,h.methods⟩ <;>
+      simp only [done,List.length_cons,List.map_cons,List.sum_cons] <;> omega
+  · rename_i rule _ _ _ _
+    have gone : (s.rules.erase rule).length ≤ s.rules.length := List.length_erase_le
+    have bytes : ((s.rules.erase rule).map Rule.pathBytes).sum ≤ (s.rules.map Rule.pathBytes).sum := by
+      generalize s.rules = xs
+      induction xs with
+      | nil => simp
+      | cons x xs ih =>
+        rw [List.erase_cons]
+        split <;> simp only [List.map_cons,List.sum_cons] <;> omega
+    exact ⟨h.input,rest,by simp only [done]; omega,by simp only [done]; omega,h.methods⟩
+
+private theorem dispatch_small {c : Client.State lim} {ev : Client.Event} {r : Step lim} (h : s.Small)
+    (ok : dispatch s c ev = .ok r) : r.state.Small := by
+  have moved : State.Small {s with phase := .binary c} := {h with}
+  cases ev with
+  | returned | failed => exact finish_small moved ok
+  | registered | ignored => cases ok; exact moved
+  | signal => simp only [dispatch,pure,Except.pure] at ok; split at ok <;> cases ok <;> exact moved
+  | method =>
+    simp only [dispatch,bind,Except.bind,pure,Except.pure] at ok
+    repeat' first | contradiction | split at ok
+    all_goals
+      cases ok
+      exact {h with}
+
+/-- One message at a time, however the bytes arrive. -/
+theorem State.feed_small {chunk : ByteArray} {r : Step lim} (h : s.Small) (ok : s.feed chunk = .ok r) :
+    r.state.Small := by
+  simp only [State.feed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i room
+  have room : _ ≤ lim.displayReply := (Limits.check_eq_ok_iff ..).mp room
+  split at ok
+  · split at ok <;> try contradiction
+    rename_i fed
+    split at ok
+    · cases ok; exact {h with}
+    · split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      cases ok
+      have := Auth.feed_rest fed
+      exact ⟨by simp only [done]; omega,h.controls,h.rules,h.paths,h.methods⟩
+  · have grown : (append s chunk).Small := by
+      unfold append
+      split
+      · exact h
+      · refine ⟨?_,h.controls,h.rules,h.paths,h.methods⟩
+        unfold State.buffered at room
+        split
+        · rename_i zero
+          have := eq_of_beq zero
+          rw [ByteArray.size_append]
+          omega
+        · rw [ByteArray.size_append,ByteArray.size_extract]
+          omega
+    split at ok <;> try contradiction
+    split at ok
+    · cases ok; exact grown
+    · refine dispatch_small ?_ ok
+      split
+      · exact ⟨Nat.zero_le _,grown.controls,grown.rules,grown.paths,grown.methods⟩
+      · exact {grown with}
+
+/-- The calls that wait for an answer of the bus. -/
+def State.outstanding (s : State lim) : Nat :=
+  match s.phase with
+  | .binary c => c.outstanding
+  | .auth _ => 0
+
+/-- The client refuses a call over the limit. -/
+theorem State.outstanding_le (s : State lim) : s.outstanding ≤ lim.eventQueue := by
+  unfold State.outstanding
+  split
+  · exact (Client.State.outstanding_lt _).1
+  · exact Nat.zero_le _
 
 end LeanGtk.DBus.Session

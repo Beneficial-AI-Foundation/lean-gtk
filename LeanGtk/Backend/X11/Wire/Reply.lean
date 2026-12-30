@@ -437,6 +437,21 @@ def read (lim : Limits) (kind : ReplyKind) : Decoder Reply := fun r =>
       if tail.atEnd && reply.size == p.size then .ok (reply,s)
       else .error (.malformed r.source tail.pos "inconsistent reply size")
 
+/-- A decoded reply has the size of its packet, which is within the limit. -/
+theorem read_size {lim : Limits} {kind : ReplyKind} {r next : Reader} {x : Reply}
+    (ok : read lim kind r = .ok (x,next)) : x.size ≤ lim.displayReply := by
+  unfold read at ok
+  split at ok <;> try contradiction
+  rename_i framed
+  obtain ⟨_,_,_,_,_,_,hi,_⟩ := Packet.inspect_ok (Packet.read_ok framed)
+  repeat' split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i checks
+  cases ok
+  rw [beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp checks).2]
+  exact hi
+
 /-- A successful extension query always carries the presence bit and codes. -/
 theorem read_extension {lim : Limits} {r next : Reader} {x : Reply}
     (ok : read lim .queryExtension r = .ok (x,next)) :

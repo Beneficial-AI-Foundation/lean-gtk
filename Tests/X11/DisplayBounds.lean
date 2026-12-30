@@ -132,6 +132,9 @@ private def changes (font : Face small) : Bool := Option.isSome do
   guard (s.staged == 190 && s.staged ≤ 2*small.eventQueue && s.ordered)
   guard (s.windows.length == 64 && s.client.staged.isEmpty && s.client.due == 0)
   guard (s.pending ≤ small.eventQueue)
+  -- One key table for all windows, of one key code with two symbols. Only the newest keys are remembered.
+  let wire ← s.client.session
+  guard (wire.keyBytes > 0 && wire.monitorBytes == 0 && wire.remembered == 63)
   let .error (.limitExceeded .eventQueue 129 128) := replaced font 63 64 1 | none
   -- The same with many iterations to a step.
   let t ← (replaced font 63 63 64).toOption
@@ -209,6 +212,12 @@ private def slow (font : Face .default) : Bool := Option.isSome do
   guard ((keep {}).loop.stallAt == some due && (keep {}).loop.off == busy.batch.loop.off)
   let .error (.protocol "X11" "display write stalled") := s.run (pause 30 100) 40 | none
 
+/-- `count` windows with a hand, of which those with an even number live, and place for `most`. -/
+private def pointed (count most : Nat) : List Nat :=
+  let owner := fun n => (⟨.number n,n⟩ : WindowRoster.Owner)
+  let s := (List.range count).foldl (fun (s : Pointer.State) n => s.point (owner n) .pointer) {}
+  (s.keep (fun o => o.birth % 2 == 0) most).views.map (·.owner.birth)
+
 /-- Changes of the windows, the output of a step and what is left of a write. -/
 def suite : Suite where
   name := "x11.display-bounds"
@@ -219,6 +228,8 @@ def suite : Suite where
     let .ok narrow := Face.parse tight bytes | return ← expect "font" false
     return (← expect "63 and 64 windows replaced in one turn" (changes wide)) +
       (← expect "a frame larger than the output limit" (output narrow wide)) +
-      (← expect "a slow and a stopped server" (slow usual))
+      (← expect "a slow and a stopped server" (slow usual)) +
+      (← expect "shapes of closed windows are forgotten, and of those over the limit"
+        (pointed 10 20 == [0,2,4,6,8] && pointed 10 5 == [0,2,4,6,8] && pointed 10 3 == [0,2,4]))
 
 end Tests.X11.DisplayBounds

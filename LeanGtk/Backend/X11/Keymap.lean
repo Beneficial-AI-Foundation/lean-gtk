@@ -136,12 +136,35 @@ def ofXkb (first last : UInt8) (map : XkbMap.SymMap) (mods : Wire.ReplyData) : O
       m.shiftLock, some map, fun _ => rfl⟩
   | _ => none
 
+/-- Bytes of the symbols, as in the answer of the server that holds them. -/
+def bytes (m : Keymap) : Nat := 4 * m.syms.size + (m.byLayout.map (·.wireSize)).getD 0
+
 /-- Use the setup keycode range and corresponding full mapping replies. -/
 def ofReplies (first last : UInt8) (keys mods : Wire.ReplyData) (xkb : Bool := false) :
     Option Keymap :=
   match keys, mods with
   | .keyboardMapping w syms, .modifierMapping n codes => create first last w syms n codes xkb
   | _, _ => none
+
+/-- The core table holds the symbols of its answer. -/
+theorem ofReplies_bytes {first last : UInt8} {keys mods : Wire.ReplyData} {xkb : Bool} {m : Keymap}
+    (ok : ofReplies first last keys mods xkb = some m) : m.bytes ≤ (Wire.Reply.mk 0 keys).size := by
+  unfold ofReplies at ok
+  split at ok
+  case h_2 => cases ok
+  simp only [create,bind,Option.bind,pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; simp [bytes,Wire.Reply.size])
+
+/-- The table by layout holds the symbols of its answer. -/
+theorem ofXkb_bytes {first last : UInt8} {map : XkbMap.SymMap} {mods : Wire.ReplyData} {m : Keymap}
+    (ok : ofXkb first last map mods = some m) : m.bytes = map.wireSize := by
+  unfold ofXkb at ok
+  split at ok
+  case h_2 => cases ok
+  simp only [bind,Option.bind,pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; simp [bytes])
 
 private def active (state mask : UInt16) : Bool := state &&& mask != 0
 

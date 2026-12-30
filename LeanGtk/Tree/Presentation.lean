@@ -194,4 +194,21 @@ theorem present_source (t : LaidOut μ lim) (s : Samples) (a : Option Rect) :
   rw [project]
   rfl
 
+private theorem project_worded (s : Samples) (t : LaidOut μ lim) (a : Option Rect) (h : Bool) (d : Len)
+    (few : t.Worded) : (project s t a h d).Worded := by
+  induction t using Nested.induct generalizing a h d with | step t ih =>
+  refine .node ?_ fun c mem => ?_
+  · intro p eq
+    rw [project] at eq
+    exact few t .self p eq
+  · obtain ⟨i,at'⟩ := Array.mem_iff_getElem?.mp mem
+    rw [project_child] at at'
+    obtain ⟨child,found,rfl⟩ := Option.map_eq_some_iff.mp at'
+    have mem := Array.mem_of_getElem? found
+    exact ih child (Array.mem_toList_iff.mpr mem) _ _ _ (few.child mem)
+
+/-- An animated presentation has the paragraphs of its layout (Plan.md §4.1 S-4). -/
+theorem present_worded {t : LaidOut μ lim} (few : t.Worded) (s : Samples) (a : Option Rect) :
+    (t.present s a).Worded := project_worded s t a false 0 few
+
 end LeanGtk.LaidOut

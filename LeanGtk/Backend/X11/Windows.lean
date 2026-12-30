@@ -858,6 +858,19 @@ def State.table? (s : State lim) (keys mods : ReplyData)
       s.coreTable? keys mods
   | _,_ => s.coreTable? keys mods
 
+private theorem State.table_bytes {s : State lim} {keys mods : ReplyData} {symbols : Option XkbMap.SymMap}
+    {m : Keymap} (ok : s.table? keys mods symbols = some m) {n : Nat} (core : (Reply.mk 0 keys).size ≤ n)
+    (exact_ : ∀ map, symbols = some map → map.wireSize ≤ n) : m.bytes ≤ n := by
+  have plain {m : Keymap} (ok : s.coreTable? keys mods = some m) : m.bytes ≤ n := by
+    unfold State.coreTable? at ok
+    exact Nat.le_trans (Keymap.ofReplies_bytes ok) core
+  unfold State.table? at ok
+  split at ok
+  · rcases Option.or_eq_some_iff.mp ((Option.orElse_eq_or ..).symm.trans ok) with ok | ⟨_,ok⟩
+    · exact Nat.le_trans (Nat.le_of_eq (Keymap.ofXkb_bytes ok)) (exact_ _ rfl)
+    · exact plain ok
+  · exact plain ok
+
 private def State.install (s : State lim) (r : Refresh) (mods : ReplyData) : Result (State lim) := do
   let some keys := r.keys | throw (.protocol "X11" "missing key mapping")
   let t := {s with refresh := none}
@@ -8539,10 +8552,74 @@ private def lastJob? (j : Job) : Option Owner := match j.after with
 private def Ending (s : State lim) (o : Owner) : Prop :=
   o ∈ s.jobs.filterMap lastJob? ∨ o ∈ s.tickets.filterMap (ending? ·.2)
 
+-- The key table, the answers for the next one, and the monitors come from replies within the limit.
+private structure Tables (lim : Limits) (map : Option Keymap) (refresh : Option Refresh)
+    (outputs : Option RandR.Snapshot) : Prop where
+  keymap : ∀ k, map = some k → k.bytes ≤ lim.displayReply
+  keys : ∀ r data, refresh = some r → r.keys = some data → (Reply.mk 0 data).size ≤ lim.displayReply
+  symbols : ∀ r m, refresh = some r → r.symbols = some m → m.wireSize ≤ lim.displayReply
+  monitors : ∀ m, outputs = some m → (Reply.mk 0 (.randr (.monitors m))).size ≤ lim.displayReply
+
+private theorem Tables.outputs {k : Option Keymap} {r : Option Refresh} {old} (h : Tables lim k r old)
+    {m : RandR.Snapshot} (small : (Reply.mk 0 (.randr (.monitors m))).size ≤ lim.displayReply) :
+    Tables lim k r (some m) :=
+  ⟨h.keymap,h.keys,h.symbols,fun _ has => Option.some.inj has ▸ small⟩
+
+private theorem Tables.cleared {k : Option Keymap} (h : ∀ m, k = some m → m.bytes ≤ lim.displayReply) :
+    Tables lim k none none :=
+  ⟨h,fun _ _ e => (Option.some_ne_none _ e.symm).elim,fun _ _ e => (Option.some_ne_none _ e.symm).elim,
+    fun _ e => (Option.some_ne_none _ e.symm).elim⟩
+
+-- The answers are gone, or a new pair of them is awaited.
+private theorem Tables.renew {k n : Option Keymap} {r : Option Refresh} {m} (h : Tables lim k r m)
+    (few : ∀ x, n = some x → x.bytes ≤ lim.displayReply) : Tables lim n none m :=
+  let c := Tables.cleared few
+  ⟨few,c.keys,c.symbols,h.monitors⟩
+
+private theorem Tables.await {k : Option Keymap} {r : Option Refresh} {m} (h : Tables lim k r m) (n : Nat) :
+    Tables lim k (some {revision := n}) m :=
+  ⟨h.keymap,fun _ _ a b => (Option.some_ne_none _ ((Option.some.inj a ▸ b).symm)).elim,
+    fun _ _ a b => (Option.some_ne_none _ ((Option.some.inj a ▸ b).symm)).elim,h.monitors⟩
+
+-- A window has the table of the connection or none.
+private def Shared (slots : List Slot) (map : Option Keymap) : Prop :=
+  ∀ w ∈ slots, w.translation.keymap = none ∨ w.translation.keymap = map
+
+private theorem Shared.nil {map : Option Keymap} : Shared [] map := fun _ h => (List.not_mem_nil h).elim
+
+-- A slot of the same generation with the same table, or without one.
+private def Kin (next w : Slot) : Prop :=
+  face next = face w ∧ (next.translation.keymap = none ∨ next.translation.keymap = w.translation.keymap)
+
+private theorem Kin.rfl {w : Slot} : Kin w w := ⟨Eq.refl _,.inr (Eq.refl _)⟩
+
+private theorem Kin.trans {a b c : Slot} (x : Kin a b) (y : Kin b c) : Kin a c :=
+  ⟨x.1.trans y.1,x.2.elim .inl fun e => y.2.imp e.trans e.trans⟩
+
+private theorem Shared.mapped {slots : List Slot} {k : Option Keymap} (f : Slot → Slot)
+    (h : ∀ w ∈ slots, w.translation.keymap = none ∨ w.translation.keymap = k)
+    (keep : ∀ w ∈ slots, (f w).translation.keymap = none ∨ (f w).translation.keymap = w.translation.keymap) :
+    ∀ w ∈ slots.map f, w.translation.keymap = none ∨ w.translation.keymap = k := by
+  intro x mem
+  obtain ⟨w,hw,rfl⟩ := List.mem_map.mp mem
+  exact (keep w hw).elim .inl fun e => (h w hw).imp e.trans e.trans
+
+private theorem Shared.replaced (h : Shared s.slots s.keymap) {w next : Slot} (mem : w ∈ s.slots)
+    (same : next.translation.keymap = none ∨ next.translation.keymap = w.translation.keymap) :
+    Shared (s.replace next).slots s.keymap :=
+  fun x mem' => by
+    obtain ⟨v,hv,rfl⟩ := List.mem_map.mp mem'
+    split
+    · exact same.elim .inl fun e => (h w mem).imp e.trans e.trans
+    · exact h v hv
+
 private structure Counted (s : State lim) : Prop where
   jobs : s.jobs.length ≤ lim.eventQueue
   tickets : s.tickets.length ≤ lim.eventQueue
   deferred : s.deferred.size ≤ lim.eventQueue
+  tables : Tables lim s.keymap s.refresh s.monitors
+  shared : Shared s.slots s.keymap
+  recent : s.recent.length ≤ lim.eventQueue
 
 -- A step that concerns neither the set of windows nor their segments.
 private structure Quiet (s t : State lim) : Prop where
@@ -8575,7 +8652,7 @@ private theorem add_ok {jobs : List Job} {front} (ok : s.add jobs front = .ok t)
 private theorem Counted.add {jobs : List Job} {front} (h : Counted s) (ok : s.add jobs front = .ok t) :
     Counted t := by
   obtain ⟨rfl,fits⟩ := add_ok ok
-  refine ⟨?_,h.tickets,h.deferred⟩
+  refine ⟨?_,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩
   dsimp only
   split <;> rw [List.length_append] <;> omega
 
@@ -8613,7 +8690,8 @@ private theorem reload_quiet (ok : s.reload = .ok t) : Quiet s t := by
   split at ok <;> try contradiction
   have k := quiet_add ok (by split <;> rfl)
   exact ⟨k.slots,k.opening,k.latest,k.recent,k.shares,k.released,k.ending,
-    fun h => k.counted ⟨h.jobs,h.tickets,h.deferred⟩⟩
+    fun h => k.counted ⟨h.jobs,h.tickets,h.deferred,
+      h.tables.await _,h.shared,h.recent⟩⟩
 
 private theorem allocate_quiet (ok : s.allocate = .ok t) : Quiet s t := by
   simp only [State.allocate] at ok
@@ -8640,12 +8718,12 @@ private theorem invalidate_quiet (ok : s.invalidate = .ok t) : Quiet s t := by
   repeat' split at ok
   all_goals first
     | contradiction
-    | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+    | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩)
     | (rename_i added
        have k := quiet_add added rfl
        cases ok
        exact ⟨k.slots,k.opening,k.latest,k.recent,k.shares,k.released,k.ending,
-         fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred⟩⟩)
+         fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred,c.tables,c.shared,c.recent⟩⟩)
 
 -- A window is replaced by one of the same generation. There is only one of them.
 private theorem replace_face (unique : (s.slots.map (·.owner)).Nodup) {w next : Slot}
@@ -8674,9 +8752,9 @@ private theorem replace_face (unique : (s.slots.map (·.owner)).Nodup) {w next :
   · rfl
 
 private theorem quiet_replace (unique : (s.slots.map (·.owner)).Nodup) {w next : Slot}
-    (mem : w ∈ s.slots) (same : face next = face w) : Quiet s (s.replace next) :=
-  ⟨replace_face unique mem same,rfl,rfl,rfl,rfl,rfl,fun _ => id,
-    fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+    (mem : w ∈ s.slots) (same : Kin next w) : Quiet s (s.replace next) :=
+  ⟨replace_face unique mem same.1,rfl,rfl,rfl,rfl,rfl,fun _ => id,
+    fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared.replaced mem same.2,h.recent⟩⟩
 
 private theorem Quiet.unique (h : Quiet s t) (unique : (s.slots.map (·.owner)).Nodup) :
     (t.slots.map (·.owner)).Nodup := by
@@ -8685,10 +8763,10 @@ private theorem Quiet.unique (h : Quiet s t) (unique : (s.slots.map (·.owner)).
   exact (show t.slots.map (·.owner) = s.slots.map (·.owner) from eq) ▸ unique
 
 -- The windows may change in anything but their generation and whether they are closing.
-private theorem quiet_slots (f : Slot → Slot) (same : ∀ w, face (f w) = face w) :
+private theorem quiet_slots (f : Slot → Slot) (same : ∀ w, Kin (f w) w) :
     Quiet s {s with slots := s.slots.map f} :=
-  ⟨by simp [List.map_map,Function.comp_def,same],rfl,rfl,rfl,rfl,rfl,fun _ => id,
-    fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+  ⟨by simp [List.map_map,Function.comp_def,fun w => (same w).1],rfl,rfl,rfl,rfl,rfl,fun _ => id,
+    fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,Shared.mapped f h.shared (fun w _ => (same w).2),h.recent⟩⟩
 
 private theorem lookup_mem {o w} (h : s.lookup o = some w) :
     w ∈ s.slots ∧ w.owner = o ∧ w.closing = false := by
@@ -8699,7 +8777,7 @@ private theorem lookup_mem {o w} (h : s.lookup o = some w) :
   exact ⟨List.mem_of_find?_eq_some h,p⟩
 
 private theorem locate_quiet (unique : (s.slots.map (·.owner)).Nodup) {w v : Slot}
-    (mem : w ∈ s.slots) (same : face v = face w) (ok : s.locate v = .ok t) : Quiet s t := by
+    (mem : w ∈ s.slots) (same : Kin v w) (ok : s.locate v = .ok t) : Quiet s t := by
   simp only [State.locate,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok; exact quiet_replace unique mem same
@@ -8713,7 +8791,7 @@ private theorem locate_quiet (unique : (s.slots.map (·.owner)).Nodup) {w v : Sl
 private theorem reconsider_face (s : State lim) (w : Slot) : face (s.reconsider w) = face w := rfl
 
 private theorem position_quiet (unique : (s.slots.map (·.owner)).Nodup) {w v : Slot} {e}
-    (mem : w ∈ s.slots) (same : face v = face w) (ok : s.position v e = .ok t) : Quiet s t := by
+    (mem : w ∈ s.slots) (same : Kin v w) (ok : s.position v e = .ok t) : Quiet s t := by
   simp only [State.position,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
@@ -8740,9 +8818,9 @@ private theorem event_quiet (unique : (s.slots.map (·.owner)).Nodup) {msg event
     exact quiet_add added (properties_plain ..)
   split at ok <;> try contradiction
   rename_i v walked
-  have same : face v = face slot := by
-    refine loop_preserves (fun a : Slot => face a = face slot) ?_ walked ?_
-    · rfl
+  have same : Kin v slot := by
+    refine loop_preserves (fun a : Slot => Kin a slot) ?_ walked ?_
+    · exact ⟨rfl,Translate.step_keymap ..⟩
     intro item a out before step
     split at step <;> cases step <;> exact before
   split at ok <;> try contradiction
@@ -8760,14 +8838,14 @@ private theorem resume_quiet (unique : (s.slots.map (·.owner)).Nodup) {events}
   rename_i loop
   cases ok
   refine loop_preserves (fun v : State lim × Array Batch × Nat => Quiet s v.1)
-    ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,Nat.zero_le _⟩⟩ loop ?_
+    ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,Nat.zero_le _,h.tables,h.shared,h.recent⟩⟩ loop ?_
   intro item a out before step
   split at step <;> try contradiction
   rename_i one
   have k := before.trans (event_quiet (before.unique unique) one)
   repeat' split at step <;> try contradiction
   all_goals cases step
-  all_goals first | exact k | exact k.trans (quiet_slots _ fun _ => rfl)
+  all_goals first | exact k | exact k.trans (quiet_slots _ fun _ => ⟨rfl,.inr rfl⟩)
 
 private theorem remap_quiet {covered} (ok : s.remap covered = .ok t) : Quiet s t := by
   unfold State.remap at ok
@@ -8775,8 +8853,19 @@ private theorem remap_quiet {covered} (ok : s.remap covered = .ok t) : Quiet s t
   · cases ok; exact .refl _
   have k := reload_quiet ok
   refine Quiet.trans ?_ k
-  exact ⟨by simp [List.map_map,Function.comp_def,face],rfl,rfl,rfl,rfl,rfl,fun _ => id,
-    fun h => ⟨h.jobs,h.tickets,by simpa using h.deferred⟩⟩
+  refine ⟨by simp [List.map_map,Function.comp_def,face],rfl,rfl,rfl,rfl,rfl,fun _ => id,
+    fun h => ⟨h.jobs,h.tickets,by simpa using h.deferred,?_,?_,h.recent⟩⟩
+  · refine ⟨nofun,?_,?_,h.tables.monitors⟩
+    all_goals
+      intro r x some_ has
+      dsimp only at some_
+      split at some_
+      · obtain ⟨q,old,rfl⟩ := Option.map_eq_some_iff.mp some_
+        first | exact h.tables.keys q x old has | exact h.tables.symbols q x old has
+      · first | exact h.tables.keys r x some_ has | exact h.tables.symbols r x some_ has
+  · intro w mem
+    obtain ⟨v,_,rfl⟩ := List.mem_map.mp mem
+    exact .inl rfl
 
 private theorem keyboard_quiet {n} (ok : s.keyboard n = .ok t) : Quiet s t := by
   unfold State.keyboard at ok
@@ -8792,7 +8881,7 @@ private theorem mapping_quiet {n e} (ok : s.mapping n e = .ok t) : Quiet s t := 
 private theorem quiet_tickets (f : Nat × Ticket → Bool) :
     Quiet s {s with tickets := s.tickets.filter f} := by
   refine ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun o h => h.imp id fun h => ?_,
-    fun h => ⟨h.jobs,Nat.le_trans (List.length_filter_le ..) h.tickets,h.deferred⟩⟩
+    fun h => ⟨h.jobs,Nat.le_trans (List.length_filter_le ..) h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩
   obtain ⟨x,mem,eq⟩ := List.mem_filterMap.mp h
   exact List.mem_filterMap.mpr ⟨x,(List.mem_filter.mp mem).1,eq⟩
 
@@ -8803,7 +8892,7 @@ private theorem unmapped_quiet (s : State lim) : Quiet s s.unmapped := by
   · have k := quiet_tickets (s := s) (fun x => !match x.2 with
       | .symbols => decide (x.1 ≤ s.client.seq.acknowledged) | _ => false)
     exact ⟨k.slots,k.opening,k.latest,k.recent,k.shares,k.released,k.ending,
-      fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred⟩⟩
+      fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred,c.tables,c.shared,c.recent⟩⟩
   · exact .refl _
 
 private theorem unkeyed_quiet (ok : s.unkeyed = .ok t) : Quiet s t := by
@@ -8817,7 +8906,7 @@ private theorem quiet_shares (f : Shm.Share lim → Shm.Share lim)
       (f x).pool.isNone = x.pool.isNone ∧ (f x).pending = x.pending) :
     Quiet s {s with shares := s.shares.map fun x => (x.1,f x.2)} :=
   ⟨rfl,rfl,rfl,rfl,by simp [List.map_map,Function.comp_def,grip,same],rfl,fun _ => id,
-    fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+    fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩
 
 private theorem completion_quiet (s : State lim) (r) : Quiet s (s.completion r) := by
   unfold State.completion
@@ -8837,8 +8926,9 @@ private theorem observe_quiet {msg} (ok : s.observeXdnd msg = .ok t) : Quiet s t
                  intro w _
                  simp only [Function.comp_apply]
                  split <;> rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
-         fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
-    | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+         fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,Shared.mapped _ h.shared (fun w _ => by
+           split <;> exact .inr rfl),h.recent⟩⟩)
+    | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩)
 
 
 /-! ### The windows and their segments -/
@@ -8948,7 +9038,7 @@ private theorem Good.trans (a : Good s u) (b : Good u t) : Good s t :=
   ⟨b.sound,fun id h => b.owed id (a.owed id h)⟩
 
 private theorem unshare_good (h : Sound s) : Good s s.unshare := by
-  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_⟩,?_⟩
+  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_⟩,?_⟩
   · simpa only [State.unshare,List.map_map,Function.comp_def] using h.owners
   · intro x mem
     obtain ⟨y,hy,rfl⟩ := List.mem_map.mp mem
@@ -8966,7 +9056,7 @@ private theorem setShare_good (h : Sound s) {o w} {x : Shm.Share lim} {gone : Li
     (kept : ∀ y, (o,y) ∈ s.shares → y.refused = false → ∀ k ∈ y.handles,
       k.id ∈ gone ∨ (x.refused = false ∧ k ∈ x.handles)) :
     Good s (State.setShare {s with released := s.released ++ gone} o x) := by
-  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_⟩,?_⟩
+  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_⟩,?_⟩
   · simp only [State.setShare,List.map_cons,List.nodup_cons]
     refine ⟨?_,h.owners.sublist (List.filter_sublist.map _)⟩
     rintro hit
@@ -9159,9 +9249,12 @@ private theorem revoke_same (h : Sound s) {w} (mem : w ∈ s.slots) (gone : List
   have latest : (t.replace {w with closing := true}).latest = s.latest := by rw [add]; rfl
   have recent : (t.replace {w with closing := true}).recent = s.recent := by rw [add]; rfl
   have there : w.owner ∈ s.slots.map (·.owner) := List.mem_map_of_mem mem
-  refine ⟨⟨⟨few,?_,?_⟩,own ▸ h.unique,?_,?_,?_,?_,?_,?_⟩,?_⟩
+  refine ⟨⟨⟨few,?_,?_,?_,?_,?_⟩,own ▸ h.unique,?_,?_,?_,?_,?_,?_⟩,?_⟩
   · rw [add]; exact h.counted.tickets
   · rw [add]; exact h.counted.deferred
+  · rw [add]; exact h.counted.tables
+  · rw [add]; exact h.counted.shared.replaced (next := {w with closing := true}) mem (.inr rfl)
+  · rw [recent]; exact h.counted.recent
   · intro o eq
     rw [opening] at eq
     refine ⟨own ▸ (h.fresh o eq).1,fun e => ?_⟩
@@ -9261,9 +9354,9 @@ private theorem close_good (h : Sound s) (ok : s.close = .ok t) : Good s t := by
       simp [Function.comp_def,lastJob?])).good h
     refine k.trans (Good.trans ?_ (cleanup_good ?_ ok))
     · exact Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
-        fun h => ⟨h.jobs,h.tickets,Nat.zero_le _⟩⟩ k.sound
+        fun h => ⟨h.jobs,h.tickets,Nat.zero_le _,h.tables,h.shared,h.recent⟩⟩ k.sound
     · exact k.sound.quiet ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
-        fun h => ⟨h.jobs,h.tickets,Nat.zero_le _⟩⟩
+        fun h => ⟨h.jobs,h.tickets,Nat.zero_le _,h.tables,h.shared,h.recent⟩⟩
 
 private theorem closeWindow_good (h : Sound s) {o} (ok : s.closeWindow o = .ok t) : Good s t := by
   simp only [State.closeWindow,bind,Except.bind] at ok
@@ -9282,7 +9375,7 @@ private theorem update_quiet (h : Sound s) {o title options} (ok : s.update o ti
     cases ok
     have k := quiet_add added (properties_plain ..)
     have eq := (add_ok added).1
-    exact k.trans (quiet_replace (k.unique h.unique) (w := w) (by rw [eq]; exact mem) rfl)
+    exact k.trans (quiet_replace (k.unique h.unique) (w := w) (by rw [eq]; exact mem) ⟨rfl,.inr rfl⟩)
 
 private theorem openWindow_good (h : Sound s) {o title options}
     (ok : s.openWindow o title options = .ok t) : Good s t := by
@@ -9312,8 +9405,13 @@ private theorem openWindow_good (h : Sound s) {o title options}
       (ending_add added v e).resolve_right (by simp [lastJob?])
     have count := h.counted.add added
     obtain ⟨rfl,_⟩ := add_ok added
-    refine ⟨⟨⟨count.jobs,count.tickets,count.deferred⟩,h.unique,?_,?_,
+    have few := (Limits.check_eq_ok_iff ..).mp ‹lim.check .eventQueue (_ + 1) = .ok _›
+    refine ⟨⟨⟨count.jobs,count.tickets,count.deferred,count.tables,count.shared,?_⟩,h.unique,?_,?_,
       fun v e => h.ending v (ends v e),h.owners,h.live,h.sane⟩,fun _ => id⟩
+    · by_cases eq : (s.latest == o.birth) = true
+      all_goals
+        simp only [eq,ite_true,ite_false,Bool.false_eq_true] at few ⊢
+        first | exact few | contradiction
     · intro v eq
       cases eq
       refine ⟨fun hit => ?_,fun e => unknown (h.known o (.inr (.inl (ends o e))))⟩
@@ -9332,7 +9430,7 @@ private theorem takeScale_quiet (h : Sound s) {o v} (ok : s.takeScale = some (t,
   split at ok <;> try contradiction
   rename_i found
   cases ok
-  exact quiet_replace h.unique (lookup_mem found).1 rfl
+  exact quiet_replace h.unique (lookup_mem found).1 ⟨rfl,.inr rfl⟩
 
 private theorem installScale_quiet (h : Sound s) (o v) : Quiet s (s.installScale o v) := by
   simp only [State.installScale,Id.run]
@@ -9340,18 +9438,18 @@ private theorem installScale_quiet (h : Sound s) (o v) : Quiet s (s.installScale
   · split
     · exact .refl _
     · rename_i found _
-      exact quiet_replace h.unique (lookup_mem found).1 rfl
+      exact quiet_replace h.unique (lookup_mem found).1 ⟨rfl,.inr rfl⟩
   · exact .refl _
 
 private theorem quiet_client (c) (sel) (dr) :
     Quiet s {s with client := c,selections := sel,drops := dr} :=
-  ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩
 
 private theorem local_good (h : Sound s) (step : LocalStep s t) :
     Good s t := by
   cases step with
   | size => exact Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
-      fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩ h
+      fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩ h
   | openWindow ok => exact openWindow_good h ok
   | update ok => exact (update_quiet h ok).good h
   | takeScale ok => exact (takeScale_quiet h ok).good h
@@ -9397,7 +9495,8 @@ private theorem popped {j tail} (jobs : s.jobs = j :: tail) (c) :
       split
       · exact e
       · exact List.mem_cons_of_mem _ e) id,
-    fun h => ⟨by have := h.jobs; rw [jobs] at this; exact Nat.le_of_succ_le this,h.tickets,h.deferred⟩⟩
+    fun h => ⟨by have := h.jobs; rw [jobs] at this; exact Nat.le_of_succ_le this,h.tickets,h.deferred,
+      h.tables,h.shared,h.recent⟩⟩
 
 private theorem advance_good (h : Sound s) {j tail w} (jobs : s.jobs = j :: tail)
     (ok : State.advance {s with jobs := tail} j w = .ok t) : Good s t := by
@@ -9413,7 +9512,7 @@ private theorem advance_good (h : Sound s) {j tail w} (jobs : s.jobs = j :: tail
     have fits := (Limits.check_eq_ok_iff ..).mp fits
     cases ok
     refine Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,?_,fun h => ⟨(q.counted h).jobs,by
-      simpa [Limits.get] using fits,h.deferred⟩⟩ h
+      simpa [Limits.get] using fits,h.deferred,h.tables,h.shared,h.recent⟩⟩ h
     rintro o (e | e)
     · exact q.ending o (.inl e)
     · rw [List.filterMap_cons] at e
@@ -9428,7 +9527,7 @@ private theorem advance_good (h : Sound s) {j tail w} (jobs : s.jobs = j :: tail
   · split at ok <;> try contradiction
     rename_i c _
     refine g.trans (Quiet.good (Quiet.trans ?_ (reload_quiet ok)) g.sound)
-    exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+    exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩
   · split at ok <;> try contradiction
     exact g.trans ((quiet_add ok rfl).good g.sound)
   · repeat' split at ok <;> try contradiction
@@ -9445,13 +9544,18 @@ private theorem advance_good (h : Sound s) {j tail w} (jobs : s.jobs = j :: tail
   · split at ok <;> try contradiction
     cases ok
     exact g.trans (Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
-      fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩ g.sound)
+      fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩ g.sound)
   · split at ok <;> try contradiction
     rename_i a opening
     cases ok
     have k := g.sound
     have new := k.fresh a.owner (by rw [show State.opening {s with jobs := tail,client := w.state} = _ from opening]; rfl)
-    refine g.trans ⟨⟨⟨k.counted.jobs,k.counted.tickets,k.counted.deferred⟩,?_,?_,?_,?_,k.owners,?_,k.sane⟩,fun _ => id⟩
+    refine g.trans ⟨⟨⟨k.counted.jobs,k.counted.tickets,k.counted.deferred,k.counted.tables,?_,k.counted.recent⟩,?_,?_,?_,?_,k.owners,?_,k.sane⟩,
+      fun _ => id⟩
+    · intro v hv
+      rcases List.mem_append.mp hv with hv | hv
+      · exact k.counted.shared v hv
+      · rw [List.mem_singleton.mp hv]; exact .inr rfl
     · simp only [List.map_append,List.map_cons,List.map_nil]
       rw [List.nodup_append]
       refine ⟨k.unique,by simp,?_⟩
@@ -9692,34 +9796,47 @@ private theorem attach_blocks (h : Sound s) {o} (ready : s.attachable? = some o)
     exact (attachWith_good h hit ok).2 wants b mem
   · contradiction
 
-private theorem snapshot_quiet {n data} (ok : s.snapshot n data = .ok t) : Quiet s t := by
+private theorem snapshot_quiet {n data} (small : (Reply.mk 0 (.randr (.monitors data))).size ≤ lim.displayReply)
+    (ok : s.snapshot n data = .ok t) : Quiet s t := by
   simp only [State.snapshot,pure,Except.pure] at ok
   split at ok <;> try contradiction
   have k := quiet_tickets (s := s) (·.1 != n)
   have q : Quiet s {s with tickets := s.tickets.filter (·.1 != n),monitorRead := .idle} :=
-    ⟨rfl,rfl,rfl,rfl,rfl,rfl,k.ending,fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred⟩⟩
+    ⟨rfl,rfl,rfl,rfl,rfl,rfl,k.ending,fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred,c.tables,c.shared,c.recent⟩⟩
   repeat' split at ok
   · cases ok; exact q
   · exact q.trans (invalidate_quiet ok)
   · refine q.trans (Quiet.trans ?_ (discover_quiet ok))
-    exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+    exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,
+      h.tables.outputs small,h.shared,h.recent⟩⟩
   · cases ok
     refine q.trans ⟨by simp [List.map_map,Function.comp_def,face,State.reconsider],rfl,rfl,rfl,rfl,rfl,
-      fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+      fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,
+      h.tables.outputs small,
+      Shared.mapped _ h.shared (fun _ _ => .inr rfl),h.recent⟩⟩
 
-private theorem install_quiet {r mods} (ok : s.install r mods = .ok t) : Quiet s t := by
+private theorem install_quiet {r mods} (here : s.refresh = some r) (ok : s.install r mods = .ok t) : Quiet s t := by
   simp only [State.install,pure,Except.pure] at ok
   have q : Quiet s {s with refresh := none} :=
-    ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+    ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,
+      h.tables.renew h.tables.keymap,h.shared,h.recent⟩⟩
   repeat' split at ok <;> try contradiction
   · cases ok; exact q
   · exact q.trans (reload_quiet ok)
-  · cases ok
-    exact ⟨by simp [List.map_map,Function.comp_def,face],rfl,rfl,rfl,rfl,rfl,
-      fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩
+  · rename_i got _ _ _ _ made
+    cases ok
+    refine ⟨by simp [List.map_map,Function.comp_def,face],rfl,rfl,rfl,rfl,rfl,
+      fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables.renew ?_,?_,h.recent⟩⟩
+    · intro k has
+      rw [← Option.some.inj has]
+      exact State.table_bytes made (h.tables.keys r _ here got) fun m has => h.tables.symbols r m here has
+    · intro w mem
+      obtain ⟨v,_,rfl⟩ := List.mem_map.mp mem
+      exact .inr rfl
 
 -- Every answer but the one that confirms the end of a window.
-private theorem answer_quiet (h : Sound s) {ticket data} (other : ending? ticket = none)
+private theorem answer_quiet (h : Sound s) {ticket data} (small : (Reply.mk 0 data).size ≤ lim.displayReply)
+    (other : ending? ticket = none)
     (ok : s.answer ticket data = .ok t) : Quiet s t := by
   cases ticket
   case retire => contradiction
@@ -9727,7 +9844,7 @@ private theorem answer_quiet (h : Sound s) {ticket data} (other : ending? ticket
   case modifiers =>
     simp only [State.answer] at ok
     split at ok <;> try contradiction
-    exact install_quiet ok
+    exact install_quiet ‹_› ok
   case origin =>
     simp only [State.answer,pure,Except.pure] at ok
     split at ok
@@ -9736,8 +9853,30 @@ private theorem answer_quiet (h : Sound s) {ticket data} (other : ending? ticket
     have mem := (lookup_mem found).1
     repeat' split at ok <;> try contradiction
     · cases ok; exact .refl _
-    · refine locate_quiet h.unique mem ?_ ok; rfl
-    · cases ok; exact quiet_replace h.unique mem rfl
+    · refine locate_quiet h.unique mem ?_ ok; exact ⟨rfl,.inr rfl⟩
+    · cases ok; exact quiet_replace h.unique mem ⟨rfl,.inr rfl⟩
+  case keys =>
+    simp only [State.answer,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i r here
+    cases ok
+    refine ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,
+      ⟨h.tables.keymap,?_,?_,h.tables.monitors⟩,h.shared,h.recent⟩⟩
+    · intro r' x some_ has; cases some_; cases has; exact small
+    · intro r' x some_ has; cases some_; exact h.tables.symbols r x here has
+  case symbols =>
+    simp only [State.answer,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i r here
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first
+      | exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩
+      | skip
+    refine ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,
+      ⟨h.tables.keymap,?_,?_,h.tables.monitors⟩,h.shared,h.recent⟩⟩
+    · intro r' x some_ has; cases some_; exact h.tables.keys r x here has
+    · intro r' x some_ has; cases some_; cases has; exact Nat.le_trans (Nat.le_add_left _ 40) small
   case atoms =>
     simp only [State.answer,bind,Except.bind,pure,Except.pure] at ok
     have start {u v : State lim} {w} (ok : u.add (({op := Client.queryBig} ::
@@ -9759,11 +9898,11 @@ private theorem answer_quiet (h : Sound s) {ticket data} (other : ending? ticket
     simp only [State.answer,State.queryRandR,bind,Except.bind,pure,Except.pure] at ok
     repeat' split at ok <;> try contradiction
     all_goals first
-      | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+      | (cases ok; exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩)
       | exact quiet_add ok rfl
       | exact discover_quiet ok
       | (refine Quiet.trans ?_ (quiet_add ok rfl)
-         exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩)
+         exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩)
       | (rename_i added
          exact (quiet_add added rfl).trans (invalidate_quiet ok))
       | (simp only [throw,throwThe,MonadExceptOf.throw] at ok; contradiction)
@@ -9782,18 +9921,21 @@ private theorem lookup_ticket {l : List (Nat × Ticket)} {n x} (hit : l.lookup n
       exact eq_of_beq eq ▸ List.mem_cons_self
     · exact List.mem_cons_of_mem _ (ih hit)
 
-private theorem response_good (h : Sound s) {d} (ok : s.response d = .ok t) : Good s t := by
+private theorem response_good (h : Sound s) {d} (small : ∀ x, d.response = .reply x → x.size ≤ lim.displayReply)
+    (ok : s.response d = .ok t) : Good s t := by
   simp only [State.response] at ok
   split at ok
-  · exact (snapshot_quiet ok).good h
+  · rename_i got
+    exact (snapshot_quiet (by simpa only [Reply.size] using small _ got) ok).good h
   split at ok
   case h_2 => cases ok; exact (Quiet.refl s).good h
   rename_i ticket hit
   split at ok <;> try contradiction
+  have small := small _ ‹_›
   have q := quiet_tickets (s := s) (·.1 != d.state.acknowledged)
   have g := q.good h
   by_cases other : ending? ticket = none
-  · exact g.trans ((answer_quiet g.sound other ok).good g.sound)
+  · exact g.trans ((answer_quiet g.sound small other ok).good g.sound)
   cases ticket <;> try (exact absurd rfl other)
   rename_i o
   simp only [State.answer] at ok
@@ -9806,7 +9948,8 @@ private theorem response_good (h : Sound s) {d} (ok : s.response d = .ok t) : Go
         slots := s.slots.filter (·.owner != o),retiring := false} := by
       have sub : ∀ v, v ∈ (s.slots.filter (·.owner != o)).map (·.owner) → v ∈ s.slots.map (·.owner) :=
         fun v hv => (List.filter_sublist.map _).subset hv
-      refine ⟨⟨k.counted.jobs,k.counted.tickets,k.counted.deferred⟩,
+      refine ⟨⟨k.counted.jobs,k.counted.tickets,k.counted.deferred,k.counted.tables,
+          fun w hw => k.counted.shared w (List.mem_filter.mp hw).1,k.counted.recent⟩,
         k.unique.sublist (List.filter_sublist.map _),
         fun v e => ⟨fun hit => (k.fresh v e).1 (sub v hit),(k.fresh v e).2⟩,
         fun v c => k.known v (c.imp (sub v) id),
@@ -9839,11 +9982,20 @@ private theorem batch_good (h : Sound s) {r msg events next}
     (ok : s.receiveBatches r = .ok (.ready t msg events next)) :
     Sound t ∧ (t.client.closed = false → ∀ id, Owed s id → Owed t id) := by
   obtain ⟨c,keyed⟩ := State.batch_keyed ok
+  have small : ∀ d x, msg = .response d → d.response = .reply x → x.size ≤ lim.displayReply := by
+    rintro d x rfl reply
+    obtain ⟨_,_,path⟩ := State.reply_path ok reply
+    have valid := (Sequence.State.read_ok path.decoded).2
+    unfold Sequence.Delivery.Valid at valid
+    rw [reply] at valid
+    obtain ⟨_,_,read⟩ := valid
+    exact Reply.read_size read
   simp only [State.receiveBatches,keyed,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · rename_i closed
     cases ok
-    refine ⟨⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,List.nodup_nil,?_,?_,?_,List.nodup_nil,?_,?_⟩,
+    refine ⟨⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,.cleared h.counted.tables.keymap,.nil,h.counted.recent⟩,List.nodup_nil,?_,?_,?_,
+        List.nodup_nil,?_,?_⟩,
       fun live => by exact absurd (closed.symm.trans live) (by simp)⟩
     · intro o e; cases e
     · intro o c
@@ -9884,12 +10036,12 @@ private theorem batch_good (h : Sound s) {r msg events next}
       | (rename_i fits
          refine Quiet.good (q.trans ?_) h
          exact ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,fun h => ⟨h.jobs,h.tickets,by
-           simpa [Limits.get] using (Limits.check_eq_ok_iff ..).mp fits⟩⟩)
+           simpa [Limits.get] using (Limits.check_eq_ok_iff ..).mp fits,h.tables,h.shared,h.recent⟩⟩)
       | skip
   all_goals
     rename_i answered _ _ resumed
     have g (n : Nat) := (q.trans (quiet_shares (·.response n false) fun x => share_response x n)).good h
-    have g := (g _).trans (response_good (g _).sound answered)
+    have g := (g _).trans (response_good (g _).sound (fun x reply => small _ x rfl reply) answered)
     exact g.trans ((resume_quiet g.sound.unique resumed).good g.sound)
 
 private theorem quiet_tick (now) : Quiet s (s.selectionTick now) := by
@@ -9940,7 +10092,7 @@ private theorem step_good (step : PacketStep s t) (h : Sound s) : Sound t ∧
   cases step with
   | localCall call => exact good (local_good h call)
   | release =>
-    refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred⟩,h.unique,h.fresh,h.known,h.ending,
+    refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩,h.unique,h.fresh,h.known,h.ending,
       h.owners,h.live,h.sane⟩,fun _ => .inl rfl⟩
   | batch read =>
     have g := batch_good h read
@@ -9952,7 +10104,7 @@ private theorem step_good (step : PacketStep s t) (h : Sound s) : Sound t ∧
     · cases same
       have k := quiet_tickets (s := s) (·.1 != d.state.acknowledged)
       exact good (Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,k.ending,
-        fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred⟩⟩ h)
+        fun h => let c := k.counted h; ⟨c.jobs,c.tickets,c.deferred,c.tables,c.shared,c.recent⟩⟩ h)
   | spared | sparedPaced => exact good ((spared_quiet _).good h)
   | write ok => exact good (poll_good h ok)
   | settings ok => exact good (settings_good h ok)
@@ -9962,7 +10114,7 @@ private theorem step_good (step : PacketStep s t) (h : Sound s) : Sound t ∧
   | attach o => exact good (attach_good h o)
   | allowPacing | allowSharing | xdndTick =>
     exact good (Quiet.good ⟨rfl,rfl,rfl,rfl,rfl,rfl,fun _ => id,
-      fun h => ⟨h.jobs,h.tickets,h.deferred⟩⟩ h)
+      fun h => ⟨h.jobs,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩⟩ h)
   | selectionTick now => exact good ((quiet_tick now).good h)
   | configure ok => exact good (configure_good h ok)
   | drive ok => exact good (drive_good h ok)
@@ -9976,7 +10128,9 @@ private theorem start_sound {cfg client} (ok : start cfg client = .ok s) : Sound
     intro j hj
     obtain ⟨i,_,rfl⟩ := List.mem_mapIdx.mp hj
     split <;> (split <;> rfl))
-  refine Sound.quiet (s := {client,config := cfg}) ⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,List.nodup_nil,?_,?_,?_,List.nodup_nil,?_,?_⟩ q
+  refine Sound.quiet (s := {client,config := cfg}) ⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,
+      .cleared fun _ e => (Option.some_ne_none _ e.symm).elim,.nil,Nat.zero_le _⟩,List.nodup_nil,?_,?_,?_,
+    List.nodup_nil,?_,?_⟩ q
   · intro o e; cases e
   · intro o c
     rcases c with c | (c | c) | c <;> cases c
@@ -10029,6 +10183,42 @@ theorem PacketReachable.queues {s : State lim} (path : PacketReachable s) :
     s.pending ≤ lim.eventQueue ∧ s.awaited ≤ lim.eventQueue ∧ s.postponed ≤ lim.eventQueue :=
   let h := (Keeping.sound path).counted
   ⟨h.jobs,h.tickets,h.deferred⟩
+
+/-- How many keys of the newest generation of windows are remembered. -/
+def State.remembered (s : State lim) : Nat := s.recent.length
+
+/-- Bytes of the key table, as the server sent it. -/
+def State.keyBytes (s : State lim) : Nat := (s.keymap.map (·.bytes)).getD 0
+
+/-- Bytes of the answers from which the next key table will be made. -/
+def State.answerBytes (s : State lim) : Nat :=
+  (s.refresh.map fun r => (r.keys.map fun x => (Reply.mk 0 x).size).getD 0 + (r.symbols.map (·.wireSize)).getD 0).getD 0
+
+/-- Bytes of the monitors, as the server sent them. -/
+def State.monitorBytes (s : State lim) : Nat :=
+  (s.monitors.map fun m => (Reply.mk 0 (.randr (.monitors m))).size).getD 0
+
+/-- Each window has the key table of the connection or none, and not a table of its own. -/
+def State.OneTable (s : State lim) : Prop :=
+  ∀ w ∈ s.slots, w.translation.keymap = none ∨ w.translation.keymap = s.keymap
+
+private theorem getD_le {α : Type} {x : Option α} {f : α → Nat} {n : Nat} (h : ∀ a, x = some a → f a ≤ n) :
+    (x.map f).getD 0 ≤ n := by
+  cases x with
+  | none => exact Nat.zero_le _
+  | some a => exact h a rfl
+
+/-- However the connection is used, the key table, the answers for the next one and the monitors come from
+replies within the limit, and the windows share the one table. -/
+theorem PacketReachable.tables {s : State lim} (path : PacketReachable s) :
+    s.keyBytes ≤ lim.displayReply ∧ s.answerBytes ≤ 2 * lim.displayReply ∧ s.monitorBytes ≤ lim.displayReply ∧
+      s.OneTable ∧ s.remembered ≤ lim.eventQueue := by
+  have h := (Keeping.sound path).counted
+  refine ⟨getD_le h.tables.keymap,?_,getD_le h.tables.monitors,h.shared,h.recent⟩
+  refine getD_le fun r here => ?_
+  have a := getD_le (x := r.keys) (f := fun x => (Reply.mk 0 x).size) fun x => h.tables.keys r x here
+  have b := getD_le (x := r.symbols) (f := (·.wireSize)) fun x => h.tables.symbols r x here
+  omega
 
 /-- Windows hold at most two segments each, and only windows that are open hold any. -/
 theorem PacketReachable.segments {s : State lim} (path : PacketReachable s) :

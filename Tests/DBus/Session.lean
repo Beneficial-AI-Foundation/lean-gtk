@@ -138,6 +138,16 @@ private def routing : Bool := Id.run do
   return sent.serial == 3 && signal.kind == 4 && (Export.text signal 7).isNone &&
     !(t.emit "/bad/" "org.example.Peer" "Changed").isOk
 
+/-- Ask for so many rules with paths of `long` bytes. The bus confirms each at once. Then the open requests, the
+rules and the bytes of their paths. The limits are 2 rules and 2048 bytes. -/
+private def ruled (rules long : Nat) : Result (Nat × Nat × Nat) := do
+  let mut s ← ready
+  for i in [:rules] do
+    let path := "/" ++ "".pushn 'a' (long-2) ++ toString i
+    let w ← s.subscribe {rule with path := some path}
+    s := (← w.state.feed (← response w.serial)).state
+  return s.counts
+
 /-- Session transitions use the actual binary decoder and checked encoder. -/
 def suite : Suite where
   name := "dbus.session"
@@ -145,6 +155,10 @@ def suite : Suite where
     let a ← expect "fragmented EXTERNAL, exact Hello bytes, coalescing and limits" handshake
     let b ← expect "GetNameOwner, acknowledged filters, spoofing and failed removal" subscriptions
     let c ← expect "handlers, local actions, returns, errors, suppressed replies and signals" routing
-    return a+b+c
+    -- Without the check of the count or of the bytes in `change` one of the refusals would pass.
+    let d ← expect "as many rules and bytes of paths as allowed, and one more"
+      (ruled 2 20 matches .ok (0,2,40) && ruled 3 20 matches .error (.limitExceeded .eventQueue 3 2) &&
+        ruled 2 1024 matches .ok (0,2,2048) && ruled 2 1025 matches .error (.limitExceeded .displayReply 2050 2048))
+    return a+b+c+d
 
 end Tests.DBus.Session
