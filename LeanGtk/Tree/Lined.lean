@@ -68,7 +68,7 @@ theorem singleLine {text : String} (h : Lined text) : Field.singleLine text = te
   exact LineBreak.measureText_join _ _
 
 /-- **What it gives has no line end.** -/
-theorem of_singleLine (alone : LineEndsAlone) (text : String) : Lined (Field.singleLine text) := by
+theorem of_singleLine [alone : LineEndsAlone] (text : String) : Lined (Field.singleLine text) := by
   refine join fun x piece => ?_
   obtain ⟨c,mem,rfl⟩ := List.mem_map.mp piece
   clear piece
@@ -78,7 +78,7 @@ theorem of_singleLine (alone : LineEndsAlone) (text : String) : Lined (Field.sin
   split
   · intro d mem
     have : d = ' ' := by simpa using mem
-    exact this ▸ alone.space
+    exact this ▸ fun ends => absurd (alone.only _ ends) (by decide)
   · rename_i no
     obtain ⟨r,rest,text,inside⟩ := Grapheme.clusters_inner _ g (Array.mem_toList_iff.mp mem)
     dsimp only at made

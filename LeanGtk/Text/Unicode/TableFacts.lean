@@ -104,6 +104,11 @@ theorem lineEndsAlone : LineEndsAlone where
     simp only [lines,apart,Bool.or_eq_true,Bool.and_eq_true,Nat.ble_eq] at line
     have ends : hard (lineBreak c.toNat) = true := line.2.resolve_right (by omega)
     simpa [LineEnd,hard,or_assoc] using ends
-  space := (ascii_plain ' ' (by decide) (by decide)).2.2
+  only c ends := by
+    obtain ⟨a,b,line,low,high⟩ := lines_all c.toNat (valid c)
+    have ends : hard (lineBreak c.toNat) = true := by simpa [LineEnd,hard,or_assoc] using ends
+    simp only [lines,ends,Bool.not_true,Bool.false_or,Bool.or_eq_true,Bool.and_eq_true,Nat.ble_eq] at line
+    simp only [List.mem_cons,List.not_mem_nil,or_false]
+    omega
 
 end LeanGtk.Unicode
