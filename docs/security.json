@@ -92,7 +92,7 @@
    "status": "unknown"
   },
   "hello.clipboard": {
-   "answer": "unknown",
+   "answer": "The restricted X11 backend issues no clipboard read, paste or ownership request for Hello.",
    "capabilities": [
     "clipboardRead",
     "clipboardWrite",
@@ -200,9 +200,7 @@
     "C-0 is only partly proved",
     "C-5 is only partly proved"
    ],
-   "missing": [
-    "review: nobody has reviewed the sentence"
-   ],
+   "missing": [],
    "permitted_differences": [
     "The greeting and the displayed pixels can change."
    ],
@@ -218,7 +216,7 @@
      "verdict": "PARTLY PROVED"
     }
    ],
-   "proposed_sentence": "The restricted X11 backend issues no clipboard read, paste or ownership request for Hello.",
+   "proposed_sentence": null,
    "question": "Does restricted Hello request the clipboard?",
    "refused": [],
    "scope": {
@@ -228,9 +226,9 @@
     "platform": "linux",
     "profile": "hello"
    },
-   "sentence_review": "Nobody has reviewed this sentence.",
+   "sentence_review": "The sentence was reviewed by a person (maintainer) on 2026-12-30, at commit 26519852c734c935b5ad607c1b3291bf9cdc0ba9.",
    "stated_at": "f10fe93df7ca9911bd2536227509ac9f4c848d0e",
-   "status": "unknown"
+   "status": "supported in part"
   },
   "password.copy-cut": {
    "answer": "The built-in password field issues no clipboard write for Copy or Cut.",

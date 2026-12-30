@@ -33,7 +33,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 
 | Question | Short answer | Exceptions |
 |---|---|---|
-| [Does restricted Hello request the clipboard?](#helloclipboard) | **Not reviewed yet: unknown.** Proposed sentence: “The restricted X11 backend issues no clipboard read, paste or ownership request for Hello.” | Incoming selection events and protocol replies remain possible. Native code and the display server are outside the pure proof. |
+| [Does restricted Hello request the clipboard?](#helloclipboard) | The restricted X11 backend issues no clipboard read, paste or ownership request for Hello. | Incoming selection events and protocol replies remain possible. Native code and the display server are outside the pure proof. |
 | [Can Copy or Cut put this password on the clipboard?](#passwordcopy-cut) | The built-in password field issues no clipboard write for Copy or Cut. | An application that knows the text can request a separate write. Paste can request a read. |
 | [Can this encoder request recording?](#pulserecording) | **Not reviewed yet: unknown.** Proposed sentence: “The PulseAudio request encoder excludes the command that creates a recording stream.” | Other APIs, processes and the sound server are outside the encoder proof. |
 | [Can this executable access my camera?](#hellocamera) | **Not reviewed yet: unknown.** Proposed sentence: “Camera access is unknown for this unrestricted build.” | The command list cannot establish device isolation. Receiving a supplied picture is a separate operation. |
@@ -43,11 +43,11 @@ beside it and links to what it rests on. [security.json](security.json) says the
 
 **Does restricted Hello request the clipboard?**
 
-**Not reviewed yet: unknown.** Proposed sentence: “The restricted X11 backend issues no clipboard read, paste or ownership request for Hello.”
+The restricted X11 backend issues no clipboard read, paste or ownership request for Hello.
 
 **Exceptions.** Incoming selection events and protocol replies remain possible. Native code and the display server are outside the pure proof.
 
-* **Status:** unknown. Nobody has reviewed this sentence.
+* **Status:** supported in part. The sentence was reviewed by a person (maintainer) on 2026-12-30, at commit 26519852c734c935b5ad607c1b3291bf9cdc0ba9.
 * **About:** `restricted-hello`, `hello`. Application clipboard reads and writes through the restricted backend.
 * **System:** Linux, with an X11 display. Everywhere else: unknown.
 * **May still differ:** The greeting and the displayed pixels can change.
