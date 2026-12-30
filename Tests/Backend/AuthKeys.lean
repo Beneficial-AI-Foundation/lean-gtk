@@ -154,6 +154,14 @@ def suite : Suite where
     -- More keys than the table takes: the press passes, and only its release is lost.
     let got := (play (free 1) [(0,.press 30),(1,.press 31),(2,.ask 1),(3,.release 31),(4,.release 30)]).2
     bad := bad + (← expect s!"a full table of keys: {got}" (got == "+30 +31 -30"))
+    -- A press of the pointer while the question is open ends nothing, so the modifiers stay hidden after it. After the answer it does.
+    let shift : Modifiers := {shift := true}
+    let group := [PointerAction.down 1,.up 1,.move].map fun action => RawEvent.pointer {action,position := ⟨0,0⟩,modifiers := shift}
+    let seen := fun (script : List (Nat × Act)) => ((play .default script).1.seen .default (ms 600) group).map fun
+      | .pointer p => p.modifiers == shift
+      | _ => false
+    bad := bad + (← expect "the modifiers of a group" (seen [] == [true,true,true] && seen prompt == [false,false,false] &&
+      seen (prompt ++ [(500,.told 1)]) == [false,true,true]))
     -- The time at which the host has to look again.
     let due := fun (script : List (Nat × Act)) => (play .default (prompt ++ script)).1.due .default
     bad := bad + (← expect "the time to look again" (due [] == none && due [(500,.told 1)] == none &&

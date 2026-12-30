@@ -8,7 +8,7 @@ import Tests.Kit.Suite
 
 /-! # Two runs of the sign-in program stay related (Plan.md §4.9 X-6, review/PLAN.md §4b)
 
-That a turn keeps `Login.Related` is not proved yet. Here two passwords go through real runs, and after every
+`login_public_step` proves that a turn keeps `Login.Related`. Here two passwords go through real runs, and after every
 call the parts of the relation that can be computed are compared: the public model, the outline of the editor with
 all steps of its undo history, whether the editor is up to date, the bullets in every kept view, and the
 waiting work. Handlers and other functions cannot be compared by a test. -/

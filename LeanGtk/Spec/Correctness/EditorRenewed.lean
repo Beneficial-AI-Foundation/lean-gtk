@@ -12,8 +12,8 @@ open Presented
 /-- PRIMARY SPEC
 H-5, H-10, X-6. The editor of a secret that began with an old view does not outlive the next new view, whatever was typed into
 it. Take any run of any program with a set of windows, and any window. The run is ordinary, or restricted by a profile that
-allows kinds of requests. **The default restricted launch on X11**, with a grant for each clipboard transfer
-(`Windows.Restricted.Scoped.Trail`), is not covered by this statement or by another.
+allows kinds of requests. The default restricted launch on X11, with a grant for each clipboard transfer
+(`Windows.Restricted.Scoped.Trail`), has its own statement, `scoped_editor_renewed`.
 
 1. The router knows whether the view on the screen is out of date. Whenever the machine can take an input, the window shows
 nothing, or it shows the last thing that the program has said, or its router has the mark `behind`.

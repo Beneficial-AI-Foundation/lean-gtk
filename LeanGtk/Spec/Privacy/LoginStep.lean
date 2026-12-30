@@ -7,12 +7,13 @@ import LeanGtk.App.LoginRun
 import LeanGtk.App.LoginTurn.Accept
 import LeanGtk.App.LoginTurn.Declare
 import LeanGtk.App.LoginTurn.Shift
+import LeanGtk.App.LoginTurn.Turn
 
 /-! # Two runs with different passwords stay related (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step)
 
-**So far this group has the actions of the host between two turns, and what one window does in a turn, with
-the publication at its end, and the steps around it: the input is accepted, the windows are declared, the turn is closed.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what
-they need.
+`login_public_step` is the result: one call of `step` or of `resume`, for a whole machine. The other statements are its parts, or
+what it asks of a machine: the actions of the host between two turns, what one window does with an input and its messages, the
+publication of a window, and the steps around them. docs/login-observer.md says for each part of a turn which one covers it.
 
 **Not said.** Which launch is covered depends on the statement. Those about one window or two machines hold for each machine
 that has their conditions. That a run gives such a machine is proved for `Windows.History.Run` alone: the ordinary X11 launch,
@@ -106,8 +107,8 @@ program, or the route knows that the screen is behind (`Login.Shown`).
 * no later input brings an edit.
 
 `login_step_run` proves all but the last for each machine of a run at which a budget begins. The later inputs come from the
-publication, and `login_step_publish` proves for one window that they are no edits. **Two conditions are not proved for every run**,
-and a test looks at them in real runs: `Login.Shown` when such an event is accepted, and that no timer has an edit.
+publication, and `login_step_publish` proves for one window that they are no edits. That each input is of one of the two kinds is
+`login_step_shown`.
 
 **Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
 (`Windows.Restricted.Scoped.Trail`). -/
@@ -306,5 +307,65 @@ def login_step_commands : Prop :=
       let next := (History.staged profile .ordinary (Login.program account check) m).1
       (m.waiting = [] ∧ next.waiting = []) ∧
         ∀ out : Windows.Output Login.Msg Empty, History.flushCommands profile next out = (next,out)
+
+/-- SECONDARY SPEC
+X-6. **What `login_step_level` asks of an input holds in every run.** Each input that waits leaves the keyboard in its field and
+brings no edit of its own from a timer or a task (`Login.Kept`), or it is an event, no message waits in its window, and the screen
+shows the text of the program or the route knows that it is behind (`Login.Shown`). The machine is one that `Login.Reached` names,
+with quiet settings and a host that brings no edit of the password (`Login.Brings`).
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
+def login_step_shown : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Reached profile account check cfg serialize m →
+    ∀ (o : WindowRoster.Owner) (w : WindowState Login.Msg lim), m.state.windows[o]? = some w → ∀ i, (o,i) ∈ m.todo →
+      Login.Kept w.host i ∨ (∃ e, i = .native e) ∧ Login.Shown m.state.model w.host
+
+/-- PRIMARY SPEC
+X-6, C-5. **One call of the runtime shows nothing of the password but its number of characters and the answer of the check.** This
+is for two launches of the sign-in program on X11: the ordinary one, and the restricted one that allows kinds of requests
+(`.classOnly`). It is **not** for the default restricted launch on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped`), not for Wayland, and not for a host with a single window. The host must bring no edit of the
+password by itself, as the message of a service, of a task or of the clipboard (`Login.Brings`). The answer to a paste into a field
+is not meant; that text is an input and may differ.
+
+Two runs have the same account, settings and profile, and their checks may be different functions. Each has reached a machine, and
+the two are related: they differ in the characters of the password alone (`Login.Related`). Then
+
+* **`step`**: both runs get inputs that may stand for each other (`Login.Input.Related`). Both calls fail with the same error, and
+  the observer sees the same, or both succeed.
+* **`resume`**: both runs go on without an input. This cannot fail.
+
+After a call that succeeds (`Login.Turned`) the machines are related again, so the next call can follow. The reports differ in the
+password alone. The limits allow another turn in both runs or in neither. And the observer sees the same: pictures, titles,
+accessibility, focus, errors, requests, the next wake-up, the end, and the number of messages.
+
+**What it asks besides:**
+* The check gives both runs the same answers to the messages that this call has taken. This is the authorized release.
+* The settings of the host are quiet (`Login.Quiet`).
+
+**What may be seen:** the number of characters after each edit, and the number, the order and the kind of the inputs. Related inputs
+have these in common. -/
+def login_public_step : Prop :=
+  ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m n : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Related m n →
+    (∀ es fs, History.Run profile (Login.program account c) cfg .ordinary serialize m es →
+      History.Run profile (Login.program account d) cfg .ordinary serialize n fs →
+      (∀ e ∈ es, Login.Brings e) → (∀ e ∈ fs, Login.Brings e) →
+      ∀ i j, Login.Input.Related m n i j → i.Gives (fun _ => Login.Msg.Plain) →
+        let x := History.advance profile (Login.program account c) m i .ordinary
+        let y := History.advance profile (Login.program account d) n j .ordinary
+        (∀ a b, x = .ok a → y = .ok b → Login.answers c m.state.model (a.2.processed.map Prod.snd) =
+          Login.answers d n.state.model (b.2.processed.map Prod.snd)) →
+        Both Login.Turned x y ∧
+          ∀ e, x = .error e → LoginObserver.look (.rejected e) {} m = LoginObserver.look (.rejected e) {} n) ∧
+    (Login.Reached profile account c cfg serialize m → Login.Reached profile account d cfg serialize n →
+      let x := History.proceed profile (Login.program account c) m .ordinary
+      let y := History.proceed profile (Login.program account d) n .ordinary
+      Login.answers c m.state.model (x.2.processed.map Prod.snd) = Login.answers d n.state.model (y.2.processed.map Prod.snd) →
+        Login.Turned x y)
 
 end LeanGtk.Spec

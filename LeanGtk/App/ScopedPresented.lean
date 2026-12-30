@@ -204,40 +204,33 @@ private theorem holds_of {host : Host.Config μ lim} {a : Watch μ lim} (h : Mon
   · exact h.1
   · exact h.imp And.left id
 
-/-- What `Trail.offered?` gives, for any first part of a budget. -/
-private def handing (part : Machine σ μ ε ρ lim × Output μ ε) (cfg : Profile) :
-    Option (Machine σ μ ε ρ lim) :=
-  if part.1.busy then none else
-    let t := (flushCommands (some (commands cfg)) part.1 part.2).1
-    if publicationIdle t then none else some t
-
 /-- The commands and the publication, after any input. -/
 private theorem published (part : Machine σ μ ε ρ lim × Output μ ε) (born : Born part.1.state)
     {host : Host.Config μ lim} {a : Watch μ lim} (prior : Monitored host part.1 o a)
     {all : List (Grab.Delivery μ lim)} (held : Handled part.1 o all) :
     let done := (afterStage (some (commands cfg)) mode p part).1
-    ∃ c, Offered mode p o (handing part cfg) c ∧
+    ∃ c, Offered mode p o (offering (some (commands cfg)) part) c ∧
       Monitored host done o (a.next host.routing.accept
-        ((handing part cfg).elim [] (turnNotices p · o c))) ∧
-      Handled done o (all ++ (handing part cfg).elim [] (turnSent p · o c)) := by
+        ((offering (some (commands cfg)) part).elim [] (turnNotices p · o c))) ∧
+      Handled done o (all ++ (offering (some (commands cfg)) part).elim [] (turnSent p · o c)) := by
   intro done
   have state : done.state = (beforeOutput (some (commands cfg)) mode p part).1.state :=
     (output_history (some (commands cfg)) mode p part).state
   simp only [beforeOutput] at state
   let b := flushCommands (some (commands cfg)) part.1 part.2
   have ran := issue_history (some (commands cfg)) part.1 part.2
-  have still {n : Machine σ μ ε ρ lim} (off : handing part cfg = none) (eq : done.state = n.state)
+  have still {n : Machine σ μ ε ρ lim} (off : offering (some (commands cfg)) part = none) (eq : done.state = n.state)
       (h : Monitored host n o a) (k : Handled n o all) :
-      ∃ c, Offered mode p o (handing part cfg) c ∧
+      ∃ c, Offered mode p o (offering (some (commands cfg)) part) c ∧
         Monitored host done o (a.next host.routing.accept
-          ((handing part cfg).elim [] (turnNotices p · o c))) ∧
-        Handled done o (all ++ (handing part cfg).elim [] (turnSent p · o c)) := by
+          ((offering (some (commands cfg)) part).elim [] (turnNotices p · o c))) ∧
+        Handled done o (all ++ (offering (some (commands cfg)) part).elim [] (turnSent p · o c)) := by
     rw [off]
     refine ⟨_,.idle,?_,?_⟩
     · exact monitored_same h (by rw [eq]) (by rw [eq]) (by rw [eq])
     · rw [Option.elim_none,List.append_nil]
       exact handled_same k (by rw [eq])
-  have off : handing part cfg = if part.1.busy then none else
+  have off : offering (some (commands cfg)) part = if part.1.busy then none else
     if publicationIdle b.1 then none else some b.1 := rfl
   by_cases busy : part.1.busy = true
   · rw [ite_eq_left busy] at state off

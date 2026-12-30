@@ -38,6 +38,17 @@ structure BudgetEffect (m n : Machine σ μ ε ρ lim) (c : Contribution) : Prop
     if c.stores o then some ((c.actions o).foldl (Activation.Trace.advance lim)
       ((ledger? m o).getD Activation.State.initial)) else none
 
+/-- What one budget contributes, from its first part. A busy budget stops there. Otherwise the
+policy-specific command drain can change the publication decision before repaint. -/
+def budgetFrom (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (portion : Machine σ μ ε ρ lim × Output μ ε) : Contribution :=
+  if portion.1.busy then
+    ⟨stageActions m,fun o => (ledger? m o).isSome,portion.1.state.serial,m.state.global.clock.now⟩
+  else
+    let t := (flushCommands profile portion.1 portion.2).1
+    ⟨fun o => stageActions m o ++ publicationActions mode p t o,
+      publicationStores p t,portion.1.state.serial,m.state.global.clock.now⟩
+
 /-- A busy budget stops after staging. Otherwise the policy-specific
 command drain can change the publication decision before repaint. -/
 def budget (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
@@ -68,32 +79,36 @@ theorem stage_missing (m : Machine σ μ ε ρ lim) (o : Owner)
     contradiction
   · rfl
 
-private theorem stage_default (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
-    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner) :
-    (ledger? (staged profile mode p m).1 o).getD Activation.State.initial =
+variable {part : Machine σ μ ε ρ lim × Output μ ε}
+
+private theorem portion_default {p : Program σ μ ε ρ} {m : Machine σ μ ε ρ lim}
+    (h : Restricted.Scoped.Staged p m part) (o : Owner) :
+    (ledger? part.1 o).getD Activation.State.initial =
       (stageActions m o).foldl (Activation.Trace.advance lim) ((ledger? m o).getD Activation.State.initial) := by
-  rw [(stage_ledgers profile mode p m).2 o]
+  rw [(portion_ledgers h).2 o]
   cases found : ledger? m o with
   | none => rw [stage_missing m o found]; rfl
   | some w => rfl
 
 /-- Staging, issuing commands, publication and all output scheduling in
-the two production continuations. Stale queue heads and busy returns are
+each launch, after any first part that is `Staged`. Stale queue heads and busy returns are
 included. The global clock does not advance on a continuation. -/
-theorem resume_effect (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
-    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (born : Born m.state) :
-    BudgetEffect m (proceed profile p m mode).1 (budget profile mode p m) := by
-  let portion := staged profile mode p m
-  have schedule := (proceed_state profile p m mode).state
-  obtain ⟨roster,global,_⟩ := stage_actions profile mode p m
-  obtain ⟨mono,ledgers⟩ := stage_ledgers profile mode p m
+theorem portion_effect (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    {p : Program σ μ ε ρ} {m : Machine σ μ ε ρ lim} (staged : Restricted.Scoped.Staged p m part)
+    (born : Born m.state) :
+    BudgetEffect m (afterStage profile mode p part).1 (budgetFrom profile mode p m part) := by
+  let portion := part
+  have schedule := (output_history profile mode p part).state
+  have roster := staged.roster
+  have global := staged.global
+  obtain ⟨mono,ledgers⟩ := portion_ledgers staged
   have kept : Born portion.1.state := born.transfer roster fun o miss => by
     rw [ledgers,miss]; rfl
-  change (proceed profile p m mode).1.state = (beforeOutput profile mode p portion).1.state at schedule
+  change (afterStage profile mode p part).1.state = (beforeOutput profile mode p portion).1.state at schedule
   change portion.1.state.roster = m.state.roster at roster
   change portion.1.state.global = m.state.global at global
   simp only [beforeOutput] at schedule
-  unfold budget
+  unfold budgetFrom
   change BudgetEffect _ _ (if portion.1.busy then _ else _)
   split
   · rename_i busy
@@ -104,7 +119,7 @@ theorem resume_effect (profile : Option Restricted.Profile) (mode : Runtime.Mode
       rw [schedule,roster]
       exact ⟨dead,old⟩
     · intro o
-      have eq : ledger? (proceed profile p m mode).1 o = ledger? portion.1 o := by
+      have eq : ledger? (afterStage profile mode p part).1 o = ledger? portion.1 o := by
         unfold ledger?; rw [schedule]
       rw [eq,ledgers o]
       have helper (x : Option Activation.State) :
@@ -119,10 +134,10 @@ theorem resume_effect (profile : Option Restricted.Profile) (mode : Runtime.Mode
     have still : Born b.1.state := kept.transfer ran.roster fun o miss => (ran.ledgers o).trans miss
     have closed := publication_ledgers profile mode p b.1 b.2 still
     obtain ⟨serial,time,bound,all⟩ := closed
-    change (proceed profile p m mode).1.state = (publication profile mode p b.1 b.2).1.state at schedule
-    have nextSerial : (proceed profile p m mode).1.state.serial = portion.1.state.serial := by
+    change (afterStage profile mode p part).1.state = (publication profile mode p b.1 b.2).1.state at schedule
+    have nextSerial : (afterStage profile mode p part).1.state.serial = portion.1.state.serial := by
       rw [schedule,serial]; exact ran.serial
-    have now : (proceed profile p m mode).1.state.global.clock.now = m.state.global.clock.now := by
+    have now : (afterStage profile mode p part).1.state.global.clock.now = m.state.global.clock.now := by
       rw [schedule,time,show b.1.state.global = _ from ran.global,global]
     refine ⟨by rw [schedule]; exact bound,nextSerial,now,
       by rw [nextSerial]; exact mono,Nat.le_of_eq now.symm,?_,?_⟩
@@ -132,12 +147,21 @@ theorem resume_effect (profile : Option Restricted.Profile) (mode : Runtime.Mode
       exact (publication_retired profile mode p b.1 b.2 o
         (by rw [same]; exact dead) (by rw [same]; exact old)).2
     · intro o
-      have eq : ledger? (proceed profile p m mode).1 o =
+      have eq : ledger? (afterStage profile mode p part).1 o =
           ledger? (publication profile mode p b.1 b.2).1 o := by unfold ledger?; rw [schedule]
       rw [eq,all o,show ledger? b.1 o = _ from ran.ledgers o,
-        show (ledger? portion.1 o).getD Activation.State.initial = _ from stage_default profile mode p m o]
+        show (ledger? portion.1 o).getD Activation.State.initial = _ from portion_default staged o]
       simp only [List.foldl_append]
       rfl
+
+/-- Staging, issuing commands, publication and all output scheduling in
+the two production continuations. Stale queue heads and busy returns are
+included. The global clock does not advance on a continuation. -/
+theorem resume_effect (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (born : Born m.state) :
+    BudgetEffect m (proceed profile p m mode).1 (budget profile mode p m) := by
+  rw [proceed_eq]
+  exact portion_effect profile mode (staged_portion profile mode p m) born
 
 /-- No action is recorded for an unsuccessful attempt or a host-only edit. -/
 def silentContribution (m : Machine σ μ ε ρ lim) : Contribution :=
@@ -176,20 +200,26 @@ def traceActions (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
 
 /-- Publication contributes only clocks. An input in an entry's replay
 must have come from the validator at the staging boundary. -/
-theorem budget_input (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
-    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner) (e : Event)
-    (inside : Action.input e ∈ (budget profile mode p m).actions o) :
+theorem portion_action {profile : Option Restricted.Profile} {mode : Runtime.Mode μ}
+    {p : Program σ μ ε ρ} {m : Machine σ μ ε ρ lim} {o : Owner} {e : Event}
+    (inside : Action.input e ∈ (budgetFrom profile mode p m part).actions o) :
     Action.input e ∈ stageActions m o := by
-  simp only [budget] at inside
+  simp only [budgetFrom] at inside
   split at inside
   · exact inside
   dsimp only at inside
   rcases List.mem_append.mp inside with seen | impossible
   · exact seen
   obtain ⟨samples,_,eq⟩ := publication_clocks mode p
-    (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).1 o
+    (flushCommands profile part.1 part.2).1 o
   rw [eq] at impossible
   simp at impossible
+
+/-- `portion_action` for the ordinary and the class-only budget. -/
+theorem budget_input (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner) (e : Event)
+    (inside : Action.input e ∈ (budget profile mode p m).actions o) :
+    Action.input e ∈ stageActions m o := portion_action (part := staged profile mode p m) inside
 
 variable {profile : Option Restricted.Profile} {mode : Runtime.Mode μ}
   {p : Program σ μ ε ρ} {m n : Machine σ μ ε ρ lim} {out : Output μ ε} {i : Input μ ρ}
@@ -248,17 +278,23 @@ theorem BudgetEffect.progress {c : Contribution} (h : BudgetEffect m n c) {o : O
 
 /-- All later command, publication and scheduling stages leave the event
 batch in its original validation order, including the final close. -/
-theorem resume_events (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
-    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
-    (proceed profile p m mode).2.events = (staged profile mode p m).2.events := by
-  rw [(proceed_state profile p m mode).events]
+theorem portion_events (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (part : Machine σ μ ε ρ lim × Output μ ε) :
+    (afterStage profile mode p part).2.events = part.2.events := by
+  rw [(output_history profile mode p part).events]
   simp only [beforeOutput]
   split
   · rfl
-  · let t := staged profile mode p m
-    let b := flushCommands profile t.1 t.2
+  · let b := flushCommands profile part.1 part.2
     exact (publication_map profile mode p b.1 b.2).1.events.trans
-      (issue_history profile t.1 t.2).events
+      (issue_history profile part.1 part.2).events
+
+/-- `portion_events` for the ordinary and the class-only budget. -/
+theorem resume_events (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    (proceed profile p m mode).2.events = (staged profile mode p m).2.events := by
+  rw [proceed_eq]
+  exact portion_events ..
 
 /-- Every input action in a continuation has the complete ordered validator
 batch as its actual report. A stored departure can receive queued work,

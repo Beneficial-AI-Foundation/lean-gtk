@@ -137,7 +137,7 @@ sample is delivered and the packet is read again. This rule is tested, not prove
 | Statement (`Spec/Correctness/LatencyLoop.lean`) | What is proved |
 |---|---|
 | `latency_loop_follows` | over a whole turn, inputs leave the queue in order and once; only motion is skipped, with a newer sample of the same window right behind it, below the queue budget, with the switch and the window's permission |
-| `latency_loop_received` | each input taken from the queue was handed to `Windows.step`, and the answers are in the turn's output in that order |
+| `latency_loop_received` | each input taken from the queue was handed to the step function of the application (`Windows.step`, or that of its restriction), and the answers are in the turn's output in that order |
 | `latency_loop_take` | one decision, for any state |
 | `latency_loop_exact` | other inputs are never skipped; held buttons, drags and protected windows get every sample |
 | `latency_loop_off` | switched off, every place that could differ does what it did before |

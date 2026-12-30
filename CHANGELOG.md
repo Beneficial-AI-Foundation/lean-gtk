@@ -6,7 +6,9 @@
   `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
   outcomes, and its window hears nothing while the prompt is open. After a
   request the program gets no keys until the user presses a button of the pointer or types nothing for 2 seconds (the new
-  `Limits.promptQuiet`), so a prompt that goes away does not send the rest of a password to it. The next run of the driver in
+  `Limits.promptQuiet`), so a prompt that goes away does not send the rest of a password to it. In that time Shift, Control and the other modifiers are missing
+  from the events of the pointer and the wheel too, because they can be part of the password. So Control with a click or a scroll acts like the click or the
+  scroll alone, also for the press that ends that time. The next run of the driver in
   the same process begins that way if the window closed too early. **Known limit:** a window that was open already in another
   thread does not. A `match` on every case of `LimitKind` needs one more. All other drivers answer `unavailable`. The host can learn why (`Grant.report`),
   the program cannot. It was tested with the real polkit 126 and the prompt of GNOME Shell 48.7. [What it promises, and how to use it](docs/authentication.md).

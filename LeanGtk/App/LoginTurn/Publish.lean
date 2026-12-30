@@ -2,11 +2,12 @@ import LeanGtk.App.Windows
 
 /-! # What the publisher of a window leaves (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.host)
 
-`publishWindow` draws a declared window, or ends it, or keeps the view that it has. Three facts about the messages that it
+`publishWindow` draws a declared window, or ends it, or keeps the view that it has. Facts about the messages that it
 leaves, for any program:
 
 * It leaves only messages that belong to no view, if no message waited before (`publishWindow_free`, `shutdown_free`).
 * If it draws nothing, the window keeps only what it had. The new declaration adds nothing (`publishWindow_undrawn`).
+* A window that hears nothing gets no timer from an input or a publication (`receiveInput_timed`, `publishWindow_timed`).
 
 No running code uses this module. -/
 
@@ -142,6 +143,67 @@ theorem clock_alone {Q : μ → Prop} (cfg : Config μ lim) (s : State μ lim) (
     · rw [same.2.2,List.append_nil] at mem
       obtain ⟨m,here,rfl⟩ := List.mem_map.mp mem
       exact ticks m here
+
+/-! ### Timers
+
+A window that hears nothing gets no timer but that of a command. -/
+
+variable {Q : μ → Prop}
+
+/-- Each timer has a message with `Q`. -/
+def State.Timed (Q : μ → Prop) (s : State μ lim) : Prop := ∀ t ∈ s.commands.timers.entries, Q t.message
+
+private theorem armed_timed {s : State μ lim} (h : s.Timed Q) (subs : List (Sub μ)) : (armed s subs).Timed Q := by
+  unfold armed; split <;> exact h
+
+private theorem reconciled {s : State μ lim} (h : s.Timed Q) (now : Instant) :
+    ∀ t ∈ (reconcile s.commands.timers now []).1.entries, Q t.message :=
+  reconcile_gives (subs := []) (fun _ no => by cases no) h now
+
+theorem clock_timed (cfg : Config μ lim) {s : State μ lim} (h : s.Timed Q) (now : Instant) (drive : Scheduler.Drive) :
+    (clock cfg [] s now drive).state.Timed Q := by
+  let c := s.clock.tick now
+  let r := Route.clock (routing cfg []) s.route c.now
+  let d := due (reconcile s.commands.timers c.now []).1 c.now
+  let next : State μ lim := {s with route := r.state, clock := c, commands.timers := d.1}
+  let t := sampled cfg [] (armed {next with commands.timers := (reconcile next.commands.timers next.clock.now []).1} []) drive
+  have fired : next.Timed Q := (due_gives (reconciled h c.now) c.now).1
+  have fine : t.1.Timed Q := by
+    have := armed_timed (s := {next with commands.timers := (reconcile next.commands.timers next.clock.now []).1})
+      (reconciled fired next.clock.now) []
+    change (sampled cfg [] (armed _ []) drive).1.Timed Q
+    unfold sampled
+    repeat' split
+    all_goals exact this
+  have whole : (clock cfg [] s now drive).state.commands = t.1.commands := by
+    change (reported _ _).state.commands = _
+    unfold reported
+    split <;> rfl
+  unfold State.Timed
+  rw [whole]; exact fine
+
+theorem present_timed (cfg : Config μ lim) {s : State μ lim} (h : s.Timed Q) (root : LaidOut μ lim) (fresh : Bool) :
+    (present cfg [] s root fresh).state.Timed Q := by
+  let r := Route.present (routing cfg []) s.route s.clock.now root fresh
+  let commands := (Commands.cancelDead r.state.session s.commands).1
+  let next := armed {s with commands := {commands with timers := (reconcile commands.timers s.clock.now []).1}} []
+  have fine : next.Timed Q := armed_timed (s := {s with commands := {commands with timers := (reconcile commands.timers s.clock.now []).1}}) (reconciled (s := s) h s.clock.now) []
+  change (reported _ _).state.Timed Q
+  unfold reported
+  split <;> exact fine
+
+theorem rescale_timed (cfg : Config μ lim) (subs : List (Sub μ)) {s : State μ lim} (h : s.Timed Q) (ratio : Option Rat) :
+    (rescale cfg subs s ratio).state.Timed Q := by
+  cases ratio <;> exact h
+
+theorem taskDone_timed {s : State μ lim} (h : s.Timed Q) (id : TaskId) (m : μ) : (taskDone s id m).state.Timed Q := by
+  change ∀ t ∈ (Commands.taskDone s.route.session s.commands id m).1.timers.entries, Q t.message
+  have kept : (Commands.taskDone s.route.session s.commands id m).1.timers = s.commands.timers := by
+    unfold Commands.taskDone
+    split
+    · rfl
+    · dsimp only; split <;> rfl
+  rw [kept]; exact h
 
 end Host
 
@@ -295,6 +357,60 @@ theorem publishWindow_undrawn [Unicode.LineEndsAlone] (mode : Mode μ) {s : Stat
     split
     · exact h
     · exact ⟨⟨⟨(Route.requestFocus_says (Q := Q) h.1.1.1 _).1,Route.requestFocus_seated _ _ _⟩,h.1.2⟩,h.2⟩
+
+private theorem focus_timed {σ : Type} {Q : μ → Prop} {s : State σ μ lim} (h : s.host.Timed Q) : (applyFocus s).1.host.Timed Q := by
+  unfold applyFocus; split <;> exact h
+
+/-- **An input to a window that hears nothing** starts no timer. -/
+theorem receiveInput_timed {σ ε ρ : Type} {Q : μ → Prop} (p : Program σ μ ε ρ) {s : State σ μ lim} (h : s.host.Timed Q)
+    (deaf : s.subscriptions = []) (i : HostInput μ ρ) : (receiveInput p s i).state.Timed Q := by
+  have base : s.dispatchHost.Timed Q := h
+  unfold receiveInput
+  rw [deaf]
+  have all (j : HostInput μ ρ) :
+      (Host.input {p with subscriptions := fun _ => []} s.model s.cfg.host s.dispatchHost j).state.Timed Q := by
+    cases j with
+    | clock now => exact Host.clock_timed s.cfg.host base now .grid
+    | taskDone id m => exact Host.taskDone_timed base id m
+    | _ => exact base
+  exact all _
+
+/-- **A publication to a window that hears nothing** starts no timer. -/
+theorem publishWindow_timed {Q : μ → Prop} (mode : Mode μ) {s : State Unit μ lim} (h : s.host.Timed Q) (w : WindowSpec μ) :
+    (publishWindow mode s w []).state.host.Timed Q := by
+  cases drawn : (publishWindow mode s w []).published with
+  | true =>
+    obtain ⟨f,front,eq⟩ := publishWindow_new mode s w [] drawn
+    rw [eq]
+    unfold installed
+    refine focus_timed (s := {s with host := _,beforeScale := _,stagedDrag := _,animation := _,scrollFix := _,transitions := _
+                                     front := _,tree := _,subscriptions := _,reported := _,title := _,dirty := _,renewal := _
+                                     cfg := _}) ?_
+    exact Host.present_timed s.cfg.host (Host.rescale_timed _ _ (by exact h) _) _ _
+  | false =>
+    rcases publishWindow_plain mode s w [] drawn with eq | eq | ⟨e,eq⟩ | ⟨e,eq⟩ | eq <;> rw [eq]
+    · exact h
+    · exact fun t no => by cases no
+    · exact h
+    · exact h
+    · exact focus_timed h
+
+/-- **Messages without a command** start no timer. -/
+theorem update_timed {σ ε ρ : Type} {Q : μ → Prop} {p : Program σ μ ε ρ} (calm : ∀ msg m, (p.update msg m).2 = [])
+    {s : State σ μ lim} {incoming : Host.Output μ lim} (h : incoming.state.Timed Q) (clips : incoming.clips = [])
+    (i : HostInput μ ρ) (drive : Scheduler.Drive) : (update .ordinary p s incoming [] i drive).state.host.Timed Q := by
+  have none_ (ms : List μ) (m : σ) : (Snapshot.fold p m ms).commands = [] := by
+    rw [Snapshot.fold_eq]
+    have all (acc : Snapshot.Batch σ μ ε) (empty : acc.commands = []) :
+        (ms.foldl (Snapshot.update p) acc).commands = [] := by
+      induction ms generalizing acc with
+      | nil => exact empty
+      | cons x xs ih => exact ih _ (by simp only [Snapshot.update,calm,empty]; rfl)
+    exact all _ rfl
+  refine Commands.run_gives (Q := Q) _ _ h fun c mem => ?_
+  have writes : (incoming.writes : List (Cmd μ ε)) = [] := by unfold Host.Output.writes; rw [clips]; rfl
+  rw [writes,none_] at mem
+  cases mem
 
 end Runtime
 end LeanGtk

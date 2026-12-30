@@ -24,6 +24,11 @@ private theorem armed_of_holding {held : Bool} {lim : Limits} {xs : List Input}
       rw [Hold.holding,show ((start false).run lim xs).since = none from this] at h
       cases h
 
+/-- By the definition of `shown`, and `Hold.seen_append` for the groups. -/
+theorem auth_modifiers_kept : Spec.auth_modifiers_kept :=
+  fun lim s now => ⟨fun h e => ⟨shown_bare h e,fun _ => shown_plain h⟩,fun h e => shown_free h e,
+    fun pre e post => by rw [seen_append,seen_cons]⟩
+
 /-- By `Hold.pass_holding`, and `Hold.run_down` for the key. -/
 theorem auth_keys_kept : Spec.auth_keys_kept := by
   intro held lim xs
@@ -131,14 +136,16 @@ open Wayland.Backend Wayland.Backend.History in
 theorem wayland_keys_kept : Spec.wayland_keys_kept := by
   intro σ μ ε ρ lim p cfg mode startTime
   refine ⟨fun _ _ _ _ ok => ⟨(start_keys ok).1,(start_keys ok).2,fun _ h => h.keys ok⟩,fun calls s last run => ⟨run.keys,fun op t out ok => ?_⟩⟩
-  obtain ⟨asks,typed,asked,waits⟩ := Call.keeps run.configured ok
-  refine ⟨asks,asked,waits,fun h host mem e here key => ?_,Call.ends ok⟩
-  obtain ⟨now,pass⟩ := typed host mem e here key
-  obtain ⟨k,eq,up,off | got⟩ := pass_holding h key pass
+  obtain ⟨asks,typed,bare,asked,waits⟩ := Call.keeps run.configured ok
+  refine ⟨asks,asked,waits,fun h host mem e here key => ?_,bare,Call.ends ok⟩
+  obtain ⟨o,now,seen,pass⟩ := typed host mem e here key
+  rw [seen,shown_typed] at key
+  obtain ⟨k,rfl,up,off | got⟩ := pass_holding h key pass
   · obtain ⟨_,xs,same⟩ := run.keys
     rw [same] at h off
     rw [armed_of_holding h] at off
     cases off
-  · exact ⟨k,eq,up,got⟩
+  · rw [seen,shown,ite_eq_left h]
+    exact ⟨_,rfl,up,got⟩
 
 end LeanGtk.Proofs

@@ -11,29 +11,6 @@ import LeanGtk.Proofs.Security.PortalDispatch
 namespace LeanGtk.Proofs
 open Windows WindowRoster
 
-private theorem hostFields {σ μ ε ρ : Type} {lim : Limits}
-    {m next : Machine σ μ ε ρ lim} {change : History.Change μ lim}
-    (h : History.Between m change next) :
-    next.state.model = m.state.model ∧ next.state.declared = m.state.declared ∧
-    next.state.cfg.context.scale = m.state.cfg.context.scale ∧ next.waiting = m.waiting ∧
-    (next.clipboard = m.clipboard ∨ next.clipboard = none) := by
-  cases h with
-  | clipboard ok =>
-    obtain ⟨_,eq,wait,slot⟩ := completeClipboard_ok ok
-    rw [eq]
-    exact ⟨rfl,rfl,rfl,wait,.inr slot⟩
-  | paste ok =>
-    obtain ⟨_,eq,wait,_,slot,_⟩ := completePaste_ok ok
-    rw [eq]
-    exact ⟨rfl,rfl,rfl,wait,.inr slot⟩
-  | drop ok =>
-    obtain ⟨_,targets,msg,found,delivered,_⟩ := Machine.fileDrop_queued _ _ _ _ ok
-    simp [Machine.fileDrop,found,delivered] at ok
-    subst next
-    exact ⟨rfl,rfl,rfl,rfl,.inl rfl⟩
-  | drive | interrupt => exact ⟨rfl,rfl,rfl,rfl,.inl rfl⟩
-  | discard => exact ⟨rfl,rfl,rfl,rfl,.inr rfl⟩
-
 private theorem noSlot {α : Type} {a b : Option α} (h : b = a ∨ b = none) :
     (if a = none then b.toList else []) = [] := by
   rcases h with h | h <;> rw [h] <;> cases a <;> simp
@@ -54,7 +31,7 @@ theorem window_history_projection : Spec.window_history_projection := by
     rw [ok] at turn
     simpa [History.Entry.report?,History.Entry.slots] using turn
   | host _ ok ih =>
-    obtain ⟨model,declared,scale,wait,slot⟩ := hostFields ok
+    obtain ⟨model,declared,scale,wait,slot⟩ := ok.said
     simpa [History.Entry.report?,History.Entry.slots,List.filterMap_cons,noSlot slot] using
       Windows.Run.host ih model declared scale wait slot
   | @rejected m entries failure _ _ ih =>

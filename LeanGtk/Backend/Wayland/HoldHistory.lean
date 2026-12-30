@@ -88,11 +88,62 @@ private theorem validated_typed (stream : Validator.State) (raw : List RawEvent)
     · rw [one _ _ e mem key]; exact List.mem_cons_self
     · exact List.mem_cons_of_mem _ (ih _ e mem key)
 
-/-- What the runtime reports as handled in a turn. -/
+/-- What the validator makes up has no modifiers. -/
+private theorem repairs_bare (s : Validator.State) : ∀ e ∈ Validator.repairs lim s, Hold.Bare e.raw := by
+  intro e mem
+  simp only [Validator.repairs,Validator.cancelPinch,Validator.repair,List.mem_append,List.mem_map] at mem
+  rcases mem with (⟨_,_,rfl⟩ | ⟨_,_,rfl⟩) | last
+  · trivial
+  · rfl
+  · split at last <;> simp at last
+    subst e; rfl
+
+/-- The validator adds no modifier. -/
+private theorem validated_bare {raw : List RawEvent} (all : ∀ e ∈ raw, Hold.Bare e) : ∀ (stream : Validator.State),
+    ∀ e ∈ (Validator.run lim stream raw).events, Hold.Bare e.raw := by
+  have fixed (r : RawEvent) (h : Hold.Bare r) : Hold.Bare (r.clamp lim) := by
+    cases r with
+    | window w => cases w <;> trivial
+    | _ => first | exact h | trivial
+  have pinched (s : Validator.State) : ∀ e ∈ Validator.cancelPinch lim s, Hold.Bare e.raw := by
+    intro e mem
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+    trivial
+  have one (s : Validator.State) (r : RawEvent) (h : Hold.Bare r) :
+      ∀ e ∈ (Validator.step lim s r).events, Hold.Bare e.raw := by
+    intro e mem
+    unfold Validator.step at mem
+    dsimp only at mem
+    split at mem
+    · rcases List.mem_append.mp mem with mem | mem
+      · exact repairs_bare s e mem
+      · cases List.mem_singleton.mp mem; exact fixed r h
+    split at mem
+    · cases List.mem_singleton.mp mem; exact fixed r h
+    · generalize eq : r.clamp lim = c at mem
+      cases c with
+      | magnify m =>
+        simp only [Validator.State.refuse] at mem
+        split at mem
+        · rcases List.mem_append.mp mem with mem | mem
+          · exact pinched s e mem
+          · cases List.mem_singleton.mp mem; trivial
+        · cases mem
+      | _ => cases mem
+  induction raw with
+  | nil => intro stream e mem; simp [Validator.run_nil] at mem
+  | cons r raw ih =>
+    intro stream e mem
+    rw [Validator.run_cons] at mem
+    rcases List.mem_append.mp mem with mem | mem
+    · exact one _ _ (all _ (.head _)) e mem
+    · exact ih (fun e mem => all e (.tail _ mem)) _ e mem
+
+/-- What the runtime reports as handled in a turn. The program sees a key or a text as `Hold.shown` says. -/
 theorem given_typed {heard ends keys} {result : Runtime.State σ μ lim × HostOutput μ ε}
     (h : Given s heard ends keys result) (conf : Configured mode p s) :
     ∀ e ∈ result.2.events, Hold.typed e.raw = true →
-      heard ⟨e.raw,false⟩ ∧ ∃ now, (s.keys.event lim now e.raw).2 = true := by
+      ∃ o now, e.raw = s.keys.shown o ∧ heard ⟨o,false⟩ ∧ (s.keys.event lim now o).2 = true := by
   have grouped (rt : Runtime.State σ μ lim) (raw : List RawEvent) (cs : List (Cmd μ ε)) :
       (group mode p rt raw cs).2.events = History.events rt raw := by
     have h := group_actions mode p rt raw cs
@@ -115,7 +166,8 @@ theorem given_typed {heard ends keys} {result : Runtime.State σ μ lim × HostO
     cases i with
     | native raw =>
       have := validated_typed _ _ e mem key
-      rw [List.mem_singleton.mp this,plain raw rfl] at key
+      obtain ⟨w,eq⟩ := plain raw rfl
+      rw [List.mem_singleton.mp this,eq] at key
       cases key
     | _ => cases mem
   | answer rt i id now kind _ =>
@@ -134,14 +186,70 @@ theorem given_typed {heard ends keys} {result : Runtime.State σ μ lim × HostO
       · cases key
       · split at last <;> simp at last
         subst e; cases key
-    · rw [(all _ (validated_typed _ _ e mem key)).1] at key; cases key
+    · obtain ⟨k,o,from_,eq⟩ := Hold.mem_seen (validated_typed _ _ e mem key)
+      rw [eq,Hold.shown_typed,(all _ from_).1] at key; cases key
   | passes rt raw now here pass =>
     rw [conf.2.2] at mem
     dsimp only at mem
     rw [events] at mem
     have := List.mem_singleton.mp (validated_typed _ _ e mem key)
-    rw [this]
-    exact ⟨here,now,pass⟩
+    exact ⟨raw,now,this,here,pass⟩
+  | kept rt raw now _ _ =>
+    rw [conf.2.2] at mem
+    dsimp only at mem
+    rw [events] at mem
+    cases mem
+
+/-- While keys are kept away no event that the runtime reports as handled tells a modifier. -/
+theorem given_bare {heard ends keys} {result : Runtime.State σ μ lim × HostOutput μ ε}
+    (h : Given s heard ends keys result) (conf : Configured mode p s)
+    (kept : (∀ e, ¬ heard e) ∨ s.keys.holding = true ∧ keys.holding = true) : ∀ e ∈ result.2.events, Hold.Bare e.raw := by
+  have events (rt : Runtime.State σ μ lim) (i : HostInput μ ρ) (cs : List (Cmd μ ε)) :
+      (Runtime.stepWith mode p rt i cs).2.events = Runtime.History.inputEvents rt i :=
+    (Runtime.History.step_actions mode p rt i cs).2.1
+  have grouped (rt : Runtime.State σ μ lim) (raw : List RawEvent) (cs : List (Cmd μ ε)) :
+      (group mode p rt raw cs).2.events = History.events rt raw := (group_actions mode p rt raw cs).2.1
+  intro e mem
+  cases h with
+  | launch rc =>
+    rw [conf.1] at mem
+    change e ∈ (Runtime.stepWith mode p (Runtime.History.seed rc p.init.1) (.pump : HostInput μ ρ) p.init.2).2.events at mem
+    rw [events] at mem
+    cases mem
+  | plain rt i plain =>
+    rw [conf.2.2] at mem
+    dsimp only at mem
+    rw [events] at mem
+    cases i with
+    | native raw =>
+      obtain ⟨w,rfl⟩ := plain raw rfl
+      refine validated_bare (fun e here => ?_) _ e mem
+      rw [List.mem_singleton.mp here]; trivial
+    | _ => cases mem
+  | answer rt i id now kind _ =>
+    rw [conf.2.2] at mem
+    dsimp only at mem
+    rw [events] at mem
+    rcases kind with rfl | ⟨_,rfl⟩ <;> cases mem
+  | group rt raw now all =>
+    rw [conf.2.1] at mem
+    rw [grouped] at mem
+    unfold History.events at mem
+    split at mem
+    · exact repairs_bare _ e mem
+    · refine validated_bare ?_ _ e mem
+      rcases kept with none_ | ⟨_,after⟩
+      · intro e here
+        obtain ⟨_,o,from_,_⟩ := Hold.mem_seen here
+        exact (none_ _ (all o from_).2).elim
+      · exact Hold.seen_bare after
+  | passes rt raw now from_ pass =>
+    rw [conf.2.2] at mem
+    dsimp only at mem
+    rw [events] at mem
+    refine validated_bare (fun e here => ?_) _ e mem
+    rw [List.mem_singleton.mp here]
+    exact Hold.shown_bare (kept.resolve_left fun none_ => none_ _ from_).1 raw
   | kept rt raw now _ _ =>
     rw [conf.2.2] at mem
     dsimp only at mem
@@ -272,7 +380,9 @@ theorem Call.ends {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) (before : s
 theorem Call.keeps {op : Call μ ρ} (conf : Configured mode p s) (ok : op.invoke s = .ok (t,out)) :
     t.asks = s.asks ∧
     (∀ host ∈ out.outputs, ∀ e ∈ host.events, Hold.typed e.raw = true →
-      ∃ now, (s.keys.event lim now e.raw).2 = true) ∧
+      ∃ o now, e.raw = s.keys.shown o ∧ (s.keys.event lim now o).2 = true) ∧
+    (s.keys.holding = true → (s.keys.questions ≠ [] ∨ ∀ e, s.Heard e → Hold.pressed e.raw = false) →
+      ∀ host ∈ out.outputs, ∀ e ∈ host.events, Hold.Bare e.raw) ∧
     (∀ host ∈ out.outputs, ∀ id ∈ questions s.asks host.records,
       t.keys.holding = true ∧ id ∈ t.keys.questions) ∧
     ∀ id ∈ s.keys.questions, id ∈ t.keys.questions ∨ op.Ends id := by
@@ -282,9 +392,9 @@ theorem Call.keeps {op : Call μ ρ} (conf : Configured mode p s) (ok : op.invok
     | repeated now => exact ⟨rfl,conf,by simp only [Call.rested,State.quieted,Hold.rest]; split <;> rfl⟩
     | _ => exact ⟨rfl,conf,rfl⟩
   obtain ⟨asks,⟨none_,eq⟩ | ⟨keys,result,given,shown,next⟩⟩ := Call.handed ok
-  · refine ⟨asks.trans same.1,?_,?_,fun id here => .inl (by rw [eq,same.2.2]; exact here)⟩ <;>
+  · refine ⟨asks.trans same.1,?_,fun _ _ => ?_,?_,fun id here => .inl (by rw [eq,same.2.2]; exact here)⟩ <;>
       (intro host mem; rw [none_] at mem; simp at mem)
-  refine ⟨asks.trans same.1,?_,?_,?_⟩
+  refine ⟨asks.trans same.1,?_,?_,?_,?_⟩
   · intro host mem e here key
     rw [shown,Array.mem_singleton] at mem
     subst mem
@@ -295,8 +405,34 @@ theorem Call.keeps {op : Call μ ρ} (conf : Configured mode p s) (ok : op.invok
       · have eq : result.2.events = other.2.events := by
           have := congrArg (·.toList.map HostOutput.events) (shown.symm.trans only)
           simpa [passed] using this
-        exact ((given_typed given conf) e (eq ▸ here) key).1.elim
-    | _ => exact (given_typed given same.2.1 e here key).2
+        obtain ⟨_,_,_,no,_⟩ := given_typed given conf e (eq ▸ here) key
+        exact no.elim
+    | _ =>
+      obtain ⟨o,now,eq,_,pass⟩ := given_typed given same.2.1 e here key
+      exact ⟨o,now,eq,pass⟩
+  · intro before quiet host mem e here
+    rw [shown,Array.mem_singleton] at mem
+    subst mem
+    have kept : keys.holding = true ∨ (op.rested s).keys.holding = false := by
+      cases after : keys.holding with
+      | true => exact .inl rfl
+      | false =>
+        refine .inr (Bool.eq_false_iff.mpr fun still => ?_)
+        obtain ⟨free,v,q,b,heard,_,eq,down⟩ := given_ends given still after
+        rcases quiet with open_ | none_
+        · exact open_ (same.2.2.symm.trans free)
+        · have := none_ v heard
+          rw [eq] at this
+          simp [Hold.pressed,down] at this
+    cases op with
+    | repeated now =>
+      obtain ⟨_,⟨none_,_⟩ | ⟨_,other,given,only,_⟩⟩ := repeated_handed ok
+      · rw [none_] at shown; simp at shown
+      · have eq : result.2.events = other.2.events := by
+          have := congrArg (·.toList.map HostOutput.events) (shown.symm.trans only)
+          simpa [passed] using this
+        exact given_bare given conf (.inl fun _ no => no) e (eq ▸ here)
+    | _ => exact given_bare given same.2.1 (.inr ⟨before,kept.resolve_right fun off => by cases before.symm.trans off⟩) e here
   · intro host mem id here
     rw [shown,Array.mem_singleton] at mem
     subst mem

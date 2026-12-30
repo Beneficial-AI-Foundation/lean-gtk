@@ -799,6 +799,14 @@ theorem publication_presented (profile : Option Restricted.Profile) (mode : Runt
       · rename_i none
         exact .inr (missing (lookup.trans none))
 
+/-- The machine that goes to the publisher after any input part of a budget. If input is left over there is none, and
+neither if nothing has to be opened, closed or drawn. -/
+def offering (profile : Option Restricted.Profile) (part : Machine σ μ ε ρ lim × Output μ ε) :
+    Option (Machine σ μ ε ρ lim) :=
+  if part.1.busy then none else
+    let t := (flushCommands profile part.1 part.2).1
+    if publicationIdle t then none else some t
+
 /-- The machine that a budget hands to the publisher. A budget with input left over has none, and
 neither has one after which nothing has to be opened, closed or drawn. -/
 def offered? (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
