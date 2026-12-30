@@ -1242,8 +1242,8 @@ theorem Held.room (held : Held stop current host) (path : Batch.Reached stop ini
 theorem Boundary.held {bus : Loop.Service β σ μ ε} (live : Boundary stop current bus) :
     ∃ host, Held stop current host ∧ host.service = some bus := by
   cases live with
-  | pending link => exact ⟨_,.pending ⟨rfl,rfl⟩,link⟩
-  | collected write link => exact ⟨_,.collected write ⟨rfl,rfl⟩,link⟩
+  | pending link => exact ⟨_,.pending (.refl _),link⟩
+  | collected write link => exact ⟨_,.collected write (.refl _),link⟩
 
 end Source
 
@@ -1299,6 +1299,62 @@ theorem Source.sent_grows {n time} {sent : Loop.State β σ μ ε ρ} {old : Loo
   · exact ⟨old,effect.1.trans link,Nat.le_add_right _ _⟩
   · exact ⟨old.gather current.out,by rw [effect.1,link]; rfl,
       (Loop.Service.gather_charged (path.charged h old link) _).2⟩
+
+/-! ### Input that was read (review/PLAN.md §7b) -/
+
+/-- An exchange reads only what the session has room for, whatever the host and the service answer. -/
+theorem Exchanged.fed (exchange : Exchanged before x out after) :
+    (after.waiting ≤ before.waiting ∨ after.waiting + x.buffered ≤ Limits.default.displayReply) ∧
+      (before.Slight → after.Slight) := by
+  cases exchange with
+  | stable kept => exact ⟨kept.waiting,kept.slight⟩
+  | call host r mid same step kept =>
+    have between : mid.waiting ≤ before.waiting := by rw [step.waiting]; exact same.waiting
+    refine ⟨kept.waiting.imp_left (Nat.le_trans · between),fun few => kept.slight ?_⟩
+    have few := same.slight few
+    obtain ⟨_,staged,replies⟩ := step.inputs
+    unfold Loop.State.Slight Loop.State.typed at few ⊢
+    rw [staged,replies]
+    exact few
+
+/-- In every loop state that the driver returns: what was read and what the session has not decoded fit together,
+and little else is ready. -/
+theorem Batch.Reached.fed (path : Batch.Reached stop initial current)
+    (opened : X11.Multi.Kept.Opened initial.display) (silent : initial.out.outputs = #[])
+    (fresh : initial.loop.waiting = 0) (few : initial.loop.Slight) :
+    current.loop.waiting + current.display.buffered ≤ Limits.default.displayReply ∧ current.loop.Slight := by
+  induction path with
+  | start =>
+    have small := (X11.Multi.Waits.run_held opened (.refl _)).1
+    exact ⟨by rw [fresh,Nat.zero_add]; exact Nat.le_trans (X11.Multi.State.buffered_le _) small,few⟩
+  | @more b next prior edge ih =>
+    have sent {n time out sent} (ok : b.loop.sent out n stop time b.display.critical = .ok sent) :
+        sent.waiting = b.loop.waiting ∧ sent.Slight := by
+      obtain ⟨buf,staged,replies⟩ := Loop.State.sent_waiting ok
+      have few := ih.2
+      unfold Loop.State.Slight Loop.State.typed Loop.State.waiting at *
+      rw [buf,staged,replies]
+      exact ⟨rfl,few⟩
+    have fits {a c : Loop.State β σ μ ε ρ} (same : a.waiting ≤ b.loop.waiting)
+        (h : Exchanged a b.display b.out c) : c.waiting + b.display.buffered ≤ Limits.default.displayReply :=
+      h.fed.1.elim (fun less => Nat.le_trans (Nat.add_le_add_right (Nat.le_trans less same) _) ih.1) id
+    cases edge with
+    | withdraw => exact ih
+    | short _ write exchange =>
+      obtain ⟨check,_,rfl⟩ := Batch.retry_iff.mp write
+      have room := fits (Nat.le_of_eq (sent check).1) exchange
+      exact ⟨room,exchange.fed.2 (sent check).2⟩
+    | step _ write stable exchange go =>
+      have wrote := sent (Batch.complete_iff.mp write).1
+      have room := fits (Nat.le_trans stable.waiting (Nat.le_of_eq wrote.1)) exchange
+      have some := exchange.fed.2 (stable.slight wrote.2)
+      obtain ⟨_,_,driven⟩ := prior.driven
+      obtain ⟨_,_,loop,_,stepped⟩ := Batch.advanced write go
+      have less := X11.Multi.Waits.step_unread opened (driven.turns silent) stepped
+      rw [loop]
+      have chosen (r : Loop.State β σ μ ε ρ) t := r.next_waiting b.display b.out t
+      have sum {a i w u v n : Nat} : u ≤ v + i → a + i ≤ w → w + v ≤ n → a + u ≤ n := by omega
+      exact ⟨sum less (chosen _ _).1 room,(chosen _ _).2 some⟩
 
 end Room
 

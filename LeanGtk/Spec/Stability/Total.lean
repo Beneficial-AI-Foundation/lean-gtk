@@ -265,13 +265,14 @@ open Total
 /-- PRIMARY SPEC
 S-4, S-6, S-7. All windows of a program and its connection to X11 together. After every finite run of the loop, from
 every start, ordinary, restricted, with its own grant for each read of the clipboard or with an input method,
-whatever the server and the program do, and as long as the connection is in use: the records, the nodes, the
+whatever the server and the program do, until the last output, also after the connection is lost: the
+records, the nodes, the
 glyph records, the bytes and the bytes of pictures that are kept are at most the sums of `x11Most`. These depend
-on the limits alone. After the connection is lost and after the last output the turns are not
-checked any more, so the commands, activations, messages and subscriptions of these last turns have no bound. -/
+on the limits alone. The turn with the last output is not checked, so the activations and subscriptions that it leaves
+have no bound here. The program gets no turn after it (`last_output_final`). -/
 def x11_total_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : X11.Multi.State σ μ ε ρ lim) reports,
-    X11.Multi.Kept.Opened s → X11.Multi.Turns s reports t → t.inUse = true → AtMost (x11Parts t) (x11Most lim)
+    X11.Multi.Kept.Opened s → X11.Multi.Turns s reports t → t.running = true → AtMost (x11Parts t) (x11Most lim)
 
 namespace Total
 
@@ -286,13 +287,17 @@ def DriverStarted {β σ μ ε ρ : Type} (b : Driver.XHost.Batch β σ μ ε ρ
         X11.Multi.startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,b.out)) ∨
       (∃ profile access, ∃ (p : Program σ μ ε ρ), ∃ cfg name data mode now,
         X11.Multi.startProfile profile access p cfg name data mode now = .ok (s,b.out)))) ∧
-  b.loop.off = 0 ∧ b.loop.notices = [] ∧
+  b.loop.off = 0 ∧ b.loop.notices = [] ∧ b.loop.buf = .empty ∧ b.loop.staged = none ∧ b.loop.replies = [] ∧
   ∀ service, b.loop.service = some service → service.queue = #[] ∧ service.excess = none ∧ service.cost = 0
 
-/-- What the driver of X11 has beside the state of its loop: the one output with the rest of a cut write, messages of
-the bus service for the program, and commands for that service. -/
+/-- What the driver of X11 has beside the state of its loop: the one output with the rest of a cut write, what was read
+from the display and from the input method for the next turns, messages of the bus service for the program, and
+commands for that service. -/
 def driverParts {β σ μ ε ρ : Type} (b : Driver.XHost.Batch β σ μ ε ρ) : List Part :=
   [⟨.bytes,"output",b.out.display.size⟩,
+   ⟨.bytes,"input of the display that was read",b.loop.waiting⟩,
+   ⟨.bytes,"input of the input method that was read",b.loop.typed⟩,
+   ⟨.records,"inputs that are ready",b.loop.staged.toList.length + b.loop.replies.length⟩,
    ⟨.records,"messages of the bus service",b.loop.notices.length⟩,
    ⟨.records,"commands for the bus service",(b.loop.service.map (·.queue.size)).getD 0⟩,
    ⟨.bytes,"commands for the bus service",(b.loop.service.map (·.cost)).getD 0⟩]
@@ -300,6 +305,9 @@ def driverParts {β σ μ ε ρ : Type} (b : Driver.XHost.Batch β σ μ ε ρ) 
 /-- The bounds of `driverParts`, in the same order. -/
 def driverMost (lim : Limits) : List Part :=
   [⟨.bytes,"output",lim.displayReply⟩,
+   ⟨.bytes,"input of the display that was read",lim.displayReply⟩,
+   ⟨.bytes,"input of the input method that was read",65536⟩,
+   ⟨.records,"inputs that are ready",2⟩,
    ⟨.records,"messages of the bus service",lim.eventQueue⟩,
    ⟨.records,"commands for the bus service",lim.eventQueue⟩,
    ⟨.bytes,"commands for the bus service",lim.displayReply⟩]
@@ -308,13 +316,25 @@ end Total
 open Total
 
 /-- PRIMARY SPEC
+S-7. What the driver of X11 has read from the display and not given to the session, together with what the session has
+not decoded, is at most `displayReply` bytes, in every state of every run of the driver, also while an output waits,
+after the last output and after the connection is lost, whatever the host reports. The driver does not read what has no
+place, so nothing of the stream is dropped, and a host that returns more than it was asked for ends the run. Beside this
+at most one read of the input method and one reply are ready. -/
+def x11_driver_input_bounded : Prop :=
+  ∀ (β σ μ ε ρ : Type) (stop : Option Duration) (initial current : Driver.XHost.Batch β σ μ ε ρ),
+    DriverStarted initial → Driver.XHost.Batch.Reached stop initial current →
+    current.loop.waiting + current.display.buffered ≤ Limits.default.displayReply ∧
+    current.loop.typed ≤ 65536 ∧ current.loop.staged.toList.length + current.loop.replies.length ≤ 2
+
+/-- PRIMARY SPEC
 S-4, S-6, S-7. The same with what the driver of X11 has beside its loop, in every state of a run of the driver, whatever
 the socket and the services report. The driver uses the default limits. A service that got more commands than its budget
 is not meant: it keeps the batch that went over only until its next turn, which ends it. -/
 def x11_driver_total_bounded : Prop :=
   ∀ (β σ μ ε ρ : Type) (stop : Option Duration) (initial current : Driver.XHost.Batch β σ μ ε ρ),
     DriverStarted initial →
-    Driver.XHost.Batch.Reached stop initial current → current.display.inUse = true →
+    Driver.XHost.Batch.Reached stop initial current → current.display.running = true →
     (∀ b, current.loop.service = some b → b.excess = none) →
     AtMost (x11Parts current.display ++ driverParts current) (x11Most .default ++ driverMost .default)
 
@@ -343,7 +363,8 @@ open Total
 
 /-- PRIMARY SPEC
 S-4, S-6, S-7. The window of a program on Wayland, Win32 and AppKit, in every state that their loops reach from their
-start with the window in use: in every unit the sum is at most that of `nativeMost`. What a loop keeps beside
+start until the last output, also after the window is gone: in every unit the sum is at most that of
+`nativeMost`. What a loop keeps beside
 it is in the next statements. -/
 def native_total_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) waiting left,
@@ -423,12 +444,12 @@ open Total
 
 /-- PRIMARY SPEC
 S-4, S-6, S-7. A program on Wayland, with its window and its connection, at every moment of every run of the loop, also
-in the middle of a turn, whatever the compositor, the system and other programs do, as long as the window is in use.
+in the middle of a turn, whatever the compositor, the system and other programs do, until the last output.
 In every unit the sum is at most that of the bounds. The memory of the pools is at most the `poolBudget` of the host. -/
 def wayland_total_bounded : Prop :=
   ∀ (σ μ ε ρ τ δ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : Wayland.Loop.Config μ lim)
     (mode : Runtime.Mode μ) (s : Wayland.Loop.State σ μ ε ρ τ δ lim) (d : Wayland.Loop.Desk),
-    Wayland.Loop.History p cfg mode s d → s.program.inUse = true → ∀ rt, s.program.runtime = some rt →
+    Wayland.Loop.History p cfg mode s d → s.program.running = true → ∀ rt, s.program.runtime = some rt →
     AtMost (nativeParts rt s.program.deferred s.program.leftover ++ waylandParts s d)
       (nativeMost lim ++ waylandMost lim cfg.poolBudget)
 
@@ -446,12 +467,12 @@ end Total
 open Total
 
 /-- PRIMARY SPEC
-S-4, S-6, S-7. A program on Win32, in every state that its loop reaches from its start with the window in use. What the
+S-4, S-6, S-7. A program on Win32, in every state that its loop reaches from its start until the last output. What the
 system keeps for the window is not in it. -/
 def win_total_bounded : Prop :=
   ∀ (σ μ ε ρ τ ω : Type) (lim : Limits) (p : Program σ μ ε ρ) cfg mode
     (driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ) initial past (s : Win.Loop.State σ μ ε ρ τ lim) w b,
-    Win.Loop.Transfer.Steps p cfg mode driver initial past s w → s.backend? = some b → b.inUse = true →
+    Win.Loop.Transfer.Steps p cfg mode driver initial past s w → s.backend? = some b → b.running = true →
     AtMost (nativeParts b.runtime b.deferred b.leftover ++ winParts s) (nativeMost lim ++ winMost lim)
 
 namespace Total
@@ -476,12 +497,12 @@ end Total
 open Total
 
 /-- PRIMARY SPEC
-S-4, S-6, S-7. A program on macOS, in every state that its loop reaches from its start with the window in use, together
+S-4, S-6, S-7. A program on macOS, in every state that its loop reaches from its start until the last output, together
 with any menu that a host can have. What AppKit keeps for the window is not in it. -/
 def mac_total_bounded : Prop :=
   ∀ (σ μ ε ρ τ : Type) (lim : Limits) (p : Program σ μ ε ρ) cfg mode services
     (s : Mac.Loop.State σ μ ε ρ τ lim) b (menu : Mac.Menu.Snapshot μ lim),
-    Mac.Loop.Dispatch.Reachable p cfg mode services s → s.program = some b → b.inUse = true →
+    Mac.Loop.Dispatch.Reachable p cfg mode services s → s.program = some b → b.running = true →
     AtMost (nativeParts b.runtime b.deferred b.leftover ++ menuParts menu) (nativeMost lim ++ menuMost lim)
 
 namespace Total
@@ -685,16 +706,16 @@ namespace Total
 
 /-! ## A whole program -/
 
-/-- What a program and its window system keep, and the bounds, for each host in a state that it reaches while its window
-or connection is in use. -/
+/-- What a program and its window system keep, and the bounds, for each host in a state that it reaches before
+the last output of the program. -/
 inductive DisplayKept : List Part → List Part → Prop where
   | x11 {β σ μ ε ρ : Type} {stop : Option Duration} {initial current : Driver.XHost.Batch β σ μ ε ρ}
       (started : DriverStarted initial) (reached : Driver.XHost.Batch.Reached stop initial current)
-      (live : current.display.inUse = true) (within : ∀ b, current.loop.service = some b → b.excess = none) :
+      (live : current.display.running = true) (within : ∀ b, current.loop.service = some b → b.excess = none) :
       DisplayKept (x11Parts current.display ++ driverParts current) (x11Most .default ++ driverMost .default)
   | wayland {σ μ ε ρ τ δ : Type} {p : Program σ μ ε ρ} {cfg : Wayland.Loop.Config μ .default}
       {mode : Runtime.Mode μ} {s : Wayland.Loop.State σ μ ε ρ τ δ .default} {d : Wayland.Loop.Desk} {rt}
-      (run : Wayland.Loop.History p cfg mode s d) (live : s.program.inUse = true)
+      (run : Wayland.Loop.History p cfg mode s d) (live : s.program.running = true)
       (window : s.program.runtime = some rt) :
       DisplayKept (nativeParts rt s.program.deferred s.program.leftover ++ waylandParts s d)
         (nativeMost .default ++ waylandMost .default cfg.poolBudget)
@@ -702,12 +723,12 @@ inductive DisplayKept : List Part → List Part → Prop where
       {driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ} {initial past}
       {s : Win.Loop.State σ μ ε ρ τ .default} {w b}
       (run : Win.Loop.Transfer.Steps p cfg mode driver initial past s w) (window : s.backend? = some b)
-      (live : b.inUse = true) :
+      (live : b.running = true) :
       DisplayKept (nativeParts b.runtime b.deferred b.leftover ++ winParts s) (nativeMost .default ++ winMost .default)
   | mac {σ μ ε ρ τ : Type} {p : Program σ μ ε ρ} {cfg mode services}
       {s : Mac.Loop.State σ μ ε ρ τ .default} {b} (menu : Mac.Menu.Snapshot μ .default)
       (run : Mac.Loop.Dispatch.Reachable p cfg mode services s)
-      (window : s.program = some b) (live : b.inUse = true) :
+      (window : s.program = some b) (live : b.running = true) :
       DisplayKept (nativeParts b.runtime b.deferred b.leftover ++ menuParts menu)
         (nativeMost .default ++ menuMost .default)
 
@@ -745,7 +766,7 @@ bytes of pictures: a program with windows on X11, one window, and a program with
 memory of its pools), Win32 and macOS. -/
 def default_totals : Prop :=
   sums (x11Program .default) =
-    [19963035545704,13194139533312,36893488147419103232,73897727233647265906707,9011599448735744] ∧
+    [19963035545706,13194139533312,36893488147419103232,73897727233647282749459,9011599448735744] ∧
   sums (windowMost .default) =
     [9519104,6291456,17592186044416,35237182251728896,2147483648] ∧
   sums (programMost (nativeMost .default ++ waylandMost .default 0) .default) =

@@ -37,7 +37,7 @@ theorem mac_session {σ μ ε ρ τ : Type} {lim : Limits} {s : Mac.Loop.State �
 
 /-- Each of the loops records a run of `Runtime.Native`. -/
 theorem native_window_kept_bounded : Spec.native_window_kept_bounded := by
-  intro σ μ ε ρ lim p inUse rt waiting left h
+  intro σ μ ε ρ lim p running rt waiting left h
   cases h with
   | wayland run started =>
     obtain ⟨_,_,_,_,_,_,_,_,native⟩ := run.native started

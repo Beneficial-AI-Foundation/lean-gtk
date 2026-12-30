@@ -929,5 +929,6 @@ A command blocked on capacity is retried on every subsequent step.
 A turn over a limit is an error: its commands and those that wait are more than `Limits.commands` or have more
 than `Limits.commandBytes` bytes of text, or the window has more than `Limits.activations` live user actions.
 Or more than `Limits.nodes` messages found no room in the queue, or the subscriptions count more than that
-(`Sub.total`). Nothing of such a turn is kept or handed out, and the host still has the old session. The turn with the exit
-code is never refused, and neither is any turn after that or once the window is gone.
+(`Sub.total`). Nothing of such a turn is kept or handed out, and the host still has the old session. The turn
+with the exit
+code is never refused. A turn after the window is gone is asked like any other.

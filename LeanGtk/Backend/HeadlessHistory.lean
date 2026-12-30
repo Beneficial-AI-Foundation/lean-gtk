@@ -73,7 +73,7 @@ def Ended (fuel : Nat) (steps : Array (Step μ ε)) (text : Option String) (over
         closed tail over⟩ ∧ (closed tail over = false → Runtime.Fits final.1 final.2.retryCommands [])) ∨
      (tail.length = fuel ∧ (Runtime.continuation (ρ := ρ) final.1 final.2).isSome = true ∧
        result = .error (exhausted lim)) ∨
-     (closed tail over = false ∧
+     (final.2.exit = none ∧
        ∃ e, Runtime.allow final.1 final.2 = .error e ∧ result = .error e))
 
 theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
@@ -85,31 +85,31 @@ theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
   induction fuel generalizing first steps text over with
   | zero =>
     rw [drain]
-    cases asked : Runtime.permit over first.1 first.2 with
+    cases asked : Runtime.permit first.1 first.2 with
     | error e =>
-      obtain ⟨more,rfl,failed⟩ := Runtime.permit_error asked
-      exact ⟨[],first,.stop,Nat.le_refl _,.inr (.inr ⟨by simp [closed,more],e,failed,rfl⟩)⟩
+      obtain ⟨more,failed⟩ := Runtime.permit_error asked
+      exact ⟨[],first,.stop,Nat.le_refl _,.inr (.inr ⟨more,e,failed,rfl⟩)⟩
     | ok =>
       cases eq : Runtime.continuation (ρ := ρ) first.1 first.2 with
       | none =>
         refine ⟨[],first,.stop,Nat.le_refl _,.inl ⟨eq,by simp [transcript,writes,closed],fun live => ?_⟩⟩
         simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
           Option.isNone_iff_eq_none] at live
-        exact (Runtime.permit_fits asked live.2 live.1).drained
+        exact (Runtime.permit_fits asked live.2).drained
       | some event => exact ⟨[],first,.stop,Nat.le_refl _,.inr (.inl ⟨rfl,by rw [eq]; rfl,rfl⟩)⟩
   | succ n ih =>
     rw [drain]
-    cases asked : Runtime.permit over first.1 first.2 with
+    cases asked : Runtime.permit first.1 first.2 with
     | error e =>
-      obtain ⟨more,rfl,failed⟩ := Runtime.permit_error asked
-      exact ⟨[],first,.stop,Nat.zero_le _,.inr (.inr ⟨by simp [closed,more],e,failed,rfl⟩)⟩
+      obtain ⟨more,failed⟩ := Runtime.permit_error asked
+      exact ⟨[],first,.stop,Nat.zero_le _,.inr (.inr ⟨more,e,failed,rfl⟩)⟩
     | ok =>
       cases eq : Runtime.continuation (ρ := ρ) first.1 first.2 with
       | none =>
         refine ⟨[],first,.stop,Nat.zero_le _,.inl ⟨eq,by simp [transcript,writes,closed],fun live => ?_⟩⟩
         simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
           Option.isNone_iff_eq_none] at live
-        exact (Runtime.permit_fits asked live.2 live.1).drained
+        exact (Runtime.permit_fits asked live.2).drained
       | some event =>
         let next := Runtime.stepWith mode p first.1 event first.2.retryCommands
         obtain ⟨tail,final,h,bound,done | fail | refused⟩ := ih next (steps.push (observe next.1 next.2))
@@ -138,7 +138,7 @@ theorem send_fragment (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
     let next := Runtime.stepWith mode p m.state i m.pending
     ∃ tail final, Tail p mode next tail final ∧
       Ended lim.eventQueue #[observe next.1 next.2] (clipboardAfter m.clipboard next.2.records)
-        (m.ended || i.lost || next.2.exit.isSome) tail final (send p m i mode) := by
+        (m.ended || next.2.exit.isSome) tail final (send p m i mode) := by
   rw [send_eq]
   exact drain_history ..
 
@@ -519,7 +519,7 @@ def Ended (fuel : Nat) (steps : Array (Sample μ ε)) (text : Option String) (ov
       result = .ok ⟨final,steps ++ (transcript tail).toArray,writes tail text,closed tail over⟩ ∧
       (closed tail over = false → final.Fits)) ∨
      (tail.length = fuel ∧ final.busy = true ∧ result = .error (exhausted lim)) ∨
-     (closed tail over = false ∧ ∃ e, final.allow (latest out tail) = .error e ∧ result = .error e))
+     ((latest out tail).exit = none ∧ ∃ e, final.allow (latest out tail) = .error e ∧ result = .error e))
 
 theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
     (first : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (steps : Array (Sample μ ε))
@@ -528,30 +528,30 @@ theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
       Ended fuel steps text (over || first.2.exit.isSome) first.2 tail final
         (drain mode p fuel first steps text over) := by
   have stop (fuel) {result : Result (Round σ μ ε ρ lim)} (busy : first.1.busy = false)
-      (asked : first.1.permit over first.2 = .ok ())
+      (asked : first.1.permit first.2 = .ok ())
       (same : result = .ok ⟨first.1,steps,text,over || first.2.exit.isSome⟩) :
       Ended (ρ := ρ) fuel steps text (over || first.2.exit.isSome) first.2 [] first.1 result := by
     refine ⟨Nat.zero_le _,.inl ⟨busy,by simpa [transcript,writes,closed] using same,fun live => ?_⟩⟩
     simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
       Option.isNone_iff_eq_none] at live
-    exact Windows.Machine.permit_fits asked live.2 live.1
+    exact Windows.Machine.permit_fits asked live.2
   induction fuel generalizing first steps text over with
   | zero =>
     rw [drain]
-    cases asked : first.1.permit over first.2 with
+    cases asked : first.1.permit first.2 with
     | error e =>
-      obtain ⟨more,rfl,failed⟩ := Windows.Machine.permit_error asked
-      exact ⟨[],first.1,.stop,Nat.le_refl _,.inr (.inr ⟨by simp [closed,more],e,failed,rfl⟩)⟩
+      obtain ⟨more,failed⟩ := Windows.Machine.permit_error asked
+      exact ⟨[],first.1,.stop,Nat.le_refl _,.inr (.inr ⟨more,e,failed,rfl⟩)⟩
     | ok =>
       cases busy : first.1.busy with
       | false => exact ⟨[],first.1,.stop,stop _ busy asked rfl⟩
       | true => exact ⟨[],first.1,.stop,Nat.le_refl _,.inr (.inl ⟨rfl,busy,rfl⟩)⟩
   | succ n ih =>
     rw [drain]
-    cases asked : first.1.permit over first.2 with
+    cases asked : first.1.permit first.2 with
     | error e =>
-      obtain ⟨more,rfl,failed⟩ := Windows.Machine.permit_error asked
-      exact ⟨[],first.1,.stop,Nat.zero_le _,.inr (.inr ⟨by simp [closed,more],e,failed,rfl⟩)⟩
+      obtain ⟨more,failed⟩ := Windows.Machine.permit_error asked
+      exact ⟨[],first.1,.stop,Nat.zero_le _,.inr (.inr ⟨more,e,failed,rfl⟩)⟩
     | ok =>
       cases busy : first.1.busy with
       | false => exact ⟨[],first.1,.stop,stop _ busy asked rfl⟩
@@ -563,7 +563,7 @@ theorem drain_history (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
             refine ⟨Nat.zero_le _,.inl ⟨busy,by simpa [transcript,writes,closed] using same,fun live => ?_⟩⟩
             simp only [closed,List.foldl_nil,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,
               Option.isNone_iff_eq_none] at live
-            exact Windows.Machine.permit_fits asked live.2 (by simp [live.1]))
+            exact Windows.Machine.permit_fits asked live.2)
         · refine ⟨⟨some first.1,.resume next.2,next.1⟩ :: tail,final,.more busy rfl h,
             Nat.succ_le_succ bound,.inl ⟨done.1,?_,done.2.2⟩⟩
           refine done.2.1.trans ?_
@@ -665,13 +665,13 @@ theorem send_fragment (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (cfg : 
       Deltas p cfg mode r.machine (⟨some r.machine,.step i out,machine⟩ :: tail) final ∧
       Ended lim.eventQueue #[observe machine out]
         (clipboardAfter r.clipboard (out.records.toList.map (·.2)))
-        (r.ended || i.lost || out.exit.isSome) out tail final (send p r i mode) := by
+        (r.ended || out.exit.isSome) out tail final (send p r i mode) := by
   rw [send_eq]
   cases first : Windows.step p r.machine i mode with
   | error err => exact .inl ⟨err,rfl,rfl⟩
   | ok pair =>
     obtain ⟨tail,final,h,done⟩ := drain_history p mode pair #[observe pair.1 pair.2]
-      (clipboardAfter r.clipboard (pair.2.records.toList.map (·.2))) (r.ended || i.lost) lim.eventQueue
+      (clipboardAfter r.clipboard (pair.2.records.toList.map (·.2))) r.ended lim.eventQueue
     have g := step_growth (profile := none) (p := p) (mode := mode) (i := i) cfg false born first
     exact .inr ⟨_,_,tail,final,rfl,h,.more g (h.growth cfg g.born),done⟩
 

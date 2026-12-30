@@ -177,16 +177,13 @@ private theorem opened_empty {σ μ ε ρ : Type} {lim : Limits} {s : X11.Multi.
       | (rename_i launched; have k := X11.Multi.start_empty launched; cases ok; exact k)
   | switches _ _ _ _ ih => exact ih
 
-/-- Each group of parts has its statements, and `Kept.run_within` gives those that need a connection in use. -/
+/-- Each group of parts has its statements, and `Kept.run_within` gives those that need a program that still runs. -/
 theorem x11_total_bounded : Spec.x11_total_bounded := by
   intro σ μ ε ρ lim s t reports opened run live
-  have halted : t.halted = false := by
-    simp only [X11.Multi.State.inUse,Bool.and_eq_true,Bool.not_eq_true'] at live
-    exact live.1
   obtain ⟨_,shapes,views⟩ := x11_cursors_bounded _ _ _ _ _ _ _ _ opened run
   obtain ⟨frames,copy,_⟩ := x11_frame_pixels_bounded _ _ _ _ _ _ _ _ opened run
   have waiting : t.waiting.length ≤ lim.eventQueue := by
-    clear live halted frames copy shapes views ‹(t.pointer.cursors.map (·.1)).Nodup› ‹t.halted = true → _›
+    clear live frames copy shapes views ‹(t.pointer.cursors.map (·.1)).Nodup› ‹t.halted = true → _›
     induction run with
     | refl => rw [opened_empty opened]; exact Nat.zero_le _
     | step _ ok ih => exact X11.Multi.step_input_bounded ok ih
@@ -199,12 +196,8 @@ theorem x11_total_bounded : Spec.x11_total_bounded := by
     | none => exact atMost_empty _
     | some wire =>
       have small := X11.Multi.Ended.run_small opened run wire session
-      have start : X11.RandR.Link.Consistent s := fun _ w found => by
-        rw [(X11.Multi.Staging.blank opened).2] at found
-        contradiction
-      have segments := (X11.RandR.Link.turns_consistent start run halted wire session).1.segments
-      exact (session_within small (Nat.le_trans segments (Nat.mul_le_mul_left _
-        (Nat.le_trans (List.length_filter_le _ _) small.carried.2.1)))).atMost
+      exact (session_within small
+        (Nat.le_trans small.segments (Nat.mul_le_mul_left _ small.carried.2.1))).atMost
   · cases window : t.runtime with
     | none => exact atMost_empty _
     | some m =>
@@ -235,9 +228,22 @@ private theorem started_silent {σ μ ε ρ : Type} {s : X11.Multi.State σ μ �
       | (rename_i launched; have k := plain launched; cases ok; exact k)
 
 /-- The turns of the display are among those of the driver. -/
+theorem x11_driver_input_bounded : Spec.x11_driver_input_bounded := by
+  intro β σ μ ε ρ stop initial current started path
+  obtain ⟨⟨s,⟨shared,paced,latched,display⟩,how⟩,_,_,buf,staged,replies,_⟩ := started
+  obtain ⟨opened,silent,_⟩ := started_silent how
+  have opened : X11.Multi.Kept.Opened initial.display := display ▸ .switches opened shared paced latched
+  obtain ⟨room,typed,few,_⟩ := path.fed opened silent
+    (by unfold Driver.Loop.State.waiting; rw [buf,staged,replies]; rfl)
+    (by unfold Driver.Loop.State.Slight Driver.Loop.State.typed; rw [staged,replies]
+        exact ⟨Nat.zero_le _,Nat.zero_le _,fun _ no => nomatch no⟩)
+  have one : current.loop.staged.toList.length ≤ 1 := by cases current.loop.staged <;> simp
+  exact ⟨room,typed,Nat.add_le_add one few⟩
+
 theorem x11_driver_total_bounded : Spec.x11_driver_total_bounded := by
   intro β σ μ ε ρ stop initial current started path live within
-  obtain ⟨⟨s,⟨shared,paced,latched,display⟩,how⟩,fresh,notices,service⟩ := started
+  obtain ⟨read,typed,ready⟩ := x11_driver_input_bounded _ _ _ _ _ stop initial current started path
+  obtain ⟨⟨s,⟨shared,paced,latched,display⟩,how⟩,fresh,notices,_,_,_,service⟩ := started
   obtain ⟨opened,silent,_⟩ := started_silent how
   have opened : X11.Multi.Kept.Opened initial.display := display ▸ .switches opened shared paced latched
   obtain ⟨_,_,driven⟩ := Driver.XHost.Batch.Reached.driven path
@@ -245,9 +251,10 @@ theorem x11_driver_total_bounded : Spec.x11_driver_total_bounded := by
   have room := path.room (by unfold Driver.Loop.State.Room; rw [notices]; exact Nat.zero_le _)
   have queue := (service_queue_bounded _ _ _ _ _ stop initial current service path).1 current.loop
   refine atMost_append (x11_total_bounded _ _ _ _ _ _ _ _ opened (driven.turns silent) live) (Within.atMost ?_)
-  exact .cons output <| .cons room <|
-    .cons (getD_le fun b h => ((queue b (.pending ⟨rfl,rfl⟩) h).1 (within b h)).1) <|
-    .cons (getD_le fun b h => ((queue b (.pending ⟨rfl,rfl⟩) h).1 (within b h)).2) .nil
+  exact .cons output <| .cons (Nat.le_trans (Nat.le_add_right ..) read) <| .cons typed <| .cons ready <|
+    .cons room <|
+    .cons (getD_le fun b h => ((queue b (.pending (.refl _)) h).1 (within b h)).1) <|
+    .cons (getD_le fun b h => ((queue b (.pending (.refl _)) h).1 (within b h)).2) .nil
 
 /-! ## The hosts of one window -/
 

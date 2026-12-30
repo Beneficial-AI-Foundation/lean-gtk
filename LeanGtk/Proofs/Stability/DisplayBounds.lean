@@ -188,6 +188,9 @@ theorem shared_memory_bounded : Spec.shared_memory_bounded := by
     Nat.le_trans (once.length_le_of_subset fun id mem => own id (sub id mem)) few⟩
 
 /-- The pool of a window is checked before its segments are named. -/
+theorem released_segments_reported : Spec.released_segments_reported :=
+  fun _ _ _ _ _ _ _ _ _ ok => X11.Multi.Kept.step_released ok
+
 theorem shared_memory_step : Spec.shared_memory_step :=
   fun _ _ _ _ _ _ _ _ _ ok => (Sending.step_output ok).2.2.2
 

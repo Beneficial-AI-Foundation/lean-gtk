@@ -269,7 +269,7 @@ theorem kept_screen_bounded : Spec.kept_screen_bounded := by
         obtain ⟨_,trail,_⟩ := kept.ran m window
         obtain ⟨screen,last,holds,_⟩ := scoped_last_publication _ _ _ _ _ m _ trail o w stored
         exact held holds (granted last)
-  · intro σ μ ε ρ lim p inUse rt waiting left h
+  · intro σ μ ε ρ lim p running rt waiting left h
     have all {mode cfg saved entries} (run : Runtime.Native.Run mode p cfg rt saved entries) : TextBounded rt.host := by
       obtain ⟨a,watched,holds,_⟩ := run.watched
       refine held holds.1 fun v shown => ?_

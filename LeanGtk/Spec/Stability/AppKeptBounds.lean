@@ -43,8 +43,8 @@ def windows_kept_bounded : Prop :=
 S-4, S-7. The same for the one window of the hosts for Wayland, Win32 and AppKit, in every state that their loops
 reach, also after the last output: what it keeps for its next frame is within the limits. -/
 def native_window_kept_bounded : Prop :=
-  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) inUse (rt : Runtime.State σ μ lim) waiting left,
-    NativeWindow p inUse rt waiting left → rt.Stored
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) running (rt : Runtime.State σ μ lim) waiting left,
+    NativeWindow p running rt waiting left → rt.Stored
 
 /-- PRIMARY SPEC
 S-7. The policy that the application gave at its start, with the shortcuts and commands in it, never changes: every

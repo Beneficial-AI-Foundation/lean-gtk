@@ -342,6 +342,87 @@ private def stopsReading : Bool :=
     waits && early.wakes == 0 && early.lost.isEmpty && w.lost == [stuck] && w.closes == 1 &&
       w.loop.unsentSize == 0 && w.loop.link == .gone && w.failed 1 stuck && w.good
 
+/-! ### A stalled server at the limit (Plan.md §4.1 S-7, review/PLAN.md §7c) -/
+
+private def tight : Limits := { lim with audioQueue := 100, audioStreams := 1 }
+
+/-- A session with one open stream and much credit. The server has read all so far. -/
+private def fresh : Option (State tight) := do
+  let s ← (State.start tight (config server) [some cookieBytes] 0).toOption
+  let spec : Audio.Spec := { mono with rate := 8000,format := .u8 }
+  let step (s : State tight) (e : Event) := (s.step 0 e).state
+  let all (s : State tight) := step s (.wrote s.unsentSize)
+  let reply (tag : UInt32) (r : Reply) := Event.received (framed (r.encode lim tag))
+  let s := step (step s (.request (.start 0 spec { latency := 2000000, maxQueue := 10000000 }))) .opened
+  let s := step (all s) (reply 1 (.auth 35))
+  let s := step (all s) (reply 2 (.clientName 1))
+  let s := all (step s (reply 3
+    (.created ⟨40, 7, 4000000000, ⟨4194304, 7680, 2, 960⟩, Playback.wireSpec spec⟩)))
+  if s.unsentSize = 0 ∧ s.link.isOpen then some s else none
+
+/-- What a server got that read these bytes: the sound, if all of it is whole packets. -/
+private def heard (b : ByteArray) : Nat → ByteArray → Option ByteArray
+  | 0, _ => none
+  | fuel + 1, sound =>
+    if b.isEmpty then some sound
+    else do
+      let (p, rest) ← match whole b with
+        | some n => (Packet.decodeAt tight (b.extract 0 n) 0).toOption.map fun r => (r.1, b.extract n b.size)
+        | none => none
+      heard rest fuel (match p with | .audio _ d => sound ++ d | .control _ _ => sound)
+
+/-- Sound of one byte for each frame. -/
+private def ramp (from_ n : Nat) : ByteArray := ⟨((List.range n).map fun i => UInt8.ofNat ((from_+i)%251)).toArray⟩
+
+/-- The program writes sound that nobody reads, until exactly `goal` bytes would wait. The result has the state, the
+last operations and the number of frames. A packet has 20 bytes beside its sound. -/
+private def fillTo (s : State tight) (goal : Nat) : State tight × List Op × Nat :=
+  let write (s : State tight) (from_ n : Nat) := s.step 0 (.request (.write 0 (ramp from_ n)))
+  let count := goal/100 - 1
+  let s := count.fold (fun i _ s => (write s (80*i) 80).state) s
+  -- The rest is between one and two packets of 80 frames.
+  let frames := goal - s.unsentSize - 40
+  let half := frames/2
+  let s := (write s (80*count) half).state
+  let r := write s (80*count+half) (frames-half)
+  (r.state,r.ops,80*count+frames)
+
+private def reported : List Op → List String
+  | [] => []
+  | .lost r :: rest => r :: reported rest
+  | _ :: rest => reported rest
+
+/-- The server takes nothing while `maxUnsent + 1 - below` bytes gather. Up to the limit the session waits. The
+server then takes a few bytes just before the time is up, which gives it the whole time again, and then takes the
+rest: it has every byte in order. If it takes nothing more, the session ends when the time is up. One byte over the
+limit ends the session at once, and nothing is kept.
+Mutations: a limit of one byte more or less, and a deadline that a few bytes do not move. -/
+private def stalled (below : Nat) : Bool := Option.isSome do
+  let s ← fresh
+  let goal := maxUnsent tight + 1 - below
+  let (s, ops, frames) := fillTo s goal
+  if below = 0 then
+    guard (s.link == .gone && s.unsentSize == 0 && s.offer.1.isEmpty && reported ops == [stuck])
+  else
+    guard (s.link.isOpen && s.unsentSize == goal && s.plan.write && (reported ops).isEmpty)
+    let offered (s : State tight) := s.offer.1.extract s.offer.2 s.offer.1.size
+    let few := 7
+    let first := (offered s).extract 0 few
+    let s := (s.step (writeLimit - 1) (.wrote few)).state
+    guard (s.link.isOpen && s.unsentSize == goal - few)
+    -- The time runs anew from the bytes that were taken.
+    let late := s.step (2 * writeLimit - 2) .tick
+    guard (late.state.link.isOpen && late.state.unsentSize == goal - few)
+    let over := s.step (2 * writeLimit - 1) .tick
+    guard (over.state.link == .gone && over.state.unsentSize == 0 && reported over.ops == [stuck])
+    let rest := offered late.state
+    let done := (late.state.step (2 * writeLimit - 2) (.wrote rest.size)).state
+    guard (done.link.isOpen && done.unsentSize == 0 && !done.plan.write)
+    guard ((first ++ rest).size == goal && heard (first ++ rest) 1000 .empty == some (ramp 0 frames))
+    -- It goes on: the next sound waits to be written.
+    let more := (done.step (2 * writeLimit - 2) (.request (.write 0 (ramp 0 80)))).state
+    guard (more.unsentSize == 100 && more.link.isOpen)
+
 /-- A small limit on what waits, and a server that reads nothing after the handshake. -/
 private def tooMuch : Bool :=
   let small : Limits := { lim with audioQueue := 100, audioStreams := 1 }
@@ -612,6 +693,9 @@ def checks (trials : Nat) : IO Nat := do
     ("a server that says nothing", fun _ => silentServer),
     ("a server that stops reading", fun _ => stopsReading),
     ("more waits than allowed", fun _ => tooMuch),
+    ("a stalled server, one byte below the limit", fun _ => stalled 2),
+    ("a stalled server, at the limit", fun _ => stalled 1),
+    ("a stalled server, one byte over the limit", fun _ => stalled 0),
     ("the connection breaks", fun _ => breaks),
     ("access denied", fun _ => deniedOnce),
     ("a stream without an answer", fun _ => giveUp),

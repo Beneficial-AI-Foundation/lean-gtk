@@ -22,13 +22,16 @@ structure Small (w : MultiSession.State lim) : Prop where
   /-- Keys, the answers for the next ones, monitors, and keys of windows against a second opening. -/
   tables : w.keyBytes ≤ lim.displayReply ∧ w.answerBytes ≤ 2*lim.displayReply ∧
     w.monitorBytes ≤ lim.displayReply ∧ w.OneTable ∧ w.remembered ≤ lim.eventQueue
+  /-- Segments of shared memory: two for each window. -/
+  segments : w.segments.length ≤ 2*w.slots.length
 
 private theorem reached {w : MultiSession.State lim} (path : PacketReachable w) : Small w :=
-  ⟨path.queues,path.carried,path.tables⟩
+  ⟨path.queues,path.carried,path.tables,
+    Nat.le_trans path.segments (Nat.mul_le_mul_left _ (List.length_filter_le _ _))⟩
 
 -- The end changes only these three parts.
 private theorem Small.other {w : MultiSession.State lim} (h : Small w) (client selections drops) :
-    Small {w with client,selections,drops} := ⟨h.queues,h.carried,h.tables⟩
+    Small {w with client,selections,drops} := ⟨h.queues,h.carried,h.tables,h.segments⟩
 
 private def All (s : State σ μ ε ρ lim) : Prop := ∀ w, s.session = some w → Small w
 
@@ -65,7 +68,7 @@ private theorem completed {b : Batch σ μ ε ρ lim} {out : Output μ ε} (h : 
   split at ok <;> cases ok
   · rw [relinked] at found
     obtain ⟨v,here,rfl⟩ := Option.map_eq_some_iff.mp found
-    exact ⟨(h v here).queues,(h v here).carried,(h v here).tables⟩
+    exact ⟨(h v here).queues,(h v here).carried,(h v here).tables,(h v here).segments⟩
   · rw [relinked] at found
     exact h w found
 

@@ -118,6 +118,17 @@ theorem mem_ofTree (root : LaidOut μ lim) (accept : Retained μ → Bool) (id :
   · rintro ⟨t, ht, he⟩
     exact ⟨entry accept t, List.mem_map.mpr ⟨t, ht, rfl⟩, by simpa [entry, and_assoc] using he⟩
 
+/-- A scope has one entry for each node of its tree, and the order of the focus has at most as many stops. -/
+theorem ofTree_size (root : LaidOut μ lim) (accept : Retained μ → Bool) :
+    (ofTree root accept).entries.length = (nodes root).length ∧
+      (ofTree root accept).order.length ≤ (nodes root).length := by
+  have size : (ofTree root accept).entries.length = (nodes root).length := List.length_map ..
+  refine ⟨size,?_⟩
+  rw [← size,← List.length_map (f := Entry.id)]
+  refine (ofTree root accept).nodup.length_le_of_subset fun id mem => ?_
+  obtain ⟨e,he,same,_⟩ := ((ofTree root accept).exactOrder id).mp mem
+  exact List.mem_map.mpr ⟨e,he,same⟩
+
 /-- Validity is relative to the active scope of the current presentation. -/
 def Valid (s : Scope) (x : State) : Prop := ∀ id, x = some id → id ∈ s.order
 
