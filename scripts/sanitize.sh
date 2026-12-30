@@ -335,7 +335,10 @@ if [[ "$system" == Linux ]]; then
   # calls of the sanitizers are not in them. The pins are only for the build: no program is started.
   printf 'static const struct { const char *path; unsigned char sha256[32]; } lgtk_pins[] = { { "/none", { 0 } } };\n' \
     > "$tmp/lgtk_pins.h"
-  build seal Tests/Backend/Seal.c c/lgtk_seal.c "$runtime" -Wl,--wrap=getpeername
+  # Millions of steps in one thread: with atomic counters, the choice of GCC for -pthread, they take minutes on some machines.
+  counters=()
+  (( ! coverage )) || counters=(-fprofile-update=single)
+  build seal Tests/Backend/Seal.c c/lgtk_seal.c "$runtime" -Wl,--wrap=getpeername ${counters[@]+"${counters[@]}"}
   check Seal.c seal
   build seal-refused -U__aarch64__ Tests/Backend/Seal.c c/lgtk_seal.c "$runtime"
   check Seal.c seal-refused
