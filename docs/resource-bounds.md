@@ -158,15 +158,21 @@ additional work. Prove ordered prefix consumption and retry progress under
 explicit service or peer readiness. A stalled peer requires bounded storage
 and a defined wait, timeout or failure path.
 
-For 7c.test exercise limit minus one, exact and plus one under small valid
-configurations. Include a stalled peer, same-time gestures, repeat keys,
-partial writes and drains, failed service collection, close/reopen with
-outstanding work, deeply nested and maximum-width trees, mixed-key reuse,
-failed final child and a complete hit miss. Run the gate's 1 MiB
-`Tests/Core/Stress.lean` probe and `scripts/mem-test.sh` where supported.
-These measurements sample physical stack and process memory. They cannot
-establish the logical bounds. This inventory records static inspection and
-left the S-4, S-6 and S-7 verdicts unchanged. S-4 is partly proved since 7c.
+### What the tests cover (7c.test)
+
+| Asked for in review/PLAN.md §7 | Suites |
+|---|---|
+| One less, the limit and one more | `core.limit-triples` has an answer for each of the 34 limits, and a new limit does not compile without one. 23 refuse and are tested from both sides, `undo` keeps the newest, 10 bound a time, a quality or a turn. In whole sessions: `app.bounds`, `tree.depth`, `x11.display-bounds`, `wayland.display-bounds` |
+| A stalled peer | `x11.display-bounds` and `wayland.display-bounds`: one that stops, one that is slow, one that sends too much. `x11.multi` for a transfer and for IBus |
+| Many events at one reading of the clock | `app.bounds` with three, four and five gestures, and `Tests/Kit/Backlog.lean` with the loops of the other platforms |
+| Close and open again, many times | `x11.multi`: a hundred times at one reading of the clock, and the session keeps as much as after the first time. `wayland.display-bounds`: all objects given back and taken again five times |
+| Partial writes and drains | `app.bounds`: thirty ends of tasks with a full queue. `x11.display-bounds`: one short write each second |
+| Deep and wide trees | `tree.depth`: 7, 8 and 9 levels under a limit of 8 at every stage, and 127, 128 and 129 nested views in a window with the default limits. `core.stress`: 2²⁰ children |
+| Stack of 1 MiB | `core.stress` in the gate, with every case in a process of its own |
+| Memory of the process | `scripts/mem-test.sh`, on Linux, by hand. The gate does not run it |
+
+Parts that still have no bound are in the table "Rows without a bound or without a statement" below. These tests
+sample. They do not replace the statements.
 
 ## What a program can return (7b.app)
 
