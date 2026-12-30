@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 72 (its workers started during wave 71) — 4b and 4b.edit with the repair of L5 (done, merged); 4b.frame and 4b.step (wt, v73-step); 7b.x11 and 7b.total (wt, v72-total); 5c.late and 5c (done, merged); 6d.hold and 6d.cover by a new worker (wt, v73-press)
+Wave 72 (its workers started during wave 71) — 4b and 4b.edit with the repair of L5 (done, merged); 4b.frame and 4b.step (wt, v73-step); 7b.x11 and 7b.total (done, merged); 7b.after (wt, v73-after); 5c.late and 5c (done, merged); 6d.hold and 6d.cover by a new worker (wt, v73-press)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -387,7 +387,8 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | done (2026-12-28) |
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | done (2026-12-29) |
-| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest, 7b.x11 | Stability/WindowBounds | wt | doing (2026-12-30) |
+| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest, 7b.x11 | Stability/WindowBounds | wt | done (2026-12-30) |
+| 7b.after | Close two holes that 7b.total found: the input that the X11 driver has read and not handed on, and the turns after the last output or a lost connection. Also the test of a stalled sound server | 7b.total | Driver/X11,Backend/X11/,Stability/Total | wt | doing (2026-12-30) |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
@@ -429,12 +430,12 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.lists | Bound the messages of one input that wait and the lists that a program returns in one turn, or refuse them before anything is kept. Say what cannot be bounded | 7b.embed | App/Host,App/Windows,App/Runtime,Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.wl | The counterpart of DisplayBounds for Wayland: changes, output, unfinished writes, buffers, descriptors and offers | 7b.native | Backend/Wayland/,Stability/WaylandDisplayBounds | wt | done (2026-12-29) |
 | 7b.rest | State what is kept together for the tables of the Wayland keymap and seat, the X11 key map, monitors, settings, icons, input method and drag and drop, the caches of layout and text, the tracks of `animation.scroll`, the bytes of the clipboard slot, and shortcuts given with the configuration. Limit what has no limit | 7b.lists, 7b.wl, 7c.rec.frame | Backend/Wayland/{Seat,XkbKeymap},Backend/X11,App/Animation,Text,Layout | wt | done (2026-12-30) |
-| 7b.x11 | State the bytes of the waiting X11 requests, the pictures of the waiting frames and the unread bytes while no output waits, over every run | 7b.rest | Backend/X11/,Stability/X11KeptBounds | wt | doing (2026-12-30) |
+| 7b.x11 | State the bytes of the waiting X11 requests, the pictures of the waiting frames and the unread bytes while no output waits, over every run | 7b.rest | Backend/X11/,Stability/X11KeptBounds | wt | done (2026-12-30) |
 | 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Event | Prove depth at hit testing with rejection before unsafe descent | 7c | Event/,Stability/TreeDepth | wt | done (2026-12-29) |
-| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7b.after, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -812,6 +813,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * Compare the signature of a D-Bus message and not only its decoded values: an empty map fits every map type.
 * A mutant that survives because a lower layer filters already needs a test of the upper layer alone.
 * A new function that uses a hash map can take over the specialisation of the compiler, which moves a name in Tests/Core/Recursion.lean.
+* A bound on unread or unsent bytes can miss the part that was used up and is still in the buffer. Bound the array.
+* A sum of large bounds hides a small part that grows. Compare each part with its own bound too.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -887,6 +890,8 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — The relation of two sign-in runs assumes about an edit only that the shape after it (count, caret, selection) is equal, which the bullets show. Two different checks are allowed, with equal answers at each attempt. That the printable ASCII characters join no neighbour is computed by a test and not proved, so no theorem names two different passwords yet. 4c has to give one.
 * 2026-12-30 — The human answered both open questions about protected buttons with yes: a press is cancelled when it is held too long, when the message of the button changes during it, and when anything covers the button. Milestone 4 is open again until 6d is done, although its written criterion does not ask for this.
 * 2026-12-30 — The check that the compositor is GNOME Shell stops mistakes and not a hostile process of the same user, which could take the name of the shell or register its own agent. This is the main assumption of 5a. The real polkit and GNOME Shell were not asked yet: every test of 5c uses a mock (5c.live).
+* 2026-12-30 — `program_total_bounded` sums records, nodes, glyph records, text bytes and picture bytes separately. With the default limits the sums are far above any real use (about 7.4·10²² bytes): they say that the counted parts cannot grow without end, and nothing about the size of the process. The parts outside the sum are listed in docs/resource-bounds.md.
+* 2026-12-30 — More than 2·`children` session windows on X11 are refused with an error (7b.x11).
 
 ## Blocked / questions for the human
 None open.
