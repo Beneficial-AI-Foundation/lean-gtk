@@ -38,15 +38,19 @@ The reasons, and what protects you meanwhile, are in
   * B-9, P-7, M-11: programs against real servers, golden images, and the sound paths compared.
 * **Partly proved:**
   * S-4, no recursion so deep that it exhausts the stack: proved for the views of a window, which
-    are refused if they are too deep. Not for what a program does with a view before that
-    (`View.map` overflows a stack of 1 MiB at 10 000 levels), nor for all other code. A suite
-    runs the loops over large data on a stack of 1 MiB.
+    are refused if they are too deep. What the toolkit does with a view before that, such as
+    `View.map`, uses no stack for each level. Not proved for all compiled code: a suite lists every
+    function that recurses and fails for a new one, and another runs the loops over large data
+    on a stack of 1 MiB. `List.foldlM` and `Nat.forM` of the Lean library overflow such a stack
+    in a view builder from about 30 000 rounds; `for` does not.
   * S-6, linear work: not for all decoders, by a factor of the depth for hit testing, and
     [not for one kind of view](#speed).
-  * S-7, bounded storage: only for the named queues and caches.
-    The X11 input queue starts empty. Each successful step preserves the eventQueue
-    bound on expanded application inputs across all windows. The proof covers ordinary
-    and IBus startup. It places no bound on application message payload sizes.
+  * S-7, bounded storage: the queues, windows, texts, services and sound that a program keeps have
+    a limit each, and their sum has one too (`program_total_bounded`). With the default limits this
+    sum is far above any real use. It says that these parts cannot grow without end, and
+    nothing about the size of the process. Some lists have no proved limit, and neither has what
+    the program itself allocates, such as its messages. The table in
+    [resource-bounds.md](resource-bounds.md) names them.
   * G-4 and G-5, drawing: number ranges of some fast paths; curves so large that 512 chords do not
     reach the tolerance.
   * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons
@@ -475,8 +479,8 @@ For an older revision it must match the enabled row to its current group,
 key, title and shortcut hint. It dispatches the current handler. The shim
 remains responsible for reporting the physical cause accurately.
 
-The [resource inventory](resource-bounds.md) records which queues and traversals
-still require limits or preservation proofs for S-7.
+The [resource inventory](resource-bounds.md) lists every queue and traversal with its limit, and in a
+table of its own those that have none (S-7).
 
 On a private display, [the clipboard peer](../scripts/test-restricted-hello.py) compares
 the day and evening frames with ordinary Hello and watches both PRIMARY and CLIPBOARD
