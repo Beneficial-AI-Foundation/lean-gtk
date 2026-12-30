@@ -1,6 +1,6 @@
 import LeanGtk.App.Commands
 import LeanGtk.Event.Input
-import Std.Data.TreeSet.Lemmas
+import Std.Data.TreeMap.Lemmas
 
 /-! # Keys around a question of the authentication service (Plan.md §4.6 H-3, §4.7 V-9, §4.11 C-1, C-5)
 
@@ -15,7 +15,13 @@ bus that ends, and a question that no service took.
 
 **What it keeps away.** Presses, repeats and text of every kind. They are dropped and nothing of them comes later. A
 release passes only if its press did. So no key hangs, and a release does not tell which key was typed for the prompt.
-What is not a key passes, and the modifiers of the pointer are those of the display server.
+
+**What it changes** (`shown`). What is not a key passes, but without its modifiers. Shift that is down for a password would
+otherwise be seen in each event of the pointer and the wheel. A release that passes has the character of its press and no
+modifiers, because the layout gives another character with Shift. The press of the pointer that ends it has none either:
+the keys that are down then may be those of the password. From the next event on the modifiers are those of the display server
+again. If Shift is still down then, or Caps Lock was changed, the program sees that. It is what the keyboard is like after the
+user has come back to the window, and it says nothing about the keys that were typed before.
 
 **When it ends.** Never while a question is open. After that either of these ends it:
 
@@ -42,8 +48,8 @@ structure Hold where
   armed : Bool := false
   /-- A window of the program has the keyboard. -/
   focused : Bool := false
-  /-- The keys whose press the program got, but not their release. -/
-  down : Std.TreeSet UInt32 := ∅
+  /-- The keys whose press the program got, but not their release, with the last press of each. -/
+  down : Std.TreeMap UInt32 KeyEvent := ∅
   /-- The last key was dropped, so its text is too. -/
   mute : Bool := false
 
@@ -89,6 +95,20 @@ def pressed : RawEvent → Bool
   | .pointer p => (p.action matches .down _)
   | _ => false
 
+/-- It names no modifier that is down. -/
+def Bare : RawEvent → Prop
+  | .key k => k.modifiers = {}
+  | .pointer p => p.modifiers = {}
+  | .scroll p => p.modifiers = {}
+  | _ => True
+
+/-- The event without what the modifiers do to it. Of a key only which one it is, and what happened to it. -/
+def plain : RawEvent → RawEvent
+  | .key k => .key {physical := k.physical,logical := .other 0,down := k.down,«repeat» := k.repeat}
+  | .pointer p => .pointer {p with modifiers := {}}
+  | .scroll p => .scroll {p with modifiers := {}}
+  | e => e
+
 /-- An event of a window, not one that was made up. The answer says whether the program gets it. -/
 def event (lim : Limits) (s : Hold) (now : Instant) (e : RawEvent) : Hold × Bool :=
   match e with
@@ -96,19 +116,37 @@ def event (lim : Limits) (s : Hold) (now : Instant) (e : RawEvent) : Hold × Boo
     let s := s.touch now
     if k.down then
       let pass := !s.holding && (!k.repeat || !s.armed || s.down.contains k.physical)
-      let down := if pass && s.down.size < lim.eventQueue then s.down.insert k.physical else s.down
+      let down := if pass && s.down.size < lim.eventQueue then s.down.insert k.physical k else s.down
       ({s with down,mute := !pass},pass)
     else
       let pass := !s.armed || s.down.contains k.physical
-      ({s with down := s.down.erase k.physical,mute := !pass},pass)
+      ({s with down := if pass then s.down.erase k.physical else s.down,mute := !pass},pass)
   | .text _ => let s := s.touch now; (s,!s.holding && !s.mute)
   | .window (.focus true) => ({s with focused := true}.touch now,true)
   | .pointer _ => (if pressed e && s.questions.isEmpty then {s with since := none} else s,true)
   | _ => (if e.resets then {s with focused := false,down := ∅} else s,true)
 
+/-- What the program sees of an event that passes. While keys are kept away it says nothing about the modifiers. -/
+def shown (s : Hold) (e : RawEvent) : RawEvent :=
+  if s.holding then
+    match e with
+    | .pointer p => .pointer {p with modifiers := {}}
+    | .scroll p => .scroll {p with modifiers := {}}
+    | .key k =>
+      let as := (s.down[k.physical]?).getD {physical := k.physical,logical := .other 0,down := true}
+      .key {k with logical := as.logical,composition := as.composition,modifiers := {}}
+    | e => e
+  else e
+
 /-- Events that always pass, in their order. -/
 def events (lim : Limits) (s : Hold) (now : Instant) (es : List RawEvent) : Hold :=
   es.foldl (fun s e => (s.event lim now e).1) s
+
+/-- What the program sees of them. -/
+def seen (lim : Limits) (s : Hold) (now : Instant) (es : List RawEvent) : List RawEvent :=
+  if s.holding then
+    (es.foldl (fun (s,rev) e => ((s.event lim now e).1,s.shown e :: rev)) (s,[])).2.reverse
+  else es
 
 /-- All that can happen to it. -/
 inductive Input where
@@ -163,6 +201,136 @@ theorem asked_holds {s : Hold} {ids : List EffectId} {now : Instant} (some_ : id
 private theorem touch_holding (s : Hold) (now : Instant) : (s.touch now).holding = s.holding := by
   simp [touch,holding]
 
+/-- At the start no window has the keyboard, so waiting ends nothing. -/
+theorem rest_start (lim : Limits) (held : Bool) (now : Instant) : (start held).rest lim now = start held := by
+  cases held <;> rfl
+
+/-- Without a question before it nothing is changed. -/
+theorem shown_free {s : Hold} (h : s.holding = false) (e : RawEvent) : s.shown e = e := by simp [shown,h]
+
+/-- What is changed leaves the event of its kind. -/
+theorem shown_typed (s : Hold) (e : RawEvent) : typed (s.shown e) = typed e := by
+  unfold shown
+  split
+  · cases e <;> rfl
+  · rfl
+
+/-- No modifier is seen while keys are kept away. -/
+theorem shown_bare {s : Hold} (h : s.holding = true) (e : RawEvent) : Bare (s.shown e) := by
+  unfold shown
+  rw [ite_eq_left h]
+  cases e <;> first | rfl | trivial
+
+/-- Nor anything else that a modifier does. -/
+theorem shown_plain {s : Hold} (h : s.holding = true) {e f : RawEvent} (same : plain e = plain f) :
+    s.shown e = s.shown f := by
+  unfold shown
+  rw [ite_eq_left h,ite_eq_left h]
+  cases e <;> cases f <;> simp_all [plain]
+
+/-- Only an event of the pointer becomes one. -/
+theorem pointer_shown {s : Hold} {e : RawEvent} {p : PointerEvent} (h : s.shown e = .pointer p) : ∃ q, e = .pointer q := by
+  unfold shown at h
+  split at h
+  · cases e <;> first | exact ⟨_,rfl⟩ | cases h
+  · exact ⟨p,h⟩
+
+/-- `Hold` does the same with an event and with what the program sees of it. -/
+theorem event_shown (lim : Limits) (s : Hold) (now : Instant) (e : RawEvent) :
+    (s.event lim now (s.shown e)).2 = (s.event lim now e).2 := by
+  unfold shown
+  split
+  · cases e with
+    | key k => simp only [event]; split <;> rfl
+    | _ => rfl
+  · rfl
+
+/-- An event cannot begin to keep keys away. -/
+theorem event_free {lim : Limits} {s : Hold} (h : s.holding = false) (now : Instant) (e : RawEvent) :
+    (s.event lim now e).1.holding = false := by
+  cases e with
+  | key k => simp only [event]; split <;> exact (touch_holding ..).trans h
+  | text x => exact (touch_holding ..).trans h
+  | pointer p => simp only [event]; split <;> first | rfl | exact h
+  | window w => cases w with
+    | focus on => cases on <;> first | exact h | exact (touch_holding ..).trans h
+    | _ => simp only [event]; split <;> exact h
+  | _ => exact h
+
+private theorem seen_fold (lim : Limits) (now : Instant) (es : List RawEvent) (s : Hold) (rev : List RawEvent) :
+    (es.foldl (fun (s,rev) e => ((Hold.event lim s now e).1,s.shown e :: rev)) (s,rev)).2 =
+      (es.foldl (fun (s,rev) e => ((Hold.event lim s now e).1,s.shown e :: rev)) (s,[])).2 ++ rev := by
+  induction es generalizing s rev with
+  | nil => rfl
+  | cons e es ih => rw [List.foldl_cons,List.foldl_cons,ih,ih _ [s.shown e]]; simp
+
+@[simp] theorem seen_nil (lim : Limits) (s : Hold) (now : Instant) : s.seen lim now [] = [] := by
+  unfold seen; split <;> rfl
+
+/-- One event after the other. -/
+theorem seen_cons (lim : Limits) (s : Hold) (now : Instant) (e : RawEvent) (es : List RawEvent) :
+    s.seen lim now (e :: es) = s.shown e :: (s.event lim now e).1.seen lim now es := by
+  have free : ∀ (es : List RawEvent) (s : Hold), s.holding = false →
+      (es.foldl (fun (s,rev) e => ((Hold.event lim s now e).1,s.shown e :: rev)) (s,[])).2.reverse = es := by
+    intro es
+    induction es with
+    | nil => exact fun _ _ => rfl
+    | cons e es ih =>
+      intro s h
+      rw [List.foldl_cons,seen_fold,List.reverse_append,ih _ (event_free h now e),shown_free h]
+      rfl
+  by_cases h : s.holding = true
+  · rw [seen,ite_eq_left h,List.foldl_cons,seen_fold,List.reverse_append]
+    refine congrArg (s.shown e :: ·) ?_
+    unfold seen
+    split
+    · rfl
+    · exact free es _ (Bool.eq_false_iff.mpr ‹_›)
+  · have h := Bool.eq_false_iff.mpr h
+    rw [seen,ite_eq_right (by simp [h]),seen,ite_eq_right (by simp [event_free h now e]),shown_free h]
+
+/-- Each event that the program sees is one that came, changed as `shown` says. -/
+theorem mem_seen {lim : Limits} {now : Instant} {e : RawEvent} : ∀ {es : List RawEvent} {s : Hold},
+    e ∈ s.seen lim now es → ∃ (t : Hold) (o : RawEvent), o ∈ es ∧ e = t.shown o := by
+  intro es
+  induction es with
+  | nil => intro s h; simp at h
+  | cons o es ih =>
+    intro s h
+    rw [seen_cons] at h
+    rcases List.mem_cons.mp h with rfl | h
+    · exact ⟨s,o,.head _,rfl⟩
+    · obtain ⟨t,o,mem,eq⟩ := ih h
+      exact ⟨t,o,.tail _ mem,eq⟩
+
+/-- In the middle of a list each event is shown as `Hold` is at that moment. -/
+theorem seen_append (lim : Limits) (now : Instant) (more : List RawEvent) : ∀ (es : List RawEvent) (s : Hold),
+    s.seen lim now (es ++ more) = s.seen lim now es ++ (s.events lim now es).seen lim now more := by
+  intro es
+  induction es with
+  | nil => intro s; rw [seen_nil]; rfl
+  | cons e es ih => intro s; rw [List.cons_append,seen_cons,seen_cons,ih]; rfl
+
+/-- If keys are kept away after them too, none of them tells a modifier. -/
+theorem seen_bare {lim : Limits} {now : Instant} : ∀ {es : List RawEvent} {s : Hold},
+    (s.events lim now es).holding = true → ∀ e ∈ s.seen lim now es, Bare e := by
+  have free : ∀ (es : List RawEvent) (s : Hold), s.holding = false → (s.events lim now es).holding = false := by
+    intro es
+    induction es with
+    | nil => exact fun _ h => h
+    | cons e es ih => exact fun s h => ih _ (event_free h now e)
+  intro es
+  induction es with
+  | nil => intro s _ e mem; simp at mem
+  | cons o es ih =>
+    intro s after e mem
+    rw [seen_cons] at mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · refine shown_bare (Classical.byContradiction fun h => ?_) o
+      rw [free (o :: es) s (Bool.eq_false_iff.mpr h)] at after
+      cases after
+    · exact ih (s := (s.event lim now o).1) after e mem
+
 /-- A key or a text that passes while keys are kept away is a release of a key that the program got. -/
 theorem pass_holding {lim : Limits} {s : Hold} (h : s.holding = true) {now : Instant} {e : RawEvent}
     (key : typed e = true) (pass : (s.event lim now e).2 = true) :
@@ -177,6 +345,71 @@ theorem pass_holding {lim : Limits} {s : Hold} (h : s.holding = true) {now : Ins
       exact ⟨by simpa using up,by simpa [touch] using pass⟩
   | text x => simp [event,touch_holding,h] at pass
   | _ => simp [typed] at key
+
+/-- A press or a text that passes is not changed. -/
+theorem shown_pass {lim : Limits} {s : Hold} {now : Instant} {e : RawEvent} (key : typed e = true)
+    (press : ∀ k, e = .key k → k.down = true) (pass : (s.event lim now e).2 = true) : s.shown e = e := by
+  refine shown_free (Bool.eq_false_iff.mpr fun h => ?_) e
+  obtain ⟨k,eq,up,_⟩ := pass_holding h key pass
+  rw [press k eq] at up
+  cases up
+
+/-- Two lists of events that differ, while keys are kept away, only in what the modifiers do. -/
+def Veiled (lim : Limits) (now : Instant) : Hold → List RawEvent → List RawEvent → Prop
+  | _,[],[] => True
+  | s,e :: es,f :: fs => (e = f ∨ s.holding = true ∧ plain e = plain f) ∧ Veiled lim now (s.event lim now e).1 es fs
+  | _,_,_ => False
+
+/-- Such an event does the same. -/
+theorem event_plain (lim : Limits) {s : Hold} (h : s.holding = true) (now : Instant) {e f : RawEvent}
+    (same : plain e = plain f) : s.event lim now e = s.event lim now f := by
+  have busy (n : Instant) : (s.touch n).holding = true := (touch_holding ..).trans h
+  cases e <;> cases f <;> first | (cases same; rfl) | simp_all [plain,event,pressed,RawEvent.resets]
+
+/-- Such lists too, and the program sees the same. -/
+theorem seen_veiled {lim : Limits} {now : Instant} : ∀ {es fs : List RawEvent} {s : Hold}, Veiled lim now s es fs →
+    s.seen lim now es = s.seen lim now fs ∧ s.events lim now es = s.events lim now fs
+  | [],[],_,_ => ⟨rfl,rfl⟩
+  | e :: es,f :: fs,s,⟨head,rest⟩ => by
+    obtain ⟨a,b⟩ := seen_veiled rest
+    have one : s.shown e = s.shown f ∧ s.event lim now e = s.event lim now f := by
+      rcases head with rfl | ⟨h,same⟩
+      · exact ⟨rfl,rfl⟩
+      · exact ⟨shown_plain h same,event_plain lim h now same⟩
+    rw [seen_cons,seen_cons,a,one.1]
+    refine ⟨by rw [one.2],?_⟩
+    change ((s.event lim now e).1).events lim now es = ((s.event lim now f).1).events lim now fs
+    rw [b,one.2]
+  | [],_ :: _,_,no => no.elim
+  | _ :: _,[],_,no => no.elim
+
+/-- Two keys, or two texts. -/
+def SameKind : RawEvent → RawEvent → Prop
+  | .key _,.key _ | .text _,.text _ => True
+  | _,_ => False
+
+private theorem key_kept {lim : Limits} {s : Hold} {now : Instant} {k : KeyEvent}
+    (h : (s.event lim now (.key k)).2 = false) : s.event lim now (.key k) = ({s.touch now with mute := true},false) := by
+  simp only [event] at h ⊢
+  split at h
+  · rename_i d
+    rw [ite_eq_left d]
+    dsimp only at h ⊢
+    rw [h]
+    rfl
+  · rename_i d
+    rw [ite_eq_right d]
+    dsimp only at h ⊢
+    rw [h]
+    rfl
+
+/-- Which key or text is kept away makes no difference. -/
+theorem event_kept {lim : Limits} {s : Hold} {now : Instant} {a b : RawEvent} (kind : SameKind a b)
+    (first : (s.event lim now a).2 = false) (second : (s.event lim now b).2 = false) :
+    s.event lim now a = s.event lim now b := by
+  cases a <;> cases b <;> try exact kind.elim
+  · rw [key_kept first,key_kept second]
+  · rfl
 
 /-- What stops keeping keys away. -/
 theorem step_ends {lim : Limits} {s : Hold} {i : Input} (h : s.holding = true)
@@ -447,17 +680,22 @@ theorem step_down {lim : Limits} {s : Hold} {i : Input} {code : UInt32}
         split at h
         · rename_i room
           simp only [Bool.and_eq_true] at room
-          rw [Std.TreeSet.contains_insert] at h
+          rw [Std.TreeMap.contains_insert] at h
           simp only [touch] at h old
           simp only [old,Bool.or_false,beq_iff_eq,Std.LawfulEqCmp.compare_eq_iff_eq] at h
           exact ⟨h,by simpa using room.1⟩
         · exact absurd h old
       | false =>
         simp only [step,event,d,Bool.false_eq_true,ite_false] at h
-        rw [Std.TreeSet.contains_erase] at h
-        rw [Bool.and_eq_true] at h
-        have other : k.physical ≠ code := by simpa using h.1
-        exact .inr ⟨h.2,fun _ _ eq => by cases eq; exact ⟨rfl,fun _ eq same => by cases eq; exact absurd same other⟩⟩
+        have both : k.physical ≠ code ∧ s.down.contains code = true := by
+          split at h
+          · rw [Std.TreeMap.contains_erase,Bool.and_eq_true] at h
+            exact ⟨by simpa using h.1,h.2⟩
+          · rename_i no
+            refine ⟨fun same => no ?_,h⟩
+            rw [same,show (s.touch now).down.contains code = true from h,Bool.or_true]
+        obtain ⟨other,h⟩ := both
+        exact .inr ⟨h,fun _ _ eq => by cases eq; exact ⟨rfl,fun _ eq same => by cases eq; exact absurd same other⟩⟩
     | pointer p => refine .inr ⟨?_,fun _ _ eq => by cases eq; exact ⟨rfl,fun _ no => by cases no⟩⟩; simp only [step,event] at h; split at h <;> exact h
     | window w =>
       cases r : (RawEvent.window w).resets with
@@ -517,12 +755,14 @@ theorem step_keeps {lim : Limits} {s : Hold} {i : Input} {code : UInt32} (h : s.
       split
       · dsimp only
         split
-        · rw [Std.TreeSet.contains_insert]; simp [touch,h]
+        · rw [Std.TreeMap.contains_insert]; simp [touch,h]
         · exact h
       · rename_i up
-        rw [Std.TreeSet.contains_erase]
-        rw [Bool.and_eq_true]
-        exact ⟨by simpa using fun same => up (keep.2 k rfl same),h⟩
+        dsimp only
+        split
+        · rw [Std.TreeMap.contains_erase,Bool.and_eq_true]
+          exact ⟨by simpa using fun same => up (keep.2 k rfl same),h⟩
+        · exact h
     | pointer p => simp only [step,event]; split <;> exact h
     | window w =>
       cases w with
@@ -542,7 +782,7 @@ theorem run_release {held : Bool} {lim : Limits} {code : UInt32} {xs : List Inpu
   have here : (((start held).run lim pre).step lim (.event t (.key p))).down.contains p.physical = true := by
     have room := room pre (List.prefix_append ..)
     simp only [step,event,down,ite_true] at pass ⊢
-    rw [ite_eq_left (by simp only [pass,Bool.true_and]; exact decide_eq_true room),Std.TreeSet.contains_insert]
+    rw [ite_eq_left (by simp only [pass,Bool.true_and]; exact decide_eq_true room),Std.TreeMap.contains_insert]
     simp
   have later : ∀ (post : List Input) (s : Hold), s.down.contains p.physical = true →
       (∀ now e, .event now e ∈ post → e.resets = false ∧ ∀ k, e = .key k → k.physical = p.physical → k.down = true) →

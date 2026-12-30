@@ -238,6 +238,28 @@ private theorem Aware.keep {a : Prop} {m n : Machine σ μ ε ρ lim} {o : Owner
 
 variable {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
 
+/-- The input part of a budget in each window. -/
+theorem staged_served (m : Machine σ μ ε ρ lim) (o : Owner) (v : WindowState μ lim)
+    (old : m.state.windows[o]? = some v) :
+    ∃ n, (staged profile mode p m).1.state.windows[o]? = some n ∧ Served v n := by
+  cases profile with
+  | none => exact (stage_served mode p m o v old).1
+  | some cfg => exact (stage_served mode p m o v old).2 cfg
+
+/-- Each window after it was there before, with the same view. -/
+theorem staged_back (m : Machine σ μ ε ρ lim) (o : Owner) (n : WindowState μ lim)
+    (new : (staged profile mode p m).1.state.windows[o]? = some n) :
+    ∃ v, m.state.windows[o]? = some v ∧ Served v n ∧ n.host.route.root = v.host.route.root := by
+  have steady := (stage_steady profile mode p m o).1
+  rw [new] at steady
+  cases old : m.state.windows[o]? with
+  | none => rw [old] at steady; exact steady.elim
+  | some v =>
+    rw [old] at steady
+    obtain ⟨n',new',served⟩ := staged_served (profile := profile) (mode := mode) (p := p) m o v old
+    cases new.symm.trans new'
+    exact ⟨v,rfl,served,steady.1⟩
+
 /-- What the host may change between two budgets changes nothing here. -/
 private theorem Aware.quiet {a : Prop} {m n : Machine σ μ ε ρ lim} {o : Owner} (h : Aware a m o)
     (same : Restricted.Scoped.Keeps m n) : Aware a n o := by
@@ -282,9 +304,13 @@ private theorem post_aware {t : Machine σ μ ε ρ lim} {o : Owner} {x : Slot �
       ((post mode p t x).state.renewal = .failed → (post mode p t x).state.host.route.behind = true) := by
   obtain ⟨mem,rfl⟩ := paintedSlot_mem slot
   have told : x.2.renewal = .failed → x.2.host.route.behind = true := by
-    rcases selection_new p t x mem with stored | ⟨_,_,due⟩
+    rcases selection_new p t x mem with stored | ⟨_,_,renewal,behind⟩
     · exact h.failed _ stored
-    · exact fun bad => nomatch due.symm.trans bad
+    · intro bad
+      rw [behind]
+      cases old : t.state.outdated with
+      | true => rfl
+      | false => rw [old] at renewal; exact nomatch renewal.symm.trans bad
   cases pub : (post mode p t x).published with
   | true =>
     have eq : post mode p t x = _ := paint_published _ _ _ _ x pub

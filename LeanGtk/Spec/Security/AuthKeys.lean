@@ -32,6 +32,19 @@ def auth_keys_kept : Prop :=
       ∃ k, e = .key k ∧ k.down = false ∧ Got held lim k.physical xs)
 
 /-- PRIMARY SPEC
+While keys are kept away the program does not see the modifiers either. Shift that is down for a password is in no event
+that passes, from the pointer, the wheel or the release of a key. Two events that differ only in the modifiers, and for a
+key in the character that the layout gives with them, look the same to it. That includes the press of the pointer that
+ends it: each event is shown as things were before it. What comes after that press, also in the same group, has the
+modifiers that are down then. Without a question nothing is changed (C-1, C-5, extension). -/
+def auth_modifiers_kept : Prop :=
+  ∀ (lim : Limits) (s : Hold) (now : Instant),
+    (s.holding = true → ∀ e, Bare (s.shown e) ∧ ∀ f, plain e = plain f → s.shown e = s.shown f) ∧
+    (s.holding = false → ∀ e, s.shown e = e) ∧
+    ∀ pre e post, s.seen lim now (pre ++ e :: post) = s.seen lim now pre ++
+      (s.events lim now pre).shown e :: ((s.events lim now pre).event lim now e).1.seen lim now post
+
+/-- PRIMARY SPEC
 Only the user ends it. If keys were kept away before an input and are not after it, then no question is open, and the
 input is one of these two:
 
@@ -95,6 +108,9 @@ The Wayland backend keeps this rule, in every run from its start and for every n
   question is open until its effect ends.
 * While keys are kept away, the runtime handles no key and no text, except the release of a key that the program had
   got. That is about all events that the runtime reports as handled. They are those that its router gets.
+* In that time no event that the runtime reports as handled has a modifier, of whatever kind it is. This is said for
+  the whole time in which a question is open, and after it for every turn at whose start no press of the pointer waits.
+  For the turn with the press see `auth_modifiers_kept`.
 * Keys pass again only after a press of the pointer that came from the display server, or after `repeated` at a time
   that is late enough, and never while a question is open.
 
@@ -115,6 +131,8 @@ def wayland_keys_kept : Prop :=
         (∀ id ∈ s.keys.questions, id ∈ t.keys.questions ∨ op.Ends id) ∧
         (s.keys.holding = true → ∀ host ∈ out.outputs, ∀ e ∈ host.events, typed e.raw = true →
           ∃ k, e.raw = .key k ∧ k.down = false ∧ s.keys.down.contains k.physical = true) ∧
+        (s.keys.holding = true → (s.keys.questions ≠ [] ∨ ∀ e, s.Heard e → pressed e.raw = false) →
+          ∀ host ∈ out.outputs, ∀ e ∈ host.events, Bare e.raw) ∧
         (s.keys.holding = true → t.keys.holding = false → s.keys.questions = [] ∧
           ((∃ e q b, s.Heard e ∧ e.synthetic = false ∧ e.raw = .pointer q ∧ q.action = .down b) ∨
             ∃ now since, op = .repeated now ∧ s.keys.focused = true ∧ s.keys.since = some since ∧

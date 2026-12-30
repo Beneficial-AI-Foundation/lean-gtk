@@ -8,7 +8,7 @@ import Tests.Kit.Suite
 
 /-! # Two runs of the sign-in program stay related (Plan.md §4.9 X-6, review/PLAN.md §4b)
 
-That a turn keeps `Login.Related` is not proved yet. Here two passwords go through real runs, and after every
+`login_public_step` proves that a turn keeps `Login.Related`. Here two passwords go through real runs, and after every
 call the parts of the relation that can be computed are compared: the public model, the outline of the editor with
 all steps of its undo history, whether the editor is up to date, the bullets in every kept view, and the
 waiting work. Handlers and other functions cannot be compared by a test. -/
@@ -298,7 +298,7 @@ private def aged (bytes : Nat) (other : String) : IO (Option (Bool × Bool)) := 
 
 /-! ## What `login_step_publish` asks of a window
 
-It is `Login.Drawable`, and no theorem gives it for every run. -/
+It is `Login.Drawable`, and `login_step_drawable` proves it for every run. The tests look at the text on the screen. -/
 
 /-- The texts of the password fields in this tree. -/
 private def texts {lim : Limits} (r : LaidOut Login.Msg lim) : List String :=
@@ -324,7 +324,8 @@ private def retyped (o : WindowRoster.Owner) : List Login.Input :=
     [here (.text (.commit "c"))] ++ press .left
 
 /-- Whether the runs with "abc" and `other` look equal, whether the new window is there with an editor, and whether it has what
-`login_step_publish` asks. -/
+`login_step_publish` asks. The last answer is `false` if a new window does not get the mark of the others (`Windows.aged`): then it
+counts as up to date with an old text. -/
 private def reopened (other : String) : IO (Option (Bool × Bool × Bool)) := do
   let some (_,_,early) ← outdated 22 "abc" again | return none
   let some o := early.state.roster.owners.find? (·.key == .main) | return none
@@ -502,34 +503,99 @@ private def rough (first last : Nat) : List Nat :=
 
 /-! ## What `login_step_level` asks of a window
 
-No theorem gives these three for every run. -/
+`login_step_run` proves it for every run in which the host brings no edit of the password. -/
 
 /-- `Login.Current` for the messages that wait. -/
 private def current (m : Login.Model) (h : Host.State Login.Msg lim) (more : List (Host.Pending Login.Msg)) : Bool :=
   (Login.ahead m h more).release (fun t => if t = "" then .accepted else .refused) == .accepted ||
     m.shown.phase == .signedOut && (h.route.editor.isNone || Login.number h.route == some m.shown.field)
 
-/-- `Login.Unowned` -/
-private def unowned (h : Host.State Login.Msg lim) (more : List (Host.Pending Login.Msg)) : Bool :=
-  (h.queue.items.toList ++ more).all (·.owner.isNone)
+/-- `Login.Arrives` -/
+private def arrives (h : Host.State Login.Msg lim) (more : List (Host.Pending Login.Msg)) : Bool :=
+  (h.queue.items.toList ++ more).all fun x => Commands.live h.route.session x.owner
 
 /-- Both hold in each window of each machine of the run, with all that waits, and no window hears a subscription. The second
-answer is the controls: the program is one field ahead of the screen, and a message belongs to a view. -/
+answer is the controls: the program is one field ahead of the screen, and a message belongs to a view that has gone. -/
 private def asked (face : Face lim) (u : User) (answer : Login.Outcome) : Result (Bool × Bool) := do
   let a ← run face (fun _ => answer) u.acts
   let found := a.flatMap fun m => [main,session].filterMap fun o => m.state.windows[o]?.map fun w =>
-    (m.state.model,w,m.todo.flatMap (·.2.unread))
+    (m.state.model,w,m.todo.filter (·.1 == o) |>.flatMap (·.2.unread))
   let ahead (m : Login.Model) : Login.Model := {m with shown.field := m.shown.field + 1}
-  return (found.all (fun (m,w,more) => current m w.host more && unowned w.host more && w.subscriptions.isEmpty),
+  return (found.all (fun (m,w,more) => current m w.host more && arrives w.host more && w.subscriptions.isEmpty),
     found.any (fun (m,w,more) => !current (ahead m) w.host more) &&
       found.any fun (_,w,more) => match w.host.route.editor with
-        | some ed => !unowned w.host (more ++ [⟨.submit,some ed.owner,none⟩])
+        | some ed => !arrives w.host (more ++ [⟨.submit,some {ed.owner with birth := ed.owner.birth + 1},none⟩])
         | none => false)
+
+/-- A screen reader presses each button of the first view. The message belongs to the button, it reaches the program, and one of
+the buttons is the attempt that brings a new field. -/
+private def assisted (face : Face lim) : Result Bool := do
+  let some m := (← run face (fun _ => .refused) []).getLast? | throw (.notFound "machine")
+  let some w := m.state.windows[main]? | throw (.notFound "window")
+  let buttons := (w.accessibility.map (·.entries.filter fun e => e.id.kind == .button)).getD []
+  let each ← buttons.mapM fun e => do
+    let some own := Lifecycle.owner? w.host.route.session e.id | throw (.notFound "owner")
+    let (t,_) ← Windows.accept m (.assist main ⟨own.birth,e,.activate⟩)
+    let waits := t.todo.flatMap (·.2.unread)
+    let next := (History.proceed (some Login.profile) (Login.program "ada" fun _ => .refused) t .ordinary).1
+    return (waits.length == 1 && waits.all (·.owner == some own) && arrives w.host waits,next.state.model.shown.field)
+  return each.length == 2 && each.all (·.1) && each.any (·.2 == 1)
+
+/-- The user has typed a character and the window grows until it cannot be drawn. The program refuses an attempt, so it has a new
+field and the screen shows the old one. Then the host itself may bring an edit of the new field. Is the view still current? -/
+private def brings (face : Face lim) (edit : Bool) : Result (Option (Bool × Nat × Option Nat)) := do
+  let grown := Act.input (.native main (.window (.resized ⟨⟨lim.side*64⟩,⟨lim.side*64⟩⟩)))
+  let some m := (← run face (fun _ => .refused) ([.input (.scale main ⟨2,by decide⟩)] ++ key .tab ++
+    [.input (.native main (.text (.commit "a"))),grown,.input (.service main .submit)] ++
+    if edit then [.input (.service main (.typed 1 (.typed "x")))] else [])).getLast? | throw (.notFound "machine")
+  return m.state.windows[main]?.map fun w => (current m.state.model w.host (m.todo.flatMap (·.2.unread)),m.state.model.shown.field,
+    if w.host.route.editor.isSome then Login.number w.host.route else none)
 
 /-- Every machine of the run has what `login_step_publish` asks, and some have a password on the screen. -/
 private def shows (face : Face lim) (u : User) : Result (Bool × Bool) := do
   let a ← run face (fun _ => .accepted) u.acts
   return (a.all fun m => (drawable m).1,a.any fun m => (drawable m).2)
+
+/-- What `login_step_level` asks when an event may move the keyboard, and of the timers. Each native event is offered to the machine
+that it meets in the run. The answers: no message waits in a window and the screen shows the text of the program
+(`Login.Shown`), and no timer has an edit; how many of the events may move the keyboard; whether one meets a password that is
+not empty and another text would be noticed. -/
+private def moving (face : Face lim) (check : String → Login.Outcome) (acts : List Act) : Result (Bool × Nat × Bool) := do
+  let mut fine := true
+  let mut count := 0
+  let mut full := false
+  for n in [:acts.length] do
+    let some (.input (.native o e)) := acts[n]? | continue
+    let some m := (← run face check (acts.take n)).getLast? | throw (.notFound "machine")
+    let (m,_) ← Windows.accept m (.native o e)
+    let some w := m.state.windows[o]? | throw (.notFound "window")
+    let texts := if w.host.route.behind then [] else (w.host.route.root.map texts).getD []
+    let shown (text : String) := texts.all (· == text)
+    let edits := w.host.commands.timers.entries.any fun t => match t.message with | .typed .. => true | _ => false
+    fine := fine && w.host.queue.items.isEmpty && shown m.state.model.secret.fieldText && !edits
+    let moves : Bool := match e with
+      | .key k => Route.tab w.host.route k && k.composition == .plain
+      | .text _ => false
+      | _ => true
+    if moves then
+      count := count + 1
+      full := full || texts.any (!·.isEmpty) && !shown (m.state.model.secret.fieldText ++ "a")
+  return (fine,count,full)
+
+/-- Tab, the pointer, and the loss of the keyboard and its return, after the letters. -/
+private def shifting (face : Face lim) (u : User) : Result (List Act) := do
+  let some r := ((← run face (fun _ => .refused) (letters u)).getLast?).bind field | throw (.notFound "field")
+  return letters u ++ (key .tab ++ key .tab 9 {shift := true}) ++ (gestures r).map fun e => .input (.native main e)
+
+/-- Runs in which the keyboard leaves the password field and comes back stay related and show the same. The last answer is
+whether the field had no editor for a while and then one with a text. -/
+private def shifted (face : Face lim) (u v : User) : Result (Bool × Bool) := do
+  let a ← run face (fun _ => .refused) (← shifting face u)
+  let b ← run face (fun _ => .refused) (← shifting face v)
+  let texts := a.map fun m => (Login.typing m main).map fun ed => ed.input.buffer.text
+  let left := (texts.dropWhile (fun t => !(t.any (!·.isEmpty)))).dropWhile (·.isSome)
+  return (a.length == b.length && (a.zip b).all (fun (m,n) => agree m n) && carets a == carets b,
+    left.any fun t => t.any (!·.isEmpty))
 
 /-- The suite. -/
 def suite : Suite where
@@ -569,7 +635,7 @@ def suite : Suite where
     let x19 ← expect "control: one more character is seen by a press at the end of the field" (good (longer face ada bob))
     let x20 ← expect "a group of events does the same in both runs, and a longer text in it does not"
       ((together face ada bob).toOption == some (true,false))
-    let x21 ← expect "the field with the keyboard is that of the program, and no waiting message belongs to a view"
+    let x21 ← expect "the field with the keyboard is that of the program, and each waiting message still has its view"
       ([ada,bob].all fun u => [.accepted,.refused].all fun answer => (asked face u answer).toOption == some (true,true))
     let x22 ← expect "after a view that failed the old view does not tell whether a character is the old one"
       ((← aged 22 "xyz") == some (true,true))
@@ -579,11 +645,23 @@ def suite : Suite where
       (regrown face "b" == some (true,true,true))
     let x25 ← expect "control: another length is noticed, and with a picture there is no mark"
       (regrown face "bb" == some (false,true,true) && regrown face "b" false == some (true,false,false))
-    let x26 ← expect "a window that is up to date shows the private text of the program"
+    let x26 ← expect "a message of a screen reader belongs to its button and reaches the program" (good (assisted face))
+    let x27 ← expect "an edit that the host brings leaves the screen behind the program"
+      ((brings face true).toOption == some (some (false,1,some 0)))
+    let x28 ← expect "control: without that edit the program has no secret and the old field does not count"
+      ((brings face false).toOption == some (some (true,1,some 0)))
+    let x29 ← expect "a window that is up to date shows the private text of the program"
       ([ada,bob].all fun u => (shows face u).toOption == some (true,true))
-    let x27 ← expect "a window that was opened again with an old view is not so, and shows no difference"
-      ((← reopened "xyz") == some (true,true,false))
-    let x28 ← expect "control: another length is noticed there" ((← reopened "wxyz").map (·.1) == some false)
-    return x26+x27+x28+x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23+x24+x25
+    let x30 ← expect "a window that was opened again with an old view knows that it is old, and shows no difference"
+      ((← reopened "xyz") == some (true,true,true))
+    let x31 ← expect "control: another length is noticed there" ((← reopened "wxyz").map (·.1) == some false)
+    let x32 ← expect "an event that may move the keyboard meets the text of the program on the screen, and no timer has an edit"
+      ([ada,bob].all fun u => match (do moving face (fun _ => .refused) (← shifting face u)) with
+        | .ok (fine,count,full) => fine && count > 8 && full
+        | .error _ => false)
+    let x33 ← expect "the keyboard leaves the password field and comes back in both runs" ((shifted face ada bob).toOption == some (true,true))
+    let x34 ← expect "control: one more character is noticed there" ((shifted face ada
+      {bob with letters := bob.letters ++ [('q',70,false)]}).toOption.map (·.1) == some false)
+    return x32+x33+x34+x29+x30+x31+x26+x27+x28+x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23+x24+x25
 
 end Tests.App.LoginRelation

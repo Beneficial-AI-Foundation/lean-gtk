@@ -345,6 +345,16 @@ private def fresh (cfg : Runtime.Config μ lim) (now : Instant) (a : Appearance)
    host := {h with clock.now := now,route.activation := Activation.State.initial.tick lim now},
    animation.clock.now := now,animation.forceReduce := a.reduceMotion}
 
+/-- The declaration is from before a message that the program could not answer with a new one. Each window that was open
+then remembers it (`Runtime.Renewal.failed`), so all open windows do, or none. -/
+def State.outdated (s : State σ μ lim) : Bool :=
+  s.roster.owners.all fun o => s.windows[o]?.all (·.renewal == .failed)
+
+/-- A new window for a declaration that may be such an old one. Then the window knows from the start that its first view is
+out of date, as the other windows do, and stays so until the next declaration that succeeds. -/
+def aged (old : Bool) (w : WindowState μ lim) : WindowState μ lim :=
+  {w with renewal := if old then .failed else w.renewal,host.route.behind := old || w.host.route.behind}
+
 /-- What one window hears of the application's subscriptions: those to input, without the ones that
 `.inWindow` gives to another window. The rest belongs to the application. -/
 def windowSubs (key : WindowKey) (subs : List (Sub μ)) : List (Sub μ) :=
@@ -654,7 +664,7 @@ private def arrange (s : State σ μ lim) (delta : Delta μ) :
       | some prev => pure prev
       | none => do
         let cfg ← opening s.cfg slot.window
-        pure (fresh cfg s.global.clock.now s.appearance)
+        pure (aged s.outdated (fresh cfg s.global.clock.now s.appearance))
     return (slot,w)
   return live.toArray
 
@@ -2558,7 +2568,7 @@ private theorem opening_host {cfg next : Runtime.Config μ lim} {w : WindowSpec 
 private theorem arrange_all (s : State σ μ lim) (delta : Delta μ)
     (slots : Array (Slot μ × WindowState μ lim)) (h : arrange s delta = .ok slots)
     (P : Owner → WindowState μ lim → Prop) (new : ∀ (o : Owner) cfg, cfg.host = s.cfg.host →
-      s.windows[o]? = none → P o (fresh cfg s.global.clock.now s.appearance))
+      s.windows[o]? = none → P o (aged s.outdated (fresh cfg s.global.clock.now s.appearance)))
     (old : ∀ (o : Owner) w, s.windows[o]? = some w → P o w) : ∀ x ∈ slots.toList, P x.1.owner x.2 := by
   have aux {α β : Type} (f : α → Result β) (Q : β → Prop) (xs : List α) (ys : List β)
       (each : ∀ x ∈ xs, ∀ y, f x = .ok y → Q y) (h : xs.mapM f = .ok ys) : ∀ y ∈ ys, Q y := by
@@ -2676,7 +2686,7 @@ private theorem decide_spec (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ l
 
 private theorem decide_all (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (P : Owner → WindowState μ lim → Prop) (new : ∀ (o : Owner) cfg, cfg.host = m.state.cfg.host →
-      m.state.windows[o]? = none → P o (fresh cfg m.state.global.clock.now m.state.appearance))
+      m.state.windows[o]? = none → P o (aged m.state.outdated (fresh cfg m.state.global.clock.now m.state.appearance)))
     (old : ∀ (o : Owner) w, m.state.windows[o]? = some w → P o w) :
     ∀ x ∈ (decide p m).2.2.1.toList, P x.1.owner x.2 := by
   unfold decide
@@ -6012,14 +6022,17 @@ theorem selection_blank (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) 
       (m.state.windows[o]? = none ∧ Blank w ∧ w.cfg.host = m.state.cfg.host))
     (fun _ _ same miss => .inr ⟨miss,⟨rfl,rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (fun _ _ hit => .inl hit)
 
-/-- A selected window is the stored one, or a new one that was never drawn. -/
+/-- A selected window is the stored one, or a new one that was never drawn. The new one knows whether its declaration is an old
+one. -/
 theorem selection_new (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
     ∀ x ∈ (selection p m).2.2.1.toList, m.state.windows[x.1.owner]? = some x.2 ∨
-      (m.state.windows[x.1.owner]? = none ∧ x.2.host.route.root = none ∧ x.2.renewal = .due) :=
+      (m.state.windows[x.1.owner]? = none ∧ x.2.host.route.root = none ∧
+        x.2.renewal = (if m.state.outdated then .failed else .due) ∧ x.2.host.route.behind = m.state.outdated) :=
   decide_all p m
     (fun o w => m.state.windows[o]? = some w ∨
-      (m.state.windows[o]? = none ∧ w.host.route.root = none ∧ w.renewal = .due))
-    (fun _ _ _ miss => .inr ⟨miss,rfl,rfl⟩) (fun _ _ hit => .inl hit)
+      (m.state.windows[o]? = none ∧ w.host.route.root = none ∧
+        w.renewal = (if m.state.outdated then .failed else .due) ∧ w.host.route.behind = m.state.outdated))
+    (fun _ _ _ miss => .inr ⟨miss,rfl,rfl,Bool.or_false _⟩) (fun _ _ hit => .inl hit)
 
 /-- A successful launch opens windows that were never drawn. -/
 theorem seed_new {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
@@ -6224,6 +6237,8 @@ structure Served (before after : WindowState μ lim) : Prop where
   marks : after.host.route.Marks before.host.route
   renewal : after.renewal = before.renewal ∨ after.renewal = .due ∧ after.dirty = true
   dirty : before.dirty = true → after.dirty = true
+  /-- Only a new declaration makes a window forget that the last one was refused. -/
+  failed : before.renewal = .failed → after.renewal = .failed
 
 private theorem drainInput_served (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (q : Owner)
     (e : HostInput μ ρ) (w : WindowState μ lim) (incoming : Host.Output μ lim) (stored : m.state.windows[q]? = some w)
@@ -6244,8 +6259,10 @@ private theorem drainInput_served (mode : Runtime.Mode μ) (p : Program σ μ ε
       {incoming with clips := []} [] e m.drive
     dsimp only [Machine.single] at route renewal dirty ⊢
     generalize Runtime.update mode (capture p) _ _ _ _ _ = work at route renewal dirty ⊢
-    refine ⟨_,rfl,by dsimp only; rw [route]; exact marks,?_,fun old => dirty (.inl old)⟩
-    dsimp only
+    refine ⟨_,rfl,by dsimp only; rw [route]; exact marks,?_,fun old => dirty (.inl old),fun old => ?_⟩
+    all_goals dsimp only
+    rotate_left
+    · rw [renewal,old]; rfl
     rw [renewal]
     cases heard : work.processed.isEmpty with
     | true => left; cases w.renewal <;> rfl
@@ -6254,14 +6271,14 @@ private theorem drainInput_served (mode : Runtime.Mode μ) (p : Program σ μ ε
       cases w.renewal with
       | failed => exact .inl rfl
       | done | due => exact .inr ⟨rfl,now⟩
-  · exact ⟨v,old,.refl _,.inl rfl,id⟩
+  · exact ⟨v,old,.refl _,.inl rfl,id,id⟩
 
 /-- The input part of a budget does this to each window, in both profiles. -/
 theorem stage_served (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner)
     (v : WindowState μ lim) (old : m.state.windows[o]? = some v) :
     (∃ n, (serve mode p m).1.state.windows[o]? = some n ∧ Served v n) ∧
       ∀ cfg, ∃ n, (Restricted.stage cfg mode p m).1.state.windows[o]? = some n ∧ Served v n := by
-  have same : Served v v := ⟨.refl _,.inl rfl,id⟩
+  have same : Served v v := ⟨.refl _,.inl rfl,id,id⟩
   unfold serve Restricted.stage
   cases m.todo with
   | nil => exact ⟨⟨v,old,same⟩,fun _ => ⟨v,old,same⟩⟩
@@ -6940,6 +6957,10 @@ private theorem fresh_stored (cfg : Runtime.Config μ lim) (now : Instant) (a : 
     (fresh cfg now a).Stored :=
   .blank rfl rfl rfl ⟨fun _ none => (nomatch none),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩ rfl
 
+private theorem aged_stored (old : Bool) (cfg : Runtime.Config μ lim) (now : Instant) (a : Appearance) :
+    (aged old (fresh cfg now a)).Stored :=
+  .blank rfl rfl rfl ⟨fun _ none => (nomatch none),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩ rfl
+
 private theorem State.Stored.insert {s : State σ μ lim} (h : s.Stored) {o : Owner} {w : WindowState μ lim}
     (new : Runtime.State.Stored w) : ∀ (q : Owner) v, (s.windows.insert o w)[q]? = some v →
       Runtime.State.Stored v := by
@@ -7058,7 +7079,7 @@ theorem publication_stored (profile : Option Restricted.Profile) (mode : Runtime
     cases stored
     obtain ⟨mem,rfl⟩ := paintedSlot_mem found
     exact paint_stored _ _ _ _ x (decide_all p m (fun _ w => Runtime.State.Stored w)
-      (fun _ _ _ _ => fresh_stored ..) h x mem)
+      (fun _ _ _ _ => aged_stored ..) h x mem)
   · split at stored <;> try contradiction
     obtain ⟨v,_,rfl,_⟩ := departure_ledger _ _ _ stored
     exact Runtime.shutdown_stored v
@@ -7449,6 +7470,9 @@ private theorem fresh_every {o : Owner} {cfg : Runtime.Config μ lim} (given : c
     ⟨fun no => (nomatch no),fun no => (nomatch no)⟩⟩,by simp [fresh],by simp [fresh]⟩,
     fun _ no => (nomatch no),fun _ no => (nomatch no),given⟩
 
+private theorem aged_every {o : Owner} {w : WindowState μ lim} (h : Runtime.State.Every (P o) (Q o) w) (old : Bool) :
+    Runtime.State.Every (P o) (Q o) (aged old w) := h
+
 private def Posting.Every (P : Owner → Handlers μ → Prop) (Q : Owner → μ → Prop) (a : Posting μ ε ρ lim) : Prop :=
   (∀ (o : Owner) w, a.windows[o]? = some w → Runtime.State.Every (P o) (Q o) w) ∧ ∀ x ∈ a.todo, x.2.Gives (Q x.1)
 
@@ -7528,7 +7552,7 @@ theorem History.publication_every [Unicode.LineEndsAlone] (profile : Option Rest
   unfold publishWith
   have spec := decide_spec p m
   have slots := decide_all p m (fun o w => Runtime.State.Every (P o) (Q o) w)
-    (fun o cfg same _ => fresh_every (same ▸ h.policies o) _ _) h.windows
+    (fun o cfg same _ => aged_every (fresh_every (same ▸ h.policies o) _ _) _) h.windows
   generalize decide p m = r at spec slots
   obtain ⟨ws,delta,ss,failed⟩ := r
   dsimp only at spec slots ⊢
@@ -10998,7 +11022,7 @@ private theorem again_posted {o : Owner} {post : Runtime.Publication Unit μ lim
 
 /-- **What a publication leaves besides the windows.** Each input that waits is a messageless one or brings back what a
 published or a closed window could not place. If no command waited, none waits. The subscriptions stay or are the ones of the
-publication, and the timers of the application send nothing new otherwise. -/
+publication, and the timers of the application send nothing new otherwise. The application gets no message. -/
 theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (a : Output μ ε) (busy : publicationIdle m = false) :
     let next := (publication profile mode p m a).1
@@ -11007,7 +11031,8 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
         next.state.subscriptions = publicationSubs p m (selection p m).2.1 (selection p m).2.2.2) ∧
       (∀ (P : Handlers μ → Prop) (Q : μ → Prop), m.state.global.Every P Q →
         (∀ x ∈ publicationSubs p m (selection p m).2.1 (selection p m).2.2.2, x.Gives Q) → next.state.global.Every P Q) ∧
-      next.state.declared = (selection p m).1 ∧ next.state.model = m.state.model := by
+      next.state.declared = (selection p m).1 ∧ next.state.model = m.state.model ∧
+      next.state.global.queue = m.state.global.queue := by
   intro next
   have flushed (n : Machine σ μ ε ρ lim) (b : Output μ ε) : (flushCommands profile n b).1.state.subscriptions =
       n.state.subscriptions ∧ (n.waiting = [] → (flushCommands profile n b).1.waiting = []) ∧
@@ -11073,7 +11098,7 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
   rw [busy]
   simp only [Bool.false_eq_true,↓reduceIte]
   unfold publishWith
-  change (_ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _)
+  change (_ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _)
   unfold publicationSubs selection at all ⊢
   generalize decide p m = r at all ⊢
   obtain ⟨ws,delta,slots,failed⟩ := r
@@ -11097,8 +11122,13 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
     · exact register_every (P := fun _ => P) (Q := fun _ => Q) (fun _ => every) (fun x mem _ => gives x mem) ⟨.main,0⟩
     · exact every
   have model : base.1.model = m.state.model := by rw [← hb]; split <;> rfl
+  have queue : base.1.global.queue = m.state.global.queue := by
+    rw [← hb]
+    split
+    · unfold register; dsimp only; split <;> rfl
+    · rfl
   obtain ⟨base,errs⟩ := base
-  dsimp only at heard timers model ⊢
+  dsimp only at heard timers model queue ⊢
   generalize ({a with
     removed := if m.added.isEmpty then delta.removed else []
     added := m.added.filter delta.state.live ++ delta.added
@@ -11108,16 +11138,16 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
   have todo : ∀ x ∈ done.todo.reverse, Leftover mode p m x := fun x mem => all x (List.mem_reverse.mp mem)
   split
   · split
-    · exact ⟨todo,id,heard,timers,rfl,model⟩
+    · exact ⟨todo,id,heard,timers,rfl,model,queue⟩
     split
-    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard,timers,rfl,model⟩
+    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard,timers,rfl,model,queue⟩
     · refine ⟨fun x mem => todo x (by rw [flush_todo] at mem; exact mem),fun none_ => (flushed _ _).2.1 none_,?_,?_,(flushed _ _).2.2.2.1,
-        (flushed _ _).2.2.2.2.trans model⟩
+        (flushed _ _).2.2.2.2.trans model,(congrArg (·.queue) (flushed _ _).2.2.1).trans queue⟩
       · rw [(flushed _ _).1]
         exact heard
       · rw [(flushed _ _).2.2.1]
         exact timers
-  · exact ⟨todo,id,heard,timers,rfl,model⟩
+  · exact ⟨todo,id,heard,timers,rfl,model,queue⟩
 
 /-- A window that was never drawn hears nothing, keeps nothing and has no messages. -/
 def Unused (host : Host.Config μ lim) (w : WindowState μ lim) : Prop :=
@@ -11131,19 +11161,20 @@ theorem selection_unused (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
   decide_all p m
     (fun o w => m.state.windows[o]? = some w ∨ (m.state.windows[o]? = none ∧ Unused m.state.cfg.host w))
     (fun _ _ same miss => .inr ⟨miss,rfl,rfl,rfl,same,fun P Q given =>
-      fresh_every (P := fun _ => P) (Q := fun _ => Q) (o := ⟨.main,0⟩) (same ▸ given) _ _⟩) (fun _ _ hit => .inl hit)
+      aged_every (P := fun _ => P) (Q := fun _ => Q) (o := ⟨.main,0⟩)
+        (fresh_every (P := fun _ => P) (Q := fun _ => Q) (o := ⟨.main,0⟩) (same ▸ given) _ _) _⟩) (fun _ _ hit => .inl hit)
 
 /-- So is every window of a launch before its first budget. -/
 theorem seed_unused {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool} {m : Machine σ μ ε ρ lim}
     (ok : seed p cfg serialize = .ok m) :
-    m.state.subscriptions = [] ∧ ∀ (o : Owner) w, m.state.windows[o]? = some w → Unused cfg.host w := by
+    m.state.subscriptions = [] ∧ m.state.global.queue.items = #[] ∧ ∀ (o : Owner) w, m.state.windows[o]? = some w → Unused cfg.host w := by
   simp only [seed,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   rename_i windows success
   cases ok
-  exact ⟨rfl,openAll_fresh _ _ _ _ success (Unused cfg.host) (fun _ same => ⟨rfl,rfl,rfl,same,fun P Q given =>
+  exact ⟨rfl,rfl,openAll_fresh _ _ _ _ success (Unused cfg.host) (fun _ same => ⟨rfl,rfl,rfl,same,fun P Q given =>
     fresh_every (P := fun _ => P) (Q := fun _ => Q) (o := ⟨.main,0⟩) (same ▸ given) _ _⟩) (by simp)⟩
 
 /-- Only a request to open a window again looks at the declaration. -/
@@ -11206,6 +11237,399 @@ theorem selection_apart (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) 
     ((selection p m).2.2.1.toList.map (·.1.owner)).Nodup ∧
       ∀ x ∈ (selection p m).2.2.1.toList, x.1.window.key = x.1.owner.key :=
   ⟨(decide_spec p m).1,fun x mem => ((decide_spec p m).2.1 x mem).2⟩
+
+/-- What an open window answers to an action of assistive technology: the view that is asked, its message or its request for the
+keyboard, and the animation. -/
+def answer (w : WindowState μ lim) (a : Assist) : Option (Lifecycle.Owner × A11y.Reply μ × Option Animation) :=
+  if w.closing || w.closed then none else
+  w.host.route.root.bind fun root =>
+    let token := Lifecycle.Owner.mk a.expected.id a.birth
+    if Lifecycle.owner? w.host.route.session token.id == some token then
+      ((A11y.nodes root).find? (·.id == token.id)).bind fun node =>
+        if A11y.describe w.host.route.focus w.accessibilityPolicy node == a.expected then
+          (A11y.performTransaction root token.id a.request w.accessibilityPolicy).toOption.map (token,·)
+        else none
+    else none
+
+/-- **What an action of assistive technology does to the machine**, by the answer of the window. -/
+theorem accept_answer (m : Machine σ μ ε ρ lim) (o : Owner) (a : Assist) :
+    accept m (.assist o a) = match m.state.roster.owners.head? with
+      | none => .error (.notFound "application has exited")
+      | some _ => .ok (match m.state.windows[o]?.filter (fun _ => !m.state.stopping && m.state.roster.live o) with
+        | none => m
+        | some w => match answer w a with
+          | none => m
+          | some (token,.message msg,animation) => {m with todo := [(o,.retry [⟨msg,some token,animation⟩])]}
+          | some (_,.focus id,_) => {m with state.windows := m.state.windows.insert o {w with focus := some id,dirty := true}},[]) := by
+  have whole : assistReply m o a = (m.state.windows[o]?.filter (fun _ => !m.state.stopping && m.state.roster.live o)).bind fun w =>
+      (answer w a).map (w,·) := by
+    unfold assistReply answer
+    dsimp only
+    cases m.state.windows[o]? with
+    | none => split <;> rfl
+    | some w =>
+      cases idle : m.state.stopping || !m.state.roster.live o with
+      | true =>
+        have shut : (!m.state.stopping && m.state.roster.live o) = false := by
+          cases a : m.state.stopping <;> cases b : m.state.roster.live o <;> simp [a,b] at idle ⊢
+        simp [Option.filter,shut]
+      | false =>
+        have open_ : (!m.state.stopping && m.state.roster.live o) = true := by
+          cases a : m.state.stopping <;> cases b : m.state.roster.live o <;> simp [a,b] at idle ⊢
+        simp only [Option.filter,open_,↓reduceIte,Bool.false_eq_true,Option.bind_some]
+        cases w.closing || w.closed with
+        | true => rfl
+        | false =>
+          simp only [Bool.false_eq_true,↓reduceIte]
+          cases w.host.route.root with
+          | none => rfl
+          | some root =>
+            simp only [bind,Option.bind_some,guard]
+            cases Lifecycle.owner? w.host.route.session a.expected.id == some ⟨a.expected.id,a.birth⟩ with
+            | false => rfl
+            | true =>
+              simp only [↓reduceIte,pure,Option.bind_some]
+              cases (A11y.nodes root).find? (·.id == a.expected.id) with
+              | none => rfl
+              | some node =>
+                simp only [Option.bind_some]
+                cases A11y.describe w.host.route.focus w.accessibilityPolicy node == a.expected with
+                | false => rfl
+                | true =>
+                  simp only [↓reduceIte,Option.bind_some]
+                  cases (A11y.performTransaction root a.expected.id a.request w.accessibilityPolicy).toOption <;> rfl
+  unfold accept
+  dsimp only
+  cases m.state.roster.owners.head? with
+  | none => rfl
+  | some first =>
+    refine congrArg (fun t => (Except.ok (t,[]) : Result (Machine σ μ ε ρ lim × List Error))) ?_
+    unfold assist
+    rw [whole]
+    cases m.state.windows[o]?.filter (fun _ => !m.state.stopping && m.state.roster.live o) with
+    | none => rfl
+    | some w =>
+      dsimp only [Option.bind_some]
+      cases answer w a with
+      | none => rfl
+      | some r => obtain ⟨_,reply,_⟩ := r; cases reply <;> rfl
+
+/-- What a declaration changes: the windows of a program that ends all close, and so does one that has asked for it. -/
+def change (s : State σ μ lim) (declared : WindowSet μ) (reopen : List WindowKey) : Delta μ :=
+  WindowRoster.reconcile s.roster (if s.stopping then s.declared else declared)
+    {close := s.roster.owners.filter fun o => s.stopping || (s.windows[o]?.any (·.closing))
+     reopen := if s.stopping then [] else reopen}
+
+/-- The state of a window that has just been declared. It depends on the options of the declaration, not on its view. -/
+def newborn (s : State σ μ lim) (options : WindowOptions) : Result (WindowState μ lim) :=
+  (opening s.cfg {title := "",options,content := (pure ⟨⟩ : ViewM μ PUnit)}).map fun cfg =>
+    aged s.outdated (fresh cfg s.global.clock.now s.appearance)
+
+/-- **The windows after a declaration**, `selection` in other words: a window that stays keeps its state, and a new one is opened.
+If the declaration or an opening is refused, everything stays as it was declared before. -/
+theorem selection_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    selection p m = match (do
+        let ws ← if m.changed && !m.state.stopping then p.windows m.state.model lim m.state.cfg.context.scale else .ok m.state.declared
+        let live ← (change m.state ws m.reopen).slots.mapM fun slot =>
+          (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·)
+        return (ws,live) : Result (WindowSet μ × List (Slot μ × WindowState μ lim))) with
+      | .ok (ws,live) => (ws,change m.state ws m.reopen,live.toArray,none)
+      | .error e => (m.state.declared,change m.state m.state.declared [],
+          ((change m.state m.state.declared []).slots.filterMap fun slot => m.state.windows[slot.owner]?.map (slot,·)).toArray,
+          some e) := by
+  have one (slot : Slot μ) : (do
+      let w ← match m.state.windows[slot.owner]? with
+        | some prev => pure prev
+        | none => do
+          let cfg ← opening m.state.cfg slot.window
+          pure (aged m.state.outdated (fresh cfg m.state.global.clock.now m.state.appearance))
+      return (slot,w) : Result (Slot μ × WindowState μ lim)) =
+        (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·) := by
+    cases m.state.windows[slot.owner]? with
+    | some => rfl
+    | none =>
+      have eq : newborn m.state slot.window.options =
+        (opening m.state.cfg slot.window).map fun cfg =>
+          aged m.state.outdated (fresh cfg m.state.global.clock.now m.state.appearance) := rfl
+      dsimp only [Option.elim]
+      rw [eq]
+      cases opening m.state.cfg slot.window <;> rfl
+  have all (d : Delta μ) : arrange m.state d = (d.slots.mapM fun slot =>
+      (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·)).map List.toArray := by
+    unfold arrange Delta.attach
+    rw [List.mapM_map,← funext one]
+    rfl
+  have named (ws : WindowSet μ) (r : List WindowKey) : nextDelta m.state ws r = change m.state ws r := rfl
+  have kept : (change m.state m.state.declared []).attach m.state.windows =
+      (change m.state m.state.declared []).slots.map fun slot => (slot,m.state.windows[slot.owner]?) := rfl
+  unfold selection decide candidate
+  simp only [named,all,kept,List.filterMap_map]
+  cases m.changed && !m.state.stopping with
+  | false =>
+    simp only [Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure]
+    cases (change m.state m.state.declared m.reopen).slots.mapM fun slot =>
+      (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·) <;> rfl
+  | true =>
+    simp only [↓reduceIte,bind,Except.bind,pure,Except.pure]
+    cases p.windows m.state.model lim m.state.cfg.context.scale with
+    | error => rfl
+    | ok ws =>
+      dsimp only
+      cases (change m.state ws m.reopen).slots.mapM fun slot =>
+        (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·) <;> rfl
+
+/-- What the application does when it hears other subscriptions: timers and frames start and stop. -/
+def registering (s : State σ μ lim) (subs : List (Sub μ)) : State σ μ lim × List Error := register s subs
+
+/-! ### A publication in the open -/
+
+/-- What waits for the next turn when a window has been published: messages that found no place, or those in its queue. -/
+def awaited (o : Owner) (post : Runtime.Publication Unit μ lim) : List (Owner × HostInput μ ρ) :=
+  if !post.retry.isEmpty then [(o,.retry post.retry)]
+  else if !post.state.host.queue.items.isEmpty then [(o,.pump)] else []
+
+private theorem awaited_again (o : Owner) (post : Runtime.Publication Unit μ lim) :
+    awaited (ρ := ρ) o post = (again o post).toList := by
+  unfold awaited again; repeat' split
+  all_goals rfl
+
+/-- The windows that a publication ends, with what is left of each. -/
+def departures (s : State σ μ lim) (d : Delta μ) : List (Owner × Runtime.Publication Unit μ lim) :=
+  d.removed.filterMap fun o => s.windows[o]?.map fun w => (o,Runtime.shutdown w)
+
+/-- The windows that a publication draws or keeps, each with its declaration. -/
+def drawings (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
+    (slots : Array (Slot μ × WindowState μ lim)) : List (Slot μ × Runtime.Publication Unit μ lim) :=
+  slots.toList.map fun x => (x.1,paint mode failed changed native x)
+
+/-- The picture of one of them, if it has a new one. -/
+def pictured (x : Slot μ × Runtime.Publication Unit μ lim) : Option Frame :=
+  if x.2.published then some ⟨x.1.owner,x.2.state.title,x.1.window.options,x.2.ops,x.2.state.host.route.focus⟩ else none
+
+/-- The windows afterwards. One that ended stays only if it has something to say. -/
+def housed (ρ : Type) (gone : List (Owner × Runtime.Publication Unit μ lim)) (drawn : List (Slot μ × Runtime.Publication Unit μ lim)) :
+    Std.HashMap Owner (WindowState μ lim) :=
+  drawn.foldl (fun ws x => ws.insert x.1.owner x.2.state)
+    (gone.foldl (fun ws x => if (awaited (ρ := ρ) x.1 x.2).isEmpty then ws else ws.insert x.1 x.2.state) ∅)
+
+private theorem removed_whole (old : Std.HashMap Owner (WindowState μ lim)) (os : List Owner) (a : Posting μ ε ρ lim) :
+    let gone := os.filterMap fun o => old[o]?.map fun w => (o,Runtime.shutdown w)
+    let b := os.foldl (Posting.remove old) a
+    b.out = {a.out with
+      errors := a.out.errors ++ (gone.flatMap (·.2.errors)).toArray
+      cancelTasks := a.out.cancelTasks ++ (gone.flatMap fun x => x.2.cancelTasks.map (x.1,·)).toArray} ∧
+    b.todo.reverse = a.todo.reverse ++ gone.flatMap (fun x => awaited x.1 x.2) ∧
+    b.windows = gone.foldl (fun ws x => if (awaited (ρ := ρ) x.1 x.2).isEmpty then ws else ws.insert x.1 x.2.state) a.windows := by
+  induction os generalizing a with
+  | nil => simp
+  | cons o os ih =>
+    have rest := ih (a.remove old o)
+    dsimp only at rest ⊢
+    rw [List.foldl_cons]
+    cases there : old[o]? with
+    | none =>
+      have same : a.remove old o = a := by unfold Posting.remove; rw [there]
+      rw [same] at rest ⊢
+      simpa [there] using rest
+    | some w =>
+      simp only [List.filterMap_cons,there,Option.map_some,List.flatMap_cons,List.foldl_cons]
+      have one : (a.remove old o).out = notice a.out o (Runtime.shutdown w) ∧
+          (a.remove old o).todo.reverse = a.todo.reverse ++ awaited o (Runtime.shutdown w) ∧
+          (a.remove old o).windows = if (awaited (ρ := ρ) o (Runtime.shutdown w)).isEmpty then a.windows
+            else a.windows.insert o (Runtime.shutdown w).state := by
+        rw [awaited_again]
+        unfold Posting.remove Posting.add
+        rw [there]
+        dsimp only
+        cases again (ρ := ρ) o (Runtime.shutdown w) <;> simp
+      obtain ⟨out,todo,windows⟩ := rest
+      refine ⟨?_,?_,?_⟩
+      · rw [out,one.1]; simp [notice]
+      · rw [todo,one.2.1,List.append_assoc]
+      · rw [windows,one.2.2]
+
+private theorem drawn_whole (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
+    (xs : List (Slot μ × WindowState μ lim)) (a : Posting μ ε ρ lim) :
+    let drawn := xs.map fun x => (x.1,paint mode failed changed native x)
+    let b := xs.foldl (Posting.show mode failed changed native) a
+    b.out = {a.out with
+      errors := a.out.errors ++ (drawn.flatMap (·.2.errors)).toArray
+      cancelTasks := a.out.cancelTasks ++ (drawn.flatMap fun x => x.2.cancelTasks.map (x.1.owner,·)).toArray
+      frames := a.out.frames ++ (drawn.filterMap pictured).toArray} ∧
+    b.todo.reverse = a.todo.reverse ++ drawn.flatMap (fun x => awaited x.1.owner x.2) ∧
+    b.windows = drawn.foldl (fun ws x => ws.insert x.1.owner x.2.state) a.windows := by
+  induction xs generalizing a with
+  | nil => simp
+  | cons x xs ih =>
+    have rest := ih (a.show mode failed changed native x)
+    dsimp only at rest ⊢
+    rw [List.foldl_cons]
+    simp only [List.map_cons,List.flatMap_cons,List.foldl_cons,List.filterMap_cons]
+    have one : (a.show mode failed changed native x).out = {notice a.out x.1.owner (paint mode failed changed native x) with
+          frames := a.out.frames ++ (pictured (x.1,paint mode failed changed native x)).toArray} ∧
+        (a.show mode failed changed native x).todo.reverse =
+          a.todo.reverse ++ awaited x.1.owner (paint mode failed changed native x) ∧
+        (a.show mode failed changed native x).windows = a.windows.insert x.1.owner (paint mode failed changed native x).state := by
+      have eq : repaint mode failed changed native x.1.window x.2 = paint mode failed changed native x := rfl
+      rw [awaited_again]
+      unfold Posting.show Posting.add pictured
+      dsimp only
+      rw [eq]
+      generalize paint mode failed changed native x = post
+      cases post.published <;> cases again (ρ := ρ) x.1.owner post <;> simp [notice]
+    obtain ⟨out,todo,windows⟩ := rest
+    refine ⟨?_,?_,?_⟩
+    · rw [out,one.1]
+      cases pictured (x.1,paint mode failed changed native x) <;> simp [notice]
+    · rw [todo,one.2.1,List.append_assoc]
+    · rw [windows,one.2.2]
+
+/-- **A publication, if no command waits**: the machine and the output, written with functions that a proof can use. The commands
+are not carried out a second time, because there are none. -/
+theorem publication_whole (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (a : Output μ ε) (waits : m.waiting = []) (busy : publicationIdle m = false) :
+    let sel := selection p m
+    let stopping := m.state.stopping || sel.2.1.slots.isEmpty
+    let changed := m.changed && sel.2.2.2.isNone
+    let subs := publicationSubs p m sel.2.1 sel.2.2.2
+    let base := if changed || stopping || !m.added.isEmpty then registering m.state subs else (m.state,[])
+    let gone := departures m.state sel.2.1
+    let drawn := drawings mode sel.2.2.2.isSome changed (windowSubs · subs) sel.2.2.1
+    publication profile mode p m a =
+      ({m with
+        state := {base.1 with declared := sel.1,roster := sel.2.1.state,windows := housed ρ gone drawn,stopping}
+        todo := gone.flatMap (fun x => awaited x.1 x.2) ++ drawn.flatMap (fun x => awaited x.1.owner x.2)
+        changed := false,reopen := [],added := []},
+      {a with
+        removed := if m.added.isEmpty then sel.2.1.removed else []
+        added := m.added.filter sel.2.1.state.live ++ sel.2.1.added
+        errors := a.errors ++ (sel.2.2.2.toList ++ base.2).toArray ++ (gone.flatMap (·.2.errors)).toArray ++
+          (drawn.flatMap (·.2.errors)).toArray
+        cancelTasks := a.cancelTasks ++ (gone.flatMap fun x => x.2.cancelTasks.map (x.1,·)).toArray ++
+          (drawn.flatMap fun x => x.2.cancelTasks.map (x.1.owner,·)).toArray
+        frames := a.frames ++ (drawn.filterMap pictured).toArray}) := by
+  have none_ : m.pending = [] := (List.append_eq_nil_iff.mp waits).1
+  have idle : quiet m = false := busy
+  unfold publication publishWith
+  rw [idle]
+  simp only [Bool.false_eq_true,↓reduceIte,none_,List.head?_nil,Option.any_none,← Array.foldl_toList]
+  have same : decide p m = selection p m := rfl
+  rw [same]
+  generalize selection p m = sel
+  obtain ⟨ws,delta,slots,failed⟩ := sel
+  dsimp only
+  have subs : (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+      if (m.changed && failed.isNone || !m.added.isEmpty) = true then Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+      else m.state.subscriptions) = publicationSubs p m delta failed := rfl
+  rw [subs]
+  have reg : register m.state = registering m.state := rfl
+  rw [reg]
+  generalize (if (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) || !m.added.isEmpty) = true then
+    registering m.state (publicationSubs p m delta failed) else (m.state,[])) = base
+  obtain ⟨base,errors⟩ := base
+  dsimp only
+  refine Prod.ext ?_ ?_ <;> dsimp only
+  · rw [(drawn_whole ..).2.1,(drawn_whole ..).2.2,(removed_whole ..).2.1,(removed_whole ..).2.2]
+    rfl
+  · rw [(drawn_whole ..).1,(removed_whole ..).1]
+    rfl
+
+/-- **Each window that is open after the declaration is selected**, also if the declaration was refused. -/
+theorem selection_open (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (accounts : m.state.roster.Accounts m.state.declared)
+    (stored : ∀ o, m.state.roster.live o = true → (m.state.windows[o]?).isSome = true) :
+    ∀ o, (selection p m).2.1.state.live o = true → ∃ x ∈ (selection p m).2.2.1.toList, x.1.owner = o := by
+  intro o
+  have all := decide_owners p m
+  revert all
+  unfold selection decide
+  cases candidate p m with
+  | ok z =>
+    intro all live
+    obtain ⟨⟨ws,c,eq⟩,complete,_⟩ := all
+    have live : z.2.1.state.live o = true := live
+    have eq : z.2.1 = WindowRoster.reconcile m.state.roster ws c := eq
+    rw [eq] at live
+    obtain ⟨slot,mem,own⟩ := advance_live_slot _ _ _ _ live
+    have complete : z.2.2.toList.map Prod.fst = z.2.1.slots := complete rfl
+    rw [← eq,← complete] at mem
+    obtain ⟨x,here,rfl⟩ := List.mem_map.mp mem
+    exact ⟨x,here,own⟩
+  | error e =>
+    intro all live
+    have old : m.state.roster.live o = true := by
+      refine State.Accounts.before (ws := m.state.declared) accounts (c := ⟨m.state.roster.owners.filter fun o =>
+        m.state.stopping || (m.state.windows[o]?.any (·.closing)),if m.state.stopping then [] else []⟩) (by dsimp only; split <;> rfl) ?_
+      have : (nextDelta m.state m.state.declared []).state.live o = true := live
+      unfold nextDelta at this
+      rw [ite_self] at this
+      exact this
+    obtain ⟨slot,mem,own⟩ := advance_live_slot _ _ _ _ (show (WindowRoster.reconcile _ _ _).state.live o = true from live)
+    obtain ⟨w,there⟩ := Option.isSome_iff_exists.mp (stored o old)
+    obtain ⟨x,here,rfl⟩ := List.mem_map.mp (all.retained slot mem w (own ▸ there))
+    exact ⟨x,here,own⟩
+
+/-- **Each window that is open after a publication is there, and so is each for which an input waits.** -/
+theorem publication_there (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε)
+    (accounts : m.state.roster.Accounts m.state.declared)
+    (stored : ∀ o, m.state.roster.live o = true → (m.state.windows[o]?).isSome = true) (waits : m.waiting = [])
+    (busy : publicationIdle m = false) :
+    let next := (publication profile .ordinary p m a).1
+    (∀ o, next.state.roster.live o = true → (next.state.windows[o]?).isSome = true) ∧
+      ∀ y ∈ next.todo, (next.state.windows[y.1]?).isSome = true := by
+  have open_ := selection_open p m accounts stored
+  rw [publication_whole profile .ordinary p m a waits busy]
+  dsimp only
+  generalize departures m.state (selection p m).2.1 = gone
+  have slots : ∀ x ∈ (selection p m).2.2.1.toList, ∀ mode failed changed native,
+      (x.1,paint mode failed changed native x) ∈ drawings mode failed changed native (selection p m).2.2.1 :=
+    fun x mem _ _ _ _ => List.mem_map_of_mem (f := fun x => (x.1,paint _ _ _ _ x)) mem
+  have slots := fun x mem => slots x mem .ordinary (selection p m).2.2.2.isSome (m.changed && (selection p m).2.2.2.isNone)
+    (windowSubs · (publicationSubs p m (selection p m).2.1 (selection p m).2.2.2))
+  generalize drawings _ _ _ _ _ = drawn at slots ⊢
+  have more (xs : List (Slot μ × Runtime.Publication Unit μ lim)) (ws : Std.HashMap Owner (WindowState μ lim)) (o : Owner)
+      (h : (ws[o]?).isSome = true ∨ ∃ x ∈ xs, x.1.owner = o) :
+      ((xs.foldl (fun ws x => ws.insert x.1.owner x.2.state) ws)[o]?).isSome = true := by
+    induction xs generalizing ws with
+    | nil => exact h.elim id fun ⟨_,no,_⟩ => nomatch no
+    | cons x xs ih =>
+      refine ih _ ?_
+      rw [Std.HashMap.getElem?_insert]
+      by_cases eq : x.1.owner = o
+      · left; simp [eq]
+      · rw [ite_eq_right (by simpa using eq)]
+        refine h.imp id fun ⟨y,mem,own⟩ => ⟨y,(List.mem_cons.mp mem).resolve_left fun e => eq (e ▸ own),own⟩
+  have less (xs : List (Owner × Runtime.Publication Unit μ lim)) (ws : Std.HashMap Owner (WindowState μ lim)) (o : Owner)
+      (h : (ws[o]?).isSome = true ∨ ∃ x ∈ xs, x.1 = o ∧ (awaited (ρ := ρ) x.1 x.2).isEmpty = false) :
+      ((xs.foldl (fun ws x => if (awaited (ρ := ρ) x.1 x.2).isEmpty then ws else ws.insert x.1 x.2.state) ws)[o]?).isSome = true := by
+    induction xs generalizing ws with
+    | nil => exact h.elim id fun ⟨_,no,_⟩ => nomatch no
+    | cons x xs ih =>
+      refine ih _ ?_
+      rcases h with h | ⟨y,mem,own,full⟩
+      · left
+        dsimp only
+        split
+        · exact h
+        · rw [Std.HashMap.getElem?_insert]; split <;> first | rfl | exact h
+      · rcases List.mem_cons.mp mem with rfl | mem
+        · left; dsimp only; rw [full,ite_eq_right Bool.false_ne_true,Std.HashMap.getElem?_insert]; simp [own]
+        · exact .inr ⟨y,mem,own,full⟩
+  have own (o : Owner) (post : Runtime.Publication Unit μ lim) : ∀ y ∈ awaited (ρ := ρ) o post,
+      y.1 = o ∧ (awaited (ρ := ρ) o post).isEmpty = false := by
+    intro y mem
+    refine ⟨?_,by cases e : awaited (ρ := ρ) o post <;> simp [e] at mem ⊢⟩
+    unfold awaited at mem
+    repeat' split at mem
+    all_goals first | (cases List.mem_singleton.mp mem; rfl) | cases mem
+  refine ⟨fun o live => more _ _ o (.inr ?_),fun y mem => ?_⟩
+  · obtain ⟨x,mem,eq⟩ := open_ o live
+    exact ⟨_,slots x mem,eq⟩
+  · rcases List.mem_append.mp mem with mem | mem
+    · obtain ⟨x,here,inside⟩ := List.mem_flatMap.mp mem
+      obtain ⟨eq,full⟩ := own _ _ y inside
+      exact more _ _ _ (.inl (less _ _ _ (.inr ⟨x,here,eq.symm,full⟩)))
+    · obtain ⟨x,here,inside⟩ := List.mem_flatMap.mp mem
+      exact more _ _ _ (.inr ⟨x,here,(own _ _ y inside).1.symm⟩)
 
 end History
 
@@ -11276,7 +11700,7 @@ private theorem middle_answers (cfg : Profile) (mode : Runtime.Mode μ) (p : Pro
       rw [idle] at same
       simp only [↓reduceIte] at same
       rw [same]
-    | false => exact (History.publication_leaves (some cfg) mode p n.1 n.2 idle).2.2.2.2.2
+    | false => exact (History.publication_leaves (some cfg) mode p n.1 n.2 idle).2.2.2.2.2.1
   have declared : (History.publication (some cfg) mode p n.1 n.2).1.state.declared = n.1.state.declared ∨
       p.windows n.1.state.model lim n.1.state.cfg.context.scale =
         .ok (History.publication (some cfg) mode p n.1 n.2).1.state.declared := by

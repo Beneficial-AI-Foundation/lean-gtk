@@ -660,11 +660,16 @@ theorem Committed.receipt (prior : Runtime.History.Aligned rt past)
 
 /-! ## Selection and reported validation -/
 
+/-- The state that a call begins with. Only a call when nothing is left to read can let keys pass again. -/
+def Call.rested (s : State σ μ ε ρ lim) : Call μ ρ → State σ μ ε ρ lim
+  | .repeated now => s.quieted now
+  | _ => s
+
 /-- Every successful external operation on a configured runtime is quiet
 or supplies an actual committed callback, including descriptor completions
 and the deferred clock input used by key repeat. -/
 theorem Running.invoke {call : Call μ ρ} (h : Running mode p cfg epoch s rt last)
-    (ok : call.invoke s = .ok (t,out)) : Selected mode p cfg epoch (kept s) rt last t out := by
+    (ok : call.invoke s = .ok (t,out)) : Selected mode p cfg epoch (kept (call.rested s)) rt last t out := by
   cases call with
   | step input => exact h.step ok
   | keymap bytes => exact (h.keymap ok).2
@@ -683,10 +688,10 @@ theorem Running.invoke {call : Call μ ρ} (h : Running mode p cfg epoch s rt la
 text after the earlier pointer prefix, unless the clock turn shuts down. -/
 theorem Running.repeat_queue {now : Instant} (h : Running mode p cfg epoch s rt last)
     (ok : Backend.repeated s now = .ok (t,out)) :
-    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept s) ∨
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept (s.quieted now)) ∨
     ∃ added, added ≠ [] ∧ (∀ e ∈ added, Repeated e) ∧
       let b := Budget.input .direct (HostInput.clock (μ := μ) (ρ := ρ) (now - epoch))
-      Committed mode p cfg epoch (kept s) rt last b t out ∧
+      Committed mode p cfg epoch (kept (s.quieted now)) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 (bufferedPointer s ++ added) := by
   rcases h.repeatTurn ok with same | ⟨u,made,nonempty,committed,queued⟩
   · exact .inl same
@@ -703,17 +708,28 @@ theorem Repeated.ungrouped {e : Event} (h : Repeated e) : grouped e = false := b
   cases raw : e.raw <;> try rfl
   all_goals rw [raw] at kind; contradiction
 
+/-- It is a press or a text. -/
+private theorem Repeated.typed {e : Event} (h : Repeated e) :
+    Authentication.Hold.typed e.raw = true ∧ ∀ k, e.raw = .key k → k.down = true := by
+  obtain ⟨_,kind⟩ := h
+  cases raw : e.raw <;> rw [raw] at kind <;> try contradiction
+  · exact ⟨rfl,fun k eq => by cases eq; exact kind.1⟩
+  · exact ⟨rfl,fun _ eq => by cases eq⟩
+
 /-- A repeated event at the head is always taken alone, preserving
 the entire remaining queue for the next turn unless closing. The program gets it, unless keys are kept away
 after a question to the authentication service. -/
-theorem Dequeued.repeated {hears : RawEvent → Bool} {stream : Validator.State} {e : Event} {tail rest : List Event}
-    (picked : Dequeued lim hears stream (e :: tail) b rest) (rep : Repeated e) :
-    b = .input .direct (if hears e.raw then .native e.raw else .pump) ∧ rest = tail := by
+theorem Dequeued.repeated {keys : Authentication.Hold} {now : Instant} {stream : Validator.State} {e : Event} {tail rest : List Event}
+    (picked : Dequeued lim keys now stream (e :: tail) b rest) (rep : Repeated e) :
+    b = .input .direct (if (keys.event lim now e.raw).2 then .native e.raw else .pump) ∧ rest = tail := by
   cases picked with
   | pointer eq nonempty _ =>
     rw [eq,List.takeWhile_cons,rep.ungrouped] at nonempty
     simp at nonempty
-  | single eq _ _ pass => cases eq; rw [pass]; exact ⟨rfl,rfl⟩
+  | single eq _ _ pass =>
+    cases eq
+    rw [pass,ite_eq_left rfl,Authentication.Hold.shown_pass rep.typed.1 rep.typed.2 pass]
+    exact ⟨rfl,rfl⟩
   | kept eq _ _ stop => cases eq; rw [stop]; exact ⟨rfl,rfl⟩
   | cancel eq nonempty _ =>
     rw [← eq,List.takeWhile_cons,rep.1] at nonempty
@@ -725,7 +741,7 @@ next callback. The application sees one report even for a refused command. -/
 theorem Running.dispatch (h : Running mode p cfg epoch s rt last)
     (prior : Runtime.History.Aligned rt past) (due : Dispatchable s)
     (ok : Backend.step s .pump = .ok (t,out)) :
-    ∃ b rest next host, Dequeued lim (s.hears rt) rt.host.route.stream (queue s) b rest ∧
+    ∃ b rest next host, Dequeued lim s.keys rt.host.clock.now rt.host.route.stream (queue s) b rest ∧
       Committed mode p cfg epoch (kept s) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 rest ∧
       Running mode p cfg epoch t next host ∧ out.outputs = #[passed host] ∧
@@ -757,7 +773,7 @@ theorem Running.repeat_dispatch {e : Event} {tail : List Event}
   obtain ⟨_,_,picked,committed,left⟩ := running.delivery free delivered
   rw [eq,pending,hears] at picked
   obtain ⟨rfl,rfl⟩ := picked.repeated rep
-  rw [pass,ite_eq_left rfl] at committed left
+  rw [show (s.keys.event lim rt.host.clock.now e.raw).2 = true from pass,ite_eq_left rfl] at committed left
   obtain ⟨staged,next,host,_,_,ran,installed⟩ := committed.installed
   have neutral := repeat_actions mode p rt last.retryCommands rep
   change Runtime.stepWith mode p rt (.native e.raw) last.retryCommands = (next,host) at ran
@@ -828,8 +844,8 @@ theorem Budget.before_position (ok : b.run mode p rt last = (next,host))
 
 /-- A synthetic head excludes both ordinary branches. Checking just an
 initial release is insufficient, since all outstanding repairs must match. -/
-theorem Dequeued.synthetic {hears : RawEvent → Bool} {stream : Validator.State} {e : Event} {tail rest : List Event}
-    (picked : Dequeued lim hears stream (e :: tail) b rest) (synth : e.synthetic = true) :
+theorem Dequeued.synthetic {keys : Authentication.Hold} {now : Instant} {stream : Validator.State} {e : Event} {tail rest : List Event}
+    (picked : Dequeued lim keys now stream (e :: tail) b rest) (synth : e.synthetic = true) :
     b = .pointer false [] ∧ (e :: tail).takeWhile (·.synthetic) = Validator.repairs lim stream ∧
       e :: tail = Validator.repairs lim stream ++ rest := by
   cases picked with
@@ -1003,12 +1019,12 @@ inductive Recorded (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runti
   | quiet {ops prior origin runtime report log call r} :
       Recorded p cfg mode startTime ops prior origin runtime report log →
       Call.invoke prior.1 call = .ok r → Running mode p cfg origin r.1 runtime report →
-      r.2.outputs = #[] ∧ kept r.1 = kept prior.1 →
+      r.2.outputs = #[] ∧ kept r.1 = kept (call.rested prior.1) →
       Recorded p cfg mode startTime (ops ++ [call]) r origin runtime report log
   | commit {ops prior origin runtime report log call r selected result output} :
       Recorded p cfg mode startTime ops prior origin runtime report log →
       Call.invoke prior.1 call = .ok r →
-      Committed mode p cfg origin (kept prior.1) runtime report selected r.1 r.2 →
+      Committed mode p cfg origin (kept (call.rested prior.1)) runtime report selected r.1 r.2 →
       Ready mode p cfg origin r.1 result output
         (log ++ [⟨runtime,report.retryCommands,selected,output⟩]) →
       r.2.outputs = #[passed output] → output = (selected.run mode p runtime report).2 →

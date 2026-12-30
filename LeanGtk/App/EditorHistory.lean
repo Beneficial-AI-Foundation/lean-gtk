@@ -94,9 +94,9 @@ theorem Intake.keeps {mode : Runtime.Mode μ} {m : Machine σ μ ε ρ lim} {par
   -- Nothing of this reads a ticket.
   have moved {v n n' : WindowState μ lim} (eq : Restricted.Scoped.unticketed n' = Restricted.Scoped.unticketed n)
       (served : Served v n) : Served v n' := by
-    have blind : Served v (Restricted.Scoped.unticketed n) := ⟨served.marks,served.renewal,served.dirty⟩
+    have blind : Served v (Restricted.Scoped.unticketed n) := ⟨served.marks,served.renewal,served.dirty,served.failed⟩
     rw [← eq] at blind
-    exact ⟨blind.marks,blind.renewal,blind.dirty⟩
+    exact ⟨blind.marks,blind.renewal,blind.dirty,blind.failed⟩
   refine ⟨same.roster.trans h.roster,fun o v old => ?_,fun o n new => ?_,fun old => same.changed.trans (h.changed old),
     same.kept ∘ h.kept,fun o told says w new due => ?_⟩
   · obtain ⟨n,there,served⟩ := h.served o v old
@@ -419,6 +419,10 @@ theorem Flow.kept (input : ∀ s, Intake mode s (stage s)) (flow : Flow profile 
   | change _ _ between ih => exact between.kept ih
   | rejected _ _ ih => exact ih
   | quiet _ same ih => exact same.kept ih
+
+/-- The same for the ordinary launch and the one with classes. -/
+theorem Run.kept (run : Run profile p cfg mode serialize m entries) : m.Kept :=
+  run.flow.kept (staged_intake profile mode p)
 
 /-- What the last entry did, from the machine whose budget it ran. -/
 theorem Flow.last (input : ∀ s, Intake mode s (stage s)) (flow : Flow profile mode p cfg serialize stage m entries)

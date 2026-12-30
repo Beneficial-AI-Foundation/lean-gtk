@@ -463,18 +463,19 @@ private def deliver (s : State σ μ ε ρ lim) :
   if !e.synthetic && (e.raw matches .pointer _ | .scroll _) then
     let group := s.pending.takeWhile fun v =>
       !v.synthetic && (v.raw matches .pointer _ | .scroll _)
-    let raw := group.map (·.raw)
+    -- What the program sees of them says nothing about Shift while keys are kept away.
+    let raw := s.keys.seen lim rt.host.clock.now (group.map (·.raw))
     -- A press that was made before the rest of its target was over starts that rest anew.
     let late := Runtime.Native.late rt s.arrivals raw
     return ← sample {s with
         pending := s.pending.drop group.length
-        keys := s.keys.events lim rt.host.clock.now raw
+        keys := s.keys.events lim rt.host.clock.now (group.map (·.raw))
         arrivals := SecureAction.hearAll lim rt.host.clock.now raw s.arrivals}
       (Runtime.Native.restrain late rt) raw
   if !e.synthetic then
     let heard := s.keys.event lim rt.host.clock.now e.raw
     -- A key that is kept away leaves nothing behind.
-    return ← enter {s with pending := rest,keys := heard.1} rt (if heard.2 then .native e.raw else .pump)
+    return ← enter {s with pending := rest,keys := heard.1} rt (if heard.2 then .native (s.keys.shown e.raw) else .pump)
   let repairs := s.pending.takeWhile (·.synthetic)
   if repairs != Validator.repairs lim rt.host.route.stream then throw (bad "inconsistent cancellation")
   sample {s with pending := s.pending.drop repairs.length} rt []
@@ -1858,6 +1859,8 @@ structure Waiting (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Conf
   empty : s.commands = []
   unstaged : s.previous = none
   unheard : s.arrivals = none
+  /-- No key has come, and no question was asked. -/
+  fresh : ∃ held, s.keys = .start held
 
 private theorem yield_exact {outputs : Array (HostOutput μ ε)}
     (ok : yieldTurn s outputs = .ok (t,out)) :
@@ -1881,7 +1884,7 @@ theorem waiting_start (ok : start p cfg mode epoch asks held = .ok (s,out)) :
   simp only [start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
   obtain ⟨_,rfl,reports⟩ := yield_exact ok
-  exact ⟨⟨⟨rfl,rfl,rfl⟩,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩,reports⟩
+  exact ⟨⟨⟨rfl,rfl,rfl⟩,rfl,rfl,rfl,rfl,rfl,rfl,rfl,_,rfl⟩,reports⟩
 
 /-- The tentative geometry remains during continuation. An unpublished
 settled turn restores the saved context and target. -/
@@ -1922,6 +1925,7 @@ structure Installed (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
   active : t.runtime = some (restored s rt host).1
   staged : t.previous = (restored s rt host).2
   heard : t.arrivals = s.arrivals
+  keys : t.asks = s.asks ∧ t.keys = s.keys.asked (questions s.asks host.records) rt.host.clock.now
   held : t.held = s.held
   suffix : t.commands = host.retryCommands
   next : t.next = Runtime.continuation rt host
@@ -1936,7 +1940,7 @@ private theorem commit_installed {rt : Runtime.State σ μ lim} {host : HostOutp
   repeat' first
     | contradiction
     | (obtain ⟨_,rfl,reports⟩ := yield_exact ok
-       exact ⟨fun h => h,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,reports,rfl⟩)
+       exact ⟨fun h => h,rfl,rfl,rfl,rfl,rfl,⟨rfl,rfl⟩,rfl,rfl,rfl,rfl,reports,rfl⟩)
     | split at ok
 
 
@@ -1970,9 +1974,10 @@ private theorem Waiting.changed (h : Waiting mode p cfg epoch s)
     (callbacks : Configured mode p t) (config : t.cfg = s.cfg) (origin : t.epoch = s.epoch)
     (absent : t.runtime = s.runtime) (idle : t.next = s.next)
     (empty : t.commands = s.commands) (unstaged : t.previous = s.previous)
-    (unheard : t.arrivals = s.arrivals := by rfl) : Waiting mode p cfg epoch t :=
+    (unheard : t.arrivals = s.arrivals := by rfl) (keys : t.keys = s.keys := by rfl) : Waiting mode p cfg epoch t :=
   ⟨callbacks,config.trans h.config,origin.trans h.origin,absent.trans h.absent,
-    idle.trans h.idle,empty.trans h.empty,unstaged.trans h.unstaged,unheard.trans h.unheard⟩
+    idle.trans h.idle,empty.trans h.empty,unstaged.trans h.unstaged,unheard.trans h.unheard,
+    h.fresh.imp fun _ => keys.trans⟩
 
 private theorem waiting_yield (ok : yieldTurn s = .ok (t,out)) (h : Waiting mode p cfg epoch s) :
     Arrival mode p cfg epoch t out := by
@@ -2078,7 +2083,7 @@ private theorem waiting_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,o
     | exact waiting_inspect ok (h.changed h.configured rfl rfl rfl rfl rfl rfl) free
     | exact waiting_yield ok (h.changed h.configured rfl rfl rfl rfl rfl rfl)
     | exact waiting_yield ok ⟨h.configured,h.config,by simp [origin,h.origin] <;> grind,
-        h.absent,h.idle,h.empty,h.unstaged,h.unheard⟩
+        h.absent,h.idle,h.empty,h.unstaged,h.unheard,h.fresh⟩
 
 private theorem waiting_lose {i : HostInput μ ρ} (ok : lose s i = .ok (t,out))
     (h : Waiting mode p cfg epoch s) : Arrival mode p cfg epoch t out := by
@@ -2155,6 +2160,11 @@ theorem Waiting.pasted {result : Result ByteArray} (h : Waiting mode p cfg epoch
        exact ⟨h.changed h.configured rfl rfl rfl rfl rfl rfl,reports⟩)
     | split at ok
 
+private theorem Waiting.rested (h : Waiting mode p cfg epoch s) (now : Instant) :
+    s.keys.rest lim (s.time now) = s.keys := by
+  obtain ⟨held,eq⟩ := h.fresh
+  rw [eq,Authentication.Hold.rest_start]
+
 /-- A repeat timer cannot initialize the program or change its time origin. -/
 theorem Waiting.repeated {now : Instant} (h : Waiting mode p cfg epoch s)
     (ok : repeated s now = .ok (t,out)) : Waiting mode p cfg epoch t ∧ out.outputs = #[] := by
@@ -2163,7 +2173,7 @@ theorem Waiting.repeated {now : Instant} (h : Waiting mode p cfg epoch s)
     | contradiction
     | exact False.elim ((Option.eq_none_iff_forall_ne_some.mp h.absent) _ ‹s.runtime = some _›)
     | (obtain ⟨_,rfl,reports⟩ := yield_exact ok
-       exact ⟨h.changed h.configured rfl rfl rfl rfl rfl rfl,reports⟩)
+       exact ⟨h.changed h.configured rfl rfl rfl rfl rfl rfl (keys := h.rested now),reports⟩)
     | split at ok
 
 /-- A configured runtime retains the program, origin and exact work owed
@@ -2198,16 +2208,20 @@ theorem Launched.running (h : Launched mode p cfg epoch t out) :
     unstaged,installed.reports,by rw [installed.wake,wait.origin]⟩
 
 
+/-- The same state after nothing was left to read at this time. -/
+def _root_.LeanGtk.Wayland.Backend.State.quieted (s : State σ μ ε ρ lim) (now : Instant) : State σ μ ε ρ lim :=
+  {s with keys := s.keys.rest lim (s.time now)}
+
 /-- What the backend keeps beside the runtime of the program: `kept`. -/
 abbrev Kept (lim : Limits) :=
-  Option (Snapshot.Context lim × LeanGtk.Presentation.Target) × Option SecureAction.Arrival
+  Option (Snapshot.Context lim × LeanGtk.Presentation.Target) × Option SecureAction.Arrival × Authentication.Hold
 
 /-- The geometry to go back to if the view with a new one cannot be shown, and what the stamps of the display
-say about how long its events wait. -/
-def kept (s : State σ μ ε ρ lim) : Kept lim := (s.previous,s.arrivals)
+say about how long its events wait. And which keys the program may get. -/
+def kept (s : State σ μ ε ρ lim) : Kept lim := (s.previous,s.arrivals,s.keys)
 
 /-- The first budget comes before every event of the pointer. -/
-theorem Launched.unheard (h : Launched mode p cfg epoch t out) : (kept t).2 = none := by
+theorem Launched.unheard (h : Launched mode p cfg epoch t out) : (kept t).2.1 = none := by
   obtain ⟨_,wait,_,_,_,_,_,_,_,_,_,_,installed⟩ := h
   exact installed.heard.trans wait.unheard
 
@@ -2284,17 +2298,30 @@ def Budget.run (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (rt : Runtime.
 a group. -/
 def Aside (i : HostInput μ ρ) : Prop := (∀ value, i ≠ .scale value) ∧ ∀ q, i ≠ .native (.pointer q)
 
+/-- What the runtime gets for this input under the rule about the keys, and the keys after it. -/
+def offer (lim : Limits) (keys : Authentication.Hold) (now : Instant) : HostInput μ ρ → Authentication.Hold × HostInput μ ρ
+  | .native e => ((keys.event lim now e).1,if (keys.event lim now e).2 then .native (keys.shown e) else .pump)
+  | .effectDone id r => (keys.answered id now,.effectDone id r)
+  | .acknowledge id => (keys.answered id now,.acknowledge id)
+  | i => (keys,i)
+
+/-- The runtime gets this for some input under the rule, or it is a notice of the backend itself about the window. -/
+def Filtered (lim : Limits) (keys : Authentication.Hold) (now : Instant) (i : HostInput μ ρ)
+    (next : Authentication.Hold) : Prop :=
+  (∃ j, offer lim keys now j = (next,i)) ∨ next = keys ∧ ∃ w, i = .native (.window w)
+
 /-- What the backend saves for the case that the view with a new geometry cannot be shown. Only a resize
 saves something, and none starts while a continuation is due. The geometry never comes as an input with a
 scale: `scale_rejected`. And only events of the pointer say something about the clock of the display. The rest
-starts anew exactly if one of them is a press that was made too early. -/
+starts anew exactly if one of them is a press that was made too early. The keys follow their rule. -/
 def Budget.Saves (rt : Runtime.State σ μ lim) (last : HostOutput μ ε)
     (before now : Kept lim) : Budget μ ρ → Prop
   | .input (.resize _) i => Runtime.continuation (ρ := ρ) rt last = none ∧
-      now = (some (rt.cfg.context,rt.cfg.target),before.2) ∧ Aside i
-  | .input _ i => now = before ∧ Aside i
-  | .pointer late raw => now = (before.1,SecureAction.hearAll lim rt.host.clock.now raw before.2) ∧
-      late = Runtime.Native.late rt before.2 raw
+      now = (some (rt.cfg.context,rt.cfg.target),before.2) ∧ Aside i ∧ ∃ w, i = .native (.window w)
+  | .input _ i => now = (before.1,before.2.1,now.2.2) ∧ Aside i ∧ Filtered lim before.2.2 rt.host.clock.now i now.2.2
+  | .pointer late raw => now = (before.1,SecureAction.hearAll lim rt.host.clock.now raw before.2.1,now.2.2) ∧
+      late = Runtime.Native.late rt before.2.1 raw ∧
+      ∃ came, before.2.2.seen lim rt.host.clock.now came = raw ∧ before.2.2.events lim rt.host.clock.now came = now.2.2
 
 /-- A witness for the runtime call and the actual successful backend commit.
 The argument state includes any framing, queue or geometry edits made before
@@ -2351,12 +2378,12 @@ private theorem running_yield (ok : yieldTurn s = .ok (t,out))
 
 private theorem running_direct {i : HostInput μ ρ}
     (ok : commit s (s.turn rt i) = .ok (t,out)) (h : Running mode p cfg epoch s rt last)
-    (free : s.held = none) (plain : Aside i)
+    (free : s.held = none) (plain : Aside i) (offered : Filtered lim s.keys rt.host.clock.now i s.keys)
     (same : kept s = saved := by rfl) :
     Committed mode p cfg epoch saved rt last (.input .direct i) t out := by
   subst same
   rw [h.turn] at ok
-  exact ⟨s,h,⟨free,rfl,plain⟩,ok⟩
+  exact ⟨s,h,⟨free,rfl,plain,offered⟩,ok⟩
 
 private theorem Running.advance (h : Running mode p cfg epoch s rt last)
     (before : Runtime.State σ μ lim) (i : HostInput μ ρ) :
@@ -2405,7 +2432,7 @@ private theorem selected_resize (ok : resize s = .ok (t,out))
   · exact .inl ⟨same,reports,kept⟩
   · exact .inr ⟨.input (.resize d.scale) _,{s with previous := some (rt.cfg.context,rt.cfg.target)},
       h.changed h.configured rfl rfl rfl rfl rfl,
-      ⟨free,h.next.symm.trans idle,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,made⟩
+      ⟨free,h.next.symm.trans idle,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩,_,rfl⟩,made⟩
 
 /-- The clock subtraction uses the fixed origin from discovery. Other
 admitted inputs pass through unchanged. -/
@@ -2418,9 +2445,10 @@ private theorem running_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,o
     (same : kept s = saved := by rfl) :
     Committed mode p cfg epoch saved rt last (.input .direct (adjusted epoch i)) t out := by
   subst same
-  have go {keys} {i : HostInput μ ρ} (ok : enter {s with keys := keys} rt i = .ok (t,out)) (aside : Aside i) :
+  have go {keys} {i : HostInput μ ρ} (ok : enter {s with keys := keys} rt i = .ok (t,out)) (aside : Aside i)
+      (offered : Filtered lim s.keys rt.host.clock.now i keys) :
       Committed mode p cfg epoch (kept s) rt last (.input .direct i) t out :=
-    ⟨{s with keys := keys},h.changed h.configured rfl rfl rfl rfl rfl,⟨free,rfl,aside⟩,
+    ⟨{s with keys := keys},h.changed h.configured rfl rfl rfl rfl rfl,⟨free,rfl,aside,offered⟩,
       by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
   simp only [accept,bind,Except.bind] at ok
   split at ok
@@ -2434,11 +2462,19 @@ private theorem running_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,o
        have time := h.origin
        subst epoch
        first
-         | exact go ok ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩
+         | exact go ok ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩ (by
+             first
+               | exact .inr ⟨rfl,_,rfl⟩
+               | exact .inl ⟨.clock _,rfl⟩
+               | exact .inl ⟨.appearance _,rfl⟩
+               | exact .inl ⟨.effectDone _ _,rfl⟩
+               | exact .inl ⟨.taskDone _ _,rfl⟩
+               | exact .inl ⟨.acknowledge _,rfl⟩
+               | exact .inl ⟨.pump,rfl⟩)
          | exact ⟨{s with disconnected := true,gone := true},h.changed h.configured rfl rfl rfl rfl rfl,
-             ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
+             ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩,.inr ⟨rfl,_,rfl⟩⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
          | exact ⟨{s with disconnected := false,gone := true},h.changed h.configured rfl rfl rfl rfl rfl,
-             ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩)
+             ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩,.inr ⟨rfl,_,rfl⟩⟩,by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩)
 
 
 /-- A successful direct external step at rest is exactly the adjusted
@@ -2510,7 +2546,8 @@ theorem Running.paste {result : Result ByteArray} (h : Running mode p cfg epoch 
       · rename_i payload decoded
         exact .inr ⟨reader,payload,found,decoded,
           running_direct ok (h.changed h.configured rfl rfl rfl rfl rfl) free
-            (by cases reader <;> exact ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩)⟩
+            (by cases reader <;> exact ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩)
+            (.inl ⟨reply reader payload,by cases reader <;> rfl⟩)⟩
       · exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
     · rename_i none_
       exact False.elim (none_ _ h.active)
@@ -2544,7 +2581,7 @@ private theorem selected_accept {i : HostInput μ ρ} (ok : accept s i = .ok (t,
   .inr ⟨_,running_accept ok h free plain⟩
 
 private theorem selected_lose {i : HostInput μ ρ} (ok : lose s i = .ok (t,out))
-    (h : Running mode p cfg epoch s rt last) (plain : Aside i)
+    (h : Running mode p cfg epoch s rt last) (plain : Aside i) (notice : ∃ w, i = .native (.window w))
     (same : kept s = saved := by rfl) :
     Selected mode p cfg epoch saved rt last t out := by
   subst same
@@ -2554,7 +2591,7 @@ private theorem selected_lose {i : HostInput μ ρ} (ok : lose s i = .ok (t,out)
     cases Option.some.inj (found.symm.trans h.active)
     exact .inr ⟨.input .direct i,
       {s with disconnected := true,gone := true,held := none,buffered := {},offset := 0,inspect := false},
-      h.changed h.configured rfl rfl rfl rfl rfl,⟨rfl,rfl,plain⟩,
+      h.changed h.configured rfl rfl rfl rfl rfl,⟨rfl,rfl,plain,.inr ⟨rfl,notice⟩⟩,
       by rw [Budget.run,Stage.prepare,← h.advance]; exact ok⟩
   · rename_i none_
     exact False.elim (none_ _ h.active)
@@ -2571,20 +2608,20 @@ def grouped (e : Event) : Bool :=
   !e.synthetic && (e.raw matches .pointer _ | .scroll _)
 
 /-- Which nonempty prefix the callback consumes. The cancellation case
-requires equality with all outstanding validator repairs, in order. `hears` says which other events the
-program may get (`State.hears`). -/
-inductive Dequeued (lim : Limits) (hears : RawEvent → Bool) (stream : Validator.State) (pending : List Event) :
+requires equality with all outstanding validator repairs, in order. `keys` says at this time which other events the
+program may get, and what it sees of an event. -/
+inductive Dequeued (lim : Limits) (keys : Authentication.Hold) (now : Instant) (stream : Validator.State) (pending : List Event) :
     Budget μ ρ → List Event → Prop where
   | pointer {late block rest} : block = pending.takeWhile grouped → block ≠ [] →
-      pending = block ++ rest → Dequeued lim hears stream pending (.pointer late (block.map (·.raw))) rest
-  | single {e rest} : pending = e :: rest → grouped e = false → e.synthetic = false → hears e.raw = true →
-      Dequeued lim hears stream pending (.input .direct (.native e.raw)) rest
+      pending = block ++ rest → Dequeued lim keys now stream pending (.pointer late (keys.seen lim now (block.map (·.raw)))) rest
+  | single {e rest} : pending = e :: rest → grouped e = false → e.synthetic = false → (keys.event lim now e.raw).2 = true →
+      Dequeued lim keys now stream pending (.input .direct (.native (keys.shown e.raw))) rest
   /-- A key that is kept away after a question to the authentication service. The program gets nothing. -/
-  | kept {e rest} : pending = e :: rest → grouped e = false → e.synthetic = false → hears e.raw = false →
-      Dequeued lim hears stream pending (.input .direct .pump) rest
+  | kept {e rest} : pending = e :: rest → grouped e = false → e.synthetic = false → (keys.event lim now e.raw).2 = false →
+      Dequeued lim keys now stream pending (.input .direct .pump) rest
   | cancel {rest} : pending.takeWhile (·.synthetic) = Validator.repairs lim stream →
       Validator.repairs lim stream ≠ [] → pending = Validator.repairs lim stream ++ rest →
-      Dequeued lim hears stream pending (.pointer false []) rest
+      Dequeued lim keys now stream pending (.pointer false []) rest
 
 /-- Whether the program gets this event now, if it is not one of the pointer. -/
 def _root_.LeanGtk.Wayland.Backend.State.hears (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (e : RawEvent) :
@@ -2625,7 +2662,7 @@ def Delivered (s t : State σ μ ε ρ lim) (out : Output μ ε) : Prop := deliv
 and exact pending queue after possible shutdown. -/
 theorem Running.delivery (h : Running mode p cfg epoch s rt last) (free : s.held = none)
     (ok : Delivered s t out) :
-    ∃ b rest, Dequeued lim (s.hears rt) rt.host.route.stream (queue s) b rest ∧
+    ∃ b rest, Dequeued lim s.keys rt.host.clock.now rt.host.route.stream (queue s) b rest ∧
       Committed mode p cfg epoch (kept s) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 rest := by
   simp only [Delivered,deliver,bind,Except.bind] at ok
@@ -2642,14 +2679,14 @@ theorem Running.delivery (h : Running mode p cfg epoch s rt last) (free : s.held
       unfold block
       rw [head,List.takeWhile_cons_of_pos (show grouped e = true from first)]
       simp
-    refine ⟨_,_,.pointer (late := Runtime.Native.late rt s.arrivals (block.map (·.raw))) rfl nonempty
+    refine ⟨_,_,.pointer (late := Runtime.Native.late rt s.arrivals (s.keys.seen lim rt.host.clock.now (block.map (·.raw)))) rfl nonempty
       (take_drop s.pending grouped),?_⟩
     refine committed_queue (s := {s with
         pending := s.pending.drop block.length
         keys := s.keys.events lim rt.host.clock.now (block.map (·.raw))
-        arrivals := SecureAction.hearAll lim rt.host.clock.now (block.map (·.raw)) s.arrivals})
+        arrivals := SecureAction.hearAll lim rt.host.clock.now (s.keys.seen lim rt.host.clock.now (block.map (·.raw))) s.arrivals})
       (h.changed h.configured rfl rfl rfl rfl rfl) free ?_ ?_
-    · exact ⟨rfl,rfl⟩
+    · exact ⟨rfl,rfl,_,rfl,rfl⟩
     rw [Budget.run,← h.pointer]
     exact ok
   rw [ite_eq_right first] at ok
@@ -2662,15 +2699,17 @@ theorem Running.delivery (h : Running mode p cfg epoch s rt last) (free : s.held
       refine committed_queue (s := {s with
           pending := rest,keys := (s.keys.event lim rt.host.clock.now e.raw).1})
         (h.changed h.configured rfl rfl rfl rfl rfl) free
-        ⟨rfl,fun _ no => (by cases no),fun _ no => (by cases no)⟩ ?_
+        ⟨rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩,.inl ⟨.native e.raw,by
+          dsimp only [offer]; rw [ite_eq_right ‹_›]; rfl⟩⟩ ?_
       rw [Budget.run,Stage.prepare,← h.advance]
       exact ok
     refine ⟨_,_,.single head nongroup (by simpa using ordinary) ‹_›,?_⟩
     refine committed_queue (s := {s with
         pending := rest,keys := (s.keys.event lim rt.host.clock.now e.raw).1})
       (h.changed h.configured rfl rfl rfl rfl rfl) free ?_ ?_
-    · refine ⟨rfl,fun _ no => (by cases no),fun q no => ?_⟩
-      have raw : e.raw = .pointer q := HostInput.native.inj no
+    · refine ⟨rfl,⟨fun _ no => (by cases no),fun q no => ?_⟩,.inl ⟨.native e.raw,by
+        dsimp only [offer]; rw [ite_eq_left ‹_›]; rfl⟩⟩
+      obtain ⟨_,raw⟩ := Authentication.Hold.pointer_shown (HostInput.native.inj no)
       have plain : e.synthetic = false := by simpa using ordinary
       rw [grouped,plain,raw] at nongroup
       cases nongroup
@@ -2690,7 +2729,7 @@ theorem Running.delivery (h : Running mode p cfg epoch s rt last) (free : s.held
   refine ⟨_,_,.cancel repairs nonempty order,?_⟩
   refine committed_queue (s := {s with pending := s.pending.drop (Validator.repairs lim rt.host.route.stream).length})
     (h.changed h.configured rfl rfl rfl rfl rfl) free ?_ ?_
-  · exact ⟨rfl,rfl⟩
+  · exact ⟨rfl,rfl,[],Authentication.Hold.seen_nil ..,rfl⟩
   rw [Budget.run,← h.pointer,← repairs]
   exact ok
 
@@ -2809,10 +2848,10 @@ input, staging the session's repeat events after the buffered pointer prefix.
 Closing and closed runtimes discard the entire staged queue. -/
 theorem Running.repeatTurn {now : Instant} (h : Running mode p cfg epoch s rt last)
     (ok : repeated s now = .ok (t,out)) :
-    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept s) ∨
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept (s.quieted now)) ∨
     ∃ u, s.session.clear.again now = .ok u ∧ u.events ≠ [] ∧
       let b := Budget.input .direct (HostInput.clock (μ := μ) (ρ := ρ) (now - epoch))
-      Committed mode p cfg epoch (kept s) rt last b t out ∧
+      Committed mode p cfg epoch (kept (s.quieted now)) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 (bufferedPointer s ++ u.events) := by
   simp only [repeated,bind,Except.bind] at ok
   split at ok <;> try contradiction
@@ -2839,7 +2878,7 @@ theorem Running.repeatTurn {now : Instant} (h : Running mode p cfg epoch s rt la
       session := u,refused := [],keys := s.keys.rest lim (s.time now)
       pending := s.pointerRev.reverseAux u.events,pointerRev := []})
       (h.changed h.configured rfl rfl rfl rfl rfl) free ?_ ?_
-    · exact ⟨rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩
+    · exact ⟨rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩,.inl ⟨.clock _,rfl⟩⟩
     rw [Budget.run,Stage.prepare,← h.advance]
     exact ok
   · rename_i none_
@@ -2856,6 +2895,14 @@ private theorem continuation_plain {i : HostInput μ ρ} (due : Runtime.continua
   · cases due; exact ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩
   split at due <;> cases due
   exact ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩
+
+private theorem continuation_filtered {i : HostInput μ ρ} (due : Runtime.continuation rt last = some i)
+    {keys : Authentication.Hold} {now : Instant} : Filtered lim keys now i keys := by
+  unfold Runtime.continuation at due
+  split at due
+  · cases due; exact .inl ⟨.retry _,rfl⟩
+  split at due <;> cases due
+  exact .inl ⟨.pump,rfl⟩
 
 private theorem continuation_input {i : HostInput μ ρ}
     (due : Runtime.continuation rt last = some i) :
@@ -2883,7 +2930,7 @@ theorem Running.resume {i input : HostInput μ ρ} (h : Running mode p cfg epoch
       cases Option.some.inj (active.symm.trans h.active)
       refine ⟨rfl,?_⟩
       refine committed_queue h free ?_ ?_
-      · exact ⟨rfl,continuation_plain due⟩
+      · exact ⟨rfl,continuation_plain due,continuation_filtered due⟩
       rw [Budget.run,Stage.prepare,← h.advance]
       change commit s (s.advance rt (resumeInput i) s.commands) = .ok (t,out) at ok
       rw [continuation_input due] at ok
@@ -2917,7 +2964,7 @@ theorem Running.proceed {input : HostInput μ ρ} (h : Running mode p cfg epoch 
         split at ok <;> try contradiction
         exact .inr ⟨.input (.confirmation msg) .pump,{s with confirmation := none},
           h.changed h.configured rfl rfl rfl rfl rfl,
-          ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩⟩,by rw [Budget.run,← h.advance]; exact ok⟩
+          ⟨free,rfl,⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩,.inl ⟨.pump,rfl⟩⟩,by rw [Budget.run,← h.advance]; exact ok⟩
       · rename_i none_
         exact False.elim (none_ _ h.active)
     split at ok
@@ -2949,7 +2996,7 @@ theorem Running.step {input : HostInput μ ρ} (h : Running mode p cfg epoch s r
   · repeat' first
       | contradiction
       | exact selected_lose (s := {s with session := s.session.clear,refused := []}) ok
-          (h.changed h.configured rfl rfl rfl rfl rfl) ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩
+          (h.changed h.configured rfl rfl rfl rfl rfl) ⟨fun _ no => (by cases no),fun _ no => (by cases no)⟩ ⟨_,rfl⟩
       | split at ok
   rename_i free
   have free : s.held = none := by simpa using free
@@ -2976,7 +3023,7 @@ dispatcher. Clearing the prior session report changes no producer fields. -/
 theorem Running.pump_delivery (h : Running mode p cfg epoch s rt last) (due : Dispatchable s)
     (ok : Backend.step s .pump = .ok (t,out)) :
     ∃ staged, Running mode p cfg epoch staged rt last ∧ staged.held = none ∧
-      kept staged = kept s ∧ queue staged = queue s ∧ staged.hears = s.hears ∧ Delivered staged t out := by
+      kept staged = kept s ∧ queue staged = queue s ∧ staged.keys = s.keys ∧ Delivered staged t out := by
   let staged := {s with session := s.session.clear,refused := []}
   refine ⟨staged,h.changed h.configured rfl rfl rfl rfl rfl,due.1,rfl,rfl,rfl,?_⟩
   have held : staged.held.isSome = false := by change s.held.isSome = _; rw [due.1]; rfl
@@ -5562,18 +5609,18 @@ inductive Given (s : State σ μ ε ρ lim) (heard : Event → Prop) (ends : Eff
     Authentication.Hold → Runtime.State σ μ lim × HostOutput μ ε → Prop where
   /-- The first turn of the program. -/
   | launch (cfg) : Given s heard ends s.keys (s.launch cfg)
-  /-- An input that is no key and no text. -/
-  | plain (rt i) : (∀ e, i = .native e → Authentication.Hold.typed e = false) →
+  /-- An input that is no event of a device. -/
+  | plain (rt i) : (∀ e, i = .native e → ∃ w, e = .window w) →
       Given s heard ends s.keys (s.advance rt i s.commands)
   /-- The end of an effect. -/
   | answer (rt i id now) : (i = .acknowledge id ∨ ∃ r, i = .effectDone id r) → ends id →
       Given s heard ends (s.keys.answered id now) (s.advance rt i s.commands)
   /-- Events of the pointer. -/
   | group (rt raw now) : (∀ e ∈ raw, Authentication.Hold.typed e = false ∧ heard ⟨e,false⟩) →
-      Given s heard ends (s.keys.events lim now raw) (s.pointer rt raw s.commands)
+      Given s heard ends (s.keys.events lim now raw) (s.pointer rt (s.keys.seen lim now raw) s.commands)
   /-- An event that passes. -/
   | passes (rt e now) : heard ⟨e,false⟩ → (s.keys.event lim now e).2 = true →
-      Given s heard ends (s.keys.event lim now e).1 (s.advance rt (.native e) s.commands)
+      Given s heard ends (s.keys.event lim now e).1 (s.advance rt (.native (s.keys.shown e)) s.commands)
   /-- A key or a text that is kept away. The runtime gets an empty input. -/
   | kept (rt e now) : heard ⟨e,false⟩ → (s.keys.event lim now e).2 = false →
       Given s heard ends (s.keys.event lim now e).1 (s.advance rt .pump s.commands)
@@ -5626,7 +5673,7 @@ private theorem resize_handed {s t : State σ μ ε ρ lim} {out : Output μ ε}
     | contradiction
     | exact quiet_handed ok
     | exact given_handed ok (.launch _)
-    | exact given_handed ok (.plain _ _ fun e h => by cases h; rfl)
+    | exact given_handed ok (.plain _ _ fun e h => by cases h; exact ⟨_,rfl⟩)
 
 private theorem deliver_handed {s t : State σ μ ε ρ lim} {out : Output μ ε} {ends}
     (ok : deliver s = .ok (t,out)) : Handed s (· ∈ s.pending) ends t out := by
@@ -5656,7 +5703,10 @@ private theorem deliver_handed {s t : State σ μ ε ρ lim} {out : Output μ ε
     · exact given_handed ok (.passes _ _ _ here ‹_›)
     · exact given_handed ok (.kept _ _ _ here (Bool.eq_false_iff.mpr ‹_›))
   split at ok <;> try contradiction
-  exact given_handed ok (.group _ [] 0 fun _ no => by cases no)
+  refine given_handed ok ?_
+  have given := Given.group (s := s) (heard := (· ∈ s.pending)) (ends := ends) ‹_› [] 0 fun _ no => by cases no
+  rw [Authentication.Hold.seen_nil] at given
+  exact given
 
 /-- The same with weaker conditions, and from a state that differs in nothing that matters here. -/
 theorem Handed.mono {s u t : State σ μ ε ρ lim} {out : Output μ ε} {h h' : Event → Prop}
@@ -5721,7 +5771,7 @@ private theorem accept_handed {s t : State σ μ ε ρ lim} {input : HostInput �
   all_goals first
     | contradiction
     | exact quiet_handed ok
-    | exact given_handed ok (.plain _ _ fun e h => by cases h; rfl)
+    | exact given_handed ok (.plain _ _ fun e h => by cases h; exact ⟨_,rfl⟩)
     | exact given_handed ok (.plain _ _ fun e h => by cases h)
     | exact given_handed ok (.answer _ _ _ _ (.inl rfl) (.inl rfl))
     | exact given_handed ok (.answer _ _ _ _ (.inr ⟨_,rfl⟩) (.inr ⟨_,rfl⟩))
@@ -5740,7 +5790,7 @@ theorem step_handed {s t : State σ μ ε ρ lim} {input : HostInput μ ρ} {out
     all_goals first
       | contradiction
       | (unfold lose at ok; dsimp only at ok; split at ok
-         · exact given_handed ok (.plain _ _ fun e same => by cases same; rfl)
+         · exact given_handed ok (.plain _ _ fun e same => by cases same; exact ⟨_,rfl⟩)
          · exact quiet_handed ok)
   split at ok
   · exact (proceed_handed ok rfl).mono (fun _ => id) (fun _ => id)
@@ -5791,10 +5841,6 @@ theorem pasted_handed {s t : State σ μ ε ρ lim} {result : Result ByteArray} 
     | contradiction
     | exact quiet_handed ok
     | exact given_handed ok (.plain _ _ fun e h => by cases ‹Transfer.Reader μ lim› <;> cases h)
-
-/-- The same state after nothing was left to read at this time. -/
-def State.quieted (s : State σ μ ε ρ lim) (now : Instant) : State σ μ ε ρ lim :=
-  {s with keys := s.keys.rest lim (s.time now)}
 
 /-- A repeat runs the program with the time alone. Its key waits for its turn, like every other. -/
 theorem repeated_handed {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}

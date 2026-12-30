@@ -840,6 +840,7 @@ import LeanGtk.Spec.Correctness.WinAppearance
 import LeanGtk.Proofs.Correctness.WinAppearance
 import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Wayland.Loop
+import LeanGtk.Backend.Wayland.AuthSession
 import LeanGtk.Spec.Stability.WaylandPeers
 import LeanGtk.Proofs.Stability.WaylandPeers
 import LeanGtk.Spec.Correctness.WaylandKeyboard
@@ -1056,7 +1057,11 @@ import LeanGtk.Proofs.Privacy.Hello
 import LeanGtk.Spec.Privacy.RestrictedQueue
 import LeanGtk.Proofs.Privacy.RestrictedQueue
 import LeanGtk.Spec.Privacy.SelectionObservation
+import LeanGtk.Spec.Privacy.SecretTrace
+import LeanGtk.Spec.Privacy.AuthObservation
 import LeanGtk.Proofs.Privacy.SelectionObservation
+import LeanGtk.Proofs.Privacy.SecretTrace
+import LeanGtk.Proofs.Privacy.AuthObservation
 import LeanGtk.Spec.Security.ActivationHistory
 import LeanGtk.Spec.Security.ClipboardPermissions
 import LeanGtk.Proofs.Security.ActivationHistory
@@ -1071,21 +1076,43 @@ import LeanGtk.App.Publication
 import LeanGtk.App.Samples
 import LeanGtk.App.Deliveries
 import LeanGtk.App.EditorRenewed
+import LeanGtk.App.LoginDrawable
 import LeanGtk.App.LoginHost.Publish
 import LeanGtk.App.LoginPublish
+import LeanGtk.App.LoginRun
+import LeanGtk.App.LoginTurn.Accept
 import LeanGtk.App.LoginTurn.Arrive
 import LeanGtk.App.LoginTurn.Budget
+import LeanGtk.App.LoginTurn.Declare
 import LeanGtk.App.LoginTurn.Drawn
+import LeanGtk.App.LoginTurn.Ends
+import LeanGtk.App.LoginTurn.Known
+import LeanGtk.App.LoginTurn.Machine
+import LeanGtk.App.LoginTurn.Moved
 import LeanGtk.App.LoginTurn.Publish
+import LeanGtk.App.LoginTurn.Published
+import LeanGtk.App.LoginTurn.Served
+import LeanGtk.App.LoginTurn.Shift
+import LeanGtk.App.LoginTurn.Sole
 import LeanGtk.App.LoginTurn.Stage
+import LeanGtk.App.LoginTurn.Turn
+import LeanGtk.App.RestrictedRun
 import LeanGtk.App.ScopedHistory
 import LeanGtk.App.ScopedPresented
+import LeanGtk.App.LoginTrace
+import LeanGtk.App.ScopedEditor
 import LeanGtk.Proofs.Correctness.EditorRenewed
+import LeanGtk.Proofs.Correctness.RestrictedRuntime
+import LeanGtk.Proofs.Correctness.ScopedEditor
 import LeanGtk.Spec.Security.PresentedInput
 import LeanGtk.Proofs.Security.PresentedInput
 import LeanGtk.Spec.Security.PresentedGrab
 import LeanGtk.Proofs.Security.PresentedGrab
+import LeanGtk.Proofs.Security.ScopedLedger
 import LeanGtk.Spec.Correctness.EditorRenewed
+import LeanGtk.Spec.Correctness.RestrictedRuntime
+import LeanGtk.Spec.Correctness.ScopedEditor
+import LeanGtk.Spec.Security.ScopedLedger
 
 /-!
 # lean-gtk umbrella module

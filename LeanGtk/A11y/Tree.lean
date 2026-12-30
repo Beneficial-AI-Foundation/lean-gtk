@@ -173,15 +173,23 @@ theorem Policy.blind (g : String → String) : ({} : Policy μ).Blind g := fun r
   simp only [Retained.cover_kind,Retained.cover_handlers,Handlers.cover_onTap,Handlers.cover_onChange,
     Handlers.cover_onAdjust]
 
-private theorem describe_cover (g : String → String) (focus : Option NodeId) (policy : Policy μ)
+/-- Which actions a view offers does not depend on a private text. -/
+theorem supports_cover (g : String → String) (policy : Policy μ) (blind : policy.Blind g) (t : LaidOut μ lim) (a : ActionKind) :
+    supports (t.cover g) policy a = supports t policy a := by
+  have role : roleOf (t.source.cover g) = roleOf t.source := by
+    simp only [roleOf,Retained.cover_kind,Retained.cover_props,Retained.cover_handlers,Handlers.cover_onTap,
+      Handlers.cover_onChange]
+  simp only [supports,hidden,disabled,LaidOut.cover_style,LaidOut.cover_source,LaidOut.cover_visibleFrame,
+    LaidOut.cover_id,Retained.cover_props,Retained.cover_handlers,role,blind t.source,
+    Handlers.cover_onTap,Handlers.cover_onChange,Handlers.cover_onAdjust,Handlers.cover_isNone]
+
+/-- What a screen reader hears of one view does not depend on its private text. -/
+theorem describe_cover (g : String → String) (focus : Option NodeId) (policy : Policy μ)
     (blind : policy.Blind g) (t : LaidOut μ lim) : describe focus policy (t.cover g) = describe focus policy t := by
   have role : roleOf (t.source.cover g) = roleOf t.source := by
     simp only [roleOf,Retained.cover_kind,Retained.cover_props,Retained.cover_handlers,Handlers.cover_onTap,
       Handlers.cover_onChange]
-  have able (a : ActionKind) : supports (t.cover g) policy a = supports t policy a := by
-    simp only [supports,hidden,disabled,LaidOut.cover_style,LaidOut.cover_source,LaidOut.cover_visibleFrame,
-      LaidOut.cover_id,Retained.cover_props,Retained.cover_handlers,role,blind t.source,
-      Handlers.cover_onTap,Handlers.cover_onChange,Handlers.cover_onAdjust,Handlers.cover_isNone]
+  have able (a : ActionKind) : supports (t.cover g) policy a = supports t policy a := supports_cover g policy blind t a
   have kids : (t.children.map (LaidOut.cover g)).map LaidOut.id = t.children.map LaidOut.id := by
     simp [Function.comp_def]
   simp only [describe,hidden,disabled,nameOf,valueOf,LaidOut.cover_style,LaidOut.cover_source,LaidOut.cover_frame,

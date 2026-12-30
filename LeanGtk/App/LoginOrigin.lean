@@ -246,8 +246,11 @@ theorem Related.plant {m n : Machine lim} (h : Related m n) (subs : List (Sub Ms
     generalize x.2 = p,y.2 = q
     intro same
     cases same with
-    | same => exact .same _
+    | same _ other => exact .same _ fun open_ => other (by simpa using open_)
     | retry messages => exact .retry messages
+    | @native _ _ v w left right event =>
+      exact .native (a := {v with subscriptions := subs}) (b := {w with subscriptions := subs})
+        (congrArg (Option.map _) left) (congrArg (Option.map _) right) event
     | @pasted ticket _ _ v w left right paste =>
       exact .pasted ticket (a := {v with subscriptions := subs}) (b := {w with subscriptions := subs})
         (congrArg (Option.map _) left) (congrArg (Option.map _) right) paste
