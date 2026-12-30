@@ -7,6 +7,10 @@ else. `Login.Related` compares two machines and cannot say this (`login_origin_n
 keeps the relation needs both.
 
 **Not said.** That a waiting edit carries the text of the editor. That two runs stay related is another statement.
+
+**Which launches.** The runs are those of `Windows.History.Run`: the ordinary X11 launch, and the restricted one that allows
+kinds of requests (`.classOnly`). The default restricted launch on X11 is **not covered**. It gives a grant for each transfer
+of the clipboard and has a runtime of its own (`Restricted.Scoped`). The hosts with a single window are not covered either.
 -/
 
 namespace LeanGtk.Spec

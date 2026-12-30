@@ -387,6 +387,26 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 in the one fixed error `secretRefused`. The third is about a text that the program itself puts into the field. This is the
 known rest of L4, and belongs to row 20.
 
+## Which launches are covered
+
+No executable of this repository starts the sign-in program. The tests run it without a display, as an ordinary program and
+with `Login.profile`. A user of the library can start it in these ways:
+
+| Launch | Runtime | Covered by the statements about runs |
+|---|---|---|
+| X11, ordinary (`App.run`) | `Windows.History.Run` without a profile | yes |
+| X11, restricted by kinds of requests (`.classOnly`) | `Windows.History.Run` with a profile | yes |
+| X11, restricted, **the default** (`App.runRestricted`), also in the sandbox | `Windows.Restricted.Scoped`, a grant for each transfer of the clipboard | **no** |
+| Windows and macOS (AppKit) | They refuse a program with several windows, and this one declares two. | nothing runs |
+| Wayland, embedded, without a display with one window | `Runtime`, for one window | **no** |
+
+"Statements about runs" are `login_origin`, `login_route_run`, `login_step_telling` and later `login_public_step`. The
+statements about one call, one window or two machines hold for each machine with their conditions, whatever launched it.
+
+The default launch cannot simply be mapped to a run of `Windows`. The sign-in program has no clipboard commands, but its field
+takes pastes, and `Login.profile` allows them. There the default launch goes another way: the request becomes a grant, a second
+request is dropped from the input, and a grant that ends takes back the request of the field.
+
 ## Still to prove
 
 ```lean

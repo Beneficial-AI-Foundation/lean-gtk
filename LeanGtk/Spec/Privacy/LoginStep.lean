@@ -6,7 +6,13 @@ import LeanGtk.App.LoginHost.End
 /-! # Two runs with different passwords stay related (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step)
 
 **So far this group has the actions of the host between two turns, and what one window does in a turn before its picture is
-drawn.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what they need. -/
+drawn.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what they need.
+
+**Not said.** Which launch is covered depends on the statement. Those about one window or two machines hold for each machine
+that has their conditions. That a run gives such a machine is proved for `Windows.History.Run` alone: the ordinary X11 launch,
+and the restricted one that allows kinds of requests (`.classOnly`). The default restricted launch on X11 (`Restricted.Scoped`)
+has a grant for each transfer of the clipboard and other functions for a turn and for a paste. It is **not covered**, and
+neither are the hosts with a single window. -/
 
 namespace LeanGtk.Spec
 

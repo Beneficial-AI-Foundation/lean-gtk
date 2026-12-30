@@ -13,6 +13,10 @@ Both routes keep only views of the sign-in program (`Login.Held`), and the texts
 
 **Not said.** That the runtime above the router keeps the relation is open. It also has to show that the editor of the
 password stays in both runs or in neither when a new view comes (`State.keepsText`).
+
+**Which launches.** The statements about one function of the router hold for each host that calls it. `login_route_run` is
+about the runs of `Windows.History.Run` alone, as `login_origin` is: the default restricted launch on X11, which gives a grant
+for each transfer of the clipboard, is **not covered**.
 -/
 
 namespace LeanGtk.Spec
