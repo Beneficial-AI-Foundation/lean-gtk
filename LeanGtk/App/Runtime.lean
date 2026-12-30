@@ -3741,5 +3741,225 @@ theorem publishWindow_alike {g : String → String} {s t : State Unit μ lim} (h
         exact installFrame_alike _ _ _ _ same _ _
     · constructor <;> simp only [focus_shown,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix]
 
+/-! ## Where the messages of a window come from (review/PLAN.md §4b.inv)
+
+One run of one window. `P` holds for every handler of the views that the window keeps, and `Q` for every
+message that waits or that its subscriptions and its policies can give. The view and the subscriptions of the
+program are asked only where a new view is made. -/
+
+/-- What a window keeps: views with `P`, and messages with `Q`. -/
+def State.Every (P : Handlers μ → Prop) (Q : μ → Prop) (s : State σ μ lim) : Prop :=
+  s.host.Every P Q ∧ (∀ r, s.tree = some r → r.Every P) ∧ (∀ x ∈ s.subscriptions, x.Gives Q) ∧
+    s.cfg.host.routing.Gives Q
+
+/-- What a publication keeps and what it gives back for the next turn. -/
+def Publication.Says (P : Handlers μ → Prop) (Q : μ → Prop) (o : Publication σ μ lim) : Prop :=
+  o.state.Every P Q ∧ ∀ x ∈ o.retry, Q x.message
+
+section
+variable {P : Handlers μ → Prop} {Q : μ → Prop}
+
+private theorem sizeNews_gives {subs : List (Sub μ)} (heard : ∀ x ∈ subs, x.Gives Q) (old new : Constraints) :
+    ∀ m ∈ sizeNews subs old new, Q m := by
+  unfold sizeNews
+  repeat' split
+  all_goals first
+    | exact Route.subscribed_gives heard _ _
+    | simp
+
+private theorem State.Every.dispatch {s : State σ μ lim} (h : s.Every P Q) : s.dispatchHost.Every P Q :=
+  ⟨h.1.1.arm _,h.1.2⟩
+
+/-- What an input leaves for the update. `effects` is about the answers to the effects of the program. -/
+theorem receiveInput_says {p : Program σ μ ε ρ} {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q)
+    (effects : ∀ id r m, p.onEffect id r = some m → Q m) (h : s.Every P Q) {e : HostInput μ ρ}
+    (inputs : e.Gives Q) : (receiveInput p s e).Says P Q := by
+  have heed : (s.heed e).Gives Q := ?_
+  · exact Host.input_says (p := {p with subscriptions := fun _ => s.subscriptions}) (model := s.model)
+      (cfg := s.cfg.host) (s := s.dispatchHost) (i := s.heed e) h.2.2.2 h.2.2.1 gives effects h.dispatch heed
+  unfold State.heed
+  split
+  · split
+    · trivial
+    · rename_i next _
+      have news := sizeNews_gives h.2.2.1 s.cfg.context.constraints next.constraints
+      revert news
+      generalize sizeNews _ _ _ = xs
+      intro news
+      split
+      · trivial
+      · intro x mem
+        obtain ⟨m,here,rfl⟩ := List.mem_map.mp mem
+        exact news m here
+  · exact inputs
+
+/-- One portion of messages with its commands. The messages that the program takes satisfy `Q`. -/
+theorem update_every (p : Program σ μ ε ρ) {s : State σ μ lim} (h : s.Every P Q) {incoming : Host.Output μ lim}
+    (inputs : incoming.state.Every P Q) {commands : List (Cmd μ ε)} (given : ∀ c ∈ commands, c.Gives Q)
+    (own : ∀ c ∈ (Snapshot.fold p s.model (Host.drain incoming.state).messages).commands, c.Gives Q)
+    (input : HostInput μ ρ) (drive : Scheduler.Drive) :
+    (update .ordinary p s incoming commands input drive).state.Every P Q ∧
+      ∀ m ∈ (update .ordinary p s incoming commands input drive).processed, Q m := by
+  have kept (events : List Event) (t : State Unit μ lim) :
+      (events.foldl window t).subscriptions = t.subscriptions ∧ (events.foldl window t).cfg.host = t.cfg.host := by
+    induction events generalizing t with
+    | nil => exact ⟨rfl,rfl⟩
+    | cons x xs ih =>
+      rw [List.foldl_cons,(ih _).1,(ih _).2]
+      unfold window
+      split <;> exact ⟨rfl,rfl⟩
+  have part := Host.drain_says inputs
+  have heard := kept incoming.events (detach s).2
+  have writes : ∀ c ∈ (incoming.writes : List (Cmd μ ε)), c.Gives Q := by
+    intro c mem
+    obtain ⟨clip,_,eq⟩ := List.mem_filterMap.mp mem
+    split at eq <;> cases eq
+    trivial
+  refine ⟨⟨⟨part.1.1,part.1.2.1,?_⟩,fun r eq => ?_,?_,?_⟩,part.2⟩
+  · refine Commands.run_gives _ _ part.1.2.2 fun c mem => ?_
+    rcases List.mem_append.mp mem with mem | mem
+    · exact given c mem
+    rcases List.mem_append.mp mem with mem | mem
+    · exact writes c mem
+    · exact own c mem
+  · simp only [update,detach,Mode.edit] at eq
+    obtain ⟨t,found,rfl⟩ := Option.map_eq_some_iff.mp eq
+    exact ScrollMotion.Output.applyTo_every _ _ (h.2.1 t found)
+  · intro x mem
+    exact h.2.2.1 x (heard.1 ▸ mem)
+  · exact heard.2.symm ▸ h.2.2.2
+
+/-- Preparing a frame, with every animation and transition, keeps the views. -/
+theorem State.prepare_every {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    (h : s.prepare f = .ok a) (from_ : f.layout.root.Every P) : (a.frame s).layout.root.Every P := by
+  obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (s.prepare_ok f a h).1
+  obtain ⟨_,_,_,_,rest⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+  have base : a.base.frame.layout.root.Every P := by
+    split at rest
+    · rw [rest]; exact from_
+    · rw [rest.1]; exact LaidOut.present_every from_ _ _
+  exact a.layers.live_every (src := a.source s.cfg.context) base _ _
+
+/-- The clip of the title strip changes no view. -/
+theorem guardRoot_every (chrome : WindowChrome) {root : LaidOut μ lim} (h : root.Every P) :
+    (guardRoot chrome root).Every P :=
+  .node (P := fun u : LaidOut μ lim => u.source.Every P) h.own fun _ mem => h.kid mem
+
+private theorem focus_every {s : State σ μ lim} (h : s.Every P Q) : (applyFocus s).1.Every P Q := by
+  unfold applyFocus
+  split
+  · exact h
+  · exact ⟨⟨(Route.requestFocus_says (Q := Q) h.1.1 _).1,h.1.2⟩,h.2⟩
+
+private theorem install_says {p : Program σ μ ε ρ} {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q)
+    (h : s.Every P Q) (heard : ∀ x ∈ p.subscriptions s.model, x.Gives Q) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) (tree : f.snapshot.tree.Every P)
+    (root : f.snapshot.layout.root.Every P) : (installFrame p s f bounded).Says P Q := by
+  have subs := Sub.resolve_gives heard (· == .main)
+  have told := Host.enqueue_says (P := P) (Q := Q) h.dispatch
+    (xs := s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model))) (by
+      unfold State.scaleNews
+      split
+      · simp
+      · exact (Route.news_gives subs).2.2.1 _)
+  have moved := Host.rescale_says h.2.2.2 h.2.2.1 gives told.1
+    (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor)
+  have shown := Host.present_says h.2.2.2 subs gives moved.1 root
+  unfold installFrame
+  dsimp only
+  refine ⟨?_,fun x mem => ?_⟩
+  · exact focus_every (s := {s with
+      beforeScale := none, host := _, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix
+      transitions := f.transitions, front := some _, tree := some f.snapshot.tree, subscriptions := _
+      reported := _, title := f.snapshot.title, dirty := false, cfg.target.force := false})
+      ⟨shown.1,fun r eq => by cases eq; exact tree,subs,h.2.2.2⟩
+  · rcases List.mem_append.mp mem with mem | mem
+    · rcases List.mem_append.mp mem with mem | mem
+      · exact told.2 x mem
+      · exact moved.2 x mem
+    · exact shown.2 x mem
+
+/-- The end of a window. What is left are the messages of the views that go. -/
+theorem shutdown_says {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q) (h : s.Every P Q) :
+    (shutdown s).Says P Q :=
+  have out := Host.close_says h.2.2.2 gives h.1
+  ⟨⟨out.1,fun _ no => (nomatch no),fun _ no => (nomatch no),h.2.2.2⟩,out.2⟩
+
+/-- A kept view. -/
+theorem keepView_says {s : State σ μ lim} (h : s.Every P Q) : s.keepView.Says P Q :=
+  have told := Host.enqueue_says h.1 (xs := s.restoredNews) (by
+    unfold State.restoredNews
+    repeat' split
+    all_goals first
+      | exact sizeNews_gives h.2.2.1 _ _
+      | simp)
+  ⟨⟨told.1,h.2⟩,told.2⟩
+
+private theorem failed_says {s : State σ μ lim} (h : s.Every P Q) (e : Error) : (failedFrame s e).Says P Q :=
+  have kept := keepView_says h
+  ⟨⟨⟨kept.1.1.1,kept.1.1.2⟩,h.2⟩,kept.2⟩
+
+/-- A publication. `scene` and `heard` are about the view and the subscriptions of the program for its model
+now. -/
+theorem publish_says {p : Program σ μ ε ρ} {incoming : Host.Output μ lim} {w : Work σ μ ε lim} (silent : P {})
+    (gives : ∀ h, P h → h.Gives Q) (h : w.state.Every P Q) (left : ∀ x ∈ incoming.retry, Q x.message)
+    (scene : ∀ n ∈ (p.scene w.state.model).content.nodes, n.Every P)
+    (heard : ∀ x ∈ p.subscriptions w.state.model, x.Gives Q) : (publish .ordinary p incoming w).Says P Q := by
+  unfold publish
+  dsimp only
+  split
+  · exact ⟨h,left⟩
+  split
+  · exact shutdown_says gives h
+  split
+  · split
+    · exact failed_says h _
+    · rename_i f ok
+      obtain ⟨target,a,built,made,shown,_⟩ := render_ok .ordinary p w.state f ok
+      have views := Snapshot.buildWith_every silent _ p _ _ target scene built
+      have same := (Presentation.present_ok _ _ _ _ shown).1
+      refine install_says gives h heard f _ ?_ ?_
+      · rw [same,(State.prepare_fits made).1]; exact views.1
+      · rw [same]; exact State.prepare_every made views.2
+  · exact ⟨focus_every h,by simp⟩
+
+/-- The same for a slot of a set of windows, also in full screen. -/
+theorem publishWindow_says {s : State Unit μ lim} (silent : P {}) (gives : ∀ h, P h → h.Gives Q)
+    (h : s.Every P Q) {w : WindowSpec μ} (scene : ∀ n ∈ w.content.nodes, n.Every P) {subs : List (Sub μ)}
+    (heard : ∀ x ∈ subs, x.Gives Q) : (publishWindow .ordinary s w subs).Says P Q := by
+  unfold publishWindow
+  dsimp only
+  split
+  · rename_i draws
+    simp only [Bool.and_eq_true] at draws
+    have full := draws.1.1.1.1
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      split at ok <;> try contradiction
+      rename_i f built
+      split at ok <;> try contradiction
+      rename_i a made
+      repeat' split at ok
+      all_goals try contradiction
+      rename_i valid _ accepted
+      cases ok
+      have info := (Presentation.present_ok _ _ _ _ accepted).1
+      have views := Snapshot.buildWith_every silent _ _ _ _ f scene built
+      refine install_says gives h heard _ _ ?_ ?_
+      · dsimp only; rw [info]
+        exact (State.prepare_fits made).1.symm ▸ views.1
+      · dsimp only; rw [info]
+        exact guardRoot_every _ (State.prepare_every made views.2)
+    · exact failed_says h _
+  · exact publish_says silent gives h (by simp) scene heard
+
+/-- Weaker properties. The policies have to be asked again. -/
+theorem State.Every.mono {P' : Handlers μ → Prop} {Q' : μ → Prop} (views : ∀ h, P h → P' h) (says : ∀ m, Q m → Q' m)
+    {s : State σ μ lim} (h : s.Every P Q) (given : s.cfg.host.routing.Gives Q') : s.Every P' Q' :=
+  ⟨h.1.mono views says,fun r eq => (h.2.1 r eq).mono fun _ => views _,fun x mem => (h.2.2.1 x mem).mono says,given⟩
+
+end
+
 end Runtime
 end LeanGtk

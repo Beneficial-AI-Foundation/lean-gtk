@@ -968,6 +968,19 @@ variable {P : Handlers μ → Prop} {Q : μ → Prop} {cfg : Config μ lim} {sub
 theorem State.Every.initial : ({} : State μ lim).Every P Q :=
   ⟨.initial P _,by simp,by simp⟩
 
+/-- Weaker properties. -/
+theorem State.Every.mono {P' : Handlers μ → Prop} {Q' : μ → Prop} (views : ∀ h, P h → P' h)
+    (says : ∀ m, Q m → Q' m) {s : State μ lim} (h : s.Every P Q) : s.Every P' Q' :=
+  ⟨h.1.mono views,fun x mem => says _ (h.2.1 x mem),fun t mem => says _ (h.2.2 t mem)⟩
+
+/-- Weaker properties. -/
+theorem _root_.LeanGtk.HostInput.Gives.mono {Q' : μ → Prop} (says : ∀ m, Q m → Q' m) {i : HostInput μ ρ}
+    (h : i.Gives Q) : i.Gives Q' := by
+  cases i with
+  | taskDone => exact says _ h
+  | retry xs => exact fun x mem => says _ (h x mem)
+  | _ => trivial
+
 /-- The monitor for protected buttons says nothing. -/
 theorem routing_gives (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) : (routing cfg subs).Gives Q :=
   ⟨heard,given.commands,given.handler,given.onGesture,given.keyReply⟩

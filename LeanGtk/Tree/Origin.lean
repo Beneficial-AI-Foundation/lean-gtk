@@ -102,6 +102,10 @@ from it. -/
 def LaidOut.Every (P : Handlers μ → Prop) (t : LaidOut μ lim) : Prop :=
   Nested.Every (fun u => u.source.Every P) t
 
+/-- A weaker property. -/
+theorem LaidOut.Every.mono {Q : Handlers μ → Prop} (sub : ∀ h, P h → Q h) {t : LaidOut μ lim} (h : t.Every P) :
+    t.Every Q := Nested.Every.mono (fun _ => Nested.Every.mono fun _ => sub _) h
+
 /-- Other properties and another state at the root change no handler. -/
 theorem Retained.Every.root {r s : Retained μ} (h : r.Every P) (handlers : s.handlers = r.handlers)
     (children : s.children = r.children) : s.Every P :=

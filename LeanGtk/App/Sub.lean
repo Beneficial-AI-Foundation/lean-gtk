@@ -263,6 +263,16 @@ def Gives (Q : μ → Prop) : Sub μ → Prop
   | .commands set => set.Gives Q
   | .inWindow _ sub => sub.Gives Q
 
+/-- A weaker property. -/
+theorem Gives.mono {R : μ → Prop} (says : ∀ m, Q m → R m) {sub : Sub μ} (h : sub.Gives Q) : sub.Gives R := by
+  induction sub with
+  | every => exact says _ h
+  | activated => exact fun e token => says _ (h e token)
+  | commands => exact ⟨fun b mem => says _ (h.shortcuts b mem),fun f t mem => says _ (h.keys f t mem),
+      fun r f t mem => says _ (h.rows r f t mem)⟩
+  | inWindow _ _ ih => exact ih h
+  | _ => exact fun x => says _ (h x)
+
 theorem Gives.bare {sub : Sub μ} (h : sub.Gives Q) : sub.bare.Gives Q := by
   induction sub with
   | inWindow _ _ ih => exact ih h

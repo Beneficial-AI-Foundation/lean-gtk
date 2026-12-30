@@ -7375,6 +7375,23 @@ theorem State.Every.initial (P : Handlers μ → Prop) (gate : α) : (State.init
   ⟨fun _ no => (nomatch no),Lifecycle.empty_every,fun _ no => (nomatch no),fun _ no => (nomatch no),
     fun _ no => (nomatch no),fun _ no => (nomatch no)⟩
 
+/-- A weaker property. -/
+theorem State.Every.mono {P R : Handlers μ → Prop} (sub : ∀ h, P h → R h) {s : State μ lim α} (h : s.Every P) :
+    s.Every R :=
+  have target {t : HitTarget μ lim} (h : t.Every P) : t.Every R := fun a mem => sub _ (h a mem)
+  ⟨fun r eq => (h.1 r eq).mono sub,fun i x eq => sub _ (h.2.1 i x eq),fun g eq => target (h.2.2.1 g eq),
+    fun g eq => target (h.2.2.2.1 g eq),fun r eq => target (h.2.2.2.2.1 r eq),fun c eq => target (h.2.2.2.2.2 c eq)⟩
+
+/-- A drag that starts takes the press from the gestures and brings no view. -/
+theorem State.Every.arm {P : Handlers μ → Prop} {s : State μ lim α} (h : s.Every P) (pending : DragDrop.State lim) :
+    (s.arm pending).Every P := by
+  refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun c eq => ?_⟩
+  unfold State.arm at eq
+  dsimp only at eq
+  split at eq
+  · contradiction
+  · exact h.2.2.2.2.2 c eq
+
 /-- What the router keeps and what it says. -/
 def Output.Says (P : Handlers μ → Prop) (Q : μ → Prop) (o : Output μ lim α) : Prop :=
   o.state.Every P ∧ ∀ m ∈ o.messages, Q m
