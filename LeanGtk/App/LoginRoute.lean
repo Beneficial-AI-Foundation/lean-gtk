@@ -4,6 +4,7 @@ import LeanGtk.App.LoginRoute.Text
 import LeanGtk.App.LoginRoute.Focus
 import LeanGtk.App.LoginRoute.Keys
 import LeanGtk.App.LoginRoute.Time
+import LeanGtk.App.LoginRoute.Present
 import LeanGtk.App.LoginRoute.Dispatch
 
 /-! # The router in two runs of the sign-in program (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.route)
@@ -43,6 +44,10 @@ theorem _root_.LeanGtk.Login.Quiet.unread {cfg : Host.Config Login.Msg lim} (qui
     rw [SecureAction.candidate_same root same.session (same.left.trans same.right.symm) (fun v => by
       rw [same.right,← Retained.veil_cover]
       exact quiet.accept v) p]
+
+/-- They say which view may have the keyboard without a look at the password. -/
+theorem _root_.LeanGtk.Login.Quiet.focusBlind {cfg : Host.Config Login.Msg lim} (quiet : Login.Quiet lim cfg)
+    (subs : List (Sub Login.Msg)) : (Host.routing cfg subs).FocusBlind := quiet.focusable
 
 /-- **Nothing hears a key that types**: the settings have no shortcut on one, and the program listens to nothing. -/
 theorem _root_.LeanGtk.Login.Quiet.deaf {cfg : Host.Config Login.Msg lim} (quiet : Login.Quiet lim cfg) :

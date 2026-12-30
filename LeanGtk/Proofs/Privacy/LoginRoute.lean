@@ -33,10 +33,13 @@ theorem login_route_refused_cut : Spec.login_route_refused_cut := fun cfg _ _ no
 theorem login_route_request_focus : Spec.login_route_request_focus := fun cfg _ _ id same => requestFocus_alike cfg same id
 
 theorem login_route_settings : Spec.login_route_settings := fun _ quiet =>
-  ⟨fun subs => ⟨quiet.blind subs,quiet.unread subs⟩,quiet.deaf⟩
+  ⟨fun subs => ⟨quiet.blind subs,quiet.unread subs,quiet.focusBlind subs⟩,quiet.deaf⟩
 
 theorem login_route_time : Spec.login_route_time := fun _ _ _ same =>
   ⟨deadline_alike same,fun blind unread =>
     ⟨expired_alike .same unread blind.tells same,clock_alike .same unread blind.tells same⟩⟩
+
+theorem login_route_present : Spec.login_route_present := fun _ _ _ now _ _ blind unread focus same trees keeps =>
+  present_alike .same blind unread focus same now trees keeps
 
 end LeanGtk.Proofs

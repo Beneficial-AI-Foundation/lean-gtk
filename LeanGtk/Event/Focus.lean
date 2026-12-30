@@ -129,6 +129,15 @@ theorem ofTree_size (root : LaidOut μ lim) (accept : Retained μ → Bool) :
   obtain ⟨e,he,same,_⟩ := ((ofTree root accept).exactOrder id).mp mem
   exact List.mem_map.mpr ⟨e,he,same⟩
 
+/-- Which views may have the keyboard does not depend on a private text (review/PLAN.md §4b). -/
+theorem ofTree_cover (g : String → String) (root : LaidOut μ lim) (accept : Retained μ → Bool)
+    (blind : ∀ r, accept (r.cover g) = accept r) : ofTree (root.cover g) accept = ofTree root accept := by
+  unfold ofTree nodes
+  rw [A11y.nodes_cover,List.map_map]
+  refine congrArg ofEntries (List.map_congr_left fun t _ => ?_)
+  simp only [Function.comp_apply,entry,LaidOut.cover_id,LaidOut.cover_style,LaidOut.cover_visibleFrame,
+    LaidOut.cover_source,blind]
+
 /-- Validity is relative to the active scope of the current presentation. -/
 def Valid (s : Scope) (x : State) : Prop := ∀ id, x = some id → id ∈ s.order
 

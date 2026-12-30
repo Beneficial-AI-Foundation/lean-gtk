@@ -195,5 +195,20 @@ theorem held_cover (g : String → String) (n : HitTarget μ lim) (p : Point) : 
       simp only [able,LaidOut.cover_style,LaidOut.cover_source,Retained.cover_props]
     simp only [same,ask_cover]
 
+/-- Whether a view names a shape does not depend on it either. -/
+theorem anywhere_cover (g : String → String) (t : LaidOut μ lim) : anywhere (t.cover g) = anywhere t := by
+  induction t using Nested.induct with | step t ih =>
+  have walk (t : LaidOut μ lim) : anywhere t = (names t.source || t.children.toList.any anywhere) := by
+    have plain : t.children.toList = t.children.attach.toList.map Subtype.val := by simp
+    rw [anywhere,plain,List.any_map,← Array.any_toList]
+    rfl
+  rw [walk,walk t,LaidOut.cover_children,Array.toList_map,List.any_map,LaidOut.cover_source]
+  simp only [names,Retained.cover_props]
+  refine congrArg (_ || ·) ?_
+  rw [Bool.eq_iff_iff,List.any_eq_true,List.any_eq_true]
+  constructor <;> rintro ⟨c,m,yes⟩ <;> refine ⟨c,m,?_⟩
+  · exact (ih c m).symm.trans yes
+  · exact (ih c m).trans yes
+
 end Pointing
 end LeanGtk

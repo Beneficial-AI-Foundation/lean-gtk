@@ -9,7 +9,7 @@ the same requests for the clipboard, and it sends equally many messages, which d
 Both routes keep only views of the sign-in program (`Login.Held`), and the texts of their editors have no line end.
 `login_origin` says that this is so in every run with quiet settings.
 
-**Not said.** The pointer, a new view, a new scale and the end of a window: these functions of the router are
+**Not said.** The pointer, a new scale and the end of a window: these functions of the router are
 open. That the runtime above the router keeps the relation is open too.
 -/
 
@@ -92,11 +92,12 @@ def login_route_request_focus : Prop :=
 
 /-- SECONDARY SPEC
 X-6. Quiet settings of the host are blind for the router, whatever the program listens to, and they decide about the
-pointer without a look at a private text (`Config.Unread`). So the statements here about such settings
+pointer and about the keyboard without a look at a private text (`Config.Unread`, `Config.FocusBlind`). So the statements here about such settings
 apply to them. And nothing hears a key that types, because the sign-in program listens to nothing. -/
 def login_route_settings : Prop :=
   ∀ {lim : Limits} (cfg : Host.Config Login.Msg lim), Login.Quiet lim cfg →
-    (∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind ∧ (Host.routing cfg subs).Unread) ∧
+    (∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind ∧ (Host.routing cfg subs).Unread ∧
+        (Host.routing cfg subs).FocusBlind) ∧
       (Host.routing cfg []).Deaf
 
 /-- PRIMARY SPEC
@@ -109,5 +110,22 @@ def login_route_time : Prop :=
     deadline s = deadline t ∧ (cfg.Blind → cfg.Unread →
       (expired cfg s).Alike (Login.Msg.Alike lim) (expired cfg t) ∧
       ∀ now : Instant, (clock cfg s now).Alike (Login.Msg.Alike lim) (clock cfg t now))
+
+/-- PRIMARY SPEC
+X-6, C-5. **A new view of the program** reaches the router. The two views differ in the private text alone. Then both routes
+keep the same press, gesture, pinch, place of the pointer and focus, or break them off. The same views are told that they
+came or went. An editor for a password is made in both or in neither, with equally many characters. So nobody can tell the
+two routes apart after it, nor what the router has sent.
+
+**One condition.** The router keeps the editor of the password, with its caret and its undo history, if its text is that of
+the view, and makes a new one otherwise. This has to be so in both routes or in neither (`State.keepsText`). Without it, one
+caret could stay where it is and the other go to the end. **It is not proved here that two alike runs have this.**
+`Login.Related.settled` says it about the text that the program has, and the step from there to the view belongs to the
+runtime. A test compares it in two real runs. -/
+def login_route_present : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (now : Instant)
+    (x y : LaidOut Login.Msg lim), cfg.Blind → cfg.Unread → cfg.FocusBlind → s.Alike t → x.veil = y.veil →
+    s.keepsText x = t.keepsText y →
+      (present cfg s now x).Alike (Login.Msg.Alike lim) (present cfg t now y)
 
 end LeanGtk.Spec
