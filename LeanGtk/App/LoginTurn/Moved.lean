@@ -1,4 +1,5 @@
 import LeanGtk.App.LoginHost.Publish
+import LeanGtk.App.LoginHost.Said
 
 /-! # What an input that types nothing does to the field (Plan.md §4.9 X-6, §4.6 H-5, review/PLAN.md §4b.turn, row 15)
 
@@ -897,6 +898,144 @@ theorem clock_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (no
   · exact ⟨⟨⟨out.views.root,out.views.grab,out.views.pinch,out.views.hover,fun _ no => (nomatch no)⟩,out.lone,out.says⟩,
       ⟨out.still.root,out.still.session,out.still.behind,out.still.editor⟩⟩
   · exact out
+
+end
+
+/-! ## Tab -/
+
+section
+variable {N : μ → Prop} {cfg : Config μ lim α} {s : State μ lim α}
+
+private theorem changed_still {ed : Editor lim} (here : s.editor = some ed) {input : TextInput lim}
+    (secret : input.secret = ed.input.secret) (text : input.buffer.text = ed.input.buffer.text) :
+    (changed cfg s .move (.ok input)).state.Still s ∧ (changed cfg s .move (.ok input)).emissions = [] := by
+  have silent : ed.input.tells .move = false := by unfold TextInput.tells; simp
+  unfold changed
+  rw [here]
+  dsimp only [Option.elim]
+  have : ed.input.guarded .move (.ok input) = .ok input := by unfold TextInput.guarded; split <;> rfl
+  rw [this]
+  cases focused s with
+  | none => exact ⟨.refl _,rfl⟩
+  | some t =>
+    dsimp only
+    rw [text,silent]
+    simp only [BEq.rfl,Bool.not_false,Bool.and_self,↓reduceIte,and_true]
+    exact ⟨rfl,rfl,rfl,by rw [here]; simp only [Option.map_some,Editor.tag,secret,text]⟩
+
+/-- **Tab** outside of a Compose sequence: no message is an edit, and the editor is the one from before or a new one for another
+field. -/
+theorem native_tab (plain : cfg.Plain N) (lone : s.Lone) (now : Instant) {k : KeyEvent} (tabs : tab s k = true)
+    (alone : (k.composition == .plain) = true) :
+    (native cfg s now (.key k)).state.Moved s ∧ ∀ m ∈ (native cfg s now (.key k)).messages, N m := by
+  have goes {s : State μ lim α} (tabs : tab s k = true) (token : Option UserActivation) :
+      (keys (cfg.during token) s k).state.Moved s ∧ ∀ m ∈ (keys (cfg.during token) s k).messages, N m := by
+    have parts := tabs
+    unfold tab at parts
+    simp only [Bool.and_eq_true,beq_iff_eq] at parts
+    obtain ⟨⟨⟨⟨down,key⟩,_⟩,alt⟩,_⟩ := parts
+    have lifted : s.lifted k = s := by unfold State.lifted; rw [down]; rfl
+    rw [keys_eq,lifted]
+    split
+    · rename_i result eq
+      obtain ⟨ed,here,eq⟩ := Option.bind_eq_some_iff.mp eq
+      cases writing : ed.input.composition.isSome with
+      | false =>
+        exfalso
+        unfold editKey at eq
+        dsimp only at eq
+        rw [writing,key] at eq
+        split at eq
+        · cases eq
+        · simp at eq
+      | true =>
+        have act : s.editor.elim .move (keyAct ·.input k) = .move := by
+          rw [here]; dsimp only [Option.elim]; unfold keyAct; rw [writing]; rfl
+        have same : result = .ok ed.input := by
+          unfold editKey at eq
+          dsimp only at eq
+          rw [writing,key] at eq
+          split at eq
+          · cases eq
+          · simpa using eq.symm
+        rw [act,same]
+        obtain ⟨still,none_⟩ := changed_still (cfg := cfg.during token) here (input := ed.input) rfl rfl
+        exact ⟨still.moved,fun m mem => by simp [Output.messages,none_] at mem⟩
+    · unfold others
+      split
+      · split
+        · split
+          · exact ⟨(State.Still.refl _).moved,fun m mem => by simp [Output.messages] at mem⟩
+          · rename_i n _ _
+            obtain ⟨to,eq⟩ := scroll_only s n (Scroll.key · k)
+            rw [eq]
+            exact ⟨State.Still.moved ⟨rfl,rfl,rfl,rfl⟩,fun m mem => by simp [Output.messages] at mem⟩
+        · exact ⟨(State.Still.refl _).moved,fun m mem => by simp [Output.messages] at mem⟩
+      · rename_i d found
+        split
+        · exact ⟨(State.Still.refl _).moved,fun m mem => by simp [Output.messages] at mem⟩
+        · rw [tabs]
+          refine ⟨focusAt_moved .., fun m mem => ?_⟩
+          simp only [↓reduceIte] at mem
+          unfold focusAt at mem
+          dsimp only at mem
+          split at mem <;> simp [Output.messages] at mem
+        · rename_i scope eq
+          refine ⟨(State.Still.refl _).moved,fun m mem => ?_⟩
+          obtain ⟨x,inner,rfl⟩ := List.mem_map.mp mem
+          obtain ⟨n,core,rfl⟩ := List.mem_map.mp (show x ∈ Route.plain d.message.toList from inner)
+          have core := Option.mem_toList.mp core
+          unfold Shortcut.route at found
+          dsimp only at found
+          split at found
+          · rename_i b first
+            cases found
+            cases core
+            obtain ⟨_,_,_,_,⟨_,xs,ys,parts,_⟩,_⟩ := (Shortcut.first _ _ _ _).mp first
+            exact plain.chords token _ (by rw [parts]; simp)
+          · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp found
+            cases eq
+  have lets : Lets lim s.stream (.key k) := ⟨rfl,rfl,fun no => by cases no⟩
+  have key : k.logical = .tab := by
+    unfold tab at tabs
+    simp only [Bool.and_eq_true,beq_iff_eq] at tabs
+    exact tabs.1.1.1.2
+  have down : k.down = true := by
+    unfold tab at tabs
+    simp only [Bool.and_eq_true] at tabs
+    exact tabs.1.1.1.1
+  have chord : fieldChord k = none := by
+    unfold fieldChord
+    rw [alone]
+    unfold TextField.shortcut
+    rw [key]
+    simp only [↓reduceIte,bind,Option.bind]
+    split <;> rfl
+  rw [native_one cfg s now lets]
+  dsimp only
+  rw [plain.subscriptions]
+  generalize ((s.activation.tick lim now).observe ⟨.key k,false⟩).2 = token
+  have eq : answer (cfg.during token) token {s with activation := s.activation.tick lim now} ⟨.key k,false⟩ =
+      receive (cfg.during token) {s with activation := s.activation.tick lim now} ⟨.key k,false⟩ := by
+    rcases answer_cases (cfg.during token) token {s with activation := s.activation.tick lim now} ⟨.key k,false⟩ with
+      eq | ⟨l,_,_,same,no,_⟩
+    · exact eq
+    · cases same; rw [chord] at no; cases no
+  rw [eq,receive_key,routeEvent_key]
+  generalize (if (k.down && k.logical == .escape) = true then none else _ : DragDrop.State lim) = drop
+  rw [lone_skips (cfg.during token) (s := {s with activation := s.activation.tick lim now,transfer := drop}) (by exact lone)]
+  simp only [Bool.false_eq_true,↓reduceIte]
+  unfold physical
+  rw [down,alone]
+  simp only [Bool.not_true,Bool.false_eq_true,↓reduceIte]
+  obtain ⟨moved,say⟩ := goes (s := {s with
+    activation := s.activation.tick lim now,transfer := drop,editor := s.editor.map Editor.endLocal}) tabs token
+  have back := moved.after (c := s) ⟨rfl,rfl,rfl,by
+    rw [Option.map_map]
+    refine congrArg (Option.map · _) (funext fun ed => ?_)
+    simp only [Function.comp_apply,Editor.tag,ed.endLocal_text,ed.endLocal_stale,ed.endLocal_owner]
+    rw [show ed.endLocal.input.secret = ed.input.secret by unfold Editor.endLocal; split <;> rfl]⟩
+  exact ⟨⟨back.root,rfl,back.behind,back.editor⟩,fun m mem => say m (by simpa [Output.messages,Route.plain] using mem)⟩
 
 end
 
