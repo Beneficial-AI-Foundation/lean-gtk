@@ -1,6 +1,7 @@
 import Tests.Backend.AuthElsewhere
 import LeanGtk.Backend.Win.Loop
 import LeanGtk.View.Primitives
+import Tests.Kit.HeldButton
 import Tests.Win.Backlog
 import Tests.Win.Event
 
@@ -665,6 +666,50 @@ private def latePress (fonts : LayoutFonts lim) : IO Nat := do
   bad := bad + (← expect "a clock that only seems to" (still 8) 0)
   return bad
 
+/-! ## A protected button that is held (`Tests/Kit/HeldButton.lean`) -/
+
+private def Held.record (width : Nat) (x : Int32) (stamp : UInt32) : Kit.HeldButton.Act → List ByteArray
+  | .enter => [Event.record 8 (x := x) (y := 30) (stamp := some stamp)]
+  | .leave => [Event.record 9 (x := x) (y := 30) (stamp := some stamp)]
+  | .move _ => [Event.record 10 (x := x) (y := 30) (stamp := some stamp)]
+  | .down b => [Event.record 11 (code := if b == 1 then 0 else 1) (x := x) (y := 30) (stamp := some stamp)]
+  | .up b => [Event.record 12 (code := if b == 1 then 0 else 1) (x := x) (y := 30) (stamp := some stamp)]
+  | .focus has => [Event.record (if has then 2 else 3)]
+  | .visible on => [Event.record (if on then 5 else 6)]
+  | .scale n => [geometry (width*n).toUInt32.toInt32 (60*n).toUInt32.toInt32 (96*n).toUInt32]
+  | .width n => [geometry n.toUInt32.toInt32 60]
+
+private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) : Except String Kit.HeldButton.Played := do
+  let host : Host.Config Msg lim := {routing := {secure := Kit.HeldButton.secure}}
+  let cfg : Config Msg lim := {backend := {fonts,controlMotion := false,host},size := ⟨80,60⟩}
+  let p := Kit.HeldButton.program .got (fun | .got n => some n | _ => none) .fin story
+  let s : State Kit.HeldButton.Face Msg Nat Nat Nat lim ← (start p cfg).mapError toString
+  let picture := 1000000
+  let plain := later (defers := false)
+  let ops : Ops L Msg Nat Nat Nat := {plain with
+    now := do let s ← get; return epoch + story.clock (s.now - epoch)
+    present := fun _ _ _ _ => modify fun s => {s with effects := s.effects ++ [(picture,s.now)]}}
+  let mut x : Int32 := 20
+  let mut input := [(epoch,geometry 80 60)]
+  for (t,act) in story.acts do
+    if let .move n := act then x := n.toUInt32.toInt32
+    input := input ++ (Held.record 80 x (Kit.HeldButton.stamp t) act).map fun b => (epoch+story.read t,b)
+  let mut s := s
+  let mut last : Later := {input}
+  for _ in [:2000] do
+    match (perform ops s).run last with
+    | .ok (.ok (.inl _)) w =>
+      let told : List (Nat × Nat) := w.effects.map fun e => (e.2-epoch,e.1)
+      return ⟨told.filter (·.2 != picture),
+        Kit.HeldButton.pictures story ((told.filter (·.2 == picture)).map (·.1))⟩
+    | .ok (.ok (.inr next)) w => s := next; last := w
+    | .ok (.error e) _ => throw (toString e)
+    | .error e _ => throw e
+  throw "no end"
+
+private def heldButton (fonts : LayoutFonts lim) : IO Nat := do
+  Kit.HeldButton.checks "win" [.hide,.scale,.width,.capture] (Held.play fonts)
+
 /-- Turns, waits, frames and ends of the Windows loop. -/
 def suite : Suite where
   name := "win.loop"
@@ -686,6 +731,7 @@ def suite : Suite where
     let l ← protectedPress (.single face)
     let m ← latePress (.single face)
     let n ← Backlog.checks bytes
-    return a + b + c + d + e + f + g + h + i + j + k + l + m + n
+    let o ← heldButton (.single face)
+    return a + b + c + d + e + f + g + h + i + j + k + l + m + n + o
 
 end Tests.Win.Loop

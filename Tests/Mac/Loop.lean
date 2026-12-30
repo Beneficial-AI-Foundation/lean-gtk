@@ -5,6 +5,7 @@ import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.SecureField
 import Tests.Backend.AuthElsewhere
+import Tests.Kit.HeldButton
 import Tests.Kit.Suite
 import Tests.Mac.Backlog
 import Tests.Fuzz.Common
@@ -1668,6 +1669,54 @@ private def serviceLoop (cfg : Config Nat lim) (watch : Bool) : Option Unit := d
     guard (good.toOption.any (·.stats.refused == 0))
   else guard (says good == some (.protocol "AppKit" "unsolicited appearance"))
 
+/-! ## A protected button that is held (`Tests/Kit/HeldButton.lean`) -/
+
+private def Held.records (width : Nat) (x : Int32) (stamp : UInt32) : Kit.HeldButton.Act → List ByteArray
+  | .enter => [button 8 0]
+  | .leave => [button 9 0]
+  | .move _ => [button 10 0]
+  | .down b => [button 11 b]
+  | .up b => [button 12 b]
+  | .focus has => [record (if has then 2 else 3)]
+  | .visible on => [record (if on then 5 else 6)]
+  | .scale n => [record 1 (width*64).toUInt32.toInt32 (60*64) (64*n).toUInt32]
+  | .width n => [record 1 (n*64).toUInt32.toInt32 (60*64) 64]
+where
+  /-- The number of the button is the second word: 0 for the left one, 1 for the right one. -/
+  button (tag : UInt32) (b : Nat) : ByteArray :=
+    (record tag (x*64) (30*64) (stamp := some stamp)).set! 4 (if b == 3 then 1 else 0)
+
+private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) : Except String Kit.HeldButton.Played := do
+  let host : Host.Config Note lim := {routing := {secure := Kit.HeldButton.secure}}
+  let cfg : Config Note lim := {backend := {fonts,controlMotion := false,host},size := ⟨80,60⟩}
+  let p := Kit.HeldButton.program .got (fun | .got n => some n | _ => none) .fin story
+  let s : State Kit.HeldButton.Face Note Nat Nat Nat lim ← (start p cfg).mapError toString
+  let picture := 1000000
+  let plain := later (defers := false)
+  let ops : Ops L Note Nat Nat Nat := {plain with
+    now := do let s ← get; return epoch + story.clock (s.now - epoch)
+    present := fun _ _ _ => modify fun s => {s with effects := s.effects ++ [(picture,s.now)]}}
+  let mut x : Int32 := 20
+  let mut input := [(epoch,record 1 (80*64) (60*64) 64)]
+  for (t,act) in story.acts do
+    if let .move n := act then x := n.toUInt32.toInt32
+    input := input ++ (Held.records 80 x (Kit.HeldButton.stamp t) act).map fun b => (epoch+story.read t,b)
+  let mut s := s
+  let mut last : Later := {input}
+  for _ in [:2000] do
+    match (perform ops s).run last with
+    | .ok (.ok (.inl _)) w =>
+      let told : List (Nat × Nat) := w.effects.map fun e => (e.2-epoch,e.1)
+      return ⟨told.filter (·.2 != picture),
+        Kit.HeldButton.pictures story ((told.filter (·.2 == picture)).map (·.1))⟩
+    | .ok (.ok (.inr next)) w => s := next; last := w
+    | .ok (.error e) _ => throw (toString e)
+    | .error e _ => throw e
+  throw "no end"
+
+private def heldButton (fonts : LayoutFonts lim) : IO Nat := do
+  Kit.HeldButton.checks "mac" [.hide,.scale,.width,.capture] (Held.play fonts)
+
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
   name := "mac.loop"
@@ -1704,10 +1753,11 @@ def suite : Suite where
     let z ← waiting (.single face)
     let twins ← lookalikes (.single face)
     let waited ← latePress (.single face)
+    let held ← heldButton (.single face)
     let wrong := serviceBytes 2
     let aa ← expect s!"service records, byte by byte: {wrong}" wrong.isEmpty
     let ab ← expect "bad service records in the loop, and a watched appearance" (serviceLoop cfg true).isSome
     let ac ← expect "an appearance that nobody asked for ends the run" (serviceLoop cfg false).isSome
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac+twins+waited+(← Backlog.checks bytes)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac+twins+waited+held+(← Backlog.checks bytes)
 
 end Tests.Mac.Loop
