@@ -46,17 +46,17 @@ inductive Input where
 
 /-- Several steps of the adapter, with everything that the application is told. The bus decides how many. -/
 def steps (cfg : Config) (p : Polkit.Place) (s : Polkit.State lim) (inputs : List Polkit.Input) :
-    Polkit.State lim × List Notice :=
-  inputs.foldl (fun (s,notices) i =>
-    let (s,out) := s.step cfg p i
-    (s,notices ++ out.told)) (s,[])
+    Polkit.State lim × List Report :=
+  inputs.foldl (fun (s,reports) i =>
+    let (next,out) := s.step cfg p i
+    (next,reports ++ Polkit.Moment.reports ⟨s,p,i,out⟩)) (s,[])
 
-private def lose (cfg : Config) (p : Polkit.Place) (s : State lim) : State lim × List Notice :=
+private def lose (cfg : Config) (p : Polkit.Place) (s : State lim) : State lim × List Report :=
   let (adapter,told) := steps cfg p s.adapter [.lost]
   (⟨adapter,none⟩,told)
 
 /-- Give the waiting commands to the pump when it can take them, and tell the adapter their serials. -/
-def flush (cfg : Config) (p : Polkit.Place) (s : State lim) : State lim × List Notice :=
+def flush (cfg : Config) (p : Polkit.Place) (s : State lim) : State lim × List Report :=
   match s.wire with
   | none => (s,[])
   | some w =>
@@ -69,7 +69,7 @@ def flush (cfg : Config) (p : Polkit.Place) (s : State lim) : State lim × List 
     else (s,[])
 
 /-- The part of a step before the commands are written. -/
-def receive (cfg : Config) (p : Polkit.Place) (s : State lim) : Input → State lim × List Notice
+def receive (cfg : Config) (p : Polkit.Place) (s : State lim) : Input → State lim × List Report
   | .opened address user => match s.wire,Pump.start lim (pipe address) user with
     | none,.ok w => ({s with wire := some w},[])
     | _,_ => (s,[])
@@ -89,13 +89,13 @@ def receive (cfg : Config) (p : Polkit.Place) (s : State lim) : Input → State 
         else (⟨adapter,some out.state⟩,told)
 
 /-- One step. The notices are for the application, the oldest first. -/
-def State.step (cfg : Config) (p : Polkit.Place) (s : State lim) (i : Input) : State lim × List Notice :=
+def State.step (cfg : Config) (p : Polkit.Place) (s : State lim) (i : Input) : State lim × List Report :=
   let (s,told) := receive cfg p s i
   let (s,more) := flush cfg p s
   (s,told ++ more)
 
 /-- A session on a connection, with everything that the application was told. The bytes are arbitrary. -/
-inductive Run (cfg : Config) : List Notice → State lim → Prop where
+inductive Run (cfg : Config) : List Report → State lim → Prop where
   | start : Run cfg [] .initial
   | turn {told s} (before : Run cfg told s) (p : Polkit.Place) (i : Input) :
       Run cfg (told ++ (s.step cfg p i).2) (s.step cfg p i).1
@@ -103,23 +103,29 @@ inductive Run (cfg : Config) : List Notice → State lim → Prop where
 /-- All that the adapter told. -/
 def told (log : List (Polkit.Moment lim)) : List Notice := log.flatMap (·.output.told)
 
-private def Backed (cfg : Config) (notices : List Notice) (s : Polkit.State lim) : Prop :=
-  ∃ log, Polkit.Run cfg log s ∧ notices = told log
+/-- The same with the reasons for the host. -/
+def reported (log : List (Polkit.Moment lim)) : List Report := log.flatMap (·.reports)
+
+theorem reported_told (log : List (Polkit.Moment lim)) : (reported log).map (·.notice) = told log := by
+  simp [reported,told,List.map_flatMap,Polkit.Moment.reports_told]
+
+private def Backed (cfg : Config) (notices : List Report) (s : Polkit.State lim) : Prop :=
+  ∃ log, Polkit.Run cfg log s ∧ notices = reported log
 
 private theorem steps_backed {cfg : Config} (p : Polkit.Place) (inputs : List Polkit.Input) :
     ∀ {notices} {s : Polkit.State lim}, Backed cfg notices s →
       Backed cfg (notices ++ (steps cfg p s inputs).2) (steps cfg p s inputs).1 := by
   intro notices s h
   suffices ∀ (s : Polkit.State lim) more, Backed cfg (notices ++ more) s →
-      let r := inputs.foldl (fun (s,notices) i =>
-        let (s,out) := s.step cfg p i
-        (s,notices ++ out.told)) (s,more)
+      let r := inputs.foldl (fun (s,reports) i =>
+        let (next,out) := s.step cfg p i
+        (next,reports ++ Polkit.Moment.reports ⟨s,p,i,out⟩)) (s,more)
       Backed cfg (notices ++ r.2) r.1 from this s [] (by simpa using h)
   induction inputs with
   | nil => intro s more h; exact h
   | cons i rest ih =>
     rintro s more ⟨log,run,eq⟩
-    exact ih _ _ ⟨_,run.turn p i,by simp [told,← List.append_assoc,eq]; rfl⟩
+    exact ih _ _ ⟨_,run.turn p i,by simp [reported,← List.append_assoc,eq]; rfl⟩
 
 private theorem lose_backed {cfg : Config} (p : Polkit.Place) {notices} {s : State lim}
     (h : Backed cfg notices s.adapter) :
@@ -162,8 +168,8 @@ private theorem flush_backed {cfg : Config} (p : Polkit.Place) {notices} {s : St
 
 /-- Whatever the bus sends, the application is told what a session of the adapter tells. So its evidence and the
 guarantees of the protocol hold for a driver that uses `State.step`. -/
-theorem Run.adapter {cfg : Config} {notices : List Notice} {s : State lim} (run : Run cfg notices s) :
-    ∃ log, Polkit.Run cfg log s.adapter ∧ notices = told log := by
+theorem Run.adapter {cfg : Config} {notices : List Report} {s : State lim} (run : Run cfg notices s) :
+    ∃ log, Polkit.Run cfg log s.adapter ∧ notices = reported log := by
   induction run with
   | start => exact ⟨[],.start,rfl⟩
   | turn _ p i ih =>

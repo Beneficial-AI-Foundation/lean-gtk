@@ -79,6 +79,17 @@ def auth_adapter_elsewhere : Prop :=
     door.effect e = some (.ask a) → door.elsewhere effect e = pure (some (door.outcome .unavailable))
 
 /-- SECONDARY SPEC
+The host learns why a request is unavailable, and the program does not. When a driver fetches an outcome from `Desk`,
+there is a reason for the host exactly if the outcome is `unavailable`. What the program gets for an outcome depends on
+the outcome alone, so two reasons never make a difference to it. A name of an error in a reason, the only text of
+another process there, has the form of such a name and at most 255 bytes (C-1, C-5, extension). -/
+def auth_adapter_reason : Prop :=
+  (∀ (lim : Limits) (cfg : Config) (fetched : List Told) (d d' : Desk lim) (t : Told), Desk.Run cfg fetched d →
+    d.next = some (t,d') → (d.why.isSome = true ↔ t.outcome = .unavailable)) ∧
+  (∀ (ε ρ : Type) (door : Door ε ρ) (t t' : Told), t.outcome = t'.outcome → door.reply t = door.reply t') ∧
+  ∀ name : ErrorName, Wire.validErrorName name.text = true ∧ name.text.utf8ByteSize ≤ 255
+
+/-- SECONDARY SPEC
 The check of the compositor says yes only if the process that listens on the Wayland connection of the window has
 the number that the bus gave for the owner of the shell's name. It is a process of the same user, it has a number that
 is not zero, it is not this program, and the bus gave the right number for this program itself (C-1, extension). -/

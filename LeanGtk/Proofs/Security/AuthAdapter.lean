@@ -52,7 +52,7 @@ private theorem served_once : ∃ (cfg : Config) (log : List (Moment .default)) 
   have fits : "p".utf8ByteSize + service.utf8ByteSize + ":1.7".utf8ByteSize + ":1.42".utf8ByteSize ≤
       Limits.default.commandBytes := by decide
   have tags : (1 : UInt32) ≠ 0 ∧ (2 : UInt32) ≠ 0 ∧ (1 : UInt32) ≠ 2 ∧ (2 : UInt32) ≠ 1 := by decide
-  simp [script,play,Polkit.State.step,Polkit.State.initial,State.protocol,State.hear,State.take,State.channel,
+  simp [script,play,Polkit.State.step,Polkit.State.initial,State.protocol,State.hear,State.learn,State.take,State.channel,
     State.begin,Polkit.Output.told,Authentication.step,Authentication.State.initial,settle,act,ask,permit,settings,
     heard,judge,no,yes,sender,target,Stage.tag,spot,live,counts,answer,mismatch,Answer.outcome?,Request.notice,
     Phase.busy,fits,tags]
@@ -84,6 +84,11 @@ theorem auth_adapter_elsewhere : Spec.auth_adapter_elsewhere := by
   refine ⟨fun lim cfg log s run never => ?_,fun ε ρ m _ door effect e a is => by simp [Door.elsewhere,is]⟩
   obtain ⟨seat,job,queue⟩ := run.unseated never
   exact ⟨job,queue,fun p owner id a => Polkit.effect_unseated cfg p s seat owner id a⟩
+
+/-- C-1 (extension): the host has the reason, the program the outcome alone. -/
+theorem auth_adapter_reason : Spec.auth_adapter_reason :=
+  ⟨fun _ _ _ _ _ _ run got => run.why got,fun _ _ door _ _ same => congrArg door.outcome same,
+    fun name => ⟨name.formed,name.short⟩⟩
 
 /-- The decision is the conjunction of these comparisons. -/
 theorem auth_compositor_same : Spec.auth_compositor_same := fun _ _ _ yes => Compositor.accepts_same yes
