@@ -1,6 +1,8 @@
 import LeanGtk.App.LoginOrigin
 import LeanGtk.App.LoginRoute.Paste
 import LeanGtk.App.LoginRoute.Text
+import LeanGtk.App.LoginRoute.Focus
+import LeanGtk.App.LoginRoute.Keys
 
 /-! # The router in two runs of the sign-in program (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.route)
 
@@ -20,6 +22,20 @@ theorem _root_.LeanGtk.Login.Quiet.blind {cfg : Host.Config Login.Msg lim} (quie
     rw [LaidOut.veil_cover]
     exact SecureAction.clear_cover _ root id
   accept := quiet.accept
+
+/-- **Nothing hears a key that types**: the settings have no shortcut on one, and the program listens to nothing. -/
+theorem _root_.LeanGtk.Login.Quiet.deaf {cfg : Host.Config Login.Msg lim} (quiet : Login.Quiet lim cfg) :
+    (Host.routing cfg []).Deaf where
+  subscriptions e token := by unfold subscribed; split <;> rfl
+  chords b mem k typed eq := by
+    refine quiet.chords b mem ?_
+    simp only [types,Bool.and_eq_true,Bool.not_eq_true'] at typed
+    obtain ⟨⟨⟨control,alt⟩,noMeta⟩,char⟩ := typed
+    generalize b.chord = chord at eq
+    obtain ⟨key,shift,c,a,m⟩ := chord
+    unfold Login.Typing
+    cases key <;> cases l : k.logical <;>
+      simp_all [Shortcut.Chord.ofKey,Shortcut.Chord.normalized]
 
 /-- **What the password field says depends on the number of characters alone**, and no other view takes text. -/
 theorem _root_.LeanGtk.Login.Held.speaks [Unicode.LineEndsAlone] {k : Nat} {o : WindowRoster.Owner} {h : Handlers Login.Msg}

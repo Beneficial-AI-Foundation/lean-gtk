@@ -334,9 +334,14 @@ def login_public_trace : Prop :=
   when all waiting messages have arrived (`Login.latest`). It follows the step of the program, so an edit of an older field
   counts for nothing. 4b.turn has to show that a turn keeps this.
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
-  proved for the answer to a paste (`login_route_paste`) and for a text event (`login_route_text`). Open are keys, the
-  pointer, the clock, a new view, a new scale, the focus and the end of a window. The statement about text asks that an
-  editor of one line is there only while a view has the keyboard. `single_line_seated` proves this for every run.
+  proved for the answer to a paste (`login_route_paste`), a text event (`login_route_text`), a key (`login_route_keys`), a
+  refused cut (`login_route_refused_cut`) and a request for the focus (`login_route_request_focus`). Open are the pointer,
+  the clock, a new view, a new scale and the end of a window. The statements about text and keys ask that an editor of
+  one line is there only while a view has the keyboard. `single_line_seated` proves this for every run.
+* **Open: `State.Fielded`.** The statement about keys asks for two more things. A view with an editor of one line has none
+  of several lines, and a password field has no handler for taps. Otherwise Space would press the field and a letter would
+  not. The test `app.login.relation` checks this in real runs. It is not proved for every run: `Login.Held` knows the
+  handlers of a view, but not that the view with the editor of a secret is the password field.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
   is public.
 * The order is: 4b, 4b.edit, 4b.frame, 4b.change, 4b.inv, 4b.line, 4b.route, 4b.host, 4b.turn, 4c.

@@ -113,6 +113,28 @@ private def allSeated (face : Face lim) (u : User) : Result Bool := do
     -- The test is no constant: an editor without a focus fails it.
     routes.any fun s => !seated {s with focus := none}
 
+/-- The view with the keyboard has a handler for taps. -/
+private def tappable {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
+  (Route.focused s).any (·.handlers.onTap.isSome)
+
+/-- `Route.State.Fielded`, which `login_route_keys` asks for and no theorem gives yet. -/
+private def fielded {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
+  (s.editor.isNone || (Route.activeEditor s).isNone) && (s.secretField.isNone || !tappable s)
+
+/-- The same route, and its view with the keyboard has an editor of several lines too. -/
+private def doubled {α : Type} (s : Route.State Login.Msg lim α) : Route.State Login.Msg lim α :=
+  match s.editor with
+  | some ed => {s with multiline := s.multiline.set ed.owner (.start ed.input.buffer)}
+  | none => s
+
+/-- Every window of every machine of the run is fielded. In some the password field has the keyboard. -/
+private def allFielded (face : Face lim) (u : User) : Result Bool := do
+  let a ← run face (fun _ => .accepted) u.acts
+  let routes := a.flatMap fun m => [main,session].filterMap fun o => m.state.windows[o]?.map (·.host.route)
+  return routes.all fielded && routes.any (·.secretField.isSome) &&
+    -- The test is no constant: a second editor fails it, and a button with the keyboard has a handler for taps.
+    routes.any (fun s => !fielded (doubled s)) && routes.any tappable
+
 /-- The two runs are no trivial ones: the editor has a history, and the user is signed in at the end. -/
 private def full (face : Face lim) (u : User) : Result Bool := do
   let a ← run face (fun _ => .accepted) u.acts
@@ -257,6 +279,8 @@ def suite : Suite where
       ((late face "qqq" "abc" "xyz").toOption == some (true,false,true,false))
     let x14 ← expect "an editor is there only while a view has the keyboard"
       (good (allSeated face ada) && good (allSeated face bob))
-    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14
+    let x15 ← expect "the view with the keyboard edits one text, and the password field takes no tap"
+      (good (allFielded face ada) && good (allFielded face bob))
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15
 
 end Tests.App.LoginRelation

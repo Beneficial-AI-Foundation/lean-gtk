@@ -9,8 +9,9 @@ the same requests for the clipboard, and it sends equally many messages, which d
 Both routes keep only views of the sign-in program (`Login.Held`), and the texts of their editors have no line end.
 `login_origin` says that this is so in every run with quiet settings.
 
-**Not said.** Keys, the pointer, the clock, a new view and the end of a window: these functions of the router are open.
-That the runtime above the router keeps the relation is open too.
+**Not said.** The pointer, the clock, a new view, a new scale and the end of a window: these functions of the router are
+open. The statement about keys asks for `State.Fielded`, and that every run has this is not proved. That the runtime above
+the router keeps the relation is open too.
 -/
 
 namespace LeanGtk.Spec
@@ -41,11 +42,45 @@ def login_route_text : Prop :=
     s.Every (Login.Held k o) → t.Every (Login.Held k o) → s.Seated → TextsAlike s t x y →
       (native cfg s now (.text x)).Alike (Login.Msg.Alike lim) (native cfg t now (.text y))
 
+/-- PRIMARY SPEC
+X-6, C-5. **A key**: a character, a correction, a movement, a dead key, a key of the clipboard, Tab, Enter, a shortcut. If
+the password field has the keyboard, the two keys may take each other's place there, and otherwise they are equal
+(`Route.EventAlike`). Then nobody can tell the two routes apart after it, nor what the router has sent.
+
+The settings have no shortcut on a key that types, and the program does not listen to keys (`Config.Deaf`).
+
+**Two conditions on the first route.** An editor of one line is there only while a view has the keyboard (`State.Seated`),
+which is so in every run (`single_line_seated`). And the view with the keyboard edits one text, and has no handler for taps
+if it is a password field (`State.Fielded`). Without that, Space would press the field and a letter would not. **It is not
+proved that every run has this second condition.** -/
+def login_route_keys : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (n : Nat)
+    (o : WindowRoster.Owner) (now : Instant) (k l : KeyEvent), cfg.Blind → cfg.Deaf → s.Alike t →
+    s.Every (Login.Held n o) → t.Every (Login.Held n o) → s.Seated → s.Fielded → EventAlike s t (.key k) (.key l) →
+      (native cfg s now (.key k)).Alike (Login.Msg.Alike lim) (native cfg t now (.key l))
+
+/-- PRIMARY SPEC
+X-6, C-5. **A cut that the clipboard refuses.** Both routes have a text to cut or neither has, and it is never that of the
+password field. Then nobody can tell the two routes apart after the refusal, nor what the router has sent. -/
+def login_route_refused_cut : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (now : Instant)
+    (k : KeyEvent), s.Alike t →
+    (cutTarget? s k).isSome = (cutTarget? t k).isSome ∧
+    ∀ f g (hit : cutTarget? s k = some f) (hit' : cutTarget? t k = some g),
+      (refusedCut cfg s now k f hit).Alike (Login.Msg.Alike lim) (refusedCut cfg t now k g hit')
+
+/-- PRIMARY SPEC
+X-6, C-5. **A request for the focus** by the program or an assistive tool. Nobody can tell the two routes apart after it,
+and the router sends nothing that differs. -/
+def login_route_request_focus : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (id : NodeId), s.Alike t →
+    (requestFocus cfg s id).Alike (Login.Msg.Alike lim) (requestFocus cfg t id)
+
 /-- SECONDARY SPEC
-X-6. Quiet settings of the host are blind for the router, whatever the program listens to. So the two statements above
-apply to them. -/
+X-6. Quiet settings of the host are blind for the router, whatever the program listens to. So the statements above
+about blind settings apply to them. And nothing hears a key that types, because the sign-in program listens to nothing. -/
 def login_route_settings : Prop :=
   ∀ {lim : Limits} (cfg : Host.Config Login.Msg lim), Login.Quiet lim cfg →
-    ∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind
+    (∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind) ∧ (Host.routing cfg []).Deaf
 
 end LeanGtk.Spec

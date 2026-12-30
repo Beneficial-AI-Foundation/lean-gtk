@@ -17,6 +17,17 @@ theorem login_route_text : Spec.login_route_text := by
   intro lim α cfg s t k o now x y blind same left right seated texts
   exact nativeText_alike .same blind same (left.mono fun _ h => h.speaks) (right.mono fun _ h => h.speaks) seated now texts
 
-theorem login_route_settings : Spec.login_route_settings := fun _ quiet subs => quiet.blind subs
+theorem login_route_keys : Spec.login_route_keys := by
+  have := Unicode.lineEndsAlone
+  intro lim α cfg s t n o now k l blind deaf same left right seated fielded keys
+  exact nativeKey_alike .same blind deaf same (left.mono fun _ h => h.speaks) (right.mono fun _ h => h.speaks) seated
+    fielded now keys
+
+theorem login_route_refused_cut : Spec.login_route_refused_cut := fun cfg _ _ now k same =>
+  ⟨cutTarget_alike same k,fun _ _ hit hit' => refusedCut_alike .same cfg same now k hit hit'⟩
+
+theorem login_route_request_focus : Spec.login_route_request_focus := fun cfg _ _ id same => requestFocus_alike cfg same id
+
+theorem login_route_settings : Spec.login_route_settings := fun _ quiet => ⟨fun subs => quiet.blind subs,quiet.deaf⟩
 
 end LeanGtk.Proofs
