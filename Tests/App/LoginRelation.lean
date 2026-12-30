@@ -183,6 +183,36 @@ private def foreign (face : Face lim) (msg : Login.Msg) : Result (Bool × Bool) 
   let (a,b) := (← brought face "abc" msg,← brought face "xyz" msg)
   return (a.1 == b.1,a.2 == b.2)
 
+/-! ## An edit of a field that has gone
+
+`Login.latest` leaves it out, as the program does. A simpler definition took the last edit whatever its field was. -/
+
+/-- The simpler definition: is the editor up to date after the last edit that waits? -/
+private def simple (m : Machine) (w : WindowState Login.Msg lim) : Option Bool :=
+  let last := (w.host.queue.items.toList ++ m.todo.flatMap (·.2.unread)).foldl (fun s p => match p.message with
+    | .typed _ t => t
+    | _ => s) m.state.model.secret
+  w.host.route.editor.map fun ed => last.holds ed.input.buffer.text
+
+/-- Two users have typed "abc" and "xyz" and went to the start. The second program has `known` instead. An edit of field 99
+waits in both, with these texts. The first two answers say whether each definition finds the machines alike. The other two:
+what the observer sees is equal now, and after the next turn. -/
+private def late (face : Face lim) (known first second : String) : Result (Bool × Bool × Bool × Bool) := do
+  let user (text : String) := run face (fun _ => .refused)
+    (key .tab ++ [.input (.native main (.text (.commit text)))] ++ key .home)
+  let wait (m : Machine) (text : String) : Machine :=
+    {m with todo := [(main,.retry [{message := .typed 99 (.typed text)}])]}
+  let some m := (← user "abc").getLast? | throw (.notFound "machine")
+  let some n := (← user "xyz").getLast? | throw (.notFound "machine")
+  let (m,n) := (wait m first,wait {n with state := {n.state with model := {n.state.model with secret := .typed known}}} second)
+  let some v := m.state.windows[main]? | throw (.notFound "window")
+  let some w := n.state.windows[main]? | throw (.notFound "window")
+  let go (m : Machine) := History.proceed (some Login.profile) (Login.program "ada" fun _ => .refused) m .ordinary
+  let ((m',a),(n',b)) := (go m,go n)
+  return (simple m v == simple n w,Login.settled m v == Login.settled n w,
+    LoginObserver.look .resume {} m == LoginObserver.look .resume {} n,
+    LoginObserver.look .resume a m' == LoginObserver.look .resume b n')
+
 /-- The characters between these two that are not plain. -/
 private def rough (first last : Nat) : List Nat :=
   (List.range' first (last+1-first)).filter fun n => !decide (PlainChar (Char.ofNat n))
@@ -209,6 +239,10 @@ def suite : Suite where
     let x11 ← expect "an edit that suits neither and another message are not"
       ((foreign face (.typed 0 (.typed "qqq"))).toOption == some (true,true) &&
         (foreign face (.act .cancel)).toOption == some (true,true))
-    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11
+    let x12 ← expect "a late edit of an old field that suits one editor alone is no difference, and nobody sees one"
+      ((late face "xyz" "abc" "abc").toOption == some (false,true,true,true))
+    let x13 ← expect "a late edit that suits both does not hide that one program has another text, which is seen"
+      ((late face "qqq" "abc" "xyz").toOption == some (true,false,true,false))
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13
 
 end Tests.App.LoginRelation
