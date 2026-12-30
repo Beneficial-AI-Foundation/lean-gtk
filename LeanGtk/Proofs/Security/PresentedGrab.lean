@@ -174,8 +174,7 @@ theorem secure_click_message : Spec.secure_click_message := by
   intro μ α lim cfg s d p b q tap token default up kept
   obtain ⟨r,sig⟩ := d
   cases up
-  unfold EventDispatch.messages
-  rw [Route.calls_pressed cfg token s.approvedCommand r p kept default]
+  rw [← EventDispatch.emission_messages,Route.calls_pressed cfg token s.approvedCommand r p kept default]
   cases tap <;> cases EventDispatch.soundPath r.target <;> cases said : p.tap <;> simp [Grab.Press.said,said]
 
 /-- By `Route.deliver_hold` and `Route.present_hold`. -/
