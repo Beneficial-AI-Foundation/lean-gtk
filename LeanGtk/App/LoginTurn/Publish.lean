@@ -75,6 +75,34 @@ theorem present_free (cfg : Config μ lim) (subs : List (Sub μ)) {s : State μ 
 theorem close_free (cfg : Config μ lim) {s : State μ lim} (h : s.Free) : (close cfg s).Free :=
   transactions_free (s := {armed {s with commands := _} [] with route := _}) (armed_free (s := {s with commands := _}) h []) _
 
+private def sampled (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (drive : Scheduler.Drive) :
+    State μ lim × List μ :=
+  match s.frameAnchor,drive.pace s.paced cfg.interval with
+  | some anchor,some pace =>
+    if s.clock.now < anchor + pace then (s,[]) else
+      let (clock,info) := drive.publish s.clock cfg.interval cfg.frameCap
+      ({s with clock, frameAnchor := some clock.now}, Route.frames subs info)
+  | _,_ => (s,[])
+
+/-- The time brings messages of held gestures, timers and frames, behind the ones that wait. -/
+theorem clock_offers (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (now : Instant) (drive : Scheduler.Drive) :
+    ∃ t xs, t.queue = s.queue ∧ (clock cfg subs s now drive).state.queue = (enqueueTransactions t xs).state.queue ∧
+      (clock cfg subs s now drive).retry = (enqueueTransactions t xs).retry := by
+  let c := s.clock.tick now
+  let r := Route.clock (routing cfg subs) s.route c.now
+  let d := due (reconcile s.commands.timers c.now subs).1 c.now
+  let next : State μ lim := {s with route := r.state, clock := c, commands.timers := d.1}
+  let t := sampled cfg subs (armed {next with commands.timers := (reconcile next.commands.timers next.clock.now subs).1} subs) drive
+  have same : t.1.queue = s.queue := by
+    change (sampled cfg subs (armed _ subs) drive).1.queue = _
+    unfold sampled armed
+    repeat' split
+    all_goals rfl
+  refine ⟨t.1,r.emissions ++ (d.2 ++ t.2).map (·,none),same,?_⟩
+  change (reported _ _).state.queue = _ ∧ (reported _ _).retry = _
+  unfold reported
+  split <;> exact ⟨rfl,rfl⟩
+
 end Host
 
 namespace Runtime

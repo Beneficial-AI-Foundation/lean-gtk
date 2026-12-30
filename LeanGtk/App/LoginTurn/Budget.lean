@@ -36,7 +36,7 @@ theorem proceed_split (profile : Option Restricted.Profile) (p : Program σ μ �
     let part := (staged profile .ordinary p m).1
     let next := (proceed profile p m .ordinary).1
     (next.state = part.state ∧ next.todo = part.todo ∧ next.waiting = [] ∧ next.changed = part.changed) ∨
-    ∃ (t : Machine σ μ ε ρ lim) (out : Output μ ε), t.state = part.state ∧ t.todo = [] ∧ t.waiting = [] ∧ t.changed = part.changed ∧
+    part.busy = false ∧ ∃ (t : Machine σ μ ε ρ lim) (out : Output μ ε), t.state = part.state ∧ t.todo = [] ∧ t.waiting = [] ∧ t.changed = part.changed ∧
       publicationIdle t = false ∧ next.state = (publication profile .ordinary p t out).1.state ∧
       next.todo = (publication profile .ordinary p t out).1.todo ∧ next.waiting = (publication profile .ordinary p t out).1.waiting := by
   intro part next
@@ -62,7 +62,7 @@ theorem proceed_split (profile : Option Restricted.Profile) (p : Program σ μ �
       rw [idle,ite_eq_left rfl] at same
       rw [same] at rest
       exact .inl ⟨rest.state.trans state,rest.todo.trans (todo.trans empty.symm),rest.waiting.trans waits,rest.changed.trans changed⟩
-    | false => exact .inr ⟨t,_,state,todo,waits,changed,idle,rest.state,rest.todo,rest.waiting⟩
+    | false => exact .inr ⟨by simpa using done,t,_,state,todo,waits,changed,idle,rest.state,rest.todo,rest.waiting⟩
 
 /-- **Each window after a publication** is one that the publisher selected, or one that ended with messages left. -/
 theorem published_window (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (t : Machine σ μ ε ρ lim) (out : Output μ ε)

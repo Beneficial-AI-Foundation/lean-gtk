@@ -10604,24 +10604,27 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
     (∀ x ∈ next.todo, Leftover mode p m x) ∧ (m.waiting = [] → next.waiting = []) ∧
       (next.state.subscriptions = m.state.subscriptions ∨
         next.state.subscriptions = publicationSubs p m (selection p m).2.1 (selection p m).2.2.2) ∧
-      ∀ (P : Handlers μ → Prop) (Q : μ → Prop), m.state.global.Every P Q →
-        (∀ x ∈ publicationSubs p m (selection p m).2.1 (selection p m).2.2.2, x.Gives Q) → next.state.global.Every P Q := by
+      (∀ (P : Handlers μ → Prop) (Q : μ → Prop), m.state.global.Every P Q →
+        (∀ x ∈ publicationSubs p m (selection p m).2.1 (selection p m).2.2.2, x.Gives Q) → next.state.global.Every P Q) ∧
+      next.state.declared = (selection p m).1 ∧ next.state.model = m.state.model := by
   intro next
   have flushed (n : Machine σ μ ε ρ lim) (b : Output μ ε) : (flushCommands profile n b).1.state.subscriptions =
       n.state.subscriptions ∧ (n.waiting = [] → (flushCommands profile n b).1.waiting = []) ∧
-        (flushCommands profile n b).1.state.global = n.state.global := by
+        (flushCommands profile n b).1.state.global = n.state.global ∧
+        (flushCommands profile n b).1.state.declared = n.state.declared ∧
+        (flushCommands profile n b).1.state.model = n.state.model := by
     cases profile with
     | none =>
       dsimp only [flushCommands]
       rw [flush_eq]
       obtain ⟨_,_,ran,_⟩ := issueAll_ran n.serializeClipboard ⟨n.state,n.clipboard,b⟩ n.waiting
-      refine ⟨ran.subs,fun none_ => ?_,ran.global⟩
+      refine ⟨ran.subs,fun none_ => ?_,ran.global,ran.declared,ran.model⟩
       rw [none_]; rfl
     | some cfg =>
       dsimp only [flushCommands]
       rw [Restricted.checkedFlush_eq]
       obtain ⟨_,_,_,ran,_⟩ := Restricted.issue_ran cfg.policy n.serializeClipboard ⟨n.state,n.clipboard,b⟩ n.waiting
-      refine ⟨ran.subs,fun none_ => ?_,ran.global⟩
+      refine ⟨ran.subs,fun none_ => ?_,ran.global,ran.declared,ran.model⟩
       rw [none_]; rfl
   have gone (os : List Owner) (b : Posting μ ε ρ lim) (h : ∀ x ∈ b.todo, Leftover mode p m x) :
       ∀ x ∈ (os.foldl (Posting.remove m.state.windows) b).todo, Leftover mode p m x := by
@@ -10669,7 +10672,7 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
   rw [busy]
   simp only [Bool.false_eq_true,↓reduceIte]
   unfold publishWith
-  change (_ ∧ _ ∧ _ ∧ _)
+  change (_ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _)
   unfold publicationSubs selection at all ⊢
   generalize decide p m = r at all ⊢
   obtain ⟨ws,delta,slots,failed⟩ := r
@@ -10692,8 +10695,9 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
     split
     · exact register_every (P := fun _ => P) (Q := fun _ => Q) (fun _ => every) (fun x mem _ => gives x mem) ⟨.main,0⟩
     · exact every
+  have model : base.1.model = m.state.model := by rw [← hb]; split <;> rfl
   obtain ⟨base,errs⟩ := base
-  dsimp only at heard timers ⊢
+  dsimp only at heard timers model ⊢
   generalize ({a with
     removed := if m.added.isEmpty then delta.removed else []
     added := m.added.filter delta.state.live ++ delta.added
@@ -10703,15 +10707,16 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
   have todo : ∀ x ∈ done.todo.reverse, Leftover mode p m x := fun x mem => all x (List.mem_reverse.mp mem)
   split
   · split
-    · exact ⟨todo,id,heard,timers⟩
+    · exact ⟨todo,id,heard,timers,rfl,model⟩
     split
-    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard,timers⟩
-    · refine ⟨fun x mem => todo x (by rw [flush_todo] at mem; exact mem),fun none_ => (flushed _ _).2.1 none_,?_,?_⟩
+    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard,timers,rfl,model⟩
+    · refine ⟨fun x mem => todo x (by rw [flush_todo] at mem; exact mem),fun none_ => (flushed _ _).2.1 none_,?_,?_,(flushed _ _).2.2.2.1,
+        (flushed _ _).2.2.2.2.trans model⟩
       · rw [(flushed _ _).1]
         exact heard
-      · rw [(flushed _ _).2.2]
+      · rw [(flushed _ _).2.2.1]
         exact timers
-  · exact ⟨todo,id,heard,timers⟩
+  · exact ⟨todo,id,heard,timers,rfl,model⟩
 
 /-- A window that was never drawn hears nothing, keeps nothing and has no messages. -/
 def Unused (host : Host.Config μ lim) (w : WindowState μ lim) : Prop :=
@@ -10794,6 +10799,12 @@ theorem flush_idle (profile : Option Restricted.Profile) {m : Machine σ μ ε �
     dsimp only [flushCommands]
     rw [Restricted.checkedFlush_eq,none_]
     rfl
+
+/-- Each selected window has its own owner, with the key of its declaration. -/
+theorem selection_apart (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    ((selection p m).2.2.1.toList.map (·.1.owner)).Nodup ∧
+      ∀ x ∈ (selection p m).2.2.1.toList, x.1.window.key = x.1.owner.key :=
+  ⟨(decide_spec p m).1,fun x mem => ((decide_spec p m).2.1 x mem).2⟩
 
 end History
 
