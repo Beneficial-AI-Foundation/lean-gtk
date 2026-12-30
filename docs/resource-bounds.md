@@ -638,7 +638,7 @@ made of other glyphs. All others are loops or searches that halve an interval.
 | `Outline.componentsFit`, `Glyf.decodeComponents` | One for each component. The visits that are left are the fuel, so a glyph with more components is refused before an array is made | Malformed | `outline_bounds` |
 | `Outline.contourSegs`, `OutlineInt.walk` | One for each point, at most `Limits.glyphPoints` | Typed error | `outline_bounds` |
 | `Glyf.decodeFlags`, `decodeCoords`, `endPoints`, `readGlyphs` | One for each point, contour or glyph, at most 65 535 | Malformed | `glyph_record_valid`, `glyph_slice_bounds` |
-| `Cmap.seg4Find`, `group12Find` | One for each segment or group. The fuel is their number | No glyph | `cmap_rounds_suffice`, `font_cmap_bounds` |
+| `Cmap.seg4Find`, `group12Find` | One for each segment or group. The fuel is their number | No glyph | `cmap_rounds_suffice`, `font_cmap_bounds`, `cmap_search_work` |
 | `Kern.search`, `Kern.lookup`, `parse` | The interval halves in each table, and at most 65 535 tables | Malformed | `font_kerning_tables` |
 | `Gpos`, `GposMarks`, `OpenTypeLayout` | Counts of 16 bits from the table, checked against its size. The size of the table is the budget for repeated references | Malformed | |
 | `Gsub` | One budget for a whole text, at most `Limits.fontBytes` units. A lookup inside another is not followed further | Unsupported | |
@@ -648,10 +648,11 @@ Measured with a stack of 1 MiB: 3 000 levels of glyphs work and 4 000 overflow i
 `Limits.glyphDepth` at 2 000 or less if a font can come from outside. `core.stress` runs crafted fonts at that limit:
 a chain of 60 000 glyphs, glyphs that double at each level, 1 000 000 groups and 65 535 kerning tables.
 
-**Open: the time for one character.** `group12Find` and `seg4Find` read the groups in order. A crafted font can have
-one group for each code point, and then a character takes about 14 ms. The groups are sorted, so a search by halves
-would do. `Kern.lookup` likewise looks into each kerning table for each pair. No statement bounds the work of
-`Gpos` for a whole text.
+**The time for one character.** `group12Find` reads the groups in order. Compiled code searches by halves, because
+the order of the groups is a fact that `Cmap` keeps from the check: at most 21 groups for a character
+(`cmap_search_work`). A font with 1 000 000 groups took 21 ms for its last character and takes 0.3 µs. The pinned
+Inter has gained too: U+2192 took 36 µs and takes 0.2 µs. `seg4Find` still reads the segments in order. The length of
+its table has 16 bits, so it has at most 8 191 segments, and the last one takes about 50 µs.
 
 ### Loops of the rasterizer (7c.rec.raster)
 
