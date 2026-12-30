@@ -308,6 +308,10 @@ import LeanGtk.Backend.Authentication.Desk
 import LeanGtk.Driver.Authentication
 import LeanGtk.Spec.Security.AuthAdapter
 import LeanGtk.Proofs.Security.AuthAdapter
+import LeanGtk.Backend.Authentication.Hold
+import LeanGtk.Backend.Wayland.HoldHistory
+import LeanGtk.Spec.Security.AuthKeys
+import LeanGtk.Proofs.Security.AuthKeys
 import LeanGtk.Backend.X11.Ended
 import LeanGtk.Spec.Stability.X11Waiting
 import LeanGtk.Proofs.Stability.X11Waiting

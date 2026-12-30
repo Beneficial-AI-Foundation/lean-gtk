@@ -76,6 +76,7 @@ import Tests.X11.Total
 import Tests.App.Authentication
 import Tests.Wayland.Late
 import Tests.Backend.Authentication
+import Tests.Backend.AuthKeys
 import Tests.Backend.AuthElsewhere
 import Tests.Backend.AuthReach
 import Tests.Core.LimitTriples
@@ -536,7 +537,7 @@ def registry : List Suite := [
   X11.Total.suite,
   App.Authentication.suite,
   Wayland.Late.suite,
-  Backend.Authentication.suite, Backend.AuthElsewhere.suite, Backend.AuthReach.suite,
+  Backend.Authentication.suite, Backend.AuthKeys.suite, Backend.AuthElsewhere.suite, Backend.AuthReach.suite,
   Core.LimitTriples.suite,
   App.Login.suite,
   App.LoginRelation.suite,
