@@ -135,6 +135,9 @@ Statements:
     reach a relation of runs, a start or a profile, and I read each that speaks of "restricted", "every run", "any run" or
     "every program". The table is [below](#finding-18-which-launches-a-statement-covers). For the statements in part (c) no
     theorem says anything about the default restricted launch. I know of no run that breaks one of them.
+    **Correction:** that script read the module `LeanGtk`, and that module does not import almost 100 modules of `LeanGtk/Spec`,
+    with about 270 PRIMARY statements. `scripts/check-launches.sh` reads all of them. It found three more that name a start:
+    `latency_loop_off`, `latency_loop_received` and `vsync_loop_off`, now in the table.
     *Repair:* **descriptions repaired** in the commit that adds this finding: they name the starts and the neighbour, or what is
     not covered. **Proofs repaired** in row 3.scoped for the activation history, `serialized_paste_input` and the window runtime, the last
     also for a profile that allows the clipboard by class. **Open:** rows 4b.kept.scoped (`editor_kept`, `single_line_*`) and
@@ -392,6 +395,7 @@ statement itself, (b) by another one with a name, or (c) by nothing.
 | `login_relation_start`, `login_step_changes`, `login_step_window`, `login_step_level` | **(c)** | |
 | `live_ledger_replay`, `serial_unique_across_windows`, `window_mint_scope`, `window_host_ledgers`, `window_history_prefix` | (b), was (c) | `scoped_ledger_replay`, `scoped_serial_unique`, `scoped_mint_scope`, `scoped_host_ledgers`, `scoped_history_prefix`, new in row 3.scoped |
 | `serialized_paste_input` | (b), was (c) | `scoped_paste_input`, new in row 3.scoped |
+| `latency_loop_off`, `latency_loop_received`, `vsync_loop_off` | **(c)**, one part | What they say about a new loop is about the ordinary start. The rest is about every loop. The descriptions say so |
 | `window_runtime_run`, `window_runtime_source` | (b), was (c) | `restricted_runtime_run`, `restricted_runtime_source`, new in row 3.scoped, for both restricted launches |
 
 `window_history_projection` and `window_host_counterexample` say "ordinary" and are about that alone. The statements about
