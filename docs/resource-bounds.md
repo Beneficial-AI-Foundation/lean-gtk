@@ -522,7 +522,7 @@ code, not a proof. The statements called `display_…`, `frame_…`, `partial_�
 | Shortcuts and commands of `Route.Config`, given with the configuration | A limit. They are given once at the start, and no input changes them (`settings_never_change`). A typed limit is not simple: Win32, AppKit and the embedded session start without a common step that can fail, and most of the configuration are functions, which have no size. With a menu of AppKit the table is that of the menu, at most `nodes` rows (`Mac/Menu`) | **No.** Exclude them, like the model. Shortcuts from subscriptions count as subscriptions |
 | Model, messages, effects, replies, captured values, `Memory`, shells, interned data | Size cannot be measured | **No.** Name them as excluded |
 | Turns after the last output or after a lost connection | They are not checked, so their commands, activations, messages and subscriptions have no bound. The statements of the sum ask for a window or a connection in use | **No** |
-| Driver of X11 | The bytes that were read and not handed on (`Loop.State.buf`) and the staged input have only a statement for one plan, while an output waits (`partial_write_reads`). The queue for the bus service has a budget, and a step that exceeds it ends the service in its next turn. Until then the queue also has the commands of that step, up to `commands` for each of its outputs | **No** for these two. The queue within its budget is in the sum |
+| Driver of X11 | The queue for the bus service has a budget, and a step that exceeds it ends the service in its next turn. Until then the queue also has the commands of that step, up to `commands` for each of its outputs | **No** for the step that exceeds it. The queue within its budget is in the sum, and so is the input that was read (`x11_driver_input_bounded`) |
 | Lists that live until the next turn: `released` of the X11 session, `claims` and `refused` on Wayland, `requests` and `refused` on AppKit | A statement. Each output or turn empties them | **No** |
 | Indexes made from the tree on the screen: focus order, lifetimes, callbacks. The gesture that is open, the held buttons of the pointer | A statement. The indexes have entries for nodes of that tree, and `accepted_tree_depth` bounds the path of a gesture. Read in the code, not proved | **No** |
 | Views of the last declaration of the windows (`declared`) | Their nodes. Only the number of windows is stated. The same views were built into the kept trees | **No** |
@@ -604,6 +604,7 @@ how large Lean's objects are.
 | Windows that take files, their marks, targets of a drag | Q, Q, Q | records | `x11_drop_windows_bounded` | |
 | Cursors, shapes of windows | 13, K | records | `x11_cursors_bounded` | |
 | Input method: keys, texts and decisions | Q, 2Q | records | `x11_input_method_bounded` | Its connection is one of those below |
+| Input that the driver has read for the next steps, from the display and from the input method | D together with what the session has not decoded, 65536 | bytes | `x11_driver_input_bounded` | At most two inputs are ready. The driver does not read what has no place |
 | Commands for the bus service, within its budget | Q with D bytes | commands, bytes | `service_queue_bounded` | See the table above for a step that exceeds it |
 | Messages of the bus service | Q | records | `x11_driver_total_bounded` | |
 
@@ -663,7 +664,7 @@ text and protocols and bytes of pictures are apart. With the default limits the 
 
 | Program | Records | Nodes | Glyph records | Bytes | Bytes of pictures |
 |---|---|---|---|---|---|
-| Any number of windows on X11 | 19 963 035 545 704 | 13 194 139 533 312 | 36 893 488 147 419 103 232 | 73 897 727 233 647 265 906 707 | 9 011 599 448 735 744 |
+| Any number of windows on X11 | 19 963 035 545 706 | 13 194 139 533 312 | 36 893 488 147 419 103 232 | 73 897 727 233 647 282 749 459 | 9 011 599 448 735 744 |
 | One window alone, on any host | 9 519 104 | 6 291 456 | 17 592 186 044 416 | 35 237 182 251 728 896 | 2 147 483 648 |
 | One window on Wayland, without its pools | 22 552 982 | 6 291 456 | 17 592 186 044 416 | 35 237 183 006 900 243 | 4 294 967 296 |
 | One window on Win32 | 19 095 632 | 6 291 456 | 17 592 186 044 416 | 35 237 182 755 242 003 | 2 147 483 648 |

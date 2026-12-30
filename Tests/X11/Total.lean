@@ -220,13 +220,160 @@ private def noticed (bytes : ByteArray) : Bool := Option.isSome do
   guard (fits (x11Parts s.client) (x11Most small))
   guard (!fits (x11Parts s.client) (x11Most {small with side := 1}))
 
+/-! ## Input that the driver has read -/
+
+/-- `n` bytes, made of blocks. -/
+private def zeros (n : Nat) : ByteArray := Id.run do
+  let mut b : ByteArray := ⟨#[0]⟩
+  for _ in [:25] do if b.size < n then b := b ++ b
+  return b.extract 0 n
+
+private abbrev Batch := Driver.XHost.Batch Unit Model Msg Unit Unit
+
+/-- What the driver may read with `n` bytes in its buffer, or in the input that is ready, before and after the
+output was written. The session has nothing left to decode. -/
+private def readable (first : Batch) (n : Nat) (staged written : Bool) : Nat :=
+  let bytes := zeros n
+  let loop := if staged then {first.loop with staged := some (.display bytes)} else {first.loop with buf := bytes}
+  let loop := {loop with off := if written then first.out.display.size else 0}
+  (loop.plan first.display first.out false 0).readLimit
+
+/-- While an output waits, the buffer has place for the rest of `displayReply` and for nothing over it. After the
+output nothing is read before the buffer is empty. -/
+private def room (bytes : ByteArray) : Bool := Option.isSome do
+  let font ← (Face.parse .default bytes).toOption
+  let cfg : X11.Backend.Config Msg .default := {startup := {title := "Test",size := ⟨60,40⟩},fonts := .single font}
+  let (client,out) ← (X11.Multi.start busy cfg).toOption
+  let first : Batch := ⟨{},client,out⟩
+  let most := Limits.default.displayReply
+  guard (out.display.size > 0 && client.buffered == 0)
+  for staged in [false,true] do
+    guard (readable first 0 staged false == most && readable first (most-1) staged false == 1)
+    guard (readable first most staged false == 0 && readable first (most+1) staged false == 0)
+  guard (readable first 0 false true == min out.readLimit most && readable first 32 false true == 0)
+
+/-- A server that takes `piece` bytes of a write and sends events all the time, with a key among them that comes when
+`after` of them are left. -/
+private structure Noisy where
+  piece : Nat
+  events : Nat
+  after : Nat := 0
+  /-- The key came while a write waited. -/
+  early : Bool := false
+  /-- It gives one byte more than it was asked for. -/
+  greedy : Bool := false
+  now : Instant := 1
+  greeted : Bool := false
+  serial : Nat := 0
+  /-- What it got and has not taken apart, and the first window. -/
+  input : ByteArray := .empty
+  window : ByteArray := .empty
+  output : ByteArray := .empty
+  pressed : Bool := false
+  effects : Nat := 0
+  /-- Bytes that were read while a write waited. -/
+  ahead : Nat := 0
+  writing : Bool := false
+  registry : Driver.XHost.Registry Msg Unit Unit := {}
+
+private abbrev N := ExceptT Error (StateM Noisy)
+
+private def Noisy.take (s : Noisy) (b : ByteArray) : Noisy := Id.run do
+  if !s.greeted then return {s with greeted := true,output := hello}
+  let mut s := {s with input := s.input ++ b}
+  for _ in [:s.input.size] do
+    let size := 4*((s.input[2]?.getD 0).toNat + 256*(s.input[3]?.getD 0).toNat)
+    if size == 0 || size > s.input.size then return s
+    let n := s.serial+1
+    if s.input[0]? == some 1 && s.window.isEmpty then s := {s with window := s.input.extract 4 8}
+    let answer := (reply (s.input[0]?.getD 0) n.toUInt8 (n/256).toUInt8).getD .empty
+    s := {s with serial := n,output := s.output ++ answer,input := s.input.extract size s.input.size}
+  return s
+
+private def Noisy.key (s : Noisy) : ByteArray :=
+  packet (#[2,8,s.serial.toUInt8,(s.serial/256).toUInt8,1,0,0,0,42,0,0,0] ++ s.window.data ++
+    #[0,0,0,0,1,0,1,0,1,0,1,0,0,0,1])
+
+private def lost : Error := .protocol "test" "script did not end"
+
+private def noisy : Driver.XHost.Ops N Unit Msg Unit Unit Unit where
+  checked r := match r with | .ok a => pure a | .error e => throw e
+  attempt act := do try return .ok (← act) catch e => return .error e
+  defaultDisplay := pure ""
+  credentials _ := pure (.empty,.empty)
+  startupFonts _ := throw lost
+  display _ k := k ()
+  clock := return (← get).now
+  entropy := pure .empty
+  read _ n := do
+    let s ← get
+    let b := if s.greedy && s.writing then zeros (n+1) else s.output.extract 0 n
+    set {s with output := s.output.extract n s.output.size,ahead := s.ahead + if s.writing then b.size else 0}
+    return if b.isEmpty then none else some b
+  write _ b off := do
+    let s ← get
+    let n := if s.greeted then min s.piece (b.size-off) else b.size-off
+    set ({s with writing := off+n < b.size}.take (b.extract off (off+n)))
+    return n
+  checkedWrite _ _ _ _ := throw lost
+  poll _ _ _ := throw lost
+  pair _ _ _ _ _ := throw lost
+  wait _ writing ns := do
+    let s ← get
+    let s := {s with now := s.now+1000000}
+    if !s.window.isEmpty && !s.pressed && s.events ≤ s.after && (writing || s.events == 0) then
+      set {s with pressed := true,early := writing,output := s.output ++ s.key}
+    else if !s.window.isEmpty && s.events > 0 then
+      set {s with output := s.output ++ flood 320,events := s.events-10}
+    else set {s with now := if writing || !s.output.isEmpty then s.now else s.now+ns.getD 0}
+    return .decode ((if writing then 2 else 0) + if (← get).output.isEmpty then 0 else 1)
+  close _ := pure ()
+  peer _ _ := throw lost
+  jobs := {effect := fun _ => do modify fun s => {s with effects := s.effects+1}; return none
+           launch := fun _ => pure (),check := fun _ => pure none,cancel := fun _ => pure ()}
+  get := return (← getThe Noisy).registry
+  save r := modify fun s => {s with registry := r}
+  drive initial step := do
+    let mut s := initial
+    for _ in [:20000] do
+      match ← step s with
+      | .inl stats => return stats
+      | .inr next => s := next
+    throw lost
+
+/-- The key makes one effect and ends the program. -/
+private def quits : Program Model Msg Unit Unit :=
+  {busy with subscriptions := fun _ => [.activated fun _ _ => .ask],update := fun
+    | .ask,m => (m,[.app (),.quit])
+    | _,m => (m,[])}
+
+private def listen (font : Face .default) (host : Noisy) : Except Error Driver.Stats × Noisy :=
+  let cfg : X11.Backend.Config Msg .default := {startup := {title := "Test",size := ⟨60,40⟩},fonts := .single font}
+  let act : N Driver.Stats := Driver.XHost.run noisy () quits cfg .empty .empty .ordinary none .display
+  act.run host
+
+/-- Events that come while a write waits are read and kept, and none is lost: the key among them ends the
+program. A host that gives one byte more than it was asked for ends the run instead. -/
+private def flooded (bytes : ByteArray) : IO Nat := do
+  let .ok font := Face.parse .default bytes | expect "font" false
+  let (quick,q) := listen font {piece := 1000000,events := 1000}
+  let (slow,s) := listen font {piece := 40,events := 1000,after := 900}
+  let (over,_) := listen font {piece := 400,events := 1000,greedy := true}
+  let ends := fun (r : Except Error Driver.Stats) => r matches .ok {code := 0,..}
+  return (← expect "events and a key" (ends quick && q.effects == 1)) +
+    (← expect s!"events during slow writes: {s.ahead} bytes, {s.effects} effects"
+      (ends slow && s.effects == 1 && s.early && s.events < 900 && s.ahead ≥ 3200)) +
+    (← expect "a host that gives more than was asked for"
+      (over matches .error (.protocol "X11" "display read passed its limit")))
+
 /-- The sums of a random session, and the growth of the parts. -/
 def suite : Suite where
   name := "x11.total"
   run := do
     let bytes ← IO.FS.readBinFile "assets/fonts/Inter-Regular.ttf"
     let mut failed := (← expect "a growing part is in the sum" (grows bytes)) +
-      (← expect "a part over its bound is noticed" (noticed bytes))
+      (← expect "a part over its bound is noticed" (noticed bytes)) +
+      (← expect "place for input while an output waits" (room bytes)) + (← flooded bytes)
     for seed in [1,2,3] do
       match bounded seed 200 bytes with
       | .error e => failed := failed + (← expect s!"seed {seed}: {repr e}" false)
