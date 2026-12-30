@@ -113,6 +113,8 @@ structure Rig (S : Type) where
   pass : Nat → S → Except String S
   /-- The native window or the connection is gone. -/
   lose : S → Except String S
+  /-- A set of windows answers what still waits as denied when its last window is gone. One window carries it out. -/
+  denies : Bool := false
   view : S → View
 
 variable {S : Type}
@@ -196,7 +198,7 @@ def ends (rig : Rig S) : Except String Unit := do
   for (waiting,farewell,mourners) in [(10,[],0),(9,[Order.jobs 209 1],0),(9,[.jobs 209 1],3)] do
     let v := rig.view (← gone waiting farewell mourners)
     need s!"a lost window with {waiting} commands: {v.exit}, {v.jobs}" (v.exit == some 0)
-    need s!"the last effects: {v.jobs}" (v.jobs == last)
+    need s!"the last effects: {v.jobs}" (v.jobs == if rig.denies then List.range 12 else last)
   over "one command more than there is place for" (gone 10 [.jobs 300 1] 3) .commands 11 10
   over "eleven commands behind an empty queue" (gone 0 [.jobs 300 11] 3) .commands 11 10
   over "the same without the loss" (rig.presses (← rig.full [[.jobs 200 10],[.jobs 300 1]]) 2) .commands 11 10
