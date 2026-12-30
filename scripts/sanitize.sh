@@ -38,7 +38,7 @@ c/lgtk_shm.c                | both  | lgtk_shm_create lgtk_shm_write lgtk_shm_se
 c/lgtk_assets.c             | both  | lgtk_font_bytes | Assets.c
 c/lgtk_wl.h                 | linux | | WaylandTransport.c
 c/lgtk_wl.c                 | linux | lgtk_wl_discard lgtk_wl_send lgtk_wl_recv lgtk_wl_take_bytes lgtk_wl_pool_create lgtk_wl_pool_write lgtk_wl_pool_destroy lgtk_wl_pipe lgtk_wl_pipe_read lgtk_wl_sink_prepare lgtk_wl_sink_write | WaylandTransport.c ShimPaths.c
-c/lgtk_wl_lean.c            | linux | lgtk_wl_lean_open lgtk_wl_lean_close lgtk_wl_lean_poll lgtk_wl_lean_recv lgtk_wl_lean_take lgtk_wl_lean_alloc lgtk_wl_lean_write lgtk_wl_lean_dispose lgtk_wl_lean_send lgtk_wl_lean_pipe lgtk_wl_lean_pipe_read lgtk_wl_lean_pipe_drop lgtk_wl_lean_sink lgtk_wl_lean_sink_write lgtk_wl_lean_sink_close | WaylandLean.c ShimPaths.c
+c/lgtk_wl_lean.c            | linux | lgtk_wl_lean_open lgtk_wl_lean_close lgtk_wl_lean_peer lgtk_wl_lean_poll lgtk_wl_lean_recv lgtk_wl_lean_take lgtk_wl_lean_alloc lgtk_wl_lean_write lgtk_wl_lean_dispose lgtk_wl_lean_send lgtk_wl_lean_pipe lgtk_wl_lean_pipe_read lgtk_wl_lean_pipe_drop lgtk_wl_lean_sink lgtk_wl_lean_sink_write lgtk_wl_lean_sink_close | WaylandLean.c ShimPaths.c
 c/macos/lgtk_audio.h        | both  | | MacAudio.c
 c/macos/lgtk_audio.c        | both  | lgtk_audio_open lgtk_audio_write lgtk_audio_status lgtk_audio_pause lgtk_audio_flush lgtk_audio_close lgtk_audio_render | MacAudio.c Offline.c
 c/macos/lgtk_audio_lean.c   | both  | lgtk_audio_lean_open lgtk_audio_lean_write lgtk_audio_lean_status lgtk_audio_lean_pause lgtk_audio_lean_flush lgtk_audio_lean_close | MacAudioLean.c
@@ -352,7 +352,7 @@ if [[ "$system" == Linux ]]; then
     [[ "$name" == name || -z "$name" ]] || faulty+=("-Wl,--wrap=$name")
   done
   build paths Tests/Backend/ShimPaths.c c/lgtk_posix.c c/lgtk_shm.c c/lgtk_wl.c c/lgtk_wl_lean.c "${faulty[@]}" \
-    -Wl,--wrap=pipe2 -Wl,--wrap=write -Wl,--wrap=sigtimedwait -Wl,--wrap=pthread_sigmask
+    -Wl,--wrap=pipe2 -Wl,--wrap=getsockopt -Wl,--wrap=write -Wl,--wrap=sigtimedwait -Wl,--wrap=pthread_sigmask
   check ShimPaths.c paths "$tmp/files"
 else
   faulty=("$runtime")

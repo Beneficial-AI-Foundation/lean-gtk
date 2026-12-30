@@ -15,6 +15,14 @@ its lists in its own functions before any check, and nothing here limits what it
 namespace LeanGtk.Spec
 
 /-- SECONDARY SPEC
+S-7. The focus order of a tree on the screen has one entry for each node of it, and at most as many stops, also when
+two nodes have the same identity. This is about the scope of one tree, not about the one that a window keeps. -/
+def focus_scope_size : Prop :=
+  ∀ (μ : Type) (lim : Limits) (root : LaidOut μ lim) (accept : Retained μ → Bool),
+    (Focus.Scope.ofTree root accept).entries.length = (Focus.nodes root).length ∧
+      (Focus.Scope.ofTree root accept).order.length ≤ (Focus.nodes root).length
+
+/-- SECONDARY SPEC
 S-7. What the limit for subscriptions counts. A subscription counts as at least one, so a list is no longer than its
 total. The commands of a window count with every shortcut, every reported conflict and every message, so none of
 their lists is longer than the total either. -/
@@ -33,20 +41,21 @@ def blocked_slots_bounded : Prop :=
     next.2.length ≤ subs.length ∧ next.1.entries.length ≤ lim.eventQueue
 
 /-- PRIMARY SPEC
-S-7. In every run of an X11 connection in use, at most `nodes` messages of all windows together wait outside the
+S-7. In every run of an X11 connection, until the last output, at most `nodes` messages of all windows
+together wait outside the
 queues of their windows. If `nodes` is zero there can still be one, that of a finished drop of files. And
 no list of subscriptions, of the application or of a window, has a total over `nodes`. A program that goes
 over this ends with the error of `turn_admission`. -/
 def window_lists_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : X11.Multi.State σ μ ε ρ lim) reports,
-    X11.Multi.Kept.Opened s → X11.Multi.Turns s reports t → t.inUse = true →
+    X11.Multi.Kept.Opened s → X11.Multi.Turns s reports t → t.running = true →
     ∀ m, t.runtime = some m →
       (m.todo.map fun x => x.2.unread.length).sum ≤ max 1 lim.nodes ∧
       Sub.total m.state.subscriptions ≤ lim.nodes ∧
       ∀ (o : WindowRoster.Owner) w, m.state.windows[o]? = some w → Sub.total w.subscriptions ≤ lim.nodes
 
 /-- PRIMARY SPEC
-S-7. In every state that the loop of Wayland, Win32 or AppKit reaches from its start with its window in use, at
+S-7. In every state that the loop of Wayland, Win32 or AppKit reaches from its start until the last output, at
 most `nodes` messages wait outside the queue, and the total of the subscriptions is at most `nodes`. -/
 def native_lists_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (rt : Runtime.State σ μ lim) waiting left,
@@ -54,7 +63,7 @@ def native_lists_bounded : Prop :=
     left.length ≤ lim.nodes ∧ Sub.total rt.subscriptions ≤ lim.nodes
 
 /-- PRIMARY SPEC
-S-7. The same in every run of an embedded session, whatever its host calls, until the end. As in
+S-7. The same in every run of an embedded session, whatever its host calls, until the exit code. As in
 `embed_backlog_bounded` the run began with `startChecked`, or at least one step was accepted. -/
 def embed_lists_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) model commands
@@ -64,7 +73,7 @@ def embed_lists_bounded : Prop :=
     s.leftover.length ≤ lim.nodes ∧ Sub.total s.state.subscriptions ≤ lim.nodes
 
 /-- PRIMARY SPEC
-S-7. The same in every script without a display, for one window and for several, until the end. With one window no
+S-7. The same in every script without a display, for one window and for several, until the exit code. With one window no
 message is left when a round returns. -/
 def headless_lists_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ),

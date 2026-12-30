@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 72 (its workers started during wave 71) — 4b and 4b.edit with the repair of L5 (done, merged); 4b.frame and 4b.step (wt, v73-step); 7b.x11 and 7b.total (wt, v72-total); 5c.late and 5c (wt, v72-service)
+Wave 73 (its workers started during wave 72) — 4b.frame and 4b.change (done, merged), then 4b.inv and 4b.route (wt, v74-step); 7b.after (wt, v73-after); 6d.hold and 6d.cover (wt, v73-press)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -345,9 +345,12 @@ toolkit publication and display acknowledgment disagree.
 | 6.native | Carry the results of 6a.run and 6c.gate to the native drivers: the pointer path of Wayland, the staged scale of macOS, Win32 and Wayland, and the reset of the gate after merged input on macOS (docs/publications.md). Also the grabs of 6b.grab, with the loss of a pointing device on Wayland | 6a.run, 6c.press | Backend/Wayland/,Backend/Mac/,Backend/Win/ | wt | done (2026-12-29) |
 | 6c.late | A press on a protected button must not count if it happened before the rest was over, also if the program was busy and read it later. Today both ends of the rest are times at which the loop read an event. Use the time stamps of the display besides the clock of the loop, fail closed, on X11, Wayland, macOS and Windows, or record per system why not | 6.native | Event/SecureAction,App/Route,App/Host,Security/PresentedInput,Security/PresentedNative,docs/publications.md | wt | done (2026-12-29) |
 | 6c.late.stamps | The part of 6c.late that macOS and Windows still miss: the pointer records of both shims carry no time stamp, so a press that waited is judged by the time of reading alone. Add GetMessageTime() (tags 8 to 13) and [NSEvent timestamp] as ms modulo 2^32 to the records, fill gestureTimeMs, ask SecureAction.anyLate in both loops and prove the same as wayland_made for them | 6c.late | c/,Backend/{Win,Mac}/{Event,Presented,Loop},Security/PresentedNative,Tests/{Win,Mac} | wt | done (2026-12-29) |
-| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-29) |
+| 6d.hold | Answer of the human, 2026-12-30: a press on a protected button is cancelled if it is held too long, and if the message of the button changes meanwhile. The time is a new value of `Limits`. A message has no equality in general, so say first how a change is noticed; if it cannot be noticed exactly, cancel in the doubtful case and say when | 6.native | App/Route,Event/Grab,Event/SecureAction,Core/Limits,Security/PresentedInput | wt | doing (2026-12-30) |
+| 6d.cover | Answer of the human, 2026-12-30: anything that covers a held protected button cancels the press, also a layer that takes no input. Prove it for the published view in every run, and that an uncovered press still clicks | 6.native | App/Route,Event/Grab,Security/PresentedInput | wt | doing (2026-12-30) |
+| 6d.test | Test 6d.hold and 6d.cover on the loops of X11, Wayland, Win32 and AppKit, just before and at the time, each with a press that counts. By someone who did not write the code | 6d.hold, 6d.cover | Tests/Event/SecureAction,Tests/App/Frames | wt | todo |
+| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps, 6d.hold, 6d.cover, 6d.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
-Exit criterion checked: [x] (2026-12-29, evidence below; CI run 52589784551 of 3ed3f8e, wave 65, is green on Linux, macOS and Windows)
+Exit criterion checked: [ ] (reopened on 2026-12-30 for 6d, two stricter rules that the human asked for. Before them it was checked on 2026-12-29, evidence below; CI run 52589784551 of 3ed3f8e, wave 65, is green on Linux, macOS and Windows)
 
 ### Frames and input exit evidence
 
@@ -364,8 +367,8 @@ Collected on 2026-12-29 by Claude Code. The acceptance tests are by a worker who
 | Just before and at the threshold | All of these, and `latePress` in the loops of X11, Wayland, Win32 and AppKit |
 | Publication and display disagree | `docs/publications.md` §8. One case has no test: `BitBlt` fails on Win32 |
 
-H-1 and H-8 stay PARTLY PROVED: no display system says when the user sees a view. H-9 is PROVED. Two choices about covers and long presses wait for
-the human under "Blocked / questions for the human"; today's behaviour is documented.
+H-1 and H-8 stay PARTLY PROVED: no display system says when the user sees a view. H-9 is PROVED. The human has decided on
+2026-12-30 that covers, long presses and changed messages cancel a press (6d); until then the old behaviour is documented.
 
 ## Phase 5 — Resource bounds
 
@@ -384,7 +387,8 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7a.step | Prove pending input cost preservation on expansion, replacement, normal and shutdown transitions | 7a | Backend/X11/Multi | wt | done (2026-12-28) |
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | done (2026-12-29) |
-| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest, 7b.x11 | Stability/WindowBounds | wt | doing (2026-12-30) |
+| 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest, 7b.x11 | Stability/WindowBounds | wt | done (2026-12-30) |
+| 7b.after | Close two holes that 7b.total found: the input that the X11 driver has read and not handed on, and the turns after the last output or a lost connection. Also the test of a stalled sound server | 7b.total | Driver/X11,Backend/X11/,Stability/Total | wt | doing (2026-12-30) |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
@@ -426,12 +430,12 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.lists | Bound the messages of one input that wait and the lists that a program returns in one turn, or refuse them before anything is kept. Say what cannot be bounded | 7b.embed | App/Host,App/Windows,App/Runtime,Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.wl | The counterpart of DisplayBounds for Wayland: changes, output, unfinished writes, buffers, descriptors and offers | 7b.native | Backend/Wayland/,Stability/WaylandDisplayBounds | wt | done (2026-12-29) |
 | 7b.rest | State what is kept together for the tables of the Wayland keymap and seat, the X11 key map, monitors, settings, icons, input method and drag and drop, the caches of layout and text, the tracks of `animation.scroll`, the bytes of the clipboard slot, and shortcuts given with the configuration. Limit what has no limit | 7b.lists, 7b.wl, 7c.rec.frame | Backend/Wayland/{Seat,XkbKeymap},Backend/X11,App/Animation,Text,Layout | wt | done (2026-12-30) |
-| 7b.x11 | State the bytes of the waiting X11 requests, the pictures of the waiting frames and the unread bytes while no output waits, over every run | 7b.rest | Backend/X11/,Stability/X11KeptBounds | wt | doing (2026-12-30) |
+| 7b.x11 | State the bytes of the waiting X11 requests, the pictures of the waiting frames and the unread bytes while no output waits, over every run | 7b.rest | Backend/X11/,Stability/X11KeptBounds | wt | done (2026-12-30) |
 | 7c.Reconcile | Prove depth at reconciliation with rejection before unsafe descent | 7c | Tree/Reconcile/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Event | Prove depth at hit testing with rejection before unsafe descent | 7c | Event/,Stability/TreeDepth | wt | done (2026-12-29) |
-| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7b.after, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -587,11 +591,16 @@ app effect. For the positive case, test two distinct edits that the program actu
 | 4a.observe | Compare all §4 outputs, public host access, refusals, termination and length. Prove inaccessible omitted fields and disabled channels absent | 4a.app, 4a.app, 4a.leaks, 4a.app, 4a.leaks | App/LoginObserver | wt | done (2026-12-30) |
 | 4b | Define input relation without output assumptions, justify shape/public context, prove initialization and distinct related edits | 4a.observe, 2c.deny, 6c.press | App/LoginRelation | wt | done (2026-12-30) |
 | 4b.edit | Prove edit, paste, composition and undo preservation via secret_fields and secret_values. Fix byte-limit divergence | 4b | App/LoginRelation | wt | done (2026-12-30) |
-| 4b.frame | Prove equal full and partial frames, titles, other controls, focus, configured/default accessibility and pointer | 4b.edit | App/LoginRelation | wt | doing (2026-12-30) |
-| 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | doing (2026-12-30) |
-| 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.step | Privacy/SecretTrace | wt | todo |
+| 4b.frame | Prove equal full and partial frames, titles, other controls, focus, configured/default accessibility and pointer | 4b.edit | App/LoginRelation | wt | done (2026-12-30) |
+| 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | split (into 4b.change, 4b.inv, 4b.route, 4b.host, 4b.turn) |
+| 4b.change | Every action of the host between two turns keeps two runs related and shows the same (`login_step_changes`) | 4b.frame | Privacy/LoginStep | wt | done (2026-12-30) |
+| 4b.inv | The invariant that the relation lacks: kept views, subscriptions and waiting messages come from the program. At the start, for each change of the host, step and resume, for one machine alone | 4b.change | App/LoginRelation | wt | doing (2026-12-30) |
+| 4b.route | Related machines with the invariant and related events: equal errors, equal shape of what is sent, related router states, by class of event | 4b.inv | App/Route,Privacy/LoginStep | wt | doing (2026-12-30) |
+| 4b.host | The same for `Host` and `Runtime.update`, with an attempt and equal answers, publication, focus and router state after it | 4b.route | App/Host,App/Runtime,Privacy/LoginStep | wt | todo |
+| 4b.turn | The turn of `Windows`, step and resume, replacement and closing of windows, sign-out. Then `login_public_step` over the whole type of inputs | 4b.host | App/Windows,Privacy/LoginStep | wt | todo |
+| 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.turn | Privacy/SecretTrace | wt | todo |
 | 4c.test | Exercise §4 paired traces, two processed edits and leak controls for mirror, title, error, schedule and effect | 4a.observe | Tests/App/SecretTrace | new | todo |
-| 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.step, 4c, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.turn, 4c, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -610,14 +619,15 @@ Treat this test as supporting evidence alongside the proof and platform isolatio
 | 5b | Define five-state protocol, scoped unique requests, deadlines and outcome-only interface. Reject mismatches, replay, obsolete owners and unsolicited replies | 5a | App/Authentication | new | done (2026-12-30) |
 | 5b.once | Prove auth_reply_once on reachable sessions including cancellation and expiry | 5b | Security/AuthSession | new | done (2026-12-30) |
 | 5b.owner | Prove auth_owner_live for scope and service origin | 5b.once | Security/AuthSession | wt | done (2026-12-30) |
-| 5c.late | Late replies of effects in the Wayland driver, as X11, Windows and macOS have them | 5a | Driver/Wayland,Driver/Late,Backend/Wayland/ | wt | doing (2026-12-30) |
-| 5c | Validate real platform response, isolate transport, unavailable on unsupported systems including shared X11, no fallback | 5b.owner, 5c.late, 9c.pin | Backend/Authentication,Driver/Authentication | wt | doing (2026-12-30) |
+| 5c.late | Late replies of effects in the Wayland driver, as X11, Windows and macOS have them | 5a | Driver/Wayland,Driver/Late,Backend/Wayland/ | wt | done (2026-12-30) |
+| 5c | Validate real platform response, isolate transport, unavailable on unsupported systems including shared X11, no fallback | 5b.owner, 5c.late, 9c.pin | Backend/Authentication,Driver/Authentication | wt | done (2026-12-30) |
+| 5c.reason | Give the host the typed reason why a request was unavailable. The program keeps seeing `unavailable` alone | 5c | Backend/Authentication/,Driver/Authentication | wt | todo |
 | 5c.trace | Prove auth_result_only for equal outcomes and public schedules including other app inputs during prompt | 5c, 4c | Privacy/AuthObservation | new | todo |
 | 5c.test | Test close cancellation, timeout, service loss, reordering, repeated prompts, bad origin and malformed replies | 5b | Tests/App/Authentication | new | done (2026-12-30) |
 | 5c.live | Verify real independent success with controlled service, disposable identity and synthetic canary absent from callbacks and logs | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | split (into 5c.live.service, 5c.live.prompt) |
 | 5c.live.service | A real success with polkitd, its helper, PAM and a text agent in a throwaway container, a disposable user, and a canary password that no callback and no log contains | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | todo |
 | 5c.live.prompt | The same with the prompt of GNOME Shell, headless, if a container can run it. Otherwise record the isolation of the prompt as an assumption from the review of 5a | 5c.live.service | docs/authentication.md,scripts/test-auth.sh | wt | todo |
-| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.late, 5c.live.service, 5c.live.prompt | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.late, 5c.reason, 5c.live.service, 5c.live.prompt | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -805,6 +815,11 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A bound in the type or in an invariant that is carried already is much cheaper than a new induction. Split a long `do` function into steps before proving something about it.
 * `LeanGtk.Env` exists already. A constructor named `step` in a `Run` hides the function `step` in the namespace of its theorems.
 * The kernel cannot reduce the Unicode tables: one full lookup took 9 GB. Prove facts about characters through a lemma about the search, or compute them in a test and say so.
+* Compare the signature of a D-Bus message and not only its decoded values: an empty map fits every map type.
+* A mutant that survives because a lower layer filters already needs a test of the upper layer alone.
+* A new function that uses a hash map can take over the specialisation of the compiler, which moves a name in Tests/Core/Recursion.lean.
+* A bound on unread or unsent bytes can miss the part that was used up and is still in the buffer. Bound the array.
+* A sum of large bounds hides a small part that grows. Compare each part with its own bound too.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -878,12 +893,19 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — L5, found while 4b was designed: a host that sets the value of a password field with `Windows.Input.assist` sees by the caret whether the value was the whole password. No bridge of the toolkit gets there. Repair in wave 72: a secret field refuses `setValue`, always with the same error.
 * 2026-12-30 — L5 is repaired: a field for a secret refuses `setValue` of assistive technology with one error for every value (`secret_assist`). `control_edit` says so now, and says the same as before for every other field.
 * 2026-12-30 — The relation of two sign-in runs assumes about an edit only that the shape after it (count, caret, selection) is equal, which the bullets show. Two different checks are allowed, with equal answers at each attempt. That the printable ASCII characters join no neighbour is computed by a test and not proved, so no theorem names two different passwords yet. 4c has to give one.
+* 2026-12-30 — The human answered both open questions about protected buttons with yes: a press is cancelled when it is held too long, when the message of the button changes during it, and when anything covers the button. Milestone 4 is open again until 6d is done, although its written criterion does not ask for this.
+* 2026-12-30 — The check that the compositor is GNOME Shell stops mistakes and not a hostile process of the same user, which could take the name of the shell or register its own agent. This is the main assumption of 5a. The real polkit and GNOME Shell were not asked yet: every test of 5c uses a mock (5c.live).
+* 2026-12-30 — `program_total_bounded` sums records, nodes, glyph records, text bytes and picture bytes separately. With the default limits the sums are far above any real use (about 7.4·10²² bytes): they say that the counted parts cannot grow without end, and nothing about the size of the process. The parts outside the sum are listed in docs/resource-bounds.md.
+* 2026-12-30 — More than 2·`children` session windows on X11 are refused with an error (7b.x11).
+* 2026-12-30 — `Login.Input.Related` and `Login.Change.Related` got one condition more (`Login.Fits`): a message that the host itself brings is no edit of the password that suits one editor alone. It speaks about inputs only, and a test shows that it is needed. The first version of 4b allowed such a message.
 
 ## Blocked / questions for the human
-None of these blocks a row. The present behaviour stays until there is an answer.
+None open.
 
-* 2026-12-29 (6c.test) — An approved press on a protected button has no time limit since #68: it counts whenever it ends over the button. If the button gets another message during the press but keeps its key, the release sends the new message. Should a press on a protected button be cancelled when its message changes, or after some time?
-* 2026-12-29 (6b.grab, 6c.test) — A layer that appears over a protected button during a press does not cancel the press. If the layer takes no input, the release still clicks. Should anything that covers a held protected button cancel the press?
+Answered:
+
+* 2026-12-30 (asked 2026-12-29, 6c.test) — Should a press on a protected button be cancelled when its message changes, or after some time? **Yes**, both. Row 6d.hold.
+* 2026-12-30 (asked 2026-12-29, 6b.grab and 6c.test) — Should anything that covers a held protected button cancel the press, also a layer that takes no input? **Yes.** Row 6d.cover.
 
 ## Log (append-only)
 * 2026-12-28 — wave 0 (phase 1, PR pending). Gate allowed 1% weekly, no 300-minute window reported, both thresholds 95%. Validated 167 task IDs and acyclic dependencies. Next 1a, 10a and 8a.format. Commit "wave 0: ledger".
@@ -959,3 +981,4 @@ None of these blocks a row. The present behaviour stays until there is an answer
 * 2026-12-29 — wave 69 (phases 5, 7, draft #58), 21:59 to 23:20 UTC: 7b.lists, 7b.wl and 9c.test done (3). Added 7b.rest (1). Open rows 43 to 41. CI run 52622624278 of wave 68 is green on Linux, macOS and Windows. Full gate on 4d3698e, as the filters and the gate changed: 58 of 59 steps in 1720 s with three workers beside it. check-hygiene.sh was killed for lack of memory in scan 1 (confirmed in the kernel log) and passed when repeated alone: 1251 modules, 5185 theorems. Boundary and sanitizers passed. 437 suites, 29417 declarations in 1038 modules, 1526 specs. After the gate only the ledger changed. No tasks returned. Commit "wave 69: record the wave".
 * 2026-12-30 — wave 70 (phases 5, 7, draft #58), 23:10 to 23:55 UTC: 7c.rec.key, 7c.rec.text, 7c.rec.font, 7c.rec.image and 9c.pin done (5). Added 7c.rec.lookup (1). Open rows 41 to 37. Full gate on 3951bb1, as the gate and the sandbox scripts changed: 60 of 60 steps in 946 s, Boundary and sanitizers passed. 437 suites, 29468 declarations in 1039 modules, 1535 specs. After the gate only the ledger changed. No tasks returned. The CI result of wave 69 is in the line of wave 71. Commit "wave 70: record the wave".
 * 2026-12-30 — wave 71 (phases 5, 7, 8, 9, draft #58), 23:45 to 01:15 UTC: 7c.rec.audio, 7c.rec.bus, 7c.rec.display, 7c.rec.cmap, 7c.rec.kern, 7c.rec.size, 7c.rec.app, 7c.rec, 7c.test, 7b.rest, 9.exit, 4a, 4a.app, 4a.leaks, 4a.observe, 5a, 5b, 5b.once, 5b.owner and 5c.test done (20). Added 7c.rec.cmap, 7c.rec.kern, 7c.rec.size, 7c.rec.app, 7b.x11, 4a.leaks, 5c.late, 5c.live.service and 5c.live.prompt (9). Split 7c.rec.lookup and 5c.live. Open rows 37 to 24. Milestone 7 checked. CI runs 52634086526 of wave 69 and 52643030965 of wave 70 are green on Linux, macOS and Windows. For this push: build, 442 suites, check-specs, codegen, source scan, API, capability coverage, property map, probes, x11-smoke, x11-fields and wayland-clipboard passed. The full gate, with the scan of all axioms, did not run here and is left to CI on Linux; it runs here before milestone 5 is checked. 1580 specs. Two repairs at the merge: the probe of the observer had outgrown the limit of Lean, and three names were missing in the lists of recursion. No tasks returned. Commit "wave 71: record the wave".
+* 2026-12-30 — wave 72 (phases 4, 5, 8, 9, draft #58), 01:12 to 03:05 UTC: 4b, 4b.edit, 5c.late, 5c, 7b.x11 and 7b.total done (6). Added 5c.reason, 7b.after, 6d.hold, 6d.cover and 6d.test (5). The human answered the two open questions about protected buttons with yes, so 6.exit and milestone 4 are open again. Open rows 24 to 24. CI run 52652452813 of wave 71 is green on Linux, macOS and Windows. Full gate on 1008b77, as C code and the gate changed: 60 of 61 steps in 743 s with three workers beside it. check-hygiene.sh was killed for lack of memory in scan 1 (exit 137, confirmed in the kernel log) and passed when repeated alone: 1305 modules, 5518 theorems. Boundary and sanitizers passed. 449 suites, 30745 declarations in 1093 modules, 1609 specs. After the gate only the ledger changed. No tasks returned. Commit "wave 72: record the wave".

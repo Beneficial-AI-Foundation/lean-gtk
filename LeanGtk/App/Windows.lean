@@ -52,11 +52,6 @@ inductive Input (μ ρ : Type) where
   | pump
   | quit
 
-/-- Whether this input says that the connection is gone. The loss of one window alone ends nothing. -/
-def Input.lost : Input μ ρ → Bool
-  | .native _ (.window .disconnected) => true
-  | _ => false
-
 /-- A window contains no copy of the application model. -/
 abbrev WindowState (μ : Type) (lim : Limits) := Runtime.State Unit μ lim
 
@@ -308,27 +303,27 @@ theorem Machine.allow_error {m : Machine σ μ ε ρ lim} {out : Output μ ε} {
       (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations ∨ kind = .nodes) :=
   Commands.Demand.check_error (m.allow_demand out ▸ failed)
 
-/-- `allow` with the turns that no host refuses, so that no end fails for a limit: the one with the last
-output, and every turn after that or after the connection is gone. -/
-def Machine.permit (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) : Result Unit :=
-  if out.exit.isNone && !ended then m.allow out else .ok ()
+/-- `allow` with the one turn that no host refuses, so that no end fails for a limit: the one with the last
+output. A turn after the connection is lost is asked like any other. -/
+def Machine.permit (m : Machine σ μ ε ρ lim) (out : Output μ ε) : Result Unit :=
+  if out.exit.isNone then m.allow out else .ok ()
 
 /-- When a turn is admitted. -/
-theorem Machine.permit_iff (m : Machine σ μ ε ρ lim) (ended : Bool) (out : Output μ ε) :
-    m.permit ended out = .ok () ↔ (out.exit = none → ended = false → m.allow out = .ok ()) := by
+theorem Machine.permit_iff (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
+    m.permit out = .ok () ↔ (out.exit = none → m.allow out = .ok ()) := by
   unfold permit
-  cases out.exit <;> cases ended <;> simp
+  cases out.exit <;> simp
 
-/-- What is admitted before the end fits. -/
-theorem Machine.permit_fits {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε}
-    (ok : m.permit ended out = .ok ()) (more : out.exit = none) (here : ended = false) : m.Fits :=
-  allow_fits ((m.permit_iff ..).mp ok more here)
+/-- What is admitted before the last output fits. -/
+theorem Machine.permit_fits {m : Machine σ μ ε ρ lim} {out : Output μ ε}
+    (ok : m.permit out = .ok ()) (more : out.exit = none) : m.Fits :=
+  allow_fits ((m.permit_iff ..).mp ok more)
 
-/-- A refusal is that of `allow`, before the end. -/
-theorem Machine.permit_error {m : Machine σ μ ε ρ lim} {ended : Bool} {out : Output μ ε} {e : Error}
-    (failed : m.permit ended out = .error e) : out.exit = none ∧ ended = false ∧ m.allow out = .error e := by
+/-- A refusal is that of `allow`, before the last output. -/
+theorem Machine.permit_error {m : Machine σ μ ε ρ lim} {out : Output μ ε} {e : Error}
+    (failed : m.permit out = .error e) : out.exit = none ∧ m.allow out = .error e := by
   unfold permit at failed
-  cases h : out.exit <;> cases ended <;> simp_all
+  cases h : out.exit <;> simp_all
 
 /-- Continue without fresh input until this becomes false. Blocked commands
 alone wait for capacity, without busy polling. -/

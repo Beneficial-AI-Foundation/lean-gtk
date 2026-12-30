@@ -527,11 +527,12 @@ def grant (m n : Name) : Bool :=
       `LeanGtk.Driver.MacAudio.write, `LeanGtk.Driver.MacAudio.status, `LeanGtk.Driver.MacAudio.hold,
       `LeanGtk.Driver.MacAudio.flush, `LeanGtk.Driver.MacAudio.closeQueue].contains n
   | `LeanGtk.Driver.Wayland => [`IO.monoNanosNow, `LeanGtk.Driver.Wayland.connect,
-      `LeanGtk.Driver.Wayland.close, `LeanGtk.Driver.Wayland.poll, `LeanGtk.Driver.Wayland.recv,
+      `LeanGtk.Driver.Wayland.close, `LeanGtk.Driver.Wayland.peer, `LeanGtk.Driver.Wayland.poll, `LeanGtk.Driver.Wayland.recv,
       `LeanGtk.Driver.Wayland.take, `LeanGtk.Driver.Wayland.alloc, `LeanGtk.Driver.Wayland.write,
       `LeanGtk.Driver.Wayland.dispose, `LeanGtk.Driver.Wayland.send, `LeanGtk.Driver.Wayland.pipe,
       `LeanGtk.Driver.Wayland.pipeRead, `LeanGtk.Driver.Wayland.pipeDrop, `LeanGtk.Driver.Wayland.sink,
       `LeanGtk.Driver.Wayland.sinkWrite, `LeanGtk.Driver.Wayland.sinkClose].contains n
+  | `LeanGtk.Driver.Authentication => n == `IO.monoNanosNow || n == `IO.Process.getPID
   | `LeanGtk.Driver.Shm => [`LeanGtk.Driver.Shm.openSegment, `LeanGtk.Driver.Shm.copy,
       `LeanGtk.Driver.Shm.send].contains n
   | `LeanGtk.Driver.Posix => transport.contains n

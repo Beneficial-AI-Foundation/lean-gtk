@@ -2,6 +2,10 @@
 
 ## Not released yet
 
+* **Wayland:** a program can ask polkit to authenticate the user, if its host gives `Driver.Wayland.run` the new argument
+  `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
+  outcomes and never the password. All other drivers answer `unavailable`. So far this was tested against a mock of
+  polkit only, not the real one. [What it promises, and how to use it](docs/authentication.md).
 * **Changed, password fields:** Control or ⌘ with the left and right arrow goes to the beginning and the end of a `SecureField`.
   Until now it stopped at the words of the password, and everybody could see the caret there.
 * **Changed:** a space typed into a text field no longer scrolls the `ScrollView` around the field. The field could lose the
@@ -118,8 +122,8 @@
   inside the window. Add `(table m).subscription` to the program's `subscriptions`; this also puts the shortcuts
   in force. An exhaustive `match` on `Sub`, or a pattern `⟨…⟩` on a `Menu.Item`, needs an update.
 * `Driver.run` and its siblings take `late` as their last optional argument: an effect handler may leave an
-  effect for another thread to answer (`Driver.Late`), and the X11, Windows and macOS loops wake for the answer
-  without asking again and again. Not on Wayland yet. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
+  effect for another thread to answer (`Driver.Late`), and the loops on X11, Windows, macOS and Wayland wake for the answer
+  without asking again and again. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
   that runs the macOS loop itself. Calls stay as they are; only code that uses
   `@Driver.run` as a value of the old type has to change.
 * **macOS:** files can be dropped on the window. `onFileDrop` gets the paths as on Windows, and the pointer shows

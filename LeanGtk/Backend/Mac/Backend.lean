@@ -149,25 +149,26 @@ private def settle (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
     wakeAt := if idle then out.wakeAt.map (s.epoch + ·) else none})
 
 -- Every turn of the program comes through here. One that asks for more than the limits allow is an error
--- before anything of it is kept or carried out. The last output, and the turns after the window is gone, are not
--- refused, because the end must not fail for a limit.
+-- before anything of it is kept or carried out. The last output is not refused, because the end must not fail for a
+-- limit. The turns after the connection or the window is gone are checked like all others: answers to effects can
+-- still come then, and a program could answer each with more commands.
 private def commit (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
     (out : HostOutput μ ε) (weight : Runtime.Weight out.retryCommands := .count _) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  if out.exit.isNone && !s.gone then Runtime.allow rt out weight
+  if out.exit.isNone then Runtime.allow rt out weight
   settle s rt out weight
 
 private theorem commit_split {s : State σ μ ε ρ lim} {rt : Runtime.State σ μ lim} {out : HostOutput μ ε}
     {w : Runtime.Weight out.retryCommands} {r : State σ μ ε ρ lim × Output μ ε}
     (h : commit s rt out w = .ok r) :
-    (out.exit = none → s.gone = false → Runtime.allow rt out w = .ok ()) ∧ settle s rt out w = .ok r := by
+    (out.exit = none → Runtime.allow rt out w = .ok ()) ∧ settle s rt out w = .ok r := by
   simp only [commit,bind,Except.bind] at h
   split at h
   · split at h
     · contradiction
-    · exact ⟨fun _ _ => by assumption,h⟩
+    · exact ⟨fun _ => by assumption,h⟩
   · rename_i free
-    exact ⟨fun last lives => absurd (by rw [last,lives]; rfl) free,h⟩
+    exact ⟨fun last => absurd (by rw [last]; rfl) free,h⟩
 
 -- One turn of the program with this input. Here the load of what waits is counted anew.
 private def turn (s : State σ μ ε ρ lim) (e : HostInput μ ρ) : Result (State σ μ ε ρ lim × Output μ ε) :=
@@ -434,11 +435,15 @@ private theorem follows_as {old old' new new' : Runtime.State σ μ lim} {report
     rw [host'] at k
     exact f.plain h k
 
-/-- The native window is gone. The turns that are left only end the program. -/
-def State.lost (s : State σ μ ε ρ lim) : Bool := s.gone
+/-- The last output has not been made. A program whose window is gone still runs, until its last effects are out.
+After the last output every step is an error. -/
+def State.running (s : State σ μ ε ρ lim) : Bool := !s.finished
 
-/-- The window is there and the last output has not been made. -/
-def State.inUse (s : State σ μ ε ρ lim) : Bool := !s.gone && !s.finished
+/-- After the last output a step is an error. -/
+theorem step_ended {s : State σ μ ε ρ lim} {i : HostInput μ ρ} (ended : s.running = false) :
+    ∃ e, step s i = .error e := by
+  have over : s.finished = true := by simpa [State.running] using ended
+  exact ⟨_,by simp only [step,accept,over,↓reduceIte,bind,Except.bind,throw,throwThe,MonadExceptOf.throw]; rfl⟩
 
 /-- The actual end of a turn with this result of the runtime, also when it fails. -/
 def Turned (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
@@ -454,13 +459,13 @@ check. -/
 theorem turn_checked (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
     (result : Result (State σ μ ε ρ lim × Output μ ε)) :
     Turned s rt out result ↔
-      if out.exit = none ∧ s.lost = false then
+      if out.exit = none then
         (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
           Runtime.allow rt out = .ok () ∧ Settled s rt out result
       else Settled s rt out result := by
-  unfold Turned Settled State.lost
+  unfold Turned Settled
   simp only [commit,bind,Except.bind]
-  cases last : out.exit <;> cases gone : s.gone <;> simp
+  cases last : out.exit <;> simp
   cases Runtime.allow rt out <;> simp [eq_comm]
 
 set_option maxHeartbeats 1000000 in
@@ -1248,7 +1253,7 @@ structure Committed (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (origin :
   suffix : r.1.deferred = out.retryCommands
   continuation : r.1.continuation = Runtime.continuation rt out
   reported : Reported out r.2
-  allowed : r.1.inUse = true → Runtime.allow rt out = .ok ()
+  allowed : r.1.running = true → Runtime.allow rt out = .ok ()
 
 set_option maxHeartbeats 2000000 in
 private theorem committed (bound : s.bound p mode) (h : commit s rt out = .ok r) :
@@ -1265,14 +1270,14 @@ private theorem committed (bound : s.bound p mode) (h : commit s rt out = .ok r)
        refine ⟨bound,rfl,(restore_same rt _ _).2.2.1,(restore_same rt _ _).1,(restore_same rt _ _).2.2.2,rfl,rfl,?_,
          fun use => ?_⟩
        rotate_left
-       · simp only [State.inUse,Bool.and_eq_true,Bool.not_eq_true'] at use
-         exact first (by simpa using use.2) use.1
+       · simp only [State.running,Bool.not_eq_true'] at use
+         exact first (by simpa using use)
        unfold Reported
        rw [shown]
        exact ⟨_,rfl⟩)
 
 /-- What a turn keeps in a window in use fits. -/
-theorem Committed.fits {now : Instant} (h : Committed p mode now rt out r) (use : r.1.inUse = true) :
+theorem Committed.fits {now : Instant} (h : Committed p mode now rt out r) (use : r.1.running = true) :
     Runtime.Fits r.1.runtime r.1.deferred r.1.leftover := by
   have f := Runtime.allow_fits (h.allowed use)
   have left : r.1.leftover = out.retry := by
@@ -1371,7 +1376,7 @@ theorem Adjustment.subscriptions (h : Adjustment s t) : t.runtime.subscriptions 
   cases h <;> rfl
 
 /-- An adjustment is no turn: the window is in use as before. -/
-theorem Adjustment.inUse (h : Adjustment s t) : t.inUse = s.inUse := by cases h <;> rfl
+theorem Adjustment.running (h : Adjustment s t) : t.running = s.running := by cases h <;> rfl
 
 /-- A drained queue and no continuation mean the ordinary pump enters
 the runtime unchanged. This also covers delivery after enqueue. -/

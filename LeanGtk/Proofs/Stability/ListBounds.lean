@@ -5,6 +5,9 @@ import LeanGtk.Spec.Stability.ListBounds
 
 namespace LeanGtk.Proofs
 
+theorem focus_scope_size : Spec.focus_scope_size :=
+  fun _ _ root accept => Focus.Scope.ofTree_size root accept
+
 theorem subscription_total : Spec.subscription_total :=
   fun _ subs => ⟨Sub.length_total subs,fun _ => Sub.commands_total⟩
 

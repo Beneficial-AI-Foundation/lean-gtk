@@ -97,15 +97,16 @@ end of the program, and so may you.
 - If you had submitted fresh input, the same input fails again until something else has
   made room: the end of a task, the answer to an effect, a timer, or for the
   activations a later `.clock`. You may submit those first and retry. Or submit
-  `.native (.window .closed)`, which is not refused, and drain the end.
+  `.native (.window .closed)` and drain the end. It is asked like any other input, so it
+  is refused if the last commands of the program do not fit either. Then drop the session.
 - If you had submitted `.resume`, `session.more` is still true. So no other input is
   accepted, and the same `.resume` fails again. Cancel your tasks and drop the
   session.
 
-A turn with the exit code is never refused, and neither is any turn after it or
-after `.closed` or `.disconnected`. So the end cannot fail for a limit.
-`Session.ended` tells whether that time has come. Drop the session soon after:
-nothing bounds it any more.
+A turn with the exit code is never refused. So the last output cannot fail for a limit.
+Every other turn is asked, also after `.closed` or `.disconnected`: answers to effects
+can still come then, and a program could answer each with more commands.
+`Session.ended` tells whether the exit code is out. Drop the session then.
 
 `embed_step_admission`, `embed_backlog_bounded`, `embed_lists_bounded` and
 `embed_backlog_progress` in `LeanGtk.Proofs` state this for every run of a session.

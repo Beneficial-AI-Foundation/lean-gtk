@@ -160,6 +160,7 @@ private def several (cfg : Config lim) : Rig (Desk (Many lim)) where
     d.sendTo (.taskDone · id (.done n))
   pass ns d := {d with time := d.time+ns}.sendTo fun _ => .clock (d.time+ns)
   lose d := d.sendTo (.native · (.window .disconnected))
+  denies := true
   view d :=
     {waiting := d.inner.2.machine.waiting.length,live := d.inner.2.machine.activations
      jobs := d.jobs.map (·.2),done := d.inner.2.machine.state.model.done,exit := d.exit}

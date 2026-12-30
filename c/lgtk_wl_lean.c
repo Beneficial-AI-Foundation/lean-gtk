@@ -3,7 +3,7 @@
 private opaque Endpoint : Type
 @[extern "lgtk_wl_lean_open"] private opaque connect (path : @& ByteArray) (poolBudget : UInt32) : IO Endpoint
 @[extern "lgtk_wl_lean_close"] private opaque close (e : @& Endpoint) : IO Unit
-@[extern "lgtk_wl_lean_poll"] private opaque poll (e : @& Endpoint) (write : Bool) (ms : UInt32) : IO UInt32
+@[extern "lgtk_wl_lean_poll"] private opaque poll (e : @& Endpoint) (write : Bool) (ms ear : UInt32) : IO UInt32
 @[extern "lgtk_wl_lean_recv"] private opaque recv (e : @& Endpoint) (capacity : UInt32) : IO (Option (ByteArray × UInt32))
 @[extern "lgtk_wl_lean_take"] private opaque take (e : @& Endpoint) (length : UInt32) : IO ByteArray
 @[extern "lgtk_wl_lean_alloc"] private opaque alloc (e : @& Endpoint) (key : UInt64) (size : UInt32) : IO Unit
@@ -16,6 +16,7 @@ private opaque Endpoint : Type
 @[extern "lgtk_wl_lean_sink"] private opaque sink (e : @& Endpoint) (key : UInt64) : IO (Except UInt32 UInt32)
 @[extern "lgtk_wl_lean_sink_write"] private opaque sinkWrite (e : @& Endpoint) (key : UInt64) (data : @& ByteArray) (offset length : UInt32) : IO (Except UInt32 UInt32)
 @[extern "lgtk_wl_lean_sink_close"] private opaque sinkClose (e : @& Endpoint) (key : UInt64) : IO Unit
+@[extern "lgtk_wl_lean_peer"] private opaque peer (e : @& Endpoint) : IO UInt64
 
 One driver owns a connected endpoint. Close in finally, including protocol
 failure and EOF. Calls serialize for lifetime safety. The finalizer is only
@@ -139,24 +140,41 @@ LEAN_EXPORT lean_obj_res lgtk_wl_lean_close(b_lean_obj_arg h) {
     return finish(e, "Wayland close", release_all(e), lean_box(0));
 }
 
+/* The process that listens on this socket: its user in the upper half, its number
+   in the lower one. The number is 0 if this process cannot name it, and
+   everything is 0 if the kernel does not say. */
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_peer(b_lean_obj_arg h) {
+    LOCK(h);
+    struct ucred who = {0};
+    socklen_t size = sizeof(who);
+    uint64_t peer = 0;
+    if (!getsockopt(e->fd, SOL_SOCKET, SO_PEERCRED, &who, &size) && size == sizeof(who) && who.pid > 0)
+        peer = (uint64_t)who.uid << 32 | (uint32_t)who.pid;
+    return finish(e, "Wayland peer", 0, lean_box_uint64(peer));
+}
+
 /* Mask: readable 1, writable 2, hangup/error 4, all of the socket. The pipe has
    bytes or ended: 8. The sink in slot i takes bytes or is broken: 16 << i.
    Every open sink is waited for, so close one that has nothing left to write.
+   `ear` is a socket of the caller that another thread writes to, or all ones for
+   none. It is only watched: 4096 when it has bytes. The caller keeps it open
+   during the call and reads it.
    Zero on timeout or interrupt.
    Recompute deadlines in Lean. Drain readable bytes even with a hangup. */
-LEAN_EXPORT lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg h, uint8_t write, uint32_t ms) {
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg h, uint8_t write, uint32_t ms, uint32_t ear) {
     if (ms > 60000) return failure("Wayland timeout", EINVAL);
     LOCK(h);
-    struct pollfd p[2 + SINKS] = { /* the kernel passes over -1 */
+    struct pollfd p[3 + SINKS] = { /* the kernel passes over -1 */
         {.fd = e->fd, .events = POLLIN | (write ? POLLOUT : 0)}, {.fd = e->reader, .events = POLLIN}};
     for (int i = 0; i < SINKS; ++i) p[2 + i] = (struct pollfd){.fd = e->sinks[i], .events = POLLOUT};
-    int n = poll(p, 2 + SINKS, (int)ms);
+    p[2 + SINKS] = (struct pollfd){.fd = (int)ear, .events = POLLIN};
+    int n = poll(p, 3 + SINKS, (int)ms);
     int code = n < 0 && errno != EINTR ? errno : 0;
     int mask = 0;
     if (n > 0) {
         mask = (p[0].revents & POLLIN ? 1 : 0) | (p[0].revents & POLLOUT ? 2 : 0) |
                (p[0].revents & (POLLERR | POLLHUP | POLLNVAL) ? 4 : 0);
-        for (int i = 1; i < 2 + SINKS; ++i) if (p[i].revents) mask |= 4 << i;
+        for (int i = 1; i < 3 + SINKS; ++i) if (p[i].revents) mask |= 4 << i;
     }
     return finish(e, "Wayland poll", code, lean_box_uint32(mask));
 }

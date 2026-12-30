@@ -128,8 +128,8 @@ These contradict no statement above. All were measured in this version.
   first view with it, so that view still has images for the old scale. On X11 a change of the scale alone also
   changes the logical size; `.resized` tells it before that view is made. On macOS, Windows and Wayland, if a
   view with a new size fails, the window keeps its old geometry, but the program is not told the old size again.
-* **Late answers to effects** (`Driver.Late`) work on X11, Windows and macOS. The Wayland driver does not take them
-  yet.
+* **Late answers to effects** (`Driver.Late`) work on X11, Windows, macOS and Wayland. On Wayland the loop first asks for one
+  after the first `.later` of the run, and an answer waits while bytes for the compositor or a descriptor from it are on their way.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
   for the answer (`panel` and `dialog`), and on X11 with `Driver.runWithPortals` and a desktop portal. Without
   it, and on Wayland, the command is counted as refused. Without a portal the answer is `.failed`, and the
@@ -878,7 +878,7 @@ path resolution applies. A resize can require both a new pool and the
 previous one until the compositor releases the old buffers.
 
 The [driver](../LeanGtk/Driver/Wayland.lean) uses the monotonic clock and
-fifteen operations from the [native binding](../c/lgtk_wl_lean.c). The
+sixteen operations from the [native binding](../c/lgtk_wl_lean.c). The
 [scheduler](../LeanGtk/Backend/Wayland/Loop.lean) orders buffer operations
 and handles short writes, backpressure and pending keyboard descriptors.
 The [Linux transport](../c/lgtk_wl.c) limits each receive to 64 KiB and
@@ -893,6 +893,10 @@ segment. Retries after a positive short write send only remaining bytes.
 The size seals allow pixel writes. A peer can retain its
 own descriptor after shutdown. Cleanup closes the local endpoint and
 releases queued descriptors, pools, the open pipe of a paste and the descriptors of open copies.
+
+With the argument `authentication` the driver also asks the kernel for the process behind the socket and opens the
+session bus. If that process is GNOME Shell it opens the system bus for polkit as well. Without the argument neither bus is
+opened. The two sockets are fixed and no environment variable is read. See [Trusted authentication](authentication.md).
 
 Run `scripts/test-wayland-transport.sh`, `scripts/test-wayland-lean.sh`
 and `scripts/test-wayland-driver.sh` to check the transport, native value
@@ -1057,31 +1061,33 @@ reproduced after `lake build` from the repository root.
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `LeanGtk/Driver/App.lean` | 7 | Program entry |
+| `LeanGtk/Driver/App.lean` | 27 | Program entry |
+| `LeanGtk/Driver/Authentication.lean` | 192 | Authentication on GNOME: two buses, a thread, a mutex |
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
-| `LeanGtk/Driver/Display.lean` | 34 | Startup authority reads |
+| `LeanGtk/Driver/Display.lean` | 41 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
+| `LeanGtk/Driver/WriteHistory.lean` | 372 | Checked writes to a service, one decision for each attempt |
 | `LeanGtk/Driver/Late.lean` | 94 | Answers to effects from other threads: queue under a mutex |
-| `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 118 | Display and optional bus IO |
+| `LeanGtk/Driver/Posix.lean` | 334 | Socket lifetime, wake-up pair and foreign declarations |
+| `LeanGtk/Driver/Run.lean` | 316 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
-| `LeanGtk/Driver/Wayland.lean` | 50 | Wayland socket, pool and pipe bindings |
+| `LeanGtk/Driver/Wayland.lean` | 93 | Wayland socket, pool and pipe bindings, wake-up for late answers |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **1135** | 697 without sound |
+| **Lean driver total** | **2158** | 1720 without sound |
 | `c/lgtk_posix_common.h` | 169 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 120 | Linux connection and bounded directory reads, 289 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
 | `c/macos/lgtk_posix.c` | 71 | Darwin connection and unsupported directory grant, 240 lines including the shared header |
 | `c/lgtk_wl.c` | 241 | Wayland transport, descriptor, pool and pipe operations |
 | `c/lgtk_wl.h` | 68 | Transport interface and limits |
-| `c/lgtk_wl_lean.c` | 353 | Wayland endpoint ownership and Lean value conversion |
+| `c/lgtk_wl_lean.c` | 371 | Wayland endpoint ownership, its peer, and Lean value conversion |
 | `c/macos/lgtk_appkit.m` | 1058 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |

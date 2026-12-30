@@ -98,11 +98,13 @@ def pulse_loop_writes_in_order : Prop :=
 
 /-- PRIMARY SPEC
 M-10 (bounded queues): after any events at most `maxUnsent lim` bytes wait to be written (about
-16.8 MB with the default limits), whatever the server does. The driver is told to wait for a
-writable socket exactly while the socket is open, the session has not ended, and bytes wait. -/
+16.8 MB with the default limits), whatever the server does. The buffer in which they stand also has
+bytes that were written already, but never more than half of it, so it has at most twice as many.
+The driver is told to wait for a writable socket exactly while the socket is open, the session has
+not ended, and bytes wait. -/
 def pulse_loop_queue_bounded : Prop :=
   ∀ (lim : Limits) (h : History lim), LoopReached lim h →
-    h.state.unsent.length ≤ maxUnsent lim ∧
+    h.state.unsent.length ≤ maxUnsent lim ∧ h.state.offer.1.size ≤ 2 * maxUnsent lim ∧
     (h.state.plan.write = true ↔
       h.state.course ≠ .ended ∧ h.state.link.isOpen = true ∧ h.state.unsent ≠ [])
 

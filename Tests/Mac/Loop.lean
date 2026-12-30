@@ -4,6 +4,7 @@ import LeanGtk.Core.Bytes.Writer
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.SecureField
+import Tests.Backend.AuthElsewhere
 import Tests.Kit.Suite
 import Tests.Mac.Backlog
 import Tests.Fuzz.Common
@@ -906,8 +907,11 @@ private def Ran.during (r : Ran) : List (Nat × UInt32) :=
     fun (t, limit) => (t - asked, limit)
 
 private def runLate (fonts : LayoutFonts lim) (plan : List (Nat × Nat × Option Nat)) (frames : Bool := false)
-    (questions : Nat := 1) (input : List (Nat × ByteArray) := []) (defers : Bool := true) : Ran := Id.run do
+    (questions : Nat := 1) (input : List (Nat × ByteArray) := []) (defers : Bool := true)
+    (door : Bool := false) : Ran := Id.run do
   let ops := later defers
+  let ops := if door then
+    {ops with jobs := {ops.jobs with effect := Backend.AuthElsewhere.door.elsewhere ops.jobs.effect}} else ops
   let cfg : Config Note lim := { backend := { fonts, controlMotion := false }, size := ⟨32, 32⟩ }
   let s : Result (State Nat Note Nat Nat Nat lim) := start (asker questions frames) cfg
   let mut last : Later := { plan, input := (epoch, geometry) :: input.map fun (t, b) => (epoch + t, b) }
@@ -935,6 +939,8 @@ private def lateAnswers (fonts : LayoutFonts lim) : IO Nat := do
   bad := bad + (← expect s!"beside frames ({busy.text})" (busy.told [7, 1042, 9]))
   bad := bad + (← expect s!"the same waits as without late answers ({busy.during.length})"
     (plain.told [7, 9] && busy.during.length ≥ 11 && busy.during == plain.during))
+  let door := runLate fonts [] (defers := false) (door := true)
+  bad := bad + (← expect s!"no authentication service ({door.text})" (door.told Backend.AuthElsewhere.marks))
   bad := bad + (← expect "without them the host is never asked" (plain.last.fetches == 0 && busy.last.fetches > 0))
   let typed := runLate fonts answer (input := [150, 200, 250].map fun t => (t * milli, record 14 (label := "a")))
   bad := bad + (← expect s!"input goes on ({typed.text})" (typed.told [7, 8, 8, 8, 1042, 9]))

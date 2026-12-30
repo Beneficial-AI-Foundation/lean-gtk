@@ -33,6 +33,14 @@ structure State where
 /-- Start a new application. Never reset the generation when closing the last window. -/
 def empty : State := ⟨0,[],∅,∅,fun k h => by simp at h⟩
 
+/-- One window that is open from the start, for a driver that has no other. -/
+def sole (key : WindowKey := .main) : State :=
+  ⟨1,[key],(∅ : Std.HashMap WindowKey Nat).insert key 1,∅,fun k h => by
+    rw [Std.HashMap.getElem?_insert] at h
+    split at h
+    · rename_i eq; simp [beq_iff_eq.mp eq]
+    · simp at h⟩
+
 /-- Resolve a key for newly arriving input. Queued work keeps its original owner. -/
 def State.owner? (s : State) (k : WindowKey) : Option Owner :=
   s.births[k]?.map fun n => ⟨k,min n s.generation⟩
@@ -42,6 +50,14 @@ def State.owners (s : State) : List Owner := s.order.filterMap s.owner?
 
 /-- Gate both delivery and state reuse on the entire lifetime. -/
 def State.live (s : State) (o : Owner) : Bool := s.owner? o.key == some o
+
+/-- Exactly this window is open. -/
+theorem sole_live (key : WindowKey) (o : Owner) : (sole key).live o = true ↔ o = ⟨key,1⟩ := by
+  obtain ⟨k,birth⟩ := o
+  simp only [State.live,State.owner?,sole,Std.HashMap.getElem?_insert,beq_iff_eq]
+  by_cases h : key = k
+  · subst h; simp [eq_comm]
+  · simp [h,Ne.symm h]
 
 /-- Every open window is in the list. -/
 theorem State.live_mem {s : State} {o : Owner} (h : s.live o = true) : o ∈ s.owners := by

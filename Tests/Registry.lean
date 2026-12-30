@@ -71,10 +71,17 @@ import Tests.Tree.Environment
 import Tests.App.Program
 import Tests.App.ActivationHistory
 import Tests.App.Bounds
+import Tests.X11.Waiting
+import Tests.X11.Total
 import Tests.App.Authentication
+import Tests.Wayland.Late
+import Tests.Backend.Authentication
+import Tests.Backend.AuthElsewhere
+import Tests.Backend.AuthReach
 import Tests.Core.LimitTriples
 import Tests.App.Login
 import Tests.App.LoginRelation
+import Tests.App.LoginFrame
 import Tests.App.LoginObserver
 import Tests.Wayland.DisplayBounds
 import Tests.Core.Recursion
@@ -524,10 +531,15 @@ def registry : List Suite := [
   App.Program.suite,
   App.ActivationHistory.suite,
   App.Bounds.suite,
+  X11.Waiting.suite,
+  X11.Total.suite,
   App.Authentication.suite,
+  Wayland.Late.suite,
+  Backend.Authentication.suite, Backend.AuthElsewhere.suite, Backend.AuthReach.suite,
   Core.LimitTriples.suite,
   App.Login.suite,
   App.LoginRelation.suite,
+  App.LoginFrame.suite,
   App.Login.Channels.suite,
   App.LoginObserver.suite,
   Wayland.DisplayBounds.suite,

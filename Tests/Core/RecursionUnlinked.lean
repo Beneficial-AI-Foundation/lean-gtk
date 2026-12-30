@@ -7,6 +7,7 @@ import LeanGtk.Driver.Assets
 import LeanGtk.Driver.Audio
 import LeanGtk.Driver.AudioSession
 import LeanGtk.Driver.DeviceAudio
+import LeanGtk.Driver.Authentication
 import LeanGtk.Driver.Display
 import LeanGtk.Driver.Fonts
 import LeanGtk.Driver.Late
@@ -40,8 +41,9 @@ namespace Tests.Core.RecursionUnlinked
 
 /-- Loops that run as long as the program or the session does. The last action of a round is the next round, and
 the compiler makes a jump of it. `Driver.drive` is the loop of every window system. `run` of a driver has it in
-its own code. The two `serve` are the threads of sound. -/
-private def forever : List String := ["Driver.Audio.serve","Driver.DeviceAudio.serve","Driver.Mac.run",
+its own code. The two `serve` are the threads of sound, and the two of `Hall` are that of authentication. -/
+private def forever : List String := ["Driver.Audio.serve","Driver.Authentication.Hall.converse",
+  "Driver.Authentication.Hall.work","Driver.DeviceAudio.serve","Driver.Mac.run",
   "Driver.Wayland.run","Driver.Win.run","Driver.drive"]
 
 #guard forever.all (tailLoops% [LeanGtk.Driver]).contains

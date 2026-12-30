@@ -1,3 +1,4 @@
+import LeanGtk.Spec.Stability.AppKeptBounds
 import LeanGtk.Spec.Stability.TreeDepth
 
 /-! # What the text of a window keeps (Plan.md §4.1 S-4, S-6, §4.4 T-3, review/PLAN.md §7b)
@@ -57,11 +58,12 @@ def field_editors_kept : Prop :=
 def glyphRecords {μ : Type} (t : LaidOut μ lim) : Nat :=
   ((HitTarget.paintOrder t).map fun n => (n.node.paragraph.map (·.run.glyphs.length)).getD 0).sum
 
-/-- The tree that a window has on the screen keeps bounded text: each paragraph has at most `paragraphBytes` glyph
-records and graphemes, its lines share them, and there is at most one more line. All paragraphs together have at
-most `nodes` · `paragraphBytes` records. -/
+/-- The tree that a window has on the screen has at most `nodes` nodes and keeps bounded text: each paragraph has at
+most `paragraphBytes` glyph records and graphemes, its lines share them, and there is at most one more line. All
+paragraphs together have at most `nodes` · `paragraphBytes` records. -/
 def TextBounded {μ : Type} {lim : Limits} (s : Host.State μ lim) : Prop :=
-  ∀ root, s.route.root = some root → root.Worded ∧ glyphRecords root ≤ lim.nodes * lim.paragraphBytes
+  ∀ root, s.route.root = some root →
+    root.Worded ∧ glyphRecords root ≤ lim.nodes * lim.paragraphBytes ∧ Nested.nodes root ≤ lim.nodes
 
 /-- PRIMARY SPEC
 S-4, S-6. The paragraphs of a window. In every initialized run of one window and of a set of windows, ordinary or
@@ -87,5 +89,15 @@ def screen_text_bounded_hosts : Prop :=
     (∀ profile negotiated (m : Windows.Machine σ μ ε ρ lim) entries,
       X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries →
       ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → TextBounded w.host)
+
+/-- PRIMARY SPEC
+S-4, S-6. The same in every state that a host can reach: for every window of a set of windows, also on an X11
+connection where each read of the clipboard needs its own grant, and for the one window of Wayland, Win32 and
+AppKit, also after the last output. -/
+def kept_screen_bounded : Prop :=
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (m : Windows.Machine σ μ ε ρ lim), KeptWindows m →
+    ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → TextBounded w.host) ∧
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) running (rt : Runtime.State σ μ lim) waiting left,
+    NativeWindow p running rt waiting left → TextBounded rt.host
 
 end LeanGtk.Spec
