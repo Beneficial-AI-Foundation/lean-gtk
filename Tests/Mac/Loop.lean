@@ -1687,7 +1687,9 @@ where
     (record tag (x*64) (30*64) (stamp := some stamp)).set! 4 (if b == 3 then 1 else 0)
 
 private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) : Except String Kit.HeldButton.Played := do
-  let host : Host.Config Note lim := {routing := {secure := Kit.HeldButton.secure}}
+  let host : Host.Config Note lim := {routing := {
+    secure := Kit.HeldButton.secure,recognizers := Kit.HeldButton.recognizers story
+    onGesture := fun _ _ => Kit.HeldButton.recognized .got story}}
   let cfg : Config Note lim := {backend := {fonts,controlMotion := false,host},size := ⟨80,60⟩}
   let p := Kit.HeldButton.program .got (fun | .got n => some n | _ => none) .fin story
   let s : State Kit.HeldButton.Face Note Nat Nat Nat lim ← (start p cfg).mapError toString
