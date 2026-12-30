@@ -84,22 +84,25 @@ def validate_review(path, review):
     validate_reviewer(path, review)
     string(f"{path}.revision", review["revision"], r"[0-9a-f]{40}")
     f = review["fingerprint"]
-    fields(f"{path}.fingerprint", f, {"total", "claim", "toolchain", "theorems", "definitions", "policy"})
+    fields(f"{path}.fingerprint", f, {"total", "claim", "toolchain", "theorems", "definitions", "tests", "policy"})
     for name in ("total", "claim"):
         string(f"{path}.fingerprint.{name}", f[name], SHA)
     string(f"{path}.fingerprint.toolchain", f["toolchain"])
     if f["policy"] is not None:
         string(f"{path}.fingerprint.policy", f["policy"], SHA)
-    for name in ("theorems", "definitions"):
+    for name in ("theorems", "definitions", "tests"):
         if not isinstance(f[name], dict):
             raise ValueError(f"{path}.fingerprint.{name} must be an object")
     for name, theorem in f["theorems"].items():
         string(f"{path}.fingerprint.theorems", name, QUALIFIED)
-        fields(f"{path}.fingerprint.theorems.{name}", theorem, {"statement", "axioms"})
+        fields(f"{path}.fingerprint.theorems.{name}", theorem, {"statement", "axioms", "label", "docstring"})
+        string(f"{path}.fingerprint.theorems.{name}.label", theorem["label"], "PRIMARY|SECONDARY")
+        string(f"{path}.fingerprint.theorems.{name}.docstring", theorem["docstring"], SHA)
         string(f"{path}.fingerprint.theorems.{name}.statement", theorem["statement"], SHA)
         strings(f"{path}.fingerprint.theorems.{name}.axioms", theorem["axioms"])
-    for name, digest in f["definitions"].items():
-        string(f"{path}.fingerprint.definitions.{name}", digest, r"[0-9a-f]{16}")
+    for part in ("definitions", "tests"):
+        for name, digest in f[part].items():
+            string(f"{path}.fingerprint.{part}.{name}", digest, r"[0-9a-f]{16}")
 
 
 def validate_claim(key, claim):

@@ -23,7 +23,7 @@ Exit codes: 0 nothing refused, 1 something refused or a page that is out of date
 The two pages hold only what is the same for every build of the same sources (`stable`). So they show an answer only if
 a person reviewed the sentence, and a draft as a proposal beside the answer "unknown".
 
-**Renewing a review.** `review` prints what a person has to read, and a record. It writes nothing, on purpose: the
+**Renewing a review.** `review` prints what a person has to read, what changed since the last time, and a record. It writes nothing, on purpose: the
 person pastes the record over "text_review" of that claim, runs --write, and commits only that. It takes one
 claim, and only on a clean tree, so a review cannot slip in with other work. No theorem certifies an English
 sentence, so a record says who read it. The answer of a claim that only a model reviewed stays "unknown".
@@ -135,6 +135,10 @@ def git(*args):
     return out.strip()
 
 
+def tracked():
+    return set(git("ls-files", "-z").split("\0")) - {""}
+
+
 def source():
     # A setting of the user can hide new files from `git status`.
     return {"revision": git("rev-parse", "HEAD"), "clean": not git("status", "--porcelain", "--untracked-files=all")}
@@ -205,6 +209,67 @@ def read_suites(wanted):
                     "file": path.relative_to(ROOT).as_posix(), "runs": any(f"{n}.suite" in listed for n in own),
                     "tests": [t[1] for t in tests if not bare[t.start()].isspace()]})
     return suites
+
+
+LEAN = re.compile(r"""(?P<string>(?<!\w)r(?P<h>\#*)".*?"(?P=h)|"(?:[^"\\]|\\.)*")|(?P<char>(?<![\w'])'(?:\\.[^'\n]*|[^\\'\n])')"""
+                  r"|(?P<line>--[^\n]*)|(?P<block>/-)", re.S)
+
+
+def without_comments(text):
+    """Lean source without comments, empty lines and blanks at the end of a line. The rest of the white space stays, since
+    indentation has a meaning in Lean. Inside the braces of an interpolated string nothing is dropped: a `--` there can
+    be a part of a string, and what follows it is code."""
+    out, code, i, depth = [], "", 0, 0
+
+    def tidy(s):
+        return re.sub(r"\n(?:[ \t]*\n)+", "\n", re.sub(r"[ \t]+(?=\n)", "", s))
+    while m := LEAN.search(text, i):
+        code, i = code + text[i:m.start()], m.end()
+        if m["string"]:
+            for c in m["string"]:
+                depth = depth + 1 if c == "{" else max(0, depth - 1) if c == "}" else depth
+            out, code = [*out, tidy(code), m["string"]], ""
+        elif m["char"] or depth:
+            code += m[0]
+        else:
+            if m["block"]:
+                level = 1
+                while level and (e := re.compile(r"/-|-/").search(text, i)):
+                    level, i = level + (1 if e[0] == "/-" else -1), e.end()
+            if not code.endswith((" ", "\n")) and not text[i:i + 1].isspace():
+                code += " "
+            elif not code.endswith("\n") and code.strip(" "):
+                i += len(text[i:]) - len(text[i:].lstrip(" "))
+                code = code.rstrip(" ") + " "
+    return "".join([*out, tidy(code + text[i:])]).strip() + "\n"
+
+
+def read_test_files(suites, names):
+    """The files that make each suite what it is, with their hashes. For a suite of the test program: its file and every
+    file under Tests/ that this one imports, directly or not, whether or not a denial test uses it. For a script: the
+    script and the files and folders of scripts/ and Tests/ that it names, and the same for each scripts/test-* among them.
+    Comments count in everything but Lean, because in a script a `#` can also be a line of C."""
+    known, found = tracked(), {}
+    for name in sorted(names):
+        script = f"scripts/{name}.sh"
+        todo, files = [f["file"] for f in suites.get(name, [])] + [script] * (script in known), {}
+        while todo:
+            file = todo.pop()
+            if file in files or not (ROOT / file).is_file():
+                continue
+            data = (ROOT / file).read_bytes()
+            if file.endswith(".lean"):
+                text = without_comments(data.decode("utf-8").replace("\r\n", "\n"))
+                files[file] = sha(text)
+                todo += [m.replace(".", "/") + ".lean" for m in re.findall(r"\bimport\s+(?:all\s+)?(Tests\.[\w.]+)", text)]
+            else:
+                files[file] = sha(data)
+                if file == script or file.startswith("scripts/test-"):
+                    for path in re.findall(r"(?<![\w/])(?:scripts|Tests)/[\w./-]+", data.decode("utf-8", "replace")):
+                        path = path.rstrip("./")
+                        todo += [path] if path in known else [k for k in known if k.startswith(path + "/")]
+        found[name] = files
+    return found
 
 
 def outcome(name):
@@ -293,6 +358,8 @@ def collect(args):
     toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
     # The inventory is read from the source, which is the same for every platform. The policy ran for this one only.
     here = {"revision": before["revision"], "platform": args.platform, "toolchain": toolchain}
+    names = {s for c in claims.values() for s in c["evidence"]["tests"]["suites"]}
+    suites = read_suites(names)
     policies = {}
     for name in sorted({c["evidence"]["deployment"]["policy"] for c in claims.values()} - {None}):
         if (ROOT / name).is_file():
@@ -303,7 +370,7 @@ def collect(args):
     return {
         "registry": registry, "graph": graph, "source": before, "platform": args.platform, "toolchain": toolchain,
         "primary": primary, "map": read_map((ROOT / "docs/property-map.md").read_text(encoding="utf-8")),
-        "suites": read_suites({s for c in claims.values() for s in c["evidence"]["tests"]["suites"]}),
+        "suites": suites, "test_files": read_test_files(suites, names),
         "results": read_results(args.results),
         "live": [{**c, **here} for c in checks], "installation": installation, "policies": policies,
         "revisions": {r: known_revision(r) for r in sorted({c["revision"] for c in claims.values()} | {
@@ -338,8 +405,9 @@ def by_proof(graph):
 
 def fingerprint(claim, x):
     """What a reviewer of the claim relied on. It changes with the words, the evidence that the claim names, the statements,
-    any definition of this project that a statement reaches, the axioms, the toolchain (which stands for Lean's own
-    definitions) and the policy. It does not change with a proof, a comment, a bound name or a place in a file."""
+    their docstrings and labels, any definition of this project that a statement reaches, the axioms, the files of the
+    tests, the toolchain (which stands for Lean's own definitions) and the policy. It does not change with a proof, another
+    comment in Lean, a bound name or a place in a file."""
     proofs, constants = by_proof(x["graph"]), x["graph"]["constants"]
     theorems, todo, roots = {}, [], set()
     for name in sorted(claim["evidence"]["lean"]["theorems"]):
@@ -349,7 +417,8 @@ def fingerprint(claim, x):
         spec = rows[0]["spec"]["name"]
         roots.add(spec)
         todo.append(spec)
-        theorems[name] = {"statement": constants[spec]["sha"], "axioms": sorted(rows[0]["axioms"])}
+        theorems[name] = {"statement": constants[spec]["sha"], "axioms": sorted(rows[0]["axioms"]),
+                          "label": rows[0]["kind"], "docstring": sha(words(rows[0]["doc"]))}
     seen = set()
     while todo:
         name = todo.pop()
@@ -363,13 +432,27 @@ def fingerprint(claim, x):
     policy = claim["evidence"]["deployment"]["policy"]
     parts = {"claim": sha({k: v for k, v in claim.items() if k != "text_review"}), "toolchain": x["toolchain"],
              "theorems": theorems, "definitions": full,
+             "tests": {f: h for s in claim["evidence"]["tests"]["suites"] for f, h in x["test_files"].get(s, {}).items()},
              "policy": x["policies"].get(policy, {}).get("sha256") if policy else None}
     # The short hashes only tell a reader where to look. `total` decides.
-    return {"total": sha(parts), **parts, "definitions": {m: h[:16] for m, h in full.items()}}
+    return {"total": sha(parts), **parts, **{k: {n: h[:16] for n, h in parts[k].items()} for k in ("definitions", "tests")}}
 
 
 def changes(old, new):
-    """Where two fingerprints differ, in words."""
+    """Where two fingerprints differ: (refused?, words). What a statement or the claim says is refused until somebody reads
+    it again. A test or a description that somebody edited only leaves the claim without its review, so it is unknown."""
+    for what in hard_changes(old, new):
+        yield True, what
+    for t in sorted(old["theorems"].keys() & new["theorems"].keys()):
+        for part in ("docstring", "label"):
+            if old["theorems"][t][part] != new["theorems"][t][part]:
+                yield False, f"the {part} of the statement of {t}"
+    for f in sorted(old["tests"].keys() | new["tests"].keys()):
+        if old["tests"].get(f) != new["tests"].get(f):
+            yield False, f"the test file {f}"
+
+
+def hard_changes(old, new):
     if old["claim"] != new["claim"]:
         yield "the words, the scope or the list of evidence of the claim"
     if old["toolchain"] != new["toolchain"]:
@@ -385,7 +468,7 @@ def changes(old, new):
             yield f"the axioms of {t}"
     for m in sorted(old["definitions"].keys() | new["definitions"].keys()):
         if old["definitions"].get(m) != new["definitions"].get(m):
-            yield f"a definition of {m} that a statement uses"
+            yield f"a definition in {m.replace('.', '/')}.lean that a statement uses"
     if old["policy"] != new["policy"]:
         yield "the policy"
 
@@ -594,8 +677,8 @@ class Judge:
         if now is None:
             self.refuse("review: what was reviewed cannot be found any more")
         elif r["fingerprint"]["total"] != now["total"]:
-            for what in list(changes(r["fingerprint"], now)) or ["something that the parts do not show"]:
-                self.refuse(f"review: changed since the review: {what}")
+            for bad, what in list(changes(r["fingerprint"], now)) or [(True, "something that the parts do not show")]:
+                (self.refuse if bad else self.unknown)(f"review: changed since the review: {what}")
         if r["kind"] != "person":
             self.unknown("review: only a model has reviewed the sentence, and no person")
         return f"The sentence was reviewed by {reviewer(r)}, at commit {r['revision']}."
@@ -759,13 +842,19 @@ beside it and links to what it rests on. [security.json](security.json) says the
 * **No proof certifies an English sentence.** A proof is about a statement in the language Lean. That a sentence here says
   no more than its evidence is the judgment of a person. Each answer says who made it and when. Without that person the
   answer is "unknown", and the sentence is only a proposal.
+* **A review is about what the person saw.** That is the sentence with its exceptions, the statements with their
+  descriptions, the definitions that they use, and the files of the tests that are named. When one of these changes, the
+  answer is gone until a person looks again. A changed proof or a comment in Lean code is no such change.
+* **Some things cannot be detected here.** A computer program that calls itself a person in a review looks like a person.
+  Results of checks and reviews carry no signature, so somebody who invents them with care is not found out. They are worth
+  as much as the people and the way by which they came.
 
 | Word | Meaning |
 |---|---|
 | supported | Everything that the answer names is there, and a person reviewed the sentence. |
 | supported in part | The same. But the sentence is a part of a larger promise, and the whole promise is not proved. |
-| unknown | Something is missing: the review, a test, or what only your own installation can show. |
-| refused | The evidence does not fit the sentence, or something changed after the review. Do not rely on it. |
+| unknown | Something is missing: the review, a test, or what only your own installation can show. Or a test or a description changed after the review. |
+| refused | The evidence does not fit the sentence, or the sentence, a statement or a definition changed after the review. Do not rely on it. |
 
 """
 TAIL = """\
@@ -851,6 +940,9 @@ def page(data, order):
             out.append(f"* **Holds only together with:** {others}.\n")
         for reason in c["refused"]:
             out.append(f"* **Refused:** {reason}.\n")
+        for reason in c["missing"]:
+            if reason.startswith("review: changed since the review: "):
+                out.append(f"* **Changed since the review:** {reason[34:]}. A person has to look again.\n")
         out.append("\n| Evidence | What there is |\n|---|---|\n")
         for kind, found in evidence_rows(c):
             text = "<br>".join(found) or "None."
@@ -866,7 +958,7 @@ def page(data, order):
 
 def broken_links(text, folder):
     """Links of a page that lead nowhere in this repository, also those to a file that only this checkout has."""
-    known = set(git("ls-files", "-z").split("\0"))
+    known = tracked()
     def headings(t):
         return {re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^#+ (.*)$", t, re.M)}
     for target in re.findall(r"(?<!\\)\]\(([^)]*)\)", text):
@@ -961,8 +1053,14 @@ def review(x, key, by, kind):
         print(f"  {t['statement']['file']}:{t['statement']['line']} {t['statement']['name']}\n    {t['description']}")
     for reason in r["source"]["refused"]:
         print(f"  refused now: {reason}")
-    print("  Changed since the last review: " + ("; ".join(changes(old["fingerprint"], now)) or "nothing"
-                                                  if old != "pending" else "there was none"))
+    print("  Files of its tests:" + "".join(f"\n    {f}" for f in sorted(now["tests"])))
+    files = {t["proof"]["name"]: t["statement"]["file"] for t in r["evidence"]["lean"]["found"]}
+    if old == "pending":
+        print("  Changed since the last review: there was none")
+    else:
+        print(f"  Changed since the last review (git diff {old['revision']} -- FILE shows it):")
+        for _, what in list(changes(old["fingerprint"], now)) or [(False, "nothing")]:
+            print(f"    {what}" + "".join(f" ({file})" for t, file in files.items() if what.endswith(" " + t)))
     rec = {"by": by, "kind": kind, "date": datetime.date.today().isoformat(), "revision": x["source"]["revision"], "fingerprint": now}
     print("\nNothing was written. If the sentence says no more than the statements above, the definitions that they use and the\n"
           f'other evidence, paste this as "text_review" of {key} and commit it alone:\n')
@@ -1030,6 +1128,9 @@ def main():
         for key, c in report["claims"].items():
             for reason in c["source"]["refused"] + c["build"]["refused"]:
                 print(f"refused: {key}: {reason}", file=sys.stderr)
+            for reason in c["source"]["missing"]:
+                if reason.startswith("review: changed"):  # Nothing fails for it, but it can be why a page is out of date.
+                    print(f"unknown: {key}: {reason}", file=sys.stderr)
         count = {s: sum(c["status"] == s for c in report["claims"].values())
                  for s in ("supported", "supported in part", "unknown", "refused")}
         print("security-report: " + ", ".join(f"{n} {s}" for s, n in count.items()))

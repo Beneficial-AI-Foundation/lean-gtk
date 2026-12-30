@@ -14,13 +14,19 @@ beside it and links to what it rests on. [security.json](security.json) says the
 * **No proof certifies an English sentence.** A proof is about a statement in the language Lean. That a sentence here says
   no more than its evidence is the judgment of a person. Each answer says who made it and when. Without that person the
   answer is "unknown", and the sentence is only a proposal.
+* **A review is about what the person saw.** That is the sentence with its exceptions, the statements with their
+  descriptions, the definitions that they use, and the files of the tests that are named. When one of these changes, the
+  answer is gone until a person looks again. A changed proof or a comment in Lean code is no such change.
+* **Some things cannot be detected here.** A computer program that calls itself a person in a review looks like a person.
+  Results of checks and reviews carry no signature, so somebody who invents them with care is not found out. They are worth
+  as much as the people and the way by which they came.
 
 | Word | Meaning |
 |---|---|
 | supported | Everything that the answer names is there, and a person reviewed the sentence. |
 | supported in part | The same. But the sentence is a part of a larger promise, and the whole promise is not proved. |
-| unknown | Something is missing: the review, a test, or what only your own installation can show. |
-| refused | The evidence does not fit the sentence, or something changed after the review. Do not rely on it. |
+| unknown | Something is missing: the review, a test, or what only your own installation can show. Or a test or a description changed after the review. |
+| refused | The evidence does not fit the sentence, or the sentence, a statement or a definition changed after the review. Do not rely on it. |
 
 ## The questions
 

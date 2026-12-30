@@ -268,6 +268,22 @@ class Claims(unittest.TestCase):
         self.x["primary"].append((s["proofs"][0]["name"], F["words"](s["doc"].removeprefix("SECONDARY SPEC"))))
         self.loses([HELLO], "specs.csv does not say")
 
+    def test_description(self):
+        """The words and the label of a statement, which the person read beside it."""
+        name = "LeanGtk.Proofs.pulse_closed_commands"
+        s = next(s for s in self.x["graph"]["specs"] if s["proofs"] and s["proofs"][0]["name"] == name)
+        old = dict(s)
+        n = next(i for i, p in enumerate(self.x["primary"]) if p[0] == name)
+        s["doc"] += " It covers every sound server."
+        self.x["primary"][n] = (name, F["words"](s["doc"].removeprefix("PRIMARY SPEC")))
+        self.loses([PULSE], f"the docstring of the statement of {name}$", "unknown")
+        s.update(old, doc=old["doc"].replace(". ", ".\n  "))
+        self.x["primary"][n] = (name, F["words"](old["doc"].removeprefix("PRIMARY SPEC")))
+        self.loses([], "")
+        s.update(old, kind="SECONDARY", doc=old["doc"].replace("PRIMARY", "SECONDARY", 1))
+        del self.x["primary"][n]
+        self.loses([PULSE], f"the label of the statement of {name}$", "unknown")
+
     def test_axiom(self):
         s = next(s for s in self.x["graph"]["specs"] if s["spec"]["name"].endswith(".pulse_closed_commands"))
         s["axioms"] = s["axioms"] + ["sorryAx"]
@@ -366,11 +382,11 @@ class Elaborated(unittest.TestCase):
         for what, change in (
                 ("the statement of", {"LeanGtk/Spec/Security/T": e.SPEC.replace("∀ n : Nat, 0 < code n", "True"),
                                       "LeanGtk/Proofs/Security/T": e.PROOF.replace("fun n => deep_pos n", "trivial")}),
-                ("a definition of LeanGtk.Code", {"LeanGtk/Code": structure.replace("⟨7⟩", "⟨8⟩")}),
-                ("a definition of LeanGtk.Code", {"LeanGtk/Code": structure.replace("  top : Nat\n", "  top : Nat\n  more : Nat := 0\n")
+                ("a definition in LeanGtk/Code.lean", {"LeanGtk/Code": structure.replace("⟨7⟩", "⟨8⟩")}),
+                ("a definition in LeanGtk/Code.lean", {"LeanGtk/Code": structure.replace("  top : Nat\n", "  top : Nat\n  more : Nat := 0\n")
                                                   .replace("⟨7⟩", "⟨7, 0⟩")})):
             with self.subTest(change):
-                got = "\n".join(F["changes"](base, e.print_of({**files, **change})))
+                got = "\n".join(what for bad, what in F["changes"](base, e.print_of({**files, **change})) if bad)
                 self.assertIn(what, got)
 
     def test_wider_predicate(self):
@@ -381,13 +397,14 @@ class Elaborated(unittest.TestCase):
                  "LeanGtk/Proofs/Security/T": e.PROOF.replace("fun n => deep_pos n", "fun n => .mk _ (deep_pos n)")}
         wide = {**files, "LeanGtk/Code": code.replace("0 < n", "0 ≤ n"),
                 "LeanGtk/Proofs/Security/T": files["LeanGtk/Proofs/Security/T"].replace("deep_pos n", "Nat.zero_le _")}
-        self.assertEqual(list(F["changes"](e.print_of(files), e.print_of(wide))), ["a definition of LeanGtk.Code that a statement uses"])
+        self.assertEqual(list(F["changes"](e.print_of(files), e.print_of(wide))), [(True, "a definition in LeanGtk/Code.lean that a statement uses")])
 
 
 class Sources(unittest.TestCase):
     """What the report reads from files, in the copy."""
 
-    def suite(self, change, file="Tests/Pulse/Request.lean"):
+    def after(self, file, change):
+        """The report on reviewed claims after a change of one file of the tests."""
         path = COPY / file
         old = path.read_text(encoding="utf-8")
         new = change(old)
@@ -396,9 +413,13 @@ class Sources(unittest.TestCase):
             path.write_text(new, encoding="utf-8")
             x = good()
             x["suites"] = F["read_suites"](set(x["suites"]))
+            x["test_files"] = F["read_test_files"](x["suites"], set(x["test_files"]))
         finally:
             path.write_text(old, encoding="utf-8")
-        c = F["build"](x)["claims"]
+        return F["build"](x)
+
+    def suite(self, change, file="Tests/Pulse/Request.lean"):
+        c = self.after(file, change)["claims"]
         for key in (PASSWORD, HELLO, SEALED):
             self.assertTrue(c[key]["status"].startswith("supported"), c[key])
         return c[PULSE]["status"], "\n".join(c[PULSE]["source"]["refused"])
@@ -416,6 +437,47 @@ class Sources(unittest.TestCase):
                 self.assertEqual(status, "refused")
                 self.assertRegex(why, r'has [02] tests "every fixed byte')
         self.assertEqual(self.suite(lambda t: t.replace(line, line + " -- it is true"))[0], "supported")
+
+    def test_review_covers_the_tests(self):
+        """What a test does can change behind its name. The claim waits for a person, and nothing is refused."""
+        request, prop, kit = "Tests/Pulse/Request.lean", "Tests/Kit/Prop.lean", "Tests/Kit/Suite.lean"
+        script, body = "scripts/test-restricted.py", "private def strict : Bool :="
+        for what, file, old, new, lost in (
+                ("emptied behind its name", request, body, f"{body} true\nprivate def strictOld : Bool :=", [PULSE]),
+                # scripts/sanitize.sh names the folder Tests/Backend, and suites there import the same helpers.
+                ("a helper that is always true", prop, None, "\ndef always : Bool := true\n", [PULSE, SEALED]),
+                ("a helper of a helper", "Tests/Kit/Gen.lean", None, "\ndef always : Bool := true\n", [PULSE, SEALED]),
+                ("the helper of every suite", kit, "  if ok then", "  if true then", [HELLO, PASSWORD, PULSE, SEALED]),
+                ("indentation", request, f"\n{body}", f"\n {body}", [PULSE]),
+                ("a script", script, None, "\nx = 1\n", [SEALED]),
+                ("a source of a script", "Tests/Backend/Restricted/Witness.c", None, "\n#define X\n", [SEALED])):
+            with self.subTest(what):
+                report = self.after(file, lambda t: t.replace(old, new, 1) if old else t + new)
+                self.assertFalse(F["refused"](report))
+                for key, c in report["claims"].items():
+                    reason = f"review: changed since the review: the test file {file}"
+                    self.assertEqual(reason in c["source"]["missing"], key in lost, key)
+                    if key != CAMERA:
+                        self.assertEqual(c["answer"], "unknown" if key in lost else c["sentence"], key)
+        # Only the second script names this one.
+        self.assertIn("scripts/test-restricted-hello.py", F["read_test_files"]({}, {"test-restricted"})["test-restricted"])
+        for what, file, change in (
+                ("comments", request, lambda t: "/- One /- more -/ -/\n" + t.replace(body, f"-- It is \"strict\".\n\n/- Words. -/\n{body} /- here -/")),
+                ("blank lines", prop, lambda t: t.replace("\n\n", "\n\n\n") + "  \n\n"),
+                ("a suite that no claim names", "Tests/Pulse/Stream.lean", lambda t: t + "\ndef always : Bool := true\n")):
+            with self.subTest(what):
+                for key, c in self.after(file, change)["claims"].items():
+                    self.assertEqual(c["answer"], "unknown" if key == CAMERA else c["sentence"], c["source"])
+
+    def test_comments(self):
+        same = F["without_comments"]
+        for a, b in (("a -- b\n  c", "a\n  c"), ("a /- x /- y -/ z -/ b", "a b"), ("a\n\n/-- x\n-/\nb  ", "a\nb"), ("'\"' -- x", "'\"'"),
+                     ('r#"a"-- b"# -- x', 'r#"a"-- b"#')):
+            self.assertEqual(same(a), same(b))
+        for a, b in (("a\n  b", "a\n    b"), ("a b", "ab"), ("a/- x -/b", "ab"), ('"a -- b"', '"a -- c"'), ('"a  \n\n b"', '"a\n b"'), ('"a /- b"', '"a /- c"'),
+                     ('s!"{f "--"} {g}"', 's!"{f "--"} {h}"'), ('s!"{f "x"}}} {f "--"} {g}"', 's!"{f "x"}}} {f "--"} {h}"'),
+                     ('"}" s!"{f "--"} {g}"', '"}" s!"{f "--"} {h}"'), ("x'\"' -- a\"", "x'\"' -- b\""), ("x' -- y\nz", "x -- y\nz"), ("r\"\\\" -- a\nb", "r\"\\\" -- a\nc")):
+            self.assertNotEqual(same(a), same(b))
 
     def test_suite(self):
         for what, file, old, new, reason in (
@@ -465,6 +527,10 @@ class Sources(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(ValueError):
                 c["text_review"] = {**review, field: bad}
                 read()
+        for part, bad in (("tests", {"Tests/S.lean": "none"}), ("tests", []), ("definitions", {"LeanGtk.A": 1})):
+            with self.subTest(part), self.assertRaisesRegex(ValueError, f"fingerprint.{part}"):
+                c["text_review"] = {**review, "fingerprint": {**review["fingerprint"], part: bad}}
+                read()
         c["text_review"] = review
         for bad in (c["answer"] + " ", c["answer"] + "\u200b", "a\u00a0b", "a\u202eb", "a\nb", ""):
             with self.subTest(bad), self.assertRaises(ValueError):
@@ -474,19 +540,21 @@ class Sources(unittest.TestCase):
         """Words that would hide or invent something on the page if they were markup."""
         for bad in ("No. <!--", "No.</td><b>supported</b>", "No. | none | none |", "[proved](https://example.invalid)", "**supported** `x`",
                     "It does ~~not~~ do it.", "$\\color{white}{x}$", "&lt;b&gt;", "a \\| b"):
-            for field in ("answer", "question", "operation", "exclusions", "permitted_differences"):
-                with self.subTest((bad, field)):
-                    x = good()
-                    x["registry"]["claims"][PULSE][field] = [bad] if field[-1] == "s" else bad
-                    reviewed(x, PULSE)
-                    x["map"]["M-9"]["promise"] = bad
-                    text = F["pages"](F["build"](x), list(x["registry"]["claims"]))["docs/security.md"]
-                    self.assertIn(F["plain"](bad), text)
-                    self.assertNotRegex(text.replace("<!-- Written by", "").replace("<br>", ""), r"(?<!\\)<[!/a-z]|(?<!\\)~~|(?<!\\)\$|(?<!\\)&")
-                    self.assertNotIn("](https:", text.replace("\\]", ""))
-                    for line in text.splitlines():
-                        if line.startswith("| [") and "(#" in line:
-                            self.assertEqual(len(re.findall(r"(?<!\\)\|", re.sub(r"\\\\", "", line))), 4, line)
+            with self.subTest(bad):
+                x = good()
+                put = {f: f"{bad} {n}" for n, f in enumerate(("answer", "question", "operation", "exclusions", "permitted_differences", "promise"))}
+                for field in list(put)[:-1]:
+                    x["registry"]["claims"][PULSE][field] = [put[field]] if field[-1] == "s" else put[field]
+                reviewed(x, PULSE)
+                x["map"]["M-9"]["promise"] = put["promise"]
+                text = F["pages"](F["build"](x), list(x["registry"]["claims"]))["docs/security.md"]
+                for words in put.values():
+                    self.assertIn(F["plain"](words), text)
+                self.assertNotRegex(text.replace("<!-- Written by", "").replace("<br>", ""), r"(?<!\\)<[!/a-z]|(?<!\\)~~|(?<!\\)\$|(?<!\\)&")
+                self.assertNotIn("](https:", text.replace("\\]", ""))
+                for line in text.splitlines():
+                    if line.startswith("| [") and "(#" in line:
+                        self.assertEqual(len(re.findall(r"(?<!\\)\|", re.sub(r"\\\\", "", line))), 4, line)
 
     def test_links(self):
         docs = COPY / "docs"
@@ -616,6 +684,41 @@ class Commands(unittest.TestCase):
         self.assertEqual((code, end), (1, False))
         self.assertRegex(err, "refused: pulse.recording: scope: .*\n(.*\n)*gate: FAILED at step: security report")
         self.assertNotIn("out of date", err)
+
+    def test_changed_test_file(self):
+        """A routine edit of a test: the page is out of date, --write repairs it, and `review` says which file it was."""
+        file = "Tests/Kit/Prop.lean"
+        x = deepcopy(X)
+        reviewed(x, PULSE)
+        x["registry"]["claims"][PULSE]["text_review"]["revision"] = head = git(COPY, "rev-parse", "HEAD").strip()
+        (COPY / "docs/security-claims.json").write_text(json.dumps(x["registry"], ensure_ascii=False), encoding="utf-8")
+        try:
+            self.assertEqual(self.run_tool("--write").returncode, 0)
+            page = COPY / "docs/security.md"
+            self.assertIn(f"**Status:** supported. The sentence was reviewed by a person (maintainer) on 2026-01-02, at commit {head}.",
+                          page.read_text(encoding="utf-8"))
+            self.edit(file, lambda b: b + b"-- a comment\n")
+            self.assertEqual(self.gate()[:2], (0, True))
+            self.edit(file, lambda b: b + b"def always : Bool := true\n")
+            code, _, err = self.gate()
+            self.assertEqual(code, 1)
+            self.assertIn("docs/security.md is out of date", err)
+            self.assertIn(f"unknown: {PULSE}: review: changed since the review: the test file {file}", err)
+            self.assertNotIn("refused:", err)
+            self.assertEqual(self.run_tool("--write").returncode, 0)
+            self.assertEqual(self.gate()[:2], (0, True))
+            self.assertIn(f"* **Changed since the review:** the test file {file}. A person has to look again.", page.read_text(encoding="utf-8"))
+            git(COPY, "commit", "-q", "-a", "-m", "edit")
+            p = self.run_tool("review", PULSE, "--by", "maintainer", "--kind", "person")
+            out = p.stdout.decode()
+            self.assertIn(f"Changed since the last review (git diff {head} -- FILE shows it):\n    the test file {file}\n\n", out)
+            self.assertIn("  Files of its tests:\n    Tests/Kit/Gen.lean\n", out)
+            path = Path(TEMP.name) / "claims.json"  # The record is what the registry takes.
+            x["registry"]["claims"][PULSE]["text_review"] = json.loads(out.rpartition(":\n\n")[2])
+            path.write_text(json.dumps(x["registry"]), encoding="utf-8")
+            runpy.run_path(str(COPY / "scripts/check-claims.py"))["load_registry"](path)
+        finally:
+            git(COPY, "reset", "-q", "--hard", head)
 
     def test_leaks(self):
         """Canaries in everything that the program reads and that is not public source."""
