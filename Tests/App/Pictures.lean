@@ -58,7 +58,7 @@ private def Paint.view (k : Paint) (w h : Nat) : V :=
   | .image => View.Image (Image.ofFn w h fun _ _ => grey) |>.frame (some (.ofPx w)) (some (.ofPx h))
   | .slider => Slider "S" {get := 1/2,set := fun _ => 9} (width := .ofPx (max w 1))
   | .group => (ZStack do plate w h; plate 4 4 |>.offset ⟨.ofPx 12,0⟩) |>.opacity (1/2)
-  | .menu => framed (Menu "M" [])
+  | .menu => framed (Menu "M" [{key := "a",title := "Open",message := 9}])
   | .tooltip => framed (Text "Ế" |>.font .caption |>.foreground .onAccent) |>.clipped |>.background .accent |>.disabled true
   | .debug =>
     match debugPaint lim ({size := size}) with
@@ -241,9 +241,9 @@ private def painters (fonts : LayoutFonts lim) : IO Nat := do
   for k in Paint.all do
     for scale in [0,2] do
       let over := (alone ⟨k,0,0,20,12⟩ scale).verdict fonts
-      let away := (alone ⟨k,0,if k == .overhang || k == .slider then -36 else -26,20,4⟩ scale).verdict fonts
+      let away := (alone ⟨k,0,if k == .menu then -44 else if k == .overhang || k == .slider then -36 else -26,20,4⟩ scale).verdict fonts
       -- What cannot be seen changes no pixel. A frame with opacity 0 is no cover.
-      let wanted := if k == .invisible then some (true,true) else some (false,k == .menu)
+      let wanted := if k == .invisible then some (true,true) else some (false,false)
       bad := bad + (← expect s!"{repr k} over the button, scale {scale}: {over}" (over.map (fun x => (x.1,x.2.1)) == wanted))
       bad := bad + (← expect s!"{repr k} away from the button, scale {scale}: {away}" (away.map (fun x => (x.1,x.2.1)) == some (true,true)))
   -- The rule of the frames alone is wrong, and the comparison of pixels sees it.
