@@ -1,4 +1,3 @@
-import Lean.Elab.Tactic
 import LeanGtk.Text.Unicode.LineEnds
 
 /-! # Facts about all characters, read from the tables (Plan.md §4.4 T-2, T-4, §4.9 X-6, review/PLAN.md §4b.line)
@@ -6,11 +5,11 @@ import LeanGtk.Text.Unicode.LineEnds
 * A character that ends a line stands alone in every text: it joins no neighbour (`lineEndsAlone`).
 * The printable ASCII characters join no neighbour and end no line (`ascii_plain`).
 
-The kernel goes once through the entries of each table (`RangeTable.lookup_all`). It needs the literal of the
-table as a list of characters. The elaborator is too slow for that step, so the tactic `walk_table` hands the list to the
-kernel, which compares it with the literal and checks the claim. The tactic is no part of what has to be trusted.
+The kernel goes once through the entries of each table (`RangeTable.lookup_all`). It needs the literal of the table as a
+list of characters, and the unifier finds that list when it compares the literal with `String.ofList _`. This takes about
+half a minute for the three tables.
 
-No running code uses this module, and for that reason `Lean` may be imported here.
+No running code uses this module.
 -/
 
 namespace LeanGtk.Unicode
@@ -22,20 +21,6 @@ private theorem claim (p : String → Nat → Nat → Bool) (cs : List Char) (la
   intro cp valid
   obtain ⟨a,b,l,ok,low,high,eq⟩ := RangeTable.lookup_all h labels fallback valid
   exact ⟨a,b,eq ▸ ok,low,high⟩
-
-open Lean Meta Elab Tactic in
-/-- Prove `∀ cp ≤ 0x10FFFF, ∃ a b, p (property cp) a b = true ∧ a ≤ cp ∧ cp < b` for a property with a table. -/
-local elab "walk_table " p:term " in " property:ident : tactic => do
-  let goal ← getMainGoal
-  let p ← elabTermEnsuringType p (← mkArrow (mkConst ``String) (← mkArrow (mkConst ``Nat) (← mkArrow (mkConst ``Nat) (mkConst ``Bool))))
-  let p ← instantiateMVars p
-  let body := (← getConstInfoDefn (← realizeGlobalConstNoOverload property)).value
-  let some table ← body.getUsedConstants.findM? fun n =>
-    return (← getConstInfo n).type.isConstOf ``RangeTable | throwError "no table"
-  let #[ranges,labels,fallback] := (← getConstInfoDefn table).value.getAppArgs | throwError "no entries"
-  let some (.lit (.strVal text)) := ranges.find? Expr.isStringLit | throwError "no literal"
-  goal.assign (mkAppN (mkConst ``claim) #[p,toExpr text.toList,labels,fallback,
-    mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true)])
 
 private def hard (s : String) : Bool := s == "BK" || s == "CR" || s == "LF" || s == "NL"
 private def apart (a b first next : Nat) : Bool := Nat.ble b first || Nat.ble next a
@@ -51,16 +36,22 @@ private def joins (s : String) (a b : Nat) : Bool :=
 private def links (s : String) (a b : Nat) : Bool := s == "None" || apart a b 32 127
 
 set_option maxRecDepth 1000000 in
+set_option maxHeartbeats 2000000 in
 private theorem lines_all : ∀ cp ≤ 0x10FFFF, ∃ a b, lines (lineBreak cp) a b = true ∧ a ≤ cp ∧ cp < b := by
-  walk_table lines in lineBreak
+  refine claim lines _ _ _ ?_
+  decide +kernel
 
 set_option maxRecDepth 1000000 in
+set_option maxHeartbeats 2000000 in
 private theorem joins_all : ∀ cp ≤ 0x10FFFF, ∃ a b, joins (graphemeBreak cp) a b = true ∧ a ≤ cp ∧ cp < b := by
-  walk_table joins in graphemeBreak
+  refine claim joins _ _ _ ?_
+  decide +kernel
 
 set_option maxRecDepth 1000000 in
+set_option maxHeartbeats 2000000 in
 private theorem links_all : ∀ cp ≤ 0x10FFFF, ∃ a b, links (indicConjunctBreak cp) a b = true ∧ a ≤ cp ∧ cp < b := by
-  walk_table links in indicConjunctBreak
+  refine claim links _ _ _ ?_
+  decide +kernel
 
 private theorem valid (c : Char) : c.toNat ≤ 0x10FFFF := by
   have := c.valid
