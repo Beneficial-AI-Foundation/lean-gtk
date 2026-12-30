@@ -3,6 +3,7 @@ import LeanGtk.App.LoginRoute.Paste
 import LeanGtk.App.LoginRoute.Text
 import LeanGtk.App.LoginRoute.Focus
 import LeanGtk.App.LoginRoute.Keys
+import LeanGtk.App.LoginRoute.Dispatch
 
 /-! # The router in two runs of the sign-in program (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.route)
 
@@ -22,6 +23,25 @@ theorem _root_.LeanGtk.Login.Quiet.blind {cfg : Host.Config Login.Msg lim} (quie
     rw [LaidOut.veil_cover]
     exact SecureAction.clear_cover _ root id
   accept := quiet.accept
+
+/-- They decide about the pointer without a look at the password, and so does the monitor of protected actions. -/
+theorem _root_.LeanGtk.Login.Quiet.unread {cfg : Host.Config Login.Msg lim} (quiet : Login.Quiet lim cfg)
+    (subs : List (Sub Login.Msg)) : (Host.routing cfg subs).Unread where
+  handler id sig v := by
+    change cfg.routing.handler _ _ _ = cfg.routing.handler _ _ _
+    rw [quiet.handler,LaidOut.veil_cover]
+    exact EventDispatch.controls_cover _ id sig v
+  accept := quiet.accept
+  recognizers := quiet.recognizers
+  onGesture := quiet.onGesture
+  observe gate c d now p same := by
+    have root := same.root
+    rw [LaidOut.veil_cover,LaidOut.veil_cover] at root
+    change SecureAction.observe gate c now p = SecureAction.observe gate d now p
+    unfold SecureAction.observe
+    rw [SecureAction.candidate_same root same.session (same.left.trans same.right.symm) (fun v => by
+      rw [same.right,← Retained.veil_cover]
+      exact quiet.accept v) p]
 
 /-- **Nothing hears a key that types**: the settings have no shortcut on one, and the program listens to nothing. -/
 theorem _root_.LeanGtk.Login.Quiet.deaf {cfg : Host.Config Login.Msg lim} (quiet : Login.Quiet lim cfg) :

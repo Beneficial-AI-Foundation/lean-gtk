@@ -51,6 +51,19 @@ structure Output.Alike (r : μ → μ → Prop) (x y : Output μ lim α) : Prop 
   errors : x.errors = y.errors
   clips : x.clips = y.clips
 
+/-- **What does not look at the private text is equal in alike views.** -/
+theorem _root_.LeanGtk.HitTarget.veil_part {t u : HitTarget μ lim} (same : t.veil = u.veil) {β : Type} (f : HitTarget μ lim → β)
+    (public_ : ∀ t, f t.veil = f t) : f t = f u := by rw [← public_ t,same,public_]
+
+/-- The row of a command gets its message with a token, whatever private text it has. -/
+theorem tellRow_cover (g : String → String) (token : Option UserActivation) (a : ChosenCommands μ) (n : LaidOut μ lim) :
+    tellRow token a (n.cover g) = (tellRow token a n).cover g := by
+  unfold tellRow
+  rw [LaidOut.cover_source,Retained.cover_props]
+  cases n.source.props.command with
+  | none => rfl
+  | some ref => simp only [LaidOut.cover_eq,Retained.cover_eq,Handlers.cover]
+
 /-! ## Parts that hold no secret -/
 
 section

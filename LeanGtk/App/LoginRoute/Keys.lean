@@ -28,14 +28,6 @@ structure State.Fielded (s : State μ lim α) : Prop where
 
 /-! ## What does not look at the private text -/
 
-private theorem tellRow_cover (g : String → String) (token : Option UserActivation) (a : ChosenCommands μ) (n : LaidOut μ lim) :
-    tellRow token a (n.cover g) = (tellRow token a n).cover g := by
-  unfold tellRow
-  rw [LaidOut.cover_source,Retained.cover_props]
-  cases n.source.props.command with
-  | none => rfl
-  | some ref => simp only [LaidOut.cover_eq,Retained.cover_eq,Handlers.cover]
-
 /-- The view with the keyboard answers a key in the same way in both runs. -/
 theorem reply_alike {cfg : Config μ lim α} (blind : cfg.Blind) (token : Option UserActivation) {t u : HitTarget μ lim}
     (same : t.veil = u.veil) (k : KeyEvent) : (cfg.during token).keyReply t k = (cfg.during token).keyReply u k := by

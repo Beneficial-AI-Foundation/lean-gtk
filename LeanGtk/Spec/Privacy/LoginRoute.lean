@@ -91,10 +91,12 @@ def login_route_request_focus : Prop :=
     (requestFocus cfg s id).Alike (Login.Msg.Alike lim) (requestFocus cfg t id)
 
 /-- SECONDARY SPEC
-X-6. Quiet settings of the host are blind for the router, whatever the program listens to. So the statements above
-about blind settings apply to them. And nothing hears a key that types, because the sign-in program listens to nothing. -/
+X-6. Quiet settings of the host are blind for the router, whatever the program listens to, and they decide about the
+pointer without a look at a private text (`Config.Unread`). So the statements here about such settings
+apply to them. And nothing hears a key that types, because the sign-in program listens to nothing. -/
 def login_route_settings : Prop :=
   ∀ {lim : Limits} (cfg : Host.Config Login.Msg lim), Login.Quiet lim cfg →
-    (∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind) ∧ (Host.routing cfg []).Deaf
+    (∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind ∧ (Host.routing cfg subs).Unread) ∧
+      (Host.routing cfg []).Deaf
 
 end LeanGtk.Spec

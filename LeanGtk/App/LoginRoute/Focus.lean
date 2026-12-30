@@ -11,10 +11,6 @@ namespace LeanGtk
 
 variable {μ α : Type} {lim : Limits}
 
-/-- **What does not look at the private text is equal in alike views.** -/
-theorem HitTarget.veil_part {t u : HitTarget μ lim} (same : t.veil = u.veil) {β : Type} (f : HitTarget μ lim → β)
-    (public_ : ∀ t, f t.veil = f t) : f t = f u := by rw [← public_ t,same,public_]
-
 namespace HitTarget
 
 theorem veil_source (t : HitTarget μ lim) : t.veil.node.source = t.node.source.veil lim := LaidOut.veil_source _
@@ -158,10 +154,12 @@ private theorem aimed_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) (o
       exact ⟨shape,outline.2.1,outline.2.2.1,outline.2.2.2.1,trivial⟩
 
 /-- **The editor of the view with the keyboard.** Both runs refuse to make one with the same error, or the editors are alike.
-If the text of the view decides whether the old editor stays, it has to decide so in both (`model`). -/
+If the text of a password field decides whether its old editor stays, it has to decide so in both (`model`). -/
 theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (p : Option Point)
     (model : m = true → ∀ a b u v, s.editor = some a → t.editor = some b → focused s = some u → focused t = some v →
-      a.input.secret = true → (a.input.buffer.text == fieldText u) = (b.input.buffer.text == fieldText v)) :
+      a.input.secret = true → u.node.source.kind = .textField → hides u = true →
+      Lifecycle.owner? s.session u.id = some a.owner →
+        (a.input.buffer.text == fieldText u) = (b.input.buffer.text == fieldText v)) :
     (∃ e, syncEditor s m p = .error e ∧ syncEditor t m p = .error e) ∨
       ∃ c d, syncEditor s m p = .ok c ∧ syncEditor t m p = .ok d ∧ Option.Rel Editor.Alike c d := by
   have quiet : ∃ c d : Option (Editor lim), (.ok none : Result (Option (Editor lim))) = .ok c ∧
@@ -178,7 +176,9 @@ theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (
   rw [← id,← kind,← same.session.owner,← hides_alike views]
   split
   · exact .inr quiet
-  cases Lifecycle.owner? s.session u.id with
+  rename_i field
+  have field : u.node.source.kind = .textField := by simpa using field
+  cases life : Lifecycle.owner? s.session u.id with
   | none => exact .inr quiet
   | some o =>
     dsimp only
@@ -196,7 +196,13 @@ theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (
         | false => rfl
         | true =>
           cases hidden : a'.input.secret with
-          | true => rw [model rfl _ _ _ _ a b x y hidden]
+          | true =>
+            cases h : hides u with
+            | false => simp
+            | true =>
+              by_cases own : a'.owner = o
+              · rw [model rfl _ _ _ _ a b x y hidden field h (own ▸ life)]
+              · simp only [show (a'.owner == o) = false by simpa using own,Bool.false_and]
           | false =>
             cases alike.plain hidden
             cases h : hides u with
@@ -305,7 +311,9 @@ theorem focusAt_alike {r : μ → μ → Prop} {s t : State μ lim α} (same : s
     (p : Option Point)
     (model : m = true → ∀ a b u v, s.editor = some a → t.editor = some b →
       focused {s with focus := s.scope.repair choice} = some u → focused {t with focus := t.scope.repair choice} = some v →
-      a.input.secret = true → (a.input.buffer.text == fieldText u) = (b.input.buffer.text == fieldText v)) :
+      a.input.secret = true → u.node.source.kind = .textField → hides u = true →
+      Lifecycle.owner? s.session u.id = some a.owner →
+        (a.input.buffer.text == fieldText u) = (b.input.buffer.text == fieldText v)) :
     (focusAt s choice m p).Alike r (focusAt t choice m p) := by
   have scope : t.scope = s.scope := (same.part (·.scope)).symm
   have moved (o : Focus.State) (k : Option (NodeId × UInt32)) (e : Editors lim) :
