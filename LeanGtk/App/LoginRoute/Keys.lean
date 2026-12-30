@@ -137,6 +137,10 @@ private theorem scroll_eq (s : State μ lim α) (t : HitTarget μ lim) (f : Scro
           | false => exact ih
       · simp only [view]; exact ih
 
+/-- Scrolling by a key changes nothing but the place of a viewport. -/
+theorem scroll_only (s : State μ lim α) (t : HitTarget μ lim) (f : Scroll.State → Option Scroll.State) :
+    ∃ to, scroll s t f = {s with scrollTo := to} := ⟨_,scroll_eq s t f⟩
+
 private theorem moves_cover (g : String → String) (old : Option (NodeId × Len)) (f : Scroll.State → Option Scroll.State)
     (xs : List (LaidOut μ lim)) : moves old f (xs.map (LaidOut.cover g)) = moves old f xs := by
   induction xs with
@@ -593,7 +597,8 @@ theorem routeEvent_key (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEv
     else physical cfg (multilineInput cfg s ⟨.key k,false⟩).2.state k := by
   simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte]
 
-private theorem multiline_kept (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+/-- An event for a field of several lines leaves the text of one line. -/
+theorem multiline_kept (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     (multilineInput cfg s e).2.state.editor = s.editor ∧ (multilineInput cfg s e).2.state.keyboard = s.keyboard := by
   simp only [multilineInput,Id.run,pure]
   repeat' split
