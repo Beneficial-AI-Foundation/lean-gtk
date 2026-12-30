@@ -680,7 +680,9 @@ private def Held.record (width : Nat) (x : Int32) (stamp : UInt32) : Kit.HeldBut
   | .width n => [geometry n.toUInt32.toInt32 60]
 
 private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) : Except String Kit.HeldButton.Played := do
-  let host : Host.Config Msg lim := {routing := {secure := Kit.HeldButton.secure}}
+  let host : Host.Config Msg lim := {routing := {
+    secure := Kit.HeldButton.secure,recognizers := Kit.HeldButton.recognizers story
+    onGesture := fun _ _ => Kit.HeldButton.recognized .got story}}
   let cfg : Config Msg lim := {backend := {fonts,controlMotion := false,host},size := ⟨80,60⟩}
   let p := Kit.HeldButton.program .got (fun | .got n => some n | _ => none) .fin story
   let s : State Kit.HeldButton.Face Msg Nat Nat Nat lim ← (start p cfg).mapError toString

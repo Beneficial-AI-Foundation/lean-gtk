@@ -6,6 +6,8 @@ import LeanGtk.View.Modifiers
 import LeanGtk.View.Offset
 import LeanGtk.View.Primitives
 import LeanGtk.View.Transition
+import LeanGtk.Widgets.SecureField
+import LeanGtk.App.Route
 import Tests.Kit.Suite
 
 /-! # A protected button that is held, for the loops of all systems (Plan.md §4.6 H-8, review/PLAN.md §6)
@@ -58,6 +60,14 @@ inductive Face where
   | dragged
   /-- This text on the button, and this message. -/
   | label (text : String) (tap : Nat)
+  /-- The button "Pay 5" with this name for screen readers. -/
+  | named (name : String)
+  /-- A protected stack that says 5, with a password field in it. A button itself has no views in it. -/
+  | secret (password : String)
+  /-- This text on a button that follows a drag as `dragged` does. -/
+  | follows (text : String) (tap : Nat)
+  /-- The button "Pay 5", and beside it a layer that moves away for five seconds when `moves` follows. -/
+  | still | moves
   deriving DecidableEq
 
 /-- What the user or the system does. The pointer is always at half the height of the window. -/
@@ -101,6 +111,8 @@ structure Story where
   clock : Nat → Nat := id
   /-- When the loop reads what happened at a time. The stamp of the device is the time at which it happened. -/
   read : Nat → Nat := id
+  /-- The host has a recognizer for a double tap on the buttons. It says 30. -/
+  double : Bool := false
   needs : List Need := []
 
 /-- What a loop made of a story: the messages, and when it let go of a button, each with its time. -/
@@ -129,11 +141,21 @@ def view {μ : Type} (say : Nat → μ) (f : Face) : View μ :=
   let button : View μ := match f with
     | .renewed => half "another" (Button "" (say 6))
     | .dragged => half "a" ((Button "" (say 1)).gesture {changed := fun _ => say 20,ended := some fun _ => say 21})
+    | .label text tap => half "a" (Button text (say tap))
+    | .named name => half "a" (Button "Pay 5" (say 5) |>.accessibilityLabel name)
+    | .secret password =>
+      let field : View μ := SecureField "" {get := password,set := fun _ => say 40}
+      -- The pointer is in the gap. A child without a handler under the pointer refuses each press on the stack.
+      half "a" (VStack (spacing := 30) (do
+        View.Spacer |>.frame (some 40) (some 5)
+        field |>.frame (some 40) (some 20)) |>.onTap (say 5))
+    | .follows text tap =>
+      half "a" ((Button text (say tap)).gesture {changed := fun _ => say 20,ended := some fun _ => say 21})
+    | .still | .moves => half "a" (Button "Pay 5" (say 5))
     | .pale => half "a" (Button "" (say 1) |>.opacity (1/2))
     | _ => half "a" (Button "" (say 1))
   let slow := Animation.linear (5000*ms)
   match f with
-  | .label text tap => Button text (say tap) |>.id "label"
   -- The animation belongs to the whole view. A container of its own would still be over the button while it shrinks.
   | .curtain | .under | .fading | .crossing | .opened => (ZStack do
       if f == .under then layer 80 60 |>.id "under" |>.transition .opacity
@@ -146,6 +168,9 @@ def view {μ : Type} (say : Nat → μ) (f : Face) : View μ :=
       if f == .arriving then half "a" (Button "" (say 1)) |>.offset ⟨-20,0⟩ |>.id "late" |>.transition .opacity)
         |>.animation slow (value := decide (f = .arriving))
   | .dimmed => ZStack do (HStack (spacing := 0) do button; half "nobody" View.Spacer) |>.opacity (1/2)
+  | .still | .moves => ZStack do
+      HStack (spacing := 0) do button; half "nobody" View.Spacer
+      layer 10 60 |>.offset ⟨if f == .moves then 34 else 20,0⟩ |>.id "slide" |>.animation slow (value := decide (f = .moves))
   | .over | .aside => ZStack do
       HStack (spacing := 0) do button; half "nobody" View.Spacer
       layer 80 60 |>.offset ⟨if f == .aside then 40 else 0,0⟩ |>.id "slide" |>.animation slow (value := decide (f = .aside))
@@ -185,8 +210,15 @@ def pictures (s : Story) (times : List Nat) : List Nat :=
   | some (t,_) => times.filter (· > t)
   | none => []
 
-/-- The settings of the router. Every button is protected. -/
-def secure (id : NodeId) : Bool := id.kind == .button
+/-- The settings of the router. Every button is protected, and the only stack of this kind (`Face.secret`). -/
+def secure (id : NodeId) : Bool := id.kind == .button || id.kind == .vstack
+
+/-- The recognizers of the host in this story. -/
+def recognizers {μ : Type} {lim : Limits} (s : Story) (t : HitTarget μ lim) : List Gesture.Arena.Recognizer :=
+  if s.double && secure t.id then [.press {kind := .doubleTap}] else []
+
+/-- What a recognizer says. -/
+def recognized {μ : Type} (say : Nat → μ) (s : Story) : Option μ := if s.double then some (say 30) else none
 
 /-! ## The stories
 
@@ -327,23 +359,46 @@ def ways : List Story :=
     {half "and does not end it" [(9000*ms,.move 21),(9500*ms,.move 20)] (limit-1) [1] [] with
       clock := fun t => if 9500*ms ≤ t && t < 10000*ms then t-6000*ms else t} ]
 
-/-- For 6d.message: the message of the press is sent, and a change of the visible text ends the press. Not played yet. -/
+/-- The message of the press is sent, and a change of the visible text ends the press (`secure_click_message`,
+`secure_click_counts`, `secure_message_kept`, `secure_change_ends`). -/
 def message : List Story :=
   let shown := fun name (first : Face) (then_ : List (Nat × Face)) taps => held name (4000*ms) taps ((0,first) :: then_)
   let pay := Face.label "Pay 5" 5
+  let dear := Face.label "Pay 5000" 50
+  let drag := fun name then_ taps => held name (4000*ms) taps ((0,.follows "Pay 5" 5) :: then_)
+    [(2000*ms,.move 28),(3500*ms,.move 20)]
+  -- The view is no control, so a tap on it lasts at most 250 ms.
+  let tap := fun name then_ taps => held name (1200*ms) taps ((0,.secret "abcd") :: then_)
+  let twice := fun name (then_ : List (Nat × Face)) taps => {held name 0 taps ((0,pay) :: then_) with
+    double := true
+    acts := [(100*ms,.enter),(pressed,.down),(1050*ms,.up),(1150*ms,.down),(1200*ms,.up)]}
   [ shown "the button stays as it is" pay [] [5],
-    shown "Pay 5 becomes Pay 5000" pay [(3000*ms,.label "Pay 5000" 50)] [],
-    shown "and is Pay 5 again before the release" pay [(3000*ms,.label "Pay 5000" 50),(3100*ms,pay)] [],
+    shown "Pay 5 becomes Pay 5000" pay [(3000*ms,dear)] [],
+    {shown "and the loop lets go at once" pay [(3000*ms,dear)] [] with ended := some (3000*ms)},
+    shown "and is Pay 5 again before the release" pay [(3000*ms,dear),(3100*ms,pay)] [],
     shown "the same text with another message" pay [(3000*ms,.label "Pay 5" 50)] [5],
-    shown "and with a third one" pay [(3000*ms,.label "Pay 5" 50),(3100*ms,.label "Pay 5" 500)] [5],
+    shown "and with a third one" pay [(3000*ms,.label "Pay 5" 50),(3100*ms,.label "Pay 5" 55)] [5],
     shown "another text with the same message" pay [(3000*ms,.label "Pay 6" 5)] [],
     shown "a countdown" (.label "Pay 3" 5) [(1500*ms,.label "Pay 2" 5),(2500*ms,.label "Pay 1" 5)] [],
     shown "a countdown before the press" (.label "Pay 3" 5) [(300*ms,.label "Pay 2" 5),(990*ms,.label "Pay 1" 5)] [5],
-    {shown "the next press sends the new message" pay [(3000*ms,.label "Pay 5000" 50)] [50] with
-      acts := [(100*ms,.enter),(pressed,.down),(4000*ms,.up),(4100*ms,.down),(4200*ms,.up)]} ]
+    {shown "the next press sends the new message" pay [(3000*ms,dear)] [50] with
+      acts := [(100*ms,.enter),(pressed,.down),(4000*ms,.up),(4100*ms,.down),(4200*ms,.up)]},
+    shown "an animation beside the button" .still [(3000*ms,.moves)] [5],
+    shown "another name for screen readers" (.named "Pay five") [(3000*ms,.named "Pay five thousand")] [],
+    shown "the same name for screen readers" (.named "Pay five") [(3000*ms,.named "Pay five")] [5],
+    tap "a password in the pressed view" [] [5],
+    tap "another password of the same length" [(1100*ms,.secret "wxyz")] [5],
+    tap "a longer password" [(1100*ms,.secret "abcde")] [],
+    drag "a drag on the button" [] [20,20,21],
+    drag "a drag, and the text changes" [(3000*ms,.follows "Pay 5000" 50)] [20],
+    drag "a drag, and only the message changes" [(3000*ms,.follows "Pay 5" 50)] [20,20,21],
+    twice "a double tap" [] [30],
+    twice "a double tap, and the text changes between the taps" [(1100*ms,dear)] [],
+    twice "it changes and changes back between the taps" [(1080*ms,dear),(1100*ms,pay)] [],
+    twice "only the message changes between the taps" [(1100*ms,.label "Pay 5" 50)] [30] ]
 
 /-- All stories that are played today. -/
-def stories : List Story := time ++ cover ++ moving ++ painted ++ stamps ++ ways
+def stories : List Story := time ++ cover ++ moving ++ painted ++ stamps ++ ways ++ message
 
 /-- Plays stories, and prints what differs. -/
 def checks (loop : String) (can : List Need) (play : Story → Except String Played) (stories : List Story := stories) :
