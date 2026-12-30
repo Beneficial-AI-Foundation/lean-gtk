@@ -498,7 +498,8 @@ screen. The press is one of the presses that the entries made, it is less than `
 from it on every sample shows a view in which nothing lies over any part of the target. Each published view
 is one of these samples. The target still has what it kept at the press (`Grab.Press`): the message of the tap
 handler in the view that was on the screen at the press, and the texts that the target showed there. Every
-view since then, also the one on the screen, shows the same texts in the target. `stamp` is that of the release. If the press had a stamp too (`p.stamp`), then it is
+view since then, also the one on the screen, shows the same texts in the target. `stamp` is that of the release. `p.stamp` is the
+stamp that the device put on this very press (`Watch.presses`). If there was one, then it is
 less than `Limits.secureHold` older by the clock of the display as well. If that clock went back between the two, the stamps say nothing, and only the
 time of our own clock counts (`Grab.tooLong`). `Limits.secureHold` zero is no limit. The validator accepts no second press of a
 button that is down. So this press is the one of the hold, or an earlier one, and then more is said. -/
@@ -508,7 +509,7 @@ def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) 
   (∃ v, watch.screen = .shown v ∧ SecureAction.Uncovered v.root r.owner.id ∧
     SecureAction.Says v.root r.owner.id p.words) ∧
   ∃ before press rest, watch.seen = before ++ .sample press :: rest ∧
-    (b,before.length) ∈ watch.presses ∧ (0 < lim.secureHold → now < press.time + lim.secureHold) ∧
+    (b,before.length,p.stamp) ∈ watch.presses ∧ (0 < lim.secureHold → now < press.time + lim.secureHold) ∧
     SecureAction.Uncovered press.ctx.root r.owner.id ∧
     (∃ t ∈ HitTarget.frontToBack press.ctx.root, t.id = r.owner.id ∧ p.tap = Grab.tapOf t ∧
       p.words = t.node.words) ∧
