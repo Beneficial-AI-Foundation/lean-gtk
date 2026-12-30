@@ -45,7 +45,7 @@ theorem _root_.LeanGtk.Login.Quiet.unread {cfg : Host.Config Login.Msg lim} (qui
     rw [LaidOut.veil_cover,LaidOut.veil_cover] at root
     change SecureAction.observe gate c now p = SecureAction.observe gate d now p
     unfold SecureAction.observe
-    rw [SecureAction.candidate_same root same.session (same.left.trans same.right.symm) (fun v => by
+    rw [SecureAction.rests_same root same.session (same.left.trans same.right.symm) (fun v => by
       rw [same.right,← Retained.veil_cover]
       exact quiet.accept v) p]
   permit gate c d now u v p same views := by

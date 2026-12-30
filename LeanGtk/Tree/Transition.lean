@@ -332,23 +332,42 @@ decreasing_by
 
 /-- Display-only composition in window pixels. Use the unflattened source
 for subsequent lifetime comparisons. No synthetic id or retained callback
-is created. Empty or expired state returns the ordinary paint tree. -/
-def State.paint (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
-    (forceReduce : Bool := false) : Result PaintedTree := do
+is created. Without a transition it is the ordinary paint tree. The views that
+come and the views that leave stay apart in it, so that `Composition.shows` can tell
+what lies over a view. -/
+def State.compose (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
+    (forceReduce : Bool := false) : Result Composition := do
   let table := poses s src.snapshot time forceReduce
-  let layers := if forceReduce then [] else s.ghosts.toList.filterMap (·.draw time src.scale)
-  if layers.isEmpty && table.isEmpty then return src.painted
+  let over := if forceReduce then [] else s.ghosts.toList.filterMap (·.draw time src.scale)
   let canvas := match src.clip with
     | none => viewport
     | some r => viewport ∩ src.scale.snapRectAt ⟨0,0⟩ r
+  if over.isEmpty && table.isEmpty then return {live := src.painted,canvas}
   let live := if table.isEmpty then src.painted else
     PaintedTree.mk (entering table canvas src.scale src.painted.root).1 (some canvas)
-  let result := if layers.isEmpty then live else
-    PaintedTree.mk {live.root with
-      opacity := 255,clips := false,extent := canvas
-      own := live.displayList :: layers,children := #[]} (some canvas)
-  result.displayList.validate lim
-  return result
+  let picture : Composition := {live,moving := table.contains,over,canvas}
+  picture.tree.displayList.validate lim
+  return picture
+
+/-- Views are painted inside the window and inside the clip of the content. -/
+theorem State.compose_canvas {s : State} {src : Source μ lim} {time : Nat} {viewport : IRect} {forceReduce : Bool}
+    {v : Composition} (h : s.compose src time viewport forceReduce = .ok v) :
+    v.canvas = match src.clip with
+      | none => viewport
+      | some r => viewport ∩ src.scale.snapRectAt ⟨0,0⟩ r := by
+  unfold compose at h
+  extract_lets table over canvas live picture at h
+  split at h
+  · cases h; rfl
+  · simp only [bind,Except.bind,pure,Except.pure] at h
+    split at h
+    · cases h
+    · rw [← Except.ok.inj h]
+
+/-- What is drawn of the composition. -/
+def State.paint (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
+    (forceReduce : Bool := false) : Result PaintedTree := do
+  return (← s.compose src time viewport forceReduce).tree
 
 /-- No stale ghost can affect even a composite made before pruning. -/
 theorem State.paint_expired (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
@@ -357,7 +376,7 @@ theorem State.paint_expired (s : State) (src : Source μ lim) (time : Nat) (view
       s.paint src time viewport forceReduce := by
   have eq : poses {s with ghosts := s.ghosts.push g} src.snapshot time forceReduce =
       poses s src.snapshot time forceReduce := rfl
-  simp only [paint,eq,Array.toList_push,List.filterMap_append,List.filterMap_cons,
+  simp only [paint,compose,eq,Array.toList_push,List.filterMap_append,List.filterMap_cons,
     g.expired time src.scale h,List.filterMap_nil,List.append_nil]
 
 /-- Every displayed identity comes from the live target at the same path. -/
@@ -427,13 +446,16 @@ theorem State.live_every {P : Handlers μ → Prop} (s : State) {src : Source μ
 theorem State.paint_fits (s : State) {src : Source μ lim} {time : Nat} {viewport : IRect}
     {forceReduce : Bool} {out : PaintedTree} (valid : src.painted.displayList.WellFormed lim)
     (h : s.paint src time viewport forceReduce = .ok out) : out.displayList.WellFormed lim := by
-  unfold paint at h
-  extract_lets table layers canvas live result at h
+  unfold paint compose at h
+  extract_lets table over canvas live picture at h
   split at h
   · cases h; exact valid
   · simp only [bind,Except.bind,pure,Except.pure] at h
     split at h <;> try contradiction
-    rw [← Except.ok.inj h]
+    rename_i made
+    split at made <;> try contradiction
+    cases made
+    cases h
     assumption
 
 /-! ## What the transitions of a window store (Plan.md §4.1 S-4, review/PLAN.md §7c) -/
@@ -560,6 +582,11 @@ theorem State.live_cover (g : String → String) (s : State) (src : Source μ li
     (forceReduce : Bool) : s.live (src.cover g) time forceReduce = (s.live src time forceReduce).cover g := by
   simp only [live,Source.cover,LaidOut.present_cover]
   split <;> rfl
+
+/-- The composition does not depend on a private text. -/
+theorem State.compose_cover (g : String → String) (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
+    (forceReduce : Bool) : s.compose (src.cover g) time viewport forceReduce = s.compose src time viewport forceReduce :=
+  rfl
 
 /-- The picture with all entering and leaving views does not depend on a private text. -/
 theorem State.paint_cover (g : String → String) (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)

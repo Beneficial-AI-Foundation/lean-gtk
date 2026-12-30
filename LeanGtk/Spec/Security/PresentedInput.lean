@@ -269,7 +269,7 @@ def first_view_exists : Prop :=
     let r := Runtime.startWith mode p cfg
     r.2.published = true ∧ ∃ entries v,
       Runtime.History.Run p cfg mode p.init.1 p.init.2 r.1 r.2 entries ∧
-      Runtime.History.Last mode p entries (.shown v) ∧ v.root = f.layout.root
+      Runtime.History.Last mode p entries (.shown v) ∧ ∃ c, v.root = {f.layout.root with composition := some c}
 
 /-- PRIMARY SPEC
 V-5, H-1. Runs that publish a view exist, without any assumption about layout or paint. Take any program
@@ -513,6 +513,34 @@ def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) 
       p.words = t.node.words) ∧
     ∀ x, SecureAction.Observation.sample x ∈ rest →
       SecureAction.Uncovered x.ctx.root r.owner.id ∧ SecureAction.Says x.ctx.root r.owner.id p.words
+
+/-- What a window shows after a publication. The router has a tree with the composition `v` in it, and the screen has the
+pixels of the drawing `d`. In `d` nothing lies over a view that the tree leaves uncovered, nor over a protected view that
+still holds the pointer: at every pixel of the visible frame of the view, the colour is what the view itself paints there
+over some ground (`Composition.Bare`). -/
+def Unpainted {σ μ : Type} {lim : Limits} (cfg : Runtime.Config μ lim) (s : Runtime.State σ μ lim) : Prop :=
+  ∃ root v b d, s.host.route.root = some root ∧ root.composition = some v ∧ s.front = some b ∧
+    b.surface = Presentation.fresh cfg.target d ∧ (∀ id, SecureAction.Uncovered root id → v.Bare d id) ∧
+    ∀ k p, Grab.token s.host.route.grab = some k → s.host.route.pressed = some p →
+      (k.owner.id.secureDefault || cfg.host.routing.secure k.owner.id) = true → v.Bare d k.owner.id
+
+/-- PRIMARY SPEC
+H-4, H-8, R-1. **Nothing is painted over a protected target that is pressed.** Every published view of a window, from
+any state and in full screen too, puts a tree into the router together with the drawing on the screen. If a press is
+permitted on this tree, or a hold goes on in it, then at every pixel of the visible frame of the target the screen has
+what the target itself paints there over some ground. The target and all views around it are fully opaque. So no view that
+is painted later has changed a pixel there, no text that leaves its own frame, no view that is just leaving and no bar
+of a full screen. A change of the program that would do so ends the hold with the view that shows it. The views of
+`secure_hold_reachable` and of `secure_press` are such published views (`presentation_steps`). A custom drawing or a
+shadow that the target itself paints belongs to it. -/
+def secure_unpainted : Prop :=
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
+    (w : Runtime.Work σ μ ε lim),
+    (Runtime.publish mode p incoming w).published = true →
+      Unpainted w.state.cfg (Runtime.publish mode p incoming w).state) ∧
+  ∀ {μ : Type} {lim : Limits} (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)), (Runtime.publishWindow mode s w subs).published = true →
+      Unpainted s.cfg (Runtime.publishWindow mode s w subs).state
 
 /-- PRIMARY SPEC
 H-4, H-8. In every initialized run of a set of windows, started without a profile or with one whose clipboard is

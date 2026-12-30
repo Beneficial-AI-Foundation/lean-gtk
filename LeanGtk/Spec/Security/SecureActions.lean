@@ -7,12 +7,14 @@ namespace LeanGtk.Spec
 open SecureAction
 
 /-- A live occurrence under the pointer is enabled through every ancestor, and
-nothing later in paint order covers the point, even a noninteractive layer. -/
+nothing later in paint order covers the point, even a noninteractive layer. The
+picture that is drawn with this tree shows the whole view: it is fully opaque and
+nothing is painted over it. -/
 def SecureAt {μ : Type} {lim : Limits} (s : Sample μ lim) (o : Lifecycle.Owner) : Prop :=
   ∃ p t before after, s.point = some p ∧
     HitTarget.paintOrder s.ctx.root = before ++ t :: after ∧
     t.Eligible s.ctx.accept p ∧ (∀ later ∈ after, ¬ covers p later) ∧
-    t.id = o.id ∧ Lifecycle.owner? s.ctx.session t.id = some o
+    t.id = o.id ∧ Lifecycle.owner? s.ctx.session t.id = some o ∧ Pictured s.ctx.root o.id
 
 /-- PRIMARY SPEC
 H-8. Every permitted press has a nonempty, uninterrupted suffix of observations
@@ -33,7 +35,11 @@ def secure_press : Prop :=
 H-8. A press is permitted only if nothing lies over any part of its target, also away from the pointer. The
 visible frame of the target counts, and every layer that is painted later counts, whether it takes input or
 not. Only the content of the target itself is no cover, and neither is a layer that is hidden, fully
-transparent or clipped away there. -/
+transparent or clipped away there. Besides, the picture that is drawn with the tree shows the whole target
+(`Pictured`, `Composition.shows`): the target and everything around it is fully opaque, it is not just coming in, and
+no command that is painted later touches a pixel of its visible frame. That includes a text that leaves the frame
+of its own view, a view that is just leaving and the bar of a full screen. What this means for the pixels is in
+`secure_unpainted`. -/
 def secure_uncovered : Prop :=
   ∀ (μ : Type) lim (s : State) (ctx : Grab.Context μ lim) time (target : HitTarget μ lim) p,
     permit s ctx time target p → Uncovered ctx.root target.id

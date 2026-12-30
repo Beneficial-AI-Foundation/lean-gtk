@@ -538,9 +538,12 @@ structure Prepared (σ μ ε : Type) (lim : Limits) where
   base : WindowAnimation.Output σ μ ε lim
   snapshot : Transactions.Snapshot
   layers : Transitions.State
-  painted : PaintedTree
+  composition : Composition
   scroll : ScrollMotion.Output
   controls : WindowAnimation.ControlFrame
+
+/-- What is drawn of the composition. -/
+def Prepared.painted (a : Prepared σ μ ε lim) : PaintedTree := a.composition.tree
 
 /-- Pair the matched layout and paint with its current sample attributes. -/
 def Prepared.source (a : Prepared σ μ ε lim) (cfg : Snapshot.Context lim) :
@@ -552,11 +555,13 @@ def Prepared.source (a : Prepared σ μ ε lim) (cfg : Snapshot.Context lim) :
 def Prepared.animation (a : Prepared σ μ ε lim) (s : State σ μ lim) : WindowAnimation.State :=
   {a.base.state with scroll := a.scroll.state,controls := a.controls.state}.armAll s.animation.clock a.layers
 
-/-- Publish only live geometry to dispatch, accessibility and lifecycle. -/
+/-- Publish only live geometry to dispatch, accessibility and lifecycle. The tree carries the composition that is
+drawn with it, so a protected button can be judged by what is really painted over it. -/
 def Prepared.frame (a : Prepared σ μ ε lim) (s : State σ μ lim) : Snapshot.Frame σ μ ε lim :=
   let root := a.layers.live (a.source s.cfg.context) s.animation.clock.animation s.animation.forceReduce
-  {a.base.frame with layout.root := root,painted := a.painted,
-                     displayList := a.painted.displayList,displayList_eq := rfl}
+  let painted := a.painted
+  {a.base.frame with layout.root := {root with composition := some a.composition},painted,
+                     displayList := painted.displayList,displayList_eq := rfl}
 
 /-- Cache no ghost data. Preserve current entering transforms so an
 interrupted entry can exit from exactly the previous presented pose. -/
@@ -641,10 +646,10 @@ def State.prepare (s : State σ μ lim) (target : Snapshot.Frame σ μ ε lim) :
     {snapshot,root := base.frame.layout.root,painted := controls.painted,
      scale := s.cfg.context.scale,clip := s.cfg.context.clip}
   let layers ← s.stageTransitions src
-  let painted ← layers.paint src s.animation.clock.animation s.viewport s.animation.forceReduce
+  let composition ← layers.compose src s.animation.clock.animation s.viewport s.animation.forceReduce
   let scroll := if s.animation.scroll.tracks.isEmpty then {state := {}} else
     s.repairScroll session (layers.live src s.animation.clock.animation s.animation.forceReduce)
-  return ⟨base,snapshot,layers,painted,scroll,controls⟩
+  return ⟨base,snapshot,layers,composition,scroll,controls⟩
 
 /-- Successful preparation composes the matched projection, sampled
 control paint, lifetime diff and paint submitted for presentation. -/
@@ -658,6 +663,7 @@ theorem State.prepare_ok (s : State σ μ lim) (target : Snapshot.Frame σ μ ε
     s.stageTransitions (a.source s.cfg.context) = .ok a.layers ∧
     a.layers.paint (a.source s.cfg.context) s.animation.clock.animation s.viewport
       s.animation.forceReduce = .ok a.painted := by
+  unfold Transitions.State.paint
   simp only [prepare,bind,Except.bind,pure,Except.pure] at h
   split at h <;> try contradiction
   split at h <;> try contradiction
@@ -665,7 +671,27 @@ theorem State.prepare_ok (s : State σ μ lim) (target : Snapshot.Frame σ μ ε
   split at h <;> try contradiction
   split at h <;> try contradiction
   cases h
-  exact ⟨by assumption,by assumption,by assumption,by assumption,by assumption⟩
+  rename_i composed
+  exact ⟨by assumption,by assumption,by assumption,by assumption,congrArg (Except.map Composition.tree) composed⟩
+
+/-- The composition of a prepared frame. -/
+theorem State.prepare_composes {s : State σ μ lim} {target : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    (h : s.prepare target = .ok a) : a.layers.compose (a.source s.cfg.context) s.animation.clock.animation s.viewport
+      s.animation.forceReduce = .ok a.composition := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; assumption)
+
+/-- The tree carries the composition of this drawing: in the drawing, nothing lies over a view that the composition shows. -/
+def Carries (root : LaidOut μ lim) (d : DisplayList) : Prop :=
+  ∃ v, root.composition = some v ∧ ∀ id, v.shows id = true → v.Bare d id
+
+/-- A frame carries the composition that it draws. -/
+theorem Prepared.frame_carries (a : Prepared σ μ ε lim) (s : State σ μ lim) :
+    Carries (a.frame s).layout.root (a.frame s).displayList :=
+  ⟨a.composition,rfl,fun _ ok => Composition.shows_bare ok⟩
 
 /-- Derive a model target and rasterize its composited presentation. -/
 def render (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) :
@@ -803,10 +829,24 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
 private def bodyClip (chrome : WindowChrome) (clip : Option Rect) : Rect :=
   chrome.body ∩ clip.getD chrome.body
 
+/-- The trusted bar of a window in full screen. -/
+def State.chrome (s : State σ μ lim) : WindowChrome :=
+  {size := ⟨s.cfg.context.constraints.minW,s.cfg.context.constraints.minH⟩
+   identity := s.cfg.applicationName}
+
+/-- What the bar of a window in full screen paints. -/
+def State.bars (s : State σ μ lim) : Result PaintedTree := do
+  let v : View Empty := s.chrome.bars
+  let measured ← (build (← v.checked lim)).toLayout s.cfg.context.fonts
+  (← measured.place (.tight s.chrome.size)).root.paint s.cfg.context.scale
+
 /-- The dispatch root receives the same restriction as the outermost paint
-pass, even when the content has moved or explicitly allows overflow. -/
-def guardRoot (chrome : WindowChrome) (root : LaidOut μ lim) : LaidOut μ lim :=
-  {root with clip := some (bodyClip chrome root.clip)}
+pass, even when the content has moved or explicitly allows overflow. The bars
+are painted over everything, so they come last in the composition. -/
+def guardRoot (chrome : WindowChrome) (root : LaidOut μ lim) (bars : List DisplayList) : LaidOut μ lim :=
+  {root with
+    clip := some (bodyClip chrome root.clip)
+    composition := root.composition.map fun v => {v with over := v.over ++ bars}}
 
 private theorem allowsRoot {root node : LaidOut μ lim} {as : List (LaidOut μ lim)}
     (r : HitTarget.Route root node as) (p : Point)
@@ -817,10 +857,10 @@ private theorem allowsRoot {root node : LaidOut μ lim} {as : List (LaidOut μ l
   | child _ _ ih => exact ih (ha _ List.mem_cons_self) fun _ m => ha _ (List.mem_cons_of_mem _ m)
 
 /-- No acceptance policy can make a live content node hittable in the strip. -/
-theorem guardRoot_strip (chrome : WindowChrome) (root : LaidOut μ lim)
+theorem guardRoot_strip (chrome : WindowChrome) (root : LaidOut μ lim) (bars : List DisplayList)
     (p : Point) (accept : Retained μ → Bool) (hp : chrome.strip.contains p) :
-    hitTest (guardRoot chrome root) p accept = none := by
-  cases h : hitTest (guardRoot chrome root) p accept with
+    hitTest (guardRoot chrome root bars) p accept = none := by
+  cases h : hitTest (guardRoot chrome root bars) p accept with
   | none => rfl
   | some n =>
     have e := ((HitTarget.hit_iff _ _ _ n).mp h).1
@@ -848,13 +888,32 @@ theorem guardPaint_strip (chrome : WindowChrome) (scale : Scale) (viewport : IRe
     else dst) = _
   rw [Buf.ite_pos hv,DisplayList.denote_cons,DisplayList.denote_empty,chrome.composite_strip _ _ _ _ _ hp]
 
+/-- With the bars over it, the drawing in full screen still shows every view that the composition shows. The canvas of the
+content is inside the window and inside the part below the bars. -/
+theorem guardPaint_bare (chrome : WindowChrome) (scale : Scale) (viewport : IRect) (v : Composition) (bars : PaintedTree)
+    (room : ∀ p, v.canvas.contains p → viewport.contains p ∧ (scale.snapRectAt ⟨0,0⟩ chrome.body).contains p)
+    {id : NodeId} (ok : ({v with over := v.over ++ [bars.displayList]} : Composition).shows id = true) :
+    ({v with over := v.over ++ [bars.displayList]} : Composition).Bare
+      (guardPaint chrome scale viewport v.tree bars).displayList id := by
+  obtain ⟨path,t,at_,name,solid,draws⟩ := Composition.shows_draws ok
+  refine ⟨path,t,at_,name,solid,fun p inside dst => ?_⟩
+  obtain ⟨c,eq⟩ := draws p inside dst
+  refine ⟨c,Eq.trans ?_ eq⟩
+  have here : v.canvas.contains ⟨p.1,p.2⟩ := ((GRect.contains_inter ..).mp inside).1
+  have both := room _ here
+  rw [PaintedTree.displayList_eq,DisplayList.denote_clip_rect]
+  change (if viewport.contains ⟨p.1,p.2⟩ then
+    ⟦DisplayList.container [chrome.composite scale v.tree.displayList bars.displayList]⟧ p dst else dst) = _
+  rw [Buf.ite_pos both.1,DisplayList.denote_cons,DisplayList.denote_empty,WindowChrome.composite,DisplayList.denote_cons,
+    DisplayList.denote_clip_rect,Buf.ite_pos both.2,v.tree_pixel here,← DisplayList.denote_append]
+  rfl
+
 -- Windows.opening and resize supply tight logical sizes. Restrict only the
 -- layout context, leaving the actual target and next resize proposal intact.
 private def fullScreen (mode : Mode μ) (p : Program Unit μ Empty Unit)
     (s : State Unit μ lim) : Result (Publication Unit μ lim) := do
   let ctx := s.cfg.context
-  let chrome : WindowChrome := {
-    size := ⟨ctx.constraints.minW,ctx.constraints.minH⟩, identity := s.cfg.applicationName}
+  let chrome := s.chrome
   let body := {s with
     cfg.context.constraints := .tight ⟨chrome.body.width,chrome.body.height⟩
     cfg.context.origin := ⟨0,chrome.body.y0⟩
@@ -862,13 +921,11 @@ private def fullScreen (mode : Mode μ) (p : Program Unit μ Empty Unit)
   let f ← Snapshot.buildWith mode.prepare body.cfg.context p s.tree ⟨s.model,[]⟩
   let a ← body.prepare f
   let live := a.frame body
-  let v : View Empty := chrome.bars
-  let measured ← (build (← v.checked lim)).toLayout ctx.fonts
-  let bars ← (← measured.place (.tight chrome.size)).root.paint ctx.scale
+  let bars ← s.bars
   let painted := guardPaint chrome ctx.scale s.viewport live.painted bars
   painted.displayList.validate lim
   let frame := {live with
-    layout.root := guardRoot chrome live.layout.root,
+    layout.root := guardRoot chrome live.layout.root [bars.displayList],
     painted, displayList := painted.displayList, displayList_eq := rfl}
   match ok : Presentation.present s.cfg.target (s.front.map Cache.toFront) frame with
   | .error e => throw e
@@ -1541,9 +1598,11 @@ structure WindowFrame (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec �
   paint : DisplayList
   content : (drawn = s ∧ root = (prepared.frame drawn).layout.root ∧ paint = (prepared.frame drawn).displayList) ∨
     (w.options.fullScreen = true ∧ ∃ (chrome : WindowChrome) (bars : PaintedTree),
-      root = guardRoot chrome (prepared.frame drawn).layout.root ∧
+      root = guardRoot chrome (prepared.frame drawn).layout.root [bars.displayList] ∧
       paint = (guardPaint chrome s.cfg.context.scale s.viewport (prepared.frame drawn).painted bars).displayList)
   installed : post.state.host.route.root = some root
+  /-- What is drawn over a view, the bar too, is known to the router. -/
+  carries : Carries root paint
   /-- The bar takes room, but the scale stays. -/
   scale : drawn.cfg.context.scale = s.cfg.context.scale
   title : post.state.title = w.title
@@ -1560,9 +1619,11 @@ private theorem fullScreen_frame (mode : Mode μ) (s : State Unit μ lim) (w : W
   rename_i f built
   split at h <;> try contradiction
   rename_i a prepared
-  repeat' split at h
-  all_goals try contradiction
-  rename_i bars _ _ _ _ _ accepted
+  split at h <;> try contradiction
+  rename_i bars _
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i accepted
   cases h
   have info := Presentation.present_ok _ _ _ _ accepted
   have scene := Snapshot.buildWith_ok _ _ _ _ _ _ built
@@ -1574,6 +1635,11 @@ private theorem fullScreen_frame (mode : Mode μ) (s : State Unit μ lim) (w : W
     installed := by
       simp only [installFrame,focus_root,Host.present_root,info.1]
       rfl
+    carries := by
+      refine ⟨_,rfl,fun id ok => guardPaint_bare _ _ _ a.composition bars (fun q inside => ?_) ok⟩
+      rw [Transitions.State.compose_canvas (State.prepare_composes prepared)] at inside
+      have both := (GRect.contains_inter ..).mp inside
+      exact ⟨both.1,Scale.snapRectAt_subset _ _ (fun _ h => ((GRect.contains_inter ..).mp h).1) _ both.2⟩
     scale := rfl
     title := by
       simp only [installFrame,(focus_presentation _).1,info.1]
@@ -1603,7 +1669,7 @@ theorem publishWindow_frame (mode : Mode μ) (s : State Unit μ lim) (w : Window
     exact ⟨{
       drawn := s,target := f,prepared := a,built,animated := prepared
       root := _,paint := _,content := .inl ⟨rfl,rfl,rfl⟩
-      installed := root,scale := rfl,title,front := ⟨b,front,surface,ops⟩ }⟩
+      installed := root,carries := a.frame_carries s,scale := rfl,title,front := ⟨b,front,surface,ops⟩ }⟩
 
 private theorem focus_subs (s : State σ μ lim) :
     (applyFocus s).1.subscriptions = s.subscriptions := by
@@ -2346,11 +2412,6 @@ theorem publish_kept (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host
     · exact nofun
   · exact fun _ => focus_shows _
 
-/-- The trusted bar of a window in full screen. -/
-def State.chrome (s : State σ μ lim) : WindowChrome :=
-  {size := ⟨s.cfg.context.constraints.minW,s.cfg.context.constraints.minH⟩
-   identity := s.cfg.applicationName}
-
 /-- The state from which a declared window is drawn. In full screen the content gets the room below
 the bar, so its layout has other constraints than the stored ones. -/
 def State.framed (s : State Unit μ lim) (w : WindowSpec μ) : State Unit μ lim :=
@@ -2361,9 +2422,10 @@ def State.framed (s : State Unit μ lim) (w : WindowSpec μ) : State Unit μ lim
       cfg.context.clip := some (bodyClip s.chrome s.cfg.context.clip)}
   else s
 
-/-- The tree for input of a drawn window. In full screen the bar takes no input for the content. -/
+/-- The tree for input of a drawn window. In full screen the bar takes no input for the content, and it is painted over
+the content. -/
 def State.bounded (s : State Unit μ lim) (w : WindowSpec μ) (root : LaidOut μ lim) : LaidOut μ lim :=
-  if w.options.fullScreen then guardRoot s.chrome root else root
+  if w.options.fullScreen then guardRoot s.chrome root (s.bars.toOption.toList.map PaintedTree.displayList) else root
 
 /-- A published window presents exactly the tree that was made from its declaration and the state
 handed to the publisher, and its session advances by this one tree. `publishWindow_frame` speaks of
@@ -2393,16 +2455,19 @@ theorem publishWindow_installed (mode : Mode μ) (s : State Unit μ lim) (w : Wi
       rename_i f built
       split at ok <;> try contradiction
       rename_i a prepared
-      repeat' split at ok
-      all_goals try contradiction
+      split at ok <;> try contradiction
+      rename_i bars barred
+      split at ok <;> try contradiction
+      split at ok <;> try contradiction
       rename_i accepted
       cases ok
       have info := Presentation.present_ok _ _ _ _ accepted
-      simp only [State.framed,State.bounded,full.1.1.1.1,↓reduceIte]
+      simp only [State.framed,State.bounded,full.1.1.1.1,↓reduceIte,barred,Except.toOption,Option.toList_some,
+        List.map_cons,List.map_nil]
       refine ⟨f,a,built,prepared,?_⟩
       simp only [installFrame,focus_root,(focus_registration _).2,Host.present_root,
         (Host.present_registration _ _ _ _).2,(Host.rescale_preserves _ _ _ _).2.1,(focus_presentation _).2.1,info.1]
-      refine ⟨rfl,rfl,congrArg some ?_⟩
+      refine ⟨trivial,rfl,congrArg some ?_⟩
       obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (State.prepare_ok _ f a prepared).1
       obtain ⟨_,tree,_⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
       exact tree
@@ -3262,8 +3327,7 @@ decreasing_by
   omega
 
 private theorem first_layers (src : Transitions.Source μ lim) (time : Nat) (viewport : IRect)
-    (force : Bool) : ((({} : Transitions.State).advance time force).paint src time viewport force) =
-      .ok src.painted ∧ (({} : Transitions.State).advance time force).live src time force = src.root := by
+    (force : Bool) : (∃ v, (({} : Transitions.State).advance time force).compose src time viewport force = .ok v) ∧ (({} : Transitions.State).advance time force).live src time force = src.root := by
   have none : ({} : Transitions.State).advance time force = {} := by
     unfold Transitions.State.advance
     split <;> simp
@@ -3271,7 +3335,10 @@ private theorem first_layers (src : Transitions.Source μ lim) (time : Nat) (vie
     unfold Transitions.poses
     cases force <;> rfl
   rw [none]
-  exact ⟨by simp [Transitions.State.paint,still,pure,Except.pure],
+  exact ⟨⟨_,by
+      simp only [Transitions.State.compose,still,List.filterMap_nil,ite_self,List.isEmpty_nil,
+        Std.HashMap.isEmpty_empty,Bool.and_self,↓reduceIte,pure,Except.pure]
+      rfl⟩,
     by simp [Transitions.State.live,still]⟩
 
 /-- The first budget publishes a view if the first scene can be built and its nodes are fit for the
@@ -3285,7 +3352,7 @@ theorem startWith_published (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Co
     (settings : ∀ t ∈ Transactions.presented f.layout.root, (∃ x, t.env.read .colorScheme = .ok x) ∧
       (∃ x, t.env.read .contrast = .ok x) ∧ ∃ x, t.env.read .reduceMotion = .ok x) :
     (startWith mode p cfg).2.published = true ∧
-      (startWith mode p cfg).1.host.route.root = some f.layout.root := by
+      ∃ c, (startWith mode p cfg).1.host.route.root = some {f.layout.root with composition := some c} := by
   have work := first_work mode p cfg p.init.1
   dsimp only at work
   simp only [startWith,startOwned,stepWith,finish,quiet]
@@ -3294,7 +3361,8 @@ theorem startWith_published (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Co
   obtain ⟨queue,closed,closing,dirty,tree,front,model,context,tw,th,targets,tracks,controls,transitions,force,
     route⟩ := work
   dsimp only at *
-  have rendered : ∃ a r, s.prepare f = .ok a ∧ (a.frame s).layout.root = f.layout.root ∧
+  have rendered : ∃ a r, s.prepare f = .ok a ∧
+      (a.frame s).layout.root = {f.layout.root with composition := some a.composition} ∧
       render mode p s = .ok r := by
     obtain ⟨snap,took⟩ := Transactions.snapshot_succeeds (session := prospective s f.tree) distinct
       (fun t mem => (Lifecycle.alive_iff _ _).mpr (live t mem)) settings (firstContext cfg).controls
@@ -3321,10 +3389,15 @@ theorem startWith_published (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Co
       intro src
       simp only [State.stageTransitions,State.selectTransitions,force,targets]
       rfl
-    have ready : ∃ a, s.prepare f = .ok a ∧ (a.frame s).layout.root = f.layout.root := by
-      simp only [State.prepare,base,paint,State.sampled,still,calm,(first_layers _ _ _ _).1,bind,Except.bind,pure,
+    have ready : ∃ a, s.prepare f = .ok a ∧
+        (a.frame s).layout.root = {f.layout.root with composition := some a.composition} := by
+      have composed (src : Transitions.Source μ lim) := (first_layers src s.animation.clock.animation s.viewport
+        s.animation.forceReduce).1
+      obtain ⟨c,composed⟩ := composed ⟨snap,f.layout.root,f.painted,s.cfg.context.scale,s.cfg.context.clip,fun _ => none⟩
+      simp only [State.prepare,base,paint,State.sampled,still,calm,composed,bind,Except.bind,pure,
         Except.pure,List.isEmpty_nil,Bool.true_or,ite_true]
-      exact ⟨_,rfl,(first_layers (lim := lim) _ _ s.viewport _).2⟩
+      exact ⟨_,rfl,by
+        exact congrArg (fun r : LaidOut μ lim => {r with composition := some c}) (first_layers (lim := lim) _ _ s.viewport _).2⟩
     obtain ⟨a,ready,root⟩ := ready
     have drawn (old) : ∃ out, Presentation.layerPresent Presentation.dispatchPresent old s.cfg.target
         (s.front.map Cache.toFront) (a.frame s) = .ok out := by
@@ -3366,7 +3439,7 @@ theorem startWith_published (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Co
   rw [context,tree,model,built] at same
   cases same
   cases ready.symm.trans prepared
-  exact root.trans (congrArg some kept)
+  exact ⟨_,root.trans (congrArg some kept)⟩
 
 private theorem area_prepared (mode : Mode μ) (v : View μ) (area : v.one.Area) (depth : 0 < lim.treeDepth)
     (nodes : 0 < lim.nodes) : ∃ r, mode.prepare lim none v = .ok r ∧ r.shape = v.one := by
@@ -3418,7 +3491,8 @@ theorem startWith_area (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config 
         subst mem
         rw [same]
         exact ⟨⟨_,h₃⟩,⟨_,h₄⟩,⟨_,h₅⟩⟩)
-  exact ⟨done.1,out.root,done.2,here.source ▸ shape,here.children⟩
+  obtain ⟨published,c,root⟩ := done
+  exact ⟨published,_,root,here.source ▸ shape,here.children⟩
 
 /-! ## The levels of what a window keeps (Plan.md §4.1 S-4, review/PLAN.md §7c) -/
 
@@ -3455,7 +3529,8 @@ theorem State.prepare_fits {s : State σ μ lim} {f : Snapshot.Frame σ μ ε li
       exact ⟨(LaidOut.present_depth ..).1,(LaidOut.present_depth ..).2,LaidOut.present_source ..⟩
   have live := a.layers.live_depth (a.source s.cfg.context) s.animation.clock.animation
     s.animation.forceReduce
-  exact ⟨tree,live.1.trans base.1,live.2.1.trans base.2.1,live.2.2.trans base.2.2⟩
+  exact ⟨tree,(LaidOut.drawn_depth _ _).1.trans (live.1.trans base.1),
+    (LaidOut.drawn_depth _ _).2.trans (live.2.1.trans base.2.1),live.2.2.trans base.2.2⟩
 
 /-- What layout has accepted has every paragraph within the limit. -/
 theorem build_worded {prepare : Snapshot.Prepare μ} {cfg : Snapshot.Context lim} {p : Program σ μ ε ρ}
@@ -3473,11 +3548,11 @@ theorem State.prepare_worded {s : State σ μ lim} {f : Snapshot.Frame σ μ ε 
     split at rest
     · rw [rest]; exact few
     · rw [rest.1]; exact LaidOut.present_worded few _ _
-  exact a.layers.live_worded (src := a.source s.cfg.context) base _ _
+  exact (a.layers.live_worded (src := a.source s.cfg.context) base _ _).drawn _
 
 /-- The clip of the title strip changes no paragraph. -/
-theorem guardRoot_worded (chrome : WindowChrome) {root : LaidOut μ lim} (few : root.Worded) :
-    (guardRoot chrome root).Worded :=
+theorem guardRoot_worded (chrome : WindowChrome) (bars : List DisplayList) {root : LaidOut μ lim} (few : root.Worded) :
+    (guardRoot chrome root bars).Worded :=
   .node (fun p eq => few root .self p eq) fun _ mem => few.child mem
 
 /-- The retained tree of a window, if there is one, is within the limits. -/
@@ -3886,7 +3961,7 @@ structure Prepared.Alike (g : String → String) (a b : Prepared σ μ ε lim) :
   base : a.base.Alike g b.base
   snapshot : a.snapshot = b.snapshot
   layers : a.layers = b.layers
-  painted : a.painted = b.painted
+  composition : a.composition = b.composition
   scroll : a.scroll = b.scroll
   controls : a.controls = b.controls
 
@@ -3974,9 +4049,9 @@ theorem State.Drawn.prepare_alike {g : String → String} {s t : State σ μ lim
     simp only [src,Transitions.Source.cover,base.frame.root]
   refine (Both.same (h.stageTransitions_same src')).bind fun l m layers => ?_
   subst layers
-  have paint (r : IRect) : l.paint (src a.frame.layout.root) t.animation.clock.animation r t.animation.forceReduce =
-      l.paint (src b.frame.layout.root) t.animation.clock.animation r t.animation.forceReduce := by
-    rw [← Transitions.State.paint_cover g,src',Transitions.State.paint_cover]
+  have paint (r : IRect) : l.compose (src a.frame.layout.root) t.animation.clock.animation r t.animation.forceReduce =
+      l.compose (src b.frame.layout.root) t.animation.clock.animation r t.animation.forceReduce := by
+    rw [← Transitions.State.compose_cover g,src',Transitions.State.compose_cover]
   have view : s.viewport = t.viewport := by unfold State.viewport; rw [h.cfg]
   rw [view]
   refine (Both.same (paint _)).bind fun p q painted => ?_
@@ -3993,11 +4068,13 @@ theorem State.Drawn.prepare_alike {g : String → String} {s t : State σ μ lim
 theorem Prepared.Alike.frame {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t)
     {a b : Prepared σ μ ε lim} (same : a.Alike g b) : (a.frame s).Alike g (b.frame t) := by
   have f := same.base.frame
-  refine ⟨f.title,f.tree,f.warnings,?_,f.pass,f.constraints,same.painted⟩
+  refine ⟨f.title,f.tree,f.warnings,?_,f.pass,f.constraints,congrArg Composition.tree same.composition⟩
   have src : (a.source s.cfg.context).cover g = (b.source t.cfg.context).cover g := by
     simp only [Prepared.source,Transitions.Source.cover,same.snapshot,f.root,same.controls,h.cfg]
-  simp only [Prepared.frame,same.layers,h.animation]
-  rw [← Transitions.State.live_cover,src,Transitions.State.live_cover]
+  have live := Transitions.State.live_cover g b.layers (a.source s.cfg.context) t.animation.clock.animation
+    t.animation.forceReduce
+  rw [src,Transitions.State.live_cover] at live
+  simp only [Prepared.frame,same.layers,h.animation,same.composition,LaidOut.cover_drawn,live]
 
 theorem Prepared.Alike.capture {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t)
     {a b : Prepared σ μ ε lim} (same : a.Alike g b) : a.capture s = b.capture t := by
@@ -4046,11 +4123,11 @@ theorem State.prepare_each {s : State σ μ lim} {f : Snapshot.Frame σ μ ε li
     split at rest
     · rw [rest]; exact from_
     · rw [rest.1]; exact LaidOut.present_each from_ _ _
-  exact a.layers.live_each (src := a.source s.cfg.context) base _ _
+  exact (a.layers.live_each (src := a.source s.cfg.context) base _ _).drawn _
 
 /-- The clip of the title strip changes no view. -/
-theorem guardRoot_each {R : Nature μ → Prop} (chrome : WindowChrome) {root : LaidOut μ lim} (h : root.Each R) :
-    (guardRoot chrome root).Each R :=
+theorem guardRoot_each {R : Nature μ → Prop} (chrome : WindowChrome) (bars : List DisplayList) {root : LaidOut μ lim}
+    (h : root.Each R) : (guardRoot chrome root bars).Each R :=
   .node (P := fun u : LaidOut μ lim => u.source.Each R) h.own fun _ mem => h.kid mem
 
 /-- Two windows that would show the same next. Besides `State.Drawn` they agree on whether a picture is made at
@@ -4114,7 +4191,7 @@ private def underBars (chrome : WindowChrome) (scale : Scale) (view : IRect) (ba
     (x : Snapshot.Frame σ μ ε lim) : Snapshot.Frame σ μ ε lim :=
   let painted := guardPaint chrome scale view x.painted bars
   {x with
-    layout.root := guardRoot chrome x.layout.root
+    layout.root := guardRoot chrome x.layout.root [bars.displayList]
     painted, displayList := painted.displayList, displayList_eq := rfl}
 
 private theorem bars_alike {g : String → String} {x y : Snapshot.Frame σ μ ε lim} (live : x.Alike g y)
@@ -4164,12 +4241,6 @@ private theorem fullScreen_drew {g : String → String} {R S : Nature μ → Pro
   dsimp only
   refine (Both.same rfl).bind fun _ _ e => ?_
   subst e
-  refine (Both.same rfl).bind fun _ _ e => ?_
-  subst e
-  refine (Both.same rfl).bind fun _ _ e => ?_
-  subst e
-  refine (Both.same rfl).bind fun _ _ e => ?_
-  subst e
   refine (Both.same (by rw [(live _).painted]; rfl)).bind fun _ _ _ => ?_
   let ctx := cfg.context
   let chrome : WindowChrome := {
@@ -4187,8 +4258,8 @@ private theorem fullScreen_drew {g : String → String} {R S : Nature μ → Pro
     rename_i out
     refine .ok ⟨_,_,⟨_,rfl⟩,⟨_,rfl⟩,?_,?_,?_⟩
     rotate_left
-    · rw [(Presentation.present_ok _ _ _ _ a).1]; exact guardRoot_each _ natures
-    · rw [(Presentation.present_ok _ _ _ _ b).1]; exact guardRoot_each _ natures'
+    · rw [(Presentation.present_ok _ _ _ _ a).1]; exact guardRoot_each _ _ natures
+    · rw [(Presentation.present_ok _ _ _ _ b).1]; exact guardRoot_each _ _ natures'
     exact ⟨out.snapshot,out.front,out.delta,out.ops,rfl,by
       simp only [Prepared.animation,same.base.state,same.scroll,same.controls,same.layers],same.layers,
       same.capture (body _),by rw [same.scroll],by rw [same.base.errors,same.controls,same.scroll]⟩
@@ -4398,8 +4469,8 @@ theorem State.prepare_every {s : State σ μ lim} {f : Snapshot.Frame σ μ ε l
   prepare_each (R := fun f => P f.handlers) h from_
 
 /-- The same for the handlers alone. -/
-theorem guardRoot_every (chrome : WindowChrome) {root : LaidOut μ lim} (h : root.Every P) :
-    (guardRoot chrome root).Every P := guardRoot_each (R := fun f => P f.handlers) chrome h
+theorem guardRoot_every (chrome : WindowChrome) (bars : List DisplayList) {root : LaidOut μ lim} (h : root.Every P) :
+    (guardRoot chrome root bars).Every P := guardRoot_each (R := fun f => P f.handlers) chrome bars h
 
 private theorem focus_every [Unicode.LineEndsAlone] {s : State σ μ lim} (h : s.Every P Q) : (applyFocus s).1.Every P Q := by
   unfold applyFocus
@@ -4518,7 +4589,7 @@ theorem publishWindow_says [Unicode.LineEndsAlone] {s : State Unit μ lim} (sile
       · dsimp only; rw [info]
         exact (State.prepare_fits made).1.symm ▸ views.1
       · dsimp only; rw [info]
-        exact guardRoot_every _ (State.prepare_every made views.2)
+        exact guardRoot_every _ _ (State.prepare_every made views.2)
     · exact failed_says _ _ gives h _
   · exact publish_says silent gives h (by simp) scene heard
 

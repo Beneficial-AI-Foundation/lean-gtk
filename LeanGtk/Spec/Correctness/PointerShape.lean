@@ -87,7 +87,7 @@ def pointer_shape_arrow : Prop :=
         let front := hitTest root p fun r => s.cfg.host.routing.accept r || r.props.pointer.isSome
         ((∀ n, front = some n → ∀ t ∈ n.node :: n.ancestors, t.frame.contains p → Pointing.ask t p = none) →
           s.pointer = .arrow) ∧
-        ∀ (chrome : WindowChrome) (content : LaidOut μ lim), root = guardRoot chrome content →
+        ∀ (chrome : WindowChrome) (content : LaidOut μ lim) bars, root = guardRoot chrome content bars →
           chrome.strip.contains p → s.pointer = .arrow)
 
 /-- PRIMARY SPEC

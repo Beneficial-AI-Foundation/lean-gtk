@@ -8,7 +8,9 @@ open LeanGtk.Runtime
 /-- PRIMARY SPEC
 A-8. On an actual publication, removing every retiring layer leaves the
 installed hit-test tree, focus scope, lifetime roster and accessible tree
-unchanged. These all use the entering sample of the current live tree. -/
+unchanged. These all use the entering sample of the current live tree. The
+tree at the router also carries the composition of the picture, with the
+retiring layers. Only the check of protected views reads it (`secure_unpainted`). -/
 def transition_runtime_isolation : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (e : HostInput μ ρ) (cs : List (Cmd μ ε)),
@@ -19,7 +21,7 @@ def transition_runtime_isolation : Prop :=
       ∃ (target : Snapshot.Frame σ μ ε lim), ∃ a, w.state.prepare target = .ok a ∧ n.transitions = a.layers ∧
         let live := ({a.layers with ghosts := #[]} : Transitions.State).live
           (a.source w.state.cfg.context) w.state.animation.clock.animation w.state.animation.forceReduce
-        n.host.route.root = some live ∧
+        n.host.route.root = some {live with composition := some a.composition} ∧
         n.host.route.scope = Focus.Scope.ofTree live
           (Host.routing w.state.cfg.host (p.subscriptions w.state.model)).focusable ∧
         n.host.route.session = (Lifecycle.step w.state.host.route.session (some live.source)).1 ∧

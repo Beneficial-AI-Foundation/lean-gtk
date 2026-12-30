@@ -140,11 +140,11 @@ theorem first_view_presented : Spec.first_view_presented := by
 /-- By `Runtime.startWith_published`, and `first_view_presented` for the replayed screen. -/
 theorem first_view_exists : Spec.first_view_exists := by
   intro σ μ ε ρ lim p cfg mode f quiet wide high built distinct fit r
-  obtain ⟨published,root⟩ := Runtime.startWith_published mode p cfg quiet wide high f built distinct
+  obtain ⟨published,c,root⟩ := Runtime.startWith_published mode p cfg quiet wide high f built distinct
     (fun t mem => (fit t mem).1) (fun t mem => (fit t mem).2.2.2)
   obtain ⟨entries,run,shown⟩ := first_view_presented p cfg mode
   obtain ⟨v,last,installed,_⟩ := shown published
-  exact ⟨published,entries,v,run,last,Option.some.inj (installed.symm.trans root)⟩
+  exact ⟨published,entries,v,run,last,c,Option.some.inj (installed.symm.trans root)⟩
 
 /-- By `Runtime.startWith_area`. An area is the only target of its tree. -/
 theorem area_view_exists : Spec.area_view_exists := by
@@ -295,7 +295,7 @@ private theorem rested_start {σ μ : Type} {lim : Limits}
   change SecureAction.permit (SecureAction.observe (SecureAction.replay watch.seen) press.ctx press.time
     press.point) press.ctx s.host.clock.now r.target place.position = true at permitted
   rw [step] at permitted
-  obtain ⟨o,pre,first,rest,dwell,id,⟨_,t,_,_,_,_,_,_,found,live⟩,split',delay,all⟩ :=
+  obtain ⟨o,pre,first,rest,dwell,id,⟨_,t,_,_,_,_,_,_,found,live,_⟩,split',delay,all⟩ :=
     secure_press_start _ _ _ _ _ permitted
   have it : o = r.owner := by
     rw [found,← id] at live
@@ -434,6 +434,39 @@ private theorem held_short {μ : Type} {lim : Limits} {watch : Watch μ lim} {no
     Spec.HeldShort watch now b r stamp := by
   obtain ⟨p,kept,near,shown,_,⟨before,press,rest,seen,made,rfl,first,⟨t,mem,own,eq⟩,_,all⟩,soon⟩ := h
   exact ⟨p,kept,near,shown,before,press,rest,seen,made,soon,first,⟨t,mem,own,by rw [eq]; rfl,by rw [eq]; rfl⟩,all⟩
+
+private theorem unpainted {σ μ : Type} {lim : Limits} {s post : Runtime.State σ μ lim} {root : LaidOut μ lim} {b d}
+    (installed : post.host.route.root = some root) (carries : Runtime.Carries root d) (front : post.front = some b)
+    (surface : b.surface = Presentation.fresh s.cfg.target d) (watched : Runtime.Watched true false s post) :
+    Spec.Unpainted s.cfg post := by
+  obtain ⟨v,has,bare⟩ := carries
+  have free (id : NodeId) (over : SecureAction.Uncovered root id) : v.Bare d id :=
+    bare id (by simpa only [SecureAction.Pictured,has,Option.all_some] using over.2)
+  refine ⟨root,v,b,d,installed,has,front,surface,free,fun k p held kept secure => ?_⟩
+  obtain ⟨_,again,same,_,hold⟩ := watched
+  cases Option.some.inj (installed.symm.trans same)
+  rcases hold with none | ⟨eq,stands⟩
+  · rw [none] at held; cases held
+  · have token := congrArg (·.1.1) eq
+    have press := congrArg (·.1.2) eq
+    exact free _ (stands k (token.symm.trans held) secure p (press.symm.trans kept)).1
+
+/-- By `Composition.shows_bare` and `Runtime.guardPaint_bare`, for the trees that the publishers install. -/
+theorem secure_unpainted : Spec.secure_unpainted := by
+  constructor
+  · intro σ μ ε ρ lim mode p incoming w done
+    obtain ⟨_,_,a,_,_,_,_,root,_,_,_,_,b,front,_,surface,_⟩ := Runtime.publish_snapshot mode p incoming w done
+    have watched := Runtime.publish_watch mode p incoming w
+    dsimp only at watched
+    rw [done] at watched
+    exact unpainted root (a.frame_carries w.state) front surface watched
+  · intro μ lim mode s w subs done
+    obtain ⟨f⟩ := Runtime.publishWindow_frame mode s w subs done
+    obtain ⟨b,front,surface,_⟩ := f.front
+    have watched := Runtime.publishWindow_watch mode s w subs
+    dsimp only at watched
+    rw [done] at watched
+    exact unpainted f.installed f.carries front surface watched
 
 /-- `Run.entryOf` finds the entry of the release, and `Watch.Holds.released` what the notices say there. -/
 theorem secure_hold_reachable : Spec.secure_hold_reachable := by
