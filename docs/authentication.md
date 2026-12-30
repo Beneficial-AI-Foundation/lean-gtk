@@ -108,6 +108,7 @@ installs nothing, and without the file every request gives `unavailable`. `scrip
 * **After every request the window gets no keys**, from the request until its end, and then until the user presses a button of the pointer in it or types nothing
   for 2 seconds ([`Limits.promptQuiet`](#keys-after-a-prompt)). That is so after a success too. Do not ask for a key as the next step, and give the user a
   button that withdraws the request: Escape does not reach the program.
+* **In that time there are no modifiers.** Control or Shift with a click or a scroll acts as if it was not held, also for the click that brings the keys back.
 * **The next run begins without keys** if the window closes before that time is over. The host has nothing to set for it.
 * `Grant.buses` can name two other buses. That is for tests: who made them decides about the answer.
 
@@ -433,6 +434,12 @@ It also goes over from one run of the driver to the next.
 * **It begins** in the turn in which the request leaves the program, before the driver sends it.
 * **What it drops:** presses, repeats, text and unfinished text of an input method. Nothing of it comes later. A release passes only if the program got the
   press. So no key hangs, and the program does not see the release of the last key of a password. The pointer passes, and so does a text that the program pastes.
+* **What it changes:** an event that passes has no modifiers. Shift that is held for a capital letter of the password would otherwise be in every motion of the
+  pointer and every step of the wheel. A release that passes has the character of its press, because the layout gives another one with Shift. The press of the pointer
+  that ends this time has no modifiers either: the keys that are down then can still be those of the password. So Control with that click is a plain click.
+* **After it** the next event has the modifiers that are down at that moment. If Shift is still held or Caps Lock was switched, the program sees that then. It is the state of
+  the keyboard after the user came back with a press of the pointer, or after 2 seconds without a key. It does not say which keys were typed, how many or when. Only that Caps Lock
+  is on, perhaps since the prompt, is a fact from that time, and every window that gets the keyboard is told it.
 * **It never ends while a request is open.** After that, one of two things ends it: the user presses a button of the pointer in the window, or for
   `Limits.promptQuiet`, **2 seconds**, no key came while the window had the keyboard and nothing was left to read. The program can do neither. A second request
   makes it longer.
@@ -471,10 +478,11 @@ does not count.
 | Name | In short |
 |---|---|
 | `auth_keys_kept` | A request starts it. While it lasts no press, repeat or text passes, and a release only for a press that the program got |
+| `auth_modifiers_kept` | While it lasts two events that differ only in the modifiers look the same to the program, also the press that ends it |
 | `auth_keys_end` | It ends only without an open request, by a press of the pointer or by the quiet time after the last key |
 | `auth_keys_back` | Both ways work, and the next press passes |
 | `auth_keys_unasked`, `auth_keys_released` | In a process in which nobody asked everything passes. No key hangs |
-| `wayland_keys_kept` | The Wayland backend keeps this rule in every run, for all events that its runtime handles |
+| `wayland_keys_kept` | The Wayland backend keeps this rule in every run, for all events that its runtime handles. None of them has a modifier while a request is open, or before a press of the pointer has come |
 
 **Not proved:** that the system tells the driver the truth about what is left to read, that the shell gives the keyboard to its prompt, and that the driver takes
 the right effects for requests. For that it uses the same `Door` that sends them. The reference between two runs is `IO` and only tested.
