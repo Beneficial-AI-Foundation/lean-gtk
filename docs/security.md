@@ -36,7 +36,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 | [Does restricted Hello request the clipboard?](#helloclipboard) | The restricted X11 backend issues no clipboard read, paste or ownership request for Hello. | Incoming selection events and protocol replies remain possible. Native code and the display server are outside the pure proof. |
 | [Can Copy or Cut put this password on the clipboard?](#passwordcopy-cut) | The built-in password field issues no clipboard write for Copy or Cut. | An application that knows the text can request a separate write. Paste can request a read. |
 | [Can this encoder request recording?](#pulserecording) | The PulseAudio request encoder excludes the command that creates a recording stream. | Other APIs, processes and the sound server are outside the encoder proof. |
-| [Can this executable access my camera?](#hellocamera) | **Not reviewed yet: unknown.** Proposed sentence: “Camera access is unknown for this unrestricted build.” | The command list cannot establish device isolation. Receiving a supplied picture is a separate operation. |
+| [Can this executable access my camera?](#hellocamera) | **Unknown.** Sentence without enough evidence: “Camera access is unknown for this unrestricted build.” | The command list cannot establish device isolation. Receiving a supplied picture is a separate operation. |
 | [Can this program open my camera?](#sealed-hellocamera) | **Not reviewed yet: unknown.** Proposed sentence: “No, not by itself, for an installation that profile-evidence.py verify accepts. Otherwise unknown.” | Programs on the same X11 screen are not isolated from it. Receiving a supplied picture is a separate operation. The kernel, launcher, loader, C library, Lean runtime, root and other processes of the user are trusted. The evidence file has no signature. |
 
 ## hello.clipboard
@@ -112,11 +112,11 @@ The PulseAudio request encoder excludes the command that creates a recording str
 
 **Can this executable access my camera?**
 
-**Not reviewed yet: unknown.** Proposed sentence: “Camera access is unknown for this unrestricted build.”
+**Unknown.** Sentence without enough evidence: “Camera access is unknown for this unrestricted build.”
 
 **Exceptions.** The command list cannot establish device isolation. Receiving a supplied picture is a separate operation.
 
-* **Status:** unknown. Nobody has reviewed this sentence.
+* **Status:** unknown. The sentence was reviewed by a person (maintainer) on 2026-12-30, at commit f8210ea33b4eb3c2de72f7b9c863858b1685b5ad.
 * **About:** `demo-hello`, `unrestricted`. Opening a camera directly or through a broker.
 * **System:** Linux, with an X11 display. Everywhere else: unknown.
 * **Part of these promises** of the [property map](property-map.md): C-0, “The toolkit has no effect outside a fixed list”, only partly proved; C-5, “Nothing else leaves the process”, only partly proved.

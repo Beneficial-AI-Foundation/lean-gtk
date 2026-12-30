@@ -61,8 +61,7 @@
     "deployment: inherited-handles is not there yet",
     "evidence: the claim names nothing that a check could confirm",
     "manual: display-and-broker-access is not there yet",
-    "manual: native-call-paths is not there yet",
-    "review: nobody has reviewed the sentence"
+    "manual: native-call-paths is not there yet"
    ],
    "permitted_differences": [],
    "properties": [
@@ -87,7 +86,7 @@
     "platform": "linux",
     "profile": "unrestricted"
    },
-   "sentence_review": "Nobody has reviewed this sentence.",
+   "sentence_review": "The sentence was reviewed by a person (maintainer) on 2026-12-30, at commit f8210ea33b4eb3c2de72f7b9c863858b1685b5ad.",
    "stated_at": "b873802b10c98bd73e134c5ae4fc432a546743e4",
    "status": "unknown"
   },

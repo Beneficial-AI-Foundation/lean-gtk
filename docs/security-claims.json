@@ -621,7 +621,27 @@
       "files": ["apps/DemoHello.lean", "c/lgtk_posix.c", "c/lgtk_posix_common.h", "c/lgtk_shm.c"],
       "question": "Can this executable access my camera?",
       "answer": "Camera access is unknown for this unrestricted build.",
-      "text_review": "pending",
+      "text_review": {
+        "by": "maintainer",
+        "date": "2026-12-30",
+        "fingerprint": {
+          "claim": "42980b0266bc3b32dd642e7cb9cb21b55fb48842d6fab55a782c89657bcba0ab",
+          "definitions": {},
+          "files": {
+            "apps/DemoHello.lean": "4496cfe13c38b686",
+            "c/lgtk_posix.c": "66c4bee3be4b72eb",
+            "c/lgtk_posix_common.h": "c3a26917d878c233",
+            "c/lgtk_shm.c": "4158a7983b561a51"
+          },
+          "policy": null,
+          "tests": {},
+          "theorems": {},
+          "toolchain": "leanprover/lean4:v4.36.0",
+          "total": "e69e45a153ff20a690dd6d3c554eab50968424c508eab873bf0135cee81a626c"
+        },
+        "kind": "person",
+        "revision": "f8210ea33b4eb3c2de72f7b9c863858b1685b5ad"
+      },
       "evidence": {
         "lean": {"status": "unknown", "theorems": []},
         "static": {"status": "unknown", "checks": []},
