@@ -4841,6 +4841,8 @@ def State.sendBy (s : State σ μ ε ρ τ δ lim) : Option Instant := s.writeUn
 /-- What the limits allow the loop to keep, whatever the compositor does. -/
 structure State.Modest (s : State σ μ ε ρ τ δ lim) : Prop where
   program : s.program.Modest
+  /-- The keymap, the keys and the buttons that the seat remembers. -/
+  seat : ∀ seat, s.program.session.seat = some seat → seat.Small lim
   /-- The bytes for the compositor, those that were sent included. -/
   batch : s.pending.data.size ≤ lim.displayReply
   arrived : s.arrived.size ≤ lim.displayReply
@@ -5016,8 +5018,9 @@ private theorem Full.still {d e : Desk} (h : Full budget s d) (stays : Stays d e
     (queued : t.depth ≤ 28 := by exact h.queued) : Full budget t e := by
   simp only [State.core,Prod.mk.injEq] at core
   obtain ⟨a,b,c,o,p,m,k,w⟩ := core
-  refine ⟨⟨?_,?_,arrived,reading,?_,queued,?_,?_,?_⟩,a ▸ h.cap,?_,?_⟩
+  refine ⟨⟨?_,?_,?_,arrived,reading,?_,queued,?_,?_,?_⟩,a ▸ h.cap,?_,?_⟩
   · unfold State.program; rw [c]; exact h.program
+  · unfold State.program; rw [c]; exact h.seat
   · unfold State.pending; rw [k]; exact h.batch
   · unfold State.program State.current; rw [c,o]; exact h.window
   · unfold State.unfinished; rw [m]; exact h.count
@@ -5027,7 +5030,8 @@ private theorem Full.still {d e : Desk} (h : Full budget s d) (stays : Stays d e
   · rw [stays.1,stays.2]; exact h.keys
 
 private theorem install_full {u : State σ μ ε ρ τ δ lim} {r : Backend.State σ μ ε ρ lim × Output μ ε} {d : Desk}
-    (h : Full budget u d) (calm : u.mutations = []) (program : r.1.Modest) (display : r.2.display = r.1.session.display)
+    (h : Full budget u d) (calm : u.mutations = []) (program : r.1.Modest)
+    (seat : ∀ seat, r.1.session.seat = some seat → seat.Small lim) (display : r.2.display = r.1.session.display)
     (window : r.2.readLimit + r.1.unread.1.size ≤ lim.displayReply) (ok : u.install r = .ok t) : Full budget t d := by
   have exact_ := State.install_exact ok
   obtain ⟨bytes,_,_,made⟩ := exact_.prepared
@@ -5039,7 +5043,8 @@ private theorem install_full {u : State σ μ ε ρ τ δ lim} {r : Backend.Stat
   rw [back] at weight
   have live : d.mapped = u.pools.live ∧ Small u.cfg.poolBudget d.mapped := by
     have := h.maps; rw [calm] at this; exact this
-  refine ⟨⟨by unfold State.program; rw [back]; exact program,?_,?_,?_,?_,?_,?_,?_,?_⟩,?_,?_,h.keys⟩
+  refine ⟨⟨by unfold State.program; rw [back]; exact program,
+    by unfold State.program; rw [back]; exact seat,?_,?_,?_,?_,?_,?_,?_,?_⟩,?_,?_,h.keys⟩
   · show t.batch.bytes.size ≤ _
     rw [bytes,out,display]; exact program.session.display
   · unfold State.arrived; rw [exact_.received]; exact h.arrived
@@ -5091,7 +5096,11 @@ private theorem callback_full {u : State σ μ ε ρ τ δ lim} {d : Desk} {op :
     | pasted result => exact all.2.2.2.1 result call
     | repeated now => exact all.2.2.2.2.1 now call
     | denied source => exact all.2.2.2.2.2 source call
-  exact install_full here.1 here.2 shown.1 shown.2.1 shown.2.2 ok
+  have seat : ∀ seat, t.backend.session.seat = some seat → seat.Small lim := by
+    obtain ⟨_,_,run,rfl | last⟩ := invoke_history call
+    · exact Session.run_seat run h.seat
+    · intro _ has; rw [Session.finish_seat last] at has; cases has
+  exact install_full here.1 here.2 shown.1 seat shown.2.1 shown.2.2 ok
 
 -- What one turn does when no work on descriptors is left.
 private def Passes (s t : State σ μ ε ρ τ δ lim) : Prop :=
@@ -5256,7 +5265,7 @@ private theorem send_passes {endpoint : δ} {seg : Segment} (some_ : s.batch.nex
     simp only [Batch.sent,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at sent
     repeat' split at sent
     all_goals first | contradiction | (cases sent; rfl)
-  refine ⟨⟨g.program,by show b.bytes.size ≤ _; rw [bytes]; exact g.batch,g.arrived,g.reading,g.window,
+  refine ⟨⟨g.program,g.seat,by show b.bytes.size ≤ _; rw [bytes]; exact g.batch,g.arrived,g.reading,g.window,
     g.queued,g.count,g.pixels,fun live more => ?_⟩,g.cap,g.maps,g.keys⟩
   have more : b.next.isSome = true := more
   show (if b.next.isNone then none else if n == 0 then s.writeUntil else some _).isSome = true
@@ -5280,7 +5289,7 @@ private theorem deny_passes {c : Backend.SelectionClaim} (some_ : s.batch.next.i
     rw [bytes]
     simp only [DataDevice.without,ByteArray.size_append,ByteArray.size_extract,Batch.data]
     omega
-  refine ⟨⟨g.program,Nat.le_trans less g.batch,g.arrived,g.reading,g.window,
+  refine ⟨⟨g.program,g.seat,Nat.le_trans less g.batch,g.arrived,g.reading,g.window,
     g.queued,g.count,g.pixels,fun live more => ?_⟩,g.cap,g.maps,g.keys⟩
   have more : b.next.isSome = true := more
   show (if b.next.isNone then none else s.writeUntil).isSome = true
@@ -5353,7 +5362,8 @@ private theorem plan_full {sample : Instant} {desk : Desk} (h : Full budget s d)
   split at ok
   case h_2 =>
     cases ok; cases answer
-    exact ⟨⟨h.program,h.batch,h.arrived,h.reading,h.window,h.queued,h.count,h.pixels,fun _ _ => rfl⟩,h.cap,h.maps,h.keys⟩
+    exact ⟨⟨h.program,h.seat,h.batch,h.arrived,h.reading,h.window,h.queued,h.count,h.pixels,fun _ _ => rfl⟩,
+      h.cap,h.maps,h.keys⟩
   split at ok; · cases ok
   split at ok
   · rename_i place _ _
@@ -5368,7 +5378,7 @@ private theorem plan_full {sample : Instant} {desk : Desk} (h : Full budget s d)
     have pixels := h.pixels
     unfold State.unfinished at count pixels
     rw [work] at maps count pixels
-    refine ⟨⟨h.program,h.batch,h.arrived,h.reading,h.window,h.queued,Nat.le_of_succ_le count,
+    refine ⟨⟨h.program,h.seat,h.batch,h.arrived,h.reading,h.window,h.queued,Nat.le_of_succ_le count,
       Nat.le_trans (Nat.le_add_left ..) pixels,h.deadline⟩,h.cap,?_,?_⟩
     · have : (d.mutate op).mapped = Desk.remap d.mapped op := by cases op <;> rfl
       rw [this]; exact maps.2
@@ -5447,7 +5457,7 @@ private theorem start_full (ok : start p cfg mode = .ok s) : Full cfg.poolBudget
   all_goals try contradiction
   rename_i prepared
   cases ok
-  refine ⟨⟨program,?_,Nat.zero_le _,nofun,window,Nat.zero_le _,?_,?_,nofun⟩,rfl,
+  refine ⟨⟨program,Backend.History.start_seat boot,?_,Nat.zero_le _,nofun,window,Nat.zero_le _,?_,?_,nofun⟩,rfl,
     prepare_fills prepared ⟨Nat.zero_le _,Nat.zero_le _⟩,rfl⟩
   · exact Nat.le_trans (Nat.le_of_eq (congrArg ByteArray.size (bytes.trans display))) program.session.display
   · refine Nat.le_trans weight.1 ?_

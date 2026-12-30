@@ -1530,7 +1530,7 @@ private theorem commit_restored (h : commit s rt out = .ok r) :
     | contradiction
     | (cases h
        try first | rw [ite_eq_left (by assumption)] | rw [ite_eq_right (by assumption)]
-       exact ⟨rfl,⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,⟨rfl,rfl⟩,rfl⟩)
+       exact ⟨rfl,⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,⟨rfl,rfl⟩,rfl⟩)
 
 /-- What a budget and its commit do to the geometry. Something stays saved only while the input has more
 budgets. -/
@@ -1579,6 +1579,8 @@ structure Prepared (s : State σ μ ε ρ lim) (prior : Runtime.State σ μ lim)
   closed : prior.closed = s.runtime.closed
   /-- The same field paste waits. -/
   paste : prior.paste = s.runtime.paste
+  /-- What the window keeps for its next frame stays within the limits. -/
+  stored : s.runtime.Stored → prior.Stored
   /-- The geometry stays, or a new one is staged. -/
   geometry : (Runtime.Native.Unscaled s.runtime prior ∧ mid = kept s) ∨
     (s.continuation = none ∧ mid = some (s.runtime.cfg.context,s.runtime.cfg.target) ∧
@@ -1590,7 +1592,7 @@ private theorem choose_prepared {msg : μ} (h : choose s msg = .ok (t,e)) : Prep
   repeat' split at h
   all_goals first
     | contradiction
-    | (cases h; exact ⟨fun _ no => (by cases no),⟨_,rfl⟩,rfl,rfl,rfl,rfl,.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩)
+    | (cases h; exact ⟨fun _ no => (by cases no),⟨_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩)
 
 set_option maxHeartbeats 2000000 in
 private theorem accept_prepared (h : accept s input = .ok (t,e)) : Prepared s t.runtime e t.previous := by
@@ -1599,9 +1601,9 @@ private theorem accept_prepared (h : accept s input = .ok (t,e)) : Prepared s t.
   all_goals first
     | contradiction
     | (have c := choose_prepared h
-       exact ⟨c.1,c.2,c.3,c.4,c.5,c.6,c.7⟩)
+       exact ⟨c.1,c.2,c.3,c.4,c.5,c.6,fun h => c.7 {h with},c.8⟩)
     | cases h
-  all_goals refine ⟨fun value no => ?_,⟨_,rfl⟩,rfl,rfl,rfl,rfl,?_⟩
+  all_goals refine ⟨fun value no => ?_,⟨_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),?_⟩
   all_goals first
     | exact .inl ⟨⟨rfl,rfl⟩,rfl⟩
     | (cases no; done)
@@ -1629,7 +1631,7 @@ private theorem step_restored (ok : step s input = .ok r) (bound : s.bound p mod
     have before := accept_prepared admitted
     unfold State.refusing at admitted
     simp only [step,admitted,Bind.bind,Except.bind] at ok
-    refine ⟨a,j,h,⟨before.1,before.2,before.3,before.4,before.5,before.6,before.7⟩,fun next report real => ?_⟩
+    refine ⟨a,j,h,⟨before.1,before.2,before.3,before.4,before.5,before.6,before.7,before.8⟩,fun next report real => ?_⟩
     unfold State.bound at bind
     unfold State.deferred at same real
     have eq : a.advance a.runtime j a.commands = (next,report) := by rw [bind,same]; exact real
@@ -1639,7 +1641,7 @@ private theorem step_restored (ok : step s input = .ok r) (bound : s.bound p mod
 
 private theorem Prepared.same {j : HostInput μ ρ} (plain : ∀ value, j ≠ .scale value) :
     Prepared s s.runtime j (kept s) :=
-  ⟨fun value eq => (plain value eq).elim,⟨_,rfl⟩,rfl,rfl,rfl,rfl,.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩
+  ⟨fun value eq => (plain value eq).elim,⟨_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩
 
 /-- What the driver does to the runtime around the budget of a call. -/
 theorem Call.changes {call : Call μ ρ} (ok : call.perform s = .ok r) (bound : s.bound p mode)
@@ -1718,7 +1720,7 @@ theorem Call.changes {call : Call μ ρ} (ok : call.perform s = .ok r) (bound : 
       cases taken
       exact ⟨rfl,rfl⟩
     rw [same.1,same.2] at after
-    exact ⟨kept s,⟨fun _ no => (by cases no),⟨_,rfl⟩,rfl,rfl,rfl,rfl,.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩,after _ _ real⟩
+    exact ⟨kept s,⟨fun _ no => (by cases no),⟨_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩,after _ _ real⟩
 
 /-- The first window has nothing saved, and it has the policy that the application gave. -/
 theorem start_restored {cfg : Config μ lim} {geometry : ByteArray} {now : Instant}

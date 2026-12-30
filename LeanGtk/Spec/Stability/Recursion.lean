@@ -95,7 +95,8 @@ def library_loops : Prop :=
 S-4, S-6. In every initialized run of one window and of a set of windows, ordinary or restricted, after every
 input, failure and retry, everything that the next frame walks is within the limits: the retained tree, the
 drawing on the screen, the paint kept for views that may depart, the drawings of all departed views together,
-and the records of the animations and of the controls (`Runtime.State.Stored`). This covers the full screen
+the records of the animations, of the controls and of scroll views in motion, and the drawn layers that the next
+frame can use again (`Runtime.State.Stored`). This covers the full screen
 and a view that was refused. `area_view_exists` and `first_view_exists` show that such runs do store a view. -/
 def stored_frames_bounded : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
@@ -107,7 +108,9 @@ def stored_frames_bounded : Prop :=
         Runtime.State.Stored w
 
 /-- PRIMARY SPEC
-S-4, S-6. The same after any calls of an embedded session, of the headless hosts and of both X11 hosts. -/
+S-4, S-6. The same after any calls of an embedded session, of the headless hosts and of both X11 hosts. The X11
+start with a grant for each read of the clipboard is in `windows_kept_bounded`, and the native hosts are in
+`native_window_kept_bounded`. -/
 def stored_frames_bounded_hosts : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ),

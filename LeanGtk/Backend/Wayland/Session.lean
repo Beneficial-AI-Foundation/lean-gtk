@@ -3527,6 +3527,33 @@ private theorem act_light {s t : Session lim} {c : Cause lim} (h : s.Light) (ok 
     | refused => exact h.same rfl
     | done u => exact h.same (read_same got).2
 
+/-- A history that begins with a seat within the limits keeps every seat within them. -/
+theorem run_seat {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t)
+    (h : ∀ seat, s.seat = some seat → seat.Small lim) : ∀ seat, t.seat = some seat → seat.Small lim := by
+  induction run with
+  | refl => exact h
+  | step _ _ ok ih => exact act_light ih ok
+
+/-- The orderly close leaves no seat. -/
+theorem finish_seat {s t : Session lim} (ok : s.finish = .ok t) : t.seat = none := by
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i left _ _ dropped _ _ shell
+  cases ok
+  have gone : ∀ {u v : Session lim}, u.leaveSeat = .ok v → v.seat = none := fun {u v} ok => by
+    simp only [leaveSeat,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (rw [append_ok ok]) | (cases ok; assumption) | (cases ok; exact Option.eq_none_iff_forall_ne_some.mpr (by assumption))
+  have pool : ∀ {u v : Session lim}, u.dropPool = .ok v → v.seat = u.seat := fun {u v} ok => by
+    simp only [dropPool,destroy,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok])
+  have shut : ∀ {u v : Session lim}, u.closeShell = .ok v → v.seat = u.seat := fun {u v} ok => by
+    simp only [closeShell,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok])
+  exact (shut shell).trans ((pool dropped).trans (gone left))
+
 /-- Along a history what the seat holds stays within the limits. -/
 theorem run_small {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) (fresh : s.seat = none)
     {seat : Seat.State} (has : t.seat = some seat) : seat.Small lim := by

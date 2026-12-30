@@ -933,7 +933,7 @@ theorem x11_cursor_refused : Spec.x11_cursor_refused := by
 
 /-- The loop makes a history, and its packets are the checked requests. -/
 theorem x11_cursor_loop : Spec.x11_cursor_loop := by
-  refine ⟨fun s t outs h => h.points,?_,?_⟩
+  refine ⟨fun s t outs h => let ⟨xs,run,all,_⟩ := h.points; ⟨xs,run,all⟩,?_,?_⟩
   · intro σ μ ε ρ lim p cfg name data mode now s out shared vsync latching ok
     simp only [Multi.start,bind,Except.bind,pure,Except.pure] at ok
     repeat' split at ok

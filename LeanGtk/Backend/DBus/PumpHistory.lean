@@ -749,6 +749,31 @@ theorem Feeding.bytes (selected : Feeding s i chunk) (run : Reachable cfg uid s)
     rw [start.unique wire'] at trace
     exact .inr ⟨_,frames,final,commit,trace,buffered written,issued,.inr ⟨event,called⟩⟩
 
+/-! ## Claims about every state (Plan.md §4.1 S-6) -/
+
+/-- What a connection keeps is bounded in every reachable state. -/
+theorem Reachable.small (run : Reachable cfg uid s) : s.Small := by
+  induction run with
+  | start ok => exact start_small ok
+  | next _ ok ih => exact step_small ih ok
+
+/-- A claim about the model of a service that each callback keeps holds in every state, also before the name of the
+connection is known and after its end. -/
+theorem Reachable.model_induction (run : Reachable cfg uid s) (P : σ → Prop) (initial : P cfg.initial)
+    (startup : ∀ model, P model → ∀ name d, cfg.startup model name = .ok d → P d.model)
+    (issue : ∀ model, P model → ∀ tag serial, P (cfg.issued model tag serial))
+    (app : ∀ model, P model → ∀ value d, cfg.application model value = .ok d → P d.model)
+    (receive : ∀ model, P model → ∀ event d, cfg.receive model event = .ok d → P d.model) : P s.model := by
+  induction run with
+  | start ok => rw [(start_ok ok).2.1]; exact initial
+  | next prior ok ih =>
+    cases prior.transition ok with
+    | silent _ _ model _ => rw [model]; exact ih
+    | startup _ _ _ _ _ _ _ _ called commit => exact issued_all commit (startup _ ih _ _ called) issue
+    | receive _ _ _ _ _ _ _ called commit => exact issued_all commit (receive _ ih _ _ called) issue
+    | application _ _ called commit => exact issued_all commit (app _ ih _ _ called) issue
+    | retired _ _ _ _ _ _ _ _ model _ => rw [model]; exact ih
+
 end History
 
 end LeanGtk.DBus.Pump

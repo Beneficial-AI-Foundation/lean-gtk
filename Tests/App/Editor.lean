@@ -124,7 +124,7 @@ private def selection (font : Face lim) : Bool := Id.run do
     final.drag.isNone && final.buffer.selected == initial.state.model.value &&
     replaced.state.model.value == "z" && restored.buffer.selected == final.buffer.selected &&
     blur.state.host.route.grab.isNone && blur.state.host.route.focus.isNone &&
-    blur.state.host.route.multiline.all (·.2.drag.isNone)
+    blur.state.host.route.multiline.entries.all (·.2.drag.isNone)
 
 private def composition (font : Face lim) : Bool := Id.run do
   let p := program font "a"
@@ -144,7 +144,7 @@ private def composition (font : Face lim) : Bool := Id.run do
     beforePixels.bytes != startPixels.bytes && afterPixels.bytes != beforePixels.bytes &&
     startPixels.bytes == backPixels.bytes && dead.state.model.changes == 0 &&
     composed.state.model.value == "aé" && composed.state.model.changes == 1 &&
-    hidden.state.host.route.multiline.all (·.2.preedit.isNone) &&
+    hidden.state.host.route.multiline.entries.all (·.2.preedit.isNone) &&
     done.state.model.value == "abc" && done.state.model.changes == 1
 
 private def lifetime (font : Face lim) : Bool := Id.run do
@@ -251,6 +251,15 @@ private def mirrored (font : Face lim) : Bool := Id.run do
   let .ok original := z.surface | return false
   return actual.bytes == expected.bytes && actual.bytes != original.bytes
 
+/-- With room for `nodes` editors: the views whose editors stay after the views 0, 1, … have got one each and the first
+one has changed. -/
+private def mounted (nodes views : Nat) : Option (List Nat) := do
+  let few : Limits := {Limits.default with nodes}
+  let buffer ← (TextBuffer.ofString few "a").toOption
+  let owner (birth : Nat) : Lifecycle.Owner := ⟨⟨.root,.group,none⟩,birth⟩
+  let all := (List.range views).foldl (fun m i => m.set (owner i) (EditorInput.State.start buffer)) Route.Editors.empty
+  return (all.set (owner 0) (EditorInput.State.start buffer)).entries.map (·.1.birth)
+
 /-- Exercise the actual host queue, renderer and focused window session. -/
 def suite : Suite where
   name := "app.editor"
@@ -266,6 +275,9 @@ def suite : Suite where
     let g ← expect "captured visual selection and separated paint" (visualDrag font)
     let h ← expect "RTL motion and preedit" (rtl font)
     let i ← expect "mirrored editor pixels" (mirrored font)
-    return a+b+c+d+e+f+g+h+i
+    -- A smaller cut in `Editors.set` loses an editor of an accepted view.
+    let j ← expect "as many editors as views, and one more"
+      (mounted 3 2 == some [0,1] && mounted 3 3 == some [0,2,1] && mounted 3 4 == some [0,3,2])
+    return a+b+c+d+e+f+g+h+i+j
 
 end Tests.App.Editor

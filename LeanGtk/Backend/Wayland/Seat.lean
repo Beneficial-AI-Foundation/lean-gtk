@@ -4296,7 +4296,8 @@ end Work
 /-- What a seat holds is within the limits: no button twice, no more keys than `eventQueue`, and a keymap that
 was read. -/
 def State.Small (lim : Limits) (s : State) : Prop :=
-  s.stream.held.Nodup ∧ s.keysDown ≤ lim.eventQueue ∧ ∀ map, s.keymap = some map → map.size ≤ 4096
+  s.stream.held.Nodup ∧ s.keysDown ≤ lim.eventQueue ∧
+    ∀ map, s.keymap = some map → map.size ≤ 4096 ∧ map.cells ≤ 32768
 
 private theorem send_small {o : Output lim} (h : o.state.Small lim) (w : Handle "wl_surface")
     (raw : List RawEvent) (rep : Bool) : (o.send w raw rep).state.Small lim := by
@@ -4370,11 +4371,11 @@ private theorem keyboardEvent_small {o x : Output lim} {c : Client.State lim} {l
   have up (code : UInt32) : (o.state.held.erase code).size ≤ lim.eventQueue :=
     Nat.le_trans Std.TreeMap.size_erase_le h.2.1
   have read {b : ByteArray} {v : Option XkbKeymap} (got : some <$> XkbKeymap.decode lim b = .ok v) :
-      ∀ map, v = some map → map.size ≤ 4096 := by
+      ∀ map, v = some map → map.size ≤ 4096 ∧ map.cells ≤ 32768 := by
     rintro map rfl
     cases made : XkbKeymap.decode lim b with
     | error => rw [made] at got; cases got
-    | ok m => rw [made] at got; cases got; exact XkbKeymap.decode_size made
+    | ok m => rw [made] at got; cases got; exact ⟨XkbKeymap.decode_size made,XkbKeymap.decode_cells made⟩
   simp only [keyboardEvent,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
@@ -4434,6 +4435,15 @@ theorem bindSeat_small {r : Registry.State lim} {o : Output lim} (ok : bindSeat 
   cases ok
   exact ⟨List.nodup_nil,by change (∅ : Std.TreeMap UInt32 Unit).size ≤ _; simp,nofun⟩
 
+/-- There are at most 256 buttons, so a small seat holds no more of them. -/
+theorem State.Small.buttons {s : State} (h : s.Small lim) : s.stream.held.length ≤ 256 := by
+  have distinct : (s.stream.held.map UInt8.toNat).Nodup :=
+    List.Pairwise.map _ (fun a b ne e => ne (UInt8.toNat_inj.mp e)) h.1
+  have := distinct.length_le_of_subset (l₂ := List.range 256) fun n has => by
+    obtain ⟨b,_,rfl⟩ := List.mem_map.mp has
+    exact List.mem_range.mpr b.toNat_lt
+  simpa using this
+
 /-- For a small seat the charge of a frame is explicit in the frame, the bytes of a keymap, the limits and the
 price of the tables, which the limits bound (`Client.State.price_le`). -/
 theorem State.Small.cost {s : State} (h : s.Small lim) (c : Client.State lim) (lookup : Lookup)
@@ -4441,18 +4451,12 @@ theorem State.Small.cost {s : State} (h : s.Small lim) (c : Client.State lim) (l
     (Work.receiveW s c lookup f payload now).cost ≤ 6 * f.body.size + 6 * c.price + 31000 +
       Work.keysIn lim f * (2 * Work.keysIn lim f + 8) + Work.keymapCost lim payload + 2 * lim.eventQueue := by
   have cost := Work.receiveW_cost s c lookup f payload now
-  have held : s.stream.held.length ≤ 256 := by
-    have distinct : (s.stream.held.map UInt8.toNat).Nodup :=
-      List.Pairwise.map _ (fun a b ne e => ne (UInt8.toNat_inj.mp e)) h.1
-    have := distinct.length_le_of_subset (l₂ := List.range 256) fun n has => by
-      obtain ⟨b,_,rfl⟩ := List.mem_map.mp has
-      exact List.mem_range.mpr b.toNat_lt
-    simpa using this
+  have held := h.buttons
   have map : Work.mapSize s ≤ 4096 := by
     unfold Work.mapSize
     cases has : s.keymap with
     | none => exact Nat.zero_le _
-    | some map => exact h.2.2 map has
+    | some map => exact (h.2.2 map has).1
   have keys := h.2.1
   unfold Work.keysCost at cost
   omega

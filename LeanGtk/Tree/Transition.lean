@@ -402,6 +402,14 @@ theorem State.live_depth (s : State) (src : Source μ lim) (time : Nat) (forceRe
   · exact ⟨rfl,rfl,rfl⟩
   · exact ⟨(LaidOut.present_depth ..).1,(LaidOut.present_depth ..).2,LaidOut.present_source ..⟩
 
+/-- A view that enters or leaves keeps the paragraphs of the layout. -/
+theorem State.live_worded (s : State) {src : Source μ lim} (few : src.root.Worded) (time : Nat)
+    (forceReduce : Bool) : (s.live src time forceReduce).Worded := by
+  simp only [live]
+  split
+  · exact few
+  · exact LaidOut.present_worded few _ _
+
 /-- A composite is checked like an ordinary frame. Without one the ordinary frame is returned. -/
 theorem State.paint_fits (s : State) {src : Source μ lim} {time : Nat} {viewport : IRect}
     {forceReduce : Bool} {out : PaintedTree} (valid : src.painted.displayList.WellFormed lim)

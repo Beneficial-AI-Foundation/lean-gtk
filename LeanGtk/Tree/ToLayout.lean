@@ -929,4 +929,166 @@ theorem Retained.toLayout_place_cover (g : String → String) (r : Retained μ) 
       simp only [LaidOut.matches_cover]
       split <;> rfl
 
+/-! ## The text of every view (Plan.md §4.1 S-4, review/PLAN.md §7b) -/
+
+/-- Each view of the tree has a paragraph within `paragraphBytes`, or none. -/
+def LaidOut.Worded (t : LaidOut μ lim) : Prop :=
+  ∀ u, Nested.Part t u → ∀ p, u.paragraph = some p → p.Few
+
+/-- What is claimed for each node holds for the node itself and for the trees of its children. -/
+private theorem part_cases {α : Type} [Nested α] {t u : α} (h : Nested.Part t u) :
+    u = t ∨ ∃ c ∈ Nested.kids t, Nested.Part c u := by
+  induction h with
+  | self => exact .inl rfl
+  | kid _ mem ih =>
+    rcases ih with rfl | ⟨c,inside,part⟩
+    · exact .inr ⟨_,mem,.self⟩
+    · exact .inr ⟨c,inside,.kid part mem⟩
+
+/-- The claim about a tree from the claim about its own paragraph and its children. -/
+theorem LaidOut.Worded.node {t : LaidOut μ lim} (own : ∀ p, t.paragraph = some p → p.Few)
+    (kids : ∀ c ∈ t.children, c.Worded) : t.Worded := by
+  intro u part
+  rcases part_cases part with rfl | ⟨c,mem,part⟩
+  · exact own
+  · exact kids c (Array.mem_toList_iff.mp mem) u part
+
+/-- A child of such a tree is such a tree. -/
+theorem LaidOut.Worded.child {t c : LaidOut μ lim} (h : t.Worded) (mem : c ∈ t.children) : c.Worded :=
+  fun u part => h u (part.up (Array.mem_toList_iff.mpr mem))
+
+namespace MeasuredTree
+
+private theorem controlParagraph_few {t : TextLeaf lim} (h : t.run.Few) (e : LayoutEnv) (field : Bool) (w : Len) :
+    (controlParagraph t e field w).Few := by
+  have natural : (t.natural e).Few := Paragraph.layout_few (TextLeaf.scaled_few h e) _
+  unfold controlParagraph
+  dsimp only
+  split
+  · exact natural
+  · exact Paragraph.layout_few natural.run _
+
+private theorem zip_records (f : ShapedGlyph lim → ShapedGlyph lim → ShapedGlyph lim)
+    (xs ys : List (ShapedCluster lim)) :
+    ((List.zipWith (fun a b => ShapedCluster.mk (List.zipWith f a.glyphs b.glyphs)) xs ys).flatMap
+      ShapedCluster.glyphs).length ≤ (xs.flatMap ShapedCluster.glyphs).length := by
+  induction xs generalizing ys with
+  | nil => simp
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp
+    | cons y ys =>
+      have := ih ys
+      simp only [List.zipWith_cons_cons,List.flatMap_cons,List.length_append,List.length_zipWith]
+      omega
+
+private theorem shapeText_few {fonts : LayoutFonts lim} {style : TreeStyle} {label : String} {t : TextLeaf lim}
+    (h : shapeText fonts style label = .ok t) : t.run.Few := by
+  have leaf {f : Fallback lim} {size : Len} {s : String} {t : TextLeaf lim}
+      (h : TextLeaf.ofString f size s = .ok t) : t.run.Few := by
+    simp only [TextLeaf.ofString,bind,Except.bind,pure,Except.pure] at h
+    split at h <;> cases h
+    exact shape_few (by assumption)
+  simp only [shapeText,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i first
+  have first := leaf first
+  split at h
+  · cases h; exact first
+  · split at h <;> cases h
+    exact ⟨Nat.le_trans (zip_records ..) first.1,
+      Nat.le_trans (by rw [List.length_zipWith]; exact Nat.min_le_left ..) first.2⟩
+
+private theorem textFor_few {fonts : LayoutFonts lim} {style : TreeStyle} {r : Retained μ} {t : TextLeaf lim}
+    (h : textFor fonts style r = .ok (some t)) : t.run.Few := by
+  simp only [textFor,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; done)
+    | (rename_i shaped
+       cases h
+       exact (shapeText_few shaped :))
+
+private theorem prepare_few {fonts : LayoutFonts lim} {r : Retained μ} {parent : Env}
+    {inherited : TreeStyle} {level used total : Nat} {t : MeasuredTree μ lim}
+    (h : prepare fonts r parent inherited level used = .ok (t,total)) :
+    ∀ u, Nested.Part t u → ∀ leaf, u.text = some leaf → leaf.run.Few := by
+  induction r using Nested.induct generalizing parent inherited level used total t with | step r ih =>
+  rw [prepare] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first | contradiction | skip
+  all_goals
+    rename_i text shaped _ _ loop _ _ _
+    cases h
+    rw [← Array.forIn_toList] at loop
+    have kids := Nested.loop_ok (fun _ (a : Nat × Array (MeasuredTree μ lim)) =>
+        ∀ c ∈ a.2.toList, ∀ u, Nested.Part c u → ∀ leaf, u.text = some leaf → leaf.run.Few)
+      (by simp) (by
+        intro front c a s _ h step
+        split at step <;> cases step
+        rename_i one
+        refine ⟨_,rfl,fun n mem => ?_⟩
+        rw [Array.toList_push] at mem
+        rcases List.mem_append.mp mem with mem | mem
+        · exact h n mem
+        · cases List.mem_singleton.mp mem
+          exact ih c.val (Array.mem_toList_iff.mpr c.property) one) loop
+    intro u part leaf has
+    rcases part_cases part with rfl | ⟨c,mem,part⟩
+    · cases has
+      exact textFor_few shaped
+    · exact kids c mem u part leaf has
+
+private theorem attach_worded {t : MeasuredTree μ lim} {box : Box} {origin : Point} {ancestor : Option Rect}
+    {out : LaidOut μ lim} (texts : ∀ u, Nested.Part t u → ∀ leaf, u.text = some leaf → leaf.run.Few)
+    (h : t.attach box origin ancestor = .ok out) : out.Worded := by
+  induction t using Nested.induct generalizing box origin ancestor out with | step t ih =>
+  rw [attach] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i loop
+  cases h
+  rw [← Array.forIn_toList] at loop
+  obtain ⟨_,_,_,kids⟩ := Nested.loop_front (fun _ (a : Array (LaidOut μ lim) × Subarray (Placed Box)) =>
+      ∀ c ∈ a.1.toList, c.Worded) (by simp) (by
+      intro front c a s _ h step
+      split at step
+      · cases step; exact .inl rfl
+      split at step <;> cases step
+      rename_i one
+      have mem : c.val ∈ Nested.kids t := Array.mem_toList_iff.mpr c.property
+      refine .inr ⟨_,rfl,fun n inside => ?_⟩
+      rw [Array.toList_push] at inside
+      rcases List.mem_append.mp inside with inside | inside
+      · exact h n inside
+      · cases List.mem_singleton.mp inside
+        exact ih c.val mem (fun u part => texts u (part.up mem)) one) loop
+  refine .node ?_ fun c mem => kids c (Array.mem_toList_iff.mpr mem)
+  intro p eq
+  dsimp only at eq
+  obtain ⟨leaf,has,rfl⟩ := Option.map_eq_some_iff.mp eq
+  have few := texts t .self leaf has
+  split
+  · exact TextLeaf.paragraph_few few ..
+  · exact controlParagraph_few few ..
+
+end MeasuredTree
+
+/-- S-4. Layout refuses every text over the limit, so each paragraph of a placed tree is within it. -/
+theorem Retained.toLayout_worded {r : Retained μ} {fonts : LayoutFonts lim} {env : Env}
+    {m : MeasuredTree μ lim} {c : Constraints} {origin : Point} {clip : Option Rect} {out : LayoutResult μ lim}
+    (measured : r.toLayout fonts env = .ok m) (placed : m.place c origin clip = .ok out) : out.root.Worded := by
+  simp only [toLayout,bind,Except.bind,pure,Except.pure] at measured
+  split at measured <;> try contradiction
+  rename_i done
+  cases measured
+  simp only [MeasuredTree.place,bind,Except.bind,pure,Except.pure] at placed
+  split at placed <;> try contradiction
+  rename_i put
+  split at placed <;> cases placed
+  exact MeasuredTree.attach_worded (MeasuredTree.prepare_few done) put
+
 end LeanGtk
