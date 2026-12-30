@@ -9,3 +9,5 @@ Work in progress, on commit 849654b6. Notes in the order in which they were foun
 * The stamp in `HeldShort` (`p.stamp`) is not tied to the event of the press.
 * `review/claim-proposals.md`: C, D and E are out of date.
 * All five findings of `review/audit-login.md` are repaired or named (read).
+* Run: a protected button that is mostly clipped away (only "Pa" and "50" of "Pay 5000" to be seen) takes a click, and a clip that comes while it is held does not cancel. No document says so.
+* All 76 theorems of PresentedInput, PresentedGrab, PresentedNative, PaintedScreen, SecureActions and `settings_never_change`: only the three standard axioms.
