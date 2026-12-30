@@ -1,3 +1,4 @@
+import LeanGtk.Text.ParagraphSize
 import LeanGtk.Core.Fast.EdgeInt
 import LeanGtk.Layout.Lawful
 import LeanGtk.Text.Paragraph
@@ -182,6 +183,24 @@ theorem tight_natural (t : TextLeaf lim) (e : LayoutEnv) :
   have h := natural_nonneg t e
   simp only [Constraints.tight, Constraints.Fits, MaxLen.admits]
   coord_omega Len
+
+/-- Another scale has the same records. -/
+theorem scaled_few {t : TextLeaf lim} (h : t.run.Few) (e : LayoutEnv) : (t.scaled e).Few := by
+  unfold scaled
+  dsimp only
+  split
+  · exact h
+  · exact h.of_le (by simp)
+
+/-- The paragraph that is painted. -/
+theorem paragraph_few {t : TextLeaf lim} (h : t.run.Few) (e : LayoutEnv) (w : Len) : (t.paragraph e w).Few := by
+  have natural : (t.natural e).Few := Paragraph.layout_few (scaled_few h e) _
+  unfold paragraph
+  dsimp only
+  unfold reflow
+  split
+  · exact natural
+  · exact Paragraph.layout_few natural.run _
 
 end TextLeaf
 end LeanGtk

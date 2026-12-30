@@ -409,6 +409,15 @@ It still uses the local display, authority discovery and X11 settings. Applicati
 use the ordinary APIs unless they choose this entry point. The process has no
 camera sandbox from this policy alone.
 
+A separate program, `sealed-hello`, starts in a sandbox of the kernel (Landlock and seccomp), on aarch64 Linux
+with X11 only: `scripts/restricted-hello.sh`, specified in [the sandbox page](restricted-linux.md). The launcher
+opens the display connection, gives up every other right and starts the program, whose files it compares with their
+SHA-256. A step that fails ends the start. This is C code and rules of the kernel, which are tested
+(`scripts/test-sealed-hello.sh`, `scripts/test-restricted.sh`) and not proved. Only for an installation that belongs to
+root and that `scripts/profile-evidence.py verify` accepts is the answer to "Can this program open my
+camera?" "No, not by itself". For every other build it is "unknown". Other programs on the same X11 screen are not
+isolated from it, and it does not stop somebody who can write to the installed files.
+
 In the pure X11 backend, `hello_launch_no_clipboard` excludes clipboard reads, field
 paste and claims from Hello's reports, slots and selection submissions, including
 prefixes before failure. No transfer is ever in progress. This covers the default launch,

@@ -101,11 +101,15 @@ structure State (lim : Limits) where
   private forwarded : Bool := false
   private committed : Bool := false
   disabled : Bool := false
+  private few : keys.size ≤ lim.eventQueue := by simp
 
 variable {lim : Limits}
 
 /-- Count both submitted and queued keys. -/
 def State.held (s : State lim) := s.keys.size
+
+/-- No more keys wait for the engine than the limit allows. -/
+theorem State.held_le (s : State lim) : s.held ≤ lim.eventQueue := s.few
 
 /-- Active request serial, available after Pump has accepted its send. -/
 def State.outstanding (s : State lim) : Option UInt32 :=
@@ -160,7 +164,7 @@ produced a commit or matching forwarded event. -/
 def State.disconnected (s : State lim) : Array Output := s.finish false
 
 private def State.clear (s : State lim) : State lim :=
-  {s with keys := #[],composition := none,committed := false,forwarded := false}
+  {s with keys := #[],few := Nat.zero_le _,composition := none,committed := false,forwarded := false}
 
 private def State.done (s : State lim) : State lim := {s with pending := none,serial := 0}
 
@@ -220,10 +224,14 @@ def State.application (s : State lim) (input : Input) : Result (Decision lim) :=
     if s.lastKey.any (· ≥ id) then return {model := s}
     let s := {s with lastKey := some id}
     if s.disabled then return {model := s,messages := #[.key t id .fallback]}
-    if s.keys.size + 3 > lim.eventQueue || event.state &&& 0x5f001fff != event.state then
+    if full : s.keys.size + 3 > lim.eventQueue || event.state &&& 0x5f001fff != event.state then
       let d ← s.stop
       return {d with messages := d.messages.push (.key t id .fallback)}
-    Decision.next {model := {s with keys := s.keys.push ⟨id,event⟩}}
+    else
+      let few := by
+        simp only [Bool.or_eq_true,decide_eq_true_eq,not_or] at full
+        rw [Array.size_push]; exact Nat.le_of_succ_le (Nat.le_of_succ_le (Nat.le_of_not_gt full.1))
+      Decision.next {model := {s with keys := s.keys.push ⟨id,event⟩,few}}
 
 private def State.subscribe (s : State lim) (xs : List Session.Rule) : Result (Decision lim) := do
   let r::rest := xs | return ← Decision.next {model := {s with ready := true}}
@@ -253,7 +261,8 @@ private def State.returned (s : State lim) (wait : Wait) (serial : UInt32)
     let some t := s.focus | return ← s.stop
     let some first := s.keys[0]? | return ← s.stop
     let .ok handled := c.handled serial m | return ← s.stop
-    let model := {s with keys := s.keys.extract 1 s.keys.size,forwarded := false,committed := false}
+    let few := by rw [Array.size_extract]; have := s.few; omega
+    let model := {s with keys := s.keys.extract 1 s.keys.size,few,forwarded := false,committed := false}
     let outcome := if handled || s.forwarded then Outcome.handled else .fallback
     Decision.next {model,messages := #[.key t first.id outcome]}
   | _ => s.stop

@@ -158,9 +158,15 @@ structure State (lim : Limits) where
   private enabled : List (Ids.Handle × Nat)
   private active : Option (Drag lim)
   private generation : Nat
+  private few : enabled.length ≤ lim.eventQueue
 
 /-- No advertisements, offers or peer authority. -/
-def State.empty : State lim := ⟨[],none,0⟩
+def State.empty : State lim := ⟨[],none,0,Nat.zero_le _⟩
+
+/-- The windows at which a drag may arrive. -/
+def State.targets (s : State lim) : Nat := s.enabled.length
+
+theorem State.targets_le (s : State lim) : s.targets ≤ lim.eventQueue := s.few
 
 /-- Target of the current offer, including its allocation birth. -/
 def State.window? (s : State lim) : Option Ids.Handle :=
@@ -182,7 +188,7 @@ def State.leave (s : State lim) (source : UInt32) : State lim :=
   {s with active := s.active.filter (·.address.source != source)}
 
 private def State.remove (s : State lim) (id : UInt32) : State lim :=
-  {s with enabled := s.enabled.filter (·.1.id != id)
+  {s with enabled := s.enabled.filter (·.1.id != id),few := Nat.le_trans (List.length_filter_le ..) s.few
           active := s.active.filter (·.address.window.id != id)}
 
 /-- Observe only the actual operation committed after barrier substitution.
@@ -192,6 +198,7 @@ def State.issued (s : State lim) (ids : Ids.State lim) (cache : Atoms.Cache lim)
   match op with
   | .window (.destroyWindow _) =>
     return {s with enabled := s.enabled.filter (fun p => ids.live p.1)
+                   few := Nat.le_trans (List.length_filter_le ..) s.few
                    active := s.active.filter (fun t => ids.live t.address.window)}
   | .window (.unmapWindow id) =>
     if s.window?.any (·.id == id) then return s.cancel
@@ -203,7 +210,10 @@ def State.issued (s : State lim) (ids : Ids.State lim) (cache : Atoms.Cache lim)
     if mode != 0 || ty != 4 || format != 32 || bytes != Fields.w32 5 ||
         (resolve cache).isNone then return fresh
     let some h := ids.window? id serial | return fresh
-    return {fresh with enabled := (h,serial) :: fresh.enabled}
+    -- Every one of them is a window of its own, and the table of resources has no more.
+    if room : fresh.enabled.length + 1 ≤ lim.eventQueue then
+      return {fresh with enabled := (h,serial) :: fresh.enabled,few := room}
+    else return fresh
   | _ => pure ()
   return s
 

@@ -103,6 +103,28 @@ private inductive Phase (lim : Limits) where
   | refuse
   | unwatch
 
+private def Phase.contents : Phase lim → List ByteArray
+  | .watch w | .first w | .chunk w => w.bytes :: w.pending.toList.map (·.bytes)
+  | .check p | .waiting _ p | .notify p => p.toList.map (·.bytes)
+  | .deletion _ x => [x.bytes]
+  | _ => []
+
+private theorem Phase.contents_few (p : Phase lim) :
+    p.contents.length ≤ 2 ∧ ∀ b ∈ p.contents, b.size ≤ lim.clipboard := by
+  have one (x : Option (Selection.Sender lim)) : (x.toList.map (·.bytes)).length ≤ 1 ∧
+      ∀ b ∈ x.toList.map (·.bytes), b.size ≤ lim.clipboard := by
+    cases x with
+    | none => simp
+    | some x => simpa using x.bounded
+  have both (w : Selection.Write lim) : (w.bytes :: w.pending.toList.map (·.bytes)).length ≤ 2 ∧
+      ∀ b ∈ w.bytes :: w.pending.toList.map (·.bytes), b.size ≤ lim.clipboard :=
+    ⟨Nat.succ_le_succ (one _).1,fun b h => (List.mem_cons.mp h).elim (· ▸ w.bounded) ((one _).2 b)⟩
+  cases p with
+  | watch | first | chunk => exact both _
+  | check | waiting | notify => exact ⟨Nat.le_succ_of_le (one _).1,(one _).2⟩
+  | deletion _ x => exact ⟨by simp [contents],by simpa [contents] using x.bounded⟩
+  | _ => exact ⟨Nat.zero_le _,nofun⟩
+
 private structure Transfer (lim : Limits) where
   address : Address lim
   phase : Phase lim
@@ -124,6 +146,15 @@ def empty : State lim := ⟨none,[],by simp⟩
 
 /-- Number of slots in use, including refusals and pending cleanup. -/
 def count (s : State lim) : Nat := s.active.toList.length + s.refused.length
+
+/-- The bytes that are kept for other programs: the piece being written and the text it was cut from. -/
+def contents (s : State lim) : List ByteArray := (s.active.map (·.phase.contents)).getD []
+
+theorem contents_few (s : State lim) : s.contents.length ≤ 2 ∧ ∀ b ∈ s.contents, b.size ≤ lim.clipboard := by
+  unfold contents
+  cases s.active with
+  | none => simp
+  | some t => exact t.phase.contents_few
 
 /-- Every queue is bounded by the configured event budget. -/
 theorem count_le (s : State lim) : s.count ≤ lim.eventQueue := s.bound

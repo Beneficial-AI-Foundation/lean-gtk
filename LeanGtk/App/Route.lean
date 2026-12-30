@@ -11,6 +11,7 @@ import LeanGtk.Event.DragDrop
 import LeanGtk.Event.FileDrop
 import LeanGtk.Event.Gesture.Arena
 import LeanGtk.Event.TextInput
+import LeanGtk.Event.SecretInput
 import LeanGtk.Event.Compose
 import LeanGtk.Event.Shortcut
 import LeanGtk.Text.Caret
@@ -188,6 +189,103 @@ structure Contest (μ : Type) (lim : Limits) where
   arena : Arena.State
   drag : Option DragSlot := none
 
+/-- The editors of the multi-line fields of one window (Plan.md §4.5 S-4). -/
+structure Editors (lim : Limits) where
+  private mk ::
+  /-- Each editor with the view that it belongs to, the last one that was mounted or changed first. -/
+  entries : List (Lifecycle.Owner × EditorInput.State lim)
+  /-- A view has at most one. -/
+  distinct : (entries.map Prod.fst).Nodup
+  /-- There are at most as many as an accepted view has nodes. -/
+  few : entries.length ≤ lim.nodes
+
+namespace Editors
+
+/-- No editor. -/
+def empty : Editors lim := ⟨[],List.nodup_nil,Nat.zero_le _⟩
+
+/-- Whether there is no editor. -/
+def isEmpty (m : Editors lim) : Bool := m.entries.isEmpty
+
+/-- The editor of this view. -/
+def lookup (owner : Lifecycle.Owner) (m : Editors lim) : Option (EditorInput.State lim) :=
+  m.entries.lookup owner
+
+/-- Nothing is found in no editors. -/
+@[simp] theorem lookup_empty (owner : Lifecycle.Owner) : (empty : Editors lim).lookup owner = none := rfl
+
+/-- Change each editor, or forget it. -/
+def filterMap (f : Lifecycle.Owner → EditorInput.State lim → Option (EditorInput.State lim))
+    (m : Editors lim) : Editors lim where
+  entries := m.entries.filterMap fun (o,ed) => (f o ed).map (o,·)
+  distinct := by
+    have := m.distinct
+    generalize m.entries = xs at this
+    induction xs with
+    | nil => exact List.nodup_nil
+    | cons x xs ih =>
+      obtain ⟨o,ed⟩ := x
+      simp only [List.map_cons,List.nodup_cons] at this
+      simp only [List.filterMap_cons]
+      cases f o ed with
+      | none => exact ih this.2
+      | some _ =>
+        simp only [Option.map_some,List.map_cons,List.nodup_cons]
+        refine ⟨fun mem => this.1 ?_,ih this.2⟩
+        simp only [List.mem_map,List.mem_filterMap,Option.map_eq_some_iff] at mem ⊢
+        obtain ⟨_,⟨a,got,_,_,rfl⟩,rfl⟩ := mem
+        exact ⟨a,got,rfl⟩
+  few := Nat.le_trans (List.length_filterMap_le ..) m.few
+
+private theorem front_distinct (m : Editors lim) (owner : Lifecycle.Owner) (ed : EditorInput.State lim) :
+    (((owner,ed) :: m.entries.eraseP (·.1 == owner)).map Prod.fst).Nodup := by
+  simp only [List.map_cons,List.nodup_cons]
+  refine ⟨?_,List.Sublist.nodup (List.eraseP_sublist.map _) m.distinct⟩
+  have := m.distinct
+  generalize m.entries = xs at this
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons,List.nodup_cons] at this
+    by_cases same : x.1 = owner
+    · subst same
+      simpa [List.eraseP_cons] using this.1
+    · simp only [List.eraseP_cons,beq_eq_false_iff_ne.mpr same,Bool.false_eq_true,↓reduceIte,List.map_cons,List.mem_cons,not_or]
+      exact ⟨Ne.symm same,ih this.2⟩
+
+/-- Put this editor first, in the place of the one that the view had. Over the limit the last one goes. No
+accepted view has so many, see `set_whole`. -/
+def set (owner : Lifecycle.Owner) (ed : EditorInput.State lim) (m : Editors lim) : Editors lim where
+  entries := ((owner,ed) :: m.entries.eraseP (·.1 == owner)).take lim.nodes
+  distinct := by
+    rw [List.map_take]
+    exact List.Sublist.nodup (List.take_sublist ..) (m.front_distinct owner ed)
+  few := List.length_take_le ..
+
+/-- S-4. As long as all of them belong to the views of an accepted tree, none goes. -/
+theorem set_whole (m : Editors lim) (owner : Lifecycle.Owner) (ed : EditorInput.State lim)
+    (views : List Lifecycle.Owner) (here : ∀ o ∈ owner :: m.entries.map Prod.fst, o ∈ views)
+    (fits : views.length ≤ lim.nodes) :
+    (m.set owner ed).entries = (owner,ed) :: m.entries.eraseP (·.1 == owner) := by
+  refine List.take_of_length_le (Nat.le_trans ?_ fits)
+  rw [← List.length_map (f := Prod.fst)]
+  refine List.Nodup.length_le_of_subset (m.front_distinct owner ed) fun o mem => here o ?_
+  simp only [List.map_cons,List.mem_cons] at mem ⊢
+  exact mem.imp_right fun mem => (List.eraseP_sublist.map _).subset mem
+
+/-- A view that has an editor has the new one afterwards. -/
+theorem lookup_set (m : Editors lim) (owner : Lifecycle.Owner) (ed : EditorInput.State lim)
+    (has : (m.lookup owner).isSome) : (m.set owner ed).lookup owner = some ed := by
+  have some_ : 0 < lim.nodes := by
+    refine Nat.lt_of_lt_of_le ?_ m.few
+    cases eq : m.entries with
+    | nil => simp [lookup,eq] at has
+    | cons => simp
+  obtain ⟨n,eq⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt some_)
+  simp [set,lookup,eq]
+
+end Editors
+
 /-- Pure routing state. A window starts with no presented nodes or activation. -/
 structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   gate : α
@@ -217,7 +315,7 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   dragClaim : Option Grab.Token := none
   /-- Exactly the visited multiline owners still present in this window.
   Blurring an editor closes its typing group but preserves its history. -/
-  multiline : List (Lifecycle.Owner × EditorInput.State lim) := []
+  multiline : Editors lim := .empty
   /-- The paste that waits for its text. A new one takes its place, so an answer that never comes is in
   nobody's way. -/
   pasting : Option Pasting := none
@@ -423,7 +521,10 @@ private def syncEditor (s : State μ lim α) (checkModel : Bool)
     ed.owner == owner && ed.input.secret == secret && (!checkModel || ed.input.buffer.text == text)
   let input ← match current with
     | some ed => pure ed.input
-    | none => do pure {TextInput.start (← TextBuffer.ofString lim text) with secret}
+    | none =>
+      match TextBuffer.ofString lim text with
+      | .ok b => pure {TextInput.start b with secret}
+      | .error e => throw (if secret then .secretRefused else e)
   let some i := point.bind (cursor t input)
     | return some {owner,input,compose := (current.map Editor.compose).getD .idle}
   let history := { input.history with current := input.buffer.select i i }
@@ -460,36 +561,31 @@ private def mount (e : EditorLayout lim) : EditorInput.State lim :=
 
 -- Revalidate the exact generation and text on publication. A stale owner
 -- is never reattached by matching only its path or its document contents.
-private def syncMultiline (s : State μ lim α) (checkModel : Bool) :
-    List (Lifecycle.Owner × EditorInput.State lim) := Id.run do
-  let some root := s.root | return []
-  if s.multiline.isEmpty && s.focus.isNone then return []
+private def syncMultiline (s : State μ lim α) (checkModel : Bool) : Editors lim := Id.run do
+  let some root := s.root | return .empty
+  if s.multiline.isEmpty && s.focus.isNone then return .empty
   let targets := HitTarget.frontToBack root
-  let mut entries := []
-  for (owner,ed) in s.multiline do
-    if Lifecycle.owner? s.session owner.id != some owner then continue
-    let some t := targets.find? (·.id == owner.id) | continue
-    let some binding := editorBinding t | continue
-    if checkModel && ed.buffer.text != binding.base.buffer.text then continue
+  let entries := s.multiline.filterMap fun owner ed => do
+    guard (Lifecycle.owner? s.session owner.id == some owner)
+    let t ← targets.find? (·.id == owner.id)
+    let binding ← editorBinding t
+    guard (!checkModel || ed.buffer.text == binding.base.buffer.text)
     let ed := if s.focus == some owner.id then ed else ed.reset
-    let ed := if checkModel then
-        let shown := binding.reflow (some (visual ed)) t.node.box.size
-        let scroll := match t.node.source.props.editor.bind (·.bidi) with
-          | none => shown.scroll
-          | some dir =>
-            match BidiLayout.ofEditor {shown with scroll := ed.scroll} dir with
-            | .ok b => b.scroll
-            | .error _ => ed.scroll
-        {ed with scroll}
-      else ed
-    entries := (owner,ed) :: entries
-  entries := entries.reverse
+    if !checkModel then return ed
+    let shown := binding.reflow (some (visual ed)) t.node.box.size
+    let scroll := match t.node.source.props.editor.bind (·.bidi) with
+      | none => shown.scroll
+      | some dir =>
+        match BidiLayout.ofEditor {shown with scroll := ed.scroll} dir with
+        | .ok b => b.scroll
+        | .error _ => ed.scroll
+    return {ed with scroll}
   let some id := s.focus | return entries
   let some owner := Lifecycle.owner? s.session id | return entries
   if (entries.lookup owner).isSome then return entries
   let some t := targets.find? (·.id == id) | return entries
   let some e := layoutOf t | return entries
-  return (owner,mount e) :: entries
+  return entries.set owner (mount e)
 
 /-- Current multiline history for the focused owner alone. -/
 def activeEditor (s : State μ lim α) : Option (EditorInput.State lim) := do
@@ -548,12 +644,14 @@ def subscribed (subs : List (Sub μ)) (e : Event) (token : Option UserActivation
     | .windowEvents f => match e.raw with | .window w => some (f w) | _ => none
     | _ => none
 
-private def changed (cfg : Config μ lim α) (s : State μ lim α)
+-- The new text of the editor. For a secret the act decides whether the program hears of it and which
+-- limits hold (`Event/SecretInput.lean`).
+private def changed (cfg : Config μ lim α) (s : State μ lim α) (act : TextInput.Act)
     (result : Result (TextInput lim)) : Output μ lim α :=
-  match result, s.editor, focused s with
+  match s.editor.elim result (·.input.guarded act result), s.editor, focused s with
   | .error e, _, _ => { state := s, errors := [e] }
   | .ok input, some ed, some t =>
-    let emissions := if ed.input.buffer.text == input.buffer.text then [] else
+    let emissions := if ed.input.buffer.text == input.buffer.text && !ed.input.tells act then [] else
       EventDispatch.emissions (EventDispatch.run t (.changed input.buffer.text) cfg.handler)
     { state := { s with editor := some { ed with input } }, emissions }
   | _, _, _ => { state := s }
@@ -576,12 +674,14 @@ private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
   match ed.handle layout s.activation.now t.node.origin size e bidi with
   | .error err => return (true,{state := s,errors := [err]})
   | .ok (next,consumed) =>
-    let entries := (owner,next) :: s.multiline.eraseP (·.1 == owner)
+    let entries := s.multiline.set owner next
     let emissions := match ed.change? next with
       | none => []
       | some value => EventDispatch.emissions (EventDispatch.run t (.changed value) cfg.handler)
     return (consumed,{state := {s with multiline := entries},emissions})
 
+-- A secret is one word for the keys that go from word to word. The caret would otherwise stop at the
+-- words of the secret, and everybody sees the caret (docs/login-observer.md).
 private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (TextInput lim)) :=
   let m := k.modifiers
   let command := m.control || m.meta
@@ -599,13 +699,24 @@ private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (Tex
       else none
     | .backspace => some (input.edit .deleteBackward)
     | .delete => some (input.edit .deleteForward)
-    | .left => some (input.edit (.move (if command then .word else .cluster) .backward m.shift))
-    | .right => some (input.edit (.move (if command then .word else .cluster) .forward m.shift))
+    | .left => if command && input.secret then some (input.edit (.select (if m.shift then b.anchor else 0) 0))
+      else some (input.edit (.move (if command then .word else .cluster) .backward m.shift))
+    | .right => if command && input.secret then
+        some (input.edit (.select (if m.shift then b.anchor else b.length) b.length))
+      else some (input.edit (.move (if command then .word else .cluster) .forward m.shift))
     | .up => some (input.edit (.move .line .backward m.shift))
     | .down => some (input.edit (.move .line .forward m.shift))
     | .home => some (input.edit (.select (if m.shift then b.anchor else 0) 0))
     | .end => some (input.edit (.select (if m.shift then b.anchor else b.length) b.length))
     | _ => none
+
+-- What the key means for the editor of a secret, if `editKey` takes it.
+private def keyAct (input : TextInput lim) (k : KeyEvent) : TextInput.Act :=
+  if input.composition.isSome then .move
+  else match k.logical with
+    | .character c => if c.toLower == 'a' then .move else .rewrite
+    | .backspace | .delete => .rewrite
+    | _ => .move
 
 /-- Search active shortcut scopes from the focused control out to its window. -/
 def scopes (target : Option (HitTarget μ lim)) : List Shortcut.Scope :=
@@ -648,12 +759,15 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
   match Shortcut.route cfg.shortcuts (scopes t) text widget k with
   | none =>
     match t with
-    | some n => {state := scroll s n (Scroll.key · k)}
+    | some n =>
+      -- Space is text in a field, whether secret or not. Its text event comes on its own.
+      if k.logical == .space && (s.editor.isSome || (activeEditor s).isSome) then {state := s}
+      else {state := scroll s n (Scroll.key · k)}
     | none => {state := s}
   | some d =>
     match d.consumer with
     | .text => match edit with
-      | some result => changed cfg s result
+      | some result => changed cfg s (s.editor.elim .move (keyAct ·.input k)) result
       | none => { state := s }
     | .widget =>
       if tab s k then
@@ -836,7 +950,7 @@ private def notify (cfg : Config μ lim α) (s : State μ lim α)
     let owner := d.recipient.owner
     match d.signal with
     | .cancel 1 =>
-      let entries := s.multiline.map fun (o,ed) => (o,if o == owner then ed.reset else ed)
+      let entries := s.multiline.filterMap fun o ed => some (if o == owner then ed.reset else ed)
       {out with state.multiline := entries}
     | .down 1 p | .up 1 p _ => merge out (multilineInput cfg s ⟨.pointer p,false⟩ (some owner)).2
     | .input (⟨.pointer p,false⟩) =>
@@ -949,7 +1063,7 @@ private def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim 
   let a := cancelContest cfg cancelled.state
   let b := track cfg { a.state with
     grab := none, barDrag := none, approved := none, focus := none,
-    keyboard := none, editor := none, multiline := a.state.multiline.map fun (o,ed) => (o,ed.reset) } none false true
+    keyboard := none, editor := none, multiline := a.state.multiline.filterMap fun _ ed => some ed.reset } none false true
   merge cancelled (merge a b)
 
 private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
@@ -969,7 +1083,7 @@ private def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEven
     let batch := ed.composition k
     let current := if batch.state == .idle then ed.endLocal else ed
     let next := {s with editor := some {current with compose := batch.state}}
-    changed cfg next (batch.apply ed.input)
+    changed cfg next (TextInput.batchAct batch.events) (batch.apply ed.input)
 
 private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α :=
@@ -993,7 +1107,7 @@ private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event
           | other => other
         -- A replacement that comes during local Compose changes nothing, so Compose goes on.
         if text.replaces && ed.compose != .idle then {state := s}
-        else changed cfg {s with editor := some ed.endLocal} (ed.input.step event)
+        else changed cfg {s with editor := some ed.endLocal} event.act (ed.input.step event)
     | .window _ => { state := s }
 
 /-- Resolve a completed internal drop against the same presentation used
@@ -1091,6 +1205,25 @@ def paste (f : FieldText lim) (text : String) : Result (FieldText lim) :=
   | .line ed => (TextField.insert ed.input text).map fun input => .line {ed with input}
   | .area ed => (ed.command (.edit (.insert text))).map .area
 
+/-- The field edits a secret. An editor of several lines never does. -/
+def secret : FieldText lim → Bool
+  | .line ed => ed.input.secret
+  | .area _ => false
+
+/-- What a field for a secret makes of the result of a paste: its two public limits hold, and it has one
+error (`TextInput.guarded`). -/
+def guarded (f : FieldText lim) (result : Result (FieldText lim)) : Result (FieldText lim) :=
+  if f.secret then
+    match result with
+    | .error _ => .error .secretRefused
+    | .ok next => if TextInput.short lim next.buffer.clusters then .ok next else .error .secretRefused
+  else result
+
+/-- The new text is within the limits that this field has beside those of every text. Only a field for a
+secret has such limits. -/
+def accepts (f : FieldText lim) (next : TextBuffer lim) : Bool :=
+  !f.secret || TextInput.short lim next.clusters
+
 /-- The text and the selection after one undo. -/
 def undone : FieldText lim → TextBuffer lim
   | .line ed => ed.input.history.undo.current
@@ -1128,7 +1261,7 @@ def State.liveField (s : State μ lim α) : Option (LiveField μ lim) := do
 /-- The state with another text in this field. -/
 def State.setField (s : State μ lim α) (owner : Lifecycle.Owner) : FieldText lim → State μ lim α
   | .line ed => {s with editor := some ed}
-  | .area ed => {s with multiline := (owner,ed) :: s.multiline.eraseP (·.1 == owner)}
+  | .area ed => {s with multiline := s.multiline.set owner ed}
 
 /-- The state after this field has asked for a paste. The request before it is forgotten. -/
 def State.ask (s : State μ lim α) (owner : Lifecycle.Owner) : State μ lim α :=
@@ -1163,7 +1296,8 @@ private def fieldAnswer (cfg : Config μ lim α) (token : Option UserActivation)
 /-- The text of the clipboard comes for a paste. It is inserted only if its request is the open one, the
 field that asked still has the keyboard and no composition is open. In every other case nothing but
 `State.pasting` changes. The text is from outside: more than `Limits.clipboard` is refused, and so is a
-text that does not fit into the field. -/
+text that does not fit into the field. A field for a secret has limits of its own, one error for all reasons, and
+its program hears of the paste also if the text is the same (`Event/SecretInput.lean`). -/
 def pasted (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) : Output μ lim α :=
   match s.pasting with
   | none => {state := s}
@@ -1174,15 +1308,12 @@ def pasted (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text :
     | none => {state := s}
     | some f =>
       if f.owner != p.owner || f.text.composing then {state := s} else
-      match lim.check .clipboard text.utf8ByteSize with
+      match f.text.guarded (do lim.check .clipboard text.utf8ByteSize; f.text.paste text) with
       | .error err => {state := s, errors := [err]}
-      | .ok () =>
-        match f.text.paste text with
-        | .error err => {state := s, errors := [err]}
-        | .ok next =>
-          let emissions := if f.text.buffer.text == next.buffer.text then [] else
-            EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)
-          {state := s.setField f.owner next, emissions}
+      | .ok next =>
+        let emissions := if f.text.buffer.text == next.buffer.text && !f.text.secret then [] else
+          EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)
+        {state := s.setField f.owner next, emissions}
 
 -- The answer of the field with the keyboard, or `none` if this event is not for it.
 private def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
@@ -2381,7 +2512,7 @@ private theorem reset_anchored (cfg : Config μ lim α) (s : State μ lim α) :
   cases held
 
 private theorem changed_tame (cfg : Config μ lim α) (s : State μ lim α)
-    (r : Result (TextInput lim)) : Tame (changed cfg s r).state s := by
+    (a : TextInput.Act) (r : Result (TextInput lim)) : Tame (changed cfg s a r).state s := by
   unfold changed
   split <;> exact .rfl
 
@@ -2868,11 +2999,11 @@ theorem native_magnify (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
 
 -- With no text field in the way, a key goes to the shortcuts and the focused view.
 private theorem key_received (cfg : Config μ lim α) (t : State μ lim α) (k : KeyEvent)
-    (still : t.transfer = none) (typed : t.multiline = []) (field : t.editor = none)
+    (still : t.transfer = none) (typed : t.multiline = .empty) (field : t.editor = none)
     (down : k.down = true) (plain' : k.composition = .plain) :
     receive cfg t ⟨.key k,false⟩ = keys cfg t k := by
   have multi : multilineInput cfg t ⟨.key k,false⟩ = (false,{state := t}) := by
-    simp [multilineInput,typed,Id.run,pure]
+    simp [multilineInput,typed,Editors.empty,Editors.isEmpty,Id.run,pure]
   have same : ({t with editor := t.editor.map Editor.endLocal} : State μ lim α) = t := by
     cases t
     cases field
@@ -2887,7 +3018,7 @@ private theorem key_received (cfg : Config μ lim α) (t : State μ lim α) (k :
 
 -- A valid key event reaches the router alone and is told to the observers after it.
 private theorem native_key (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
-    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (still : s.transfer = none) (typed : s.multiline = .empty) (field : s.editor = none)
     (down : k.down = true) (plain' : k.composition = .plain) :
     let e : Event := ⟨.key k,false⟩
     let ledger := s.activation.tick lim now
@@ -2903,7 +3034,7 @@ private theorem native_key (cfg : Config μ lim α) (s : State μ lim α) (now :
   have routed : answer (cfg.during token) token {s with activation := ledger} ⟨.key k,false⟩ = r :=
     (answer_other _ _ _ _ fun _ _ => .inr (by
       unfold State.liveField
-      simp only [typed,field,List.lookup_nil]
+      simp only [typed,field,Editors.lookup_empty]
       cases focused _ with
       | none => rfl
       | some t => cases h : Lifecycle.owner? s.session t.id <;> simp)).trans
@@ -3012,7 +3143,7 @@ theorem during_tap (cfg : Config μ lim α) (token : Option UserActivation) (t :
 /-- A key press outside a text field that a shortcut takes. Its message comes from the table for the
 token of this very event, and then the observers hear the event. -/
 theorem native_shortcut (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
-    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (still : s.transfer = none) (typed : s.multiline = .empty) (field : s.editor = none)
     (down : k.down = true) (plain' : k.composition = .plain) (b : Shortcut.Binding μ) :
     let e : Event := ⟨.key k,false⟩
     let ledger := s.activation.tick lim now
@@ -3030,7 +3161,7 @@ theorem native_shortcut (cfg : Config μ lim α) (s : State μ lim α) (now : In
 /-- Enter or Space on the focused view, if no shortcut takes the key. The tap handler answers, with the
 message for the token of this very event if the view stands for a command. -/
 theorem native_widget (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
-    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (still : s.transfer = none) (typed : s.multiline = .empty) (field : s.editor = none)
     (down : k.down = true) (plain' : k.composition = .plain) (first : k.repeat = false)
     (bare : k.modifiers.shift = false ∧ k.modifiers.control = false ∧ k.modifiers.alt = false ∧
       k.modifiers.meta = false)
@@ -3336,7 +3467,7 @@ private theorem receive_clips (cfg : Config μ lim α) (s : State μ lim α) (e 
     simp only [multilineInput,Id.run,pure]
     repeat' split
     all_goals rfl
-  have change (s : State μ lim α) r : (changed cfg s r).clips = [] := by
+  have change (s : State μ lim α) a r : (changed cfg s a r).clips = [] := by
     unfold changed
     split <;> rfl
   have focus (s : State μ lim α) f m p : (focusAt s f m p).clips = [] := by
@@ -3557,9 +3688,6 @@ theorem native_field_idle (cfg : Config μ lim α) (s : State μ lim α) (now : 
   rw [same]
   rfl
 
-private theorem lookup_front {β : Type} (o : Lifecycle.Owner) (x : β) (xs : List (Lifecycle.Owner × β)) :
-    ((o,x) :: xs).lookup o = some x := by simp [List.lookup]
-
 -- Both fields have one line, or both have several.
 private def alike : FieldText lim → FieldText lim → Prop
   | .line _,.line _ | .area _,.area _ => True
@@ -3588,7 +3716,7 @@ private theorem setField_live (s : State μ lim α) (f : LiveField μ lim) (live
         cases live
         cases g with
         | line _ => cases kind
-        | area next => simp only [State.setField,lookup_front]; rfl
+        | area next => simp only [State.setField,Editors.lookup_set _ _ _ (by rw [found]; rfl)]; rfl
       | none =>
         rw [found] at live
         cases editing : s.editor with
@@ -3931,54 +4059,74 @@ theorem pasted_stale (cfg : Config μ lim α) (s : State μ lim α) (ticket : Na
       · simp [own])]
     rfl
 
-/-- An answer that fits is one insertion into the field that asked, or nothing at all with the reason. -/
+/-- An answer that fits is one insertion into the field that asked, or nothing at all with the reason. A
+field for a secret gives one reason for everything. -/
 theorem pasted_live (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
     (f : LiveField μ lim) (open' : s.pasting = some ⟨ticket,f.owner⟩) (live : s.liveField = some f)
     (settled : f.text.composing = false) :
     match (do lim.check .clipboard text.utf8ByteSize; f.text.buffer.apply (.insert (f.text.fit text))) with
-    | .error e => pasted cfg s ticket text = {state := s.answered, errors := [e]}
-    | .ok b => ∃ next,
+    | .error e => pasted cfg s ticket text =
+        {state := s.answered, errors := [if f.text.secret then .secretRefused else e]}
+    | .ok b =>
+      (f.text.accepts b = false →
+        pasted cfg s ticket text = {state := s.answered, errors := [.secretRefused]}) ∧
+      (f.text.accepts b = true → ∃ next,
         pasted cfg s ticket text = {
           state := s.answered.setField f.owner next
-          emissions := if f.text.buffer.text == b.text then [] else
+          emissions := if f.text.buffer.text == b.text && !f.text.secret then [] else
             EventDispatch.emissions (EventDispatch.run f.target (.changed b.text) cfg.handler)} ∧
         (pasted cfg s ticket text).state.liveField = some {f with text := next} ∧
         next.buffer = b ∧ next.composing = false ∧
-        (next.buffer = f.text.buffer ∨ (0 < lim.undo → next.undone = f.text.buffer)) := by
+        (next.buffer = f.text.buffer ∨ (0 < lim.undo → next.undone = f.text.buffer))) := by
   have same : s.answered.liveField = some f := live
-  have start : pasted cfg s ticket text = match lim.check .clipboard text.utf8ByteSize with
+  have start : pasted cfg s ticket text =
+      match f.text.guarded (do lim.check .clipboard text.utf8ByteSize; f.text.paste text) with
       | .error err => {state := s.answered, errors := [err]}
-      | .ok () => match f.text.paste text with
-        | .error err => {state := s.answered, errors := [err]}
-        | .ok next => {
-            state := s.answered.setField f.owner next
-            emissions := if f.text.buffer.text == next.buffer.text then [] else
-              EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)} := by
+      | .ok next => {
+          state := s.answered.setField f.owner next
+          emissions := if f.text.buffer.text == next.buffer.text && !f.text.secret then [] else
+            EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)} := by
     unfold pasted
     simp only [open',bne_self_eq_false,Bool.false_eq_true,↓reduceIte]
     rw [show ({s with pasting := none} : State μ lim α).liveField = some f from live]
     simp only [bne_self_eq_false,settled,Bool.or_self,Bool.false_eq_true,↓reduceIte]
     rfl
+  have bad (e : Error) : f.text.guarded (.error e : Result (FieldText lim)) =
+      .error (if f.text.secret then .secretRefused else e) := by
+    unfold FieldText.guarded
+    split <;> rfl
   cases size : lim.check .clipboard text.utf8ByteSize with
   | error e =>
-    rw [size] at start
+    simp only [size,bind,Except.bind,bad] at start ⊢
     exact start
   | ok _ =>
-    rw [size] at start
     have put := text_paste f.text text
-    simp only [bind,Except.bind]
+    simp only [size,bind,Except.bind] at start ⊢
     cases done : f.text.buffer.apply (.insert (f.text.fit text)) with
     | error e =>
       rw [done] at put
-      rw [show f.text.paste text = .error e from put] at start
+      rw [show f.text.paste text = .error e from put,bad] at start
       exact start
     | ok b =>
       rw [done] at put
       obtain ⟨next,made,rfl,kind,quiet,undo⟩ := put
       rw [made] at start
-      refine ⟨next,start,?_,rfl,quiet settled,undo⟩
-      rw [start]
-      exact setField_live s.answered f same next kind
+      constructor
+      · intro no
+        simp only [FieldText.accepts,Bool.or_eq_false_iff,Bool.not_eq_false'] at no
+        simpa [FieldText.guarded,no.1,no.2] using start
+      · intro yes
+        have ok : f.text.guarded (.ok next : Result (FieldText lim)) = .ok next := by
+          unfold FieldText.guarded
+          split
+          · rename_i hidden
+            simp only [FieldText.accepts,hidden,Bool.not_true,Bool.false_or] at yes
+            simp [yes]
+          · rfl
+        rw [ok] at start
+        refine ⟨next,start,?_,rfl,quiet settled,undo⟩
+        rw [start]
+        exact setField_live s.answered f same next kind
 
 /-- One input asks to read the clipboard only if it is the key for a paste in a field without an open
 composition. -/
@@ -4042,6 +4190,159 @@ theorem pasted_anchored (cfg : Config μ lim α) (s : State μ lim α) (ticket :
     | exact .rfl
     | exact closed
     | exact (set _ _ _).trans closed
+
+/-- Finished text for a field that edits a secret. If the new text is within the public limits, the field
+holds it and the program is told, whatever the old text was. Otherwise the field stays as it is, and the
+only thing that comes out is one fixed error. -/
+theorem native_typed (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (value : String)
+    (f : LiveField μ lim) (ed : Editor lim) (live : s.liveField = some f) (line : f.text = .line ed)
+    (hidden : ed.input.secret = true) :
+    let out := native cfg s now (.text (.commit value))
+    let edit := ed.input.buffer.apply (.insert (Field.singleLine value))
+    (∀ b, edit = .ok b → f.text.accepts b = true → out.errors = [] ∧
+      (∃ next, out.state.liveField = some {f with text := next} ∧ next.buffer = b) ∧
+      ∃ before after, out.emissions = before ++
+        EventDispatch.emissions (EventDispatch.run f.target (.changed b.text) cfg.handler) ++ after) ∧
+    ((∀ b, edit = .ok b → f.text.accepts b = false) → out.errors = [.secretRefused] ∧
+      ∃ next, out.state.liveField = some {f with text := next} ∧ next.buffer = f.text.buffer) := by
+  obtain ⟨target,owner,text⟩ := f
+  dsimp only at line
+  subst line
+  -- What the router does with the text in any state with these parts.
+  have here (t : State μ lim α) (at' : t.liveField = some ⟨target,owner,.line ed⟩) :
+      routeEvent (cfg.during none) t ⟨.text (.commit value),false⟩ =
+        changed (cfg.during none) {t with editor := some ed.endLocal} .insert
+          (ed.input.step (.commit (Field.singleLine value))) := by
+    unfold State.liveField at at'
+    cases foc : focused t with
+    | none => rw [foc] at at'; cases at'
+    | some x =>
+      cases own : Lifecycle.owner? t.session x.id with
+      | none => simp [foc,own] at at'
+      | some o =>
+        cases area : t.multiline.lookup o with
+        | some e => simp [foc,own,area,pure] at at'
+        | none =>
+          cases edit : t.editor with
+          | none => simp [foc,own,area,edit] at at'
+          | some e =>
+            simp only [foc,own,area,edit,bind,Option.bind,pure,Option.some.injEq,LiveField.mk.injEq,
+              FieldText.line.injEq] at at'
+            obtain ⟨rfl,rfl,rfl⟩ := at'
+            have none' : activeEditor t = none := by
+              unfold focused at foc
+              cases id : t.focus with
+              | none => simp [id] at foc
+              | some i =>
+                cases root : t.root with
+                | none => simp [id,root] at foc
+                | some r =>
+                  simp only [id,root,bind,Option.bind] at foc
+                  have same := List.find?_some foc
+                  simp only [Bool.and_eq_true,beq_iff_eq] at same
+                  simp [activeEditor,id,← same.1,own,area]
+            simp [routeEvent,RawEvent.resets,none',edit,TextEvent.replaces,TextEvent.act]
+  have run (t : State μ lim α) (at' : t.liveField = some ⟨target,owner,.line ed⟩) :
+      let r := routeEvent (cfg.during none) t ⟨.text (.commit value),false⟩
+      r.state.session = t.session ∧
+      (∀ b, ed.input.buffer.apply (.insert (Field.singleLine value)) = .ok b →
+        FieldText.accepts (.line ed) b = true → r.errors = [] ∧
+        (∃ next, r.state.liveField = some ⟨target,owner,next⟩ ∧ next.buffer = b) ∧
+        r.emissions = EventDispatch.emissions
+          (EventDispatch.run target (.changed b.text) cfg.handler)) ∧
+      ((∀ b, ed.input.buffer.apply (.insert (Field.singleLine value)) = .ok b →
+        FieldText.accepts (.line ed) b = false) → r.errors = [.secretRefused] ∧
+        ∃ next, r.state.liveField = some ⟨target,owner,next⟩ ∧ next.buffer = ed.input.buffer) := by
+    intro r
+    have foc : focused t = some target := by
+      unfold State.liveField at at'
+      cases foc : focused t with
+      | none => rw [foc] at at'; cases at'
+      | some x =>
+        cases own : Lifecycle.owner? t.session x.id with
+        | none => simp [foc,own] at at'
+        | some o =>
+          cases area : t.multiline.lookup o <;> cases edit : t.editor <;>
+            simp [foc,own,area,edit,pure] at at' <;> simp [at'.1]
+    have put (e : Editor lim) := setField_live t _ at' (.line e) trivial
+    have foc' (e : Editor lim) : focused {t with editor := some e} = some target := foc
+    have secret' : ed.endLocal.input.secret = true := by
+      unfold Editor.endLocal
+      split <;> first | exact hidden | (simp [TextInput.cancel,hidden])
+    have buffer' : ed.endLocal.input.buffer = ed.input.buffer := by
+      unfold Editor.endLocal
+      split <;> rfl
+    have shown : r = _ := here t at'
+    rw [shown]
+    unfold changed
+    refine ⟨by repeat' split
+               all_goals rfl,?_⟩
+    simp only [Option.elim_some,foc',TextInput.step,TextInput.edit,EditHistory.apply]
+    have cur : ed.input.history.current = ed.input.buffer := rfl
+    rw [cur]
+    cases done : ed.input.buffer.apply (.insert (Field.singleLine value)) with
+    | error e =>
+      simp only [Except.map,TextInput.guarded,secret',↓reduceIte]
+      exact ⟨fun _ no => (by cases no),fun _ => ⟨by simp,_,put _,buffer'⟩⟩
+    | ok b =>
+      have now' : (ed.input.history.record b).current = b := by
+        unfold EditHistory.record
+        split <;> rfl
+      cases short : TextInput.short lim b.clusters with
+      | true =>
+        simp only [Except.map,TextInput.guarded,secret',↓reduceIte,TextInput.fits,TextInput.buffer,now',short,
+          TextInput.tells,Bool.not_true,Bool.and_false,Bool.false_eq_true,beq_self_eq_true,Bool.true_or,
+          Bool.and_self]
+        refine ⟨fun b' eq _ => ?_,fun no => ?_⟩
+        · cases eq
+          exact ⟨by simp,⟨_,put _,now'⟩,rfl⟩
+        · have := no b rfl
+          simp [FieldText.accepts,short] at this
+      | false =>
+        simp only [Except.map,TextInput.guarded,secret',↓reduceIte,TextInput.fits,TextInput.buffer,now',short,
+          Bool.not_false,beq_self_eq_true,Bool.true_or,Bool.and_self]
+        refine ⟨fun b' eq yes => ?_,fun _ => ⟨by simp,_,put _,buffer'⟩⟩
+        cases eq
+        simp [FieldText.accepts,FieldText.secret,hidden,short] at yes
+  -- A drag of the program itself comes first and changes neither the field nor the errors.
+  have got (t : State μ lim α) (at' : t.liveField = some ⟨target,owner,.line ed⟩) :
+      ∃ u : State μ lim α, u.session = t.session ∧ u.liveField = some ⟨target,owner,.line ed⟩ ∧ ∃ before,
+        let r := routeEvent (cfg.during none) u ⟨.text (.commit value),false⟩
+        receive (cfg.during none) t ⟨.text (.commit value),false⟩ = {r with emissions := before ++ r.emissions} := by
+    simp only [receive,Id.run,pure]
+    split
+    · exact ⟨t,rfl,at',[],by simp⟩
+    · split
+      · rename_i ctx _
+        exact ⟨{t with transfer := (transferEvent (cfg.during none) ctx t ⟨.text (.commit value),false⟩).1},
+          rfl,at',_,rfl⟩
+      · exact ⟨{t with transfer := none},rfl,at',[],by simp⟩
+  obtain ⟨u,kept,live',before,eq⟩ := got {s with activation := s.activation.tick lim now} live
+  obtain ⟨own,good,bad⟩ := run u live'
+  have events : (Validator.run lim s.stream [.text (.commit value)]).events = [⟨.text (.commit value),false⟩] := by
+    change ((Validator.step lim s.stream (.text (.commit value))).events.reverseAux []).reverse = _
+    simp [Validator.step,RawEvent.clamp,RawEvent.resets,Validator.State.Allows]
+  have quiet (a : Activation.State) : a.observe ⟨.text (.commit value),false⟩ = (a,none) := by
+    simp [Activation.State.observe,Activation.genuine]
+  intro out edit
+  have shown : out = _ := native_ordinary cfg s now (.text (.commit value)) (fun k no => by cases no)
+  simp only [ordinary,events,List.foldl_cons,List.foldl_nil,appendOrdinary,quiet,eq,List.nil_append] at shown
+  have field : out.state.liveField =
+      (routeEvent (cfg.during none) u ⟨.text (.commit value),false⟩).state.liveField := by
+    rw [shown]
+    unfold State.liveField focused
+    simp only [own,kept]
+  rw [field]
+  constructor
+  · intro b ok fine
+    obtain ⟨clean,there,told⟩ := good b ok fine
+    refine ⟨by rw [shown]; exact clean,there,before,plain (subscribed cfg.subscriptions ⟨.text (.commit value),false⟩ none),?_⟩
+    rw [shown]
+    dsimp only
+    rw [told]
+  · intro no
+    obtain ⟨err,there⟩ := bad no
+    exact ⟨by rw [shown]; exact err,there⟩
 
 /-- A secret field never asks for a write, whatever the event is. -/
 theorem native_secret (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent)
@@ -4507,7 +4808,7 @@ private theorem dispatch_calm (cfg : Config μ lim α) (ctx : Grab.Context μ li
   | cons d ds ih => exact fun o => (ih _).trans (delivery_calm ..)
 
 private theorem changed_calm (cfg : Config μ lim α) (s : State μ lim α)
-    (r : Result (TextInput lim)) : Calm (changed cfg s r).state s := by
+    (a : TextInput.Act) (r : Result (TextInput lim)) : Calm (changed cfg s a r).state s := by
   unfold changed
   split <;> exact .rfl
 
@@ -5077,7 +5378,7 @@ private theorem multiline_grab (cfg : Config μ lim α) (s : State μ lim α) (e
   (multiline_same ..).1
 
 private theorem changed_grab (cfg : Config μ lim α) (s : State μ lim α)
-    (r : Result (TextInput lim)) : (changed cfg s r).state.grab = s.grab := by
+    (a : TextInput.Act) (r : Result (TextInput lim)) : (changed cfg s a r).state.grab = s.grab := by
   unfold changed
   split <;> rfl
 
@@ -6950,6 +7251,6 @@ def ControlInput.ofRoute {μ α : Type} {lim : Limits} (s : Route.State μ lim �
   { hovered, pressed := if held == hovered then held else none
     focused := s.focus, keyboard := s.keyboard.map Prod.fst
     selection := s.editor.map (fun ed => (ed.input.buffer.anchor,ed.input.buffer.caret))
-    editors := s.multiline.map fun (owner,ed) => (owner.id,Route.visual ed) }
+    editors := s.multiline.entries.map fun (owner,ed) => (owner.id,Route.visual ed) }
 
 end LeanGtk

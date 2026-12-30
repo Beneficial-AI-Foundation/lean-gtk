@@ -70,6 +70,7 @@ structure State (lim : Limits) where
   private next : Nat := 1
   private wait : Duration
   private keys : Array Held := #[]
+  private few : keys.size ≤ lim.eventQueue := by simp
 
 /-- A new connection starts with no editor and no held events. -/
 def start (lim : Limits) (timeout : Duration) : State lim := {wait := timeout}
@@ -81,11 +82,14 @@ def State.ticket (s : State lim) : Option Service.Ticket :=
 /-- Inspect the local queue for producer backpressure. -/
 def State.held (s : State lim) : Nat := s.keys.size
 
+/-- No more keys wait for the service than the limit allows. -/
+theorem State.held_le (s : State lim) : s.held ≤ lim.eventQueue := s.few
+
 private def change (s : State lim) (focus : Option Focus) : State lim × Option Service.Input :=
   if s.focus == focus then (s,none)
   else
     let generation := s.generation + 1
-    ({s with focus,generation,keys := #[]},some (.focus generation (focus.map (·.target))))
+    ({s with focus,generation,keys := #[],few := Nat.zero_le _},some (.focus generation (focus.map (·.target))))
 
 /-- Invalidate old keys before accepting any output on a new lifetime. -/
 def State.sync (s : State lim) (owner : WindowRoster.Owner) (w : Runtime.State σ μ lim) :
@@ -107,9 +111,11 @@ def State.offer (s : State lim) (owner : WindowRoster.Owner) (w : Runtime.State 
   if wire.release == native.key.down || wire.state &&& 0x5f001fff != wire.state ||
       (native.printable.isSome && !native.key.down) then
     throw (.invalidArgument "inconsistent IBus key")
-  lim.check .eventQueue (s.held + 3)
   let key := Held.mk s.next native (now + s.wait)
-  return ({s with next := s.next+1,keys := s.keys.push key},some (.key ticket key.id wire))
+  if room : s.held + 3 ≤ lim.eventQueue then
+    let few := by rw [Array.size_push]; unfold State.held at room; omega
+    return ({s with next := s.next+1,keys := s.keys.push key,few},some (.key ticket key.id wire))
+  else throw (.limitExceeded .eventQueue (s.held + 3) lim.eventQueue)
 
 /-- Earliest deadline for a FIFO fed by monotone host samples. -/
 def State.deadline? (s : State lim) : Option Instant := s.keys[0]?.map (·.deadline)
@@ -162,7 +168,8 @@ def State.accept (s : State lim) (owner : WindowRoster.Owner) (w : Runtime.State
   | .key t id outcome =>
     let some first := s.keys[0]? | return idle
     if s.ticket != some t || first.id != id then return idle
-    let next := {s with keys := s.keys.extract 1 s.keys.size}
+    let next := {s with
+      keys := s.keys.extract 1 s.keys.size,few := by rw [Array.size_extract]; have := s.few; omega}
     if outcome == .fallback && s.live owner w t then
       return (next,some (.fallback t first.native))
     return (next,none)

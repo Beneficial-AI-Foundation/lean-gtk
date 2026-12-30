@@ -356,6 +356,15 @@ private def codes (key : Char) : Bool := Id.run do
       !m.repeats (code-8).toUInt32 || m.repeats code.toUInt32 then return false
   return true
 
+/-- A keymap with `keys` keys of `levels` levels each, and how many levels are kept. None if it is refused. -/
+private def kept (keys levels : Nat) : Option Nat := do
+  let codes := List.range keys
+  let row := ",".intercalate (List.replicate levels "a")
+  let text := s!"xkb_keymap\{xkb_keycodes\{{String.join (codes.map fun n => s!"<{n}>={n+8};")}};" ++
+    s!"xkb_symbols\{{String.join (codes.map fun n => s!"key <{n}>\{[{row}]};")}};};\x00"
+  let map ← (XkbKeymap.decode .default text.toUTF8).toOption
+  return map.cells
+
 /-- Decode both compiled layouts in both notations, check dispatch order and reject invalid input. -/
 def suite : Suite where
   name := "wayland.xkb"
@@ -379,6 +388,8 @@ def suite : Suite where
     let p ← expect s!"unknown, missing and repeated sections: {badParts}" badParts.isEmpty
     let q ← expect "only UTF-8" (encodings fun b => filled "" b.toByteArray)
     let r ← expect "codes from 8 to 4095, for keys from 0 to 4087" (codes 'a')
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r + (← names)
+    let u ← expect "2000 keys with eight levels each, and none with nine" (kept 2000 8 == some 16000 &&
+      kept 1 8 == some 8 && kept 1 9 == none)
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+u + (← names)
 
 end Tests.Wayland.XkbKeymap

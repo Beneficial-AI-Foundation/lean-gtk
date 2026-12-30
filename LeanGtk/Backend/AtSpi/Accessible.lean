@@ -1,6 +1,7 @@
 import LeanGtk.A11y.Tree
 import LeanGtk.App.WindowRoster
 import LeanGtk.Backend.DBus.Export
+import LeanGtk.Core.Depth
 
 /-! # AT-SPI accessible objects (Plan.md §3.7, §4.9, §4.10)
 
@@ -214,6 +215,68 @@ private def checkChildren (lim : Limits) (n : Nat) : Result Unit := do
   lim.check .children n
   if n > 0x7fffffff then throw (.invalidArgument "AT-SPI child count exceeds int32")
 
+private def checkEntry (lim : Limits) (e : Entry) : Result Unit := do
+  checkText lim e.name
+  if let some v := e.value then
+    checkText lim v
+    if e.role == .secureField && !v.toList.all (· == '•') then
+      throw (.invalidArgument "unmasked AT-SPI password")
+  if (e.hidden || e.disabled) && !e.actions.isEmpty || e.actions.eraseDups != e.actions then
+    throw (.invalidArgument "invalid AT-SPI action set")
+
+-- What the walk over the windows has collected.
+private structure Walk where
+  next : Nat
+  paths : Std.HashMap (Owner × NodeId) (String × Nat) := ∅
+  app : Object
+  nodes : Array Object := #[]
+  bytes : Nat
+  edges : Nat
+
+-- The nodes that a parent has announced and that have not come yet, each with the path of the parent, its place and
+-- its level.
+private abbrev Announced := List (NodeId × String × Nat × Nat)
+
+private def visit (birth : Owner → NodeId → Nat) (lim : Limits) (previous : Option Snapshot) (privateIds : Bool)
+    (owner : Owner) (e : Entry) : Walk × Announced → Result (Walk × Announced)
+  | (_,[]) => throw (.invalidArgument "extra AT-SPI node")
+  | (⟨next,paths,app,nodes,bytes,edges⟩,(id,parent,index,depth)::rest) => do
+    if id != e.id || paths.contains (owner,id) then throw (.invalidArgument "AT-SPI identity")
+    lim.check .treeDepth depth
+    lim.check .treeDepth id.path.reversed.length
+    checkChildren lim e.children.size
+    let edges := edges + e.children.size
+    lim.check .nodes (edges+1)
+    checkEntry lim e
+    let stamp := birth owner id
+    let old := previous.bind fun prev =>
+      if prev.birth? owner id == some stamp then prev.path? owner id else none
+    let path := old.getD ("/org/a11y/atspi/accessible/n" ++ toString next)
+    let aid := if privateIds then parityId id else path
+    checkText lim aid
+    let bytes := bytes + path.utf8ByteSize + e.name.utf8ByteSize + aid.utf8ByteSize +
+      (e.value.getD "").utf8ByteSize
+    lim.check .displayReply bytes
+    return (⟨if old.isNone then next+1 else next,paths.insert (owner,id) (path,stamp),
+        if depth == 1 then {app with children := app.children.push path} else app,
+        nodes.push ⟨path,some (owner,e),some parent,index.toInt32,#[],e.name,aid⟩,bytes,edges⟩,
+      e.children.toList.zipIdx.foldr (fun (child,i) xs => (child,path,i,depth+1)::xs) rest)
+
+private def visitWindow (birth : Owner → NodeId → Nat) (lim : Limits) (previous : Option Snapshot)
+    (privateIds : Bool) (window : Owner × Tree) (w : Walk) : Result Walk := do
+  let mut state : Walk × Announced := (w,[(window.2.root,root,w.app.children.size,1)])
+  for e in window.2.entries do state ← visit birth lim previous privateIds window.1 e state
+  if !state.2.isEmpty then throw (.invalidArgument "missing AT-SPI child")
+  return state.1
+
+-- The paths of the children are known only at the end.
+private def link (paths : Std.HashMap (Owner × NodeId) (String × Nat)) (o : Object) : Result Object := do
+  let some (owner,e) := o.target | throw (.invalidArgument "missing AT-SPI owner")
+  let children ← e.children.mapM fun child => do
+    let some (path,_) := paths[(owner,child)]? | throw (.invalidArgument "unknown AT-SPI child")
+    return path
+  return {o with children}
+
 /-- Validate preorder by consuming the exact next expected identity.
 Reject dangling, repeated, cyclic and disconnected nodes. For parity tests
 only, opt in to revealing retained keys as AccessibleId on a private bus. -/
@@ -223,58 +286,217 @@ def buildWithBirth (birth : Owner → NodeId → Nat) (lim : Limits) (bus name :
     throw (.invalidArgument "AT-SPI connection identity")
   checkText lim name
   checkChildren lim windows.length
-  let mut next := previous.map (·.next) |>.getD 0
-  let mut paths : Std.HashMap (Owner × NodeId) (String × Nat) := ∅
+  lim.check .nodes (windows.length+1)
   let mut owners : Std.HashSet Owner := ∅
-  let mut app : Object := ⟨root,none,none,-1,#[],name,"application"⟩
-  let mut nodes : Array Object := #[]
-  let mut bytes := name.utf8ByteSize
-  let mut edges := windows.length
-  lim.check .nodes (edges+1)
-  for (owner,tree) in windows do
-    if owners.contains owner then throw (.invalidArgument "duplicate AT-SPI window")
-    owners := owners.insert owner
-    let mut pending := [(tree.root,root,app.children.size,1)]
-    for e in tree.entries do
-      let (id,parent,index,depth)::rest := pending | throw (.invalidArgument "extra AT-SPI node")
-      if id != e.id || paths.contains (owner,id) then throw (.invalidArgument "AT-SPI identity")
-      lim.check .treeDepth depth
-      lim.check .treeDepth id.path.reversed.length
-      checkChildren lim e.children.size
-      edges := edges + e.children.size
-      lim.check .nodes (edges+1)
-      checkText lim e.name
-      if let some v := e.value then
-        checkText lim v
-        if e.role == .secureField && !v.toList.all (· == '•') then
-          throw (.invalidArgument "unmasked AT-SPI password")
-      if (e.hidden || e.disabled) && !e.actions.isEmpty || e.actions.eraseDups != e.actions then
-        throw (.invalidArgument "invalid AT-SPI action set")
-      let stamp := birth owner id
-      let old := previous.bind fun prev =>
-        if prev.birth? owner id == some stamp then prev.path? owner id else none
-      let path := old.getD ("/org/a11y/atspi/accessible/n" ++ toString next)
-      if old.isNone then next := next+1
-      let aid := if privateIds then parityId id else path
-      checkText lim aid
-      bytes := bytes + path.utf8ByteSize + e.name.utf8ByteSize + aid.utf8ByteSize +
-        (e.value.getD "").utf8ByteSize
-      lim.check .displayReply bytes
-      paths := paths.insert (owner,id) (path,stamp)
-      if depth == 1 then app := {app with children := app.children.push path}
-      nodes := nodes.push ⟨path,some (owner,e),some parent,index.toInt32,#[],e.name,aid⟩
-      pending := e.children.toList.zipIdx.foldr
-        (fun (child,i) xs => (child,path,i,depth+1)::xs) rest
-    if !pending.isEmpty then throw (.invalidArgument "missing AT-SPI child")
-  let mut objects := #[app]
-  for o in nodes do
-    let some (owner,e) := o.target | throw (.invalidArgument "missing AT-SPI owner")
-    let mut children := #[]
-    for child in e.children do
-      let some (path,_) := paths[(owner,child)]? | throw (.invalidArgument "unknown AT-SPI child")
-      children := children.push path
-    objects := objects.push {o with children}
-  return ⟨bus,objects,paths,next⟩
+  let mut walk : Walk := {
+    next := previous.map (·.next) |>.getD 0
+    app := ⟨root,none,none,-1,#[],name,"application"⟩
+    bytes := name.utf8ByteSize
+    edges := windows.length }
+  for window in windows do
+    if owners.contains window.1 then throw (.invalidArgument "duplicate AT-SPI window")
+    owners := owners.insert window.1
+    walk ← visitWindow birth lim previous privateIds window walk
+  let nodes ← walk.nodes.mapM (link walk.paths)
+  return ⟨bus,#[walk.app] ++ nodes,walk.paths,walk.next⟩
+
+/-- The text of an object: its path, its name, its public identity and its value. For the application only the name,
+because its path and its identity are fixed. -/
+def Object.bytes (o : Object) : Nat := match o.target with
+  | none => o.name.utf8ByteSize
+  | some (_,e) => o.path.utf8ByteSize + o.name.utf8ByteSize + o.accessibleId.utf8ByteSize +
+    (e.value.getD "").utf8ByteSize
+
+/-- How many identities a snapshot remembers. -/
+def Snapshot.identities (s : Snapshot) : Nat := s.paths.size
+
+/-- S-6. The table of the accessibility service has at most `nodes` objects and identities, at most twice as many links
+to children, and texts of `displayReply` bytes beside the name of the application. -/
+structure Snapshot.Small (lim : Limits) (s : Snapshot) : Prop where
+  /-- The objects, with the application. -/
+  objects : s.objects.size ≤ lim.nodes
+  /-- The identities that the next snapshot can take over. -/
+  identities : s.identities ≤ lim.nodes
+  /-- The lists of children. -/
+  links : (s.objects.toList.map fun o => o.children.size).sum ≤ 2 * lim.nodes
+  /-- The texts. -/
+  texts : (s.objects.toList.map Object.bytes).sum ≤ lim.displayReply + lim.paragraphBytes
+
+private def linked (o : Object) : Nat := (o.target.map fun x => x.2.children.size).getD 0
+
+-- The walk after `b` windows, where `a` nodes were announced and have not come yet, all roots included.
+private structure Walk.Good (lim : Limits) (name : String) (w : Walk) (a b : Nat) : Prop where
+  count : w.nodes.size + a = w.edges + b
+  room : w.edges + 1 ≤ lim.nodes
+  known : w.paths.size ≤ w.nodes.size
+  links : (w.nodes.toList.map linked).sum ≤ w.edges
+  text : w.bytes = name.utf8ByteSize + (w.nodes.toList.map Object.bytes).sum
+  fits : w.bytes ≤ lim.displayReply + lim.paragraphBytes
+  target : w.app.target = none
+  named : w.app.name = name
+  below : w.app.children.size ≤ w.nodes.size
+
+private theorem list_ok {α β : Type} {f : α → Result β} {xs : List α} {ys : List β}
+    (ok : xs.mapM f = .ok ys) (g : β → Nat) (h : α → Nat) (one : ∀ x y, f x = .ok y → g y = h x) :
+    ys.length = xs.length ∧ (ys.map g).sum = (xs.map h).sum := by
+  induction xs generalizing ys with
+  | nil => cases ok; exact ⟨rfl,rfl⟩
+  | cons x xs ih =>
+    simp only [List.mapM_cons,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i first
+    split at ok <;> try contradiction
+    rename_i rest
+    cases ok
+    have rest := ih rest
+    simp only [List.length_cons,List.map_cons,List.sum_cons,rest.1,rest.2,one _ _ first,and_self]
+
+private theorem array_ok {α β : Type} {f : α → Result β} {xs : Array α} {ys : Array β}
+    (ok : xs.mapM f = .ok ys) : xs.toList.mapM f = .ok ys.toList := by
+  rw [← Array.toList_mapM,ok]
+  rfl
+
+private theorem visit_good {birth : Owner → NodeId → Nat} {lim : Limits} {previous : Option Snapshot}
+    {privateIds : Bool} {owner : Owner} {e : Entry} {s t : Walk × Announced} {name : String} {n b : Nat}
+    (h : s.1.Good lim name (s.2.length + n) b) (ok : visit birth lim previous privateIds owner e s = .ok t) :
+    t.1.Good lim name (t.2.length + n) b := by
+  obtain ⟨⟨next,paths,app,nodes,bytes,edges⟩,todo⟩ := s
+  cases todo with
+  | nil => cases ok
+  | cons x rest =>
+    simp only [visit,bind,Except.bind,pure,Except.pure] at ok
+    -- The checks, in order. What is left of the conditions is in the result.
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    cases ok
+    rename lim.check .nodes _ = _ => room
+    rename lim.check .displayReply _ = _ => fits
+    have room : _ ≤ lim.nodes := (Limits.check_eq_ok_iff ..).mp room
+    have fits : _ ≤ lim.displayReply := (Limits.check_eq_ok_iff ..).mp fits
+    have pushed (xs : List (NodeId × Nat)) (f : NodeId × Nat → NodeId × String × Nat × Nat) (ys : Announced) :
+        (xs.foldr (fun x ys => f x :: ys) ys).length = xs.length + ys.length := by
+      induction xs with
+      | nil => exact (Nat.zero_add _).symm
+      | cons x xs ih => rw [List.foldr_cons,List.length_cons,ih,List.length_cons]; omega
+    have announced := pushed e.children.toList.zipIdx
+    have count := h.count
+    have known := h.known
+    have links := h.links
+    have text := h.text
+    have below := h.below
+    have grown (p : String × Nat) := Std.HashMap.size_insert_le (m := paths) (k := (owner,x.1)) (v := p)
+    simp only [List.length_cons] at count known links text below
+    refine ⟨?_,room,?_,?_,?_,Nat.le_trans fits (Nat.le_add_right ..),?_,?_,?_⟩
+    · dsimp only
+      rw [announced (fun x => (x.1,_,x.2,_)),List.length_zipIdx,Array.length_toList,Array.size_push]
+      omega
+    · rw [Array.size_push]
+      exact Nat.le_trans (grown _) (Nat.succ_le_succ known)
+    · simp only [Array.toList_push,List.map_append,List.sum_append,List.map_cons,List.map_nil,List.sum_cons,
+        List.sum_nil,linked,Option.map_some,Option.getD_some]
+      exact Nat.add_le_add links (Nat.le_refl _)
+    · simp only [Array.toList_push,List.map_append,List.sum_append,List.map_cons,List.map_nil,List.sum_cons,
+        List.sum_nil,Object.bytes] at text ⊢
+      omega
+    · first | exact h.target | (dsimp only; split <;> exact h.target)
+    · first | exact h.named | (dsimp only; split <;> exact h.named)
+    · dsimp only
+      rw [Array.size_push]
+      first
+        | omega
+        | (rw [Array.size_push]; omega)
+        | (split <;> first | omega | (rw [Array.size_push]; omega))
+
+private theorem visitWindow_good {birth : Owner → NodeId → Nat} {lim : Limits} {previous : Option Snapshot}
+    {privateIds : Bool} {window : Owner × Tree} {w v : Walk} {name : String} {n b : Nat}
+    (h : w.Good lim name n b) (ok : visitWindow birth lim previous privateIds window w = .ok v) :
+    v.Good lim name n (b+1) := by
+  simp only [visitWindow,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i loop
+  have done := Nested.loop_ok (fun _ (s : Walk × Announced) => s.1.Good lim name (s.2.length + n) (b+1))
+    (by exact {h with count := by have := h.count; simp only [List.length_cons,List.length_nil]; omega}) (by
+      intro _ _ _ _ _ h step
+      split at step <;> cases step
+      exact ⟨_,rfl,visit_good h (by assumption)⟩) loop
+  split at ok <;> try contradiction
+  rename_i none_
+  cases ok
+  have none_ := List.isEmpty_iff.mp (by simpa using none_)
+  rw [none_] at done
+  simpa only [List.length_nil,Nat.zero_add] using done
+
+private theorem link_same {paths : Std.HashMap (Owner × NodeId) (String × Nat)} {o p : Object}
+    (ok : link paths o = .ok p) : p.children.size = linked o ∧ p.bytes = o.bytes := by
+  simp only [link,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i target _ _ children
+  cases ok
+  refine ⟨?_,rfl⟩
+  rw [linked,target]
+  exact (list_ok (array_ok children) (fun _ => 0) (fun _ => 0) fun _ _ _ => rfl).1
+
+/-- S-6. Every table that is made of windows. -/
+theorem buildWithBirth_small {birth : Owner → NodeId → Nat} {lim : Limits} {bus name : String}
+    {windows : List (Owner × Tree)} {previous : Option Snapshot} {privateIds : Bool} {s : Snapshot}
+    (ok : buildWithBirth birth lim bus name windows previous privateIds = .ok s) : s.Small lim := by
+  simp only [buildWithBirth,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i text
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i room
+  have room : _ ≤ lim.nodes := (Limits.check_eq_ok_iff ..).mp room
+  have text : name.utf8ByteSize ≤ lim.paragraphBytes := by
+    simp only [checkText,bind,Except.bind] at text
+    split at text <;> try contradiction
+    exact (Limits.check_eq_ok_iff ..).mp (by assumption)
+  split at ok <;> try contradiction
+  rename_i loop
+  have done := Nested.loop_ok (fun front (s : Std.HashSet Owner × Walk) =>
+      s.2.Good lim name windows.length front.length)
+    (by exact ⟨by simp,room,by simp,by simp,by simp,Nat.le_trans text (Nat.le_add_left ..),rfl,rfl,by simp⟩) (by
+      intro _ _ _ _ _ h step
+      repeat' first | contradiction | split at step
+      all_goals
+        cases step
+        refine ⟨_,rfl,?_⟩
+        rw [List.length_append]
+        exact visitWindow_good h (by assumption)) loop
+  split at ok <;> try contradiction
+  rename_i mapped
+  cases ok
+  have mapped := array_ok mapped
+  obtain ⟨size,links⟩ := list_ok mapped (fun o => o.children.size) linked fun _ _ h => (link_same h).1
+  have texts := (list_ok mapped Object.bytes Object.bytes fun _ _ h => (link_same h).2).2
+  simp only [Array.length_toList] at size
+  have count := done.count
+  have room := done.room
+  have known := done.known
+  have below := done.below
+  have every := done.links
+  have text := done.text
+  have fits := done.fits
+  refine ⟨?_,?_,?_,?_⟩
+  · rw [Array.size_append]
+    simp only [List.size_toArray,List.length_cons,List.length_nil]
+    omega
+  · exact Nat.le_trans known (by omega)
+  · simp only [Array.toList_append,List.map_append,List.sum_append,List.map_cons,List.map_nil,List.sum_cons,
+      List.sum_nil,links]
+    omega
+  · simp only [Array.toList_append,List.map_append,List.sum_append,List.map_cons,List.map_nil,List.sum_cons,
+      List.sum_nil,texts]
+    rw [show Object.bytes _ = name.utf8ByteSize by unfold Object.bytes; rw [done.target,done.named]]
+    omega
 
 /-- For complete consecutive snapshots without skipped presentations. -/
 def build (lim : Limits) (bus name : String) (windows : List (Owner × Tree))

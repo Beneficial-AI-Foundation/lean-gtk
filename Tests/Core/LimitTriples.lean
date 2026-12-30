@@ -6,6 +6,7 @@ import LeanGtk.Audio.Voices
 import LeanGtk.Backend.Pulse.Wire.Frame
 import LeanGtk.Backend.X11.Client
 import LeanGtk.Event.KeyState
+import LeanGtk.Event.SecretInput
 import LeanGtk.Graphics.Png.Decode
 import LeanGtk.Text.Font.Face
 import LeanGtk.Text.History
@@ -16,7 +17,7 @@ import Tests.Kit.Suite
 
 Each limit of `Limits` has an answer here, and a new one does not compile without. A limit that refuses gets a small
 input of a known size. The limit is one less than that size, the size, and one more. Only the first is refused, with
-an error that names the limit, the size and the bound. The other limits do not refuse anything: they cut, shorten or
+an error that names the limit, the size and the bound. The two limits of a secret refuse without a name or a number. The other limits do not refuse anything: they cut, shorten or
 clamp, and the answer says where that is tested. The wrong checks `<` in place of `≤` and `≤ limit + 1` both fail. -/
 
 namespace Tests.Core.LimitTriples
@@ -26,6 +27,8 @@ open LeanGtk
 inductive Answer where
   /-- An input of this size is refused below it. The function takes the limit. -/
   | refuses (size : Nat) (run : Nat → Option Error)
+  /-- As `refuses`, but the error says neither the limit nor the size, because both would tell of a secret. -/
+  | hides (size : Nat) (run : Nat → Option Error)
   /-- Something of this size is kept under any limit that is not smaller, and never more than the limit. -/
   | keeps (size : Nat) (kept : Nat → Option Nat)
   /-- It bounds a time, a quality or a turn. The text names the suites. -/
@@ -39,6 +42,8 @@ private def why {α : Type} (r : Result α) : Option Error :=
 /-- Whether the three answers around the size are right. -/
 def Answer.right (kind : LimitKind) : Answer → Bool
   | .refuses size run => size > 0 && run (size - 1) == some (.limitExceeded kind size (size - 1)) &&
+      (run size).isNone && (run (size + 1)).isNone
+  | .hides size run => size > 0 && run (size - 1) == some .secretRefused &&
       (run size).isNone && (run (size + 1)).isNone
   | .keeps size kept => size > 0 && kept (size - 1) == some (size - 1) && kept size == some size &&
       kept (size + 1) == some size
@@ -92,6 +97,10 @@ private def demand (d : Commands.Demand) (lim : Limits) : Option Error := why (d
 
 private def base : Commands.Demand := ⟨⟨1,1⟩,1,1,1⟩
 
+private def secret (text : String) (lim : Limits) : Option Error := why do
+  let input := {TextInput.start (← TextBuffer.ofString lim "") with secret := true}
+  input.guarded .insert (input.step (.commit text))
+
 /-- The answer for each limit, with the bytes of a font. -/
 def answer (font : ByteArray) : LimitKind → Answer
   | .side => .refuses 5 fun n => why (Png.decode {Limits.default with side := n} picture)
@@ -137,6 +146,9 @@ def answer (font : ByteArray) : LimitKind → Answer
   | .commands => .refuses 4 fun n => demand {base with load := ⟨4,1⟩} {Limits.default with commands := n}
   | .commandBytes => .refuses 9 fun n => demand {base with load := ⟨1,9⟩} {Limits.default with commandBytes := n}
   | .activations => .refuses 4 fun n => demand {base with activations := 4} {Limits.default with activations := n}
+  | .secretLength => .hides 5 fun n => secret "héllo" {Limits.default with secretLength := n}
+  -- One character: a letter with an accent of its own.
+  | .secretCharacterBytes => .hides 3 fun n => secret "a\u0301" {Limits.default with secretCharacterBytes := n}
 
 /-- One check for each limit. -/
 def suite : Suite where

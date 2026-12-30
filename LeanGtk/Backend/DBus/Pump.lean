@@ -1113,4 +1113,122 @@ theorem Feed.delivered (h : Feed s chunk (.ok out)) (installed : s.Configured cf
     contradiction
   exact ⟨wire,r,t,prior,step,prepared,response.delivered⟩
 
+/-! ## What a connection keeps (Plan.md §4.1 S-6) -/
+
+/-- The session is small, and so are the batch that is being written and the bytes that were read during it. -/
+structure State.Small (s : State σ α μ lim) : Prop where
+  private mk ::
+  private session : s.session.Small
+  private batch : s.bytes.size ≤ lim.displayReply
+  private staged : s.staged.size ≤ lim.displayReply
+
+/-- The bounds in terms of the proof interface. -/
+theorem State.Small.bounds (h : s.Small) :
+    (∀ wire, s.SessionIs wire → wire.Small) ∧
+      ∀ bytes offset staged ending, s.Storage bytes offset staged ending →
+        bytes.size ≤ lim.displayReply ∧ staged.size ≤ lim.displayReply :=
+  ⟨fun _ same => same ▸ h.session,fun _ _ _ _ view => ⟨view.1 ▸ h.batch,view.2.2.1 ▸ h.staged⟩⟩
+
+/-- A new connection. -/
+theorem start_small {uid : UInt32} (ok : start lim cfg uid = .ok s) : s.Small := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i first
+  cases ok
+  exact ⟨(Session.start_small first).1,(Session.start_small first).2,Nat.zero_le _⟩
+
+private theorem send_small {wire : Session.State lim} {req : Request} {w : Session.Write lim} (h : wire.Small)
+    (ok : send wire req = .ok w) : w.state.Small := by
+  cases req with
+  | call => exact Session.State.call_small h ok
+  | resolve => exact Session.State.resolve_small h ok
+  | subscribe => exact Session.State.subscribe_small h ok
+  | unsubscribe => exact Session.State.unsubscribe_small h ok
+  | signal => exact Session.State.emit_small h ok
+
+private theorem batch_small {d : Decision σ μ} {reply : ByteArray} (h : s.Small)
+    (ok : decideBatch s d reply = .ok out) : out.state.Small := by
+  rw [decideBatch_eq] at ok
+  simp only [bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i first
+  split at ok <;> try contradiction
+  rename_i loop
+  cases ok
+  have done := Nested.loop_ok (fun _ (a : ByteArray × Session.State lim × σ) =>
+      a.1.size ≤ lim.displayReply ∧ a.2.1.Small)
+    (by exact ⟨(Limits.check_eq_ok_iff ..).mp first,h.session⟩) (by
+      intro front cmd a t _ h step
+      simp only [bind,Except.bind,pure,Except.pure] at step
+      repeat' first | contradiction | split at step
+      all_goals
+        cases step
+        refine ⟨_,rfl,?_⟩
+      · exact ⟨h.1,Session.State.cancel_small h.2 (by assumption)⟩
+      · exact ⟨h.1,Session.State.expose_small h.2 (by assumption)⟩
+      · rename_i sent _ _ room
+        have room : _ ≤ lim.displayReply := (Limits.check_eq_ok_iff ..).mp room
+        exact ⟨by rw [ByteArray.size_append]; exact room,send_small h.2 sent⟩) loop
+  exact ⟨done.2,done.1,h.staged⟩
+
+private theorem fed_small {chunk : ByteArray} (h : s.Small) (ok : feed s chunk = .ok out) : out.state.Small := by
+  simp only [feed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i r fed
+  have wire := Session.State.feed_small h.session fed
+  repeat' first | contradiction | split at ok
+  all_goals first
+    | (refine batch_small ?_ ok; exact ⟨wire,h.batch,Nat.zero_le _⟩)
+    | (cases ok; exact ⟨wire,h.batch,Nat.zero_le _⟩)
+    | (cases ok; exact ⟨wire,(Limits.check_eq_ok_iff ..).mp (by assumption),Nat.zero_le _⟩)
+
+/-- Every step of the pump. -/
+theorem step_small {i : Input α} (h : s.Small) (ok : step s i = .ok out) : out.state.Small := by
+  simp only [step,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases i with
+  | written =>
+    simp only at ok
+    repeat' first | contradiction | split at ok
+    all_goals cases ok
+    · exact ⟨h.session,Nat.zero_le _,h.staged⟩
+    · exact {h with}
+  | read chunk =>
+    simp only at ok
+    split at ok <;> try contradiction
+    rename_i fits
+    split at ok
+    · cases ok
+      refine ⟨h.session,h.batch,?_⟩
+      have few : chunk.size ≤ s.readLimit := by
+        simp only [Bool.or_eq_true,decide_eq_true_eq,not_or] at fits
+        omega
+      have own := h.staged
+      have total : s.staged.size ≤ s.buffered := Nat.le_add_left ..
+      have limit : s.readLimit ≤ lim.displayReply - s.buffered := by
+        unfold State.readLimit
+        split
+        · exact Nat.zero_le _
+        · exact Nat.min_le_right ..
+      dsimp only
+      rw [ByteArray.size_append]
+      omega
+    · exact fed_small h ok
+  | pump =>
+    simp only at ok
+    split at ok <;> try contradiction
+    exact fed_small h ok
+  | application =>
+    simp only at ok
+    repeat' first | contradiction | split at ok
+    exact batch_small h ok
+  | eof =>
+    simp only at ok
+    split at ok <;> try contradiction
+    cases ok
+    exact {h with}
+
 end LeanGtk.DBus.Pump

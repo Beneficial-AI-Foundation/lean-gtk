@@ -75,6 +75,18 @@ theorem translate_local (owner : Owner) (before : Translate.State) (msg : X11.Cl
 private abbrev Link (lim : Limits) :=
   Pump.State (Service.State lim) Service.Input Service.Output lim
 
+-- At most two turns of the pump wait here, the last one and the answers for keys that end with the
+-- connection. The pump refuses a turn with more than `eventQueue`, so `of` cuts nothing.
+private abbrev Few (lim : Limits) := {l : List Service.Output // l.length ≤ 2*lim.eventQueue}
+
+private def Few.of (xs : List Service.Output) : Few lim :=
+  ⟨xs.take (2*lim.eventQueue),by rw [List.length_take]; exact Nat.min_le_left ..⟩
+
+private def Few.none : Few lim := ⟨[],Nat.zero_le _⟩
+
+private def Few.tail (x : Few lim) : Few lim :=
+  ⟨x.1.tail,by rw [List.length_tail]; exact Nat.le_trans (Nat.sub_le ..) x.2⟩
+
 /-- One host-local ticket and at most one outstanding physical key. The
 release mask is reset on every change of editor or native focus. -/
 structure State (lim : Limits) where
@@ -84,12 +96,24 @@ structure State (lim : Limits) where
   private active : Option Owner := none
   private sent : Nat := 0
   private barrier : Option Service.Input := none
-  private pending : List Service.Output := []
+  private pending : Few lim := .none
   private trailing : Option (Service.Ticket × Char) := none
   private stall : Option Instant
   private wait : Duration
   private retryUntil : Option Instant := none
   diagnostic : Option Error := none
+
+/-- What waits to be delivered to the windows. -/
+def State.undelivered (s : State lim) : Nat := s.pending.1.length
+
+/-- However the engine and the bus behave, the adapter keeps at most this. -/
+theorem State.undelivered_le (s : State lim) : s.undelivered ≤ 2*lim.eventQueue := s.pending.2
+
+/-- The keys that the engine has not decided. -/
+def State.undecided (s : State lim) : Nat := s.host.held
+
+/-- They are within the limit too. -/
+theorem State.undecided_le (s : State lim) : s.undecided ≤ lim.eventQueue := s.host.held_le
 
 private def error (reason : String) := Error.protocol "X11 IBus" reason
 @[noinline] private def transportDelay : Duration := 10000000000
@@ -108,7 +132,7 @@ def start (lim : Limits) (address : DBus.Address) (client : String) (uid : UInt3
 def State.retired (s : State lim) := s.link.isNone
 
 /-- Drain one item before any other transport or physical-key work. -/
-def State.delivering (s : State lim) := s.trailing.isSome || !s.pending.isEmpty
+def State.delivering (s : State lim) := s.trailing.isSome || !s.pending.1.isEmpty
 
 /-- Do not speculate across a key which might move focus to a secret editor. -/
 def State.blocked (s : State lim) := s.delivering || s.host.held != 0
@@ -122,7 +146,7 @@ private def update (s : State lim) (change : Adapter.State lim × Option Service
   match change with
   | (_,none) => s
   | (host,some barrier) =>
-    {s with host,sent := 0,trailing := none,pending := [],retryUntil := none,
+    {s with host,sent := 0,trailing := none,pending := .none,retryUntil := none,
             barrier := if s.retired then none else some barrier}
 
 /-- Observe validated native focus events before dispatch, including focus
@@ -165,13 +189,13 @@ def State.immediate (s : State lim) (now : Instant) : Bool :=
 
 private def retire (s : State lim) (reason : Error) : State lim :=
   let fallback := s.link.elim #[] (·.model.disconnected)
-  {s with link := none,stall := none,barrier := none,pending := s.pending ++ fallback.toList,
+  {s with link := none,stall := none,barrier := none,pending := .of (s.pending.1 ++ fallback.toList),
           diagnostic := some reason}
 
 private def commit (s : State lim) (out : Pump.Output (Service.State lim) Service.Input Service.Output lim)
     (now : Instant) : State lim := Id.run do
   let p := out.state
-  let next := {s with pending := out.messages.toList}
+  let next := {s with pending := .of out.messages.toList}
   if p.closed || p.model.disabled then
     -- The service has already resolved all held keys in out.messages.
     return {next with link := none,stall := none,barrier := none,diagnostic := some (error "offline")}
@@ -261,13 +285,13 @@ def State.drain (state : State lim) (app : Windows.State σ μ lim) :
   let s := state.sync app
   -- A focus barrier can generate discards after the old window is gone.
   -- The host ticket has already been cleared. Nothing can be delivered.
-  let some (o,w) := current s app | return ({s with pending := [],trailing := none},none)
+  let some (o,w) := current s app | return ({s with pending := .none,trailing := none},none)
   if let some (ticket,c) := s.trailing then
     let next := {s with trailing := none}
     if !s.host.live o w ticket then return (next,none)
     return (next,some (.native o (.text (.commit (String.singleton c)))))
-  let out::rest := s.pending | return (s,none)
-  let next := {s with pending := rest}
+  let out::_ := s.pending.1 | return (s,none)
+  let next := {s with pending := s.pending.tail}
   let some valid := out.forFocus s.host.ticket | return (next,none)
   let event := match valid with
     | .forward t k => (printable k).map fun value => Service.Output.text t (.commit value)
@@ -318,7 +342,7 @@ The states of a connection from its start, with any bytes, clocks, keys and wind
 place where it came from is known. -/
 
 /-- The first waiting output, which the next drain takes. -/
-def State.Waits (s : State lim) (out : Service.Output) : Prop := s.trailing = none ∧ s.pending.head? = some out
+def State.Waits (s : State lim) (out : Service.Output) : Prop := s.trailing = none ∧ s.pending.1.head? = some out
 
 /-- The character of a held key that was given back to this field, which the next drain takes. -/
 def State.Companion (s : State lim) (t : Service.Ticket) (c : Char) : Prop := s.trailing = some (t,c)
@@ -389,7 +413,7 @@ theorem State.drain_text {state next : State lim} {app : Windows.State σ μ lim
   | none =>
   rw [trailing] at ok
   dsimp only at ok
-  cases pending : s.pending with
+  cases pending : s.pending.1 with
   | nil => rw [pending] at ok; cases ok
   | cons out rest =>
   rw [pending] at ok
@@ -469,7 +493,7 @@ theorem State.drain_stale {state : State lim} {app : Windows.State σ μ lim} {o
   dsimp only
   rw [trailing]
   dsimp only
-  cases pending : s.pending with
+  cases pending : s.pending.1 with
   | nil => rfl
   | cons first rest =>
   rw [pending] at head
@@ -509,7 +533,7 @@ def Said (address : DBus.Address) (client : String) (uid : UInt32) (o : Service.
 /-- The connection is a reached one, and each waiting output of the engine has its origin. -/
 def State.Traced (address : DBus.Address) (client : String) (uid : UInt32) (s : State lim) : Prop :=
   (∀ p, s.link = some p → Pump.History.Reachable (Service.config lim address client) uid p) ∧
-    ∀ o ∈ s.pending, o.Says → Said (lim := lim) address client uid o
+    ∀ o ∈ s.pending.1, o.Says → Said (lim := lim) address client uid o
 
 /-- Everything that the display host does with the input method. -/
 inductive Turn : State lim → State lim → Prop where
@@ -543,7 +567,7 @@ private theorem active_traced {active : Option Owner} (h : s.Traced address clie
 private theorem retire_traced {e : Error} (h : s.Traced address client uid) :
     (retire s e).Traced address client uid := by
   refine ⟨fun _ m => (nomatch m),fun o m says => ?_⟩
-  simp only [retire,List.mem_append] at m
+  have m := List.mem_append.mp (List.mem_of_mem_take m)
   rcases m with m | m
   · exact h.2 o m says
   · cases link : s.link with
@@ -562,6 +586,7 @@ private theorem commit_traced {t : State lim} {p : Link lim} {i : Pump.Input Ser
     have m := Array.mem_toList_iff.mp m
     refine ⟨bounded o m says,p,i,out,run,ok,?_,m⟩
     exact origin.resolve_left fun quiet => quiet o m says
+  have msgs := fun o m => msgs o (List.mem_of_mem_take (i := 2*lim.eventQueue) m)
   unfold commit
   simp only [Id.run,pure]
   split
@@ -616,15 +641,15 @@ private theorem turn_traced {t : State lim} (h : s.Traced address client uid)
     have h := sync_traced (app := app) h
     simp only [State.drain,Id.run,pure]
     generalize s.sync app = q at h ⊢
-    have fewer {out : Service.Output} {rest : List Service.Output} {r : State lim} (e : q.pending = out::rest)
-        (link : r.link = q.link) (pending : r.pending = rest) : r.Traced address client uid :=
-      ⟨fun p m => h.1 p (link ▸ m),fun o m says => h.2 o (by rw [e]; exact .tail _ (pending ▸ m)) says⟩
+    have fewer {r : State lim} (link : r.link = q.link) (pending : r.pending.1 = q.pending.1.tail) :
+        r.Traced address client uid :=
+      ⟨fun p m => h.1 p (link ▸ m),fun o m says => h.2 o (List.mem_of_mem_tail (pending ▸ m)) says⟩
     repeat' split
     all_goals first
       | exact h
       | exact ⟨h.1,fun _ m => (List.not_mem_nil m).elim⟩
-      | exact fewer (by assumption) rfl rfl
-      | exact retire_traced (fewer (by assumption) rfl rfl)
+      | exact fewer rfl rfl
+      | exact retire_traced (fewer rfl rfl)
 
 /-- Every state from the start is traced. -/
 theorem Reachable.traced (run : Reachable (σ := σ) (μ := μ) (ρ := ρ) address client uid s) :
@@ -652,7 +677,7 @@ theorem Reachable.delivered {next : State lim} {app : Windows.State σ μ lim} {
   refine ⟨w,t,here,?_⟩
   rcases h with h | ⟨out,event,editor,⟨_,first⟩,of,read,ed,rfl,suits⟩
   · exact .inl h
-  have m : out ∈ (s.sync app).pending := List.mem_of_head? first
+  have m : out ∈ (s.sync app).pending.1 := List.mem_of_head? first
   by_cases says : out.Says
   · exact .inr (.inr ⟨out,event,editor,of,read,(sync_traced run.traced).2 out m says,ed,rfl,suits⟩)
   · refine .inr (.inl ?_)
@@ -676,7 +701,7 @@ theorem State.drain_delivers {state : State lim} {app : Windows.State σ μ lim}
   dsimp only
   rw [trailing]
   dsimp only
-  cases pending : s.pending with
+  cases pending : s.pending.1 with
   | nil => rw [pending] at head; cases head
   | cons first rest =>
   rw [pending] at head

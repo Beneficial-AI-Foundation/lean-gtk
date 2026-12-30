@@ -205,7 +205,8 @@ private def pointer (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   let routed := if raw.isEmpty then Route.cancelPointer cfg h.route h.clock.now
     else Route.batch cfg h.route h.clock.now raw
   let incoming := {Host.enqueueTransactions {h with route := routed.state} routed.emissions with
-    events := routed.events,errors := routed.errors}
+    events := routed.events,errors := routed.errors
+    refused := routed.errors.filter (· == .secretRefused)}
   let work := Runtime.update mode p rt incoming commands
   Runtime.finish incoming work (Runtime.publish mode p incoming work)
 
@@ -5361,6 +5362,20 @@ theorem start_modest {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Run
   rename_i first
   exact Fed.yield ⟨(Session.start_within first).mono (Nat.zero_le _) (Nat.le_refl _),Nat.zero_le _,Nat.zero_le _,
     Nat.zero_le _⟩ ok
+
+/-- The backend starts without a seat. -/
+theorem start_seat {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
+    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : Backend.start p cfg mode now = .ok (s,out)) :
+    ∀ seat, s.session.seat = some seat → seat.Small lim := by
+  simp only [Backend.start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i first
+  intro seat has
+  have none_ := (Session.start_desk first).1
+  obtain ⟨⟨_,_,run,_,last⟩,_⟩ := yieldTurn_copied ok
+  rcases last with rfl | last
+  · exact Session.run_seat run (fun _ has => by rw [none_] at has; cases has) seat has
+  · rw [Session.finish_seat last] at has; cases has
 
 /-- Every call keeps the backend within its limits, whatever the compositor sends and the program does. The
 host gets the output of the session, and room for no more bytes than the decoder can take. -/

@@ -113,6 +113,62 @@ private def held (s : State lim) : Channel → Option (Holding lim)
   | .clipboard => s.clipboard
   | .primary => s.primary
 
+private def _root_.LeanGtk.X11.SelectionWire.Value.contents : Value lim → List ByteArray
+  | .text p => [p.bytes]
+  | _ => []
+
+private def _root_.LeanGtk.X11.SelectionWire.Phase.contents : Phase lim → List ByteArray
+  | .convert _ r | .read r _ | .chunk r => [r.bytes]
+  | _ => []
+
+private def _root_.LeanGtk.X11.SelectionWire.Completion.contents (c : Completion lim) : List ByteArray :=
+  match c.result with
+  | .ok v => v.contents
+  | .error _ => []
+
+/-- The bytes of texts that this side keeps: an answer that nobody took yet, the text that this program
+offers in the clipboard and as the selection, and for one transfer the text to offer and the one that comes. -/
+def contents (s : State lim) : List ByteArray :=
+  (s.completion.map (·.contents)).getD [] ++ s.clipboard.toList.map (·.payload.bytes) ++
+    s.primary.toList.map (·.payload.bytes) ++
+    ((s.task.bind (·.command.text?)).toList.map (·.bytes) ++ (s.task.map (·.phase.contents)).getD [])
+
+/-- There are at most five, and each is within the limit of the clipboard. -/
+theorem contents_few (s : State lim) : s.contents.length ≤ 5 ∧ ∀ b ∈ s.contents, b.size ≤ lim.clipboard := by
+  let Few (l : List ByteArray) (n : Nat) := l.length ≤ n ∧ ∀ b ∈ l, b.size ≤ lim.clipboard
+  have join {a b : List ByteArray} {m n : Nat} (x : Few a m) (y : Few b n) : Few (a ++ b) (m+n) :=
+    ⟨by rw [List.length_append]; exact Nat.add_le_add x.1 y.1,
+      fun c h => (List.mem_append.mp h).elim (x.2 c) (y.2 c)⟩
+  have hold (h : Option (Holding lim)) : Few (h.toList.map (·.payload.bytes)) 1 := by
+    cases h with
+    | none => exact ⟨Nat.zero_le _,nofun⟩
+    | some h => exact ⟨Nat.le_refl _,by simpa using h.payload.bounded⟩
+  have text (h : Option (Payload lim)) : Few (h.toList.map (·.bytes)) 1 := by
+    cases h with
+    | none => exact ⟨Nat.zero_le _,nofun⟩
+    | some h => exact ⟨Nat.le_refl _,by simpa using h.bounded⟩
+  have phase (t : Option (Task lim)) : Few ((t.map (·.phase.contents)).getD []) 1 := by
+    cases t with
+    | none => exact ⟨Nat.zero_le _,nofun⟩
+    | some t =>
+      show Few t.phase.contents 1
+      cases t.phase <;> first
+        | exact ⟨Nat.zero_le _,nofun⟩
+        | exact ⟨Nat.le_refl _,by simpa [Phase.contents] using Selection.Receiver.bounded _⟩
+  have answer (c : Option (Completion lim)) : Few ((c.map (·.contents)).getD []) 1 := by
+    cases c with
+    | none => exact ⟨Nat.zero_le _,nofun⟩
+    | some c =>
+      show Few c.contents 1
+      unfold Completion.contents
+      split
+      · rename_i v _
+        cases v <;> first
+          | exact ⟨Nat.zero_le _,nofun⟩
+          | exact ⟨Nat.le_refl _,by simpa [Value.contents] using Payload.bounded _⟩
+      · exact ⟨Nat.zero_le _,nofun⟩
+  exact join (join (join (answer _) (hold _)) (hold _)) (join (text _) (phase _))
+
 /-- The generation known to own this channel on this connection. -/
 def owner? (s : State lim) (ch : Channel) : Option Handle := (s.held ch).map (·.window)
 

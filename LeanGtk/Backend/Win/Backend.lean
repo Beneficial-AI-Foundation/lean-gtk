@@ -947,7 +947,7 @@ theorem Admitted.changes {op : Operation μ ρ} (a : Admitted s op staged e) (st
   | write | resume =>
     exact ⟨false,.refl _,.same ⟨rfl,rfl⟩,(fun _ no => by cases no),.quiet rfl fun _ eq => by cases eq⟩
   | focus | deliver =>
-    exact ⟨false,⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,.same ⟨rfl,rfl⟩,(fun _ no => by cases no),
+    exact ⟨false,⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,.same ⟨rfl,rfl⟩,(fun _ no => by cases no),
       .quiet rfl fun _ eq => by cases eq⟩
   | step accepted =>
     obtain ⟨plain,⟨late,same,saved,asked⟩ | ⟨idle,saved,asked,new⟩⟩ := accepted.saves stored unstamped
@@ -963,7 +963,7 @@ theorem Admitted.changes {op : Operation μ ρ} (a : Admitted s op staged e) (st
         rfl
     refine ⟨false,?_⟩
     rw [none_,saved,new]
-    refine ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,.resize ?_,plain,asked⟩
+    refine ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,.resize ?_,plain,asked⟩
     dsimp only
     rw [BEq.comm]
 

@@ -1,5 +1,5 @@
 import LeanGtk.App.Appearance
-import LeanGtk.Backend.DBus.Pump
+import LeanGtk.Backend.DBus.PumpHistory
 
 /-! # Live settings service (Plan.md §3.7, §4.9, §4.10)
 
@@ -150,5 +150,76 @@ def config (lim : Limits) (address : Address) (xsettings : X11.XSettings.Prefere
   receive s event := do return notify s (← receive lim s event)
   application s x := .ok (notify s {model := {s with xsettings := x}})
   disconnected s := if s.current == s.fallback then #[] else #[s.fallback]
+
+/-- S-6. The changes that came before the answer to the first question wait: at most `eventQueue` signals with
+`displayReply` bytes on the wire together. All else has a type of fixed size, or is one of three unique names. -/
+structure State.Small (lim : Limits) (s : State) : Prop where
+  private mk ::
+  private count : s.early.size ≤ lim.eventQueue
+  private size : s.bytes ≤ lim.displayReply
+
+/-- How many changes wait, and their bytes on the wire. -/
+def State.waiting (s : State) : Nat × Nat := (s.early.size,s.bytes)
+
+/-- The bounds in terms of the public measure. -/
+theorem State.Small.bounds {lim : Limits} {s : State} (h : s.Small lim) :
+    s.waiting.1 ≤ lim.eventQueue ∧ s.waiting.2 ≤ lim.displayReply := ⟨h.count,h.size⟩
+
+private theorem none_small {lim : Limits} {s : State} (h : s.early = #[] ∧ s.bytes = 0) : s.Small lim :=
+  ⟨by rw [h.1]; exact Nat.zero_le _,by rw [h.2]; exact Nat.zero_le _⟩
+
+private theorem next_same {s : State} {d : Decision} (ok : next s = .ok d) :
+    d.model.early = s.early ∧ d.model.bytes = s.bytes := by
+  simp only [next,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals (cases ok; exact ⟨rfl,rfl⟩)
+
+private theorem next_small {lim : Limits} {s : State} {d : Decision} (h : s.Small lim) (ok : next s = .ok d) :
+    d.model.Small lim := by
+  obtain ⟨a,b⟩ := next_same ok
+  exact ⟨a ▸ h.count,b ▸ h.size⟩
+
+private theorem signal_small {lim : Limits} {s : State} {sender : String} {m : Wire.Message} {d : Decision}
+    (h : s.Small lim) (ok : signal lim s sender m = .ok d) : d.model.Small lim := by
+  simp only [signal,changed,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals first
+    | (cases ok; exact h)
+    | (cases ok; exact {h with})
+    | exact next_small (by exact none_small ⟨rfl,rfl⟩) ok
+    | (cases ok; rename_i ran; exact none_small (next_same ran))
+    | (cases ok
+       rename lim.check .eventQueue _ = _ => count
+       rename lim.check .displayReply _ = _ => size
+       refine ⟨?_,(Limits.check_eq_ok_iff ..).mp size⟩
+       rw [Array.size_push]
+       exact (Limits.check_eq_ok_iff ..).mp count)
+
+private theorem receive_small {lim : Limits} {s : State} {event : Session.Event} {d : Decision}
+    (h : s.Small lim) (ok : receive lim s event = .ok d) : d.model.Small lim := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals first
+    | exact signal_small h ok
+    | (cases ok; exact {h with})
+    | exact next_small (by exact none_small ⟨rfl,rfl⟩) ok
+    | exact next_small (by exact {h with}) ok
+    | (cases ok; exact none_small ⟨rfl,rfl⟩)
+
+/-- Every state of every connection to the settings portal. -/
+theorem reachable_small {lim : Limits} {address : Address} {xsettings : X11.XSettings.Preferences}
+    {defaults : LeanGtk.Appearance} {uid : UInt32}
+    {s : Pump.State State X11.XSettings.Preferences LeanGtk.Appearance lim}
+    (run : Pump.History.Reachable (config lim address xsettings defaults) uid s) : s.model.Small lim := by
+  have told {s : State} {d : Decision} (h : d.model.Small lim) : (notify s d).model.Small lim := by
+    unfold notify; dsimp only; split <;> exact h
+  refine run.model_induction (State.Small lim) (none_small ⟨rfl,rfl⟩) ?_ ?_ ?_ ?_
+  · intro _ h _ _ ok; cases ok; exact {h with}
+  · intro _ h tag _; dsimp only [config]; split; exact {h with}; exact h
+  · intro _ h _ _ ok; cases ok; exact told {h with}
+  · intro s h event d ok
+    simp only [config,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> cases ok
+    exact told (receive_small h (by assumption))
 
 end LeanGtk.Portal.Appearance

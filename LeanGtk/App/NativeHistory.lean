@@ -41,7 +41,8 @@ def Feed.host : Feed μ ρ → HostInput μ ρ
 /-- A result of the router, handed to the runtime. -/
 def handed (s : State σ μ lim) (r : Route.Output μ lim SecureAction.State) : Host.Output μ lim :=
   {Host.enqueueTransactions {s.dispatchHost with route := r.state} r.emissions with
-    events := r.events,errors := r.errors}
+    events := r.events,errors := r.errors
+    refused := r.errors.filter (· == .secretRefused)}
 
 /-- What the router makes of a feed. -/
 def Feed.incoming (p : Program σ μ ε ρ) (s : State σ μ lim) : Feed μ ρ → Host.Output μ lim
@@ -220,10 +221,12 @@ structure Between (restarted : Bool) (s t : State σ μ lim) : Prop where
   closed : t.closed = s.closed
   /-- The same field paste waits. -/
   paste : t.paste = s.paste
+  /-- What the window keeps for its next frame stays within the limits. -/
+  stored : s.Stored → t.Stored
 
 /-- A driver may do nothing. -/
 theorem Between.refl (s : State σ μ lim) : Between false s s :=
-  ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩
+  ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,id⟩
 
 /-- Two changes without a new start are one, also before a third one with it. -/
 theorem Between.trans {restarted : Bool} {s t u : State σ μ lim} (h : Between false s t)
@@ -231,7 +234,7 @@ theorem Between.trans {restarted : Bool} {s t u : State σ μ lim} (h : Between 
   ⟨⟨k.shows.1.trans h.shows.1,k.shows.2.trans h.shows.2⟩,
     k.gate.trans (by cases restarted; exact h.gate; rfl),k.pointer.trans h.pointer,
     k.grab.trans h.grab,k.held.trans h.held,k.clock.trans h.clock,fun now => k.sync (h.sync now),k.accept.trans h.accept,
-    k.secure.trans h.secure,k.closed.trans h.closed,k.paste.trans h.paste⟩
+    k.secure.trans h.secure,k.closed.trans h.closed,k.paste.trans h.paste,k.stored ∘ h.stored⟩
 
 /-- The same scale, and the same one is staged. -/
 def Unscaled (s t : State σ μ lim) : Prop :=
@@ -303,7 +306,7 @@ theorem restore_stores (saved : Option (Snapshot.Context lim × Presentation.Tar
       dsimp only
       split
       · rename_i idle
-        exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl⟩,
+        exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,
           .back done (Option.isNone_iff_eq_none.mp idle) rfl rfl,nofun⟩
       · rename_i more
         have more : continuation (ρ := Unit) rt out ≠ none := fun no => more (by rw [no]; rfl)
@@ -780,6 +783,24 @@ inductive Run (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim) :
 
 variable {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ lim} {s : State σ μ lim}
   {saved : Option Scale} {entries : List (Entry σ μ ε ρ lim)}
+
+/-- One budget keeps what the window stores within the limits. -/
+theorem Feed.run_stored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (cs : List (Cmd μ ε))
+    (f : Feed μ ρ) (h : s.Stored) : (f.run mode p s cs).1.Stored :=
+  have := publish_stored mode p (f.incoming p s) _ (update_stored mode p s (f.incoming p s) cs f.host .grid h)
+  {this with}
+
+/-- So does a whole run of a driver. -/
+theorem Run.stored (run : Run mode p cfg s saved entries) : s.Stored := by
+  induction run with
+  | @start e _ _ _ prior _ _ actual between _ =>
+    have h := e.feed.run_stored mode p e.prior e.commands (prior ▸ .blank rfl rfl rfl (.empty lim) rfl)
+    rw [actual] at h
+    exact between.stored h
+  | @step _ _ _ _ _ _ e _ before _ _ actual between _ ih =>
+    have h := e.feed.run_stored mode p e.prior e.commands (before.stored ih)
+    rw [actual] at h
+    exact between.stored h
 
 /-- Everything that is known of a state after these budgets. -/
 private structure Known (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim) (s : State σ μ lim)

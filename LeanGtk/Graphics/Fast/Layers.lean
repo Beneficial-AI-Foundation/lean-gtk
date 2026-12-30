@@ -396,7 +396,8 @@ private theorem render_cons (d : DisplayList) (ds : List DisplayList)
 private theorem run_eq (lim : Limits) (region : IRegion) (remaining : Nat) (old rev : Cache)
     (hits : Nat) (s : Surface) (ds : List DisplayList) (out : Output)
     (hp : s.Premul) (ok : run lim region remaining old rev hits s ds = some out) :
-    out.surface = render (.container ds) region s ∧ bytes out.cache ≤ remaining + bytes rev := by
+    out.surface = render (.container ds) region s ∧ bytes out.cache ≤ remaining + bytes rev ∧
+      out.cache.length = rev.length + ds.length := by
   induction ds generalizing remaining old rev hits s with
   | nil =>
     simp only [run,Option.some.injEq] at ok
@@ -414,10 +415,12 @@ private theorem run_eq (lim : Limits) (region : IRegion) (remaining : Nat) (old 
     dsimp only at ok
     split at ok <;> try contradiction
     rw [Prepared.composite_eq p region s hp] at ok
-    obtain ⟨eq,le⟩ := ih _ _ _ _ _ (render_premul _ _ hp) ok
-    refine ⟨eq.trans (render_cons d ds region s hp),?_⟩
-    simp only [bytes,List.map_cons,List.sum_cons] at le ⊢
-    omega
+    obtain ⟨eq,le,count⟩ := ih _ _ _ _ _ (render_premul _ _ hp) ok
+    refine ⟨eq.trans (render_cons d ds region s hp),?_,?_⟩
+    · simp only [bytes,List.map_cons,List.sum_cons] at le ⊢
+      omega
+    · simp only [List.length_cons] at count ⊢
+      omega
 
 /-- Compose a clipped list in order. A failed check returns no partial state.
 A caller can pass an empty cache for the first frame, and keep the returned
@@ -426,14 +429,17 @@ def render? (lim : Limits) (budget : Nat) (old : Cache) (region : IRegion) (s : 
     (_ : s.Premul) (ds : List DisplayList) : Option Output :=
   if ds.length ≤ lim.nodes then run lim region budget old [] 0 s ds else none
 
-/-- Each accepted batch reconstructs the reference and respects its memory budget. -/
+/-- Each accepted batch reconstructs the reference, respects its memory budget and has few slots. -/
 theorem render_eq (lim : Limits) (budget : Nat) (old : Cache) (region : IRegion) (s : Surface)
     (hp : s.Premul) (ds : List DisplayList) (out : Output)
     (ok : render? lim budget old region s hp ds = some out) :
-    out.surface = render (.container ds) region s ∧ bytes out.cache ≤ budget := by
+    out.surface = render (.container ds) region s ∧ bytes out.cache ≤ budget ∧
+      out.cache.length ≤ lim.nodes := by
   unfold render? at ok
   split at ok <;> try contradiction
-  simpa [bytes] using run_eq lim region budget old [] 0 s ds out hp ok
+  rename_i few
+  obtain ⟨eq,le,count⟩ := run_eq lim region budget old [] 0 s ds out hp ok
+  exact ⟨eq,by simpa [bytes] using le,by simp only [List.length_nil] at count; omega⟩
 
 /-- Entry point for a compiled tree with a rectangular root clip. Supply a
 cleared premultiplied canvas and the outer damage region. A miss leaves
@@ -449,7 +455,7 @@ def paint? (lim : Limits) (budget : Nat) (old : Cache) (region : IRegion)
 theorem paint_eq (lim : Limits) (budget : Nat) (old : Cache) (region : IRegion)
     (s : Surface) (hp : s.Premul) (d : DisplayList) (out : Output)
     (ok : paint? lim budget old region s hp d = some out) :
-    out.surface = render d region s ∧ bytes out.cache ≤ budget := by
+    out.surface = render d region s ∧ bytes out.cache ≤ budget ∧ out.cache.length ≤ lim.nodes := by
   unfold paint? at ok
   split at ok
   · rename_i root ds

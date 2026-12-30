@@ -137,6 +137,66 @@ theorem insert_text {b next : TextBuffer lim} {s : String}
   cases heq
   rfl
 
+private theorem replace_ok (b : TextBuffer lim) (first last : Nat) (s : String)
+    (h : (b.slice 0 first ++ s ++ b.slice last b.length).utf8ByteSize ≤ lim.paragraphBytes) :
+    ∃ next, replace b first last s = .ok next := by
+  have fit : (b.slice 0 first).utf8ByteSize + s.utf8ByteSize + (b.slice last b.length).utf8ByteSize ≤
+      lim.paragraphBytes := by simpa [String.utf8ByteSize_append] using h
+  simp [replace,Limits.check,Limits.get,fit,ofString,bind,Except.bind,pure,Except.pure]
+
+/-- An insertion succeeds exactly if the whole new text is within the limit on its bytes. -/
+theorem insert_ok_iff (b : TextBuffer lim) (s : String) :
+    (∃ next, b.apply (.insert s) = .ok next) ↔
+      (b.slice 0 b.start ++ s ++ b.slice b.stop b.length).utf8ByteSize ≤ lim.paragraphBytes := by
+  constructor
+  · rintro ⟨next,ok⟩
+    rw [← insert_text ok]
+    exact next.bytes_le
+  · exact replace_ok b _ _ s
+
+private theorem cut_le (gs : List String) (a b : Nat) (h : a ≤ b) :
+    (String.join (gs.take a)).utf8ByteSize + (String.join (gs.drop b)).utf8ByteSize ≤
+      (String.join gs).utf8ByteSize := by
+  have split (n : Nat) : (String.join gs).utf8ByteSize =
+      (String.join (gs.take n)).utf8ByteSize + (String.join (gs.drop n)).utf8ByteSize := by
+    rw [← String.utf8ByteSize_append,← String.join_append,List.take_append_drop]
+  have more : (String.join (gs.drop b)).utf8ByteSize ≤ (String.join (gs.drop a)).utf8ByteSize := by
+    have : gs.drop a = (gs.drop a).take (b-a) ++ gs.drop b := by
+      rw [show gs.drop b = (gs.drop a).drop (b-a) by rw [List.drop_drop]; congr 1; omega,List.take_append_drop]
+    rw [this,String.join_append,String.utf8ByteSize_append]
+    omega
+  have := split a
+  omega
+
+private theorem remove_ok (b : TextBuffer lim) (first last : Nat) (h : first ≤ last) :
+    ∃ next, replace b first last "" = .ok next := by
+  refine replace_ok b first last "" ?_
+  have le := cut_le b.clusters.toList first last h
+  have all : String.join b.clusters.toList = b.text := by rw [b.segmented]; exact (Grapheme.partition _).1
+  rw [all] at le
+  have whole := b.bytes_le
+  have left : b.slice 0 first = String.join (b.clusters.toList.take first) := by simp [slice]
+  have right : b.slice last b.length = String.join (b.clusters.toList.drop last) := by
+    simp only [slice,length,Array.toList_extract,List.extract_eq_take_drop]
+    rw [List.take_of_length_le (by simp)]
+  rw [left,right]
+  simp only [String.utf8ByteSize_append,String.append_empty]
+  omega
+
+/-- A deletion never fails. -/
+theorem delete_ok (b : TextBuffer lim) (e : Edit) (h : e = .deleteBackward ∨ e = .deleteForward) :
+    ∃ next, b.apply e = .ok next := by
+  have range : b.start ≤ b.stop := by simp only [start,stop]; omega
+  rcases h with rfl | rfl <;> simp only [apply] <;> split
+  · exact remove_ok b _ _ range
+  · split
+    · exact ⟨_,rfl⟩
+    · exact remove_ok b _ _ (by omega)
+  · exact remove_ok b _ _ range
+  · split
+    · exact ⟨_,rfl⟩
+    · exact remove_ok b _ _ (by omega)
+
 /-- T-3. Every successful command produces a valid buffer. -/
 theorem apply_valid {b next : TextBuffer lim} {e : Edit} (_h : b.apply e = .ok next) :
     next.Valid := next.valid

@@ -113,6 +113,14 @@ private def errors : Bool := Id.run do
     fails prop "GetAll" "s" [str "other.Name"] "UnknownInterface" &&
     fails prop "Set" "ssv" [str iface,str "Name",.variant "s" (str "new")] "PropertyReadOnly"
 
+/-- A window with a root and this many children, and room for `nodes`: how many objects, identities and links to
+children the table has, or the error. -/
+private def sized (nodes children : Nat) : Result (Nat × Nat × Nat) := do
+  let items := (List.range children).map fun i =>
+    {entry with id := ⟨IdPath.root.child i,.button,none⟩}
+  let s ← build {Limits.default with nodes} bus "Test" [(owner,tree items)]
+  return (s.objects.size,s.identities,(s.objects.map (·.children.size)).sum)
+
 /-- Real calls, errors, private identity mode, topology and lifetime checks. -/
 def suite : Suite where
   name := "atspi.accessible"
@@ -121,6 +129,9 @@ def suite : Suite where
     let b ← expect "reject malformed trees and secrets" malformed
     let c ← expect "Accessible methods, properties and exact edges" read
     let d ← expect "opt-in identity, index and property errors" errors
-    return a+b+c+d
+    -- A check of the announced nodes without the application would let the second one pass.
+    let e ← expect "a table as large as the limit, and larger by one"
+      (sized 5 3 matches .ok (5,4,4) && sized 4 3 matches .error (.limitExceeded .nodes 5 4))
+    return a+b+c+d+e
 
 end Tests.AtSpi.Accessible
