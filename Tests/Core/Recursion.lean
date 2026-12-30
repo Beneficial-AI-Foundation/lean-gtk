@@ -671,7 +671,8 @@ private def core : List (String × Bound) := [
   ("TreeWork.insertW",.statement),("TreeWork.maxViewW",.statement),("TreeWork.minViewW",.statement),
   ("TreeWork.placed",.statement),("TreeWork.sought",.statement)]
 
-private def text : List (String × Bound) := [("Sfnt.Glyf.outlineAux",.visits),("Sfnt.Gsub.coverage",.balanced)]
+private def text : List (String × Bound) := [
+  ("Sfnt.RecordSpan.searchW",.statement),("Sfnt.groupSearchW",.statement),("Sfnt.Glyf.outlineAux",.visits),("Sfnt.Gsub.coverage",.balanced)]
 
 private def view : List (String × Bound) := [
   ("LocalState.visit",.levels),("Node.mapMessages",.replaced),("Node.overridesAt",.statement),
