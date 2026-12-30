@@ -112,7 +112,9 @@ def supports (t : LaidOut μ lim) (policy : Policy μ) (action : ActionKind) : B
         (roleOf t.source == .slider || roleOf t.source == .spinButton) &&
         t.source.handlers.onAdjust.isSome
     | .activate => !policy.secure t.id && t.source.handlers.onTap.isSome
-    | .setValue => !policy.secure t.id && t.source.handlers.onChange.isSome
+    -- A new value for a secret would show whether it is the old one: only then does the editor stay as it is.
+    | .setValue => !policy.secure t.id && t.source.handlers.secretInput.isNone &&
+        t.source.handlers.onChange.isSome
 
 /-- Describe exactly the state and geometry of one presented occurrence. -/
 def describe (focus : Option NodeId) (policy : Policy μ) (t : LaidOut μ lim) : Entry :=
