@@ -15,7 +15,9 @@
 * **Changed, protected buttons** (`secureDefault`, or named by `routing.secure`): a press that lasts 10 seconds is cancelled, and its
   release sends nothing. The new `Limits.secureHold` sets the time. A press is also refused or cancelled if another layer lies over
   any part of the button, even one that takes no input. So a badge over a corner of such a button now blocks it: put it inside
-  the button. Other buttons are as before. A `match` on every case of `LimitKind` needs one more.
+  the button. The click sends the message that the button had when it was pressed, also if the program has changed it since. If the
+  visible text of the button changes during the press, the press is cancelled, so put a countdown beside the button and not in it.
+  Other buttons are as before. A `match` on every case of `LimitKind` needs one more.
   [The rules](docs/publications.md#covers-and-long-presses).
 * **Changed, password fields:** Control or ⌘ with the left and right arrow goes to the beginning and the end of a `SecureField`.
   Until now it stopped at the words of the password, and everybody could see the caret there.

@@ -194,8 +194,8 @@ entry gave to the targets of the pointer is `Runtime.History.Trace` and `Windows
 * What a protected button sends on release comes from a press that had its rest (`secure_release_reachable`,
   `secure_release_reachable_single`).
 * At that release the press was less than `Limits.secureHold` old, and no view published since the press had another layer over
-  any part of the button (`secure_hold_reachable`, `secure_hold_reachable_single`, `scoped_secure_hold_reachable`,
-  `native_secure_hold`).
+  any part of the button or another text in it (`secure_hold_reachable`, `secure_hold_reachable_single`, `scoped_secure_hold_reachable`,
+  `native_secure_hold`). It sends the message of the press (`secure_click_message`).
 
 | What happens during a grab | What the holder gets |
 |---|---|
@@ -580,8 +580,16 @@ behaviour of §4: a press has no time limit, and only a cover that takes input p
   (`Route.deadline`), so a waiting loop wakes up and draws the button as not pressed. If the program was busy, then the reading
   before the release cancels first. A press that waited to be read counts from its reading, so the finger can have been down
   for longer. Test: `app.frames`, "at the limit it is none".
-* **Open: a changed message.** If only the message of the button changes during the press, the release sends the **new** message. Messages
-  have no equality, so the toolkit cannot see the change. To cancel at every new view is no way out: the press itself
-  publishes one, with the pressed look, and so no click would be left. A button that needs a new approval for a new
-  meaning must get a new key. That ends the hold.
+* **The click sends the message of the press** (`secure_click_message`, `secure_message_kept`, `secure_click_counts`). If the program
+  gives the button another message while it is held, the new one counts from the next press. What was kept is gone when the hold ends
+  (`secure_press_kept`).
+* **Another visible text ends the hold** (`secure_change_ends`). "Pay 5" that becomes "Pay 5000" under the finger sends nothing. Compared
+  are the texts that are drawn in the button, in order, and its names for screen readers. A password counts as its bullets. The
+  pressed look is no change. *Harmless cases that are refused too:* a countdown or a clock **inside** the button cancels every press that
+  meets a tick, so put it beside the button. *Not compared:* texts beside the button, pictures, colours, and what a `Canvas` draws.
+  A button that gets another meaning in one of these ways needs a new key.
+* **Use the button's own action, not a gesture.** Another text ends a gesture (`onGesture`) and a drag of the button too, also between the
+  two taps of a double tap. The program may hear that the gesture was cancelled, never that it succeeded. But if the text stays
+  the same, a gesture and a drag send what the view says **now**, not at the press. A host with its own `routing.handler` decides
+  itself what a release says. Tests: `app.frames`, "the message of a protected press …" and "a gesture on a protected button …".
 * A press that came too early never becomes a click, however long it is held.

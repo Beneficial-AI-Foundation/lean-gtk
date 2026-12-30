@@ -132,6 +132,20 @@ private def covers : Bool := Id.run do
     asks { c with root.children := #[{ a with children := #[inner] }] } == (true,true) &&
     asks (scene inner) == (false,false) && asks { c with root.children := #[inner,a] } == (true,true)
 
+/-- The texts that end a press if they change. -/
+private def words : Bool :=
+  let leaf (text : String) := placed (build ({ kind := .custom "text", props.text := text } : Node Nat)) 0
+  let button (cs : Array Tree) (label := "") : Tree :=
+    { placed (build ({ kind := .button, props.label := label } : Node Nat)) 0 with children := cs }
+  let five := button #[leaf "Pay",leaf "5"]
+  let hidden := leaf "secret"
+  five.words != (button #[leaf "Pay",leaf "5000"]).words && five.words != (button #[leaf "5",leaf "Pay"]).words &&
+    five.words != (button #[leaf "Pay",leaf "5"] "other").words &&
+    five.words != (button #[leaf "Pay",{ leaf "5" with source.props.accessibilityLabel := some "five" }]).words &&
+    -- What is not drawn does not count, nor a place or a style.
+    five.words == (button #[leaf "Pay",{ leaf "5" with origin := ⟨3,3⟩ },{ hidden with style.hidden := true },
+      { hidden with source.props.hidden := true },{ hidden with source.props.opacity := 0 }]).words
+
 /-- Check the press deadline, changes without motion, and reused addresses. -/
 def suite : Suite where
   name := "event.secureAction"
@@ -143,6 +157,7 @@ def suite : Suite where
     let e ← expect "a reset starts the rest again" restarted
     let f ← expect "a press that is older than the last sample" outOfOrder
     let g ← expect "what covers a part of the button away from the pointer" covers
-    return a + b + c + d + e + f + g
+    let h ← expect "the visible texts of a button" words
+    return a + b + c + d + e + f + g + h
 
 end Tests.Event.SecureAction
