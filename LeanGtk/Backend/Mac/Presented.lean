@@ -141,10 +141,11 @@ private theorem Prepared.changes {restarted : Bool} {prior : Runtime.State σ μ
     (idle : s.continuation = none → kept s = none) :
     Runtime.Native.Between restarted s.runtime prior ∧
     Runtime.Native.Stages s.runtime prior (held s) (mid.map (·.1.scale)) := by
-  obtain ⟨_,⟨ledger,route⟩,clock,host,closed,paste,stored,geometry⟩ := h
+  obtain ⟨_,⟨ledger,long,route⟩,clock,host,closed,paste,stored,geometry⟩ := h
   constructor
   · have routed : ∃ gate, gate = (if restarted then {} else s.runtime.host.route.gate) ∧
-        prior.host.route = {s.runtime.host.route with activation := ledger,gate} := by
+        prior.host.route = {s.runtime.host.route with
+          activation := ledger,gate,grab := Grab.spend long s.runtime.host.route.grab} := by
       cases restarted <;> exact ⟨_,rfl,route⟩
     obtain ⟨gate,is,eq⟩ := routed
     have clock : prior.host.clock = s.runtime.host.clock := by cases restarted <;> exact clock
@@ -153,7 +154,7 @@ private theorem Prepared.changes {restarted : Bool} {prior : Runtime.State σ μ
     have paste : prior.paste = s.runtime.paste := by cases restarted <;> exact paste
     have stored : s.runtime.Stored → prior.Stored := by
       cases restarted <;> exact fun h => stored {h with}
-    exact ⟨by rw [eq]; exact ⟨rfl,rfl⟩,by rw [eq]; exact is,by rw [eq],by rw [eq],by rw [eq]; rfl,by rw [eq],clock,fun _ => sync,
+    exact ⟨by rw [eq]; exact ⟨rfl,rfl⟩,by rw [eq]; exact is,by rw [eq],⟨long,by rw [eq]⟩,by rw [eq]; rfl,by rw [eq],clock,fun _ => sync,
       by rw [host],by rw [host],closed,paste,stored⟩
   · rcases geometry with ⟨same,rfl⟩ | ⟨none_,rfl,new⟩
     · have eq : (kept (s.marked restarted)).map (·.1.scale) = held s := by cases restarted <;> rfl
@@ -214,7 +215,7 @@ theorem Recorded.fresh (run : Recorded p cfg mode epoch services calls r records
     have real : Runtime.stepWith mode p x.prior x.input (old.1.marked true).deferred = (x.result,x.output) := by
       rw [← retry]; exact actual
     obtain ⟨_,before,_⟩ := Call.changes ok h.bound src input real
-    obtain ⟨_,route⟩ := before.route
+    obtain ⟨_,_,route⟩ := before.route
     show x.prior.host.route.gate = {}
     rw [route]
     rfl
@@ -226,40 +227,40 @@ theorem Recorded.stamps (run : Recorded p cfg mode epoch services calls r record
   | start => rfl
   | next _ _ _ _ _ _ _ _ ih => rw [List.map_append,ih,List.map_append]; rfl
 
-/-- The driver asked before each press, and no event that the runtime got has a stamp. -/
-theorem Recorded.punctual (run : Recorded p cfg mode epoch services calls r records entries) :
+private theorem Recorded.asked (run : Recorded p cfg mode epoch services calls r records entries) :
     SecureAction.Punctual lim (Runtime.Native.arrivals entries) ∧
-    ∀ e ∈ entries, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none := by
-  suffices h : SecureAction.Punctual lim (Runtime.Native.arrivals entries) ∧
-      (∀ e ∈ entries, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none) ∧
-      r.1.Unstamped ∧ heard r.1 = SecureAction.Arrival.replay lim
-        (SecureAction.heard (Runtime.Native.arrivals entries)) from ⟨h.1,h.2.1⟩
+    (∀ e ∈ entries, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none) ∧
+    r.1.Unstamped ∧ heard r.1 = Runtime.Native.memory entries ∧ Runtime.Native.Measured entries := by
   induction run with
   | start ok =>
     obtain ⟨silent,un⟩ := start_unheard ok
-    exact ⟨SecureAction.Punctual.nil.snoc rfl,fun e mem q is => (by cases List.mem_singleton.mp mem; cases is),un,silent⟩
+    exact ⟨SecureAction.Punctual.nil.snoc rfl,fun e mem q is => (by cases List.mem_singleton.mp mem; cases is),un,silent,.first rfl⟩
   | @next calls old records entries restarted result call x prior asks ok src input retry actual _ ih =>
-    obtain ⟨punctual,plain,un,known⟩ := ih
+    obtain ⟨punctual,plain,un,known,measured⟩ := ih
     obtain ⟨_,h⟩ := (prior.path.marked restarted).boundary
     have real : Runtime.stepWith mode p x.prior x.input (old.1.marked restarted).deferred = (x.result,x.output) := by
       rw [← retry]; exact actual
     obtain ⟨_,before,_⟩ := Call.changes ok h.bound src input real
-    obtain ⟨un',only,hears⟩ := Call.hears ok asks.1 (by cases restarted <;> exact un) input
+    obtain ⟨un',only,hears,marks⟩ := Call.hears ok asks.1 (by cases restarted <;> exact un) input
     have clock : x.prior.host.clock = old.1.runtime.host.clock := by cases restarted <;> exact before.clock
-    have hears : heard result.1 = SecureAction.hearAll lim x.prior.host.clock.now
-        (SecureAction.dated call.stamp (Runtime.Native.Feed.input x.input).raw) (heard old.1) := by
-      rw [clock]; cases restarted <;> exact hears
-    rw [known] at hears
-    refine ⟨?_,?_,un',?_⟩
+    have stream : x.prior.host.route.stream = old.1.runtime.host.route.stream := by
+      obtain ⟨_,_,route⟩ := before.route
+      rw [route]; cases restarted <;> rfl
+    have hears : heard result.1 = Runtime.Native.hear x.prior call.stamp (Runtime.Native.Feed.input x.input).raw (heard old.1) := by
+      unfold Runtime.Native.hear
+      rw [clock,stream]; cases restarted <;> exact hears
+    have marks : ∀ raw, x.input = .native raw → Runtime.Native.outlasts x.prior (heard old.1).2 call.stamp raw = true →
+        ∀ h, x.prior.host.route.grab = some h → h.recipient.spent = true := by cases restarted <;> exact marks
+    rw [known] at hears marks
+    refine ⟨?_,?_,un',?_,measured.snoc rfl marks⟩
     · unfold Runtime.Native.arrivals
       rw [List.map_append]
       refine punctual.snoc ?_
-      change SecureAction.anyLate _ _ _ _ (SecureAction.Arrival.replay lim (SecureAction.heard
-        (Runtime.Native.arrivals entries))) = false
+      change SecureAction.anyLate _ _ _ _ (Runtime.Native.memory entries).1 = false
       rw [← known]
       show SecureAction.anyLate lim x.prior.host.route.gate x.prior.host.clock.now
-        (SecureAction.dated call.stamp (Runtime.Native.Feed.input x.input).raw) (heard old.1) = false
-      obtain ⟨_,route⟩ := before.route
+        (SecureAction.dated call.stamp (Runtime.Native.Feed.input x.input).raw) (heard old.1).1 = false
+      obtain ⟨_,_,route⟩ := before.route
       cases restarted with
       | true =>
         rw [route]
@@ -273,9 +274,16 @@ theorem Recorded.punctual (run : Recorded p cfg mode epoch services calls r reco
       · exact plain e old_ q is
       cases List.mem_singleton.mp new
       exact only q (Runtime.Native.Feed.input.inj is)
-    · unfold Runtime.Native.arrivals
-      rw [List.map_append]
-      exact hears.trans (SecureAction.hearAll_heard _ (Runtime.Native.Entry.arrived (Backend.native restarted call.stamp x)))
+    · exact hears.trans (Runtime.Native.memory_snoc _ (Backend.native restarted call.stamp x)).symm
+
+/-- The driver asked before each press, and no event that the runtime got has a stamp. -/
+theorem Recorded.punctual (run : Recorded p cfg mode epoch services calls r records entries) :
+    SecureAction.Punctual lim (Runtime.Native.arrivals entries) ∧
+    ∀ e ∈ entries, ∀ q, e.feed = .input (.native (.pointer q)) → q.gestureTimeMs = none := ⟨run.asked.1,run.asked.2.1⟩
+
+/-- The driver compared the stamps of each release with those of its press. -/
+theorem Recorded.measured (run : Recorded p cfg mode epoch services calls r records entries) :
+    Runtime.Native.Measured entries := run.asked.2.2.2.2
 
 end LeanGtk.Mac.Backend
 

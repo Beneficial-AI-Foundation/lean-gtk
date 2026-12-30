@@ -205,8 +205,8 @@ structure Between (restarted : Bool) (s t : State σ μ lim) : Prop where
   gate : t.host.route.gate = if restarted then {} else s.host.route.gate
   /-- The pointer stays where it was. -/
   pointer : t.host.route.pointer = s.host.route.pointer
-  /-- The same view holds the pointer. -/
-  grab : t.host.route.grab = s.host.route.grab
+  /-- The same view holds the pointer. A driver may mark a press as too long, by the stamps that it has beside the events. -/
+  grab : ∃ late, t.host.route.grab = Grab.spend late s.host.route.grab
   /-- The approved press of a protected holder is the same. -/
   oath : t.host.route.oath = s.host.route.oath
   /-- The same buttons are held. -/
@@ -228,14 +228,26 @@ structure Between (restarted : Bool) (s t : State σ μ lim) : Prop where
 
 /-- A driver may do nothing. -/
 theorem Between.refl (s : State σ μ lim) : Between false s s :=
-  ⟨.refl _,rfl,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,id⟩
+  ⟨.refl _,rfl,rfl,⟨false,rfl⟩,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,id⟩
+
+/-- The router holds the pointer for the same view and button as before, at the same place in the tree. -/
+theorem Between.kept {restarted : Bool} {s t : State σ μ lim} (h : Between restarted s t) {g : Grab.Held μ lim}
+    (held : t.host.route.grab = some g) :
+    ∃ k, s.host.route.grab = some k ∧ g.button = k.button ∧ g.recipient.target = k.recipient.target :=
+  have ⟨_,same⟩ := h.grab
+  (Grab.spend_held (same.symm.trans held)).1
 
 /-- Two changes without a new start are one, also before a third one with it. -/
 theorem Between.trans {restarted : Bool} {s t u : State σ μ lim} (h : Between false s t)
     (k : Between restarted t u) : Between restarted s u :=
   ⟨⟨k.shows.1.trans h.shows.1,k.shows.2.trans h.shows.2⟩,
     k.gate.trans (by cases restarted; exact h.gate; rfl),k.pointer.trans h.pointer,
-    k.grab.trans h.grab,k.oath.trans h.oath,k.held.trans h.held,k.clock.trans h.clock,
+    (by
+      obtain ⟨a,x⟩ := h.grab
+      obtain ⟨b,y⟩ := k.grab
+      refine ⟨a || b,y.trans ?_⟩
+      rw [x]
+      cases a <;> cases b <;> rcases s.host.route.grab with _ | ⟨⟨_,_,_ | _⟩,_⟩ <;> rfl),k.oath.trans h.oath,k.held.trans h.held,k.clock.trans h.clock,
     fun now => k.sync (h.sync now),k.accept.trans h.accept,
     k.secure.trans h.secure,k.closed.trans h.closed,k.paste.trans h.paste,k.stored ∘ h.stored⟩
 
@@ -309,7 +321,7 @@ theorem restore_stores (saved : Option (Snapshot.Context lim × Presentation.Tar
       dsimp only
       split
       · rename_i idle
-        exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,
+        exact ⟨⟨.refl _,rfl,rfl,⟨false,rfl⟩,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,
           .back done (Option.isNone_iff_eq_none.mp idle) rfl rfl,nofun⟩
       · rename_i more
         have more : continuation (ρ := Unit) rt out ≠ none := fun no => more (by rw [no]; rfl)
@@ -347,7 +359,7 @@ def Noted (mode : Mode μ) (p : Program σ μ ε ρ) (e : Entry σ μ ε ρ lim)
 /-- What the monitor of the window must have been told after these budgets. -/
 abbrev Watched (mode : Mode μ) (p : Program σ μ ε ρ) (accept : Retained μ → Bool) :
     List (Entry σ μ ε ρ lim) → Watch μ lim → Prop :=
-  Replay (Noted mode p) (Watch.next accept) {}
+  Replay (Noted mode p) (Watch.next accept) {marked := true}
 
 /-- The replay has one result. -/
 theorem Watched.unique {mode : Mode μ} {p : Program σ μ ε ρ} {accept : Retained μ → Bool}
@@ -533,13 +545,13 @@ theorem Between.presented {restarted : Bool} {s t : State σ μ lim} (h : Betwee
 
 /-- It tells the monitor nothing, or that it starts anew. -/
 theorem Between.watched {restarted : Bool} {s t : State σ μ lim} (h : Between restarted s t)
-    {a : Watch μ lim} (prior : a.Holds s.cfg.host s) :
+    {a : Watch μ lim} (may : a.marked = true) (prior : a.Holds s.cfg.host s) :
     (a.next s.cfg.host.routing.accept (if restarted then [.restart] else [])).Holds t.cfg.host t := by
   have pointer := h.pointer.trans (congrArg Prod.snd prior.2.1)
   have gate := h.gate
   have now := h.sync prior.2.2.1
-  have guards := (prior.2.2.2.2.same (q := t.host.route)
-    (Route.hold_same h.grab h.oath)
+  obtain ⟨_,grab⟩ := h.grab
+  have guards := (prior.2.2.2.2.spend (q := t.host.route) may grab h.oath
     (now.trans ((congrArg (·.now) h.clock).trans prior.2.2.1.symm))).hosted h.secure
   cases restarted with
   | false =>
@@ -553,14 +565,19 @@ theorem Between.watched {restarted : Bool} {s t : State σ μ lim} (h : Between 
 /-- It gives nobody the pointer and takes it from nobody. -/
 theorem Between.holding {restarted : Bool} {s t : State σ μ lim} (h : Between restarted s t)
     {all : List (Grab.Delivery μ lim)} (prior : Holding all s) : Holding all t := by
-  refine ⟨fun x held => ?_,by rw [h.grab]; exact prior.2⟩
-  obtain ⟨root,shown,path⟩ := prior.1 x (h.grab.symm.trans held)
+  refine ⟨fun x held => ?_,by
+    obtain ⟨late,grab⟩ := h.grab
+    rw [show Grab.token t.host.route.grab = Grab.token s.host.route.grab by rw [grab]; cases late <;> cases s.host.route.grab <;> rfl]; exact prior.2⟩
+  obtain ⟨k,here,_,same⟩ := h.kept held
+  obtain ⟨root,shown,path⟩ := prior.1 k here
+  rw [← same] at path
   exact ⟨root,h.shows.1.trans shown,path⟩
 
 /-- It leaves the held buttons. -/
 theorem Between.pressed {restarted : Bool} {s t : State σ μ lim} (h : Between restarted s t)
     (prior : s.host.route.Pressed) : t.host.route.Pressed := fun g held => by
-  rw [h.held]; exact prior g (h.grab.symm.trans held)
+  obtain ⟨k,here,same,_⟩ := h.kept held
+  rw [h.held,same]; exact prior k here
 
 /-! ## The scale -/
 
@@ -844,12 +861,12 @@ private structure Before (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Confi
   actual : e.Actual mode p
 
 private theorem seed_holds (cfg : Config μ lim) (model : σ) :
-    (({} : Watch μ lim)).Holds cfg.host (History.seed cfg model) :=
+    ({marked := true} : Watch μ lim).Holds cfg.host (History.seed cfg model) :=
   .blank rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 private theorem Before.first {e : Entry σ μ ε ρ lim} (fresh : e.restarted = false)
     (prior : e.prior = History.seed cfg p.init.1) (pump : e.feed = .input .pump)
-    (actual : e.Actual mode p) : Before mode p cfg [] e none {} [] := by
+    (actual : e.Actual mode p) : Before mode p cfg [] e none {marked := true} [] := by
   refine ⟨.nil,?_,by rw [prior]; rfl,by rw [prior]; rfl,.nil,?_,?_,?_,?_,actual⟩
   · rw [fresh,prior]; exact seed_holds cfg p.init.1
   · rw [prior]; exact ⟨fun _ held => (by cases held),.nil _⟩
@@ -862,7 +879,7 @@ private theorem Known.before {a : Watch μ lim} {all : List (Grab.Delivery μ li
     (change : Between e.restarted s e.prior) (stages : Stages s e.prior saved mid)
     (other : ∀ value, e.feed ≠ .input (.scale value)) (actual : e.Actual mode p) :
     Before mode p cfg entries e mid a all := by
-  have moved := change.watched known.holds
+  have moved := change.watched (Watch.replay_marked known.watched) known.holds
   rw [known.accept] at moved
   exact ⟨known.watched,moved,change.accept.trans known.accept,change.secure.trans known.secure,
     known.trace,change.holding known.holding,change.pressed known.pressed,known.staged.stages change.closed stages,other,actual⟩
@@ -896,7 +913,7 @@ private theorem Before.budget {a : Watch μ lim} {all : List (Grab.Delivery μ l
     exact told
   refine ⟨_,_,watched.snoc noted,?_,(after.accept.trans (by rw [host])).trans accept,
     (after.secure.trans (by rw [host])).trans secure,trace.snoc dealt,after.holding next',after.pressed down,?_⟩
-  · exact after.watched final
+  · exact after.watched (Watch.replay_marked (watched.snoc noted)) final
   · have eq : (a.next cfg.host.routing.accept (e.notices ++
         c.notices (published mode p e).host.clock.now (published mode p e).rescaling)).screen =
           c.next a.screen := by
@@ -1082,7 +1099,7 @@ theorem Feed.up (f : Feed μ ρ) {host : Host.Config μ lim} {a : Watch μ lim} 
     (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
     ∃ pre post, f.events s = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
       let told := a.next host.routing.accept (pre.filterMap (Notice.ofEvent s.host.clock.now))
-      ∃ g, d.recipient.press = some g ∧
+      ∃ g, d.recipient.press = some g ∧ Grab.tooLong lim g.stamp q.gestureTimeMs = false ∧
       (∃ v, told.screen = .shown v ∧ SecureAction.Stands v.root d.recipient.owner.id g) ∧
       ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time g ∧
         (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by

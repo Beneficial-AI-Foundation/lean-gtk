@@ -578,8 +578,16 @@ behaviour of §4: a press has no time limit, and only a cover that takes input p
 * **A press lasts less than `Limits.secureHold`, 10 seconds.** At the limit the clock cancels it, and the release sends nothing. The time
   counts on the input clock of the window, from the reading that came before the press. The limit is a deadline of the window
   (`Route.deadline`), so a waiting loop wakes up and draws the button as not pressed. If the program was busy, then the reading
-  before the release cancels first. A press that waited to be read counts from its reading, so the finger can have been down
-  for longer. Test: `app.frames`, "at the limit it is none".
+  before the release cancels first. Test: `app.frames`, "at the limit it is none".
+* **The stamps of the display count too** (`secure_stamps_short`). A program that was stuck reads a long press and its release together, so by
+  our clock nearly no time passed. If both have a stamp and these are `Limits.secureHold` or more apart, the release is a
+  cancellation. The stamps count whole milliseconds and wrap after 2³², about 49.7 days. If the release has the earlier stamp, the clock of the display went back.
+  Then, and if a stamp is missing, only our own clock counts. X11 and Wayland give both stamps to
+  the router. On Windows and macOS the events have none, so the driver remembers the stamp of the last press of each button. Just before a
+  release that comes too late it marks the hold (`Runtime.Native.spend`), and the router cancels it (`native_stamps_short`, `win_made`, `mac_made`).
+  On X11 and Wayland no press is ever marked (`secure_press_kept`, `scoped_secure_press_kept`). Not proved for whole runs on Windows and macOS: that
+  the driver marks no other press. If it did, a good click would be lost. The stories test this.
+  Tests: `app.frames`, "the stamps of a protected press …", and the stories of `Tests/Kit/HeldButton.lean` on every loop.
 * **The click sends the message of the press** (`secure_click_message`, `secure_message_kept`, `secure_click_counts`). If the program
   gives the button another message while it is held, the new one counts from the next press. What was kept is gone when the hold ends
   (`secure_press_kept`).

@@ -268,11 +268,18 @@ theorem native_press_made : Spec.native_press_made := by
 theorem native_secure_hold : Spec.native_secure_hold := by
   intro σ μ ε ρ lim p cfg mode s saved entries run all trace left d right b q tap cut up owner secure
   obtain ⟨pre,e,post,watch,split,replay,holds,accept,safe,part,mem⟩ := run.entryOf trace cut (by rw [up]; nofun)
-  obtain ⟨before,after,events,action,g,kept,⟨v,shown,over⟩,_,⟨old,press,rest,seen,made,rfl,first,⟨t,at',own,eq⟩,every⟩,soon⟩ :=
+  obtain ⟨before,after,events,action,g,kept,near,⟨v,shown,over⟩,_,⟨old,press,rest,seen,made,rfl,first,⟨t,at',own,eq⟩,_,every⟩,soon⟩ :=
     e.feed.up holds mem up (by rw [safe]; exact secure)
   rw [accept,← Watch.next_append] at shown seen made
-  exact ⟨pre,e,post,watch,before,after,split,part,events,action,replay,g,kept,⟨v,shown,over⟩,
+  exact ⟨pre,e,post,watch,before,after,split,part,events,action,replay,g,kept,near,⟨v,shown,over⟩,
     old,press,rest,seen,made,soon,first,⟨t,at',own,by rw [eq]; rfl,by rw [eq]; rfl⟩,every⟩
+
+/-- `Run.entryOf` finds the budget of the release, and `Measured.release` says that nobody had marked its hold. -/
+theorem native_stamps_short : Spec.native_stamps_short := by
+  intro σ μ ε ρ lim p cfg mode s saved entries run measured all trace left d right b q tap cut up owner secure
+  obtain ⟨pre,e,post,watch,split,replay,holds,accept,safe,part,mem⟩ := run.entryOf trace cut (by rw [up]; nofun)
+  obtain ⟨before,after,events,action,g,kept,_⟩ := e.feed.up holds mem up (by rw [safe]; exact secure)
+  exact ⟨pre,e,post,before,after,split,part,events,action,measured.release split mem up (by rw [kept]; rfl)⟩
 
 /-- By `Run.traced`, and the lemmas about the grammar of a trace. -/
 theorem native_grab : Spec.native_grab := by
@@ -376,7 +383,7 @@ theorem wayland_made : Spec.wayland_made := by
 theorem win_made : Spec.win_made := by
   intro σ μ ε ρ τ ω lim p cfg mode driver initial past s w run session active
   obtain ⟨look,epoch,bytes,ops,entries,last,rc,late,_,recorded,host,marked,native⟩ := run.native active
-  refine ⟨look,epoch,bytes,ops,entries,last,late,rc,recorded,host,native,marked.punctual,
+  refine ⟨look,epoch,bytes,ops,entries,last,late,rc,recorded,host,native,marked.punctual,marked.measured,
     Win.Backend.History.natives_stamps marked.length marked.each,fun e mem q is => ?_⟩
   obtain ⟨x,mem,feed⟩ := Win.Backend.History.natives_mem mem
   exact recorded.unstamped.2 x mem _ (Runtime.Native.Feed.input.inj (feed.symm.trans is)) q rfl
@@ -385,7 +392,7 @@ theorem win_made : Spec.win_made := by
 theorem mac_made : Spec.mac_made := by
   intro σ μ ε ρ τ ω lim p cfg mode services driver initial past s w run session active
   obtain ⟨epoch,calls,records,entries,rc,_,recorded,host,native⟩ := run.current.native active
-  refine ⟨epoch,calls,records,entries,rc,recorded,host,native,recorded.punctual.1,?_,recorded.punctual.2⟩
+  refine ⟨epoch,calls,records,entries,rc,recorded,host,native,recorded.punctual.1,recorded.measured,?_,recorded.punctual.2⟩
   rw [recorded.stamps]
   congr 1
   refine List.map_congr_left fun x _ => ?_

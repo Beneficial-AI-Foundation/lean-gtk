@@ -127,7 +127,27 @@ def native_secure_hold : Prop :=
         Watched mode p cfg.host.routing.accept pre watch ∧
         let now := e.prior.host.clock.now
         let told := (if e.restarted then [.restart] else []) ++ before.filterMap (Notice.ofEvent now)
-        HeldShort (watch.next cfg.host.routing.accept told) now b d.recipient
+        HeldShort (watch.next cfg.host.routing.accept told) now b d.recipient q.gestureTimeMs
+
+/-- PRIMARY SPEC
+H-4, H-8. **A click on a protected button is short by the stamps of the display too**, on Windows and macOS. Their drivers keep the
+stamps beside the events (`Entry.stamp`), and they compare them before each release (`Measured`). `win_made` and `mac_made` say that
+they do. Whenever a protected target got a release in such a run, with or without a tap, the release was an accepted event of one
+budget, and its stamp is not `Limits.secureHold` or more after that of the last press of the same button (`presses`). A
+second press of a button that is held is none. If the clock of the display went back, or one of the two has no stamp, or
+`Limits.secureHold` is zero, the stamps say nothing (`Grab.tooLong`), and `native_secure_hold` alone limits the time. By
+`native_grab` the press of a release that comes too late ends with exactly one cancellation. -/
+def native_stamps_short : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    Run mode p cfg s saved entries → Measured entries → ∀ all, Trace mode p entries all →
+    ∀ left d right b q tap, all = left ++ d :: right → d.signal = .up b q tap →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ pre e post before after, entries = pre ++ e :: post ∧
+        (∃ first rest, Trace mode p pre first ∧ left = first ++ rest) ∧
+        e.feed.events e.prior = before ++ ⟨.pointer q,false⟩ :: after ∧ q.action = .up b ∧
+        Grab.tooLong lim ((presses pre).stamp b) e.stamp = false
 
 /-- PRIMARY SPEC
 H-4. In every run of a native driver, everything that was given to the targets of the pointer is one trace of
@@ -372,7 +392,8 @@ def wayland_made : Prop :=
 /-- PRIMARY SPEC
 H-8. The Win32 driver asks before each press. Every initialized run of its loop, for every host, gives a run of
 `Runtime.Native` as in `win_native`, and in it no press was read that the stamps show to be made before its rest was
-over. So `native_press_made` holds for all presses of it. The stamps are those of the records: each record that the
+over. So `native_press_made` holds for all presses of it. The driver also compares the stamps of each release with those of its press,
+so `native_stamps_short` holds for all clicks of it. The stamps are those of the records: each record that the
 window got has its own entry, with the time in its bytes (`Win.Event.stamp?`), or with none if it has none. The
 program does not get a stamp, so none of its taps and gestures depends on one. -/
 def win_made : Prop :=
@@ -385,7 +406,7 @@ def win_made : Prop :=
         last ∧ rc.host = cfg.backend.host ∧
       let native := Win.Backend.History.natives late ops entries
       Run mode p rc session.1.runtime (Win.Backend.History.held session.1) native ∧
-        SecureAction.Punctual lim (arrivals native) ∧
+        SecureAction.Punctual lim (arrivals native) ∧ Measured native ∧
         native.map (·.stamp) = none :: ops.map (fun
           | .step (.display b) => Win.Event.stamp? b
           | _ => none) ∧
@@ -394,7 +415,8 @@ def win_made : Prop :=
 /-- PRIMARY SPEC
 H-8. The AppKit driver asks before each press. Every initialized run of its loop, for every host, gives a run of
 `Runtime.Native` as in `mac_native`, and in it no press was read that the stamps show to be made before its rest was
-over. So `native_press_made` holds for all presses of it. The stamps are those of the records: each record that the
+over. So `native_press_made` holds for all presses of it. The driver also compares the stamps of each release with those of its press,
+so `native_stamps_short` holds for all clicks of it. The stamps are those of the records: each record that the
 window got has its own entry, with the time in its bytes (`Mac.Event.stamp?`), or with none if it has none. A record
 that stands for several has the time of the last one. The program does not get a stamp, so none of its taps and
 gestures depends on one. -/
@@ -409,7 +431,7 @@ def mac_made : Prop :=
       Mac.Backend.Recorded p cfg.backend mode epoch services calls session records entries ∧
       rc.host = cfg.backend.host ∧
       Run mode p rc session.1.runtime (Mac.Backend.held session.1) entries ∧
-      SecureAction.Punctual lim (arrivals entries) ∧
+      SecureAction.Punctual lim (arrivals entries) ∧ Measured entries ∧
       entries.map (·.stamp) = none :: calls.map (fun
         | (_,.step (.display b)) => Mac.Event.stamp? b
         | _ => none) ∧

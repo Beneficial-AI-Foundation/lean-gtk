@@ -199,10 +199,23 @@ theorem secure_change_ends : Spec.secure_change_ends := by
 
 /-- By `Route.native_kept_click`. -/
 theorem secure_click_counts : Spec.secure_click_counts := by
-  intro μ α lim cfg s now root h p release place r q default shown held kept primary idle still unclaimed open' up clamped ctx
+  intro μ α lim cfg s now root h p release place r q default shown held kept primary idle still unclaimed open' up clamped soon unspent ctx
     live control front own token m said
   exact Route.native_kept_click cfg s now root h p release place r q default shown held kept primary idle still unclaimed open' up
-    clamped live control front own m said
+    clamped soon unspent live control front own m said
+
+/-- By `Route.held_sent` and `Route.after_cancel`. -/
+theorem secure_stamps_short : Spec.secure_stamps_short := by
+  intro μ α lim cfg s h p ctx q release held kept shown live up long
+  have late : q.overheld release = true := by
+    simp only [Grab.Recipient.overheld,Grab.refresh_press _ _ _ live,kept,Option.any_some,
+      Bool.or_eq_true]
+    refine long.imp_right fun ⟨a,b,first,last,far⟩ => ?_
+    simp only [Grab.tooLong,first,last,decide_eq_true_eq]
+    exact far
+  have given := Route.held_sent cfg s ⟨.pointer release,false⟩ h ctx q held shown live rfl
+  simp only [up,↓reduceIte,late,Bool.or_true] at given
+  exact ⟨given,fun fits => Route.after_cancel cfg s _ fits given⟩
 
 /-- Induction over the history of the scoped budgets, with one list of deliveries for each entry. -/
 theorem scoped_grab_trace : Spec.scoped_grab_trace := by

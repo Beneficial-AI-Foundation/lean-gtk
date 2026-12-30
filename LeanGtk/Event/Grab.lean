@@ -37,6 +37,26 @@ structure Press (μ : Type) where
   words : List String
   /-- The message of a tap with its animation, from the view itself or the nearest view around it that has one. -/
   tap : Option (μ × Option Animation) := none
+  /-- The stamp of the display on the press, if it had one. -/
+  stamp : Option UInt32 := none
+  /-- The press is too long by stamps that a driver has beside the events. A new press begins without this mark (`Press.of`), and the
+  router never sets it. Only the drivers of Windows and macOS do, just before a release (`spend`, `Runtime.Native.spend`). On X11
+  and Wayland it is never set (`secure_press_kept`, `scoped_secure_press_kept`). -/
+  spent : Bool := false
+
+/-- The stamps of the display say that a press on a protected view lasted `Limits.secureHold` or longer. They count whole
+milliseconds and wrap after 2³². If the later one is behind the earlier one by up to half a turn, then the clock of the display
+went back, and the stamps say nothing. They say nothing either if one is missing or if the limit is zero, which means no limit. -/
+def tooLong (lim : Limits) (first last : Option UInt32) : Bool :=
+  match first, last with
+  | some a, some b =>
+    let d := (b - a).toNat
+    decide (d < 2147483648 ∧ 0 < lim.secureHold ∧ lim.secureHold ≤ d * 1000000)
+  | _, _ => false
+
+/-- Two equal stamps are no time apart. -/
+theorem tooLong_same (a : Option UInt32) : tooLong lim a a = false := by
+  cases a <;> simp [tooLong] <;> omega
 
 /-- The texts that a view and the views in it draw, in order, and their accessible names and values. A view that is not
 drawn has none. The text of a password field is its bullets. Pictures, colours and what a view paints itself are no texts. -/
@@ -60,8 +80,8 @@ def tapOf (t : HitTarget μ lim) : Option (μ × Option Animation) :=
 def commandOf (t : HitTarget μ lim) : Option CommandRef :=
   ((t.node :: t.ancestors).find? (·.source.handlers.onTap.isSome)).bind (·.source.props.command)
 
-/-- What a press on this view keeps. -/
-def Press.of (t : HitTarget μ lim) : Press μ := {words := t.node.words,tap := tapOf t}
+/-- What a press on this view with this stamp keeps. -/
+def Press.of (t : HitTarget μ lim) (stamp : Option UInt32 := none) : Press μ := {words := t.node.words,tap := tapOf t,stamp}
 
 /-- A target with the birth frame of this particular appearance. -/
 structure Recipient (μ : Type) (lim : Limits) where
@@ -76,6 +96,14 @@ structure Recipient (μ : Type) (lim : Limits) where
 
 /-- The owner includes the lifetime, so rebuilding an old address cannot steal a grab. -/
 def Recipient.owner (r : Recipient μ lim) : Lifecycle.Owner := ⟨r.target.id,r.birth⟩
+
+/-- Its approved press and this release are too far apart by their stamps, or a driver has said so. Only a protected holder
+has an approved press. -/
+def Recipient.overheld (r : Recipient μ lim) (p : PointerEvent) : Bool :=
+  r.press.any fun k => k.spent || tooLong lim k.stamp p.gestureTimeMs
+
+/-- A driver has marked what its press kept. -/
+def Recipient.spent (r : Recipient μ lim) : Bool := r.press.all (·.spent)
 
 /-- A terminal event must match both the lifetime and the physical button. -/
 structure Token where
@@ -104,6 +132,22 @@ def token (s : State μ lim) : Option Token :=
 
 /-- That does not change who holds the pointer. -/
 theorem token_keep (s : State μ lim) (p : Press μ) : token (keep s p) = token s := by cases s <;> rfl
+
+/-- If `late`, a release ends this hold with a cancellation, provided that the holder is protected. A driver whose events have
+no stamps says so just before the release, by the stamps that it has beside them. -/
+def spend : Bool → State μ lim → State μ lim
+  | true, s => s.map fun h => {h with recipient := {h.recipient with press := h.recipient.press.map ({· with spent := true})}}
+  | false, s => s
+
+/-- What is held after it is held with the same button, and it is marked if `late`. -/
+theorem spend_held {late : Bool} {s : State μ lim} {h : Held μ lim} (held : spend late s = some h) :
+    (∃ k, s = some k ∧ h.button = k.button ∧ h.recipient.target = k.recipient.target) ∧ (late = true → h.recipient.spent = true) := by
+  cases late with
+  | false => exact ⟨⟨h,held,rfl,rfl⟩,nofun⟩
+  | true =>
+    obtain ⟨k,rfl,rfl⟩ := Option.map_eq_some_iff.mp held
+    refine ⟨⟨k,rfl,rfl,rfl⟩,fun _ => ?_⟩
+    cases press : k.recipient.press <;> simp [Recipient.spent,press]
 
 /-- An event delivered to one node, even if it has no application handler. -/
 structure Delivery (μ : Type) (lim : Limits) where
@@ -332,7 +376,7 @@ private def heldPointer (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
   match p.action with
   | .up b =>
     if h.button ≠ b then track h result.1 (.chord p) rfl
-    else if synthetic then finish (some h)
+    else if synthetic || h.recipient.overheld p then finish (some h)
     else
       let same := (pick ctx p.position).map Recipient.owner == some h.recipient.owner
       let tap := b == ctx.primary && same && (control h.recipient.target || result.2.isSome)
@@ -463,17 +507,17 @@ something. -/
 
 /-- The view has the property, and what its press kept is from a view with the property. -/
 def Recipient.Has (R : HitTarget μ lim → Prop) (r : Recipient μ lim) : Prop :=
-  R r.target ∧ ∀ p, r.press = some p → ∃ t, R t ∧ p = .of t
+  R r.target ∧ ∀ p, r.press = some p → ∃ t stamp, R t ∧ p = .of t stamp
 
 /-- The owner of the grab has the property. -/
 def Holds (R : HitTarget μ lim → Prop) (s : State μ lim) : Prop := ∀ h, s = some h → h.recipient.Has R
 
 /-- An approved press on the holder keeps the property. -/
-theorem Holds.keep {R : HitTarget μ lim → Prop} {s : State μ lim} (held : Holds R s) {t : HitTarget μ lim} (own : R t) :
-    Holds R (keep s (.of t)) := by
+theorem Holds.keep {R : HitTarget μ lim → Prop} {s : State μ lim} (held : Holds R s) {t : HitTarget μ lim} (own : R t) (stamp : Option UInt32) :
+    Holds R (keep s (.of t stamp)) := by
   intro h eq
   obtain ⟨g,was,rfl⟩ := Option.map_eq_some_iff.mp eq
-  exact ⟨(held g was).1,fun p eq => ⟨t,own,(Option.some.inj eq).symm⟩⟩
+  exact ⟨(held g was).1,fun p eq => ⟨t,stamp,own,(Option.some.inj eq).symm⟩⟩
 
 /-- The owner after a step, and everybody who was told something in it. -/
 def Batch.Tells (R : HitTarget μ lim → Prop) {start : Option Token} (b : Batch μ lim start) : Prop :=
@@ -948,13 +992,14 @@ theorem releases (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : Point
     (liveRoute : refresh ctx h.recipient = some q) :
     let sample := PointerEvent.mk (.up h.button) p mods stamp
     let out := step ctx (some h) now ⟨.pointer sample,false⟩
-    out.state = none ∧ ∃ tap, out.deliveries = [⟨q,.up h.button sample tap⟩] := by
+    out.state = none ∧ if q.overheld sample then out.deliveries = [⟨q,.cancel h.button⟩]
+      else ∃ tap, out.deliveries = [⟨q,.up h.button sample tap⟩] := by
   simp only [step, Batch.thenDo, repair]
   split
   · grind
   · next r eq =>
     have same : r = q := Option.some.inj (eq.symm.trans liveRoute)
-    simp [route, RawEvent.resets, heldPointer, same]
+    cases late : q.overheld ⟨.up h.button,p,mods,stamp⟩ <;> simp [route, RawEvent.resets, heldPointer, same, late, finish]
 
 /-- A matching genuine release always ends the grab, also when the owner is gone. Its
 deliveries are releases and cancellations only. -/
@@ -970,9 +1015,13 @@ theorem release_ends (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (p : P
     simp [finish, route, idle, RawEvent.resets] at hd
     exact .inl ⟨_,by rw [hd]⟩
   · simp only [route, RawEvent.resets, heldPointer, Bool.false_eq_true, ↓reduceIte, ne_eq,
-      not_true_eq_false, List.nil_append, List.mem_singleton, true_and]
-    rintro d rfl
-    exact .inr ⟨_,_,_,rfl⟩
+      not_true_eq_false, List.nil_append, Bool.false_or]
+    split
+    · refine ⟨rfl,fun d mem => .inl ⟨h.button,?_⟩⟩
+      rw [List.mem_singleton.mp mem]
+    · refine ⟨rfl,fun d mem => ?_⟩
+      cases List.mem_singleton.mp mem
+      exact .inr ⟨_,_,_,rfl⟩
 
 /-- Generated releases and departures cancel or observe. They never press or activate. -/
 theorem repair_deliveries (ctx : Context μ lim) (s : State μ lim) (now : Nat) (q : PointerEvent)
@@ -985,7 +1034,7 @@ theorem repair_deliveries (ctx : Context μ lim) (s : State μ lim) (now : Nat) 
         ∃ p : PointerEvent, d.signal = .input ⟨.pointer p,true⟩ := by
     intro d
     rcases kind with ⟨b,up⟩ | up <;> cases t <;>
-      simp only [route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,up,heldPointer,observeIdle]
+      simp only [route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,up,heldPointer,observeIdle,Bool.true_or]
     all_goals
       repeat' split
       all_goals
@@ -1032,12 +1081,13 @@ theorem repair_leave (ctx : Context μ lim) (now : Nat) (last : Point) (lim' : L
     Bool.false_eq_true,↓reduceIte,observeIdle]
   split <;> rfl
 
-/-- A release of the primary button is a tap on a control exactly if it is over the owner of the press.
+/-- A release of the primary button is a tap on a control exactly if it is over the owner of the press,
+unless the stamps say that a protected owner was held too long.
 Neither the time nor the way of the pointer matters. -/
 theorem control_tap (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
     (p : Point) (mods : Modifiers) (stamp : Option UInt32) (q : Recipient μ lim)
     (liveRoute : refresh ctx h.recipient = some q) (isControl : control q.target = true)
-    (primary : h.button = ctx.primary) :
+    (primary : h.button = ctx.primary) (soon : q.overheld ⟨.up h.button,p,mods,stamp⟩ = false) :
     let sample := PointerEvent.mk (.up h.button) p mods stamp
     (step ctx (some h) now ⟨.pointer sample,false⟩).deliveries =
       [⟨q,.up h.button sample ((pick ctx p).map Recipient.owner == some q.owner)⟩] := by
@@ -1046,7 +1096,8 @@ theorem control_tap (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
   · grind
   · next r eq =>
     have same : r = q := Option.some.inj (eq.symm.trans liveRoute)
-    simp [route, RawEvent.resets, heldPointer, same, isControl, primary]
+    rw [primary] at soon
+    simp [route, RawEvent.resets, heldPointer, same, isControl, primary, soon]
 
 /-- Every tap is a release of the primary button over the owner of the press. On a view that is no
 control it also bounds the whole recorded excursion and the release
@@ -1068,7 +1119,11 @@ theorem tap_bounds (ctx : Context μ lim) (h : Held μ lim) (now : Nat)
   split at ok
   · simp [finish] at ok
   next r found =>
-    simp [route,RawEvent.resets,heldPointer] at ok
+    simp only [route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,heldPointer,ne_eq,not_true_eq_false,Bool.false_or] at ok
+    split at ok
+    · simp [finish] at ok
+    rename_i early
+    simp at ok
     obtain ⟨rfl,⟨primary,front,picked,over⟩,counts⟩ := ok
     refine ⟨primary,by simp [picked,over,refresh_owner ctx _ _ found],fun view => ?_⟩
     simp only [view,Bool.false_eq_true,false_or] at counts
@@ -1111,7 +1166,8 @@ theorem repair_kept (ctx : Context μ lim) (h : Held μ lim) (q : Recipient μ l
     exact ⟨rfl,rfl⟩
 
 /-- A live owner gets the event, wherever the pointer is and whatever lies under it. The release of the
-button of the press ends the grab, and a generated one cancels it. Everything else is an observation
+button of the press ends the grab. A generated one cancels it, and so does one that is too late by its stamp on a protected
+owner. Everything else is an observation
 that keeps it. Nobody else is in the trace. A release is a tap only if the front target at its place is
 the owner. -/
 theorem held_step (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (e : Event)
@@ -1121,7 +1177,7 @@ theorem held_step (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (e : Even
     | .pointer p =>
       if p.action = .up h.button then
         out.state = none ∧
-          if e.synthetic then out.deliveries = [⟨q,.cancel h.button⟩]
+          if e.synthetic || q.overheld p then out.deliveries = [⟨q,.cancel h.button⟩]
           else ∃ tap, out.deliveries = [⟨q,.up h.button p tap⟩] ∧
             (tap = true → (pick ctx p.position).map Recipient.owner = some h.recipient.owner)
       else token out.state = token (some h) ∧
@@ -1144,8 +1200,10 @@ theorem held_step (ctx : Context μ lim) (h : Held μ lim) (now : Nat) (e : Even
       cases synthetic with
       | true => simp [route,calm,heldPointer,up,finish]
       | false =>
-        simp only [route,calm,heldPointer,up,Bool.false_eq_true,↓reduceIte,ne_eq,not_true_eq_false,
-          true_and]
+        simp only [route,calm,heldPointer,up,Bool.false_eq_true,↓reduceIte,ne_eq,not_true_eq_false,Bool.false_or]
+        split
+        · exact ⟨rfl,rfl⟩
+        refine ⟨rfl,?_⟩
         refine ⟨_,rfl,fun tap => ?_⟩
         simp only [Bool.and_eq_true,beq_iff_eq] at tap
         exact tap.1.2.trans (congrArg some owner)
@@ -1362,7 +1420,8 @@ release and changes nothing else. -/
 theorem click (ctx : Context μ lim) (r : Recipient μ lim) (press : Option (Press μ)) (now later : Nat) (p q : Point)
     (mods mods' : Modifiers) (stamp : Option UInt32) (hit : pick ctx p = some r)
     (back : pick ctx q = some r) (live : refresh ctx r = some r) (after : now ≤ later)
-    (soon : later ≤ now + ctx.tapLimit) (near : Gesture.Press.distSq p q ≤ ctx.slop ^ 2) :
+    (soon : later ≤ now + ctx.tapLimit) (near : Gesture.Press.distSq p q ≤ ctx.slop ^ 2)
+    (short : ({r with press} : Recipient μ lim).overheld ⟨.up ctx.primary,q,mods',stamp⟩ = false) :
     let held := (step ctx none now ⟨.pointer ⟨.down ctx.primary,p,mods,stamp⟩,false⟩).state.map fun h =>
       {h with recipient := {h.recipient with press}}
     (step ctx held later ⟨.pointer ⟨.up ctx.primary,q,mods',stamp⟩,false⟩).deliveries =
@@ -1395,7 +1454,7 @@ theorem click (ctx : Context μ lim) (r : Recipient μ lim) (press : Option (Pre
       · exact ⟨after,soon⟩
       · simp
   obtain ⟨t,time,lower,upper⟩ := time
-  simp only [route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,heldPointer,time,ne_eq,
+  simp only [route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,heldPointer,time,ne_eq,short,Bool.or_false,
     not_true_eq_false,back,Option.map_some,show r.owner = ({r with press} : Recipient μ lim).owner from rfl,BEq.rfl,
     Bool.true_and]
   have ok := (tap t lower upper).2
@@ -1446,7 +1505,8 @@ decreasing_by
   omega
 
 /-- A press on a covered view keeps the same. -/
-theorem Press.of_cover (g : String → String) (t : HitTarget μ lim) : Press.of (t.cover g) = Press.of t := by
+theorem Press.of_cover (g : String → String) (t : HitTarget μ lim) (stamp : Option UInt32) :
+    Press.of (t.cover g) stamp = Press.of t stamp := by
   have tap : tapOf (t.cover g) = tapOf t := by
     unfold tapOf HitTarget.cover
     rw [← List.map_cons (f := LaidOut.cover g),List.findSome?_map]
@@ -1592,6 +1652,9 @@ private theorem pointer_same (same : a.Same g b) {h k : Held μ lim} (held : h.c
   have button : h.button = k.button := congrArg (·.button) held
   have gesture : h.gesture = k.gesture := congrArg (·.gesture) held
   have stamp : h.downTimeMs = k.downTimeMs := congrArg (·.downTimeMs) held
+  have late : h.recipient.overheld p = k.recipient.overheld p := by
+    have : h.recipient.press = k.recipient.press := congrArg (·.press) views
+    simp only [Recipient.overheld,this]
   have over : (pick a p.position).map Recipient.owner = (pick b p.position).map Recipient.owner := by
     have found := pick_same same p.position
     cases x : pick a p.position <;> cases y : pick b p.position <;> rw [x,y] at found <;>
@@ -1605,14 +1668,14 @@ private theorem pointer_same (same : a.Same g b) {h k : Held μ lim} (held : h.c
   have time : tapTime h now p.gestureTimeMs = tapTime k now p.gestureTimeMs := by simp only [tapTime,gesture,stamp]
   unfold heldPointer
   dsimp only
-  simp only [time,config_same same,same.primary,gesture,button,over,owner_same views,click]
+  simp only [time,config_same same,same.primary,gesture,button,over,owner_same views,click,late]
   cases p.action with
   | up n =>
     dsimp only
     split
     · exact track_same held ..
     split
-    · exact finish_same (congrArg some held)
+    · exact finish_same (s := some h) (t := some k) (congrArg some held)
     · exact ⟨rfl,by simp only [List.map_cons,List.map_nil,Delivery.cover,views]⟩
   | _ => exact track_same held ..
 

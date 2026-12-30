@@ -397,6 +397,158 @@ theorem restrain_punctual (s : State σ μ lim) (a : Option Arrival) (raw : List
 
 /-- For a history this is the change of a driver that skipped samples. -/
 theorem restrain_between (late : Bool) (s : State σ μ lim) : Between late s (restrain late s) := by
-  cases late <;> exact ⟨.refl _,rfl,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩
+  cases late <;> exact ⟨.refl _,rfl,rfl,⟨false,rfl⟩,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩
+
+/-! ## The time between a press and its release
+
+The drivers of Windows and macOS keep the stamps of the records beside the events, so that no tap and no gesture of the program
+depends on them. They remember the stamp of the last press of each button. Just before a release they mark the hold that it ends,
+if the two stamps are too far apart (`Grab.tooLong`). The router then gives the holder a cancellation, if it is protected. -/
+
+/-- The stamp of the last press of each button, or none if that press had none. -/
+abbrev Presses := List (UInt8 × Option UInt32)
+
+/-- The stamp of the last press of this button. -/
+def Presses.stamp (d : Presses) (b : UInt8) : Option UInt32 := (d.find? (·.1 == b)).bind (·.2)
+
+/-- One more event, with the stamp beside it and the buttons that were held before it. A second press of a held button is none:
+the router does not get it either. -/
+def Presses.hear (d : Presses) (held : List UInt8) (stamp : Option UInt32) (raw : RawEvent) : Presses :=
+  match raw with
+  | .pointer p => match p.action with
+    | .down b => if b ∈ held then d else (b,stamp) :: d.filter (·.1 != b)
+    | _ => d
+  | _ => d
+
+/-- The presses after an entry of a run. -/
+def Entry.hear (d : Presses) (e : Entry σ μ ε ρ lim) : Presses :=
+  e.feed.raw.foldl (·.hear e.prior.host.route.stream.held e.stamp) d
+
+/-- The last press of each button in a run. -/
+def presses (entries : List (Entry σ μ ε ρ lim)) : Presses := entries.foldl Entry.hear []
+
+/-- One more entry. -/
+theorem presses_snoc (entries : List (Entry σ μ ε ρ lim)) (e : Entry σ μ ε ρ lim) :
+    presses (entries ++ [e]) = e.hear (presses entries) := List.foldl_append ..
+
+/-- What a driver remembers of the records: what they said about the clock of the display, and the last press of each button. -/
+abbrev Memory := Option Arrival × Presses
+
+/-- What it remembers after these events, with the stamp beside them. -/
+def hear (s : State σ μ lim) (stamp : Option UInt32) (raw : List RawEvent) (m : Memory) : Memory :=
+  (hearAll lim s.host.clock.now (dated stamp raw) m.1,raw.foldl (·.hear s.host.route.stream.held stamp) m.2)
+
+/-- What it remembers of a whole run. -/
+def memory (entries : List (Entry σ μ ε ρ lim)) : Memory :=
+  (Arrival.replay lim (SecureAction.heard (arrivals entries)),presses entries)
+
+/-- One more entry. -/
+theorem memory_snoc (entries : List (Entry σ μ ε ρ lim)) (e : Entry σ μ ε ρ lim) :
+    memory (entries ++ [e]) = hear e.prior e.stamp e.feed.raw (memory entries) := by
+  refine Prod.ext ?_ (presses_snoc entries e)
+  unfold memory arrivals
+  rw [List.map_append]
+  exact (hearAll_heard _ e.arrived).symm
+
+/-- An input that is no pointer event leaves it. -/
+theorem hear_aside {i : HostInput μ ρ} (no : ∀ q, i ≠ .native (.pointer q)) (s : State σ μ lim) (stamp : Option UInt32)
+    (m : Memory) : hear s stamp (Feed.input i).raw m = m := by
+  cases i with
+  | native raw =>
+    cases raw with
+    | pointer q => exact absurd rfl (no q)
+    | _ => cases stamp <;> rfl
+  | _ => cases stamp <;> rfl
+
+/-- This event releases the button of the hold, and by the stamps the press of that button was too long ago. -/
+def outlasts (s : State σ μ lim) (d : Presses) (stamp : Option UInt32) (raw : RawEvent) : Bool :=
+  match raw with
+  | .pointer p => s.host.route.grab.any fun h => p.action == .up h.button && Grab.tooLong lim (d.stamp h.button) stamp
+  | _ => false
+
+/-- Mark the hold if `late`. Nothing else changes. Only the backends of Windows and macOS call this, with `outlasts` as `late`. -/
+def spend (late : Bool) (s : State σ μ lim) : State σ μ lim :=
+  {s with host.route.grab := Grab.spend late s.host.route.grab}
+
+/-- For a history this is one of the changes that a driver may make. -/
+theorem spend_between (late : Bool) (s : State σ μ lim) : Between false s (spend late s) :=
+  ⟨.refl _,rfl,rfl,⟨late,rfl⟩,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩
+
+/-- Without a stamp beside the event nothing is marked. -/
+theorem outlasts_none (s : State σ μ lim) (d : Presses) (raw : RawEvent) : outlasts s d none raw = false := by
+  unfold outlasts
+  split
+  · simp [show ∀ a, Grab.tooLong lim a none = false from fun a => by cases a <;> rfl]
+  · rfl
+
+/-- The driver compared the stamps of each release with those of its press: every budget has one input, and a hold that such a
+release ends too late was marked before it. This is no assumption about the two loops that need it. It is proved for every
+initialized run of the Win32 loop by `win_made`, and of the AppKit loop by `mac_made`. -/
+def Measured (entries : List (Entry σ μ ε ρ lim)) : Prop :=
+  ∀ pre e post, entries = pre ++ e :: post → ∃ i, e.feed = .input i ∧ ∀ raw, i = .native raw →
+    outlasts e.prior (presses pre) e.stamp raw = true → ∀ h, e.prior.host.route.grab = some h → h.recipient.spent = true
+
+/-- One more entry of such a run. -/
+theorem Measured.snoc {entries : List (Entry σ μ ε ρ lim)} {e : Entry σ μ ε ρ lim} {i : HostInput μ ρ} (prior : Measured entries)
+    (one : e.feed = .input i) (marked : ∀ raw, i = .native raw → outlasts e.prior (presses entries) e.stamp raw = true →
+      ∀ h, e.prior.host.route.grab = some h → h.recipient.spent = true) : Measured (entries ++ [e]) := by
+  intro pre x post cut
+  rcases List.eq_nil_or_concat post with rfl | ⟨post,y,rfl⟩
+  · obtain ⟨rfl,same⟩ := List.append_inj' cut rfl
+    cases same
+    exact ⟨i,one,marked⟩
+  · rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at cut
+    exact prior pre x post (List.append_inj' cut rfl).1
+
+/-- A run with one budget that is no event is such a run. -/
+theorem Measured.first {e : Entry σ μ ε ρ lim} (pump : e.feed = .input .pump) : Measured [e] :=
+  Measured.snoc (entries := []) (i := .pump) (fun pre _ _ cut => absurd cut (by simp)) pump fun _ no => by cases no
+
+/-- A driver that marks the hold before the event does so. The marked hold is the one that the event finds. -/
+theorem spend_marks {s t : State σ μ lim} {d : Presses} {stamp : Option UInt32} {raw : RawEvent}
+    (same : t.host.route.grab = Grab.spend (outlasts s d stamp raw) s.host.route.grab) (late : outlasts t d stamp raw = true) :
+    ∀ h, t.host.route.grab = some h → h.recipient.spent = true := by
+  intro h held
+  obtain ⟨⟨k,here,button,_⟩,marks⟩ := Grab.spend_held (same.symm.trans held)
+  refine marks ?_
+  unfold outlasts at late ⊢
+  split at late
+  · rw [held] at late; rw [here,Option.any_some,← button]; exact late
+  · cases late
+
+/-- A release that reaches a protected view ends a hold that nobody has marked. -/
+theorem release_unspent {s : State σ μ lim} {raw : RawEvent} {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent} {tap : Bool}
+    (mem : d ∈ (Feed.input (ρ := ρ) (.native raw)).sent s) (up : d.signal = .up b q tap) (kept : d.recipient.press.isSome = true) :
+    (∃ p, raw = .pointer p ∧ p.action = .up b) ∧ ∃ h, s.host.route.grab = some h ∧ h.button = b ∧ h.recipient.spent = false := by
+  obtain ⟨pre,post,events,action,token,same,near⟩ := Route.dealt_up _ _ _ d b q tap mem up
+  obtain ⟨rfl,p,rfl,act,_⟩ := Route.native_alone _ raw pre post q events
+  obtain ⟨h,held,eq⟩ := Option.map_eq_some_iff.mp token
+  refine ⟨⟨p,rfl,act.trans action⟩,h,held,congrArg (·.button) eq,?_⟩
+  obtain ⟨g,has⟩ := Option.isSome_iff_exists.mp kept
+  have here : h.recipient.press = some g := by
+    rw [← has,same]; unfold Route.State.pressed; rw [held]; rfl
+  have both : (g.spent || Grab.tooLong lim g.stamp q.gestureTimeMs) = false := by
+    simpa only [Grab.Recipient.overheld,has,Option.any_some] using near
+  simpa [Grab.Recipient.spent,here] using (Bool.or_eq_false_iff.mp both).1
+
+/-- In a run whose driver compares the stamps, the stamps of a release that reaches a protected view are not too far from those of
+the last press of its button. -/
+theorem Measured.release {entries pre post : List (Entry σ μ ε ρ lim)} {e : Entry σ μ ε ρ lim} (all : Measured entries)
+    (cut : entries = pre ++ e :: post) {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent} {tap : Bool}
+    (mem : d ∈ e.feed.sent e.prior) (up : d.signal = .up b q tap) (kept : d.recipient.press.isSome = true) :
+    Grab.tooLong lim ((presses pre).stamp b) e.stamp = false := by
+  obtain ⟨i,feed,marked⟩ := all pre e post cut
+  rw [feed] at mem
+  cases i with
+  | native raw =>
+    obtain ⟨⟨p,rfl,act⟩,h,held,rfl,unspent⟩ := release_unspent mem up kept
+    refine Bool.eq_false_iff.mpr fun late => ?_
+    have := marked _ rfl (by simp only [outlasts,held,Option.any_some,act,BEq.rfl,late,Bool.and_self]) h held
+    rw [unspent] at this
+    cases this
+  | clock t =>
+    obtain ⟨_,_,rfl⟩ := Route.clockSent_cancel _ _ _ d mem
+    cases up
+  | _ => cases mem
 
 end LeanGtk.Runtime.Native

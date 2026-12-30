@@ -285,7 +285,7 @@ private def grasp (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State 
     (p : PointerEvent) : State μ lim α :=
   let n := x.target.node
   let next := {s with approved := if cfg.secure x.target.id then some x.owner else none,approvedAt := s.activation.now
-                      approvedCommand := cfg.vow x,grab := takes cfg x s.grab}
+                      approvedCommand := cfg.vow x,grab := takes cfg x p.gestureTimeMs s.grab}
   if b == c.primary && n.source.kind == .scrollView then
     match Scroll.barHit n.box n.origin p.position ((n.env.read .layoutDirection).toOption == some .rtl) with
     | some pos => {next with scrollTo := some (n.id,pos),barDrag := some x.owner}
@@ -307,10 +307,10 @@ private theorem delivery_down (cfg : Config μ lim α) (c : Grab.Context μ lim)
         if let some pos := Scroll.barHit t.box t.origin p.position rtl then
           return {({s with approved := if cfg.secure x.target.id then some x.owner else none,
                            approvedAt := s.activation.now,approvedCommand := cfg.vow x,
-                           grab := takes cfg x s.grab} : State μ lim α) with
+                           grab := takes cfg x p.gestureTimeMs s.grab} : State μ lim α) with
                     scrollTo := some (t.id,pos),barDrag := some x.owner}
       return {s with approved := if cfg.secure x.target.id then some x.owner else none,approvedAt := s.activation.now,
-                      approvedCommand := cfg.vow x,grab := takes cfg x s.grab}) =
+                      approvedCommand := cfg.vow x,grab := takes cfg x p.gestureTimeMs s.grab}) =
       grasp cfg c s x b p := by
     unfold grasp
     dsimp only [Id.run,pure]
@@ -336,19 +336,19 @@ private theorem grasp_alike (same : s.Alike t) {c d : Grab.Context μ lim} (cont
   have vow : cfg.vow x = cfg.vow y := by
     unfold Config.vow
     rw [id,HitTarget.veil_part target Grab.commandOf fun t => by rw [HitTarget.veil_cover,Grab.commandOf_cover]]
-  have taken : (takes cfg x s.grab).map (fun h => {h with recipient := h.recipient.veil}) =
-      (takes cfg y t.grab).map fun h => {h with recipient := h.recipient.veil} := by
+  have taken : (takes cfg x p.gestureTimeMs s.grab).map (fun h => {h with recipient := h.recipient.veil}) =
+      (takes cfg y p.gestureTimeMs t.grab).map fun h => {h with recipient := h.recipient.veil} := by
     have grabs := same.grab
     unfold takes
-    rw [id,HitTarget.veil_part target Grab.Press.of fun t => by rw [HitTarget.veil_cover,Grab.Press.of_cover]]
+    rw [id,HitTarget.veil_part target (Grab.Press.of · p.gestureTimeMs) fun t => by rw [HitTarget.veil_cover,Grab.Press.of_cover]]
     split
-    · cases p : s.grab <;> cases q : t.grab <;> rw [p,q] at grabs <;>
+    · cases was : s.grab <;> cases old : t.grab <;> rw [was,old] at grabs <;>
         simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at grabs
-      exact congrArg (fun h : Grab.Held μ lim => some {h with recipient := {h.recipient with press := some (.of y.target)}}) grabs
+      exact congrArg (fun h : Grab.Held μ lim => some {h with recipient := {h.recipient with press := some (.of y.target p.gestureTimeMs)}}) grabs
     · exact grabs
   have noted (o : Option Lifecycle.Owner) (n : Instant) :
-      ({s with approved := o,approvedAt := n,approvedCommand := cfg.vow y,grab := takes cfg x s.grab} : State μ lim α).Alike
-        {t with approved := o,approvedAt := n,approvedCommand := cfg.vow y,grab := takes cfg y t.grab} :=
+      ({s with approved := o,approvedAt := n,approvedCommand := cfg.vow y,grab := takes cfg x p.gestureTimeMs s.grab} : State μ lim α).Alike
+        {t with approved := o,approvedAt := n,approvedCommand := cfg.vow y,grab := takes cfg y p.gestureTimeMs t.grab} :=
     {same with
       grab := taken
       rest := congrArg (fun u : State μ lim α => {u with approved := o,approvedAt := n,approvedCommand := cfg.vow y}) same.rest}

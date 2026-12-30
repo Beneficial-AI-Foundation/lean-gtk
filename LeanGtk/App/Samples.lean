@@ -46,6 +46,8 @@ structure Watch (μ : Type) (lim : Limits) where
   /-- The presses that were made on a published view, from the oldest on: the button, and how many of
   `seen` came before the sample of the press. -/
   presses : List (UInt8 × Nat) := []
+  /-- In this history a driver may mark a press as too long (`Grab.Press.spent`). Only `Runtime.Native.Watched` begins so. -/
+  marked : Bool := false
 
 /-- The button of an event that is a press and was not made up by the validator. -/
 def pressOf : Event → Option UInt8
@@ -139,7 +141,8 @@ samples. -/
 def Watch.Pressed (a : Watch μ lim) (k : Grab.Token) (time : Instant) (p : Grab.Press μ) : Prop :=
   ∃ before press rest, a.seen = before ++ .sample press :: rest ∧ (k.button,before.length) ∈ a.presses ∧
     press.time = time ∧ SecureAction.Uncovered press.ctx.root k.owner.id ∧
-    (∃ t ∈ HitTarget.frontToBack press.ctx.root, t.id = k.owner.id ∧ p = .of t) ∧
+    (∃ t ∈ HitTarget.frontToBack press.ctx.root, t.id = k.owner.id ∧ p = {Grab.Press.of t p.stamp with spent := p.spent}) ∧
+    (p.spent = true → a.marked = true) ∧
     ∀ x, SecureAction.Observation.sample x ∈ rest → SecureAction.Stands x.ctx.root k.owner.id p
 
 /-- What the router knows of a hold is what the notices say. Only a protected holder has an approved press.
@@ -174,8 +177,8 @@ theorem Watch.Pressed.sample {a : Watch μ lim} {k : Grab.Token} {time : Instant
     (h : a.Pressed k time p) {v : View μ lim} (shown : a.screen = .shown v) (over : SecureAction.Stands v.root k.owner.id p)
     (accept : Retained μ → Bool) (now : Instant) (at' : Option Point) :
     (a.sample accept now at').Pressed k time p := by
-  obtain ⟨before,press,rest,seen,mem,made,first,said,all⟩ := h
-  refine ⟨before,press,rest ++ [.sample ⟨v.context accept,now,at'⟩],?_,mem,made,first,said,fun x here => ?_⟩
+  obtain ⟨before,press,rest,seen,mem,made,first,said,may,all⟩ := h
+  refine ⟨before,press,rest ++ [.sample ⟨v.context accept,now,at'⟩],?_,mem,made,first,said,may,fun x here => ?_⟩
   · simp [Watch.sample,shown,Screen.last?,seen]
   · rcases List.mem_append.mp here with old | new
     · exact all x old
@@ -185,8 +188,8 @@ theorem Watch.Pressed.sample {a : Watch μ lim} {k : Grab.Token} {time : Instant
 /-- A reset is no sample. -/
 theorem Watch.Pressed.reset {a : Watch μ lim} {k : Grab.Token} {time : Instant} {p : Grab.Press μ}
     (h : a.Pressed k time p) : ({a with seen := a.seen ++ [.reset]} : Watch μ lim).Pressed k time p := by
-  obtain ⟨before,press,rest,seen,mem,made,first,said,all⟩ := h
-  refine ⟨before,press,rest ++ [.reset],by simp [seen],mem,made,first,said,fun x here => ?_⟩
+  obtain ⟨before,press,rest,seen,mem,made,first,said,may,all⟩ := h
+  refine ⟨before,press,rest ++ [.reset],by simp [seen],mem,made,first,said,may,fun x here => ?_⟩
   rcases List.mem_append.mp here with old | new
   · exact all x old
   · cases List.mem_singleton.mp new
@@ -196,6 +199,20 @@ theorem Watch.Pressed.press {a : Watch μ lim} {k : Grab.Token} {time : Instant}
     (h : a.Pressed k time p) (b : Option UInt8) : (a.press b).Pressed k time p := by
   obtain ⟨before,press,rest,seen,mem,made,first,all⟩ := h
   exact ⟨before,press,rest,seen,List.mem_append_left _ mem,made,first,all⟩
+
+/-- The notices leave what a driver may do. -/
+theorem Watch.next_marked (accept : Retained μ → Bool) (ns : List (Notice μ lim)) (a : Watch μ lim) :
+    (a.next accept ns).marked = a.marked := by
+  induction ns generalizing a with
+  | nil => rfl
+  | cons n ns ih => exact (ih _).trans (by cases n <;> rfl)
+
+/-- So a whole history keeps it. -/
+theorem Watch.replay_marked {ε : Type} {Did : ε → List (Notice μ lim) → Prop} {accept : Retained μ → Bool} {start a : Watch μ lim}
+    {entries : List ε} (h : Replay Did (Watch.next accept) start entries a) : a.marked = start.marked := by
+  induction h with
+  | nil => rfl
+  | snoc _ _ ih => exact (Watch.next_marked ..).trans ih
 
 /-- Without a hold there is nothing to say. -/
 theorem Watch.Guards.gone {host : Host.Config μ lim} {a : Watch μ lim}
@@ -215,6 +232,24 @@ theorem Watch.Guards.same {host : Host.Config μ lim} {a : Watch μ lim}
   have since : q.approvedAt = r.approvedAt := congrArg (·.2.2.1) hold
   rw [approved,since,now,kept]
   exact h k (grab.symm.trans token)
+
+/-- A mark of a driver leaves the claim, if the history allows one. -/
+theorem Watch.Guards.spend {host : Host.Config μ lim} {a : Watch μ lim} {r q : Route.State μ lim SecureAction.State}
+    (h : a.Guards host r) (may : a.marked = true) {late : Bool} (grab : q.grab = Grab.spend late r.grab) (oath : q.oath = r.oath)
+    (now : q.activation.now = r.activation.now) : a.Guards host q := by
+  cases late with
+  | false => exact h.same (Route.hold_same grab oath) now
+  | true =>
+  intro k token
+  obtain ⟨approved,rest⟩ := Prod.mk.inj oath
+  have since := (Prod.mk.inj rest).1
+  have pressed : q.pressed = r.pressed.map ({· with spent := true}) := by
+    unfold Route.State.pressed; rw [grab]; cases r.grab <;> rfl
+  rw [approved,since,now,pressed]
+  obtain ⟨free,guarded⟩ := h k (by rw [← token,grab]; cases r.grab <;> rfl)
+  refine ⟨fun no => ⟨(free no).1,by rw [(free no).2]; rfl⟩,fun yes => ?_⟩
+  obtain ⟨owner,soon,p,has,shown,before,press,rest,seen,mem,made,first,⟨t,there,own,said⟩,_,all⟩ := guarded yes
+  exact ⟨owner,soon,{p with spent := true},by rw [has]; rfl,shown,before,press,rest,seen,mem,made,first,⟨t,there,own,by rw [said]; rfl⟩,fun _ => may,all⟩
 
 /-- The claim reads only these parts of a state. -/
 theorem Watch.Holds.same {τ : Type} {host : Host.Config μ lim} {a : Watch μ lim}
@@ -290,9 +325,9 @@ private theorem Watch.Guards.event {host : Host.Config μ lim} (subs : List (Sub
     have over : SecureAction.Uncovered v.root g.recipient.owner.id := by
       rw [← own]
       exact SecureAction.permit_clear ((Route.allowed_press _ _ _ _ _ ok).2 (secure.trans yes))
-    have there : ∃ t ∈ HitTarget.frontToBack v.root, t.id = g.recipient.owner.id ∧ Grab.Press.of q.target = .of t :=
+    have there : ∃ t ∈ HitTarget.frontToBack v.root, t.id = g.recipient.owner.id ∧ Grab.Press.of q.target p.gestureTimeMs = .of t p.gestureTimeMs :=
       ⟨_,Grab.pick_mem _ _ _ hit,congrArg (·.id) own,rfl⟩
-    have says : SecureAction.Says v.root g.recipient.owner.id (Grab.Press.of q.target).words :=
+    have says : SecureAction.Says v.root g.recipient.owner.id (Grab.Press.of q.target p.gestureTimeMs).words :=
       ⟨_,Grab.pick_mem _ _ _ hit,congrArg (·.id) own,rfl⟩
     have notice : Notice.ofEvent (μ := μ) (lim := lim) r.activation.now ⟨.pointer p,false⟩ =
         some (.moved r.activation.now (some p.position) (some g.button)) := by
@@ -300,7 +335,7 @@ private theorem Watch.Guards.event {host : Host.Config μ lim} (subs : List (Sub
     simp only [List.filterMap_cons,notice,List.filterMap_nil]
     refine ⟨owner,fun positive => by rw [now,since]; exact Nat.lt_add_of_pos_right positive,
       _,kept.trans (ite_eq_left yes),⟨v,look,over,says⟩,a.seen,⟨v.context host.routing.accept,r.activation.now,some p.position⟩,[],?_,?_,?_,over,there,
-      nofun⟩
+      nofun,nofun⟩
     · simp [Watch.next,Notice.next,Watch.press,Watch.sample,look,Screen.last?]
     · simp [Watch.next,Notice.next,Watch.press,Watch.sample,look,Screen.last?]
     · exact since.symm
@@ -741,18 +776,18 @@ theorem Watch.Holds.release {host : Host.Config μ lim} {a : Watch μ lim} {s : 
     (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
     ∃ pre post, es = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
       let told := a.next host.routing.accept (pre.filterMap (Notice.ofEvent s.host.clock.now))
-      ∃ g, d.recipient.press = some g ∧
+      ∃ g, d.recipient.press = some g ∧ Grab.tooLong lim g.stamp q.gestureTimeMs = false ∧
       (∃ v, told.screen = .shown v ∧ SecureAction.Stands v.root d.recipient.owner.id g) ∧
       ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time g ∧
         (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by
   obtain ⟨screen,_,clock,rfl,guards⟩ := h
-  obtain ⟨pre,post,split,action,held,same⟩ := Route.dealt_up _ _ es d b q tap mem up
+  obtain ⟨pre,post,split,action,held,same,near⟩ := Route.dealt_up _ _ es d b q tap mem up
   have now : (Route.after (Host.routing s.cfg.host s.subscriptions) {s.dispatchHost.route with
       activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} pre).activation.now =
         s.host.clock.now := (Route.after_watch _ _ pre).2.2.1.trans (tick_now _ _ clock)
   obtain ⟨_,soon,g,has,shown,pressed⟩ := (guards.routed screen clock pre rfl now _ held).2 secure
   rw [now] at soon
-  exact ⟨pre,post,split,action,g,same.trans has,shown,_,pressed,soon⟩
+  exact ⟨pre,post,split,action,g,same.trans has,(by simpa [Grab.Recipient.overheld,same.trans has] using near : _ ∧ _).2,shown,_,pressed,soon⟩
 
 /-- The same for one input. -/
 theorem Watch.Holds.released {ρ : Type} {host : Host.Config μ lim} {a : Watch μ lim}
@@ -762,7 +797,7 @@ theorem Watch.Holds.released {ρ : Type} {host : Host.Config μ lim} {a : Watch 
     (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
     ∃ release, i = .native (.pointer release) ∧ release.action = .up b ∧
       RawEvent.clamp lim (.pointer release) = .pointer q ∧
-      ∃ g, d.recipient.press = some g ∧
+      ∃ g, d.recipient.press = some g ∧ Grab.tooLong lim g.stamp q.gestureTimeMs = false ∧
       (∃ v, a.screen = .shown v ∧ SecureAction.Stands v.root d.recipient.owner.id g) ∧
       ∃ time, a.Pressed ⟨d.recipient.owner,b⟩ time g ∧
         (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by

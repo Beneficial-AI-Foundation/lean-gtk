@@ -74,6 +74,8 @@ structure Marked (late : List Bool) (ops : List (Operation μ ρ))
   each : entries.length = ops.length + 1
   /-- The driver asked before each press. -/
   punctual : SecureAction.Punctual lim (Runtime.Native.arrivals (natives late ops entries))
+  /-- It compared the stamps of each release with those of its press. -/
+  measured : Runtime.Native.Measured (natives late ops entries)
   /-- It did nothing to the monitor before any other event. -/
   only : OnlyLate (natives late ops entries)
 
@@ -84,8 +86,7 @@ theorem Recorded.native (run : Recorded p cfg mode epoch bytes ops r entries las
       Runtime.Native.Run mode p rc r.1.runtime (held r.1) (natives late ops entries) := by
   suffices h : ∃ rc : Runtime.Config μ lim, ∃ late, rc.host = cfg.host ∧ Marked late ops entries ∧
       Runtime.Native.Run mode p rc r.1.runtime (held r.1) (natives late ops entries) ∧
-      heard r.1 = SecureAction.Arrival.replay lim
-        (SecureAction.heard (Runtime.Native.arrivals (natives late ops entries))) ∧
+      heard r.1 = Runtime.Native.memory (natives late ops entries) ∧
       ((kept r.1).isSome = true → Runtime.continuation (ρ := Unit) r.1.runtime last ≠ none) by
     obtain ⟨rc,late,host,marked,native,_⟩ := h
     exact ⟨rc,late,host,marked,native⟩
@@ -97,7 +98,7 @@ theorem Recorded.native (run : Recorded p cfg mode epoch bytes ops r entries las
       rw [clean.kept,Runtime.Native.restore_none] at h
       exact congrArg Prod.snd h
     obtain ⟨_,_,_,_,_,config_⟩ := geometry
-    refine ⟨config,[false],by rw [config_],⟨rfl,rfl,SecureAction.Punctual.nil.snoc rfl,?_⟩,?_,?_,
+    refine ⟨config,[false],by rw [config_],⟨rfl,rfl,SecureAction.Punctual.nil.snoc rfl,.first rfl,?_⟩,?_,?_,
       by rw [saved]; exact nofun⟩
     · intro x mem yes
       cases List.mem_singleton.mp mem
@@ -107,7 +108,7 @@ theorem Recorded.native (run : Recorded p cfg mode epoch bytes ops r entries las
       exact .start rfl rfl rfl rfl (first.actual (List.mem_singleton.mpr rfl)) (.refl _) (.plain ⟨rfl,rfl⟩)
     · exact commit.heard.trans clean.unheard
   | @next ops previous entries last op r entry prior edge ready ih =>
-    obtain ⟨rc,late,host,⟨same,each,punctual,only⟩,native,known,idle⟩ := ih
+    obtain ⟨rc,late,host,⟨same,each,punctual,measured,only⟩,native,known,idle⟩ := ih
     obtain ⟨b,admitted,at_,commit,_⟩ := edge.staged
     have plain := (prior.next edge ready).unstamped.2 entry (by simp)
     obtain ⟨m,between,stages,scaled,asked⟩ := admitted.changes prior.ready.stored idle fun q eq => plain _ eq q rfl
@@ -115,11 +116,13 @@ theorem Recorded.native (run : Recorded p cfg mode epoch bytes ops r entries las
     rw [← commit.restored] at after stores more
     have hears := asked.heard
     have calm := asked.punctual
-    rw [known,← at_] at hears calm
-    refine ⟨rc,late ++ [m],host,⟨by simp [same],by simp [each],?_,?_⟩,?_,?_,more⟩
+    have marks := asked.marks
+    rw [known,← at_] at hears calm marks
+    refine ⟨rc,late ++ [m],host,⟨by simp [same],by simp [each],?_,?_,?_⟩,?_,?_,more⟩
     all_goals rw [natives_snoc same each]
     · rw [Runtime.Native.arrivals,List.map_append]
       exact punctual.snoc calm
+    · exact measured.snoc rfl marks
     · intro x mem yes
       rcases List.mem_append.mp mem with old | here
       · exact only x old yes
@@ -128,9 +131,7 @@ theorem Recorded.native (run : Recorded p cfg mode epoch bytes ops r entries las
       exact ⟨q,b,congrArg Runtime.Native.Feed.input is,act,has⟩
     · exact native.step (by rw [History.native,at_]; exact between) (by rw [History.native,at_]; exact stages)
         (fun value no => scaled value (Runtime.Native.Feed.input.inj no)) edge.call after stores
-    · rw [Runtime.Native.arrivals,List.map_append]
-      exact (commit.heard.trans hears).trans
-        (SecureAction.hearAll_heard _ (Runtime.Native.Entry.arrived (History.native m (stamp op) entry)))
+    · exact (commit.heard.trans hears).trans (Runtime.Native.memory_snoc _ (History.native m (stamp op) entry)).symm
 
 end LeanGtk.Win.Backend.History
 

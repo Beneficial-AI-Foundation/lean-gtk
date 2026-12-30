@@ -497,11 +497,13 @@ screen. The press is one of the presses that the entries made, it is less than `
 from it on every sample shows a view in which nothing lies over any part of the target. Each published view
 is one of these samples. The target still has what it kept at the press (`Grab.Press`): the message of the tap
 handler in the view that was on the screen at the press, and the texts that the target showed there. Every
-view since then, also the one on the screen, shows the same texts in the target. `Limits.secureHold` zero is no limit. The validator accepts no second press of a
+view since then, also the one on the screen, shows the same texts in the target. `stamp` is that of the release. If the press had a stamp too (`p.stamp`), then it is
+less than `Limits.secureHold` older by the clock of the display as well. If that clock went back between the two, the stamps say nothing, and only the
+time of our own clock counts (`Grab.tooLong`). `Limits.secureHold` zero is no limit. The validator accepts no second press of a
 button that is down. So this press is the one of the hold, or an earlier one, and then more is said. -/
 def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) (b : UInt8)
-    (r : Grab.Recipient μ lim) : Prop :=
-  ∃ p, r.press = some p ∧
+    (r : Grab.Recipient μ lim) (stamp : Option UInt32) : Prop :=
+  ∃ p, r.press = some p ∧ Grab.tooLong lim p.stamp stamp = false ∧
   (∃ v, watch.screen = .shown v ∧ SecureAction.Uncovered v.root r.owner.id ∧
     SecureAction.Says v.root r.owner.id p.words) ∧
   ∃ before press rest, watch.seen = before ++ .sample press :: rest ∧
@@ -537,7 +539,7 @@ def secure_hold_reachable : Prop :=
         e.source? p cfg serialize = some t ∧ t.turn? = some (o,.native (.pointer release),w) ∧
         release.action = .up b ∧ RawEvent.clamp lim (.pointer release) = .pointer q ∧
         Windows.History.Watched profile mode p cfg serialize o pre watch ∧
-        HeldShort watch w.host.clock.now b d.recipient
+        HeldShort watch w.host.clock.now b d.recipient q.gestureTimeMs
 
 /-- PRIMARY SPEC
 H-4, H-8. The same for one window, and so for embedding and the headless host by
@@ -555,19 +557,22 @@ def secure_hold_reachable_single : Prop :=
         e.input = .native (.pointer release) ∧ release.action = .up b ∧
         RawEvent.clamp lim (.pointer release) = .pointer q ∧
         Runtime.History.Watched mode p cfg.host.routing.accept pre watch ∧
-        HeldShort watch e.prior.host.clock.now b d.recipient
+        HeldShort watch e.prior.host.clock.now b d.recipient q.gestureTimeMs
 
-/-- What the holder of the pointer keeps of its press: something if it is protected, nothing otherwise. -/
+/-- What the holder of the pointer keeps of its press: something if it is protected, nothing otherwise. No driver
+has marked the press as too long (`Grab.Press.spent`). -/
 def PressKept {μ : Type} {lim : Limits} (host : Host.Config μ lim) (r : Route.State μ lim SecureAction.State) : Prop :=
   ∀ h, r.grab = some h →
     let id := h.recipient.owner.id
     h.recipient.press.isSome = (id.secureDefault || host.routing.secure id) ∧
-      ((id.secureDefault || host.routing.secure id) = false → r.approved = none)
+      ((id.secureDefault || host.routing.secure id) = false → r.approved = none) ∧
+      ∀ p, h.recipient.press = some p → p.spent = false
 
 /-- PRIMARY SPEC
 H-8. **A held protected view has what its press kept, and no other holder keeps anything**, in every window of every run. What is
 kept is part of the hold, so it is gone when nobody holds the pointer: after the release, after a cancellation, and when the view
-or the window is withdrawn or ends. A held view that is not protected has no approved press either. -/
+or the window is withdrawn or ends. A held view that is not protected has no approved press either.
+In these runs, those of X11 and Wayland among them, no press is ever marked as too long, so no click is lost by a mark (`secure_click_counts`). -/
 def secure_press_kept : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -746,7 +751,7 @@ def scoped_secure_hold_reachable : Prop :=
         e.source? p cfg true = some t ∧ t.turn? = some (o,.native (.pointer release),w) ∧
         release.action = .up b ∧ RawEvent.clamp lim (.pointer release) = .pointer q ∧
         Windows.Restricted.Scoped.Trail.Watched profile mode p cfg o pre watch ∧
-        HeldShort watch w.host.clock.now b d.recipient
+        HeldShort watch w.host.clock.now b d.recipient q.gestureTimeMs
 
 /-- PRIMARY SPEC
 H-8. `secure_press_kept` for the default restricted launch. -/
