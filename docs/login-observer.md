@@ -160,8 +160,8 @@ And an answer to a paste that nobody waits for any more may have any text.
 `TextBuffer.apply`, and not about an output of the runtime. They do not follow from the lengths of the texts, because an
 accent joins the letter before it. They say what the observer learns from an edit. For texts of **plain** characters
 (`PlainChar`: joins no neighbour, ends no line) both hold as soon as the lengths are equal, up to the limits
-(`login_relation_plain`). A test computes that the 95 printable ASCII characters are plain. It is not a theorem, because
-the tables of Unicode are too large for the kernel.
+(`login_relation_plain`). The 95 printable ASCII characters are plain, by the same statement. The proof goes through the
+tables of Unicode once ([Text/Unicode/TableFacts.lean](../LeanGtk/Text/Unicode/TableFacts.lean)).
 
 **A paste above the limit of the clipboard** (`Limits.clipboard`, in bytes) is refused and visible as such. So of two
 long texts with equally many characters one may be refused and the other not.
@@ -298,6 +298,11 @@ picture keeps the editor with its caret in one run and makes a new one in the ot
 [App/LoginOrigin.lean](../LeanGtk/App/LoginOrigin.lean) has the definitions and
 [Spec/Privacy/LoginOrigin.lean](../LeanGtk/Spec/Privacy/LoginOrigin.lean) the statements.
 
+The editor of a field of one line has a text without line ends, now and in every step of its undo history. This holds for
+every program and every window ([Spec/Correctness/SingleLine.lean](../LeanGtk/Spec/Correctness/SingleLine.lean)). So the
+field sends exactly the text of the editor, and two editors with equal outlines give messages with equal numbers of
+characters.
+
 `Login.Related` compares two machines. It does not say that a run of the program reaches them. If all windows of two related
 machines hear one more subscription, they are still related (`login_origin_needed`). If this subscription sends
 `typed 0 "abc"` for some key, the observer sees a difference after this key, because the text suits one of the two
@@ -325,11 +330,14 @@ def login_public_trace : Prop :=
 * The relation assumes something about **inputs**, and nothing about outputs.
 * `Shape` has no field "the text has changed". It would hide a return of L3.
 * A turn needs related machines, and each of them must be one that a run with quiet settings reaches (`login_origin`).
-* **The editor holds no line ends.** The field sends `Field.singleLine` of its text. Two texts with equal outlines
-  give messages with equal outlines only if this changes neither of them. The router takes the line ends out of
-  every text before it inserts it, so this should hold for each step of the history. It is not stated yet.
-* **A waiting edit has the text of the editor.** `settled` compares the editor with the last edit that waits. To show
-  that a turn keeps it, one has to know that no edit of an older field comes after one of the present field.
+* **A waiting edit has the text of the editor.** `settled` compares the editor with the secret that the model will have
+  when all waiting messages have arrived (`Login.latest`). It follows the step of the program, so an edit of an older field
+  counts for nothing. 4b.turn has to show that a turn keeps this.
+* **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
+  proved for the answer to a paste (`login_route_paste`) and for a text event (`login_route_text`). Open are keys, the
+  pointer, the clock, a new view, a new scale, the focus and the end of a window. The statement about text has a condition
+  that is not proved for all runs yet: an editor of one line is there only while a view has the keyboard
+  (`Route.State.Seated`). A test looks at it in real runs.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
   is public.
-* The order is: 4b, 4b.edit, 4b.frame, 4b.change, 4b.inv, 4b.route, 4b.host, 4b.turn, 4c.
+* The order is: 4b, 4b.edit, 4b.frame, 4b.change, 4b.inv, 4b.line, 4b.route, 4b.host, 4b.turn, 4c.

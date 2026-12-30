@@ -122,21 +122,44 @@ private theorem Related.queue {m n : Machine lim} (same : Related m n) (idle : m
     | zero => cases p; cases q; exact ⟨rfl,input⟩
     | succ => cases p
   · have old := same.settled q v w left right
+    have alike : WindowAlike v w := by
+      have h := same.windows q
+      rw [left,right] at h
+      cases h with | some h => exact h
     have before (k : Machine lim) (e : k.todo = []) (u : WindowState Msg lim) (z : HostInput Msg Unit) :
-        latest {k with todo := [(o,z)]} u = z.unread.foldl (fun s p => match p.message with
-          | .typed _ t => t
-          | _ => s) (latest k u) := by
-      simp only [latest,e,List.flatMap_cons,List.flatMap_nil,List.append_nil,List.foldl_append]
-      rfl
+        latest {k with todo := [(o,z)]} u = (after (after k.state.model u.host.queue.items.toList) z.unread).secret ∧
+          latest k u = (after k.state.model u.host.queue.items.toList).secret := by
+      simp [latest,e,after,List.foldl_append]
+    have shown := after_shown alike.host.queue same.shown
     unfold Login.settled at old ⊢
-    rw [before m none,before n none']
+    rw [(before m none v x).1,(before n none' w y).1]
+    rw [(before m none v x).2,(before n none' w y).2] at old
+    revert old shown
+    generalize after m.state.model v.host.queue.items.toList = s,after n.state.model w.host.queue.items.toList = t
+    intro old shown
+    have empty : v.host.route.editor.map (fun ed => Secret.empty.holds ed.input.buffer.text) =
+        w.host.route.editor.map fun ed => Secret.empty.holds ed.input.buffer.text := by
+      have h := alike.host.route.editor
+      revert h
+      generalize v.host.route.editor = a,w.host.route.editor = b
+      intro h
+      cases h with
+      | none => rfl
+      | some h => exact congrArg some h.empty
     rcases fits with ⟨p,q⟩ | ⟨p,a,b,fit⟩
     · rw [p,q]; exact old
     · rw [a,b]
-      simp only [List.foldl_cons,List.foldl_nil]
+      simp only [after,List.foldl_cons,List.foldl_nil]
       cases e : p.message with
-      | typed field s => exact fit field s e q v w left right
-      | _ => exact old
+      | typed field s =>
+        simp only [step,shown]
+        split
+        · exact fit field s e q v w left right
+        · exact old
+      | submit =>
+        simp only [step,shown]
+        cases t.shown.phase <;> exact empty
+      | act => exact empty
 
 private theorem Related.freed {m n : Machine lim} (same : Related m n) :
     Related {m with clipboard := none} {n with clipboard := none} :=

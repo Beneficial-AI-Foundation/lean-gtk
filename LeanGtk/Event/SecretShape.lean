@@ -283,8 +283,8 @@ theorem Alike.preedit (same : Alike s t) (a b : String) (i j : Nat) (taken : tak
 end TextInput
 /-! ## Texts where every character stands for itself -/
 
-/-- A character that joins no neighbour and ends no line. The printable ASCII characters are such, which
-`Tests/Event/SecretShape.lean` computes for all 95 of them. -/
+/-- A character that joins no neighbour and ends no line. The printable ASCII characters are such
+(`Unicode.ascii_plain`). -/
 def PlainChar (c : Char) : Prop :=
   Unicode.graphemeBreak c.toNat = "Other" ∧ Unicode.indicConjunctBreak c.toNat = "None" ∧
     Unicode.lineBreak c.toNat ∉ ["BK","CR","LF","NL"]

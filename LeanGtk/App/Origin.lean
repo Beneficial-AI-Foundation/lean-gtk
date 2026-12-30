@@ -79,7 +79,7 @@ private theorem policies {host : Host.Config μ lim} {R : Owner → μ → Prop}
     exact given o
 
 /-- **One budget.** The messages that the program gets satisfy `Q` too. -/
-theorem proceed_every (tells : p.Tells P Q) {host : Host.Config μ lim} (given : ∀ s o, host.routing.Gives (Q s o))
+theorem proceed_every [Unicode.LineEndsAlone] (tells : p.Tells P Q) {host : Host.Config μ lim} (given : ∀ s o, host.routing.Gives (Q s o))
     (watched : ∀ o, ∃ a, Monitored host m o a) (h : m.Every (P m.state.model) (Q m.state.model)) :
     let next := (proceed profile p m .ordinary).1
     next.Every (P next.state.model) (Q next.state.model) := by
@@ -161,7 +161,7 @@ theorem Between.every {P : Owner → Handlers μ → Prop} {Q : Owner → μ →
 
 /-- **Every machine that a run reaches** keeps only handlers with `P` and messages with `Q`, for its model now. The
 host may bring any messages with `Q`, and its policies give no others. -/
-theorem Run.every (tells : p.Tells P Q) (starts : ∀ c ∈ p.init.2, ∀ o, c.Gives (Q p.init.1 o))
+theorem Run.every [Unicode.LineEndsAlone] (tells : p.Tells P Q) (starts : ∀ c ∈ p.init.2, ∀ o, c.Gives (Q p.init.1 o))
     (given : ∀ s o, cfg.host.routing.Gives (Q s o)) (run : Run profile p cfg .ordinary serialize m entries)
     (brings : ∀ e ∈ entries, e.Brings Q) : m.Every (P m.state.model) (Q m.state.model) := by
   induction run with
@@ -208,6 +208,41 @@ theorem Run.every (tells : p.Tells P Q) (starts : ∀ c ∈ p.init.2, ∀ o, c.G
     rw [model]
     exact between.every (tells.handlers _) (fun o msg eq => by cases eq; exact new) h
   | rejected _ _ ih => exact ih fun e mem => brings e (List.mem_append_left _ mem)
+
+private theorem anything (h : Handlers μ) : h.Gives fun _ => True := by constructor <;> intros <;> simp
+
+private theorem any_command (set : CommandSet μ) : set.Gives fun _ => True := by constructor <;> intros <;> trivial
+
+private theorem any_sub (x : Sub μ) : x.Gives fun _ => True := by
+  induction x with
+  | commands => exact any_command _
+  | inWindow _ _ ih => exact ih
+  | every => exact trivial
+  | _ => intro; intros; exact trivial
+
+/-- **The text of a field of one line has no line end**, now and in each step of its undo history, in every window of every
+machine that a run of any program reaches. -/
+theorem Run.lined [Unicode.LineEndsAlone] (run : Run profile p cfg .ordinary serialize m entries) {o : Owner}
+    {w : WindowState μ lim} (here : m.state.windows[o]? = some w) {ed : Route.Editor lim}
+    (editor : w.host.route.editor = some ed) : ed.input.history.Lined := by
+  have command (c : Cmd μ ε) : c.Gives fun _ => True := by cases c <;> trivial
+  have tells : p.Tells (fun _ _ _ => True) fun _ _ _ => True :=
+    { silent := fun _ _ => trivial
+      handlers := fun _ _ h _ => anything h
+      answers := fun _ => ⟨fun _ _ _ _ c _ => command c,fun _ _ _ _ _ => trivial⟩
+      shows_ := fun _ => ⟨fun _ _ _ _ w _ o _ n _ => fun _ _ => trivial,fun x _ _ => any_sub x⟩
+      views := fun _ _ _ _ _ _ _ => trivial
+      says := fun _ _ _ _ _ _ _ => trivial }
+  have every := run.every tells (fun c _ _ => command c)
+    (fun _ _ => ⟨fun x _ => any_sub x,any_command _,fun _ _ _ _ _ _ => trivial,fun _ _ _ _ _ => trivial,
+      fun _ _ _ _ _ _ _ => trivial⟩)
+    (fun e _ => by
+      unfold Entry.Brings
+      split
+      · rename_i i _ _ _; cases i <;> exact trivial
+      · exact trivial
+      · exact trivial)
+  exact (every.windows o w here).1.1.2.2.2.2.2.2 ed editor
 
 end Windows.History
 end LeanGtk

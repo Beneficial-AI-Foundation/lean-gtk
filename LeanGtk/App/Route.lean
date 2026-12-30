@@ -11,6 +11,7 @@ import LeanGtk.Event.DragDrop
 import LeanGtk.Event.FileDrop
 import LeanGtk.Event.Gesture.Arena
 import LeanGtk.Event.TextInput
+import LeanGtk.Event.Lined
 import LeanGtk.Event.SecretInput
 import LeanGtk.Event.Compose
 import LeanGtk.Event.Shortcut
@@ -358,7 +359,8 @@ structure Output (μ : Type) (lim : Limits) (α : Type := Unit) where
 /-- Plain application messages, for consumers that do not drive animation. -/
 def Output.messages (o : Output μ lim α) : List μ := o.emissions.map Prod.fst
 
-private def plain (xs : List μ) : List (μ × Option Animation) := xs.map (·,none)
+/-- Messages without an animation. -/
+def plain (xs : List μ) : List (μ × Option Animation) := xs.map (·,none)
 
 /-- Current target resolution, also suitable for lifetime-sensitive host policies. -/
 def context (cfg : Config μ lim α) (s : State μ lim α) : Option (Grab.Context μ lim) :=
@@ -661,9 +663,9 @@ def changed (cfg : Config μ lim α) (s : State μ lim α) (act : TextInput.Act)
     { state := { s with editor := some { ed with input } }, emissions }
   | _, _, _ => { state := s }
 
--- The first result reports consumption to the ordinary shortcut arbiter.
--- No input to a different target may update a captured document.
-private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
+/-- An event for the field of several lines that has the keyboard. The first result reports consumption to the ordinary
+shortcut arbiter. No input to a different target may update a captured document. -/
+def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
     (e : Event) (recipient : Option Lifecycle.Owner := none) :
     Bool × Output μ lim α := Id.run do
   let skip : Bool × Output μ lim α := (false,{state := s})
@@ -1099,7 +1101,8 @@ private def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEven
     let next := {s with editor := some {current with compose := batch.state}}
     changed cfg next (TextInput.batchAct batch.events) (batch.apply ed.input)
 
-private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+/-- One event, after drops and the clipboard keys of a field. -/
+def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α :=
   if e.raw.resets then reset cfg s
   else match e.raw with
@@ -1148,9 +1151,9 @@ theorem transferEvent_delivered (cfg : Config μ lim α) (ctx : Grab.Context μ 
   obtain ⟨handler,hh,eq⟩ := Option.map_eq_some_iff.mp hm
   exact ⟨(DragDrop.completed _ _ _ _ _ _ hd).1,d,handler,hd,hh,eq⟩
 
--- Check the pre-event grab before dispatch consumes a terminal release.
--- Do not require a tap or an ordinary control at the destination.
-private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+/-- One event with the drop that is under way. The grab before the event is checked before dispatch consumes a
+terminal release. The destination needs no tap handler and need not be an ordinary control. -/
+def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α := Id.run do
   if s.transfer.isNone then return routeEvent cfg s e
   let some ctx := context cfg s | return routeEvent cfg {s with transfer := none} e
@@ -1329,8 +1332,8 @@ def pasted (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text :
           EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)
         {state := s.setField f.owner next, emissions}
 
--- The answer of the field with the keyboard, or `none` if this event is not for it.
-private def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+/-- The answer of the field with the keyboard, or `none` if this event is not for it. -/
+def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) : Option (Output μ lim α) :=
   match e.raw with
   | .key k =>
@@ -1340,8 +1343,8 @@ private def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s
     | some action => s.liveField.map fun f => fieldAnswer cfg token k.repeat s f action
   | _ => none
 
--- One event with its token. The field with the keyboard comes before everything else.
-private def answer (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+/-- One event with its token. The field with the keyboard comes before everything else. -/
+def answer (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) : Output μ lim α :=
   match fieldKey cfg token s e with
   | some out => out
@@ -1375,9 +1378,9 @@ private theorem answer_other (cfg : Config μ lim α) (token : Option UserActiva
     · rw [no] at chord; cases chord
     · rw [no] at live; cases live
 
--- Accumulate in reverse. Widget and gesture messages precede passive observers
--- of the same event. Observer order is the subscription declaration order.
-private def deliver (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
+/-- One event, added to the output so far. Lists are in reverse. Widget and gesture messages precede passive observers
+of the same event. Observer order is the subscription declaration order. -/
+def deliver (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
     Output μ lim α :=
   let (activation,token) := acc.state.activation.observe e
   let out := answer (cfg.during token) token acc.state e
@@ -8091,33 +8094,62 @@ theorem Config.Gives.during {Q : μ → Prop} {cfg : Config μ lim α} (h : cfg.
       exact List.forall_mem_cons.mpr ⟨tellRow_gives _ set (given _ (.head _)),fun a mem => given a (.tail _ mem)⟩
 
 /-- Every view that the route keeps has handlers with this property: the tree, those that are alive, the owner of the
-grab, the views under the pointer and under a pinch, and the view whose gesture is open. -/
+grab, the views under the pointer and under a pinch, and the view whose gesture is open. The last part is about no
+handler and holds for every program: the text of a field of one line and each step of its undo history have no character
+that ends a line. -/
 def State.Every (P : Handlers μ → Prop) (s : State μ lim α) : Prop :=
   (∀ r, s.root = some r → r.Every P) ∧ s.session.Every P ∧ Grab.Holds (HitTarget.Every P) s.grab ∧
     Magnify.Holds (HitTarget.Every P) s.pinch ∧ (∀ r, s.hover = some r → r.target.Every P) ∧
-      ∀ c, s.contest = some c → c.recipient.target.Every P
+      (∀ c, s.contest = some c → c.recipient.target.Every P) ∧ ∀ ed, s.editor = some ed → ed.input.history.Lined
 
 /-- A new route keeps no view. -/
 theorem State.Every.initial (P : Handlers μ → Prop) (gate : α) : (State.initial gate : State μ lim α).Every P :=
   ⟨fun _ no => (nomatch no),Lifecycle.empty_every,fun _ no => (nomatch no),fun _ no => (nomatch no),
-    fun _ no => (nomatch no),fun _ no => (nomatch no)⟩
+    fun _ no => (nomatch no),fun _ no => (nomatch no),fun _ no => (nomatch no)⟩
 
 /-- A weaker property. -/
 theorem State.Every.mono {P R : Handlers μ → Prop} (sub : ∀ h, P h → R h) {s : State μ lim α} (h : s.Every P) :
     s.Every R :=
   have target {t : HitTarget μ lim} (h : t.Every P) : t.Every R := fun a mem => sub _ (h a mem)
   ⟨fun r eq => (h.1 r eq).mono sub,fun i x eq => sub _ (h.2.1 i x eq),fun g eq => target (h.2.2.1 g eq),
-    fun g eq => target (h.2.2.2.1 g eq),fun r eq => target (h.2.2.2.2.1 r eq),fun c eq => target (h.2.2.2.2.2 c eq)⟩
+    fun g eq => target (h.2.2.2.1 g eq),fun r eq => target (h.2.2.2.2.1 r eq),fun c eq => target (h.2.2.2.2.2.1 c eq),
+    h.2.2.2.2.2.2⟩
 
 /-- A drag that starts takes the press from the gestures and brings no view. -/
 theorem State.Every.arm {P : Handlers μ → Prop} {s : State μ lim α} (h : s.Every P) (pending : DragDrop.State lim) :
     (s.arm pending).Every P := by
-  refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun c eq => ?_⟩
+  refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun c eq => ?_,h.2.2.2.2.2.2⟩
   unfold State.arm at eq
   dsimp only at eq
   split at eq
   · contradiction
-  · exact h.2.2.2.2.2 c eq
+  · exact h.2.2.2.2.2.1 c eq
+
+/-- Another text in the field of one line. -/
+theorem State.Every.typed {P : Handlers μ → Prop} {s : State μ lim α} (h : s.Every P) {editor : Option (Editor lim)}
+    (own : ∀ ed, editor = some ed → ed.input.history.Lined) : ({s with editor} : State μ lim α).Every P :=
+  ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,h.2.2.2.2.2.1,own⟩
+
+private theorem Editor.endLocal_history (ed : Editor lim) : ed.endLocal.input.history = ed.input.history := by
+  unfold Editor.endLocal
+  split <;> rfl
+
+private theorem syncEditor_lined [Unicode.LineEndsAlone] {s : State μ lim α}
+    (h : ∀ ed, s.editor = some ed → ed.input.history.Lined) {m : Bool} {p : Option Point} {next : Option (Editor lim)}
+    (ok : syncEditor s m p = .ok next) : ∀ ed, next = some ed → ed.input.history.Lined := by
+  intro ed eq
+  subst eq
+  have fresh {x : String} {b : TextBuffer lim} (made : TextBuffer.ofString lim (Field.singleLine x) = .ok b) :
+      (EditHistory.start b).Lined := .start (by rw [TextBuffer.ofString_text made]; exact .of_singleLine _)
+  have kept {q : Editor lim → Bool} {ed : Editor lim} (same : s.editor.filter q = some ed) : ed.input.history.Lined :=
+    h ed (Option.eq_some_of_filter_eq_some same)
+  simp only [syncEditor,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | (cases ok; have own := kept (by assumption); first | exact own | exact own.select _ _)
+    | (cases ok; have own := fresh (by assumption); first | exact own | exact own.select _ _)
+    | cases ok
+    | contradiction
 
 /-- What the router keeps and what it says. -/
 def Output.Says (P : Handlers μ → Prop) (Q : μ → Prop) (o : Output μ lim α) : Prop :=
@@ -8166,23 +8198,55 @@ private theorem focused_every {s : State μ lim α} (h : s.Every P) {t : HitTarg
   obtain ⟨_,_,root,shown,found⟩ := found
   exact .of_mem (h.1 root shown) (List.mem_of_find?_eq_some found)
 
-private theorem focusAt_says {s : State μ lim α} (h : s.Every P) (f : Focus.State) (m : Bool) (p : Option Point) :
+private theorem focusAt_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P) (f : Focus.State) (m : Bool) (p : Option Point) :
     (focusAt s f m p).Says P Q := by
   dsimp only [focusAt]
-  split <;> exact .quiet (by exact h)
+  split
+  · rename_i ok
+    exact .quiet (by exact h.typed (syncEditor_lined (by exact h.2.2.2.2.2.2) ok))
+  · exact .quiet (by exact h.typed fun _ no => (nomatch no))
 
 /-! ### Keys and text -/
 
+private theorem guarded_ok {ed : Option (Editor lim)} {act : TextInput.Act} {result : Result (TextInput lim)}
+    {input : TextInput lim} (ok : ed.elim result (·.input.guarded act result) = .ok input) : result = .ok input := by
+  cases ed with
+  | none => exact ok
+  | some ed =>
+    simp only [Option.elim_some,TextInput.guarded] at ok
+    split at ok
+    · split at ok
+      · cases ok
+      · split at ok
+        · cases ok
+        · exact ok
+    · exact ok
+
+private theorem editKey_lined {input next : TextInput lim} (own : input.history.Lined) {k : KeyEvent}
+    (does : editKey input k = some (.ok next)) : next.history.Lined := by
+  have edit {e : Edit} (ok : some (input.edit e) = some (.ok next)) (plain : ∀ t, e ≠ .insert t) : next.history.Lined :=
+    TextInput.edit_lined own (fun t eq => absurd eq (plain t)) (Option.some.inj ok)
+  unfold editKey at does
+  dsimp only at does
+  repeat' split at does
+  all_goals first
+    | exact edit does (fun _ => by simp)
+    | (cases does; first | exact own | exact own.redo | exact own.undo)
+    | (cases does; dsimp only; split <;> first | exact own.redo | exact own.undo)
+    | cases does
+
 private theorem changed_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
-    (act : TextInput.Act) (result : Result (TextInput lim)) : (changed cfg s act result).Says P Q := by
+    (act : TextInput.Act) {result : Result (TextInput lim)} (new : ∀ input, result = .ok input → input.history.Lined) :
+    (changed cfg s act result).Says P Q := by
   unfold changed
   split
   · exact .quiet (by exact h)
-  · rename_i found
+  · rename_i input ed _ ok _ found
+    have h' := h.typed (editor := some {ed with input}) fun ed eq => by cases eq; exact new _ (guarded_ok ok)
     dsimp only
     split
-    · exact .quiet (by exact h)
-    · exact says_run given gives h (focused_every h found) _
+    · exact .quiet (by exact h')
+    · exact says_run given gives (by exact h') (focused_every h found) _
   · exact .quiet (by exact h)
 
 private theorem multiline_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
@@ -8215,7 +8279,7 @@ private theorem scroll_every {s : State μ lim α} (h : s.Every P) (n : HitTarge
       | (intro x hx; cases hx)
   · exact h
 
-private theorem keys_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+private theorem keys_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (k : KeyEvent) : (keys cfg s k).Says P Q := by
   unfold keys
   extract_lets s' t edit text reply widget
@@ -8227,6 +8291,11 @@ private theorem keys_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives 
     simp only [reply,Thunk.get,Option.bind_eq_bind,Option.bind_eq_some_iff] at eq
     obtain ⟨n,found,_,_,eq⟩ := eq
     exact given.keyReply _ _ _ _ (.weak gives (focused_every h' found)) eq said
+  have typed : ∀ result, edit = some result → ∀ input, result = .ok input → input.history.Lined := by
+    intro result eq input ok
+    subst ok
+    obtain ⟨ed,here,does⟩ := Option.bind_eq_some_iff.mp eq
+    exact editKey_lined (h'.2.2.2.2.2.2 ed here) does
   clear_value reply edit t
   split
   · cases t with
@@ -8239,7 +8308,7 @@ private theorem keys_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives 
   · rename_i d routed
     split
     · cases edit with
-      | some result => exact changed_says given gives h' _ _
+      | some result => exact changed_says given gives h' _ (typed result rfl)
       | none => exact .quiet h'
     · split
       · exact focusAt_says h' _ _ _
@@ -8263,18 +8332,38 @@ private theorem keys_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives 
         · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp routed
           cases eq
 
-private theorem physical_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
+private theorem physical_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
     (h : s.Every P) (k : KeyEvent) : (physical cfg s k).Says P Q := by
   unfold physical
   split
   · exact keys_says given gives (by exact h) k
   split
-  · exact keys_says given gives (by exact h) k
+  · refine keys_says given gives (h.typed fun ed eq => ?_) k
+    obtain ⟨ed,here,rfl⟩ := Option.map_eq_some_iff.mp eq
+    rw [ed.endLocal_history]
+    exact h.2.2.2.2.2.2 ed here
   split
   · exact .quiet (by exact h)
-  · exact changed_says given gives (by exact h) _ _
+  · rename_i ed here
+    have own := h.2.2.2.2.2.2 ed here
+    refine changed_says given gives (h.typed fun e eq => ?_) _ fun input ok => ?_
+    · cases eq
+      dsimp only
+      split
+      · rw [ed.endLocal_history]; exact own
+      · exact own
+    · unfold Editor.composition at ok
+      split at ok
+      · cases ok; exact own
+      · split at ok
+        · cases ok; exact own
+        · exact Compose.State.feed_lined _ _ own ok
+      · split at ok
+        · cases ok; exact own
+        · exact Compose.State.feed_lined _ _ own ok
 
-private theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
+/-- The views of the field with the keyboard. -/
+theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
     f.target.Every P := by
   unfold State.liveField at live
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
@@ -8285,22 +8374,100 @@ private theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField 
     cases eq
     exact focused_every h found
 
-private theorem setField_every {s : State μ lim α} (h : s.Every P) (o : Lifecycle.Owner) (t : FieldText lim) :
-    (s.setField o t).Every P := by cases t <;> exact h
+/-- The text of a field of one line has no line end, now and in its undo history. -/
+def FieldText.Lined : FieldText lim → Prop
+  | .line ed => ed.input.history.Lined
+  | .area _ => True
+
+private theorem setField_every {s : State μ lim α} (h : s.Every P) (o : Lifecycle.Owner) {t : FieldText lim}
+    (own : t.Lined) : (s.setField o t).Every P := by
+  cases t with
+  | line ed => exact h.typed fun e eq => by cases eq; exact own
+  | area => exact h
+
+/-- The text of the field with the keyboard. -/
+theorem live_lined {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
+    f.text.Lined := by
+  unfold State.liveField at live
+  simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
+  obtain ⟨t,found,_,_,live⟩ := live
+  split at live
+  · cases live; trivial
+  · obtain ⟨ed,here,eq⟩ := Option.bind_eq_some_iff.mp live
+    cases eq
+    exact h.2.2.2.2.2.2 ed here
+
+private theorem FieldText.Lined.endLocal {t : FieldText lim} (own : t.Lined) : t.endLocal.Lined := by
+  cases t with
+  | line ed => exact (ed.endLocal_history ▸ own : ed.endLocal.input.history.Lined)
+  | area ed => simp only [FieldText.endLocal]; split <;> trivial
+
+private theorem FieldText.Lined.cut {t next : FieldText lim} (own : t.Lined) (ok : t.cut = .ok next) : next.Lined := by
+  cases t with
+  | line ed =>
+    simp only [FieldText.cut] at ok
+    cases done : ed.input.edit (.insert "") with
+    | error _ => rw [done] at ok; cases ok
+    | ok input =>
+      rw [done] at ok
+      cases ok
+      exact ed.input.edit_lined own (fun _ eq => by cases eq; exact .empty) done
+  | area ed =>
+    simp only [FieldText.cut] at ok
+    cases done : ed.command (.edit (.insert "")) with
+    | error _ => rw [done] at ok; cases ok
+    | ok _ => rw [done] at ok; cases ok; trivial
+
+private theorem FieldText.Lined.paste [Unicode.LineEndsAlone] {t next : FieldText lim} (own : t.Lined) {text : String}
+    (ok : t.paste text = .ok next) : next.Lined := by
+  cases t with
+  | line ed =>
+    simp only [FieldText.paste] at ok
+    cases done : TextField.insert ed.input text with
+    | error _ => rw [done] at ok; cases ok
+    | ok input =>
+      rw [done] at ok
+      cases ok
+      exact ed.input.edit_lined own (fun _ eq => by cases eq; exact .of_singleLine _) done
+  | area ed =>
+    simp only [FieldText.paste] at ok
+    cases done : ed.command (.edit (.insert text)) with
+    | error _ => rw [done] at ok; cases ok
+    | ok _ => rw [done] at ok; cases ok; trivial
+
+/-- The text after a paste that the field has taken. -/
+theorem FieldText.Lined.pasted [Unicode.LineEndsAlone] {t next : FieldText lim} (own : t.Lined) {text : String}
+    (ok : t.guarded (do lim.check .clipboard text.utf8ByteSize; t.paste text) = .ok next) : next.Lined := by
+  refine own.paste (text := text) ?_
+  have ok : (do lim.check .clipboard text.utf8ByteSize; t.paste text) = Except.ok next := by
+    unfold FieldText.guarded at ok
+    split at ok
+    · split at ok
+      · cases ok
+      · split at ok
+        · exact ok ▸ by assumption
+        · cases ok
+    · exact ok
+  simp only [bind,Except.bind] at ok
+  split at ok
+  · cases ok
+  · exact ok
 
 private theorem fieldAnswer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (token : Option UserActivation)
     (held : Bool) {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f)
     (action : TextField.Action) : (fieldAnswer cfg token held s f action).Says P Q := by
   have own := live_every h live
+  have line := live_lined h live
   unfold fieldAnswer
   repeat' split
   all_goals first
     | exact .quiet (by exact h)
-    | exact .quiet (setField_every h _ _)
-    | exact says_run given gives (setField_every h _ _) own _
+    | exact .quiet (setField_every h _ line.endLocal)
+    | exact .quiet (setField_every h _ (line.cut (by assumption)))
+    | exact says_run given gives (setField_every h _ (line.cut (by assumption))) own _
 
 /-- The answer to a paste. -/
-theorem pasted_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem pasted_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (ticket : Nat) (text : String) : (pasted cfg s ticket text).Says P Q := by
   unfold pasted
   split
@@ -8316,9 +8483,11 @@ theorem pasted_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s 
     · exact .quiet (by exact h)
     split
     · exact .quiet (by exact h)
-    · split
-      · exact .quiet (setField_every (s := {s with pasting := none}) h _ _)
-      · exact says_run given gives (setField_every (s := {s with pasting := none}) h _ _) own _
+    · rename_i next ok
+      have new : next.Lined := (live_lined (s := {s with pasting := none}) h live).pasted ok
+      split
+      · exact .quiet (setField_every (s := {s with pasting := none}) h _ new)
+      · exact says_run given gives (setField_every (s := {s with pasting := none}) h _ new) own _
 
 /-! ### The pointer -/
 
@@ -8336,8 +8505,9 @@ private theorem advance_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Giv
   split
   · exact .quiet h
   rename_i c open'
-  have own := h.2.2.2.2.2 c open'
-  refine says_plain (by exact ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun d eq => by cases eq; exact own⟩) fun m mem => ?_
+  have own := h.2.2.2.2.2.1 c open'
+  refine says_plain (by exact ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun d eq => by cases eq; exact own,
+    h.2.2.2.2.2.2⟩) fun m mem => ?_
   obtain ⟨d,_,told⟩ := Option.bind_eq_some_iff.mp (Option.mem_toList.mp mem)
   unfold dragMessage at told
   split at told
@@ -8358,14 +8528,15 @@ private theorem advance_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Giv
 private theorem cancelContest_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
     (h : s.Every P) : (cancelContest cfg s).Says P Q := by
   have out := advance_says given gives h .cancel
-  exact ⟨⟨out.1.1,out.1.2.1,out.1.2.2.1,out.1.2.2.2.1,out.1.2.2.2.2.1,fun _ no => (nomatch no)⟩,out.2⟩
+  exact ⟨⟨out.1.1,out.1.2.1,out.1.2.2.1,out.1.2.2.2.1,out.1.2.2.2.2.1,fun _ no => (nomatch no),
+    out.1.2.2.2.2.2.2⟩,out.2⟩
 
 private theorem beginContest_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
     (h : s.Every P) {r : Grab.Recipient μ lim} (own : r.target.Every P) (p : Option Point) :
     (beginContest cfg s r p).Says P Q := by
   have open' {t : State μ lim α} (h : t.Every P) {c : Contest μ lim} (same : c.recipient = r) :
       ({t with contest := some c} : State μ lim α).Every P := by
-    refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun d eq => ?_⟩
+    refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun d eq => ?_,h.2.2.2.2.2.2⟩
     cases eq
     rw [same]
     exact own
@@ -8395,7 +8566,7 @@ private theorem refreshContest_says (given : cfg.Gives Q) (gives : ∀ h, P h �
       repeat' split
       all_goals rfl
     refine .quiet (by
-      refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun d eq => ?_⟩
+      refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun d eq => ?_,h.2.2.2.2.2.2⟩
       cases eq
       rw [same]
       exact .of_mem tree (Grab.refresh_live _ _ _ found).1)
@@ -8421,9 +8592,11 @@ private theorem dragSelection_every {s : State μ lim α} (h : s.Every P) (r : G
     (dragSelection s r p).Every P := by
   simp only [dragSelection,Id.run,pure]
   repeat' split
-  all_goals exact h
+  all_goals first
+    | exact h
+    | exact h.typed fun e eq => by cases eq; exact (h.2.2.2.2.2.2 _ (by assumption)).select _ _
 
-private theorem delivery_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (ctx : Grab.Context μ lim)
+private theorem delivery_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (ctx : Grab.Context μ lim)
     {s : State μ lim α} (h : s.Every P) {d : Grab.Delivery μ lim} (own : d.recipient.target.Every P) :
     (delivery cfg ctx s d).Says P Q := by
   have note {t : State μ lim α} (h : t.Every P) : (notify cfg t d).Says P Q := notify_says given gives h own
@@ -8460,8 +8633,8 @@ private theorem delivery_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gi
   · rename_i b p tap
     have a := advance_says given gives h (.event s.activation.now ⟨.pointer p,false⟩)
     refine a.merge (notify_says given gives ?_ own)
-    refine ⟨a.1.1,a.1.2.1,a.1.2.2.1,a.1.2.2.2.1,a.1.2.2.2.2.1,fun c eq => ?_⟩
-    exact a.1.2.2.2.2.2 c (Option.eq_some_of_filter_eq_some eq)
+    refine ⟨a.1.1,a.1.2.1,a.1.2.2.1,a.1.2.2.2.1,a.1.2.2.2.2.1,fun c eq => ?_,a.1.2.2.2.2.2.2⟩
+    exact a.1.2.2.2.2.2.1 c (Option.eq_some_of_filter_eq_some eq)
   · rename_i e
     have a := advance_says given gives h (.event s.activation.now e)
     have both := a.merge (note a.1)
@@ -8492,7 +8665,7 @@ private theorem delivery_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gi
       · exact both
   · exact note h
 
-private theorem dispatch_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (ctx : Grab.Context μ lim)
+private theorem dispatch_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (ctx : Grab.Context μ lim)
     {s : State μ lim α} (h : s.Every P) {start : Option Grab.Token} {batch : Grab.Batch μ lim start}
     (tells : batch.Tells (HitTarget.Every P)) : (dispatch cfg ctx s batch).Says P Q := by
   have run (xs : List (Grab.Delivery μ lim)) (own : ∀ d ∈ xs, d.recipient.target.Every P) (o : Output μ lim α)
@@ -8571,7 +8744,7 @@ private theorem track_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives
   · rename_i ctx found
     exact hover_says given gives (by exact h) (hoverAt_every (context_every h found) _ _) _ _ _
 
-private theorem pointer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+private theorem pointer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (e : Event) : (pointer cfg s e).Says P Q := by
   unfold pointer
   extract_lets point move sample a
@@ -8614,7 +8787,7 @@ private theorem endPinch_says (gives : ∀ h, P h → h.Gives Q) {s : State μ l
     (endPinch s).Says P Q :=
   says_plain (h.follow (pinch := none) fun _ no => (nomatch no)) (pinched gives (Magnify.finish_tells h.2.2.2.1))
 
-private theorem lose_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
+private theorem lose_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
     (lose cfg s).Says P Q := by
   unfold lose
   extract_lets cancelled a
@@ -8625,16 +8798,17 @@ private theorem lose_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives 
     · exact dispatch_says given gives _ h (Grab.finish_tells h.2.2.1)
   have two : a.Says P Q := cancelContest_says given gives one.1
   refine one.merge (two.merge (track_says given gives ?_ _ _ _ _))
-  exact ⟨two.1.1,two.1.2.1,fun _ no => (nomatch no),two.1.2.2.2⟩
+  exact ⟨two.1.1,two.1.2.1,fun _ no => (nomatch no),two.1.2.2.2.1,two.1.2.2.2.2.1,two.1.2.2.2.2.2.1,
+    fun _ no => (nomatch no)⟩
 
-private theorem reset_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
+private theorem reset_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
     (reset cfg s).Says P Q :=
   have told := endPinch_says gives h
   told.merge (lose_says given gives told.1)
 
 /-! ### Every event -/
 
-private theorem routeEvent_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
+private theorem routeEvent_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
     (h : s.Every P) (e : Event) : (routeEvent cfg s e).Says P Q := by
   unfold routeEvent
   split
@@ -8650,16 +8824,23 @@ private theorem routeEvent_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.
       split
       · exact multi
       · exact physical_says given gives multi.1 _
-  · split
+  · rename_i text _
+    split
     · exact .quiet h
     split
     · exact multiline_says given gives h e none
     split
     · exact .quiet h
-    · dsimp only
+    · rename_i ed here
+      have own := h.2.2.2.2.2.2 ed here
+      dsimp only
       split
       · exact .quiet h
-      · exact changed_says given gives (by exact h) _ _
+      · refine changed_says given gives (h.typed fun e eq => ?_) _ fun input ok => ed.input.step_lined own ?_ ok
+        · cases eq; rw [ed.endLocal_history]; exact own
+        · cases text with
+          | commit | replace => exact .of_singleLine _
+          | preedit | cancel => trivial
   · exact .quiet h
 
 private theorem registration_gives {β : Type} {R : β → Prop} (ctx : Grab.Context μ lim) (tree : ctx.root.Every P)
@@ -8689,7 +8870,7 @@ theorem deliver_says (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h
   exact registration_gives (R := fun f => ∀ d, Q (f d)) ctx (context_every h here) _
     (fun h f own eq d => (gives h own).onFileDrop f d eq) has _
 
-private theorem receive_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+private theorem receive_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (e : Event) : (receive cfg s e).Says P Q := by
   simp only [receive,Id.run,pure]
   split
@@ -8706,7 +8887,7 @@ private theorem receive_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Giv
     · exact out.2 m mem
   · exact routeEvent_says given gives (by exact h) e
 
-private theorem answer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (token : Option UserActivation)
+private theorem answer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (token : Option UserActivation)
     {s : State μ lim α} (h : s.Every P) (e : Event) : (answer cfg token s e).Says P Q := by
   rcases answer_cases cfg token s e with eq | ⟨k,action,f,_,_,live,eq⟩ <;> rw [eq]
   · exact receive_says given gives h e
@@ -8729,7 +8910,7 @@ theorem subscribed_gives {subs : List (Sub μ)} (given : ∀ s ∈ subs, s.Gives
     exact own _
   · contradiction
 
-private theorem deliver_keeps (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (es : List Event)
+private theorem deliver_keeps [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (es : List Event)
     {acc : Output μ lim α} (h : acc.Says P Q) : (es.foldl (deliver cfg) acc).Says P Q := by
   induction es generalizing acc with
   | nil => exact h
@@ -8745,7 +8926,7 @@ private theorem deliver_keeps (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gi
     · exact out.2 m mem
     · exact h.2 m mem
 
-private theorem folded (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+private theorem folded [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (es : List Event) (v : Validator.State) (seen : List Event) (errors : List Error) (clips : List Clip) :
     let out := es.foldl (deliver cfg) {state := s}
     ({state := {out.state with stream := v},events := seen,emissions := out.emissions.reverse,errors,clips} :
@@ -8755,7 +8936,7 @@ private theorem folded (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) 
   simpa [Output.messages] using mem
 
 /-- Native events. -/
-theorem batch_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem batch_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) (raw : List RawEvent) : (batch cfg s now raw).Says P Q :=
   folded given gives (s := {s with activation := s.activation.tick lim now}) h _ _ _ _ _
 
@@ -8773,7 +8954,7 @@ theorem news_gives {subs : List (Sub μ)} (given : ∀ s ∈ subs, s.Gives Q) :
     | exact given _ (List.fst_mem_of_mem_zipIdx here)
 
 /-- One native event. -/
-theorem native_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem native_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) (raw : RawEvent) : (native cfg s now raw).Says P Q := batch_says given gives h now [raw]
 
 /-- A cut that a host refuses is heard by the subscriptions alone. -/
@@ -8785,12 +8966,12 @@ theorem refusedCut_says (given : cfg.Gives Q) {s : State μ lim α} (h : s.Every
   exact subscribed_gives given.subscriptions _ _ said here
 
 /-- The loss of the pointing device. -/
-theorem cancelPointer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem cancelPointer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) : (cancelPointer cfg s now).Says P Q :=
   folded given gives (s := {s with activation := s.activation.tick lim now}) h _ _ _ _ _
 
 /-- The end of a press on a protected view that is too long. -/
-theorem expired_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
+theorem expired_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
     (expired cfg s).Says P Q := by
   have done {out : Output μ lim α} (says : out.Says P Q) :
       ({out with state := {out.state with grab := none, approved := none}} : Output μ lim α).Says P Q :=
@@ -8804,18 +8985,19 @@ theorem expired_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s
   · exact .quiet h
 
 /-- The time. -/
-theorem clock_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem clock_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) : (clock cfg s now).Says P Q := by
   have late := expired_says given gives (s := {s with activation := s.activation.tick lim now}) h
   have out := late.merge (advance_says given gives late.1 (.tick (s.activation.tick lim now).now))
   unfold clock
   dsimp only
   split
-  · exact ⟨⟨out.1.1,out.1.2.1,out.1.2.2.1,out.1.2.2.2.1,out.1.2.2.2.2.1,fun _ no => (nomatch no)⟩,out.2⟩
+  · exact ⟨⟨out.1.1,out.1.2.1,out.1.2.2.1,out.1.2.2.2.1,out.1.2.2.2.2.1,fun _ no => (nomatch no),
+      out.1.2.2.2.2.2.2⟩,out.2⟩
   · exact out
 
 /-- A new scale. -/
-theorem rescale_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem rescale_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (ratio : Rat) : (rescale cfg s ratio).Says P Q := by
   unfold rescale
   extract_lets told s' cancelled result edge point
@@ -8826,11 +9008,12 @@ theorem rescale_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s
     · exact .quiet one.1
     · exact dispatch_says given gives _ one.1 (Grab.finish_tells one.1.2.2.1)
   have all : result.Says P Q := one.merge (two.merge (cancelContest_says given gives two.1))
-  exact ⟨⟨all.1.1,one.1.2.1,fun _ no => (nomatch no),all.1.2.2.2.1,all.1.2.2.2.2.1,fun _ no => (nomatch no)⟩,all.2⟩
+  exact ⟨⟨all.1.1,one.1.2.1,fun _ no => (nomatch no),all.1.2.2.2.1,all.1.2.2.2.2.1,fun _ no => (nomatch no),
+    all.1.2.2.2.2.2.2⟩,all.2⟩
 
 /-- A new view. Its handlers take the place of the old ones, and the old ones hear of the end of a press, of a pinch
 and of the lifetimes that are over. -/
-theorem present_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem present_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) {root : LaidOut μ lim} (new : root.Every P) : (present cfg s now root).Says P Q := by
   have life := Lifecycle.step_every gives h.2.1 (tree := some root.source) fun r eq => by cases eq; exact new.own
   have tree : ∀ t ∈ HitTarget.frontToBack root, t.Every P := fun _ mem => .of_mem new mem
@@ -8867,7 +9050,7 @@ theorem present_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s
   · exact life.2 m mem
 
 /-- The end of the window. -/
-theorem close_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
+theorem close_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
     (close cfg s).Says P Q := by
   have out := reset_says given gives h
   have life := Lifecycle.step_every gives h.2.1 (tree := none) fun _ no => (nomatch no)
@@ -8877,7 +9060,7 @@ theorem close_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s :
   exact mem.elim (out.2 m) (life.2 m)
 
 /-- A request of the program for the focus. It says nothing. -/
-theorem requestFocus_says {s : State μ lim α} (h : s.Every P) (id : NodeId) : (requestFocus cfg s id).Says P Q :=
+theorem requestFocus_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P) (id : NodeId) : (requestFocus cfg s id).Says P Q :=
   focusAt_says h _ _ _
 
 end

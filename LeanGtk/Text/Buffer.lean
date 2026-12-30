@@ -45,6 +45,13 @@ def ofString (lim : Limits) (s : String) : Result (TextBuffer lim) :=
     .ok ⟨s, gs, gs.size, gs.size, h, rfl, Nat.le_refl _, Nat.le_refl _⟩
   else .error (.limitExceeded .paragraphBytes s.utf8ByteSize lim.paragraphBytes)
 
+/-- The buffer has the given text. -/
+theorem ofString_text {s : String} {b : TextBuffer lim} (ok : ofString lim s = .ok b) : b.text = s := by
+  unfold ofString at ok
+  split at ok
+  · cases ok; rfl
+  · cases ok
+
 /-- Number of extended grapheme clusters in the buffer. -/
 def length (b : TextBuffer lim) : Nat := b.clusters.size
 

@@ -546,6 +546,41 @@ def lookup (first last : Nat) : Option String := do
   guard (last < 128)
   ((results.binSearch (first * 128 + last,"") (fun a b => a.1 < b.1))).map Prod.snd
 
+private theorem found_mem {α : Type} (lt : α → α → Bool) (as : Array α) (k : α) {x : α}
+    (found : as.binSearch k lt = some x) : x ∈ as := by
+  have search (lo : Fin (as.size+1)) (hi : Fin as.size) (le : lo.1 ≤ hi.1)
+      (found : Array.binSearchAux lt id as k lo hi le = some x) : x ∈ as := by
+    fun_induction Array.binSearchAux lt id as k lo hi le with
+    | case5 => exact Array.mem_of_getElem (Option.some.inj found)
+    | _ => simp_all
+  unfold Array.binSearch at found
+  dsimp only at found
+  repeat' split at found
+  all_goals first
+    | exact search _ _ _ found
+    | cases found
+
+private def lineless (r : Nat × String) : Bool :=
+  r.2.toList.all fun c => !([10,11,12,13,0x85,0x2028,0x2029].contains c.toNat)
+
+private theorem results_lineless : results.toList.all lineless = true := by
+  simp only [results,Array.toList_append,List.all_append,Bool.and_eq_true]
+  repeat' apply And.intro
+  -- Block by block: for the whole table at once the kernel needs too much memory.
+  all_goals decide +kernel
+
+/-- No sequence gives a character that ends a line. -/
+theorem lookup_line {first last : Nat} {text : String} (found : lookup first last = some text) :
+    ∀ c ∈ text.toList, c.toNat ∉ [10,11,12,13,0x85,0x2028,0x2029] := by
+  have all := results_lineless
+  unfold lookup at found
+  generalize results = table at found all
+  simp only [Option.bind_eq_bind,Option.bind_eq_some_iff,Option.map_eq_some_iff] at found
+  obtain ⟨_,_,r,found,rfl⟩ := found
+  intro c mem
+  have := List.all_eq_true.mp (List.all_eq_true.mp all r (Array.mem_toList_iff.mpr (found_mem _ _ _ found))) c mem
+  simpa using this
+
 /-- The largest supported sequence has three keys, so pending state never
 needs a variable-length buffer. -/
 inductive State where
@@ -648,6 +683,24 @@ theorem State.commit_once (s : State) (plain : KeyEvent → Option String) (k : 
     s.feed plain (.key k) = ⟨.idle,[.key k,.text (.commit value)]⟩ := by
   rw [feed,h]
   rfl
+
+/-- What a sequence commits is a result of the table. -/
+theorem State.commit_from {s : State} {k : KeyEvent} {value : String} (h : s.decideKey k = .commit value) :
+    ∃ first last, lookup first last = some value := by
+  have done {n : Nat} {l : LogicalKey} (h : complete n l = .commit value) : ∃ first last, lookup first last = some value := by
+    unfold complete at h
+    dsimp only at h
+    split at h
+    · rename_i t found
+      cases h
+      obtain ⟨last,_,found⟩ := Option.bind_eq_some_iff.mp found
+      exact ⟨n,last,found⟩
+    · cases h
+  simp only [decideKey,Id.run,pure] at h
+  repeat' split at h
+  all_goals first
+    | exact done h
+    | cases h
 
 /-- No release advances a prefix or emits text, even with an incorrect
 printable fallback supplied by the caller. -/

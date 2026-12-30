@@ -100,6 +100,71 @@ theorem partition (s : String) :
   have h := partition_fold s.toList {} (by simp)
   simpa [clusters, String.foldl_eq_foldl_toList, String.join_nil] using h
 
+-- What `clusters_inner` says about one cluster.
+private def Inner (g : String) : Prop :=
+  ∃ r rest, g.toList = r :: rest ∧ ∀ c ∈ rest, control (graphemeBreak c.toNat) = true → graphemeBreak r.toNat = "CR"
+
+private theorem inner_step {st : State} (all : ∀ g ∈ st.rev, Inner g)
+    (last : st.ctx.prev = "CR" → ∀ g ∈ st.rev.head?, ∃ r rest, g.toList = r :: rest ∧ graphemeBreak r.toNat = "CR")
+    (c : Char) : (∀ g ∈ (step st c).rev, Inner g) ∧
+      ((step st c).ctx.prev = "CR" → ∀ g ∈ (step st c).rev.head?, ∃ r rest, g.toList = r :: rest ∧ graphemeBreak r.toNat = "CR") := by
+  have single : Inner (String.singleton c) := ⟨c,[],by simp,by simp⟩
+  obtain ⟨ctx,rev⟩ := st
+  simp only [step,advance] at *
+  cases rev with
+  | nil => exact ⟨by simpa [insert] using single,fun is g mem => by simp [insert] at mem; subst mem; exact ⟨c,[],by simp,is⟩⟩
+  | cons g gs =>
+    generalize br : boundary ctx (graphemeBreak c.toNat) (indicConjunctBreak c.toNat) (extendedPictographic c.toNat) = b
+    cases b with
+    | true =>
+      refine ⟨?_,fun is g mem => by simp [insert] at mem; subst mem; exact ⟨c,[],by simp,is⟩⟩
+      intro x mem
+      simp only [insert,↓reduceIte,List.mem_cons] at mem
+      rcases mem with rfl | mem
+      · exact single
+      · exact all x (List.mem_cons.mpr mem)
+    | false =>
+      -- A control character joins only as LF after CR.
+      have why : control (graphemeBreak c.toNat) = true → ctx.prev = "CR" ∧ graphemeBreak c.toNat = "LF" := by
+        intro is
+        unfold boundary at br
+        dsimp only at br
+        split at br
+        · rename_i h; simpa using h
+        · simp [is] at br
+      obtain ⟨r,rest,text,inside⟩ := all g (.head _)
+      refine ⟨?_,fun is => ?_⟩
+      · intro x mem
+        simp only [insert,Bool.false_eq_true,↓reduceIte,List.mem_cons] at mem
+        rcases mem with rfl | mem
+        · refine ⟨r,rest ++ [c],by simp [text],fun d mem ctl => ?_⟩
+          rcases List.mem_append.mp mem with mem | mem
+          · exact inside d mem ctl
+          · cases List.mem_singleton.mp mem
+            obtain ⟨r',_,text',cr⟩ := last (why ctl).1 g rfl
+            rw [text] at text'
+            cases text'
+            exact cr
+        · exact all x (.tail _ mem)
+      · have := (why (by simp [control,is])).2
+        rw [is] at this
+        exact absurd this (by decide)
+
+/-- **Which characters a cluster can have behind its first one.** A control character is there only as LF after CR,
+and then the cluster begins with CR. -/
+theorem clusters_inner (s : String) : ∀ g ∈ clusters s, ∃ r rest, g.toList = r :: rest ∧
+    ∀ c ∈ rest, graphemeBreak c.toNat ∈ ["CR","LF","Control"] → graphemeBreak r.toNat = "CR" := by
+  have fold (cs : List Char) (st : State) (all : ∀ g ∈ st.rev, Inner g)
+      (last : st.ctx.prev = "CR" → ∀ g ∈ st.rev.head?, ∃ r rest, g.toList = r :: rest ∧ graphemeBreak r.toNat = "CR") :
+      ∀ g ∈ (cs.foldl step st).rev, Inner g := by
+    induction cs generalizing st with
+    | nil => exact all
+    | cons c cs ih => exact ih _ (inner_step all last c).1 (inner_step all last c).2
+  intro g mem
+  obtain ⟨r,rest,text,inside⟩ := fold s.toList {} (by simp) (by simp) g (by
+    simpa [clusters,String.foldl_eq_foldl_toList] using mem)
+  exact ⟨r,rest,text,fun c mem ctl => inside c mem (by simpa [control,or_assoc] using ctl)⟩
+
 private def plain (ctx : Context) : Prop :=
   (ctx.prev = "" ∨ ctx.prev = "Other" ∨ ctx.prev = "Control" ∨ ctx.prev = "LF") ∧
     ctx.linked = false ∧ ctx.joined = false

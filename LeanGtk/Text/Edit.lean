@@ -290,6 +290,37 @@ theorem replaced_shape {b next : TextBuffer lim} {e : Edit} {first last : Nat} {
   show _ ≤ (Grapheme.clusters (b.slice 0 first ++ s ++ b.slice last b.length)).size
   omega
 
+/-- **The text after a command**: the replacement that `replaced` names, and the same text without one. -/
+theorem apply_text {b next : TextBuffer lim} {e : Edit} (ok : b.apply e = .ok next) :
+    next.text = match b.replaced e with
+      | some (first,last,s) => b.slice 0 first ++ s ++ b.slice last b.length
+      | none => b.text := by
+  have put {first last : Nat} {s : String} (is : replace b first last s = .ok next) :
+      next.text = b.slice 0 first ++ s ++ b.slice last b.length := by
+    simp only [replace,bind,Except.bind,ofString] at is
+    split at is <;> try contradiction
+    split at is <;> try contradiction
+    rename_i c built
+    split at built <;> try contradiction
+    cases built
+    cases is
+    rfl
+  cases e <;> simp only [replaced,apply] at ok ⊢
+  · exact put ok
+  · split at ok
+    · rename_i h; simp only [h,↓reduceIte]; exact put ok
+    · rename_i h
+      split at ok
+      · rename_i h'; simp only [h,h',↓reduceIte]; cases ok; rfl
+      · rename_i h'; simp only [h,h']; exact put ok
+  · split at ok
+    · rename_i h; simp only [h,↓reduceIte]; exact put ok
+    · rename_i h
+      split at ok
+      · rename_i h'; simp only [h,h',↓reduceIte]; cases ok; rfl
+      · rename_i h'; simp only [h,h']; exact put ok
+  all_goals cases ok; rfl
+
 /-- T-3. Every successful command produces a valid buffer. -/
 theorem apply_valid {b next : TextBuffer lim} {e : Edit} (_h : b.apply e = .ok next) :
     next.Valid := next.valid

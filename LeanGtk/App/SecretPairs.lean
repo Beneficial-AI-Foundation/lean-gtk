@@ -267,6 +267,52 @@ theorem changed_twin (cfg : Config μ lim α) {s t : State μ lim α} {c d : Edi
           simp only [p,p',beq_self_eq_true,Bool.not_false,Bool.and_true,↓reduceIte]
           exact .inl ⟨trivial,trivial⟩
 
+/-- The same for the two states: they differ from the old ones in the editors alone, and each new editor has the result of
+its edit. What the program hears is the text of the new editor. -/
+theorem changed_pair (cfg : Config μ lim α) {s t : State μ lim α} {c d : Editor lim} {u v : HitTarget μ lim}
+    (left : s.editor = some c) (right : t.editor = some d) (view : focused s = some u) (view' : focused t = some v)
+    (hidden : c.input.secret = true) (same : c.Alike d)
+    {act act' : TextInput.Act} {r q : Result (TextInput lim)} (twin : Twin c.input d.input act act' r q) :
+    (∃ e, changed cfg s act r = {state := s,errors := [e]} ∧ changed cfg t act' q = {state := t,errors := [e]}) ∨
+      ∃ m n, r = .ok m ∧ q = .ok n ∧ Editor.Alike {c with input := m} {d with input := n} ∧ ∃ silent : Bool,
+        changed cfg s act r = {state := {s with editor := some {c with input := m}},emissions := if silent then [] else
+          EventDispatch.emissions (EventDispatch.run u (.changed m.buffer.text) cfg.handler)} ∧
+        changed cfg t act' q = {state := {t with editor := some {d with input := n}},emissions := if silent then [] else
+          EventDispatch.emissions (EventDispatch.run v (.changed n.buffer.text) cfg.handler)} := by
+  obtain ⟨kind,result,quiet⟩ := twin
+  subst kind
+  obtain ⟨alike,idle⟩ := same.secret hidden
+  unfold changed
+  rw [left,right,view,view']
+  simp only [Option.elim_some]
+  cases x : c.input.guarded act r with
+  | error e =>
+    cases y : d.input.guarded act q with
+    | error f =>
+      rw [x,y] at result
+      cases (show e = f from result)
+      exact .inl ⟨e,rfl,rfl⟩
+    | ok n => rw [x,y] at result; exact result.elim
+  | ok m =>
+    cases y : d.input.guarded act q with
+    | error f => rw [x,y] at result; exact result.elim
+    | ok n =>
+      rw [x,y] at result
+      have next : TextInput.Alike m n := result
+      have ok := c.input.guarded_ok m act r x
+      have ok' := d.input.guarded_ok n act q y
+      refine .inr ⟨m,n,ok,ok',⟨same.owner,next.left.trans next.right.symm,fun no => ?_,fun _ => ⟨next,idle⟩⟩,
+        !c.input.tells act,?_,?_⟩
+      · rw [show m.secret = true from next.left] at no; cases no
+      · cases loud : c.input.tells act with
+        | true => simp [loud]
+        | false => simp [loud,(quiet loud).1 m ok]
+      · dsimp only
+        rw [← tells_same alike act]
+        cases loud : c.input.tells act with
+        | true => simp
+        | false => simp [(quiet loud).2 n ok']
+
 /-- The end of a dead-key sequence, as each other key of the field brings it. -/
 theorem Editor.Alike.endLocal {c d : Editor lim} (same : c.Alike d) : c.endLocal.Alike d.endLocal := by
   cases hidden : c.input.secret with
@@ -279,6 +325,16 @@ theorem Editor.Alike.endLocal {c d : Editor lim} (same : c.Alike d) : c.endLocal
     · exact same
     · exact ⟨same.owner,same.hidden,fun no => (by rw [show c.input.cancel.secret = _ from hidden] at no; cases no),
         fun _ => ⟨alike.cancel,rfl⟩⟩
+
+/-- An edit that both editors were asked for before they gave up a dead-key sequence. -/
+theorem Twin.endLocal {c d : Editor lim} {act act' : TextInput.Act} {r q : Result (TextInput lim)}
+    (twin : Twin c.input d.input act act' r q) : Twin c.endLocal.input d.endLocal.input act act' r q := by
+  have same (e : Editor lim) : e.endLocal.input.secret = e.input.secret ∧ e.endLocal.input.buffer = e.input.buffer := by
+    unfold Editor.endLocal
+    split <;> exact ⟨rfl,rfl⟩
+  refine ⟨twin.kind,?_,?_⟩
+  · simpa only [TextInput.guarded,(same c).1,(same d).1] using twin.result
+  · simpa only [TextInput.tells,(same c).1,(same c).2,(same d).2] using twin.quiet
 
 private theorem paste_guarded (c : Editor lim) (hidden : c.input.secret = true) (x : String) :
     (FieldText.line c).guarded (do lim.check .clipboard x.utf8ByteSize; (FieldText.line c).paste x) =

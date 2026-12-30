@@ -56,7 +56,7 @@ ends no line (`PlainChar`). Take two editors of plain text with the same number 
 selection, and two plain texts of the same length. Then all that the relation assumes about the reference editor holds:
 typing or pasting the two texts gives equal shapes or is refused in both, and so do the two deletions. The text
 is plain again after every edit, so this goes on. The limits have to leave room for every character, and the
-default limits do. That the printable ASCII characters are plain is computed by a test and not proved here. -/
+default limits do. The 95 printable ASCII characters are plain. -/
 def login_relation_plain : Prop :=
   (∀ (lim : Limits) (a b : TextInput lim) (s t : String),
     lim.secretLength * lim.secretCharacterBytes ≤ lim.paragraphBytes → 4 ≤ lim.secretCharacterBytes →
@@ -68,7 +68,8 @@ def login_relation_plain : Prop :=
       ∀ e next, e = .insert (Field.singleLine s) ∨ e = .deleteBackward ∨ e = .deleteForward →
         a.buffer.apply e = .ok next → Plain next.text) ∧
   Limits.default.secretLength * Limits.default.secretCharacterBytes ≤ Limits.default.paragraphBytes ∧
-  4 ≤ Limits.default.secretCharacterBytes
+  4 ≤ Limits.default.secretCharacterBytes ∧
+  ∀ c : Char, 32 ≤ c.toNat → c.toNat < 127 → PlainChar c
 
 /-- PRIMARY SPEC
 C-5, X-6. The password decides what the program shows only through the answers of the check. Run the program on two

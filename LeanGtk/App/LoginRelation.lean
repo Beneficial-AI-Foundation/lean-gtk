@@ -211,14 +211,13 @@ structure State.Alike (a b : State μ lim α) : Prop where
 theorem State.Alike.refl (s : State μ lim α) : s.Alike s :=
   ⟨rfl,rfl,fun _ => rfl,rfl,rfl,rel_refl Editor.Alike.refl _,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
-/-- The editor of the password field that has the keyboard, or `none` if no password field has it. -/
+/-- The editor of the password field that has the keyboard, or `none` if no password field has it. A field counts if its
+editor is one for a secret. So if this is `none`, the text with the keyboard is public, and equal in alike routes. -/
 def State.secretField (s : State μ lim α) : Option (Editor lim) :=
   s.liveField.bind fun f =>
-    if f.target.handlers.secretInput.isSome then
-      match f.text with
-      | .line ed => if ed.input.secret then some ed else none
-      | .area _ => none
-    else none
+    match f.text with
+    | .line ed => if ed.input.secret then some ed else none
+    | .area _ => none
 
 /-- The text for this request would go into the field with the keyboard now. -/
 def State.awaits (s : State μ lim α) (ticket : Nat) : Bool :=
@@ -227,7 +226,7 @@ def State.awaits (s : State μ lim α) (ticket : Nat) : Bool :=
   | _,_ => false
 
 /-- What agrees between the fields with the keyboard of two alike routes. -/
-private structure LiveAlike (f g : LiveField μ lim) : Prop where
+structure LiveAlike (f g : LiveField μ lim) : Prop where
   target : f.target.veil = g.target.veil
   owner : f.owner = g.owner
   text : (∃ a b, f.text = .line a ∧ g.text = .line b ∧ a.Alike b) ∨ ∃ e, f.text = .area e ∧ g.text = .area e
@@ -247,17 +246,23 @@ private theorem focused_veil (s : State μ lim α) : (focused s).map HitTarget.v
       funext t
       simp [HitTarget.soundPath_veil]
 
-private theorem live_alike {a b : State μ lim α} (same : a.Alike b) :
+/-- The views with the keyboard differ in the private text alone. -/
+theorem focused_alike {a b : State μ lim α} (same : a.Alike b) :
+    (focused a).map HitTarget.veil = (focused b).map HitTarget.veil := by
+  have focus : a.bare.focus = b.bare.focus := congrArg (fun s : State μ lim α => s.focus) same.rest
+  change a.focus = b.focus at focus
+  rw [focused_veil,focused_veil,focus,same.root]
+
+/-- The two sessions differ in handlers alone. -/
+theorem State.Alike.session {a b : State μ lim α} (same : a.Alike b) : a.session.Same b.session :=
+  ⟨same.ids,same.frame,same.births⟩
+
+theorem live_alike {a b : State μ lim α} (same : a.Alike b) :
     Option.Rel LiveAlike a.liveField b.liveField := by
   have rest {β : Type} (f : State μ lim α → β) : f a.bare = f b.bare := congrArg f same.rest
-  have focus : a.focus = b.focus := rest (·.focus)
   have many : a.multiline = b.multiline := rest (·.multiline)
-  have owner (i : NodeId) : Lifecycle.owner? a.session i = Lifecycle.owner? b.session i := by
-    have alive : Lifecycle.alive a.session.current i = Lifecycle.alive b.session.current i := by
-      rw [Bool.eq_iff_iff,Lifecycle.alive_iff,Lifecycle.alive_iff,same.ids]
-    simp only [Lifecycle.owner?,alive,Lifecycle.birth,same.frame,same.births]
-  have views : (focused a).map HitTarget.veil = (focused b).map HitTarget.veil := by
-    rw [focused_veil,focused_veil,focus,same.root]
+  have owner := same.session.owner
+  have views := focused_alike same
   unfold State.liveField
   cases x : focused a <;> cases y : focused b <;> simp only [x,y,Option.map_some,Option.map_none] at views
   · exact .none
@@ -281,11 +286,6 @@ private theorem live_alike {a b : State μ lim α} (same : a.Alike b) :
       · rename_i e f h
         exact .some ⟨views,rfl,.inl ⟨e,f,rfl,rfl,h⟩⟩
 
-private theorem LiveAlike.private_view {f g : LiveField μ lim} (h : LiveAlike f g) :
-    f.target.handlers.secretInput.isSome = g.target.handlers.secretInput.isSome := by
-  have := congrArg (fun t => (HitTarget.handlers t).secretInput.isSome) h.target
-  simpa [Handlers.veil] using this
-
 /-- **Alike routes agree on who gets the keys**, that is whether a password field has the keyboard, and their
 editors are alike. -/
 theorem State.Alike.secretField {a b : State μ lim α} (same : a.Alike b) :
@@ -295,16 +295,14 @@ theorem State.Alike.secretField {a b : State μ lim α} (same : a.Alike b) :
   cases x : a.liveField <;> cases y : b.liveField <;> rw [x,y] at live <;> cases live
   · exact .none
   rename_i f g h
-  simp only [Option.bind_some,h.private_view]
-  split
-  · rcases h.text with ⟨p,q,l,r,alike⟩ | ⟨e,l,r⟩
-    · rw [l,r]
-      simp only [alike.hidden]
-      split
-      · exact .some alike
-      · exact .none
-    · rw [l,r]; exact .none
-  · exact .none
+  simp only [Option.bind_some]
+  rcases h.text with ⟨p,q,l,r,alike⟩ | ⟨e,l,r⟩
+  · rw [l,r]
+    simp only [alike.hidden]
+    split
+    · exact .some alike
+    · exact .none
+  · rw [l,r]; exact .none
 
 /-- Alike routes agree on whether the answer to a paste is still wanted. -/
 theorem State.Alike.awaits {a b : State μ lim α} (same : a.Alike b) (ticket : Nat) :
@@ -496,12 +494,15 @@ inductive TodoAlike (s t : Option (Windows.WindowState Msg lim)) : HostInput Msg
   | pasted (ticket : Nat) {x y : String} {a b : Windows.WindowState Msg lim} (left : s = some a) (right : t = some b)
       (paste : Route.PasteAlike a.host.route b.host.route ticket x y) : TodoAlike s t (.pasted ticket x) (.pasted ticket y)
 
+/-- The model after these messages, by the step of the program. The check counts as refused. It is not known here, and
+the answer makes no difference: the secret is empty after an attempt, and the old field is gone. -/
+def after (m : Model) (waiting : List (Host.Pending Msg)) : Model :=
+  waiting.foldl (fun m p => step (fun _ => .refused) p.message m) m
+
 /-- The secret that the program will have when all messages of this window and of the unfinished input have
-arrived. -/
+arrived. An edit of a field that has gone counts for nothing, as in the program. -/
 def latest (m : Machine lim) (w : Windows.WindowState Msg lim) : Secret :=
-  (w.host.queue.items.toList ++ m.todo.flatMap (·.2.unread)).foldl (fun s p => match p.message with
-    | .typed _ t => t
-    | _ => s) m.state.model.secret
+  (after m.state.model (w.host.queue.items.toList ++ m.todo.flatMap (·.2.unread))).secret
 
 /-- The field for this secret would have this text. If so, the editor stays when the window is drawn again. -/
 def Secret.holds (s : Secret) (text : String) : Bool :=
@@ -510,6 +511,66 @@ def Secret.holds (s : Secret) (text : String) : Bool :=
 /-- The text of the editor is the one that the program has or is about to get. -/
 def settled (m : Machine lim) (w : Windows.WindowState Msg lim) : Option Bool :=
   w.host.route.editor.map fun ed => (latest m w).holds ed.input.buffer.text
+
+/-- A message does the same to the public part, whatever the secrets are. -/
+theorem step_shown {u v : Msg} (same : u.Alike lim v) {a b : Model} (shown : a.shown = b.shown) (answer : Outcome) :
+    (step (fun _ => answer) u a).shown = (step (fun _ => answer) v b).shown := by
+  obtain ⟨p,s⟩ := a
+  obtain ⟨q,t⟩ := b
+  cases shown
+  cases same with
+  | typed => simp only [step]; split <;> rfl
+  | same =>
+    cases u with
+    | typed => simp only [step]; split <;> rfl
+    | submit => simp only [step]; cases p.phase <;> rfl
+    | act => rfl
+
+/-- The same for all that waits. -/
+theorem after_shown {xs ys : List (Host.Pending Msg)} (same : Pairs (Waiting lim) xs ys) {a b : Model}
+    (shown : a.shown = b.shown) : (after a xs).shown = (after b ys).shown := by
+  induction xs generalizing a b ys with
+  | nil => cases ys with
+    | nil => exact shown
+    | cons => exact absurd same.1 (by simp)
+  | cons x xs ih => cases ys with
+    | nil => exact absurd same.1 (by simp)
+    | cons y ys =>
+      exact ih (ys := ys) ⟨by simpa using same.1,fun i p q l r => same.2 (i+1) p q (by simpa using l) (by simpa using r)⟩
+        (step_shown (same.2 0 x y rfl rfl).message shown .refused)
+
+/-- One text is empty if the other is. -/
+theorem _root_.LeanGtk.Route.Editor.Alike.empty {a b : Route.Editor lim} (same : a.Alike b) :
+    Secret.empty.holds a.input.buffer.text = Secret.empty.holds b.input.buffer.text := by
+  cases hidden : a.input.secret with
+  | false => rw [same.plain hidden]
+  | true =>
+    have count : a.input.buffer.length = b.input.buffer.length :=
+      congrArg (fun o => o.current.count) (same.secret hidden).1.outline
+    have blank (t : TextBuffer lim) : t.text = "" ↔ t.length = 0 := by
+      have parts := Grapheme.partition t.text
+      rw [← t.segmented] at parts
+      constructor
+      · intro e
+        rw [e] at parts
+        rw [TextBuffer.length,← Array.length_toList]
+        cases gs : t.clusters.toList with
+        | nil => rfl
+        | cons g rest =>
+          rw [gs,String.join_cons] at parts
+          exact absurd (String.append_eq_empty_iff.mp parts.1).1 (parts.2 g (Array.mem_toList_iff.mp (gs ▸ .head _)))
+      · intro e
+        rw [← parts.1,Array.eq_empty_of_size_eq_zero e]
+        rfl
+    have holds (t : TextBuffer lim) : Secret.empty.holds t.text = decide (t.text = "") := by
+      have none : Field.singleLine "" = "" := Lined.empty.singleLine
+      change ((if Field.singleLine "" = t.text then Outcome.accepted else .refused) == .accepted) = _
+      rw [none]
+      by_cases e : t.text = ""
+      · rw [e]; rfl
+      · rw [ite_eq_right (Ne.symm e),decide_eq_false e]; rfl
+    rw [holds,holds]
+    exact decide_eq_decide.mpr ((blank _).trans (count ▸ (blank _).symm))
 
 /-- The machine without the parts that can hold the password, and with this declaration. -/
 def bare (declared : WindowSet Msg) (m : Machine lim) : Machine lim :=

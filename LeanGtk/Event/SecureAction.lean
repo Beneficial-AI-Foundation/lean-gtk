@@ -284,6 +284,20 @@ theorem sinceReset_suffix (xs : List (Observation μ lim)) :
     rfl
   | reset => exact ⟨xs ++ [.reset],by simp [sinceReset],.inr ⟨xs,rfl⟩⟩
 
+/-- Whether something lies over a view does not depend on a private text (review/PLAN.md §4b). -/
+theorem clear_cover (g : String → String) (root : LaidOut μ lim) (id : NodeId) : clear (root.cover g) id = clear root id := by
+  have name (t : HitTarget μ lim) : (t.cover g).id = t.id := LaidOut.cover_id ..
+  have area (r : Rect) (t : HitTarget μ lim) : overlaps r (t.cover g) = overlaps r t := by
+    have drawn_same (t : LaidOut μ lim) : drawn (t.cover g) = drawn t := by
+      simp only [drawn,LaidOut.cover_style,LaidOut.cover_source,Retained.cover_props]
+    have clipped_same (r : Rect) (t : LaidOut μ lim) : clipped r (t.cover g) = clipped r t := by
+      simp only [clipped,LaidOut.cover_box,LaidOut.cover_frame,LaidOut.cover_clip]
+    simp only [overlaps,HitTarget.cover,← List.map_cons (f := LaidOut.cover g),List.all_map,List.foldl_map,
+      Function.comp_def,drawn_same,clipped_same,LaidOut.cover_frame]
+  simp only [clear,HitTarget.frontToBack_cover,List.countP_map,List.find?_map,List.takeWhile_map,Function.comp_def,name,
+    Option.any_map,List.all_map,area]
+  simp only [HitTarget.cover,List.any_map,Function.comp_def,LaidOut.cover_id,LaidOut.cover_visibleFrame]
+
 /-- The front view at a point does not depend on a private text (review/PLAN.md §4b). -/
 theorem candidate_same {g : String → String} {a b : Grab.Context μ lim} (root : a.root.cover g = b.root.cover g)
     (session : a.session.Same b.session) (accept : a.accept = b.accept)
