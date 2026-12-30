@@ -27,6 +27,11 @@ HOST, POLICY = "linux-aarch64", "docs/restricted-policy.json"
 LAKE = """#!/bin/sh
 here=$(dirname "$0")
 [ "$1" = build ] && exit 0
+if [ "$3" != --run ]; then  # The probes of scripts/test-capability-coverage.py. Each takes seconds, and the gate runs the real ones.
+    grep -q unreviewed "$3" || exit 0
+    for name in Operation Work Action Service Job; do printf 'Missing cases:\\n.unreviewed%s\\n' "$name"; done
+    exit 1
+fi
 cp "$here/graph" "$6" && echo "specgraph: 1 specs checked, 0 errors"
 """
 TEMP = None
@@ -58,8 +63,6 @@ def setUpModule():
         if name and not name.startswith(("assets/", "Tests/golden/")) and (ROOT / name).is_file():
             (COPY / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, COPY / name)
-    # The gate runs the real one, which takes seconds. Here only its answer matters.
-    (COPY / "scripts/test-capability-coverage.py").write_text("print('Capability coverage: a copy')\n")
     git(COPY, "add", "-A")
     git(COPY, "commit", "-q", "--allow-empty", "-m", "copy")
     os.environ["PATH"] = f"{BIN}{os.pathsep}{os.environ['PATH']}"
