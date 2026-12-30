@@ -89,4 +89,31 @@ theorem published_window (profile : Option Restricted.Profile) (p : Program σ �
       exact .inr ⟨w,old,eq⟩
     · cases here
 
+/-- **After a budget a new model is declared, or an input still waits.** -/
+theorem proceed_declared (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (none_ : (staged profile .ordinary p m).1.waiting = []) (rest : (proceed profile p m .ordinary).1.busy = false) :
+    (proceed profile p m .ordinary).1.changed = false := by
+  have next := proceed_state profile p m .ordinary
+  revert next
+  unfold beforeOutput
+  split
+  · rename_i busy
+    intro next
+    have : (proceed profile p m .ordinary).1.busy = (staged profile .ordinary p m).1.busy := by unfold Machine.busy; rw [next.todo]
+    rw [this,busy] at rest
+    cases rest
+  · obtain ⟨t,eq,waits⟩ : ∃ t : Machine σ μ ε ρ lim, flushCommands profile (staged profile .ordinary p m).1
+        (staged profile .ordinary p m).2 = (t,(staged profile .ordinary p m).2) ∧ t.waiting = [] := ⟨_,flush_idle profile _ none_,rfl⟩
+    rw [eq]
+    dsimp only
+    intro next
+    rw [next.changed]
+    cases idle : publicationIdle t with
+    | true =>
+      have same := (publication_map profile .ordinary p t (staged profile .ordinary p m).2).2
+      rw [idle,ite_eq_left rfl] at same
+      rw [same]
+      exact (publicationIdle_calm idle).1
+    | false => rw [publication_whole _ _ _ _ _ waits idle]
+
 end LeanGtk.Windows.History

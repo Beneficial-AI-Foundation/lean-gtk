@@ -273,4 +273,51 @@ theorem Reached.kept [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h : R
   | taskDone id msg => exact .inl (tame.tasks _ waits id msg rfl)
   | _ => exact .inl trivial
 
+/-- **A machine that waits for an input has declared its windows for the model of now**, or this was refused. -/
+theorem declared_run [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host)
+    (run : History.Run profile (program account check) cfg .ordinary serialize m entries) (brings : ∀ e ∈ entries, Brings e) :
+    m.busy = false → m.changed = false := by
+  have budget {t : Machine lim} (bare : Bare t) (routed : Routed t) :=
+    proceed_declared profile (program account check) t (bare.staged (account := account) (check := check) (profile := profile) routed).waiting
+  induction run with
+  | @start n out ok =>
+    rw [launch_seed] at ok
+    cases found : seed (program account check) cfg serialize with
+    | error err => rw [found] at ok; contradiction
+    | ok first =>
+      rw [found] at ok
+      have turn : proceed profile (program account check) first .ordinary = (n,out) := Except.ok.inj ok
+      obtain ⟨subs,queue,unused⟩ := seed_unused found
+      obtain ⟨_,_,_,_,_,_,waits⟩ := seed_commands found
+      have routed : Routed first := by
+        intro o w here
+        obtain ⟨_,_,none_,_,all⟩ := unused o w here
+        have every := (all (Held first.state.model.shown.field o) (Sent first.state.model.shown.field o) (quiet.gives _ _)).1.1
+        exact ⟨⟨every.1,every.2,fun r root => by rw [none_] at root; cases root⟩,fun r root => by rw [none_] at root; cases root⟩
+      have := budget ⟨waits,subs,fun o w here => (unused o w here).1,queue⟩ routed
+      rwa [turn] at this
+  | @step before _ i next out run ok ih =>
+    have old : ∀ e ∈ _,Brings e := fun e mem => brings e (List.mem_append_left _ mem)
+    obtain ⟨rest,t,errors,_,accepted,turn,_⟩ := advance_accepted ok
+    have reached : Reached profile account check cfg serialize t := .accepted run old rest accepted (brings _ (List.mem_append_right _ (.head _)))
+    have := budget (reached.bare quiet) (reached.routed quiet)
+    rwa [turn] at this
+  | @resume before _ next out run ok ih =>
+    have reached : Reached profile account check cfg serialize before := .run run fun e mem => brings e (List.mem_append_left _ mem)
+    have := budget (reached.bare quiet) (reached.routed quiet)
+    rwa [ok] at this
+  | @host before _ change next run between ih =>
+    have h := ih fun e mem => brings e (List.mem_append_left _ mem)
+    intro rest
+    cases between with
+    | clipboard ok => rw [completeClipboard_changed ok]; exact h (completeClipboard_ok ok).1
+    | paste ok => rw [completePaste_changed ok]; exact h (completePaste_ok ok).1
+    | drop ok =>
+      obtain ⟨_,_,_,_,_,todo⟩ := Machine.fileDrop_queued _ _ _ _ ok
+      unfold Machine.busy at rest
+      rw [todo] at rest; cases rest
+    | drive | discard => exact h rest
+    | interrupt q => exact h rest
+  | rejected _ _ ih => exact ih fun e mem => brings e (List.mem_append_left _ mem)
+
 end LeanGtk.Login
