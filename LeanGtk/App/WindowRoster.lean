@@ -284,6 +284,32 @@ theorem State.Accounts.closes {s : State} {ws : WindowSet μ} (h : s.Accounts ws
       · rw [shut] at no; cases no
       · simp at no
 
+/-- Without a request to open a window again, each window that is open afterwards was open before. -/
+theorem State.Accounts.before {s : State} {ws : WindowSet μ} (h : s.Accounts ws) {c : Changes} (none_ : c.reopen = []) {o : Owner}
+    (live : (advance s ws c).live o = true) : s.live o = true := by
+  have found : (advance s ws c).owner? o.key = some o := beq_iff_eq.mp live
+  rw [advance_owner] at found
+  split at found <;> try contradiction
+  rename_i mem
+  obtain ⟨declared,rest⟩ := List.mem_filter.mp mem
+  obtain ⟨w,here,key⟩ := List.mem_map.mp declared
+  simp only [none_,Bool.and_eq_true,Bool.not_eq_true',Bool.or_eq_true] at rest
+  rcases h w here with open_ | shut
+  · obtain ⟨q,owner⟩ := Option.isSome_iff_exists.mp open_
+    have own : q.key = w.key := by
+      unfold State.owner? at owner
+      obtain ⟨_,_,eq⟩ := Option.map_eq_some_iff.mp owner
+      exact congrArg Owner.key eq.symm
+    rw [← key,owner,Option.map_some,Option.getD_some,← own] at found
+    cases Option.some.inj found
+    unfold State.live
+    rw [key] at owner
+    exact beq_iff_eq.mpr owner
+  · rw [key] at shut
+    rcases rest.2 with no | no
+    · rw [shut] at no; cases no
+    · simp at no
+
 /-- Even when invoked with a later model, the projected scene cannot substitute
 another window if the requested window has disappeared. -/
 theorem project_missing (s : State) (o : Owner) (p q : Program σ μ ε ρ)

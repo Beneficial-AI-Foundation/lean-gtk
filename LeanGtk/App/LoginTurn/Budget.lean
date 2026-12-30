@@ -64,6 +64,24 @@ theorem proceed_split (profile : Option Restricted.Profile) (p : Program σ μ �
       exact .inl ⟨rest.state.trans state,rest.todo.trans (todo.trans empty.symm),rest.waiting.trans waits,rest.changed.trans changed⟩
     | false => exact .inr ⟨by simpa using done,t,_,state,todo,waits,changed,idle,rest.state,rest.todo,rest.waiting⟩
 
+/-- The machine after the waiting commands, if there are none. -/
+def flushed (m : Machine σ μ ε ρ lim) : Machine σ μ ε ρ lim := {m with pending := [],staged := [],weight := ⟨_,rfl⟩}
+
+/-- **The middle of a turn without commands**: nothing while an input waits, and else a publication. -/
+theorem beforeOutput_whole (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (part : Machine σ μ ε ρ lim × Output μ ε)
+    (none_ : part.1.waiting = []) :
+    beforeOutput profile .ordinary p part =
+      if part.1.busy then part else publication profile .ordinary p (flushed part.1) part.2 := by
+  unfold beforeOutput
+  rw [flush_idle profile _ none_]
+  rfl
+
+/-- A publication that has nothing to do. -/
+theorem publication_still (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (t : Machine σ μ ε ρ lim) (out : Output μ ε)
+    (idle : publicationIdle t = true) : publication profile .ordinary p t out = (t,out) := by
+  have same := (publication_map profile .ordinary p t out).2
+  rwa [idle,ite_eq_left rfl] at same
+
 /-- **Each window after a publication** is one that the publisher selected, or one that ended with messages left. -/
 theorem published_window (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (t : Machine σ μ ε ρ lim) (out : Output μ ε)
     (busy : publicationIdle t = false) :
@@ -88,5 +106,32 @@ theorem published_window (profile : Option Restricted.Profile) (p : Program σ �
     · obtain ⟨w,old,eq,_⟩ := departure_ledger _ _ _ here
       exact .inr ⟨w,old,eq⟩
     · cases here
+
+/-- **After a budget a new model is declared, or an input still waits.** -/
+theorem proceed_declared (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (none_ : (staged profile .ordinary p m).1.waiting = []) (rest : (proceed profile p m .ordinary).1.busy = false) :
+    (proceed profile p m .ordinary).1.changed = false := by
+  have next := proceed_state profile p m .ordinary
+  revert next
+  unfold beforeOutput
+  split
+  · rename_i busy
+    intro next
+    have : (proceed profile p m .ordinary).1.busy = (staged profile .ordinary p m).1.busy := by unfold Machine.busy; rw [next.todo]
+    rw [this,busy] at rest
+    cases rest
+  · obtain ⟨t,eq,waits⟩ : ∃ t : Machine σ μ ε ρ lim, flushCommands profile (staged profile .ordinary p m).1
+        (staged profile .ordinary p m).2 = (t,(staged profile .ordinary p m).2) ∧ t.waiting = [] := ⟨_,flush_idle profile _ none_,rfl⟩
+    rw [eq]
+    dsimp only
+    intro next
+    rw [next.changed]
+    cases idle : publicationIdle t with
+    | true =>
+      have same := (publication_map profile .ordinary p t (staged profile .ordinary p m).2).2
+      rw [idle,ite_eq_left rfl] at same
+      rw [same]
+      exact (publicationIdle_calm idle).1
+    | false => rw [publication_whole _ _ _ _ _ waits idle]
 
 end LeanGtk.Windows.History
