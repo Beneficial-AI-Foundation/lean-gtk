@@ -365,7 +365,7 @@ theorem down_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tell
       (if b == d.primary then focusAt (grasp cfg d t y b p) (some y.target.id) false (some p.position)
         else {state := grasp cfg d t y b p}) := by
     split
-    · exact focusAt_alike held _ false _ fun no => by cases no
+    · exact focusAt_alike held _ false _ _ fun no => by cases no
     · exact .quiet held
   have a := beginContest_alike refl unread f.state views (if b == d.primary then some p.position else none)
   have g := advance_alike refl unread a.state (.event t.activation.now ⟨.pointer p,false⟩)
@@ -528,7 +528,7 @@ private theorem handed_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells 
   cases clears with
   | true =>
     change (focusAt s none false).Alike r (focusAt t none false)
-    exact focusAt_alike same _ false _ fun no => by cases no
+    exact focusAt_alike same _ false _ _ fun no => by cases no
   | false => exact (dispatch_alike cfg c d (fun _ _ => True) same grab deliveries trivial
       fun _ _ _ _ same _ _ _ views => ⟨delivery_alike refl unread tells same contexts views,trivial⟩).1
 

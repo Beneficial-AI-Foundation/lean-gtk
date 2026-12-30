@@ -92,7 +92,7 @@ def magnify_owner : Prop :=
     (∀ raw, Route.Follows s (Route.batch cfg s now raw) ∧
       (s.Followed → (Route.batch cfg s now raw).state.Followed)) ∧
     (∀ raw, raw.resets = true → s.Followed → (Route.native cfg s now raw).state.pinch = none) ∧
-    (∀ root, let out := Route.present cfg s now root
+    (∀ root fresh, let out := Route.present cfg s now root fresh
       Route.Follows s out ∧ (s.Followed → out.state.Followed) ∧
       ∀ h, out.state.pinch = some h → Magnify.owner s.pinch = some h.recipient.owner ∧
         h.recipient.target ∈ HitTarget.frontToBack root ∧

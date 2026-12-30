@@ -416,6 +416,44 @@ theorem widgetReply_typed (t : HitTarget μ lim) (k : KeyEvent) (types : keyAdju
       · simp [own]
   · cases called
 
+/-- **A view that has no handler for taps and none for adjustments says nothing to a key**, and no view around it does. -/
+theorem widgetReply_mute (t : HitTarget μ lim) (k : KeyEvent) (tap : t.handlers.onTap = none)
+    (fix : t.handlers.onAdjust = none) {r : Reply μ} (answer : widgetReply t k = some r) : r.message = none := by
+  obtain ⟨c,found,rfl⟩ := Option.map_eq_some_iff.mp answer
+  have called := List.mem_of_find?_eq_some found
+  unfold run at called
+  split at called
+  · rename_i sound
+    obtain ⟨cs,eq,runs⟩ := visit_runs (controls t.id (.input ⟨.key k,false⟩)) [] (plan t)
+    rw [eq] at called
+    obtain ⟨here,reply⟩ := runs_reply runs c called
+    rw [reply]
+    unfold controls
+    split
+    · rfl
+    · by_cases own : (c.slot.node.id == t.id) = true
+      · have bubble : c.slot.phase = .bubble := by cases h : c.slot.phase <;> simp_all
+        have node : c.slot = ⟨.bubble,t.node⟩ := one_key Slot.key (of_decide_eq_true sound) here
+          (by simp [plan,HitTarget.path]) (by simp only [Slot.key,bubble,beq_iff_eq.mp own]; rfl)
+        have tap : t.node.source.handlers.onTap = none := tap
+        have fix : t.node.source.handlers.onAdjust = none := fix
+        have quiet (a : Adjustment) : (adjust t.node a).message = none := by
+          simp only [adjust,fix]; rfl
+        rw [node]
+        dsimp only
+        split
+        · exact tap
+        · split
+          · unfold adjustKey
+            split
+            · rfl
+            · cases keyAdjustment k.logical with
+              | none => rfl
+              | some a => exact quiet a
+          · rfl
+      · simp [own]
+  · cases called
+
 /-- An edit is told to its own view alone, and at most once. -/
 theorem changed_emissions (t : HitTarget μ lim) (value : String) : emissions (run t (.changed value)) =
     if soundPath t then (t.handlers.onChange.map fun f => (f value,none)).toList else [] := by

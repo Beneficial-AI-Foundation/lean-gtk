@@ -45,10 +45,10 @@ def control_press_ends : Prop :=
       p.action = .up h.button → h.button ∈ s.stream.held →
       let out := (native cfg s now (.pointer p)).state
       (Parts.drawn out t).pressed → byKey out) ∧
-    (∀ root : LaidOut μ lim,
+    (∀ (root : LaidOut μ lim) (fresh : Bool),
       let session := (Lifecycle.step s.session (some root.source)).1
       (Grab.repair { root, session, accept := cfg.accept } s.grab).state = none →
-      let out := (present cfg s now root).state
+      let out := (present cfg s now root fresh).state
       (Parts.drawn out t).pressed → byKey out) ∧
     (s.root.isSome → (∀ h, s.grab = some h → h.button ∈ s.stream.held) →
       let out := (cancelPointer cfg s now).state

@@ -1,9 +1,12 @@
 import LeanGtk.App.LoginChange
+import LeanGtk.App.LoginHost
+import LeanGtk.App.LoginHost.Cut
+import LeanGtk.App.LoginHost.End
 
 /-! # Two runs with different passwords stay related (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step)
 
-**So far this group has the actions of the host between two turns.** The turns themselves, `step` and `resume`,
-are not proved yet, and docs/login-observer.md says what they need. -/
+**So far this group has the actions of the host between two turns, and what one window does in a turn before its picture is
+drawn.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what they need. -/
 
 namespace LeanGtk.Spec
 
@@ -31,5 +34,92 @@ X-6. `Login.changes` in the statement above is the relation of the histories: it
 def login_changes_exact : Prop :=
   ∀ {lim : Limits} (m n : Login.Machine lim) (c : History.Change Login.Msg lim),
     History.Between m c n ↔ Login.changes m c = .ok n
+
+/-- PRIMARY SPEC
+X-6, C-5. **One input and one portion of messages in a window.** Two machines are related. The same window is open in both and
+gets an input: an event, the answer to a paste, a reading of the clock, the answer to a task or an effect, the appearance, a
+new scale, or messages that come back. The two inputs may differ in the private text alone (`Host.InputAlike`). The window
+does what a turn does with it before the picture: it takes the input (a restricted profile may forbid a cut), then the program
+takes one portion of messages, and then come animations, scrolling, size and focus. If the check gives both runs the same
+answers, then
+
+* the errors, refusals, requests for the clipboard and the number of messages without room are equal after the input;
+* the two windows differ in the private text alone after the portion, and so do the messages that the program has taken;
+* the public models are equal, and both secrets have the same outline in the password field.
+
+**What it asks of a window.** The handlers are those of the program and the views are plain (`Route.State.Ready`), which
+`login_route_run` proves for every run, and the window hears no subscription. The program has none, but that no window of a run
+gets one is not proved here for a restricted profile. -/
+def login_step_window : Prop :=
+  ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (m n : Login.Machine lim) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim) (k : Nat)
+    (i j : HostInput Login.Msg Unit) (drive : Scheduler.Drive), Login.Related m n → m.state.windows[o]? = some v →
+    n.state.windows[o]? = some w → Login.Quiet lim v.cfg.host → v.subscriptions = [] →
+    v.host.route.Ready (Login.Held k o) → w.host.route.Ready (Login.Held k o) →
+    Host.InputAlike (Login.Msg.Alike lim) v.host.route w.host.route i j →
+      let x := Login.taken profile account c (m.single v) i drive
+      let y := Login.taken profile account d (n.single w) j drive
+      (Login.intake profile account c (m.single v) i).Alike (Login.Msg.Alike lim)
+        (Login.intake profile account d (n.single w) j) ∧
+      (Login.answers c m.state.model x.processed = Login.answers d n.state.model y.processed →
+        x.Alike (Login.Msg.Alike lim) y ∧
+        Login.WindowAlike {x.state with model := ()} {y.state with model := ()} ∧
+        x.state.model.shown = y.state.model.shown ∧ x.state.model.secret.Alike lim y.state.model.secret)
+
+/-- PRIMARY SPEC
+X-6. **The editor of the password and the secret of the program stay in step in both runs or in neither.** The text of the
+editor is the one that the program has, or will have when all waiting messages have arrived (`Login.level`, which is
+`Login.settled` for a window of a machine). If that has the same answer in both runs before an input and a portion of messages,
+it has the same answer after it. This decides whether the next picture keeps the editor with its caret. The checks may answer
+differently here.
+
+**It is proved for these inputs** (`Login.Kept`): a text, a key other than Tab, the answer to a paste, and all inputs that do
+not reach the router. **It is open** for Tab, the pointer, events of the window, the clock and the answer of a task.
+
+**What it asks**, besides the conditions of `login_step_window`, for both runs or for the first of two related ones:
+* every text field on the screen tells the program its text (proved for every run, `login_step_telling`);
+* no waiting edit is for a later field than that of the program (proved for every run by `login_origin`), and no later
+  input brings an edit;
+* **not proved for every run, but tested:** no waiting message belongs to a view or a task (`Login.Unowned`), and the
+  field with the keyboard is the one whose edits the program takes, or the secret is about to be empty (`Login.Current`). -/
+def login_step_level : Prop :=
+  ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (m n : Login.Machine lim) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim)
+    (i j : HostInput Login.Msg Unit) (later later' : List (Host.Pending Login.Msg)) (drive : Scheduler.Drive),
+    Login.Related m n → m.state.windows[o]? = some v → n.state.windows[o]? = some w → Login.Quiet lim v.cfg.host →
+    v.subscriptions = [] → v.host.route.Ready (Login.Held m.state.model.shown.field o) →
+    w.host.route.Ready (Login.Held m.state.model.shown.field o) →
+    (∀ r, v.host.route.root = some r → r.Each Login.Telling) → (∀ r, w.host.route.root = some r → r.Each Login.Telling) →
+    Host.InputAlike (Login.Msg.Alike lim) v.host.route w.host.route i j → Login.Kept v.host.route i →
+    Login.Kept w.host.route j → Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' →
+    (∀ x ∈ later, x.message.Plain) → Login.Timely m.state.model.shown.field (Login.waiting v.host i.unread) →
+    Login.Unowned v.host i.unread → Login.Current m.state.model v.host i.unread → Login.Current n.state.model w.host j.unread →
+    Login.level m.state.model v.host (i.unread ++ later) = Login.level n.state.model w.host (j.unread ++ later') →
+      let x := Login.taken profile account c (m.single v) i drive
+      let y := Login.taken profile account d (n.single w) j drive
+      Login.level x.state.model x.state.host ((Login.intake profile account c (m.single v) i).retry ++ later) =
+        Login.level y.state.model y.state.host ((Login.intake profile account d (n.single w) j).retry ++ later')
+
+/-- SECONDARY SPEC
+X-6. In every run of the sign-in program, each text field on the screen tells the program its new text. -/
+def login_step_telling : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim)
+    (entries : List (History.Entry Login.Model Login.Msg Empty Unit lim)),
+    History.Run profile (Login.program account check) cfg .ordinary serialize m entries →
+    ∀ (o : WindowRoster.Owner) (w : WindowState Login.Msg lim), m.state.windows[o]? = some w →
+      ∀ r, w.host.route.root = some r → r.Each Login.Telling
+
+/-- PRIMARY SPEC
+X-6, C-5. **A window ends, a refused declaration leaves the old view, and the next wake-up.** Two windows differ in the
+private text alone. Then both end in the same way: the same tasks are cancelled, with the same errors and equally many
+messages. Both keep the old view in the same way. And both want to be woken at the same time and want a picture or not. -/
+def login_step_end : Prop :=
+  ∀ {lim : Limits} (s t : Runtime.State Login.Model Login.Msg lim) (k : Nat) (o : WindowRoster.Owner),
+    s.Alike (Login.Msg.Alike lim) t →
+      (Login.Quiet lim s.cfg.host → s.host.route.Ready (Login.Held k o) → t.host.route.Ready (Login.Held k o) →
+        (Runtime.shutdown s).Related (Login.Msg.Alike lim) (Runtime.shutdown t)) ∧
+      s.keepView.Related (Login.Msg.Alike lim) t.keepView ∧
+      ∀ xs ys, Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) xs ys → Runtime.schedule s xs = Runtime.schedule t ys
 
 end LeanGtk.Spec

@@ -105,6 +105,32 @@ structure Cache (lim : Limits) extends Presentation.Front where
   layerCache : Layers.Cache := []
   capture : Option TransitionSource := none
 
+/-- Whether the next view of a window can have a new text for its fields. The program has made a **fresh** view if it
+was asked for one after its last message. A view is not fresh because it differs from the one before, and not old because it
+is equal: a program that refuses an edit makes an equal view, and the field has to get its old text back.
+
+A view that is not fresh changes no editor (`Route.present`). -/
+inductive Renewal where
+  /-- The view on the screen is the last thing that the program has said. The next one repeats it. -/
+  | done
+  /-- The program has said something since, and the window has not shown it yet. -/
+  | due
+  /-- The program could not make its windows after its last message. The declaration from before it is shown, and it stays
+  out of date until the next one that succeeds. -/
+  | failed
+  deriving DecidableEq, Repr
+
+/-- After messages for the program or for the local state of a view. -/
+def Renewal.heard (r : Renewal) (some_ : Bool) : Renewal :=
+  match r with
+  | .failed => .failed
+  | _ => if some_ then .due else r
+
+/-- After a view has been shown. -/
+def Renewal.shown : Renewal → Renewal
+  | .due => .done
+  | r => r
+
 /-- A single evolving model. During a continuation, dispatch and subscriptions
 still refer to the last published window. Local writes stage in the retained
 tree, leaving the installed hit-test tree intact. -/
@@ -129,6 +155,8 @@ structure State (σ μ : Type) (lim : Limits) where
   (`Sub.resolve`). -/
   subscriptions : List (Sub μ) := []
   dirty : Bool := false
+  /-- Whether the next view may give a field a new text. -/
+  renewal : Renewal := .due
   focus : Option NodeId := none
   closing : Bool := false
   closed : Bool := false
@@ -439,6 +467,7 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     model := batch.model, host := {h with commands := issued.state}, tree, stagedDrag
     cfg.context := {ctx with controls,env}
     dirty := w.dirty || reflow || scaled.isSome || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
+    renewal := w.renewal.heard (!messages.isEmpty)
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
   { state := next, processed := messages, issued
@@ -670,11 +699,11 @@ private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
   -- The scale goes first, so that a node that appears with this view already finds it in the model.
   let told := Host.enqueue s.dispatchHost (s.scaleNews subs)
   let moved := Host.rescale s.cfg.host s.subscriptions told.state ratio
-  let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root
+  let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root (s.renewal == .due)
   let (next,errors) := applyFocus {s with
     beforeScale := none, host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,f.layerCache,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, reported := if Route.hearsScale subs then some s.cfg.context.scale else none
-    title := f.snapshot.title, dirty := false, cfg.target.force := false}
+    title := f.snapshot.title, dirty := false, renewal := s.renewal.shown, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
   let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
@@ -1549,6 +1578,21 @@ theorem update_subs (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ 
       split <;> rfl
   exact kept incoming.events (detach s).2
 
+/-- A turn of the messages hears the program out: if one message was processed, the next view may have new texts. -/
+theorem update_renewal (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (incoming : Host.Output μ lim)
+    (cs : List (Cmd μ ε)) (input : HostInput μ ρ) (drive : Scheduler.Drive) :
+    let w := update mode p s incoming cs input drive
+    w.state.renewal = s.renewal.heard (!w.processed.isEmpty) := by
+  have kept (events : List Event) (t : State Unit μ lim) : (events.foldl window t).renewal = t.renewal := by
+    induction events generalizing t with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons,ih]
+      unfold window
+      repeat' split
+      all_goals rfl
+  exact congrArg (Renewal.heard · _) (kept _ _)
+
 /-- Nor do they change the host settings, and so the policy of protected actions. -/
 theorem update_host (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
@@ -2314,6 +2358,37 @@ theorem publishWindow_kept (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
     have kept := publish_kept _ _ _ _ h
     simpa only [List.isEmpty_nil,Bool.true_and] using kept
 
+/-- A window without a new view waits for one as before. -/
+theorem publishWindow_waits (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = false) :
+    (publishWindow mode s w subs).state.renewal = s.renewal := by
+  have back (t : State Unit μ lim) : t.rollbackScale.renewal = t.renewal := rfl
+  have failed (e : Error) : (failedFrame s e).state.renewal = s.renewal := back s
+  revert h
+  unfold publishWindow
+  dsimp only
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact nofun
+    · exact fun _ => failed _
+  · simp only [publish]
+    split
+    · exact fun _ => rfl
+    split
+    · exact fun _ => back _
+    split
+    · split
+      · exact fun _ => back _
+      · exact nofun
+    · intro _
+      unfold applyFocus
+      split <;> rfl
+
 /-! ## What a publication tells the monitor of protected actions (Plan.md §4.6 H-8) -/
 
 /-- The change of the scale that the next published view brings, if one is staged. -/
@@ -2362,7 +2437,7 @@ private theorem installFrame_watch (p : Program σ μ ε ρ) (s : State σ μ li
     rw [show (Host.rescale s.cfg.host s.subscriptions _ _).state.route.pointer = _ from
       congrArg Prod.snd (Host.rescale_watch ..)]
     rfl
-  · have hold := Host.present_hold s.cfg.host s.subscriptions (Sub.resolve (· == .main) (p.subscriptions s.model))
+  · have hold := Host.present_hold (fresh := s.renewal == .due) s.cfg.host s.subscriptions (Sub.resolve (· == .main) (p.subscriptions s.model))
       (Host.enqueue s.dispatchHost (s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model)))).state
       s.rescaling f.snapshot.layout.root
     dsimp only at hold
@@ -2651,7 +2726,7 @@ private theorem installFrame_settles (p : Program σ μ ε ρ) (s : State σ μ 
     | some k =>
       rw [show (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor) = some k from
         ratio]
-      have gone := Route.present_free (Host.routing s.cfg.host [])
+      have gone := Route.present_free (fresh := s.renewal == .due) (Host.routing s.cfg.host [])
         (Host.rescale s.cfg.host s.subscriptions (Host.enqueue s.dispatchHost
           (s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model)))).state (some k)).state.route
         s.host.clock.now f.snapshot.layout.root ((Host.rescale_preserves ..).2.2 rfl)
@@ -3348,7 +3423,7 @@ private theorem install_stored (p : Program σ μ ε ρ) (s : State σ μ lim) (
   generalize hs : ({s with
     beforeScale := none, host := _, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix
     transitions := f.transitions, front := some _, tree := some f.snapshot.tree, subscriptions := _
-    reported := _, title := f.snapshot.title, dirty := false, cfg.target.force := false} : State σ μ lim) = next
+    reported := _, title := f.snapshot.title, dirty := false, renewal := s.renewal.shown, cfg.target.force := false} : State σ μ lim) = next
   have h : next.Stored := by
     subst hs
     exact ⟨fun _ eq => by cases eq; exact tree,fun _ eq => by cases eq; exact front,
@@ -3905,14 +3980,14 @@ private theorem install_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {
       · exact (Route.news_gives subs).2.2.1 _)
   have moved := Host.rescale_says h.2.2.2 h.2.2.1 gives told.1
     (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor)
-  have shown := Host.present_says h.2.2.2 subs gives moved.1 root
+  have shown := Host.present_says (fresh := s.renewal == .due) h.2.2.2 subs gives moved.1 root
   unfold installFrame
   dsimp only
   refine ⟨?_,fun x mem => ?_⟩
   · exact focus_every (s := {s with
       beforeScale := none, host := _, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix
       transitions := f.transitions, front := some _, tree := some f.snapshot.tree, subscriptions := _
-      reported := _, title := f.snapshot.title, dirty := false, cfg.target.force := false})
+      reported := _, title := f.snapshot.title, dirty := false, renewal := s.renewal.shown, cfg.target.force := false})
       ⟨shown.1,fun r eq => by cases eq; exact tree,subs,h.2.2.2⟩
   · rcases List.mem_append.mp mem with mem | mem
     · rcases List.mem_append.mp mem with mem | mem
@@ -4001,6 +4076,85 @@ theorem State.Every.mono {P' : Handlers μ → Prop} {Q' : μ → Prop} (views :
   ⟨h.1.mono views says,fun r eq => (h.2.1 r eq).mono fun _ => views _,fun x mem => (h.2.2.1 x mem).mono says,given⟩
 
 end
+
+/-! ## What a published view does to the router (Plan.md §4.6 H-5, review/PLAN.md §4b.stale) -/
+
+/-- The steps of the router from the state before a published view to the state after it: a pending drag, perhaps a new
+scale, the view, and perhaps a request for the focus. The view may give a field a new text only if one was due. -/
+def Installed (s next : State σ μ lim) : Prop :=
+  next.renewal = s.renewal.shown ∧ ∃ cfg cfg' : Route.Config μ lim SecureAction.State,
+    ∃ r : Route.State μ lim SecureAction.State,
+      (r = s.host.route.arm s.stagedDrag ∨
+        ∃ cfg k, r = {(Route.rescale cfg (s.host.route.arm s.stagedDrag) k).state with gate := {}}) ∧
+      ∃ now root, let v := (Route.present cfg r now root (s.renewal == .due)).state
+        next.host.route = v ∨ ∃ id, next.host.route = (Route.requestFocus cfg' v id).state
+
+private theorem installFrame_installed (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
+    (bounded : f.front.surface.Bounded lim) : Installed s (installFrame p s f bounded).state := by
+  have focus (t : State σ μ lim) : (applyFocus t).1.renewal = t.renewal ∧ ((applyFocus t).1.host.route = t.host.route ∨
+      ∃ id, (applyFocus t).1.host.route =
+        (Route.requestFocus (Host.routing t.cfg.host t.subscriptions) t.host.route id).state) := by
+    unfold applyFocus
+    split
+    · exact ⟨rfl,.inl rfl⟩
+    · exact ⟨rfl,.inr ⟨_,rfl⟩⟩
+  refine ⟨?_,?_⟩
+  · simp only [installFrame]
+    exact (focus _).1
+  have moved (subs : List (Sub μ)) (ratio : Option Rat) :
+      let r := (Host.rescale s.cfg.host s.subscriptions (Host.enqueue s.dispatchHost (s.scaleNews subs)).state ratio).state.route
+      r = s.host.route.arm s.stagedDrag ∨
+        ∃ cfg k, r = {(Route.rescale cfg (s.host.route.arm s.stagedDrag) k).state with gate := {}} := by
+    cases ratio with
+    | none => exact .inl rfl
+    | some k => exact .inr ⟨_,k,rfl⟩
+  have last := (focus {s with
+    beforeScale := none,stagedDrag := none,animation := f.animation,scrollFix := f.scrollFix,transitions := f.transitions
+    host := (Host.present s.cfg.host (Sub.resolve (· == .main) (p.subscriptions s.model))
+      (Host.rescale s.cfg.host s.subscriptions (Host.enqueue s.dispatchHost
+        (s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model)))).state
+          (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor)).state
+      f.snapshot.layout.root (s.renewal == .due)).state
+    front := some ⟨f.front,bounded,f.layerCache,f.capture⟩,tree := some f.snapshot.tree
+    subscriptions := Sub.resolve (· == .main) (p.subscriptions s.model)
+    reported := if Route.hearsScale (Sub.resolve (· == .main) (p.subscriptions s.model)) then some s.cfg.context.scale else none
+    title := f.snapshot.title,dirty := false,renewal := s.renewal.shown,cfg.target.force := false}).2
+  dsimp only at last
+  rw [Host.present_route] at last
+  simp only [installFrame]
+  exact ⟨_,_,_,moved _ _,_,_,last⟩
+
+/-- **A published view of a window** does this to its router, in full screen too. -/
+theorem publishWindow_routed (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ))
+    (h : (publishWindow mode s w subs).published = true) : Installed s (publishWindow mode s w subs).state := by
+  unfold publishWindow at h ⊢
+  dsimp only at h ⊢
+  split
+  · rename_i full
+    rw [ite_eq_left full] at h
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact installFrame_installed ..
+    · rename_i bad
+      rw [bad] at h
+      contradiction
+  · rename_i plain
+    rw [ite_eq_right plain] at h
+    revert h
+    simp only [publish]
+    split
+    · exact nofun
+    split
+    · exact nofun
+    split
+    · split
+      · exact nofun
+      · exact fun _ => installFrame_installed ..
+    · exact nofun
 
 end Runtime
 end LeanGtk

@@ -573,8 +573,9 @@ def mount (e : EditorLayout lim) : EditorInput.State lim :=
   {edits,scroll := e.scroll}
 
 /-- Revalidate the exact generation and text on publication. A stale owner
-is never reattached by matching only its path or its document contents. -/
-def syncMultiline (s : State μ lim α) (checkModel : Bool) : Editors lim := Id.run do
+is never reattached by matching only its path or its document contents. `checkModel` asks that the text is that of the
+view, too. `placed` fits the scroll position to the view, if its text is that of the editor. -/
+def syncMultiline (s : State μ lim α) (checkModel : Bool) (placed : Bool := checkModel) : Editors lim := Id.run do
   let some root := s.root | return .empty
   if s.multiline.isEmpty && s.focus.isNone then return .empty
   let targets := HitTarget.frontToBack root
@@ -584,7 +585,8 @@ def syncMultiline (s : State μ lim α) (checkModel : Bool) : Editors lim := Id.
     let binding ← editorBinding t
     guard (!checkModel || ed.buffer.text == binding.base.buffer.text)
     let ed := if s.focus == some owner.id then ed else ed.reset
-    if !checkModel then return ed
+    if !placed then return ed
+    if !checkModel && ed.buffer.text != binding.base.buffer.text then return ed
     let shown := binding.reflow (some (visual ed)) t.node.box.size
     let scroll := match t.node.source.props.editor.bind (·.bidi) with
       | none => shown.scroll
@@ -606,13 +608,14 @@ def activeEditor (s : State μ lim α) : Option (EditorInput.State lim) := do
   let owner ← Lifecycle.owner? s.session id
   s.multiline.lookup owner
 
-/-- Give the focus to this view, if it may have it, and make the editor for it. -/
+/-- Give the focus to this view, if it may have it, and make the editor for it. `placed` says that the views have new
+places (`syncMultiline`). -/
 def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
-    (p : Option Point := none) : Output μ lim α :=
+    (p : Option Point := none) (placed : Bool := checkModel) : Output μ lim α :=
   let owner := s.scope.repair choice
   let held := s.keyboard.filter fun pair => owner == some pair.1
   let next := { s with focus := owner, keyboard := held }
-  let next := {next with multiline := syncMultiline next checkModel}
+  let next := {next with multiline := syncMultiline next checkModel placed}
   match syncEditor next checkModel p with
   | .ok editor => { state := { next with editor } }
   | .error err => { state := { next with editor := none }, errors := [err] }
@@ -1517,9 +1520,14 @@ def rescale (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) : Outpu
     session := s.session, activation := s.activation}}
 
 /-- Install a snapshot. The lifetime session advances exactly once. Lost grabs and pinches
-are cancelled against their old routes before lifecycle messages are enqueued. -/
+are cancelled against their old routes before lifecycle messages are enqueued.
+
+`fresh` says that the program has made this view after the last message. Then an editor whose text is not that of its
+view is made anew. Otherwise the program has said nothing new about the text, and each editor keeps its text, its caret
+and its history. The view may then hold a text that is long out of date. A comparison with it would show what was typed
+(docs/login-observer.md, L6). -/
 def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
-    (root : LaidOut μ lim) : Output μ lim α :=
+    (root : LaidOut μ lim) (fresh : Bool := true) : Output μ lim α :=
   let (session,events) := Lifecycle.step s.session (some root.source)
   let scope := Focus.Scope.ofTree root cfg.focusable
   let activation := s.activation.tick lim now
@@ -1538,13 +1546,15 @@ def present (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
   let a := dispatch cfg ctx next result
   let b := refreshContest cfg ctx a.state
   let c := track cfg b.state s.pointer
-  let f := focusAt { c.state with scope } s.focus true
+  let f := focusAt { c.state with scope } s.focus fresh none true
   let out := merge a (merge b (merge c f))
   { out with
     state := { out.state with session, activation, scope, root := some root, shapeless, shapeless_ok, grab := result.state, pinch
                               transfer := DragDrop.repair ctx result.state out.state.transfer
                               dragClaim := out.state.dragClaim.filter (fun token => Grab.token result.state == some token) }
     emissions := plain (Magnify.messages told) ++ out.emissions ++ plain (events.filterMap (·.message)) }
+
+variable {fresh : Bool}
 
 /-- Cancel transient state, close every lifetime and emit departure handlers. -/
 def close (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
@@ -1657,13 +1667,21 @@ theorem requestFocus_activation (cfg : Config μ lim α) (s : State μ lim α) (
 /-- Installation revalidates the owner of keyboard input in the new focus scope. -/
 theorem present_focus (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) :
-    (present cfg s now root).state.focus = (Focus.Scope.ofTree root cfg.focusable).repair s.focus := by
-  have aux (st : State μ lim α) : (focusAt st s.focus true).state.focus = st.scope.repair s.focus := by
+    (present cfg s now root fresh).state.focus = (Focus.Scope.ofTree root cfg.focusable).repair s.focus := by
+  have aux (st : State μ lim α) : (focusAt st s.focus fresh none true).state.focus = st.scope.repair s.focus := by
     dsimp only [focusAt]
     split <;> rfl
   unfold present
   dsimp only [merge]
   rw [aux]
+
+/-- What a new view sends does not depend on whether the program has made it after the last message. -/
+theorem present_emissions (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
+    (present cfg s now root fresh).emissions = (present cfg s now root).emissions := by
+  have none (st : State μ lim α) (m : Bool) : (focusAt st s.focus m none true).emissions = [] := by
+    dsimp only [focusAt]
+    split <;> rfl
+  simp only [present,merge,none]
 
 /-- Installation cannot keep an expired, hidden or disabled pointer owner. -/
 theorem present_lost (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
@@ -1671,7 +1689,7 @@ theorem present_lost (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
     (h : (Grab.repair
       { root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept }
       s.grab).state = none) :
-    (present cfg s now root).state.grab = none := by
+    (present cfg s now root fresh).state.grab = none := by
   simp only [present,h,Option.any_none,Bool.false_eq_true,↓reduceIte]
 
 /-- If a protected press survives routing then its gate accepted the actual
@@ -1693,7 +1711,7 @@ theorem present_keeps (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
     (ha : ∀ a ∈ held.recipient.target.ancestors, cfg.secure a.id = false)
     (hp : cfg.secure held.recipient.target.id → s.approved = some held.recipient.owner ∧
       cfg.clear root held.recipient.target.id = true) :
-    (present cfg s now root).state.grab = some held := by
+    (present cfg s now root fresh).state.grab = some held := by
   have ok : stays cfg s root held.recipient = true := by
     simp [stays,authorized]
     grind
@@ -1706,8 +1724,8 @@ def State.oath (s : State μ lim α) : Option Lifecycle.Owner × Instant := (s.a
 private def Same (a b : State μ lim α) : Prop :=
   a.grab = b.grab ∧ a.pointer = b.pointer ∧ a.oath = b.oath
 
-private theorem focusAt_same (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
-    Same (focusAt s f m p).state s := by
+private theorem focusAt_same (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) (k : Bool) :
+    Same (focusAt s f m p k).state s := by
   dsimp only [focusAt]
   split <;> exact ⟨rfl,rfl,rfl⟩
 
@@ -2444,7 +2462,7 @@ theorem Editors.lookup_nonempty {m : Editors lim} {o : Lifecycle.Owner} {ed : Ed
   | nil => simp [Editors.lookup,eq] at found
   | cons => simp [Editors.isEmpty,eq]
 
-private theorem syncMultiline_seat (s : State μ lim α) (m : Bool) (some_ : (syncMultiline s m).isEmpty = false) :
+private theorem syncMultiline_seat (s : State μ lim α) (m k : Bool) (some_ : (syncMultiline s m k).isEmpty = false) :
     ∃ r, s.root = some r ∧ ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true := by
   simp only [syncMultiline,Id.run,pure] at some_
   cases tree : s.root with
@@ -2479,16 +2497,16 @@ private theorem syncMultiline_seat (s : State μ lim α) (m : Bool) (some_ : (sy
          exact ⟨_,List.mem_of_find?_eq_some found,by rw [editorBinding_eq,layout]; rfl⟩)
 
 /-- After a choice of the focus the editors belong to their views, whatever was there before. -/
-private theorem focusAt_seated (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
-    (focusAt s f m p).state.Seated := by
+private theorem focusAt_seated (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) (k : Bool) :
+    (focusAt s f m p k).state.Seated := by
   dsimp only [focusAt]
   split
   · rename_i editor ok
-    refine ⟨fun there => ?_,syncMultiline_seat _ m⟩
+    refine ⟨fun there => ?_,syncMultiline_seat _ m k⟩
     obtain ⟨ed,rfl⟩ := Option.isSome_iff_exists.mp there
     have seat := syncEditor_seat ok
     exact seat
-  · exact ⟨fun no => (nomatch no),syncMultiline_seat _ m⟩
+  · exact ⟨fun no => (nomatch no),syncMultiline_seat _ m k⟩
 
 private theorem Except.map_ok {β γ : Type} {x : Result β} {f : β → γ} {z : γ} (ok : x.map f = .ok z) :
     ∃ y, x = .ok y ∧ f y = z := by
@@ -2574,9 +2592,9 @@ private theorem Tame.anchored {a b : State μ lim α} (x : Tame a b) (h : b.Anch
   · rw [x.1]; exact h g (e ▸ held)
   · rw [e] at held; cases held
 
-private theorem focusAt_tame (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
-    Tame (focusAt s f m p).state s := by
-  have seated := focusAt_seated s f m p
+private theorem focusAt_tame (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) (k : Bool) :
+    Tame (focusAt s f m p k).state s := by
+  have seated := focusAt_seated s f m p k
   dsimp only [focusAt] at seated ⊢
   split <;> rename_i eq <;> rw [eq] at seated <;>
     exact ⟨rfl,.inl rfl,rfl,rfl,rfl,fun _ => seated⟩
@@ -2897,7 +2915,7 @@ theorem close_anchored (cfg : Config μ lim α) (s : State μ lim α) :
 was there before. So no shape comes from an older tree. -/
 theorem present_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) :
-    (present cfg s now root).state.root = some root ∧ (present cfg s now root).state.Anchored := by
+    (present cfg s now root fresh).state.root = some root ∧ (present cfg s now root fresh).state.Anchored := by
   refine ⟨rfl,fun g held => ⟨root,rfl,?_⟩⟩
   simp only [present,merge] at held
   split at held
@@ -3129,11 +3147,11 @@ theorem present_follows (cfg : Config μ lim α) (s : State μ lim α) (now : In
     (root : LaidOut μ lim) :
     let ctx : Grab.Context μ lim :=
       {root,session := (Lifecycle.step s.session (some root.source)).1,accept := cfg.accept}
-    (present cfg s now root).state.pinch = (Magnify.repair ctx s.pinch).1 ∧
-      (present cfg s now root).state.stream = s.stream ∧ Follows s (present cfg s now root) := by
+    (present cfg s now root fresh).state.pinch = (Magnify.repair ctx s.pinch).1 ∧
+      (present cfg s now root fresh).state.stream = s.stream ∧ Follows s (present cfg s now root fresh) := by
   refine ⟨rfl,?_,_,Magnify.repair_told _ s.pinch,?_⟩
   · have shown (t : State μ lim α) (p : Option Point) (f : Focus.State) (sc : Focus.Scope) :
-        (focusAt {(track cfg t p).state with scope := sc} f true).state.stream = t.stream :=
+        (focusAt {(track cfg t p).state with scope := sc} f fresh none true).state.stream = t.stream :=
       (focusAt_tame ..).2.2.2.1.trans (track_tame cfg t p false false none).2.2.2.1
     have fresh (t : State μ lim α) (ctx : Grab.Context μ lim) :
         (refreshContest cfg ctx t).state.stream = t.stream := by
@@ -3732,7 +3750,7 @@ private theorem receive_clips (cfg : Config μ lim α) (s : State μ lim α) (e 
   have change (s : State μ lim α) a r : (changed cfg s a r).clips = [] := by
     unfold changed
     split <;> rfl
-  have focus (s : State μ lim α) f m p : (focusAt s f m p).clips = [] := by
+  have focus (s : State μ lim α) f m p k : (focusAt s f m p k).clips = [] := by
     dsimp only [focusAt]
     split <;> rfl
   have key (s : State μ lim α) k : (keys cfg s k).clips = [] := by
@@ -4573,7 +4591,7 @@ theorem clock_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
 
 /-- The same after a request for the focus, whatever was there before. -/
 theorem requestFocus_seated (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
-    (requestFocus cfg s id).state.Seated := focusAt_seated _ _ _ _
+    (requestFocus cfg s id).state.Seated := focusAt_seated _ _ _ _ _
 
 /-- The same after a new scale. -/
 theorem rescale_seated (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat)
@@ -4600,7 +4618,7 @@ theorem close_seated (cfg : Config μ lim α) (s : State μ lim α) : (close cfg
 
 /-- After a presentation each editor belongs to a view of the new tree, whatever was there before. -/
 theorem present_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
-    (present cfg s now root).state.Seated := by
+    (present cfg s now root fresh).state.Seated := by
   let session := (Lifecycle.step s.session (some root.source)).1
   let ctx : Grab.Context μ lim := { root, session, accept := cfg.accept }
   have done (next : State μ lim α) (shown : next.root = some root) (life : next.session = session)
@@ -4608,7 +4626,7 @@ theorem present_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
       let a := dispatch cfg ctx next result
       let b := refreshContest cfg ctx a.state
       let c := track cfg b.state s.pointer
-      let f := (focusAt {c.state with scope} s.focus true).state
+      let f := (focusAt {c.state with scope} s.focus fresh none true).state
       ∀ out : State μ lim α, out.editor = f.editor → out.multiline = f.multiline → out.focus = f.focus →
         out.root = some root → out.session = session → out.Seated := by
     intro a b c f out editor many focus tree lives
@@ -4621,11 +4639,11 @@ theorem present_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
         | exact cancel_tame ..
     have three : Tame c.state {next with grab := result.state} := (track_tame ..).trans (two.trans one)
     have four : Tame f {c.state with scope} := focusAt_tame ..
-    have seat := focusAt_seated {c.state with scope} s.focus true none
+    have seat := focusAt_seated {c.state with scope} s.focus fresh none true
     unfold State.Seated focused at seat ⊢
-    rw [show (focusAt {c.state with scope} s.focus true).state.root = some root from
+    rw [show (focusAt {c.state with scope} s.focus fresh none true).state.root = some root from
         four.1.trans (three.1.trans shown),
-      show (focusAt {c.state with scope} s.focus true).state.session = session from
+      show (focusAt {c.state with scope} s.focus fresh none true).state.session = session from
         four.2.2.2.2.1.trans (three.2.2.2.2.1.trans life)] at seat
     rw [editor,many,focus,tree,lives]
     exact seat
@@ -5093,8 +5111,8 @@ theorem rescale_shows (cfg : Config μ lim α) (s : State μ lim α) (ratio : Ra
 /-- `present` shows exactly the tree it is given, and `close` leaves none. Both advance the session
 by one step. The theorems above cover the other steps of a window. -/
 theorem replaced (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
-    ((present cfg s now root).state.root = some root ∧
-      (present cfg s now root).state.session = (Lifecycle.step s.session (some root.source)).1) ∧
+    ((present cfg s now root fresh).state.root = some root ∧
+      (present cfg s now root fresh).state.session = (Lifecycle.step s.session (some root.source)).1) ∧
     (close cfg s).state.root = none ∧
       (close cfg s).state.session = (Lifecycle.step s.session none).1 :=
   ⟨⟨rfl,rfl⟩,rfl,rfl⟩
@@ -5113,8 +5131,8 @@ private theorem Calm.rfl {a : State μ lim α} : Calm a a := ⟨Eq.refl _,Eq.ref
 private theorem Calm.trans {a b c : State μ lim α} (x : Calm a b) (y : Calm b c) : Calm a c :=
   ⟨x.1.trans y.1,x.2.1.trans y.2.1,x.2.2.1.trans y.2.2.1,x.2.2.2.trans y.2.2.2⟩
 
-private theorem focusAt_calm (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
-    Calm (focusAt s f m p).state s := by
+private theorem focusAt_calm (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) (k : Bool) :
+    Calm (focusAt s f m p k).state s := by
   dsimp only [focusAt]
   split <;> exact .rfl
 
@@ -5493,7 +5511,7 @@ theorem cancelPointer_watch (cfg : Config μ lim α) (s : State μ lim α) (now 
 /-- A new view is one observation, of the new tree at the resting pointer. -/
 theorem present_watch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) :
-    (present cfg s now root).state.watch =
+    (present cfg s now root fresh).state.watch =
       seen cfg (some {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept})
         (s.activation.tick lim now).now s.watch s.pointer := by
   unfold present
@@ -6051,7 +6069,7 @@ theorem cancelPointer_sent (cfg : Config μ lim α) (s : State μ lim α) (now :
 theorem present_sent (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) :
     Grab.Paired (Grab.token s.grab) (presentSent cfg s root)
-      (Grab.token (present cfg s now root).state.grab) := by
+      (Grab.token (present cfg s now root fresh).state.grab) := by
   simp only [presentSent,present]
   split <;> exact Grab.Batch.paired _
 
@@ -6532,7 +6550,7 @@ theorem present_holder (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
     let ctx : Grab.Context μ lim :=
       {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept}
     (∃ q, Grab.refresh ctx h.recipient = some q ∧ presentSent cfg s root = [] ∧
-      (present cfg s now root).state.grab = some {h with recipient := q} ∧
+      (present cfg s now root fresh).state.grab = some {h with recipient := q} ∧
       (∀ a ∈ q.target.ancestors, cfg.secure a.id = false) ∧
       (cfg.secure q.target.id = true → s.approved = some q.owner ∧ cfg.clear root q.target.id = true)) ∨
     ((Grab.refresh ctx h.recipient = none ∨ ∃ q, Grab.refresh ctx h.recipient = some q ∧
@@ -6540,9 +6558,9 @@ theorem present_holder (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
           cfg.secure q.target.id = true ∧
             (s.approved ≠ some q.owner ∨ cfg.clear root q.target.id = false))) ∧
       presentSent cfg s root = [⟨h.recipient,.cancel h.button⟩] ∧
-      (present cfg s now root).state.grab = none) := by
+      (present cfg s now root fresh).state.grab = none) := by
   intro ctx
-  have grab : (present cfg s now root).state.grab =
+  have grab : (present cfg s now root fresh).state.grab =
       (if (Grab.repair ctx s.grab).state.any fun h => !stays cfg s root h.recipient
         then Grab.finish s.grab else Grab.repair ctx s.grab).state := rfl
   rw [grab]
@@ -6589,14 +6607,14 @@ private theorem refreshContest_oath (cfg : Config μ lim α) (ctx : Grab.Context
 /-- A new view ends a hold or leaves it with its approved press. A protected holder that it leaves is not
 covered in the new tree. -/
 theorem present_hold (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
-    (present cfg s now root).state.grab = none ∨
-      (present cfg s now root).state.hold = s.hold ∧
+    (present cfg s now root fresh).state.grab = none ∨
+      (present cfg s now root fresh).state.hold = s.hold ∧
         ∀ k, Grab.token s.grab = some k → cfg.secure k.owner.id = true →
           cfg.clear root k.owner.id = true := by
   cases held : s.grab with
   | none =>
     refine .inl ?_
-    have paired := present_sent cfg s now root
+    have paired := present_sent (fresh := fresh) cfg s now root
     have none : presentSent cfg s root = [] := by
       have empty (ctx : Grab.Context μ lim) : (Grab.repair ctx s.grab).deliveries = [] := by rw [held]; rfl
       unfold presentSent
@@ -6605,11 +6623,11 @@ theorem present_hold (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
       · rw [held]; rfl
       · exact empty _
     rw [none,held] at paired
-    cases after : (present cfg s now root).state.grab with
+    cases after : (present cfg s now root fresh).state.grab with
     | none => rfl
     | some _ => rw [after] at paired; cases paired
   | some h =>
-    have cases' := present_holder cfg s now root h held
+    have cases' := present_holder (fresh := fresh) cfg s now root h held
     dsimp only at cases'
     rcases cases' with ⟨q,live,empty,grab,_,own⟩ | ⟨_,_,gone⟩
     · right
@@ -6619,7 +6637,7 @@ theorem present_hold (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
         unfold presentSent at empty
         simp only [State.hold,present]
         dsimp only at empty ⊢
-        change (focusAt _ _ _).state.oath = _
+        change (focusAt _ s.focus fresh none true).state.oath = _
         rw [(focusAt_same ..).2.2]
         change (track cfg _ _).state.oath = _
         rw [track_oath,refreshContest_oath]
@@ -6642,7 +6660,7 @@ theorem batchSent_key (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
 
 /-- A view that finds nothing held leaves nothing held. -/
 theorem present_free (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim)
-    (free : s.grab = none) : (present cfg s now root).state.grab = none :=
+    (free : s.grab = none) : (present cfg s now root fresh).state.grab = none :=
   present_lost cfg s now root (by rw [free]; rfl)
 
 /-! ## Whose messages an event of the pointer sends (Plan.md §4.6 H-4, H-8)
@@ -6772,7 +6790,7 @@ private theorem cancel_speaks {t : State μ lim α} (h : Tracks s ds t) :
   ⟨(advance_speaks h .cancel).1,⟨fun _ eq => (by cases eq),(advance_speaks (cfg := cfg) h .cancel).2.2⟩⟩
 
 private theorem focusAt_speaks {t : State μ lim α} (h : Tracks s ds t) (f : Focus.State) (m : Bool)
-    (p : Option Point) : Speaks cfg s ds (focusAt t f m p) := by
+    (p : Option Point) (placed : Bool) : Speaks cfg s ds (focusAt t f m p placed) := by
   dsimp only [focusAt]
   split <;> exact ⟨by simp [Output.messages],h⟩
 
@@ -6867,7 +6885,7 @@ private theorem delivery_speaks (ctx : Grab.Context μ lim) {t : State μ lim α
         have first : Speaks cfg s ds f := by
           dsimp only [f]
           split
-          · exact focusAt_speaks k _ _ _
+          · exact focusAt_speaks k _ _ _ _
           · exact .quiet k
         have second : Speaks cfg s ds a := begin_speaks first.2 r known q
         have third : Speaks cfg s ds g := advance_speaks second.2 i
@@ -7065,7 +7083,7 @@ private theorem pointer_speaks (cfg : Config μ lim α) (s : State μ lim α) (e
         cases c with
         | true =>
           rw [ite_eq_left rfl]
-          exact focusAt_speaks told.2 _ _ _
+          exact focusAt_speaks told.2 _ _ _ _
         | false =>
           refine dispatch_speaks ctx told.2 _ (u := {s with gate := a.state.gate}) rfl time.symm ?_ ?_
           · rcases Grab.step_shape ctx a.state.grab s.activation.now e calm with
@@ -7513,7 +7531,7 @@ theorem ended_heard (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat)
 
 /-- The cancellation of a view that a new tree has lost is told to that view. -/
 theorem present_heard (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
-    ∀ d ∈ presentSent cfg s root, Hears cfg d (present cfg s now root).messages := by
+    ∀ d ∈ presentSent cfg s root, Hears cfg d (present cfg s now root fresh).messages := by
   intro d mem
   have main {start : Option Grab.Token} (ctx : Grab.Context μ lim) (next : State μ lim α)
       (batch : Grab.Batch μ lim start)
@@ -7830,7 +7848,7 @@ private theorem pointer_hold (cfg : Config μ lim α) (s : State μ lim α) (e :
       cases c with
       | true =>
         intro out eq
-        have none : out.grab = none := ((focusAt_same a.state none false none).1.trans held).trans (clear rfl)
+        have none : out.grab = none := ((focusAt_same a.state none false none false).1.trans held).trans (clear rfl)
         cases none.symm.trans eq
       | false =>
         intro out eq
@@ -8142,8 +8160,8 @@ private def Still (a b : State μ lim α) : Prop :=
 private theorem Still.trans {a b c : State μ lim α} (x : Still a b) (y : Still b c) : Still a c :=
   ⟨x.1.trans y.1,x.2.1.trans y.2.1,x.2.2.1.trans y.2.2.1,x.2.2.2.trans y.2.2.2⟩
 
-private theorem focusAt_still (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
-    Still (focusAt s f m p).state s := by
+private theorem focusAt_still (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) (k : Bool) :
+    Still (focusAt s f m p k).state s := by
   dsimp only [focusAt]
   split <;> exact ⟨rfl,rfl,rfl,rfl⟩
 
@@ -8575,8 +8593,8 @@ theorem focused_every {s : State μ lim α} (h : s.Every P) {t : HitTarget μ li
   obtain ⟨_,_,root,shown,found⟩ := found
   exact .of_mem (h.1 root shown) (List.mem_of_find?_eq_some found)
 
-private theorem focusAt_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P) (f : Focus.State) (m : Bool) (p : Option Point) :
-    (focusAt s f m p).Says P Q := by
+private theorem focusAt_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P) (f : Focus.State) (m : Bool)
+    (p : Option Point) (k : Bool) : (focusAt s f m p k).Says P Q := by
   dsimp only [focusAt]
   split
   · rename_i ok
@@ -8689,7 +8707,7 @@ private theorem keys_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives :
       | some result => exact changed_says given gives h' _ (typed result rfl)
       | none => exact .quiet h'
     · split
-      · exact focusAt_says h' _ _ _
+      · exact focusAt_says h' _ _ _ _
       · refine ⟨by exact h',fun m mem => ?_⟩
         simp only [Output.messages,List.mem_map,Option.mem_toList,Option.bind_eq_some_iff,
           EventDispatch.Reply.emission,Option.map_eq_some_iff] at mem
@@ -9005,7 +9023,7 @@ private theorem delivery_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
         have first : f.Says P Q := by
           dsimp only [f]
           split
-          · exact focusAt_says k _ _ _
+          · exact focusAt_says k _ _ _ _
           · exact .quiet k
         have second : a.Says P Q := beginContest_says given gives first.1 own q
         have third : g.Says P Q := advance_says given gives second.1 i
@@ -9141,7 +9159,7 @@ private theorem pointer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (give
     have out' : out.Says P Q := by
       dsimp only [out]
       split
-      · exact focusAt_says a'.1 _ _ _
+      · exact focusAt_says a'.1 _ _ _ _
       · exact dispatch_says given gives ctx a'.1
           (Grab.step_tells ctx (fun _ mem => .of_mem tree mem) a'.1.2.2.1 _ _)
     exact a'.merge (out'.merge (hover_says given gives out'.1 (hoverAt_every tree _ _) _ _ _))
@@ -9398,7 +9416,7 @@ theorem rescale_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ 
 /-- A new view. Its handlers take the place of the old ones, and the old ones hear of the end of a press, of a pinch
 and of the lifetimes that are over. -/
 theorem present_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
-    (now : Instant) {root : LaidOut μ lim} (new : root.Every P) : (present cfg s now root).Says P Q := by
+    (now : Instant) {root : LaidOut μ lim} (new : root.Every P) : (present cfg s now root fresh).Says P Q := by
   have life := Lifecycle.step_every gives h.2.1 (tree := some root.source) fun r eq => by cases eq; exact new.own
   have tree : ∀ t ∈ HitTarget.frontToBack root, t.Every P := fun _ mem => .of_mem new mem
   let ctx : Grab.Context μ lim := ⟨root,(Lifecycle.step s.session (some root.source)).1,cfg.accept,1,8*64,250000000⟩
@@ -9409,12 +9427,12 @@ theorem present_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ 
       let a := dispatch cfg ctx next result
       let b := refreshContest cfg ctx a.state
       let c := track cfg b.state s.pointer
-      (merge a (merge b (merge c (focusAt {c.state with scope} s.focus true)))).Says P Q := by
+      (merge a (merge b (merge c (focusAt {c.state with scope} s.focus fresh none true)))).Says P Q := by
     intro a b c
     have a' : a.Says P Q := dispatch_says given gives ctx h first
     have b' : b.Says P Q := refreshContest_says given gives ctx new a'.1
     have c' : c.Says P Q := track_says given gives b'.1 _ _ _ _
-    exact a'.merge (b'.merge (c'.merge (focusAt_says (by exact c'.1) _ _ _)))
+    exact a'.merge (b'.merge (c'.merge (focusAt_says (by exact c'.1) _ _ _ _)))
   unfold present
   dsimp only
   generalize choice : (if (_ : Bool) = true then Grab.finish s.grab else _ : Grab.Batch μ lim (Grab.token s.grab)) = result
@@ -9445,7 +9463,7 @@ theorem close_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h,
 
 /-- A request of the program for the focus. It says nothing. -/
 theorem requestFocus_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P) (id : NodeId) : (requestFocus cfg s id).Says P Q :=
-  focusAt_says h _ _ _
+  focusAt_says h _ _ _ _
 
 end
 

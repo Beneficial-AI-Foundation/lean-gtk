@@ -78,7 +78,7 @@ theorem grab_ends : Spec.grab_ends := by
       | none => ?_
     all_goals
       simp only [Option.isSome_none,Bool.false_eq_true,↓reduceIte]
-      have cases' := Route.present_holder routing s.host.route 0 root h held
+      have cases' := Route.present_holder (fresh := s.renewal == .due) routing s.host.route 0 root h held
     · exact cases'.imp (fun ⟨_,_,empty,_⟩ => empty) (fun ⟨_,one,_⟩ => one)
     · rcases cases' with ⟨q,live,empty,_,outer,own⟩ | ⟨lost,one,_⟩
       · exact ⟨fun _ => ⟨trivial,q,live,outer,
@@ -142,7 +142,7 @@ theorem grab_quiet : Spec.grab_quiet := by
 /-- By the lemmas of the router about its dispatch. -/
 theorem grab_heard : Spec.grab_heard :=
   fun cfg s now => ⟨fun raw => Route.batch_heard cfg s now raw,
-    fun root => Route.present_heard cfg s now root,fun ratio => Route.ended_heard cfg s ratio⟩
+    fun root _ => Route.present_heard cfg s now root,fun ratio => Route.ended_heard cfg s ratio⟩
 
 /-- By the lemmas of the router about its messages. -/
 theorem grab_speakers : Spec.grab_speakers :=
