@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 74 (its workers started during wave 73) — 10b, 10b.check, 10b.pin, 10c, 10c.ci (done, merged), 10c.test (done, merged), 10c.gap (wt, v75-report); 5c.live.service and 5c.reason (done, merged), 5c.live.prompt (done, merged), 5c.after (wt, v75-after-prompt); 4b.inv (done, merged), 4b.line and 4b.route (wt, v75-step); 7.exit waits for CI; 6d.message waits for the human
+Wave 74 (its workers started during wave 73) — 10b, 10b.check, 10b.pin, 10c, 10c.ci (done, merged), 10c.test (done, merged), 10c.gap (wt, v75-report); 5c.live.service and 5c.reason (done, merged), 5c.live.prompt (done, merged), 5c.after (wt, v75-after-prompt); 4b.inv (done, merged), 4b.line and 4b.route (wt, v75-step); 7.exit (done); 6d.message waits for the human
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -438,9 +438,9 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Event | Prove depth at hit testing with rejection before unsafe descent | 7c | Event/,Stability/TreeDepth | wt | done (2026-12-29) |
-| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7b.after, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | doing (2026-12-30) |
+| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7b.after, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-30) |
 
-Exit criterion checked: [ ] (all points below hold; waits for CI of wave 73 on three systems)
+Exit criterion checked: [x] (2026-12-30)
 
 ### Resource bounds exit evidence
 
@@ -458,6 +458,7 @@ Collected on 2026-12-30 by Claude Code.
 | `scripts/mem-test.sh` | Two runs on 5b33d76. The first failed in scene S3: the resident size **fell** in four steps from 21.4 to 17.3 MB and never rose, with three workers and little free memory beside it. The second, unchanged and with 10 GB free, passed: S3 spread 0 bytes, S6 82 kB over 10,000 frames, S8 26.0 MiB. That the kernel took pages in the first run is the likely cause and is not shown |
 | Table of what has no bound | docs/resource-bounds.md, "Rows without a bound or without a statement". S-4, S-6 and S-7 stay PARTLY PROVED. Row 7b.bus is one of them and is not needed for the exit |
 | Full gate | 61 of 61 steps in 1545 s on 5b33d76, with 1312 modules and 5531 theorems in the axiom scan; Boundary and sanitizers passed |
+| CI | Run 52678024202 on d303c31b is green on Linux, macOS and Windows |
 
 A claim for docs/security-claims.json is proposed and waits for the human (10c).
 
