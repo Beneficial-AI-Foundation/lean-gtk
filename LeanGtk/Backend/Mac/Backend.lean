@@ -68,8 +68,8 @@ structure State (σ μ ε ρ : Type) (lim : Limits) where
   private pending : List RawEvent := []
   private previous : Option (Snapshot.Context lim × Presentation.Target) := none
   private finished : Bool := false
-  -- What the stamps of the records have said about the clock of AppKit (H-8).
-  private arrivals : Option SecureAction.Arrival := none
+  -- What the stamps of the records have said about the clock of AppKit, and the last press of each button (H-8).
+  private arrivals : Runtime.Native.Memory := (none,[])
 
 -- The C shim has its own fixed upper bound. Check it even when a caller
 -- constructs limits above the project defaults.
@@ -274,9 +274,13 @@ private def accept (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
     let events := Ime.keyEvents decoded.editor decoded
     lim.check .eventQueue events.length
     let e :: rest := events | throw (.protocol "AppKit" "empty event")
+    let stamp := Event.stamp? b
+    -- A release that comes too long after its press ends the hold of a protected view with a cancellation.
+    let long := Runtime.Native.outlasts s.runtime s.arrivals.2 stamp e
     return ({s with
       pending := rest
-      arrivals := SecureAction.hearAll lim s.runtime.host.clock.now (SecureAction.dated (Event.stamp? b) [e]) s.arrivals},
+      runtime := Runtime.Native.spend long s.runtime
+      arrivals := Runtime.Native.hear s.runtime stamp [e] s.arrivals},
       .native e)
   | .native (.window .closed) | .native (.window .disconnected) => return ({s with gone := true},input)
   | .native _ | .scale _ | .retry _ =>
@@ -353,13 +357,15 @@ theorem step_key (s : State σ μ ε ρ lim) (b : ByteArray) (e : Event) (k : Ke
     List.isEmpty_iff] at ready
   have alone : Ime.keyEvents e.editor e = [e.raw] := by simp [Ime.keyEvents,Ime.typesText,numbered]
   have fits : lim.check .eventQueue 1 = .ok () := (Limits.check_eq_ok_iff ..).2 room
-  have silent : ∀ now a, SecureAction.hearAll lim now (SecureAction.dated (Event.stamp? b) [.key k]) a = a := by
-    intro now a
+  have silent : ∀ a, Runtime.Native.hear s.runtime (Event.stamp? b) [.key k] a = a := by
+    intro a
     cases Event.stamp? b <;> rfl
+  have same : Runtime.Native.spend (Runtime.Native.outlasts s.runtime s.arrivals.2 (Event.stamp? b) (.key k)) s.runtime =
+    s.runtime := rfl
   obtain ⟨raw,scale,label,editor⟩ := e
   cases key
   simp only at alone
-  simp [step,accept,ready.1.1,ready.1.2,ready.2,read,action,State.give,alone,fits,silent,bind,Except.bind,pure,
+  simp [step,accept,ready.1.1,ready.1.2,ready.2,read,action,State.give,alone,fits,silent,same,bind,Except.bind,pure,
     Except.pure]
 
 /-- Events of a record that wait for a budget each, after the first one was given: the text of a key, or the
@@ -506,6 +512,11 @@ private theorem accept_told (s s' : State σ μ ε ρ lim) (input e : HostInput 
     | contradiction
     | (cases h; exact ⟨rfl,rfl,rfl,id⟩)
     | (have c := choose_told _ _ _ _ h; exact c)
+    | (cases h
+       exact ⟨rfl,rfl,rfl,fun held x is =>
+         have ⟨⟨_,here,_,same⟩,_⟩ := Grab.spend_held is
+         have ⟨root,shown,path⟩ := held _ here
+         ⟨root,shown,same ▸ path⟩⟩)
 
 /-- One turn reports the shape. -/
 theorem step_told (s : State σ μ ε ρ lim) (input : HostInput μ ρ) (r : State σ μ ε ρ lim × Output μ ε)
@@ -1069,7 +1080,7 @@ def said (input e : HostInput μ ρ) : List RawEvent :=
 asks this before it gives the input to the window, and then starts the rest anew (H-8). -/
 def State.late (s : State σ μ ε ρ lim) (input : HostInput μ ρ) : Bool :=
   (stamp input).isSome && match admission s input with
-    | .ok (_,e) => Runtime.Native.late s.runtime s.arrivals (said input e)
+    | .ok (_,e) => Runtime.Native.late s.runtime s.arrivals.1 (said input e)
     | .error _ => false
 
 theorem admission_error {err : Error} (failure : admission s input = .error err) :
@@ -1574,8 +1585,9 @@ structure Prepared (s : State σ μ ε ρ lim) (prior : Runtime.State σ μ lim)
     (mid : Option (Snapshot.Context lim × LeanGtk.Presentation.Target)) : Prop where
   /-- No record gives the runtime a scale. -/
   plain : ∀ value, i = .scale value → s.continuation = some i
-  /-- Only the ledger of the router may change. -/
-  route : ∃ ledger, prior.host.route = {s.runtime.host.route with activation := ledger}
+  /-- Only the ledger of the router may change, and a press that is too long may be marked. -/
+  route : ∃ ledger long, prior.host.route = {s.runtime.host.route with
+    activation := ledger,grab := Grab.spend long s.runtime.host.route.grab}
   /-- No time passes. -/
   clock : prior.host.clock = s.runtime.host.clock
   /-- The policy stays. -/
@@ -1597,7 +1609,7 @@ private theorem choose_prepared {msg : μ} (h : choose s msg = .ok (t,e)) : Prep
   repeat' split at h
   all_goals first
     | contradiction
-    | (cases h; exact ⟨fun _ no => (by cases no),⟨_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩)
+    | (cases h; exact ⟨fun _ no => (by cases no),⟨_,false,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩)
 
 set_option maxHeartbeats 2000000 in
 private theorem accept_prepared (h : accept s input = .ok (t,e)) : Prepared s t.runtime e t.previous := by
@@ -1608,7 +1620,9 @@ private theorem accept_prepared (h : accept s input = .ok (t,e)) : Prepared s t.
     | (have c := choose_prepared h
        exact ⟨c.1,c.2,c.3,c.4,c.5,c.6,fun h => c.7 {h with},c.8⟩)
     | cases h
-  all_goals refine ⟨fun value no => ?_,⟨_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),?_⟩
+  all_goals first
+    | refine ⟨fun value no => ?_,⟨_,false,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),?_⟩
+    | refine ⟨fun value no => ?_,⟨_,_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),?_⟩
   all_goals first
     | exact .inl ⟨⟨rfl,rfl⟩,rfl⟩
     | (cases no; done)
@@ -1646,7 +1660,7 @@ private theorem step_restored (ok : step s input = .ok r) (bound : s.bound p mod
 
 private theorem Prepared.same {j : HostInput μ ρ} (plain : ∀ value, j ≠ .scale value) :
     Prepared s s.runtime j (kept s) :=
-  ⟨fun value eq => (plain value eq).elim,⟨_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩
+  ⟨fun value eq => (plain value eq).elim,⟨_,false,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩
 
 /-- What the driver does to the runtime around the budget of a call. -/
 theorem Call.changes {call : Call μ ρ} (ok : call.perform s = .ok r) (bound : s.bound p mode)
@@ -1725,7 +1739,7 @@ theorem Call.changes {call : Call μ ρ} (ok : call.perform s = .ok r) (bound : 
       cases taken
       exact ⟨rfl,rfl⟩
     rw [same.1,same.2] at after
-    exact ⟨kept s,⟨fun _ no => (by cases no),⟨_,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩,after _ _ real⟩
+    exact ⟨kept s,⟨fun _ no => (by cases no),⟨_,false,rfl⟩,rfl,rfl,rfl,rfl,(fun h => {h with}),.inl ⟨⟨rfl,rfl⟩,rfl⟩⟩,after _ _ real⟩
 
 /-- The first window has nothing saved, and it has the policy that the application gave. -/
 theorem start_restored {cfg : Config μ lim} {geometry : ByteArray} {now : Instant}
@@ -1749,15 +1763,18 @@ theorem start_restored {cfg : Config μ lim} {geometry : ByteArray} {now : Insta
 
 /-! ## What the stamps have said (docs/publications.md §4) -/
 
-/-- What the records have said about the clock of AppKit. -/
-def heard (s : State σ μ ε ρ lim) : Option SecureAction.Arrival := s.arrivals
+/-- What the records have said about the clock of AppKit, and the last press of each button. -/
+def heard (s : State σ μ ε ρ lim) : Runtime.Native.Memory := s.arrivals
 
 /-- An event of a pointer without a stamp, or any other event. -/
 def Plain (raw : RawEvent) : Prop := ∀ q, raw = .pointer q → q.gestureTimeMs = none
 
-/-- Nothing that waits for a budget has a stamp. -/
+/-- Any event but one of a pointer. -/
+def Aside (raw : RawEvent) : Prop := ∀ q, raw ≠ .pointer q
+
+/-- Nothing that waits for a budget is an event of a pointer. So none of it has a stamp. -/
 def State.Unstamped (s : State σ μ ε ρ lim) : Prop :=
-  (∀ raw, s.next = some (.native raw) → Plain raw) ∧ ∀ raw ∈ s.pending, Plain raw
+  (∀ raw, s.next = some (.native raw) → Aside raw) ∧ ∀ raw ∈ s.pending, Aside raw
 
 /-- Something that is no event of the display. -/
 private theorem said_quiet {input e : HostInput μ ρ} (plain : ∀ q, e = .native (.pointer q) →
@@ -1783,6 +1800,14 @@ private theorem key_events {e : Event} {raw : RawEvent} (mem : raw ∈ Ime.keyEv
     | exact .inl mem
     | exact mem.imp_right fun h => ⟨_,h⟩
 
+private theorem key_tail {e : Event} {first raw : RawEvent} {rest : List RawEvent} (is : Ime.keyEvents e.editor e = first :: rest)
+    (mem : raw ∈ rest) : Aside raw := by
+  unfold Ime.keyEvents Event.events at is
+  repeat' split at is
+  all_goals cases is
+  all_goals simp only [List.mem_cons,List.not_mem_nil,or_false] at mem
+  all_goals rintro q rfl; cases mem
+
 private theorem choose_silent {msg : μ} (h : choose s msg = .ok (t,e)) :
     e = .pump ∧ t.arrivals = s.arrivals ∧ t.pending = s.pending := by
   simp only [choose,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
@@ -1793,18 +1818,19 @@ private theorem choose_silent {msg : μ} (h : choose s msg = .ok (t,e)) :
 comes to the runtime. -/
 private structure Hears (s : State σ μ ε ρ lim) (input : HostInput μ ρ) (t : State σ μ ε ρ lim)
     (e : HostInput μ ρ) : Prop where
-  heard : t.arrivals = SecureAction.hearAll lim s.runtime.host.clock.now (said input e) s.arrivals
+  heard : t.arrivals = Runtime.Native.hear s.runtime (stamp input) (Runtime.Native.Feed.input e).raw s.arrivals
+  marks : ∀ raw, e = .native raw → Runtime.Native.outlasts t.runtime s.arrivals.2 (stamp input) raw = true →
+    ∀ h, t.runtime.host.route.grab = some h → h.recipient.spent = true
   plain : ∀ q, e = .native (.pointer q) → q.gestureTimeMs = none
-  waits : ∀ raw ∈ t.pending, Plain raw
+  waits : ∀ raw ∈ t.pending, Aside raw
 
 private theorem Hears.quiet (same : t.arrivals = s.arrivals) (no : ∀ q, e ≠ .native (.pointer q))
-    (waits : ∀ raw ∈ t.pending, Plain raw) : Hears s input t e :=
-  ⟨same.trans (said_quiet (lim := lim) (fun q eq => (no q eq).elim) {} _ _).1.symm,fun q eq => (no q eq).elim,waits⟩
-
-/-- What waited has no stamp, and the pump that gives it to the runtime has none beside it. -/
-private theorem Hears.waited (same : t.arrivals = s.arrivals) (plain : ∀ q, e = .native (.pointer q) →
-    q.gestureTimeMs = none) (waits : ∀ raw ∈ t.pending, Plain raw) : Hears s .pump t e :=
-  ⟨same.trans (said_quiet (lim := lim) (input := .pump) (fun q eq => plain q eq) {} _ _).1.symm,plain,waits⟩
+    (waits : ∀ raw ∈ t.pending, Aside raw) : Hears s input t e :=
+  ⟨same.trans (Runtime.Native.hear_aside no ..).symm,(fun raw is late => by
+    subst is
+    cases raw with
+    | pointer q => exact absurd rfl (no q)
+    | _ => cases late),fun q eq => (no q eq).elim,waits⟩
 
 private theorem decoded_event {b : ByteArray} {e : Event} (h : Service.decode lim b = .ok (.event e)) :
     Event.decode lim b = .ok e := by
@@ -1829,7 +1855,7 @@ private theorem accept_hears (h : accept s input = .ok (t,e)) (un : s.Unstamped)
        exact .quiet same (fun _ no => by cases no) (by rw [queue]; exact waits))
     | cases h
   all_goals first
-    | (refine .waited rfl (fun q eq => next _ ?_ q rfl) waits
+    | (refine .quiet rfl (fun q eq => next _ ?_ q rfl) waits
        subst eq
        assumption)
     | (refine .quiet rfl (fun _ no => ?_) waits
@@ -1841,16 +1867,17 @@ private theorem accept_hears (h : accept s input = .ok (t,e)) (un : s.Unstamped)
        done)
     | skip
   · rename_i left
-    refine .waited rfl (fun q eq => waits _ (by rw [left]; exact List.mem_cons_self) q (HostInput.native.inj eq))
+    refine .quiet rfl (fun q eq => waits _ (by rw [left]; exact List.mem_cons_self) q (HostInput.native.inj eq))
       fun raw mem => waits raw (by rw [left]; exact List.mem_cons_of_mem _ mem)
   · rename_i read _ _ _ _ _ _ _ _ events
     have plain : ∀ raw ∈ Ime.keyEvents _ _,Plain raw := fun raw mem q eq => by
       rcases key_events mem with is | ⟨_,is⟩
       · exact Event.decode_unstamped (decoded_event read) q (is ▸ eq)
       · rw [is] at eq; cases eq
+    have rest := fun raw => key_tail (raw := raw) events
     rw [events] at plain
-    exact ⟨rfl,fun q eq => plain _ List.mem_cons_self q (HostInput.native.inj eq),
-      fun raw mem => plain raw (List.mem_cons_of_mem _ mem)⟩
+    exact ⟨rfl,(fun raw is yes => by cases is; exact Runtime.Native.spend_marks rfl yes),
+      fun q eq => plain _ List.mem_cons_self q (HostInput.native.inj eq),rest⟩
   · rename_i events
     refine .quiet rfl (fun q eq => ?_) fun raw mem q eq => ?_
     · exact samples_plain (by rw [events]; exact List.mem_cons_self) q (HostInput.native.inj eq)
@@ -1879,14 +1906,14 @@ private theorem commit_heard (h : commit s rt out = .ok r) :
             · cases mem
             · exact mem))
 
-private theorem Committed.unstamped (h : commit s rt out = .ok r) (waits : ∀ raw ∈ s.pending, Plain raw) :
+private theorem Committed.unstamped (h : commit s rt out = .ok r) (waits : ∀ raw ∈ s.pending, Aside raw) :
     r.1.Unstamped :=
   have c := commit_heard h
   ⟨fun raw eq => (c.2.2 raw eq).elim,fun raw mem => waits raw (c.2.1 raw mem)⟩
 
 /-- The first window has heard nothing, and nothing with a stamp waits. -/
 theorem start_unheard {cfg : Config μ lim} {geometry : ByteArray} {now : Instant} {services : Service.Config σ μ}
-    (h : start p cfg geometry mode now services = .ok r) : heard r.1 = none ∧ r.1.Unstamped := by
+    (h : start p cfg geometry mode now services = .ok r) : heard r.1 = (none,[]) ∧ r.1.Unstamped := by
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at h
   repeat' split at h
   all_goals first
@@ -1907,28 +1934,30 @@ def Call.stamp : Call μ ρ → Option UInt32
   | _ => none
 
 /-- Every call but `give` keeps the monitor up to date with exactly what its budget got from the display. No
-event of the pointer in it has a stamp. -/
+event of the pointer in it has a stamp. A hold that a release ends too late is marked. -/
 theorem Call.hears {call : Call μ ρ} (ok : call.perform s = .ok r) (direct : ∀ raw, call ≠ .give raw)
     (un : s.Unstamped) {prior : Runtime.State σ μ lim} {i : HostInput μ ρ} (enters : call.enters s prior i) :
     r.1.Unstamped ∧ (∀ q, i = .native (.pointer q) → q.gestureTimeMs = none) ∧
-    heard r.1 = SecureAction.hearAll lim s.runtime.host.clock.now
-      (SecureAction.dated call.stamp (Runtime.Native.Feed.input i).raw) (heard s) := by
+    heard r.1 = Runtime.Native.hear s.runtime call.stamp (Runtime.Native.Feed.input i).raw (heard s) ∧
+    (∀ raw, i = .native raw → Runtime.Native.outlasts prior (heard s).2 call.stamp raw = true →
+      ∀ h, prior.host.route.grab = some h → h.recipient.spent = true) := by
   have aside {rt out} {t : State σ μ ε ρ lim} (done : commit t rt out = .ok r) (same : t.arrivals = s.arrivals)
       (queue : t.pending = s.pending) (none_ : call.stamp = none) (no : ∀ q, i ≠ .native (.pointer q)) :
       r.1.Unstamped ∧ (∀ q, i = .native (.pointer q) → q.gestureTimeMs = none) ∧
-      heard r.1 = SecureAction.hearAll lim s.runtime.host.clock.now
-        (SecureAction.dated call.stamp (Runtime.Native.Feed.input i).raw) (heard s) := by
-    refine ⟨Committed.unstamped done (by rw [queue]; exact un.2),fun q eq => (no q eq).elim,?_⟩
-    rw [none_]
-    exact ((commit_heard done).1.trans same).trans
-      (said_quiet (lim := lim) (input := .pump) (fun q eq => (no q eq).elim) {} _ _).1.symm
+      heard r.1 = Runtime.Native.hear s.runtime call.stamp (Runtime.Native.Feed.input i).raw (heard s) ∧
+      (∀ raw, i = .native raw → Runtime.Native.outlasts prior (heard s).2 call.stamp raw = true →
+        ∀ h, prior.host.route.grab = some h → h.recipient.spent = true) := by
+    refine ⟨Committed.unstamped done (by rw [queue]; exact un.2),fun q eq => (no q eq).elim,
+      ((commit_heard done).1.trans same).trans (Runtime.Native.hear_aside no ..).symm,fun raw _ late => ?_⟩
+    rw [none_,Runtime.Native.outlasts_none] at late
+    cases late
   cases call with
   | step input =>
     obtain ⟨a,taken,rfl⟩ := enters
     have h := accept_hears (s := s.refusing []) taken un
     unfold Admitted admission State.refusing at taken
     simp only [perform,Backend.step,taken,bind,Except.bind] at ok
-    exact ⟨Committed.unstamped ok h.waits,h.plain,(commit_heard ok).1.trans h.heard⟩
+    exact ⟨Committed.unstamped ok h.waits,h.plain,(commit_heard ok).1.trans h.heard,h.marks⟩
   | deliver msg =>
     obtain ⟨rfl,_⟩ := enters
     simp only [perform,State.deliver,bind,Except.bind,throw,throwThe,MonadExceptOf.throw] at ok
@@ -1971,7 +2000,7 @@ theorem Call.prompt {call : Call μ ρ} (calm : ∀ input, call = .step input �
     {prior : Runtime.State σ μ lim} {i : HostInput μ ρ} (enters : call.enters s prior i)
     (plain : ∀ q, i = .native (.pointer q) → q.gestureTimeMs = none) :
     SecureAction.anyLate lim s.runtime.host.route.gate s.runtime.host.clock.now
-      (SecureAction.dated call.stamp (Runtime.Native.Feed.input i).raw) (heard s) = false := by
+      (SecureAction.dated call.stamp (Runtime.Native.Feed.input i).raw) (heard s).1 = false := by
   cases none_ : call.stamp with
   | none => exact (said_quiet (lim := lim) (input := .pump) (fun q eq => plain q eq) _ _ _).2
   | some t =>

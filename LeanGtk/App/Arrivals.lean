@@ -431,6 +431,35 @@ def presses (entries : List (Entry σ μ ε ρ lim)) : Presses := entries.foldl 
 theorem presses_snoc (entries : List (Entry σ μ ε ρ lim)) (e : Entry σ μ ε ρ lim) :
     presses (entries ++ [e]) = e.hear (presses entries) := List.foldl_append ..
 
+/-- What a driver remembers of the records: what they said about the clock of the display, and the last press of each button. -/
+abbrev Memory := Option Arrival × Presses
+
+/-- What it remembers after these events, with the stamp beside them. -/
+def hear (s : State σ μ lim) (stamp : Option UInt32) (raw : List RawEvent) (m : Memory) : Memory :=
+  (hearAll lim s.host.clock.now (dated stamp raw) m.1,raw.foldl (·.hear s.host.route.stream.held stamp) m.2)
+
+/-- What it remembers of a whole run. -/
+def memory (entries : List (Entry σ μ ε ρ lim)) : Memory :=
+  (Arrival.replay lim (SecureAction.heard (arrivals entries)),presses entries)
+
+/-- One more entry. -/
+theorem memory_snoc (entries : List (Entry σ μ ε ρ lim)) (e : Entry σ μ ε ρ lim) :
+    memory (entries ++ [e]) = hear e.prior e.stamp e.feed.raw (memory entries) := by
+  refine Prod.ext ?_ (presses_snoc entries e)
+  unfold memory arrivals
+  rw [List.map_append]
+  exact (hearAll_heard _ e.arrived).symm
+
+/-- An input that is no pointer event leaves it. -/
+theorem hear_aside {i : HostInput μ ρ} (no : ∀ q, i ≠ .native (.pointer q)) (s : State σ μ lim) (stamp : Option UInt32)
+    (m : Memory) : hear s stamp (Feed.input i).raw m = m := by
+  cases i with
+  | native raw =>
+    cases raw with
+    | pointer q => exact absurd rfl (no q)
+    | _ => cases stamp <;> rfl
+  | _ => cases stamp <;> rfl
+
 /-- This event releases the button of the hold, and by the stamps the press of that button was too long ago. -/
 def outlasts (s : State σ μ lim) (d : Presses) (stamp : Option UInt32) (raw : RawEvent) : Bool :=
   match raw with
