@@ -143,7 +143,8 @@ structure Editor (lim : Limits) where
   input : TextInput lim
   compose : Compose.State := .idle
 
-private def Editor.endLocal (ed : Editor lim) : Editor lim :=
+/-- Give up a local Compose sequence, with its unfinished text. Unfinished text of an input method stays. -/
+def Editor.endLocal (ed : Editor lim) : Editor lim :=
   if ed.compose == .idle then ed else {ed with compose := .idle,input := ed.input.cancel}
 
 /-- Match the translator's reservation against the current editor lifetime.
@@ -552,9 +553,9 @@ def subscribed (subs : List (Sub μ)) (e : Event) (token : Option UserActivation
     | .windowEvents f => match e.raw with | .window w => some (f w) | _ => none
     | _ => none
 
--- The new text of the editor. For a secret the act decides whether the program hears of it and which
--- limits hold (`Event/SecretInput.lean`).
-private def changed (cfg : Config μ lim α) (s : State μ lim α) (act : TextInput.Act)
+/-- The new text of the editor. For a secret the act decides whether the program hears of it and which
+limits hold (`Event/SecretInput.lean`). -/
+def changed (cfg : Config μ lim α) (s : State μ lim α) (act : TextInput.Act)
     (result : Result (TextInput lim)) : Output μ lim α :=
   match s.editor.elim result (·.input.guarded act result), s.editor, focused s with
   | .error e, _, _ => { state := s, errors := [e] }
@@ -588,9 +589,10 @@ private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
       | some value => EventDispatch.emissions (EventDispatch.run t (.changed value) cfg.handler)
     return (consumed,{state := {s with multiline := entries},emissions})
 
--- A secret is one word for the keys that go from word to word. The caret would otherwise stop at the
--- words of the secret, and everybody sees the caret (docs/login-observer.md).
-private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (TextInput lim)) :=
+/-- What a key does to the text of a field of one line, or `none` if it is not for the text. A secret is
+one word for the keys that go from word to word, and one line for the up and down arrows. The caret would
+otherwise stop at the words of the secret, and everybody sees the caret (docs/login-observer.md). -/
+def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (TextInput lim)) :=
   let m := k.modifiers
   let command := m.control || m.meta
   let b := input.buffer
@@ -612,14 +614,17 @@ private def editKey (input : TextInput lim) (k : KeyEvent) : Option (Result (Tex
     | .right => if command && input.secret then
         some (input.edit (.select (if m.shift then b.anchor else b.length) b.length))
       else some (input.edit (.move (if command then .word else .cluster) .forward m.shift))
-    | .up => some (input.edit (.move .line .backward m.shift))
-    | .down => some (input.edit (.move .line .forward m.shift))
+    | .up => if input.secret then some (input.edit (.select (if m.shift then b.anchor else 0) 0))
+      else some (input.edit (.move .line .backward m.shift))
+    | .down => if input.secret then
+        some (input.edit (.select (if m.shift then b.anchor else b.length) b.length))
+      else some (input.edit (.move .line .forward m.shift))
     | .home => some (input.edit (.select (if m.shift then b.anchor else 0) 0))
     | .end => some (input.edit (.select (if m.shift then b.anchor else b.length) b.length))
     | _ => none
 
--- What the key means for the editor of a secret, if `editKey` takes it.
-private def keyAct (input : TextInput lim) (k : KeyEvent) : TextInput.Act :=
+/-- What the key means for the editor of a secret, if `editKey` takes it. -/
+def keyAct (input : TextInput lim) (k : KeyEvent) : TextInput.Act :=
   if input.composition.isSome then .move
   else match k.logical with
     | .character c => if c.toLower == 'a' then .move else .rewrite

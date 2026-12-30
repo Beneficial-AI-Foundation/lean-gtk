@@ -289,7 +289,10 @@ private def words (face : Face lim) : Bool :=
   verdict do
     let (s,_) ← seen face "ab-cd e" (key .left {ctrl with shift := true})
     let (t,_) ← seen face "ab-cd e" (key .home ++ key .right ctrl)
-    return caret s == some (7,0) && caret t == some (7,7)
+    -- One line has nothing above or below it, so up and down are the ends as well.
+    let lines ← [(key .up,(0,0)),(key .up shift,(6,0)),(key .down,(7,7)),(key .down shift,(6,7))].allM fun (k,ends) => do
+      return caret (← seen face "ab-cd e" (key .left ++ k)).1 == some ends
+    return caret s == some (7,0) && caret t == some (7,7) && lines
 
 /-- Space is a character of the secret and moves no page. -/
 private def space (face : Face lim) : Bool := verdict do
