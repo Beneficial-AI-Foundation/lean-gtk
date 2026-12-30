@@ -599,7 +599,7 @@ theorem Execution.genuine (run : Execution p cfg mode epoch bytes ops (.ok r))
 /-! ## What a program can make the window keep (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
 
 /-- After every successful call of a run, what a window in use keeps is within the limits. -/
-theorem Execution.fits (run : Execution p cfg mode epoch bytes ops (.ok r)) (use : r.1.inUse = true) :
+theorem Execution.fits (run : Execution p cfg mode epoch bytes ops (.ok r)) (use : r.1.running = true) :
     Runtime.Fits r.1.runtime r.1.deferred r.1.leftover := by
   obtain ⟨_,_,recorded⟩ := run.record
   cases recorded with

@@ -166,7 +166,7 @@ def startChecked (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (model 
     (commands : List (Cmd μ ε) := []) : Result (Session σ μ ε ρ lim × Batch μ ε) :=
   let result := Runtime.startOwned p cfg model commands
   let weight := .count _
-  match Runtime.permit false result.1 result.2 weight with
+  match Runtime.permit result.1 result.2 weight with
   | .error e => .error e
   | .ok () => .ok (pack p result.2.exit.isSome result.1 result.2 weight)
 
@@ -183,7 +183,7 @@ def startRestricted (_profile : Windows.Restricted.Profile) (_p : Program σ μ 
 This is the same question for a statement. -/
 def Session.verdict (s : Session σ μ ε ρ lim) (next : HostInput μ ρ) : Result Unit :=
   let result := Runtime.step s.program s.state next s.deferred
-  Runtime.permit (s.ended || next.lost) result.1 result.2
+  Runtime.permit result.1 result.2
 
 /-- Process one input or continuation and return the next host transaction.
 A command blocked on capacity is retried on every subsequent step.
@@ -191,19 +191,19 @@ A command blocked on capacity is retried on every subsequent step.
 A turn over a limit is an error: its commands and those that wait are more than `Limits.commands` or have more
 than `Limits.commandBytes` bytes of text, or the window has more than `Limits.activations` live user actions.
 Or more than `Limits.nodes` messages found no room in the queue, or the subscriptions count more than that
-(`Sub.total`). Nothing of such a turn is kept or handed out, and the host still has the old session. The turn with the exit
-code is never refused, and neither is any turn after that or once the window is gone. -/
+(`Sub.total`). Nothing of such a turn is kept or handed out, and the host still has the old session. The turn
+with the exit
+code is never refused. A turn after the window is gone is asked like any other. -/
 def Session.step (s : Session σ μ ε ρ lim) (input : Input μ ρ) :
     Result (Session σ μ ε ρ lim × Batch μ ε) :=
   match s.select input with
   | .error e => .error e
   | .ok next =>
     let result := Runtime.step s.program s.state next s.deferred
-    let over := s.over || next.lost
     let weight := s.weight.next (Runtime.step_balanced .ordinary s.program s.state next s.deferred)
-    match Runtime.permit over result.1 result.2 weight with
+    match Runtime.permit result.1 result.2 weight with
     | .error e => .error e
-    | .ok () => .ok (pack s.program (over || result.2.exit.isSome) result.1 result.2 weight)
+    | .ok () => .ok (pack s.program (s.over || result.2.exit.isSome) result.1 result.2 weight)
 
 /-- `Session.step` in three questions: the order of the calls, the limits, and then the turn. -/
 theorem Session.step_eq (s : Session σ μ ε ρ lim) (input : Input μ ρ) :
@@ -212,25 +212,25 @@ theorem Session.step_eq (s : Session σ μ ε ρ lim) (input : Input μ ρ) :
       .ok ({
         program := s.program,state := result.1,deferred := result.2.retryCommands
         pending := Runtime.continuation result.1 result.2
-        over := s.ended || next.lost || result.2.exit.isSome}, batch result.2) := by
+        over := s.ended || result.2.exit.isSome}, batch result.2) := by
   unfold step
   cases s.select input with
   | error => rfl
   | ok next =>
     dsimp only [Except.bind,verdict,ended,pack,Runtime.step]
     rw [Subsingleton.elim (s.weight.next _) (.count _)]
-    generalize Runtime.permit (s.over || next.lost) _ _ (.count _) = answer
+    generalize Runtime.permit _ _ (.count _) = answer
     cases answer <;> rfl
 
 /-- `startChecked` is `start` with the same question. -/
 theorem startChecked_eq (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (model : σ)
     (commands : List (Cmd μ ε)) :
     startChecked p cfg model commands =
-      (Runtime.permit false (Runtime.startOwned p cfg model commands).1
+      (Runtime.permit (Runtime.startOwned p cfg model commands).1
         (Runtime.startOwned p cfg model commands).2).bind fun _ => .ok (start p cfg model commands) := by
   unfold startChecked start
   dsimp only
-  generalize Runtime.permit false _ _ (.count _) = answer
+  generalize Runtime.permit _ _ (.count _) = answer
   cases answer <;> rfl
 
 end LeanGtk.Embed

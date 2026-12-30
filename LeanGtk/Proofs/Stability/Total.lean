@@ -177,16 +177,13 @@ private theorem opened_empty {σ μ ε ρ : Type} {lim : Limits} {s : X11.Multi.
       | (rename_i launched; have k := X11.Multi.start_empty launched; cases ok; exact k)
   | switches _ _ _ _ ih => exact ih
 
-/-- Each group of parts has its statements, and `Kept.run_within` gives those that need a connection in use. -/
+/-- Each group of parts has its statements, and `Kept.run_within` gives those that need a program that still runs. -/
 theorem x11_total_bounded : Spec.x11_total_bounded := by
   intro σ μ ε ρ lim s t reports opened run live
-  have halted : t.halted = false := by
-    simp only [X11.Multi.State.inUse,Bool.and_eq_true,Bool.not_eq_true'] at live
-    exact live.1
   obtain ⟨_,shapes,views⟩ := x11_cursors_bounded _ _ _ _ _ _ _ _ opened run
   obtain ⟨frames,copy,_⟩ := x11_frame_pixels_bounded _ _ _ _ _ _ _ _ opened run
   have waiting : t.waiting.length ≤ lim.eventQueue := by
-    clear live halted frames copy shapes views ‹(t.pointer.cursors.map (·.1)).Nodup› ‹t.halted = true → _›
+    clear live frames copy shapes views ‹(t.pointer.cursors.map (·.1)).Nodup› ‹t.halted = true → _›
     induction run with
     | refl => rw [opened_empty opened]; exact Nat.zero_le _
     | step _ ok ih => exact X11.Multi.step_input_bounded ok ih
@@ -199,12 +196,8 @@ theorem x11_total_bounded : Spec.x11_total_bounded := by
     | none => exact atMost_empty _
     | some wire =>
       have small := X11.Multi.Ended.run_small opened run wire session
-      have start : X11.RandR.Link.Consistent s := fun _ w found => by
-        rw [(X11.Multi.Staging.blank opened).2] at found
-        contradiction
-      have segments := (X11.RandR.Link.turns_consistent start run halted wire session).1.segments
-      exact (session_within small (Nat.le_trans segments (Nat.mul_le_mul_left _
-        (Nat.le_trans (List.length_filter_le _ _) small.carried.2.1)))).atMost
+      exact (session_within small
+        (Nat.le_trans small.segments (Nat.mul_le_mul_left _ small.carried.2.1))).atMost
   · cases window : t.runtime with
     | none => exact atMost_empty _
     | some m =>

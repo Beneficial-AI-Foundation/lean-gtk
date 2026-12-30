@@ -73,16 +73,16 @@ theorem start_packed (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mo
 /-- The checked start hands out exactly the plain one, or a refusal. -/
 theorem startChecked_ok {turn : Session σ μ ε ρ lim × Batch μ ε}
     (ok : startChecked p cfg model initial = .ok turn) : turn = start p cfg model initial ∧
-      Runtime.permit false (Runtime.startOwned p cfg model initial).1
+      Runtime.permit (Runtime.startOwned p cfg model initial).1
         (Runtime.startOwned p cfg model initial).2 = .ok () := by
   rw [startChecked_eq] at ok
-  cases h : Runtime.permit false (Runtime.startOwned p cfg model initial).1
+  cases h : Runtime.permit (Runtime.startOwned p cfg model initial).1
     (Runtime.startOwned p cfg model initial).2 <;> rw [h] at ok <;> cases ok
   exact ⟨rfl,rfl⟩
 
 theorem step_admitted (ok : s.step i = .ok (next,b)) :
     ∃ selected, s.select i = .ok selected ∧ s.verdict selected = .ok () ∧
-      next.ended = (s.ended || selected.lost || b.exit.isSome) ∧
+      next.ended = (s.ended || b.exit.isSome) ∧
       Packed s.program (Runtime.step s.program s.state selected s.deferred) next b := by
   rw [Session.step_eq] at ok
   cases h : s.select i with
@@ -301,7 +301,7 @@ theorem Calls.fits (calls : Calls p cfg model initial s log)
       show Runtime.Fits _ _ (HostInput.leftover (Runtime.continuation ..))
       rw [Runtime.continuation_unread]
       exact Runtime.permit_fits (startChecked_ok ok).2
-        (Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp live)) rfl
+        (Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp live))
     · simp at mem
   | refused _ _ ih =>
     refine ih (began.imp_right fun ⟨i,b,mem⟩ => ⟨i,b,?_⟩) live
@@ -311,7 +311,7 @@ theorem Calls.fits (calls : Calls p cfg model initial s log)
     rw [state,deferred,Session.leftover,pending,Runtime.continuation_unread]
     rw [live,out] at over
     simp only [Bool.false_eq,Bool.or_eq_false_iff,Option.isSome_eq_false_iff,Option.isNone_iff_eq_none] at over
-    exact Runtime.permit_fits admitted over.2 (by simp [over.1])
+    exact Runtime.permit_fits admitted over.2
 
 /-- A genuine event in the actual validator batch of an idle session
 can proceed and supplies a usable token, including at the initial time. The

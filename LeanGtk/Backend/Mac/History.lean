@@ -906,13 +906,13 @@ theorem Calls.transfer_authorized {sample : Instant} {expires : UInt64} {clock :
 /-! ## What a program can make the window keep (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
 
 /-- After every turn and every change between turns, what a window in use keeps is within the limits. -/
-theorem Path.fits (path : Path p cfg mode now services s records) (use : s.inUse = true) :
+theorem Path.fits (path : Path p cfg mode now services s records) (use : s.running = true) :
     Runtime.Fits s.runtime s.deferred s.leftover := by
   induction path with
   | start _ _ done => exact done.fits use
   | turn _ _ _ _ _ _ done _ => exact done.fits use
   | adjust _ change ih =>
-    have f := ih (change.inUse ▸ use)
+    have f := ih (change.running ▸ use)
     obtain ⟨_,_,ledger,_,_,next,same⟩ := change.keeps
     exact ⟨same ▸ f.count,same ▸ f.bytes,by rw [ledger]; exact f.activations,
       (congrArg (fun x => (HostInput.leftover x).length ≤ lim.nodes) next).mpr f.messages,

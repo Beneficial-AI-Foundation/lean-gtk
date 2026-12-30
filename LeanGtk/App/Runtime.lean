@@ -8,7 +8,8 @@ import LeanGtk.Widgets.WindowChrome
 /-!
 # Single-window runtime (Plan.md §3.3, §4.1 S-7, §4.7 V-5/V-9/V-10, §4.8 A-5 through A-7)
 
-Use `Limits.WellFormed` limits for progress. Call `start` once. After each output, interpret accepted receipts in order. The
+Use `Limits.WellFormed` limits for progress. Call `start` once. After each output, interpret accepted
+receipts in order. The
 effect and task arrays are projections for hosts using separate channels.
 Pass `retryCommands` to the next step, including steps delivering acknowledgments,
 completions or clock samples that free capacity. A blocked command by itself
@@ -1108,34 +1109,28 @@ theorem allow_error {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight o
       (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations ∨ kind = .nodes) :=
   Commands.Demand.check_error failed
 
-/-- Whether this input says that the window or its connection is gone. -/
-def _root_.LeanGtk.HostInput.lost : HostInput μ ρ → Bool
-  | .native (.window .closed) | .native (.window .disconnected) => true
-  | _ => false
-
-/-- `allow` with the turns that no host refuses, so that no end fails for a limit: the one with the last
-output, and every turn after that or after the window is gone. -/
-def permit (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε)
-    (weight : Weight out.retryCommands := .count _) : Result Unit :=
-  if out.exit.isNone && !ended then allow s out weight else .ok ()
+/-- `allow` with the one turn that no host refuses, so that no end fails for a limit: the one with the last
+output. A turn after the window is gone is asked like any other. -/
+def permit (s : State σ μ lim) (out : HostOutput μ ε) (weight : Weight out.retryCommands := .count _) :
+    Result Unit :=
+  if out.exit.isNone then allow s out weight else .ok ()
 
 /-- When a turn is admitted. -/
-theorem permit_iff (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
-    permit ended s out w = .ok () ↔ (out.exit = none → ended = false → allow s out w = .ok ()) := by
+theorem permit_iff (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
+    permit s out w = .ok () ↔ (out.exit = none → allow s out w = .ok ()) := by
   unfold permit
-  cases out.exit <;> cases ended <;> simp
+  cases out.exit <;> simp
 
-/-- What is admitted in a window in use fits. -/
-theorem permit_fits {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
-    (ok : permit ended s out w = .ok ()) (more : out.exit = none) (here : ended = false) :
-    Fits s out.retryCommands out.retry := allow_fits ((permit_iff ..).mp ok more here)
+/-- What is admitted before the last output fits. -/
+theorem permit_fits {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    (ok : permit s out w = .ok ()) (more : out.exit = none) :
+    Fits s out.retryCommands out.retry := allow_fits ((permit_iff ..).mp ok more)
 
-/-- A refusal is that of `allow`, in a window in use. -/
-theorem permit_error {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
-    {e : Error} (failed : permit ended s out w = .error e) :
-    out.exit = none ∧ ended = false ∧ allow s out w = .error e := by
+/-- A refusal is that of `allow`, before the last output. -/
+theorem permit_error {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    {e : Error} (failed : permit s out w = .error e) : out.exit = none ∧ allow s out w = .error e := by
   unfold permit at failed
-  cases h : out.exit <;> cases ended <;> simp_all
+  cases h : out.exit <;> simp_all
 
 /-- Each receipt of a step is that of a command, or it is the open paste. -/
 theorem step_records (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)

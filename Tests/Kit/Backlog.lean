@@ -185,18 +185,21 @@ def text (rig : Rig S) : Except String Unit := do
   over "one byte more behind it" (two 9) .commandBytes 21 20
   need "a drain takes all" ((rig.view (← rig.finish 0 s)).waiting == 0)
 
-/-- The ends that no limit holds up, each beside a turn with the same commands that is refused. Mutations: a
-check of the last output, or a check after the window is gone (`slow` for a host whose usual end is one turn). -/
+/-- The ends of a run, each beside one that differs in one command. After the window is gone the program still says
+something, in one turn or in several, and at the limit all of it is carried out. One command more is an error.
+Only the last output has no limit. Mutations: a check of the last output; no check after the window is gone (the
+first and the second refusal); a smaller limit then (the turns that reach ten). -/
 def ends (rig : Rig S) : Except String Unit := do
-  let ten := [Order.jobs 200 10]
-  -- With a full queue the window is gone, and the program still says something.
-  for farewell in [[],[Order.jobs 300 1]] do
-    let s ← rig.lose (← rig.press (← rig.full [ten] farewell))
-    need s!"a lost window: {(rig.view s).exit}" ((rig.view s).exit == some 0)
-  -- The same when the turn with the commands is not the last one: the program hears more of the end.
-  let slow ← rig.lose (← rig.press (← rig.full [ten] [.jobs 300 1] 3))
-  need s!"a slow end: {(rig.view slow).exit}" ((rig.view slow).exit == some 0)
-  over "the same without the loss" (rig.presses (← rig.full [ten,[.jobs 300 1]]) 2) .commands 11 10
+  let gone := fun (waiting : Nat) (farewell : List Order) (mourners : Nat) => do
+    rig.lose (← rig.press (← rig.full [[.jobs 200 waiting]] farewell mourners))
+  let last := List.range 12 ++ (List.range 10).map (200 + ·)
+  for (waiting,farewell,mourners) in [(10,[],0),(9,[Order.jobs 209 1],0),(9,[.jobs 209 1],3)] do
+    let v := rig.view (← gone waiting farewell mourners)
+    need s!"a lost window with {waiting} commands: {v.exit}, {v.jobs}" (v.exit == some 0)
+    need s!"the last effects: {v.jobs}" (v.jobs == last)
+  over "one command more than there is place for" (gone 10 [.jobs 300 1] 3) .commands 11 10
+  over "eleven commands behind an empty queue" (gone 0 [.jobs 300 11] 3) .commands 11 10
+  over "the same without the loss" (rig.presses (← rig.full [[.jobs 200 10],[.jobs 300 1]]) 2) .commands 11 10
   -- The last output has a turn's worth of commands and one more.
   let words := fun n => List.replicate n (Order.say "a")
   let quit ← rig.press (← rig.start {lines := [words 10 ++ [.quit]]})
@@ -239,7 +242,8 @@ def lists (rig : Rig S) : Except String Unit := do
   for late in [0,1] do let _ ← one {lines := [],keys := 32,late}
   over "commands" (one {lines := [],keys := 32,late := 2}) .nodes 101 100
 
-/-- All of it as a number of failures. `few` is a rig with four activations, `narrow` one with a hundred nodes and twelve messages in a budget. -/
+/-- All of it as a number of failures. `few` is a rig with four activations, `narrow` one with a hundred
+nodes and twelve messages in a budget. -/
 def checks {T U : Type} (rig : Rig S) (few : Rig T) (narrow : Rig U) (window : Nat) : IO Nat := do
   let mut bad := 0
   for (name,result) in [("commands",commands rig),("text",text rig),("ends",ends rig),

@@ -1019,14 +1019,15 @@ theorem resume_failure_history (callbacks : Callbacks profile p mode b.1)
   exact ⟨fun _ eq => by rw [failed] at eq; contradiction,
     next,report,call,prior.resume call,refusal⟩
 
-/-- Disconnection cannot by itself prevent a busy callback from running.
+/-- Disconnection cannot by itself prevent a busy callback from running, if it stays within the limits.
 An immediate exit records its discard and no new wire work is staged. -/
 theorem resume_shutdown (callbacks : Callbacks profile p mode b.1)
     (prior : Run profile p settings mode true m entries) (drain : Draining b.1)
-    (live : b.1.runtime = some m) (busy : m.busy = true) :
+    (live : b.1.runtime = some m) (busy : m.busy = true)
+    (within : ∀ next out, proceed profile p m mode = (next,out) → out.exit = none → next.allow out = .ok ()) :
     ∃ next t report, iteration b = .ok (delivered b t report) ∧ t.session = b.1.session ∧
       Resumed profile p settings mode b.1 m entries next t report := by
-  obtain ⟨r,ok,wire⟩ := resume_drain drain live busy
+  obtain ⟨r,ok,wire⟩ := resume_drain drain live busy (by rw [callbacks.proceed]; exact within)
   obtain ⟨t,report,call,rfl⟩ := budget_ok (draining_site drain) ok
   obtain ⟨next,history⟩ := multi_resume_history callbacks prior live busy call
   exact ⟨next,t,report,ok,wire,history⟩

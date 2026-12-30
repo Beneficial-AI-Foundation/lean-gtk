@@ -369,26 +369,27 @@ private def settle (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim
   yieldTurn t #[passed out]
 
 -- Every turn of the program comes through here. One that asks for more than the limits allow is an error
--- before anything of it is kept or carried out. The last output, and the turns after the connection or the
--- window is gone, are not refused, because the end must not fail for a limit.
+-- before anything of it is kept or carried out. The last output is not refused, because the end must not fail for a
+-- limit. The turns after the connection or the window is gone are checked like all others: answers to effects can
+-- still come then, and a program could answer each with more commands.
 private def commit (s : State σ μ ε ρ lim) (result : Runtime.State σ μ lim × HostOutput μ ε)
     (weight : Runtime.Weight result.2.retryCommands := .count _) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
-  if result.2.exit.isNone && !s.gone then Runtime.allow result.1 result.2 weight
+  if result.2.exit.isNone then Runtime.allow result.1 result.2 weight
   settle s result weight
 
 private theorem commit_settle {s : State σ μ ε ρ lim} {result : Runtime.State σ μ lim × HostOutput μ ε}
     {w : Runtime.Weight result.2.retryCommands} {r : State σ μ ε ρ lim × Output μ ε}
     (h : commit s result w = .ok r) :
-    (result.2.exit = none → s.gone = false → Runtime.allow result.1 result.2 w = .ok ()) ∧
+    (result.2.exit = none → Runtime.allow result.1 result.2 w = .ok ()) ∧
       settle s result w = .ok r := by
   simp only [commit,bind,Except.bind] at h
   split at h
   · split at h
     · contradiction
-    · exact ⟨fun _ _ => by assumption,h⟩
+    · exact ⟨fun _ => by assumption,h⟩
   · rename_i free
-    exact ⟨fun last lives => absurd (by rw [last,lives]; rfl) free,h⟩
+    exact ⟨fun last => absurd (by rw [last]; rfl) free,h⟩
 
 -- One turn of the program with this input. Here the load of what waits is counted anew.
 private def enter (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (e : HostInput μ ρ) :
@@ -4878,11 +4879,15 @@ def State.deferred (s : State σ μ ε ρ lim) : List (Cmd μ ε) := s.commands
 /-- The messages that found no room in the queue. The next turn brings them back. -/
 def State.leftover (s : State σ μ ε ρ lim) : List (Host.Pending μ) := HostInput.leftover s.next
 
-/-- The native window or the connection is gone. The turns that are left only end the program. -/
-def State.lost (s : State σ μ ε ρ lim) : Bool := s.gone
+/-- The last output has not been made. A program whose window or connection is gone still runs, until its last
+effects are out. After the last output every step is an error. -/
+def State.running (s : State σ μ ε ρ lim) : Bool := s.exit.isNone
 
-/-- The window is there and the last output has not been made. -/
-def State.inUse (s : State σ μ ε ρ lim) : Bool := !s.gone && s.exit.isNone
+/-- After the last output a step is an error. -/
+theorem step_ended {s : State σ μ ε ρ lim} {i : HostInput μ ρ} (ended : s.running = false) :
+    ∃ e, step s i = .error e := by
+  have over : s.exit.isSome = true := by unfold State.running at ended; cases h : s.exit <;> simp_all
+  exact ⟨_,by unfold step; rw [ite_eq_left over]⟩
 
 /-- The actual end of a turn with this result of the runtime, also when it fails. -/
 def Turned (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
@@ -4892,28 +4897,28 @@ def Turned (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : Hos
 def Settled (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
     (result : Result (State σ μ ε ρ lim × Output μ ε)) : Prop := settle s (rt,out) (.count _) = result
 
-/-- The check of the limits comes first in every turn. It is left out for the last output and after the window or the connection
-is gone. A turn over a limit is an error with nothing kept. Any other turn is what it would be without the
+/-- The check of the limits comes first in every turn. It is left out for the last output.
+A turn over a limit is an error with nothing kept. Any other turn is what it would be without the
 check. -/
 theorem turn_checked (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε)
     (result : Result (State σ μ ε ρ lim × Output μ ε)) :
     Turned s rt out result ↔
-      if out.exit = none ∧ s.lost = false then
+      if out.exit = none then
         (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
           Runtime.allow rt out = .ok () ∧ Settled s rt out result
       else Settled s rt out result := by
-  unfold Turned Settled State.lost
+  unfold Turned Settled
   simp only [commit,bind,Except.bind]
-  cases last : out.exit <;> cases gone : s.gone <;> simp
+  cases last : out.exit <;> simp
   cases Runtime.allow rt out <;> simp [eq_comm]
 
-/-- What a window in use keeps is within the limits. -/
+/-- What a running program keeps is within the limits. -/
 def State.Sound (s : State σ μ ε ρ lim) : Prop :=
-  s.inUse = true → ∀ rt, s.runtime = some rt → Runtime.Fits rt s.deferred s.leftover
+  s.running = true → ∀ rt, s.runtime = some rt → Runtime.Fits rt s.deferred s.leftover
 
 private theorem sound_ended {s : State σ μ ε ρ lim} (ended : s.exit.isSome = true) : s.Sound := by
   intro use
-  cases h : s.exit <;> simp [State.inUse,h] at use ended
+  cases h : s.exit <;> simp [State.running,h] at use ended
 
 private theorem yield_sound {s t : State σ μ ε ρ lim} {outs : Array (HostOutput μ ε)} {out : Output μ ε}
     (ok : yieldTurn s outs = .ok (t,out)) (h : s.Sound) : t.Sound := by
@@ -4925,16 +4930,16 @@ private theorem commit_sound {s t : State σ μ ε ρ lim} {result : Runtime.Sta
   obtain ⟨rt,host⟩ := result
   have first := (commit_settle ok).1
   have kept := History.commit_installed ok
-  have same : t.gone = s.gone ∧ t.exit = host.exit := by
+  have same : t.exit = host.exit := by
     replace ok := (commit_settle ok).2
     simp only [settle,bind,Except.bind] at ok
     repeat' first
       | contradiction
-      | (obtain ⟨_,rfl,_⟩ := History.yield_exact ok; exact ⟨rfl,rfl⟩)
+      | (obtain ⟨_,rfl,_⟩ := History.yield_exact ok; exact rfl)
       | split at ok
   intro use u has
-  simp only [State.inUse,Bool.and_eq_true,Bool.not_eq_true',same.1,same.2] at use
-  have f := Runtime.allow_fits (first (by simpa using use.2) use.1)
+  simp only [State.running,same] at use
+  have f := Runtime.allow_fits (first (by simpa using use))
   rw [kept.active] at has
   cases has
   refine ⟨?_,?_,?_,?_,?_⟩
