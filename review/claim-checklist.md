@@ -25,9 +25,24 @@
 **After the five:** `--check` again, and the gate. Two answers stay "unknown", and that is right: `hello.camera` always, and
 `sealed-hello.camera` until somebody records its two reviews under `manual_reviews` and checks a real installation.
 
-**How long a record is valid:** until the sentence, a statement, a definition behind it, the axioms, the toolchain or the
-sandbox policy changes. Then the gate fails and names the place. Of the last 300 commits of this branch, those that touched a file
-behind it: `pulse.recording` 6, `password.copy-cut` 30, `hello.clipboard` 93. Not each of them changes a definition that counts.
+**How long a record is valid:** until one of these changes. The gate then fails and names the place.
+
+| What changes | The answer becomes |
+|---|---|
+| The sentence, its exceptions, its scope or its list of evidence | refused |
+| A statement, a definition of this project behind it, or its axioms | refused |
+| The toolchain, or the sandbox policy that the claim names | refused |
+| The description of a statement (the text above `def`), or its label PRIMARY or SECONDARY | unknown |
+| A file of a test that the claim names, or a helper that this file uses | unknown |
+| A file in the list `files` of the claim: the scripts of its static checks and, for a program, the file that starts it and its C code | unknown |
+
+For "unknown" `security-report.py --write` makes the gate pass again, and the page then says what changed. For "refused" only a new review
+does, or a repair. A changed proof, a comment in Lean and a bound name change nothing. C code that a claim does not list, such as a new C file, ends no review: look at
+`files` when you read the claim.
+
+The counts below are from before the test files and the list `files` were part of a record, so a record now ends more often.
+Of the last 300 commits of this branch, those that touched a file behind it: `pulse.recording` 6, `password.copy-cut` 30,
+`hello.clipboard` 93. Not each of them changes a definition that counts.
 If only code changed and not the sentence, a renewal takes minutes: the output lists what changed.
 
 **Can the fingerprint be narrower?** Not by leaving something out. It has only definitions that the statement reaches, but the
