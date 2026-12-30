@@ -24,9 +24,9 @@ an edit that brings the text `y`. -/
 inductive Kept (N : μ → Prop) (E : μ → String → Prop) (x : String) (out : Output μ lim α) : Prop where
   /-- The text is the same, and no message is an edit. -/
   | quiet (text : out.state.text = some x) (plain : ∀ m ∈ out.messages, N m)
-  /-- The last edit has the new text. -/
+  /-- There is one edit, and it has the new text. -/
   | told (before : List μ) (m : μ) (after : List μ) (y : String) (split : out.messages = before ++ m :: after)
-      (plain : ∀ n ∈ after, N n) (text : out.state.text = some y) (edit : E m y)
+      (early : ∀ n ∈ before, N n) (plain : ∀ n ∈ after, N n) (text : out.state.text = some y) (edit : E m y)
 
 variable {N : μ → Prop} {E : μ → String → Prop}
 
@@ -79,7 +79,7 @@ theorem changed_kept {cfg : Config μ lim α} (tells : cfg.Tells) {s : State μ 
       simp only [Bool.and_eq_true,beq_iff_eq] at same
       exact silent (congrArg some same.1.symm) rfl
     · rw [emission tells view has]
-      exact .told [] _ [] _ rfl (fun _ no => by cases no) rfl (edit _)
+      exact .told [] _ [] _ rfl (fun _ no => by cases no) (fun _ no => by cases no) rfl (edit _)
 
 theorem Editor.endLocal_text (ed : Editor lim) : ed.endLocal.input.buffer.text = ed.input.buffer.text := by
   unfold Editor.endLocal
@@ -259,7 +259,7 @@ private theorem setField_kept {f : LiveField μ lim} {o : Lifecycle.Owner} {next
   | false =>
     simp only [Bool.false_eq_true,↓reduceIte]
     rw [emission tells view has]
-    exact .told [] _ [] _ rfl (fun _ no => by cases no) rfl (edit _)
+    exact .told [] _ [] _ rfl (fun _ no => by cases no) (fun _ no => by cases no) rfl (edit _)
 
 /-- **`Route.fieldAnswer`** -/
 private theorem fieldAnswer_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
@@ -323,8 +323,8 @@ theorem native_kept (plain : cfg.Plain N) (telling : s.Telling N E cfg) (here : 
     (s := {s with activation := s.activation.tick lim now}) (telling.other rfl rfl rfl rfl rfl) here kind
   cases out with
   | quiet text none => exact .quiet text fun m mem => none m (by simpa [Output.messages,Route.plain] using mem)
-  | told a m b y split none text edit =>
-    exact .told a m b y (by simpa [Output.messages,Route.plain] using split) none text edit
+  | told a m b y split early none text edit =>
+    exact .told a m b y (by simpa [Output.messages,Route.plain] using split) early none text edit
 
 /-- **The answer to a paste.** -/
 theorem pasted_kept (plain : cfg.Plain N) (telling : s.Telling N E cfg) (here : s.editor = some ed) (ticket : Nat)
