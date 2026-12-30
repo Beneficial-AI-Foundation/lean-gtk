@@ -460,7 +460,8 @@ on, call by call. The lists of what `LoginObserver.observe` shows are equal. A l
 ## Planted faults
 
 Each fault was put into the code, in a copy, and taken out again. The statements stayed as they are. In "Proof" is the first one that
-no longer builds; `login_public_step` and `login_public_trace` need it, so they do not build either. In "Test" are the checks that fail.
+no longer builds. `login_public_step` and `login_public_trace` come after it, so they do not build either. (After `login_no_commands` they do
+not come. There `Login.tells` is the one that stops them.) In "Test" are the checks that fail.
 
 | Fault | Proof | Test |
 |---|---|---|
