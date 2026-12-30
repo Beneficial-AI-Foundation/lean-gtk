@@ -320,6 +320,11 @@ import LeanGtk.Spec.Privacy.LoginFrame
 import LeanGtk.Proofs.Privacy.LoginFrame
 import LeanGtk.Spec.Privacy.LoginStep
 import LeanGtk.Proofs.Privacy.LoginStep
+import LeanGtk.Tree.Origin
+import LeanGtk.App.Origin
+import LeanGtk.App.LoginOrigin
+import LeanGtk.Spec.Privacy.LoginOrigin
+import LeanGtk.Proofs.Privacy.LoginOrigin
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd
