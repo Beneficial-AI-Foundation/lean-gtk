@@ -124,6 +124,7 @@ def answer (font : ByteArray) : LimitKind → Answer
         (.ofBytesAt ⟨.replicate 7 0⟩ 2 "X11") ⟨.replicate 4 0⟩)
   | .activationWindow => .never "app.menuActivationKeys and app.fieldClipboard: a time, to the nanosecond"
   | .secureDelay => .never "event.secureAction and x11.restingPointer: a time"
+  | .secureHold => .never "app.frames: a time, to the nanosecond"
   | .animDuration => .refuses 2000 fun n =>
       (Animation.curve .easeInOut 2000).diagnostic {Limits.default with animDuration := n}
   | .springSettle => .never "anim.spring: the end of a spring is cut there"

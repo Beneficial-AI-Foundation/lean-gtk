@@ -110,6 +110,28 @@ private def outOfOrder : Bool :=
   let seen := run [⟨c,10,some p⟩,⟨c,100,some p⟩]
   !allowed seen c 99 && allowed seen c 100 && allowed (run [⟨c,10,some p⟩]) c 99
 
+/-- What lies over the button. Each scene differs from a clear one in one step. The pointer is never under the
+other layer, so a rule that asks only at its place accepts all of them. -/
+private def covers : Bool := Id.run do
+  let c := window
+  let some a := c.root.children[0]? | return false
+  let some cover := c.root.children[1]? | return false
+  let s := observe {} c 0 (some p)
+  let scene (over : Tree) : Ctx := { c with root.children := #[a,over] }
+  let asks (x : Ctx) : Bool × Bool := (clear x.root a.id,allowed s x 500)
+  -- The last unit column of the button, and the first one behind it.
+  let edge := { cover with origin := ⟨9,0⟩ }
+  let part (x0 x1 : Len) : Tree := { cover with origin := ⟨0,0⟩, clip := some ⟨x0,0,x1,10⟩ }
+  let inner := { cover with origin := ⟨8,0⟩, box.size := ⟨2,2⟩ }
+  return asks (scene { cover with origin := ⟨10,0⟩ }) == (true,true) && asks (scene edge) == (false,false) &&
+    asks (scene { edge with style.disabled := true }) == (false,false) &&
+    asks (scene { edge with source.props.opacity := 0 }) == (true,true) &&
+    asks (scene { edge with source.props.hidden := true }) == (true,true) &&
+    asks (scene (part 9 10)) == (false,false) && asks (scene (part 10 11)) == (true,true) &&
+    -- The same layer as the content of the button, and behind the button.
+    asks { c with root.children := #[{ a with children := #[inner] }] } == (true,true) &&
+    asks (scene inner) == (false,false) && asks { c with root.children := #[inner,a] } == (true,true)
+
 /-- Check the press deadline, changes without motion, and reused addresses. -/
 def suite : Suite where
   name := "event.secureAction"
@@ -120,6 +142,7 @@ def suite : Suite where
     let d ← expect "another button and a later layer under a resting pointer" stationary
     let e ← expect "a reset starts the rest again" restarted
     let f ← expect "a press that is older than the last sample" outOfOrder
-    return a + b + c + d + e + f
+    let g ← expect "what covers a part of the button away from the pointer" covers
+    return a + b + c + d + e + f + g
 
 end Tests.Event.SecureAction

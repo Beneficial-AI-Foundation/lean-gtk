@@ -153,7 +153,7 @@ private theorem Prepared.changes {restarted : Bool} {prior : Runtime.State σ μ
     have paste : prior.paste = s.runtime.paste := by cases restarted <;> exact paste
     have stored : s.runtime.Stored → prior.Stored := by
       cases restarted <;> exact fun h => stored {h with}
-    exact ⟨by rw [eq]; exact ⟨rfl,rfl⟩,by rw [eq]; exact is,by rw [eq],by rw [eq],by rw [eq],clock,fun _ => sync,
+    exact ⟨by rw [eq]; exact ⟨rfl,rfl⟩,by rw [eq]; exact is,by rw [eq],by rw [eq],by rw [eq]; rfl,by rw [eq],clock,fun _ => sync,
       by rw [host],by rw [host],closed,paste,stored⟩
   · rcases geometry with ⟨same,rfl⟩ | ⟨none_,rfl,new⟩
     · have eq : (kept (s.marked restarted)).map (·.1.scale) = held s := by cases restarted <;> rfl

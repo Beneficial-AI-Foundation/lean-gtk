@@ -101,12 +101,33 @@ def native_secure_press : Prop :=
         Watched mode p cfg.host.routing.accept pre watch ∧
         let now := e.prior.host.clock.now
         let told := (if e.restarted then [.restart] else []) ++
-          before.filterMap fun x => (Route.placed x).map (Notice.moved now)
-        (∃ rest, e.notices = told ++ .moved now (some place.position) :: rest) ∧
+          before.filterMap (Notice.ofEvent now)
+        (∃ rest, e.notices = told ++ .moved now (some place.position) (some b) :: rest) ∧
         Rested cfg.host.routing.accept (watch.next cfg.host.routing.accept told) now place.position r.owner ∧
         ∀ x, SecureAction.Observation.sample x ∈ (watch.next cfg.host.routing.accept told).seen →
           ∃ before v, before <+: pre ∧ Last mode p before (.shown v) ∧
             x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-4, H-8. `secure_hold_reachable` for the native drivers. Whenever a protected target got the release of a
+press in a run, with or without a tap, the release was an accepted event of one budget, and not one that the
+validator made up. After the events of the same pointer frame that came before it the hold was still short,
+and no view published since the press had another layer over any part of the target. A new start of the
+monitor during the hold changes nothing here. -/
+def native_secure_hold : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) saved (entries : List (Entry σ μ ε ρ lim)),
+    Run mode p cfg s saved entries → ∀ all, Trace mode p entries all →
+    ∀ left d right b q tap, all = left ++ d :: right → d.signal = .up b q tap →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ pre e post watch before after, entries = pre ++ e :: post ∧
+        (∃ first rest, Trace mode p pre first ∧ left = first ++ rest) ∧
+        e.feed.events e.prior = before ++ ⟨.pointer q,false⟩ :: after ∧ q.action = .up b ∧
+        Watched mode p cfg.host.routing.accept pre watch ∧
+        let now := e.prior.host.clock.now
+        let told := (if e.restarted then [.restart] else []) ++ before.filterMap (Notice.ofEvent now)
+        HeldShort (watch.next cfg.host.routing.accept told) now b owner
 
 /-- PRIMARY SPEC
 H-4. In every run of a native driver, everything that was given to the targets of the pointer is one trace of
@@ -328,7 +349,7 @@ def native_press_made : Prop :=
           RawEvent.clamp lim (.pointer press) = .pointer place ∧
           let now := e.prior.host.clock.now
           let told := (if e.restarted then [.restart] else []) ++
-            before.filterMap fun x => (Route.placed x).map (Notice.moved now)
+            before.filterMap (Notice.ofEvent now)
           RestedThrough cfg.host.routing.accept (watch.next cfg.host.routing.accept told) now place.position
             r.owner (SecureAction.heard (arrivals pre) ++
               SecureAction.readings now (SecureAction.dated e.stamp earlier)) (e.stamp.or press.gestureTimeMs)

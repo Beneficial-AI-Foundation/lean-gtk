@@ -29,7 +29,8 @@ def host_native : Prop :=
     let r := Route.native { cfg.routing with
       secure := fun id => id.secureDefault || cfg.routing.secure id,
       subscriptions := subs,
-      observe := SecureAction.observe, permit := SecureAction.permit } s.route s.clock.now e
+      observe := SecureAction.observe, permit := SecureAction.permit
+      clear := SecureAction.clear } s.route s.clock.now e
     out.state.route = r.state ∧ out.events = r.events ∧
     out.state.queue.items.toList ++ out.retry =
       s.queue.items.toList ++ (r.emissions.map fun x => Host.Pending.mk x.1 none x.2) ∧

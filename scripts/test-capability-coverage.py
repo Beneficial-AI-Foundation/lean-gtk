@@ -141,7 +141,7 @@ REVIEWED = (
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
      "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.offer Output.withdraw "
      "State.grant State.settle State.stop terminal refusal startScoped startProfile",
-     "4b59b758b890e3edbbfd83cb4ee12c311368cca1d553d92c906a76d8f2edf2b4"),
+     "6da008f14c9ff00537d964b5199845083ca889e29d929c096dcaf9df859d05f6"),
     (X11 + "Windows", "State.submitSelection State.pollSelection State.setXdnd State.pollXdnd "
      "State.driveXdnd State.withdrawClaim State.poll",
      "d67b72ce396ece97ba3a55ba6aa662475a8f76b340de06c31f21cf4b1247b681"),
@@ -157,7 +157,7 @@ REVIEWED = (
      "Batch.Returned Batch.Reached Batch.packet Batch.withdraw Batch.Wrote Sent Kept offered displayCall transmit "
      "Turn Turn.first certified "
      "turn run supported checkRestricted connectRestricted acquire withDisplay connect",
-     "7f37956896db3afb59b4b64e160dfb900ea0d297ebacdf774f4b498c61951ae7"),
+     "f6a363f1f4d1f64033e04023fe50517f6560cc06177af5f49614b721214e1190"),
     (X11 + "NativeRequest", "Displays Authorities Grant Grant.ordinary Displays.permits Authorities.permits "
      "Environment Source source Refusal Refusal.error Request AuthorityRead DisplayConnect Plan Operation "
      "Plan.operations select request Request.plan",
@@ -242,14 +242,15 @@ def check_reviews():
             X11 + "Multi": ("o.claim.isNone then (o.display,offset)", "tag == s.selectionTag", "payload.bytes = Utf8.encode text",
                            "(.start wire.selections.available)", "c.owner != o || c.tag != s.clipboardTag",
                            "| .scoped config => startScoped profile config p cfg",
-                           "if out.exit.isNone && !s.stopped then rt.allow out",
+                           "if out.exit.isNone then rt.allow out",
                            "keep rt.state.roster.live lim.children"),
             X11 + "XdndWire": ("room lim (s.wanted.length+1)", "s.posted.length + 1 ≤ lim.eventQueue"),
             X11 + "SelectionWire": ("sent == serial", "task.channel == .clipboard"),
             X11 + "Host": ("let (bytes,start) := out.offer off", "ops.checkedReport bus bytes offset (s.permit x out)",
                            "(b.loop.off-f.offset) (b.display.permitClaim f) with",
                            "if stop : b.loop.off + n ≤ f.offset then",
-                           "withDisplay ops cfg native fun", "| .error e => ops.checked (.error e.error)"),
+                           "withDisplay ops cfg native fun", "| .error e => ops.checked (.error e.error)",
+                           "if fits : b.size ≤ p.readLimit then"),
             X11 + "NativeRequest": ("number == n", "path == p", "private mk ::",
                                     "if display : grant.displays.permits number = true then",
                                     "if file : grant.authority.permits s.path = true then"),

@@ -81,7 +81,8 @@ theorem grab_ends : Spec.grab_ends := by
       have cases' := Route.present_holder routing s.host.route 0 root h held
     · exact cases'.imp (fun ⟨_,_,empty,_⟩ => empty) (fun ⟨_,one,_⟩ => one)
     · rcases cases' with ⟨q,live,empty,_,outer,own⟩ | ⟨lost,one,_⟩
-      · exact ⟨fun _ => ⟨trivial,q,live,outer,own⟩,fun _ => empty⟩
+      · exact ⟨fun _ => ⟨trivial,q,live,outer,
+          fun yes => (own yes).imp id (SecureAction.clear_iff ..).mp⟩,fun _ => empty⟩
       · constructor
         · intro empty
           rw [show Route.presentSent (Host.routing s.cfg.host []) s.host.route root = _ from one] at empty
@@ -93,7 +94,10 @@ theorem grab_ends : Spec.grab_ends := by
             rcases bad with secret | ⟨secret,wrong⟩
             · obtain ⟨a,mem,yes⟩ := List.any_eq_true.mp secret
               exact Bool.noConfusion (yes.symm.trans (outer a mem))
-            · exact absurd (own secret) wrong
+            · obtain ⟨approved,over⟩ := own secret
+              rcases wrong with no | covered
+              · exact absurd approved no
+              · exact Bool.noConfusion (covered.symm.trans ((SecureAction.clear_iff ..).mpr over))
   · intro n accept at' reason eligible
     obtain ⟨accepted,_,self,around⟩ := eligible
     rcases reason with ⟨a,mem,bad⟩ | no
@@ -109,11 +113,12 @@ theorem grab_ends : Spec.grab_ends := by
 /-- By cases on the input and on the branch of the publisher. -/
 theorem grab_quiet : Spec.grab_quiet := by
   intro σ μ ε ρ lim p mode
-  refine ⟨?_,?_,?_,fun cfg r id => (Route.quiet_grab cfg r).1 id⟩
-  · intro s i anchored other
+  refine ⟨?_,?_,?_,?_,fun cfg r id => (Route.quiet_grab cfg r).1 id⟩
+  · intro s i anchored other still
     have none : Runtime.inputSent s i = [] := by
       cases i with
       | native raw => exact absurd rfl (other raw)
+      | clock t => exact absurd rfl (still t)
       | _ => rfl
     have paired := Runtime.receiveInput_sent p s i anchored
     rw [none] at paired
@@ -122,6 +127,9 @@ theorem grab_quiet : Spec.grab_quiet := by
     generalize Grab.token _ = b at paired ⊢
     cases paired
     rfl
+  · intro s t h anchored held r late i
+    rw [show (Runtime.receiveInput p s i).state.route = _ from Host.clock_route _ _ _ _ t]
+    exact Route.clock_ends _ s.dispatchHost.route _ h anchored held
   · intro incoming w anchored post no stays
     have did := Runtime.publish_settles mode p incoming w anchored
     change Runtime.Settles post.published _ _ post.state at did

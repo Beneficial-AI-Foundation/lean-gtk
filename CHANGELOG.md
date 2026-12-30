@@ -6,6 +6,11 @@
   `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
   outcomes and never the password. All other drivers answer `unavailable`. So far this was tested against a mock of
   polkit only, not the real one. [What it promises, and how to use it](docs/authentication.md).
+* **Changed, protected buttons** (`secureDefault`, or named by `routing.secure`): a press that lasts 10 seconds is cancelled, and its
+  release sends nothing. The new `Limits.secureHold` sets the time. A press is also refused or cancelled if another layer lies over
+  any part of the button, even one that takes no input. So a badge over a corner of such a button now blocks it: put it inside
+  the button. Other buttons are as before. A `match` on every case of `LimitKind` needs one more.
+  [The rules](docs/publications.md#covers-and-long-presses).
 * **Changed, password fields:** Control or ⌘ with the left and right arrow goes to the beginning and the end of a `SecureField`.
   Until now it stopped at the words of the password, and everybody could see the caret there.
 * **Changed:** a space typed into a text field no longer scrolls the `ScrollView` around the field. The field could lose the
@@ -21,6 +26,11 @@
   refused with `Error.unsupported`, and the field does not list the action. A right guess for the whole password left the caret in
   its place and a wrong one did not. The screen reader bridges never offered it. A test that filled a password this way now has to
   type: focus the field and send `.text (.commit "…")`, as `App.type` of `UITest` does.
+* **Changed:** after the window or the connection is lost, the turns that are left have the same limits as all others. A program that
+  still adds commands above a limit then ends with that error. In the embedding, `.native (.window .closed)` can be refused
+  for this reason; then drop the session.
+* **Changed, X11:** the driver reads no more from the display server than it has room for. A host with its own operations that
+  returns more bytes than asked for ends the run with an error.
 * **Linux, aarch64:** `App.runSealed` starts a restricted program in a sandbox made of Landlock and seccomp, by the
   launcher `c/lgtk_launch.c`. `scripts/restricted-hello.sh` does it for the greeting.
   [What it does and does not enforce](docs/restricted-linux.md). `scripts/test-restricted.sh` attacks it.

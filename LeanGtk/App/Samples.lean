@@ -23,8 +23,9 @@ variable {σ μ : Type} {lim : Limits}
 
 /-- One event that the monitor of protected actions has to know. -/
 inductive Notice (μ : Type) (lim : Limits) where
-  /-- An accepted event of the pointer, or a loss of the input. `none` is outside the window. -/
-  | moved (time : Instant) (at' : Option Point)
+  /-- An accepted event of the pointer, or a loss of the input. `none` is outside the window. `press` is the
+  button, if the event is a press that was really made. -/
+  | moved (time : Instant) (at' : Option Point) (press : Option UInt8)
   /-- A published view, with the change of the scale that it brought. -/
   | drawn (picture : Picture μ lim) (time : Instant) (ratio : Option Rat)
   /-- The end of the window. -/
@@ -40,6 +41,20 @@ structure Watch (μ : Type) (lim : Limits) where
   pointer : Option Point := none
   /-- Everything that the monitor must have been told, from the oldest on. -/
   seen : List (SecureAction.Observation μ lim) := []
+  /-- The presses that were made on a published view, from the oldest on: the button, and how many of
+  `seen` came before the sample of the press. -/
+  presses : List (UInt8 × Nat) := []
+
+/-- The button of an event that is a press and was not made up by the validator. -/
+def pressOf : Event → Option UInt8
+  | ⟨.pointer p,false⟩ => match p.action with
+    | .down b => some b
+    | _ => none
+  | _ => none
+
+/-- The notice of one accepted event, at this time. -/
+def Notice.ofEvent (time : Instant) (e : Event) : Option (Notice μ lim) :=
+  (Route.placed e).map (.moved time · (pressOf e))
 
 /-- What a view shows to the monitor. -/
 def View.context (v : View μ lim) (accept : Retained μ → Bool) : Grab.Context μ lim :=
@@ -52,9 +67,13 @@ def Watch.sample (accept : Retained μ → Bool) (time : Instant) (at' : Option 
     pointer := at'
     seen := a.seen ++ (a.screen.last?.map fun v => .sample ⟨v.context accept,time,at'⟩).toList}
 
+/-- A press on the last published view, whose sample is the next one. -/
+def Watch.press (b : Option UInt8) (a : Watch μ lim) : Watch μ lim :=
+  {a with presses := a.presses ++ (a.screen.last?.bind fun _ => b.map (·,a.seen.length)).toList}
+
 /-- The effect of one notice. -/
 def Notice.next (accept : Retained μ → Bool) (a : Watch μ lim) : Notice μ lim → Watch μ lim
-  | .moved time at' => a.sample accept time at'
+  | .moved time at' b => (a.press b).sample accept time at'
   | .drawn x time ratio =>
     let at' := ratio.elim a.pointer fun k => a.pointer.map (Route.rescaledPoint lim k)
     Watch.sample accept time at'
@@ -78,26 +97,25 @@ def Outcome.notices (time : Instant) (ratio : Option Rat) : Outcome μ lim → L
 the window. Keys, text, time and answers are none. -/
 def inputNotices (lim : Limits) {ρ : Type} (s : Runtime.State σ μ lim) (i : HostInput μ ρ) :
     List (Notice μ lim) :=
-  (Runtime.History.inputEvents s i).filterMap fun e =>
-    (Route.placed e).map (.moved s.host.clock.now)
+  (Runtime.History.inputEvents s i).filterMap (Notice.ofEvent s.host.clock.now)
 
 /-- Notices without a view and an end leave the screen. -/
 theorem Watch.next_moved (accept : Retained μ → Bool) (ns : List (Notice μ lim)) (a : Watch μ lim)
-    (only : ∀ n ∈ ns, n = .restart ∨ ∃ t at', n = .moved t at') :
+    (only : ∀ n ∈ ns, n = .restart ∨ ∃ t at' b, n = .moved t at' b) :
     (a.next accept ns).screen = a.screen := by
   induction ns generalizing a with
   | nil => rfl
   | cons n ns ih =>
     refine (ih _ fun x mem => only x (List.mem_cons_of_mem _ mem)).trans ?_
-    rcases only n (List.mem_cons_self ..) with rfl | ⟨t,at',rfl⟩ <;> rfl
+    rcases only n (List.mem_cons_self ..) with rfl | ⟨t,at',b,rfl⟩ <;> rfl
 
 /-- The notices of an input are events of the pointer. -/
 theorem inputNotices_moved {ρ : Type} (s : Runtime.State σ μ lim) (i : HostInput μ ρ) :
-    ∀ n ∈ inputNotices lim s i, n = .restart ∨ ∃ t at', n = .moved t at' := by
+    ∀ n ∈ inputNotices lim s i, n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
   intro n mem
   obtain ⟨e,_,eq⟩ := List.mem_filterMap.mp mem
   obtain ⟨at',_,rfl⟩ := Option.map_eq_some_iff.mp eq
-  exact .inr ⟨_,at',rfl⟩
+  exact .inr ⟨_,at',_,rfl⟩
 
 /-- The screen of a watch follows the outcome. -/
 theorem Watch.next_outcome (accept : Retained μ → Bool) (time : Instant) (ratio : Option Rat)
@@ -110,19 +128,94 @@ theorem Watch.next_append (accept : Retained μ → Bool) (xs ys : List (Notice 
     (a : Watch μ lim) : a.next accept (xs ++ ys) = (a.next accept xs).next accept ys :=
   List.foldl_append ..
 
+/-- The button `k` was pressed on `k.owner.id` at this time, and since then no published view had another
+layer over any part of it. The press is one of `Watch.presses`. Its own sample and all the later ones show the
+target uncovered. Every published view is one of these samples. -/
+def Watch.Pressed (a : Watch μ lim) (k : Grab.Token) (time : Instant) : Prop :=
+  ∃ before press rest, a.seen = before ++ .sample press :: rest ∧ (k.button,before.length) ∈ a.presses ∧
+    press.time = time ∧ SecureAction.Uncovered press.ctx.root k.owner.id ∧
+    ∀ x, SecureAction.Observation.sample x ∈ rest → SecureAction.Uncovered x.ctx.root k.owner.id
+
+/-- What the router knows of a hold is what the notices say. Only a protected holder has an approved press.
+It was pressed at the stored time, it is not covered on the screen, and it has not been held too long. -/
+def Watch.Guards (host : Host.Config μ lim) (a : Watch μ lim)
+    (r : Route.State μ lim SecureAction.State) : Prop :=
+  ∀ k, Grab.token r.grab = some k →
+    ((k.owner.id.secureDefault || host.routing.secure k.owner.id) = false → r.approved = none) ∧
+    ((k.owner.id.secureDefault || host.routing.secure k.owner.id) = true →
+      r.approved = some k.owner ∧
+      (0 < lim.secureHold → r.activation.now < r.approvedAt + lim.secureHold) ∧
+      (∃ v, a.screen = .shown v ∧ SecureAction.Uncovered v.root k.owner.id) ∧ a.Pressed k r.approvedAt)
+
 /-- The router is where the notices say: the last view, the pointer, the gate that a replay of the
-samples gives, and the clock of its window. -/
+samples gives, the clock of its window, and the approved press of a protected holder. -/
 def Watch.Holds (host : Host.Config μ lim) (a : Watch μ lim) (s : Runtime.State σ μ lim) : Prop :=
   a.screen.Holds s.host.route ∧ s.host.route.watch = (SecureAction.replay a.seen,a.pointer) ∧
-    s.host.route.activation.now = s.host.clock.now ∧ s.cfg.host = host
+    s.host.route.activation.now = s.host.clock.now ∧ s.cfg.host = host ∧ a.Guards host s.host.route
+
+/-- The claim reads only which views the host protects. -/
+theorem Watch.Guards.hosted {host other : Host.Config μ lim} {a : Watch μ lim}
+    {r : Route.State μ lim SecureAction.State} (h : a.Guards host r)
+    (same : other.routing.secure = host.routing.secure) : a.Guards other r := by
+  unfold Watch.Guards at *
+  rw [same]
+  exact h
+
+/-- One more sample of the view on the screen. -/
+theorem Watch.Pressed.sample {a : Watch μ lim} {k : Grab.Token} {time : Instant} (h : a.Pressed k time)
+    {v : View μ lim} (shown : a.screen = .shown v) (over : SecureAction.Uncovered v.root k.owner.id)
+    (accept : Retained μ → Bool) (now : Instant) (at' : Option Point) :
+    (a.sample accept now at').Pressed k time := by
+  obtain ⟨before,press,rest,seen,mem,made,first,all⟩ := h
+  refine ⟨before,press,rest ++ [.sample ⟨v.context accept,now,at'⟩],?_,mem,made,first,fun x here => ?_⟩
+  · simp [Watch.sample,shown,Screen.last?,seen]
+  · rcases List.mem_append.mp here with old | new
+    · exact all x old
+    · cases List.mem_singleton.mp new
+      exact over
+
+/-- A reset is no sample. -/
+theorem Watch.Pressed.reset {a : Watch μ lim} {k : Grab.Token} {time : Instant} (h : a.Pressed k time) :
+    ({a with seen := a.seen ++ [.reset]} : Watch μ lim).Pressed k time := by
+  obtain ⟨before,press,rest,seen,mem,made,first,all⟩ := h
+  refine ⟨before,press,rest ++ [.reset],by simp [seen],mem,made,first,fun x here => ?_⟩
+  rcases List.mem_append.mp here with old | new
+  · exact all x old
+  · cases List.mem_singleton.mp new
+
+/-- A later press leaves it. -/
+theorem Watch.Pressed.press {a : Watch μ lim} {k : Grab.Token} {time : Instant} (h : a.Pressed k time)
+    (b : Option UInt8) : (a.press b).Pressed k time := by
+  obtain ⟨before,press,rest,seen,mem,made,first,all⟩ := h
+  exact ⟨before,press,rest,seen,List.mem_append_left _ mem,made,first,all⟩
+
+/-- Without a hold there is nothing to say. -/
+theorem Watch.Guards.gone {host : Host.Config μ lim} {a : Watch μ lim}
+    {r : Route.State μ lim SecureAction.State} (none : r.grab = none) : a.Guards host r := by
+  intro k token
+  rw [none] at token
+  cases token
+
+/-- The claim reads the hold, the approved press and the clock. -/
+theorem Watch.Guards.same {host : Host.Config μ lim} {a : Watch μ lim}
+    {r q : Route.State μ lim SecureAction.State} (h : a.Guards host r) (hold : q.hold = r.hold)
+    (now : q.activation.now = r.activation.now) : a.Guards host q := by
+  intro k token
+  have grab : Grab.token q.grab = Grab.token r.grab := congrArg Prod.fst hold
+  have approved : q.approved = r.approved := congrArg (·.2.1) hold
+  have since : q.approvedAt = r.approvedAt := congrArg (·.2.2) hold
+  rw [approved,since,now]
+  exact h k (grab.symm.trans token)
 
 /-- The claim reads only these parts of a state. -/
 theorem Watch.Holds.same {τ : Type} {host : Host.Config μ lim} {a : Watch μ lim}
     {s : Runtime.State σ μ lim} {t : Runtime.State τ μ lim} (h : a.Holds host s)
     (shows : Route.Shows t.host.route s.host.route) (watch : t.host.route.watch = s.host.route.watch)
-    (time : t.host.route.activation.now = t.host.clock.now) (cfg : t.cfg.host = s.cfg.host) :
+    (time : t.host.route.activation.now = t.host.clock.now) (cfg : t.cfg.host = s.cfg.host)
+    (hold : t.host.route.hold = s.host.route.hold) (clock : t.host.clock.now = s.host.clock.now) :
     a.Holds host t :=
-  ⟨h.1.keep shows,watch.trans h.2.1,time,cfg.trans h.2.2.2⟩
+  ⟨h.1.keep shows,watch.trans h.2.1,time,cfg.trans h.2.2.2.1,
+    h.2.2.2.2.same hold (time.trans (clock.trans h.2.2.1.symm))⟩
 
 private theorem replay_snoc (xs ys : List (SecureAction.Observation μ lim)) :
     SecureAction.replay (xs ++ ys) = ys.foldl SecureAction.Observation.next (SecureAction.replay xs) :=
@@ -145,11 +238,111 @@ private theorem holds_context (host : Host.Config μ lim) (subs : List (Sub μ))
   simp only [Route.context,h.1,h.2,Option.map_map]
   cases a <;> rfl
 
+/-- One accepted event of the pointer, or any other one, from a hold that the notices describe. -/
+private theorem Watch.Guards.event {host : Host.Config μ lim} (subs : List (Sub μ)) {a : Watch μ lim}
+    {r : Route.State μ lim SecureAction.State} (h : a.Guards host r) (screen : a.screen.Holds r) (e : Event) :
+    (a.next host.routing.accept ([e].filterMap (Notice.ofEvent r.activation.now))).Guards host
+      (Route.after (Host.routing host subs) r [e]) := by
+  intro k token
+  obtain ⟨g,held,rfl⟩ := Option.map_eq_some_iff.mp token
+  have now := (Route.after_watch (Host.routing host subs) r [e]).2.2.1
+  rcases Route.deliver_hold (Host.routing host subs) r e g held with
+    ⟨same,oath⟩ | ⟨p,ctx,q,rfl,down,shown,_,own,ok,oath⟩
+  · obtain ⟨free,guarded⟩ := h _ (same.trans token)
+    have approved : (Route.after (Host.routing host subs) r [e]).approved = r.approved := congrArg Prod.fst oath
+    have since : (Route.after (Host.routing host subs) r [e]).approvedAt = r.approvedAt := congrArg Prod.snd oath
+    rw [approved,since,now]
+    refine ⟨free,fun secure => ?_⟩
+    obtain ⟨owner,soon,⟨v,shown,over⟩,pressed⟩ := guarded secure
+    refine ⟨owner,soon,?_⟩
+    cases eq : Notice.ofEvent (μ := μ) (lim := lim) r.activation.now e with
+    | none => simp only [List.filterMap_cons,eq,List.filterMap_nil]; exact ⟨⟨v,shown,over⟩,pressed⟩
+    | some n =>
+      simp only [List.filterMap_cons,eq,List.filterMap_nil]
+      obtain ⟨at',_,rfl⟩ := Option.map_eq_some_iff.mp eq
+      exact ⟨⟨v,shown,over⟩,(pressed.press _).sample (a := a.press (pressOf e)) shown over _ _ _⟩
+  · have secure : (Host.routing host subs).secure q.target.id =
+        (g.recipient.owner.id.secureDefault || host.routing.secure g.recipient.owner.id) := by
+      rw [← own]; rfl
+    have approved := congrArg Prod.fst oath
+    have since : (Route.after (Host.routing host subs) r [⟨.pointer p,false⟩]).approvedAt = r.activation.now :=
+      congrArg Prod.snd oath
+    simp only [Route.State.oath,secure] at approved
+    refine ⟨fun no => approved.trans (by simp [no]),fun yes => ?_⟩
+    have owner := approved.trans (ite_eq_left yes)
+    rw [own] at owner
+    have view : ∃ v, a.screen = .shown v ∧ ctx = v.context host.routing.accept := by
+      rw [holds_context host subs screen] at shown
+      cases look : a.screen <;> rw [look] at shown <;> cases shown
+      exact ⟨_,rfl,rfl⟩
+    obtain ⟨v,look,rfl⟩ := view
+    have over : SecureAction.Uncovered v.root g.recipient.owner.id := by
+      rw [← own]
+      exact SecureAction.permit_clear ((Route.allowed_press _ _ _ _ _ ok).2 (secure.trans yes))
+    have notice : Notice.ofEvent (μ := μ) (lim := lim) r.activation.now ⟨.pointer p,false⟩ =
+        some (.moved r.activation.now (some p.position) (some g.button)) := by
+      simp [Notice.ofEvent,Route.placed,pressOf,RawEvent.resets,down]
+    simp only [List.filterMap_cons,notice,List.filterMap_nil]
+    refine ⟨owner,fun positive => by rw [now,since]; exact Nat.lt_add_of_pos_right positive,
+      ⟨v,look,over⟩,a.seen,⟨v.context host.routing.accept,r.activation.now,some p.position⟩,[],?_,?_,?_,over,
+      nofun⟩
+    · simp [Watch.next,Notice.next,Watch.press,Watch.sample,look,Screen.last?]
+    · simp [Watch.next,Notice.next,Watch.press,Watch.sample,look,Screen.last?]
+    · exact since.symm
+
+/-- Several accepted events that are routed at one time. -/
+private theorem Watch.Guards.events {host : Host.Config μ lim} (subs : List (Sub μ)) {a : Watch μ lim}
+    {r : Route.State μ lim SecureAction.State} (h : a.Guards host r) (screen : a.screen.Holds r)
+    (es : List Event) :
+    (a.next host.routing.accept (es.filterMap (Notice.ofEvent r.activation.now))).Guards host
+      (Route.after (Host.routing host subs) r es) := by
+  induction es generalizing a r with
+  | nil => exact h
+  | cons e es ih =>
+    obtain ⟨root,session,now,_⟩ := Route.after_watch (Host.routing host subs) r [e]
+    have one := h.event subs screen e
+    have still : (a.next host.routing.accept ([e].filterMap (Notice.ofEvent r.activation.now))).screen =
+        a.screen := by
+      cases eq : Notice.ofEvent (μ := μ) (lim := lim) r.activation.now e with
+      | none => simp only [List.filterMap_cons,eq,List.filterMap_nil]; rfl
+      | some n =>
+        simp only [List.filterMap_cons,eq,List.filterMap_nil]
+        obtain ⟨at',_,rfl⟩ := Option.map_eq_some_iff.mp eq
+        rfl
+    have rest := ih one (by rw [still]; exact screen.keep ⟨root,session⟩)
+    rw [now,← Watch.next_append,← List.filterMap_append,← Route.after_cons] at rest
+    exact rest
+
+/-- A published view ends the hold, or the holder keeps it and is not covered there. -/
+private theorem Watch.Guards.drawn {host : Host.Config μ lim} {a : Watch μ lim}
+    {r q : Route.State μ lim SecureAction.State} (h : a.Guards host r) (x : Picture μ lim)
+    (time : Instant) (ratio : Option Rat) (now : q.activation.now = r.activation.now)
+    (kept : q.grab = none ∨ q.hold = r.hold ∧ ∀ k, Grab.token r.grab = some k →
+      (k.owner.id.secureDefault || host.routing.secure k.owner.id) = true →
+        SecureAction.Uncovered x.root k.owner.id) :
+    (Notice.next host.routing.accept a (.drawn x time ratio)).Guards host q := by
+  rcases kept with gone | ⟨same,over⟩
+  · exact .gone gone
+  intro k token
+  have token : Grab.token r.grab = some k := (congrArg Prod.fst same).symm.trans token
+  obtain ⟨free,guarded⟩ := h k token
+  rw [show q.approved = r.approved from congrArg (·.2.1) same,
+    show q.approvedAt = r.approvedAt from congrArg (·.2.2) same,now]
+  refine ⟨free,fun secure => ?_⟩
+  obtain ⟨owner,soon,_,pressed⟩ := guarded secure
+  refine ⟨owner,soon,⟨_,rfl,over k token secure⟩,?_⟩
+  refine Watch.Pressed.sample ?_ (v := _) rfl (over k token secure) _ _ _
+  cases ratio with
+  | none =>
+    obtain ⟨before,press,rest,seen,more⟩ := pressed
+    exact ⟨before,press,rest,(List.append_nil _).trans seen,more⟩
+  | some _ => exact pressed.reset
+
 private theorem heard_moves (host : Host.Config μ lim) (subs : List (Sub μ)) (time : Instant)
     (ctx : Option (Grab.Context μ lim)) (es : List Event) (a : Watch μ lim)
     (same : ctx = a.screen.last?.map (·.context host.routing.accept)) :
     let b := a.next host.routing.accept
-      (es.filterMap fun e => (Route.placed e).map (Notice.moved time))
+      (es.filterMap (Notice.ofEvent time))
     es.foldl (Route.heard (Host.routing host subs) ctx time) (SecureAction.replay a.seen,a.pointer) =
       (SecureAction.replay b.seen,b.pointer) := by
   induction es generalizing a with
@@ -158,12 +351,12 @@ private theorem heard_moves (host : Host.Config μ lim) (subs : List (Sub μ)) (
     rw [List.foldl_cons]
     cases eq : Route.placed e with
     | none =>
-      simp only [Route.heard,eq,Option.elim_none,List.filterMap_cons,Option.map_none]
+      simp only [Route.heard,eq,Option.elim_none,List.filterMap_cons,Notice.ofEvent,Option.map_none]
       exact ih a same
     | some at' =>
-      simp only [Route.heard,eq,Option.elim_some,List.filterMap_cons,Option.map_some]
+      simp only [Route.heard,eq,Option.elim_some,List.filterMap_cons,Notice.ofEvent,Option.map_some]
       rw [seen_sample host subs a ctx time _ at' same]
-      exact ih (a.sample host.routing.accept time at') same
+      exact ih ((a.press (pressOf e)).sample host.routing.accept time at') same
 
 /-- A clock that is already there does not move. -/
 theorem tick_now (r : Activation.State) (t : Instant) (h : r.now = t) :
@@ -177,12 +370,35 @@ theorem Watch.Holds.published {host : Host.Config μ lim} {a : Watch μ lim}
     (did : Runtime.Watched pub ended s post) (c : Outcome μ lim)
     (shows : (c.next a.screen).Holds post.host.route)
     (time : post.host.route.activation.now = post.host.clock.now)
+    (still : post.host.clock.now = s.host.clock.now)
     (drawn : pub = true → ∃ x, c = .drawn x)
     (over : pub = false → c = if ended then .ended else .kept) :
     (a.next host.routing.accept (c.notices s.host.clock.now s.rescaling)).Holds host post := by
-  obtain ⟨screen,watch,clock,cfg⟩ := h
+  obtain ⟨screen,watch,clock,cfg,guards⟩ := h
   obtain ⟨same,did⟩ := did
-  refine ⟨by rw [Watch.next_outcome]; exact shows,?_,time,same.trans cfg⟩
+  have now := time.trans (still.trans clock.symm)
+  refine ⟨by rw [Watch.next_outcome]; exact shows,?_,time,same.trans cfg,?_⟩
+  rotate_left
+  · subst cfg
+    dsimp only at did
+    cases pub with
+    | true =>
+      obtain ⟨x,rfl⟩ := drawn rfl
+      simp only [↓reduceIte] at did
+      obtain ⟨root,installed,_,kept⟩ := did
+      have here := shows.1
+      rw [installed] at here
+      cases Option.some.inj here
+      exact guards.drawn x _ _ now kept
+    | false =>
+      rw [over rfl]
+      cases ended with
+      | true =>
+        simp only [Bool.false_eq_true,↓reduceIte] at did
+        exact .gone did.2
+      | false =>
+        simp only [Bool.false_eq_true,↓reduceIte] at did
+        exact guards.same did.2 now
   subst cfg
   have gate : s.host.route.gate = SecureAction.replay a.seen := congrArg Prod.fst watch
   have pointer : s.host.route.pointer = a.pointer := congrArg Prod.snd watch
@@ -191,7 +407,7 @@ theorem Watch.Holds.published {host : Host.Config μ lim} {a : Watch μ lim}
   | true =>
     obtain ⟨x,rfl⟩ := drawn rfl
     simp only [↓reduceIte] at did
-    obtain ⟨root,installed,did⟩ := did
+    obtain ⟨root,installed,did,_⟩ := did
     rw [did,tick_now _ _ clock,pointer]
     have here := shows.1
     rw [installed] at here
@@ -212,12 +428,66 @@ theorem Watch.Holds.published {host : Host.Config μ lim} {a : Watch μ lim}
     cases ended with
     | true =>
       simp only [Bool.false_eq_true,↓reduceIte] at did ⊢
-      rw [did,clock,watch]
+      rw [did.1,clock,watch]
       exact seen_sample s.cfg.host [] a _ _ _ none (holds_context _ _ screen)
     | false =>
       simp only [Bool.false_eq_true,↓reduceIte] at did ⊢
-      rw [did,watch]
+      rw [did.1,watch]
       rfl
+
+/-- What a state holds before its events are routed, at the clock of the window. -/
+private theorem Watch.Guards.routed {a : Watch μ lim} {s : Runtime.State σ μ lim}
+    (h : a.Guards s.cfg.host s.host.route) (screen : a.screen.Holds s.host.route)
+    (clock : s.host.route.activation.now = s.host.clock.now) (es : List Event)
+    {q : Route.State μ lim SecureAction.State}
+    (hold : q.hold = (Route.after (Host.routing s.cfg.host s.subscriptions) {s.dispatchHost.route with
+      activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} es).hold)
+    (now : q.activation.now = s.host.clock.now) :
+    (a.next s.cfg.host.routing.accept (es.filterMap (Notice.ofEvent s.host.clock.now))).Guards s.cfg.host q := by
+  have ticked : (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now :=
+    tick_now _ _ clock
+  have start : a.Guards s.cfg.host {s.dispatchHost.route with
+      activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} :=
+    h.same rfl (ticked.trans clock.symm)
+  have all := start.events s.subscriptions (screen.keep ⟨rfl,rfl⟩) es
+  dsimp only at all
+  rw [ticked] at all
+  exact all.same hold (now.trans
+    ((Route.after_watch _ _ es).2.2.1.trans ticked).symm)
+
+/-- Time ends a hold of a protected view that is too long. -/
+private theorem Watch.Guards.time {ε ρ : Type} {a : Watch μ lim} {s : Runtime.State σ μ lim}
+    (h : a.Guards s.cfg.host s.host.route) (p : Program σ μ ε ρ) (t : Instant) :
+    a.Guards s.cfg.host (Runtime.receiveInput p s (.clock t)).state.route := by
+  rw [show (Runtime.receiveInput p s (.clock t)).state.route = _ from Host.clock_route _ _ _ _ t]
+  have now : (Route.clock (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
+      (s.host.clock.tick t).now).state.activation.now = max s.host.route.activation.now
+        (s.host.clock.tick t).now := congrArg (·.now) (Route.clock_activation ..)
+  rcases Route.clock_kept (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
+    (s.host.clock.tick t).now with gone | ⟨same,soon⟩
+  · exact .gone gone
+  · intro k token
+    have token : Grab.token s.host.route.grab = some k := (congrArg Prod.fst same).symm.trans token
+    obtain ⟨free,guarded⟩ := h k token
+    have approved := congrArg (·.2.1) same
+    have since := congrArg (·.2.2) same
+    simp only [Route.State.hold,Route.State.oath] at approved since
+    have here : (Route.clock (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
+        (s.host.clock.tick t).now).state.approved = s.host.route.approved := approved
+    have there : (Route.clock (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
+        (s.host.clock.tick t).now).state.approvedAt = s.host.route.approvedAt := since
+    refine ⟨fun no => here.trans (free no),fun yes => ?_⟩
+    obtain ⟨owner,_,shown,pressed⟩ := guarded yes
+    refine ⟨here.trans owner,fun _ => ?_,shown,there ▸ pressed⟩
+    have limit := soon (by rw [show s.dispatchHost.route.approved = _ from owner]; rfl)
+      (by
+        obtain ⟨g,held,_⟩ := Option.map_eq_some_iff.mp token
+        rw [show s.dispatchHost.route.grab = _ from held]; rfl)
+    change (Route.clock (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
+      (s.host.clock.tick t).now).state.activation.now < (Route.clock (Host.routing s.cfg.host s.subscriptions)
+      s.dispatchHost.route (s.host.clock.tick t).now).state.approvedAt + lim.secureHold
+    rw [now,there]
+    exact limit
 
 /-- One input, from a state that the notices describe. -/
 theorem Watch.Holds.input {ε ρ : Type} {host : Host.Config μ lim} {a : Watch μ lim}
@@ -226,9 +496,9 @@ theorem Watch.Holds.input {ε ρ : Type} {host : Host.Config μ lim} {a : Watch 
     (time : t.host.clock = (Runtime.receiveInput p s i).state.clock)
     (cfg : t.cfg.host = s.cfg.host) :
     (a.next host.routing.accept (inputNotices lim s i)).Holds host t := by
-  obtain ⟨screen,watch,clock,same⟩ := h
+  obtain ⟨screen,watch,clock,same,guards⟩ := h
   have shows := Runtime.receiveInput_shows p s i
-  refine ⟨?_,?_,?_,cfg.trans same⟩
+  refine ⟨?_,?_,?_,cfg.trans same,?_⟩
   · rw [Watch.next_moved _ _ _ (inputNotices_moved s i),route]
     exact screen.keep shows.1
   · rw [route]
@@ -279,22 +549,53 @@ theorem Watch.Holds.input {ε ρ : Type} {host : Host.Config μ lim} {a : Watch 
       rw [clock]
       exact Nat.max_eq_right (Nat.le_max_left ..)
     | _ => exact clock
+  · rw [route]
+    subst same
+    by_cases native : ∃ raw, i = .native raw
+    · obtain ⟨raw,rfl⟩ := native
+      exact guards.routed screen clock _ (Route.batch_hold _ s.dispatchHost.route _ [raw])
+        ((Route.batch_now _ s.dispatchHost.route _ [raw]).trans (tick_now _ _ clock))
+    by_cases ticks : ∃ t, i = .clock t
+    · obtain ⟨t,rfl⟩ := ticks
+      exact guards.time p t
+    have quiet : (∀ raw, s.heed i ≠ .native raw) ∧ ∀ t, s.heed i ≠ .clock t := by
+      constructor <;>
+      · intro x eq
+        cases i with
+        | native raw => exact native ⟨raw,rfl⟩
+        | clock t => exact ticks ⟨t,rfl⟩
+        | scale value =>
+          simp only [Runtime.State.heed] at eq
+          repeat' split at eq
+          all_goals cases eq
+        | _ => cases eq
+    have none : inputNotices lim s i = [] := by
+      cases i with
+      | native raw => exact (native ⟨raw,rfl⟩).elim
+      | _ => rfl
+    rw [none]
+    refine guards.same (Host.input_hold _ s.model s.cfg.host s.dispatchHost (s.heed i) quiet.1 quiet.2) ?_
+    have now := Runtime.receiveInput_now p s i
+    rw [Runtime.History.receive_actions p s i]
+    cases i with
+    | native raw => exact (native ⟨raw,rfl⟩).elim
+    | clock t => exact (ticks ⟨t,rfl⟩).elim
+    | _ => rfl
 
 /-- The notices of several native events in one batch. -/
 def batchNotices (s : Runtime.State σ μ lim) (raw : List RawEvent) : List (Notice μ lim) :=
-  (Validator.run lim s.host.route.stream raw).events.filterMap fun e =>
-    (Route.placed e).map (.moved s.host.clock.now)
+  (Validator.run lim s.host.route.stream raw).events.filterMap (Notice.ofEvent s.host.clock.now)
 
 /-- What the monitor has seen after some of the accepted events that are routed at one time. -/
 theorem Watch.Holds.heard {host : Host.Config μ lim} {a : Watch μ lim} {s : Runtime.State σ μ lim}
     (h : a.Holds host s) (es : List Event) :
     let cfg := Host.routing s.cfg.host s.subscriptions
     let b := a.next s.cfg.host.routing.accept
-      (es.filterMap fun e => (Route.placed e).map (Notice.moved s.host.clock.now))
+      (es.filterMap (Notice.ofEvent s.host.clock.now))
     es.foldl (Route.heard cfg (Route.context cfg s.dispatchHost.route)
       (s.dispatchHost.route.activation.tick lim s.host.clock.now).now) s.dispatchHost.route.watch =
         (SecureAction.replay b.seen,b.pointer) := by
-  obtain ⟨screen,known,clock,rfl⟩ := h
+  obtain ⟨screen,known,clock,rfl,_⟩ := h
   rw [show (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now from
     tick_now _ _ clock,show s.dispatchHost.route.watch = s.host.route.watch from rfl,known]
   exact heard_moves s.cfg.host s.subscriptions s.host.clock.now _ _ a
@@ -308,19 +609,24 @@ theorem Watch.Holds.moves {host : Host.Config μ lim} {a : Watch μ lim} {s : Ru
     (watch : let cfg := Host.routing s.cfg.host s.subscriptions
       t.host.route.watch = es.foldl (Route.heard cfg (Route.context cfg s.dispatchHost.route)
         (s.dispatchHost.route.activation.tick lim s.host.clock.now).now) s.dispatchHost.route.watch)
-    (time : t.host.route.activation.now = t.host.clock.now) (cfg : t.cfg.host = s.cfg.host) :
-    (a.next host.routing.accept (es.filterMap fun e =>
-      (Route.placed e).map (Notice.moved s.host.clock.now))).Holds host t := by
-  obtain ⟨screen,known,clock,same⟩ := h
+    (time : t.host.route.activation.now = t.host.clock.now) (cfg : t.cfg.host = s.cfg.host)
+    (hold : t.host.route.hold = (Route.after (Host.routing s.cfg.host s.subscriptions)
+      {s.dispatchHost.route with
+        activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} es).hold)
+    (still : t.host.clock.now = s.host.clock.now) :
+    (a.next host.routing.accept (es.filterMap
+      (Notice.ofEvent s.host.clock.now))).Holds host t := by
+  obtain ⟨screen,known,clock,same,guards⟩ := h
   subst same
-  have only : ∀ n ∈ es.filterMap (fun e => (Route.placed e).map
-      (Notice.moved (μ := μ) (lim := lim) s.host.clock.now)),
-      n = .restart ∨ ∃ t at', n = .moved t at' := by
+  have only : ∀ n ∈ es.filterMap
+      (Notice.ofEvent (μ := μ) (lim := lim) s.host.clock.now),
+      n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
     intro n mem
     obtain ⟨e,_,eq⟩ := List.mem_filterMap.mp mem
     obtain ⟨at',_,rfl⟩ := Option.map_eq_some_iff.mp eq
-    exact .inr ⟨_,at',rfl⟩
-  refine ⟨by rw [Watch.next_moved _ _ _ only]; exact screen.keep shows,?_,time,cfg⟩
+    exact .inr ⟨_,at',_,rfl⟩
+  refine ⟨by rw [Watch.next_moved _ _ _ only]; exact screen.keep shows,?_,time,cfg,
+    guards.routed screen clock es hold (time.trans still)⟩
   rw [watch,show (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now from
     tick_now _ _ clock,show s.dispatchHost.route.watch = s.host.route.watch from rfl,known]
   exact heard_moves s.cfg.host s.subscriptions s.host.clock.now _ _ a
@@ -329,7 +635,7 @@ theorem Watch.Holds.moves {host : Host.Config μ lim} {a : Watch μ lim} {s : Ru
 /-- Where a list of notices leaves the pointer is where the host tracks it. -/
 private theorem next_pointer (accept : Retained μ → Bool) (time : Instant) (es : List Event)
     (a : Watch μ lim) :
-    (a.next accept (es.filterMap fun e => (Route.placed e).map (Notice.moved time))).pointer =
+    (a.next accept (es.filterMap (Notice.ofEvent time))).pointer =
       es.foldl Coalesce.track a.pointer := by
   induction es generalizing a with
   | nil => rfl
@@ -342,8 +648,10 @@ private theorem next_pointer (accept : Retained μ → Bool) (time : Instant) (e
       · cases e <;> rfl
     rw [List.foldl_cons,same]
     cases eq : Route.placed e with
-    | none => simp only [List.filterMap_cons,eq,Option.map_none]; exact ih a
-    | some at' => simp only [List.filterMap_cons,eq,Option.map_some]; exact ih (a.sample accept time at')
+    | none => simp only [List.filterMap_cons,Notice.ofEvent,eq,Option.map_none]; exact ih a
+    | some at' =>
+      simp only [List.filterMap_cons,Notice.ofEvent,eq,Option.map_some]
+      exact ih ((a.press (pressOf e)).sample accept time at')
 
 private theorem next_restart (accept : Retained μ → Bool) (ns : List (Notice μ lim)) (a : Watch μ lim) :
     SecureAction.replay (a.next accept (ns ++ [.restart])).seen = {} ∧
@@ -362,13 +670,13 @@ theorem Watch.Holds.dispatch {host : Host.Config μ lim} {a : Watch μ lim} {s :
     ∃ skipped : Bool, (skipped = true → Runtime.Input.eligible delivery s = true) ∧
       (a.next host.routing.accept (batchNotices s raw ++ if skipped then [.restart] else [])).Holds
         host t := by
-  obtain ⟨screen,watch,clock,same⟩ := h
+  obtain ⟨screen,watch,clock,same,guards⟩ := h
   subst same
-  have only : ∀ n ∈ batchNotices s raw, n = .restart ∨ ∃ t at', n = .moved t at' := by
+  have only : ∀ n ∈ batchNotices s raw, n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
     intro n mem
     obtain ⟨e,_,eq⟩ := List.mem_filterMap.mp mem
     obtain ⟨at',_,rfl⟩ := Option.map_eq_some_iff.mp eq
-    exact .inr ⟨_,at',rfl⟩
+    exact .inr ⟨_,at',_,rfl⟩
   have shows : a.screen.Holds t.host.route := by
     rw [route]; exact screen.keep (Runtime.Input.dispatch_shows delivery s raw)
   have now : t.host.route.activation.now = t.host.clock.now := by
@@ -383,35 +691,94 @@ theorem Watch.Holds.dispatch {host : Host.Config μ lim} {a : Watch μ lim} {s :
       tick_now _ _ clock,show s.dispatchHost.route.watch = s.host.route.watch from rfl,watch]
     exact heard_moves s.cfg.host s.subscriptions s.host.clock.now _ _ a
       (holds_context _ _ (screen.keep (Route.State.arm_shows _ _).1))
-  rcases Runtime.Input.dispatch_reduced delivery s raw with exact' | ⟨allowed,gate,pointer⟩
+  rcases Runtime.Input.dispatch_reduced delivery s raw with exact' | ⟨allowed,gate,pointer,free⟩
   · refine ⟨false,fun h => Bool.noConfusion h,?_⟩
     simp only [Bool.false_eq_true,↓reduceIte,List.append_nil]
-    exact ⟨by rw [Watch.next_moved _ _ _ only]; exact shows,by rw [route,exact',full],now,cfg⟩
+    exact ⟨by rw [Watch.next_moved _ _ _ only]; exact shows,by rw [route,exact',full],now,cfg,
+      guards.routed screen clock _ (by rw [route,exact']; exact Route.batch_hold _ s.dispatchHost.route _ raw)
+        (now.trans (congrArg (·.now) time))⟩
   · refine ⟨true,fun _ => allowed,?_⟩
     obtain ⟨gone,place,still⟩ := next_restart s.cfg.host.routing.accept (batchNotices s raw) a
     simp only [↓reduceIte]
-    refine ⟨by rw [still,Watch.next_moved _ _ _ only]; exact shows,?_,now,cfg⟩
+    refine ⟨by rw [still,Watch.next_moved _ _ _ only]; exact shows,?_,now,cfg,fun k token => ?_⟩
+    rotate_left
+    · rw [route] at token ⊢
+      obtain ⟨open',none⟩ := free k token
+      exact ⟨fun _ => none,fun secure => Bool.noConfusion (open'.symm.trans secure)⟩
     rw [gone,place,batchNotices,next_pointer,route]
     exact Prod.ext gate (pointer.trans (by rw [show s.host.route.pointer = a.pointer from
       congrArg Prod.snd watch]))
+
+/-- A new start of the monitor leaves what is known of the hold. -/
+theorem Watch.Guards.restart {host : Host.Config μ lim} {a : Watch μ lim}
+    {r : Route.State μ lim SecureAction.State} (h : a.Guards host r) (accept : Retained μ → Bool) :
+    (a.next accept [.restart]).Guards host r := fun k token =>
+  have ⟨free,guarded⟩ := h k token
+  ⟨free,fun secure => have ⟨owner,soon,shown,pressed⟩ := guarded secure
+    ⟨owner,soon,shown,pressed.reset⟩⟩
+
+/-- A release of a protected view among several events that are routed at one time. After the notices of the
+events before it, the view is not covered on the screen, and its press was made less than
+`Limits.secureHold` ago, without a cover since. -/
+theorem Watch.Holds.release {host : Host.Config μ lim} {a : Watch μ lim} {s : Runtime.State σ μ lim}
+    (h : a.Holds host s) (es : List Event) {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent}
+    {tap : Bool} (mem : d ∈ Route.dealt (Host.routing s.cfg.host s.subscriptions) {s.dispatchHost.route with
+      activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} es)
+    (up : d.signal = .up b q tap)
+    (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
+    ∃ pre post, es = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
+      let told := a.next host.routing.accept (pre.filterMap (Notice.ofEvent s.host.clock.now))
+      (∃ v, told.screen = .shown v ∧ SecureAction.Uncovered v.root d.recipient.owner.id) ∧
+      ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time ∧
+        (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by
+  obtain ⟨screen,_,clock,rfl,guards⟩ := h
+  obtain ⟨pre,post,split,action,held⟩ := Route.dealt_up _ _ es d b q tap mem up
+  have now : (Route.after (Host.routing s.cfg.host s.subscriptions) {s.dispatchHost.route with
+      activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} pre).activation.now =
+        s.host.clock.now := (Route.after_watch _ _ pre).2.2.1.trans (tick_now _ _ clock)
+  obtain ⟨_,soon,shown,pressed⟩ := (guards.routed screen clock pre rfl now _ held).2 secure
+  rw [now] at soon
+  exact ⟨pre,post,split,action,shown,_,pressed,soon⟩
+
+/-- The same for one input. -/
+theorem Watch.Holds.released {ρ : Type} {host : Host.Config μ lim} {a : Watch μ lim}
+    {s : Runtime.State σ μ lim} (h : a.Holds host s) {i : HostInput μ ρ} {d : Grab.Delivery μ lim}
+    {b : UInt8} {q : PointerEvent} {tap : Bool} (mem : d ∈ Runtime.inputSent s i)
+    (up : d.signal = .up b q tap)
+    (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
+    ∃ release, i = .native (.pointer release) ∧ release.action = .up b ∧
+      RawEvent.clamp lim (.pointer release) = .pointer q ∧
+      (∃ v, a.screen = .shown v ∧ SecureAction.Uncovered v.root d.recipient.owner.id) ∧
+      ∃ time, a.Pressed ⟨d.recipient.owner,b⟩ time ∧
+        (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by
+  cases i with
+  | native raw =>
+    obtain ⟨pre,post,events,action,rest⟩ := h.release _ mem up secure
+    obtain ⟨rfl,p,rfl,same,clamped⟩ := Route.native_alone _ raw pre post q events
+    exact ⟨p,rfl,same.trans action,clamped,rest⟩
+  | clock t =>
+    obtain ⟨_,_,rfl⟩ := Route.clockSent_cancel _ _ _ d mem
+    cases up
+  | _ => cases mem
 
 /-- What a host does when it skips waiting samples is a reset, and nothing else. -/
 theorem Watch.Holds.interrupt {host : Host.Config μ lim} {a : Watch μ lim} {s : Runtime.State σ μ lim}
     (h : a.Holds host s) :
     (a.next host.routing.accept [.restart]).Holds host (Runtime.Latency.interrupt s) := by
-  obtain ⟨screen,watch,clock,cfg⟩ := h
+  obtain ⟨screen,watch,clock,cfg,guards⟩ := h
   have pointer := congrArg Prod.snd watch
-  exact ⟨screen,Prod.ext (replay_snoc _ [.reset]).symm pointer,clock,cfg⟩
+  exact ⟨screen,Prod.ext (replay_snoc _ [.reset]).symm pointer,clock,cfg,
+    (guards.same (q := (Runtime.Latency.interrupt s).host.route) rfl rfl).restart _⟩
 
-/-- A state without a tree, a pointer and a sample. -/
+/-- A state without a tree, a pointer, a hold and a sample. -/
 theorem Watch.Holds.blank {host : Host.Config μ lim} {a : Watch μ lim} {s : Runtime.State σ μ lim}
     (screen : a.screen = .blank) (pointer : a.pointer = none) (seen : SecureAction.replay a.seen = {})
     (root : s.host.route.root = none) (session : s.host.route.session = Lifecycle.empty)
-    (gate : s.host.route.gate = {}) (at' : s.host.route.pointer = none)
+    (gate : s.host.route.gate = {}) (at' : s.host.route.pointer = none) (grab : s.host.route.grab = none)
     (time : s.host.route.activation.now = s.host.clock.now) (cfg : s.cfg.host = host) :
     a.Holds host s :=
   ⟨by rw [screen]; exact ⟨root,session⟩,
-    by rw [seen,pointer]; exact Prod.ext gate at',time,cfg⟩
+    by rw [seen,pointer]; exact Prod.ext gate at',time,cfg,.gone grab⟩
 
 /-- Every sample of a list shows a view that some prefix of the entries had published last. -/
 def Watch.Traced {ε : Type} (Last : List ε → Screen μ lim → Prop) (accept : Retained μ → Bool)
@@ -438,20 +805,20 @@ private theorem traced_sample {ε : Type} {Last : List ε → Screen μ lim → 
 /-- Accepted events and new starts show the view that was there before them. -/
 theorem Watch.Traced.moves {ε : Type} {Last : List ε → Screen μ lim → Prop}
     {accept : Retained μ → Bool} {entries before : List ε} (ns : List (Notice μ lim))
-    (only : ∀ n ∈ ns, n = .restart ∨ ∃ t at', n = .moved t at') {a : Watch μ lim}
+    (only : ∀ n ∈ ns, n = .restart ∨ ∃ t at' b, n = .moved t at' b) {a : Watch μ lim}
     (h : a.Traced Last accept entries) (part : before <+: entries) (last : Last before a.screen) :
     (a.next accept ns).Traced Last accept entries := by
   induction ns generalizing a with
   | nil => exact h
   | cons n ns ih =>
     have rest := fun x mem => only x (List.mem_cons_of_mem _ mem)
-    rcases only n (List.mem_cons_self ..) with rfl | ⟨t,at',rfl⟩
+    rcases only n (List.mem_cons_self ..) with rfl | ⟨t,at',b,rfl⟩
     · refine ih rest (a := Notice.next accept a .restart) ?_ last
       intro x mem
       rcases List.mem_append.mp mem with old | new
       · exact h x old
       · simp at new
-    · exact ih rest (traced_sample h part last t at') last
+    · exact ih rest (traced_sample (a := a.press b) h part last t at') last
 
 private theorem traced_outcome {ε : Type} {Last : List ε → Screen μ lim → Prop}
     {accept : Retained μ → Bool} {entries before : List ε} {a : Watch μ lim}
@@ -472,7 +839,7 @@ private theorem traced_outcome {ε : Type} {Last : List ε → Screen μ lim →
 theorem Watch.Traced.snoc {ε : Type} {Last : List ε → Screen μ lim → Prop}
     {accept : Retained μ → Bool} {entries : List ε} {e : ε} {a : Watch μ lim}
     (h : a.Traced Last accept entries) (last : Last entries a.screen) (ns : List (Notice μ lim))
-    (only : ∀ n ∈ ns, n = .restart ∨ ∃ t at', n = .moved t at') (c : Outcome μ lim)
+    (only : ∀ n ∈ ns, n = .restart ∨ ∃ t at' b, n = .moved t at' b) (c : Outcome μ lim)
     (next : Last (entries ++ [e]) (c.next a.screen)) (time : Instant) (ratio : Option Rat) :
     (a.next accept (ns ++ c.notices time ratio)).Traced Last accept (entries ++ [e]) := by
   have still := Watch.next_moved accept ns a only
@@ -543,7 +910,7 @@ theorem step_watched (mode : Mode μ) (p : Program σ μ ε ρ) (host : Host.Con
   rw [Watch.next_append]
   have still := Watch.next_moved host.routing.accept _ a (inputNotices_moved (lim := lim) s i)
   have ledger := publish_activation mode p incoming w
-  refine fed.published (publish_watch mode p incoming w) c (by rw [still]; exact holds) ?_ ?_ ?_
+  refine fed.published (publish_watch mode p incoming w) c (by rw [still]; exact holds) ?_ ledger.1 ?_ ?_
   · rw [ledger.1,ledger.2]
     split
     · exact tick_now _ _ fed.2.2.1
@@ -603,7 +970,7 @@ theorem Run.watched {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ 
   induction run with
   | start ok =>
     obtain ⟨ns,noted,holds⟩ := step_watched (ρ := ρ) mode p cfg.host (seed cfg model) .pump initial
-      (a := {}) (.blank rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+      (a := {}) (.blank rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
     rw [show stepWith mode p (seed cfg model) .pump initial = _ from ok] at noted holds
     exact ⟨_,.snoc .nil noted,holds⟩
   | step _ _ ok ih =>
@@ -675,7 +1042,7 @@ theorem Watched.unique {entries : List (Entry σ μ ε ρ lim)} {a b : Watch μ 
   Replay.unique (Did := Noted profile mode p cfg serialize o) (fun _ _ _ => Noted.unique) x y
 
 private theorem stage_moved (m : Machine σ μ ε ρ lim) (o : Owner) :
-    ∀ n ∈ stageNotices m o, n = .restart ∨ ∃ t at', n = .moved t at' := by
+    ∀ n ∈ stageNotices m o, n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
   unfold stageNotices
   split
   · split
@@ -686,7 +1053,7 @@ private theorem stage_moved (m : Machine σ μ ε ρ lim) (o : Owner) :
 private theorem before_moved (o : Owner) (e : Entry σ μ ε ρ lim)
     (source : Option (Machine σ μ ε ρ lim)) :
     ∀ n ∈ changeNotices o e ++ source.elim [] (stageNotices · o),
-      n = .restart ∨ ∃ t at', n = .moved t at' := by
+      n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
   intro n mem
   rcases List.mem_append.mp mem with change | stage
   · unfold changeNotices at change
@@ -777,28 +1144,29 @@ private theorem Monitored.keep {host : Host.Config μ lim} {m n : Machine σ μ 
     have clock := Option.some.inj clocks
     dsimp only at route clock h ⊢
     exact h.same (by rw [route]; exact .refl _) (by rw [route]) (by rw [route,clock]; exact h.2.2.1)
-      (Option.some.inj hosts)
+      (Option.some.inj hosts) (by rw [route]) (by rw [clock])
 
 private theorem cut_input (cfg : Restricted.Profile) (p : Program σ μ ε ρ) (s : Runtime.State σ μ lim)
     (i : HostInput μ ρ) :
     let a := Restricted.cutInput cfg p s i
     let b := Runtime.receiveInput p s i
-    (a.state.route.watch = b.state.route.watch ∨
-      a.state.route.watch = s.host.route.watch ∧ inputNotices lim s i = []) ∧
+    ((a.state.route.watch = b.state.route.watch ∧ a.state.route.hold = b.state.route.hold) ∨
+      (a.state.route.watch = s.host.route.watch ∧ a.state.route.hold = s.host.route.hold ∧
+        inputNotices lim s i = [] ∧ a.state.clock = s.host.clock)) ∧
     Route.Shows a.state.route b.state.route ∧
     a.state.clock = b.state.clock ∧ a.state.route.activation = b.state.route.activation := by
   have same := (Restricted.cutInput_spec cfg p s i).2.1
   have shows := (Runtime.receiveInput_shows p s i).1
   refine ⟨?_,?_,?_,same⟩ <;> simp only [Restricted.cutInput,Restricted.deniedCut?]
   · split
-    · exact .inl rfl
+    · exact .inl ⟨rfl,rfl⟩
     rename_i r eq
     split at eq <;> try contradiction
     split at eq <;> try contradiction
     rename_i k
     split at eq <;> try contradiction
     cases eq
-    exact .inr ⟨rfl,rfl⟩
+    exact .inr ⟨rfl,rfl,rfl,rfl⟩
   · split
     · exact .refl _
     rename_i r eq
@@ -849,10 +1217,11 @@ theorem serve_fed (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machin
       Route.Shows s'.host.route w.host.route ∧ s'.host.route.watch = w.host.route.watch ∧
       s'.host.route.activation.now = w.host.route.activation.now ∧ s'.host.clock = w.host.clock ∧
       s'.cfg.host = w.cfg.host ∧ s'.host.route.grab = w.host.route.grab ∧
+      s'.host.route.hold = w.host.route.hold ∧
       inputNotices lim s' i = inputNotices lim w i ∧
       Runtime.inputSent s' i = Runtime.inputSent (m.single w) i := by
   simp only [serve,head,found]
-  refine ⟨_,_,_,_,rfl,rfl,rfl,rfl,.refl _,rfl,rfl,rfl,rfl,rfl,?_,?_⟩ <;> cases i <;> rfl
+  refine ⟨_,_,_,_,rfl,rfl,rfl,rfl,.refl _,rfl,rfl,rfl,rfl,rfl,rfl,?_,?_⟩ <;> cases i <;> rfl
 
 /-- The same for a restricted profile, which checks a cut first. -/
 theorem cut_fed (cfg : Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
@@ -898,29 +1267,37 @@ theorem stage_monitored (profile : Option Restricted.Profile) (mode : Runtime.Mo
         exact Option.some.inj kept
       cases profile with
       | none =>
-        obtain ⟨v,τ,p',s',eq,cfg,route,clock,shows,watch,now,time,hosted,_,notices,_⟩ :=
+        obtain ⟨v,τ,p',s',eq,cfg,route,clock,shows,watch,now,time,hosted,_,hold,notices,_⟩ :=
           serve_fed mode p m head found
         refine served_monitored prior found turn roster cfg eq fun b h => ?_
-        exact notices ▸ (h.same shows watch (by rw [now,time]; exact h.2.2.1) hosted).input p' i
+        exact notices ▸ (h.same shows watch (by rw [now,time]; exact h.2.2.1) hosted hold
+          (by rw [time])).input p' i
           route clock ((hosts _ v eq (stage_hosts mode p m q).1).trans hosted.symm)
       | some cfg =>
         obtain ⟨v,eq,hosting,route,clock⟩ := cut_fed cfg mode p m head found
         refine served_monitored prior found turn roster hosting eq fun b h => ?_
-        have single : b.Holds host (m.single w) := h.same (.refl _) rfl h.2.2.1 rfl
+        have single : b.Holds host (m.single w) := h.same (.refl _) rfl h.2.2.1 rfl rfl rfl
         obtain ⟨watch,shows,time,activation⟩ := cut_input cfg p (m.single w) i
         have full := single.input p i
           (t := {m.single w with host := (Runtime.receiveInput p (m.single w) i).state}) rfl rfl rfl
-        refine full.same (by rw [route]; exact shows) ?_ ?_
-          (hosts _ v eq ((stage_hosts mode p m q).2 cfg))
-        · rw [route]
-          rcases watch with eq | ⟨eq,quiet⟩
-          · exact eq
-          · rw [eq]
-            have still := full.2.1
-            rw [quiet] at still
-            exact single.2.1.trans still.symm
-        · rw [route,clock,activation,time]
+        have hosted := hosts _ v eq ((stage_hosts mode p m q).2 cfg)
+        have now : v.host.route.activation.now = v.host.clock.now := by
+          rw [route,clock,activation,time]
           exact full.2.2.1
+        rcases watch with ⟨watch,hold⟩ | ⟨watch,hold,quiet,still⟩
+        · exact full.same (by rw [route]; exact shows) (by rw [route]; exact watch) now hosted
+            (by rw [route]; exact hold) (by rw [clock,time])
+        · change (b.next host.routing.accept (inputNotices lim (m.single w) i)).Holds host v
+          rw [quiet]
+          have screen : b.screen.Holds v.host.route := by
+            have := full.1
+            rw [quiet] at this
+            rw [route]
+            exact this.keep shows
+          exact ⟨screen,by rw [route,watch]; exact single.2.1,now,hosted.trans h.2.2.2.1,
+            h.2.2.2.2.same (by rw [route]; exact hold)
+              (now.trans ((by rw [clock,still]; rfl : v.host.clock.now = w.host.clock.now).trans
+                h.2.2.1.symm))⟩
 
 /-- The window at the head of the queue takes a pointer event through the router of its runtime, in both
 profiles. The runtime there has another program and model, because it collects the commands. -/
@@ -941,19 +1318,20 @@ theorem stage_pointer (profile : Option Restricted.Profile) (mode : Runtime.Mode
     exact ⟨tail,head,stored⟩
   cases profile with
   | none =>
-    obtain ⟨u,τ,p',s',eq,_,route,_,shows,watch,now,time,hosted,grab,_,_⟩ :=
+    obtain ⟨u,τ,p',s',eq,_,route,_,shows,watch,now,time,hosted,grab,hold,_,_⟩ :=
       serve_fed mode p m head found
     change (serve mode p m).1.state.windows[o]? = _ at after
     rw [eq,Std.HashMap.getElem?_insert_self] at after
     cases after
     exact ⟨τ,p',s',route,grab,time,fun host a h =>
-      h.same shows watch (by rw [now,time]; exact h.2.2.1) hosted⟩
+      h.same shows watch (by rw [now,time]; exact h.2.2.1) hosted hold (by rw [time])⟩
   | some cfg =>
     obtain ⟨u,eq,_,route,_⟩ := cut_fed cfg mode p m head found
     change (Restricted.stage cfg mode p m).1.state.windows[o]? = _ at after
     rw [eq,Std.HashMap.getElem?_insert_self] at after
     cases after
-    refine ⟨σ,p,m.single w,route.trans ?_,rfl,rfl,fun host a h => h.same (.refl _) rfl h.2.2.1 rfl⟩
+    refine ⟨σ,p,m.single w,route.trans ?_,rfl,rfl,fun host a h =>
+      h.same (.refl _) rfl h.2.2.1 rfl rfl rfl⟩
     simp only [Restricted.cutInput,Restricted.deniedCut?]
     split
     · rfl
@@ -994,7 +1372,8 @@ theorem publication_monitored (profile : Option Restricted.Profile) (mode : Runt
         exact prior
       · rw [none] at prior
         rcases prior with ⟨screen,pointer,seen⟩ | ⟨dead,old⟩
-        · exact .blank screen pointer seen blank.1 blank.2.1 blank.2.2.1 blank.2.2.2.1 blank.2.2.2.2
+        · exact .blank screen pointer seen blank.1 blank.2.1 blank.2.2.1 blank.2.2.2.1 blank.2.2.2.2.1
+            blank.2.2.2.2.2
             (cfg.trans same)
         · have := (publication_retired profile mode p t out x.1.owner dead old).2.1
           rw [live] at this
@@ -1004,7 +1383,7 @@ theorem publication_monitored (profile : Option Restricted.Profile) (mode : Runt
     rw [notices]
     have ledger := paint_ledger mode (refused p t) (remodelled p t) (heard p t) x
     refine before.published (paint_watch mode (refused p t) (remodelled p t) (heard p t) x) c holds
-      ?_ ?_ ?_
+      ?_ ledger.2.1 ?_ ?_
     · rw [ledger.2.2,ledger.2.1]
       split
       · exact tick_now _ _ before.2.2.1
@@ -1052,7 +1431,7 @@ theorem publication_monitored (profile : Option Restricted.Profile) (mode : Runt
         cases Option.some.inj (stored.symm.trans stored₁)
         obtain ⟨_,stored₂,gone⟩ := departure_watch _ _ _ hit
         cases Option.some.inj (stored.symm.trans stored₂)
-        refine prior.published gone c holds ?_ (fun h => Bool.noConfusion h) ?_
+        refine prior.published gone c holds ?_ clock (fun h => Bool.noConfusion h) ?_
         · rw [clock,activation]
           exact prior.2.2.1
         · intro _
@@ -1184,8 +1563,8 @@ theorem Run.monitored (run : Run profile p cfg mode serialize m entries) (o : Ow
         refine ⟨congrArg Runtime.Config.host same,?_⟩
         split
         · rename_i w stored
-          obtain ⟨⟨root,session,gate,pointer,time⟩,host⟩ := blank o w stored
-          exact .blank rfl rfl rfl root session gate pointer time host
+          obtain ⟨⟨root,session,gate,pointer,grab,time⟩,host⟩ := blank o w stored
+          exact .blank rfl rfl rfl root session gate pointer grab time host
         · exact .inl ⟨rfl,rfl,rfl⟩
       obtain ⟨c,did,holds⟩ := proceed_monitored profile mode p first (seed_opened found).born o fresh
       rw [turn] at holds

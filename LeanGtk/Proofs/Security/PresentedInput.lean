@@ -256,7 +256,7 @@ private theorem rested_start {σ μ : Type} {lim : Limits}
       (∀ x ∈ first :: rest, Spec.SecureAt x r.owner ∧ first.time ≤ x.time ∧ x.time ≤ s.host.clock.now) ∧
       (0 < lim.secureDelay → s.host.route.gate.dwell = some (r.owner,first.time)) := by
   intro routing ctx activation hit ok
-  obtain ⟨screen,known,clock,rfl⟩ := holds
+  obtain ⟨screen,known,clock,rfl,_⟩ := holds
   have now : (s.dispatchHost.route.activation.tick lim s.host.clock.now).now = s.host.clock.now :=
     tick_now _ _ clock
   have gate : s.dispatchHost.route.gate = SecureAction.replay watch.seen := congrArg Prod.fst known
@@ -344,6 +344,7 @@ private theorem rested_down {σ μ ρ : Type} {lim : Limits} {host : Host.Config
   | native raw =>
     obtain ⟨root,press,rfl,down,shown,clamped,hit,ok⟩ := Route.native_down _ _ _ _ _ _ _ mem rfl
     exact ⟨press,rfl,down,clamped,rested_at holds shown secure hit ok⟩
+  | clock t => obtain ⟨_,_,eq⟩ := Route.clockSent_cancel _ _ _ _ mem; cases eq
   | _ => cases mem
 
 /-- The budget routes the press in a runtime that the expected samples describe. -/
@@ -415,10 +416,36 @@ theorem secure_release_reachable_single : Spec.secure_release_reachable_single :
   rw [own] at rest
   exact ⟨pre,e,post,watch,press,split,part,input,down,clamped,watched,rest,watched.last.2⟩
 
+/-- `Watch.Pressed` with the claims about the screen and the time, in the words of the statement. -/
+private theorem held_short {μ : Type} {lim : Limits} {watch : Watch μ lim} {now : Instant} {b : UInt8}
+    {owner : Lifecycle.Owner}
+    (h : (∃ v, watch.screen = .shown v ∧ SecureAction.Uncovered v.root owner.id) ∧
+      ∃ time, watch.Pressed ⟨owner,b⟩ time ∧ (0 < lim.secureHold → now < time + lim.secureHold)) :
+    Spec.HeldShort watch now b owner := by
+  obtain ⟨shown,_,⟨before,press,rest,seen,made,rfl,first,all⟩,soon⟩ := h
+  exact ⟨shown,before,press,rest,seen,made,soon,first,all⟩
+
+/-- `Run.entryOf` finds the entry of the release, and `Watch.Holds.released` what the notices say there. -/
+theorem secure_hold_reachable : Spec.secure_hold_reachable := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run o all trace left d right b q tap cut up owner
+    secure
+  obtain ⟨pre,e,post,watch,t,i,w,split,watched,part,source,turn,known,mem⟩ :=
+    run.entryOf trace cut (by rw [up]; nofun)
+  obtain ⟨release,rfl,action,clamped,short⟩ := known.released mem up secure
+  exact ⟨pre,e,post,watch,t,release,w,split,part,source,turn,action,clamped,watched,held_short short⟩
+
+/-- The same for the runtime of one window. -/
+theorem secure_hold_reachable_single : Spec.secure_hold_reachable_single := by
+  intro σ μ ε ρ lim p cfg mode model initial s out entries run all trace left d right b q tap cut up owner
+    secure
+  obtain ⟨pre,e,post,watch,split,watched,known,part,mem⟩ := run.entryOf trace cut (by rw [up]; nofun)
+  obtain ⟨release,input,action,clamped,short⟩ := known.released mem up secure
+  exact ⟨pre,e,post,watch,release,split,part,input,action,clamped,watched,held_short short⟩
+
 /-- By `Route.native_press`, whose gate is the replay. -/
 theorem secure_press_exact : Spec.secure_press_exact := by
   intro σ μ ε ρ lim p host s watch holds routing q place b r free still down up clamped hit secure outer
-  obtain ⟨screen,known,clock,rfl⟩ := holds
+  obtain ⟨screen,known,clock,rfl,_⟩ := holds
   have arm : watch.screen.Holds s.dispatchHost.route := screen.keep (Route.State.arm_shows _ _).1
   obtain ⟨view,look,_⟩ := arm.fresh routing place.position hit
   refine ⟨view,look,?_⟩
@@ -545,6 +572,15 @@ theorem scoped_secure_release_reachable : Spec.scoped_secure_release_reachable :
   exact ⟨pre,e,post,watch,t,press,w,split,part,source,turn,down,clamped,watched,rest,
     watched.last.2⟩
 
+/-- As `secure_hold_reachable`, with `Trail.entryOf`. -/
+theorem scoped_secure_hold_reachable : Spec.scoped_secure_hold_reachable := by
+  intro σ μ ε ρ lim profile config p cfg mode m entries run o all trace left d right b q tap cut up owner
+    secure
+  obtain ⟨pre,e,post,watch,t,i,w,split,watched,part,source,turn,known,mem⟩ :=
+    run.entryOf trace cut (by rw [up]; nofun)
+  obtain ⟨release,rfl,action,clamped,short⟩ := known.released mem up secure
+  exact ⟨pre,e,post,watch,t,release,w,split,part,source,turn,action,clamped,watched,held_short short⟩
+
 /-- `ScopedTrail.turns` and `ScopedTrail.before` carry the history through the connection. -/
 theorem scoped_presented_x11 : Spec.scoped_presented_x11 := by
   intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s ok run known
@@ -604,6 +640,7 @@ private theorem made_down {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ
     have made := punctual.made (r := ⟨w.host.clock.now,stamp⟩) (by simp [isPress,down])
       (by simp [reading,has]) (start positive) delay
     rwa [readings,List.filterMap_nil,List.append_nil] at made
+  | clock t => obtain ⟨_,_,eq⟩ := Route.clockSent_cancel _ _ _ _ mem; cases eq
   | _ => cases mem
 
 /-- By `Run.press`, `Run.calm` and `Punctual.made`. -/

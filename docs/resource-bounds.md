@@ -162,7 +162,7 @@ and a defined wait, timeout or failure path.
 
 | Asked for in review/PLAN.md §7 | Suites |
 |---|---|
-| One less, the limit and one more | `core.limit-triples` has an answer for each of the 34 limits, and a new limit does not compile without one. 23 refuse and are tested from both sides, `undo` keeps the newest, 10 bound a time, a quality or a turn. In whole sessions: `app.bounds`, `tree.depth`, `x11.display-bounds`, `wayland.display-bounds` |
+| One less, the limit and one more | `core.limit-triples` has an answer for each of the 37 limits, and a new limit does not compile without one. 25 refuse and are tested from both sides, `undo` keeps the newest, 11 bound a time, a quality or a turn. In whole sessions: `app.bounds`, `tree.depth`, `x11.display-bounds`, `wayland.display-bounds` |
 | A stalled peer | `x11.display-bounds` and `wayland.display-bounds`: one that stops, one that is slow, one that sends too much. `x11.multi` for a transfer and for IBus. `pulse.loop` for the sound server: it takes no byte, then a few, then all, with one byte less than `maxUnsent`, exactly that and one more |
 | Many events at one reading of the clock | `app.bounds` with three, four and five gestures, and `Tests/Kit/Backlog.lean` with the loops of the other platforms |
 | Close and open again, many times | `x11.multi`: a hundred times at one reading of the clock, and the session keeps as much as after the first time. `wayland.display-bounds`: all objects given back and taken again five times |
