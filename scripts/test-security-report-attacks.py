@@ -276,6 +276,15 @@ class Claims(unittest.TestCase):
         s["errors"] = ["it depends on axioms [sorryAx]"]
         self.loses([PULSE], "depends on axioms")
 
+    def test_problem_elsewhere(self):
+        """An error in a statement that no claim names stops the gate, and no claim."""
+        named = {t for c in self.claims.values() for t in c["evidence"]["lean"]["theorems"]}
+        s = next(s for s in self.x["graph"]["specs"] if not named & {p["name"] for p in s["proofs"]})
+        self.assertFalse(F["refused"](F["build"](self.x)))
+        s["errors"] = ["it depends on axioms [sorryAx]"]
+        self.loses([], "")
+        self.assertTrue(F["refused"](F["build"](self.x)))
+
     def test_shallow_clone(self):
         x = self.x
         x["revisions"] = {r: None if r == self.claims[HELLO]["revision"] else True for r in x["revisions"]}
@@ -364,6 +373,16 @@ class Elaborated(unittest.TestCase):
                 got = "\n".join(F["changes"](base, e.print_of({**files, **change})))
                 self.assertIn(what, got)
 
+    def test_wider_predicate(self):
+        """The statement names only the predicate. A constructor that asks for less makes it true of everything."""
+        e = runpy.run_path(str(ROOT / "scripts/test-security-report.py"))["ElaboratedTest"]()
+        code = e.CODE + "inductive Good : Nat → Prop where\n  | mk (n : Nat) (h : 0 < n) : Good n\n"
+        files = {"LeanGtk/Code": code, "LeanGtk/Spec/Security/T": e.SPEC.replace("0 < code n", "Good (code n)"),
+                 "LeanGtk/Proofs/Security/T": e.PROOF.replace("fun n => deep_pos n", "fun n => .mk _ (deep_pos n)")}
+        wide = {**files, "LeanGtk/Code": code.replace("0 < n", "0 ≤ n"),
+                "LeanGtk/Proofs/Security/T": files["LeanGtk/Proofs/Security/T"].replace("deep_pos n", "Nat.zero_le _")}
+        self.assertEqual(list(F["changes"](e.print_of(files), e.print_of(wide))), ["a definition of LeanGtk.Code that a statement uses"])
+
 
 class Sources(unittest.TestCase):
     """What the report reads from files, in the copy."""
@@ -405,6 +424,8 @@ class Sources(unittest.TestCase):
                 ("in a comment", "Tests/Registry.lean", "  Pulse.Request.suite,\n", "  -- Pulse.Request.suite,\n", "is not in the list")):
             with self.subTest(what):
                 self.assertRegex(self.suite(lambda t: t.replace(old, new), file)[1], reason)
+        gone = '"pulse.requests"\n/- def suite : Suite := ⟨"pulse.request", pure 0⟩ -/\n'
+        self.assertRegex(self.suite(lambda t: t.replace('"pulse.request"', gone))[1], "there is no suite pulse.request")
         self.assertRegex(self.suite(lambda t: t + '\ndef suite : Suite := ⟨"pulse.request", pure 0⟩\n', "Tests/Pulse/Stream.lean")[1],
                          "pulse.request is ambiguous")
 
@@ -487,6 +508,31 @@ class Sources(unittest.TestCase):
         self.assertTrue(files)
         for name in files:
             self.assertTrue((COPY / name).is_file(), name)
+
+    def test_checkout_that_changes(self):
+        """A commit made while Lean reads the old one."""
+        names, real = F["collect"].__globals__, F["source"]
+        answers = iter([real(), {**real(), "revision": "0" * 40}])
+        names["source"] = lambda: next(answers)
+        try:
+            with self.assertRaisesRegex(F["Refused"], "the checkout changed in the meantime"):
+                F["collect"](argparse.Namespace(registry=COPY / "docs/security-claims.json", platform=HOST, results=[], installation=None))
+        finally:
+            names["source"] = real
+
+    def test_folders(self):
+        """A home and a file outside the usual folders."""
+        self.assertEqual(F["public"](FileNotFoundError(2, "No such file", "/srv/somebody/claims.json")), "claims.json: No such file")
+        r = F["build"](good())
+        r["claims"][PULSE]["build"]["missing"] = ["see /srv/somebody/x"]
+        self.assertIsNone(F["private"](r))
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = "/srv/somebody"
+        try:
+            self.assertEqual(F["private"](r), "a path of this machine")
+            self.assertEqual(F["public"]("error in /srv/somebody/x.lean"), "error in x.lean")
+        finally:
+            os.environ.pop("HOME") if old is None else os.environ.update(HOME=old)
 
     def test_hidden_file(self):
         """A git setting hides new files. The checkout is still not a commit."""
