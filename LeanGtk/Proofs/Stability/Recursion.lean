@@ -64,7 +64,7 @@ theorem stored_frames_bounded_hosts : Spec.stored_frames_bounded_hosts := by
     obtain ⟨_,run,_⟩ := Headless.Multi.replay_history ok
     exact run.stored
   · intro config s reports rt calls stored
-    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨cfg,_,_,_,same,run,_⟩
+    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨cfg,_,_,_,_,same,run,_⟩
     · rw [stored] at none
       contradiction
     · cases Option.some.inj (stored.symm.trans same)

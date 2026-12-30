@@ -44,7 +44,8 @@ def route_last_publication : Prop :=
 /-- PRIMARY SPEC
 H-1, V-5, V-10. The same for one window: in every run of its runtime, and so for an embedded session,
 the headless hosts and both X11 hosts after any calls. In the X11 host of several windows the machine
-is the installed one, also after shutdown. For the start of that host with a grant for each transfer see
+is the installed one, also after shutdown. In the host of one window the settings of the run have the options that the
+driver gave (`config.host`), with the protected targets among them. For the start of that host with a grant for each transfer see
 `scoped_presented_x11`. -/
 def route_last_publication_hosts : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
@@ -66,7 +67,7 @@ def route_last_publication_hosts : Prop :=
     (∀ script r, Headless.Multi.replay p cfg script mode = .ok r → several none false cfg r.machine) ∧
     (∀ (config : X11.Backend.Config μ lim) (s : X11.Backend.State σ μ ε ρ lim) reports rt,
       X11.Backend.Calls p config mode s reports → s.runtime = some rt →
-      ∃ cfg, single mode cfg p.init.1 p.init.2 rt) ∧
+      ∃ cfg, cfg.host = config.host ∧ single mode cfg p.init.1 p.init.2 rt) ∧
     (∀ profile negotiated m entries,
       X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries →
       ∃ cfg, negotiated = some cfg ∧ several profile true cfg m)
@@ -349,7 +350,7 @@ def gate_from_presentations_hosts : Prop :=
     (∀ script r, Headless.Multi.replay p cfg script mode = .ok r → several none false cfg r.machine) ∧
     (∀ (config : X11.Backend.Config μ lim) (s : X11.Backend.State σ μ ε ρ lim) reports rt,
       X11.Backend.Calls p config mode s reports → s.runtime = some rt →
-      ∃ cfg, single mode cfg p.init.1 p.init.2 rt) ∧
+      ∃ cfg, cfg.host = config.host ∧ single mode cfg p.init.1 p.init.2 rt) ∧
     (∀ profile negotiated m entries,
       X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries →
       ∃ cfg, negotiated = some cfg ∧ several profile true cfg m)
@@ -796,8 +797,8 @@ def scoped_secure_press_kept : Prop :=
 H-1, H-4, H-8, H-9, C-1. The X11 connection of the default restricted launch has such a history. This is
 so after any turns, and also at each point within the next one, even if that turn fails later. The history
 begins with the real launch, its budgets reported exactly the events that the host got, and each stored
-window is where the replay says: the last published view, the gate, the pointer and the grab. So the
-statements above and `scoped_grab_trace` hold for the connection. The host may share memory, pace frames
+window is where the replay says: the last published view, the gate, the pointer and the grab. The options of
+the host in its settings are those that the driver gave, so the protected targets are the same. So the statements above and `scoped_grab_trace` hold for the connection. The host may share memory, pace frames
 and release late frames or not. -/
 def scoped_presented_x11 : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (k : X11.Multi.ScopedSlot.Launch σ μ ε ρ)
@@ -807,7 +808,8 @@ def scoped_presented_x11 : Prop :=
       .ok (first,out) →
     X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
     let known (m : Windows.Machine σ μ ε ρ lim) (events : List (WindowRoster.Owner × Event)) : Prop :=
-      ∃ settings entries, Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
+      ∃ settings entries, settings.host = cfg.host ∧
+        Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
         Scoped.budgetEvents entries = events ∧
         ∀ o w, m.state.windows[o]? = some w → ∃ watch all,
           Scoped.Trail.Watched k.profile k.mode k.program settings o entries watch ∧
@@ -886,7 +888,8 @@ def press_made : Prop :=
 H-8. The X11 driver asks before each press, in every run. After any turns from a real start, ordinary, with an
 input method or restricted, and at each point within the next turn, the machine of the driver has a history whose
 reports are those that the host got, and in this history no press was read that the stamps show to be made before
-its rest was over. So `press_made` holds for all presses of it. For the default restricted launch, whose
+its rest was over. The settings of this history have the options that the driver gave (`cfg.host`), and so the same
+protected targets. So `press_made` holds for all presses of it. For the default restricted launch, whose
 clipboard is scoped, the same is said directly. -/
 def press_made_reachable : Prop :=
   (∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
@@ -896,7 +899,7 @@ def press_made_reachable : Prop :=
     X11.Multi.Turns (((first.share (if profile.isSome then false else requested && available)).pace
       paced).latch latched) reports s →
     let known m reports := ∃ settings entries, ∃ edges : List (X11.Multi.Edge σ μ ε ρ lim),
-      Windows.History.Run profile p settings mode true m entries ∧
+      settings.host = cfg.host ∧ Windows.History.Run profile p settings mode true m entries ∧
       X11.Multi.Iteration.Aligned profile edges (entries.filterMap Windows.History.Entry.report?) reports ∧
       SecureAction.Punctual lim (Windows.History.arrivals entries)
     (∀ m, s.runtime = some m → known m reports) ∧
@@ -907,7 +910,7 @@ def press_made_reachable : Prop :=
     X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
       .ok (first,out) →
     X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
-    let known m events := ∃ settings entries,
+    let known m events := ∃ settings entries, settings.host = cfg.host ∧
       Windows.Restricted.Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
       Windows.Restricted.Scoped.budgetEvents entries = events ∧
       SecureAction.Punctual lim (Windows.History.arrivals entries) ∧

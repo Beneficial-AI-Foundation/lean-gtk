@@ -30,25 +30,25 @@ inductive Calls (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.
   | failed {s reports i e : _} : Calls p cfg mode s reports → Backend.step s i = .error e →
       Calls p cfg mode s reports
 
-theorem Calls.consistent (calls : Calls p cfg mode s reports) : Consistent p mode s reports := by
+theorem Calls.consistent (calls : Calls p cfg mode s reports) : Consistent p mode cfg.host s reports := by
   induction calls with
   | start ok => exact start_consistent ok
   | step _ ok ih => exact ih.step ok
   | failed _ _ ih => exact ih
 
 /-- No runtime can report during discovery. After launch every report
-comes from the same initialized runtime in the selected mode, with exact
-replay and command conservation including the remaining retry suffix. -/
+comes from the same initialized runtime in the selected mode, started with
+the options of the host that the driver gave, with exact replay and command conservation including the remaining retry suffix. -/
 theorem single_x11_history (calls : Calls p cfg mode s reports) :
     (s.runtime = none ∧ reports = []) ∨
-    ∃ config rt last entries, s.runtime = some rt ∧
+    ∃ config rt last entries, config.host = cfg.host ∧ s.runtime = some rt ∧
       Run p config mode p.init.1 p.init.2 rt last entries ∧
       entries.map reported = reports ∧ Aligned rt (entries.flatMap Entry.actions) ∧
       entries.flatMap Entry.decided ++ last.retryCommands =
         p.init.2 ++ entries.flatMap (Entry.created mode p) := by
-  rcases calls.consistent.history with empty | ⟨conf,rt,last,entries,stored,run,seen⟩
+  rcases calls.consistent.history with empty | ⟨conf,rt,last,entries,given,stored,run,seen⟩
   · exact .inl empty
-  exact .inr ⟨conf,rt,last,entries,stored,run,seen,run.aligned,run.ordered⟩
+  exact .inr ⟨conf,rt,last,entries,given,stored,run,seen,run.aligned,run.ordered⟩
 
 variable {front rest : List (HostOutput μ ε)} {report : HostOutput μ ε}
 
@@ -57,7 +57,7 @@ internal budgets within the same external step. -/
 theorem Calls.position (calls : Calls p cfg mode s (front ++ report :: rest)) :
     ∃ config : Runtime.Config μ lim, ∃ pre entry, Run p config mode p.init.1 p.init.2 entry.result entry.output
       (pre ++ [entry]) ∧ pre.map reported = front ∧ reported entry = report := by
-  rcases calls.consistent.history with ⟨_,empty⟩ | ⟨conf,_,_,entries,_,run,seen⟩
+  rcases calls.consistent.history with ⟨_,empty⟩ | ⟨conf,_,_,entries,_,_,run,seen⟩
   · simp at empty
   obtain ⟨pre,tail,split,earlier,later⟩ := List.map_eq_append_iff.mp seen
   obtain ⟨entry,post,cons,here,_⟩ := List.map_eq_cons_iff.mp later
