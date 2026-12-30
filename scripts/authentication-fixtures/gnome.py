@@ -185,13 +185,16 @@ class Wire:
 
     def read(self):
         """All events of the devices as (time, interface, event, body), and how many events there were of any kind."""
-        [path] = [p for p in glob.glob(self.stem + ".*") if "wayland-0".encode().hex(" ").replace(" ", "\\x") in open(p).read()]
+        display = "wayland-0".encode().hex(" ").replace(" ", "\\x")
+        [path] = [p for p in glob.glob(self.stem + ".*") if display in open(p).read()]
         with open(path) as text:
             lines = text.readlines()
-        socket_fd = next(line.split("connect(")[1].split(",")[0].split("<")[0] for line in lines if "connect(" in line)
-        names, kinds, streams = {1: "wl_display"}, {}, {True: b"", False: b""}
+        socket_fd, names, kinds, streams = None, {}, {}, {}
         events, count = [], 0
         for line in lines:
+            if "connect(" in line and display in line:  # Each window has a connection of its own.
+                socket_fd = line.split("connect(")[1].split(",")[0].split("<")[0]
+                names, streams = {1: "wl_display"}, {True: b"", False: b""}
             m = CALL.match(line)
             if not m or m[3] != socket_fd:
                 continue
@@ -251,7 +254,8 @@ class Client:
         self.trace = WORK + "/trace"
         self.proc = subprocess.Popen(
             ["strace", "-ff", "-ttt", "-xx", "-s", "1000000", "-e", "trace=connect,sendmsg,recvmsg,sendto", "-e", "signal=none",
-             "-o", self.trace, "/client", DISPLAY, "long", "-", "shell"],
+             "-o", self.trace, "/client", DISPLAY, "long", "-", "open", "long", "-", "shell", "short", "-", "shell",
+             "long", "-", "shell"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(WORK + "/errors", "wb"))
         self.proc.stdin.write(given)
         self.proc.stdin.close()
@@ -366,8 +370,12 @@ def cases(control, password, trace, shell):
         print(f"canary: {when}: not in {size / (1 << 20):.0f} MiB, all pages of the client. The {len(plants)} controls are found OK",
               flush=True)
 
-    def control_key(when):
-        """The window hears a key and a press of the pointer. Without this, silence would say nothing."""
+    def control_key(when, free=True):
+        """The window hears a key and a press of the pointer. Without this, silence would say nothing.
+        `free`: a press of the pointer before it, because after a prompt the program gets no keys until then."""
+        if free:
+            desk.point()
+            time.sleep(0.2)
         client.events()
         begin = time.time()
         desk.key(J)
@@ -397,6 +405,8 @@ def cases(control, password, trace, shell):
 
     def ask(key):
         """Press the key, and wait until the prompt is there. Gives the moment from which the client must hear nothing."""
+        desk.point()
+        time.sleep(0.2)
         client.events()
         begin = time.time()
         desk.key(key)
@@ -414,7 +424,11 @@ def cases(control, password, trace, shell):
         text = brief(wire)
         assert " down" not in text and "motion" not in text, (what, text)
         print(f"input: {what}: nothing until the prompt was gone, then: {text}", flush=True)
-        assert not [x for x in client.events() if x.endswith("down")], what
+        # The window has the keyboard again, and the program still gets no key. `ask` begins with a press of the pointer.
+        begin = time.time()
+        desk.key(J)
+        assert f"keyboard.key {J} down" in brief(client.wire.since(begin)), what
+        assert not [x for x in client.events() if x.startswith("key")], what
 
     FIRST, DENIED = real.FIRST, real.DENIED
     YES, CLOSED = ("answer", True, False, {}), ("answer", False, False, {"polkit.dismissed": "true"})
@@ -427,6 +441,73 @@ def cases(control, password, trace, shell):
         isolated(begin, what)
         said(FIRST + [("ask", 1, "n"), *answers], what)
         print(f"gnome: {what}: {outcome}", flush=True)
+
+    # The prompt goes away while the user types. The shell then gives the keyboard back, and the wire has the rest of the
+    # letters: that is the control in each run. `Limits.promptQuiet` decides whether the program gets them.
+    text = "qwertyuiopasdfghjkl" * 4
+
+    def types():
+        begin = time.time()
+        for letter in text:
+            desk.key(CODES[letter])
+            time.sleep(0.03)
+        time.sleep(0.3)
+        downs = [struct.unpack("<IIII", body)[2] for name, event, body in client.wire.since(begin)
+                 if (name, event) == ("wl_keyboard", "key") and body[-4]]
+        assert 0 < len(downs) < len(text) and downs == [CODES[x] for x in text[-len(downs):]], downs
+        return downs
+
+    def keys(lines):
+        return [x.removeprefix("event ") for x in lines if x.startswith("event key")]
+
+    def typed(key, outcome, what, open_=False):
+        """Ask, and type until after the end of the prompt."""
+        ask(key)
+        downs = types()
+        lines = client.line_all()
+        assert [x for x in lines if not x.startswith("event ")] == [outcome], (what, lines)
+        got = keys(lines)
+        if open_:
+            assert [f"key {code} down" for code in downs[1:]] == [x for x in got if x.endswith("down")][-len(downs) + 1:], (what, got)
+        else:
+            assert not got, (what, got)
+        print(f"typing: {what}: of {len(text)} letters the last {len(downs)} reach the window, and the program sees "
+              f"{sum(x.endswith('down') for x in got)}", flush=True)
+        said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], what)
+
+    def next_window():
+        client.until("end, refused 0, code 0; ")
+        time.sleep(1.5)
+
+    control_key("in the first window")
+    typed(X, "cancelled", "CONTROL, a quiet time of one nanosecond, withdrawn by the program", open_=True)
+    desk.key(ESC)
+    ask(C)
+    next_window()
+    said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], "closed")
+
+    typed(X, "cancelled", "withdrawn by the program")
+    desk.key(J)
+    assert not client.events(1.2), "too early"
+    desk.key(J)
+    time.sleep(2.4)
+    control_key("after waiting, without the pointer", free=False)
+    # LIMIT: the window that asked closes, and the program opens another one. That is another run of the driver.
+    ask(C)
+    downs = types()
+    lines = client.line_all()
+    assert "end, refused 0, code 0; " in lines, lines
+    seen = sum(x.endswith("down") for x in keys(lines))
+    print(f"LIMIT: the program closes the window while the user types, and opens another one with a new run: of {len(text)} "
+          f"letters {len(downs)} reach it, and the program sees {seen}", flush=True)
+    said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], "closed while typing")
+
+    typed(V, "expired", "after the deadline of two seconds")
+    control_key("after a press of the pointer")
+    ask(C)
+    client.until("expired")
+    next_window()
+    said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], "closed after the deadline")
 
     control_key("before the prompt")
 
@@ -463,22 +544,6 @@ def cases(control, password, trace, shell):
     wait(False)
     isolated(begin, "withdrawn by the program")
     said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], "withdrawn")
-
-    # NOT isolated: the program takes the prompt away while the user types. None of these letters asks for anything.
-    begin = ask(X)
-    text = "qwertyuiopasdfghjkl" * 4
-    for letter in text:
-        desk.key(CODES[letter])
-        time.sleep(0.03)
-    time.sleep(0.3)
-    downs = [struct.unpack("<IIII", body)[2] for name, event, body in client.wire.since(begin)
-             if (name, event) == ("wl_keyboard", "key") and body[-4]]
-    assert 0 < len(downs) < len(text) and downs == [CODES[x] for x in text[-len(downs):]], downs
-    heard = [x for x in client.line_all() if x != "cancelled"]
-    seen = sum(x.startswith("event key") and x.endswith("down") for x in heard)
-    print(f"LIMIT: the program withdraws while the user types: of {len(text)} letters the last {len(downs)} reach the window, and the "
-          f"program sees {seen}", flush=True)
-    said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], "withdrawn while typing")
 
     control_key("after the prompts")
     begin = ask(C)

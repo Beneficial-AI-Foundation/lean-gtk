@@ -29,7 +29,8 @@ private def windowLine : WindowEvent → String
   | .closeRequested => "close requested"
   | _ => "window"
 
-/-- V, N and M ask, and B takes the request back. Every outcome is printed through an ordinary effect.
+/-- V, N and M ask. Any other key and a press of the pointer take the request back. After a request the driver gives the
+program no keys, so then only the pointer does. Every outcome is printed through an ordinary effect.
 With `loud`, for GNOME Shell, every key and window event is printed too. There the prompt has the keyboard, so X and C ask, and three
 seconds later the program takes the request back or ends by itself. -/
 private def app (loud : Bool) : Program Unit Msg Request Authentication.Outcome where
@@ -55,22 +56,23 @@ private def app (loud : Bool) : Program Unit Msg Request Authentication.Outcome 
 
 /-- Every run has a window of its own. The arguments are the socket of the compositor and, for each run, its two
 buses and how: `plain`, `late` with a late handler of the program beside it, or `none` without the service. `real`
-is for the container, and `shell` the same with GNOME Shell and `loud`: the fixed addresses of the system, a minute of patience, or two seconds if the first address is `short`,
-and the bytes of the standard input stay in memory until the end. `real.py` has to find them there. -/
+is for the container, and `shell` the same with GNOME Shell and `loud`. `open` is `shell` with a quiet time of one
+nanosecond (`Limits.promptQuiet`), so that keys come back at once: the control for the time after a prompt.
+These three have the fixed addresses of the system, and a minute of patience, or two seconds if the first address is
+`short`. The bytes of the standard input stay in memory until the end. `real.py` has to find them there. -/
 def main (args : List String) : IO UInt32 := do
   let path :: runs := args | throw (.userError "expected a private socket path")
-  let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
   let print := fun (line : String) => do
     IO.println line
     (← IO.getStdout).flush
   let mut left := runs
   let kept ← IO.mkRef ByteArray.empty
-  let live := runs.contains "real" || runs.contains "shell"
+  let live := runs.any ["real","shell","open"].contains
   if live then kept.set (← (← IO.getStdin).readBinToEnd)
   for _ in [:100] do
     let systemBus :: sessionBus :: kind :: rest := left | break
     left := rest
-    let loud := kind == "shell"
+    let loud := kind == "shell" || kind == "open"
     let real := loud || kind == "real"
     let door : Authentication.Door Request Authentication.Outcome := {
       -- Two seconds, so that the test need not wait for long.
@@ -90,7 +92,9 @@ def main (args : List String) : IO UInt32 := do
     let late ← if kind == "late" then
       pure (some (⟨← Driver.Late.new,fun _ e => return .now (← say e)⟩ :
         Driver.LateEffects Request Authentication.Outcome)) else pure none
-    let stats ← Driver.Wayland.run (lim := .default) (app loud) {
+    let lim : Limits := if kind == "open" then {Limits.default with promptQuiet := 1} else .default
+    let face ← Driver.checked (Face.parse lim Driver.FontAsset.interRegular.bytes)
+    let stats ← Driver.Wayland.run (lim := lim) (app loud) {
         backend := {fonts := .single face,width := if loud then 800 else 32,height := if loud then 560 else 32,controlMotion := false}
         path,poolBudget := if loud then 33554432 else 8192} (if kind == "none" then door.elsewhere say else say) (late := late)
       (authentication := if kind == "none" then none else some grant)

@@ -1126,7 +1126,7 @@ locally, at the backend, or during installation of its exact result. -/
 def wayland_loop_history : Prop :=
   ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
     (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim),
-    (Loop.start p cfg mode = .ok s →
+    (∀ asks, Loop.start p cfg mode asks = .ok s →
       Execution p {cfg.backend with clipboard := true} mode 0 [] (.ok s.current) ∧
       s.program.runtime = none ∧ s.current.2.outputs = #[] ∧
       s.Prepared {} ∧ s.queued = 0 ∧ s.linked = false ∧ s.time = 0) ∧

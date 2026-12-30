@@ -65,7 +65,7 @@ def Linked (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode 
 
 /-- The successful loop start comes from the backend's real discovery
 step with no runtime or visible application budget yet. -/
-theorem loop_start_history (ok : start p cfg mode = .ok s) :
+theorem loop_start_history {asks : ε → Bool} (ok : start p cfg mode asks = .ok s) :
     Linked p cfg mode [] s ∧ s.program.runtime = none ∧ s.current.2.outputs = #[] ∧
     s.Prepared {} ∧ s.queued = 0 ∧ s.linked = false ∧ s.time = 0 := by
   obtain ⟨boot,prepared,depth,endpoint,time,_⟩ := start_exact ok
@@ -359,8 +359,8 @@ plan and desk response at each step so the sink proof can distinguish
 descriptor conversion, partial progress, closure and later replacement. -/
 inductive Follow (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ) :
     List (Call μ ρ) → State σ μ ε ρ τ δ lim → Desk → Prop where
-  | start {s : State σ μ ε ρ τ δ lim} :
-      start p cfg mode = .ok s → Follow p cfg mode [] s {}
+  | start {s : State σ μ ε ρ τ δ lim} {asks : ε → Bool} :
+      start p cfg mode asks = .ok s → Follow p cfg mode [] s {}
   | step {calls : List (Call μ ρ)} {s t : State σ μ ε ρ τ δ lim} {d desk : Desk}
       {a : Planned σ μ ε ρ τ δ lim} {tag : Option (Call μ ρ)}
       (prior : Follow p cfg mode calls s d) (sample : Instant)
@@ -485,7 +485,7 @@ private theorem find_iff {writes : Transfer.Sinks lim} :
       simp [absent,eq_comm]
     simp [List.lookup_cons,same,beq_eq_false_iff_ne.mpr same,ih distinct.2]
 
-private theorem no_writes (ok : start p cfg mode = .ok s) : s.transfers.writes.entries = [] := by
+private theorem no_writes {asks : ε → Bool} (ok : start p cfg mode asks = .ok s) : s.transfers.writes.entries = [] := by
   obtain ⟨_,_,_,prepared,_⟩ := loop_start_history ok
   rcases Assembly.pipes prepared.2.2.2 with ⟨_,_,eq⟩ | ⟨_,_,_,_,_,_,eq⟩ <;> rw [eq] <;> rfl
 
@@ -1138,7 +1138,7 @@ private theorem at_head (run : Follow p cfg mode calls s d) (live : s.program.re
     by simp [pendingReaders,live]
   exact exec.reader_position head
 
-private theorem read_start (ok : start p cfg mode = .ok s) :
+private theorem read_start {asks : ε → Bool} (ok : start p cfg mode asks = .ok s) :
     s.program.reader = none ∧ s.transfers.reading = .idle := by
   obtain ⟨boot,prepared,_⟩ := start_exact ok
   have none_ : s.program.session.receives = [] :=

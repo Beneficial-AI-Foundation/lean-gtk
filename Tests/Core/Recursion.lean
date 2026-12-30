@@ -943,7 +943,7 @@ private def areas : List Area := [
   area% "macOS and Windows" [LeanGtk.Backend.Win,LeanGtk.Backend.Mac] desktop,
   area% "other parts of a backend" [LeanGtk.Backend.Headless,LeanGtk.Backend.HeadlessHistory,
     LeanGtk.Backend.Interface,LeanGtk.Backend.Jobs,LeanGtk.Backend.LateQueue,LeanGtk.Backend.PlatformCapabilities,
-    LeanGtk.Backend.Posix,LeanGtk.Backend.Authentication] []]
+    LeanGtk.Backend.Posix,LeanGtk.Backend.Authentication] [("Authentication.Hold.event",.balanced)]]
 
 -- The modules of the files below a directory.
 private def modulesOf (dir : System.FilePath) : IO (List String) := do

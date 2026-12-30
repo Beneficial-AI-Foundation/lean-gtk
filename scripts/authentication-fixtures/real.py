@@ -444,7 +444,9 @@ def cases(control, password, trace, c_, conn, proc, plants, short, outside):
         assert line == outcome, (what, line)
         said(expected, what)
         print(f"polkit: {what}: {line} ({took:.2f} s)", flush=True)
+        c_.key(48)  # Dropped, after every outcome. `free` is the control.
         c_.silent(0.05)
+        c_.free()
 
     def prompt(last, *more):
         return FIRST + [("ask", 1, "n"), last, *more]
@@ -495,8 +497,9 @@ def cases(control, password, trace, c_, conn, proc, plants, short, outside):
 
     c_.key(47)
     agent.until(b"Password: ")
-    c_.key(48)
-    assert sorted((c_.line(), c_.line())) == ["cancelled", "key"]
+    c_.click()
+    assert sorted((c_.line(), c_.line(), c_.line())) == ["cancelled", "key", "key"]
+    c_.free()
     said(prompt(("cancel", "n"), DENIED), "withdrawn")
     c_.silent(0.3)
     print("polkit: withdrawn by the program: cancelled")
@@ -591,7 +594,7 @@ def user(control, password, trace, outside):
     session.wait()
 
 
-class Compositor(wl.Clipboard):
+class Compositor(mock.Window):
     """Keeps every line of the program for the search."""
 
     heard_so_far = b""

@@ -125,6 +125,7 @@ def answer (font : ByteArray) : LimitKind → Answer
   | .activationWindow => .never "app.menuActivationKeys and app.fieldClipboard: a time, to the nanosecond"
   | .secureDelay => .never "event.secureAction and x11.restingPointer: a time"
   | .secureHold => .never "app.frames: a time, to the nanosecond"
+  | .promptQuiet => .never "backend.auth-keys: a time, to the nanosecond"
   | .animDuration => .refuses 2000 fun n =>
       (Animation.curve .easeInOut 2000).diagnostic {Limits.default with animDuration := n}
   | .springSettle => .never "anim.spring: the end of a spring is cut there"

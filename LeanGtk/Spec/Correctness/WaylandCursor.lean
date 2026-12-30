@@ -111,8 +111,8 @@ def wayland_cursor_loop : Prop :=
       Backend.served s = .ok (t,out) ∨ Backend.pasted s result = .ok (t,out) →
       Backend.Turn s t out ∧ (Backend.Rests t out → t.session.cursor.next = none)) ∧
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim)
-    (mode : Runtime.Mode μ) (now : Instant) (s : Backend.State σ μ ε ρ lim)
-    (out : LeanGtk.Backend.Output μ ε), Backend.start p cfg mode now = .ok (s,out) →
+    (mode : Runtime.Mode μ) (now : Instant) (asks : ε → Bool) (s : Backend.State σ μ ε ρ lim)
+    (out : LeanGtk.Backend.Output μ ε), Backend.start p cfg mode now asks = .ok (s,out) →
       Backend.told out = [] ∧ (∃ xs, Run {} xs s.session.cursor ∧ reports xs = [] ∧
         enters xs = [] ∧ requests xs = []) ∧ s.session.Aligned
 

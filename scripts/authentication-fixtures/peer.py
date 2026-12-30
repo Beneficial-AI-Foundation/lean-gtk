@@ -13,6 +13,7 @@ import importlib.util
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -169,6 +170,45 @@ def end(c_, conn):
     assert conn.recv(1) == b""
 
 
+class Window(wl.Clipboard):
+    """The compositor, with a pointer too."""
+
+    def start(self, keymap):
+        super().start(keymap)
+        self.event("wl_seat", 0, wl.words(3))
+        while self.request()[:2] != ("wl_seat", 0):
+            pass
+
+    def id(self, name):
+        # The client asks for the pointer last, so its number is the one that `start` saw in the request.
+        return self.pointer if name == "wl_pointer" else super().id(name)
+
+    def request(self):
+        found = super().request()
+        if found[:2] == ("wl_seat", 0):
+            self.pointer = struct.unpack("<I", found[2])[0]
+            self.serial += 2
+            self.event("wl_pointer", 0, wl.words(self.serial, self.id("wl_surface"), 16 * 256, 16 * 256))
+            self.event("wl_pointer", 5)
+        return found
+
+    def click(self):
+        for down in (1, 0):
+            self.serial += 2
+            self.event("wl_pointer", 3, wl.words(self.serial, 9, 0x110, down))
+            self.event("wl_pointer", 5)
+
+    def focus(self, on):
+        self.serial += 2
+        surface = self.id("wl_surface")
+        self.event("wl_keyboard", 1 if on else 2, wl.words(self.serial, surface, *([0] if on else [])))
+
+    def free(self):
+        """The program gets no keys after a question. This press ends that, and the program hears of the press and of the release."""
+        self.click()
+        assert [self.line(), self.line()] == ["key", "key"]
+
+
 def settled(p):
     """The program is on the system bus and knows who polkit is."""
     deadline = time.monotonic() + 6
@@ -201,7 +241,7 @@ def closing(kind):
 
 def service(conn, proc, p):
     """All outcomes, and every fault beside a success."""
-    c_ = wl.Clipboard(conn, proc)
+    c_ = Window(conn, proc)
     c_.start(wl.NUMBERS)
     settled(p)
 
@@ -213,7 +253,11 @@ def service(conn, proc, p):
         if cancelled:
             p.cancelled()
         p.quiet(0.05)
+        c_.key(48)  # After every outcome. `free` is the control.
         c_.silent(0.05)
+        c_.free()
+        c_.key(48)
+        assert c_.line() == "key", what
 
     def answer(*values, **how):
         def act():
@@ -287,12 +331,18 @@ def service(conn, proc, p):
     p.cancelled()
     p.reply(msg, verdict(True, False))  # Too late.
     db.drop(msg)
-    c_.silent(0.3)
+    held = keys(c_)
 
+    # Without a pointer the program takes nothing back while the prompt is open, because it gets no key.
     c_.key(47)
     msg = p.challenge()
     c_.key(48)
-    assert sorted((c_.line(), c_.line())) == ["cancelled", "key"]
+    c_.silent(0.3)
+    c_.click()
+    assert sorted((c_.line(), c_.line(), c_.line())) == ["cancelled", "key", "key"]
+    c_.key(48)
+    c_.silent(0.2)
+    c_.free()
     p.cancelled()
     p.reply(msg, verdict(False, False))  # So does the real one.
     db.drop(msg)
@@ -307,12 +357,40 @@ def service(conn, proc, p):
     db.drop(msg)
     line = c_.line()
     assert line == closing("service"), line
-    return took, waits
+    return took, waits, held
+
+
+def keys(c_):
+    """After the end of a question. Each silence stands beside the same key later, which the program hears."""
+    # The rest of a password, for longer than the quiet time. The program hears nothing, and also not later.
+    for _ in range(12):
+        c_.key(48)
+        c_.silent(0.25)
+    c_.silent(1.2)  # Not yet: two seconds.
+    c_.key(48)
+    c_.silent(0.2)
+    # Another window has the keyboard. That time does not count.
+    c_.focus(False)
+    c_.silent(2.5)
+    c_.focus(True)
+    begin = time.monotonic()
+    c_.key(48)
+    c_.silent(0.2)
+    # A user without a pointer waits. Then the first key is heard, and there is one line for it.
+    before = sleeps(c_.proc.pid)
+    c_.silent(1.9 - (time.monotonic() - begin))
+    time.sleep(0.4)
+    waits = sleeps(c_.proc.pid) - before
+    assert waits <= 6, ("the program does not sleep while it waits", waits)
+    c_.key(48)
+    assert c_.line() == "key"
+    c_.silent(0.1)
+    return time.monotonic() - begin
 
 
 def nobody(conn, proc, p, what):
     """There is a polkit, and it must not hear anything."""
-    c_ = wl.Clipboard(conn, proc)
+    c_ = Window(conn, proc)
     before = names(p)
     c_.start(wl.NUMBERS)
     time.sleep(0.5)
@@ -328,13 +406,16 @@ def nobody(conn, proc, p, what):
 
 def lost(conn, proc, p):
     """The bus itself goes away while the prompt is open. The window stays."""
-    c_ = wl.Clipboard(conn, proc)
+    c_ = Window(conn, proc)
     c_.start(wl.NUMBERS)
     settled(p)
     c_.key(47)
     db.drop(p.challenge())
     p.bus.proc.kill()
     assert c_.line() == "unavailable"
+    c_.key(47)
+    c_.silent(0.2)
+    c_.free()
     c_.key(47)
     assert c_.line() == "unavailable"
     end(c_, conn)
@@ -376,7 +457,7 @@ def main(root):
                         with conn:
                             p.number = None  # Numbers start again with each run.
                             if kind == "service":
-                                took, waits = service(conn, proc, p)
+                                took, waits, held = service(conn, proc, p)
                             elif kind == "lost":
                                 lost(conn, proc, p)
                             else:
@@ -388,6 +469,8 @@ def main(root):
         print("authentication against a mock of polkit: success, refusals, dismissal, no agent, wrong sender, serial and "
               f"form, error, loss and return of the service, withdrawal and closing OK (time-out of 2 s after {took:.2f} s, "
               f"{waits} waits in a second of an open prompt)")
+        print(f"authentication: after each question the program gets no key until a press of the pointer, or {held:.2f} s after "
+              "the last key OK")
         print("authentication: another shell, no shell, no session bus, no system bus and no grant give `unavailable`, and "
               "polkit hears nothing OK")
         print("authentication: the host learns the reason for each `unavailable`, and the program does not OK")
