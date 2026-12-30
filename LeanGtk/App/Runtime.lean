@@ -506,7 +506,8 @@ structure Publication (σ μ : Type) (lim : Limits) where
   ops : Array PresentOp := #[]
   published : Bool := false
 
-private def applyFocus (s : State σ μ lim) : State σ μ lim × List Error :=
+/-- Give a view the keyboard if the program asked for it. The request is answered once. -/
+def applyFocus (s : State σ μ lim) : State σ μ lim × List Error :=
   match s.focus with
   | none => (s,[])
   | some id =>
@@ -690,7 +691,8 @@ theorem render_ok (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ li
 
 -- The only place where the runtime of a window reads the program's subscriptions. The one window of a
 -- driver without `Windows` is `.main`. The list that `Windows` hands over has no `.inWindow` left.
-private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
+/-- Put a picture on the screen and its view into the router. -/
+def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
     (f : Rendered σ μ ε lim) (bounded : f.front.surface.Bounded lim) :
     Publication σ μ lim :=
   let capture := f.capture
@@ -726,11 +728,14 @@ def State.keepView (s : State σ μ lim) : Publication σ μ lim :=
   {state := {s.rollbackScale with host := told.state,dirty := false,cfg.target.force := false}
    retry := told.retry}
 
-private def failedFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
+-- The view that stays is out of date if a new one was due. Then the router has to know it (`Route.State.behind`).
+/-- Keep the view on the screen because the new one cannot be drawn. -/
+def failedFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
   let kept := s.keepView
   {kept with
     state := {kept.state with
       host.route.scrollTo := none
+      host.route.behind := s.host.route.behind || s.renewal != .done
       transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
       animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}
     errors := [e]}
@@ -1593,6 +1598,29 @@ theorem update_renewal (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ 
       all_goals rfl
   exact congrArg (Renewal.heard · _) (kept _ _)
 
+/-- After a message the window has to be drawn. A turn of the messages takes back no reason to draw. -/
+theorem update_dirty (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (incoming : Host.Output μ lim)
+    (cs : List (Cmd μ ε)) (input : HostInput μ ρ) (drive : Scheduler.Drive) :
+    let w := update mode p s incoming cs input drive
+    s.dirty = true ∨ w.processed.isEmpty = false → w.state.dirty = true := by
+  have kept (events : List Event) (t : State Unit μ lim) (old : t.dirty = true) : (events.foldl window t).dirty = true := by
+    induction events generalizing t with
+    | nil => exact old
+    | cons x xs ih =>
+      rw [List.foldl_cons]
+      refine ih _ ?_
+      unfold window
+      repeat' split
+      all_goals first | exact old | rfl
+  intro w why
+  change (_ || _ || _ || _ || _ || _ || !w.processed.isEmpty || _) = true
+  rcases why with old | some_
+  · have := kept incoming.events (detach s).2 old
+    simp only [Bool.or_eq_true]
+    repeat apply Or.inl
+    exact this
+  · simp [some_]
+
 /-- Nor do they change the host settings, and so the policy of protected actions. -/
 theorem update_host (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
@@ -2171,6 +2199,11 @@ theorem receiveInput_shows (p : Program σ μ ε ρ) (s : State σ μ lim) (e : 
   | native raw => exact other raw rfl
   | _ => cases eq
 
+/-- An input of a window marks each new editor if the view is out of date, and no other. -/
+theorem receiveInput_marks (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) :
+    (receiveInput p s e).state.route.Marks s.host.route :=
+  Host.input_marks {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost (s.heed e)
+
 /-- Messages, commands, local edits, scroll motion, animation and a staged scale leave the whole
 routing state as the input left it. -/
 theorem update_route (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -2388,6 +2421,53 @@ theorem publishWindow_waits (mode : Mode μ) (s : State Unit μ lim) (w : Window
     · intro _
       unfold applyFocus
       split <;> rfl
+
+/-- **A window without a new view.** Every editor keeps its mark, and a new one gets it if the view on the screen was out of date
+before. If a view was wanted, the router knows afterwards whether the one on the screen is out of date. -/
+theorem publishWindow_tags (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = false) :
+    let q := (publishWindow mode s w subs).state.host.route
+    q.Tags s.host.route ∧ (s.host.queue.items = #[] → s.dirty = true → q.root = none ∨ s.renewal = .done ∨ q.behind = true) := by
+  have failed (e : Error) : let q := (failedFrame s e).state.host.route
+      q.Tags s.host.route ∧ (s.host.queue.items = #[] → s.dirty = true → q.root = none ∨ s.renewal = .done ∨ q.behind = true) := by
+    refine ⟨⟨fun old => ?_,fun ed here => .inl ⟨ed,here,rfl,rfl⟩⟩,fun _ _ => .inr ?_⟩
+    · change (s.host.route.behind || _) = true
+      rw [old]; rfl
+    · change _ ∨ (s.host.route.behind || s.renewal != .done) = true
+      cases s.renewal <;> simp
+  revert h
+  unfold publishWindow
+  dsimp only
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact nofun
+    · exact fun _ => failed _
+  · simp only [publish]
+    split
+    · rename_i more
+      exact fun _ => ⟨(Route.State.Marks.refl _).tags,fun none_ => absurd more (by simp [none_])⟩
+    split
+    · intro _
+      have ended := (shutdown_shows s)
+      refine ⟨?_,fun _ _ => .inl ended.1⟩
+      simp only [shutdown]
+      exact Host.close_tags ..
+    split
+    · split
+      · exact fun _ => failed _
+      · exact nofun
+    · rename_i calm
+      intro _
+      refine ⟨?_,fun _ dirty => absurd dirty (by simp only [Bool.or_eq_true,not_or] at calm; exact calm.1)⟩
+      unfold applyFocus
+      split
+      · exact (Route.State.Marks.refl _).tags
+      · exact (Route.requestFocus_marks ..).tags
 
 /-! ## What a publication tells the monitor of protected actions (Plan.md §4.6 H-8) -/
 
@@ -3689,6 +3769,22 @@ theorem render_alike {g : String → String} {s t : State σ μ lim} (h : s.Draw
     simp only [Prepared.animation,same.base.state,same.scroll,same.controls,same.layers,h.animation],same.layers,
     same.capture h,by rw [same.scroll],by rw [same.base.errors,same.controls,same.scroll]⟩
 
+/-- Preparing a frame, with every animation and transition, keeps the views. -/
+theorem State.prepare_each {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    {R : Nature μ → Prop} (h : s.prepare f = .ok a) (from_ : f.layout.root.Each R) : (a.frame s).layout.root.Each R := by
+  obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (s.prepare_ok f a h).1
+  obtain ⟨_,_,_,_,rest⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+  have base : a.base.frame.layout.root.Each R := by
+    split at rest
+    · rw [rest]; exact from_
+    · rw [rest.1]; exact LaidOut.present_each from_ _ _
+  exact a.layers.live_each (src := a.source s.cfg.context) base _ _
+
+/-- The clip of the title strip changes no view. -/
+theorem guardRoot_each {R : Nature μ → Prop} (chrome : WindowChrome) {root : LaidOut μ lim} (h : root.Each R) :
+    (guardRoot chrome root).Each R :=
+  .node (P := fun u : LaidOut μ lim => u.source.Each R) h.own fun _ mem => h.kid mem
+
 /-- Two windows that would show the same next. Besides `State.Drawn` they agree on whether a picture is made at
 all. -/
 structure State.Ready (g : String → String) (s t : State σ μ lim) : Prop extends State.Drawn g s t where
@@ -3759,10 +3855,21 @@ private theorem bars_alike {g : String → String} {x y : Snapshot.Frame σ μ �
     simp only [*]
   · simp only [underBars,live.painted]
 
-private theorem fullScreen_alike {g : String → String} {s t : State Unit μ lim} (h : s.Ready g t)
+/-- **Two windows draw two pictures that look the same.** Every view of the new trees has the nature `R` or `S`. -/
+structure Drew (g : String → String) (R S : Nature μ → Prop) (p q : Program σ μ ε ρ) (s t : State σ μ lim)
+    (x y : Publication σ μ lim) (f f' : Rendered σ μ ε lim) : Prop where
+  left : ∃ b, x = installFrame p s f b
+  right : ∃ b, y = installFrame q t f' b
+  same : f.Alike g f'
+  views : f.snapshot.layout.root.Each R
+  views' : f'.snapshot.layout.root.Each S
+
+private theorem fullScreen_drew {g : String → String} {R S : Nature μ → Prop} (blank : R {kind := .group})
+    (blank' : S {kind := .group}) {s t : State Unit μ lim} (h : s.Ready g t)
     (p q : Program Unit μ Empty Unit) (title : (p.scene ()).title = (q.scene ()).title)
-    (views : (p.scene ()).content.nodes.map (Node.cover g) = (q.scene ()).content.nodes.map (Node.cover g)) :
-    Both (Publication.Alike g) (fullScreen .ordinary p s) (fullScreen .ordinary q t) := by
+    (views : (p.scene ()).content.nodes.map (Node.cover g) = (q.scene ()).content.nodes.map (Node.cover g))
+    (one : ∀ n ∈ (p.scene ()).content.nodes, n.Each R) (two : ∀ n ∈ (q.scene ()).content.nodes, n.Each S) :
+    Both (fun x y => ∃ f f', Drew g R S p q s t x y f f') (fullScreen .ordinary p s) (fullScreen .ordinary q t) := by
   have body (c : Config μ lim) : State.Drawn g {s with cfg := c} {t with cfg := c} :=
     ⟨rfl,h.animation,h.transitions,h.front,h.tree,h.route⟩
   cases s with | mk cfg _ _ _ _ animation _ transitions tree front =>
@@ -3772,8 +3879,11 @@ private theorem fullScreen_alike {g : String → String} {s t : State Unit μ li
   obtain rfl : transitions = transitions' := h.transitions
   obtain rfl : front = front' := h.front
   unfold fullScreen
-  refine (Snapshot.buildWith_alike g _ p q tree tree' ⟨(),[]⟩ ⟨(),[]⟩ title views h.tree).bind fun x y frame => ?_
-  refine ((body _).prepare_alike frame).bind fun a b same => ?_
+  refine ((Snapshot.buildWith_alike g _ p q tree tree' ⟨(),[]⟩ ⟨(),[]⟩ title views h.tree).known
+    (fun f ok => (Snapshot.buildWith_each blank _ p _ _ f one ok).2)
+    (fun f ok => (Snapshot.buildWith_each blank' _ q _ _ f two ok).2)).bind fun x y ⟨frame,natures,natures'⟩ => ?_
+  refine (((body _).prepare_alike frame).known (fun a ok => State.prepare_each ok natures)
+    (fun b ok => State.prepare_each ok natures')).bind fun a b ⟨same,natures,natures'⟩ => ?_
   have live (c : Config μ lim) := same.frame (body c)
   dsimp only at live
   dsimp only
@@ -3800,10 +3910,70 @@ private theorem fullScreen_alike {g : String → String} {s t : State Unit μ li
   · cases out
   · cases out
     rename_i out
-    refine .ok (installFrame_alike p q _ _ ?_ _ _)
+    refine .ok ⟨_,_,⟨_,rfl⟩,⟨_,rfl⟩,?_,?_,?_⟩
+    rotate_left
+    · rw [(Presentation.present_ok _ _ _ _ a).1]; exact guardRoot_each _ natures
+    · rw [(Presentation.present_ok _ _ _ _ b).1]; exact guardRoot_each _ natures'
     exact ⟨out.snapshot,out.front,out.delta,out.ops,rfl,by
       simp only [Prepared.animation,same.base.state,same.scroll,same.controls,same.layers],same.layers,
       same.capture (body _),by rw [same.scroll],by rw [same.base.errors,same.controls,same.scroll]⟩
+
+/-- **What two windows with alike views publish**: two new pictures that look the same, or the same error, or nothing
+yet, or both end, or only the focus moves. -/
+inductive Ended2 (g : String → String) (R S : Nature μ → Prop) (s t : State Unit μ lim) (p q : Program Unit μ Empty Unit) :
+    Publication Unit μ lim → Publication Unit μ lim → Prop where
+  | drew {x y : Publication Unit μ lim} {f f' : Rendered Unit μ Empty lim} (h : Drew g R S p q s t x y f f') :
+      Ended2 g R S s t p q x y
+  | failed (e : Error) : Ended2 g R S s t p q (failedFrame s e) (failedFrame t e)
+  | waits : Ended2 g R S s t p q {state := s} {state := t}
+  | ends : Ended2 g R S s t p q (shutdown s) (shutdown t)
+  | focus (clean : s.dirty = false) : Ended2 g R S s t p q
+      {state := (applyFocus s).1,errors := (applyFocus s).2} {state := (applyFocus t).1,errors := (applyFocus t).2}
+
+/-- **Two windows publish in the same way**, in the ordinary place and in full screen. -/
+theorem publishWindow_ended {g : String → String} {R S : Nature μ → Prop} (blank : R {kind := .group})
+    (blank' : S {kind := .group}) {s t : State Unit μ lim} (h : s.Ready g t) {v w : WindowSpec μ}
+    (title : v.title = w.title) (options : v.options = w.options)
+    (views : v.content.nodes.map (Node.cover g) = w.content.nodes.map (Node.cover g))
+    (one : ∀ n ∈ v.content.nodes, n.Each R) (two : ∀ n ∈ w.content.nodes, n.Each S) (subs subs' : List (Sub μ)) :
+    Ended2 g R S s t (windowProgram v subs) (windowProgram w subs')
+      (publishWindow .ordinary s v subs) (publishWindow .ordinary t w subs') := by
+  unfold publishWindow
+  dsimp only
+  rw [options,h.queue,h.closed,h.closing,h.dirty,h.cfg]
+  split
+  · have full := fullScreen_drew blank blank' h (windowProgram v subs) (windowProgram w subs') title views one two
+    revert full
+    unfold windowProgram
+    generalize fullScreen _ _ s = x
+    generalize fullScreen _ _ t = y
+    intro full
+    cases full with
+    | ok same => obtain ⟨_,_,same⟩ := same; exact .drew same
+    | error e => exact .failed e
+  · unfold publish
+    dsimp only
+    rw [h.queue,h.closed,h.closing,h.dirty,h.cfg]
+    split
+    · exact .waits
+    split
+    · exact .ends
+    split
+    · have drawn := render_alike (ε := Empty) (ρ := Unit) h.toDrawn (windowProgram v subs) (windowProgram w subs')
+        title views
+      have each {R : Nature μ → Prop} (blank : R {kind := .group}) (p : Program Unit μ Empty Unit) (s : State Unit μ lim)
+          (nodes : ∀ n ∈ (p.scene s.model).content.nodes, n.Each R) (f : Rendered Unit μ Empty lim)
+          (ok : render .ordinary p s = .ok f) : f.snapshot.layout.root.Each R := by
+        obtain ⟨target,a,built,made,shown,_⟩ := render_ok .ordinary p s f ok
+        rw [(Presentation.present_ok _ _ _ _ shown).1]
+        exact State.prepare_each made (Snapshot.buildWith_each blank _ p _ _ target nodes built).2
+      unfold windowProgram at drawn
+      split <;> split <;> rename_i a _ b <;> rw [a,b] at drawn <;> cases drawn
+      · exact .failed _
+      · rename_i same
+        exact .drew ⟨⟨_,rfl⟩,⟨_,rfl⟩,same,each blank _ s one _ a,each blank' _ t two _ b⟩
+    · rename_i still
+      exact .focus (h.dirty.trans (by simpa using still : t.dirty = false ∧ t.cfg.target.force = false).1)
 
 /-- **A window shows the same whatever the private texts are**: in its ordinary place and in full screen, with
 other subscriptions and with an error on the way. -/
@@ -3811,42 +3981,22 @@ theorem publishWindow_alike {g : String → String} {s t : State Unit μ lim} (h
     (title : v.title = w.title) (options : v.options = w.options)
     (views : v.content.nodes.map (Node.cover g) = w.content.nodes.map (Node.cover g)) (subs subs' : List (Sub μ)) :
     (publishWindow .ordinary s v subs).Alike g (publishWindow .ordinary t w subs') := by
-  unfold publishWindow
-  dsimp only
-  rw [options,h.queue,h.closed,h.closing,h.dirty,h.cfg]
-  split
-  · have full := fullScreen_alike h
-      {init := ((),[]), update := fun _ _ => ((),[]), scene := fun _ => {toWindowSpec := v},
-       subscriptions := fun _ => subs}
-      {init := ((),[]), update := fun _ _ => ((),[]), scene := fun _ => {toWindowSpec := w},
-       subscriptions := fun _ => subs'}
-      title views
-    revert full
-    generalize fullScreen _ _ s = x
-    generalize fullScreen _ _ t = y
-    intro full
-    cases full with
-    | ok same => exact same
-    | error e => exact failedFrame_alike h e
-  · unfold publish
-    dsimp only
-    rw [h.queue,h.closed,h.closing,h.dirty,h.cfg]
-    split
-    · exact ⟨rfl,rfl,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix⟩
-    split
-    · exact ⟨rfl,rfl,h.title,rfl,rfl,rfl,rfl,rfl⟩
-    split
-    · have drawn := render_alike (ε := Empty) (ρ := Unit) h.toDrawn
-        {init := ((),[]), update := fun _ _ => ((),[]), scene := fun _ => {toWindowSpec := v},
-         subscriptions := fun _ => subs}
-        {init := ((),[]), update := fun _ _ => ((),[]), scene := fun _ => {toWindowSpec := w},
-         subscriptions := fun _ => subs'}
-        title views
-      split <;> split <;> rename_i a _ b <;> rw [a,b] at drawn <;> cases drawn
-      · exact failedFrame_alike h _
-      · rename_i same
-        exact installFrame_alike _ _ _ _ same _ _
-    · constructor <;> simp only [focus_shown,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix]
+  have any (n : Node μ) : n.Each fun _ => True := by
+    induction n using Nested.induct with | step n ih => exact .node trivial ih
+  have ended := publishWindow_ended (R := fun _ => True) (S := fun _ => True) trivial trivial h title options views
+    (fun n _ => any n) (fun n _ => any n) subs subs'
+  revert ended
+  generalize publishWindow .ordinary s v subs = x
+  generalize publishWindow .ordinary t w subs' = y
+  intro ended
+  cases ended with
+  | drew drew =>
+    obtain ⟨⟨_,rfl⟩,⟨_,rfl⟩,same,_,_⟩ := drew
+    exact installFrame_alike _ _ _ _ same _ _
+  | failed e => exact failedFrame_alike h e
+  | waits => exact ⟨rfl,rfl,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix⟩
+  | ends => exact ⟨rfl,rfl,h.title,rfl,rfl,rfl,rfl,rfl⟩
+  | focus => constructor <;> simp only [focus_shown,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix]
 
 /-! ## Where the messages of a window come from (review/PLAN.md §4b.inv)
 
@@ -3935,22 +4085,6 @@ theorem update_every (p : Program σ μ ε ρ) {s : State σ μ lim} (h : s.Ever
   · intro x mem
     exact h.2.2.1 x (heard.1 ▸ mem)
   · exact heard.2.symm ▸ h.2.2.2
-
-/-- Preparing a frame, with every animation and transition, keeps the views. -/
-theorem State.prepare_each {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
-    {R : Nature μ → Prop} (h : s.prepare f = .ok a) (from_ : f.layout.root.Each R) : (a.frame s).layout.root.Each R := by
-  obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (s.prepare_ok f a h).1
-  obtain ⟨_,_,_,_,rest⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
-  have base : a.base.frame.layout.root.Each R := by
-    split at rest
-    · rw [rest]; exact from_
-    · rw [rest.1]; exact LaidOut.present_each from_ _ _
-  exact a.layers.live_each (src := a.source s.cfg.context) base _ _
-
-/-- The clip of the title strip changes no view. -/
-theorem guardRoot_each {R : Nature μ → Prop} (chrome : WindowChrome) {root : LaidOut μ lim} (h : root.Each R) :
-    (guardRoot chrome root).Each R :=
-  .node (P := fun u : LaidOut μ lim => u.source.Each R) h.own fun _ mem => h.kid mem
 
 /-- The same for the handlers alone. -/
 theorem State.prepare_every {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}

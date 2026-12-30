@@ -11,8 +11,13 @@ Both routes keep only views of the sign-in program (`Login.Held`), and the texts
 
 `login_route` puts them together: one call of the router by its host, whichever it is.
 
-**Not said.** That the runtime above the router keeps the relation is open. It also has to show that the editor of the
-password stays in both runs or in neither when a new view comes (`State.keepsText`).
+**Not said.** That the runtime above the router keeps the relation is the subject of `Spec.Privacy.LoginStep`. There
+`login_step_publish` also says that the editor of the password stays in both runs or in neither when a new view comes
+(`State.keepsText`).
+
+**Which launches.** The statements about one function of the router hold for each host that calls it. `login_route_run` is
+about the runs of `Windows.History.Run` alone, as `login_origin` is: the default restricted launch on X11, which gives a grant
+for each transfer of the clipboard, is **not covered**.
 -/
 
 namespace LeanGtk.Spec
@@ -138,11 +143,13 @@ keep the same press, gesture, pinch, place of the pointer and focus, or break th
 came or went. An editor for a password is made in both or in neither, with equally many characters. So nobody can tell the
 two routes apart after it, nor what the router has sent.
 
-**One condition, for a fresh view.** The router keeps the editor of the password, with its caret and its undo history, if its text is that of
-the view, and makes a new one otherwise. This has to be so in both routes or in neither (`State.keepsText`). Without it, one
-caret could stay where it is and the other go to the end. **It is not proved here that two alike runs have this.**
-A view that is not fresh changes no editor, so it needs no condition (`editor_kept`). `Login.Related.settled` says it about the text that the program has, and the step from there to the view belongs to the
-runtime. A test compares it in two real runs. -/
+**One condition, for a fresh view.** The router keeps the editor of the password, with its caret and its undo history, if its
+text is that of the view and it did not begin with an old one (`Editor.stale`), and makes a new one otherwise. This has to be
+so in both routes or in neither (`State.keepsText`). Without it, one caret could stay where it is and the other go to
+the end. **It is not proved here that two alike runs have this.** `login_step_publish` shows it for a window that the publisher
+draws, with conditions on what the window knows. A view that is not fresh changes no editor, so it needs no
+condition (`editor_kept`). `Login.Related.settled` says it about the text that the program has, and the step from there to
+the view belongs to the runtime. A test compares it in two real runs. -/
 def login_route_present : Prop :=
   ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (now : Instant)
     (x y : LaidOut Login.Msg lim) (fresh : Bool), cfg.Blind → cfg.Unread → cfg.FocusBlind → s.Alike t → x.veil = y.veil →
@@ -182,7 +189,7 @@ in the group (`Route.BatchAlike`). For one event this is `Route.EventAlike`.
 
 **One condition stays with the caller.** For a view that the program has made after its last message, `CallAlike` asks
 that the editor of the password stays in both routes or in neither (`State.keepsText`). It is not proved here that two alike
-runs have this. -/
+runs have this. See `login_step_publish`. -/
 def login_route : Prop :=
   ∀ {lim : Limits} (cfg : Host.Config Login.Msg lim) (s t : State Login.Msg lim SecureAction.State) (k : Nat)
     (o : WindowRoster.Owner) (a b : Call Login.Msg lim), Login.Quiet lim cfg → s.Alike t → s.Ready (Login.Held k o) →

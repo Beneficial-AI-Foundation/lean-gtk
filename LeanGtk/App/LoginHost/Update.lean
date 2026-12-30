@@ -349,5 +349,17 @@ theorem update_alike {p q : Program σ μ ε ρ} (calm : ∀ m ms, (Snapshot.fol
     show x.state.route.scope = y.state.route.scope from rest (·.scope),scaled_alike _ inputs]
   exact ⟨moved_alike _ _ _ _ _ _ _ inputs hosts (trees _) _ _,messages,rfl,rfl,rfl,rfl,rfl⟩
 
+/-- Another program with another model does the same to the window. Only the model is its own. -/
+theorem update_other {τ : Type} {p : Program σ μ ε ρ} {q : Program τ μ ε ρ} (calm : ∀ m ms, (Snapshot.fold p m ms).commands = [])
+    (calm' : ∀ m ms, (Snapshot.fold q m ms).commands = []) (s : State σ μ lim) (model : τ) (x : Host.Output μ lim)
+    (silent : x.clips = []) (i : HostInput μ ρ) (drive : Scheduler.Drive) :
+    let a := update .ordinary p s x [] i drive
+    update .ordinary q {s with model} x [] i drive =
+      ⟨{a.state with model := (Snapshot.fold q model (Host.drain x.state).messages).model},a.processed,a.issued,a.errors,
+        a.refused,a.added⟩ := by
+  intro a
+  rw [show a = _ from update_calm p calm s x silent i drive,update_calm q calm' _ x silent i drive]
+  rfl
+
 end Runtime
 end LeanGtk

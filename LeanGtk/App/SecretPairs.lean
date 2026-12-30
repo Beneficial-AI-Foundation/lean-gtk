@@ -253,7 +253,7 @@ theorem changed_twin (cfg : Config μ lim α) {s t : State μ lim α} {c d : Edi
     | ok n =>
       rw [x,y] at result
       have next : TextInput.Alike m n := result
-      refine ⟨rfl,.some ⟨same.owner,next.left.trans next.right.symm,fun no => ?_,fun _ => ⟨next,idle⟩⟩,?_⟩
+      refine ⟨rfl,.some ⟨same.owner,next.left.trans next.right.symm,same.stale,fun no => ?_,fun _ => ⟨next,idle⟩⟩,?_⟩
       · rw [show m.secret = true from next.left] at no; cases no
       · dsimp only
         rw [← tells_same alike act]
@@ -301,7 +301,7 @@ theorem changed_pair (cfg : Config μ lim α) {s t : State μ lim α} {c d : Edi
       have next : TextInput.Alike m n := result
       have ok := c.input.guarded_ok m act r x
       have ok' := d.input.guarded_ok n act q y
-      refine .inr ⟨m,n,ok,ok',⟨same.owner,next.left.trans next.right.symm,fun no => ?_,fun _ => ⟨next,idle⟩⟩,
+      refine .inr ⟨m,n,ok,ok',⟨same.owner,next.left.trans next.right.symm,same.stale,fun no => ?_,fun _ => ⟨next,idle⟩⟩,
         !c.input.tells act,?_,?_⟩
       · rw [show m.secret = true from next.left] at no; cases no
       · cases loud : c.input.tells act with
@@ -323,7 +323,7 @@ theorem Editor.Alike.endLocal {c d : Editor lim} (same : c.Alike d) : c.endLocal
     rw [idle]
     split
     · exact same
-    · exact ⟨same.owner,same.hidden,fun no => (by rw [show c.input.cancel.secret = _ from hidden] at no; cases no),
+    · exact ⟨same.owner,same.hidden,same.stale,fun no => (by rw [show c.input.cancel.secret = _ from hidden] at no; cases no),
         fun _ => ⟨alike.cancel,rfl⟩⟩
 
 /-- An edit that both editors were asked for before they gave up a dead-key sequence. -/
@@ -382,7 +382,7 @@ theorem paste_same {c d : Editor lim} (same : c.Alike d) (hidden : c.input.secre
     · rename_i m n
       have next : TextInput.Alike m n := twin
       exact .inr ⟨_,_,rfl,rfl,same.owner,next.left.trans next.right.symm,
-        fun no => (by rw [show m.secret = true from next.left] at no; cases no),fun _ => ⟨next,idle⟩⟩
+        same.stale,fun no => (by rw [show m.secret = true from next.left] at no; cases no),fun _ => ⟨next,idle⟩⟩
   · have room' : ¬ y.utf8ByteSize ≤ lim.clipboard := by simpa [room] using size
     simp only [room,room',↓reduceIte]
     exact .inl ⟨_,rfl,rfl⟩
