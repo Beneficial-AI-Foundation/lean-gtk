@@ -6709,7 +6709,7 @@ private theorem drainInput_every {p : Program σ μ ε ρ} (program : p.Gives Q)
   · simp only [List.map_map,Function.comp_def,List.map_id']
     exact batch.2.2
 
-private theorem cutInput_says (cfg : Restricted.Profile) {p : Program σ μ ε ρ} {s : Runtime.State σ μ lim} {P : Handlers μ → Prop}
+private theorem cutInput_says [Unicode.LineEndsAlone] (cfg : Restricted.Profile) {p : Program σ μ ε ρ} {s : Runtime.State σ μ lim} {P : Handlers μ → Prop}
     {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q) (effects : ∀ id r m, p.onEffect id r = some m → Q m)
     (h : s.Every P Q) {e : HostInput μ ρ} (inputs : e.Gives Q) : (Restricted.cutInput cfg p s e).Says P Q := by
   unfold Restricted.cutInput
@@ -6728,7 +6728,7 @@ private theorem cutInput_says (cfg : Restricted.Profile) {p : Program σ μ ε �
 
 /-- **The first half of a turn**, in both profiles: the program gets messages with `Q`, and what waits after it
 has the two properties again. -/
-theorem stage_every {p : Program σ μ ε ρ} (program : p.Gives Q) (gives : ∀ o h, P o h → h.Gives (Q o))
+theorem stage_every [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} (program : p.Gives Q) (gives : ∀ o h, P o h → h.Gives (Q o))
     {m : Machine σ μ ε ρ lim} (h : m.Every P Q) (profile : Option Restricted.Profile) :
     let part := match profile with
       | none => serve .ordinary p m
@@ -6893,7 +6893,8 @@ private theorem windowSubs_gives {R : μ → Prop} (key : WindowKey) {subs : Lis
 private theorem fresh_every {o : Owner} {cfg : Runtime.Config μ lim} (given : cfg.host.routing.Gives (Q o))
     (now : Instant) (a : Appearance) : Runtime.State.Every (P o) (Q o) (fresh cfg now a) :=
   ⟨⟨⟨fun _ no => (nomatch no),Lifecycle.empty_every,fun _ no => (nomatch no),fun _ no => (nomatch no),
-    fun _ no => (nomatch no),fun _ no => (nomatch no)⟩,by simp [fresh],by simp [fresh]⟩,fun _ no => (nomatch no),fun _ no => (nomatch no),given⟩
+    fun _ no => (nomatch no),fun _ no => (nomatch no),fun _ no => (nomatch no)⟩,by simp [fresh],by simp [fresh]⟩,
+    fun _ no => (nomatch no),fun _ no => (nomatch no),given⟩
 
 private def Posting.Every (P : Owner → Handlers μ → Prop) (Q : Owner → μ → Prop) (a : Posting μ ε ρ lim) : Prop :=
   (∀ (o : Owner) w, a.windows[o]? = some w → Runtime.State.Every (P o) (Q o) w) ∧ ∀ x ∈ a.todo, x.2.Gives (Q x.1)
@@ -6910,7 +6911,7 @@ private theorem Posting.add_every {a : Posting μ ε ρ lim} (h : a.Every P Q) (
       | cases mem
   · exact h.2 x mem
 
-private theorem remove_every (gives : ∀ o h, P o h → h.Gives (Q o)) {old : Std.HashMap Owner (WindowState μ lim)}
+private theorem remove_every [Unicode.LineEndsAlone] (gives : ∀ o h, P o h → h.Gives (Q o)) {old : Std.HashMap Owner (WindowState μ lim)}
     (kept : ∀ (o : Owner) w, old[o]? = some w → Runtime.State.Every (P o) (Q o) w) (os : List Owner)
     {a : Posting μ ε ρ lim} (h : a.Every P Q) : (os.foldl (Posting.remove old) a).Every P Q := by
   induction os generalizing a with
@@ -6928,7 +6929,7 @@ private theorem remove_every (gives : ∀ o h, P o h → h.Gives (Q o)) {old : S
       · exact ⟨insert_every next.1 says.1,next.2⟩
       · exact next
 
-private theorem show_every (silent : ∀ o, P o {}) (gives : ∀ o h, P o h → h.Gives (Q o)) (failed changed : Bool)
+private theorem show_every [Unicode.LineEndsAlone] (silent : ∀ o, P o {}) (gives : ∀ o h, P o h → h.Gives (Q o)) (failed changed : Bool)
     {subs : List (Sub μ)} (heard : ∀ x ∈ subs, ∀ o, x.Gives (Q o)) (xs : List (Slot μ × WindowState μ lim))
     (each : ∀ x ∈ xs, Runtime.State.Every (P x.1.owner) (Q x.1.owner) x.2 ∧
       ∀ n ∈ x.1.window.content.nodes, n.Every (P x.1.owner)) {a : Posting μ ε ρ lim} (h : a.Every P Q) :
@@ -6964,7 +6965,7 @@ private theorem register_every {s : State σ μ lim} (h : ∀ o, s.global.Every 
   split <;> exact ⟨(h o).1,(h o).2.1,timers⟩
 
 /-- **The second half of a turn**: the new views and subscriptions are those of the program for its model now. -/
-theorem History.publication_every (profile : Option Restricted.Profile) {p : Program σ μ ε ρ} (silent : ∀ o, P o {})
+theorem History.publication_every [Unicode.LineEndsAlone] (profile : Option Restricted.Profile) {p : Program σ μ ε ρ} (silent : ∀ o, P o {})
     (gives : ∀ o h, P o h → h.Gives (Q o)) {m : Machine σ μ ε ρ lim} (a : Output μ ε) (h : m.Every P Q)
     (shows_ : p.Shows P Q m.state.model) : (publication profile .ordinary p m a).1.Every P Q ∧
       (publication profile .ordinary p m a).1.state.model = m.state.model := by
@@ -7094,7 +7095,7 @@ private theorem assist_every (gives : ∀ o h, P o h → h.Gives (Q o)) {m : Mac
     exact ⟨insert_every h.windows ⟨own.1,own.2⟩,h.todo,h.waiting,h.declared,h.global,h.subscriptions,h.policies⟩
 
 /-- An accepted input brings its own messages, those of the timers, or one of a view. -/
-theorem accept_every (gives : ∀ o h, P o h → h.Gives (Q o)) {m t : Machine σ μ ε ρ lim} {input : Input μ ρ}
+theorem accept_every [Unicode.LineEndsAlone] (gives : ∀ o h, P o h → h.Gives (Q o)) {m t : Machine σ μ ε ρ lim} {input : Input μ ρ}
     {errors : List Error} (ok : accept m input = .ok (t,errors)) (inputs : input.Gives Q) (h : m.Every P Q) :
     t.Every P Q := by
   have rows (e : HostInput μ ρ) (easy : ∀ o, e.Gives (Q o)) (xs : List (Host.Pending μ)) (first : Owner)

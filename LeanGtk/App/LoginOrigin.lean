@@ -176,7 +176,7 @@ theorem Quiet.gives {cfg : Host.Config Msg lim} (h : Quiet lim cfg) (k : Nat) (o
 open Windows in
 /-- **Every machine that a run of the sign-in program reaches** keeps only such handlers and messages, for the fields
 that have existed until then. -/
-theorem keeps {account : String} {check : String → Outcome} {profile : Option Restricted.Profile}
+theorem keeps [Unicode.LineEndsAlone] {account : String} {check : String → Outcome} {profile : Option Restricted.Profile}
     {cfg : Runtime.Config Msg lim} {serialize : Bool} {m : Machine lim} {entries : List (History.Entry Model Msg Empty Unit lim)}
     (host : Quiet lim cfg.host) (run : History.Run profile (program account check) cfg .ordinary serialize m entries)
     (brings : ∀ e ∈ entries, e.Brings fun m => Sent m.shown.field) :

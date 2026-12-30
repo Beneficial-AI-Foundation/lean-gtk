@@ -3803,7 +3803,7 @@ private theorem State.Every.dispatch {s : State σ μ lim} (h : s.Every P Q) : s
   ⟨h.1.1.arm _,h.1.2⟩
 
 /-- What an input leaves for the update. `effects` is about the answers to the effects of the program. -/
-theorem receiveInput_says {p : Program σ μ ε ρ} {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q)
+theorem receiveInput_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q)
     (effects : ∀ id r m, p.onEffect id r = some m → Q m) (h : s.Every P Q) {e : HostInput μ ρ}
     (inputs : e.Gives Q) : (receiveInput p s e).Says P Q := by
   have heed : (s.heed e).Gives Q := ?_
@@ -3877,13 +3877,13 @@ theorem guardRoot_every (chrome : WindowChrome) {root : LaidOut μ lim} (h : roo
     (guardRoot chrome root).Every P :=
   .node (P := fun u : LaidOut μ lim => u.source.Every P) h.own fun _ mem => h.kid mem
 
-private theorem focus_every {s : State σ μ lim} (h : s.Every P Q) : (applyFocus s).1.Every P Q := by
+private theorem focus_every [Unicode.LineEndsAlone] {s : State σ μ lim} (h : s.Every P Q) : (applyFocus s).1.Every P Q := by
   unfold applyFocus
   split
   · exact h
   · exact ⟨⟨(Route.requestFocus_says (Q := Q) h.1.1 _).1,h.1.2⟩,h.2⟩
 
-private theorem install_says {p : Program σ μ ε ρ} {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q)
+private theorem install_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q)
     (h : s.Every P Q) (heard : ∀ x ∈ p.subscriptions s.model, x.Gives Q) (f : Rendered σ μ ε lim)
     (bounded : f.front.surface.Bounded lim) (tree : f.snapshot.tree.Every P)
     (root : f.snapshot.layout.root.Every P) : (installFrame p s f bounded).Says P Q := by
@@ -3912,7 +3912,7 @@ private theorem install_says {p : Program σ μ ε ρ} {s : State σ μ lim} (gi
     · exact shown.2 x mem
 
 /-- The end of a window. What is left are the messages of the views that go. -/
-theorem shutdown_says {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q) (h : s.Every P Q) :
+theorem shutdown_says [Unicode.LineEndsAlone] {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q) (h : s.Every P Q) :
     (shutdown s).Says P Q :=
   have out := Host.close_says h.2.2.2 gives h.1
   ⟨⟨out.1,fun _ no => (nomatch no),fun _ no => (nomatch no),h.2.2.2⟩,out.2⟩
@@ -3933,7 +3933,7 @@ private theorem failed_says {s : State σ μ lim} (h : s.Every P Q) (e : Error) 
 
 /-- A publication. `scene` and `heard` are about the view and the subscriptions of the program for its model
 now. -/
-theorem publish_says {p : Program σ μ ε ρ} {incoming : Host.Output μ lim} {w : Work σ μ ε lim} (silent : P {})
+theorem publish_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {incoming : Host.Output μ lim} {w : Work σ μ ε lim} (silent : P {})
     (gives : ∀ h, P h → h.Gives Q) (h : w.state.Every P Q) (left : ∀ x ∈ incoming.retry, Q x.message)
     (scene : ∀ n ∈ (p.scene w.state.model).content.nodes, n.Every P)
     (heard : ∀ x ∈ p.subscriptions w.state.model, x.Gives Q) : (publish .ordinary p incoming w).Says P Q := by
@@ -3956,7 +3956,7 @@ theorem publish_says {p : Program σ μ ε ρ} {incoming : Host.Output μ lim} {
   · exact ⟨focus_every h,by simp⟩
 
 /-- The same for a slot of a set of windows, also in full screen. -/
-theorem publishWindow_says {s : State Unit μ lim} (silent : P {}) (gives : ∀ h, P h → h.Gives Q)
+theorem publishWindow_says [Unicode.LineEndsAlone] {s : State Unit μ lim} (silent : P {}) (gives : ∀ h, P h → h.Gives Q)
     (h : s.Every P Q) {w : WindowSpec μ} (scene : ∀ n ∈ w.content.nodes, n.Every P) {subs : List (Sub μ)}
     (heard : ∀ x ∈ subs, x.Gives Q) : (publishWindow .ordinary s w subs).Says P Q := by
   unfold publishWindow

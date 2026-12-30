@@ -1058,15 +1058,15 @@ private theorem routed_says {s : State μ lim} (h : s.Every P Q) {r : Route.Outp
   enqueueTransactions_says (s := {s with route := r.state}) ⟨out.1,h.2⟩ fun x mem =>
     out.2 x.1 (List.mem_map_of_mem mem)
 
-theorem native_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+theorem native_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) (e : RawEvent) : (native cfg subs s e).Says P Q :=
   routed_says h (Route.native_says (routing_gives given heard) gives h.1 _ e)
 
-theorem pasted_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+theorem pasted_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) (ticket : Nat) (text : String) : (pasted cfg subs s ticket text).Says P Q :=
   routed_says h (Route.pasted_says (routing_gives given heard) gives h.1 ticket text)
 
-theorem rescale_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+theorem rescale_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) (ratio : Option Rat) : (rescale cfg subs s ratio).Says P Q := by
   cases ratio with
   | none => exact ⟨h,by simp [rescale]⟩
@@ -1174,7 +1174,7 @@ private theorem sampleFrame_says (heard : ∀ s ∈ subs, s.Gives Q) {s : State 
     | exact ⟨h,(Route.news_gives heard).1 _⟩
     | exact ⟨h,by simp⟩
 
-theorem clock_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+theorem clock_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) (time : Instant) (drive : Scheduler.Drive := .grid) :
     (clock cfg subs s time drive).Says P Q := by
   unfold clock
@@ -1195,7 +1195,7 @@ theorem clock_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Give
     · exact ticks.2 m here
     · exact ready.2 m here
 
-theorem present_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+theorem present_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) {root : LaidOut μ lim} (new : root.Every P) :
     (present cfg subs s root).Says P Q := by
   have out := Route.present_says (routing_gives given heard) gives h.1 s.clock.now new
@@ -1205,7 +1205,7 @@ theorem present_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gi
   unfold present
   exact report_says (by exact kept) _
 
-theorem close_says (given : cfg.routing.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim} (h : s.Every P Q) :
+theorem close_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim} (h : s.Every P Q) :
     (close cfg s).Says P Q := by
   have kept := arm_every (subs := []) (P := P) (Q := Q)
     (s := {s with commands := {(Commands.cancelAll s.commands).1 with timers := {}, effects := [], effectsBound := by simp}})
@@ -1235,7 +1235,7 @@ theorem taskDone_says {s : State μ lim} (h : s.Every P Q) (id : TaskId) {m : μ
 
 /-- Every input. `inputs` is about the messages that the host brings, `effects` about the answers to the
 effects of the program. -/
-theorem input_says {p : Program σ μ ε ρ} {model : σ} (given : cfg.routing.Gives Q)
+theorem input_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {model : σ} (given : cfg.routing.Gives Q)
     (heard : ∀ s ∈ p.subscriptions model, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     (effects : ∀ id r m, p.onEffect id r = some m → Q m) {s : State μ lim} (h : s.Every P Q)
     {i : HostInput μ ρ} (inputs : i.Gives Q) : (input p model cfg s i).Says P Q := by
