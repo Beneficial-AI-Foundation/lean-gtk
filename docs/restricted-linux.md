@@ -403,8 +403,8 @@ older than the seal. The control is the same in `restricted-hello`.
   library and the authority file, even by an equal copy.
 * **Not stopped**: what an X11 client can do. Sealed code changed a property of the root window with `sendto`. `write`
   reaches the server too, and `epoll_ctl` only adds descriptors that the process has.
-* Without a successful control, because this kernel does not have them: `process_vm_readv`, `process_vm_writev`,
-  `userfaultfd` and `pkey_mprotect`. `setns`, `mount`, `bpf` and `perf_event_open` need rights that the user does not have,
+* Without a successful control on the machine of the developers, because its kernel does not have them: `process_vm_readv`,
+  `process_vm_writev`, `userfaultfd` and `pkey_mprotect`. A run names the calls for which that holds. `setns`, `mount`, `bpf` and `perf_event_open` need rights that the user does not have,
   so their control shows only that the kernel itself answers.
 
 ## Acceptance tests for 9c.test
