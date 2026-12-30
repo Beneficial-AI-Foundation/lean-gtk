@@ -173,6 +173,13 @@ theorem taken_secret (check : String → Outcome) (m : Model) (xs ys : List Msg)
     exact one.trans two.symm
   · rw [model_edits (fun x mem => (plain_or x).resolve_left fun h => other ⟨x,mem,h⟩) check (fun _ => .refused)]
 
+/-- **Without a secret, edits of old fields bring none**, and neither do edits after the sign-in. -/
+theorem empty_stays (check : String → Outcome) {m : Model} {msgs : List Msg} (empty : m.secret = .empty)
+    (timely : Timely m.shown.field msgs)
+    (closed : m.shown.phase = .signedIn ∨ ∀ msg ∈ msgs, ∀ field s, msg = .typed field s → field < m.shown.field) :
+    (model check m msgs).secret = .empty :=
+  (Shut.model (ys := []) ⟨empty,by simpa using timely,by simpa using closed⟩ check).empty
+
 /-! ## The text of the field and the secret of the program -/
 
 /-- The secret after all these messages, as `Login.after` counts it. -/
@@ -640,9 +647,10 @@ theorem intake_alike [Unicode.LineEndsAlone] {account : String} {c d : String �
   | none => exact Runtime.receiveInput_alike .same (fun _ _ => rfl) same discreet speaks every inputs
   | some p => exact Restricted.cutInput_alike .same p (fun _ _ => rfl) same discreet speaks every inputs
 
-private theorem after_model (m : Model) (xs : List (Host.Pending Msg)) :
-    after m xs = model no m (xs.map (·.message)) := by
-  unfold after model; rw [List.foldl_map]; rfl
+/-- `Login.after` in the words of `Login.model`. -/
+theorem after_model (m : Model) (xs : List (Host.Pending Msg)) :
+    after m xs = model (fun _ => .refused) m (xs.map (·.message)) := by
+  unfold after model; rw [List.foldl_map]
 
 /-- All that waits for the model, in order. -/
 def waiting (h : Host.State Msg lim) (later : List (Host.Pending Msg)) : List Msg :=
@@ -690,7 +698,7 @@ theorem intake_level [Unicode.LineEndsAlone] {account : String} {c d : String �
     rw [← List.append_assoc,took.order]
     simp only [List.map_append,List.append_assoc]
   have ahead_eq (m : Model) (h : Host.State Msg lim) (later : List (Host.Pending Msg)) :
-      ahead m h later = final m (waiting h later) := by unfold ahead final waiting; rw [after_model]; rfl
+      ahead m h later = final m (waiting h later) := by unfold ahead final waiting; rw [after_model]
   rw [order left] at timely
   have editors := same.host.route.editor
   unfold level at before ⊢

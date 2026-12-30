@@ -37,7 +37,8 @@ theorem Secret.holds_text (s : Secret) (e : String) : s.holds e = (e == Field.si
 def Declares (account : String) (m : Model) (o : Owner) (x : WindowSpec Msg) : Prop :=
   o.key = .main ∧ x.content.nodes = (main account m).nodes ∨ x.content.nodes = (status m.shown).nodes
 
-private theorem tells_text (account : String) (m : Model) :
+/-- The password field of the program has its private text. -/
+theorem tells_text (account : String) (m : Model) :
     (∀ n ∈ (main account m).nodes.toList, n.Each (Nature.Tells m.secret.fieldText)) ∧
       ∀ n ∈ (status m.shown).nodes.toList, n.Each (Nature.Tells m.secret.fieldText) := by
   obtain ⟨⟨phase,failed,number⟩,s⟩ := m
@@ -117,13 +118,13 @@ theorem Quiet.hushed {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) (k : Na
     · cases has
 
 /-- The other run sends no edit either. -/
-private theorem Msg.Alike.plain {x y : Msg} (h : x.Alike lim y) (plain : x.Plain) : y.Plain := by
+theorem Msg.Alike.plain {x y : Msg} (h : x.Alike lim y) (plain : x.Plain) : y.Plain := by
   cases h with
   | typed => exact absurd rfl (plain _ _)
   | same => exact plain
 
 /-- Messages that are no edits leave the secret as it is if there are none, and else they take it away. -/
-private theorem after_plain (m : Model) {xs : List (Host.Pending Msg)} (plain : ∀ x ∈ xs, x.message.Plain) :
+theorem after_plain (m : Model) {xs : List (Host.Pending Msg)} (plain : ∀ x ∈ xs, x.message.Plain) :
     (after m xs).secret = if xs = [] then m.secret else .empty := by
   have one (m : Model) {x : Msg} (h : x.Plain) : (step (fun _ => .refused) x m).secret = .empty := by
     obtain ⟨⟨phase,failed,number⟩,s⟩ := m
@@ -173,13 +174,14 @@ theorem level_plain {a b : Model} {g h : Host.State Msg lim} {later later' : Lis
 
 /-- What is known in one run about a window `w` and about the declaration `x` that is drawn next, when the program has the
 model `m`. The views are those of the program, for this model or an older one. If the window is up to date, or gets a new
-view, the declaration has the private text of now, and so has the view on the screen if there is nothing to draw. -/
-structure Drawable (account : String) (m : Model) (o : Owner) (changed : Bool) (w : WindowState Msg lim)
+view, the declaration has the private text of now, and so has the view on the screen if there is nothing to draw. Nothing is
+said about the views if the new declaration was refused (`failed`), because then nothing is drawn. -/
+structure Drawable (account : String) (m : Model) (o : Owner) (failed changed : Bool) (w : WindowState Msg lim)
     (x : WindowSpec Msg) : Prop where
   ready : w.host.route.Ready (Held m.shown.field o)
-  made : ∃ old, Declares account old o x ∧ old.shown.field ≤ m.shown.field ∧
+  made : failed = false → ∃ old, Declares account old o x ∧ old.shown.field ≤ m.shown.field ∧
     (changed = true ∨ w.UpToDate → old.secret.fieldText = m.secret.fieldText)
-  shows : changed = false → w.dirty = false → w.host.route.behind = false →
+  shows : failed = false → changed = false → w.dirty = false → w.host.route.behind = false →
     ∀ r, w.host.route.root = some r → r.Each (Nature.Tells m.secret.fieldText)
 
 /-- What a publication leaves is said by the views, and is no edit of the password. -/
@@ -207,8 +209,8 @@ editor and the secret of the program are in step in both or in neither, whatever
 theorem painted_related [Unicode.LineEndsAlone] {account : String} {a b : Model} {o : Owner}
     {v w : WindowState Msg lim} (same : WindowAlike v w) (quiet : Quiet lim v.cfg.host) (deaf : v.subscriptions = [])
     (idle : v.host.queue.items.toList = []) {x y : Slot Msg} (views : DeclaredAlike lim x.window y.window)
-    {failed changed : Bool} (left : Drawable account a o changed v x.window)
-        (right : Drawable account b o changed w y.window)
+    {failed changed : Bool} (left : Drawable account a o failed changed v x.window)
+        (right : Drawable account b o failed changed w y.window)
     {native : WindowKey → List (Sub Msg)} (nobody : ∀ key, native key = [])
     (before : level a v.host [] = level b w.host []) :
     let p := History.paint .ordinary failed changed native (x,v)
@@ -266,11 +268,13 @@ theorem painted_related [Unicode.LineEndsAlone] {account : String} {a b : Model}
       have rest := kept.state.rest
       dsimp only
       conv => lhs; rw [rest]
+    rename_i good
+    have good : failed = false := by simpa using good
     split
-    · have fits {m : Model} {u : WindowState Msg lim} {z : WindowSpec Msg} (h : Drawable account m o changed u z) :
+    · have fits {m : Model} {u : WindowState Msg lim} {z : WindowSpec Msg} (h : Drawable account m o failed changed u z) :
           ∀ n ∈ z.content.nodes, n.Each (Runtime.Fit lim (Msg.Alike lim)
               (History.offeredWindow changed u).UpToDate m.secret.fieldText) := by
-        obtain ⟨old,made,_,text⟩ := h.made
+        obtain ⟨old,made,_,text⟩ := h.made good
         refine views_fit made fun up => text ?_
         cases changed with
         | true => exact .inl rfl
@@ -294,13 +298,13 @@ theorem painted_related [Unicode.LineEndsAlone] {account : String} {a b : Model}
             (fits right) []
         (by change v.cfg.host.Discreet v.subscriptions; rw [deaf]; exact discreet) discreet discreet (speaks left.ready)
             (speaks right.ready) step
-        (fun clean => left.shows (dirty clean).1 (dirty clean).2)
-        (fun clean => right.shows (dirty clean).1 (by rw [← alike.part (·.dirty)]; exact (dirty clean).2))
+        (fun clean => left.shows good (dirty clean).1 (dirty clean).2)
+        (fun clean => right.shows good (dirty clean).1 (by rw [← alike.part (·.dirty)]; exact (dirty clean).2))
       exact main _ _ both.1 both.2
         (published_plain (w := History.offeredWindow changed v) quiet deaf idle left.ready
-            (left.made.imp fun _ h => ⟨h.1,h.2.1⟩))
+            ((left.made good).imp fun _ h => ⟨h.1,h.2.1⟩))
         (published_plain (w := History.offeredWindow changed w) quiet' deaf' idle' right.ready
-            (right.made.imp fun _ h => ⟨h.1,h.2.1⟩))
+            ((right.made good).imp fun _ h => ⟨h.1,h.2.1⟩))
     · exact main _ _ ⟨alike,.nil,rfl⟩ step (by simp [idle]) (by simp [idle'])
   intro p q related step plain plain'
   refine ⟨related,plain,fun later later' rest more => ?_⟩

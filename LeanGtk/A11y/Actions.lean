@@ -258,6 +258,10 @@ private theorem preorder_part {t u : LaidOut μ lim} (mem : u ∈ preorder t) : 
   · exact .self
   · exact (ih c.val (Array.mem_toList_iff.mpr c.property) mem).up (Array.mem_toList_iff.mpr c.property)
 
+/-- What holds of the handlers of every view of a tree holds of each view that assistive technology sees. -/
+theorem nodes_every {P : Handlers μ → Prop} {root t : LaidOut μ lim} (h : root.Every P) (mem : t ∈ nodes root) :
+    P t.source.handlers := (h t (preorder_part (nodes_eq root ▸ mem))).own
+
 /-- A message that assistive technology asks for is one of the handlers of the view (review/PLAN.md §4b.inv). -/
 theorem performTransaction_gives {P : Handlers μ → Prop} {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q)
     {root : LaidOut μ lim} (h : root.Every P) {id : NodeId} {a : Action} {policy : Policy μ} {m : μ}
@@ -279,5 +283,23 @@ theorem performTransaction_gives {P : Handlers μ → Prop} {Q : μ → Prop} (g
     | (obtain ⟨f,has,eq⟩ := Option.map_eq_some_iff.mp said.2
        cases eq
        exact own.onChange f _ has)
+
+/-- **An action of assistive technology does the same whatever the private texts are** (review/PLAN.md §4b): the same message, the
+same focus or the same refusal. -/
+theorem performTransaction_cover (g : String → String) (root : LaidOut μ lim) (id : NodeId) (a : Action) (policy : Policy μ)
+    (blind : policy.Blind g) : performTransaction (root.cover g) id a policy = performTransaction root id a policy := by
+  have one (t : LaidOut μ lim) : dispatch (t.cover g) a = dispatch t a := by
+    cases a <;> simp only [dispatch,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover_onAdjust,Handlers.cover_onTap,
+      Handlers.cover_onChange,LaidOut.cover_origin,LaidOut.cover_box,LaidOut.cover_id]
+  unfold performTransaction
+  rw [nodes_cover,List.filter_map,show (fun t : LaidOut μ lim => t.id == id) ∘ LaidOut.cover g = fun t => t.id == id from
+    funext fun t => by simp only [Function.comp_apply,LaidOut.cover_id]]
+  cases (nodes root).filter (fun t => t.id == id) with
+  | nil => rfl
+  | cons t rest =>
+    cases rest with
+    | cons => rfl
+    | nil =>
+      simp only [List.map_cons,List.map_nil,supports_cover g policy blind,one,LaidOut.cover_source,Retained.cover_props]
 
 end LeanGtk.A11y

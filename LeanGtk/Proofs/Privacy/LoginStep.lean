@@ -1,3 +1,4 @@
+import LeanGtk.App.LoginDrawable
 import LeanGtk.Spec.Privacy.LoginStep
 import LeanGtk.Text.Unicode.TableFacts
 
@@ -58,6 +59,15 @@ theorem login_step_end : Spec.login_step_end := by
   exact Runtime.shutdown_alike .same same ⟨quiet.blind [],quiet.unread [],quiet.focusBlind [],quiet.deaf⟩
     ⟨ready.every.mono fun _ h => h.speaks,ready.seated,ready.plain⟩ (ready'.every.mono fun _ h => h.speaks)
 
+theorem login_step_run : Spec.login_step_run := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m quiet reached
+  have bare := reached.bare quiet
+  refine ⟨⟨bare.waiting,bare.global⟩,fun o w here => ?_⟩
+  have routed := reached.routed quiet o w here
+  exact ⟨bare.windows o w here,routed.1,routed.2,fun i waits =>
+    ⟨reached.arrives quiet here waits,reached.timely quiet here waits,reached.current quiet here waits⟩⟩
+
 theorem login_step_publish : Spec.login_step_publish := by
   have := Unicode.lineEndsAlone
   intro lim account a b o v w x y failed changed native same views quiet deaf nobody idle left right before
@@ -66,5 +76,34 @@ theorem login_step_publish : Spec.login_step_publish := by
   have alike := all.1.state
   exact ⟨Login.hostAlike_iff.mpr alike.host,alike.tree,
     congrArg (fun u : WindowState Login.Msg lim => {u with host := {},tree := none}) alike.rest⟩
+
+theorem login_step_drawable : Spec.login_step_drawable := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m quiet reached p next rest
+  have all := reached.drawable (profile := profile) quiet rest
+  exact ⟨all.1,fun x mem => ⟨(all.2 x mem).1,(all.2 x mem).2.quiet,(all.2 x mem).2.deaf,(all.2 x mem).2.idle⟩⟩
+
+theorem login_step_accept : Spec.login_step_accept := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m n quiet discreet reached idle same i j inputs
+  obtain ⟨own,windows⟩ := reached.settings
+  obtain ⟨_,_,held⟩ := reached.held quiet
+  exact Login.accept_related same idle (fun o v here => by rw [windows o v here]; exact discreet) (by rw [own]; exact quiet)
+    (reached.bare quiet) held inputs
+
+theorem login_step_declare : Spec.login_step_declare := by
+  intro lim account c d m n same
+  have all := same.selection account c d
+  exact ⟨all.declared,⟨all.roster,all.added,all.removed⟩,all.slots,all.failed⟩
+
+theorem login_step_close : Spec.login_step_close :=
+  ⟨fun _ _ same host profile waits _ _ out => same.closing host profile waits out,History.afterStage_closing⟩
+
+theorem login_step_commands : Spec.login_step_commands := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m quiet reached
+  have bare := reached.bare quiet
+  have next := bare.staged (profile := profile) (account := account) (check := check) (reached.routed quiet)
+  exact ⟨⟨bare.waiting,next.waiting⟩,next.flush profile⟩
 
 end LeanGtk.Proofs

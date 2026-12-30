@@ -3,11 +3,14 @@ import LeanGtk.App.LoginHost
 import LeanGtk.App.LoginHost.Cut
 import LeanGtk.App.LoginHost.End
 import LeanGtk.App.LoginPublish
+import LeanGtk.App.LoginRun
+import LeanGtk.App.LoginTurn.Accept
+import LeanGtk.App.LoginTurn.Declare
 
 /-! # Two runs with different passwords stay related (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step)
 
 **So far this group has the actions of the host between two turns, and what one window does in a turn, with
-the publication at its end.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what
+the publication at its end, and the steps around it: the input is accepted, the windows are declared, the turn is closed.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what
 they need.
 
 **Not said.** Which launch is covered depends on the statement. Those about one window or two machines hold for each machine
@@ -59,8 +62,8 @@ answers, then
 * the public models are equal, and both secrets have the same outline in the password field.
 
 **What it asks of a window.** The handlers are those of the program and the views are plain (`Route.State.Ready`), which
-`login_route_run` proves for every run, and the window hears no subscription. The program has none, but that no window of a run
-gets one is not proved here for a restricted profile.
+`login_route_run` proves for every run, and the window hears no subscription. `login_step_run` proves both for each machine of a
+run at which a budget begins, also with a restricted profile.
 
 **Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
 (`Windows.Restricted.Scoped.Trail`). -/
@@ -91,11 +94,15 @@ differently here.
 not reach the router. **It is open** for Tab, the pointer, events of the window, the clock and the answer of a task.
 
 **What it asks**, besides the conditions of `login_step_window`, for both runs or for the first of two related ones:
-* every text field on the screen tells the program its text (proved for every run, `login_step_telling`);
-* no waiting edit is for a later field than that of the program (proved for every run by `login_origin`), and no later
-  input brings an edit;
-* **not proved for every run, but tested:** no waiting message belongs to a view or a task (`Login.Unowned`), and the
-  field with the keyboard is the one whose edits the program takes, or the secret is about to be empty (`Login.Current`).
+* every text field on the screen tells the program its text;
+* no waiting edit is for a later field than that of the program;
+* every waiting message reaches the program (`Login.Arrives`). A message may belong to a view, as the one of a button that a
+  screen reader presses, and that view is still there;
+* the field with the keyboard is the one whose edits the program takes, or the secret is about to be empty (`Login.Current`);
+* no later input brings an edit.
+
+`login_step_run` proves all but the last for each machine of a run at which a budget begins. **The last is not proved for every
+run.** Later inputs come from the publication, and that this sends no edit is open.
 
 **Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
 (`Windows.Restricted.Scoped.Trail`). -/
@@ -143,6 +150,33 @@ def login_step_end : Prop :=
       ∀ xs ys, Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) xs ys → Runtime.schedule s xs = Runtime.schedule t ys
 
 /-- PRIMARY SPEC
+X-6, C-5. **What the statements about one window ask of a machine holds in every run.** The machine is one that a run of the
+sign-in program reaches, or the one that has just accepted the next input (`Login.Reached`), with quiet settings, with or
+without a restricted profile. Then
+
+* no command waits, and neither a window nor the application hears a subscription;
+* in each window the handlers are those of the program, the views are plain and each text field tells the program its text;
+* for each input that waits for a window: every message in it and in the queue of the window reaches the program, none is an edit
+  of a later field than that of the program, and the view with the keyboard is not behind the program in a way that counts: its
+  field is the one whose edits the program takes, or the secret is about to be empty.
+
+**What it asks of the host.** It brings no edit of the password by itself, not even one for the field of the program now: not as
+a message of a service, of a finished task or of the clipboard (`Login.Brings`). The answer to a paste into a field is not meant;
+that text is an input and may differ. This is more than `login_origin` asks, and it is needed. An edit of the host can give the
+program a secret while the screen still shows an older field. -/
+def login_step_run : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Reached profile account check cfg serialize m →
+      (m.waiting = [] ∧ m.state.subscriptions = []) ∧
+      ∀ (o : WindowRoster.Owner) (w : WindowState Login.Msg lim), m.state.windows[o]? = some w →
+        w.subscriptions = [] ∧ w.host.route.Ready (Login.Held m.state.model.shown.field o) ∧
+        (∀ r, w.host.route.root = some r → r.Each Login.Telling) ∧
+        ∀ i, (o,i) ∈ m.todo → Login.Arrives w.host i.unread ∧
+          Login.Timely m.state.model.shown.field (Login.waiting w.host i.unread) ∧
+          Login.Current m.state.model w.host i.unread
+
+/-- PRIMARY SPEC
 X-6, C-5. **The publication of a window.** At the end of a turn the publisher draws a window, or gives it only a new
 focus, or keeps the old view because the declaration was refused, or ends the window (`History.paint`). Two windows differ
 in the private text alone, and so do their declarations. Then the publisher does the same with both:
@@ -155,19 +189,17 @@ in the private text alone, and so do their declarations. Then the publisher does
 
 **What it asks**, besides quiet settings and a window without waiting messages (the publisher runs only when nothing waits):
 * before the publication the editor is in step with the secret in both runs or in neither (`login_step_level` keeps that);
-* **not proved for every run** (`Login.Drawable`; a test looks at the text on the screen in real runs): the declaration is that of the program, for its model of
-  now or an older one. If the window is up to date or gets a new view, it has the private text of now. So has the view on
-  the screen if the window is up to date and nothing has to be drawn.
+* what `Login.Drawable` says of each run: the declaration is that of the program, for its model of now or an older one. If the
+  window is up to date or gets a new view, it has the private text of now. So has the view on the screen if the window is up to
+  date and nothing has to be drawn.
 
-**One case is known in which the last condition fails.** The program's declaration was refused by a limit, and then the host
-closes a window and opens it again. The new window shows the old declaration and counts as up to date. The statement says
-nothing about that window until the program declares again. -/
+Except for the editor that is in step, all this holds in every run with quiet settings (`login_step_drawable`). -/
 def login_step_publish : Prop :=
   ∀ {lim : Limits} (account : String) (a b : Login.Model) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim)
     (x y : WindowRoster.Slot Login.Msg) (failed changed : Bool) (native : WindowKey → List (Sub Login.Msg)),
     Login.WindowAlike v w → Login.DeclaredAlike lim x.window y.window → Login.Quiet lim v.cfg.host → v.subscriptions = [] →
     (∀ key, native key = []) → v.host.queue.items.toList = [] →
-    Login.Drawable account a o changed v x.window → Login.Drawable account b o changed w y.window →
+    Login.Drawable account a o failed changed v x.window → Login.Drawable account b o failed changed w y.window →
     Login.level a v.host [] = Login.level b w.host [] →
       let p := History.paint .ordinary failed changed native (x,v)
       let q := History.paint .ordinary failed changed native (y,w)
@@ -175,5 +207,98 @@ def login_step_publish : Prop :=
       (∀ z ∈ p.state.host.queue.items.toList ++ p.retry, z.message.Plain) ∧
       ∀ later later', Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' → (∀ z ∈ later, z.message.Plain) →
         Login.level a p.state.host later = Login.level b q.state.host later'
+
+/-- PRIMARY SPEC
+X-6, C-5. **What the publication of a window asks holds in every run.** The machine is one that a run of the sign-in program
+reaches with quiet settings, or the one that has just accepted the next input (`Login.Reached`), with or without a restricted
+profile. The input and its messages are worked off (`History.staged`), and nothing waits any more, so the publisher runs. Then
+for each window that it selects (`History.selection`):
+
+* The window has quiet settings, hears no subscription, gets none, and no message waits in it.
+* The handlers and the views are those of the program (`Login.Drawable.ready`).
+* If the declaration was accepted, it is that of the program for its model of now or for an older one. A window that is up to
+  date, or that gets a new view, has the private text of now, in the declaration and on the screen.
+
+So `login_step_publish` applies to each window of such a run as it stands. It covers also a window that the host closed and
+opened again after a limit had refused a declaration: that window knows that its declaration is an old one.
+
+The default restricted launch on X11 (`Windows.Restricted.Scoped.Trail`) is not covered. The host must bring no edit of the password by
+itself (`Login.Brings`), as in `login_step_run`. -/
+def login_step_drawable : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Reached profile account check cfg serialize m →
+      let p := Login.program account check
+      let next := (History.staged profile .ordinary p m).1
+      next.busy = false → (∀ key, History.heard p next key = []) ∧
+        ∀ x ∈ (History.selection p next).2.2.1.toList,
+          Login.Drawable account next.state.model x.1.owner (History.refused p next) (History.remodelled p next) x.2 x.1.window ∧
+          Login.Quiet lim x.2.cfg.host ∧ x.2.subscriptions = [] ∧ x.2.host.queue.items.toList = []
+
+/-- PRIMARY SPEC
+X-6, C-5. **The start of a turn: an input is accepted** (`Windows.accept`). `m` is a machine that a run of the sign-in program
+reaches with quiet settings, with or without a restricted profile, and `n` is related to it. No input is being worked on. The two
+inputs may stand for each other (`Login.Input.Related`). Then both machines accept, with the same errors, and are related
+afterwards, or both refuse with the same error. This is for every kind of input, also for the clock, whose timers may send
+messages, and for a screen reader.
+
+The conditions on the run and on the settings are for one of the two machines alone. What the turn does with the accepted input is in
+the other statements of this group. -/
+def login_step_accept : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m n : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Discreet lim cfg.host → Login.Reached profile account check cfg serialize m → m.busy = false → Login.Related m n →
+    ∀ i j, Login.Input.Related m n i j →
+      Both (fun x y => x.2 = y.2 ∧ Login.Related x.1 y.1) (accept m i) (accept n j)
+
+/-- PRIMARY SPEC
+X-6, C-5. **The new declaration** (`History.selection`). At the end of a turn the program declares its windows for its model of
+now. Two related machines get the same result, whatever their two checks say: the same windows open and close, those that are open
+afterwards are the same and in the same order, their states and their declarations differ in the private text alone, and if a
+limit refuses the declaration, it does so in both, with the same error.
+
+This is about any two related machines. It does not say that the declaration is accepted. -/
+def login_step_declare : Prop :=
+  ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (m n : Login.Machine lim), Login.Related m n →
+    let x := History.selection (Login.program account c) m
+    let y := History.selection (Login.program account d) n
+    Pairs (Login.DeclaredAlike lim) x.1.windows y.1.windows ∧
+    (x.2.1.state = y.2.1.state ∧ x.2.1.added = y.2.1.added ∧ x.2.1.removed = y.2.1.removed) ∧
+    Pairs (fun a b => a.1.owner = b.1.owner ∧ Login.DeclaredAlike lim a.1.window b.1.window ∧
+      a.2.Alike (Login.Msg.Alike lim) b.2) x.2.2.1.toList y.2.2.1.toList ∧
+    x.2.2.2 = y.2.2.2
+
+/-- PRIMARY SPEC
+X-6, C-5. **The last steps of a turn** (`closing`): the next wake-up, the end of the program, the shape of the pointer and the
+requests for a paste, which a restricted profile may refuse. `m` and `n` are related and their outputs so far are alike. Then the
+machines stay related, the observer sees the same after any call, and the answer to whether another turn is allowed is the
+same (`Machine.permit`).
+
+These steps come at the end of every turn (`History.afterStage_closing`), however the host stages a paste. -/
+def login_step_close : Prop :=
+  (∀ {lim : Limits} (m n : Login.Machine lim), Login.Related m n →
+    (∀ (o : WindowRoster.Owner) v, m.state.windows[o]? = some v → Login.Discreet lim v.cfg.host) →
+    ∀ (profile : Option Restricted.Profile) (waits : Bool) (a b : Windows.Output Login.Msg Empty),
+      a.Alike (Login.Msg.Alike lim) b →
+      let x := closing profile (m,a) waits
+      let y := closing profile (n,b) waits
+      Login.Related x.1 y.1 ∧ x.2.Alike (Login.Msg.Alike lim) y.2 ∧ x.1.permit x.2 = y.1.permit y.2 ∧
+        ∀ call, LoginObserver.look call x.2 x.1 = LoginObserver.look call y.2 y.1) ∧
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (portion : Machine σ μ ε ρ lim × Windows.Output μ ε),
+    History.afterStage profile mode p portion = closing profile (History.beforeOutput profile mode p portion) portion.1.busy
+
+/-- SECONDARY SPEC
+X-6. **No command waits for the end of a turn.** The sign-in program sends no commands, and its secret field asks for no copy or
+cut. In every run with quiet settings no command waits, neither before a turn nor after its input and the messages
+(`History.staged`). The step that carries out the waiting commands (`flushCommands`) then does nothing at all, so it cannot show
+how long a text in a command is. The second flush, after the last window has closed, is not in this statement. -/
+def login_step_commands : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Reached profile account check cfg serialize m →
+      let next := (History.staged profile .ordinary (Login.program account check) m).1
+      (m.waiting = [] ∧ next.waiting = []) ∧
+        ∀ out : Windows.Output Login.Msg Empty, History.flushCommands profile next out = (next,out)
 
 end LeanGtk.Spec

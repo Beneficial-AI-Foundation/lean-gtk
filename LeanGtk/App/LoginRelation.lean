@@ -489,12 +489,30 @@ structure DeclaredAlike (lim : Limits) (a b : WindowSpec Msg) : Prop where
   content : a.content.nodes.map (Node.veil lim) = b.content.nodes.map (Node.veil lim)
   rest : {a with content := Blank} = {b with content := Blank}
 
-/-- The rest of an input that waits for the next turn. Only messages and the answer to a paste may differ. -/
+/-- An input that waits for its turn. Only messages, the answer to a paste and an event may differ. An event waits only until the
+turn that has accepted it takes it, and never from one turn to the next (`Windows.History.afterStage_calm`). -/
 inductive TodoAlike (s t : Option (Windows.WindowState Msg lim)) : HostInput Msg Unit → HostInput Msg Unit → Prop where
-  | same (h : HostInput Msg Unit) : TodoAlike s t h h
+  /-- Everything else is the same. An event or a paste stands here only if its window is not open. -/
+  | same (h : HostInput Msg Unit) (other : s.isSome → (∀ e, h ≠ .native e) ∧ ∀ t x, h ≠ .pasted t x) : TodoAlike s t h h
   | retry {xs ys : List (Host.Pending Msg)} (messages : Pairs (Waiting lim) xs ys) : TodoAlike s t (.retry xs) (.retry ys)
+  | native {e f : RawEvent} {a b : Windows.WindowState Msg lim} (left : s = some a) (right : t = some b)
+      (event : Route.EventAlike a.host.route b.host.route e f) : TodoAlike s t (.native e) (.native f)
   | pasted (ticket : Nat) {x y : String} {a b : Windows.WindowState Msg lim} (left : s = some a) (right : t = some b)
       (paste : Route.PasteAlike a.host.route b.host.route ticket x y) : TodoAlike s t (.pasted ticket x) (.pasted ticket y)
+
+/-- An input that is no event and no paste. -/
+theorem TodoAlike.easy {s t : Option (Windows.WindowState Msg lim)} (h : HostInput Msg Unit)
+    (event : ∀ e, h ≠ .native e := by simp) (paste : ∀ t x, h ≠ .pasted t x := by simp) : TodoAlike s t h h :=
+  .same h fun _ => ⟨event,paste⟩
+
+theorem TodoAlike.refl (s : Option (Windows.WindowState Msg lim)) (h : HostInput Msg Unit) : TodoAlike s s h h := by
+  cases s with
+  | none => exact .same h fun no => nomatch no
+  | some v =>
+    cases h with
+    | native e => exact .native rfl rfl (.refl _ e)
+    | pasted ticket x => exact .pasted ticket rfl rfl (.refl _ ticket x)
+    | _ => exact .same _ fun _ => ⟨by simp,by simp⟩
 
 /-- The model after these messages, by the step of the program. The check counts as refused. It is not known here, and
 the answer makes no difference: the secret is empty after an attempt, and the old field is gone. -/
@@ -605,7 +623,7 @@ theorem Related.refl (m : Machine lim) : Related m m where
   global := .refl _
   windows _ := rel_refl WindowAlike.refl _
   size := rfl
-  todo := .refl (fun _ => ⟨rfl,.same _⟩) _
+  todo := .refl (fun _ => ⟨rfl,.refl _ _⟩) _
   settled _ v w a b := by cases a.symm.trans b; rfl
   rest _ := rfl
 
