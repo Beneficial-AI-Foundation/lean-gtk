@@ -805,7 +805,7 @@ What a window keeps for its next frame is within the limits after every input, f
 |---|---|---|
 | `Runtime.needsCapture`, `ScrollMotion.install`, `Lifecycle.gather` | `State.tree` or the retained tree of a layout | At most H levels and N nodes |
 | `Transactions.collect`, `LaidOut.project`, `LaidOut.buildPaint` | The placed tree of the new frame | `layout_depth`. A snapshot has one entry for each node |
-| `PaintedTree.compile`, `Transitions.scan`, `Transitions.entering` | The painted tree of the new frame, or the one kept in `State.front` | `paint_depth` |
+| `PaintedTree.compile`, `PaintedTree.seek`, `Transitions.scan`, `Transitions.entering` | The painted tree of the new frame, or the one kept in `State.front` | `paint_depth` |
 | `IncrementalPaint.visit`, `sameDraw`, `Spans.run`, `Spans.layered`, `PaintedTree.prepare` | Two display lists: the new one and the one on the screen | `DisplayList.validate` accepted both |
 | `TreeArena.pack` | The retained tree | At most H levels |
 | Departed views (`Transitions.State.ghosts`) and incoming tracks | The kept drawings of all departed views together | At most H levels and N nodes together, at most N tracks. Checked on each change, or the transition is dropped (`transitions_bounded`) |
@@ -895,7 +895,7 @@ short. `Shape2` has budgets of its own for substitutions and marks.
 | `Stroke.strokeDPath`, sum of the dash rounds | One for each subpath | Constant, `Fold.sum` | |
 | `Fast/SmallSort`, `sortEdges` | Up to 64 entries by insertion, in loops. Above that `Array.mergeSort` of Lean's library | Constant, or one level for each halving | `sortBy_eq` |
 | `Fast/Parallel.bands`, `start` | One for each band | One call for each band, at most the workers and at most the rows of the surface | `parallel_bands_bounded`, in the group `Correctness/Parallel` |
-| `Parallel.run`, `Damage`, `Cull`, `Bounds`, `Occlusion.select?`, `Clip.cov` | Levels of a drawing or clip | At most H levels, siblings in loops | `paint_depth` |
+| `Parallel.run`, `Damage`, `Cull`, `Bounds`, `DisplayList.spares`, `Occlusion.select?`, `Clip.cov` | Levels of a drawing or clip | At most H levels, siblings in loops | `paint_depth` |
 | `Checksum`, `Fast/{Image,PixelFormat,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Bytes or pixels, by a measure that falls | Constant | |
 
 **Repaired:** the sum of the dash rounds used `List.sum`, which is not a loop. A dashed path with 40 000 subpaths

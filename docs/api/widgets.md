@@ -637,7 +637,7 @@ def Alert {μ : Type} (title explanation : String) (primary : Alert.Action μ)
 ```
 
 Alert content for a Sheet. Keep Cancel before the secure default in
-tab order. The title and explanation remain separate readable labels.
+tab order. Do not make it translucent: then the default can never be pressed. The title and explanation remain separate readable labels.
 
 ### `ConfirmationDialog`
 
