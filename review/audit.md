@@ -58,42 +58,75 @@ Documents that are stale. Most say **less** than what is proved:
 5. `docs/property-map.md`, "Missing" of B-1, B-6 and B-7, asks for statements that exist (`seat_event_checked`,
    `ibus_text_bounded`, `mac_ax_request_checked`, `mac_pasteboard_bounded`). The ledger says the same of B-7 in the exit of section 2.
    *Repair:* write what is still missing.
+   **Repaired** in 10.fix.docs.
 6. `docs/native-calls.md`, line 168: "Its attacks (9c.test) and its record (9c.pin) are open". Both are done. *Repair:* delete.
+   **Repaired** in 10.fix.docs.
 7. `docs/readers-x11.md`, line 84: "The other writers and receiver still need preservation proofs". They have them
    (`randr_monitor_reachable`). `docs/readers-wayland.md`, line 143: "No theorem says anything about an accepted
    keymap". `wayland_keymap_accepted` does. The lists "Extend", "Open" and "proposed" there and in
    `docs/readers-mac.md` mix done and open work. *Repair:* mark each entry.
+   **Repaired** in 10.fix.docs: all of the entries are done, and each list says so.
 8. The list of trusted code in `docs/safety.md` lacks `c/lgtk_launch.c` (217 lines), `c/lgtk_seal.c` (59) and
    `c/lgtk_seal.h` (101). `docs/shims.md` has them. This one says **more** than the evidence: the trusted code looks
    smaller than it is. *Repair:* add three rows.
+   **Repaired** in 10.fix.docs.
 9. Line counts in `docs/safety.md` and `docs/shims.md` are old: `lgtk_appkit.m` 1058, now 1061; `lgtk_appkit.h` 179,
    now 199; `lgtk_appkit_lean.c` 232, now 233; `lgtk_pointer.inc` 183, now 186; `lgtk_win.c` 1294, now 1320;
    `lgtk_win.h` 97, now 101. Line 1126 of safety.md gives the drivers 631 lines without sound, its own table 1764.
    *Repair:* let a script write or check the numbers.
+   **Repaired** in 10.fix.docs. `scripts/check-property-map.py` compares each number with the file and wants a row for each C
+   file and driver module. The sums in the text are removed.
 10. `docs/property-map.md`, S-5: "golden images on two platforms" in the list, three in the table. *Repair:* three.
+    **Repaired** in 10.fix.docs.
 11. `docs/resource-bounds.md`, line 150, still calls limits "proposed" and "missing". I did not check each of them.
     *Repair:* say which exist. `review/PLAN.md`, line 7: "All ten items are open". *Repair:* point to the ledger.
+    **Repaired** in 10.fix.docs. The limits called missing exist: `window_lists_bounded`, `x11_total_bounded`,
+    `x11_driver_total_bounded`.
 
 Evidence in the ledger:
 
 12. Section 1 cites CI run 52364078202, which "passed the installer step". The step passed, but the run as a whole was
     **cancelled**. Section 1 also cites a check at 931081d with a CI run of the commit before it, 003913c. *Repair:* say both.
+    **Open here:** only the coordinator edits the ledger. The replacement text was sent with 10.fix.docs.
 13. Section 9 says "49 attempts after the seal". The script prints 48, and the policy lists 48. The exit mark of section 9 has no
     date. *Repair:* correct both.
+    **Open here:** only the coordinator edits the ledger. The replacement text was sent with 10.fix.docs.
 14. Section 8: 9 of 201 planted faults were not caught. That other checks imply them is the opinion of the worker
     who planted them. *Repair:* list the nine with the reason for each.
+    **Repaired** in 10.fix.docs. The logs of the worker name the nine. I planted them again, with all suites of the input
+    method and of RandR, and the same nine passed. Seven are implied, by my reading of the code. One is not
+    tested but proved, and one was neither:
+
+    | Fault: this check is left out | Why the tests did not see it | A proof fails |
+    |---|---|---|
+    | The editor is not secret (`Adapter.focused`) | `Service.Target.ofEditor` asks the same in the same function | yes |
+    | The window is not closed or closing (same) | **Not implied for a window that is closing**, and no test has one. The theorem `focused_public` says exactly this | yes |
+    | The view is not hidden; not disabled; both (same, three faults) | `Focus.repair` takes the focus from such a view at each presentation, and both properties are inherited | no |
+    | The ticket of the second half of a key (`InputMethod.drain`) | `sync` runs first and drops that half when the focus changes | yes |
+    | A context path has at most ten bytes behind its stem (`Wire.contextOf`) | The number is at most 2^31-1 and has to be written in the shortest way. The check only bounds the work | yes |
+    | No output is left over in a RandR reply (`RandRReply.records`) | The size has to match the counts, so bytes are left over too, and `Reply.read` refuses them | yes |
+    | What waits is dropped when no window is active (`InputMethod.drain`) | **Not implied.** The answers for a held key come after its window is closed. If they stay, nothing is read until another window has the focus. New test in `ibus.adapter-stream`: "a key that is held is given up after its window is gone" catches it | no |
+
+    **Open here:** only the coordinator edits the ledger. The replacement text was sent with 10.fix.docs.
 15. `test-restricted.sh` failed once in two checks of its part `supplied` ("gives the bytes and no descriptor"). A
     fault was planted at that time (owner of the display), but two more runs with it passed that part, as did
     seven runs of the unchanged code. So the test probably depends on timing; the cause was not found.
     *Repair:* find it, as a test that fails at random is soon ignored.
+    **Repaired** in 10.fix.docs. The fault of the test was found: it read 8 bytes after the injected call and took them for the
+    planted ones. When the display had sent an ordinary event before, it got that event. Moving the pointer first made
+    both checks fail each time, without any descriptor received. The test now reads up to the planted bytes, always
+    makes such an event, and says what it got when it fails. That this was also the cause of the one failure that I
+    saw is likely, but its output was not kept.
 
 Statements:
 
 16. The description of `program_total_bounded` says "everything that is kept". Some parts are excluded, and the Wayland
     part depends on a budget that is given to it. With the default limits the sum is about 7 * 10^22 bytes, so it shows that an end
     exists and protects no real machine. The documents say this openly. *Repair:* the first sentence of the description.
+    **Repaired** in 10.fix.docs.
 17. `multi_pending_input_bounded` covers only the ordinary X11 starts and those with IBus. `x11_total_bounded` covers the
     others. *Repair:* name it in the description.
+    **Repaired** in 10.fix.docs.
 
 18. **Statements about "every run" that leave out the default restricted launch.** Found after the audit, while finding 1 was
     repaired. `App.runRestricted` gives each clipboard transfer its own grant unless the caller asks for less. Its history is

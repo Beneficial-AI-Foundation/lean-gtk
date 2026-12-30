@@ -729,15 +729,24 @@ def supplied():
     check("nothing was received while it drew", expected(before) and proxy.attached > 5, before)
     # The next bytes of the display, with a device, are taken by the injected call.
     do = Caller(s, w[NR["ppoll"]])
-    proxy_send(b"z" * 8)
     room = do.put(bytes(8))
-    got = wait_for(lambda: do("recvfrom", 3, room, 8, 0x40, 0, 0) == 8, 3)
-    check("recvfrom gives the bytes and no descriptor",
-          got and do.get(room, 8) == b"z" * 8 and s.descriptors() == before, s.descriptors())
-    proxy_send(b"y" * 8)
-    got = wait_for(lambda: do("read", 3, room, 8) == 8, 3)
-    check("read gives the bytes and no descriptor",
-          got and do.get(room, 8) == b"y" * 8 and s.descriptors() == before, s.descriptors())
+    # The display can have sent an event before our bytes, so read until they come. These two make sure of one.
+    for x in ("150", "152"):
+        subprocess.run(["xdotool", "mousemove", x, "100"], check=True)
+
+    def taken(name, mark, *more):
+        read = bytearray()
+
+        def look():
+            n = do(name, 3, room, 8, *more)
+            read.extend(do.get(room, n) if n > 0 else b"")
+            return mark in read
+        proxy_send(mark)
+        got, fds = wait_for(look, 3), s.descriptors()
+        check(f"{name} gives the bytes and no descriptor", got and fds == before,
+              f"the bytes came: {bool(got)}, read {bytes(read)!r}, descriptors {fds}, before {before}")
+    taken("recvfrom", b"z" * 8, 0x40, 0, 0)
+    taken("read", b"y" * 8)
     s.stop()
 
 

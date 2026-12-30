@@ -148,8 +148,9 @@ precision coordinates require a bit-size assumption or a bound depending on
 run length. A count of slots cannot prove constant heap use over an infinite run.
 
 The next section has the units for commands, activation records, jobs and
-effects. Proposed missing admission units are retry items per session and
-simultaneous display and mapped bytes per session. Check
+effects. Retry items of all windows together have a limit (`window_lists_bounded`), and so
+have the unread and unsent bytes of the display and the mapped bytes of a session
+(`x11_total_bounded`, `x11_driver_total_bounded`). The rules for a new unit are these. Check
 before construction where the toolkit owns allocation. For generic app data,
 require a bounded producer representation in the restricted profile. A check
 after an arbitrary callback returns only limits retention. On saturation,
