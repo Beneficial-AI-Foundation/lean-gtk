@@ -28,6 +28,19 @@ inductive Operation where
   bound the answer. The request itself does not hold them. -/
   | keySymbols (ext : Xkb.Extension) (first last : UInt8)
 
+/-- Bytes of the texts, properties and pixels that a request carries. Its other fields have a fixed size. -/
+def Operation.payload : Operation → Nat
+  | .window op => match op with
+    | .createWindow _ _ _ _ _ _ _ _ _ _ v | .changeWindowAttributes _ v => v.words.size
+    | .configureWindow _ _ b | .internAtom _ b | .changeProperty _ _ _ _ _ b | .sendEvent _ _ _ b => b.size
+    | _ => 0
+  | .graphics op => match op with
+    | .createGC _ _ v | .changeGC _ v => v.words.size
+    | .openFont _ b | .setDashes _ _ b | .setClipRectangles _ _ _ _ b | .queryExtension b => b.size
+    | .putImage _ _ _ _ _ _ _ _ _ b => b.size
+    | _ => 0
+  | _ => 0
+
 /-- Only the expected response and correlation metadata survive transmission. -/
 structure Pending where
   opcode : UInt8

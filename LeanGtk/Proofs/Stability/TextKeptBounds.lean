@@ -1,4 +1,5 @@
 import LeanGtk.Proofs.Security.PresentedInput
+import LeanGtk.Proofs.Stability.AppKeptBounds
 import LeanGtk.Spec.Stability.TextKeptBounds
 
 /-! # What the text of a window keeps (Plan.md §4.1 S-4, S-6, §4.4 T-3, review/PLAN.md §7b) -/
@@ -118,11 +119,11 @@ theorem field_editors_kept : Spec.field_editors_kept :=
   fun m owner ed views here fits => m.set_whole owner ed views here fits
 
 private def Bounded {μ : Type} {lim : Limits} (root : LaidOut μ lim) : Prop :=
-  root.Worded ∧ glyphRecords root ≤ lim.nodes * lim.paragraphBytes
+  root.Worded ∧ glyphRecords root ≤ lim.nodes * lim.paragraphBytes ∧ Nested.nodes root ≤ lim.nodes
 
 private theorem records_le {μ : Type} {lim : Limits} {root : LaidOut μ lim} (few : root.Worded)
     (nodes : Nested.nodes root ≤ lim.nodes) : Bounded root := by
-  refine ⟨few,?_⟩
+  refine ⟨few,?_,nodes⟩
   have parts {t : LaidOut μ lim} {as} (h : HitTarget.Route root t as) : Nested.Part root t := by
     induction h with
     | self => exact .self
@@ -214,5 +215,81 @@ theorem screen_text_bounded_hosts : Spec.screen_text_bounded_hosts := by
   · obtain ⟨_,_,_,_,each⟩ := windows profile negotiated m entries recorded
     obtain ⟨_,last,holds⟩ := each o w stored
     exact held holds (several last)
+
+private theorem granted {σ μ ε ρ : Type} {lim : Limits} {profile : Windows.Restricted.Profile}
+    {mode : Runtime.Mode μ} {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {o}
+    {entries : List (Windows.History.Entry σ μ ε ρ lim)} {screen : Screen μ lim}
+    (last : Windows.Restricted.Scoped.Trail.Last profile mode p cfg o entries screen) :
+    ∀ v, screen.last? = some v → Bounded v.root := by
+  intro v shown
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,made,_⟩ :=
+    (scoped_publication_witness profile p cfg mode o entries screen last).2 v shown
+  exact draws_window made
+
+section Connections
+open X11.Multi
+
+/-- What a start gives: the callbacks of a program without grants, or those of a scoped session, and no window. -/
+private def Begun {σ μ ε ρ : Type} {lim : Limits} (s : X11.Multi.State σ μ ε ρ lim) : Prop :=
+  (∃ profile p cfg mode now ime out, Discovering profile p cfg mode now ime s out) ∨
+    ∃ k, ScopedSlot.Tied k s [] ∧ ScopedTrail.Kept k s []
+
+private theorem begun {σ μ ε ρ : Type} {lim : Limits} {s : X11.Multi.State σ μ ε ρ lim}
+    (h : X11.Multi.Kept.Opened s) : Begun s := by
+  induction h with
+  | ordinary ok => exact .inl ⟨_,_,_,_,_,_,_,multi_callbacks_fixed (.ordinary ok)⟩
+  | inputMethod ok => exact .inl ⟨_,_,_,_,_,_,_,multi_callbacks_fixed (.inputMethod ok)⟩
+  | @profile profile access p cfg name data mode now s out ok =>
+    cases access with
+    | classOnly => exact .inl ⟨_,_,_,_,_,_,_,multi_callbacks_fixed (.restricted ok)⟩
+    | «scoped» config =>
+      let k : ScopedSlot.Launch σ μ ε ρ := ⟨profile,p,config,mode⟩
+      obtain ⟨start,_,_,_,empty⟩ := ScopedSlot.started (k := k) ok false false false
+      have deaf := ScopedSlot.started_deaf (k := k) ok false false false
+      exact .inr ⟨k,⟨start.1,start.2,start.3⟩,.fresh start.bindings empty deaf⟩
+  | switches _ shared paced latched ih =>
+    rcases ih with ⟨_,_,_,_,_,_,_,h⟩ | ⟨k,tied,kept⟩
+    · exact .inl ⟨_,_,_,_,_,_,_,h.switches shared paced latched⟩
+    · exact .inr ⟨k,⟨tied.1,tied.2,tied.3⟩,⟨kept.1,kept.2,kept.3,kept.4⟩⟩
+
+/-- Every start leads to one of the two histories, and both have the last picture of each window. -/
+theorem kept_screen_bounded : Spec.kept_screen_bounded := by
+  constructor
+  · intro σ μ ε ρ lim m h o w stored
+    cases h with
+    | run run => exact (screen_text_bounded _ _ _).2 _ _ m _ run o w stored
+    | x11 opened turns window =>
+      rcases begun opened with ⟨_,_,_,_,_,_,_,start⟩ | ⟨k,tied,kept⟩
+      · obtain ⟨_,_,_,path⟩ := Iteration.multi_run_history start turns
+        have recorded := path.history
+        rw [window] at recorded
+        cases recorded with
+        | running run => exact (screen_text_bounded _ _ _).2 _ _ m _ run o w stored
+      · obtain ⟨_,kept,_⟩ := ScopedTrail.turns tied kept turns
+        obtain ⟨_,trail,_⟩ := kept.ran m window
+        obtain ⟨screen,last,holds,_⟩ := scoped_last_publication _ _ _ _ _ m _ trail o w stored
+        exact held holds (granted last)
+  · intro σ μ ε ρ lim p inUse rt waiting left h
+    have all {mode cfg saved entries} (run : Runtime.Native.Run mode p cfg rt saved entries) : TextBounded rt.host := by
+      obtain ⟨a,watched,holds,_⟩ := run.watched
+      refine held holds.1 fun v shown => ?_
+      obtain ⟨_,_,_,_,_,_,did,_⟩ := watched.last.1.last shown
+      unfold Runtime.Native.Did at did
+      cases did with
+      | drawn _ made => exact draws made
+    cases h with
+    | wayland run started =>
+      obtain ⟨_,_,_,_,_,_,_,_,native⟩ := run.native started
+      exact all native
+    | win run opened =>
+      obtain ⟨_,active⟩ := win_session opened
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,native⟩ := run.native active
+      exact all native
+    | mac run opened =>
+      obtain ⟨_,active⟩ := mac_session opened
+      obtain ⟨_,_,_,_,_,_,_,_,native⟩ := run.native active
+      exact all native
+
+end Connections
 
 end LeanGtk.Proofs
