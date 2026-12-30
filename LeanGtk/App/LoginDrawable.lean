@@ -640,7 +640,7 @@ theorem Reached.drawable [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h
     · exact ready _ _ stored
     · have all := (all (Held next.state.model.shown.field x.1.owner) (Sent next.state.model.shown.field x.1.owner)
         (own.1 ▸ quiet.gives _ _)).1.1
-      exact ⟨all.1,all.2,fun r shown => by rw [root] at shown; cases shown⟩
+      exact ⟨all.1.mono fun _ h => h,all.2,fun r shown => by rw [root] at shown; cases shown⟩
   · intro fine
     obtain ⟨old,declares,_,le,age,_⟩ := age.selected fine
     refine ⟨old,declares x mem,le,fun fresh => ?_⟩

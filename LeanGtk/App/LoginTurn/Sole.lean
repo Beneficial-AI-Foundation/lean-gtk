@@ -304,7 +304,7 @@ theorem Reached.handed [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (rea
       ⟨fun _ _ _ _ _ mem => (by cases mem),fun _ _ _ _ eq => (by cases eq)⟩ (fun _ _ h => h.gives) every profile).1
     change (Windows.History.staged profile .ordinary (program account check) {m with state.declared := old}).1.Every _ _ at stage
     rw [staged_declared] at stage
-    exact ⟨k,(stage.windows o w here).1.1.1⟩
+    exact ⟨k,(stage.windows o w here).1.1.1.mono fun _ h => h⟩
   · have watched : ∀ o, ∃ a, Monitored cfg.host m o a := by
       intro o
       cases reached with
@@ -544,7 +544,7 @@ private theorem sole_seed [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) {
     refine Sole.move ?_ next.state next.todo
     have dated' : Dated account (flushed first) := dated.keep rfl rfl rfl id fun o w here => ⟨w,here,rfl,rfl,rfl⟩
     refine Sole.published (t := flushed first) (h.move rfl rfl) _ dated.accounts rfl idle
-      (fun o w here => by rw [(unused o w here).2.1]) (fun o w here => ⟨0,((unused o w here).2.2.2.2 _ _ (quiet.gives 0 o)).1.1.1⟩)
+      (fun o w here => by rw [(unused o w here).2.1]) (fun o w here => ⟨0,((unused o w here).2.2.2.2 _ _ (quiet.gives 0 o)).1.1.1.mono fun _ (h : Held 0 o _) => h⟩)
       (fun o w here => by rw [(unused o w here).2.2.2.1]; exact quiet)
       (fun key => by unfold heard; rw [no_subs (m := flushed first) subs]; rfl) fun x mem => ?_
     have new : Unused cfg.host x.2 := by
@@ -554,7 +554,7 @@ private theorem sole_seed [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) {
         rwa [settings] at new
     refine ⟨⟨?_,fun fine => ?_,fun _ _ _ _ r root => (by rw [new.2.2.1] at root; cases root)⟩,by rw [new.2.2.2.1]; exact quiet,new.1,by rw [new.2.1]⟩
     · have every := (new.2.2.2.2 (Held first.state.model.shown.field x.1.owner) _ (quiet.gives first.state.model.shown.field x.1.owner)).1.1
-      exact ⟨every.1,every.2,fun r root => (by rw [new.2.2.1] at root; cases root)⟩
+      exact ⟨every.1.mono fun _ h => h,every.2,fun r root => (by rw [new.2.2.1] at root; cases root)⟩
     · obtain ⟨old,declares,_,le,age,_⟩ := dated'.selected fine
       refine ⟨old,declares x mem,le,fun fresh => ?_⟩
       rcases age with rfl | all

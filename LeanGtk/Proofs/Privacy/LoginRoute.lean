@@ -25,7 +25,7 @@ theorem login_route_keys : Spec.login_route_keys := by
 
 theorem login_route_run : Spec.login_route_run := fun _ _ _ _ _ _ _ host run brings o w here =>
   have := Unicode.lineEndsAlone
-  ⟨((Login.keeps host run brings).windows o w here).1.1.1,run.seated here,Login.fielded run here,
+  ⟨((Login.keeps host run brings).windows o w here).1.1.1.mono fun _ h => h,run.seated here,Login.fielded run here,
     Login.plain run here⟩
 
 theorem login_route_refused_cut : Spec.login_route_refused_cut := fun cfg _ _ now k same =>

@@ -306,10 +306,10 @@ private theorem delivery_down (cfg : Config μ lim α) (c : Grab.Context μ lim)
         let rtl := (t.env.read .layoutDirection).toOption == some .rtl
         if let some pos := Scroll.barHit t.box t.origin p.position rtl then
           return {({s with approved := if cfg.secure x.target.id then some x.owner else none,
-                           approvedAt := s.activation.now,approvedCommand := cfg.vow x
+                           approvedAt := s.activation.now,approvedCommand := cfg.vow x,
                            grab := takes cfg x s.grab} : State μ lim α) with
                     scrollTo := some (t.id,pos),barDrag := some x.owner}
-      return {s with approved := if cfg.secure x.target.id then some x.owner else none,approvedAt := s.activation.now
+      return {s with approved := if cfg.secure x.target.id then some x.owner else none,approvedAt := s.activation.now,
                       approvedCommand := cfg.vow x,grab := takes cfg x s.grab}) =
       grasp cfg c s x b p := by
     unfold grasp
@@ -344,8 +344,7 @@ private theorem grasp_alike (same : s.Alike t) {c d : Grab.Context μ lim} (cont
     split
     · cases p : s.grab <;> cases q : t.grab <;> rw [p,q] at grabs <;>
         simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at grabs
-      · rfl
-      · exact congrArg (fun h : Grab.Held μ lim => some {h with recipient := {h.recipient with press := some (.of y.target)}}) grabs
+      exact congrArg (fun h : Grab.Held μ lim => some {h with recipient := {h.recipient with press := some (.of y.target)}}) grabs
     · exact grabs
   have noted (o : Option Lifecycle.Owner) (n : Instant) :
       ({s with approved := o,approvedAt := n,approvedCommand := cfg.vow y,grab := takes cfg x s.grab} : State μ lim α).Alike
@@ -360,8 +359,8 @@ private theorem grasp_alike (same : s.Alike t) {c d : Grab.Context μ lim} (cont
   · split
     · rename_i pos _
       exact {same with grab := taken,rest := congrArg (fun u : State μ lim α =>
-        {u with approved := if cfg.secure y.target.id then some y.owner else none,approvedAt := t.activation.now
-                approvedCommand := cfg.vow y
+        {u with approved := if cfg.secure y.target.id then some y.owner else none,approvedAt := t.activation.now,
+                approvedCommand := cfg.vow y,
                 scrollTo := some (y.target.node.id,pos),barDrag := some y.owner}) same.rest}
     · exact noted _ _
   · exact noted _ _

@@ -493,6 +493,21 @@ private theorem routeEvent_none (cfg : Config μ lim α) (none_ : s.editor = non
           exact ordinary (by rw [none_]; rfl) (stays.other (.inr alone))
         · rw [none_]; exact none_
 
+/-- **What a text or a key says.** No press is over, so nothing is asked of the command that a held button keeps. -/
+theorem native_typed_says [Unicode.LineEndsAlone] {P : Handlers μ → Prop} {Q K : μ → Prop} {cfg : Config μ lim α} (given : cfg.Gives Q)
+    (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P K) (now : Instant) {e : RawEvent}
+    (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k) : (native cfg s now e).Says P Q K := by
+  have lets : Lets lim s.stream e := by
+    rcases kind with ⟨_,rfl⟩ | ⟨_,rfl⟩ <;> exact ⟨rfl,rfl,fun no => by cases no⟩
+  rw [native_one cfg s now lets]
+  have out := answer_says (given.during ((s.activation.tick lim now).observe ⟨e,false⟩).2) gives (given.kept _)
+    ((s.activation.tick lim now).observe ⟨e,false⟩).2 (s := {s with activation := s.activation.tick lim now}) h ⟨e,false⟩
+    fun text key => kind.elim (fun ⟨x,eq⟩ => absurd eq (text x)) fun ⟨k,eq⟩ => absurd eq (key k)
+  refine ⟨⟨out.1.1,h.2.1,out.1.2.2⟩,fun m mem => ?_⟩
+  simp only [Output.messages,Route.plain,List.map_append,List.mem_append,List.map_map] at mem
+  refine mem.elim (out.2 m) fun mem => subscribed_gives given.subscriptions ⟨e,false⟩ ((s.activation.tick lim now).observe ⟨e,false⟩).2 m ?_
+  simpa using mem
+
 /-- **Without an editor of one line** these inputs make none. -/
 theorem native_none (cfg : Config μ lim α) (none_ : s.editor = none) (now : Instant) {e : RawEvent}
     (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ Stays s k) : (native cfg s now e).state.editor = none := by

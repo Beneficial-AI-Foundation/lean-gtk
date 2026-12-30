@@ -433,7 +433,11 @@ theorem Quiet.mute {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) (k : Nat)
       unfold Route.chosen
       cases token <;> cases command <;> first | exact plain | exact vow _ _ rfl
     · cases sent
-  table ref f x found := (quiet.speaks.during token).table ref f x found
+
+/-- A command that a press keeps brings no edit of the password. -/
+theorem Quiet.table {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) (token : Option UserActivation) (ref : CommandRef)
+    (f : UserActivation → Msg) (x : UserActivation) (found : ((Host.routing cfg []).during token).table ref = some f) : (f x).Plain :=
+  quiet.speaks.kept token ref f x found
 
 /-- **A view that edits one line of text is the password field.** -/
 theorem focused_field {s : Route.State Msg lim SecureAction.State} {k : Nat} {o : WindowRoster.Owner} (ready : s.Ready (Held k o))
@@ -643,22 +647,44 @@ private theorem took {account : String} {check : String → Outcome} {s : Runtim
     have := routed_took (h := s.dispatchHost) (i := .native e)
       (r := Route.native (Host.routing s.cfg.host []) s.dispatchHost.route s.dispatchHost.clock.now e) rfl (.inl ⟨e,rfl⟩)
       (fun ed here => Route.native_kept plain say here _ kind) (fun none => Route.native_none _ none _ kind)
-      (Route.native_says given (fun _ h => h.gives) every _ e).1.2.2.2.2.2.2
-      (Route.native_says given (fun _ h => h.gives) every _ e).2
+      (Route.native_typed_says given (fun _ (h : Held k o _) => h.gives) every _ (kind.imp id fun ⟨k,eq,_⟩ => ⟨k,eq⟩)).1.2.2.2.2.2.2
+      (Route.native_typed_says given (fun _ (h : Held k o _) => h.gives) every _ (kind.imp id fun ⟨k,eq,_⟩ => ⟨k,eq⟩)).2
       (out := Host.native s.cfg.host [] s.dispatchHost e) rfl rfl
     exact ⟨_,⟨this.order,this.free,this.timely⟩,this.editor,this.none,this.calm⟩
   | pasted ticket x =>
     have := routed_took (h := s.dispatchHost) (i := .pasted ticket x)
       (r := Route.pasted (Host.routing s.cfg.host []) s.dispatchHost.route ticket x) rfl (.inr ⟨ticket,x,rfl⟩)
       (fun ed here => Route.pasted_kept plain say here _ _) (fun none => Route.pasted_none _ none _ _)
-      (Route.pasted_says given (fun _ h => h.gives) every _ _).1.2.2.2.2.2.2
-      (Route.pasted_says given (fun _ h => h.gives) every _ _).2
+      (Route.pasted_says given (fun _ (h : Held k o _) => h.gives) every _ _).1.2.2.2.2.2.2
+      (Route.pasted_says given (fun _ (h : Held k o _) => h.gives) every _ _).2
       (out := Host.pasted s.cfg.host [] s.dispatchHost ticket x) rfl rfl
     exact ⟨_,⟨this.order,this.free,this.timely⟩,this.editor,this.none,this.calm⟩
   | clock now =>
     have mute : (Host.routing s.cfg.host []).Mute (Held k o) Msg.Plain :=
       have h := quiet.mute k o none
-      ⟨h.calls,h.onGesture,h.drag,h.onMagnify,h.onAdjust,h.onDrop,h.pressed,fun _ _ _ no => (nomatch no)⟩
+      ⟨h.calls,h.onGesture,h.drag,h.onMagnify,h.onAdjust,h.onDrop,fun r g command b p tap has own vow x sent => by
+        obtain ⟨c,called,sent⟩ := List.mem_filterMap.mp sent
+        obtain ⟨m,said,rfl⟩ := Option.map_eq_some_iff.mp sent
+        unfold Route.calls at called
+        rw [has] at called
+        obtain ⟨here,eq⟩ := EventDispatch.run_from called
+        rw [eq,show (Host.routing s.cfg.host []).handler = _ from quiet.handler] at said
+        have tapped : c.slot.node.source.handlers.onTap = some m := by
+          cases tap <;> cases phase : c.slot.phase <;> simp_all [EventDispatch.controls]
+        rcases List.mem_cons.mp here with same | around
+        · rw [same] at tapped
+          obtain ⟨y,tap,rfl⟩ := Option.map_eq_some_iff.mp tapped
+          obtain ⟨u,from',rfl⟩ := own.2 g has
+          obtain ⟨n,mem,told⟩ := List.exists_of_findSome?_eq_some tap
+          obtain ⟨m,hit,rfl⟩ := Option.map_eq_some_iff.mp told
+          have plain : m.Plain := by
+            rcases from' n mem with ⟨_,_,gives⟩ | ⟨_,_,_,_,is⟩
+            · exact gives.onTap m hit
+            · rw [is] at hit; cases hit
+          unfold Route.chosen
+          split <;> first | exact plain | exact vow _ _ rfl
+        · obtain ⟨n,_,same⟩ := List.mem_map.mp around
+          rw [← same] at tapped; cases tapped⟩
     have calm := Route.clock_calm (cfg := Host.routing s.cfg.host []) (Q := Msg.Plain) mute every.views
       (Route.State.Plain.lone ready.plain ready.seated) (s.dispatchHost.clock.tick now).now
     obtain ⟨route,new,order,own⟩ := Host.clock_alone s.cfg.host s.dispatchHost now .grid kept calm.says

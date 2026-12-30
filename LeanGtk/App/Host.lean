@@ -1097,7 +1097,7 @@ theorem _root_.LeanGtk.HostInput.Gives.mono {Q' : μ → Prop} (says : ∀ m, Q 
 
 /-- The monitor for protected buttons says nothing. -/
 theorem routing_gives (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) : (routing cfg subs).Gives Q :=
-  ⟨heard,given.commands,given.handler,given.onGesture,given.keyReply,given.table⟩
+  ⟨heard,given.commands,given.handler,given.onGesture,given.keyReply⟩
 
 theorem offer_says {s : State μ lim} (h : s.Every P Q) {xs : List (Pending μ)} (new : ∀ x ∈ xs, Q x.message) :
     (offer s xs).Says P Q := by

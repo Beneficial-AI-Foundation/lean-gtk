@@ -184,7 +184,7 @@ theorem Fit.readied [Unicode.LineEndsAlone] (fit : Fit m) {o : Owner} {w : Windo
   rw [staged_declared] at stage
   obtain ⟨v,there,_,same⟩ := staged_back m o w here
   have all := (stage.windows o w here).1.1
-  exact ⟨k,all.1,all.2,fun r root => (fit.routed o v there).1.plain r (same.symm.trans root)⟩
+  exact ⟨k,all.1.mono fun _ h => h,all.2,fun r root => (fit.routed o v there).1.plain r (same.symm.trans root)⟩
 
 /-- Whether there is anything to publish. -/
 theorem idle_alike {t u : Machine lim} (same : Related t u) : publicationIdle t = publicationIdle u := by
@@ -271,7 +271,7 @@ theorem drawings_alike [Unicode.LineEndsAlone] {t u : Machine lim} (same : Relat
         | none => rfl
         | some e =>
           have every := (new.2.2.2.2 (Held 0 v.1.owner) (Sent 0 v.1.owner) (by rw [← new.2.2.2.1]; exact calm.quiet.gives 0 v.1.owner)).1.1
-          obtain ⟨_,_,_,found,_⟩ := focused_field ⟨every.1,every.2,fun r root => by rw [new.2.2.1] at root; cases root⟩
+          obtain ⟨_,_,_,found,_⟩ := focused_field ⟨every.1.mono fun _ (h : Held 0 _ _) => h,every.2,fun r root => by rw [new.2.2.1] at root; cases root⟩
             (fun r root => by rw [new.2.2.1] at root; cases root) (by rw [some_]; rfl)
           unfold Route.focused at found
           simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at found

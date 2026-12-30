@@ -100,6 +100,7 @@ program, or the route knows that the screen is behind (`Login.Shown`).
 
 **What it asks**, besides the conditions of `login_step_window`, for both runs or for the first of two related ones:
 * every text field on the screen tells the program its text;
+* while a protected button is held, the command that its press kept is no edit of the password (`Route.State.Vowed`);
 * no waiting edit is for a later field than that of the program;
 * every waiting message reaches the program (`Login.Arrives`). A message may belong to a view, as the one of a button that a
   screen reader presses, and that view is still there;
@@ -119,6 +120,7 @@ def login_step_level : Prop :=
     Login.Related m n → m.state.windows[o]? = some v → n.state.windows[o]? = some w → Login.Quiet lim v.cfg.host →
     v.subscriptions = [] → v.host.route.Ready (Login.Held m.state.model.shown.field o) →
     w.host.route.Ready (Login.Held m.state.model.shown.field o) →
+    v.host.route.Vowed Login.Msg.Plain → w.host.route.Vowed Login.Msg.Plain →
     (∀ r, v.host.route.root = some r → r.Each Login.Telling) → (∀ r, w.host.route.root = some r → r.Each Login.Telling) →
     Host.InputAlike (Login.Msg.Alike lim) v.host.route w.host.route i j →
     (Login.Kept v.host i ∨ (∃ e, i = .native e) ∧ Login.Shown m.state.model v.host ∧ Login.Shown n.state.model w.host) → Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' →
@@ -162,6 +164,7 @@ without a restricted profile. Then
 
 * no command waits, and neither a window nor the application hears a subscription;
 * in each window the handlers are those of the program, the views are plain and each text field tells the program its text;
+* while a protected button is held, the command that its press kept is no edit of the password;
 * for each input that waits for a window: every message in it and in the queue of the window reaches the program, none is an edit
   of a later field than that of the program, and the view with the keyboard is not behind the program in a way that counts: its
   field is the one whose edits the program takes, or the secret is about to be empty.
@@ -177,7 +180,7 @@ def login_step_run : Prop :=
       (m.waiting = [] ∧ m.state.subscriptions = []) ∧
       ∀ (o : WindowRoster.Owner) (w : WindowState Login.Msg lim), m.state.windows[o]? = some w →
         w.subscriptions = [] ∧ w.host.route.Ready (Login.Held m.state.model.shown.field o) ∧
-        (∀ r, w.host.route.root = some r → r.Each Login.Telling) ∧
+        (∀ r, w.host.route.root = some r → r.Each Login.Telling) ∧ w.host.route.Vowed Login.Msg.Plain ∧
         ∀ i, (o,i) ∈ m.todo → Login.Arrives w.host i.unread ∧
           Login.Timely m.state.model.shown.field (Login.waiting w.host i.unread) ∧
           Login.Current m.state.model w.host i.unread
