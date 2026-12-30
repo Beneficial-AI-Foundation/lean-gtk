@@ -4,7 +4,12 @@ import LeanGtk.App.Publication
 /-! # No old view replaces what was typed, in every run (Plan.md §4.6 H-5, H-10, §4.9 X-6, review/PLAN.md §4b.stale)
 
 `App/EditorKept.lean` says what one published view does to the editors if it is not new. Here is the same for every run of a
-set of windows: from one published view of a window to the next, if the program has said nothing in between. -/
+set of windows: from one published view of a window to the next, if the program has said nothing in between.
+
+An ordinary application, one that is restricted by classes and one with a grant for each clipboard transfer run different
+budgets. They differ in the input part (`Intake`), and in what the last one does with a grant at the end
+(`Restricted.Scoped.Keeps`). So the proof is for `Flow`, which is the history of any of them, and `Run.flow` and
+`Restricted.Scoped.Trail.flow` say that they are such histories. -/
 
 namespace LeanGtk.Windows.History
 open WindowRoster Presented
@@ -39,45 +44,100 @@ private theorem Settled.keep {m n : Machine σ μ ε ρ lim} {o : Owner} (h : Se
 private theorem Settled.of_state {m n : Machine σ μ ε ρ lim} {o : Owner} (h : Settled m o) (kept : n.Kept)
     (same : n.state = m.state) (changed : n.changed = m.changed) : Settled n o := h.keep kept (by rw [same]) changed
 
-/-- Commands, publication and the choice of the next output forget no message. -/
-private theorem proceed_kept (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
-    (m : Machine σ μ ε ρ lim) (kept : m.Kept) :
-    (staged profile mode p m).1.Kept ∧ (proceed profile p m mode).1.Kept := by
-  have input : (staged profile mode p m).1.Kept := by
+/-- What the host may change between two budgets changes nothing here. -/
+private theorem Settled.quiet {m n : Machine σ μ ε ρ lim} {o : Owner} (h : Settled m o)
+    (same : Restricted.Scoped.Keeps m n) : Settled n o :=
+  h.keep (same.kept h.kept) (same.at (·.renewal) (fun _ => rfl) o) same.changed
+
+/-- What the input part of any budget does to the windows and to what the machine knows. -/
+structure Intake (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) (part : Machine σ μ ε ρ lim × Output μ ε) : Prop where
+  roster : part.1.state.roster = m.state.roster
+  served : ∀ (o : Owner) v, m.state.windows[o]? = some v → ∃ n, part.1.state.windows[o]? = some n ∧ Served v n
+  back : ∀ (o : Owner) n, part.1.state.windows[o]? = some n →
+    ∃ v, m.state.windows[o]? = some v ∧ Served v n ∧ n.host.route.root = v.host.route.root
+  changed : m.changed = true → part.1.changed = true
+  kept : m.Kept → part.1.Kept
+  told : ∀ o, m.Told o → mode.application = id ∨ part.2.processed = [] → part.1.Told o
+
+/-- The input part of the ordinary budget and of the one with classes. -/
+theorem staged_intake (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) : Intake mode m (staged profile mode p m) := by
+  have served (o : Owner) (v : WindowState μ lim) (old : m.state.windows[o]? = some v) :
+      ∃ n, (staged profile mode p m).1.state.windows[o]? = some n ∧ Served v n := by
     cases profile with
+    | none => exact (stage_served mode p m o v old).1
+    | some cfg => exact (stage_served mode p m o v old).2 cfg
+  refine ⟨(stage_actions profile mode p m).1,served,fun o n new => ?_,fun old => ?_,fun kept => ?_,fun o told says => ?_⟩
+  · have steady := (stage_steady profile mode p m o).1
+    rw [new] at steady
+    cases old : m.state.windows[o]? with
+    | none => rw [old] at steady; exact steady.elim
+    | some v =>
+      rw [old] at steady
+      obtain ⟨n',new',served⟩ := served o v old
+      cases new.symm.trans new'
+      exact ⟨v,rfl,served,steady.1⟩
+  · cases profile with
+    | none => exact (stage_changed mode p m old).1
+    | some cfg => exact (stage_changed mode p m old).2 cfg
+  · cases profile with
     | none => exact (stage_kept mode p m kept).1
     | some cfg => exact (stage_kept mode p m kept).2 cfg
-  refine ⟨input,?_⟩
-  have rest := proceed_state profile p m mode
-  have before : (beforeOutput profile mode p (staged profile mode p m)).1.Kept := by
+  · cases profile with
+    | none => exact (stage_told mode p m o told).1 says
+    | some cfg => exact (stage_told mode p m o told).2 cfg says
+
+/-- An input part that differs from another one only in what the host may change. -/
+theorem Intake.keeps {mode : Runtime.Mode μ} {m : Machine σ μ ε ρ lim} {part next : Machine σ μ ε ρ lim × Output μ ε}
+    (h : Intake mode m part) (same : Restricted.Scoped.Keeps part.1 next.1) (said : next.2.processed = part.2.processed) :
+    Intake mode m next := by
+  -- Nothing of this reads a ticket.
+  have moved {v n n' : WindowState μ lim} (eq : Restricted.Scoped.unticketed n' = Restricted.Scoped.unticketed n)
+      (served : Served v n) : Served v n' := by
+    have blind : Served v (Restricted.Scoped.unticketed n) := ⟨served.marks,served.renewal,served.dirty⟩
+    rw [← eq] at blind
+    exact ⟨blind.marks,blind.renewal,blind.dirty⟩
+  refine ⟨same.roster.trans h.roster,fun o v old => ?_,fun o n new => ?_,fun old => same.changed.trans (h.changed old),
+    same.kept ∘ h.kept,fun o told says w new due => ?_⟩
+  · obtain ⟨n,there,served⟩ := h.served o v old
+    have windows := same.windows o
+    rw [there] at windows
+    obtain ⟨n',new,eq⟩ := Option.map_eq_some_iff.mp windows
+    exact ⟨n',new,moved eq served⟩
+  · obtain ⟨n',there,eq⟩ := same.window new
+    obtain ⟨v,old,served,root⟩ := h.back o n' there
+    exact ⟨v,old,moved eq served,(congrArg (fun w : WindowState μ lim => w.host.route.root) eq).trans root⟩
+  · obtain ⟨n',there,eq⟩ := same.window new
+    rw [same.changed]
+    exact h.told o told (by rwa [said] at says) n' there
+      ((congrArg (fun w : WindowState μ lim => w.renewal) eq).symm.trans due)
+
+/-- Commands, publication and the choice of the next output forget no message. -/
+private theorem after_kept (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (part : Machine σ μ ε ρ lim × Output μ ε) (kept : part.1.Kept) : (afterStage profile mode p part).1.Kept := by
+  have rest := output_history profile mode p part
+  have before : (beforeOutput profile mode p part).1.Kept := by
     unfold beforeOutput
     split
-    · exact input
+    · exact kept
     · rename_i done
-      exact publication_kept _ _ _ _ _ (flush_kept _ _ _ input (by simpa using done))
+      exact publication_kept _ _ _ _ _ (flush_kept _ _ _ kept (by simpa using done))
   intro o w found more
   rw [rest.state] at found
   obtain ⟨e,mem⟩ := before o w found more
   exact ⟨e,by rw [rest.todo]; exact mem⟩
 
-private theorem Settled.stage {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
-    {m : Machine σ μ ε ρ lim} {o : Owner} (h : Settled m o)
-    (says : mode.application = id ∨ (staged profile mode p m).2.processed = []) : Settled (staged profile mode p m).1 o := by
-  refine ⟨(proceed_kept profile mode p m h.kept).1,?_,?_⟩
-  · have steady := (stage_steady profile mode p m o).1
-    obtain ⟨w,stored⟩ := Option.isSome_iff_exists.mp h.there
-    rw [stored] at steady
-    cases new : (staged profile mode p m).1.state.windows[o]? with
-    | some _ => rfl
-    | none => rw [new] at steady; exact steady.elim
-  · cases profile with
-    | none => exact (stage_told mode p m o h.told).1 says
-    | some cfg => exact (stage_told mode p m o h.told).2 cfg says
+private theorem Settled.stage {mode : Runtime.Mode μ} {m : Machine σ μ ε ρ lim} {part : Machine σ μ ε ρ lim × Output μ ε}
+    {o : Owner} (h : Settled m o) (input : Intake mode m part) (says : mode.application = id ∨ part.2.processed = []) :
+    Settled part.1 o := by
+  obtain ⟨w,stored⟩ := Option.isSome_iff_exists.mp h.there
+  obtain ⟨n,new,_⟩ := input.served o w stored
+  exact ⟨input.kept h.kept,by rw [new]; rfl,input.told o h.told says⟩
 
 /-- A budget reports the messages of its input part. -/
-private theorem proceed_processed (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
-    (m : Machine σ μ ε ρ lim) : (proceed profile p m mode).2.processed = (staged profile mode p m).2.processed := by
-  rw [(proceed_state profile p m mode).processed]
+theorem after_processed (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (part : Machine σ μ ε ρ lim × Output μ ε) : (afterStage profile mode p part).2.processed = part.2.processed := by
+  rw [(output_history profile mode p part).processed]
   unfold beforeOutput
   split
   · rfl
@@ -97,12 +157,12 @@ theorem published_at (profile : Option Restricted.Profile) (mode : Runtime.Mode 
   rw [slot]
 
 /-- What a budget with a publication left, up to the parts that no editor reads. -/
-theorem proceed_offered {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
-    {m t : Machine σ μ ε ρ lim} (given : offered? profile mode p m = some t) :
-    publicationIdle t = false ∧ (staged profile mode p m).1.busy = false ∧ t = (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).1 ∧
-      ∃ out, (proceed profile p m mode).1.state = (publication profile mode p t out).1.state := by
-  have state := (proceed_state profile p m mode).state
-  unfold offered? at given
+theorem after_offered {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
+    {part : Machine σ μ ε ρ lim × Output μ ε} {t : Machine σ μ ε ρ lim} (given : offering profile part = some t) :
+    publicationIdle t = false ∧ part.1.busy = false ∧ t = (flushCommands profile part.1 part.2).1 ∧
+      ∃ out, (afterStage profile mode p part).1.state = (publication profile mode p t out).1.state := by
+  have state := (output_history profile mode p part).state
+  unfold offering at given
   dsimp only at given
   split at given
   · contradiction
@@ -111,23 +171,23 @@ theorem proceed_offered {profile : Option Restricted.Profile} {mode : Runtime.Mo
   · contradiction
   rename_i work
   cases given
-  refine ⟨by simpa using work,by simpa using done,rfl,(flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).2,
+  refine ⟨by simpa using work,by simpa using done,rfl,(flushCommands profile part.1 part.2).2,
     state.trans ?_⟩
   unfold beforeOutput
   rw [ite_eq_right done]
 
 /-- A window that was just drawn waits for nothing. -/
 private theorem drawn_settled {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
-    {m : Machine σ μ ε ρ lim} {o : Owner} {picture : Picture μ lim} (kept : m.Kept)
-    (did : Offered mode p o (offered? profile mode p m) (.drawn picture)) : Settled (proceed profile p m mode).1 o := by
-  generalize eq : offered? profile mode p m = given at did
+    {part : Machine σ μ ε ρ lim × Output μ ε} {o : Owner} {picture : Picture μ lim} (kept : part.1.Kept)
+    (did : Offered mode p o (offering profile part) (.drawn picture)) : Settled (afterStage profile mode p part).1 o := by
+  generalize eq : offering profile part = given at did
   cases did with
   | @turned t _ turned =>
-    obtain ⟨work,_,_,out,state⟩ := proceed_offered eq
+    obtain ⟨work,_,_,out,state⟩ := after_offered (mode := mode) (p := p) eq
     obtain ⟨x,slot,pub,_⟩ := turned.picture
     have at_ := published_at profile mode p t out o work slot
     rw [← state] at at_
-    refine ⟨(proceed_kept profile mode p m kept).2,by rw [at_]; rfl,fun w stored due => ?_⟩
+    refine ⟨after_kept profile mode p part kept,by rw [at_]; rfl,fun w stored due => ?_⟩
     cases at_.symm.trans stored
     have routed := pub
     unfold post at due routed
@@ -138,31 +198,28 @@ private theorem drawn_settled {profile : Option Restricted.Profile} {mode : Runt
 
 /-- **One budget in which the program says nothing.** The claim about the window stays, unless the window ends, and a view that
 is published then keeps each editor. -/
-private theorem proceed_settled {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
-    {m : Machine σ μ ε ρ lim} {o : Owner} (h : Settled m o)
-    (same : ∀ t, offered? profile mode p m = some t → remodelled p t = false)
-    (says : mode.application = id ∨ (proceed profile p m mode).2.processed = []) :
-    (Offered mode p o (offered? profile mode p m) .kept → Settled (proceed profile p m mode).1 o) ∧
-    ∀ t picture x, offered? profile mode p m = some t → Turned mode p t o (.drawn picture) → slot? p t o = some x →
-      ∃ w, (proceed profile p m mode).1.state.windows[o]? = some w ∧
+private theorem after_settled {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
+    {part : Machine σ μ ε ρ lim × Output μ ε} {o : Owner} (input : Settled part.1 o)
+    (same : ∀ t, offering profile part = some t → remodelled p t = false) :
+    (Offered mode p o (offering profile part) .kept → Settled (afterStage profile mode p part).1 o) ∧
+    ∀ t picture x, offering profile part = some t → Turned mode p t o (.drawn picture) → slot? p t o = some x →
+      ∃ w, (afterStage profile mode p part).1.state.windows[o]? = some w ∧
         (w.host.route.focus = x.2.host.route.focus → x.2.host.route.Keeps w.host.route) := by
-  rw [proceed_processed] at says
-  have input := h.stage says
-  have issued := issue_history profile (staged profile mode p m).1 (staged profile mode p m).2
-  have all := (proceed_kept profile mode p m h.kept).2
-  have command (rest : (staged profile mode p m).1.busy = false) :
-      Settled (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).1 o :=
+  have issued := issue_history profile part.1 part.2
+  have all := after_kept profile mode p part input.kept
+  have command (rest : part.1.busy = false) :
+      Settled (flushCommands profile part.1 part.2).1 o :=
     input.keep (flush_kept _ _ _ input.kept rest) (issued.renewals (input.kept.idle rest) o) issued.changed
   -- The slot of a stored window without a change does not ask for new texts, unless its declaration is refused.
-  have calm {t : Machine σ μ ε ρ lim} {x : Slot μ × WindowState μ lim} (given : offered? profile mode p m = some t)
+  have calm {t : Machine σ μ ε ρ lim} {x : Slot μ × WindowState μ lim} (given : offering profile part = some t)
       (slot : slot? p t o = some x) (fine : refused p t = false) :
       x.2.renewal ≠ .due ∧ offeredWindow (remodelled p t) x.2 = x.2 := by
-    obtain ⟨_,rest,rfl,_⟩ := proceed_offered given
+    obtain ⟨_,rest,rfl,_⟩ := after_offered (mode := mode) (p := p) given
     obtain ⟨mem,rfl⟩ := paintedSlot_mem slot
     have no := same _ given
-    have quiet : (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).1.changed = false := by
-      have none_ : (selection p (flushCommands profile (staged profile mode p m).1
-          (staged profile mode p m).2).1).2.2.2.isNone = true := by
+    have quiet : (flushCommands profile part.1 part.2).1.changed = false := by
+      have none_ : (selection p (flushCommands profile part.1
+          part.2).1).2.2.2.isNone = true := by
         unfold refused at fine
         revert fine
         cases (selection p _).2.2.2 <;> simp
@@ -176,12 +233,12 @@ private theorem proceed_settled {profile : Option Restricted.Profile} {mode : Ru
       rw [none_] at there
       contradiction
   refine ⟨fun did => ?_,fun t picture x given turned slot => ?_⟩
-  · generalize eq : offered? profile mode p m = given at did
+  · generalize eq : offering profile part = given at did
     cases did with
     | idle =>
-      have changed := (proceed_state profile p m mode).changed
-      have state := (proceed_state profile p m mode).state
-      unfold offered? at eq
+      have changed := (output_history profile mode p part).changed
+      have state := (output_history profile mode p part).state
+      unfold offering at eq
       dsimp only at eq
       unfold beforeOutput at changed state
       split at eq
@@ -193,14 +250,14 @@ private theorem proceed_settled {profile : Option Restricted.Profile} {mode : Ru
       split at eq
       · rename_i idle
         have same := (publication_map profile mode p
-          (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).1
-          (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).2).2
+          (flushCommands profile part.1 part.2).1
+          (flushCommands profile part.1 part.2).2).2
         rw [ite_eq_left idle] at same
         rw [same] at changed state
         exact (command (by simpa using done)).of_state all state changed
       · contradiction
     | @turned t _ turned =>
-      obtain ⟨work,rest,made,out,state⟩ := proceed_offered eq
+      obtain ⟨work,rest,made,out,state⟩ := after_offered (mode := mode) (p := p) eq
       generalize c : Outcome.kept = did at turned
       cases turned with
       | drawn => contradiction
@@ -223,7 +280,7 @@ private theorem proceed_settled {profile : Option Restricted.Profile} {mode : Ru
         | false =>
           obtain ⟨old,offer⟩ := calm eq slot bad
           exact old ((paint_waits _ _ _ _ _ pub bad (same t eq)).symm.trans due)
-  · obtain ⟨work,_,_,out,state⟩ := proceed_offered given
+  · obtain ⟨work,_,_,out,state⟩ := after_offered (mode := mode) (p := p) given
     obtain ⟨x',slot',pub,_⟩ := turned.picture
     cases slot.symm.trans slot'
     have at_ := published_at profile mode p t out o work slot
@@ -251,21 +308,6 @@ private theorem Settled.accept {t : Machine σ μ ε ρ lim} {i : Input μ ρ} {
     (h : Settled m o) (rest : m.busy = false) (ok : accept m i = .ok (t,errors)) : Settled t o :=
   h.keep ((accept_admitted ok).kept rest h.kept) ((accept_admitted ok).renewals o) (accept_admitted ok).changed
 
-private theorem fileDrop_changed {n : Machine σ μ ε ρ lim} {o : Owner} {d : FileDrop.Drop lim}
-    (ok : m.fileDrop o d = some n) : n.changed = m.changed := by
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp ok
-  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
-  cases rest; rfl
-
-/-- A drop of files needs a machine without unfinished input. -/
-theorem fileDrop_idle {n : Machine σ μ ε ρ lim} {o : Owner} {d : FileDrop.Drop lim}
-    (ok : m.fileDrop o d = some n) : m.busy = false := by
-  obtain ⟨_,targets,_⟩ := Option.bind_eq_some_iff.mp ok
-  unfold Machine.fileTargets at targets
-  cases busy : m.busy with
-  | false => rfl
-  | true => simp [busy,guard,failure] at targets
-
 /-- A change of the host between two budgets forgets no message. -/
 private theorem Between.kept {n : Machine σ μ ε ρ lim} {change : Change μ lim} (b : Between m change n)
     (kept : m.Kept) : n.Kept := by
@@ -274,7 +316,7 @@ private theorem Between.kept {n : Machine σ μ ε ρ lim} {change : Change μ l
   cases b with
   | clipboard ok => exact idle (completeClipboard_ok ok).1 (completeClipboard_ok ok).2.1
   | paste ok => exact idle (completePaste_ok ok).1 (completePaste_ok ok).2.1
-  | drop ok => exact idle (fileDrop_idle ok) (Machine.fileDrop_queued _ _ _ _ ok).1
+  | drop ok => exact idle (Machine.fileDrop_quiet ok).1 (Machine.fileDrop_queued _ _ _ _ ok).1
   | drive | discard => exact kept
   | interrupt q =>
     intro o w found more
@@ -287,28 +329,6 @@ private theorem Between.kept {n : Machine σ μ ε ρ lim} {change : Change μ l
       exact kept q v old more
     · exact kept o w found more
 
-/-- **No message is forgotten in any run**, ordinary or restricted. -/
-theorem Run.kept (run : Run profile p cfg mode serialize m entries) : m.Kept := by
-  induction run with
-  | @start _ out ok =>
-    rw [launch_seed] at ok
-    cases found : seed p cfg serialize with
-    | error err => rw [found] at ok; contradiction
-    | ok first =>
-      rw [found] at ok
-      have turn : proceed profile p first mode = _ := Except.ok.inj ok
-      have := (proceed_kept profile mode p first (seed_kept found)).2
-      rwa [turn] at this
-  | step before ok ih =>
-    obtain ⟨rest,t,_,_,accepted,turn,_⟩ := advance_accepted ok
-    have := (proceed_kept profile mode p t ((accept_admitted accepted).kept rest ih)).2
-    rwa [turn] at this
-  | resume before ok ih =>
-    have := (proceed_kept profile mode p _ ih).2
-    rwa [ok] at this
-  | host _ between ih => exact between.kept ih
-  | rejected _ _ ih => exact ih
-
 /-- Nor does it say anything for the program. -/
 private theorem Settled.between {n : Machine σ μ ε ρ lim} {change : Change μ lim} {o : Owner} (h : Settled m o)
     (b : Between m change n) : Settled n o := by
@@ -316,7 +336,7 @@ private theorem Settled.between {n : Machine σ μ ε ρ lim} {change : Change �
   cases b with
   | clipboard ok => exact h.of_state kept (completeClipboard_ok ok).2.1 (completeClipboard_changed ok)
   | paste ok => exact h.of_state kept (completePaste_ok ok).2.1 (completePaste_changed ok)
-  | drop ok => exact h.of_state kept (Machine.fileDrop_queued _ _ _ _ ok).1 (fileDrop_changed ok)
+  | drop ok => exact h.of_state kept (Machine.fileDrop_queued _ _ _ _ ok).1 (Machine.fileDrop_quiet ok).2.2
   | drive | discard => exact h.of_state kept rfl rfl
   | interrupt q =>
     refine h.keep kept ?_ rfl
@@ -328,66 +348,138 @@ private theorem Settled.between {n : Machine σ μ ε ρ lim} {change : Change �
       cases m.state.windows[o]? <;> rfl
     · rfl
 
-/-- What an entry with a budget did, from the machine that ran it. -/
-theorem Run.budget (run : Run profile p cfg mode serialize m entries) {pre : List (Entry σ μ ε ρ lim)}
-    {e : Entry σ μ ε ρ lim} (last : entries = pre ++ [e]) :
-    (∃ s, e.source? p cfg serialize = some s ∧ s.Kept ∧ m = (proceed profile p s mode).1 ∧
-      (∀ out, e.report? = some out → out.processed = (proceed profile p s mode).2.processed) ∧
-      (∃ out, e.report? = some out) ∧
-      ∀ o, (∃ prior, Run profile p cfg mode serialize prior pre ∧ (Settled prior o → Settled s o)) ∨ pre = []) ∨
-    (e.source? p cfg serialize = none ∧
-      ∃ prior, Run profile p cfg mode serialize prior pre ∧ ∀ o, Settled prior o → Settled m o) := by
-  cases run with
-  | @start _ out ok =>
-    obtain ⟨rfl,rfl⟩ : pre = [] ∧ e = ⟨none,.start out,m⟩ := by
-      cases pre with
-      | nil => exact ⟨rfl,(List.singleton_inj.mp last).symm⟩
-      | cons x xs => simp at last
+/-- What a call hands to its budget: the machine itself, or an idle one with a new input. -/
+def Admits (m s : Machine σ μ ε ρ lim) : Prop :=
+  s = m ∨ m.busy = false ∧ ∃ (i : Input μ ρ) (errors : List Error), accept m i = .ok (s,errors)
+
+/-- What an entry reports of the budget that ran. -/
+def Entry.Tells (e : Entry σ μ ε ρ lim) (part : Machine σ μ ε ρ lim × Output μ ε) : Prop :=
+  ∃ out, e.report? = some out ∧ out.processed = part.2.processed
+
+/-- A history of any application: each budget has the input part `stage`, and what comes after its output changes only what
+the host may change. Such changes need no entry. -/
+inductive Flow (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (serialize : Bool) (stage : Machine σ μ ε ρ lim → Machine σ μ ε ρ lim × Output μ ε) :
+    Machine σ μ ε ρ lim → List (Entry σ μ ε ρ lim) → Prop where
+  | start {first m e} : seed p cfg serialize = .ok first → e.source? p cfg serialize = some first → e.Tells (stage first) →
+      Restricted.Scoped.Keeps (afterStage profile mode p (stage first)).1 m → Flow profile mode p cfg serialize stage m [e]
+  | turn {m s n entries e} : Flow profile mode p cfg serialize stage m entries → Admits m s →
+      e.source? p cfg serialize = some s → e.Tells (stage s) →
+      Restricted.Scoped.Keeps (afterStage profile mode p (stage s)).1 n →
+      Flow profile mode p cfg serialize stage n (entries ++ [e])
+  | change {m n entries e c} : Flow profile mode p cfg serialize stage m entries → e.source? p cfg serialize = none →
+      Between m c n → Flow profile mode p cfg serialize stage n (entries ++ [e])
+  | rejected {m entries e} : Flow profile mode p cfg serialize stage m entries → e.source? p cfg serialize = none →
+      Flow profile mode p cfg serialize stage m (entries ++ [e])
+  | quiet {m n entries} : Flow profile mode p cfg serialize stage m entries → Restricted.Scoped.Keeps m n →
+      Flow profile mode p cfg serialize stage n entries
+
+/-- Every run is one. -/
+theorem Run.flow (run : Run profile p cfg mode serialize m entries) :
+    Flow profile mode p cfg serialize (staged profile mode p) m entries := by
+  have told (s : Machine σ μ ε ρ lim) : (proceed profile p s mode).2.processed = (staged profile mode p s).2.processed := by
+    rw [proceed_eq]; exact after_processed ..
+  induction run with
+  | @start m out ok =>
     rw [launch_seed] at ok
     cases found : seed p cfg serialize with
     | error err => rw [found] at ok; contradiction
     | ok first =>
       rw [found] at ok
       have turn : proceed profile p first mode = (m,out) := Except.ok.inj ok
-      refine .inl ⟨first,by simp only [Entry.source?,found]; rfl,seed_kept found,by rw [turn],?_,⟨_,rfl⟩,fun _ => .inr rfl⟩
-      intro out' same
-      cases same
-      rw [turn]
-  | @step prior _ i _ out before ok =>
-    obtain ⟨rfl,rfl⟩ := List.append_singleton_inj.mp last
+      refine .start found (by simp only [Entry.source?,found]; rfl) ⟨out,rfl,?_⟩ (.of_state ?_ ?_ ?_ ?_)
+      · rw [← told,turn]
+      all_goals rw [← proceed_eq,turn]
+  | @step prior _ i _ out before ok ih =>
     obtain ⟨rest,t,errors,report,accepted,turn,same⟩ := advance_accepted ok
-    refine .inl ⟨t,by simp only [Entry.source?,accepted]; rfl,(accept_admitted accepted).kept rest before.kept,by rw [turn],?_,⟨_,rfl⟩,
-      fun o => .inl ⟨prior,before,fun h => h.accept rest accepted⟩⟩
-    intro out' eq
-    cases eq
-    rw [turn,same]
-  | @resume prior _ _ out before ok =>
+    refine .turn ih (.inr ⟨rest,i,errors,accepted⟩) (by simp only [Entry.source?,accepted]; rfl) ⟨out,rfl,?_⟩
+      (.of_state ?_ ?_ ?_ ?_)
+    · rw [← told,turn,same]
+    all_goals rw [← proceed_eq,turn]
+  | @resume prior _ _ out before ok ih =>
+    refine .turn ih (.inl rfl) rfl ⟨out,rfl,?_⟩ (.of_state ?_ ?_ ?_ ?_)
+    · rw [← told,ok]
+    all_goals rw [← proceed_eq,ok]
+  | host _ between ih => exact .change ih rfl between
+  | rejected _ _ ih => exact .rejected ih rfl
+
+variable {stage : Machine σ μ ε ρ lim → Machine σ μ ε ρ lim × Output μ ε}
+
+private theorem Admits.kept {s : Machine σ μ ε ρ lim} (h : Admits m s) (kept : m.Kept) : s.Kept := by
+  rcases h with rfl | ⟨rest,_,_,ok⟩
+  · exact kept
+  · exact (accept_admitted ok).kept rest kept
+
+/-- **No message is forgotten in any run**, ordinary or restricted. -/
+theorem Flow.kept (input : ∀ s, Intake mode s (stage s)) (flow : Flow profile mode p cfg serialize stage m entries) :
+    m.Kept := by
+  induction flow with
+  | start found _ _ same => exact same.kept (after_kept _ _ _ _ ((input _).kept (seed_kept found)))
+  | turn _ admits _ _ same ih => exact same.kept (after_kept _ _ _ _ ((input _).kept (admits.kept ih)))
+  | change _ _ between ih => exact between.kept ih
+  | rejected _ _ ih => exact ih
+  | quiet _ same ih => exact same.kept ih
+
+/-- What the last entry did, from the machine whose budget it ran. -/
+theorem Flow.last (input : ∀ s, Intake mode s (stage s)) (flow : Flow profile mode p cfg serialize stage m entries)
+    {pre : List (Entry σ μ ε ρ lim)} {e : Entry σ μ ε ρ lim} (last : entries = pre ++ [e]) :
+    (∃ s, e.source? p cfg serialize = some s ∧ s.Kept ∧ e.Tells (stage s) ∧
+      Restricted.Scoped.Keeps (afterStage profile mode p (stage s)).1 m ∧
+      ((∃ prior, Flow profile mode p cfg serialize stage prior pre ∧ ∀ o, Settled prior o → Settled s o) ∨ pre = [])) ∨
+    (e.source? p cfg serialize = none ∧
+      ∃ prior, Flow profile mode p cfg serialize stage prior pre ∧ ∀ o, Settled prior o → Settled m o) := by
+  induction flow with
+  | @start first m e' found source tells same =>
+    obtain ⟨rfl,rfl⟩ : pre = [] ∧ e = e' := by
+      cases pre with
+      | nil => exact ⟨rfl,(List.singleton_inj.mp last).symm⟩
+      | cons x xs => simp at last
+    exact .inl ⟨first,source,seed_kept found,tells,same,.inr rfl⟩
+  | @turn prior s n entries e' before admits source tells same =>
     obtain ⟨rfl,rfl⟩ := List.append_singleton_inj.mp last
-    refine .inl ⟨prior,rfl,before.kept,by rw [ok],?_,⟨_,rfl⟩,fun o => .inl ⟨prior,before,id⟩⟩
-    intro out' eq
-    cases eq
-    rw [ok]
-  | @host prior _ change _ before between =>
+    refine .inl ⟨s,source,admits.kept (before.kept input),tells,same,.inl ⟨prior,before,fun o h => ?_⟩⟩
+    rcases admits with rfl | ⟨rest,_,_,ok⟩
+    · exact h
+    · exact h.accept rest ok
+  | @change prior _ _ _ _ before source between =>
     obtain ⟨rfl,rfl⟩ := List.append_singleton_inj.mp last
-    exact .inr ⟨rfl,prior,before,fun o h => h.between between⟩
-  | rejected before _ =>
+    exact .inr ⟨source,prior,before,fun o h => h.between between⟩
+  | @rejected prior _ _ before source =>
     obtain ⟨rfl,rfl⟩ := List.append_singleton_inj.mp last
-    exact .inr ⟨rfl,m,before,fun _ => id⟩
+    exact .inr ⟨source,prior,before,fun _ => id⟩
+  | quiet _ same ih =>
+    rcases ih last with ⟨s,source,kept,tells,left,from_⟩ | ⟨none_,prior,before,move⟩
+    · exact .inl ⟨s,source,kept,tells,left.trans same,from_⟩
+    · exact .inr ⟨none_,prior,before,fun o h => (move o h).quiet same⟩
+
+/-- What one entry did to one address. -/
+abbrev Flow.Did (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (serialize : Bool) (stage : Machine σ μ ε ρ lim → Machine σ μ ε ρ lim × Output μ ε)
+    (o : Owner) (e : Entry σ μ ε ρ lim) : Outcome μ lim → Prop :=
+  Offered mode p o ((e.source? p cfg serialize).bind fun s => offering profile (stage s))
+
+/-- The entry says nothing about the texts of the program (`Silent`). -/
+def Flow.Silent (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (serialize : Bool) (stage : Machine σ μ ε ρ lim → Machine σ μ ε ρ lim × Output μ ε)
+    (e : Entry σ μ ε ρ lim) : Prop :=
+  (∀ t, ((e.source? p cfg serialize).bind fun s => offering profile (stage s)) = some t → remodelled p t = false) ∧
+    (mode.application = id ∨ ∀ out, e.report? = some out → out.processed = [])
 
 /-- After a view of a window, and as long as the program says nothing, the window waits for no new text. -/
-private theorem Run.settled {o : Owner} {pre : List (Entry σ μ ε ρ lim)} {first : Entry σ μ ε ρ lim}
-    {picture : Picture μ lim} (drawn : Did profile mode p cfg serialize o first (.drawn picture))
-    (mid : List (Entry σ μ ε ρ lim)) :
-    ∀ {m}, Run profile p cfg mode serialize m (pre ++ first :: mid) →
-      (∀ d ∈ mid, Did profile mode p cfg serialize o d .kept ∧ Silent profile mode p cfg serialize d) → Settled m o := by
+private theorem Flow.settled (input : ∀ s, Intake mode s (stage s)) {o : Owner} {pre : List (Entry σ μ ε ρ lim)}
+    {first : Entry σ μ ε ρ lim} {picture : Picture μ lim}
+    (drawn : Flow.Did profile mode p cfg serialize stage o first (.drawn picture)) (mid : List (Entry σ μ ε ρ lim)) :
+    ∀ {m}, Flow profile mode p cfg serialize stage m (pre ++ first :: mid) →
+      (∀ d ∈ mid, Flow.Did profile mode p cfg serialize stage o d .kept ∧ Flow.Silent profile mode p cfg serialize stage d) →
+      Settled m o := by
   induction size : mid.length generalizing mid with
   | zero =>
     cases List.eq_nil_of_length_eq_zero size
-    intro m run _
-    unfold Did at drawn
-    rcases run.budget rfl with ⟨s,source,held,rfl,_⟩ | ⟨none_,_⟩
+    intro m flow _
+    unfold Flow.Did at drawn
+    rcases flow.last input rfl with ⟨s,source,held,_,same,_⟩ | ⟨none_,_⟩
     · rw [source] at drawn
-      exact drawn_settled held drawn
+      exact (drawn_settled ((input s).kept held) drawn).quiet same
     · rw [none_] at drawn
       generalize c : Outcome.drawn picture = made at drawn
       cases drawn
@@ -395,21 +487,64 @@ private theorem Run.settled {o : Owner} {pre : List (Entry σ μ ε ρ lim)} {fi
   | succ n ih =>
     rcases List.eq_nil_or_concat mid with rfl | ⟨mid,d,rfl⟩ <;> try rw [List.concat_eq_append] at *
     · contradiction
-    intro m run quiet
+    intro m flow quiet
     obtain ⟨kept,silent⟩ := quiet d (by simp)
-    have before {prior} (r : Run profile p cfg mode serialize prior (pre ++ first :: mid)) : Settled prior o :=
+    have before {prior} (r : Flow profile mode p cfg serialize stage prior (pre ++ first :: mid)) : Settled prior o :=
       ih mid (by simpa using size) r fun x mem => quiet x (by simp [mem])
-    rcases run.budget (pre := pre ++ first :: mid) (e := d) (by simp) with ⟨s,source,_,rfl,report,⟨out,told⟩,from_⟩ | ⟨_,prior,r,move⟩
-    · rcases from_ o with ⟨prior,r,move⟩ | no
-      · unfold Did at kept
-        unfold Silent at silent
-        rw [source] at kept silent
-        exact (proceed_settled (move (before r)) silent.1
-          (silent.2.imp_right fun none_ => (report out told).symm.trans (none_ out told))).1 kept
-      · simp at no
+    rcases flow.last input (pre := pre ++ first :: mid) (e := d) (by simp) with
+      ⟨s,source,_,⟨out,told,said⟩,same,⟨prior,r,move⟩ | no⟩ | ⟨_,prior,r,move⟩
+    · unfold Flow.Did at kept
+      unfold Flow.Silent at silent
+      rw [source] at kept silent
+      have settled := (move o (before r)).stage (input s) (silent.2.imp_right fun none_ => said.symm.trans (none_ out told))
+      exact ((after_settled (mode := mode) (p := p) settled silent.1).1 kept).quiet same
+    · simp at no
     · exact move o (before r)
 
 /-- **No view replaces what was typed unless the program has said something since the last one.** -/
+theorem Flow.editor_kept (input : ∀ s, Intake mode s (stage s)) {o : Owner} {pre mid : List (Entry σ μ ε ρ lim)}
+    {first last : Entry σ μ ε ρ lim} {picture picture' : Picture μ lim}
+    (flow : Flow profile mode p cfg serialize stage m (pre ++ first :: mid ++ [last]))
+    (drawn : Flow.Did profile mode p cfg serialize stage o first (.drawn picture))
+    (between : ∀ d ∈ mid, Flow.Did profile mode p cfg serialize stage o d .kept)
+    (silent : ∀ d ∈ mid ++ [last], Flow.Silent profile mode p cfg serialize stage d)
+    (again : Flow.Did profile mode p cfg serialize stage o last (.drawn picture')) :
+    ∃ t x w, ((last.source? p cfg serialize).bind fun s => offering profile (stage s)) = some t ∧ slot? p t o = some x ∧
+      m.state.windows[o]? = some w ∧
+      (w.host.route.focus = x.2.host.route.focus → x.2.host.route.Keeps w.host.route) := by
+  have quiet := silent last (by simp)
+  unfold Flow.Did at again
+  unfold Flow.Silent at quiet
+  rcases flow.last input rfl with ⟨s,source,_,⟨out,told,said⟩,same,⟨prior,r,move⟩ | no⟩ | ⟨none_,_⟩
+  · have held := move o (Flow.settled input drawn mid r fun d mem => ⟨between d mem,silent d (by simp [mem])⟩)
+    rw [source] at again quiet ⊢
+    have all := (after_settled (mode := mode) (p := p) (held.stage (input s) (quiet.2.imp_right fun none_ => said.symm.trans (none_ out told)))
+      quiet.1).2
+    change Offered mode p o (offering profile (stage s)) _ at again
+    change ∃ t x w, offering profile (stage s) = some t ∧ _
+    generalize eq : offering profile (stage s) = given at again all
+    cases again with
+    | @turned t _ turned =>
+      obtain ⟨x,slot,_⟩ := turned.picture
+      obtain ⟨w,there,keeps⟩ := all t picture' x rfl turned slot
+      have windows := same.windows o
+      rw [there] at windows
+      obtain ⟨w',new,eq⟩ := Option.map_eq_some_iff.mp windows
+      refine ⟨t,x,w',rfl,slot,new,?_⟩
+      have focus : (Restricted.Scoped.unticketed w').host.route.focus = (Restricted.Scoped.unticketed w).host.route.focus := by
+        rw [eq]
+      have editor : (Restricted.Scoped.unticketed w').host.route.editor =
+          (Restricted.Scoped.unticketed w).host.route.editor := by rw [eq]
+      have areas (q) : (Restricted.Scoped.unticketed w').host.route.written q =
+          (Restricted.Scoped.unticketed w).host.route.written q := by rw [eq]
+      exact fun held => (keeps (focus.symm.trans held)).congr rfl (fun _ => rfl) editor areas
+  · simp at no
+  · rw [none_] at again
+    generalize c : Outcome.drawn picture' = made at again
+    cases again
+    contradiction
+
+/-- The same for a run with the ordinary budgets or with those of classes. -/
 theorem Run.editor_kept {o : Owner} {pre mid : List (Entry σ μ ε ρ lim)} {first last : Entry σ μ ε ρ lim}
     {picture picture' : Picture μ lim} (run : Run profile p cfg mode serialize m (pre ++ first :: mid ++ [last]))
     (drawn : Did profile mode p cfg serialize o first (.drawn picture))
@@ -418,28 +553,7 @@ theorem Run.editor_kept {o : Owner} {pre mid : List (Entry σ μ ε ρ lim)} {fi
     (again : Did profile mode p cfg serialize o last (.drawn picture')) :
     ∃ t x w, (last.source? p cfg serialize).bind (offered? profile mode p) = some t ∧ slot? p t o = some x ∧
       m.state.windows[o]? = some w ∧
-      (w.host.route.focus = x.2.host.route.focus → x.2.host.route.Keeps w.host.route) := by
-  have quiet := silent last (by simp)
-  unfold Did at again
-  unfold Silent at quiet
-  rcases run.budget rfl with ⟨s,source,_,rfl,report,⟨out,told⟩,from_⟩ | ⟨none_,_⟩
-  · rcases from_ o with ⟨prior,r,move⟩ | no
-    · have held := move (Run.settled drawn mid r fun d mem => ⟨between d mem,silent d (by simp [mem])⟩)
-      rw [source] at again quiet ⊢
-      have all := (proceed_settled held quiet.1
-        (quiet.2.imp_right fun none_ => (report out told).symm.trans (none_ out told))).2
-      change Offered mode p o (offered? profile mode p s) _ at again
-      change ∃ t x w, offered? profile mode p s = some t ∧ _
-      generalize eq : offered? profile mode p s = given at again all
-      cases again with
-      | @turned t _ turned =>
-        obtain ⟨x,slot,_⟩ := turned.picture
-        obtain ⟨w,there,keeps⟩ := all t picture' x rfl turned slot
-        exact ⟨t,x,w,rfl,slot,there,keeps⟩
-    · simp at no
-  · rw [none_] at again
-    generalize c : Outcome.drawn picture' = made at again
-    cases again
-    contradiction
+      (w.host.route.focus = x.2.host.route.focus → x.2.host.route.Keeps w.host.route) :=
+  run.flow.editor_kept (staged_intake profile mode p) drawn between silent again
 
 end LeanGtk.Windows.History

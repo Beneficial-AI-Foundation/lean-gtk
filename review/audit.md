@@ -140,8 +140,8 @@ Statements:
     `latency_loop_off`, `latency_loop_received` and `vsync_loop_off`, now in the table.
     *Repair:* **descriptions repaired** in the commit that adds this finding: they name the starts and the neighbour, or what is
     not covered. **Proofs repaired** in row 3.scoped for the activation history, `serialized_paste_input` and the window runtime, the last
-    also for a profile that allows the clipboard by class. **Open:** rows 4b.kept.scoped (`editor_kept`, `single_line_*`) and
-    4b.scoped (sign-in program).
+    also for a profile that allows the clipboard by class. Row 4b.kept.scoped did the same for `editor_kept`,
+    `editor_renewed` and `single_line_*`. **Open:** row 4b.scoped (sign-in program).
 
 ## Faults that I planted
 
@@ -390,7 +390,8 @@ statement itself, (b) by another one with a name, or (c) by nothing.
 | `randr_monitor_reachable` | (b) | `scoped_randr_monitor_reachable` |
 | `login_route` and its parts, `login_frame_now`, `login_frame_next`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | (a) | They are about one call or one moment. The conditions of `login_route` are proved only by `login_route_run` |
 | `window_runtime_order` and the other statements about one turn | in part | `scoped_commands` and `restricted_queue_order` have the order of the commands |
-| `editor_kept`, `single_line_editor`, `single_line_seated`, `single_line_password` | **(c)** | |
+| `editor_kept`, `editor_renewed` | (b), was (c) | `scoped_editor_kept`, `scoped_editor_renewed`, new in row 4b.kept.scoped |
+| `single_line_editor`, `single_line_seated`, `single_line_password` | (b), was (c) | `scoped_line_editor`, `scoped_line_seated`, `scoped_line_password`, new in row 4b.kept.scoped |
 | `login_channels`, `login_origin`, `login_route_run`, `login_step_telling` | **(c)** | |
 | `login_relation_start`, `login_step_changes`, `login_step_window`, `login_step_level` | **(c)** | |
 | `live_ledger_replay`, `serial_unique_across_windows`, `window_mint_scope`, `window_host_ledgers`, `window_history_prefix` | (b), was (c) | `scoped_ledger_replay`, `scoped_serial_unique`, `scoped_mint_scope`, `scoped_host_ledgers`, `scoped_history_prefix`, new in row 3.scoped |

@@ -456,10 +456,10 @@ theorem Trail.issued (run : Trail cfg p rc config mode m entries) {r : Commands.
     cases change
     exact (ih full).kept full full
 
-theorem Trail.trans (run : Trail cfg p rc config mode m entries) (same : n.state = m.state)
-    (scope : n.scope = m.scope) (slot : n.clipboard = m.clipboard ∨ n.clipboard = none)
-    (waiting : n.waiting = m.waiting := by rfl) : Trail cfg p rc config mode n entries :=
-  run.host (.of_state same waiting) (.of_scope scope) slot
+theorem Trail.trans (run : Trail cfg p rc config mode m entries) (same : Keeps m n)
+    (scope : n.scope = m.scope) (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) :
+    Trail cfg p rc config mode n entries :=
+  run.host same (.of_scope scope) slot
 
 /-! ## The read with a grant -/
 

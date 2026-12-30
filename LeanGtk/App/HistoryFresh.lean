@@ -587,11 +587,11 @@ theorem Run.calls (run : Run profile p cfg mode serialize m entries) :
     refine ih.call (e := ⟨some m,.step i out,next⟩) ?_
     simp only [Entry.contribution,accepted]
     exact step_sound idle accepted (staged_portion profile mode p t) ih.fresh.born
-      (.of_state (by rw [turn]) (by rw [turn])) (by rw [turn,reported])
+      (.of_state (by rw [turn]) (by rw [turn]) (by rw [turn]) (by rw [turn])) (by rw [turn,reported])
   | @resume m entries next out _ ok ih =>
     rw [proceed_eq] at ok
     exact ih.call (e := ⟨some m,.resume out,next⟩) (resume_sound (staged_portion profile mode p m) ih.fresh.born
-      (.of_state (by rw [ok]) (by rw [ok])) (by rw [ok]))
+      (.of_state (by rw [ok]) (by rw [ok]) (by rw [ok]) (by rw [ok])) (by rw [ok]))
   | @host m entries change next _ ok ih =>
     obtain ⟨serial,clock,roster,ledgers⟩ := ok.keeps
     exact ih.call (e := ⟨some m,.host change,next⟩) (silent_sound ih.fresh.born serial clock roster ledgers)
