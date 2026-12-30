@@ -324,6 +324,15 @@ import LeanGtk.Spec.Privacy.LoginFrame
 import LeanGtk.Proofs.Privacy.LoginFrame
 import LeanGtk.Spec.Privacy.LoginStep
 import LeanGtk.Proofs.Privacy.LoginStep
+import LeanGtk.Proofs.Correctness.SingleLine
+import LeanGtk.Spec.Correctness.SingleLine
+import LeanGtk.Text.Unicode.TableFacts
+import LeanGtk.Text.Unicode.LineEnds
+import LeanGtk.Tree.Lined
+import LeanGtk.Event.Lined
+import LeanGtk.Proofs.Privacy.LoginRoute
+import LeanGtk.Spec.Privacy.LoginRoute
+import LeanGtk.App.LoginRoute
 import LeanGtk.Tree.Origin
 import LeanGtk.App.Origin
 import LeanGtk.App.LoginOrigin
