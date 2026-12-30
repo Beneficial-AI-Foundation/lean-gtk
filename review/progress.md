@@ -622,12 +622,13 @@ app effect. For the positive case, test two distinct edits that the program actu
 | 4b.route | Related machines with the invariant and related events: equal errors, equal shape of what is sent, related router states, by class of event | 4b.line | App/Route,Privacy/LoginStep | wt | split (into 4b.route.text, 4b.seat, 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer, 4b.route.batch) |
 | 4b.route.text | Two alike routes stay alike after the answer to a paste and after a text event | 4b.line | App/LoginRoute,App/Route | wt | done (2026-12-30) |
 | 4b.seat | A one-line editor exists only while a view has the keyboard (`State.Seated`), in every reachable machine | 4b.route.text | App/LoginRoute,App/Route | wt | doing (2026-12-30) |
+| 4b.kind | A view with an editor of one line has none of several lines, and a focused password field has no tap handler (`State.Fielded`), in every reachable machine. `login_route_keys` assumes it | 4b.seat | App/LoginRoute,App/LoginOrigin | wt | doing (2026-12-30) |
 | 4b.route.keys | The same for keys and for a refused cut | 4b.seat | App/LoginRoute,App/Route | wt | doing (2026-12-30) |
 | 4b.route.focus | The same for `requestFocus`, `close` and `rescale` | 4b.seat | App/LoginRoute,App/Route | wt | todo |
 | 4b.route.time | The same for `clock`, `expired` and `deadline` | 4b.route.text | App/LoginRoute/Time | wt | todo |
 | 4b.route.present | The same for `present` | 4b.route.text | App/LoginRoute/Present | wt | todo |
 | 4b.route.pointer | The same for the pointer, scroll, pinch, window events and `cancelPointer` | 4b.route.keys, 4b.route.focus, 4b.route.time | App/LoginRoute,App/Route | wt | todo |
-| 4b.route.batch | The same for several events in one batch, and one statement for the whole router | 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer | App/LoginRoute,App/Route,Spec/Privacy/LoginRoute | wt | todo |
+| 4b.route.batch | The same for several events in one batch, and one statement for the whole router | 4b.kind, 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer | App/LoginRoute,App/Route,Spec/Privacy/LoginRoute | wt | todo |
 | 4b.host | The same for `Host` and `Runtime.update`, with an attempt and equal answers, publication, focus and router state after it | 4b.route.batch | App/Host,App/Runtime,Privacy/LoginStep | wt | todo |
 | 4b.turn | The turn of `Windows`, step and resume, replacement and closing of windows, sign-out. Then `login_public_step` over the whole type of inputs | 4b.host | App/Windows,Privacy/LoginStep | wt | todo |
 | 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.turn | Privacy/SecretTrace | wt | todo |
