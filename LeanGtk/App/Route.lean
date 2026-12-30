@@ -1023,6 +1023,7 @@ theorem pinned_cover (g : String → String) (p : Grab.Press μ) (command : Opti
     pinned p command token (t.cover g) = (pinned p command token t).cover g := by
   simp only [pinned,HitTarget.cover,LaidOut.cover_eq,Retained.cover_eq,Handlers.cover,List.map_map]
   congr 1
+  exact List.map_congr_left fun n _ => by simp only [Function.comp,LaidOut.cover_eq,Retained.cover_eq,Handlers.cover]
 
 /-- The grab after an approved press on this view: a protected holder keeps what the view shows and says now. -/
 def takes (cfg : Config μ lim α) (r : Grab.Recipient μ lim) (g : Grab.State μ lim) : Grab.State μ lim :=
@@ -6956,6 +6957,11 @@ def State.hold (s : State μ lim α) :
 theorem hold_same {s t : State μ lim α} (grab : t.grab = s.grab) (oath : t.oath = s.oath) : t.hold = s.hold := by
   unfold State.hold State.pressed
   rw [grab,oath]
+
+/-- The pointer alone leaves the hold. -/
+theorem track_hold (cfg : Config μ lim α) (s : State μ lim α) (at' : Option Point) (m y : Bool) (p : Option Point) :
+    (track cfg s at' m y p).state.hold = s.hold :=
+  hold_same (track_grab ..) (track_oath ..)
 
 private theorem refreshContest_oath (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α) :
     (refreshContest cfg ctx s).state.oath = s.oath := by

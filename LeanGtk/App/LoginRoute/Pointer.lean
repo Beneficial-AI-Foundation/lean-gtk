@@ -555,7 +555,7 @@ private theorem handed_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells 
     change (focusAt s none false).Alike r (focusAt t none false)
     exact focusAt_alike same _ false _ _ fun no => by cases no
   | false => exact (dispatch_alike cfg c d (fun _ _ => True) same grab deliveries trivial
-      fun _ _ _ _ same _ _ _ views => ⟨delivery_alike refl unread tells same contexts views,trivial⟩).1
+      fun _ _ _ _ _ same _ _ _ views => ⟨delivery_alike refl unread tells same contexts views _,trivial⟩).1
 
 private theorem rested_alike (refl : ∀ m, r m m) (unread : cfg.Unread) {c d : Grab.Context μ lim}
     (contexts : Grab.ContextAlike cfg.accept c d) (point : Option Point) {a b out out' : Output μ lim α} (first : a.Alike r b)

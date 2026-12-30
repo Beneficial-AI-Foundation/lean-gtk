@@ -17,11 +17,11 @@ theorem pasted_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl : �
   have pasting : s.pasting = t.pasting := same.part (·.pasting)
   have live := live_alike after
   have line := fun f (h : ({s with pasting := none} : State μ lim α).liveField = some f) =>
-    live_lined (s := {s with pasting := none}) left h
+    live_lined (P := Speaks lim r) (Q := fun _ => True) (s := {s with pasting := none}) (by exact left) h
   have line' := fun f (h : ({t with pasting := none} : State μ lim α).liveField = some f) =>
-    live_lined (s := {t with pasting := none}) right h
+    live_lined (P := Speaks lim r) (Q := fun _ => True) (s := {t with pasting := none}) (by exact right) h
   have own := fun f (h : ({s with pasting := none} : State μ lim α).liveField = some f) =>
-    live_every (s := {s with pasting := none}) left h
+    live_every (P := Speaks lim r) (Q := fun _ => True) (s := {s with pasting := none}) (by exact left) h
   obtain ⟨hidden,other⟩ := paste
   unfold State.awaits State.secretField at hidden other
   change (match s.pasting,({s with pasting := none} : State μ lim α).liveField with

@@ -418,6 +418,22 @@ theorem Quiet.mute {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) (k : Nat)
     rcases own with ⟨_,_,gives⟩ | ⟨_,_,_,_,rfl⟩
     · exact gives.onDrop f d has
     · cases has
+  pressed r g command b p tap has own vow x sent := by
+    rw [Route.calls_pressed (Host.routing cfg []) token command r g has quiet.handler] at sent
+    split at sent
+    · obtain ⟨y,said,rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp sent)
+      obtain ⟨u,from',rfl⟩ := own.2 g has
+      obtain ⟨n,mem,said⟩ := List.exists_of_findSome?_eq_some said
+      obtain ⟨m,tap,rfl⟩ := Option.map_eq_some_iff.mp said
+      have plain : m.Plain := by
+        rcases from' n mem with ⟨_,_,gives⟩ | ⟨_,_,_,_,is⟩
+        · exact gives.onTap m tap
+        · rw [is] at tap; cases tap
+      change (Route.chosen token command m).Plain
+      unfold Route.chosen
+      cases token <;> cases command <;> first | exact plain | exact vow _ _ rfl
+    · cases sent
+  table ref f x found := (quiet.speaks.during token).table ref f x found
 
 /-- **A view that edits one line of text is the password field.** -/
 theorem focused_field {s : Route.State Msg lim SecureAction.State} {k : Nat} {o : WindowRoster.Owner} (ready : s.Ready (Held k o))
@@ -642,7 +658,7 @@ private theorem took {account : String} {check : String → Outcome} {s : Runtim
   | clock now =>
     have mute : (Host.routing s.cfg.host []).Mute (Held k o) Msg.Plain :=
       have h := quiet.mute k o none
-      ⟨h.calls,h.onGesture,h.drag,h.onMagnify,h.onAdjust,h.onDrop⟩
+      ⟨h.calls,h.onGesture,h.drag,h.onMagnify,h.onAdjust,h.onDrop,h.pressed,fun _ _ _ no => (nomatch no)⟩
     have calm := Route.clock_calm (cfg := Host.routing s.cfg.host []) (Q := Msg.Plain) mute every.views
       (Route.State.Plain.lone ready.plain ready.seated) (s.dispatchHost.clock.tick now).now
     obtain ⟨route,new,order,own⟩ := Host.clock_alone s.cfg.host s.dispatchHost now .grid kept calm.says

@@ -42,7 +42,8 @@ def routing_present : Prop :=
 /-- PRIMARY SPEC
 An admitted press cannot bubble to a protected ancestor. Protected controls
 require explicit gate approval. A live grab with continuing authorization
-survives the new frame with its current route, if a protected holder is not covered there (H-4, H-8). -/
+survives the new frame with its current route, if a protected holder is not covered there and shows the texts that it showed when
+it was pressed (H-4, H-8). -/
 def routing_grab : Prop :=
   ∀ (μ α : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α)
       (now : Instant) (root : LaidOut μ lim) (fresh : Bool),
@@ -54,7 +55,8 @@ def routing_grab : Prop :=
     ∀ held, (Grab.repair ctx s.grab).state = some held →
       (∀ a ∈ held.recipient.target.ancestors, cfg.secure a.id = false) →
       (cfg.secure held.recipient.target.id → s.approved = some held.recipient.owner ∧
-        cfg.clear root held.recipient.target.id = true) →
+        cfg.clear root held.recipient.target.id = true ∧
+        ∀ p, held.recipient.press = some p → held.recipient.target.node.words = p.words) →
       (present cfg s now root fresh).state.grab = some held
 
 end LeanGtk.Spec

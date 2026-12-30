@@ -1410,16 +1410,23 @@ theorem refresh_none (ctx : Context μ lim) (r : Recipient μ lim) : refresh ctx
 
 /-! ## No private text decides who gets the pointer (review/PLAN.md §4b) -/
 
+private theorem words_eq (t : LaidOut μ lim) : t.words =
+    if t.style.hidden || t.source.props.hidden || t.source.props.opacity == 0 then [] else
+      t.source.props.text :: t.source.props.label :: (t.source.props.accessibilityLabel.toList ++
+        t.source.props.accessibilityValue.toList ++ t.children.toList.flatMap LaidOut.words) := by
+  rw [LaidOut.words]
+  simp
+
 /-- A cover changes no text that a view shows. -/
 theorem _root_.LeanGtk.LaidOut.words_cover (g : String → String) (t : LaidOut μ lim) : (t.cover g).words = t.words := by
-  rw [LaidOut.words,LaidOut.words]
-  simp only [LaidOut.cover_source,Retained.cover_props,LaidOut.cover_style,LaidOut.cover_children]
-  split
-  · rfl
-  · congr 4
-    simp only [List.flatMap_subtype,List.unattach_attach,Array.toList_map,List.flatMap_map]
-    refine List.flatMap_congr fun c mem => ?_
-    exact LaidOut.words_cover g c
+  rw [words_eq,words_eq t]
+  simp only [LaidOut.cover_source,Retained.cover_props,LaidOut.cover_style,LaidOut.cover_children,Array.toList_map,
+    List.flatMap_map]
+  have same : t.children.toList.flatMap (fun c => (c.cover g).words) = t.children.toList.flatMap LaidOut.words := by
+    simp only [List.flatMap_def]
+    congr 1
+    exact List.map_congr_left fun c mem => LaidOut.words_cover g c
+  rw [same]
 termination_by sizeOf t
 decreasing_by
   have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)

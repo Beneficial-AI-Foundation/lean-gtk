@@ -216,7 +216,7 @@ structure State.Views (P : Handlers μ → Prop) (s : State μ lim α) : Prop wh
   contest : ∀ c, s.contest = some c → c.recipient.target.Every P
 
 theorem State.Every.views {P : Handlers μ → Prop} {s : State μ lim α} (h : s.Every P) : s.Views P :=
-  ⟨h.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,h.2.2.2.2.2.1⟩
+  ⟨h.1,h.2.2.1.1,h.2.2.2.1,h.2.2.2.2.1,h.2.2.2.2.2.1⟩
 
 /-- **What the views and the policies say has `Q`, but for the answer to a new text.** The views have `P`. -/
 structure Config.Mute (P : Handlers μ → Prop) (Q : μ → Prop) (cfg : Config μ lim α) : Prop where
@@ -227,6 +227,14 @@ structure Config.Mute (P : Handlers μ → Prop) (Q : μ → Prop) (cfg : Config
   onMagnify : ∀ h, P h → ∀ f e, h.onMagnify = some f → Q (f e)
   onAdjust : ∀ h, P h → ∀ f a m, h.onAdjust = some f → f a = some m → Q m
   onDrop : ∀ h, P h → ∀ f d, h.onDrop = some f → Q (f d)
+  /-- Also the release of a protected view, which finds the message of the press. -/
+  pressed : ∀ (r : Grab.Recipient μ lim) g command b p tap, r.press = some g → r.Has (HitTarget.Every P) →
+    (∀ f token, command = some f → Q (f token)) → ∀ x ∈ EventDispatch.emissions (calls cfg command ⟨r,.up b p tap⟩), Q x.1
+  table : ∀ ref f token, cfg.table ref = some f → Q (f token)
+
+/-- While something is held, the command that its press chose has only messages with `Q`. -/
+def State.Vowed (Q : μ → Prop) (s : State μ lim α) : Prop :=
+  s.grab.isSome = true → ∀ f token, s.approvedCommand = some f → Q (f token)
 
 /-- What a step leaves: views with `P`, fields of one line, and messages with `Q`. -/
 structure Output.Mute (P : Handlers μ → Prop) (Q : μ → Prop) (o : Output μ lim α) : Prop where
@@ -345,11 +353,20 @@ private theorem begin_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.L
   · exact start _ (quiet_ views lone (.refl _))
 
 private theorem notify_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) {d : Grab.Delivery μ lim}
-    (own : d.recipient.target.Every P) (typed : ∀ x, d.signal ≠ .changed x) : Calm P Q s (notify cfg s d) := by
-  have out : Calm P Q s {state := s,emissions := EventDispatch.emissions (d.calls cfg.handler)} := by
+    (own : d.recipient.Has (HitTarget.Every P)) (typed : ∀ x, d.signal ≠ .changed x) {command : Option (UserActivation → μ)}
+    (vow : (∃ b p tap, d.signal = .up b p tap) → ∀ f token, command = some f → Q (f token)) :
+    Calm P Q s (notify cfg s d command) := by
+  have out : Calm P Q s {state := s,emissions := EventDispatch.emissions (calls cfg command d)} := by
     refine ⟨⟨views,lone,fun m mem => ?_⟩,.refl _⟩
     obtain ⟨x,sent,rfl⟩ := List.mem_map.mp mem
-    exact mute.calls _ _ own typed x sent
+    obtain ⟨r,sig⟩ := d
+    by_cases kept : ∃ b p tap g, sig = .up b p tap ∧ r.press = some g
+    · obtain ⟨b,p,tap,g,rfl,has⟩ := kept
+      exact mute.pressed r g command b p tap has own (vow ⟨b,p,tap,rfl⟩) x sent
+    · unfold calls at sent
+      split at sent
+      · exact absurd ⟨_,_,_,_,by assumption,by assumption⟩ kept
+      · exact mute.calls _ _ own.1 typed x sent
   have skip (e : Event) (r : Option Lifecycle.Owner) : Calm P Q s (multilineInput cfg s e r).2 := by
     rw [lone_skips cfg lone]; exact quiet_ views lone (.refl _)
   unfold notify
@@ -375,23 +392,25 @@ private theorem dragSelection_only (s : State μ lim α) (r : Grab.Recipient μ 
 
 /-- **Every delivery but a press leaves the editor.** -/
 private theorem delivery_calm (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) (views : s.Views P) (lone : s.Lone)
-    {d : Grab.Delivery μ lim} (own : d.recipient.target.Every P) (typed : ∀ x, d.signal ≠ .changed x)
-    (lifted : ∀ b p, d.signal ≠ .down b p) : Calm P Q s (delivery cfg ctx s d) := by
+    {d : Grab.Delivery μ lim} (own : d.recipient.Has (HitTarget.Every P)) (typed : ∀ x, d.signal ≠ .changed x)
+    (lifted : ∀ b p, d.signal ≠ .down b p) {command : Option (UserActivation → μ)}
+    (vow : (∃ b p tap, d.signal = .up b p tap) → ∀ f token, command = some f → Q (f token)) :
+    Calm P Q s (delivery cfg ctx s d command) := by
   obtain ⟨r,sig⟩ := d
   unfold delivery
   dsimp only
   split
-  · have a := cancel_calm (s := {s with approved := none, barDrag := none, transfer := none, dragClaim := none}) mute
+  · have a := cancel_calm (s := {s with approved := none, approvedCommand := none, barDrag := none, transfer := none, dragClaim := none}) mute
       ⟨views.root,views.grab,views.pinch,views.hover,views.contest⟩ lone
-    exact (a.merge (notify_calm mute a.views a.lone own typed)).from_ ⟨rfl,rfl,rfl,rfl⟩
+    exact (a.merge (notify_calm mute a.views a.lone own typed (fun ⟨_,_,_,no⟩ => (nomatch no)))).from_ ⟨rfl,rfl,rfl,rfl⟩
   · exact absurd rfl (lifted _ _)
   · have a := advance_calm mute views lone (.event s.activation.now ⟨.pointer (by assumption),false⟩)
-    refine a.merge (Calm.from_ (notify_calm mute ?_ (by exact a.lone) own (by simp)) ⟨rfl,rfl,rfl,rfl⟩)
+    refine a.merge (Calm.from_ (notify_calm mute ?_ (by exact a.lone) own (by simp) (fun _ => vow ⟨_,_,_,rfl⟩)) ⟨rfl,rfl,rfl,rfl⟩)
     exact ⟨a.views.root,a.views.grab,a.views.pinch,a.views.hover,fun c eq =>
       a.views.contest c (Option.eq_some_of_filter_eq_some eq)⟩
   · rename_i e
     have a := advance_calm mute views lone (.event s.activation.now e)
-    have both := a.merge (notify_calm mute a.views a.lone own typed)
+    have both := a.merge (notify_calm mute a.views a.lone own typed (command := none) (fun _ _ _ no => (nomatch no)))
     have place (o : Output μ lim α) (k : Calm P Q s o) (p : Point) :
         Calm P Q s {o with
           state := dragSelection o.state r p
@@ -406,7 +425,7 @@ private theorem delivery_calm (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) 
       · simp only [EventDispatch.Reply.emission,List.mem_map,Option.mem_toList,Option.map_eq_some_iff] at new
         obtain ⟨_,⟨_,eq,rfl⟩,rfl⟩ := new
         obtain ⟨f,has,said⟩ := Option.bind_eq_some_iff.mp eq
-        exact mute.onAdjust _ (own _ (.head _)) f _ _ has said
+        exact mute.onAdjust _ (own.1 _ (.head _)) f _ _ has said
     have pick (c : Bool) {a b : Output μ lim α} (x : Calm P Q s a) (y : Calm P Q s b) : Calm P Q s (if c then a else b) := by
       cases c
       · exact y
@@ -425,7 +444,7 @@ private theorem delivery_calm (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) 
     · split
       · exact pick _ (place _ (pick _ (scrolls _ both _) both) _) both
       · exact both
-  · exact notify_calm mute views lone own typed
+  · exact notify_calm mute views lone own typed (fun _ _ _ no => (nomatch no))
 
 private theorem focusAt_turns (views : s.Views P) (lone : s.Lone) (f : Focus.State) (p : Option Point) (k : Bool) :
     Turns P Q s (focusAt s f false p k) := by
@@ -437,15 +456,17 @@ private theorem focusAt_turns (views : s.Views P) (lone : s.Lone) (f : Focus.Sta
 
 /-- **A press gives the keyboard to at most one view.** -/
 private theorem delivery_turns (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) (views : s.Views P) (lone : s.Lone)
-    {d : Grab.Delivery μ lim} (own : d.recipient.target.Every P) (typed : ∀ x, d.signal ≠ .changed x) :
-    Turns P Q s (delivery cfg ctx s d) := by
+    {d : Grab.Delivery μ lim} (own : d.recipient.Has (HitTarget.Every P)) (typed : ∀ x, d.signal ≠ .changed x)
+    {command : Option (UserActivation → μ)}
+    (vow : (∃ b p tap, d.signal = .up b p tap) → ∀ f token, command = some f → Q (f token)) :
+    Turns P Q s (delivery cfg ctx s d command) := by
   by_cases press : ∃ b p, d.signal = .down b p
   · obtain ⟨r,sig⟩ := d
     obtain ⟨b,sample,rfl⟩ := press
     unfold delivery
     dsimp only
     split
-    · have := cancel_calm (s := {s with approved := none, grab := none}) mute
+    · have := cancel_calm (s := {s with approved := none, approvedCommand := none, grab := none}) mute
         ⟨views.root,fun _ no => (nomatch no),views.pinch,views.hover,views.contest⟩ lone
       exact (this.from_ (s := s) ⟨rfl,rfl,rfl,rfl⟩).turns
     · have all (c : Prop) [Decidable c] (u : State μ lim α) (p q : Option Point) (i : Arena.Input)
@@ -460,57 +481,69 @@ private theorem delivery_turns (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim)
           split
           · exact focusAt_turns k l _ _ _
           · exact (quiet_ k l (.refl _)).turns
-        have second : Calm P Q f.state a := begin_calm mute first.views first.lone own q
+        have second : Calm P Q f.state a := begin_calm mute first.views first.lone own.1 q
         have third : Calm P Q a.state g := advance_calm mute second.views second.lone i
-        exact first.merge (second.merge (third.merge (notify_calm mute third.views third.lone own typed)))
+        exact first.merge (second.merge (third.merge (notify_calm mute third.views third.lone own typed (fun ⟨_,_,_,no⟩ => (nomatch no)))))
+      have took : Grab.Holds (HitTarget.Every P) (takes cfg r s.grab) := by
+        unfold takes
+        split
+        · exact views.grab.keep own.1
+        · exact views.grab
       refine (all _ _ _ _ _ ?_ ?_).from_ ?_
       all_goals
         simp only [Id.run,pure]
         repeat' split
       all_goals first
-        | exact ⟨views.root,views.grab,views.pinch,views.hover,views.contest⟩
+        | exact ⟨views.root,took,views.pinch,views.hover,views.contest⟩
         | exact lone
         | exact ⟨rfl,rfl,rfl,rfl⟩
-  · exact (delivery_calm mute ctx views lone own typed fun b p eq => press ⟨b,p,eq⟩).turns
+  · exact (delivery_calm mute ctx views lone own typed (fun b p eq => press ⟨b,p,eq⟩) vow).turns
 
 private theorem deliveries_calm (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) {xs : List (Grab.Delivery μ lim)}
-    (own : ∀ d ∈ xs, d.recipient.target.Every P) (typed : ∀ d ∈ xs, ∀ x, d.signal ≠ .changed x)
-    (lifted : ∀ d ∈ xs, ∀ b p, d.signal ≠ .down b p) {o : Output μ lim α} (h : Calm P Q s o) :
-    Calm P Q s (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o) := by
+    (own : ∀ d ∈ xs, d.recipient.Has (HitTarget.Every P)) (typed : ∀ d ∈ xs, ∀ x, d.signal ≠ .changed x)
+    (lifted : ∀ d ∈ xs, ∀ b p, d.signal ≠ .down b p) {command : Option (UserActivation → μ)}
+    (vow : ∀ d ∈ xs, (∃ b p tap, d.signal = .up b p tap) → ∀ f token, command = some f → Q (f token))
+    {o : Output μ lim α} (h : Calm P Q s o) :
+    Calm P Q s (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d command)) o) := by
   induction xs generalizing o with
   | nil => exact h
   | cons d xs ih =>
     exact ih (fun d mem => own d (.tail _ mem)) (fun d mem => typed d (.tail _ mem)) (fun d mem => lifted d (.tail _ mem))
-      (h.merge (delivery_calm mute ctx h.views h.lone (own d (.head _)) (typed d (.head _)) (lifted d (.head _))))
+      (fun d mem => vow d (.tail _ mem))
+      (h.merge (delivery_calm mute ctx h.views h.lone (own d (.head _)) (typed d (.head _)) (lifted d (.head _))
+        (vow d (.head _))))
 
 /-- Deliveries of which at most the last one is a press. -/
 private theorem dispatch_turns (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) (views : s.Views P) (lone : s.Lone)
     {start : Option Grab.Token} {batch : Grab.Batch μ lim start} (tells : batch.Tells (HitTarget.Every P))
     (typed : ∀ d ∈ batch.deliveries, ∀ x, d.signal ≠ .changed x) {xs ys : List (Grab.Delivery μ lim)}
-    (parts : batch.deliveries = xs ++ ys) (first : ∀ d ∈ xs, ∃ b, d.signal = .cancel b) (few : ys.length ≤ 1) :
+    (parts : batch.deliveries = xs ++ ys) (first : ∀ d ∈ xs, ∃ b, d.signal = .cancel b) (few : ys.length ≤ 1)
+    (vow : ∀ d ∈ batch.deliveries, (∃ b p tap, d.signal = .up b p tap) → ∀ f token, s.approvedCommand = some f → Q (f token)) :
     Turns P Q s (dispatch cfg ctx s batch) := by
   have base : Calm P Q s ({state := {s with grab := batch.state}} : Output μ lim α) :=
     quiet_ ⟨views.root,tells.1,views.pinch,views.hover,views.contest⟩ lone ⟨rfl,rfl,rfl,rfl⟩
   have own := tells.2
   unfold dispatch
-  rw [parts] at own typed ⊢
+  rw [parts] at own typed vow ⊢
   rw [List.foldl_append]
   have one := deliveries_calm mute ctx (fun d mem => own d (List.mem_append_left _ mem))
     (fun d mem => typed d (List.mem_append_left _ mem))
-    (fun d mem b p eq => by obtain ⟨c,no⟩ := first d mem; rw [no] at eq; cases eq) base
+    (fun d mem b p eq => by obtain ⟨c,no⟩ := first d mem; rw [no] at eq; cases eq)
+    (fun d mem => vow d (List.mem_append_left _ mem)) base
   cases ys with
   | nil => exact one.turns
   | cons d ys =>
     cases ys with
     | cons => simp at few
-    | nil => exact one.then_ (delivery_turns mute ctx one.views one.lone (own d (by simp)) (typed d (by simp)))
+    | nil => exact one.then_ (delivery_turns mute ctx one.views one.lone (own d (by simp)) (typed d (by simp)) (vow d (by simp)))
 
 /-- Deliveries without a press. -/
 private theorem dispatch_calm (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) (views : s.Views P) (lone : s.Lone)
     {start : Option Grab.Token} {batch : Grab.Batch μ lim start} (tells : batch.Tells (HitTarget.Every P))
-    (typed : ∀ d ∈ batch.deliveries, ∀ x, d.signal ≠ .changed x) (lifted : ∀ d ∈ batch.deliveries, ∀ b p, d.signal ≠ .down b p) :
+    (typed : ∀ d ∈ batch.deliveries, ∀ x, d.signal ≠ .changed x) (lifted : ∀ d ∈ batch.deliveries, ∀ b p, d.signal ≠ .down b p)
+    (vow : ∀ d ∈ batch.deliveries, (∃ b p tap, d.signal = .up b p tap) → ∀ f token, s.approvedCommand = some f → Q (f token)) :
     Calm P Q s (dispatch cfg ctx s batch) :=
-  deliveries_calm mute ctx tells.2 typed lifted
+  deliveries_calm mute ctx tells.2 typed lifted vow
     (quiet_ ⟨views.root,tells.1,views.pinch,views.hover,views.contest⟩ lone ⟨rfl,rfl,rfl,rfl⟩)
 
 private theorem finish_calm (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) (views : s.Views P) (lone : s.Lone) :
@@ -522,6 +555,7 @@ private theorem finish_calm (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim) (v
   exact dispatch_calm mute ctx views lone (Grab.finish_tells views.grab)
     (fun d mem x eq => by obtain ⟨b,no⟩ := cancels d mem; rw [no] at eq; cases eq)
     (fun d mem b p eq => by obtain ⟨b,no⟩ := cancels d mem; rw [no] at eq; cases eq)
+    (fun d mem ⟨_,_,_,eq⟩ => by obtain ⟨b,no⟩ := cancels d mem; rw [no] at eq; cases eq)
 
 private theorem hover_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) {next : Option (Grab.Recipient μ lim)}
     (own : ∀ r, next = some r → r.target.Every P) (m y : Bool) (p : Option Point) : Calm P Q s (hover cfg s next m y p) := by
@@ -610,7 +644,32 @@ private theorem step_typed (ctx : Grab.Context μ lim) (g : Grab.State μ lim) (
   exact go (Grab.step ctx g now e).paired
 
 /-- **The pointer and the wheel** -/
-private theorem pointer_turns (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (e : Event) :
+/-- Only what is held can be released. -/
+private theorem step_vowed (vowed : s.Vowed Q) (ctx : Grab.Context μ lim) (now : Nat) (e : Event) :
+    ∀ d ∈ (Grab.step ctx s.grab now e).deliveries, (∃ b p tap, d.signal = .up b p tap) →
+      ∀ f token, s.approvedCommand = some f → Q (f token) := by
+  intro d mem ⟨b,p,tap,eq⟩
+  refine vowed ?_
+  cases held : s.grab with
+  | some _ => rfl
+  | none =>
+    rw [held] at mem
+    rcases Grab.idle_step ctx now e with ⟨_,_,_,_,_,_,_,all⟩ | ⟨_,all⟩
+    · rw [all] at mem
+      cases List.mem_singleton.mp mem
+      cases eq
+    · rw [all d mem] at eq; cases eq
+
+/-- The pointer alone leaves the hold. -/
+private theorem track_vowed (vowed : s.Vowed Q) (point : Option Point) (m y : Bool) (p : Option Point) :
+    (track cfg s point m y p).state.Vowed Q := by
+  have hold := track_hold cfg s point m y p
+  intro held f token eq
+  refine vowed ?_ f token ((congrArg (·.2.2.2) hold).symm.trans eq)
+  have := congrArg (·.1.1.isSome) hold
+  simpa [State.hold,Grab.token,held] using this.symm
+
+private theorem pointer_turns (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (vowed : s.Vowed Q) (e : Event) :
     Turns P Q s (pointer cfg s e) := by
   unfold pointer
   extract_lets point move sample a
@@ -626,11 +685,11 @@ private theorem pointer_turns (mute : cfg.Mute P Q) (views : s.Views P) (lone : 
       · exact focusAt_turns a'.views a'.lone _ _ _
       · obtain ⟨xs,ys,parts,first,few⟩ := Grab.step_once ctx a.state.grab s.activation.now e
         exact dispatch_turns mute ctx a'.views a'.lone (Grab.step_tells ctx (fun _ mem => .of_mem tree mem) a'.views.grab _ _)
-          (step_typed _ _ _ _) parts first few
+          (step_typed _ _ _ _) parts first few (step_vowed (track_vowed vowed _ _ _ _) _ _ _)
     exact a'.then_ (out'.merge (hover_calm mute out'.views out'.lone (hoverAt_every' tree _ _) _ _ _))
 
 /-- **Without a press they leave the editor.** -/
-private theorem pointer_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (e : Event)
+private theorem pointer_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (vowed : s.Vowed Q) (e : Event)
     (no : ∀ p b, e.raw = .pointer p → p.action ≠ .down b) : Calm P Q s (pointer cfg s e) := by
   unfold pointer
   extract_lets point move sample a
@@ -650,7 +709,7 @@ private theorem pointer_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s
       dsimp only [out]
       rw [never]
       exact dispatch_calm mute ctx a'.views a'.lone (Grab.step_tells ctx (fun _ mem => .of_mem tree mem) a'.views.grab _ _)
-        (step_typed _ _ _ _) (Grab.step_lifted _ _ _ _ no)
+        (step_typed _ _ _ _) (Grab.step_lifted _ _ _ _ no) (step_vowed (track_vowed vowed _ _ _ _) _ _ _)
     exact a'.merge (out'.merge (hover_calm mute out'.views out'.lone (hoverAt_every' tree _ _) _ _ _))
 
 private theorem pinches (mute : cfg.Mute P Q) {ds : List (Magnify.Delivery μ lim)}
@@ -685,12 +744,12 @@ private theorem reset_gone (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.L
     · exact finish_calm mute _ told.views told.lone
   have two : Calm P Q cancelled.state a := cancel_calm mute one.views one.lone
   have three := track_calm (s := { a.state with
-    grab := none, barDrag := none, approved := none, focus := none, keyboard := none, editor := none
+    grab := none, barDrag := none, approved := none, approvedCommand := none, focus := none, keyboard := none, editor := none
     multiline := a.state.multiline.filterMap fun _ ed => some ed.reset }) mute
     ⟨two.views.root,fun _ no => (nomatch no),two.views.pinch,two.views.hover,two.views.contest⟩
     ⟨lone_filter two.lone.1 _,two.lone.2⟩ none false true none
   have gone : (track cfg { a.state with
-      grab := none, barDrag := none, approved := none, focus := none, keyboard := none, editor := none
+      grab := none, barDrag := none, approved := none, approvedCommand := none, focus := none, keyboard := none, editor := none
       multiline := a.state.multiline.filterMap fun _ ed => some ed.reset } none false true).state.editor = none :=
     Option.map_eq_none_iff.mp three.still.editor
   refine ⟨told.then_ (one.then_ (two.then_ ⟨three.toMute,?_⟩)),gone⟩
@@ -699,28 +758,28 @@ private theorem reset_gone (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.L
 /-- An event after which the editor may be another one: a press of a button, and the loss of the input. -/
 def Turning (e : RawEvent) : Prop := e.resets = true ∨ ∃ p b, e = .pointer p ∧ p.action = .down b
 
-private theorem route_turns (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) {e : Event} (kind : spatial e.raw = true) :
+private theorem route_turns (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (vowed : s.Vowed Q) {e : Event} (kind : spatial e.raw = true) :
     Turns P Q s (routeEvent cfg s e) := by
   unfold routeEvent
   split
   · exact (reset_gone mute views lone).1
   split
-  · exact pointer_turns mute views lone e
-  · exact pointer_turns mute views lone e
+  · exact pointer_turns mute views lone vowed e
+  · exact pointer_turns mute views lone vowed e
   · exact (magnify_calm mute views lone _).turns
   · rename_i eq; rw [eq] at kind; cases kind
   · rename_i eq; rw [eq] at kind; cases kind
   · exact (quiet_ views lone (.refl _)).turns
 
-private theorem route_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) {e : Event} (kind : spatial e.raw = true)
+private theorem route_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (vowed : s.Vowed Q) {e : Event} (kind : spatial e.raw = true)
     (no : ¬Turning e.raw) : Calm P Q s (routeEvent cfg s e) := by
   have stays : ∀ p b, e.raw = .pointer p → p.action ≠ .down b := fun p b eq act => no (.inr ⟨p,b,eq,act⟩)
   unfold routeEvent
   split
   · rename_i yes; exact absurd (.inl yes) no
   split
-  · exact pointer_calm mute views lone e stays
-  · exact pointer_calm mute views lone e stays
+  · exact pointer_calm mute views lone vowed e stays
+  · exact pointer_calm mute views lone vowed e stays
   · exact magnify_calm mute views lone _
   · rename_i eq; rw [eq] at kind; cases kind
   · rename_i eq; rw [eq] at kind; cases kind
@@ -748,13 +807,13 @@ private theorem dropped (mute : cfg.Mute P Q) {ctx : Grab.Context μ lim} (tree 
     exact mute.onDrop _ (own a (.tail _ mem)) _ _ eq
 
 /-- **`Route.answer`** for an event of the pointer, the wheel, a pinch or the window. -/
-private theorem answer_mute (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (token : Option UserActivation) {e : Event}
+private theorem answer_mute (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (vowed : s.Vowed Q) (token : Option UserActivation) {e : Event}
     (kind : spatial e.raw = true) :
     Turns P Q s (answer cfg token s e) ∧ (¬Turning e.raw → Calm P Q s (answer cfg token s e)) := by
   have carry (x : DragDrop.State lim) : ({s with transfer := x} : State μ lim α).Views P :=
     ⟨views.root,views.grab,views.pinch,views.hover,views.contest⟩
-  have turns (x : DragDrop.State lim) := (route_turns mute (carry x) lone kind).from_ (s := s) ⟨rfl,rfl,rfl,rfl⟩
-  have calms (x : DragDrop.State lim) (no) := (route_calm mute (carry x) lone kind no).from_ (s := s) ⟨rfl,rfl,rfl,rfl⟩
+  have turns (x : DragDrop.State lim) := (route_turns mute (carry x) lone (by exact vowed) kind).from_ (s := s) ⟨rfl,rfl,rfl,rfl⟩
+  have calms (x : DragDrop.State lim) (no) := (route_calm mute (carry x) lone (by exact vowed) kind no).from_ (s := s) ⟨rfl,rfl,rfl,rfl⟩
   have say {o : Output μ lim α} (h : o.Mute P Q) {xs : List μ} (own : ∀ m ∈ xs, Q m) :
       ({o with emissions := plain xs ++ o.emissions} : Output μ lim α).Mute P Q := by
     refine ⟨h.views,h.lone,fun m mem => ?_⟩
@@ -769,7 +828,7 @@ private theorem answer_mute (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.
   rw [eq]
   simp only [receive,Id.run,pure]
   split
-  · exact ⟨route_turns mute views lone kind,route_calm mute views lone kind⟩
+  · exact ⟨route_turns mute views lone vowed kind,route_calm mute views lone vowed kind⟩
   split
   · rename_i ctx here
     have own : ∀ m ∈ (transferEvent cfg ctx s e).2.toList, Q m := fun m mem => by
@@ -821,9 +880,9 @@ section
 variable {P : Handlers μ → Prop} {Q : μ → Prop} {cfg : Config μ lim α} {s : State μ lim α}
 
 private theorem deliver_mute (mute : ∀ token, (cfg.during token).Mute P Q) (deaf : ∀ e token, subscribed cfg.subscriptions e token = [])
-    {a : Output μ lim α} (h : a.Mute P Q) {e : Event} (kind : spatial e.raw = true) :
+    {a : Output μ lim α} (h : a.Mute P Q) (vowed : a.state.Vowed Q) {e : Event} (kind : spatial e.raw = true) :
     Turns P Q a.state (deliver cfg a e) ∧ (¬Turning e.raw → Calm P Q a.state (deliver cfg a e)) := by
-  obtain ⟨turns,calms⟩ := answer_mute (mute (a.state.activation.observe e).2) h.views h.lone (a.state.activation.observe e).2 kind
+  obtain ⟨turns,calms⟩ := answer_mute (mute (a.state.activation.observe e).2) h.views h.lone vowed (a.state.activation.observe e).2 kind
   have out {o : Output μ lim α} (eq : o = answer (cfg.during (a.state.activation.observe e).2) (a.state.activation.observe e).2 a.state e)
       (own : o.Mute P Q) : (deliver cfg a e).Mute P Q := by
     subst eq
@@ -838,19 +897,38 @@ private theorem deliver_mute (mute : ∀ token, (cfg.during token).Mute P Q) (de
     fun no => ⟨out rfl (calms no).toMute,(calms no).still.root,(calms no).still.session ▸ rfl,(calms no).still.behind,
       (calms no).still.editor⟩⟩
 
+/-- An event keeps this: the hold goes on with its command, or it is a new one with a command of the table. -/
+theorem deliver_vowed (table : ∀ token ref f x, (cfg.during token).table ref = some f → Q (f x)) {a : Output μ lim α}
+    (vowed : a.state.Vowed Q) (e : Event) : (deliver cfg a e).state.Vowed Q := by
+  intro held f x eq
+  obtain ⟨g,has⟩ := Option.isSome_iff_exists.mp held
+  rcases deliver_hold cfg a.state e g has with ⟨same,oath,_⟩ | ⟨_,_,r,_,_,_,_,_,_,oath,_⟩
+  · refine vowed ?_ f x ((congrArg (·.2.2) oath).symm.trans eq)
+    have some_ : (Grab.token a.state.grab).isSome = true := by rw [same]; simp only [has,Grab.token]; rfl
+    simpa [Grab.token] using some_
+  · have vow : _ = some f := (congrArg (·.2.2) oath).symm.trans eq
+    dsimp only at vow
+    unfold Config.vow at vow
+    split at vow
+    · obtain ⟨ref,_,found⟩ := Option.bind_eq_some_iff.mp vow
+      exact table _ ref f x found
+    · cases vow
+
 private theorem delivers_calm (mute : ∀ token, (cfg.during token).Mute P Q)
     (deaf : ∀ e token, subscribed cfg.subscriptions e token = []) {es : List Event} (kind : ∀ e ∈ es, spatial e.raw = true)
-    (no : ∀ e ∈ es, ¬Turning e.raw) {a : Output μ lim α} (h : Calm P Q s a) : Calm P Q s (es.foldl (deliver cfg) a) := by
+    (no : ∀ e ∈ es, ¬Turning e.raw) {a : Output μ lim α} (h : Calm P Q s a) (vowed : a.state.Vowed Q) :
+    Calm P Q s (es.foldl (deliver cfg) a) ∧ (es.foldl (deliver cfg) a).state.Vowed Q := by
   induction es generalizing a with
-  | nil => exact h
+  | nil => exact ⟨h,vowed⟩
   | cons e es ih =>
     exact ih (fun e mem => kind e (.tail _ mem)) (fun e mem => no e (.tail _ mem))
-      (((deliver_mute mute deaf h.toMute (kind e (.head _))).2 (no e (.head _))).from_ h.still)
+      (((deliver_mute mute deaf h.toMute vowed (kind e (.head _))).2 (no e (.head _))).from_ h.still)
+      (deliver_vowed (fun token => (mute token).table) vowed e)
 
 /-- **An event of the pointer, the wheel, a pinch or the window**: no message is an edit, and the editor is the one from before or
 a new one for another field (`State.Moved`). -/
 theorem native_turns (mute : ∀ token, (cfg.during token).Mute P Q) (deaf : ∀ e token, subscribed cfg.subscriptions e token = [])
-    (views : s.Views P) (lone : s.Lone) (now : Instant) {raw : RawEvent} (kind : spatial raw = true) :
+    (views : s.Views P) (lone : s.Lone) (vowed : s.Vowed Q) (now : Instant) {raw : RawEvent} (kind : spatial raw = true) :
     Turns P Q s (native cfg s now raw) := by
   obtain ⟨xs,ys,parts,first,few,_⟩ := split_step (lim := lim) s.stream raw
   have kinds := spatial_step (lim := lim) s.stream kind
@@ -860,13 +938,13 @@ theorem native_turns (mute : ∀ token, (cfg.during token).Mute P Q) (deaf : ∀
       {state := {s with activation := s.activation.tick lim now}}) := by
     rw [parts] at kinds ⊢
     rw [List.foldl_append]
-    have one := delivers_calm mute deaf (fun e mem => kinds e (List.mem_append_left _ mem)) first base
+    have one := delivers_calm mute deaf (fun e mem => kinds e (List.mem_append_left _ mem)) first base (by exact vowed)
     cases ys with
-    | nil => exact one.turns
+    | nil => exact one.1.turns
     | cons e ys =>
       cases ys with
       | cons => simp at few
-      | nil => exact (deliver_mute mute deaf one.toMute (kinds e (by simp))).1.from_ one.still
+      | nil => exact (deliver_mute mute deaf one.1.toMute one.2 (kinds e (by simp))).1.from_ one.1.still
   unfold native batch
   dsimp only
   rw [Validator.run_one]
@@ -881,7 +959,7 @@ theorem clock_calm (mute : cfg.Mute P Q) (views : s.Views P) (lone : s.Lone) (no
     have views' : ({s with activation := s.activation.tick lim now} : State μ lim α).Views P :=
       ⟨views.root,views.grab,views.pinch,views.hover,views.contest⟩
     have done {o : Output μ lim α} (h : Calm P Q {s with activation := s.activation.tick lim now} o) :
-        Calm P Q s {o with state := {o.state with grab := none,approved := none}} :=
+        Calm P Q s {o with state := {o.state with grab := none,approved := none,approvedCommand := none}} :=
       ⟨⟨⟨h.views.root,fun _ no => (nomatch no),h.views.pinch,h.views.hover,h.views.contest⟩,h.lone,h.says⟩,
         ⟨h.still.root,h.still.session,h.still.behind,h.still.editor⟩⟩
     unfold expired

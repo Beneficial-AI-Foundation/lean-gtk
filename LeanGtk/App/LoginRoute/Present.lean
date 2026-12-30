@@ -144,8 +144,9 @@ theorem stays_alike {cfg : Config μ lim α} (blind : cfg.Blind) {s t : State μ
     stays cfg s x u = stays cfg t y v := by
   have id : u.target.id = v.target.id := congrArg (·.id) (Grab.Recipient.owner_alike views)
   unfold stays
-  rw [authorized_alike cfg (same.part (·.approved)) views,id,← blind.clear x,trees,blind.clear,congrArg (·.press) views,
-    Grab.words_alike (congrArg (·.target) views)]
+  rw [authorized_alike cfg (same.part (·.approved)) views,id,← blind.clear x,trees,blind.clear,
+    show u.press = v.press from congrArg (·.press) views,
+    Grab.words_alike (show u.target.veil = v.target.veil from congrArg (·.target) views)]
 
 private theorem repairDrag_alike {cfg : Config μ lim α} (unread : cfg.Unread) {s t : State μ lim α} (same : s.Alike t)
     {c d : Contest μ lim} (contests : ({c with recipient := c.recipient.veil} : Contest μ lim) =
@@ -189,7 +190,7 @@ theorem refreshContest_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg
     have old := Grab.words_alike (congrArg (·.recipient.target) contests : a.recipient.target.veil = b.recipient.target.veil)
     have new := Grab.words_alike (congrArg (·.target) found : u.target.veil = v.target.veil)
     dsimp only
-    rw [old,new,congrArg (·.id) (Grab.Recipient.owner_alike found)]
+    rw [old,new,show u.target.id = v.target.id from congrArg (·.id) (Grab.Recipient.owner_alike found)]
     split
     · exact cancelContest_alike refl unread same
     · exact .quiet next
@@ -265,7 +266,8 @@ private theorem notify_stands (cfg : Config μ lim α) (s : State μ lim α) {d 
     | exact .refl _
 
 private theorem delivery_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α)
-    {d : Grab.Delivery μ lim} {b : UInt8} (cancel : d.signal = .cancel b) : Stands (delivery cfg c s d).state s := by
+    {d : Grab.Delivery μ lim} {b : UInt8} (cancel : d.signal = .cancel b) (command : Option (UserActivation → μ)) :
+    Stands (delivery cfg c s d command).state s := by
   unfold delivery
   rw [cancel]
   exact (notify_stands _ _ cancel).trans ((cancel_stands ..).trans ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩)
@@ -284,7 +286,7 @@ theorem dispatch_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : 
   | nil => exact start
   | cons d ds ih =>
     obtain ⟨n,cancel⟩ := cancels d (.head _)
-    exact ih _ (fun x mem => cancels x (.tail _ mem)) ((delivery_stands cfg c o.state cancel).trans start)
+    exact ih _ (fun x mem => cancels x (.tail _ mem)) ((delivery_stands cfg c o.state cancel _).trans start)
 
 /-- A gesture that is looked up again. -/
 theorem refresh_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α) :
@@ -437,11 +439,11 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
     · exact Grab.finish_cancels _
     · exact Grab.repair_cancels _ _
   -- the four steps
-  have a := (dispatch_alike (r := r) cfg _ _ (fun _ _ => True) next grabs.1 grabs.2 trivial fun u v d e alike _ left _ views =>
+  have a := (dispatch_alike (r := r) cfg _ _ (fun _ _ => True) next grabs.1 grabs.2 trivial fun u v d e _ alike _ left _ views =>
     have ⟨_,cancel⟩ := cancels s x d left
     ⟨delivery_cancel refl unread blind.tells
       {root := x,session := (installed cfg s now x).session,accept := cfg.accept}
-      {root := y,session := (installed cfg t now y).session,accept := cfg.accept} alike views cancel,trivial⟩).1
+      {root := y,session := (installed cfg t now y).session,accept := cfg.accept} alike views cancel _,trivial⟩).1
   have b := refreshContest_alike refl unread a.state contexts
   have c := track_alike refl unread b.state t.pointer false false none
   have stands (s : State μ lim α) (x : LaidOut μ lim) (p : Option Point) := (track_stands cfg _ p).trans ((refresh_stands cfg

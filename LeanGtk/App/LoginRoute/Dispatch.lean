@@ -89,8 +89,10 @@ theorem hoverAt_alike (blind : ∀ v : Retained μ, accept (v.veil lim) = accept
     · exact pick_alike blind same p
     · exact refresh_alike blind same (congrArg (·.recipient) held)
   have one (c : Context μ lim) (left : c.accept = accept) (o : Option (Recipient μ lim)) :
-      (o.bind fun r => if r.target.accepts c.accept p then some r else none).map Recipient.veil =
-        (o.map Recipient.veil).bind fun r => if r.target.accepts accept p then some r else none := by
+      (o.bind fun r => if r.target.accepts c.accept p then some {target := r.target,birth := r.birth} else none).map
+          Recipient.veil =
+        (o.map Recipient.veil).bind fun r =>
+          if r.target.accepts accept p then some {target := r.target,birth := r.birth} else none := by
     cases o with
     | none => rfl
     | some r =>
@@ -102,7 +104,7 @@ theorem hoverAt_alike (blind : ∀ v : Retained μ, accept (v.veil lim) = accept
       split <;> rfl
   have plain (c : Context μ lim) (s : State μ lim) : hoverAt c s p =
       (match s with | none => pick c p | some h => refresh c h.recipient).bind fun r =>
-        if r.target.accepts c.accept p then some r else none := by
+        if r.target.accepts c.accept p then some {target := r.target,birth := r.birth} else none := by
     unfold hoverAt
     cases s <;> dsimp only [Option.bind_eq_bind] <;> congr 1 <;> funext r <;> cases r.target.accepts c.accept p <;> rfl
   rw [plain,plain,one c same.left,one d same.right,found]
@@ -433,7 +435,6 @@ theorem dispatch_alike {r : μ → μ → Prop} (cfg : Config μ lim α) (c d : 
         I (delivery cfg c s x command).state (delivery cfg d t y command).state) :
     (dispatch cfg c s a).Alike r (dispatch cfg d t b) ∧ I (dispatch cfg c s a).state (dispatch cfg d t b).state := by
   unfold dispatch
-  rw [show s.approvedCommand = t.approvedCommand from same.part (·.approvedCommand)]
   have held : ({s with grab := a.state} : State μ lim α).Alike {t with grab := b.state} :=
     {same with grab := grab,rest := same.rest}
   have begun : ({state := {s with grab := a.state}} : Output μ lim α).Alike r {state := {t with grab := b.state}} :=
@@ -442,6 +443,7 @@ theorem dispatch_alike {r : μ → μ → Prop} (cfg : Config μ lim α) (c d : 
     ({state := {t with grab := b.state}} : Output μ lim α).state := start
   generalize ({state := {s with grab := a.state}} : Output μ lim α) = o at begun start
   generalize ({state := {t with grab := b.state}} : Output μ lim α) = o' at begun start
+  rw [show s.approvedCommand = t.approvedCommand from same.part (·.approvedCommand)]
   revert one deliveries
   generalize a.deliveries = xs
   generalize b.deliveries = ys
