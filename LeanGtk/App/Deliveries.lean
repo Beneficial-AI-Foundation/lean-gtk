@@ -331,7 +331,7 @@ theorem stage_handled (profile : Option Restricted.Profile) (mode : Runtime.Mode
           exact prior
       cases profile with
       | none =>
-        obtain ⟨v,τ,p',s',eq,_,route,_,shows,_,_,_,_,grab,_,_,sent⟩ := serve_fed mode p m head found
+        obtain ⟨v,τ,p',s',eq,_,route,_,shows,_,_,_,_,grab,_,_,sent,_⟩ := serve_fed mode p m head found
         refine served v eq fun anchored => ?_
         have before : s'.host.route.Anchored := fun h held => by
           obtain ⟨root,shown,path⟩ := anchored h (grab ▸ held)

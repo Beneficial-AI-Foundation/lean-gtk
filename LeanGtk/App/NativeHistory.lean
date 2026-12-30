@@ -539,7 +539,7 @@ theorem Between.watched {restarted : Bool} {s t : State σ μ lim} (h : Between 
   have gate := h.gate
   have now := h.sync prior.2.2.1
   have guards := (prior.2.2.2.2.same (q := t.host.route)
-    (Prod.ext (congrArg Grab.token h.grab) h.oath)
+    (Route.hold_same h.grab h.oath)
     (now.trans ((congrArg (·.now) h.clock).trans prior.2.2.1.symm))).hosted h.secure
   cases restarted with
   | false =>
@@ -1075,15 +1075,16 @@ theorem Feed.down (f : Feed μ ρ) (s : State σ μ lim) {d : Grab.Delivery μ l
   | lost => exact Route.dealt_down _ _ _ d b q mem down
 
 /-- A release that reaches a protected target is an accepted event of its feed. The notices of the events
-before it say that the target is not covered and that its press is not too old. -/
+before it say that the target is not covered and shows the texts of its press, and that this press is not too old. -/
 theorem Feed.up (f : Feed μ ρ) {host : Host.Config μ lim} {a : Watch μ lim} {s : State σ μ lim}
     (h : a.Holds host s) {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent} {tap : Bool}
     (mem : d ∈ f.sent s) (up : d.signal = .up b q tap)
     (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
     ∃ pre post, f.events s = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
       let told := a.next host.routing.accept (pre.filterMap (Notice.ofEvent s.host.clock.now))
-      (∃ v, told.screen = .shown v ∧ SecureAction.Uncovered v.root d.recipient.owner.id) ∧
-      ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time ∧
+      ∃ g, d.recipient.press = some g ∧
+      (∃ v, told.screen = .shown v ∧ SecureAction.Stands v.root d.recipient.owner.id g) ∧
+      ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time g ∧
         (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by
   cases f with
   | input i =>

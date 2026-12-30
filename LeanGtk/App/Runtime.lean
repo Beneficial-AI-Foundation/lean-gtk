@@ -2717,7 +2717,7 @@ def State.rescaling (s : State σ μ lim) : Option Rat :=
 /-- What one call of the publisher did to the monitor and the pointer of a window. A published view is
 one observation of its tree, after a reset if the scale changed. The end of the window is one without a
 pointer. Everything else is none. The last part is about the hold of the pointer. A published view ends it or
-leaves it with its approved press, and then nothing lies over a protected holder. -/
+leaves it with its approved press, and then nothing lies over a protected holder and it shows the texts of its press. -/
 def Watched (published ended : Bool) (s post : State σ μ lim) : Prop :=
   post.cfg.host = s.cfg.host ∧
   let cfg := Host.routing s.cfg.host []
@@ -2730,7 +2730,7 @@ def Watched (published ended : Bool) (s post : State σ μ lim) : Prop :=
       (if s.rescaling.isSome then {} else r.gate,at') at'
       ∧ (q.grab = none ∨ q.hold = r.hold ∧ ∀ k, Grab.token r.grab = some k →
         (k.owner.id.secureDefault || s.cfg.host.routing.secure k.owner.id) = true →
-          SecureAction.Uncovered root k.owner.id)
+          ∀ p, r.pressed = some p → SecureAction.Stands root k.owner.id p)
   else if ended then
     q.watch = Route.seen cfg (Route.context cfg r) r.activation.now r.watch none ∧ q.grab = none
   else q.watch = r.watch ∧ q.hold = r.hold
@@ -2764,7 +2764,7 @@ private theorem installFrame_watch (p : Program σ μ ε ρ) (s : State σ μ li
     rcases hold with gone | ⟨same,over⟩
     · left
       simp only [installFrame]
-      refine Option.map_eq_none_iff.mp ((congrArg Prod.fst (focus _)).trans ?_)
+      refine Option.map_eq_none_iff.mp ((congrArg (·.1.1) (focus _)).trans ?_)
       exact congrArg Grab.token gone
     · right
       refine ⟨?_,over⟩

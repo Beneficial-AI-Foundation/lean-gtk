@@ -1030,7 +1030,7 @@ No change was made: a buffer that grows in place would need the only reference t
 | Site | Rounds | Statement |
 |---|---|---|
 | `App/Route.tellKeys` | The simple definition. Compiled code runs a loop over the shortcuts | private `tellKeys_eq_loop` |
-| `Runtime.needsCapture`, `ScrollMotion.install`, `Pointing.anywhere`, `HitTarget.collect`, `A11y.collect`, `Box.snap`, `LayoutNode.prepare`, `LayoutScratch.prepare`, `DebugPaint.visit` | The levels of an accepted tree | `accepted_tree_depth`, `layout_depth`, `hit_depth` |
+| `Runtime.needsCapture`, `ScrollMotion.install`, `Pointing.anywhere`, `HitTarget.collect`, `LaidOut.words`, `A11y.collect`, `Box.snap`, `LayoutNode.prepare`, `LayoutScratch.prepare`, `DebugPaint.visit` | The levels of an accepted tree | `accepted_tree_depth`, `layout_depth`, `hit_depth` |
 | `WindowRoster.advance`, `Windows.absorb`, `Machine.restrain`, `Controls.stage`, `Storage.Memory`, `KeyState.update` | A bucket of a hash table | |
 | `Vsync.run`, `Vsync.timerRun`, `Latency.play`, `Route.dealt`, `Magnify.run`, `Validator.loopW`, `LayoutCheck.tree` and the counts of `HitWork` | For statements and tests only | |
 | `Driver.drive`, `run` of the drivers for Wayland, Windows and macOS, `serve` of both drivers of sound | They run as long as the program does. The next round is the last action of a round, so it is a jump and uses no stack | |

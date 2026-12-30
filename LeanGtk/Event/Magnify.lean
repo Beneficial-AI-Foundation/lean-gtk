@@ -33,7 +33,7 @@ def pick (ctx : Grab.Context μ lim) (p : Point) : Option (Grab.Recipient μ lim
   let t ← climb p front.node front.ancestors
   guard (EventDispatch.soundPath t)
   let o ← Lifecycle.owner? ctx.session t.id
-  return ⟨t,o.birth⟩
+  return {target := t,birth := o.birth}
 
 /-- An open gesture that a view follows: the view as last presented, and the last place. -/
 structure Held (μ : Type) (lim : Limits) where

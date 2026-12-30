@@ -14,9 +14,9 @@ same in both runs. The question is whether a secret decides about anything that 
   other run does not have.
 * **A press on a protected view** is permitted by the monitor, which knows places and times alone (`Config.Unread.permit`).
 
-**A held button whose message changes.** The router looks the view up again and sends the message that the view has when the
-button is let go. This is said in one place, `up_alike`: the two views differ in the private text alone, so they have the same
-message. If the router one day keeps the message of the press, only this lemma and `Grab` change.
+**A held button whose message changes.** A protected view sends the message that it had at the press (`Grab.Press`), and every
+other view the one that it has when the button is let go. Both runs keep the same at the press, since the two views differ in
+the private text alone, and it shows as bullets (`grasp_alike`). So they send the same (`up_alike`).
 
 No running code uses this module. -/
 
@@ -81,7 +81,7 @@ theorem pick_alike {accept : Retained μ → Bool} {c d : Grab.Context μ lim}
     (pick c p).map Grab.Recipient.veil = (pick d p).map Grab.Recipient.veil := by
   have one (c : Grab.Context μ lim) (left : c.accept = accept) : (pick c p).map Grab.Recipient.veil =
       (hitTest c.root.veil p fun r => accept r || names r).bind fun f => (climb p f.node f.ancestors).bind fun t =>
-        if EventDispatch.soundPath t then (Lifecycle.owner? c.session t.id).map fun o => ⟨t,o.birth⟩ else none := by
+        if EventDispatch.soundPath t then (Lifecycle.owner? c.session t.id).map fun o => {target := t,birth := o.birth} else none := by
     rw [LaidOut.veil_cover,hitTest_cover _ _ _ _ fun r => by
       rw [← Retained.veil_cover,blind]; simp only [names,Retained.veil_handlers,Handlers.veil]]
     unfold pick
@@ -284,7 +284,8 @@ viewport moves it. -/
 private def grasp (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α) (x : Grab.Recipient μ lim) (b : UInt8)
     (p : PointerEvent) : State μ lim α :=
   let n := x.target.node
-  let next := {s with approved := if cfg.secure x.target.id then some x.owner else none,approvedAt := s.activation.now}
+  let next := {s with approved := if cfg.secure x.target.id then some x.owner else none,approvedAt := s.activation.now
+                      approvedCommand := cfg.vow x,grab := takes cfg x s.grab}
   if b == c.primary && n.source.kind == .scrollView then
     match Scroll.barHit n.box n.origin p.position ((n.env.read .layoutDirection).toOption == some .rtl) with
     | some pos => {next with scrollTo := some (n.id,pos),barDrag := some x.owner}
@@ -292,8 +293,8 @@ private def grasp (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State 
   else next
 
 private theorem delivery_down (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α) (x : Grab.Recipient μ lim)
-    (b : UInt8) (p : PointerEvent) : delivery cfg c s ⟨x,.down b p⟩ =
-      if !allowed cfg c s x.target p.position then cancelContest cfg {s with approved := none,grab := none} else
+    (b : UInt8) (p : PointerEvent) (command : Option (UserActivation → μ)) : delivery cfg c s ⟨x,.down b p⟩ command =
+      if !allowed cfg c s x.target p.position then cancelContest cfg {s with approved := none,approvedCommand := none,grab := none} else
         let f := if b == c.primary then focusAt (grasp cfg c s x b p) (some x.target.id) false (some p.position)
           else {state := grasp cfg c s x b p}
         let a := beginContest cfg f.state x (if b == c.primary then some p.position else none)
@@ -305,9 +306,11 @@ private theorem delivery_down (cfg : Config μ lim α) (c : Grab.Context μ lim)
         let rtl := (t.env.read .layoutDirection).toOption == some .rtl
         if let some pos := Scroll.barHit t.box t.origin p.position rtl then
           return {({s with approved := if cfg.secure x.target.id then some x.owner else none,
-                           approvedAt := s.activation.now} : State μ lim α) with
+                           approvedAt := s.activation.now,approvedCommand := cfg.vow x,
+                           grab := takes cfg x s.grab} : State μ lim α) with
                     scrollTo := some (t.id,pos),barDrag := some x.owner}
-      return {s with approved := if cfg.secure x.target.id then some x.owner else none,approvedAt := s.activation.now}) =
+      return {s with approved := if cfg.secure x.target.id then some x.owner else none,approvedAt := s.activation.now,
+                      approvedCommand := cfg.vow x,grab := takes cfg x s.grab}) =
       grasp cfg c s x b p := by
     unfold grasp
     dsimp only [Id.run,pure]
@@ -330,17 +333,34 @@ private theorem grasp_alike (same : s.Alike t) {c d : Grab.Context μ lim} (cont
   have origin := HitTarget.veil_part target (·.node.origin) fun t => by simp only [HitTarget.veil,LaidOut.veil_eq]
   have env := HitTarget.veil_part target (·.node.env) fun t => by simp only [HitTarget.veil,LaidOut.veil_eq]
   have clock : s.activation.now = t.activation.now := same.part (·.activation.now)
+  have vow : cfg.vow x = cfg.vow y := by
+    unfold Config.vow
+    rw [id,HitTarget.veil_part target Grab.commandOf fun t => by rw [HitTarget.veil_cover,Grab.commandOf_cover]]
+  have taken : (takes cfg x s.grab).map (fun h => {h with recipient := h.recipient.veil}) =
+      (takes cfg y t.grab).map fun h => {h with recipient := h.recipient.veil} := by
+    have grabs := same.grab
+    unfold takes
+    rw [id,HitTarget.veil_part target Grab.Press.of fun t => by rw [HitTarget.veil_cover,Grab.Press.of_cover]]
+    split
+    · cases p : s.grab <;> cases q : t.grab <;> rw [p,q] at grabs <;>
+        simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at grabs
+      exact congrArg (fun h : Grab.Held μ lim => some {h with recipient := {h.recipient with press := some (.of y.target)}}) grabs
+    · exact grabs
   have noted (o : Option Lifecycle.Owner) (n : Instant) :
-      ({s with approved := o,approvedAt := n} : State μ lim α).Alike {t with approved := o,approvedAt := n} :=
-    {same with rest := congrArg (fun u : State μ lim α => {u with approved := o,approvedAt := n}) same.rest}
+      ({s with approved := o,approvedAt := n,approvedCommand := cfg.vow y,grab := takes cfg x s.grab} : State μ lim α).Alike
+        {t with approved := o,approvedAt := n,approvedCommand := cfg.vow y,grab := takes cfg y t.grab} :=
+    {same with
+      grab := taken
+      rest := congrArg (fun u : State μ lim α => {u with approved := o,approvedAt := n,approvedCommand := cfg.vow y}) same.rest}
   unfold grasp
   dsimp only
-  rw [owner,id,name,kind,box,origin,env,clock,contexts.primary]
+  rw [owner,id,name,kind,box,origin,env,clock,contexts.primary,vow]
   split
   · split
     · rename_i pos _
-      exact {same with rest := congrArg (fun u : State μ lim α =>
-        {u with approved := if cfg.secure y.target.id then some y.owner else none,approvedAt := t.activation.now
+      exact {same with grab := taken,rest := congrArg (fun u : State μ lim α =>
+        {u with approved := if cfg.secure y.target.id then some y.owner else none,approvedAt := t.activation.now,
+                approvedCommand := cfg.vow y,
                 scrollTo := some (y.target.node.id,pos),barDrag := some y.owner}) same.rest}
     · exact noted _ _
   · exact noted _ _
@@ -349,15 +369,17 @@ private theorem grasp_alike (same : s.Alike t) {c d : Grab.Context μ lim} (cont
 the view is told. -/
 theorem down_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tells) (same : s.Alike t)
     {c d : Grab.Context μ lim} (contexts : Grab.ContextAlike cfg.accept c d) {x y : Grab.Recipient μ lim}
-    (views : x.veil = y.veil) (b : UInt8) (p : PointerEvent) :
-    (delivery cfg c s ⟨x,.down b p⟩).Alike r (delivery cfg d t ⟨y,.down b p⟩) := by
+    (views : x.veil = y.veil) (b : UInt8) (p : PointerEvent) (command : Option (UserActivation → μ)) :
+    (delivery cfg c s ⟨x,.down b p⟩ command).Alike r (delivery cfg d t ⟨y,.down b p⟩ command) := by
   have target : x.target.veil = y.target.veil := congrArg (·.target) views
   have id := HitTarget.veil_part target (·.id) HitTarget.veil_id
   have clock : s.activation.now = t.activation.now := same.part (·.activation.now)
   rw [delivery_down,delivery_down,allowed_alike unread same contexts target,contexts.primary,clock,id]
   split
-  · have refused : ({s with approved := none,grab := none} : State μ lim α).Alike {t with approved := none,grab := none} :=
-      {same with grab := rfl,rest := congrArg (fun u : State μ lim α => {u with approved := none}) same.rest}
+  · have refused : ({s with approved := none,approvedCommand := none,grab := none} : State μ lim α).Alike
+        {t with approved := none,approvedCommand := none,grab := none} :=
+      {same with grab := rfl,rest := congrArg (fun u : State μ lim α =>
+        {u with approved := none,approvedCommand := none}) same.rest}
     exact cancelContest_alike refl unread refused
   have held := grasp_alike same contexts views b p
   have f : (if b == d.primary then focusAt (grasp cfg c s x b p) (some y.target.id) false (some p.position)
@@ -372,11 +394,12 @@ theorem down_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tell
   exact merge_alike f (merge_alike a (merge_alike g (notify_alike refl unread tells g.state
     (x := ⟨x,.down b p⟩) (y := ⟨y,.down b p⟩) (by simp only [Grab.Delivery.veil,views]))))
 
-/-- **The button is let go.** The view is asked now for its message (`notify`), so a message that changed during the press
-is sent as it is now, in both runs. **This lemma is the one place that depends on it.** -/
+/-- **The button is let go.** A protected view sends the message of the press, any other view the one that it has now. It is the
+same in both runs. -/
 theorem up_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tells) (same : s.Alike t)
     (c d : Grab.Context μ lim) {x y : Grab.Recipient μ lim} (views : x.veil = y.veil) (b : UInt8) (p : PointerEvent)
-    (tap : Bool) : (delivery cfg c s ⟨x,.up b p tap⟩).Alike r (delivery cfg d t ⟨y,.up b p tap⟩) := by
+    (tap : Bool) (command : Option (UserActivation → μ)) :
+    (delivery cfg c s ⟨x,.up b p tap⟩ command).Alike r (delivery cfg d t ⟨y,.up b p tap⟩ command) := by
   have clock : s.activation = t.activation := same.part (·.activation)
   have claim : s.dragClaim = t.dragClaim := same.part (·.dragClaim)
   unfold delivery
@@ -402,16 +425,16 @@ theorem up_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tells)
   rw [won]
   have next := a.state.contested keep
   have free := congrArg (fun u : State μ lim α =>
-    {u with approved := none,barDrag := none,transfer := none,dragClaim := none}) next.rest
-  refine merge_alike a (notify_alike refl unread tells ?_ (by simp only [Grab.Delivery.veil,views]))
+    {u with approved := none,approvedCommand := none,barDrag := none,transfer := none,dragClaim := none}) next.rest
+  refine merge_alike a (notify_alike refl unread tells ?_ (by simp only [Grab.Delivery.veil,views]) command)
   exact {next with rest := free}
 
 /-- **A movement or the wheel over a view**: gestures, the answer of the view, the bar or the text of a viewport, and the
 caret during a drag. -/
 theorem input_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tells) (same : s.Alike t)
     {c d : Grab.Context μ lim} (contexts : Grab.ContextAlike cfg.accept c d) {x y : Grab.Recipient μ lim}
-    (views : x.veil = y.veil) (e : Event) :
-    (delivery cfg c s ⟨x,.input e⟩).Alike r (delivery cfg d t ⟨y,.input e⟩) := by
+    (views : x.veil = y.veil) (e : Event) (command : Option (UserActivation → μ)) :
+    (delivery cfg c s ⟨x,.input e⟩ command).Alike r (delivery cfg d t ⟨y,.input e⟩ command) := by
   have clock : s.activation = t.activation := same.part (·.activation)
   have claim : s.dragClaim = t.dragClaim := same.part (·.dragClaim)
   have owner := Grab.Recipient.owner_alike views
@@ -466,16 +489,17 @@ theorem input_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tel
 /-- **`Route.delivery`.** -/
 theorem delivery_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tells) (same : s.Alike t)
     {c d : Grab.Context μ lim} (contexts : Grab.ContextAlike cfg.accept c d) {x y : Grab.Delivery μ lim}
-    (deliveries : x.veil = y.veil) : (delivery cfg c s x).Alike r (delivery cfg d t y) := by
+    (deliveries : x.veil = y.veil) (command : Option (UserActivation → μ)) :
+    (delivery cfg c s x command).Alike r (delivery cfg d t y command) := by
   have views : x.recipient.veil = y.recipient.veil := congrArg (·.recipient) deliveries
   obtain ⟨u,sig⟩ := x
   obtain ⟨v,sig'⟩ := y
   cases (congrArg (·.signal) deliveries : sig = sig')
   cases sig with
-  | down b p => exact down_alike refl unread tells same contexts views b p
-  | up b p tap => exact up_alike refl unread tells same c d views b p tap
-  | input e => exact input_alike refl unread tells same contexts views e
-  | cancel b => exact delivery_cancel refl unread tells c d same deliveries rfl
+  | down b p => exact down_alike refl unread tells same contexts views b p command
+  | up b p tap => exact up_alike refl unread tells same c d views b p tap command
+  | input e => exact input_alike refl unread tells same contexts views e command
+  | cancel b => exact delivery_cancel refl unread tells c d same deliveries rfl command
   | _ => exact notify_alike refl unread tells same deliveries
 
 /-! ## One event -/
@@ -530,7 +554,7 @@ private theorem handed_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells 
     change (focusAt s none false).Alike r (focusAt t none false)
     exact focusAt_alike same _ false _ _ fun no => by cases no
   | false => exact (dispatch_alike cfg c d (fun _ _ => True) same grab deliveries trivial
-      fun _ _ _ _ same _ _ _ views => ⟨delivery_alike refl unread tells same contexts views,trivial⟩).1
+      fun _ _ _ _ _ same _ _ _ views => ⟨delivery_alike refl unread tells same contexts views _,trivial⟩).1
 
 private theorem rested_alike (refl : ∀ m, r m m) (unread : cfg.Unread) {c d : Grab.Context μ lim}
     (contexts : Grab.ContextAlike cfg.accept c d) (point : Option Point) {a b out out' : Output μ lim α} (first : a.Alike r b)

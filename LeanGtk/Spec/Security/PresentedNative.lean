@@ -112,7 +112,7 @@ def native_secure_press : Prop :=
 H-4, H-8. `secure_hold_reachable` for the native drivers. Whenever a protected target got the release of a
 press in a run, with or without a tap, the release was an accepted event of one budget, and not one that the
 validator made up. After the events of the same pointer frame that came before it the hold was still short,
-and no view published since the press had another layer over any part of the target. A new start of the
+and no view published since the press had another layer over any part of the target or another text in it. A new start of the
 monitor during the hold changes nothing here. -/
 def native_secure_hold : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
@@ -127,7 +127,7 @@ def native_secure_hold : Prop :=
         Watched mode p cfg.host.routing.accept pre watch ∧
         let now := e.prior.host.clock.now
         let told := (if e.restarted then [.restart] else []) ++ before.filterMap (Notice.ofEvent now)
-        HeldShort (watch.next cfg.host.routing.accept told) now b owner
+        HeldShort (watch.next cfg.host.routing.accept told) now b d.recipient
 
 /-- PRIMARY SPEC
 H-4. In every run of a native driver, everything that was given to the targets of the pointer is one trace of

@@ -37,7 +37,7 @@ private theorem spatial_or (e : RawEvent) : Route.spatial e = true ∨ (∃ x, e
   | _ => exact .inl rfl
 
 private theorem received_shifts [Unicode.LineEndsAlone] {check : String → Outcome} (quiet : Quiet lim s.cfg.host) (deaf : s.subscriptions = [])
-    (ready : s.host.route.Ready (Held k o)) {e : RawEvent} (moves : ¬Kept s.host (.native e)) (top : Nat) :
+    (ready : s.host.route.Ready (Held k o)) (vowed : s.host.route.Vowed Msg.Plain) {e : RawEvent} (moves : ¬Kept s.host (.native e)) (top : Nat) :
     ∃ new, Shifts top s.host (.native e) (Runtime.receiveInput (program account check) s (.native e)) new := by
   have views : s.dispatchHost.route.Views (Held k o) := by
     obtain ⟨a,b,c,d,e⟩ := ready.every.views
@@ -51,7 +51,7 @@ private theorem received_shifts [Unicode.LineEndsAlone] {check : String → Outc
   let r := Route.native (Host.routing s.cfg.host []) s.dispatchHost.route s.dispatchHost.clock.now e
   have turn : r.state.Moved s.dispatchHost.route ∧ ∀ m ∈ r.messages, m.Plain := by
     rcases spatial_or e with kind | ⟨x,rfl⟩ | ⟨key,rfl⟩
-    · have := Route.native_turns (quiet.mute k o) plain.subscriptions views lone s.dispatchHost.clock.now kind
+    · have := Route.native_turns (quiet.mute k o) quiet.table plain.subscriptions views lone vowed s.dispatchHost.clock.now kind
       exact ⟨this.moved,this.says⟩
     · exact absurd trivial moves
     · have tabs : Route.tab s.host.route key = true ∧ (key.composition == .plain) = true := by
@@ -74,15 +74,15 @@ private theorem received_shifts [Unicode.LineEndsAlone] {check : String → Outc
 
 /-- **An event that may move the keyboard, in one window** -/
 theorem intake_shifts [Unicode.LineEndsAlone] {check : String → Outcome} (profile : Option Restricted.Profile) (quiet : Quiet lim s.cfg.host)
-    (deaf : s.subscriptions = []) (ready : s.host.route.Ready (Held k o)) {e : RawEvent} (moves : ¬Kept s.host (.native e))
-    (top : Nat) : ∃ new, Shifts top s.host (.native e) (intake profile account check s (.native e)) new := by
+    (deaf : s.subscriptions = []) (ready : s.host.route.Ready (Held k o)) (vowed : s.host.route.Vowed Msg.Plain) {e : RawEvent}
+    (moves : ¬Kept s.host (.native e)) (top : Nat) : ∃ new, Shifts top s.host (.native e) (intake profile account check s (.native e)) new := by
   cases profile with
-  | none => exact received_shifts quiet deaf ready moves top
+  | none => exact received_shifts quiet deaf ready vowed moves top
   | some profile =>
     change ∃ new, Shifts top s.host (.native e) (Restricted.cutInput profile (program account check) s (.native e)) new
     unfold Restricted.cutInput
     split
-    · exact received_shifts quiet deaf ready moves top
+    · exact received_shifts quiet deaf ready vowed moves top
     · rename_i r eq
       unfold Restricted.deniedCut? at eq
       split at eq <;> try contradiction
@@ -114,6 +114,7 @@ screen, which is that of the program in both runs, or it is marked in both. -/
 theorem shift_level [Unicode.LineEndsAlone] {e f : RawEvent} (profile : Option Restricted.Profile) (same : s.Alike (Msg.Alike lim) t)
     (quiet : Quiet lim s.cfg.host) (deaf : s.subscriptions = [])
     (ready : s.host.route.Ready (Held k o)) (ready' : t.host.route.Ready (Held k o))
+    (vowed : s.host.route.Vowed Msg.Plain) (vowed' : t.host.route.Vowed Msg.Plain)
     (inputs : Host.InputAlike (Msg.Alike lim) s.host.route t.host.route
       (.native e : HostInput Msg Unit) (.native f))
     (moves : ¬Kept s.host (.native e)) (moves' : ¬Kept t.host (.native f)) (shows : Shown s.model s.host) (shows' : Shown t.model t.host)
@@ -123,10 +124,10 @@ theorem shift_level [Unicode.LineEndsAlone] {e f : RawEvent} (profile : Option R
     level s.model (intake profile account c s (.native e)).state ((intake profile account c s (.native e)).retry ++ later) =
       level t.model (intake profile account d t (.native f)).state ((intake profile account d t (.native f)).retry ++ later') := by
   have out := (intake_alike (account := account) (c := c) (d := d) profile same quiet deaf ready ready' inputs).1
-  obtain ⟨new,left⟩ := intake_shifts (account := account) (check := c) profile quiet deaf ready moves 0
+  obtain ⟨new,left⟩ := intake_shifts (account := account) (check := c) profile quiet deaf ready vowed moves 0
   obtain ⟨new',right⟩ := intake_shifts (account := account) (check := d) profile
     (show Quiet lim t.cfg.host from (same.part (·.cfg)) ▸ quiet)
-    ((same.part (·.subscriptions)).symm.trans deaf) ready' moves' 0
+    ((same.part (·.subscriptions)).symm.trans deaf) ready' vowed' moves' 0
   have plain' : ∀ x ∈ later', x.message.Plain := fun y mem => by
     obtain ⟨n,at_⟩ := List.getElem?_of_mem mem
     have small := rest.1 ▸ (List.getElem?_eq_some_iff.mp at_).1
@@ -225,6 +226,7 @@ before. For an event that may move the keyboard the screen has to show the text 
 theorem turned_level [Unicode.LineEndsAlone] (profile : Option Restricted.Profile) (same : s.Alike (Msg.Alike lim) t)
     (shown : s.model.shown = t.model.shown) (quiet : Quiet lim s.cfg.host) (deaf : s.subscriptions = [])
     (ready : s.host.route.Ready (Held s.model.shown.field o)) (ready' : t.host.route.Ready (Held s.model.shown.field o))
+    (vowed : s.host.route.Vowed Msg.Plain) (vowed' : t.host.route.Vowed Msg.Plain)
     (tell : ∀ r, s.host.route.root = some r → r.Each Telling) (tell' : ∀ r, t.host.route.root = some r → r.Each Telling)
     (inputs : Host.InputAlike (Msg.Alike lim) s.host.route t.host.route i j)
     (kept : Kept s.host i ∨ (∃ e, i = .native e) ∧ Shown s.model s.host ∧ Shown t.model t.host)
@@ -246,8 +248,8 @@ theorem turned_level [Unicode.LineEndsAlone] (profile : Option Restricted.Profil
       cases inputs with
       | native => exact ⟨_,rfl⟩
       | same _ no => exact absurd rfl (no e)
-    obtain ⟨new,left⟩ := intake_shifts (account := account) (check := c) profile quiet deaf ready stays s.model.shown.field
+    obtain ⟨new,left⟩ := intake_shifts (account := account) (check := c) profile quiet deaf ready vowed stays s.model.shown.field
     exact portion_after profile same shown quiet deaf ready ready' inputs left.toAdds rest plain free timely
-      (shift_level profile same quiet deaf ready ready' inputs stays moves' shows shows' rest plain before) drive
+      (shift_level profile same quiet deaf ready ready' vowed vowed' inputs stays moves' shows shows' rest plain before) drive
 
 end LeanGtk.Login

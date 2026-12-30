@@ -712,6 +712,8 @@ private def events : List (String × Bound) := [
   ("A11y.collect",.levels),("A11y.preorder",.statement),("Box.snap",.levels),("DebugPaint.visit",.levels),
   ("HitTarget.chain",.statement),("HitTarget.collect",.levels),("HitTarget.gather",.statement),
   ("HitTarget.paintOrder",.levels),("HitTarget.search",.statement),("KeyState.update",.bucket),
+  -- One call for each level of a placed tree (`layout_depth`). The children of a node are a loop (`List.flatMapTR`).
+  ("LaidOut.words",.levels),
   ("LayoutCheck.tree",.statement),("LayoutNode.count",.statement),("LayoutNode.prepare",.levels),
   ("LayoutScratch.prepare",.levels),("Magnify.run",.statement),("Pointing.anywhere",.levels),
   ("UITest.App.magnify",.script),("Validator.loopW",.statement),("mirror",.statement),

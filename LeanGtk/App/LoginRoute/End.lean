@@ -38,15 +38,15 @@ variable {r : μ → μ → Prop} {cfg : Config μ lim α} {s t : State μ lim �
 
 private theorem State.Alike.lost {a b : State μ lim α} (same : a.Alike b) :
     ({a with
-      grab := none, barDrag := none, approved := none, focus := none,
+      grab := none, barDrag := none, approved := none, approvedCommand := none, focus := none,
       keyboard := none, editor := none, multiline := a.multiline.filterMap fun _ ed => some ed.reset} : State μ lim α).Alike
     {b with
-      grab := none, barDrag := none, approved := none, focus := none,
+      grab := none, barDrag := none, approved := none, approvedCommand := none, focus := none,
       keyboard := none, editor := none, multiline := b.multiline.filterMap fun _ ed => some ed.reset} :=
   {same with
     editor := .none, grab := rfl
     rest := congrArg (fun u : State μ lim α =>
-      {u with barDrag := none, approved := none, focus := none, keyboard := none
+      {u with barDrag := none, approved := none, approvedCommand := none, focus := none, keyboard := none
               multiline := u.multiline.filterMap fun _ ed => some ed.reset}) same.rest}
 
 /-- **`Route.lose`.** The window loses the input. -/
@@ -102,17 +102,17 @@ theorem withdraw_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.
 private theorem State.Alike.moved {a b u v : State μ lim α} (same : a.Alike b) (old : u.Alike v) {p q : Option Point}
     (place : p = q) {x y : Validator.State} (events : x = y) {c d : Activation.State} (clock : c = d) :
     ({a with
-      grab := none, barDrag := none, approved := none, transfer := none, dragClaim := none,
+      grab := none, barDrag := none, approved := none, approvedCommand := none, transfer := none, dragClaim := none,
       contest := none, pointer := p, stream := x, session := u.session, activation := c} : State μ lim α).Alike
     {b with
-      grab := none, barDrag := none, approved := none, transfer := none, dragClaim := none,
+      grab := none, barDrag := none, approved := none, approvedCommand := none, transfer := none, dragClaim := none,
       contest := none, pointer := q, stream := y, session := v.session, activation := d} := by
   subst place events clock
   exact {same with
     ids := old.ids, callbacks := old.callbacks, frame := old.frame, births := old.births
     grab := rfl, contest := rfl
     rest := congrArg (fun w : State μ lim α =>
-      {w with barDrag := none, approved := none, transfer := none, dragClaim := none, pointer := p, stream := x
+      {w with barDrag := none, approved := none, approvedCommand := none, transfer := none, dragClaim := none, pointer := p, stream := x
               activation := c}) same.rest}
 
 /-- **`Route.rescale`.** The window gets another scale. -/

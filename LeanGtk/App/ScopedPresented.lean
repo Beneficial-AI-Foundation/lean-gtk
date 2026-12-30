@@ -175,9 +175,10 @@ private theorem monitored_same {host : Host.Config μ lim} {a : Watch μ lim} (h
     have grab := congrArg Route.State.grab route
     have approved := congrArg Route.State.approved route
     have since := congrArg Route.State.approvedAt route
-    dsimp only at root session gate pointer ledger grab approved since h ⊢
+    have command := congrArg Route.State.approvedCommand route
+    dsimp only at root session gate pointer ledger grab approved since command h ⊢
     exact h.same ⟨root,session⟩ (Prod.ext gate pointer) (by rw [ledger,clock]; exact h.2.2.1) cfg
-      (Prod.ext (congrArg Grab.token grab) (Prod.ext approved since)) (congrArg (·.now) clock)
+      (Route.hold_same grab (Prod.ext approved (Prod.ext since command))) (congrArg (·.now) clock)
 
 private theorem handled_same {all : List (Grab.Delivery μ lim)} (h : Handled m o all)
     (routes : (n.state.windows[o]?).map routed = (m.state.windows[o]?).map routed) :

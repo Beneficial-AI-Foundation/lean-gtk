@@ -57,6 +57,10 @@ structure Config (μ : Type) (lim : Limits) (α : Type := Unit) where
   /-- What `MenuCommands.Command.activated` needs of the commands of `shortcuts`. Whoever replaces
   `shortcuts` replaces it too; `MenuCommands.Table.install` does both. -/
   activated : ChosenCommands μ := {}
+  /-- While one event is handled: the token that the ledger issued for it, and `activated` of the commands in force. A press on
+  a protected view keeps its command from here. `during` sets both. -/
+  token : Option UserActivation := none
+  table : CommandRef → Option (UserActivation → μ) := fun _ => none
   /-- The answer of the focused view to a key that neither text input nor a shortcut took. -/
   keyReply : HitTarget μ lim → KeyEvent → Option (EventDispatch.Reply μ) := EventDispatch.widgetReply
 
@@ -132,6 +136,8 @@ def Config.during (cfg : Config μ lim α) (token : Option UserActivation) : Con
       | none => set.shortcuts
       | some _ => {set.shortcuts with bindings := tellKeys token set.shortcuts.bindings set.activated.keys}
     activated := {}
+    token := token
+    table := fun ref => token.bind fun _ => set.activated.find ref
     handler := match token with
       | none => cfg.handler
       | some _ => fun target signal slot =>
@@ -319,6 +325,9 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   approved : Option Lifecycle.Owner := none
   /-- When the press began that `approved` is about. It has no meaning without one. -/
   approvedAt : Instant := 0
+  /-- `MenuCommands.Command.activated` of the command that this press chooses. The release gets its message from here, with its
+  own token. The rest of what the press kept is in `Grab.Recipient.press`, and both go together. -/
+  approvedCommand : Option (UserActivation → μ) := none
   pointer : Option Point := none
   hover : Option (Grab.Recipient μ lim) := none
   hoverArena : Option Arena.State := none
@@ -876,7 +885,8 @@ def authorized (cfg : Config μ lim α) (s : State μ lim α)
 /-- Whether the holder keeps the pointer when this tree is presented. -/
 def stays (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim)
     (r : Grab.Recipient μ lim) : Bool :=
-  authorized cfg s r && (!cfg.secure r.target.id || cfg.clear root r.target.id)
+  authorized cfg s r && (!cfg.secure r.target.id ||
+    cfg.clear root r.target.id && r.press.all (·.words == r.target.node.words))
 
 /-- The deepest accepted declaration wins. Never switch to a different
 ancestor or a new birth during repair, even at an identical address. -/
@@ -968,7 +978,8 @@ def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
     | a => a
   return {c with arena,drag := none}
 
-/-- The recognizers go on with the view of the new tree, or end if it is gone. -/
+/-- The recognizers go on with the view of the new tree. They end if it is gone, and also if it is protected and shows other
+texts now. So a gesture that is still open after the release tells the program nothing about a button that has changed. -/
 def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) : Output μ lim α :=
   match s.contest with
@@ -976,7 +987,9 @@ def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
   | some c =>
     match Grab.refresh ctx c.recipient with
     | none => cancelContest cfg s
-    | some r => { state := { s with contest := some (repairDrag cfg s { c with recipient := r }) } }
+    | some r =>
+      if cfg.secure r.target.id && r.target.node.words != c.recipient.target.node.words then cancelContest cfg s
+      else { state := { s with contest := some (repairDrag cfg s { c with recipient := r }) } }
 
 /-- The place of a press. -/
 def buttonPoint (d : Grab.Delivery μ lim) : Option Point :=
@@ -991,11 +1004,53 @@ def allowed (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ l
   !t.ancestors.any (fun a => cfg.secure a.id) &&
     (!cfg.secure t.id || cfg.permit s.gate ctx s.activation.now t p)
 
+/-- What a release on a view with this press sends: the message of the press. If the press chose a command that wants the
+token of the user's action, this is its message for the token of the release. -/
+def _root_.LeanGtk.Grab.Press.said (p : Grab.Press μ) (command : Option (UserActivation → μ)) (token : Option UserActivation) :
+    List μ := (p.tap.map fun x => chosen token command x.1).toList
+
+/-- The view with the message of the press in its tap handler, and none in the views around it. -/
+def pinned (p : Grab.Press μ) (command : Option (UserActivation → μ)) (token : Option UserActivation) (t : HitTarget μ lim) :
+    HitTarget μ lim where
+  node := {t.node with source := {t.node.source with
+    handlers := {t.node.source.handlers with onTap := p.tap.map fun x => chosen token command x.1}
+    props := {t.node.source.props with command := none,tapAnimation := p.tap.bind (·.2)}}}
+  ancestors := t.ancestors.map fun n => {n with source := {n.source with handlers := {n.source.handlers with onTap := none}}}
+
+/-- A cover of the private texts of a view changes none of this. -/
+theorem pinned_cover (g : String → String) (p : Grab.Press μ) (command : Option (UserActivation → μ))
+    (token : Option UserActivation) (t : HitTarget μ lim) :
+    pinned p command token (t.cover g) = (pinned p command token t).cover g := by
+  simp only [pinned,HitTarget.cover,LaidOut.cover_eq,Retained.cover_eq,Handlers.cover,List.map_map]
+  congr 1
+  exact List.map_congr_left fun n _ => by simp only [Function.comp,LaidOut.cover_eq,Retained.cover_eq,Handlers.cover]
+
+/-- The grab after an approved press on this view: a protected holder keeps what the view shows and says now. -/
+def takes (cfg : Config μ lim α) (r : Grab.Recipient μ lim) (g : Grab.State μ lim) : Grab.State μ lim :=
+  if cfg.secure r.target.id then Grab.keep g (.of r.target) else g
+
+/-- That does not change who holds the pointer. -/
+theorem token_takes (cfg : Config μ lim α) (r : Grab.Recipient μ lim) (g : Grab.State μ lim) :
+    Grab.token (takes cfg r g) = Grab.token g := by
+  unfold takes; split <;> first | exact Grab.token_keep .. | rfl
+
+/-- What an approved press keeps of the command that it chose, if the view is protected. -/
+def Config.vow (cfg : Config μ lim α) (r : Grab.Recipient μ lim) : Option (UserActivation → μ) :=
+  if cfg.secure r.target.id then (Grab.commandOf r.target).bind cfg.table else none
+
+/-- The handlers that one delivery runs. A release of a protected view finds the message that the view had at the press.
+Everything else is told to the view of now. `command` is `State.approvedCommand` before the release. -/
+def calls (cfg : Config μ lim α) (command : Option (UserActivation → μ)) (d : Grab.Delivery μ lim) : List (EventDispatch.Call μ lim) :=
+  match d.signal,d.recipient.press with
+  | .up _ _ _,some p => EventDispatch.run (pinned p command cfg.token d.recipient.target) d.signal cfg.handler
+  | _,_ => d.calls cfg.handler
+
 /-- Tell a view of what happened to it. A field of several lines also moves its caret. -/
 def notify (cfg : Config μ lim α) (s : State μ lim α)
-    (d : Grab.Delivery μ lim) : Output μ lim α :=
+    (d : Grab.Delivery μ lim) (command : Option (UserActivation → μ) := none) :
+    Output μ lim α :=
   let out : Output μ lim α :=
-    { state := s, emissions := EventDispatch.emissions (d.calls cfg.handler) }
+    { state := s, emissions := EventDispatch.emissions (calls cfg command d) }
   if d.recipient.target.node.source.props.editor.isNone then out else
     let owner := d.recipient.owner
     match d.signal with
@@ -1009,21 +1064,24 @@ def notify (cfg : Config μ lim α) (s : State μ lim α)
       else out
     | _ => out
 
-/-- What the router does with one delivery of the grab: the recognizers, the focus, the scroll bar, the messages. -/
-def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
-    (s : State μ lim α) (d : Grab.Delivery μ lim) : Output μ lim α :=
+/-- What the router does with one delivery of the grab: the recognizers, the focus, the scroll bar, the messages. `command` is
+`State.approvedCommand` before the event. -/
+def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α) (d : Grab.Delivery μ lim)
+    (command : Option (UserActivation → μ) := none) : Output μ lim α :=
   let r := d.recipient
   let now := s.activation.now
   match d.signal with
   | .cancel _ =>
-    let a := cancelContest cfg { s with approved := none, barDrag := none, transfer := none, dragClaim := none }
+    let a := cancelContest cfg { s with approved := none, approvedCommand := none, barDrag := none, transfer := none, dragClaim := none }
     merge a (notify cfg a.state d)
   | .down b sample =>
     if !allowed cfg ctx s r.target sample.position then
-      cancelContest cfg { s with approved := none, grab := none }
+      cancelContest cfg { s with approved := none, approvedCommand := none, grab := none }
     else
       let approved := if cfg.secure r.target.id then some r.owner else none
-      let next := { s with approved, approvedAt := now }
+      let approvedCommand := cfg.vow r
+      let next := { s with approved, approvedAt := now, approvedCommand
+                           grab := takes cfg r s.grab }
       let next := Id.run do
         if b == ctx.primary && r.target.node.source.kind == .scrollView then
           let t := r.target.node
@@ -1041,9 +1099,9 @@ def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     let claimed := s.dragClaim.isSome || a.state.contest.any fun c =>
       c.arena.winner.isSome || awaitingSecond c.arena
     let keep := a.state.contest.filter fun c => awaitingSecond c.arena
-    let next := { a.state with contest := keep, approved := none, barDrag := none,
+    let next := { a.state with contest := keep, approved := none, approvedCommand := none, barDrag := none,
                                transfer := none, dragClaim := none }
-    merge a (notify cfg next ⟨r,.up b sample (tap && !claimed)⟩)
+    merge a (notify cfg next ⟨r,.up b sample (tap && !claimed)⟩ command)
   | .input e =>
     let a := advance cfg s (.event now e)
     let out := merge a (notify cfg a.state d)
@@ -1068,7 +1126,7 @@ def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
 def dispatch (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start) :
     Output μ lim α :=
-  batch.deliveries.foldl (fun out d => merge out (delivery cfg ctx out.state d))
+  batch.deliveries.foldl (fun out d => merge out (delivery cfg ctx out.state d s.approvedCommand))
     { state := { s with grab := batch.state } }
 
 /-- A pointer or scroll event. -/
@@ -1116,7 +1174,7 @@ def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
   let a := cancelContest cfg cancelled.state
   let b := track cfg { a.state with
-    grab := none, barDrag := none, approved := none, focus := none,
+    grab := none, barDrag := none, approved := none, approvedCommand := none, focus := none,
     keyboard := none, editor := none, multiline := a.state.multiline.filterMap fun _ ed => some ed.reset } none false true
   merge cancelled (merge a b)
 
@@ -1491,7 +1549,7 @@ def expired (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
     let out : Output μ lim α := match context cfg s with
       | none => {state := s}
       | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
-    {out with state := {out.state with grab := none, approved := none}}
+    {out with state := {out.state with grab := none, approved := none, approvedCommand := none}}
   else {state := s}
 
 /-- A monotone host clock sample can recognize a held press without pointer motion. It also ends a press on
@@ -1523,7 +1581,7 @@ def rescale (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) : Outpu
     Len.mk (max (-side) (min side n.units))
   let point := fun p : Point => (⟨edge p.x,edge p.y⟩ : Point)
   {result with state := {result.state with
-    grab := none, barDrag := none, approved := none, transfer := none, dragClaim := none,
+    grab := none, barDrag := none, approved := none, approvedCommand := none, transfer := none, dragClaim := none,
     contest := none, pointer := s.pointer.map point
     stream := {s.stream with last := point s.stream.last,pinch := s.stream.pinch.map point},
     session := s.session, activation := s.activation}}
@@ -1728,19 +1786,31 @@ theorem present_keeps (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
       s.grab).state = some held)
     (ha : ∀ a ∈ held.recipient.target.ancestors, cfg.secure a.id = false)
     (hp : cfg.secure held.recipient.target.id → s.approved = some held.recipient.owner ∧
-      cfg.clear root held.recipient.target.id = true) :
+      cfg.clear root held.recipient.target.id = true ∧
+        ∀ p, held.recipient.press = some p → held.recipient.target.node.words = p.words) :
     (present cfg s now root fresh).state.grab = some held := by
   have ok : stays cfg s root held.recipient = true := by
-    simp [stays,authorized]
-    grind
+    simp only [stays,authorized,Bool.and_eq_true,Bool.not_eq_true',List.any_eq_false,Bool.not_eq_true,
+      Bool.or_eq_true,beq_iff_eq]
+    by_cases own : cfg.secure held.recipient.target.id = true
+    · obtain ⟨mine,over,words⟩ := hp own
+      refine ⟨⟨ha,.inr mine⟩,.inr ⟨over,?_⟩⟩
+      cases kept : held.recipient.press with
+      | none => rfl
+      | some p => simpa using (words p kept).symm
+    · exact ⟨⟨ha,.inl (by simpa using own)⟩,.inl (by simpa using own)⟩
   simp only [present,h,Option.any_some,ok,Bool.not_true,Bool.false_eq_true,↓reduceIte]
 
-/-- What the router remembers of the press on a protected view: whose it is, and when it began. -/
-def State.oath (s : State μ lim α) : Option Lifecycle.Owner × Instant := (s.approved,s.approvedAt)
+/-- What the router remembers of the press on a protected view: whose it is, when it began, and its command. -/
+def State.oath (s : State μ lim α) : Option Lifecycle.Owner × Instant × Option (UserActivation → μ) :=
+  (s.approved,s.approvedAt,s.approvedCommand)
 
 -- What the stages after the hit test leave alone: the grab, the pointer position and the approved press.
 private def Same (a b : State μ lim α) : Prop :=
   a.grab = b.grab ∧ a.pointer = b.pointer ∧ a.oath = b.oath
+
+-- What a protected press kept of its command. Only the text of a release depends on it.
+variable {cmd : Option (UserActivation → μ)}
 
 private theorem focusAt_same (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) (k : Bool) :
     Same (focusAt s f m p k).state s := by
@@ -1778,7 +1848,8 @@ private theorem multiline_same (cfg : Config μ lim α) (s : State μ lim α) (e
   all_goals exact ⟨rfl,rfl,rfl⟩
 
 private theorem notify_same (cfg : Config μ lim α) (s : State μ lim α)
-    (d : Grab.Delivery μ lim) : Same (notify cfg s d).state s := by
+    (d : Grab.Delivery μ lim) :
+    Same (notify cfg s d cmd).state s := by
   unfold notify
   dsimp only
   repeat' split
@@ -1802,8 +1873,8 @@ private theorem hover_grab (cfg : Config μ lim α) (s : State μ lim α)
 
 private theorem delivery_down (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (r : Grab.Recipient μ lim) (b : UInt8) (p : PointerEvent) :
-    (delivery cfg ctx s ⟨r,.down b p⟩).state.grab =
-      if allowed cfg ctx s r.target p.position then s.grab else none := by
+    (delivery cfg ctx s ⟨r,.down b p⟩ cmd).state.grab =
+      if allowed cfg ctx s r.target p.position then takes cfg r s.grab else none := by
   unfold delivery
   dsimp only
   cases allowed cfg ctx s r.target p.position
@@ -1824,7 +1895,7 @@ private theorem dispatch_down (cfg : Config μ lim α) (ctx : Grab.Context μ li
     {start : Option Grab.Token} (batch : Grab.Batch μ lim start)
     (one : batch.deliveries = [⟨r,.down b p⟩]) :
     (dispatch cfg ctx s batch).state.grab =
-      if allowed cfg ctx s r.target p.position then batch.state else none := by
+      if allowed cfg ctx s r.target p.position then takes cfg r batch.state else none := by
   simp only [dispatch,one,List.foldl_cons,List.foldl_nil,merge]
   exact delivery_down ..
 
@@ -1867,7 +1938,7 @@ private theorem press_routed (cfg : Config μ lim α) (s : State μ lim α) (roo
   refine (congrArg Grab.token (dispatch_down cfg ctx _ r b _ _ sent)).trans ?_
   change Grab.token (if allowed cfg ctx seen r.target at' then _ else _) = _
   split
-  · exact held
+  · exact (token_takes ..).trans held
   · rfl
 
 /-- A press needs no earlier enter or move. Nothing is assumed about the crossing state or
@@ -1939,7 +2010,7 @@ private theorem dragSelection_same (s : State μ lim α) (r : Grab.Recipient μ 
 -- No reaction to a routed event moves the recorded pointer.
 private theorem delivery_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim) :
-    (delivery cfg ctx s d).state.pointer = s.pointer := by
+    (delivery cfg ctx s d cmd).state.pointer = s.pointer := by
   unfold delivery
   dsimp only
   split
@@ -1977,7 +2048,7 @@ private theorem dispatch_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ
     (dispatch cfg ctx s batch).state.pointer = s.pointer := by
   unfold dispatch
   suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
-      (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state.pointer =
+      (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d s.approvedCommand)) o).state.pointer =
         o.state.pointer from this _ _
   intro ds
   induction ds with
@@ -2078,7 +2149,7 @@ private theorem scroll_kept (s : State μ lim α) (t : HitTarget μ lim)
 private theorem delivery_ended (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim)
     (ended : (∃ b, d.signal = .cancel b) ∨ ∃ b p tap, d.signal = .up b p tap) :
-    (delivery cfg ctx s d).state.grab = s.grab := by
+    (delivery cfg ctx s d cmd).state.grab = s.grab := by
   obtain ⟨r,sig⟩ := d
   rcases ended with ⟨b,rfl⟩ | ⟨b,p,tap,rfl⟩ <;> simp only [delivery,merge]
   · rw [(notify_same ..).1,(cancel_same ..).1]
@@ -2093,7 +2164,7 @@ private theorem dispatch_ended (cfg : Config μ lim α) (ctx : Grab.Context μ l
   unfold dispatch
   suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
       (∀ d ∈ ds, (∃ b, d.signal = .cancel b) ∨ ∃ b p tap, d.signal = .up b p tap) →
-      (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state.grab =
+      (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d s.approvedCommand)) o).state.grab =
         o.state.grab from this _ _ ended
   intro ds
   induction ds with
@@ -2276,7 +2347,7 @@ private theorem Kept.trans {a b c : State μ lim α} (x : Kept a b) (y : Kept b 
 
 private theorem delivery_kept (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim) (ending : Ending d) :
-    Kept (delivery cfg ctx s d).state s := by
+    Kept (delivery cfg ctx s d cmd).state s := by
   have adv (t : State μ lim α) (i : Arena.Input) : Kept (advance cfg t i).state t := by
     unfold advance
     split <;> exact ⟨rfl,rfl⟩
@@ -2285,7 +2356,7 @@ private theorem delivery_kept (cfg : Config μ lim α) (ctx : Grab.Context μ li
     simp only [multilineInput,Id.run,pure]
     repeat' split
     all_goals exact ⟨rfl,rfl⟩
-  have note (t : State μ lim α) (d : Grab.Delivery μ lim) : Kept (notify cfg t d).state t := by
+  have note (t : State μ lim α) (d : Grab.Delivery μ lim) {c} : Kept (notify cfg t d c).state t := by
     unfold notify
     dsimp only
     repeat' split
@@ -2304,7 +2375,7 @@ private theorem dispatch_kept (cfg : Config μ lim α) (ctx : Grab.Context μ li
     Kept (dispatch cfg ctx s batch).state {s with grab := batch.state} := by
   unfold dispatch
   suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α), (∀ d ∈ ds, Ending d) →
-      Kept (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state o.state from
+      Kept (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d s.approvedCommand)) o).state o.state from
     this _ _ ending
   intro ds
   induction ds with
@@ -2670,11 +2741,11 @@ private theorem State.liveField_editor {s : State μ lim α} {f : LiveField μ l
 -- A reaction to an event keeps the tree and the view that follows a pinch. It can end a grab, but not
 -- hand it to another view.
 private def Tame (a b : State μ lim α) : Prop :=
-  a.root = b.root ∧ (a.grab = b.grab ∨ a.grab = none) ∧ a.pinch = b.pinch ∧
+  a.root = b.root ∧ (∀ g, a.grab = some g → ∃ h, b.grab = some h ∧ g.recipient.target = h.recipient.target) ∧ a.pinch = b.pinch ∧
     a.stream = b.stream ∧ a.session = b.session ∧ (b.Seated → a.Seated) ∧ a.Marks b
 
 private theorem Tame.rfl {a : State μ lim α} : Tame a a :=
-  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,id,.refl _⟩
+  ⟨Eq.refl _,fun g held => ⟨g,held,Eq.refl _⟩,Eq.refl _,Eq.refl _,Eq.refl _,id,.refl _⟩
 
 private theorem Tame.seated {a b : State μ lim α} (h : Tame a b) : b.Seated → a.Seated := h.2.2.2.2.2.1
 
@@ -2682,7 +2753,7 @@ private theorem Tame.seated {a b : State μ lim α} (h : Tame a b) : b.Seated �
 private theorem Tame.edit {s : State μ lim α} {e : Option (Editor lim)}
     (old : ∀ ed, e = some ed → ∃ ed', s.editor = some ed' ∧ ed'.owner = ed.owner ∧ ed'.stale = ed.stale) :
     Tame {s with editor := e} s :=
-  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,fun seated => ⟨fun there => by
+  ⟨Eq.refl _,fun g held => ⟨g,held,Eq.refl _⟩,Eq.refl _,Eq.refl _,Eq.refl _,fun seated => ⟨fun there => by
     obtain ⟨ed,here⟩ := Option.isSome_iff_exists.mp there
     obtain ⟨_,some_,_⟩ := old ed here
     exact seated.1 (by rw [some_]; rfl),seated.2⟩,Eq.refl _,fun ed here => .inl (old ed here)⟩
@@ -2690,14 +2761,14 @@ private theorem Tame.edit {s : State μ lim α} {e : Option (Editor lim)}
 -- Only the editors of several lines are new, and there was one before.
 private theorem Tame.many {s : State μ lim α} {m : Editors lim} (old : m.isEmpty = false → s.multiline.isEmpty = false) :
     Tame {s with multiline := m} s :=
-  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,fun seated => ⟨seated.1,fun some_ => seated.2 (old some_)⟩,.refl _⟩
+  ⟨Eq.refl _,fun g held => ⟨g,held,Eq.refl _⟩,Eq.refl _,Eq.refl _,Eq.refl _,fun seated => ⟨seated.1,fun some_ => seated.2 (old some_)⟩,.refl _⟩
 
 private theorem Tame.type {s : State μ lim α} {old new : Editor lim} (here : s.editor = some old)
     (owner : old.owner = new.owner) (stale : old.stale = new.stale) : Tame {s with editor := some new} s :=
   .edit fun ed eq => by cases eq; exact ⟨old,here,owner,stale⟩
 
 private theorem Tame.trans {a b c : State μ lim α} (x : Tame a b) (y : Tame b c) : Tame a c :=
-  ⟨x.1.trans y.1,x.2.1.elim (fun e => y.2.1.imp e.trans e.trans) .inr,
+  ⟨x.1.trans y.1,fun g held => let ⟨_,h,e⟩ := x.2.1 g held; let ⟨k,h',e'⟩ := y.2.1 _ h; ⟨k,h',e.trans e'⟩,
     x.2.2.1.trans y.2.2.1,x.2.2.2.1.trans y.2.2.2.1,x.2.2.2.2.1.trans y.2.2.2.2.1,x.2.2.2.2.2.1 ∘ y.2.2.2.2.2.1,
     x.2.2.2.2.2.2.trans y.2.2.2.2.2.2 y.2.2.2.2.1⟩
 
@@ -2705,9 +2776,22 @@ private theorem Tame.pinch {a b : State μ lim α} (x : Tame a b) : a.pinch = b.
 
 private theorem Tame.anchored {a b : State μ lim α} (x : Tame a b) (h : b.Anchored) : a.Anchored := by
   intro g held
-  rcases x.2.1 with e | e
-  · rw [x.1]; exact h g (e ▸ held)
-  · rw [e] at held; cases held
+  obtain ⟨k,was,same⟩ := x.2.1 g held
+  rw [x.1,same]
+  exact h k was
+
+-- Nothing is held after a reaction if nothing was held before it.
+private theorem Tame.free {a b : State μ lim α} (x : Tame a b) (h : b.grab = none) : a.grab = none := by
+  cases held : a.grab with
+  | none => rfl
+  | some g => obtain ⟨_,was,_⟩ := x.2.1 g held; cases h.symm.trans was
+
+private theorem Tame.takes {cfg : Config μ lim α} {r : Grab.Recipient μ lim} {g : Grab.State μ lim} {k : Grab.Held μ lim}
+    (held : takes cfg r g = some k) : ∃ h, g = some h ∧ k.recipient.target = h.recipient.target := by
+  unfold Route.takes at held
+  split at held
+  · obtain ⟨h,was,rfl⟩ := Option.map_eq_some_iff.mp held; exact ⟨h,was,Eq.refl _⟩
+  · exact ⟨k,held,Eq.refl _⟩
 
 private theorem focusAt_tame (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) (k : Bool) :
     Tame (focusAt s f m p k).state s := by
@@ -2715,7 +2799,7 @@ private theorem focusAt_tame (s : State μ lim α) (f : Focus.State) (m : Bool) 
   have marks := focusAt_marks s f m p k
   dsimp only [focusAt] at seated marks ⊢
   split <;> rename_i eq <;> rw [eq] at seated marks <;>
-    exact ⟨rfl,.inl rfl,rfl,rfl,rfl,fun _ => seated,marks⟩
+    exact ⟨rfl,fun g held => ⟨g,held,rfl⟩,rfl,rfl,rfl,fun _ => seated,marks⟩
 
 private theorem advance_tame (cfg : Config μ lim α) (s : State μ lim α) (i : Arena.Input) :
     Tame (advance cfg s i).state s := by
@@ -2748,7 +2832,8 @@ private theorem multiline_tame (cfg : Config μ lim α) (s : State μ lim α) (e
     | exact .many fun _ => Editors.lookup_nonempty (by assumption)
 
 private theorem notify_tame (cfg : Config μ lim α) (s : State μ lim α)
-    (d : Grab.Delivery μ lim) : Tame (notify cfg s d).state s := by
+    (d : Grab.Delivery μ lim) :
+    Tame (notify cfg s d cmd).state s := by
   unfold notify
   dsimp only
   repeat' split
@@ -2796,26 +2881,29 @@ private theorem dragSelection_tame (s : State μ lim α) (r : Grab.Recipient μ 
     | exact .type (by assumption) (by rfl) (by rfl)
 
 private theorem delivery_tame (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
-    (s : State μ lim α) (d : Grab.Delivery μ lim) : Tame (delivery cfg ctx s d).state s := by
+    (s : State μ lim α) (d : Grab.Delivery μ lim) : Tame (delivery cfg ctx s d cmd).state s := by
   unfold delivery
   dsimp only
   split
   · simp only [merge]
-    exact (notify_tame ..).trans ((cancel_tame ..).trans .rfl)
+    refine (notify_tame ..).trans ((cancel_tame ..).trans ?_)
+    exact ⟨rfl,fun g h => ⟨g,h,rfl⟩,rfl,rfl,rfl,id,.refl _⟩
   · split
-    · exact (cancel_tame ..).trans ⟨rfl,.inr rfl,rfl,rfl,rfl,id,.refl _⟩
+    · exact (cancel_tame ..).trans ⟨rfl,fun _ h => absurd h (Option.some_ne_none _).symm,rfl,rfl,rfl,id,.refl _⟩
     · simp only [merge]
       refine (notify_tame ..).trans ((advance_tame ..).trans ((begin_tame ..).trans ?_))
       split
       · refine (focusAt_tame ..).trans ?_
         simp only [Id.run,pure]
         repeat' split
-        all_goals exact .rfl
+        all_goals exact ⟨rfl,fun _ h => Tame.takes h,rfl,rfl,rfl,id,.refl _⟩
       · simp only [Id.run,pure]
         repeat' split
-        all_goals exact .rfl
-  · simp only [merge]
-    exact (notify_tame ..).trans (Tame.trans .rfl (advance_tame ..))
+        all_goals exact ⟨rfl,fun _ h => Tame.takes h,rfl,rfl,rfl,id,.refl _⟩
+  · rename_i p _ _
+    simp only [merge]
+    refine (notify_tame ..).trans (Tame.trans ?_ (advance_tame cfg s (.event s.activation.now ⟨.pointer p,false⟩)))
+    exact ⟨rfl,fun g h => ⟨g,h,rfl⟩,rfl,rfl,rfl,id,.refl _⟩
   · have same : ∀ e, Tame (merge (advance cfg s (.event s.activation.now e))
         (notify cfg (advance cfg s (.event s.activation.now e)).state d)).state s := by
       intro e
@@ -2833,7 +2921,7 @@ private theorem dispatch_tame (cfg : Config μ lim α) (ctx : Grab.Context μ li
     Tame (dispatch cfg ctx s batch).state {s with grab := batch.state} := by
   unfold dispatch
   suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
-      Tame (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state o.state from
+      Tame (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d s.approvedCommand)) o).state o.state from
     this _ _
   intro ds
   induction ds with
@@ -3001,11 +3089,11 @@ private theorem expired_tame (cfg : Config μ lim α) (s : State μ lim α) :
       · exact .rfl
       · rename_i ctx _
         have h := dispatch_tame cfg ctx s (Grab.finish s.grab)
-        refine ⟨h.1,.inr ?_,h.2.2⟩
-        rcases h.2.1 with e | e
-        · exact e.trans (by cases s.grab <;> rfl)
-        · exact e
-    exact ⟨one.1,.inr rfl,one.2.2⟩
+        refine ⟨h.1,fun g held => ?_,h.2.2⟩
+        have none := h.free (show (Grab.finish s.grab).state = none by cases s.grab <;> rfl)
+        rw [none] at held
+        cases held
+    exact ⟨one.1,fun _ h => absurd h (Option.some_ne_none _).symm,one.2.2⟩
   · exact .rfl
 
 private theorem clock_tame (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
@@ -3280,7 +3368,8 @@ theorem present_follows (cfg : Config μ lim α) (s : State μ lim α) (now : In
       unfold refreshContest
       split
       · rfl
-      · split
+      · repeat' split
+        · exact (cancel_tame ..).2.2.2.1
         · exact (cancel_tame ..).2.2.2.1
         · rfl
     exact (shown ..).trans ((fresh ..).trans (dispatch_tame ..).2.2.2.1)
@@ -3593,12 +3682,12 @@ theorem native_widget (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
 private theorem delivery_tap (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
     (r : Grab.Recipient μ lim) (b : UInt8) (p : PointerEvent) (free : s.contest = none)
     (unclaimed : s.dragClaim = none) (x : μ × Option Animation)
-    (sent : EventDispatch.emissions (EventDispatch.run r.target (.up b p true) cfg.handler) = [x]) :
-    x ∈ (delivery cfg ctx s ⟨r,.up b p true⟩).emissions := by
+    (sent : EventDispatch.emissions (calls cfg cmd ⟨r,.up b p true⟩) = [x]) :
+    x ∈ (delivery cfg ctx s ⟨r,.up b p true⟩ cmd).emissions := by
   have still (i : Arena.Input) : advance cfg s i = {state := s} := by simp [advance,free]
-  have told (t : State μ lim α) : x ∈ (notify cfg t ⟨r,.up b p true⟩).emissions := by
+  have told (t : State μ lim α) : x ∈ (notify cfg t ⟨r,.up b p true⟩ cmd).emissions := by
     unfold notify
-    simp only [Grab.Delivery.calls,sent]
+    simp only [sent]
     split
     · exact List.mem_singleton_self _
     · split
@@ -3609,24 +3698,80 @@ private theorem delivery_tap (cfg : Config μ lim α) (ctx : Grab.Context μ lim
     Bool.and_true,Option.filter_none,merge]
   exact List.mem_append_right _ (told _)
 
-/-- The release of the button on the view that the press chose. If the grab machine reports a tap, and
-no drag and no gesture recognizer has claimed the press, the tap handler answers with the message for
-the token of this very release. -/
-theorem native_tap (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim)
+/-- **What the click of a protected view sends**: the message that it had at the press, for the token of the release. -/
+theorem calls_pressed (cfg : Config μ lim α) (token : Option UserActivation) (command : Option (UserActivation → μ))
+    (r : Grab.Recipient μ lim) (g : Grab.Press μ) (held : r.press = some g)
+    (default : cfg.handler = EventDispatch.controls) (b : UInt8) (p : PointerEvent) (tap : Bool) :
+    EventDispatch.emissions (calls (cfg.during token) command ⟨r,.up b p tap⟩) =
+      if tap && EventDispatch.soundPath r.target then (g.tap.map fun x => (chosen token command x.1,x.2)).toList else [] := by
+  have sound : EventDispatch.soundPath (pinned g command token r.target) = EventDispatch.soundPath r.target := by
+    simp [EventDispatch.soundPath,EventDispatch.plan,HitTarget.path,EventDispatch.Slot.key,pinned,LaidOut.id,
+      Function.comp_def,List.map_reverse]
+  have here : calls (cfg.during token) command ⟨r,.up b p tap⟩ =
+      EventDispatch.run (pinned g command token r.target) (.up b p tap) (cfg.during token).handler := by
+    unfold calls; rw [held]; rfl
+  -- The wrapper of the event changes no view without a command, and the views around have no handler of a tap.
+  have seen (slot : EventDispatch.Slot μ lim) (own : slot.node ∈ (pinned g command token r.target).node ::
+      (pinned g command token r.target).ancestors) : (cfg.during token).handler (pinned g command token r.target).id
+        (.up b p tap) slot = EventDispatch.controls (pinned g command token r.target).id (.up b p tap) slot := by
+    cases token with
+    | none => simp [Config.during,default]
+    | some x =>
+      simp only [Config.during,default]
+      rcases List.mem_cons.mp own with eq | around
+      · have same : tellRow (some x) cfg.commands.activated slot.node = slot.node := by
+          unfold tellRow; rw [eq]; rfl
+        rw [same]
+      · obtain ⟨n,_,eq⟩ := List.mem_map.mp around
+        have quiet : (tellRow (some x) cfg.commands.activated slot.node).source.handlers.onTap = none := by
+          unfold tellRow; split <;> simp [← eq]
+        have none' : slot.node.source.handlers.onTap = none := by rw [← eq]
+        have anim : (tellRow (some x) cfg.commands.activated slot.node).source.props = slot.node.source.props := by
+          unfold tellRow; split <;> rfl
+        cases tap <;> simp [EventDispatch.controls,quiet,none',anim]
+  have silent (none' : tap = false ∨ g.tap = none) : EventDispatch.emissions (EventDispatch.run (pinned g command token r.target)
+      (.up b p tap) (cfg.during token).handler) = [] := by
+    refine List.filterMap_eq_nil_iff.mpr fun c mem => ?_
+    obtain ⟨own,eq⟩ := EventDispatch.run_from mem
+    rw [eq,seen _ own]
+    rcases none' with rfl | none'
+    · simp [EventDispatch.controls,EventDispatch.Reply.emission]
+    · have nothing : c.slot.node.source.handlers.onTap = none := by
+        rcases List.mem_cons.mp own with eq | around
+        · simp [eq,pinned,none']
+        · obtain ⟨n,_,eq⟩ := List.mem_map.mp around; rw [← eq]
+      cases tap <;> cases phase : c.slot.phase <;> simp [EventDispatch.controls,EventDispatch.Reply.emission,nothing,phase]
+  rw [here]
+  cases ok : EventDispatch.soundPath r.target with
+  | false => simp [EventDispatch.run,sound,ok,EventDispatch.emissions]
+  | true =>
+    cases tap with
+    | false => exact silent (.inl rfl)
+    | true =>
+      cases said : g.tap with
+      | none => exact silent (.inr said)
+      | some x =>
+        refine (EventDispatch.handler_emission _ _ _ (chosen token command x.1) x.2 (by rw [sound]; exact ok) (fun n => ?_) ?_).1
+        · cases token <;> simp [Config.during,default,EventDispatch.controls]
+        · rw [seen _ (.head _)]
+          simp [EventDispatch.controls,pinned,said]
+
+-- `native_tap` for the holder of an approved press too. `sent` says what its handlers answer.
+private theorem native_tapped (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim)
     (p q : PointerEvent) (r : Grab.Recipient μ lim) (b : UInt8)
     (shown : s.root = some root) (still : s.transfer = none) (free : s.contest = none)
     (unclaimed : s.dragClaim = none) (up : p.action = .up b) (held : b ∈ s.stream.held)
     (clamped : RawEvent.clamp lim (.pointer p) = .pointer q)
-    (ok : EventDispatch.soundPath r.target) (default : cfg.handler = EventDispatch.controls) (m : μ)
-    (tap : r.target.handlers.onTap = some m) :
+    (x : μ × Option Animation) (answers : EventDispatch.emissions (calls (cfg.during
+      ((s.activation.tick lim now).observe ⟨.pointer q,false⟩).2) s.approvedCommand ⟨r,.up b q true⟩) = [x]) :
     let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
     let e : Event := ⟨.pointer q,false⟩
     let ledger := s.activation.tick lim now
-    let token := (ledger.observe e).2
     let out := native cfg s now (.pointer p)
     (Grab.step ctx s.grab ledger.now e).deliveries = [⟨r,.up b q true⟩] →
-      cfg.told token r.target m ∈ out.messages ∧ out.state.activation = (ledger.observe e).1 := by
-  intro ctx e ledger token out given
+      x.1 ∈ out.messages ∧ out.state.activation = (ledger.observe e).1 := by
+  intro ctx e ledger out given
+  let token := (ledger.observe e).2
   have action : q.action = .up b := by
     simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
     rw [← clamped]
@@ -3637,18 +3782,19 @@ theorem native_tap (cfg : Config μ lim α) (s : State μ lim α) (now : Instant
   have events : (Validator.run lim s.stream [.pointer p]).events = [⟨.pointer q,false⟩] := by
     change ((Validator.step lim s.stream (.pointer p)).events.reverseAux []).reverse = _
     simp [Validator.step,clamped,RawEvent.resets,allows]
-  have routed : (cfg.told token r.target m,r.target.node.source.props.tapAnimation) ∈
+  have routed : x ∈
       (receive (cfg.during token) {s with activation := ledger} e).emissions := by
     have at' (t : State μ lim α) (hr : t.root = some root) (hg : t.grab = s.grab)
         (hs : t.session = s.session) (ha : t.activation = ledger) (hc : t.contest = none)
-        (hd : t.dragClaim = none) : (cfg.told token r.target m,r.target.node.source.props.tapAnimation) ∈
+        (hd : t.dragClaim = none)
+        (hv : t.approvedCommand = s.approvedCommand) : x ∈
           (pointer (cfg.during token) t e).emissions := by
       have here : context (cfg.during token) t = some ctx := by simp [context,hr,hs,ctx,Config.during]
       unfold pointer
       dsimp only [e]
       generalize same : track (cfg.during token) t _ _ _ _ = o
-      obtain ⟨x,y,w,z,tracked⟩ : ∃ x y w z,
-          o.state = {t with gate := x,pointer := y,hover := w,hoverArena := z} := by
+      obtain ⟨g,y,w,z,tracked⟩ : ∃ g y w z,
+          o.state = {t with gate := g,pointer := y,hover := w,hoverArena := z} := by
         rw [← same]
         simp only [track,here]
         obtain ⟨_,_,h⟩ := hover_state (cfg.during token) _ _ _ _ _
@@ -3656,7 +3802,7 @@ theorem native_tap (cfg : Config μ lim α) (s : State μ lim α) (now : Instant
       obtain ⟨_,_,_,_⟩ := o
       cases tracked
       have there : context (cfg.during token)
-        {t with gate := x,pointer := y,hover := w,hoverArena := z} = some ctx := here
+        {t with gate := g,pointer := y,hover := w,hoverArena := z} = some ctx := here
       simp only [there,merge]
       rw [ite_eq_right (by
         split
@@ -3669,10 +3815,10 @@ theorem native_tap (cfg : Config μ lim α) (s : State μ lim α) (now : Instant
           [⟨r,.up b q true⟩] := by rw [hg,ha]; exact given
       simp only [dispatch,deliveries,List.foldl_cons,List.foldl_nil,merge,List.nil_append]
       exact delivery_tap _ ctx _ r b q (by exact hc) (by exact hd) _
-        (during_tap cfg token r.target ok default b q m tap)
+        (by rw [hv]; exact answers)
     simp only [receive,still,Option.isNone_none,↓reduceIte,Id.run,pure,routeEvent,e,RawEvent.resets,
       Bool.false_eq_true]
-    exact at' _ shown rfl rfl rfl free unclaimed
+    exact at' _ shown rfl rfl rfl free unclaimed rfl
   have sent : out.emissions = (receive (cfg.during token) {s with activation := ledger} e).emissions ++
       plain (subscribed cfg.subscriptions e token) := by
     simp only [out,native,batch]
@@ -3690,6 +3836,29 @@ theorem native_tap (cfg : Config μ lim α) (s : State μ lim α) (now : Instant
     rw [show ∀ o : Output μ lim α, (Validator.run lim s.stream [.pointer p]).events.foldl (deliver cfg) o =
       deliver cfg o ⟨.pointer q,false⟩ from fun o => by rw [events]; rfl]
     rfl
+
+/-- The release of the button on the view that the press chose, if nothing was kept from the press (the view is not
+protected). If the grab machine reports a tap, and no drag and no gesture recognizer has claimed the press, the tap handler
+answers with the message for the token of this very release. -/
+theorem native_tap (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim)
+    (p q : PointerEvent) (r : Grab.Recipient μ lim) (b : UInt8)
+    (shown : s.root = some root) (still : s.transfer = none) (free : s.contest = none)
+    (unclaimed : s.dragClaim = none) (up : p.action = .up b) (held : b ∈ s.stream.held)
+    (clamped : RawEvent.clamp lim (.pointer p) = .pointer q)
+    (ok : EventDispatch.soundPath r.target) (default : cfg.handler = EventDispatch.controls) (m : μ)
+    (tap : r.target.handlers.onTap = some m) (plainly : r.press = none) :
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    let e : Event := ⟨.pointer q,false⟩
+    let ledger := s.activation.tick lim now
+    let token := (ledger.observe e).2
+    let out := native cfg s now (.pointer p)
+    (Grab.step ctx s.grab ledger.now e).deliveries = [⟨r,.up b q true⟩] →
+      cfg.told token r.target m ∈ out.messages ∧ out.state.activation = (ledger.observe e).1 :=
+  native_tapped cfg s now root p q r b shown still free unclaimed up held clamped _ (by
+    have same (c : Config μ lim α) f : calls c f ⟨r,.up b q true⟩ = EventDispatch.run r.target (.up b q true) c.handler := by
+      unfold calls; rw [plainly]; rfl
+    rw [same]
+    exact during_tap cfg _ r.target ok default b q m tap)
 
 /-- The configuration without `Command.activated`: every command has its ordinary message only. -/
 def Config.plain (cfg : Config μ lim α) : Config μ lim α :=
@@ -3757,6 +3926,7 @@ private theorem during_silent (cfg : Config μ lim α) (h : Silent cfg.commands.
     rw [plain_commands]
     dsimp only
     rw [tellKeys_silent x _ _ h.1,tellKeys_silent x _ [] (by simp),tellRow_silent x _ h.2]
+    simp only [h.2]
     rfl
 
 private theorem deliver_plain (cfg : Config μ lim α) (o : Output μ lim α) (e : Event)
@@ -4758,7 +4928,7 @@ theorem rescale_seated (cfg : Config μ lim α) (s : State μ lim α) (ratio : R
     · exact .rfl
     · rename_i ctx _
       have t := dispatch_tame cfg ctx s' (Grab.finish s'.grab)
-      exact ⟨t.1,.inl rfl,t.2.2⟩
+      exact ⟨t.1,fun g held => ⟨g,held,rfl⟩,t.2.2⟩
   have all : Tame result.state {s' with grab := cancelled.state.grab} := (cancel_tame ..).trans ended
   have life : result.state.session = s'.session := all.2.2.2.2.1
   have seat := all.seated h
@@ -5358,7 +5528,8 @@ private theorem multiline_calm (cfg : Config μ lim α) (s : State μ lim α) (e
   all_goals exact .rfl
 
 private theorem notify_calm (cfg : Config μ lim α) (s : State μ lim α)
-    (d : Grab.Delivery μ lim) : Calm (notify cfg s d).state s := by
+    (d : Grab.Delivery μ lim) :
+    Calm (notify cfg s d cmd).state s := by
   unfold notify
   dsimp only
   repeat' split
@@ -5396,7 +5567,7 @@ private theorem dragSelection_calm (s : State μ lim α) (r : Grab.Recipient μ 
   all_goals exact .rfl
 
 private theorem delivery_calm (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
-    (s : State μ lim α) (d : Grab.Delivery μ lim) : Calm (delivery cfg ctx s d).state s := by
+    (s : State μ lim α) (d : Grab.Delivery μ lim) : Calm (delivery cfg ctx s d cmd).state s := by
   unfold delivery
   dsimp only
   split
@@ -5433,7 +5604,7 @@ private theorem dispatch_calm (cfg : Config μ lim α) (ctx : Grab.Context μ li
     Calm (dispatch cfg ctx s batch).state s := by
   unfold dispatch
   suffices ∀ (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α),
-      Calm (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state o.state from
+      Calm (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d s.approvedCommand)) o).state o.state from
     this _ _
   intro ds
   induction ds with
@@ -5781,10 +5952,7 @@ theorem native_admits (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
   -- Without a target the press begins nothing.
   have idle (h : ((context cfg' s).bind fun c => Grab.pick c q.position) = none) : False := by
     let u : State μ lim α := {s with activation,transfer := x}
-    have zero (o : Output μ lim α) (h : Tame o.state u) : o.state.grab = none := by
-      rcases h.2.1 with e | e
-      · exact e.trans free
-      · exact e
+    have zero (o : Output μ lim α) (h : Tame o.state u) : o.state.grab = none := h.free free
     have still : (pointer cfg' u ⟨.pointer q,false⟩).state.grab = none := by
       unfold pointer
       dsimp only
@@ -5792,13 +5960,13 @@ theorem native_admits (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
       · exact zero _ (track_tame ..)
       · rename_i ctx here
         simp only [merge]
-        refine (hover_tame ..).2.1.elim (fun e => e.trans ?_) id
+        refine (hover_tame ..).free ?_
         have either (c : Prop) [Decidable c] (a b : Output μ lim α) (l : a.state.grab = none)
             (r : b.state.grab = none) : (if c then a else b).state.grab = none := by
           split <;> assumption
         refine either _ _ _ ?_ ?_
-        · refine (focusAt_tame ..).2.1.elim (fun e => e.trans (zero _ (track_tame ..))) id
-        · refine (dispatch_tame ..).2.1.elim (fun e => e.trans ?_) id
+        · exact (focusAt_tame ..).free (zero _ (track_tame ..))
+        · refine (dispatch_tame ..).free ?_
           have none := zero _ (track_tame cfg' u
             (if (q.action == .leave) = true then Option.none else some q.position)
             (q.action == .move) false (some q.position))
@@ -5949,7 +6117,7 @@ private theorem scroll_grab (s : State μ lim α) (t : HitTarget μ lim)
 
 private theorem delivery_grab (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
     (d : Grab.Delivery μ lim) (other : ∀ b p, d.signal ≠ .down b p) :
-    (delivery cfg ctx s d).state.grab = s.grab := by
+    (delivery cfg ctx s d cmd).state.grab = s.grab := by
   obtain ⟨r,sig⟩ := d
   cases sig with
   | down b p => exact (other b p rfl).elim
@@ -5976,12 +6144,12 @@ private theorem delivery_grab (cfg : Config μ lim α) (ctx : Grab.Context μ li
 
 private theorem deliveries_grab (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α) (other : ∀ d ∈ ds, ∀ b p, d.signal ≠ .down b p) :
-    let out := ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o
+    let out := ds.foldl (fun out d => merge out (delivery cfg ctx out.state d cmd)) o
     out.state.grab = o.state.grab ∧ Calm out.state o.state := by
   induction ds generalizing o with
   | nil => exact ⟨rfl,.rfl⟩
   | cons d ds ih =>
-    obtain ⟨a,b⟩ := ih (merge o (delivery cfg ctx o.state d)) fun x mem =>
+    obtain ⟨a,b⟩ := ih (merge o (delivery cfg ctx o.state d cmd)) fun x mem =>
       other x (List.mem_cons_of_mem _ mem)
     exact ⟨a.trans (delivery_grab cfg ctx _ d (other d List.mem_cons_self)),b.trans (delivery_calm ..)⟩
 
@@ -6020,12 +6188,12 @@ private theorem dispatch_sent (cfg : Config μ lim α) (ctx : Grab.Context μ li
     generalize pre.foldl _ _ = o at kept calm
     have same : allowed cfg ctx o.state r.target p.position = allowed cfg ctx t r.target p.position := by
       simp only [allowed,calm.1,calm.2.2.1,gate,time]
-    change Grab.Paired start _ (Grab.token (delivery cfg ctx o.state _).state.grab)
+    change Grab.Paired start _ (Grab.token (delivery cfg ctx o.state _ _).state.grab)
     rw [delivery_down,same]
     cases ok : allowed cfg ctx t r.target p.position with
     | true =>
       simp only [List.filter_cons,passes,ok,↓reduceIte,List.filter_nil]
-      rw [kept]
+      rw [token_takes,kept]
       exact paired
     | false =>
       simp only [List.filter_cons,passes,ok,Bool.false_eq_true,↓reduceIte,List.filter_nil,List.append_nil]
@@ -6283,28 +6451,26 @@ theorem clock_hold (cfg : Config μ lim α) (s : State μ lim α) (now : Instant
     let late := ({s with activation := s.activation.tick lim now} : State μ lim α).overdue
     let out := (clock cfg s now).state
     out.grab = (if late then none else s.grab) ∧
-      (late = false → out.approved = s.approved ∧ out.approvedAt = s.approvedAt) := by
+      (late = false → out.oath = s.oath) := by
   intro late out
   have one := (advance_same cfg (expired cfg {s with activation := s.activation.tick lim now}).state
     (.tick (s.activation.tick lim now).now)).1
-  have keep (t : State μ lim α) (i : Arena.Input) : (advance cfg t i).state.approved = t.approved ∧
-      (advance cfg t i).state.approvedAt = t.approvedAt := by
+  have keep (t : State μ lim α) (i : Arena.Input) : (advance cfg t i).state.oath = t.oath := by
     unfold advance
-    split <;> exact ⟨rfl,rfl⟩
+    split <;> rfl
   have two := keep (expired cfg {s with activation := s.activation.tick lim now}).state
     (.tick (s.activation.tick lim now).now)
   have same : out.grab = (expired cfg {s with activation := s.activation.tick lim now}).state.grab ∧
-      out.approved = (expired cfg {s with activation := s.activation.tick lim now}).state.approved ∧
-      out.approvedAt = (expired cfg {s with activation := s.activation.tick lim now}).state.approvedAt := by
+      out.oath = (expired cfg {s with activation := s.activation.tick lim now}).state.oath := by
     simp only [out]
     unfold clock
     dsimp only [merge]
     split <;> exact ⟨one,two⟩
-  rw [same.1,same.2.1,same.2.2]
+  rw [same.1,same.2]
   unfold expired
   cases h : late with
   | true => simp [show State.overdue _ = true from h]
-  | false => simp [show State.overdue _ = false from h]
+  | false => simp [show State.overdue _ = false from h,State.oath]
 
 /-- The deliveries of the clock lead from the grab before it to the grab after it. -/
 theorem clock_sent (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (h : s.Anchored) :
@@ -6659,7 +6825,7 @@ private theorem track_oath (cfg : Config μ lim α) (s : State μ lim α) (at' :
 -- Observations of the holder leave the approved press.
 private theorem delivery_oath (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
     (d : Grab.Delivery μ lim) (obs : Grab.observation d.signal = true) :
-    (delivery cfg ctx s d).state.oath = s.oath := by
+    (delivery cfg ctx s d cmd).state.oath = s.oath := by
   obtain ⟨r,sig⟩ := d
   cases sig with
   | input e =>
@@ -6681,8 +6847,8 @@ private theorem delivery_oath (cfg : Config μ lim α) (ctx : Grab.Context μ li
 private theorem delivery_sworn (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
     (r : Grab.Recipient μ lim) (b : UInt8) (p : PointerEvent)
     (ok : allowed cfg ctx s r.target p.position = true) :
-    (delivery cfg ctx s ⟨r,.down b p⟩).state.oath =
-      (if cfg.secure r.target.id then some r.owner else none,s.activation.now) := by
+    (delivery cfg ctx s ⟨r,.down b p⟩ cmd).state.oath =
+      (if cfg.secure r.target.id then some r.owner else none,s.activation.now,cfg.vow r) := by
   unfold delivery
   simp only [ok,Bool.not_true,Bool.false_eq_true,↓reduceIte,merge]
   rw [(notify_same ..).2.2,(advance_same ..).2.2,(begin_same ..).2.2]
@@ -6736,7 +6902,7 @@ private theorem fieldAnswer_oath (cfg : Config μ lim α) (token : Option UserAc
 
 /-- What a new view does to the holder. It keeps the grab exactly if some eligible view of the new tree
 still has the same identity and lifetime and the policy of protected actions still approves it. For a
-protected holder this includes that nothing lies over it. For another one it is not asked. Otherwise the
+protected holder this includes that nothing lies over it and that it shows the texts of the press. For another one it is not asked. Otherwise the
 holder gets one cancellation. -/
 theorem present_holder (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
     (root : LaidOut μ lim) (h : Grab.Held μ lim) (held : s.grab = some h) :
@@ -6745,11 +6911,12 @@ theorem present_holder (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
     (∃ q, Grab.refresh ctx h.recipient = some q ∧ presentSent cfg s root = [] ∧
       (present cfg s now root fresh).state.grab = some {h with recipient := q} ∧
       (∀ a ∈ q.target.ancestors, cfg.secure a.id = false) ∧
-      (cfg.secure q.target.id = true → s.approved = some q.owner ∧ cfg.clear root q.target.id = true)) ∨
+      (cfg.secure q.target.id = true → s.approved = some q.owner ∧ cfg.clear root q.target.id = true ∧
+        ∀ p, q.press = some p → q.target.node.words = p.words)) ∨
     ((Grab.refresh ctx h.recipient = none ∨ ∃ q, Grab.refresh ctx h.recipient = some q ∧
         (q.target.ancestors.any (fun a => cfg.secure a.id) = true ∨
           cfg.secure q.target.id = true ∧
-            (s.approved ≠ some q.owner ∨ cfg.clear root q.target.id = false))) ∧
+            (s.approved ≠ some q.owner ∨ cfg.clear root q.target.id = false ∨ ∃ p, q.press = some p ∧ q.target.node.words ≠ p.words))) ∧
       presentSent cfg s root = [⟨h.recipient,.cancel h.button⟩] ∧
       (present cfg s now root fresh).state.grab = none) := by
   intro ctx
@@ -6775,19 +6942,41 @@ theorem present_holder (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
       refine .inl ⟨q,rfl,rfl,a,?_⟩
       simp only [stays,authorized,Bool.and_eq_true,Bool.not_eq_true',List.any_eq_false,Bool.not_eq_true,
         Bool.or_eq_true,beq_iff_eq] at ok
-      exact ⟨ok.1.1,fun yes => ⟨ok.1.2.resolve_left (by simp [yes]),ok.2.resolve_left (by simp [yes])⟩⟩
+      refine ⟨ok.1.1,fun yes => ⟨ok.1.2.resolve_left (by simp [yes]),(ok.2.resolve_left (by simp [yes])).1,fun p kept => ?_⟩⟩
+      have words := (ok.2.resolve_left (by simp [yes])).2
+      rw [kept] at words
+      exact (beq_iff_eq.mp words).symm
     | false =>
       refine .inr ⟨.inr ⟨q,rfl,?_⟩,rfl,rfl⟩
       simp only [stays,authorized,Bool.and_eq_false_iff,Bool.not_eq_false',Bool.or_eq_false_iff,
         beq_eq_false_iff_ne] at ok
-      rcases ok with (outer | ⟨secure,wrong⟩) | ⟨secure,over⟩
+      rcases ok with (outer | ⟨secure,wrong⟩) | ⟨secure,over | words⟩
       · exact .inl outer
       · exact .inr ⟨secure,.inl wrong⟩
-      · exact .inr ⟨secure,.inr over⟩
+      · exact .inr ⟨secure,.inr (.inl over)⟩
+      · cases kept : q.press with
+        | none => rw [kept] at words; cases words
+        | some p =>
+          rw [kept] at words
+          exact .inr ⟨secure,.inr (.inr ⟨p,rfl,fun eq => by simp [eq] at words⟩)⟩
 
-/-- What the router remembers of a hold: who holds the pointer, and the approved press. -/
-def State.hold (s : State μ lim α) : Option Grab.Token × Option Lifecycle.Owner × Instant :=
-  (Grab.token s.grab,s.oath)
+/-- What the approved press of the holder kept. -/
+def State.pressed (s : State μ lim α) : Option (Grab.Press μ) := s.grab.bind (·.recipient.press)
+
+/-- What the router remembers of a hold: who holds the pointer, what its press kept, and the approved press. -/
+def State.hold (s : State μ lim α) :
+    (Option Grab.Token × Option (Grab.Press μ)) × Option Lifecycle.Owner × Instant × Option (UserActivation → μ) :=
+  ((Grab.token s.grab,s.pressed),s.oath)
+
+/-- What is known of a hold reads only the grab and the approved press. -/
+theorem hold_same {s t : State μ lim α} (grab : t.grab = s.grab) (oath : t.oath = s.oath) : t.hold = s.hold := by
+  unfold State.hold State.pressed
+  rw [grab,oath]
+
+/-- The pointer alone leaves the hold. -/
+theorem track_hold (cfg : Config μ lim α) (s : State μ lim α) (at' : Option Point) (m y : Bool) (p : Option Point) :
+    (track cfg s at' m y p).state.hold = s.hold :=
+  hold_same (track_grab ..) (track_oath ..)
 
 private theorem refreshContest_oath (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α) :
     (refreshContest cfg ctx s).state.oath = s.oath := by
@@ -6798,12 +6987,12 @@ private theorem refreshContest_oath (cfg : Config μ lim α) (ctx : Grab.Context
     | exact (cancel_same ..).2.2
 
 /-- A new view ends a hold or leaves it with its approved press. A protected holder that it leaves is not
-covered in the new tree. -/
+covered in the new tree, and it shows the texts of its press there. -/
 theorem present_hold (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
     (present cfg s now root fresh).state.grab = none ∨
       (present cfg s now root fresh).state.hold = s.hold ∧
         ∀ k, Grab.token s.grab = some k → cfg.secure k.owner.id = true →
-          cfg.clear root k.owner.id = true := by
+          cfg.clear root k.owner.id = true ∧ ∀ p, s.pressed = some p → SecureAction.Says root k.owner.id p.words := by
   cases held : s.grab with
   | none =>
     refine .inl ?_
@@ -6826,7 +7015,8 @@ theorem present_hold (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
     · right
       have owner := Grab.refresh_owner _ _ _ live
       refine ⟨?_,?_⟩
-      · refine Prod.ext (by simp only [State.hold,grab,held,Grab.token,Option.map_some,owner]) ?_
+      · have press := Grab.refresh_press _ _ _ live
+        refine Prod.ext (by simp only [State.hold,State.pressed,grab,held,Grab.token,Option.map_some,Option.bind_some,owner,press]) ?_
         unfold presentSent at empty
         simp only [State.hold,present]
         dsimp only at empty ⊢
@@ -6841,9 +7031,14 @@ theorem present_hold (cfg : Config μ lim α) (s : State μ lim α) (now : Insta
       · intro k token secure
         cases Option.some.inj token
         change cfg.secure h.recipient.owner.id = true at secure
-        change cfg.clear root h.recipient.owner.id = true
-        rw [← owner] at secure ⊢
-        exact (own secure).2
+        change cfg.clear root h.recipient.owner.id = true ∧ ∀ p, s.pressed = some p → SecureAction.Says root h.recipient.owner.id p.words
+        rw [← owner] at secure
+        obtain ⟨_,over,words⟩ := own secure
+        refine ⟨by rw [← owner]; exact over,fun p kept => ?_⟩
+        rw [← owner]
+        refine ⟨q.target,(Grab.refresh_live _ _ _ live).1,rfl,words p ?_⟩
+        rw [Grab.refresh_press _ _ _ live]
+        simpa [State.pressed,held] using kept
     · exact .inl gone
 
 /-- A key gives nothing to the targets of the pointer. -/
@@ -6872,7 +7067,7 @@ are given. -/
 inductive Voice (cfg : Config μ lim α) (s : State μ lim α) (ds : List (Grab.Delivery μ lim)) :
     μ → Prop where
   /-- A handler on the path of a target heard its delivery. -/
-  | target {d x m} : d ∈ ds → Lowered d x → m ∈ EventDispatch.messages (x.calls cfg.handler) →
+  | target {d x m} : d ∈ ds → Lowered d x → m ∈ EventDispatch.messages (calls cfg s.approvedCommand x) →
       Voice cfg s ds m
   /-- The target is adjusted by the place of the pointer, like a slider. -/
   | adjusted {d p m} : d ∈ ds → (EventDispatch.adjustPoint d.recipient.target.node p).message = some m →
@@ -7031,11 +7226,22 @@ private theorem multiline_speaks {t : State μ lim α} (h : Tracks s ds t) (e : 
   rw [other]
 
 private theorem notify_speaks {t : State μ lim α} (h : Tracks s ds t) (d x : Grab.Delivery μ lim)
-    (mem : d ∈ ds) (low : Lowered d x) : Speaks cfg s ds (notify cfg t x) := by
+    (mem : d ∈ ds) (low : Lowered d x) (up : cmd = s.approvedCommand ∨ ∀ b p tap, d.signal ≠ .up b p tap) :
+    Speaks cfg s ds (notify cfg t x cmd) := by
   have own : x.recipient = d.recipient := by
     rcases low with rfl | ⟨_,_,_,rfl⟩ <;> rfl
-  have out : Speaks cfg s ds {state := t, emissions := EventDispatch.emissions (x.calls cfg.handler)} := by
+  have same : calls cfg cmd x = calls cfg s.approvedCommand x := by
+    rcases up with rfl | other
+    · rfl
+    rcases low with rfl | ⟨b,p,up,_⟩
+    · unfold calls
+      split
+      · rename_i eq _; exact absurd eq (other _ _ _)
+      · rfl
+    · exact absurd up (other _ _ _)
+  have out : Speaks cfg s ds {state := t, emissions := EventDispatch.emissions (calls cfg cmd x)} := by
     refine ⟨fun m told => ?_,h⟩
+    rw [same] at told
     exact .target mem low (told_messages told)
   have multi (e : Event) := multiline_speaks (cfg := cfg) h e d mem
   unfold notify
@@ -7053,21 +7259,20 @@ private theorem notify_speaks {t : State μ lim α} (h : Tracks s ds t) (d x : G
   · exact out
 
 private theorem delivery_speaks (ctx : Grab.Context μ lim) {t : State μ lim α} (h : Tracks s ds t)
-    (d : Grab.Delivery μ lim) (mem : d ∈ ds) : Speaks cfg s ds (delivery cfg ctx t d) := by
+    (d : Grab.Delivery μ lim) (mem : d ∈ ds) : Speaks cfg s ds (delivery cfg ctx t d s.approvedCommand) := by
   have known : Known s ds d.recipient.owner := .inr ⟨d,mem,rfl⟩
-  have note {t : State μ lim α} (h : Tracks s ds t) : Speaks cfg s ds (notify cfg t d) :=
-    notify_speaks h d d mem (.inl rfl)
+  have note {t : State μ lim α} (h : Tracks s ds t) (other : ∀ b p tap, d.signal ≠ .up b p tap) :
+      Speaks cfg s ds (notify cfg t d) := notify_speaks h d d mem (.inl rfl) (.inr other)
   obtain ⟨r,sig⟩ := d
   unfold delivery
   dsimp only
   split
-  · rename_i eq
-    have a := cancel_speaks (cfg := cfg) (s := s) (ds := ds)
-      (t := {t with approved := none, barDrag := none, transfer := none, dragClaim := none}) h
-    exact a.merge (note a.2)
+  · have a := cancel_speaks (cfg := cfg) (s := s) (ds := ds)
+      (t := {t with approved := none, approvedCommand := none, barDrag := none, transfer := none, dragClaim := none}) h
+    exact a.merge (note a.2 (by simp))
   · rename_i b sample
     split
-    · exact cancel_speaks (t := {t with approved := none, grab := none}) h
+    · exact cancel_speaks (t := {t with approved := none, approvedCommand := none, grab := none}) h
     · have all (c : Prop) [Decidable c] (u : State μ lim α) (p q : Option Point) (i : Arena.Input)
           (k : Tracks s ds u) :
           let f := if c then focusAt u (some r.target.id) false p else {state := u}
@@ -7082,14 +7287,14 @@ private theorem delivery_speaks (ctx : Grab.Context μ lim) {t : State μ lim α
           · exact .quiet k
         have second : Speaks cfg s ds a := begin_speaks first.2 r known q
         have third : Speaks cfg s ds g := advance_speaks second.2 i
-        exact first.merge (second.merge (third.merge (note third.2)))
+        exact first.merge (second.merge (third.merge (note third.2 (by simp))))
       refine all _ _ _ _ _ ?_
       simp only [Id.run,pure]
       repeat' split
       all_goals exact h
   · rename_i b p tap
     have a := advance_speaks (cfg := cfg) h (.event t.activation.now ⟨.pointer p,false⟩)
-    refine a.merge (notify_speaks ?_ ⟨r,.up b p tap⟩ _ mem ?_)
+    refine a.merge (notify_speaks ?_ ⟨r,.up b p tap⟩ _ mem ?_ (.inl rfl))
     · refine ⟨fun c eq => ?_,a.2.2⟩
       exact a.2.1 c (Option.eq_some_of_filter_eq_some eq)
     · have either (claimed : Bool) : Lowered (⟨r,.up b p tap⟩ : Grab.Delivery μ lim)
@@ -7102,7 +7307,7 @@ private theorem delivery_speaks (ctx : Grab.Context μ lim) {t : State μ lim α
       exact either _
   · rename_i e
     have a := advance_speaks (cfg := cfg) h (.event t.activation.now e)
-    have both := a.merge (note a.2)
+    have both := a.merge (note a.2 (by simp))
     have bar (u : State μ lim α) (k : Tracks s ds u) (x : Scroll.State → Option Scroll.State) :
         Tracks s ds (scroll u r.target x) := by
       refine ⟨?_,(scroll_calm ..).2.2.2.trans k.2⟩
@@ -7139,7 +7344,8 @@ private theorem delivery_speaks (ctx : Grab.Context μ lim) {t : State μ lim α
       · refine pick2 _ (place _ (pick2 _ ?_ both) _) both
         exact ⟨both.1,both.2⟩
       · exact both
-  · exact note h
+  · rename_i no _
+    exact note h fun b p tap eq => no b p tap eq
 
 private theorem hover_speaks {t : State μ lim α} (h : Tracks s ds t)
     (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
@@ -7192,15 +7398,15 @@ private theorem dispatch_speaks (ctx : Grab.Context μ lim) {t u : State μ lim 
     (gate : u.gate = t.gate) (time : u.activation = t.activation)
     (shape : (∀ d ∈ batch.deliveries, ∀ b p, d.signal ≠ .down b p) ∨
       ∃ pre r b p, batch.deliveries = pre ++ [⟨r,.down b p⟩] ∧ ∀ d ∈ pre, ∀ b p, d.signal ≠ .down b p)
-    (inside : ∀ d ∈ batch.deliveries, passes cfg ctx u d = true → d ∈ ds) :
-    Speaks cfg s ds (dispatch cfg ctx t batch) := by
+    (inside : ∀ d ∈ batch.deliveries, passes cfg ctx u d = true → d ∈ ds)
+    (command : t.approvedCommand = s.approvedCommand) : Speaks cfg s ds (dispatch cfg ctx t batch) := by
   have run (xs : List (Grab.Delivery μ lim)) (o : Output μ lim α) (h : Speaks cfg s ds o)
       (mem : ∀ d ∈ xs, d ∈ ds) :
-      Speaks cfg s ds (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o) := by
+      Speaks cfg s ds (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d t.approvedCommand)) o) := by
     induction xs generalizing o with
     | nil => exact h
     | cons d xs ih =>
-      exact ih _ (h.merge (delivery_speaks ctx h.2 d (mem d (.head _))))
+      exact ih _ (h.merge (by rw [command]; exact delivery_speaks ctx h.2 d (mem d (.head _))))
         fun d m => mem d (.tail _ m)
   have start' : Speaks cfg s ds ({state := {t with grab := batch.state}} : Output μ lim α) := .quiet h
   unfold dispatch
@@ -7209,18 +7415,18 @@ private theorem dispatch_speaks (ctx : Grab.Context μ lim) {t u : State μ lim 
   · rw [eq] at inside ⊢
     have first := run pre _ start' fun d mem =>
       inside d (List.mem_append_left _ mem) (passes_other cfg ctx u d (other d mem))
-    obtain ⟨_,calm⟩ := deliveries_grab cfg ctx pre {state := {t with grab := batch.state}} other
+    obtain ⟨_,calm⟩ := deliveries_grab (cmd := t.approvedCommand) cfg ctx pre {state := {t with grab := batch.state}} other
     rw [List.foldl_append]
     simp only [List.foldl_cons,List.foldl_nil]
-    generalize pre.foldl _ _ = o at first calm
+    generalize pre.foldl _ _ = o at first calm ⊢
     have same : allowed cfg ctx o.state r.target p.position = allowed cfg ctx u r.target p.position := by
       simp only [allowed,calm.1,calm.2.2.1,gate,time]
-    refine first.merge ?_
+    refine Speaks.merge first ?_
     cases ok : allowed cfg ctx u r.target p.position with
-    | true => exact delivery_speaks ctx first.2 _ (inside _ (by simp) ok)
+    | true => rw [command]; exact delivery_speaks ctx first.2 _ (inside _ (by simp) ok)
     | false =>
       simp only [delivery,same,ok,Bool.not_false,↓reduceIte]
-      exact cancel_speaks (t := {o.state with approved := none, grab := none}) first.2
+      exact cancel_speaks (t := {o.state with approved := none, approvedCommand := none, grab := none}) first.2
 
 private theorem pointer_speaks (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
     (kind : (∃ p, e.raw = .pointer p) ∨ ∃ p, e.raw = .scroll p) :
@@ -7249,6 +7455,7 @@ private theorem pointer_speaks (cfg : Config μ lim α) (s : State μ lim α) (e
   have held := track_grab cfg s place move e.synthetic sample
   have here := track_context cfg s place move e.synthetic sample
   have time := (track_calm cfg s place move e.synthetic sample).1
+  have oath := congrArg (·.2.2) (track_oath cfg s place move e.synthetic sample)
   have told : Speaks cfg s (sent cfg s e) (track cfg s place move e.synthetic sample) := by
     have from' (t : State μ lim α) (same : t.contest = s.contest ∧ t.session = s.session) :
         Tracks s (sent cfg s e) t :=
@@ -7259,7 +7466,7 @@ private theorem pointer_speaks (cfg : Config μ lim α) (s : State μ lim α) (e
       exact ⟨rfl,rfl⟩
     · refine hover_speaks (from' _ ?_) _ _ _ _
       exact ⟨rfl,rfl⟩
-  generalize track cfg s place move e.synthetic sample = a at watch held here time told
+  generalize track cfg s place move e.synthetic sample = a at watch held here time told oath
   rw [here]
   cases shown : context cfg s with
   | none => exact told
@@ -7278,7 +7485,7 @@ private theorem pointer_speaks (cfg : Config μ lim α) (s : State μ lim α) (e
           rw [ite_eq_left rfl]
           exact focusAt_speaks told.2 _ _ _ _
         | false =>
-          refine dispatch_speaks ctx told.2 _ (u := {s with gate := a.state.gate}) rfl time.symm ?_ ?_
+          refine dispatch_speaks ctx told.2 _ (u := {s with gate := a.state.gate}) rfl time.symm ?_ ?_ oath
           · rcases Grab.step_shape ctx a.state.grab s.activation.now e calm with
               none | ⟨pre,r,b,q,eq,other,_⟩
             · exact .inl none
@@ -7325,9 +7532,9 @@ theorem dealt_append (cfg : Config μ lim α) (s : State μ lim α) (es fs : Lis
 
 private theorem Voice.move {cfg : Config μ lim α} {s t : State μ lim α}
     {ds : List (Grab.Delivery μ lim)} {m : μ} (h : Voice cfg t ds m) (contest : t.contest = s.contest)
-    (session : t.session = s.session) : Voice cfg s ds m := by
+    (session : t.session = s.session) (command : t.approvedCommand = s.approvedCommand) : Voice cfg s ds m := by
   cases h with
-  | target a b c => exact .target a b c
+  | target a b c => exact .target a b (command ▸ c)
   | adjusted a b => exact .adjusted a b
   | edited a b c => exact .edited a (session ▸ b) c
   | gesture a b => exact .gesture (contest ▸ a) b
@@ -7356,7 +7563,7 @@ private theorem receive_speaks (cfg : Config μ lim α) (s : State μ lim α) (e
       rcases kind with ⟨p,eq⟩ | ⟨p,eq⟩ <;> simp only [eq]
     intro m mem
     rw [eq] at mem
-    exact ((pointer_speaks cfg {s with transfer := x} e kind).1 m mem).move rfl rfl
+    exact ((pointer_speaks cfg {s with transfer := x} e kind).1 m mem).move rfl rfl rfl
   intro m mem
   simp only [receive,Id.run,pure] at mem
   split at mem
@@ -7431,11 +7638,11 @@ theorem controls_silent (id : NodeId) (slot : EventDispatch.Slot μ lim) (b : UI
   constructor <;> simp [EventDispatch.controls]
 
 /-- The handlers of the target of this delivery ran, and all their messages are in the output. -/
-def Hears (cfg : Config μ lim α) (d : Grab.Delivery μ lim) (told : List μ) : Prop :=
-  ∃ x, Lowered d x ∧ ∀ m ∈ EventDispatch.messages (x.calls cfg.handler), m ∈ told
+def Hears (cfg : Config μ lim α) (command : Option (UserActivation → μ)) (d : Grab.Delivery μ lim) (told : List μ) : Prop :=
+  ∃ x, Lowered d x ∧ ∀ m ∈ EventDispatch.messages (calls cfg command x), m ∈ told
 
 private theorem Hears.mono {cfg : Config μ lim α} {d : Grab.Delivery μ lim} {xs ys : List μ}
-    (h : Hears cfg d xs) (sub : ∀ m ∈ xs, m ∈ ys) : Hears cfg d ys := by
+    (h : Hears cfg cmd d xs) (sub : ∀ m ∈ xs, m ∈ ys) : Hears cfg cmd d ys := by
   obtain ⟨x,low,all⟩ := h
   exact ⟨x,low,fun m mem => sub m (all m mem)⟩
 
@@ -7450,9 +7657,9 @@ private theorem merge_right {a b : Output μ lim α} : ∀ m ∈ b.messages, m �
   exact .inr mem
 
 private theorem notify_hears (cfg : Config μ lim α) (s : State μ lim α) (d x : Grab.Delivery μ lim)
-    (low : Lowered d x) : Hears cfg d (notify cfg s x).messages := by
+    (low : Lowered d x) : Hears cfg cmd d (notify cfg s x cmd).messages := by
   refine ⟨x,low,fun m mem => ?_⟩
-  have base : m ∈ ({state := s, emissions := EventDispatch.emissions (x.calls cfg.handler)} :
+  have base : m ∈ ({state := s, emissions := EventDispatch.emissions (calls cfg cmd x)} :
       Output μ lim α).messages := by
     simp only [Output.messages]
     rw [EventDispatch.emission_messages]
@@ -7472,7 +7679,7 @@ private theorem notify_hears (cfg : Config μ lim α) (s : State μ lim α) (d x
 
 private theorem delivery_hears (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
     (d : Grab.Delivery μ lim) (ok : passes cfg ctx s d = true) :
-    Hears cfg d (delivery cfg ctx s d).messages := by
+    Hears cfg cmd d (delivery cfg ctx s d cmd).messages := by
   obtain ⟨r,sig⟩ := d
   unfold delivery
   dsimp only
@@ -7492,7 +7699,7 @@ private theorem delivery_hears (cfg : Config μ lim α) (ctx : Grab.Context μ l
       · exact .inr ⟨b,p,rfl,rfl⟩
     exact (notify_hears cfg _ _ _ (either _)).mono merge_right
   · rename_i e
-    have both : Hears cfg ⟨r,.input e⟩ (merge (advance cfg s (.event s.activation.now e))
+    have both : Hears cfg cmd ⟨r,.input e⟩ (merge (advance cfg s (.event s.activation.now e))
         (notify cfg (advance cfg s (.event s.activation.now e)).state ⟨r,.input e⟩)).messages :=
       (notify_hears cfg _ _ _ (.inl rfl)).mono merge_right
     split
@@ -7507,7 +7714,17 @@ private theorem delivery_hears (cfg : Config μ lim α) (ctx : Grab.Context μ l
           split <;> exact mem
         · exact both
       · exact both
-  · exact notify_hears cfg s _ _ (.inl rfl)
+  · rename_i no _
+    refine ⟨_,.inl rfl,fun m mem => ?_⟩
+    have other : calls cfg cmd ⟨r,sig⟩ = calls cfg none ⟨r,sig⟩ := by
+      unfold calls
+      split
+      · rename_i eq _; exact absurd eq (no _ _ _)
+      · rfl
+    rw [other] at mem
+    obtain ⟨x,rfl | ⟨b,p,up,_⟩,all⟩ := notify_hears (cmd := none) cfg s ⟨r,sig⟩ ⟨r,sig⟩ (.inl rfl)
+    · exact all m mem
+    · exact absurd up (no _ _ _)
 
 private theorem dispatch_hears (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (t u : State μ lim α)
     {start : Option Grab.Token} (batch : Grab.Batch μ lim start)
@@ -7515,15 +7732,15 @@ private theorem dispatch_hears (cfg : Config μ lim α) (ctx : Grab.Context μ l
     (shape : (∀ d ∈ batch.deliveries, ∀ b p, d.signal ≠ .down b p) ∨
       ∃ pre r b p, batch.deliveries = pre ++ [⟨r,.down b p⟩] ∧ ∀ d ∈ pre, ∀ b p, d.signal ≠ .down b p) :
     ∀ d ∈ batch.deliveries, passes cfg ctx u d = true →
-      Hears cfg d (dispatch cfg ctx t batch).messages := by
+      Hears cfg t.approvedCommand d (dispatch cfg ctx t batch).messages := by
   have grows (xs : List (Grab.Delivery μ lim)) (o : Output μ lim α) : ∀ m ∈ o.messages,
-      m ∈ (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).messages := by
+      m ∈ (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d t.approvedCommand)) o).messages := by
     induction xs generalizing o with
     | nil => exact fun _ mem => mem
     | cons d xs ih => exact fun m mem => ih _ m (merge_left m mem)
   have run (xs : List (Grab.Delivery μ lim)) (o : Output μ lim α)
       (other : ∀ d ∈ xs, ∀ b p, d.signal ≠ .down b p) : ∀ d ∈ xs,
-      Hears cfg d (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).messages := by
+      Hears cfg t.approvedCommand d (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d t.approvedCommand)) o).messages := by
     induction xs generalizing o with
     | nil => simp
     | cons x xs ih =>
@@ -7551,7 +7768,7 @@ private theorem dispatch_hears (cfg : Config μ lim α) (ctx : Grab.Context μ l
 
 private theorem settled_hears (cfg : Config μ lim α) (s t : State μ lim α)
     (here : context cfg t = context cfg s) (held : t.grab = s.grab) : ∀ d ∈ settled cfg s,
-    Hears cfg d (match context cfg t with
+    Hears cfg t.approvedCommand d (match context cfg t with
       | none => ({state := t} : Output μ lim α)
       | some ctx => dispatch cfg ctx t (Grab.finish t.grab)).messages := by
   intro d mem
@@ -7571,7 +7788,7 @@ private theorem settled_hears (cfg : Config μ lim α) (s t : State μ lim α)
       (passes_other cfg ctx t d (cancels d mem))
 
 private theorem routeEvent_hears (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
-    ∀ d ∈ sent cfg s e, Hears cfg d (routeEvent cfg s e).messages := by
+    ∀ d ∈ sent cfg s e, Hears cfg s.approvedCommand d (routeEvent cfg s e).messages := by
   intro d mem
   cases calm : e.raw.resets with
   | true =>
@@ -7583,7 +7800,7 @@ private theorem routeEvent_hears (cfg : Config μ lim α) (s : State μ lim α) 
     exact ((settled_hears cfg s (endPinch s).state rfl rfl d mem).mono merge_left).mono merge_right
   | false =>
     have main (kind : (∃ p, e.raw = .pointer p) ∨ ∃ p, e.raw = .scroll p) :
-        Hears cfg d (pointer cfg s e).messages := by
+        Hears cfg s.approvedCommand d (pointer cfg s e).messages := by
       have list : sent cfg s e = (context cfg s).elim [] fun ctx =>
           (Grab.step ctx s.grab s.activation.now e).deliveries.filter
             (passes cfg ctx {s with gate := (heard cfg (some ctx) s.activation.now s.watch e).1}) := by
@@ -7609,7 +7826,8 @@ private theorem routeEvent_hears (cfg : Config μ lim α) (s : State μ lim α) 
       have held := track_grab cfg s place move e.synthetic sample
       have here := track_context cfg s place move e.synthetic sample
       have time := (track_calm cfg s place move e.synthetic sample).1
-      generalize track cfg s place move e.synthetic sample = a at watch held here time
+      have oath := congrArg (·.2.2) (track_oath cfg s place move e.synthetic sample)
+      generalize track cfg s place move e.synthetic sample = a at watch held here time oath
       rw [here]
       cases shown : context cfg s with
       | none => simp [shown] at mem
@@ -7619,12 +7837,13 @@ private theorem routeEvent_hears (cfg : Config μ lim α) (s : State μ lim α) 
         dsimp only
         have both (c : Bool) (clear : c = true →
             (Grab.step ctx a.state.grab s.activation.now e).deliveries = []) :
-            Hears cfg d (if c then focusAt a.state none false else
+            Hears cfg s.approvedCommand d (if c then focusAt a.state none false else
               dispatch cfg ctx a.state (Grab.step ctx a.state.grab s.activation.now e)).messages := by
           rw [← held] at mem
           cases c with
           | true => rw [clear rfl] at mem; cases mem.1
           | false =>
+            rw [show s.approvedCommand = a.state.approvedCommand from oath.symm]
             refine dispatch_hears cfg ctx a.state {s with gate := a.state.gate} _ rfl time.symm ?_ d
               mem.1 ?_
             · rcases Grab.step_shape ctx a.state.grab s.activation.now e calm with
@@ -7649,7 +7868,7 @@ private theorem routeEvent_hears (cfg : Config μ lim α) (s : State μ lim α) 
     | _ => simp [sent,calm] at mem
 
 private theorem append_hears (cfg : Config μ lim α) (o : Output μ lim α) (e : Event) :
-    ∀ d ∈ sent cfg o.state e, Hears (cfg.during (o.state.activation.observe e).2) d
+    ∀ d ∈ sent cfg o.state e, Hears (cfg.during (o.state.activation.observe e).2) o.state.approvedCommand d
       (appendEvent cfg o e).messages := by
   intro d mem
   have routed (x : DragDrop.State lim) := routeEvent_hears (cfg.during (o.state.activation.observe e).2)
@@ -7678,7 +7897,7 @@ theorem batch_heard (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
     let start := {s with activation := s.activation.tick lim now}
     ∀ pre e post, (Validator.run lim s.stream raw).events = pre ++ e :: post →
       ∀ d ∈ sent cfg (after cfg start pre) e,
-        Hears (cfg.during ((after cfg start pre).activation.observe e).2) d
+        Hears (cfg.during ((after cfg start pre).activation.observe e).2) (after cfg start pre).approvedCommand d
           (batch cfg s now raw).messages := by
   intro start pre e post eq d mem
   rw [batch_eq]
@@ -7708,8 +7927,8 @@ theorem batch_heard (cfg : Config μ lim α) (s : State μ lim α) (now : Instan
 
 /-- The cancellation of a new scale and of the end of a window is told to the holder. -/
 theorem ended_heard (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
-    ∀ d ∈ settled cfg s, Hears cfg d (rescale cfg s ratio).messages ∧
-      Hears cfg d (close cfg s).messages := by
+    ∀ d ∈ settled cfg s, Hears cfg s.approvedCommand d (rescale cfg s ratio).messages ∧
+      Hears cfg s.approvedCommand d (close cfg s).messages := by
   intro d mem
   have told := settled_hears cfg s (endPinch s).state rfl rfl d mem
   constructor
@@ -7724,13 +7943,13 @@ theorem ended_heard (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat)
 
 /-- The cancellation of a view that a new tree has lost is told to that view. -/
 theorem present_heard (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
-    ∀ d ∈ presentSent cfg s root, Hears cfg d (present cfg s now root fresh).messages := by
+    ∀ d ∈ presentSent cfg s root, Hears cfg s.approvedCommand d (present cfg s now root fresh).messages := by
   intro d mem
   have main {start : Option Grab.Token} (ctx : Grab.Context μ lim) (next : State μ lim α)
-      (batch : Grab.Batch μ lim start)
+      (batch : Grab.Batch μ lim start) (command : next.approvedCommand = s.approvedCommand)
       (cancels : ∀ d ∈ batch.deliveries, ∀ b p, d.signal ≠ .down b p) (mem : d ∈ batch.deliveries) :
-      Hears cfg d (dispatch cfg ctx next batch).messages :=
-    dispatch_hears cfg ctx next next batch rfl rfl (.inl cancels) d mem
+      Hears cfg s.approvedCommand d (dispatch cfg ctx next batch).messages :=
+    command ▸ dispatch_hears cfg ctx next next batch rfl rfl (.inl cancels) d mem
       (passes_other cfg ctx next d (cancels d mem))
   have finish : ∀ d ∈ (Grab.finish s.grab).deliveries, ∀ b p, d.signal ≠ .down b p := by
     intro d mem b p
@@ -7754,14 +7973,15 @@ theorem present_heard (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
   unfold presentSent at mem
   unfold present
   dsimp only at mem ⊢
-  have wrap (a b : Output μ lim α) (xs ys : List (μ × Option Animation)) (h : Hears cfg d a.messages) :
-      Hears cfg d ((xs ++ (merge a b).emissions ++ ys).map Prod.fst) := by
+  have wrap (a b : Output μ lim α) (xs ys : List (μ × Option Animation)) (h : Hears cfg s.approvedCommand d a.messages) :
+      Hears cfg s.approvedCommand d ((xs ++ (merge a b).emissions ++ ys).map Prod.fst) := by
     refine h.mono fun m mem => ?_
     simp only [merge,List.map_append,List.mem_append]
     exact .inl (.inr (.inl mem))
   unfold Output.messages
   dsimp only
-  refine wrap _ _ _ _ (main _ _ _ ?_ ?_)
+  refine wrap _ _ _ _ ?_
+  refine main _ _ _ rfl ?_ ?_
   · split
     · exact finish
     · exact repaired _
@@ -7923,23 +8143,25 @@ theorem dealt_down (cfg : Config μ lim α) (s : State μ lim α) (es : List Eve
 
 private theorem deliveries_oath (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α) (obs : ∀ d ∈ ds, Grab.observation d.signal = true) :
-    (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state.oath = o.state.oath := by
+    (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d cmd)) o).state.oath = o.state.oath := by
   induction ds generalizing o with
   | nil => rfl
   | cons d ds ih =>
-    exact (ih (merge o (delivery cfg ctx o.state d)) fun x mem => obs x (List.mem_cons_of_mem _ mem)).trans
+    exact (ih (merge o (delivery cfg ctx o.state d cmd)) fun x mem => obs x (List.mem_cons_of_mem _ mem)).trans
       (delivery_oath cfg ctx _ d (obs d List.mem_cons_self))
 
 /-- Where the hold `g` in the state `t` comes from, if `e` was routed in the state `s`: from the same hold
-before it, with the same approved press, or from `e`, a genuine press that `allowed` accepted. -/
+before it, with the same approved press, or from `e`, a genuine press that `allowed` accepted. A protected view then
+keeps what it shows and says at this press. -/
 def HeldBy (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (t : State μ lim α)
     (g : Grab.Held μ lim) : Prop :=
-  (Grab.token s.grab = Grab.token t.grab ∧ t.oath = s.oath) ∨
+  (Grab.token s.grab = Grab.token t.grab ∧ t.oath = s.oath ∧ t.pressed = s.pressed) ∨
   ∃ p ctx r, e = ⟨.pointer p,false⟩ ∧ p.action = .down g.button ∧ context cfg s = some ctx ∧
     Grab.pick ctx p.position = some r ∧ r.owner = g.recipient.owner ∧
     allowed cfg ctx {s with gate := (heard cfg (some ctx) s.activation.now s.watch e).1}
       r.target p.position = true ∧
-    t.oath = (if cfg.secure r.target.id then some r.owner else none,s.activation.now)
+    t.oath = (if cfg.secure r.target.id then some r.owner else none,s.activation.now,cfg.vow r) ∧
+    t.pressed = if cfg.secure r.target.id then some (.of r.target) else none
 
 private theorem same_token {a b : Option Grab.Token} (h : Grab.Paired (μ := μ) (lim := lim) a [] b) :
     a = b := by
@@ -7949,46 +8171,60 @@ private theorem dispatch_hold (cfg : Config μ lim α) (ctx : Grab.Context μ li
     (now : Instant) (e : Event) (calm : e.raw.resets = false) (g : Grab.Held μ lim)
     (held : (dispatch cfg ctx s (Grab.step ctx s.grab now e)).state.grab = some g) :
     (Grab.token s.grab = some ⟨g.recipient.owner,g.button⟩ ∧
-      (dispatch cfg ctx s (Grab.step ctx s.grab now e)).state.oath = s.oath) ∨
+      (dispatch cfg ctx s (Grab.step ctx s.grab now e)).state.oath = s.oath ∧ g.recipient.press = s.pressed) ∨
     ∃ p r, e = ⟨.pointer p,false⟩ ∧ p.action = .down g.button ∧ Grab.pick ctx p.position = some r ∧
       r.owner = g.recipient.owner ∧ allowed cfg ctx s r.target p.position = true ∧
       (dispatch cfg ctx s (Grab.step ctx s.grab now e)).state.oath =
-        (if cfg.secure r.target.id then some r.owner else none,s.activation.now) := by
+        (if cfg.secure r.target.id then some r.owner else none,s.activation.now,cfg.vow r) ∧
+      g.recipient.press = if cfg.secure r.target.id then some (.of r.target) else none := by
   have shape := Grab.step_shape ctx s.grab now e calm
-  generalize Grab.step ctx s.grab now e = b at held shape ⊢
-  have same : b.state = some g := by
-    rcases (dispatch_tame cfg ctx s b).2.1 with eq | eq
-    · exact eq.symm.trans held
-    · cases eq.symm.trans held
+  have press := Grab.step_press ctx s.grab now e
+  generalize Grab.step ctx s.grab now e = b at held shape press ⊢
   have paired := b.paired
-  rw [same] at paired
   rcases shape with other | ⟨pre,r,n,p,ds,other,here,down,hit,_⟩
-  · rcases Grab.Paired.opened (k := ⟨g.recipient.owner,g.button⟩) paired with
+  · have same : b.state = some g := (deliveries_grab cfg ctx _ {state := {s with grab := b.state}} other).1.symm.trans held
+    rw [same] at paired
+    have kept : g.recipient.press = s.pressed := by
+      rcases press g same with ⟨k,was,eq,_⟩ | ⟨_,d,mem,b,p,down⟩
+      · rw [eq]; simp [State.pressed,was]
+      · exact absurd down (other d mem b p)
+    rcases Grab.Paired.opened (k := ⟨g.recipient.owner,g.button⟩) paired with
       ⟨before,all⟩ | ⟨_,r,p,_,eq,_⟩
-    · exact .inl ⟨before,deliveries_oath cfg ctx _ _ fun d mem => (all d mem).1⟩
+    · exact .inl ⟨before,deliveries_oath cfg ctx _ _ fun d mem => (all d mem).1,kept⟩
     · exact (other ⟨r,.down g.button p⟩ (by rw [eq]; simp) _ _ rfl).elim
-  · rw [ds] at paired
-    obtain ⟨x,_,right⟩ := Grab.Paired.split _ _ paired
-    have own : (⟨r.owner,n⟩ : Grab.Token) = ⟨g.recipient.owner,g.button⟩ := by
-      cases right with
-      | down rest => exact Option.some.inj (same_token rest)
-      | observe obs _ _ => contradiction
-    have mine : r.owner = g.recipient.owner := congrArg Grab.Token.owner own
-    have button : n = g.button := congrArg Grab.Token.button own
-    subst button
-    obtain ⟨_,still⟩ := deliveries_grab cfg ctx pre {state := {s with grab := b.state}} other
+  · obtain ⟨grab,still⟩ := deliveries_grab cfg ctx pre {state := {s with grab := b.state}} other
     unfold dispatch at held ⊢
     rw [ds,List.foldl_append] at held ⊢
     simp only [List.foldl_cons,List.foldl_nil] at held ⊢
-    generalize pre.foldl _ _ = o at held still ⊢
+    generalize pre.foldl _ _ = o at held grab still ⊢
     have same : allowed cfg ctx o.state r.target p.position = allowed cfg ctx s r.target p.position := by
       simp only [allowed,still.1,still.2.2.1]
-    change (delivery cfg ctx o.state _).state.grab = _ at held
-    rw [delivery_down,same] at held
+    change (delivery cfg ctx o.state _ _).state.grab = _ at held
+    rw [delivery_down,same,grab] at held
     split at held
     · rename_i ok
-      exact .inr ⟨p,r,here,down,hit,mine,ok,
-        (delivery_sworn cfg ctx o.state r _ p (same.trans ok)).trans (by rw [still.2.2.1])⟩
+      have token := (token_takes cfg r b.state).symm.trans (congrArg Grab.token held)
+      rw [token,ds] at paired
+      obtain ⟨x,_,right⟩ := Grab.Paired.split _ _ paired
+      have own : (⟨r.owner,n⟩ : Grab.Token) = ⟨g.recipient.owner,g.button⟩ := by
+        cases right with
+        | down rest => exact Option.some.inj (same_token rest)
+        | observe obs _ _ => contradiction
+      have mine : r.owner = g.recipient.owner := congrArg Grab.Token.owner own
+      have button : n = g.button := congrArg Grab.Token.button own
+      subst button
+      refine .inr ⟨p,r,here,down,hit,mine,ok,
+        (delivery_sworn cfg ctx o.state r _ p (same.trans ok)).trans (by rw [still.2.2.1]),?_⟩
+      unfold takes at held
+      split at held
+      · rename_i secure
+        obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp held
+        rw [ite_eq_left secure]
+      · rename_i free
+        rw [ite_eq_right free]
+        rcases press g held with ⟨_,_,_,none⟩ | ⟨eq,_⟩
+        · exact absurd rfl (none ⟨r,.down g.button p⟩ (by rw [ds]; simp) _ _)
+        · exact eq
     · cases held
 
 private theorem pointer_hold (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
@@ -7997,9 +8233,10 @@ private theorem pointer_hold (cfg : Config μ lim α) (s : State μ lim α) (e :
     HeldBy cfg s e (pointer cfg s e).state g := by
   have token : Grab.token (pointer cfg s e).state.grab = some ⟨g.recipient.owner,g.button⟩ := by
     rw [held]; rfl
+  have press : (pointer cfg s e).state.pressed = g.recipient.press := by simp [State.pressed,held]
   unfold HeldBy
-  rw [token]
-  clear token
+  rw [token,press]
+  clear token press
   revert held
   unfold pointer
   dsimp only
@@ -8024,7 +8261,7 @@ private theorem pointer_hold (cfg : Config μ lim α) (s : State μ lim α) (e :
   cases shown : context cfg s with
   | none =>
     intro eq
-    exact .inl ⟨by rw [← held]; exact congrArg Grab.token eq,oath⟩
+    exact .inl ⟨by rw [← held]; exact congrArg Grab.token eq,oath,by simp [State.pressed,← held,eq]⟩
   | some ctx =>
     simp only [merge]
     rw [hover_grab,hover_oath]
@@ -8032,12 +8269,14 @@ private theorem pointer_hold (cfg : Config μ lim α) (s : State μ lim α) (e :
     have both (c : Bool) (clear : c = true → s.grab = none) :
         let out := (if c then focusAt a.state none false
           else dispatch cfg ctx a.state (Grab.step ctx a.state.grab s.activation.now e)).state
-        out.grab = some g → (Grab.token s.grab = some ⟨g.recipient.owner,g.button⟩ ∧ out.oath = s.oath) ∨
+        out.grab = some g → (Grab.token s.grab = some ⟨g.recipient.owner,g.button⟩ ∧ out.oath = s.oath ∧
+          g.recipient.press = s.pressed) ∨
           ∃ p ctx' r, e = ⟨.pointer p,false⟩ ∧ p.action = .down g.button ∧ some ctx = some ctx' ∧
             Grab.pick ctx' p.position = some r ∧ r.owner = g.recipient.owner ∧
             allowed cfg ctx' {s with gate := (heard cfg (some ctx') s.activation.now s.watch e).1}
               r.target p.position = true ∧
-            out.oath = (if cfg.secure r.target.id then some r.owner else none,s.activation.now) := by
+            out.oath = (if cfg.secure r.target.id then some r.owner else none,s.activation.now,cfg.vow r) ∧
+            g.recipient.press = if cfg.secure r.target.id then some (.of r.target) else none := by
       cases c with
       | true =>
         intro out eq
@@ -8045,9 +8284,9 @@ private theorem pointer_hold (cfg : Config μ lim α) (s : State μ lim α) (e :
         cases none.symm.trans eq
       | false =>
         intro out eq
-        rcases dispatch_hold cfg ctx a.state _ e calm g eq with ⟨before,same⟩ | ⟨p,r,a1,a2,a3,a4,a5,a6⟩
-        · exact .inl ⟨by rw [← held]; exact before,same.trans oath⟩
-        · refine .inr ⟨p,ctx,r,a1,a2,rfl,a3,a4,?_,a6.trans (by rw [time])⟩
+        rcases dispatch_hold cfg ctx a.state _ e calm g eq with ⟨before,same,press⟩ | ⟨p,r,a1,a2,a3,a4,a5,a6,a7⟩
+        · exact .inl ⟨by rw [← held]; exact before,same.trans oath,by rw [press]; simp [State.pressed,held]⟩
+        · refine .inr ⟨p,ctx,r,a1,a2,rfl,a3,a4,?_,a6.trans (by rw [time]),a7⟩
           rw [← a5,heard']
           simp only [allowed,time,show a.state.gate = _ from congrArg Prod.fst watch]
     refine both _ fun clear => ?_
@@ -8055,6 +8294,12 @@ private theorem pointer_hold (cfg : Config μ lim α) (s : State μ lim α) (e :
     · simp only [Bool.and_eq_true,Option.isNone_iff_eq_none] at clear
       exact clear.1.2
     · contradiction
+
+private theorem held_same {s t : State μ lim α} (grab : t.grab = s.grab) (oath : t.oath = s.oath) :
+    Grab.token s.grab = Grab.token t.grab ∧ t.oath = s.oath ∧ t.pressed = s.pressed := by
+  unfold State.pressed
+  rw [grab]
+  exact ⟨rfl,oath,rfl⟩
 
 private theorem routeEvent_hold (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
     (g : Grab.Held μ lim) (held : (routeEvent cfg s e).state.grab = some g) :
@@ -8072,25 +8317,24 @@ private theorem routeEvent_hold (cfg : Config μ lim α) (s : State μ lim α) (
     cases raw with
     | pointer p => exact pointer_hold cfg s ⟨.pointer p,y⟩ calm (.inl ⟨p,rfl⟩) g held
     | scroll p => exact pointer_hold cfg s ⟨.scroll p,y⟩ calm (.inr ⟨p,rfl⟩) g held
-    | magnify m => exact .inl ⟨rfl,rfl⟩
-    | window w => exact .inl ⟨rfl,rfl⟩
+    | magnify m => exact .inl ⟨rfl,rfl,rfl⟩
+    | window w => exact .inl ⟨rfl,rfl,rfl⟩
     | key k =>
       left
       dsimp only
       split
-      · exact ⟨rfl,rfl⟩
+      · exact ⟨rfl,rfl,rfl⟩
       · split
-        · exact ⟨congrArg Grab.token (multiline_grab ..).symm,(multiline_same ..).2.2⟩
-        · exact ⟨congrArg Grab.token ((physical_grab ..).trans (multiline_grab ..)).symm,
-            (physical_oath ..).trans (multiline_same ..).2.2⟩
+        · exact held_same (multiline_grab ..) (multiline_same ..).2.2
+        · exact held_same ((physical_grab ..).trans (multiline_grab ..)) ((physical_oath ..).trans (multiline_same ..).2.2)
     | text t =>
       left
       dsimp only
       repeat' split
       all_goals first
-        | exact ⟨rfl,rfl⟩
-        | exact ⟨congrArg Grab.token (multiline_grab ..).symm,(multiline_same ..).2.2⟩
-        | exact ⟨by rw [changed_grab],by rw [changed_oath]; rfl⟩
+        | exact ⟨rfl,rfl,rfl⟩
+        | exact held_same (multiline_grab ..) (multiline_same ..).2.2
+        | exact held_same (by rw [changed_grab]) (by rw [changed_oath]; rfl)
 
 private theorem answer_hold (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) (g : Grab.Held μ lim) (held : (answer cfg token s e).state.grab = some g) :
@@ -8110,11 +8354,12 @@ private theorem answer_hold (cfg : Config μ lim α) (token : Option UserActivat
     rw [eq,same] at held ⊢
     exact moved x held
   · rw [eq]
-    exact .inl ⟨congrArg Grab.token (fieldAnswer_grab ..).symm,fieldAnswer_oath ..⟩
+    exact .inl (held_same (fieldAnswer_grab ..) (fieldAnswer_oath ..))
 
 /-- A hold after one accepted event was there before it, or this event is its press. -/
 theorem deliver_hold (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (g : Grab.Held μ lim)
-    (held : (after cfg s [e]).grab = some g) : HeldBy cfg s e (after cfg s [e]) g :=
+    (held : (after cfg s [e]).grab = some g) :
+    HeldBy (cfg.during (s.activation.observe e).2) s e (after cfg s [e]) g :=
   answer_hold (cfg.during (s.activation.observe e).2) (s.activation.observe e).2 s e g held
 
 /-- One event after the other. -/
@@ -8143,7 +8388,7 @@ theorem quiet_hold (cfg : Config μ lim α) (s : State μ lim α) :
     (∀ drag, (s.arm drag).hold = s.hold) ∧
     ∀ now k f hit, (refusedCut cfg s now k f hit).state.hold = s.hold := by
   refine ⟨fun id => ?_,?_,fun _ => rfl,fun _ _ _ _ => rfl⟩
-  · exact Prod.ext (congrArg Grab.token (focusAt_same ..).1) (focusAt_same ..).2.2
+  · exact hold_same (focusAt_same ..).1 (focusAt_same ..).2.2
   · intro ticket text
     have set (s : State μ lim α) o (f : FieldText lim) : (s.setField o f).hold = s.hold := by
       cases f <;> rfl
@@ -8169,18 +8414,18 @@ theorem clock_kept (cfg : Config μ lim α) (s : State μ lim α) (now : Instant
   | false =>
     rw [late] at both
     obtain ⟨grab,oath⟩ := both
-    obtain ⟨a,b⟩ := oath rfl
-    refine .inr ⟨Prod.ext (congrArg Grab.token grab) (Prod.ext a b),fun approved held => ?_⟩
+    refine .inr ⟨hold_same grab (oath rfl),fun approved held => ?_⟩
     simp only [State.overdue,holdDeadline,approved,held,Bool.and_self,↓reduceIte,Option.any_some,
       decide_eq_false_iff_not] at late
     exact Nat.lt_of_not_le late
 
-/-- What the events of one batch hold, if the tree has no protected view, is not protected. -/
+/-- What the events of one batch hold, if the tree has no protected view, is not protected and has no message of its
+press. -/
 theorem after_free (cfg : Config μ lim α) (s : State μ lim α) (es : List Event)
     (free : ∀ ctx, context cfg s = some ctx → ∀ t ∈ HitTarget.frontToBack ctx.root, cfg.secure t.id = false)
-    (start : ∀ k, Grab.token s.grab = some k → cfg.secure k.owner.id = false ∧ s.approved = none) :
-    ∀ k, Grab.token (after cfg s es).grab = some k →
-      cfg.secure k.owner.id = false ∧ (after cfg s es).approved = none := by
+    (start : ∀ k, Grab.token s.grab = some k → cfg.secure k.owner.id = false ∧ s.approved = none ∧ s.pressed = none) :
+    ∀ k, Grab.token (after cfg s es).grab = some k → cfg.secure k.owner.id = false ∧
+      (after cfg s es).approved = none ∧ (after cfg s es).pressed = none := by
   induction es generalizing s with
   | nil => exact start
   | cons e es ih =>
@@ -8190,22 +8435,24 @@ theorem after_free (cfg : Config μ lim α) (s : State μ lim α) (es : List Eve
     · rw [← shown]; simp only [context,root,session]
     · intro k token
       obtain ⟨g,held,rfl⟩ := Option.map_eq_some_iff.mp token
-      rcases deliver_hold cfg s e g held with ⟨same,oath⟩ | ⟨p,ctx,r,_,_,shown,hit,own,_,oath⟩
-      · obtain ⟨a,b⟩ := start _ (same.trans token)
-        exact ⟨a,(congrArg Prod.fst oath).trans b⟩
+      rcases deliver_hold cfg s e g held with ⟨same,oath,kept⟩ | ⟨p,ctx,r,_,_,shown,hit,own,_,oath,kept⟩
+      · obtain ⟨a,b,c⟩ := start _ (same.trans token)
+        exact ⟨a,(congrArg Prod.fst oath).trans b,kept.trans c⟩
       · have secure := free ctx shown r.target (by
           simp only [Grab.pick,Option.bind_eq_bind,Option.bind_eq_some_iff] at hit
           obtain ⟨t,hit,_,_,_,_,eq⟩ := hit
           cases eq
           exact List.mem_of_find?_eq_some hit)
         have mine : cfg.secure g.recipient.owner.id = false := by rw [← own]; exact secure
-        exact ⟨mine,(congrArg Prod.fst oath).trans (by simp [secure])⟩
+        have no : ¬cfg.secure r.target.id = true := by simp [secure]
+        exact ⟨mine,(congrArg Prod.fst oath).trans (ite_eq_right no),kept.trans (ite_eq_right no)⟩
 
 /-- A release that reaches somebody is a genuine event of the display, and its view held the pointer with
-this button until then. -/
+this button until then. It has what the press kept. -/
 theorem sent_up (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (d : Grab.Delivery μ lim)
     (b : UInt8) (p : PointerEvent) (tap : Bool) (mem : d ∈ sent cfg s e) (up : d.signal = .up b p tap) :
-    e = ⟨.pointer p,false⟩ ∧ p.action = .up b ∧ Grab.token s.grab = some ⟨d.recipient.owner,b⟩ := by
+    e = ⟨.pointer p,false⟩ ∧ p.action = .up b ∧ Grab.token s.grab = some ⟨d.recipient.owner,b⟩ ∧
+      d.recipient.press = s.pressed := by
   unfold sent at mem
   split at mem
   · unfold settled at mem
@@ -8264,19 +8511,19 @@ theorem sent_up (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (d : 
               cases List.mem_singleton.mp kind
               cases up
               have real : synthetic = false := by simpa using real
-              exact ⟨by rw [real],action,by simp [Grab.token,own]⟩
+              exact ⟨by rw [real],action,by simp [Grab.token,own],by simp [State.pressed,held,Grab.refresh_press _ _ _ live]⟩
           · rcases given.2 with given | given <;>
               (rw [given] at kind; cases List.mem_singleton.mp kind; cases up)
         · rw [given.2] at kind; cases List.mem_singleton.mp kind; cases up
         · rw [given.2] at kind; cases kind
 
 /-- A release that reaches somebody while several events are routed at once is one of them. After the
-events before it, its view held the pointer with this button. -/
+events before it, its view held the pointer with this button. It has what the press kept. -/
 theorem dealt_up (cfg : Config μ lim α) (s : State μ lim α) (es : List Event)
     (d : Grab.Delivery μ lim) (b : UInt8) (q : PointerEvent) (tap : Bool) (mem : d ∈ dealt cfg s es)
     (up : d.signal = .up b q tap) :
     ∃ pre post, es = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
-      Grab.token (after cfg s pre).grab = some ⟨d.recipient.owner,b⟩ := by
+      Grab.token (after cfg s pre).grab = some ⟨d.recipient.owner,b⟩ ∧ d.recipient.press = (after cfg s pre).pressed := by
   induction es generalizing s with
   | nil => simp [dealt] at mem
   | cons e es ih =>
@@ -8359,7 +8606,7 @@ private theorem focusAt_still (s : State μ lim α) (f : Focus.State) (m : Bool)
   split <;> exact ⟨rfl,rfl,rfl,rfl⟩
 
 private theorem notify_still (cfg : Config μ lim α) (s : State μ lim α) (d : Grab.Delivery μ lim) :
-    Still (notify cfg s d).state s := by
+    Still (notify cfg s d cmd).state s := by
   have multi (e : Event) (r : Option Lifecycle.Owner) : Still (multilineInput cfg s e r).2.state s := by
     simp only [multilineInput,Id.run,pure]
     repeat' split
@@ -8394,15 +8641,16 @@ private theorem down_still (cfg : Config μ lim α) (ctx : Grab.Context μ lim) 
     (plain' : cfg.recognizers r.target = [])
     (fixed : ∀ n ∈ r.target.node :: r.target.ancestors, n.source.handlers.drag = none)
     (ok : allowed cfg ctx s r.target p.position = true) :
-    Still (delivery cfg ctx s ⟨r,.down b p⟩).state s := by
+    Still (delivery cfg ctx s ⟨r,.down b p⟩ cmd).state {s with grab := takes cfg r s.grab} := by
   have all (c : Prop) [Decidable c] (u : State μ lim α) (q o : Option Point) (i : Arena.Input)
-      (k : Still u s) :
+      (k : Still u {s with grab := takes cfg r s.grab}) :
       let f := if c then focusAt u (some r.target.id) false q else {state := u}
       let a := beginContest cfg f.state r o
       let g := advance cfg a.state i
-      Still (merge f (merge a (merge g (notify cfg g.state ⟨r,.down b p⟩)))).state s := by
+      Still (merge f (merge a (merge g (notify cfg g.state ⟨r,.down b p⟩)))).state
+        {s with grab := takes cfg r s.grab} := by
     intro f a g
-    have first : Still f.state s := by
+    have first : Still f.state {s with grab := takes cfg r s.grab} := by
       dsimp only [f]
       split
       · exact (focusAt_still ..).trans k
@@ -8432,7 +8680,7 @@ private theorem press_still (cfg : Config μ lim α) (s : State μ lim α) (root
     let t := (pointer cfg s e).state
     Grab.pick ctx q.position = some r → allowed cfg ctx seen r.target q.position = true →
     t.contest = none ∧ t.transfer = s.transfer ∧ t.dragClaim = s.dragClaim ∧
-      t.grab = (Grab.step ctx none s.activation.now e).state := by
+      t.grab = takes cfg r (Grab.step ctx none s.activation.now e).state := by
   rcases q with ⟨_,at',mods,stamp⟩
   cases down
   intro ctx seen e t hit ok
@@ -8470,11 +8718,11 @@ private theorem press_still (cfg : Config μ lim α) (s : State μ lim α) (root
     rw [eq]
     exact ⟨rfl,rfl,rfl,rfl⟩
   have one : Still (dispatch cfg ctx {seen with pointer := some at',hover := h,hoverArena := a}
-      batch).state {seen with pointer := some at',hover := h,hoverArena := a,grab := batch.state} := by
+      batch).state {seen with pointer := some at',hover := h,hoverArena := a,grab := takes cfg r batch.state} := by
     simp only [dispatch,ds,List.foldl_cons,List.foldl_nil,merge]
     exact down_still cfg ctx _ r b _ idle plain' fixed ok
   have both (n : Option (Grab.Recipient μ lim)) := (moved _ n).trans one
-  exact ⟨(both _).1.trans idle,(both _).2.1,(both _).2.2.1,(both _).2.2.2.trans next⟩
+  exact ⟨(both _).1.trans idle,(both _).2.1,(both _).2.2.1,(both _).2.2.2.trans (congrArg (takes cfg r) next)⟩
 
 /-- A press and a release of the left button on the same view run its tap handler, with the message for the
 token of the release. Nothing was held or pending, the policy of protected actions allowed the press, no
@@ -8539,17 +8787,82 @@ theorem native_click (cfg : Config μ lim α) (s : State μ lim α) (now later :
     rw [time]
     simp only [Activation.State.observe]
     split <;> rfl
-  refine (native_tap cfg t later root p' q' r 1 (shows.1.trans shown) (b.trans (b'.trans still))
-    (a.trans a') (c.trans (c'.trans unclaimed)) up ?_ clamped' sound default m tap ?_).1
+  -- What the press keeps, and that the release finds it.
+  let press : Option (Grab.Press μ) := if cfg.secure r.target.id then some (.of r.target) else none
+  have fresh : r.press = none := Grab.pick_press _ _ _ hit
+  have grab : t.grab = (Grab.step ctx none ledger.now e).state.map fun h => {h with recipient := {h.recipient with press}} := by
+    rw [d,d']
+    unfold takes
+    dsimp only [press]
+    change (if cfg.secure r.target.id = true then _ else _) = _
+    split
+    · rfl
+    · change (Grab.step ctx none ledger.now e).state = _
+      cases state : (Grab.step ctx none ledger.now e).state with
+      | none => rfl
+      | some h =>
+        rcases Grab.step_press _ _ _ _ _ state with ⟨_,no,_⟩ | ⟨none',_⟩
+        · cases no
+        · simp [← none']
+  have vow : t.approvedCommand = cfg'.vow r := by
+    have held : ∃ g, t.grab = some g := by
+      rw [grab]
+      have token := (Grab.starts ctx ledger.now 1 q.position q.modifiers q.gestureTimeMs r hit).1
+      rw [show (⟨.down 1,q.position,q.modifiers,q.gestureTimeMs⟩ : PointerEvent) = q by rw [← action]] at token
+      obtain ⟨g,eq,_⟩ := Option.map_eq_some_iff.mp token
+      exact ⟨_,by rw [eq]; rfl⟩
+    obtain ⟨g,held⟩ := held
+    have oath : t.oath = (after cfg {s with activation := ledger} [e]).oath ∧
+        t.grab = (after cfg {s with activation := ledger} [e]).grab := by
+      simp only [t,native,batch,ran,after]; exact ⟨rfl,rfl⟩
+    rw [oath.2] at held
+    rw [show t.approvedCommand = (after cfg {s with activation := ledger} [e]).approvedCommand from congrArg (·.2.2) oath.1]
+    rcases deliver_hold cfg {s with activation := ledger} e g held with ⟨before,_⟩ | ⟨_,ctx',r',eq,_,shown',hit',_,_,oath,_⟩
+    · rw [held,show ({s with activation := ledger} : State μ lim α).grab = none from free] at before; cases before
+    · have eq := (RawEvent.pointer.inj (Event.mk.inj eq).1)
+      subst eq
+      have : ctx' = ctx := by
+        have here : context cfg' {s with activation := ledger} = some ctx := by simp [context,shown,ctx,cfg',Config.during]
+        exact (Option.some.inj (here.symm.trans shown')).symm
+      subst this
+      cases hit.symm.trans hit'
+      exact congrArg (·.2.2) oath
+  have answers : EventDispatch.emissions (calls (cfg.during token) t.approvedCommand ⟨{r with press},.up 1 q' true⟩) =
+      [(cfg.told token r.target m,r.target.node.source.props.tapAnimation)] := by
+    have tap' : r.target.node.source.handlers.onTap = some m := tap
+    cases secure : cfg.secure r.target.id with
+    | false =>
+      have same (c : Config μ lim α) f : calls c f ⟨{r with press},.up 1 q' true⟩ = EventDispatch.run r.target (.up 1 q' true) c.handler := by
+        unfold calls; simp only [press,secure,Bool.false_eq_true,↓reduceIte]; rfl
+      rw [same]
+      exact during_tap cfg _ r.target sound default 1 q' m tap
+    | true =>
+      rw [calls_pressed cfg token _ {r with press} (.of r.target) (show press = _ from ite_eq_left secure) default]
+      have issued : ∃ x, (ledger.observe e).2 = some x := by
+        have user : Activation.genuine e = true := by
+          have : e = ⟨.pointer ⟨.down 1,q.position,q.modifiers,q.gestureTimeMs⟩,false⟩ := by simp only [e,← action]
+          rw [this]; rfl
+        simp only [Activation.State.observe,user,↓reduceIte]
+        exact ⟨_,rfl⟩
+      obtain ⟨x,issued⟩ := issued
+      have command : cfg'.vow r = r.target.node.source.props.command.bind cfg.commands.activated.find := by
+        unfold Config.vow
+        rw [ite_eq_left (show cfg'.secure r.target.id = true from secure)]
+        simp only [Grab.commandOf,List.find?_cons,tap',Option.isSome_some,Option.bind_some]
+        simp only [cfg',Config.during,issued,Option.bind_some]
+      rw [vow,command]
+      simp [sound,Grab.Press.of,Grab.tapOf,tap',Config.told]
+  refine (native_tapped cfg t later root p' q' {r with press} 1 (shows.1.trans shown) (b.trans (b'.trans still))
+    (a.trans a') (c.trans (c'.trans unclaimed)) up ?_ clamped' _ answers ?_).1
   · rw [stream]
     simp [Validator.State.advance,e,action]
-  · rw [session,d.trans d']
+  · rw [session,grab]
     have moment : (t.activation.tick lim later).now = max (max s.activation.now now) later := by
       show max t.activation.now later = _
       rw [clock]
     rw [moment]
     have now' : ledger.now = max s.activation.now now := rfl
-    have given := Grab.click ctx r (max s.activation.now now) (max (max s.activation.now now) later)
+    have given := Grab.click ctx r press (max s.activation.now now) (max (max s.activation.now now) later)
       q.position q'.position q.modifiers q'.modifiers q.gestureTimeMs hit back live (Nat.le_max_left ..)
       (Nat.max_le.mpr ⟨Nat.le_add_right ..,soon⟩) near
     have first : (⟨.down 1,q.position,q.modifiers,q.gestureTimeMs⟩ : PointerEvent) = q := by
@@ -8561,6 +8874,123 @@ theorem native_click (cfg : Config μ lim α) (s : State μ lim α) (now later :
     simp only [ctx] at given ⊢
     rw [first,second] at given
     exact given
+
+/-- The release over a protected control that a press chose sends what the press kept, whatever the view says now. -/
+theorem native_kept_click (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) (h : Grab.Held μ lim)
+    (p : Grab.Press μ) (release place : PointerEvent) (r q : Grab.Recipient μ lim) (default : cfg.handler = EventDispatch.controls)
+    (shown : s.root = some root) (held : s.grab = some h) (kept : h.recipient.press = some p) (primary : h.button = 1)
+    (idle : s.contest = none) (still : s.transfer = none) (unclaimed : s.dragClaim = none) (open' : 1 ∈ s.stream.held)
+    (up : release.action = .up 1) (clamped : RawEvent.clamp lim (.pointer release) = .pointer place) :
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    Grab.refresh ctx h.recipient = some q → Grab.control q.target = true → Grab.pick ctx place.position = some r →
+    r.owner = h.recipient.owner → ∀ m ∈ p.said s.approvedCommand
+      ((s.activation.tick lim now).observe ⟨.pointer place,false⟩).2, m ∈ (native cfg s now (.pointer release)).messages := by
+  intro ctx live control front own m said
+  obtain ⟨x,tap,rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp said)
+  have action : place.action = .up h.button := by
+    simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
+    rw [← clamped,primary]; exact up
+  have sound : EventDispatch.soundPath q.target = true := Grab.refresh_sound _ _ _ live
+  have dealt := Grab.control_tap ctx h (s.activation.tick lim now).now place.position place.modifiers place.gestureTimeMs q live
+    control primary
+  rw [front] at dealt
+  have over : ((some r).map Grab.Recipient.owner == some q.owner) = true := by
+    rw [Grab.refresh_owner _ _ _ live,Option.map_some,own]; exact BEq.rfl
+  rw [over,show (⟨.up h.button,place.position,place.modifiers,place.gestureTimeMs⟩ : PointerEvent) = place by rw [← action],primary]
+    at dealt
+  refine (native_tapped cfg s now root release place q 1 shown still idle unclaimed up open' clamped
+    (chosen ((s.activation.tick lim now).observe ⟨.pointer place,false⟩).2 s.approvedCommand x.1,x.2) ?_ (by rw [held]; exact dealt)).1
+  rw [calls_pressed cfg _ _ q p ((Grab.refresh_press _ _ _ live).trans kept) default,tap]
+  simp [sound]
+
+private theorem dispatch_quits (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α) {start : Option Grab.Token}
+    (batch : Grab.Batch μ lim start) :
+    (batch.deliveries = [] → (dispatch cfg ctx s batch).state.contest = s.contest) ∧
+    ∀ r b, batch.deliveries = [⟨r,.cancel b⟩] → (dispatch cfg ctx s batch).state.contest = none := by
+  unfold dispatch
+  refine ⟨fun none_ => by rw [none_]; rfl,fun r b one => ?_⟩
+  rw [one]
+  simp only [List.foldl_cons,List.foldl_nil,merge,delivery]
+  exact (notify_still ..).1
+
+private theorem present_contest_of (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim)
+    (last : ∀ c q, s.contest = some c → presentSent cfg s root = [] → Grab.refresh
+      {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept} c.recipient = some q →
+        cfg.secure q.target.id = true ∧ q.target.node.words ≠ c.recipient.target.node.words) :
+    (present cfg s now root fresh).state.contest = none := by
+  have sent : presentSent cfg s root = [] ∨ ∃ r b, presentSent cfg s root = [⟨r,.cancel b⟩] := by
+    cases held : s.grab with
+    | none =>
+      have paired := present_sent (fresh := fresh) cfg s now root
+      refine .inl ?_
+      have empty (ctx : Grab.Context μ lim) : (Grab.repair ctx s.grab).deliveries = [] := by rw [held]; rfl
+      unfold presentSent
+      dsimp only
+      split
+      · rw [held]; rfl
+      · exact empty _
+    | some h =>
+      rcases present_holder (fresh := fresh) cfg s now root h held with ⟨_,_,empty,_⟩ | ⟨_,one,_⟩
+      · exact .inl empty
+      · exact .inr ⟨_,_,one⟩
+  let ctx : Grab.Context μ lim := {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept}
+  let batch := if (Grab.repair ctx s.grab).state.any fun h => !stays cfg s root h.recipient then Grab.finish s.grab else Grab.repair ctx s.grab
+  have same : batch.deliveries = presentSent cfg s root := by
+    dsimp only [batch]; unfold presentSent; dsimp only [ctx]; split <;> rfl
+  have fixed (u : State μ lim α) (old : u.contest = s.contest) :
+      (refreshContest cfg ctx (dispatch cfg ctx u batch).state).state.contest = none := by
+    have quits := dispatch_quits cfg ctx u batch
+    rw [same] at quits
+    unfold refreshContest
+    rcases sent with none_ | ⟨r,b,one⟩
+    · have now := (quits.1 none_).trans old
+      split
+      · assumption
+      · rename_i c here
+        split
+        · rfl
+        · rename_i q live
+          have := last c q (now.symm.trans here) none_ live
+          rw [ite_eq_left (by simp [this.1,this.2])]
+          rfl
+    · rw [quits.2 r b one]
+      exact quits.2 r b one
+  have follow (u : State μ lim α) (x : Option Point) : (track cfg u x).state.contest = u.contest := by
+    unfold track
+    split <;> (obtain ⟨_,_,eq⟩ := hover_state cfg _ _ _ _ _; rw [eq])
+  simp only [present,merge]
+  refine (focusAt_still ..).1.trans ((follow _ _).trans (fixed _ rfl))
+
+/-- A gesture of a protected view ends when the view shows other texts than the gesture last saw. -/
+theorem present_contest (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) {c : Contest μ lim}
+    {q : Grab.Recipient μ lim} (here : s.contest = some c) (secure : cfg.secure c.recipient.target.id = true) :
+    let ctx : Grab.Context μ lim := {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept}
+    Grab.refresh ctx c.recipient = some q → q.target.node.words ≠ c.recipient.target.node.words →
+      (present cfg s now root fresh).state.contest = none := by
+  intro ctx live other
+  refine present_contest_of cfg s now root fun d r there _ found => ?_
+  cases here.symm.trans there
+  cases live.symm.trans found
+  have id : q.target.id = c.recipient.target.id := congrArg (·.id) (Grab.refresh_owner _ _ _ live)
+  exact ⟨id ▸ secure,other⟩
+
+/-- **A held protected view that shows other texts ends its press**, with all that belongs to it. -/
+theorem present_changed (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) {h : Grab.Held μ lim}
+    {p : Grab.Press μ} {q : Grab.Recipient μ lim} (held : s.grab = some h) (kept : h.recipient.press = some p)
+    (secure : cfg.secure h.recipient.target.id = true) :
+    let ctx : Grab.Context μ lim := {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept}
+    Grab.refresh ctx h.recipient = some q → q.target.node.words ≠ p.words →
+      presentSent cfg s root = [⟨h.recipient,.cancel h.button⟩] ∧ (present cfg s now root fresh).state.grab = none ∧
+        (present cfg s now root fresh).state.contest = none ∧ (present cfg s now root fresh).state.dragClaim = none := by
+  intro ctx live other
+  have id : q.target.id = h.recipient.target.id := congrArg (·.id) (Grab.refresh_owner _ _ _ live)
+  rcases present_holder (fresh := fresh) cfg s now root h held with ⟨r,found,_,_,_,own⟩ | ⟨_,one,gone⟩
+  · cases live.symm.trans found
+    exact absurd ((own (id ▸ secure)).2.2 p ((Grab.refresh_press _ _ _ live).trans kept)) other
+  · refine ⟨one,gone,present_contest_of (fresh := fresh) cfg s now root (fun _ _ _ none_ => by rw [one] at none_; cases none_),?_⟩
+    simp only [present] at gone ⊢
+    rw [gone]
+    cases claim : (merge _ _ : Output μ lim α).state.dragClaim <;> simp [Grab.token]
 
 /-- **What a drop of files tells the program does not depend on a private text** (review/PLAN.md §4b). -/
 theorem deliver_same {g : String → String} (cfg : Config μ lim α) {a b : State μ lim α}
@@ -8620,6 +9050,17 @@ theorem Config.Gives.default (Q : μ → Prop) : Config.Gives Q ({} : Config μ 
   onGesture _ _ _ _ said := by contradiction
   keyReply _ _ _ _ h answer said := EventDispatch.widgetReply_gives h answer said
 
+private theorem found_gives {Q : μ → Prop} {set : CommandSet μ} (given : set.Gives Q) {ref : CommandRef}
+    {f : UserActivation → μ} (found : set.activated.find ref = some f) (token : UserActivation) : Q (f token) := by
+  unfold ChosenCommands.find at found
+  split at found
+  · rename_i o f at'
+    split at found
+    · subst found
+      exact given.rows o _ token (List.mem_of_getElem? at')
+    · contradiction
+  · contradiction
+
 private theorem chosen_gives {Q : μ → Prop} {token : Option UserActivation} {f : Option (UserActivation → μ)} {m : μ}
     (own : Q m) (other : ∀ g t, f = some g → Q (g t)) : Q (chosen token f m) := by
   unfold chosen
@@ -8646,15 +9087,7 @@ private theorem tellRow_gives {Q : μ → Prop} (token : Option UserActivation) 
   · rename_i ref _
     refine {h with onTap := fun m eq => ?_}
     obtain ⟨own,has,rfl⟩ := Option.map_eq_some_iff.mp eq
-    refine chosen_gives (h.onTap _ has) fun g t found => ?_
-    unfold ChosenCommands.find at found
-    split at found
-    · rename_i o f at'
-      split at found
-      · subst found
-        exact given.rows o g t (List.mem_of_getElem? at')
-      · contradiction
-    · contradiction
+    refine chosen_gives (h.onTap _ has) fun g t found => found_gives given found t
 
 theorem Config.Gives.set {Q : μ → Prop} {cfg : Config μ lim α} (h : cfg.Gives Q) : cfg.commands.Gives Q := by
   unfold Config.commands
@@ -8680,31 +9113,42 @@ theorem Config.Gives.during {Q : μ → Prop} {cfg : Config μ lim α} (h : cfg.
     · refine h.keyReply _ _ _ _ ?_ answer said
       exact List.forall_mem_cons.mpr ⟨tellRow_gives _ set (given _ (.head _)),fun a mem => given a (.tail _ mem)⟩
 
+/-- Nor does a command that a press keeps. -/
+theorem Config.Gives.kept {Q : μ → Prop} {cfg : Config μ lim α} (h : cfg.Gives Q) (token : Option UserActivation) (ref : CommandRef)
+    (f : UserActivation → μ) (x : UserActivation) (found : (cfg.during token).table ref = some f) : Q (f x) := by
+  obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp (show token.bind (fun _ => cfg.commands.activated.find ref) = some f from found)
+  exact found_gives h.set found x
+
 /-- Every view that the route keeps has handlers with this property: the tree, those that are alive, the owner of the
-grab, the views under the pointer and under a pinch, and the view whose gesture is open. The last part is about no
+grab, the view that it had at an approved press, the views under the pointer and under a pinch, and the view whose gesture
+is open. The command that such a press chose has only messages with `Q`. The last part is about no
 handler and holds for every program: the text of a field of one line and each step of its undo history have no character
 that ends a line. -/
-def State.Every (P : Handlers μ → Prop) (s : State μ lim α) : Prop :=
-  (∀ r, s.root = some r → r.Every P) ∧ s.session.Every P ∧ Grab.Holds (HitTarget.Every P) s.grab ∧
+def State.Every (P : Handlers μ → Prop) (s : State μ lim α) (Q : μ → Prop := fun _ => True) : Prop :=
+  (∀ r, s.root = some r → r.Every P) ∧ s.session.Every P ∧
+    (Grab.Holds (HitTarget.Every P) s.grab ∧ ∀ f token, s.approvedCommand = some f → Q (f token)) ∧
     Magnify.Holds (HitTarget.Every P) s.pinch ∧ (∀ r, s.hover = some r → r.target.Every P) ∧
       (∀ c, s.contest = some c → c.recipient.target.Every P) ∧ ∀ ed, s.editor = some ed → ed.input.history.Lined
 
 /-- A new route keeps no view. -/
-theorem State.Every.initial (P : Handlers μ → Prop) (gate : α) : (State.initial gate : State μ lim α).Every P :=
-  ⟨fun _ no => (nomatch no),Lifecycle.empty_every,fun _ no => (nomatch no),fun _ no => (nomatch no),
+theorem State.Every.initial (P : Handlers μ → Prop) (gate : α) {Q : μ → Prop} :
+    (State.initial gate : State μ lim α).Every P Q :=
+  ⟨fun _ no => (nomatch no),Lifecycle.empty_every,⟨fun _ no => (nomatch no),fun _ _ no => (nomatch no)⟩,fun _ no => (nomatch no),
     fun _ no => (nomatch no),fun _ no => (nomatch no),fun _ no => (nomatch no)⟩
 
 /-- A weaker property. -/
-theorem State.Every.mono {P R : Handlers μ → Prop} (sub : ∀ h, P h → R h) {s : State μ lim α} (h : s.Every P) :
-    s.Every R :=
+theorem State.Every.mono {P R : Handlers μ → Prop} {Q Q' : μ → Prop} (sub : ∀ h, P h → R h) {s : State μ lim α}
+    (h : s.Every P Q) (says : ∀ m, Q m → Q' m := by exact fun _ _ => trivial) : s.Every R Q' :=
   have target {t : HitTarget μ lim} (h : t.Every P) : t.Every R := fun a mem => sub _ (h a mem)
-  ⟨fun r eq => (h.1 r eq).mono sub,fun i x eq => sub _ (h.2.1 i x eq),fun g eq => target (h.2.2.1 g eq),
+  ⟨fun r eq => (h.1 r eq).mono sub,fun i x eq => sub _ (h.2.1 i x eq),
+    ⟨fun g eq => have ⟨own,pressed⟩ := h.2.2.1.1 g eq
+      ⟨target own,fun p eq => have ⟨t,own,eq⟩ := pressed p eq; ⟨t,target own,eq⟩⟩,fun f t eq => says _ (h.2.2.1.2 f t eq)⟩,
     fun g eq => target (h.2.2.2.1 g eq),fun r eq => target (h.2.2.2.2.1 r eq),fun c eq => target (h.2.2.2.2.2.1 c eq),
     h.2.2.2.2.2.2⟩
 
 /-- A drag that starts takes the press from the gestures and brings no view. -/
-theorem State.Every.arm {P : Handlers μ → Prop} {s : State μ lim α} (h : s.Every P) (pending : DragDrop.State lim) :
-    (s.arm pending).Every P := by
+theorem State.Every.arm {P : Handlers μ → Prop} {Q : μ → Prop} {s : State μ lim α} (h : s.Every P Q) (pending : DragDrop.State lim) :
+    (s.arm pending).Every P Q := by
   refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun c eq => ?_,h.2.2.2.2.2.2⟩
   unfold State.arm at eq
   dsimp only at eq
@@ -8713,8 +9157,8 @@ theorem State.Every.arm {P : Handlers μ → Prop} {s : State μ lim α} (h : s.
   · exact h.2.2.2.2.2.1 c eq
 
 /-- Another text in the field of one line. -/
-theorem State.Every.typed {P : Handlers μ → Prop} {s : State μ lim α} (h : s.Every P) {editor : Option (Editor lim)}
-    (own : ∀ ed, editor = some ed → ed.input.history.Lined) : ({s with editor} : State μ lim α).Every P :=
+theorem State.Every.typed {P : Handlers μ → Prop} {Q : μ → Prop} {s : State μ lim α} (h : s.Every P Q) {editor : Option (Editor lim)}
+    (own : ∀ ed, editor = some ed → ed.input.history.Lined) : ({s with editor} : State μ lim α).Every P Q :=
   ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,h.2.2.2.2.2.1,own⟩
 
 private theorem Editor.endLocal_history (ed : Editor lim) : ed.endLocal.input.history = ed.input.history := by
@@ -8738,56 +9182,80 @@ private theorem syncEditor_lined [Unicode.LineEndsAlone] {s : State μ lim α}
     | cases ok
     | contradiction
 
-/-- What the router keeps and what it says. -/
-def Output.Says (P : Handlers μ → Prop) (Q : μ → Prop) (o : Output μ lim α) : Prop :=
-  o.state.Every P ∧ ∀ m ∈ o.messages, Q m
+/-- What the router keeps and what it says. The command of a press that is held has `K`. Nothing sends it but the release. -/
+def Output.Says (P : Handlers μ → Prop) (Q : μ → Prop) (o : Output μ lim α) (K : μ → Prop := Q) : Prop :=
+  o.state.Every P K ∧ ∀ m ∈ o.messages, Q m
 
 section
-variable {P : Handlers μ → Prop} {Q : μ → Prop} {cfg : Config μ lim α}
+variable {P : Handlers μ → Prop} {Q K : μ → Prop} {cfg : Config μ lim α}
 
-private theorem Output.Says.quiet {s : State μ lim α} (h : s.Every P) {errors : List Error} {clips : List Clip} :
-    ({state := s,errors,clips} : Output μ lim α).Says P Q := ⟨h,by simp [Output.messages]⟩
+private theorem Output.Says.quiet {s : State μ lim α} (h : s.Every P K) {errors : List Error} {clips : List Clip} :
+    ({state := s,errors,clips} : Output μ lim α).Says P Q K := ⟨h,by simp [Output.messages]⟩
 
-private theorem Output.Says.merge {a b : Output μ lim α} (x : a.Says P Q) (y : b.Says P Q) :
-    (Route.merge a b).Says P Q := by
+private theorem Output.Says.merge {a b : Output μ lim α} (x : a.Says P Q K) (y : b.Says P Q K) :
+    (Route.merge a b).Says P Q K := by
   refine ⟨y.1,fun m mem => ?_⟩
   simp only [Output.messages,Route.merge,List.map_append,List.mem_append] at mem
   exact mem.elim (x.2 m) (y.2 m)
 
-private theorem says_plain {s : State μ lim α} (h : s.Every P) {xs : List μ} (say : ∀ m ∈ xs, Q m) :
-    ({state := s,emissions := plain xs} : Output μ lim α).Says P Q :=
+private theorem says_plain {s : State μ lim α} (h : s.Every P K) {xs : List μ} (say : ∀ m ∈ xs, Q m) :
+    ({state := s,emissions := plain xs} : Output μ lim α).Says P Q K :=
   ⟨h,fun m mem => say m (by simpa [Output.messages,plain,Function.comp_def] using mem)⟩
 
-private theorem run_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {t : HitTarget μ lim} (own : t.Every P)
+private theorem run_says (given : cfg.Gives Q) {t : HitTarget μ lim} (own : t.Every (Handlers.Gives Q))
     (sig : EventDispatch.Signal) : ∀ x ∈ EventDispatch.emissions (EventDispatch.run t sig cfg.handler), Q x.1 := by
   intro x mem
   obtain ⟨c,called,sent⟩ := List.mem_filterMap.mp mem
   obtain ⟨m,said,rfl⟩ := Option.map_eq_some_iff.mp sent
   obtain ⟨here,eq⟩ := EventDispatch.run_from called
   rw [eq] at said
-  exact given.handler _ _ _ _ (gives _ (own _ here)) said
+  exact given.handler _ _ _ _ (own _ here) said
 
-private theorem says_run (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+private theorem says_run (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P K)
     {t : HitTarget μ lim} (own : t.Every P) (sig : EventDispatch.Signal) :
     ({state := s,emissions := EventDispatch.emissions (EventDispatch.run t sig cfg.handler)} : Output μ lim α).Says
-      P Q := by
+      P Q K := by
   refine ⟨h,fun m mem => ?_⟩
   obtain ⟨x,sent,rfl⟩ := List.mem_map.mp mem
-  exact run_says given gives own sig x sent
+  exact run_says given (fun a mem => gives _ (own a mem)) sig x sent
+
+-- The same for what one delivery tells, with what its press kept.
+private theorem calls_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P K)
+    {d : Grab.Delivery μ lim} (own : d.recipient.Has (HitTarget.Every P)) {command : Option (UserActivation → μ)}
+    (vow : ∀ f token, command = some f → Q (f token)) :
+    ({state := s,emissions := EventDispatch.emissions (calls cfg command d)} : Output μ lim α).Says P Q K := by
+  unfold calls
+  split
+  · rename_i g _ kept
+    obtain ⟨t,from',rfl⟩ := own.2 g kept
+    refine ⟨h,fun m mem => ?_⟩
+    obtain ⟨x,sent,rfl⟩ := List.mem_map.mp mem
+    refine run_says given (fun a mem => ?_) _ x sent
+    rcases List.mem_cons.mp mem with rfl | around
+    · refine {gives _ (own.1 _ (.head _)) with onTap := fun m eq => ?_}
+      obtain ⟨y,tap,rfl⟩ := Option.map_eq_some_iff.mp eq
+      refine chosen_gives ?_ fun f token eq => vow f token eq
+      obtain ⟨n,mem,said⟩ := List.exists_of_findSome?_eq_some tap
+      obtain ⟨m,has,eq⟩ := Option.map_eq_some_iff.mp said
+      cases eq
+      exact (gives _ (from' n mem)).onTap _ has
+    · obtain ⟨n,own',rfl⟩ := List.mem_map.mp around
+      exact {gives _ (own.1 n (.tail _ own')) with onTap := fun _ no => (nomatch no)}
+  · exact says_run given gives h own.1 _
 
 private theorem _root_.LeanGtk.HitTarget.Every.weak (gives : ∀ h, P h → h.Gives Q) {t : HitTarget μ lim} (own : t.Every P) :
     t.Every (Handlers.Gives Q) := fun a mem => gives _ (own a mem)
 
 /-- What holds for all views of the tree holds for the one with the keyboard. -/
-theorem focused_every {s : State μ lim α} (h : s.Every P) {t : HitTarget μ lim} (found : focused s = some t) :
+theorem focused_every {s : State μ lim α} (h : s.Every P K) {t : HitTarget μ lim} (found : focused s = some t) :
     t.Every P := by
   unfold focused at found
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at found
   obtain ⟨_,_,root,shown,found⟩ := found
   exact .of_mem (h.1 root shown) (List.mem_of_find?_eq_some found)
 
-private theorem focusAt_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P) (f : Focus.State) (m : Bool)
-    (p : Option Point) (k : Bool) : (focusAt s f m p k).Says P Q := by
+private theorem focusAt_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P K) (f : Focus.State) (m : Bool)
+    (p : Option Point) (k : Bool) : (focusAt s f m p k).Says P Q K := by
   dsimp only [focusAt]
   split
   · rename_i ok
@@ -8824,9 +9292,9 @@ theorem editKey_lined {input next : TextInput lim} (own : input.history.Lined) {
     | (cases does; dsimp only; split <;> first | exact own.redo | exact own.undo)
     | cases does
 
-private theorem changed_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+private theorem changed_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P K)
     (act : TextInput.Act) {result : Result (TextInput lim)} (new : ∀ input, result = .ok input → input.history.Lined) :
-    (changed cfg s act result).Says P Q := by
+    (changed cfg s act result).Says P Q K := by
   unfold changed
   split
   · exact .quiet (by exact h)
@@ -8839,7 +9307,7 @@ private theorem changed_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Giv
   · exact .quiet (by exact h)
 
 private theorem multiline_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
-    (h : s.Every P) (e : Event) (r : Option Lifecycle.Owner) : (multilineInput cfg s e r).2.Says P Q := by
+    (h : s.Every P K) (e : Event) (r : Option Lifecycle.Owner) : (multilineInput cfg s e r).2.Says P Q K := by
   simp only [multilineInput,Id.run,pure]
   split
   · exact .quiet (by exact h)
@@ -8852,13 +9320,13 @@ private theorem multiline_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.G
       | exact says_run given gives h own _
   · exact .quiet (by exact h)
 
-private theorem scroll_every {s : State μ lim α} (h : s.Every P) (n : HitTarget μ lim)
-    (f : Scroll.State → Option Scroll.State) : (scroll s n f).Every P := by
+private theorem scroll_every {s : State μ lim α} (h : s.Every P K) (n : HitTarget μ lim)
+    (f : Scroll.State → Option Scroll.State) : (scroll s n f).Every P K := by
   simp only [scroll,Id.run,bind,pure]
   generalize n.node :: n.ancestors = xs
   split
   · rename_i r e
-    refine forIn_keeps (fun r : Option (State μ lim α) × Unit => ∀ x ∈ r.1, x.Every P) _ ?_
+    refine forIn_keeps (fun r : Option (State μ lim α) × Unit => ∀ x ∈ r.1, x.Every P K) _ ?_
       xs (none,()) (by simp) r e
     intro t b before
     repeat' split
@@ -8868,11 +9336,11 @@ private theorem scroll_every {s : State μ lim α} (h : s.Every P) (n : HitTarge
       | (intro x hx; cases hx)
   · exact h
 
-private theorem keys_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
-    (k : KeyEvent) : (keys cfg s k).Says P Q := by
+private theorem keys_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P K)
+    (k : KeyEvent) : (keys cfg s k).Says P Q K := by
   unfold keys
   extract_lets s' t edit text reply widget
-  have h' : s'.Every P := by
+  have h' : s'.Every P K := by
     dsimp only [s']
     split <;> exact h
   have answer : ∀ r m, reply.get = some r → r.message = some m → Q m := by
@@ -8935,7 +9403,7 @@ theorem Editor.composition_lined [Unicode.LineEndsAlone] {ed : Editor lim} (own 
     · exact Compose.State.feed_lined _ _ own ok
 
 private theorem physical_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
-    (h : s.Every P) (k : KeyEvent) : (physical cfg s k).Says P Q := by
+    (h : s.Every P K) (k : KeyEvent) : (physical cfg s k).Says P Q K := by
   unfold physical
   split
   · exact keys_says given gives (by exact h) k
@@ -8957,7 +9425,7 @@ private theorem physical_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
     · exact ed.composition_lined own k ok
 
 /-- The views of the field with the keyboard. -/
-theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
+theorem live_every {s : State μ lim α} (h : s.Every P K) {f : LiveField μ lim} (live : s.liveField = some f) :
     f.target.Every P := by
   unfold State.liveField at live
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
@@ -8973,14 +9441,14 @@ def FieldText.Lined : FieldText lim → Prop
   | .line ed => ed.input.history.Lined
   | .area _ => True
 
-private theorem setField_every {s : State μ lim α} (h : s.Every P) (o : Lifecycle.Owner) {t : FieldText lim}
-    (own : t.Lined) : (s.setField o t).Every P := by
+private theorem setField_every {s : State μ lim α} (h : s.Every P K) (o : Lifecycle.Owner) {t : FieldText lim}
+    (own : t.Lined) : (s.setField o t).Every P K := by
   cases t with
   | line ed => exact h.typed fun e eq => by cases eq; exact own
   | area => exact h
 
 /-- The text of the field with the keyboard. -/
-theorem live_lined {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
+theorem live_lined {s : State μ lim α} (h : s.Every P K) {f : LiveField μ lim} (live : s.liveField = some f) :
     f.text.Lined := by
   unfold State.liveField at live
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
@@ -9049,8 +9517,8 @@ theorem FieldText.Lined.pasted [Unicode.LineEndsAlone] {t next : FieldText lim} 
   · exact ok
 
 private theorem fieldAnswer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (token : Option UserActivation)
-    (held : Bool) {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f)
-    (action : TextField.Action) : (fieldAnswer cfg token held s f action).Says P Q := by
+    (held : Bool) {s : State μ lim α} (h : s.Every P K) {f : LiveField μ lim} (live : s.liveField = some f)
+    (action : TextField.Action) : (fieldAnswer cfg token held s f action).Says P Q K := by
   have own := live_every h live
   have line := live_lined h live
   unfold fieldAnswer
@@ -9062,8 +9530,8 @@ private theorem fieldAnswer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h
     | exact says_run given gives (setField_every h _ (line.cut (by assumption))) own _
 
 /-- The answer to a paste. -/
-theorem pasted_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
-    (ticket : Nat) (text : String) : (pasted cfg s ticket text).Says P Q := by
+theorem pasted_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P K)
+    (ticket : Nat) (text : String) : (pasted cfg s ticket text).Says P Q K := by
   unfold pasted
   split
   · exact .quiet (by exact h)
@@ -9106,7 +9574,7 @@ structure Config.Hushed (P : Handlers μ → Prop) (Q : μ → Prop) (cfg : Conf
 
 /-- If everything that the views and the policies say has `Q`, this has it too. -/
 theorem Config.Gives.hushed (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) : cfg.Hushed P Q where
-  calls _ sig own _ := run_says given gives own sig
+  calls _ sig own _ := run_says given (own.weak gives) sig
   onGesture t a m own said := given.onGesture t a m (own.weak gives) said
   drag h own := (gives h own).drag
   onMagnify h own := (gives h own).onMagnify
@@ -9123,8 +9591,8 @@ private theorem declared_gives (hush : cfg.Hushed P Q) {s : State μ lim α} {t 
   obtain ⟨n,at',_,_,_,has,_,rfl⟩ := found
   exact hush.drag _ (own _ (List.mem_of_find?_eq_some at')) _ has
 
-private theorem advance_says (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P)
-    (i : Arena.Input) : (advance cfg s i).Says P Q := by
+private theorem advance_says (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P K)
+    (i : Arena.Input) : (advance cfg s i).Says P Q K := by
   unfold advance
   split
   · exact .quiet h
@@ -9150,16 +9618,16 @@ private theorem advance_says (hush : cfg.Hushed P Q) {s : State μ lim α} (h : 
   · exact hush.onGesture _ _ _ own told
 
 private theorem cancelContest_says (hush : cfg.Hushed P Q) {s : State μ lim α}
-    (h : s.Every P) : (cancelContest cfg s).Says P Q := by
+    (h : s.Every P K) : (cancelContest cfg s).Says P Q K := by
   have out := advance_says hush h .cancel
   exact ⟨⟨out.1.1,out.1.2.1,out.1.2.2.1,out.1.2.2.2.1,out.1.2.2.2.2.1,fun _ no => (nomatch no),
     out.1.2.2.2.2.2.2⟩,out.2⟩
 
 private theorem beginContest_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
-    (h : s.Every P) {r : Grab.Recipient μ lim} (own : r.target.Every P) (p : Option Point) :
+    (h : s.Every P Q) {r : Grab.Recipient μ lim} (own : r.target.Every P) (p : Option Point) :
     (beginContest cfg s r p).Says P Q := by
-  have open' {t : State μ lim α} (h : t.Every P) {c : Contest μ lim} (same : c.recipient = r) :
-      ({t with contest := some c} : State μ lim α).Every P := by
+  have open' {t : State μ lim α} (h : t.Every P Q) {c : Contest μ lim} (same : c.recipient = r) :
+      ({t with contest := some c} : State μ lim α).Every P Q := by
     refine ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,h.2.2.2.2.1,fun d eq => ?_,h.2.2.2.2.2.2⟩
     cases eq
     rw [same]
@@ -9178,13 +9646,15 @@ private theorem beginContest_says (given : cfg.Gives Q) (gives : ∀ h, P h → 
   · exact start _ (.quiet h)
 
 private theorem refreshContest_says (hush : cfg.Hushed P Q) (ctx : Grab.Context μ lim)
-    (tree : ctx.root.Every P) {s : State μ lim α} (h : s.Every P) : (refreshContest cfg ctx s).Says P Q := by
+    (tree : ctx.root.Every P) {s : State μ lim α} (h : s.Every P K) : (refreshContest cfg ctx s).Says P Q K := by
   unfold refreshContest
   split
   · exact .quiet h
   split
   · exact cancelContest_says hush h
   · rename_i r found
+    split
+    · exact cancelContest_says hush h
     have same (c : Contest μ lim) : (repairDrag cfg s c).recipient = c.recipient := by
       simp only [repairDrag,Id.run,pure]
       repeat' split
@@ -9195,9 +9665,10 @@ private theorem refreshContest_says (hush : cfg.Hushed P Q) (ctx : Grab.Context 
       rw [same]
       exact .of_mem tree (Grab.refresh_live _ _ _ found).1)
 
-private theorem notify_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
-    {d : Grab.Delivery μ lim} (own : d.recipient.target.Every P) : (notify cfg s d).Says P Q := by
-  have out := says_run given gives h own d.signal
+private theorem notify_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q)
+    {d : Grab.Delivery μ lim} (own : d.recipient.Has (HitTarget.Every P)) {command : Option (UserActivation → μ)}
+    (vow : ∀ f token, command = some f → Q (f token)) : (notify cfg s d command).Says P Q := by
+  have out := calls_says given gives h own vow
   have multi (e : Event) (r : Option Lifecycle.Owner) := multiline_says given gives h e r
   unfold notify
   dsimp only
@@ -9212,8 +9683,8 @@ private theorem notify_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Give
     · exact out
   · exact out
 
-private theorem dragSelection_every {s : State μ lim α} (h : s.Every P) (r : Grab.Recipient μ lim) (p : Point) :
-    (dragSelection s r p).Every P := by
+private theorem dragSelection_every {s : State μ lim α} (h : s.Every P Q) (r : Grab.Recipient μ lim) (p : Point) :
+    (dragSelection s r p).Every P Q := by
   simp only [dragSelection,Id.run,pure]
   repeat' split
   all_goals first
@@ -9221,22 +9692,26 @@ private theorem dragSelection_every {s : State μ lim α} (h : s.Every P) (r : G
     | exact h.typed fun e eq => by cases eq; exact (h.2.2.2.2.2.2 _ (by assumption)).select _ _
 
 private theorem delivery_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (ctx : Grab.Context μ lim)
-    {s : State μ lim α} (h : s.Every P) {d : Grab.Delivery μ lim} (own : d.recipient.target.Every P) :
-    (delivery cfg ctx s d).Says P Q := by
-  have note {t : State μ lim α} (h : t.Every P) : (notify cfg t d).Says P Q := notify_says given gives h own
+    {s : State μ lim α} (h : s.Every P Q) {d : Grab.Delivery μ lim} (own : d.recipient.Has (HitTarget.Every P))
+    {command : Option (UserActivation → μ)} (vow : ∀ f token, command = some f → Q (f token))
+    (table : (∃ b p, d.signal = .down b p) → ∀ ref f token, cfg.table ref = some f → Q (f token)) :
+    (delivery cfg ctx s d command).Says P Q := by
+  have note {t : State μ lim α} (h : t.Every P Q) : (notify cfg t d).Says P Q :=
+    notify_says given gives h own fun _ _ no => (nomatch no)
   obtain ⟨r,sig⟩ := d
   unfold delivery
   dsimp only
   split
-  · have a := cancelContest_says (given.hushed gives)
-      (s := {s with approved := none, barDrag := none, transfer := none, dragClaim := none}) h
+  · have a := cancelContest_says (K := Q) (given.hushed gives)
+      (s := {s with approved := none, approvedCommand := none, barDrag := none, transfer := none, dragClaim := none})
+      ⟨h.1,h.2.1,⟨h.2.2.1.1,fun _ _ no => (nomatch no)⟩,h.2.2.2⟩
     exact a.merge (note a.1)
   · rename_i b sample
     split
-    · exact cancelContest_says (given.hushed gives) (s := {s with approved := none, grab := none})
-        ⟨h.1,h.2.1,fun _ no => (nomatch no),h.2.2.2⟩
+    · exact cancelContest_says (given.hushed gives) (s := {s with approved := none, approvedCommand := none, grab := none})
+        ⟨h.1,h.2.1,⟨fun _ no => (nomatch no),fun _ _ no => (nomatch no)⟩,h.2.2.2⟩
     · have all (c : Prop) [Decidable c] (u : State μ lim α) (p q : Option Point) (i : Arena.Input)
-          (k : u.Every P) :
+          (k : u.Every P Q) :
           let f := if c then focusAt u (some r.target.id) false p else {state := u}
           let a := beginContest cfg f.state r q
           let g := advance cfg a.state i
@@ -9247,17 +9722,30 @@ private theorem delivery_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
           split
           · exact focusAt_says k _ _ _ _
           · exact .quiet k
-        have second : a.Says P Q := beginContest_says given gives first.1 own q
+        have second : a.Says P Q := beginContest_says given gives first.1 own.1 q
         have third : g.Says P Q := advance_says (given.hushed gives) second.1 i
         exact first.merge (second.merge (third.merge (note third.1)))
+      have took : Grab.Holds (HitTarget.Every P) (takes cfg r s.grab) ∧ ∀ f token, cfg.vow r = some f → Q (f token) := by
+        constructor
+        · unfold takes
+          split
+          · exact h.2.2.1.1.keep own.1
+          · exact h.2.2.1.1
+        · intro f token eq
+          unfold Config.vow at eq
+          split at eq
+          · obtain ⟨ref,_,found⟩ := Option.bind_eq_some_iff.mp eq
+            exact table ⟨_,_,rfl⟩ ref f token found
+          · cases eq
       refine all _ _ _ _ _ ?_
       simp only [Id.run,pure]
       repeat' split
-      all_goals exact h
+      all_goals exact ⟨h.1,h.2.1,took,h.2.2.2⟩
   · rename_i b p tap
     have a := advance_says (given.hushed gives) h (.event s.activation.now ⟨.pointer p,false⟩)
-    refine a.merge (notify_says given gives ?_ own)
-    refine ⟨a.1.1,a.1.2.1,a.1.2.2.1,a.1.2.2.2.1,a.1.2.2.2.2.1,fun c eq => ?_,a.1.2.2.2.2.2.2⟩
+    have own' : Grab.Recipient.Has (HitTarget.Every P) r := own
+    refine a.merge (notify_says given gives ?_ (d := ⟨r,.up b p _⟩) own' vow)
+    refine ⟨a.1.1,a.1.2.1,⟨a.1.2.2.1.1,fun _ _ no => (nomatch no)⟩,a.1.2.2.2.1,a.1.2.2.2.2.1,fun c eq => ?_,a.1.2.2.2.2.2.2⟩
     exact a.1.2.2.2.2.2.1 c (Option.eq_some_of_filter_eq_some eq)
   · rename_i e
     have a := advance_says (given.hushed gives) h (.event s.activation.now e)
@@ -9273,7 +9761,7 @@ private theorem delivery_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
       · exact k.2 m old
       · simp only [EventDispatch.Reply.emission,List.mem_map,Option.mem_toList,Option.map_eq_some_iff] at new
         obtain ⟨_,⟨_,eq,rfl⟩,rfl⟩ := new
-        exact EventDispatch.adjust_gives (gives _ (own _ (.head _))) _ eq
+        exact EventDispatch.adjust_gives (gives _ (own.1 _ (.head _))) _ eq
     have pick (c : Bool) {a b : Output μ lim α} (x : a.Says P Q) (y : b.Says P Q) :
         (if c then a else b).Says P Q := by
       cases c
@@ -9290,20 +9778,24 @@ private theorem delivery_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
   · exact note h
 
 private theorem dispatch_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (ctx : Grab.Context μ lim)
-    {s : State μ lim α} (h : s.Every P) {start : Option Grab.Token} {batch : Grab.Batch μ lim start}
-    (tells : batch.Tells (HitTarget.Every P)) : (dispatch cfg ctx s batch).Says P Q := by
-  have run (xs : List (Grab.Delivery μ lim)) (own : ∀ d ∈ xs, d.recipient.target.Every P) (o : Output μ lim α)
-      (h : o.Says P Q) : (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).Says P Q := by
+    {s : State μ lim α} (h : s.Every P Q) {start : Option Grab.Token} {batch : Grab.Batch μ lim start}
+    (tells : batch.Tells (HitTarget.Every P))
+    (table : ∀ d ∈ batch.deliveries, (∃ b p, d.signal = .down b p) → ∀ ref f token, cfg.table ref = some f → Q (f token)) :
+    (dispatch cfg ctx s batch).Says P Q := by
+  have run (xs : List (Grab.Delivery μ lim)) (own : ∀ d ∈ xs, d.recipient.Has (HitTarget.Every P))
+      (table : ∀ d ∈ xs, (∃ b p, d.signal = .down b p) → ∀ ref f token, cfg.table ref = some f → Q (f token)) (o : Output μ lim α)
+      (says : o.Says P Q) : (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d s.approvedCommand)) o).Says P Q := by
     induction xs generalizing o with
-    | nil => exact h
+    | nil => exact says
     | cons d xs ih =>
-      exact ih (fun d mem => own d (.tail _ mem)) _ (h.merge (delivery_says given gives ctx h.1 (own d (.head _))))
-  exact run _ tells.2 _ (.quiet (by exact ⟨h.1,h.2.1,tells.1,h.2.2.2⟩))
+      exact ih (fun d mem => own d (.tail _ mem)) (fun d mem => table d (.tail _ mem)) _
+        (says.merge (delivery_says given gives ctx says.1 (own d (.head _)) h.2.2.1.2 (table d (.head _))))
+  exact run _ tells.2 table _ (.quiet (by exact ⟨h.1,h.2.1,⟨tells.1,h.2.2.1.2⟩,h.2.2.2⟩))
 
-private theorem hover_says (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P)
+private theorem hover_says (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P K)
     {next : Option (Grab.Recipient μ lim)} (own : ∀ r, next = some r → r.target.Every P) (m y : Bool)
-    (p : Option Point) : (hover cfg s next m y p).Says P Q := by
-  have after (a : Option Arena.State) : ({s with hover := next,hoverArena := a} : State μ lim α).Every P :=
+    (p : Option Point) : (hover cfg s next m y p).Says P Q K := by
+  have after (a : Option Arena.State) : ({s with hover := next,hoverArena := a} : State μ lim α).Every P K :=
     ⟨h.1,h.2.1,h.2.2.1,h.2.2.2.1,own,h.2.2.2.2.2⟩
   have step {r : Grab.Recipient μ lim} (own : r.target.Every P) a time place action y :
       ∀ x ∈ (hoverStep cfg r a time place action y).2, Q x := by
@@ -9354,7 +9846,7 @@ private theorem hover_says (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.
             exact step (own r rfl) _ _ _ _ _ x entered
           · simp at entered
 
-private theorem context_every {s : State μ lim α} (h : s.Every P) {ctx : Grab.Context μ lim}
+private theorem context_every {s : State μ lim α} (h : s.Every P Q) {ctx : Grab.Context μ lim}
     (found : context cfg s = some ctx) : ctx.root.Every P := by
   obtain ⟨r,shown,rfl⟩ := Option.map_eq_some_iff.mp found
   exact h.1 r shown
@@ -9365,15 +9857,16 @@ private theorem hoverAt_every {ctx : Grab.Context μ lim} (tree : ctx.root.Every
   obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp found
   exact Grab.hoverAt_from ctx (fun _ mem => .of_mem tree mem) g found
 
-private theorem track_says (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P)
-    (point : Option Point) (m y : Bool) (p : Option Point) : (track cfg s point m y p).Says P Q := by
+private theorem track_says (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P K)
+    (point : Option Point) (m y : Bool) (p : Option Point) : (track cfg s point m y p).Says P Q K := by
   unfold track
   split
   · exact hover_says hush (next := none) (by exact h) (fun _ no => (nomatch no)) _ _ _
   · rename_i ctx found
     exact hover_says hush (by exact h) (hoverAt_every (context_every h found) _ _) _ _ _
 
-private theorem pointer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+private theorem pointer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    (table : ∀ ref f token, cfg.table ref = some f → Q (f token)) {s : State μ lim α} (h : s.Every P Q)
     (e : Event) : (pointer cfg s e).Says P Q := by
   unfold pointer
   extract_lets point move sample a
@@ -9388,7 +9881,7 @@ private theorem pointer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (give
       split
       · exact focusAt_says a'.1 _ _ _ _
       · exact dispatch_says given gives ctx a'.1
-          (Grab.step_tells ctx (fun _ mem => .of_mem tree mem) a'.1.2.2.1 _ _)
+          (Grab.step_tells ctx (fun _ mem => .of_mem tree mem) a'.1.2.2.1.1 _ _) (fun _ _ _ => table)
     exact a'.merge (out'.merge (hover_says (given.hushed gives) out'.1 (hoverAt_every tree _ _) _ _ _))
 
 private theorem pinched (says : ∀ h, P h → ∀ f e, h.onMagnify = some f → Q (f e)) {ds : List (Magnify.Delivery μ lim)}
@@ -9398,11 +9891,11 @@ private theorem pinched (says : ∀ h, P h → ∀ f e, h.onMagnify = some f →
   obtain ⟨f,has,rfl⟩ := Option.map_eq_some_iff.mp said
   exact says _ (own d told _ (.head _)) f _ has
 
-private theorem State.Every.follow {s : State μ lim α} (h : s.Every P) {pinch : Magnify.State μ lim}
-    (own : Magnify.Holds (HitTarget.Every P) pinch) : ({s with pinch} : State μ lim α).Every P :=
+private theorem State.Every.follow {s : State μ lim α} (h : s.Every P Q) {pinch : Magnify.State μ lim}
+    (own : Magnify.Holds (HitTarget.Every P) pinch) : ({s with pinch} : State μ lim α).Every P Q :=
   ⟨h.1,h.2.1,h.2.2.1,own,h.2.2.2.2⟩
 
-private theorem magnify_says (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) (e : MagnifyEvent) :
+private theorem magnify_says (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q) (e : MagnifyEvent) :
     (magnify cfg s e).Says P Q := by
   have told := Magnify.step_tells (choose := magnifyTarget cfg s) (R := HitTarget.Every P) (fun p r found => by
     unfold magnifyTarget at found
@@ -9412,8 +9905,8 @@ private theorem magnify_says (gives : ∀ h, P h → h.Gives Q) {s : State μ li
       exact .of_route (context_every h here) (Magnify.pick_some _ _ _ found).1) h.2.2.2.1 e
   exact says_plain (h.follow told.1) (pinched (fun h own => (gives h own).onMagnify) told.2)
 
-private theorem endPinch_says (says : ∀ h, P h → ∀ f e, h.onMagnify = some f → Q (f e)) {s : State μ lim α} (h : s.Every P) :
-    (endPinch s).Says P Q :=
+private theorem endPinch_says (says : ∀ h, P h → ∀ f e, h.onMagnify = some f → Q (f e)) {s : State μ lim α} (h : s.Every P K) :
+    (endPinch s).Says P Q K :=
   says_plain (h.follow (pinch := none) fun _ no => (nomatch no)) (pinched says (Magnify.finish_tells h.2.2.2.1))
 
 private theorem finish_cancels (g : Grab.State μ lim) : ∀ d ∈ (Grab.finish g).deliveries, ∃ b, d.signal = .cancel b := by
@@ -9432,17 +9925,19 @@ private theorem repair_cancels (ctx : Grab.Context μ lim) (g : Grab.State μ li
     · simp
 
 -- The end of a press reaches its views. It asks nothing of an area, and it types nothing.
-private theorem dispatch_hushed (hush : cfg.Hushed P Q) (ctx : Grab.Context μ lim) {s : State μ lim α} (h : s.Every P)
+private theorem dispatch_hushed (hush : cfg.Hushed P Q) (ctx : Grab.Context μ lim) {s : State μ lim α} (h : s.Every P K)
     {start : Option Grab.Token} {batch : Grab.Batch μ lim start} (tells : batch.Tells (HitTarget.Every P))
-    (cancels : ∀ d ∈ batch.deliveries, ∃ b, d.signal = .cancel b) : (dispatch cfg ctx s batch).Says P Q := by
+    (cancels : ∀ d ∈ batch.deliveries, ∃ b, d.signal = .cancel b) : (dispatch cfg ctx s batch).Says P Q K := by
   have one {d : Grab.Delivery μ lim} (own : d.recipient.target.Every P) (cancel : ∃ b, d.signal = .cancel b)
-      {s : State μ lim α} (h : s.Every P) : (delivery cfg ctx s d).Says P Q := by
+      {s : State μ lim α} (h : s.Every P K) {command : Option (UserActivation → μ)} :
+      (delivery cfg ctx s d command).Says P Q K := by
     obtain ⟨r,sig⟩ := d
     obtain ⟨b,rfl⟩ := cancel
     unfold delivery
     dsimp only
-    have a := cancelContest_says hush
-      (s := {s with approved := none, barDrag := none, transfer := none, dragClaim := none}) h
+    have a := cancelContest_says (K := K) hush
+      (s := {s with approved := none, approvedCommand := none, barDrag := none, transfer := none, dragClaim := none})
+      ⟨h.1,h.2.1,⟨h.2.2.1.1,fun _ _ no => (nomatch no)⟩,h.2.2.2⟩
     refine a.merge ?_
     have told : ∀ m ∈ (EventDispatch.emissions (EventDispatch.run r.target (.cancel b) cfg.handler)).map Prod.fst, Q m :=
       fun m mem => by
@@ -9457,46 +9952,52 @@ private theorem dispatch_hushed (hush : cfg.Hushed P Q) (ctx : Grab.Context μ l
     all_goals first
       | exact ⟨a.1,told⟩
       | (rename_i no; cases no)
-  have run (xs : List (Grab.Delivery μ lim)) (own : ∀ d ∈ xs, d.recipient.target.Every P)
+  have run (xs : List (Grab.Delivery μ lim)) (own : ∀ d ∈ xs, d.recipient.Has (HitTarget.Every P))
       (cancels : ∀ d ∈ xs, ∃ b, d.signal = .cancel b) (o : Output μ lim α)
-      (h : o.Says P Q) : (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).Says P Q := by
+      (h : o.Says P Q K) : (xs.foldl (fun out d => merge out (delivery cfg ctx out.state d s.approvedCommand)) o).Says P Q K := by
     induction xs generalizing o with
     | nil => exact h
     | cons d xs ih =>
       exact ih (fun d mem => own d (.tail _ mem)) (fun d mem => cancels d (.tail _ mem)) _
-        (h.merge (one (own d (.head _)) (cancels d (.head _)) h.1))
-  exact run _ tells.2 cancels _ (.quiet (by exact ⟨h.1,h.2.1,tells.1,h.2.2.2⟩))
+        (h.merge (one (own d (.head _)).1 (cancels d (.head _)) h.1))
+  exact run _ tells.2 cancels _ (.quiet (by exact ⟨h.1,h.2.1,⟨tells.1,h.2.2.1.2⟩,h.2.2.2⟩))
 
-private theorem lose_says [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P) :
-    (lose cfg s).Says P Q := by
+private theorem lose_says [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P K) :
+    (lose cfg s).Says P Q K := by
   unfold lose
   extract_lets cancelled a
-  have one : cancelled.Says P Q := by
+  have one : cancelled.Says P Q K := by
     dsimp only [cancelled]
     split
     · exact .quiet h
-    · exact dispatch_hushed hush _ h (Grab.finish_tells h.2.2.1) (finish_cancels _)
-  have two : a.Says P Q := cancelContest_says hush one.1
+    · exact dispatch_hushed hush _ h (Grab.finish_tells h.2.2.1.1) (finish_cancels _)
+  have two : a.Says P Q K := cancelContest_says hush one.1
   refine one.merge (two.merge (track_says hush ?_ _ _ _ _))
-  exact ⟨two.1.1,two.1.2.1,fun _ no => (nomatch no),two.1.2.2.2.1,two.1.2.2.2.2.1,two.1.2.2.2.2.2.1,
+  exact ⟨two.1.1,two.1.2.1,⟨fun _ no => (nomatch no),fun _ _ no => (nomatch no)⟩,two.1.2.2.2.1,two.1.2.2.2.2.1,two.1.2.2.2.2.2.1,
     fun _ no => (nomatch no)⟩
 
-private theorem reset_says [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P) :
-    (reset cfg s).Says P Q :=
+private theorem reset_says [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P K) :
+    (reset cfg s).Says P Q K :=
   have told := endPinch_says hush.onMagnify h
   told.merge (lose_says hush told.1)
 
 /-! ### Every event -/
 
-private theorem routeEvent_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
-    (h : s.Every P) (e : Event) : (routeEvent cfg s e).Says P Q := by
+private theorem routeEvent_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    (table : ∀ ref f token, cfg.table ref = some f → Q (f token)) {s : State μ lim α}
+    (h : s.Every P K) (e : Event)
+    (same : (∀ x, e.raw ≠ .text x) → (∀ k, e.raw ≠ .key k) → K = Q) :
+    (routeEvent cfg s e).Says P Q K := by
   unfold routeEvent
   split
   · exact reset_says (given.hushed gives) h
   split
-  · exact pointer_says given gives h e
-  · exact pointer_says given gives h e
-  · exact magnify_says gives h _
+  · rename_i raw; obtain rfl := same (fun x no => by rw [raw] at no; cases no) (fun x no => by rw [raw] at no; cases no)
+    exact pointer_says given gives table h e
+  · rename_i raw; obtain rfl := same (fun x no => by rw [raw] at no; cases no) (fun x no => by rw [raw] at no; cases no)
+    exact pointer_says given gives table h e
+  · rename_i raw; obtain rfl := same (fun x no => by rw [raw] at no; cases no) (fun x no => by rw [raw] at no; cases no)
+    exact magnify_says gives h _
   · split
     · exact .quiet h
     · have multi := multiline_says given gives h e none
@@ -9541,7 +10042,7 @@ private theorem registration_gives {β : Type} {R : β → Prop} (ctx : Grab.Con
     exact say _ _ (own a (.tail _ mem)) eq
 
 /-- A drop of files sends what a view of the tree says about it. -/
-theorem deliver_says (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) {f : FileTargets μ lim}
+theorem deliver_says (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q) {f : FileTargets μ lim}
     (targets : fileTargets cfg s = some f) (d : FileDrop.Drop lim) {m : μ} (said : f.deliver d = some m) : Q m := by
   obtain ⟨_,_,handler,has,rfl⟩ := f.deliver_some d m said
   unfold fileTargets at targets
@@ -9550,14 +10051,16 @@ theorem deliver_says (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h
   exact registration_gives (R := fun f => ∀ d, Q (f d)) ctx (context_every h here) _
     (fun h f own eq d => (gives h own).onFileDrop f d eq) has _
 
-private theorem receive_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
-    (e : Event) : (receive cfg s e).Says P Q := by
+private theorem receive_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    (table : ∀ ref f token, cfg.table ref = some f → Q (f token)) {s : State μ lim α} (h : s.Every P K)
+    (e : Event)
+    (same : (∀ x, e.raw ≠ .text x) → (∀ k, e.raw ≠ .key k) → K = Q) : (receive cfg s e).Says P Q K := by
   simp only [receive,Id.run,pure]
   split
-  · exact routeEvent_says given gives h e
+  · exact routeEvent_says given gives table h e same
   split
   · rename_i ctx here
-    have out := routeEvent_says (cfg := cfg) given gives (s := {s with transfer := (transferEvent cfg ctx s e).1}) h e
+    have out := routeEvent_says (cfg := cfg) given gives table (s := {s with transfer := (transferEvent cfg ctx s e).1}) h e same
     refine ⟨out.1,fun m mem => ?_⟩
     simp only [Output.messages,List.map_append,plain_messages,List.mem_append,Option.mem_toList] at mem
     rcases mem with said | mem
@@ -9565,12 +10068,16 @@ private theorem receive_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (give
       exact registration_gives (R := fun f => ∀ d, Q (f d)) ctx (context_every h here) _
         (fun h f own eq d => (gives h own).onDrop f d eq) has _
     · exact out.2 m mem
-  · exact routeEvent_says given gives (by exact h) e
+  · exact routeEvent_says given gives table (by exact h) e same
 
-private theorem answer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (token : Option UserActivation)
-    {s : State μ lim α} (h : s.Every P) (e : Event) : (answer cfg token s e).Says P Q := by
+/-- What one event says. Only the pointer can send the command that a press kept, so for a text and a key it may be any. -/
+theorem answer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    (table : ∀ ref f token, cfg.table ref = some f → Q (f token)) (token : Option UserActivation)
+    {s : State μ lim α} (h : s.Every P K) (e : Event)
+    (same : (∀ x, e.raw ≠ .text x) → (∀ k, e.raw ≠ .key k) → K = Q) :
+    (answer cfg token s e).Says P Q K := by
   rcases answer_cases cfg token s e with eq | ⟨k,action,f,_,_,live,eq⟩ <;> rw [eq]
-  · exact receive_says given gives h e
+  · exact receive_says given gives table h e same
   · exact fieldAnswer_says given gives _ _ h live _
 
 theorem subscribed_gives {subs : List (Sub μ)} (given : ∀ s ∈ subs, s.Gives Q) (e : Event)
@@ -9596,8 +10103,8 @@ private theorem deliver_keeps [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
   | nil => exact h
   | cons e es ih =>
     refine ih ?_
-    have out := answer_says (given.during (acc.state.activation.observe e).2) gives
-      (acc.state.activation.observe e).2 h.1 e
+    have out := answer_says (given.during (acc.state.activation.observe e).2) gives (given.kept _)
+      (acc.state.activation.observe e).2 h.1 e (fun _ _ => rfl)
     refine ⟨⟨out.1.1,h.1.2.1,out.1.2.2⟩,fun m mem => ?_⟩
     simp only [deliver,Output.messages,List.reverseAux_eq,List.map_append,List.map_reverse,List.mem_append,
       List.mem_reverse,plain_messages] at mem
@@ -9606,7 +10113,7 @@ private theorem deliver_keeps [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
     · exact out.2 m mem
     · exact h.2 m mem
 
-private theorem folded [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+private theorem folded [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q)
     (es : List Event) (v : Validator.State) (seen : List Event) (errors : List Error) (clips : List Clip) :
     let out := es.foldl (deliver cfg) {state := s}
     ({state := {out.state with stream := v},events := seen,emissions := out.emissions.reverse,errors,clips} :
@@ -9616,7 +10123,7 @@ private theorem folded [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : �
   simpa [Output.messages] using mem
 
 /-- Native events. -/
-theorem batch_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem batch_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q)
     (now : Instant) (raw : List RawEvent) : (batch cfg s now raw).Says P Q :=
   folded given gives (s := {s with activation := s.activation.tick lim now}) h _ _ _ _ _
 
@@ -9634,11 +10141,11 @@ theorem news_gives {subs : List (Sub μ)} (given : ∀ s ∈ subs, s.Gives Q) :
     | exact given _ (List.fst_mem_of_mem_zipIdx here)
 
 /-- One native event. -/
-theorem native_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem native_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q)
     (now : Instant) (raw : RawEvent) : (native cfg s now raw).Says P Q := batch_says given gives h now [raw]
 
 /-- A cut that a host refuses is heard by the subscriptions alone. -/
-theorem refusedCut_says (given : cfg.Gives Q) {s : State μ lim α} (h : s.Every P) (now : Instant) (k : KeyEvent)
+theorem refusedCut_says (given : cfg.Gives Q) {s : State μ lim α} (h : s.Every P Q) (now : Instant) (k : KeyEvent)
     (f : LiveField μ lim) (hit : cutTarget? s k = some f) : (refusedCut cfg s now k f hit).Says P Q := by
   refine ⟨by exact h,fun m mem => ?_⟩
   simp only [Output.messages,refusedCut,unheard,List.map_map] at mem
@@ -9646,26 +10153,27 @@ theorem refusedCut_says (given : cfg.Gives Q) {s : State μ lim α} (h : s.Every
   exact subscribed_gives given.subscriptions _ _ said here
 
 /-- The loss of the pointing device. -/
-theorem cancelPointer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem cancelPointer_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q)
     (now : Instant) : (cancelPointer cfg s now).Says P Q :=
   folded given gives (s := {s with activation := s.activation.tick lim now}) h _ _ _ _ _
 
 /-- The end of a press on a protected view that is too long. -/
-theorem expired_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
+theorem expired_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q) :
     (expired cfg s).Says P Q := by
   have done {out : Output μ lim α} (says : out.Says P Q) :
-      ({out with state := {out.state with grab := none, approved := none}} : Output μ lim α).Says P Q :=
-    ⟨⟨says.1.1,says.1.2.1,fun _ no => (nomatch no),says.1.2.2.2⟩,says.2⟩
+      ({out with state := {out.state with grab := none, approved := none, approvedCommand := none}} : Output μ lim α).Says P Q :=
+    ⟨⟨says.1.1,says.1.2.1,⟨fun _ no => (nomatch no),fun _ _ no => (nomatch no)⟩,says.1.2.2.2⟩,says.2⟩
   unfold expired
   split
   · dsimp only
     split
     · exact done (.quiet h)
-    · exact done (dispatch_says given gives _ h (Grab.finish_tells h.2.2.1))
+    · exact done (dispatch_says given gives _ h (Grab.finish_tells h.2.2.1.1) fun d mem ⟨_,_,no⟩ => by
+        obtain ⟨_,eq⟩ := finish_cancels _ d mem; rw [eq] at no; cases no)
   · exact .quiet h
 
 /-- The time. -/
-theorem clock_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
+theorem clock_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P Q)
     (now : Instant) : (clock cfg s now).Says P Q := by
   have late := expired_says given gives (s := {s with activation := s.activation.tick lim now}) h
   have out := late.merge (advance_says (given.hushed gives) late.1 (.tick (s.activation.tick lim now).now))
@@ -9677,47 +10185,47 @@ theorem clock_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h,
   · exact out
 
 /-- A new scale. -/
-theorem rescale_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P)
-    (ratio : Rat) : (rescale cfg s ratio).Says P Q := by
+theorem rescale_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P K)
+    (ratio : Rat) : (rescale cfg s ratio).Says P Q K := by
   unfold rescale
   extract_lets told s' cancelled result edge point
-  have one : told.Says P Q := endPinch_says hush.onMagnify h
-  have two : cancelled.Says P Q := by
+  have one : told.Says P Q K := endPinch_says hush.onMagnify h
+  have two : cancelled.Says P Q K := by
     dsimp only [cancelled]
     split
     · exact .quiet one.1
-    · exact dispatch_hushed hush _ one.1 (Grab.finish_tells one.1.2.2.1) (finish_cancels _)
-  have all : result.Says P Q := one.merge (two.merge (cancelContest_says hush two.1))
-  exact ⟨⟨all.1.1,one.1.2.1,fun _ no => (nomatch no),all.1.2.2.2.1,all.1.2.2.2.2.1,fun _ no => (nomatch no),
+    · exact dispatch_hushed hush _ one.1 (Grab.finish_tells one.1.2.2.1.1) (finish_cancels _)
+  have all : result.Says P Q K := one.merge (two.merge (cancelContest_says hush two.1))
+  exact ⟨⟨all.1.1,one.1.2.1,⟨fun _ no => (nomatch no),fun _ _ no => (nomatch no)⟩,all.1.2.2.2.1,all.1.2.2.2.2.1,fun _ no => (nomatch no),
     all.1.2.2.2.2.2.2⟩,all.2⟩
 
 /-- The same if everything that the views and the policies say has `Q`. -/
 theorem rescale_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
-    (h : s.Every P)
+    (h : s.Every P Q)
     (ratio : Rat) : (rescale cfg s ratio).Says P Q :=
   rescale_hushed (given.hushed gives) h ratio
 
 /-- A new view. Its handlers take the place of the old ones, and the old ones hear of the end of a press, of a pinch
 and of the lifetimes that are over. -/
-theorem present_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P)
-    (now : Instant) {root : LaidOut μ lim} (new : root.Every P) : (present cfg s now root fresh).Says P Q := by
+theorem present_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P K)
+    (now : Instant) {root : LaidOut μ lim} (new : root.Every P) : (present cfg s now root fresh).Says P Q K := by
   have life := Lifecycle.step_says hush.onAppear hush.onDisappear h.2.1
       (tree := some root.source) fun r eq => by cases eq; exact new.own
   have tree : ∀ t ∈ HitTarget.frontToBack root, t.Every P := fun _ mem => .of_mem new mem
   let ctx : Grab.Context μ lim := ⟨root,(Lifecycle.step s.session (some root.source)).1,cfg.accept,1,8*64,250000000⟩
   have pinches := Magnify.repair_tells ctx tree h.2.2.2.1
-  have kept := Grab.repair_tells ctx tree h.2.2.1
+  have kept := Grab.repair_tells ctx tree h.2.2.1.1
   have rest (result : Grab.Batch μ lim (Grab.token s.grab)) (first : result.Tells (HitTarget.Every P))
       (cancels : ∀ d ∈ result.deliveries, ∃ b, d.signal = .cancel b)
-      (next : State μ lim α) (h : next.Every P) (scope : Focus.Scope) :
+      (next : State μ lim α) (h : next.Every P K) (scope : Focus.Scope) :
       let a := dispatch cfg ctx next result
       let b := refreshContest cfg ctx a.state
       let c := track cfg b.state s.pointer
-      (merge a (merge b (merge c (focusAt {c.state with scope,behind := c.state.behind && !fresh} s.focus fresh none true)))).Says P Q := by
+      (merge a (merge b (merge c (focusAt {c.state with scope,behind := c.state.behind && !fresh} s.focus fresh none true)))).Says P Q K := by
     intro a b c
-    have a' : a.Says P Q := dispatch_hushed hush ctx h first cancels
-    have b' : b.Says P Q := refreshContest_says hush ctx new a'.1
-    have c' : c.Says P Q := track_says hush b'.1 _ _ _ _
+    have a' : a.Says P Q K := dispatch_hushed hush ctx h first cancels
+    have b' : b.Says P Q K := refreshContest_says hush ctx new a'.1
+    have c' : c.Says P Q K := track_says hush b'.1 _ _ _ _
     exact a'.merge (b'.merge (c'.merge (focusAt_says (by exact c'.1) _ _ _ _)))
   unfold present
   dsimp only
@@ -9725,7 +10233,7 @@ theorem present_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : Stat
   have first : result.Tells (HitTarget.Every P) := by
     rw [← choice]
     split
-    · exact Grab.finish_tells h.2.2.1
+    · exact Grab.finish_tells h.2.2.1.1
     · exact kept
   have cancels : ∀ d ∈ result.deliveries, ∃ b, d.signal = .cancel b := by
     rw [← choice]
@@ -9733,7 +10241,8 @@ theorem present_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : Stat
     · exact finish_cancels _
     · exact repair_cancels _ _
   have out := fun next h => rest result first cancels next h (Focus.Scope.ofTree root cfg.focusable)
-  refine ⟨⟨fun r eq => by cases eq; exact new,life.1,first.1,pinches.1,(out _ ?_).1.2.2.2.2⟩,fun m mem => ?_⟩
+  refine ⟨⟨fun r eq => by cases eq; exact new,life.1,⟨first.1,(out _ ?_).1.2.2.1.2⟩,pinches.1,(out _ ?_).1.2.2.2.2⟩,fun m mem => ?_⟩
+  · exact ⟨fun r eq => by cases eq; exact new,life.1,h.2.2⟩
   · exact ⟨fun r eq => by cases eq; exact new,life.1,h.2.2⟩
   simp only [Output.messages,List.map_append,plain_messages,List.mem_append] at mem
   rcases mem with (mem | mem) | mem
@@ -9744,28 +10253,28 @@ theorem present_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : Stat
 
 /-- The same if everything that the views and the policies say has `Q`. -/
 theorem present_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
-    (h : s.Every P)
+    (h : s.Every P Q)
     (now : Instant) {root : LaidOut μ lim} (new : root.Every P) : (present cfg s now root fresh).Says P Q :=
   present_hushed (given.hushed gives) h now new
 
 /-- The end of the window. -/
-theorem close_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P) :
-    (close cfg s).Says P Q := by
+theorem close_hushed [Unicode.LineEndsAlone] (hush : cfg.Hushed P Q) {s : State μ lim α} (h : s.Every P K) :
+    (close cfg s).Says P Q K := by
   have out := reset_says hush h
   have life := Lifecycle.step_says hush.onAppear hush.onDisappear h.2.1 (tree := none) fun _ no => (nomatch no)
-  have blank := State.Every.initial (lim := lim) P (reset cfg s).state.gate
+  have blank := State.Every.initial (lim := lim) P (reset cfg s).state.gate (Q := K)
   refine ⟨⟨blank.1,life.1,blank.2.2⟩,fun m mem => ?_⟩
   simp only [Output.messages,close,List.map_append,plain_messages,List.mem_append] at mem
   exact mem.elim (out.2 m) (life.2 m)
 
 /-- The same if everything that the views and the policies say has `Q`. -/
 theorem close_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
-    (h : s.Every P) :
+    (h : s.Every P Q) :
     (close cfg s).Says P Q :=
   close_hushed (given.hushed gives) h
 
 /-- A request of the program for the focus. It says nothing. -/
-theorem requestFocus_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P) (id : NodeId) : (requestFocus cfg s id).Says P Q :=
+theorem requestFocus_says [Unicode.LineEndsAlone] {s : State μ lim α} (h : s.Every P Q) (id : NodeId) : (requestFocus cfg s id).Says P Q :=
   focusAt_says h _ _ _ _
 
 end

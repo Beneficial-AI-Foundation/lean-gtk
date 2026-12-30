@@ -224,7 +224,7 @@ theorem tame_run [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host)
         intro o w here
         obtain ⟨_,_,none_,_,all⟩ := unused o w here
         have every := (all (Held first.state.model.shown.field o) (Sent first.state.model.shown.field o) (quiet.gives _ _)).1.1
-        exact ⟨⟨every.1,every.2,fun r root => by rw [none_] at root; cases root⟩,fun r root => by rw [none_] at root; cases root⟩
+        exact ⟨⟨every.1.mono fun _ h => h,every.2,fun r root => by rw [none_] at root; cases root⟩,fun r root => by rw [none_] at root; cases root⟩
       have tame : Tame first := ⟨fun o w here => ((unused o w here).2.2.2.2 (fun _ => True) Msg.Plain quiet.gives_plain).1.2.2,
         fun y mem => by rw [todo] at mem; cases mem⟩
       have := tame.budget (account := account) (check := check) (profile := profile) bare routed (by rw [(seed_blank found).1]; exact quiet)
@@ -293,7 +293,7 @@ theorem declared_run [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host)
         intro o w here
         obtain ⟨_,_,none_,_,all⟩ := unused o w here
         have every := (all (Held first.state.model.shown.field o) (Sent first.state.model.shown.field o) (quiet.gives _ _)).1.1
-        exact ⟨⟨every.1,every.2,fun r root => by rw [none_] at root; cases root⟩,fun r root => by rw [none_] at root; cases root⟩
+        exact ⟨⟨every.1.mono fun _ h => h,every.2,fun r root => by rw [none_] at root; cases root⟩,fun r root => by rw [none_] at root; cases root⟩
       have := budget ⟨waits,subs,fun o w here => (unused o w here).1,queue⟩ routed
       rwa [turn] at this
   | @step before _ i next out run ok ih =>

@@ -506,15 +506,18 @@ namespace Guarded
 /-- What the window shows. The protected button "a" is on the left in `plain`. -/
 private inductive Face where
   | plain | relabelled | gone | renewed | disabled | hidden | moved | veil | cover | corner | glass | sheet | broken
+  | priced | repriced | dearer
   deriving DecidableEq
 
 private def faces : List Face :=
-  [.plain,.relabelled,.gone,.renewed,.disabled,.hidden,.moved,.veil,.cover,.corner,.glass,.sheet,.broken]
+  [.plain,.relabelled,.gone,.renewed,.disabled,.hidden,.moved,.veil,.cover,.corner,.glass,.sheet,.broken,
+   .priced,.repriced,.dearer]
 
 /-- A message from 100 on shows a face, 90 does nothing, and the others are kept as taps. -/
 private def ask (f : Face) : Nat := 100 + faces.idxOf f
 
-/-- The protected buttons say 1, or 5 with another label, and 6 if another button is in the place. The
+/-- The protected buttons say 1, or 5 with the same label, and 6 if another button is in the place. "Pay 5" says 7, or 8 with
+the same text, and "Pay 5000" says 9. The
 right half says 2, a cover 3 and a sheet 4. None of these three is protected. -/
 private def program : Program (Face × List Nat) Nat Empty Unit where
   init := ((.plain,[]),[])
@@ -523,9 +526,13 @@ private def program : Program (Face × List Nat) Nat Empty Unit where
     | none => (s,[])
   scene s :=
     let half (key : String) (tap : Nat) : View Nat := Button "" tap |>.frame (some 40) (some 60) |>.id key
+    let pay (label : String) (tap : Nat) : View Nat := Button label tap |>.frame (some 40) (some 60) |>.id "a"
     let empty : View Nat := View.Spacer |>.frame (some 40) (some 60) |>.id "nobody"
     let a := match s.1 with
       | .relabelled => half "a" 5
+      | .priced => pay "Pay 5" 7
+      | .repriced => pay "Pay 5" 8
+      | .dearer => pay "Pay 5000" 9
       | .gone => empty
       | .renewed => half "another" 6
       | .disabled => (half "a" 1).disabled
@@ -684,14 +691,53 @@ private def during (board : Board) (two : Scale) : List (String × Bool) :=
     ("after a cover the next press needs its own rest",
       let next := fun time => held [turn .veil,turn .plain,up,at' (rest+time),down]
       next (rest-1) == [] && next rest == [1]),
-    -- What the code does: a message has no equality, so a change of it alone is not noticed.
-    ("a release says what the button says now",held [turn .relabelled] == [5]),
+    ("a release says what the button said at the press",held [turn .relabelled] == [1] && free [turn .relabelled] == [5]),
     ("a new scale ends the press",held [.input (.scale two)] == []),
     ("a lost focus ends the press",held [.input (.native (.window (.focus false))),point .enter,late] == []),
     ("a focus that comes does not",held [.input (.native (.window (.focus true))),late] == [1]),
     ("after a lost press the next one needs its own rest",
       let next := fun time => held [turn .gone,turn .plain,up,at' (rest+time),down]
       next (rest-1) == [] && next rest == [1]) ]
+
+/-- A click on "Pay 5", which becomes something else while it is held. -/
+private def prices (board : Board) : List (String × Bool) :=
+  let first := [at' 0,point .enter,turn .priced,at' (2*rest),down]
+  let click (acts : List Act) (safe := true) : List Nat := taps board (first ++ acts ++ [up]) safe
+  let state (acts : List Act) := (go (Runtime.start program (cfg board)).1 (first ++ acts)).host.route
+  let kept (acts : List Act) : Bool := (state acts).pressed.isSome
+  [ ("nothing changes",click [] == [7] && click [] false == [7]),
+    -- Catches a router that sends the message of the view of now.
+    ("Pay 5 becomes Pay 5000: no message",click [turn .dearer] == [] && click [turn .dearer] false == [9]),
+    ("also if it becomes Pay 5 again",click [turn .dearer,turn .priced] == []),
+    ("the same text with another message: the message of the press",
+      click [turn .repriced] == [7] && click [turn .repriced] false == [8]),
+    ("the change alone lets the button go",(state [turn .repriced]).grab.isSome && (state [turn .dearer]).grab.isNone),
+    ("the next press sends the new message",
+      click [turn .dearer,up,at' (4*rest),down] == [9] && click [turn .repriced,up,at' (4*rest),down] == [7,8]),
+    -- What the press kept is gone with the hold, however it ends.
+    ("the message is kept during the hold only",kept [] && kept [turn .repriced] && [
+      [up],[turn .dearer],[turn .veil],[turn .gone],[at' (2*rest+shallow.secureHold)],
+      [.input (.native (.window (.focus false)))]].all fun acts => !kept acts),
+    ("a button that is not protected keeps nothing",
+      (go (Runtime.start program (cfg board false)).1 first).host.route.pressed.isNone) ]
+
+/-- The buttons have a gesture recognizer too. It says 10 more than the button. -/
+private def gestures (board : Board) : List (String × Bool) :=
+  let run (kind : Gesture.Press.Kind) (safe : Bool) (acts : List Act) : List Nat :=
+    let c := cfg board safe
+    let c := {c with
+      host.routing.recognizers := fun t => if t.node.source.handlers.onTap.isSome then [.press {kind}] else []
+      host.routing.onGesture := fun t _ => t.node.source.handlers.onTap.map (10 + ·)}
+    (go (Runtime.start program c).1 ([at' 0,point .enter,turn .priced,at' (2*rest)] ++ acts)).model.2
+  let tap := run .tap true
+  let double := run .doubleTap true
+  [ ("a tap",tap [down,up] == [17]),
+    ("a tap on a changed text gives nothing",tap [down,turn .dearer,up] == []),
+    -- The gesture goes on after the first release. Catches a check that ends with the hold.
+    ("a double tap",double [down,up,down,up] == [17]),
+    ("a double tap with another text between gives nothing of the first",double [down,up,turn .dearer,down,up] == []),
+    ("the same text between is harmless",double [down,up,turn .priced,down,up] == [17]),
+    ("so is another text of a button that is not protected",run .doubleTap false [down,up,turn .dearer,down,up] == [19]) ]
 
 /-- The model has a new button, but other messages keep the old view for a while. A press then belongs to
 the button that is still shown. The rest on the new one begins with its publication and not with its
@@ -743,6 +789,8 @@ def suite : Suite where
     for (name,ok) in Guarded.delays {context := {fonts := .single slow,constraints := .tight ⟨80,60⟩}
                                      target := board.target} do
       bad := bad + (← expect s!"a delayed frame: {name}" ok)
+    for (name,ok) in Guarded.prices board do bad := bad + (← expect s!"the message of a protected press: {name}" ok)
+    for (name,ok) in Guarded.gestures board do bad := bad + (← expect s!"a gesture on a protected button: {name}" ok)
     for (name,ok) in Guarded.during board ⟨2,by decide⟩ do bad := bad + (← expect s!"during a protected press: {name}" ok)
     return bad
 

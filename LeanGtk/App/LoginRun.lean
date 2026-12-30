@@ -764,7 +764,7 @@ private theorem Brings.sent {e : Entry Model Msg Empty Unit lim} (h : Brings e) 
 theorem routed_run [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (run : History.Run profile (program account check) cfg .ordinary serialize m entries)
     (brings : ∀ e ∈ entries, Brings e) : Routed m := by
   intro o w here
-  exact ⟨⟨((keeps quiet run fun e mem => (brings e mem).sent).windows o w here).1.1.1,run.seated here,Login.plain run here⟩,
+  exact ⟨⟨((keeps quiet run fun e mem => (brings e mem).sent).windows o w here).1.1.1.mono fun _ h => h,run.seated here,Login.plain run here⟩,
     fun _ root => telling_run run here root⟩
 
 private theorem good_run [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host)
@@ -803,7 +803,7 @@ private theorem good_run [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host)
         have none_ := (unused o w here).2.2.1
         refine ⟨⟨?_,(every.windows o w here).1.1.2,fun r root => by rw [none_] at root; cases root⟩,
           fun r root => by rw [none_] at root; cases root⟩
-        rw [model]; exact (every.windows o w here).1.1.1
+        rw [model]; exact (every.windows o w here).1.1.1.mono fun _ h => h
       have := good.budget (account := account) (check := check) (profile := profile) quiet routed (seed_kept found) (fun o => ⟨_,fresh o⟩)
         (by rw [turn]; exact own')
       rwa [turn] at this

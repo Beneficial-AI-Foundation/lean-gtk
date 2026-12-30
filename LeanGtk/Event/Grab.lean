@@ -30,10 +30,49 @@ structure Context (μ : Type) (lim : Limits) where
   /-- How long a tap on a view that is no control may last, in nanoseconds. -/
   tapLimit : Nat := 250000000
 
+/-- What an approved press on a protected view keeps of it. The release sends this message, and a new view that shows other
+texts in the button ends the press. -/
+structure Press (μ : Type) where
+  /-- The texts that the view showed (`LaidOut.words`). A secret is in them as bullets. -/
+  words : List String
+  /-- The message of a tap with its animation, from the view itself or the nearest view around it that has one. -/
+  tap : Option (μ × Option Animation) := none
+
+/-- The texts that a view and the views in it draw, in order, and their accessible names and values. A view that is not
+drawn has none. The text of a password field is its bullets. Pictures, colours and what a view paints itself are no texts. -/
+def _root_.LeanGtk.LaidOut.words (t : LaidOut μ lim) : List String :=
+  let p := t.source.props
+  if t.style.hidden || p.hidden || p.opacity == 0 then [] else
+    p.text :: p.label :: (p.accessibilityLabel.toList ++ p.accessibilityValue.toList ++
+      t.children.toList.attach.flatMap fun c => LaidOut.words c.val)
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp c.property)
+  cases t
+  simp at h ⊢
+  omega
+
+/-- The message of a tap on this view with its animation: that of the view itself, else of the nearest view around it. -/
+def tapOf (t : HitTarget μ lim) : Option (μ × Option Animation) :=
+  (t.node :: t.ancestors).findSome? fun n => n.source.handlers.onTap.map (·,n.source.props.tapAnimation)
+
+/-- The command that such a tap chooses. -/
+def commandOf (t : HitTarget μ lim) : Option CommandRef :=
+  ((t.node :: t.ancestors).find? (·.source.handlers.onTap.isSome)).bind (·.source.props.command)
+
+/-- What a press on this view keeps. -/
+def Press.of (t : HitTarget μ lim) : Press μ := {words := t.node.words,tap := tapOf t}
+
 /-- A target with the birth frame of this particular appearance. -/
 structure Recipient (μ : Type) (lim : Limits) where
   target : HitTarget μ lim
   birth : Nat
+  /-- What the approved press kept, only for the holder of the grab and only if it is protected. It holds a message of the
+  program. It is gone as soon as nothing holds the pointer: after the release, after every cancellation (the time, a cover,
+  other texts, a lost focus, a new scale), when the view is withdrawn and when the window ends. So a message of a session that
+  has ended is here only as long as the user still holds the button. An unprotected holder keeps nothing
+  (`secure_press_kept`), and a view under the pointer or in a gesture gets none (`pick`, `hoverAt`). -/
+  press : Option (Press μ) := none
 
 /-- The owner includes the lifetime, so rebuilding an old address cannot steal a grab. -/
 def Recipient.owner (r : Recipient μ lim) : Lifecycle.Owner := ⟨r.target.id,r.birth⟩
@@ -55,9 +94,16 @@ structure Held (μ : Type) (lim : Limits) where
 /-- The only persistent press state. Clear it by release, repair or shutdown. -/
 abbrev State (μ : Type) (lim : Limits) := Option (Held μ lim)
 
+/-- The holder keeps this from its press. -/
+def keep (s : State μ lim) (p : Press μ) : State μ lim :=
+  s.map fun h => {h with recipient := {h.recipient with press := some p}}
+
 /-- Identify the outstanding obligation. -/
 def token (s : State μ lim) : Option Token :=
   s.map fun h => ⟨h.recipient.owner,h.button⟩
+
+/-- That does not change who holds the pointer. -/
+theorem token_keep (s : State μ lim) (p : Press μ) : token (keep s p) = token s := by cases s <;> rfl
 
 /-- An event delivered to one node, even if it has no application handler. -/
 structure Delivery (μ : Type) (lim : Limits) where
@@ -129,7 +175,7 @@ def pick (ctx : Context μ lim) (p : Point) : Option (Recipient μ lim) := do
   let t ← hitTest ctx.root p ctx.accept
   guard (soundPath t)
   let o ← Lifecycle.owner? ctx.session t.id
-  return ⟨t,o.birth⟩
+  return {target := t,birth := o.birth}
 
 private def live (ctx : Context μ lim) (id : NodeId) (n : HitTarget μ lim) : Bool :=
   let v := n.node.visibleFrame
@@ -139,7 +185,7 @@ private def live (ctx : Context μ lim) (id : NodeId) (n : HitTarget μ lim) : B
 current pointer can be entirely outside the window. -/
 def refresh (ctx : Context μ lim) (r : Recipient μ lim) : Option (Recipient μ lim) :=
   if Lifecycle.owner? ctx.session r.target.id = some r.owner then
-    ((HitTarget.frontToBack ctx.root).find? (live ctx r.target.id)).map fun t => ⟨t,r.birth⟩
+    ((HitTarget.frontToBack ctx.root).find? (live ctx r.target.id)).map fun t => {r with target := t}
   else none
 
 /-- A refreshed route cannot silently change owners. -/
@@ -151,6 +197,31 @@ theorem refresh_owner (ctx : Context μ lim) (r q : Recipient μ lim)
     have hl := List.find?_some ht
     simp only [live, Bool.and_eq_true, beq_iff_eq] at hl
     simp [Recipient.owner,hl.1.1]
+  · contradiction
+
+/-- What the press kept stays. -/
+theorem refresh_press (ctx : Context μ lim) (r q : Recipient μ lim) (h : refresh ctx r = some q) : q.press = r.press := by
+  unfold refresh at h
+  split at h
+  · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp h; rfl
+  · contradiction
+
+private theorem refresh_with (ctx : Context μ lim) (r : Recipient μ lim) (press : Option (Press μ)) :
+    refresh ctx {r with press} = (refresh ctx r).map fun q => {q with press} := by
+  unfold refresh
+  change (if Lifecycle.owner? ctx.session r.target.id = some r.owner then _ else _) = _
+  split
+  · simp only [Option.map_map]; rfl
+  · rfl
+
+/-- The path to a refreshed view has each view once, so its handlers run. -/
+theorem refresh_sound (ctx : Context μ lim) (r q : Recipient μ lim) (h : refresh ctx r = some q) : soundPath q.target = true := by
+  unfold refresh at h
+  split at h
+  · obtain ⟨t,ht,rfl⟩ := Option.map_eq_some_iff.mp h
+    have hl := List.find?_some ht
+    simp only [live, Bool.and_eq_true] at hl
+    exact hl.1.2
   · contradiction
 
 /-- A refreshed route is a view of the presented tree, and eligible at some place. -/
@@ -167,7 +238,8 @@ theorem refresh_live (ctx : Context μ lim) (r q : Recipient μ lim) (h : refres
 /-- The view that keeps a grab does not depend on a private text (review/PLAN.md §4b). -/
 theorem refresh_same {g : String → String} {a b : Context μ lim} (root : a.root.cover g = b.root.cover g)
     (session : a.session.Same b.session) (accept : a.accept = b.accept) (blind : ∀ r, b.accept (r.cover g) = b.accept r)
-    {r q : Recipient μ lim} (target : r.target.cover g = q.target.cover g) (birth : r.birth = q.birth) :
+    {r q : Recipient μ lim} (target : r.target.cover g = q.target.cover g) (birth : r.birth = q.birth)
+    (press : r.press = q.press) :
     (refresh a r).map (fun r => {r with target := r.target.cover g}) =
       (refresh b q).map fun r => {r with target := r.target.cover g} := by
   have name (t : HitTarget μ lim) : (t.cover g).id = t.id := LaidOut.cover_id ..
@@ -189,8 +261,8 @@ theorem refresh_same {g : String → String} {a b : Context μ lim} (root : a.ro
   split
   · have := (found a accept q.target.id).trans ((congrArg (fun t => (HitTarget.frontToBack t).find? _) root).trans
       (found b rfl q.target.id).symm)
-    have := congrArg (Option.map fun t => (⟨t,q.birth⟩ : Recipient μ lim)) this
-    simpa only [Option.map_map,Function.comp_def,birth] using this
+    have := congrArg (Option.map fun t => ({q with target := t} : Recipient μ lim)) this
+    simpa only [Option.map_map,Function.comp_def,birth,press] using this
   · rfl
 
 /-- Run immediately after every committed presentation, even with no new input. -/
@@ -304,7 +376,8 @@ private def loop (ctx : Context μ lim) (now : Nat) {initial : Option Token}
     loop ctx now b.state (b.deliveries.reverseAux rev)
       (by simpa [List.reverseAux_eq_append] using h.append b.paired) es
 
-private theorem pick_mem (ctx : Context μ lim) (p : Point) (r : Recipient μ lim)
+/-- The view under the pointer is one of the drawn views. -/
+theorem pick_mem (ctx : Context μ lim) (p : Point) (r : Recipient μ lim)
     (h : pick ctx p = some r) : r.target ∈ HitTarget.frontToBack ctx.root := by
   simp only [pick,Option.bind_eq_bind,Option.bind_eq_some_iff] at h
   obtain ⟨t,hit,_,_,_,_,eq⟩ := h
@@ -388,12 +461,23 @@ theorem repair_target (ctx : Context μ lim) (s : State μ lim) (h : Held μ lim
 /-! What holds for every target of the tree and for the owner of the grab holds for every target that is told
 something. -/
 
+/-- The view has the property, and what its press kept is from a view with the property. -/
+def Recipient.Has (R : HitTarget μ lim → Prop) (r : Recipient μ lim) : Prop :=
+  R r.target ∧ ∀ p, r.press = some p → ∃ t, R t ∧ p = .of t
+
 /-- The owner of the grab has the property. -/
-def Holds (R : HitTarget μ lim → Prop) (s : State μ lim) : Prop := ∀ h, s = some h → R h.recipient.target
+def Holds (R : HitTarget μ lim → Prop) (s : State μ lim) : Prop := ∀ h, s = some h → h.recipient.Has R
+
+/-- An approved press on the holder keeps the property. -/
+theorem Holds.keep {R : HitTarget μ lim → Prop} {s : State μ lim} (held : Holds R s) {t : HitTarget μ lim} (own : R t) :
+    Holds R (keep s (.of t)) := by
+  intro h eq
+  obtain ⟨g,was,rfl⟩ := Option.map_eq_some_iff.mp eq
+  exact ⟨(held g was).1,fun p eq => ⟨t,own,(Option.some.inj eq).symm⟩⟩
 
 /-- The owner after a step, and everybody who was told something in it. -/
 def Batch.Tells (R : HitTarget μ lim → Prop) {start : Option Token} (b : Batch μ lim start) : Prop :=
-  Holds R b.state ∧ ∀ d ∈ b.deliveries, R d.recipient.target
+  Holds R b.state ∧ ∀ d ∈ b.deliveries, d.recipient.Has R
 
 theorem finish_tells {R : HitTarget μ lim → Prop} {s : State μ lim} (held : Holds R s) : (finish s).Tells R := by
   cases s with
@@ -512,12 +596,20 @@ theorem repair_tells {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
     split
     · exact finish_tells held
     · rename_i q found
-      exact ⟨fun x eq => by cases eq; exact tree _ (refresh_live _ _ _ found).1,by simp⟩
+      refine ⟨fun x eq => ?_,by simp⟩
+      cases eq
+      exact ⟨tree _ (refresh_live _ _ _ found).1,by rw [refresh_press _ _ _ found]; exact (held h rfl).2⟩
 
 /-- The view under the pointer is one of the tree. -/
 theorem pick_from {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
     (tree : ∀ t ∈ HitTarget.frontToBack ctx.root, R t) {p : Point} {r : Recipient μ lim}
     (h : pick ctx p = some r) : R r.target := tree _ (pick_mem ctx p r h)
+
+/-- It has not been pressed yet. -/
+theorem pick_press (ctx : Context μ lim) (p : Point) (r : Recipient μ lim) (h : pick ctx p = some r) : r.press = none := by
+  simp only [pick,Option.bind_eq_bind,Option.bind_eq_some_iff] at h
+  obtain ⟨_,_,_,_,_,_,eq⟩ := h
+  cases eq; rfl
 
 theorem step_tells {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
     (tree : ∀ t ∈ HitTarget.frontToBack ctx.root, R t) {s : State μ lim} (held : Holds R s) (now : Nat)
@@ -528,7 +620,8 @@ theorem step_tells {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
     split
     · exact ⟨nobody,by simp [idle]⟩
     · rename_i found
-      exact ⟨nobody,by simpa using pick_from ctx tree found⟩
+      have own : Recipient.Has R _ := ⟨pick_from ctx tree found,by simp [pick_press ctx _ _ found]⟩
+      exact ⟨nobody,by simpa using own⟩
   have routed {t : State μ lim} (held : Holds R t) : (route ctx now e t).Tells R := by
     have silent : (idle t).Tells R := ⟨held,by simp [idle]⟩
     unfold route
@@ -568,7 +661,7 @@ theorem step_tells {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
             split
             · exact silent
             · rename_i found
-              have own := pick_from ctx tree found
+              have own : Recipient.Has R _ := ⟨pick_from ctx tree found,by simp [pick_press ctx _ _ found]⟩
               refine ⟨fun x eq => ?_,by simpa using own⟩
               cases eq
               exact own
@@ -580,6 +673,93 @@ theorem step_tells {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
   have second := routed first.1
   refine ⟨second.1,fun d mem => ?_⟩
   exact (List.mem_append.mp mem).elim (first.2 d) (second.2 d)
+
+/-- **Where the holder has its press from.** Either it held the pointer before the event, with what its press kept, and the
+event is no press. Or the event is its press, and nothing is kept yet. -/
+theorem step_press (ctx : Context μ lim) (s : State μ lim) (now : Nat) (e : Event) (g : Held μ lim)
+    (h : (step ctx s now e).state = some g) :
+    (∃ k, s = some k ∧ g.recipient.press = k.recipient.press ∧
+      ∀ d ∈ (step ctx s now e).deliveries, ∀ b p, d.signal ≠ .down b p) ∨
+    g.recipient.press = none ∧ ∃ d ∈ (step ctx s now e).deliveries, ∃ b p, d.signal = .down b p := by
+  have first : (∃ k, s = some k ∧ (repair ctx s).deliveries = [] ∧
+      ∃ q, (repair ctx s).state = some q ∧ q.recipient.press = k.recipient.press) ∨ (repair ctx s).state = none := by
+    cases s with
+    | none => exact .inr rfl
+    | some k =>
+      unfold repair
+      dsimp only
+      split
+      · exact .inr rfl
+      · rename_i q found
+        exact .inl ⟨k,rfl,rfl,_,rfl,refresh_press _ _ _ found⟩
+  have deliveries : (step ctx s now e).deliveries =
+      (repair ctx s).deliveries ++ (route ctx now e (repair ctx s).state).deliveries := rfl
+  have state : (step ctx s now e).state = (route ctx now e (repair ctx s).state).state := rfl
+  have idles (p : Point) : (observeIdle ctx p e).state ≠ some g := by
+    unfold observeIdle; split <;> exact nofun
+  rw [state] at h
+  rcases first with ⟨k,rfl,quiet,q,was,same⟩ | free
+  · refine .inl ⟨k,rfl,?_⟩
+    rw [deliveries,quiet,List.nil_append]
+    rw [was] at h ⊢
+    have one (st : Gesture.Press.State) (sig : Signal) (obs : observation sig) (eq : (track q st sig obs).state = some g)
+        (no : ∀ b p, sig ≠ .down b p) : g.recipient.press = k.recipient.press ∧
+          ∀ d ∈ (track q st sig obs).deliveries, ∀ b p, d.signal ≠ .down b p := by
+      cases eq
+      exact ⟨same,by simpa [track] using no⟩
+    unfold route at h ⊢
+    split at h
+    · cases h
+    rename_i calm
+    rw [ite_eq_right calm]
+    obtain ⟨raw,synthetic⟩ := e
+    cases raw with
+    | pointer p =>
+      dsimp only at h ⊢
+      unfold heldPointer at h ⊢
+      dsimp only at h ⊢
+      cases act : p.action with
+      | up b =>
+        simp only [act] at h ⊢
+        repeat' split at h
+        all_goals first
+          | cases h; done
+          | skip
+        rename_i a
+        rw [ite_eq_left a]
+        exact one _ _ _ h (by simp)
+      | _ => simp only [act] at h ⊢; exact one _ _ _ h (by simp)
+    | scroll p => exact one _ _ _ h (by simp)
+    | _ => cases h; exact ⟨same,by simp [idle]⟩
+  · right
+    rw [deliveries]
+    rw [free] at h ⊢
+    unfold route at h ⊢
+    split at h
+    · cases h
+    rename_i calm
+    rw [ite_eq_right calm]
+    obtain ⟨raw,synthetic⟩ := e
+    cases raw with
+    | pointer p =>
+      obtain ⟨action,at',mods,stamp⟩ := p
+      cases action with
+      | down b =>
+        dsimp only at h ⊢
+        cases synthetic with
+        | true => cases h
+        | false =>
+        simp only [Bool.false_eq_true,↓reduceIte] at h ⊢
+        unfold start at h ⊢
+        split at h
+        · cases h
+        · rename_i r found
+          cases h
+          exact ⟨pick_press _ _ _ found,⟨r,.down b ⟨.down b,at',mods,stamp⟩⟩,List.mem_append_right _ (.head _),b,_,rfl⟩
+      | up b => cases h
+      | _ => exact absurd h (idles _)
+    | scroll p => exact absurd h (idles _)
+    | _ => cases h
 
 /-- Route a validated batch in order. A presentation change is repaired even
 when the validator suppressed every event in the batch. -/
@@ -707,7 +887,7 @@ def hoverAt (ctx : Context μ lim) (s : State μ lim) (p : Point) :
     | none => pick ctx p
     | some h => refresh ctx h.recipient
   guard (r.target.accepts ctx.accept p)
-  return r
+  return {r with press := none}
 
 /-- Hover state is independent of press ownership. Supply none on leave or
 reset. A move within the same owner refreshes its handlers without reentering. -/
@@ -726,7 +906,7 @@ theorem hoverAt_from {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
     simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at h
     obtain ⟨q,found,_,_,eq⟩ := h
     cases eq
-    exact pick_from ctx tree found
+    exact (pick_from ctx tree found : R q.target)
   | some old =>
     simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at h
     obtain ⟨q,found,_,_,eq⟩ := h
@@ -1034,11 +1214,15 @@ theorem refresh_again (ctx : Context μ lim) (r q : Recipient μ lim) (h : refre
   have owner := refresh_owner ctx r q h
   have id : q.target.id = r.target.id := congrArg Lifecycle.Owner.id owner
   have birth : q.birth = r.birth := congrArg Lifecycle.Owner.birth owner
+  have press := refresh_press ctx r q h
   unfold refresh at h ⊢
   rw [id,owner]
   split at h
   · rename_i here
-    rw [ite_eq_left here,birth]
+    rw [ite_eq_left here]
+    have same : (fun t => {q with target := t} : HitTarget μ lim → Recipient μ lim) = fun t => {r with target := t} := by
+      funext t; simp only [birth,press]
+    rw [same]
     exact h
   · contradiction
 
@@ -1173,31 +1357,34 @@ theorem step_shape (ctx : Context μ lim) (s : State μ lim) (now : Nat) (e : Ev
 
 /-- A press and a release of the primary button on the same view are a tap, if the release comes in time
 and near the press. The display gave both the same time stamp, or none. `live` says that the view is
-eligible at the corner of its own visible frame, which is how a grab is followed. -/
-theorem click (ctx : Context μ lim) (r : Recipient μ lim) (now later : Nat) (p q : Point)
+eligible at the corner of its own visible frame, which is how a grab is followed. What the press kept (`press`) goes to the
+release and changes nothing else. -/
+theorem click (ctx : Context μ lim) (r : Recipient μ lim) (press : Option (Press μ)) (now later : Nat) (p q : Point)
     (mods mods' : Modifiers) (stamp : Option UInt32) (hit : pick ctx p = some r)
     (back : pick ctx q = some r) (live : refresh ctx r = some r) (after : now ≤ later)
     (soon : later ≤ now + ctx.tapLimit) (near : Gesture.Press.distSq p q ≤ ctx.slop ^ 2) :
-    let held := (step ctx none now ⟨.pointer ⟨.down ctx.primary,p,mods,stamp⟩,false⟩).state
+    let held := (step ctx none now ⟨.pointer ⟨.down ctx.primary,p,mods,stamp⟩,false⟩).state.map fun h =>
+      {h with recipient := {h.recipient with press}}
     (step ctx held later ⟨.pointer ⟨.up ctx.primary,q,mods',stamp⟩,false⟩).deliveries =
-      [⟨r,.up ctx.primary ⟨.up ctx.primary,q,mods',stamp⟩ true⟩] := by
+      [⟨{r with press},.up ctx.primary ⟨.up ctx.primary,q,mods',stamp⟩ true⟩] := by
   intro held
+  have live : refresh ctx {r with press} = some {r with press} := by rw [refresh_with,live]; rfl
   have tap (t : Nat) (lower : now ≤ t) (upper : t ≤ now + ctx.tapLimit) :=
     Gesture.Press.tap_click (config ctx) rfl now t ⟨.down ctx.primary,p,mods,stamp⟩
       ⟨.up ctx.primary,q,mods',stamp⟩ rfl rfl lower upper near
-  obtain ⟨g,eq,pressed⟩ : ∃ g, held = some ⟨r,ctx.primary,g,stamp⟩ ∧
+  obtain ⟨g,eq,pressed⟩ : ∃ g, held = some ⟨{r with press},ctx.primary,g,stamp⟩ ∧
       g = .held ⟨⟨now,p⟩,⟨now,p⟩,0⟩ none := by
     refine ⟨_,?_,(tap later after soon).1⟩
     simp [held,step,Batch.thenDo,repair,idle,route,RawEvent.resets,start,hit]
   subst pressed
   rw [eq]
-  obtain ⟨a,b⟩ := repair_kept ctx ⟨r,ctx.primary,.held ⟨⟨now,p⟩,⟨now,p⟩,0⟩ none,stamp⟩ r live
+  obtain ⟨a,b⟩ := repair_kept ctx ⟨{r with press},ctx.primary,.held ⟨⟨now,p⟩,⟨now,p⟩,0⟩ none,stamp⟩ _ live
   simp only [step,Batch.thenDo,b,List.nil_append]
   generalize repair ctx (some _) = c at a
   obtain ⟨s,ds,paired⟩ := c
   cases a
   have time : ∃ t, tapTime (μ := μ) (lim := lim)
-      ⟨r,ctx.primary,.held ⟨⟨now,p⟩,⟨now,p⟩,0⟩ none,stamp⟩ later stamp = t ∧ now ≤ t ∧
+      ⟨{r with press},ctx.primary,.held ⟨⟨now,p⟩,⟨now,p⟩,0⟩ none,stamp⟩ later stamp = t ∧ now ≤ t ∧
         t ≤ now + ctx.tapLimit := by
     refine ⟨_,rfl,?_⟩
     cases stamp with
@@ -1209,7 +1396,8 @@ theorem click (ctx : Context μ lim) (r : Recipient μ lim) (now later : Nat) (p
       · simp
   obtain ⟨t,time,lower,upper⟩ := time
   simp only [route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,heldPointer,time,ne_eq,
-    not_true_eq_false,back,Option.map_some,BEq.rfl,Bool.true_and]
+    not_true_eq_false,back,Option.map_some,show r.owner = ({r with press} : Recipient μ lim).owner from rfl,BEq.rfl,
+    Bool.true_and]
   have ok := (tap t lower upper).2
   simp only [Gesture.Press.beginStroke] at ok
   rw [ok,Bool.or_true]
@@ -1232,6 +1420,52 @@ theorem refresh_none (ctx : Context μ lim) (r : Recipient μ lim) : refresh ctx
     exact ⟨fun _ => .inl gone,fun _ => rfl⟩
 
 /-! ## No private text decides who gets the pointer (review/PLAN.md §4b) -/
+
+private theorem words_eq (t : LaidOut μ lim) : t.words =
+    if t.style.hidden || t.source.props.hidden || t.source.props.opacity == 0 then [] else
+      t.source.props.text :: t.source.props.label :: (t.source.props.accessibilityLabel.toList ++
+        t.source.props.accessibilityValue.toList ++ t.children.toList.flatMap LaidOut.words) := by
+  rw [LaidOut.words]
+  simp
+
+/-- A cover changes no text that a view shows. -/
+theorem _root_.LeanGtk.LaidOut.words_cover (g : String → String) (t : LaidOut μ lim) : (t.cover g).words = t.words := by
+  rw [words_eq,words_eq t]
+  simp only [LaidOut.cover_source,Retained.cover_props,LaidOut.cover_style,LaidOut.cover_children,Array.toList_map,
+    List.flatMap_map]
+  have same : t.children.toList.flatMap (fun c => (c.cover g).words) = t.children.toList.flatMap LaidOut.words := by
+    simp only [List.flatMap_def]
+    congr 1
+    exact List.map_congr_left fun c mem => LaidOut.words_cover g c
+  rw [same]
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+  cases t
+  simp at h ⊢
+  omega
+
+/-- A press on a covered view keeps the same. -/
+theorem Press.of_cover (g : String → String) (t : HitTarget μ lim) : Press.of (t.cover g) = Press.of t := by
+  have tap : tapOf (t.cover g) = tapOf t := by
+    unfold tapOf HitTarget.cover
+    rw [← List.map_cons (f := LaidOut.cover g),List.findSome?_map]
+    congr 1
+    funext n
+    simp only [Function.comp,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover_onTap,Retained.cover_props]
+  simp only [Press.of,tap,show (t.cover g).node = t.node.cover g from rfl,LaidOut.words_cover]
+
+/-- It chooses the same command. -/
+theorem commandOf_cover (g : String → String) (t : HitTarget μ lim) : commandOf (t.cover g) = commandOf t := by
+  unfold commandOf HitTarget.cover
+  rw [← List.map_cons (f := LaidOut.cover g),List.find?_map]
+  have same : (fun n : LaidOut μ lim => n.source.handlers.onTap.isSome) ∘ LaidOut.cover g = (·.source.handlers.onTap.isSome) := by
+    funext n
+    simp only [Function.comp,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover_onTap]
+  rw [same]
+  cases List.find? _ (t.node :: t.ancestors) with
+  | none => rfl
+  | some n => simp only [Option.map_some,Option.bind_some,LaidOut.cover_source,Retained.cover_props]
 
 /-- Another private text in a view that gets events. -/
 def Recipient.cover (g : String → String) (r : Recipient μ lim) : Recipient μ lim := {r with target := r.target.cover g}
@@ -1269,7 +1503,7 @@ private theorem owner_same {r q : Recipient μ lim} (same : r.cover g = q.cover 
 theorem pick_same (same : a.Same g b) (p : Point) : (pick a p).map (Recipient.cover g) = (pick b p).map (Recipient.cover g) := by
   have one (c : Context μ lim) (left : c.accept = b.accept) : (pick c p).map (Recipient.cover g) =
       (hitTest (c.root.cover g) p b.accept).bind fun t =>
-        if soundPath t then (Lifecycle.owner? c.session t.id).map fun o => ⟨t,o.birth⟩ else none := by
+        if soundPath t then (Lifecycle.owner? c.session t.id).map fun o => {target := t,birth := o.birth} else none := by
     rw [hitTest_cover g _ _ _ same.blind]
     unfold pick
     rw [left]
@@ -1302,6 +1536,7 @@ theorem repair_same (same : a.Same g b) {s t : State μ lim} (held : s.map (Held
   have views : h.recipient.cover g = k.recipient.cover g := congrArg (·.recipient) held
   have found : (refresh a h.recipient).map (Recipient.cover g) = (refresh b k.recipient).map (Recipient.cover g) :=
     refresh_same same.root same.session same.accept same.blind (congrArg (·.target) views) (congrArg (·.birth) views)
+      (congrArg (·.press) views)
   have one (c : Context μ lim) (h : Held μ lim) (o) (is : refresh c h.recipient = o) :
       (repair c (some h)).state = o.map (fun r => {h with recipient := r}) ∧
         (repair c (some h)).deliveries = match o with | some _ => [] | none => [⟨h.recipient,.cancel h.button⟩] := by

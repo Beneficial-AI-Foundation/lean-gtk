@@ -45,10 +45,10 @@ theorem login_step_window : Spec.login_step_window := by
 
 theorem login_step_level : Spec.login_step_level := by
   have := Unicode.lineEndsAlone
-  intro lim account c d profile m n o v w i j later later' drive same left right quiet deaf ready ready' tell tell' inputs kept
+  intro lim account c d profile m n o v w i j later later' drive same left right quiet deaf ready ready' vowed vowed' tell tell' inputs kept
     rest plain timely free current current' before
   exact Login.turned_level (o := o) profile (same.single left right) same.shown quiet deaf
-    ⟨ready.every,ready.seated,ready.plain⟩ ⟨ready'.every,ready'.seated,ready'.plain⟩ tell tell'
+    ⟨ready.every,ready.seated,ready.plain⟩ ⟨ready'.every,ready'.seated,ready'.plain⟩ vowed vowed' tell tell'
     (inputs.reserve m.state.serial n.state.serial)
     (kept.imp_right fun h => ⟨h.1,⟨h.2.1.idle,h.2.1.told⟩,⟨h.2.2.idle,h.2.2.told⟩⟩) rest plain free timely current current' before drive
 
@@ -67,7 +67,7 @@ theorem login_step_run : Spec.login_step_run := by
   have bare := reached.bare quiet
   refine ⟨⟨bare.waiting,bare.global⟩,fun o w here => ?_⟩
   have routed := reached.routed quiet o w here
-  exact ⟨bare.windows o w here,routed.1,routed.2,fun i waits =>
+  exact ⟨bare.windows o w here,routed.1,routed.2,reached.vowed quiet here,fun i waits =>
     ⟨reached.arrives quiet here waits,reached.timely quiet here waits,reached.current quiet here waits⟩⟩
 
 theorem login_step_publish : Spec.login_step_publish := by

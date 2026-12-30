@@ -45,6 +45,8 @@ structure Fit (m : Machine lim) : Prop where
   current : ∀ (o : Owner) w i, m.state.windows[o]? = some w → (o,i) ∈ m.todo → Current m.state.model w.host i.unread
   kept : ∀ (o : Owner) w i, m.state.windows[o]? = some w → (o,i) ∈ m.todo →
     Kept w.host i ∨ (∃ e, i = .native e) ∧ Shown m.state.model w.host
+  /-- The command of a held protected button is no edit of the password. -/
+  vowed : ∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.route.Vowed Msg.Plain
   tame : Tame m
   sole : Sole m
 
@@ -397,6 +399,7 @@ theorem staged_related [Unicode.LineEndsAlone] (same : Related m n) (fit : Fit m
         · have before := same.settled o v w here there
           rw [settled_level,settled_level,todo,todo',List.flatMap_cons,List.flatMap_cons] at before
           refine turned_level profile single same.shown (fit.quiet o v here) (fit.bare.windows o v here) (reserved ready) (reserved ready')
+            (fit.vowed o v here) (fit'.vowed o w there)
             (fit.routed o v here).2 (fit'.routed o w there).2 inputs ?_ later plain (fit.arrives o v i here waits)
             (fit.timely o v i here waits) (fit.current o v i here waits) (fit'.current o w j there waits') before m.drive
           rcases fit.kept o v i here waits with stays | ⟨event,shows⟩
@@ -490,6 +493,45 @@ theorem staged_related [Unicode.LineEndsAlone] (same : Related m n) (fit : Fit m
     dsimp only
     rw [incoming.errors,incoming.refused,work.errors,work.refused]
 
+private theorem chosen_run [Unicode.LineEndsAlone] {cfg : Runtime.Config Msg lim} {serialize : Bool} (quiet : Quiet lim cfg.host)
+    {entries : List (Entry Model Msg Empty Unit lim)}
+    (run : History.Run profile (program account check) cfg .ordinary serialize m entries) (brings : ∀ e ∈ entries, Brings e) : Chose m := by
+  induction run with
+  | @start n out ok =>
+    rw [launch_seed] at ok
+    cases found : seed (program account check) cfg serialize with
+    | error err => rw [found] at ok; contradiction
+    | ok first =>
+      rw [found] at ok
+      have turn : proceed profile (program account check) first .ordinary = (n,out) := Except.ok.inj ok
+      have := (Chose.seed found).proceed (fun no => absurd (seed_waits found ⟨.main,0⟩ 0).2 no) profile .ordinary (program account check)
+      rwa [turn] at this
+  | step before ok ih =>
+    have old := fun e mem => brings e (List.mem_append_left _ mem)
+    obtain ⟨rest,t,errors,_,accepted,turn,_⟩ := advance_accepted ok
+    have bare := (Reached.accepted before old rest accepted (brings _ (List.mem_append_right _ (.head _)))).bare quiet
+    have := ((ih old).accept accepted).proceed (fun _ => bare.windows) profile .ordinary (program account check)
+    rwa [turn] at this
+  | resume before ok ih =>
+    have old := fun e mem => brings e (List.mem_append_left _ mem)
+    have := (ih old).proceed (fun _ => ((Reached.run before old).bare quiet).windows) profile .ordinary (program account check)
+    rwa [ok] at this
+  | host _ between ih => exact (ih fun e mem => brings e (List.mem_append_left _ mem)).between between
+  | rejected _ _ ih => exact ih fun e mem => brings e (List.mem_append_left _ mem)
+
+/-- **The command that a held protected button keeps is no edit of the password**, in every run. -/
+theorem Reached.vowed [Unicode.LineEndsAlone] {cfg : Runtime.Config Msg lim} {serialize : Bool} (quiet : Quiet lim cfg.host)
+    (h : Reached profile account check cfg serialize m) {o : Owner} {w : WindowState Msg lim} (here : m.state.windows[o]? = some w) :
+    w.host.route.Vowed Msg.Plain := by
+  have chosen : Chose m := by
+    cases h with
+    | run run brings => exact chosen_run quiet run brings
+    | accepted run brings _ accepted _ => exact (chosen_run quiet run brings).accept accepted
+  intro held f token kept
+  obtain ⟨x,ref,found⟩ := chosen o w here held f kept
+  rw [h.settings.2 o w here] at found
+  exact quiet.table x ref f token found
+
 /-- **Every run gives what a turn asks for.** -/
 theorem Reached.fit [Unicode.LineEndsAlone] {cfg : Runtime.Config Msg lim} {serialize : Bool} (quiet : Quiet lim cfg.host)
     (h : Reached profile account check cfg serialize m) : Fit m where
@@ -501,6 +543,7 @@ theorem Reached.fit [Unicode.LineEndsAlone] {cfg : Runtime.Config Msg lim} {seri
   timely _ _ _ here waits := h.timely quiet here waits
   current _ _ _ here waits := h.current quiet here waits
   kept _ _ _ here waits := h.shown quiet here waits
+  vowed _ _ here := h.vowed quiet here
   tame := h.tame quiet
   sole := h.sole quiet
 

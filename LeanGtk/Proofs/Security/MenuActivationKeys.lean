@@ -211,10 +211,10 @@ theorem menu_keys_row_key : Spec.menu_keys_row_key := by
 /-- The same for the release that completes a click (C-1, H-7). -/
 theorem menu_keys_row_button : Spec.menu_keys_row_button := by
   intro σ μ α lim cfg s now root p q r b model cmds shown item table e out installed default drawn still
-    free unclaimed up held clamped mem on ok props handlers given
+    free unclaimed up held clamped mem on ok props handlers free' given
   obtain ⟨tap,cmd,mem,eq,told⟩ := row_told cfg model cmds shown item installed mem on r.target props handlers
   have run := Route.native_tap cfg s now root p q r b drawn still free unclaimed up held clamped ok
-    default item.message tap given
+    default item.message tap free' given
   have user : Activation.genuine e = true := by
     have action : q.action = .up b := by
       simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
