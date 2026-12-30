@@ -10765,7 +10765,7 @@ private theorem again_posted {o : Owner} {post : Runtime.Publication Unit μ lim
 
 /-- **What a publication leaves besides the windows.** Each input that waits is a messageless one or brings back what a
 published or a closed window could not place. If no command waited, none waits. The subscriptions stay or are the ones of the
-publication, and the timers of the application send nothing new otherwise. -/
+publication, and the timers of the application send nothing new otherwise. The application gets no message. -/
 theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (a : Output μ ε) (busy : publicationIdle m = false) :
     let next := (publication profile mode p m a).1
@@ -10774,7 +10774,8 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
         next.state.subscriptions = publicationSubs p m (selection p m).2.1 (selection p m).2.2.2) ∧
       (∀ (P : Handlers μ → Prop) (Q : μ → Prop), m.state.global.Every P Q →
         (∀ x ∈ publicationSubs p m (selection p m).2.1 (selection p m).2.2.2, x.Gives Q) → next.state.global.Every P Q) ∧
-      next.state.declared = (selection p m).1 ∧ next.state.model = m.state.model := by
+      next.state.declared = (selection p m).1 ∧ next.state.model = m.state.model ∧
+      next.state.global.queue = m.state.global.queue := by
   intro next
   have flushed (n : Machine σ μ ε ρ lim) (b : Output μ ε) : (flushCommands profile n b).1.state.subscriptions =
       n.state.subscriptions ∧ (n.waiting = [] → (flushCommands profile n b).1.waiting = []) ∧
@@ -10840,7 +10841,7 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
   rw [busy]
   simp only [Bool.false_eq_true,↓reduceIte]
   unfold publishWith
-  change (_ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _)
+  change (_ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _ ∧ _)
   unfold publicationSubs selection at all ⊢
   generalize decide p m = r at all ⊢
   obtain ⟨ws,delta,slots,failed⟩ := r
@@ -10864,8 +10865,13 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
     · exact register_every (P := fun _ => P) (Q := fun _ => Q) (fun _ => every) (fun x mem _ => gives x mem) ⟨.main,0⟩
     · exact every
   have model : base.1.model = m.state.model := by rw [← hb]; split <;> rfl
+  have queue : base.1.global.queue = m.state.global.queue := by
+    rw [← hb]
+    split
+    · unfold register; dsimp only; split <;> rfl
+    · rfl
   obtain ⟨base,errs⟩ := base
-  dsimp only at heard timers model ⊢
+  dsimp only at heard timers model queue ⊢
   generalize ({a with
     removed := if m.added.isEmpty then delta.removed else []
     added := m.added.filter delta.state.live ++ delta.added
@@ -10875,16 +10881,16 @@ theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime
   have todo : ∀ x ∈ done.todo.reverse, Leftover mode p m x := fun x mem => all x (List.mem_reverse.mp mem)
   split
   · split
-    · exact ⟨todo,id,heard,timers,rfl,model⟩
+    · exact ⟨todo,id,heard,timers,rfl,model,queue⟩
     split
-    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard,timers,rfl,model⟩
+    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard,timers,rfl,model,queue⟩
     · refine ⟨fun x mem => todo x (by rw [flush_todo] at mem; exact mem),fun none_ => (flushed _ _).2.1 none_,?_,?_,(flushed _ _).2.2.2.1,
-        (flushed _ _).2.2.2.2.trans model⟩
+        (flushed _ _).2.2.2.2.trans model,(congrArg (·.queue) (flushed _ _).2.2.1).trans queue⟩
       · rw [(flushed _ _).1]
         exact heard
       · rw [(flushed _ _).2.2.1]
         exact timers
-  · exact ⟨todo,id,heard,timers,rfl,model⟩
+  · exact ⟨todo,id,heard,timers,rfl,model,queue⟩
 
 /-- A window that was never drawn hears nothing, keeps nothing and has no messages. -/
 def Unused (host : Host.Config μ lim) (w : WindowState μ lim) : Prop :=
@@ -10903,14 +10909,14 @@ theorem selection_unused (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
 /-- So is every window of a launch before its first budget. -/
 theorem seed_unused {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool} {m : Machine σ μ ε ρ lim}
     (ok : seed p cfg serialize = .ok m) :
-    m.state.subscriptions = [] ∧ ∀ (o : Owner) w, m.state.windows[o]? = some w → Unused cfg.host w := by
+    m.state.subscriptions = [] ∧ m.state.global.queue.items = #[] ∧ ∀ (o : Owner) w, m.state.windows[o]? = some w → Unused cfg.host w := by
   simp only [seed,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   split at ok <;> try contradiction
   rename_i windows success
   cases ok
-  exact ⟨rfl,openAll_fresh _ _ _ _ success (Unused cfg.host) (fun _ same => ⟨rfl,rfl,rfl,same,fun P Q given =>
+  exact ⟨rfl,rfl,openAll_fresh _ _ _ _ success (Unused cfg.host) (fun _ same => ⟨rfl,rfl,rfl,same,fun P Q given =>
     fresh_every (P := fun _ => P) (Q := fun _ => Q) (o := ⟨.main,0⟩) (same ▸ given) _ _⟩) (by simp)⟩
 
 /-- Only a request to open a window again looks at the declaration. -/

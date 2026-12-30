@@ -58,4 +58,13 @@ theorem login_step_end : Spec.login_step_end := by
   exact Runtime.shutdown_alike .same same ⟨quiet.blind [],quiet.unread [],quiet.focusBlind [],quiet.deaf⟩
     ⟨ready.every.mono fun _ h => h.speaks,ready.seated,ready.plain⟩ (ready'.every.mono fun _ h => h.speaks)
 
+theorem login_step_run : Spec.login_step_run := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m quiet reached
+  have bare := reached.bare quiet
+  refine ⟨⟨bare.waiting,bare.global⟩,fun o w here => ?_⟩
+  have routed := reached.routed quiet o w here
+  exact ⟨bare.windows o w here,routed.1,routed.2,fun i waits =>
+    ⟨reached.arrives quiet here waits,reached.timely quiet here waits,reached.current quiet here waits⟩⟩
+
 end LeanGtk.Proofs

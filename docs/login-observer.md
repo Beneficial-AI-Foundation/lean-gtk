@@ -372,7 +372,7 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 | 12 | Animations and scrolling. This reads the kind of the events, not their keys or texts. | `Runtime.animate`, `ScrollMotion.State.update`, `Output.applyTo` | wake-up time, the next picture, errors | `Runtime.update_alike`, in `login_step_window` |
 | 13 | Size, scale, appearance, a request to close | `Runtime.window`, `Runtime.update` (`scaleContext`) | size, end of the window, the next picture | `Runtime.update_alike`, in `login_step_window` |
 | 14 | What makes a new picture necessary: messages, hover, focus | `Runtime.update` (`dirty`) | whether a picture comes | `Runtime.update_alike`, in `login_step_window` |
-| 15 | After rows 5 to 9 the last waiting edit of the password has the text of the editor (`Login.settled`). | `Route`, `Login.latest` | nothing at once. If it failed, the caret would show it in the next picture. | `login_step_level` for a text, a key other than Tab, a paste, and inputs that do not reach the router. **Open** (4b.turn) for Tab, the pointer, events of the window, the clock and the answer of a task. Two of its conditions, `Login.Unowned` and `Login.Current`, are tested and not proved for every run. |
+| 15 | After rows 5 to 9 the last waiting edit of the password has the text of the editor (`Login.settled`). | `Route`, `Login.latest` | nothing at once. If it failed, the caret would show it in the next picture. | `login_step_level` for a text, a key other than Tab, a paste, and inputs that do not reach the router. **Open** (4b.turn) for Tab, the pointer, events of the window, the clock and the answer of a task. `login_step_run` proves its conditions for every run, but one: that no later input brings an edit. |
 | 16 | The commands that wait are carried out. | `Windows.flush` | receipts, errors, the request for the clipboard. The limit counts the bytes of texts that commands contain. | **open** (4b.turn) |
 | 17 | The new declaration: which windows open, close and stay | `Windows.decide`, `arrange`, `register` | windows, errors of a declaration | **open** (4b.turn) |
 | 18 | A window ends. | `Runtime.shutdown`, `Host.close` | cancelled tasks, errors, the number of turns | `Runtime.shutdown_alike`, in `login_step_end`. The router's part is `login_route`. |
@@ -426,9 +426,13 @@ def login_public_trace : Prop :=
 * **A waiting edit has the text of the editor.** `settled` compares the editor with the secret that the model will have
   when all waiting messages have arrived (`Login.latest`). It follows the step of the program, so an edit of an older field
   counts for nothing. `login_step_level` proves that a text, a key other than Tab and a paste keep this, with one portion of
-  messages after them. 4b.turn has to show it for all other inputs, and has to prove for every run that no waiting message
-  belongs to a view (`Login.Unowned`), that the field with the keyboard is the current one or the secret is about to be empty
-  (`Login.Current`), and that no window hears a subscription.
+  messages after them. 4b.turn has to show it for all other inputs.
+* **What a turn asks of one machine holds in every run** (`login_step_run`, 4b.host.run). No command waits and no window hears a
+  subscription. Every waiting message reaches the program: it may belong to a view, as the one of a button that a screen reader
+  presses, but that view is still there. The field with the keyboard is the one whose edits the program takes, or the secret is
+  about to be empty. The host must bring no edit of the password by itself, as the message of a service, of a task or of the
+  clipboard. A test shows that this is needed: with a view that failed, such an edit gives the program a secret for a field that
+  the screen does not have yet. **Open** is that a publication sends no edit. `login_step_level` asks it of the later inputs.
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
   proved for the answer to a paste (`login_route_paste`), a text event (`login_route_text`), a key (`login_route_keys`), a
   refused cut (`login_route_refused_cut`), a request for the focus (`login_route_request_focus`), the clock and the time of

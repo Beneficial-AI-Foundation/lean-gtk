@@ -2,6 +2,7 @@ import LeanGtk.App.LoginChange
 import LeanGtk.App.LoginHost
 import LeanGtk.App.LoginHost.Cut
 import LeanGtk.App.LoginHost.End
+import LeanGtk.App.LoginRun
 
 /-! # Two runs with different passwords stay related (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step)
 
@@ -54,8 +55,8 @@ answers, then
 * the public models are equal, and both secrets have the same outline in the password field.
 
 **What it asks of a window.** The handlers are those of the program and the views are plain (`Route.State.Ready`), which
-`login_route_run` proves for every run, and the window hears no subscription. The program has none, but that no window of a run
-gets one is not proved here for a restricted profile. -/
+`login_route_run` proves for every run, and the window hears no subscription. `login_step_run` proves both for each machine of a
+run at which a budget begins, also with a restricted profile. -/
 def login_step_window : Prop :=
   ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
     (m n : Login.Machine lim) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim) (k : Nat)
@@ -83,11 +84,15 @@ differently here.
 not reach the router. **It is open** for Tab, the pointer, events of the window, the clock and the answer of a task.
 
 **What it asks**, besides the conditions of `login_step_window`, for both runs or for the first of two related ones:
-* every text field on the screen tells the program its text (proved for every run, `login_step_telling`);
-* no waiting edit is for a later field than that of the program (proved for every run by `login_origin`), and no later
-  input brings an edit;
-* **not proved for every run, but tested:** no waiting message belongs to a view or a task (`Login.Unowned`), and the
-  field with the keyboard is the one whose edits the program takes, or the secret is about to be empty (`Login.Current`). -/
+* every text field on the screen tells the program its text;
+* no waiting edit is for a later field than that of the program;
+* every waiting message reaches the program (`Login.Arrives`). A message may belong to a view, as the one of a button that a
+  screen reader presses, and that view is still there;
+* the field with the keyboard is the one whose edits the program takes, or the secret is about to be empty (`Login.Current`);
+* no later input brings an edit.
+
+`login_step_run` proves all but the last for each machine of a run at which a budget begins. **The last is not proved for every
+run.** Later inputs come from the publication, and that this sends no edit is open. -/
 def login_step_level : Prop :=
   ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
     (m n : Login.Machine lim) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim)
@@ -127,5 +132,31 @@ def login_step_end : Prop :=
         (Runtime.shutdown s).Related (Login.Msg.Alike lim) (Runtime.shutdown t)) ∧
       s.keepView.Related (Login.Msg.Alike lim) t.keepView ∧
       ∀ xs ys, Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) xs ys → Runtime.schedule s xs = Runtime.schedule t ys
+
+/-- PRIMARY SPEC
+X-6, C-5. **What the statements about one window ask of a machine holds in every run.** The machine is one that a run of the
+sign-in program reaches, or the one that has just accepted the next input (`Login.Reached`), with quiet settings, with or
+without a restricted profile. Then
+
+* no command waits, and neither a window nor the application hears a subscription;
+* in each window the handlers are those of the program, the views are plain and each text field tells the program its text;
+* for each input that waits for a window: every message in it and in the queue of the window reaches the program, none is an edit
+  of a later field than that of the program, and the view with the keyboard is not behind the program in a way that counts: its
+  field is the one whose edits the program takes, or the secret is about to be empty.
+
+**What it asks of the host.** It brings no edit of the password by itself, not even one for the field of the program now: not as
+a message of a service, of a finished task or of the clipboard (`Login.Brings`). This is more than `login_origin` asks, and it is
+needed. An edit of the host can give the program a secret while the screen still shows an older field. -/
+def login_step_run : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Reached profile account check cfg serialize m →
+      (m.waiting = [] ∧ m.state.subscriptions = []) ∧
+      ∀ (o : WindowRoster.Owner) (w : WindowState Login.Msg lim), m.state.windows[o]? = some w →
+        w.subscriptions = [] ∧ w.host.route.Ready (Login.Held m.state.model.shown.field o) ∧
+        (∀ r, w.host.route.root = some r → r.Each Login.Telling) ∧
+        ∀ i, (o,i) ∈ m.todo → Login.Arrives w.host i.unread ∧
+          Login.Timely m.state.model.shown.field (Login.waiting w.host i.unread) ∧
+          Login.Current m.state.model w.host i.unread
 
 end LeanGtk.Spec
