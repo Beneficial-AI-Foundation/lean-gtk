@@ -1,3 +1,4 @@
+import LeanGtk.App.LoginObserver
 import LeanGtk.App.LoginRelation
 import Tests.Kit.Suite
 
@@ -113,6 +114,62 @@ private def answered (face : Face lim) : Result Bool := do
   let b ← run face (fun _ => .refused) bob.acts
   return !((a.zip b).all fun (m,n) => agree m n)
 
+/-! ## No picture while a message waits
+
+If a turn drew a window while the text of an edit still waits for the program, the editor would be compared with
+the old text. It would be kept for one password and made anew for another. So here a turn takes only one or two
+messages and the program gets three others before each edit by a key. The runs are compared by all that the
+observer sees. -/
+
+/-- The sign-in program with three subscriptions to keys. Their messages are for a field that does not exist. -/
+private def noisy : Program Login.Model Login.Msg Empty Unit := {Login.program "ada" (fun _ => .refused) with
+  subscriptions := fun _ => List.replicate 3 (.rawKeys fun _ => .typed 99 .empty)}
+
+private def press (l : LogicalKey) (modifiers : Modifiers := {}) : List Login.Input :=
+  [true,false].map fun down => .native main (.key {physical := 9,logical := l,down,modifiers})
+
+/-- The user types `first`, and writes `second` over its last character. -/
+private def rewritten (first second : String) : List Login.Input :=
+  press .tab ++ [.native main (.text (.commit first))] ++ press .left {shift := true} ++
+  [.native main (.text (.commit second))] ++ press .left {shift := true} ++ press .backspace ++
+  press (.character 'z') ctrl ++ press .home ++ press .delete ++ press (.character 'z') ctrl ++ press .left ++ press .tab
+
+/-- What the observer sees, the number of turns that only go on, and the number of pictures that were made while a
+message waits. -/
+private def crowded (frame queue : Nat) (first second : String) : IO (Option (List LoginObserver × Nat × Nat)) := do
+  let lim : Limits := {Limits.default with msgsPerFrame := frame,eventQueue := queue}
+  let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+  let .ok face := Face.parse lim bytes | return none
+  let cfg : Runtime.Config Login.Msg lim :=
+    {context := {fonts := .single face,constraints := .tight ⟨280,220⟩},target := {w := 280,h := 220}}
+  let .ok (m,out) := History.launch (some Login.profile) noisy cfg .ordinary true | return none
+  let early (m : Login.Machine lim) (out : Windows.Output Login.Msg Empty) : Nat :=
+    if !out.frames.isEmpty && (m.busy || m.state.windows.toList.any fun w => !w.2.host.queue.items.isEmpty) then 1 else 0
+  let mut m := m
+  let mut seen := [LoginObserver.observe ⟨none,.start out,m⟩]
+  let mut turns := 0
+  let mut bad := early m out
+  for i in rewritten first second do
+    let .ok (next,out) := History.advance (some Login.profile) noisy m i .ordinary | return none
+    seen := seen ++ [LoginObserver.observe ⟨some m,.step i out,next⟩]
+    bad := bad + early next out
+    m := next
+    for _ in [:20] do
+      if !m.busy then break
+      let (next,out) := History.proceed (some Login.profile) noisy m .ordinary
+      seen := seen ++ [LoginObserver.observe ⟨some m,.resume out,next⟩]
+      bad := bad + early next out
+      turns := turns+1
+      m := next
+  return some (seen,turns,bad)
+
+/-- In one run the new character is the old one, in the other it is not. -/
+private def patient (frame queue : Nat) : IO Bool := do
+  let some (a,turns,early) ← crowded frame queue "abc" "c" | return false
+  let some (b,_,early') ← crowded frame queue "xyz" "q" | return false
+  let some (c,_) ← crowded frame queue "xyz" "qq" | return false
+  return a == b && a != c && turns > 10 && early == 0 && early' == 0
+
 /-- The characters between these two that are not plain. -/
 private def rough (first last : Nat) : List Nat :=
   (List.range' first (last+1-first)).filter fun n => !decide (PlainChar (Char.ofNat n))
@@ -132,6 +189,8 @@ def suite : Suite where
     let x6 ← expect "all printable ASCII characters are plain" (rough 32 126 == [])
     let x7 ← expect "control: line ends, accents and flags are not" ((rough 9 14).contains 10 && (rough 9 14).contains 13 &&
       rough 0x301 0x301 == [0x301] && rough 0x1f1e6 0x1f1e6 == [0x1f1e6])
-    return x1+x2+x3+x4+x5+x6+x7
+    let x8 ← expect "one message for each turn: no picture before the text has arrived" (← patient 1 1024)
+    let x9 ← expect "the same with a full queue" (← patient 2 2)
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9
 
 end Tests.App.LoginRelation

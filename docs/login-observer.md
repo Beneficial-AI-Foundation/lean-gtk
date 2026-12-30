@@ -48,6 +48,12 @@ refused.
   a text is set while the field has the keyboard, the error comes from the new view and is a failure.
 * `UITest` stops at every error, also at a refusal. This is about tests, not about a running program.
 
+**Looked for and not found: a picture between an edit and its message.** The editor is compared with the text of the
+program when a window is drawn. If a window were drawn while the text of an edit still waits (more messages than
+`Limits.msgsPerFrame`, or a full queue), the editor would stay for one password and be made anew for another. This does
+not happen: a turn that leaves work ends before it draws (`Windows.resume`), and a window with a waiting message is
+such work. A test runs two passwords with one message for each turn and three foreign messages before each edit.
+
 Not a leak of the field, but a trap for programs:
 
 * **An empty text is not a cleared field.** If the user deletes everything and the program then sets the text to
