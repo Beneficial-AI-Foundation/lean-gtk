@@ -6,6 +6,7 @@ import LeanGtk.View.Modifiers
 import LeanGtk.View.Offset
 import LeanGtk.View.Primitives
 import LeanGtk.View.Transition
+import LeanGtk.Widgets.Alert
 import LeanGtk.Widgets.SecureField
 import LeanGtk.App.Route
 import Tests.Kit.Suite
@@ -72,6 +73,8 @@ inductive Face where
   | pair
   /-- The button moves 10 pixels to the right for two seconds when `slid` follows. -/
   | home | slid
+  /-- An `Alert` that fades in for five seconds. Its default button is under the pointer and says 1. -/
+  | alerted
   deriving DecidableEq
 
 /-- What the user or the system does. The pointer is always at half the height of the window. -/
@@ -120,6 +123,8 @@ structure Story where
   needs : List Need := []
   /-- The looks of the buttons change with an animation. -/
   motion : Bool := false
+  /-- What the clock of the device shows at the time 0, in milliseconds. -/
+  base : UInt32 := 0
 
 /-- What a loop made of a story: the messages, and when it let go of a button, each with its time. -/
 structure Played where
@@ -130,7 +135,7 @@ structure Played where
 @[noinline] def ms : Nat := 1000000
 
 /-- The stamp of an event that happened at this time, in milliseconds. -/
-def stamp (time : Nat) : UInt32 := (time/ms).toUInt32
+def Story.stamp (s : Story) (time : Nat) : UInt32 := s.base + (time/ms).toUInt32
 
 private def last (faces : List (Nat × Face)) (n : Nat) : Face := (faces[n]?.map (·.2)).getD .plain
 
@@ -170,9 +175,11 @@ def view {μ : Type} (say : Nat → μ) (f : Face) : View μ :=
       if f == .fading then layer 40 60 |>.offset ⟨20,0⟩ |>.id "fading" |>.transition .opacity
       if f == .crossing then layer 40 60 |>.offset ⟨20,0⟩ |>.id "crossing" |>.transition (.move .leading))
         |>.animation slow (value := decide (f = .opened))
-  | .absent | .arriving => (ZStack do
-      if f == .arriving then half "a" (Button "" (say 1)) |>.offset ⟨-20,0⟩ |>.id "late" |>.transition .opacity)
-        |>.animation slow (value := decide (f = .arriving))
+  | .absent | .arriving | .alerted => (ZStack do
+      if f == .arriving then half "a" (Button "" (say 1)) |>.offset ⟨-20,0⟩ |>.id "late" |>.transition .opacity
+      if f == .alerted then
+        Alert "?" "" {title := "Pay",message := say 1} |>.offset ⟨-15,-72⟩ |>.id "alert" |>.transition .opacity)
+        |>.animation slow (value := decide (f ≠ .absent))
   | .dimmed => ZStack do (HStack (spacing := 0) do button; half "nobody" View.Spacer) |>.opacity (1/2)
   | .still | .moves => ZStack do
       HStack (spacing := 0) do button; half "nobody" View.Spacer
@@ -220,8 +227,9 @@ def pictures (s : Story) (times : List Nat) : List Nat :=
   | some (t,_) => times.filter (· > t)
   | none => []
 
-/-- The settings of the router. Every button is protected, and the only stack of this kind (`Face.secret`). -/
-def secure (id : NodeId) : Bool := id.kind == .button || id.kind == .vstack
+/-- The settings of the router. Every button is protected, and the stack of `Face.secret`. That of an alert is not. -/
+def secure (id : NodeId) : Bool :=
+  id.kind == .button || id.kind == .vstack && !id.path.reversed.contains (.key (.string "alert"))
 
 /-- The recognizers of the host in this story. -/
 def recognizers {μ : Type} {lim : Limits} (s : Story) (t : HitTarget μ lim) : List Gesture.Arena.Recognizer :=
@@ -368,6 +376,20 @@ def stamps : List Story :=
     {late "a press after one of the right button that was too long" limit limit [1] with
       acts := [(100*ms,.enter),(pressed,.down 3),(limit,.up 3),(limit+1000*ms,.down),(limit+1100*ms,.up)]} ]
 
+/-- What somebody tried who wanted to break the rules for ink and stamps. -/
+def tried : List Story :=
+  -- The clock of the device begins again at 0 while the button is held.
+  let wraps := fun name (release : Nat) taps => {held name release taps with base := 0-5000,read := fun t => if pressed ≤ t then limit else t}
+  let alert := fun name (at_ : Nat) taps => press name [(0,.absent),(200*ms,.alerted)] at_ taps
+  [ wraps "the stamps wrap, and it was too long" limit [],
+    wraps "the stamps wrap, and it was not" (limit-ms) [1],
+    {held "a second press without a release does not begin the time anew" limit [] with
+      acts := [(100*ms,.enter),(pressed,.down),(limit-500*ms,.down),(limit,.up)]
+      read := fun t => if pressed ≤ t then limit else t},
+    alert "an alert still fades in" (3000*ms) [],
+    alert "the button of an alert works after its entrance" (5800*ms) [1],
+    held "the button goes, and comes again with the same name" (8000*ms) [] [(3000*ms,.absent),(3001*ms,.plain)] ]
+
 /-- Ways around the rules. -/
 def ways : List Story :=
   let mid := 5000*ms
@@ -433,7 +455,7 @@ def message : List Story :=
     twice "only the message changes between the taps" [(1100*ms,.label "Pay 5" 50)] [30] ]
 
 /-- All stories that are played today. -/
-def stories : List Story := time ++ cover ++ moving ++ painted ++ good ++ stamps ++ ways ++ message
+def stories : List Story := time ++ cover ++ moving ++ painted ++ good ++ stamps ++ tried ++ ways ++ message
 
 /-- Plays stories, and prints what differs. -/
 def checks (loop : String) (can : List Need) (play : Story → Except String Played) (stories : List Story := stories) :
