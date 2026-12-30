@@ -5,8 +5,8 @@ campaign (X-6, C-5). It was written before the proofs. It says what an observer 
 what he may learn from it, and which of this is proved, tested or open. The program is
 [App/Login.lean](../LeanGtk/App/Login.lean). The observer is
 [App/LoginObserver.lean](../LeanGtk/App/LoginObserver.lean). The tests are in [Tests/App/Login.lean](../Tests/App/Login.lean),
-[Tests/App/LoginObserver.lean](../Tests/App/LoginObserver.lean) , [Tests/App/LoginRelation.lean](../Tests/App/LoginRelation.lean)
-and [Tests/App/LoginFrame.lean](../Tests/App/LoginFrame.lean).
+[Tests/App/LoginObserver.lean](../Tests/App/LoginObserver.lean), [Tests/App/LoginRelation.lean](../Tests/App/LoginRelation.lean),
+[Tests/App/LoginFrame.lean](../Tests/App/LoginFrame.lean) and [Tests/App/LoginOrigin.lean](../Tests/App/LoginOrigin.lean).
 
 **The claim that the milestone aims at:**
 
@@ -206,6 +206,7 @@ the reader, not a boundary.
 | Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
 | The editor in two runs | `secret_pair_edits`, `secret_pair_messages`: equal caret, count, success and number of messages, for every step of the undo history | – |
 | The host between two turns | `login_step_changes`, `login_changes_exact`: every `History.Change` | – |
+| What one run keeps | `login_origin`, `login_origin_needed`, `login_origin_settings`: in every machine of a run only the password field sends an edit of the password | that a waiting edit has the text of the editor; that the editor holds no line ends |
 | One turn of the runtime | – | `login_public_step` for `step` and `resume` |
 | A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
 
@@ -251,7 +252,7 @@ have the definitions. No running code uses them.
 
 One clause of `Login.Related` is not obvious. The runtime keeps an editor if its text is that of the new view, and
 else makes a new one with the caret at the end. So the relation asks whether the editor is up to date in both runs or in
-neither (`settled`). This is part of the relation, so 4b.step has to show that every turn keeps it.
+neither (`settled`). This is part of the relation, so 4b.turn has to show that every turn keeps it.
 
 ## What two related machines show
 
@@ -262,7 +263,7 @@ neither (`settled`). This is part of the relation, so 4b.step has to show that e
   equal for each window.
 * **Next** (`login_frame_next`): the publisher draws both windows. The changed rectangles have equal places and equal
   pixels, for a part of the window, for the whole and in full screen. If a view cannot be drawn, neither can the other.
-  This is about what is drawn. The focus and the state of the router after the publication belong to 4b.step.
+  This is about what is drawn. The focus and the state of the router after the publication belong to 4b.host.
 * **All views of the program** (`login_frame_views`): only the private text of the password field differs. So the
   statement before it applies to both windows of the program.
 
@@ -272,11 +273,41 @@ function itself. Only the router reads it, when it makes the editor.
 
 ### What the host must leave out
 
-The configuration of the host has functions that get a whole view, with the private text in it. Two of them count here:
-`routing.focusable` says which views take the focus, and `routing.accept` which take the pointer. They must not look at
-the private text (`Login.Discreet`). The ordinary configuration meets this (`login_frame_settings`). The tests have a
-function of each kind that looks at the password. The one for the focus shows in the accessibility tree at once, and the one
-for the pointer in the focus after the next click.
+**Settings.** The configuration of the host has functions that get a whole view, with the private text in it, and others
+that get keys, texts or messages. `Login.Quiet` lists what they must not do. The ordinary configuration is quiet
+(`login_origin_settings`).
+
+| Setting | Rule | What a test sees without it |
+|---|---|---|
+| `focusable`, `accept` (`Login.Discreet`) | do not look at the private text | the focus in the accessibility tree at once, or after the next click |
+| `recognizers`, `onGesture` | do not look at the private text, and send no edit of the password | a click tells the program about the password |
+| `handler`, `keyReply` | are the ordinary ones. They get every new text and every key that the field leaves. | a new text or Escape does something for one password alone |
+| `shortcuts` | none on a key that types without Control, Alt or Meta | the letter of the shortcut shows itself |
+| messages of `shortcuts` and `activated` | are no edit of the password | the edit suits one of the two editors |
+
+`Quiet` also asks for an empty list of subscriptions in the settings. The runtime does not read that list, so no test
+can show a need. It is there because the statement about the settings speaks of all their messages.
+
+**Messages.** The host can bring messages of its own: `service`, `taskDone`, an answer from the clipboard, a drop. An
+edit of the password among them must have the text of both editors or of neither (`Login.Fits`). Otherwise the next
+picture keeps the editor with its caret in one run and makes a new one in the other. A test shows this. For
+`login_origin` it is enough that such an edit is for the main window and for a field that has existed.
+
+## What one run keeps
+
+[App/LoginOrigin.lean](../LeanGtk/App/LoginOrigin.lean) has the definitions and
+[Spec/Privacy/LoginOrigin.lean](../LeanGtk/Spec/Privacy/LoginOrigin.lean) the statements.
+
+`Login.Related` compares two machines. It does not say that a run of the program reaches them. If all windows of two related
+machines hear one more subscription, they are still related (`login_origin_needed`). If this subscription sends
+`typed 0 "abc"` for some key, the observer sees a difference after this key, because the text suits one of the two
+editors. A test runs this.
+
+`login_origin` closes this gap for one run alone, with quiet settings. In every machine of the run, each view that is kept or
+declared is a password field of the main window with the handlers of the program, or it has no private text and sends no
+edit. Each waiting message is no edit, or one from the main window for a field that has existed. No subscription, timer or
+setting sends any other. The general part is for any program (`Windows.History.Run.every` in
+[App/Origin.lean](../LeanGtk/App/Origin.lean)).
 
 ## Still to prove
 
@@ -293,13 +324,12 @@ def login_public_trace : Prop :=
 
 * The relation assumes something about **inputs**, and nothing about outputs.
 * `Shape` has no field "the text has changed". It would hide a return of L3.
-* **`Login.Related` alone is not enough for a turn.** It compares the views and the subscriptions that a machine holds,
-  and does not say that they are those of the program. Take two related machines with a subscription that sends
-  `typed 0 "abc"` for some key. After this key the observer sees a difference, because the text suits one of the two editors.
-  No run of the program gets there. So 4b.step has to ask for more, for example that only the password field
-  sends an edit, and has to show that every turn keeps it.
-* 4b.step needs more than `Login.Discreet` about the settings of the host: no shortcut on a plain letter and no function
-  of the host that sees keys or messages.
+* A turn needs related machines, and each of them must be one that a run with quiet settings reaches (`login_origin`).
+* **The editor holds no line ends.** The field sends `Field.singleLine` of its text. Two texts with equal outlines
+  give messages with equal outlines only if this changes neither of them. The router takes the line ends out of
+  every text before it inserts it, so this should hold for each step of the history. It is not stated yet.
+* **A waiting edit has the text of the editor.** `settled` compares the editor with the last edit that waits. To show
+  that a turn keeps it, one has to know that no edit of an older field comes after one of the present field.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
   is public.
-* The order is: 4b, 4b.edit, 4b.frame, 4b.step, 4c.
+* The order is: 4b, 4b.edit, 4b.frame, 4b.change, 4b.inv, 4b.route, 4b.host, 4b.turn, 4c.
