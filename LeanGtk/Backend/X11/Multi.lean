@@ -10556,7 +10556,7 @@ variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
 def Whole (s : State σ μ ε ρ lim) : Prop := ∀ m, s.runtime = some m → m.Tidy
 
 /-- The functions that the start of the application chose keep the bounds. -/
-def Entries (s : State σ μ ε ρ lim) : Prop :=
+def TimedEntries (s : State σ μ ε ρ lim) : Prop :=
   (∀ settings m out, s.bindings.2.2.1 settings = .ok (m,out) → m.Tidy) ∧
   (∀ m : Windows.Machine σ μ ε ρ lim, m.Tidy → (s.bindings.2.2.2 m).1.Tidy) ∧
   (∀ (m : Windows.Machine σ μ ε ρ lim) i t out, m.Tidy → s.bindings.1 m i = .ok (t,out) → t.Tidy)
@@ -10684,7 +10684,7 @@ private theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Out
   exact h
 
 private theorem deliver {rt : Windows.Machine σ μ ε ρ lim} {e : Windows.Input μ ρ} {out : Windows.Output μ ε}
-    (entry : Entries s) (h : rt.Tidy) (ok : s.deliver rt e = .ok (t,out)) : Whole t := by
+    (entry : TimedEntries s) (h : rt.Tidy) (ok : s.deliver rt e = .ok (t,out)) : Whole t := by
   simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i call
@@ -10705,14 +10705,14 @@ private theorem observe (s : State σ μ ε ρ lim) {rt : Windows.Machine σ μ 
     (e : Windows.Input μ ρ) : (s.observe rt e).2.Tidy := by
   cases e <;> first | exact h | exact timed _ h _
 
-private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε} (entry : Entries s)
+private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε} (entry : TimedEntries s)
     (h : Whole s) (own : rt.Tidy) (ok : s.ordinary rt = .ok (t,out)) : Whole t := by
   simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   split at ok
   · cases ok; exact h
   · refine deliver ?_ (observe _ ?_ _) ok
-    · unfold Entries
+    · unfold TimedEntries
       rw [(observe_still ..).2.2]
       exact entry
     · refine Windows.Machine.Tidy.restrained ?_ _ _
@@ -10720,7 +10720,7 @@ private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.O
       repeat' split
       all_goals first | exact own | exact own.interrupted _
 
-private theorem run {out : Windows.Output μ ε} (entry : Entries s) (h : Whole s) (ok : s.run = .ok (t,out)) :
+private theorem run {out : Windows.Output μ ε} (entry : TimedEntries s) (h : Whole s) (ok : s.run = .ok (t,out)) :
     Whole t := by
   unfold State.run at ok
   split at ok <;> try contradiction
@@ -10736,8 +10736,8 @@ private theorem run {out : Windows.Output μ ε} (entry : Entries s) (h : Whole 
   by_cases tick : s.tick
   · simp only [tick,↓reduceIte] at ok
     refine deliver ?_ (timed s own _) ok
-    have same : Entries (s.timed rt (s.now-s.epoch)).1 := by
-      unfold Entries
+    have same : TimedEntries (s.timed rt (s.now-s.epoch)).1 := by
+      unfold TimedEntries
       rw [(timed_still ..).2.2]
       exact entry
     exact same
@@ -10761,7 +10761,7 @@ private theorem finished {rt next : Windows.Machine σ μ ε ρ lim} {o : Owner}
     cases ok
     exact h.answered e
 
-private theorem clipboard {out : Windows.Output μ ε} (entry : Entries s) (h : Whole s)
+private theorem clipboard {out : Windows.Output μ ε} (entry : TimedEntries s) (h : Whole s)
     (ok : s.clipboard = .ok (t,out)) : Whole t := by
   simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
@@ -10775,7 +10775,7 @@ private theorem clipboard {out : Windows.Output μ ε} (entry : Entries s) (h : 
     | split at ok
 
 private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
-    {failed : Option Error} {out : Windows.Output μ ε} (entry : Entries s) (h : rt.Tidy)
+    {failed : Option Error} {out : Windows.Output μ ε} (entry : TimedEntries s) (h : rt.Tidy)
     (ok : s.settle wire rt o failed = .ok (t,out)) : Whole t := by
   simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
@@ -10784,7 +10784,7 @@ private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ
   exact commit (entry.2.1 _ h) c
 
 open Windows.Restricted.Scoped in
-private theorem grant {out : Windows.Output μ ε} (entry : Entries s) (h : Whole s) (ok : s.grant = .ok (t,out)) :
+private theorem grant {out : Windows.Output μ ε} (entry : TimedEntries s) (h : Whole s) (ok : s.grant = .ok (t,out)) :
     Whole t := by
   cases State.grant_ok ok with
   | submit _ _ runtime _ got _ prepared passed _ =>
@@ -10816,7 +10816,7 @@ private theorem grant {out : Windows.Output μ ε} (entry : Entries s) (h : Whol
 
 /-- One iteration of the loop. -/
 theorem iteration_whole {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
-    (entry : Entries b.1) (h : Whole b.1) (ok : iteration b = .ok r) : Whole r.value.1 := by
+    (entry : TimedEntries b.1) (h : Whole b.1) (ok : iteration b = .ok r) : Whole r.value.1 := by
   simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   all_goals
@@ -10836,16 +10836,16 @@ theorem iteration_whole {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ 
       | (rename_i e _; have k := read h e; cases ok; exact k)
 
 /-- One step of a connection. -/
-theorem step_whole {i : Input μ ρ} {out : Output μ ε} (entry : Entries s) (h : Whole s)
+theorem step_whole {i : Input μ ρ} {out : Output μ ε} (entry : TimedEntries s) (h : Whole s)
     (ok : step s i = .ok (t,out)) : Whole t := by
   obtain ⟨a,got,last,loop,done⟩ := step_body ok
   rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
-  have first : Entries a := by
-    unfold Entries
+  have first : TimedEntries a := by
+    unfold TimedEntries
     rw [admitted_bindings got]
     exact entry
-  have k := (loop_keeps (fun b : Batch σ μ ε ρ lim => Entries b.1 ∧ Whole b.1) (fun _ => iteration)
-    (fun _ b r inv call => ⟨by unfold Entries; rw [iteration_bindings call]; exact inv.1,
+  have k := (loop_keeps (fun b : Batch σ μ ε ρ lim => TimedEntries b.1 ∧ Whole b.1) (fun _ => iteration)
+    (fun _ b r inv call => ⟨by unfold TimedEntries; rw [iteration_bindings call]; exact inv.1,
       iteration_whole inv.1 inv.2 call⟩) _ _ _ ⟨first,admitted h got⟩ loop).2
   simp only [completeBatch,pure,Except.pure] at done
   repeat' split at done
@@ -10854,7 +10854,7 @@ theorem step_whole {i : Input μ ρ} {out : Output μ ε} (entry : Entries s) (h
     exact relink k
 
 private theorem start_entries {p : Program σ μ ε ρ} {cfg name data mode now} {out : Output μ ε}
-    (ok : start p cfg name data mode now = .ok (s,out)) : Entries s := by
+    (ok : start p cfg name data mode now = .ok (s,out)) : TimedEntries s := by
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first
@@ -10865,7 +10865,7 @@ private theorem start_entries {p : Program σ μ ε ρ} {cfg name data mode now}
          fun _ _ _ _ h call => Windows.History.advance_tidy (profile := none) call h⟩)
 
 /-- Every start chooses such functions: without a profile, with one, and with a grant for each read. -/
-theorem _root_.LeanGtk.X11.Multi.Kept.Opened.entries (h : Kept.Opened s) : Entries s := by
+theorem _root_.LeanGtk.X11.Multi.Kept.Opened.entries (h : Kept.Opened s) : TimedEntries s := by
   induction h with
   | ordinary ok => exact start_entries ok
   | inputMethod ok =>
@@ -10895,11 +10895,11 @@ theorem _root_.LeanGtk.X11.Multi.Kept.Opened.entries (h : Kept.Opened s) : Entri
 /-- Every run of successful steps, from every start. -/
 theorem run_whole {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s) (run : Turns s outs t) :
     Whole t := by
-  have both : Entries t ∧ Whole t := by
+  have both : TimedEntries t ∧ Whole t := by
     induction run with
     | refl => exact ⟨opened.entries,fun m hm => by rw [opened.empty] at hm; contradiction⟩
     | step _ ok ih =>
-      exact ⟨by unfold Entries; rw [step_bindings ok]; exact ih.1,step_whole ih.1 ih.2 ok⟩
+      exact ⟨by unfold TimedEntries; rw [step_bindings ok]; exact ih.1,step_whole ih.1 ih.2 ok⟩
   exact both.2
 
 end Neat
