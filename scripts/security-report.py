@@ -2,6 +2,7 @@
 """Join the security claims with their evidence (review/PLAN.md §10b). Run with python3 -I after `lake build`.
 
   security-report.py [--check] [--results FILE]... [--installation SET EVIDENCE] [--platform P] [--json OUT]
+  security-report.py --write                        write docs/security.md and docs/security.json; --check compares them
   security-report.py record FILE CHECK...           run checks of the table CHECKS and write their results
   security-report.py review CLAIM --by ROLE --kind person|model
                                                     show one claim and print the record of its review
@@ -17,7 +18,10 @@ Each claim ends as one of
   refused            the registry says something that is not so, or that changed since the review
 Only the first two give the sentence of the registry. For the others the answer is "unknown". A claim that is refused
 does not change another one, unless that names it as a dependency.
-Exit codes: 0 nothing refused, 1 something refused, 2 no report.
+Exit codes: 0 nothing refused, 1 something refused or a page that is out of date, 2 no report.
+
+The two pages hold only what is the same for every build of the same sources (`stable`). So they show an answer only if
+a person reviewed the sentence, and a draft as a proposal beside the answer "unknown".
 
 **Renewing a review.** `review` prints what a person has to read, and a record. It writes nothing, on purpose: the
 person pastes the record over "text_review" of that claim, in a commit of its own. It takes one claim, and only on a
@@ -76,6 +80,7 @@ CHECKS = {
                                   r"^test-profile-evidence: \d+ checks passed, 0 failed$"),
     },
 }
+NAMES = {"lean": "theorems", "static": "checks", "tests": "suites", "manual": "reviews", "deployment": "controls"}
 # What an accepted `profile-evidence.py verify` shows (docs/restricted-linux.md, "A pinned installation").
 CONTROLS = {"artifact-identity", "root-owned-installation", "device-denial", "inherited-handles", "broker-denial"}
 KINDS = {"system", "schema", "policy", "configuration", "filter", "set", "pins header", "launcher", "header", "program",
@@ -569,7 +574,8 @@ class Judge:
             "scope": {k: c[k] for k in ("application", "profile", "platform", "backend", "operation")},
             "stated_at": c["revision"], "permitted_differences": c["permitted_differences"], "exclusions": c["exclusions"],
             "dependencies": sorted(c["dependencies"]), "capabilities": c["capabilities"], "properties": self.properties(),
-            "evidence": {k: {"status": c["evidence"][k]["status"], "found": v} for k, v in parts.items()},
+            "evidence": {k: {"status": c["evidence"][k]["status"], "found": v, "open": sorted(
+                c["evidence"][k][NAMES[k]] if c["evidence"][k]["status"] == "unknown" else [])} for k, v in parts.items()},
             # Never to be read as the fingerprint of a review: that one is in the registry.
             "fingerprint_now": now and {"total": now["total"], "same_as_reviewed": c["text_review"] != "pending"
                                         and c["text_review"]["fingerprint"]["total"] == now["total"]},
@@ -627,15 +633,25 @@ def refused(report):
 
 
 def stable(report):
-    """The part that is the same for every build of the same registry, statements and pages, for a committed page: no
-    commit, platform, result, installation, line number or fingerprint."""
+    """The part that is the same for every build of the same registry, statements and pages, for the committed pages: no
+    platform, result, installation, line number or fingerprint. Its answer supposes a build that passed its checks."""
     def strip(v):
         if isinstance(v, dict):
-            return {k: strip(w) for k, w in v.items() if k not in ("line", "passed", "enforced")}
+            return {k: strip(w) for k, w in v.items() if k not in ("line", "passed", "enforced", "statements", "rest")}
         return [strip(w) for w in v] if isinstance(v, list) else v
-    drop = {"build", "fingerprint_now", "status", "answer"}
-    return strip({**{k: v for k, v in report.items() if k != "build"},
-                  "claims": {k: {a: b for a, b in c.items() if a not in drop} for k, c in report["claims"].items()}})
+    claims = {}
+    for key, c in report["claims"].items():
+        state = c["source"]["status"]
+        if state == "supported" and c["limits"]:
+            state = "supported in part"
+        new = {k: v for k, v in c.items() if k not in ("build", "source", "fingerprint_now", "status", "answer", "sentence")}
+        shown = state.startswith("supported")
+        claims[key] = {**new, "status": state, "answer": c["sentence"] if shown else "unknown",
+                       "proposed_sentence": None if shown else c["sentence"],
+                       "refused": c["source"]["refused"], "missing": c["source"]["missing"]}
+    return strip({"schema": report["schema"], "note": report["note"], "claims": claims,
+                  "applies_to": "a build of these sources that passed the named checks, on a platform of the scope. "
+                                "For every other build each answer is unknown."})
 
 
 def private(report):
@@ -649,6 +665,169 @@ def private(report):
     if any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", local) for n in names):
         return "a name of this machine or its user"
     return None
+
+
+# ---- the pages ----
+
+# For a reader who is no programmer: what each name is, and where it leads.
+PLACES = {"lean": "Any system that lean-gtk supports, since this is about one part of the program code", "linux": "Linux",
+          "linux-aarch64": "Linux on a 64-bit ARM processor", "macos": "macOS", "windows": "Windows"}
+SCREENS = {"x11": "with an X11 display", "wayland": "with a Wayland display"}
+WHAT = {
+    "check-hygiene": ("A scan of the source and of the compiled code for forbidden constructs", "scripts/check-hygiene.sh"),
+    "envscan": ("A scan of the compiled code for forbidden constructs and calls", "scripts/envscan.lean"),
+    "check-specs": ("A check that each statement has exactly one proof", "scripts/check-specs.sh"),
+    "capability-coverage": ("A check that every kind of request is on the reviewed list", "scripts/test-capability-coverage.py"),
+    "profile-evidence-policy": ("A check that the rules of the sandbox are those of the source", "docs/restricted-policy.json"),
+    "test-sealed-hello": ("Starts of the sealed program, also with each step made to fail", "scripts/test-sealed-hello.sh"),
+    "test-restricted": ("Attacks on the sandbox, each with a control", "scripts/test-restricted.sh"),
+    "sanitize": ("The C code under memory checks", "scripts/sanitize.sh"),
+    "test-profile-evidence": ("Exchanged files, which must be noticed", "scripts/test-profile-evidence.sh"),
+    "native-call-paths": ("reading every way into native code", None),
+    "display-and-broker-access": ("reading what the display and other services could do for the program", None),
+    "artifact-identity": ("the installed files are exactly the tested ones", None),
+    "root-owned-installation": ("only the administrator can change them", None),
+    "device-denial": ("the system refuses to open a device", None),
+    "inherited-handles": ("the program gets no open device from the one that starts it", None),
+    "broker-denial": ("the program cannot reach another service that could open one", None),
+}
+KIND = {"lean": "Proof", "static": "Automatic check of the code", "tests": "Test", "manual": "Review by a person",
+        "deployment": "Enforced by the installation"}
+HEAD = """\
+# What can this program do to me?
+
+<!-- Written by scripts/security-report.py --write from docs/security-claims.json. Do not edit. -->
+
+This page answers a few questions about programs made with lean-gtk. Each answer is one sentence, with its exceptions
+beside it and links to what it rests on. [security.json](security.json) says the same for programs, and
+[safety.md](safety.md) says more.
+
+## Read this first
+
+* **An answer is about one program, one system and one kind of display.** For every other system, for a changed program
+  and for a build that did not pass its checks, the answer is "unknown".
+* **"Unknown" does not mean "no", and it does not mean "yes".** It means that nobody has shown it.
+* **No proof certifies an English sentence.** A proof is about a statement in the language Lean. That a sentence here says
+  no more than its evidence is the judgment of a person. Each answer says who made it and when. Without that person the
+  answer is "unknown", and the sentence is only a proposal.
+
+| Word | Meaning |
+|---|---|
+| supported | Everything that the answer names is there, and a person reviewed the sentence. |
+| supported in part | The same. But the sentence is a part of a larger promise, and the whole promise is not proved. |
+| unknown | Something is missing: the review, a test, or what only your own installation can show. |
+| refused | The evidence does not fit the sentence, or something changed after the review. Do not rely on it. |
+
+"""
+TAIL = """\
+## What you cannot conclude
+
+* Nothing here is about a program that is not named, also if it uses lean-gtk. Ask its makers.
+* Nothing here is about another program on your computer, or about one that somebody changed.
+* A question that is not on this page has the answer "unknown".
+* Lean, the operating system, the display server and the C code between them are trusted. [safety.md](safety.md) lists them.
+
+## Ask about your own build
+
+This page cannot know your build. In a copy of the source, after `lake build`:
+
+```sh
+python3 -I scripts/security-report.py record RESULTS tests check-specs check-hygiene
+python3 -I scripts/security-report.py --results RESULTS
+```
+
+The first command runs checks and writes down what they said. The second gives the answers for that build. For the sealed
+program see [a pinned installation](restricted-linux.md#a-pinned-installation), and add `--installation SET EVIDENCE`.
+"""
+
+
+def link(path, text):
+    return f"[{text}]({path[5:] if path.startswith('docs/') else '../' + path})"
+
+
+def named(name):
+    text, path = WHAT.get(name, (name, None))
+    return link(path, text) if path else text
+
+
+def answer(c):
+    if c["status"].startswith("supported"):
+        return c["answer"]
+    if "review: nobody has reviewed the sentence" in c["missing"] and c["status"] == "unknown":
+        return f"**Not reviewed yet: unknown.** Proposed sentence: “{c['proposed_sentence']}”"
+    return f"**{c['status'].capitalize()}.** Sentence without enough evidence: “{c['proposed_sentence']}”"
+
+
+def evidence_rows(c):
+    e = c["evidence"]
+    yield "lean", [link(t["proof"]["file"], f"`{t['proof']['name'].rsplit('.', 1)[-1]}`") + ", which says "
+                   + link(t["statement"]["file"], "this") for t in e["lean"]["found"]]
+    yield "static", [named(s["check"]) for s in e["static"]["found"]]
+    yield "tests", [(named(s["suite"]) if s["suite"] in WHAT else link(s["file"], f"`{s['suite']}`"))
+                    + ("; refusals tested: " + ", ".join(f"“{d}”" for d in s["denials"]) if s["denials"] else "") for s in e["tests"]["found"]]
+    yield "manual", [link(m["document"], named(m["review"])) + f", by {m['by']}" for m in e["manual"]["found"]]
+    yield "deployment", [named(d["control"]) for d in e["deployment"]["found"]]
+
+
+def page(data, order):
+    """docs/security.md from the stable part."""
+    out = [HEAD, "## The questions\n\n| Question | Short answer | Exceptions |\n|---|---|---|\n"]
+    for key in order:
+        c = data["claims"][key]
+        out.append(f"| [{c['question']}](#{key.replace('.', '')}) | {answer(c)} | {' '.join(c['exclusions'])} |\n")
+    out.append("\n")
+    for key in order:
+        c, s = data["claims"][key], data["claims"][key]["scope"]
+        out.append(f"## {key}\n\n**{c['question']}**\n\n{answer(c)}\n\n**Exceptions.** {' '.join(c['exclusions'])}\n\n")
+        out.append(f"* **Status:** {c['status']}. {c['sentence_review']}\n")
+        out.append(f"* **About:** `{s['application']}`, `{s['profile']}`. {s['operation']}.\n")
+        where = PLACES[s["platform"]] + (f", {SCREENS[s['backend']]}" if s["backend"] in SCREENS else "")
+        out.append(f"* **System:** {where}. Everywhere else: unknown.\n")
+        if c["permitted_differences"]:
+            out.append(f"* **May still differ:** {' '.join(c['permitted_differences'])}\n")
+        parts = [f"{p['id']}, “{p['promise']}”, {SAID[p['verdict']]}" for p in c["properties"]]
+        out.append(f"* **Part of these promises** of the {link('docs/property-map.md', 'property map')}: {'; '.join(parts)}.\n")
+        for reason in c["refused"]:
+            out.append(f"* **Refused:** {reason}.\n")
+        out.append("\n| Evidence | What there is |\n|---|---|\n")
+        for kind, found in evidence_rows(c):
+            text = "<br>".join(found) or "None."
+            if c["evidence"][kind]["open"]:
+                text = "**Still missing:** " + "; ".join(map(named, c["evidence"][kind]["open"])) + "."
+            if kind == "deployment" and found:
+                text = (f"Only for an installation that {link('scripts/profile-evidence.py', 'this check')} accepts, "
+                        f"{link('docs/restricted-linux.md#a-pinned-installation', 'as described here')}: " + "; ".join(found) + ".")
+            out.append(f"| {KIND[kind]} | {text} |\n")
+        out.append("\n")
+    return "".join(out) + TAIL
+
+
+def broken_links(text, folder):
+    """Links of a page that lead nowhere in this repository."""
+    def headings(t):
+        return {re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^#+ (.*)$", t, re.M)}
+    for target in re.findall(r"\]\(([^)]*)\)", text):
+        path, _, anchor = target.partition("#")
+        file = folder / path
+        if path and (not file.resolve().is_relative_to(ROOT) or not file.is_file()):
+            yield target
+        elif anchor and anchor not in headings(file.read_text(encoding="utf-8") if path else text):
+            yield target
+
+
+def pages(report, order):
+    data = stable(report)
+    text = page(data, order)
+    # The page that --write makes next is no reason to stop.
+    broken = [x for x in broken_links(text, ROOT / "docs") if x != "security.json"]
+    if broken:
+        raise Refused(f"docs/security.md would have links that lead nowhere: {', '.join(broken)}")
+    return {"docs/security.md": text, "docs/security.json":
+            json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False) + "\n"}
+
+
+def stale(wanted):
+    return [n for n, text in wanted.items() if not (ROOT / n).is_file() or (ROOT / n).read_bytes() != text.encode()]
 
 
 def show(report):
@@ -731,6 +910,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--registry", type=Path, default=ROOT / "docs/security-claims.json", help=argparse.SUPPRESS)
     parser.add_argument("--check", action="store_true", help="print only what is refused")
+    parser.add_argument("--write", action="store_true", help="write the pages")
     parser.add_argument("--results", action="append", default=[], metavar="FILE")
     parser.add_argument("--installation", nargs=2, metavar=("SET", "EVIDENCE"))
     parser.add_argument("--platform", default=host())
@@ -760,12 +940,20 @@ def main():
         problem = private(report)
         if problem:
             raise Refused(f"the report would contain {problem}")
+        wanted = pages(report, list(x["registry"]["claims"]))
     except (Refused, ValueError, OSError) as e:
         print(f"security-report: {e}", file=sys.stderr)
         return 2
     if args.json:
         args.json.write_text(json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8",
                              newline="\n")
+    if args.write:
+        for name in stale(wanted):
+            (ROOT / name).write_bytes(wanted[name].encode())
+            print(f"security-report: wrote {name}")
+    old = stale(wanted) if args.check else []
+    for name in old:
+        print(f"error: {name} is out of date; run python3 -I scripts/security-report.py --write", file=sys.stderr)
     if not args.check:
         show(report)
     else:
@@ -777,7 +965,7 @@ def main():
         count = {s: sum(c["status"] == s for c in report["claims"].values())
                  for s in ("supported", "supported in part", "unknown", "refused")}
         print("security-report: " + ", ".join(f"{n} {s}" for s, n in count.items()))
-    return int(refused(report))
+    return int(refused(report) or bool(old))
 
 
 if __name__ == "__main__":

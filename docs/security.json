@@ -1,0 +1,569 @@
+{
+ "applies_to": "a build of these sources that passed the named checks, on a platform of the scope. For every other build each answer is unknown.",
+ "claims": {
+  "hello.camera": {
+   "answer": "unknown",
+   "capabilities": [],
+   "dependencies": [],
+   "evidence": {
+    "deployment": {
+     "found": [],
+     "open": [
+      "artifact-identity",
+      "broker-denial",
+      "device-denial",
+      "inherited-handles"
+     ],
+     "status": "unknown"
+    },
+    "lean": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "manual": {
+     "found": [],
+     "open": [
+      "display-and-broker-access",
+      "native-call-paths"
+     ],
+     "status": "unknown"
+    },
+    "static": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "tests": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    }
+   },
+   "exclusions": [
+    "The command list cannot establish device isolation.",
+    "Receiving a supplied picture is a separate operation."
+   ],
+   "limits": [
+    "C-0 is only partly proved",
+    "C-5 is only partly proved"
+   ],
+   "missing": [
+    "deployment: artifact-identity is not there yet",
+    "deployment: broker-denial is not there yet",
+    "deployment: device-denial is not there yet",
+    "deployment: inherited-handles is not there yet",
+    "manual: display-and-broker-access is not there yet",
+    "manual: native-call-paths is not there yet",
+    "review: nobody has reviewed the sentence"
+   ],
+   "permitted_differences": [],
+   "properties": [
+    {
+     "id": "C-0",
+     "promise": "The toolkit has no effect outside a fixed list",
+     "verdict": "PARTLY PROVED"
+    },
+    {
+     "id": "C-5",
+     "promise": "Nothing else leaves the process",
+     "verdict": "PARTLY PROVED"
+    }
+   ],
+   "proposed_sentence": "Camera access is unknown for this unrestricted build.",
+   "question": "Can this executable access my camera?",
+   "refused": [],
+   "scope": {
+    "application": "demo-hello",
+    "backend": "x11",
+    "operation": "Opening a camera directly or through a broker",
+    "platform": "linux",
+    "profile": "unrestricted"
+   },
+   "sentence_review": "Nobody has reviewed this sentence.",
+   "stated_at": "b873802b10c98bd73e134c5ae4fc432a546743e4",
+   "status": "unknown"
+  },
+  "hello.clipboard": {
+   "answer": "unknown",
+   "capabilities": [
+    "clipboardRead",
+    "clipboardWrite",
+    "fieldPaste"
+   ],
+   "dependencies": [],
+   "evidence": {
+    "deployment": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "lean": {
+     "found": [
+      {
+       "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+       ],
+       "description": "C-0, C-5. `hello_no_clipboard` for every restricted launch of Hello, so also for the default one, and with one result more. In every finite run: * no report and no slot has a request to read or write the clipboard or to paste into a field; * the backend refuses to submit any command, and no iteration submits a read or a claim; * no transfer is in progress at any point. This holds at every point of every turn, also before a later failure. The display can still send selection events, and the connection answers its protocol.",
+       "kind": "PRIMARY",
+       "proof": {
+        "file": "LeanGtk/Proofs/Privacy/Capabilities.lean",
+        "name": "LeanGtk.Proofs.hello_launch_no_clipboard"
+       },
+       "statement": {
+        "file": "LeanGtk/Spec/Privacy/Capabilities.lean",
+        "name": "LeanGtk.Spec.hello_launch_no_clipboard"
+       }
+      },
+      {
+       "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+       ],
+       "description": "C-0. The restricted greeting starts with every access: it sends the 12-byte setup of an anonymous connection, and its first turn succeeds under every pacing setting of the host. So the statements about its runs are not empty.",
+       "kind": "SECONDARY",
+       "proof": {
+        "file": "LeanGtk/Proofs/Privacy/Capabilities.lean",
+        "name": "LeanGtk.Proofs.hello_launch_witness"
+       },
+       "statement": {
+        "file": "LeanGtk/Spec/Privacy/Capabilities.lean",
+        "name": "LeanGtk.Spec.hello_launch_witness"
+       }
+      }
+     ],
+     "open": [],
+     "status": "required"
+    },
+    "manual": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "static": {
+     "found": [
+      {
+       "check": "check-hygiene"
+      },
+      {
+       "check": "check-specs"
+      },
+      {
+       "check": "capability-coverage"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    },
+    "tests": {
+     "found": [
+      {
+       "denials": [
+        "render despite denied clipboard commands with and without serialization"
+       ],
+       "file": "Tests/App/Capabilities.lean",
+       "suite": "app.capabilities"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    }
+   },
+   "exclusions": [
+    "Incoming selection events and protocol replies remain possible.",
+    "Native code and the display server are outside the pure proof."
+   ],
+   "limits": [
+    "C-0 is only partly proved",
+    "C-5 is only partly proved"
+   ],
+   "missing": [
+    "review: nobody has reviewed the sentence"
+   ],
+   "permitted_differences": [
+    "The greeting and the displayed pixels can change."
+   ],
+   "properties": [
+    {
+     "id": "C-0",
+     "promise": "The toolkit has no effect outside a fixed list",
+     "verdict": "PARTLY PROVED"
+    },
+    {
+     "id": "C-5",
+     "promise": "Nothing else leaves the process",
+     "verdict": "PARTLY PROVED"
+    }
+   ],
+   "proposed_sentence": "The restricted X11 backend issues no clipboard read, paste or ownership request for Hello.",
+   "question": "Does restricted Hello request the clipboard?",
+   "refused": [],
+   "scope": {
+    "application": "restricted-hello",
+    "backend": "x11",
+    "operation": "Application clipboard reads and writes through the restricted backend",
+    "platform": "linux",
+    "profile": "hello"
+   },
+   "sentence_review": "Nobody has reviewed this sentence.",
+   "stated_at": "f10fe93df7ca9911bd2536227509ac9f4c848d0e",
+   "status": "unknown"
+  },
+  "password.copy-cut": {
+   "answer": "unknown",
+   "capabilities": [
+    "clipboardWrite"
+   ],
+   "dependencies": [],
+   "evidence": {
+    "deployment": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "lean": {
+     "found": [
+      {
+       "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+       ],
+       "description": "X-6. While a secret field has the keyboard, no input makes the router ask for a write. A view is secret if it is a `SecureField` or has that accessible role. The keys for copy and cut do nothing in it: a cut deletes nothing. The key for paste may ask to read the clipboard, and that is all that can be asked.",
+       "kind": "PRIMARY",
+       "proof": {
+        "file": "LeanGtk/Proofs/Security/FieldClipboard.lean",
+        "name": "LeanGtk.Proofs.field_copy_secret"
+       },
+       "statement": {
+        "file": "LeanGtk/Spec/Security/FieldClipboard.lean",
+        "name": "LeanGtk.Spec.field_copy_secret"
+       }
+      },
+      {
+       "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+       ],
+       "description": "X-6. For every selection, history, composition and activation, neither copy nor cut on a secret editor can produce a clipboard command.",
+       "kind": "PRIMARY",
+       "proof": {
+        "file": "LeanGtk/Proofs/Security/SecretFields.lean",
+        "name": "LeanGtk.Proofs.secret_copy"
+       },
+       "statement": {
+        "file": "LeanGtk/Spec/Security/SecretFields.lean",
+        "name": "LeanGtk.Spec.secret_copy"
+       }
+      }
+     ],
+     "open": [],
+     "status": "required"
+    },
+    "manual": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "static": {
+     "found": [
+      {
+       "check": "check-hygiene"
+      },
+      {
+       "check": "check-specs"
+      },
+      {
+       "check": "capability-coverage"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    },
+    "tests": {
+     "found": [
+      {
+       "denials": [
+        "a secret field leaves the clipboard alone and keeps its text"
+       ],
+       "file": "Tests/App/FieldClipboard.lean",
+       "suite": "app.fieldClipboard"
+      },
+      {
+       "denials": [
+        "copy and cut issue no requests after editing"
+       ],
+       "file": "Tests/Widgets/SecureField.lean",
+       "suite": "widgets.securefield"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    }
+   },
+   "exclusions": [
+    "An application that knows the text can request a separate write.",
+    "Paste can request a read."
+   ],
+   "limits": [],
+   "missing": [
+    "review: nobody has reviewed the sentence"
+   ],
+   "permitted_differences": [
+    "Selection, history, composition and activation may vary."
+   ],
+   "properties": [
+    {
+     "id": "X-6",
+     "promise": "A password field shows only a length",
+     "verdict": "PROVED"
+    }
+   ],
+   "proposed_sentence": "The built-in password field issues no clipboard write for Copy or Cut.",
+   "question": "Can Copy or Cut put this password on the clipboard?",
+   "refused": [],
+   "scope": {
+    "application": "lean-gtk",
+    "backend": "field-router",
+    "operation": "Copy and Cut in a focused secret field",
+    "platform": "lean",
+    "profile": "built-in-secure-field"
+   },
+   "sentence_review": "Nobody has reviewed this sentence.",
+   "stated_at": "b873802b10c98bd73e134c5ae4fc432a546743e4",
+   "status": "unknown"
+  },
+  "pulse.recording": {
+   "answer": "unknown",
+   "capabilities": [],
+   "dependencies": [],
+   "evidence": {
+    "deployment": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "lean": {
+     "found": [
+      {
+       "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+       ],
+       "description": "M-9, the closed command set. Every frame the sound client encodes is one of two things. Either it is a control frame, and then the first value of its payload, bytes 20 to 24 of the frame, is a command number from this list and nothing else: 3 create a playback stream, 4 delete a playback stream, 8 authenticate, 9 set this client's own name, 12 drain, 14 ask for a playback stream's latency, 41 pause or resume, 42 flush. So no frame carries a command that opens a record stream (5), uploads or plays a sample (15 to 18), loads a module (51), changes the volume or mute of a sink (36, 39), changes the default sink or source (44, 45), or kills another client (48) or stream (49, 50). Or it is an audio frame: its channel is not the control channel, its payload is exactly the audio bytes the caller gave, and it is appended at the stream's write index. Which number belongs to which request is also stated.",
+       "kind": "PRIMARY",
+       "proof": {
+        "file": "LeanGtk/Proofs/Privacy/AudioFootprint.lean",
+        "name": "LeanGtk.Proofs.pulse_closed_commands"
+       },
+       "statement": {
+        "file": "LeanGtk/Spec/Privacy/AudioFootprint.lean",
+        "name": "LeanGtk.Spec.pulse_closed_commands"
+       }
+      }
+     ],
+     "open": [],
+     "status": "required"
+    },
+    "manual": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "static": {
+     "found": [
+      {
+       "check": "check-hygiene"
+      },
+      {
+       "check": "check-specs"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    },
+    "tests": {
+     "found": [
+      {
+       "denials": [
+        "every fixed byte of a creation request, every command number"
+       ],
+       "file": "Tests/Pulse/Request.lean",
+       "suite": "pulse.request"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    }
+   },
+   "exclusions": [
+    "Other APIs, processes and the sound server are outside the encoder proof."
+   ],
+   "limits": [],
+   "missing": [
+    "review: nobody has reviewed the sentence"
+   ],
+   "permitted_differences": [
+    "Packet payloads and encoding limits may vary."
+   ],
+   "properties": [
+    {
+     "id": "M-9",
+     "promise": "The sound client cannot record or change the server",
+     "verdict": "PROVED"
+    }
+   ],
+   "proposed_sentence": "The PulseAudio request encoder excludes the command that creates a recording stream.",
+   "question": "Can this encoder request recording?",
+   "refused": [],
+   "scope": {
+    "application": "lean-gtk",
+    "backend": "pulse",
+    "operation": "Creation of a recording stream in a successfully encoded request",
+    "platform": "lean",
+    "profile": "pulse-request-encoder"
+   },
+   "sentence_review": "Nobody has reviewed this sentence.",
+   "stated_at": "b873802b10c98bd73e134c5ae4fc432a546743e4",
+   "status": "unknown"
+  },
+  "sealed-hello.camera": {
+   "answer": "unknown",
+   "capabilities": [],
+   "dependencies": [],
+   "evidence": {
+    "deployment": {
+     "found": [
+      {
+       "control": "artifact-identity"
+      },
+      {
+       "control": "root-owned-installation"
+      },
+      {
+       "control": "device-denial"
+      },
+      {
+       "control": "inherited-handles"
+      },
+      {
+       "control": "broker-denial"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    },
+    "lean": {
+     "found": [],
+     "open": [],
+     "status": "unknown"
+    },
+    "manual": {
+     "found": [],
+     "open": [
+      "display-and-broker-access",
+      "native-call-paths"
+     ],
+     "status": "unknown"
+    },
+    "static": {
+     "found": [
+      {
+       "check": "profile-evidence-policy"
+      },
+      {
+       "check": "envscan"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    },
+    "tests": {
+     "found": [
+      {
+       "denials": [],
+       "file": "scripts/test-sealed-hello.sh",
+       "suite": "test-sealed-hello"
+      },
+      {
+       "denials": [
+        "open a device",
+        "broker with a path",
+        "abstract broker",
+        "recvmsg"
+       ],
+       "file": "scripts/test-restricted.sh",
+       "suite": "test-restricted"
+      },
+      {
+       "denials": [],
+       "file": "scripts/sanitize.sh",
+       "suite": "sanitize"
+      },
+      {
+       "denials": [],
+       "file": "scripts/test-profile-evidence.sh",
+       "suite": "test-profile-evidence"
+      }
+     ],
+     "open": [],
+     "status": "required"
+    }
+   },
+   "exclusions": [
+    "Programs on the same X11 screen are not isolated from it.",
+    "Receiving a supplied picture is a separate operation.",
+    "The kernel, launcher, loader, C library, Lean runtime, root and other processes of the user are trusted.",
+    "The evidence file has no signature."
+   ],
+   "limits": [
+    "C-0 is only partly proved",
+    "C-5 is only partly proved",
+    "S-1 is tested or scanned, not proved"
+   ],
+   "missing": [
+    "manual: display-and-broker-access is not there yet",
+    "manual: native-call-paths is not there yet",
+    "review: nobody has reviewed the sentence"
+   ],
+   "permitted_differences": [],
+   "properties": [
+    {
+     "id": "C-0",
+     "promise": "The toolkit has no effect outside a fixed list",
+     "verdict": "PARTLY PROVED"
+    },
+    {
+     "id": "C-5",
+     "promise": "Nothing else leaves the process",
+     "verdict": "PARTLY PROVED"
+    },
+    {
+     "id": "S-1",
+     "promise": "Every definition of the verified tree is total and pure",
+     "verdict": "TESTED ONLY"
+    }
+   ],
+   "proposed_sentence": "No, not by itself, for an installation that profile-evidence.py verify accepts. Otherwise unknown.",
+   "question": "Can this program open my camera?",
+   "refused": [],
+   "scope": {
+    "application": "sealed-hello",
+    "backend": "x11",
+    "operation": "Opening a camera device, reaching a camera service over a socket of its own, or receiving an open device from the display",
+    "platform": "linux-aarch64",
+    "profile": "pinned-installation"
+   },
+   "sentence_review": "Nobody has reviewed this sentence.",
+   "stated_at": "6f9a49ce87bcefebf5dcb5e0bca6183e1785fad6",
+   "status": "unknown"
+  }
+ },
+ "note": "A Lean proof certifies its statement in Lean. No theorem certifies the English sentence beside it: that a sentence says no more than its evidence is the judgment of the reviewer named with it.",
+ "schema": 1
+}

@@ -273,6 +273,27 @@ class ReportTest(unittest.TestCase):
         self.x["graph"]["specs"][0]["spec"]["line"] = 99
         self.assertEqual(one, S["stable"](S["build"](self.x)))
 
+    def test_page(self):
+        def row(key):
+            data = S["stable"](S["build"](self.x))
+            text = S["page"](data, sorted(self.claims))
+            return data["claims"][key], next(line for line in text.splitlines() if line.startswith("| [") and f"(#{key})" in line)
+        c, line = row("wide")
+        self.assertEqual((c["status"], c["proposed_sentence"]), ("supported in part", None))
+        self.assertIn(f"| {self.wide['answer']} | Everything else. |", line)
+        for change, word in ((lambda: self.wide.update(text_review="pending"), "Not reviewed yet: unknown."),
+                             (lambda: reviewed(self.x, "wide", "model"), "Unknown."),
+                             (lambda: self.wide.update(answer="It is safe."), "Refused.")):
+            change()
+            c, line = row("wide")
+            self.assertEqual((c["answer"], c["proposed_sentence"]), ("unknown", self.wide["answer"]))
+            self.assertIn(f"| **{word}** ", line)
+            self.assertIn(self.claims["narrow"]["answer"], row("narrow")[1])
+
+    def test_links(self):
+        text = "[a](safety.md) [b](safety.md#no-such-place) [c](gone.md) [d](../../out.md) [e](#here)\n## Here\n"
+        self.assertEqual(list(S["broken_links"](text, ROOT / "docs")), ["safety.md#no-such-place", "gone.md", "../../out.md"])
+
 
 class VerifierTest(unittest.TestCase):
     """The answers of profile-evidence.py. Its own test plants the substitutions."""
