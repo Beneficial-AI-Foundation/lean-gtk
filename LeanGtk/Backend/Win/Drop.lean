@@ -27,7 +27,7 @@ of the event decoder. -/
 def notice? (b : ByteArray) : Result (Option Notice) := do
   if b.extract 0 4 != ⟨#[16, 0, 0, 0]⟩ then return none
   let (r, rest) ← Event.parse b
-  if rest.pos != 128 || b.size != 128 || r.code == 0 ||
+  if rest.pos != 136 || b.size != 136 || r.code == 0 ||
       r != { tag := 16, code := r.code, x := r.x, y := r.y } then
     throw (.malformed "Win32" 0 "drop record")
   return some ⟨r.x, r.y, r.code⟩

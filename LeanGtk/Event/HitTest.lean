@@ -1,3 +1,4 @@
+import LeanGtk.Tree.Origin
 import LeanGtk.Tree.ToLayout
 
 /-! # Pointer targets in presented geometry (Plan.md §3.3, §4.6 H-1)
@@ -220,5 +221,107 @@ theorem miss_iff (t : LaidOut μ lim) (p : Point) (accept : Retained μ → Bool
     hitTest t p accept = none ↔ ∀ n ∈ paintOrder t, ¬n.Eligible accept p := by
   simp [hitTest, frontToBack_eq, accepts_iff]
 
+/-- There is one target for each node, and its ancestors are levels of the tree. -/
+theorem paintOrder_depth (t : LaidOut μ lim) (as : List (LaidOut μ lim)) :
+    (paintOrder t as).length = Nested.nodes t ∧
+      ∀ n ∈ paintOrder t as, n.ancestors.length + Nested.depth n.node ≤ as.length + Nested.depth t := by
+  constructor
+  · induction t using Nested.induct generalizing as with | step t ih =>
+    rw [paintOrder,List.length_cons,List.length_flatMap,Nested.nodes_eq]
+    have each : (t.children.attach.toList.map fun c => (paintOrder c.val (t :: as)).length) =
+        (Nested.kids t).map Nested.nodes := by
+      rw [show (Nested.kids t).map Nested.nodes =
+        t.children.attach.toList.map (fun c => Nested.nodes c.val) by simp [Nested.kids]]
+      exact List.map_congr_left fun c _ => ih c.val (Array.mem_toList_iff.mpr c.property) _
+    rw [each]
+    omega
+  · induction t using Nested.induct generalizing as with | step t ih =>
+    intro n mem
+    rw [paintOrder] at mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact Nat.le_refl _
+    · obtain ⟨c,_,mem⟩ := List.mem_flatMap.mp mem
+      have kid : c.val ∈ Nested.kids t := Array.mem_toList_iff.mpr c.property
+      have := ih c.val kid (t :: as) n mem
+      have := Nested.depth_kid kid
+      simp only [List.length_cons] at *
+      omega
+
 end HitTarget
+
+/-! ## Where the handlers of a target come from (review/PLAN.md §4b.inv) -/
+
+/-- The view and all views around it have handlers with this property. -/
+def HitTarget.Every (P : Handlers μ → Prop) (t : HitTarget μ lim) : Prop :=
+  ∀ a ∈ t.node :: t.ancestors, P a.source.handlers
+
+/-- Every target of a tree has the handlers of the tree. -/
+theorem HitTarget.Every.of_route {P : Handlers μ → Prop} {root n : LaidOut μ lim} {as : List (LaidOut μ lim)}
+    (from_ : root.Every P) (r : Route root n as) : HitTarget.Every P ⟨n,as⟩ := by
+  have go : Nested.Part root n ∧ HitTarget.Every P ⟨n,as⟩ := by
+    induction r with
+    | self => exact ⟨.self,List.forall_mem_singleton.mpr from_.own.own⟩
+    | child _ mem ih =>
+      have part := ih.1.kid (Array.mem_toList_iff.mpr mem)
+      exact ⟨part,List.forall_mem_cons.mpr ⟨(from_ _ part).own,ih.2⟩⟩
+  exact go.2
+
+theorem HitTarget.Every.of_mem {P : Handlers μ → Prop} {root : LaidOut μ lim} (from_ : root.Every P)
+    {t : HitTarget μ lim} (mem : t ∈ frontToBack root) : t.Every P := by
+  rw [frontToBack_eq,List.mem_reverse] at mem
+  exact .of_route from_ (route_of_mem root root [] t mem .self)
+
+/-- Every target of a tree has a nature of the tree. -/
+theorem HitTarget.nature_of_mem {R : Nature μ → Prop} {root : LaidOut μ lim} (from_ : root.Each R)
+    {t : HitTarget μ lim} (mem : t ∈ frontToBack root) : R t.node.source.nature := by
+  rw [frontToBack_eq,List.mem_reverse] at mem
+  have go {n : LaidOut μ lim} {as : List (LaidOut μ lim)} (r : Route root n as) : Nested.Part root n := by
+    induction r with
+    | self => exact .self
+    | child _ mem ih => exact ih.kid (Array.mem_toList_iff.mpr mem)
+  exact (from_ _ (go (route_of_mem root root [] t mem .self))).own
+
+/-! ## A private text hits nothing (review/PLAN.md §4b) -/
+
+/-- A view with those around it, with the private texts changed by `g`. -/
+def HitTarget.cover (g : String → String) (n : HitTarget μ lim) : HitTarget μ lim :=
+  ⟨n.node.cover g,n.ancestors.map (LaidOut.cover g)⟩
+
+private theorem HitTarget.paintOrder_cover (g : String → String) (t : LaidOut μ lim)
+    (above : List (LaidOut μ lim)) :
+    paintOrder (t.cover g) (above.map (LaidOut.cover g)) = (paintOrder t above).map (HitTarget.cover g) := by
+  induction t using Nested.induct generalizing above with | step t ih =>
+  have walk (x : LaidOut μ lim) (as : List (LaidOut μ lim)) : paintOrder x as =
+      ⟨x,as⟩ :: x.children.toList.flatMap fun c => paintOrder c (x :: as) := by
+    have plain : x.children.toList = x.children.attach.toList.map Subtype.val := by simp
+    rw [paintOrder,plain,List.flatMap_map]
+  rw [walk,walk t,LaidOut.cover_children,Array.toList_map,List.flatMap_map,List.map_cons,List.map_flatMap]
+  refine congrArg (HitTarget.cover g ⟨t,above⟩ :: ·) ?_
+  rw [List.flatMap_def,List.flatMap_def]
+  exact congrArg List.flatten (List.map_congr_left fun c m => ih c m (t :: above))
+
+/-- The targets of a covered tree are the covered targets, from front to back. -/
+theorem HitTarget.frontToBack_cover (g : String → String) (t : LaidOut μ lim) :
+    frontToBack (t.cover g) = (frontToBack t).map (HitTarget.cover g) := by
+  rw [frontToBack_eq,frontToBack_eq,List.map_reverse]
+  exact congrArg _ (paintOrder_cover g t [])
+
+theorem HitTarget.accepts_cover (g : String → String) (accept : Retained μ → Bool)
+    (blind : ∀ r, accept (r.cover g) = accept r) (p : Point) (n : HitTarget μ lim) :
+    (n.cover g).accepts accept p = n.accepts accept p := by
+  have one : (allows p ∘ LaidOut.cover g : LaidOut μ lim → Bool) = allows p := funext fun t => by
+    simp only [Function.comp_apply,allows,LaidOut.cover_style,LaidOut.cover_source,Retained.cover_props,
+      LaidOut.cover_box,LaidOut.cover_frame,LaidOut.cover_clip]
+  simp only [accepts,HitTarget.cover,LaidOut.cover_source,blind,LaidOut.cover_frame,List.all_map,one,
+    show allows p (n.node.cover g) = allows p n.node from congrFun one n.node]
+
+/-- The pointer meets the same view, whatever its private text is. -/
+theorem hitTest_cover (g : String → String) (t : LaidOut μ lim) (p : Point) (accept : Retained μ → Bool)
+    (blind : ∀ r, accept (r.cover g) = accept r) :
+    hitTest (t.cover g) p accept = (hitTest t p accept).map (HitTarget.cover g) := by
+  unfold hitTest
+  rw [HitTarget.frontToBack_cover,List.find?_map]
+  exact congrArg (fun q => ((HitTarget.frontToBack t).find? q).map (HitTarget.cover g))
+    (funext (HitTarget.accepts_cover g accept blind p))
+
 end LeanGtk

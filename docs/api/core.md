@@ -25,6 +25,7 @@ say what went wrong; none carries a closure, so errors compare with `DecidableEq
 - `.invalidArgument (what : String)` — A caller passed an argument outside a function's domain.
 - `.notFound (what : String)` — A looked-up item (resource, node, glyph, atom, …) does not exist.
 - `.protocol (source : String) (message : String)` — A peer (display server, D-Bus, …) named by `source` broke its protocol: `message` says how.
+- `.secretRefused` — A field for a secret, such as a password, refused a text. This says neither why nor how long the text was, because everybody who sees the error would learn it.
 
 ### `Result`
 
@@ -78,6 +79,13 @@ refers to.
 - `.audioClip` — `Limits.audioClip`: bytes in one sound file or clip.
 - `.audioStreams` — `Limits.audioStreams`: sound streams open in one session.
 - `.audioVoices` — `Limits.audioVoices`: voices in one voice pool.
+- `.commands` — `Limits.commands`: commands waiting or decided in one turn of a session.
+- `.commandBytes` — `Limits.commandBytes`: bytes of text in those commands.
+- `.activations` — `Limits.activations`: live user activations of one window.
+- `.secretLength` — `Limits.secretLength`: characters in a field for a secret.
+- `.secretCharacterBytes` — `Limits.secretCharacterBytes`: bytes in one character of a field for a secret.
+- `.secureHold` — `Limits.secureHold`: longest press on a secure action, nanoseconds.
+- `.promptQuiet` — `Limits.promptQuiet`: time without a key after a password prompt, nanoseconds.
 
 ### `Limits`
 
@@ -89,7 +97,7 @@ The resource limits of Plan.md §3.7. All sizes are counts or bytes; all duratio
 `Nat` nanoseconds. An app may lower them; `Limits.default` holds the table's values.
 
 - `side : Nat` — Largest surface side, in device pixels. Default 16 384.
-- `nodes : Nat` — Most nodes in one window's tree. Default 2²⁰.
+- `nodes : Nat` — Most nodes in one window's tree. Default 2²⁰. Also the most subscriptions of a program, and the most messages of one turn that may wait outside the queue.
 - `treeDepth : Nat` — Deepest tree, in levels. Default 256.
 - `children : Nat` — Most children of one node. Default 2²⁰.
 - `paragraphBytes : Nat` — Most bytes in one paragraph of text. Default 2²⁴.
@@ -119,6 +127,13 @@ The resource limits of Plan.md §3.7. All sizes are counts or bytes; all duratio
 - `audioClip : Nat` — Most bytes accepted from one sound file, and in one decoded clip. Default 64 MiB.
 - `audioStreams : Nat` — Most sound streams open in one session. Default 8.
 - `audioVoices : Nat` — Most voices in one voice pool. Default 64.
+- `commands : Nat := 65536` — Most commands of one session that wait or are decided in one turn, over all windows. Default 65 536.
+- `commandBytes : Nat := 67108864` — Most bytes of UTF-8 text in those commands. Default 64 MiB.
+- `activations : Nat := 65536` — Most user activations of one window that have not expired. Default 65 536.
+- `secretLength : Nat := 16384` — Most characters (extended grapheme clusters) in a field for a secret, such as a password. Default 16 384. Whoever lowers `paragraphBytes` should lower this too: the product with `secretCharacterBytes` should not be above it. Otherwise a text can be refused because of its bytes, which shows more of it than its length.
+- `secretCharacterBytes : Nat := 1024` — Most bytes of UTF-8 in one character of such a field. A letter has 1 to 4 and the longest emoji about 40, but a character may have any number of accents. Default 1 024.
+- `secureHold : Nat := 10000000000` — How long a press on a secure action may last, in nanoseconds. A press that is held this long or longer is cancelled, and its release does nothing. Default 10 s. Lower it with care: some people need seconds for one click.
+- `promptQuiet : Nat := 2000000000` — After a question to the authentication service of the desktop, keys come back to the program when none was pressed for this time, in nanoseconds. A press of the pointer brings them back at once. Default 2 s: longer than the gaps between the keys of somebody who types a password, and short enough for somebody without a pointer, who has to wait. Somebody who stops for longer in the middle of a password is not protected. Raise it for people who type slowly.
 
 ### `Limits.default`
 

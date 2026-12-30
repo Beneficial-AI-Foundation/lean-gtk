@@ -1,0 +1,179 @@
+statement	launches
+accepted_tree_depth	ordinary-or-class profile one-window
+accepted_tree_depth_hosts	ordinary-or-class profile x11-recorded
+activation_ledger_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+area_view_exists	one-window
+display_changes_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+editor_kept	ordinary-or-class profile
+editor_renewed	ordinary-or-class profile
+embed_restricted_refused	profile
+embedded_handoff_history	one-window
+field_pastes_bounded	ordinary-or-class profile x11-recorded
+first_view_exists	one-window
+fresh_hit_presented	ordinary-or-class profile
+fresh_hit_presented_single	one-window
+gate_from_presentations	ordinary-or-class profile
+gate_from_presentations_hosts	ordinary-or-class profile x11-recorded one-window
+grab_trace	ordinary-or-class profile
+grab_trace_single	one-window
+handoff_has_mint	ordinary-or-class profile x11-ordinary x11-profile x11-opened x11-recorded
+headless_write_history	one-window
+hello_launch_no_clipboard	x11-profile x11-turns
+hello_no_clipboard	x11-profile x11-turns
+hit_work_reachable	ordinary-or-class profile one-window
+kept_hit_work	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-turns one-window-native
+kept_screen_bounded	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-turns one-window-native
+kept_tree_depth	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-turns one-window-native
+last_publication_witness	profile
+latency_loop_off	profile x11-ordinary x11-profile
+latency_loop_received	scoped profile x11-ordinary x11-profile x11-scoped
+launch_drop_denied	profile x11-profile x11-turns
+launch_handoff_allowed	scoped profile x11-profile x11-turns
+live_ledger_replay	ordinary-or-class profile
+login_channels	ordinary-or-class profile
+login_logout_forgets	ordinary-or-class profile
+login_origin	ordinary-or-class profile
+login_public_step	ordinary-or-class profile
+login_public_trace	ordinary-or-class profile
+login_relation_start	profile
+login_route_run	ordinary-or-class profile
+login_step_accept	ordinary-or-class profile
+login_step_close	profile
+login_step_drawable	ordinary-or-class profile
+login_step_level	profile
+login_step_run	ordinary-or-class profile
+login_step_window	profile
+mac_made	one-window-native
+mac_native	one-window-native
+mac_paste_key	one-window-native
+multi_input_initial	x11-ordinary
+multi_pending_input_bounded	x11-ordinary x11-turns
+native_activation_ledger_bounded	one-window-native
+native_backlog_bounded	one-window-native
+native_device_loss	one-window-native
+native_fresh_hit	one-window-native
+native_gate	one-window-native
+native_grab	one-window-native
+native_lists_bounded	one-window-native
+native_paste_key	one-window-native
+native_press_made	one-window-native
+native_publication	one-window-native
+native_secure_hold	one-window-native
+native_secure_press	one-window-native
+native_stamps_short	one-window-native
+native_start_permitted	profile x11-restricted-driver
+native_start_refused	profile x11-restricted-driver
+native_total_bounded	one-window-native
+native_window_kept_bounded	one-window-native
+partial_write_bounded	profile x11-ordinary x11-profile
+portal_write_history	ordinary-or-class profile x11-ordinary x11-recorded
+portal_write_permitted	x11-ordinary
+portal_write_refused	x11-ordinary
+presentation_steps	profile
+press_made	ordinary-or-class profile
+press_made_reachable	ordinary-or-class scoped profile x11-ordinary x11-profile x11-opened x11-turns
+profile_clipboard_callback	profile
+profile_handoff_allowed	profile x11-profile x11-turns
+profile_paste_completion	profile
+profile_paste_input	profile
+profile_start_allowed	profile
+program_total_bounded	profile x11-ordinary x11-profile
+randr_monitor_reachable	profile x11-ordinary x11-profile x11-opened x11-turns
+read_at_most_once	scoped profile x11-profile
+read_denied_silent	scoped profile x11-profile
+read_has_grant	ordinary-or-class scoped profile x11-ordinary x11-profile x11-opened x11-recorded x11-turns
+restricted_drop_denied	profile x11-profile x11-turns
+restricted_runtime_run	ordinary-or-class scoped profile
+restricted_runtime_source	ordinary-or-class scoped profile
+route_last_publication	ordinary-or-class profile
+route_last_publication_hosts	ordinary-or-class profile x11-recorded one-window
+scoped_claim_refusal_history	x11-profile
+scoped_claim_slot_history	scoped profile x11-profile x11-turns
+scoped_claim_write_history	scoped profile x11-profile
+scoped_commands	scoped profile
+scoped_copy_secret	profile
+scoped_crossing	scoped profile x11-scoped x11-turns
+scoped_editor_kept	scoped profile
+scoped_editor_renewed	scoped profile
+scoped_enforced	scoped profile x11-scoped x11-turns
+scoped_field_once	scoped profile
+scoped_first_byte	scoped profile x11-profile
+scoped_gate_from_presentations	scoped profile
+scoped_grab_trace	scoped profile
+scoped_handoff_has_mint	scoped profile x11-profile x11-turns
+scoped_history	scoped profile x11-profile
+scoped_host_ledgers	scoped profile
+scoped_last_publication	scoped profile
+scoped_launch	profile x11-profile x11-turns
+scoped_ledger_replay	scoped profile
+scoped_line_editor	scoped profile
+scoped_line_password	scoped profile
+scoped_line_seated	scoped profile
+scoped_paste_input	scoped profile
+scoped_presented_x11	scoped profile x11-profile x11-turns
+scoped_publication_witness	profile
+scoped_randr_monitor_reachable	x11-profile x11-turns
+scoped_reply	scoped profile
+scoped_secure_hold_reachable	scoped profile
+scoped_secure_press_kept	scoped profile
+scoped_secure_press_reachable	scoped profile
+scoped_secure_release_reachable	scoped profile
+scoped_serial_unique	scoped profile
+scoped_transport	scoped profile x11-scoped x11-turns
+screen_composed	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-turns one-window-native
+screen_text_bounded	ordinary-or-class profile one-window
+screen_text_bounded_hosts	ordinary-or-class profile x11-recorded
+secure_hold_reachable	ordinary-or-class profile
+secure_hold_reachable_single	one-window
+secure_press_kept	ordinary-or-class profile
+secure_press_reachable	ordinary-or-class profile
+secure_press_reachable_single	one-window
+secure_release_reachable	ordinary-or-class profile
+secure_release_reachable_single	one-window
+serial_unique_across_windows	ordinary-or-class profile
+serialized_paste_input	ordinary-or-class profile
+serialized_paste_slot	profile
+settings_never_change	ordinary-or-class scoped profile x11-ordinary x11-profile x11-opened x11-turns
+shared_memory_bounded	profile x11-ordinary x11-profile x11-kept
+single_line_editor	ordinary-or-class profile
+single_line_password	ordinary-or-class profile
+single_line_seated	ordinary-or-class profile
+single_receipt_history	one-window
+single_retry_history	one-window
+single_token_history	one-window
+single_x11_handoff_history	one-window
+stored_frames_bounded	ordinary-or-class profile one-window
+stored_frames_bounded_hosts	ordinary-or-class profile x11-recorded
+vsync_loop_off	profile x11-ordinary x11-profile
+wayland_made	one-window-native
+wayland_native	one-window-native
+wayland_paste_key	one-window-native
+win_made	one-window one-window-native
+win_native	one-window one-window-native
+win_paste_key	one-window one-window-native
+win_transfer_history	one-window
+window_backlog_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+window_backlog_progress	profile
+window_history_projection	ordinary-or-class ordinary profile
+window_host_ledgers	ordinary-or-class profile
+window_lists_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+window_roster_bounded	ordinary-or-class profile x11-recorded
+window_runtime_run	ordinary
+window_runtime_source	ordinary
+windows_kept_bounded	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-turns
+write_payload_exact	scoped profile x11-scoped x11-turns
+x11_claim_refusal_history	profile x11-ordinary x11-profile x11-opened
+x11_claim_slot_history	ordinary-or-class profile x11-ordinary x11-profile x11-opened x11-recorded
+x11_claim_write_history	ordinary-or-class profile x11-ordinary x11-profile x11-opened x11-recorded
+x11_claims_marked	profile x11-ordinary x11-profile x11-opened
+x11_cursor_loop	x11-ordinary x11-turns
+x11_cursors_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+x11_driver_input_bounded	profile x11-ordinary x11-profile
+x11_driver_total_bounded	profile x11-ordinary x11-profile
+x11_frame_pixels_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+x11_profile_step_allowed	profile
+x11_request_bytes_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+x11_tables_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+x11_total_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+x11_unread_bounded	profile x11-ordinary x11-profile x11-kept x11-turns
+xsettings_published	profile x11-ordinary x11-profile x11-opened x11-turns

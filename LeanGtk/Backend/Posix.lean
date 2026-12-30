@@ -49,4 +49,30 @@ def timeout (ms : Option Nat) : Option UInt32 := do
   guard (!ms.any (· > 0x7fffffff))
   return (ms.getD 0xffffffff).toUInt32
 
+/-- A reported service write fits its selected suffix. The first-byte
+sample is taken inside the writer, even on a would-block response. A
+positive continuation reuses its offset without claiming a new sample. -/
+structure WriteReport (data : ByteArray) (offset : Nat) (permit : Nat → Bool) where
+  count : Nat
+  sample : Option Nat
+  fits : offset + count ≤ data.size
+  checked : match sample with
+    | some t => offset = 0 ∧ permit t = true
+    | none => 0 < offset
+
+/-- Every count at zero has an explicit permitted clock sample. -/
+theorem WriteReport.first {bytes : ByteArray} {check : Nat → Bool} (r : WriteReport bytes 0 check) :
+    ∃ t, r.sample = some t ∧ check t = true := by
+  have proof := r.checked
+  cases found : r.sample with
+  | none => rw [found] at proof; exact False.elim (Nat.lt_irrefl _ proof)
+  | some t => rw [found] at proof; exact ⟨_,rfl,proof.2⟩
+
+/-- The answer to a guarded write. A refusal at the first byte sends nothing and returns the
+sample that was denied, so that the caller can replace the frame. A frame in progress is never
+refused. -/
+inductive ClaimReport (data : ByteArray) (offset : Nat) (permit : Nat → Bool) where
+  | sent (report : WriteReport data offset permit)
+  | refused (sample : Nat) (start : offset = 0) (denied : permit sample = false)
+
 end LeanGtk.Driver.Posix

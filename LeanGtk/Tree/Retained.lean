@@ -52,7 +52,8 @@ def ofNode (n : Node μ) (path : IdPath) (state : Value) (children : Array (Reta
   ⟨n.idAt path,n.props,n.handlers,n.key,n.initialState,state,children⟩
 
 /-- Erase runtime state, reconstructing the entire current declaration from its
-retained fields, including handlers and initializers (V-1). -/
+retained fields, including handlers and initializers (V-1). It uses stack for each level, like the
+construction of the tree. -/
 def shape (r : Retained μ) : Node μ :=
   {kind := r.kind, props := r.props, handlers := r.handlers, key := r.key,
    stateTag := r.stateTag, initialState := r.initialState,
@@ -99,7 +100,8 @@ theorem prior_cons (old : Option (Retained μ)) (i : Nat) (rest : List Nat) :
     simp only [prior,previous,Option.bind_some,locate]
     cases r.children[i]? <;> rfl
 
-/-- First construction without reading any previous nodes. -/
+/-- First construction without reading any previous nodes. It checks nothing and uses stack for each level, so it
+is for a view that `Node.validate` has accepted. -/
 def buildAt (n : Node μ) (path : IdPath) : Retained μ :=
   ofNode n path n.initialState (n.children.attach.mapIdx fun i child =>
     buildAt child.val (path.child i child.val.key))
@@ -112,8 +114,29 @@ decreasing_by
 
 end Retained
 
-/-- Build the first retained tree for a window. -/
+/-- Build the first retained tree for a window. The view must have passed `Node.validate`: this checks no limit
+and uses stack for each level. `reconcileChecked` with no previous tree checks first. -/
 def build (v : Node μ) : Retained μ :=
   Retained.buildAt v (IdPath.root.child 0 v.key)
+
+instance : Nested (Retained μ) where
+  kids t := t.children.toList
+  ends := ⟨sizeOf,fun t c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases t
+    simp at h ⊢
+    omega⟩
+
+/-- A retained tree has the levels and nodes of its declaration. -/
+theorem Retained.shape_depth (r : Retained μ) :
+    Nested.depth r.shape = Nested.depth r ∧ Nested.nodes r.shape = Nested.nodes r := by
+  induction r using Nested.induct with | step r ih =>
+  constructor
+  · refine Nested.depth_congr ?_
+    simp only [Nested.kids,Retained.shape_children,Array.toList_map,List.map_map]
+    exact List.map_congr_left fun c mem => (ih c mem).1
+  · refine Nested.nodes_congr ?_
+    simp only [Nested.kids,Retained.shape_children,Array.toList_map,List.map_map]
+    exact List.map_congr_left fun c mem => (ih c mem).2
 
 end LeanGtk

@@ -71,6 +71,31 @@ def x11_paste_no_text : Prop :=
       records := #[(o,⟨r.command,.denied e⟩)] ++ (s.proceed next).2.records}) ∧
     (out.exit = none → t.runtime = some (s.proceed next).1)
 
+/-- PRIMARY SPEC
+X-6, C-5, B-7. Why the read of a text field failed is not reported. Take one state of the loop that waits for this
+read, and two ends of it that are both an error of the wire: too much text, whatever its size, a text that is
+no UTF-8 or has another type, fewer bytes than announced, a refusal, or the deadline. Then all that the step
+gives to the host is the same, and so is the application after it. One refusal is reported, for the window
+that asked, and its reason is the fixed `Clipboard.noText`. The first case is the ordinary and the class-only
+launch, the second the scoped one.
+
+It is about steps that succeed. It does not say when the answer comes, nor what the X server sees: that server
+has the text. That the read failed is reported, so an observer learns whether the text was too long. -/
+def x11_paste_silent : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s t t' : Multi.State σ μ ε ρ lim) (out out' : Windows.Output μ ε)
+    (wire wire' : MultiSession.State lim) (rt : Windows.Machine σ μ ε ρ lim) (o : Owner)
+    (r : Commands.Receipt μ ε) (ticket : Nat) (c c' : SelectionWire.Completion lim) (e e' : Error),
+    s.session = some wire → s.runtime = some rt → rt.clipboard = some (o,r) →
+    r.request = .fieldPaste ticket → s.awaiting = true →
+    wire.selections.completion = some c → c.result = .error e →
+    wire'.selections.completion = some c' → c'.result = .error e' →
+    let other := {s with session := some wire'}
+    ((s.clipboard = .ok (t,out) ∧ other.clipboard = .ok (t',out')) ∨
+      (s.grant = .ok (t,out) ∧ other.grant = .ok (t',out'))) →
+    out' = out ∧ (out.exit = none → t'.runtime = t.runtime) ∧
+      ∃ first rest, out.records = #[first] ++ rest ∧ first.1 = o ∧
+        first.2.request = .denied Clipboard.noText
+
 /-- SECONDARY SPEC
 B-7. While the read of a text field is under way, the request stays in the slot. Starting it changes
 nothing in the application and reports nothing. -/

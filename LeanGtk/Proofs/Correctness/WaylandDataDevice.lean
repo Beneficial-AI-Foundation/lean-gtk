@@ -375,33 +375,24 @@ private theorem act_fair {c : DataDevice.State lim} {r : Registry.State lim}
       refine .plain ⟨held.device,fun h => ?_,held.manager,held.seated,held.owner⟩ nothing fun _ => id
       rw [held.source h,has]; rfl
     · split at ok <;> try contradiction
-      rename_i v made
+      rename_i v gone
       split at ok <;> try contradiction
-      rename_i w gone
+      rename_i w made
       rw [(Step.write_ok ok).1]
       have a := child_adds made
       obtain ⟨plain,b⟩ := @endSource_ok lim _ _ _ _ gone
-      have free : ∀ s, c.source = some s → s.handle ≠ v.2 := by
-        intro s has eq
-        have live : Live r v.2 := (held.source _).mpr (by simp [has,eq])
-        obtain ⟨_,x,lx,_⟩ := live_iff.mp live
-        unfold Registry.State.child at made
-        split at made <;> try contradiction
-        rw [(Registry.State.allocated made).2.2.1] at lx
-        cases lx
       refine .plain ⟨fun h => ?_,fun h => ?_,fun m k => ?_,fun h k => ?_,held.owner⟩ ?_ fun _ => id
-      · rw [b h,a _ h,← held.device h]; simp [is_not]
-      · rw [b h,a _ h,held.source h]
+      · rw [a _ h,b h,← held.device h]; simp [is_not]
+      · rw [a _ h,b h,held.source h]
         simp only [is_iff,Option.map_some,Option.some.injEq]
         constructor
-        · rintro ⟨no,eq | eq⟩
+        · rintro (eq | ⟨no,eq⟩)
           · exact eq
           · obtain ⟨s,has,eq⟩ := Option.map_eq_some_iff.mp eq
             exact absurd eq (no s has)
-        · rintro rfl
-          exact ⟨free,.inl rfl⟩
-      · exact (b _).mpr ⟨fun _ _ => is_not (by decide),(a _ _).mpr (.inr (held.manager m k))⟩
-      · exact (b _).mpr ⟨fun _ _ => is_not (by decide),(a _ _).mpr (.inr (held.seated h k))⟩
+        · exact .inl
+      · exact (a _ _).mpr (.inr ((b _).mpr ⟨fun _ _ => is_not (by decide),held.manager m k⟩))
+      · exact (a _ _).mpr (.inr ((b _).mpr ⟨fun _ _ => is_not (by decide),held.seated h k⟩))
       · intro q mem
         simp only [List.cons_append,List.mem_cons,List.mem_append,List.mem_map] at mem
         rcases mem with rfl | ⟨_,_,rfl⟩ | rfl | mem
@@ -570,17 +561,11 @@ private theorem start_kept {e : Wire.Endian} {w h : Nat} {s : Session lim}
   obtain ⟨seat,clip,packets,made⟩ := Session.start_desk ok
   obtain ⟨r₀,hello,began,quiet⟩ := Client.start_spares (names := Session.guarded) (by decide) made
   have dead {n : String} (a : n ≠ "wl_display") (b : n ≠ "wl_registry") (k : Handle n) : ¬ Live r₀ k := by
-    simp only [Registry.start,bind,Except.bind,pure,Except.pure] at began
-    repeat (split at began <;> try contradiction)
-    cases began
     rw [live_iff]
     rintro ⟨_,x,lx,name,_⟩
-    simp only [Registry.State.lookup,lookup_insert] at lx
-    split at lx
-    · cases lx; exact b name.symm
-    · split at lx
-      · cases lx; exact a name.symm
-      · simp at lx
+    rcases Registry.State.started began lx with e | e <;> rw [e] at name
+    · exact a name.symm
+    · exact b name.symm
   refine ⟨r₀,hello,began,?_⟩
   unfold Session.desk
   rw [seat,clip]

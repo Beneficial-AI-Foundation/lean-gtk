@@ -409,4 +409,149 @@ theorem State.planAll_frame (s : State) (layers : Transitions.State) (interval :
   cases h : Scheduler.running s.clock (deadlines s.tracks) <;>
     simp [h] at base ⊢ <;> grind
 
+/-! ## What the animations of a window store (Plan.md §4.1 S-6, review/PLAN.md §7c) -/
+
+/-- The records of targets and running tracks have at most as many entries as a window has views. -/
+structure State.Bounded (s : State) (lim : Limits) : Prop where
+  /-- The attributes that the next view is compared with. -/
+  targets : ∀ t, s.targets = some t → t.entries.length ≤ lim.nodes
+  /-- The running tracks. -/
+  tracks : s.tracks.length ≤ lim.nodes
+  /-- The controls that the next view is compared with. -/
+  controls : s.controls.targets.length ≤ lim.nodes
+  /-- The controls that move. -/
+  live : s.controls.live.length ≤ lim.nodes
+  /-- The views that scroll by themselves. -/
+  scroll : s.scroll.tracks.length ≤ lim.nodes
+
+/-- Nothing moves. -/
+theorem State.Bounded.empty (lim : Limits) : State.Bounded {} lim :=
+  ⟨fun _ none => (nomatch none),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩
+
+private theorem nodes_size (t : LaidOut μ lim) : (Focus.nodes t).length = Nested.nodes t := by
+  rw [Focus.nodes,A11y.nodes_eq]
+  induction t using Nested.induct with | step t ih =>
+  rw [A11y.preorder,List.length_cons,List.length_flatMap,Nested.nodes_eq]
+  have each : (t.children.attach.toList.map fun c => (A11y.preorder c.val).length) =
+      (Nested.kids t).map Nested.nodes := by
+    rw [show (Nested.kids t).map Nested.nodes =
+      t.children.attach.toList.map (fun c => Nested.nodes c.val) by simp [Nested.kids]]
+    exact List.map_congr_left fun c _ => ih c.val (Array.mem_toList_iff.mpr c.property)
+  rw [each]
+  omega
+
+/-- Each view gives at most one control target and one motion. -/
+theorem Controls.stage_size {prior out : Controls} {enabled force : Bool} {now : Nat}
+    {session : Lifecycle.Session μ} {input : ControlInput} {model : LaidOut μ lim} {errors : List Error}
+    (h : prior.stage enabled force now session input model = .ok (out,errors)) :
+    out.targets.length ≤ Nested.nodes model ∧ out.live.length ≤ Nested.nodes model := by
+  simp only [stage,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · cases h; exact ⟨Nat.zero_le _,Nat.zero_le _⟩
+  split at h <;> try contradiction
+  rename_i result loop
+  cases h
+  have := Nested.loop_ok (fun front a => a.1.length ≤ front.length ∧ a.2.1.length ≤ front.length)
+    ⟨Nat.le_refl _,Nat.le_refl _⟩ (by
+      intro front x a s _ h step
+      simp only [List.length_append,List.length_cons,List.length_nil]
+      repeat' split at step
+      all_goals first | contradiction | skip
+      all_goals
+        cases step
+        refine ⟨_,rfl,?_⟩
+        simp only [List.length_cons]
+        omega) loop
+  rw [nodes_size] at this
+  simpa using this
+
+/-- A published frame leaves bounded records: one for each view of the layout that the model asked for. -/
+theorem State.publish_bounded {s : State} {cfg : Snapshot.Context lim} {session : Lifecycle.Session μ}
+    {target : Snapshot.Frame σ μ ε lim} {out : Output σ μ ε lim}
+    (h : s.publish cfg session target = .ok out) (fits : Nested.nodes target.layout.root ≤ lim.nodes) :
+    (∀ t, out.state.targets = some t → t.entries.length ≤ lim.nodes) ∧
+      out.state.tracks.length ≤ lim.nodes := by
+  obtain ⟨current,taken,staged,targets,_⟩ := s.publish_ok cfg session target out h
+  have size := Transactions.snapshot_size taken
+  refine ⟨fun t eq => ?_,?_⟩
+  · rw [targets] at eq
+    cases eq
+    omega
+  · have := congrArg (fun x => x.1.tracks.length) staged
+    simp only [stage] at this
+    rw [← this]
+    refine Nat.le_trans (List.length_filter_le ..) ?_
+    unfold updates
+    split
+    · exact Nat.zero_le _
+    split
+    · exact Nat.zero_le _
+    · rw [List.length_map]
+      exact Nat.le_trans (Transactions.compute_size ..) (by omega)
+
+/-! ## No animation depends on a private text (review/PLAN.md §4b) -/
+
+private theorem Controls.stage_alike {g : String → String} {a b : Lifecycle.Session μ} (same : a.Same b)
+    {x y : LaidOut μ lim} (root : x.cover g = y.cover g) (prior : Controls) (enabled force : Bool) (now : Nat)
+    (input : ControlInput) : prior.stage enabled force now a input x = prior.stage enabled force now b input y := by
+  have one {c d : Lifecycle.Session μ} (same : c.Same d) (t : LaidOut μ lim) :
+      prior.stage enabled force now c input (t.cover g) = prior.stage enabled force now d input t := by
+    unfold stage
+    simp only [Focus.nodes,A11y.nodes_cover,List.forIn_map,ControlMotion.read_cover g same]
+  rw [← one ⟨rfl,rfl,rfl⟩ x,root,one same]
+
+private theorem motionIn_same {a b : Lifecycle.Session μ} (same : a.Same b)
+    (table : Std.HashMap Lifecycle.Owner ControlMotion.Motion) (now : Nat) :
+    motionIn table a now = motionIn table b now := by
+  funext id
+  simp only [motionIn,same.owner]
+
+/-- The painted controls of two alike frames are equal. -/
+theorem Controls.publish_alike {τ : Type} {g : String → String} {a b : Lifecycle.Session μ} (same : a.Same b)
+    {x y : LaidOut μ lim} (model : x.cover g = y.cover g) {f : Snapshot.Frame σ μ ε lim}
+    {h : Snapshot.Frame τ μ ε lim} (root : f.layout.root.cover g = h.layout.root.cover g)
+    (painted : f.painted = h.painted) (prior : Controls) (enabled force : Bool) (now : Nat)
+    (cfg : Snapshot.Context lim) :
+    prior.publish enabled force now a cfg x f = prior.publish enabled force now b cfg y h := by
+  have paint (samples) : f.layout.root.paint cfg.scale cfg.controls samples =
+      h.layout.root.paint cfg.scale cfg.controls samples := by
+    rw [← LaidOut.paint_cover g,root,LaidOut.paint_cover]
+  simp only [publish,stage_alike same model,motionIn_same same,painted,paint]
+
+/-- Two steps of the animation that look the same. -/
+structure Output.Alike (g : String → String) (a b : Output σ μ ε lim) : Prop where
+  state : a.state = b.state
+  frame : a.frame.Alike g b.frame
+  errors : a.errors = b.errors
+
+private theorem State.project_alike {g : String → String} {a b : Lifecycle.Session μ} (same : a.Same b)
+    {f h : Snapshot.Frame σ μ ε lim} (frame : f.Alike g h) (s : State) (cfg : Snapshot.Context lim) :
+    Both (Snapshot.Frame.Alike g) (s.project cfg a f) (s.project cfg b h) := by
+  have samples (now : Nat) : sampleIn (index s.tracks) a now = sampleIn (index s.tracks) b now := by
+    funext id
+    simp only [sampleIn,same.owner]
+  unfold project
+  split
+  · exact .ok frame
+  · dsimp only
+    rw [samples]
+    have root (now : Nat) : (f.layout.root.present (sampleIn (index s.tracks) b now) cfg.clip).cover g =
+        (h.layout.root.present (sampleIn (index s.tracks) b now) cfg.clip).cover g := by
+      rw [← LaidOut.present_cover,frame.root,LaidOut.present_cover]
+    refine (Both.same (by rw [← LaidOut.paint_cover g,root,LaidOut.paint_cover])).bind fun x y eq => ?_
+    subst eq
+    exact .ok ⟨frame.title,frame.tree,frame.warnings,root _,frame.pass,frame.constraints,rfl⟩
+
+/-- **Two frames that look the same move the same.** -/
+theorem State.publish_alike {g : String → String} {a b : Lifecycle.Session μ} (same : a.Same b)
+    {f h : Snapshot.Frame σ μ ε lim} (frame : f.Alike g h) (s : State) (cfg : Snapshot.Context lim) :
+    Both (Output.Alike g) (s.publish cfg a f) (s.publish cfg b h) := by
+  unfold publish
+  refine (Both.same (?_ : Transactions.snapshot a f.layout.root cfg.controls =
+    Transactions.snapshot b h.layout.root cfg.controls)).bind fun x y eq => ?_
+  · rw [← Transactions.snapshot_cover g ⟨rfl,rfl,rfl⟩,frame.root,Transactions.snapshot_cover g same]
+  subst eq
+  dsimp only
+  exact (project_alike same frame _ cfg).bind fun x y alike => .ok ⟨rfl,alike,rfl⟩
+
 end LeanGtk.WindowAnimation

@@ -1,15 +1,14 @@
 /* Plan.md §3.4. Local Linux transport only. The Lean driver owns the fd,
-   serializes its use, chooses the path and parses all protocol bytes. */
+   serializes its use, chooses the display number or the path and parses all protocol bytes. */
 #define _GNU_SOURCE
 #define LGTK_SEND_FLAGS MSG_NOSIGNAL
 #include "lgtk_posix_common.h"
 
-LEAN_EXPORT lean_obj_res lgtk_connect(b_lean_obj_arg path) {
+static lean_obj_res open_local(const uint8_t *name, size_t len) {
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
-    size_t len = lean_sarray_size(path);
     if (!len || len > sizeof(addr.sun_path))
         return failure("local socket path", ENAMETOOLONG);
-    memcpy(addr.sun_path, lean_sarray_cptr(path), len);
+    memcpy(addr.sun_path, name, len);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0) return failure("local socket", errno);
     socklen_t size = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len);

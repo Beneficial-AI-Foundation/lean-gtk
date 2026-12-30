@@ -1,3 +1,4 @@
+import LeanGtk.Core.Depth
 import LeanGtk.Backend.DBus.Client
 import Std.Data.TreeMap.Lemmas
 
@@ -103,5 +104,40 @@ def Table.route (table : Table) (sender : String) (m : Message) : Response :=
   | .failed name reason =>
     let fs := Message.field 4 "s" (.atom (.string name)) :: fields
     ⟨none,send 3 (withSignature "s" fs) [.atom (.string reason)]⟩
+
+/-- The bytes that declare a method: its path, its names and its signatures. -/
+def Method.bytes (m : Method) : Nat :=
+  m.path.utf8ByteSize + m.interface.utf8ByteSize + m.member.utf8ByteSize + m.input.utf8ByteSize + m.output.utf8ByteSize
+
+/-- The empty table, or one that was made of at most `nodes` methods, whose declarations have at most
+`displayReply` bytes together (Plan.md §4.1 S-6). -/
+def Table.Small (lim : Limits) (t : Table) : Prop :=
+  t = empty ∨ ∃ methods, build lim methods = .ok t ∧ methods.length ≤ lim.nodes ∧
+    (methods.map Method.bytes).sum ≤ lim.displayReply
+
+/-- S-6. `build` accepts at most `nodes` methods, with declarations of at most `displayReply` bytes together. -/
+theorem build_bounds {lim : Limits} {methods : List Method} {t : Table} (ok : build lim methods = .ok t) :
+    methods.length ≤ lim.nodes ∧ (methods.map Method.bytes).sum ≤ lim.displayReply := by
+  simp only [build,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i few
+  split at ok <;> try contradiction
+  rename_i loop
+  refine ⟨(Limits.check_eq_ok_iff ..).mp few,?_⟩
+  have h := Nested.loop_ok (fun (front : List Method) (a : Std.TreeMap String Members × Nat) =>
+      a.2 = (front.map Method.bytes).sum ∧ a.2 ≤ lim.displayReply) (by exact ⟨rfl,Nat.zero_le _⟩) (by
+    intro front m a s _ h step
+    repeat' first | contradiction | split at step
+    all_goals
+      cases step
+      refine ⟨_,rfl,?_,(Limits.check_eq_ok_iff ..).mp (by assumption)⟩
+      simp only [List.map_append,List.map_cons,List.map_nil,List.sum_append,List.sum_cons,List.sum_nil,
+        Method.bytes,h.1]
+      omega) loop
+  exact h.1 ▸ h.2
+
+/-- S-6. Every table that `build` makes. -/
+theorem build_small {lim : Limits} {methods : List Method} {t : Table} (ok : build lim methods = .ok t) :
+    t.Small lim := .inr ⟨methods,ok,build_bounds ok⟩
 
 end LeanGtk.DBus.Export

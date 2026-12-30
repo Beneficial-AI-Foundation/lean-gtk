@@ -46,7 +46,7 @@ def menu_keys_shortcut : Prop :=
     let e : Event := ⟨.key k,false⟩
     let out := Route.native cfg s now (.key k)
     cfg.commands = table.commands →
-    s.transfer = none → s.multiline = [] → s.editor = none →
+    s.transfer = none → s.multiline = .empty → s.editor = none →
     k.down = true → k.repeat = false → k.composition = .plain →
     Shortcut.resolve table.shortcuts (Route.scopes (Route.focused s)) k = some b →
     ∃ cmd ∈ cmds, (cmd.row model).binding = some b ∧ cmd.enabled model = true ∧
@@ -66,7 +66,7 @@ def menu_keys_row_key : Prop :=
     let e : Event := ⟨.key k,false⟩
     let out := Route.native cfg s now (.key k)
     cfg.commands = table.commands → cfg.keyReply = EventDispatch.widgetReply →
-    s.transfer = none → s.multiline = [] → s.editor = none →
+    s.transfer = none → s.multiline = .empty → s.editor = none →
     k.down = true → k.repeat = false → k.composition = .plain →
     (k.modifiers.shift = false ∧ k.modifiers.control = false ∧ k.modifiers.alt = false ∧
       k.modifiers.meta = false) → (k.logical = .enter ∨ k.logical = .space) →
@@ -82,7 +82,10 @@ def menu_keys_row_key : Prop :=
 C-1, H-7. A click on the row of an enabled command, in a menu made from the table in force. When the
 button is released, the grab machine says whether press and release were a click on the row. If so, and
 no drag has claimed the press, the row sends `activated` with the token of this release, or the ordinary
-message if the command has no `activated`. -/
+message if the command has no `activated`.
+
+`r.press = none` says that the row is not protected. A protected row sends the command that it had when it was pressed, also with
+the token of the release (`secure_click_message`). -/
 def menu_keys_row_button : Prop :=
   ∀ (σ μ α : Type) (lim : Limits) (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant)
     (root : LaidOut μ lim) (p q : PointerEvent) (r : Grab.Recipient μ lim) (b : UInt8) (model : σ)
@@ -94,7 +97,7 @@ def menu_keys_row_button : Prop :=
     s.root = some root → s.transfer = none → s.contest = none → s.dragClaim = none →
     p.action = .up b → b ∈ s.stream.held → RawEvent.clamp lim (.pointer p) = .pointer q →
     item ∈ table.items shown → item.enabled = true → EventDispatch.soundPath r.target = true →
-    r.target.node.source.props = item.node.props → r.target.node.source.handlers = item.node.handlers →
+    r.target.node.source.props = item.node.props → r.target.node.source.handlers = item.node.handlers → r.press = none →
     (Grab.step {root,session := s.session,accept := cfg.accept} s.grab (s.activation.tick lim now).now
       e).deliveries = [⟨r,.up b q true⟩] →
     ∃ cmd ∈ cmds, item = {(cmd.row model).item with origin := item.origin} ∧

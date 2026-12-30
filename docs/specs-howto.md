@@ -82,6 +82,7 @@ Code under `LeanGtk/<Layer>/` imports neither `Spec` nor `Proofs`.
 | `python3 -I scripts/make_specs_csv.py` | Regenerates `specs.csv` from the `PRIMARY SPEC` docstrings (`--stdout` prints it, `--check` fails if the file is stale, `--list` prints the PRIMARY spec names). |
 | `lake env lean --run scripts/specgraph.lean` | After `lake build`: imports every module under `LeanGtk/Spec` and `LeanGtk/Proofs` and checks rules 1–4 from the elaborated environment. Prints `PRIMARY`/`SECONDARY <spec>` lines; errors go to stderr. |
 | `scripts/check-specs.sh` | The guard: `make_specs_csv.py --check`, then (if there are Spec or Proofs modules) `lake build --no-build` to refuse stale `.olean`s, then `specgraph.lean`, then compares the PRIMARY specs found by the source scan with those in the environment, then checks that `SPEC/Challenge` compiles and restates PRIMARY specs. Never builds. Passes on a tree with no specs. |
+| `scripts/check-launches.sh` | A guard for reviews: `docs/launches.tsv` lists which ways to start an application each PRIMARY statement mentions (`scripts/launches.lean`), and the guard fails if the table differs from the statements. It shows what a statement mentions and not what it covers. After a change read the changed rows, then write the table with `--update`. Never builds. |
 
 `specs.csv` columns: Folder (category), Topic (group), Specification description (the
 docstring after `PRIMARY SPEC`, whitespace collapsed), Lean name (the proof,
@@ -113,7 +114,8 @@ names, so the category *Privacy & Security* is the folder `Privacy_and_Security`
 
 1. Add the spec to the Spec group file your task owns, and its proof to the mirrored Proofs file.
 2. `lake build`, then `scripts/check-specs.sh` (in a worktree), or report the new PRIMARY
-   specs so the orchestrator regenerates `specs.csv` (shared checkout).
+   specs so the orchestrator regenerates `specs.csv` (shared checkout). For a statement about runs or starts also
+   `scripts/check-launches.sh`.
 3. Report the lines to add to `LeanGtk.lean` for any new module.
 
 Not ported from nes-lean: the dependency graph (`uses`/`usedBy`) and the automatic

@@ -130,6 +130,36 @@ theorem inspect_ok {lim : Limits} {r : Reader} {out : Progress}
   · contradiction
   split at h <;> first | contradiction | exact frame_ok h
 
+/-- The little-endian count at bytes four through seven of a reply header.
+An event or error header has no reply word count. -/
+def replyWords (r : Reader) : Option Nat :=
+  match header r with
+  | .ok (h,_) => if h.kind = .reply then some h.extraWords else none
+  | .error _ => none
+
+/-- With fewer than eight bytes the caller must complete the header first. -/
+theorem inspect_short {lim : Limits} {r : Reader} (room : 32 ≤ lim.displayReply)
+    (short : r.remaining < 8) : inspect lim r = .ok (.need (8 - r.remaining)) := by
+  simp [inspect,short,Nat.not_lt.mpr room]
+
+/-- Reject oversized reply announcements before requesting or slicing any
+body bytes. Otherwise ask for exactly the missing suffix of this packet. -/
+theorem inspect_reply {lim : Limits} {r : Reader} {words : Nat} (room : 32 ≤ lim.displayReply)
+    (full : 8 ≤ r.remaining) (count : replyWords r = some words) :
+    let n := 32 + 4 * words
+    (lim.displayReply < n → inspect lim r = .error (.limitExceeded .displayReply n lim.displayReply)) ∧
+    (n ≤ lim.displayReply → r.remaining < n → inspect lim r = .ok (.need (n - r.remaining))) := by
+  unfold replyWords at count
+  split at count <;> try contradiction
+  rename_i h t parsed
+  split at count <;> try contradiction
+  rename_i kind
+  cases count
+  simp only [inspect,Nat.not_lt.mpr room,Nat.not_lt.mpr full,↓reduceIte,parsed,kind,frame]
+  constructor
+  · intro large; rw [ite_eq_left large]
+  · intro fits short; rw [ite_eq_right (Nat.not_lt.mpr fits),ite_eq_left short]
+
 /-- Decode from a stream known to be complete. Convert truncation into an error. -/
 def read (lim : Limits) : Decoder Packet := fun r =>
   match inspect lim r with
@@ -407,6 +437,77 @@ def read (lim : Limits) (kind : ReplyKind) : Decoder Reply := fun r =>
       if tail.atEnd && reply.size == p.size then .ok (reply,s)
       else .error (.malformed r.source tail.pos "inconsistent reply size")
 
+/-- A decoded reply has the size of its packet, which is within the limit. -/
+theorem read_size {lim : Limits} {kind : ReplyKind} {r next : Reader} {x : Reply}
+    (ok : read lim kind r = .ok (x,next)) : x.size ≤ lim.displayReply := by
+  unfold read at ok
+  split at ok <;> try contradiction
+  rename_i framed
+  obtain ⟨_,_,_,_,_,_,hi,_⟩ := Packet.inspect_ok (Packet.read_ok framed)
+  repeat' split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i checks
+  cases ok
+  rw [beq_iff_eq.mp (Bool.and_eq_true _ _ |>.mp checks).2]
+  exact hi
+
+/-- A successful extension query always carries the presence bit and codes. -/
+theorem read_extension {lim : Limits} {r next : Reader} {x : Reply}
+    (ok : read lim .queryExtension r = .ok (x,next)) :
+    ∃ present major first err, x.data = .extension present major first err := by
+  unfold read at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i parsed
+  dsimp only at ok
+  split at ok <;> try contradiction
+  cases ok
+  simp only [body,bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure] at parsed
+  repeat' split at parsed <;> try contradiction
+  cases parsed
+  exact ⟨_,_,_,_,rfl⟩
+
+/-- For a framed RandR reply the production decoder uses only the packet
+window. It returns the same sequence and next cursor, checks the body end
+and compares the reconstructed footprint to the envelope. -/
+theorem read_randr_iff {lim : Limits} {r s : Reader} {p : Packet}
+    (framed : Packet.read lim r = .ok (p,s)) (kind : p.kind = .reply)
+    (expected : RandR.Expected) (x : Reply) (t : Reader) :
+    read lim (.randr expected) r = .ok (x,t) ↔
+      ∃ a data tail, p.window.skip 8 = .ok ((),a) ∧
+        RandR.replyBody lim expected a = .ok (data,tail) ∧
+        tail.atEnd = true ∧ x = ⟨p.sequence,.randr data⟩ ∧ x.size = p.size ∧ s = t := by
+  simp only [read,framed,kind,bne_self_eq_false,Bool.false_eq_true,↓reduceIte,body,skip,
+    bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure]
+  cases head : p.window.skip 8 with
+  | error e => simp
+  | ok v =>
+    obtain ⟨⟨⟩,a⟩ := v
+    cases answer : RandR.replyBody lim expected a with
+    | error e => simp [answer]
+    | ok w =>
+      obtain ⟨data,tail⟩ := w
+      simp [answer]
+      split <;> grind
+
+/-- In particular, a version request cannot receive a monitor payload. -/
+theorem read_randr_version {lim : Limits} {r next : Reader} {x : Reply}
+    (ok : read lim (.randr .version) r = .ok (x,next)) :
+    ∃ v, x.data = .randr (.version v) := by
+  cases frame : Packet.read lim r with
+  | error e => simp [read,frame] at ok
+  | ok pair =>
+    obtain ⟨p,t⟩ := pair
+    by_cases kind : p.kind = .reply
+    · obtain ⟨_,data,_,_,bodyOk,_,rfl,_⟩ := (read_randr_iff frame kind .version x next).mp ok
+      have fields := (RandR.replyBody_fields bodyOk).1
+      cases data
+      · exact ⟨_,rfl⟩
+      · exact False.elim fields
+    · simp [read,frame,kind] at ok
+
 /-- A reply to `XkbGetMap` is accepted whatever it holds, once its frame is complete. It gives the map
 of `XkbMap.replyBody`, or only its own size if that decoder refuses it. -/
 theorem read_keySymbols {lim : Limits} {first last : UInt8} {r s : Reader} {p : Packet}
@@ -459,6 +560,111 @@ theorem read_keySymbols {lim : Limits} {first last : UInt8} {r s : Reader} {p : 
 /-- Decode a buffer containing just one complete reply. -/
 def decode (lim : Limits) (kind : ReplyKind) (input : ByteArray) : Result Reply :=
   Packet.exactBuffer (read lim kind) input
+
+/-- Inversion at the actual dispatch table. No core reply, including the
+settings property decoder, can be mistaken for an extension payload. -/
+theorem randr_source {lim : Limits} {r next : Reader} {kind seq data}
+    (ok : read lim kind r = .ok (⟨seq,.randr data⟩,next)) :
+    ∃ k, kind = .randr k := by
+  unfold read at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i parsed
+  dsimp only at ok
+  split at ok <;> try contradiction
+  cases ok
+  cases kind
+  case randr => exact ⟨_,rfl⟩
+  all_goals
+    simp only [body,property,bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure] at parsed
+    repeat' split at parsed <;> try contradiction
+    all_goals first
+      | cases parsed
+      | (simp only [bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure] at parsed
+         split at parsed <;> try contradiction
+         repeat' split at parsed <;> try contradiction
+         all_goals cases parsed)
+
+/-! ### Production RandR work, including the reconstructed size check -/
+
+private def countSize (data : RandR.Response) : Nat × Nat :=
+  match data with
+  | .version _ => (32,0)
+  | .monitors snap =>
+    snap.monitors.foldl (fun (n,w) m => (n + 24 + 4*m.outputs.size,w+4)) (32,0)
+
+private theorem countFold (ms : List RandR.Monitor) (n w : Nat) :
+    ms.foldl (fun (n,w) m => (n + 24 + 4*m.outputs.size,w+4)) (n,w) =
+      (ms.foldl (fun a m => a + 24 + 4*m.outputs.size) n,w+4*ms.length) := by
+  induction ms generalizing n w with
+  | nil => simp
+  | cons m ms ih =>
+    simp only [List.foldl_cons,List.length_cons,ih]
+    congr 1
+    omega
+
+private theorem countSize_eq (seq : UInt16) (data : RandR.Response) :
+    countSize data = ((Reply.mk seq (.randr data)).size,4*RandR.Work.visits data) := by
+  cases data with
+  | version _ => rfl
+  | monitors snap =>
+    simpa only [countSize,size,RandR.Work.visits,Array.foldl_toList,Array.length_toList,
+      Nat.zero_add] using countFold snap.monitors.toList 32 0
+
+private theorem body_counted (lim : Limits) (kind : RandR.Expected) (d : UInt8) (r : Reader) :
+    body lim (.randr kind) d r =
+      (RandR.Work.framed lim kind r).1.map (fun (data,t) => (.randr data,t)) := by
+  rw [(RandR.Work.framed_spec lim kind r).1]
+  simp only [body,skip,bind,StateT.bind,Except.bind,pure,StateT.pure,Except.pure]
+  cases r.skip 8 with
+  | error _ => rfl
+  | ok pair =>
+    obtain ⟨_,t⟩ := pair
+    simp only
+    cases RandR.replyBody lim kind t <;> rfl
+
+/-- Count the actual production reply path selected by a pending RandR
+request. Forty units cover the fixed eight-byte peek, constant-time reader
+slice, tag and envelope checks and final dispatch. Charge four operations
+per monitor in the size fold even if the cursor check could short-circuit. -/
+def randrReadW (lim : Limits) (kind : RandR.Expected) (r : Reader) :
+    Result (Reply × Reader) × Nat :=
+  match Packet.read lim r with
+  | .error e => (.error e,40)
+  | .ok (p,s) =>
+    if p.kind != .reply then (.error (.malformed r.source r.pos "expected X11 reply"),40)
+    else
+      let parsed := RandR.Work.framed lim kind p.window
+      match parsed.1 with
+      | .error e => (.error e,40 + parsed.2)
+      | .ok (data,tail) =>
+        let counted := countSize data
+        let result := if tail.atEnd && counted.1 == p.size then
+            .ok (Reply.mk p.sequence (.randr data),s)
+          else .error (.malformed r.source tail.pos "inconsistent reply size")
+        (result,40 + parsed.2 + counted.2)
+
+/-- The complete result includes any refusal reason and its byte offset.
+All three traversals are bounded on success and on failure. -/
+theorem randrReadW_spec (lim : Limits) (kind : RandR.Expected) (r : Reader) :
+    (randrReadW lim kind r).1 = read lim (.randr kind) r ∧
+    (randrReadW lim kind r).2 ≤ 60 + lim.children * RandR.Work.fee lim.children + 4*lim.children := by
+  simp only [randrReadW,read]
+  split
+  · exact ⟨rfl,by omega⟩
+  rename_i p s _
+  split
+  · exact ⟨rfl,by omega⟩
+  obtain ⟨_,cost,cap⟩ := RandR.Work.framed_spec lim kind p.window
+  rw [body_counted]
+  cases h : (RandR.Work.framed lim kind p.window).1 with
+  | error e => exact ⟨rfl,by dsimp; omega⟩
+  | ok pair =>
+    obtain ⟨data,tail⟩ := pair
+    have fits := cap data tail h
+    simp only [countSize_eq p.sequence data,Except.map]
+    exact ⟨True.intro,by omega⟩
 
 end Reply
 end LeanGtk.X11.Wire

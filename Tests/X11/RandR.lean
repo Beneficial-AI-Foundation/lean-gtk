@@ -1,5 +1,6 @@
 import LeanGtk.Backend.X11.Scale
 import Tests.Kit.Suite
+import Tests.X11.RandRReader
 
 /-! # RandR 1.5 packets, event targeting and per-window scale -/
 
@@ -106,6 +107,8 @@ def suite : Suite where
     let c ← expect "real root notifications only" invalidations
     let d ← expect "monitor geometry, stable tie breaks and absence" choices
     let e ← expect "rational quarter steps, missing dimensions, explicit scale" scales
-    return a+b+c+d+e
+    -- The replies written by hand from the protocol document.
+    let f ← Tests.X11.RandRReader.suite.run
+    return a+b+c+d+e+f
 
 end Tests.X11.RandR

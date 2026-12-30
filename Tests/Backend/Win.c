@@ -26,6 +26,11 @@ static int await(uint32_t tag) {
     }
 }
 
+/* The record has the time of a message that was made between `start` and now, on the clock of the messages. */
+static int made_since(DWORD start) {
+    return event.stamped == 1 && (uint32_t)(event.stamp - start) + 100 <= (uint32_t)(GetTickCount() - start) + 200;
+}
+
 static int drain(void) {
     int found = 1;
     while (found) if (lgtk_win_next(&event, 0, &found)) return 0;
@@ -220,22 +225,30 @@ int main(void) {
 
     /* Input, each with its fields. */
     CHECK(drain());
+    DWORD start = GetTickCount();
     PostMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(12, 34));
-    CHECK(await(11) && event.code == 0 && event.x == 12 && event.y == 34);
+    CHECK(await(11) && event.code == 0 && event.x == 12 && event.y == 34 && made_since(start));
+    /* The same press, but sent: it has no time of its own, and the one before it does not count. */
+    SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(12, 34));
+    CHECK(await(11) && event.x == 12 && event.stamped == 0 && event.stamp == 0);
+    Sleep(50);
+    start = GetTickCount();
     PostMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM((WORD)-5, 34));
-    CHECK(await(12) && event.code == 0 && event.x == -5);
+    CHECK(await(12) && event.code == 0 && event.x == -5 && made_since(start));
+    PostMessageW(window, WM_MOUSEMOVE, 0, MAKELPARAM(3, 4));
+    CHECK(await(10) && event.x == 3 && made_since(start));
     PostMessageW(window, WM_XBUTTONDOWN, MAKEWPARAM(MK_XBUTTON2, XBUTTON2), MAKELPARAM(1, 2));
     CHECK(await(11) && event.code == 4);
     PostMessageW(window, WM_XBUTTONUP, MAKEWPARAM(0, XBUTTON2), MAKELPARAM(1, 2));
     CHECK(await(12) && event.code == 4);
     PostMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)-120), MAKELPARAM(100, 100));
-    CHECK(await(13) && event.dy == -120 && event.dx == 0);
+    CHECK(await(13) && event.dy == -120 && event.dx == 0 && made_since(start));
     PostMessageW(window, WM_MOUSEHWHEEL, MAKEWPARAM(0, 30), MAKELPARAM(100, 100));
     CHECK(await(13) && event.dx == 30 && event.dy == 0);
     /* The right arrow: extended, no text, a repeat. */
     PostMessageW(window, WM_KEYDOWN, VK_RIGHT, 1 | 0x4D << 16 | 1 << 24 | 1 << 30);
     CHECK(await(14) && event.code == 0x14D && event.virtual_key == VK_RIGHT && event.repeat == 1 &&
-          event.size == 0);
+          event.size == 0 && event.stamped == 0 && event.stamp == 0);
     /* The key of the letter A, with whatever the layout types. */
     PostMessageW(window, WM_KEYDOWN, 'A', 1 | 0x1E << 16);
     CHECK(await(14) && event.code == 0x1E && event.virtual_key == 'A' && event.repeat == 0 &&

@@ -12,12 +12,12 @@ theorem transition_runtime_isolation : Spec.transition_runtime_isolation := by
   intro published
   obtain ⟨_,target,a,_,prepared,_,layers,root,scope,session,_⟩ :=
     step_snapshot mode p s e cs published
-  refine ⟨target,a,prepared,layers,root,scope,session,?_⟩
+  refine ⟨target,a,prepared,layers,root,scope.trans (Focus.Scope.ofTree_drawn ..),session,?_⟩
   have installed : n.host.route.root =
       some (a.frame w.state).layout.root := root
   unfold State.accessibility
   rw [installed]
-  rfl
+  exact congrArg some (A11y.derive_drawn ..)
 
 private theorem armed (s : WindowAnimation.State) (clock : Scheduler.Clock) (t : Transitions.State) :
     let next := s.armAll clock t

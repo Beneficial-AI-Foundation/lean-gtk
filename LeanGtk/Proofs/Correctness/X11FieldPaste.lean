@@ -18,7 +18,15 @@ theorem x11_paste_text : Spec.x11_paste_text := by
 /-- By the two ends of `Multi.State.clipboard`. -/
 theorem x11_paste_no_text : Spec.x11_paste_no_text := by
   intro σ μ ε ρ lim s t out wire rt o r ticket session runtime slot ask ok refused other
-  exact Multi.clipboard_no_text session runtime slot (by rw [ask]; rfl) ok refused other
+  obtain ⟨settled,idle,eq,went⟩ :=
+    Multi.clipboard_no_text session runtime slot (by rw [ask]; rfl) ok refused other
+  exact ⟨settled,idle,⟨_,eq⟩,went⟩
+
+/-- Both steps give an output in which the wire has no part. -/
+theorem x11_paste_silent : Spec.x11_paste_silent := by
+  intro σ μ ε ρ lim s t t' out out' wire wire' rt o r ticket c c' e e' session runtime slot ask waits
+    done failed done' failed' other ok
+  exact Multi.paste_silent session runtime slot (by rw [ask]; rfl) waits done failed done' failed' ok
 
 /-- The first run of `Multi.State.clipboard`. -/
 theorem x11_paste_waits : Spec.x11_paste_waits := by

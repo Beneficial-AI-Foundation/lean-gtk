@@ -107,6 +107,28 @@ private def lifetime : Bool := Id.run do
   return fresh != old && (staged.applyTo again.session t.source).state == t.source.state &&
     repaired.writes.isEmpty && repaired.state.tracks.isEmpty
 
+/-- `n` scroll views beside each other, each on its way. The records after the first step, after one more step
+and after a repair. -/
+private def many (lim : Limits) (n : Nat) : List Nat := Id.run do
+  let source : Node Nat := .group (Array.replicate n {kind := .scrollView,initialState := .int 0})
+  let r := build source
+  let part (r : Retained Nat) (children : Array (LaidOut Nat lim)) : LaidOut Nat lim :=
+    {source := r, env := {}, style := {}
+     box := {size := ⟨100,100⟩,clip := true,children := #[⟨⟨0,0⟩,{size := ⟨70,900⟩}⟩]}
+     origin := ⟨0,0⟩, clip := some ⟨0,0,100,100⟩, paragraph := none, textOrigin := ⟨0,0⟩, children := children}
+  let tree := part r (r.children.map (part · #[]))
+  let s : Route.State Nat lim := (Route.present {} .empty 0 tree).state
+  let seeks := r.children.toList.map fun (c : Retained Nat) => (⟨c.id,500,some (.linear 100)⟩ : Request)
+  let first := empty.update s s [] seeks 0
+  let next := first.state.update s s [] [] 50
+  let last := next.state.repair s 50
+  return [first,next,last].map (·.state.tracks.length)
+
+/-- A view of 40 nodes may have 39 moving scroll views, and none is lost. With a limit below the number of
+views, which no accepted view has, only so many stay. Mutations: a smaller cut, and none. -/
+private def crowded : Bool :=
+  many {Limits.default with nodes := 40} 39 == [39,39,39] && many {Limits.default with nodes := 7} 39 == [7,7,7]
+
 /-- Cover validated routing, backpressure, independent commands and lifecycle. -/
 def suite : Suite where
   name := "app.scrollMotion"
@@ -116,6 +138,7 @@ def suite : Suite where
     let c ← expect "ordered commands, resize and both motion preferences" programmatic
     let d ← expect "scrollbar capture interrupts and owns scrolling" interrupted
     let e ← expect "no writes or motion across births" lifetime
-    return a+b+c+d+e
+    let f ← expect "as many scroll views as a view can have, and more" crowded
+    return a+b+c+d+e+f
 
 end Tests.App.ScrollMotion

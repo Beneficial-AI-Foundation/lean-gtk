@@ -112,7 +112,9 @@ def supports (t : LaidOut μ lim) (policy : Policy μ) (action : ActionKind) : B
         (roleOf t.source == .slider || roleOf t.source == .spinButton) &&
         t.source.handlers.onAdjust.isSome
     | .activate => !policy.secure t.id && t.source.handlers.onTap.isSome
-    | .setValue => !policy.secure t.id && t.source.handlers.onChange.isSome
+    -- A new value for a secret would show whether it is the old one: only then does the editor stay as it is.
+    | .setValue => !policy.secure t.id && t.source.handlers.secretInput.isNone &&
+        t.source.handlers.onChange.isSome
 
 /-- Describe exactly the state and geometry of one presented occurrence. -/
 def describe (focus : Option NodeId) (policy : Policy μ) (t : LaidOut μ lim) : Entry :=
@@ -145,5 +147,74 @@ def Tree.lookup (tree : Tree) (id : NodeId) : Option Entry :=
   match tree.entries.filter (fun e => e.id == id) with
   | [e] => some e
   | _ => none
+
+/-! ## No entry depends on the composition of the picture -/
+
+/-- A composition at the root changes no other view of the traversal. -/
+theorem nodes_drawn (t : LaidOut μ lim) (c : Option Composition) :
+    ∃ rest, nodes t = t :: rest ∧ nodes {t with composition := c} = {t with composition := c} :: rest := by
+  refine ⟨_,by rw [nodes_eq,preorder],?_⟩
+  rw [nodes_eq,preorder]
+
+/-- The accessible tree of a picture that is drawn is that of its layout. -/
+theorem derive_drawn (t : LaidOut μ lim) (c : Option Composition) (focus : Option NodeId) (policy : Policy μ) :
+    derive {t with composition := c} focus policy = derive t focus policy := by
+  obtain ⟨rest,one,two⟩ := nodes_drawn t c
+  rw [derive,derive,one,two]
+  rfl
+
+/-! ## No entry depends on a private text (review/PLAN.md §4b) -/
+
+private theorem preorder_cover (g : String → String) (t : LaidOut μ lim) :
+    preorder (t.cover g) = (preorder t).map (LaidOut.cover g) := by
+  induction t using Nested.induct with | step t ih =>
+  have walk (t : LaidOut μ lim) : preorder t = t :: t.children.toList.flatMap preorder := by
+    have plain : t.children.toList = t.children.attach.toList.map Subtype.val := by simp
+    rw [preorder,plain,List.flatMap_map]
+  rw [walk,walk t,LaidOut.cover_children,Array.toList_map,List.flatMap_map,List.map_cons,List.map_flatMap]
+  refine congrArg (_ :: ·) ?_
+  rw [List.flatMap_def,List.flatMap_def]
+  exact congrArg List.flatten (List.map_congr_left fun c m => ih c m)
+
+/-- The views of a covered tree are the covered views, in the same order. -/
+theorem nodes_cover (g : String → String) (t : LaidOut μ lim) :
+    nodes (t.cover g) = (nodes t).map (LaidOut.cover g) := by rw [nodes_eq,nodes_eq,preorder_cover]
+
+/-- The policy does not look at the private text of a view. The function of the host for the focus could. -/
+def Policy.Blind (g : String → String) (p : Policy μ) : Prop := ∀ r, p.focusable (r.cover g) = p.focusable r
+
+/-- The ordinary policy does not. -/
+theorem Policy.blind (g : String → String) : ({} : Policy μ).Blind g := fun r => by
+  simp only [Retained.cover_kind,Retained.cover_handlers,Handlers.cover_onTap,Handlers.cover_onChange,
+    Handlers.cover_onAdjust]
+
+/-- Which actions a view offers does not depend on a private text. -/
+theorem supports_cover (g : String → String) (policy : Policy μ) (blind : policy.Blind g) (t : LaidOut μ lim) (a : ActionKind) :
+    supports (t.cover g) policy a = supports t policy a := by
+  have role : roleOf (t.source.cover g) = roleOf t.source := by
+    simp only [roleOf,Retained.cover_kind,Retained.cover_props,Retained.cover_handlers,Handlers.cover_onTap,
+      Handlers.cover_onChange]
+  simp only [supports,hidden,disabled,LaidOut.cover_style,LaidOut.cover_source,LaidOut.cover_visibleFrame,
+    LaidOut.cover_id,Retained.cover_props,Retained.cover_handlers,role,blind t.source,
+    Handlers.cover_onTap,Handlers.cover_onChange,Handlers.cover_onAdjust,Handlers.cover_isNone]
+
+/-- What a screen reader hears of one view does not depend on its private text. -/
+theorem describe_cover (g : String → String) (focus : Option NodeId) (policy : Policy μ)
+    (blind : policy.Blind g) (t : LaidOut μ lim) : describe focus policy (t.cover g) = describe focus policy t := by
+  have role : roleOf (t.source.cover g) = roleOf t.source := by
+    simp only [roleOf,Retained.cover_kind,Retained.cover_props,Retained.cover_handlers,Handlers.cover_onTap,
+      Handlers.cover_onChange]
+  have able (a : ActionKind) : supports (t.cover g) policy a = supports t policy a := supports_cover g policy blind t a
+  have kids : (t.children.map (LaidOut.cover g)).map LaidOut.id = t.children.map LaidOut.id := by
+    simp [Function.comp_def]
+  simp only [describe,hidden,disabled,nameOf,valueOf,LaidOut.cover_style,LaidOut.cover_source,LaidOut.cover_frame,
+    LaidOut.cover_visibleFrame,LaidOut.cover_id,LaidOut.cover_children,Retained.cover_kind,Retained.cover_props,
+    role,kids,funext able]
+
+/-- **A screen reader gets the same tree whatever the private texts are.** -/
+theorem derive_cover (g : String → String) (root : LaidOut μ lim) (focus : Option NodeId) (policy : Policy μ)
+    (blind : policy.Blind g) : derive (root.cover g) focus policy = derive root focus policy := by
+  simp only [derive,nodes_cover,LaidOut.cover_id,List.map_map]
+  exact congrArg _ (List.map_congr_left fun t _ => describe_cover g focus policy blind t)
 
 end LeanGtk.A11y

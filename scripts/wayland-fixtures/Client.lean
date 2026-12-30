@@ -76,10 +76,101 @@ private def held (path : String) : IO Unit := do
     (← IO.getStdout).flush
     return none
 
+/-! ## Late answers -/
+
+private inductive Ask where
+  | question
+  | flood
+  | say (line : String)
+
+private inductive Heard where
+  | key (code : UInt32)
+  | got (n : Nat)
+
+/-- V asks a question that a thread answers. The second B floods the queue, every other one is only said. -/
+private def asks : Program Nat Heard Ask Nat where
+  init := (0,[])
+  update msg n := match msg with
+    | .key 47 => (n,[.app .question])
+    | .key _ => (n+1,[.app (if n == 1 then .flood else .say "key")])
+    | .got r => (n,[.app (.say s!"got {r}")])
+  onEffect _ r := some (.got r)
+  scene _ := Window "Late" (Text "A")
+  subscriptions _ := [.activated fun e _ => match e.raw with
+    | .key k => .key k.physical
+    | _ => .key 0]
+
+/-- How often this thread has waited for something. -/
+private def pauses (thread : System.FilePath) : IO Nat := do
+  for line in (← IO.FS.readFile (thread / "status")).splitOn "\n" do
+    if let some n := line.dropPrefix? "voluntary_ctxt_switches:" then
+      return n.trimAscii.toString.toNat!
+  throw (.userError "no count of context switches")
+
+/-- The first three questions are answered after 300 ms, the first one twice and beside a stranger. The fourth one
+waits when the window closes, and is answered after that. -/
+private def answers (path : String) : IO Unit := do
+  let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
+  let print := fun (line : String) => do
+    IO.println line
+    (← IO.getStdout).flush
+  let cfg : Wayland.Loop.Config Heard .default := {
+    backend := {fonts := .single face,width := 32,height := 32,controlMotion := false}
+    path,poolBudget := 8192}
+  let late : Driver.Late Nat ← Driver.Late.new
+  let asked ← IO.mkRef (#[] : Array EffectId)
+  let threads ← IO.mkRef (#[] : Array (_root_.Task (Except IO.Error Unit)))
+  let effects : Driver.LateEffects Ask Nat := ⟨late,fun id e => do
+    match e with
+    | .say line => print line; return .now none
+    | .flood =>
+      -- The loop is here, so it takes none of them.
+      let mut taken := 0
+      let mut full := 0
+      for k in [:5000] do
+        match ← late.answer (1000000+k) (some k) with
+        | .ok _ => taken := taken+1
+        | .error (.limitExceeded .eventQueue ..) => full := full+1
+        | .error e => throw (.userError e.toMessage)
+      print s!"taken {taken}, full {full}"
+      return .now none
+    | .question =>
+      let n := (← asked.get).size
+      asked.modify (·.push id)
+      let loop ← IO.FS.realPath "/proc/thread-self"
+      if n < 3 then
+        let thread ← IO.asTask (prio := .dedicated) do
+          IO.sleep 100
+          let before ← pauses loop
+          IO.sleep 200
+          let count := (← pauses loop) - before
+          if n == 0 then print s!"pauses {count}"
+          -- After the flood the queue may still be full.
+          let mut answered := false
+          for _ in [:500] do
+            answered := (← late.answer id (some (42+n))).isOk
+            if answered then break
+            IO.sleep 10
+          unless answered do throw (.userError "answer refused")
+          if n == 0 then
+            discard (late.answer id (some 7))
+            discard (late.answer 1000000 (some 8))
+        threads.modify (·.push thread)
+      print "asked"
+      return .later⟩
+  let stats ← Driver.Wayland.run asks cfg (late := some effects)
+  for t in ← threads.get do IO.ofExcept (← IO.wait t)
+  let some last := (← asked.get)[3]? | throw (.userError "no fourth question")
+  let dropped := (← late.answer last (some 9)) matches .error (.notFound _)
+  let again ← try discard (Driver.Wayland.run asks cfg (late := some effects)); pure false
+    catch _ => pure true
+  print s!"refused {stats.refused}, code {stats.code}, dropped {dropped}, one run {again}"
+
 /-- Fail after an upload with a queued descriptor, then run a second session
 in the same process and require one activation followed by a confirmed maximize.
 The compositor of the second session offers shapes for the pointer and checks the requests.
-The third session copies and pastes. In the fourth one keys are held. -/
+The third session copies and pastes. In the fourth one keys are held.
+In the fifth one threads answer effects. -/
 def main (args : List String) : IO UInt32 := do
   let [path] := args | throw (.userError "expected private socket path")
   let face ← Driver.checked (Face.parse .default Driver.FontAsset.interRegular.bytes)
@@ -106,4 +197,5 @@ def main (args : List String) : IO UInt32 := do
     throw (.userError s!"unexpected client result {repr stats}")
   clipboard path
   held path
+  answers path
   return 0

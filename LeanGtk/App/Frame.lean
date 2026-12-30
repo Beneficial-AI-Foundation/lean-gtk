@@ -271,5 +271,31 @@ theorem changed_dirty (t : Target) (b : Front) (d : DisplayList) (x y : Int)
           (congrArg (fun s : Surface => s.get x y) now))))
   · exact True.intro
 
+/-- Two outputs that look the same: the same pixels to upload and the same picture kept. `g` hides the private
+texts of the views (review/PLAN.md §4b). -/
+structure Output.Alike (g : String → String) (a b : Output σ μ ε lim) : Prop where
+  snapshot : a.snapshot.Alike g b.snapshot
+  front : a.front = b.front
+  delta : a.delta = b.delta
+  ops : a.ops = b.ops
+
+private theorem raster_same (t : Target) (previous : Option Front) (a b : Snapshot.Frame σ μ ε lim)
+    (same : a.displayList = b.displayList) :
+    raster t previous a (dirty t previous a.displayList) = raster t previous b (dirty t previous b.displayList) := by
+  rw [raster_eq,raster_eq,same]
+
+/-- Frames that look the same are presented the same. -/
+theorem present_alike {g : String → String} {a b : Snapshot.Frame σ μ ε lim} (same : a.Alike g b) (t : Target)
+    (previous : Option Front) : Both (Output.Alike g) (present t previous a) (present t previous b) := by
+  obtain ⟨_,_,_,_,_,painted,_,shown⟩ := a
+  obtain ⟨_,_,_,_,_,painted',_,shown'⟩ := b
+  have eq : painted = painted' := same.painted
+  subst eq shown shown'
+  unfold present
+  refine (Both.same rfl).bind fun _ _ _ => (Both.same rfl).bind fun _ _ _ => ?_
+  have pixels := raster_same t previous _ _ same.displayList
+  dsimp only at pixels
+  refine .ok ⟨same,?_,rfl,?_⟩ <;> simp only [pixels]
+
 end Presentation
 end LeanGtk

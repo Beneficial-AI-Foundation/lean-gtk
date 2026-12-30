@@ -1,0 +1,9 @@
+compile-scan
+envscan: forgedConnect (Case): uses the private constructor LeanGtk.X11.Native.DisplayConnect.mk of LeanGtk.Backend.X11.NativeRequest
+envscan: forgedRead (Case): uses the private constructor LeanGtk.X11.Native.AuthorityRead.mk of LeanGtk.Backend.X11.NativeRequest
+envscan: forgedPlan (Case): uses the private constructor LeanGtk.X11.Native.Plan.mk of LeanGtk.Backend.X11.NativeRequest
+envscan: forgedSocket (Case): uses the private constructor LeanGtk.Driver.Posix.Socket.mk of LeanGtk.Driver.Posix
+envscan: forgedParent (Case): uses the private constructor LeanGtk.X11.Native.DisplayConnect.mk of LeanGtk.Backend.X11.NativeRequest
+envscan: Merged.toDisplayConnect (Case): uses the private constructor LeanGtk.X11.Native.DisplayConnect.mk of LeanGtk.Backend.X11.NativeRequest
+envscan: Extended.mk._flat_ctor (Case): uses the private constructor LeanGtk.X11.Native.DisplayConnect.mk of LeanGtk.Backend.X11.NativeRequest
+envscan: 7 violation(s)

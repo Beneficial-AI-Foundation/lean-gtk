@@ -25,4 +25,9 @@ theorem parallel_bounded : Spec.parallel_bounded :=
   ⟨Parallel.bands_length,fun workers grain clip s lo hi h =>
     Parallel.even_length workers grain clip s lo hi h⟩
 
+/-- By `Parallel.even_length` and `Parallel.even_rows`. -/
+theorem parallel_bands_bounded : Spec.parallel_bands_bounded :=
+  fun workers grain clip s lo hi h =>
+    ⟨Parallel.even_length workers grain clip s lo hi h,Parallel.even_rows workers grain clip s lo hi h⟩
+
 end LeanGtk.Proofs

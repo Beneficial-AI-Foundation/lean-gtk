@@ -239,6 +239,10 @@ def SecureField {μ : Type} (label : String) (text : Binding String μ) : View �
 A plain field's editing semantics with one bullet per grapheme.
 Store the unmasked value in the editor initializer, outside NodeProps.
 
+It differs from a plain field where that would show the text: the program is told of every edit, also if the
+text stays the same, the keys for words go to the ends, and the limits are `Limits.secretLength` and
+`Limits.secretCharacterBytes` with the one error `Error.secretRefused` (`docs/login-observer.md`).
+
 ## LeanGtk.Widgets.TextEditor
 
 Defined in [LeanGtk/Widgets/TextEditor.lean](../../LeanGtk/Widgets/TextEditor.lean).
@@ -633,7 +637,7 @@ def Alert {μ : Type} (title explanation : String) (primary : Alert.Action μ)
 ```
 
 Alert content for a Sheet. Keep Cancel before the secure default in
-tab order. The title and explanation remain separate readable labels.
+tab order. Do not make it translucent: then the default can never be pressed. The title and explanation remain separate readable labels.
 
 ### `ConfirmationDialog`
 

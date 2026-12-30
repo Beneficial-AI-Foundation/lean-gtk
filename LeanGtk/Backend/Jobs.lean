@@ -29,7 +29,9 @@ A reply for an id that does not wait (unknown, answered before, or forgotten) is
 changes nothing else. The waiting ids and the undelivered effect replies share one budget of
 `Limits.eventQueue`. Once a host has answered `.later`, an effect over the budget is not handed to
 it: the effect is counted as refused and finished without a reply, so that the runtime does not
-wait for it. This is no error of the loop. Before the first `.later` a full queue is an error, as it
+wait for it. This is no error of the loop, as long as the queue of effect replies has fewer than
+`Limits.eventQueue` entries. At that size the loop no longer keeps up with its own refusals, and the
+next one is an error. So waiting ids and effect replies together never exceed twice the limit. Before the first `.later` a full queue is an error, as it
 always was. Effect ids are unique in a run, also across windows, so a reply needs no owner.
 -/
 
@@ -141,7 +143,8 @@ def State.answer (s : State κ μ ρ τ lim) (owner : κ) (id : EffectId) :
 /-- Check capacity before launching work. Cancellation revokes both a
 running task and a result awaiting delivery under that exact lifetime.
 An effect over the budget is an error only in a run without late answers;
-otherwise it is refused, counted, and finished without a reply. -/
+otherwise it is refused, counted, and finished without a reply. Those empty replies have the same
+limit, so a full queue of them is an error again. -/
 def State.issue [BEq κ] (s : State κ μ ρ τ lim) (cmd : Command κ μ ε)
     (resume : State κ μ ρ τ lim → α) : Result (Work κ μ ε ρ τ α) := do
   match cmd with
@@ -149,6 +152,7 @@ def State.issue [BEq κ] (s : State κ μ ρ τ lim) (cmd : Command κ μ ε)
     match lim.check .eventQueue (1 + s.parked.length + s.replies.countP fun r => r.effect?.isSome) with
     | .error e =>
       if !s.late then throw e
+      lim.check .eventQueue (1 + s.replies.countP fun r => r.effect?.isSome)
       return .ready (resume ((s.refuse e).answer o id (.now none)))
     | .ok _ =>
       return .effect (late := some (id,fun _ => resume (s.answer o id .later))) payload

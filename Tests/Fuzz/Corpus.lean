@@ -6,6 +6,7 @@ import Tests.Fuzz.Win
 import Tests.Fuzz.Events
 import Tests.Fuzz.Font
 import Tests.Fuzz.MacMagnify
+import Tests.Fuzz.MacWire
 import Tests.Fuzz.Png
 import Tests.Fuzz.Pulse
 import Tests.Fuzz.Wav
@@ -62,7 +63,7 @@ def kinds : List (String × String) :=
     ("wayland-wire", "wayland"), ("wayland-keymap", "wayland"), ("wayland-session", "wayland"),
     ("pulse-bytes", "pulse"), ("pulse-session", "pulse"), ("wav", "wav"), ("png", "png"),
     ("dbus", "dbus"), ("desktop", "desktop"), ("win", "win"),
-    ("macpinch", "macpinch"), ("diff", "diff")]
+    ("macpinch", "macpinch"), ("macwire", "macwire"), ("diff", "diff")]
 
 /-- What the checkers share: parsed fonts, the recorded connection and the first windows. -/
 structure Bench where
@@ -290,11 +291,13 @@ def replay (on : Bench) (k : Kept) : Except String String := do
     let c ← match ← k.text "decoder", ← messages b with
       | "signal", [m] => pure (Desktop.Case.signal m)
       | "created", [m] => pure (.created m)
+      | "field", [m] => pure (.field (← k.number "held") m)
       | "settings", m :: changes => pure (.settings (← k.number "serial") m changes)
       | _, _ => throw "no case of this decoder"
     return brief (toString (repr (← c.check {})))
   | "win" => return brief (toString (repr (← Win.check b {})))
   | "macpinch" => return brief (toString (repr (← MacMagnify.check b {})))
+  | "macwire" => return brief (toString (repr (← MacWire.check b {})))
   | "diff" =>
     let [seed, index] ← words b | throw "two numbers expected"
     return s!"frames={← Diff.Frames.trial on.face seed index}"
@@ -375,12 +378,14 @@ def keep (on : Bench) (target : String) (seed index : Nat) : Except String Kept 
     let args := match c with
       | .signal _ => [("decoder", "signal")]
       | .created _ => [("decoder", "created")]
+      | .field held _ => [("decoder", "field"), ("held", toString held)]
       | .settings serial .. => [("decoder", "settings"), ("serial", toString serial)]
     -- The generator also makes tables with a key that is there twice. No message can have them.
     let _ ← (messages c.bytes).mapError ("no message can carry this case: " ++ ·)
     return { kind := "desktop", args, bytes := c.bytes }
   | "win" => return { kind := "win", bytes := sampled Win.gen }
   | "macpinch" => return { kind := "macpinch", bytes := sampled MacMagnify.gen }
+  | "macwire" => return { kind := "macwire", bytes := sampled MacWire.gen }
   | "diff" => return { kind := "diff", bytes := ofWords [seed, index] }
   | _ => throw s!"no target {target}"
 

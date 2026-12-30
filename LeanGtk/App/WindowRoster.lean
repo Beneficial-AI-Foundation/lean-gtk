@@ -27,9 +27,19 @@ structure State where
   order : List WindowKey
   private births : Std.HashMap WindowKey Nat
   private suppressed : Std.HashSet WindowKey
+  -- Only open windows have an entry.
+  private indexed : ∀ k : WindowKey, births[k]?.isSome = true → k ∈ order
 
 /-- Start a new application. Never reset the generation when closing the last window. -/
-def empty : State := ⟨0,[],∅,∅⟩
+def empty : State := ⟨0,[],∅,∅,fun k h => by simp at h⟩
+
+/-- One window that is open from the start, for a driver that has no other. -/
+def sole (key : WindowKey := .main) : State :=
+  ⟨1,[key],(∅ : Std.HashMap WindowKey Nat).insert key 1,∅,fun k h => by
+    rw [Std.HashMap.getElem?_insert] at h
+    split at h
+    · rename_i eq; simp [beq_iff_eq.mp eq]
+    · simp at h⟩
 
 /-- Resolve a key for newly arriving input. Queued work keeps its original owner. -/
 def State.owner? (s : State) (k : WindowKey) : Option Owner :=
@@ -40,6 +50,22 @@ def State.owners (s : State) : List Owner := s.order.filterMap s.owner?
 
 /-- Gate both delivery and state reuse on the entire lifetime. -/
 def State.live (s : State) (o : Owner) : Bool := s.owner? o.key == some o
+
+/-- Exactly this window is open. -/
+theorem sole_live (key : WindowKey) (o : Owner) : (sole key).live o = true ↔ o = ⟨key,1⟩ := by
+  obtain ⟨k,birth⟩ := o
+  simp only [State.live,State.owner?,sole,Std.HashMap.getElem?_insert,beq_iff_eq]
+  by_cases h : key = k
+  · subst h; simp [eq_comm]
+  · simp [h,Ne.symm h]
+
+/-- Every open window is in the list. -/
+theorem State.live_mem {s : State} {o : Owner} (h : s.live o = true) : o ∈ s.owners := by
+  have found : s.owner? o.key = some o := beq_iff_eq.mp h
+  refine List.mem_filterMap.mpr ⟨o.key,s.indexed _ ?_,found⟩
+  unfold State.owner? at found
+  obtain ⟨_,eq,_⟩ := Option.map_eq_some_iff.mp found
+  rw [eq]; rfl
 
 /-- A delayed focus request or result may cross a reorder but never a close. -/
 def State.deliver (s : State) (o : Owner) (value : α) : Option α :=
@@ -80,7 +106,8 @@ def advance (s : State) (ws : WindowSet μ) (changes : Changes := {}) : State :=
   let births := Std.HashMap.ofList (keys.map fun k => (k,fresh s k))
   let suppressed := Std.HashSet.ofList ((ws.windows.map WindowSpec.key).filter
     fun k => !births.contains k)
-  ⟨s.generation+1,keys,births,suppressed⟩
+  ⟨s.generation+1,keys,births,suppressed,fun k found => by
+    simpa [births,Function.comp_def] using found⟩
 
 /-- Reconcile only a successfully checked declaration. Transfer per-window
 resources by owner, and shut down the removed owners even on last close. -/
@@ -125,6 +152,18 @@ def State.project? (s : State) (o : Owner) (p : Program σ μ ε ρ)
   let scene := fun m => single o.key ((s.select o p m lim scale).toOption.join)
   s.deliver o {p with scene}
 
+/-- No list of a reconciliation is longer than the declaration, or, for the closed windows, than the roster
+of before. -/
+theorem reconcile_count (s : State) (ws : WindowSet μ) (c : Changes) :
+    let d := reconcile s ws c
+    d.state.order.length ≤ ws.windows.length ∧ d.slots.length ≤ ws.windows.length ∧
+      d.added.length ≤ ws.windows.length ∧ d.removed.length ≤ s.order.length := by
+  have order : (advance s ws c).order.length ≤ ws.windows.length :=
+    Nat.le_trans (List.length_filter_le _ _) (by simp)
+  exact ⟨order,List.length_filterMap_le _ _,
+    Nat.le_trans (List.length_filter_le _ _) (Nat.le_trans (List.length_filterMap_le _ _) order),
+    Nat.le_trans (List.length_filter_le _ _) (List.length_filterMap_le _ _)⟩
+
 /-- Neither reordering nor filtering can give an active key two slots. -/
 theorem advance_unique (s : State) (ws : WindowSet μ) (c : Changes) :
     (advance s ws c).order.Nodup :=
@@ -156,6 +195,21 @@ theorem advance_owner (s : State) (ws : WindowSet μ) (c : Changes) (k : WindowK
       Std.HashMap.getElem?_ofList_of_contains_eq_false (by simp [List.map_map,f,hk,Function.comp_def])
     rw [miss,Option.map_none]
 
+/-- Reconciliation includes a slot for every live generation, including
+a survivor whose position in the declaration has changed. -/
+theorem advance_live_slot (s : State) (ws : WindowSet μ) (changes : Changes) (o : Owner)
+    (live : (reconcile s ws changes).state.live o) :
+    ∃ slot ∈ (reconcile s ws changes).slots, slot.owner = o := by
+  have found : (advance s ws changes).owner? o.key = some o := beq_iff_eq.mp live
+  have activeKey : o.key ∈ (advance s ws changes).order := by
+    rw [advance_owner] at found
+    split at found <;> first | assumption | contradiction
+  have key : o.key ∈ ws.windows.map WindowSpec.key := (List.mem_filter.mp activeKey).1
+  obtain ⟨w,mem,eq⟩ := List.mem_map.mp key
+  refine ⟨⟨o,w⟩,List.mem_filterMap.mpr ⟨w,mem,?_⟩,rfl⟩
+  rw [eq,found]
+  rfl
+
 /-- An accepted close retires the current owner even if the same declaration
 is present and an explicit reopen was submitted in the same batch. -/
 theorem advance_close (s : State) (ws : WindowSet μ) (c : Changes) (o : Owner)
@@ -176,6 +230,85 @@ theorem advance_stale (s : State) (ws : WindowSet μ) (c : Changes) (o : Owner)
     simp only at this
     omega
   simp [State.deliver,State.live,advance_owner,gone,h]
+
+/-- **Each declared window is open or was closed**: the roster knows which ones it left out. -/
+def State.Accounts (s : State) (ws : WindowSet μ) : Prop :=
+  ∀ w ∈ ws.windows, (s.owner? w.key).isSome = true ∨ s.suppressed.contains w.key = true
+
+/-- So it is after each declaration. -/
+theorem advance_accounts (s : State) (ws : WindowSet μ) (c : Changes) : (advance s ws c).Accounts ws := by
+  intro w mem
+  cases found : (advance s ws c).births.contains w.key with
+  | true =>
+    left
+    unfold State.owner?
+    rw [Option.isSome_map,← Std.HashMap.contains_eq_isSome_getElem?]
+    exact found
+  | false =>
+    right
+    change (Std.HashSet.ofList _).contains w.key = true
+    rw [Std.HashSet.contains_ofList]
+    refine List.contains_iff_mem.mpr (List.mem_filter.mpr ⟨List.mem_map_of_mem mem,?_⟩)
+    change (!(advance s ws c).births.contains w.key) = true
+    rw [found]; rfl
+
+/-- If all windows close and none is opened again, no window is left. -/
+theorem State.Accounts.closes {s : State} {ws : WindowSet μ} (h : s.Accounts ws) {c : Changes}
+    (all : ∀ o ∈ s.owners, o ∈ c.close) (none_ : c.reopen = []) (o : Owner) : (advance s ws c).live o = false := by
+  cases live : (advance s ws c).live o with
+  | false => rfl
+  | true =>
+    exfalso
+    have found : (advance s ws c).owner? o.key = some o := beq_iff_eq.mp live
+    have mem : o.key ∈ active s ws c := by
+      rw [advance_owner] at found
+      split at found
+      · assumption
+      · cases found
+    obtain ⟨declared,rest⟩ := List.mem_filter.mp mem
+    obtain ⟨w,here,key⟩ := List.mem_map.mp declared
+    simp only [none_,Bool.and_eq_true,Bool.not_eq_true',Bool.or_eq_true] at rest
+    rcases h w here with open_ | shut
+    · obtain ⟨q,owner⟩ := Option.isSome_iff_exists.mp open_
+      have own : q.key = w.key := by
+        unfold State.owner? at owner
+        obtain ⟨_,_,eq⟩ := Option.map_eq_some_iff.mp owner
+        exact congrArg Owner.key eq.symm
+      have live : s.live q = true := by unfold State.live; rw [own,owner]; simp
+      have gone := rest.1
+      rw [Std.HashSet.contains_ofList] at gone
+      refine absurd (List.contains_iff_mem.mpr (List.mem_map.mpr ⟨q,List.mem_filter.mpr ⟨all q (s.live_mem live),live⟩,own.trans key⟩)) ?_
+      rw [gone]; exact Bool.false_ne_true
+    · rw [key] at shut
+      rcases rest.2 with no | no
+      · rw [shut] at no; cases no
+      · simp at no
+
+/-- Without a request to open a window again, each window that is open afterwards was open before. -/
+theorem State.Accounts.before {s : State} {ws : WindowSet μ} (h : s.Accounts ws) {c : Changes} (none_ : c.reopen = []) {o : Owner}
+    (live : (advance s ws c).live o = true) : s.live o = true := by
+  have found : (advance s ws c).owner? o.key = some o := beq_iff_eq.mp live
+  rw [advance_owner] at found
+  split at found <;> try contradiction
+  rename_i mem
+  obtain ⟨declared,rest⟩ := List.mem_filter.mp mem
+  obtain ⟨w,here,key⟩ := List.mem_map.mp declared
+  simp only [none_,Bool.and_eq_true,Bool.not_eq_true',Bool.or_eq_true] at rest
+  rcases h w here with open_ | shut
+  · obtain ⟨q,owner⟩ := Option.isSome_iff_exists.mp open_
+    have own : q.key = w.key := by
+      unfold State.owner? at owner
+      obtain ⟨_,_,eq⟩ := Option.map_eq_some_iff.mp owner
+      exact congrArg Owner.key eq.symm
+    rw [← key,owner,Option.map_some,Option.getD_some,← own] at found
+    cases Option.some.inj found
+    unfold State.live
+    rw [key] at owner
+    exact beq_iff_eq.mpr owner
+  · rw [key] at shut
+    rcases rest.2 with no | no
+    · rw [shut] at no; cases no
+    · simp at no
 
 /-- Even when invoked with a later model, the projected scene cannot substitute
 another window if the requested window has disappeared. -/
@@ -239,5 +372,12 @@ theorem project_selected (s : State) (o : Owner) (p q : Program σ μ ε ρ)
   subst q
   simp only [selected]
   exact ⟨rfl,rfl,trivial,trivial,trivial,trivial⟩
+
+/-- Which windows are open next depends on the keys of the declaration alone, not on titles, options or views. -/
+theorem advance_keys {ν : Type} (s : State) {ws : WindowSet μ} {vs : WindowSet ν} (c : Changes)
+    (keys : ws.windows.map WindowSpec.key = vs.windows.map WindowSpec.key) : advance s ws c = advance s vs c := by
+  have act : active s ws c = active s vs c := by unfold active; rw [keys]
+  unfold advance
+  simp only [act,keys]
 
 end LeanGtk.WindowRoster

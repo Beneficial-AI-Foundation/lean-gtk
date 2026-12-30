@@ -2,6 +2,8 @@ import LeanGtk.Layout.Viewport
 import LeanGtk.Tree.Field
 import LeanGtk.Style.Typography
 import LeanGtk.Tree.Env
+import LeanGtk.Tree.Cover
+import LeanGtk.Tree.Composition
 import LeanGtk.Layout.TextLeaf
 import LeanGtk.Layout.Overlay
 import LeanGtk.Layout.Target
@@ -80,6 +82,9 @@ structure LaidOut (μ : Type) (lim : Limits) where
   paragraph : Option (Paragraph lim)
   textOrigin : Point
   children : Array (LaidOut μ lim)
+  /-- The picture that was drawn with this tree. A window puts it at the root of every view that it shows, so that the
+  router of the pointer judges by what is really painted. Layout leaves it out. -/
+  composition : Option Composition := none
 
 /-- The already resolved identity, including any duplicate-key fallback. -/
 def LaidOut.id (t : LaidOut μ lim) : NodeId := t.source.id
@@ -407,7 +412,7 @@ def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
   for child in t.children.attach, p in box.children do
     let next ← attach child.val p.box (child.val.displace (origin + p.origin)) clip
     children := children.push next
-  return ⟨t.source,t.env,t.style,box,origin,clip,paragraph,origin + offset,children⟩
+  return ⟨t.source,t.env,t.style,box,origin,clip,paragraph,origin + offset,children,none⟩
 termination_by sizeOf t
 decreasing_by
   have h := Array.sizeOf_lt_of_mem child.property
@@ -468,10 +473,644 @@ theorem place_matches (t : MeasuredTree μ lim) (c : Constraints) (origin : Poin
 
 end MeasuredTree
 
+/-- What layout and paint need to know about a presented plain area (`Node.Area`). -/
+structure LaidOut.Area (t : LaidOut μ lim) (r : Retained μ) (env : Env) : Prop where
+  source : t.source = r
+  env : t.env.bindings = env.bindings
+  children : t.children = #[]
+  paragraph : t.paragraph = none
+
 /-- Convert a retained tree without rekeying it. Descendants see the nearest typed
 environment and all inherited style overrides. The result can be resized repeatedly. -/
 def Retained.toLayout (r : Retained μ) (fonts : LayoutFonts lim) (env : Env := {}) :
     Result (MeasuredTree μ lim) := do
   return (← MeasuredTree.prepare fonts r env {} 1 0).1
+
+private theorem MeasuredTree.spacer_flat (size : Size) (weight : Nat) (e d : LayoutEnv) (cut : Bool)
+    (c : Constraints) :
+    (layoutPass (localize e cut (.spacer size weight)) d c).box.children = #[] := by
+  unfold layoutPass
+  simp only [localize,LayoutNode.spacer,LayoutNode.ofLayout,LayoutNode.dynamic]
+  rw [LayoutNode.prepare]
+  rfl
+
+/-- A plain area can always be laid out where direction and text scale can be read. The fonts, the
+constraints, the origin and the clip do not matter. -/
+theorem Retained.area_placed (r : Retained μ) (area : r.shape.Area) (depth : 0 < lim.treeDepth)
+    (nodes : 0 < lim.nodes) (fonts : LayoutFonts lim) (env : Env) {direction scale}
+    (h₁ : env.read .layoutDirection = .ok direction) (h₂ : env.read .textScale = .ok scale)
+    (c : Constraints) (origin : Point) (clip : Option Rect) :
+    ∃ m out, r.toLayout fonts env = .ok m ∧ m.place c origin clip = .ok out ∧
+      out.root.Area r env := by
+  have depth : lim.check .treeDepth 1 = .ok () := (Limits.check_eq_ok_iff ..).mpr depth
+  have nodes : lim.check .nodes (0+1) = .ok () := (Limits.check_eq_ok_iff ..).mpr nodes
+  have zero (k : LimitKind) : lim.check k 0 = .ok () := (Limits.check_eq_ok_iff ..).mpr (Nat.zero_le _)
+  have empty : "".utf8ByteSize = 0 := rfl
+  have none : r.children = #[] := by
+    have h := area.children
+    rw [Retained.shape_children] at h
+    exact Array.map_eq_empty_iff.mp h
+  obtain ⟨kind,_,text,label,image,_,_,environment,_,_⟩ := area
+  rw [Retained.shape] at kind text label image environment
+  obtain ⟨id,props,handlers,key,initial,state,children⟩ := r
+  obtain ⟨path,sort,tag⟩ := id
+  dsimp only [Retained.kind] at kind text label image environment none
+  subst kind none
+  have same : env.enter props = env := by simp [Env.enter,environment]
+  have layoutEnv : env.toLayout = .ok ⟨direction == .rtl,scale⟩ := by
+    simp only [Env.toLayout,h₁,h₂,bind,Except.bind,pure,Except.pure]
+  have prepared : ∃ m, Retained.toLayout ⟨⟨path,.spacer,tag⟩,props,handlers,key,initial,state,#[]⟩ fonts env =
+      .ok m ∧ m.source = ⟨⟨path,.spacer,tag⟩,props,handlers,key,initial,state,#[]⟩ ∧ m.env = env ∧
+        m.children = #[] ∧ m.text = none ∧ (layoutPass m.node m.layoutEnv c).box.children = #[] := by
+    rw [Retained.toLayout,MeasuredTree.prepare]
+    simp only [text,label,image,empty,depth,nodes,zero,same,layoutEnv,Array.size_empty,bind,Except.bind]
+    exact ⟨_,rfl,rfl,rfl,rfl,rfl,MeasuredTree.spacer_flat ..⟩
+  obtain ⟨⟨source,env',layoutEnv',style,words,node,children⟩,did,own,here,leaf,silent,flat⟩ := prepared
+  dsimp only at own here leaf silent flat
+  subst own here leaf silent
+  have attached (m : MeasuredTree μ lim) (leaf : m.children = #[]) (silent : m.text = none)
+      (bare : m.source.children = #[]) (box : Box) (flat : box.children = #[]) (at' : Point) :
+      ∃ t : LaidOut μ lim, m.attach box at' clip = .ok t ∧ t.source = m.source ∧ t.env = m.env ∧
+        t.children = #[] ∧ t.paragraph = none ∧ t.matchesTree m.source = true := by
+    obtain ⟨source,env,layoutEnv,style,words,node,children⟩ := m
+    obtain ⟨size,line,boxes,over,cut⟩ := box
+    dsimp only at leaf silent bare flat
+    subst leaf silent flat
+    rw [MeasuredTree.attach]
+    simp only [bind,Except.bind]
+    refine ⟨_,rfl,rfl,rfl,rfl,rfl,?_⟩
+    rw [LaidOut.matchesTree]
+    simp [LaidOut.id,bare]
+  let m : MeasuredTree μ lim :=
+    ⟨⟨⟨path,.spacer,tag⟩,props,handlers,key,initial,state,#[]⟩,env',layoutEnv',style,.none,node,#[]⟩
+  obtain ⟨t,put,a,b,x,y,fits⟩ := attached m rfl rfl rfl _ flat (m.displace origin)
+  refine ⟨m,⟨t,layoutPass node layoutEnv' c,c⟩,did,?_,a,congrArg Env.bindings b,x,y⟩
+  dsimp only [m] at put fits
+  simp only [m,MeasuredTree.place,put,fits,bind,Except.bind]
+  rfl
+
+/-! ### The levels of a layout (Plan.md §4.1 S-4) -/
+
+instance : Nested (MeasuredTree μ lim) where
+  kids t := t.children.toList
+  ends := ⟨sizeOf,fun t c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases t
+    simp at h ⊢
+    omega⟩
+
+instance : Nested (LaidOut μ lim) where
+  kids t := t.children.toList
+  ends := ⟨sizeOf,fun t c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases t
+    simp at h ⊢
+    omega⟩
+
+namespace MeasuredTree
+
+-- A rule can drop its children or put another one first. It never nests them.
+private theorem policy_kids {kind : NodeKind} {state : Value} {p : NodeProps}
+    {text : Option (TextLeaf lim)} {children : List LayoutNode} {n : LayoutNode}
+    (h : policy kind state p text children = .ok n) : ∀ c ∈ n.children, c ∈ children := by
+  have wrapped (cs : List LayoutNode) : (wrap cs).children = cs := by
+    unfold wrap
+    split <;> rfl
+  have grid {g : Grid} {cs : List LayoutNode} {n : LayoutNode} (h : g.node cs = .ok n) :
+      n.children = cs := by
+    unfold Grid.node at h
+    split at h <;> cases h
+    rfl
+  unfold policy at h
+  simp only [pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h
+       first
+        | (rw [wrapped]; exact fun _ mem => mem)
+        | exact fun _ mem => mem
+        | exact fun _ mem => (nomatch mem)
+        | (intro c mem
+           simp only [LayoutNode.children,LayoutNode.background,LayoutNode.dynamic,List.mem_cons,
+             List.not_mem_nil,or_false] at mem ⊢
+           exact mem.symm)
+        | skip)
+    | (rw [grid (by assumption)]; exact fun _ mem => mem)
+
+private theorem localize_kids (e : LayoutEnv) (clip : Bool) (n : LayoutNode) :
+    (localize e clip n).children = n.children := by cases n; rfl
+
+private theorem prepare_depth {fonts : LayoutFonts lim} {r : Retained μ} {parent : Env}
+    {inherited : TreeStyle} {level used total : Nat} {t : MeasuredTree μ lim}
+    (h : prepare fonts r parent inherited level used = .ok (t,total)) :
+    level + Nested.depth r ≤ lim.treeDepth + 1 ∧ used + Nested.nodes r = total ∧ total ≤ lim.nodes ∧
+      Nested.depth t = Nested.depth r ∧ Nested.nodes t = Nested.nodes r ∧
+      Nested.depth t.node ≤ Nested.depth r := by
+  induction r using Nested.induct generalizing parent inherited level used total t with | step r ih =>
+  rw [prepare] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i deep
+  split at h <;> try contradiction
+  rename_i room
+  have deep : level ≤ lim.treeDepth := (Limits.check_eq_ok_iff ..).mp deep
+  have room : used + 1 ≤ lim.nodes := (Limits.check_eq_ok_iff ..).mp room
+  repeat' split at h
+  all_goals first | contradiction | skip
+  all_goals
+    rename_i loop _ node made
+    cases h
+    rw [← Array.forIn_toList] at loop
+    have h := Nested.loop_ok (fun front (a : Nat × Array (MeasuredTree μ lim)) =>
+        (∀ c ∈ front, level + 1 + Nested.depth c.val ≤ lim.treeDepth + 1) ∧
+        used + 1 + (front.map fun c => Nested.nodes c.val).sum = a.1 ∧ a.1 ≤ lim.nodes ∧
+        a.2.toList.map Nested.depth = front.map (fun c => Nested.depth c.val) ∧
+        a.2.toList.map Nested.nodes = front.map (fun c => Nested.nodes c.val) ∧
+        ∀ n ∈ a.2.toList, ∃ c ∈ front, Nested.depth n.node ≤ Nested.depth c.val)
+      ⟨by simp,by simp,room,by simp,by simp,by simp⟩ (by
+        intro front c a s _ h step
+        split at step <;> cases step
+        rename_i one
+        have t := ih c.val (Array.mem_toList_iff.mpr c.property) one
+        refine ⟨_,rfl,?_,?_,t.2.2.1,?_,?_,?_⟩
+        · intro x mem
+          rcases List.mem_append.mp mem with mem | mem
+          · exact h.1 x mem
+          · cases List.mem_singleton.mp mem
+            exact t.1
+        · simp only [List.map_append,List.map_cons,List.map_nil,List.sum_append,List.sum_cons,List.sum_nil]
+          omega
+        · simp [h.2.2.2.1,t.2.2.2.1]
+        · simp [h.2.2.2.2.1,t.2.2.2.2.1]
+        · intro n mem
+          rw [Array.toList_push] at mem
+          rcases List.mem_append.mp mem with mem | mem
+          · obtain ⟨c,mem,le⟩ := h.2.2.2.2.2 n mem
+            exact ⟨c,List.mem_append_left _ mem,le⟩
+          · cases List.mem_singleton.mp mem
+            exact ⟨c,by simp,t.2.2.2.2.2⟩) loop
+    have plain (f : Retained μ → Nat) :
+        (r.children.attach.toList.map fun c => f c.val) = (Nested.kids r).map f := by simp [Nested.kids]
+    rw [plain,plain] at h
+    obtain ⟨k,eq⟩ : ∃ k, lim.treeDepth = level + k := ⟨lim.treeDepth - level,by omega⟩
+    refine ⟨?_,?_,h.2.2.1,Nested.depth_congr h.2.2.2.1,Nested.nodes_congr h.2.2.2.2.1,?_⟩
+    · have : Nested.depth r ≤ k+1 := Nested.depth_le.mpr fun c mem => by
+        have : level + 1 + Nested.depth c ≤ lim.treeDepth + 1 :=
+          h.1 ⟨c,Array.mem_toList_iff.mp mem⟩ (Array.mem_toList_iff.mpr (Array.mem_attach ..))
+        omega
+      omega
+    · rw [Nested.nodes_eq]
+      have := h.2.1
+      omega
+    · obtain ⟨d,eq⟩ : ∃ d, Nested.depth r = d+1 := ⟨Nested.depth r-1,by have := Nested.depth_pos r; omega⟩
+      rw [eq]
+      refine Nested.depth_le.mpr fun n mem => ?_
+      have mem : n ∈ (localize _ _ node).children := mem
+      rw [localize_kids] at mem
+      obtain ⟨m,inside,rfl⟩ := List.mem_map.mp (policy_kids made n mem)
+      obtain ⟨c,_,le⟩ := h.2.2.2.2.2 m inside
+      have := Nested.depth_kid (t := r) (Array.mem_toList_iff.mpr c.property)
+      omega
+
+/-- Attachment follows the measured tree. It can add neither a level nor a node. -/
+theorem attach_depth {t : MeasuredTree μ lim} {box : Box} {origin : Point} {ancestor : Option Rect}
+    {out : LaidOut μ lim} (h : t.attach box origin ancestor = .ok out) :
+    Nested.depth out ≤ Nested.depth t ∧ Nested.nodes out ≤ Nested.nodes t := by
+  induction t using Nested.induct generalizing box origin ancestor out with | step t ih =>
+  rw [attach] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i loop
+  cases h
+  rw [← Array.forIn_toList] at loop
+  obtain ⟨front,rest,all,h⟩ := Nested.loop_front (fun (front : List {c // c ∈ t.children}) (a : Array (LaidOut μ lim) × Subarray (Placed Box)) =>
+      (∀ n ∈ a.1.toList, ∃ c ∈ front, Nested.depth n ≤ Nested.depth c.val) ∧
+      (a.1.toList.map Nested.nodes).sum ≤ (front.map fun c => Nested.nodes c.val).sum)
+    ⟨by simp,by simp⟩ (by
+      intro front c a s _ h step
+      split at step
+      · cases step; exact .inl rfl
+      split at step <;> cases step
+      rename_i one
+      have t := ih c.val (Array.mem_toList_iff.mpr c.property) one
+      refine .inr ⟨_,rfl,?_,?_⟩
+      · intro n mem
+        rw [Array.toList_push] at mem
+        rcases List.mem_append.mp mem with mem | mem
+        · obtain ⟨c,mem,le⟩ := h.1 n mem
+          exact ⟨c,List.mem_append_left _ mem,le⟩
+        · cases List.mem_singleton.mp mem
+          exact ⟨c,by simp,t.1⟩
+      · simp only [Array.toList_push,List.map_append,List.map_cons,List.map_nil,List.sum_append,
+          List.sum_cons,List.sum_nil]
+        have := h.2
+        have := t.2
+        omega) loop
+  constructor
+  · obtain ⟨d,eq⟩ : ∃ d, Nested.depth t = d+1 := ⟨Nested.depth t-1,by have := Nested.depth_pos t; omega⟩
+    rw [eq]
+    refine Nested.depth_le.mpr fun n mem => ?_
+    obtain ⟨c,_,le⟩ := h.1 n mem
+    have := Nested.depth_kid (t := t) (Array.mem_toList_iff.mpr c.property)
+    omega
+  · rw [Nested.nodes_eq,Nested.nodes_eq]
+    have plain : (t.children.attach.toList.map fun c => Nested.nodes c.val) =
+        (Nested.kids t).map Nested.nodes := by simp [Nested.kids]
+    rw [← plain,all,List.map_append,List.sum_append]
+    exact Nat.add_le_add_left (Nat.le_trans h.2 (Nat.le_add_right ..)) _
+
+private theorem attach_source {t : MeasuredTree μ lim} {box : Box} {origin : Point}
+    {ancestor : Option Rect} {out : LaidOut μ lim} (h : t.attach box origin ancestor = .ok out) :
+    out.source = t.source := by
+  rw [attach] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> cases h
+  rfl
+
+private theorem prepare_source {fonts : LayoutFonts lim} {r : Retained μ} {parent : Env}
+    {inherited : TreeStyle} {level used total : Nat} {t : MeasuredTree μ lim}
+    (h : prepare fonts r parent inherited level used = .ok (t,total)) : t.source = r := by
+  rw [prepare] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first | contradiction | (cases h; rfl)
+
+/-- A placed tree has at most the levels and nodes of the measured one, and stands for the same retained
+tree. -/
+theorem place_depth {t : MeasuredTree μ lim} {c : Constraints} {origin : Point} {clip : Option Rect}
+    {out : LayoutResult μ lim} (h : t.place c origin clip = .ok out) :
+    out.root.source = t.source ∧
+      Nested.depth out.root ≤ Nested.depth t ∧ Nested.nodes out.root ≤ Nested.nodes t := by
+  simp only [place,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i put
+  split at h <;> cases h
+  exact ⟨attach_source put,attach_depth put⟩
+
+end MeasuredTree
+
+/-- Layout accepts only a retained tree within `treeDepth` and `nodes`, whatever made it. The measured
+tree has the same shape, and the nodes that the layout pass descends have at most as many levels: a
+view kind adds none, not even an overlay, a background or a scroll view. -/
+theorem Retained.toLayout_depth {r : Retained μ} {fonts : LayoutFonts lim} {env : Env}
+    {out : MeasuredTree μ lim} (h : r.toLayout fonts env = .ok out) :
+    Nested.Fits lim r ∧ out.source = r ∧
+      Nested.depth out = Nested.depth r ∧ Nested.nodes out = Nested.nodes r ∧
+      Nested.depth out.node ≤ Nested.depth r := by
+  simp only [toLayout,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i done
+  cases h
+  have := MeasuredTree.prepare_depth done
+  exact ⟨⟨by omega,by omega⟩,MeasuredTree.prepare_source done,this.2.2.2⟩
+
+/-! ### No place depends on a private text (review/PLAN.md §4b) -/
+
+/-- A placed view with the private texts in it changed by `g`. -/
+def LaidOut.cover (g : String → String) (t : LaidOut μ lim) : LaidOut μ lim :=
+  {t with source := t.source.cover g,children := t.children.attach.map fun c => LaidOut.cover g c.val}
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+theorem LaidOut.cover_eq (g : String → String) (t : LaidOut μ lim) :
+    t.cover g = {t with source := t.source.cover g,children := t.children.map (LaidOut.cover g)} := by
+  rw [LaidOut.cover]; simp
+
+section
+variable (g : String → String) (t : LaidOut μ lim)
+@[simp] theorem LaidOut.cover_source : (t.cover g).source = t.source.cover g := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_id : (t.cover g).id = t.id := by simp [LaidOut.id]
+@[simp] theorem LaidOut.cover_env : (t.cover g).env = t.env := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_style : (t.cover g).style = t.style := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_box : (t.cover g).box = t.box := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_origin : (t.cover g).origin = t.origin := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_clip : (t.cover g).clip = t.clip := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_textOrigin : (t.cover g).textOrigin = t.textOrigin := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_paragraph : (t.cover g).paragraph = t.paragraph := by rw [LaidOut.cover_eq]
+/-- A composition changes no path and no identity. -/
+theorem LaidOut.drawn_id (c : Option Composition) (path : List Nat) :
+    (({t with composition := c} : LaidOut μ lim).locate path).map LaidOut.id = (t.locate path).map LaidOut.id := by
+  cases path <;> rfl
+/-- A composition adds no view. -/
+theorem LaidOut.drawn_depth (c : Option Composition) :
+    Nested.depth ({t with composition := c} : LaidOut μ lim) = Nested.depth t ∧
+      Nested.nodes ({t with composition := c} : LaidOut μ lim) = Nested.nodes t :=
+  ⟨Nested.depth_congr rfl,Nested.nodes_congr rfl⟩
+/-- The composition of a view has no private text. -/
+theorem LaidOut.cover_drawn (c : Option Composition) : ({t with composition := c} : LaidOut μ lim).cover g = {t.cover g with composition := c} := by
+  rw [LaidOut.cover_eq,LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_composition : (t.cover g).composition = t.composition := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_frame : (t.cover g).frame = t.frame := by simp [LaidOut.frame]
+@[simp] theorem LaidOut.cover_visibleFrame : (t.cover g).visibleFrame = t.visibleFrame := by
+  simp [LaidOut.visibleFrame]
+@[simp] theorem LaidOut.cover_children : (t.cover g).children = t.children.map (LaidOut.cover g) := by
+  rw [LaidOut.cover_eq]
+end
+
+namespace MeasuredTree
+
+private def cover (g : String → String) (t : MeasuredTree μ lim) : MeasuredTree μ lim :=
+  {t with source := t.source.cover g,children := t.children.attach.map fun c => cover g c.val}
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+private theorem cover_eq (g : String → String) (t : MeasuredTree μ lim) :
+    cover g t = {t with source := t.source.cover g,children := t.children.map (cover g)} := by
+  rw [cover]; simp
+
+section
+variable (g : String → String) (t : MeasuredTree μ lim)
+private theorem cover_source : (cover g t).source = t.source.cover g := by rw [cover_eq]
+private theorem cover_env : (cover g t).env = t.env := by rw [cover_eq]
+private theorem cover_layoutEnv : (cover g t).layoutEnv = t.layoutEnv := by rw [cover_eq]
+private theorem cover_style : (cover g t).style = t.style := by rw [cover_eq]
+private theorem cover_text : (cover g t).text = t.text := by rw [cover_eq]
+private theorem cover_node : (cover g t).node = t.node := by rw [cover_eq]
+private theorem cover_children : (cover g t).children = t.children.map (cover g) := by rw [cover_eq]
+end
+
+private theorem prepare_cover (g : String → String) (fonts : LayoutFonts lim) (r : Retained μ) (parent : Env)
+    (inherited : TreeStyle) (level used : Nat) : prepare fonts (r.cover g) parent inherited level used =
+      (prepare fonts r parent inherited level used).map fun x => (cover g x.1,x.2) := by
+  induction r using Nested.induct generalizing parent inherited level used with | step r ih =>
+  have words (style : TreeStyle) : textFor fonts style (r.cover g) = textFor fonts style r := by
+    simp only [textFor,Retained.cover_kind,Retained.cover_props]
+  rw [prepare,prepare]
+  simp only [words,Retained.cover_kind,Retained.cover_props,Retained.cover_state,
+    show (r.cover g).children.size = r.children.size by simp]
+  refine bind_same fun _ => bind_same fun _ => bind_same fun _ => bind_same fun _ => bind_same fun _ => ?_
+  have rest : ∀ (env : Env) (style : TreeStyle) (layoutEnv : LayoutEnv) (text : Option (TextLeaf lim)),
+      (do
+        let a ← forIn (r.cover g).children.attach (used+1,(#[] : Array (MeasuredTree μ lim))) fun child a => do
+          let (measured,n) ← prepare fonts child.val env style (level + 1) a.1
+          pure (.yield (n,a.2.push measured))
+        let policyNode ← policy r.kind r.state r.props text (a.2.toList.map (·.node))
+        pure ((⟨r.cover g,env,layoutEnv,style,text,localize layoutEnv r.props.clipped policyNode,a.2⟩ :
+          MeasuredTree μ lim),a.1) : Result (MeasuredTree μ lim × Nat)) =
+      Except.map (fun x => (cover g x.1,x.2)) (do
+        let a ← forIn r.children.attach (used+1,(#[] : Array (MeasuredTree μ lim))) fun child a => do
+          let (measured,n) ← prepare fonts child.val env style (level + 1) a.1
+          pure (.yield (n,a.2.push measured))
+        let policyNode ← policy r.kind r.state r.props text (a.2.toList.map (·.node))
+        pure (⟨r,env,layoutEnv,style,text,localize layoutEnv r.props.clipped policyNode,a.2⟩,a.1)) := by
+    intro env style layoutEnv text
+    refine bind_cover (fun a : Nat × Array (MeasuredTree μ lim) => (a.1,a.2.map (cover g)))
+      (loop_cover_of (c := Retained.cover g) (r.cover_children g) (by simp) fun x m _ a => ?_) fun a => ?_
+    · simp only [ih x (Array.mem_toList_iff.mpr m)]
+      cases prepare fonts x env style (level + 1) a.1 with
+      | error => rfl
+      | ok v => simp [Except.map,bind,Except.bind,pure,Except.pure,ForInStep.over]
+    · have nodes : (a.2.map (cover g)).toList.map (·.node) = a.2.toList.map (·.node) := by simp [cover_node]
+      simp only [nodes]
+      refine bind_same fun _ => ?_
+      simp only [pure,Except.pure,Except.map,cover_eq]
+  split
+  · refine bind_same fun _ => bind_same fun _ => bind_same fun _ => ?_
+    exact rest ..
+  · refine bind_same fun _ => bind_same fun _ => ?_
+    exact rest ..
+
+private theorem displace_cover (g : String → String) (t : MeasuredTree μ lim) (p : Point) :
+    (cover g t).displace p = t.displace p := by simp [displace,cover_source]
+
+private theorem attach_cover (g : String → String) (t : MeasuredTree μ lim) (box : Box) (origin : Point)
+    (ancestor : Option Rect) : attach (cover g t) box origin ancestor =
+      (attach t box origin ancestor).map (LaidOut.cover g) := by
+  induction t using Nested.induct generalizing box origin ancestor with | step t ih =>
+  rw [attach,attach]
+  simp only [cover_source,cover_env,cover_layoutEnv,cover_style,cover_text,Retained.cover_kind,
+    show (cover g t).children.size = t.children.size by simp [cover_children]]
+  by_cases same : (t.children.size != box.children.size) = true
+  · rw [ite_eq_left same,ite_eq_left same]; rfl
+  rw [ite_eq_right same,ite_eq_right same]
+  refine bind_cover (fun a : Array (LaidOut μ lim) × Subarray (Placed Box) => (a.1.map (LaidOut.cover g),a.2))
+    (loop_cover_of (c := cover g) (cover_children g t) (by simp) fun x m _ a => ?_) fun a => ?_
+  · dsimp only
+    cases Std.Stream.next? a.2 with
+    | none => rfl
+    | some p =>
+      simp only [ih x (Array.mem_toList_iff.mpr m),displace_cover]
+      cases attach x p.1.box _ _ with
+      | error => rfl
+      | ok v => simp [Except.map,bind,Except.bind,pure,Except.pure,ForInStep.over]
+  · simp only [pure,Except.pure,Except.map,LaidOut.cover_eq]
+
+end MeasuredTree
+
+/-- Which identities a placed view has does not depend on the private text. -/
+theorem LaidOut.matches_cover (g : String → String) (t : LaidOut μ lim) (r : Retained μ) :
+    (t.cover g).matchesTree (r.cover g) = t.matchesTree r := by
+  induction t using Nested.induct generalizing r with | step t ih =>
+  rw [LaidOut.matchesTree,LaidOut.matchesTree]
+  simp only [LaidOut.cover_id,Retained.cover_id,
+    show (t.cover g).children.size = t.children.size by simp,
+    show (r.cover g).children.size = r.children.size by simp]
+  split
+  · rfl
+  refine congrArg Id.run (congrArg (· >>= _)
+    (loop_same (c := LaidOut.cover g) (t.cover_children g) fun x m _ a => ?_))
+  cases Std.Stream.next? a.2 with
+  | none => rfl
+  | some p =>
+    simp only [Retained.cover_children,Array.getElem?_map]
+    cases r.children[p.1]? with
+    | none => rfl
+    | some src => simp only [Option.map_some,ih x (Array.mem_toList_iff.mpr m)]
+
+/-- **A view is measured the same whatever its private text is.** -/
+theorem Retained.toLayout_place_cover (g : String → String) (r : Retained μ) (fonts : LayoutFonts lim) (env : Env)
+    (c : Constraints) (origin : Point) (clip : Option Rect) :
+    ((r.cover g).toLayout fonts env >>= fun m => m.place c origin clip) =
+      (r.toLayout fonts env >>= fun m => m.place c origin clip).map
+        fun x => {x with root := x.root.cover g} := by
+  simp only [Retained.toLayout,MeasuredTree.prepare_cover]
+  cases MeasuredTree.prepare fonts r env {} 1 0 with
+  | error => rfl
+  | ok m =>
+    simp only [Except.map,bind,Except.bind,pure,Except.pure,MeasuredTree.place,MeasuredTree.displace_cover,
+      MeasuredTree.attach_cover,MeasuredTree.cover_node,MeasuredTree.cover_layoutEnv,MeasuredTree.cover_source]
+    cases MeasuredTree.attach m.1 _ _ clip with
+    | error => rfl
+    | ok t =>
+      simp only [LaidOut.matches_cover]
+      split <;> rfl
+
+/-! ## The text of every view (Plan.md §4.1 S-4, review/PLAN.md §7b) -/
+
+/-- Each view of the tree has a paragraph within `paragraphBytes`, or none. -/
+def LaidOut.Worded (t : LaidOut μ lim) : Prop :=
+  ∀ u, Nested.Part t u → ∀ p, u.paragraph = some p → p.Few
+
+/-- What is claimed for each node holds for the node itself and for the trees of its children. -/
+private theorem part_cases {α : Type} [Nested α] {t u : α} (h : Nested.Part t u) :
+    u = t ∨ ∃ c ∈ Nested.kids t, Nested.Part c u := by
+  induction h with
+  | self => exact .inl rfl
+  | kid _ mem ih =>
+    rcases ih with rfl | ⟨c,inside,part⟩
+    · exact .inr ⟨_,mem,.self⟩
+    · exact .inr ⟨c,inside,.kid part mem⟩
+
+/-- The claim about a tree from the claim about its own paragraph and its children. -/
+theorem LaidOut.Worded.node {t : LaidOut μ lim} (own : ∀ p, t.paragraph = some p → p.Few)
+    (kids : ∀ c ∈ t.children, c.Worded) : t.Worded := by
+  intro u part
+  rcases part_cases part with rfl | ⟨c,mem,part⟩
+  · exact own
+  · exact kids c (Array.mem_toList_iff.mp mem) u part
+
+/-- A child of such a tree is such a tree. -/
+theorem LaidOut.Worded.child {t c : LaidOut μ lim} (h : t.Worded) (mem : c ∈ t.children) : c.Worded :=
+  fun u part => h u (part.up (Array.mem_toList_iff.mpr mem))
+
+/-- A composition changes no text. -/
+theorem LaidOut.Worded.drawn {t : LaidOut μ lim} (few : t.Worded) (c : Option Composition) :
+    ({t with composition := c} : LaidOut μ lim).Worded :=
+  .node (fun p eq => few t .self p eq) fun _ mem => few.child mem
+
+namespace MeasuredTree
+
+private theorem controlParagraph_few {t : TextLeaf lim} (h : t.run.Few) (e : LayoutEnv) (field : Bool) (w : Len) :
+    (controlParagraph t e field w).Few := by
+  have natural : (t.natural e).Few := Paragraph.layout_few (TextLeaf.scaled_few h e) _
+  unfold controlParagraph
+  dsimp only
+  split
+  · exact natural
+  · exact Paragraph.layout_few natural.run _
+
+private theorem zip_records (f : ShapedGlyph lim → ShapedGlyph lim → ShapedGlyph lim)
+    (xs ys : List (ShapedCluster lim)) :
+    ((List.zipWith (fun a b => ShapedCluster.mk (List.zipWith f a.glyphs b.glyphs)) xs ys).flatMap
+      ShapedCluster.glyphs).length ≤ (xs.flatMap ShapedCluster.glyphs).length := by
+  induction xs generalizing ys with
+  | nil => simp
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp
+    | cons y ys =>
+      have := ih ys
+      simp only [List.zipWith_cons_cons,List.flatMap_cons,List.length_append,List.length_zipWith]
+      omega
+
+private theorem shapeText_few {fonts : LayoutFonts lim} {style : TreeStyle} {label : String} {t : TextLeaf lim}
+    (h : shapeText fonts style label = .ok t) : t.run.Few := by
+  have leaf {f : Fallback lim} {size : Len} {s : String} {t : TextLeaf lim}
+      (h : TextLeaf.ofString f size s = .ok t) : t.run.Few := by
+    simp only [TextLeaf.ofString,bind,Except.bind,pure,Except.pure] at h
+    split at h <;> cases h
+    exact shape_few (by assumption)
+  simp only [shapeText,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i first
+  have first := leaf first
+  split at h
+  · cases h; exact first
+  · split at h <;> cases h
+    exact ⟨Nat.le_trans (zip_records ..) first.1,
+      Nat.le_trans (by rw [List.length_zipWith]; exact Nat.min_le_left ..) first.2⟩
+
+private theorem textFor_few {fonts : LayoutFonts lim} {style : TreeStyle} {r : Retained μ} {t : TextLeaf lim}
+    (h : textFor fonts style r = .ok (some t)) : t.run.Few := by
+  simp only [textFor,bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; done)
+    | (rename_i shaped
+       cases h
+       exact (shapeText_few shaped :))
+
+private theorem prepare_few {fonts : LayoutFonts lim} {r : Retained μ} {parent : Env}
+    {inherited : TreeStyle} {level used total : Nat} {t : MeasuredTree μ lim}
+    (h : prepare fonts r parent inherited level used = .ok (t,total)) :
+    ∀ u, Nested.Part t u → ∀ leaf, u.text = some leaf → leaf.run.Few := by
+  induction r using Nested.induct generalizing parent inherited level used total t with | step r ih =>
+  rw [prepare] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first | contradiction | skip
+  all_goals
+    rename_i text shaped _ _ loop _ _ _
+    cases h
+    rw [← Array.forIn_toList] at loop
+    have kids := Nested.loop_ok (fun _ (a : Nat × Array (MeasuredTree μ lim)) =>
+        ∀ c ∈ a.2.toList, ∀ u, Nested.Part c u → ∀ leaf, u.text = some leaf → leaf.run.Few)
+      (by simp) (by
+        intro front c a s _ h step
+        split at step <;> cases step
+        rename_i one
+        refine ⟨_,rfl,fun n mem => ?_⟩
+        rw [Array.toList_push] at mem
+        rcases List.mem_append.mp mem with mem | mem
+        · exact h n mem
+        · cases List.mem_singleton.mp mem
+          exact ih c.val (Array.mem_toList_iff.mpr c.property) one) loop
+    intro u part leaf has
+    rcases part_cases part with rfl | ⟨c,mem,part⟩
+    · cases has
+      exact textFor_few shaped
+    · exact kids c mem u part leaf has
+
+private theorem attach_worded {t : MeasuredTree μ lim} {box : Box} {origin : Point} {ancestor : Option Rect}
+    {out : LaidOut μ lim} (texts : ∀ u, Nested.Part t u → ∀ leaf, u.text = some leaf → leaf.run.Few)
+    (h : t.attach box origin ancestor = .ok out) : out.Worded := by
+  induction t using Nested.induct generalizing box origin ancestor out with | step t ih =>
+  rw [attach] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i loop
+  cases h
+  rw [← Array.forIn_toList] at loop
+  obtain ⟨_,_,_,kids⟩ := Nested.loop_front (fun _ (a : Array (LaidOut μ lim) × Subarray (Placed Box)) =>
+      ∀ c ∈ a.1.toList, c.Worded) (by simp) (by
+      intro front c a s _ h step
+      split at step
+      · cases step; exact .inl rfl
+      split at step <;> cases step
+      rename_i one
+      have mem : c.val ∈ Nested.kids t := Array.mem_toList_iff.mpr c.property
+      refine .inr ⟨_,rfl,fun n inside => ?_⟩
+      rw [Array.toList_push] at inside
+      rcases List.mem_append.mp inside with inside | inside
+      · exact h n inside
+      · cases List.mem_singleton.mp inside
+        exact ih c.val mem (fun u part => texts u (part.up mem)) one) loop
+  refine .node ?_ fun c mem => kids c (Array.mem_toList_iff.mpr mem)
+  intro p eq
+  dsimp only at eq
+  obtain ⟨leaf,has,rfl⟩ := Option.map_eq_some_iff.mp eq
+  have few := texts t .self leaf has
+  split
+  · exact TextLeaf.paragraph_few few ..
+  · exact controlParagraph_few few ..
+
+end MeasuredTree
+
+/-- S-4. Layout refuses every text over the limit, so each paragraph of a placed tree is within it. -/
+theorem Retained.toLayout_worded {r : Retained μ} {fonts : LayoutFonts lim} {env : Env}
+    {m : MeasuredTree μ lim} {c : Constraints} {origin : Point} {clip : Option Rect} {out : LayoutResult μ lim}
+    (measured : r.toLayout fonts env = .ok m) (placed : m.place c origin clip = .ok out) : out.root.Worded := by
+  simp only [toLayout,bind,Except.bind,pure,Except.pure] at measured
+  split at measured <;> try contradiction
+  rename_i done
+  cases measured
+  simp only [MeasuredTree.place,bind,Except.bind,pure,Except.pure] at placed
+  split at placed <;> try contradiction
+  rename_i put
+  split at placed <;> cases placed
+  exact MeasuredTree.attach_worded (MeasuredTree.prepare_few done) put
 
 end LeanGtk

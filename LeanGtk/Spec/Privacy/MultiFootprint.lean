@@ -25,21 +25,37 @@ def WindowFootprint {μ ε : Type} (o : Windows.Output μ ε) : Prop :=
 
 /-- PRIMARY SPEC
 C-0. Every batch the multi-window driver can receive has only display bytes,
-per-owner upload accounting, ordered window outputs, polling controls and work on memory
-shared with the display server: the size and place of a new block, bytes to copy to a block,
-and blocks to close, and the reasons why the server gave no cursor. Blocks are named by the display's own identifiers, never by a path or a
-descriptor.
+an optional claim boundary, per-owner upload accounting, ordered window
+outputs, polling controls, display memory work, cursor refusals and the number of a
+withdrawn claim. The
+claim marker on a committed selection ownership request is determined by
+the length of the preceding display bytes and the next connection sequence
+number. It carries no clipboard text or token. Memory work identifies the
+size and place of each block, bytes to copy and blocks to close. Blocks
+use the display's own identifiers, never a path or descriptor.
 Every task and application effect retains the receipt's owner. With the
 empty effect type neither receipts nor their projection can carry app effects. -/
 def multi_display_footprint : Prop :=
   (∀ (μ ε : Type) (batch : X11.Multi.Output μ ε),
-    batch = X11.Multi.Output.mk batch.display batch.uploadedOwners batch.outputs batch.more
+    batch = X11.Multi.Output.mk batch.display batch.claim batch.uploadedOwners batch.outputs batch.more
       batch.wakeAt batch.readLimit batch.exit batch.attach batch.fills batch.released
-      batch.refused ∧
+      batch.refused batch.withdrawn ∧
+    (∀ f ∈ batch.claim, f = X11.Multi.ClaimFrame.mk f.offset f.serial) ∧
     (∀ b ∈ batch.attach, b = X11.Shm.Block.mk b.offset b.segment b.size) ∧
     (∀ f ∈ batch.fills, f = X11.Shm.Fill.mk f.segment f.offset f.bytes) ∧
     batch.uploaded = batch.uploadedOwners.size ∧
     ∀ o ∈ batch.outputs, WindowFootprint o) ∧
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (b : X11.Multi.Batch σ μ ε ρ lim)
+      (wire : X11.MultiSession.State lim) (write : X11.MultiSession.SelectionWrite wire)
+      r t out,
+    b.1.writingSelection → b.1.session = some wire → wire.pollSelection = .ok (some write) →
+    b.2.1.size + write.sent.bytes.size ≤ lim.displayReply → X11.Multi.iteration b = .ok r →
+    X11.SelectionWire.Ownership wire.client write.state.client write.sent →
+    X11.Multi.completeBatch r.value = .ok (t,out) →
+    out.claim = some ⟨b.2.1.size,wire.client.seq.next⟩ ∧
+    out.display.extract 0 b.2.1.size = b.2.1 ∧
+    out.display.extract b.2.1.size out.display.size = write.sent.bytes ∧
+    b.2.1.size < out.display.size) ∧
   ∀ (μ : Type) (batch : X11.Multi.Output μ Empty) (o : Windows.Output μ Empty),
     o ∈ batch.outputs → o.effects = [] ∧
       ∀ r ∈ o.records, Commands.effect? r.2.request = none

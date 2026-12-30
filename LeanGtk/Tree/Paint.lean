@@ -17,100 +17,6 @@ local notation "⟦" d "⟧" => LeanGtk.DisplayList.denote d
 
 namespace LeanGtk
 
-/-- Paint in document order with a cached device extent and group opacity. -/
-structure PaintNode where
-  id : NodeId
-  frame : IRect
-  clips : Bool
-  extent : IRect
-  own : List DisplayList
-  opacity : UInt8
-  children : Array PaintNode
-
-/-- A subtree in its actual device-space context. -/
-structure PaintedTree where
-  root : PaintNode
-  ancestor : Option IRect
-
-namespace PaintedTree
-
-/-- Restrict the extent by both clipping ancestors and the current clipping frame. -/
-def visualBounds (t : PaintedTree) : IRect :=
-  let r := if t.root.clips then t.root.extent ∩ t.root.frame else t.root.extent
-  match t.ancestor with
-  | none => r
-  | some a => r ∩ a
-
-/-- Inspect the paint of one subtree using the same path as layout. -/
-def locate (t : PaintedTree) : List Nat → Option PaintedTree
-  | [] => some t
-  | i :: rest => t.root.children[i]?.bind fun c =>
-      locate ⟨c, some t.visualBounds⟩ rest
-
-/-- Apply partial opacity once, after drawing the node and its children. -/
-def group (a : UInt8) (ds : List DisplayList) : DisplayList :=
-  if a == 255 then .container ds else .opacityGroup a (.container ds)
-
-private def compile (n : PaintNode) (ancestor : Option IRect) : DisplayList :=
-  let bounds := visualBounds ⟨n,ancestor⟩
-  let children := n.children.attach.map fun c => compile c.val (some bounds)
-  .clip (.rect bounds) (group n.opacity (n.own ++ children.toList))
-termination_by sizeOf n
-decreasing_by
-  have h := Array.sizeOf_lt_of_mem c.property
-  cases n
-  simp at h ⊢
-  omega
-
-/-- Actual drawing commands, including the root's device clip. -/
-def displayList (t : PaintedTree) : DisplayList := compile t.root t.ancestor
-
-/-- The children embedded in the list use the same context as subtree lookup. -/
-theorem displayList_eq (t : PaintedTree) :
-    t.displayList = .clip (.rect t.visualBounds) (group t.root.opacity (t.root.own ++
-      t.root.children.toList.map fun c => displayList ⟨c, some t.visualBounds⟩)) := by
-  rw [displayList, compile]
-  simp [displayList]
-
-/-- A clipping frame bounds its own paint and all of its descendants. -/
-theorem inside_frame (t : PaintedTree) (h : t.root.clips) :
-    t.visualBounds ⊆ t.root.frame := by
-  intro p hp
-  simp only [visualBounds, h, ↓reduceIte] at hp
-  cases ha : t.ancestor <;> simp only [ha, GRect.contains_inter] at hp
-  · exact hp.2
-  · exact hp.1.2
-
-/-- An inherited clip is never expanded. -/
-theorem inside_ancestor (t : PaintedTree) (a : IRect) (h : t.ancestor = some a) :
-    t.visualBounds ⊆ a := by
-  intro p hp
-  simp only [visualBounds, h, GRect.contains_inter] at hp
-  exact hp.2
-
-/-- Any path from a clipping ancestor remains confined to its visual extent. -/
-theorem inside (t u : PaintedTree) (path : List Nat) (h : t.locate path = some u) :
-    u.visualBounds ⊆ t.visualBounds := by
-  induction path generalizing t with
-  | nil =>
-    simp [locate] at h
-    subst u
-    exact fun _ hp => hp
-  | cons i path ih =>
-    rw [locate, Option.bind_eq_some_iff] at h
-    obtain ⟨c, _, hc⟩ := h
-    exact fun p hp => inside_ancestor ⟨c, some t.visualBounds⟩ _ rfl p (ih _ hc p hp)
-
-/-- A changed pixel in the emitted list must be in the computed visual bounds. -/
-theorem contains_ink (t : PaintedTree) (p : Px) (dst : Rgba)
-    (h : ⟦t.displayList⟧ p dst ≠ dst) : t.visualBounds.contains ⟨p.1,p.2⟩ := by
-  rw [displayList, compile, DisplayList.denote_clip_rect] at h
-  split at h
-  · next hc => exact hc
-  · contradiction
-
-end PaintedTree
-
 variable {μ : Type} {lim : Limits}
 
 namespace LaidOut
@@ -296,6 +202,116 @@ theorem paint_spec (t : LaidOut μ lim) (scale : Scale) (out : PaintedTree)
       cases h
       exact ⟨hv, rfl, root.property⟩
 
+/-- A plain area can always be painted where the color scheme and the contrast can be read, as long as
+no key focus is on it. Four levels and five nodes of a display list are enough. -/
+theorem Area.painted {t : LaidOut μ lim} {r : Retained μ} {env : Env} (h : t.Area r env)
+    (area : r.shape.Area) (depth : 4 ≤ lim.treeDepth) (nodes : 5 ≤ lim.nodes)
+    (children : 1 ≤ lim.children) {scheme contrast} (h₁ : env.read .colorScheme = .ok scheme)
+    (h₂ : env.read .contrast = .ok contrast) (s : Scale) (input : ControlInput)
+    (calm : input.focused = none) : ∃ out, t.paint s input = .ok out := by
+  obtain ⟨kind,_,_,_,image,draw,editor,_,_,_⟩ := area
+  rw [Retained.shape] at kind image draw editor
+  dsimp only at kind image draw editor
+  obtain ⟨rfl,same,leaf,silent⟩ := h
+  have k : t.source.kind = .spacer := kind
+  have same : t.env = env := by cases h : t.env; cases env; simp_all
+  subst same
+  have dull : (input.resolve t.id t.style.disabled).focused = false := by
+    unfold ControlInput.resolve
+    split <;> simp [calm]
+  have no₁ : (NodeKind.spacer == .button) = false := rfl
+  have no₂ : (NodeKind.spacer == .textField) = false := rfl
+  have no₃ : (NodeKind.spacer == .scrollView) = false := rfl
+  have deco (frame : IRect) : ∃ ds ink, decoration t s frame input none = .ok (ds,ink) ∧
+      (ds = [] ∨ ∃ r c, ds = [.roundedRect r 0 (.solid c)]) := by
+    simp only [decoration,h₁,h₂,k,no₁,no₂,Bool.or_false,Bool.false_and,Bool.or_self,
+      Bool.false_eq_true,ite_false,bind,Except.bind,pure,Except.pure]
+    split
+    · exact ⟨_,_,rfl,.inr ⟨_,_,rfl⟩⟩
+    · exact ⟨_,_,rfl,.inl rfl⟩
+  obtain ⟨ds,ink,deco,fill⟩ := deco (snap s t.frame)
+  have built : ∃ n, buildPaint t s input = .ok n ∧ n.val.own = ds ∧ n.val.children = #[] := by
+    obtain ⟨source,env,style,box,origin,clip,paragraph,text,children⟩ := t
+    dsimp only at leaf k image draw editor silent dull
+    subst leaf silent
+    rw [buildPaint]
+    simp only [ite_self,deco,k,image,draw,editor,no₃,dull,ringVisible,Bool.and_false,
+      Bool.false_eq_true,ite_false,bind,Except.bind,pure,Except.pure]
+    have over {β : Type} (b : β) (f) :
+        forIn (m := Except Error) (#[] : Array (LaidOut μ lim)).attach b f = .ok b := by simp; rfl
+    rw [over]
+    by_cases hide : style.hidden = true <;> simp only [hide,ite_true,ite_false,Bool.false_eq_true] <;>
+      exact ⟨_,rfl,rfl,rfl⟩
+  obtain ⟨n,built,own,none⟩ := built
+  have fits : (PaintedTree.mk n.val (t.clip.map (snap s))).displayList.validate lim = .ok () := by
+    rw [PaintedTree.displayList_eq,PaintedTree.group,own,none]
+    have valid := fun b => DisplayList.validate_fill depth nodes children b ds fill
+    split
+    · simpa using (valid _).1
+    · simpa using (valid _).2 _
+  simp only [paint,built,fits,bind,Except.bind]
+  exact ⟨_,rfl⟩
+
+private theorem decoration_cover (g : String → String) (t : LaidOut μ lim) (s : Scale) (frame : IRect)
+    (input : ControlInput) (sample : Option ControlMotion.Values) :
+    decoration (t.cover g) s frame input sample = decoration t s frame input sample := by
+  simp only [decoration,cover_env,cover_source,Retained.cover_kind,Retained.cover_props,cover_id,cover_style]
+
+private theorem buildPaint_cover (g : String → String) (t : LaidOut μ lim) (s : Scale) (input : ControlInput)
+    (samples : NodeId → Option ControlMotion.Values) :
+    (buildPaint (t.cover g) s input samples).map Subtype.val = (buildPaint t s input samples).map Subtype.val := by
+  induction t using Nested.induct with | step t ih =>
+  have adjust : (t.source.cover g).handlers.onAdjust = t.source.handlers.onAdjust := by
+    rw [Retained.cover_handlers]; rfl
+  rw [buildPaint,buildPaint]
+  simp only [decoration_cover,cover_env,cover_source,Retained.cover_kind,Retained.cover_props,cover_id,
+    cover_style,cover_frame,cover_box,cover_origin,cover_textOrigin,cover_paragraph,adjust]
+  have after {α β γ : Type} {δ : Type} {x : Result α} {k : α → Result β} {k' : α → Result γ} {φ : β → δ}
+      {ψ : γ → δ} (h : ∀ a, (k' a).map ψ = (k a).map φ) : (x >>= k').map ψ = (x >>= k).map φ := by
+    cases x with
+    | error => rfl
+    | ok a => exact h a
+  have loop (start : IRect × Array PaintNode) :
+      forIn (t.cover g).children.attach start (fun c a => do
+        let child ← buildPaint c.val s input samples
+        pure (.yield (a.1 ∪ (PaintedTree.mk child.val none).visualBounds,a.2.push child.val)) :
+          _ → _ → Result (ForInStep (IRect × Array PaintNode))) =
+      forIn t.children.attach start (fun c a => do
+        let child ← buildPaint c.val s input samples
+        pure (.yield (a.1 ∪ (PaintedTree.mk child.val none).visualBounds,a.2.push child.val))) := by
+    refine loop_same (c := cover g) (t.cover_children g) fun x m _ a => ?_
+    have one := ih x (Array.mem_toList_iff.mpr m)
+    revert one
+    cases buildPaint (cover g x) s input samples <;> cases buildPaint x s input samples <;>
+      simp only [Except.map,bind,Except.bind,pure,Except.pure] <;> intro one
+    · cases one; rfl
+    · cases one
+    · cases one
+    · rw [Except.ok.inj one]
+  have branch {β γ δ : Type} {c : Prop} [Decidable c] {x y : Result β} {x' y' : Result γ} {φ : β → δ}
+      {ψ : γ → δ} (h : x'.map ψ = x.map φ) (h' : y'.map ψ = y.map φ) :
+      (if c then x' else y').map ψ = (if c then x else y).map φ := by split <;> assumption
+  simp only [loop]
+  repeat' first
+    | refine after fun _ => ?_
+    | refine branch ?_ ?_
+    | split
+    | rfl
+
+/-- **The picture of a view does not depend on its private text.** Nor does an error. -/
+theorem paint_cover (g : String → String) (t : LaidOut μ lim) (s : Scale) (input : ControlInput)
+    (samples : NodeId → Option ControlMotion.Values) :
+    (t.cover g).paint s input samples = t.paint s input samples := by
+  have same := buildPaint_cover g t s input samples
+  unfold paint
+  rw [cover_clip]
+  revert same
+  cases buildPaint (t.cover g) s input samples <;> cases buildPaint t s input samples <;> intro same
+  · cases same; rfl
+  · cases same
+  · cases same
+  · simp only [bind,Except.bind,Except.ok.inj same]
+
 end LaidOut
 namespace PaintedTree
 
@@ -454,6 +470,173 @@ theorem contains_pixel (t : PaintedTree) (clip : IRegion) (s : Surface) (p : Px)
   split at h
   · exact t.contains_ink p _ h
   · contradiction
+
+/-! ### The levels of a drawing (Plan.md §4.1 S-4) -/
+
+instance : Nested (PaintNode) where
+  kids t := t.children.toList
+  ends := ⟨sizeOf,fun t c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases t
+    simp at h ⊢
+    omega⟩
+
+-- A claim about every success of a stage. The join points of a long `do` block are proved once each.
+private def Post {α : Type} (P : α → Prop) (r : Result α) : Prop := ∀ v, r = .ok v → P v
+
+private theorem Post.bind {α β : Type} {P : β → Prop} {x : Result α} {f : α → Result β}
+    (h : ∀ v, x = .ok v → Post P (f v)) : Post P (x >>= f) := by
+  intro v ok
+  cases x with
+  | error => contradiction
+  | ok a => exact h a rfl v ok
+
+private theorem buildPaint_post {μ : Type} {lim : Limits} {P : Nat → Nat → Prop} (t : LaidOut μ lim)
+    (s : Scale) (input : ControlInput) (samples : NodeId → Option ControlMotion.Values)
+    (kids : ∀ extent out, forIn t.children.attach (extent,(#[] : Array PaintNode)) (fun c (a : IRect × Array PaintNode) => do
+        let child ← c.val.buildPaint s input samples
+        pure (.yield (a.1 ∪ (PaintedTree.mk child.val none).visualBounds,a.2.push child.val))) = Except.ok (ε := Error) out →
+      ∀ n : PaintNode, n.children = out.2 → P (Nested.depth n) (Nested.nodes n)) :
+    Post (fun n => P (Nested.depth n.val) (Nested.nodes n.val)) (t.buildPaint s input samples) := by
+  rw [LaidOut.buildPaint]
+  refine Post.bind fun pair _ => ?_
+  obtain ⟨base,ink⟩ := pair
+  simp (config := {zeta := false}) only []
+  extract_lets own extent active visual custom children empty j₁ j₂ j₃ selection j₄ j₅
+  clear_value own extent custom empty selection
+  let Good (jp : Unit → List DisplayList → IRect → Result _) : Prop := ∀ u own extent,
+    Post (fun n : {n : PaintNode // n.id = t.id ∧ n.frame = LaidOut.snap s t.frame ∧ n.clips = t.box.clip} =>
+      P (Nested.depth n.val) (Nested.nodes n.val)) (jp u own extent)
+  have h₁ : Good j₁ := by
+    intro _ own extent
+    refine Post.bind fun out loop => ?_
+    have h := kids extent out loop
+    dsimp only
+    split <;>
+    · intro n made
+      cases made
+      exact h _ rfl
+  clear_value j₁
+  have h₂ : Good j₂ := by
+    intro _ own extent
+    dsimp only [j₂]
+    repeat' first | exact h₁ _ _ _ | (refine Post.bind fun _ _ => ?_) | split
+  clear_value j₂
+  have h₃ : Good j₃ := by
+    intro _ own extent
+    dsimp only [j₃]
+    repeat' first | exact h₂ _ _ _ | (refine Post.bind fun _ _ => ?_) | split
+  clear_value j₃
+  have h₄ : Good j₄ := by
+    intro _ own extent
+    dsimp only [j₄]
+    repeat' first | exact h₃ _ _ _ | (refine Post.bind fun _ _ => ?_) | split
+  clear_value j₄
+  have h₅ : Good j₅ := by
+    intro _ own extent
+    dsimp only [j₅]
+    repeat' first | exact h₄ _ _ _ | (refine Post.bind fun _ _ => ?_) | split
+  clear_value j₅
+  repeat' first | exact h₅ _ _ _ | split
+
+/-- Painting follows the layout. It adds neither a level nor a node. -/
+theorem _root_.LeanGtk.LaidOut.buildPaint_depth {μ : Type} {lim : Limits} {t : LaidOut μ lim} {s : Scale}
+    {input : ControlInput} {samples : NodeId → Option ControlMotion.Values}
+    {n} (h : t.buildPaint s input samples = .ok n) :
+    Nested.depth n.val = Nested.depth t ∧ Nested.nodes n.val = Nested.nodes t := by
+  induction t using Nested.induct with | step t ih =>
+  refine buildPaint_post (P := fun d k => d = Nested.depth t ∧ k = Nested.nodes t) t s input samples ?_ n h
+  intro extent out loop m same
+  rw [← Array.forIn_toList] at loop
+  have h := Nested.loop_ok (fun (front : List {c // c ∈ t.children}) (a : IRect × Array PaintNode) =>
+      a.2.toList.map Nested.depth = front.map (fun c => Nested.depth c.val) ∧
+      a.2.toList.map Nested.nodes = front.map (fun c => Nested.nodes c.val))
+    ⟨rfl,rfl⟩ (by
+      intro front c a s _ h step
+      simp only [bind,Except.bind,pure,Except.pure] at step
+      split at step <;> cases step
+      rename_i one
+      have t := ih c.val (Array.mem_toList_iff.mpr c.property) one
+      exact ⟨_,rfl,by simp [h.1,t.1],by simp [h.2,t.2]⟩) loop
+  have plain (f : LaidOut μ lim → Nat) :
+      (t.children.attach.toList.map fun c => f c.val) = (Nested.kids t).map f := by simp [Nested.kids]
+  rw [plain,plain,← same] at h
+  exact ⟨Nested.depth_congr h.1,Nested.nodes_congr h.2⟩
+
+/-- Every painted view is two levels of the display list, its clip and its group. Partial opacity adds a
+third one. If the drawings of the views themselves have at most `k` levels, nothing else adds any. -/
+theorem displayList_depth (t : PaintedTree) :
+    2 * Nested.depth t.root ≤ t.displayList.depth ∧
+    ∀ k, (∀ n, Nested.Part t.root n → ∀ d ∈ n.own, d.depth ≤ k) →
+      t.displayList.depth ≤ 3 * Nested.depth t.root + k := by
+  obtain ⟨root,ancestor⟩ := t
+  dsimp only
+  constructor
+  · have low (n : Nat) (h : (PaintedTree.mk root ancestor).displayList.depth ≤ 2*n+1) :
+        Nested.depth root ≤ n := by
+      induction root using Nested.induct generalizing ancestor n with | step root ih =>
+      rw [displayList_eq] at h
+      have inner := Nested.depth_le.mp h (.inl _) (.tail _ (.head _))
+      have list : DisplayList.depth (.container (root.own ++ root.children.toList.map fun c =>
+          displayList ⟨c,some (visualBounds ⟨root,ancestor⟩)⟩)) ≤ 2*n := by
+        unfold group at inner
+        split at inner
+        · exact inner
+        · exact Nat.le_trans (Nat.le_of_lt (Nested.depth_kid (.head _))) inner
+      cases n with
+      | zero => exact absurd (Nested.depth_pos _) (Nat.not_lt.mpr list)
+      | succ n =>
+        refine Nested.depth_le.mpr fun c mem => ih c mem (some (visualBounds ⟨root,ancestor⟩)) n ?_
+        refine Nested.depth_le.mp list (.inl (displayList ⟨c,some (visualBounds ⟨root,ancestor⟩)⟩))
+          (List.mem_map_of_mem (List.mem_append_right _ ?_))
+        exact List.mem_map_of_mem (f := fun c => displayList ⟨c,some (visualBounds ⟨root,ancestor⟩)⟩) mem
+    have pos := Nested.depth_pos root
+    refine Nat.not_lt.mp fun over => ?_
+    have := low (Nested.depth root - 1) (by omega)
+    omega
+  · intro k own
+    induction root using Nested.induct generalizing ancestor with | step root ih =>
+    rw [displayList_eq]
+    obtain ⟨m,eq⟩ : ∃ m, Nested.depth root = m+1 :=
+      ⟨Nested.depth root-1,by have := Nested.depth_pos root; omega⟩
+    have list : DisplayList.depth (.container (root.own ++ root.children.toList.map fun c =>
+        displayList ⟨c,some (visualBounds ⟨root,ancestor⟩)⟩)) ≤ 3*m+k+1 := by
+      refine Nested.depth_le.mpr fun d mem => ?_
+      obtain ⟨d,inside,rfl⟩ := List.mem_map.mp mem
+      rcases List.mem_append.mp inside with mem | mem
+      · exact Nat.le_trans (own root .self d mem) (Nat.le_add_left ..)
+      · obtain ⟨c,kid,rfl⟩ := List.mem_map.mp mem
+        have h := ih c kid (some (visualBounds ⟨root,ancestor⟩)) fun n part => own n (part.up kid)
+        have : Nested.depth c < Nested.depth root := Nested.depth_kid kid
+        change DisplayList.depth _ ≤ _
+        omega
+    rw [eq,show 3*(m+1)+k = (3*m+k+2)+1 by omega]
+    refine Nested.depth_le.mpr fun d mem => ?_
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact Nested.depth_le.mpr fun _ mem => (nomatch mem)
+    · cases List.mem_singleton.mp mem
+      unfold group
+      split
+      · exact Nat.le_succ_of_le list
+      · refine Nested.depth_le.mpr fun d mem => ?_
+        cases List.mem_singleton.mp mem
+        exact list
+
+/-- Paint is accepted only if twice the levels of the layout are within `treeDepth`. -/
+theorem _root_.LeanGtk.LaidOut.paint_depth {μ : Type} {lim : Limits} {t : LaidOut μ lim} {s : Scale}
+    {input : ControlInput} {samples : NodeId → Option ControlMotion.Values} {out : PaintedTree}
+    (h : t.paint s input samples = .ok out) :
+    2 * Nested.depth t ≤ out.displayList.depth ∧ Nested.depth out.root = Nested.depth t ∧
+      Nested.nodes out.root = Nested.nodes t ∧ out.displayList.depth ≤ lim.treeDepth ∧
+      out.displayList.nodes ≤ lim.nodes := by
+  have fits := (t.paint_spec s out h).1.depth_le
+  simp only [LaidOut.paint,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  rename_i root built
+  split at h <;> cases h
+  have same := LaidOut.buildPaint_depth built
+  have two := (displayList_depth ⟨root.val,t.clip.map (LaidOut.snap s)⟩).1
+  exact ⟨same.1 ▸ two,same.1,same.2,fits⟩
 
 end PaintedTree
 end LeanGtk

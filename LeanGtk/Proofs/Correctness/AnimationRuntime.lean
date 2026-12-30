@@ -79,7 +79,7 @@ theorem animation_runtime_frame : Spec.animation_runtime_frame := by
     rw [rn]
     rfl
   · intro path
-    exact (a.layers.live_id (a.source cfg) w.state.animation.clock.animation
+    exact (LaidOut.drawn_id _ _ path).trans <| (a.layers.live_id (a.source cfg) w.state.animation.clock.animation
       w.state.animation.forceReduce path).trans (paths path)
   · rw [hc]
     exact reset

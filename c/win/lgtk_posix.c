@@ -21,6 +21,10 @@ LEAN_EXPORT lean_obj_res lgtk_connect(b_lean_obj_arg path) {
     (void)path;
     return refuse("local socket");
 }
+LEAN_EXPORT lean_obj_res lgtk_connect_display(uint32_t number) {
+    (void)number;
+    return refuse("local display");
+}
 LEAN_EXPORT lean_obj_res lgtk_pair(void) { return refuse("local pair"); }
 LEAN_EXPORT lean_obj_res lgtk_close(uint32_t fd) {
     (void)fd;

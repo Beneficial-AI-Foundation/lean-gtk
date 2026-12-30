@@ -114,7 +114,8 @@ if [ "$envscan" = 1 ]; then
       wait
       for ((k = 1; k <= count; k++)); do
         cat "$scans/$k.log"
-        [ "$(cat "$scans/$k.status" 2>/dev/null)" = 0 ] || { echo "envscan: scan $k failed" >&2; status=1; }
+        code="$(cat "$scans/$k.status" 2>/dev/null || echo none)"
+        [ "$code" = 0 ] || { echo "envscan: scan $k failed (exit $code; 137 is a kill, often for lack of memory)" >&2; status=1; }
       done
       rm -rf "$scans"
     fi

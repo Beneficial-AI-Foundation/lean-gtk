@@ -54,7 +54,8 @@ theorem control_samples : Spec.control_samples := by
 /-- The two replacement channels apply the identical editor closure. -/
 theorem control_edit : Spec.control_edit := by
   intro μ lim root t p value f sound live size edit
-  refine ⟨(target_message t _ _ sound ?_).1,live.edit value size f edit⟩
+  refine ⟨(target_message t _ _ sound ?_).1,fun plain => live.edit value size plain f edit,
+    fun hidden => A11y.perform_secret root t.node t.id value p live.unique hidden⟩
   unfold HitTarget.handlers at edit
   simp [controls,HitTarget.id,edit]
 

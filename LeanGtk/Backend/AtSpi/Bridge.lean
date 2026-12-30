@@ -304,6 +304,66 @@ def State.receive (s : State) (lim : Limits) (cfg : Config) (event : Session.Eve
     | _ => throw (bad "registration failed")
   | _ => return idle
 
+/-- S-6. The service keeps the table of the last presentation and no other. -/
+def State.Small (lim : Limits) (s : State) : Prop := ∀ table, s.snapshot = some table → table.Small lim
+
+private theorem install_small {lim : Limits} {cfg : Config} {s : State} {before after : Array Pump.Command}
+    {d : Decision μ} (h : s.Small lim) (ok : install lim cfg s before after = .ok d) : d.model.Small lim := by
+  simp only [install,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  exact h
+
+/-- The table of a program without windows. -/
+theorem start_small {lim : Limits} {cfg : Config} {unique : String} {d : Decision μ}
+    (ok : start lim cfg unique = .ok d) : d.model.Small lim := by
+  simp only [start,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i built
+  have first : State.Small lim {snapshot := some _} := fun _ same => by
+    cases same; exact buildWithBirth_small built
+  repeat' first | contradiction | split at ok
+  all_goals exact install_small (by exact first) ok
+
+/-- The new table takes the place of the old one. -/
+theorem State.publish_small {s : State} {cfg : Config} {lim : Limits} {app : Windows.State σ μ lim} {d : Decision μ}
+    (ok : s.publish cfg app = .ok d) : d.model.Small lim := by
+  simp only [publish,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i built
+  split at ok <;> try contradiction
+  have next : State.Small lim {s with snapshot := some _} := fun _ same => by
+    cases same; exact buildWithBirth_small built
+  repeat' first | contradiction | split at ok
+  all_goals exact install_small (by exact next) ok
+
+private theorem replace_small {s : State} {lim : Limits} {cfg : Config} {peer : Option String} {d : Decision μ}
+    (h : s.Small lim) (ok : s.replace lim cfg peer = .ok d) : d.model.Small lim := by
+  simp only [State.replace,bind,Except.bind] at ok
+  repeat' first | contradiction | split at ok
+  all_goals exact install_small (by exact h) ok
+
+/-- An event of the bus changes no table. -/
+theorem State.receive_small {s : State} {lim : Limits} {cfg : Config} {event : Session.Event} {d : Decision μ}
+    (h : s.Small lim) (ok : s.receive lim cfg event = .ok d) : d.model.Small lim := by
+  simp only [receive,State.action,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals first
+    | (cases ok; exact h)
+    | exact install_small (by exact h) ok
+    | exact replace_small (by exact h) ok
+
+/-- Neither does a serial number. -/
+theorem State.issued_small {s : State} {lim : Limits} {tag serial : UInt32} (h : s.Small lim) :
+    (s.issued tag serial).Small lim := by
+  unfold issued
+  split
+  · exact h
+  · exact h
+
 /-- The default driver uses the same limits for display and bus. -/
 def pump (cfg : Config) : Pump.Config State (Windows.State σ μ .default) (Driver.Notice μ) where
   address := cfg.address

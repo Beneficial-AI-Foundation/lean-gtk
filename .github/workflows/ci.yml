@@ -16,7 +16,8 @@ permissions:
 jobs:
   gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # About 42 minutes. A slow runner has needed more than 60 for the same work.
+    timeout-minutes: 90
     env:
       # Pinned: leanprover/elan tag v4.4.0 (commit 3cc76985a1becb3c03cd65c1c5007e6f186ae474).
       ELAN_INIT_REF: 3cc76985a1becb3c03cd65c1c5007e6f186ae474
@@ -32,7 +33,7 @@ jobs:
 
       - name: Install elan
         run: |
-          curl -sSfL "https://raw.githubusercontent.com/leanprover/elan/${ELAN_INIT_REF}/elan-init.sh" -o "$RUNNER_TEMP/elan-init.sh"
+          curl -sSfL --retry 4 --retry-max-time 90 "https://raw.githubusercontent.com/leanprover/elan/${ELAN_INIT_REF}/elan-init.sh" -o "$RUNNER_TEMP/elan-init.sh"
           sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
@@ -96,6 +97,79 @@ jobs:
 
       - name: Decode 1000000 mutated WAV files
         run: lake exe fuzz wav 1000000 20261213 0
+
+  # The sandbox of docs/restricted-linux.md exists on 64-bit ARM only, so the gate above skips its tests.
+  sandbox:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      # Pinned: leanprover/elan tag v4.4.0 (commit 3cc76985a1becb3c03cd65c1c5007e6f186ae474).
+      ELAN_INIT_REF: 3cc76985a1becb3c03cd65c1c5007e6f186ae474
+    steps:
+      - uses: actions/checkout@v4
+
+      # The toolchain version comes from lean-toolchain; elan installs it on first use.
+      - name: Cache elan toolchains
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Install elan
+        run: |
+          curl -sSfL --retry 4 --retry-max-time 90 "https://raw.githubusercontent.com/leanprover/elan/${ELAN_INIT_REF}/elan-init.sh" -o "$RUNNER_TEMP/elan-init.sh"
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        run: |
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+          "$HOME/.elan/bin/lean" --version
+          "$HOME/.elan/bin/lake" --version
+
+      - name: Cache .lake
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-sandbox-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-${{ hashFiles('**/*.lean') }}
+          restore-keys: |
+            lake-sandbox-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'lake-manifest.json') }}-
+            lake-sandbox-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install an X11 test server, input and capture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils imagemagick python3
+
+      - name: Say what this system is
+        run: uname -a; cat /sys/kernel/security/lsm /proc/sys/kernel/core_pattern || true; ldd --version
+
+      - name: Build
+        run: lake build demo-hello restricted-hello sealed-hello
+
+      # Most attacks end with SIGSYS. Ubuntu gives each such end to a program that collects core dumps, which takes seconds.
+      # An accepted installation has a file here too (docs/restricted-linux.md).
+      - name: Do not give core dumps to a program
+        run: sudo sysctl -w kernel.core_pattern=core
+
+      # Both scripts skip what this kernel cannot do and then exit with 0. Here a skip is a failure.
+      - name: Run the sealed Hello, and refuse each start that must be refused
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          scripts/test-sealed-hello.sh | tee "$RUNNER_TEMP/sealed.log"
+          ! grep SKIPPED "$RUNNER_TEMP/sealed.log"
+
+      - name: Attack the sandbox
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          scripts/test-restricted.sh | tee "$RUNNER_TEMP/restricted.log"
+          ! grep SKIPPED "$RUNNER_TEMP/restricted.log"
+
+      - name: Exercise the C shims, with the seal, under ASan and UBSan
+        timeout-minutes: 10
+        run: scripts/sanitize.sh
 
   macos:
     runs-on: macos-15

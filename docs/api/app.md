@@ -305,6 +305,43 @@ Resolve a program's list for the windows that `here` accepts: `subs.map (within 
 (`resolve_eq`). Every entry keeps its place, because a periodic subscription is known by its place
 in the list. A list without `.inWindow` is returned after one pass, without a copy.
 
+### `Sub.weigh`
+
+```lean
+def Sub.weigh {μ : Type} (n : Nat) : Sub μ → Nat
+```
+
+`n` and what a subscription counts for `Limits.nodes`: one, one for each `.inWindow` around it, and for the
+commands of a window one for each entry of their lists.
+
+### `Sub.total`
+
+```lean
+def Sub.total {μ : Type} (subs : List (Sub μ)) : Nat
+```
+
+What a list of subscriptions counts for `Limits.nodes`.
+
+### `CommandSet.Gives`
+
+```lean
+structure CommandSet.Gives {μ : Type} (Q : μ → Prop) (set : CommandSet μ) : Prop
+```
+
+Every message of these commands satisfies `Q`, with the token of the user's action or without it.
+
+- `shortcuts : ∀ (b : Shortcut.Binding μ), b ∈ set.shortcuts.bindings → Q b.message` — A proof.
+- `keys : ∀ (f : UserActivation → μ) (token : UserActivation), some f ∈ set.activated.keys → Q (f token)` — A proof.
+- `rows : ∀ (ref : CommandRef) (f : UserActivation → μ) (token : UserActivation), (ref, some f) ∈ set.activated.rows → Q (f token)` — A proof.
+
+### `Sub.Gives`
+
+```lean
+def Sub.Gives {μ : Type} (Q : μ → Prop) : Sub μ → Prop
+```
+
+Every message of this subscription satisfies `Q`.
+
 ## LeanGtk.App.Scene
 
 Defined in [LeanGtk/App/Scene.lean](../../LeanGtk/App/Scene.lean).
@@ -814,6 +851,15 @@ or supply pending commands through the input interface.
 - `deferred : List (Cmd μ ε)` — Commands that found no room yet. They are tried again in every step.
 - `pending : Option (HostInput μ ρ)` — Work left from the last input. While there is some, only `Input.resume` is accepted.
 
+### `Embed.Session.ended`
+
+```lean
+def Embed.Session.ended {σ μ ε ρ : Type} {lim : Limits} (s : Embed.Session σ μ ε ρ lim) : Bool
+```
+
+The program has given its exit code, or the host has submitted `closed` or `disconnected` for the window.
+The limits hold until then.
+
 ### `Embed.Session.more`
 
 ```lean
@@ -821,6 +867,15 @@ def Embed.Session.more {σ μ ε ρ : Type} {lim : Limits} (s : Embed.Session σ
 ```
 
 True precisely when the next input must be a resume.
+
+### `Embed.Session.leftover`
+
+```lean
+def Embed.Session.leftover {σ μ ε ρ : Type} {lim : Limits} (s : Embed.Session σ μ ε ρ lim)
+    : List (Host.Pending μ)
+```
+
+The messages that found no room in the queue. The next turn brings them back.
 
 ### `Embed.Session.select`
 
@@ -843,6 +898,44 @@ def Embed.start {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
 Transfer a fresh model and initial commands to an ordinary single-window
 session. This entry point deliberately never evaluates program.init.
 
+It has no way to refuse, so it does not check how much the commands ask for. If they are over a limit, every
+later step is refused until the end. `startChecked` says so at once.
+
+### `Embed.startChecked`
+
+```lean
+def Embed.startChecked {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (model : σ) (commands : List (Cmd μ ε) := []) : Result
+    (Embed.Session σ μ ε ρ lim × Embed.Batch μ ε)
+```
+
+`start`, if the commands stay within the limits, and otherwise the limit error of `Session.step`. Then there
+is no session, and nothing was handed to the host.
+
+### `Embed.startRestricted`
+
+```lean
+def Embed.startRestricted {σ μ ε ρ : Type} {lim : Limits}
+    (_profile : Windows.Restricted.Profile) (_p : Program σ μ ε ρ)
+    (_cfg : Runtime.Config μ lim) (_model : σ) (_commands : List (Cmd μ ε) := []) : Result
+    (Embed.Session σ μ ε ρ lim × Embed.Batch μ ε)
+```
+
+Embedding refuses a restricted application, whatever the profile grants. In a session the host answers
+`Op.clipboardRead` with a message of its own, and nothing ties this message to a grant or to the text that was
+read. So there is no session that takes a profile and ignores it. A restricted application needs
+`Driver.runRestricted`.
+
+### `Embed.Session.verdict`
+
+```lean
+def Embed.Session.verdict {σ μ ε ρ : Type} {lim : Limits} (s : Embed.Session σ μ ε ρ lim)
+    (next : HostInput μ ρ) : Result Unit
+```
+
+What the limits say to the turn for this input. `Session.step` asks once and keeps the result of the turn.
+This is the same question for a statement.
+
 ### `Embed.Session.step`
 
 ```lean
@@ -852,3 +945,10 @@ def Embed.Session.step {σ μ ε ρ : Type} {lim : Limits} (s : Embed.Session σ
 
 Process one input or continuation and return the next host transaction.
 A command blocked on capacity is retried on every subsequent step.
+
+A turn over a limit is an error: its commands and those that wait are more than `Limits.commands` or have more
+than `Limits.commandBytes` bytes of text, or the window has more than `Limits.activations` live user actions.
+Or more than `Limits.nodes` messages found no room in the queue, or the subscriptions count more than that
+(`Sub.total`). Nothing of such a turn is kept or handed out, and the host still has the old session. The turn
+with the exit
+code is never refused. A turn after the window is gone is asked like any other.

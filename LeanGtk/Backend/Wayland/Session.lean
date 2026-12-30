@@ -228,6 +228,59 @@ def copy (s : Session lim) (payload : Clipboard.Payload lim) : Result (Answer li
   | some _,some serial => do
     return .done (← s.adopt (← s.clipboard.copy s.client.registry payload serial))
 
+/-- The actual service path retains the range of the selection request
+while its individual packets are still available. Refusal, encoding error
+and replacement without another request yield no range. -/
+def copyLocated (s : Session lim) (payload : Clipboard.Payload lim) :
+    Result (Answer lim) × Option DataDevice.Claim :=
+  match s.clipboard.device,s.seat.bind (·.serial) with
+  | none,_ => (.ok (.refused (.unsupported "Wayland clipboard without a data device")),none)
+  | some _,none => (.ok (.refused (.unsupported "Wayland copy before any input")),none)
+  | some _,some serial =>
+    match s.clipboard.copy s.client.registry payload serial with
+    | .error e => (.error e,none)
+    | .ok out =>
+      match s.adopt out with
+      | .error e => (.error e,none)
+      | .ok t =>
+        (.ok (.done t),DataDevice.locate s.display.size out.requests out.packets.toList)
+
+/-- Tracking packet boundaries preserves the public answer, including
+the exact refusal and every failure in the checked append. -/
+theorem copyLocated_answer (s : Session lim) (payload : Clipboard.Payload lim) :
+    (s.copyLocated payload).1 = s.copy payload := by
+  simp only [copyLocated,copy,bind,Except.bind,pure,Except.pure]
+  repeat' first | rfl | split
+  all_goals simp_all
+
+/-- The marker tracks the exact selection packet in the returned display.
+A replacement keeps the source and display, even for an empty text. -/
+theorem copyLocated_done {s t : Session lim} {payload : Clipboard.Payload lim}
+    (ok : s.copy payload = .ok (.done t)) :
+    (∃ x serial, s.clipboard.holder s.client.registry serial = some x ∧
+      s.seat.bind (·.serial) = some serial ∧ (s.copyLocated payload).2 = none ∧
+      t.clipboard.source = some {x with payload} ∧ t.display = s.display) ∨
+    (∃ c d, (s.copyLocated payload).2 = some c ∧ s.clipboard.device = some d ∧
+      c.device = d.handle ∧ s.seat.bind (·.serial) = some c.serial ∧
+      t.clipboard.source = some ⟨c.source,payload,c.serial⟩ ∧
+      s.display.size ≤ c.start ∧ c.In lim t.client.registry.endian t.display) := by
+  rw [← copyLocated_answer] at ok
+  unfold copyLocated at ok ⊢
+  split at ok <;> try cases ok
+  rename_i d serial dev seat
+  split at ok <;> try cases ok
+  rename_i out made
+  split at ok <;> try cases ok
+  rename_i u adopted
+  rw [append_ok adopted]
+  simp only [dev,seat]
+  rcases DataDevice.State.copy_frame made s.display with
+      ⟨x,held,source,_,_,mark,eq⟩ | ⟨c,device,_,mark,has,_,handle,num,bound,source,inside,_⟩
+  · exact .inl ⟨x,serial,held,rfl,mark,source,eq⟩
+  · subst serial
+    exact .inr ⟨c,device,mark,dev.symm.trans has,handle,rfl,source,
+      bound,inside⟩
+
 /-- Ask for the text of the clipboard. The operation `receive` says where its pipe belongs. Without a
 device or without a text the answer is a refusal. -/
 def read (s : Session lim) : Result (Answer lim) := do
@@ -2209,6 +2262,1887 @@ theorem finish_course {s t : Session lim} (ok : s.finish = .ok t) :
     (∃ ys, Course s.desk ys t.desk) ∧ t.clipboard = {manager := s.clipboard.manager} :=
   let ⟨⟨ys,course,_⟩,clip⟩ := finish_quiet ok
   ⟨⟨ys,course⟩,clip⟩
+
+/-! ## Incoming clipboard descriptors -/
+
+/-- Byte offset of a clipboard receive operation in the display output.
+Pool allocation descriptors do not install clipboard readers. -/
+def receiveOffset : Operation → Option Nat
+  | .receive offset => some offset
+  | _ => none
+
+/-- Every incoming clipboard pipe requested in this output, in wire order. -/
+def receives (s : Session lim) : List Nat := s.operations.toList.filterMap receiveOffset
+
+variable {s t : Session lim}
+
+/-- Discovery has no incoming clipboard pipe. -/
+theorem start_receives {e : Wire.Endian} {w h : Nat} (ok : start lim e w h = .ok s) :
+    s.receives = [] := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+/-- Discard transient descriptors with the previous display output. -/
+theorem clear_receives (s : Session lim) : s.clear.receives = [] := rfl
+
+/-- Each accepted paste requests one new pipe at the current byte offset. -/
+theorem read_receives (ok : s.read = .ok (.done t)) :
+    t.receives = s.receives ++ [s.display.size] := by
+  obtain ⟨_,_,_,rfl⟩ := read_done ok
+  simp [receives,receiveOffset]
+
+/-- Offering a selection never requests an incoming pipe. -/
+theorem copy_receives {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t)) :
+    t.receives = s.receives := by
+  obtain ⟨_,_,_,_,_,_,rfl⟩ := copy_done ok
+  rfl
+
+private theorem install_receives {o : Seat.Output lim} (ok : s.install o = .ok t) :
+    t.receives = s.receives := by
+  simp only [install,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+private theorem bindSeat_receives (ok : s.bindSeat = .ok t) : t.receives = s.receives := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | exact install_receives ok
+
+private theorem bindCursor_receives (ok : s.bindCursor = .ok t) : t.receives = s.receives := by
+  simp only [bindCursor,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+private theorem unbindCursor_receives (ok : s.unbindCursor = .ok t) : t.receives = s.receives := by
+  simp only [unbindCursor,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+private theorem swapCursor_receives {g : Registry.Global} (ok : s.swapCursor g = .ok t) :
+    t.receives = s.receives := by
+  simp only [swapCursor,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    exact (bindCursor_receives ok).trans (unbindCursor_receives ‹_›)
+  · cases ok; rfl
+
+private theorem adopt_receives {o : DataDevice.Output lim} (ok : s.adopt o = .ok t) :
+    t.receives = s.receives := by
+  rw [append_ok ok]
+  rfl
+
+private theorem bindClipboard_receives (ok : s.bindClipboard = .ok t) :
+    t.receives = s.receives := by
+  simp only [bindClipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · repeat (split at ok <;> try contradiction)
+    exact (adopt_receives ok).trans (adopt_receives ‹_›)
+  · cases ok; rfl
+
+private theorem dropClipboard_receives (ok : s.dropClipboard = .ok t) :
+    t.receives = s.receives := by
+  simp only [dropClipboard,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact adopt_receives ok
+
+
+private theorem openWindow_receives {title app : String} (ok : s.openWindow title app = .ok t) :
+    t.receives = s.receives := by
+  simp only [openWindow,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i shm
+  split at ok <;> try contradiction
+  rename_i seat
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i shown
+  split at ok <;> try contradiction
+  rename_i bound
+  rw [bindClipboard_receives ok,bindCursor_receives bound,append_ok shown]
+  have h := bindSeat_receives seat
+  rw [append_ok shm] at h
+  exact h
+
+private theorem destroy_receives {p : Shm.Pool lim} (ok : s.destroy p = .ok t) :
+    t.receives = s.receives := by
+  simp only [destroy,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rw [append_ok ok]
+  simp [receives,receiveOffset]
+
+private theorem release_receives {f : Wire.Frame} (ok : s.release f = .ok t) :
+    t.receives = s.receives := by
+  simp only [release,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (have h := destroy_receives ok; exact h)
+
+private theorem external_receives {iface : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (ok : s.external iface f keymap = .ok t) : t.receives = s.receives := by
+  simp only [external,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | exact release_receives ok
+    | (obtain ⟨_,_,_,_,_,done,last⟩ := seatEvent_ok ok
+       rcases last with rfl | ⟨_,_,last⟩
+       · exact install_receives done
+       · exact (adopt_receives last).trans (install_receives done))
+
+/-- A compositor event, including seat replacement and implicit clipboard
+release on focus loss, preserves every outstanding receive offset. -/
+theorem receive_receives {title app : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (ok : s.receive title app f keymap = .ok t) : t.receives = s.receives := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok <;> try contradiction
+    exact adopt_receives ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i u sent
+  have initial : u.receives = s.receives := by rw [append_ok sent]; rfl
+  refine Eq.trans ?_ initial
+  split at ok
+  · exact openWindow_receives ok
+  · cases ok; rfl
+  · cases ok; rfl
+  · exact external_receives ok
+  · split at ok
+    · split at ok <;> try contradiction
+      rename_i seat
+      split at ok <;> try contradiction
+      rename_i cursor
+      rw [bindClipboard_receives ok,bindCursor_receives cursor,bindSeat_receives seat]
+    · cases ok; rfl
+  · split at ok
+    · split at ok
+      · split at ok <;> try contradiction
+        rename_i freed
+        split at ok <;> try contradiction
+        split at ok <;> try contradiction
+        rename_i done
+        split at ok <;> try contradiction
+        rename_i bound
+        rw [bindClipboard_receives ok,bindSeat_receives bound]
+        exact (install_receives done).trans (dropClipboard_receives freed)
+      · exact swapCursor_receives ok
+    · exact swapCursor_receives ok
+  · cases ok; rfl
+
+private theorem preparePool_receives {b : Shm.Binding} {w h : Nat}
+    (ok : s.preparePool b w h = .ok (some t)) : t.receives = s.receives := by
+  simp only [preparePool,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | (cases ok; done)
+    | (cases ok
+       rw [append_ok ‹_ = Except.ok t›]
+       simp [receives,List.filterMap_cons,receiveOffset] <;> exact destroy_receives ‹_›)
+
+/-- Neither changing a pool nor appending the writes of an upload asks
+for a clipboard pipe. A blocked flush preserves the same list. -/
+theorem flush_receives (ok : s.flush = .ok t) : t.receives = s.receives := by
+  simp only [flush,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; rfl)
+    | (rw [append_ok ok]
+       have prev := preparePool_receives ‹_›
+       refine Eq.trans ?_ prev
+       simp [receives,List.filterMap_map,List.filterMap_eq_nil_iff,receiveOffset])
+
+
+/-- A pointer shape consumes no incoming descriptor. -/
+theorem showPointer_receives (ok : s.showPointer = .ok t) : t.receives = s.receives := by
+  simp only [showPointer,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok]; rfl)
+
+/-- Window control messages preserve all receive offsets. -/
+theorem control_receives {action : Client.Control} (ok : s.control action = .ok t) :
+    t.receives = s.receives := by
+  simp only [control,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+  rfl
+
+/-- Enqueueing an image does not change transient operations. -/
+theorem enqueue_receives {g : Geometry} {image : Surface} {damage : Option IRect}
+    (ok : s.enqueue g image damage = .ok t) : t.receives = s.receives := by
+  simp only [enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  cases ok; rfl
+
+/-- Repeat timers do not issue clipboard reads in the session. -/
+theorem again_receives {now : Nat} (ok : s.again now = .ok t) : t.receives = s.receives := by
+  unfold receives
+  rw [(again_exact ok).2.2.2.1]
+
+private theorem leaveSeat_receives (ok : s.leaveSeat = .ok t) : t.receives = s.receives := by
+  simp only [leaveSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok]; rfl)
+
+private theorem dropPool_receives (ok : s.dropPool = .ok t) : t.receives = s.receives := by
+  simp only [dropPool,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | (cases ok; rfl) | exact destroy_receives ok
+
+private theorem closeShell_receives (ok : s.closeShell = .ok t) : t.receives = s.receives := by
+  simp only [closeShell,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok]; rfl)
+
+/-- Graceful shutdown may dispose an idle pool but neither drops nor
+creates the clipboard pipes requested earlier in the turn. -/
+theorem finish_receives (ok : s.finish = .ok t) : t.receives = s.receives := by
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i unbound _ _ freed _ _ left _ _ pool _ _ shell
+  cases ok
+  exact (closeShell_receives shell).trans <| (dropPool_receives pool).trans <|
+    (leaveSeat_receives left).trans <| (dropClipboard_receives freed).trans <|
+      unbindCursor_receives unbound
+
+
+/-- Replay the changes to incoming descriptors. A refusal leaves the
+output as it was. A clear starts the next display buffer. -/
+def Turn.offsets (acc : List Nat) (x : Turn lim) : List Nat :=
+  match x.cause with
+  | .clear => []
+  | .read =>
+    match x.before.read with
+    | .ok (.done _) => acc ++ [x.before.display.size]
+    | _ => acc
+  | _ => acc
+
+/-- Exact descriptor accounting for each session operation. -/
+theorem act_receives {c : Cause lim} (ok : s.act c = .ok t) :
+    t.receives = Turn.offsets s.receives ⟨s,c⟩ := by
+  cases c with
+  | frame => exact receive_receives ok
+  | clear | report | clock => cases ok; rfl
+  | again => exact again_receives ok
+  | showPointer => exact showPointer_receives ok
+  | control => exact control_receives ok
+  | enqueue => exact enqueue_receives ok
+  | flush => exact flush_receives ok
+  | copy =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => rfl
+    | done => exact copy_receives got
+  | read =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    simp only [Turn.offsets,got]
+    cases a with
+    | refused => rfl
+    | done => exact read_receives got
+
+/-- The entire receive list is reconstructed from the input session,
+successful reads and buffer clears. -/
+theorem Run.receives {xs : List (Turn lim)} (run : Run s xs t) :
+    t.receives = xs.foldl Turn.offsets s.receives := by
+  induction run with
+  | refl => rfl
+  | step _ _ ok ih => rw [act_receives ok,List.foldl_append,← ih]; rfl
+
+/-- Except for preexisting operations in the starting buffer, a retained
+offset comes from a concrete successful read after the last clear. -/
+theorem Run.receive_source {xs : List (Turn lim)} (run : Run s xs t)
+    {offset : Nat} (mem : offset ∈ t.receives) :
+    (offset ∈ s.receives ∧ ∀ x ∈ xs, x.cause ≠ .clear) ∨
+    ∃ pre u v post, xs = pre ++ ⟨u,.read⟩ :: post ∧ u.read = .ok (.done v) ∧
+      offset = u.display.size ∧ ∀ x ∈ post, x.cause ≠ .clear := by
+  induction run with
+  | refl => exact .inl ⟨mem,by simp⟩
+  | @step b d ys prior c ok ih =>
+    rw [act_receives ok] at mem
+    have change : c ≠ .clear ∧
+        (offset ∈ b.receives ∨ (c = .read ∧ (∃ v, b.read = .ok (.done v)) ∧ offset = b.display.size)) := by
+      cases c <;> simp [Turn.offsets] at mem ⊢
+      all_goals first
+        | exact mem
+        | (split at mem
+           · rcases List.mem_append.mp mem with old|one
+             · exact .inl old
+             · exact .inr ⟨⟨_,by assumption⟩,List.mem_singleton.mp one⟩
+           · exact .inl mem)
+    have keep (zs : List (Turn lim)) (still : ∀ x ∈ zs, x.cause ≠ .clear) (nc : c ≠ .clear) :
+        ∀ x ∈ zs ++ [⟨b,c⟩], x.cause ≠ .clear := by
+      intro x hx
+      rcases List.mem_append.mp hx with old | one
+      · exact still x old
+      · obtain rfl := List.mem_singleton.mp one
+        exact nc
+    rcases change with ⟨nc,old | ⟨rfl,⟨v,read⟩,eq⟩⟩
+    · rcases ih old with ⟨old,still⟩ | ⟨pre,u,v,post,rfl,read,eq,still⟩
+      · exact .inl ⟨old,keep _ still nc⟩
+      · exact .inr ⟨pre,u,v,post ++ [⟨b,c⟩],by simp,read,eq,keep _ still nc⟩
+    · exact .inr ⟨ys,b,v,[],rfl,read,eq,by simp⟩
+
+/-! ## A selection request in the output of a turn
+
+Everything that a turn does after a copy only appends to the output. So the frame of `set_selection` stays
+where `copyLocated` found it, until the bytes leave the process. -/
+
+/-- The output of `s` is the beginning of the output of `t`. -/
+def Grows (s t : Session lim) : Prop := ∃ more, t.display = s.display ++ more
+
+theorem Grows.refl (s : Session lim) : Grows s s := ⟨{},by simp⟩
+
+theorem Grows.trans {s t u : Session lim} (a : Grows s t) (b : Grows t u) : Grows s u := by
+  obtain ⟨x,hx⟩ := a
+  obtain ⟨y,hy⟩ := b
+  exact ⟨x ++ y,by rw [hy,hx,ByteArray.append_assoc]⟩
+
+private theorem Grows.same {s t : Session lim} (h : t.display = s.display) : Grows s t :=
+  ⟨{},by simp [h]⟩
+
+private theorem foldl_more (bs : List ByteArray) (b : ByteArray) :
+    ∃ more, bs.foldl (· ++ ·) b = b ++ more := by
+  induction bs generalizing b with
+  | nil => exact ⟨{},by simp⟩
+  | cons x xs ih =>
+    obtain ⟨more,eq⟩ := ih (b ++ x)
+    exact ⟨x ++ more,eq.trans ByteArray.append_assoc⟩
+
+private theorem Grows.append {s t : Session lim} {packets : Array ByteArray}
+    (ok : s.append packets = .ok t) : Grows s t := by
+  rw [append_ok ok]
+  obtain ⟨more,eq⟩ := foldl_more packets.toList s.display
+  exact ⟨more,by rw [← eq,Array.foldl_toList]⟩
+
+theorem copy_grows {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t)) : Grows s t := by
+  obtain ⟨_,_,out,_,_,_,rfl⟩ := copy_done ok
+  obtain ⟨more,eq⟩ := foldl_more out.packets.toList s.display
+  exact ⟨more,by rw [← eq,Array.foldl_toList]⟩
+
+theorem read_grows (ok : s.read = .ok (.done t)) : Grows s t := by
+  obtain ⟨out,_,_,rfl⟩ := read_done ok
+  obtain ⟨more,eq⟩ := foldl_more out.packets.toList s.display
+  exact ⟨more,by rw [← eq,Array.foldl_toList]⟩
+
+private theorem destroy_grows {p : Shm.Pool lim} (ok : s.destroy p = .ok t) : Grows s t := by
+  simp only [destroy,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  have h := Grows.append ok
+  exact h
+
+private theorem preparePool_grows {b : Shm.Binding} {w h : Nat}
+    (ok : s.preparePool b w h = .ok (some t)) : Grows s t := by
+  simp only [preparePool,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (cases ok; done)
+    | (cases ok
+       have h := Grows.append ‹_ = Except.ok t›
+       first
+         | exact h
+         | (have d := destroy_grows (s := s) ‹s.destroy _ = .ok _›
+            exact d.trans h))
+
+/-- Publishing the waiting image comes after everything that is in the output. -/
+theorem flush_grows (ok : s.flush = .ok t) : Grows s t := by
+  simp only [flush,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact .refl _)
+    | (have h := Grows.append ok
+       have prev := preparePool_grows ‹_›
+       exact prev.trans h)
+
+/-- So does the shape of the pointer. -/
+theorem showPointer_grows (ok : s.showPointer = .ok t) : Grows s t := by
+  simp only [showPointer,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _) | (have h := Grows.append ok; exact h)
+
+/-- And so does the orderly end of the connection. -/
+theorem finish_grows (ok : s.finish = .ok t) : Grows s t := by
+  have shut {u v : Session lim} (ok : u.closeShell = .ok v) : Grows u v := by
+    simp only [closeShell,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact .refl _) | (have h := Grows.append ok; exact h)
+  have pool {u v : Session lim} (ok : u.dropPool = .ok v) : Grows u v := by
+    simp only [dropPool,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | (cases ok; exact .refl _) | exact destroy_grows ok
+  have seat {u v : Session lim} (ok : u.leaveSeat = .ok v) : Grows u v := by
+    simp only [leaveSeat,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; exact .refl _) | (have h := Grows.append ok; exact h)
+  have clip {u v : Session lim} (ok : u.dropClipboard = .ok v) : Grows u v := by
+    simp only [dropClipboard,adopt,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    have h := Grows.append ok; exact h
+  have cursor {u v : Session lim} (ok : u.unbindCursor = .ok v) : Grows u v := by
+    simp only [unbindCursor,bind,Except.bind] at ok
+    split at ok <;> try contradiction
+    have h := Grows.append ok; exact h
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i unbound _ _ freed _ _ left _ _ dropped _ _ shell
+  cases ok
+  have e := shut shell
+  exact (cursor unbound).trans <| (clip freed).trans <| (seat left).trans <| (pool dropped).trans e
+
+/-- The last copy was made with the serial that the seat has now, and its source lives. -/
+def Holding (s : Session lim) : Prop :=
+  ∃ serial, s.seat.bind (·.serial) = some serial ∧
+    (s.clipboard.holder s.client.registry serial).isSome = true
+
+theorem copy_holding {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t)) :
+    t.Holding := by
+  obtain ⟨seat,serial,out,has,num,made,rfl⟩ := copy_done ok
+  exact ⟨serial,by simp [has,num],DataDevice.State.copy_holds made⟩
+
+theorem Holding.read (h : s.Holding) (ok : s.read = .ok (.done t)) : t.Holding := by
+  obtain ⟨serial,has,held⟩ := h
+  obtain ⟨out,made,_,rfl⟩ := read_done ok
+  refine ⟨serial,has,?_⟩
+  unfold DataDevice.State.read at made
+  repeat' split at made
+  all_goals rw [(DataDevice.Step.write_ok made).1]; exact held
+
+/-- Then another copy sends no selection request. -/
+theorem Holding.copy (h : s.Holding) {payload : Clipboard.Payload lim}
+    (ok : s.copy payload = .ok (.done t)) : (s.copyLocated payload).2 = none := by
+  obtain ⟨serial,has,held⟩ := h
+  rcases copyLocated_done ok with ⟨_,_,_,_,no,_⟩ | ⟨c,d,_,dev,_,num,_⟩
+  · exact no
+  · unfold copyLocated
+    rw [dev,has]
+    cases made : s.clipboard.copy s.client.registry payload serial with
+    | error _ => simp only [made]
+    | ok out =>
+      simp only [made]
+      split
+      · rfl
+      · exact DataDevice.State.copy_held made held _
+
+/-- The output of a copy without its selection request: the bytes before the copy, and then every other
+request of the copy, whole and in order. The objects are those of the full output. -/
+theorem copyLocated_without {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t))
+    {c : DataDevice.Claim} (mark : (s.copyLocated payload).2 = some c) :
+    ∃ (out : DataDevice.Output lim) (kept : List ByteArray),
+      s.clipboard.copy s.client.registry payload c.serial = .ok out ∧
+      t.client.registry = out.registry ∧ t.clipboard = out.state ∧
+      DataDevice.Request.Written lim t.client.registry.endian
+        (out.requests.filter DataDevice.Request.other) kept ∧
+      DataDevice.without c.start c.stop t.display = kept.foldl (· ++ ·) s.display := by
+  obtain ⟨seat,serial,out,has,num,made,rfl⟩ := copy_done ok
+  have same : serial = c.serial := by
+    rcases copyLocated_done ok with ⟨_,_,_,_,no,_⟩ | ⟨_,_,yes,_,_,n,_⟩
+    · rw [mark] at no; cases no
+    · rw [mark] at yes; cases yes
+      rw [has] at n
+      exact Option.some.inj (num.symm.trans n)
+  subst same
+  have located : DataDevice.locate s.display.size out.requests out.packets.toList = some c := by
+    unfold copyLocated at mark
+    split at mark <;> try cases mark
+    rename_i n _ now
+    rw [has] at now
+    cases Option.some.inj (num.symm.trans now)
+    rw [made] at mark
+    dsimp only at mark
+    split at mark <;> try cases mark
+    exact mark
+  obtain ⟨kept,written,eq⟩ := DataDevice.State.copy_without made s.display located
+  exact ⟨out,kept,made,rfl,rfl,written,eq⟩
+
+/-- Every marked selection request can be left out of the output of the copy. -/
+theorem copyLocated_separable {payload : Clipboard.Payload lim} (ok : s.copy payload = .ok (.done t))
+    {c : DataDevice.Claim} (mark : (s.copyLocated payload).2 = some c) :
+    DataDevice.Separable lim c t.display := by
+  obtain ⟨out,kept,made,reg,_,written,eq⟩ := copyLocated_without ok mark
+  rcases copyLocated_done ok with ⟨_,_,_,_,no,_⟩ | ⟨d,_,yes,_,_,_,_,_,inside⟩
+  · rw [mark] at no; cases no
+  rw [mark] at yes; cases yes
+  obtain ⟨seat,serial,out',has,num,made',rfl⟩ := copy_done ok
+  have serial_ : serial = c.serial := by
+    rcases copyLocated_done ok with ⟨_,_,_,_,no,_⟩ | ⟨_,_,yes,_,_,n,_⟩
+    · rw [mark] at no; cases no
+    · rw [mark] at yes; cases yes
+      rw [has] at n
+      exact Option.some.inj (num.symm.trans n)
+  subst serial_
+  cases Except.ok.inj (made.symm.trans made')
+  have located : DataDevice.locate s.display.size out.requests out.packets.toList = some c := by
+    unfold copyLocated at mark
+    split at mark <;> try cases mark
+    rename_i n _ now
+    rw [has] at now
+    cases Option.some.inj (num.symm.trans now)
+    rw [made] at mark
+    dsimp only at mark
+    split at mark <;> try cases mark
+    exact mark
+  have full := made
+  simp only [DataDevice.State.copy,bind,Except.bind] at full
+  have full : DataDevice.Request.Written lim out.registry.endian out.requests out.packets.toList := by
+    repeat' split at full
+    all_goals first
+      | contradiction
+      | (have w := DataDevice.Step.write_ok full; rw [w.1]; exact w.2)
+  refine ⟨_,s.display,{},out.requests,out.packets.toList,kept,full,located,?_,inside,written,?_⟩
+  · simp
+  · rw [eq]; simp
+
+/-- The end of the living source, as the loop makes it after a denied selection request: the source is
+destroyed and its number is retired, no other clipboard object changes, and no later copy finds it. So the
+next copy makes a new source, even with the same serial. -/
+theorem cancelled_ends {title app : String} {x : DataDevice.Source lim} (source : s.clipboard.source = some x)
+    (live : (s.client.registry.resolve x.handle).isSome) (manager : s.clipboard.manager.isSome)
+    (own : 2 < x.handle.id) (ok : s.receive title app ⟨x.handle.id,2,{}⟩ = .ok t) :
+    t.clipboard = {s.clipboard with source := none} ∧
+      s.client.registry.retire x.handle = .ok t.client.registry ∧
+      ∃ frame, DataDevice.Request.Written lim t.client.registry.endian [.destroySource x.handle] frame ∧
+        t.display = frame.foldl (· ++ ·) s.display := by
+  obtain ⟨y,has⟩ := Option.isSome_iff_exists.mp live
+  obtain ⟨found,_,name,_⟩ := Registry.State.resolved has
+  have clip : s.forClipboard ⟨x.handle.id,2,{}⟩ = true := by
+    simp [forClipboard,DataDevice.handles,manager,own,found,name]
+  simp only [receive,bind,Except.bind,clip,ite_true] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i out made
+  obtain ⟨state,registry,requests,_⟩ := DataDevice.State.cancelled_ends source live made
+  have written := made
+  simp only [DataDevice.State.receive,bind,Except.bind] at written
+  split at written <;> try contradiction
+  have w := DataDevice.Step.write_ok written
+  have w : DataDevice.Request.Written lim out.registry.endian out.requests out.packets.toList := by
+    rw [w.1]; exact w.2
+  rw [requests] at w
+  rw [append_ok ok]
+  exact ⟨state,registry,out.packets.toList,w,by simp⟩
+
+/-! ## A keymap frame is no other event -/
+
+section
+open Wire
+
+private theorem bind_ok {α β : Type} {x : Result α} {g : α → Result β} {b : β} (ok : (x >>= g) = .ok b) :
+    ∃ a, x = .ok a ∧ g a = .ok b := by
+  cases x with
+  | error => cases ok
+  | ok a => exact ⟨a,rfl,ok⟩
+
+private theorem read32_pos {e : Endian} {r s : Bytes.Reader} {x : UInt32} (ok : e.read32 r = .ok (x,s)) :
+    s.pos = r.pos + 4 := by
+  cases e
+  · exact (Bytes.Reader.u32le_step ok).pos
+  · exact (Bytes.Reader.u32be_step ok).pos
+
+-- One round of the loop over the arguments, whatever reads one of them.
+private theorem peel {one : ArgType → Nat → Bytes.Reader → Result (Arg × Bytes.Reader)} {t : ArgType}
+    {ts : List ArgType} {slot : Nat} {args : List Arg} {r : Bytes.Reader} {st : Nat × List Arg × Bytes.Reader}
+    (ran : (forIn (m := Result) (t::ts) (slot,args,r) fun t s => do
+      let (x,next) ← one t s.1 s.2.2
+      if t == .fd then return .yield (s.1+1,x::s.2.1,next)
+      return .yield (s.1,x::s.2.1,next)) = .ok st) :
+    ∃ x next slot', one t slot r = .ok (x,next) ∧ (forIn (m := Result) ts (slot',x::args,next) fun t s => do
+      let (x,next) ← one t s.1 s.2.2
+      if t == .fd then return .yield (s.1+1,x::s.2.1,next)
+      return .yield (s.1,x::s.2.1,next)) = .ok st := by
+  rw [List.forIn_cons] at ran
+  obtain ⟨a,got,ran⟩ := bind_ok ran
+  obtain ⟨⟨x,next⟩,one_,got⟩ := bind_ok got
+  dsimp only at got
+  split at got <;> cases got
+  · exact ⟨x,next,_,one_,ran⟩
+  · exact ⟨x,next,_,one_,ran⟩
+
+-- The arguments are read one after the other from the start of the body to its end.
+private theorem unpack_reads {e : Endian} {f : Wire.Frame} {lim : Limits} {args : List Arg} {s : Schema}
+    (ok : Arguments.unpack lim e s f = .ok args) : ∃ (one : ArgType → Nat → Bytes.Reader →
+      Result (Arg × Bytes.Reader)) (st : Nat × List Arg × Bytes.Reader),
+    (∀ slot r x n, one .uint slot r = .ok (x,n) → n.pos = r.pos + 4) ∧
+    (∀ slot r x n, one .int slot r = .ok (x,n) → n.pos = r.pos + 4) ∧
+    (∀ slot r x n, one (.object false) slot r = .ok (x,n) → n.pos = r.pos + 4) ∧
+    (∀ slot r x n, one .fd slot r = .ok (x,n) → n.pos = r.pos) ∧
+    (∀ slot r x n, one .array slot r = .ok (x,n) → r.pos + 4 ≤ n.pos) ∧
+    (∀ slot r x n, one (.string false) slot r = .ok (x,n) → r.pos + 4 ≤ n.pos) ∧
+    f.body.size = st.2.2.pos ∧
+    (forIn (m := Result) s.types (0,[],.ofBytes f.body "Wayland arguments") fun t s => do
+      let (x,next) ← one t s.1 s.2.2
+      if t == .fd then return .yield (s.1+1,x::s.2.1,next)
+      return .yield (s.1,x::s.2.1,next)) = .ok st := by
+  obtain ⟨_,_,_,_,_,_,_,r,whole,pos⟩ := Arguments.unpack_ok ok
+  replace whole : (if (f.objectId != s.objectId || f.opcode != s.opcode) = true then _ else _) = Except.ok _ := whole
+  split at whole
+  · cases whole
+  obtain ⟨st,ran,last⟩ := bind_ok whole
+  cases last
+  refine ⟨_,st,?_,?_,?_,?_,?_,?_,pos.symm,ran⟩
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok ok
+    cases l; exact read32_pos k
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok ok
+    cases l; exact read32_pos k
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok ok
+    cases l
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok k
+    replace l : (if _ then _ else _) = Except.ok _ := l
+    split at l <;> cases l
+    exact read32_pos k
+  · intro slot r x n ok
+    cases ok; rfl
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,k,l⟩ := bind_ok ok
+    obtain ⟨⟨_,_⟩,d,l⟩ := bind_ok l
+    cases l
+    obtain ⟨⟨_,a⟩,b,d⟩ := bind_ok d
+    obtain ⟨⟨_,_⟩,al,d⟩ := bind_ok d
+    cases d
+    have := read32_pos k
+    have := (Bytes.Reader.bytesN_step b).pos
+    have := (Bytes.Reader.skip_step al).pos
+    omega
+  · intro slot r x n ok
+    obtain ⟨⟨_,_⟩,t,l⟩ := bind_ok ok
+    cases l
+    obtain ⟨⟨w,_⟩,k,t⟩ := bind_ok t
+    have := read32_pos k
+    replace t : (if _ then _ else _) = Except.ok _ := t
+    split at t
+    · cases t
+    obtain ⟨⟨_,_⟩,b,t⟩ := bind_ok t
+    obtain ⟨⟨_,_⟩,z,t⟩ := bind_ok t
+    have := (Bytes.Reader.bytesN_step b).pos
+    have := (Bytes.Reader.u8_step z).pos
+    replace t : (if _ then _ else _) = Except.ok _ := t
+    split at t
+    · cases t
+    dsimp only at t
+    split at t
+    · obtain ⟨⟨_,_⟩,al,t⟩ := bind_ok t
+      cases t
+      have := (Bytes.Reader.skip_step al).pos
+      dsimp only at *
+      omega
+    · cases t
+
+-- The body of a keymap frame has eight bytes, so it is no other event.
+private theorem keymap_body {e : Endian} {f : Wire.Frame} {lim : Limits} {args : List Arg} {id : UInt32}
+    {op : UInt16} (ok : Arguments.unpack lim e ⟨id,op,[.uint,.fd,.uint]⟩ f = .ok args) : f.body.size = 8 := by
+  obtain ⟨one,st,u,_,_,d,_,_,size,ran⟩ := unpack_reads ok
+  obtain ⟨_,_,_,a,ran⟩ := peel ran
+  obtain ⟨_,_,_,b,ran⟩ := peel ran
+  obtain ⟨_,_,_,c,ran⟩ := peel ran
+  cases ran
+  have := u _ _ _ _ a
+  have := d _ _ _ _ b
+  have := u _ _ _ _ c
+  simp only [Bytes.Reader.ofBytes] at *
+  omega
+
+private theorem other_body {e : Endian} {f : Wire.Frame} {lim : Limits} {args : List Arg} {s : Schema}
+    (types : s.types ∈ [[.uint],[.object false],[.int,.int,.array],[.uint,.string false,.uint]])
+    (ok : Arguments.unpack lim e s f = .ok args) : f.body.size ≠ 8 := by
+  obtain ⟨one,st,u,i,o,_,arr,str,size,ran⟩ := unpack_reads ok
+  simp only [List.mem_cons,List.not_mem_nil,or_false] at types
+  rcases types with h | h | h | h <;> rw [h] at ran
+  · obtain ⟨_,_,_,a,ran⟩ := peel ran
+    cases ran
+    have := u _ _ _ _ a
+    simp only [Bytes.Reader.ofBytes] at *
+    omega
+  · obtain ⟨_,_,_,a,ran⟩ := peel ran
+    cases ran
+    have := o _ _ _ _ a
+    simp only [Bytes.Reader.ofBytes] at *
+    omega
+  · obtain ⟨_,_,_,a,ran⟩ := peel ran
+    obtain ⟨_,_,_,b,ran⟩ := peel ran
+    obtain ⟨_,_,_,c,ran⟩ := peel ran
+    cases ran
+    have := i _ _ _ _ a
+    have := i _ _ _ _ b
+    have := arr _ _ _ _ c
+    simp only [Bytes.Reader.ofBytes] at *
+    omega
+  · obtain ⟨_,_,_,a,ran⟩ := peel ran
+    obtain ⟨_,_,_,b,ran⟩ := peel ran
+    obtain ⟨_,_,_,c,ran⟩ := peel ran
+    cases ran
+    have := u _ _ _ _ a
+    have := str _ _ _ _ b
+    have := u _ _ _ _ c
+    simp only [Bytes.Reader.ofBytes] at *
+    omega
+
+-- So the client passes it on, or drops it if its keyboard was destroyed.
+private theorem keymap_client {c : Client.State lim} {f : Wire.Frame} {x : Registry.Entry} {args : List Arg}
+    {o : Client.Output lim} (at_ : c.registry.lookup f.objectId = some x) (code : f.opcode = 0)
+    (read : Arguments.unpack lim c.registry.endian ⟨f.objectId,0,[.uint,.fd,.uint]⟩ f = .ok args)
+    (ok : c.receive f = .ok o) : o.state = c ∧ o.requests = #[] ∧
+      (o.notice = .none ∧ x.retired = true ∨ o.notice = .external x ∧ x.retired = false) := by
+  obtain ⟨id,op,body⟩ := f
+  dsimp only at code
+  subst code
+  have eight := keymap_body read
+  -- Every other reader of this frame stops at its arguments.
+  have no (types : List ArgType) (t : types ∈ [[.uint],[.object false],[.int,.int,.array],
+      [.uint,.string false,.uint]]) : ∃ e : UInt32 → UInt16 → Error, ∀ i op,
+      Arguments.unpack lim c.registry.endian ⟨i,op,types⟩ ⟨id,0,body⟩ = .error (e i op) := by
+    have one i op : ∃ e, Arguments.unpack lim c.registry.endian ⟨i,op,types⟩ ⟨id,0,body⟩ = .error e := by
+      cases h : Arguments.unpack lim c.registry.endian ⟨i,op,types⟩ ⟨id,0,body⟩ with
+      | error e => exact ⟨e,rfl⟩
+      | ok => exact absurd eight (other_body t h)
+    exact ⟨fun i op => (one i op).choose,fun i op => (one i op).choose_spec⟩
+  obtain ⟨_,n1⟩ := no [.uint] (by simp)
+  obtain ⟨_,n2⟩ := no [.object false] (by simp)
+  obtain ⟨_,n3⟩ := no [.int,.int,.array] (by simp)
+  obtain ⟨_,n4⟩ := no [.uint,.string false,.uint] (by simp)
+  simp only [Client.State.receive,at_,n1,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · exfalso
+    split at ok <;> try contradiction
+    rename_i got
+    simp only [Registry.State.receive,n4,bind,Except.bind,pure,Except.pure] at got
+    repeat' split at got
+    all_goals first
+      | contradiction
+      | simp_all
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok; exact ⟨rfl,rfl,.inl ⟨rfl,‹_›⟩⟩
+  rename_i live
+  have live : x.retired = false := Bool.eq_false_iff.mpr live
+  suffices last : o = {state := c,notice := .external x} by
+    subst last; exact ⟨rfl,rfl,.inr ⟨rfl,live⟩⟩
+  repeat' split at ok
+  all_goals try contradiction
+  -- An event of a window. The function is private there, but its first step shows it.
+  all_goals
+    conv at ok => lhs; whnf
+    simp only [n1,n2,n3,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · repeat' split at ok
+      all_goals contradiction
+    · cases ok; rfl
+end
+
+/-! ## What the seat accepts (Plan.md §4.10 B-1, B-6)
+
+A frame of the seat, the keyboard or the pointer passes `Seat.State.receive` with the same payload, and
+its events and the new seat come together. If anything refuses the frame, there is no new session. -/
+
+/-- The interfaces whose events the seat reads. -/
+def inputs : List String := ["wl_seat","wl_keyboard","wl_pointer"]
+
+/-- The frame comes from a live object of the table with one of these interfaces. The seat accepted it with
+this payload, and `t` has the seat of that step and its events after the ones of `s`. -/
+def Passed (s : Session lim) (f : Wire.Frame) (keymap : Option ByteArray) (t : Session lim) : Prop :=
+  ∃ x p seat o, s.client.registry.lookup f.objectId = some x ∧ x.retired = false ∧ x.iface ∈ inputs ∧
+    s.presentation = some p ∧ s.seat = some seat ∧
+    seat.receive s.client (fun _ => some p.surface) f keymap s.now = .ok o ∧
+    t.seat = some o.state ∧ t.events = s.events ++ o.deliveries.toList.flatMap (·.events)
+
+/-- The client gives this frame to the seat. -/
+def isInput (s : Session lim) (f : Wire.Frame) : Bool :=
+  match s.client.receive f with
+  | .ok ⟨_,.external x,_⟩ => x.iface ∈ inputs
+  | _ => false
+
+/-- The seat comes new from the table, or there is none. -/
+def Renewed (t : Session lim) : Prop :=
+  t.seat = none ∨ ∃ r o, Seat.bindSeat (lim := lim) r = .ok o ∧ t.seat = some o.state
+
+private theorem install_events {s t : Session lim} {o : Seat.Output lim} (ok : s.install o = .ok t) :
+    t.events = s.events ++ o.deliveries.toList.flatMap (·.events) := by
+  simp only [install,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rw [append_ok ok]
+
+private theorem adopt_events {s t : Session lim} {o : DataDevice.Output lim} (ok : s.adopt o = .ok t) :
+    t.events = s.events := by
+  unfold adopt at ok
+  rw [append_ok ok]
+
+private theorem clip_foreign {s : Session lim} {f : Wire.Frame} (ours : s.forClipboard f = true)
+    {o : Client.Output lim} (got : s.client.receive f = .ok o) :
+    (∀ x, o.notice = .external x → x.iface ∉ inputs) ∧ ∀ e, o.notice ≠ .core e := by
+  simp only [forClipboard,DataDevice.handles,Bool.and_eq_true,decide_eq_true_eq] at ours
+  obtain ⟨⟨big,_⟩,ours⟩ := ours
+  refine ⟨fun x n m => ?_,fun e n => ?_⟩
+  · rw [(Client.State.receive_sender got n).1] at ours
+    simp only [inputs,List.mem_cons,List.not_mem_nil,or_false] at m
+    rcases m with h | h | h <;> simp [h] at ours
+  · rcases Client.State.receive_core got n with h | h <;> rw [h] at big <;> exact absurd big (by decide)
+
+private theorem bindSeat_renews {s t : Session lim} (ok : s.bindSeat = .ok t) :
+    t.seat = s.seat ∨ s.seat = none ∧ t.Renewed := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact .inl rfl
+  · rename_i none_
+    split at ok <;> try contradiction
+    rename_i bound
+    refine .inr ⟨by cases h : s.seat <;> simp_all,.inr ⟨_,_,bound,install_seat ok⟩⟩
+
+private theorem openWindow_renews {s t : Session lim} {title app : String}
+    (ok : s.openWindow title app = .ok t) : t.seat = s.seat ∨ s.seat = none ∧ t.Renewed := by
+  simp only [openWindow,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i shm _ _ seat _ _ _ _ _ _ _ _ shown _ _ bound
+  have d : t.seat = _ := (bindClipboard_same ok).2.1.trans ((bindCursor_seat bound).trans (append_same shown).2.1)
+  have k := bindSeat_renews seat
+  rw [(append_same shm).2.1] at k
+  unfold Renewed at *
+  rw [d]
+  exact k
+
+private theorem external_seat {s t : Session lim} {iface : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (ok : s.external iface f keymap = .ok t) : ∃ p, s.presentation = some p ∧
+      (iface ∈ inputs → s.seatEvent p.surface iface f keymap = .ok t) ∧
+      (iface ∉ inputs → t.seat = s.seat) := by
+  simp only [external,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i p shown
+  refine ⟨p,shown,?_⟩
+  split at ok <;> try contradiction
+  all_goals
+    first
+      | exact ⟨fun _ => ok,fun n => absurd (by simp [inputs]) n⟩
+      | exact ⟨fun m => absurd m (by decide),fun _ => (release_same ok).2⟩
+      | (refine ⟨fun m => absurd m (by decide),fun _ => ?_⟩
+         repeat' split at ok
+         all_goals first | contradiction | (cases ok; rfl))
+
+/-- A frame that the seat has to read is accepted by the seat, or by nobody. Any other frame leaves the seat
+as it is, unless there was none or the compositor takes it back. Then a new one may come. -/
+theorem receive_seat {s t : Session lim} {title app : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (ok : s.receive title app f keymap = .ok t) :
+    if s.isInput f then s.Passed f keymap t
+    else t.seat = s.seat ∧ s.vacated f = false ∨ (s.seat = none ∨ s.vacated f = true) ∧ t.Renewed := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i ours
+    split at ok <;> try contradiction
+    have quiet : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated
+      cases got : s.client.receive f with
+      | error => exact ⟨rfl,by cases s.seat <;> rfl⟩
+      | ok o =>
+        obtain ⟨c,n,q⟩ := o
+        have k := clip_foreign ours got
+        cases n with
+        | external x => exact ⟨by simpa using k.1 x rfl,by cases s.seat <;> rfl⟩
+        | core e => exact absurd rfl (k.2 e)
+        | _ => exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [quiet.1,ite_eq_right (by decide)]
+    exact .inl ⟨(adopt_same ok).2,quiet.2⟩
+  split at ok <;> try contradiction
+  rename_i o got
+  split at ok <;> try contradiction
+  rename_i u sent
+  have a := append_same sent
+  obtain ⟨c,n,q⟩ := o
+  have still : s.vacated f = false ∨ s.vacated f = true := by cases s.vacated f <;> simp
+  split at ok
+  · next eq =>
+    cases eq
+    have dull : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated; rw [got]; exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [dull.1,dull.2,ite_eq_right (by decide)]
+    have k := openWindow_renews ok
+    rw [a.2.1] at k
+    exact k.elim (fun e => .inl ⟨e,rfl⟩) fun ⟨e,r⟩ => .inr ⟨.inl e,r⟩
+  · next eq =>
+    cases eq; cases ok
+    have dull : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated; rw [got]; exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [dull.1,dull.2,ite_eq_right (by decide)]
+    exact .inl ⟨a.2.1,rfl⟩
+  · next eq =>
+    cases eq; cases ok
+    have dull : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated; rw [got]; exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [dull.1,dull.2,ite_eq_right (by decide)]
+    exact .inl ⟨a.2.1,rfl⟩
+  · next x eq =>
+    cases eq
+    have v : s.vacated f = false := by unfold vacated; rw [got]; cases s.seat <;> rfl
+    have i : s.isInput f = decide (x.iface ∈ inputs) := by unfold isInput; rw [got]
+    have same := Client.State.receive_external got rfl
+    dsimp only at same
+    rw [append_ok sent,same] at ok
+    obtain ⟨p,shown,input,other⟩ := external_seat ok
+    by_cases m : x.iface ∈ inputs
+    · rw [i,ite_eq_left (by simpa using m)]
+      obtain ⟨seat,o,w,has,took,done,last⟩ := seatEvent_ok (input m)
+      obtain ⟨at_,live⟩ := Client.State.receive_sender got rfl
+      refine ⟨x,p,seat,o,at_,live,m,shown,has,took,?_⟩
+      have a := install_seat done
+      have b := install_events done
+      dsimp only at b
+      rcases last with rfl | ⟨y,_,last⟩
+      · exact ⟨a,b⟩
+      · exact ⟨(adopt_same last).2.trans a,(adopt_events last).trans b⟩
+    · rw [i,ite_eq_right (by simpa using m)]
+      exact .inl ⟨other m,v⟩
+  · next eq =>
+    cases eq
+    have dull : s.isInput f = false ∧ s.vacated f = false := by
+      unfold isInput vacated; rw [got]; exact ⟨rfl,by cases s.seat <;> rfl⟩
+    rw [dull.1,dull.2,ite_eq_right (by decide)]
+    split at ok
+    · split at ok <;> try contradiction
+      rename_i seat
+      split at ok <;> try contradiction
+      rename_i cursor
+      have d : t.seat = _ := (bindClipboard_same ok).2.1.trans (bindCursor_seat cursor)
+      have k := bindSeat_renews seat
+      rw [a.2.1] at k
+      unfold Renewed at *
+      rw [d]
+      exact k.elim (fun e => .inl ⟨e,rfl⟩) fun ⟨e,r⟩ => .inr ⟨.inl e,r⟩
+    · cases ok; exact .inl ⟨a.2.1,rfl⟩
+  · next g eq =>
+    cases eq
+    have dull : s.isInput f = false := by unfold isInput; rw [got]
+    rw [dull,ite_eq_right (by decide)]
+    split at ok
+    · rename_i seat has
+      have v : s.vacated f = (seat.global == g) := by unfold vacated; rw [got,← a.2.1,has]
+      split at ok
+      · rename_i mine
+        repeat (split at ok <;> try contradiction)
+        rename_i bound
+        refine .inr ⟨.inr (v.trans mine),?_⟩
+        unfold Renewed
+        rw [(bindClipboard_same ok).2.1]
+        rcases bindSeat_renews bound with e | ⟨_,e⟩
+        · exact .inl e
+        · exact e
+      · rename_i other
+        exact .inl ⟨(swapCursor_seat ok).trans a.2.1,v.trans (Bool.eq_false_iff.mpr other)⟩
+    · rename_i no
+      refine .inl ⟨(swapCursor_seat ok).trans a.2.1,?_⟩
+      unfold vacated
+      rw [← a.2.1]
+      cases e : u.seat with
+      | none => rfl
+      | some seat => exact absurd e (no seat)
+  · next far _ _ _ _ _ =>
+    cases ok
+    have i : s.isInput f = false := by
+      unfold isInput; rw [got]
+      cases n <;> simp_all
+    have v : s.vacated f = false := by
+      unfold vacated; rw [got]
+      cases s.seat with
+      | none => rfl
+      | some => cases n with
+        | core e => cases e <;> simp_all
+        | _ => rfl
+    rw [i,v,ite_eq_right (by decide)]
+    exact .inl ⟨a.2.1,rfl⟩
+
+/-- A keymap that comes with a frame has the size that the frame announces, and that is within the limits.
+A live keyboard gives it to the seat, which has this keymap or none afterwards. If the keyboard was
+destroyed, the bytes are dropped. Neither says anything to the window. -/
+theorem receive_keymap {s t : Session lim} {title app : String} {f : Wire.Frame} {bytes : ByteArray}
+    (ok : s.receive title app f (some bytes) = .ok t) :
+    s.keymapSize f = .ok (some bytes.size) ∧ ∃ x format size,
+      s.client.registry.lookup f.objectId = some x ∧ x.iface = "wl_keyboard" ∧ f.opcode = 0 ∧
+      Wire.Arguments.unpack lim s.client.registry.endian ⟨f.objectId,0,[.uint,.fd,.uint]⟩ f =
+        .ok [.uint format,.fd 0,.uint size] ∧
+      size.toNat = bytes.size ∧ bytes.size ≤ lim.displayReply ∧ bytes.size ≤ 262144 ∧
+      t.events = s.events ∧
+      (x.retired = true ∧ t.seat = s.seat ∨ x.retired = false ∧ ∃ seat, t.seat = some seat ∧
+        seat.repeats.held = none ∧
+        if format = 1 then ∃ map, XkbKeymap.decode lim bytes = .ok map ∧ seat.keymap = some map
+        else seat.keymap = none) := by
+  have whole := ok
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i asked sized
+  split at ok <;> try contradiction
+  rename_i equal
+  have equal : asked = some bytes.size := by simpa using equal
+  rw [equal] at sized
+  refine ⟨sized,?_⟩
+  simp only [keymapSize,bind,Except.bind,pure,Except.pure] at sized
+  split at sized
+  · cases sized
+  rename_i theirs
+  split at sized <;> try contradiction
+  rename_i x at_
+  split at sized
+  · cases sized
+  rename_i board
+  simp only [Bool.or_eq_true,bne_iff_ne,ne_eq,not_or,Decidable.not_not] at board
+  split at sized <;> try contradiction
+  split at sized <;> try contradiction
+  rename_i format size read
+  split at sized <;> try contradiction
+  rename_i fits
+  split at sized <;> try contradiction
+  rename_i small
+  have length : size.toNat = bytes.size := by simpa [pure,Except.pure] using sized
+  refine ⟨x,format,size,at_,board.1,board.2,read,length,length ▸ (Limits.check_eq_ok_iff ..).mp fits,
+    length ▸ Nat.le_of_not_lt small,?_⟩
+  rw [ite_eq_right (by simpa using theirs)] at ok
+  split at ok <;> try contradiction
+  rename_i o got
+  obtain ⟨same,none_,notice⟩ := keymap_client at_ board.2 read got
+  rcases notice with ⟨notice,gone⟩ | ⟨notice,live⟩
+  · split at ok <;> try contradiction
+    rename_i u sent
+    rw [notice] at ok
+    dsimp only at ok
+    cases ok
+    rw [append_ok sent]
+    exact ⟨rfl,.inl ⟨gone,rfl⟩⟩
+  · have mine : s.isInput f = true := by
+      obtain ⟨c,n,q⟩ := o
+      dsimp only at notice
+      subst notice
+      unfold isInput; rw [got]
+      simp [board.1,inputs]
+    have k := receive_seat whole
+    rw [ite_eq_left mine] at k
+    obtain ⟨y,p,seat,o,_,_,_,_,has,took,now_,events⟩ := k
+    obtain ⟨_,_,who,args,sender,_,kind,_⟩ := Seat.State.receive_checked took
+    obtain ⟨rfl,_⟩ := kind.mp rfl
+    obtain ⟨format',size',b,e,read',_,_,_,map,held,quiet,_⟩ := Seat.State.receive_keymapped took sender board.2
+    cases e
+    rw [read] at read'
+    cases read'
+    refine ⟨by rw [events,quiet]; simp,.inr ⟨live,o.state,now_,held,map⟩⟩
+
+/-- The mask of a `wl_seat.capabilities` event that the seat reads. -/
+def capability (s : Session lim) (f : Wire.Frame) : Option UInt32 :=
+  if s.isInput f then s.seat.bind (·.capability s.client.registry f) else none
+
+/-- The devices that the compositor said the present seat has: the mask of its last
+`wl_seat.capabilities`, and 0 before the first. -/
+def devices (xs : List (Turn lim)) : UInt32 :=
+  xs.foldl (fun last x => match x.cause with
+    | .frame _ _ f _ => if x.before.vacated f then 0 else (x.before.capability f).getD last
+    | _ => last) 0
+
+private def Equipped (s : Session lim) (mask : UInt32) : Prop :=
+  match s.seat with
+  | none => mask = 0
+  | some seat => seat.Closed ∧ seat.pointer.isSome = (mask &&& 1 != 0) ∧
+      seat.keyboard.isSome = (mask &&& 2 != 0)
+
+private theorem Equipped.same {s t : Session lim} {mask : UInt32} (h : s.Equipped mask)
+    (e : t.seat = s.seat) : t.Equipped mask := by
+  unfold Equipped at *
+  rw [e]; exact h
+
+private theorem Renewed.equipped {t : Session lim} (h : t.Renewed) : t.Equipped 0 := by
+  unfold Equipped
+  rcases h with e | ⟨r,o,bound,e⟩
+  · rw [e]
+  · rw [e]
+    obtain ⟨a,b,c,_⟩ := Seat.bindSeat_closed bound
+    refine ⟨a,?_,?_⟩
+    · rw [b]; rfl
+    · rw [c]; rfl
+
+private theorem act_equipped {s t : Session lim} {c : Cause lim} {mask : UInt32} (h : s.Equipped mask)
+    (ok : s.act c = .ok t) : t.Equipped (match c with
+      | .frame _ _ f _ => if s.vacated f then 0 else (s.capability f).getD mask
+      | _ => mask) := by
+  cases c with
+  | frame title app f keymap =>
+    dsimp only
+    have k := receive_seat ok
+    by_cases mine : s.isInput f = true
+    · rw [ite_eq_left mine] at k
+      obtain ⟨x,p,seat,o,at_,_,_,_,has,took,now_,_⟩ := k
+      have v : s.vacated f = false := by
+        unfold isInput at mine
+        unfold vacated
+        split at mine
+        · rename_i got; rw [got,has]
+        · cases mine
+      rw [v,ite_eq_right (by decide)]
+      unfold Equipped at h ⊢
+      rw [has] at h
+      rw [now_]
+      unfold capability
+      rw [ite_eq_left mine,has]
+      have d := (Seat.State.receive_devices took).2
+      refine ⟨Seat.State.receive_closed h.1 took,?_⟩
+      simp only [Option.bind_some]
+      split at d
+      · rename_i e; rw [e]; exact d
+      · rename_i e; rw [e]; exact ⟨(congrArg _ d.1).trans h.2.1,(congrArg _ d.2).trans h.2.2⟩
+    · rw [ite_eq_right mine] at k
+      have none_ : s.capability f = none := by unfold capability; exact ite_eq_right mine
+      rw [none_]
+      rcases k with ⟨e,v⟩ | ⟨why,new⟩
+      · rw [v]; exact h.same e
+      · have e := new.equipped
+        split
+        · exact e
+        · rename_i v
+          rcases why with n | n
+          · unfold Equipped at h
+            rw [n] at h
+            cases h
+            exact e
+          · exact absurd n v
+  | clear | report | clock => cases ok; exact h.same rfl
+  | showPointer => exact h.same (showPointer_sends ok).2.1
+  | control => exact h.same (control_same ok).2
+  | enqueue => exact h.same (enqueue_same ok).2
+  | flush => exact h.same (flush_same ok).2
+  | again now =>
+    simp only [act,again,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · rename_i seat has
+      split at ok <;> try contradiction
+      rename_i got
+      have e := install_seat ok
+      unfold Equipped at h ⊢
+      rw [has] at h
+      rw [e]
+      have d := Seat.State.again_devices got
+      exact ⟨Seat.State.again_closed h.1 got,(congrArg _ d.1).trans h.2.1,(congrArg _ d.2).trans h.2.2⟩
+    · cases ok; exact h.same rfl
+  | copy payload =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact h.same rfl
+    | done u => exact h.same (copy_same got).2
+  | read =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact h.same rfl
+    | done u => exact h.same (read_same got).2
+
+/-- Along a history the seat has the devices that the compositor said last, and the stream of its pointer is
+closed when no window has the pointer. -/
+theorem run_devices {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) (fresh : s.seat = none)
+    {seat : Seat.State} (has : t.seat = some seat) : seat.Closed ∧
+      seat.pointer.isSome = (devices xs &&& 1 != 0) ∧ seat.keyboard.isSome = (devices xs &&& 2 != 0) := by
+  have all : t.Equipped (devices xs) := by
+    clear has
+    induction run with
+    | refl => unfold Equipped; rw [fresh]; rfl
+    | step run c ok ih =>
+      have k := act_equipped ih ok
+      unfold devices at k ⊢
+      rw [List.foldl_append]
+      cases c <;> exact k
+  unfold Equipped at all
+  rw [has] at all
+  exact all
+
+private def Light (s : Session lim) : Prop := ∀ seat, s.seat = some seat → seat.Small lim
+
+private theorem Light.same {s t : Session lim} (h : s.Light) (e : t.seat = s.seat) : t.Light := by
+  unfold Light at *
+  rw [e]; exact h
+
+private theorem act_light {s t : Session lim} {c : Cause lim} (h : s.Light) (ok : s.act c = .ok t) : t.Light := by
+  cases c with
+  | frame title app f keymap =>
+    have k := receive_seat ok
+    by_cases mine : s.isInput f = true
+    · rw [ite_eq_left mine] at k
+      obtain ⟨x,p,seat,o,_,_,_,_,has,took,now_,_⟩ := k
+      intro next e
+      rw [now_] at e
+      cases e
+      exact Seat.State.receive_small (h seat has) took
+    · rw [ite_eq_right mine] at k
+      rcases k with ⟨e,_⟩ | ⟨_,e | ⟨r,o,bound,e⟩⟩
+      · exact h.same e
+      · intro _ has; rw [e] at has; cases has
+      · intro _ has; rw [e] at has; cases has; exact Seat.bindSeat_small bound
+  | clear | report | clock => cases ok; exact h.same rfl
+  | showPointer => exact h.same (showPointer_sends ok).2.1
+  | control => exact h.same (control_same ok).2
+  | enqueue => exact h.same (enqueue_same ok).2
+  | flush => exact h.same (flush_same ok).2
+  | again now =>
+    simp only [act,again,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    · rename_i seat has
+      split at ok <;> try contradiction
+      rename_i got
+      have e := install_seat ok
+      intro next n
+      rw [e] at n
+      cases n
+      exact Seat.State.again_small (h seat has) got
+    · cases ok; exact h.same rfl
+  | copy payload =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact h.same rfl
+    | done u => exact h.same (copy_same got).2
+  | read =>
+    simp only [act,Functor.map,Except.map] at ok
+    split at ok <;> try contradiction
+    rename_i a got
+    cases ok
+    cases a with
+    | refused => exact h.same rfl
+    | done u => exact h.same (read_same got).2
+
+/-- A history that begins with a seat within the limits keeps every seat within them. -/
+theorem run_seat {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t)
+    (h : ∀ seat, s.seat = some seat → seat.Small lim) : ∀ seat, t.seat = some seat → seat.Small lim := by
+  induction run with
+  | refl => exact h
+  | step _ _ ok ih => exact act_light ih ok
+
+/-- The orderly close leaves no seat. -/
+theorem finish_seat {s t : Session lim} (ok : s.finish = .ok t) : t.seat = none := by
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i left _ _ dropped _ _ shell
+  cases ok
+  have gone : ∀ {u v : Session lim}, u.leaveSeat = .ok v → v.seat = none := fun {u v} ok => by
+    simp only [leaveSeat,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (rw [append_ok ok]) | (cases ok; assumption) | (cases ok; exact Option.eq_none_iff_forall_ne_some.mpr (by assumption))
+  have pool : ∀ {u v : Session lim}, u.dropPool = .ok v → v.seat = u.seat := fun {u v} ok => by
+    simp only [dropPool,destroy,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok])
+  have shut : ∀ {u v : Session lim}, u.closeShell = .ok v → v.seat = u.seat := fun {u v} ok => by
+    simp only [closeShell,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; rfl) | (rw [append_ok ok])
+  exact (shut shell).trans ((pool dropped).trans (gone left))
+
+/-- Along a history what the seat holds stays within the limits. -/
+theorem run_small {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) (fresh : s.seat = none)
+    {seat : Seat.State} (has : t.seat = some seat) : seat.Small lim := by
+  suffices all : t.Light from all seat has
+  clear has
+  induction run with
+  | refl => intro _ e; rw [fresh] at e; cases e
+  | step _ _ ok ih => exact act_light ih ok
+
+/-- Every frame of a history that the seat has to read was accepted by the seat. So a frame that the seat
+refuses has no place in one. -/
+theorem Run.passed {s t : Session lim} {xs : List (Turn lim)} (run : Run s xs t) {x : Turn lim} (m : x ∈ xs)
+    {title app : String} {f : Wire.Frame} {keymap : Option ByteArray} (cause : x.cause = .frame title app f keymap)
+    (mine : x.before.isInput f = true) :
+    ∃ after, x.before.receive title app f keymap = .ok after ∧ x.before.Passed f keymap after := by
+  induction run with
+  | refl => cases m
+  | step run c ok ih =>
+    rcases List.mem_append.mp m with m | m
+    · exact ih m
+    · cases List.mem_singleton.mp m
+      dsimp only at cause
+      subst cause
+      have k := receive_seat ok
+      rw [ite_eq_left mine] at k
+      exact ⟨_,ok,k⟩
+
+private theorem external_quiet {s t : Client.State lim} {f : Wire.Frame} {x : Registry.Entry}
+    {q : Array ByteArray} (ok : s.receive f = .ok ⟨t,.external x,q⟩) : q = #[] := by
+  simp only [Client.State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals try (first | contradiction | (cases ok <;> rfl))
+  all_goals
+    conv at ok => lhs; whnf
+    simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' split at ok
+  all_goals try (first | contradiction | (cases ok <;> rfl))
+  all_goals
+    replace ok : (if _ then _ else _) = Except.ok _ := ok
+    split at ok
+    · cases ok
+    · obtain ⟨_,_,ok⟩ := bind_ok ok
+      obtain ⟨_,_,ok⟩ := bind_ok ok
+      cases ok
+
+/-- What the seat refuses, the session refuses with the same error. The session has said before which bytes
+the frame needs, and has room for them. -/
+theorem receive_refused {s : Session lim} {title app : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    {p : Presentation.State lim} {seat : Seat.State} {why : Error} (mine : s.isInput f = true)
+    (asked : s.keymapSize f = .ok (keymap.map (·.size))) (room : s.display.size ≤ lim.displayReply)
+    (shown : s.presentation = some p) (has : s.seat = some seat)
+    (bad : seat.receive s.client (fun _ => some p.surface) f keymap s.now = .error why) :
+    s.receive title app f keymap = .error why := by
+  unfold isInput at mine
+  split at mine
+  case h_2 => cases mine
+  rename_i c x q got
+  have member : x.iface ∈ inputs := by simpa using mine
+  have same := Client.State.receive_external got rfl
+  have quiet := external_quiet got
+  dsimp only at same quiet
+  subst same quiet
+  have free : s.forClipboard f = false := by
+    cases ours : s.forClipboard f with
+    | false => rfl
+    | true => exact absurd member ((clip_foreign ours got).1 x rfl)
+  have sent : ({s with client := s.client} : Session lim).append #[] = .ok s := by
+    unfold append
+    rw [show lim.check .displayReply ((#[] : Array ByteArray).foldl (fun n b => n + b.size) s.display.size) =
+      .ok () from (Limits.check_eq_ok_iff ..).mpr room]
+    rfl
+  simp only [receive,asked,free,got,sent,bind,Except.bind,bne_self_eq_false,Bool.false_eq_true,ite_false]
+  simp only [inputs,List.mem_cons,List.not_mem_nil,or_false] at member
+  rcases member with h | h | h <;>
+    simp only [h,external,seatEvent,shown,has,bad,bind,Except.bind]
+
+/-- A frame for the seat asks for no other size of the window. -/
+theorem receive_still {s t : Session lim} {title app : String} {f : Wire.Frame} {keymap : Option ByteArray}
+    (mine : s.isInput f = true) (ok : s.receive title app f keymap = .ok t) : t.resize = s.resize := by
+  unfold isInput at mine
+  split at mine
+  case h_2 => cases mine
+  rename_i c x q got
+  have member : x.iface ∈ inputs := by simpa using mine
+  have free : s.forClipboard f = false := by
+    cases ours : s.forClipboard f with
+    | false => rfl
+    | true => exact absurd member ((clip_foreign ours got).1 x rfl)
+  simp only [receive,got,free,bind,Except.bind,Bool.false_eq_true,ite_false] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i u sent
+  rw [append_ok sent] at ok
+  obtain ⟨p,_,input,_⟩ := external_seat ok
+  obtain ⟨seat,o,w,_,_,done,last⟩ := seatEvent_ok (input member)
+  have a : w.resize = s.resize := by
+    simp only [install,bind,Except.bind] at done
+    repeat (split at done <;> try contradiction)
+    rw [append_ok done]
+  rcases last with rfl | ⟨y,_,last⟩
+  · exact a
+  · unfold adopt at last
+    rw [append_ok last]; exact a
+
+/-- A frame for the seat that needs no descriptor announces no keymap. -/
+theorem ancillary_none {s : Session lim} {f : Wire.Frame} (mine : s.isInput f = true)
+    (asked : s.ancillary f = .ok none) : s.keymapSize f = .ok none := by
+  unfold isInput at mine
+  split at mine
+  case h_2 => cases mine
+  rename_i c x q got
+  have member : x.iface ∈ inputs := by simpa using mine
+  have free : s.forClipboard f = false := by
+    cases ours : s.forClipboard f with
+    | false => rfl
+    | true => exact absurd member ((clip_foreign ours got).1 x rfl)
+  simp only [ancillary,free,bind,Except.bind,pure,Except.pure,Bool.false_eq_true,ite_false] at asked
+  split at asked <;> try contradiction
+  rename_i n size
+  rw [size]
+  cases n with
+  | none => rfl
+  | some => cases asked
+
+/-! ## How much one session keeps (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+/-- The pixels that an operation carries, in bytes. -/
+def _root_.LeanGtk.Wayland.Operation.pixels : Operation → Nat
+  | .write _ _ pixels => pixels.size
+  | _ => 0
+
+/-- The operations of this output on shared memory. The others make the pipe of a clipboard read. -/
+def changes (s : Session lim) : List Operation := s.operations.toList.filter fun op => (receiveOffset op).isNone
+
+/-- Most operations on shared memory in one output: the end of a drained pool, the end of an old pool, a new
+pool, and one write for each row of each damaged area. -/
+def mostChanges (lim : Limits) : Nat := 3 + max 1 (Shm.areaCap lim) * lim.side
+
+/-- What a session may keep between two steps. The output has at most `displayReply` bytes, and a frame gives
+at most `eventQueue` events. An image that waits fits a buffer, and the remembered damage is short. -/
+structure Tight (s : Session lim) : Prop where
+  display : s.display.size ≤ lim.displayReply
+  events : s.events.length ≤ max 1 lim.eventQueue
+  waiting : ∀ q, s.waiting = some q → Fits lim q.image
+  private damage : ∀ p, s.pool = some p →
+    Shm.Bounded lim p.width p.height s.history.first ∧ Shm.Bounded lim p.width p.height s.history.second
+
+/-- A session within its limits, with at most so many operations on shared memory and bytes of pixels in its
+output. -/
+structure Within (s : Session lim) (count bytes : Nat) : Prop extends Tight s where
+  count : s.changes.length ≤ count
+  bytes : (s.changes.map (·.pixels)).sum ≤ bytes
+
+/-- More room does no harm. -/
+theorem Within.mono {a b c d : Nat} (h : s.Within a b) (x : a ≤ c) (y : b ≤ d) : s.Within c d :=
+  ⟨h.toTight,Nat.le_trans h.count x,Nat.le_trans h.bytes y⟩
+
+/-- A cleared session has no output. -/
+theorem Tight.clear (h : s.Tight) : s.clear.Within 0 0 :=
+  ⟨⟨Nat.zero_le _,Nat.zero_le _,h.waiting,h.damage⟩,Nat.le_refl _,Nat.le_refl _⟩
+
+private theorem folded (packets : List ByteArray) (b : ByteArray) :
+    (packets.foldl (· ++ ·) b).size = packets.foldl (fun n x => n + x.size) b.size := by
+  induction packets generalizing b with
+  | nil => rfl
+  | cons x xs ih => rw [List.foldl_cons,List.foldl_cons,ih,ByteArray.size_append]
+
+private theorem append_size {packets : Array ByteArray} (ok : s.append packets = .ok t) :
+    t.display.size ≤ lim.displayReply := by
+  have same := append_ok ok
+  simp only [append,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i fits
+  rw [same]
+  show (packets.foldl (· ++ ·) s.display).size ≤ _
+  rw [← Array.foldl_toList,folded,Array.foldl_toList]
+  exact (Limits.check_eq_ok_iff ..).mp fits
+
+-- A step that only adds checked bytes and checked events.
+private structure Calm (s t : Session lim) : Prop where
+  display : s.display.size ≤ lim.displayReply → t.display.size ≤ lim.displayReply
+  events : s.events.length ≤ max 1 lim.eventQueue → t.events.length ≤ max 1 lim.eventQueue
+  waiting : t.waiting = s.waiting
+  pool : t.pool = s.pool
+  history : t.history = s.history
+  operations : t.operations = s.operations
+
+private theorem Calm.refl (s : Session lim) : Calm s s := ⟨id,id,rfl,rfl,rfl,rfl⟩
+
+private theorem Calm.trans {s t u : Session lim} (a : Calm s t) (b : Calm t u) : Calm s u :=
+  ⟨b.display ∘ a.display,b.events ∘ a.events,b.waiting.trans a.waiting,b.pool.trans a.pool,
+    b.history.trans a.history,b.operations.trans a.operations⟩
+
+private theorem Calm.sent {u : Session lim} {packets : Array ByteArray} (ok : u.append packets = .ok t)
+    (events : u.events = s.events ∨ u.events.length ≤ lim.eventQueue := by exact .inl rfl)
+    (waiting : u.waiting = s.waiting := by rfl) (pool : u.pool = s.pool := by rfl)
+    (history : u.history = s.history := by rfl) (operations : u.operations = s.operations := by rfl) :
+    Calm s t := by
+  have size := append_size ok
+  rw [append_ok ok] at size ⊢
+  refine ⟨fun _ => size,fun h => ?_,waiting,pool,history,operations⟩
+  rcases events with e | e
+  · show u.events.length ≤ _
+    rw [e]; exact h
+  · exact Nat.le_trans e (Nat.le_max_right ..)
+
+private theorem Within.calm {n b : Nat} (h : s.Within n b) (c : Calm s t) : t.Within n b :=
+  ⟨⟨c.display h.display,c.events h.events,by rw [c.waiting]; exact h.waiting,
+    by rw [c.pool,c.history]; exact h.damage⟩,by unfold changes; rw [c.operations]; exact h.count,
+    by unfold changes; rw [c.operations]; exact h.bytes⟩
+
+private theorem install_calm {o : Seat.Output lim} (ok : s.install o = .ok t) : Calm s t := by
+  simp only [install,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i fits
+  repeat (split at ok <;> try contradiction)
+  exact .sent ok (.inr ((Limits.check_eq_ok_iff ..).mp fits))
+
+private theorem bindSeat_calm (ok : s.bindSeat = .ok t) : Calm s t := by
+  simp only [bindSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _) | exact install_calm ok
+
+private theorem bindCursor_calm (ok : s.bindCursor = .ok t) : Calm s t := by
+  simp only [bindCursor,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  exact .sent ok
+
+private theorem unbindCursor_calm (ok : s.unbindCursor = .ok t) : Calm s t := by
+  simp only [unbindCursor,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  exact .sent ok
+
+private theorem swapCursor_calm {g : Registry.Global} (ok : s.swapCursor g = .ok t) : Calm s t := by
+  simp only [swapCursor,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    exact (unbindCursor_calm ‹_›).trans (bindCursor_calm ok)
+  · cases ok; exact .refl _
+
+private theorem adopt_calm {o : DataDevice.Output lim} (ok : s.adopt o = .ok t) : Calm s t := .sent ok
+
+private theorem bindClipboard_calm (ok : s.bindClipboard = .ok t) : Calm s t := by
+  simp only [bindClipboard,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · repeat (split at ok <;> try contradiction)
+    exact (adopt_calm ‹_›).trans (adopt_calm ok)
+  · cases ok; exact .refl _
+
+private theorem dropClipboard_calm (ok : s.dropClipboard = .ok t) : Calm s t := by
+  simp only [dropClipboard,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  exact adopt_calm ok
+
+private theorem openWindow_calm {title app : String} (ok : s.openWindow title app = .ok t) : Calm s t := by
+  simp only [openWindow,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i shm
+  split at ok <;> try contradiction
+  rename_i seat
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i shown
+  split at ok <;> try contradiction
+  rename_i bound
+  have a : Calm s _ := .sent shm
+  exact a.trans <| (bindSeat_calm seat).trans <| (Calm.sent shown).trans <| (bindCursor_calm bound).trans
+    (bindClipboard_calm ok)
+
+private theorem changes_push (s : Session lim) (op : Operation) (own : (receiveOffset op).isNone = true) :
+    (s.operations.push op).toList.filter (fun op => (receiveOffset op).isNone) = s.changes ++ [op] := by
+  simp [changes,own]
+
+-- The end of a pool is one operation without pixels.
+private theorem destroy_within {p : Shm.Pool lim} {n b : Nat} (h : s.Within n b) (ok : s.destroy p = .ok t) :
+    t.Within (n+1) b := by
+  simp only [destroy,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  have size := append_size ok
+  rw [append_ok ok] at size ⊢
+  have eq := changes_push s (.dispose p.handle) rfl
+  refine ⟨⟨size,h.events,h.waiting,h.damage⟩,?_,?_⟩
+  · unfold changes; rw [eq,List.length_append]; exact Nat.succ_le_succ h.count
+  · unfold changes; rw [eq,List.map_append,List.sum_append]
+    simpa [Operation.pixels] using h.bytes
+
+private theorem release_within {f : Wire.Frame} {n b : Nat} (h : s.Within n b) (ok : s.release f = .ok t) :
+    t.Within (n+1) b := by
+  have more {u : Session lim} (h : u.Within n b) : u.Within (n+1) b := h.mono (Nat.le_succ _) (Nat.le_refl _)
+  have current {p q : Shm.Pool lim} (has : s.pool = some p) (freed : p.release s.client.registry f = .ok q) :
+      ({s with pool := some q} : Session lim).Within (n+1) b := by
+    refine more ⟨⟨h.display,h.events,h.waiting,?_⟩,h.count,h.bytes⟩
+    rintro _ ⟨⟩
+    have old := h.damage p has
+    rcases Shm.release_ok freed with ⟨_,rfl⟩ | ⟨_,rfl⟩ <;> exact old
+  simp only [release,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact more ⟨⟨h.display,h.events,h.waiting,h.damage⟩,h.count,h.bytes⟩)
+    | (cases ok; exact current ‹_› ‹_›)
+    | exact destroy_within (s := {s with draining := none})
+        ⟨⟨h.display,h.events,h.waiting,h.damage⟩,h.count,h.bytes⟩ ok
+
+private theorem external_within {iface : String} {f : Wire.Frame} {keymap : Option ByteArray} {n b : Nat}
+    (h : s.Within n b) (ok : s.external iface f keymap = .ok t) : t.Within (n+1) b := by
+  have more {u : Session lim} (c : Calm s u) : u.Within (n+1) b :=
+    (h.calm c).mono (Nat.le_succ _) (Nat.le_refl _)
+  simp only [external,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact more ⟨id,id,rfl,rfl,rfl,rfl⟩)
+    | exact release_within h ok
+    | (obtain ⟨_,_,_,_,_,done,last⟩ := seatEvent_ok ok
+       rcases last with rfl | ⟨_,_,last⟩
+       · exact more (install_calm done)
+       · exact more ((install_calm done).trans (adopt_calm last)))
+
+/-- A frame from the compositor adds at most the end of one pool. -/
+theorem receive_within {title app : String} {f : Wire.Frame} {keymap : Option ByteArray} {n b : Nat}
+    (h : s.Within n b) (ok : s.receive title app f keymap = .ok t) : t.Within (n+1) b := by
+  have more {u : Session lim} (c : Calm s u) : u.Within (n+1) b :=
+    (h.calm c).mono (Nat.le_succ _) (Nat.le_refl _)
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok <;> try contradiction
+    exact more (adopt_calm ok)
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i u sent
+  have first : Calm s u := .sent sent
+  split at ok
+  · exact more (first.trans (openWindow_calm ok))
+  · cases ok; exact more ⟨first.display,first.events,first.waiting,first.pool,first.history,first.operations⟩
+  · cases ok
+    have g := more first
+    exact ⟨⟨g.display,Nat.le_max_left ..,g.waiting,g.damage⟩,g.count,g.bytes⟩
+  · exact external_within (h.calm first) ok
+  · split at ok
+    · split at ok <;> try contradiction
+      rename_i seat
+      split at ok <;> try contradiction
+      rename_i cursor
+      exact more <| first.trans <| (bindSeat_calm seat).trans <| (bindCursor_calm cursor).trans
+        (bindClipboard_calm ok)
+    · cases ok; exact more first
+  · split at ok
+    · split at ok
+      · split at ok <;> try contradiction
+        rename_i freed
+        split at ok <;> try contradiction
+        split at ok <;> try contradiction
+        rename_i done
+        split at ok <;> try contradiction
+        rename_i bound
+        have c : Calm _ _ := bindSeat_calm bound
+        exact more <| first.trans <| (dropClipboard_calm freed).trans <| (install_calm done).trans <|
+          Calm.trans ⟨c.display,c.events,c.waiting,c.pool,c.history,c.operations⟩ (bindClipboard_calm ok)
+      · exact more (first.trans (swapCursor_calm ok))
+    · exact more (first.trans (swapCursor_calm ok))
+  · cases ok; exact more first
+
+/-- A window control adds checked bytes only. -/
+theorem control_within {action : Client.Control} {n b : Nat} (h : s.Within n b)
+    (ok : s.control action = .ok t) : t.Within n b := by
+  simp only [control,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  exact h.calm (.sent ok)
+
+/-- So does the shape of the pointer. -/
+theorem showPointer_within {n b : Nat} (h : s.Within n b) (ok : s.showPointer = .ok t) : t.Within n b := by
+  simp only [showPointer,bind,Except.bind] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h) | exact h.calm (.sent ok)
+
+/-- A repeat adds checked events. -/
+theorem again_within {now n b : Nat} (h : s.Within n b) (ok : s.again now = .ok t) : t.Within n b := by
+  simp only [again,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact h) | exact h.calm (install_calm ok)
+
+/-- A copy adds checked bytes only. -/
+theorem copy_within {payload : Clipboard.Payload lim} {n b : Nat} (h : s.Within n b)
+    (ok : s.copy payload = .ok (.done t)) : t.Within n b := by
+  simp only [copy,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; done) | (cases ok; exact h.calm (adopt_calm ‹_›))
+
+/-- A read adds checked bytes and its pipe, which is no operation on shared memory. -/
+theorem read_within {n b : Nat} (h : s.Within n b) (ok : s.read = .ok (.done t)) : t.Within n b := by
+  simp only [read,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; done) | skip
+  rename_i offset _ _ u adopted
+  cases ok
+  have g := h.calm (adopt_calm adopted)
+  have same : ({u with operations := u.operations.push (.receive offset)} : Session lim).changes = u.changes := by
+    simp [changes,receiveOffset]
+  exact ⟨⟨g.display,g.events,g.waiting,g.damage⟩,by rw [same]; exact g.count,by rw [same]; exact g.bytes⟩
+
+/-- An image is kept only if a buffer can hold it. -/
+theorem enqueue_within {g : Geometry} {image : Surface} {damage : Option IRect} {n b : Nat}
+    (h : s.Within n b) (ok : s.enqueue g image damage = .ok t) : t.Within n b := by
+  simp only [enqueue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  rename_i side
+  split at ok <;> cases ok
+  rename_i small
+  refine ⟨⟨h.display,h.events,?_,h.damage⟩,h.count,h.bytes⟩
+  rintro _ ⟨⟩
+  have := (Limits.check_eq_ok_iff ..).mp side
+  exact ⟨Nat.le_trans (Nat.le_max_left ..) this,Nat.le_trans (Nat.le_max_right ..) this,Nat.not_lt.mp small⟩
+
+/-- What the runtime and the driver only tell changes no size. -/
+theorem Within.told {n b : Nat} (h : s.Within n b) (shape : Option PointerShape) (now : Nat) :
+    (s.report shape).Within n b ∧ (s.clock now).Within n b :=
+  ⟨h.calm ⟨id,id,rfl,rfl,rfl,rfl⟩,h.calm ⟨id,id,rfl,rfl,rfl,rfl⟩⟩
+
+-- A new pool, from a session that has the same work apart from it.
+private theorem created_within {u w v : Session lim} {packets : Array ByteArray} {handle : Registry.Handle "wl_shm_pool"}
+    {size offset n k : Nat} (hu : u.Within n k) (made : w.append packets = .ok v)
+    (events : w.events = u.events) (waiting : w.waiting = u.waiting) (history : w.history = {})
+    (operations : w.operations = u.operations.push (.allocate handle size offset)) : v.Within (n+1) k := by
+  have size_ := append_size made
+  rw [append_ok made] at size_ ⊢
+  have eq := changes_push u (.allocate handle size offset) rfl
+  rw [← operations] at eq
+  refine ⟨⟨size_,?_,?_,?_⟩,?_,?_⟩
+  · show w.events.length ≤ _
+    rw [events]; exact hu.events
+  · show ∀ q, w.waiting = some q → _
+    rw [waiting]; exact hu.waiting
+  · intro _ _
+    show Shm.Bounded _ _ _ w.history.first ∧ Shm.Bounded _ _ _ w.history.second
+    rw [history]; exact ⟨nofun,nofun⟩
+  · show (w.operations.toList.filter _).length ≤ _
+    rw [eq,List.length_append]; exact Nat.succ_le_succ hu.count
+  · show ((w.operations.toList.filter _).map _).sum ≤ _
+    rw [eq,List.map_append,List.sum_append]
+    simpa [Operation.pixels] using hu.bytes
+
+private theorem preparePool_within {b : Shm.Binding} {w h n k : Nat} (ok : s.preparePool b w h = .ok (some t))
+    (hs : s.Within n k) : t.Within (n+2) k := by
+  have old : s.Within (n+1) k := hs.mono (Nat.le_succ _) (Nat.le_refl _)
+  simp only [preparePool,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok
+    · split at ok <;> cases ok
+      exact hs.mono (Nat.le_add_right ..) (Nat.le_refl _)
+    split at ok
+    · split at ok
+      · cases ok
+      split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      rename_i made
+      cases ok
+      exact created_within old made rfl rfl rfl rfl
+    · split at ok <;> try contradiction
+      rename_i gone
+      split at ok <;> try contradiction
+      split at ok <;> try contradiction
+      rename_i made
+      cases ok
+      exact created_within (destroy_within hs gone) made rfl rfl rfl rfl
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    rename_i made
+    cases ok
+    exact created_within old made rfl rfl rfl rfl
+
+/-- Sending the image that waits adds the end of an old pool, a new pool and the writes of one image. -/
+theorem flush_within {n b : Nat} (h : s.Within n b) (ok : s.flush = .ok t) :
+    t.Within (n+2+max 1 (Shm.areaCap lim)*lim.side) (b+4*(lim.side*lim.side)) := by
+  have same : s.Within (n+2+max 1 (Shm.areaCap lim)*lim.side) (b+4*(lim.side*lim.side)) :=
+    h.mono (Nat.le_trans (Nat.le_add_right ..) (Nat.le_add_right ..)) (Nat.le_add_right ..)
+  simp only [flush,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact same) | skip
+  rename_i u ready _ pool has _ pub sent
+  have hu := preparePool_within ready h
+  obtain ⟨r,surface,q,refreshed,poolEq,historyEq,patches⟩ := Presentation.State.refreshQueued_pool sent
+  have old := hu.damage pool has
+  obtain ⟨_,_,width,height,first,second,bytes,count⟩ := Shm.refresh_bounded old.1 old.2 refreshed
+  have size := append_size ok
+  rw [append_ok ok] at size ⊢
+  have eq : (u.operations ++ (pub.patches.map fun x => Operation.write pub.upload.pool x.offset x.bytes)).toList.filter
+      (fun op => (receiveOffset op).isNone) =
+      u.changes ++ pub.patches.map fun x => Operation.write pub.upload.pool x.offset x.bytes := by
+    rw [Array.toList_appendList,List.filter_append]
+    congr 1
+    exact List.filter_eq_self.mpr fun op m => by
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp m; rfl
+  have wide := pool.bounded.1
+  have high := pool.bounded.2.1
+  refine ⟨⟨size,hu.events,nofun,?_⟩,?_,?_⟩
+  · rintro _ ⟨⟩
+    dsimp only
+    rw [poolEq,historyEq,width,height]; exact ⟨first,second⟩
+  · unfold changes
+    rw [eq,List.length_append,List.length_map,patches]
+    exact Nat.add_le_add hu.count (Nat.le_trans count (Nat.mul_le_mul_left _ high))
+  · unfold changes
+    rw [eq,List.map_append,List.sum_append,List.map_map,patches]
+    refine Nat.add_le_add hu.bytes (Nat.le_trans bytes ?_)
+    rw [Nat.mul_assoc]
+    exact Nat.mul_le_mul_left _ (Nat.mul_le_mul wide high)
+
+private theorem closeShell_calm (ok : s.closeShell = .ok t) : Calm s t := by
+  simp only [closeShell,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _) | exact .sent ok
+
+private theorem leaveSeat_calm (ok : s.leaveSeat = .ok t) : Calm s t := by
+  simp only [leaveSeat,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact .refl _) | exact .sent ok
+
+/-- The orderly close adds at most the end of one pool. -/
+theorem finish_within {n b : Nat} (h : s.Within n b) (ok : s.finish = .ok t) : t.Within (n+1) b := by
+  have pool {u v : Session lim} (h : u.Within n b) (ok : u.dropPool = .ok v) : v.Within (n+1) b := by
+    simp only [dropPool,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | (cases ok; exact h.mono (Nat.le_succ _) (Nat.le_refl _))
+      | exact destroy_within h ok
+  simp only [finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat (split at ok <;> try contradiction)
+  rename_i unbound _ _ freed _ _ left _ _ dropped _ _ shell
+  cases ok
+  have c : Calm _ _ := leaveSeat_calm left
+  have g := h.calm <| (unbindCursor_calm unbound).trans <| (dropClipboard_calm freed).trans
+    ⟨c.display,c.events,c.waiting,c.pool,c.history,c.operations⟩
+  have g := (pool g dropped).calm (closeShell_calm shell)
+  exact ⟨⟨g.display,g.events,nofun,g.damage⟩,g.count,g.bytes⟩
+
+/-- A new connection is within its limits, and its first output has no work on shared memory. -/
+theorem start_within {e : Wire.Endian} {w h : Nat} (ok : start lim e w h = .ok s) : s.Within 0 0 := by
+  simp only [start,bind,Except.bind] at ok
+  repeat (split at ok <;> try contradiction)
+  have size := append_size ok
+  rw [append_ok ok] at size ⊢
+  exact ⟨⟨size,Nat.zero_le _,nofun,nofun⟩,Nat.le_refl _,Nat.le_refl _⟩
+
+/-! ## A buffer that is never released -/
+
+/-- No buffer is free for an image of the size that waits: both buffers of the pool are in use, or the pool has
+another size, is in use, and an older pool still waits for a buffer. -/
+def Starved (s : Session lim) : Prop :=
+  ∃ q p, s.waiting = some q ∧ s.pool = some p ∧
+    if p.width = q.image.w ∧ p.height = q.image.h then p.first.busy = true ∧ p.second.busy = true
+    else (p.first.busy = true ∨ p.second.busy = true) ∧ s.draining.isSome = true
+
+/-- Without a free buffer nothing is sent, and no memory is asked for. The image waits. -/
+theorem flush_starved (h : s.Starved) : s.flush = .ok s := by
+  obtain ⟨q,p,waits,pool,none_⟩ := h
+  have hold (b : Shm.Binding) : s.preparePool b q.image.w q.image.h = .ok none := by
+    unfold preparePool
+    simp only [pool,bind,Except.bind,pure,Except.pure]
+    split at none_
+    · rename_i same
+      simp [same.1,same.2,none_]
+    · rename_i other
+      have ne : (p.width == q.image.w && p.height == q.image.h) = false := by
+        rw [← Bool.not_eq_true]; simpa using other
+      have used : busy p = true := by simpa [busy] using none_.1
+      simp [ne,used,none_.2]
+  unfold flush
+  simp only [waits,hold,bind,Except.bind,pure,Except.pure]
+  repeat' split
+  all_goals first | rfl | contradiction | simp_all
+
+/-- A newer image of the same size takes the place of the one that waits, and still no buffer is free. -/
+theorem enqueue_starved {g : Geometry} {image : Surface} {damage : Option IRect} (h : s.Starved)
+    (ok : s.enqueue g image damage = .ok t)
+    (same : ∀ q, s.waiting = some q → image.w = q.image.w ∧ image.h = q.image.h) :
+    t.Starved ∧ t.display = s.display ∧ t.changes = s.changes ∧ t.waiting.map (·.image) = some image := by
+  obtain ⟨q,p,waits,pool,none_⟩ := h
+  have size := same q waits
+  simp only [enqueue,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok <;> try contradiction
+  split at ok <;> cases ok
+  refine ⟨⟨_,p,rfl,pool,?_⟩,rfl,rfl,rfl⟩
+  dsimp only
+  rw [size.1,size.2]
+  exact none_
 
 end Session
 end LeanGtk.Wayland

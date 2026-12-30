@@ -31,7 +31,7 @@ def notice? (b : ByteArray) : Result (Option (UInt32 × Outcome)) := do
   if b.extract 0 4 != ⟨#[17, 0, 0, 0]⟩ then return none
   let (r, rest) ← Event.parse b
   let bad := .malformed "Win32" 0 "dialog record"
-  if rest.pos != 128 || b.size != 128 || r.code == 0 || r != { tag := 17, code := r.code, x := r.x } then
+  if rest.pos != 136 || b.size != 136 || r.code == 0 || r != { tag := 17, code := r.code, x := r.x } then
     throw bad
   match r.x with
   | 1 => return some (r.code, .chosen)

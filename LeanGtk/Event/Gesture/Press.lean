@@ -257,6 +257,21 @@ theorem tap_path (c : Config) (h : c.kind = .tap) (a b : Sample) (xs : List Samp
     refine ⟨ha,rfl,fun x hx => ?_⟩
     exact Nat.le_trans (hall x hx) (Nat.le_trans (Nat.le_max_left ..) hv.2.2.2.1)
 
+/-- The converse for a press that did not move much: the first sample starts the stroke, and a release in
+time and near it is recognized. -/
+theorem tap_click (c : Config) (h : c.kind = .tap) (t u : Nat) (p q : PointerEvent)
+    (down : p.action = .down c.button) (up : q.action = .up c.button) (after : t ≤ u)
+    (soon : u ≤ t + c.tapLimit) (near : distSq p.position q.position ≤ c.slop ^ 2) :
+    (step c .waiting (.event t ⟨.pointer p,false⟩)).1 = .held (beginStroke ⟨t,p.position⟩) none ∧
+    (step c (.held (beginStroke ⟨t,p.position⟩) none) (.event u ⟨.pointer q,false⟩)).2.isSome := by
+  have x : ¬u < t := Nat.not_lt.mpr after
+  have y : ¬t + c.tapLimit < u := Nat.not_lt.mpr soon
+  have z : ¬c.slop ^ 2 < distSq p.position q.position := Nat.not_lt.mpr near
+  constructor
+  · simp [step,observe,RawEvent.resets,advance,down]
+  · simp [step,observe,RawEvent.resets,advance,during,record,beginStroke,Valid,TapOK,up,h,x,y,z,after,
+      soon,near]
+
 private theorem during_tap (c : Config) (hk : c.kind = .tap) (s : Stroke)
     (f : Option Stroke) (a : Sample) (release : Bool) (r : Stroke)
     (h : (during c s f a release).2 = some (.tap r)) :

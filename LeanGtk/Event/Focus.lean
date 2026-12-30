@@ -118,6 +118,33 @@ theorem mem_ofTree (root : LaidOut μ lim) (accept : Retained μ → Bool) (id :
   · rintro ⟨t, ht, he⟩
     exact ⟨entry accept t, List.mem_map.mpr ⟨t, ht, rfl⟩, by simpa [entry, and_assoc] using he⟩
 
+/-- The composition of the picture has no part in the order of the focus. -/
+theorem ofTree_drawn (root : LaidOut μ lim) (c : Option Composition) (accept : Retained μ → Bool) :
+    ofTree {root with composition := c} accept = ofTree root accept := by
+  obtain ⟨rest,one,two⟩ := A11y.nodes_drawn root c
+  rw [ofTree,ofTree,nodes,nodes,one,two]
+  rfl
+
+/-- A scope has one entry for each node of its tree, and the order of the focus has at most as many stops. -/
+theorem ofTree_size (root : LaidOut μ lim) (accept : Retained μ → Bool) :
+    (ofTree root accept).entries.length = (nodes root).length ∧
+      (ofTree root accept).order.length ≤ (nodes root).length := by
+  have size : (ofTree root accept).entries.length = (nodes root).length := List.length_map ..
+  refine ⟨size,?_⟩
+  rw [← size,← List.length_map (f := Entry.id)]
+  refine (ofTree root accept).nodup.length_le_of_subset fun id mem => ?_
+  obtain ⟨e,he,same,_⟩ := ((ofTree root accept).exactOrder id).mp mem
+  exact List.mem_map.mpr ⟨e,he,same⟩
+
+/-- Which views may have the keyboard does not depend on a private text (review/PLAN.md §4b). -/
+theorem ofTree_cover (g : String → String) (root : LaidOut μ lim) (accept : Retained μ → Bool)
+    (blind : ∀ r, accept (r.cover g) = accept r) : ofTree (root.cover g) accept = ofTree root accept := by
+  unfold ofTree nodes
+  rw [A11y.nodes_cover,List.map_map]
+  refine congrArg ofEntries (List.map_congr_left fun t _ => ?_)
+  simp only [Function.comp_apply,entry,LaidOut.cover_id,LaidOut.cover_style,LaidOut.cover_visibleFrame,
+    LaidOut.cover_source,blind]
+
 /-- Validity is relative to the active scope of the current presentation. -/
 def Valid (s : Scope) (x : State) : Prop := ∀ id, x = some id → id ∈ s.order
 

@@ -33,12 +33,21 @@ input was handed to the application's `Windows.step`, and its answer is in the t
 order of the log. An input for a window that has closed is the exception. It is dropped with an
 empty answer. Skipped samples are never handed over: the input after them is, with the secure dwell of
 its window started again. The remaining answers of the turn, such as those to continuations and
-to keys released by the input method, are not described here. -/
+to keys released by the input method, are not described here.
+
+With a restricted application the function is another one: `Restricted.Scoped.stepMachine` if each clipboard transfer needs
+its own grant, and `Restricted.stepMachine` if the profile decides by class. The rest is about every loop. -/
 def latency_loop_received : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits},
     (∀ (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (name data : ByteArray)
       (mode : Runtime.Mode μ) (now : Instant) (s : State σ μ ε ρ lim) (out : Output μ ε),
-      start p cfg name data mode now = .ok (s,out) → ∀ m e, s.give m e = Windows.step p m e mode) ∧
+      (start p cfg name data mode now = .ok (s,out) ∨
+        (∃ address uid timeout, startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,out)) →
+        ∀ m e, s.give m e = Windows.step p m e mode) ∧
+      (∀ profile config, startScoped profile config p cfg name data mode now = .ok (s,out) →
+        ∀ m e, s.give m e = Windows.Restricted.Scoped.stepMachine profile p m e mode) ∧
+      ∀ profile, startRestricted profile p cfg name data mode now = .ok (s,out) →
+        ∀ m e, s.give m e = Windows.Restricted.stepMachine profile p m e mode) ∧
     ∀ (s t : State σ μ ε ρ lim) (i : Input μ ρ) (out : Output μ ε), step s i = .ok (t,out) →
       t.give = s.give ∧ ∃ log : List (Passage μ ε ρ),
         s.waiting ++ log.flatMap Passage.joins = log.flatMap Passage.leaves ++ t.waiting ∧
@@ -79,12 +88,19 @@ def latency_loop_exact : Prop :=
 /-- PRIMARY SPEC
 H-9. Switched off means unchanged. A new loop is switched off, and switching it off changes nothing.
 While it is off, no packet is decoded ahead, the oldest input is always the next one, and
-the application's state reaches it untouched. A turn cannot switch it on. -/
+the application's state reaches it untouched. A turn cannot switch it on. One thing is the same in both modes and
+comes after this step: a press that was made before the rest on a protected target was over starts that rest anew
+(`press_made_reachable`).
+
+This is about every start on X11: the ordinary one, the one with IBus, and both of a restricted application. -/
 def latency_loop_off : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits},
     (∀ (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (name data : ByteArray)
       (mode : Runtime.Mode μ) (now : Instant) (s : State σ μ ε ρ lim) (out : Output μ ε),
-      start p cfg name data mode now = .ok (s,out) → s.latching = false ∧ s.latch false = s) ∧
+      start p cfg name data mode now = .ok (s,out) ∨
+        (∃ address uid timeout, startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,out)) ∨
+        (∃ profile access, startProfile profile access p cfg name data mode now = .ok (s,out)) →
+      s.latching = false ∧ s.latch false = s) ∧
     ∀ s : State σ μ ε ρ lim, s.latching = false →
       s.ahead = false ∧
       (∀ rt e tail, s.choose rt e tail = ⟨e,tail,0⟩) ∧

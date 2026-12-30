@@ -1,13 +1,14 @@
 import LeanGtk.Backend.X11.XSettings
 import LeanGtk.Core.Bytes.Writer
 import Tests.Kit.Suite
+import Tests.X11.XSettingsCaller
 
 /-! # XSETTINGS byte order, padding and preferences (Plan.md §4.9–10) -/
 
 namespace Tests.X11.XSettings
 open LeanGtk LeanGtk.Bytes LeanGtk.X11.XSettings
 
-private def property (be : Bool) (rows : List (String × Value)) : ByteArray := Id.run do
+private def property (be : Bool) (rows : List (String × LeanGtk.X11.XSettings.Value)) : ByteArray := Id.run do
   let word := if be then Writer.u32be else Writer.u32le
   let half := if be then Writer.u16be else Writer.u16le
   let mut w := ((Writer.empty 256).u8 (if be then 1 else 0)).zeros 3
@@ -22,7 +23,7 @@ private def property (be : Bool) (rows : List (String × Value)) : ByteArray := 
     | .color r g b a => w := half (half (half (half w r) g) b) a
   return w.bytes
 
-private def rows : List (String × Value) :=
+private def rows : List (String × LeanGtk.X11.XSettings.Value) :=
   [("Net/ThemeName",.string "HighContrastInverse".toUTF8),("Gtk/EnableAnimations",.integer 0),
    ("Xft/DPI",.integer 245760),("Gdk/WindowScalingFactor",.integer 2),
    ("_Extra/Color1",.color 1 256 3 65535),("Opaque",.string ⟨#[255]⟩),("Signed",.integer (-2))]
@@ -63,6 +64,9 @@ def suite : Suite where
   run := do
     let a ← expect "little and big endian settings" (valid false && valid true)
     let b ← expect "malformed or oversized settings" invalid
-    return a+b
+    -- The properties written by hand from the specification, and the client between two owner queries.
+    let c ← Tests.X11.XSettingsReader.suite.run
+    let d ← Tests.X11.XSettingsCaller.suite.run
+    return a+b+c+d
 
 end Tests.X11.XSettings

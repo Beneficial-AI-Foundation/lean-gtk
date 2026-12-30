@@ -1,4 +1,5 @@
 import LeanGtk.A11y.Tree
+import LeanGtk.Tree.Origin
 
 /-! # Accessibility actions against the current presentation (Plan.md §4.9 X-1, X-4, X-8)
 
@@ -209,14 +210,24 @@ theorem Available.activate (ok : Available root t p) (m : μ)
     perform root t.id .activate p = .ok (.message m) := by
   simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,tap,dispatch]; rfl
 
-/-- Every bounded replacement uses the actual editor handler. -/
+/-- Every bounded replacement uses the actual editor handler, except in a field for a secret. -/
 theorem Available.edit (ok : Available root t p) (value : String)
-    (size : value.utf8ByteSize ≤ lim.paragraphBytes)
+    (size : value.utf8ByteSize ≤ lim.paragraphBytes) (plain : t.source.handlers.secretInput = none)
     (f : String → μ) (edit : t.source.handlers.onChange = some f) :
     perform root t.id (.setValue value) p = .ok (.message (f value)) := by
   have bound : lim.check .paragraphBytes value.utf8ByteSize = .ok () :=
     (Limits.check_eq_ok_iff ..).mpr size
-  simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,edit,dispatch,bound]; rfl
+  simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,plain,edit,dispatch,bound]; rfl
+
+/-- No request sets the value of a field for a secret, under any policy. The error is the same for every
+value and every secret, and the size of the value is not looked at. -/
+theorem perform_secret (root t : LaidOut μ lim) (id : NodeId) (value : String) (p : Policy μ)
+    (one : (nodes root).filter (fun n => n.id == id) = [t])
+    (hidden : t.source.handlers.secretInput.isSome) :
+    perform root id (.setValue value) p = .error (.unsupported "unavailable accessibility action") := by
+  have shut : t.source.handlers.secretInput.isNone = false := by
+    cases h : t.source.handlers.secretInput <;> simp_all
+  simp [perform,one,supports,Action.kind,shut]
 
 /-- Discrete and continuous invocations share their exact adjustment,
 including the endpoint policy of the live handler. -/
@@ -239,5 +250,56 @@ theorem Available.adjust (ok : Available root t p) (a : Action) (op : Adjustment
   · rcases wheel _ rfl with h | h <;>
       simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,
         issued,dispatch,handler,h] <;> rfl
+
+private theorem preorder_part {t u : LaidOut μ lim} (mem : u ∈ preorder t) : Nested.Part t u := by
+  induction t using Nested.induct with | step t ih =>
+  rw [preorder,List.mem_cons,List.mem_flatMap] at mem
+  rcases mem with rfl | ⟨c,_,mem⟩
+  · exact .self
+  · exact (ih c.val (Array.mem_toList_iff.mpr c.property) mem).up (Array.mem_toList_iff.mpr c.property)
+
+/-- What holds of the handlers of every view of a tree holds of each view that assistive technology sees. -/
+theorem nodes_every {P : Handlers μ → Prop} {root t : LaidOut μ lim} (h : root.Every P) (mem : t ∈ nodes root) :
+    P t.source.handlers := (h t (preorder_part (nodes_eq root ▸ mem))).own
+
+/-- A message that assistive technology asks for is one of the handlers of the view (review/PLAN.md §4b.inv). -/
+theorem performTransaction_gives {P : Handlers μ → Prop} {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q)
+    {root : LaidOut μ lim} (h : root.Every P) {id : NodeId} {a : Action} {policy : Policy μ} {m : μ}
+    {animation : Option Animation} (ok : performTransaction root id a policy = .ok (.message m,animation)) : Q m := by
+  have plain := transaction_reply root id a policy
+  rw [ok] at plain
+  obtain ⟨t,mem,_,_,_,_,said⟩ := perform_ok root id a policy (.message m) plain.symm
+  have own := gives _ (h t (preorder_part (nodes_eq root ▸ mem))).own
+  cases a <;> dsimp only at said
+  all_goals first
+    | contradiction
+    | (obtain ⟨m',has,eq⟩ := Option.map_eq_some_iff.mp said
+       cases eq
+       obtain ⟨f,on,said⟩ := Option.bind_eq_some_iff.mp has
+       exact own.onAdjust f _ _ on said)
+    | (obtain ⟨m',has,eq⟩ := Option.map_eq_some_iff.mp said
+       cases eq
+       exact own.onTap _ has)
+    | (obtain ⟨f,has,eq⟩ := Option.map_eq_some_iff.mp said.2
+       cases eq
+       exact own.onChange f _ has)
+
+/-- **An action of assistive technology does the same whatever the private texts are** (review/PLAN.md §4b): the same message, the
+same focus or the same refusal. -/
+theorem performTransaction_cover (g : String → String) (root : LaidOut μ lim) (id : NodeId) (a : Action) (policy : Policy μ)
+    (blind : policy.Blind g) : performTransaction (root.cover g) id a policy = performTransaction root id a policy := by
+  have one (t : LaidOut μ lim) : dispatch (t.cover g) a = dispatch t a := by
+    cases a <;> simp only [dispatch,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover_onAdjust,Handlers.cover_onTap,
+      Handlers.cover_onChange,LaidOut.cover_origin,LaidOut.cover_box,LaidOut.cover_id]
+  unfold performTransaction
+  rw [nodes_cover,List.filter_map,show (fun t : LaidOut μ lim => t.id == id) ∘ LaidOut.cover g = fun t => t.id == id from
+    funext fun t => by simp only [Function.comp_apply,LaidOut.cover_id]]
+  cases (nodes root).filter (fun t => t.id == id) with
+  | nil => rfl
+  | cons t rest =>
+    cases rest with
+    | cons => rfl
+    | nil =>
+      simp only [List.map_cons,List.map_nil,supports_cover g policy blind,one,LaidOut.cover_source,Retained.cover_props]
 
 end LeanGtk.A11y

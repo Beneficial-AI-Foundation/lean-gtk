@@ -298,4 +298,292 @@ theorem key_parity (t : HitTarget μ lim) (m : μ) (ok : soundPath t)
   cases k <;> simp [keyAdjustment] at key
   all_goals subst a; simp [controls,HitTarget.id,press,adjustKey,keyAdjustment,adjust,change]
 
+/-- Whether a path is sound does not depend on a private text (review/PLAN.md §4b). -/
+theorem soundPath_cover (g : String → String) (t : HitTarget μ lim) : soundPath (t.cover g) = soundPath t := by
+  have path : (t.cover g).path.map LaidOut.id = t.path.map LaidOut.id := by
+    simp only [HitTarget.path,HitTarget.cover,List.map_reverse,List.map_cons,List.map_map,Function.comp_def,
+      LaidOut.cover_id]
+  have keys (u : HitTarget μ lim) : (plan u).map Slot.key =
+      (u.path.map LaidOut.id).map (.capture,·) ++ (u.path.map LaidOut.id).reverse.map (.bubble,·) := by
+    simp [plan,Slot.key,Function.comp_def,List.map_reverse]
+  simp only [soundPath,keys,path]
+
+private theorem one_key {α β : Type} (f : α → β) {xs : List α} (once : (xs.map f).Nodup) {a b : α} (left : a ∈ xs)
+    (right : b ∈ xs) (same : f a = f b) : a = b := by
+  induction xs with
+  | nil => cases left
+  | cons x xs ih =>
+    rw [List.map_cons,List.nodup_cons] at once
+    rcases List.mem_cons.mp left with rfl | p <;> rcases List.mem_cons.mp right with rfl | q
+    · rfl
+    · exact absurd (List.mem_map.mpr ⟨b,q,same.symm⟩) once.1
+    · exact absurd (List.mem_map.mpr ⟨a,p,same⟩) once.1
+    · exact ih once.2 p q
+
+private theorem runs_reply {h : Slot μ lim → Reply μ} {vs : List (Slot μ lim)} {cs : List (Call μ lim)} (r : Runs h vs cs) :
+    ∀ c ∈ cs, c.slot ∈ vs ∧ c.reply = h c.slot := by
+  induction r with
+  | done => simp
+  | stop => simp
+  | more _ _ ih =>
+    exact List.forall_mem_cons.mpr ⟨⟨.head _,rfl⟩,fun c mem => ⟨.tail _ (ih c mem).1,(ih c mem).2⟩⟩
+
+private theorem visit_replies {h k : Slot μ lim → Reply μ} (f : Slot μ lim → Slot μ lim) (same : ∀ v, h (f v) = k v)
+    (vs : List (Slot μ lim)) (rev rev' : List (Call μ lim)) (old : rev.map Call.reply = rev'.map Call.reply) :
+    (visit h rev (vs.map f)).map Call.reply = (visit k rev' vs).map Call.reply := by
+  induction vs generalizing rev rev' with
+  | nil => simp only [List.map_nil,visit,List.map_reverse,old]
+  | cons v vs ih =>
+    simp only [List.map_cons,visit,same]
+    split
+    · simp only [List.map_reverse,List.map_cons,old]
+    · exact ih _ _ (by simp only [List.map_cons,old])
+
+private theorem emissions_replies (cs : List (Call μ lim)) :
+    emissions cs = (cs.map Call.reply).filterMap Reply.emission := by
+  simp [emissions,List.filterMap_map,Function.comp_def]
+
+private theorem run_blind (g : String → String) {h : Handler μ lim}
+    (blind : ∀ id sig (v : Slot μ lim), h id sig ⟨v.phase,v.node.cover g⟩ = h id sig v) (t : HitTarget μ lim) (sig : Signal) :
+    (run (t.cover g) sig h).map Call.reply = (run t sig h).map Call.reply := by
+  have slots : plan (t.cover g) = (plan t).map fun v => ⟨v.phase,v.node.cover g⟩ := by
+    simp [plan,HitTarget.path,HitTarget.cover,Function.comp_def,List.map_reverse]
+  have name : (t.cover g).id = t.id := LaidOut.cover_id ..
+  simp only [run,soundPath_cover,slots,name]
+  split
+  · exact visit_replies _ (blind t.id sig) _ _ _ rfl
+  · rfl
+
+/-- A handler that does not depend on a private text says the same about a covered view. -/
+theorem emissions_same {g : String → String} {h : Handler μ lim}
+    (blind : ∀ id sig (v : Slot μ lim), h id sig ⟨v.phase,v.node.cover g⟩ = h id sig v) (t : HitTarget μ lim) (sig : Signal) :
+    emissions (run (t.cover g) sig h) = emissions (run t sig h) := by
+  rw [emissions_replies,emissions_replies (run t sig h),run_blind g blind]
+
+/-- The ordinary handler does not depend on a private text. -/
+theorem controls_cover (g : String → String) (id : NodeId) (sig : Signal) (v : Slot μ lim) :
+    controls id sig ⟨v.phase,v.node.cover g⟩ = controls id sig v := by
+  obtain ⟨phase,node⟩ := v
+  have one : adjust (node.cover g) = adjust node := funext fun a => by
+    simp only [adjust,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover]
+  simp only [controls,adjustPoint,adjustKey,one,LaidOut.cover_id,LaidOut.cover_source,LaidOut.cover_origin,
+    LaidOut.cover_box,Retained.cover_props,Retained.cover_handlers,Handlers.cover]
+
+/-- **The ordinary answers do not depend on a private text.** Each view on the way answers as it does with the text. -/
+theorem run_cover (g : String → String) (t : HitTarget μ lim) (sig : Signal) :
+    (run (t.cover g) sig).map Call.reply = (run t sig).map Call.reply := run_blind g (controls_cover g) t sig
+
+/-- The messages of a covered view. -/
+theorem emissions_cover (g : String → String) (t : HitTarget μ lim) (sig : Signal) :
+    emissions (run (t.cover g) sig) = emissions (run t sig) := emissions_same (controls_cover g) t sig
+
+/-- The answer to a key. -/
+theorem widgetReply_cover (g : String → String) (t : HitTarget μ lim) (k : KeyEvent) :
+    widgetReply (t.cover g) k = widgetReply t k := by
+  have one (t : HitTarget μ lim) : widgetReply t k =
+      ((run t (.input ⟨.key k,false⟩)).map Call.reply).find? (·.consumed) := by
+    simp only [widgetReply,List.find?_map]; rfl
+  rw [one,one t,run_cover]
+
+/-- **A key that types is not for the view**: it adjusts nothing, and only the press of Space sends a tap, if the view has
+a handler for one. -/
+theorem widgetReply_typed (t : HitTarget μ lim) (k : KeyEvent) (types : keyAdjustment k.logical = none ∧ k.logical ≠ .enter)
+    (quiet : k.down = false ∨ t.handlers.onTap = none) : widgetReply t k = none := by
+  unfold widgetReply
+  rw [Option.map_eq_none_iff,List.find?_eq_none]
+  intro c called
+  unfold run at called
+  split at called
+  · rename_i sound
+    obtain ⟨cs,eq,runs⟩ := visit_runs (controls t.id (.input ⟨.key k,false⟩)) [] (plan t)
+    rw [eq] at called
+    obtain ⟨here,reply⟩ := runs_reply runs c called
+    rw [reply]
+    unfold controls
+    split
+    · simp
+    · rename_i up
+      simp only [adjustKey,types.1,Option.map_none,Option.getD_none,ite_self]
+      by_cases own : (c.slot.node.id == t.id) = true
+      · have bubble : c.slot.phase = .bubble := by cases h : c.slot.phase <;> simp_all
+        have node : c.slot = ⟨.bubble,t.node⟩ := one_key Slot.key (of_decide_eq_true sound) here
+          (by simp [plan,HitTarget.path]) (by simp only [Slot.key,bubble,beq_iff_eq.mp own]; rfl)
+        rcases quiet with up | none_
+        · simp [up]
+        · have : c.slot.node.source.handlers.onTap = none := by rw [node]; exact none_
+          simp only [this]
+          split <;> simp
+      · simp [own]
+  · cases called
+
+/-- **A view that has no handler for taps and none for adjustments says nothing to a key**, and no view around it does. -/
+theorem widgetReply_mute (t : HitTarget μ lim) (k : KeyEvent) (tap : t.handlers.onTap = none)
+    (fix : t.handlers.onAdjust = none) {r : Reply μ} (answer : widgetReply t k = some r) : r.message = none := by
+  obtain ⟨c,found,rfl⟩ := Option.map_eq_some_iff.mp answer
+  have called := List.mem_of_find?_eq_some found
+  unfold run at called
+  split at called
+  · rename_i sound
+    obtain ⟨cs,eq,runs⟩ := visit_runs (controls t.id (.input ⟨.key k,false⟩)) [] (plan t)
+    rw [eq] at called
+    obtain ⟨here,reply⟩ := runs_reply runs c called
+    rw [reply]
+    unfold controls
+    split
+    · rfl
+    · by_cases own : (c.slot.node.id == t.id) = true
+      · have bubble : c.slot.phase = .bubble := by cases h : c.slot.phase <;> simp_all
+        have node : c.slot = ⟨.bubble,t.node⟩ := one_key Slot.key (of_decide_eq_true sound) here
+          (by simp [plan,HitTarget.path]) (by simp only [Slot.key,bubble,beq_iff_eq.mp own]; rfl)
+        have tap : t.node.source.handlers.onTap = none := tap
+        have fix : t.node.source.handlers.onAdjust = none := fix
+        have quiet (a : Adjustment) : (adjust t.node a).message = none := by
+          simp only [adjust,fix]; rfl
+        rw [node]
+        dsimp only
+        split
+        · exact tap
+        · split
+          · unfold adjustKey
+            split
+            · rfl
+            · cases keyAdjustment k.logical with
+              | none => rfl
+              | some a => exact quiet a
+          · rfl
+      · simp [own]
+  · cases called
+
+/-- An edit is told to its own view alone, and at most once. -/
+theorem changed_emissions (t : HitTarget μ lim) (value : String) : emissions (run t (.changed value)) =
+    if soundPath t then (t.handlers.onChange.map fun f => (f value,none)).toList else [] := by
+  by_cases ok : soundPath t = true
+  · rw [ite_eq_left ok]
+    cases has : t.handlers.onChange with
+    | some f =>
+      exact (target_emission t _ (f value) none ok (by
+        simp [controls,HitTarget.id,show t.node.source.handlers.onChange = some f from has])).1
+    | none =>
+      have mute : ∀ v ∈ plan t, (controls t.id (.changed value) v).message = none := by
+        intro v mem
+        obtain ⟨phase,node⟩ := v
+        have own : node.id = t.id → node.source.handlers.onChange = none := fun same => by
+          have keys : ((plan t).map Slot.key).Nodup := by simpa [soundPath] using ok
+          have there : (⟨phase,t.node⟩ : Slot μ lim) ∈ plan t := by
+            cases phase <;> simp [plan,HitTarget.path]
+          have := one_key Slot.key keys mem there (by simp only [Slot.key,same]; rfl)
+          cases this
+          exact has
+        cases phase
+        · rfl
+        · simp only [controls]
+          split
+          · rfl
+          · split
+            · rename_i e; rw [own (eq_of_beq e)]; rfl
+            · rfl
+      refine List.filterMap_eq_nil_iff.mpr fun c called => ?_
+      obtain ⟨here,reply⟩ := runs_reply (runs t (.changed value) controls ok) c called
+      simp only [Reply.emission,reply,mute _ here,Option.map_none]
+  · simp [run,ok,emissions]
+
+/-! ## Where a message comes from (review/PLAN.md §4b.inv) -/
+
+/-- Every message of a dispatch is the answer of the handler for a view of the path. -/
+theorem run_from {t : HitTarget μ lim} {sig : Signal} {h : Handler μ lim} {c : Call μ lim} (mem : c ∈ run t sig h) :
+    c.slot.node ∈ t.node :: t.ancestors ∧ c.reply = h t.id sig c.slot := by
+  by_cases ok : soundPath t
+  · have trace := runs t sig h ok
+    have answered : ∀ c ∈ run t sig h, c.reply = h t.id sig c.slot := by
+      generalize run t sig h = calls at trace
+      generalize plan t = slots at trace
+      induction trace with
+      | done => simp
+      | stop => simp
+      | more _ _ ih => exact List.forall_mem_cons.mpr ⟨rfl,ih⟩
+    refine ⟨?_,answered c mem⟩
+    have := trace.prefix.sublist.subset (List.mem_map_of_mem (f := Call.slot) mem)
+    simp only [plan,List.mem_append,List.mem_map,List.mem_reverse,HitTarget.path] at this
+    rcases this with ⟨a,mem,eq⟩ | ⟨a,mem,eq⟩ <;> (rw [← eq]; exact mem)
+  · rw [run,ite_eq_right ok] at mem
+    contradiction
+
+/-- An adjustment says what the view's own handler says. -/
+theorem adjust_gives {Q : μ → Prop} {n : LaidOut μ lim} (h : n.source.handlers.Gives Q) (a : Adjustment) {m : μ}
+    (said : (adjust n a).message = some m) : Q m := by
+  obtain ⟨f,has,said⟩ := Option.bind_eq_some_iff.mp said
+  exact h.onAdjust f a m has said
+
+/-- **A view without handlers for taps, adjustments and the pointer over it says nothing**, but to a new text. -/
+theorem controls_mute {slot : Slot μ lim} (tap : slot.node.source.handlers.onTap = none)
+    (fix : slot.node.source.handlers.onAdjust = none) (over : slot.node.source.handlers.onHover = none) (target : NodeId)
+    {sig : Signal} (other : ∀ x, sig ≠ .changed x) : (controls target sig slot).message = none := by
+  have quiet (a : Adjustment) : (adjust slot.node a).message = none := by simp only [adjust,fix]; rfl
+  unfold controls
+  split
+  · rfl
+  split
+  · split
+    · exact quiet _
+    · rfl
+  · exact quiet _
+  · exact tap
+  · split
+    · exact tap
+    · split
+      · unfold adjustKey
+        split
+        · rfl
+        · cases keyAdjustment _ with
+          | none => rfl
+          | some a => exact quiet a
+      · rfl
+  · exact absurd rfl (other _)
+  · split
+    · dsimp only; rw [over]; rfl
+    · rfl
+  · rfl
+
+/-- The ordinary handler says only what the handlers of the view say. -/
+theorem controls_gives {Q : μ → Prop} {slot : Slot μ lim} (h : slot.node.source.handlers.Gives Q) (target : NodeId)
+    (sig : Signal) {m : μ} (said : (controls target sig slot).message = some m) : Q m := by
+  have key (k : KeyEvent) (said : (adjustKey slot.node k).message = some m) : Q m := by
+    unfold adjustKey at said
+    split at said
+    · contradiction
+    · cases adj : keyAdjustment k.logical with
+      | none => rw [adj] at said; contradiction
+      | some a => rw [adj] at said; exact adjust_gives h a said
+  unfold controls at said
+  split at said
+  · contradiction
+  split at said
+  · split at said
+    · exact adjust_gives h _ said
+    · contradiction
+  · exact adjust_gives h _ said
+  · exact h.onTap m said
+  · split at said
+    · exact h.onTap m said
+    split at said
+    · exact key _ said
+    · contradiction
+  · split at said
+    · obtain ⟨f,has,rfl⟩ := Option.map_eq_some_iff.mp said
+      exact h.onChange f _ has
+    · contradiction
+  · split at said
+    · obtain ⟨f,has,rfl⟩ := Option.map_eq_some_iff.mp said
+      exact h.onHover f _ has
+    · contradiction
+  · contradiction
+
+/-- The same for the answer of a focused view to a key. -/
+theorem widgetReply_gives {Q : μ → Prop} {t : HitTarget μ lim} (h : t.Every (Handlers.Gives Q)) {k : KeyEvent}
+    {r : Reply μ} {m : μ} (answer : widgetReply t k = some r) (said : r.message = some m) : Q m := by
+  obtain ⟨c,found,rfl⟩ := Option.map_eq_some_iff.mp answer
+  obtain ⟨mem,eq⟩ := run_from (List.mem_of_find?_eq_some found)
+  rw [eq] at said
+  exact controls_gives (h _ mem) _ _ said
+
 end LeanGtk.EventDispatch

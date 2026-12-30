@@ -5,16 +5,24 @@ import LeanGtk.Backend.Win.Event
 namespace LeanGtk.Spec
 
 /-- PRIMARY SPEC
-B-1, B-6. The reader of Win32 records uses exactly one complete record of 128 bytes within the
+B-1, B-6. The reader of Win32 records uses exactly one complete record of 136 bytes within the
 display budget on success, whatever came before. It gives one or two events, their coordinates
 are inside the configured range, and text has at most 123 bytes and fits the paragraph limit. -/
 def win_event_progress : Prop :=
   ∀ (lim : Limits) (s : Win.State) (b : ByteArray) (out : Win.Step),
     Win.Event.decode lim s b = .ok out →
-    b.size = 128 ∧ b.size ≤ lim.displayReply ∧ Win.Event.Consumed b ∧
+    b.size = 136 ∧ b.size ≤ lim.displayReply ∧ Win.Event.Consumed b ∧
     1 ≤ out.events.length ∧ out.events.length ≤ 2 ∧ (∀ e ∈ out.events, e.InRange lim) ∧
     ∀ t, RawEvent.text (.commit t) ∈ out.events →
       t.utf8ByteSize ≤ 123 ∧ t.utf8ByteSize ≤ lim.paragraphBytes
+
+/-- SECONDARY SPEC
+B-1, H-8. The time of a Win32 record is only beside its events. The program gets every pointer event without a
+stamp, and a record with a time (`Win.Event.stamp?`) is one event of the pointer or of its wheel. -/
+def win_event_stamp : Prop :=
+  ∀ (lim : Limits) (s : Win.State) (b : ByteArray) (out : Win.Step), Win.Event.decode lim s b = .ok out →
+    (∀ p, RawEvent.pointer p ∈ out.events → p.gestureTimeMs = none) ∧
+    ∀ t, Win.Event.stamp? b = some t → (∃ p, out.events = [.pointer p]) ∨ ∃ p, out.events = [.scroll p]
 
 /-- PRIMARY SPEC
 B-1. Text in 16-bit units comes back as it was encoded, also when it is cut into two pieces at

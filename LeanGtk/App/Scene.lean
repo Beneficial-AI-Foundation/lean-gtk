@@ -172,4 +172,106 @@ def Scene.checked (s : Scene μ) (lim : Limits := .default) (scale : Scale := .o
       let _ ← w.content.checked lim
     return ⟨windows,by simp [windows,Scene.windows],((repeated_none ..).mp h).1⟩
 
+/-- A checked declaration has at most `Limits.children` windows. -/
+theorem Scene.checked_count {s : Scene μ} {lim : Limits} {scale : Scale} {ws : WindowSet μ}
+    (ok : s.checked lim scale = .ok ws) : ws.windows.length ≤ lim.children := by
+  simp only [Scene.checked,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  split at ok
+  · contradiction
+  rename_i count
+  have count : s.additional.size + 1 ≤ lim.children := (Limits.check_eq_ok_iff ..).mp count
+  split at ok
+  · contradiction
+  split at ok
+  · contradiction
+  split at ok
+  · contradiction
+  cases ok
+  simpa [Scene.windows] using count
+
+private theorem loop_eq {α β γ : Type} (g : α → γ) (f : α → β → Result (ForInStep β)) (each : ∀ x y, g x = g y → f x = f y) :
+    ∀ {xs ys : List α}, xs.map g = ys.map g → ∀ b, forIn xs b f = forIn ys b f
+  | [],[],_,_ => rfl
+  | [],_ :: _,no,_ => by cases no
+  | _ :: _,[],no,_ => by cases no
+  | x :: xs,y :: ys,eq,b => by
+    rw [List.map_cons,List.map_cons,List.cons.injEq] at eq
+    rw [List.forIn_cons,List.forIn_cons,each x y eq.1]
+    refine congrArg _ (funext fun r => ?_)
+    cases r with
+    | done => rfl
+    | yield => exact loop_eq g f each eq.2 _
+
+/-- **Of the views, a declaration looks only at whether each is within the limits.** Two scenes whose windows have the same titles,
+keys and options, and views that pass or fail the same check, are both declared as they are or both refused with the same
+error. -/
+theorem Scene.checked_alike {s t : Scene μ} (lim : Limits) (scale : Scale)
+    (frames : s.windows.map (fun w => (w.title,w.key,w.options)) = t.windows.map fun w => (w.title,w.key,w.options))
+    (views : s.windows.map (fun w => w.content.one.validate lim) = t.windows.map fun w => w.content.one.validate lim) :
+    (∃ e, s.checked lim scale = .error e ∧ t.checked lim scale = .error e) ∨
+      ∃ a b, s.checked lim scale = .ok a ∧ t.checked lim scale = .ok b ∧ a.windows = s.windows ∧ b.windows = t.windows := by
+  have count : s.additional.size = t.additional.size := by
+    have := congrArg List.length frames
+    simpa [Scene.windows] using this
+  have keys : s.windows.map WindowSpec.key = t.windows.map WindowSpec.key := by
+    have := congrArg (List.map fun x : String × WindowKey × WindowOptions => x.2.1) frames
+    rw [List.map_map,List.map_map] at this
+    exact this
+  unfold Scene.checked
+  rw [count]
+  cases lim.check .children (t.additional.size + 1) with
+  | error e => exact .inl ⟨e,rfl,rfl⟩
+  | ok =>
+    dsimp only [bind,Except.bind]
+    rw [loop_eq (fun w : WindowSpec μ => (w.title,w.key,w.options)) _ (fun x y eq => by
+      obtain ⟨title,_,key,options⟩ := x
+      obtain ⟨title',_,key',options'⟩ := y
+      cases eq
+      rfl) frames]
+    generalize (forIn t.windows _ _ : Result PUnit) = heads
+    cases heads with
+    | error e => exact .inl ⟨e,rfl,rfl⟩
+    | ok =>
+      dsimp only
+      have loops := loop_eq (β := PUnit) (fun w : WindowSpec μ => w.content.one.validate lim)
+        (fun w _ => do let _ ← w.content.checked lim; pure (.yield ⟨⟩)) (fun x y eq => by
+          funext _
+          simp only [ViewM.checked,eq,bind,Except.bind]
+          cases y.content.one.validate lim <;> rfl) views ⟨⟩
+      dsimp only [bind,Except.bind] at loops
+      rw [loops]
+      generalize (forIn t.windows _ _ : Result PUnit) = bodies
+      have twice := congrArg (repeated ∅) keys
+      cases bodies with
+      | error e =>
+        dsimp only
+        split
+        · rename_i key here
+          split
+          · rename_i key' there
+            cases here.symm.trans (twice.trans there)
+            exact .inl ⟨_,rfl,rfl⟩
+          · rename_i there
+            cases here.symm.trans (twice.trans there)
+        · rename_i here
+          split
+          · rename_i there
+            cases here.symm.trans (twice.trans there)
+          · exact .inl ⟨e,rfl,rfl⟩
+      | ok =>
+        dsimp only
+        split
+        · rename_i key here
+          split
+          · rename_i key' there
+            cases here.symm.trans (twice.trans there)
+            exact .inl ⟨_,rfl,rfl⟩
+          · rename_i there
+            cases here.symm.trans (twice.trans there)
+        · rename_i here
+          split
+          · rename_i there
+            cases here.symm.trans (twice.trans there)
+          · exact .inr ⟨_,_,rfl,rfl,rfl,rfl⟩
+
 end LeanGtk

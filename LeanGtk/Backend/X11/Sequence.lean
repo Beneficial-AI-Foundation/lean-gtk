@@ -28,6 +28,19 @@ inductive Operation where
   bound the answer. The request itself does not hold them. -/
   | keySymbols (ext : Xkb.Extension) (first last : UInt8)
 
+/-- Bytes of the texts, properties and pixels that a request carries. Its other fields have a fixed size. -/
+def Operation.payload : Operation → Nat
+  | .window op => match op with
+    | .createWindow _ _ _ _ _ _ _ _ _ _ v | .changeWindowAttributes _ v => v.words.size
+    | .configureWindow _ _ b | .internAtom _ b | .changeProperty _ _ _ _ _ b | .sendEvent _ _ _ b => b.size
+    | _ => 0
+  | .graphics op => match op with
+    | .createGC _ _ v | .changeGC _ v => v.words.size
+    | .openFont _ b | .setDashes _ _ b | .setClipRectangles _ _ _ _ b | .queryExtension b => b.size
+    | .putImage _ _ _ _ _ _ _ _ _ b => b.size
+    | _ => 0
+  | _ => 0
+
 /-- Only the expected response and correlation metadata survive transmission. -/
 structure Pending where
   opcode : UInt8
@@ -289,5 +302,152 @@ theorem State.issue_ok {s : State} {lim : Limits} {caps : Request.Caps} {op : Op
     cases h
     simp [enqueue,State.pending,limit,bound]
     cases op <;> simp [Operation.pending]
+
+/-- One additional pending request with no intervening acknowledgement. -/
+structure Push (q t : State) (p : Pending) : Prop where
+  acknowledged : t.acknowledged = q.acknowledged
+  next : t.next = q.next + 1
+  pending : t.pending = q.pending ++ [p]
+
+/-- Every actual write, including a forced synchronization, appends to the
+same FIFO and advances exactly one absolute serial. -/
+theorem State.issue_push {s : State} {lim : Limits} {caps : Request.Caps} {op : Operation}
+    {tag : Nat} {x : Sent} (h : s.issue lim caps op tag = .ok (some x)) :
+    Push s x.state x.entry ∧
+      (x.entry.sync = true → x.entry = barrier) ∧
+      (x.entry.sync = false → x.entry = op.pending tag) := by
+  obtain ⟨_,items,ack,count,_,_,entry,_⟩ := State.issue_ok h
+  refine ⟨⟨ack,by simp [next,ack,count,Nat.add_assoc],items⟩,?_⟩
+  split at entry
+  · simp [entry,barrier]
+  · rw [entry]
+    cases op <;> simp [Operation.pending]
+
+/-! ## Requests that take no selection (review/PLAN.md §3c) -/
+
+/-- The operation asks for the ownership of a selection. -/
+def Operation.claims : Operation → Bool
+  | .window (.setSelectionOwner ..) => true
+  | _ => false
+
+/-- These bytes are one whole request, and it is not SetSelectionOwner. -/
+def Plain (b : ByteArray) : Prop :=
+  ∃ op detail l, Request.readHeader b = .ok ⟨op,detail,l⟩ ∧ b.size = 4*l.units ∧ op ≠ 22
+
+/-- These bytes are whole requests, one after the other as the server reads them by their length
+fields. None of them is SetSelectionOwner. -/
+inductive Unclaiming : ByteArray → Prop where
+  | none : Unclaiming .empty
+  | more {front b : ByteArray} (before : Unclaiming front) (last : Plain b) : Unclaiming (front ++ b)
+
+theorem Plain.alone {b : ByteArray} (h : Plain b) : Unclaiming b := by
+  simpa using Unclaiming.none.more h
+
+theorem Unclaiming.append {a b : ByteArray} (first : Unclaiming a) (rest : Unclaiming b) :
+    Unclaiming (a ++ b) := by
+  induction rest with
+  | none => simpa using first
+  | more _ last ih => rw [← ByteArray.append_assoc]; exact ih.more last
+
+private theorem Plain.law {lim : Limits} {caps : Request.Caps} {f : Fields} {b : ByteArray}
+    (h : f.WireLaw lim caps b) (other : f.opcode ≠ 22) : Plain b := by
+  obtain ⟨l,header,_,_,_,size,_⟩ := h
+  exact ⟨_,_,l,header,size,other⟩
+
+private theorem Plain.payload {lim : Limits} {caps : Request.Caps} {op detail : UInt8}
+    {data b : ByteArray} (h : Request.encodePayload lim caps op detail data = .ok b)
+    (other : op ≠ 22) : Plain b := by
+  rw [Request.encodePayload_eq] at h
+  obtain ⟨l,plan,rfl,size⟩ := Request.encoded _ _ _ _ h
+  exact ⟨_,_,l,Request.read_header _ _ _ _ caps (Request.plan_ok _ _ _ _ _ plan).2.1,size,other⟩
+
+/-- A request without a body is whole. -/
+theorem Plain.encoded {lim : Limits} {caps : Request.Caps} {r : Request} {b : ByteArray}
+    (h : r.encode lim caps = .ok b) (other : r.opcode ≠ 22) : Plain b := by
+  obtain ⟨l,plan,rfl,size⟩ := Request.encoded _ _ _ _ h
+  exact ⟨_,_,l,Request.read_header _ _ _ _ caps (Request.plan_ok _ _ _ _ _ plan).2.1,size,other⟩
+
+private theorem high {n : UInt8} (h : 128 ≤ n) : n ≠ 22 := by
+  rintro rfl; exact absurd h (by decide)
+
+/-- Every other request of a window is a whole request with another number. -/
+theorem Plain.window {lim : Limits} {caps : Request.Caps} {op : WindowRequest} {b : ByteArray}
+    (h : op.encode lim caps = .ok b) (other : (Operation.window op).claims = false) : Plain b := by
+  refine .law (WindowRequest.wire _ _ _ _ h).2 ?_
+  rw [WindowRequest.opcode_eq]
+  cases op <;> first
+    | (simp [WindowRequest.opcode]; done)
+    | (simp [Operation.claims] at other)
+
+private theorem Plain.symbols {lim : Limits} {caps : Request.Caps} {major : UInt8} {b : ByteArray}
+    (h : XkbMap.encode lim caps major = .ok b) : Plain b := by
+  have valid := (XkbMap.encode_wire h).1
+  unfold XkbMap.encode at h
+  split at h
+  · contradiction
+  exact Plain.encoded (r := XkbMap.request major) h (high valid)
+
+/-- The queue sends the operation that it was given, or the round trip that goes before it. So it
+sends SetSelectionOwner only if it was asked to. -/
+theorem State.issue_plain {s : State} {lim : Limits} {caps : Request.Caps} {op : Operation}
+    {tag : Nat} {x : Sent} (h : s.issue lim caps op tag = .ok (some x)) (other : op.claims = false) :
+    Plain x.bytes := by
+  unfold issue at h
+  split at h <;> try solve | cases h
+  split at h <;> try solve | cases h
+  split at h <;> try solve | cases h
+  split at h
+  · split at h <;> try contradiction
+    rename_i encoded
+    cases h
+    exact .window encoded rfl
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i encoded
+  cases h
+  cases op with
+  | window x => exact .window encoded other
+  | graphics x =>
+    obtain ⟨valid,law⟩ := GraphicsRequest.wire _ _ _ _ encoded
+    refine .law law ?_
+    rw [GraphicsRequest.opcode_eq]
+    cases x <;> first
+      | (simp [GraphicsRequest.opcode]; done)
+      | exact high (of_decide_eq_true valid)
+  | randr e root v x =>
+    obtain ⟨valid,_,_,law,_⟩ := RandR.encode_wire encoded
+    simp only [RandR.Extension.valid,Bool.and_eq_true,decide_eq_true_eq] at valid
+    exact .law law (high valid.1.1)
+  | shm e x =>
+    obtain ⟨valid,_,law⟩ := Shm.Operation.wire encoded
+    simp only [Shm.Extension.valid,Bool.and_eq_true,decide_eq_true_eq] at valid
+    exact .law law (high valid.1.1.1)
+  | present e x =>
+    obtain ⟨valid,_,law⟩ := PresentExt.Operation.wire encoded
+    exact .law law (high (of_decide_eq_true valid))
+  | xkb e x =>
+    obtain ⟨valid,_,raw⟩ := Xkb.Operation.encode_ok encoded
+    simp only [Xkb.Extension.valid,Bool.and_eq_true,decide_eq_true_eq] at valid
+    exact .payload raw (high valid.1.1)
+  | keySymbols e _ _ =>
+    exact .symbols encoded
+
+/-- The number that the queue keeps for a packet decides. A packet that is kept under another number
+than that of SetSelectionOwner is another request. -/
+theorem State.issue_other {s : State} {lim : Limits} {caps : Request.Caps} {op : Operation}
+    {tag : Nat} {x : Sent} (h : s.issue lim caps op tag = .ok (some x)) (other : x.entry.opcode ≠ 22) :
+    Plain x.bytes := by
+  cases claims : op.claims with
+  | false => exact issue_plain h claims
+  | true =>
+    obtain ⟨_,_,_,_,_,_,entry,round⟩ := issue_ok h
+    split at entry
+    · exact .window (round (by rw [entry]; rfl)) rfl
+    · refine absurd ?_ other
+      rw [entry]
+      unfold Operation.claims at claims
+      split at claims
+      · rfl
+      · contradiction
 
 end LeanGtk.X11.Sequence

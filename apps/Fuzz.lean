@@ -11,6 +11,7 @@ import Tests.Fuzz.X11Ext
 import Tests.Fuzz.Desktop
 import Tests.Fuzz.Win
 import Tests.Fuzz.MacMagnify
+import Tests.Fuzz.MacWire
 import Tests.Mac.Files
 import Tests.Mac.Ime
 import Tests.Diff.Frames
@@ -58,7 +59,8 @@ Run `lake exe fuzz win [cases [seed [start]]]` for the event records of the Wind
 Run `lake exe fuzz macfiles [cases [seed [start]]]` for the files that macOS hands over (B-1, C-4)
 and `lake exe fuzz macime [cases [seed [start]]]` for the text of its input methods (B-1, H-10).
 Run `lake exe fuzz macpinch [cases [seed [start]]]` for its pinch gesture (B-1, B-6, H-3), compared with a second
-reader and a second repair of the stream.
+reader and a second repair of the stream. Run `lake exe fuzz macwire [cases [seed [start]]]` for the answers of its
+pasteboard, menu choices, the appearance and accessibility actions (B-1, C-1, X-3), compared with a second reader.
 
 Run `lake exe fuzz diff [cases [seed [start]]]` to compare cold and retained
 frames. Defaults to 64 scenes. Replay with `lake exe fuzz diff 1 seed index`.
@@ -276,9 +278,11 @@ def main (args : List String) : IO UInt32 := do
         return ← plain cmd Tests.Mac.Ime.trial Tests.Mac.Ime.Stats.covered {} count seed start
       if cmd == "macpinch" then
         return ← plain cmd Tests.Fuzz.MacMagnify.trial Tests.Fuzz.MacMagnify.Stats.covered {} count seed start
+      if cmd == "macwire" then
+        return ← plain cmd Tests.Fuzz.MacWire.trial Tests.Fuzz.MacWire.Stats.covered {} count seed start
       if cmd == "win" then
         return ← plain cmd Tests.Fuzz.Win.trial Tests.Fuzz.Win.Stats.covered {} count seed start
       if cmd == "events" then return ← events count seed start
-  IO.eprintln "usage: lake exe fuzz (font|events|x11|x11ext|wayland|pulse|wav|png|dbus|desktop|win|macfiles|macime|macpinch|diff) [cases [seed [start]]]"
+  IO.eprintln "usage: lake exe fuzz (font|events|x11|x11ext|wayland|pulse|wav|png|dbus|desktop|win|macfiles|macime|macpinch|macwire|diff) [cases [seed [start]]]"
   IO.eprintln "       lake exe fuzz corpus | keep name target seed index origin…"
   return 2

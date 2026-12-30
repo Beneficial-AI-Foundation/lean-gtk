@@ -216,19 +216,32 @@ def late_effect_once : Prop :=
 /-- PRIMARY SPEC
 C-2. Never more effects wait for the host than `Limits.eventQueue`. Together with the effect
 replies that are not delivered yet they stay within the same limit, except for one empty reply for
-each refusal that was counted: with it the runtime learns that a refused effect is finished. -/
+each refusal that was counted: with it the runtime learns that a refused effect is finished. However
+many refusals there are, both together never exceed twice the limit. -/
 def late_effect_bounded : Prop :=
   ∀ (κ μ ε ρ τ : Type) [BEq κ] (lim : Limits) (handle : τ) (steps : List (Step κ μ ε ρ)),
     let s := (run lim handle steps).jobs
     s.waiting.length ≤ lim.eventQueue ∧
-    s.waiting.length + (answers s).length ≤ lim.eventQueue + s.refused
+    s.waiting.length + (answers s).length ≤ lim.eventQueue + s.refused ∧
+    s.waiting.length + (answers s).length ≤ 2 * lim.eventQueue
+
+/-- PRIMARY SPEC
+S-7, C-2. In every run of the registry, with any commands and any behaviour of the host, the tasks that
+run and the results that wait for delivery are together at most `eventQueue`. A task over the limit is
+an error before it is launched. A cancelled task leaves the registry at once; its thread may go on until
+it looks at its cancellation, and this statement does not count it. -/
+def task_registry_bounded : Prop :=
+  ∀ (κ μ ε ρ τ : Type) [BEq κ] [LawfulBEq κ] (lim : Limits) (handle : τ) (steps : List (Step κ μ ε ρ)),
+    let s := (run lim handle steps).jobs
+    s.handles.length + (s.queued.filterMap Reply.task?).length ≤ lim.eventQueue
 
 /-- PRIMARY SPEC
 C-2. What happens to an effect. If there is room, the host is asked, and an answer at once goes to
 the end of the queue, while `later` only adds the id to those that wait. If there is no room and the
-host has used `later` before, issuing is no error: without asking the host, the effect gets an empty
-reply at the end of the queue and is counted as refused, with the limit as the reason if it is the
-first. Waiting effects never make the registry look busy, so they cause no polling. -/
+host has used `later` before, issuing is no error while fewer effect replies than the limit are
+queued: without asking the host, the effect gets an empty reply at the end of the queue and is counted
+as refused, with the limit as the reason if it is the first. With a full queue of effect replies the
+command is an error and nothing is added. Waiting effects never make the registry look busy, so they cause no polling. -/
 def late_effect_issue : Prop :=
   ∀ (κ μ ε ρ τ α : Type) [BEq κ] (lim : Limits) (s : State κ μ ρ τ lim) (o : κ) (i : EffectId)
     (e : ε) (resume : State κ μ ρ τ lim → α),
@@ -242,7 +255,11 @@ def late_effect_issue : Prop :=
       (next .later).deferred = true ∧
       ∀ a, (next a).refused = s.refused ∧ (next a).refusal = s.refusal ∧
         (next a).handles = s.handles ∧ (next a).running = s.running) ∧
-    (lim.eventQueue < size → s.deferred = true → ∃ next : State κ μ ρ τ lim,
+    (lim.eventQueue ≤ (answers s).length → s.deferred = true →
+      s.issue (.effect o i e) resume =
+        .error (.limitExceeded .eventQueue (1 + (answers s).length) lim.eventQueue)) ∧
+    (lim.eventQueue < size → (answers s).length < lim.eventQueue → s.deferred = true →
+      ∃ next : State κ μ ρ τ lim,
       s.issue (.effect o i e) resume = .ok (.ready (resume next)) ∧
       next.queued = s.queued ++ [.effect o i none] ∧ next.waiting = s.waiting ∧
       next.refused = s.refused + 1 ∧

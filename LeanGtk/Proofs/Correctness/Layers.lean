@@ -11,9 +11,13 @@ theorem layers_hit : Spec.layers_hit := Layers.accepts_eq
 theorem layers_composite : Spec.layers_composite := @Layers.Prepared.composite_eq
 
 /-- Induction over the ordered draws preserves compositing and the remaining budget. -/
-theorem layers_batch : Spec.layers_batch := Layers.render_eq
+theorem layers_batch : Spec.layers_batch := fun _ _ _ _ _ _ _ _ ok =>
+  have h := Layers.render_eq _ _ _ _ _ _ _ _ ok
+  ⟨h.1,h.2.1⟩
 
 /-- Intersecting the render region with the root clip preserves the complete output. -/
-theorem layers_paint : Spec.layers_paint := Layers.paint_eq
+theorem layers_paint : Spec.layers_paint := fun _ _ _ _ _ _ _ _ ok =>
+  have h := Layers.paint_eq _ _ _ _ _ _ _ _ ok
+  ⟨h.1,h.2.1⟩
 
 end LeanGtk.Proofs

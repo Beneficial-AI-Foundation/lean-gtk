@@ -13,6 +13,8 @@ payload (pixels, bytes, glyphs, children) is one of these tail-recursive folds.
 * `Fold.weigh cost xs` is the sum of a natural cost over a list.
 * `Fold.sum` replaces the core `List.sum`, which recurses once per element, in compiled code of
   every module that imports this one.
+* `Fold.zip` replaces the core `List.zip` in the same way.
+* `Fold.ball` replaces the core test that something holds of every element of a list.
 
 Each fold has an equation with `List.foldl` (its specification) and an invariant principle:
 a property preserved by every step holds of the result. Nothing here performs `IO`.
@@ -209,6 +211,29 @@ def sum {α : Type _} [Add α] [Zero α] (xs : List α) : α := xs.toArray.foldr
 @[csimp] theorem sum_eq : @List.sum = @sum := by
   funext α _ _ xs
   simp [sum, List.sum]
+
+/-! ## Pairs -/
+
+/-- `List.zip` as a loop. The library compiles `zip` before it has a loop for `zipWith`, so its own `zip` uses
+stack for each pair. -/
+def zip {α : Type _} {β : Type _} (xs : List α) (ys : List β) : List (α × β) := List.zipWithTR Prod.mk xs ys
+
+/-- Compiled code pairs lists in constant stack. -/
+@[csimp] theorem zip_eq : @List.zip = @zip := by
+  funext α β xs ys
+  rw [zip,← List.zipWith_eq_zipWithTR]
+  rfl
+
+/-! ## Tests -/
+
+/-- Whether `p` holds of every element. The library's `List.decidableBAll` uses stack for each element. -/
+def ball {α : Type _} (p : α → Prop) [DecidablePred p] (xs : List α) : Decidable (∀ x, x ∈ xs → p x) :=
+  decidable_of_iff (xs.all (fun x => decide (p x)) = true) (by simp)
+
+/-- Compiled code tests lists in constant stack. -/
+@[csimp] theorem ball_eq : @List.decidableBAll = @ball := by
+  funext α p _ xs
+  exact Subsingleton.elim _ _
 
 end Fold
 end LeanGtk

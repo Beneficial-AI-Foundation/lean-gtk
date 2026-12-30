@@ -4,7 +4,11 @@ import LeanGtk.Core.Bytes.Writer
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.SecureField
+import Tests.Backend.AuthElsewhere
+import Tests.Kit.HeldButton
 import Tests.Kit.Suite
+import Tests.Mac.Backlog
+import Tests.Fuzz.Common
 
 /-! # AppKit worker transcripts without a native display (Plan.md §3.4, §4.10 B-9)
 
@@ -21,9 +25,12 @@ private abbrev S := State Nat Nat Nat Nat Nat lim
 @[noinline] private def timeoutNs : Nat := 10000000000
 
 private def record (tag : UInt32) (x y : Int32 := 0) (scale : UInt32 := 0)
-    (label := "") : ByteArray :=
+    (label := "") (stamp : Option UInt32 := none) : ByteArray :=
   let w := (Bytes.Writer.empty 128).u32le tag |>.zeros 12 |>.i32le x |>.i32le y
-  let w := w.zeros 8 |>.u32le scale |>.u32le 0 |>.u32le label.utf8ByteSize.toUInt32 |>.u32le 0
+  let w := w.zeros 8 |>.u32le scale |>.u32le 0
+  -- A record about the pointer says whether it has a time, and the time.
+  let w := if 8 ≤ tag && tag ≤ 13 then w.u32le (if stamp.isSome then 1 else 2) |>.u32le (stamp.getD 0)
+    else w.u32le label.utf8ByteSize.toUInt32 |>.u32le 0
   ((w.append label.toUTF8).zeros (80 - label.utf8ByteSize)).bytes
 
 private def geometry := record 1 2048 2048 64
@@ -901,8 +908,11 @@ private def Ran.during (r : Ran) : List (Nat × UInt32) :=
     fun (t, limit) => (t - asked, limit)
 
 private def runLate (fonts : LayoutFonts lim) (plan : List (Nat × Nat × Option Nat)) (frames : Bool := false)
-    (questions : Nat := 1) (input : List (Nat × ByteArray) := []) (defers : Bool := true) : Ran := Id.run do
+    (questions : Nat := 1) (input : List (Nat × ByteArray) := []) (defers : Bool := true)
+    (door : Bool := false) : Ran := Id.run do
   let ops := later defers
+  let ops := if door then
+    {ops with jobs := {ops.jobs with effect := Backend.AuthElsewhere.door.elsewhere ops.jobs.effect}} else ops
   let cfg : Config Note lim := { backend := { fonts, controlMotion := false }, size := ⟨32, 32⟩ }
   let s : Result (State Nat Note Nat Nat Nat lim) := start (asker questions frames) cfg
   let mut last : Later := { plan, input := (epoch, geometry) :: input.map fun (t, b) => (epoch + t, b) }
@@ -930,6 +940,8 @@ private def lateAnswers (fonts : LayoutFonts lim) : IO Nat := do
   bad := bad + (← expect s!"beside frames ({busy.text})" (busy.told [7, 1042, 9]))
   bad := bad + (← expect s!"the same waits as without late answers ({busy.during.length})"
     (plain.told [7, 9] && busy.during.length ≥ 11 && busy.during == plain.during))
+  let door := runLate fonts [] (defers := false) (door := true)
+  bad := bad + (← expect s!"no authentication service ({door.text})" (door.told Backend.AuthElsewhere.marks))
   bad := bad + (← expect "without them the host is never asked" (plain.last.fetches == 0 && busy.last.fetches > 0))
   let typed := runLate fonts answer (input := [150, 200, 250].map fun t => (t * milli, record 14 (label := "a")))
   bad := bad + (← expect s!"input goes on ({typed.text})" (typed.told [7, 8, 8, 8, 1042, 9]))
@@ -1263,7 +1275,7 @@ private def unchanged (fonts : LayoutFonts lim) : IO Nat := do
 /-- A scroll by so many 1/64 points, as AppKit counts them. -/
 private def scroll (dy : Int32) (precise : UInt32 := 1) : ByteArray :=
   let w := (Bytes.Writer.empty 128).u32le 13 |>.zeros 12 |>.i32le (8*64) |>.i32le (8*64) |>.i32le 0 |>.i32le dy
-  (w.u32le 0 |>.u32le precise |>.zeros 88).bytes
+  (w.u32le 0 |>.u32le precise |>.u32le 2 |>.zeros 84).bytes
 
 /-- A page that a scroll moves and that can be dragged. The model is the sum of the scrolls. Each message is told,
 so the log has it. -/
@@ -1326,20 +1338,106 @@ private def guarded : Program Nat Note Nat Nat where
     | _ => (n,[])
 
 /-- When the secure view was pressed with success, in ms. -/
-private def presses (fonts : LayoutFonts lim) (merge : Bool) (input : List (Nat × ByteArray)) :
-    Option (List Nat × Nat) := do
+private def pressedIn (p : Program Nat Note Nat Nat) (fonts : LayoutFonts lim) (merge : Bool)
+    (input : List (Nat × ByteArray)) : Option (List Nat × Stats) := do
   let cfg : Config Note lim := {
     backend := {fonts,controlMotion := false,host := {routing := {secure := fun id => id.kind == .custom "Key"}}}
     size := ⟨32,32⟩,mergeInput := merge}
-  let s : State Nat Note Nat Nat Nat lim ← (start guarded cfg).toOption
+  let s : State Nat Note Nat Nat Nat lim ← (start p cfg).toOption
   let mut s := s
   let mut last : Later := {input := (epoch,geometry) :: input.map fun (t,b) => (epoch+t*milli,b)}
   for _ in [:1000] do
     match (perform (later (defers := false)) s).run last with
-    | .ok (.ok (.inl stats)) w => return (w.effects.map fun e => (e.2-epoch)/milli,stats.merged)
+    | .ok (.ok (.inl stats)) w => return (w.effects.map fun e => (e.2-epoch)/milli,stats)
     | .ok (.ok (.inr next)) w => s := next; last := w
     | _ => none
   none
+
+private def presses (fonts : LayoutFonts lim) (merge : Bool) (input : List (Nat × ByteArray)) :
+    Option (List Nat × Nat) :=
+  (pressedIn guarded fonts merge input).map fun (times,stats) => (times,stats.merged)
+
+/-! ### A press that waited (docs/publications.md §4; `Spec.mac_made`, `Spec.native_press_made`) -/
+
+/-- What the user does, with the times of the events. -/
+private inductive Act where
+  /-- The pointer goes to this place. -/
+  | move (y : Int32)
+  /-- The pointer leaves. -/
+  | leave
+  /-- The pointer comes in. -/
+  | enter
+  /-- A click. -/
+  | click
+
+private def Act.records (stamp : Option UInt32) : Act → List ByteArray
+  | .move y => [record 10 (8*64) (y*64) (stamp := stamp)]
+  | .leave => [record 9 (8*64) (9*64) (stamp := stamp)]
+  | .enter => [record 8 (8*64) (9*64) (stamp := stamp)]
+  | .click => [record 11 (8*64) (9*64) (stamp := stamp),record 12 (8*64) (9*64) (stamp := stamp)]
+
+/-- `(read, made, act)`: our clock and the one of AppKit. Each refusal stands beside a script that differs in one
+number and succeeds. The refusals fail if `State.receiver` does not ask `State.late`, and the ones around a wrap
+fail if the stamps are compared as plain numbers. -/
+private def latePress (fonts : LayoutFonts lim) : IO Nat := do
+  let run := fun (script : List (Nat × Option UInt32 × Act)) =>
+    presses fonts false (script.flatMap fun (t,stamp,act) => (act.records stamp).map fun b => (t,b))
+  let expect := fun what script count => do
+    let got := run script
+    Tests.expect s!"secure: {what} ({repr got})" (got.map (·.1.length) == some count)
+  let mut bad := 0
+  -- `origin` is what the clock of AppKit shows when ours shows 0.
+  let after := fun (origin : UInt32) (read made : Nat) =>
+    [(100,some (origin+100),Act.enter),(100,some (origin+100),.move 9),(read,some (origin+made.toUInt32),.click)]
+  for origin in [0,5000,0xffffff00,0x7fffff00] do
+    bad := bad + (← expect s!"{origin}: made after 10 ms, read after 600" (after origin 700 110) 0)
+    bad := bad + (← expect s!"{origin}: made one ms too early" (after origin 700 599) 0)
+    bad := bad + (← expect s!"{origin}: made after the rest, read later" (after origin 750 600) 1)
+    bad := bad + (← expect s!"{origin}: read at once" (after origin 700 700) 1)
+  -- The old rule stays: a stamp from the future does not help.
+  bad := bad + (← expect "read too early with a late stamp" (after 0 599 5000) 0)
+  bad := bad + (← expect "read in time with a late stamp" (after 0 600 5000) 1)
+  -- The refused press is over. The same user presses again after a new rest.
+  bad := bad + (← expect "a new press" (after 0 700 110 ++ [(1201,some 1201,.click)]) 1)
+  bad := bad + (← expect "a new press that is too early" (after 0 700 110 ++ [(1199,some 1199,.click)]) 0)
+  -- An arrival starts the rest anew.
+  let arrival := fun made =>
+    [(100,some 100,Act.enter),(100,some 100,.move 9),(200,some 200,.leave),(300,some 300,.enter),(900,some made,.click)]
+  bad := bad + (← expect "after an arrival, made early" (arrival 799) 0)
+  bad := bad + (← expect "after an arrival, made late" (arrival 800) 1)
+  -- Without a stamp there is only the time of the reading. A stamp of 0 is a stamp.
+  let none' := fun read => [(100,some 100,Act.enter),(read,none,.click)]
+  bad := bad + (← expect "a press without a stamp, read late" (none' 600) 1)
+  bad := bad + (← expect "a press without a stamp, read early" (none' 599) 0)
+  bad := bad + (← expect "a press with the stamp 0" [(100,some 100,.enter),(600,some 0,.click)] 0)
+  bad := bad + (← expect "the same press with a prompt stamp" [(100,some 100,.enter),(600,some 600,.click)] 1)
+  bad := bad + (← expect "no stamp before the press" [(100,none,.enter),(600,some 7,.click)] 1)
+  -- A clock that stands still keeps the old rule, once it is clear that it does.
+  let still := fun n => (100,some 7,Act.enter) ::
+    (List.range n).map (fun i => (101+i,some 7,Act.move (if i%2 == 0 then 9 else 10))) ++ [(1000,some 7,.click)]
+  bad := bad + (← expect "a clock that stands still" (still 64) 1)
+  bad := bad + (← expect "a clock that only seems to" (still 8) 0)
+  return bad
+
+/-- After 300 ms the secure view is another one that looks the same. Without `other` it is the same one. -/
+private def lookalike (other : Bool) : Program Nat Note Nat Nat := {guarded with
+  init := (0,[.after (300*milli) .ask,.after (3000*milli) .fin])
+  scene := fun n => {guarded.scene n with content := (guarded.scene n).content.id (if other then n else 0)}
+  update := fun msg n => match msg with
+    | .ask => (n+1,[])
+    | _ => guarded.update msg n}
+
+/-- The new tree is published and nothing is presented, because no pixel differs. The rest starts again all
+the same (docs/publications.md §8). -/
+private def lookalikes (fonts : LayoutFonts lim) : IO Nat := do
+  let press := fun (t : Nat) => [(t,mouse 11 9),(t,mouse 12 9)]
+  let run := fun other at_ => (pressedIn (lookalike other) fonts true ((0,mouse 8 8) :: press at_)).map
+    fun (times,stats) => (times,stats.frames,decide (stats.unchanged > 0))
+  let others := [500,799,800].map (run true)
+  let same := [499,500].map (run false)
+  expect s!"a secure view that is replaced by one with the same picture ({repr others}, {repr same})"
+    (others == [some ([],1,true),some ([],1,true),some ([800],1,true)] &&
+      same == [some ([],1,true),some ([500],1,true)])
 
 /-- The window gives a move, and every call after it fails. -/
 private def failing (fonts : LayoutFonts lim) (merge : Bool) : Option (String × Nat) := do
@@ -1436,6 +1534,18 @@ private def waiting (fonts : LayoutFonts lim) : IO Nat := do
   let n ← expect s!"waiting: and does not without them ({repr open_})" (open_ == some ([1000,1499,1500],0))
   let single := presses fonts true ([(0,mouse 8 8),(1000,mouse 10 9)] ++ press 1000)
   let o ← expect s!"waiting: one move is not a merged one ({repr single})" (single == some ([1000],0))
+  -- Three moves in one wait are one with a skip, so the rest counts from them. The same moves one by one are not.
+  let moved := fun merge at_ => presses fonts merge ([(0,mouse 8 8)] ++ [7,8,9].map (fun y => (400,mouse 10 y)) ++ press at_)
+  let skips := [500,899,900].map (moved true)
+  let whole := moved false 500
+  let r ← expect s!"waiting: the rest counts from the merged move ({repr skips}, {repr whole})"
+    (skips == [some ([],2),some ([],2),some ([900],2)] && whole == some ([500],0))
+  -- A publication at another scale starts the rest anew, and one at the same scale does not.
+  let resized := fun scale at_ => presses fonts true ([(0,mouse 8 8),(400,record 1 2560 2560 scale)] ++ press at_)
+  let same := resized 64 500
+  let dense := [500,899,900].map (resized 128)
+  let u ← expect s!"waiting: a new scale starts the rest anew ({repr same}, {repr dense})"
+    (same == some ([500],0) && dense == [some ([],0),some ([],0),some ([900],0)])
   -- An error of a look ends the run, as that of the next wait would. The move is not delivered then.
   let faults := [true,false].map (failing fonts)
   let q ← expect s!"waiting: an error while a record is in hand ends the run ({repr faults})"
@@ -1449,7 +1559,165 @@ private def waiting (fonts : LayoutFonts lim) : IO Nat := do
   let t ← expect s!"waiting: a record that was read ahead goes with the window ({repr ending})"
     (ending.any fun (stats,log) => stats.code == 0 && stats.refused == 0 && heard log == ["scroll 2"] &&
       log.contains "look: 14")
-  return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+q+t
+  return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+q+r+t+u
+
+/-! ## Service records, byte by byte (docs/readers-mac.md)
+
+Written by hand: 32 words, or 128 bytes, of which most must be zero. -/
+
+/-- A record with these first words. -/
+private def words (xs : List Nat) : ByteArray :=
+  xs.foldl (fun b x => b ++ Tests.Fuzz.Common.put false 4 x) .empty ++ Tests.Fuzz.Common.fill (128 - 4*xs.length) 0
+
+/-- The record with another value in the byte at `i`. -/
+private def with_ (b : ByteArray) (i : Nat) (x : UInt8) : ByteArray :=
+  b.extract 0 i ++ ⟨#[x]⟩ ++ b.extract (i+1) b.size
+
+private def says {α : Type} : Result α → Option Error
+  | .ok _ => none
+  | .error e => some e
+
+private def shim (place : Nat) (text : String) : Option Error := some (.malformed "AppKit" place text)
+
+/-- The size of a word. A constant, so that it is made once and not at each call. -/
+@[noinline] private def wordSize : Nat := 2^32
+
+/-- The records that get another answer than they should, by the decoder. -/
+private def serviceBytes (choice : Nat) : List String := Id.run do
+  let decode := LeanGtk.Mac.Service.decode lim
+  let menu := words [17,3,1,choice,1]
+  let look := words [18,5,96]
+  let full := words [19,1]
+  let about := words [23]
+  let mut tests : List (String × ByteArray × Option Error) := []
+  for (name,b) in [("menu",menu),("appearance",look),("full screen",full),("About",about)] do
+    tests := (name,b,none) :: tests
+    for n in [:128] do tests := (s!"{name}, {n} bytes",b.extract 0 n,shim 0 "expected one event") :: tests
+    for more in [ByteArray.mk #[0],b] do
+      tests := (s!"{name} and {more.size} bytes",b ++ more,shim 0 "expected one event") :: tests
+  for i in [16:128] do
+    for x in [1,0x80,0xff] do
+      tests := (s!"appearance, byte {i} is {x}",with_ look i x,shim 16 "reserved service bytes") :: tests
+      if i > 16 then
+        tests := (s!"menu, byte {i} is {x}",with_ menu i x,
+          if i < 20 then shim 16 "unknown cause of a menu choice" else shim 20 "reserved bytes of a menu choice") :: tests
+  for i in [4:128] do
+    tests := (s!"About, byte {i}",with_ about i 1,shim 4 "reserved bytes of About") :: tests
+    if i > 4 then tests := (s!"full screen, byte {i}",with_ full i 1,shim 4 "invalid full screen report") :: tests
+  for x in [2,3,0x100,0xffffffff] do
+    tests := (s!"full screen {x}",words [19,x],shim 4 "invalid full screen report") :: tests
+  -- Three bits, and a scale of 1 to 512 in 64ths.
+  for bits in [:8] do tests := (s!"bits {bits}",words [18,bits,64],none) :: tests
+  for k in [3:32] do tests := (s!"bit {k}",words [18,2^k,64],shim 4 "invalid appearance") :: tests
+  for (scale,ok) in [(0,false),(1,true),(512,true),(513,false),(0x10040,false),(0xffffffff,false)] do
+    tests := (s!"scale {scale}",words [18,0,scale],if ok then none else shim 4 "invalid appearance") :: tests
+  for i in [12:16] do tests := (s!"appearance, byte {i}",with_ look i 1,shim 4 "invalid appearance") :: tests
+  -- A choice has a row and a menu, and its cause is 0, 1 or 2.
+  for (what,xs,want) in [("no row",[17,0,1,0,1],shim 4 "invalid menu address"),
+      ("no menu",[17,1,0,0,1],shim 4 "invalid menu address"),("only the high half",[17,1,0,1,1],none),
+      ("no cause known",[17,1,1,0,0],none),("a key",[17,1,1,0,2],none),
+      ("cause 3",[17,1,1,0,3],shim 16 "unknown cause of a menu choice"),
+      ("cause 257",[17,1,1,0,257],shim 16 "unknown cause of a menu choice")] do
+    tests := (what,words xs,want) :: tests
+  -- Tags that nobody has. The last ones are 17 and 18 with another byte, or in the other byte order.
+  for tag in [0,24,99,0x111,0x112,0x11000000,0x12000000,0xffffffff] do
+    tests := (s!"tag {tag}",words [tag],shim 0 "event tag") :: tests
+  let mut wrong := []
+  for (what,b,want) in tests do
+    if says (decode b) != want then wrong := s!"{what}: {repr (says (decode b))}" :: wrong
+  -- What the accepted ones say.
+  if !((decode menu).toOption.any fun x => match x with
+    | .menu r 3 (cause := .mouse) => r.toNat == 1 + choice * wordSize
+    | _ => false) then wrong := "the choice" :: wrong
+  if !((decode look).toOption.any fun x => match x with
+    | .appearance a => a == {dark := true,reduceMotion := true,textScale := 3/2}
+    | _ => false) then wrong := "the appearance" :: wrong
+  if !(decode full matches .ok (.fullScreen true)) || !(decode (words [19]) matches .ok (.fullScreen false)) then
+    wrong := "full screen" :: wrong
+  return wrong
+
+/-- The same records through the loop. A record of another length ends the run. A bad choice, About, report about full
+screen or pinch is counted with its reason, and the loop waits again. A bad appearance ends the run. -/
+private def serviceLoop (cfg : Config Nat lim) (watch : Bool) : Option Unit := do
+  let s : S ← (start serviceApp cfg (services := {services with appearance := watch,menu := none})).toOption
+  let .openWindow _ _ _ opened ← (s.plan epoch).toOption | none
+  let .poll _ first ← ((← opened.toOption).plan epoch).toOption | none
+  let mut s ← submit (← (first (some geometry) epoch).toOption) epoch 32 32
+  if watch then
+    let .service .watchAppearance ack ← (s.plan epoch).toOption | none
+    s ← (ack .empty).toOption
+  let .poll _ wake ← (s.plan epoch).toOption | none
+  let hear := fun (b : ByteArray) => do
+    let .advance next ← ((← (wake (some b) epoch).toOption).plan epoch).toOption | none
+    return next
+  for b in [words [17,1,1,0,1],words [18,5,96],words [19,1],words [23]] do
+    for n in [:128] do
+      guard (says (wake (some (b.extract 0 n)) epoch) == some (.protocol "AppKit" "wrong native event length"))
+    guard (says (wake (some (b.push 0)) epoch) == some (.protocol "AppKit" "wrong native event length"))
+  for (b,why) in [(words [17,0,1],shim 4 "invalid menu address"),(words [17,1,1,0,3],shim 16 "unknown cause of a menu choice"),
+      (words [17,1,1,0,1,9],shim 20 "reserved bytes of a menu choice"),(words [17,1,1],some (.protocol "AppKit" "unsolicited selection")),
+      (words [23,1],shim 4 "reserved bytes of About"),(words [23],some (.protocol "AppKit" "unsolicited About")),
+      (words [19,2],shim 4 "invalid full screen report")] do
+    let next ← (← hear b).toOption
+    guard (next.stats.refused == 1 && next.stats.refusal == why)
+    let .poll _ _ ← (next.plan epoch).toOption | none
+  for (b,why) in [(words [18,8,64],shim 4 "invalid appearance"),(words [18,0,64,0,1],shim 16 "reserved service bytes"),
+      (words [99],shim 0 "event tag")] do
+    guard (says (← hear b) == why)
+  let good ← hear (words [18,5,96])
+  if watch then
+    guard (good.toOption.any (·.stats.refused == 0))
+  else guard (says good == some (.protocol "AppKit" "unsolicited appearance"))
+
+/-! ## A protected button that is held (`Tests/Kit/HeldButton.lean`) -/
+
+private def Held.records (width : Nat) (x : Int32) (stamp : UInt32) : Kit.HeldButton.Act → List ByteArray
+  | .enter => [button 8 0]
+  | .leave => [button 9 0]
+  | .move _ => [button 10 0]
+  | .down b => [button 11 b]
+  | .up b => [button 12 b]
+  | .focus has => [record (if has then 2 else 3)]
+  | .visible on => [record (if on then 5 else 6)]
+  | .scale n => [record 1 (width*64).toUInt32.toInt32 (60*64) (64*n).toUInt32]
+  | .width n => [record 1 (n*64).toUInt32.toInt32 (60*64) 64]
+where
+  /-- The number of the button is the second word: 0 for the left one, 1 for the right one. -/
+  button (tag : UInt32) (b : Nat) : ByteArray :=
+    (record tag (x*64) (30*64) (stamp := some stamp)).set! 4 (if b == 3 then 1 else 0)
+
+private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) : Except String Kit.HeldButton.Played := do
+  let host : Host.Config Note lim := {routing := {
+    secure := Kit.HeldButton.secure,recognizers := Kit.HeldButton.recognizers story
+    onGesture := fun _ _ => Kit.HeldButton.recognized .got story}}
+  let cfg : Config Note lim := {backend := {fonts,controlMotion := story.motion,host},size := ⟨80,60⟩}
+  let p := Kit.HeldButton.program .got (fun | .got n => some n | _ => none) .fin story
+  let s : State Kit.HeldButton.Face Note Nat Nat Nat lim ← (start p cfg).mapError toString
+  let picture := 1000000
+  let plain := later (defers := false)
+  let ops : Ops L Note Nat Nat Nat := {plain with
+    now := do let s ← get; return epoch + story.clock (s.now - epoch)
+    present := fun _ _ _ => modify fun s => {s with effects := s.effects ++ [(picture,s.now)]}}
+  let mut x : Int32 := 20
+  let mut input := [(epoch,record 1 (80*64) (60*64) 64)]
+  for (t,act) in story.acts do
+    if let .move n := act then x := n.toUInt32.toInt32
+    input := input ++ (Held.records 80 x (story.stamp t) act).map fun b => (epoch+story.read t,b)
+  let mut s := s
+  let mut last : Later := {input}
+  for _ in [:2000] do
+    match (perform ops s).run last with
+    | .ok (.ok (.inl _)) w =>
+      let told : List (Nat × Nat) := w.effects.map fun e => (e.2-epoch,e.1)
+      return ⟨told.filter (·.2 != picture),
+        Kit.HeldButton.pictures story ((told.filter (·.2 == picture)).map (·.1))⟩
+    | .ok (.ok (.inr next)) w => s := next; last := w
+    | .ok (.error e) _ => throw (toString e)
+    | .error e _ => throw e
+  throw "no end"
+
+private def heldButton (fonts : LayoutFonts lim) : IO Nat := do
+  Kit.HeldButton.checks "mac" [.hide,.scale,.width,.capture] (Held.play fonts)
 
 /-- Exercise typed continuations and the actual polymorphic interpreter. -/
 def suite : Suite where
@@ -1485,6 +1753,13 @@ def suite : Suite where
     let x ← expect "thirty frames with the same rows ask for one menu" (quietFrames cfg).isSome
     let y ← unchanged (.single face)
     let z ← waiting (.single face)
-    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z
+    let twins ← lookalikes (.single face)
+    let waited ← latePress (.single face)
+    let held ← heldButton (.single face)
+    let wrong := serviceBytes 2
+    let aa ← expect s!"service records, byte by byte: {wrong}" wrong.isEmpty
+    let ab ← expect "bad service records in the loop, and a watched appearance" (serviceLoop cfg true).isSome
+    let ac ← expect "an appearance that nobody asked for ends the run" (serviceLoop cfg false).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+t+u+v+w+x+y+z+aa+ab+ac+twins+waited+held+(← Backlog.checks bytes)
 
 end Tests.Mac.Loop

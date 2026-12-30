@@ -5,7 +5,10 @@ import LeanGtk.Event.Input
 /-! # AppKit event ABI v1 (Plan.md §3.4, §4.10 B-1/B-6)
 
 See c/macos/lgtk_appkit.h. All fields are little endian. The shim sends no
-native pointers or clock. The host must sample time and run stream repair.
+native pointers. The host must sample time and run stream repair.
+A record about the pointer, the tags 8 to 13, says when its event was made, or that this is not known. That is only for
+the rest on a protected button (H-8, docs/publications.md §4): `stamp?` gives it to the monitor, and the event
+that the program gets has no stamp, so taps are measured by the clock of the host.
 Modifier changes use the aggregate flag state, so two simultaneously held
 keys for one modifier cannot be distinguished from that state alone.
 
@@ -31,12 +34,14 @@ namespace Event
 
 private def malformed (pos : Nat) (msg : String) : Error := .malformed "AppKit" pos msg
 
-private def modifiers (flags : UInt32) : Modifiers :=
+/-- The modifiers of an aggregate flag state. -/
+def modifiers (flags : UInt32) : Modifiers :=
   {capsLock := flags &&& 0x10000 != 0, shift := flags &&& 0x20000 != 0,
    control := flags &&& 0x40000 != 0, alt := flags &&& 0x80000 != 0,
    «meta» := flags &&& 0x100000 != 0}
 
-private def modifier? (code : UInt32) (m : Modifiers) : Option (LogicalKey × Bool) :=
+/-- The key of a change of one modifier, and whether it is held. -/
+def modifier? (code : UInt32) (m : Modifiers) : Option (LogicalKey × Bool) :=
   match code with
   | 54 | 55 => some (.meta,m.meta)
   | 56 | 60 => some (.shift,m.shift)
@@ -46,7 +51,8 @@ private def modifier? (code : UInt32) (m : Modifiers) : Option (LogicalKey × Bo
   | 63 => some (.other code,false)
   | _ => none
 
-private def logical (code : UInt32) (s : String) : LogicalKey :=
+/-- The meaning of a key by its number, or by a label of one character. -/
+def logical (code : UInt32) (s : String) : LogicalKey :=
   match code with
   | 36 | 76 => .enter
   | 48 => .tab
@@ -83,7 +89,8 @@ def events (e : Event) : List RawEvent :=
     else [e.raw]
   | _ => [e.raw]
 
-private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := do
+/-- The fields of a record and the reader after them. `decode` checks the size around it. -/
+def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := do
   let r := Reader.ofBytes b "AppKit"
   let (tag,r) ← r.u32le
   let (code,r) ← r.u32le
@@ -105,11 +112,17 @@ private def parse (lim : Limits) (b : ByteArray) : Result (Event × Reader) := d
   if tag != 1 && (tag < 8 || tag > 13) && (x != 0 || y != 0) then
     throw (malformed 16 "unexpected position")
   if tag != 13 && (dx != 0 || dy != 0) then throw (malformed 24 "unexpected scroll")
+  -- A record about the pointer has no text and no editor. Its two words are the time: 1 and the stamp, or 2 and 0.
+  -- So 0 and 0, which is what a shim without times sends, is refused.
+  let pointing := 8 ≤ tag && tag ≤ 13
+  if pointing && (length == 0 || length > 2 || (length == 2 && editor != 0)) then throw (malformed 40 "time")
   if tag != 1 && scale != 0 then throw (malformed 32 "unexpected scale")
   if precise > 1 || (tag != 13 && precise != 0) then throw (malformed 36 "precision")
-  if length > 80 || (tag != 14 && tag != 15 && length != 0) then
+  if length > 80 || (!pointing && tag != 14 && tag != 15 && length != 0) then
     throw (malformed 40 "key label length")
-  if tag != 14 && editor != 0 then throw (malformed 44 "unexpected editor")
+  if !pointing && tag != 14 && editor != 0 then throw (malformed 44 "unexpected editor")
+  let length := if pointing then 0 else length
+  let editor := if pointing then 0 else editor
   lim.check .paragraphBytes length.toNat
   let (bytes,r) ← r.bytesN length.toNat
   let some label := String.fromUTF8? bytes | throw (malformed 48 "invalid UTF-8")
@@ -158,6 +171,15 @@ def decode (lim : Limits) (b : ByteArray) : Result Event :=
       if r.pos = b.size ∧ e.label.utf8ByteSize ≤ 80 ∧ e.label.utf8ByteSize ≤ lim.paragraphBytes then
         .ok {e with raw := e.raw.clamp lim}
       else .error (malformed r.pos "inconsistent event size")
+
+/-- The stamp of a record about the pointer, if it has one: whole milliseconds of the clock of AppKit, modulo 2³².
+Nothing else has one. -/
+def stamp? (b : ByteArray) : Option UInt32 :=
+  match (Reader.ofBytes b "AppKit").u32le,(Reader.ofBytesAt b 40 "AppKit").u32le,
+      (Reader.ofBytesAt b 44 "AppKit").u32le with
+  | .ok (tag,_),.ok (stamped,_),.ok (stamp,_) =>
+    if 8 ≤ tag && tag ≤ 13 && stamped == 1 then some stamp else none
+  | _,_,_ => none
 
 /-- The field reader reached the end of this exact input. -/
 def Consumed (lim : Limits) (b : ByteArray) : Prop :=
@@ -235,6 +257,124 @@ theorem decode_plain {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim 
   intro same
   obtain ⟨x,raw⟩ := clamp_plain _ _ _ same
   exact parse_plain lim b x _ ok raw
+
+private theorem parse_unstamped (lim : Limits) (b : ByteArray) :
+    All (fun v => ∀ q, v.1.raw = .pointer q → q.gestureTimeMs = none) (parse lim b) := by
+  unfold parse
+  dsimp only
+  repeat' first
+    | exact All.error _
+    | refine All.bind fun _ => ?_
+    | refine All.pure ?_
+    | refine All.ite ?_ ?_
+    | split
+  all_goals intro q eq; cases eq
+  all_goals rfl
+
+/-- What the program gets of a pointer has no stamp. So taps, drags and gestures are measured by the clock of the
+host, whatever the record says. -/
+theorem decode_unstamped {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim b = .ok e)
+    (q : PointerEvent) (is : e.raw = .pointer q) : q.gestureTimeMs = none := by
+  unfold decode at h
+  repeat' split at h
+  all_goals try contradiction
+  rename_i v _ ok _
+  cases h
+  have plain := parse_unstamped lim b _ ok
+  dsimp only at is plain
+  revert is plain
+  generalize v.raw = raw
+  intro is plain
+  cases raw with
+  | pointer p => simp only [RawEvent.clamp,RawEvent.pointer.injEq] at is; rw [← is]; exact plain p rfl
+  | window w => cases w <;> cases is
+  | _ => cases is
+
+private theorem parse_tag (lim : Limits) (b : ByteArray) (v : Event × Reader) (h : parse lim b = .ok v) :
+    ∃ tag r, (Reader.ofBytes b "AppKit").u32le = .ok (tag,r) ∧ tag ≤ 16 := by
+  unfold parse at h
+  dsimp only at h
+  cases first : (Reader.ofBytes b "AppKit").u32le with
+  | error e => rw [first] at h; cases h
+  | ok p =>
+    obtain ⟨tag,r⟩ := p
+    refine ⟨tag,r,rfl,?_⟩
+    rw [first] at h
+    apply Classical.byContradiction
+    intro over
+    have over : (tag == 0 || decide (tag > 16)) = true := by
+      have : tag > 16 := by simpa using over
+      simp [this]
+    simp only [over,bind,Except.bind,throw,throwThe,MonadExceptOf.throw,↓reduceIte] at h
+    repeat' split at h
+    all_goals contradiction
+
+/-- A record that is read here has one of the tags of its table in the first word. -/
+theorem decode_tag {lim : Limits} {b : ByteArray} {e : Event} (h : decode lim b = .ok e) :
+    ∃ tag r, (Reader.ofBytes b "AppKit").u32le = .ok (tag,r) ∧ tag ≤ 16 := by
+  obtain ⟨_,_,⟨_,_,ok,_⟩,_⟩ := decode_ok h
+  exact parse_tag lim b _ ok
+
+private theorem All.ok {α β : Type} {P : β → Prop} {a : α} {f : α → Result β} (h : All P (f a)) :
+    All P (Except.ok a >>= f) := h
+
+private theorem All.if {α : Type} {P : α → Prop} {c : Prop} [Decidable c] {x y : Result α}
+    (h : c → All P x) (k : ¬c → All P y) : All P (if c then x else y) := by
+  split
+  · exact h ‹_›
+  · exact k ‹_›
+
+private theorem parse_shape (lim : Limits) (b : ByteArray) (v : Event × Reader) (h : parse lim b = .ok v) {tag r}
+    (first : (Reader.ofBytes b "AppKit").u32le = .ok (tag,r)) (low : 8 ≤ tag.toNat) (high : tag.toNat ≤ 13) :
+    (∃ q, v.1.raw = .pointer q) ∨ ∃ q, v.1.raw = .scroll q := by
+  have cases_ : tag = 8 ∨ tag = 9 ∨ tag = 10 ∨ tag = 11 ∨ tag = 12 ∨ tag = 13 := by
+    simp only [← UInt32.toNat_inj]
+    have : (8 : UInt32).toNat = 8 ∧ (9 : UInt32).toNat = 9 ∧ (10 : UInt32).toNat = 10 ∧ (11 : UInt32).toNat = 11 ∧
+      (12 : UInt32).toNat = 12 ∧ (13 : UInt32).toNat = 13 := ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
+    omega
+  revert h
+  suffices All (fun v => (∃ q, v.1.raw = .pointer q) ∨ ∃ q, v.1.raw = .scroll q) (parse lim b) from this v
+  unfold parse
+  dsimp only
+  rw [first]
+  refine All.ok ?_
+  dsimp only
+  repeat' first
+    | exact All.error _
+    | refine All.bind fun _ => ?_
+    | exact All.pure (.inl ⟨_,rfl⟩)
+    | exact All.pure (.inr ⟨_,rfl⟩)
+    | refine All.if (fun _ => ?_) (fun _ => ?_)
+    | split
+  all_goals first
+    | exact absurd low (by decide)
+    | exact absurd low (by rw [beq_iff_eq.mp ‹(tag == 1) = true›]; decide)
+    | exact absurd high (by rw [beq_iff_eq.mp ‹(tag == 16) = true›]; decide)
+    | (exfalso
+       rcases cases_ with rfl | rfl | rfl | rfl | rfl | rfl <;> contradiction)
+
+/-- Only a record about the pointer has a stamp: an event of the pointer or of its wheel. -/
+theorem decode_stamped {lim : Limits} {b : ByteArray} {e : Event} {t : UInt32} (h : decode lim b = .ok e)
+    (has : stamp? b = some t) : (∃ q, e.raw = .pointer q) ∨ ∃ q, e.raw = .scroll q := by
+  obtain ⟨tag,r,first,_⟩ := decode_tag h
+  unfold stamp? at has
+  rw [first] at has
+  split at has
+  · rename_i read _ _
+    cases read
+    split at has
+    · rename_i range
+      simp only [Bool.and_eq_true,decide_eq_true_eq,UInt32.le_iff_toNat_le] at range
+      unfold decode at h
+      repeat' split at h
+      all_goals try contradiction
+      rename_i v _ ok _
+      cases h
+      rcases parse_shape lim b _ ok first range.1.1 range.1.2 with ⟨q,is⟩ | ⟨q,is⟩
+      · dsimp only at is ⊢; exact .inl ⟨_,by rw [is]; rfl⟩
+      · dsimp only at is ⊢; exact .inr ⟨_,by rw [is]; rfl⟩
+    · cases has
+  · cases has
 
 end Event
 end LeanGtk.Mac

@@ -1,4 +1,6 @@
 import LeanGtk.Backend.Mac.Menu
+import LeanGtk.Backend.Mac.History
+import LeanGtk.View.Primitives
 import Tests.Kit.Suite
 
 /-! # Native menu publication and callback validation (Plan.md §3.4, §4.6 H-7, §4.10 B-9) -/
@@ -205,6 +207,91 @@ private def lateToken : Bool := Id.run do
   let some (same,11) := s.late start 1 1 .other | return false
   return same.issued == 4
 
+-- Each update changes the first row. The second row keeps its key, title
+-- and hint while its activated handler captures the current model.
+private abbrev Input := Nat × Option UserActivation
+private abbrev Session := LeanGtk.Mac.Backend.State Nat Input Empty Unit .default
+
+private def menuApp : Program Nat Input Empty Unit where
+  init := (0,[])
+  scene n := Window "Menu" (Text (toString n))
+  subscriptions _ := [.activated fun _ token => (90,some token)]
+  update msg n :=
+    (n + 1,match msg.2 with
+      | some token => [.clipboardWrite token (toString msg.1)]
+      | none => [])
+
+private def services : LeanGtk.Mac.Service.Config Nat Input where
+  menu := some fun n => MenuCommands.build n [
+    {group := "edit",key := "change",title := toString n,message := (80,none)},
+    {group := "edit",key := "copy",title := "Copy",message := (70,none),
+     activated := some fun token => (n,some token)}]
+
+private def selected (s : Session) (revision : UInt64) (tag : UInt32) (why : Activation.Cause)
+    (expected : Nat) (grant : Bool) : Option Session := do
+  let bytes := LeanGtk.Mac.Service.menuRecord revision tag why
+  let action := LeanGtk.Mac.Backend.admissionActions s (.display bytes)
+  let (next,out) ← (LeanGtk.Mac.Backend.step s (.display bytes)).toOption
+  let #[report] := out.outputs | none
+  let [(id,token)] := report.processed | none
+  let old := s.runtime.host.route.activation
+  let live := next.runtime.host.route.activation
+  guard (next.refused.isEmpty && next.runtime.model == s.runtime.model + 1 &&
+    report.events.isEmpty && report.published && id == expected)
+  if grant then
+    let [.clock stamp,.choice cause] := action | none
+    let t ← token
+    let [record] := report.records | none
+    let .clipboardWrite t' text := record.command | none
+    let .privileged actual (.clipboardWrite payload) := record.request | none
+    guard (stamp == s.runtime.host.clock.now && cause == why && why.byUser &&
+      t.serial == old.issued && live.issued == old.issued + 1 && t == t' && t == actual &&
+      payload == toString expected && text == payload &&
+      live.deadline? .default t == some (stamp + Limits.default.activationWindow))
+  else
+    let [.clock _] := action | none
+    guard (token.isNone && live.issued == old.issued && report.records.isEmpty)
+  return next
+
+private def initialized (face : Face .default) : Option Unit := do
+  let geometry := (((Bytes.Writer.empty 128).u32le 1 |>.zeros 12 |>.i32le 2048 |>.i32le 2048
+    |>.zeros 8 |>.u32le 64).zeros 92).bytes
+  let (s,_) ← (LeanGtk.Mac.Backend.start menuApp {fonts := .single face,controlMotion := false}
+    geometry .ordinary 100 services).toOption
+  let (s,_) ← (LeanGtk.Mac.Backend.step s (.clock 130)).toOption
+  guard (s.installed.revision == 1 && s.runtime.host.clock.now == 30)
+  let s ← selected s 1 2 .mouse 0 true
+  let s ← selected s 1 2 .key 1 true
+  let s ← selected s 1 2 .other 70 false
+  let s ← selected s 4 1 .key 80 false
+  guard (s.installed.revision == 5 && (s.installed.shown 1).isSome)
+  let s ← selected s 1 2 .mouse 4 true
+  guard (s.installed.revision == 6 && (s.installed.shown 1).isNone)
+  let old := LeanGtk.Mac.Service.menuRecord 1 2 .key
+  let bad := (LeanGtk.Mac.Service.menuRecord 6 2 .key).set! 16 3
+  let .error reason := LeanGtk.Mac.Service.decode .default bad | none
+  let (s,rejected) ← (LeanGtk.Mac.Backend.step s (.display bad)).toOption
+  let #[ignored] := rejected.outputs | none
+  guard (reason == .malformed "AppKit" 16 "unknown cause of a menu choice" &&
+    s.refused == [reason] && s.runtime.host.route.activation.issued == 3 &&
+    ignored.processed.isEmpty && ignored.records.isEmpty &&
+    (LeanGtk.Mac.Backend.admissionActions s (.display old)).isEmpty)
+  let (s,out) ← (LeanGtk.Mac.Backend.step s (.display old)).toOption
+  let #[report] := out.outputs | none
+  guard (s.refused == [.notFound "row of a menu choice"] && s.runtime.model == 5 &&
+    report.processed.isEmpty && report.records.isEmpty && s.runtime.host.route.activation.issued == 3)
+  -- An ordinary key enters through the validator with its own event. The
+  -- subscription receives the next serial, not the handler of a stale row.
+  let raw := RawEvent.key {physical := 1,logical := .tab,down := true}
+  let (s,out) ← (s.give raw).toOption
+  let #[report] := out.outputs | none
+  let [event] := report.events | none
+  let [(90,some t)] := report.processed | none
+  let [record] := report.records | none
+  let .privileged actual (.clipboardWrite "90") := record.request | none
+  guard (s.refused.isEmpty && event.raw == raw && Activation.genuine event &&
+    actual == t && t.serial == 3 && s.runtime.host.route.activation.issued == 4)
+
 /-- Portable tests of the native-facing data and Lean-only message lookup. -/
 def suite : Suite where
   name := "mac.menu"
@@ -220,6 +307,10 @@ def suite : Suite where
     let i ← expect "a choice of an older menu finds the same row again or nothing" older
     let j ← expect "four older menus are remembered" forgotten
     let k ← expect "a token for a late choice by mouse or key" lateToken
-    return a+b+c+d+e+f+g+h+i+j+k
+    let bytes ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+    let .ok face := Face.parse .default bytes | return ← expect "menu font" false
+    let l ← expect "initialized backend menu causes, late handlers, eviction and ordinary keys"
+      (initialized face).isSome
+    return a+b+c+d+e+f+g+h+i+j+k+l
 
 end Tests.Mac.Menu

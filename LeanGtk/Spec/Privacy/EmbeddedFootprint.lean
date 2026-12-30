@@ -20,7 +20,8 @@ def EmbeddedFootprint {σ μ ε ρ : Type} {lim : Limits}
 /-- PRIMARY SPEC
 C-0, R-PDF-10. Starting from a fresh model and every accepted embedded
 step expose only native presentation, ordered host operations, cancellations,
-diagnostics and scheduling. An out-of-order call yields only an error. -/
+diagnostics and scheduling. An out-of-order call yields only an error, and so does a turn that the limits
+refuse (`embed_step_admission`). -/
 def embedded_footprint : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits),
     (∀ (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) model commands,
@@ -29,7 +30,9 @@ def embedded_footprint : Prop :=
     ∀ (s : Embed.Session σ μ ε ρ lim) input,
       match s.select input with
       | .error e => s.step input = .error e
-      | .ok next => ∃ turn, s.step input = .ok turn ∧
+      | .ok next => match s.verdict next with
+        | .error e => s.step input = .error e
+        | .ok () => ∃ turn, s.step input = .ok turn ∧
           EmbeddedFootprint s.program (Runtime.step s.program s.state next s.deferred) turn
 
 /-- PRIMARY SPEC

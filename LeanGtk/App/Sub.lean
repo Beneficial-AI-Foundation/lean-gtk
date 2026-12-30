@@ -187,6 +187,108 @@ theorem within_within (here : WindowKey → Bool) (sub : Sub μ) :
   · simp [within,s,twice]
   · cases sub <;> simp_all [within,heard,bare]
 
+/-- `n` and what a subscription counts for `Limits.nodes`: one, one for each `.inWindow` around it, and for the
+commands of a window one for each entry of their lists. -/
+def weigh (n : Nat) : Sub μ → Nat
+  | .inWindow _ sub => sub.weigh (n+1)
+  | .commands set => n + 1 + set.shortcuts.bindings.length + set.shortcuts.conflicts.length +
+      set.activated.keys.length + set.activated.rows.length
+  | _ => n+1
+
+/-- What a list of subscriptions counts for `Limits.nodes`. -/
+def total (subs : List (Sub μ)) : Nat := subs.foldl weigh 0
+
+private theorem weigh_eq (n : Nat) (sub : Sub μ) : sub.weigh n = n + sub.weigh 0 := by
+  induction sub generalizing n with
+  | inWindow _ sub ih => rw [weigh,weigh,ih,ih (0+1)]; omega
+  | commands => simp only [weigh]; omega
+  | _ => rfl
+
+/-- The total is a sum over the list. -/
+theorem total_eq (subs : List (Sub μ)) : total subs = (subs.map (weigh 0)).sum := by
+  have go (n : Nat) : subs.foldl weigh n = n + (subs.map (weigh 0)).sum := by
+    induction subs generalizing n with
+    | nil => rfl
+    | cons s subs ih => rw [List.foldl_cons,ih,weigh_eq,List.map_cons,List.sum_cons,Nat.add_assoc]
+  exact (go 0).trans (Nat.zero_add _)
+
+/-- So a list is no longer than its total. -/
+theorem length_total (subs : List (Sub μ)) : subs.length ≤ total subs := by
+  have one (sub : Sub μ) : 1 ≤ sub.weigh 0 := by
+    cases sub with
+    | inWindow _ sub => rw [weigh,weigh_eq]; omega
+    | commands => simp only [weigh]; omega
+    | _ => exact Nat.le_refl _
+  rw [total_eq]
+  induction subs with
+  | nil => exact Nat.le_refl _
+  | cons s subs ih => have := one s; simp only [List.length_cons,List.map_cons,List.sum_cons]; omega
+
+/-- And the lists of the commands of a window are not longer either. -/
+theorem commands_total {subs : List (Sub μ)} {set : CommandSet μ} (mem : .commands set ∈ subs) :
+    set.shortcuts.bindings.length + set.shortcuts.conflicts.length + set.activated.keys.length +
+      set.activated.rows.length < total subs := by
+  rw [total_eq]
+  induction subs with
+  | nil => simp at mem
+  | cons s subs ih =>
+    rw [List.map_cons,List.sum_cons]
+    rcases List.mem_cons.mp mem with rfl | mem
+    · simp only [weigh]; omega
+    · have := ih mem; omega
+
+end Sub
+
+/-! ## What subscriptions can say (review/PLAN.md §4b.inv) -/
+
+/-- Every message of these commands satisfies `Q`, with the token of the user's action or without it. -/
+structure CommandSet.Gives {μ : Type} (Q : μ → Prop) (set : CommandSet μ) : Prop where
+  shortcuts : ∀ b ∈ set.shortcuts.bindings, Q b.message
+  keys : ∀ f token, some f ∈ set.activated.keys → Q (f token)
+  rows : ∀ ref f token, (ref,some f) ∈ set.activated.rows → Q (f token)
+
+namespace Sub
+variable {μ : Type} {Q : μ → Prop}
+
+/-- Every message of this subscription satisfies `Q`. -/
+def Gives (Q : μ → Prop) : Sub μ → Prop
+  | .frames f => ∀ x, Q (f x)
+  | .every _ msg => Q msg
+  | .rawKeys f => ∀ x, Q (f x)
+  | .windowEvents f => ∀ x, Q (f x)
+  | .appearance f => ∀ x, Q (f x)
+  | .activated f => ∀ e token, Q (f e token)
+  | .scale f => ∀ x, Q (f x)
+  | .fullScreen f => ∀ on, Q (f on)
+  | .commands set => set.Gives Q
+  | .inWindow _ sub => sub.Gives Q
+
+/-- A weaker property. -/
+theorem Gives.mono {R : μ → Prop} (says : ∀ m, Q m → R m) {sub : Sub μ} (h : sub.Gives Q) : sub.Gives R := by
+  induction sub with
+  | every => exact says _ h
+  | activated => exact fun e token => says _ (h e token)
+  | commands => exact ⟨fun b mem => says _ (h.shortcuts b mem),fun f t mem => says _ (h.keys f t mem),
+      fun r f t mem => says _ (h.rows r f t mem)⟩
+  | inWindow _ _ ih => exact ih h
+  | _ => exact fun x => says _ (h x)
+
+theorem Gives.bare {sub : Sub μ} (h : sub.Gives Q) : sub.bare.Gives Q := by
+  induction sub with
+  | inWindow _ _ ih => exact ih h
+  | _ => exact h
+
+/-- What one window hears of a list has only messages of the list. -/
+theorem resolve_gives {subs : List (Sub μ)} (h : ∀ s ∈ subs, s.Gives Q) (here : WindowKey → Bool) :
+    ∀ s ∈ resolve here subs, s.Gives Q := by
+  rw [resolve_eq]
+  intro s mem
+  obtain ⟨t,here',rfl⟩ := List.mem_map.mp mem
+  unfold within
+  split
+  · exact (h t here').bare
+  · exact h t here'
+
 end Sub
 
 end LeanGtk

@@ -32,6 +32,7 @@ extern int lgtk_test_leave(char step);
 extern int lgtk_test_client(int *context, long ranges[4], double caret[4]);
 extern int lgtk_test_typed(char *out, size_t size);
 extern int lgtk_test_pointer(char step);
+extern double lgtk_test_uptime(void);
 extern int lgtk_test_shape(uint32_t *shape, uint32_t *own);
 extern int lgtk_test_warp(double x, double y);
 extern int lgtk_test_over(double x, double y, int *over, int *real);
@@ -44,6 +45,7 @@ _Static_assert(offsetof(lgtk_mac_event, x) == 16, "geometry offset");
 _Static_assert(offsetof(lgtk_mac_event, scale64) == 32, "scale offset");
 _Static_assert(offsetof(lgtk_mac_event, editor) == 44, "editor offset");
 _Static_assert(offsetof(lgtk_mac_event, text) == 48, "key bytes offset");
+_Static_assert(offsetof(lgtk_mac_event, stamped) == 40 && offsetof(lgtk_mac_event, stamp) == 44, "time offsets");
 _Static_assert(LGTK_MAC_FLAGS == 16 && LGTK_MAC_APPEARANCE == 18 && LGTK_MAC_FULLSCREEN == 19 && LGTK_MAC_ABOUT == 23, "event tags");
 _Static_assert(LGTK_MAC_FILES == 20 && LGTK_MAC_DRAG == 21 && LGTK_FILES == 8, "Mac.Files");
 _Static_assert(LGTK_MAC_MAGNIFY == 22 && offsetof(lgtk_mac_event, dx) == 24, "Mac.Magnify");
@@ -903,6 +905,7 @@ static const char *said(void) {
         } else if (e.tag == LGTK_MAC_KEY_DOWN)
             n += (size_t)snprintf(out + n, sizeof out - n, "k%u%.*s;", e.editor, (int)e.text_size, (const char *)e.text);
         else if (e.tag == LGTK_MAC_KEY_UP) n += (size_t)snprintf(out + n, sizeof out - n, "u%u;", e.editor);
+        else if (e.tag == LGTK_MAC_DOWN && (e.stamped != LGTK_MAC_UNSTAMPED || e.stamp)) return "a time";
         else if (e.tag == LGTK_MAC_DOWN) n += (size_t)snprintf(out + n, sizeof out - n, "d;");
         else if (e.tag == LGTK_MAC_BLUR) n += (size_t)snprintf(out + n, sizeof out - n, "b;");
         if (n > sizeof out - 256) return "too much";
@@ -1068,6 +1071,19 @@ static uint32_t shape_now(void) {
     return lgtk_test_shape(&shape, &own) ? 99 : shape;
 }
 
+/* The next record of this kind has a time between `from` and now, by the clock of the events. The event was
+   made with systemUptime. */
+static int timed(uint32_t tag, uint32_t from) {
+    lgtk_mac_event e, now;
+    do {
+        if (lgtk_mac_next(&e, 0)) return 0;
+    } while (e.tag != tag);
+    lgtk_mac_stamp(lgtk_test_uptime(), &now);
+    if (e.stamped == LGTK_MAC_STAMPED && now.stamped == LGTK_MAC_STAMPED && e.stamp - from <= now.stamp - from) return 1;
+    fprintf(stderr, "AppKit time: %u, %u between %u and %u\n", e.stamped, e.stamp, from, now.stamp);
+    return 0;
+}
+
 /* One shape through every event. 0, or the number of the first step whose cursor is wrong, and the shape of that. */
 static int shape_steps(uint32_t i, uint32_t want, uint32_t *seen) {
 #define STEP(n, call, shape) do { if ((call) || (*seen = shape_now()) != (shape)) return n; } while (0)
@@ -1091,6 +1107,11 @@ static int pointer_shapes(void) {
     if (lgtk_test_warp(-60, 50)) puts("AppKit pointer: the real pointer cannot be moved away here");
     usleep(200000);
     CHECK(lgtk_test_pointer('o') == 0);
+    lgtk_mac_event start;
+    while (!lgtk_mac_next(&start, 0)) {} /* The real pointer may have been here. */
+    lgtk_mac_stamp(lgtk_test_uptime(), &start);
+    CHECK(start.stamped == LGTK_MAC_STAMPED && lgtk_test_pointer('e') == 0 && timed(LGTK_MAC_ENTER, start.stamp));
+    CHECK(lgtk_test_pointer('l') == 0 && timed(LGTK_MAC_LEAVE, start.stamp));
     CHECK(lgtk_test_pointer('f') == 0 && shape_now() == 98);
     CHECK(lgtk_test_pointer('u') == 0 && lgtk_test_shape(&shape, &own) == 0 && shape == 0); /* a new window */
     /* No cursor for waiting and for help. The corners have theirs from macOS 15 on, all of them. */
@@ -1213,17 +1234,26 @@ static int real_over(double x, double y, int want) {
 /* The only step with the real pointer: whether the shim knows that it is over the content. */
 static int real_pointer(void) {
     CHECK(lgtk_mac_open(200, 100, NULL, 0, 0) == 0);
+    /* The window has a layer-hosting view. Give it an opaque frame before asking
+       WindowServer which window is in front at a point in the content. */
+    uint8_t frame[200 * 100 * 4];
+    memset(frame, 255, sizeof(frame));
+    CHECK(lgtk_mac_present(200, 100, frame, sizeof(frame)) == 0);
     const int inside = real_over(100, 50, 1), above = real_over(100, -10, 0);
+    /* Close even on a mismatch. An unavailable second sample must never
+       mask a wrong first sample, or vice versa. */
+    (void)lgtk_test_warp(-60, 50); /* Never leave it on a title bar: see main. */
+    const int closed = lgtk_mac_close();
+    if (inside == 0 || above == 1)
+        fprintf(stderr, "AppKit real pointer: after 1 s %d over the content, %d over the title bar\n", inside, above);
+    CHECK(inside != 0 && above != 1);
+    CHECK(closed == 0);
     if (inside == -1 || above == -1)
         puts("AppKit real pointer: SKIPPED, the window is not the key window or the pointer cannot be moved here");
     else if (inside != -2) {
-        if (inside != 1 || above != 0)
-            fprintf(stderr, "AppKit real pointer: after 1 s %d over the content, %d over the title bar\n", inside, above);
         CHECK(inside == 1 && above == 0);
         puts("AppKit real pointer: over the content, and not over the title bar OK");
     }
-    (void)lgtk_test_warp(-60, 50); /* Never leave it on a title bar: see main. */
-    CHECK(lgtk_mac_close() == 0);
     return 0;
 }
 

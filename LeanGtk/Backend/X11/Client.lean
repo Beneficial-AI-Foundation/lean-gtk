@@ -375,7 +375,8 @@ private def mapping : EventData → Bool
 
 private def State.monitorChange (s : State lim) (event : ServerEvent) (n : Nat) :
     Option RandR.Change := do
-  guard ((← s.monitors.selected) ≤ n)
+  let first ← s.monitors.selected
+  guard (0 < first ∧ first ≤ n ∧ s.monitors.version.any RandR.Version.supported)
   RandR.change? (← s.monitors.extension?) s.choice.screen.root event
 
 /-- Filter events by generation before the backend-specific input translation. This is the whole
@@ -543,7 +544,9 @@ def State.receiveSettings (s : State lim) (r : Reader) : Result (Progress lim) :
   let .ready t msg next := progress | return progress
   let some watch := t.settings | return .ready t msg next
   if let .response d := msg then
-    if watch.matchesDelivery d then
+    -- The manager watch never issues RandR requests. A stale watch serial
+    -- cannot suppress a monitor reply or consume it as a property answer.
+    if watch.matchesDelivery d && !(d.entry.reply matches some (.randr _)) then
       if t.closed && !watch.recoverable d then return .ready t msg next
       let settings := (watch.delivered d).coordinate s.peers.watching?
       -- A watch reply cannot complete a clipboard or XDND transaction.
@@ -758,6 +761,81 @@ theorem State.issue_ok (s : State lim) (op : Sequence.Operation) (auth : List Ha
   cases ok
   exact ⟨live,by assumption,rfl,rfl,rfl,live⟩
 
+/-- The question that a barrier asks is one or two words long. -/
+theorem fence_size {caps : Request.Caps} {b : ByteArray}
+    (ok : WindowRequest.getInputFocus.encode lim caps = .ok b) : b.size ≤ 8 ∧ b.size ≤ lim.displayReply := by
+  obtain ⟨_,l,_,_,_,_,_,fits,size,_⟩ := WindowRequest.wire _ _ _ _ ok
+  have : (WindowRequest.fields .getInputFocus).bodySize = 0 := rfl
+  have : l.headerSize ≤ 8 := by cases l <;> simp [Request.Length.headerSize]
+  exact ⟨by omega,fits⟩
+
+/-- The packet that hands over a segment has at most four words. -/
+theorem State.issue_attach_size {s : State lim} {e : Shm.Extension} {w : Write lim}
+    (ok : s.issue (.shm e (.attachFd 0)) = .ok (some w)) (made : w.created.isSome = true) :
+    w.bytes.size ≤ 16 := by
+  obtain ⟨_,_,encoded,rest⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ (s.issue_ok _ _ _ _ ok).2.1
+  have normal : w.out.sent.entry.sync = false := by
+    cases sync : w.out.sent.entry.sync with
+    | false => rfl
+    | true =>
+      rw [ite_eq_left sync] at rest
+      simp [Write.created,rest.2.1] at made
+  obtain ⟨id,op⟩ := Resources.issue_attach (s.issue_ok _ _ _ _ ok).2.1 normal
+  rw [op] at encoded
+  obtain ⟨_,_,l,_,_,_,_,_,_,size,_⟩ := Shm.Operation.wire encoded
+  have : ((Shm.Operation.attachFd id).fields e.opcode).bodySize = 8 := by
+    simp [Shm.Operation.fields,Fields.bodySize,Fields.w32,Fields.w16,Fields.w8]
+    rfl
+  have : l.headerSize ≤ 8 := by cases l <;> simp [Request.Length.headerSize]
+  unfold Write.bytes
+  omega
+
+/-- The answer that follows the segments is asked for with one or two words. -/
+theorem State.issue_fence_size {s : State lim} {w : Write lim}
+    (ok : s.issue (.window .getInputFocus) = .ok (some w)) : w.bytes.size ≤ 8 := by
+  have issued := (s.issue_ok _ _ _ _ ok).2.1
+  obtain ⟨_,_,encoded,rest⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ issued
+  have op : w.out.op = .window .getInputFocus := by
+    cases sync : w.out.sent.entry.sync with
+    | true => rw [ite_eq_left sync] at rest; exact rest.2.2
+    | false =>
+      obtain ⟨a,op,code⟩ := Resources.issue_window_opcode issued sync
+      rw [op]
+      cases a <;> first | rfl | (simp [WindowRequest.opcode] at code)
+  rw [op] at encoded
+  exact (fence_size encoded).1
+
+private theorem fence_issued {seq : Sequence.State} {caps : Request.Caps} {x : Sequence.Sent}
+    (ok : seq.issue lim caps (.window .getInputFocus) 0 = .ok (some x)) :
+    x.bytes.size ≤ lim.displayReply := by
+  cases sync : x.entry.sync with
+  | true => exact (fence_size ((Sequence.State.issue_ok ok).2.2.2.2.2.2.2 sync)).2
+  | false => exact (fence_size (Resources.packet_ok ok sync)).2
+
+private theorem watch_size {s : SettingsWatch.State lim} {seq : Sequence.State} {caps : Request.Caps}
+    {w : SettingsWatch.Write lim} (ok : s.poll seq caps = .ok (some w)) :
+    w.bytes.size ≤ lim.displayReply := by
+  simp only [SettingsWatch.State.poll,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; done)
+    | (cases ok; exact fence_issued (by assumption))
+    | (cases ok; exact (Limits.check_eq_ok_iff ..).mp (by assumption))
+
+/-- The settings watch keeps its whole batch within the display limit. -/
+theorem State.pollSettings_size {s t : State lim} {b : ByteArray}
+    (ok : s.pollSettings = .ok (some (t,b))) : b.size ≤ lim.displayReply := by
+  simp only [State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok
+  split at ok
+  case h_2 => cases ok
+  split at ok <;> try contradiction
+  rename_i poll
+  split at ok <;> cases ok
+  exact watch_size poll
+
 /-- A routed event has a unique in-window serial, and its window still
 belongs to the generation that was alive at that serial. -/
 theorem State.route_window (s : State lim) (e ev : ServerEvent) (h : Handle) (n : Nat)
@@ -825,6 +903,51 @@ theorem State.receive_ok (s : State lim) (r : Reader) (p : Progress lim)
     intro err e
     simp [e,terminal]
 
+
+private theorem decoded_shrinks {s : State lim} {r next : Reader} {t : State lim} {m : Message}
+    (read : Read s r (.ready t m next)) : next.bytes = r.bytes ∧ next.remaining < r.remaining := by
+  have packet {p : Packet} {u : Reader} (ok : Packet.read lim r = .ok (p,u)) :
+      u.bytes = r.bytes ∧ u.remaining < r.remaining :=
+    have h := Packet.inspect_ok (Packet.read_ok ok)
+    ⟨h.1.bytes,h.2.2.2.2.2.2.2⟩
+  rcases read with ⟨d,ok,_⟩ | ⟨e,ok,_⟩
+  · unfold Sequence.State.read at ok
+    dsimp only at ok
+    repeat' split at ok
+    all_goals try contradiction
+    · cases ok
+      have reply := ‹Reply.read lim _ r = .ok _›
+      unfold Reply.read at reply
+      repeat' split at reply
+      all_goals first | contradiction | skip
+      dsimp only at reply
+      split at reply <;> cases reply
+      exact packet (by assumption)
+    · cases ok
+      have reply := ‹ServerError.read lim r = .ok _›
+      unfold ServerError.read at reply
+      repeat' split at reply
+      all_goals first | contradiction | (cases reply; exact packet (by assumption))
+  · unfold ServerEvent.read at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    dsimp only at ok
+    split at ok <;> cases ok
+    exact packet (by assumption)
+
+/-- Each packet that this connection takes leaves fewer bytes unread, of the same array. -/
+theorem State.receiveKeyed_shrinks {s t : State lim} {r next : Reader} {msg : Message}
+    (ok : s.receiveKeyed r = .ok (.ready t msg next)) : next.bytes = r.bytes ∧ next.remaining < r.remaining := by
+  obtain ⟨_,_,ok,_⟩ := State.receiveKeyed_ok _ _ _ _ _ ok
+  obtain ⟨_,_,ok,_⟩ := State.receivePeers_ok _ _ _ _ _ ok
+  obtain ⟨_,ok,_⟩ := State.receiveShared_ok _ _ _ _ _ ok
+  simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i progress first
+  have k := (State.receive_ok _ _ _ first).2
+  repeat' split at ok
+  all_goals cases ok
+  all_goals exact decoded_shrinks k
 
 /-- Accept only the pending conversion of this exact owner generation.
 The session must supply its confirmed board or none for a refusal, e.g.
@@ -1273,5 +1396,1501 @@ theorem State.receive_refused (s t : State lim) (r next : Reader) (d : Sequence.
       exact step.symm
     · simp [eq,same] at step
       exact step.symm
+
+/-- Only the first query for RANDR can enter the connection. A
+synchronization in place of the query leaves discovery pending at the caller. -/
+theorem State.issue_randr_discovery (s : State lim) (auth : List Handle) (tag : Nat)
+    (w : Write lim) (ok : s.issue (.graphics RandR.query) auth tag = .ok (some w))
+    (normal : w.retry = false) :
+    s.monitors.query = none ∧ s.monitors.extension? = none ∧
+    w.state.monitors = {s.monitors with query := some s.seq.next} ∧ w.out.sent.serial = s.seq.next ∧
+    w.out.op = .graphics RandR.query := by
+  obtain ⟨live,issued,_⟩ := s.issue_ok _ _ _ _ ok
+  have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ issued normal (.inl rfl)
+  have serial := (Resources.issue_ok _ _ _ _ _ _ _ _ issued).2.1
+  have commit : s.monitors.issued s.choice.screen.root w.out.sent.serial (.graphics RandR.query) =
+      .ok w.state.monitors := by
+    rw [← same]
+    simp only [issue,live,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok <;> assumption
+  simp only [Monitors.issued,RandR.query,bne_self_eq_false,Bool.false_eq_true,↓reduceIte,
+    bind,Except.bind,pure,Except.pure] at commit
+  split at commit <;> try contradiction
+  rename_i fresh
+  simp at fresh
+  exact ⟨fresh.1,fresh.2,by rw [← Except.ok.inj commit,serial],serial,same⟩
+
+/-- The query field records the exact submitted serial, with no previous endpoint. -/
+theorem State.issue_randr_query (s : State lim) (auth : List Handle) (tag : Nat)
+    (w : Write lim) (ok : s.issue (.graphics RandR.query) auth tag = .ok (some w))
+    (normal : w.retry = false) :
+    s.monitors.query = none ∧ s.monitors.extension? = none ∧
+    w.state.monitors.query = some s.seq.next ∧ w.out.sent.serial = s.seq.next ∧
+    w.out.op = .graphics RandR.query := by
+  obtain ⟨q,e,m,n,op⟩ := s.issue_randr_discovery auth tag w ok normal
+  exact ⟨q,e,by rw [m],n,op⟩
+
+/-- A non-barrier RandR operation has the negotiated endpoint, version
+and fixed wire fields. SelectInput records its own absolute serial. -/
+def Negotiated (s : State lim) (ext : RandR.Extension) (root : UInt32)
+    (v : Option RandR.Version) (op : RandR.Operation) (w : Write lim) : Prop :=
+  s.monitors.extension? = some ext ∧ ext.valid = true ∧ root = s.choice.screen.root ∧
+  root ≠ 0 ∧ s.monitors.version = v ∧
+  (op = .queryVersion → v = none) ∧ (op ≠ .queryVersion → v.any RandR.Version.supported) ∧
+  w.out.sent.serial = s.seq.next ∧ w.out.sent.entry.reply = op.expected.map ReplyKind.randr ∧
+  w.state.seq.pending = s.seq.pending ++ [w.out.sent.entry] ∧
+  RandR.decodeOperation lim s.caps ext w.bytes = .ok (op.target root,op) ∧
+  w.state.monitors = match op with
+    | .selectInput on => {s.monitors with selected := if on then some s.seq.next else none}
+    | _ => s.monitors
+
+/-- A successful issue sends either the barrier or this connection's actual
+RandR request, including the selected screen root and active-monitor flag. -/
+theorem State.issue_randr (s : State lim) (ext : RandR.Extension) (root : UInt32)
+    (v : Option RandR.Version) (op : RandR.Operation) (auth : List Handle) (tag : Nat)
+    (w : Write lim) (ok : s.issue (.randr ext root v op) auth tag = .ok (some w))
+    (normal : w.retry = false) : Negotiated s ext root v op w := by
+  obtain ⟨live,issued,queue,_⟩ := s.issue_ok _ _ _ _ ok
+  have same := Resources.issue_randr issued normal
+  obtain ⟨sent,serial,encoded,_⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ issued
+  rw [same] at sent encoded
+  obtain ⟨valid,nonzero,supported,_,decoded⟩ := RandR.encode_wire encoded
+  obtain ⟨_,items,_,_,_,_,entry,_⟩ := Sequence.State.issue_ok sent
+  split at entry
+  · rw [Write.retry,entry] at normal; cases normal
+  have commit : s.monitors.issued s.choice.screen.root w.out.sent.serial (.randr ext root v op) =
+      .ok w.state.monitors := by
+    rw [← same]
+    simp only [issue,live,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok <;> assumption
+  simp only [Monitors.issued,bind,Except.bind,pure,Except.pure] at commit
+  split at commit <;> try contradiction
+  rename_i checked
+  simp at checked
+  refine ⟨checked.1.2,valid,checked.1.1,nonzero,checked.2,?_,supported,serial,
+    by rw [entry]; rfl,by rw [queue,items],decoded,?_⟩
+  · rintro rfl
+    simp only at commit
+    split at commit <;> try contradiction
+    simpa using (by assumption : ¬ v.isSome = true)
+  · rw [← serial]
+    cases op <;> simp only at commit
+    case queryVersion =>
+      split at commit <;> try contradiction
+      exact (Except.ok.inj commit).symm
+    all_goals exact (Except.ok.inj commit).symm
+
+private theorem State.received_monitors {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    (ok : s.receive r = .ok (.ready t (.response d) next)) :
+    s.seq.read lim r = .ok (d,next) ∧ t.closed = terminal d.response ∧
+    t.settings = s.settings ∧ t.seq = d.state ∧ t.choice = s.choice ∧
+    s.monitors.delivered t.big d = .ok t.monitors := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · cases ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    injection ok with ok
+    injection ok with _ bad _
+    have impossible := s.route_core _ _ (by simp) bad
+    unfold routeCore at impossible
+    revert impossible
+    repeat' split
+    all_goals simp
+  · repeat' split at ok <;> try contradiction
+    cases ok
+    exact ⟨by assumption,rfl,rfl,rfl,rfl,by assumption⟩
+
+/-- The extension answer affects discovery only at the connection's full
+pending query serial. Present codes must pass the RandR extension check. -/
+theorem State.randr_discovery {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq : UInt16} {present : Bool} {major first err : UInt8}
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (value : d.response = .reply ⟨seq,.extension present major first err⟩) :
+    (s.monitors.query = some d.state.acknowledged →
+      t.monitors.query = none ∧
+      t.monitors.extension? = (if present then some ⟨major,first⟩ else none) ∧
+      (present → RandR.Extension.valid ⟨major,first⟩ = true)) ∧
+    (s.monitors.query ≠ some d.state.acknowledged → t.monitors = s.monitors) := by
+  obtain ⟨_,_,_,_,_,h⟩ := received_monitors ok
+  simp only [Monitors.delivered,value,bind,Except.bind,pure,Except.pure] at h
+  by_cases query : s.monitors.query = some d.state.acknowledged
+  · simp only [query,beq_self_eq_true,↓reduceIte] at h
+    cases present
+    · simp only [RandR.discover] at h
+      split at h <;> try contradiction
+      simp [← Except.ok.inj h,query]
+    · cases valid : RandR.Extension.valid ⟨major,first⟩ <;>
+        simp only [RandR.discover,valid,Bool.false_eq_true,↓reduceIte] at h
+      · contradiction
+      split at h <;> try contradiction
+      simp [← Except.ok.inj h,query]
+  · simp only [beq_iff_eq,query,↓reduceIte] at h
+    split at h <;> try contradiction
+    exact ⟨fun yes => absurd yes query,fun _ => (Except.ok.inj h).symm⟩
+
+/-- On the initial discovery path the extension answer leaves no stale
+version or selection serial, even when the extension is absent. -/
+theorem State.discovery_metadata {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq : UInt16} {present : Bool} {major first err : UInt8}
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (value : d.response = .reply ⟨seq,.extension present major first err⟩)
+    (source : s.monitors = {query := some d.state.acknowledged}) :
+    t.monitors = {extension? := if present then some ⟨major,first⟩ else none} ∧
+      (present → RandR.Extension.valid ⟨major,first⟩ = true) := by
+  have valid := ((randr_discovery ok value).1 (by rw [source])).2.2
+  refine ⟨?_,valid⟩
+  obtain ⟨_,_,_,_,_,h⟩ := received_monitors ok
+  cases present
+  · simp only [Monitors.delivered,value,source,beq_self_eq_true,↓reduceIte,RandR.discover,
+      bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    exact (Except.ok.inj h).symm
+  · simp only [Monitors.delivered,value,source,beq_self_eq_true,↓reduceIte,RandR.discover,
+      valid rfl,bind,Except.bind,pure,Except.pure] at h
+    split at h <;> try contradiction
+    exact (Except.ok.inj h).symm
+
+/-- QueryVersion commits the returned version after sequence decoding. -/
+theorem State.randr_version {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq : UInt16} {v : RandR.Version}
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (value : d.response = .reply ⟨seq,.randr (.version v)⟩) :
+    s.seq.read lim r = .ok (d,next) ∧ t.monitors = {s.monitors with version := some v} := by
+  obtain ⟨read,_,_,_,_,h⟩ := received_monitors ok
+  simp only [Monitors.delivered,value,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  exact ⟨read,(Except.ok.inj h).symm⟩
+
+/-- A successful RandR reply survives every client wrapper with its serial,
+negotiation result and payload intact, even if a settings serial coincides. -/
+theorem State.keyed_randr {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {kind : RandR.Expected} {x : Reply}
+    (ok : s.receive r = .ok (.ready t (.response d) next))
+    (entry : d.entry.reply = some (.randr kind)) (reply : d.response = .reply x) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧
+      u.closed = false ∧ u.monitors = t.monitors := by
+  have live := (received_monitors ok).2.1
+  simp only [reply,terminal] at live
+  cases watch : t.settings <;>
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,entry,
+      Bool.not_true,Bool.and_false,Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure,
+      refused,live,stranger?,unkeyed,reply,terminal,Bool.false_and] <;>
+    exact ⟨_,rfl,rfl,rfl⟩
+
+/-- Evidence recovered from a routed monitor message. The absolute serial
+is in the current acknowledgement interval and covers the subscription.
+The packet carries the low 16 bits, without the synthetic event flag. -/
+def MonitorEvent (s : State lim) (r next : Reader) (n : Nat) (kind : RandR.Change) : Prop :=
+  s.seq.acknowledged ≤ n ∧ n < s.seq.next ∧
+  ∃ first ext e, s.monitors.selected = some first ∧ 0 < first ∧ first ≤ n ∧
+    s.monitors.version.any RandR.Version.supported = true ∧ s.monitors.extension? = some ext ∧
+    ServerEvent.read lim r = .ok (e,next) ∧ e.sequence = some n.toUInt16 ∧
+    RandR.Notification ext s.choice.screen.root e kind ∧
+    r.Step 32 next ∧ ∃ p a b bytes, Packet.read lim r = .ok (p,next) ∧
+      p.kind = .event e.code false ∧ p.sequence = n.toUInt16 ∧ e.data = .unknown p.detail bytes ∧
+      p.window.skip 4 = .ok ((),a) ∧ a.bytesN 28 = .ok (bytes,b) ∧ b.pos = b.stop
+
+private theorem State.monitor_event {s : State lim} {e : ServerEvent} {n : Nat}
+    {r next : Reader} {k : RandR.Change} (read : ServerEvent.read lim r = .ok (e,next))
+    (ok : s.route e = .monitor n k) : MonitorEvent s r next n k := by
+  have ok := s.route_core e _ (by simp) ok
+  unfold routeCore at ok
+  split at ok <;> try contradiction
+  rename_i i serial
+  split at ok
+  · split at ok <;> contradiction
+  split at ok
+  · rename_i change hit
+    cases ok
+    simp only [eventSerial] at serial
+    split at serial <;> try contradiction
+    rename_i w wire
+    split at serial <;> try contradiction
+    rename_i cond
+    cases serial
+    simp only [monitorChange,guard,bind,Option.bind,pure,failure] at hit
+    split at hit <;> try contradiction
+    rename_i first selected
+    dsimp only at hit
+    split at hit <;> try contradiction
+    rename_i guarded
+    split at guarded <;> try contradiction
+    rename_i valid
+    split at hit <;> try contradiction
+    rename_i ext found
+    have notice := RandR.change_checked hit
+    obtain ⟨detail,data,shape,_⟩ := notice.2.2.2.2
+    obtain ⟨step,p,a,b,packet,tag,seq,d,skip,chunk,stop⟩ :=
+      ServerEvent.read_extension read notice.high shape
+    refine ⟨Nat.le_add_right _ _,cond.1,first,ext,e,selected,valid.1,valid.2.1,valid.2.2,found,
+      read,by rw [wire,cond.2],notice,step,p,a,b,data,packet,?_,?_,by rw [d,shape],skip,chunk,stop⟩
+    · rw [tag,notice.2.2.1]
+    · rw [cond.2]
+      exact Option.some.inj (seq.symm.trans wire)
+  · repeat' split at ok <;> try contradiction
+
+private theorem State.raw_monitor {s t : State lim} {n : Nat} {k : RandR.Change}
+    {r next : Reader} (raw : s.receive r = .ok (.ready t (.monitor n k) next)) :
+    MonitorEvent s r next n k ∧ t.closed = false := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at raw
+  split at raw <;> try contradiction
+  split at raw <;> try contradiction
+  split at raw
+  · cases raw
+  split at raw
+  · split at raw <;> try contradiction
+    split at raw <;> try contradiction
+    injection raw with ok
+    injection ok with state route cursor
+    subst t next
+    exact ⟨monitor_event (by assumption) route,by simp [route,lost]⟩
+  · repeat' split at raw <;> try contradiction
+    all_goals cases raw
+
+/-- Settings watches and recoverable protocol errors cannot manufacture
+a RandR event or close the connection on one. -/
+theorem State.keyed_monitor {s t : State lim} {n : Nat} {k : RandR.Change}
+    {r next : Reader} (ok : s.receiveKeyed r = .ok (.ready t (.monitor n k) next)) :
+    MonitorEvent s r next n k ∧ t.closed = false := by
+  obtain ⟨_,_,peer,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  rcases h with ⟨rfl,rfl⟩ | ⟨_,_,_,_,_,_,_,bad,_⟩
+  · obtain ⟨_,_,shared,h⟩ := s.receivePeers_ok _ _ _ _ peer
+    rcases h with ⟨rfl,rfl,_⟩ | ⟨_,_,_,_,bad,_⟩
+    · obtain ⟨u,settings,_,h⟩ := s.receiveShared_ok _ _ _ _ shared
+      rcases h with eq | ⟨_,_,_,_,bad,_⟩
+      · rw [eq]
+        simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at settings
+        split at settings <;> try contradiction
+        split at settings <;> try contradiction
+        case h_2 => cases settings; exact raw_monitor (by assumption)
+        rename_i state msg rest raw
+        split at settings
+        · split at settings
+          · repeat' split at settings <;> try contradiction
+            all_goals cases settings
+          · cases settings
+            exact raw_monitor (t := state) raw
+        · cases settings
+          exact raw_monitor raw
+      · contradiction
+    · contradiction
+  · contradiction
+
+/-! ## Correlation across monitor discovery
+
+A proof trace records only successful negotiation writes and answers.
+Barriers, unrelated replies and monitor refreshes do not add discovery
+records. Each write names the whole operation because QueryExtension
+loses its extension name in the pending FIFO. -/
+
+/-- Discovery evidence in chronological order, using absolute serials. -/
+inductive DiscoveryRecord where
+  | sent (serial : Nat) (op : Sequence.Operation)
+  | answered (serial : Nat) (op : Sequence.Operation) (data : ReplyData)
+
+/-- The concrete submission or matched answer behind a discovery record.
+This is local evidence. Ordering and agreement with the current metadata
+are separate session obligations. -/
+def DiscoveryRecord.Realized (lim : Limits) (root : UInt32) : DiscoveryRecord → Prop
+  | .sent n op =>
+    ∃ (s : State lim), ∃ w, s.choice.screen.root = root ∧
+      s.issue op [] 0 = .ok (some w) ∧ w.retry = false ∧ w.out.op = op ∧
+      w.out.sent.serial = n ∧ w.out.sent.entry = op.pending 0
+  | .answered n op data =>
+    ∃ (s t : State lim), ∃ r next d, s.choice.screen.root = root ∧
+      s.receiveKeyed r = .ok (.ready t (.response d) next) ∧
+      d.state.acknowledged = n ∧ d.entry = op.pending 0 ∧
+      Sequence.Matched s.seq n.toUInt16 d.entry d.state ∧
+      d.response = .reply ⟨n.toUInt16,data⟩
+
+/-- A pending entry with its absolute position, including earlier void
+requests. The bounds and the index refer to the very same FIFO. -/
+def Outstanding (q : Sequence.State) (n : Nat) (p : Sequence.Pending) : Prop :=
+  q.acknowledged < n ∧ n < q.next ∧
+    q.pending[n - (q.acknowledged + 1)]? = some p
+
+/-- Setup cannot preload a query, subscription, version or request. -/
+theorem start_fresh {info : Setup.Info} {screen : Nat} {s : State lim}
+    (ok : start lim info screen = .ok s) :
+    s.monitors = {} ∧ s.seq = {} ∧ s.closed = false := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,rfl,rfl⟩
+
+/-- A complete stream setup uses the same successful client initializer. -/
+theorem connect_start {screen : Nat} {s : State lim} {r next : Reader}
+    (ok : connect lim r screen = .ok (s,next)) :
+    ∃ info, Setup.read lim r = .ok (.success info,next) ∧ start lim info screen = .ok s := by
+  simp only [connect,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  rename_i v read _ info success _ _
+  exact ⟨info,by rw [read,← success],by assumption⟩
+
+/-- An append preserves every earlier absolute position. Its sole new
+position holds the entry of this write. -/
+theorem outstanding_push {q t : Sequence.State} {entry p : Sequence.Pending}
+    {n : Nat} (step : Sequence.Push q t entry) :
+    Outstanding t n p ↔ Outstanding q n p ∨ (n = q.next ∧ p = entry) := by
+  have len : q.pending.length = q.count := by simp [Sequence.State.pending,q.size]
+  have position : q.next - (q.acknowledged + 1) = q.pending.length := by
+    unfold Sequence.State.next
+    omega
+  unfold Outstanding
+  rw [step.next,step.acknowledged,step.pending]
+  by_cases before : q.acknowledged < n
+  case neg =>
+    have ne : n ≠ q.next := by unfold Sequence.State.next; omega
+    simp [before,ne]
+  by_cases old : n < q.next
+  · have lt : n - (q.acknowledged + 1) < q.pending.length := by
+      unfold Sequence.State.next at old
+      omega
+    rw [List.getElem?_append_left lt]
+    simp [old,Nat.lt_succ_of_lt old,Nat.ne_of_lt old]
+  by_cases last : n = q.next
+  · subst n
+    rw [position,List.getElem?_append_right (by omega)]
+    simp [Sequence.State.next,eq_comm]
+    omega
+  have outside : ¬n < q.next + 1 := by omega
+  simp [old,last,outside]
+
+/-- Operations that can alter RandR metadata or expect a monitor reply. -/
+def monitorOp : Sequence.Operation → Bool
+  | .graphics op => decide (op = RandR.query)
+  | .randr .. => true
+  | _ => false
+
+private def typed : Option ReplyKind → Bool
+  | some (.randr _) => true
+  | _ => false
+
+private theorem core_window (op : WindowRequest) : typed op.reply = false := by
+  cases op <;> rfl
+
+private theorem core_graphics (op : GraphicsRequest) : typed op.reply = false := by
+  cases op <;> rfl
+
+private theorem other_reply {tag : Nat} {op : Sequence.Operation} (off : monitorOp op = false)
+    (k : RandR.Expected) : (op.pending tag).reply ≠ some (.randr k) := by
+  revert off
+  cases op
+  case randr => simp [monitorOp]
+  all_goals intro off; clear off
+  case window x =>
+    intro h
+    have no := core_window x
+    change x.reply = _ at h
+    rw [h] at no
+    contradiction
+  case graphics x =>
+    intro h
+    have no := core_graphics x
+    change x.reply = _ at h
+    rw [h] at no
+    contradiction
+  case xkb _ x =>
+    change x.reply ≠ _
+    cases x <;> simp [Xkb.Operation.reply]
+  case keySymbols => simp [Sequence.Operation.pending]
+  all_goals
+    simp only [Sequence.Operation.pending]
+    split <;> simp
+
+private theorem unrelated_metadata {m u : Monitors} {root : UInt32} {n : Nat}
+    {op : Sequence.Operation} (off : monitorOp op = false)
+    (ok : m.issued root n op = .ok u) : u = m := by
+  unfold Monitors.issued at ok
+  split at ok
+  · rename_i name
+    have ne : name ≠ "RANDR".toUTF8 := by
+      intro h
+      subst name
+      simp [monitorOp,RandR.query] at off
+    split at ok
+    · exact (Except.ok.inj ok).symm
+    · rename_i same
+      exact False.elim (same (bne_iff_ne.mpr ne))
+  · contradiction
+  · exact (Except.ok.inj ok).symm
+
+/-- The submitted packet advances a live connection by one. A barrier
+and an unrelated operation both preserve the monitor handshake. -/
+structure MonitorWrite (s : State lim) (op : Sequence.Operation) (w : Write lim)
+    (tag : Nat := 0) : Prop where
+  root : w.state.choice.screen.root = s.choice.screen.root
+  live : w.state.closed = false
+  serial : w.out.sent.serial = s.seq.next
+  push : Sequence.Push s.seq w.state.seq w.out.sent.entry
+  barrier : w.retry = true → w.out.sent.entry = Sequence.barrier
+  normal : w.retry = false → w.out.sent.entry = w.out.op.pending tag
+  unchanged : w.retry = true ∨ monitorOp op = false →
+    w.state.monitors = s.monitors ∧ ∀ k, w.out.sent.entry.reply ≠ some (.randr k)
+
+/-- The resource guard cannot turn unrelated requests into a discovery
+query or a typed RandR packet by filling in an ID. -/
+theorem State.monitor_write_tagged {s : State lim} {op : Sequence.Operation} {auth : List Handle}
+    {tag} {w : Write lim} (ok : s.issue op auth tag = .ok (some w)) : MonitorWrite s op w tag := by
+  obtain ⟨_,sent,seq,_,_,live⟩ := s.issue_ok _ _ _ _ ok
+  obtain ⟨issue,serial,_,check⟩ := Resources.issue_ok _ _ _ _ _ _ _ _ sent
+  obtain ⟨push,barrier,normal⟩ := Sequence.State.issue_push issue
+  have state : w.state.choice = s.choice ∧
+      s.monitors.issued s.choice.screen.root w.out.sent.serial w.out.op = .ok w.state.monitors := by
+    simp only [State.issue,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    exact ⟨rfl,by assumption⟩
+  refine ⟨by rw [state.1],live,serial,seq.symm ▸ push,barrier,normal,?_⟩
+  intro other
+  cases retry : w.out.sent.entry.sync
+  · have off : monitorOp op = false := other.resolve_left (by simp [Write.retry,retry])
+    have quiet : monitorOp w.out.op = false := by
+      unfold monitorOp
+      split
+      · rename_i x eq
+        simp only [decide_eq_false_iff_not]
+        rintro rfl
+        have same := Resources.issue_negotiates _ _ _ _ _ _ _ _ sent retry
+          (.inr (by rw [eq]; rfl))
+        rw [← same,eq] at off
+        simp [monitorOp] at off
+      · rename_i e root v request eq
+        rw [Resources.issue_randr_source sent retry eq] at off
+        contradiction
+      · rfl
+    exact ⟨unrelated_metadata quiet state.2,by rw [normal retry]; exact other_reply quiet⟩
+  · rw [ite_eq_left retry] at check
+    have quiet : monitorOp w.out.op = false := by rw [check.2.2]; rfl
+    exact ⟨unrelated_metadata quiet state.2,by rw [barrier retry]; intro k; simp [Sequence.barrier]⟩
+
+/-- The ordinary job queue uses zero as its request tag. -/
+theorem State.monitor_write {s : State lim} {op : Sequence.Operation} {auth : List Handle}
+    {w : Write lim} (ok : s.issue op auth 0 = .ok (some w)) : MonitorWrite s op w :=
+  State.monitor_write_tagged ok
+
+/-- No settings request has been submitted during display discovery. -/
+def State.WatchIdle (s : State lim) : Prop :=
+  ∀ w, s.settings = some w → w.Unissued
+
+/-- A startup watch cannot intercept an ordinary discovery reply. -/
+theorem State.WatchIdle.unmatched {s : State lim} (idle : s.WatchIdle)
+    (d : Sequence.Delivery) : s.settings.any (·.matchesDelivery d) = false := by
+  cases h : s.settings
+  · rfl
+  · exact (idle _ h).unmatched d
+
+/-- A fresh client has no settings transaction. -/
+theorem start_idle {info : Setup.Info} {screen : Nat} {s : State lim}
+    (ok : start lim info screen = .ok s) : s.WatchIdle := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  intro w h
+  contradiction
+
+/-- The ordinary client writer cannot submit watch work. Its normal
+request retains the requested reply kind even when filling IDs. -/
+theorem State.issue_startup {s : State lim} {op : Sequence.Operation} {auth : List Handle}
+    {w : Write lim} (ok : s.issue op auth 0 = .ok (some w)) :
+    w.state.settings = s.settings ∧
+      (w.retry = false → w.out.sent.entry.reply = (op.pending 0).reply) := by
+  refine ⟨?_,Resources.issue_reply (s.issue_ok _ _ _ _ ok).2.1⟩
+  simp only [issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rfl
+
+private theorem State.keyed_delivery {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    (keyed : s.receiveKeyed r = .ok (.ready t (.response d) next)) :
+    s.seq.read lim r = .ok (d,next) ∧ (∀ x, d.response = .reply x → t.closed = false) ∧
+    t.settings = s.settings ∧ t.seq = d.state ∧ t.choice = s.choice ∧
+    ∃ raw, s.receive r = .ok (.ready raw (.response d) next) ∧
+      t.monitors = raw.monitors ∧ t.big = raw.big := by
+  obtain ⟨_,_,peer,h⟩ := s.receiveKeyed_ok _ _ _ _ keyed
+  rcases h with ⟨rfl,rfl⟩ | ⟨_,_,_,_,_,_,_,bad,_⟩
+  case inr => contradiction
+  obtain ⟨_,_,shared,h⟩ := s.receivePeers_ok _ _ _ _ peer
+  rcases h with ⟨rfl,rfl,_⟩ | ⟨_,_,_,_,bad,_⟩
+  case inr => contradiction
+  obtain ⟨u,settings,same,h⟩ := s.receiveShared_ok _ _ _ _ shared
+  have pass : ∀ x, d.response = .reply x → t.closed = u.closed := by
+    intro x reply
+    rcases h with live | ⟨_,_,_,_,bad,err,_⟩
+    · exact live
+    cases bad; rw [reply] at err; contradiction
+  rw [same]
+  simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at settings
+  split at settings <;> try contradiction
+  split at settings
+  case h_2 =>
+    rename_i no
+    cases settings
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  repeat' split at settings <;> try contradiction
+  all_goals cases settings
+  all_goals
+    obtain ⟨read,closed,watch,seq,choice,_⟩ := received_monitors raw
+    refine ⟨read,?_,watch,seq,choice,_,raw,rfl,rfl⟩
+    intro x reply
+    exact (pass x reply).trans (by simpa only [reply,terminal] using closed)
+
+/-- A visible response, including a recovered SHM refusal, has exactly the
+delivery and reader suffix of the original FIFO read. -/
+theorem State.keyed_read {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    (keyed : s.receiveKeyed r = .ok (.ready t (.response d) next)) :
+    s.seq.read lim r = .ok (d,next) :=
+  (State.keyed_delivery keyed).1
+
+/-- A normal reply cannot originate in a settings recovery or be altered
+by peer, shared-memory or keyboard recovery. Recover the same packet,
+negotiation result and connection metadata from the actual client read. -/
+theorem State.keyed_reply {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {x : Reply} (keyed : s.receiveKeyed r = .ok (.ready t (.response d) next))
+    (reply : d.response = .reply x) :
+    s.seq.read lim r = .ok (d,next) ∧ t.closed = false ∧ t.settings = s.settings ∧
+    t.seq = d.state ∧ t.choice = s.choice ∧
+    ∃ raw, s.receive r = .ok (.ready raw (.response d) next) ∧
+      t.monitors = raw.monitors ∧ t.big = raw.big := by
+  obtain ⟨read,live,rest⟩ := State.keyed_delivery keyed
+  exact ⟨read,live x reply,rest⟩
+
+/-- Conversely, an idle watch cannot hide a startup reply. In particular
+the watch has no claim on a resource property read. -/
+theorem State.WatchIdle.pass {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {x : Reply} (idle : s.WatchIdle) (ok : s.receive r = .ok (.ready t (.response d) next))
+    (reply : d.response = .reply x) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.WatchIdle := by
+  obtain ⟨_,live,same,_⟩ := State.received_monitors ok
+  simp only [reply,terminal] at live
+  have clear : t.WatchIdle := by unfold State.WatchIdle; rw [same]; exact idle
+  cases watch : t.settings with
+  | none =>
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,bind,Except.bind,
+      pure,Except.pure,refused,live,stranger?,unkeyed,reply,terminal,Bool.false_and,
+      Bool.false_eq_true,↓reduceIte]
+    unfold State.WatchIdle at clear
+    rw [watch] at clear
+    exact ⟨_,rfl,clear⟩
+  | some w =>
+    have off := (clear w watch).unmatched d
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,off,bind,Except.bind,
+      pure,Except.pure,refused,live,stranger?,unkeyed,reply,terminal,Bool.false_and,
+      Bool.false_eq_true,↓reduceIte]
+    unfold State.WatchIdle at clear
+    rw [watch] at clear
+    exact ⟨_,rfl,clear⟩
+
+/-- All positions after a matched response are unchanged in the old FIFO. -/
+theorem Outstanding.before_match {s t : Sequence.State} {seq : UInt16}
+    {entry p : Sequence.Pending} {n : Nat}
+    (out : Outstanding t n p) (matched : Sequence.Matched s seq entry t) :
+    Outstanding s n p := by
+  obtain ⟨_,_,_,pre,items,_,position⟩ := matched
+  obtain ⟨_,_,hit⟩ := out
+  refine ⟨by omega,by omega,?_⟩
+  rw [items,List.getElem?_append_right (by omega),
+    show n - (s.acknowledged + 1) - pre.length = (n - (t.acknowledged + 1)) + 1 by omega]
+  exact hit
+
+/-- A matched response retires the precise FIFO entry at the absolute
+ticket serial, regardless of how many earlier void requests were skipped. -/
+theorem Outstanding.matched {s : Sequence.State} {d : Sequence.Delivery}
+    {entry : Sequence.Pending} {r next : Reader}
+    (out : Outstanding s d.state.acknowledged entry) (read : s.read lim r = .ok (d,next)) :
+    d.entry = entry := by
+  obtain ⟨_,_,_,pre,items,_,position⟩ := (Sequence.State.read_ok read).1
+  have hit := out.2.2
+  rw [items,show d.state.acknowledged - (s.acknowledged + 1) = pre.length by omega,
+    List.getElem?_append_right (by omega)] at hit
+  simpa only [Nat.sub_self,List.getElem?_cons_zero,Option.some.injEq] using hit
+
+/-- A complete matched reply cannot become an event or a partial packet
+in the client. Local processing may still reject the connection. -/
+theorem State.reply_of_sequence {s : State lim} {d : Sequence.Delivery}
+    {r next : Reader} {x : Reply} {out : Progress lim} (read : s.seq.read lim r = .ok (d,next))
+    (reply : d.response = .reply x) (ok : s.receive r = .ok out) :
+    ∃ client, out = .ready client (.response d) next := by
+  have valid := (Sequence.State.read_ok read).2
+  simp only [Sequence.Delivery.Valid,reply] at valid
+  obtain ⟨_,_,body⟩ := valid
+  unfold Reply.read at body
+  split at body <;> try contradiction
+  rename_i packet rest frame
+  split at body <;> try contradiction
+  rename_i tag
+  simp at tag
+  simp only [receive,Packet.read_ok frame,tag,PacketKind.eventHeader?,Option.isSome_none,
+    Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i decoded
+  rw [read] at decoded
+  cases decoded
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨_,rfl⟩
+
+/-- A matched protocol error remains an error through the ordinary client.
+Local checks can instead reject it without returning any successor. -/
+theorem State.error_of_sequence {s : State lim} {d : Sequence.Delivery}
+    {r next : Reader} {err : ServerError} {out : Progress lim}
+    (read : s.seq.read lim r = .ok (d,next)) (failure : d.response = .error err)
+    (ok : s.receive r = .ok out) : ∃ client, out = .ready client (.response d) next := by
+  have valid := (Sequence.State.read_ok read).2
+  simp only [Sequence.Delivery.Valid,failure] at valid
+  obtain ⟨_,_,body⟩ := valid
+  unfold ServerError.read at body
+  split at body <;> try contradiction
+  rename_i packet rest frame
+  split at body <;> try contradiction
+  rename_i tag
+  simp only [Bool.and_eq_true,beq_iff_eq] at tag
+  simp only [receive,Packet.read_ok frame,tag.1.1,PacketKind.eventHeader?,Option.isSome_none,
+    Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i decoded
+  rw [read] at decoded
+  cases decoded
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨_,rfl⟩
+
+/-- Opcode overlap with any extension whose errors can be recovered.
+It includes metadata invalid even for core requests, such as opcode 98. -/
+def State.recoveryOpcode (s : State lim) (opcode : UInt8) : Bool :=
+  s.shm.extension?.any (·.opcode == opcode) ||
+  s.xkb.extension?.any (·.opcode == opcode) ||
+  s.present.extension?.any (·.opcode == opcode)
+
+/-- An error without a foreign window, watch ticket or recovery opcode
+survives all decoder wrappers unchanged and closes the connection. -/
+theorem State.WatchIdle.fatal_local {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {err : ServerError} (idle : s.WatchIdle) (ok : s.receive r = .ok (.ready t (.response d) next))
+    (failure : d.response = .error err) (peer : s.stranger? d = none)
+    (distinct : s.recoveryOpcode d.entry.opcode = false) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.closed = true ∧
+      s.unpaced d = false := by
+  obtain ⟨_,closed,same,_⟩ := State.received_monitors ok
+  simp only [failure,terminal] at closed
+  simp only [recoveryOpcode,Bool.or_eq_false_iff] at distinct
+  obtain ⟨⟨shm,xkb⟩,present⟩ := distinct
+  have clear : t.WatchIdle := by unfold State.WatchIdle; rw [same]; exact idle
+  cases watch : t.settings with
+  | none =>
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,bind,Except.bind,
+      pure,Except.pure,refused,closed,peer,unkeyed,failure,terminal,shm,xkb,Bool.and_false,
+      Bool.false_eq_true,↓reduceIte,unpaced,present]
+    exact ⟨_,rfl,rfl,trivial⟩
+  | some w =>
+    have off := (clear w watch).unmatched d
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,off,bind,Except.bind,
+      pure,Except.pure,refused,closed,peer,unkeyed,failure,terminal,shm,xkb,Bool.and_false,
+      Bool.false_and,Bool.false_eq_true,↓reduceIte,unpaced,present]
+    exact ⟨_,rfl,rfl,trivial⟩
+
+/-- An error without a foreign window, watch ticket or recovery opcode
+survives all decoder wrappers unchanged and closes the connection. -/
+theorem State.WatchIdle.fatal {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {err : ServerError} (idle : s.WatchIdle) (ok : s.receive r = .ok (.ready t (.response d) next))
+    (failure : d.response = .error err) (localOp : d.entry.subject = none)
+    (distinct : s.recoveryOpcode d.entry.opcode = false) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.closed = true ∧
+      s.unpaced d = false := by
+  exact idle.fatal_local ok failure (by simp [stranger?,failure,localOp]) distinct
+
+/-! ## Extension opcode separation -/
+
+/-- The installed codes, including extension event and error bases, are
+valid. Each extension uses an opcode distinct from all earlier entries
+in this list, regardless of the order in which answers arrive. -/
+def State.Opcodes (s : State lim) : Prop :=
+  s.big.opcode.all (· ≥ 128) ∧
+  (s.monitors.extension?.all RandR.Extension.valid ∧
+    s.monitors.extension?.any (fun ext => s.big.opcode == some ext.opcode) = false) ∧
+  (s.shm.extension?.all Shm.Extension.valid ∧
+    s.shm.extension?.any (fun ext => s.big.opcode == some ext.opcode ||
+      s.monitors.extension?.any (·.opcode == ext.opcode)) = false) ∧
+  (s.present.extension?.all PresentExt.Extension.valid ∧
+    s.present.extension?.any (fun ext => s.big.opcode == some ext.opcode ||
+      s.monitors.extension?.any (·.opcode == ext.opcode) ||
+      s.shm.extension?.any (·.opcode == ext.opcode)) = false) ∧
+  (s.xkb.extension?.all Xkb.Extension.valid ∧
+    s.xkb.extension?.any (fun ext => s.big.opcode == some ext.opcode ||
+      s.monitors.extension?.any (·.opcode == ext.opcode) ||
+      s.shm.extension?.any (·.opcode == ext.opcode) ||
+      s.present.extension?.any (·.opcode == ext.opcode)) = false)
+
+private theorem Big.codes_delivered {a b : Big} {d : Sequence.Delivery}
+    (old : a.opcode.all (· ≥ 128))
+    (ok : a.delivered d = .ok b) : b.opcode.all (· ≥ 128) := by
+  unfold delivered at ok
+  dsimp only at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact old | skip
+  all_goals first | rfl | skip
+  rename_i safe yes
+  simpa [yes] using safe
+
+private theorem Monitors.codes_delivered {a b : Monitors} {d : Sequence.Delivery}
+    (big : Big)
+    (old : a.extension?.all RandR.Extension.valid)
+    (ok : a.delivered big d = .ok b) :
+    b.extension?.all RandR.Extension.valid ∧
+    b.extension?.any (fun ext => big.opcode == some ext.opcode) = false := by
+  simp only [delivered,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨?_,Bool.eq_false_iff.mpr (by assumption)⟩
+  all_goals first | exact old | rfl | skip
+  all_goals
+    rename_i ext found _
+    simp only [RandR.discover] at found
+    repeat' split at found <;> try contradiction
+    all_goals cases found
+    all_goals first | rfl | assumption
+
+private theorem Sharing.codes_delivered {a b : Sharing} {d : Sequence.Delivery}
+    (big : Big) (monitors : Monitors)
+    (old : a.extension?.all Shm.Extension.valid)
+    (ok : a.delivered big monitors d = .ok b) :
+    b.extension?.all Shm.Extension.valid ∧
+    b.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode)) = false := by
+  simp only [delivered,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨?_,Bool.eq_false_iff.mpr (by assumption)⟩
+  all_goals first | exact old | rfl | skip
+  all_goals
+    rename_i ext found _
+    simp only [Shm.discover] at found
+    repeat' split at found <;> try contradiction
+    all_goals cases found
+    all_goals first | rfl | assumption
+
+private theorem Presenting.codes_delivered {a b : Presenting} {d : Sequence.Delivery}
+    (big : Big) (monitors : Monitors) (shm : Sharing)
+    (old : a.extension?.all PresentExt.Extension.valid)
+    (ok : a.delivered big monitors shm d = .ok b) :
+    b.extension?.all PresentExt.Extension.valid ∧
+    b.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode) ||
+      shm.extension?.any (·.opcode == ext.opcode)) = false := by
+  simp only [delivered,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨?_,Bool.eq_false_iff.mpr (by assumption)⟩
+  all_goals first | exact old | rfl | skip
+  all_goals
+    rename_i ext found _
+    simp only [PresentExt.discover] at found
+    repeat' split at found <;> try contradiction
+    all_goals cases found
+    all_goals first | rfl | assumption
+
+private theorem Keyboard.codes_delivered {a b : Keyboard} {d : Sequence.Delivery}
+    (big : Big) (monitors : Monitors) (shm : Sharing) (present : Presenting)
+    (old : a.extension?.all Xkb.Extension.valid)
+    (ok : a.delivered big monitors shm present d = .ok b) :
+    b.extension?.all Xkb.Extension.valid ∧
+    b.extension?.any (fun ext => big.opcode == some ext.opcode ||
+      monitors.extension?.any (·.opcode == ext.opcode) ||
+      shm.extension?.any (·.opcode == ext.opcode) ||
+      present.extension?.any (·.opcode == ext.opcode)) = false := by
+  simp only [delivered,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals refine ⟨?_,Bool.eq_false_iff.mpr (by assumption)⟩
+  all_goals first | exact old | rfl | skip
+  all_goals
+    rename_i ext found _
+    simp only [discoverKeyboard] at found
+    repeat' split at found <;> try contradiction
+    all_goals cases found
+    all_goals first | rfl | assumption
+
+private theorem Big.codes_issued {a b : Big} {n op}
+    (ok : a.issued n op = .ok b) : b.opcode = a.opcode := by
+  unfold issued at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem Monitors.codes_issued {a b : Monitors} {n op} {root}
+    (ok : a.issued root n op = .ok b) : b.extension? = a.extension? := by
+  simp only [issued,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem Sharing.codes_issued {a b : Sharing} {n op}
+    (ok : a.issued n op = .ok b) : b.extension? = a.extension? := by
+  simp only [issued,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem Presenting.codes_issued {a b : Presenting} {n op}
+    (ok : a.issued n op = .ok b) : b.extension? = a.extension? := by
+  simp only [issued,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+private theorem Keyboard.codes_issued {a b : Keyboard} {n op}
+    (ok : a.issued n op = .ok b) : b.extension? = a.extension? := by
+  simp only [issued,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; rfl
+
+/-- Setup installs no extension metadata. -/
+theorem start_opcodes {info : Setup.Info} {screen : Nat} {s : State lim}
+    (ok : start lim info screen = .ok s) : s.Opcodes := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,⟨rfl,rfl⟩,⟨rfl,rfl⟩,⟨rfl,rfl⟩,rfl,rfl⟩
+
+/-- Issuing a request changes no installed code. Includes the forced
+synchronization write before a retry, regardless of the requested op. -/
+theorem State.Opcodes.issue {s : State lim} {op auth tag} {w : Write lim}
+    (valid : s.Opcodes) (ok : s.issue op auth tag = .ok (some w)) : w.state.Opcodes := by
+  simp only [State.issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i big b _ monitors m _ shm h _ present p _ xkb k _ _ _
+  simp only [State.Opcodes,Big.codes_issued b,Monitors.codes_issued m,Sharing.codes_issued h,
+    Presenting.codes_issued p,Keyboard.codes_issued k]
+  exact valid
+
+/-- Events preserve installed codes. Every successful answer and every
+matched server error passes all five conflict checks on the new metadata. -/
+theorem State.Opcodes.receive {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receive r = .ok (.ready t msg next)) : t.Opcodes := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact valid | skip
+  rename_i big b _ monitors m _ shm h _ present p _ xkb k _
+  exact ⟨Big.codes_delivered valid.1 b,
+    Monitors.codes_delivered big valid.2.1.1 m,
+    Sharing.codes_delivered big monitors valid.2.2.1.1 h,
+    Presenting.codes_delivered big monitors shm valid.2.2.2.1.1 p,
+    Keyboard.codes_delivered big monitors shm present valid.2.2.2.2.1 k⟩
+
+/-- Settings recovery retains the installed codes, including after a
+foreign manager disappears. -/
+theorem State.Opcodes.receiveSettings {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receiveSettings r = .ok (.ready t msg next)) : t.Opcodes := by
+  simp only [State.receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals (have proof := valid.receive raw; exact proof)
+
+/-- MIT-SHM refusal changes only the closed flag after settings handling. -/
+theorem State.Opcodes.receiveShared {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receiveShared r = .ok (.ready t msg next)) : t.Opcodes := by
+  obtain ⟨u,read,same,_⟩ := s.receiveShared_ok _ _ _ _ ok
+  rw [same]
+  exact (valid.receiveSettings read : u.Opcodes)
+
+/-- Foreign peer recovery cannot reassign an installed extension. -/
+theorem State.Opcodes.receivePeers {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receivePeers r = .ok (.ready t msg next)) : t.Opcodes := by
+  obtain ⟨u,_,read,h⟩ := s.receivePeers_ok _ _ _ _ ok
+  have step := valid.receiveShared read
+  rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact step
+
+/-- The session's full production client reader preserves the separation
+even when a denied keyboard request becomes an ignored message. -/
+theorem State.Opcodes.receiveKeyed {s t : State lim} {r next msg}
+    (valid : s.Opcodes) (ok : s.receiveKeyed r = .ok (.ready t msg next)) : t.Opcodes := by
+  obtain ⟨u,_,read,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  have step := valid.receivePeers read
+  rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact step
+
+/-- No recovery extension uses a core opcode. -/
+theorem State.Opcodes.core {s : State lim} {code : UInt8}
+    (valid : s.Opcodes) (low : code < 128) : s.recoveryOpcode code = false := by
+  simp only [recoveryOpcode,Bool.or_eq_false_iff,Option.any_eq_false,beq_eq_false_iff_ne]
+  refine ⟨⟨?_,?_⟩,?_⟩
+  · intro ext hit
+    have check := (Option.all_eq_true _ _).mp valid.2.2.1.1 ext hit
+    simp only [Shm.Extension.valid,Bool.and_eq_true,decide_eq_true_eq] at check
+    exact Ne.symm (UInt8.ne_of_lt (UInt8.lt_of_lt_of_le low check.1.1.1))
+  · intro ext hit
+    have check := (Option.all_eq_true _ _).mp valid.2.2.2.2.1 ext hit
+    simp only [Xkb.Extension.valid,Bool.and_eq_true,decide_eq_true_eq] at check
+    exact Ne.symm (UInt8.ne_of_lt (UInt8.lt_of_lt_of_le low check.1.1))
+  · intro ext hit
+    have check := (Option.all_eq_true _ _).mp valid.2.2.2.1.1 ext hit
+    exact Ne.symm (UInt8.ne_of_lt (UInt8.lt_of_lt_of_le low (of_decide_eq_true check)))
+
+/-- A negotiated RandR opcode is distinct from every recoverable request. -/
+theorem State.Opcodes.randr {s : State lim} {e : RandR.Extension}
+    (valid : s.Opcodes) (installed : s.monitors.extension? = some e) :
+    s.recoveryOpcode e.opcode = false := by
+  simp only [recoveryOpcode,Bool.or_eq_false_iff,Option.any_eq_false,beq_eq_false_iff_ne]
+  refine ⟨⟨?_,?_⟩,?_⟩ <;> intro ext hit
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.1.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.2
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.2.2.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1.1.2
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.2.1.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1.2
+
+/-- Settings batches do not change extension metadata. -/
+theorem State.Opcodes.pollSettings {s t : State lim} {bytes}
+    (valid : s.Opcodes) (ok : s.pollSettings = .ok (some (t,bytes))) : t.Opcodes := by
+  simp only [State.pollSettings,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-- A selection transfer or forced barrier only changes the FIFO and peer queue. -/
+theorem State.Opcodes.issueSelection {s : State lim} {w : SelectionWrite lim} {tag}
+    (valid : s.Opcodes) (ok : s.issueSelection tag = .ok (some w)) : w.state.Opcodes := by
+  simp only [State.issueSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-- A drag transfer or forced barrier cannot change extension metadata. -/
+theorem State.Opcodes.issueXdnd {s : State lim} {w : XdndWrite lim} {tag}
+    (valid : s.Opcodes) (ok : s.issueXdnd tag = .ok (some w)) : w.state.Opcodes := by
+  simp only [State.issueXdnd,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-- The machine's selection answer changes only the peer queue. -/
+theorem State.Opcodes.answerSelection {s t : State lim} {owner board}
+    (valid : s.Opcodes) (ok : s.answerSelection owner board = .ok t) : t.Opcodes := by
+  simp only [State.answerSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-- The local drag transition cannot alter installed codes. -/
+theorem State.Opcodes.driveXdnd {μ : Type} {s t : State lim} {ctx : Xdnd.Context μ lim}
+    {toPoint cmd delivery} (valid : s.Opcodes)
+    (ok : s.driveXdnd ctx toPoint cmd = some (t,delivery)) : t.Opcodes := by
+  simp only [State.driveXdnd,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok <;> exact valid
+
+/-! ## Monitor packet metadata (review/PLAN.md §8a) -/
+
+theorem State.monitor_metadata {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {seq data} (ok : s.receive r = .ok (.ready t (.response d) next))
+    (reply : d.response = .reply ⟨seq,.randr (.monitors data)⟩) : t.monitors = s.monitors := by
+  obtain ⟨_,_,_,_,_,keep⟩ := received_monitors ok
+  simp only [Monitors.delivered,reply,bind,Except.bind,pure,Except.pure] at keep
+  split at keep <;> try contradiction
+  exact (Except.ok.inj keep).symm
+
+theorem State.monitor_fatal {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    {err : ServerError} (typed : d.entry.reply = some (.randr .monitors)) (ok : s.receive r = .ok (.ready t (.response d) next))
+    (failure : d.response = .error err) (localOp : d.entry.subject = none)
+    (distinct : s.recoveryOpcode d.entry.opcode = false) :
+    ∃ u, s.receiveKeyed r = .ok (.ready u (.response d) next) ∧ u.closed = true ∧
+      s.unpaced d = false := by
+  obtain ⟨_,closed,same,_⟩ := State.received_monitors ok
+  simp only [failure,terminal] at closed
+  simp only [recoveryOpcode,Bool.or_eq_false_iff] at distinct
+  obtain ⟨⟨shm,xkb⟩,present⟩ := distinct
+  have peer : s.stranger? d = none := by simp [stranger?,failure,localOp]
+  cases watch : t.settings <;>
+    simp only [receiveKeyed,receivePeers,receiveShared,receiveSettings,ok,watch,typed,bind,Except.bind,
+      pure,Except.pure,refused,closed,peer,unkeyed,failure,terminal,shm,xkb,Bool.and_false,Bool.not_true,
+      Bool.false_eq_true,↓reduceIte,unpaced,present]
+  all_goals exact ⟨_,rfl,rfl,trivial⟩
+
+private theorem State.raw_monitor_fields {s t : State lim} {n : Nat} {k : RandR.Change}
+    {r next : Reader} (raw : s.receive r = .ok (.ready t (.monitor n k) next)) :
+    t.choice = s.choice ∧ t.monitors = s.monitors ∧ t.seq = s.seq ∧ (s.WatchIdle → t.WatchIdle) := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at raw
+  split at raw <;> try contradiction
+  split at raw <;> try contradiction
+  split at raw
+  · cases raw
+  split at raw
+  · split at raw <;> try contradiction
+    split at raw <;> try contradiction
+    injection raw with ok
+    injection ok with state route cursor
+    subst t next
+    refine ⟨rfl,rfl,rfl,?_⟩
+    intro idle w hw
+    obtain ⟨a,present,rfl⟩ := Option.map_eq_some_iff.mp hw
+    have clean := idle a present
+    suffices ∀ e o, ((Option.map (fun n => a.observe n e) o).getD a).Unissued from this _ _
+    intro e o
+    cases o with
+    | none => exact clean
+    | some n => exact clean.observe n e
+  · repeat' split at raw <;> try contradiction
+    all_goals cases raw
+
+/-- Settings watches and recoverable protocol errors cannot manufacture
+a RandR event or close the connection on one. -/
+theorem State.keyed_monitor_fields {s t : State lim} {n : Nat} {k : RandR.Change}
+    {r next : Reader} (ok : s.receiveKeyed r = .ok (.ready t (.monitor n k) next)) :
+    t.choice = s.choice ∧ t.monitors = s.monitors ∧ t.seq = s.seq ∧ (s.WatchIdle → t.WatchIdle) := by
+  obtain ⟨_,_,peer,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  rcases h with ⟨rfl,rfl⟩ | ⟨_,_,_,_,_,_,_,bad,_⟩
+  · obtain ⟨_,_,shared,h⟩ := s.receivePeers_ok _ _ _ _ peer
+    rcases h with ⟨rfl,rfl,_⟩ | ⟨_,_,_,_,bad,_⟩
+    · obtain ⟨u,settings,same,h⟩ := s.receiveShared_ok _ _ _ _ shared
+      rcases h with eq | ⟨_,_,_,_,bad,_⟩
+      · rw [eq] at same
+        change t = u at same
+        subst t
+        simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at settings
+        split at settings <;> try contradiction
+        split at settings <;> try contradiction
+        case h_2 => cases settings; exact raw_monitor_fields (by assumption)
+        rename_i state msg rest raw
+        split at settings
+        · split at settings
+          · repeat' split at settings <;> try contradiction
+            all_goals cases settings
+          · cases settings
+            exact raw_monitor_fields (t := state) raw
+        · cases settings
+          exact raw_monitor_fields raw
+      · contradiction
+    · contradiction
+  · contradiction
+
+
+/-! ## Preservation of peer and manager request serials (review/PLAN.md §8a) -/
+
+namespace State
+variable {s t : State lim}
+
+def Claims (s : State lim) (n : Nat) : Prop :=
+  s.peers.Claims n ∨ s.xdnd.Claims n ∨ ∃ w, s.settings = some w ∧ w.Claims n
+
+theorem claims_start {info screen} (ok : start lim info screen = .ok s) (n : Nat) :
+    ¬ s.Claims n := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  rintro (a | a | ⟨_,h,_⟩)
+  · exact SelectionPeer.State.empty_no_claim n a
+  · exact XdndPeer.State.empty_no_claim n a
+  contradiction
+
+theorem claims_issue {op auth tag w} (ok : s.issue op auth tag = .ok (some w)) :
+    ∀ n, w.state.Claims n → s.Claims n := by
+  simp only [issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  intro n
+  exact Or.imp SelectionPeer.State.claims_issued (Or.imp_left XdndPeer.State.claims_issued)
+
+theorem claims_selection {tag w} (ok : s.issueSelection tag = .ok (some w)) :
+    ∀ n, w.state.Claims n → s.Claims n ∨ n = s.seq.next := by
+  obtain ⟨_,_,_,step,found,_⟩ := s.issueSelection_ok _ _ ok
+  simp only [issueSelection,found,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  all_goals
+    rintro n (a | other)
+    · first | exact .inl (.inl a) | exact (SelectionPeer.State.claims_step found a).imp_left Or.inl
+    exact .inl (.inr other)
+
+theorem claims_xdnd {tag w} (ok : s.issueXdnd tag = .ok (some w)) :
+    ∀ n, w.state.Claims n → s.Claims n ∨ n = s.seq.next := by
+  obtain ⟨_,_,_,step,found,_⟩ := s.issueXdnd_ok _ _ ok
+  simp only [issueXdnd,found,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try solve | cases ok
+  all_goals cases ok
+  all_goals
+    rintro n (a | a | other)
+    · exact .inl (.inl a)
+    · first | exact .inl (.inr (.inl a)) |
+        exact (XdndPeer.State.claims_step found a).imp_left fun p => .inr (.inl p)
+    exact .inl (.inr (.inr other))
+
+/-- Local client effects may retire a claim, but cannot create one. -/
+def Retains (s t : State lim) : Prop := t.seq = s.seq ∧ ∀ n, t.Claims n → s.Claims n
+
+theorem Retains.refl (s : State lim) : s.Retains s := ⟨rfl,fun _ => id⟩
+
+theorem Retains.trans {u : State lim} (a : s.Retains t) (b : t.Retains u) : s.Retains u :=
+  ⟨b.1.trans a.1,fun n h => a.2 n (b.2 n h)⟩
+
+theorem retains_answer {owner board} (ok : s.answerSelection owner board = .ok t) :
+    s.Retains t := by
+  simp only [answerSelection,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i _ answer
+  cases ok
+  exact ⟨rfl,fun _ => Or.imp_left (SelectionPeer.State.claims_answer answer)⟩
+
+theorem retains_drive {μ} {ctx : Xdnd.Context μ lim} {point cmd result}
+    (ok : s.driveXdnd ctx point cmd = some (t,result)) : s.Retains t := by
+  simp only [driveXdnd,guard,bind,Option.bind,pure] at ok
+  repeat' split at ok <;> try contradiction
+  rename_i _ applied
+  cases ok
+  exact ⟨rfl,fun _ => Or.imp_right (Or.imp_left (XdndPeer.State.claims_drive applied))⟩
+
+theorem retains_cancelSelection (s : State lim) : s.Retains s.cancelSelection :=
+  ⟨rfl, fun _ => Or.imp_left (fun h => False.elim (SelectionPeer.State.cancel_no_claim h))⟩
+
+theorem retains_cancelXdnd (s : State lim) : s.Retains s.cancelXdnd :=
+  ⟨rfl, fun _ => Or.imp_right (Or.imp_left (fun h => False.elim (XdndPeer.State.cancel_no_claim h)))⟩
+
+/-- On input the claim set can only shrink. The FIFO either stays put
+or consumes exactly a matched prefix, including for recovered errors. -/
+def ReadEffect (s t : State lim) : Prop :=
+  (t.seq = s.seq ∨ ∃ seq p, Sequence.Matched s.seq seq p t.seq) ∧ ∀ n, t.Claims n → s.Claims n
+
+private theorem claims_receive {r next msg} (ok : s.receive r = .ok (.ready t msg next)) :
+    s.ReadEffect t := by
+  simp only [receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+
+  rotate_left 2
+  · rename_i decoded
+    refine ⟨.inr ⟨_,_,(Sequence.State.read_ok decoded).1⟩,?_⟩
+    intro n
+    exact Or.imp (SelectionPeer.State.claims_delivered (decoded := decoded))
+      (Or.imp_left (XdndPeer.State.claims_delivered (decoded := decoded)))
+  all_goals
+    rename_i e _ _ _ decoded observed
+    refine ⟨.inl rfl,?_⟩
+    rintro n (peer | drag | ⟨w,h,claim⟩)
+    · first
+        | exact .inl (SelectionPeer.State.claims_observe observed peer)
+        | exact False.elim (SelectionPeer.State.empty_no_claim _ peer)
+    · first
+        | exact .inr (.inl (XdndPeer.State.claims_observe (decoded := decoded) drag))
+        | exact False.elim (XdndPeer.State.empty_no_claim _ drag)
+    obtain ⟨watch,prev,rfl⟩ := Option.map_eq_some_iff.mp h
+    refine .inr (.inr ⟨_,prev,?_⟩)
+    cases h : eventSerial s.seq e <;> rw [h] at claim
+    · exact claim
+    exact SettingsWatch.State.claims_observe claim
+
+private theorem claims_settings {r next msg} (ok : s.receiveSettings r = .ok (.ready t msg next)) :
+    s.ReadEffect t := by
+  simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  have effect := claims_receive raw
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact effect
+    | exact ⟨effect.1,fun n a => effect.2 n (Or.imp_left SelectionPeer.State.claims_share.mp a)⟩
+    | (refine ⟨effect.1,?_⟩
+       rintro n (peer | drag | ⟨w,h,claim⟩)
+       · exact .inl (SelectionPeer.State.claims_share.mp peer)
+       · exact .inr (.inl drag)
+       cases Option.some.inj h
+       exact effect.2 n (.inr (.inr ⟨_,by assumption,
+         SettingsWatch.State.claims_delivered ((SettingsWatch.State.claims_coordinate _ _ _).mp claim)⟩)))
+
+theorem claims_keyed {r next msg} (ok : s.receiveKeyed r = .ok (.ready t msg next)) :
+    s.ReadEffect t := by
+  obtain ⟨u,_,read,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  suffices s.ReadEffect u by
+    rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact this
+  obtain ⟨v,_,shared,branch⟩ := s.receivePeers_ok _ _ _ _ read
+  have valid : s.ReadEffect v := by
+    obtain ⟨a,settings,same,_⟩ := s.receiveShared_ok _ _ _ _ shared
+    rw [same]
+    exact (claims_settings settings : s.ReadEffect a)
+  rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩
+  · exact valid
+  refine ⟨valid.1,?_⟩
+  rintro n (peer | drag | watch)
+  · exact .inl (SelectionPeer.State.claims_leave peer)
+  · exact .inr (.inl (XdndPeer.State.claims_leave drag))
+  exact valid.2 n (.inr (.inr watch))
+
+end State
+
+
+/-! ## Interleaved packets during discovery (review/PLAN.md §8a) -/
+
+/-- The real FIFO entry at each matched absolute serial. -/
+theorem Outstanding.of_read {q : Sequence.State} {r next : Reader} {d : Sequence.Delivery}
+    (read : q.read lim r = .ok (d,next)) : Outstanding q d.state.acknowledged d.entry := by
+  obtain ⟨_,lo,hi,pre,items,_,position⟩ := (Sequence.State.read_ok read).1
+  refine ⟨lo,by rw [← hi]; unfold Sequence.State.next; omega,?_⟩
+  rw [items,show d.state.acknowledged - (q.acknowledged + 1) = pre.length by omega,
+    List.getElem?_append_right (by omega)]
+  simp
+
+/-- Requests with replies cannot be skipped. The matched serial can
+pass earlier void requests, including SelectInput. -/
+theorem Outstanding.after_match {q t : Sequence.State} {n seq p entry}
+    (out : Outstanding q n p) (matched : Sequence.Matched q seq entry t)
+    (later : t.acknowledged < n) : Outstanding t n p := by
+  obtain ⟨_,_,hi,pre,items,_,position⟩ := matched
+  obtain ⟨_,bound,hit⟩ := out
+  refine ⟨later,hi ▸ bound,?_⟩
+  rw [items,List.getElem?_append_right (by omega),
+    show n - (q.acknowledged + 1) - pre.length = n - (t.acknowledged + 1) + 1 by omega] at hit
+  exact hit
+
+theorem Outstanding.still_pending {q t : Sequence.State} {n seq p entry k}
+    (out : Outstanding q n p) (matched : Sequence.Matched q seq entry t)
+    (kind : p.reply = some k) (other : t.acknowledged ≠ n) : Outstanding t n p := by
+  apply out.after_match matched
+  obtain ⟨_,_,_,pre,items,void,position⟩ := matched
+  obtain ⟨lower,_,hit⟩ := out
+  apply Classical.byContradiction
+  intro h
+  rw [items,List.getElem?_append_left (by omega)] at hit
+  have skipped := List.all_eq_true.mp void p (List.mem_of_getElem? hit)
+  simp [kind] at skipped
+
+theorem randr_entry {q : Sequence.State} {r next : Reader} {d : Sequence.Delivery} {seq data}
+    (read : q.read lim r = .ok (d,next)) (reply : d.response = .reply ⟨seq,.randr data⟩) :
+    ∃ k, d.entry.reply = some (.randr k) := by
+  have valid := (Sequence.State.read_ok read).2
+  simp only [Sequence.Delivery.Valid,reply] at valid
+  obtain ⟨k,kind,decode⟩ := valid
+  obtain ⟨x,rfl⟩ := Reply.randr_source decode
+  exact ⟨x,kind⟩
+
+private theorem Monitors.unchanged {m u : Monitors} {big} {d : Sequence.Delivery}
+    {q : Sequence.State} {r next : Reader}
+    (read : q.read lim r = .ok (d,next)) (delivered : m.delivered big d = .ok u)
+    (other : m.query ≠ some d.state.acknowledged) (no : SettingsWatch.Independent d.entry) :
+    u = m := by
+  simp only [Monitors.delivered,beq_eq_false_iff_ne.mpr other,Bool.false_eq_true,
+    ↓reduceIte,bind,Except.bind,pure,Except.pure] at delivered
+  split at delivered
+  case h_2 =>
+    rename_i reply
+    obtain ⟨k,kind⟩ := randr_entry read reply
+    exact False.elim (no k kind)
+  all_goals
+    repeat' split at delivered <;> try contradiction
+    all_goals cases delivered; rfl
+
+/-- Even an ignored message can retire a real FIFO entry. Preserve the
+actual decoder witness through all recovery wrappers. -/
+def State.Interleaved (s t : State lim) (r next : Reader) : Prop :=
+  t.choice = s.choice ∧ (s.WatchIdle → t.WatchIdle) ∧
+  ((t.seq = s.seq ∧ t.monitors = s.monitors) ∨
+    ∃ d, s.seq.read lim r = .ok (d,next) ∧ t.seq = d.state ∧
+      (s.monitors.query ≠ some d.state.acknowledged → SettingsWatch.Independent d.entry →
+        t.monitors = s.monitors))
+
+private theorem interleaved_raw {s t : State lim} {r next msg}
+    (ok : s.receive r = .ok (.ready t msg next)) : s.Interleaved t r next := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rotate_left 2
+  · rename_i read
+    exact ⟨rfl,id,.inr ⟨_,read,rfl,Monitors.unchanged read (by assumption)⟩⟩
+  all_goals
+    refine ⟨rfl,?_,.inl ⟨rfl,rfl⟩⟩
+    intro idle w hw
+    obtain ⟨a,present,rfl⟩ := Option.map_eq_some_iff.mp hw
+    have clean := idle a present
+    suffices ∀ e o, ((Option.map (fun n => a.observe n e) o).getD a).Unissued from this _ _
+    intro e o
+    cases o with
+    | none => exact clean
+    | some n => exact clean.observe n e
+
+private theorem interleaved_settings {s t : State lim} {r next msg}
+    (ok : s.receiveSettings r = .ok (.ready t msg next)) : s.Interleaved t r next := by
+  simp only [State.receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  have facts := interleaved_raw raw
+  split at ok
+  · rename_i w present
+    repeat' split at ok <;> try contradiction
+    all_goals cases ok
+    all_goals first | exact facts | skip
+    all_goals
+      refine ⟨facts.1,?_,facts.2.2⟩
+      intro idle
+      have miss := (facts.2.1 idle w present).unmatched
+      simp only [miss,Bool.false_and,Bool.false_eq_true] at *
+  cases ok; exact facts
+
+theorem State.interleaved {s t : State lim} {r next msg}
+    (ok : s.receiveKeyed r = .ok (.ready t msg next)) : s.Interleaved t r next := by
+  obtain ⟨u,_,read,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  suffices s.Interleaved u r next by
+    rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact this
+  obtain ⟨v,_,shared,branch⟩ := s.receivePeers_ok _ _ _ _ read
+  have valid : s.Interleaved v r next := by
+    obtain ⟨a,settings,same,_⟩ := s.receiveShared_ok _ _ _ _ shared
+    rw [same]
+    exact (interleaved_settings settings : s.Interleaved a r next)
+  rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact valid
+
+
+/-! ## Startup link provenance -/
+
+/-- An installed BIG opcode has no query left to replace it. -/
+def Big.Stable (b : Big) : Prop := b.opcode = none ∨ b.query = none
+
+theorem start_stable {info : Setup.Info} {screen} {s : State lim}
+    (ok : start lim info screen = .ok s) : s.big.Stable := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  cases ok
+  exact .inl rfl
+
+theorem State.issue_basis {s : State lim} {op auth tag} {w : Write lim}
+    (ok : s.issue op auth tag = .ok (some w)) :
+    w.state.info = s.info ∧ w.state.big.opcode = s.big.opcode ∧
+      (s.big.Stable → w.state.big.Stable) ∧
+      (w.retry = false → w.out.sent.entry.reply = some .bigRequestsEnable →
+        w.state.big.opcode = some w.out.sent.entry.opcode) := by
+  simp only [State.issue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  rename_i out issued _ big b _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+  refine ⟨rfl,Big.codes_issued b,?_,?_⟩
+  · unfold Big.issued at b
+    repeat' split at b <;> try contradiction
+    all_goals cases b
+    all_goals first | exact id | skip
+    rename_i guard
+    simp [Bool.or_eq_true] at guard
+    exact fun _ => .inl guard.2
+  intro normal typed
+  change out.sent.entry.sync = false at normal
+  change out.sent.entry.reply = some .bigRequestsEnable at typed
+  change big.opcode = some out.sent.entry.opcode
+  have exactOp := (Sequence.State.issue_push (Resources.issue_ok _ _ _ _ _ _ _ _ issued).1).2.2 normal
+  rw [exactOp] at typed ⊢
+  generalize out.op = op' at b typed ⊢
+  cases op' <;> simp only [Sequence.Operation.pending] at typed
+  case graphics x =>
+    cases x <;> try cases typed
+    simp only [Big.issued] at b
+    split at b <;> try contradiction
+    rename_i permitted
+    cases b
+    simp only [Bool.and_eq_true,beq_iff_eq] at permitted
+    exact permitted.1.1
+  case window x => cases x <;> cases typed
+  case randr _ _ _ x => cases x <;> cases typed
+  case xkb _ x => cases x <;> cases typed
+  all_goals first | cases typed | split at typed <;> cases typed
+
+theorem State.Opcodes.big_code {s : State lim} {code}
+    (valid : s.Opcodes) (installed : s.big.opcode = some code) :
+    s.recoveryOpcode code = false := by
+  simp only [recoveryOpcode,Bool.or_eq_false_iff,Option.any_eq_false,beq_eq_false_iff_ne]
+  refine ⟨⟨?_,?_⟩,?_⟩ <;> intro ext hit
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.1.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.2.2.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1.1.1
+  · have check := (Option.any_eq_false _ _).mp valid.2.2.2.1.2 ext hit
+    simp [installed] at check
+    exact Ne.symm check.1.1
+
+
+/-- A read can learn the BIG opcode once, and no later delivery can
+replace it. The first setup screen remains the resource query's target. -/
+def State.Basis (s t : State lim) : Prop :=
+  t.info = s.info ∧ (s.big.Stable → t.big.Stable ∧
+    ∀ k, s.big.opcode = some k → t.big.opcode = some k)
+
+private theorem Big.delivered_stable {a b : Big} {d}
+    (ok : a.delivered d = .ok b) (old : a.Stable) :
+    b.Stable ∧ ∀ k, a.opcode = some k → b.opcode = some k := by
+  unfold Big.delivered at ok
+  dsimp only at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact ⟨old,fun _ h => h⟩ | skip
+  all_goals refine ⟨.inr rfl,?_⟩
+  all_goals intro k same
+  all_goals rcases old with no | off
+  all_goals try rw [same] at no; contradiction
+  all_goals simp [off] at *
+
+private theorem receive_basis {s t : State lim} {r next msg}
+    (ok : s.receive r = .ok (.ready t msg next)) : s.Basis t := by
+  simp only [State.receive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first | exact ⟨rfl,fun old => ⟨old,fun _ h => h⟩⟩ | skip
+  exact ⟨rfl,Big.delivered_stable (by assumption)⟩
+
+private theorem settings_basis {s t : State lim} {r next msg}
+    (ok : s.receiveSettings r = .ok (.ready t msg next)) : s.Basis t := by
+  simp only [State.receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok
+  case h_2 =>
+    rename_i no
+    cases ok
+    exact (no _ _ _ rfl).elim
+  rename_i state msg rest raw
+  have facts := receive_basis raw
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok; exact facts
+
+theorem State.keyed_basis {s t : State lim} {r next msg}
+    (ok : s.receiveKeyed r = .ok (.ready t msg next)) : s.Basis t := by
+  obtain ⟨u,_,read,h⟩ := s.receiveKeyed_ok _ _ _ _ ok
+  suffices s.Basis u by
+    rcases h with ⟨rfl,_⟩ | ⟨_,_,_,_,_,_,_,_,rfl⟩ <;> exact this
+  obtain ⟨v,_,shared,branch⟩ := s.receivePeers_ok _ _ _ _ read
+  have valid : s.Basis v := by
+    obtain ⟨a,settings,same,_⟩ := s.receiveShared_ok _ _ _ _ shared
+    rw [same]
+    exact (settings_basis settings : s.Basis a)
+  rcases branch with ⟨rfl,_⟩ | ⟨_,_,_,_,_,rfl⟩ <;> exact valid
+
+/-- One issued operation is one whole request, and it takes no selection unless it asks for one. -/
+theorem State.issue_plain {s : State lim} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {w : Write lim} (ok : s.issue op auth tag = .ok (some w)) (other : op.claims = false) :
+    Sequence.Plain w.bytes :=
+  Resources.issue_plain (s.issue_ok _ _ _ _ ok).2.1 other
+
+/-- The plain reader leaves the settings watch alone when it reads an answer, and a reply does not close. -/
+theorem State.receive_answer {s t : State lim} {r next : Reader} {d : Sequence.Delivery}
+    (ok : s.receive r = .ok (.ready t (.response d) next)) :
+    t.settings = s.settings ∧ ∀ x, d.response = .reply x → t.closed = false := by
+  obtain ⟨_,closed,same,_⟩ := State.received_monitors ok
+  exact ⟨same,fun _ h => by rw [closed,h]; rfl⟩
 
 end LeanGtk.X11.Client

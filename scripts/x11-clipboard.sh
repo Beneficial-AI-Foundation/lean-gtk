@@ -6,6 +6,12 @@ for tool in python3 xdotool; do
   command -v "$tool" >/dev/null || { echo "x11-clipboard needs $tool" >&2; exit 127; }
 done
 lake build demo-counter
+if [[ "$(uname -s)" == Linux ]]; then
+  command -v import >/dev/null || { echo "restricted-hello needs ImageMagick" >&2; exit 127; }
+  lake build demo-hello restricted-hello tests-restricted-clipboard
+  scripts/with-xvfb.sh python3 -I scripts/test-restricted-hello.py
+  scripts/with-xvfb.sh python3 -I scripts/test-restricted-clipboard.py
+fi
 exec scripts/with-xvfb.sh python3 -I - <<'PY'
 import signal
 import subprocess

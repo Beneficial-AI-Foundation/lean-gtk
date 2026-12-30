@@ -1,3 +1,5 @@
+import LeanGtk.Core.Depth
+import LeanGtk.Core.Walk
 import LeanGtk.Text.Unicode.BidiExplicit
 import LeanGtk.Text.Navigate
 import LeanGtk.Core.FileDrop
@@ -52,7 +54,8 @@ structure NodeId where
   deriving DecidableEq, Repr, Inhabited
 
 /-- The default button of an alert always requires a secure press (H-8).
-Only a button can carry this reserved identity. Stateful containers may
+It has to be shown whole and fully opaque for the time of the rest: a button that is always translucent, or in a
+translucent view, can never be pressed (`docs/publications.md` §8). Only a button can carry this reserved identity. Stateful containers may
 independently use any tag without affecting their descendants. -/
 def NodeId.secureDefault (id : NodeId) : Bool :=
   id.kind == .button && id.stateTag == some "LeanGtk.Alert.default"
@@ -326,6 +329,223 @@ depth one and share a node budget across siblings. Report the first limit exceed
 def validate (lim : Limits) (n : Node μ) : Result Unit := do
   let _ ← check lim n 1 0
   return ()
+
+/-- A plain area: a spacer without children, text, image or drawing of its own, and with no other
+settings than those around it. Its size, colors, opacity, clip, offset, shape, animations, key, state
+and handlers are free. -/
+structure Area (n : Node μ) : Prop where
+  kind : n.kind = .spacer
+  children : n.children = #[]
+  text : n.props.text = ""
+  label : n.props.label = ""
+  image : n.props.image = none
+  draw : n.props.draw = none
+  editor : n.props.editor = none
+  environment : n.props.environment = #[]
+  spokenLabel : n.props.accessibilityLabel = none
+  spokenValue : n.props.accessibilityValue = none
+
+/-- A plain area is within every positive limit. -/
+theorem Area.validate {n : Node μ} (h : n.Area) {lim : Limits} (depth : 0 < lim.treeDepth)
+    (nodes : 0 < lim.nodes) : n.validate lim = .ok () := by
+  have depth : lim.check .treeDepth 1 = .ok () := (Limits.check_eq_ok_iff ..).mpr depth
+  have nodes : lim.check .nodes (0+1) = .ok () := (Limits.check_eq_ok_iff ..).mpr nodes
+  have zero (k : LimitKind) : lim.check k 0 = .ok () := (Limits.check_eq_ok_iff ..).mpr (Nat.zero_le _)
+  have empty : "".utf8ByteSize = 0 := rfl
+  obtain ⟨kind,props,handlers,key,tag,initial,children⟩ := n
+  obtain ⟨_,rfl,text,label,image,_,_,_,spoken,value⟩ := h
+  dsimp only at text label image spoken value
+  rw [Node.validate,Node.check]
+  simp only [text,label,image,spoken,value,empty,depth,nodes,zero,Array.size_empty,bind,Except.bind]
+  rfl
+
+/-! ### The levels of an accepted description (Plan.md §4.1 S-4) -/
+
+instance : Nested (Node μ) where
+  kids n := n.children.toList
+  ends := ⟨sizeOf,fun n c mem => by
+    have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+    cases n
+    simp at h ⊢
+    omega⟩
+
+/-- The children of a description are its declared children. -/
+theorem mem_kids {n c : Node μ} : c ∈ Nested.kids n ↔ c ∈ n.children := Array.mem_toList_iff
+
+/-- The upper `keep+1` levels. What is below them is cut off. -/
+def cut : Nat → Node μ → Node μ
+  | 0,n => {n with children := #[]}
+  | keep+1,n => {n with children := n.children.map (cut keep)}
+
+private theorem check_ok {lim : Limits} {n : Node μ} (level used total : Nat)
+    (ok : check lim n level used = .ok total) :
+    level + Nested.depth n ≤ lim.treeDepth + 1 ∧ used + Nested.nodes n = total ∧ total ≤ lim.nodes := by
+  induction n using Nested.induct generalizing level used total with | step n ih =>
+  rw [check] at ok
+  simp only [bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i depth
+  split at ok <;> try contradiction
+  rename_i nodes
+  have depth : level ≤ lim.treeDepth := (Limits.check_eq_ok_iff ..).mp depth
+  have nodes : used + 1 ≤ lim.nodes := (Limits.check_eq_ok_iff ..).mp nodes
+  repeat' split at ok
+  all_goals first | contradiction | skip
+  all_goals
+    rename_i result
+    cases ok
+    rw [← Array.forIn_toList] at result
+    have h := Nested.loop_ok (fun front a => (∀ c ∈ front, level + 1 + Nested.depth c.val ≤ lim.treeDepth + 1) ∧
+        used + 1 + (front.map fun c => Nested.nodes c.val).sum = a ∧ a ≤ lim.nodes)
+      ⟨fun _ mem => (nomatch mem),rfl,nodes⟩ (by
+        intro front c a s _ h step
+        split at step <;> cases step
+        rename_i v one
+        have t := ih c.val (mem_kids.mpr c.property) _ _ _ one
+        refine ⟨_,rfl,?_,by simp only [List.map_append,List.map_cons,List.map_nil,List.sum_append,
+          List.sum_cons,List.sum_nil]; omega,t.2.2⟩
+        intro x mem
+        rcases List.mem_append.mp mem with mem | mem
+        · exact h.1 x mem
+        · cases List.mem_singleton.mp mem
+          exact t.1) result
+    obtain ⟨room,room'⟩ : ∃ k, lim.treeDepth = level + k := ⟨lim.treeDepth - level,by omega⟩
+    refine ⟨?_,?_,h.2.2⟩
+    · have : Nested.depth n ≤ room + 1 := by
+        refine Nested.depth_le.mpr fun c mem => ?_
+        have : level + 1 + Nested.depth c ≤ lim.treeDepth + 1 := h.1 ⟨c,mem_kids.mp mem⟩ (Array.mem_toList_iff.mpr (Array.mem_attach ..))
+        omega
+      omega
+    · rw [Nested.nodes_eq]
+      have sum : (n.children.attach.toList.map fun c => Nested.nodes c.val) = (Nested.kids n).map Nested.nodes := by
+        simp [Nested.kids]
+      have := h.2.1
+      rw [sum] at this
+      omega
+
+/-- An accepted description has at most `treeDepth` levels and `nodes` nodes. -/
+theorem validate_depth {lim : Limits} {n : Node μ} (ok : n.validate lim = .ok ()) :
+    Nested.Fits lim n := by
+  simp only [validate,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · contradiction
+  · rename_i total done
+    have := check_ok _ _ _ done
+    exact ⟨by omega,by omega⟩
+
+private theorem check_error {lim : Limits} {n : Node μ} (level used : Nat) (e : Error)
+    (h : check lim n level used = .error e) : ∃ k actual most, e = .limitExceeded k actual most := by
+  induction n using Nested.induct generalizing level used e with | step n ih =>
+  have small {k : LimitKind} {a : Nat} {e : Error} (h : lim.check k a = .error e) :
+      ∃ k actual most, e = .limitExceeded k actual most := by
+    unfold Limits.check at h
+    split at h <;> cases h
+    exact ⟨_,_,_,rfl⟩
+  rw [check] at h
+  simp only [bind,Except.bind,pure,Except.pure,← Array.forIn_toList] at h
+  repeat' split at h
+  all_goals first
+    | contradiction
+    | (cases h; exact small (by assumption))
+    | skip
+  all_goals
+    rename_i bad
+    cases h
+    obtain ⟨c,a,bad⟩ := Nested.loop_error bad
+    split at bad <;> cases bad
+    exact ih c.val (mem_kids.mpr c.property) _ _ _ (by assumption)
+
+/-- A refused description names the limit, the size found and the largest accepted one. -/
+theorem validate_error {lim : Limits} {n : Node μ} {e : Error} (h : n.validate lim = .error e) :
+    ∃ k actual most, e = .limitExceeded k actual most := by
+  simp only [validate,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> cases h
+  exact check_error _ _ _ (by assumption)
+
+private theorem check_cut (lim : Limits) (n : Node μ) (level used keep : Nat)
+    (enough : lim.treeDepth < level + keep) : check lim (cut keep n) level used = check lim n level used := by
+  induction keep generalizing n level used with
+  | zero =>
+    have over : lim.check .treeDepth level = .error (.limitExceeded .treeDepth level lim.treeDepth) := by
+      unfold Limits.check
+      rw [ite_eq_right (by simp only [Limits.get]; omega)]
+      rfl
+    rw [check,check,over]
+    rfl
+  | succ keep ih =>
+    rw [check,check]
+    have loop (used : Nat) :
+        forIn (m := Except Error) (cut (keep+1) n).children.attach used (fun c a => do
+          let v ← check lim c.val (level+1) a
+          pure (.yield v)) =
+        forIn (m := Except Error) n.children.attach used (fun c a => do
+          let v ← check lim c.val (level+1) a
+          pure (.yield v)) := by
+      let f : Node μ → Nat → Result (ForInStep Nat) := fun c a => do
+        let v ← check lim c (level+1) a
+        pure (.yield v)
+      refine (Nested.loop_attach (cut (keep+1) n).children f used).trans
+        (Eq.trans ?_ (Nested.loop_attach n.children f used).symm)
+      change forIn (n.children.map (cut keep)) used f = _
+      rw [Array.forIn_map]
+      exact congrArg (forIn n.children used) (funext fun c => funext fun a => by
+        simp only [f,ih c (level+1) a (by omega)])
+    simp only [loop,show (cut (keep+1) n).children.size = n.children.size from Array.size_map ..]
+    rfl
+
+/-- The check never looks more than one level below the limit: what is there cannot change its answer,
+so nothing descends into it. -/
+theorem validate_cut (lim : Limits) (n : Node μ) :
+    (n.cut lim.treeDepth).validate lim = n.validate lim := by
+  unfold validate
+  rw [check_cut lim n 1 0 _ (by omega)]
+
+/-- What is left has at most `keep+1` levels. -/
+theorem cut_depth (n : Node μ) (keep : Nat) : Nested.depth (n.cut keep) ≤ keep+1 := by
+  induction keep generalizing n with
+  | zero => exact Nested.depth_le.mpr fun _ mem => absurd (mem_kids.mp mem) (Array.not_mem_empty _)
+  | succ keep ih =>
+    refine Nested.depth_le.mpr fun c mem => ?_
+    obtain ⟨d,_,rfl⟩ := Array.mem_map.mp (mem_kids.mp mem)
+    exact ih d
+
+private theorem check_map {ν : Type} (g : Node μ → Node ν)
+    (same : ∀ n, (g n).props = n.props ∧ (g n).children = n.children.map g) (lim : Limits) (n : Node μ)
+    (level used : Nat) : check lim (g n) level used = check lim n level used := by
+  induction n using Nested.induct generalizing level used with | step n ih =>
+  rw [check,check]
+  have loop (used : Nat) :
+      forIn (m := Except Error) (g n).children.attach used (fun c a => do
+        let v ← check lim c.val (level+1) a
+        pure (.yield v)) =
+      forIn (m := Except Error) n.children.attach used (fun c a => do
+        let v ← check lim c.val (level+1) a
+        pure (.yield v)) := by
+    let f : Node ν → Nat → Result (ForInStep Nat) := fun c a => do
+      let v ← check lim c (level+1) a
+      pure (.yield v)
+    refine (Nested.loop_attach (g n).children f used).trans ?_
+    rw [(same n).2,Array.forIn_map]
+    refine (Nested.loop_attach n.children (fun c => f (g c)) used).symm.trans ?_
+    exact congrArg (forIn n.children.attach used) (funext fun c => funext fun a => by
+      simp only [f,ih c.val (mem_kids.mpr c.property) (level+1) a])
+  simp only [loop,(same n).1,show (g n).children.size = n.children.size by rw [(same n).2,Array.size_map]]
+
+/-- A change of a whole tree that keeps the properties and the shape does not change what the check says. -/
+theorem validate_map {ν : Type} (g : Node μ → Node ν)
+    (same : ∀ n, (g n).props = n.props ∧ (g n).children = n.children.map g) (lim : Limits) (n : Node μ) :
+    (g n).validate lim = n.validate lim := by
+  unfold validate
+  rw [check_map g same]
+
+/-- The children of a view, for a walk without recursion. -/
+def walkShape : Walk.Shape (Node μ) where
+  kids := Node.children
+  ends := ⟨sizeOf,fun n c h => by
+    have := Array.sizeOf_lt_of_mem h
+    cases n
+    simp at this ⊢
+    omega⟩
 
 end Node
 end LeanGtk

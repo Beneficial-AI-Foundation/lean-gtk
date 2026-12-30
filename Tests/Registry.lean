@@ -69,6 +69,32 @@ import Tests.View.Modifiers
 import Tests.Event.Input
 import Tests.Tree.Environment
 import Tests.App.Program
+import Tests.App.ActivationHistory
+import Tests.App.Bounds
+import Tests.X11.Waiting
+import Tests.X11.Total
+import Tests.App.Authentication
+import Tests.Wayland.Late
+import Tests.Backend.Authentication
+import Tests.Backend.AuthKeys
+import Tests.Backend.AuthElsewhere
+import Tests.Backend.AuthReach
+import Tests.Core.LimitTriples
+import Tests.App.Login
+import Tests.App.LoginRelation
+import Tests.App.LoginFrame
+import Tests.App.LoginOrigin
+import Tests.App.SingleLine
+import Tests.App.OldView
+import Tests.App.SecretTrace
+import Tests.App.WithdrawnView
+import Tests.App.LoginObserver
+import Tests.Wayland.DisplayBounds
+import Tests.Core.Recursion
+import Tests.Backend.NativeRequest
+import Tests.Event.HitWork
+import Tests.Tree.Depth
+import Tests.X11.DisplayBounds
 import Tests.Tree.Keyed
 import Tests.Tree.ToLayout
 import Tests.View.Stateful
@@ -181,6 +207,9 @@ import Tests.App.Magnify
 import Tests.App.LateEffects
 import Tests.Driver.Late
 import Tests.X11.LateLoop
+import Tests.X11.ClaimLoop
+import Tests.X11.PortalLoop
+import Tests.X11.ScopedClipboard
 import Tests.X11.WmState
 import Tests.Anim.Demos
 import Tests.Widgets.WindowChrome
@@ -205,6 +234,8 @@ import Tests.X11.Xdnd
 import Tests.Font.Gsub
 import Tests.Font.GposMarks
 import Tests.App.FieldClipboard
+import Tests.App.Capabilities
+import Tests.App.ClipboardPermissions
 import Tests.App.FileDrop
 import Tests.Text.Shape2
 import Tests.X11.XdndPeer
@@ -356,6 +387,7 @@ import Tests.Graphics.RowReuse
 import Tests.App.FrontZoom
 import Tests.Tree.IncrementalPaint
 import Tests.App.ReuseZoom
+import Tests.App.RestrictedTargets
 import Tests.Tree.IncrementalPaintFrame
 import Tests.Event.Coalescing
 import Tests.App.IncrementalFrame
@@ -503,6 +535,28 @@ def registry : List Suite := [
   Event.Input.suite,
   Tree.Environment.suite,
   App.Program.suite,
+  App.ActivationHistory.suite,
+  App.Bounds.suite,
+  X11.Waiting.suite,
+  X11.Total.suite,
+  App.Authentication.suite,
+  Wayland.Late.suite,
+  Backend.Authentication.suite, Backend.AuthKeys.suite, Backend.AuthElsewhere.suite, Backend.AuthReach.suite,
+  Core.LimitTriples.suite,
+  App.Login.suite,
+  App.LoginRelation.suite,
+  App.LoginFrame.suite,
+  App.LoginOrigin.suite,
+  App.SingleLine.suite, App.OldView.suite, App.SecretTrace.suite,
+  App.WithdrawnView.suite,
+  App.Login.Channels.suite,
+  App.LoginObserver.suite,
+  Wayland.DisplayBounds.suite,
+  Core.Recursion.suite,
+  Tests.Backend.NativeRequest.suite,
+  Event.HitWork.suite,
+  Tree.Depth.suite,
+  X11.DisplayBounds.suite,
   Tree.Keyed.suite,
   Tree.ToLayout.suite,
   View.Stateful.suite,
@@ -604,7 +658,8 @@ def registry : List Suite := [
   App.WindowRuntime.suite, App.WindowSubs.suite, App.ScaleReport.suite, App.ScaleResize.suite,
   App.PointerShape.suite,
   App.MenuActivationKeys.suite,
-  App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite,
+  App.Magnify.suite, App.LateEffects.suite, Driver.Late.suite, X11.LateLoop.suite, X11.ClaimLoop.suite,
+  X11.PortalLoop.suite, X11.ScopedClipboard.suite, App.WindowRuntime.Scoped.suite, App.RestrictedTargets.suite,
   X11.WmState.suite,
   Anim.Demos.suite,
   Widgets.WindowChrome.suite,
@@ -814,6 +869,8 @@ def registry : List Suite := [
   X11.LatencyLoop.suite,
   X11.XkbWire.suite, X11.XkbMap.suite, X11.Xkb.suite, X11.FieldPaste.suite,
   App.FieldClipboard.suite,
+  App.Capabilities.suite,
+  App.ClipboardPermissions.suite,
   App.Cadence.suite,
   Graphics.PixelFormat.suite,
   Graphics.PathInt.suite,

@@ -135,6 +135,14 @@ target windowsSound pkg : FilePath := do
   | some cc => buildO out job #[] windowFlags cc
   | none => buildO out job (← shimWeakArgs) (shimArgs ++ #["-DLGTK_WIN_NONE"]) (← shimCc) getLeanTrace
 
+/-- The second stage of the sandbox (docs/restricted-linux.md). A refusal on every other system. -/
+target sealedDisplay pkg : FilePath := do
+  let dir := pkg.dir / "c"
+  let src ← inputTextFile (dir / "lgtk_seal.c")
+  let header ← inputTextFile (dir / "lgtk_seal.h")
+  buildO (pkg.buildDir / "c" / "lgtk_seal.o") (src.zipWith (fun path _ => path) header)
+    (← shimWeakArgs) shimArgs (← shimCc) getLeanTrace
+
 /-- Memory shared with a local X server. Compiles to refusals where that is unsupported. -/
 target x11Shm pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "c" / "lgtk_shm.c")
@@ -161,9 +169,9 @@ target waylandLean pkg : FilePath :=
 lean_lib LeanGtk where
   globs := #[.andSubmodules `LeanGtk]
   moreLinkObjs := if System.Platform.isLinux then
-    #[fontAssets, posixSocket, x11Shm, waylandTransport, waylandLean, windowsLean, windowsSoundLean]
-    else if System.Platform.isWindows then #[fontAssets, windowsPosix, windowsLean, windowsWindow, windowsAccess, windowsSoundLean, windowsSound]
-    else #[fontAssets, posixSocket, x11Shm, windowsLean, windowsSoundLean]
+    #[fontAssets, posixSocket, sealedDisplay, x11Shm, waylandTransport, waylandLean, windowsLean, windowsSoundLean]
+    else if System.Platform.isWindows then #[fontAssets, windowsPosix, sealedDisplay, windowsLean, windowsWindow, windowsAccess, windowsSoundLean, windowsSound]
+    else #[fontAssets, posixSocket, sealedDisplay, x11Shm, windowsLean, windowsSoundLean]
   moreLinkArgs := if System.Platform.isLinux then #["-pthread"]
     else if System.Platform.isWindows then #["-lgdi32", "-luser32", "-lshell32", "-lole32", "-ladvapi32"] else #[]
 
@@ -178,6 +186,19 @@ target executables pkg : Unit := do
 lean_exe «demo-hello» where
   srcDir := "apps"
   root := `DemoHello
+
+/-- Linux X11 greeting with an explicit application capability profile. -/
+@[default_target]
+lean_exe «restricted-hello» where
+  srcDir := "apps"
+  root := `RestrictedHello
+
+/-- The same greeting for the sandbox of docs/restricted-linux.md. It refuses to start by itself:
+`scripts/restricted-hello.sh` builds the launcher and starts it. -/
+@[default_target]
+lean_exe «sealed-hello» where
+  srcDir := "apps"
+  root := `SealedHello
 
 /-- Animated 256×240 buffer with measured client submissions per second. -/
 lean_exe «demo-pixels» where
@@ -217,6 +238,11 @@ meta if get_config? libraryOnly != some "true" then do
   lean_exe «tests-sound-client» where
     srcDir := "apps"
     root := `TestsSoundClient
+
+  /-- The restricted program that `scripts/x11-clipboard.sh` runs beside the owner of the clipboard. -/
+  lean_exe «tests-restricted-clipboard» where
+    srcDir := "apps"
+    root := `TestsRestrictedClipboard
 
   /-- Renders a scene of `Tests/Scenes.lean` to PNG (`lgtk-snap <scene> [out.png]`). Built by
   `lake build` (the capability scan of `scripts/check-hygiene.sh` needs it built). -/

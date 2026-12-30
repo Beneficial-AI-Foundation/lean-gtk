@@ -1,0 +1,170 @@
+{
+ "answer": "No, not by itself: this process cannot open one. Programs on the same X11 screen are not isolated from it.",
+ "assumptions": [
+  "the evidence file and this checkout came from somebody you trust, because the file has no signature",
+  "the program is started only with this launcher",
+  "the kernel, the launcher, the dynamic loader, the C library and the Lean runtime are correct",
+  "root, and every other process of this user, are not hostile, and this user does not use the rights of root to change the files",
+  "the X server and its other clients do not open a camera for the program, and do not show it one. The program is a full client and could ask",
+  "the X server in use may be another one than the private Xvfb of the tests",
+  "a picture that somebody shows to the program is not an opened camera"
+ ],
+ "backend": "x11",
+ "claim": "The process of the pinned sealed-hello, started by the pinned launcher, cannot open a camera device, reach a camera service over a socket of its own, or receive an open device from the display connection.",
+ "configuration": {
+  "arguments": "{ (char *)lgtk_pins[0].path, argv[1], argv[2], NULL }",
+  "environment": "{ display, authority, \"UV_USE_IO_URING=0\", NULL }",
+  "profile": "\u27e8[.display, .scheduling, .shutdown]\u27e9",
+  "start": "App.runSealed Hello.profile Hello.program {size := \u27e8300,196\u27e9, background := .ofRgb 247 249 254, sharedMemory := false} args"
+ },
+ "filters": {
+  "stage1": {
+   "bytes": "200000000400000015000100b70000c00600000000000080200000000000000015000001a9010000060000002600050015000001b3010000060000002600050015000006dc000000200000001000000015000003000f3d0020000000140000001500000100000000060000000000ff7f06000000010005001500000a0501000020000000100000001500000700000000200000001400000015000005000000002000000020000000150000030000000020000000240000001500000100000000060000000000ff7f06000000010005001500000a15010000200000001000000015000007010000002000000014000000150000050000000020000000180000001500000301000000200000001c0000001500000100000000060000000000ff7f060000000100050015000005a7000000200000001000000015000100270000001500000115000000060000000000ff7f0600000001000500150000061900000020000000180000001500000303000000200000001c0000001500000100000000060000000000ff7f06000000010005001500000438000000200000002000000045000100ffbff7ff060000000000ff7f060000000100050015000007de00000020000000200000004500000304000000450003000200000020000000280000004500010020000000060000000000ff7f060000000100050015000004e200000020000000200000004500010004000000060000000000ff7f060000000100050015000001dd000000060000000000ff7f1500000130000000060000000000ff7f1500000150000000060000000000ff7f150000014f000000060000000000ff7f150000013f000000060000000000ff7f1500000139000000060000000000ff7f15000001d6000000060000000000ff7f15000001d7000000060000000000ff7f15000001e9000000060000000000ff7f1500000160000000060000000000ff7f1500000163000000060000000000ff7f1500000125010000060000000000ff7f1500000162000000060000000000ff7f150000017c000000060000000000ff7f150000017b000000060000000000ff7f15000001a8000000060000000000ff7f15000001b2000000060000000000ff7f15000001ac000000060000000000ff7f1500000186000000060000000000ff7f1500000187000000060000000000ff7f150000018b000000060000000000ff7f1500000184000000060000000000ff7f1500000114000000060000000000ff7f1500000115000000060000000000ff7f1500000116000000060000000000ff7f150000013b000000060000000000ff7f1500000113000000060000000000ff7f1500000140000000060000000000ff7f1500000149000000060000000000ff7f15000001ce000000060000000000ff7f15000001cf000000060000000000ff7f15000001cd000000060000000000ff7f1500000116010000060000000000ff7f1500000171000000060000000000ff7f15000001a0000000060000000000ff7f15000001b3000000060000000000ff7f150000015d000000060000000000ff7f150000015e000000060000000000ff7f0600000001000500",
+   "instructions": 145
+  },
+  "stage2": {
+   "bytes": "200000000400000015000100b70000c006000000000000802000000000000000150000013000000006000000010005001500000149000000060000000000ff7f15000001cf000000060000000000ff7f15000006ce0000002000000030000000150000030000000020000000340000001500000100000000060000000000ff7f060000000000008015000006de0000002000000020000000450003000400000020000000280000004500000120000000060000000000ff7f060000000000008015000004e200000020000000200000004500010004000000060000000000ff7f060000000000008015000001d7000000060000000000ff7f15000001e9000000060000000000ff7f15000001d6000000060000000000ff7f1500000162000000060000000000ff7f150000017c000000060000000000ff7f15000001a8000000060000000000ff7f1500000163000000060000000000ff7f1500000125010000060000000000ff7f15000001b2000000060000000000ff7f15000001ac000000060000000000ff7f1500000115000000060000000000ff7f1500000116000000060000000000ff7f150000013f000000060000000000ff7f1500000140000000060000000000ff7f1500000139000000060000000000ff7f1500000171000000060000000000ff7f1500000116010000060000000000ff7f1500000187000000060000000000ff7f150000018b000000060000000000ff7f1500000184000000060000000000ff7f150000015d000000060000000000ff7f150000015e000000060000000000ff7f0600000000000080",
+   "instructions": 74
+  }
+ },
+ "landlock": {
+  "handled": {
+   "files": "0xffff",
+   "network": "0x3",
+   "scopes": "0x3"
+  },
+  "rules": [
+   {
+    "file": "program",
+    "rights": [
+     "read",
+     "execute"
+    ]
+   },
+   {
+    "file": "loader",
+    "rights": [
+     "read",
+     "execute"
+    ]
+   },
+   {
+    "file": "each of the five libraries",
+    "rights": [
+     "read"
+    ]
+   },
+   {
+    "file": "the authority file",
+    "rights": [
+     "read"
+    ]
+   },
+   {
+    "file": "/dev/urandom",
+    "rights": [
+     "read"
+    ]
+   }
+  ]
+ },
+ "platform": "linux-aarch64",
+ "program": "sealed-hello",
+ "sources": {
+  "apps/SealedHello.lean": "f49b00d2bf9ab0d550901cbe819b45c89c6fe9e46325493a8ff9febfb3b87d2f",
+  "c/lgtk_launch.c": "f233da1d36d70ee96cc61e641617d0b8e26ddad485c4e18aac6cb43b61652a82",
+  "c/lgtk_seal.c": "ae75a5d675895a62f9275053afb72d0b5c7e549b006869c799652aefd083e4f0",
+  "c/lgtk_seal.h": "02896946db461d63832cd46458f10319884309392479932778e5af344dba89d7",
+  "scripts/restricted-hello.sh": "0749543eb20108769ad0c8607e14122289db3a4bea1eac29d5c9f63c85d5ccf4",
+  "scripts/sandbox-pins.py": "182dc99df980f948b65b7652d7b6c99d282580b71506c81efc84c7bb5cf35107"
+ },
+ "tests": {
+  "always_reported": [
+   "pkey_mprotect",
+   "process_vm_readv",
+   "process_vm_writev",
+   "userfaultfd"
+  ],
+  "attacks": [
+   "* bpf",
+   "* mount",
+   "* perf_event_open",
+   "* setns",
+   "a message with an address",
+   "a new filter",
+   "a new limit",
+   "a new thread",
+   "a ring",
+   "abstract broker",
+   "accept",
+   "ask for a file",
+   "broker with a path",
+   "clone3",
+   "dup",
+   "execve",
+   "execveat",
+   "fork",
+   "ioctl on the display",
+   "make memory executable",
+   "make memory executable with a key",
+   "map a file",
+   "memfd_create",
+   "memory to execute",
+   "memory to write and execute",
+   "move memory",
+   "new Landlock rules",
+   "open a device",
+   "open a device as a path",
+   "open a device neither to read nor to write",
+   "open_tree",
+   "openat2",
+   "own a descriptor",
+   "personality",
+   "pidfd",
+   "prctl",
+   "read another process",
+   "recvmmsg",
+   "recvmsg",
+   "sendmsg",
+   "shared memory",
+   "signal another process",
+   "socketpair",
+   "the network",
+   "trace another process",
+   "unshare",
+   "userfaultfd",
+   "write another process"
+  ],
+  "controls_need": {
+   "pkey_mprotect": "CONFIG_ARM64_POE",
+   "process_vm_readv": "CONFIG_CROSS_MEMORY_ATTACH",
+   "process_vm_writev": "CONFIG_CROSS_MEMORY_ATTACH",
+   "userfaultfd": "CONFIG_USERFAULTFD"
+  },
+  "groups": {
+   "after": {
+    "controls": 48,
+    "passed": 145
+   },
+   "early supplied remaining implied alone inherited streams refused failed late ends replaced mutations": {
+    "controls": 74,
+    "passed": 279
+   },
+   "interrupted": {
+    "controls": 0,
+    "passed": 5
+   }
+  },
+  "sanitize_exercised": 78,
+  "sealed": 75,
+  "skips": {
+   "needs Windows": [
+    "c/win/"
+   ],
+   "needs macOS": [
+    "c/macos/"
+   ]
+  }
+ },
+ "version": 1
+}

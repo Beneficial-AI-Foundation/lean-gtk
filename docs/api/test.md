@@ -330,6 +330,7 @@ with its producer until a subsequent completion or clock sample frees space.
 - `pending : List (Cmd μ ε)` — Commands that found no room yet. They are tried again with the next input.
 - `steps : Array (Headless.Step μ ε)` — The steps caused by the last input, or by the start.
 - `clipboard : Option String := none` — The text of the clipboard, `none` before the first write. A test can set it to what another program wrote.
+- `ended : Bool := false` — The program has given its exit code, or the window or its connection is gone. No round is refused for a limit then.
 
 ### `Headless.Machine.surface`
 

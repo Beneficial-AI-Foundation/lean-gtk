@@ -242,7 +242,7 @@ private theorem extend {σ μ ε ρ : Type} {lim : Limits} {s t u : Backend.Stat
 
 /-- Turn by turn. -/
 theorem wayland_cursor_loop : Spec.wayland_cursor_loop := by
-  refine ⟨fun s t outs turns => ?_,fun s t input bytes result out ok => ?_,fun p cfg mode now s out ok => ?_⟩
+  refine ⟨fun s t outs turns => ?_,fun s t input bytes result out ok => ?_,fun p cfg mode now _ _ s out ok => ?_⟩
   · induction turns with
     | refl => exact ⟨⟨[],.refl _,rfl⟩,id⟩
     | step _ input ok ih => exact extend ih (Backend.step_turn ok)
@@ -250,6 +250,7 @@ theorem wayland_cursor_loop : Spec.wayland_cursor_loop := by
     | served _ ok ih => exact extend ih (Backend.served_turn ok)
     | pasted _ result ok ih => exact extend ih (Backend.pasted_turn ok)
     | repeated _ now ok ih => exact extend ih (Backend.repeated_turn ok)
+    | denied _ source ok ih => exact extend ih (Backend.denied_turn ok)
   · have h := ok.elim Backend.step_turn fun ok => ok.elim Backend.keymap_turn fun ok =>
       ok.elim Backend.served_turn Backend.pasted_turn
     exact ⟨h,turn_rests h⟩

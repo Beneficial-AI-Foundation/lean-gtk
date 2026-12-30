@@ -167,5 +167,48 @@ theorem held_silent {root : LaidOut μ lim} {n : HitTarget μ lim}
   rw [route_silent r none p t mem]
   split <;> rfl
 
+private theorem answers_cover (g : String → String) (n : HitTarget μ lim) (q : LaidOut μ lim → Option PointerShape)
+    (same : ∀ t, q (t.cover g) = q t) :
+    ((n.cover g).node :: (n.cover g).ancestors).findSome? q = (n.node :: n.ancestors).findSome? q := by
+  rw [show (n.cover g).node :: (n.cover g).ancestors = (n.node :: n.ancestors).map (LaidOut.cover g) from rfl,
+    List.findSome?_map]
+  exact congrArg (List.findSome? · _) (funext same)
+
+private theorem ask_cover (g : String → String) (t : LaidOut μ lim) (p : Point) : ask (t.cover g) p = ask t p := by
+  simp only [ask,LaidOut.cover_source,Retained.cover_props,LaidOut.cover_origin]
+
+/-- The shape of the pointer does not depend on a private text (review/PLAN.md §4b). -/
+theorem over_cover (g : String → String) (input : Retained μ → Bool)
+    (blind : ∀ r, input (r.cover g) = input r) (root : LaidOut μ lim) (p : Point) :
+    over input (root.cover g) p = over input root p := by
+  unfold over
+  rw [hitTest_cover g root p _ fun r => by simp only [accept,blind,names,Retained.cover_props]]
+  cases hitTest root p (accept input) with
+  | none => rfl
+  | some n =>
+    exact answers_cover g n (fun t => if t.frame.contains p then ask t p else none) fun t => by
+      simp only [LaidOut.cover_frame,ask_cover]
+
+theorem held_cover (g : String → String) (n : HitTarget μ lim) (p : Point) : held (n.cover g) p = held n p :=
+  answers_cover g n (fun t => if able t then ask t p else none) fun t => by
+    have same : able (t.cover g) = able t := by
+      simp only [able,LaidOut.cover_style,LaidOut.cover_source,Retained.cover_props]
+    simp only [same,ask_cover]
+
+/-- Whether a view names a shape does not depend on it either. -/
+theorem anywhere_cover (g : String → String) (t : LaidOut μ lim) : anywhere (t.cover g) = anywhere t := by
+  induction t using Nested.induct with | step t ih =>
+  have walk (t : LaidOut μ lim) : anywhere t = (names t.source || t.children.toList.any anywhere) := by
+    have plain : t.children.toList = t.children.attach.toList.map Subtype.val := by simp
+    rw [anywhere,plain,List.any_map,← Array.any_toList]
+    rfl
+  rw [walk,walk t,LaidOut.cover_children,Array.toList_map,List.any_map,LaidOut.cover_source]
+  simp only [names,Retained.cover_props]
+  refine congrArg (_ || ·) ?_
+  rw [Bool.eq_iff_iff,List.any_eq_true,List.any_eq_true]
+  constructor <;> rintro ⟨c,m,yes⟩ <;> refine ⟨c,m,?_⟩
+  · exact (ih c m).symm.trans yes
+  · exact (ih c m).trans yes
+
 end Pointing
 end LeanGtk

@@ -51,9 +51,9 @@ private def check (what : String) (ok : Bool) : IO Unit := do
   unless ok do throw (.userError s!"FAIL {what}")
   IO.println s!"  ok {what}"
 
-/-- A press or a release of the main button at the point (8,8). -/
+/-- A press or a release of the main button at the point (8,8), without a time. -/
 private def button (tag : UInt8) : ByteArray :=
-  ⟨((Array.replicate 128 (0 : UInt8)).set! 0 tag).set! 17 2 |>.set! 21 2⟩
+  ⟨((Array.replicate 128 (0 : UInt8)).set! 0 tag).set! 17 2 |>.set! 21 2 |>.set! 40 2⟩
 
 /-- Waits that have ended: the tags of those with a record, and the number of those without one. A look
 without waiting does not count, and neither does a click of this test. -/

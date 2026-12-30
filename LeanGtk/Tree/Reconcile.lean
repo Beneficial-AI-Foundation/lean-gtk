@@ -61,7 +61,8 @@ decreasing_by
   simp at h ⊢
   omega
 
-/-- Resolve a whole window, with the root at index zero. -/
+/-- Resolve a whole window, with the root at index zero. The tree must have passed `Node.validate`, as for
+`reconcile`. -/
 def withResolver (resolve : Resolver μ) (old : Option (Retained μ)) (v : Node μ) : Retained μ :=
   atPath resolve old v (IdPath.root.child 0 v.key)
 
@@ -140,7 +141,8 @@ decreasing_by
 
 end Reconcile
 
-/-- Reconcile a previously validated node tree with the current window. -/
+/-- Reconcile a node tree with the current window. The tree must have passed `Node.validate`: this checks no limit
+and uses stack for each level. `reconcileChecked` checks first. -/
 def reconcile (old : Option (Retained μ)) (v : Node μ) : Retained μ :=
   Reconcile.withResolver Reconcile.positional old v
 
@@ -199,5 +201,14 @@ theorem reconcile_stateAt (old : Option (Retained μ)) (v : Node μ) (indices : 
       (v.ownerAt indices).map (fun entry => (entry.1,
         Reconcile.nextState (Retained.prior old indices) entry.1 entry.2.initialState)) :=
   Reconcile.atPath_stateAt ..
+
+/-- Reconciliation neither adds a level nor a node, for every old tree and sibling policy
+(Plan.md §4.1 S-4). -/
+theorem Reconcile.atPath_depth (resolve : Reconcile.Resolver μ) (old : Option (Retained μ)) (n : Node μ)
+    (path : IdPath) : Nested.depth (Reconcile.atPath resolve old n path) = Nested.depth n ∧
+      Nested.nodes (Reconcile.atPath resolve old n path) = Nested.nodes n := by
+  have h := (Reconcile.atPath resolve old n path).shape_depth
+  rw [Reconcile.atPath_shape] at h
+  exact ⟨h.1.symm,h.2.symm⟩
 
 end LeanGtk

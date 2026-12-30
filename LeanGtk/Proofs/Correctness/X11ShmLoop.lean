@@ -110,9 +110,9 @@ private theorem plan_parts {s t : Share lim} {target : Present.Target} {ops : Li
   rename_i p pool
   split at h <;> try contradiction
   rename_i cond
-  rw [Option.map_eq_some_iff] at h
+  rw [Option.bind_eq_some_iff] at h
   obtain ⟨vs,planned,eq⟩ := h
-  cases eq
+  split at eq <;> cases eq
   simp only [Bool.or_eq_true,not_or,Bool.not_eq_true,Bool.not_eq_false',
     List.isEmpty_iff] at cond
   exact ⟨p,pool,cond.1.1.2,planned,rfl,rfl⟩

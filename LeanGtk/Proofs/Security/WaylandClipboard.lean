@@ -8,142 +8,9 @@ and its companions, and `pasted_ends`.
 
 namespace LeanGtk.Proofs
 open Wayland
-open Wayland.DataDevice (Turn Cause)
+open Wayland.DataDevice (Turn)
 
 variable {lim : Limits}
-
-private theorem endOffer_quiet {r : Registry.State lim} {o : Option DataDevice.Offer}
-    {v : Registry.State lim × List DataDevice.Request} (ok : DataDevice.endOffer r o = .ok v) :
-    ∀ d h n, .setSelection d h n ∉ v.2 := by
-  cases o with
-  | none => cases ok; simp
-  | some =>
-    simp only [DataDevice.endOffer,bind,Except.bind,pure,Except.pure] at ok
-    split at ok <;> cases ok
-    simp
-
-private theorem endSource_quiet {r : Registry.State lim} {o : Option (DataDevice.Source lim)}
-    {v : Registry.State lim × List DataDevice.Request} (ok : DataDevice.endSource r o = .ok v) :
-    ∀ d h n, .setSelection d h n ∉ v.2 := by
-  cases o with
-  | none => cases ok; simp
-  | some =>
-    simp only [DataDevice.endSource,bind,Except.bind,pure,Except.pure] at ok
-    split at ok <;> cases ok
-    simp
-
-private theorem endDevice_quiet {r : Registry.State lim} {o : Option DataDevice.Device}
-    {v : Registry.State lim × List DataDevice.Request} (ok : DataDevice.endDevice r o = .ok v) :
-    ∀ d h n, .setSelection d h n ∉ v.2 := by
-  cases o with
-  | none => cases ok; simp
-  | some =>
-    simp only [DataDevice.endDevice,bind,Except.bind,pure,Except.pure] at ok
-    split at ok <;> cases ok
-    split <;> simp
-
-/-- What one step of the clipboard objects means for the selection of the program. -/
-private def Honest (s : DataDevice.State lim) (c : Cause lim) (state : DataDevice.State lim)
-    (requests : List DataDevice.Request) : Prop :=
-  (∀ d h n, .setSelection d h n ∈ requests → ∃ p, c = .copy p n) ∧
-  ∀ a, state.source = some a → (∃ n, c = .copy a.payload n) ∨ s.source = some a
-
-private theorem name_source {s t : DataDevice.State lim} {id : UInt32} {o : Option DataDevice.Offer}
-    (ok : s.name id = .ok (t,o)) : t.source = s.source := by
-  unfold DataDevice.State.name at ok
-  repeat' split at ok
-  all_goals first | contradiction | (cases ok; rfl)
-
-private theorem follow_honest {s : DataDevice.State lim} {r : Registry.State lim} {f : Wire.Frame}
-    {o : DataDevice.Step lim} (ok : s.follow r f = .ok o) : Honest s (.frame f) o.state o.requests := by
-  have none_ {a b : DataDevice.State lim} (h : b.source = a.source) :
-      Honest a (.frame f) b [] := ⟨by simp,fun x hx => .inr (h ▸ hx)⟩
-  unfold DataDevice.State.follow at ok
-  split at ok
-  · split at ok <;> cases ok
-    exact none_ rfl
-  split at ok
-  · simp only [DataDevice.State.onDevice,bind,Except.bind,pure,Except.pure] at ok
-    repeat' split at ok
-    all_goals first
-      | contradiction
-      | (cases ok; exact none_ rfl)
-      | (cases ok
-         refine ⟨fun d h n mem => absurd mem (endOffer_quiet ‹_› d h n),fun x hx => .inr ?_⟩
-         first
-           | exact hx
-           | (rw [← name_source ‹_›]; exact hx))
-  split at ok
-  · simp only [DataDevice.State.onOffer,bind,Except.bind,pure,Except.pure] at ok
-    repeat' split at ok
-    all_goals first | contradiction | (cases ok; exact none_ rfl)
-  split at ok <;> try contradiction
-  simp only [DataDevice.State.onSource,bind,Except.bind,pure,Except.pure] at ok
-  repeat' split at ok
-  all_goals first
-    | contradiction
-    | (cases ok; exact none_ rfl)
-    | (cases ok; exact ⟨by simp,by simp⟩)
-
-private theorem act_honest {s : DataDevice.State lim} {r : Registry.State lim} {c : Cause lim}
-    {out : DataDevice.Output lim} (ok : s.act r c = .ok out) :
-    Honest s c out.state out.requests := by
-  cases c with
-  | frame f =>
-    simp only [DataDevice.State.act,DataDevice.State.receive,bind,Except.bind] at ok
-    split at ok <;> try contradiction
-    rw [(DataDevice.Step.write_ok ok).1]
-    exact follow_honest ‹_›
-  | bind | attach | read =>
-    simp only [DataDevice.State.act,DataDevice.State.bind,DataDevice.State.attach,DataDevice.State.read,
-      bind,Except.bind] at ok
-    repeat' split at ok
-    all_goals first
-      | contradiction
-      | (rw [(DataDevice.Step.write_ok ok).1]; exact ⟨by simp,fun a h => .inr h⟩)
-  | unfocus =>
-    simp only [DataDevice.State.act,DataDevice.State.unfocus,bind,Except.bind] at ok
-    split at ok <;> try contradiction
-    rw [(DataDevice.Step.write_ok ok).1]
-    exact ⟨fun d h n mem => absurd mem (endOffer_quiet ‹_› d h n),fun a h => .inr h⟩
-  | release =>
-    simp only [DataDevice.State.act,DataDevice.State.release,bind,Except.bind] at ok
-    split at ok <;> try contradiction
-    rename_i a
-    split at ok <;> try contradiction
-    rename_i b
-    split at ok <;> try contradiction
-    rename_i c
-    split at ok <;> try contradiction
-    rename_i d
-    split at ok <;> try contradiction
-    rename_i e
-    rw [(DataDevice.Step.write_ok ok).1]
-    refine ⟨fun x h n mem => ?_,by simp⟩
-    simp only [List.mem_append] at mem
-    rcases mem with (((m | m) | m) | m) | m
-    · exact absurd m (endOffer_quiet a x h n)
-    · exact absurd m (endOffer_quiet b x h n)
-    · exact absurd m (endOffer_quiet c x h n)
-    · exact absurd m (endSource_quiet d x h n)
-    · exact absurd m (endDevice_quiet e x h n)
-  | copy p serial =>
-    simp only [DataDevice.State.act,DataDevice.State.copy,bind,Except.bind] at ok
-    split at ok <;> try contradiction
-    split at ok
-    · rw [(DataDevice.Step.write_ok ok).1]
-      exact ⟨by simp,fun a h => .inl ⟨serial,by cases h; rfl⟩⟩
-    · split at ok <;> try contradiction
-      split at ok <;> try contradiction
-      rename_i gone
-      rw [(DataDevice.Step.write_ok ok).1]
-      refine ⟨fun d h n mem => ?_,fun a h => .inl ⟨serial,by cases h; rfl⟩⟩
-      have no := endSource_quiet gone d h n
-      simp only [DataDevice.offeredTypes,List.map_cons,List.map_nil,List.cons_append,List.nil_append,
-        List.mem_cons,reduceCtorEq,false_or] at mem
-      rcases mem with same | mem
-      · cases same; exact ⟨p,rfl⟩
-      · exact absurd mem no
 
 /-- A whole history: only copies ask for the selection, and the text at the end is the last one or the one
 from before. -/
@@ -156,7 +23,7 @@ private theorem course_honest {d e : Session.Desk lim} {ys : List (Turn lim)}
   | refl => exact ⟨by simp,fun a h => .inr ⟨a,h,rfl⟩⟩
   | aside _ _ ih | sit _ _ _ ih | rise _ _ _ _ ih => exact ih
   | act _ c ok _ ih =>
-    have k := act_honest ok
+    have k := Wayland.DataDevice.act_honest ok
     refine ⟨fun y mem => ?_,fun a h => ?_⟩
     · rcases List.mem_append.mp mem with mem | mem
       · exact ih.1 y mem
@@ -223,10 +90,12 @@ theorem wayland_copy_gate : Spec.wayland_copy_gate := by
 theorem wayland_paste_checked : Spec.wayland_paste_checked := by
   intro σ μ ε ρ lim s
   refine ⟨fun result t out ok => ?_,fun input bytes t out ok => ?_,fun ticket text => ?_⟩
-  · rcases (Backend.pasted_ends ok).2 with ⟨no,outputs,same,_⟩ | ⟨why,later,_,failed,outputs,same,refused⟩ |
+  · rcases (Backend.pasted_ends ok).2 with ⟨no,outputs,same,_⟩ | ⟨asked,why,later,has,failed,outputs,same,refused⟩ |
       ⟨reader,rt,bytes,payload,has,runtime,read,made,outputs⟩
     · exact .inr ⟨outputs,same,by simp [no]⟩
-    · exact .inr ⟨outputs,same,fun _ => ⟨why,later,failed,refused⟩⟩
+    · exact .inr ⟨outputs,same,fun reader found => by
+        cases has.symm.trans found
+        exact ⟨why,later,failed,refused⟩⟩
     · exact .inl ⟨reader,rt,bytes,payload,has,runtime,read,made,Clipboard.decode_bytes _ _ made,outputs⟩
   · rcases ok with ok | ok | ok
     · exact (Backend.step_ordinary ok).2
@@ -239,7 +108,7 @@ theorem wayland_paste_ticket : Spec.wayland_paste_ticket := by
   intro σ μ ε ρ lim s t out rt bytes payload runtime made ok
   have ends (reader) (has : s.reader = some reader) :
       out.outputs = #[Backend.passed (s.turn rt (Backend.reply reader payload)).2] := by
-    rcases (Backend.pasted_ends ok).2 with ⟨no,_⟩ | ⟨_,_,_,failed,_⟩ |
+    rcases (Backend.pasted_ends ok).2 with ⟨no,_⟩ | ⟨_,_,_,_,failed,_⟩ |
       ⟨r,rt',bytes',payload',has',runtime',read,made',outputs⟩
     · simp [no] at has
     · simp [Except.bind,made] at failed

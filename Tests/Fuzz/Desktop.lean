@@ -1,4 +1,4 @@
-import LeanGtk.Backend.IBus.Wire
+import LeanGtk.Backend.IBus.Adapter
 import LeanGtk.Backend.Portal.Settings
 import Tests.Fuzz.DBus
 
@@ -10,6 +10,7 @@ one starts behind the wire format, with messages of the right form and wrong con
 
 * signals of an IBus input context: committed and composed text with its decorations, forwarded
   keys, and the return value that names the context;
+* a committed or composed text on its way into a field that already holds some bytes;
 * the answer of the settings portal to `ReadAll`, and then changes of single settings.
 
 A second reader walks the values, as [IBus](https://github.com/ibus/ibus/tree/main/src) writes
@@ -20,7 +21,8 @@ caller keeps the settings from before.
 -/
 
 namespace Tests.Fuzz.Desktop
-open LeanGtk Tests.Kit Tests.Fuzz.Common
+open LeanGtk hiding Value
+open Tests.Kit Tests.Fuzz.Common
 open LeanGtk.DBus.Wire (Atom Value Message)
 open Tests.Fuzz.DBus (fieldOf textOf)
 
@@ -100,6 +102,23 @@ private def judgeSignal (m : Message) : Read (Option IBus.Wire.Signal) := do
     | some (.update c) => return some (.update { c with mode := some mode })
     | _ => throw .bad
   | _, _ => throw .bad
+
+/-- A text as a field of one line shows it: each line end is a space, and CR LF is one line end. -/
+private def flat : List Char → List Char
+  | '\r' :: '\n' :: rest => ' ' :: flat rest
+  | c :: rest =>
+    (if ['\n', '\r', '\x0b', '\x0c', '\u0085', '\u2028', '\u2029'].contains c then ' ' else c) :: flat rest
+  | [] => []
+
+/-- What a field that holds this many bytes, with the caret at the end, gets from an accepted signal.
+A commit must fit beside them. A composition is not part of the field yet. -/
+private def judgeField (held : Nat) : IBus.Wire.Signal → Read (Option TextEvent)
+  | .commit t => do
+    let line := String.ofList (flat t.text.toList)
+    if held + line.utf8ByteSize > limits.paragraphBytes then throw (.limit .paragraphBytes)
+    return some (.commit line)
+  | .update p => return some (.preedit p.value.text p.cursor.toNat)
+  | _ => return none
 
 /-- The path of a new input context, in the answer to the call 2. -/
 private def judgeCreated (m : Message) : Option String := do
@@ -208,12 +227,14 @@ inductive Case where
   | signal (m : Message)
   /-- The answer that names the context. -/
   | created (m : Message)
+  /-- A signal, and the bytes that the field already holds. -/
+  | field (held : Nat) (m : Message)
   /-- The settings as the answer to this call, then changes. -/
   | settings (serial : Nat) (reply : Message) (changes : List Message)
 
 /-- The messages as bytes, for the report. -/
 def Case.bytes : Case → ByteArray
-  | .signal m | .created m => (DBus.rewrite m).getD ByteArray.empty
+  | .signal m | .created m | .field _ m => (DBus.rewrite m).getD ByteArray.empty
   | .settings _ m ms => (m :: ms).foldl (fun b m => b ++ (DBus.rewrite m).getD ByteArray.empty)
       ByteArray.empty
 
@@ -249,6 +270,10 @@ structure Stats where
   unchanged : Nat := 0
   /-- Settings with a text scale. -/
   scales : Nat := 0
+  /-- Texts that a field takes. -/
+  fits : Nat := 0
+  /-- Texts that would exceed the field. -/
+  overfull : Nat := 0
   deriving Repr
 
 /-- Every outcome was reached. -/
@@ -256,7 +281,7 @@ def Stats.covered (s : Stats) (count : Nat) : Bool :=
   s.cases == count && (count < 20000 ||
     (8 * (s.commits + s.updates + s.others) ≥ count && 8 * s.snapshots ≥ count &&
       [s.commits, s.updates, s.decorations, s.others, s.ignored, s.bad, s.limits, s.contexts,
-        s.nameless, s.refused, s.changes, s.unchanged, s.scales].all (0 < ·)))
+        s.nameless, s.refused, s.changes, s.unchanged, s.scales, s.fits, s.overfull].all (0 < ·)))
 
 /-! ## Checking -/
 
@@ -300,6 +325,27 @@ def Case.check (c : Case) (stats : Stats) : Except String Stats := do
         | _ => { stats with bad := stats.bad + 1 }
     | .ok x, .error e => throw s!"expected {repr x}, but got '{e}'"
     | .error why, .ok y => throw s!"accepted as {repr y}, expected {repr why}"
+  | .field held m =>
+    let .ok context := IBus.Wire.created limits peer 2 (createdBy place) | throw "no context"
+    let .ok (some said) := judgeSignal m | throw "the signal itself is not good"
+    let .ok (some heard) := context.signal limits m | throw "the signal is refused"
+    unless said == heard do throw s!"expected {repr said}, but got {repr heard}"
+    let event : TextEvent := match heard with
+      | .commit t => .commit t.text
+      | .update p => .preedit p.value.text p.cursor.toNat
+      | _ => .cancel
+    let .ok buffer := TextBuffer.ofString limits (String.ofList (List.replicate held 'b')) |
+      throw "no such field"
+    match judgeField held said, IBus.Adapter.checkText (TextInput.start buffer) event with
+    | .ok (some x), .ok y =>
+      unless x == y do throw s!"expected {repr x}, but the field gets {repr y}"
+      return { stats with fits := stats.fits + 1 }
+    | .error why, .error e =>
+      unless refusal e == why do throw s!"expected a refusal ({repr why}), but got '{e}'"
+      return { stats with overfull := stats.overfull + 1 }
+    | .ok _, .error e => throw s!"a text that fits is refused: '{e}'"
+    | .error _, .ok y => throw s!"a text above the limit gives {repr y}"
+    | .ok none, .ok _ => throw "no text"
   | .settings serial reply changes =>
     let expected := judgeReply serial reply
     match expected, Portal.Settings.ofReply peer 5 (.returned (UInt32.ofNat serial) reply) with
@@ -399,6 +445,20 @@ private def someSignal : Gen Case := do
     (2, ← field context_ ["org.freedesktop.IBus"]), (3, ← field member []),
     (7, ← field peer [":1.43"]), (8, if says == "" then none else some (.atom (.signature says)))] body)
 
+/-- A good text for a field that is empty, almost full or full. -/
+private def someField : Gen Case := do
+  let pieces ← Gen.listOf 4 (pick "a" ["\n", "\r\n", "\r", "\u2028", "\u0085",
+    "é", "日", "👍🏽", "a\u0301", "abcdef"])
+  let s := pieces.foldl (fun s p => if (s ++ p).utf8ByteSize ≤ limits.paragraphBytes then s ++ p else s) ""
+  let list := Value.variant "(sa{sv}av)" (.record [str "IBusAttrList", ← attachments, .array []])
+  let text := Value.variant "(sa{sv}sv)" (.record [str "IBusText", ← attachments, str s, list])
+  let held ← if ← Gen.bool then Gen.nat 30 else pure (30 - s.utf8ByteSize + (← Gen.nat 2) - 1)
+  let (member, says, body) ← if ← oneIn 4 then
+      pure ("UpdatePreeditText", "vub", [text, u32 (← Gen.nat s.length), .atom (.boolean true)])
+    else pure ("CommitText", "v", [text])
+  return .field (min held 30) (message 4 [(1, some (.atom (.objectPath place))), (2, some (str context_)),
+    (3, some (str member)), (7, some (str peer)), (8, some (.atom (.signature says)))] body)
+
 private def someCreated : Gen Case := do
   let number ← pick "7" ["1", "2147483647", "2147483648", "0", "", "07", "1_0", "-1", "a", "99999999999", "+1"]
   let number ← if ← Gen.bool then pure number else pure (toString (← Gen.natRange 1 99999))
@@ -454,10 +514,11 @@ private def someSettings : Gen Case := do
       (8, some (.atom (.signature (← mostly "ssv" ["sss"]))))] body
   return .settings (← mostly 5 [6]) reply changes
 
-/-- An input of one of the three kinds. -/
+/-- An input of one of the four kinds. -/
 def gen : Gen Case := do
-  match ← Gen.nat 8 with
+  match ← Gen.nat 9 with
   | 0 => someCreated
+  | 9 => someField
   | 1 | 2 | 3 | 4 => someSignal
   | _ => someSettings
 

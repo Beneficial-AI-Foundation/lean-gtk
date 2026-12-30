@@ -1387,4 +1387,885 @@ def Mint (lim : Limits) (history : List Action) (token : UserActivation) (time :
   ∃ pre e post, history = pre ++ .input e :: post ∧ Activation.genuine e = true ∧
     ((replay lim pre).observe e).2 = some token ∧ (replay lim pre).now = time
 
+/-! ## Job origins and protected batches (review/PLAN.md §3c) -/
+
+/-- The retained method for which the next write has to pass the gate. -/
+private def Phase.pending? {job : Option (Job μ ε)} : Phase lim job → Option Commands.Payload
+  | .calling payload false _ => some payload
+  | _ => none
+
+/-- Method stored during the protected write. -/
+def State.pending? (s : State μ ε lim) := s.phase.pending?
+
+theorem State.pending_eq (s : State μ ε lim) : s.pending?.isSome = s.callPending := by
+  unfold pending? Phase.pending? callPending
+  cases s.phase <;> try rfl
+  rename_i written _
+  cases written <;> rfl
+
+/-- Assigning a transport serial preserves the exact source, the displayed
+dialog, the pending payload and every subsequent first-byte check. -/
+theorem State.issued_pending (s : State μ ε lim) (tag serial : UInt32) :
+    let next := s.issued tag serial
+    next.job = s.job ∧ next.shown = s.shown ∧ next.pending? = s.pending? ∧
+    ∀ (windows : Windows.State σ μ lim) now,
+      next.firstByte windows now = s.firstByte windows now := by
+  unfold issued
+  split <;> exact ⟨rfl,rfl,rfl,fun _ _ => by simp only [firstByte,← pending_eq] <;> rfl⟩
+
+/-- No fresh dispatch. The operation and dialog can be retired independently. -/
+structure Quiet (s t : State μ ε lim) : Prop where
+  job : t.job = none ∨ t.job = s.job
+  shown : t.shown = none ∨ t.shown = s.shown
+  pending : t.pending? = none
+
+private theorem Quiet.trans {s t u : State μ ε lim} (h : Quiet s t) (k : Quiet t u) :
+    Quiet s u :=
+  ⟨k.job.elim Or.inl (fun e => e.symm ▸ h.job),k.shown.elim Or.inl
+    (fun e => e.symm ▸ h.shown),k.pending⟩
+
+private theorem State.note_pending (s : State μ ε lim) (c : Completion) :
+    (s.note c).pending? = s.pending? := by
+  unfold note; split <;> rfl
+
+private theorem State.written_jobs (s : State μ ε lim) :
+    s.written.job = s.job ∧ s.written.shown = s.shown ∧ s.written.pending? = none := by
+  unfold written
+  split
+  · exact ⟨rfl,rfl,rfl⟩
+  · refine ⟨rfl,rfl,?_⟩
+    unfold pending? Phase.pending?
+    rename_i h
+    split
+    · rename_i payload origin eq
+      exact absurd eq (h payload false origin)
+    · rfl
+
+private theorem State.retire_jobs (s : State μ ε lim) (result cancel) :
+    (s.retire result cancel).model.job = none ∧ (s.retire result cancel).model.pending? = none := by
+  unfold retire
+  dsimp only
+  split <;> simp only [note_job,note_pending,true_and] <;> rfl
+
+private theorem State.retired (s : State μ ε lim) (result cancel) :
+    Quiet s (s.retire result cancel).model :=
+  ⟨.inl (s.retire_jobs result cancel).1,.inr (s.retire_shown result cancel),
+    (s.retire_jobs result cancel).2⟩
+
+private theorem State.aborted (s : State μ ε lim) (reason) (clean : s.pending? = none) :
+    (s.abort reason).model.job = none ∧ Quiet s (s.abort reason).model := by
+  unfold abort
+  split
+  · exact ⟨by assumption,.inr rfl,.inr rfl,clean⟩
+  · dsimp only
+    split <;> first
+      | exact ⟨(s.retire_jobs _ _).1,s.retired _ _⟩
+      | (simp [note_job]; exact ⟨.inl (by simp [note_job]),.inr (by simp [note_shown]),
+          by rw [note_pending]; rfl⟩)
+
+private theorem State.finished (s : State μ ε lim) (w : Shown μ ε lim) (outcome before)
+    (clean : s.pending? = none) : Quiet s (s.finish w outcome before).model := by
+  unfold finish
+  exact ⟨.inr ((note_job ..).trans rfl),.inl ((note_shown ..).trans rfl),
+    (note_pending ..).trans clean⟩
+
+private theorem State.heard (s : State μ ε lim) (sender : String) (m : Wire.Message)
+    (clean : s.pending? = none) : Quiet s (s.hear sender m).model := by
+  unfold hear response
+  repeat' split
+  all_goals first
+    | exact s.retired _ _
+    | exact (s.aborted _ clean).2
+    | exact ⟨.inr rfl,.inr rfl,clean⟩
+
+private theorem State.lost_jobs (s : State μ ε lim) (old : String) (clean : s.pending? = none) :
+    Quiet s (s.lost old).model := by
+  unfold lost
+  have first : Quiet s (match s.shown with
+      | some w => if w.pending.rule.sender == old then s.finish w (.failed w.pending.dialog absent)
+        else {model := s}
+      | none => {model := s} : Decision μ ε lim).model := by
+    repeat' split
+    all_goals first | exact s.finished _ _ _ clean | exact ⟨.inr rfl,.inr rfl,clean⟩
+  dsimp only
+  split
+  · split
+    · exact first.trans (State.aborted _ _ first.pending).2
+    · exact first
+  · exact first
+
+private theorem State.signalled (s : State μ ε lim) (sender : String) (m : Wire.Message)
+    (clean : s.pending? = none) : Quiet s (s.signal sender m).model := by
+  unfold signal
+  repeat' split
+  all_goals first
+    | exact s.lost_jobs _ clean
+    | exact s.heard _ _ clean
+    | exact s.finished _ _ _ clean
+    | exact ⟨.inr rfl,.inr rfl,clean⟩
+
+/-- A response may retire a job, fill in its authenticated peer name or
+version, or move it to the confirmed dialog slot. It cannot substitute a
+different owner, command, activation, caller, handle token or parent. -/
+inductive Received (s : State μ ε lim) (event : Session.Event) (t : State μ ε lim) : Prop where
+  | quiet : Quiet s t → Received s event t
+  | resolved (j : Job μ ε) (serial : UInt32) (peer : String) :
+      event = .owner serial desktop peer → Wire.validUniqueName peer = true →
+      s.job = some j → t.job = some {j with peer := {j.peer with owner := peer}} →
+      t.shown = s.shown → t.pending? = none → Received s event t
+  | version (j : Job μ ε) (serial version : UInt32) :
+      FileChooser.readVersion j.peer.owner serial event = .ok version →
+      s.job = some j → t.job = some {j with peer := {j.peer with version}} →
+      t.shown = s.shown → t.pending? = none → Received s event t
+  | confirmed (w : Shown μ ε lim) :
+      s.job = some w.job → t.job = none → s.shown = none → t.shown = some w →
+      t.pending? = none → Received s event t
+
+private theorem State.returned_jobs (s : State μ ε lim) (payload : Commands.Payload)
+    (origin : ∀ j, s.job = some j → Accepted lim j payload)
+    (event : Session.Event) (d : Decision μ ε lim) (ok : s.returned payload origin event = .ok d) :
+    Received s event d.model := by
+  unfold returned response at ok
+  split at ok
+  · contradiction
+  · split at ok <;> (cases ok; exact .quiet (s.retired _ _))
+  · repeat' split at ok
+    all_goals cases ok
+    all_goals first | exact .quiet (s.retired _ _) | exact .quiet ⟨.inr rfl,.inr rfl,rfl⟩
+  · cases ok
+    unfold confirmed
+    split
+    · exact .quiet (s.retired _ _)
+    split
+    · exact .quiet (s.retired _ _)
+    rename_i free
+    split
+    · exact .quiet (s.retired _ _)
+    exact .confirmed _ (by assumption) rfl (by simpa using free) rfl rfl
+
+private theorem State.resolved_jobs (s : State μ ε lim) (serial : UInt32) (peer : String)
+    (d : Decision μ ε lim) (ok : s.resolved peer = .ok d) :
+    Received s (.owner serial desktop peer) d.model := by
+  unfold resolved at ok
+  split at ok
+  · contradiction
+  rename_i j job
+  split at ok
+  · cases ok; exact .quiet (s.retired _ _)
+  rename_i valid
+  dsimp only at ok
+  repeat' split at ok
+  all_goals cases ok
+  all_goals first
+    | exact .quiet (s.retired _ _)
+    | exact .resolved j serial peer rfl (by simpa using valid) job rfl rfl rfl
+
+private theorem State.replied_jobs (s : State μ ε lim) (event : Session.Event) (d : Decision μ ε lim)
+    (ok : s.replied event = .ok d) (clean : s.pending? = none) : Received s event d.model := by
+  unfold replied at ok
+  dsimp only at ok
+  split at ok
+  · split at ok
+    · unfold failed at ok
+      split at ok <;> first
+        | contradiction
+        | (cases ok; exact .quiet (s.retired _ _))
+        | (cases ok; exact .quiet ⟨.inr rfl,.inr rfl,rfl⟩)
+    · cases ok; exact .quiet ⟨.inr rfl,.inr rfl,clean⟩
+  · split at ok <;> cases ok <;> exact .quiet ⟨.inr rfl,.inr rfl,by first | rfl | exact clean⟩
+  · split at ok
+    · cases ok; exact .quiet ⟨.inr rfl,.inr rfl,clean⟩
+    · rename_i accepted
+      simp at accepted
+      rw [accepted.2]
+      exact s.resolved_jobs _ _ _ ok
+  · split at ok <;> cases ok <;> exact .quiet ⟨.inr rfl,.inr rfl,by first | rfl | exact clean⟩
+  · split at ok <;> cases ok <;> exact .quiet ⟨.inr rfl,.inr rfl,by first | rfl | exact clean⟩
+  · split at ok <;> cases ok <;> exact .quiet ⟨.inr rfl,.inr rfl,by first | rfl | exact clean⟩
+  · split at ok <;> cases ok <;> exact .quiet ⟨.inr rfl,.inr rfl,by first | rfl | exact clean⟩
+  · split at ok
+    · cases ok; exact .quiet ⟨.inr rfl,.inr rfl,clean⟩
+    · unfold versioned at ok
+      split at ok
+      · contradiction
+      rename_i j job
+      split at ok
+      · cases ok; exact .quiet (s.retired _ _)
+      rename_i version answer
+      cases ok
+      exact .version j _ version answer job rfl rfl rfl
+  · split at ok
+    · cases ok; exact .quiet ⟨.inr rfl,.inr rfl,clean⟩
+    · exact s.returned_jobs _ _ _ _ ok
+  · cases ok; exact .quiet ⟨.inr rfl,.inr rfl,clean⟩
+
+/-- Session replies and signals do not enqueue another protected batch. -/
+theorem State.receive_jobs (s : State μ ε lim) (event : Session.Event) (d : Decision μ ε lim)
+    (ok : s.receive event = .ok d) : Received s event d.model := by
+  obtain ⟨job,shown,clean⟩ := s.written_jobs
+  have prior : Quiet s s.written := ⟨.inr job,.inr shown,clean⟩
+  unfold receive at ok
+  split at ok
+  · cases ok; exact .quiet (prior.trans (s.written.signalled _ _ clean))
+  split at ok
+  · cases ok; exact .quiet prior
+  cases s.written.replied_jobs event d ok clean with
+  | quiet h => exact .quiet (prior.trans h)
+  | resolved j i peer eq valid old next keep off =>
+    exact .resolved j i peer eq valid (job.symm.trans old) next (keep.trans shown) off
+  | version j i ver answer old next keep off =>
+    exact .version j i ver answer (job.symm.trans old) next (keep.trans shown) off
+  | confirmed w old next empty installed off =>
+    exact .confirmed w (job.symm.trans old) next (shown.symm.trans empty) installed off
+
+/-- A protected batch is a single method for the same retained job. Its
+payload is the one stored for retry. -/
+def Protected (s : State μ ε lim) (windows : Windows.State σ μ lim) (now : Instant)
+    (d : Decision μ ε lim) : Prop :=
+  ∃ j w r tag, s.job = some j ∧ live windows j.owner = some w ∧
+    Commands.prepare lim (ledger windows now w) j.peer j.receipt = .ok r ∧
+    d.commands = #[.send tag (.call (method r.payload))] ∧ d.model.job = some j ∧
+    d.model.shown = s.shown ∧ d.model.active = ruleFor r.payload ∧
+    d.model.pending? = some r.payload ∧ d.model.firstByte windows now = true
+
+private theorem State.protected_emit (s : State μ ε lim) (windows : Windows.State σ μ lim)
+    (now : Instant) (d : Decision μ ε lim) (ok : s.emit windows now = some d) :
+    Protected s windows now d := by
+  have first := s.emitted windows now d ok
+  unfold emit at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i r authorized
+  obtain ⟨j,w,job,found,prepared,active⟩ := authorize_ok authorized
+  cases ok
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,permitted⟩ := first
+  exact ⟨j,w,r,track,job,found,prepared,rfl,job,rfl,active,rfl,permitted⟩
+
+private theorem State.advance_jobs (s : State μ ε lim) (windows : Windows.State σ μ lim)
+    (now : Instant) (clean : s.pending? = none) :
+    Quiet s (s.advance windows now).model ∨
+      s.needsCheck = true ∧ Protected s windows now (s.advance windows now) ∧
+      s.emit windows now = some (s.advance windows now) := by
+  unfold advance
+  split
+  · exact .inl ⟨.inr rfl,.inr rfl,clean⟩
+  split
+  · exact .inl (s.aborted _ clean).2
+  dsimp only
+  split
+  · rename_i ready
+    split
+    · exact .inr ⟨by simp [needsCheck,ready],s.protected_emit _ _ _ (by assumption),by assumption⟩
+    · exact .inl (s.aborted _ clean).2
+  · exact .inl ⟨.inr rfl,.inr rfl,clean⟩
+  · exact .inl ⟨.inr rfl,.inr rfl,clean⟩
+  · split
+    · exact .inl (s.aborted _ clean).2
+    unfold «begin»
+    repeat' split
+    all_goals first
+      | exact .inl (s.aborted _ clean).2
+      | exact .inl ⟨.inr rfl,.inr rfl,rfl⟩
+  · split
+    · exact .inl (s.aborted _ clean).2
+    · exact .inl ⟨.inr rfl,.inr rfl,clean⟩
+
+private theorem State.written_emit (s : State μ ε lim) (windows : Windows.State σ μ lim)
+    (now : Instant) : s.written.emit windows now = s.emit windows now := by
+  unfold written
+  split
+  · rename_i _ _ _ phase
+    simp [emit,phase]
+  · rfl
+
+private theorem State.checked_jobs (s : State μ ε lim) (windows : Windows.State σ μ lim)
+    (now : Instant) : Quiet s (s.check windows now).model ∨
+      Protected s windows now (s.check windows now) ∧ s.emit windows now = some (s.check windows now) := by
+  obtain ⟨job,shown,clean⟩ := s.written_jobs
+  have prior : Quiet s s.written := ⟨.inr job,.inr shown,clean⟩
+  unfold check
+  dsimp only
+  split
+  · rcases s.written.advance_jobs windows now clean with quiet | ⟨_,protectedCall,emitted⟩
+    · exact .inl (prior.trans quiet)
+    unfold Protected at protectedCall
+    rw [job,shown] at protectedCall
+    exact .inr ⟨protectedCall,(s.written_emit windows now).symm.trans emitted⟩
+  · rename_i w _
+    have done := s.written.finished w (.cancelled w.pending.dialog)
+      #[.send chore (.call (dismiss w.pending.rule))] clean
+    split
+    · exact .inl (prior.trans done)
+    rename_i rest
+    rcases State.advance_jobs _ windows now done.pending with quiet | ⟨needs,_⟩
+    · exact .inl ((prior.trans done).trans quiet)
+    rw [finish_checks] at needs
+    contradiction
+
+private theorem authorized_origin (lim : Limits) (a : Activation.State) (r : Receipt μ ε)
+    (token parent : String) (ok : authorizedReceipt lim a r token parent = true) :
+    ∃ t op, r.request = .privileged t op ∧ r.command = Cmd.guarded t op ∧
+      a.accepts lim t = true := by
+  simp only [authorizedReceipt,Id.run,pure,bind] at ok
+  split at ok <;> try contradiction
+  rename_i t op request
+  split at ok <;> try contradiction
+  rename_i actual payload checked
+  split at ok <;> try contradiction
+  rename_i same
+  simp at same
+  obtain ⟨rfl,rfl⟩ := same
+  exact ⟨_,_,request,Cmd.execute_checked _ _ _ _ _ checked⟩
+
+/-- A successful submit either refuses precisely the supplied receipt,
+without installing a job, or accepts that exact command under the live
+owner's ledger. Peer resolution starts with the supplied handle and parent. -/
+theorem State.submitted (s : State μ ε lim) (windows : Windows.State σ μ lim) (now : Instant)
+    (source : Owner × Receipt μ ε) (token parent : String) (d : Decision μ ε lim)
+    (ok : s.application (.submit windows now source token parent) = .ok d) :
+    s.canStart = true ∧ s.job = none ∧ d.model.shown = s.shown ∧ d.model.pending? = none ∧
+    ((d.model.job = none ∧ d.commands = #[] ∧
+      ∃ reason, d.messages = #[ended source.1 source.2 reason]) ∨
+    (∃ w t op, live windows source.1 = some w ∧ source.2.request = .privileged t op ∧
+      source.2.command = Cmd.guarded t op ∧ (ledger windows now w).accepts lim t = true ∧
+      d.model.job = some ⟨source.1,source.2,⟨"",s.caller,token,parent,0⟩⟩ ∧
+      d.commands = #[.send track (.resolve desktop)] ∧ d.messages = #[])) := by
+  change s.submit windows now source token parent = .ok d at ok
+  unfold submit at ok
+  split at ok <;> try contradiction
+  rename_i free
+  simp at free
+  have clean : s.pending? = none := by
+    have idle := free.1
+    unfold canStart at idle
+    split at idle <;> try contradiction
+    rename_i eq
+    rw [pending?,eq]
+    rfl
+  have refused (reason : Option Error) (h : d = s.refuse source reason) :
+      d.model.shown = s.shown ∧ d.model.pending? = none ∧ d.model.job = none ∧
+      d.commands = #[] ∧ ∃ reason, d.messages = #[ended source.1 source.2 reason] := by
+    rw [h]
+    exact ⟨s.note_shown _,(s.note_pending _).trans clean,(s.note_job _).trans free.2,rfl,reason,rfl⟩
+  refine ⟨free.1,free.2,?_⟩
+  split at ok
+  · cases ok; obtain ⟨h,c,f⟩ := refused _ rfl; exact ⟨h,c,.inl f⟩
+  rename_i w found
+  split at ok
+  · cases ok; obtain ⟨h,c,f⟩ := refused _ rfl; exact ⟨h,c,.inl f⟩
+  split at ok
+  · cases ok; obtain ⟨h,c,f⟩ := refused _ rfl; exact ⟨h,c,.inl f⟩
+  rename_i allowed
+  cases ok
+  obtain ⟨t,op,request,command,accepted⟩ := authorized_origin lim (ledger windows now w)
+    source.2 token parent (by simpa using allowed)
+  exact ⟨rfl,rfl,.inr ⟨w,t,op,found,request,command,accepted,rfl,rfl,rfl⟩⟩
+
+/-- Exact application alternatives. A refusal keeps no attempted job.
+Checks never swap jobs. Only a check may begin a protected method. -/
+theorem State.application_jobs (s : State μ ε lim) (input : Input σ μ ε lim)
+    (d : Decision μ ε lim) (ok : s.application input = .ok d) :
+    Quiet s d.model ∨
+    (∃ windows now source token parent caller,
+      input = .submit windows now source token parent ∧ s.job = none ∧
+      d.model.job = some ⟨source.1,source.2,⟨"",caller,token,parent,0⟩⟩ ∧
+      d.model.shown = s.shown ∧ d.model.pending? = none) ∨
+    (∃ windows now, input = .check windows now ∧ Protected s windows now d) := by
+  cases input with
+  | submit windows now source token parent =>
+    obtain ⟨_,empty,shown,clean,refused | submitted⟩ := s.submitted _ _ _ _ _ _ ok
+    · exact .inl ⟨.inl refused.1,.inr shown,clean⟩
+    obtain ⟨_,_,_,_,_,_,_,job,_⟩ := submitted
+    exact .inr (.inl ⟨_,_,_,_,_,_,rfl,empty,job,shown,clean⟩)
+  | check windows now =>
+    cases ok
+    exact (s.checked_jobs windows now).imp_right fun h => .inr ⟨_,_,rfl,h.1⟩
+  | abort =>
+    cases ok
+    obtain ⟨job,shown,clean⟩ := s.written_jobs
+    have prior : Quiet s s.written := ⟨.inr job,.inr shown,clean⟩
+    exact .inl (prior.trans (s.written.aborted _ clean).2)
+
+/-- The protected phase tag on an application result identifies an
+actual check and a singleton batch, even alongside dialog cancellation. -/
+theorem State.application_pending (s : State μ ε lim) (input : Input σ μ ε lim)
+    (d : Decision μ ε lim) (ok : s.application input = .ok d) (pending : d.model.callPending = true) :
+    ∃ windows now, input = .check windows now ∧ Protected s windows now d := by
+  rw [← pending_eq] at pending
+  rcases s.application_jobs input d ok with quiet | ⟨_,_,_,_,_,_,_,_,_,_,clean⟩ | sent
+  · simp [quiet.pending] at pending
+  · simp [clean] at pending
+  · exact sent
+
+/-- A newly pending application decision is exactly the result of the
+original model's emit function. No preceding dismissal, cancellation or
+other output can be prepended to this batch. -/
+theorem State.application_emit (s : State μ ε lim) (input : Input σ μ ε lim)
+    (d : Decision μ ε lim) (ok : s.application input = .ok d) (pending : d.model.callPending = true) :
+    ∃ windows now, input = .check windows now ∧ s.emit windows now = some d ∧
+      Protected s windows now d := by
+  obtain ⟨windows,now,rfl,protectedCall⟩ := s.application_pending input d ok pending
+  cases ok
+  rcases s.checked_jobs windows now with quiet | ⟨_,emitted⟩
+  · rw [← pending_eq,quiet.pending] at pending
+    contradiction
+  · exact ⟨_,_,rfl,emitted,protectedCall⟩
+
+/-- Session callbacks cannot install a batch that needs a first-byte check. -/
+theorem State.receive_pending (s : State μ ε lim) (event : Session.Event) (d : Decision μ ε lim)
+    (ok : s.receive event = .ok d) : d.model.callPending = false := by
+  rw [← pending_eq]
+  have clean : d.model.pending? = none := by
+    cases s.receive_jobs event d ok with
+    | quiet h => exact h.pending
+    | _ => assumption
+  rw [clean]
+  rfl
+
+/-- On connection loss only the retained job and shown dialog get
+disconnect completions. There is no outgoing job in this result. -/
+theorem State.disconnected_exact (s : State μ ε lim) :
+    let reason := Error.protocol "D-Bus" "the connection to the portal was lost"
+    s.disconnected.toList =
+      (s.job.toList.map fun j => ended j.owner j.receipt (some reason)) ++
+      (s.shown.toList.map fun w => .dialog w.job.owner (.failed w.pending.dialog reason)) := by
+  cases job : s.job <;> cases shown : s.shown <;> simp [disconnected,job,shown]
+
+/-- Starting or restarting a connection always starts without a retained
+command or a protected write, even before the watch is acknowledged. -/
+theorem startup_jobs (address : Address) (caller : String) (d : Decision μ ε lim)
+    (ok : (config σ μ ε lim address).startup (config σ μ ε lim address).initial caller = .ok d) :
+    d.model.job = none ∧ d.model.shown = none ∧ d.model.pending? = none := by
+  simp only [config,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,rfl,rfl⟩
+
+/-- Rechecking with a different activation state can fail. Two successful
+preparations of one peer and receipt always build exactly the same request. -/
+theorem prepare_unique {a b : Activation.State} {peer : Commands.Peer} {receipt : Receipt μ ε}
+    {r q : Commands.Prepared} (first : Commands.prepare lim a peer receipt = .ok r)
+    (second : Commands.prepare lim b peer receipt = .ok q) : r = q := by
+  obtain ⟨hr,cr,_⟩ := Commands.prepare_ok _ _ _ _ _ first
+  obtain ⟨hq,cq,_⟩ := Commands.prepare_ok _ _ _ _ _ second
+  have eq : receipt.command.execute lim a = receipt.command.execute lim b := by
+    rw [cr,cq]
+    have same := hr.symm.trans hq
+    injection same with tok op
+    rw [tok,op]
+  unfold Commands.prepare at first second
+  rw [eq] at first
+  exact Except.ok.inj (first.symm.trans second)
+
+/-- The freshly authorized payload is exactly the pending method. -/
+theorem State.pending_matches (s : State μ ε lim) {j : Job μ ε} (job : s.job = some j)
+    {payload : Commands.Payload} (pending : s.pending? = some payload)
+    {a : Activation.State} {r : Commands.Prepared}
+    (prepared : Commands.prepare lim a j.peer j.receipt = .ok r) : r.payload = payload := by
+  unfold pending? Phase.pending? at pending
+  split at pending <;> try contradiction
+  rename_i _ origin _
+  cases pending
+  obtain ⟨_,_,_,_,q,_,prior,same⟩ := origin j job
+  exact (congrArg Commands.Prepared.payload (prepare_unique prepared prior)).trans same
+
+/-! ## Non-pending command allowlist (review/PLAN.md §3c) -/
+
+/-- The complete list of permitted housekeeping commands. Only two
+forms are method calls, with exact payloads and tags. No signals,
+method exports or arbitrary resolution requests occur here. -/
+inductive Control : Pump.Command → Prop where
+  | cancel (serial : UInt32) (nonzero : serial ≠ 0) : Control (.cancel serial)
+  | resolve : Control (.send track (.resolve "org.freedesktop.portal.Desktop"))
+  | subscribe (rule : Session.Rule) : Control (.send track (.subscribe rule))
+  | unsubscribe (rule : Session.Rule) : Control (.send track (.unsubscribe rule))
+  | removeShown (rule : Session.Rule) : Control (.send chore (.unsubscribe rule))
+  | version {peer : String} {call : Client.Call} (ok : FileChooser.askVersion peer = .ok call) :
+      Control (.send track (.call call))
+  | close (rule : Session.Rule) : Control (.send chore (.call (dismiss rule)))
+
+/-- A batch composed entirely of allowlisted control commands. -/
+def Controls (batch : Array Pump.Command) : Prop := ∀ cmd ∈ batch, Control cmd
+
+private theorem Controls.empty : Controls #[] := by simp [Controls]
+
+private theorem Controls.one {cmd} (h : Control cmd) : Controls #[cmd] := by
+  intro x mem
+  cases Array.mem_singleton.mp mem
+  exact h
+
+private theorem Controls.append {a b : Array Pump.Command} (left : Controls a)
+    (right : Controls b) : Controls (a ++ b) :=
+  fun cmd mem => (Array.mem_append.mp mem).elim (left cmd) (right cmd)
+
+/-- Every operation supported by portal preparation uses one of these
+interfaces. Interface membership alone does not authorize a call. -/
+def PrivilegedMethod (call : Client.Call) : Prop :=
+  call.interface = some "org.freedesktop.portal.OpenURI" ∨
+  call.interface = some "org.freedesktop.portal.Notification" ∨
+  call.interface = some "org.freedesktop.portal.FileChooser"
+
+/-- Neither a property query nor a dismissal can be a privileged method. -/
+theorem Control.not_privileged {tag : UInt32} {call : Client.Call}
+    (allowed : Control (.send tag (.call call))) : ¬ PrivilegedMethod call := by
+  cases allowed with
+  | version ok =>
+    simp only [FileChooser.askVersion,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    cases ok
+    simp [PrivilegedMethod]
+  | close => simp [PrivilegedMethod,dismiss]
+
+/-- Exact preparation excludes all allowlisted control methods. -/
+theorem matched_method {peer : Commands.Peer} {r : Commands.Prepared}
+    (matched : r.Matches lim peer) : PrivilegedMethod (method r.payload) := by
+  unfold Commands.Prepared.Matches at matched
+  split at matched <;> try contradiction
+  · rename_i _ _ _ payload
+    rw [payload]
+    exact .inl (OpenUri.prepare_interface matched)
+  · rename_i _ _ _ payload
+    rw [payload]
+    exact .inr (.inl (Notify.add_interface matched))
+  · rename_i _ _ _ payload
+    rw [payload]
+    exact .inr (.inl (Notify.remove_interface matched))
+  · rename_i _ _ _ payload
+    rw [payload]
+    exact .inr (.inr (congrArg Client.Call.interface (FileChooser.prepare_ok matched).2.2.1))
+
+private theorem State.stop_controls (s : State μ ε lim) (cancel) :
+    Controls (s.stopping cancel) := by
+  unfold stopping
+  split
+  · rename_i ok
+    exact .one (.cancel _ (by simpa using ((Bool.and_eq_true ..).mp ok).2))
+  · exact .empty
+
+private theorem State.retire_controls (s : State μ ε lim) (result cancel) :
+    Controls (s.retire result cancel).commands := by
+  unfold retire
+  dsimp only
+  split
+  · exact (s.stop_controls cancel).append (.one (.unsubscribe _))
+  · exact s.stop_controls cancel
+
+private theorem dismissal_controls (payload : Commands.Payload) : Controls (dismissal payload) := by
+  cases payload <;> first | exact .empty | exact .one (.close _)
+
+private theorem State.abort_controls (s : State μ ε lim) (reason) :
+    Controls (s.abort reason).commands := by
+  unfold abort
+  split
+  · exact .empty
+  dsimp only
+  split <;> first
+    | exact .empty
+    | exact s.retire_controls _ _
+    | exact (dismissal_controls _).append (s.retire_controls _ _)
+
+private theorem State.finish_controls (s : State μ ε lim) (w : Shown μ ε lim)
+    (outcome before) (prior : Controls before) : Controls (s.finish w outcome before).commands :=
+  prior.append (.one (.removeShown _))
+
+private theorem State.advance_controls (s : State μ ε lim) (windows : Windows.State σ μ lim)
+    (now : Instant) : Controls (s.advance windows now).commands ∨
+      s.needsCheck = true ∧ (s.advance windows now).model.callPending = true := by
+  unfold advance
+  split
+  · exact .inl .empty
+  split
+  · exact .inl (s.abort_controls _)
+  dsimp only
+  split
+  · rename_i ready
+    split
+    · rename_i d ok
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,pending,_⟩ := s.protected_emit _ _ d ok
+      exact .inr ⟨by simp [needsCheck,ready],by rw [← pending_eq,pending]; rfl⟩
+    · exact .inl (s.abort_controls _)
+  · exact .inl .empty
+  · exact .inl .empty
+  · split
+    · exact .inl (s.abort_controls _)
+    unfold «begin»
+    repeat' split
+    all_goals first | exact .inl (s.abort_controls _) | exact .inl (.one (.subscribe _))
+  · split
+    · exact .inl (s.abort_controls _)
+    · exact .inl .empty
+
+private theorem State.check_controls (s : State μ ε lim) (windows : Windows.State σ μ lim)
+    (now : Instant) (off : (s.check windows now).model.callPending = false) :
+    Controls (s.check windows now).commands := by
+  unfold check at off ⊢
+  dsimp only at off ⊢
+  split
+  · rename_i present
+    simp only [present] at off
+    exact (s.written.advance_controls windows now).resolve_right fun h => by
+      rw [h.2] at off
+      contradiction
+  · rename_i w _
+    have done := s.written.finish_controls w (.cancelled w.pending.dialog)
+      #[.send chore (.call (dismiss w.pending.rule))] (.one (.close _))
+    split
+    · exact done
+    rename_i rest
+    exact done.append ((State.advance_controls _ windows now).resolve_right fun h => by
+      have needs := h.1
+      rw [finish_checks] at needs
+      contradiction)
+
+/-- An application callback sets the protected flag exactly for a
+non-control batch. This includes refusal, revocation, abort and all
+combinations with an independently closing dialog. -/
+theorem State.application_controls (s : State μ ε lim) (input : Input σ μ ε lim)
+    (d : Decision μ ε lim) (ok : s.application input = .ok d) :
+    Controls d.commands ↔ d.model.callPending = false := by
+  constructor
+  · intro controls
+    apply Bool.eq_false_iff.mpr
+    intro pending
+    obtain ⟨_,_,_,_,_,_,tag,_,_,prepared,batch,_⟩ := s.application_pending input d ok pending
+    rw [batch] at controls
+    exact (controls _ (Array.mem_singleton.mpr rfl)).not_privileged
+      (matched_method (Commands.prepare_ok _ _ _ _ _ prepared).2.2)
+  intro off
+  cases input with
+  | submit windows now source token parent =>
+    obtain ⟨_,_,_,_,refused | accepted⟩ := s.submitted _ _ _ _ _ _ ok
+    · rw [refused.2.1]
+      exact .empty
+    obtain ⟨_,_,_,_,_,_,_,_,batch,_⟩ := accepted
+    rw [batch]
+    exact .one .resolve
+  | check windows now =>
+    cases ok
+    exact s.check_controls windows now off
+  | abort =>
+    cases ok
+    exact s.written.abort_controls _
+
+/-- A privileged method anywhere in the application batch is the sole
+command. The same check produced the prepared request and pending job. -/
+theorem State.application_method (s : State μ ε lim) (input : Input σ μ ε lim)
+    (d : Decision μ ε lim) (ok : s.application input = .ok d) (tag : UInt32)
+    (call : Client.Call) (sent : Pump.Command.send tag (.call call) ∈ d.commands)
+    (privileged : PrivilegedMethod call) :
+    ∃ windows now j w r, input = .check windows now ∧ s.job = some j ∧
+      live windows j.owner = some w ∧ Commands.prepare lim (ledger windows now w)
+        j.peer j.receipt = .ok r ∧ d.commands = #[.send tag (.call call)] ∧
+      call = method r.payload ∧ d.model.job = some j ∧ d.model.pending? = some r.payload ∧
+      d.model.firstByte windows now = true := by
+  cases pending : d.model.callPending with
+  | false =>
+    have controls := (s.application_controls input d ok).mpr pending
+    exact absurd privileged (controls _ sent).not_privileged
+  | true =>
+    obtain ⟨windows,now,checked,j,w,r,t,job,found,prepared,batch,next,_,_,payload,first⟩ :=
+      s.application_pending input d ok pending
+    rw [batch] at sent
+    obtain ⟨rfl,eq⟩ := Pump.Command.send.inj (Array.mem_singleton.mp sent)
+    cases eq
+    exact ⟨windows,now,j,w,r,checked,job,found,prepared,batch,rfl,next,payload,first⟩
+
+private theorem State.hear_controls (s : State μ ε lim) (sender : String) (m : Wire.Message) :
+    Controls (s.hear sender m).commands := by
+  unfold hear response
+  repeat' split
+  all_goals first | exact .empty | exact s.retire_controls _ _ | exact s.abort_controls _
+
+private theorem State.lost_controls (s : State μ ε lim) (old : String) :
+    Controls (s.lost old).commands := by
+  unfold lost
+  have first : Controls (match s.shown with
+      | some w => if w.pending.rule.sender == old then s.finish w (.failed w.pending.dialog absent)
+        else {model := s}
+      | none => {model := s} : Decision μ ε lim).commands := by
+    repeat' split
+    all_goals first | exact s.finish_controls _ _ _ .empty | exact .empty
+  dsimp only
+  split
+  · split
+    · exact first.append (State.abort_controls _ _)
+    · exact first
+  · exact first
+
+private theorem State.signal_controls (s : State μ ε lim) (sender : String) (m : Wire.Message) :
+    Controls (s.signal sender m).commands := by
+  unfold signal
+  repeat' split
+  all_goals first
+    | exact .empty
+    | exact s.lost_controls _
+    | exact s.hear_controls _ _
+    | exact s.finish_controls _ _ _ .empty
+
+private theorem State.returned_controls (s : State μ ε lim) (payload : Commands.Payload)
+    (origin : ∀ j, s.job = some j → Accepted lim j payload)
+    (event : Session.Event) (d : Decision μ ε lim) (ok : s.returned payload origin event = .ok d) :
+    Controls d.commands := by
+  unfold returned response at ok
+  split at ok
+  · contradiction
+  · split at ok <;> (cases ok; exact s.retire_controls _ _)
+  · repeat' split at ok
+    all_goals cases ok
+    all_goals first | exact .empty | exact s.retire_controls _ _
+  · cases ok
+    unfold confirmed
+    repeat' split
+    all_goals first | exact .empty | exact s.retire_controls _ _
+
+private theorem State.resolved_controls (s : State μ ε lim) (peer : String)
+    (d : Decision μ ε lim) (ok : s.resolved peer = .ok d) : Controls d.commands := by
+  unfold resolved at ok
+  split at ok
+  · contradiction
+  split at ok
+  · cases ok; exact s.retire_controls _ _
+  dsimp only at ok
+  split at ok
+  · split at ok
+    · split at ok
+      · rename_i call version
+        cases ok
+        exact .one (.version version)
+      · cases ok; exact s.retire_controls _ _
+    · cases ok; exact .empty
+  · cases ok; exact .empty
+  · cases ok; exact .empty
+
+private theorem State.replied_controls (s : State μ ε lim) (event : Session.Event)
+    (d : Decision μ ε lim) (ok : s.replied event = .ok d) : Controls d.commands := by
+  unfold replied at ok
+  dsimp only at ok
+  split at ok
+  · split at ok
+    · unfold failed at ok
+      split at ok <;> first
+        | contradiction
+        | (cases ok; exact .empty)
+        | (cases ok; exact s.retire_controls _ _)
+    · cases ok; exact .empty
+  · split at ok <;> (cases ok; exact .empty)
+  · split at ok
+    · cases ok; exact .empty
+    · exact s.resolved_controls _ _ ok
+  · split at ok <;> (cases ok; exact .empty)
+  · split at ok <;> (cases ok; exact .empty)
+  · split at ok
+    · cases ok; exact .empty
+    · cases ok; exact .one (.unsubscribe _)
+  · split at ok <;> (cases ok; exact .empty)
+  · split at ok
+    · cases ok; exact .empty
+    · unfold versioned at ok
+      split at ok
+      · contradiction
+      split at ok
+      · cases ok; exact s.retire_controls _ _
+      · cases ok; exact .empty
+  · split at ok
+    · cases ok; exact .empty
+    · exact s.returned_controls _ _ _ _ ok
+  · cases ok; exact .empty
+
+/-- Every command created by a bus event is allowlisted, even if that
+event supplies the owner, version or match needed by a later call. -/
+theorem State.receive_controls (s : State μ ε lim) (event : Session.Event)
+    (d : Decision μ ε lim) (ok : s.receive event = .ok d) : Controls d.commands := by
+  unfold receive at ok
+  split at ok
+  · cases ok; exact s.written.signal_controls _ _
+  split at ok
+  · cases ok; exact .empty
+  exact s.written.replied_controls event d ok
+
+/-- Startup and reconnect send only the name-owner subscription. -/
+theorem startup_controls (address : Address) (s : State μ ε lim) (caller : String)
+    (d : Decision μ ε lim) (ok : (config σ μ ε lim address).startup s caller = .ok d) :
+    d.commands = #[.send track (.subscribe watch)] ∧ Controls d.commands := by
+  simp only [config,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,.one (.subscribe _)⟩
+
+/-- Shutdown may only dismiss dialogs, even in the middle of a method.
+Disconnect itself produces only completions, as in disconnected_exact. -/
+theorem State.farewell_controls (s : State μ ε lim) : Controls s.farewell := by
+  unfold farewell
+  apply Controls.append
+  · split
+    · exact dismissal_controls _
+    · exact .empty
+  · split
+    · exact .one (.close _)
+    · exact .empty
+
+/-! The complete grant also exposes shutdown callbacks outside the decision loop. -/
+
+/-- Every farewell command, including one for a call still in flight,
+is precisely a Request.Close dismissal. -/
+theorem State.farewell_only (s : State μ ε lim) (cmd : Pump.Command) (mem : cmd ∈ s.farewell) :
+    ∃ rule, cmd = .send chore (.call (dismiss rule)) := by
+  unfold farewell at mem
+  rcases Array.mem_append.mp mem with current | shown
+  · split at current
+    · unfold dismissal at current
+      split at current <;> simp at current
+      exact ⟨_,current⟩
+    · simp at current
+  · split at shown
+    · exact ⟨_,Array.mem_singleton.mp shown⟩
+    · simp at shown
+
+/-- At the actual pump configuration, startup, bus callbacks and farewell
+are always control traffic. A non-pending application decision is exactly
+a control batch. The disconnect callback returns just the two optional
+completion sources of the old connection. -/
+theorem config_controls (address : Address) (s : State μ ε lim) :
+    let cfg := config σ μ ε lim address
+    (∀ caller d, cfg.startup s caller = .ok d → Controls d.commands) ∧
+    (∀ event d, cfg.receive s event = .ok d → Controls d.commands) ∧
+    (∀ input d, cfg.application s input = .ok d →
+      (Controls d.commands ↔ d.model.callPending = false)) ∧
+    Controls (cfg.farewell s) ∧
+    (let reason := Error.protocol "D-Bus" "the connection to the portal was lost"
+     (cfg.disconnected s).toList =
+       (s.job.toList.map fun j => ended j.owner j.receipt (some reason)) ++
+       (s.shown.toList.map fun w => .dialog w.job.owner (.failed w.pending.dialog reason))) :=
+  ⟨fun caller d ok => (startup_controls address s caller d (σ := σ) ok).2,
+    s.receive_controls,s.application_controls,s.farewell_controls,s.disconnected_exact⟩
+
+/-- Proof interface for the private correlation serial. Zero means that
+there is no serial assigned yet. -/
+def State.Tracks (s : State μ ε lim) (serial : UInt32) : Prop :=
+  s.serial = serial
+
+/-- Each model has exactly one correlation serial, including the idle value. -/
+theorem State.tracks_exists (s : State μ ε lim) : ∃ n, s.Tracks n ∧ ∀ m, s.Tracks m → m = n :=
+  ⟨s.serial,rfl,fun _ h => Eq.symm h⟩
+
+/-- The tracking tag records a serial only when the slot is free. -/
+theorem State.tracks_issued {s : State μ ε lim} {prior : UInt32} (h : s.Tracks prior)
+    (tag serial : UInt32) :
+    (s.issued tag serial).Tracks (if tag == 0x5052544c && prior == 0 then serial else prior) := by
+  unfold Tracks at h ⊢
+  subst prior
+  unfold issued track
+  split <;> rfl
+
+/-- A protected emission prepares a free correlation slot and exactly one
+method carrying the tracking tag. -/
+theorem State.emit_tracking {s : State μ ε lim} {windows : Windows.State σ μ lim}
+    {now : Instant} {d : Decision μ ε lim} (ok : s.emit windows now = some d) :
+    d.model.Tracks 0 ∧ ∃ call, d.commands = #[.send 0x5052544c (.call call)] := by
+  unfold emit at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  exact ⟨rfl,_,rfl⟩
+
 end LeanGtk.Portal.Dispatch

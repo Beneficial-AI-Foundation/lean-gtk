@@ -1,5 +1,8 @@
 import LeanGtk.Backend.Wayland.Loop
+import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
+import Tests.Kit.Backlog
+import Tests.Kit.HeldButton
 import Tests.Kit.Suite
 
 /-! # Wayland worker transcripts over the native ABI (Plan.md §3.4, §4.10 B-9) -/
@@ -296,31 +299,50 @@ private def readKey : UInt32 := 47
 private def wordKey : UInt32 := 48
 private def longKey : UInt32 := 49
 private def emptyKey : UInt32 := 50
+/-- Copies, reads and paints in one turn. -/
+private def allKey : UInt32 := 51
+/-- Keeps the approval of this key press for later. -/
+private def keepKey : UInt32 := 52
+/-- Copies twice in one turn: first with the approval that was kept, then with its own. -/
+private def twoKey : UInt32 := 53
 
 private def say (text : String) : String :=
   if text.utf8ByteSize < 20 then s!"text {text}" else s!"text of {text.utf8ByteSize}"
 
-private def program (texts : Texts) : Program Nat Msg String Unit where
-  init := (0,texts.onTick)
-  scene n := Window "Test" (Text (toString n))
+private structure Model where
+  count : Nat := 0
+  done : List Nat := []
+  kept : Option UserActivation := none
+
+private def program (texts : Texts) : Program Model Msg String Unit where
+  init := ({},texts.onTick)
+  scene n := Window "Test" (Text (toString n.count))
   update m n := match m with
-    | .key code token => (n,
+    | .key code token => (
+        if code == allKey then {n with count := n.count+1}
+        else if code == keepKey then {n with kept := some token} else n,
         if code == readKey then [.clipboardRead .heard]
         else if code == wordKey then [.clipboardWrite token "word"]
         else if code == longKey then [.clipboardWrite token texts.long]
-        else if code == emptyKey then [.clipboardWrite token ""] else [])
+        else if code == emptyKey then [.clipboardWrite token ""]
+        else if code == allKey then [.clipboardWrite token "word",.clipboardRead .heard]
+        else if code == twoKey then (n.kept.toList.map (.clipboardWrite · "old")) ++ [.clipboardWrite token "word"]
+        else [])
     | .heard text => (n,[.app (say text)])
-    | .tick => (n+1,[.app "tick"])
+    | .tick => ({n with count := n.count+1},[.app "tick"])
     | .press k => (n,[.app s!"{if !k.down then "up" else if k.repeat then "again" else "down"} {k.physical}"])
   subscriptions _ := (if texts.keys then [.rawKeys .press] else []) ++ [.activated fun e token => match e.raw with
     | .key k => .key k.physical token
     | _ => .key 0 token]
 
-private def keymap := ("xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; <AB06>=57; <AB07>=58; };" ++
-  " xkb_symbols { key <AB04> {[v,V]}; key <AB05> {[b,B]}; key <AB06> {[n,N]}; key <AB07> {[m,M]}; }; };")
+private def keymap := ("xkb_keymap { xkb_keycodes { <AB04>=55; <AB05>=56; <AB06>=57; <AB07>=58; <AB08>=59;" ++
+  " <AB09>=60; <AB10>=61; };" ++
+  " xkb_symbols { key <AB04> {[v,V]}; key <AB05> {[b,B]}; key <AB06> {[n,N]}; key <AB07> {[m,M]};" ++
+  " key <AB08> {[comma,less]}; key <AB09> {[period,greater]};" ++
+  " key <AB10> {[slash,question]}; }; };")
   |>.toUTF8.push 0
 
-private abbrev S (l : Limits) := State Nat Msg String Unit Nat Nat l
+private abbrev S (l : Limits) := State Model Msg String Unit Nat Nat l
 
 /-- The kernel, the compositor and the other programs. It refuses every call that names something that
 is not open, and it stops the test at a poll for which there is no answer. -/
@@ -336,6 +358,14 @@ private structure Kernel where
   refuses : List UInt32 := []
   /-- Answers of `sinkWrite`. Without one everything is taken. -/
   takes : List (Except UInt32 UInt32) := []
+  /-- How long the socket stays full at each poll for writing. Without an entry not at all. -/
+  full : List Nat := []
+  /-- How many bytes each `send` takes at most. Without an entry everything is taken. -/
+  counts : List Nat := []
+  /-- Every offer of `send`: where in the output of the turn it begins, and how long it is. -/
+  offers : List (Nat × Nat) := []
+  /-- The places in the stream of the bytes that carried a pipe. -/
+  carried : List Nat := []
   sent : ByteArray := .empty
   log : List String := []
   wait : Option UInt32 := none
@@ -346,6 +376,9 @@ private structure Kernel where
   lastSink : UInt64 := 0
   faults : List String := []
   closes : Nat := 0
+  /-- The numbers of the jobs that were launched, for programs whose jobs have one, and of those that end. -/
+  jobs : List Nat := []
+  ended : List Nat := []
 
 private abbrev M := StateM Kernel
 private def tell (what : String) : M Unit := modify fun k => {k with log := k.log ++ [what]}
@@ -357,7 +390,9 @@ private def kernel : Ops M Msg String Unit Nat Nat where
   connect _ _ := return 1
   close _ := modify fun k => {k with closes := k.closes+1}
   poll _ writing ms := do
-    if writing then return 2
+    if writing then
+      modify fun k => {k with now := k.now+k.full.headD 0,full := k.full.drop 1}
+      return 2
     match (← get).polls with
     | mask :: polls => modify fun k => {k with polls,now := k.now+k.pace}; tell "poll"; return mask
     | [] => modify fun k => {k with wait := some ms}; return 0
@@ -375,17 +410,30 @@ private def kernel : Ops M Msg String Unit Nat Nat where
   dispose _ _ := pure ()
   send _ bytes offset length key := do
     let k ← get
-    let n := if key == 0 then length else 1
-    set {k with sent := k.sent ++ bytes.extract offset.toNat (offset.toNat+n.toNat)}
-    if key ≥ 0x8000000000000000 then
+    let most := if key == 0 then length else 1
+    let n := match k.counts with
+      | [] => most
+      | count :: _ => min most count.toUInt32
+    set {k with
+      counts := k.counts.drop 1,offers := k.offers ++ [(offset.toNat,length.toNat)]
+      sent := k.sent ++ bytes.extract offset.toNat (offset.toNat+n.toNat)}
+    if n != 0 && key ≥ 0x8000000000000000 then
       must "send a pipe" (k.pipe == some (key,true))
-      modify fun k => {k with pipe := some (key,false)}
+      modify fun k' => {k' with pipe := some (key,false),carried := k'.carried ++ [k.sent.size]}
       tell "send pipe"
     return n
   jobs := {
     effect := fun text => do tell text; return none
-    launch := fun _ => return 0
-    check := fun _ => do tell "look"; return none
+    launch := fun run => do
+      let .heard text := run () | return 0
+      let some n := text.toNat? | return 0
+      modify fun k => {k with jobs := k.jobs ++ [n]}
+      return n
+    check := fun n => do
+      tell "look"
+      if !(← get).ended.contains n then return none
+      modify fun k => {k with ended := k.ended.erase n}
+      return some (.heard (toString n))
     cancel := fun _ => pure () }
   pipe _ key := do
     let k ← get
@@ -468,18 +516,26 @@ private def Run.pipes {l : Limits} (r : Run l) (masks : List UInt32) : Check (Ru
 private def packet (id : UInt32) (op : UInt16) (types : List ArgType) (args : List Arg) : Check ByteArray :=
   (Arguments.encode lim .little ⟨id,op,types⟩ args).mapError toString
 
-/-- The newest object of an interface, from the requests that made it. -/
-private def Run.id {l : Limits} (r : Run l) (iface : String) : Check UInt32 := do
+/-- What a compositor reads: every whole request with the interface of its receiver, its place in the stream
+and its opcode, and the objects that were made, newest first. Bytes that are no whole request are a fault,
+and so is a request to an object that does not live. -/
+private def Run.read {l : Limits} (r : Run l) :
+    Check (List (Nat × Nat × String × UInt16) × List (UInt32 × String)) := do
   let mut names : List (UInt32 × String) := [(2,"wl_registry")]
   let mut at_ := 0
+  let mut requests := []
+  let mut dead : List UInt32 := []
   for _ in [:400] do
     if at_ == r.k.sent.size then break
     let .ok (.done f stop) := Frame.scan lim .little r.k.sent at_ | throw "broken request"
     let args := fun types => Arguments.unpack lim .little ⟨f.objectId,f.opcode,types⟩ f
+    if dead.contains f.objectId then throw "a request to a dead object"
+    requests := (at_,stop,(names.lookup f.objectId).getD (if f.objectId ≥ 0xff000000 then "wl_data_offer" else ""),f.opcode) :: requests
     match names.lookup f.objectId,f.opcode with
     | some "wl_registry",0 =>
       if let .ok [_,.string (some name),_,.newId id] := args [.uint,.string false,.uint,.newId] then
         names := (id,name) :: names
+    | some "wl_seat",0 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_pointer") :: names
     | some "wl_seat",1 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_keyboard") :: names
     | some "wl_compositor",0 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_surface") :: names
     | some "xdg_wm_base",2 =>
@@ -489,15 +545,24 @@ private def Run.id {l : Limits} (r : Run l) (iface : String) : Check UInt32 := d
       if let .ok [.newId id] := args [.newId] then names := (id,"wl_data_source") :: names
     | some "wl_data_device_manager",1 =>
       if let .ok (.newId id :: _) := args [.newId,.object false] then names := (id,"wl_data_device") :: names
+    | some "wp_fractional_scale_manager_v1",1 =>
+      if let .ok (.newId id :: _) := args [.newId,.object false] then names := (id,"wp_fractional_scale_v1") :: names
+    | some "wl_surface",3 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_callback") :: names
+    | some "wl_data_source",1 => dead := f.objectId :: dead
     | _,_ => pure ()
     at_ := stop
-  match names.find? (·.2 == iface) with
+  need "the whole stream" (at_ == r.k.sent.size)
+  return (requests.reverse,names)
+
+/-- The newest object of an interface, from the requests that made it. -/
+private def Run.id {l : Limits} (r : Run l) (iface : String) : Check UInt32 := do
+  match (← r.read).2.find? (·.2 == iface) with
   | some x => return x.1
   | none => throw s!"no {iface}"
 
-private def Run.key {l : Limits} (r : Run l) (code : UInt32) : Check (Run l) := do
+private def Run.key {l : Limits} (r : Run l) (code : UInt32) (serial : UInt32 := 9) : Check (Run l) := do
   let id ← r.id "wl_keyboard"
-  let one := fun state => packet id 3 [.uint,.uint,.uint,.uint] [.uint 9,.uint 9,.uint code,.uint state]
+  let one := fun state => packet id 3 [.uint,.uint,.uint,.uint] [.uint serial,.uint 9,.uint code,.uint state]
   r.show ((← one 1) ++ (← one 0))
 
 private def utf8 := "text/plain;charset=utf-8"
@@ -518,20 +583,22 @@ private def Run.readers {l : Limits} (r : Run l) (n : Nat) : Check (Run l) := do
   r.show ((List.replicate n one).foldl (· ++ ·) .empty) n.toUInt32
 
 /-- A window with the keyboard, on a compositor with a clipboard. -/
-private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long := ""}) : Check (Run l) := do
+private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long := ""})
+    (p : Program Model Msg String Unit := program texts) (host : Host.Config Msg l := {}) (devices : UInt32 := 2)
+    (width height : Nat := 32) (more : List (UInt32 × String) := []) (motion := false) : Check (Run l) := do
   let cfg : Config Msg l := {
-    backend := {fonts,width := 32,height := 32,controlMotion := false}
-    path := "/tmp/wayland-test",poolBudget := 8192}
-  let s ← (start (program texts) cfg).mapError toString
+    backend := {fonts,width,height,controlMotion := motion,host}
+    path := "/tmp/wayland-test",poolBudget := 8*width*height}
+  let s ← (start p cfg).mapError toString
   let r ← Run.go {s}
   let mut globals := ByteArray.empty
   for (id,name) in [(41,"wl_compositor"),(42,"xdg_wm_base"),(43,"wl_shm"),(44,"wl_seat"),
-      (45,"wl_data_device_manager")] do
+      (45,"wl_data_device_manager")] ++ more do
     globals := globals ++ (← packet 2 0 [.uint,.string false,.uint]
-      [.uint id,.string (some name),.uint (if id == 45 then 3 else 6)])
+      [.uint id,.string (some name),.uint (if id == 45 then 3 else if id > 45 then 1 else 6)])
   let r ← r.show (globals ++ (← packet 3 0 [.uint] [.uint 0]))
   let r ← r.show ((← packet (← r.id "wl_shm") 0 [.uint] [.uint 0]) ++
-    (← packet (← r.id "wl_seat") 0 [.uint] [.uint 2]) ++
+    (← packet (← r.id "wl_seat") 0 [.uint] [.uint devices]) ++
     (← packet (← r.id "xdg_surface") 0 [.uint] [.uint 27]))
   let keyboard ← r.id "wl_keyboard"
   let r ← r.show ((← packet keyboard 0 [.uint,.fd,.uint] [.uint 1,.fd 0,.uint keymap.size.toUInt32]) ++
@@ -598,6 +665,15 @@ private def together (fonts : LayoutFonts lim) : Check Unit := do
   let r ← boot fonts {long,onTick := [.after 100000000 .tick]}
   let r ← (← (← r.key longKey).offer 0).key readKey
   let r ← (← {r with k.log := []}.readers 2).logs "two readers" ["poll","sink 1","sink 2"]
+  -- Even with 150000 bytes remaining only the offered count can be accepted.
+  let branch ← (← boot fonts {long}).key longKey
+  let branch ← (← {branch with k.log := []}.readers 2).logs "sinks" ["poll","sink 1","sink 2"]
+  let bad ← {branch with k.takes := [.ok 65537,.ok 65536]}.pipes [48,32,32]
+  let bad ← bad.logs "over the offered chunk" ["poll","write 1 at 0","close 1","write 2 at 0",
+    "poll","write 2 at 65536","poll","write 2 at 131072","close 2"]
+  let stats ← bad.ends "one impossible count" 1
+  need "oversize count" (stats.refusal ==
+    some (.invalidArgument "clipboard write count exceeds the offered chunk"))
   let chunk : LeanGtk.Result (Option ByteArray) := .ok (some ⟨Array.replicate 65536 97⟩)
   let r ← {r with k.reads := [chunk,chunk],k.takes := [.ok 65536,.ok 100,.ok 0]}.pipes [56,56]
   let r ← r.logs "all at once" ["poll","read","write 1 at 0","write 2 at 0",
@@ -729,10 +805,530 @@ private def heldKey (fonts : LayoutFonts lim) : Check Unit := do
   -- The window goes with a held key.
   let _ ← late.ends "a window with a held key" 1
 
+/-- Two old sinks and one replacement for identical bytes. The transport
+timeout starts later than the activation, so a refusal at offset zero
+cannot be attributed to the ordinary pipe timeout. -/
+private def deadline (fonts : LayoutFonts lim) : Check Unit := do
+  let initial ← (← boot fonts).key wordKey
+  let pending ← {initial with k.now := epoch+500000000,k.log := []}.readers 2
+  let pending ← pending.logs "two old sinks" ["poll","sink 1","sink 2"]
+  let replaced ← {pending with k.now := epoch+750000000}.key wordKey
+  let replaced ← (← replaced.readers 1).logs "same bytes" ["poll","poll","sink 3"]
+  -- At the inclusive deadline one old sink stalls and the other starts.
+  let live ← {replaced with k.now := epoch+1000000000,k.takes := [.ok 0,.ok 1]}.pipes [48]
+  let live ← live.logs "inclusive" ["poll","write 1 at 0","write 2 at 0"]
+  -- A rollback after the deadline cannot revive the first sink.
+  let late ← {live with k.now := epoch+1000000001}.pipes [0]
+  let late ← {late with k.now := epoch+900000000}.pipes [112]
+  let late ← late.logs "expired, continuation, fresh" ["poll","poll","close 1",
+    "write 2 at 1","close 2","write 3 at 0","close 3"]
+  let stats ← late.ends "expired retry" 1
+  need "activation" (stats.refusal == some (.protocol "Wayland" "clipboard activation missing or expired"))
+  let delayed ← {initial with k.now := epoch+1000000001,k.log := []}.readers 1
+  let delayed ← (← delayed.pipes [16]).logs "late first attempt" ["poll","sink 1","poll","close 1"]
+  let _ ← delayed.ends "late first attempt" 1
+
+/-! ### The first byte of `set_selection` -/
+
+private def second : Nat := 1000000000
+
+/-- The clipboard requests in the bytes that were sent after `mark`, by name. -/
+private def Run.asked {l : Limits} (r : Run l) (mark : Nat) : Check (List String) := do
+  return (← r.read).1.filterMap fun (at_,_,iface,op) => if at_ < mark then none else
+    match iface,op with
+    | "wl_data_device_manager",0 => some "source"
+    | "wl_data_source",0 => some "offer"
+    | "wl_data_source",1 => some "end"
+    | "wl_data_device",1 => some "select"
+    | _,_ => none
+
+private def made := ["source","offer","offer","offer","offer","offer"]
+
+/-- Where the newest `set_selection` stands behind `mark`. -/
+private def Run.place {l : Limits} (r : Run l) (mark : Nat) : Check (Nat × Nat) := do
+  let some x := (← r.read).1.reverse.find? fun (_,_,iface,op) => iface == "wl_data_device" && op == 1
+    | throw "no selection"
+  return (x.1-mark,x.2.1-mark)
+
+private def unapproved := Error.protocol "Wayland" "clipboard activation missing or expired"
+
+/-- One key with this script of the socket. It tells the clipboard requests that went out because of it. -/
+private def Run.copies {l : Limits} (r : Run l) (what : String) (code : UInt32) (full counts : List Nat)
+    (expected : List String) (serial : UInt32 := 9) : Check (Run l) := do
+  let mark := r.k.sent.size
+  let r ← {r with k.full := full,k.counts := counts,k.offers := []}.key code serial
+  let asked ← r.asked mark
+  need s!"{what}: {asked}" (asked == expected)
+  return {r with k.log := []}
+
+/-- Each script runs up to the deadline, which is inclusive, and one nanosecond past it. The first run
+fails if the check is too strict or always refuses, the second if there is no check, if it compares with a
+time from before the wait, or if it is made only once. -/
+private def firstByte (fonts : LayoutFonts lim) (code : UInt32) : Check Unit := do
+  let start ← boot fonts
+  let mark := start.k.sent.size
+  let plain ← start.copies "at once" code [] [] (made ++ ["select"])
+  let (first,stop) ← plain.place mark
+  need "a mixed segment" (first > 0 && plain.k.offers.any fun (a,n) => a < first && first < a+n)
+  let run := fun (what : String) (counts : List Nat) (last : Nat) (sent : Bool) => do
+    -- The time passes before the last attempt.
+    let full := List.replicate counts.length 0 ++ [last]
+    let r ← start.copies what code full counts (made ++ [if sent then "select" else "end"])
+    let _ ← r.ends what (if sent then 0 else 1)
+    return r
+  for (what,counts) in [("a late socket",[]),("no byte taken",[0]),("no byte taken twice",[0,0]),
+      ("a part before the request",[5]),("all before the request",[first]),
+      ("no byte of the request",[first,0])] do
+    let live ← run what counts second true
+    need s!"{what}: the same bytes" (live.k.sent == plain.k.sent)
+    let late ← run s!"{what}, expired" counts (second+1) false
+    -- Everything before the request is as it was, and behind it stands only the end of the source.
+    need s!"{what}: the rest" (late.k.sent.extract 0 (mark+first) == plain.k.sent.extract 0 (mark+first))
+    let stats ← late.ends what 1
+    need s!"{what}: why" (stats.refusal == some unapproved)
+  -- A request that has begun is completed. This fails if the check looks at later bytes too.
+  for count in [first+1,stop-1] do
+    let r ← run s!"a part of the request, {count}" [count] (2*second) true
+    need "the whole request" (r.k.sent == plain.k.sent)
+  -- A clock that goes back revives nothing.
+  let back ← start.copies "a clock that goes back" code [0,second+1,0] [0] (made ++ ["end"])
+  let _ ← back.ends "a clock that goes back" 1
+
+/-- A denied source is gone. The next copy has the same serial, and makes a new source that is selected.
+Without the end of the source it would only change the text of a source that nobody can ask. -/
+private def afterDenial (fonts : LayoutFonts lim) : Check Unit := do
+  let r ← (← boot fonts).copies "denied" wordKey [second+1] [] (made ++ ["end"])
+  let old ← r.id "wl_data_source"
+  let r ← r.copies "again" wordKey [] [] (made ++ ["select"])
+  let r ← (← (← r.readers 1).pipes [16]).logs "the text" ["poll","sink 1","poll","write 1 at 0","close 1"]
+  -- The number of the old source is still in use, because the compositor has not freed it.
+  need "a new number" ((← r.id "wl_data_source") != old)
+  let _ ← r.ends "after a denial" 1
+  -- With a source before it: a denied request still ends the older one, as the copy asked for.
+  let r ← (← boot fonts).copies "a first copy" wordKey [] [] (made ++ ["select"])
+  let live ← r.copies "a new serial" emptyKey [second] [] (made ++ ["select","end"]) 10
+  let _ ← live.ends "a new serial" 0
+  let late ← r.copies "a new serial, expired" emptyKey [second+1] [] (made ++ ["end","end"]) 10
+  let _ ← late.ends "a new serial, expired" 1
+
+/-- A copy with the serial of the living source sends nothing, so no socket can delay it. After a denial in
+the same input the later copy is lost with its source, and is counted. -/
+private def replacement (fonts : LayoutFonts lim) : Check Unit := do
+  let r ← (← boot fonts).copies "a first copy" wordKey [] [] (made ++ ["select"])
+  let same ← r.copies "the same serial" emptyKey [2*second] [] []
+  let same ← (← same.readers 1).logs "the new text" ["poll","discard"]
+  let _ ← same.ends "the same serial" 0
+  let two := fun (r : Run lim) => do
+    let keyboard ← r.id "wl_keyboard"
+    let one := fun code state => packet keyboard 3 [.uint,.uint,.uint,.uint] [.uint 9,.uint 9,.uint code,.uint state]
+    let mark := r.k.sent.size
+    let r ← r.show ((← one wordKey 1) ++ (← one wordKey 0) ++ (← one emptyKey 1) ++ (← one emptyKey 0))
+    return ({r with k.log := []},← r.asked mark)
+  let start ← boot fonts
+  let (live,asked) ← two start
+  need s!"both: {asked}" (asked == made ++ ["select"])
+  let _ ← live.ends "both" 0
+  let (late,asked) ← two {start with k.full := [second+1]}
+  need s!"both denied: {asked}" (asked == made ++ ["end"])
+  let _ ← late.ends "both denied" 2
+  let late ← late.copies "after both" wordKey [] [] (made ++ ["select"])
+  let _ ← late.ends "after both" 2
+
+/-- Two copies in one turn with the same serial and different deadlines. The first uses an approval that the
+program kept, the second one of its own turn. The one request on the wire is that of the first copy, so it
+waits no longer than the first deadline allows, although the text in the source is approved for longer. This
+fails if the request is checked with the approval of the latest copy. -/
+private def twoDeadlines (fonts : LayoutFonts lim) : Check Unit := do
+  let half := second/2
+  let kept ← (← boot fonts).key keepKey
+  let r := {kept with k.now := epoch+half,k.log := []}
+  let live ← r.copies "the first deadline" twoKey [half] [] (made ++ ["select"])
+  let _ ← live.ends "the first deadline" 0
+  let late ← r.copies "past the first deadline" twoKey [half+1] [] (made ++ ["end"])
+  let stats ← late.ends "past the first deadline" 2
+  need "why" (stats.refusal == some unapproved)
+  -- At this time the approval of the second copy still holds: alone it is sent, up to its own deadline.
+  for (time,sent) in [(half+1,true),(second,true),(second+1,false)] do
+    let r ← r.copies s!"the second alone, {time}" wordKey [time] [] (made ++ [if sent then "select" else "end"])
+    let _ ← r.ends "the second alone" (if sent then 0 else 1)
+
+/-- A copy, a read and an image in one turn. Without the request the pipe still goes with the first byte of
+its own request, and the frame is counted. This fails if the descriptors are not moved with the bytes. -/
+private def mixed (fonts : LayoutFonts lim) : Check Unit := do
+  let start ← (← boot fonts).offer 0
+  -- The compositor asks for the next image, so that it goes out in the same turn.
+  let start ← start.show (← packet (← start.id "wl_callback") 0 [.uint] [.uint 0])
+  let start := {start with k.log := []}
+  let one := fun (what : String) (time : Nat) (expected : List String) (refused : Nat) => do
+    let mark := start.k.sent.size
+    let r ← {start with k.full := [time]}.key allKey
+    let asked ← r.asked mark
+    need s!"{what}: {asked}" (asked == expected)
+    need s!"{what}: {r.k.log}" (r.k.log == ["poll","pipe","send pipe"])
+    let reads := (← r.read).1.filter fun (at_,_,iface,op) => at_ ≥ mark && iface == "wl_data_offer" && op == 1
+    need s!"{what}: the pipe goes with {reads.map (·.1)}, not {r.k.carried}"
+      (reads.length == 1 && r.k.carried == reads.map (·.1))
+    let r ← {r with k.log := [],k.reads := [.ok (some "x".toUTF8),.ok (some .empty)]}.pipes [8,8]
+    let r ← r.logs what ["poll","read","poll","read","drop","text x"]
+    r.ends what refused
+  let live ← one "all" second (made ++ ["select"]) 0
+  let late ← one "all, expired" (second+1) (made ++ ["end"]) 1
+  need s!"the same frames {live.frames} {late.frames}" (live.frames == late.frames && live.frames == 2)
+
+/-! ### A protected button (Plan.md §4.6 H-8, H-9; `Spec.wayland_native`, `Spec.native_device_loss`) -/
+
+/-- One secure view over the whole window. Every press that it accepts says "pressed". -/
+private def guarded : Program Model Msg String Unit where
+  init := ({},[])
+  scene _ := Window "Secure" (.emit {
+    kind := .custom "Key"
+    props := {minimum := ⟨.ofPx 32,.ofPx 32⟩}
+    handlers := {onTap := some (.heard "pressed")}})
+  update m n := match m with
+    | .heard text => (n,[.app text])
+    | _ => (n,[])
+
+/-- What the compositor sends at one moment. A list of lists of these is a list of pointer frames. -/
+private inductive Sent where
+  | enter | move (x : Nat) | leave | button (down : Bool) | devices (mask : UInt32)
+
+/-- The message that says this. `stamp` is the time of the compositor in ms. -/
+private def Run.encode {l : Limits} (r : Run l) (stamp : UInt32) (e : Sent) : Check ByteArray := do
+  let at_ := fun (n : Nat) => Arg.fixed (n*256).toUInt32.toInt32
+  match e with
+  | .devices mask => packet (← r.id "wl_seat") 0 [.uint] [.uint mask]
+  | .enter => packet (← r.id "wl_pointer") 0 [.uint,.object false,.fixed,.fixed] <|
+      [.uint 5,.object (← r.id "wl_surface"),at_ 8,at_ 8]
+  | .move x => packet (← r.id "wl_pointer") 2 [.uint,.fixed,.fixed] [.uint stamp,at_ x,at_ 8]
+  | .leave => packet (← r.id "wl_pointer") 1 [.uint,.object false] [.uint 6,.object (← r.id "wl_surface")]
+  | .button down => packet (← r.id "wl_pointer") 3 [.uint,.uint,.uint,.uint] <|
+      [.uint 70,.uint stamp,.uint 0x110,.uint (if down then 1 else 0)]
+
+/-- Play these groups. Each has the time at which the program reads it and the stamp of its events, both in
+ms. How often was the button pressed with success? -/
+private def stamped (fonts : LayoutFonts lim) (script : List (Nat × UInt32 × List Sent)) : Check Nat := do
+  let host : Host.Config Msg lim := {routing := {secure := fun id => id.kind == .custom "Key"}}
+  let mut r ← boot fonts (p := guarded) (host := host) (devices := 3)
+  for (time,stamp,group) in script do
+    let mut bytes := ByteArray.empty
+    for e in group do bytes := bytes ++ (← r.encode stamp e)
+    unless group.any (· matches .devices _) do
+      bytes := bytes ++ (← packet (← r.id "wl_pointer") 5 [] [])
+    -- The clock moves only here. The loop has to read it for itself.
+    r ← {r with k.now := epoch+time*1000000}.show bytes
+  return r.k.log.count "pressed"
+
+/-- Every event is read at the moment at which it was made. -/
+private def pressed (fonts : LayoutFonts lim) (script : List (Nat × List Sent)) : Check Nat :=
+  stamped fonts (script.map fun (time,group) => (time,time.toUInt32,group))
+
+/-- Each refusal stands beside a script that differs in one place and succeeds. -/
+private def protectedPress (fonts : LayoutFonts lim) : Check Unit := do
+  let expect := fun what script count => do
+    let n ← pressed fonts script
+    need s!"{what}: {n}" (n == count)
+  let click : List Sent := [.button true,.button false]
+  -- The time of the loop, not that of the last event.
+  let rest := fun time => [(100,[Sent.enter]),(time,click)]
+  expect "a rest that is too short" (rest 599) 0
+  expect "a rest that is long enough" (rest 600) 1
+  -- One group has one time, so a rest cannot begin and be over in it.
+  expect "all in one group" [(100,[.enter,.move 9,.button true,.button false])] 0
+  expect "a group after the rest" [(100,[.enter]),(600,[.move 9,.button true,.button false])] 1
+  -- Leaving inside of one group is seen, although the group ends where it began.
+  let around := fun group => [(100,[Sent.enter]),(300,group),(600,click)]
+  expect "away and back in one group" (around [.leave,.enter]) 0
+  expect "a move in its place" (around [.move 9,.move 8]) 1
+  -- The pointing device goes while the button is held. A new one does not complete the press.
+  let lost := fun mask => [(100,[Sent.enter]),(600,[.button true]),(610,[.devices mask]),(620,[.devices 3]),
+    (630,if mask == 3 then [.button false] else [.enter,.button false])]
+  expect "the device goes during a press" (lost 2) 0
+  expect "the device stays" (lost 3) 1
+  -- The rest of a lost device is gone too.
+  let again := fun time => [(100,[Sent.enter]),(300,[.devices 2]),(310,[.devices 3]),(320,[.enter]),(time,click)]
+  expect "the rest of a lost device" (again 819) 0
+  expect "a new rest" (again 820) 1
+
+/-! ### A protected button that is held (`Tests/Kit/HeldButton.lean`) -/
+
+/-- As `Kit.HeldButton.program`. A press is an effect again. -/
+private def Held.program (s : Kit.HeldButton.Story) : Program Model Msg String Unit where
+  init := ({},Kit.HeldButton.timers (fun n => .heard (toString n)) s)
+  scene m :=
+    let face := (Kit.HeldButton.shows s m.count).getD .plain
+    Window "Held" (Kit.HeldButton.view (fun n => .heard (toString n)) face)
+  update m n := match m with
+    | .heard text => if text.length == 3 then ({n with count := (text.toNat?).getD 0},[]) else (n,[.app text])
+    | _ => (n,[])
+
+private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) : Check Kit.HeldButton.Played := do
+  let host : Host.Config Msg lim := {routing := {
+    secure := Kit.HeldButton.secure,recognizers := Kit.HeldButton.recognizers story
+    onGesture := fun _ _ => Kit.HeldButton.recognized (fun n => .heard (toString n)) story}}
+  let mut r ← boot fonts (p := Held.program story) (host := host) (devices := 3) (width := 80) (height := 60)
+    (more := [(46,"wp_viewporter"),(47,"wp_fractional_scale_manager_v1")]) (motion := story.motion)
+  -- A window that gets the keyboard later does not have it at first.
+  if (story.acts.find? fun a => a.2 matches .focus _).any (·.2 == .focus true) then
+    r ← r.show (← packet (← r.id "wl_keyboard") 2 [.uint,.object false] [.uint 3,.object (← r.id "wl_surface")])
+  let mut taps := []
+  let mut ends := []
+  let mut x := 20
+  let holds := fun (r : Run lim) => (r.s.program.runtime.bind (·.host.route.grab)).isSome
+  let clock := fun t => epoch + story.clock t
+  let mut now := 0
+  let finish := (story.acts.foldl (fun n a => max n (story.read a.1)) 0) + 1000*Kit.HeldButton.ms
+  for (made,act) in story.acts.map (fun (t,a) => (t,some a)) ++ [(finish,none)] do
+    let t := if act.isSome then story.read made else made
+    -- The loop sleeps as long as it asked for. Then nothing has come, and it goes on.
+    for _ in [:2000] do
+      let some wait := r.k.wait | break
+      if now + wait.toNat*Kit.HeldButton.ms ≥ t then break
+      now := now + wait.toNat*Kit.HeldButton.ms
+      let before := holds r
+      r ← {r with k.now := clock now,k.polls := [0]}.go
+      if before && !holds r then ends := ends ++ [now]
+      taps := taps ++ r.k.log.filterMap fun a => a.toNat?.map (now,·)
+      r := {r with k.log := []}
+    now := t
+    let some act := act | break
+    if let .move n := act then x := n
+    let stamp := story.stamp made
+    let pointer := fun (op : UInt16) types (args : List Arg) => do
+      return (← packet (← r.id "wl_pointer") op types args) ++ (← packet (← r.id "wl_pointer") 5 [] [])
+    let at_ := fun (n : Nat) => Arg.fixed (n*256).toUInt32.toInt32
+    let button := fun (b : Nat) (down : UInt32) => pointer 3 [.uint,.uint,.uint,.uint]
+      [.uint 70,.uint stamp,.uint (if b == 1 then 0x110 else 0x111),.uint down]
+    let surface := Arg.object (← r.id "wl_surface")
+    let bytes ← match act with
+      | .enter => pointer 0 [.uint,.object false,.fixed,.fixed] [.uint 5,surface,at_ x,at_ 30]
+      | .leave => pointer 1 [.uint,.object false] [.uint 6,surface]
+      | .move n => pointer 2 [.uint,.fixed,.fixed] [.uint stamp,at_ n,at_ 30]
+      | .down b => button b 1
+      | .up b => button b 0
+      | .focus true => packet (← r.id "wl_keyboard") 1 [.uint,.object false,.array] [.uint 2,surface,.array {}]
+      | .focus false => packet (← r.id "wl_keyboard") 2 [.uint,.object false] [.uint 3,surface]
+      | .scale n => packet (← r.id "wp_fractional_scale_v1") 0 [.uint] [.uint (120*n).toUInt32]
+      | .width n =>
+        let size ← packet (← r.id "xdg_toplevel") 0 [.int,.int,.array] [.int n.toUInt32.toInt32,.int 60,.array {}]
+        pure (size ++ (← packet (← r.id "xdg_surface") 0 [.uint] [.uint 28]))
+      | .visible _ => throw "Wayland tells no such thing"
+    let before := holds r
+    r ← {r with k.now := clock now}.show bytes
+    if before && !holds r then ends := ends ++ [now]
+    taps := taps ++ r.k.log.filterMap fun a => a.toNat?.map (now,·)
+    r := {r with k.log := []}
+  return {taps,ends}
+
+private def heldButton (fonts : LayoutFonts lim) : IO Nat := do
+  let run := fun stories => Kit.HeldButton.checks "wayland" [.scale,.width] (Held.play fonts) stories
+  -- The compositor says that the pointer has left only when it is no longer ours. That ends the press.
+  let left := (Kit.HeldButton.ways.filter (·.needs.contains .capture)).map fun s => {s with taps := [],needs := []}
+  return (← run left) + (← run Kit.HeldButton.stories)
+
+/-! ### A published tree whose picture waits (docs/publications.md §8) -/
+
+/-- Each click puts another protected view of another color into the window. -/
+private def replacing : Program Model Msg String Unit := {guarded with
+  scene := fun m =>
+    let key : View Msg := .emit {
+      kind := .custom "Key"
+      props := {minimum := ⟨.ofPx 32,.ofPx 32⟩}
+      handlers := {onTap := some (.heard s!"pressed {m.count}")}}
+    Window "Secure" (key |>.id m.count |>.background (Rgba.ofRgb (if m.count % 2 == 0 then 200 else 0) 0 0))
+  update := fun m n => match m with
+    | .heard text => ({n with count := n.count+1},[.app text])
+    | _ => (n,[])}
+
+/-- The compositor has shown one picture and does not ask for the next one. The published tree goes on, and
+input belongs to it. `asks` is the only difference: with it the compositor asks before the first click. -/
+private def unasked (fonts : LayoutFonts lim) : Check Unit := do
+  let host : Host.Config Msg lim := {routing := {secure := fun id => id.kind == .custom "Key"}}
+  let start ← boot fonts (p := replacing) (host := host) (devices := 3)
+  let group := fun (r : Run lim) (time : Nat) (sent : List Sent) => do
+    let mut bytes := ByteArray.empty
+    for e in sent do bytes := bytes ++ (← r.encode time.toUInt32 e)
+    let frame ← packet (← r.id "wl_pointer") 5 [] []
+    {r with k.now := epoch+time*1000000}.show (bytes ++ frame)
+  let attached := fun (r : Run lim) => do
+    return ((← r.read).1.filter fun (_,_,iface,op) => iface == "wl_surface" && op == 1).length
+  let ask := fun (r : Run lim) => do r.show (← packet (← r.id "wl_callback") 0 [.uint] [.uint 0])
+  let said := fun (r : Run lim) => r.k.log.filter (·.startsWith "pressed")
+  let click : List Sent := [.button true,.button false]
+  let pictures ← attached start
+  for asks in [false,true] do
+    let r ← if asks then ask start else pure start
+    let r ← group r 100 [.enter]
+    let r ← group r 600 click
+    need s!"the first button: {said r}" (said r == ["pressed 0"])
+    need s!"its picture ({asks})" ((← attached r) == pictures + if asks then 1 else 0)
+    -- The rest counts from the publication, also if nobody has seen it.
+    let early ← group r 1099 click
+    need s!"before the threshold: {said early}" (said early == ["pressed 0"])
+    let due ← group r 1100 click
+    need s!"at the threshold: {said due}" (said due == ["pressed 0","pressed 1"])
+    if !asks then
+      -- No picture was sent for either publication. The next answer brings only the last one.
+      need "no picture so far" ((← attached due) == pictures)
+      let shown ← ask due
+      need "the picture that is asked for" ((← attached shown) == pictures+1)
+      need "and no other" ((← attached (← ask shown)) == pictures+1)
+
+/-- A press that waited while the program was busy counts from when it was made (`Spec.wayland_made`). The
+rest begins at 100 and lasts 500. -/
+private def latePress (fonts : LayoutFonts lim) : Check Unit := do
+  let expect := fun what script count => do
+    let n ← stamped fonts script
+    need s!"{what}: {n}" (n == count)
+  let click : List Sent := [.button true,.button false]
+  -- `origin` is what the clock of the compositor shows when ours shows 0.
+  let after := fun (origin : UInt32) (read made : Nat) =>
+    [(100,origin+100,[Sent.enter,.move 9]),(read,origin+made.toUInt32,click)]
+  for origin in [0,5000,0xffffff00,0x7fffff00] do
+    expect s!"{origin}: made after 10 ms, read after 600" (after origin 700 110) 0
+    expect s!"{origin}: made one ms too early" (after origin 700 599) 0
+    expect s!"{origin}: made after the rest, read later" (after origin 700 600) 1
+    expect s!"{origin}: read at once" (after origin 700 700) 1
+  -- The old rule stays: a stamp from the future does not help.
+  expect "read too early with a late stamp" (after 0 599 5000) 0
+  -- One frame can hold the move and the press.
+  expect "a late frame with a move first" [(100,100,[.enter,.move 9]),(700,110,[.move 8,.button true,.button false])] 0
+  expect "a prompt frame with a move first" [(100,100,[.enter,.move 9]),(700,700,[.move 8,.button true,.button false])] 1
+  -- The denied press is over. The same user presses again after a new rest.
+  expect "a new press" (after 0 700 110 ++ [(1201,1201,click)]) 1
+  expect "a new press that is too early" (after 0 700 110 ++ [(1199,1199,click)]) 0
+  -- The rest begins with the arrival, which has no stamp. The earlier move tells how far the clocks are apart.
+  let arrival := fun made => [(100,100,[Sent.enter,.move 9]),(200,200,[.leave]),(300,300,[.enter]),(900,made,click)]
+  expect "after an arrival, made early" (arrival 799) 0
+  expect "after an arrival, made late" (arrival 800) 1
+  -- A display whose clock stands still keeps the old rule, once it is clear that it does.
+  let still := fun n => (100,7,[Sent.enter]) :: (List.range n).map (fun i => (101+i,7,[Sent.move (9 + i%2)])) ++
+    [(1000,7,click)]
+  expect "a clock that stands still" (still 64) 1
+  expect "a clock that only seems to" (still 8) 0
+  -- The clock of the display is set back. That is forgotten after ten seconds of use.
+  let back := fun wait => [(100,50000,[Sent.enter,.move 9])] ++
+    (List.range (wait+1)).map (fun i => (1000+1000*i,(1000+1000*i).toUInt32,[Sent.move (9+i%2)])) ++
+    [(1700+1000*wait,(1700+1000*wait).toUInt32,click)]
+  expect "a clock that was set" (back 25) 1
+
+/-! ### The key behind a field paste (Plan.md §4.11 C-1; `Spec.wayland_paste_key`) -/
+
+/-- A text field that is always empty, so each paste says its own text. Any other message reads the clipboard for
+the program itself. -/
+private def fielded : Program Model Msg String Unit where
+  init := ({},[])
+  scene _ := Window "Field" (TextField "Field" ⟨"",.heard⟩)
+  update m n := match m with
+    | .heard text => (n,[.app (say text)])
+    | .tick => (n,[.clipboardRead fun text => .heard ("for the program: " ++ text)])
+    | _ => (n,[])
+  subscriptions _ := [.rawKeys fun k => if k.physical == wordKey && k.down then .tick else .press k]
+
+/-- What the user does at the field. -/
+private inductive Typed where
+  /-- A key goes down and up, with Control or without it. -/
+  | key (code : UInt32) (control : Bool)
+  /-- The pointer moves. A whole frame of it is one budget. -/
+  | move (x : Nat)
+  /-- The pointing device goes away. -/
+  | lose
+
+/-- Click into the field if `focus`, and play these. How many reads began, how many were answered with a text for
+the field, and with one for the program? The clipboard always has the text "p". -/
+private def pastes (fonts : LayoutFonts lim) (script : List Typed) (focus : Bool := true) :
+    Check (Nat × Nat × Nat) := do
+  let r ← (← boot fonts (p := fielded) (devices := 3)).offer 0
+  let frame := fun (r : Run lim) (events : List Sent) => do
+    let mut bytes := ByteArray.empty
+    for e in events do bytes := bytes ++ (← r.encode 0 e)
+    r.show (bytes ++ (← packet (← r.id "wl_pointer") 5 [] []))
+  let mut r ← if focus then frame r [.enter,.button true,.button false] else frame r [.enter]
+  for typed in script do
+    r := {r with k.reads := [.ok (some "p".toUTF8),.ok (some .empty)]}
+    match typed with
+    | .move x => r ← frame r [.move x]
+    | .lose => r ← r.show (← r.encode 0 (.devices 2))
+    | .key code control =>
+      let id ← r.id "wl_keyboard"
+      let modifiers := fun (mask : UInt32) => packet id 4 [.uint,.uint,.uint,.uint,.uint]
+        [.uint 8,.uint mask,.uint 0,.uint 0,.uint 0]
+      r ← r.show (← modifiers (if control then 4 else 0))
+      r ← r.key code
+      r ← r.show (← modifiers 0)
+    if r.k.pipe.isSome then r ← r.pipes [8,8]
+  return (r.k.log.count "pipe",r.k.log.count "text p",r.k.log.count "text for the program: p")
+
+/-- Each script stands beside one that differs in one place. -/
+private def pasteKeys (fonts : LayoutFonts lim) : Check Unit := do
+  let expect := fun what script counts focus => do
+    let n ← pastes fonts script focus
+    need s!"{what}: {n}" (n == counts)
+  expect "the key" [.key readKey true] (1,1,0) true
+  expect "the letter" [.key readKey false] (0,0,0) true
+  expect "another key with Control" [.key longKey true] (0,0,0) true
+  expect "a field without the keyboard" [.key readKey true] (0,0,0) false
+  -- One press is one read, whatever comes after it.
+  expect "other input after the key" [.key readKey true,.move 9,.move 8,.key longKey true,.lose] (1,1,0) true
+  expect "the key twice" [.key readKey true,.move 9,.key readKey true] (2,2,0) true
+  -- A read of the program is not one of the field.
+  expect "a read of the program" [.key wordKey true] (1,0,1) true
+  expect "both" [.key wordKey true,.key readKey true] (2,1,1) true
+
+/-! ### What a program can pile up (review/PLAN.md §7b) -/
+
+/-- The orders of the shared script as commands of this program. A job is its number. -/
+private def orders (l : List Kit.Backlog.Order) : List (Cmd Msg String) :=
+  l.flatMap (Kit.Backlog.Order.commands (fun n => .heard (toString n)) .heard)
+
+private def piles (script : Kit.Backlog.Script) : Program Model Msg String Unit where
+  init := ({},[])
+  scene n := Window "Test" (script.content n.count (fun i => Msg.heard (toString i)))
+  update m n := match m with
+    | .key .. => ({n with count := n.count+1},orders (script.lines[n.count]?.getD []))
+    | .heard text => ({n with done := n.done ++ text.toNat?.toList},[])
+    | .tick => (n,orders script.farewell)
+    | .press _ => (n,[])
+  subscriptions n := .activated (fun _ token => .key 0 token) :: .windowEvents (fun
+    | .closed | .disconnected => .tick
+    | _ => .heard "") :: script.more n.count (fun i => Msg.heard (toString i))
+
+private def pile {l : Limits} (fonts : LayoutFonts l) : Kit.Backlog.Rig (Run l) where
+  start script := boot fonts (p := piles script)
+  -- After each input come polls for which nothing has arrived. They give the loop time for its jobs.
+  press r := do
+    let r ← r.key 47
+    {r with k.polls := .replicate 8 0}.go
+  finish n r := {r with k.ended := r.k.ended ++ [n],k.polls := .replicate 16 0}.go
+  pass ns r := {r with k.now := r.k.now+ns,k.polls := .replicate 8 0}.go
+  lose r := {r with k.polls := [4]}.go
+  view r :=
+    let b := r.s.program
+    {waiting := b.deferred.length
+     live := (b.runtime.map (·.host.route.activation.size)).getD 0
+     jobs := r.k.jobs
+     done := (b.runtime.map (·.model.done)).getD []
+     exit := r.stats.map (·.code)}
+
+private def backlog (bytes : ByteArray) : IO Nat := do
+  let base := {lim with displayReply := 65536}
+  let .ok font := Face.parse (Kit.Backlog.limits base) bytes | return ← expect "font" false
+  let .ok narrow := Face.parse (Kit.Backlog.narrow base) bytes | return ← expect "font" false
+  let .ok few := Face.parse (Kit.Backlog.limits base (activations := 4)) bytes | return ← expect "font" false
+  Kit.Backlog.checks (pile (.single font)) (pile (.single few)) (pile (.single narrow)) base.activationWindow
+
 private def tests (fonts : LayoutFonts lim) : List (String × Check Unit) := [
+  ("a published button whose picture waits",unasked fonts),
+  ("the key behind a field paste",pasteKeys fonts),
+  ("a press that waited",latePress fonts),
+  ("a protected button",protectedPress fonts),
   ("one read after another",reads fonts),("every end of a read",failedReads fonts),
   ("two readers and a read together",together fonts),("every end of a write",sinks fonts),
-  ("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
+  ("deferred write activation",deadline fonts),
+  ("the first byte of a selection request",firstByte fonts wordKey),
+  ("the first byte with an empty text",firstByte fonts emptyKey),
+  ("a copy after a denied one",afterDenial fonts),("a text for the same source",replacement fonts),
+  ("two copies with two deadlines",twoDeadlines fonts),
+  ("a copy, a read and an image",mixed fonts),("nine readers",nine fonts),("a held key",heldKey fonts),("answers of poll",masks fonts)]
 
 end Clip
 
@@ -756,6 +1352,6 @@ def suite : Suite where
     for (name,result) in Clip.tests (.single small) ++ [("16 MiB",Clip.large (.single whole))] do
       if let .error why := result then IO.eprintln s!"{name}: {why}"
       g := g + (← expect s!"clipboard: {name}" result.isOk)
-    return a+b+c+d+e+f+g
+    return a+b+c+d+e+f+g+(← Clip.backlog bytes)+(← Clip.heldButton (.single small))
 
 end Tests.Wayland.Loop

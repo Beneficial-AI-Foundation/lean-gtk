@@ -1,3 +1,4 @@
+import LeanGtk.Core.Fold
 import LeanGtk.Tree.Keyed
 
 /-!

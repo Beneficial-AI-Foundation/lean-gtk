@@ -2186,7 +2186,7 @@ private def someDeed (big : Bool) : Gen (List Step) := do
       word (if ← oneIn 5 then 1 else 0)]]
   | 12 =>
     let off ← if ← oneIn 9 then pick 1 [5000, 2 ^ 32 - 1, 262145] else pure 0
-    return [⟨.keymap (← pick 1 [1, 1, 1, 0]) (← someFile) off, []⟩]
+    return [⟨.keymap (← pick 1 [1, 1, 1, 1, 1, 0, 2]) (← someFile) off, []⟩]
   | 13 => return [event "wl_seat" 0 [word (← pick 3 [0, 1, 2, 7])]]
   | 14 | 15 | 16 =>
     let resize ← configure big

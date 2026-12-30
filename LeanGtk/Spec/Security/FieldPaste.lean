@@ -13,14 +13,17 @@ The names used here are in `App/Route.lean`:
 * `State.ask owner`: the state after this field has asked. The new paste takes the place of an older one.
 * `State.answered`: the same state without an open paste, and nothing else changed.
 * `FieldText.fit text`: what is inserted: `Field.singleLine text` in one line, `text` in several.
+* `FieldText.secret`: the field edits a secret. `FieldText.accepts b`: `b` is within the limits that only such
+  a field has, `Limits.secretLength` and `Limits.secretCharacterBytes`.
 * `Output.clips`, `State.liveField`, `Route.fieldChord` and `Route.unheard` are explained in
   `Spec/Security/FieldClipboard.lean`.
 
-A field of a password may take text from the clipboard, so nothing here asks whether it is secret.
+A field of a password may take text from the clipboard. It differs in its limits, in its one error and in
+that its program hears of every paste (`docs/login-observer.md`).
 
 **Not said.** That the host answers. A paste without an answer stays open and is in nobody's way: it
 changes nothing, and the next one takes its place. The loops for X11, macOS and Windows carry out the
-request, an embedding host gets it as an operation, and the loop for Wayland refuses it.
+request, an embedding host gets it as an operation, and the loop for Wayland asks the source of the selection.
 -/
 
 namespace LeanGtk.Spec
@@ -75,10 +78,11 @@ def field_paste_private : Prop :=
       Commands.task? (.fieldPaste ticket : Commands.Request μ ε) = none
 
 /-- PRIMARY SPEC
-H-10, T-3. The text comes for the open paste of the field that has the keyboard, no composition is open,
-and the text fits. Then the field is changed by exactly one insertion in the place of its selection: of
+H-10, T-3, X-6. The text comes for the open paste of the field that has the keyboard, no composition is open,
+and the text fits. For a field with a secret this includes its own limits (`FieldText.accepts`). Then the field is changed by exactly one insertion in the place of its selection: of
 the text as one line in a field of one line, and of the text itself in one of several lines. The program
-is told the new text once, or not at all if it is the old one. If the history has room for a step, one
+is told the new text once, or not at all if it is the old one. The program of a secret is told also then,
+because a missing message would show that a guess was right. If the history has room for a step, one
 undo gives the old text with the old selection, unless the insertion changed neither. No other part of
 the state changes, and the paste is no longer open. -/
 def field_paste_once : Prop :=
@@ -86,29 +90,33 @@ def field_paste_once : Prop :=
     (text : String) (f : LiveField μ lim) (b : TextBuffer lim),
     s.pasting = some ⟨ticket,f.owner⟩ → s.liveField = some f → f.text.composing = false →
     text.utf8ByteSize ≤ lim.clipboard → f.text.buffer.apply (.insert (f.text.fit text)) = .ok b →
+    f.text.accepts b = true →
     let old := f.text.buffer
     (f.text.fit text = match f.text with | .line _ => Field.singleLine text | .area _ => text) ∧
     b.text = old.slice 0 old.start ++ f.text.fit text ++ old.slice old.stop old.length ∧
     ∃ next, pasted cfg s ticket text = {
         state := s.answered.setField f.owner next
-        emissions := if old.text == b.text then [] else
+        emissions := if old.text == b.text && !f.text.secret then [] else
           EventDispatch.emissions (EventDispatch.run f.target (.changed b.text) cfg.handler)} ∧
       (pasted cfg s ticket text).state.liveField = some {f with text := next} ∧
       (pasted cfg s ticket text).state.pasting = none ∧
       next.buffer = b ∧ next.composing = false ∧ (b = old ∨ (0 < lim.undo → next.undone = old))
 
 /-- PRIMARY SPEC
-H-10, T-3. A text that is longer than `Limits.clipboard`, or that does not fit into the field, changes
+H-10, T-3, X-6. A text that is longer than `Limits.clipboard`, or that does not fit into the field, changes
 neither the text nor the selection nor the history. The program is told nothing, the reason is reported,
-and the paste is no longer open. In the runtime the reason counts as a refusal, so it ends no driver. -/
+and the paste is no longer open. A field for a secret gives the same reason in every case, without a
+number. In the runtime the reason counts as a refusal, so it ends no driver. -/
 def field_paste_refused : Prop :=
   (∀ (μ α : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat)
     (text : String) (f : LiveField μ lim),
     s.pasting = some ⟨ticket,f.owner⟩ → s.liveField = some f → f.text.composing = false →
     (lim.clipboard < text.utf8ByteSize ∨
-      ∃ e, f.text.buffer.apply (.insert (f.text.fit text)) = .error e) →
+      (∃ e, f.text.buffer.apply (.insert (f.text.fit text)) = .error e) ∨
+      ∃ b, f.text.buffer.apply (.insert (f.text.fit text)) = .ok b ∧ f.text.accepts b = false) →
     s.answered.liveField = some f ∧
-    ∃ e, pasted cfg s ticket text = {state := s.answered, errors := [e]}) ∧
+    ∃ e, pasted cfg s ticket text = {state := s.answered, errors := [e]} ∧
+      (f.text.secret = true → e = .secretRefused)) ∧
   ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (s : Runtime.State σ μ lim) (ticket : Nat)
     (text : String),
     (Runtime.receiveInput p s (.pasted ticket text)).refused =

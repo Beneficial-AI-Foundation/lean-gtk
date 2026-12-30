@@ -21,6 +21,31 @@ Launch an app in an X11 window, or on Windows in a Win32 window, with no applica
 Returns the exit code when the program has ended. A `Cmd.task` can still run then, so a program that uses one
 gives the code to `IO.Process.exit`.
 
+### `App.runRestricted`
+
+```lean
+def App.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    (native : X11.Native.Grant := X11.Native.Grant.ordinary) : IO UInt32
+```
+
+Launch with a fixed application profile on Linux X11. Use bundled fonts
+and set `sharedMemory := false`. By default every clipboard transfer needs its own grant.
+See `Driver.runRestricted` for host grants, for `access` and for `native`.
+
+### `App.runSealed`
+
+```lean
+def App.runSealed {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config) (arguments : List String)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    : IO UInt32
+```
+
+Launch as `App.runRestricted` does, in the sandbox of docs/restricted-linux.md. `arguments` are those of the
+program, which `c/lgtk_launch.c` wrote. See `Driver.runSealed`.
+
 ## LeanGtk.Driver.Run
 
 Defined in [LeanGtk/Driver/Run.lean](../../LeanGtk/Driver/Run.lean).
@@ -50,6 +75,82 @@ This entry point only opens the display connection. On Windows it opens one Win3
 
 With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
 answered later from another thread (`Driver.Late`).
+
+### `Driver.target`
+
+```lean
+def Driver.target : PlatformCapability.Target
+```
+
+The system that the program runs on, with the connection that `run` opens there.
+
+### `Driver.checkTarget`
+
+```lean
+def Driver.checkTarget (host adapter : PlatformCapability.Target) : Result Unit
+```
+
+Whether a restricted application can start on this host with this adapter. Only X11 on Linux ties every
+clipboard transfer to a grant. AppKit, Win32, Wayland and an embedding host have no path for a profile, so
+they are refused, also on Linux.
+
+### `Driver.runRestricted`
+
+```lean
+def Driver.runRestricted {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    (adapter : PlatformCapability.Target := PlatformCapability.Target.linuxX11)
+    (native : X11.Native.Grant := X11.Native.Grant.ordinary) : IO Driver.Stats
+```
+
+Run a restricted application on Linux X11. Choose the profile and the
+configuration in trusted host code. Set `sharedMemory := false` and leave
+`fontDirectory` unset. The host still resolves the local display, reads its
+authority file when configured, queries settings and uses the bundled fonts.
+There is no effect handler, late channel, desktop bus or input-method grant.
+
+Every clipboard transfer needs a grant of its own: one window, one gesture of
+the user and one deadline. A field paste needs `fieldPaste` in the profile. An
+application read also needs a recipient, which the host registers with
+`.scoped {reads := .application, recipient := some r}`. `Cmd.clipboardRead` is
+refused then. For a program that uses this command, choose `.classOnly`: there
+the profile alone decides for all requests of a class.
+
+A host that chooses between adapters passes its choice as `adapter`. Every other one than `.linuxX11`, and
+every other system, is refused before anything else happens (`runRestricted_refused`).
+
+`native` limits which display and which authority file the start may open, however they were named.
+`{displays := .only 7, authority := .only "/run/app/auth"}` pins both, and `{}` permits neither. A start
+outside it ends with an error before it opens either. By default any local display and any file may be named,
+as for an ordinary program. An unsupported grant
+fails before display setup. The restriction
+covers application requests. The host and its native calls require separate
+deployment controls.
+
+### `Driver.sealedArguments`
+
+```lean
+def Driver.sealedArguments : List String → Result (Nat × String)
+```
+
+What `c/lgtk_launch.c` hands to the program: the number of the display and the path of the authority file.
+
+### `Driver.runSealed`
+
+```lean
+def Driver.runSealed {σ μ ρ : Type} (profile : Windows.Restricted.Profile)
+    (p : Program σ μ Empty ρ) (cfg : Driver.Config) (number : Nat) (authority : String)
+    (access : Windows.Restricted.Scoped.Access μ := Windows.Restricted.Scoped.Access.scoped (Windows.Restricted.Scoped.Config.standard profile))
+    : IO Driver.Stats
+```
+
+Run a restricted application in the sandbox of docs/restricted-linux.md, on Linux X11. The program has to be
+started by `c/lgtk_launch.c`. In any other process this throws before the first use of `p`, and so it does if any
+part of the sandbox is missing.
+
+The grant has exactly the display and the authority file that are given here. What the settings and the
+environment name must be the same two, or the start is refused. The rest is as for `runRestricted`.
 
 ### `Driver.runWithBus`
 
@@ -391,11 +492,23 @@ Defined in [LeanGtk/Driver/Wayland.lean](../../LeanGtk/Driver/Wayland.lean).
 def Driver.Wayland.run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
     (cfg : Wayland.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
-    (mode : Runtime.Mode μ := Runtime.Mode.ordinary) : IO Wayland.Loop.Stats
+    (mode : Runtime.Mode μ := Runtime.Mode.ordinary)
+    (late : Option (Driver.LateEffects ε ρ) := none)
+    (authentication : Option (Driver.Authentication.Grant ε ρ) := none)
+    : IO Wayland.Loop.Stats
 ```
 
 Run one window using the supplied absolute socket path and shared memory
 budget. Close the endpoint, mappings, pipes and queued descriptors on every exit.
+
+With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
+answered later from another thread (`Driver.Late`).
+
+With `authentication` the requests in the effects of the program go to the authentication service of the desktop
+(`Driver.Authentication`, docs/authentication.md), and not to `effect` or `late`. From such a request on the program
+gets no keys, until the user presses a button of the pointer or types nothing for `Limits.promptQuiet` after the end of
+the request (`Authentication.Hold`). If this run ends before that, the next run in this process begins without keys,
+whatever its arguments are. A run that is open already in another thread does not learn of it.
 
 ## LeanGtk.Backend.Wayland.Loop
 
@@ -427,5 +540,5 @@ Count uploads only when the entire associated batch reached the socket.
 - `frames : Nat := 0` — Number of frames sent.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `disconnected : Bool := false` — Whether the compositor ended the connection.
-- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out, and transfers of the clipboard that failed. They do not end the run. A read counts once if the program or the field got no text: there was nothing to read, the owner failed or took too long, or the bytes were too many or no UTF-8. A text for another program counts once if that program did not take all of it: it went away, it took longer than `Limits.activationWindow`, its descriptor could not be written, or 8 others were being served. A text that is still being taken when the run ends is not counted.
+- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out, and transfers of the clipboard that failed. They do not end the run. A read counts once if the program or the field got no text: there was nothing to read, the owner failed or took too long, or the bytes were too many or no UTF-8. A text for another program counts once if that program did not take all of it: it went away, it took longer than `Limits.activationWindow`, its descriptor could not be written, or 8 others were being served. A text that is still being taken when the run ends is not counted. At the end the late answers that no effect waited for, and the effects over the limit, are added (`Jobs.State.refused`).
 - `refusal : Option Error := none` — Why the first of them was.

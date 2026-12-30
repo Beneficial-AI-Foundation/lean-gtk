@@ -161,6 +161,8 @@ private def masking (config : Cfg) : Bool := Id.run do
   let some obj := snap.objects.find? (·.target.any fun (_,e) => e.role == .secureField) | return false
   let some (o,e) := obj.target | return false
   if obj.accessibleId != obj.path || e.value != some "••••••" then return false
+  -- EDITABLE for its user, although no request can set the value.
+  if (AtSpi.states e).1 &&& 128 != 128 || e.actions.contains .setValue then return false
   let .ok methods := d.model.methods lim cfg | return false
   let .ok table := Export.build lim methods | return false
   let req := call caller obj.path AtSpi.text "GetText" "ii" [.atom (.int32 0),.atom (.int32 (-1))]

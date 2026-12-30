@@ -19,9 +19,9 @@ each: the verdict, the names of the statements, and what they leave out.
 | Verdict | Properties |
 |---|---:|
 | Proved | 90 |
-| Partly proved | 19 |
+| Partly proved | 20 |
 | Only tested | 7 |
-| Deferred | 1 |
+| Deferred | 0 |
 
 The theorems are about the Lean code. They depend on no axioms but the three standard ones of Lean
 (`propext`, `Classical.choice`, `Quot.sound`). They do not cover the C shims, the `IO` code of the
@@ -32,25 +32,72 @@ drivers, Lean's compiler and runtime, the display server, or how a screen looks 
 The reasons, and what protects you meanwhile, are in
 [property-map.md](property-map.md#deferred-and-partly-proved).
 
-* **Deferred:** S-4, no recursion so deep that it exhausts the stack. Trees deeper than 256 levels are
-  refused, and a suite runs the loops over large data on a stack of 1 MiB.
 * **Only tested:**
   * S-1, S-2, S-3: no forbidden construct and no other axiom. A scan checks this on every commit.
-  * S-5: the same result on every platform. CI has x86-64 Linux, x86-64 Windows and arm64 macOS, but no arm64 Linux.
+  * S-5: the same result on every platform. CI runs the suites and compares the pictures on x86-64 Linux, x86-64 Windows
+    and arm64 macOS. On arm64 Linux it builds three programs, attacks the sandbox and checks the C shims, but runs no suite.
   * B-9, P-7, M-11: programs against real servers, golden images, and the sound paths compared.
 * **Partly proved:**
-  * S-6, linear work: not for hit testing, not for all decoders, and
+  * S-4, no recursion so deep that it exhausts the stack: proved for the views of a window, which
+    are refused if they are too deep. What the toolkit does with a view before that, such as
+    `View.map`, uses no stack for each level. Not proved for all compiled code: a suite lists every
+    function that recurses and fails for a new one, and another runs the loops over large data
+    on a stack of 1 MiB. `List.foldlM` and `Nat.forM` of the Lean library overflow such a stack
+    in a view builder from about 30 000 rounds; `for` does not.
+  * S-6, linear work: not for all decoders, by a factor of the depth for hit testing, and
     [not for one kind of view](#speed).
-  * S-7, bounded storage: only for the named queues and caches.
+  * S-7, bounded storage: the queues, windows, texts, services and sound that a program keeps have
+    a limit each, and their sum has one too (`program_total_bounded`). With the default limits this
+    sum is far above any real use. It says that these parts cannot grow without end, and
+    nothing about the size of the process. Some lists have no proved limit, and neither has what
+    the program itself allocates, such as its messages. The table in
+    [resource-bounds.md](resource-bounds.md) names them.
   * G-4 and G-5, drawing: number ranges of some fast paths; curves so large that 512 chords do not
     reach the tolerance.
   * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons
     and text fields.
-  * H-1: that nothing replaces the tree for input between two frames.
-  * H-8: that the gate for secure actions knows the true history of what was shown.
+  * H-1: that the user sees the view that input is tested against. Proved is that this is always the view that was published last
+    (`route_last_publication`, `native_publication`), and that no input and no failed view replaces it in between
+    (`presentation_steps`). But no display says when the user sees a picture, so the one on the screen can be older.
+    [publications.md](publications.md) §8 lists the cases.
+  * H-8: that a press which waited while the program was busy was made after the rest on a protected
+    button, if the display gives no time stamp with it. Then it counts as made when it was read. The stamps
+    are checked on all systems (`press_made`, `wayland_made`, `win_made`, `mac_made`), with the limits in
+    [publications.md](publications.md) §4. A press on a protected button that lasted
+    longer than `Limits.secureHold` does not count either if the program was stuck and read the press and the release
+    together: all systems compare the stamps of both (`secure_stamps_short`, `native_stamps_short`). Also open: a gesture (`onGesture`) or a drag on a protected button. If the program
+    changes its message and not its text, the new message is sent. So use the button's own action, not a
+    gesture. Proved is that this action sends the message of the press (`secure_click_message`), that another
+    visible text ends the press with its gesture and drag (`secure_change_ends`), and that the press was
+    shorter than `Limits.secureHold` (10 s) with no published view over a part of the button
+    (`secure_hold_reachable`, `native_secure_hold`).
+    The whole button has to be in sight: one that is scrolled out in part, clipped or cut by the edge of the window is
+    refused, and one that is larger than its window can never be pressed. That its label fits into it is not checked.
+    A view that enters, leaves or fades on or around the button makes it wait: when the transition is over, the full rest
+    begins. A button that is always translucent can never be pressed. Leave room around a protected button: ink of a
+    neighbouring text that reaches it blocks it as long as it is there. The usual 8 pixels are enough for the stock fonts; borders and focus rings
+    of the stock widgets stay inside their frames. [How to protect a button](protected-buttons.md), and [the rules](publications.md#covers-and-long-presses). Proved is that at each
+    publication the whole frame of the button is in sight and nothing is painted over it (`secure_unpainted`), and that every tree on a screen has its picture
+    (`screen_composed`). That nothing is drawn between two publications was found by reading.
+    In a protected view that is not a button (a stack with a tap), a press on a child without a handler is refused,
+    because `SecureAction.candidate` asks only the frontmost layer. That is on the safe side and stays.
   * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
-  * C-0, C-1, C-3, C-5: one statement that reaches from the input to what the driver does. The driver
+    For RandR the first pending request expecting a reply fixes the operation and
+    absolute serial. Both X11 receivers reject a malformed reply or mismatched
+    sequence without returning events or a successor. A monitor reply must match the outstanding
+    ticket. Closing keeps the previous snapshot and supersession queues a refresh.
+    A qualified monitor notification invalidates the snapshot without replacing
+    it. The proof checks client fields and the wire flag. The display server
+    can still fabricate input. Queue consistency holds at initialization
+    and across session polling. Reads and other writers remain open.
+    XSETTINGS properties have exact record and padding coverage. A live X11
+    session shows only defaults or preferences of one accepted whole read,
+    confirmed by a later owner query that named the same window without news
+    in between (`xsettings_published`). A refused answer gives no event and
+    leaves nothing behind (`xsettings_session_answer`).
+  * C-0, C-1, C-3, C-5: the last step to the system. For protected requests on X11 and Wayland the
+    statements reach from the input to the first byte offered to the socket. The driver behind it
     is `IO` code. The [capability guard](#reproducing-the-capability-guard) and review cover it.
   * P-1: that a compressed PNG written by the fast compressor decompresses to the same data.
 
@@ -106,8 +153,8 @@ These contradict no statement above. All were measured in this version.
   first view with it, so that view still has images for the old scale. On X11 a change of the scale alone also
   changes the logical size; `.resized` tells it before that view is made. On macOS, Windows and Wayland, if a
   view with a new size fails, the window keeps its old geometry, but the program is not told the old size again.
-* **Late answers to effects** (`Driver.Late`) work on X11, Windows and macOS. The Wayland driver does not take them
-  yet.
+* **Late answers to effects** (`Driver.Late`) work on X11, Windows, macOS and Wayland. On Wayland the loop first asks for one
+  after the first `.later` of the run, and an answer waits while bytes for the compositor or a descriptor from it are on their way.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
   for the answer (`panel` and `dialog`), and on X11 with `Driver.runWithPortals` and a desktop portal. Without
   it, and on Wayland, the command is counted as refused. Without a portal the answer is `.failed`, and the
@@ -154,8 +201,10 @@ These contradict no statement above. All were measured in this version.
   `Mac.Service.Config.pasteboard`, and in a host that embeds the toolkit if it answers
   `Embed.Op.fieldPaste`. While a field has the
   focus, Control+C, X and V (⌘ on macOS) without Shift and Alt belong to it, and a shortcut of the program on them does not
-  fire. A cut deletes the text when it asks for the write. If the write is then refused, by the system or on macOS because
-  `pasteboard` is off, the text is only in the undo history of the field. A held key for a paste pastes again, but not before the paste
+  fire. A restricted field without clipboard write permission keeps its selection on cut.
+  Ordinary fields and fields with permission delete the text when they ask for the write.
+  If the write is then refused, by the system or on macOS because `pasteboard` is off, the text is only in the undo
+  history of the field. A held key for a paste pastes again, but not before the paste
   before it is answered; copy and cut need a press each time. A paste is dropped if the field or its window loses the keyboard, or a composition begins, before the text
   comes. A clipboard that another program holds on Windows looks like an empty one: nothing is pasted or counted.
 * **The clipboard on Wayland** carries text only, through the core protocol, for the one window of that driver. Its limits:
@@ -284,6 +333,179 @@ desktop, or a dead key on a third level (AltGr+ü, then A).
 
 ## What can leave the toolkit
 
+The [Hello program](../LeanGtk/App/Hello.lean) starts and updates without issuing
+commands (`hello_no_commands`). The runtime also processes automatic requests, including
+field paste. The [platform inventory](../LeanGtk/Backend/PlatformCapabilities.lean) and
+[application classifier](../LeanGtk/App/Capabilities.lean) describe separate sources of work.
+The ordinary driver still runs without a restricted policy. See the [Linux native call audit](native-calls.md).
+
+`Windows.Restricted` checks command classes at both flush sites and checks field paste
+before it can enter the transfer slot. The host chooses a fixed profile that includes
+display, scheduling and shutdown. The X11 backend has two opt-in launches. By default
+(`Multi.startScoped`) every clipboard transfer needs its own grant of one window, one gesture
+and one deadline, and `Cmd.clipboardRead` of the program is refused
+([proofs](../LeanGtk/Spec/Security/ClipboardPermissions.lean)). With `.classOnly`
+(`Multi.startRestricted`) the profile alone decides about a class. Both recheck the transfer slot
+before selection submission. The proofs of the run, of the drops and of Hello below cover both
+launches: `launch_handoff_allowed`, `launch_drop_denied` and `hello_launch_no_clipboard` hold for
+every `access`. The earlier `profile_handoff_allowed`, `restricted_drop_denied` and
+`hello_no_clipboard` say the same about `.classOnly` alone.
+
+Three theorems cover the clipboard reads of a scoped X11 launch, at every step of every run:
+
+* `read_has_grant`: a read that is handed over has one grant, and one press of the paste key asked for
+  it. Without scopes, a paste into a field also has its one key press. An application read there has
+  none: with `.classOnly` the class in the profile permits it, and in an ordinary launch nothing
+  restricts it.
+* `read_at_most_once`: each transfer ID is handed over and delivered at most once. A late or repeated
+  reply does nothing.
+* `read_denied_silent`: when a check denies a read, nothing is handed over or delivered, then or later.
+  A permission that goes away and comes back between two checks is not noticed.
+
+`write_payload_exact` says that the claim for a permitted copy has exactly the bytes of the grant and of
+the command. It does not follow these bytes to the program that pastes them. Embedding, macOS, Windows
+and Wayland refuse the restricted mode. In every ordinary run of the drivers for macOS, Windows and Wayland,
+each read of the clipboard for a text field has its one press of the paste key in that field, and two
+pastes never share a press (`native_paste_key`, `mac_paste_key`, `win_paste_key`, `wayland_paste_key`). A
+read that the program asks for itself needs no key there. The embedding interface is not covered by this.
+
+Incoming display events can still arrive. The startup proof covers the first window handoffs.
+The [run proof](../LeanGtk/Spec/Privacy/Capabilities.lean) derives policy and transfer
+slot authority from startup through every finite sequence of successful X11 turns.
+It covers each intermediate application handoff, including admitted prefixes before
+an error. Without a task grant, the host receives neither launches nor cancellations.
+The [selection proof](../LeanGtk/Spec/Privacy/SelectionObservation.lean) matches the
+observations to accepted slot calls in both directions. A local paste can occupy the
+slot without network transmission. A class grant alone does not identify a recipient.
+These results cover the pure backend. The mapping from its outputs to native calls
+remains a separate review.
+The queue proof preserves the owner and order of the blocked suffix. A missing
+permission consumes one item with a payload-free denial. The separate paste proof
+counts refusals for live tickets and shows that denial leaves the transfer slot alone.
+
+When the profile denies clipboard writes, a field cut preserves the selected
+text and emits no field change. The key still reaches passive observers with
+its usual activation. Their handlers can still update the application.
+`Route.refusedCut_spec` covers the field and `Windows.Restricted.cutInput_spec`
+covers events, activation and clipboard requests. The write waits in order
+for the fixed refusal. Its selected text can remain in the internal queue
+behind a blocked command. No text reaches the refusal record or transfer slot
+from this denied write. A later system failure after a granted cut still
+requires undo.
+
+A direct `.pasted` input without field permission now fails before admission,
+including an answer matching a previously denied ticket. The restricted session
+treats a denied field completion as cancellation. It accepts a callback message
+only on a granted ordinary read slot. This checks the channel. The host still
+supplies the message, and the class grant does not prove its origin or freshness.
+Raw machine APIs remain available to ordinary hosts.
+
+When the host serializes clipboard requests, `Windows.accept` rejects
+direct `.pasted` replies even after cancellation frees the slot. The
+field may still remember its ticket. X11 uses `Machine.completePaste`
+on the occupied slot. Hosts without serialization can still send direct
+answers. The [channel proofs](../LeanGtk/Spec/Security/ClipboardPermissions.lean)
+cover admission and slot cleanup. The legacy completion API has no
+transfer ID, so the host must still associate each reply with the
+correct slot when a later request reuses it.
+
+The scoped window session reserves a routed read separately from the
+ordinary command queue. Its default read mode is denial. The coverage
+check reviews this namespace separately and detects changes to the
+command filter, slot check and ordering barrier. The class-only host
+keeps its own path.
+
+X11 file drops use a separate selection. Without drag/drop permission the
+backend disables registration and declines delivery. It rechecks deferred work
+before polling the wire, allowing cleanup and negative responses.
+[The finite-run proof](../LeanGtk/Spec/Privacy/DropCapabilities.lean) checks
+the first byte of each permitted XDND poll packet, including synchronization
+and retry. It excludes ChangeProperty and ConvertSelection on that path.
+Ordinary display metadata and the separate clipboard protocol can use these
+operations. The
+[wire tests](../Tests/X11/Multi.lean) exercise a live handler with and without
+the grant. See the [audit](capability-audit.md) for the earlier gaps.
+
+On Linux, `lake exe restricted-hello` launches the shared greeting with only display,
+scheduling and shutdown grants. Trusted host code passes the profile to `App.runRestricted`
+with shared memory off and bundled fonts. The entry point rejects other systems,
+extra font directories, shared memory and unsupported grants before display setup.
+It still uses the local display, authority discovery and X11 settings. Applications
+use the ordinary APIs unless they choose this entry point. The process has no
+camera sandbox from this policy alone.
+
+A separate program, `sealed-hello`, starts in a sandbox of the kernel (Landlock and seccomp), on aarch64 Linux
+with X11 only: `scripts/restricted-hello.sh`, specified in [the sandbox page](restricted-linux.md). The launcher
+opens the display connection, gives up every other right and starts the program, whose files it compares with their
+SHA-256. A step that fails ends the start. This is C code and rules of the kernel, which are tested
+(`scripts/test-sealed-hello.sh`, `scripts/test-restricted.sh`) and not proved. The CI job
+`sandbox` runs these tests on ARM Linux, and the developers ran them on one aarch64 machine. Only for an installation that belongs to
+root and that `scripts/profile-evidence.py verify` accepts is the answer to "Can this program open my
+camera?" "No, not by itself". For every other build it is "unknown". Other programs on the same X11 screen are not
+isolated from it, and it does not stop somebody who can write to the installed files.
+
+In the pure X11 backend, `hello_launch_no_clipboard` excludes clipboard reads, field
+paste and claims from Hello's reports, slots and selection submissions, including
+prefixes before failure. No transfer is ever in progress. This covers the default launch,
+which `restricted-hello` uses, and `.classOnly`. The server may still send events and receive
+replies. `hello_launch_witness` gives a successful setup and first pump for both. Rendering after
+a server response is exercised separately by the peer test.
+
+The [window history](../LeanGtk/Spec/Security/ActivationHistory.lean) projects
+ordinary histories to the earlier run relation. Host stages preserve each ledger
+in both profiles. The earlier relation alone admits a ledger edit that creates an
+accepted token. The new rule excludes that edit. For every initialized run in either
+profile, replay reconstructs the stored ledgers. An accepted token traces to
+a validated gesture in that window generation, through the deadline itself.
+Equal serials across prefixes identify the same generation, call and event.
+The model cannot establish physical origin or consent to a particular action.
+For X11, `handoff_has_mint` traces a protected portal start to its issuing
+receipt, exact serialized method and fresh authorization. Every retry at
+offset zero needs a fresh sample. A positive offset continues the same
+frame. A privileged clipboard claim carries the checked text as UTF-8 and
+the live owner's token at submission, and the approval is checked again at its
+first byte (`x11_claim_write_history`, `x11_claim_refusal_history`; for portal
+requests `portal_write_history`, `portal_write_refused`; on Wayland
+`wayland_selection_write`, `wayland_selection_denied`). Before that byte the
+socket is offered only bytes that end where the claim begins. The [handoff inventory](history-sites.md)
+separates these results from native sends, clock accuracy and other platforms.
+
+These theorems are about ordinary and class-only launches. A launch with a clipboard scope runs other
+budgets and has [its own history](../LeanGtk/App/ScopedHistory.lean). On X11,
+`scoped_claim_write_history` traces each permitted first byte of a clipboard claim to the budget
+that issued its token for a genuine event of the same window, and to the budget that took the command
+from the queue. The history has exactly the events that the host got. `scoped_claim_refusal_history`
+says that an expired approval sends no byte of the claim, and `scoped_claim_slot_history` what the slot holds then.
+
+For the single-window runtime, `single_token_history` characterizes accepted
+tokens by validated issuance and expiry. `single_receipt_history` preserves
+command order through retries. An ordinary Tab press issues authority at an
+idle input opportunity. A repeated Tab event is delivered without a new
+token. The embedding and single-window X11 guarantees stop at the emitted
+operation or report.
+
+`win_transfer_history` and `mac_transfer_history` cover protected copy and
+dialog attempts in the Lean worker loops, including calls that fail.
+The observation proofs preserve the original result and host state for
+the modeled operations. They do not certify native execution, completion
+or the time between the worker sample and the main-thread check.
+Ordinary clipboard reads are outside these activation guarantees. The key press behind a read for a
+text field is covered by `win_paste_key` and `mac_paste_key`.
+
+A macOS menu choice can mint when a mouse or key cause reaches an
+activated handler. The backend retains at most four prior menu revisions.
+For an older revision it must match the enabled row to its current group,
+key, title and shortcut hint. It dispatches the current handler. The shim
+remains responsible for reporting the physical cause accurately.
+
+The [resource inventory](resource-bounds.md) lists every queue and traversal with its limit, and in a
+table of its own those that have none (S-7).
+
+On a private display, [the clipboard peer](../scripts/test-restricted-hello.py) compares
+the day and evening frames with ordinary Hello and watches both PRIMARY and CLIPBOARD
+until exit. Positive controls test its ability to detect requests and ownership changes.
+It cannot see requests that the server rejects before notifying the owner.
+
 This part covers the X11, Wayland and AppKit drivers, sound, local socket bindings and the C-0
 contract in [Plan.md](../Plan.md#34-trust-boundary).
 
@@ -362,7 +584,8 @@ that opens paths must enforce its own directory and symlink policy.
 program is not asked. This is how C-1 is read here: the key press is the user action. The write carries the token of that press
 and passes the same gate as `Cmd.clipboardWrite` (`field_copy_gate`). A secret field never writes
 (`field_copy_secret`). Only the key for a paste makes a field read the clipboard (`field_paste_private`), and the text goes
-into the field that asked, or nowhere (`field_paste_once`, `field_paste_stale`). The program then sees the new text of the field through
+into the field that asked, or nowhere (`field_paste_once`, `field_paste_stale`). A scoped launch makes its own
+grant for the paste, and `scoped_field_private`, `scoped_field_once` and `scoped_copy_secret` say the same there. The program then sees the new text of the field through
 its `onChange`, as for typed text. What the clipboard holds otherwise stays unknown to it, unless it uses `Cmd.clipboardRead`.
 On macOS the driver refuses what these keys ask for and counts it in `Stats.refused`, unless the program sets
 `Mac.Service.Config.pasteboard`.
@@ -375,8 +598,13 @@ interpreter separately. The demos use an empty application effect type.
 1. `Driver.run` uses the supplied display address or reads `DISPLAY`. The
    [startup parser](../LeanGtk/Backend/X11/Startup.lean) accepts local
    `:N[.S]` or `unix:N[.S]` addresses only. The driver connects to
-   `/tmp/.X11-unix/XN` over a local Unix stream socket.
-2. [Driver.credentials](../LeanGtk/Driver/Display.lean) uses an explicit
+   `/tmp/.X11-unix/XN` over a local Unix stream socket. The shim gets the number N only.
+   `App.runRestricted` and `Driver.runRestricted` take a `native` grant, which can pin the display and
+   the authority file. A start outside it ends before either is opened (`native_plan_permitted`,
+   `native_start_permitted`, `native_start_refused`). By default the grant has every local display and
+   every file, as for an ordinary start. The path of the file is compared as text: a link, a pipe or a
+   device behind it is not noticed.
+2. [The driver](../LeanGtk/Driver/Display.lean) uses an explicit
    authority path when supplied. An explicitly configured empty string
    selects anonymous setup. Otherwise, absent an explicit path, the driver
    reads `XAUTHORITY` and falls back to `HOME/.Xauthority` only when that
@@ -676,7 +904,7 @@ path resolution applies. A resize can require both a new pool and the
 previous one until the compositor releases the old buffers.
 
 The [driver](../LeanGtk/Driver/Wayland.lean) uses the monotonic clock and
-fifteen operations from the [native binding](../c/lgtk_wl_lean.c). The
+sixteen operations from the [native binding](../c/lgtk_wl_lean.c). The
 [scheduler](../LeanGtk/Backend/Wayland/Loop.lean) orders buffer operations
 and handles short writes, backpressure and pending keyboard descriptors.
 The [Linux transport](../c/lgtk_wl.c) limits each receive to 64 KiB and
@@ -691,6 +919,23 @@ segment. Retries after a positive short write send only remaining bytes.
 The size seals allow pixel writes. A peer can retain its
 own descriptor after shutdown. Cleanup closes the local endpoint and
 releases queued descriptors, pools, the open pipe of a paste and the descriptors of open copies.
+
+With the argument `authentication` the driver also asks the kernel for the process behind the socket and opens the
+session bus. If that process is GNOME Shell it opens the system bus for polkit as well. Without the argument neither bus is
+opened. The two sockets are fixed and no environment variable is read. See [Trusted authentication](authentication.md).
+The program gets one of five outcomes and never a password (`auth_result_only`), a success only for a good answer of polkit
+to the open request (`auth_adapter_evidence`), and one prompt at most for a press (`auth_press_once`). **Not stopped:** a hostile process
+of the same user, which can do what the user can; an application that draws an imitation of the prompt; keys typed after the
+prompt has gone and 2 seconds have passed; and another window of the same process in another thread. X11, macOS and Windows have no
+service, and a host there has to use `Door.elsewhere` to answer `unavailable`.
+
+**A password field in an application.** Who watches a sign-in program with the field of this toolkit learns the number of characters,
+the place of the caret, the number and kind of the inputs, and the answer of the check, and not which characters were typed
+(`login_public_trace`). After a logout, when the program waits for an input, the places named in `login_logout_forgets` have no text of
+the password. Both are proved for the sign-in program of `App/Login.lean` on X11, in the ordinary launch and in the restricted launch
+that allows kinds of requests. They are **not** proved for the default restricted launch, for Wayland, macOS and Windows, or for another program.
+Physical time and the memory of the process are outside: what is freed is not overwritten. The whole list is in
+[Who learns what about a password](login-observer.md).
 
 Run `scripts/test-wayland-transport.sh`, `scripts/test-wayland-lean.sh`
 and `scripts/test-wayland-driver.sh` to check the transport, native value
@@ -850,73 +1095,77 @@ Nothing is claimed about latency, about drift against a device's clock, or about
 
 ## Trusted code inventory
 
-Physical lines include comments and blank lines. The counts below can be
-reproduced after `lake build` from the repository root.
+Physical lines include comments and blank lines. `scripts/check-property-map.py` compares the counts of files in `c/`,
+`scripts/` and `LeanGtk/` with the files. The commands below print them after `lake build`.
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `LeanGtk/Driver/App.lean` | 7 | Program entry |
+| `LeanGtk/Driver/App.lean` | 27 | Program entry |
+| `LeanGtk/Driver/Authentication.lean` | 203 | Authentication on GNOME: two buses, a thread, a mutex |
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
-| `LeanGtk/Driver/Display.lean` | 34 | Startup authority reads |
+| `LeanGtk/Driver/Display.lean` | 41 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
+| `LeanGtk/Driver/WriteHistory.lean` | 372 | Checked writes to a service, one decision for each attempt |
 | `LeanGtk/Driver/Late.lean` | 94 | Answers to effects from other threads: queue under a mutex |
-| `LeanGtk/Driver/Posix.lean` | 166 | Socket lifetime, wake-up pair and foreign declarations |
-| `LeanGtk/Driver/Run.lean` | 118 | Display and optional bus IO |
+| `LeanGtk/Driver/Posix.lean` | 334 | Socket lifetime, wake-up pair and foreign declarations |
+| `LeanGtk/Driver/Run.lean` | 316 | Display and optional bus IO |
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
-| `LeanGtk/Driver/Wayland.lean` | 50 | Wayland socket, pool and pipe bindings |
+| `LeanGtk/Driver/Wayland.lean` | 131 | Wayland socket, pool and pipe bindings, wake-up for late answers |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **1135** | 697 without sound |
-| `c/lgtk_posix_common.h` | 149 | Shared socket IO, wake-up pair, polling, user ID and clock |
-| `c/lgtk_posix.c` | 121 | Linux connection and bounded directory reads, 270 lines including the shared header |
+| **Lean driver total** | **2207** | 1769 without sound |
+| `c/lgtk_posix_common.h` | 169 | Shared socket IO, wake-up pair, polling, user ID and clock |
+| `c/lgtk_posix.c` | 120 | Linux connection and bounded directory reads |
+| `c/lgtk_launch.c` | 217 | Launcher of the sandbox: checks of the files, display connection, Landlock, first filter; aarch64 Linux only |
+| `c/lgtk_seal.c` | 59 | The second filter of the sandbox, set by the sealed program itself |
+| `c/lgtk_seal.h` | 101 | The tables of both filters |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
-| `c/macos/lgtk_posix.c` | 73 | Darwin connection and unsupported directory grant, 222 lines including the shared header |
+| `c/macos/lgtk_posix.c` | 71 | Darwin connection and unsupported directory grant |
 | `c/lgtk_wl.c` | 241 | Wayland transport, descriptor, pool and pipe operations |
 | `c/lgtk_wl.h` | 68 | Transport interface and limits |
-| `c/lgtk_wl_lean.c` | 353 | Wayland endpoint ownership and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1058 | Main thread, window, event queue and layer access |
+| `c/lgtk_wl_lean.c` | 371 | Wayland endpoint ownership, its peer, and Lean value conversion |
+| `c/macos/lgtk_appkit.m` | 1061 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2506 lines with the shim, its header and the other six, budget 1500 |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app. The shim, its header and the seven `.inc` files are over their budget of 1500 together |
 | `c/macos/lgtk_screen.inc` | 85 | Full screen: requests and reports |
 | `c/macos/lgtk_ime.inc` | 394 | Input methods: keys, composed text and the place of the caret |
-| `c/macos/lgtk_pointer.inc` | 183 | The shape of the mouse pointer over the content |
+| `c/macos/lgtk_pointer.inc` | 186 | The shape of the mouse pointer over the content |
 | `c/macos/lgtk_pinch.inc` | 58 | The pinch of a trackpad as records |
-| `c/macos/lgtk_appkit.h` | 179 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 232 | Lean value conversion |
+| `c/macos/lgtk_appkit.h` | 199 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 233 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
-| `c/win/lgtk_win.c` | 1,294 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
-| `c/win/lgtk_win.h` | 97 | Record layout and limits, 1,391 lines with the shim, budget 1,500 |
+| `c/win/lgtk_win.c` | 1320 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
+| `c/win/lgtk_win.h` | 101 | Record layout and limits; budget 1,500 with the shim |
 | `c/win/lgtk_uia.c` | 642 | A copy of the accessibility tree as elements of UI Automation |
 | `c/win/lgtk_uia.h` | 37 | Its interface |
 | `c/win/lgtk_win_lean.c` | 253 | Lean value conversion; without MSYS2 only refusals |
 | `c/win/lgtk_wasapi.c` | 319 | Sound ring and WASAPI stream, budget 300 |
 | `c/win/lgtk_wasapi.h` | 56 | Sound status layout and limits |
 | `c/win/lgtk_wasapi_lean.c` | 211 | Ownership of sound streams, wake-up events, Lean value conversion |
-| `c/win/lgtk_posix.c` | 202 | Clock, bounded directory reads, refusals of what only POSIX has |
+| `c/win/lgtk_posix.c` | 206 | Clock, bounded directory reads, refusals of what only POSIX has |
 | `scripts/win-program.py` | 173 | Changes a copy of a program: no console, icon, name, manifest |
 | `c/lgtk_assets.c` | 20 | Copy from generated font tables |
 | `scripts/embed-assets.py` | 55 | Build-time asset verification and generation |
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
 | Lean 4.36.0, build toolchain, libc and OS | — | Kernel, elaboration, compilation, runtime, linking and system services |
 
-Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines without sound
-(budget 300), `lgtk_wasapi.c` 319 (budget 300), and `lgtk_posix.c` with the shared header 270 (budget
-200). [shims.md](shims.md) says how each C file is tested. `lgtk_poll` waits forever for a timeout of
-2³¹ to 2³² − 2 ms. No Lean caller passes such a value.
+Some parts are longer than Plan.md §3.4 allows. The Lean drivers have a budget of 300 without
+sound, `lgtk_wasapi.c` has 300, and `lgtk_posix.c` has 200 with the shared header. [shims.md](shims.md)
+says how each C file is tested. `lgtk_poll` waits forever for a timeout of 2³¹ to 2³² − 2 ms. No Lean caller passes such a value.
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
 wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_ime.inc c/macos/lgtk_pointer.inc c/macos/lgtk_pinch.inc c/macos/lgtk_audio*
-wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
+wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c c/lgtk_launch.c c/lgtk_seal.*
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf
@@ -927,6 +1176,45 @@ wc -c assets/fonts/*.ttf
 Run `scripts/gate.sh`. It builds the targets and runs the test suites,
 [safety scans](../scripts/check-hygiene.sh), planted violations, specification
 checks and available probes. The scan rejects stale executable modules.
+
+### Reviewing application and automatic X11 work
+
+After building, run `python3 -I scripts/test-capability-coverage.py`. The
+[coverage check](../scripts/test-capability-coverage.py) asks Lean to compile
+the application request classifier and review inventories for X11 transport
+work, staged window actions, optional service work and host jobs. It copies
+the corresponding declarations into temporary namespaces, adds a distinct
+constructor to each copy and requires five missing-case diagnostics. A
+wildcard that swallows a new operation breaks the control.
+
+The script also checks source digests for selected declarations listed in
+`REVIEWED`. These cover the capability mapping, restricted window decisions,
+X11 work scheduling, selection and XDND packets, host dispatch and the
+restricted driver entry. `SINKS` adds definitions using selected calls in
+`X11/Multi` and `X11/Host`. Controls change a clipboard classification, disable
+the deferred XDND check, force premature display batch completion, replace the
+service write permit with unconditional approval, skip the service exchange
+and add a new selection handoff without changing the work type. POSIX
+controls bypass the first-byte check and remove the native offset bound.
+Each must change the reviewed inventory.
+
+For a flagged change, inspect the named declarations in the diff. Trace each
+operation from its producer through deferral and retry to the packet or driver
+call. Record the grant or host assumption, the first check and the denial
+behavior in the review. Include a successful case and a denied case. Account
+for unsolicited peer responses, withdrawal and cleanup separately. Update
+the exhaustive inventory, proofs, fixtures and call patterns as needed.
+Replace the affected digest with the reported value only after that review,
+and run the gate again.
+
+These are source review checks. They ignore ordinary comments and whitespace
+and expect top-level declarations at column zero. New helper names, alternate
+syntax, aliases, changes outside the selected sites and nested comments may
+escape the scan or require a scanner update. A matching digest cannot certify
+the meaning of a mapping, execution of a packet or the native implementation.
+The runtime tests and proofs remain necessary.
+
+### Environment and executable checks
 
 * The verified-tree environment scan checks declarations and generated
   helpers, including those unreachable from demos. The source guard checks

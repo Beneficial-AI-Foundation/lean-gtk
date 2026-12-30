@@ -28,14 +28,14 @@ other records. -/
 def notice? (b : ByteArray) : Result (Option LeanGtk.Appearance) := do
   if b.extract 0 4 != ⟨#[18, 0, 0, 0]⟩ then return none
   let (r, rest) ← Event.parse b
-  if rest.pos != 128 || b.size != 128 || r.code > 15 ||
+  if rest.pos != 136 || b.size != 136 || r.code > 15 ||
       r != { tag := 18, code := r.code, lines := r.lines } then
     throw (.malformed "Win32" 0 "appearance record")
   return some (read r.code r.lines)
 
 /-- An accepted record has tag 18, no unknown bit, and nothing but the bits and the text size. -/
 theorem notice_ok (b : ByteArray) (a : LeanGtk.Appearance) (h : notice? b = .ok (some a)) :
-    b.size = 128 ∧ ∃ r rest, Event.parse b = .ok (r, rest) ∧ r.code ≤ 15 ∧
+    b.size = 136 ∧ ∃ r rest, Event.parse b = .ok (r, rest) ∧ r.code ≤ 15 ∧
       r = { tag := 18, code := r.code, lines := r.lines } ∧ a = read r.code r.lines := by
   simp only [notice?, bind, Except.bind, pure, Except.pure] at h
   repeat' split at h

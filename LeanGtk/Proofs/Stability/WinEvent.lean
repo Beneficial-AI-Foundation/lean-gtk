@@ -8,6 +8,10 @@ namespace LeanGtk.Proofs
 theorem win_event_progress : Spec.win_event_progress :=
   fun _ _ _ _ => Win.Event.decode_ok
 
+/-- By the tags that may have a time. -/
+theorem win_event_stamp : Spec.win_event_stamp :=
+  fun _ _ _ _ ok => ⟨Win.Event.decode_unstamped ok,fun _ => Win.Event.decode_stamped ok⟩
+
 /-- Reading in pieces is reading at once, and reading undoes the encoder. -/
 theorem win_utf16_roundtrip : Spec.win_utf16_roundtrip := Utf16.decode_encode
 

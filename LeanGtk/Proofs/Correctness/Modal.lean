@@ -62,7 +62,7 @@ theorem modal_focus : Spec.modal_focus := by
 
 /-- Installation repairs against the new restricted order. -/
 theorem modal_present : Spec.modal_present := by
-  intro μ α lim root cfg s time policy id h
+  intro μ α lim root cfg s time fresh policy id h
   rw [Route.present_focus] at h
   exact (modal_mem root cfg.focusable id).mp
     (((Sheet.scope root cfg.focusable).repair_some s.focus id).mp h).2

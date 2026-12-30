@@ -1,4 +1,5 @@
 import LeanGtk.Anim.Transaction
+import LeanGtk.Core.Fold
 import LeanGtk.Tree.ControlState
 import LeanGtk.Tree.ToLayout
 import LeanGtk.Tree.Lifecycle
@@ -217,6 +218,114 @@ theorem snapshot_entries (session : Lifecycle.Session μ) (input : ControlInput)
     (e : Entry) : e ∈ s.entries ↔ Occurs session input e root [] := by
   simpa [Snapshot.entries,empty] using collect_entries session input root [] empty s e h
 
+/-- The nodes of a presentation, each before its children. -/
+def presented (t : LaidOut μ lim) : List (LaidOut μ lim) :=
+  t :: t.children.attach.toList.flatMap fun child => presented child.val
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem child.property
+  cases t
+  simp at h ⊢
+  omega
+
+/-- A node with a registered lifetime and readable settings has an entry, whatever stands above it. -/
+theorem read_succeeds {session : Lifecycle.Session μ} {t : LaidOut μ lim}
+    (live : Lifecycle.alive session.current t.id = true) {scheme contrast reduce}
+    (h₁ : t.env.read .colorScheme = .ok scheme) (h₂ : t.env.read .contrast = .ok contrast)
+    (h₃ : t.env.read .reduceMotion = .ok reduce) (input : ControlInput) (parents : List Scope) :
+    ∃ e, read session input t parents = .ok e ∧ e.scope.owner.id = t.id := by
+  simp only [read,attributes,Lifecycle.owner?,live,ite_true,h₁,h₂,h₃,bind,Except.bind,pure,Except.pure]
+  exact ⟨_,rfl,rfl⟩
+
+private theorem push_succeeds (s : Snapshot) (x : Entry)
+    (fresh : ∀ e ∈ s.reversed, e.scope.owner.id ≠ x.scope.owner.id) :
+    ∃ next, push s x = .ok next ∧ next.reversed = x :: s.reversed := by
+  have none : s.index[x.scope.owner.id]? = none := by
+    cases h : s.index[x.scope.owner.id]? with
+    | none => rfl
+    | some e =>
+      have := (s.exactIndex _ e).mp h
+      exact absurd this.2 (fresh e this.1)
+  unfold push
+  simp only [none,dite_true]
+  exact ⟨_,rfl,rfl⟩
+
+private theorem fold_succeeds {α : Type} (f : Snapshot → α → Result Snapshot) (ids : α → List NodeId)
+    (step : ∀ i s, (ids i).Nodup → (∀ e ∈ s.reversed, e.scope.owner.id ∉ ids i) →
+      ∃ next, f s i = .ok next ∧
+        ∀ e ∈ next.reversed, e ∈ s.reversed ∨ e.scope.owner.id ∈ ids i)
+    (xs : List α) (s : Snapshot) (distinct : (xs.flatMap ids).Nodup)
+    (fresh : ∀ e ∈ s.reversed, e.scope.owner.id ∉ xs.flatMap ids) :
+    ∃ out, xs.foldlM f s = .ok out ∧
+      ∀ e ∈ out.reversed, e ∈ s.reversed ∨ e.scope.owner.id ∈ xs.flatMap ids := by
+  induction xs generalizing s with
+  | nil => exact ⟨s,rfl,fun _ mem => .inl mem⟩
+  | cons x xs ih =>
+    rw [List.flatMap_cons,List.nodup_append] at distinct
+    simp only [List.flatMap_cons,List.mem_append,not_or] at fresh ⊢
+    obtain ⟨next,did,mem⟩ := step x s distinct.1 fun e h => (fresh e h).1
+    obtain ⟨out,rest,all⟩ := ih next distinct.2.1 fun e h => by
+      rcases mem e h with old | here
+      · exact (fresh e old).2
+      · exact fun other => distinct.2.2 _ here _ other rfl
+    refine ⟨out,by rw [List.foldlM_cons,did]; exact rest,fun e h => ?_⟩
+    rcases all e h with h | h
+    · exact (mem e h).imp_right .inl
+    · exact .inr (.inr h)
+
+private theorem collect_succeeds (session : Lifecycle.Session μ) (input : ControlInput)
+    (t : LaidOut μ lim) (parents : List Scope) (s : Snapshot)
+    (ready : ∀ u ∈ presented t, ∀ ps, ∃ e, read session input u ps = .ok e ∧ e.scope.owner.id = u.id)
+    (distinct : ((presented t).map LaidOut.id).Nodup)
+    (fresh : ∀ e ∈ s.reversed, e.scope.owner.id ∉ (presented t).map LaidOut.id) :
+    ∃ out, collect session input t parents s = .ok out ∧
+      ∀ e ∈ out.reversed, e ∈ s.reversed ∨ e.scope.owner.id ∈ (presented t).map LaidOut.id := by
+  rw [presented] at ready distinct fresh ⊢
+  simp only [List.map_cons,List.map_flatMap,List.nodup_cons,List.mem_cons,not_or] at distinct fresh ⊢
+  obtain ⟨x,got,own⟩ := ready t (.head _) parents
+  obtain ⟨next,put,rows⟩ := push_succeeds s x fun e h => own ▸ (fresh e h).1
+  obtain ⟨out,rest,all⟩ := fold_succeeds
+    (fun acc (child : {y // y ∈ t.children}) => collect session input child.val (x.scope :: parents) acc)
+    (fun child => (presented child.val).map LaidOut.id)
+    (fun child s one away => collect_succeeds session input child.val _ s
+      (fun u mem => ready u (.tail _ (List.mem_flatMap.mpr ⟨child,by simp [child.property],mem⟩))) one away)
+    t.children.attach.toList next distinct.2 (by
+      intro e mem
+      rw [rows,List.mem_cons] at mem
+      rcases mem with rfl | mem
+      · rw [own]; exact distinct.1
+      · exact (fresh e mem).2)
+  refine ⟨out,?_,fun e mem => ?_⟩
+  · rw [collect]
+    simp only [got,put,bind,Except.bind]
+    exact rest
+  · rcases all e mem with h | h
+    · rw [rows,List.mem_cons] at h
+      rcases h with rfl | h
+      · exact .inr (.inl own)
+      · exact .inl h
+    · exact .inr (.inr h)
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem child.property
+  cases t
+  simp at h ⊢
+  omega
+
+/-- A presentation is accepted if its identities are distinct, each has a registered lifetime, and each
+node can read the settings that its attributes depend on. The kernel cannot evaluate the lookup table,
+so a proof that some view is published starts here. -/
+theorem snapshot_succeeds {session : Lifecycle.Session μ} {root : LaidOut μ lim}
+    (distinct : ((presented root).map LaidOut.id).Nodup)
+    (live : ∀ t ∈ presented root, Lifecycle.alive session.current t.id = true)
+    (settings : ∀ t ∈ presented root, (∃ x, t.env.read .colorScheme = .ok x) ∧
+      (∃ x, t.env.read .contrast = .ok x) ∧ ∃ x, t.env.read .reduceMotion = .ok x)
+    (input : ControlInput) : ∃ s, snapshot session root input = .ok s := by
+  obtain ⟨s,ok,_⟩ := collect_succeeds session input root [] empty (fun t mem ps => by
+    obtain ⟨⟨_,h₁⟩,⟨_,h₂⟩,_,h₃⟩ := settings t mem
+    exact read_succeeds (live t mem) h₁ h₂ h₃ input ps) distinct (by simp [empty])
+  exact ⟨s,ok⟩
+
 /-- One matched owner. A missing owner has no entry. An entry with no changed
 channels still identifies live tracks eligible to continue. -/
 abbrev Match := Lifecycle.Owner × Anim.Transaction
@@ -271,5 +380,87 @@ theorem implicit_iff (x y : Entry) (a : Animation) :
   simp only [implicitRequest,Option.map_eq_some_iff,List.find?_eq_some_iff_append]
   simp
   grind
+
+/-! ## The size of a snapshot (Plan.md §4.1 S-6, review/PLAN.md §7c) -/
+
+private theorem collect_size (session : Lifecycle.Session μ) (input : ControlInput) (t : LaidOut μ lim)
+    (ps : List Scope) (a b : Snapshot) (h : collect session input t ps a = .ok b) :
+    b.reversed.length = a.reversed.length + Nested.nodes t := by
+  induction t using Nested.induct generalizing ps a b with | step t ih =>
+  rw [collect] at h
+  simp only [bind,Except.bind] at h
+  split at h <;> try contradiction
+  rename_i x _
+  split at h <;> try contradiction
+  rename_i next pushed
+  have one : next.reversed.length = a.reversed.length + 1 := by
+    unfold push at pushed
+    dsimp only at pushed
+    split at pushed <;> cases pushed
+    rfl
+  have all (cs : List {c // c ∈ t.children}) (acc : Snapshot)
+      (ok : cs.foldlM (fun acc child => collect session input child.val (x.scope :: ps) acc) acc = .ok b) :
+      b.reversed.length = acc.reversed.length + (cs.map fun c => Nested.nodes c.val).sum := by
+    induction cs generalizing acc with
+    | nil => cases ok; rfl
+    | cons c cs more =>
+      rw [List.foldlM_cons] at ok
+      simp only [bind,Except.bind] at ok
+      split at ok <;> try contradiction
+      rename_i mid step
+      have := ih c.val (Array.mem_toList_iff.mpr c.property) _ _ _ step
+      have := more mid ok
+      rw [List.map_cons,List.sum_cons]
+      omega
+  have rest := all _ _ h
+  have kids : (t.children.attach.toList.map fun c => Nested.nodes c.val) =
+      (Nested.kids t).map Nested.nodes := by simp [Nested.kids]
+  rw [kids] at rest
+  rw [Nested.nodes_eq]
+  omega
+
+/-- A snapshot has one entry for each view of the layout. -/
+theorem snapshot_size {session : Lifecycle.Session μ} {input : ControlInput} {root : LaidOut μ lim}
+    {s : Snapshot} (h : snapshot session root input = .ok s) : s.entries.length = Nested.nodes root := by
+  rw [Snapshot.entries,List.length_reverse,collect_size _ _ _ _ _ _ h]
+  exact Nat.zero_add _
+
+/-- At most one transaction for each view of the current layout. -/
+theorem compute_size (old current : Snapshot) (explicit : Option Animation) :
+    (compute old current explicit).length ≤ current.entries.length := List.length_filterMap_le ..
+
+private theorem collect_cover (g : String → String) {a b : Lifecycle.Session μ} (same : a.Same b)
+    (input : ControlInput) (t : LaidOut μ lim) (parents : List Scope) (s : Snapshot) :
+    collect a input (t.cover g) parents s = collect b input t parents s := by
+  induction t using Nested.induct generalizing parents s with | step t ih =>
+  have here : read a input (t.cover g) parents = read b input t parents := by
+    simp only [read,attributes,LaidOut.cover_source,LaidOut.cover_id,LaidOut.cover_style,LaidOut.cover_env,
+      LaidOut.cover_frame,LaidOut.cover_textOrigin,Retained.cover_kind,Retained.cover_props,same.owner]
+  have walk (session : Lifecycle.Session μ) (t : LaidOut μ lim) (parents : List Scope) (s : Snapshot) :
+      collect session input t parents s = (do
+        let x ← read session input t parents
+        let s ← push s x
+        t.children.toList.foldlM (fun acc child => collect session input child (x.scope :: parents) acc) s) := by
+    rw [collect]
+    have plain : t.children.toList = t.children.attach.toList.map Subtype.val := by simp
+    simp only [plain,List.foldlM_map]
+  rw [walk,walk b,here]
+  refine congrArg _ (funext fun x => congrArg _ (funext fun s => ?_))
+  rw [LaidOut.cover_children,Array.toList_map,List.foldlM_map]
+  have kids : ∀ c ∈ t.children.toList, ∀ s, collect a input (c.cover g) (x.scope :: parents) s =
+      collect b input c (x.scope :: parents) s := fun c m s => ih c m _ s
+  revert kids s
+  generalize t.children.toList = cs
+  intro s kids
+  induction cs generalizing s with
+  | nil => rfl
+  | cons c cs rest =>
+    rw [List.foldlM_cons,List.foldlM_cons,kids c (.head _)]
+    exact congrArg _ (funext fun s => rest s fun c m => kids c (.tail _ m))
+
+/-- The record with which the next picture is compared does not depend on a private text. -/
+theorem snapshot_cover (g : String → String) {a b : Lifecycle.Session μ} (same : a.Same b)
+    (root : LaidOut μ lim) (input : ControlInput) :
+    snapshot a (root.cover g) input = snapshot b root input := collect_cover g same input root [] empty
 
 end LeanGtk.Transactions

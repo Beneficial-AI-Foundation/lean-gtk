@@ -259,15 +259,37 @@ structure State (β σ μ ε ρ : Type) where
   /-- The answer to a command for a service that is lost. The host sets it from the hooks. -/
   unserved : Owner × Receipt μ ε → Option (Notice μ) := fun _ => none
 
+/-- Bytes of the display server that were read and that the session has not got: those of the buffer, and those of
+the inputs that are ready. -/
+def State.waiting (s : State β σ μ ε ρ) : Nat :=
+  s.buf.size + (s.staged.map (·.arrived)).getD 0 + (s.replies.map (·.arrived)).sum
+
+/-- Bytes of the input method in the input that is ready for the next turn. -/
+def State.typed (s : State β σ μ ε ρ) : Nat := (s.staged.map (·.typed)).getD 0
+
+/-- Little is ready beside the bytes of the display server: at most one read of the input method, and at most one
+reply, which has no bytes of either. -/
+def State.Slight (s : State β σ μ ε ρ) : Prop :=
+  s.typed ≤ 65536 ∧ s.replies.length ≤ 1 ∧ ∀ i ∈ s.replies, i.typed = 0
+
 /-- Whether the service takes this command. Such a command is not refused by the loop. -/
 def State.serves (s : State β σ μ ε ρ) (r : Receipt μ ε) : Bool :=
   s.service.any fun b => (b.hooks.capture r).isSome
 
+/-- The answer to a command that comes too late for the service. A service that is over its budget gives
+the answer that its queue would get, a lost one the answer that the host has set. -/
+def State.tooLate (s : State β σ μ ε ρ) (item : Owner × Receipt μ ε) : Option (Notice μ) :=
+  match s.service with
+  | none => s.unserved item
+  | some b => if (b.hooks.capture item.2).isSome then b.hooks.unserved item <|> b.hooks.rejected item.1
+    else none
+
 /-- The answers to the commands of a batch that a lost service would have taken, within the limit for
-notices. Empty while there is a service. -/
+notices. Empty while there is a service. A service whose queue went over its budget counts as lost here:
+it takes no further batch, and its next turn ends it with an error. -/
 def State.orphans (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) : List (Notice μ) :=
-  if s.service.isSome then []
-  else (out.outputs.toList.flatMap fun o => o.records.toList.filterMap s.unserved).take
+  if s.service.any (·.excess.isNone) then []
+  else (out.outputs.toList.flatMap fun o => o.records.toList.filterMap s.tooLate).take
     (Limits.default.eventQueue - s.notices.length)
 
 /-- What to send to the bus when the program ends, at most once and without waiting for a reply. -/
@@ -304,7 +326,9 @@ def State.sent (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) (n : Na
   if critical then return {s with off,stallAt := none}
   let changed := out.outputs.any fun o =>
     !o.processed.isEmpty || !o.frames.isEmpty || !o.removed.isEmpty || !o.added.isEmpty
-  let service := s.service.map fun b => {b.collect out with dirty := changed || b.dirty}
+  let service := s.service.map fun b =>
+    -- After an excess the queue only waits for its answers. A later batch does not make it longer.
+    {(if b.excess.isSome then b else b.collect out) with dirty := changed || b.dirty}
   let next := {s with off,stallAt := none,service,notices := s.notices ++ s.orphans out}
   if out.uploaded == 0 then return next
   let first := s.stats.frames == 0
@@ -349,7 +373,7 @@ def State.asked (s : State β σ μ ε ρ) (more : Bool) : State β σ μ ε ρ 
 
 /-- The plan without regard to late answers.
 Never block with work already staged or a runnable internal step.
-While writing, bound accumulated X11 input by the remaining decoder budget. -/
+Read from the display server only what the decoder has room for, with what waits already. -/
 def State.planned (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) : Plan :=
   let writing := s.off < out.display.size
@@ -372,9 +396,10 @@ def State.planned (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .d
     [if x.closing then none else s.stop,out.wakeAt,task]
   let wait := if immediate then some 0 else remaining t (retryAt :: (link.bind (·.deadline)) ::
     (link.bind (·.pendingUntil)) :: wake)
-  let held := match s.staged with | some (.display bytes) => bytes.size | _ => 0
-  let budget := if writing then Limits.default.displayReply - x.buffered - s.buf.size - held
-    else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then out.readLimit else 0
+  let held := (s.staged.map (·.arrived)).getD 0
+  let budget := if writing then Limits.default.displayReply - x.buffered - s.waiting
+    else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then
+      min out.readLimit (Limits.default.displayReply - x.buffered - s.waiting) else 0
   ⟨wait,budget,writing,link.isSome,link.any (·.pump.write?.isSome),retry⟩
 
 /-- As `planned`, but do not block while there may be a late answer that can be taken now. -/
@@ -513,6 +538,7 @@ def State.next (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .defa
   let s := s.tally x
   let s := {s with off := 0}
   if s.lost then return ({s with lost := false},.disconnected)
+  if let some serial := out.withdrawn then return (s,.withdrawn serial)
   if let some copied := s.filled then return ({s with filled := none},.filled copied)
   if out.more then return (s,.pump)
   if x.critical then
@@ -553,6 +579,623 @@ theorem State.next_rung (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε
   all_goals first
     | exact s.tally_rung x
     | exact (State.localInput_rung _ _).trans (s.tally_rung x)
+
+private theorem State.localInput_off (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).off = s.off := by
+  simp only [State.localInput,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+/-- Every newly selected input starts its next display batch at byte zero. -/
+theorem State.next_off (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.off = 0 := by
+  simp only [State.next,Id.run,pure]
+  repeat' split
+  all_goals first | rfl | exact State.localInput_off _ _
+
+/-- After a batch with a withdrawn claim the backend hears of the refusal first, unless the
+connection is lost, which ends every transaction. -/
+theorem State.next_withdrawn {s : State β σ μ ε ρ} {x : X11.Multi.State σ μ ε ρ .default}
+    {out : X11.Multi.Output μ ε} {serial : Nat} (t : Instant) (replaced : out.withdrawn = some serial) :
+    (s.next x out t).2 = if s.lost then .disconnected else .withdrawn serial := by
+  have same : (s.tally x).lost = s.lost := by
+    unfold State.tally
+    dsimp only
+    split <;> rfl
+  simp only [State.next,Id.run,pure,same,replaced]
+  split <;> rfl
+
+/-- One step of the service queue, retaining even over-budget records for
+later refusal. Only the first failed charge is recorded. -/
+def Service.record (b : Service β σ μ ε) (item : Owner × Receipt μ ε) : Service β σ μ ε :=
+  match b.hooks.capture item.2 with
+  | none => b
+  | some n =>
+    let queued := {b with queue := b.queue.push item}
+    if b.excess.isSome then queued else
+    match Limits.default.check .eventQueue (b.queue.size+1) with
+    | .error e => {queued with excess := some e}
+    | .ok _ =>
+      match Limits.default.check .displayReply (b.cost+n) with
+      | .error e => {queued with excess := some e}
+      | .ok _ => {queued with cost := b.cost+n}
+
+private theorem yield_fold {α γ : Type} {xs : List α} {a : γ}
+    {f : α → γ → Id (ForInStep γ)} {g : γ → α → γ}
+    (step : ∀ x s, f x s = ForInStep.yield (g s x)) :
+    (forIn xs a f : Id γ) = xs.foldl g a := by
+  have eq : f = fun x s => pure (ForInStep.yield (g s x)) := funext fun x => funext (step x)
+  rw [eq,List.forIn_pure_yield_eq_foldl]
+  rfl
+
+private theorem Service.collect_eq (b : Service β σ μ ε) (out : X11.Multi.Output μ ε) :
+    b.collect out = (out.outputs.toList.flatMap (·.records.toList)).foldl Service.record b := by
+  simp only [Service.collect,← Array.forIn_toList,List.foldl_flatMap,Id.run,bind,pure]
+  apply yield_fold
+  intro o s
+  apply congrArg ForInStep.yield
+  apply yield_fold
+  intro item cur
+  simp only [record]
+  cases cap : cur.hooks.capture item.2 with
+  | none => rfl
+  | some n =>
+    dsimp only
+    cases cur.excess.isSome <;> cases Limits.default.check .eventQueue (cur.queue.size+1) <;>
+      cases Limits.default.check .displayReply (cur.cost+n) <;> rfl
+
+/-- Service state when an entire ordinary batch has reached the display.
+Records are read from the visible reports, in order, including duplicates.
+A service that is already over its budget takes nothing. -/
+def Service.gather (b : Service β σ μ ε) (out : X11.Multi.Output μ ε) :=
+  let changed := out.outputs.any fun o =>
+    !o.processed.isEmpty || !o.frames.isEmpty || !o.removed.isEmpty || !o.added.isEmpty
+  let records := out.outputs.toList.flatMap (·.records.toList)
+  {(if b.excess.isSome then b else records.foldl Service.record b) with dirty := changed || b.dirty}
+
+/-- Error precedence for the display send. A failure exits before collection. -/
+theorem State.sent_error (s : State β σ μ ε ρ) (out : X11.Multi.Output μ ε) (n : Nat)
+    (stopAfter : Option Duration) (t : Instant) (critical : Bool) (err : Error) :
+    s.sent out n stopAfter t critical = .error err ↔
+      if (if critical then some (s.grabUntil.getD (t+500000000)) else none).any (· ≤ t) then
+        err = .protocol "X11" "settings grab timed out"
+      else if s.off+n > out.display.size then
+        err = .protocol "X11" "invalid display write count"
+      else if s.off+n < out.display.size then
+        n = 0 ∧ s.stallAt.any (· ≤ t) = true ∧ err = .protocol "X11" "display write stalled"
+      else False := by
+  simp only [State.sent,bind,Except.bind,throw,throwThe,MonadExceptOf.throw,pure,Except.pure]
+  repeat' split
+  all_goals simp_all <;> exact eq_comm
+
+/-- Exact progress and disposition of the service for a successful display
+write. Short writes and critical batches preserve the whole service. -/
+theorem State.sent_service {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n : Nat}
+    {stopAfter : Option Duration} {t : Instant} {critical : Bool}
+    (ok : s.sent out n stopAfter t critical = .ok next) :
+    next.off = s.off+n ∧ next.off ≤ out.display.size ∧
+    (if s.off+n < out.display.size ∨ critical then
+      next.service = s.service ∧ next.notices = s.notices
+    else
+      next.service = s.service.map (·.gather out) ∧ next.notices = s.notices ++ s.orphans out) := by
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | split at ok | contradiction
+  all_goals cases ok
+  all_goals refine ⟨rfl, Nat.le_of_not_gt (by assumption), ?_⟩
+  all_goals split <;> first
+    | exact ⟨rfl,rfl⟩
+    | exact ⟨by simp only [Service.gather,Service.collect_eq],rfl⟩
+    | grind
+
+/-- The deadline after a short write: ten seconds after the last byte that was sent. -/
+theorem State.sent_deadline {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n : Nat}
+    {stopAfter : Option Duration} {t : Instant} {critical : Bool}
+    (ok : s.sent out n stopAfter t critical = .ok next) (short : next.off < out.display.size) :
+    ∃ d, next.stallAt = some d ∧
+      ((n ≠ 0 ∨ s.stallAt = none) ∧ d = t+10000000000 ∨ (n = 0 ∧ s.stallAt = some d ∧ t < d)) := by
+  have off := (State.sent_service ok).1
+  rw [off] at short
+  clear off
+  simp only [State.sent,short,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | split at ok | contradiction
+  all_goals
+    cases ok
+    by_cases zero : n = 0
+    · cases held : s.stallAt with
+      | none => exact ⟨t+10000000000,by simp_all [stall],.inl ⟨.inr rfl,rfl⟩⟩
+      | some d => exact ⟨d,by simp_all,.inr ⟨zero,rfl,by simp_all⟩⟩
+    · exact ⟨t+10000000000,by simp_all [stall],.inl ⟨.inl zero,rfl⟩⟩
+
+/-- While an output waits, the server's own bytes are read only as far as the decoder may hold them. -/
+theorem State.plan_read (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) (waits : s.off < out.display.size) :
+    (s.plan x out jobs t).writing = true ∧ ((s.plan x out jobs t).readLimit = 0 ∨
+      (s.plan x out jobs t).readLimit + x.buffered + s.buf.size ≤ Limits.default.displayReply) := by
+  have same : (s.plan x out jobs t).writing = (s.planned x out jobs t).writing ∧
+      (s.plan x out jobs t).readLimit = (s.planned x out jobs t).readLimit := by
+    unfold State.plan
+    dsimp only
+    split <;> exact ⟨rfl,rfl⟩
+  rw [same.1,same.2]
+  simp only [State.planned,State.waiting,waits,decide_true,↓reduceIte,true_and]
+  omega
+
+/-- A plan never asks for more of the server than the decoder has room for, with what waits already. -/
+theorem State.plan_room (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) :
+    (s.plan x out jobs t).readLimit = 0 ∨
+      (s.plan x out jobs t).readLimit + x.buffered + s.waiting ≤ Limits.default.displayReply := by
+  have same : (s.plan x out jobs t).readLimit = (s.planned x out jobs t).readLimit := by
+    unfold State.plan
+    dsimp only
+    split <;> rfl
+  rw [same]
+  simp only [State.planned]
+  repeat' split
+  all_goals omega
+
+private theorem State.localInput_waiting (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).waiting ≤ s.waiting ∧ (s.Slight → (s.localInput running).Slight) := by
+  have reply : ({s with staged := s.replies.head?,replies := s.replies.drop 1,preferBus := true} :
+      State β σ μ ε ρ).waiting ≤ s.waiting ∧
+      (s.Slight → ({s with staged := s.replies.head?,replies := s.replies.drop 1,preferBus := true} :
+        State β σ μ ε ρ).Slight) := by
+    unfold State.Slight State.waiting State.typed
+    cases s.replies <;> simp +contextual <;> omega
+  simp only [State.localInput,Id.run,pure]
+  split
+  · split
+    · rename_i n _ _
+      unfold State.Slight State.waiting State.typed
+      cases n <;> simp +contextual [X11.Multi.Input.arrived,X11.Multi.Input.typed] <;> omega
+    · exact reply
+  · exact reply
+
+-- What each way to take an input does with the two counts. `a` is the loop state before, `b` after.
+private theorem took {a b : State β σ μ ε ρ} {i j : X11.Multi.Input μ ρ} (h : a.staged = some i)
+    (buf : b.buf = a.buf) (staged : b.staged = none) (replies : b.replies = a.replies)
+    (small : j.arrived ≤ i.arrived) : b.waiting + j.arrived ≤ a.waiting ∧ (a.Slight → b.Slight) := by
+  unfold State.Slight State.waiting State.typed
+  rw [h,buf,staged,replies]
+  simp only [Option.map_some,Option.map_none,Option.getD_some,Option.getD_none]
+  exact ⟨by omega,fun few => ⟨Nat.zero_le _,few.2⟩⟩
+
+private theorem drained {a b : State β σ μ ε ρ} (buf : b.buf = .empty) (staged : b.staged = a.staged)
+    (replies : b.replies = a.replies) :
+    b.waiting + (X11.Multi.Input.display (μ := μ) (ρ := ρ) a.buf).arrived ≤ a.waiting ∧ (a.Slight → b.Slight) := by
+  unfold State.Slight State.waiting State.typed
+  rw [buf,staged,replies]
+  simp only [X11.Multi.Input.arrived,ByteArray.size_empty]
+  exact ⟨by omega,id⟩
+
+private theorem shifted {a b : State β σ μ ε ρ} {t : Instant} (buf : b.buf = .empty) (staged : b.staged = some (.display a.buf))
+    (replies : b.replies = a.replies) :
+    b.waiting + (X11.Multi.Input.clock (μ := μ) (ρ := ρ) t).arrived ≤ a.waiting ∧ (a.Slight → b.Slight) := by
+  unfold State.Slight State.waiting State.typed
+  rw [buf,staged,replies]
+  simp only [X11.Multi.Input.arrived,X11.Multi.Input.typed,ByteArray.size_empty,Option.map_some,Option.getD_some]
+  exact ⟨by omega,fun few => ⟨Nat.zero_le _,few.2⟩⟩
+
+/-- Choosing the next input moves the bytes that wait and adds none. -/
+theorem State.next_waiting (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) :
+    (s.next x out t).1.waiting + (s.next x out t).2.arrived ≤ s.waiting ∧ (s.Slight → (s.next x out t).1.Slight) := by
+  have tally : (s.tally x).waiting = s.waiting ∧ ((s.tally x).Slight ↔ s.Slight) := by
+    unfold State.tally
+    dsimp only
+    split <;> exact ⟨rfl,.rfl⟩
+  rw [← tally.1,← tally.2]
+  simp only [State.next,Id.run,pure]
+  generalize s.tally x = s
+  have idle {b : State β σ μ ε ρ} {i : X11.Multi.Input μ ρ} (w : b.waiting = s.waiting) (y : s.Slight → b.Slight)
+      (none : i.arrived = 0) : b.waiting + i.arrived ≤ s.waiting ∧ (s.Slight → b.Slight) := by
+    rw [w,none]; exact ⟨Nat.le_refl _,y⟩
+  split
+  · exact idle rfl id rfl
+  split
+  · exact idle rfl id rfl
+  split
+  · exact idle rfl id rfl
+  split
+  · exact idle rfl id rfl
+  split
+  · split
+    · exact took (a := {s with off := 0}) (by assumption) rfl rfl rfl (Nat.le_refl _)
+    · split
+      · exact drained (a := {s with off := 0}) rfl rfl rfl
+      · exact idle rfl id rfl
+  generalize same : (if x.closing = true then _ else _ : State β σ μ ε ρ) = r
+  have w : r.waiting = s.waiting ∧ (r.Slight ↔ s.Slight) := by rw [← same]; split <;> exact ⟨rfl,.rfl⟩
+  clear same idle
+  rw [← w.1,← w.2]
+  clear w
+  split
+  · exact ⟨Nat.le_refl _,id⟩
+  split
+  · rename_i input staged
+    refine took (a := r) (i := input) staged rfl rfl rfl ?_
+    dsimp only
+    repeat' split
+    all_goals first | exact Nat.le_refl _ | exact Nat.zero_le _
+  split
+  · exact ⟨Nat.le_refl _,id⟩
+  split
+  · exact shifted (a := r) rfl rfl rfl
+  split
+  · exact ⟨Nat.le_refl _,id⟩
+  · exact State.localInput_waiting r _
+
+/-- A write leaves what waits as it is. -/
+theorem State.sent_waiting {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n : Nat}
+    {stopAfter : Option Duration} {t : Instant} {critical : Bool}
+    (ok : s.sent out n stopAfter t critical = .ok next) : next.buf = s.buf ∧ next.staged = s.staged ∧ next.replies = s.replies := by
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | split at ok | contradiction
+  all_goals cases ok
+  all_goals exact ⟨rfl,rfl,rfl⟩
+
+/-- So does the loss of the service. -/
+theorem State.failed_waiting (s : State β σ μ ε ρ) (err : Error) :
+    (s.failed err).buf = s.buf ∧ (s.failed err).staged = s.staged ∧
+      (s.failed err).replies = s.replies := by
+  unfold State.failed
+  dsimp only
+  repeat' split
+  all_goals exact ⟨rfl,rfl,rfl⟩
+
+/-- And a turn of the service. -/
+theorem State.serviceStep_waiting (s : State β σ μ ε ρ) (input : Pump.Input (Update σ μ ε)) (t : Instant) :
+    (s.serviceStep input t).buf = s.buf ∧ (s.serviceStep input t).staged = s.staged ∧
+      (s.serviceStep input t).replies = s.replies := by
+  simp only [State.serviceStep,Id.run,pure]
+  repeat' split
+  all_goals first | exact ⟨rfl,rfl,rfl⟩ | exact s.failed_waiting _
+
+/-! ## Service scheduling and snapshots -/
+
+variable {s : State β σ μ ε ρ} {x : X11.Multi.State σ μ ε ρ .default}
+  {out : X11.Multi.Output μ ε} {t : Instant} {r : Posix.Ready}
+
+/-- A completed window budget available to the bus. Neither a closing
+display nor a pending continuation is a valid authorization snapshot. -/
+def Settled (x : X11.Multi.State σ μ ε ρ .default) (out : X11.Multi.Output μ ε)
+    (m : Windows.Machine σ μ ε ρ .default) : Prop :=
+  x.closing = false ∧ out.more = false ∧ x.runtime = some m ∧ m.busy = false
+
+private theorem snapshot_iff {windows : Snapshot σ μ} :
+    snapshot x out = some windows ↔ ∃ m, Settled x out m ∧ windows = m.state := by
+  cases rt : x.runtime with
+  | none => simp [snapshot,Settled,rt,guard]
+  | some m =>
+    cases xc : x.closing <;> cases more : out.more <;> cases busy : m.busy <;>
+      simp [snapshot,Settled,rt,xc,more,busy,guard,and_assoc,failure,Alternative.failure] <;> exact eq_comm
+
+/-- The permit predicate itself checks the protected flag and a fresh
+snapshot. Write readiness and the offset are checked in the caller. -/
+theorem State.permit_iff :
+    s.permit x out t = true ↔ ∃ b, s.service = some b ∧
+      (b.hooks.protectedWrite b.pump.model = false ∨
+        ∃ m, Settled x out m ∧ b.hooks.permit b.pump.model m.state (t-x.epoch) = true) := by
+  simp only [permit,Option.any_eq_true,Bool.or_eq_true,Bool.not_eq_true',snapshot_iff]
+  constructor
+  · rintro ⟨b,link,plain | ⟨_,⟨m,ready,rfl⟩,ok⟩⟩
+    · exact ⟨b,link,.inl plain⟩
+    exact ⟨b,link,.inr ⟨m,ready,ok⟩⟩
+  · rintro ⟨b,link,plain | ⟨m,ready,ok⟩⟩
+    · exact ⟨b,link,.inl plain⟩
+    exact ⟨b,link,.inr ⟨_,⟨m,ready,rfl⟩,ok⟩⟩
+
+/-- Check capacity failure, absolute deadlines and internal pump priority
+before either submitting an update or attempting a write. -/
+def Service.Available (b : Service β σ μ ε) (t : Instant) : Prop :=
+  b.excess = none ∧ b.pendingUntil.any (· ≤ t) = false ∧
+    b.deadline.any (· ≤ t) = false ∧ b.pump.more = false
+
+/-- Poll information that can take precedence over a submission or write. -/
+def Service.readNow (b : Service β σ μ ε) (r : Posix.Ready) : Bool :=
+  b.pump.readLimit != 0 && (r.readable || r.hangup || r.error)
+
+/-- The update before any driver-supplied entropy. A blocked service may
+still be asked to recheck its retained job without taking a new receipt. -/
+def Service.updateFor (b : Service β σ μ ε) (x : X11.Multi.State σ μ ε ρ .default)
+    (windows : Snapshot σ μ) (t : Instant) : Update σ μ ε :=
+  let source := if b.hooks.canStart b.pump.model then b.queue[0]? else none
+  let needsToken := source.any fun item => b.hooks.needsToken item.2
+  let window := ((source.bind fun item => x.session.bind (·.windowOf item.1)).map (·.id)).getD 0
+  {windows,now := t-x.epoch,source,needsToken,window}
+
+/-- Exact scheduling condition for an application update. -/
+def Service.Submits (b : Service β σ μ ε) (r : Posix.Ready) (t : Instant) : Prop :=
+  b.Available t ∧ b.pump.write? = none ∧
+    (b.dirty || b.hooks.needsCheck b.pump.model ||
+      (!b.queue.isEmpty && b.hooks.canStart b.pump.model)) = true ∧
+    b.pump.canSubmit = true ∧ (!b.preferRead || !b.readNow r) = true
+
+/-- The actual service application branch, including the empty source
+used for rechecks and the precise first queued receipt for submissions. -/
+theorem State.work_application_iff {u : Update σ μ ε} :
+    s.work x out r t = .ok (.step (.application u)) ↔
+    ∃ b m, s.service = some b ∧ b.Submits r t ∧ Settled x out m ∧
+      u = b.updateFor x m.state t := by
+  constructor
+  · intro ok
+    simp only [work,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' first | split at ok | contradiction
+    all_goals cases ok
+    all_goals
+      rename_i _ b link _ cap pending deadline more _ empty sched _ windows snap can
+      obtain ⟨m,settled,rfl⟩ := snapshot_iff.mp snap
+      refine ⟨b,m,link,?_,settled,by simp [Service.updateFor,can]⟩
+      simp only [Bool.and_eq_true] at sched
+      refine ⟨⟨?_,Bool.eq_false_iff.mpr pending,Bool.eq_false_iff.mpr deadline,
+        Bool.eq_false_iff.mpr more⟩,?_,sched.1.1,sched.1.2,sched.2⟩
+      · cases eq : b.excess with
+        | none => rfl
+        | some e => exact absurd eq (cap e)
+      · cases eq : b.pump.write? with
+        | none => rfl
+        | some pair => exact absurd eq (empty pair.1 pair.2)
+  · rintro ⟨b,m,link,⟨⟨cap,pending,deadline,more⟩,empty,runnable,submit,pref⟩,ready,rfl⟩
+    have snap : snapshot x out = some m.state := snapshot_iff.mpr ⟨m,ready,rfl⟩
+    change b.runnable = true at runnable
+    unfold Service.readNow at pref
+    simp only [work,bind,Except.bind,pure,Except.pure,link,cap,pending,deadline,more,empty,
+      runnable,submit,pref,snap,Bool.false_eq_true,Bool.true_and,ite_false,ite_true]
+    rfl
+
+/-- The exact write chosen by the pump. Only starting a protected batch
+requires a settled snapshot and an intact peer before the separate permit
+check. A continuation uses the exact pending bytes and offset. -/
+def Service.Writes (b : Service β σ μ ε) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (r : Posix.Ready) (t : Instant)
+    (bytes : ByteArray) (off : Nat) : Prop :=
+  b.Available t ∧ b.pump.write? = some (bytes,off) ∧
+    (off = 0 → b.hooks.protectedWrite b.pump.model = true →
+      r.hangup = false ∧ r.error = false ∧ ∃ m, Settled x out m) ∧
+    r.writable = true ∧ (b.preferWrite || !b.readNow r) = true
+
+/-- Write scheduling is equivalent to the precise pending and ready conditions. -/
+theorem State.work_write_iff {bytes : ByteArray} {off : Nat} :
+    s.work x out r t = .ok (.write bytes off) ↔
+    ∃ b, s.service = some b ∧ b.Writes x out r t bytes off := by
+  constructor
+  · intro ok
+    simp only [work,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+    repeat' first | split at ok | contradiction
+    all_goals cases ok
+    rename_i _ b link _ cap pending deadline more _ active sched intact write
+    refine ⟨b,link,⟨?_,Bool.eq_false_iff.mpr pending,Bool.eq_false_iff.mpr deadline,
+      Bool.eq_false_iff.mpr more⟩,write,?_,(Bool.and_eq_true ..).mp sched⟩
+    · cases eq : b.excess with
+      | none => rfl
+      | some e => exact absurd eq (cap e)
+    intro zero flag
+    simp [zero,flag] at intact
+    refine ⟨intact.1,intact.2,?_⟩
+    cases snap : snapshot x out with
+    | none => simp [Service.deferred,write,zero,flag,snap] at active
+    | some windows =>
+      obtain ⟨m,settled,_⟩ := snapshot_iff.mp snap
+      exact ⟨m,settled⟩
+  · rintro ⟨b,link,⟨cap,pending,deadline,more⟩,write,secure,wr,pref⟩
+    have loss : (off == 0 && b.hooks.protectedWrite b.pump.model &&
+        (r.hangup || r.error)) = false := by
+      by_cases zero : off = 0
+      · cases flag : b.hooks.protectedWrite b.pump.model with
+        | false => simp
+        | true => simp [(secure zero flag).1,(secure zero flag).2.1]
+      · simp [zero]
+    have allowed : b.deferred x out = false := by
+      unfold Service.deferred
+      rw [write]
+      by_cases zero : off = 0
+      · cases flag : b.hooks.protectedWrite b.pump.model with
+        | false => rfl
+        | true =>
+          obtain ⟨m,ready⟩ := (secure zero flag).2.2
+          have snap : snapshot x out = some m.state := snapshot_iff.mpr ⟨m,ready,rfl⟩
+          simp [snap]
+      · simp [zero]
+    unfold Service.readNow at pref
+    simp only [work,bind,Except.bind,pure,Except.pure,link,cap,pending,deadline,more,write,
+      loss,allowed,wr,pref,Bool.false_eq_true,Bool.true_and,ite_false,ite_true]
+
+/-! ## Service lifecycle and queue updates -/
+
+private theorem State.localInput_service (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).service = s.service := by
+  simp only [State.localInput,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+/-- Staging any next input leaves the service and its queued receipts
+intact. This includes selecting a queued notice or a disconnect. -/
+theorem State.next_service (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.service = s.service := by
+  have tally : (s.tally x).service = s.service := by
+    unfold State.tally
+    dsimp only
+    split <;> rfl
+  simp only [State.next,Id.run,pure]
+  repeat' split
+  all_goals first | exact tally | exact (State.localInput_service _ _).trans tally
+
+/-- On failure the original queue is retired in order. If the resulting
+notice batch cannot fit, keep only the old notices and expose the error. -/
+theorem State.failed_queue {b : Service β σ μ ε} {err : Error} (link : s.service = some b) :
+    let last := b.disconnect b.pump.model ++
+      b.queue.filterMap fun item => b.hooks.unserved item <|> b.hooks.rejected item.1
+    let count := last.size + s.notices.length
+    (s.failed err).service = none ∧
+      (if count ≤ Limits.default.eventQueue then
+        (s.failed err).notices = s.notices ++ last.toList ∧ (s.failed err).stats.busError = some err
+      else
+        (s.failed err).notices = s.notices ∧ (s.failed err).stats.busError = some
+          (.limitExceeded .eventQueue count Limits.default.eventQueue)) := by
+  simp only [State.failed,link,Service.rejected]
+  split <;> rename_i room <;> simp only [room,ite_true,ite_false] <;> exact ⟨trivial,trivial,trivial⟩
+
+/-- Input source as passed to the pump, before checking its provenance. -/
+def supplied : Pump.Input (Update σ μ ε) → Option (Owner × Receipt μ ε)
+  | .application u => u.source
+  | _ => none
+
+/-- Changes to the queue when the pump remains connected. The pump
+itself is the exact returned state, including pending output and offset. -/
+structure Service.Kept (b next : Service β σ μ ε) (i : Pump.Input (Update σ μ ε))
+    (o : Pump.Output β (Update σ μ ε) (Notice μ) .default) : Prop where
+  pump : next.pump = o.state
+  hooks : next.hooks = b.hooks
+  disconnect : next.disconnect = b.disconnect
+  excess : next.excess = b.excess
+  queue : next.queue = if (supplied i).isSome then b.queue.extract 1 b.queue.size else b.queue
+  cost : next.cost = if (supplied i).isSome then
+      b.cost - (b.queue[0]?.bind fun item => b.hooks.capture item.2).getD 0 else b.cost
+
+/-- All service outcomes. A pump failure or notice overflow uses the
+old service for failure handling. A graceful close uses the returned
+messages followed by the old queue's rejection notices. -/
+inductive State.ServiceResult (s : State β σ μ ε ρ) (b : Service β σ μ ε)
+    (i : Pump.Input (Update σ μ ε)) (next : State β σ μ ε ρ) : Prop where
+  | lost (e : Error) (reason :
+      (i = .eof ∧ b.pump.write?.isSome = true ∧ b.hooks.protectedWrite b.pump.model = true ∧
+        e = .protocol "D-Bus" "peer closed during dispatch") ∨
+      Pump.step b.pump i = .error e ∨
+      (∃ o, Pump.step b.pump i = .ok o ∧
+        let count := s.notices.length + (if o.state.closed then
+            o.messages ++ b.queue.filterMap fun item => b.hooks.unserved item <|> b.hooks.rejected item.1
+          else o.messages).size
+        count > Limits.default.eventQueue ∧
+        e = .limitExceeded .eventQueue count Limits.default.eventQueue))
+      (result : next = s.failed e) : State.ServiceResult s b i next
+  | closed {o} (step : Pump.step b.pump i = .ok o) (closed : o.state.closed = true)
+      (retired : next.service = none)
+      (notices : next.notices = s.notices ++ (o.messages ++
+        b.queue.filterMap fun item => b.hooks.unserved item <|> b.hooks.rejected item.1).toList) :
+      State.ServiceResult s b i next
+  | active {o service} (step : Pump.step b.pump i = .ok o) (live : o.state.closed = false)
+      (link : next.service = some service) (kept : Service.Kept b service i o)
+      (notices : next.notices = s.notices ++ o.messages.toList) : State.ServiceResult s b i next
+
+private theorem State.ServiceResult.branch {s y z : State β σ μ ε ρ}
+    {b : Service β σ μ ε} {i : Pump.Input (Update σ μ ε)} {q : Prop} [Decidable q]
+    (yes : q → s.ServiceResult b i y) (no : ¬q → s.ServiceResult b i z) :
+    s.ServiceResult b i (if q then y else z) := by
+  split <;> first | apply yes; assumption | apply no; assumption
+
+theorem State.serviceStep_result {b : Service β σ μ ε} (link : s.service = some b) (i : Pump.Input (Update σ μ ε))
+    (t : Instant) : State.ServiceResult s b i (s.serviceStep i t) := by
+  simp only [State.serviceStep,Id.run,pure,link]
+  apply ServiceResult.branch
+  · intro lost
+    simp only [Bool.and_eq_true] at lost
+    have eof : i = .eof := by cases i <;> simp_all
+    exact .lost _ (.inl ⟨eof,lost.1.2,lost.2,rfl⟩) rfl
+  intro _
+  cases step : Pump.step b.pump i with
+  | error err => exact .lost err (.inr (.inl step)) rfl
+  | ok o =>
+    dsimp only
+    apply ServiceResult.branch
+    · intro overflow
+      exact .lost _ (.inr (.inr ⟨o,step,overflow,rfl⟩)) rfl
+    intro _
+    cases closed : o.state.closed <;> simp only [ite_true,ite_false,Bool.false_eq_true]
+    · apply State.ServiceResult.active step closed rfl
+      · cases i <;> try exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
+        case application u _ =>
+          cases src : u.source.isSome <;> constructor <;> simp [supplied,src]
+      · rfl
+    · exact .closed step closed rfl rfl
+
+/-! ## Room for the messages to the program (review/PLAN.md §3c)
+
+The service and the collected output give messages that wait here until the display runtime runs. Each
+place that adds some looks at the limit first. So no loop state of a run is ever over it. -/
+
+/-- There are at most as many waiting messages as one queue of events may hold. -/
+def State.Room (s : State β σ μ ε ρ) : Prop := s.notices.length ≤ Limits.default.eventQueue
+
+/-- Losing the service keeps the room. If its last answers do not fit, they are dropped with an error. -/
+theorem State.Room.failed {s : State β σ μ ε ρ} (h : s.Room) (e : Error) : (s.failed e).Room := by
+  unfold Room at *
+  cases link : s.service with
+  | none => simpa [State.failed,link] using h
+  | some b =>
+    have q := (State.failed_queue (err := e) link).2
+    split at q
+    · rename_i fits
+      rw [q.1,List.length_append,Array.length_toList]; omega
+    · rw [q.1]; exact h
+
+/-- Collecting the commands of an output takes only as many answers as fit. -/
+theorem State.Room.sent {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n stop t critical}
+    (h : s.Room) (ok : s.sent out n stop t critical = .ok next) : next.Room := by
+  unfold Room at *
+  have q := (State.sent_service ok).2.2
+  split at q
+  · rw [q.2]; exact h
+  · rw [q.2,List.length_append]
+    unfold State.orphans
+    split
+    · simpa using h
+    · rw [List.length_take]; omega
+
+/-- A step of the service whose messages do not fit ends the connection instead. -/
+theorem State.Room.serviceStep {s : State β σ μ ε ρ} (h : s.Room) (i : DBus.Pump.Input (Update σ μ ε))
+    (t : Instant) : (s.serviceStep i t).Room := by
+  unfold Room at *
+  cases link : s.service with
+  | none => simp only [State.serviceStep,link,Id.run]; exact h
+  | some b =>
+    have core : ∀ (q : Bool) (f : DBus.Pump.Output β (Update σ μ ε) (Notice μ) .default → State β σ μ ε ρ)
+        (g : DBus.Pump.Output β (Update σ μ ε) (Notice μ) .default → Nat) (e : Error)
+        (e' : DBus.Pump.Output β (Update σ μ ε) (Notice μ) .default → Error),
+        (∀ o, ¬ g o > Limits.default.eventQueue → (f o).Room) →
+        State.Room (if q then s.failed e else match DBus.Pump.step b.pump i with
+          | .error e => s.failed e
+          | .ok o => if g o > Limits.default.eventQueue then s.failed (e' o) else f o) := by
+      intro q f g e e' good
+      split
+      · exact State.Room.failed h _
+      split
+      · exact State.Room.failed h _
+      split
+      · exact State.Room.failed h _
+      · exact good _ ‹_›
+    simp only [State.serviceStep,link,Id.run]
+    refine core _ _ _ _ _ ?_
+    intro o fits
+    rw [Nat.not_lt] at fits
+    unfold Room
+    cases closed : o.state.closed <;> simp only [closed,ite_true,ite_false,Bool.false_eq_true] at fits ⊢
+    all_goals
+      show List.length _ ≤ _
+      split <;> simp only [pure,List.length_append,Array.length_toList] <;> omega
+
+private theorem State.localInput_notices (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).notices.length ≤ s.notices.length := by
+  simp only [State.localInput,Id.run,pure]
+  split
+  · split
+    · rename_i eq; simp [eq]
+    · exact Nat.le_refl _
+  · exact Nat.le_refl _
+
+/-- Choosing the next input takes at most one message away. -/
+theorem State.Room.next {s : State β σ μ ε ρ} (h : s.Room) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) : (s.next x out t).1.Room := by
+  have same : (s.tally x).notices = s.notices := by
+    unfold State.tally
+    dsimp only
+    split <;> rfl
+  unfold Room at *
+  rw [← same] at h
+  simp only [State.next,Id.run,pure]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact Nat.le_trans (State.localInput_notices _ _) h
 
 end Loop
 end LeanGtk.Driver

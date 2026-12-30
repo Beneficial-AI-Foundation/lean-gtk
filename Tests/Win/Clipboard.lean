@@ -136,6 +136,14 @@ private def refused (cfg : Config Msg lim) : Bool :=
   one (fun act => [.clipboardWrite act (String.ofList (List.replicate 65 'a'))]) {} [] &&
   one (fun _ => [.clipboardRead .got]) { held := some (raw (List.replicate 300 0x61)) } [most]
 
+/-- The program is told how long a text was that it could not read. The field of `ends` is not. -/
+private def told (cfg : Config Msg lim) : Bool :=
+  let one (unit bytes : Nat) := match run cfg (program (fun _ => [.clipboardRead .got]) 9)
+      { held := some (raw (List.replicate 65 unit)) } with
+    | some (stats, _, _) => stats.refusal == some (.limitExceeded .clipboard bytes 64)
+    | none => false
+  one 0x61 65 && one 0xE9 130
+
 /-- A clipboard without text gives no message. -/
 private def nothing (cfg : Config Msg lim) : Bool :=
   match run cfg (program (fun _ => [.clipboardRead .got]) 9) {} with
@@ -276,12 +284,13 @@ private def ends (fonts : LayoutFonts lim) : Option Unit := do
       -- No text, no format for text and a clipboard that another program holds are one answer of the shim.
       (none, "", 0), (some .empty, "", 0), (some (raw [0xD800]), "", 0), (some (raw [0x61, 0xDC00, 0x62]), "ab", 0),
       (some (raw (long.take 64)), String.ofList (List.replicate 64 'a'), 0),
-      (some (raw (long.take 65)), "", 1), (some (raw long), "", 1),
+      (some (raw (long.take 65)), "", 1), (some (raw (List.replicate 65 0xE9)), "", 1), (some (raw long), "", 1),
       -- 22 characters of three bytes: few units, but too many bytes.
       (some (raw (List.replicate 22 0x20AC)), "", 1)] : List (Option ByteArray × String × Nat)) do
     let d ← { start with board }.take PASTE
     guard (d.reads == 1 && d.shows 2 line "" refused)
-    guard (d.state.stats.refusal.isSome == (refused != 0))
+    -- The same reason for every text, so it does not tell the size.
+    guard (d.state.stats.refusal == if refused == 0 then none else some LeanGtk.Clipboard.noText)
     let d ← { d with board := text "!" }.take PASTE
     guard (d.reads == 2 && d.shows 3 (line ++ "!") "" refused)
 
@@ -327,6 +336,27 @@ private def chords (fonts : LayoutFonts lim) : Option Unit := do
   let d ← (← d.take LEFT).take (down 0x58 CONTROL [0x18] 1)
   guard (d.writes == 0 && d.state.stats.refused == 0 && (d.state.backend?.map (·.runtime.model.line)) == some "pp")
 
+/-! ### The key behind a field paste (Plan.md §4.11 C-1; `Spec.win_paste_key`) -/
+
+/-- One press of the paste key is one read, and nothing else reads. Each record has the number of reads after it. -/
+private def pasteKeys (fonts : LayoutFonts lim) : Option Unit := do
+  let start ← desk fonts
+  let play := fun (d : Desk) (script : List (ByteArray × Nat)) => do
+    let mut d := { d with board := text "p" }
+    for (record, reads) in script do
+      d ← d.take record
+      guard (d.reads == reads)
+    return d
+  let move := fun (x : Int32) => Event.record 8 (x := x) (y := 9)
+  let d ← play start [(move 9, 0), (down 0x56 0 [0x76], 0), (PASTE, 1), (move 10, 1), (COPY, 1), (END, 1),
+    (PASTE, 2), (move 11, 2)]
+  guard (d.state.backend?.map (·.runtime.model.line) == some "vpp")
+  -- The same keys without a field that has the keyboard.
+  let state : F ← (LeanGtk.Win.Loop.start FieldLive.program
+    { backend := { fonts, controlMotion := false }, size := ⟨200, 80⟩ }).toOption
+  let d ← play (← Desk.take { state } (Event.record 1 (x := 200) (y := 80) (dpi := 96))) [(PASTE, 0), (move 9, 0)]
+  guard (d.state.backend?.map (·.runtime.model.line) == some "")
+
 def suite : Suite where
   name := "win.clipboard"
   run := do
@@ -336,7 +366,7 @@ def suite : Suite where
       { backend := { fonts := .single face, controlMotion := false }, size := ⟨32, 32⟩ }
     let a ← expect "line ends, halves of characters, bounds" texts
     let b ← expect "copy and paste in the order of the commands" (roundTrip cfg)
-    let c ← expect "refusals are counted and harmless" (refused cfg)
+    let c ← expect "refusals are counted and harmless" (refused cfg && told cfg)
     let d ← expect "no text, no message" (nothing cfg)
     let e ← expect "a copy long after the key" (late cfg)
     let some wide := (Face.parse lim (← IO.FS.readBinFile "assets/fonts/Inter-Regular.ttf")).toOption
@@ -345,6 +375,7 @@ def suite : Suite where
     let g ← expect "every end of a read for a text field" (ends (.single wide)).isSome
     let h ← expect "a window that ends while a paste waits" (closing (.single wide)).isSome
     let i ← expect "AltGr is no Control, and no control character is typed" (chords (.single wide)).isSome
-    return a + b + c + d + e + f + g + h + i
+    let j ← expect "one read for one press of the paste key" (pasteKeys (.single wide)).isSome
+    return a + b + c + d + e + f + g + h + i + j
 
 end Tests.Win.Clipboard

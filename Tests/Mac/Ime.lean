@@ -258,7 +258,7 @@ private structure World where
 /-- Unfinished text anywhere in the window. -/
 private def compositions (w : Runtime.State Model Msg lim) : List (String × Nat) :=
   (w.host.route.editor.bind (·.input.composition)).toList.map (fun p => (p.text, p.cursor)) ++
-    w.host.route.multiline.filterMap fun (_, ed) => ed.preedit.map fun p => (p.text, p.cursor)
+    w.host.route.multiline.entries.filterMap fun (_, ed) => ed.preedit.map fun p => (p.text, p.cursor)
 
 private def run (face : Face lim) (scale : Scale) (input : List Input) : Except String World := do
   let program : Program Model Msg Nat Nat := {

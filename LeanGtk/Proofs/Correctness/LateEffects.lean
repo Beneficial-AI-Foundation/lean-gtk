@@ -23,24 +23,42 @@ private theorem issue_effect [BEq κ] (s : State κ μ ρ τ lim) (o : κ) (i : 
     (resume : State κ μ ρ τ lim → α) :
     s.issue (.effect o i e) resume =
       match lim.check .eventQueue (1 + s.waiting.length + (answers s).length) with
-      | .error r => if s.deferred then .ok (.ready (resume ((s.refuse r).answer o i (.now none))))
+      | .error r => if s.deferred then match lim.check .eventQueue (1 + (answers s).length) with
+          | .error full => .error full
+          | .ok _ => .ok (.ready (resume ((s.refuse r).answer o i (.now none))))
         else .error r
       | .ok _ => .ok (.effect (late := some (i,fun _ => resume (s.answer o i .later))) e
           fun reply => resume (s.answer o i (.now reply))) := by
   rw [← size_eq]
   simp only [State.issue,State.waiting,State.queued,State.deferred]
   split
-  · rename_i h; rw [h]; simp only; split <;> simp_all <;> rfl
+  · rename_i h
+    rw [h]
+    simp only
+    by_cases d : s.deferred = true
+    · simp only [State.deferred] at d
+      simp only [d,Bool.not_true,Bool.false_eq_true,ite_true,ite_false]
+      generalize lim.check _ (1 + List.countP _ _) = c
+      cases c <;> rfl
+    · simp only [State.deferred] at d
+      simp only [d,Bool.not_false,ite_true]
+      rfl
   · rename_i h; rw [h]; rfl
 
 theorem late_effect_issue : Spec.late_effect_issue := by
   intro κ μ ε ρ τ α _ lim s o i e resume size
-  refine ⟨fun h => ⟨s.answer o i,?_,fun _ => ⟨rfl,rfl⟩,rfl,rfl,rfl,?_⟩,fun h d => ?_⟩
+  refine ⟨fun h => ⟨s.answer o i,?_,fun _ => ⟨rfl,rfl⟩,rfl,rfl,rfl,?_⟩,fun h d => ?_,fun h room d => ?_⟩
   · rw [issue_effect,fits h]
   · intro a; cases a <;> exact ⟨rfl,rfl,rfl,rfl⟩
+  · have full : lim.get .eventQueue < 1 + s.waiting.length + (answers s).length := by
+      show lim.eventQueue < _; omega
+    have more : lim.get .eventQueue < 1 + (answers s).length := by show lim.eventQueue < _; omega
+    rw [issue_effect,over full,over more]
+    simp only [d,ite_true]
+    rfl
   · refine ⟨(s.refuse (.limitExceeded .eventQueue size lim.eventQueue)).answer o i (.now none),
       ?_,rfl,rfl,rfl,rfl,d,rfl⟩
-    rw [issue_effect,over h]
+    rw [issue_effect,over h,fits (show 1 + (answers s).length ≤ lim.eventQueue by omega)]
     simp only [d,ite_true]
     rfl
 
@@ -223,7 +241,7 @@ private theorem effect_step [BEq κ] (handle : τ) (r : Run κ μ ρ τ lim) (o 
     let size := 1 + r.jobs.waiting.length + (answers r.jobs).length
     let next := Run.step handle r (.issue (.effect o i e) answer)
     next = r ∨
-    (lim.eventQueue < size ∧ ∃ x, next = {r with
+    (lim.eventQueue < size ∧ 1 + (answers r.jobs).length ≤ lim.eventQueue ∧ ∃ x, next = {r with
       jobs := (r.jobs.refuse x).answer o i (.now none),issued := i :: r.issued}) ∨
     (size ≤ lim.eventQueue ∧ next = {r with
       jobs := r.jobs.answer o i answer,issued := i :: r.issued
@@ -238,7 +256,11 @@ private theorem effect_step [BEq κ] (handle : τ) (r : Run κ μ ρ τ lim) (o 
     rw [over h]
     by_cases d : r.jobs.deferred
     · simp only [d,ite_true]
-      exact .inr (.inl ⟨h,_,rfl⟩)
+      by_cases room : 1 + (answers r.jobs).length ≤ lim.eventQueue
+      · rw [fits room]
+        exact .inr (.inl ⟨h,room,_,rfl⟩)
+      · rw [over (Nat.not_le.mp room)]
+        exact .inl rfl
     · simp only [d]
       exact .inl rfl
 
@@ -265,18 +287,20 @@ private theorem run_induct [BEq κ] {P : Run κ μ ρ τ lim → Prop} (handle :
 theorem late_effect_bounded : Spec.late_effect_bounded := by
   intro κ μ ε ρ τ _ lim handle steps
   refine run_induct (P := fun r => r.jobs.waiting.length ≤ lim.eventQueue ∧
-    r.jobs.waiting.length + (answers r.jobs).length ≤ lim.eventQueue + r.jobs.refused) handle
+    r.jobs.waiting.length + (answers r.jobs).length ≤ lim.eventQueue + r.jobs.refused ∧
+    r.jobs.waiting.length + (answers r.jobs).length ≤ 2 * lim.eventQueue) handle
     (by simp [State.waiting,answers,State.queued]) (fun r x ih => ?_) steps
   have calm : ∀ n, Calm r.jobs n → n.waiting.length ≤ lim.eventQueue ∧
-      n.waiting.length + (answers n).length ≤ lim.eventQueue + n.refused := by
+      n.waiting.length + (answers n).length ≤ lim.eventQueue + n.refused ∧
+      n.waiting.length + (answers n).length ≤ 2 * lim.eventQueue := by
     intro n c; rw [c.waiting,c.answers,c.refused]; exact ih
   cases x with
   | issue cmd answer =>
     cases cmd with
     | effect o i e =>
-      rcases effect_step handle r o i e answer with h | ⟨_,x,h⟩ | ⟨fit,h⟩ <;> rw [h]
+      rcases effect_step handle r o i e answer with h | ⟨_,room,x,h⟩ | ⟨fit,h⟩ <;> rw [h]
       · exact ih
-      · simp [State.answer,State.refuse,State.waiting,State.queued,answers,Reply.effect?] at ih ⊢
+      · simp [State.answer,State.refuse,State.waiting,State.queued,answers,Reply.effect?] at ih room ⊢
         omega
       · cases answer <;>
           simp [State.answer,State.waiting,State.queued,answers,Reply.effect?] at ih fit ⊢ <;> omega
@@ -295,7 +319,7 @@ theorem late_effect_bounded : Spec.late_effect_bounded := by
         simp [Reply.effect?] at ih ⊢
         omega
       · simp only [h]
-        exact ⟨ih.1,Nat.le_succ_of_le ih.2⟩
+        exact ⟨ih.1,Nat.le_succ_of_le ih.2.1,ih.2.2⟩
   | probe result =>
     obtain ⟨n,h,c,_⟩ := probe_step (ε := ε) handle r result
     rw [h]; exact calm n c
@@ -310,7 +334,119 @@ theorem late_effect_bounded : Spec.late_effect_bounded := by
       omega
   | forget gone =>
     have : (r.jobs.forget gone).waiting.length ≤ r.jobs.waiting.length := List.length_filter_le ..
-    exact ⟨Nat.le_trans this ih.1,Nat.le_trans (Nat.add_le_add_right this _) ih.2⟩
+    exact ⟨Nat.le_trans this ih.1,Nat.le_trans (Nat.add_le_add_right this _) ih.2.1,
+      Nat.le_trans (Nat.add_le_add_right this _) ih.2.2⟩
+
+/-- The tasks that a registry holds: those that run and the results that wait. -/
+private def held (s : State κ μ ρ τ lim) : Nat :=
+  s.handles.length + (s.queued.filterMap Reply.task?).length
+
+private theorem launch_held [BEq κ] (handle : τ) (r : Run κ μ ρ τ lim) (o : κ) (i : TaskId)
+    (job : Task μ) (answer : Answer ρ) (h : held r.jobs ≤ lim.eventQueue) :
+    held (Run.step (ε := ε) handle r (.issue (.launch o i job) answer)).jobs ≤ lim.eventQueue := by
+  have shape : (∃ e, r.jobs.issue (ε := ε) (.launch o i job) id = .error e) ∨
+      ∃ f, r.jobs.issue (ε := ε) (.launch o i job) id = .ok (.launch job f) ∧
+        ∀ h, held (f h) ≤ lim.eventQueue := by
+    simp only [State.issue]
+    split
+    · exact .inl ⟨_,by rfl⟩
+    · cases c : lim.check .eventQueue _ with
+      | error e => exact .inl ⟨e,rfl⟩
+      | ok _ =>
+        have room := (Limits.check_eq_ok_iff ..).mp c
+        refine .inr ⟨_,rfl,fun x => ?_⟩
+        show (_ ++ [_]).length + _ ≤ _
+        rw [List.length_append,List.length_singleton]
+        have room : 1 + r.jobs.handles.length + (r.jobs.queued.filterMap Reply.task?).length ≤
+          lim.eventQueue := room
+        show r.jobs.handles.length + 1 + (r.jobs.queued.filterMap Reply.task?).length ≤ _
+        omega
+  rcases shape with ⟨e,fail⟩ | ⟨f,ok,fits⟩
+  · simp only [Run.step,fail]; exact h
+  · simp only [Run.step,ok]; exact fits handle
+
+private theorem lookup_there {γ ν : Type} [BEq γ] [LawfulBEq γ] {key : γ} (xs : List (γ × ν))
+    (c : ¬(xs.lookup key).isNone = true) : ∃ y ∈ xs, (y.1 == key) = true := by
+  induction xs with
+  | nil => simp at c
+  | cons y ys ih =>
+    by_cases same : key = y.1
+    · exact ⟨y,.head _,by simp [same]⟩
+    · rw [List.lookup_cons,show (key == y.1) = false by simpa using same] at c
+      obtain ⟨z,mem,eq⟩ := ih c
+      exact ⟨z,.tail _ mem,eq⟩
+
+theorem task_registry_bounded : Spec.task_registry_bounded := by
+  intro κ μ ε ρ τ _ _ lim handle steps
+  refine run_induct (P := fun r => held r.jobs ≤ lim.eventQueue) handle
+    (by simp [held,State.handles,State.queued]) (fun r x ih => ?_) steps
+  cases x with
+  | issue cmd answer =>
+    cases cmd with
+    | effect o i e =>
+      rcases effect_step handle r o i e answer with h | ⟨_,_,x,h⟩ | ⟨_,h⟩ <;> rw [h]
+      · exact ih
+      · simpa [held,State.answer,State.refuse,State.handles,State.queued,Reply.task?,List.filterMap_cons] using ih
+      · cases answer <;>
+          simpa [held,State.answer,State.handles,State.queued,Reply.task?,List.filterMap_cons] using ih
+    | launch o i job => exact launch_held handle r o i job answer ih
+    | cancel o i =>
+      obtain ⟨n,h,hh,hq,_⟩ := cancel_eq (ε := ε) r.jobs o i
+      have less : held n ≤ held r.jobs := by
+        have a := (List.eraseP_sublist (p := fun x : (κ × TaskId) × τ => x.1 == (o,i))
+          (l := r.jobs.handles)).length_le
+        have b := ((List.filter_sublist (p := fun x : Reply κ μ ρ => x.task? != some (o,i))
+          (l := r.jobs.queued)).filterMap Reply.task?).length_le
+        simp only [held,hh,hq]
+        omega
+      have eq : (Run.step (ε := ε) handle r (.issue (.cancel o i) answer)).jobs = n := by
+        simp only [Run.step,h]
+        cases r.jobs.handles.lookup (o,i) <;> rfl
+      rw [eq]
+      exact Nat.le_trans less ih
+  | arrive found =>
+    rw [arrive_step]
+    rcases found with _ | ⟨i,reply⟩
+    · exact ih
+    · have keep : (r.jobs.deliver i reply).handles = r.jobs.handles := by
+        simp only [State.deliver]; split <;> rfl
+      rcases deliver r.jobs i reply with ⟨_,_,_,_,_,_,hq,_⟩ | ⟨_,h⟩
+      · simpa [held,keep,hq,Reply.task?,List.filterMap_cons] using ih
+      · simp only [h]; exact ih
+  | probe result =>
+    obtain ⟨after,heq,h0,h1,h2⟩ := probe_eq (ε := ε) r.jobs
+    obtain ⟨x,h⟩ := probe_host (ε := ε) (ρ := ρ) handle result r.later r.jobs.handles
+      fun x => id (after x)
+    have eq : (Run.step (ε := ε) handle r (.probe result)).jobs = after x := by
+      simp only [Run.step,heq,h]; rfl
+    rw [eq]
+    rcases x with _ | ⟨key,msg⟩
+    · rw [h0]; exact ih
+    · by_cases c : (r.jobs.handles.lookup key).isNone = true
+      · rw [h1 key msg c]; exact ih
+      · obtain ⟨n,hn,hh,hq,_⟩ := h2 key msg c
+        obtain ⟨y,mem,same⟩ := lookup_there _ c
+        have one := List.length_eraseP_of_mem (p := fun x : (κ × TaskId) × τ => x.1 == key) mem same
+        have some_ := List.length_pos_of_mem mem
+        rw [hn]
+        simp only [held,hh,hq,List.filterMap_append,List.length_append] at ih ⊢
+        simp [Reply.task?] at ih one ⊢
+        omega
+  | pop =>
+    cases hq : r.jobs.queued with
+    | nil => simp only [Run.step,pop_nil _ hq]; exact ih
+    | cons first rest =>
+      have hh : ∃ next, r.jobs.pop = some (first,next) ∧ next.queued = rest ∧
+          next.handles = r.jobs.handles := by
+        simp only [State.queued] at hq
+        simp only [State.pop,hq]
+        exact ⟨_,rfl,rfl,rfl⟩
+      obtain ⟨n,h,hn,hh⟩ := hh
+      simp only [Run.step,h]
+      have less := (List.sublist_cons_self first rest).filterMap (Reply.task?) |>.length_le
+      simp only [held,hn,hh,hq] at ih ⊢
+      omega
+  | forget gone => exact ih
 
 theorem late_effect_once : Spec.late_effect_once := by
   intro κ μ ε ρ τ _ _ lim handle steps i
@@ -330,7 +466,7 @@ theorem late_effect_once : Spec.late_effect_once := by
   | issue cmd answer =>
     cases cmd with
     | effect o j e =>
-      rcases effect_step handle r o j e answer with h | ⟨_,x,h⟩ | ⟨fit,h⟩ <;> rw [h]
+      rcases effect_step handle r o j e answer with h | ⟨_,_,x,h⟩ | ⟨fit,h⟩ <;> rw [h]
       · exact ih
       · simp [State.answer,State.refuse,State.waiting,State.queued,answers,Reply.effect?,
           List.count_cons] at ih ⊢

@@ -24,7 +24,8 @@ B-7. Whatever another program does with a pipe, the loop goes on.
   and what is late then ends, a read with a reason and each write as one refusal.
 * The end of a read goes to the backend. Bytes that are not a text are a reason too. While the backend has
   an open read, a reason is one refusal, counted once, before the waiting reads that the backend refuses in
-  the same turn. The turn fails for every reason or for none.
+  the same turn. The turn fails for every reason or for none. The reason that is counted for a text field is
+  always the same (`Transfer.Reader.told`), because the real one can have the size of the text.
 
 It does not say that the turn of the backend cannot fail. That can happen with a text, when the program or
 the window fails in it, and with a reason, when the state of the backend is out of order. -/
@@ -40,10 +41,11 @@ def wayland_peer_harmless : Prop :=
     (∀ result t, s.paste result = .ok t →
       ∃ out, Wayland.Backend.pasted s.program result = .ok (t.program,out)) ∧
     (∀ bytes why, Clipboard.decode lim bytes = .error why → s.paste (.ok bytes) = s.paste (.error why)) ∧
-    (s.program.reader.isSome → ∀ why other,
+    (∀ reader, s.program.reader = some reader → ∀ why other,
       (∀ e, s.paste (.error why) = .error e → s.paste (.error other) = .error e) ∧
       ∀ t, s.paste (.error why) = .ok t →
-        (∃ rest, t.program.refused = why :: rest ∧ t.stats = s.stats.refuse (why :: rest)) ∧
+        (∃ rest, t.program.refused = reader.told why :: rest ∧
+          t.stats = s.stats.refuse (reader.told why :: rest)) ∧
         ∃ u, s.paste (.error other) = .ok u)
 
 /-- PRIMARY SPEC

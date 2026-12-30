@@ -10,6 +10,7 @@ of the toolkit are proved in Lean and checked with every build.
 * **Learn it:** the [tutorial](docs/tutorial.md) builds the program in the picture, from an empty
   window to a test and a proof.
 * **See it:** the [gallery](docs/gallery/README.md) shows the common controls with their code.
+* **Protect a button** for a payment or a deletion: [how to](docs/protected-buttons.md).
 * **Look it up:** the [API reference](docs/api/README.md), and [sound](docs/sound.md).
 
 **Status:** 1.0.0-rc1, a preview of 1.0. The [changelog](CHANGELOG.md) says what is in it
@@ -64,6 +65,8 @@ Lean itself and the display server are outside them. [docs/safety.md](docs/safet
 proved, what is only tested and what has to be reviewed by hand.
 [docs/property-map.md](docs/property-map.md) gives a verdict for every property of the design:
 proved, partly proved, only tested, or deferred.
+The [safety review](review/README.md) explains which guarantees apply to passwords, clipboard
+access and recording. The [implementation plan](review/PLAN.md) lists ten proposed improvements.
 
 ## Try Field Notes
 

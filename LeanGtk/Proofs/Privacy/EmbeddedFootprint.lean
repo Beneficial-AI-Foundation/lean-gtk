@@ -15,9 +15,10 @@ theorem embedded_footprint : Spec.embedded_footprint := by
     cases h : s.select input with
     | error e => simp [Embed.Session.step, h]
     | ok next =>
-      unfold Embed.Session.step
-      rw [h]
-      exact ⟨_,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
+      rw [Embed.Session.step_eq,h]
+      cases v : s.verdict next with
+      | error => simp [Except.bind,v]
+      | ok => simp only [Except.bind,v]; exact ⟨_,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
 /-- Projection commutes with the ordered receipt filter for every request. -/
 theorem embedded_effects : Spec.embedded_effects := by

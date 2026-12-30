@@ -2,6 +2,71 @@
 
 ## Not released yet
 
+* **Wayland:** a program can ask polkit to authenticate the user, if its host gives `Driver.Wayland.run` the new argument
+  `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
+  outcomes, and its window hears nothing while the prompt is open. After a
+  request the program gets no keys until the user presses a button of the pointer or types nothing for 2 seconds (the new
+  `Limits.promptQuiet`), so a prompt that goes away does not send the rest of a password to it. In that time Shift, Control and the other modifiers are missing
+  from the events of the pointer and the wheel too, because they can be part of the password. So Control with a click or a scroll acts like the click or the
+  scroll alone, also for the press that ends that time. The next run of the driver in
+  the same process begins that way if the window closed too early. **Known limit:** a window that was open already in another
+  thread does not. A `match` on every case of `LimitKind` needs one more. All other drivers answer `unavailable`. The host can learn why (`Grant.report`),
+  the program cannot. It was tested with the real polkit 126 and the prompt of GNOME Shell 48.7. [What it promises, and how to use it](docs/authentication.md).
+* **Changed, protected buttons** (`secureDefault`, or named by `routing.secure`): a press that lasts 10 seconds is cancelled, and its
+  release sends nothing. The new `Limits.secureHold` sets the time. The time stamps of the display count too, so a
+  long press is also cancelled if the program was stuck meanwhile. A press is also refused or cancelled if another layer lies over
+  any part of the button, even one that takes no input. So a badge over a corner of such a button now blocks it: put it inside
+  the button. What is painted counts as well: views that enter, leave or fade on or around the button make it wait, and then the full
+  rest begins. The whole button has to be in sight: one that is scrolled out in part, clipped or cut by the edge of the window cannot be
+  pressed, and a cut during the press cancels it. **A protected button that is larger than its window or its `ScrollView` can never be
+  pressed.** The ink of a text that reaches the button blocks it, so leave the usual 8 pixels of room. **A protected button that is always
+  translucent, or in a translucent view, can never be pressed.** The click sends the message that the button had when it was pressed, also if the program has changed it since. If the
+  visible text of the button changes during the press, the press is cancelled, so put a countdown beside the button and not in it.
+  Other buttons are as before. A `match` on every case of `LimitKind` needs one more.
+  [The rules](docs/publications.md#covers-and-long-presses).
+* **Changed, password fields:** Control or ⌘ with the left and right arrow goes to the beginning and the end of a `SecureField`.
+  Until now it stopped at the words of the password, and everybody could see the caret there.
+* **Changed:** a space typed into a text field no longer scrolls the `ScrollView` around the field. The field could lose the
+  keyboard by it.
+* **Changed, password fields:** a `SecureField` sends its text after every insertion, deletion, undo and redo, also if the text is the
+  same as before. A missing message showed that a guess for one character was right. Other fields send changes only, as before.
+* **Changed, password fields:** a password has at most `Limits.secretLength` characters (16 384), each of at most
+  `Limits.secretCharacterBytes` bytes (1 024). A longer text is refused with the new `Error.secretRefused`, which names no
+  number, and the program goes on. Before, the error told how many bytes the password had and ended a native program. A
+  `match` on every case of `Error` or `LimitKind` needs one or two more.
+  [Who learns what about a password](docs/login-observer.md).
+* **Changed, password fields:** assistive technology and `A11y.perform` can no longer set the value of a `SecureField`. `setValue` is
+  refused with `Error.unsupported`, and the field does not list the action. A right guess for the whole password left the caret in
+  its place and a wrong one did not. The screen reader bridges never offered it. A test that filled a password this way now has to
+  type: focus the field and send `.text (.commit "…")`, as `App.type` of `UITest` does.
+* **Changed, all text fields:** only a view that the program has made after its last message can replace the text of a field. If
+  `scene` fails, for example because a title is too long, the old windows stay, and a field keeps what the user typed,
+  with its caret and its undo history, until the next view that can be made. Until now the next redraw put the old text back.
+  In a `SecureField` this showed whether a character was typed again. A refused edit goes back to the text of
+  the program as before. A text field made by hand without `onChange` sends no message, so it now keeps what was typed.
+* **Changed, password fields:** if a `SecureField` gets the keyboard while an old view is on the screen, because the last one could
+  not be made, the next view that can be made always gives it the text of the program, with the caret at the end and no undo
+  history. Until now this happened only if the two texts differed, which showed whether they did. This holds also in a window
+  that was closed and opened again while the last view could not be made.
+* **Changed, password fields:** if the new view of the program has no longer a `SecureField` that the old one had, and the new view
+  cannot be drawn, for example because the window is too large for a picture, then the old view is withdrawn. Its picture stays on
+  the screen, but it takes no input, and the password with its undo history is gone at once, not only with the next picture. In
+  this rare case the window also loses its local state, scroll positions and focus, a button that is held is cancelled,
+  and `onDisappear` is sent. The window can still be resized and closed, and the next view that can be drawn starts afresh.
+  `HostOutput.withdrawn` and `Publication.withdrawn` are new. All other views that fail leave the old one, as before.
+* **Changed:** after the window or the connection is lost, the turns that are left have the same limits as all others. A program that
+  still adds commands above a limit then ends with that error. In the embedding, `.native (.window .closed)` can be refused
+  for this reason; then drop the session.
+* **Changed, X11:** the driver reads no more from the display server than it has room for. A host with its own operations that
+  returns more bytes than asked for ends the run with an error.
+* **Linux, aarch64:** `App.runSealed` starts a restricted program in a sandbox made of Landlock and seccomp, by the
+  launcher `c/lgtk_launch.c`. `scripts/restricted-hello.sh` does it for the greeting.
+  [What it does and does not enforce](docs/restricted-linux.md). `scripts/test-restricted.sh` attacks it.
+  `scripts/profile-evidence.py` records a pinned installation and refuses every other set.
+* **X11:** `App.runRestricted` and `Driver.runRestricted` take `native`, which can pin the display and the
+  authority file of a restricted program. A start outside it ends before either is opened. For a host with its
+  own `XHost.Ops`: `display` and `credentials` now get an operation of a checked plan, and the new optional
+  `authorityEnvironment` says what the environment holds about the authority file.
 * **Windows:** a program opens one window on Windows 10 and 11, x86-64, from the same source. It has the
   clipboard, file drops, file dialogs, full screen, screens of any scale, dead keys, input methods, screen
   readers through UI Automation, and sound through WASAPI. Dark mode, contrast, reduced motion and text size
@@ -95,8 +160,8 @@
   inside the window. Add `(table m).subscription` to the program's `subscriptions`; this also puts the shortcuts
   in force. An exhaustive `match` on `Sub`, or a pattern `⟨…⟩` on a `Menu.Item`, needs an update.
 * `Driver.run` and its siblings take `late` as their last optional argument: an effect handler may leave an
-  effect for another thread to answer (`Driver.Late`), and the X11, Windows and macOS loops wake for the answer
-  without asking again and again. Not on Wayland yet. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
+  effect for another thread to answer (`Driver.Late`), and the loops on X11, Windows, macOS and Wayland wake for the answer
+  without asking again and again. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
   that runs the macOS loop itself. Calls stay as they are; only code that uses
   `@Driver.run` as a value of the old type has to change.
 * **macOS:** files can be dropped on the window. `onFileDrop` gets the paths as on Windows, and the pointer shows

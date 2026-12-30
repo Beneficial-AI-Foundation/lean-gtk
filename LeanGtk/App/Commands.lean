@@ -17,6 +17,141 @@ namespace LeanGtk.Commands
 
 variable {σ μ ε ρ : Type} {lim : Limits}
 
+/-! ## What a program can make a session keep
+
+`Limits.commands` and `Limits.commandBytes` bound the commands of a session by number and by the text
+in them (`docs/resource-bounds.md`). The size of an application effect, of a message and of what a
+function has captured cannot be measured: these are values of any type. -/
+
+/-- The UTF-8 bytes of the text in a command. A string knows its size, so nothing is read. An effect, a
+message and a function count as nothing. -/
+def bytes : Cmd μ ε → Nat
+  | .clipboardWrite _ text | .openURI _ text | .removeNotification _ text | .startDrag _ text
+  | .announce text => text.utf8ByteSize
+  | .notify _ r => r.id.utf8ByteSize + r.title.utf8ByteSize + r.body.utf8ByteSize
+  | .openDialog _ r => r.types.foldl (fun n t => n + t.utf8ByteSize) r.title.utf8ByteSize
+  | .app _ | .task _ | .after .. | .clipboardRead _ | .focus _ | .scrollTo .. | .closeWindow | .quit => 0
+
+/-- Commands by number and by their text. -/
+structure Load where
+  count : Nat := 0
+  bytes : Nat := 0
+  deriving DecidableEq, Repr
+
+namespace Load
+
+/-- With one more command. -/
+def add (l : Load) (c : Cmd μ ε) : Load := ⟨l.count+1,l.bytes + Commands.bytes c⟩
+
+/-- Without one command that was counted. -/
+def drop (l : Load) (c : Cmd μ ε) : Load := ⟨l.count-1,l.bytes - Commands.bytes c⟩
+
+/-- The load of a list of commands. -/
+def of (cs : List (Cmd μ ε)) : Load := ⟨cs.length,(cs.map Commands.bytes).sum⟩
+
+/-- Adding one command after the other gives the load of all. -/
+theorem foldl_add (l : Load) (cs : List (Cmd μ ε)) :
+    cs.foldl add l = ⟨l.count + (of cs).count,l.bytes + (of cs).bytes⟩ := by
+  induction cs generalizing l with
+  | nil => rfl
+  | cons c cs ih =>
+    rw [List.foldl_cons,ih]
+    simp only [add,of,List.length_cons,List.map_cons,List.sum_cons]
+    congr 1 <;> omega
+
+/-- Two lists together. -/
+theorem of_append (a b : List (Cmd μ ε)) :
+    of (a ++ b) = ⟨(of a).count + (of b).count,(of a).bytes + (of b).bytes⟩ := by
+  simp [of]
+
+/-- One command more at the end. -/
+theorem of_concat (cs : List (Cmd μ ε)) (c : Cmd μ ε) : of (cs ++ [c]) = (of cs).add c := by
+  simp [of,add]
+
+/-- The first command of a list can be taken out of its load. -/
+theorem drop_cons (c : Cmd μ ε) (cs : List (Cmd μ ε)) : (of (c :: cs)).drop c = of cs := by
+  simp [of,drop]
+
+/-- Two loads together. -/
+def plus (a b : Load) : Load := ⟨a.count+b.count,a.bytes+b.bytes⟩
+
+/-- Taking out the commands of the front, one after the other, leaves the load of the rest. -/
+theorem foldl_drop (front rest : List (Cmd μ ε)) : front.foldl drop (of (front ++ rest)) = of rest := by
+  induction front with
+  | nil => rfl
+  | cons c cs ih => rw [List.foldl_cons,List.cons_append,drop_cons,ih]
+
+/-- Both numbers are within the limits. A load over them is refused, never cut. -/
+def check (l : Load) (lim : Limits) : Result Unit := do
+  lim.check .commands l.count
+  lim.check .commandBytes l.bytes
+
+/-- When the check passes. -/
+theorem check_iff (l : Load) (lim : Limits) :
+    l.check lim = .ok () ↔ l.count ≤ lim.commands ∧ l.bytes ≤ lim.commandBytes := by
+  simp only [check,bind,Except.bind]
+  constructor
+  · intro ok
+    split at ok
+    · contradiction
+    · rename_i first
+      exact ⟨(Limits.check_eq_ok_iff ..).mp first,(Limits.check_eq_ok_iff ..).mp ok⟩
+  · intro h
+    rw [(Limits.check_eq_ok_iff lim .commands l.count).mpr h.1]
+    exact (Limits.check_eq_ok_iff lim .commandBytes l.bytes).mpr h.2
+
+end Load
+
+/-- What a turn asks its host to keep, in numbers. `messages` found no room in the queue, `activations` are those
+of the window with the most, and `subscriptions` is the largest `Sub.total` of a list. -/
+structure Demand where
+  load : Load
+  activations : Nat
+  messages : Nat
+  subscriptions : Nat
+
+/-- The limits for it. The first one that is exceeded is the error. -/
+def Demand.check (d : Demand) (lim : Limits) : Result Unit := do
+  d.load.check lim
+  lim.check .activations d.activations
+  lim.check .nodes d.messages
+  lim.check .nodes d.subscriptions
+
+/-- When a demand is within the limits. -/
+theorem Demand.check_iff (d : Demand) (lim : Limits) : d.check lim = .ok () ↔
+    d.load.count ≤ lim.commands ∧ d.load.bytes ≤ lim.commandBytes ∧ d.activations ≤ lim.activations ∧
+      d.messages ≤ lim.nodes ∧ d.subscriptions ≤ lim.nodes := by
+  have one (r : Result Unit) (f : Unit → Result Unit) : (r >>= f) = .ok () ↔ r = .ok () ∧ f () = .ok () := by
+    cases r <;> simp [bind,Except.bind]
+  unfold check
+  rw [one,one,one,Load.check_iff,Limits.check_eq_ok_iff,Limits.check_eq_ok_iff,Limits.check_eq_ok_iff,and_assoc]
+  exact Iff.rfl
+
+/-- A refusal is a limit error that says which limit, and it is right. -/
+theorem Demand.check_error {d : Demand} {lim : Limits} {e : Error} (failed : d.check lim = .error e) :
+    ∃ kind n, e = .limitExceeded kind n (lim.get kind) ∧ lim.get kind < n ∧
+      (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations ∨ kind = .nodes) := by
+  have one (r : Result Unit) (f : Unit → Result Unit) (h : (r >>= f) = .error e) :
+      r = .error e ∨ f () = .error e := by
+    cases r with
+    | error => exact .inl h
+    | ok => exact .inr h
+  unfold check at failed
+  rcases one _ _ failed with first | failed
+  · rcases one _ _ first with count | bytes
+    · obtain ⟨rfl,over⟩ := Limits.check_eq_error count
+      exact ⟨_,_,rfl,over,.inl rfl⟩
+    · obtain ⟨rfl,over⟩ := Limits.check_eq_error bytes
+      exact ⟨_,_,rfl,over,.inr (.inl rfl)⟩
+  rcases one _ _ failed with active | failed
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error active
+    exact ⟨_,_,rfl,over,.inr (.inr (.inl rfl))⟩
+  rcases one _ _ failed with messages | subs
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error messages
+    exact ⟨_,_,rfl,over,.inr (.inr (.inr rfl))⟩
+  · obtain ⟨rfl,over⟩ := Limits.check_eq_error subs
+    exact ⟨_,_,rfl,over,.inr (.inr (.inr rfl))⟩
+
 /-- A window-wide task has no local owner. A scoped job carries its birth generation. -/
 structure Job where
   id : TaskId
@@ -69,6 +204,23 @@ def Receipt.paste (ticket : Nat) : Receipt μ ε := ⟨.announce "",.fieldPaste 
 /-- The receipts of commands, without the pastes into text fields. -/
 def commanded (records : List (Receipt μ ε)) : List (Receipt μ ε) :=
   records.filter (·.request.ticket?.isNone)
+
+/-- A load without the commands of these receipts. A paste into a text field was never counted, so it is not
+taken out. -/
+def Load.settle (l : Load) (records : List (Receipt μ ε)) : Load :=
+  records.foldl (fun l r => if r.request.ticket?.isNone then l.drop r.command else l) l
+
+/-- That takes out exactly the receipts of commands. -/
+theorem Load.settle_eq (l : Load) (records : List (Receipt μ ε)) :
+    l.settle records = ((commanded records).map Receipt.command).foldl drop l := by
+  induction records generalizing l with
+  | nil => rfl
+  | cons r rs ih =>
+    unfold settle at ih ⊢
+    rw [List.foldl_cons,ih]
+    unfold commanded
+    rw [List.filter_cons]
+    split <;> simp_all
 
 /-- Return the unprocessed suffix to the producer on backpressure. -/
 structure Output (μ ε : Type) (lim : Limits) where
@@ -213,11 +365,52 @@ private def go (a : Activation.State) (session : Lifecycle.Session μ)
     | none => ⟨s,rev.reverse,cmd :: rest,owner⟩
     | some (next,r) => go a session owner next (⟨cmd,r⟩ :: rev) rest
 
+/-- The table that this command needs has no free place. No other command ever waits here. -/
+def Full (now : Instant) (s : State μ lim) : Cmd μ ε → Prop
+  | .task _ => s.jobs.length = lim.eventQueue
+  | .app _ => s.effects.length = lim.eventQueue
+  | .after d msg => (s.timers.after now d msg).2.isSome = true
+  | _ => False
+
+/-- A command waits only for a place in its own table. -/
+theorem issue_full {a : Activation.State} {session : Lifecycle.Session μ} {owner : Option Lifecycle.Owner}
+    {s : State μ lim} {c : Cmd μ ε} (stuck : issue a session owner s c = none) : Full a.now s c := by
+  cases c <;> simp only [issue,Cmd.execute,Cmd.check] at stuck
+  case app =>
+    split at stuck
+    · contradiction
+    · rename_i full; exact Nat.le_antisymm s.effectsBound (Nat.le_of_not_lt full)
+  case task =>
+    simp only [builtin] at stuck
+    repeat' split at stuck
+    all_goals first
+      | contradiction
+      | (rename_i full; exact Nat.le_antisymm s.jobsBound (Nat.le_of_not_lt full))
+  case after d msg =>
+    simp only [builtin] at stuck
+    split at stuck
+    · contradiction
+    · rename_i full; simp [Full,full]
+  all_goals
+    simp only [builtin] at stuck
+    repeat' split at stuck
+    all_goals first | contradiction | grind
+
 /-- Process an ordered batch, stopping only when a pending table or timer queue is full. -/
 def run (activation : Activation.State) (session : Lifecycle.Session μ)
     (state : State μ lim) (cmds : List (Cmd μ ε)) (owner : Option Lifecycle.Owner := none) :
     Output μ ε lim :=
   go activation session owner state [] cmds
+
+/-- The same for a batch of one: it comes back only if its table is full. -/
+theorem run_full {a : Activation.State} {session : Lifecycle.Session μ} {owner : Option Lifecycle.Owner}
+    {s : State μ lim} {c : Cmd μ ε} (stuck : (run a session s [c] owner).retry ≠ []) :
+    Full a.now s c := by
+  apply issue_full (session := session) (owner := owner)
+  unfold run go at stuck
+  split at stuck
+  · assumption
+  · exact absurd rfl stuck
 
 /-- Retire a pending request exactly once, including a fire-and-forget acknowledgment. -/
 def acknowledge (s : State μ lim) (id : EffectId) : State μ lim × Bool :=
@@ -545,5 +738,102 @@ theorem task_payload (s : State μ lim) (id : TaskId) (msg reply : μ)
   · contradiction
   · rename_i j hj
     cases ho : j.owner <;> simp [ho,Lifecycle.deliver] at h <;> grind
+
+/-- What waits after a try is the end of what was there before. A command at its head found its table full. If
+the first command had a place, at least one command was decided. -/
+theorem run_progress (a : Activation.State) (session : Lifecycle.Session μ) (owner : Option Lifecycle.Owner)
+    (s : State μ lim) (cs : List (Cmd μ ε)) :
+    let out := run a session s cs owner
+    out.retry <:+ cs ∧ (∀ c, out.retry.head? = some c → Full a.now out.state c) ∧
+    ∀ c, cs.head? = some c → ¬ Full a.now s c → out.retry.length < cs.length := by
+  intro out
+  obtain ⟨all,_,_,left⟩ := transcript a session owner s cs
+  have suffix : out.retry <:+ cs := ⟨_,all⟩
+  refine ⟨suffix,fun c head => ?_,fun c head room => ?_⟩
+  · rcases left with none_ | ⟨d,rest,eq,stuck⟩
+    · rw [show out.retry = [] from none_] at head; cases head
+    · rw [show out.retry = d :: rest from eq] at head
+      cases head
+      exact issue_full stuck
+  · cases cs with
+    | nil => cases head
+    | cons d rest =>
+      cases head
+      cases h : issue a session owner s c with
+      | none => exact absurd (issue_full h) room
+      | some z =>
+        obtain ⟨t,r⟩ := z
+        have eq : out.retry = (run a session t rest owner).retry := by
+          show (run a session s (c :: rest) owner).retry = _
+          rw [run_cons,h]
+        have shorter : (run a session t rest owner).retry <:+ rest := ⟨_,(transcript a session owner t rest).1⟩
+        rw [eq,List.length_cons]
+        exact Nat.lt_succ_of_le shorter.length_le
+
+/-! ## Where the messages of the timers come from (review/PLAN.md §4b.inv) -/
+
+/-- The message that the runtime keeps for this command satisfies `Q`. Only `.after` leaves one. -/
+def _root_.LeanGtk.Cmd.Gives (Q : μ → Prop) : Cmd μ ε → Prop
+  | .after _ m => Q m
+  | _ => True
+
+private theorem builtin_gives {Q : μ → Prop} {session : Lifecycle.Session μ} {now : Instant}
+    {owner : Option Lifecycle.Owner} {s t : State μ lim} {op : Builtin μ} {r : Request μ ε}
+    (h : ∀ x ∈ s.timers.entries, Q x.message) (new : ∀ d m, op = .after d m → Q m)
+    (done : builtin session now owner s op = some (t,r)) : ∀ x ∈ t.timers.entries, Q x.message := by
+  cases op with
+  | after d m =>
+    simp only [builtin,Scheduler.Timers.after,Scheduler.Timers.offer] at done
+    split at done
+    · rename_i eq
+      split at eq <;> cases eq
+      cases done
+      intro x mem
+      rcases List.mem_append.mp mem with old | mem
+      · exact h x old
+      · cases List.mem_singleton.mp mem; exact new d m rfl
+    · contradiction
+  | _ =>
+    simp only [builtin] at done
+    repeat' split at done
+    all_goals first
+      | contradiction
+      | (cases done; exact h)
+
+private theorem issue_gives {Q : μ → Prop} {a : Activation.State} {session : Lifecycle.Session μ}
+    {owner : Option Lifecycle.Owner} {s t : State μ lim} {c : Cmd μ ε} {r : Request μ ε}
+    (h : ∀ x ∈ s.timers.entries, Q x.message) (given : c.Gives Q)
+    (done : issue a session owner s c = some (t,r)) : ∀ x ∈ t.timers.entries, Q x.message := by
+  unfold issue at done
+  split at done
+  · cases done; exact h
+  · split at done <;> cases done
+    exact h
+  · cases done; exact h
+  · cases done; exact h
+  · rename_i op ok
+    refine builtin_gives h (fun d m eq => ?_) done
+    subst eq
+    cases c <;> simp only [Cmd.execute] at ok
+    all_goals first
+      | (cases ok <;> exact given)
+      | (split at ok <;> cases ok)
+      | contradiction
+
+/-- The timers after a batch of commands have the messages of before and those of the commands. -/
+theorem run_gives {Q : μ → Prop} (a : Activation.State) (session : Lifecycle.Session μ) {s : State μ lim}
+    (h : ∀ x ∈ s.timers.entries, Q x.message) {cs : List (Cmd μ ε)} (given : ∀ c ∈ cs, c.Gives Q)
+    (owner : Option Lifecycle.Owner := none) :
+    ∀ x ∈ (run a session s cs owner).state.timers.entries, Q x.message := by
+  have all (rev : List (Receipt μ ε)) : ∀ x ∈ (go a session owner s rev cs).state.timers.entries, Q x.message := by
+    induction cs generalizing s rev with
+    | nil => exact h
+    | cons c cs ih =>
+      unfold go
+      split
+      · exact h
+      · rename_i done
+        exact ih (issue_gives h (given c (.head _)) done) (fun c mem => given c (.tail _ mem)) _
+  exact all []
 
 end LeanGtk.Commands

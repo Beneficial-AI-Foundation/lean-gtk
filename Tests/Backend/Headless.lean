@@ -1,6 +1,7 @@
 import LeanGtk.Test.Harness
 import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
+import Tests.App.HostedBacklog
 import Tests.Kit.Suite
 
 /-! # Pure test harness, golden bytes and step-by-step replay (Plan.md §5.9, §9) -/
@@ -92,6 +93,7 @@ def suite : Suite where
     let b ← expect "key, scroll and virtual clock" (input cfg)
     let c ← expect "typed effects, timer and changed intermediate pixels" (typed cfg)
     let d ← expect "scroll on first entry and tap after leaving" (crossings cfg)
-    return a+b+c+d
+    let e ← Tests.App.HostedBacklog.headless data
+    return a+b+c+d+e
 
 end Tests.Backend.Headless

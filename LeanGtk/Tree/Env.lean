@@ -120,6 +120,12 @@ def toLayout (e : Env) : Result LayoutEnv := do
   let scale ← e.read .textScale
   return { rtl := dir == .rtl, textScale := scale }
 
+/-- The settings that layout, paint and animation read have valid values, or none at all. -/
+def Readable (e : Env) : Prop :=
+  (∃ x, e.read .layoutDirection = .ok x) ∧ (∃ x, e.read .textScale = .ok x) ∧
+  (∃ x, e.read .colorScheme = .ok x) ∧ (∃ x, e.read .contrast = .ok x) ∧
+  ∃ x, e.read .reduceMotion = .ok x
+
 /-- The nearest typed binding takes precedence over all inherited values. -/
 @[simp] theorem read_set [Storable α] (e : Env) (k : EnvKey α) (x : α) :
     (e.set k x).read k = .ok x := by simp [read,set]
@@ -153,6 +159,33 @@ decreasing_by
   cases n
   simp at h ⊢
   omega
+
+private theorem Node.propagate_eq (n : Node μ) (e : Env) :
+    n.propagate e = ⟨e.enter n.props,n.children.map fun c => c.propagate (e.enter n.props)⟩ := by
+  rw [propagate]
+  simp
+
+/-- The children of a view, each with the context that it inherits. -/
+def EnvTree.walkShape : Walk.Shape (Node μ × Env) where
+  kids x := let here := x.2.enter x.1.props; x.1.children.map (·,here)
+  ends := ⟨fun x => Node.walkShape.size x.1,fun x c h => by
+    obtain ⟨child,mem,rfl⟩ := Array.mem_map.mp h
+    exact Node.walkShape.smaller x.1 child mem⟩
+
+/-- `Node.propagate` with its unfinished nodes on the heap, for a view whose levels nobody has checked. -/
+def Node.propagateWalk (n : Node μ) (e : Env := {}) : EnvTree :=
+  Walk.run EnvTree.walkShape (fun x children => ⟨x.2.enter x.1.props,children⟩) (n,e)
+
+/-- Compiled code propagates through a view of any depth in constant stack. -/
+@[csimp] theorem Node.propagate_eq_propagateWalk : @Node.propagate = @Node.propagateWalk := by
+  funext μ n e
+  rw [propagateWalk,Walk.run_eq]
+  induction n using Walk.Shape.induct Node.walkShape generalizing e with
+  | step n ih =>
+    rw [propagate_eq,Walk.fold_eq]
+    simp only [EnvTree.walkShape,Array.map_map]
+    congr 1
+    exact Array.map_congr_left fun c mem => ih c mem _
 
 /-- Apply overrides from the retained declaration after reconciliation. -/
 def Retained.propagate (r : Retained μ) (e : Env := {}) : EnvTree := r.shape.propagate e

@@ -29,18 +29,21 @@ esac
 # without them in scripts/test-win-*.sh.
 table() {
   cat <<'TABLE'
-c/lgtk_posix_common.h       | both  | lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_wait lgtk_wait3 lgtk_clock | Posix.c ShimPaths.c
-c/lgtk_posix.c              | linux | lgtk_connect lgtk_read_fonts | Posix.c ShimPaths.c
+c/lgtk_posix_common.h       | both  | lgtk_connect lgtk_connect_display lgtk_close lgtk_pair lgtk_recv lgtk_send lgtk_euid lgtk_poll lgtk_wait lgtk_wait3 lgtk_clock | Posix.c ShimPaths.c
+c/lgtk_posix.c              | linux | lgtk_read_fonts | Posix.c ShimPaths.c
+c/lgtk_seal.h               | linux | | Seal.c
+c/lgtk_seal.c               | linux | lgtk_seal_display | Seal.c
+c/lgtk_launch.c             | linux | main | Seal.c
 c/lgtk_shm.c                | both  | lgtk_shm_create lgtk_shm_write lgtk_shm_send | Shm.c ShimPaths.c
 c/lgtk_assets.c             | both  | lgtk_font_bytes | Assets.c
 c/lgtk_wl.h                 | linux | | WaylandTransport.c
 c/lgtk_wl.c                 | linux | lgtk_wl_discard lgtk_wl_send lgtk_wl_recv lgtk_wl_take_bytes lgtk_wl_pool_create lgtk_wl_pool_write lgtk_wl_pool_destroy lgtk_wl_pipe lgtk_wl_pipe_read lgtk_wl_sink_prepare lgtk_wl_sink_write | WaylandTransport.c ShimPaths.c
-c/lgtk_wl_lean.c            | linux | lgtk_wl_lean_open lgtk_wl_lean_close lgtk_wl_lean_poll lgtk_wl_lean_recv lgtk_wl_lean_take lgtk_wl_lean_alloc lgtk_wl_lean_write lgtk_wl_lean_dispose lgtk_wl_lean_send lgtk_wl_lean_pipe lgtk_wl_lean_pipe_read lgtk_wl_lean_pipe_drop lgtk_wl_lean_sink lgtk_wl_lean_sink_write lgtk_wl_lean_sink_close | WaylandLean.c ShimPaths.c
+c/lgtk_wl_lean.c            | linux | lgtk_wl_lean_open lgtk_wl_lean_close lgtk_wl_lean_peer lgtk_wl_lean_poll lgtk_wl_lean_recv lgtk_wl_lean_take lgtk_wl_lean_alloc lgtk_wl_lean_write lgtk_wl_lean_dispose lgtk_wl_lean_send lgtk_wl_lean_pipe lgtk_wl_lean_pipe_read lgtk_wl_lean_pipe_drop lgtk_wl_lean_sink lgtk_wl_lean_sink_write lgtk_wl_lean_sink_close | WaylandLean.c ShimPaths.c
 c/macos/lgtk_audio.h        | both  | | MacAudio.c
 c/macos/lgtk_audio.c        | both  | lgtk_audio_open lgtk_audio_write lgtk_audio_status lgtk_audio_pause lgtk_audio_flush lgtk_audio_close lgtk_audio_render | MacAudio.c Offline.c
 c/macos/lgtk_audio_lean.c   | both  | lgtk_audio_lean_open lgtk_audio_lean_write lgtk_audio_lean_status lgtk_audio_lean_pause lgtk_audio_lean_flush lgtk_audio_lean_close | MacAudioLean.c
 c/macos/lgtk_appkit_lean.c  | both  | lgtk_mac_lean_open lgtk_mac_lean_close lgtk_mac_lean_configure lgtk_mac_lean_room lgtk_mac_lean_next lgtk_mac_lean_wake lgtk_mac_lean_present lgtk_mac_lean_readback lgtk_mac_lean_surface_busy lgtk_mac_lean_surface_create lgtk_mac_lean_surface_write lgtk_mac_lean_surface_show lgtk_mac_lean_surface_clear lgtk_mac_lean_service lgtk_mac_lean_now lgtk_mac_lean_transfer lgtk_mac_lean_ax lgtk_mac_lean_drag_answer lgtk_mac_lean_fullscreen lgtk_mac_lean_ime lgtk_mac_lean_pointer | AppKitLean.c
-c/macos/lgtk_posix.c        | macos | lgtk_connect lgtk_read_fonts | Posix.c
+c/macos/lgtk_posix.c        | macos | lgtk_read_fonts | Posix.c
 c/macos/lgtk_appkit.h       | macos | | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_record lgtk_mac_next lgtk_mac_wake lgtk_mac_service lgtk_mac_now lgtk_mac_transfer lgtk_mac_open lgtk_mac_close lgtk_mac_configure lgtk_mac_room lgtk_mac_present lgtk_mac_readback main | AppKit.c
 c/macos/lgtk_appkit.m       | macos | lgtk_mac_surface_busy lgtk_mac_surface_create lgtk_mac_surface_write lgtk_mac_surface_show lgtk_mac_surface_clear | Surfaces.c
@@ -65,7 +68,7 @@ c/win/lgtk_win_lean.c       | windows | lgtk_win_lean_open lgtk_win_lean_configu
 c/win/lgtk_wasapi.h         | windows | | WinSound.c
 c/win/lgtk_wasapi.c         | windows | lgtk_wasapi_open lgtk_wasapi_write lgtk_wasapi_status lgtk_wasapi_pause lgtk_wasapi_flush lgtk_wasapi_close | WinSound.c
 c/win/lgtk_wasapi_lean.c    | windows | lgtk_wasapi_lean_open lgtk_wasapi_lean_write lgtk_wasapi_lean_status lgtk_wasapi_lean_pause lgtk_wasapi_lean_flush lgtk_wasapi_lean_close lgtk_wasapi_lean_bell lgtk_wasapi_lean_ring lgtk_wasapi_lean_wait | WinSoundLean.c
-c/win/lgtk_posix.c          | windows | lgtk_connect lgtk_pair lgtk_close lgtk_recv lgtk_send lgtk_poll lgtk_wait lgtk_wait3 lgtk_euid lgtk_read_fonts lgtk_shm_create lgtk_shm_write lgtk_shm_send lgtk_clock | WinPosix.c
+c/win/lgtk_posix.c          | windows | lgtk_connect lgtk_connect_display lgtk_pair lgtk_close lgtk_recv lgtk_send lgtk_poll lgtk_wait lgtk_wait3 lgtk_euid lgtk_read_fonts lgtk_shm_create lgtk_shm_write lgtk_shm_send lgtk_clock | WinPosix.c
 TABLE
 }
 
@@ -328,13 +331,31 @@ if [[ "$system" == Linux ]]; then
   check WaylandTransport.c wayland
   build wayland-lean c/lgtk_wl.c c/lgtk_wl_lean.c Tests/Backend/WaylandLean.c "$runtime"
   check WaylandLean.c wayland-lean "$tmp/files/wayland"
+  # The sandbox without a display. The filters themselves run in an interpreter there, because the
+  # calls of the sanitizers are not in them. The pins are only for the build: no program is started.
+  printf 'static const struct { const char *path; unsigned char sha256[32]; } lgtk_pins[] = { { "/none", { 0 } } };\n' \
+    > "$tmp/lgtk_pins.h"
+  # Millions of steps in one thread: with atomic counters, the choice of GCC for -pthread, they take minutes on some machines.
+  counters=()
+  (( ! coverage )) || counters=(-fprofile-update=single)
+  build seal Tests/Backend/Seal.c c/lgtk_seal.c "$runtime" -Wl,--wrap=getpeername ${counters[@]+"${counters[@]}"}
+  check Seal.c seal
+  build seal-refused -U__aarch64__ Tests/Backend/Seal.c c/lgtk_seal.c "$runtime"
+  check Seal.c seal-refused
+  # The launcher itself, up to a display that cannot exist.
+  build launch c/lgtk_launch.c
+  expected=69
+  [[ "$(uname -m)" == aarch64 ]] || expected=82
+  code=0
+  limited "$tmp/objects/launch/test" 9999999999 /none 2> "$tmp/launch.log" || code=$?
+  [[ $code == "$expected" ]] || { cat "$tmp/launch.log"; echo "sanitize: launcher: $code and not $expected" >&2; exit 1; }
   # Failures on demand, for the paths that nothing above can reach.
   faulty=(-DLGTK_FAULTS Tests/Backend/Faults.c "$runtime")
   for name in $(grep -o 'X([a-z_]*)' Tests/Backend/Faults.c | sort -u | tr -d 'X()'); do
     [[ "$name" == name || -z "$name" ]] || faulty+=("-Wl,--wrap=$name")
   done
   build paths Tests/Backend/ShimPaths.c c/lgtk_posix.c c/lgtk_shm.c c/lgtk_wl.c c/lgtk_wl_lean.c "${faulty[@]}" \
-    -Wl,--wrap=pipe2 -Wl,--wrap=write -Wl,--wrap=sigtimedwait -Wl,--wrap=pthread_sigmask
+    -Wl,--wrap=pipe2 -Wl,--wrap=getsockopt -Wl,--wrap=write -Wl,--wrap=sigtimedwait -Wl,--wrap=pthread_sigmask
   check ShimPaths.c paths "$tmp/files"
 else
   faulty=("$runtime")
@@ -346,7 +367,7 @@ check AppKitLean.c appkit-lean
 
 echo "== exported symbols"
 objects=("$posix" c/lgtk_shm.c c/lgtk_assets.c c/macos/lgtk_audio_lean.c c/macos/lgtk_appkit_lean.c)
-[[ "$system" != Linux ]] || objects+=(c/lgtk_wl.c c/lgtk_wl_lean.c)
+[[ "$system" != Linux ]] || objects+=(c/lgtk_seal.c c/lgtk_wl.c c/lgtk_wl_lean.c)
 for file in "${objects[@]}"; do
   "${CC:-cc}" -std=c11 -Ic -Ic/macos "-I$tmp" -isystem "$include" -c "$file" -o "$tmp/symbols.o"
   nm "$tmp/symbols.o" | grep ' [A-TV-Z] ' || true

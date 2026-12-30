@@ -24,9 +24,12 @@ theorem embed_field_paste_reply : Spec.embed_field_paste_reply := by
   · intro idle
     have none : s.pending = none := by simpa [Embed.Session.more] using idle
     refine ⟨fun input => by cases input <;> simp [Embed.Session.select,none],?_⟩
-    unfold Embed.Session.step Embed.Session.select
-    rw [none]
-    exact ⟨_,rfl,rfl,rfl⟩
+    have selected : s.select (.pasteReply ticket text) = .ok (.pasted ticket text) := by
+      simp [Embed.Session.select,none]
+    rw [Embed.Session.step_eq,selected]
+    cases v : s.verdict (.pasted ticket text) with
+    | error => simp [Except.bind,v]
+    | ok => simp only [Except.bind,v]; exact ⟨_,rfl,rfl,rfl⟩
   · intro busy
     obtain ⟨next,some⟩ := Option.isSome_iff_exists.mp busy
     exact ⟨_,by unfold Embed.Session.step Embed.Session.select; rw [some]⟩

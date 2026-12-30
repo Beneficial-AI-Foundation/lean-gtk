@@ -16,13 +16,18 @@ gotchas and decisions live in [progress.md](progress.md) (the ledger, maintained
 | Guard: proof hygiene, axioms, environment and capability scans | `scripts/check-hygiene.sh` (task 0.2, 0.3) |
 | Guard: the guard catches planted violations | `scripts/test-hygiene.sh` (task 0.2) |
 | Guard: `specs.csv` matches `LeanGtk/Spec`, every spec has one proof, and `SPEC/Challenge` restates PRIMARY specs (needs an up-to-date `lake build`; it never builds) | `scripts/check-specs.sh` (task 0.4) |
+| Guard: which launches each PRIMARY statement mentions is as in `docs/launches.tsv`; it shows what a statement mentions, not what it covers (needs an up-to-date `lake build`) | `scripts/check-launches.sh` (row 10.launches) |
 | Guard: probes still elaborate | `scripts/check-probes.sh` (task 0.7) |
 | Guard: a package that requires lean-gtk can have its own `Tests.*` modules (needs `lake build` and `lake build tests`) | `scripts/check-consumer.sh` (task 23.1) |
 | Guard: generated C has no known slow pattern | `scripts/check-codegen.sh` (task 15.3) |
+| Guard: `review/Boundary.lean` still holds, with the three standard axioms (needs `lake build`) | `scripts/check-boundary.sh` (task 10d.report) |
 | X11 smoke test on a private display | `scripts/x11-smoke.sh` (task 7.11) |
 | Sound end-to-end test on a private sound server | `scripts/test-audio.sh` (task 20.17) |
+| Trusted authentication with a mock service on private buses | `scripts/test-authentication.sh` (review/progress.md, row 5c) |
+| Guard: security claims keep their evidence and `docs/security.*` is current (`--write` regenerates; needs `lake build`) | `python3 -I scripts/security-report.py --check` (review/progress.md, rows 10b, 10c) |
 | Everything above in order | `scripts/gate.sh` (task 0.7) |
 | Every C shim under ASan and UBSan (separate CI step, not in the gate) | `scripts/sanitize.sh` (task 21.2) |
+| Authentication with the real polkit in a container (by hand, needs Docker; exit 77 is a skip) | `scripts/test-auth.sh` (review/progress.md, row 5c.live) |
 | API pages match the docstrings (`--check`); regenerate without it | `python3 -I scripts/gen-api-docs.py --check` (task 21.4) |
 | Single-file check | `lake env lean <path/to/File.lean>` |
 

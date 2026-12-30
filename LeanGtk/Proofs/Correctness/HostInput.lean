@@ -35,12 +35,12 @@ theorem host_transactions : Spec.host_transactions := by
 /-- Replay is stable under arbitrary host inputs and presentation. -/
 theorem host_activation : Spec.host_activation := by
   intro σ μ ε ρ lim p model cfg s e history h
-  exact ⟨Host.replay_input p model cfg s e history h,Host.present_activation cfg _ s⟩
+  exact ⟨Host.replay_input p model cfg s e history h,fun root _ => Host.present_activation cfg _ s root⟩
 
 /-- Check the exact new session at both cancellation and consumption. -/
 theorem host_tasks : Spec.host_tasks := by
-  intro μ lim cfg subs s root
-  have h := Host.present_tasks cfg subs s root
+  intro μ lim cfg subs s root fresh
+  have h := Host.present_tasks (fresh := fresh) cfg subs s root
   refine ⟨h.1,h.2.1,h.2.2,?_⟩
   intro m hm
   have live := Host.message_live _ m hm

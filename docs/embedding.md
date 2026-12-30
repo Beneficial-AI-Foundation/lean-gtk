@@ -44,15 +44,19 @@ the supplied interpreter enforces the host's own policy.
 ## Drive one session
 
 1. Create a fresh model and startup commands. Call
-   `let (session, batch) := Embed.start program cfg model commands`.
-   This uses `Runtime.startOwned`. It skips `program.init`, so supply
+   `Embed.startChecked program cfg model commands`. It gives
+   `.ok (session, batch)`, or the limit error of step 5 and no session.
+   `Embed.start` gives the pair without the question. If its commands are
+   over a limit, every later step fails until the end.
+   Both use `Runtime.startOwned`. It skips `program.init`, so supply
    every startup command explicitly. Avoid keeping the model in a captured
    closure. Use well-formed limits and configure the font context, logical
    constraints and target pixel size for the window.
 2. Consume the returned batch once. Present its damaged rectangles, handle
    diagnostics and blocked timer slots, and dispatch `batch.ops` in order.
    Apply `cancelTasks` even if a task was just scheduled. Treat `published`
-   as a new committed scene even if no pixels changed. Retain the latest
+   as a new committed scene even if no pixels changed. If `session.state.accessibility` is `none`, the window has no view, for
+   example after a password field had to go and the next view could not be drawn. Then clear your accessibility tree too. Retain the latest
    session alone. Never dispatch its `deferred` suffix yourself.
 3. If `batch.exit` is present, finish cleanup. Otherwise, while
    `session.more` is true, call `session.step .resume` and process its
@@ -60,7 +64,9 @@ the supplied interpreter enforces the host's own policy.
    message budget. Yield to the host scheduler between budgets if needed.
    Queue external arrivals in the host until the continuation is drained.
 4. Once idle, honor frame demand and `wakeAt` on the session's monotone
-   nanosecond timeline. Submit `.clock now` when due. Submit `.native e`
+   nanosecond timeline. Submit `.clock now` when due. Always submit
+   `.clock now` with a fresh reading before `.native e` for a pointer event
+   (see "Protected buttons" below). Submit `.native e`
    for a decoded input from the trusted host event source, `.appearance a`
    for preferences or `.scale s` for a density change. Never fabricate
    user activation from document data. Do not spin on blocked commands.
@@ -68,6 +74,96 @@ the supplied interpreter enforces the host's own policy.
 5. Every successful step returns `.ok (next, batch)`. A call in the wrong
    order returns `.error` without consuming input. Keep the original
    session and event, correct the ordering and retry.
+   `.error (.limitExceeded kind n bound)` with the kind `commands`,
+   `commandBytes`, `activations` or `nodes` means that the program asked for
+   more than the session may keep. See the next section.
+
+## Limits of a session, and limits of the host
+
+A session keeps some things between two calls, and it bounds them itself.
+Before a turn is kept, `Session.step` and `Embed.startChecked` ask five questions:
+
+| Kept in the session | Limit | Default |
+| --- | --- | --- |
+| Commands that wait, with those that this turn decided | `Limits.commands` | 65 536 |
+| Bytes of text in them | `Limits.commandBytes` | 64 MiB |
+| Live user activations | `Limits.activations` | 65 536 |
+| Messages that found no room in the queue of the session | `Limits.nodes` | 1 048 576 |
+| Subscriptions, with the shortcuts of a `.commands` (`Sub.total`) | `Limits.nodes` | 1 048 576 |
+
+A turn over a limit is an error. Nothing is cut, nothing is handed out, and you
+still have the session from before. The drivers of the toolkit treat this as the
+end of the program, and so may you.
+
+- If you had submitted fresh input, the same input fails again until something else has
+  made room: the end of a task, the answer to an effect, a timer, or for the
+  activations a later `.clock`. You may submit those first and retry. Or submit
+  `.native (.window .closed)` and drain the end. It is asked like any other input, so it
+  is refused if the last commands of the program do not fit either. Then drop the session.
+- If you had submitted `.resume`, `session.more` is still true. So no other input is
+  accepted, and the same `.resume` fails again. Cancel your tasks and drop the
+  session.
+
+A turn with the exit code is never refused. So the last output cannot fail for a limit.
+Every other turn is asked, also after `.closed` or `.disconnected`: answers to effects
+can still come then, and a program could answer each with more commands.
+`Session.ended` tells whether the exit code is out. Drop the session then.
+
+`embed_step_admission`, `embed_backlog_bounded`, `embed_lists_bounded` and
+`embed_backlog_progress` in `LeanGtk.Proofs` state this for every run of a session.
+
+The session cannot see what the host keeps. The host must bound this itself:
+
+- **Its queue of external arrivals**, which grows while `session.more` is true.
+  Pointer moves may be joined (see "Protected buttons" for the condition).
+  Presses, releases and keys may not be dropped.
+- **Its own copies of `batch.ops`.** One batch has at most `Limits.commands`
+  operations, and one more for a paste. The session holds at most
+  `Limits.eventQueue` tasks and as many effects without an answer. But an
+  operation without an answer (`.clipboardRead`, `.fieldPaste`,
+  `.privileged` and `.announce`) leaves the session at once, and the next turn may bring
+  as many again. If your desktop is slower than the program, limit what
+  waits for it and refuse the rest. An unanswered read does no harm.
+- **Replies.** Take one reply for each task and effect. A reply to an unknown identifier does
+  nothing, but it waits in your queue.
+- **Texts of the clipboard**, by `Clipboard.decode lim`. A `.clipboardReply message`
+  is a value of the program, whose size the session cannot measure.
+- **Batches and pixels.** `batch.present` belongs to the host after the
+  call. Copy it to the window or drop it. Do not collect batches.
+- **Startup.** The commands and the model that you pass exist before the check.
+  The shortcuts of the runtime configuration are never counted.
+- **Work of the program.** One call of `update` or of the scene runs to its end. No limit
+  stops it or measures the model, an effect or what a function has captured.
+
+## Protected buttons
+
+A protected button takes a press only after the pointer has rested on it for
+`Limits.secureDelay`. [protected-buttons.md](protected-buttons.md) says how an
+application protects a button; here the setting is `routing.secure` in the `host`
+of the runtime's configuration. The session has no clock of its own. It counts the rest
+from the last `.clock` input, so the rule is as good as these readings:
+
+- Read the monotone clock when a pointer event arrives, submit `.clock now`,
+  and then submit the event. Do this for each move, crossing, scroll and press.
+  Several events that arrived together may share one reading.
+- Without this a press can come too early. Example: the last reading was 0 ms.
+  The pointer reaches the button at 600 ms and the host sends no reading. The
+  host then sends 610 ms and a press. The session sees a rest of 610 ms, but
+  the real rest was 10 ms.
+- A press counts as made when you read it. If it waited while your program was
+  busy, the session cannot know that. The drivers for X11, Wayland,
+  Windows and macOS check the time stamps of the display for this
+  (`Spec.press_made`, `Spec.native_press_made`). A session does not.
+- If the host skips waiting pointer samples, it must first ask
+  `Runtime.Latency.allowed` and must call `Runtime.Latency.interrupt` after
+  the skip. A session does not skip any by itself.
+
+- A press that lasts `Limits.secureHold` (10 s) is cancelled by the `.clock` reading
+  that reaches the limit. So submit a reading before the release too, or a longer
+  press still counts. The limit is one of the deadlines of the session.
+
+`Spec.secure_press_reachable_single` and `Spec.secure_hold_reachable_single` state
+what is proved. Their times are the readings that the host submitted, not real time.
 
 ## Complete operations
 
@@ -124,6 +220,19 @@ the same ticket does nothing either (`LeanGtk.Proofs.field_paste_stale`). A
 host that ignores the operation loses only the paste.
 
 A `match` on all cases of `Embed.Op` or `Embed.Input` needs the new case.
+
+## No restricted applications
+
+A session cannot run under a restricted profile. `Embed.startRestricted` takes one and always returns
+`Error.unsupported`, so there is no session, no picture and no operation. The reason is the answer to
+`.clipboardRead k`: the host makes a message from the text, and the session cannot check that this message
+belongs to a live grant or was made from the text of that read. `LeanGtk.Proofs.embed_restricted_refused`
+states both. `Embed.start` is for applications that the host trusts with its answers. Do not call it in place
+of a refused start.
+
+Use `Driver.runRestricted` for a restricted application. It runs on Linux X11 only. For any other host or
+adapter (`.win32`, `.appKit`, `.linuxWayland`, `.embedded`) it fails before it opens a window or runs the
+program (`Driver.runRestricted_refused`).
 
 ## What C-0 covers
 

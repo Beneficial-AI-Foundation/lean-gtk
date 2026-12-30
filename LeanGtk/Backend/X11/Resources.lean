@@ -455,21 +455,10 @@ def negotiates : Sequence.Operation → Bool
   | .graphics (.queryExtension _) | .xkb .. | .keySymbols .. => true
   | _ => false
 
-/-- Such a request is sent as it was given, and no other request becomes one. -/
-theorem issue_negotiates (info : Setup.Info) (s : Ids.State lim) (seq : Sequence.State)
-    (caps : Request.Caps) (op : Sequence.Operation) (auth : List Handle) (tag : Nat)
-    (out : Submitted lim) (ok : issue info s seq caps op auth tag = .ok (some out))
-    (normal : out.sent.entry.sync = false)
-    (h : negotiates op = true ∨ negotiates out.op = true) : out.op = op := by
-  have filled (n : Nat) (op' : Sequence.Operation) (f : fill s n op = .ok op')
-      (h : negotiates op = true ∨ negotiates op' = true) : op' = op := by
-    unfold fill at f
-    split at f
-    case h_10 => cases f; rfl
-    all_goals
-      simp only [bind,Except.bind,pure,Except.pure] at f
-      split at f <;> cases f
-      simp [negotiates] at h
+private theorem issue_filled {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) : fill s seq.next op = .ok out.op := by
   simp only [issue,submit,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i v eq
@@ -502,7 +491,151 @@ theorem issue_negotiates (info : Setup.Info) (s : Ids.State lim) (seq : Sequence
           unfold validate at checked
           repeat' split at checked
           all_goals first | contradiction | (cases checked; rfl)
-        rw [same] at h ⊢
-        exact filled _ _ f h
+        rw [same]
+        exact f
+
+/-- Filling creation identifiers does not change the window operation's
+opcode. A synchronization packet instead uses GetInputFocus. -/
+theorem issue_window_opcode {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : WindowRequest} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps (.window op) auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) :
+    ∃ actual, out.op = .window actual ∧ actual.opcode = op.opcode := by
+  have filled (n : Nat) (actual : Sequence.Operation) (f : fill s n (.window op) = .ok actual) :
+      ∃ a, actual = .window a ∧ a.opcode = op.opcode := by
+    unfold fill at f
+    generalize eq : Sequence.Operation.window op = op' at f
+    split at f
+    case h_10 => cases f; exact ⟨_,eq.symm,rfl⟩
+    all_goals
+      cases eq <;> try contradiction
+    all_goals
+      simp only [bind,Except.bind,pure,Except.pure] at f
+      split at f <;> cases f
+      exact ⟨_,rfl,rfl⟩
+  exact filled _ _ (issue_filled ok normal)
+
+/-- A new segment gets its identifier, and the request is otherwise sent as it was given. -/
+theorem issue_attach {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {e : Shm.Extension} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps (.shm e (.attachFd 0)) auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) : ∃ id, out.op = .shm e (.attachFd id) := by
+  have f := issue_filled ok normal
+  simp only [fill,bind,Except.bind,pure,Except.pure] at f
+  split at f <;> try contradiction
+  exact ⟨_,(Except.ok.inj f).symm⟩
+
+/-- Such a request is sent as it was given, and no other request becomes one. -/
+theorem issue_negotiates (info : Setup.Info) (s : Ids.State lim) (seq : Sequence.State)
+    (caps : Request.Caps) (op : Sequence.Operation) (auth : List Handle) (tag : Nat)
+    (out : Submitted lim) (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false)
+    (h : negotiates op = true ∨ negotiates out.op = true) : out.op = op := by
+  have filled (n : Nat) (op' : Sequence.Operation) (f : fill s n op = .ok op')
+      (h : negotiates op = true ∨ negotiates op' = true) : op' = op := by
+    unfold fill at f
+    split at f
+    case h_10 => cases f; rfl
+    all_goals
+      simp only [bind,Except.bind,pure,Except.pure] at f
+      split at f <;> cases f
+      simp [negotiates] at h
+  exact filled _ _ (issue_filled ok normal) h
+
+/-- RandR has no resource placeholder. Only a forced synchronization can
+replace the requested operation. -/
+theorem issue_randr {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {ext : RandR.Extension} {root : UInt32} {v : Option RandR.Version}
+    {op : RandR.Operation} {auth : List Handle} {tag : Nat} {out : Submitted lim}
+    (ok : issue info s seq caps (.randr ext root v op) auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) : out.op = .randr ext root v op :=
+  (Except.ok.inj (show (Except.ok (Sequence.Operation.randr ext root v op) : Result _) = .ok out.op from issue_filled ok normal)).symm
+
+/-- Filling an ID placeholder cannot synthesize a RandR operation. -/
+theorem issue_randr_source {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {ext : RandR.Extension} {root : UInt32} {v : Option RandR.Version}
+    {op : RandR.Operation} {auth : List Handle} {tag : Nat} {out : Submitted lim}
+    {request : Sequence.Operation} (ok : issue info s seq caps request auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) (h : out.op = .randr ext root v op) :
+    request = .randr ext root v op := by
+  have f := issue_filled ok normal
+  rw [h] at f
+  unfold fill at f
+  split at f
+  case h_10 => exact Except.ok.inj f
+  all_goals
+    simp only [bind,Except.bind,pure,Except.pure] at f
+    split at f <;> cases f
+
+/-- Filling creation IDs preserves the expected reply kind. A displaced
+startup operation cannot claim a barrier's GetInputFocus response. -/
+theorem issue_reply {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) : out.sent.entry.reply = (op.pending tag).reply := by
+  have actual := (Sequence.State.issue_push (issue_ok _ _ _ _ _ _ _ _ ok).1).2.2 normal
+  rw [actual]
+  have f := issue_filled ok normal
+  unfold fill at f
+  split at f
+  case h_10 => rw [Except.ok.inj f]
+  all_goals
+    simp only [bind,Except.bind,pure,Except.pure] at f
+    split at f <;> try contradiction
+    rw [← Except.ok.inj f]
+    rfl
+
+
+/-- Only void creation requests allocate placeholder IDs. In particular
+a non-barrier startup read retains its complete pending entry, including
+the opcode and the window to which an error would refer. -/
+theorem issue_pending {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} {kind}
+    (ok : issue info s seq caps op auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) (typed : (op.pending tag).reply = some kind) :
+    out.sent.entry = op.pending tag := by
+  rw [(Sequence.State.issue_push (issue_ok _ _ _ _ _ _ _ _ ok).1).2.2 normal]
+  have f := issue_filled ok normal
+  unfold fill at f
+  split at f
+  case h_10 => rw [Except.ok.inj f]
+  all_goals contradiction
+
+/-- An ownership claim has no generated IDs. The queued bytes encode
+exactly the selected window, selection and X server timestamp. -/
+theorem issue_owner {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {auth : List Handle} {tag : Nat} {out : Submitted lim} {w a t}
+    (ok : issue info s seq caps (.window (.setSelectionOwner w a t)) auth tag = .ok (some out))
+    (normal : out.sent.entry.sync = false) :
+    (WindowRequest.setSelectionOwner w a t).encode lim caps = .ok out.sent.bytes := by
+  have filled : out.op = .window (.setSelectionOwner w a t) :=
+    (Except.ok.inj (show (Except.ok (Sequence.Operation.window (.setSelectionOwner w a t)) :
+      Result _) = .ok out.op from issue_filled ok normal)).symm
+  have encoded := (issue_ok _ _ _ _ _ _ _ _ ok).2.2.1
+  rw [filled] at encoded
+  exact encoded
+
+/-- New identifiers do not make a request for a selection. So the packet is one whole request, and it
+is SetSelectionOwner only if that was asked for. -/
+theorem issue_plain {info : Setup.Info} {s : Ids.State lim} {seq : Sequence.State}
+    {caps : Request.Caps} {op : Sequence.Operation} {auth : List Handle} {tag : Nat}
+    {out : Submitted lim} (ok : issue info s seq caps op auth tag = .ok (some out))
+    (other : op.claims = false) : Sequence.Plain out.sent.bytes := by
+  have valid := issue_ok _ _ _ _ _ _ _ _ ok
+  refine Sequence.State.issue_plain valid.1 ?_
+  by_cases sync : out.sent.entry.sync = true
+  · have rest := valid.2.2.2
+    rw [ite_eq_left sync] at rest
+    rw [rest.2.2]; rfl
+  have f := issue_filled ok (by simpa using sync)
+  unfold fill at f
+  split at f
+  case h_10 => rw [← Except.ok.inj f]; exact other
+  all_goals
+    simp only [bind,Except.bind,pure,Except.pure] at f
+    split at f <;> try contradiction
+    rw [← Except.ok.inj f]
+    rfl
 
 end LeanGtk.X11.Resources

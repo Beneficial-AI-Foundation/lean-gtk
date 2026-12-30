@@ -159,6 +159,8 @@ int lgtk_burst_send(const lgtk_burst_step *steps, size_t count) {
             break;
         default: break;
         }
+        // A record about the pointer says that it has no time.
+        if (e.tag >= LGTK_MAC_ENTER && e.tag <= LGTK_MAC_SCROLL) e.stamped = LGTK_MAC_UNSTAMPED;
         if (!(said_kinds & (1u << s->kind)) && (s->kind != LGTK_BURST_PINCH || s->b)) {
             said_kinds |= 1u << s->kind;
             size_t n = strlen(said);

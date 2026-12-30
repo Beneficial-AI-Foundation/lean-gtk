@@ -231,6 +231,85 @@ theorem run_valid (lim : Limits) (s : State) (raw : List RawEvent) :
     Valid lim s (run lim s raw).events (run lim s raw).state :=
   loop_valid lim raw s s [] (.nil _)
 
+/-- A stream is validated one input after the other. -/
+theorem run_cons (lim : Limits) (s : State) (e : RawEvent) (es : List RawEvent) :
+    run lim s (e :: es) = ⟨(run lim (step lim s e).state es).state,
+      (step lim s e).events ++ (run lim (step lim s e).state es).events⟩ := by
+  have go (raw : List RawEvent) : ∀ (s : State) (rev : List Event),
+      loop lim s rev raw = ⟨(loop lim s [] raw).state,rev.reverse ++ (loop lim s [] raw).events⟩ := by
+    induction raw with
+    | nil => intro s rev; simp [loop]
+    | cons e es ih =>
+      intro s rev
+      rw [loop,ih,loop,ih (rev := (step lim s e).events.reverseAux [])]
+      simp [List.reverseAux_eq]
+  unfold run
+  rw [loop,go]
+  simp [List.reverseAux_eq]
+
+/-- Without input nothing happens. -/
+theorem run_nil (lim : Limits) (s : State) : run lim s [] = ⟨s,[]⟩ := rfl
+
+/-- A stream of one input is one step. -/
+theorem run_one (lim : Limits) (s : State) (e : RawEvent) : run lim s [e] = step lim s e := by
+  rw [run_cons,run_nil]
+  simp
+
+/-- An input that is no barrier and no pinch is delivered as it is or not at all. -/
+theorem step_plain (lim : Limits) (s : State) (raw : RawEvent) (calm : raw.resets = false)
+    (still : ∀ p, raw ≠ .magnify p) : step lim s raw =
+      if s.Allows (raw.clamp lim) then ⟨s.advance ⟨raw.clamp lim,false⟩,[⟨raw.clamp lim,false⟩]⟩ else ⟨s,[]⟩ := by
+  have calm : (raw.clamp lim).resets = false := by
+    cases raw with
+    | window w => cases w <;> simp_all [RawEvent.clamp,RawEvent.resets]
+    | _ => rfl
+  have refused : State.refuse lim s (raw.clamp lim) = ⟨s,[]⟩ := by
+    cases raw with
+    | magnify p => exact absurd rfl (still p)
+    | window w => cases w <;> rfl
+    | _ => rfl
+  unfold step
+  dsimp only
+  rw [ite_eq_right (by simp [calm]),refused]
+
+/-- So everything that is delivered of such inputs is one of them. -/
+theorem run_plain (lim : Limits) {raw : List RawEvent} (calm : ∀ e ∈ raw, e.resets = false)
+    (still : ∀ e ∈ raw, ∀ p, e ≠ .magnify p) (s : State) :
+    ∀ e ∈ (run lim s raw).events, ∃ x ∈ raw, e = ⟨x.clamp lim,false⟩ := by
+  induction raw generalizing s with
+  | nil => intro e m; rw [run_nil] at m; cases m
+  | cons x xs ih =>
+    intro e m
+    rw [run_cons,step_plain lim s x (calm x (.head _)) (still x (.head _))] at m
+    rcases List.mem_append.mp m with m | m
+    · split at m
+      · exact ⟨x,.head _,by simpa using m⟩
+      · cases m
+    · obtain ⟨y,has,eq⟩ := ih (fun e m => calm e (.tail _ m)) (fun e m => still e (.tail _ m)) _ e m
+      exact ⟨y,.tail _ has,eq⟩
+
+/-- They deliver no more than they are. -/
+theorem run_plain_length (lim : Limits) {raw : List RawEvent} (calm : ∀ e ∈ raw, e.resets = false)
+    (still : ∀ e ∈ raw, ∀ p, e ≠ .magnify p) (s : State) : (run lim s raw).events.length ≤ raw.length := by
+  induction raw generalizing s with
+  | nil => rw [run_nil]; exact Nat.le_refl 0
+  | cons x xs ih =>
+    rw [run_cons,step_plain lim s x (calm x (.head _)) (still x (.head _))]
+    have k := ih (fun e m => calm e (.tail _ m)) (fun e m => still e (.tail _ m))
+    split <;> simp only [List.length_append,List.length_cons,List.length_nil] <;>
+      exact Nat.le_trans (Nat.add_le_add_left (k _) _) (by omega)
+
+/-- Every repair is marked as one. -/
+theorem repairs_synthetic (lim : Limits) (s : State) : ∀ e ∈ repairs lim s, e.synthetic = true := by
+  intro e m
+  simp only [repairs,cancelPinch,List.mem_append,List.mem_map] at m
+  rcases m with (⟨_,_,rfl⟩ | ⟨_,_,rfl⟩) | m
+  · rfl
+  · rfl
+  · split at m
+    · cases List.mem_singleton.mp m; rfl
+    · cases m
+
 /-- The state after a whole stream is the fold of the single steps. -/
 theorem run_state (lim : Limits) (s : State) (raw : List RawEvent) :
     (run lim s raw).state = raw.foldl (fun s e => (step lim s e).state) s := by
@@ -250,6 +329,49 @@ theorem step_reset (lim : Limits) (s : State) (raw : RawEvent) (h : raw.resets =
     | window w => cases w <;> simp [RawEvent.resets, RawEvent.clamp] at *
     | _ => contradiction
   simp [step, hc, h]
+
+/-- Only an input of the pointer gives a genuine event of the pointer. What the validator makes up is
+marked. -/
+theorem step_pointer (lim : Limits) (s : State) (raw : RawEvent) (q : PointerEvent)
+    (other : ∀ p, raw ≠ .pointer p) : (⟨.pointer q,false⟩ : Event) ∉ (step lim s raw).events := by
+  intro mem
+  cases calm : raw.resets with
+  | true =>
+    rw [step_reset lim s raw calm] at mem
+    rcases List.mem_append.mp mem with mem | mem
+    · exact Bool.noConfusion (repairs_synthetic lim s _ mem)
+    · have eq := congrArg Event.raw (List.mem_singleton.mp mem)
+      exact other q eq.symm
+  | false =>
+    have shape : ∀ p, raw.clamp lim ≠ .pointer p := by
+      intro p eq
+      cases raw with
+      | pointer p => exact other p rfl
+      | window w => cases w <;> cases eq
+      | _ => cases eq
+    have made : ∀ e ∈ cancelPinch lim s, e.synthetic = true := by
+      intro e mem
+      obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem
+      rfl
+    unfold step at mem
+    dsimp only at mem
+    generalize raw.clamp lim = e at mem shape
+    have only : (⟨.pointer q,false⟩ : Event) ∉ ([⟨e,false⟩] : List Event) := fun mem =>
+      shape q (congrArg Event.raw (List.mem_singleton.mp mem)).symm
+    split at mem
+    · rcases List.mem_append.mp mem with mem | mem
+      · exact Bool.noConfusion (repairs_synthetic lim s _ mem)
+      · exact only mem
+    split at mem
+    · exact only mem
+    unfold State.refuse at mem
+    split at mem
+    · split at mem
+      · rcases List.mem_append.mp mem with mem | mem
+        · exact Bool.noConfusion (made _ mem)
+        · exact only mem
+      · cases mem
+    · cases mem
 
 /-- A channel whose events must alternate: one specific button, the window boundary or the pinch. -/
 inductive Channel where
@@ -338,5 +460,93 @@ theorem Valid.before {lim : Limits} {s t : State} (pre : List Event) (e : Event)
     | cons hr ha tail =>
       obtain ⟨u,prev,ok⟩ := ih tail
       exact ⟨u,.cons hr ha prev,ok⟩
+
+/-! ## Work (Plan.md §4.10 B-1) -/
+
+/-- The charge of a step: the list of held buttons is searched, copied into repairs and shortened, each a
+fixed number of times, and the events are put before the earlier ones. -/
+def stepCost (lim : Limits) (s : State) (raw : RawEvent) : Nat :=
+  8 * s.held.length + 32 + (step lim s raw).events.length
+
+private def loopW (lim : Limits) (s : State) (rev : List Event) : List RawEvent → Batch × Nat
+  | [] => (⟨s,rev.reverse⟩,rev.length + 1)
+  | e :: es =>
+    let b := step lim s e
+    let x := loopW lim b.state (b.events.reverseAux rev) es
+    (x.1,stepCost lim s e + x.2)
+
+/-- `run` with a count, input by input. -/
+def runW (lim : Limits) (s : State) (raw : List RawEvent) : Batch × Nat := loopW lim s [] raw
+
+/-- The counted text gives what `run` gives. -/
+theorem runW_result (lim : Limits) (s : State) (raw : List RawEvent) : (runW lim s raw).1 = run lim s raw := by
+  have go (raw : List RawEvent) : ∀ (s : State) (rev : List Event),
+      (loopW lim s rev raw).1 = loop lim s rev raw := by
+    induction raw with
+    | nil => exact fun _ _ => rfl
+    | cons e es ih => exact fun _ _ => ih _ _
+  exact go raw s []
+
+/-- One input delivers at most the repairs and itself, and holds at most one button more. -/
+theorem step_size (lim : Limits) (s : State) (raw : RawEvent) :
+    (step lim s raw).events.length ≤ s.held.length + 3 ∧
+    (step lim s raw).state.held.length ≤ s.held.length + 1 := by
+  have pinch : (cancelPinch lim s).length ≤ 1 := by
+    unfold cancelPinch; cases s.pinch <;> simp
+  unfold step
+  dsimp only
+  split
+  · simp only [repairs,List.length_append,List.length_map,List.length_cons,List.length_nil]
+    split <;> simp only [List.length_cons,List.length_nil] <;> omega
+  · split
+    · refine ⟨by simp,?_⟩
+      unfold State.advance
+      have := List.length_erase_le (a := (0 : UInt8)) (l := s.held)
+      repeat' split
+      all_goals first
+        | (simp only [List.length_cons]; omega)
+        | exact Nat.le_trans (List.length_erase_le ..) (Nat.le_succ _)
+    · rw [(State.refuse_kept ..).2]
+      unfold State.refuse
+      repeat' split
+      all_goals simp only [List.length_append,List.length_cons,List.length_nil]; omega
+
+/-- The events of a stream, and the buttons held after it. -/
+theorem run_size (lim : Limits) (raw : List RawEvent) : ∀ s : State,
+    (run lim s raw).events.length ≤ raw.length * (s.held.length + raw.length + 3) ∧
+    (run lim s raw).state.held.length ≤ s.held.length + raw.length := by
+  induction raw with
+  | nil => intro s; simp [run_nil]
+  | cons e es ih =>
+    intro s
+    obtain ⟨a,b⟩ := step_size lim s e
+    obtain ⟨c,d⟩ := ih (step lim s e).state
+    rw [run_cons]
+    simp only [List.length_append,List.length_cons]
+    refine ⟨?_,by omega⟩
+    have more := Nat.mul_le_mul_left es.length
+      (show (step lim s e).state.held.length + es.length + 3 ≤ s.held.length + (es.length + 1) + 3 by omega)
+    rw [Nat.succ_mul]
+    omega
+
+/-- The count is explicit in the inputs and the held buttons. -/
+theorem runW_cost (lim : Limits) (s : State) (raw : List RawEvent) :
+    (runW lim s raw).2 ≤ raw.length * (10 * (s.held.length + raw.length) + 40) + 1 := by
+  have go (raw : List RawEvent) : ∀ (s : State) (rev : List Event), (loopW lim s rev raw).2 ≤
+      rev.length + raw.length * (10 * (s.held.length + raw.length) + 40) + 1 := by
+    induction raw with
+    | nil => intro s rev; simp [loopW]
+    | cons e es ih =>
+      intro s rev
+      obtain ⟨a,b⟩ := step_size lim s e
+      have k := ih (step lim s e).state ((step lim s e).events.reverseAux rev)
+      have more := Nat.mul_le_mul_left es.length (show 10 * ((step lim s e).state.held.length + es.length) + 40 ≤
+        10 * (s.held.length + (es.length + 1)) + 40 by omega)
+      simp only [List.reverseAux_eq,List.length_append,List.length_reverse] at k
+      have split : (es.length + 1) * (10 * (s.held.length + (es.length + 1)) + 40) = _ := Nat.succ_mul ..
+      simp only [loopW,stepCost,List.length_cons,List.reverseAux_eq]
+      omega
+  have := go raw s []
+  simpa [runW] using this
 
 end LeanGtk.Validator

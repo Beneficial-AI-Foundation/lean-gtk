@@ -1,6 +1,8 @@
 import LeanGtk.Backend.Wayland.Backend
 import LeanGtk.View.Primitives
 import Tests.Kit.Suite
+import Tests.Wayland.Seat
+import LeanGtk.Backend.Wayland.Loop
 
 /-! # The clipboard in a session, as frames (Plan.md §4.10 B-4, B-6;
 docs/wayland-clipboard-plan.md §5.6)
@@ -430,19 +432,452 @@ private def backend (fonts : LayoutFonts lim) : Check Unit := do
     | .ok (t,_) => throw s!"accepted, keymap {t.keymapBytes}"
     | .error e => need s!"{e}" ((toString e).endsWith "unknown sender")
 
+/-! ## Bytes for the seat, through the backend and the loop (docs/readers-wayland.md)
+
+The stream is written by hand, without the library's encoder. The compositor gives no numbers back, so the seat
+is 7, the window is 8 to 10, the pointer 11 and the keyboard 12. -/
+
+namespace Raw
+open Tests.Wayland.Seat (word wire)
+
+/-- A program that says each key and each change of the focus. -/
+private def program : Program Nat String String Nat where
+  init := (0,[])
+  update what n := (n,[.app what])
+  scene _ := Window "Test" (Text "x")
+  subscriptions _ := [
+    .rawKeys fun k => s!"{if k.down then "down" else "up"} {k.physical}{if k.modifiers.shift then " shifted" else ""}",
+    .windowEvents fun e => match e with
+      | .focus on => if on then "focus" else "blur"
+      | _ => "other"]
+
+/-- The compositor has this global. A string has its length with the zero, and is filled up to whole words. -/
+private def global (name : Nat) (iface : String) (version : Nat) : ByteArray :=
+  let text := iface.toUTF8.data.toList ++ [0]
+  let text := text ++ List.replicate ((4 - text.length % 4) % 4) 0
+  let size := 8 + 4 + 4 + text.length + 4
+  (([2,size*65536,name,iface.utf8ByteSize+1].flatMap (word false)) ++ text ++ word false version).toByteArray
+
+/-- Four globals, the end of the list, the devices of the seat and the size of the window. -/
+private def opening : ByteArray :=
+  global 41 "wl_compositor" 6 ++ global 42 "xdg_wm_base" 6 ++ global 43 "wl_shm" 1 ++ global 44 "wl_seat" 9 ++
+    wire false 3 0 [100]
+
+private def devices : ByteArray := wire false 6 0 [0] ++ wire false 7 0 [3] ++ wire false 9 0 [27]
+
+/-- One key, 30, and shift. -/
+private def file (key : String := "a,A") : ByteArray :=
+  s!"xkb_keymap\{xkb_keycodes\{<A>=38;};xkb_symbols\{key <A>\{[{key}]};};};\x00".toUTF8
+
+private def header (size : Nat) (format : Nat := 1) : ByteArray := wire false 12 0 [format,size]
+
+private abbrev B := LeanGtk.Wayland.Backend.State Nat String String Nat lim
+
+/-- One input and all that follows from it. -/
+private def drain (input : LeanGtk.Result (B × LeanGtk.Backend.Output String String)) :
+    LeanGtk.Result (B × List Event) := do
+  let mut events := []
+  let mut (s,out) ← (input : LeanGtk.Result (B × LeanGtk.Backend.Output String String))
+  for _ in [:200] do
+    for o in out.outputs do events := events ++ o.events
+    if !out.more then return (s,events)
+    (s,out) ← Backend.step s .pump
+  let _ := s
+  throw (.protocol "test" "never idle")
+
+private def feed (s : B) (bytes : ByteArray) : LeanGtk.Result (B × List Event) := drain (Backend.step s (.display bytes))
+private def give (s : B) (bytes : ByteArray) : LeanGtk.Result (B × List Event) := drain (Backend.keymap s bytes)
+
+/-- A window with both devices that waits for the descriptor of a keymap. -/
+private def waiting (fonts : LayoutFonts lim) (size : Nat := file.size) (format : Nat := 1)
+    (asks : String → Bool := fun _ => false) : LeanGtk.Result B := do
+  let (s,_) ← Backend.start program {fonts,width := 32,height := 32} (asks := asks)
+  let (s,_) ← feed s opening
+  let (s,_) ← feed s devices
+  return (← feed s (header size format)).1
+
+/-- One message for each kind of event of the two devices and the seat, and what the program gets of it. A pointer
+event waits for the end of its group. -/
+private def story : List (ByteArray × List RawEvent) :=
+  let at_ : Point := ⟨⟨128⟩,⟨192⟩⟩
+  let to : Point := ⟨⟨256⟩,⟨192⟩⟩
+  let shift : Modifiers := {shift := true}
+  [(wire false 12 1 [5,8,0],[.window (.focus true)]),
+   (wire false 11 0 [6,8,512,768],[]), (wire false 11 5 [],[.pointer ⟨.enter,at_,{},none⟩]),
+   (wire false 11 2 [1000,1024,768],[]), (wire false 11 5 [],[.pointer ⟨.move,to,{},some 1000⟩]),
+   (wire false 12 4 [7,1,0,0,0],[]),
+   (wire false 11 3 [8,1001,0x110,1],[]), (wire false 11 5 [],[.pointer ⟨.down 1,to,shift,some 1001⟩]),
+   (wire false 11 3 [9,1002,0x110,0],[]), (wire false 11 5 [],[.pointer ⟨.up 1,to,shift,some 1002⟩]),
+   (wire false 11 6 [0],[]), (wire false 11 8 [0,1],[]), (wire false 11 4 [1003,0,2560],[]), (wire false 11 7 [1003,0],[]),
+   (wire false 11 5 [],[.scroll ⟨to,⟨⟨0⟩,⟨640⟩⟩,shift,true⟩]),
+   (wire false 12 3 [10,1004,30,1],[.key ⟨30,.character 'A',true,shift,false,.plain⟩,.text (.commit "A")]),
+   (wire false 12 3 [11,1005,30,0],[.key ⟨30,.character 'A',false,shift,false,.plain⟩]),
+   (wire false 12 5 [25,600],[]), (wire false 7 1 [6,0x74616573,0x30],[]),
+   (wire false 11 1 [12,8],[]), (wire false 11 5 [],[.pointer ⟨.leave,to,{},none⟩]),
+   (wire false 12 2 [13,8],[.window (.focus false)])]
+
+/-- The story in one piece, and then in two, cut at every byte. After the first piece the program has got what the
+whole messages in it say, and the backend waits with the rest. -/
+private def pieces (fonts : LayoutFonts lim) : Check Unit := do
+  let s ← lift (waiting fonts)
+  need "the descriptor" (s.keymapBytes == some file.size)
+  let (s,_) ← lift (give s file)
+  let whole := story.foldl (fun b x => b ++ x.1) .empty
+  let told := fun n => Id.run do
+    let mut (size,events) := (0,([] : List RawEvent))
+    for (b,e) in story do
+      if size + b.size ≤ n then (size,events) := (size+b.size,events ++ e) else return (size,events)
+    return (size,events)
+  let plain := fun (es : List Event) => es.filterMap fun e => match e.raw with
+    | .window (.resized _) | .window .expose => none
+    | raw => some raw
+  let (_,events) ← lift (feed s whole)
+  need s!"the whole story: {repr (plain events)}" (plain events == (told whole.size).2 && events.all (!·.synthetic))
+  for n in [:whole.size+1] do
+    let (size,want) := told n
+    let (t,first) ← lift (feed s (whole.extract 0 n))
+    let (rest,place) := t.unread
+    need s!"cut at {n}: {repr (plain first)}" (plain first == want)
+    need s!"cut at {n}: what waits" (t.settled && t.halted.isNone && rest.extract place rest.size == whole.extract size n)
+    let (t,second) ← lift (feed t (whole.extract n whole.size))
+    need s!"cut at {n}: the rest" (plain (first ++ second) == (told whole.size).2 && t.unread.2 == t.unread.1.size)
+
+/-- What the program gets while Shift is down for a password prompt, from the pointer and from the release of the key that asked.
+With `asks` the press of the key 30 is a question to the authentication service. Without it this is the control. -/
+private def shifted (fonts : LayoutFonts lim) (asks : Bool) : LeanGtk.Result (List (List RawEvent)) := do
+  let s ← waiting fonts (asks := fun e => asks && e == "down 30")
+  let (s,_) ← give s file
+  let shift (on : Nat) := wire false 12 4 [20,on,0,0,0]
+  let ended := wire false 11 5 []
+  let mut (s,_) ← feed s (wire false 12 1 [5,8,0] ++ wire false 11 0 [6,8,512,768] ++ ended ++ wire false 12 3 [7,1000,30,1])
+  let mut heard := []
+  for part in [some (shift 1 ++ wire false 12 3 [8,1001,30,0]),
+      some (wire false 11 2 [1002,1024,768] ++ ended),
+      some (wire false 11 4 [1003,0,2560] ++ ended),
+      none,
+      -- Two presses in one group. The first one ends the time in which keys are kept away.
+      some (wire false 11 3 [9,1004,0x110,1] ++ wire false 11 3 [10,1005,0x110,0] ++ ended),
+      some (wire false 11 2 [1006,512,768] ++ ended),
+      some (wire false 12 3 [11,1007,30,1])] do
+    match part with
+    | some bytes =>
+      let (t,events) ← feed s bytes
+      (s,heard) := (t,heard ++ [events.map (·.raw)])
+    | none =>
+      if let some id := s.keys.questions[0]? then s := (← drain (Backend.step s (.acknowledge id))).1
+  return heard
+
+private def modifiers (fonts : LayoutFonts lim) : Check Unit := do
+  let at_ : Point := ⟨⟨128⟩,⟨192⟩⟩
+  let to : Point := ⟨⟨256⟩,⟨192⟩⟩
+  let shift : Modifiers := {shift := true}
+  let story := fun (c : Char) (m : Modifiers) => [[RawEvent.key ⟨30,.character c,false,m,false,.plain⟩],
+    [.pointer ⟨.move,to,m,some 1002⟩],[.scroll ⟨to,⟨⟨0⟩,⟨640⟩⟩,m,true⟩],
+    [.pointer ⟨.down 1,to,m,some 1004⟩,.pointer ⟨.up 1,to,shift,some 1005⟩],[.pointer ⟨.move,at_,shift,some 1006⟩],
+    [.key ⟨30,.character 'A',true,shift,false,.plain⟩,.text (.commit "A")]]
+  let free ← lift (shifted fonts false)
+  need s!"without a question: {repr free}" (free == story 'A' shift)
+  let kept ← lift (shifted fonts true)
+  need s!"while keys are kept away: {repr kept}" (kept == story 'a' {})
+
+/-- A program that says each key and each frame. -/
+private def framed : Program Nat String String Nat where
+  init := (0,[])
+  update what n := (n,[.app what])
+  scene _ := Window "Test" (Text "x")
+  subscriptions _ := [
+    .rawKeys fun k => s!"{if k.down then "down" else "up"} {k.physical}{if k.repeat then " again" else ""}",
+    .frames fun f => s!"frame {f.time}"]
+
+/-- Two letters, 30 and 48, and Shift, 42. -/
+private def letters : ByteArray :=
+  "xkb_keymap{xkb_keycodes{<A>=38;<S>=50;<B>=56;};xkb_symbols{key <A>{[a,A]};key <S>{[Shift_L]};key <B>{[b,B]};};};\x00".toUTF8
+
+/-- One call and all that follows from it: what the program says in each turn, and when it wants the clock. -/
+private def turns (input : LeanGtk.Result (B × LeanGtk.Backend.Output String String)) :
+    LeanGtk.Result (B × List (List String) × Option Instant) := do
+  let mut said := []
+  let mut (s,out) ← (input : LeanGtk.Result (B × LeanGtk.Backend.Output String String))
+  for _ in [:200] do
+    said := said ++ out.outputs.toList.map fun o =>
+      o.records.filterMap fun r => match r.request with | .app _ e => some e | _ => none
+    if !out.more then return (s,said,out.wakeAt)
+    (s,out) ← Backend.step s .pump
+  throw (.protocol "test" "never idle")
+
+/-- The window has the keyboard, and these keys go down and up. With `asks` the press of 30 is a question to the
+authentication service. -/
+private def typing (fonts : LayoutFonts lim) (asks : Bool) (keys : List (Nat × Nat)) :
+    LeanGtk.Result (B × List (List String) × Option Instant) := do
+  let (s,_) ← Backend.start framed {fonts,width := 32,height := 32} (asks := fun e => asks && e == "down 30")
+  let (s,_) ← turns (Backend.step s (.clock 1000000000))
+  let (s,_) ← turns (Backend.step s (.display opening))
+  let (s,_) ← turns (Backend.step s (.display devices))
+  let (s,_) ← turns (Backend.step s (.display (header letters.size)))
+  let (s,_) ← turns (Backend.keymap s letters)
+  turns (Backend.step s (.display ((keys.map fun (code,on) => wire false 12 3 [7,1000,code,on]).foldl (· ++ ·)
+    (wire false 12 1 [5,8,0]))))
+
+/-- A key goes down after the key 30 and stays down. Then the same calls come: twice at the time of a repeat, and the clock
+a second later. The turns of the program in each. -/
+private def heldKey (fonts : LayoutFonts lim) (asks : Bool) (code : Nat) : LeanGtk.Result (List (List (List String))) := do
+  let (s,_) ← typing fonts asks [(30,1),(30,0),(code,1)]
+  let (s,one,_) ← turns (Backend.repeated s 1660000000)
+  let (s,two,_) ← turns (Backend.repeated s 1700000000)
+  let (_,three,_) ← turns (Backend.step s (.clock 2700000000))
+  return [one,two,three]
+
+/-- While keys are kept away, a letter that is held gives the program no more turns than Shift or a key that the keymap does not
+have. Without the question it does. -/
+private def silent (fonts : LayoutFonts lim) : Check Unit := do
+  let still := [[],[],[["frame 0"]]]
+  let kept ← lift ([48,42,99].mapM (heldKey fonts true))
+  need s!"kept away: {repr kept}" (kept == [still,still,still])
+  let free ← lift ([48,42,99].mapM (heldKey fonts false))
+  need s!"without a question: {repr free}" (free.drop 1 == [still,still] &&
+    (free.headD []).all (·.length > 0) && (free.headD []).flatten.flatten.contains "down 48 again")
+
+/-- The key that asks stays down. The program had got it, but its repeats are kept away too, and the frames keep their
+time. After the answer a press of the pointer lets keys pass, and the next repeat comes. After each one the next is
+later. -/
+private def resumed (fonts : LayoutFonts lim) : Check Unit := do
+  let (s,said,wake) ← lift (typing fonts true [(30,1)])
+  need s!"the question: {repr said}" (said.flatten == ["down 30"] && s.keys.holding && wake.isSome)
+  let mut s := s
+  for at_ in [1660000000,1700000000] do
+    need "a repeat is due" (s.repeatAt.any (· ≤ at_))
+    let (t,said,next) ← lift (turns (Backend.repeated s at_))
+    need s!"kept away: {repr said}" (said == [] && t.keys.holding)
+    need "the frames keep their time" (next == wake)
+    need "the next is later" (t.repeatAt.any (at_ < ·))
+    s := t
+  let some id := s.keys.questions[0]? | throw "no question"
+  let (t,_) ← lift (turns (Backend.step s (.acknowledge id)))
+  let (t,_) ← lift (turns (Backend.step t (.display (wire false 11 0 [6,8,512,768] ++ wire false 11 5 [] ++
+    wire false 11 3 [9,1004,0x110,1] ++ wire false 11 5 []))))
+  need "keys pass" !t.keys.holding
+  let (t,said,_) ← lift (turns (Backend.repeated t 1740000000))
+  need s!"it goes on: {repr said}" (said.flatten.contains "down 30 again" && t.repeatAt.any (1740000000 < ·))
+
+/-- Two lists of events that may wait in the same state: two letters, one of them with Shift, and the pointer with and without
+Shift. While keys are kept away the program gets the same of both (`Spec.auth_delivery_only`), and otherwise not. -/
+private def exchanged (fonts : LayoutFonts lim) : Check Unit := do
+  let list := fun (code : UInt32) (c : Char) (m : Modifiers) => ([.key ⟨code,.character c,true,m,false,.plain⟩,
+    .text (.commit c.toString),.key ⟨code,.character c,false,m,false,.plain⟩,
+    .pointer ⟨.enter,⟨⟨128⟩,⟨192⟩⟩,m,none⟩] : List RawEvent).map fun raw => (⟨raw,false⟩ : Event)
+  let played := fun (asks : Bool) (es : List Event) => do
+    let (s,_) ← lift (typing fonts asks [(30,1),(30,0)])
+    let mut said := []
+    let mut s := s.withQueue es
+    for _ in [:20] do
+      if s.settled then return said
+      let (t,out) ← lift (Backend.step s .pump)
+      said := said ++ [(out.display.data,out.outputs.map fun o => repr (o.events,o.records.length))].map fun x => s!"{repr x.1} {x.2}"
+      s := t
+    throw "never idle"
+  let (one,two) := (list 48 'b' {},list 30 'A' {shift := true})
+  let (a,b) := (← played true one,← played true two)
+  need s!"kept away: {a} and {b}" (a == b && a.length == 4)
+  need "not without a question" ((← played false one) != (← played false two))
+
+private def exactly {α : Type} (what : String) (want : Error) : LeanGtk.Result α → Check Unit
+  | .ok _ => throw s!"{what}: accepted"
+  | .error e => need s!"{what}: {e}" (e == want)
+
+/-- The backend stands at a keymap until its bytes come, and takes only as many as were announced. -/
+private def descriptor (fonts : LayoutFonts lim) : Check Unit := do
+  let own := Error.protocol "Wayland backend"
+  let s ← lift (waiting fonts)
+  need "it stands" (!s.settled && s.keymapBytes == some file.size && s.halted.map (·.objectId) == some 12)
+  let key := wire false 12 1 [5,8,0] ++ wire false 12 3 [11,1005,30,1]
+  exactly "an event before the bytes" (own "descriptor required") (feed s key)
+  exactly "one byte less" (own "wrong descriptor size") (give s (file.extract 0 (file.size-1)))
+  exactly "one byte more" (own "wrong descriptor size") (give s (file.push 0))
+  let (t,_) ← lift (give s file)
+  exactly "a second time" (own "unexpected descriptor") (give t file)
+  let (_,events) ← lift (feed t key)
+  need "the key" (events.any fun e => e.raw matches .key ⟨30,.character 'a',true,_,false,_⟩)
+  -- With one byte of the text changed, and as a format that nobody knows.
+  let bad := (file.extract 0 (file.size-2)).push 0x23 |>.push 0
+  exactly "a malformed text" (.protocol "Wayland XKB" "unexpected character") (give s bad)
+  for format in [0,2] do
+    let s ← lift (waiting fonts bad.size format)
+    let (t,_) ← lift (give s bad)
+    let (_,events) ← lift (feed t key)
+    need s!"format {format} has no keys" (events.all fun e => !(e.raw matches .key _ | .text _))
+  -- Too much, before any byte of it is asked for.
+  exactly "4097 bytes" (.limitExceeded .displayReply 4097 4096) (waiting fonts 4097)
+  need "4096 bytes" ((← lift (waiting fonts 4096)).keymapBytes == some 4096)
+  -- Events that are cut short or go on end the connection.
+  let end_ := fun what => Error.malformed "Wayland arguments" what
+  exactly "a short key" (end_ 12 "need 4 byte(s), 0 left") (feed t (wire false 12 3 [11,1005,30]))
+  exactly "a long key" (end_ 16 "trailing bytes or invalid arguments") (feed t (wire false 12 3 [11,1005,30,1,0]))
+  exactly "nobody" (.malformed "Wayland" 0 "null sender") (feed t (wire false 0 3 [11,1005,30,1]))
+
+/-! ### The loop with a small host -/
+
+private abbrev L := LeanGtk.Wayland.Loop.State Nat String String Nat Nat Nat lim
+
+private structure Host where
+  packets : List (ByteArray × UInt32)
+  /-- What is in each descriptor, the oldest first. The native code reads as much as it is asked for. -/
+  files : List ByteArray
+  asked : List UInt32 := []
+  sent : ByteArray := .empty
+  said : List String := []
+  now : Instant
+
+private abbrev H := StateM Host
+
+private def host : LeanGtk.Wayland.Loop.Ops H String String Nat Nat Nat where
+  now := return (← get).now
+  connect _ _ := return 1
+  close _ := pure ()
+  poll _ writing _ := do
+    let h ← get
+    return if writing then 2 else if h.packets.isEmpty then 0 else 1
+  recv _ _ := do
+    let p :: packets := (← get).packets | return none
+    modify fun h => {h with packets}
+    return some p
+  take _ n := do
+    let file := (← get).files.headD .empty
+    modify fun h => {h with files := h.files.drop 1,asked := h.asked ++ [n]}
+    return file.extract 0 n.toNat
+  alloc _ _ _ := pure ()
+  write _ _ _ _ := pure ()
+  dispose _ _ := pure ()
+  send _ bytes start length _ := do
+    modify fun h => {h with sent := h.sent ++ bytes.extract start.toNat (start+length).toNat}
+    return length
+  jobs := {
+    effect := fun text => do modify (fun h => {h with said := h.said ++ [text]}); return none
+    launch := fun _ => return 0
+    check := fun _ => return none
+    cancel := fun _ => pure () }
+  pipe _ _ := pure ()
+  pipeRead _ _ _ := return .ok none
+  pipeDrop _ _ := pure ()
+  sink _ _ := return .error 9
+  sinkWrite _ _ _ _ _ := return .error 9
+  sinkClose _ _ := pure ()
+
+/-- The numbers of all keyboards that the program has asked the seat 7 for. -/
+private def Host.keyboards (h : Host) : List Nat := Id.run do
+  let word := fun n => (List.range 4).foldl (fun x k => x + (h.sent[n+k]?.getD 0).toNat * 256^k) 0
+  let mut (place,found) := (0,[])
+  for _ in [:200] do
+    if h.sent.size < place+8 then break
+    if word place == 7 && word (place+4) % 65536 == 1 then found := found ++ [word (place+8)]
+    place := place + word (place+4) / 65536
+  return found
+
+/-- Run until the loop would sleep with nothing more to come. -/
+private def run (s : L) : H (LeanGtk.Result (L × UInt32)) := do
+  let mut s := s
+  for _ in [:2000] do
+    if (← get).packets.isEmpty then
+      if let .ok (.poll _ false ms _) := s.plan (← get).now then
+        if ms > 0 then return .ok (s,ms)
+    match ← LeanGtk.Wayland.Loop.perform host s with
+    | .ok (.inr next) => s := next
+    | .ok (.inl _) => return .error (.protocol "test" "the end")
+    | .error e => return .error e
+  return .error (.protocol "test" "too long")
+
+/-- The wait for a descriptor in nanoseconds. A constant, so that it is made once and not at each call. -/
+@[noinline] private def tenSeconds : Nat := 10000000000
+
+/-- The clock at the start of a run. A constant, so that it is made once and not at each call. -/
+@[noinline] private def firstClock : Nat := 71000000000
+
+/-- The loop after a start, and what comes then. -/
+private def play (fonts : LayoutFonts lim) (epoch : Nat) (packets : List (ByteArray × UInt32)) (files : List ByteArray) :
+    LeanGtk.Result (L × UInt32) × Host :=
+  let first : List (ByteArray × UInt32) := [(opening,0),(devices,0)]
+  match LeanGtk.Wayland.Loop.start program {backend := {fonts,width := 32,height := 32,controlMotion := false}
+                                            path := "/tmp/none",poolBudget := 65536} with
+  | .error e => (.error e,{packets,files,now := epoch})
+  | .ok s => run s {packets := first ++ packets,files,now := epoch}
+
+private def loop (fonts : LayoutFonts lim) (epoch : Nat) : Check Unit := do
+  let play := play fonts epoch
+  let size := file.size
+  let ask := size.toUInt32
+  let enter := wire false 12 1 [5,8,0]
+  let key := wire false 12 3 [11,1005,30,1]
+  -- The descriptor comes with the first bytes of its event, with the last, and after it.
+  for packets in [[((header size).extract 0 1,(1 : UInt32)),((header size).extract 1 16 ++ enter ++ key,1)],
+      [((header size).extract 0 15,0),((header size).extract 15 16 ++ enter ++ key,1)],
+      [(header size,0),(enter ++ key,1)]] do
+    let (result,h) := play packets [file]
+    discard (lift result)
+    need s!"a key: {h.said}" (h.said == ["focus","down 30"] && h.asked == [ask])
+  -- A longer file. Only the announced bytes are asked for, and count.
+  let (result,h) := play [(header size ++ enter ++ key,1)] [file ++ "xkb".toUTF8]
+  discard (lift result)
+  need "a longer file" (h.said == ["focus","down 30"] && h.asked == [ask])
+  -- A keymap that is no good ends the run, before the events behind it.
+  for (what,file,why) in [("no zero",file.extract 0 (size-1),"missing terminator"),
+      ("UTF-8",⟨#[0xff]⟩ ++ file.extract 1 size,"invalid UTF-8"),
+      ("a zero",file.extract 0 5 ++ ⟨#[0]⟩ ++ file.extract 6 size,"NUL"),
+      ("no codes","xkb_keymap{xkb_symbols{};};\x00".toUTF8,"missing keycodes")] do
+    let (result,h) := play [(header file.size ++ enter ++ key,1)] [file]
+    exactly what (.protocol "Wayland XKB" why) result
+    need s!"{what}: nothing said" (h.said.isEmpty && h.asked == [file.size.toUInt32])
+    -- The keyboard was destroyed meanwhile. The bytes are taken and mean nothing, and a new keyboard works.
+    let late := wire false 7 0 [1] ++ header file.size
+    let again := wire false 7 0 [3]
+    let (result,h) := play [(late,1),(again,0)] [file]
+    let (s,_) ← lift result
+    need s!"{what}, for a keyboard that is gone" (h.said.isEmpty && h.asked == [file.size.toUInt32])
+    let [12,number] := h.keyboards | throw s!"keyboards {h.keyboards}"
+    let next := wire false number 0 [1,size] ++ wire false number 1 [5,8,0] ++ wire false number 3 [11,1005,30,1]
+    let (result,h) := (run s) {h with packets := [(next,1)],files := [Raw.file]}
+    discard (lift result)
+    need s!"{what}, then a new keyboard: {h.said}" (h.said == ["focus","down 30"] && h.asked.length == 2)
+  -- The file has fewer bytes than were announced: the native code refuses it, and the loop as well.
+  let (result,_) := play [(header (size+1) ++ enter,1)] [file]
+  exactly "a shorter file" (.protocol "Wayland backend" "wrong descriptor size") result
+  let (result,h) := play [(header 4097,1)] [file]
+  exactly "too long" (.limitExceeded .displayReply 4097 4096) result
+  need "nothing was read" h.asked.isEmpty
+  -- Without the descriptor the loop waits for ten seconds and then ends.
+  let (result,h) := play [(header size,0)] [file]
+  let (s,ms) ← lift result
+  need s!"ten seconds: {ms}" (ms == 10000 && h.asked.isEmpty)
+  let late := tenSeconds
+  need "one nanosecond before" ((s.plan (epoch+late-1)).toOption.any fun a => a matches .poll _ false 1 _)
+  match s.plan (epoch+late) with
+  | .ok _ => throw "still waiting"
+  | .error e => need s!"too late: {e}" (e == .protocol "Wayland transport" "startup, write or descriptor timeout")
+  let (result,h) := (run s) {h with packets := [(enter ++ key,1)],now := epoch+late-1}
+  discard (lift result)
+  need "in time" (h.said == ["focus","down 30"] && h.asked == [ask])
+
+end Raw
+
 /-- The clipboard and the seat of a session, driven by frames. -/
 def suite : Suite where
   name := "wayland.session"
   run := do
     let font ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
     let .ok face := Face.parse lim font | return ← expect "Wayland session font" false
+    let start := Raw.firstClock
     let mut failed := 0
     for (what,result) in [("the global in versions 1 to 9, and the close",versions),
         ("no global, a late one",without),("no seat",seatless),
         ("the seat is withdrawn and there is a new one",replaced),
         ("selection, enter and leave",focus),("the last serial",serials),
         ("send, cancelled and keymap",sends),("copy and read in one turn",together),
-        ("a send without a source ends the backend",backend (LayoutFonts.single face))] do
+        ("a send without a source ends the backend",backend (LayoutFonts.single face)),
+        ("the events of the seat cut at every byte",Raw.pieces (LayoutFonts.single face)),
+        ("no modifier from a password prompt",Raw.modifiers (LayoutFonts.single face)),
+        ("no turn from the repeat of a key for a password prompt",Raw.silent (LayoutFonts.single face)),
+        ("a repeat goes on after a password prompt",Raw.resumed (LayoutFonts.single face)),
+        ("another key waits during a password prompt",Raw.exchanged (LayoutFonts.single face)),
+        ("the bytes of a keymap in the backend",Raw.descriptor (LayoutFonts.single face)),
+        ("a keymap in the loop",Raw.loop (LayoutFonts.single face) start)] do
       let why := match result with | .ok () => "" | .error e => s!" ({e})"
       failed := failed + (← expect (what ++ why) result.isOk)
     return failed
