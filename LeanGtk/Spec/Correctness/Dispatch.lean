@@ -62,7 +62,8 @@ def dispatch_repair : Prop :=
 /-- PRIMARY SPEC
 A genuine down on an eligible live target opens the obligation. Motion follows
 the refreshed owner anywhere, even outside the window. A matching physical
-release reaches the same lifetime and clears the grab (H-4). -/
+release reaches the same lifetime and clears the grab. If the stamps say that a protected view was held for
+`Limits.secureHold` or longer, it reaches it as a cancellation (`Grab.Recipient.overheld`, H-4, H-8). -/
 def dispatch_pointer : Prop :=
   ∀ (μ : Type) (lim : Limits) (ctx : Grab.Context μ lim) (now : Nat) (p : Point)
       (mods : Modifiers) (stamp : Option UInt32) (q : Grab.Recipient μ lim),
@@ -77,14 +78,16 @@ def dispatch_pointer : Prop :=
       let released := Grab.step ctx (some h) now ⟨.pointer sample,false⟩
       q.owner = h.recipient.owner ∧ Grab.token moving.state = Grab.token (some h) ∧
       moving.deliveries = [⟨q,.input move⟩] ∧ released.state = none ∧
-      ∃ tap, released.deliveries = [⟨q,.up h.button sample tap⟩]
+      if q.overheld sample then released.deliveries = [⟨q,.cancel h.button⟩]
+      else ∃ tap, released.deliveries = [⟨q,.up h.button sample tap⟩]
 
 /-- SECONDARY SPEC
 When a press counts as a tap. A control is a node of the kind button: buttons,
 switches, checkboxes, segments, steppers, links and the rows of lists and menus.
 A genuine release of the primary button is a tap on a control exactly if the
 frontmost target at the release is the lifetime that was pressed, however long the
-press was and wherever the pointer went in between. On any other view a tap needs
+press was and wherever the pointer went in between. Only a protected control has a longest time, here by the
+stamps of the display (`Grab.Recipient.overheld`). On any other view a tap needs
 the same, and also satisfies the configured movement and time limits.
 Paired device timestamps measure elapsed milliseconds with wraparound.
 Without paired readings, host time bounds the duration (H-6). -/
@@ -96,7 +99,7 @@ def dispatch_tap_bounds : Prop :=
     let out := (Grab.step ctx (some h) now ⟨.pointer sample,false⟩).deliveries
     let over := (Grab.pick ctx p).map Grab.Recipient.owner = some h.recipient.owner
     (Grab.refresh ctx h.recipient = some q → q.target.node.source.kind = .button →
-      h.button = ctx.primary → ∃ tap, out = [⟨q,.up h.button sample tap⟩] ∧ (tap = true ↔ over)) ∧
+      h.button = ctx.primary → q.overheld sample = false → ∃ tap, out = [⟨q,.up h.button sample tap⟩] ∧ (tap = true ↔ over)) ∧
     (out = [⟨q,.up h.button sample true⟩] → h.button = ctx.primary ∧ over ∧
       (q.target.node.source.kind ≠ .button → ∃ stroke first, h.gesture = .held stroke first ∧
         stroke.peak ≤ ctx.slop ^ 2 ∧ Gesture.Press.distSq stroke.start.pos p ≤ ctx.slop ^ 2 ∧

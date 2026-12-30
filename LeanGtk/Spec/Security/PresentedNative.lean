@@ -127,7 +127,7 @@ def native_secure_hold : Prop :=
         Watched mode p cfg.host.routing.accept pre watch ∧
         let now := e.prior.host.clock.now
         let told := (if e.restarted then [.restart] else []) ++ before.filterMap (Notice.ofEvent now)
-        HeldShort (watch.next cfg.host.routing.accept told) now b d.recipient
+        HeldShort (watch.next cfg.host.routing.accept told) now b d.recipient q.gestureTimeMs
 
 /-- PRIMARY SPEC
 H-4. In every run of a native driver, everything that was given to the targets of the pointer is one trace of

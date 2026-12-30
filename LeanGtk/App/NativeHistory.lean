@@ -1082,7 +1082,7 @@ theorem Feed.up (f : Feed μ ρ) {host : Host.Config μ lim} {a : Watch μ lim} 
     (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
     ∃ pre post, f.events s = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
       let told := a.next host.routing.accept (pre.filterMap (Notice.ofEvent s.host.clock.now))
-      ∃ g, d.recipient.press = some g ∧
+      ∃ g, d.recipient.press = some g ∧ Grab.tooLong lim g.stamp q.gestureTimeMs = false ∧
       (∃ v, told.screen = .shown v ∧ SecureAction.Stands v.root d.recipient.owner.id g) ∧
       ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time g ∧
         (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by

@@ -42,8 +42,8 @@ theorem dispatch_pointer : Spec.dispatch_pointer := by
 by the press recognizer's validity check. -/
 theorem dispatch_tap_bounds : Spec.dispatch_tap_bounds := by
   intro μ lim ctx h now p mods stamp q sample out over
-  refine ⟨fun live kind primary => ⟨_,Grab.control_tap ctx h now p mods stamp q live
-    (by simp [Grab.control,kind]) primary,?_⟩,fun tap => ?_⟩
+  refine ⟨fun live kind primary soon => ⟨_,Grab.control_tap ctx h now p mods stamp q live
+    (by simp [Grab.control,kind]) primary soon,?_⟩,fun tap => ?_⟩
   · simp [over,Grab.refresh_owner ctx _ _ live]
   · obtain ⟨primary,front,limits⟩ := Grab.tap_bounds ctx h now p mods stamp q tap
     exact ⟨primary,front,fun kind => limits (by simp [Grab.control,kind])⟩

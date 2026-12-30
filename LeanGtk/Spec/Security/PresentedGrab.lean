@@ -64,7 +64,8 @@ def grab_trace_single : Prop :=
 H-4, H-8. What an accepted event gives while a view holds the pointer, in any state. If the holder is
 still in the presented tree, then it gets the event, and nobody else gets anything, wherever the pointer
 is: over another view, outside the window or on the way out. The release of its button ends the grab, and
-one that the validator made up is a cancellation. The release is a tap only if the front view at its place
+one that the validator made up is a cancellation. So is one that comes `Limits.secureHold` or longer after the press on a
+protected holder, by the stamps of the display (`Grab.Recipient.overheld`). The release is a tap only if the front view at its place
 is the holder. If the holder is no longer there, then it gets one cancellation first, and the event does
 what it does while nothing is held. -/
 def grab_continues : Prop :=
@@ -76,7 +77,7 @@ def grab_continues : Prop :=
       match e.raw with
       | .pointer p =>
         if p.action = .up h.button then
-          if e.synthetic then Route.sent cfg s e = [⟨q,.cancel h.button⟩]
+          if e.synthetic || q.overheld p then Route.sent cfg s e = [⟨q,.cancel h.button⟩]
           else ∃ tap, Route.sent cfg s e = [⟨q,.up h.button p tap⟩] ∧
             (tap = true → (Grab.pick ctx p.position).map Grab.Recipient.owner = some h.recipient.owner)
         else Route.sent cfg s e = [⟨q,.input e⟩] ∨ Route.sent cfg s e = [⟨q,.chord p⟩]
@@ -252,7 +253,7 @@ def secure_click_message : Prop :=
 /-- PRIMARY SPEC
 H-8. **What a press keeps stays the same until the hold ends.** After an accepted event somebody may hold the pointer. Then it is
 the same hold as before the event, with the same texts, message and command. Or the event is the press that began it, and what
-is kept is what the view showed and said at this moment. Only a protected view keeps something. A published view leaves the hold
+is kept is what the view showed and said at this moment, and the stamp of the press. Only a protected view keeps something. A published view leaves the hold
 with all this, or nobody holds the pointer afterwards. -/
 def secure_message_kept : Prop :=
   ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α),
@@ -262,7 +263,7 @@ def secure_message_kept : Prop :=
         (Grab.token s.grab = Grab.token t.grab ∧ t.pressed = s.pressed ∧ t.approvedCommand = s.approvedCommand) ∨
         ∃ p ctx r, e = ⟨.pointer p,false⟩ ∧ p.action = .down g.button ∧ Route.context cfg s = some ctx ∧
           Grab.pick ctx p.position = some r ∧ r.owner = g.recipient.owner ∧
-          t.pressed = (if cfg.secure r.target.id then some (.of r.target) else none) ∧
+          t.pressed = (if cfg.secure r.target.id then some (.of r.target p.gestureTimeMs) else none) ∧
           t.approvedCommand = if cfg.secure r.target.id then (Grab.commandOf r.target).bind used.table else none) ∧
     ∀ now root fresh, let t := (Route.present cfg s now root fresh).state
       t.grab = none ∨ Grab.token t.grab = Grab.token s.grab ∧ t.pressed = s.pressed ∧ t.approvedCommand = s.approvedCommand
@@ -290,7 +291,8 @@ def secure_change_ends : Prop :=
 /-- PRIMARY SPEC
 H-8. **If the text stays the same and nothing else ends the hold, the click counts**, and it sends the message of the press. The
 view may have been published again any number of times, also with another message. The release comes on an ordinary control
-(`Grab.control`) that is alive and in front at this place, before `Limits.secureHold` is over. No gesture recognizer and no drag
+(`Grab.control`) that is alive and in front at this place, before `Limits.secureHold` is over, by our clock and by the stamps
+of the display. If a stamp is missing, or the clock of the display went back, our clock decides alone (`Grab.tooLong`). No gesture recognizer and no drag
 competes for it. -/
 def secure_click_counts : Prop :=
   ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant)
@@ -298,11 +300,29 @@ def secure_click_counts : Prop :=
     cfg.handler = EventDispatch.controls → s.root = some root → s.grab = some h → h.recipient.press = some p →
     h.button = 1 → s.contest = none → s.transfer = none → s.dragClaim = none → 1 ∈ s.stream.held →
     release.action = .up 1 → RawEvent.clamp lim (.pointer release) = .pointer place →
+    Grab.tooLong lim p.stamp place.gestureTimeMs = false →
     let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
     Grab.refresh ctx h.recipient = some q → Grab.control q.target = true → Grab.pick ctx place.position = some r →
     r.owner = h.recipient.owner →
     let token := ((s.activation.tick lim now).observe ⟨.pointer place,false⟩).2
     ∀ m ∈ p.said s.approvedCommand token, m ∈ (Route.native cfg s now (.pointer release)).messages
+
+/-- PRIMARY SPEC
+H-4, H-8. **A press on a protected button is too long by the stamps of the display too.** Then the release is one cancellation,
+which sends nothing, and nobody holds the pointer afterwards. That is so also if the program was stuck and read the press and the
+release together, when little time passed between the two readings. A stamp counts milliseconds and wraps after 2³². With `d` from the press
+to the release, `d` of 2³¹ or more means that the clock of the display went back. Then, and if a stamp is missing, the stamps say nothing, and our
+own clock decides alone (`secure_hold_reachable`). `Anchored` holds in every run. `Limits.secureHold` zero is no limit. Windows and macOS give the router no
+stamps (docs/safety.md, H-8). -/
+def secure_stamps_short : Prop :=
+  ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (h : Grab.Held μ lim) (p : Grab.Press μ)
+    (ctx : Grab.Context μ lim) (q : Grab.Recipient μ lim) (release : PointerEvent) (a b : UInt32),
+    s.grab = some h → h.recipient.press = some p → Route.context cfg s = some ctx → Grab.refresh ctx h.recipient = some q →
+    release.action = .up h.button → p.stamp = some a → release.gestureTimeMs = some b →
+    let d := (b - a).toNat
+    d < 2 ^ 31 → 0 < lim.secureHold → lim.secureHold ≤ d * 1000000 →
+      Route.sent cfg s ⟨.pointer release,false⟩ = [⟨q,.cancel h.button⟩] ∧
+        (s.Anchored → (Route.after cfg s [⟨.pointer release,false⟩]).grab = none)
 
 /-- PRIMARY SPEC
 H-4, C-1. `grab_trace` for a scoped application, the default of a restricted launch. For each window

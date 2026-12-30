@@ -427,11 +427,11 @@ theorem secure_release_reachable_single : Spec.secure_release_reachable_single :
   exact ⟨pre,e,post,watch,press,split,part,input,down,clamped,watched,rest,watched.last.2⟩
 
 /-- `Watch.Pressed` with the claims about the screen and the time, in the words of the statement. -/
-private theorem held_short {μ : Type} {lim : Limits} {watch : Watch μ lim} {now : Instant} {b : UInt8}
+private theorem held_short {μ : Type} {lim : Limits} {watch : Watch μ lim} {now : Instant} {b : UInt8} {stamp : Option UInt32}
     {r : Grab.Recipient μ lim}
-    (h : ∃ p, r.press = some p ∧ (∃ v, watch.screen = .shown v ∧ SecureAction.Stands v.root r.owner.id p) ∧
+    (h : ∃ p, r.press = some p ∧ Grab.tooLong lim p.stamp stamp = false ∧ (∃ v, watch.screen = .shown v ∧ SecureAction.Stands v.root r.owner.id p) ∧
       ∃ time, watch.Pressed ⟨r.owner,b⟩ time p ∧ (0 < lim.secureHold → now < time + lim.secureHold)) :
-    Spec.HeldShort watch now b r := by
+    Spec.HeldShort watch now b r stamp := by
   obtain ⟨p,kept,shown,_,⟨before,press,rest,seen,made,rfl,first,⟨t,mem,own,eq⟩,all⟩,soon⟩ := h
   exact ⟨p,kept,shown,before,press,rest,seen,made,soon,first,⟨t,mem,own,by rw [eq]; rfl,by rw [eq]; rfl⟩,all⟩
 

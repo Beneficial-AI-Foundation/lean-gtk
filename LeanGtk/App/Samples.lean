@@ -139,7 +139,7 @@ samples. -/
 def Watch.Pressed (a : Watch μ lim) (k : Grab.Token) (time : Instant) (p : Grab.Press μ) : Prop :=
   ∃ before press rest, a.seen = before ++ .sample press :: rest ∧ (k.button,before.length) ∈ a.presses ∧
     press.time = time ∧ SecureAction.Uncovered press.ctx.root k.owner.id ∧
-    (∃ t ∈ HitTarget.frontToBack press.ctx.root, t.id = k.owner.id ∧ p = .of t) ∧
+    (∃ t ∈ HitTarget.frontToBack press.ctx.root, t.id = k.owner.id ∧ p = .of t p.stamp) ∧
     ∀ x, SecureAction.Observation.sample x ∈ rest → SecureAction.Stands x.ctx.root k.owner.id p
 
 /-- What the router knows of a hold is what the notices say. Only a protected holder has an approved press.
@@ -290,9 +290,9 @@ private theorem Watch.Guards.event {host : Host.Config μ lim} (subs : List (Sub
     have over : SecureAction.Uncovered v.root g.recipient.owner.id := by
       rw [← own]
       exact SecureAction.permit_clear ((Route.allowed_press _ _ _ _ _ ok).2 (secure.trans yes))
-    have there : ∃ t ∈ HitTarget.frontToBack v.root, t.id = g.recipient.owner.id ∧ Grab.Press.of q.target = .of t :=
+    have there : ∃ t ∈ HitTarget.frontToBack v.root, t.id = g.recipient.owner.id ∧ Grab.Press.of q.target p.gestureTimeMs = .of t p.gestureTimeMs :=
       ⟨_,Grab.pick_mem _ _ _ hit,congrArg (·.id) own,rfl⟩
-    have says : SecureAction.Says v.root g.recipient.owner.id (Grab.Press.of q.target).words :=
+    have says : SecureAction.Says v.root g.recipient.owner.id (Grab.Press.of q.target p.gestureTimeMs).words :=
       ⟨_,Grab.pick_mem _ _ _ hit,congrArg (·.id) own,rfl⟩
     have notice : Notice.ofEvent (μ := μ) (lim := lim) r.activation.now ⟨.pointer p,false⟩ =
         some (.moved r.activation.now (some p.position) (some g.button)) := by
@@ -741,18 +741,18 @@ theorem Watch.Holds.release {host : Host.Config μ lim} {a : Watch μ lim} {s : 
     (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
     ∃ pre post, es = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
       let told := a.next host.routing.accept (pre.filterMap (Notice.ofEvent s.host.clock.now))
-      ∃ g, d.recipient.press = some g ∧
+      ∃ g, d.recipient.press = some g ∧ Grab.tooLong lim g.stamp q.gestureTimeMs = false ∧
       (∃ v, told.screen = .shown v ∧ SecureAction.Stands v.root d.recipient.owner.id g) ∧
       ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time g ∧
         (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by
   obtain ⟨screen,_,clock,rfl,guards⟩ := h
-  obtain ⟨pre,post,split,action,held,same⟩ := Route.dealt_up _ _ es d b q tap mem up
+  obtain ⟨pre,post,split,action,held,same,near⟩ := Route.dealt_up _ _ es d b q tap mem up
   have now : (Route.after (Host.routing s.cfg.host s.subscriptions) {s.dispatchHost.route with
       activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} pre).activation.now =
         s.host.clock.now := (Route.after_watch _ _ pre).2.2.1.trans (tick_now _ _ clock)
   obtain ⟨_,soon,g,has,shown,pressed⟩ := (guards.routed screen clock pre rfl now _ held).2 secure
   rw [now] at soon
-  exact ⟨pre,post,split,action,g,same.trans has,shown,_,pressed,soon⟩
+  exact ⟨pre,post,split,action,g,same.trans has,by simpa [Grab.Recipient.overheld,same.trans has] using near,shown,_,pressed,soon⟩
 
 /-- The same for one input. -/
 theorem Watch.Holds.released {ρ : Type} {host : Host.Config μ lim} {a : Watch μ lim}
@@ -762,7 +762,7 @@ theorem Watch.Holds.released {ρ : Type} {host : Host.Config μ lim} {a : Watch 
     (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
     ∃ release, i = .native (.pointer release) ∧ release.action = .up b ∧
       RawEvent.clamp lim (.pointer release) = .pointer q ∧
-      ∃ g, d.recipient.press = some g ∧
+      ∃ g, d.recipient.press = some g ∧ Grab.tooLong lim g.stamp q.gestureTimeMs = false ∧
       (∃ v, a.screen = .shown v ∧ SecureAction.Stands v.root d.recipient.owner.id g) ∧
       ∃ time, a.Pressed ⟨d.recipient.owner,b⟩ time g ∧
         (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by

@@ -422,7 +422,7 @@ theorem Quiet.mute {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) (k : Nat)
     rw [Route.calls_pressed (Host.routing cfg []) token command r g has quiet.handler] at sent
     split at sent
     · obtain ⟨y,said,rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp sent)
-      obtain ⟨u,from',rfl⟩ := own.2 g has
+      obtain ⟨u,_,from',rfl⟩ := own.2 g has
       obtain ⟨n,mem,said⟩ := List.exists_of_findSome?_eq_some said
       obtain ⟨m,tap,rfl⟩ := Option.map_eq_some_iff.mp said
       have plain : m.Plain := by
@@ -674,7 +674,7 @@ private theorem took {account : String} {check : String → Outcome} {s : Runtim
         rcases List.mem_cons.mp here with same | around
         · rw [same] at tapped
           obtain ⟨y,tap,rfl⟩ := Option.map_eq_some_iff.mp tapped
-          obtain ⟨u,from',rfl⟩ := own.2 g has
+          obtain ⟨u,_,from',rfl⟩ := own.2 g has
           obtain ⟨n,mem,told⟩ := List.exists_of_findSome?_eq_some tap
           obtain ⟨m,hit,rfl⟩ := Option.map_eq_some_iff.mp told
           have plain : m.Plain := by
