@@ -239,4 +239,46 @@ theorem commands_total {subs : List (Sub μ)} {set : CommandSet μ} (mem : .comm
 
 end Sub
 
+/-! ## What subscriptions can say (review/PLAN.md §4b.inv) -/
+
+/-- Every message of these commands satisfies `Q`, with the token of the user's action or without it. -/
+structure CommandSet.Gives {μ : Type} (Q : μ → Prop) (set : CommandSet μ) : Prop where
+  shortcuts : ∀ b ∈ set.shortcuts.bindings, Q b.message
+  keys : ∀ f token, some f ∈ set.activated.keys → Q (f token)
+  rows : ∀ ref f token, (ref,some f) ∈ set.activated.rows → Q (f token)
+
+namespace Sub
+variable {μ : Type} {Q : μ → Prop}
+
+/-- Every message of this subscription satisfies `Q`. -/
+def Gives (Q : μ → Prop) : Sub μ → Prop
+  | .frames f => ∀ x, Q (f x)
+  | .every _ msg => Q msg
+  | .rawKeys f => ∀ x, Q (f x)
+  | .windowEvents f => ∀ x, Q (f x)
+  | .appearance f => ∀ x, Q (f x)
+  | .activated f => ∀ e token, Q (f e token)
+  | .scale f => ∀ x, Q (f x)
+  | .fullScreen f => ∀ on, Q (f on)
+  | .commands set => set.Gives Q
+  | .inWindow _ sub => sub.Gives Q
+
+theorem Gives.bare {sub : Sub μ} (h : sub.Gives Q) : sub.bare.Gives Q := by
+  induction sub with
+  | inWindow _ _ ih => exact ih h
+  | _ => exact h
+
+/-- What one window hears of a list has only messages of the list. -/
+theorem resolve_gives {subs : List (Sub μ)} (h : ∀ s ∈ subs, s.Gives Q) (here : WindowKey → Bool) :
+    ∀ s ∈ resolve here subs, s.Gives Q := by
+  rw [resolve_eq]
+  intro s mem
+  obtain ⟨t,here',rfl⟩ := List.mem_map.mp mem
+  unfold within
+  split
+  · exact (h t here').bare
+  · exact h t here'
+
+end Sub
+
 end LeanGtk

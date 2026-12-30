@@ -1,5 +1,6 @@
 import LeanGtk.App.Program
 import LeanGtk.Tree.Keyed
+import LeanGtk.Tree.Origin
 import LeanGtk.Tree.Paint
 import LeanGtk.View.Stateful
 
@@ -139,6 +140,25 @@ theorem buildWith_ok (prepare : Prepare μ) (cfg : Context lim) (p : Program σ 
   split at h <;> try contradiction
   cases h
   exact ⟨rfl,rfl,by assumption,rfl,_,by assumption,by assumption,by assumption,rfl⟩
+
+/-! ## Where the handlers of a frame come from (review/PLAN.md §4b.inv) -/
+
+/-- **The views of a frame have the handlers of the views that the program declares.** The old tree gives them
+only identities and state. -/
+theorem buildWith_every {P : Handlers μ → Prop} (silent : P {}) (cfg : Context lim) (p : Program σ μ ε ρ)
+    (old : Option (Retained μ)) (b : Batch σ μ ε) (f : Frame σ μ ε lim)
+    (scene : ∀ n ∈ (p.scene b.model).content.nodes, n.Every P) (h : buildWith keyed cfg p old b = .ok f) :
+    f.tree.Every P ∧ f.layout.root.Every P := by
+  obtain ⟨_,_,made,_,_,measured,placed,_,_⟩ := buildWith_ok _ _ _ _ _ _ h
+  have tree : f.tree.Every P := by
+    simp only [keyed,ViewM.checked,bind,Except.bind,pure,Except.pure] at made
+    split at made <;> try contradiction
+    rename_i n checked
+    split at checked <;> try contradiction
+    cases checked
+    rw [← Except.ok.inj made]
+    exact Reconcile.atPath_every _ _ _ (ViewM.one_every silent scene)
+  exact ⟨tree,Retained.toLayout_every tree measured placed⟩
 
 /-! ## No picture depends on a private text (review/PLAN.md §4b) -/
 

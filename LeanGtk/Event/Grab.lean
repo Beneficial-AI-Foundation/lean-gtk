@@ -356,6 +356,102 @@ theorem repair_target (ctx : Context μ lim) (s : State μ lim) (h : Held μ lim
   step_target ctx s 0 ⟨.text (.commit ""),false⟩ h (by
     simpa only [step,Batch.thenDo,route,RawEvent.resets,Bool.false_eq_true,↓reduceIte,idle] using kept)
 
+/-! What holds for every target of the tree and for the owner of the grab holds for every target that is told
+something. -/
+
+/-- The owner of the grab has the property. -/
+def Holds (R : HitTarget μ lim → Prop) (s : State μ lim) : Prop := ∀ h, s = some h → R h.recipient.target
+
+/-- The owner after a step, and everybody who was told something in it. -/
+def Batch.Tells (R : HitTarget μ lim → Prop) {start : Option Token} (b : Batch μ lim start) : Prop :=
+  Holds R b.state ∧ ∀ d ∈ b.deliveries, R d.recipient.target
+
+theorem finish_tells {R : HitTarget μ lim → Prop} {s : State μ lim} (held : Holds R s) : (finish s).Tells R := by
+  cases s with
+  | none => exact ⟨held,by simp [finish,idle]⟩
+  | some h =>
+    refine ⟨fun _ no => (nomatch no),?_⟩
+    simpa [finish] using held h rfl
+
+theorem repair_tells {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
+    (tree : ∀ t ∈ HitTarget.frontToBack ctx.root, R t) {s : State μ lim} (held : Holds R s) :
+    (repair ctx s).Tells R := by
+  cases s with
+  | none => exact ⟨held,by simp [repair,idle]⟩
+  | some h =>
+    simp only [repair]
+    split
+    · exact finish_tells held
+    · rename_i q found
+      exact ⟨fun x eq => by cases eq; exact tree _ (refresh_live _ _ _ found).1,by simp⟩
+
+/-- The view under the pointer is one of the tree. -/
+theorem pick_from {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
+    (tree : ∀ t ∈ HitTarget.frontToBack ctx.root, R t) {p : Point} {r : Recipient μ lim}
+    (h : pick ctx p = some r) : R r.target := tree _ (pick_mem ctx p r h)
+
+theorem step_tells {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
+    (tree : ∀ t ∈ HitTarget.frontToBack ctx.root, R t) {s : State μ lim} (held : Holds R s) (now : Nat)
+    (e : Event) : (step ctx s now e).Tells R := by
+  have nobody : Holds R (none : State μ lim) := fun _ no => nomatch no
+  have still (p : Point) (e : Event) : (observeIdle ctx p e).Tells R := by
+    unfold observeIdle
+    split
+    · exact ⟨nobody,by simp [idle]⟩
+    · rename_i found
+      exact ⟨nobody,by simpa using pick_from ctx tree found⟩
+  have routed {t : State μ lim} (held : Holds R t) : (route ctx now e t).Tells R := by
+    have silent : (idle t).Tells R := ⟨held,by simp [idle]⟩
+    unfold route
+    split
+    · exact finish_tells held
+    obtain ⟨raw,synthetic⟩ := e
+    cases t with
+    | some h =>
+      have own := held h rfl
+      have told (g : Gesture.Press.State) (sig : Signal) (obs : observation sig) : (track h g sig obs).Tells R := by
+        refine ⟨fun x eq => ?_,by simpa [track] using own⟩
+        cases eq
+        exact own
+      cases raw with
+      | pointer p =>
+        dsimp only
+        unfold heldPointer
+        dsimp only
+        repeat' split
+        all_goals first
+          | exact told ..
+          | exact finish_tells held
+          | (refine ⟨nobody,?_⟩; simpa using own)
+      | scroll p => exact told ..
+      | _ => exact silent
+    | none =>
+      cases raw with
+      | pointer p =>
+        obtain ⟨action,_,_,_⟩ := p
+        cases action with
+        | down b =>
+          cases synthetic with
+          | true => exact silent
+          | false =>
+            simp only [Bool.false_eq_true,↓reduceIte]
+            unfold start
+            split
+            · exact silent
+            · rename_i found
+              have own := pick_from ctx tree found
+              refine ⟨fun x eq => ?_,by simpa using own⟩
+              cases eq
+              exact own
+        | up b => exact silent
+        | _ => exact still ..
+      | scroll _ => exact still ..
+      | _ => exact silent
+  have first := repair_tells ctx tree held
+  have second := routed first.1
+  refine ⟨second.1,fun d mem => ?_⟩
+  exact (List.mem_append.mp mem).elim (first.2 d) (second.2 d)
+
 /-- Route a validated batch in order. A presentation change is repaired even
 when the validator suppressed every event in the batch. -/
 def run (ctx : Context μ lim) (s : State μ lim) (now : Nat) (es : List Event) :
@@ -490,6 +586,23 @@ def hoverChange (old next : Option (Recipient μ lim)) : List (Delivery μ lim) 
   if old.map Recipient.owner == next.map Recipient.owner then []
   else (old.toList.map fun r => ⟨r,.hover false⟩) ++
        (next.toList.map fun r => ⟨r,.hover true⟩)
+
+/-- The view that the pointer is over is one of the tree. -/
+theorem hoverAt_from {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
+    (tree : ∀ t ∈ HitTarget.frontToBack ctx.root, R t) (s : State μ lim) {p : Point} {r : Recipient μ lim}
+    (h : hoverAt ctx s p = some r) : R r.target := by
+  unfold hoverAt at h
+  cases s with
+  | none =>
+    simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at h
+    obtain ⟨q,found,_,_,eq⟩ := h
+    cases eq
+    exact pick_from ctx tree found
+  | some old =>
+    simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at h
+    obtain ⟨q,found,_,_,eq⟩ := h
+    cases eq
+    exact tree _ (refresh_live _ _ _ found).1
 
 /-- A genuine down on a live target starts a grab and delivers exactly one down. -/
 theorem starts (ctx : Context μ lim) (now : Nat) (b : UInt8) (p : Point)
