@@ -21,6 +21,13 @@ open WindowRoster
 
 variable {σ μ ε ρ : Type} {lim : Limits}
 
+/-- A check changes no window. -/
+theorem Scene.checked_windows {s : Scene μ} {lim : Limits} {scale : Scale} {ws : WindowSet μ}
+    (ok : s.checked lim scale = .ok ws) : ws.windows = s.windows := by
+  simp only [Scene.checked,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
 /-- What a program shows and answers, for each of its models. -/
 structure Program.Tells (P : σ → Owner → Handlers μ → Prop) (Q : σ → Owner → μ → Prop) (p : Program σ μ ε ρ) :
     Prop where
