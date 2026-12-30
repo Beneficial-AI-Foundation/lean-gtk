@@ -15,8 +15,8 @@ Durations are `Nat` nanoseconds (Plan.md §3.5). Six fields are the raster caps 
 `Raster.Config` (`Raster.Config.ofLimits`, `LeanGtk.Graphics.Flatten`) with safe-pdf's defaults.
 Seven fields bound the sound module (Plan.md §3.7, §4.15: `Lim.audioRate`,
 `Lim.audioQueue`, `Lim.audioWrite`, `Lim.audioReply`, `Lim.audioClip`, `Lim.audioStreams`,
-`Lim.audioVoices`). The last three bound what a program can make a session keep
-(`docs/resource-bounds.md`). They have default values, so a full record of the older fields still compiles.
+`Lim.audioVoices`). Three more bound what a program can make a session keep
+(`docs/resource-bounds.md`), and two bound the text of a password field (`docs/login-observer.md`). They have default values, so a full record of the older fields still compiles.
 
 `LimitKind` names one field, so an error can say which limit was exceeded; `Limits.get`
 reads the field a kind names. `Limits.WellFormed` (every limit positive) is decidable, and
@@ -96,6 +96,10 @@ inductive LimitKind where
   | commandBytes
   /-- `Limits.activations`: live user activations of one window. -/
   | activations
+  /-- `Limits.secretLength`: characters in a field for a secret. -/
+  | secretLength
+  /-- `Limits.secretCharacterBytes`: bytes in one character of a field for a secret. -/
+  | secretCharacterBytes
   deriving DecidableEq, Repr, Inhabited
 
 namespace LimitKind
@@ -107,7 +111,7 @@ def all : List LimitKind :=
    animDuration, springSettle,
    rasterTol, vSamples, curveSegCap, coordLimit, arcSegCap, maxDashSteps,
    audioRate, audioQueue, audioWrite, audioReply, audioClip, audioStreams, audioVoices,
-   commands, commandBytes, activations]
+   commands, commandBytes, activations, secretLength, secretCharacterBytes]
 
 /-- `all` lists every kind. -/
 theorem mem_all (k : LimitKind) : k ∈ all := by
@@ -153,6 +157,8 @@ def describe : LimitKind → String
   | commands => "commands of a session"
   | commandBytes => "command text bytes"
   | activations => "live user activations of a window"
+  | secretLength => "characters of a secret"
+  | secretCharacterBytes => "bytes of one character of a secret"
 
 instance : ToString LimitKind := ⟨describe⟩
 
@@ -231,6 +237,13 @@ structure Limits where
   commandBytes : Nat := 67108864
   /-- Most user activations of one window that have not expired. Default 65 536. -/
   activations : Nat := 65536
+  /-- Most characters (extended grapheme clusters) in a field for a secret, such as a password. Default 16 384.
+  Whoever lowers `paragraphBytes` should lower this too: the product with `secretCharacterBytes` should not be
+  above it. Otherwise a text can be refused because of its bytes, which shows more of it than its length. -/
+  secretLength : Nat := 16384
+  /-- Most bytes of UTF-8 in one character of such a field. A letter has 1 to 4 and the longest emoji about 40,
+  but a character may have any number of accents. Default 1 024. -/
+  secretCharacterBytes : Nat := 1024
   deriving DecidableEq, Repr
 
 namespace Limits
@@ -272,6 +285,8 @@ def default : Limits where
   commands := 65536             -- 2^16
   commandBytes := 67108864      -- 64 MiB
   activations := 65536          -- 2^16
+  secretLength := 16384         -- 2^14
+  secretCharacterBytes := 1024  -- 2^10, so a whole secret has at most 2^24 bytes
 
 instance : Inhabited Limits := ⟨default⟩
 
@@ -311,6 +326,8 @@ def get (l : Limits) : LimitKind → Nat
   | .commands => l.commands
   | .commandBytes => l.commandBytes
   | .activations => l.activations
+  | .secretLength => l.secretLength
+  | .secretCharacterBytes => l.secretCharacterBytes
 
 /-- A well-formed set of limits: every limit is positive, so every bounded structure can hold
 at least one element and every timer has a non-empty window. -/
@@ -322,7 +339,8 @@ def WellFormed (l : Limits) : Prop :=
   0 < l.rasterTol ∧ 0 < l.vSamples ∧ 0 < l.curveSegCap ∧ 0 < l.coordLimit ∧ 0 < l.arcSegCap ∧ 0 < l.maxDashSteps ∧
   0 < l.audioRate ∧ 0 < l.audioQueue ∧ 0 < l.audioWrite ∧ 0 < l.audioReply ∧ 0 < l.audioClip ∧
   0 < l.audioStreams ∧ 0 < l.audioVoices ∧
-  0 < l.commands ∧ 0 < l.commandBytes ∧ 0 < l.activations
+  0 < l.commands ∧ 0 < l.commandBytes ∧ 0 < l.activations ∧
+  0 < l.secretLength ∧ 0 < l.secretCharacterBytes
 
 instance (l : Limits) : Decidable l.WellFormed := by
   unfold WellFormed; infer_instance
@@ -331,7 +349,7 @@ instance (l : Limits) : Decidable l.WellFormed := by
 theorem wellFormed_iff (l : Limits) : l.WellFormed ↔ ∀ k : LimitKind, 0 < l.get k := by
   constructor
   · intro h k
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25, h26, h27, h28, h29, h30, h31, h32, h33, h34⟩ := h
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25, h26, h27, h28, h29, h30, h31, h32, h33, h34, h35, h36⟩ := h
     cases k <;> assumption
   · intro h
     exact ⟨h .side, h .nodes, h .treeDepth, h .children, h .paragraphBytes, h .undo,
@@ -339,7 +357,7 @@ theorem wellFormed_iff (l : Limits) : l.WellFormed ↔ ∀ k : LimitKind, 0 < l.
       h .msgsPerFrame, h .clipboard, h .displayReply, h .activationWindow, h .secureDelay,
       h .animDuration, h .springSettle, h .rasterTol, h .vSamples, h .curveSegCap, h .coordLimit, h .arcSegCap, h .maxDashSteps,
       h .audioRate, h .audioQueue, h .audioWrite, h .audioReply, h .audioClip, h .audioStreams,
-      h .audioVoices, h .commands, h .commandBytes, h .activations⟩
+      h .audioVoices, h .commands, h .commandBytes, h .activations, h .secretLength, h .secretCharacterBytes⟩
 
 /-- In well-formed limits every limit is positive. -/
 theorem WellFormed.get_pos {l : Limits} (h : l.WellFormed) (k : LimitKind) : 0 < l.get k :=

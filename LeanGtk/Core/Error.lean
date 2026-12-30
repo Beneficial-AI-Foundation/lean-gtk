@@ -32,6 +32,9 @@ inductive Error where
   /-- A peer (display server, D-Bus, …) named by `source` broke its protocol: `message`
   says how. -/
   | protocol (source : String) (message : String)
+  /-- A field for a secret, such as a password, refused a text. This says neither why nor how long the
+  text was, because everybody who sees the error would learn it. -/
+  | secretRefused
   deriving DecidableEq, Repr, Inhabited
 
 namespace Error
@@ -45,6 +48,7 @@ def toMessage : Error → String
   | invalidArgument what => s!"invalid argument: {what}"
   | notFound what => s!"not found: {what}"
   | protocol source message => s!"{source} protocol error: {message}"
+  | secretRefused => "a field for a secret refused a text"
 
 instance : ToString Error := ⟨toMessage⟩
 

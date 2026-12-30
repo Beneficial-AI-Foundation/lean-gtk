@@ -14,7 +14,11 @@ namespace LeanGtk
 variable {μ : Type} {lim : Limits}
 
 /-- A plain field's editing semantics with one bullet per grapheme.
-Store the unmasked value in the editor initializer, outside NodeProps. -/
+Store the unmasked value in the editor initializer, outside NodeProps.
+
+It differs from a plain field where that would show the text: the program is told of every edit, also if the
+text stays the same, the keys for words go to the ends, and the limits are `Limits.secretLength` and
+`Limits.secretCharacterBytes` with the one error `Error.secretRefused` (`docs/login-observer.md`). -/
 def SecureField (label : String) (text : Binding String μ) : View μ :=
   .emit {kind := .textField
          props := {label := if label.trimAscii.isEmpty then "Password" else label
