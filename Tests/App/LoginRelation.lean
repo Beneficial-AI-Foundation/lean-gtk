@@ -611,7 +611,7 @@ def suite : Suite where
     let x29 ← expect "a window that is up to date shows the private text of the program"
       ([ada,bob].all fun u => (shows face u).toOption == some (true,true))
     let x30 ← expect "a window that was opened again with an old view is not so, and shows no difference"
-      ((← reopened "xyz") == some (true,true,false))
+      ((← reopened "xyz") == some (true,true,true))
     let x31 ← expect "control: another length is noticed there" ((← reopened "wxyz").map (·.1) == some false)
     return x29+x30+x31+x26+x27+x28+x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23+x24+x25
 

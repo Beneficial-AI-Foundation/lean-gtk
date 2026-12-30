@@ -110,9 +110,17 @@ theorem selection_alike (refl : ∀ m, r m m) (key : ∀ a b, D a b → a.key = 
   have stopping : m.state.stopping = n.state.stopping := same.part (·.state.stopping)
   have changed : m.changed = n.changed := same.part (·.changed)
   have reopen : m.reopen = n.reopen := same.part (·.reopen)
+  have outdated : m.state.outdated = n.state.outdated := by
+    unfold State.outdated
+    rw [same.roster]
+    refine List.all_congr rfl fun o => ?_
+    have at_ := same.window (·.renewal) (fun _ _ h => h.part (·.renewal)) o
+    have eq (w : Option (WindowState μ lim)) : w.all (·.renewal == .failed) = (w.map (·.renewal)).all (· == .failed) := by
+      cases w <;> rfl
+    rw [eq,eq,at_]
   have born (options : WindowOptions) : newborn m.state options = newborn n.state options := by
     unfold newborn
-    rw [cfg,same.global.clock,show m.state.appearance = n.state.appearance from same.part (·.state.appearance)]
+    rw [outdated,cfg,same.global.clock,show m.state.appearance = n.state.appearance from same.part (·.state.appearance)]
   have empty {α β : Type} {q : α → β → Prop} {xs : List α} {ys : List β} (h : Pairs q xs ys) : xs.isEmpty = ys.isEmpty := by
     rw [Bool.eq_iff_iff,List.isEmpty_iff_length_eq_zero,List.isEmpty_iff_length_eq_zero,h.1]
   have one (x y : Slot μ) (h : x.owner = y.owner ∧ D x.window y.window) :
