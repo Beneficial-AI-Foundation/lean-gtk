@@ -58,4 +58,13 @@ theorem login_step_end : Spec.login_step_end := by
   exact Runtime.shutdown_alike .same same ⟨quiet.blind [],quiet.unread [],quiet.focusBlind [],quiet.deaf⟩
     ⟨ready.every.mono fun _ h => h.speaks,ready.seated,ready.plain⟩ (ready'.every.mono fun _ h => h.speaks)
 
+theorem login_step_publish : Spec.login_step_publish := by
+  have := Unicode.lineEndsAlone
+  intro lim account a b o v w x y failed changed native same views quiet deaf nobody idle left right before
+  have all := Login.painted_related same quiet deaf idle views (failed := failed) left right nobody before
+  refine ⟨all.1,?_,all.2⟩
+  have alike := all.1.state
+  exact ⟨Login.hostAlike_iff.mpr alike.host,alike.tree,
+    congrArg (fun u : WindowState Login.Msg lim => {u with host := {},tree := none}) alike.rest⟩
+
 end LeanGtk.Proofs

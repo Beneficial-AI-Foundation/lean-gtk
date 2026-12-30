@@ -16,17 +16,18 @@ namespace LeanGtk.Route
 
 variable {μ α : Type} {lim : Limits}
 
-/-- The text of the editor of one line. -/
-def State.text (s : State μ lim α) : Option String := s.editor.map (·.input.buffer.text)
+/-- The text of the editor of one line, and whether it was made from an old view. -/
+def State.text (s : State μ lim α) : Option (String × Bool) := s.editor.map fun ed => (ed.input.buffer.text,ed.stale)
 
-/-- **What a call leaves behind** if the field had the text `x`. `N` are the messages that are no edits, and `E m y` says that `m` is
+/-- **What a call leaves behind** if the field had the text `x` and the mark `old` of an old view. `N` are the messages that are no edits, and `E m y` says that `m` is
 an edit that brings the text `y`. -/
-inductive Kept (N : μ → Prop) (E : μ → String → Prop) (x : String) (out : Output μ lim α) : Prop where
+inductive Kept (N : μ → Prop) (E : μ → String → Prop) (x : String) (old : Bool) (out : Output μ lim α) :
+    Prop where
   /-- The text is the same, and no message is an edit. -/
-  | quiet (text : out.state.text = some x) (plain : ∀ m ∈ out.messages, N m)
+  | quiet (text : out.state.text = some (x,old)) (plain : ∀ m ∈ out.messages, N m)
   /-- There is one edit, and it has the new text. -/
   | told (before : List μ) (m : μ) (after : List μ) (y : String) (split : out.messages = before ++ m :: after)
-      (early : ∀ n ∈ before, N n) (plain : ∀ n ∈ after, N n) (text : out.state.text = some y) (edit : E m y)
+      (early : ∀ n ∈ before, N n) (plain : ∀ n ∈ after, N n) (text : out.state.text = some (y,old)) (edit : E m y)
 
 variable {N : μ → Prop} {E : μ → String → Prop}
 
@@ -45,8 +46,8 @@ structure State.Telling (N : μ → Prop) (E : μ → String → Prop) (cfg : Co
   reply : s.editor.isSome = true → ∀ t, focused s = some t → ∀ token k r, (cfg.during token).keyReply t k = some r →
     ∀ m, r.message = some m → N m
 
-private theorem silent {out : Output μ lim α} {x : String} (text : out.state.text = some x) (none : out.emissions = []) :
-    Kept N E x out := .quiet text fun m mem => by simp [Output.messages,none] at mem
+private theorem silent {out : Output μ lim α} {x : String} {old : Bool} (text : out.state.text = some (x,old)) (none : out.emissions = []) :
+    Kept N E x old out := .quiet text fun m mem => by simp [Output.messages,none] at mem
 
 private theorem emission {cfg : Config μ lim α} (tells : cfg.Tells) {s : State μ lim α} {t : HitTarget μ lim}
     (view : focused s = some t) {f : String → μ} (has : t.handlers.onChange = some f) (x : String) :
@@ -65,8 +66,8 @@ private theorem emission {cfg : Config μ lim α} (tells : cfg.Tells) {s : State
 theorem changed_kept {cfg : Config μ lim α} (tells : cfg.Tells) {s : State μ lim α} {ed : Editor lim}
     (here : s.editor = some ed) {t : HitTarget μ lim} (view : focused s = some t) {f : String → μ}
     (has : t.handlers.onChange = some f) (edit : ∀ x, E (f x) x) (act : TextInput.Act) (result : Result (TextInput lim)) :
-    Kept N E ed.input.buffer.text (changed cfg s act result) := by
-  have text : s.text = some ed.input.buffer.text := by unfold State.text; rw [here]; rfl
+    Kept N E ed.input.buffer.text ed.stale (changed cfg s act result) := by
+  have text : s.text = some (ed.input.buffer.text,ed.stale) := by unfold State.text; rw [here]; rfl
   unfold changed
   rw [here,view]
   dsimp only [Option.elim]
@@ -77,7 +78,7 @@ theorem changed_kept {cfg : Config μ lim α} (tells : cfg.Tells) {s : State μ 
     split
     · rename_i same
       simp only [Bool.and_eq_true,beq_iff_eq] at same
-      exact silent (congrArg some same.1.symm) rfl
+      exact silent (congrArg (fun x => some (x,ed.stale)) same.1.symm) rfl
     · rw [emission tells view has]
       exact .told [] _ [] _ rfl (fun _ no => by cases no) (fun _ no => by cases no) rfl (edit _)
 
@@ -90,7 +91,7 @@ variable {cfg : Config μ lim α} {s : State μ lim α} {ed : Editor lim}
 /-- **`Route.routeEvent` for a text** -/
 private theorem routeText_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
     (here : s.editor = some ed) (x : TextEvent) :
-    Kept N E ed.input.buffer.text (routeEvent (cfg.during token) s ⟨.text x,false⟩) := by
+    Kept N E ed.input.buffer.text ed.stale (routeEvent (cfg.during token) s ⟨.text x,false⟩) := by
   have some_ : s.editor.isSome = true := by rw [here]; rfl
   obtain ⟨t,f,view,has,edit⟩ := telling.change some_
   rw [routeEvent_text _ s x (telling.alone some_),here]
@@ -99,13 +100,13 @@ private theorem routeText_kept (token : Option UserActivation) (plain : cfg.Plai
   · exact silent (by unfold State.text; rw [here]; rfl) rfl
   · have := changed_kept (N := N) (E := E) (plain.tells token) (s := {s with editor := some ed.endLocal}) rfl view has edit
       (entered x).act (ed.input.step (entered x))
-    rwa [ed.endLocal_text] at this
+    rwa [ed.endLocal_text,ed.endLocal_stale] at this
 
 /-- **A key that is not for the text**, but for Tab. -/
 private theorem others_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
     (here : s.editor = some ed) {k : KeyEvent} (stays : tab s k = false) :
-    Kept N E ed.input.buffer.text (others (cfg.during token) s k) := by
-  have text : s.text = some ed.input.buffer.text := by unfold State.text; rw [here]; rfl
+    Kept N E ed.input.buffer.text ed.stale (others (cfg.during token) s k) := by
+  have text : s.text = some (ed.input.buffer.text,ed.stale) := by unfold State.text; rw [here]; rfl
   have some_ : s.editor.isSome = true := by rw [here]; rfl
   have scrolled (n : HitTarget μ lim) (g : Scroll.State → Option Scroll.State) : (scroll s n g).editor = s.editor := by
     obtain ⟨to,eq⟩ := scroll_only s n g
@@ -159,7 +160,7 @@ theorem State.Telling.other {t : State μ lim α} (telling : s.Telling N E cfg) 
 /-- **`Route.keys`**, but for Tab. -/
 private theorem keys_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
     (here : s.editor = some ed) {k : KeyEvent} (stays : tab s k = false) :
-    Kept N E ed.input.buffer.text (keys (cfg.during token) s k) := by
+    Kept N E ed.input.buffer.text ed.stale (keys (cfg.during token) s k) := by
   have some_ : s.editor.isSome = true := by rw [here]; rfl
   have parts : ∃ board, s.lifted k = {s with keyboard := board} := by
     unfold State.lifted; split <;> exact ⟨_,rfl⟩
@@ -201,7 +202,7 @@ private theorem multiline_skips (cfg : Config μ lim α) (alone : activeEditor s
 /-- **`Route.routeEvent` for a key**, but for Tab. -/
 private theorem routeKey_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
     (here : s.editor = some ed) {k : KeyEvent} (stays : tab s k = false) :
-    Kept N E ed.input.buffer.text (routeEvent (cfg.during token) s ⟨.key k,false⟩) := by
+    Kept N E ed.input.buffer.text ed.stale (routeEvent (cfg.during token) s ⟨.key k,false⟩) := by
   have some_ : s.editor.isSome = true := by rw [here]; rfl
   rw [routeEvent_key,multiline_skips _ (telling.alone some_)]
   simp only [Bool.false_eq_true,↓reduceIte]
@@ -211,7 +212,7 @@ private theorem routeKey_kept (token : Option UserActivation) (plain : cfg.Plain
   · split
     · have := keys_kept token plain (s := {s with editor := s.editor.map Editor.endLocal}) (ed := ed.endLocal)
         (telling.other rfl rfl rfl rfl (by rw [Option.isSome_map])) (by rw [here]; rfl) stays
-      rwa [ed.endLocal_text] at this
+      rwa [ed.endLocal_text,ed.endLocal_stale] at this
     · rw [here]
       dsimp only
       obtain ⟨t,f,view,has,edit⟩ := telling.change some_
@@ -221,7 +222,10 @@ private theorem routeKey_kept (token : Option UserActivation) (plain : cfg.Plain
         ((ed.composition k).apply ed.input)
       have same : (if (ed.composition k).state == .idle then ed.endLocal else ed).input.buffer.text =
           ed.input.buffer.text := by split <;> first | exact ed.endLocal_text | rfl
-      rwa [same] at this
+      have mark : (if (ed.composition k).state == .idle then ed.endLocal else ed).stale = ed.stale := by
+        split <;> first | exact ed.endLocal_stale | rfl
+      rw [same] at this
+      exact mark ▸ this
 
 /-- The live field is the one of the editor. -/
 private theorem live_line (telling : s.Telling N E cfg) (here : s.editor = some ed) {f : LiveField μ lim}
@@ -247,27 +251,27 @@ private theorem live_line (telling : s.Telling N E cfg) (here : s.editor = some 
 /-- A field of one line with another text. -/
 private theorem setField_kept {f : LiveField μ lim} {o : Lifecycle.Owner} {next : Editor lim} {clips : List Clip}
     (tells : cfg.Tells) (view : focused s = some f.target) {g : String → μ} (has : f.target.handlers.onChange = some g)
-    (edit : ∀ x, E (g x) x) {same : Bool}
+    (edit : ∀ x, E (g x) x) {same : Bool} (mark : next.stale = ed.stale)
     (told : same = true → next.input.buffer.text = ed.input.buffer.text) :
-    Kept N E ed.input.buffer.text ({
+    Kept N E ed.input.buffer.text ed.stale ({
       state := s.setField o (.line next)
       emissions := if same then [] else
         EventDispatch.emissions (EventDispatch.run f.target (.changed (FieldText.line next).buffer.text) cfg.handler)
       clips} : Output μ lim α) := by
   cases same with
-  | true => exact silent (congrArg some (told rfl)) rfl
+  | true => exact silent (congrArg some (Prod.ext (told rfl) mark)) rfl
   | false =>
     simp only [Bool.false_eq_true,↓reduceIte]
     rw [emission tells view has]
-    exact .told [] _ [] _ rfl (fun _ no => by cases no) (fun _ no => by cases no) rfl (edit _)
+    exact .told [] _ [] _ rfl (fun _ no => by cases no) (fun _ no => by cases no) (congrArg (fun x => some (_,x)) mark) (edit _)
 
 /-- **`Route.fieldAnswer`** -/
 private theorem fieldAnswer_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
     (here : s.editor = some ed) {f : LiveField μ lim} (live : s.liveField = some f) (held : Bool)
     (action : TextField.Action) :
-    Kept N E ed.input.buffer.text (fieldAnswer (cfg.during token) token held s f action) := by
+    Kept N E ed.input.buffer.text ed.stale (fieldAnswer (cfg.during token) token held s f action) := by
   have some_ : s.editor.isSome = true := by rw [here]; rfl
-  have text : s.text = some ed.input.buffer.text := by unfold State.text; rw [here]; rfl
+  have text : s.text = some (ed.input.buffer.text,ed.stale) := by unfold State.text; rw [here]; rfl
   obtain ⟨line,view⟩ := live_line telling here live
   obtain ⟨t,g,view',has,edit⟩ := telling.change some_
   cases view.symm.trans view'
@@ -275,7 +279,7 @@ private theorem fieldAnswer_kept (token : Option UserActivation) (plain : cfg.Pl
   split
   · split
     · rw [line]
-      exact silent (congrArg some ed.endLocal_text) rfl
+      exact silent (by rw [← ed.endLocal_text,← ed.endLocal_stale]; rfl) rfl
     · exact silent text rfl
   split
   · split
@@ -290,15 +294,15 @@ private theorem fieldAnswer_kept (token : Option UserActivation) (plain : cfg.Pl
     cases ed.input.edit (.insert "") with
     | error e => exact silent text rfl
     | ok input =>
-      exact setField_kept (plain.tells _) view has edit (fun same => (beq_iff_eq.mp same).symm)
+      exact setField_kept (plain.tells _) view has edit rfl (fun same => (beq_iff_eq.mp same).symm)
   · exact silent text rfl
 
 /-- **`Route.answer`** for a text, and for a key other than Tab. -/
 private theorem answer_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
     (here : s.editor = some ed) {e : RawEvent} (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ tab s k = false) :
-    Kept N E ed.input.buffer.text (answer (cfg.during token) token s ⟨e,false⟩) := by
+    Kept N E ed.input.buffer.text ed.stale (answer (cfg.during token) token s ⟨e,false⟩) := by
   rcases kind with ⟨x,rfl⟩ | ⟨k,rfl,stays⟩
-  · change Kept N E _ (receive (cfg.during token) s ⟨.text x,false⟩)
+  · change Kept N E _ ed.stale (receive (cfg.during token) s ⟨.text x,false⟩)
     rw [receive_text]
     exact routeText_kept token plain (s := {s with transfer := carried (cfg.during token) s})
       (telling.other rfl rfl rfl rfl rfl) here x
@@ -313,7 +317,7 @@ private theorem answer_kept (token : Option UserActivation) (plain : cfg.Plain N
 new one. -/
 theorem native_kept (plain : cfg.Plain N) (telling : s.Telling N E cfg) (here : s.editor = some ed) (now : Instant)
     {e : RawEvent} (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ tab s k = false) :
-    Kept N E ed.input.buffer.text (native cfg s now e) := by
+    Kept N E ed.input.buffer.text ed.stale (native cfg s now e) := by
   have lets : Lets lim s.stream e := by
     rcases kind with ⟨_,rfl⟩ | ⟨_,rfl,_⟩ <;> exact ⟨rfl,rfl,fun no => by cases no⟩
   rw [native_one cfg s now lets]
@@ -328,9 +332,9 @@ theorem native_kept (plain : cfg.Plain N) (telling : s.Telling N E cfg) (here : 
 
 /-- **The answer to a paste.** -/
 theorem pasted_kept (plain : cfg.Plain N) (telling : s.Telling N E cfg) (here : s.editor = some ed) (ticket : Nat)
-    (x : String) : Kept N E ed.input.buffer.text (pasted cfg s ticket x) := by
+    (x : String) : Kept N E ed.input.buffer.text ed.stale (pasted cfg s ticket x) := by
   have some_ : s.editor.isSome = true := by rw [here]; rfl
-  have text : s.text = some ed.input.buffer.text := by unfold State.text; rw [here]; rfl
+  have text : s.text = some (ed.input.buffer.text,ed.stale) := by unfold State.text; rw [here]; rfl
   have tells : cfg.Tells := plain.tells none
   unfold pasted
   split
@@ -350,7 +354,7 @@ theorem pasted_kept (plain : cfg.Plain N) (telling : s.Telling N E cfg) (here : 
   split
   · exact silent text rfl
   · rename_i next done
-    have kind : ∃ n, next = .line n := by
+    have kind : ∃ n, next = .line n ∧ n.stale = ed.stale := by
       have made : ∃ r : Result (TextInput lim), (do lim.check .clipboard x.utf8ByteSize; f.text.paste x) =
           r.map fun input => FieldText.line {ed with input} := by
         rw [line]
@@ -366,11 +370,11 @@ theorem pasted_kept (plain : cfg.Plain N) (telling : s.Telling N E cfg) (here : 
         dsimp only [Except.map] at done
         split at done
         · split at done
-          · cases done; exact ⟨_,rfl⟩
+          · cases done; exact ⟨_,rfl,rfl⟩
           · cases done
-        · cases done; exact ⟨_,rfl⟩
-    obtain ⟨n,rfl⟩ := kind
-    refine setField_kept (s := {s with pasting := none}) tells view has edit fun same => ?_
+        · cases done; exact ⟨_,rfl,rfl⟩
+    obtain ⟨n,rfl,mark⟩ := kind
+    refine setField_kept (s := {s with pasting := none}) tells view has edit mark fun same => ?_
     simp only [Bool.and_eq_true,beq_iff_eq] at same
     exact same.1.symm.trans (by rw [line]; rfl)
 

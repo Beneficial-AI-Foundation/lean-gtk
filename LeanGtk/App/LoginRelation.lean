@@ -177,10 +177,12 @@ outline, and a dead-key sequence is open in both or in neither. -/
 structure Editor.Alike (a b : Editor lim) : Prop where
   owner : a.owner = b.owner
   hidden : a.input.secret = b.input.secret
+  /-- Both were made from an old view, or neither. -/
+  stale : a.stale = b.stale
   plain : a.input.secret = false → a = b
   secret : a.input.secret = true → TextInput.Alike a.input b.input ∧ (a.compose == .idle) = (b.compose == .idle)
 
-theorem Editor.Alike.refl (a : Editor lim) : a.Alike a := ⟨rfl,rfl,fun _ => rfl,fun h => ⟨.refl h,rfl⟩⟩
+theorem Editor.Alike.refl (a : Editor lim) : a.Alike a := ⟨rfl,rfl,rfl,fun _ => rfl,fun h => ⟨.refl h,rfl⟩⟩
 
 variable {α : Type}
 
@@ -508,9 +510,10 @@ def latest (m : Machine lim) (w : Windows.WindowState Msg lim) : Secret :=
 def Secret.holds (s : Secret) (text : String) : Bool :=
   s.release (fun t => if Field.singleLine t = text then .accepted else .refused) == .accepted
 
-/-- The text of the editor is the one that the program has or is about to get. -/
+/-- The text of the editor is the one that the program has or is about to get. There is no answer for an editor that was made
+from an old view (`Route.Editor.stale`): the next new view makes it again, whatever its text is. -/
 def settled (m : Machine lim) (w : Windows.WindowState Msg lim) : Option Bool :=
-  w.host.route.editor.map fun ed => (latest m w).holds ed.input.buffer.text
+  (w.host.route.editor.filter (!·.stale)).map fun ed => (latest m w).holds ed.input.buffer.text
 
 /-- A message does the same to the public part, whatever the secrets are. -/
 theorem step_shown {u v : Msg} (same : u.Alike lim v) {a b : Model} (shown : a.shown = b.shown) (answer : Outcome) :
@@ -589,7 +592,7 @@ structure Related (m n : Machine lim) : Prop where
   size : m.state.windows.size = n.state.windows.size
   todo : Pairs (fun x y => x.1 = y.1 ∧ TodoAlike m.state.windows[x.1]? n.state.windows[y.1]? x.2 y.2) m.todo n.todo
   /-- An editor that is up to date in one run is so in the other. Else the next picture would keep one with
-  its caret and make a new one for the other. -/
+  its caret and make a new one for the other. For an editor made from an old view neither run has an answer. -/
   settled : ∀ (o : WindowRoster.Owner) v w, m.state.windows[o]? = some v → n.state.windows[o]? = some w →
     settled m v = settled n w
   rest : ∀ declared, bare declared m = bare declared n
@@ -624,12 +627,13 @@ theorem Related.typing {m n : Machine lim} (same : Related m n) (o : WindowRoste
 /-- A message from outside has the same effect on both editors. This is an assumption about the message, and only an
 edit of the password needs it: the secret in it is the text of both editors or of neither. Else the next picture
 would keep the editor with its caret in one run and make a new one in the other, although both runs got the same
-message. The program has no task, no effect and no drop, so its host has no such message to give. -/
+message. An editor that was made from an old view is made again in any case and asks for nothing. The program has no task, no
+effect and no drop, so its host has no such message to give. -/
 def Fits (m n : Machine lim) (msg : Msg) : Prop :=
   ∀ field s, msg = .typed field s → ∀ (o : WindowRoster.Owner) v w,
     m.state.windows[o]? = some v → n.state.windows[o]? = some w →
-      v.host.route.editor.map (fun ed => s.holds ed.input.buffer.text) =
-        w.host.route.editor.map fun ed => s.holds ed.input.buffer.text
+      (v.host.route.editor.filter (!·.stale)).map (fun ed => s.holds ed.input.buffer.text) =
+        (w.host.route.editor.filter (!·.stale)).map fun ed => s.holds ed.input.buffer.text
 
 theorem Fits.refl (m : Machine lim) (msg : Msg) : Fits m m msg :=
   fun _ _ _ _ v w a b => by cases a.symm.trans b; rfl

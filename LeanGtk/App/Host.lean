@@ -992,6 +992,20 @@ theorem close_route (cfg : Config μ lim) (s : State μ lim) :
   simp only [close,arm]
   split <;> exact ⟨rfl,rfl⟩
 
+/-- An input marks each new editor if the view is out of date, and no other. -/
+theorem input_marks (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim) (e : HostInput μ ρ) :
+    (input p model cfg s e).state.route.Marks s.route := by
+  cases e with
+  | clock t => rw [clock_route]; exact Route.clock_marks ..
+  | native e => exact Route.native_marks ..
+  | pasted ticket text => exact Route.pasted_marks ..
+  | _ => exact .refl _
+
+/-- A closed window has no editor, and nothing new was said in it. -/
+theorem close_tags (cfg : Config μ lim) (s : State μ lim) : (close cfg s).state.route.Tags s.route := by
+  simp only [close,arm]
+  split <;> exact ⟨id,fun _ no => nomatch no⟩
+
 /-! ## Where the messages of the host come from (review/PLAN.md §4b.inv)
 
 The same as in the router, for one run alone: `P` holds for every kept handler and `Q` for every message

@@ -14,14 +14,12 @@ what he may learn from it, and which of this is proved, tested or open. The prog
 > field shows and where the caret stands. He learns the number, order and kind of the inputs, and whether the
 > check accepted the password. He does not learn which characters were typed.
 
-This is **not yet proved** for a whole run. L1 to L6 are repaired, with the rest that L4 names below. L7 is open: after a view
-that could not be made, a password field that loses the keyboard and gets it back makes its editor from the old view, and the
-next view is compared with it.
+This is **not yet proved** for a whole run. L1 to L7 are repaired, with the rest that L4 names below.
 
 ## Leaks found
 
-L1 to L4 have a test in the suite `app.login.channels` that fails with the old code. L6 has one in `app.login.relation`, and
-`app.old-view` tests its repair for every kind of field.
+L1 to L4 have a test in the suite `app.login.channels` that fails with the old code. L6 and L7 have one in `app.login.relation`,
+and `app.old-view` tests their repairs, L6 for every kind of field.
 
 | | What was visible | Repair |
 |---|---|---|
@@ -30,8 +28,8 @@ L1 to L4 have a test in the suite `app.login.channels` that fails with the old c
 | L3 | An edit that leaves the text as it was sent no message to the program, and only one window was drawn instead of all. Whoever may type could select one character of a saved password, type a guess and see whether it was right, one character after the other. | Repaired in `Route.changed` and `Route.pasted`: the editor of a secret reports every insertion, deletion, undo and redo, also one that finds nothing to do. Movements of the caret report nothing. So the message follows from the key alone. |
 | L4 | The limit of a text counts bytes. Of two passwords with equally many characters one fitted and the other did not. The error named the exact number of bytes, and an error of typed text ended a native driver. | Repaired up to the rest below: public limits on the number of characters and on the bytes of one, one fixed error, and no driver ends with it. |
 | L5 | `Windows.Input.assist` could set the value of a password field. If the new value was the text that the field held, the editor stayed, with its caret and its undo history. Any other value gave a new editor with the caret at the end. So one attempt showed whether a guess for the whole password was right. | Repaired in `A11y.supports`: a field for a secret does not offer `setValue`. The request is refused for every value alike, and the program stays as it was (`secret_assist`). No bridge reached it before: AT-SPI, AppKit and UI Automation refuse to set a password. A host of its own that calls `assist` could. |
-| L6 | If the program could not make its windows after an edit, the old ones stayed on the screen, with the password from before the edit. The next picture, for a caret that moved or an exposed window, compared the text of the editor with it. If they were equal the editor stayed, and otherwise it was made anew with the old password and the caret at the end. So whoever wrote over one character of a password saw whether it was the same one. The sign-in program did this if the title "Welcome, …" was longer than `Limits.paragraphBytes`. Any program with a `SecureField` whose `scene` can fail did it too. | Repaired in `Route.present`: only a view that the program has made after its last message may replace the text of an editor (`Runtime.Renewal`). An older view is drawn, but nothing is compared with it: from one view to the next it keeps every editor, in every run of every program (`editor_kept`). The next view that the program can make gives the field its text again. This does not cover an editor that is made while an old view is on the screen (open, L7). |
-| L7 | **Open.** A view that cannot be drawn (for example a window that is too large at scale 2) leaves the old view on the screen. If the user types, leaves the field and comes back, the editor is made from the text of the old view. The next view that can be drawn is compared with it, so the caret shows whether the typed text equals that of the old view. It needs a host that goes on after a failure. Native drivers end with the first one. | None yet (4b.host.step). |
+| L6 | If the program could not make its windows after an edit, the old ones stayed on the screen, with the password from before the edit. The next picture, for a caret that moved or an exposed window, compared the text of the editor with it. If they were equal the editor stayed, and otherwise it was made anew with the old password and the caret at the end. So whoever wrote over one character of a password saw whether it was the same one. The sign-in program did this if the title "Welcome, …" was longer than `Limits.paragraphBytes`. Any program with a `SecureField` whose `scene` can fail did it too. | Repaired in `Route.present`: only a view that the program has made after its last message may replace the text of an editor (`Runtime.Renewal`). An older view is drawn, but nothing is compared with it: from one view to the next it keeps every editor, in every run of every program (`editor_kept`). The next view that the program can make gives the field its text again. An editor that is made while an old view is on the screen is L7. |
+| L7 | A view that cannot be made leaves the old one on the screen, also if only this window was too large to draw. If the password field then lost the keyboard and got it back, its new editor began with the password of the old view. The next view that could be made compared the two. If they were equal the editor stayed, with its caret and its undo history, and otherwise it was made anew with the caret at the end. So again it showed whether the program's password was still the old one. | Repaired in `Route.present`: the router knows that the view on the screen is out of date (`State.behind`), and marks each editor that is made from it (`Editor.stale`). The next new view makes a marked editor of a secret again, without a comparison, whatever was typed since. Nothing but such a view removes the mark. This holds in every run of every program (`editor_renewed`). |
 
 The repairs of L3 and L4 are in [Event/SecretInput.lean](../LeanGtk/Event/SecretInput.lean) and hold for editors of
 secrets only. An ordinary field still reports changes only, and still gives the error with its numbers.
@@ -53,6 +51,31 @@ refused.
 * A program that itself puts more than 16 MiB into the field gets no editor for it. This depends on the bytes. If such
   a text is set while the field has the keyboard, the error comes from the new view and is a failure.
 * `UITest` stops at every error, also at a refusal. This is about tests, not about a running program.
+
+**What a user can meet while an old view is shown.** After a view that failed, a field that keeps the keyboard shows what was
+typed. A field that is left and entered again shows the text of the old view, so a password field has the old number of
+bullets, and typing goes on from that text. The program gets the result as an ordinary edit. This was so before the repair,
+and ordinary fields do the same. The next new view then gives the field the text that the program has. A password field also
+loses its undo history there and has the caret at the end. An ordinary field keeps both if its text is that of the program.
+
+**Every place that reads the text of a view.** L6 and L7 were two cases of one fault: something read a view that was older than
+the program's text. This list was made by reading `Route`, `Host`, `Runtime` and `Windows` for every use of the text of a
+view or of a declaration. It is not a theorem. The private text of a `SecureField` (`Handlers.secretInput`) is read at one
+place only, `Route.syncEditor`. All others see the bullets.
+
+| Place | Can the view be older than the program's text? | What an observer sees then |
+|---|---|---|
+| A new view goes to the router (`Route.present`, `syncEditor`) | Yes, if the program could not declare its windows. | Nothing: such a view is compared with no editor (L6). A new view is compared with unmarked editors only (L7). |
+| A field gets the keyboard, by Tab, a click, a command or a screen reader (`focusAt`, `requestFocus`) | Yes, until the next new view. | The field shows the old number of bullets and has its caret at their end. Both are public. The editor is marked (L7). |
+| The same view loses and regains the keyboard within one input | No. The machine takes no input while messages wait. In a driver for one window this is the duty of the caller (`Runtime.continuation`). | – |
+| Undo and redo | They read the editor alone. Its history begins with the text of the view from which it was made. | In a marked editor undo stops at the old text. Its number of characters is public. |
+| A click or a drag puts the caret (`cursor`, `dragSelection`) | Yes. The place is looked up in the bullets of the view on the screen, not in the text of the editor. | The caret follows from the point and the two numbers of characters. |
+| Copy, cut and paste | They read the editor alone. A field for a secret offers no copy and no cut. | As with a new view |
+| Messages that come back or wait (`Host.offer`, `.retry`) | They carry the text of the editor at the time of the edit and the handler of the view of that time. | Their number. The program ignores an edit of a field that has gone. |
+| Drag and drop | What is dragged is the text that a view offers for it, never the text of a field. Yes, it can be old. | A `SecureField` offers none. |
+| The new tree is compared with the last one, for animations (`Snapshot`, `Transactions`) | Yes, always: this is its purpose. | It compares the bullets. The private text is a function and is not compared. |
+| Accessibility tree and actions (`A11y.describe`, `Windows.Input.assist`) | Yes. A screen reader hears the view and not the editor. An action is refused if the description of the view has changed since. | The number of bullets. A `SecureField` cannot be set (L5). |
+| Fields with several lines (`syncMultiline`, `EditorInput`) | Yes, as for a field with one line. While the text of the editor differs from that of the old view, keys that need its lines, such as the arrows, are refused with "stale editor layout". | This is no field for a secret. |
 
 **Looked for and not found: a picture between an edit and its message.** The editor is compared with the text of the
 program when a window is drawn. If a window were drawn while the text of an edit still waits (more messages than
@@ -211,7 +234,7 @@ the reader, not a boundary.
 | Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
 | The editor in two runs | `secret_pair_edits`, `secret_pair_messages`: equal caret, count, success and number of messages, for every step of the undo history | – |
 | The host between two turns | `login_step_changes`, `login_changes_exact`: every `History.Change` | – |
-| One window before its picture | `login_step_window`, `login_step_level`, `login_step_end`, `login_step_telling` | `login_step_level` for Tab, the pointer, events of the window, the clock and the answer of a task; two of its conditions for every run |
+| One window in a turn | `login_step_window`, `login_step_level`, `login_step_end`, `login_step_telling`, `login_step_publish` | `login_step_level` for Tab, the pointer, events of the window, the clock and the answer of a task; two of its conditions, and one of `login_step_publish`, for every run |
 | What one run keeps | `login_origin`, `login_origin_needed`, `login_origin_settings`: in every machine of a run only the password field sends an edit of the password | that a waiting edit has the text of the editor; that the editor holds no line ends |
 | One turn of the runtime | – | `login_public_step` for `step` and `resume` |
 | A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
@@ -258,7 +281,9 @@ have the definitions. No running code uses them.
 
 One clause of `Login.Related` is not obvious. The runtime keeps an editor if its text is that of the new view, and
 else makes a new one with the caret at the end. So the relation asks whether the editor is up to date in both runs or in
-neither (`settled`). This is part of the relation, so 4b.turn has to show that every turn keeps it.
+neither (`settled`). It asks nothing about a marked editor (L7), because the next new view makes that one again in both runs.
+Two alike machines have equal marks (`Editor.Alike.stale`). All this is part of the relation, so 4b.turn has to show that
+every turn keeps it.
 
 ## What two related machines show
 
@@ -352,8 +377,8 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 | 17 | The new declaration: which windows open, close and stay | `Windows.decide`, `arrange`, `register` | windows, errors of a declaration | **open** (4b.turn) |
 | 18 | A window ends. | `Runtime.shutdown`, `Host.close` | cancelled tasks, errors, the number of turns | `Runtime.shutdown_alike`, in `login_step_end`. The router's part is `login_route`. |
 | 19 | A declaration was refused, and the old view stays. | `Runtime.State.keepView` | nothing new is drawn | `Runtime.keepView_alike`, in `login_step_end` |
-| 20 | A window is drawn and its view goes to the router. | `Runtime.publishWindow` | picture, title, focus, accessibility, errors, cancelled tasks, messages of views that appear | Picture and title: `login_frame_next`. The rest: **open** (4b.host.publish) |
-| 21 | The editor of the password stays or is made anew (`Route.State.keepsText`, `Login.settled`). | `Host.present` | caret and selection in the next picture | **open** (4b.host.publish) |
+| 20 | A window is drawn and its view goes to the router. | `Runtime.publishWindow` | picture, title, focus, accessibility, errors, cancelled tasks, messages of views that appear | `login_step_publish`, with all of `Runtime.Publication` (`Runtime.publishWindow_related`). The picture alone: `login_frame_next`. That the turn draws the same windows in both runs is row 17. |
+| 21 | The editor of the password stays or is made anew (`Route.State.keepsText`, `Login.settled`). | `Host.present` | caret and selection in the next picture | `login_step_publish`: in both runs or in neither, before and after the publication. One of its conditions, `Login.Drawable`, is not proved for every run, and only its text on the screen is tested. |
 | 22 | The next wake-up | `Runtime.schedule`, `Host.plan`, `Windows.finish` | wake-up time, whether a picture is wanted, the end of the program | `Runtime.schedule_alike`, in `login_step_end`, for one window. The rest: **open** (4b.turn). The time of the router is in `login_route`. |
 | 23 | Shape of the pointer, requests for a paste | `Windows.point`, `Windows.ask` | both | **open** (4b.turn). The shape for alike windows is in `login_frame_now`. |
 | 24 | Limits for the whole turn | `Machine.allow`, `Machine.permit` | an error that contains a number: of commands, their bytes, user actions, or waiting messages | **open** (4b.turn). Each of these numbers needs a lemma that it is equal in both runs. |
@@ -361,6 +386,26 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 **Limits in bytes.** Three can meet the password. The limits for a text and for the clipboard (`paragraphBytes`, `clipboard`) end
 in the one fixed error `secretRefused`. The third is about a text that the program itself puts into the field. This is the
 known rest of L4, and belongs to row 20.
+
+## Which launches are covered
+
+No executable of this repository starts the sign-in program. The tests run it without a display, as an ordinary program and
+with `Login.profile`. A user of the library can start it in these ways:
+
+| Launch | Runtime | Covered by the statements about runs |
+|---|---|---|
+| X11, ordinary (`App.run`) | `Windows.History.Run` without a profile | yes |
+| X11, restricted by kinds of requests (`.classOnly`) | `Windows.History.Run` with a profile | yes |
+| X11, restricted, **the default** (`App.runRestricted`), also in the sandbox | `Windows.Restricted.Scoped`, a grant for each transfer of the clipboard | **no** |
+| Windows and macOS (AppKit) | They refuse a program with several windows, and this one declares two. | nothing runs |
+| Wayland, embedded, without a display with one window | `Runtime`, for one window | **no** |
+
+"Statements about runs" are `login_origin`, `login_route_run`, `login_step_telling` and later `login_public_step`. The
+statements about one call, one window or two machines hold for each machine with their conditions, whatever launched it.
+
+The default launch cannot simply be mapped to a run of `Windows`. The sign-in program has no clipboard commands, but its field
+takes pastes, and `Login.profile` allows them. There the default launch goes another way: the request becomes a grant, a second
+request is dropped from the input, and a grant that ends takes back the request of the field.
 
 ## Still to prove
 
@@ -381,19 +426,26 @@ def login_public_trace : Prop :=
 * **A waiting edit has the text of the editor.** `settled` compares the editor with the secret that the model will have
   when all waiting messages have arrived (`Login.latest`). It follows the step of the program, so an edit of an older field
   counts for nothing. `login_step_level` proves that a text, a key other than Tab and a paste keep this, with one portion of
-  messages after them. 4b.turn has to show it for all other inputs, and has to prove for every run that no waiting message
+  messages after them. `login_step_publish` proves that the publication of a window keeps it. 4b.turn has to show it for all other inputs, and has to prove for every run that no waiting message
   belongs to a view (`Login.Unowned`), that the field with the keyboard is the current one or the secret is about to be empty
   (`Login.Current`), and that no window hears a subscription.
+* **What the publisher knows of a window** (`Login.Drawable`). The declaration is that of the program, and a window that is up to
+  date shows the private text of now. It is **not proved for every run**. A test looks at the text on the screen after every call of real runs. The condition is
+  false in one known case: a limit refuses the declaration, and then the host closes a window and opens it again. The new
+  window gets the old declaration, with the old password in bullets, and does not know that it is old. In the sign-in program this
+  happens after an attempt, when the program has no secret any more. A test finds no difference between two passwords of one
+  length there. A proof for all runs has to treat this case by itself.
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
   proved for the answer to a paste (`login_route_paste`), a text event (`login_route_text`), a key (`login_route_keys`), a
   refused cut (`login_route_refused_cut`), a request for the focus (`login_route_request_focus`), the clock and the time of
   the next wake-up (`login_route_time`), the pointer (`login_route_pointer`), a new view (`login_route_present`), a new scale
   (`login_route_rescale`) and the end of a window (`login_route_close`). `login_route` puts them together for one call of the
   router by its host, with several native events at once, and says that the routes are ready for the next call after it. The
-  one about a new view asks that the editor of the password stays in both runs or in neither (`Route.State.keepsText`), but
-  only for a view that the program has made after its last message. An older view compares nothing (L6). That the condition
-  follows from `settled` belongs to 4b.host. The statements about text and keys ask that an editor of one line is there
-  only while a text field has the keyboard. `single_line_seated` proves this for every run.
+  one about a new view asks that the editor of the password stays in both runs or in neither (`Route.State.keepsText`),
+  but only for a view that the program has made after its last message. An older view compares nothing (L6), and a
+  marked editor of a secret counts as one that does not stay (L7). `login_step_publish` shows that the condition
+  follows from `settled` when a window is drawn. The statements about text and keys ask that an editor of one line is there only while a text field has the
+  keyboard. `single_line_seated` proves this for every run.
 * The statement about keys asks for two more things (`State.Fielded`). A view with an editor of one line has none of
   several lines, and a password field has no handler for taps. Otherwise Space would press the field and a letter would
   not. `login_route_run` proves this for every run. It uses two facts: an editor of one line belongs to a text field, and

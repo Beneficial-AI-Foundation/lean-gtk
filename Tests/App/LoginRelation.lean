@@ -1,5 +1,6 @@
 import LeanGtk.App.LoginObserver
 import LeanGtk.App.LoginHost
+import LeanGtk.App.LoginPublish
 import LeanGtk.App.LoginRelation
 import LeanGtk.App.LoginRoute.Present
 import LeanGtk.App.LoginRoute.Whole
@@ -262,7 +263,8 @@ and types the same or another one. Then a key that only moves the caret draws th
 compare the text of the editor with that old password (docs/login-observer.md, L6). -/
 
 /-- What the observer sees after each call, and whether a turn reported an error. The limit of a text is `bytes`. -/
-private def outdated (bytes : Nat) (first : String) : IO (Option (List LoginObserver × Bool)) := do
+private def outdated (bytes : Nat) (first : String) (more : List Login.Input := []) :
+    IO (Option (List LoginObserver × Bool × Login.Machine {Limits.default with paragraphBytes := bytes})) := do
   let lim : Limits := {Limits.default with paragraphBytes := bytes}
   let file ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
   let .ok face := Face.parse lim file | return none
@@ -275,7 +277,7 @@ private def outdated (bytes : Nat) (first : String) : IO (Option (List LoginObse
   let mut failed := !out.errors.isEmpty
   for i in press .tab ++ [.native main (.text (.commit first))] ++ press .tab ++ press .enter ++
       press .tab {shift := true} ++ press .end ++ press .left {shift := true} ++
-      [.native main (.text (.commit "c"))] ++ press .left do
+      [.native main (.text (.commit "c"))] ++ press .left ++ more do
     let .ok (next,out) := History.advance (some Login.profile) p m i .ordinary | return none
     seen := seen ++ [LoginObserver.observe ⟨some m,.step i out,next⟩]
     failed := failed || !out.errors.isEmpty
@@ -286,13 +288,90 @@ private def outdated (bytes : Nat) (first : String) : IO (Option (List LoginObse
       seen := seen ++ [LoginObserver.observe ⟨some m,.resume out,next⟩]
       failed := failed || !out.errors.isEmpty
       m := next
-  return some (seen,failed)
+  return some (seen,failed,m)
 
 /-- Whether the runs with "abc" and `other` look equal, and whether the view failed in them. -/
 private def aged (bytes : Nat) (other : String) : IO (Option (Bool × Bool)) := do
-  let some (a,failed) ← outdated bytes "abc" | return none
+  let some (a,failed,_) ← outdated bytes "abc" | return none
   let some (b,_) ← outdated bytes other | return none
   return some (a == b,failed)
+
+/-! ## What `login_step_publish` asks of a window
+
+It is `Login.Drawable`, and no theorem gives it for every run. -/
+
+/-- The texts of the password fields in this tree. -/
+private def texts {lim : Limits} (r : LaidOut Login.Msg lim) : List String :=
+  (HitTarget.frontToBack r).filterMap fun t => t.handlers.secretInput.map (· ())
+
+/-- When the machine rests, each window that is up to date shows the private text of the program. The second answer says that a
+window shows one that is not empty, and that another text would be noticed. -/
+private def drawable {lim : Limits} (m : Login.Machine lim) : Bool × Bool :=
+  let text := m.state.model.secret.fieldText
+  let shown := m.state.windows.toList.flatMap fun (_,w) =>
+    if m.busy || w.dirty || w.host.route.behind then [] else (w.host.route.root.map texts).getD []
+  (shown.all (· == text),shown.any (!·.isEmpty) && shown.any (· != text ++ "a"))
+
+/-- The host closes the window with the old view and opens it again. -/
+private def again : List Login.Input := [.native main (.window .closeRequested),.reopen .main]
+
+/-- The new window `o` got the old view too. The user goes to the field and types over its last character. -/
+private def retyped (o : WindowRoster.Owner) : List Login.Input :=
+  let here (e : RawEvent) : Login.Input := .native o e
+  let press (l : LogicalKey) (modifiers : Modifiers := {}) :=
+    [true,false].map fun down => here (.key {physical := 9,logical := l,down,modifiers})
+  press .tab ++ press .left {shift := true} ++
+    [here (.text (.commit "c"))] ++ press .left
+
+/-- Whether the runs with "abc" and `other` look equal, whether the new window is there with an editor, and whether it has what
+`login_step_publish` asks. -/
+private def reopened (other : String) : IO (Option (Bool × Bool × Bool)) := do
+  let some (_,_,early) ← outdated 22 "abc" again | return none
+  let some o := early.state.roster.owners.find? (·.key == .main) | return none
+  let some (a,_,m) ← outdated 22 "abc" (again ++ retyped o) | return none
+  let some (b,_,_) ← outdated 22 other (again ++ retyped o) | return none
+  return some (a == b,(m.state.windows[o]?.bind (·.host.route.editor)).isSome,(drawable early).1)
+
+/-! ## An editor that is made while an old view is on the screen
+
+At scale 2 a window with sides of `Limits.side` is larger than a picture may be, so no view can be drawn. The user has typed
+"a". He types the same
+or another character over it, leaves the field and comes back. The new editor begins with the old password. Then the window
+gets its size back. The next picture must not compare that editor with the password (docs/login-observer.md, L7). -/
+
+private def resized (w h : Int) : Login.Input := .native main (.window (.resized ⟨⟨w*64⟩,⟨h*64⟩⟩))
+
+/-- What the observer sees after each call, whether a turn reported an error, and whether an editor had the mark. -/
+private def outgrown (face : Face lim) (second : String) (grows : Bool) : Result (List LoginObserver × Bool × Bool) := do
+  let p := Login.program "ada" fun _ => .refused
+  let cfg : Runtime.Config Login.Msg lim :=
+    {context := {fonts := .single face,constraints := .tight ⟨280,220⟩},target := {w := 280,h := 220}}
+  let (m,out) ← History.launch (some Login.profile) p cfg .ordinary true
+  let mut m := m
+  let mut seen := [LoginObserver.observe ⟨none,.start out,m⟩]
+  let mut failed := false
+  let mut marked := false
+  for i in [.scale main ⟨2,by decide⟩] ++ press .tab ++ [.native main (.text (.commit "a"))] ++ press (.character 'a') {control := true} ++
+      (if grows then [resized lim.side lim.side] else []) ++ [.native main (.text (.commit second))] ++ press .tab ++
+      press .tab {shift := true} ++ press .home ++ [resized 280 220] do
+    let (next,out) ← History.advance (some Login.profile) p m i .ordinary
+    seen := seen ++ [LoginObserver.observe ⟨some m,.step i out,next⟩]
+    failed := failed || !out.errors.isEmpty
+    m := next
+    for _ in [:20] do
+      if !m.busy then break
+      let (next,out) := History.proceed (some Login.profile) p m .ordinary
+      seen := seen ++ [LoginObserver.observe ⟨some m,.resume out,next⟩]
+      failed := failed || !out.errors.isEmpty
+      m := next
+    marked := marked || (m.state.windows[main]?.bind (·.host.route.editor)).any (·.stale)
+  return (seen,failed,marked)
+
+/-- Whether the runs with "a" and `other` look equal, whether a view failed and whether an editor had the mark, in both. -/
+private def regrown (face : Face lim) (other : String) (grows : Bool := true) : Option (Bool × Bool × Bool) := do
+  let (a,failed,marked) ← (outgrown face "a" grows).toOption
+  let (b,failed',marked') ← (outgrown face other grows).toOption
+  return (a == b,failed && failed',marked && marked')
 
 /-- Two users type "abc" and "xyz" and go to the start of the field. Then the host brings both of them the message `msg`.
 What the observer sees before and after it. -/
@@ -447,6 +526,11 @@ private def asked (face : Face lim) (u : User) (answer : Login.Outcome) : Result
         | some ed => !unowned w.host (more ++ [⟨.submit,some ed.owner,none⟩])
         | none => false)
 
+/-- Every machine of the run has what `login_step_publish` asks, and some have a password on the screen. -/
+private def shows (face : Face lim) (u : User) : Result (Bool × Bool) := do
+  let a ← run face (fun _ => .accepted) u.acts
+  return (a.all fun m => (drawable m).1,a.any fun m => (drawable m).2)
+
 /-- The suite. -/
 def suite : Suite where
   name := "app.login.relation"
@@ -491,6 +575,15 @@ def suite : Suite where
       ((← aged 22 "xyz") == some (true,true))
     let x23 ← expect "control: with one byte more the view is made, and another length is noticed"
       ((← aged 23 "xyz") == some (true,false) && (← aged 22 "wxyz") == some (false,true))
-    return x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23
+    let x24 ← expect "an editor made while nothing can be drawn does not tell whether a character is the old one"
+      (regrown face "b" == some (true,true,true))
+    let x25 ← expect "control: another length is noticed, and with a picture there is no mark"
+      (regrown face "bb" == some (false,true,true) && regrown face "b" false == some (true,false,false))
+    let x26 ← expect "a window that is up to date shows the private text of the program"
+      ([ada,bob].all fun u => (shows face u).toOption == some (true,true))
+    let x27 ← expect "a window that was opened again with an old view is not so, and shows no difference"
+      ((← reopened "xyz") == some (true,true,false))
+    let x28 ← expect "control: another length is noticed there" ((← reopened "wxyz").map (·.1) == some false)
+    return x26+x27+x28+x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23+x24+x25
 
 end Tests.App.LoginRelation

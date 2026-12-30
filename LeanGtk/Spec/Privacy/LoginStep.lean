@@ -2,11 +2,19 @@ import LeanGtk.App.LoginChange
 import LeanGtk.App.LoginHost
 import LeanGtk.App.LoginHost.Cut
 import LeanGtk.App.LoginHost.End
+import LeanGtk.App.LoginPublish
 
 /-! # Two runs with different passwords stay related (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step)
 
-**So far this group has the actions of the host between two turns, and what one window does in a turn before its picture is
-drawn.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what they need. -/
+**So far this group has the actions of the host between two turns, and what one window does in a turn, with
+the publication at its end.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what
+they need.
+
+**Not said.** Which launch is covered depends on the statement. Those about one window or two machines hold for each machine
+that has their conditions. That a run gives such a machine is proved for `Windows.History.Run` alone: the ordinary X11 launch,
+and the restricted one that allows kinds of requests (`.classOnly`). The default restricted launch on X11 (`Restricted.Scoped`)
+has a grant for each transfer of the clipboard and other functions for a turn and for a paste. It is **not covered**, and
+neither are the hosts with a single window. -/
 
 namespace LeanGtk.Spec
 
@@ -102,7 +110,7 @@ def login_step_level : Prop :=
     Host.InputAlike (Login.Msg.Alike lim) v.host.route w.host.route i j → Login.Kept v.host.route i →
     Login.Kept w.host.route j → Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' →
     (∀ x ∈ later, x.message.Plain) → Login.Timely m.state.model.shown.field (Login.waiting v.host i.unread) →
-    Login.Unowned v.host i.unread → Login.Current m.state.model v.host i.unread → Login.Current n.state.model w.host j.unread →
+    Login.Arrives v.host i.unread → Login.Current m.state.model v.host i.unread → Login.Current n.state.model w.host j.unread →
     Login.level m.state.model v.host (i.unread ++ later) = Login.level n.state.model w.host (j.unread ++ later') →
       let x := Login.taken profile account c (m.single v) i drive
       let y := Login.taken profile account d (n.single w) j drive
@@ -133,5 +141,39 @@ def login_step_end : Prop :=
         (Runtime.shutdown s).Related (Login.Msg.Alike lim) (Runtime.shutdown t)) ∧
       s.keepView.Related (Login.Msg.Alike lim) t.keepView ∧
       ∀ xs ys, Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) xs ys → Runtime.schedule s xs = Runtime.schedule t ys
+
+/-- PRIMARY SPEC
+X-6, C-5. **The publication of a window.** At the end of a turn the publisher draws a window, or gives it only a new
+focus, or keeps the old view because the declaration was refused, or ends the window (`History.paint`). Two windows differ
+in the private text alone, and so do their declarations. Then the publisher does the same with both:
+* Nobody can tell the two results apart: the same picture and title, the same focus and errors, the same tasks to cancel, and
+  equally many messages of views that come or go, which differ in the private text alone.
+* No message that the publication leaves is an edit of the password.
+* **The editor of the password stays in both runs or in neither**, so the caret shows nothing. After the publication the text
+  of the editor is the secret of the program in both runs or in neither (`Login.level`), whatever messages wait for other
+  windows that are no edits.
+
+**What it asks**, besides quiet settings and a window without waiting messages (the publisher runs only when nothing waits):
+* before the publication the editor is in step with the secret in both runs or in neither (`login_step_level` keeps that);
+* **not proved for every run** (`Login.Drawable`; a test looks at the text on the screen in real runs): the declaration is that of the program, for its model of
+  now or an older one. If the window is up to date or gets a new view, it has the private text of now. So has the view on
+  the screen if the window is up to date and nothing has to be drawn.
+
+**One case is known in which the last condition fails.** The program's declaration was refused by a limit, and then the host
+closes a window and opens it again. The new window shows the old declaration and counts as up to date. The statement says
+nothing about that window until the program declares again. -/
+def login_step_publish : Prop :=
+  ∀ {lim : Limits} (account : String) (a b : Login.Model) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim)
+    (x y : WindowRoster.Slot Login.Msg) (failed changed : Bool) (native : WindowKey → List (Sub Login.Msg)),
+    Login.WindowAlike v w → Login.DeclaredAlike lim x.window y.window → Login.Quiet lim v.cfg.host → v.subscriptions = [] →
+    (∀ key, native key = []) → v.host.queue.items.toList = [] →
+    Login.Drawable account a o changed v x.window → Login.Drawable account b o changed w y.window →
+    Login.level a v.host [] = Login.level b w.host [] →
+      let p := History.paint .ordinary failed changed native (x,v)
+      let q := History.paint .ordinary failed changed native (y,w)
+      p.Related (Login.Msg.Alike lim) q ∧ Login.WindowAlike p.state q.state ∧
+      (∀ z ∈ p.state.host.queue.items.toList ++ p.retry, z.message.Plain) ∧
+      ∀ later later', Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' → (∀ z ∈ later, z.message.Plain) →
+        Login.level a p.state.host later = Login.level b q.state.host later'
 
 end LeanGtk.Spec

@@ -92,6 +92,14 @@ theorem Both.bind {ε α β γ δ : Type} {r : α → β → Prop} {q : γ → �
   | ok same => exact next _ _ same
   | error e => exact .error e
 
+/-- What is known of each call alone holds for their results too. -/
+theorem Both.known {ε α β : Type} {r : α → β → Prop} {x : Except ε α} {y : Except ε β} {A : α → Prop} {B : β → Prop}
+    (h : Both r x y) (left : ∀ a, x = .ok a → A a) (right : ∀ b, y = .ok b → B b) :
+    Both (fun a b => r a b ∧ A a ∧ B b) x y := by
+  cases h with
+  | ok same => exact .ok ⟨same,left _ rfl,right _ rfl⟩
+  | error e => exact .error e
+
 /-- One call in both places. -/
 theorem Both.same {ε α : Type} {x y : Except ε α} (h : x = y) : Both Eq x y := by
   subst h

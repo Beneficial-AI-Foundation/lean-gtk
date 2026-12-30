@@ -193,7 +193,7 @@ theorem dragSelection_alike (same : s.Alike t) {x y : Grab.Recipient μ lim} (vi
     | true =>
       obtain ⟨text,_⟩ := alike.secret hidden
       have hidden' : d.input.secret = true := alike.hidden ▸ hidden
-      refine ⟨rfl,hidden'.symm,fun no => (by cases no),fun _ => ⟨⟨rfl,hidden',?_⟩,rfl⟩⟩
+      refine ⟨rfl,hidden'.symm,alike.stale,fun no => (by cases no),fun _ => ⟨⟨rfl,hidden',?_⟩,rfl⟩⟩
       have shape : Shape.of (c.input.buffer.select c.input.buffer.anchor i) =
           Shape.of (d.input.buffer.select d.input.buffer.anchor i) := by
         rw [Shape.of_select,Shape.of_select,text.shape,parts.1]
