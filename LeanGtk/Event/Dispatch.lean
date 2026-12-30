@@ -308,4 +308,73 @@ theorem soundPath_cover (g : String → String) (t : HitTarget μ lim) : soundPa
     simp [plan,Slot.key,Function.comp_def,List.map_reverse]
   simp only [soundPath,keys,path]
 
+/-! ## Where a message comes from (review/PLAN.md §4b.inv) -/
+
+/-- Every message of a dispatch is the answer of the handler for a view of the path. -/
+theorem run_from {t : HitTarget μ lim} {sig : Signal} {h : Handler μ lim} {c : Call μ lim} (mem : c ∈ run t sig h) :
+    c.slot.node ∈ t.node :: t.ancestors ∧ c.reply = h t.id sig c.slot := by
+  by_cases ok : soundPath t
+  · have trace := runs t sig h ok
+    have answered : ∀ c ∈ run t sig h, c.reply = h t.id sig c.slot := by
+      generalize run t sig h = calls at trace
+      generalize plan t = slots at trace
+      induction trace with
+      | done => simp
+      | stop => simp
+      | more _ _ ih => exact List.forall_mem_cons.mpr ⟨rfl,ih⟩
+    refine ⟨?_,answered c mem⟩
+    have := trace.prefix.sublist.subset (List.mem_map_of_mem (f := Call.slot) mem)
+    simp only [plan,List.mem_append,List.mem_map,List.mem_reverse,HitTarget.path] at this
+    rcases this with ⟨a,mem,eq⟩ | ⟨a,mem,eq⟩ <;> (rw [← eq]; exact mem)
+  · rw [run,ite_eq_right ok] at mem
+    contradiction
+
+/-- An adjustment says what the view's own handler says. -/
+theorem adjust_gives {Q : μ → Prop} {n : LaidOut μ lim} (h : n.source.handlers.Gives Q) (a : Adjustment) {m : μ}
+    (said : (adjust n a).message = some m) : Q m := by
+  obtain ⟨f,has,said⟩ := Option.bind_eq_some_iff.mp said
+  exact h.onAdjust f a m has said
+
+/-- The ordinary handler says only what the handlers of the view say. -/
+theorem controls_gives {Q : μ → Prop} {slot : Slot μ lim} (h : slot.node.source.handlers.Gives Q) (target : NodeId)
+    (sig : Signal) {m : μ} (said : (controls target sig slot).message = some m) : Q m := by
+  have key (k : KeyEvent) (said : (adjustKey slot.node k).message = some m) : Q m := by
+    unfold adjustKey at said
+    split at said
+    · contradiction
+    · cases adj : keyAdjustment k.logical with
+      | none => rw [adj] at said; contradiction
+      | some a => rw [adj] at said; exact adjust_gives h a said
+  unfold controls at said
+  split at said
+  · contradiction
+  split at said
+  · split at said
+    · exact adjust_gives h _ said
+    · contradiction
+  · exact adjust_gives h _ said
+  · exact h.onTap m said
+  · split at said
+    · exact h.onTap m said
+    split at said
+    · exact key _ said
+    · contradiction
+  · split at said
+    · obtain ⟨f,has,rfl⟩ := Option.map_eq_some_iff.mp said
+      exact h.onChange f _ has
+    · contradiction
+  · split at said
+    · obtain ⟨f,has,rfl⟩ := Option.map_eq_some_iff.mp said
+      exact h.onHover f _ has
+    · contradiction
+  · contradiction
+
+/-- The same for the answer of a focused view to a key. -/
+theorem widgetReply_gives {Q : μ → Prop} {t : HitTarget μ lim} (h : t.Every (Handlers.Gives Q)) {k : KeyEvent}
+    {r : Reply μ} {m : μ} (answer : widgetReply t k = some r) (said : r.message = some m) : Q m := by
+  obtain ⟨c,found,rfl⟩ := Option.map_eq_some_iff.mp answer
+  obtain ⟨mem,eq⟩ := run_from (List.mem_of_find?_eq_some found)
+  rw [eq] at said
+  exact controls_gives (h _ mem) _ _ said
+
 end LeanGtk.EventDispatch

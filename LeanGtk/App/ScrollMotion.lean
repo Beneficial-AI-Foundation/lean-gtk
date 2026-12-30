@@ -435,6 +435,24 @@ theorem Output.applyTo_depth (out : Output) (session : Lifecycle.Session μ) (r 
   · exact ⟨rfl,rfl⟩
   · exact install_depth ..
 
+private theorem install_every {P : Handlers μ → Prop} (out : Output) (session : Lifecycle.Session μ) {r : Retained μ}
+    (h : r.Every P) : (install out session r).Every P := by
+  induction r using Nested.induct with | step r ih =>
+  rw [install]
+  refine .node (P := fun u : Retained μ => P u.handlers) h.own fun c mem => ?_
+  simp only [Nested.kids,Array.toList_map,List.mem_map] at mem
+  obtain ⟨d,_,rfl⟩ := mem
+  have mem : d.val ∈ Nested.kids r := Array.mem_toList_iff.mpr d.property
+  exact ih d.val mem (h.kid mem)
+
+/-- Scroll positions change no handler (review/PLAN.md §4b.inv). -/
+theorem Output.applyTo_every {P : Handlers μ → Prop} (out : Output) (session : Lifecycle.Session μ) {r : Retained μ}
+    (h : r.Every P) : (out.applyTo session r).Every P := by
+  unfold applyTo
+  split
+  · exact h
+  · exact install_every out session h
+
 /-! ## No scroll position depends on a private text (review/PLAN.md §4b) -/
 
 /-- What the scroll motion reads of two routes agrees, if `g` hides the private texts of their views. -/

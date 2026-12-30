@@ -770,4 +770,70 @@ theorem run_progress (a : Activation.State) (session : Lifecycle.Session μ) (ow
         rw [eq,List.length_cons]
         exact Nat.lt_succ_of_le shorter.length_le
 
+/-! ## Where the messages of the timers come from (review/PLAN.md §4b.inv) -/
+
+/-- The message that the runtime keeps for this command satisfies `Q`. Only `.after` leaves one. -/
+def _root_.LeanGtk.Cmd.Gives (Q : μ → Prop) : Cmd μ ε → Prop
+  | .after _ m => Q m
+  | _ => True
+
+private theorem builtin_gives {Q : μ → Prop} {session : Lifecycle.Session μ} {now : Instant}
+    {owner : Option Lifecycle.Owner} {s t : State μ lim} {op : Builtin μ} {r : Request μ ε}
+    (h : ∀ x ∈ s.timers.entries, Q x.message) (new : ∀ d m, op = .after d m → Q m)
+    (done : builtin session now owner s op = some (t,r)) : ∀ x ∈ t.timers.entries, Q x.message := by
+  cases op with
+  | after d m =>
+    simp only [builtin,Scheduler.Timers.after,Scheduler.Timers.offer] at done
+    split at done
+    · rename_i eq
+      split at eq <;> cases eq
+      cases done
+      intro x mem
+      rcases List.mem_append.mp mem with old | mem
+      · exact h x old
+      · cases List.mem_singleton.mp mem; exact new d m rfl
+    · contradiction
+  | _ =>
+    simp only [builtin] at done
+    repeat' split at done
+    all_goals first
+      | contradiction
+      | (cases done; exact h)
+
+private theorem issue_gives {Q : μ → Prop} {a : Activation.State} {session : Lifecycle.Session μ}
+    {owner : Option Lifecycle.Owner} {s t : State μ lim} {c : Cmd μ ε} {r : Request μ ε}
+    (h : ∀ x ∈ s.timers.entries, Q x.message) (given : c.Gives Q)
+    (done : issue a session owner s c = some (t,r)) : ∀ x ∈ t.timers.entries, Q x.message := by
+  unfold issue at done
+  split at done
+  · cases done; exact h
+  · split at done <;> cases done
+    exact h
+  · cases done; exact h
+  · cases done; exact h
+  · rename_i op ok
+    refine builtin_gives h (fun d m eq => ?_) done
+    subst eq
+    cases c <;> simp only [Cmd.execute] at ok
+    all_goals first
+      | (cases ok <;> exact given)
+      | (split at ok <;> cases ok)
+      | contradiction
+
+/-- The timers after a batch of commands have the messages of before and those of the commands. -/
+theorem run_gives {Q : μ → Prop} (a : Activation.State) (session : Lifecycle.Session μ) {s : State μ lim}
+    (h : ∀ x ∈ s.timers.entries, Q x.message) {cs : List (Cmd μ ε)} (given : ∀ c ∈ cs, c.Gives Q)
+    (owner : Option Lifecycle.Owner := none) :
+    ∀ x ∈ (run a session s cs owner).state.timers.entries, Q x.message := by
+  have all (rev : List (Receipt μ ε)) : ∀ x ∈ (go a session owner s rev cs).state.timers.entries, Q x.message := by
+    induction cs generalizing s rev with
+    | nil => exact h
+    | cons c cs ih =>
+      unfold go
+      split
+      · exact h
+      · rename_i done
+        exact ih (issue_gives h (given c (.head _)) done) (fun c mem => given c (.tail _ mem)) _
+  exact all []
+
 end LeanGtk.Commands

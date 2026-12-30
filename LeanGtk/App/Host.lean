@@ -983,5 +983,279 @@ theorem close_route (cfg : Config μ lim) (s : State μ lim) :
   simp only [close,arm]
   split <;> exact ⟨rfl,rfl⟩
 
+/-! ## Where the messages of the host come from (review/PLAN.md §4b.inv)
+
+The same as in the router, for one run alone: `P` holds for every kept handler and `Q` for every message
+that waits, in the queue, in a timer or in what goes back to the producer. -/
+
+/-- What the host keeps: views with `P`, and waiting messages with `Q`. -/
+def State.Every (P : Handlers μ → Prop) (Q : μ → Prop) (s : State μ lim) : Prop :=
+  s.route.Every P ∧ (∀ x ∈ s.queue.items, Q x.message) ∧ ∀ t ∈ s.commands.timers.entries, Q t.message
+
+/-- What the host keeps and what it gives back to the producer. -/
+def Output.Says (P : Handlers μ → Prop) (Q : μ → Prop) (o : Output μ lim) : Prop :=
+  o.state.Every P Q ∧ ∀ x ∈ o.retry, Q x.message
+
+/-- The messages that an input brings along satisfy `Q`: the answer of a task and what comes back. -/
+def _root_.LeanGtk.HostInput.Gives (Q : μ → Prop) : HostInput μ ρ → Prop
+  | .taskDone _ m => Q m
+  | .retry xs => ∀ x ∈ xs, Q x.message
+  | _ => True
+
+section
+variable {P : Handlers μ → Prop} {Q : μ → Prop} {cfg : Config μ lim} {subs : List (Sub μ)}
+
+/-- A new host keeps nothing. -/
+theorem State.Every.initial : ({} : State μ lim).Every P Q :=
+  ⟨.initial P _,by simp,by simp⟩
+
+/-- Weaker properties. -/
+theorem State.Every.mono {P' : Handlers μ → Prop} {Q' : μ → Prop} (views : ∀ h, P h → P' h)
+    (says : ∀ m, Q m → Q' m) {s : State μ lim} (h : s.Every P Q) : s.Every P' Q' :=
+  ⟨h.1.mono views,fun x mem => says _ (h.2.1 x mem),fun t mem => says _ (h.2.2 t mem)⟩
+
+/-- Weaker properties. -/
+theorem _root_.LeanGtk.HostInput.Gives.mono {Q' : μ → Prop} (says : ∀ m, Q m → Q' m) {i : HostInput μ ρ}
+    (h : i.Gives Q) : i.Gives Q' := by
+  cases i with
+  | taskDone => exact says _ h
+  | retry xs => exact fun x mem => says _ (h x mem)
+  | _ => trivial
+
+/-- The monitor for protected buttons says nothing. -/
+theorem routing_gives (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) : (routing cfg subs).Gives Q :=
+  ⟨heard,given.commands,given.handler,given.onGesture,given.keyReply⟩
+
+theorem offer_says {s : State μ lim} (h : s.Every P Q) {xs : List (Pending μ)} (new : ∀ x ∈ xs, Q x.message) :
+    (offer s xs).Says P Q := by
+  refine ⟨⟨h.1,fun x mem => ?_,h.2.2⟩,fun x mem => new x (List.mem_of_mem_drop mem)⟩
+  rcases Array.mem_append.mp mem with old | mem
+  · exact h.2.1 x old
+  · exact new x (List.mem_of_mem_take (List.mem_toArray.mp mem))
+
+theorem enqueue_says {s : State μ lim} (h : s.Every P Q) {xs : List μ} (new : ∀ m ∈ xs, Q m) :
+    (enqueue s xs).Says P Q :=
+  offer_says h fun x mem => by obtain ⟨m,here,rfl⟩ := List.mem_map.mp mem; exact new m here
+
+theorem enqueueTransactions_says {s : State μ lim} (h : s.Every P Q) {xs : List (μ × Option Animation)}
+    (new : ∀ x ∈ xs, Q x.1) : (enqueueTransactions s xs).Says P Q :=
+  offer_says h fun x mem => by obtain ⟨m,here,rfl⟩ := List.mem_map.mp mem; exact new m here
+
+/-- A portion hands out only what waited. -/
+theorem drain_says {s : State μ lim} (h : s.Every P Q) :
+    (drain s).state.Every P Q ∧ ∀ m ∈ (drain s).messages, Q m := by
+  have order := (drain_order s).1
+  have all : ∀ x ∈ (drain s).items.toList ++ (drain s).state.queue.items.toList, Q x.message := fun x mem =>
+    h.2.1 x (Array.mem_toList_iff.mp (order ▸ mem))
+  refine ⟨⟨h.1,fun x mem => all x (List.mem_append_right _ (Array.mem_toList_iff.mpr mem)),h.2.2⟩,fun m mem => ?_⟩
+  obtain ⟨x,here,said⟩ := List.mem_filterMap.mp mem
+  unfold Pending.deliver at said
+  split at said <;> cases said
+  exact all x (List.mem_append_left _ here)
+
+private theorem routed_says {s : State μ lim} (h : s.Every P Q) {r : Route.Output μ lim SecureAction.State}
+    (out : r.Says P Q) : (routed s r).Says P Q :=
+  enqueueTransactions_says (s := {s with route := r.state}) ⟨out.1,h.2⟩ fun x mem =>
+    out.2 x.1 (List.mem_map_of_mem mem)
+
+theorem native_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    {s : State μ lim} (h : s.Every P Q) (e : RawEvent) : (native cfg subs s e).Says P Q :=
+  routed_says h (Route.native_says (routing_gives given heard) gives h.1 _ e)
+
+theorem pasted_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    {s : State μ lim} (h : s.Every P Q) (ticket : Nat) (text : String) : (pasted cfg subs s ticket text).Says P Q :=
+  routed_says h (Route.pasted_says (routing_gives given heard) gives h.1 ticket text)
+
+theorem rescale_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    {s : State μ lim} (h : s.Every P Q) (ratio : Option Rat) : (rescale cfg subs s ratio).Says P Q := by
+  cases ratio with
+  | none => exact ⟨h,by simp [rescale]⟩
+  | some k => exact routed_says h (Route.rescale_says (routing_gives given heard) gives h.1 k)
+
+private theorem timers_offer {q : Scheduler.Timers lim μ} (h : ∀ t ∈ q.entries, Q t.message)
+    {t : Scheduler.Timer μ} (new : Q t.message) : ∀ t' ∈ (q.offer t).1.entries, Q t'.message := by
+  unfold Scheduler.Timers.offer
+  split
+  · intro x mem
+    rcases List.mem_append.mp mem with old | mem
+    · exact h x old
+    · cases List.mem_singleton.mp mem; exact new
+  · exact h
+
+private theorem timers_loop (f : Nat × Duration × μ → Scheduler.Timers lim μ × List Nat →
+      ForInStep (Scheduler.Timers lim μ × List Nat)) (xs : List (Nat × Duration × μ))
+    (keep : ∀ x ∈ xs, ∀ r, (∀ t ∈ r.1.entries, Q t.message) → ∀ t ∈ (f x r).value.1.entries, Q t.message)
+    (r : Scheduler.Timers lim μ × List Nat) (h : ∀ t ∈ r.1.entries, Q t.message) :
+    ∀ t ∈ (forIn (m := Id) xs r f).1.entries, Q t.message := by
+  induction xs generalizing r with
+  | nil => exact h
+  | cons x xs ih =>
+    have k := keep x (.head _) r h
+    rw [List.forIn_cons]
+    simp only [bind]
+    split
+    · rename_i eq; rw [eq] at k; exact k
+    · rename_i eq; rw [eq] at k; exact ih (fun y mem => keep y (.tail _ mem)) _ k
+
+/-- Timers carry messages of commands and of the subscriptions. -/
+theorem reconcile_gives (heard : ∀ s ∈ subs, s.Gives Q) {q : Scheduler.Timers lim μ}
+    (h : ∀ t ∈ q.entries, Q t.message) (now : Instant) : ∀ t ∈ (reconcile q now subs).1.entries, Q t.message := by
+  have news := (Route.news_gives heard).2.2.2.2
+  refine timers_loop _ _ (fun x mem r old => ?_) _ fun t mem => ?_
+  · have q := news x mem
+    dsimp only
+    repeat' split
+    all_goals first
+      | exact old
+      | exact timers_offer (fun t mem => old t (List.mem_filter.mp mem).1) q
+  · obtain ⟨t',here,kept⟩ := List.mem_filterMap.mp mem
+    unfold retain at kept
+    split at kept
+    · cases kept; exact h _ here
+    · split at kept
+      · rename_i sub
+        split at kept <;> cases kept
+        exact heard _ (List.mem_of_getElem? sub)
+      · contradiction
+
+private theorem fire_gives {q next : Scheduler.Timers lim μ} (h : ∀ t ∈ q.entries, Q t.message) {now : Instant}
+    {m : μ} (fired : q.fire now = some (m,next)) : Q m ∧ ∀ t ∈ next.entries, Q t.message := by
+  unfold Scheduler.Timers.fire at fired
+  obtain ⟨due,_,fired⟩ := Option.bind_eq_some_iff.mp fired
+  split at fired
+  · contradiction
+  dsimp only [pure_bind] at fired
+  split at fired
+  · contradiction
+  · rename_i t found
+    have mine := h t (List.mem_of_find?_eq_some found)
+    have others : ∀ x ∈ q.entries.eraseP fun t => t.due == due, Q x.message := fun x mem =>
+      h x (List.mem_of_mem_eraseP mem)
+    split at fired <;> cases fired
+    · exact ⟨mine,others⟩
+    · refine ⟨mine,fun x mem => ?_⟩
+      rcases List.mem_append.mp mem with old | mem
+      · exact others x old
+      · cases List.mem_singleton.mp mem; exact mine
+
+private theorem fires_gives (now : Instant) (ts : List (Scheduler.Timer μ)) (q : Scheduler.Timers lim μ)
+    (rev : List μ) (h : ∀ t ∈ q.entries, Q t.message) (old : ∀ m ∈ rev, Q m) :
+    (∀ t ∈ (fires now q rev ts).1.entries, Q t.message) ∧ ∀ m ∈ (fires now q rev ts).2, Q m := by
+  induction ts generalizing q rev with
+  | nil => exact ⟨h,fun m mem => old m (List.mem_reverse.mp mem)⟩
+  | cons _ ts ih =>
+    unfold fires
+    split
+    · exact ⟨h,fun m mem => old m (List.mem_reverse.mp mem)⟩
+    · rename_i fired
+      have k := fire_gives h fired
+      exact ih _ _ k.2 (List.forall_mem_cons.mpr ⟨k.1,old⟩)
+
+theorem due_gives {q : Scheduler.Timers lim μ} (h : ∀ t ∈ q.entries, Q t.message) (now : Instant) :
+    (∀ t ∈ (due q now).1.entries, Q t.message) ∧ ∀ m ∈ (due q now).2, Q m :=
+  fires_gives now _ q [] h (by simp)
+
+private theorem arm_every {s : State μ lim} (h : s.Every P Q) : (arm s subs).Every P Q := by
+  unfold arm; split <;> exact h
+
+private theorem register_every (heard : ∀ s ∈ subs, s.Gives Q) {s : State μ lim} (h : s.Every P Q) :
+    (register s subs).1.Every P Q :=
+  arm_every (s := {s with commands.timers := _}) ⟨h.1,h.2.1,reconcile_gives heard h.2.2 _⟩
+
+private theorem report_says {o : Output μ lim} (h : o.Says P Q) (blocked : List Nat) : (report o blocked).Says P Q := by
+  unfold report; split <;> exact h
+
+private theorem sampleFrame_says (heard : ∀ s ∈ subs, s.Gives Q) {s : State μ lim} (h : s.Every P Q)
+    (drive : Scheduler.Drive) :
+    (sampleFrame cfg subs s drive).1.Every P Q ∧ ∀ m ∈ (sampleFrame cfg subs s drive).2, Q m := by
+  unfold sampleFrame
+  repeat' split
+  all_goals first
+    | exact ⟨h,(Route.news_gives heard).1 _⟩
+    | exact ⟨h,by simp⟩
+
+theorem clock_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    {s : State μ lim} (h : s.Every P Q) (time : Instant) (drive : Scheduler.Drive := .grid) :
+    (clock cfg subs s time drive).Says P Q := by
+  unfold clock
+  extract_lets c route
+  have routed : route.Says P Q := Route.clock_says (routing_gives given heard) gives h.1 _
+  have ticks := due_gives (reconcile_gives heard h.2.2 c.now) c.now
+  dsimp only
+  have armed := register_every heard (s := {s with
+    route := route.state, clock := c
+    commands.timers := (due (reconcile s.commands.timers c.now subs).1 c.now).1}) ⟨routed.1,h.2.1,ticks.1⟩
+  have ready := sampleFrame_says (cfg := cfg) heard armed drive
+  refine report_says (o := {enqueueTransactions _ _ with errors := _}) ?_ _
+  refine enqueueTransactions_says ready.1 fun x mem => ?_
+  rcases List.mem_append.mp mem with mem | mem
+  · exact routed.2 _ (List.mem_map_of_mem mem)
+  · obtain ⟨m,here,rfl⟩ := List.mem_map.mp mem
+    rcases List.mem_append.mp here with here | here
+    · exact ticks.2 m here
+    · exact ready.2 m here
+
+theorem present_says (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    {s : State μ lim} (h : s.Every P Q) {root : LaidOut μ lim} (new : root.Every P) :
+    (present cfg subs s root).Says P Q := by
+  have out := Route.present_says (routing_gives given heard) gives h.1 s.clock.now new
+  have kept := routed_says (register_every heard
+    (s := {s with commands := (Commands.cancelDead (Route.present (routing cfg subs) s.route s.clock.now root).state.session
+      s.commands).1}) h) out
+  unfold present
+  exact report_says (by exact kept) _
+
+theorem close_says (given : cfg.routing.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim} (h : s.Every P Q) :
+    (close cfg s).Says P Q := by
+  have kept := arm_every (subs := []) (P := P) (Q := Q)
+    (s := {s with commands := {(Commands.cancelAll s.commands).1 with timers := {}, effects := [], effectsBound := by simp}})
+    ⟨h.1,h.2.1,by simp⟩
+  have out := routed_says kept (Route.close_says (routing_gives (subs := []) given (by simp)) gives h.1)
+  unfold close
+  exact out
+
+theorem taskDone_says {s : State μ lim} (h : s.Every P Q) (id : TaskId) {m : μ} (new : Q m) :
+    (taskDone s id m).Says P Q := by
+  have kept : (Commands.taskDone s.route.session s.commands id m).1.timers = s.commands.timers ∧
+      ∀ x, (Commands.taskDone s.route.session s.commands id m).2 = some x → x = m := by
+    unfold Commands.taskDone
+    split
+    · exact ⟨rfl,by simp⟩
+    · dsimp only
+      split
+      · exact ⟨rfl,fun x eq => (Option.some.inj eq).symm⟩
+      · refine ⟨rfl,fun x eq => ?_⟩
+        dsimp only [Lifecycle.deliver] at eq
+        split at eq <;> cases eq
+        rfl
+  refine offer_says (s := {s with commands := (Commands.taskDone s.route.session s.commands id m).1})
+    ⟨h.1,h.2.1,by dsimp only; rw [kept.1]; exact h.2.2⟩ fun x mem => ?_
+  obtain ⟨y,here,rfl⟩ := List.mem_map.mp mem
+  exact kept.2 y (Option.mem_toList.mp here) ▸ new
+
+/-- Every input. `inputs` is about the messages that the host brings, `effects` about the answers to the
+effects of the program. -/
+theorem input_says {p : Program σ μ ε ρ} {model : σ} (given : cfg.routing.Gives Q)
+    (heard : ∀ s ∈ p.subscriptions model, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
+    (effects : ∀ id r m, p.onEffect id r = some m → Q m) {s : State μ lim} (h : s.Every P Q)
+    {i : HostInput μ ρ} (inputs : i.Gives Q) : (input p model cfg s i).Says P Q := by
+  cases i with
+  | native e => exact native_says given heard gives h e
+  | clock now => exact clock_says given heard gives h now
+  | taskDone id m => exact taskDone_says h id inputs
+  | effectDone id r =>
+    refine enqueue_says (by exact h) fun m mem => ?_
+    have said := Option.mem_toList.mp mem
+    unfold Commands.effectDone at said
+    split at said
+    · exact effects id r m said
+    · contradiction
+  | appearance a => exact enqueue_says h ((Route.news_gives heard).2.1 a)
+  | pasted ticket text => exact pasted_says given heard gives h ticket text
+  | retry xs => exact offer_says h inputs
+  | _ => exact ⟨h,by simp [input]⟩
+
+end
+
 end Host
 end LeanGtk

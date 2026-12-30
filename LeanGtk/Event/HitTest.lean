@@ -1,3 +1,4 @@
+import LeanGtk.Tree.Origin
 import LeanGtk.Tree.ToLayout
 
 /-! # Pointer targets in presented geometry (Plan.md §3.3, §4.6 H-1)
@@ -247,6 +248,29 @@ theorem paintOrder_depth (t : LaidOut μ lim) (as : List (LaidOut μ lim)) :
       omega
 
 end HitTarget
+
+/-! ## Where the handlers of a target come from (review/PLAN.md §4b.inv) -/
+
+/-- The view and all views around it have handlers with this property. -/
+def HitTarget.Every (P : Handlers μ → Prop) (t : HitTarget μ lim) : Prop :=
+  ∀ a ∈ t.node :: t.ancestors, P a.source.handlers
+
+/-- Every target of a tree has the handlers of the tree. -/
+theorem HitTarget.Every.of_route {P : Handlers μ → Prop} {root n : LaidOut μ lim} {as : List (LaidOut μ lim)}
+    (from_ : root.Every P) (r : Route root n as) : HitTarget.Every P ⟨n,as⟩ := by
+  have go : Nested.Part root n ∧ HitTarget.Every P ⟨n,as⟩ := by
+    induction r with
+    | self => exact ⟨.self,List.forall_mem_singleton.mpr from_.own.own⟩
+    | child _ mem ih =>
+      have part := ih.1.kid (Array.mem_toList_iff.mpr mem)
+      exact ⟨part,List.forall_mem_cons.mpr ⟨(from_ _ part).own,ih.2⟩⟩
+  exact go.2
+
+theorem HitTarget.Every.of_mem {P : Handlers μ → Prop} {root : LaidOut μ lim} (from_ : root.Every P)
+    {t : HitTarget μ lim} (mem : t ∈ frontToBack root) : t.Every P := by
+  rw [frontToBack_eq,List.mem_reverse] at mem
+  exact .of_route from_ (route_of_mem root root [] t mem .self)
+
 /-! ## A private text hits nothing (review/PLAN.md §4b) -/
 
 /-- A view with those around it, with the private texts changed by `g`. -/

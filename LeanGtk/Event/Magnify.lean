@@ -256,6 +256,54 @@ theorem pick_some (ctx : Grab.Context μ lim) (p : Point) (r : Grab.Recipient μ
   rw [live]
   exact congrArg some (by cases o; cases same; rfl)
 
+/-! What holds for every target of the tree and for the view that follows a pinch holds for every view that is told
+something. -/
+
+/-- The view that follows the gesture has the property. -/
+def Holds (R : HitTarget μ lim → Prop) (s : State μ lim) : Prop := ∀ h, s = some h → R h.recipient.target
+
+theorem finish_tells {R : HitTarget μ lim → Prop} {s : State μ lim} (held : Holds R s) :
+    ∀ d ∈ finish s, R d.recipient.target := by
+  cases s with
+  | none => simp [finish]
+  | some h => simpa [finish] using held h rfl
+
+theorem step_tells {R : HitTarget μ lim → Prop} {choose : Point → Option (Grab.Recipient μ lim)}
+    (chosen : ∀ p r, choose p = some r → R r.target) {s : State μ lim} (held : Holds R s) (e : MagnifyEvent) :
+    Holds R (step choose s e).1 ∧ ∀ d ∈ (step choose s e).2, R d.recipient.target := by
+  have nobody : Holds R (none : State μ lim) := fun _ no => nomatch no
+  have same : ∀ d ∈ s.toList.map fun h => (⟨h.recipient,e⟩ : Delivery μ lim), R d.recipient.target := by
+    cases s with
+    | none => simp
+    | some h => simpa using held h rfl
+  unfold step
+  split
+  · split
+    · rename_i r found
+      have own := chosen _ r found
+      refine ⟨fun h eq => by cases eq; exact own,fun d mem => ?_⟩
+      rcases List.mem_append.mp mem with mem | mem
+      · exact finish_tells held d mem
+      · cases List.mem_singleton.mp mem; exact own
+    · exact ⟨nobody,finish_tells held⟩
+  · refine ⟨fun h eq => ?_,same⟩
+    obtain ⟨old,found,rfl⟩ := Option.map_eq_some_iff.mp eq
+    exact held old found
+  all_goals exact ⟨nobody,same⟩
+
+theorem repair_tells {R : HitTarget μ lim → Prop} (ctx : Grab.Context μ lim)
+    (tree : ∀ t ∈ HitTarget.frontToBack ctx.root, R t) {s : State μ lim} (held : Holds R s) :
+    Holds R (repair ctx s).1 ∧ ∀ d ∈ (repair ctx s).2, R d.recipient.target := by
+  refine ⟨fun h kept => tree _ (repair_live ctx s h kept).2.1,?_⟩
+  cases s with
+  | none => simp [repair]
+  | some h =>
+    unfold repair
+    dsimp only
+    split
+    · simp
+    · exact finish_tells held
+
 /-- Nobody is chosen in a tree without a handler. -/
 theorem pick_silent (ctx : Grab.Context μ lim) (p : Point)
     (none : ∀ n ∈ HitTarget.paintOrder ctx.root, names n.node.source = false) :

@@ -1,4 +1,5 @@
 import LeanGtk.Anim.Transaction
+import LeanGtk.Tree.Origin
 import LeanGtk.Tree.ToLayout
 
 /-!
@@ -265,5 +266,21 @@ private theorem project_worded (s : Samples) (t : LaidOut μ lim) (a : Option Re
 /-- An animated presentation has the paragraphs of its layout (Plan.md §4.1 S-4). -/
 theorem present_worded {t : LaidOut μ lim} (few : t.Worded) (s : Samples) (a : Option Rect) :
     (t.present s a).Worded := project_worded s t a false 0 few
+
+private theorem project_every {P : Handlers μ → Prop} (s : Samples) (t : LaidOut μ lim) (a : Option Rect) (h : Bool)
+    (d : Len) (from_ : t.Every P) : (project s t a h d).Every P := by
+  induction t using Nested.induct generalizing a h d with | step t ih =>
+  refine .node (P := fun u : LaidOut μ lim => u.source.Every P) ?_ fun c mem => ?_
+  · rw [project]
+    exact from_.own.root rfl rfl
+  · obtain ⟨i,at'⟩ := Array.mem_iff_getElem?.mp (Array.mem_toList_iff.mp mem)
+    rw [project_child] at at'
+    obtain ⟨child,found,rfl⟩ := Option.map_eq_some_iff.mp at'
+    have mem : child ∈ Nested.kids t := Array.mem_toList_iff.mpr (Array.mem_of_getElem? found)
+    exact ih child mem _ _ _ (from_.kid mem)
+
+/-- A moving view has the handlers of its layout (review/PLAN.md §4b.inv). -/
+theorem present_every {P : Handlers μ → Prop} {t : LaidOut μ lim} (from_ : t.Every P) (s : Samples)
+    (a : Option Rect) : (t.present s a).Every P := project_every s t a false 0 from_
 
 end LeanGtk.LaidOut
