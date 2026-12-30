@@ -331,6 +331,10 @@ is for two launches of the sign-in program on X11: the ordinary one, and the res
 password by itself, as the message of a service, of a task or of the clipboard (`Login.Brings`). The answer to a paste into a field
 is not meant; that text is an input and may differ.
 
+**A limit in bytes is public too.** Two pastes may stand for each other only if both have more bytes than `Limits.clipboard` or
+neither, and two edits only if both are refused or neither. A character of more than `secretCharacterBytes` bytes is refused where a
+plain letter is taken. So passwords with equally many characters are not compared if such a limit parts them.
+
 Two runs have the same account, settings and profile, and their checks may be different functions. Each has reached a machine, and
 the two are related: they differ in the characters of the password alone (`Login.Related`). Then
 

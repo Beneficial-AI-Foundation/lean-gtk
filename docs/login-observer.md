@@ -14,6 +14,10 @@ what he may learn from it, and which of this is proved, tested or open. The prog
 > field shows and where the caret stands. He learns the number, order and kind of the inputs, and whether the
 > check accepted the password. He does not learn which characters were typed.
 
+One thing more is public: whether a limit in **bytes** refused a paste or a single character, because two texts with equally many
+characters can differ in that. With the default limits this concerns only pastes that the field refuses anyway, and single
+characters of more than 1,024 bytes.
+
 This is proved for whole runs of two launches on X11, the ordinary one and the restricted one that allows kinds of requests
 (`login_public_trace`, see "A whole run"). It is **not proved** for the other launches, among them the default restricted one. L1 to
 L8 are repaired, with the rest that L4 names below.

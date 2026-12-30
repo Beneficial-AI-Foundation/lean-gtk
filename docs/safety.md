@@ -905,6 +905,19 @@ releases queued descriptors, pools, the open pipe of a paste and the descriptors
 With the argument `authentication` the driver also asks the kernel for the process behind the socket and opens the
 session bus. If that process is GNOME Shell it opens the system bus for polkit as well. Without the argument neither bus is
 opened. The two sockets are fixed and no environment variable is read. See [Trusted authentication](authentication.md).
+The program gets one of five outcomes and never a password (`auth_result_only`), a success only for a good answer of polkit
+to the open request (`auth_adapter_evidence`), and one prompt at most for a press (`auth_press_once`). **Not stopped:** a hostile process
+of the same user, which can do what the user can; an application that draws an imitation of the prompt; keys typed after the
+prompt has gone and 2 seconds have passed; and another window of the same process in another thread. X11, macOS and Windows have no
+service, and a host there has to use `Door.elsewhere` to answer `unavailable`.
+
+**A password field in an application.** Who watches a sign-in program with the field of this toolkit learns the number of characters,
+the place of the caret, the number and kind of the inputs, and the answer of the check, and not which characters were typed
+(`login_public_trace`). After a logout, when the program waits for an input, the places named in `login_logout_forgets` have no text of
+the password. Both are proved for the sign-in program of `App/Login.lean` on X11, in the ordinary launch and in the restricted launch
+that allows kinds of requests. They are **not** proved for the default restricted launch, for Wayland, macOS and Windows, or for another program.
+Physical time and the memory of the process are outside: what is freed is not overwritten. The whole list is in
+[Who learns what about a password](login-observer.md).
 
 Run `scripts/test-wayland-transport.sh`, `scripts/test-wayland-lean.sh`
 and `scripts/test-wayland-driver.sh` to check the transport, native value
@@ -1070,7 +1083,7 @@ Physical lines include comments and blank lines. `scripts/check-property-map.py`
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
 | `LeanGtk/Driver/App.lean` | 27 | Program entry |
-| `LeanGtk/Driver/Authentication.lean` | 198 | Authentication on GNOME: two buses, a thread, a mutex |
+| `LeanGtk/Driver/Authentication.lean` | 203 | Authentication on GNOME: two buses, a thread, a mutex |
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 41 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |

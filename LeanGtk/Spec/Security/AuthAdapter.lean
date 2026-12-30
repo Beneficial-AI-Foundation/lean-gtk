@@ -6,7 +6,8 @@ import LeanGtk.Backend.Authentication.Desk
 These are extensions of C-1 and C-5: Plan.md does not have authentication. They hold for every finite session from
 the start, whatever arrives from the bus and whenever. They are about the pure adapter and the pure part of the
 driver. That the bus writes the true address of a sender, that polkit asks the user, and that the prompt is
-isolated, is not part of them: see `docs/authentication.md`. -/
+isolated, is not part of them: see `docs/authentication.md`. What the two questions say to polkit (`Polkit.question`: the
+flag for a prompt, this process as the subject, no details) is tested against a mock of polkit, and no statement fixes it. -/
 
 namespace LeanGtk.Spec
 open Authentication DBus DBus.Wire

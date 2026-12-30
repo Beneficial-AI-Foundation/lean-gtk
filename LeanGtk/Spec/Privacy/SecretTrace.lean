@@ -19,7 +19,8 @@ answers of the check.** This is for two launches on X11: the ordinary one, and t
 for Wayland, and not for a host with a single window. The host must bring no edit of the password by itself, as the message of a
 service, of a task or of the clipboard (`Login.Attempt.Brings`, which is `Login.Brings` also for a call that is refused). The answer to a
 paste into a field is not meant; that text is an input and may differ. **Public** are the number of characters after each edit, and the
-number, the order and the kind of the inputs. **Outside** are physical time, somebody who reads the memory, and the way of the
+number, the order and the kind of the inputs. Public is also whether a limit in bytes refuses a paste or a single character
+(`Limits.clipboard`, `secretCharacterBytes`): two texts that differ in this are not compared. **Outside** are physical time, somebody who reads the memory, and the way of the
 input through the system before it arrives here.
 
 Two runs have the same account, settings and profile, and their checks may be different functions. Then

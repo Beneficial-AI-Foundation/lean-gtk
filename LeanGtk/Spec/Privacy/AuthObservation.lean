@@ -44,7 +44,8 @@ kind (key or text) of the keys that come to the window after the prompt has gone
 * The input and output of the driver: that it hands on every request, and that no byte of the service goes another way.
 
 **By launch:** `held` is a run after one in the same process that ended while keys were kept away. X11, macOS and Windows, and Wayland without
-`authentication`, have no service, and every request gets `unavailable` (`auth_adapter_elsewhere`). -/
+`authentication`, have no service. Every request gets `unavailable` there if the host wraps its handler with `Door.elsewhere`
+(`auth_adapter_elsewhere`). Without that the request goes to the handler of the host, like any other effect. -/
 def auth_result_only : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (cfg : Runtime.Config μ lim) (held : Bool) (time : Instant),

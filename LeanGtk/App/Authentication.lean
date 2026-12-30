@@ -9,7 +9,8 @@ service either. `docs/authentication.md` names the service, the assumptions and 
 malicious application can draw an imitation of the prompt.
 
 This module is pure. `Driver.Wayland.run` uses it with `authentication`, through the adapter in
-`Backend/Authentication`. Every other driver answers `unavailable`. At most one request is open in an application. The host
+`Backend/Authentication`. Every other driver has no service: there the host
+wraps its handler with `Door.elsewhere`, which answers `unavailable`. Without that a request goes to the host's own handler. At most one request is open in an application. The host
 
 1. gives every input to `step` together with the `Reading` that it has read at that moment,
 2. starts the prompt for `Output.send` and stops the one that `Output.abort` names,

@@ -38,11 +38,16 @@ structure Grant (ε ρ : Type) extends Door ε ρ where
   in the thread of the service, which waits for it. An exception is dropped. -/
   report : EffectId → Reason → IO Unit := fun _ _ => pure ()
 
+/-- The bus of the system. Only root can put a socket there, so whoever answers for polkit there is trusted. -/
+def systemPath : String := "unix:path=/run/dbus/system_bus_socket"
+
+/-- The bus of this user's session. -/
+def sessionPath (user : UInt32) : String := s!"unix:path=/run/user/{user}/bus"
+
 private def Buses.addresses (user : UInt32) : Buses → Result (Address × Address)
   | .explicit systemBus sessionBus => .ok (systemBus,sessionBus)
   | .system => do
-    return (← Address.parse .default "unix:path=/run/dbus/system_bus_socket",
-      ← Address.parse .default s!"unix:path=/run/user/{user}/bus")
+    return (← Address.parse .default systemPath,← Address.parse .default (sessionPath user))
 
 /-- A bus must take or give something in this time while it owes us something. Not inline: compiled code would parse the
 number again in each round. -/

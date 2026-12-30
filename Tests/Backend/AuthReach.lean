@@ -62,6 +62,10 @@ def suite : Suite where
       (service.1 > 500 && service.2.isEmpty)
     let b ← expect s!"the control finds the password field of the login window ({login.2.length})"
       (login.2.contains "LeanGtk.Widgets.SecureField")
-    return a+b
+    -- Whoever can put a socket at one of these places can answer for polkit. No other test of the gate uses them.
+    let c ← expect "the buses of the system and of the user are where only root and this user can put a socket"
+      (LeanGtk.Driver.Authentication.systemPath == "unix:path=/run/dbus/system_bus_socket" &&
+        LeanGtk.Driver.Authentication.sessionPath 1000 == "unix:path=/run/user/1000/bus")
+    return a+b+c
 
 end Tests.Backend.AuthReach
