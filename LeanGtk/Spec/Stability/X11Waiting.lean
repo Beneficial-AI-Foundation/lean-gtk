@@ -35,11 +35,12 @@ def x11_frame_pixels_bounded : Prop :=
 
 /-- PRIMARY SPEC
 S-7. After every finite run of the X11 loop, from every start, at most `displayReply` bytes of the server are
-kept that were not decoded yet, whether an output waits or not. More input than this is refused, and no
-decoder gives back more than it got. -/
+kept that were not decoded yet, whether an output waits or not. The array in which they stand has at most as many,
+with those that were decoded already. More input than this is refused, and a decoder leaves the rest of the
+array that it got. -/
 def x11_unread_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : State σ μ ε ρ lim) reports,
-    Kept.Opened s → Turns s reports t → t.buffered ≤ lim.displayReply
+    Kept.Opened s → Turns s reports t → t.buffered ≤ t.retained ∧ t.retained ≤ lim.displayReply
 
 /-- SECONDARY SPEC
 S-7. The bounds of the lists and tables of a session (`display_changes_bounded`, `x11_tables_bounded`) hold also

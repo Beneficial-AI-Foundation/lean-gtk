@@ -379,6 +379,14 @@ def State.point (s : State σ μ ε ρ lim) (ps : List (Owner × PointerShape)) 
 /-- Bytes retained by the stream parser, excluded from the driver's read budget. -/
 def State.buffered (s : State σ μ ε ρ lim) : Nat := s.reader.remaining
 
+/-- Bytes of the array that the stream parser holds. What it has read stays in the array until more input comes
+or everything is read. -/
+def State.retained (s : State σ μ ε ρ lim) : Nat := s.reader.bytes.size
+
+/-- What is left unread is a part of that array. -/
+theorem State.buffered_le (s : State σ μ ε ρ lim) : s.buffered ≤ s.retained :=
+  Nat.le_trans (Nat.sub_le ..) s.reader.stop_le_size
+
 /-- True for application-wide shutdown, never for an individual window close. -/
 def State.closing (s : State σ μ ε ρ lim) : Bool :=
   s.stopped || s.exitCode.isSome || s.runtime.any (·.state.stopping)
@@ -11357,13 +11365,11 @@ variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
 
 -- The invariant. No frame has more pixels than the largest surface.
 private structure Held (s : State σ μ ε ρ lim) : Prop where
-  unread : s.reader.remaining ≤ lim.displayReply
+  unread : s.reader.bytes.size ≤ lim.displayReply
   each : ∀ a ∈ s.actions, a.pixels ≤ 4*(lim.side*lim.side)
   all : (s.actions.map Action.pixels).sum ≤ lim.eventQueue*(4*(lim.side*lim.side))
   copying : s.copyingPixels ≤ 2*(4*(lim.side*lim.side))
   ended : s.stopped = true → s.transfer = none
-
-private theorem fresh : (Reader.ofBytes .empty "X11").remaining = 0 := rfl
 
 private theorem stopped (s : State σ μ ε ρ lim) (lost : Bool) : Held (s.stop lost) :=
   ⟨Nat.zero_le _,fun _ no => (nomatch no),Nat.zero_le _,Nat.zero_le _,fun _ => rfl⟩
@@ -11381,7 +11387,7 @@ private theorem refreshed {old : State σ μ ε ρ lim} (h : Held s) (ok : s.ref
   · exact enqueued h ok
 
 private theorem appended {r u : Reader} {bytes : ByteArray} (ok : Client.append lim r bytes = .ok u) :
-    u.remaining ≤ lim.displayReply := by
+    u.bytes.size ≤ lim.displayReply := by
   unfold Client.append at ok
   split at ok
   · contradiction
@@ -11389,8 +11395,7 @@ private theorem appended {r u : Reader} {bytes : ByteArray} (ok : Client.append 
   cases ok
   have part : (r.bytes.extract r.pos r.stop).size = r.remaining := by
     rw [ByteArray.size_extract,Nat.min_eq_left r.stop_le_size]; rfl
-  simp only [Reader.ofBytes,Reader.remaining,ByteArray.size_append,Nat.sub_zero] at part ⊢
-  simp only [Reader.remaining] at fits
+  simp only [Reader.ofBytes,ByteArray.size_append]
   omega
 
 private theorem accepted {i : Input μ ρ} (h : Held s) (ok : Admitted s i t) : Held t := by
@@ -11424,20 +11429,20 @@ private theorem need {n : Nat} (h : Held s) (ok : s.need n = .ok t) : Held t := 
   repeat' split at ok
   all_goals first | contradiction | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
 
--- Reading a packet never gives back more than there was.
+-- Reading a packet leaves the rest of the same array.
 private theorem received {wire u : MultiSession.State lim} {r rest : Reader} {msg events answer}
-    (ok : s.receivePointed wire r = .ok (.ready u msg events rest,answer)) : rest.remaining < r.remaining := by
+    (ok : s.receivePointed wire r = .ok (.ready u msg events rest,answer)) : rest.bytes = r.bytes := by
   have plain {u msg events rest answer} (ok : s.receive wire r = .ok (.ready u msg events rest,answer)) :
-      rest.remaining < r.remaining := by
+      rest.bytes = r.bytes := by
     unfold State.receive at ok
     split at ok
-    · exact MultiSession.State.receivePaced_shrinks ok
+    · exact (MultiSession.State.receivePaced_shrinks ok).1
     · cases got : wire.receiveBatches r with
       | error e => rw [got] at ok; contradiction
       | ok p =>
         rw [got] at ok
         cases ok
-        exact MultiSession.State.receiveBatches_shrinks got
+        exact (MultiSession.State.receiveBatches_shrinks got).1
   simp only [State.receivePointed,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i got
@@ -11446,12 +11451,12 @@ private theorem received {wire u : MultiSession.State lim} {r rest : Reader} {ms
   · cases ok; exact plain got
 
 private theorem tail (h : Held s) (wire : MultiSession.State lim) {rest : Reader}
-    (less : rest.remaining ≤ s.reader.remaining) : Held (s.tail wire rest) := by
+    (same : rest.bytes = s.reader.bytes) : Held (s.tail wire rest) := by
   refine ⟨?_,h.each,h.all,h.copying,h.ended⟩
   simp only [State.tail]
   split
   · exact Nat.zero_le _
-  · exact Nat.le_trans less h.unread
+  · rw [same]; exact h.unread
 
 private theorem read (h : Held s) (ok : s.read = .ok t) : Held t := by
   simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
@@ -11460,7 +11465,7 @@ private theorem read (h : Held s) (ok : s.read = .ok t) : Held t := by
     split at ok <;> try contradiction
     · exact need h ok
     · rename_i wire msg events rest answer _
-      have base := tail h wire (Nat.le_of_lt (received ‹s.receivePointed _ _ = .ok (.ready wire msg events rest,answer)›))
+      have base := tail h wire (received ‹s.receivePointed _ _ = .ok (.ready wire msg events rest,answer)›)
       have kept : Held (State.hear {s.tail wire rest with
           driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
         heard answer ⟨base.unread,base.each,base.all,base.copying,base.ended⟩
@@ -11480,7 +11485,7 @@ private theorem read (h : Held s) (ok : s.read = .ok t) : Held t := by
     split at ok
     · exact need h ok
     · cases ok
-      exact tail h _ (MultiSession.connect_shrinks got)
+      exact tail h _ (MultiSession.connect_shrinks got).1
 
 private theorem stage {wire : MultiSession.State lim} (h : Held s) (live : s.stopped = false) (ok : s.stage wire = .ok t) : Held t := by
   simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
@@ -11736,11 +11741,11 @@ private theorem run_all {outs : List (Windows.Output μ ε)} (opened : Kept.Open
   | refl => exact opened_held opened
   | step _ ok ih => exact step_held ih ok
 
-/-- After every run of successful steps, from every start: the unread input fits `displayReply`, at most
+/-- After every run of successful steps, from every start: the input that is held fits `displayReply`, at most
 `eventQueue` frames wait with the pixels of at most one surface each, and the frame that is copied into shared
 memory now is counted twice. -/
 theorem run_held {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s) (run : Turns s outs t) :
-    t.buffered ≤ lim.displayReply ∧ t.stagedPixels ≤ lim.eventQueue*(4*(lim.side*lim.side)) ∧
+    t.retained ≤ lim.displayReply ∧ t.stagedPixels ≤ lim.eventQueue*(4*(lim.side*lim.side)) ∧
       t.copyingPixels ≤ 2*(4*(lim.side*lim.side)) ∧ (t.halted = true → t.copyingPixels = 0) := by
   have k := run_all opened run
   refine ⟨k.unread,k.all,k.copying,fun stop => ?_⟩

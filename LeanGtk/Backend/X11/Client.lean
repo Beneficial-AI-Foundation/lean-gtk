@@ -905,9 +905,11 @@ theorem State.receive_ok (s : State lim) (r : Reader) (p : Progress lim)
 
 
 private theorem decoded_shrinks {s : State lim} {r next : Reader} {t : State lim} {m : Message}
-    (read : Read s r (.ready t m next)) : next.remaining < r.remaining := by
-  have packet {p : Packet} {u : Reader} (ok : Packet.read lim r = .ok (p,u)) : u.remaining < r.remaining :=
-    (Packet.inspect_ok (Packet.read_ok ok)).2.2.2.2.2.2.2
+    (read : Read s r (.ready t m next)) : next.bytes = r.bytes ∧ next.remaining < r.remaining := by
+  have packet {p : Packet} {u : Reader} (ok : Packet.read lim r = .ok (p,u)) :
+      u.bytes = r.bytes ∧ u.remaining < r.remaining :=
+    have h := Packet.inspect_ok (Packet.read_ok ok)
+    ⟨h.1.bytes,h.2.2.2.2.2.2.2⟩
   rcases read with ⟨d,ok,_⟩ | ⟨e,ok,_⟩
   · unfold Sequence.State.read at ok
     dsimp only at ok
@@ -933,9 +935,9 @@ private theorem decoded_shrinks {s : State lim} {r next : Reader} {t : State lim
     split at ok <;> cases ok
     exact packet (by assumption)
 
-/-- Each packet that this connection takes leaves fewer bytes unread. -/
+/-- Each packet that this connection takes leaves fewer bytes unread, of the same array. -/
 theorem State.receiveKeyed_shrinks {s t : State lim} {r next : Reader} {msg : Message}
-    (ok : s.receiveKeyed r = .ok (.ready t msg next)) : next.remaining < r.remaining := by
+    (ok : s.receiveKeyed r = .ok (.ready t msg next)) : next.bytes = r.bytes ∧ next.remaining < r.remaining := by
   obtain ⟨_,_,ok,_⟩ := State.receiveKeyed_ok _ _ _ _ _ ok
   obtain ⟨_,_,ok,_⟩ := State.receivePeers_ok _ _ _ _ _ ok
   obtain ⟨_,ok,_⟩ := State.receiveShared_ok _ _ _ _ _ ok

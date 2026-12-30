@@ -10257,9 +10257,10 @@ theorem PacketReachable.queues {s : State lim} (path : PacketReachable s) :
   let h := (Keeping.sound path).counted
   ⟨h.jobs.1,h.tickets,h.deferred⟩
 
-/-- What is left unread is shorter than before. -/
+/-- What is left unread is shorter than before, and a part of the same array. -/
 theorem State.receivePaced_shrinks {s t : State lim} {r next msg events answer}
-    (ok : s.receivePaced r = .ok (.ready t msg events next,answer)) : next.remaining < r.remaining := by
+    (ok : s.receivePaced r = .ok (.ready t msg events next,answer)) :
+    next.bytes = r.bytes ∧ next.remaining < r.remaining := by
   rcases (s.receivePaced_ok _ _ _ ok).1 with read | ⟨_,_,_,_,_,_,read,_,_,_,same⟩
   · obtain ⟨_,keyed⟩ := batch_keyed read
     exact Client.State.receiveKeyed_shrinks keyed
@@ -10269,12 +10270,13 @@ theorem State.receivePaced_shrinks {s t : State lim} {r next msg events answer}
 
 /-- The same without a clock of the display. -/
 theorem State.receiveBatches_shrinks {s t : State lim} {r next msg events}
-    (ok : s.receiveBatches r = .ok (.ready t msg events next)) : next.remaining < r.remaining :=
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) :
+    next.bytes = r.bytes ∧ next.remaining < r.remaining :=
   (batch_keyed ok).elim fun _ keyed => Client.State.receiveKeyed_shrinks keyed
 
 /-- And for the reply to the setup. -/
 theorem connect_shrinks {cfg : Startup.Config} {r next : Reader} {s : State lim}
-    (ok : connect lim cfg r = .ok (.ready s next)) : next.remaining ≤ r.remaining := by
+    (ok : connect lim cfg r = .ok (.ready s next)) : next.bytes = r.bytes ∧ next.remaining ≤ r.remaining := by
   simp only [connect,Client.connect,bind,Except.bind,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
@@ -10294,6 +10296,7 @@ theorem connect_shrinks {cfg : Startup.Config} {r next : Reader} {s : State lim}
     · exact fun made => nomatch made
     intro made
     cases made
+    refine ⟨(Setup.read_step read).1.bytes,?_⟩
     rw [(Setup.read_step read).1.remaining.2]
     exact Nat.sub_le ..
 

@@ -15,7 +15,7 @@ theorem x11_frame_pixels_bounded : Spec.x11_frame_pixels_bounded :=
 
 /-- Each input is measured with what is left of the one before. -/
 theorem x11_unread_bounded : Spec.x11_unread_bounded :=
-  fun _ _ _ _ _ _ _ _ opened run => (Waits.run_held opened run).1
+  fun _ _ _ _ _ _ _ _ opened run => ⟨State.buffered_le _,(Waits.run_held opened run).1⟩
 
 /-- The end of the connection adds nothing to the session. -/
 theorem x11_session_bounded : Spec.x11_session_bounded := by
