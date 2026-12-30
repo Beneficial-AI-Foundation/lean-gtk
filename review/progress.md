@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 71 (its workers started during wave 70) — 9.exit (solo, waits for CI of the commit of wave 70); 4a and 4a.app (done, merged); 4a.leaks and 4a.observe (wt, v71-leaks); 7c.rec.audio, 7c.rec.bus, 7c.rec.display and 7c.rec.lookup (wt, v69-recursion); 7b.rest (wt, v69-rest)
+Wave 71 (its workers started during wave 70) — 9.exit (solo, waits for CI of the commit of wave 70); 4a and 4a.app (done, merged); 4a.leaks and 4a.observe (wt, v71-leaks); 7c.rec.audio, 7c.rec.bus and 7c.rec.display (done, merged); 7c.rec.app, 7c.rec.cmap, 7c.rec.kern and 7c.rec.size (wt, v71-recursion); 7b.rest (wt, v69-rest)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -393,11 +393,15 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7c.rec.text | Check descent and prove recursion and fuel bounds for text units, pieces, clusters and lookup per inventory | 7a.inventory | Text/Edit,Text/Navigate,Text/Fast/Rope | wt | done (2026-12-29) |
 | 7c.rec.font | Check descent and prove recursion and fuel bounds for composite glyphs, outlines and font table visits per inventory | 7a.inventory | Text/Font/ | wt | done (2026-12-29) |
 | 7c.rec.image | Check descent and prove recursion and fuel bounds for compression and chunk, row and pixel counts per inventory | 7a.inventory | Graphics/Deflate,Graphics/Inflate,Graphics/Png/ | wt | done (2026-12-29) |
-| 7c.rec.audio | Check descent and prove recursion and fuel bounds for wave chunks, voice and frame count, Pulse nested values per inventory | 7a.inventory | Audio/,Backend/Pulse/Wire/Value | wt | doing (2026-12-29) |
-| 7c.rec.bus | Check descent and prove recursion and fuel bounds for D-Bus depth and total signature, message and value work per inventory | 7a.inventory | Backend/DBus/Wire/ | wt | doing (2026-12-29) |
-| 7c.rec.display | Check descent and prove recursion and fuel bounds for X11, Wayland and native display parser counts per inventory | 7a.inventory | Backend/X11/Wire,Backend/Wayland/Seat,Backend/Wayland/XkbKeymap | wt | doing (2026-12-29) |
-| 7c.rec.lookup | Bound the time of a lookup in crafted fonts: binary search in the groups of a cmap, work of kerning and of `Gpos` for a text. Say what bounds the size of a key and of the file given to `Png.decode` | 7c.rec.font, 7c.rec.key | Text/Font/{Cmap,Kern,Gpos} | wt | doing (2026-12-29) |
-| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.key, 7c.rec.lookup, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
+| 7c.rec.audio | Check descent and prove recursion and fuel bounds for wave chunks, voice and frame count, Pulse nested values per inventory | 7a.inventory | Audio/,Backend/Pulse/Wire/Value | wt | done (2026-12-30) |
+| 7c.rec.bus | Check descent and prove recursion and fuel bounds for D-Bus depth and total signature, message and value work per inventory | 7a.inventory | Backend/DBus/Wire/ | wt | done (2026-12-30) |
+| 7c.rec.display | Check descent and prove recursion and fuel bounds for X11, Wayland and native display parser counts per inventory | 7a.inventory | Backend/X11/Wire,Backend/Wayland/Seat,Backend/Wayland/XkbKeymap | wt | done (2026-12-30) |
+| 7c.rec.lookup | Bound the time of a lookup in crafted fonts: binary search in the groups of a cmap, work of kerning and of `Gpos` for a text. Say what bounds the size of a key and of the file given to `Png.decode` | 7c.rec.font, 7c.rec.key | Text/Font/{Cmap,Kern,Gpos} | wt | split (into 7c.rec.cmap, 7c.rec.kern, 7c.rec.size) |
+| 7c.rec.cmap | Binary search in the groups of a cmap, proved equal to the linear one | 7c.rec.font | Text/Font/Cmap | wt | doing (2026-12-30) |
+| 7c.rec.kern | Bound the work of `Kern.lookup` and of `Gpos` for a whole text, without refusing ordinary fonts | 7c.rec.font | Text/Font/{Kern,Gpos} | wt | doing (2026-12-30) |
+| 7c.rec.size | Say what bounds the size of a key and of the file given to `Png.decode`, and the copying when packets of the display arrive in parts | 7c.rec.key, 7c.rec.image, 7c.rec.display | Core/Value,Graphics/Png/,Backend/X11/Wire | wt | doing (2026-12-30) |
+| 7c.rec.app | Decide the functions of App, Backend and Driver that no list names, and let the suite notice a module that no list imports | 7a.inventory | App/,Backend/,Driver/,Tests/Core/Recursion.lean | wt | doing (2026-12-30) |
+| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.key, 7c.rec.cmap, 7c.rec.kern, 7c.rec.size, 7c.rec.app, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
 | 7c.hit | Count hit operations and prove reference equivalence on success and rejection | 7c | Event/HitWork,Stability/HitWork | wt | done (2026-12-29) |
 | 7c.work | Prove hit_work_bound on success and failure and record mixed-key reconciliation exception | 7c.hit | Stability/HitWork | wt | done (2026-12-29) |
 | 7c.test | Test §7 small limit triples, stalled peer, repeated clock/close, partial drains and wide/deep trees. Run stack and mem-test probes | 7b.total, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | Tests/Core/Stress,Tests/X11/Multi | wt | todo |
@@ -786,6 +790,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * After a change to a file named in docs/restricted-policy.json run `python3 -I scripts/profile-evidence.py policy` and review the difference, or the gate stops.
 * Setting the text of a field to "" does not clear its undo history. Give the field a new `.id`.
 * Shortcuts on plain letters show the letters of a password that is typed.
+* `List.decidableBAll` of the library uses stack for each element. `Fold.ball` replaces it in compiled code (`@[csimp]`, Core/Fold).
+* `deepCalls%` sees imported modules only, so a list of recursion can pass while a new module is missing from the imports of the test.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.

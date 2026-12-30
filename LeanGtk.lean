@@ -260,6 +260,12 @@ import LeanGtk.Proofs.Stability.WaylandDisplayBounds
 import LeanGtk.Graphics.Png.Fuel
 import LeanGtk.App.Login.Secret
 import LeanGtk.App.Login
+import LeanGtk.Spec.Stability.RecursionAudio
+import LeanGtk.Spec.Stability.RecursionBus
+import LeanGtk.Spec.Stability.RecursionDisplay
+import LeanGtk.Proofs.Stability.RecursionAudio
+import LeanGtk.Proofs.Stability.RecursionBus
+import LeanGtk.Proofs.Stability.RecursionDisplay
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd
