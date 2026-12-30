@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 71 (its workers started during wave 70) — 9.exit (solo, waits for CI of the commit of wave 70); 4a and 4a.app (done, merged); 4a.leaks and 4a.observe (done, merged); 4b and 4b.edit (wt, v72-relation); 7c.rec.audio, 7c.rec.bus and 7c.rec.display (done, merged); 7c.rec.app, 7c.rec.cmap, 7c.rec.kern and 7c.rec.size (wt, v71-recursion); 7b.rest (wt, v69-rest)
+Wave 71 (its workers started during wave 70) — 9.exit (solo, waits for CI of the commit of wave 70); 4a and 4a.app (done, merged); 4a.leaks and 4a.observe (done, merged); 4b and 4b.edit (wt, v72-relation); 7c.rec.audio, 7c.rec.bus and 7c.rec.display (done, merged); 7c.rec.app, 7c.rec.cmap, 7c.rec.kern, 7c.rec.size, 7c.rec and 7c.test (done, merged); 5a, 5b, 5b.once, 5b.owner and 5c.test by a new worker (wt, v72-auth); 7b.rest (wt, v69-rest)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -397,14 +397,14 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7c.rec.bus | Check descent and prove recursion and fuel bounds for D-Bus depth and total signature, message and value work per inventory | 7a.inventory | Backend/DBus/Wire/ | wt | done (2026-12-30) |
 | 7c.rec.display | Check descent and prove recursion and fuel bounds for X11, Wayland and native display parser counts per inventory | 7a.inventory | Backend/X11/Wire,Backend/Wayland/Seat,Backend/Wayland/XkbKeymap | wt | done (2026-12-30) |
 | 7c.rec.lookup | Bound the time of a lookup in crafted fonts: binary search in the groups of a cmap, work of kerning and of `Gpos` for a text. Say what bounds the size of a key and of the file given to `Png.decode` | 7c.rec.font, 7c.rec.key | Text/Font/{Cmap,Kern,Gpos} | wt | split (into 7c.rec.cmap, 7c.rec.kern, 7c.rec.size) |
-| 7c.rec.cmap | Binary search in the groups of a cmap, proved equal to the linear one | 7c.rec.font | Text/Font/Cmap | wt | doing (2026-12-30) |
-| 7c.rec.kern | Bound the work of `Kern.lookup` and of `Gpos` for a whole text, without refusing ordinary fonts | 7c.rec.font | Text/Font/{Kern,Gpos} | wt | doing (2026-12-30) |
-| 7c.rec.size | Say what bounds the size of a key and of the file given to `Png.decode`, and the copying when packets of the display arrive in parts | 7c.rec.key, 7c.rec.image, 7c.rec.display | Core/Value,Graphics/Png/,Backend/X11/Wire | wt | doing (2026-12-30) |
-| 7c.rec.app | Decide the functions of App, Backend and Driver that no list names, and let the suite notice a module that no list imports | 7a.inventory | App/,Backend/,Driver/,Tests/Core/Recursion.lean | wt | doing (2026-12-30) |
-| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.key, 7c.rec.cmap, 7c.rec.kern, 7c.rec.size, 7c.rec.app, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | todo |
+| 7c.rec.cmap | Binary search in the groups of a cmap, proved equal to the linear one | 7c.rec.font | Text/Font/Cmap | wt | done (2026-12-30) |
+| 7c.rec.kern | Bound the work of `Kern.lookup` and of `Gpos` for a whole text, without refusing ordinary fonts | 7c.rec.font | Text/Font/{Kern,Gpos} | wt | done (2026-12-30) |
+| 7c.rec.size | Say what bounds the size of a key and of the file given to `Png.decode`, and the copying when packets of the display arrive in parts | 7c.rec.key, 7c.rec.image, 7c.rec.display | Core/Value,Graphics/Png/,Backend/X11/Wire | wt | done (2026-12-30) |
+| 7c.rec.app | Decide the functions of App, Backend and Driver that no list names, and let the suite notice a module that no list imports | 7a.inventory | App/,Backend/,Driver/,Tests/Core/Recursion.lean | wt | done (2026-12-30) |
+| 7c.rec | Bound remaining non-tail recursion by measure, convert payload loops and prove fuel adequacy per inventoried site | 7a.inventory, 7c.rec.view, 7c.rec.frame, 7c.rec.raster, 7c.rec.key, 7c.rec.cmap, 7c.rec.kern, 7c.rec.size, 7c.rec.app, 7c.rec.text, 7c.rec.font, 7c.rec.image, 7c.rec.audio, 7c.rec.bus, 7c.rec.display | docs/resource-bounds.md,Tests/Core/Stress | wt | done (2026-12-30) |
 | 7c.hit | Count hit operations and prove reference equivalence on success and rejection | 7c | Event/HitWork,Stability/HitWork | wt | done (2026-12-29) |
 | 7c.work | Prove hit_work_bound on success and failure and record mixed-key reconciliation exception | 7c.hit | Stability/HitWork | wt | done (2026-12-29) |
-| 7c.test | Test §7 small limit triples, stalled peer, repeated clock/close, partial drains and wide/deep trees. Run stack and mem-test probes | 7b.total, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | Tests/Core/Stress,Tests/X11/Multi | wt | todo |
+| 7c.test | Test §7 small limit triples, stalled peer, repeated clock/close, partial drains and wide/deep trees. Run stack and mem-test probes | 7b.total, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7c.work, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event | Tests/Core/Stress,Tests/X11/Multi | wt | done (2026-12-30) |
 | 7b.Display | Count simultaneous creation and frame batches up to 2Q. Audit Display cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Multi,Core/Limits | wt | done (2026-12-29) |
 | 7b.Display.proof | Prove Display reachable bound, order and retry progress | 7b.Display, 7a.run | Stability/WindowBounds | wt | done (2026-12-29) |
 | 7b.OutputBytes | Audit OutputBytes cap, enforce before allocation/retention with typed errors or backpressure, no external retry spill | 7b.app | Backend/X11/Windows,Core/Limits | wt | done (2026-12-29) |
@@ -603,13 +603,13 @@ Treat this test as supporting evidence alongside the proof and platform isolatio
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 5a | Select real trusted service, diagram process, toolkit, compositor and service. Review global observation, clipboard, capture, IME and accessibility isolation | 9a | docs/authentication.md | new | todo |
-| 5b | Define five-state protocol, scoped unique requests, deadlines and outcome-only interface. Reject mismatches, replay, obsolete owners and unsolicited replies | 5a | App/Authentication | new | todo |
-| 5b.once | Prove auth_reply_once on reachable sessions including cancellation and expiry | 5b | Security/AuthSession | new | todo |
-| 5b.owner | Prove auth_owner_live for scope and service origin | 5b.once | Security/AuthSession | wt | todo |
+| 5a | Select real trusted service, diagram process, toolkit, compositor and service. Review global observation, clipboard, capture, IME and accessibility isolation | 9a | docs/authentication.md | new | doing (2026-12-30) |
+| 5b | Define five-state protocol, scoped unique requests, deadlines and outcome-only interface. Reject mismatches, replay, obsolete owners and unsolicited replies | 5a | App/Authentication | new | doing (2026-12-30) |
+| 5b.once | Prove auth_reply_once on reachable sessions including cancellation and expiry | 5b | Security/AuthSession | new | doing (2026-12-30) |
+| 5b.owner | Prove auth_owner_live for scope and service origin | 5b.once | Security/AuthSession | wt | doing (2026-12-30) |
 | 5c | Validate real platform response, isolate transport, unavailable on unsupported systems including shared X11, no fallback | 5b.owner, 9c.pin, 4c | Backend/Authentication,Driver/Authentication | wt | todo |
 | 5c.trace | Prove auth_result_only for equal outcomes and public schedules including other app inputs during prompt | 5c | Privacy/AuthObservation | new | todo |
-| 5c.test | Test close cancellation, timeout, service loss, reordering, repeated prompts, bad origin and malformed replies | 5b | Tests/App/Authentication | new | todo |
+| 5c.test | Test close cancellation, timeout, service loss, reordering, repeated prompts, bad origin and malformed replies | 5b | Tests/App/Authentication | new | doing (2026-12-30) |
 | 5c.live | Verify real independent success with controlled service, disposable identity and synthetic canary absent from callbacks and logs | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | todo |
 | 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.live | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
@@ -793,6 +793,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * `List.decidableBAll` of the library uses stack for each element. `Fold.ball` replaces it in compiled code (`@[csimp]`, Core/Fold).
 * `deepCalls%` sees imported modules only, so a list of recursion can pass while a new module is missing from the imports of the test.
 * The host of the sign-in program on Wayland must leave `Config.controls` unset, because it receives the messages. docs/probes/login-observer.lean lists everything that reads the events or the messages of an output.
+* A new limit needs an answer in Tests/Core/LimitTriples.lean, and a new module must be read by a list in Tests/Core/Recursion.lean or RecursionUnlinked.lean.
+* A script outside the gate breaks unnoticed: scripts/mem-test.py had missed an object of a new bench module.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -857,6 +859,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — What is public about a password: the number of characters shown and the place of the caret after each input, the number, order and kind of the inputs, and the answer of the check (docs/login-observer.md). Whoever counts turns also sees Shift and dead keys.
 * 2026-12-30 — `field_paste_once` and `field_paste_refused` say more about a field for a secret since 4a.leaks: its program hears of a paste that leaves the text the same, its limits are `Limits.secretLength` (16 384 characters) and `Limits.secretCharacterBytes` (1 024 bytes), and it has one error, `Error.secretRefused`. For ordinary fields they say the same as before.
 * 2026-12-30 — What remains visible of the text of a password: that one character has more than 1 024 bytes, and that unfinished text of an input method is over the same limits. A program that lowers `paragraphBytes` alone brings the limit on bytes back.
+* 2026-12-30 — A font with more than 1024 tables of pairs for kerning is refused as unsupported. The pinned fonts have at most 5. The size of a view key has no bound by memory, because a key can share its parts; docs/resource-bounds.md says so. A text of 16 MiB in the worst accepted font for kerning can still take minutes: its work is bounded, its time is not small.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.

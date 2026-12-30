@@ -272,6 +272,10 @@ import LeanGtk.Spec.Security.SecretEdits
 import LeanGtk.Proofs.Security.SecretEdits
 import LeanGtk.Spec.Privacy.LoginChannels
 import LeanGtk.Proofs.Privacy.LoginChannels
+import LeanGtk.Spec.Stability.FontWork
+import LeanGtk.Spec.Stability.InputSize
+import LeanGtk.Proofs.Stability.FontWork
+import LeanGtk.Proofs.Stability.InputSize
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd
