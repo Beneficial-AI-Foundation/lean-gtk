@@ -1,5 +1,6 @@
 {
-  "version": 1,
+  "version": 2,
+  "manual_reviews": {},
   "claims": {
     "hello.clipboard": {
       "application": "restricted-hello",
@@ -12,15 +13,18 @@
       "exclusions": ["Incoming selection events and protocol replies remain possible.", "Native code and the display server are outside the pure proof."],
       "dependencies": [],
       "properties": ["C-0", "C-5"],
+      "capabilities": ["clipboardRead", "clipboardWrite", "fieldPaste"],
       "question": "Does restricted Hello request the clipboard?",
       "answer": "The restricted X11 backend issues no clipboard read, paste or ownership request for Hello.",
       "text_review": "pending",
       "evidence": {
         "lean": {"status": "required", "theorems": ["LeanGtk.Proofs.hello_launch_no_clipboard", "LeanGtk.Proofs.hello_launch_witness"]},
-        "static": {"status": "required", "checks": ["check-hygiene", "check-specs"]},
-        "tests": {"status": "required", "suites": ["app.capabilities"]},
+        "static": {"status": "required", "checks": ["check-hygiene", "check-specs", "capability-coverage"]},
+        "tests": {"status": "required", "suites": ["app.capabilities"], "denials": [
+          {"suite": "app.capabilities", "test": "render despite denied clipboard commands with and without serialization"}
+        ]},
         "manual": {"status": "unknown", "reviews": []},
-        "deployment": {"status": "unknown", "controls": []}
+        "deployment": {"status": "unknown", "controls": [], "policy": null}
       }
     },
     "password.copy-cut": {
@@ -34,15 +38,19 @@
       "exclusions": ["An application that knows the text can request a separate write.", "Paste can request a read."],
       "dependencies": [],
       "properties": ["X-6"],
+      "capabilities": ["clipboardWrite"],
       "question": "Can Copy or Cut put this password on the clipboard?",
       "answer": "The built-in password field issues no clipboard write for Copy or Cut.",
       "text_review": "pending",
       "evidence": {
         "lean": {"status": "required", "theorems": ["LeanGtk.Proofs.field_copy_secret", "LeanGtk.Proofs.secret_copy"]},
-        "static": {"status": "required", "checks": ["check-hygiene", "check-specs"]},
-        "tests": {"status": "required", "suites": ["app.fieldClipboard", "widgets.securefield"]},
+        "static": {"status": "required", "checks": ["check-hygiene", "check-specs", "capability-coverage"]},
+        "tests": {"status": "required", "suites": ["app.fieldClipboard", "widgets.securefield"], "denials": [
+          {"suite": "app.fieldClipboard", "test": "a secret field leaves the clipboard alone and keeps its text"},
+          {"suite": "widgets.securefield", "test": "copy and cut issue no requests after editing"}
+        ]},
         "manual": {"status": "unknown", "reviews": []},
-        "deployment": {"status": "unknown", "controls": []}
+        "deployment": {"status": "unknown", "controls": [], "policy": null}
       }
     },
     "pulse.recording": {
@@ -56,15 +64,18 @@
       "exclusions": ["Other APIs, processes and the sound server are outside the encoder proof."],
       "dependencies": [],
       "properties": ["M-9"],
+      "capabilities": [],
       "question": "Can this encoder request recording?",
       "answer": "The PulseAudio request encoder excludes the command that creates a recording stream.",
       "text_review": "pending",
       "evidence": {
         "lean": {"status": "required", "theorems": ["LeanGtk.Proofs.pulse_closed_commands"]},
         "static": {"status": "required", "checks": ["check-hygiene", "check-specs"]},
-        "tests": {"status": "required", "suites": ["pulse.request"]},
+        "tests": {"status": "required", "suites": ["pulse.request"], "denials": [
+          {"suite": "pulse.request", "test": "every fixed byte of a creation request, every command number"}
+        ]},
         "manual": {"status": "unknown", "reviews": []},
-        "deployment": {"status": "unknown", "controls": []}
+        "deployment": {"status": "unknown", "controls": [], "policy": null}
       }
     },
     "hello.camera": {
@@ -78,15 +89,16 @@
       "exclusions": ["The command list cannot establish device isolation.", "Receiving a supplied picture is a separate operation."],
       "dependencies": [],
       "properties": ["C-0", "C-5"],
+      "capabilities": [],
       "question": "Can this executable access my camera?",
       "answer": "Camera access is unknown for this unrestricted build.",
       "text_review": "pending",
       "evidence": {
         "lean": {"status": "unknown", "theorems": []},
         "static": {"status": "unknown", "checks": []},
-        "tests": {"status": "unknown", "suites": []},
+        "tests": {"status": "unknown", "suites": [], "denials": []},
         "manual": {"status": "unknown", "reviews": ["native-call-paths", "display-and-broker-access"]},
-        "deployment": {"status": "unknown", "controls": ["artifact-identity", "device-denial", "inherited-handles", "broker-denial"]}
+        "deployment": {"status": "unknown", "controls": ["artifact-identity", "device-denial", "inherited-handles", "broker-denial"], "policy": null}
       }
     },
     "sealed-hello.camera": {
@@ -100,15 +112,21 @@
       "exclusions": ["Programs on the same X11 screen are not isolated from it.", "Receiving a supplied picture is a separate operation.", "The kernel, launcher, loader, C library, Lean runtime, root and other processes of the user are trusted.", "The evidence file has no signature."],
       "dependencies": [],
       "properties": ["C-0", "C-5", "S-1"],
+      "capabilities": [],
       "question": "Can this program open my camera?",
       "answer": "No, not by itself, for an installation that profile-evidence.py verify accepts. Otherwise unknown.",
       "text_review": "pending",
       "evidence": {
         "lean": {"status": "unknown", "theorems": []},
         "static": {"status": "required", "checks": ["profile-evidence-policy", "envscan"]},
-        "tests": {"status": "required", "suites": ["test-sealed-hello", "test-restricted", "sanitize", "test-profile-evidence"]},
+        "tests": {"status": "required", "suites": ["test-sealed-hello", "test-restricted", "sanitize", "test-profile-evidence"], "denials": [
+          {"suite": "test-restricted", "test": "open a device"},
+          {"suite": "test-restricted", "test": "broker with a path"},
+          {"suite": "test-restricted", "test": "abstract broker"},
+          {"suite": "test-restricted", "test": "recvmsg"}
+        ]},
         "manual": {"status": "unknown", "reviews": ["native-call-paths", "display-and-broker-access"]},
-        "deployment": {"status": "required", "controls": ["artifact-identity", "root-owned-installation", "device-denial", "inherited-handles", "broker-denial"]}
+        "deployment": {"status": "required", "controls": ["artifact-identity", "root-owned-installation", "device-denial", "inherited-handles", "broker-denial"], "policy": "docs/restricted-policy.json"}
       }
     }
   }

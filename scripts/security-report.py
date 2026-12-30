@@ -1,0 +1,783 @@
+#!/usr/bin/env python3
+"""Join the security claims with their evidence (review/PLAN.md §10b). Run with python3 -I after `lake build`.
+
+  security-report.py [--check] [--results FILE]... [--installation SET EVIDENCE] [--platform P] [--json OUT]
+  security-report.py record FILE CHECK...           run checks of the table CHECKS and write their results
+  security-report.py review CLAIM --by ROLE --kind person|model
+                                                    show one claim and print the record of its review
+
+The report joins docs/security-claims.json with the statements and proofs that Lean elaborated
+(scripts/specgraph.lean), specs.csv, docs/property-map.md, the inventory of capabilities, the results of checks for
+this commit and, for a claim about an installation, scripts/profile-evidence.py verify.
+
+Each claim ends as one of
+  supported          every kind of evidence that it names is there, and a person reviewed the sentence
+  supported in part  the same, but a property that it names is not PROVED in the map, which is said beside the answer
+  unknown            something is missing: a review, a result, an installation, a supported platform
+  refused            the registry says something that is not so, or that changed since the review
+Only the first two give the sentence of the registry. For the others the answer is "unknown". A claim that is refused
+does not change another one, unless that names it as a dependency.
+Exit codes: 0 nothing refused, 1 something refused, 2 no report.
+
+**Renewing a review.** `review` prints what a person has to read, and a record. It writes nothing, on purpose: the
+person pastes the record over "text_review" of that claim, in a commit of its own. It takes one claim, and only on a
+clean tree, so a review cannot slip in with other work. No theorem certifies an English sentence, so a record says who
+read it. The answer of a claim that only a model reviewed stays "unknown".
+
+Results have no signature. They are worth as much as the way by which they came.
+"""
+import argparse
+import csv
+import datetime
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import runpy
+import socket
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = Path(__file__).resolve().parents[1]
+NOTE = ("A Lean proof certifies its statement in Lean. No theorem certifies the English sentence beside it: "
+        "that a sentence says no more than its evidence is the judgment of the reviewer named with it.")
+HOSTS = ("linux-aarch64", "linux-x86_64", "macos-aarch64", "windows-x86_64")
+# What a claim can be about: (application, profile) and the (platform, backend) that it exists for.
+TARGETS = {
+    ("restricted-hello", "hello"): {("linux", "x11")},  # PlatformCapability.checkHelloTarget
+    ("sealed-hello", "pinned-installation"): {("linux-aarch64", "x11")},
+    ("demo-hello", "unrestricted"): {("linux", "x11"), ("linux", "wayland"), ("macos", "appkit"), ("windows", "win32")},
+    ("lean-gtk", "built-in-secure-field"): {("lean", "field-router")},
+    ("lean-gtk", "pulse-request-encoder"): {("lean", "pulse")},
+}
+PY = [sys.executable, "-I"]
+# The checks that a claim can name, by kind. Exit code 0 is not enough: on a system where a script has nothing to do it
+# says SKIPPED and exits with 0. So each has a line that only a real run prints.
+CHECKS = {
+    "static": {
+        "check-hygiene": (["bash", "scripts/check-hygiene.sh"], r"^check-hygiene: OK$"),
+        "envscan": (["bash", "scripts/check-hygiene.sh", "--no-source"], r"^check-hygiene: OK$"),
+        "check-specs": (["bash", "scripts/check-specs.sh"], r"^check-specs: OK$"),
+        "capability-coverage": ([*PY, "scripts/test-capability-coverage.py"], r"^Capability coverage: "),
+        "profile-evidence-policy": ([*PY, "scripts/profile-evidence.py", "policy", "--check"],
+                                    r"^profile-evidence: the policy agrees with the sources$"),
+    },
+    "tests": {
+        "tests": (["lake", "exe", "tests"], r"^\d+ suite\(s\), 0 failure\(s\)$"),
+        "test-sealed-hello": (["bash", "scripts/test-sealed-hello.sh"], r"^sealed-hello: \d+ checks passed, 0 failed$"),
+        "test-restricted": (["bash", "scripts/test-restricted.sh"], r"^test-restricted: all attacks refused"),
+        "sanitize": (["bash", "scripts/sanitize.sh"], r"^sanitize: OK$"),
+        "test-profile-evidence": (["bash", "scripts/test-profile-evidence.sh"],
+                                  r"^test-profile-evidence: \d+ checks passed, 0 failed$"),
+    },
+}
+# What an accepted `profile-evidence.py verify` shows (docs/restricted-linux.md, "A pinned installation").
+CONTROLS = {"artifact-identity", "root-owned-installation", "device-denial", "inherited-handles", "broker-denial"}
+KINDS = {"system", "schema", "policy", "configuration", "filter", "set", "pins header", "launcher", "header", "program",
+         "loader", "library", "toolchain", "source", "tests", "skip"}
+SAID = {"PROVED": "proved", "PARTLY PROVED": "only partly proved", "TESTED ONLY": "tested or scanned, not proved",
+        "DEFERRED": "not shown", "NOT APPLICABLE": "without a meaning now"}
+
+
+class Refused(Exception):
+    """No report can be made at all."""
+
+
+def sha(value):
+    if not isinstance(value, (bytes, str)):
+        value = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
+
+
+def words(text):
+    return " ".join(text.split())
+
+
+# ---- the inputs ----
+
+def run(*command):
+    p = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=ROOT)
+    return p.returncode, p.stdout, p.stderr
+
+
+def git(*args):
+    code, out, _ = run("git", *args)
+    if code:
+        raise Refused(f"git {args[0]} failed")
+    return out.strip()
+
+
+def source():
+    return {"revision": git("rev-parse", "HEAD"), "clean": not git("status", "--porcelain")}
+
+
+def host():
+    system = {"Darwin": "macos"}.get(platform.system(), platform.system().lower())
+    return system + "-" + {"arm64": "aarch64", "amd64": "x86_64"}.get(platform.machine().lower(), platform.machine().lower())
+
+
+def read_graph(theorems):
+    """What scripts/specgraph.lean found. It reads .olean files, so the build has to be that of the sources."""
+    code, out, err = run("lake", "build", "--no-build")
+    if code:
+        raise Refused("the build is not up to date; run `lake build` first")
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "graph"
+        code, out, err = run("lake", "env", "lean", "--run", "scripts/specgraph.lean", "--report", str(path), *theorems)
+        if not path.exists() or not re.search(r"^specgraph: \d+ specs checked", out, re.M):
+            raise Refused("scripts/specgraph.lean gave no graph\n" + err)
+        return parse_graph(path.read_text(encoding="utf-8"))
+
+
+def parse_graph(text):
+    graph = {"specs": [], "constants": {}, "capabilities": []}
+    for row in map(json.loads, text.splitlines()):
+        if "spec" in row:
+            graph["specs"].append(row)
+        elif "constant" in row:
+            # The text can be long, and only its hash is needed.
+            graph["constants"][row["constant"]] = {"module": row["module"], "sha": sha(row["text"]), "uses": row["uses"]}
+        else:
+            graph["capabilities"] = row["capabilities"]
+    return graph
+
+
+def read_map(text):
+    """The rows of docs/property-map.md. scripts/check-property-map.py checks the page itself."""
+    rows = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("| ") and len(cells) == 5 and re.fullmatch(r"[A-Z]-\d+", cells[0]):
+            if cells[0] in rows:
+                raise Refused(f"docs/property-map.md has two rows for {cells[0]}")
+            rows[cells[0]] = {"promise": cells[1], "verdict": cells[2],
+                              "statements": re.findall(r"`([^`]+)`", cells[3]), "rest": cells[4]}
+    return rows
+
+
+def read_suites():
+    """Each suite of the test program, with the literal names of the tests in its file."""
+    suites = {}
+    for path in sorted((ROOT / "Tests").rglob("*.lean")):
+        text = path.read_text(encoding="utf-8")
+        for name in re.findall(r'def suite\b[^"]*"([^"]+)"', text):
+            suites.setdefault(name, []).append({
+                "file": path.relative_to(ROOT).as_posix(),
+                "tests": re.findall(r'\b(?:expect|check)\s+"((?:[^"\\]|\\.)*)"', text)})
+    return suites
+
+
+def outcome(name):
+    """Runs one check of the table: its status, and what it says about single tests."""
+    kind = next(k for k in CHECKS if name in CHECKS[k])
+    command, line = CHECKS[kind][name]
+    try:
+        code, out, err = run(*command)
+    except OSError:
+        code, out, err = 127, "", ""
+    if code == 0:
+        status = "passed" if re.search(line, out + "\n" + err, re.M) else "skipped"
+    else:
+        status = "failed"
+    entry = {"check": name, "status": status}
+    if name == "tests":
+        entry["suites"] = sorted(re.findall(r"^(\S+): ok$", out, re.M))
+    if name == "test-restricted":
+        entry["denied"] = sorted(set(re.findall(r"^  refused after the seal, on both threads: (.*?) \[[^]]*\]$", out, re.M)))
+    return entry, out + err
+
+
+def verify_installation(folder, evidence, program=None):
+    """What scripts/profile-evidence.py says about an installation, without its paths."""
+    try:
+        data = Path(evidence).read_bytes()
+    except OSError:
+        return {"status": "refused", "why": ["schema"]}
+    with tempfile.TemporaryDirectory() as d:  # The file that is verified is the file that is quoted.
+        copy = Path(d) / "evidence.json"
+        copy.write_bytes(data)
+        code, out, _ = run(*(program or [*PY, "scripts/profile-evidence.py"]), "verify", str(folder), str(copy))
+    if code == 3 and "not pinned: " in out and "refused: " not in out:
+        return {"status": "not pinned", "why": []}
+    if code != 0 or not re.search(r"^profile-evidence: ACCEPTED ", out, re.M) or "refused: " in out:
+        found = {m if m in KINDS else "other" for m in re.findall(r"^refused: ([a-z ]+):", out, re.M)}
+        return {"status": "refused", "why": sorted(found or {"other"})}
+    e = json.loads(data)
+    return {"status": "accepted", "why": [], "revision": e["source"]["commit"], "policy": e["policy"],
+            "launcher": e["files"]["launcher"]["sha256"], "program": e["files"]["program"]["sha256"]}
+
+
+def read_results(paths):
+    entries = []
+    for path in paths:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            if data["schema"] != 1:
+                raise ValueError
+            for e in data["results"]:
+                if e.keys() - {"suites", "denied"} != {"check", "status", "revision", "platform", "toolchain"} \
+                        or not all(isinstance(v, str) for k, v in e.items() if k not in ("suites", "denied")):
+                    raise ValueError
+                entries.append(e)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise Refused("a file of results cannot be read or has another form") from None
+    return entries
+
+
+def known_revision(revision):
+    """Is it in the history of this checkout? None if a shallow clone cannot say."""
+    code, _, _ = run("git", "merge-base", "--is-ancestor", revision, "HEAD")
+    return True if code == 0 else None if code != 1 and git("rev-parse", "--is-shallow-repository") == "true" else False
+
+
+def collect(args):
+    """Everything that `build` joins, read once."""
+    registry = runpy.run_path(str(ROOT / "scripts/check-claims.py"))["load_registry"](args.registry)
+    claims = registry["claims"]
+    theorems = sorted({t for c in claims.values() for t in c["evidence"]["lean"]["theorems"]})
+    live = ["capability-coverage"]
+    if args.platform == host() == "linux-aarch64":  # The filters are those of that system.
+        live.append("profile-evidence-policy")
+    before = source()
+    with ThreadPoolExecutor() as pool:
+        graph = pool.submit(read_graph, theorems)
+        checks = [pool.submit(outcome, name) for name in live]
+        installation = pool.submit(verify_installation, *args.installation) if args.installation else None
+        graph, checks = graph.result(), [c.result()[0] for c in checks]
+        installation = installation.result() if installation else None
+    if source() != before:
+        raise Refused("the checkout changed in the meantime")
+    toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
+    here = {"revision": before["revision"], "platform": host(), "toolchain": toolchain}
+    policies = {}
+    for name in sorted({c["evidence"]["deployment"]["policy"] for c in claims.values()} - {None}):
+        if (ROOT / name).is_file():
+            data = (ROOT / name).read_bytes()
+            policies[name] = {**json.loads(data), "sha256": sha(data)}
+    with open(ROOT / "specs.csv", encoding="utf-8", newline="") as f:
+        primary = [(r[3], r[2]) for r in csv.reader(f) if len(r) == 4 and r[3].startswith("LeanGtk.")]
+    return {
+        "registry": registry, "graph": graph, "source": before, "platform": args.platform, "toolchain": toolchain,
+        "primary": primary, "map": read_map((ROOT / "docs/property-map.md").read_text(encoding="utf-8")),
+        "suites": read_suites(), "results": read_results(args.results),
+        "live": [{**c, **here} for c in checks], "installation": installation, "policies": policies,
+        "revisions": {r: known_revision(r) for r in sorted({c["revision"] for c in claims.values()} | {
+            c["text_review"]["revision"] for c in claims.values() if c["text_review"] != "pending"})},
+        "documents": {r["document"]: sha((ROOT / r["document"]).read_bytes()) if (ROOT / r["document"]).is_file() else None
+                      for r in registry["manual_reviews"].values()},
+    }
+
+
+# ---- the join ----
+
+def resolve(name, names):
+    """The one full name that a name means: itself, or the only one that ends with it."""
+    hits = [n for n in names if n == name] or sorted(n for n in names if n.endswith("." + name))
+    if len(hits) == 1:
+        return hits[0], None
+    return None, f"{name} is ambiguous: {', '.join(hits)}" if hits else f"there is no {name}"
+
+
+def place(p):
+    return {"name": p["name"], "file": p["module"].replace(".", "/") + ".lean", "line": p["line"]}
+
+
+def by_proof(graph):
+    """The spec of each proof name. A name with two specs, or a spec with two proofs, has several rows."""
+    found = {}
+    for s in graph["specs"]:
+        for p in s["proofs"]:
+            found.setdefault(p["name"], []).append(s)
+    return found
+
+
+def fingerprint(claim, x):
+    """What a reviewer of the claim relied on. It changes with the words, the evidence that the claim names, the statements,
+    any definition of this project that a statement reaches, the axioms, the toolchain (which stands for Lean's own
+    definitions) and the policy. It does not change with a proof, a comment, a bound name or a place in a file."""
+    proofs, constants = by_proof(x["graph"]), x["graph"]["constants"]
+    theorems, todo, roots = {}, [], set()
+    for name in sorted(claim["evidence"]["lean"]["theorems"]):
+        rows = proofs.get(name, [])
+        if len(rows) != 1 or rows[0]["spec"]["name"] not in constants:
+            return None
+        spec = rows[0]["spec"]["name"]
+        roots.add(spec)
+        todo.append(spec)
+        theorems[name] = {"statement": constants[spec]["sha"], "axioms": sorted(rows[0]["axioms"])}
+    seen = set()
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo += constants[name]["uses"]
+    modules = {}
+    for name in sorted(seen - roots):
+        modules.setdefault(constants[name]["module"], []).append([name, constants[name]["sha"]])
+    full = {m: sha(rows) for m, rows in sorted(modules.items())}
+    policy = claim["evidence"]["deployment"]["policy"]
+    parts = {"claim": sha({k: v for k, v in claim.items() if k != "text_review"}), "toolchain": x["toolchain"],
+             "theorems": theorems, "definitions": full,
+             "policy": x["policies"].get(policy, {}).get("sha256") if policy else None}
+    # The short hashes only tell a reader where to look. `total` decides.
+    return {"total": sha(parts), **parts, "definitions": {m: h[:16] for m, h in full.items()}}
+
+
+def changes(old, new):
+    """Where two fingerprints differ, in words."""
+    if old["claim"] != new["claim"]:
+        yield "the words, the scope or the list of evidence of the claim"
+    if old["toolchain"] != new["toolchain"]:
+        yield "the toolchain, and with it Lean's own definitions"
+    for t in sorted(old["theorems"].keys() | new["theorems"].keys()):
+        a, b = old["theorems"].get(t), new["theorems"].get(t)
+        if not a or not b:
+            yield f"the list of theorems: {t}"
+            continue
+        if a["statement"] != b["statement"]:
+            yield f"the statement of {t}"
+        if sorted(a["axioms"]) != b["axioms"]:
+            yield f"the axioms of {t}"
+    for m in sorted(old["definitions"].keys() | new["definitions"].keys()):
+        if old["definitions"].get(m) != new["definitions"].get(m):
+            yield f"a definition of {m} that a statement uses"
+    if old["policy"] != new["policy"]:
+        yield "the policy"
+
+
+def reviewer(record):
+    return f"{'a person' if record['kind'] == 'person' else 'a model'} ({record['by']}) on {record['date']}"
+
+
+def covers(claimed, target):
+    return target in HOSTS and (claimed in ("lean", target) or target.startswith(claimed + "-"))
+
+
+class Judge:
+    """One claim against the inputs. `source` are the findings that hold for every build of this commit, and `build`
+    those about one build, platform or installation. Each is (refused?, reason)."""
+
+    def __init__(self, key, claim, x):
+        self.key, self.claim, self.x, self.evidence = key, claim, x, claim["evidence"]
+        self.source, self.build = [], []
+
+    def refuse(self, reason, where=None):
+        (self.source if where is None else where).append((True, reason))
+
+    def unknown(self, reason, where=None):
+        (self.source if where is None else where).append((False, reason))
+
+    def required(self, category, names):
+        """The names to check. A kind of evidence that is unknown but names something is still open."""
+        group = self.evidence[category]
+        if group["status"] == "required":
+            return group[names]
+        for name in group[names]:
+            self.unknown(f"{category}: {name} is not there yet")
+        return []
+
+    def scope(self):
+        c, x = self.claim, self.x
+        if (c["platform"], c["backend"]) not in TARGETS.get((c["application"], c["profile"]), ()):
+            self.refuse(f"scope: {c['application']} with the profile {c['profile']} does not exist for "
+                        f"{c['platform']} and {c['backend']}")
+        if not covers(c["platform"], x["platform"]):
+            self.unknown(f"scope: nothing is known here about {x['platform']}", self.build)
+        if not x["source"]["clean"]:
+            self.unknown("source: this checkout is not a clean commit", self.build)
+        revisions = [c["revision"]] + ([c["text_review"]["revision"]] if c["text_review"] != "pending" else [])
+        for r in revisions:
+            if x["revisions"].get(r) is False:
+                self.refuse(f"revision: {r} is not in the history of this source")
+
+    def properties(self):
+        c, x, out = self.claim, self.x, []
+        specs = {s["spec"]["name"]: s for s in x["graph"]["specs"]}
+        cited = " ".join(s["doc"] for t in self.evidence["lean"]["theorems"] for s in by_proof(x["graph"]).get(t, []))
+        for name in c["properties"]:
+            row = x["map"].get(name)
+            if not row or row["verdict"] not in SAID:
+                self.refuse(f"property: {name} has no usable row in docs/property-map.md")
+                continue
+            found = []
+            for statement in row["statements"]:
+                full, problem = resolve(statement, specs)
+                if problem:
+                    self.refuse(f"property: {name} in docs/property-map.md: {problem}")
+                else:
+                    found.append({"kind": specs[full]["kind"], **place(specs[full]["spec"])})
+            if self.evidence["lean"]["status"] == "required" and not re.search(rf"(?<!\w){name}(?!\d)", cited):
+                self.refuse(f"property: no theorem of the claim cites {name}")
+            out.append({"id": name, "promise": row["promise"], "verdict": row["verdict"], "rest": row["rest"],
+                        "statements": found})
+        for name in c["capabilities"]:
+            if name not in x["graph"]["capabilities"]:
+                self.refuse(f"capability: the inventory has no class {name}")
+        return out
+
+    def lean(self):
+        x, out = self.x, []
+        proofs, primary = by_proof(x["graph"]), {}
+        for name, text in x["primary"]:
+            primary.setdefault(name, []).append(text)
+        for name in self.required("lean", "theorems"):
+            rows = proofs.get(name, [])
+            if len(rows) != 1:
+                _, problem = resolve(name.removeprefix("LeanGtk.Proofs."), [n for n in proofs if n != name])
+                self.refuse(f"lean: {name} proves {len(rows)} statements" if rows else
+                            f"lean: no proof {name}" + (f" ({problem})" if problem and "ambiguous" in problem else ""))
+                continue
+            s = rows[0]
+            for e in s["errors"]:
+                self.refuse(f"lean: {e}")
+            text = words(re.sub(r"^(PRIMARY|SECONDARY) SPEC\b", "", s["doc"]))
+            if primary.get(name, []) != ([text] if s["kind"] == "PRIMARY" else []):
+                self.refuse(f"lean: specs.csv does not say what the statement of {name} says")
+            out.append({"kind": s["kind"], "description": text, "statement": place(s["spec"]),
+                        "proof": place(next(p for p in s["proofs"] if p["name"] == name)), "axioms": s["axioms"]})
+        return out
+
+    def result(self, name, category):
+        """The result of a check for this source and this platform. None if there is none."""
+        x = self.x
+        if name not in CHECKS[category]:
+            self.refuse(f"{category}: there is no check {name}")
+            return None
+        entries = [e for e in x["live"] if e["check"] == name] or [e for e in x["results"] if e["check"] == name]
+        wanted = {"revision": x["source"]["revision"], "platform": x["platform"], "toolchain": x["toolchain"]}
+        fresh = [e for e in entries if all(e[k] == v for k, v in wanted.items())]
+        if len(fresh) > 1:
+            self.refuse(f"{category}: {name} has {len(fresh)} results", self.build)
+        elif not fresh and entries:
+            other = [k for k, v in wanted.items() if all(e[k] != v for e in entries)]
+            self.refuse(f"{category}: the result of {name} is from another {' and another '.join(other or ['build'])}", self.build)
+        elif not fresh:
+            self.unknown(f"{category}: no result of {name}", self.build)
+        elif fresh[0]["status"] == "passed":
+            return fresh[0]
+        elif fresh[0]["status"] == "skipped":
+            self.unknown(f"{category}: {name} was skipped", self.build)
+        else:
+            self.refuse(f"{category}: {name} failed", self.build)
+        return None
+
+    def static(self):
+        return [{"check": n, "passed": self.result(n, "static") is not None} for n in self.required("static", "checks")]
+
+    def tests(self):
+        x, out, results = self.x, [], {}
+        denials = {}
+        for d in self.evidence["tests"]["denials"]:
+            denials.setdefault(d["suite"], []).append(d["test"])
+        for name in self.required("tests", "suites"):
+            files, script = x["suites"].get(name, []), name in CHECKS["tests"] and name != "tests"
+            wanted, passed = denials.get(name, []), False
+            if len(files) + script != 1:
+                self.refuse(f"tests: {name} is ambiguous" if files else f"tests: there is no suite {name}")
+                continue
+            check = name if script else "tests"
+            if check not in results:
+                results[check] = self.result(check, "tests")
+            result = results[check]
+            if script:
+                for test in wanted:
+                    if test not in self.policy().get("tests", {}).get("attacks", []):
+                        self.refuse(f"tests: the policy asks for no denial test \"{test}\" of {name}")
+                    elif result and test not in result.get("denied", []):
+                        self.refuse(f"tests: {name} did not say that \"{test}\" was denied", self.build)
+                passed = result is not None
+            else:
+                for test in wanted:
+                    if files[0]["tests"].count(test) != 1:
+                        self.refuse(f"tests: {files[0]['file']} has {files[0]['tests'].count(test)} tests \"{test}\"")
+                passed = result is not None and name in result.get("suites", [])
+                if result and not passed:
+                    self.refuse(f"tests: {name} did not run", self.build)
+            out.append({"suite": name, "file": f"scripts/{name}.sh" if script else files[0]["file"],
+                        "denials": wanted, "passed": passed})
+        return out
+
+    def manual(self):
+        out, records = [], self.x["registry"]["manual_reviews"]
+        for name in self.required("manual", "reviews"):
+            r = records.get(name)
+            if not r:
+                self.refuse(f"manual: there is no record of the review {name}")
+            elif self.x["documents"].get(r["document"]) != r["sha256"]:
+                self.refuse(f"manual: {r['document']} changed since the review {name}")
+            else:
+                if r["kind"] != "person":
+                    self.unknown(f"manual: only a model made the review {name}")
+                out.append({"review": name, "document": r["document"], "by": reviewer(r)})
+        return out
+
+    def policy(self):
+        return self.x["policies"].get(self.evidence["deployment"]["policy"], {})
+
+    def deployment(self):
+        controls = self.required("deployment", "controls")
+        if not controls:
+            return []
+        c, p, i = self.claim, self.policy(), self.x["installation"]
+        if (p.get("program"), p.get("platform"), p.get("backend")) != (c["application"], c["platform"], c["backend"]):
+            self.refuse("deployment: the policy is about another program, platform or backend")
+        for name in controls:
+            if name not in CONTROLS:
+                self.refuse(f"deployment: nothing checks the control {name}")
+        accepted = False
+        if i is None:
+            self.unknown("deployment: no evidence for an installation was given", self.build)
+        elif i["status"] == "refused":
+            self.refuse(f"deployment: profile-evidence.py refuses the installation ({', '.join(i['why'])})", self.build)
+        elif i["status"] != "accepted":
+            self.unknown("deployment: the files of the installation can be changed by others than root", self.build)
+        elif (i["revision"], i["policy"]) != (self.x["source"]["revision"], p.get("sha256")):
+            self.refuse("deployment: the evidence is about another commit or another policy", self.build)
+        else:
+            accepted = True
+        return [{"control": name, "enforced": accepted and name in CONTROLS} for name in controls]
+
+    def review(self, now):
+        r = self.claim["text_review"]
+        if r == "pending":
+            self.unknown("review: nobody has reviewed the sentence")
+            return "Nobody has reviewed this sentence."
+        if now is None:
+            self.refuse("review: what was reviewed cannot be found any more")
+        elif r["fingerprint"]["total"] != now["total"]:
+            for what in list(changes(r["fingerprint"], now)) or ["something that the parts do not show"]:
+                self.refuse(f"review: changed since the review: {what}")
+        if r["kind"] != "person":
+            self.unknown("review: only a model has reviewed the sentence, and no person")
+        return f"The sentence was reviewed by {reviewer(r)}, at commit {r['revision']}."
+
+    def report(self):
+        c = self.claim
+        self.scope()
+        now = fingerprint(c, self.x)
+        parts = {"lean": self.lean(), "static": self.static(), "tests": self.tests(), "manual": self.manual(),
+                 "deployment": self.deployment()}
+        reviewed = self.review(now)
+        return {
+            "question": c["question"], "sentence": c["answer"], "sentence_review": reviewed,
+            "scope": {k: c[k] for k in ("application", "profile", "platform", "backend", "operation")},
+            "stated_at": c["revision"], "permitted_differences": c["permitted_differences"], "exclusions": c["exclusions"],
+            "dependencies": sorted(c["dependencies"]), "capabilities": c["capabilities"], "properties": self.properties(),
+            "evidence": {k: {"status": c["evidence"][k]["status"], "found": v} for k, v in parts.items()},
+            # Never to be read as the fingerprint of a review: that one is in the registry.
+            "fingerprint_now": now and {"total": now["total"], "same_as_reviewed": c["text_review"] != "pending"
+                                        and c["text_review"]["fingerprint"]["total"] == now["total"]},
+        }
+
+
+def status_of(findings):
+    return "refused" if any(bad for bad, _ in findings) else "unknown" if findings else "supported"
+
+
+def build(x):
+    """The report from the inputs alone: no clock, no files, no environment."""
+    claims = x["registry"]["claims"]
+    out, findings = {}, {}
+    for key in sorted(claims):
+        judge = Judge(key, claims[key], x)
+        out[key] = judge.report()
+        findings[key] = (judge.source, judge.build)
+    done = set()
+    while len(done) < len(claims):  # The registry has no cycle, so each round finishes one.
+        for key in sorted(set(claims) - done):
+            if set(claims[key]["dependencies"]) <= done:
+                for d in sorted(claims[key]["dependencies"]):
+                    for part in (0, 1):
+                        state = status_of(findings[d][part])
+                        if state != "supported":
+                            findings[key][part].append((False, f"dependency: {d} is {state}"))
+                done.add(key)
+    for key, r in out.items():
+        both = findings[key][0] + findings[key][1]
+        status = status_of(both)
+        gaps = [f"{p['id']} is {SAID[p['verdict']]}" for p in r["properties"] if p["verdict"] != "PROVED"]
+        if status == "supported" and gaps:
+            status = "supported in part"
+        r["status"], r["limits"] = status, gaps
+        r["answer"] = r["sentence"] if status.startswith("supported") else "unknown"
+        for name, found in zip(("source", "build"), findings[key]):
+            r[name] = {"status": status_of(found), "refused": sorted({t for bad, t in found if bad}),
+                       "missing": sorted({t for bad, t in found if not bad})}
+    specs = x["graph"]["specs"]
+    problems = sorted(f"lean: {e}" for s in specs for e in s["errors"])
+    wanted = sorted((p["name"], words(re.sub(r"^PRIMARY SPEC\b", "", s["doc"]))) for s in specs if s["kind"] == "PRIMARY"
+                    for p in s["proofs"])
+    if wanted != sorted(x["primary"]):
+        problems.append("lean: specs.csv is not what the primary statements say")
+    installation = x["installation"]
+    return {"schema": 1, "note": NOTE, "claims": out, "problems": problems,
+            "build": {**x["source"], "platform": x["platform"], "supported_platform": x["platform"] in HOSTS,
+                      "toolchain": x["toolchain"], "installation": installation or "no evidence given",
+                      "statements": {k: sum(s["kind"] == k for s in specs) for k in ("PRIMARY", "SECONDARY")}}}
+
+
+def refused(report):
+    return bool(report["problems"]) or any(c["status"] == "refused" for c in report["claims"].values())
+
+
+def stable(report):
+    """The part that is the same for every build of the same registry, statements and pages, for a committed page: no
+    commit, platform, result, installation, line number or fingerprint."""
+    def strip(v):
+        if isinstance(v, dict):
+            return {k: strip(w) for k, w in v.items() if k not in ("line", "passed", "enforced")}
+        return [strip(w) for w in v] if isinstance(v, list) else v
+    drop = {"build", "fingerprint_now", "status", "answer"}
+    return strip({**{k: v for k, v in report.items() if k != "build"},
+                  "claims": {k: {a: b for a, b in c.items() if a not in drop} for k, c in report["claims"].items()}})
+
+
+def private(report):
+    """Why the report cannot leave this machine, or None."""
+    text = json.dumps(report, ensure_ascii=False)
+    if str(Path.home()) in text or str(ROOT) in text or re.search(r"(?<![\w.])/(?:home|Users|root|tmp|var|run)/|\b[A-Z]:\\", text):
+        return "a path of this machine"
+    names = {getpass.getuser(), socket.gethostname()} - {"root", "localhost", ""}
+    # Only this part comes from the machine. The rest is public source, where a word such as "lean" is no name.
+    local = json.dumps([report["build"]["platform"], report["build"]["installation"]])
+    if any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", local) for n in names):
+        return "a name of this machine or its user"
+    return None
+
+
+def show(report):
+    b = report["build"]
+    print(f"commit {b['revision']}{'' if b['clean'] else ', with changes'}, {b['platform']}")
+    for problem in report["problems"]:
+        print(f"REFUSED {problem}")
+    for key, c in report["claims"].items():
+        print(f"\n{key}: {c['question']}\n  {c['status']}. Answer: {c['answer']}")
+        for limit in c["limits"]:
+            print(f"  limit: {limit}")
+        for exclusion in c["exclusions"]:
+            print(f"  not included: {exclusion}")
+        print(f"  {c['sentence_review']}")
+        for part in ("source", "build"):
+            for word in ("refused", "missing"):
+                for reason in c[part][word]:
+                    print(f"  {word}: {reason}")
+    print("\n" + report["note"])
+
+
+# ---- the commands ----
+
+def record(path, names):
+    known = {n for table in CHECKS.values() for n in table}
+    if set(names) - known or len(set(names)) != len(names):
+        raise Refused(f"choose each check once from: {', '.join(sorted(known))}")
+    before = source()
+    if not before["clean"]:
+        raise Refused("results are for a commit, and this checkout has changes")
+    here = {"revision": before["revision"], "platform": host(),
+            "toolchain": (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()}
+    path = Path(path)
+    old = read_results([path]) if path.exists() else []
+    failed = False
+    for name in names:
+        print(f"security-report: running {name}", file=sys.stderr, flush=True)
+        entry, text = outcome(name)
+        if source() != before:
+            raise Refused("the checkout changed during the check")
+        if entry["status"] == "failed":
+            failed = True
+            sys.stderr.write(text)
+        old = [e for e in old if (e["check"], e["platform"]) != (name, here["platform"])] + [{**entry, **here}]
+        old.sort(key=lambda e: (e["check"], e["platform"], e["revision"]))
+        path.write_text(json.dumps({"schema": 1, "results": old}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"security-report: {name} {entry['status']}")
+    return int(failed)
+
+
+def review(x, key, by, kind):
+    claim = x["registry"]["claims"].get(key)
+    if claim is None:
+        raise Refused("there is no such claim")
+    if not x["source"]["clean"]:
+        raise Refused("commit the other changes first: a review stands alone")
+    now = fingerprint(claim, x)
+    if now is None:
+        raise Refused("a theorem of the claim is missing or ambiguous")
+    r = build(x)["claims"][key]
+    old = claim["text_review"]
+    print(f"{key}\n  Question: {r['question']}\n  Sentence: {r['sentence']}\n  Scope: {json.dumps(r['scope'])}")
+    for name in ("permitted_differences", "exclusions", "limits"):
+        for line in r[name]:
+            print(f"  {name.replace('_', ' ')}: {line}")
+    for t in r["evidence"]["lean"]["found"]:
+        print(f"  {t['statement']['file']}:{t['statement']['line']} {t['statement']['name']}\n    {t['description']}")
+    for reason in r["source"]["refused"]:
+        print(f"  refused now: {reason}")
+    print("  Changed since the last review: " + ("; ".join(changes(old["fingerprint"], now)) or "nothing"
+                                                  if old != "pending" else "there was none"))
+    rec = {"by": by, "kind": kind, "date": datetime.date.today().isoformat(), "revision": x["source"]["revision"], "fingerprint": now}
+    print("\nNothing was written. If the sentence says no more than the statements above, the definitions that they use and the\n"
+          f'other evidence, paste this as "text_review" of {key} and commit it alone:\n')
+    print(json.dumps(rec, indent=1, sort_keys=True))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--registry", type=Path, default=ROOT / "docs/security-claims.json", help=argparse.SUPPRESS)
+    parser.add_argument("--check", action="store_true", help="print only what is refused")
+    parser.add_argument("--results", action="append", default=[], metavar="FILE")
+    parser.add_argument("--installation", nargs=2, metavar=("SET", "EVIDENCE"))
+    parser.add_argument("--platform", default=host())
+    parser.add_argument("--json", type=Path, metavar="OUT")
+    sub = parser.add_subparsers(dest="command")
+    a = sub.add_parser("record")
+    a.add_argument("file")
+    a.add_argument("checks", nargs="+")
+    a = sub.add_parser("review")
+    a.add_argument("claim")
+    a.add_argument("--by", required=True, help="a role such as maintainer, not a name")
+    a.add_argument("--kind", required=True, choices=("person", "model"))
+    args = parser.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", newline="\n")
+    try:
+        if not re.fullmatch(r"[a-z0-9]+-[a-z0-9_]+", args.platform):
+            raise Refused("a platform is named like linux-aarch64")
+        if args.command == "record":
+            return record(args.file, args.checks)
+        x = collect(args)
+        if args.command == "review":
+            if not re.fullmatch(r"[a-z][a-z0-9-]*", args.by):
+                raise Refused("--by is a role such as maintainer, not a name")
+            return review(x, args.claim, args.by, args.kind)
+        report = build(x)
+        problem = private(report)
+        if problem:
+            raise Refused(f"the report would contain {problem}")
+    except (Refused, ValueError, OSError) as e:
+        print(f"security-report: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        args.json.write_text(json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8",
+                             newline="\n")
+    if not args.check:
+        show(report)
+    else:
+        for problem in report["problems"]:
+            print(f"refused: {problem}", file=sys.stderr)
+        for key, c in report["claims"].items():
+            for reason in c["source"]["refused"] + c["build"]["refused"]:
+                print(f"refused: {key}: {reason}", file=sys.stderr)
+        count = {s: sum(c["status"] == s for c in report["claims"].values())
+                 for s in ("supported", "supported in part", "unknown", "refused")}
+        print("security-report: " + ", ".join(f"{n} {s}" for s, n in count.items()))
+    return int(refused(report))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
