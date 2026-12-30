@@ -46,7 +46,9 @@ S-7. At the end of every finite sequence of successful X11 steps from
 ordinary or input-method startup, at most eventQueue application inputs
 are waiting across all windows. Each event of a pending key batch counts
 separately. This holds with or without the driver's startup switches.
-The bound counts inputs and does not constrain their payload sizes. -/
+The bound counts inputs and does not constrain their payload sizes. For a
+start with a restricted profile, also with a grant for each clipboard transfer,
+the same number is a part of `x11_total_bounded`. -/
 def multi_pending_input_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : X11.Backend.Config μ lim)
     name data mode now (s : State σ μ ε ρ lim) (out : Output μ ε),

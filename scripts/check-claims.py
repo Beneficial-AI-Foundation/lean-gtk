@@ -11,6 +11,7 @@ that a claim names under evidence.manual. A reviewer is a role, never a name.
 """
 
 import argparse
+from datetime import date
 from graphlib import TopologicalSorter
 import json
 from pathlib import Path
@@ -69,7 +70,11 @@ def strings(path, values, pattern=None, *, required=False):
 def validate_reviewer(path, record):
     string(f"{path}.by", record["by"], ID)
     string(f"{path}.kind", record["kind"], "person|model")
-    string(f"{path}.date", record["date"], r"\d{4}-\d{2}-\d{2}")
+    string(f"{path}.date", record["date"], r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+    try:
+        date.fromisoformat(record["date"])
+    except ValueError:
+        raise ValueError(f"{path}.date is no day of the calendar") from None
 
 
 def validate_review(path, review):
@@ -79,22 +84,25 @@ def validate_review(path, review):
     validate_reviewer(path, review)
     string(f"{path}.revision", review["revision"], r"[0-9a-f]{40}")
     f = review["fingerprint"]
-    fields(f"{path}.fingerprint", f, {"total", "claim", "toolchain", "theorems", "definitions", "policy"})
+    fields(f"{path}.fingerprint", f, {"total", "claim", "toolchain", "theorems", "definitions", "tests", "policy"})
     for name in ("total", "claim"):
         string(f"{path}.fingerprint.{name}", f[name], SHA)
     string(f"{path}.fingerprint.toolchain", f["toolchain"])
     if f["policy"] is not None:
         string(f"{path}.fingerprint.policy", f["policy"], SHA)
-    for name in ("theorems", "definitions"):
+    for name in ("theorems", "definitions", "tests"):
         if not isinstance(f[name], dict):
             raise ValueError(f"{path}.fingerprint.{name} must be an object")
     for name, theorem in f["theorems"].items():
         string(f"{path}.fingerprint.theorems", name, QUALIFIED)
-        fields(f"{path}.fingerprint.theorems.{name}", theorem, {"statement", "axioms"})
+        fields(f"{path}.fingerprint.theorems.{name}", theorem, {"statement", "axioms", "label", "docstring"})
+        string(f"{path}.fingerprint.theorems.{name}.label", theorem["label"], "PRIMARY|SECONDARY")
+        string(f"{path}.fingerprint.theorems.{name}.docstring", theorem["docstring"], SHA)
         string(f"{path}.fingerprint.theorems.{name}.statement", theorem["statement"], SHA)
         strings(f"{path}.fingerprint.theorems.{name}.axioms", theorem["axioms"])
-    for name, digest in f["definitions"].items():
-        string(f"{path}.fingerprint.definitions.{name}", digest, r"[0-9a-f]{16}")
+    for part in ("definitions", "tests"):
+        for name, digest in f[part].items():
+            string(f"{path}.fingerprint.{part}.{name}", digest, r"[0-9a-f]{16}")
 
 
 def validate_claim(key, claim):
@@ -168,7 +176,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         data = load_registry(args.registry)
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        parser.exit(1, f"check-claims: {args.registry.name}: {exc.strerror}\n")  # CI shows it: no folder of the machine.
+    except ValueError as exc:
         parser.exit(1, f"check-claims: {exc}\n")
     drafts = sum(c["text_review"] == "pending" for c in data["claims"].values())
     print(f"check-claims: {len(data['claims'])} claims, {drafts} of them drafts, schema valid")

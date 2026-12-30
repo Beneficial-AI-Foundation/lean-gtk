@@ -71,7 +71,7 @@
  "platform": "linux-aarch64",
  "program": "sealed-hello",
  "sources": {
-  "apps/SealedHello.lean": "ccc4f6d3dbab6f7c63747bfec795913697e77e442004e7807d0d00d70f7b9a7d",
+  "apps/SealedHello.lean": "f49b00d2bf9ab0d550901cbe819b45c89c6fe9e46325493a8ff9febfb3b87d2f",
   "c/lgtk_launch.c": "f233da1d36d70ee96cc61e641617d0b8e26ddad485c4e18aac6cb43b61652a82",
   "c/lgtk_seal.c": "ae75a5d675895a62f9275053afb72d0b5c7e549b006869c799652aefd083e4f0",
   "c/lgtk_seal.h": "02896946db461d63832cd46458f10319884309392479932778e5af344dba89d7",
@@ -147,8 +147,8 @@
     "passed": 145
    },
    "early supplied remaining implied alone inherited streams refused failed late ends replaced mutations": {
-    "controls": 70,
-    "passed": 256
+    "controls": 74,
+    "passed": 279
    },
    "interrupted": {
     "controls": 0,

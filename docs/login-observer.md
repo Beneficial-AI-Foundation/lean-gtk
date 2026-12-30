@@ -379,7 +379,7 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 | 18 | A window ends. | `Runtime.shutdown`, `Host.close` | cancelled tasks, errors, the number of turns | `Runtime.shutdown_alike`, in `login_step_end`. The router's part is `login_route`. |
 | 19 | A declaration was refused, and the old view stays. | `Runtime.State.keepView` | nothing new is drawn | `Runtime.keepView_alike`, in `login_step_end` |
 | 20 | A window is drawn and its view goes to the router. | `Runtime.publishWindow` | picture, title, focus, accessibility, errors, cancelled tasks, messages of views that appear | `login_step_publish`, with all of `Runtime.Publication` (`Runtime.publishWindow_related`). The picture alone: `login_frame_next`. That the turn draws the same windows in both runs is row 17. |
-| 21 | The editor of the password stays or is made anew (`Route.State.keepsText`, `Login.settled`). | `Host.present` | caret and selection in the next picture | `login_step_publish`: in both runs or in neither, before and after the publication. One of its conditions, `Login.Drawable`, is not proved for every run, and only its text on the screen is tested. |
+| 21 | The editor of the password stays or is made anew (`Route.State.keepsText`, `Login.settled`). | `Host.present` | caret and selection in the next picture | `login_step_publish`: in both runs or in neither, before and after the publication. `login_step_drawable` proves its conditions about one window for every run. |
 | 22 | The next wake-up | `Runtime.schedule`, `Host.plan`, `Windows.finish` | wake-up time, whether a picture is wanted, the end of the program | `Runtime.schedule_alike`, in `login_step_end`, for one window. The rest: `login_step_close`. The time of the router is in `login_route`. |
 | 23 | Shape of the pointer, requests for a paste | `Windows.point`, `Windows.ask` | both | `login_step_close`. The shape for alike windows is in `login_frame_now`. |
 | 24 | Limits for the whole turn | `Machine.allow`, `Machine.permit` | an error that contains a number: of commands, their bytes, user actions, or waiting messages | `login_step_close`: the same answer, with the same number. The lemma for each number is in `LeanGtk/App/LoginTurn/Machine.lean` (`weight_alike`, `activations_alike`, `unread_alike`, `subscribed_alike`). |
@@ -438,11 +438,12 @@ def login_public_trace : Prop :=
   the screen does not have yet. `login_step_level` asks of the later inputs that they bring no edit. What a publication
   leaves is none (`login_step_publish`).
 * **What the publisher knows of a window** (`Login.Drawable`). The declaration is that of the program, and a window that is up to
-  date shows the private text of now. It is **not proved for every run**. A test looks at the text on the screen after every call of real runs. The condition is
-  false in one known case: a limit refuses the declaration, and then the host closes a window and opens it again. The new
-  window gets the old declaration, with the old password in bullets, and does not know that it is old. In the sign-in program this
-  happens after an attempt, when the program has no secret any more. A test finds no difference between two passwords of one
-  length there. A proof for all runs has to treat this case by itself.
+  date shows the private text of now. This holds in every run (`login_step_drawable`, 4b.host.drawable), ordinary or with a
+  restricted profile, but the default restricted launch on X11 is not covered. A test looks at the text on the screen after every
+  call of real runs. One case needed a repair: a limit refuses the declaration, and then the host closes a window and opens it
+  again. The new window gets the old declaration, with the old password in bullets. It now has the mark of the other windows
+  (`Windows.aged`), so its next new view makes the editor anew. No difference between two passwords of one length was found
+  there before the repair either.
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
   proved for the answer to a paste (`login_route_paste`), a text event (`login_route_text`), a key (`login_route_keys`), a
   refused cut (`login_route_refused_cut`), a request for the focus (`login_route_request_focus`), the clock and the time of

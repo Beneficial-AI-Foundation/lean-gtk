@@ -31,6 +31,7 @@ step "capability coverage" python3 -I scripts/test-capability-coverage.py
 step "claim schema" python3 -I scripts/check-claims.py
 step "claim controls" python3 -I scripts/test-claims.py
 step "security report controls" python3 -I scripts/test-security-report.py
+step "security report attacks" python3 -I scripts/test-security-report-attacks.py
 step "payload stress" env LGTK_STRESS=1 LEAN_STACK_SIZE_KB=1024 lake exe tests --stress-probe
 step "lake exe fuzz diff" lake exe fuzz diff
 step "lake exe fuzz dbus" lake exe fuzz dbus 20000

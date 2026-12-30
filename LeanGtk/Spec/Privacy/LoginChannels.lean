@@ -30,7 +30,10 @@ C-5, X-6. The channels that a run of the sign-in program with its profile does n
 any answers of the host and any settings. No decision, and no request that waits for the clipboard, is an
 application effect, a task, a write or read of the clipboard, an address to open, a notification, a dialog, a
 drag or an announcement. No task is cancelled. So the observer sees every request in full: what remains is
-a paste with its ticket, a focus, a scroll, a time, the end, or a refusal with its reason. -/
+a paste with its ticket, a focus, a scroll, a time, the end, or a refusal with its reason.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def login_channels : Prop :=
   ∀ (lim : Limits) (account : String) (check : String → Login.Outcome) (cfg : Runtime.Config Login.Msg lim)
     (mode : Runtime.Mode Login.Msg) (serialize : Bool)

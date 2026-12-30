@@ -1,3 +1,4 @@
+import LeanGtk.App.LoginDrawable
 import LeanGtk.Spec.Privacy.LoginStep
 import LeanGtk.Text.Unicode.TableFacts
 
@@ -76,6 +77,12 @@ theorem login_step_publish : Spec.login_step_publish := by
   have alike := all.1.state
   exact ⟨Login.hostAlike_iff.mpr alike.host,alike.tree,
     congrArg (fun u : WindowState Login.Msg lim => {u with host := {},tree := none}) alike.rest⟩
+
+theorem login_step_drawable : Spec.login_step_drawable := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m quiet reached p next rest
+  have all := reached.drawable (profile := profile) quiet rest
+  exact ⟨all.1,fun x mem => ⟨(all.2 x mem).1,(all.2 x mem).2.quiet,(all.2 x mem).2.deaf,(all.2 x mem).2.idle⟩⟩
 
 theorem login_step_accept : Spec.login_step_accept := by
   have := Unicode.lineEndsAlone

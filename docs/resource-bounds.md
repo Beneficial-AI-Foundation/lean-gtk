@@ -117,15 +117,15 @@ the entry to a child can already use **one extra call frame** on rejection.
 
 | Follow-up and traversal sites | Measure, admission and retained work | Current evidence and next check |
 |---|---|---|
-| 7c, `Tree/Node.validate`, `View/Stateful.visit` | Root level 1. Check H/N/K at current node, accumulate used count across siblings. Stateful expansion uses remaining depth | `deep_tree_refused`, `reconcile_depth`, `accepted_tree_depth`, `accepted_tree_depth_hosts`. See [levels of every tree](#levels-of-every-tree-7c) |
+| 7c, `Tree/Node.validate`, `View/Stateful.visit` | Root level 1. Check H/N/K at current node, accumulate used count across siblings. Stateful expansion uses remaining depth | `deep_tree_refused`, `reconcile_depth`, `accepted_tree_depth`, `accepted_tree_depth_hosts`, `kept_tree_depth`. See [levels of every tree](#levels-of-every-tree-7c) |
 | 7c.rec.view, `Widgets/Disclosure.visit`, `View/Map`, `Tree/Env`, `Core/Fold` | Outline height, raw mapped nodes, inherited bindings, builder iteration count. These can run before validation | `unchecked_walks`, `mapped_view_refused`, `outline_rows_bounded`, `builder_loops`. The answer for each site is in [Recursion outside the checked trees](#recursion-outside-the-checked-trees-7crec) |
 | 7c.Reconcile, `Tree/Reconcile.atPath`, `withResolver`, `Tree/{Keyed,KeyedCounted,Retained,Lifecycle}` and fast equivalents | Recurse along new tree, match old children, gather callbacks, retain paths and duplicate reports | `reconcile_linear` excludes nested mixed-key reuse. `reconcile_steps` allows a factor of two per mixed block. `reconcile_depth` bounds the levels. A keyed and a positional child can select the same old child. Count table operations separately from hash/key byte work |
 | 7c.Layout, `Tree/ToLayout.prepare`, `attach`, `Layout/{Protocol,Check,Mirror,Snap,DebugPaint}`, `Layout/Fast/Scratch` | Source height, prepared layout, boxes and snapped children, sibling folds and grid row/column counts. Preparation checks H/N/K at entry | `layout_depth`. See [levels of every tree](#levels-of-every-tree-7c). `layout_linear` is a step model. Fast paths are compared with the plain ones by tests |
 | 7c.rec.frame, `App/{Runtime,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation,PixelStore}`, `Tree/Fast/{Paint,PaintFrame}` | Snapshot walks, interpolated and outgoing trees, per-node tracks and pixel lists. Bound both previous and next tree and synthetic wrappers | `stored_frames_bounded`, `stored_frames_bounded_hosts`, `transitions_bounded`. The answer for each site is in [Between two frames](#between-two-frames-7crecframe) |
 | 7c.Graphics, `Tree/Paint.buildPaint`, `compile`, `Graphics/{DisplayList,Bounds,Cull,Damage,Denote,RenderCounted}` | Display and clip nodes share N, H and K checked by `DisplayList.validate`. Group/clip/transform can expand one view into several levels | `paint_depth`. See [levels of every tree](#levels-of-every-tree-7c). `render_work_bound` covers counted rendering |
 | 7c.rec.raster, `Graphics/{Fill,Flatten,Stroke,Checksum}`, `Graphics/Fast/{DenseRow,Image,Parallel,PixelFormat,SmallSort,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Pixels, scan rows, edges, active spans, path commands, samples, dash steps and segments per curve. Input path length separate from per-curve caps | `fill_work_bound`, `stroke_work_bound`, `dash_rounds_suffice`, `raster_rounds_suffice`, `parallel_bands_bounded`. The answer for each site is in [Loops of the rasterizer](#loops-of-the-rasterizer-7crecraster) |
-| 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
-| 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
+| 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` and `kept_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
+| 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`, `kept_hit_work`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
 | 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Clusters, pieces, spans and matches are bounded by bytes and `Limits`. Markdown does not nest spans | `text_units_bounded`, `text_results_bounded`. The answer for each site is in [Units of a text](#units-of-a-text-7crectext) |
 | 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit`, `outline_levels_suffice`, `cmap_rounds_suffice`. The answer for each site is in [Crafted fonts](#crafted-fonts-7crecfont) |
 | 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`, `codec_rounds_suffice`, `png_chunks_bounded`. The answer for each site is in [Compressed pictures](#compressed-pictures-7crecimage) |
@@ -148,8 +148,9 @@ precision coordinates require a bit-size assumption or a bound depending on
 run length. A count of slots cannot prove constant heap use over an infinite run.
 
 The next section has the units for commands, activation records, jobs and
-effects. Proposed missing admission units are retry items per session and
-simultaneous display and mapped bytes per session. Check
+effects. Retry items of all windows together have a limit (`window_lists_bounded`), and so
+have the unread and unsent bytes of the display and the mapped bytes of a session
+(`x11_total_bounded`, `x11_driver_total_bounded`). The rules for a new unit are these. Check
 before construction where the toolkit owns allocation. For generic app data,
 require a bounded producer representation in the restricted profile. A check
 after an arbitrary callback returns only limits retention. On saturation,
@@ -476,7 +477,7 @@ included. The statements are in `LeanGtk/Spec/Stability/TreeDepth.lean`.
 | Painted nodes | d | Not again | `paint_depth` |
 | Display list and clips | 2d to 3d + k ≤ H, where a view itself draws at most k levels | `DisplayList.validate`, after the list is built | `paint_depth` |
 | Entering and leaving transitions, full screen | The composite is ≤ H | `DisplayList.validate` again on the composite | `paint_depth` for the transitions, boundary tests in `tree.depth` |
-| Input tree and retained tree of a session | 2d ≤ H | Only a tree that was painted is installed | `accepted_tree_depth`, `accepted_tree_depth_hosts` |
+| Input tree and retained tree of a session | 2d ≤ H | Only a tree that was painted is installed | `accepted_tree_depth`, `accepted_tree_depth_hosts`, `kept_tree_depth` |
 | Pointer target with its ancestors | At most d | | `hit_depth` |
 
 No view kind adds a level to the layout, neither an overlay nor a scroll view. Painting adds the most: a clip and
@@ -489,13 +490,40 @@ be refused only while it is in a transition, because the composite has further l
 The lists are built before they are checked, but from a layout with at most H levels. A `draw` function of an
 application can return a list of any depth. The check stops one level beyond the limit.
 
-`accepted_tree_depth` covers every initialized run of one window and of a set of windows. The tree that the next
-view is compared with is `State.tree`. `stored_frames_bounded` covers it for one window and for every window of a set. The functions `reconcile`, `build` and `Reconcile.atPath` are
+The tree that the next view is compared with is `State.tree`. It is in `kept_tree_depth` too. The functions `reconcile`, `build` and `Reconcile.atPath` are
 public and check nothing. They are for validated input, and their docstrings say so. `reconcileChecked` checks.
 
 Measured with a stack of 1 MiB (`lake exe tests --stress-probe`, cases "levels"): views, local states, drawings
 and clips with 1 000 000 levels are refused without a crash. What an application does with its own description
 before the check is in the next section but one.
+
+### Every way to start a program (7c.depth.hosts)
+
+`kept_tree_depth` bounds the tree on the screen and the tree for the next view. `kept_hit_work` bounds the steps of a
+hit test. Both are about two sets of states: `KeptWindows`, a set of windows, and `NativeWindow`, the one window of a
+native loop. This table has every function that starts a program.
+
+| Start | Function | Statements |
+|---|---|---|
+| X11, ordinary | `App.run`, `Driver.run`, also on macOS with an X server | `kept_tree_depth`, `kept_hit_work`, by `Multi.Kept.Opened.ordinary` |
+| X11 with services of the desktop, portals or accessibility | `Driver.runWithBus`, `Driver.runWithPortals` | The same start of the display. The answers of the services are inputs of a turn |
+| X11 with an input method | `Driver.runWithIBus` | The same two, by `Opened.inputMethod` |
+| X11, restricted, with a grant for each transfer, the default | `App.runRestricted`, `Driver.runRestricted` | The same two, by `Opened.profile`. `accepted_tree_depth_hosts` does **not** cover it |
+| X11, restricted, a kind of request at a time (`.classOnly`) | The same functions | The same two, by `Opened.profile` |
+| X11, restricted, in the sandbox | `App.runSealed`, `Driver.runSealed` | The same two. It is the restricted host with another way to the display (`runSealed_x11`) |
+| Wayland | `Driver.Wayland.run` | The same two, by `NativeWindow.wayland` |
+| Windows | `App.run`, `Driver.run`, `Driver.Win.run`, `Driver.Win.runWith` | The same two, by `NativeWindow.win` |
+| macOS, AppKit | `Driver.Mac.run` | The same two, by `NativeWindow.mac` |
+| Restricted on a system or adapter without X11, and embedded with a profile | `runRestricted`, `Embed.startRestricted` | Nothing starts (`runRestricted_refused`, `embed_restricted_refused`) |
+| Embedded in another program | `Embed.start`, `Embed.startChecked` | `accepted_tree_depth_hosts` and `tree_hit_work` |
+| Without a display, one window, also `LeanGtk/Test/Harness.lean` | `Headless.start` | `accepted_tree_depth_hosts` and `tree_hit_work` |
+| Without a display, several windows | `Headless.Multi.start`, `Headless.Multi.replay` | The same two as X11, by `headless_windows_kept`. **Not covered:** a test that changes the mode of the runtime between two calls |
+| One picture without input, such as a preview | `Snapshot.run`, `Frame.run`, `Preview` | No window is kept. `layout_depth` and `paint_depth` bound the one tree |
+
+`X11.Backend.start`, the older X11 host for one window, is in no driver. `accepted_tree_depth_hosts` and `tree_hit_work`
+cover it. The statements are about the loops. That a driver calls its loop as the statement assumes is IO code and is
+tested. That such runs do put a tree on the screen is proved for one window (`area_view_exists`), and tested for the
+restricted X11 launch, Wayland, Windows and macOS.
 
 ### Work of a hit test (7c.hit, 7c.work)
 
@@ -510,7 +538,7 @@ and d levels:
 | All steps | At most (d + 2) n | The same |
 
 The factor d is needed. Under a disabled root every node asks its whole chain, which is d(d+1)/2 questions for a
-tower of d views. An installed tree has d ≤ H/2 and n ≤ N (`hit_work_reachable`), so the work is linear in the
+tower of d views. An installed tree has d ≤ H/2 and n ≤ N (`hit_work_reachable`, `kept_hit_work`), so the work is linear in the
 nodes with a factor of 130 for the default limits.
 
 **Exception: reconciliation with mixed keys.** `reconcile_linear` holds for views in which no block of siblings has
@@ -970,6 +998,7 @@ The cases "bus" of `core.stress` run 1 000 000 array elements, 500 000 dictionar
 | `X11/Host`: `copies`, `commands` | One for each segment of a step, and one for each output, at most `Limits.eventQueue` | | `shared_memory_step`, `display_output_bounded` |
 | `X11/Host.farewell` | At most 4 tries | The rest is dropped | |
 | `Wayland/Registry`, `Wayland/XkbKeymap` (`keycode`, `keycodes`) | Levels of a balanced tree | | `wayland_tables_work`, `wayland_keymap_work` |
+| `Authentication.Hold.event` | Levels of a balanced tree of the keys that are down | At most `Limits.eventQueue` keys. A press beyond that passes, and its release is lost if it comes after a password prompt | |
 | `Wayland/DataDevice.Request.encodeAll` | The requests of one step. The source fixes their number | | |
 | `Wayland/Seat.words`, all functions `…W`, `Backend.History.applied` | For statements only | | |
 | `Mac/Loop.readOn` | One for each record that waited, at most `Limits.eventQueue` | The rest stays for the next wait | `mac_wait_bounded` |

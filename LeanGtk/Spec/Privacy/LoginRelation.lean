@@ -17,7 +17,10 @@ open Windows
 /-- PRIMARY SPEC
 X-6, C-5. Every pair of runs starts related. Start the sign-in program twice, for one account, with the same
 settings and with any two checks. Both starts give the same result: the same error, or the same machine and
-the same output, and this machine is related to itself. -/
+the same output, and this machine is related to itself.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def login_relation_start : Prop :=
   ∀ (lim : Limits) (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
     (cfg : Runtime.Config Login.Msg lim) (mode : Runtime.Mode Login.Msg) (serialize : Bool),

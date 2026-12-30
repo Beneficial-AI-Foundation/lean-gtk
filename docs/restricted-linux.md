@@ -445,7 +445,9 @@ the launcher and the seal.
     process and no socket is left.
 11. At least 100 starts, because the event thread runs at an accidental time.
 12. Mutations of the launcher, each found by a named test: no `close_range`, no `TSYNC`, no refusal of rings, a second
-    filter that permits by default, one stage only, an ignored error of each step.
+    filter that permits by default, one stage only, an ignored error of each step. Two rules of Landlock refuse what
+    the first filter refuses as well: signals and abstract sockets, and TCP. So they are tested behind a first filter that
+    permits everything. There Landlock alone refuses these calls, and a launcher without one of the two rules is found.
 
 ## A pinned installation
 
@@ -505,7 +507,9 @@ committed, because its hashes belong to one build on one system.
   [a separate question](#what-the-display-connection-still-allows).
 * **A system that gives core files to a program is refused**, because the limit of the launcher does not hold there. Many
   distributions do that, for example with `apport` or `systemd-coredump`.
-* Only `aarch64` Linux was tested, on one machine.
+* Only `aarch64` Linux was tested, on one machine. **No CI job tests the sandbox.** The Linux machines of CI are x86-64,
+  where the launcher refuses to start and `scripts/test-sealed-hello.sh` and `scripts/test-restricted.sh` skip. The
+  evidence is a run of these scripts by the developers on that one machine.
 
 `scripts/test-profile-evidence.sh` plants one substitution of each kind and wants exactly its reason. The results of the
 tests in it are those of a real run, kept in `scripts/profile-evidence-fixtures/`. The accepted installation is a mock of

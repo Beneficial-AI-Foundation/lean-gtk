@@ -298,7 +298,7 @@ private def aged (bytes : Nat) (other : String) : IO (Option (Bool × Bool)) := 
 
 /-! ## What `login_step_publish` asks of a window
 
-It is `Login.Drawable`, and no theorem gives it for every run. -/
+It is `Login.Drawable`, and `login_step_drawable` proves it for every run. The tests look at the text on the screen. -/
 
 /-- The texts of the password fields in this tree. -/
 private def texts {lim : Limits} (r : LaidOut Login.Msg lim) : List String :=
@@ -324,7 +324,8 @@ private def retyped (o : WindowRoster.Owner) : List Login.Input :=
     [here (.text (.commit "c"))] ++ press .left
 
 /-- Whether the runs with "abc" and `other` look equal, whether the new window is there with an editor, and whether it has what
-`login_step_publish` asks. -/
+`login_step_publish` asks. The last answer is `false` if a new window does not get the mark of the others (`Windows.aged`): then it
+counts as up to date with an old text. -/
 private def reopened (other : String) : IO (Option (Bool × Bool × Bool)) := do
   let some (_,_,early) ← outdated 22 "abc" again | return none
   let some o := early.state.roster.owners.find? (·.key == .main) | return none
@@ -651,8 +652,8 @@ def suite : Suite where
       ((brings face false).toOption == some (some (true,1,some 0)))
     let x29 ← expect "a window that is up to date shows the private text of the program"
       ([ada,bob].all fun u => (shows face u).toOption == some (true,true))
-    let x30 ← expect "a window that was opened again with an old view is not so, and shows no difference"
-      ((← reopened "xyz") == some (true,true,false))
+    let x30 ← expect "a window that was opened again with an old view knows that it is old, and shows no difference"
+      ((← reopened "xyz") == some (true,true,true))
     let x31 ← expect "control: another length is noticed there" ((← reopened "wxyz").map (·.1) == some false)
     let x32 ← expect "an event that may move the keyboard meets the text of the program on the screen, and no timer has an edit"
       ([ada,bob].all fun u => match (do moving face (fun _ => .refused) (← shifting face u)) with

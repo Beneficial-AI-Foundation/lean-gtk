@@ -103,6 +103,8 @@ inductive LimitKind where
   | secretCharacterBytes
   /-- `Limits.secureHold`: longest press on a secure action, nanoseconds. -/
   | secureHold
+  /-- `Limits.promptQuiet`: time without a key after a password prompt, nanoseconds. -/
+  | promptQuiet
   deriving DecidableEq, Repr, Inhabited
 
 namespace LimitKind
@@ -114,7 +116,8 @@ def all : List LimitKind :=
    animDuration, springSettle,
    rasterTol, vSamples, curveSegCap, coordLimit, arcSegCap, maxDashSteps,
    audioRate, audioQueue, audioWrite, audioReply, audioClip, audioStreams, audioVoices,
-   commands, commandBytes, activations, secretLength, secretCharacterBytes, secureHold]
+   commands, commandBytes, activations, secretLength, secretCharacterBytes, secureHold,
+   promptQuiet]
 
 /-- `all` lists every kind. -/
 theorem mem_all (k : LimitKind) : k ∈ all := by
@@ -163,6 +166,7 @@ def describe : LimitKind → String
   | secretLength => "characters of a secret"
   | secretCharacterBytes => "bytes of one character of a secret"
   | secureHold => "longest press on a secure action (ns)"
+  | promptQuiet => "time without a key after a password prompt (ns)"
 
 instance : ToString LimitKind := ⟨describe⟩
 
@@ -251,6 +255,12 @@ structure Limits where
   /-- How long a press on a secure action may last, in nanoseconds. A press that is held this long or longer is
   cancelled, and its release does nothing. Default 10 s. Lower it with care: some people need seconds for one click. -/
   secureHold : Nat := 10000000000
+  /-- After a question to the authentication service of the desktop, keys come back to the program when none was
+  pressed for this time, in nanoseconds. A press of the pointer brings them back at once. Default 2 s: longer than
+  the gaps between the keys of somebody who types a password, and short enough for somebody without a pointer, who
+  has to wait. Somebody who stops for longer in the middle of a password is not protected. Raise it for people who type
+  slowly. -/
+  promptQuiet : Nat := 2000000000
   deriving DecidableEq, Repr
 
 namespace Limits
@@ -295,6 +305,7 @@ def default : Limits where
   secretLength := 16384         -- 2^14
   secretCharacterBytes := 1024  -- 2^10, so a whole secret has at most 2^24 bytes
   secureHold := 10000000000     -- 10 s
+  promptQuiet := 2000000000     -- 2 s
 
 instance : Inhabited Limits := ⟨default⟩
 
@@ -337,6 +348,7 @@ def get (l : Limits) : LimitKind → Nat
   | .secretLength => l.secretLength
   | .secretCharacterBytes => l.secretCharacterBytes
   | .secureHold => l.secureHold
+  | .promptQuiet => l.promptQuiet
 
 /-- A well-formed set of limits: every limit is positive, so every bounded structure can hold
 at least one element and every timer has a non-empty window. -/
@@ -349,7 +361,7 @@ def WellFormed (l : Limits) : Prop :=
   0 < l.audioRate ∧ 0 < l.audioQueue ∧ 0 < l.audioWrite ∧ 0 < l.audioReply ∧ 0 < l.audioClip ∧
   0 < l.audioStreams ∧ 0 < l.audioVoices ∧
   0 < l.commands ∧ 0 < l.commandBytes ∧ 0 < l.activations ∧
-  0 < l.secretLength ∧ 0 < l.secretCharacterBytes ∧ 0 < l.secureHold
+  0 < l.secretLength ∧ 0 < l.secretCharacterBytes ∧ 0 < l.secureHold ∧ 0 < l.promptQuiet
 
 instance (l : Limits) : Decidable l.WellFormed := by
   unfold WellFormed; infer_instance
@@ -358,7 +370,7 @@ instance (l : Limits) : Decidable l.WellFormed := by
 theorem wellFormed_iff (l : Limits) : l.WellFormed ↔ ∀ k : LimitKind, 0 < l.get k := by
   constructor
   · intro h k
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25, h26, h27, h28, h29, h30, h31, h32, h33, h34, h35, h36, h37⟩ := h
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25, h26, h27, h28, h29, h30, h31, h32, h33, h34, h35, h36, h37, h38⟩ := h
     cases k <;> assumption
   · intro h
     exact ⟨h .side, h .nodes, h .treeDepth, h .children, h .paragraphBytes, h .undo,
@@ -366,7 +378,8 @@ theorem wellFormed_iff (l : Limits) : l.WellFormed ↔ ∀ k : LimitKind, 0 < l.
       h .msgsPerFrame, h .clipboard, h .displayReply, h .activationWindow, h .secureDelay,
       h .animDuration, h .springSettle, h .rasterTol, h .vSamples, h .curveSegCap, h .coordLimit, h .arcSegCap, h .maxDashSteps,
       h .audioRate, h .audioQueue, h .audioWrite, h .audioReply, h .audioClip, h .audioStreams,
-      h .audioVoices, h .commands, h .commandBytes, h .activations, h .secretLength, h .secretCharacterBytes, h .secureHold⟩
+      h .audioVoices, h .commands, h .commandBytes, h .activations, h .secretLength, h .secretCharacterBytes, h .secureHold,
+      h .promptQuiet⟩
 
 /-- In well-formed limits every limit is positive. -/
 theorem WellFormed.get_pos {l : Limits} (h : l.WellFormed) (k : LimitKind) : 0 < l.get k :=

@@ -420,7 +420,8 @@ A separate program, `sealed-hello`, starts in a sandbox of the kernel (Landlock 
 with X11 only: `scripts/restricted-hello.sh`, specified in [the sandbox page](restricted-linux.md). The launcher
 opens the display connection, gives up every other right and starts the program, whose files it compares with their
 SHA-256. A step that fails ends the start. This is C code and rules of the kernel, which are tested
-(`scripts/test-sealed-hello.sh`, `scripts/test-restricted.sh`) and not proved. Only for an installation that belongs to
+(`scripts/test-sealed-hello.sh`, `scripts/test-restricted.sh`) and not proved. No CI job runs these tests, because the
+Linux machines of CI are x86-64: they ran on one aarch64 machine. Only for an installation that belongs to
 root and that `scripts/profile-evidence.py verify` accepts is the answer to "Can this program open my
 camera?" "No, not by itself". For every other build it is "unknown". Other programs on the same X11 screen are not
 isolated from it, and it does not stop somebody who can write to the installed files.
@@ -1063,8 +1064,8 @@ Nothing is claimed about latency, about drift against a device's clock, or about
 
 ## Trusted code inventory
 
-Physical lines include comments and blank lines. The counts below can be
-reproduced after `lake build` from the repository root.
+Physical lines include comments and blank lines. `scripts/check-property-map.py` compares the counts of files in `c/`,
+`scripts/` and `LeanGtk/` with the files. The commands below print them after `lake build`.
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
@@ -1080,36 +1081,39 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
-| `LeanGtk/Driver/Wayland.lean` | 93 | Wayland socket, pool and pipe bindings, wake-up for late answers |
+| `LeanGtk/Driver/Wayland.lean` | 131 | Wayland socket, pool and pipe bindings, wake-up for late answers |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **2164** | 1726 without sound |
+| **Lean driver total** | **2202** | 1764 without sound |
 | `c/lgtk_posix_common.h` | 169 | Shared socket IO, wake-up pair, polling, user ID and clock |
-| `c/lgtk_posix.c` | 120 | Linux connection and bounded directory reads, 289 lines including the shared header |
+| `c/lgtk_posix.c` | 120 | Linux connection and bounded directory reads |
+| `c/lgtk_launch.c` | 217 | Launcher of the sandbox: checks of the files, display connection, Landlock, first filter; aarch64 Linux only |
+| `c/lgtk_seal.c` | 59 | The second filter of the sandbox, set by the sealed program itself |
+| `c/lgtk_seal.h` | 101 | The tables of both filters |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |
-| `c/macos/lgtk_posix.c` | 71 | Darwin connection and unsupported directory grant, 240 lines including the shared header |
+| `c/macos/lgtk_posix.c` | 71 | Darwin connection and unsupported directory grant |
 | `c/lgtk_wl.c` | 241 | Wayland transport, descriptor, pool and pipe operations |
 | `c/lgtk_wl.h` | 68 | Transport interface and limits |
 | `c/lgtk_wl_lean.c` | 371 | Wayland endpoint ownership, its peer, and Lean value conversion |
-| `c/macos/lgtk_appkit.m` | 1058 | Main thread, window, event queue and layer access |
+| `c/macos/lgtk_appkit.m` | 1061 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |
-| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app; 2506 lines with the shim, its header and the other six, budget 1500 |
+| `c/macos/lgtk_drop.inc` | 267 | File drops and files opened with the app. The shim, its header and the seven `.inc` files are over their budget of 1500 together |
 | `c/macos/lgtk_screen.inc` | 85 | Full screen: requests and reports |
 | `c/macos/lgtk_ime.inc` | 394 | Input methods: keys, composed text and the place of the caret |
-| `c/macos/lgtk_pointer.inc` | 183 | The shape of the mouse pointer over the content |
+| `c/macos/lgtk_pointer.inc` | 186 | The shape of the mouse pointer over the content |
 | `c/macos/lgtk_pinch.inc` | 58 | The pinch of a trackpad as records |
-| `c/macos/lgtk_appkit.h` | 179 | AppKit record layout and sizes |
-| `c/macos/lgtk_appkit_lean.c` | 232 | Lean value conversion |
+| `c/macos/lgtk_appkit.h` | 199 | AppKit record layout and sizes |
+| `c/macos/lgtk_appkit_lean.c` | 233 | Lean value conversion |
 | `c/macos/lgtk_audio.c` | 263 | Sound ring, AudioToolbox queue and its callback, budget 300 |
 | `c/macos/lgtk_audio.h` | 77 | Sound status layout and limits |
 | `c/macos/lgtk_audio_lean.c` | 121 | Ownership of native sound queues and Lean value conversion |
-| `c/win/lgtk_win.c` | 1,294 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
-| `c/win/lgtk_win.h` | 97 | Record layout and limits, 1,391 lines with the shim, budget 1,500 |
+| `c/win/lgtk_win.c` | 1320 | Window thread, events, pixels, clipboard, drops, dialogs, settings, input methods |
+| `c/win/lgtk_win.h` | 101 | Record layout and limits; budget 1,500 with the shim |
 | `c/win/lgtk_uia.c` | 642 | A copy of the accessibility tree as elements of UI Automation |
 | `c/win/lgtk_uia.h` | 37 | Its interface |
 | `c/win/lgtk_win_lean.c` | 253 | Lean value conversion; without MSYS2 only refusals |
@@ -1123,15 +1127,14 @@ reproduced after `lake build` from the repository root.
 | `.lake/build/c/lgtk_assets.inc` | 73,792 | Generated byte arrays and index, counted separately |
 | Lean 4.36.0, build toolchain, libc and OS | — | Kernel, elaboration, compilation, runtime, linking and system services |
 
-Some parts are longer than Plan.md §3.4 allows. The Lean drivers have 631 lines without sound
-(budget 300), `lgtk_wasapi.c` 319 (budget 300), and `lgtk_posix.c` with the shared header 289 (budget
-200). [shims.md](shims.md) says how each C file is tested. `lgtk_poll` waits forever for a timeout of
-2³¹ to 2³² − 2 ms. No Lean caller passes such a value.
+Some parts are longer than Plan.md §3.4 allows. The Lean drivers have a budget of 300 without
+sound, `lgtk_wasapi.c` has 300, and `lgtk_posix.c` has 200 with the shared header. [shims.md](shims.md)
+says how each C file is tested. `lgtk_poll` waits forever for a timeout of 2³¹ to 2³² − 2 ms. No Lean caller passes such a value.
 
 ```sh
 wc -l LeanGtk/Driver/*.lean
 wc -l c/lgtk_wl* c/macos/lgtk_appkit* c/macos/lgtk_ax.inc c/macos/lgtk_menu.inc c/macos/lgtk_drop.inc c/macos/lgtk_screen.inc c/macos/lgtk_ime.inc c/macos/lgtk_pointer.inc c/macos/lgtk_pinch.inc c/macos/lgtk_audio*
-wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c
+wc -l c/lgtk_posix_common.h c/lgtk_posix.c c/macos/lgtk_posix.c c/lgtk_launch.c c/lgtk_seal.*
 wc -l c/win/* scripts/win-program.py
 wc -l c/lgtk_shm.c c/lgtk_assets.c scripts/embed-assets.py .lake/build/c/lgtk_assets.inc
 wc -c assets/fonts/*.ttf

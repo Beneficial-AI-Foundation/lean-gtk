@@ -80,8 +80,9 @@ a physical scale or install a snapshot. `randr_monitor_initial` checks initializ
 and includes a successful first atom request. `randr_ticket_consistency`
 links monitor tickets to pending requests in both directions under the
 session invariant. `randr_poll_consistency` proves preservation by the
-session poll, including the synchronization slot and deferred job. The other
-writers and receiver still need preservation proofs. Disconnect drops its outstanding tickets.
+session poll, including the synchronization slot and deferred job.
+`randr_read_consistency` does it for the receiver, and `randr_monitor_reachable` and
+`scoped_randr_monitor_reachable` for every live session that a start and its turns reach. Disconnect drops its outstanding tickets.
 
 ## XSETTINGS
 
@@ -159,7 +160,12 @@ announces a change, so a run costs this bound for each announcement.
 
 ## Reproduction and remaining controls
 
-| Fixture | Preserve | Extend |
+The column **Extend** was the order for the tests of 8a. All of it is done:
+[x11.randr-reader](../Tests/X11/RandRReader.lean) and [RandRSession](../Tests/X11/RandRSession.lean) for RandR,
+[XSettingsReader](../Tests/X11/XSettingsReader.lean) and [XSettingsCaller](../Tests/X11/XSettingsCaller.lean) for
+XSETTINGS.
+
+| Fixture | Preserve | Extend (done) |
 |---|---|---|
 | [x11.randr](../Tests/X11/RandR.lean) | 92-byte two-monitor reply, all its proper prefixes, malformed counts and synthetic events | Split version and monitor frames at every byte through the stream caller. Test wrong pending kind, stale serial, maximum word count, unused outputs, appended packet, supersession and closure. |
 | [x11.xsettings](../Tests/X11/XSettings.lean) | Both orders, nonzero unused bytes, opaque strings, malformed names and invalid preferences | Truncate small records at every byte in both orders. Mutate tag, lengths, padding extent, suffix, format, type, bytes-after, watch owner and verify serial. Check default clearing and absence of partial publication. |
