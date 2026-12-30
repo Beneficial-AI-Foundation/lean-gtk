@@ -49,9 +49,13 @@ def line_counts(errors):
             if ", ".join(map(str, sizes)) != row[1]:
                 errors.append(f"{doc}: {', '.join(names)} has {sizes} lines, the table says {row[1]}")
             listed.setdefault(doc, []).extend(names)
-    files = [os.path.relpath(f, ROOT) for f in glob.glob(os.path.join(ROOT, "c", "**", "*.*"), recursive=True)
+    # The tables name files with "/", also on Windows.
+    def name(f):
+        return os.path.relpath(f, ROOT).replace(os.sep, "/")
+
+    files = [name(f) for f in glob.glob(os.path.join(ROOT, "c", "**", "*.*"), recursive=True)
              if f.endswith((".c", ".h", ".m", ".inc"))]
-    drivers = [os.path.relpath(f, ROOT) for f in lean_files("LeanGtk", "Driver")]
+    drivers = [name(f) for f in lean_files("LeanGtk", "Driver")]
     for f in sorted(set(files + drivers) - set(listed["docs/safety.md"])):
         errors.append(f"docs/safety.md: the trusted code has no row for {f}")
     total = sum(len(read(os.path.join(ROOT, f)).splitlines()) for f in drivers)

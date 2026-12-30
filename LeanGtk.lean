@@ -1081,11 +1081,16 @@ import LeanGtk.App.LoginTurn.Budget
 import LeanGtk.App.LoginTurn.Declare
 import LeanGtk.App.LoginTurn.Drawn
 import LeanGtk.App.LoginTurn.Ends
+import LeanGtk.App.LoginTurn.Known
 import LeanGtk.App.LoginTurn.Machine
 import LeanGtk.App.LoginTurn.Moved
 import LeanGtk.App.LoginTurn.Publish
+import LeanGtk.App.LoginTurn.Published
+import LeanGtk.App.LoginTurn.Served
 import LeanGtk.App.LoginTurn.Shift
+import LeanGtk.App.LoginTurn.Sole
 import LeanGtk.App.LoginTurn.Stage
+import LeanGtk.App.LoginTurn.Turn
 import LeanGtk.App.RestrictedRun
 import LeanGtk.App.ScopedHistory
 import LeanGtk.App.ScopedPresented
