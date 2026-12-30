@@ -189,9 +189,9 @@ class ReportTest(unittest.TestCase):
         self.x["suites"]["t.big"][0]["tests"].remove("denies")
         self.lost("refused", 'has 0 tests "denies"')
         self.x["suites"]["t.big"][0]["tests"].append("denies")
-        self.entry("tests")["suites"].remove("t.big")
-        self.lost("refused", "t.big did not run")
-        self.entry("tests")["suites"].append("t.big")
+        self.entry("tests").update(status="failed", suites=["t.small"])
+        self.lost("refused", "t.big failed or did not run")
+        self.entry("tests").update(result("tests", suites=["t.big", "t.small"]))
         self.x["suites"]["t.big"] *= 2
         self.lost("refused", "t.big is ambiguous")
         self.wide["evidence"]["tests"]["denials"] = []

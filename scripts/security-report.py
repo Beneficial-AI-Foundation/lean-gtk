@@ -458,8 +458,8 @@ class Judge:
             self.refuse(f"{category}: the result of {name} is from another {' and another '.join(other or ['build'])}", self.build)
         elif not fresh:
             self.unknown(f"{category}: no result of {name}", self.build)
-        elif fresh[0]["status"] == "passed":
-            return fresh[0]
+        elif fresh[0]["status"] == "passed" or name == "tests":
+            return fresh[0]  # The test program says for each suite whether it passed. Another suite is another matter.
         elif fresh[0]["status"] == "skipped":
             self.unknown(f"{category}: {name} was skipped", self.build)
         else:
@@ -497,7 +497,7 @@ class Judge:
                         self.refuse(f"tests: {files[0]['file']} has {files[0]['tests'].count(test)} tests \"{test}\"")
                 passed = result is not None and name in result.get("suites", [])
                 if result and not passed:
-                    self.refuse(f"tests: {name} did not run", self.build)
+                    self.refuse(f"tests: {name} failed or did not run", self.build)
             out.append({"suite": name, "file": f"scripts/{name}.sh" if script else files[0]["file"],
                         "denials": wanted, "passed": passed})
         return out
