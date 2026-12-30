@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 73 (its workers started during wave 72) — 4b.frame and the first part of 4b.step (done on v73-step, to be merged), then 4b.inv and 4b.route (wt, v74-step); 7b.after (wt, v73-after); 6d.hold and 6d.cover (wt, v73-press)
+Wave 73 (its workers started during wave 72) — 4b.frame and 4b.change (done, merged), then 4b.inv and 4b.route (wt, v74-step); 7b.after (wt, v73-after); 6d.hold and 6d.cover (wt, v73-press)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -591,11 +591,16 @@ app effect. For the positive case, test two distinct edits that the program actu
 | 4a.observe | Compare all §4 outputs, public host access, refusals, termination and length. Prove inaccessible omitted fields and disabled channels absent | 4a.app, 4a.app, 4a.leaks, 4a.app, 4a.leaks | App/LoginObserver | wt | done (2026-12-30) |
 | 4b | Define input relation without output assumptions, justify shape/public context, prove initialization and distinct related edits | 4a.observe, 2c.deny, 6c.press | App/LoginRelation | wt | done (2026-12-30) |
 | 4b.edit | Prove edit, paste, composition and undo preservation via secret_fields and secret_values. Fix byte-limit divergence | 4b | App/LoginRelation | wt | done (2026-12-30) |
-| 4b.frame | Prove equal full and partial frames, titles, other controls, focus, configured/default accessibility and pointer | 4b.edit | App/LoginRelation | wt | doing (2026-12-30) |
-| 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | doing (2026-12-30) |
-| 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.step | Privacy/SecretTrace | wt | todo |
+| 4b.frame | Prove equal full and partial frames, titles, other controls, focus, configured/default accessibility and pointer | 4b.edit | App/LoginRelation | wt | done (2026-12-30) |
+| 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | split (into 4b.change, 4b.inv, 4b.route, 4b.host, 4b.turn) |
+| 4b.change | Every action of the host between two turns keeps two runs related and shows the same (`login_step_changes`) | 4b.frame | Privacy/LoginStep | wt | done (2026-12-30) |
+| 4b.inv | The invariant that the relation lacks: kept views, subscriptions and waiting messages come from the program. At the start, for each change of the host, step and resume, for one machine alone | 4b.change | App/LoginRelation | wt | doing (2026-12-30) |
+| 4b.route | Related machines with the invariant and related events: equal errors, equal shape of what is sent, related router states, by class of event | 4b.inv | App/Route,Privacy/LoginStep | wt | doing (2026-12-30) |
+| 4b.host | The same for `Host` and `Runtime.update`, with an attempt and equal answers, publication, focus and router state after it | 4b.route | App/Host,App/Runtime,Privacy/LoginStep | wt | todo |
+| 4b.turn | The turn of `Windows`, step and resume, replacement and closing of windows, sign-out. Then `login_public_step` over the whole type of inputs | 4b.host | App/Windows,Privacy/LoginStep | wt | todo |
+| 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.turn | Privacy/SecretTrace | wt | todo |
 | 4c.test | Exercise §4 paired traces, two processed edits and leak controls for mirror, title, error, schedule and effect | 4a.observe | Tests/App/SecretTrace | new | todo |
-| 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.step, 4c, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.turn, 4c, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -892,6 +897,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — The check that the compositor is GNOME Shell stops mistakes and not a hostile process of the same user, which could take the name of the shell or register its own agent. This is the main assumption of 5a. The real polkit and GNOME Shell were not asked yet: every test of 5c uses a mock (5c.live).
 * 2026-12-30 — `program_total_bounded` sums records, nodes, glyph records, text bytes and picture bytes separately. With the default limits the sums are far above any real use (about 7.4·10²² bytes): they say that the counted parts cannot grow without end, and nothing about the size of the process. The parts outside the sum are listed in docs/resource-bounds.md.
 * 2026-12-30 — More than 2·`children` session windows on X11 are refused with an error (7b.x11).
+* 2026-12-30 — `Login.Input.Related` and `Login.Change.Related` got one condition more (`Login.Fits`): a message that the host itself brings is no edit of the password that suits one editor alone. It speaks about inputs only, and a test shows that it is needed. The first version of 4b allowed such a message.
 
 ## Blocked / questions for the human
 None open.
