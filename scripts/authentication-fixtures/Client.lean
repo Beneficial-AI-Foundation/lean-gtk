@@ -55,7 +55,8 @@ private def app (loud : Bool) : Program Unit Msg Request Authentication.Outcome 
     | _ => .key 0 token] ++ if loud then [.rawKeys (.heard ∘ keyLine),.windowEvents (.heard ∘ windowLine)] else []
 
 /-- Every run has a window of its own. The arguments are the socket of the compositor and, for each run, its two
-buses and how: `plain`, `late` with a late handler of the program beside it, or `none` without the service. `real`
+buses and how: `plain`, `late` with a late handler of the program beside it, `beside` where it goes on in
+another thread and the next run starts after its first line, `failing` where the run has to end by an error, or `none` without the service. `real`
 is for the container, and `shell` the same with GNOME Shell and `loud`. `open` is `shell` with a quiet time of one
 nanosecond (`Limits.promptQuiet`), so that keys come back at once: the control for the time after a prompt.
 These three have the fixed addresses of the system, and a minute of patience, or two seconds if the first address is
@@ -67,6 +68,7 @@ def main (args : List String) : IO UInt32 := do
     (← IO.getStdout).flush
   let mut left := runs
   let kept ← IO.mkRef ByteArray.empty
+  let mut others : List (_root_.Task (Except IO.Error Unit)) := []
   let live := runs.any ["real","shell","open"].contains
   if live then kept.set (← (← IO.getStdin).readBinToEnd)
   for _ in [:100] do
@@ -80,8 +82,9 @@ def main (args : List String) : IO UInt32 := do
                  purposes := purposes.map (·.2)}
       effect := fun | .auth e => some e | .say _ => none
       outcome := id}
+    let said ← IO.mkRef false
     let say : Request → IO (Option Authentication.Outcome)
-      | .say line => do print line; return none
+      | .say line => do print line; said.set true; return none
       | .auth _ => throw (.userError "a request reached the handler of the program")
     let buses ← if real then pure Driver.Authentication.Buses.system else
       pure <| Driver.Authentication.Buses.explicit (← Driver.checked (DBus.Address.parse .default systemBus))
@@ -94,11 +97,23 @@ def main (args : List String) : IO UInt32 := do
         Driver.LateEffects Request Authentication.Outcome)) else pure none
     let lim : Limits := if kind == "open" then {Limits.default with promptQuiet := 1} else .default
     let face ← Driver.checked (Face.parse lim Driver.FontAsset.interRegular.bytes)
-    let stats ← Driver.Wayland.run (lim := lim) (app loud) {
+    let run := Driver.Wayland.run (lim := lim) (app loud) {
         backend := {fonts := .single face,width := if loud then 800 else 32,height := if loud then 560 else 32,controlMotion := false}
         path,poolBudget := if loud then 33554432 else 8192} (if kind == "none" then door.elsewhere say else say) (late := late)
       (authentication := if kind == "none" then none else some grant)
-    -- For the host alone. The program above cannot print it.
-    print s!"end, refused {stats.refused}, code {stats.code}; {"; ".intercalate (← reasons.get).toList}"
+    if kind == "failing" then
+      print (← try discard run; pure "no error" catch _ => pure "failed")
+      continue
+    let whole : IO Unit := do
+      let stats ← run
+      -- For the host alone. The program above cannot print it.
+      print s!"end, refused {stats.refused}, code {stats.code}; {"; ".intercalate (← reasons.get).toList}"
+    if kind == "beside" then
+      others := (← IO.asTask whole .dedicated) :: others
+      for _ in [:2000] do
+        if ← said.get then break
+        IO.sleep 5
+    else whole
+  for t in others do IO.ofExcept (← IO.wait t)
   if live then print s!"kept {(← kept.get).size}"
   return 0

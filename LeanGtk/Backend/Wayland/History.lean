@@ -379,7 +379,7 @@ configuration. The sole guard before each call is absence of a runtime. -/
 inductive Discovery (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
     (startTime : Instant) :
     List (Call μ ρ) → State σ μ ε ρ lim → Output μ ε → Prop where
-  | start {s out : _} {asks : ε → Bool} : Backend.start p cfg mode startTime asks = .ok (s,out) →
+  | start {s out : _} {asks : ε → Bool} {held : Bool} : Backend.start p cfg mode startTime asks held = .ok (s,out) →
       Discovery mode p cfg startTime [] s out
   | call {calls s last op t out : _} : Discovery mode p cfg startTime calls s last →
       s.runtime = none → Call.invoke s op = .ok (t,out) →
@@ -886,7 +886,7 @@ the command suffix before the driver strips it from the public report.
 /-- Pure backend executions. Errors are terminal and have no successor. -/
 inductive Execution (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
     (startTime : Instant) : List (Call μ ρ) → Result (State σ μ ε ρ lim × Output μ ε) → Prop where
-  | start {result} {asks : ε → Bool} : Backend.start p cfg mode startTime asks = result →
+  | start {result} {asks : ε → Bool} {held : Bool} : Backend.start p cfg mode startTime asks held = result →
       Execution p cfg mode startTime [] result
   | next {calls previous op result} :
       Execution p cfg mode startTime calls (.ok previous) → Call.invoke previous.1 op = result →
@@ -1088,11 +1088,11 @@ theorem Execution.record (run : Execution p cfg mode startTime calls (.ok r)) :
 operation applied to a successful initialized prefix. -/
 theorem Execution.failure {why : Error}
     (run : Execution p cfg mode startTime calls (.error why)) :
-    (calls = [] ∧ ∃ asks, Backend.start p cfg mode startTime asks = .error why) ∨
+    (calls = [] ∧ ∃ asks held, Backend.start p cfg mode startTime asks held = .error why) ∨
     ∃ pre previous call, calls = pre ++ [call] ∧
       Execution p cfg mode startTime pre (.ok previous) ∧ Call.invoke previous.1 call = .error why := by
   cases run with
-  | start ok => exact .inl ⟨rfl,_,ok⟩
+  | start ok => exact .inl ⟨rfl,_,_,ok⟩
   | next prior failed => exact .inr ⟨_,_,_,rfl,prior,failed⟩
 
 

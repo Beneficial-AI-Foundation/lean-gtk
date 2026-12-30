@@ -24,4 +24,4 @@ library=$(lake query LeanGtk:static)
 lake env lean -R scripts/authentication-fixtures -c "$tmp/main.c" scripts/authentication-fixtures/Client.lean
 lake env leanc "$tmp/main.c" "$library" -pthread -o "$tmp/client"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS DISPLAY
-timeout -k 3 90 python3 -I scripts/authentication-fixtures/peer.py "$tmp"
+timeout -k 3 150 python3 -I scripts/authentication-fixtures/peer.py "$tmp"

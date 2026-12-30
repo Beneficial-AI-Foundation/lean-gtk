@@ -227,17 +227,18 @@ private theorem pointer_balanced (mode : Runtime.Mode μ) (p : Program σ μ ε 
 /-- Start discovery. The program and its first timer epoch start at the
 initial acknowledged configure, using the last host clock sample. -/
 def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ := .ordinary)
-    (now : Instant := 0) (asks : ε → Bool := fun _ => false) : Result (State σ μ ε ρ lim × Output μ ε) := do
+    (now : Instant := 0) (asks : ε → Bool := fun _ => false)
+    (held : Bool := false) : Result (State σ μ ε ρ lim × Output μ ε) := do
   if lim.eventQueue == 0 || lim.msgsPerFrame == 0 then throw (bad "empty runtime budget")
   let session ← Session.start lim cfg.endian cfg.width cfg.height
   yieldTurn {
-    cfg,session,asks,epoch := now,installed := session.geometry
+    cfg,session,asks,keys := .start held,epoch := now,installed := session.geometry
     launch := Runtime.startWith mode p,pointer := pointer mode p
     advance := fun rt e cmds => Runtime.stepWith mode p rt e cmds
     advanceBalanced := fun rt e cmds => Runtime.step_balanced mode p rt e cmds
     pointerBalanced := fun rt raw cmds => pointer_balanced mode p rt raw cmds}
 
-variable {asks : ε → Bool}
+variable {asks : ε → Bool} {held : Bool}
 
 /-- One rectangle around all native uploads of a runtime step. -/
 def changed (ops : Array PresentOp) : IRect := ops.foldl (fun r op => r ∪ op.rect) .empty
@@ -1210,7 +1211,7 @@ theorem repeated_later {s t : State σ μ ε ρ lim} {now : Instant} {out : Outp
 
 /-- A new connection has the state of a new window. -/
 theorem start_cursor {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
-    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now asks = .ok (s,out)) :
+    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now asks held = .ok (s,out)) :
     s.cfg = cfg ∧ ∃ u : Session lim, u.cursor = {} ∧ u.Aligned ∧ told out = [] ∧ Answered u s out := by
   simp only [start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
@@ -1834,7 +1835,7 @@ def Configured (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (s : State σ 
 already been installed, including the group used for device cancellation. -/
 theorem configured_start {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ}
     {now : Instant} {s : State σ μ ε ρ lim} {out : Output μ ε}
-    (ok : start p cfg mode now asks = .ok (s,out)) : Configured mode p s ∧ s.runtime = none := by
+    (ok : start p cfg mode now asks held = .ok (s,out)) : Configured mode p s ∧ s.runtime = none := by
   simp only [start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
   simp only [yieldTurn,bind,Except.bind,pure,Except.pure] at ok
@@ -1867,7 +1868,7 @@ private theorem yield_exact {outputs : Array (HostOutput μ ε)}
   all_goals first | contradiction | (cases ok; exact ⟨_,rfl,rfl⟩)
 
 /-- Discovery returns no application report or claim. -/
-theorem start_claims (ok : Backend.start p cfg mode epoch asks = .ok (s,out)) : s.claims = [] := by
+theorem start_claims (ok : Backend.start p cfg mode epoch asks held = .ok (s,out)) : s.claims = [] := by
   simp only [Backend.start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
   obtain ⟨_,rfl,_⟩ := yield_exact ok
@@ -1875,7 +1876,7 @@ theorem start_claims (ok : Backend.start p cfg mode epoch asks = .ok (s,out)) : 
 
 /-- Successful discovery installs the supplied program, mode and clock origin
 and returns no application report. -/
-theorem waiting_start (ok : start p cfg mode epoch asks = .ok (s,out)) :
+theorem waiting_start (ok : start p cfg mode epoch asks held = .ok (s,out)) :
     Waiting mode p cfg epoch s ∧ out.outputs = #[] := by
   simp only [start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
@@ -3746,7 +3747,7 @@ theorem step_slots {input : HostInput μ ρ}
   exact (step_transfer ok).slots
 
 /-- Initialization supplies no reader or pending ticket. -/
-theorem start_slots (ok : start p cfg mode epoch asks = .ok (s,out)) :
+theorem start_slots (ok : start p cfg mode epoch asks held = .ok (s,out)) :
     s.reader = none ∧ s.waiting = {} ∧ out.outputs = #[] := by
   simp only [start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
@@ -3811,7 +3812,7 @@ theorem pasted_slots {result : Result ByteArray} (ok : pasted s result = .ok (t,
 
 
 /-- Discovery has no clipboard source and no descriptor awaiting service. -/
-theorem start_empty (ok : start p cfg mode epoch asks = .ok (s,out)) :
+theorem start_empty (ok : start p cfg mode epoch asks held = .ok (s,out)) :
     s.session.clipboard.source = none ∧ s.descriptor = none := by
   simp only [start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
@@ -4127,7 +4128,7 @@ private theorem idle_pipes (ok : yieldTurn s = .ok (t,out)) (empty : s.session.r
   yield_pipes ok (.inl ⟨empty,.inl rfl⟩) fun _ => .inl rfl
 
 /-- Registry discovery never installs a clipboard pipe. -/
-theorem start_receives (ok : start p cfg mode epoch asks = .ok (s,out)) :
+theorem start_receives (ok : start p cfg mode epoch asks held = .ok (s,out)) :
     s.session.receives = [] := by
   simp only [start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
@@ -4543,7 +4544,7 @@ theorem Served.claims_display {host : HostOutput μ ε} {u : Session lim}
   exact (fine.whole c m).append more
 
 /-- Discovery starts with the first session, and copies nothing. -/
-theorem start_copied (ok : Backend.start p cfg mode epoch asks = .ok (s,out)) :
+theorem start_copied (ok : Backend.start p cfg mode epoch asks held = .ok (s,out)) :
     ∃ first, Session.start lim cfg.endian cfg.width cfg.height = .ok first ∧
       Copied first s.session [] := by
   simp only [Backend.start,bind,Except.bind] at ok
@@ -4648,7 +4649,7 @@ private theorem receive_rest {s t : State σ μ ε ρ lim} {f : Wire.Frame} {b :
 
 /-- The first step of a connection reads the first bytes from their beginning. -/
 theorem start_incoming {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
-    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now asks = .ok (s,out)) (b : ByteArray)
+    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now asks held = .ok (s,out)) (b : ByteArray)
     (fits : b.size ≤ lim.displayReply) : s.incoming (.display b) = some (b,0) := by
   simp only [start,bind,Except.bind] at ok
   repeat' split at ok
@@ -5107,7 +5108,7 @@ private theorem accept_sound {s t : State σ μ ε ρ lim} {input : HostInput μ
 
 /-- A window starts with nothing that waits. -/
 theorem start_sound {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
-    {t : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now asks = .ok (t,out)) : t.Sound := by
+    {t : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now asks held = .ok (t,out)) : t.Sound := by
   intro _ rt has
   rw [(History.waiting_start ok).1.absent] at has
   cases has
@@ -5457,7 +5458,7 @@ namespace History
 
 /-- The backend starts within its limits. -/
 theorem start_modest {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
-    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : Backend.start p cfg mode now asks = .ok (s,out)) :
+    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : Backend.start p cfg mode now asks held = .ok (s,out)) :
     s.Modest ∧ out.display = s.session.display ∧ out.readLimit + s.unread.1.size ≤ lim.displayReply := by
   simp only [Backend.start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
@@ -5467,7 +5468,7 @@ theorem start_modest {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Run
 
 /-- The backend starts without a seat. -/
 theorem start_seat {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
-    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : Backend.start p cfg mode now asks = .ok (s,out)) :
+    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : Backend.start p cfg mode now asks held = .ok (s,out)) :
     ∀ seat, s.session.seat = some seat → seat.Small lim := by
   simp only [Backend.start,bind,Except.bind] at ok
   repeat (split at ok <;> try contradiction)
@@ -5806,10 +5807,10 @@ theorem repeated_handed {s t : State σ μ ε ρ lim} {now : Instant} {out : Out
     | exact quiet_handed ok
     | exact given_handed ok (.plain _ _ fun e h => by cases h)
 
-/-- A new connection has asked nothing. -/
+/-- A new connection has asked nothing. An earlier one may have (`held`). -/
 theorem start_keys {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
-    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now asks = .ok (s,out)) :
-    s.asks = asks ∧ s.keys = .initial := by
+    {s : State σ μ ε ρ lim} {out : Output μ ε} (ok : start p cfg mode now asks held = .ok (s,out)) :
+    s.asks = asks ∧ s.keys = .start held := by
   simp only [start,bind,Except.bind] at ok
   repeat' split at ok
   all_goals first

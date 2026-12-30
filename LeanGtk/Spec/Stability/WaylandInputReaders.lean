@@ -226,8 +226,8 @@ B-1, B-6. The way from the bytes of the compositor to the session.
 An error has no next state and no output. So a refused frame leaves nothing behind. -/
 def seat_stream_read : Prop :=
   (∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim)
-    (mode : Runtime.Mode μ) (now : Instant) (asks : ε → Bool) (s : Backend.State σ μ ε ρ lim) (out : Backend.Output μ ε)
-    (b : ByteArray), Backend.start p cfg mode now asks = .ok (s,out) → b.size ≤ lim.displayReply →
+    (mode : Runtime.Mode μ) (now : Instant) (asks : ε → Bool) (held : Bool) (s : Backend.State σ μ ε ρ lim) (out : Backend.Output μ ε)
+    (b : ByteArray), Backend.start p cfg mode now asks held = .ok (s,out) → b.size ≤ lim.displayReply →
     s.incoming (.display b) = some (b,0)) ∧
   (∀ {σ μ ε ρ : Type} {lim : Limits} (s : Backend.State σ μ ε ρ lim) (b : ByteArray), s.settled = true →
     s.unread.1.size + b.size ≤ lim.displayReply → s.incoming (.display b) = some (s.unread.1 ++ b,s.unread.2)) ∧

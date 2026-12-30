@@ -6,7 +6,8 @@ import Std.Data.TreeSet.Lemmas
 
 The desktop shows its password prompt over all windows and takes the keyboard. When the prompt goes away while
 the user types, the display server gives the keyboard back, and the rest of the password would go to the program.
-`Hold` keeps it away. There is one for all windows of a run of the driver. A new run begins without it.
+`Hold` keeps it away. There is one for all windows of a run of the driver. If a run ends before
+it is over, the next one in the same process begins with it (`Hold.start`).
 
 **When it starts.** In the turn in which the runtime hands out the question, so before the service can see it. That is
 the same for every question and every end: an answer, a withdrawal, a deadline, a closed window, an agent, polkitd or a
@@ -30,7 +31,7 @@ There is no operation for the program. -/
 
 namespace LeanGtk.Authentication
 
-/-- Which keys the program may get. `Hold.initial` is the only way to begin. -/
+/-- Which keys the program may get. `Hold.start` is the only way to begin. -/
 structure Hold where
   private mk ::
   /-- The questions without an answer, by their effects. -/
@@ -48,8 +49,12 @@ structure Hold where
 
 namespace Hold
 
-/-- Nothing was asked. -/
+/-- Nothing was asked, and no earlier run left anything. -/
 def initial : Hold := {}
+
+/-- How a run begins. `held`: an earlier run ended while keys were kept away. Then they are kept away from the start
+on, without an open question. Nobody saw what was typed between the two, so the quiet time starts anew. -/
+def start (held : Bool) : Hold := if held then {since := some 0,armed := true} else initial
 
 /-- Keys are kept away. -/
 def holding (s : Hold) : Bool := s.since.isSome
@@ -141,9 +146,9 @@ def wakes (s : Hold) : Input → Option Instant
   | .event now e => if typed e || e == .window (.focus true) then some now else none
 
 /-- The press of this key was the last that the program got of it, and the window kept the keyboard. -/
-def Got (lim : Limits) (code : UInt32) (xs : List Input) : Prop :=
+def Got (held : Bool) (lim : Limits) (code : UInt32) (xs : List Input) : Prop :=
   ∃ pre now k post, xs = pre ++ .event now (.key k) :: post ∧ k.down = true ∧ k.physical = code ∧
-    ((initial.run lim pre).event lim now (.key k)).2 = true ∧
+    (((start held).run lim pre).event lim now (.key k)).2 = true ∧
     ∀ now e, .event now e ∈ post → e.resets = false ∧ ∀ k, e = .key k → k.physical = code → k.down = true
 
 /-! ## What follows -/
@@ -344,6 +349,25 @@ theorem unarmed {lim : Limits} {s : Hold} (h : s.armed = false) (clean : s.since
     | _ => rfl
   | _ => rfl
 
+/-- Once there was a question, or an earlier run left the mark, it stays so. -/
+theorem run_armed (lim : Limits) (xs : List Input) {s : Hold} (h : s.armed = true) : (s.run lim xs).armed = true := by
+  induction xs generalizing s with
+  | nil => exact h
+  | cons i xs ih =>
+    refine ih ?_
+    cases i with
+    | asked ids now => simp only [step,asked]; split <;> first | exact h | rfl
+    | answered id now => simp only [step,answered]; split <;> exact h
+    | rest now => simp only [step,rest]; split <;> exact h
+    | event now e =>
+      cases e with
+      | key k => simp only [step,event]; split <;> exact h
+      | pointer p => simp only [step,event]; split <;> exact h
+      | window w => cases w with
+        | focus on => cases on <;> exact h
+        | _ => simp only [step,event]; split <;> exact h
+      | _ => exact h
+
 /-- What is true from the start on. -/
 theorem run_clean (lim : Limits) (xs : List Input) :
     let s := initial.run lim xs
@@ -463,11 +487,11 @@ private theorem snoc_induction {P : List Input → Prop} (nil : P []) (snoc : �
   | cons i xs ih => rw [List.reverse_cons]; exact snoc _ _ ih
 
 /-- In every run, a key whose release would pass is one that the program got. -/
-theorem run_down (lim : Limits) (code : UInt32) (xs : List Input)
-    (h : (initial.run lim xs).down.contains code = true) : Got lim code xs := by
+theorem run_down (held : Bool) (lim : Limits) (code : UInt32) (xs : List Input)
+    (h : ((start held).run lim xs).down.contains code = true) : Got held lim code xs := by
   revert h
-  refine snoc_induction (P := fun xs => (initial.run lim xs).down.contains code = true → Got lim code xs)
-    (fun h => by simp [run,initial] at h) (fun xs i ih h => ?_) xs
+  refine snoc_induction (P := fun xs => ((start held).run lim xs).down.contains code = true → Got held lim code xs)
+    (fun h => by cases held <;> simp [run,start,initial] at h) (fun xs i ih h => ?_) xs
   rw [run_snoc] at h
   rcases step_down h with ⟨now,k,rfl,down,same,pass⟩ | ⟨old,keep⟩
   · exact ⟨xs,now,k,[],rfl,down,same,pass,fun _ _ no => by cases no⟩
@@ -510,12 +534,12 @@ theorem step_keeps {lim : Limits} {s : Hold} {i : Input} {code : UInt32} (h : s.
     | _ => exact h
 
 /-- The release of a key that the program got passes, also while keys are kept away. -/
-theorem run_release {lim : Limits} {code : UInt32} {xs : List Input} (got : Got lim code xs)
-    (room : ∀ pre, pre <+: xs → (initial.run lim pre).down.size < lim.eventQueue) {k : KeyEvent}
+theorem run_release {held : Bool} {lim : Limits} {code : UInt32} {xs : List Input} (got : Got held lim code xs)
+    (room : ∀ pre, pre <+: xs → ((start held).run lim pre).down.size < lim.eventQueue) {k : KeyEvent}
     (up : k.down = false) (same : k.physical = code) (now : Instant) :
-    ((initial.run lim xs).event lim now (.key k)).2 = true := by
+    (((start held).run lim xs).event lim now (.key k)).2 = true := by
   obtain ⟨pre,t,p,post,rfl,down,rfl,pass,all⟩ := got
-  have here : ((initial.run lim pre).step lim (.event t (.key p))).down.contains p.physical = true := by
+  have here : (((start held).run lim pre).step lim (.event t (.key p))).down.contains p.physical = true := by
     have room := room pre (List.prefix_append ..)
     simp only [step,event,down,ite_true] at pass ⊢
     rw [ite_eq_left (by simp only [pass,Bool.true_and]; exact decide_eq_true room),Std.TreeSet.contains_insert]
@@ -530,8 +554,8 @@ theorem run_release {lim : Limits} {code : UInt32} {xs : List Input} (got : Got 
       exact fun s h all => ih _ (step_keeps h fun now e eq => all now e (by simp [eq]))
         fun now e mem => all now e (List.mem_cons_of_mem _ mem)
   have last := later post _ here all
-  have eq : initial.run lim (pre ++ .event t (.key p) :: post) =
-      ((initial.run lim pre).step lim (.event t (.key p))).run lim post := by simp [run]
+  have eq : (start held).run lim (pre ++ .event t (.key p) :: post) =
+      (((start held).run lim pre).step lim (.event t (.key p))).run lim post := by simp [run]
   rw [← eq] at last
   simp only [event,up,Bool.false_eq_true,ite_false,touch,same,last,Bool.or_true]
 
