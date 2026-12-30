@@ -147,6 +147,7 @@ holds the secret, and must be shown to reach none of the other lines.
 | `key` for Backspace or Delete | nothing | everything, and the number of characters after it |
 | `pasted` | the text | window and ticket, whether it is above `Limits.clipboard`, and the number of characters after it |
 | `assist` with a new value for the field | nothing: the value does not matter, as every value is refused (L5) | everything |
+| a message that the host itself brings (`service`, `taskDone`, an answer from the clipboard, a drop) | nothing | everything. If it is an edit of the password, its text is that of both editors or of neither (`Login.Fits`). The program has no task, effect or drop, so its host has no reason to bring one. |
 | everything else | nothing | everything |
 
 This holds **only while the password field has the keyboard**. On a button, Space presses and "x" does not. So the
@@ -204,7 +205,8 @@ the reader, not a boundary.
 | One update | `Login.step_public`, `forgets`, `signOut_forgets` | – |
 | Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
 | The editor in two runs | `secret_pair_edits`, `secret_pair_messages`: equal caret, count, success and number of messages, for every step of the undo history | – |
-| One turn of the runtime | – | `login_public_step` |
+| The host between two turns | `login_step_changes`, `login_changes_exact`: every `History.Change` | – |
+| One turn of the runtime | – | `login_public_step` for `step` and `resume` |
 | A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
 
 After sign-out the **model** is that of a program that never had a password, up to the number of the field
@@ -282,7 +284,7 @@ for the pointer in the focus after the next click.
 def login_public_step : Prop :=
   -- related machines, related inputs, equal answers of the check:
   -- both steps succeed or both fail with the same error, the observations are equal, and the
-  -- new machines are related. The same for `resume` and each change of the host.
+  -- new machines are related. The same for `resume`. The changes of the host are done (`login_step_changes`).
 
 def login_public_trace : Prop :=
   -- two values of `Windows.History.Run (some Login.profile) (Login.program account check)` with pairwise
@@ -291,6 +293,11 @@ def login_public_trace : Prop :=
 
 * The relation assumes something about **inputs**, and nothing about outputs.
 * `Shape` has no field "the text has changed". It would hide a return of L3.
+* **`Login.Related` alone is not enough for a turn.** It compares the views and the subscriptions that a machine holds,
+  and does not say that they are those of the program. Take two related machines with a subscription that sends
+  `typed 0 "abc"` for some key. After this key the observer sees a difference, because the text suits one of the two editors.
+  No run of the program gets there. So 4b.step has to ask for more, for example that only the password field
+  sends an edit, and has to show that every turn keeps it.
 * 4b.step needs more than `Login.Discreet` about the settings of the host: no shortcut on a plain letter and no function
   of the host that sees keys or messages.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs

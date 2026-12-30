@@ -980,6 +980,54 @@ def Machine.completePaste (m : Machine σ μ ε ρ lim) (owner : Owner) (text : 
       return ← target m owner (.pasted ticket text)
   return m
 
+/-- `completeClipboard` in one line for each outcome. The message goes to its window if that is still open. -/
+theorem Machine.completeClipboard_eq (m : Machine σ μ ε ρ lim) (o : Owner) (msg : Option μ) :
+    m.completeClipboard o msg =
+      if m.busy || !(m.clipboard.any fun r => r.1 == o) then .error (.invalidArgument "unexpected clipboard completion")
+      else if m.state.roster.live o && !m.state.stopping then
+        .ok {m with clipboard := none, todo := match msg with
+          | some message => [(o,.retry [⟨message,none,none⟩])]
+          | none => m.todo}
+      else .ok {m with clipboard := none} := by
+  simp only [completeClipboard,target,bind,Except.bind,pure,Except.pure]
+  split
+  · rfl
+  · cases msg <;> dsimp only <;> split
+    · rfl
+    · rfl
+    · rename_i live
+      rw [(Bool.and_eq_true_iff.mp live).1]
+      rfl
+    · rfl
+
+/-- The same for the answer to a paste. -/
+theorem Machine.completePaste_eq (m : Machine σ μ ε ρ lim) (o : Owner) (text : Option String) :
+    m.completePaste o text = match m.clipboard.bind (·.2.request.ticket?) with
+      | none => .error (.invalidArgument "unexpected paste completion")
+      | some ticket =>
+        if m.busy || !(m.clipboard.any fun r => r.1 == o) then .error (.invalidArgument "unexpected clipboard completion")
+        else if m.state.roster.live o && !m.state.stopping then
+          .ok {m with clipboard := none, todo := match text with
+            | some text => [(o,.pasted ticket text)]
+            | none => m.todo}
+        else .ok {m with clipboard := none} := by
+  simp only [completePaste,bind,Except.bind,pure,Except.pure]
+  cases m.clipboard.bind (·.2.request.ticket?) with
+  | none => rfl
+  | some ticket =>
+    dsimp only
+    rw [completeClipboard_eq]
+    by_cases bad : (m.busy || !(m.clipboard.any fun r => r.1 == o)) = true
+    · simp only [bad,↓reduceIte]
+    by_cases live : (m.state.roster.live o && !m.state.stopping) = true
+    · cases text with
+      | none => simp only [bad,live,↓reduceIte,Bool.false_eq_true]
+      | some =>
+        have here := (Bool.and_eq_true_iff.mp live).1
+        have going := (Bool.and_eq_true_iff.mp live).2
+        simp only [bad,here,going,↓reduceIte,Bool.false_eq_true,target,Bool.and_self]
+    · cases text <;> simp only [bad,live,↓reduceIte,Bool.false_eq_true]
+
 -- The initial session of every declared window, or the first invalid size.
 private def openAll (cfg : Runtime.Config μ lim) :
     List (Slot μ) → Std.HashMap Owner (WindowState μ lim) → Result (Std.HashMap Owner (WindowState μ lim))

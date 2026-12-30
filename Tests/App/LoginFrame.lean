@@ -86,12 +86,11 @@ def suite : Suite where
     let focus : Host.Config Login.Msg lim := {routing.focusable := nosy Focus.defaultFocusable}
     let x5 ← expect "control: a focus function that looks at the password gives it away"
       ((look (← get focus "abc") main).map (·.1) != (look (← get focus "xyz") main).map (·.1))
-    let pointer : Host.Config Login.Msg lim := {routing.accept := nosy HitTarget.defaultAccept}
     -- The field names a shape for the pointer, so the pointer function changes nothing before the click.
     let focused (m : Machine) := (look m main).bind (·.2.2)
-    let pointer : Host.Config Login.Msg lim := {routing.accept := nosy HitTarget.defaultAccept}
     let x6 ← expect "control: so does a pointer function, with the next click"
-      (focused (← get pointer "abc" true) != focused (← get pointer "xyz" true) &&
+      (focused (← get {routing.accept := nosy HitTarget.defaultAccept} "abc" true) !=
+        focused (← get {routing.accept := nosy HitTarget.defaultAccept} "xyz" true) &&
         focused (← get {} "abc" true) == focused (← get {} "xyz" true) &&
         focused (← get {} "abc" true) == focused a)
     return x1+x2+x3+x4+x5+x6

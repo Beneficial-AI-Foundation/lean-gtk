@@ -298,4 +298,14 @@ theorem key_parity (t : HitTarget μ lim) (m : μ) (ok : soundPath t)
   cases k <;> simp [keyAdjustment] at key
   all_goals subst a; simp [controls,HitTarget.id,press,adjustKey,keyAdjustment,adjust,change]
 
+/-- Whether a path is sound does not depend on a private text (review/PLAN.md §4b). -/
+theorem soundPath_cover (g : String → String) (t : HitTarget μ lim) : soundPath (t.cover g) = soundPath t := by
+  have path : (t.cover g).path.map LaidOut.id = t.path.map LaidOut.id := by
+    simp only [HitTarget.path,HitTarget.cover,List.map_reverse,List.map_cons,List.map_map,Function.comp_def,
+      LaidOut.cover_id]
+  have keys (u : HitTarget μ lim) : (plan u).map Slot.key =
+      (u.path.map LaidOut.id).map (.capture,·) ++ (u.path.map LaidOut.id).reverse.map (.bubble,·) := by
+    simp [plan,Slot.key,Function.comp_def,List.map_reverse]
+  simp only [soundPath,keys,path]
+
 end LeanGtk.EventDispatch

@@ -7245,6 +7245,40 @@ theorem native_click (cfg : Config μ lim α) (s : State μ lim α) (now later :
     rw [first,second] at given
     exact given
 
+/-- **What a drop of files tells the program does not depend on a private text** (review/PLAN.md §4b). -/
+theorem deliver_same {g : String → String} (cfg : Config μ lim α) {a b : State μ lim α}
+    (root : a.root.map (LaidOut.cover g) = b.root.map (LaidOut.cover g)) (session : a.session.Same b.session)
+    (d : FileDrop.Drop lim) : (fileTargets cfg a).bind (·.deliver d) = (fileTargets cfg b).bind (·.deliver d) := by
+  unfold fileTargets context
+  cases x : a.root <;> cases y : b.root <;> simp only [x,y,Option.map_some,Option.map_none,reduceCtorEq] at root
+  · rfl
+  rename_i r s
+  have root := Option.some.inj root
+  have name (t : HitTarget μ lim) : (t.cover g).id = t.id := LaidOut.cover_id ..
+  have handler (o : Lifecycle.Owner) :
+      dropRegistration cfg ⟨r,a.session,cfg.accept,1,8*64,250000000⟩ (·.onFileDrop) o =
+        dropRegistration cfg ⟨s,b.session,cfg.accept,1,8*64,250000000⟩ (·.onFileDrop) o := by
+    have one (q : LaidOut μ lim) (l : Lifecycle.Session μ) :
+        dropRegistration cfg ⟨q,l,cfg.accept,1,8*64,250000000⟩ (·.onFileDrop) o =
+          dropRegistration cfg ⟨q.cover g,l,cfg.accept,1,8*64,250000000⟩ (·.onFileDrop) o := by
+      simp only [dropRegistration,HitTarget.frontToBack_cover,List.find?_map,Function.comp_def,name]
+      cases (HitTarget.frontToBack q).find? (·.id == o.id) with
+      | none => rfl
+      | some t =>
+        simp only [Option.map_some,bind,Option.bind_some,name,HitTarget.handlers,
+          show (t.cover g).node = t.node.cover g from rfl,
+          show (t.cover g).ancestors = t.ancestors.map (LaidOut.cover g) from rfl,List.any_map,Function.comp_def,
+          LaidOut.cover_id,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover,List.findSome?_map]
+    rw [one r,one s,root]
+    simp only [dropRegistration,session.owner]
+  have front (p : Point) : DragDrop.front ⟨r,a.session,cfg.accept,1,8*64,250000000⟩ p =
+      DragDrop.front ⟨s,b.session,cfg.accept,1,8*64,250000000⟩ p :=
+    SecureAction.candidate_same (a := {root := r,session := a.session,accept := fun _ => true})
+      (b := {root := s,session := b.session,accept := fun _ => true}) root session rfl (fun _ => rfl) (some p)
+  simp only [bind,Option.bind_some,pure,Option.map_some,FileTargets.deliver,FileTargets.accepts,FileDrop.targetAt,
+    DragDrop.targetAt,handler,front]
+  rfl
+
 end LeanGtk.Route
 
 namespace LeanGtk

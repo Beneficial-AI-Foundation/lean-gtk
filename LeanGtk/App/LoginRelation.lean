@@ -22,7 +22,8 @@ machine (`typing`). What is assumed is about the inputs and the reference editor
 * a key of a dead-key sequence takes the same kind of step (`DecisionAlike`);
 * unfinished text of an input method is taken in both runs or in neither;
 * a pasted text is above the limit of the clipboard in both runs or in neither;
-* a key that types the password is not the one that still holds a button down.
+* a key that types the password is not the one that still holds a button down;
+* a message that the host itself brings is no edit of the password that suits one editor alone (`Fits`).
 
 No running code uses this module.
 -/
@@ -154,12 +155,7 @@ theorem HitTarget.frontToBack_veil (t : LaidOut μ lim) :
 
 theorem HitTarget.soundPath_veil (t : HitTarget μ lim) :
     EventDispatch.soundPath t.veil = EventDispatch.soundPath t := by
-  have path : t.veil.path.map LaidOut.id = t.path.map LaidOut.id := by
-    simp [HitTarget.path,HitTarget.veil,List.map_reverse,Function.comp_def]
-  have keys (u : HitTarget μ lim) : (EventDispatch.plan u).map EventDispatch.Slot.key =
-      (u.path.map LaidOut.id).map (.capture,·) ++ (u.path.map LaidOut.id).reverse.map (.bubble,·) := by
-    simp [EventDispatch.plan,EventDispatch.Slot.key,Function.comp_def,List.map_reverse]
-  simp only [EventDispatch.soundPath,keys,path]
+  rw [HitTarget.veil_cover,EventDispatch.soundPath_cover]
 
 /-! ## Editors and routes -/
 
@@ -564,6 +560,28 @@ theorem Related.typing {m n : Machine lim} (same : Related m n) (o : WindowRoste
   · rename_i h
     exact h.host.route.secretField
 
+/-- A message from outside has the same effect on both editors. This is an assumption about the message, and only an
+edit of the password needs it: the secret in it is the text of both editors or of neither. Else the next picture
+would keep the editor with its caret in one run and make a new one in the other, although both runs got the same
+message. The program has no task, no effect and no drop, so its host has no such message to give. -/
+def Fits (m n : Machine lim) (msg : Msg) : Prop :=
+  ∀ field s, msg = .typed field s → ∀ (o : WindowRoster.Owner) v w,
+    m.state.windows[o]? = some v → n.state.windows[o]? = some w →
+      v.host.route.editor.map (fun ed => s.holds ed.input.buffer.text) =
+        w.host.route.editor.map fun ed => s.holds ed.input.buffer.text
+
+theorem Fits.refl (m : Machine lim) (msg : Msg) : Fits m m msg :=
+  fun _ _ _ _ v w a b => by cases a.symm.trans b; rfl
+
+/-- Every message that is no edit of the password fits. -/
+theorem Fits.other (m n : Machine lim) {msg : Msg} (other : ∀ field s, msg ≠ .typed field s) : Fits m n msg :=
+  fun field s eq => absurd eq (other field s)
+
+/-- The messages for the program that this input brings with it. -/
+def Input.brings : Input → List Msg
+  | .service _ msg | .taskDone _ _ msg => [msg]
+  | _ => []
+
 /-- **The inputs that two runs may get.** The place, the order and the kind are always equal. The content may
 differ only in `native`, by `Route.EventAlike`, and in `pasted`, by `Route.PasteAlike`. -/
 inductive Input.Related (m n : Machine lim) : Input → Input → Prop where
@@ -574,9 +592,10 @@ inductive Input.Related (m n : Machine lim) : Input → Input → Prop where
       (left : m.state.windows[o]? = some v) (right : n.state.windows[o]? = some w)
       (paste : Route.PasteAlike v.host.route w.host.route ticket x y) :
       Input.Related m n (.pasted o ticket x) (.pasted o ticket y)
-  /-- Everything else is the same input, also an event for a window that is not open. -/
-  | same (i : Input) (other : ∀ o, m.state.windows[o]?.isSome → (∀ e, i ≠ .native o e) ∧ ∀ t x, i ≠ .pasted o t x) :
-      Input.Related m n i i
+  /-- Everything else is the same input, also an event for a window that is not open. A message that it brings
+  must fit. -/
+  | same (i : Input) (other : ∀ o, m.state.windows[o]?.isSome → (∀ e, i ≠ .native o e) ∧ ∀ t x, i ≠ .pasted o t x)
+      (fits : ∀ msg ∈ i.brings, Fits m n msg) : Input.Related m n i i
 
 /-- Two machines are not needed for a run to be possible: every input is related to itself. -/
 theorem Input.Related.refl (m : Machine lim) (i : Input) : Input.Related m m i i := by
@@ -584,17 +603,24 @@ theorem Input.Related.refl (m : Machine lim) (i : Input) : Input.Related m m i i
   | native o e =>
     cases w : m.state.windows[o]? with
     | some v => exact .native o w w (.refl _ _)
-    | none => exact .same _ fun p h => ⟨fun f eq => by cases eq; simp [w] at h,by simp⟩
+    | none => exact .same _ (fun p h => ⟨fun f eq => by cases eq; simp [w] at h,by simp⟩) fun _ _ => .refl _ _
   | pasted o t x =>
     cases w : m.state.windows[o]? with
     | some v => exact .pasted o t w w (.refl _ _ _)
-    | none => exact .same _ fun p h => ⟨by simp,fun u y eq => by cases eq; simp [w] at h⟩
-  | _ => exact .same _ fun _ _ => ⟨by simp,by simp⟩
+    | none => exact .same _ (fun p h => ⟨by simp,fun u y eq => by cases eq; simp [w] at h⟩) fun _ _ => .refl _ _
+  | _ => exact .same _ (fun _ _ => ⟨by simp,by simp⟩) fun _ _ => .refl _ _
 
 /-- The number of the paste whose answer the host owes. -/
 def ticket (m : Machine lim) : Option Nat := m.clipboard.bind (·.2.request.ticket?)
 
-/-- **What the host may do between two turns**, in both runs. Only the text of a paste may differ. -/
+/-- The messages for the program that this action of the host puts into the machine. -/
+def brought (m : Machine lim) : Windows.History.Change Msg lim → List Msg
+  | .clipboard _ msg => msg.toList
+  | .drop o files => ((m.fileDrop o files).toList.flatMap fun next => next.todo.flatMap (·.2.unread)).map (·.message)
+  | _ => []
+
+/-- **What the host may do between two turns**, in both runs. Only the text of a paste may differ. A message that
+comes with it must fit. -/
 inductive Change.Related (m n : Machine lim) :
     Windows.History.Change Msg lim → Windows.History.Change Msg lim → Prop where
   | paste (o : WindowRoster.Owner) {x y : String} {v w : Windows.WindowState Msg lim}
@@ -602,18 +628,19 @@ inductive Change.Related (m n : Machine lim) :
       (paste : ∀ t, ticket m = some t → Route.PasteAlike v.host.route w.host.route t x y) :
       Change.Related m n (.paste o (some x)) (.paste o (some y))
   | same (c : Windows.History.Change Msg lim)
-      (other : ∀ o, m.state.windows[o]?.isSome → ∀ x, c ≠ .paste o (some x)) : Change.Related m n c c
+      (other : ∀ o, m.state.windows[o]?.isSome → ∀ x, c ≠ .paste o (some x))
+      (fits : ∀ msg ∈ brought m c, Fits m n msg) : Change.Related m n c c
 
 theorem Change.Related.refl (m : Machine lim) (c : Windows.History.Change Msg lim) : Change.Related m m c c := by
   cases c with
   | paste o text =>
     cases text with
-    | none => exact .same _ fun _ _ => by simp
+    | none => exact .same _ (fun _ _ => by simp) fun _ _ => .refl _ _
     | some x =>
       cases w : m.state.windows[o]? with
       | some v => exact .paste o w w fun _ _ => .refl _ _ _
-      | none => exact .same _ fun p h y eq => by cases eq; simp [w] at h
-  | _ => exact .same _ fun _ _ => by simp
+      | none => exact .same _ (fun p h y eq => by cases eq; simp [w] at h) fun _ _ => .refl _ _
+  | _ => exact .same _ (fun _ _ => by simp) fun _ _ => .refl _ _
 
 /-! ## The answers of the check -/
 

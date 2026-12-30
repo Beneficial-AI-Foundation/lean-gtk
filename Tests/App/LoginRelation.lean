@@ -170,6 +170,19 @@ private def patient (frame queue : Nat) : IO Bool := do
   let some (c,_) ← crowded frame queue "xyz" "qq" | return false
   return a == b && a != c && turns > 10 && early == 0 && early' == 0
 
+/-- Two users type "abc" and "xyz" and go to the start of the field. Then the host brings both of them the message `msg`.
+What the observer sees before and after it. -/
+private def brought (face : Face lim) (text : String) (msg : Login.Msg) : Result (LoginObserver × LoginObserver) := do
+  let acts := key .tab ++ [.input (.native main (.text (.commit text)))] ++ key .home
+  let some m := (← run face (fun _ => .refused) acts).getLast? | throw (.notFound "machine")
+  let (n,out) ← History.advance (some Login.profile) (Login.program "ada" fun _ => .refused) m (.service main msg) .ordinary
+  return (LoginObserver.look .step {} m,LoginObserver.look .step out n)
+
+/-- An edit of the password that the host brings is right for one editor alone. So `Login.Fits` is needed. -/
+private def foreign (face : Face lim) (msg : Login.Msg) : Result (Bool × Bool) := do
+  let (a,b) := (← brought face "abc" msg,← brought face "xyz" msg)
+  return (a.1 == b.1,a.2 == b.2)
+
 /-- The characters between these two that are not plain. -/
 private def rough (first last : Nat) : List Nat :=
   (List.range' first (last+1-first)).filter fun n => !decide (PlainChar (Char.ofNat n))
@@ -191,6 +204,11 @@ def suite : Suite where
       rough 0x301 0x301 == [0x301] && rough 0x1f1e6 0x1f1e6 == [0x1f1e6])
     let x8 ← expect "one message for each turn: no picture before the text has arrived" (← patient 1 1024)
     let x9 ← expect "the same with a full queue" (← patient 2 2)
-    return x1+x2+x3+x4+x5+x6+x7+x8+x9
+    let x10 ← expect "control: the same edit from the host is seen, because it suits one editor alone"
+      ((foreign face (.typed 0 (.typed "abc"))).toOption == some (true,false))
+    let x11 ← expect "an edit that suits neither and another message are not"
+      ((foreign face (.typed 0 (.typed "qqq"))).toOption == some (true,true) &&
+        (foreign face (.act .cancel)).toOption == some (true,true))
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11
 
 end Tests.App.LoginRelation

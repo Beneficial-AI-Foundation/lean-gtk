@@ -134,4 +134,27 @@ theorem sinceReset_suffix (xs : List (Observation μ lim)) :
     rfl
   | reset => exact ⟨xs ++ [.reset],by simp [sinceReset],.inr ⟨xs,rfl⟩⟩
 
+/-- The front view at a point does not depend on a private text (review/PLAN.md §4b). -/
+theorem candidate_same {g : String → String} {a b : Grab.Context μ lim} (root : a.root.cover g = b.root.cover g)
+    (session : a.session.Same b.session) (accept : a.accept = b.accept)
+    (blind : ∀ r, b.accept (r.cover g) = b.accept r) (p : Option Point) : candidate a p = candidate b p := by
+  cases p with
+  | none => rfl
+  | some p =>
+    have seen (t : LaidOut μ lim) : visible p (t.cover g) = visible p t := by
+      simp only [visible,LaidOut.cover_source,Retained.cover_props,LaidOut.cover_style,LaidOut.cover_clip,LaidOut.cover_frame,LaidOut.cover_box]
+    have cover (t : HitTarget μ lim) : covers p (t.cover g) = covers p t := by
+      simp only [covers,HitTarget.cover,seen,LaidOut.cover_frame,List.all_map,Function.comp_def]
+    have name (t : HitTarget μ lim) : (t.cover g).id = t.id := LaidOut.cover_id ..
+    have one (ctx : Grab.Context μ lim) (same : ctx.accept = b.accept) :
+        candidate ctx (some p) = candidate {ctx with root := ctx.root.cover g} (some p) := by
+      simp only [candidate,HitTarget.frontToBack_cover,List.find?_map,Function.comp_def,cover]
+      cases (HitTarget.frontToBack ctx.root).find? (covers p) with
+      | none => rfl
+      | some t =>
+        simp only [Option.map_some,same,HitTarget.accepts_cover g b.accept blind,EventDispatch.soundPath_cover,name,
+          List.countP_map,Function.comp_def]
+    rw [one a accept,one b rfl,root]
+    simp only [candidate,accept,session.owner]
+
 end LeanGtk.SecureAction
