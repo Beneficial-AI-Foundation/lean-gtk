@@ -43,6 +43,9 @@ inductive Event (μ ρ : Type) where
   | turn (feed : Feed μ ρ) (time : Instant)
   /-- Nothing that arrived is left unread. -/
   | rest (now : Instant)
+  /-- The key that is held repeats. If `Hold` keeps that away, the program gets no turn for it, and the quiet time starts anew.
+  If not, the program gets it in a `turn` of its own. -/
+  | echo (now : Instant) (e : RawEvent)
   /-- Anything at the connection to the service: bytes, its beginning, its end, an error, a wake-up; or the driver's
   reading of the window. -/
   | service (input : Desk.Input)
@@ -93,6 +96,7 @@ def step (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
     Event μ ρ → State σ μ ε lim × List (Seen σ μ ε lim)
   | .turn feed time => let t := take door mode p s feed time; (t,[(t.runtime,t.last)])
   | .rest now => ({s with keys := s.keys.rest lim now},[])
+  | .echo now e => ({s with keys := (s.keys.withheld lim now (some e)).getD s.keys},[])
   | .service i => ({s with desk := s.desk.step door.config i},[])
   | .fetch time => match s.desk.next with
     | none => (s,[])
@@ -161,6 +165,10 @@ inductive Together (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ 
   | rest {s t now es fs} :
       Together door mode p (step door mode p s (.rest now)).1 (step door mode p t (.rest now)).1 es fs →
       Together door mode p s t (.rest now :: es) (.rest now :: fs)
+  /-- Another key may repeat if both are kept away. -/
+  | echo {s t now a b es fs} : a = b ∨ (s.keys.event lim now a).2 = false ∧ (t.keys.event lim now b).2 = false ∧ Hold.SameKind a b →
+      Together door mode p (step door mode p s (.echo now a)).1 (step door mode p t (.echo now b)).1 es fs →
+      Together door mode p s t (.echo now a :: es) (.echo now b :: fs)
 
 /-- Equal but for the connection to the service. -/
 def Alike (s t : State σ μ ε lim) : Prop :=
@@ -244,6 +252,14 @@ theorem Together.observed {es fs : List (Event μ ρ)} (h : Together door mode p
   | turn _ ih => exact turn same rfl ih
   | rest _ ih =>
     exact ih ⟨same.1,same.2.1,same.2.2.1,congrArg (Hold.rest lim · _) same.2.2.2⟩
+  | echo kind _ ih =>
+    refine ih ⟨same.1,same.2.1,same.2.2.1,?_⟩
+    simp only [step]
+    rw [← same.2.2.2] at kind ⊢
+    rcases kind with rfl | ⟨a,b,kind⟩
+    · rfl
+    · simp only [Hold.withheld]
+      rw [Hold.event_kept kind a b]
 
 /-- While keys are kept away every press and every text is one that `Together.leaked` may change. -/
 theorem kept_typed (busy : s.keys.holding = true) {e : RawEvent} (key : Hold.typed e = true)
@@ -276,22 +292,26 @@ private theorem run_append (xs ys : List (Event μ ρ)) (s : State σ μ ε lim)
 
 /-- The part of a call that only looks at the clock. -/
 private def quiets (b : Backend.State σ μ ε ρ lim) : Call μ ρ → List (Event μ ρ)
-  | .repeated now => [.rest (b.time now)]
+  | .repeated now => .rest (b.time now) :: ((b.echo now).map (.echo (b.time now))).toList
   | _ => []
 
 private theorem quiets_silent (b : Backend.State σ μ ε ρ lim) (call : Call μ ρ) (s : State σ μ ε lim) :
-    observed door mode p s (quiets b call) = [] := by cases call <;> rfl
+    observed door mode p s (quiets b call) = [] := by
+  cases call with
+  | repeated now => simp only [quiets]; cases b.echo now <;> rfl
+  | _ => rfl
 
 private theorem Joined.quiet {b : Backend.State σ μ ε ρ lim} {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
     (h : Joined s rt last (kept b)) (call : Call μ ρ) :
     Joined (run door mode p s (quiets b call)) rt last (kept (call.rested b)) := by
   cases call with
   | repeated now =>
-    refine ⟨h.runtime,h.last,?_⟩
     have eq := h.keeps
     simp only [kept,Prod.mk.injEq] at eq
-    simp only [quiets,run,List.foldl_cons,List.foldl_nil,step,Call.rested,kept,State.quieted,Prod.mk.injEq]
-    exact ⟨eq.1,eq.2.1,by rw [eq.2.2]⟩
+    simp only [quiets,Call.rested,kept,State.quieted]
+    cases b.echo now with
+    | none => exact ⟨h.runtime,h.last,by rw [← eq.1,← eq.2.1,← eq.2.2]; rfl⟩
+    | some e => exact ⟨h.runtime,h.last,by rw [← eq.1,← eq.2.1,← eq.2.2]; rfl⟩
   | _ => exact h
 
 /-- Every selected budget is one that the filter makes. -/

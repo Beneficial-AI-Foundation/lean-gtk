@@ -20081,3 +20081,15 @@ LeanGtk.Tree.Secrets	LeanGtk.Retained.mem_secrets
 LeanGtk.Tree.Secrets	LeanGtk.Retained.secrets
 LeanGtk.Tree.Secrets	LeanGtk.Retained.secretsOnto
 LeanGtk.Tree.Secrets	LeanGtk.Retained.secretsOnto_cover
+LeanGtk.Backend.Authentication.Hold	LeanGtk.Authentication.Hold.withheld
+LeanGtk.Backend.Authentication.Hold	LeanGtk.Authentication.Hold.withheld_event
+LeanGtk.Backend.Authentication.Hold	LeanGtk.Authentication.Hold.withheld_later
+LeanGtk.Backend.Authentication.Hold	LeanGtk.Authentication.Hold.withheld_same
+LeanGtk.Backend.Wayland.AuthSession	LeanGtk.Wayland.AuthSession.Event.echo
+LeanGtk.Backend.Wayland.AuthSession	LeanGtk.Wayland.AuthSession.Together.echo
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.History.quieted_keys
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.History.quieted_same
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.State.echo
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.repeated_passes
+LeanGtk.Backend.Wayland.History	LeanGtk.Wayland.Backend.History.Repeated.typed
+LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.repeated_silent

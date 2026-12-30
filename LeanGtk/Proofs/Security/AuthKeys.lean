@@ -137,7 +137,8 @@ theorem wayland_keys_kept : Spec.wayland_keys_kept := by
   intro σ μ ε ρ lim p cfg mode startTime
   refine ⟨fun _ _ _ _ ok => ⟨(start_keys ok).1,(start_keys ok).2,fun _ h => h.keys ok⟩,fun calls s last run => ⟨run.keys,fun op t out ok => ?_⟩⟩
   obtain ⟨asks,typed,bare,asked,waits⟩ := Call.keeps run.configured ok
-  refine ⟨asks,asked,waits,fun h host mem e here key => ?_,bare,Call.ends ok⟩
+  refine ⟨asks,asked,waits,fun h host mem e here key => ?_,bare,
+    fun now eq busy => by subst eq; exact repeated_silent ok busy,Call.ends ok⟩
   obtain ⟨o,now,seen,pass⟩ := typed host mem e here key
   rw [seen,shown_typed] at key
   obtain ⟨k,rfl,up,off | got⟩ := pass_holding h key pass

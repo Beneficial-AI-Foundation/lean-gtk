@@ -690,6 +690,10 @@ is left unread. The runtime gets the time first and then, in the turns that drai
 step, the events of the key as at its press, marked as repeated. They wait behind the events of the
 pointer that arrived before them. At most one repeat is made, and `repeatAt` is then later than `now`.
 
+A repeat that `Authentication.Hold` keeps away gives the runtime no turn, not even one with the time. Otherwise a program
+could tell from its frames that a letter is held and not Shift. The quiet time starts anew with it, as with every key. The key
+goes on repeating as long as it is held, so the program gets a later repeat if keys pass again and it had got the press.
+
 If keys were kept away since a question to the authentication service, and it was quiet long enough, the program gets
 keys again. -/
 def repeated (state : State σ μ ε ρ lim) (now : Instant) : Result (State σ μ ε ρ lim × Output μ ε) := do
@@ -701,6 +705,8 @@ def repeated (state : State σ μ ε ρ lim) (now : Instant) : Result (State σ 
   if s.beat.isNone then return ← yieldTurn s
   let session ← s.session.again now
   if session.events.isEmpty then return ← yieldTurn {s with session}
+  if let some keys := s.keys.withheld lim (state.time now) (session.events.head?.map (·.raw)) then
+    return ← yieldTurn {s with session,keys}
   enter {s with session,pending := s.pointerRev.reverseAux session.events,pointerRev := []} rt
     (.clock (now - s.epoch))
 
@@ -1104,6 +1110,8 @@ theorem repeated_turn {s t : State σ μ ε ρ lim} {now : Instant} {out : Outpu
     have path := Session.again_path made
     split at ok
     · have h := idle_answered ok; exact after path h
+    split at ok
+    · have h := idle_answered ok; exact after path h
     · have h := commit_answered ok; exact after path h
   · have h := idle_answered ok; exact h
 
@@ -1201,6 +1209,12 @@ theorem repeated_later {s t : State σ μ ε ρ lim} {now : Instant} {out : Outp
     · rcases State.repeatAt_cases (yieldTurn_repeats ok has) with a | ⟨d,a,rfl⟩
       · exact Session.again_later made a
       · exact quiet a
+    split at ok
+    · rename_i away
+      rcases State.repeatAt_cases (yieldTurn_repeats ok has) with a | ⟨d,a,rfl⟩
+      · exact Session.again_later made a
+      · obtain ⟨c,b,le⟩ := Authentication.Hold.withheld_later away a
+        exact Nat.lt_of_lt_of_le (quiet b) (Nat.add_le_add_left le _)
     · rcases commit_repeats ok has with a | a
       · exact Session.again_later made a
       · obtain ⟨d,b,rfl⟩ := Option.map_eq_some_iff.mp a
@@ -1708,6 +1722,8 @@ theorem repeated_ordinary {s t : State σ μ ε ρ lim} {now : Instant} {out : O
     refine after made ?_
     split at ok
     · have h := (idle_simple ok).ordinary; exact h
+    split at ok
+    · have h := (idle_simple ok).ordinary; exact h
     · have h := (commit_simple ok (.inr (.inr ⟨rt,rt,.clock (now - s.epoch),runtime,rfl,nofun,nofun,rfl⟩))).ordinary
       exact h
   · have h := (idle_simple ok).ordinary; exact h
@@ -2208,9 +2224,55 @@ theorem Launched.running (h : Launched mode p cfg epoch t out) :
     unstaged,installed.reports,by rw [installed.wake,wait.origin]⟩
 
 
-/-- The same state after nothing was left to read at this time. -/
+/-- The repeat that is due at this time, before `Authentication.Hold` has seen it. -/
+def _root_.LeanGtk.Wayland.Backend.State.echo (s : State σ μ ε ρ lim) (now : Instant) : Option RawEvent :=
+  if s.beat.isNone then none else
+    match s.session.clear.again now with
+    | .ok u => u.events.head?.map (·.raw)
+    | .error _ => none
+
+/-- The same state after nothing was left to read at this time, and after a repeat that is kept away. -/
 def _root_.LeanGtk.Wayland.Backend.State.quieted (s : State σ μ ε ρ lim) (now : Instant) : State σ μ ε ρ lim :=
-  {s with keys := s.keys.rest lim (s.time now)}
+  let keys := s.keys.rest lim (s.time now)
+  {s with keys := (keys.withheld lim (s.time now) (s.echo now)).getD keys}
+
+/-- The rule after that is the one after the look at the time, or after one key or text more that is kept away. -/
+theorem quieted_keys (s : State σ μ ε ρ lim) (now : Instant) :
+    (s.quieted now).keys = s.keys.rest lim (s.time now) ∨ ∃ e, Authentication.Hold.typed e = true ∧
+      (s.keys.rest lim (s.time now)).event lim (s.time now) e = ((s.quieted now).keys,false) := by
+  cases away : (s.keys.rest lim (s.time now)).withheld lim (s.time now) (s.echo now) with
+  | none => exact .inl (by simp only [State.quieted,away,Option.getD_none])
+  | some keys =>
+    obtain ⟨e,_,key,eq⟩ := Authentication.Hold.withheld_event away
+    exact .inr ⟨e,key,by simp only [State.quieted,away,Option.getD_some]; exact eq⟩
+
+/-- The questions stay, and it keeps keys away if it did so after the look at the time. -/
+theorem quieted_same (s : State σ μ ε ρ lim) (now : Instant) :
+    (s.quieted now).keys.questions = s.keys.questions ∧
+      (s.quieted now).keys.holding = (s.keys.rest lim (s.time now)).holding := by
+  have rest : (s.keys.rest lim (s.time now)).questions = s.keys.questions := by
+    unfold Authentication.Hold.rest; split <;> rfl
+  cases away : (s.keys.rest lim (s.time now)).withheld lim (s.time now) (s.echo now) with
+  | none => simp only [State.quieted,away,Option.getD_none]; exact ⟨rest,trivial⟩
+  | some keys =>
+    have same := Authentication.Hold.withheld_same away
+    simp only [State.quieted,away,Option.getD_some]
+    exact ⟨same.1.trans rest,same.2.1⟩
+
+private theorem quieted_idle (s : State σ μ ε ρ lim) {now : Instant} (h : s.beat.isNone = true) :
+    s.keys.rest lim (s.time now) = (s.quieted now).keys := by
+  simp only [State.quieted,State.echo,h,ite_true,Authentication.Hold.withheld,Option.getD_none]
+
+private theorem quieted_again (s : State σ μ ε ρ lim) {now : Instant} {u : Session lim} (h : ¬s.beat.isNone = true)
+    (made : s.session.clear.again now = .ok u) {found : Option Authentication.Hold}
+    (away : (s.keys.rest lim (s.time now)).withheld lim (s.time now) (u.events.head?.map (·.raw)) = found) :
+    found.getD (s.keys.rest lim (s.time now)) = (s.quieted now).keys := by
+  simp only [State.quieted,State.echo,h,made,← away]
+  rfl
+
+private theorem withheld_nil {keys : Authentication.Hold} {now : Instant} {es : List Event} (h : es.isEmpty = true) :
+    keys.withheld lim now (es.head?.map (·.raw)) = none := by
+  rw [List.isEmpty_iff.mp h]; rfl
 
 /-- What the backend keeps beside the runtime of the program: `kept`. -/
 abbrev Kept (lim : Limits) :=
@@ -2862,12 +2924,25 @@ theorem Running.repeatTurn {now : Instant} (h : Running mode p cfg epoch s rt la
   · rename_i current active
     cases Option.some.inj (active.symm.trans h.active)
     split at ok
-    · exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
+    · rename_i idle
+      exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl)
+        (congrArg (s.previous,s.arrivals,·) (quieted_idle s idle)))
+    rename_i beats
     split at ok <;> try contradiction
     rename_i u made
     split at ok
-    · exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl))
+    · rename_i none_
+      exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl)
+        (congrArg (s.previous,s.arrivals,·) (quieted_again s beats made (withheld_nil none_))))
     rename_i due
+    split at ok
+    · rename_i keys away
+      exact .inl (running_yield ok (h.changed h.configured rfl rfl rfl rfl rfl)
+        (congrArg (s.previous,s.arrivals,·) (quieted_again s beats made away)))
+    rename_i free_
+    have after : kept (s.quieted now) = (s.previous,s.arrivals,s.keys.rest lim (s.time now)) :=
+      congrArg (s.previous,s.arrivals,·) (quieted_again s beats made (Option.eq_none_iff_forall_ne_some.mpr free_)).symm
+    rw [after]
     refine .inr ⟨u,made,by simpa using due,?_⟩
     have time := h.origin
     subst epoch
@@ -5582,6 +5657,8 @@ theorem invoke_modest {s t : State σ μ ε ρ lim} {out : Output μ ε} (h : s.
       have g := Session.again_within h.one.session made
       split at ok
       · (refine Fed.yield ?_ ok; exact ⟨g,h.buffered,h.group,h.pending⟩)
+      split at ok
+      · (refine Fed.yield ?_ ok; exact ⟨g,h.buffered,h.group,h.pending⟩)
       · refine Fed.commit ?_ ok
         refine ⟨g,h.buffered,Nat.zero_le _,?_⟩
         show (List.reverseAux _ u.events).length ≤ _
@@ -5847,11 +5924,54 @@ theorem repeated_handed {s t : State σ μ ε ρ lim} {now : Instant} {out : Out
     (ok : repeated s now = .ok (t,out)) :
     Handed (s.quieted now) (fun _ => False) (fun _ => False) t out := by
   simp only [repeated,bind,Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok
+    · rename_i idle
+      exact quiet_handed ok rfl (History.quieted_idle s idle)
+    rename_i beats
+    split at ok <;> try contradiction
+    rename_i u made
+    split at ok
+    · rename_i none_
+      exact quiet_handed ok rfl (History.quieted_again s beats made (History.withheld_nil none_))
+    split at ok
+    · rename_i away
+      exact quiet_handed ok rfl (History.quieted_again s beats made away)
+    · rename_i free
+      have after := History.quieted_again s beats made (Option.eq_none_iff_forall_ne_some.mpr free)
+      have given := Given.plain (s := s.quieted now) (heard := fun _ => False) (ends := fun _ => False)
+      exact given_handed ok (by
+        show Given _ _ _ (s.keys.rest lim (s.time now)) _
+        rw [show s.keys.rest lim (s.time now) = (s.quieted now).keys from after]
+        exact given _ _ fun e h => by cases h)
+  · rename_i none_
+    have idle : s.beat.isNone = true := by
+      have : s.runtime = none := Option.eq_none_iff_forall_ne_some.mpr none_
+      simp [State.beat,this]
+    exact quiet_handed ok rfl (History.quieted_idle s idle)
+
+/-- A repeat runs the program only if its first event passes. -/
+theorem repeated_passes {s t : State σ μ ε ρ lim} {now : Instant} {out : Output μ ε}
+    (ok : repeated s now = .ok (t,out)) : out.outputs = #[] ∨ ∃ u e, s.session.clear.again now = .ok u ∧ e ∈ u.events ∧
+      ((s.keys.rest lim (s.time now)).event lim (s.time now) e.raw).2 = true := by
+  simp only [repeated,bind,Except.bind] at ok
   repeat' split at ok
   all_goals first
     | contradiction
-    | exact quiet_handed ok
-    | exact given_handed ok (.plain _ _ fun e h => by cases h)
+    | exact .inl (yield_hands ok).2.2
+    | skip
+  rename_i u made some_ _ free
+  cases es : u.events with
+  | nil => simp [es] at some_
+  | cons e tail =>
+    refine .inr ⟨u,e,made,by rw [es]; exact List.mem_cons_self,?_⟩
+    have none_ := Option.eq_none_iff_forall_ne_some.mpr free
+    simp only [es,List.head?_cons,Option.map_some,Authentication.Hold.withheld] at none_
+    split at none_
+    · assumption
+    · cases none_
 
 /-- A new connection has asked nothing. An earlier one may have (`held`). -/
 theorem start_keys {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ} {now : Instant}
