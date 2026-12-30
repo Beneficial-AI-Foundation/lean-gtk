@@ -695,7 +695,7 @@ private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) :
   let mut input := [(epoch,geometry 80 60)]
   for (t,act) in story.acts do
     if let .move n := act then x := n.toUInt32.toInt32
-    input := input ++ (Held.record 80 x (Kit.HeldButton.stamp t) act).map fun b => (epoch+story.read t,b)
+    input := input ++ (Held.record 80 x (story.stamp t) act).map fun b => (epoch+story.read t,b)
   let mut s := s
   let mut last : Later := {input}
   for _ in [:2000] do

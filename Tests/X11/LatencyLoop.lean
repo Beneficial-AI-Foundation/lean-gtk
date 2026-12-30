@@ -593,7 +593,7 @@ private def run (fonts : LayoutFonts .default) (mode : Guarded.Mode) (story : St
   -- An event of the focus, of a map and of a size has no stamp.
   let stamped := fun t (e : World .default → ByteArray) (s : World .default) =>
     let code : UInt8 := (e s)[0]?.getD 0
-    if 4 ≤ code && code ≤ 8 then made (story.clock t/ms).toUInt32 e s else e s
+    if 4 ≤ code && code ≤ 8 then made (story.base + (story.clock t/ms).toUInt32) e s else e s
   let mut script : List (Nat × List (World .default → ByteArray)) := []
   for (t,act) in story.acts do
     if let .move n := act then x := n

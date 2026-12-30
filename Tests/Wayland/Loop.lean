@@ -1092,7 +1092,7 @@ private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) :
     now := t
     let some act := act | break
     if let .move n := act then x := n
-    let stamp := Kit.HeldButton.stamp made
+    let stamp := story.stamp made
     let pointer := fun (op : UInt16) types (args : List Arg) => do
       return (← packet (← r.id "wl_pointer") op types args) ++ (← packet (← r.id "wl_pointer") 5 [] [])
     let at_ := fun (n : Nat) => Arg.fixed (n*256).toUInt32.toInt32

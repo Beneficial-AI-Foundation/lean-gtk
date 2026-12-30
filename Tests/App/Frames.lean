@@ -6,6 +6,7 @@ import LeanGtk.Test.Harness
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import LeanGtk.Widgets.Sheet
+import Tests.App.Pictures
 import Tests.Kit.Suite
 
 /-! # Raster and native presentation across updates (Plan.md §4.7 V-5, R-4, R-10)
@@ -827,6 +828,6 @@ def suite : Suite where
     for (name,ok) in Guarded.stamps board do bad := bad + (← expect s!"the stamps of a protected press: {name}" ok)
     for (name,ok) in Guarded.gestures board do bad := bad + (← expect s!"a gesture on a protected button: {name}" ok)
     for (name,ok) in Guarded.during board ⟨2,by decide⟩ do bad := bad + (← expect s!"during a protected press: {name}" ok)
-    return bad
+    return bad + (← Pictures.checks (.single face))
 
 end Tests.App.Frames
