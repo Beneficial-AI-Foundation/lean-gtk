@@ -24,8 +24,8 @@ The two pages hold only what is the same for every build of the same sources (`s
 a person reviewed the sentence, and a draft as a proposal beside the answer "unknown".
 
 **Renewing a review.** `review` prints what a person has to read, and a record. It writes nothing, on purpose: the
-person pastes the record over "text_review" of that claim, in a commit of its own. It takes one claim, and only on a
-clean tree, so a review cannot slip in with other work. No theorem certifies an English sentence, so a record says who
+person pastes the record over "text_review" of that claim, runs --write, and commits only that. It takes one
+claim, and only on a clean tree, so a review cannot slip in with other work. No theorem certifies an English sentence, so a record says who
 read it. The answer of a claim that only a model reviewed stays "unknown".
 
 Results have no signature. They are worth as much as the way by which they came.
