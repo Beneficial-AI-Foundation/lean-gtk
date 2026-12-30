@@ -8875,6 +8875,123 @@ theorem native_click (cfg : Config μ lim α) (s : State μ lim α) (now later :
     rw [first,second] at given
     exact given
 
+/-- The release over a protected control that a press chose sends what the press kept, whatever the view says now. -/
+theorem native_kept_click (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) (h : Grab.Held μ lim)
+    (p : Grab.Press μ) (release place : PointerEvent) (r q : Grab.Recipient μ lim) (default : cfg.handler = EventDispatch.controls)
+    (shown : s.root = some root) (held : s.grab = some h) (kept : h.recipient.press = some p) (primary : h.button = 1)
+    (idle : s.contest = none) (still : s.transfer = none) (unclaimed : s.dragClaim = none) (open' : 1 ∈ s.stream.held)
+    (up : release.action = .up 1) (clamped : RawEvent.clamp lim (.pointer release) = .pointer place) :
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    Grab.refresh ctx h.recipient = some q → Grab.control q.target = true → Grab.pick ctx place.position = some r →
+    r.owner = h.recipient.owner → ∀ m ∈ p.said s.approvedCommand
+      ((s.activation.tick lim now).observe ⟨.pointer place,false⟩).2, m ∈ (native cfg s now (.pointer release)).messages := by
+  intro ctx live control front own m said
+  obtain ⟨x,tap,rfl⟩ := Option.map_eq_some_iff.mp (Option.mem_toList.mp said)
+  have action : place.action = .up h.button := by
+    simp only [RawEvent.clamp,RawEvent.pointer.injEq] at clamped
+    rw [← clamped,primary]; exact up
+  have sound : EventDispatch.soundPath q.target = true := Grab.refresh_sound _ _ _ live
+  have dealt := Grab.control_tap ctx h (s.activation.tick lim now).now place.position place.modifiers place.gestureTimeMs q live
+    control primary
+  rw [front] at dealt
+  have over : ((some r).map Grab.Recipient.owner == some q.owner) = true := by
+    rw [Grab.refresh_owner _ _ _ live,Option.map_some,own]; exact BEq.rfl
+  rw [over,show (⟨.up h.button,place.position,place.modifiers,place.gestureTimeMs⟩ : PointerEvent) = place by rw [← action],primary]
+    at dealt
+  refine (native_tapped cfg s now root release place q 1 shown still idle unclaimed up open' clamped
+    (chosen ((s.activation.tick lim now).observe ⟨.pointer place,false⟩).2 s.approvedCommand x.1,x.2) ?_ (by rw [held]; exact dealt)).1
+  rw [calls_pressed cfg _ _ q p ((Grab.refresh_press _ _ _ live).trans kept) default,tap]
+  simp [sound]
+
+private theorem dispatch_quits (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α) {start : Option Grab.Token}
+    (batch : Grab.Batch μ lim start) :
+    (batch.deliveries = [] → (dispatch cfg ctx s batch).state.contest = s.contest) ∧
+    ∀ r b, batch.deliveries = [⟨r,.cancel b⟩] → (dispatch cfg ctx s batch).state.contest = none := by
+  unfold dispatch
+  refine ⟨fun none_ => by rw [none_]; rfl,fun r b one => ?_⟩
+  rw [one]
+  simp only [List.foldl_cons,List.foldl_nil,merge,delivery]
+  exact (notify_still ..).1
+
+private theorem present_contest_of (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim)
+    (last : ∀ c q, s.contest = some c → presentSent cfg s root = [] → Grab.refresh
+      {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept} c.recipient = some q →
+        cfg.secure q.target.id = true ∧ q.target.node.words ≠ c.recipient.target.node.words) :
+    (present cfg s now root fresh).state.contest = none := by
+  have sent : presentSent cfg s root = [] ∨ ∃ r b, presentSent cfg s root = [⟨r,.cancel b⟩] := by
+    cases held : s.grab with
+    | none =>
+      have paired := present_sent (fresh := fresh) cfg s now root
+      refine .inl ?_
+      have empty (ctx : Grab.Context μ lim) : (Grab.repair ctx s.grab).deliveries = [] := by rw [held]; rfl
+      unfold presentSent
+      dsimp only
+      split
+      · rw [held]; rfl
+      · exact empty _
+    | some h =>
+      rcases present_holder (fresh := fresh) cfg s now root h held with ⟨_,_,empty,_⟩ | ⟨_,one,_⟩
+      · exact .inl empty
+      · exact .inr ⟨_,_,one⟩
+  let ctx : Grab.Context μ lim := {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept}
+  let batch := if (Grab.repair ctx s.grab).state.any fun h => !stays cfg s root h.recipient then Grab.finish s.grab else Grab.repair ctx s.grab
+  have same : batch.deliveries = presentSent cfg s root := by
+    dsimp only [batch]; unfold presentSent; dsimp only [ctx]; split <;> rfl
+  have fixed (u : State μ lim α) (old : u.contest = s.contest) :
+      (refreshContest cfg ctx (dispatch cfg ctx u batch).state).state.contest = none := by
+    have quits := dispatch_quits cfg ctx u batch
+    rw [same] at quits
+    unfold refreshContest
+    rcases sent with none_ | ⟨r,b,one⟩
+    · have now := (quits.1 none_).trans old
+      split
+      · assumption
+      · rename_i c here
+        split
+        · rfl
+        · rename_i q live
+          have := last c q (now.symm.trans here) none_ live
+          rw [ite_eq_left (by simp [this.1,this.2])]
+          rfl
+    · rw [quits.2 r b one]
+      exact quits.2 r b one
+  have follow (u : State μ lim α) (x : Option Point) : (track cfg u x).state.contest = u.contest := by
+    unfold track
+    split <;> (obtain ⟨_,_,eq⟩ := hover_state cfg _ _ _ _ _; rw [eq])
+  simp only [present,merge]
+  refine (focusAt_still ..).1.trans ((follow _ _).trans (fixed _ rfl))
+
+/-- A gesture of a protected view ends when the view shows other texts than the gesture last saw. -/
+theorem present_contest (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) {c : Contest μ lim}
+    {q : Grab.Recipient μ lim} (here : s.contest = some c) (secure : cfg.secure c.recipient.target.id = true) :
+    let ctx : Grab.Context μ lim := {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept}
+    Grab.refresh ctx c.recipient = some q → q.target.node.words ≠ c.recipient.target.node.words →
+      (present cfg s now root fresh).state.contest = none := by
+  intro ctx live other
+  refine present_contest_of cfg s now root fun d r there _ found => ?_
+  cases here.symm.trans there
+  cases live.symm.trans found
+  have id : q.target.id = c.recipient.target.id := congrArg (·.id) (Grab.refresh_owner _ _ _ live)
+  exact ⟨id ▸ secure,other⟩
+
+/-- **A held protected view that shows other texts ends its press**, with all that belongs to it. -/
+theorem present_changed (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) {h : Grab.Held μ lim}
+    {p : Grab.Press μ} {q : Grab.Recipient μ lim} (held : s.grab = some h) (kept : h.recipient.press = some p)
+    (secure : cfg.secure h.recipient.target.id = true) :
+    let ctx : Grab.Context μ lim := {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept}
+    Grab.refresh ctx h.recipient = some q → q.target.node.words ≠ p.words →
+      presentSent cfg s root = [⟨h.recipient,.cancel h.button⟩] ∧ (present cfg s now root fresh).state.grab = none ∧
+        (present cfg s now root fresh).state.contest = none ∧ (present cfg s now root fresh).state.dragClaim = none := by
+  intro ctx live other
+  have id : q.target.id = h.recipient.target.id := congrArg (·.id) (Grab.refresh_owner _ _ _ live)
+  rcases present_holder (fresh := fresh) cfg s now root h held with ⟨r,found,_,_,_,own⟩ | ⟨_,one,gone⟩
+  · cases live.symm.trans found
+    exact absurd ((own (id ▸ secure)).2.2 p ((Grab.refresh_press _ _ _ live).trans kept)) other
+  · refine ⟨one,gone,present_contest_of (fresh := fresh) cfg s now root (fun _ _ _ none_ => by rw [one] at none_; cases none_),?_⟩
+    simp only [present] at gone ⊢
+    rw [gone]
+    cases claim : (merge _ _ : Output μ lim α).state.dragClaim <;> simp [Grab.token]
+
 /-- **What a drop of files tells the program does not depend on a private text** (review/PLAN.md §4b). -/
 theorem deliver_same {g : String → String} (cfg : Config μ lim α) {a b : State μ lim α}
     (root : a.root.map (LaidOut.cover g) = b.root.map (LaidOut.cover g)) (session : a.session.Same b.session)

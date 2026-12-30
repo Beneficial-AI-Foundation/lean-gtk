@@ -169,6 +169,42 @@ theorem grab_click : Spec.grab_click :=
   fun cfg s now later root p p' q q' r m a b c d e f g h i j k l n o x y z =>
     Route.native_click cfg s now later root p p' q q' r m a b c d e f g h i j k l n o x y z
 
+/-- By `Route.calls_pressed`. -/
+theorem secure_click_message : Spec.secure_click_message := by
+  intro μ α lim cfg s d p b q tap token default up kept
+  obtain ⟨r,sig⟩ := d
+  cases up
+  unfold EventDispatch.messages
+  rw [Route.calls_pressed cfg token s.approvedCommand r p kept default]
+  cases tap <;> cases EventDispatch.soundPath r.target <;> cases said : p.tap <;> simp [Grab.Press.said,said]
+
+/-- By `Route.deliver_hold` and `Route.present_hold`. -/
+theorem secure_message_kept : Spec.secure_message_kept := by
+  intro μ α lim cfg s
+  constructor
+  · intro e g t used held
+    rcases Route.deliver_hold cfg s e g held with ⟨same,oath,kept⟩ | ⟨p,ctx,r,eq,down,shown,hit,own,_,oath,kept⟩
+    · exact .inl ⟨same,kept,congrArg (·.2.2) oath⟩
+    · exact .inr ⟨p,ctx,r,eq,down,shown,hit,own,kept,congrArg (·.2.2) oath⟩
+  · intro now root fresh t
+    rcases Route.present_hold (fresh := fresh) cfg s now root with gone | ⟨same,_⟩
+    · exact .inl gone
+    · exact .inr ⟨congrArg (·.1.1) same,congrArg (·.1.2) same,congrArg (·.2.2.2) same⟩
+
+/-- By `Route.present_changed` and `Route.present_contest`. -/
+theorem secure_change_ends : Spec.secure_change_ends := by
+  intro μ α lim cfg s now root fresh ctx t
+  refine ⟨fun h p q held kept secure live other => ?_,fun c q here secure live other =>
+    Route.present_contest cfg s now root here secure live other⟩
+  exact Route.present_changed cfg s now root held kept secure live other
+
+/-- By `Route.native_kept_click`. -/
+theorem secure_click_counts : Spec.secure_click_counts := by
+  intro μ α lim cfg s now root h p release place r q default shown held kept primary idle still unclaimed open' up clamped ctx
+    live control front own token m said
+  exact Route.native_kept_click cfg s now root h p release place r q default shown held kept primary idle still unclaimed open' up
+    clamped live control front own m said
+
 /-- Induction over the history of the scoped budgets, with one list of deliveries for each entry. -/
 theorem scoped_grab_trace : Spec.scoped_grab_trace := by
   intro σ μ ε ρ lim profile config p cfg mode m entries run o held

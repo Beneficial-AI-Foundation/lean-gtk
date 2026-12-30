@@ -234,6 +234,77 @@ def grab_click : Prop :=
     cfg.told token r.target m ∈ (Route.native cfg t later (.pointer release)).messages
 
 /-- PRIMARY SPEC
+H-8. **The click of a protected button sends the message that the button had at the press**, not the one that it has at the
+release. If the release counts as a click, the handlers of the view say this message and nothing else; otherwise they say
+nothing. A button of a menu may have a command that wants the token of the user's action. Then it is the command of the press,
+with the token of the release. `d.recipient.press` is what the press kept, and `HeldShort` says of which view.
+
+**What the statement asks:** the host has the ordinary handlers (`EventDispatch.controls`). A handler of its own may say what it
+wants. **Not said:** messages of a gesture or a drag. They come from the view of now, unless the visible text changed
+(`secure_change_ends`). So a protected button should use its own action, not `onGesture`. -/
+def secure_click_message : Prop :=
+  ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (d : Grab.Delivery μ lim)
+    (p : Grab.Press μ) b q tap (token : Option UserActivation),
+    cfg.handler = EventDispatch.controls → d.signal = .up b q tap → d.recipient.press = some p →
+      EventDispatch.messages (Route.calls (cfg.during token) s.approvedCommand d) =
+        if tap && EventDispatch.soundPath d.recipient.target then p.said s.approvedCommand token else []
+
+/-- PRIMARY SPEC
+H-8. **What a press keeps stays the same until the hold ends.** After an accepted event somebody may hold the pointer. Then it is
+the same hold as before the event, with the same texts, message and command. Or the event is the press that began it, and what
+is kept is what the view showed and said at this moment. Only a protected view keeps something. A published view leaves the hold
+with all this, or nobody holds the pointer afterwards. -/
+def secure_message_kept : Prop :=
+  ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α),
+    (∀ e g, let t := Route.after cfg s [e]
+      let used := cfg.during (s.activation.observe e).2
+      t.grab = some g →
+        (Grab.token s.grab = Grab.token t.grab ∧ t.pressed = s.pressed ∧ t.approvedCommand = s.approvedCommand) ∨
+        ∃ p ctx r, e = ⟨.pointer p,false⟩ ∧ p.action = .down g.button ∧ Route.context cfg s = some ctx ∧
+          Grab.pick ctx p.position = some r ∧ r.owner = g.recipient.owner ∧
+          t.pressed = (if cfg.secure r.target.id then some (.of r.target) else none) ∧
+          t.approvedCommand = if cfg.secure r.target.id then (Grab.commandOf r.target).bind used.table else none) ∧
+    ∀ now root fresh, let t := (Route.present cfg s now root fresh).state
+      t.grab = none ∨ Grab.token t.grab = Grab.token s.grab ∧ t.pressed = s.pressed ∧ t.approvedCommand = s.approvedCommand
+
+/-- PRIMARY SPEC
+H-8. **If the visible text of a protected button changes while it is held, the press is cancelled.** The holder gets exactly one
+cancellation. After it nobody holds the pointer, and no gesture recognizer and no drag of this press is left. So the same press
+can give no message in this way either. The second part is for a gesture that goes on after the release, as a double tap: it ends
+if the protected view shows other texts than when the gesture last saw it. Of a view that is not protected nothing is said here.
+
+Visible are the texts and labels in the button that are not hidden, with the names for screen readers (`LaidOut.words`). A
+password counts with its bullets. Texts beside the button, pictures and colours are not compared. -/
+def secure_change_ends : Prop :=
+  ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant) (root : LaidOut μ lim) fresh,
+    let ctx : Grab.Context μ lim :=
+      {root, session := (Lifecycle.step s.session (some root.source)).1, accept := cfg.accept}
+    let t := (Route.present cfg s now root fresh).state
+    (∀ h p q, s.grab = some h → h.recipient.press = some p → cfg.secure h.recipient.target.id = true →
+      Grab.refresh ctx h.recipient = some q → q.target.node.words ≠ p.words →
+        Route.presentSent cfg s root = [⟨h.recipient,.cancel h.button⟩] ∧
+          t.grab = none ∧ t.contest = none ∧ t.dragClaim = none) ∧
+    ∀ c q, s.contest = some c → cfg.secure c.recipient.target.id = true → Grab.refresh ctx c.recipient = some q →
+      q.target.node.words ≠ c.recipient.target.node.words → t.contest = none
+
+/-- PRIMARY SPEC
+H-8. **If the text stays the same and nothing else ends the hold, the click counts**, and it sends the message of the press. The
+view may have been published again any number of times, also with another message. The release comes on an ordinary control
+(`Grab.control`) that is alive and in front at this place, before `Limits.secureHold` is over. No gesture recognizer and no drag
+competes for it. -/
+def secure_click_counts : Prop :=
+  ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant)
+    (root : LaidOut μ lim) (h : Grab.Held μ lim) (p : Grab.Press μ) (release place : PointerEvent) (r q : Grab.Recipient μ lim),
+    cfg.handler = EventDispatch.controls → s.root = some root → s.grab = some h → h.recipient.press = some p →
+    h.button = 1 → s.contest = none → s.transfer = none → s.dragClaim = none → 1 ∈ s.stream.held →
+    release.action = .up 1 → RawEvent.clamp lim (.pointer release) = .pointer place →
+    let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
+    Grab.refresh ctx h.recipient = some q → Grab.control q.target = true → Grab.pick ctx place.position = some r →
+    r.owner = h.recipient.owner →
+    let token := ((s.activation.tick lim now).observe ⟨.pointer place,false⟩).2
+    ∀ m ∈ p.said s.approvedCommand token, m ∈ (Route.native cfg s now (.pointer release)).messages
+
+/-- PRIMARY SPEC
 H-4, C-1. `grab_trace` for a scoped application, the default of a restricted launch. For each window
 lifetime, everything that was given to the targets of the pointer is one trace, a function of the entries
 of its history. It ends with what the router of the stored window holds, and with nothing held if the

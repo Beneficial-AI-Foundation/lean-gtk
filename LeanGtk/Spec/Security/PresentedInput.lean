@@ -557,6 +557,24 @@ def secure_hold_reachable_single : Prop :=
         Runtime.History.Watched mode p cfg.host.routing.accept pre watch ∧
         HeldShort watch e.prior.host.clock.now b d.recipient
 
+/-- What the holder of the pointer keeps of its press: something if it is protected, nothing otherwise. -/
+def PressKept {μ : Type} {lim : Limits} (host : Host.Config μ lim) (r : Route.State μ lim SecureAction.State) : Prop :=
+  ∀ h, r.grab = some h →
+    let id := h.recipient.owner.id
+    h.recipient.press.isSome = (id.secureDefault || host.routing.secure id) ∧
+      ((id.secureDefault || host.routing.secure id) = false → r.approved = none)
+
+/-- PRIMARY SPEC
+H-8. **A held protected view has what its press kept, and no other holder keeps anything**, in every window of every run. What is
+kept is part of the hold, so it is gone when nobody holds the pointer: after the release, after a cancellation, and when the view
+or the window is withdrawn or ends. A held view that is not protected has no approved press either. -/
+def secure_press_kept : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ (o : WindowRoster.Owner) w, m.state.windows[o]? = some w → PressKept cfg.host w.host.route
+
 /-- SECONDARY SPEC
 H-8. The rule does let presses through. From any state that the expected samples describe, with nothing
 held and no staged drag, a press on a protected target without a protected ancestor begins a grab exactly
@@ -729,6 +747,14 @@ def scoped_secure_hold_reachable : Prop :=
         release.action = .up b ∧ RawEvent.clamp lim (.pointer release) = .pointer q ∧
         Windows.Restricted.Scoped.Trail.Watched profile mode p cfg o pre watch ∧
         HeldShort watch w.host.clock.now b d.recipient
+
+/-- PRIMARY SPEC
+H-8. `secure_press_kept` for the default restricted launch. -/
+def scoped_secure_press_kept : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Windows.Restricted.Profile) config (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.Restricted.Scoped.Trail profile p cfg config mode m entries →
+    ∀ (o : WindowRoster.Owner) w, m.state.windows[o]? = some w → PressKept cfg.host w.host.route
 
 /-- PRIMARY SPEC
 H-1, H-4, H-8, H-9, C-1. The X11 connection of the default restricted launch has such a history. This is

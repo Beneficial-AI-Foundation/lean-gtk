@@ -452,6 +452,24 @@ theorem secure_hold_reachable_single : Spec.secure_hold_reachable_single := by
   obtain ⟨release,input,action,clamped,short⟩ := known.released mem up secure
   exact ⟨pre,e,post,watch,release,split,part,input,action,clamped,watched,held_short short⟩
 
+private theorem press_kept {μ : Type} {lim : Limits} {host : Host.Config μ lim} {a : Watch μ lim}
+    {r : Route.State μ lim SecureAction.State} (h : a.Guards host r) : Spec.PressKept host r := by
+  intro g held
+  obtain ⟨free,guarded⟩ := h ⟨g.recipient.owner,g.button⟩ (by rw [held]; rfl)
+  simp only [Route.State.pressed,held,Option.bind_some] at free guarded
+  dsimp only
+  cases secure : g.recipient.owner.id.secureDefault || host.routing.secure g.recipient.owner.id with
+  | false => exact ⟨by rw [(free secure).2]; rfl,fun _ => (free secure).1⟩
+  | true =>
+    obtain ⟨_,_,p,kept,_⟩ := guarded secure
+    exact ⟨by rw [kept]; rfl,fun no => (nomatch no)⟩
+
+/-- By `Run.window_watched`. -/
+theorem secure_press_kept : Spec.secure_press_kept := by
+  intro σ μ ε ρ lim profile p cfg mode serialize m entries run o w here
+  obtain ⟨_,_,holds⟩ := run.window_watched here
+  exact press_kept holds.2.2.2.2
+
 /-- By `Route.native_press`, whose gate is the replay. -/
 theorem secure_press_exact : Spec.secure_press_exact := by
   intro σ μ ε ρ lim p host s watch holds routing q place b r free still down up clamped hit secure outer
@@ -590,6 +608,14 @@ theorem scoped_secure_hold_reachable : Spec.scoped_secure_hold_reachable := by
     run.entryOf trace cut (by rw [up]; nofun)
   obtain ⟨release,rfl,action,clamped,short⟩ := known.released mem up secure
   exact ⟨pre,e,post,watch,t,release,w,split,part,source,turn,action,clamped,watched,held_short short⟩
+
+/-- By `Trail.seen`. -/
+theorem scoped_secure_press_kept : Spec.scoped_secure_press_kept := by
+  intro σ μ ε ρ lim profile config p cfg mode m entries run o w here
+  obtain ⟨_,_,_,_,watched,_⟩ := run.seen o
+  have holds := watched.2
+  rw [here] at holds
+  exact press_kept holds.2.2.2.2
 
 /-- `ScopedTrail.turns` and `ScopedTrail.before` carry the history through the connection. -/
 theorem scoped_presented_x11 : Spec.scoped_presented_x11 := by

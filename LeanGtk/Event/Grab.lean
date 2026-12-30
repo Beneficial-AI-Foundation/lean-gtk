@@ -69,8 +69,9 @@ structure Recipient (μ : Type) (lim : Limits) where
   birth : Nat
   /-- What the approved press kept, only for the holder of the grab and only if it is protected. It holds a message of the
   program. It is gone as soon as nothing holds the pointer: after the release, after every cancellation (the time, a cover,
-  other texts, a lost focus, a new scale), when the view is withdrawn and when the window ends. Neither hover nor a gesture
-  has it (`secure_press_kept`). -/
+  other texts, a lost focus, a new scale), when the view is withdrawn and when the window ends. So a message of a session that
+  has ended is here only as long as the user still holds the button. An unprotected holder keeps nothing
+  (`secure_press_kept`), and a view under the pointer or in a gesture gets none (`pick`, `hoverAt`). -/
   press : Option (Press μ) := none
 
 /-- The owner includes the lifetime, so rebuilding an old address cannot steal a grab. -/
@@ -212,6 +213,16 @@ private theorem refresh_with (ctx : Context μ lim) (r : Recipient μ lim) (pres
   split
   · simp only [Option.map_map]; rfl
   · rfl
+
+/-- The path to a refreshed view has each view once, so its handlers run. -/
+theorem refresh_sound (ctx : Context μ lim) (r q : Recipient μ lim) (h : refresh ctx r = some q) : soundPath q.target = true := by
+  unfold refresh at h
+  split at h
+  · obtain ⟨t,ht,rfl⟩ := Option.map_eq_some_iff.mp h
+    have hl := List.find?_some ht
+    simp only [live, Bool.and_eq_true] at hl
+    exact hl.1.2
+  · contradiction
 
 /-- A refreshed route is a view of the presented tree, and eligible at some place. -/
 theorem refresh_live (ctx : Context μ lim) (r q : Recipient μ lim) (h : refresh ctx r = some q) :
