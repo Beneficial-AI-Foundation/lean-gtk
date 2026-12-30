@@ -194,4 +194,59 @@ theorem present_source (t : LaidOut μ lim) (s : Samples) (a : Option Rect) :
   rw [project]
   rfl
 
+private theorem project_cover (g : String → String) (s : Samples) (t : LaidOut μ lim) (a : Option Rect)
+    (h : Bool) (d : Len) : project s (t.cover g) a h d = (project s t a h d).cover g := by
+  induction t using Nested.induct generalizing a h d with | step t ih =>
+  have here : localSample s (t.cover g) a h d = (localSample s t a h d).cover g := by
+    simp only [cover_eq,Retained.cover_eq,localSample,id,frame]
+  have kind : (localSample s t a h d).source.kind = t.source.kind := rfl
+  have view : viewportPosition (t.cover g) = viewportPosition t := by
+    simp only [viewportPosition,cover_source,Retained.cover_kind,cover_children,cover_box,Array.getElem?_map]
+    cases t.children[0]? <;> simp
+  have geo (c : LaidOut μ lim) : geometry s (c.cover g) = geometry s c := by
+    simp only [geometry,cover_id,cover_frame]
+    rfl
+  have shift (u : LaidOut μ lim) : corrections s (u.cover g) d = corrections s u d := by
+    unfold corrections
+    simp only [cover_source,Retained.cover_kind,cover_children,Array.map_map,Function.comp_def,geo,cover_box,
+      cover_origin,toStream_cover]
+    split
+    · rfl
+    cases (u.children.map fun x => geometry s x)[0]? with
+    | none => rfl
+    | some first =>
+      let φ := fun a : Len × Array Len × Subarray (LaidOut μ lim) => (a.1,a.2.1,streamCover (cover g) a.2.2)
+      show _ = (φ (forIn (m := Id) (u.children.map (geometry s)) (_,_,_) _)).2.1
+      refine congrArg (fun a : Len × Array Len × Subarray (LaidOut μ lim) => a.2.1)
+        (loop_state φ _ (fun r a => ?_) (_,_,_))
+      simp only [φ,next_cover]
+      cases Std.Stream.next? a.2.2 with
+      | none => rfl
+      | some c => simp only [Option.map_some,cover_source,Retained.cover_props]; rfl
+  let u := {localSample s t a h d with box.scrollPosition := viewportPosition t}
+  have top : {localSample s (t.cover g) a h d with box.scrollPosition := viewportPosition (t.cover g)} = u.cover g := by
+    rw [here,view]
+    simp only [u,cover_eq]
+  have kids : (project s (t.cover g) a h d).children = (project s t a h d).children.map (cover g) := by
+    apply Array.ext_getElem?
+    intro i
+    rw [Array.getElem?_map,project_child,project_child,cover_children,Array.getElem?_map]
+    cases found : t.children[i]? with
+    | none => rfl
+    | some c =>
+      simp only [Option.map_some]
+      rw [top,shift,here,cover_clip,cover_style,ih c (Array.mem_toList_iff.mpr (Array.mem_of_getElem? found))]
+  have parts (t : LaidOut μ lim) : project s t a h d =
+      let v := localSample s t a h d
+      let kids := (project s t a h d).children
+      {v with children := kids,box := {v.box with
+        scrollPosition := viewportPosition t,children := kids.map fun c => Placed.mk (c.origin - v.origin) c.box}} := by
+    rw [project]
+  rw [parts,parts t,kids,here,view]
+  simp only [cover_eq,Array.map_map,Function.comp_def]
+
+/-- **A moving view is where it is whatever its private text is.** -/
+theorem present_cover (g : String → String) (t : LaidOut μ lim) (s : Samples) (a : Option Rect) :
+    (t.cover g).present s a = (t.present s a).cover g := project_cover g s t a false 0
+
 end LeanGtk.LaidOut

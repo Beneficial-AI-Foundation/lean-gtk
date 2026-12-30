@@ -290,4 +290,12 @@ theorem reduced (lim : Limits) (now : Nat) (before : Option Target) (next : Targ
   | some old =>
     rcases h with h|h <;> simp [update,h]
 
+/-- What a control starts to do does not depend on a private text. -/
+theorem read_cover {μ : Type} {lim : Limits} (g : String → String) {a b : Lifecycle.Session μ} (same : a.Same b)
+    (input : ControlInput) (t : LaidOut μ lim) : read a input (t.cover g) = read b input t := by
+  have adjust : (t.source.cover g).handlers.onAdjust = t.source.handlers.onAdjust := by
+    rw [Retained.cover_handlers]; rfl
+  simp only [read,LaidOut.cover_source,LaidOut.cover_id,LaidOut.cover_style,LaidOut.cover_env,
+    Retained.cover_kind,Retained.cover_props,adjust,same.owner]
+
 end LeanGtk.ControlMotion

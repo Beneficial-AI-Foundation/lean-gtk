@@ -489,4 +489,60 @@ theorem insertions_bounded {old : Transactions.Snapshot} {current : Source μ li
   repeat' split at h
   all_goals first | contradiction | (cases h; exact .empty lim) | exact State.checked_bounded h
 
+/-! ## No transition depends on a private text (review/PLAN.md §4b) -/
+
+/-- The same source with the private texts of its layout changed by `g`. -/
+def Source.cover (g : String → String) (s : Source μ lim) : Source μ lim := {s with root := s.root.cover g}
+
+private theorem scan_cover (g : String → String) (src : Source μ lim) (other : Transactions.Snapshot)
+    (phase : Transition.Phase) (previous : Std.HashMap NodeId Incoming) (time : Nat) (ctx : Context)
+    (t : LaidOut μ lim) (paint : PaintNode) (acc : State) :
+    scan (src.cover g) other phase previous time ctx (t.cover g) paint acc =
+      scan src other phase previous time ctx t paint acc := by
+  induction t using Nested.induct generalizing ctx paint acc with | step t ih =>
+  rw [scan,scan]
+  have after {α β : Type} {x : Result α} {k k' : α → Result β} (h : ∀ a, k' a = k a) : (x >>= k') = (x >>= k) := by
+    rw [funext h]
+  have branch {β : Type} {c : Prop} [Decidable c] {x y x' y' : Result β} (h : x' = x) (h' : y' = y) :
+      (if c then x' else y') = (if c then x else y) := by rw [h,h']
+  simp only [Source.cover,LaidOut.cover_id,LaidOut.cover_source,LaidOut.cover_style,LaidOut.cover_env,
+    LaidOut.cover_frame,LaidOut.cover_textOrigin,LaidOut.cover_clip,Retained.cover_props,
+    show (t.cover g).children.size = t.children.size by simp] at ih ⊢
+  repeat' first
+    | refine congrArg (· >>= _) (loop_same (c := LaidOut.cover g) (t.cover_children g) fun x m _ a => ?_)
+      simp only [ih x (Array.mem_toList_iff.mpr m)]
+    | refine after fun _ => ?_
+    | refine branch ?_ ?_
+    | split
+    | rfl
+
+/-- Which views enter and leave, and how, does not depend on a private text. -/
+theorem update_cover (g : String → String) (old current : Source μ lim) (prior : State) (time : Nat)
+    (explicit : Option Animation) (forceReduce : Bool) :
+    update (old.cover g) (current.cover g) prior time explicit forceReduce =
+      update old current prior time explicit forceReduce := by
+  have a := scan_cover g old
+  have b := scan_cover g current
+  simp only [Source.cover] at a b
+  simp only [update,Source.cover,a,b]
+
+theorem insertions_cover (g : String → String) (old : Transactions.Snapshot) (current : Source μ lim)
+    (prior : State) (time : Nat) (explicit : Option Animation) (forceReduce : Bool) :
+    insertions old (current.cover g) prior time explicit forceReduce =
+      insertions old current prior time explicit forceReduce := by
+  have b := scan_cover g current
+  simp only [Source.cover] at b
+  simp only [insertions,Source.cover,b]
+
+/-- The layout that gets the input is the covered one. -/
+theorem State.live_cover (g : String → String) (s : State) (src : Source μ lim) (time : Nat)
+    (forceReduce : Bool) : s.live (src.cover g) time forceReduce = (s.live src time forceReduce).cover g := by
+  simp only [live,Source.cover,LaidOut.present_cover]
+  split <;> rfl
+
+/-- The picture with all entering and leaving views does not depend on a private text. -/
+theorem State.paint_cover (g : String → String) (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
+    (forceReduce : Bool) : s.paint (src.cover g) time viewport forceReduce = s.paint src time viewport forceReduce :=
+  rfl
+
 end LeanGtk.Transitions

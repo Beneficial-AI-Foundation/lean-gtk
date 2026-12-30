@@ -346,6 +346,66 @@ theorem Area.painted {t : LaidOut μ lim} {r : Retained μ} {env : Env} (h : t.A
   simp only [paint,built,fits,bind,Except.bind]
   exact ⟨_,rfl⟩
 
+private theorem decoration_cover (g : String → String) (t : LaidOut μ lim) (s : Scale) (frame : IRect)
+    (input : ControlInput) (sample : Option ControlMotion.Values) :
+    decoration (t.cover g) s frame input sample = decoration t s frame input sample := by
+  simp only [decoration,cover_env,cover_source,Retained.cover_kind,Retained.cover_props,cover_id,cover_style]
+
+private theorem buildPaint_cover (g : String → String) (t : LaidOut μ lim) (s : Scale) (input : ControlInput)
+    (samples : NodeId → Option ControlMotion.Values) :
+    (buildPaint (t.cover g) s input samples).map Subtype.val = (buildPaint t s input samples).map Subtype.val := by
+  induction t using Nested.induct with | step t ih =>
+  have adjust : (t.source.cover g).handlers.onAdjust = t.source.handlers.onAdjust := by
+    rw [Retained.cover_handlers]; rfl
+  rw [buildPaint,buildPaint]
+  simp only [decoration_cover,cover_env,cover_source,Retained.cover_kind,Retained.cover_props,cover_id,
+    cover_style,cover_frame,cover_box,cover_origin,cover_textOrigin,cover_paragraph,adjust]
+  have after {α β γ : Type} {δ : Type} {x : Result α} {k : α → Result β} {k' : α → Result γ} {φ : β → δ}
+      {ψ : γ → δ} (h : ∀ a, (k' a).map ψ = (k a).map φ) : (x >>= k').map ψ = (x >>= k).map φ := by
+    cases x with
+    | error => rfl
+    | ok a => exact h a
+  have loop (start : IRect × Array PaintNode) :
+      forIn (t.cover g).children.attach start (fun c a => do
+        let child ← buildPaint c.val s input samples
+        pure (.yield (a.1 ∪ (PaintedTree.mk child.val none).visualBounds,a.2.push child.val)) :
+          _ → _ → Result (ForInStep (IRect × Array PaintNode))) =
+      forIn t.children.attach start (fun c a => do
+        let child ← buildPaint c.val s input samples
+        pure (.yield (a.1 ∪ (PaintedTree.mk child.val none).visualBounds,a.2.push child.val))) := by
+    refine loop_same (c := cover g) (t.cover_children g) fun x m _ a => ?_
+    have one := ih x (Array.mem_toList_iff.mpr m)
+    revert one
+    cases buildPaint (cover g x) s input samples <;> cases buildPaint x s input samples <;>
+      simp only [Except.map,bind,Except.bind,pure,Except.pure] <;> intro one
+    · cases one; rfl
+    · cases one
+    · cases one
+    · rw [Except.ok.inj one]
+  have branch {β γ δ : Type} {c : Prop} [Decidable c] {x y : Result β} {x' y' : Result γ} {φ : β → δ}
+      {ψ : γ → δ} (h : x'.map ψ = x.map φ) (h' : y'.map ψ = y.map φ) :
+      (if c then x' else y').map ψ = (if c then x else y).map φ := by split <;> assumption
+  simp only [loop]
+  repeat' first
+    | refine after fun _ => ?_
+    | refine branch ?_ ?_
+    | split
+    | rfl
+
+/-- **The picture of a view does not depend on its private text.** Nor does an error. -/
+theorem paint_cover (g : String → String) (t : LaidOut μ lim) (s : Scale) (input : ControlInput)
+    (samples : NodeId → Option ControlMotion.Values) :
+    (t.cover g).paint s input samples = t.paint s input samples := by
+  have same := buildPaint_cover g t s input samples
+  unfold paint
+  rw [cover_clip]
+  revert same
+  cases buildPaint (t.cover g) s input samples <;> cases buildPaint t s input samples <;> intro same
+  · cases same; rfl
+  · cases same
+  · cases same
+  · simp only [bind,Except.bind,Except.ok.inj same]
+
 end LaidOut
 namespace PaintedTree
 
