@@ -1008,13 +1008,17 @@ def main():
     except (Refused, ValueError, OSError) as e:
         print(f"security-report: {public(e)}", file=sys.stderr)
         return 2
-    if args.json:
-        args.json.write_text(json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8",
-                             newline="\n")
-    if args.write:
-        for name in stale(wanted):
-            (ROOT / name).write_bytes(wanted[name].encode())
-            print(f"security-report: wrote {name}")
+    try:
+        if args.json:
+            args.json.write_text(json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8",
+                                 newline="\n")
+        if args.write:
+            for name in stale(wanted):
+                (ROOT / name).write_bytes(wanted[name].encode())
+                print(f"security-report: wrote {name}")
+    except OSError as e:
+        print(f"security-report: {public(e)}", file=sys.stderr)
+        return 2
     old = stale(wanted) if args.check else []
     for name in old:
         print(f"error: {name} is out of date; run python3 -I scripts/security-report.py --write", file=sys.stderr)
