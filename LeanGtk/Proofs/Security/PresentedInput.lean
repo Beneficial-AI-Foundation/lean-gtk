@@ -452,9 +452,13 @@ private theorem unpainted {σ μ : Type} {lim : Limits} {s post : Runtime.State 
     have press := congrArg (·.1.2) eq
     exact free _ (stands k (token.symm.trans held) secure p (press.symm.trans kept)).1
 
-/-- By `Composition.shows_bare` and `Runtime.guardPaint_bare`, for the trees that the publishers install. -/
+/-- By `Composition.shows_bare` and `Runtime.guardPaint_bare`, for the trees that the publishers install, and by
+`State.compose_moving`. -/
 theorem secure_unpainted : Spec.secure_unpainted := by
-  constructor
+  refine ⟨?_,?_,fun s src time viewport v ok id new => ?_⟩
+  rotate_left 2
+  · have moves := Transitions.State.compose_moving ok new
+    exact ⟨moves,fun _ bare => nomatch moves.symm.trans bare.1⟩
   · intro σ μ ε ρ lim mode p incoming w done
     obtain ⟨_,_,a,_,_,_,_,root,_,_,_,_,b,front,_,surface,_⟩ := Runtime.publish_snapshot mode p incoming w done
     have watched := Runtime.publish_watch mode p incoming w

@@ -155,9 +155,19 @@ decreasing_by
   simp at h ⊢
   omega
 
+/-- What is painted after the view at this path and is not inside it, in order: the later views beside it, then the later
+views beside the one around it, and so on. -/
+def after (t : PaintedTree) : List Nat → List PaintedTree
+  | [] => []
+  | i :: path => match t.root.children[i]? with
+    | none => []
+    | some c => after ⟨c,some t.visualBounds⟩ path ++
+        (t.root.children.toList.drop (i+1)).map fun c => ⟨c,some t.visualBounds⟩
+
 private theorem seek_draws (moving : NodeId → Bool) (id : NodeId) (n : PaintNode) (ancestor : Option IRect)
     (t : PaintedTree) (later : List PaintedTree) (h : seek moving id n ancestor = some (t,later)) :
-    t.root.id = id ∧ t.root.opacity = 255 ∧ (∃ path, locate ⟨n,ancestor⟩ path = some t) ∧
+    moving id = false ∧ t.root.id = id ∧ t.root.opacity = 255 ∧
+      (∃ path, locate ⟨n,ancestor⟩ path = some t ∧ after ⟨n,ancestor⟩ path = later) ∧
       ∀ (p : Px) (dst : Rgba), t.visualBounds.contains ⟨p.1,p.2⟩ →
         ∃ c, ⟦(PaintedTree.mk n ancestor).displayList⟧ p dst =
           ⟦.container (later.map displayList)⟧ p (⟦t.displayList⟧ p c) := by
@@ -169,7 +179,8 @@ private theorem seek_draws (moving : NodeId → Bool) (id : NodeId) (n : PaintNo
   split at h
   · next own =>
     cases h
-    exact ⟨by simpa using own,solid.1,⟨[],rfl⟩,fun p dst _ => ⟨dst,by simp⟩⟩
+    have same : n.id = id := by simpa using own
+    exact ⟨by rw [← same]; simpa using solid.2,same,solid.1,⟨[],rfl,rfl⟩,fun p dst _ => ⟨dst,by simp⟩⟩
   dsimp only at h
   obtain ⟨⟨⟨u,inner⟩,rest⟩,found,eq⟩ := Option.map_eq_some_iff.mp h
   cases eq
@@ -179,7 +190,7 @@ private theorem seek_draws (moving : NodeId → Bool) (id : NodeId) (n : PaintNo
     cases n
     simp at h ⊢
     omega
-  obtain ⟨name,opaque_,⟨path,at_⟩,draws⟩ := seek_draws moving id c.val _ u inner here
+  obtain ⟨still,name,opaque_,⟨path,at_,rest_⟩,draws⟩ := seek_draws moving id c.val _ u inner here
   have kids : n.children.toList = front.map (·.val) ++ c.val :: rest.map (·.val) := by
     have := congrArg (List.map Subtype.val) split_
     simpa using this
@@ -190,7 +201,14 @@ private theorem seek_draws (moving : NodeId → Bool) (id : NodeId) (n : PaintNo
     rw [locate]
     simp only [place,Option.bind_some]
     exact at_
-  refine ⟨name,opaque_,⟨_,whole⟩,fun p dst inside => ?_⟩
+  have follow : after ⟨n,ancestor⟩ (front.length :: path) =
+      inner ++ rest.map fun c => ⟨c.val,some (visualBounds ⟨n,ancestor⟩)⟩ := by
+    rw [after]
+    have tail : n.children.toList.drop (front.length+1) = rest.map (·.val) := by
+      rw [kids,List.append_cons]
+      exact List.drop_left' (by simp)
+    simp only [place,rest_,tail,List.map_map,Function.comp_def]
+  refine ⟨still,name,opaque_,⟨_,whole,follow⟩,fun p dst inside => ?_⟩
   have bound := (PaintedTree.mk n ancestor).inside u _ whole ⟨p.1,p.2⟩ inside
   rw [displayList_eq,DisplayList.denote_clip_rect,ite_eq_left bound]
   simp only [group,solid.1,beq_self_eq_true,↓reduceIte,kids,List.map_append,List.map_cons,List.map_map]
@@ -232,11 +250,17 @@ def shows (v : Composition) (id : NodeId) : Bool :=
     let r := v.area t
     later.all (·.spares r) && v.over.all (·.spares Aff.id r)
 
-/-- In this drawing nothing lies over the view: at every pixel of its visible frame, the colour is what the view itself
-paints there over some ground. The view and everything around it is opaque. -/
+/-- What is painted after the view at this path and is not inside it: later views, then what lies over all views. -/
+def after (v : Composition) (path : List Nat) : List DisplayList :=
+  (v.live.after path).map PaintedTree.displayList ++ v.over
+
+/-- In this drawing nothing lies over the view: at every pixel of its visible frame, what is painted after the view
+changes no colour, also where the view itself paints nothing. So the colour is what the view paints there over some
+ground. The view and everything around it is opaque, and the view is not just coming. -/
 def Bare (v : Composition) (d : DisplayList) (id : NodeId) : Prop :=
-  ∃ path t, v.live.locate path = some t ∧ t.root.id = id ∧ t.root.opacity = 255 ∧
-    ∀ p : Px, (v.area t).contains ⟨p.1,p.2⟩ → ∀ dst, ∃ c, ⟦d⟧ p dst = ⟦t.displayList⟧ p c
+  v.moving id = false ∧ ∃ path t, v.live.locate path = some t ∧ t.root.id = id ∧ t.root.opacity = 255 ∧
+    ∀ p : Px, (v.area t).contains ⟨p.1,p.2⟩ →
+      (∀ dst, ⟦.container (v.after path)⟧ p dst = dst) ∧ ∀ dst, ∃ c, ⟦d⟧ p dst = ⟦t.displayList⟧ p c
 
 private theorem over_pixel {ds : List DisplayList} {r : IRect} (ok : ds.all (·.spares Aff.id r) = true) {p : Px}
     (inside : r.contains ⟨p.1,p.2⟩) (dst : Rgba) : ⟦.container ds⟧ p dst = dst := by
@@ -260,8 +284,10 @@ theorem shows_draws {v : Composition} {id : NodeId} (ok : v.shows id = true) :
   unfold shows at ok
   obtain ⟨⟨t,later⟩,found,ok⟩ := (Option.any_eq_true ..).mp ok
   simp only [Bool.and_eq_true] at ok
-  obtain ⟨name,solid,⟨path,at_⟩,draws⟩ := PaintedTree.seek_draws _ _ _ _ _ _ found
-  refine ⟨path,t,at_,name,solid,fun p inside dst => ?_⟩
+  obtain ⟨still,name,solid,⟨path,at_,rest⟩,draws⟩ := PaintedTree.seek_draws _ _ _ _ _ _ found
+  refine ⟨still,path,t,at_,name,solid,fun p inside => ⟨fun dst => ?_,fun dst => ?_⟩⟩
+  · rw [after,rest,DisplayList.denote_append,over_pixel ok.2 inside]
+    exact later_pixel ok.1 inside dst
   have bound := ((GRect.contains_inter ..).mp ((GRect.contains_inter ..).mp inside).2).1
   obtain ⟨c,eq⟩ := draws p dst bound
   refine ⟨c,?_⟩
@@ -279,9 +305,9 @@ theorem tree_pixel (v : Composition) {p : Px} (here : v.canvas.contains ⟨p.1,p
 
 /-- Nothing lies over a view that the picture shows. -/
 theorem shows_bare {v : Composition} {id : NodeId} (ok : v.shows id = true) : v.Bare v.tree.displayList id := by
-  obtain ⟨path,t,at_,name,solid,draws⟩ := shows_draws ok
-  refine ⟨path,t,at_,name,solid,fun p inside dst => ?_⟩
-  obtain ⟨c,eq⟩ := draws p inside dst
+  obtain ⟨still,path,t,at_,name,solid,draws⟩ := shows_draws ok
+  refine ⟨still,path,t,at_,name,solid,fun p inside => ⟨(draws p inside).1,fun dst => ?_⟩⟩
+  obtain ⟨c,eq⟩ := (draws p inside).2 dst
   exact ⟨c,(v.tree_pixel ((GRect.contains_inter ..).mp inside).1 dst).trans eq⟩
 
 end Composition

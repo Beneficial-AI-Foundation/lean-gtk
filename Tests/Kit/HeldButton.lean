@@ -57,6 +57,8 @@ inductive Face where
   | pale | dimmed
   /-- No button, and then one that fades in for five seconds. -/
   | absent | arriving
+  /-- The same, but the button itself has the transition, with no view around it that fades. -/
+  | fresh
   /-- The button follows a drag as well: it says 20 for each movement and 21 at the end. -/
   | dragged
   /-- This text on the button, and this message. -/
@@ -175,7 +177,9 @@ def view {μ : Type} (say : Nat → μ) (f : Face) : View μ :=
       if f == .fading then layer 40 60 |>.offset ⟨20,0⟩ |>.id "fading" |>.transition .opacity
       if f == .crossing then layer 40 60 |>.offset ⟨20,0⟩ |>.id "crossing" |>.transition (.move .leading))
         |>.animation slow (value := decide (f = .opened))
-  | .absent | .arriving | .alerted => (ZStack do
+  | .absent | .arriving | .fresh | .alerted => (ZStack do
+      if f == .fresh then
+        Button "" (say 1) |>.transition .opacity |>.frame (some 40) (some 60) |>.offset ⟨-20,0⟩ |>.id "a"
       if f == .arriving then half "a" (Button "" (say 1)) |>.offset ⟨-20,0⟩ |>.id "late" |>.transition .opacity
       if f == .alerted then
         Alert "?" "" {title := "Pay",message := say 1} |>.offset ⟨-15,-72⟩ |>.id "alert" |>.transition .opacity)
@@ -336,7 +340,10 @@ def painted : List Story :=
     press "the button still fades in" [(0,.absent),(200*ms,.arriving)] (3000*ms) [],
     -- It is opaque at 5.2 s. The rest begins there.
     press "it has faded in, too late for a rest" [(0,.absent),(200*ms,.arriving)] (5500*ms) [],
-    press "it has faded in, and the rest is over" [(0,.absent),(200*ms,.arriving)] (5800*ms) [1] ]
+    press "it has faded in, and the rest is over" [(0,.absent),(200*ms,.arriving)] (5800*ms) [1],
+    press "the button fades in by itself" [(0,.absent),(200*ms,.fresh)] (4000*ms) [],
+    press "it has faded in by itself, too late for a rest" [(0,.absent),(200*ms,.fresh)] (5500*ms) [],
+    press "it has faded in by itself, and the rest is over" [(0,.absent),(200*ms,.fresh)] (5800*ms) [1] ]
 
 /-- Presses that must count although much is painted: the button's own focus ring and looks with their animation, a button
 beside it that has the focus ring, and a button that has moved. -/

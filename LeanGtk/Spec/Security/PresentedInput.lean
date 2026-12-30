@@ -517,8 +517,8 @@ def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) 
 
 /-- What a window shows after a publication. The router has a tree with the composition `v` in it, and the screen has the
 pixels of the drawing `d`. In `d` nothing lies over a view that the tree leaves uncovered, nor over a protected view that
-still holds the pointer: at every pixel of the visible frame of the view, the colour is what the view itself paints there
-over some ground (`Composition.Bare`). -/
+still holds the pointer, and such a view is not just coming (`Composition.Bare`): at every pixel of its visible frame, what
+is painted after the view changes no colour, so the colour is what the view itself paints there over some ground. -/
 def Unpainted {σ μ : Type} {lim : Limits} (cfg : Runtime.Config μ lim) (s : Runtime.State σ μ lim) : Prop :=
   ∃ root v b d, s.host.route.root = some root ∧ root.composition = some v ∧ s.front = some b ∧
     b.surface = Presentation.fresh cfg.target d ∧ (∀ id, SecureAction.Uncovered root id → v.Bare d id) ∧
@@ -529,9 +529,12 @@ def Unpainted {σ μ : Type} {lim : Limits} (cfg : Runtime.Config μ lim) (s : R
 H-4, H-8, R-1. **Nothing is painted over a protected target that is pressed.** Every published view of a window, from
 any state and in full screen too, puts a tree into the router together with the drawing on the screen. If a press is
 permitted on this tree, or a hold goes on in it, then at every pixel of the visible frame of the target the screen has
-what the target itself paints there over some ground. The target and all views around it are fully opaque. So no view that
-is painted later has changed a pixel there, no text that leaves its own frame, no view that is just leaving and no bar
-of a full screen. A change of the program that would do so ends the hold with the view that shows it. The views of
+what the target itself paints there over some ground. Everything that is painted after the target
+(`Composition.after`) leaves each of these pixels as it was, also where the target paints nothing: every later view, a text
+that leaves its own frame, a view that is just leaving and the bars of a full screen. The target and all views around it are
+fully opaque in the tree, and the target is not among the views that are just coming (`Composition.moving`). The last part says
+that these are really all views whose entrance still runs. It is about `Transitions.State.compose`, which makes the
+composition of every published view (`Runtime.State.prepare_composes`). A change of the program that would do so ends the hold with the view that shows it. The views of
 `secure_hold_reachable` and of `secure_press` are such published views (`presentation_steps`), and no tree of a run is without its picture (`screen_composed`). This speaks of the
 moment of each publication. In between nothing is drawn, so the pixels stay: every new picture of a window is made by
 `Runtime.installFrame`, which gives the tree to the router in the same step. That was found by reading the code; there is no theorem
@@ -542,9 +545,12 @@ def secure_unpainted : Prop :=
     (w : Runtime.Work σ μ ε lim),
     (Runtime.publish mode p incoming w).published = true →
       Unpainted w.state.cfg (Runtime.publish mode p incoming w).state) ∧
-  ∀ {μ : Type} {lim : Limits} (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim) (w : WindowSpec μ)
+  (∀ {μ : Type} {lim : Limits} (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim) (w : WindowSpec μ)
     (subs : List (Sub μ)), (Runtime.publishWindow mode s w subs).published = true →
-      Unpainted s.cfg (Runtime.publishWindow mode s w subs).state
+      Unpainted s.cfg (Runtime.publishWindow mode s w subs).state) ∧
+  ∀ {μ : Type} {lim : Limits} (s : Transitions.State) (src : Transitions.Source μ lim) time viewport (v : Composition),
+    s.compose src time viewport = .ok v → ∀ id, s.Entering src.snapshot time id →
+      v.moving id = true ∧ ∀ d, ¬ v.Bare d id
 
 /-- PRIMARY SPEC
 H-4, H-8. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
