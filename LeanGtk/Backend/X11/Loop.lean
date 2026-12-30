@@ -259,6 +259,19 @@ structure State (β σ μ ε ρ : Type) where
   /-- The answer to a command for a service that is lost. The host sets it from the hooks. -/
   unserved : Owner × Receipt μ ε → Option (Notice μ) := fun _ => none
 
+/-- Bytes of the display server that were read and that the session has not got: those of the buffer, and those of
+the inputs that are ready. -/
+def State.waiting (s : State β σ μ ε ρ) : Nat :=
+  s.buf.size + (s.staged.map (·.arrived)).getD 0 + (s.replies.map (·.arrived)).sum
+
+/-- Bytes of the input method in the input that is ready for the next turn. -/
+def State.typed (s : State β σ μ ε ρ) : Nat := (s.staged.map (·.typed)).getD 0
+
+/-- Little is ready beside the bytes of the display server: at most one read of the input method, and at most one
+reply, which has no bytes of either. -/
+def State.Slight (s : State β σ μ ε ρ) : Prop :=
+  s.typed ≤ 65536 ∧ s.replies.length ≤ 1 ∧ ∀ i ∈ s.replies, i.typed = 0
+
 /-- Whether the service takes this command. Such a command is not refused by the loop. -/
 def State.serves (s : State β σ μ ε ρ) (r : Receipt μ ε) : Bool :=
   s.service.any fun b => (b.hooks.capture r).isSome
@@ -360,7 +373,7 @@ def State.asked (s : State β σ μ ε ρ) (more : Bool) : State β σ μ ε ρ 
 
 /-- The plan without regard to late answers.
 Never block with work already staged or a runnable internal step.
-While writing, bound accumulated X11 input by the remaining decoder budget. -/
+Read from the display server only what the decoder has room for, with what waits already. -/
 def State.planned (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
     (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) : Plan :=
   let writing := s.off < out.display.size
@@ -383,9 +396,10 @@ def State.planned (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .d
     [if x.closing then none else s.stop,out.wakeAt,task]
   let wait := if immediate then some 0 else remaining t (retryAt :: (link.bind (·.deadline)) ::
     (link.bind (·.pendingUntil)) :: wake)
-  let held := match s.staged with | some (.display bytes) => bytes.size | _ => 0
-  let budget := if writing then Limits.default.displayReply - x.buffered - s.buf.size - held
-    else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then out.readLimit else 0
+  let held := (s.staged.map (·.arrived)).getD 0
+  let budget := if writing then Limits.default.displayReply - x.buffered - s.waiting
+    else if (s.staged.isNone || (x.critical && held == 0)) && s.buf.isEmpty then
+      min out.readLimit (Limits.default.displayReply - x.buffered - s.waiting) else 0
   ⟨wait,budget,writing,link.isSome,link.any (·.pump.write?.isSome),retry⟩
 
 /-- As `planned`, but do not block while there may be a late answer that can be taken now. -/
@@ -703,8 +717,139 @@ theorem State.plan_read (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε
     dsimp only
     split <;> exact ⟨rfl,rfl⟩
   rw [same.1,same.2]
-  simp only [State.planned,waits,decide_true,↓reduceIte,true_and]
+  simp only [State.planned,State.waiting,waits,decide_true,↓reduceIte,true_and]
   omega
+
+/-- A plan never asks for more of the server than the decoder has room for, with what waits already. -/
+theorem State.plan_room (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (jobs : Bool) (t : Instant) :
+    (s.plan x out jobs t).readLimit = 0 ∨
+      (s.plan x out jobs t).readLimit + x.buffered + s.waiting ≤ Limits.default.displayReply := by
+  have same : (s.plan x out jobs t).readLimit = (s.planned x out jobs t).readLimit := by
+    unfold State.plan
+    dsimp only
+    split <;> rfl
+  rw [same]
+  simp only [State.planned]
+  repeat' split
+  all_goals omega
+
+private theorem State.localInput_waiting (s : State β σ μ ε ρ) (running : Bool) :
+    (s.localInput running).waiting ≤ s.waiting ∧ (s.Slight → (s.localInput running).Slight) := by
+  have reply : ({s with staged := s.replies.head?,replies := s.replies.drop 1,preferBus := true} :
+      State β σ μ ε ρ).waiting ≤ s.waiting ∧
+      (s.Slight → ({s with staged := s.replies.head?,replies := s.replies.drop 1,preferBus := true} :
+        State β σ μ ε ρ).Slight) := by
+    unfold State.Slight State.waiting State.typed
+    cases s.replies <;> simp +contextual <;> omega
+  simp only [State.localInput,Id.run,pure]
+  split
+  · split
+    · rename_i n _ _
+      unfold State.Slight State.waiting State.typed
+      cases n <;> simp +contextual [X11.Multi.Input.arrived,X11.Multi.Input.typed] <;> omega
+    · exact reply
+  · exact reply
+
+-- What each way to take an input does with the two counts. `a` is the loop state before, `b` after.
+private theorem took {a b : State β σ μ ε ρ} {i j : X11.Multi.Input μ ρ} (h : a.staged = some i)
+    (buf : b.buf = a.buf) (staged : b.staged = none) (replies : b.replies = a.replies)
+    (small : j.arrived ≤ i.arrived) : b.waiting + j.arrived ≤ a.waiting ∧ (a.Slight → b.Slight) := by
+  unfold State.Slight State.waiting State.typed
+  rw [h,buf,staged,replies]
+  simp only [Option.map_some,Option.map_none,Option.getD_some,Option.getD_none]
+  exact ⟨by omega,fun few => ⟨Nat.zero_le _,few.2⟩⟩
+
+private theorem drained {a b : State β σ μ ε ρ} (buf : b.buf = .empty) (staged : b.staged = a.staged)
+    (replies : b.replies = a.replies) :
+    b.waiting + (X11.Multi.Input.display (μ := μ) (ρ := ρ) a.buf).arrived ≤ a.waiting ∧ (a.Slight → b.Slight) := by
+  unfold State.Slight State.waiting State.typed
+  rw [buf,staged,replies]
+  simp only [X11.Multi.Input.arrived,ByteArray.size_empty]
+  exact ⟨by omega,id⟩
+
+private theorem shifted {a b : State β σ μ ε ρ} {t : Instant} (buf : b.buf = .empty) (staged : b.staged = some (.display a.buf))
+    (replies : b.replies = a.replies) :
+    b.waiting + (X11.Multi.Input.clock (μ := μ) (ρ := ρ) t).arrived ≤ a.waiting ∧ (a.Slight → b.Slight) := by
+  unfold State.Slight State.waiting State.typed
+  rw [buf,staged,replies]
+  simp only [X11.Multi.Input.arrived,X11.Multi.Input.typed,ByteArray.size_empty,Option.map_some,Option.getD_some]
+  exact ⟨by omega,fun few => ⟨Nat.zero_le _,few.2⟩⟩
+
+/-- Choosing the next input moves the bytes that wait and adds none. -/
+theorem State.next_waiting (s : State β σ μ ε ρ) (x : X11.Multi.State σ μ ε ρ .default)
+    (out : X11.Multi.Output μ ε) (t : Instant) :
+    (s.next x out t).1.waiting + (s.next x out t).2.arrived ≤ s.waiting ∧ (s.Slight → (s.next x out t).1.Slight) := by
+  have tally : (s.tally x).waiting = s.waiting ∧ ((s.tally x).Slight ↔ s.Slight) := by
+    unfold State.tally
+    dsimp only
+    split <;> exact ⟨rfl,.rfl⟩
+  rw [← tally.1,← tally.2]
+  simp only [State.next,Id.run,pure]
+  generalize s.tally x = s
+  have idle {b : State β σ μ ε ρ} {i : X11.Multi.Input μ ρ} (w : b.waiting = s.waiting) (y : s.Slight → b.Slight)
+      (none : i.arrived = 0) : b.waiting + i.arrived ≤ s.waiting ∧ (s.Slight → b.Slight) := by
+    rw [w,none]; exact ⟨Nat.le_refl _,y⟩
+  split
+  · exact idle rfl id rfl
+  split
+  · exact idle rfl id rfl
+  split
+  · exact idle rfl id rfl
+  split
+  · exact idle rfl id rfl
+  split
+  · split
+    · exact took (a := {s with off := 0}) (by assumption) rfl rfl rfl (Nat.le_refl _)
+    · split
+      · exact drained (a := {s with off := 0}) rfl rfl rfl
+      · exact idle rfl id rfl
+  generalize same : (if x.closing = true then _ else _ : State β σ μ ε ρ) = r
+  have w : r.waiting = s.waiting ∧ (r.Slight ↔ s.Slight) := by rw [← same]; split <;> exact ⟨rfl,.rfl⟩
+  clear same idle
+  rw [← w.1,← w.2]
+  clear w
+  split
+  · exact ⟨Nat.le_refl _,id⟩
+  split
+  · rename_i input staged
+    refine took (a := r) (i := input) staged rfl rfl rfl ?_
+    dsimp only
+    repeat' split
+    all_goals first | exact Nat.le_refl _ | exact Nat.zero_le _
+  split
+  · exact ⟨Nat.le_refl _,id⟩
+  split
+  · exact shifted (a := r) rfl rfl rfl
+  split
+  · exact ⟨Nat.le_refl _,id⟩
+  · exact State.localInput_waiting r _
+
+/-- A write leaves what waits as it is. -/
+theorem State.sent_waiting {s next : State β σ μ ε ρ} {out : X11.Multi.Output μ ε} {n : Nat}
+    {stopAfter : Option Duration} {t : Instant} {critical : Bool}
+    (ok : s.sent out n stopAfter t critical = .ok next) : next.buf = s.buf ∧ next.staged = s.staged ∧ next.replies = s.replies := by
+  simp only [State.sent,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first | split at ok | contradiction
+  all_goals cases ok
+  all_goals exact ⟨rfl,rfl,rfl⟩
+
+/-- So does the loss of the service. -/
+theorem State.failed_waiting (s : State β σ μ ε ρ) (err : Error) :
+    (s.failed err).buf = s.buf ∧ (s.failed err).staged = s.staged ∧
+      (s.failed err).replies = s.replies := by
+  unfold State.failed
+  dsimp only
+  repeat' split
+  all_goals exact ⟨rfl,rfl,rfl⟩
+
+/-- And a turn of the service. -/
+theorem State.serviceStep_waiting (s : State β σ μ ε ρ) (input : Pump.Input (Update σ μ ε)) (t : Instant) :
+    (s.serviceStep input t).buf = s.buf ∧ (s.serviceStep input t).staged = s.staged ∧
+      (s.serviceStep input t).replies = s.replies := by
+  simp only [State.serviceStep,Id.run,pure]
+  repeat' split
+  all_goals first | exact ⟨rfl,rfl,rfl⟩ | exact s.failed_waiting _
 
 /-! ## Service scheduling and snapshots -/
 

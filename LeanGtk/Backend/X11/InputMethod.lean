@@ -177,6 +177,17 @@ def State.write? (s : State lim) : Option (ByteArray × Nat) :=
 def State.readLimit (s : State lim) : Nat :=
   if s.delivering then 0 else (s.link.map (·.readLimit)).getD 0
 
+/-- Each read is small. -/
+theorem State.readLimit_le (s : State lim) : s.readLimit ≤ 65536 := by
+  unfold State.readLimit
+  split
+  · exact Nat.zero_le _
+  cases s.link with
+  | none => exact Nat.zero_le _
+  | some p =>
+    simp only [Option.map_some,Option.getD_some,DBus.Pump.State.readLimit]
+    split <;> omega
+
 /-- Registration and outstanding-write deadlines cannot be extended by
 unrelated input. An earlier physical key deadline takes precedence. -/
 def State.wakeAt (s : State lim) : Option Instant :=

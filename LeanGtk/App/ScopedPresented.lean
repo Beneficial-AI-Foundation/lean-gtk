@@ -117,7 +117,7 @@ private theorem turn_notices (source : Option (Machine σ μ ε ρ lim)) {c : Ou
 private theorem before_moved (o : Owner) (e : Entry σ μ ε ρ lim)
     (source : Option (Machine σ μ ε ρ lim)) :
     ∀ n ∈ changeNotices o e ++ source.elim [] (stageNotices · o),
-      n = .restart ∨ ∃ t at', n = .moved t at' := by
+      n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
   intro n mem
   rcases List.mem_append.mp mem with change | stage
   · unfold changeNotices at change
@@ -172,8 +172,12 @@ private theorem monitored_same {host : Host.Config μ lim} {a : Watch μ lim} (h
     have gate := congrArg Route.State.gate route
     have pointer := congrArg Route.State.pointer route
     have ledger := congrArg Route.State.activation route
-    dsimp only at root session gate pointer ledger h ⊢
+    have grab := congrArg Route.State.grab route
+    have approved := congrArg Route.State.approved route
+    have since := congrArg Route.State.approvedAt route
+    dsimp only at root session gate pointer ledger grab approved since h ⊢
     exact h.same ⟨root,session⟩ (Prod.ext gate pointer) (by rw [ledger,clock]; exact h.2.2.1) cfg
+      (Prod.ext (congrArg Grab.token grab) (Prod.ext approved since)) (congrArg (·.now) clock)
 
 private theorem handled_same {all : List (Grab.Delivery μ lim)} (h : Handled m o all)
     (routes : (n.state.windows[o]?).map routed = (m.state.windows[o]?).map routed) :
@@ -317,8 +321,8 @@ private theorem fresh_seen {first : Machine σ μ ε ρ lim} (ok : seed p rc tru
   · refine ⟨congrArg Runtime.Config.host same,?_⟩
     split
     · rename_i w stored
-      obtain ⟨⟨root,session,gate,pointer,time⟩,host⟩ := blank o w stored
-      exact .blank rfl rfl rfl root session gate pointer time host
+      obtain ⟨⟨root,session,gate,pointer,grab,time⟩,host⟩ := blank o w stored
+      exact .blank rfl rfl rfl root session gate pointer grab time host
     · exact .inl ⟨rfl,rfl,rfl⟩
   · unfold Handled
     split
@@ -423,12 +427,12 @@ theorem Trail.before (run : Trail cfg p rc config mode m entries) (o : Owner)
   | host _ _ _ _ ih => exact ih cut
   | interrupt _ _ ih => exact last cut (fun source => by cases source) (fun eq => ih eq)
 
-/-- A press in the trace of an address came from the input of one entry to its window, with a known
-monitor before it. -/
-theorem Trail.press (run : Trail cfg p rc config mode m entries)
-    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent}
+/-- What the trace of a run gave to somebody and what is no cancellation came from the input of one budget,
+with a known monitor before it. -/
+theorem Trail.entryOf (run : Trail cfg p rc config mode m entries)
+    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim}
     (trace : Trail.Trace cfg mode p rc o entries all) (cut : all = left ++ d :: right)
-    (down : d.signal = .down b q) :
+    (real : ∀ b, d.signal ≠ .cancel b) :
     ∃ pre e post a t i w, entries = pre ++ e :: post ∧ Trail.Watched cfg mode p rc o pre a ∧
       (∃ before rest, Trail.Trace cfg mode p rc o pre before ∧ left = before ++ rest) ∧
       e.source? p rc true = some t ∧ t.turn? = some (o,i,w) ∧ a.Holds rc.host (t.single w) ∧
@@ -455,7 +459,7 @@ theorem Trail.press (run : Trail cfg p rc config mode m entries)
             exact stored
           rw [stored] at holds
           exact ⟨pre,e,post,a,t,i,w,split,watched,⟨before,xs,first,eq⟩,source,turn,
-            holds.same (.refl _) rfl holds.2.2.1 rfl,here⟩
+            holds.same (.refl _) rfl holds.2.2.1 rfl rfl rfl,here⟩
         · cases here
       · cases here
     · cases off : Trail.offered? cfg mode p t with
@@ -467,7 +471,19 @@ theorem Trail.press (run : Trail cfg p rc config mode m entries)
         | some v =>
           rw [to] at later
           obtain ⟨_,_,rfl⟩ := Outcome.sent_cancel _ c d later
-          cases down
+          exact absurd rfl (real _)
+
+/-- A press in the trace of an address came from the input of one entry to its window, with a known
+monitor before it. -/
+theorem Trail.press (run : Trail cfg p rc config mode m entries)
+    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent}
+    (trace : Trail.Trace cfg mode p rc o entries all) (cut : all = left ++ d :: right)
+    (down : d.signal = .down b q) :
+    ∃ pre e post a t i w, entries = pre ++ e :: post ∧ Trail.Watched cfg mode p rc o pre a ∧
+      (∃ before rest, Trail.Trace cfg mode p rc o pre before ∧ left = before ++ rest) ∧
+      e.source? p rc true = some t ∧ t.turn? = some (o,i,w) ∧ a.Holds rc.host (t.single w) ∧
+      d ∈ Runtime.inputSent (t.single w) i :=
+  run.entryOf trace cut (by rw [down]; nofun)
 
 /-- A scoped budget routes a pointer event of its window through the router of the runtime. -/
 theorem stageMachine_pointer (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)

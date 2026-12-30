@@ -129,15 +129,15 @@ private def World.finish (s : World lim) (n : Nat) : Result (World lim) := do
   let (id,_) ← need (s.jobs.find? (·.2 == n))
   (← s.input (.taskDone (← s.owner) id (.done n))).settle
 
-private def opened (font : Face lim) : Result (World lim) := do
+private def opened (font : Face lim) (app : Program (List Nat) Msg Nat Nat := app) : Result (World lim) := do
   let cfg : X11.Backend.Config Msg lim :=
     {startup := {title := "Test",size := ⟨32,32⟩},fonts := .single font}
   let (client,_) ← X11.Multi.start app cfg
   (← World.input {client} (.display hello)).settle
 
 /-- All 128 places for jobs are taken, by turns that each stay within ten commands. -/
-private def full (font : Face lim) : Result (World lim) := do
-  let mut s ← opened font
+private def full (font : Face lim) (app : Program (List Nat) Msg Nat Nat := app) : Result (World lim) := do
+  let mut s ← opened font app
   for i in [:16] do s ← s.order [.jobs (8*i) 8]
   if s.jobs.length != 128 || s.waiting != 0 then throw (.notFound "full table")
   return s
@@ -177,6 +177,36 @@ private def backlog (font : Face lim) : Bool := Option.isSome do
   let quit ← (← (drained.input .quit).toOption).settle.toOption
   guard (quit.exit == some 0)
 
+/-- The event for a press or release of the mouse button in the window. -/
+private def World.click (s : World lim) (down : Bool) : Result ByteArray := do
+  let id ← need s.windows.head?
+  let code : UInt8 := if down then 4 else 5
+  return packet (#[code,1,s.serial.toUInt8,(s.serial/256).toUInt8,0,0,0,1] ++
+    (Fields.w32 42).data ++ (Fields.w32 id).data ++
+    #[0,0,0,0, 5,0,5,0, 5,0,5,0, 0,if down then 0 else 1,1,0])
+
+/-- A press or release of the mouse button in the window. The clock does not move. -/
+private def World.button (s : World lim) (down : Bool) : Result (World lim) := do
+  (← s.input (.display (← s.click down))).settle
+
+/-- The program that asks for so many jobs when it is clicked. -/
+private def clicked (n : Nat) : Program (List Nat) Msg Nat Nat :=
+  {app with scene := fun _ => Window "A" (Spacer.onTap (.orders [.jobs 300 n]))}
+
+/-- The turns after the connection is lost have the limit of all others. The end of a click was read, and waits for
+its turn when the connection is lost. Behind a full table of jobs ten commands may wait, and one more is an error.
+Mutation: no check after the loss. -/
+private def lost (font : Face lim) : Bool := Option.isSome do
+  let after := fun (waiting late : Nat) => do
+    let s ← (← (← full font (clicked late)).order [.jobs 200 waiting]).button true
+    -- One action for each step, so that the packet is read and nothing more.
+    let (client,_) ← X11.Multi.step {s.client with cfg.quantum := 1} (.display (← s.click false))
+    return (client.waiting.length,← World.input {s with client} .disconnected)
+  for (waiting,late) in [(10,0),(9,1),(0,10)] do
+    let (left,t) ← (after waiting late).toOption
+    guard (left == 1 && t.exit == some 1 && t.waiting == 0)
+  guard (over (after 10 1) .commands 11 10 && over (after 0 11) .commands 11 10)
+
 /-- Text by its bytes: decided at once, and behind a full table. A character of two bytes counts as two.
 Mutations: characters for bytes, or only the text that waits. -/
 private def text (font : Face lim) : Bool := Option.isSome do
@@ -196,14 +226,6 @@ private def text (font : Face lim) : Bool := Option.isSome do
   guard (u.waiting == 3 && u.said.isEmpty && over (t.order [a 9]) .commandBytes 21 20)
   let v ← (u.finish 0).toOption
   guard (v.waiting == 0 && v.said.map (·.length) == [12,8])
-
-/-- A press or release of the mouse button in the window. The clock does not move. -/
-private def World.button (s : World lim) (down : Bool) : Result (World lim) := do
-  let id ← need s.windows.head?
-  let code : UInt8 := if down then 4 else 5
-  (← s.input (.display (packet (#[code,1,s.serial.toUInt8,(s.serial/256).toUInt8,0,0,0,1] ++
-    (Fields.w32 42).data ++ (Fields.w32 id).data ++
-    #[0,0,0,0, 5,0,5,0, 5,0,5,0, 0,if down then 0 else 1,1,0])))).settle
 
 private def World.presses (s : World lim) (n : Nat) : Result (World lim) := do
   let mut s := s
@@ -420,6 +442,7 @@ def suite : Suite where
     let .ok small := Face.parse {Limits.default with clipboard := 20} bytes | return ← expect "font" false
     let h ← expect "messages of two windows: 98, 100 and 102, subscriptions: 99, 100 and 101" (lists hundred)
     let a ← expect "waiting commands: nine, ten and eleven, and partial drains" (backlog ten)
+    let j ← expect "commands that wait after the connection is lost: ten and eleven" (lost ten)
     let b ← expect "text of commands: 19, 20 and 21 bytes" (text twenty)
     let c ← expect "gestures at one clock reading: three, four and five" (gestures four)
     let d ← expect "refused effects have a limit of their own" (refusals 7)
@@ -427,6 +450,6 @@ def suite : Suite where
     let f ← expect "late answers" (answers 7)
     let g ← expect "commands for the bus service" (bus 5)
     let i ← expect "a copy of 19, 20 and 21 bytes, and one after the refusal" (slot small)
-    return a+b+c+d+e+f+g+h+i
+    return a+b+c+d+e+f+g+h+i+j
 
 end Tests.App.Bounds

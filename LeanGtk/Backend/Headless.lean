@@ -83,7 +83,7 @@ def observe (s : Runtime.State σ μ lim) (out : HostOutput μ ε) : Step μ ε 
 private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (first : Runtime.State σ μ lim × HostOutput μ ε) (clipboard : Option String := none)
     (ended : Bool := false) : Result (Machine σ μ ε lim) := do
-  Runtime.permit ended first.1 first.2
+  Runtime.permit first.1 first.2
   let mut result := first
   let mut ended := ended || first.2.exit.isSome
   let mut steps := #[observe first.1 first.2]
@@ -92,7 +92,7 @@ private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     let some event := Runtime.continuation (ρ := ρ) result.1 result.2
       | return ⟨result.1,result.2.retryCommands,steps,clipboard,ended⟩
     result := Runtime.stepWith mode p result.1 event result.2.retryCommands
-    Runtime.permit ended result.1 result.2
+    Runtime.permit result.1 result.2
     ended := ended || result.2.exit.isSome
     steps := steps.push (observe result.1 result.2)
     clipboard := clipboardAfter clipboard result.2.records
@@ -108,7 +108,7 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
 /-- Send one external input and drain all work for that input in order. -/
 def send (p : Program σ μ ε ρ) (m : Machine σ μ ε lim) (event : HostInput μ ρ)
     (mode : Runtime.Mode μ := .ordinary) : Result (Machine σ μ ε lim) :=
-  settle mode p (Runtime.stepWith mode p m.state event m.pending) m.clipboard (m.ended || event.lost)
+  settle mode p (Runtime.stepWith mode p m.state event m.pending) m.clipboard m.ended
 
 /-- Answer the paste of a text field, if the last steps asked for one. The steps of the answer come behind
 them. A script that wants something to happen before the answer sends `Machine.paste?` itself. -/
@@ -167,7 +167,7 @@ private def sample (m : Windows.Machine σ μ ε ρ lim) (out : Windows.Output �
 private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (initial : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (clipboard : Option String := none)
     (ended : Bool := false) : Result (Round σ μ ε ρ lim) := do
-  initial.1.permit ended initial.2
+  initial.1.permit initial.2
   let mut ended := ended || initial.2.exit.isSome
   let mut machine := initial.1
   let mut steps := #[sample machine initial.2]
@@ -175,7 +175,7 @@ private def settle (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   for _ in [:lim.eventQueue] do
     if !machine.busy then return ⟨machine,steps,clipboard,ended⟩
     let (next,out) := Windows.resume p machine mode
-    next.permit ended out
+    next.permit out
     ended := ended || out.exit.isSome
     machine := next
     steps := steps.push (sample next out)
@@ -191,7 +191,7 @@ def start (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
 /-- Advance the same shared model while preserving owner-qualified retries. -/
 def send (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim) (input : Windows.Input μ ρ)
     (mode : Runtime.Mode μ := .ordinary) : Result (Round σ μ ε ρ lim) := do
-  settle mode p (← Windows.step p r.machine input mode) r.clipboard (r.ended || input.lost)
+  settle mode p (← Windows.step p r.machine input mode) r.clipboard r.ended
 
 /-- The inputs that answer the pastes which text fields asked for in the last steps, each for the window
 that asked. Empty if the clipboard has no text. -/
@@ -244,7 +244,7 @@ continuation check after exactly the allowed number of iterations. -/
 def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (fuel : Nat)
     (current : Runtime.State σ μ lim × HostOutput μ ε) (steps : Array (Step μ ε))
     (clipboard : Option String) (ended : Bool) : Result (Machine σ μ ε lim) :=
-  match Runtime.permit ended current.1 current.2 with
+  match Runtime.permit current.1 current.2 with
   | .error e => .error e
   | .ok () => match Runtime.continuation (ρ := ρ) current.1 current.2 with
     | none => .ok ⟨current.1,current.2.retryCommands,steps,clipboard,ended || current.2.exit.isSome⟩
@@ -268,13 +268,13 @@ private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   induction xs generalizing first steps text ended with
   | nil =>
     unfold drain
-    cases Runtime.permit ended first.1 first.2 <;>
+    cases Runtime.permit first.1 first.2 <;>
       cases event : Runtime.continuation (ρ := ρ) first.1 first.2 <;>
       simp [List.forIn_nil,bind,Except.bind,pure,Except.pure,event,exhausted,
         throw,throwThe,MonadExceptOf.throw]
   | cons n xs ih =>
     rw [List.length_cons,drain]
-    cases asked : Runtime.permit ended first.1 first.2 with
+    cases asked : Runtime.permit first.1 first.2 with
     | error => rfl
     | ok =>
       simp only [List.forIn_cons]
@@ -284,7 +284,7 @@ private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
         dsimp only
         rw [← ih]
         simp only [bind,Except.bind]
-        cases Runtime.permit (ended || first.2.exit.isSome) (Runtime.stepWith mode p first.1 e first.2.retryCommands).1
+        cases Runtime.permit (Runtime.stepWith mode p first.1 e first.2.retryCommands).1
           (Runtime.stepWith mode p first.1 e first.2.retryCommands).2 <;> rfl
 
 /-- The first output is already part of the transcript before draining. -/
@@ -300,7 +300,7 @@ theorem send_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε lim)
     (event : HostInput μ ρ) (mode : Runtime.Mode μ) :
     send p m event mode =
       roundFrom mode p (Runtime.stepWith mode p m.state event m.pending) m.clipboard
-        (m.ended || event.lost) :=
+        m.ended :=
   settle_eq ..
 
 namespace Multi
@@ -313,7 +313,7 @@ budget are checked first. -/
 def drain (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (fuel : Nat)
     (current : Windows.Machine σ μ ε ρ lim × Windows.Output μ ε) (steps : Array (Sample μ ε))
     (clipboard : Option String) (ended : Bool) : Result (Round σ μ ε ρ lim) :=
-  match current.1.permit ended current.2 with
+  match current.1.permit current.2 with
   | .error e => .error e
   | .ok () =>
     if !current.1.busy then .ok ⟨current.1,steps,clipboard,ended || current.2.exit.isSome⟩
@@ -342,12 +342,12 @@ private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   induction xs generalizing first steps text ended with
   | nil =>
     unfold drain
-    cases first.1.permit ended first.2 <;> cases busy : first.1.busy <;>
+    cases first.1.permit first.2 <;> cases busy : first.1.busy <;>
       simp [List.forIn_nil,bind,Except.bind,pure,Except.pure,busy,exhausted,
         throw,throwThe,MonadExceptOf.throw]
   | cons n xs ih =>
     rw [List.length_cons,drain]
-    cases asked : first.1.permit ended first.2 with
+    cases asked : first.1.permit first.2 with
     | error => rfl
     | ok =>
       simp only [List.forIn_cons]
@@ -357,7 +357,7 @@ private theorem settle_eq (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
         simp only [Bool.not_true,Bool.false_eq_true,↓reduceIte]
         rw [← ih]
         simp only [bind,Except.bind,observe]
-        cases (Windows.resume p first.1 mode).1.permit (ended || first.2.exit.isSome)
+        cases (Windows.resume p first.1 mode).1.permit
           (Windows.resume p first.1 mode).2 <;> rfl
 
 theorem start_eq (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) :
@@ -367,7 +367,7 @@ theorem start_eq (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode :
 theorem send_eq (p : Program σ μ ε ρ) (r : Round σ μ ε ρ lim)
     (event : Windows.Input μ ρ) (mode : Runtime.Mode μ) :
     send p r event mode = (Windows.step p r.machine event mode >>= fun first =>
-      roundFrom mode p first r.clipboard (r.ended || event.lost)) := by
+      roundFrom mode p first r.clipboard r.ended) := by
   simp only [send,settle_eq]
 
 end Multi

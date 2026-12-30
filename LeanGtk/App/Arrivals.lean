@@ -397,6 +397,6 @@ theorem restrain_punctual (s : State σ μ lim) (a : Option Arrival) (raw : List
 
 /-- For a history this is the change of a driver that skipped samples. -/
 theorem restrain_between (late : Bool) (s : State σ μ lim) : Between late s (restrain late s) := by
-  cases late <;> exact ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩
+  cases late <;> exact ⟨.refl _,rfl,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩
 
 end LeanGtk.Runtime.Native

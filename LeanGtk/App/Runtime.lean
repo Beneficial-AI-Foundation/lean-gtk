@@ -8,7 +8,8 @@ import LeanGtk.Widgets.WindowChrome
 /-!
 # Single-window runtime (Plan.md §3.3, §4.1 S-7, §4.7 V-5/V-9/V-10, §4.8 A-5 through A-7)
 
-Use `Limits.WellFormed` limits for progress. Call `start` once. After each output, interpret accepted receipts in order. The
+Use `Limits.WellFormed` limits for progress. Call `start` once. After each output, interpret accepted
+receipts in order. The
 effect and task arrays are projections for hosts using separate channels.
 Pass `retryCommands` to the next step, including steps delivering acknowledgments,
 completions or clock samples that free capacity. A blocked command by itself
@@ -1108,34 +1109,28 @@ theorem allow_error {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight o
       (kind = .commands ∨ kind = .commandBytes ∨ kind = .activations ∨ kind = .nodes) :=
   Commands.Demand.check_error failed
 
-/-- Whether this input says that the window or its connection is gone. -/
-def _root_.LeanGtk.HostInput.lost : HostInput μ ρ → Bool
-  | .native (.window .closed) | .native (.window .disconnected) => true
-  | _ => false
-
-/-- `allow` with the turns that no host refuses, so that no end fails for a limit: the one with the last
-output, and every turn after that or after the window is gone. -/
-def permit (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε)
-    (weight : Weight out.retryCommands := .count _) : Result Unit :=
-  if out.exit.isNone && !ended then allow s out weight else .ok ()
+/-- `allow` with the one turn that no host refuses, so that no end fails for a limit: the one with the last
+output. A turn after the window is gone is asked like any other. -/
+def permit (s : State σ μ lim) (out : HostOutput μ ε) (weight : Weight out.retryCommands := .count _) :
+    Result Unit :=
+  if out.exit.isNone then allow s out weight else .ok ()
 
 /-- When a turn is admitted. -/
-theorem permit_iff (ended : Bool) (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
-    permit ended s out w = .ok () ↔ (out.exit = none → ended = false → allow s out w = .ok ()) := by
+theorem permit_iff (s : State σ μ lim) (out : HostOutput μ ε) (w : Weight out.retryCommands) :
+    permit s out w = .ok () ↔ (out.exit = none → allow s out w = .ok ()) := by
   unfold permit
-  cases out.exit <;> cases ended <;> simp
+  cases out.exit <;> simp
 
-/-- What is admitted in a window in use fits. -/
-theorem permit_fits {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
-    (ok : permit ended s out w = .ok ()) (more : out.exit = none) (here : ended = false) :
-    Fits s out.retryCommands out.retry := allow_fits ((permit_iff ..).mp ok more here)
+/-- What is admitted before the last output fits. -/
+theorem permit_fits {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    (ok : permit s out w = .ok ()) (more : out.exit = none) :
+    Fits s out.retryCommands out.retry := allow_fits ((permit_iff ..).mp ok more)
 
-/-- A refusal is that of `allow`, in a window in use. -/
-theorem permit_error {ended : Bool} {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
-    {e : Error} (failed : permit ended s out w = .error e) :
-    out.exit = none ∧ ended = false ∧ allow s out w = .error e := by
+/-- A refusal is that of `allow`, before the last output. -/
+theorem permit_error {s : State σ μ lim} {out : HostOutput μ ε} {w : Weight out.retryCommands}
+    {e : Error} (failed : permit s out w = .error e) : out.exit = none ∧ allow s out w = .error e := by
   unfold permit at failed
-  cases h : out.exit <;> cases ended <;> simp_all
+  cases h : out.exit <;> simp_all
 
 /-- Each receipt of a step is that of a command, or it is the open paste. -/
 theorem step_records (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -2327,7 +2322,8 @@ def State.rescaling (s : State σ μ lim) : Option Rat :=
 
 /-- What one call of the publisher did to the monitor and the pointer of a window. A published view is
 one observation of its tree, after a reset if the scale changed. The end of the window is one without a
-pointer. Everything else is none. -/
+pointer. Everything else is none. The last part is about the hold of the pointer. A published view ends it or
+leaves it with its approved press, and then nothing lies over a protected holder. -/
 def Watched (published ended : Bool) (s post : State σ μ lim) : Prop :=
   post.cfg.host = s.cfg.host ∧
   let cfg := Host.routing s.cfg.host []
@@ -2338,35 +2334,55 @@ def Watched (published ended : Bool) (s post : State σ μ lim) : Prop :=
     q.watch = Route.seen cfg (some {root, session := q.session, accept := s.cfg.host.routing.accept})
       (r.activation.tick lim s.host.clock.now).now
       (if s.rescaling.isSome then {} else r.gate,at') at'
-  else if ended then q.watch = Route.seen cfg (Route.context cfg r) r.activation.now r.watch none
-  else q.watch = r.watch
+      ∧ (q.grab = none ∨ q.hold = r.hold ∧ ∀ k, Grab.token r.grab = some k →
+        (k.owner.id.secureDefault || s.cfg.host.routing.secure k.owner.id) = true →
+          SecureAction.Uncovered root k.owner.id)
+  else if ended then
+    q.watch = Route.seen cfg (Route.context cfg r) r.activation.now r.watch none ∧ q.grab = none
+  else q.watch = r.watch ∧ q.hold = r.hold
 
 private theorem focus_watch (s : State σ μ lim) :
-    (applyFocus s).1.host.route.watch = s.host.route.watch ∧ (applyFocus s).1.cfg = s.cfg := by
+    ((applyFocus s).1.host.route.watch = s.host.route.watch ∧
+      (applyFocus s).1.host.route.hold = s.host.route.hold) ∧ (applyFocus s).1.cfg = s.cfg := by
   refine ⟨?_,(focus_told s).1⟩
   unfold applyFocus
   split
-  · rfl
-  · exact Prod.ext (Route.requestFocus_shows ..).2 ((Route.quiet_pointer (Host.routing _ _) _).1 _)
+  · exact ⟨rfl,rfl⟩
+  · exact ⟨Prod.ext (Route.requestFocus_shows ..).2 ((Route.quiet_pointer (Host.routing _ _) _).1 _),
+      (Route.quiet_hold (Host.routing _ _) _).1 _⟩
 
 private theorem installFrame_watch (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
     (bounded : f.front.surface.Bounded lim) (ended : Bool) :
     Watched true ended s (installFrame p s f bounded).state := by
-  refine ⟨by simp only [installFrame,(focus_watch _).2],f.snapshot.layout.root,?_,?_⟩
+  refine ⟨by simp only [installFrame,(focus_watch _).2],f.snapshot.layout.root,?_,?_,?_⟩
   · simp only [installFrame,focus_root,Host.present_root]
-  · simp only [installFrame,(focus_watch _).1,(focus_registration _).2,Host.present_watch,
+  · simp only [installFrame,(focus_watch _).1.1,(focus_registration _).2,Host.present_watch,
       (Host.present_registration _ _ _ _).2,Host.rescale_watch,Host.rescale_now,
       (Host.rescale_preserves _ _ _ _).1,(Host.rescale_preserves _ _ _ _).2.1]
     rw [show (Host.rescale s.cfg.host s.subscriptions _ _).state.route.pointer = _ from
       congrArg Prod.snd (Host.rescale_watch ..)]
     rfl
+  · have hold := Host.present_hold s.cfg.host s.subscriptions (Sub.resolve (· == .main) (p.subscriptions s.model))
+      (Host.enqueue s.dispatchHost (s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model)))).state
+      s.rescaling f.snapshot.layout.root
+    dsimp only at hold
+    have focus := fun t : State σ μ lim => (focus_watch t).1.2
+    rcases hold with gone | ⟨same,over⟩
+    · left
+      simp only [installFrame]
+      refine Option.map_eq_none_iff.mp ((congrArg Prod.fst (focus _)).trans ?_)
+      exact congrArg Grab.token gone
+    · right
+      refine ⟨?_,over⟩
+      simp only [installFrame,focus]
+      exact same
 
 /-- The end of a window, also of one that waits for its last callbacks. -/
 theorem shutdown_watch (s : State σ μ lim) : Watched false true s (shutdown s).state :=
-  ⟨rfl,Host.close_watch ..⟩
+  ⟨rfl,Host.close_watch ..,Host.close_grab ..⟩
 
 private theorem failed_watch (s : State σ μ lim) (e : Error) :
-    Watched false false s (failedFrame s e).state := ⟨rfl,rfl⟩
+    Watched false false s (failedFrame s e).state := ⟨rfl,rfl,rfl⟩
 
 /-- Every branch of the publisher of a single window. -/
 theorem publish_watch (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
@@ -2381,7 +2397,7 @@ theorem publish_watch (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Hos
       cases a : incoming.retry.isEmpty <;> cases b : w.state.host.queue.items.isEmpty <;>
         simp [a,b] at waits ⊢
     rw [open']
-    exact ⟨rfl,rfl⟩
+    exact ⟨rfl,rfl,rfl⟩
   rename_i settled
   have settled : incoming.retry.isEmpty = true ∧ w.state.host.queue.items.isEmpty = true := by
     simpa using settled
@@ -2513,11 +2529,13 @@ theorem publish_staged (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Ho
 
 /-! ## What a turn gives to the targets of the pointer (Plan.md §4.6 H-4, §3.3) -/
 
-/-- The deliveries of one input: those of the accepted events. Time, answers, a staged scale and local
-messages give none. -/
+/-- The deliveries of one input: those of the accepted events, and the cancellation of a press on a
+protected view that time ends. Answers, a staged scale and local messages give none. -/
 def inputSent (s : State σ μ lim) : HostInput μ ρ → List (Grab.Delivery μ lim)
   | .native raw => Route.batchSent (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
       s.host.clock.now [raw]
+  | .clock t => Route.clockSent (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
+      (s.host.clock.tick t).now
   | _ => []
 
 /-- One input leads from the grab before it to the grab after it. -/
@@ -2525,22 +2543,27 @@ theorem receiveInput_sent (p : Program σ μ ε ρ) (s : State σ μ lim) (e : H
     (h : s.host.route.Anchored) :
     Grab.Paired (Grab.token s.host.route.grab) (inputSent s e)
       (Grab.token (receiveInput p s e).state.route.grab) := by
-  have quiet (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) :
+  have quiet (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) (still : ∀ t, e ≠ .clock t) :
       (Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost
-        e).state.route.grab = s.host.route.grab := Host.input_grab _ _ _ _ e other
+        e).state.route.grab = s.host.route.grab := Host.input_grab _ _ _ _ e other still
   cases e with
   | native raw => exact Route.batch_sent _ s.dispatchHost.route _ [raw] h
+  | clock t =>
+    rw [show (receiveInput p s (.clock t)).state.route = _ from Host.clock_route _ _ _ _ t]
+    exact Route.clock_sent _ s.dispatchHost.route _ h
   | scale value =>
-    have : ∀ raw, s.heed (.scale value : HostInput μ ρ) ≠ .native raw := by
-      intro raw eq
-      simp only [State.heed] at eq
-      repeat' split at eq
-      all_goals cases eq
-    simp only [receiveInput,quiet _ this]
+    have : (∀ raw, s.heed (.scale value : HostInput μ ρ) ≠ .native raw) ∧
+        ∀ t, s.heed (.scale value : HostInput μ ρ) ≠ .clock t := by
+      constructor <;>
+      · intro raw eq
+        simp only [State.heed] at eq
+        repeat' split at eq
+        all_goals cases eq
+    simp only [receiveInput,quiet _ this.1 this.2]
     exact .nil _
   | _ =>
     rw [show (receiveInput p s _).state.route.grab = s.host.route.grab from
-      quiet _ (by intro _ eq; cases eq)]
+      quiet _ (by intro _ eq; cases eq) (by intro _ eq; cases eq)]
     exact .nil _
 
 /-- One input keeps the button of the holder among those that the validator counts as held. -/
@@ -2559,8 +2582,15 @@ theorem receiveInput_pressed (p : Program σ μ ε ρ) (s : State σ μ lim) (e 
         repeat' split at eq
         all_goals cases eq
       | _ => cases eq
-    have grab := Host.input_grab {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host
-      s.dispatchHost (s.heed e) other
+    have grab : (receiveInput p s e).state.route.grab = s.host.route.grab ∨
+        (receiveInput p s e).state.route.grab = none := by
+      by_cases time : ∃ t, s.heed e = .clock t
+      · obtain ⟨t,eq⟩ := time
+        simp only [receiveInput,eq]
+        rw [Host.clock_route]
+        exact ((Route.quiet_grab _ _).2.1 _).imp (·.2) (·.2)
+      · exact .inl (Host.input_grab {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host
+          s.dispatchHost (s.heed e) other fun t eq => time ⟨t,eq⟩)
     have still (i : HostInput μ ρ) (other : ∀ raw, i ≠ .native raw) :
         (Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost
           i).state.route.stream = s.host.route.stream := by
@@ -2574,7 +2604,9 @@ theorem receiveInput_pressed (p : Program σ μ ε ρ) (s : State σ μ lim) (e 
     have none : (receiveInput p s e).state.route.stream = s.host.route.stream := still _ other
     intro g held
     rw [none]
-    exact pressed g (grab.symm.trans held)
+    rcases grab with same | gone
+    · exact pressed g (same.symm.trans held)
+    · cases gone.symm.trans held
 
 /-- The deliveries of a published view with this tree. A new scale cancels first, so that nothing is left
 for the repair. -/

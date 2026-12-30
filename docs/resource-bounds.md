@@ -162,8 +162,8 @@ and a defined wait, timeout or failure path.
 
 | Asked for in review/PLAN.md §7 | Suites |
 |---|---|
-| One less, the limit and one more | `core.limit-triples` has an answer for each of the 34 limits, and a new limit does not compile without one. 23 refuse and are tested from both sides, `undo` keeps the newest, 10 bound a time, a quality or a turn. In whole sessions: `app.bounds`, `tree.depth`, `x11.display-bounds`, `wayland.display-bounds` |
-| A stalled peer | `x11.display-bounds` and `wayland.display-bounds`: one that stops, one that is slow, one that sends too much. `x11.multi` for a transfer and for IBus |
+| One less, the limit and one more | `core.limit-triples` has an answer for each of the 37 limits, and a new limit does not compile without one. 25 refuse and are tested from both sides, `undo` keeps the newest, 11 bound a time, a quality or a turn. In whole sessions: `app.bounds`, `tree.depth`, `x11.display-bounds`, `wayland.display-bounds` |
+| A stalled peer | `x11.display-bounds` and `wayland.display-bounds`: one that stops, one that is slow, one that sends too much. `x11.multi` for a transfer and for IBus. `pulse.loop` for the sound server: it takes no byte, then a few, then all, with one byte less than `maxUnsent`, exactly that and one more |
 | Many events at one reading of the clock | `app.bounds` with three, four and five gestures, and `Tests/Kit/Backlog.lean` with the loops of the other platforms |
 | Close and open again, many times | `x11.multi`: a hundred times at one reading of the clock, and the session keeps as much as after the first time. `wayland.display-bounds`: all objects given back and taken again five times |
 | Partial writes and drains | `app.bounds`: thirty ends of tasks with a full queue. `x11.display-bounds`: one short write each second |
@@ -227,10 +227,17 @@ Both would refuse a permission that the user gave. That would be safe, but
 65 536 presses, releases and keys within one `activationWindow` do not come from
 a person. A display client that makes synthetic input can cause this error.
 
-**The end.** After a lost connection, and for the last output of a run, nothing
-is refused. The end of a run must not fail for a limit, or cancellation
-and farewell effects would be lost. No new input arrives then, so the work is
-bounded by what waits already.
+**The end.** Only the turn with the last output is not asked, because the end of a run must not fail for a limit.
+It hands out what it has, no command waits after it, and the program gets no further turn (`last_output_final`).
+All other turns are asked, also those after a lost connection (7b.after). Before that they were not, and that was a
+hole: answers to effects still come then, and a program that answered each with two more effects grew without end.
+A program that stays within the limits does not notice the question (`x11_turn_checked`, `native_turn_checked`,
+`embed_step_admission`), so its last turns are what they were before, after an orderly close and after a loss. An
+orderly end carries out its last effects. On X11 a lost connection answers the commands that still wait as denied,
+as before. The one case
+that behaves differently now: the window is gone while the queue is so full that the farewell of the program does not
+fit. With `commands` = 10 that is a queue of 10 commands and one more in the farewell. Such a run ends with the
+limit error, as it does without the loss.
 
 **What a count does not bound.** The model σ, an application effect ε, a message
 μ, a reply ρ and the values that a function has captured can have any type and
@@ -249,7 +256,7 @@ Expiry goes through the records of a window, as before.
 **Where it holds.** In the drivers of all four systems. X11 asks
 `Windows.Machine.allow` for all windows of a session together, and the loops of
 one window ask `Runtime.allow` (7b.native). So do the two hosts that a caller drives
-(7b.embed), through `Runtime.permit` and `Windows.Machine.permit`, which add the exemptions for the end.
+(7b.embed), through `Runtime.permit` and `Windows.Machine.permit`, which leave out the turn with the exit code.
 
 | | `Embed` | `Headless` | `Headless.Multi` |
 |---|---|---|---|
@@ -257,7 +264,7 @@ one window ask `Runtime.allow` (7b.native). So do the two hosts that a caller dr
 | Commands and their text | per session, one window | per machine, one window | per machine, all windows together |
 | Activations | per window | per window | per window |
 | Over a limit | typed error, the caller has the session of before | typed error for the whole round, the caller has the machine of before | the same |
-| Not checked | the turn with the exit code, and all after it or after `closed` or `disconnected` | the same | the turn with the exit code, and all after it or after `disconnected` |
+| Not checked | the turn with the exit code | the same | the same |
 | Kept by the caller | operations, replies, arrivals and pixels, see [the guide](embedding.md) | `steps` of the last round, at most `eventQueue` + 1 budgets, each with its output and surface. Tasks and effects are data until the test answers | the same. `answer`, `fullScreen` and `replay` join the steps of several rounds, without a limit |
 | Messages outside the queue | per session, one window | none when a round returns | per machine, all windows together |
 | Subscriptions | the list of the window | the list of the window | each list alone: that of the application and that of each window |
@@ -271,7 +278,7 @@ Neither has a restricted start with a session: `Embed.startRestricted` always re
 | Place of the check | `State.commit` of `Backend/X11/Multi` | `commit` of `Backend/Wayland/Backend` | `commit` of `Backend/Win/Backend` | `commit` of `Backend/Mac/Backend` |
 | Commands and their text | per session | per window, the only one | same | same |
 | Activations | per window | per window | same | same |
-| Not checked | the last output; all after the connection is lost | the last output; all after the connection is lost | the last output; all after the window is gone | same as Win32 |
+| Not checked | the last output | the last output | the last output | the last output |
 | Tasks, effects and empty replies | `Jobs.State.issue` | same code | same code | same code |
 | Late answers that wait | `LateQueue` | none, this loop has no late answers | `LateQueue`, same code | `LateQueue`, same code |
 | Queue of the bus service | `XHost.Batch` | no bus service | no bus service | no bus service |
@@ -521,10 +528,10 @@ code, not a proof. The statements called `display_…`, `frame_…`, `partial_�
 |---|---|---|
 | Shortcuts and commands of `Route.Config`, given with the configuration | A limit. They are given once at the start, and no input changes them (`settings_never_change`). A typed limit is not simple: Win32, AppKit and the embedded session start without a common step that can fail, and most of the configuration are functions, which have no size. With a menu of AppKit the table is that of the menu, at most `nodes` rows (`Mac/Menu`) | **No.** Exclude them, like the model. Shortcuts from subscriptions count as subscriptions |
 | Model, messages, effects, replies, captured values, `Memory`, shells, interned data | Size cannot be measured | **No.** Name them as excluded |
-| Turns after the last output or after a lost connection | They are not checked, so their commands, activations, messages and subscriptions have no bound. The statements of the sum ask for a window or a connection in use | **No** |
-| Driver of X11 | The bytes that were read and not handed on (`Loop.State.buf`) and the staged input have only a statement for one plan, while an output waits (`partial_write_reads`). The queue for the bus service has a budget, and a step that exceeds it ends the service in its next turn. Until then the queue also has the commands of that step, up to `commands` for each of its outputs | **No** for these two. The queue within its budget is in the sum |
-| Lists that live until the next turn: `released` of the X11 session, `claims` and `refused` on Wayland, `requests` and `refused` on AppKit | A statement. Each output or turn empties them | **No** |
-| Indexes made from the tree on the screen: focus order, lifetimes, callbacks. The gesture that is open, the held buttons of the pointer | A statement. The indexes have entries for nodes of that tree, and `accepted_tree_depth` bounds the path of a gesture. Read in the code, not proved | **No** |
+| The state after the last output | Its activations and subscriptions. That turn is not asked, so a last input that brings a press and the end at once can leave one activation more than `activations`. No command and no message waits then, and no turn follows. Turns after a lost connection are checked (7b.after) | **No.** Every state before it is in the sum |
+| Driver of X11 | The queue for the bus service has a budget, and a step that exceeds it ends the service in its next turn. Until then the queue also has the commands of that step, up to `commands` for each of its outputs. To check before they are appended is no small change: the answers to these commands are made from the queue, and `Service.gather_queue` says that every command of the step is in it | **No** for the step that exceeds it. The queue within its budget is in the sum, and so is the input that was read (`x11_driver_input_bounded`) |
+| Lists that live until the next turn: `claims` and `refused` on Wayland, `requests` and `refused` on AppKit | A statement. Each output or turn empties them. For `released` of the X11 session `released_segments_reported` says so | **No** |
+| Indexes made from the tree on the screen: focus order, lifetimes, callbacks. The gesture that is open, the held buttons of the pointer | A statement about the kept state. For the focus of one tree there is one: `focus_scope_size`, an entry for each node and no more stops. The other indexes have entries for nodes of that tree too, and `accepted_tree_depth` bounds the path of a gesture. Read in the code, not proved | **No** |
 | Views of the last declaration of the windows (`declared`) | Their nodes. Only the number of windows is stated. The same views were built into the kept trees | **No** |
 | Loops of Win32 and AppKit: accessibility tables, input method, pasteboard, pasted texts, decoded events, work lists | A statement. Each single text has a limit when it comes in | **No** |
 | Sound loop: timers of the requests (`watch`), alarms, streams on the silent device | A statement. There is one for a request or a stream | **No** |
@@ -604,6 +611,7 @@ how large Lean's objects are.
 | Windows that take files, their marks, targets of a drag | Q, Q, Q | records | `x11_drop_windows_bounded` | |
 | Cursors, shapes of windows | 13, K | records | `x11_cursors_bounded` | |
 | Input method: keys, texts and decisions | Q, 2Q | records | `x11_input_method_bounded` | Its connection is one of those below |
+| Input that the driver has read for the next steps, from the display and from the input method | D together with what the session has not decoded, 65536 | bytes | `x11_driver_input_bounded` | At most two inputs are ready. The driver does not read what has no place |
 | Commands for the bus service, within its budget | Q with D bytes | commands, bytes | `service_queue_bounded` | See the table above for a step that exceeds it |
 | Messages of the bus service | Q | records | `x11_driver_total_bounded` | |
 
@@ -657,13 +665,13 @@ They are accessibility, dialogs and notifications, settings of the portal, and t
 | `work_total_bounded`, `bus_total_bounded`, `sound_total_bounded` | Tasks and effects, the four connections to other programs, the sound |
 | `program_total_bounded` | One host with all of the others, for the default limits |
 
-The first two lines are about a window or connection that is in use. Each sum has one value for each unit. Bytes of
+The first two lines hold until the last output, also after the window or the connection is gone. Each sum has one value for each unit. Bytes of
 text and protocols and bytes of pictures are apart. With the default limits the bounds are these numbers
 (`default_totals`):
 
 | Program | Records | Nodes | Glyph records | Bytes | Bytes of pictures |
 |---|---|---|---|---|---|
-| Any number of windows on X11 | 19 963 035 545 704 | 13 194 139 533 312 | 36 893 488 147 419 103 232 | 73 897 727 233 647 265 906 707 | 9 011 599 448 735 744 |
+| Any number of windows on X11 | 19 963 035 545 706 | 13 194 139 533 312 | 36 893 488 147 419 103 232 | 73 897 727 233 647 282 749 459 | 9 011 599 448 735 744 |
 | One window alone, on any host | 9 519 104 | 6 291 456 | 17 592 186 044 416 | 35 237 182 251 728 896 | 2 147 483 648 |
 | One window on Wayland, without its pools | 22 552 982 | 6 291 456 | 17 592 186 044 416 | 35 237 183 006 900 243 | 4 294 967 296 |
 | One window on Win32 | 19 095 632 | 6 291 456 | 17 592 186 044 416 | 35 237 182 755 242 003 | 2 147 483 648 |

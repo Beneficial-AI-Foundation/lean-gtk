@@ -65,7 +65,8 @@ S-4, S-7. What the X11 host asks before it keeps the result of a turn or carries
 turn is allowed exactly if the commands that it decided and the commands that still wait are together
 at most `commands`, the text in them is at most `commandBytes` bytes, no window has more than
 `activations` live user activations, the messages of all windows that found no room in their queues are at most
-`nodes`, and no list of subscriptions has a total over `nodes` (`subscription_total`). Otherwise the answer is a limit error that names an exceeded limit
+`nodes`, and no list of subscriptions has a total over `nodes` (`subscription_total`). Otherwise the answer
+is a limit error that names an exceeded limit
 with the size found. Nothing is dropped to make a turn fit. An application effect, a message and what a
 function has captured count as one command and no bytes, because their size cannot be measured. -/
 def turn_admission : Prop :=
@@ -87,11 +88,11 @@ S-7. In every run of a connection, from an ordinary start, a start with an input
 a restricted profile, the commands of all windows that wait are at most `commands` and have at most
 `commandBytes` bytes of text. So a program that issues commands faster than they can be carried out ends
 with the error of `turn_admission` and does not fill the memory. The command in the clipboard slot is
-one more. The bound is for a connection in use: after the connection is lost and after the last output
-no turn is refused, so that the end cannot fail for a limit. -/
+one more. The bound holds while the program runs, also after the connection is lost. Only the last output is not
+refused, so that the end cannot fail for a limit, and no turn follows it. -/
 def window_backlog_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : State σ μ ε ρ lim) reports,
-    Kept.Opened s → Turns s reports t → t.inUse = true →
+    Kept.Opened s → Turns s reports t → t.running = true →
     ∀ m, t.runtime = some m → m.waiting.length ≤ lim.commands ∧
       (m.waiting.map fun x => Commands.bytes x.2).sum ≤ lim.commandBytes
 
@@ -102,7 +103,7 @@ unexpired record is ever dropped for this: at the limit the turn is refused with
 statements about acceptance and expiry (`live_ledger_replay`, `window_mint_scope`) hold as they are. -/
 def activation_ledger_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : State σ μ ε ρ lim) reports,
-    Kept.Opened s → Turns s reports t → t.inUse = true →
+    Kept.Opened s → Turns s reports t → t.running = true →
     ∀ m, t.runtime = some m → ∀ (o : WindowRoster.Owner) w, m.state.windows[o]? = some w →
       ∃ records : List (UserActivation × Instant), records.length ≤ lim.activations ∧
         ∀ token time, w.host.route.activation.Recorded token time ↔ (token,time) ∈ records
@@ -142,7 +143,8 @@ def late_queue_bounded : Prop :=
 S-7, C-2. The commands that wait for the bus service of the X11 loop, in every loop state of a run that
 begins with an empty queue. While the service is within its budget they are at most `eventQueue`
 commands with `displayReply` bytes. A batch that goes over it is still kept whole, because the answers to
-its commands are made from the queue when the service ends. Then the queue is longer by at most the commands of that one batch, which
+its commands are made from the queue when the service ends. Then the queue is longer by at most the commands
+of that one batch, which
 `turn_admission` limits, and no later batch adds to it. The next turn of the service is an error, and
 with it the queue is gone. -/
 def service_queue_bounded : Prop :=
@@ -163,8 +165,8 @@ def service_queue_bounded : Prop :=
 /-! ## The same for the loops of one window (review/PLAN.md §7b)
 
 Wayland, Win32 and AppKit run `App/Runtime` for one window. `State.deferred` are the commands that wait in it,
-`State.inUse` says that the native window or connection is there and the last output has not been made, and
-`State.lost` that the window or connection is gone. -/
+`State.running` says that the last output has not been made. A program whose window or connection is gone still runs,
+until its last effects are out. -/
 
 /-- PRIMARY SPEC
 S-4, S-7. What the hosts of one window ask before they keep the result of a turn or carry out any of it. The
@@ -191,45 +193,70 @@ def native_turn_admission : Prop :=
 S-7. Where the three hosts ask. `Turned` is the end of a turn in the code, with any result of the runtime.
 `Settled` is the same without the check. A turn over a limit is an error, and nothing of it is kept or handed to
 the driver. A turn within the limits goes on as if there were no check, so a program that stays within them never
-meets it. Two turns are not checked, so that no end fails for a limit: the one with the last output, and
-every turn after the native window or the connection is gone. -/
+meets it, and its last effects are carried out also after the window or the connection is gone. One turn is not checked,
+so that no end fails for a limit: the one with the last output. -/
 def native_turn_checked : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (rt : Runtime.State σ μ lim) (out : HostOutput μ ε),
     (∀ (s : Wayland.Backend.State σ μ ε ρ lim) result, Wayland.Backend.Turned s rt out result ↔
-      if out.exit = none ∧ s.lost = false then
+      if out.exit = none then
         (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
           Runtime.allow rt out = .ok () ∧ Wayland.Backend.Settled s rt out result
       else Wayland.Backend.Settled s rt out result) ∧
     (∀ (s : Win.Backend.State σ μ ε ρ lim) result, Win.Backend.History.Turned s rt out result ↔
-      if out.exit = none ∧ s.lost = false then
+      if out.exit = none then
         (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
           Runtime.allow rt out = .ok () ∧ Win.Backend.History.Settled s rt out result
       else Win.Backend.History.Settled s rt out result) ∧
     ∀ (s : Mac.Backend.State σ μ ε ρ lim) result, Mac.Backend.Turned s rt out result ↔
-      if out.exit = none ∧ s.lost = false then
+      if out.exit = none then
         (∃ why, Runtime.allow rt out = .error why ∧ result = .error why) ∨
           Runtime.allow rt out = .ok () ∧ Mac.Backend.Settled s rt out result
       else Mac.Backend.Settled s rt out result
+
+/-- PRIMARY SPEC
+S-7. Where the host of X11 asks: as `native_turn_checked`, for the machine of all windows. So the last
+turns of a program that stays within the limits are what they would be without the question, also after the
+connection is
+lost. Only the last output is not asked. -/
+def x11_turn_checked : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (out : Windows.Output μ ε) result, Kept.Turned s rt out result ↔
+      if out.exit = none then
+        (∃ why, rt.allow out = .error why ∧ result = .error why) ∨ rt.allow out = .ok () ∧ Kept.Settled s rt out result
+      else Kept.Settled s rt out result
+
+/-- PRIMARY SPEC
+S-7. The last output is the last turn of the program. On X11 every later step only finishes the connection and hands
+out no output of the program. On Wayland, Win32 and AppKit a later step is an error. So the one turn that no
+limit checks
+cannot be followed by another one. -/
+def last_output_final : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits),
+    (∀ (s t : State σ μ ε ρ lim) i out, s.running = false → step s i = .ok (t,out) →
+      t.running = false ∧ out.outputs = #[]) ∧
+    (∀ (s : Wayland.Backend.State σ μ ε ρ lim) i, s.running = false → ∃ e, Wayland.Backend.step s i = .error e) ∧
+    (∀ (s : Win.Backend.State σ μ ε ρ lim) i, s.running = false → ∃ e, Win.Backend.step s i = .error e) ∧
+    ∀ (s : Mac.Backend.State σ μ ε ρ lim) i, s.running = false → ∃ e, Mac.Backend.step s i = .error e
 
 /-- What the three loops can reach from their real start: the state of the window in the loop, the commands that
 wait and the messages that found no room in the queue, whatever the system, the jobs and the clock have
 answered. -/
 inductive NativeWindow {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) :
-    (inUse : Bool) → Runtime.State σ μ lim → List (Cmd μ ε) → List (Host.Pending μ) → Prop where
+    (running : Bool) → Runtime.State σ μ lim → List (Cmd μ ε) → List (Host.Pending μ) → Prop where
   | wayland {τ δ : Type} {cfg mode} {s : Wayland.Loop.State σ μ ε ρ τ δ lim} {desk rt}
       (run : Wayland.Loop.History p cfg mode s desk) (started : s.program.runtime = some rt) :
-      NativeWindow p s.program.inUse rt s.program.deferred s.program.leftover
+      NativeWindow p s.program.running rt s.program.deferred s.program.leftover
   | win {τ ω : Type} {cfg mode} {driver : Win.Loop.Ops (EStateM Error ω) μ ε ρ τ} {initial past}
       {s : Win.Loop.State σ μ ε ρ τ lim} {w b}
       (run : Win.Loop.Transfer.Steps p cfg mode driver initial past s w) (opened : s.backend? = some b) :
-      NativeWindow p b.inUse b.runtime b.deferred b.leftover
+      NativeWindow p b.running b.runtime b.deferred b.leftover
   | mac {τ : Type} {cfg mode services} {s : Mac.Loop.State σ μ ε ρ τ lim} {b}
       (run : Mac.Loop.Dispatch.Reachable p cfg mode services s) (opened : s.program = some b) :
-      NativeWindow p b.inUse b.runtime b.deferred b.leftover
+      NativeWindow p b.running b.runtime b.deferred b.leftover
 
 /-- PRIMARY SPEC
 S-7. In every state that the loop of Wayland, Win32 or AppKit reaches from its start, the commands that wait are at
-most `commands` and have at most `commandBytes` bytes of text, as long as the window is in use. So a program
+most `commands` and have at most `commandBytes` bytes of text, as long as the program runs. So a program
 that issues commands faster than they can be carried out ends with the error of `native_turn_admission` and does
 not fill the memory. -/
 def native_backlog_bounded : Prop :=
@@ -296,11 +323,10 @@ def field_pastes_bounded : Prop :=
 
 /-! ## The hosts that a caller drives -/
 
-/-- The questions of `native_turn_admission` for one window, with the end as the exception: after the exit
-code or the loss of the window nothing is refused. -/
-def Permitted {σ μ ε : Type} {lim : Limits} (ended : Bool) (s : Runtime.State σ μ lim)
-    (out : HostOutput μ ε) : Prop :=
-  out.exit = none → ended = false →
+/-- The questions of `native_turn_admission` for one window, with the end as the exception: a turn with the exit
+code is not refused. -/
+def Permitted {σ μ ε : Type} {lim : Limits} (s : Runtime.State σ μ lim) (out : HostOutput μ ε) : Prop :=
+  out.exit = none →
     out.retryCommands.length + out.records.length ≤ lim.commands ∧
     (out.retryCommands.map Commands.bytes).sum +
       (out.records.map fun r => Commands.bytes r.command).sum ≤ lim.commandBytes ∧
@@ -318,18 +344,20 @@ about any session and any input in the right order. The step succeeds exactly if
 decided and those that still wait are at most `commands` with at most `commandBytes` bytes of text, and the
 window has at most `activations` live user activations. The messages that found no room and the total of the
 subscriptions are at most `nodes` each. Otherwise it is a limit error, and the host has
-only the session of before. Turns after the end and the turn with the exit code are not refused. The second
+only the session of before. The turn with the exit code is not refused, and every other turn is asked, also
+after the window
+is gone. The second
 clause is the same for `startChecked`, which otherwise gives the result of `start`. -/
 def embed_step_admission : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits),
     (∀ (s : Embed.Session σ μ ε ρ lim) input next, s.select input = .ok next →
       let turn := Runtime.step s.program s.state next s.deferred
-      ((∃ result, s.step input = .ok result) ↔ Permitted (s.ended || next.lost) turn.1 turn.2) ∧
+      ((∃ result, s.step input = .ok result) ↔ Permitted turn.1 turn.2) ∧
       ∀ e, s.step input = .error e → LimitRefusal lim e) ∧
     ∀ (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) model commands,
       let turn := Runtime.startOwned p cfg model commands
       (Embed.startChecked p cfg model commands = .ok (Embed.start p cfg model commands) ↔
-        Permitted false turn.1 turn.2) ∧
+        Permitted turn.1 turn.2) ∧
       ∀ r, Embed.startChecked p cfg model commands = r → match r with
         | .ok result => result = Embed.start p cfg model commands
         | .error e => LimitRefusal lim e
@@ -337,7 +365,7 @@ def embed_step_admission : Prop :=
 /-- PRIMARY SPEC
 S-7, V-9. In every run of an embedded session, whatever its host calls and also with refused calls between, the
 session keeps at most `commands` commands with at most `commandBytes` bytes of text and at most `activations`
-user activations, until the end. The run began with `startChecked`, or at least one step after a plain `start`
+user activations, until the exit code. The run began with `startChecked`, or at least one step after a plain `start`
 was accepted. A plain `start` has no answer to give, so before that step the session has what the start
 commands made. -/
 def embed_backlog_bounded : Prop :=
@@ -393,7 +421,7 @@ def headless_admission : Prop :=
 /-- PRIMARY SPEC
 S-7, V-9. In every script without a display, for one window and for several, a machine that the script gets
 keeps at most `commands` commands with at most `commandBytes` bytes of text, and each window at most
-`activations` user activations, until the end: the exit code, or the loss of the only window or of the
+`activations` user activations, until the exit code, also after the loss of the only window or of the
 connection. The script uses the public calls and does not edit the machine. -/
 def headless_backlog_bounded : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ),

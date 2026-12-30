@@ -93,11 +93,11 @@ def screen_text_bounded_hosts : Prop :=
 /-- PRIMARY SPEC
 S-4, S-6. The same in every state that a host can reach: for every window of a set of windows, also on an X11
 connection where each read of the clipboard needs its own grant, and for the one window of Wayland, Win32 and
-AppKit, in use or not. -/
+AppKit, also after the last output. -/
 def kept_screen_bounded : Prop :=
   (∀ (σ μ ε ρ : Type) (lim : Limits) (m : Windows.Machine σ μ ε ρ lim), KeptWindows m →
     ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → TextBounded w.host) ∧
-  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) inUse (rt : Runtime.State σ μ lim) waiting left,
-    NativeWindow p inUse rt waiting left → TextBounded rt.host
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) running (rt : Runtime.State σ μ lim) waiting left,
+    NativeWindow p running rt waiting left → TextBounded rt.host
 
 end LeanGtk.Spec

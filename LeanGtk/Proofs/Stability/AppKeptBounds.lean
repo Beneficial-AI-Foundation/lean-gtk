@@ -37,7 +37,7 @@ theorem mac_session {σ μ ε ρ τ : Type} {lim : Limits} {s : Mac.Loop.State �
 
 /-- Each of the loops records a run of `Runtime.Native`. -/
 theorem native_window_kept_bounded : Spec.native_window_kept_bounded := by
-  intro σ μ ε ρ lim p inUse rt waiting left h
+  intro σ μ ε ρ lim p running rt waiting left h
   cases h with
   | wayland run started =>
     obtain ⟨_,_,_,_,_,_,_,_,native⟩ := run.native started
@@ -63,7 +63,7 @@ theorem settings_never_change : Spec.settings_never_change := by
   refine ⟨(all ⟨.main,0⟩).choose_spec.1,fun o w stored => ?_⟩
   obtain ⟨_,_,h⟩ := all o
   rw [stored] at h
-  exact h.2.2.2
+  exact h.2.2.2.1
 
 /-- By `ScrollMotion.State.update_whole`. -/
 theorem scroll_tracks_kept : Spec.scroll_tracks_kept := by

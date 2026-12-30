@@ -312,6 +312,13 @@ import LeanGtk.Spec.Stability.X11Waiting
 import LeanGtk.Proofs.Stability.X11Waiting
 import LeanGtk.Spec.Stability.Total
 import LeanGtk.Proofs.Stability.Total
+import LeanGtk.Tree.Cover
+import LeanGtk.App.LoginFrame
+import LeanGtk.App.LoginChange
+import LeanGtk.Spec.Privacy.LoginFrame
+import LeanGtk.Proofs.Privacy.LoginFrame
+import LeanGtk.Spec.Privacy.LoginStep
+import LeanGtk.Proofs.Privacy.LoginStep
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

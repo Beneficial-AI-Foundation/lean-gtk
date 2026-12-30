@@ -38,15 +38,19 @@ The reasons, and what protects you meanwhile, are in
   * B-9, P-7, M-11: programs against real servers, golden images, and the sound paths compared.
 * **Partly proved:**
   * S-4, no recursion so deep that it exhausts the stack: proved for the views of a window, which
-    are refused if they are too deep. Not for what a program does with a view before that
-    (`View.map` overflows a stack of 1 MiB at 10 000 levels), nor for all other code. A suite
-    runs the loops over large data on a stack of 1 MiB.
+    are refused if they are too deep. What the toolkit does with a view before that, such as
+    `View.map`, uses no stack for each level. Not proved for all compiled code: a suite lists every
+    function that recurses and fails for a new one, and another runs the loops over large data
+    on a stack of 1 MiB. `List.foldlM` and `Nat.forM` of the Lean library overflow such a stack
+    in a view builder from about 30 000 rounds; `for` does not.
   * S-6, linear work: not for all decoders, by a factor of the depth for hit testing, and
     [not for one kind of view](#speed).
-  * S-7, bounded storage: only for the named queues and caches.
-    The X11 input queue starts empty. Each successful step preserves the eventQueue
-    bound on expanded application inputs across all windows. The proof covers ordinary
-    and IBus startup. It places no bound on application message payload sizes.
+  * S-7, bounded storage: the queues, windows, texts, services and sound that a program keeps have
+    a limit each, and their sum has one too (`program_total_bounded`). With the default limits this
+    sum is far above any real use. It says that these parts cannot grow without end, and
+    nothing about the size of the process. Some lists have no proved limit, and neither has what
+    the program itself allocates, such as its messages. The table in
+    [resource-bounds.md](resource-bounds.md) names them.
   * G-4 and G-5, drawing: number ranges of some fast paths; curves so large that 512 chords do not
     reach the tolerance.
   * T-5, L-8, L-9: some font tables that no widget uses; size rules of controls other than buttons
@@ -55,7 +59,10 @@ The reasons, and what protects you meanwhile, are in
   * H-8: that a press which waited while the program was busy was made after the rest on a protected
     button, if the display gives no time stamp with it. Then it counts as made when it was read. The stamps
     are checked on all systems (`press_made`, `wayland_made`, `win_made`, `mac_made`), with the limits in
-    [publications.md](publications.md) §4.
+    [publications.md](publications.md) §4. Also open: that the release sends the message that the button had
+    at the press. If the program changes only the message meanwhile, the new one is sent. Proved is that the
+    press was shorter than `Limits.secureHold` (10 s) and that no published view covered a part of the button
+    (`secure_hold_reachable`, `native_secure_hold`).
   * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
     For RandR the first pending request expecting a reply fixes the operation and
@@ -472,8 +479,8 @@ For an older revision it must match the enabled row to its current group,
 key, title and shortcut hint. It dispatches the current handler. The shim
 remains responsible for reporting the physical cause accurately.
 
-The [resource inventory](resource-bounds.md) records which queues and traversals
-still require limits or preservation proofs for S-7.
+The [resource inventory](resource-bounds.md) lists every queue and traversal with its limit, and in a
+table of its own those that have none (S-7).
 
 On a private display, [the clipboard peer](../scripts/test-restricted-hello.py) compares
 the day and evening frames with ordinary Hello and watches both PRIMARY and CLIPBOARD
