@@ -28,6 +28,11 @@ apart from stale documents.
    the test sees the same with and without a restriction. The claim `hello.clipboard` is about this program. The file is
    correct today. *Repair:* put the launch line under the digests of `scripts/test-capability-coverage.py`, or state in Lean
    that `main` is the restricted launch.
+   **Repaired** in 10.fix.guards, in both ways. `main_restricted` and `main_x11` are theorems in `apps/RestrictedHello.lean`
+   itself, so the program does not compile if `main` starts Hello in another way. `main_sealed` does the same for
+   `apps/SealedHello.lean`. The launch lines and `App.runRestricted` and `App.runSealed` have a digest with controls in
+   `scripts/test-capability-coverage.py`. The change that I had planted now stops the build and the script. The sign-in
+   program has no executable yet, so it has no launch line.
 
 3. **Two rules of the sandbox can be removed and every behaviour test passes.** Landlock is the second wall behind the
    filter for system calls. I removed its rules for abstract sockets and signals (`scopes`), and then those for TCP
@@ -36,11 +41,15 @@ apart from stale documents.
    digest in `docs/restricted-policy.json` asks for a review; no test says what is wrong. `docs/restricted-linux.md` says "Landlock refuses abstract
    sockets again" and that it refuses signals again, and does not say that this is untested in the finished program.
    *Repair:* two more mutations with a launcher whose first filter permits these calls, or a sentence in the document.
+   **Repaired** in 10.fix.guards. The mutations `no-scopes` and `no-tcp-rules` of `scripts/test-restricted.sh` start behind
+   a first filter that permits everything. With the unchanged rules Landlock alone refuses an abstract socket, a signal, and
+   `bind` and `connect` of TCP there, and each mutation is found by exactly these checks. The launcher of the product is unchanged.
 
 4. **The sandbox is never tested by CI, and the documents for users do not say so.** The Linux machine of CI is x86-64, where
    the sandbox scripts skip. All evidence comes from one aarch64 machine. The ledger says this clearly.
    `docs/restricted-linux.md` says only that one machine was tested. A change that breaks the sandbox is green
    in CI. *Repair:* one sentence there and in `docs/safety.md`, or a CI job on arm64 Linux.
+   **Repaired** in 10.fix.guards: `docs/restricted-linux.md` (limits of a pinned installation) and `docs/safety.md` say it.
 
 ## Small findings
 

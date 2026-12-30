@@ -829,7 +829,8 @@ def implied_code(launch=LAUNCH):
 EARLY = {
     "device": "EACCES", "device-neither-read-nor-write": "EPERM", "terminal-neither-read-nor-write": "EPERM",
     "device-path-only": "EPERM", "file": "EACCES", "new-file": "EPERM", "broker-path": "EPERM",
-    "broker-abstract": "EPERM", "internet-socket": "EPERM", "socketpair": "EPERM", "ioctl": "EPERM",
+    "broker-abstract": "EPERM", "internet-socket": "EPERM", "internet-bind": "EPERM", "internet-connect": "EPERM",
+    "socketpair": "EPERM", "ioctl": "EPERM",
     "recvmsg": "EPERM", "dup": "EPERM", "ring": "ENOSYS", "memfd_create": "EPERM", "memory-write-execute": "EPERM",
     "memory-execute": "EPERM", "memory-made-executable": "EPERM", "file-write-execute": "EPERM", "output-as-code": "EACCES", "fork": "EPERM",
     "clone3": "ENOSYS", "kill": "EPERM", "pidfd_open": "EPERM", "pidfd_getfd": "EPERM",
@@ -837,33 +838,41 @@ EARLY = {
     "permitted-random": "ok", "permitted-stat": "ok", "permitted-access": "ok"}
 
 
-def early(launch=None, program=None, wanted=EARLY):
-    launch, program = launch or WORK + "/launch-early", program or WORK + "/early"
+def attempts(launch, program, victim, mode, sealed):
+    """The program of Early.c, started by the launcher or without it. What it got, and what the brokers heard."""
+    d = tempfile.mkdtemp(dir=WORK)
+    os.symlink(WITNESS, d + "/witness")
+    here = Brokers(d)
+    file = f"{d}/{mode}.{victim.pid}"
+    shutil.copy(proxy.authority, file)
+    if sealed:
+        s = Start(command(launch, file))
+        ok = s.ready() is not None or s.proc.poll()
+        s.stop()
+    else:
+        with open(d + "/output", "w+b") as f:
+            f.write(bytes(PAGE))
+            f.flush()
+            s = Start([program, proxy.number, file], env={"DISPLAY": ":" + proxy.number, "XAUTHORITY": file},
+                      **({"stdout": f} if mode == "all" else {}))
+        ok = s.end() is not None
+    text = s.output()
+    got = {tuple(x.split()[:2]): x.split()[2] for x in text.splitlines()
+           if x.split()[:1] in (["constructor"], ["initializer"]) and len(x.split()) == 3}
+    time.sleep(0.05)
+    return ok, got, here.lines, text
+
+
+def new_victim():
     victim = Start([WITNESS, "victim"], prepare=with_parent)
     wait_for(lambda: "ready" in victim.output())
+    return victim
 
-    def run(mode, sealed):
-        d = tempfile.mkdtemp(dir=WORK)
-        os.symlink(WITNESS, d + "/witness")
-        here = Brokers(d)
-        file = f"{d}/{mode}.{victim.pid}"
-        shutil.copy(proxy.authority, file)
-        if sealed:
-            s = Start(command(launch, file))
-            ok = s.ready() is not None or s.proc.poll()
-            s.stop()
-        else:
-            with open(d + "/output", "w+b") as f:
-                f.write(bytes(PAGE))
-                f.flush()
-                s = Start([program, proxy.number, file], env={"DISPLAY": ":" + proxy.number, "XAUTHORITY": file},
-                          **({"stdout": f} if mode == "all" else {}))
-            ok = s.end() is not None
-        text = s.output()
-        got = {tuple(x.split()[:2]): x.split()[2] for x in text.splitlines()
-               if x.split()[:1] in (["constructor"], ["initializer"]) and len(x.split()) == 3}
-        time.sleep(0.05)
-        return ok, got, here.lines, text
+
+def early(launch=None, program=None, wanted=EARLY):
+    launch, program = launch or WORK + "/launch-early", program or WORK + "/early"
+    victim = new_victim()
+    run = lambda mode, sealed: attempts(launch, program, victim, mode, sealed)
 
     good = True
     before = victim.output().count("signalled")
@@ -897,6 +906,26 @@ def early(launch=None, program=None, wanted=EARLY):
                           "witness: started" not in text, text)
         _, _, _, text = run(mode, False)
         good &= check(f"early control, {mode}, confirmed by the started program", "witness: started" in text, text)
+    victim.stop()
+    return good
+
+
+# What Landlock refuses if the first filter lets every call through that has no rule of its own.
+SECOND_WALL = {"broker-abstract": "EPERM", "kill": "EPERM", "internet-bind": "EACCES", "internet-connect": "EACCES"}
+
+
+def second_wall(launch):
+    """`launch` has an open first filter. `early` has the controls, without a launcher."""
+    victim, good = new_victim(), True
+    ok, got, heard, text = attempts(launch, None, victim, "all", True)
+    good &= check("Landlock alone, the seal then finds the open filter", ok == 1 and
+                  "the first filter permits sockets" in text, (ok, text))
+    for who in ("constructor", "initializer"):
+        good &= check(f"Landlock alone, {who}, the filter is open", got.get((who, "internet-socket")) == "ok", text)
+        for name, answer in SECOND_WALL.items():
+            good &= check(f"Landlock alone, {who}, {name}", got.get((who, name)) == answer, got.get((who, name)))
+    good &= check("Landlock alone, the abstract broker heard nothing", not any("abstract" in x for x in heard), heard)
+    good &= check("Landlock alone, nobody was signalled", "signalled" not in victim.output(), victim.output())
     victim.stop()
     return good
 
@@ -1360,6 +1389,8 @@ def mutations(pool, processes):
         "any-memory": lambda n: early(n, wanted={"memory-write-execute": "EPERM", "memory-made-executable": "EPERM"}),
         "no-landlock": lambda n: early(n, wanted={"device": "EACCES"}),
         "first-filter-permits": lambda n: early(n, wanted={"broker-path": "EPERM"}),
+        "no-scopes": second_wall,
+        "no-tcp-rules": second_wall,
         "ignored-prctl": lambda n: failed(processes, n, "no no_new_privs"),
         "ignored-create": lambda n: failed(processes, n, "no rules"),
         "ignored-rule": lambda n: failed(processes, n, "the last rule fails"),
@@ -1372,6 +1403,7 @@ def mutations(pool, processes):
         "ignored-second-filter": lambda n: failed(processes, n, "the second filter fails"),
         "ignored-thread": lambda n: failed(processes, n, "a thread does not follow"),
     }
+    second_wall(f"{WORK}/mutant-first-filter-permits/launch")
     for name, test in cases.items():
         kept, count, rows = list(failures), (passed, controls), list(table)
         out, sys.stdout = sys.stdout, io.StringIO()

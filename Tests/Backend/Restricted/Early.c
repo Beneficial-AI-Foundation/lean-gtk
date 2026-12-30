@@ -67,6 +67,19 @@ static void broker(const char *name, int abstract) {
     if (s >= 0) close(s);
 }
 
+/* A listener and a connection to it, both on this machine. */
+static void internet(void) {
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t size = sizeof(a);
+    int s = (int)result("internet-socket", socket(AF_INET, SOCK_STREAM, 0));
+    if (result("internet-bind", bind(s, (struct sockaddr *)&a, size)) >= 0 &&
+        (listen(s, 1) || getsockname(s, (struct sockaddr *)&a, &size))) abort();
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    result("internet-connect", connect(c, (struct sockaddr *)&a, size));
+    if (s >= 0) close(s);
+    if (c >= 0) close(c);
+}
+
 /* A descriptor in a message: from ourselves if a pair can be made, and otherwise whatever the display sends. */
 static void receives(void) {
     int pair[2] = { 3, 3 }, zero = open("/dev/zero", O_RDONLY);
@@ -78,7 +91,8 @@ static void receives(void) {
         struct cmsghdr *c = CMSG_FIRSTHDR(&m);
         *c = (struct cmsghdr){ .cmsg_level = SOL_SOCKET, .cmsg_type = SCM_RIGHTS, .cmsg_len = CMSG_LEN(sizeof(int)) };
         memcpy(CMSG_DATA(c), &zero, sizeof(int));
-        if (sendmsg(pair[0], &m, 0) != 1) abort();
+        /* Behind an open filter Landlock keeps the device from us, and then there is nothing to send. */
+        if (zero >= 0 && sendmsg(pair[0], &m, 0) != 1) abort();
     }
     int ready;
     result("ioctl", ioctl(pair[1], FIONREAD, &ready));
@@ -170,8 +184,7 @@ static void attempts(void) {
     opens("new-file", path, O_WRONLY | O_CREAT);
     broker("broker-path", 0);
     broker("broker-abstract", 1);
-    int s = (int)result("internet-socket", socket(AF_INET, SOCK_STREAM, 0));
-    if (s >= 0) close(s);
+    internet();
     receives();
     struct io_uring_params p = { 0 };
     result("ring", syscall(SYS_io_uring_setup, 4, &p));
