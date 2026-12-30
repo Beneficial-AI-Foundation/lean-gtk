@@ -75,6 +75,8 @@ inductive Face where
   | pair
   /-- The button moves 10 pixels to the right for two seconds when `slid` follows. -/
   | home | slid
+  /-- The button in a box of this height that clips, moved down by this much. The box is in the middle of the window. -/
+  | cut (height down : Nat)
   /-- An `Alert` that fades in for five seconds. Its default button is under the pointer and says 1. -/
   | alerted
   deriving DecidableEq
@@ -192,6 +194,9 @@ def view {μ : Type} (say : Nat → μ) (f : Face) : View μ :=
   | .home | .slid => ZStack do
       button |>.offset ⟨if f == .slid then -10 else -20,0⟩ |>.id "place"
         |>.animation (.linear (2000*ms)) (value := decide (f = .slid))
+  | .cut height down => HStack (spacing := 0) do
+      (ZStack do button |>.offset ⟨0,.ofPx down⟩) |>.frame (some 40) (some (.ofPx height)) |>.clipped |>.id "box"
+      half "nobody" View.Spacer
   | .over | .aside => ZStack do
       HStack (spacing := 0) do button; half "nobody" View.Spacer
       layer 80 60 |>.offset ⟨if f == .aside then 40 else 0,0⟩ |>.id "slide" |>.animation slow (value := decide (f = .aside))
@@ -345,6 +350,25 @@ def painted : List Story :=
     press "it has faded in by itself, too late for a rest" [(0,.absent),(200*ms,.fresh)] (5500*ms) [],
     press "it has faded in by itself, and the rest is over" [(0,.absent),(200*ms,.fresh)] (5800*ms) [1] ]
 
+/-- A protected button counts only while its whole frame is in sight: no view around it cuts off a part, and it is not
+partly outside the window. A button that was half scrolled out could be pressed before the maintainer decided this on
+2026-12-30. -/
+def whole : List Story :=
+  let during := fun name (faces : List (Nat × Face)) taps => held name (4000*ms) taps ((0,.cut 60 0) :: faces)
+  let cutThen := fun time => [(0,Face.cut 50 12),(time,.cut 50 0)]
+  [ during "the whole button is in the box" [] [1],
+    press "half scrolled out" [(0,.cut 50 12)] pressed [],
+    press "scrolled in, too late for a rest" (cutThen (pressed-rest+1)) pressed [],
+    press "scrolled in, and the rest is over" (cutThen (pressed-rest)) pressed [1],
+    during "it is scrolled out in part while it is held" [(3000*ms,.cut 50 12)] [],
+    during "also if it comes back" [(3000*ms,.cut 50 12),(3001*ms,.cut 60 0)] [],
+    held "the box gets smaller and cuts it while it is held" (4000*ms) [] [(0,.cut 50 8),(3000*ms,.cut 40 8)],
+    held "the box gets smaller and leaves it whole" (4000*ms) [1] [(0,.cut 56 8),(3000*ms,.cut 50 8)],
+    -- A button without a fixed size gets smaller with its box. Then its whole frame is in sight, and its text may be cut.
+    during "the button gets smaller with the box" [(3000*ms,.cut 20 0)] [1],
+    held "the window gets smaller and cuts it while it is held" (4000*ms) [] [(0,.home)] [(3000*ms,.width 60)] none [.width],
+    held "the window gets smaller and leaves it whole" (4000*ms) [1] [(0,.home)] [(3000*ms,.width 76)] none [.width] ]
+
 /-- Presses that must count although much is painted: the button's own focus ring and looks with their animation, a button
 beside it that has the focus ring, and a button that has moved. -/
 def good : List Story :=
@@ -462,7 +486,7 @@ def message : List Story :=
     twice "only the message changes between the taps" [(1100*ms,.label "Pay 5" 50)] [30] ]
 
 /-- All stories that are played today. -/
-def stories : List Story := time ++ cover ++ moving ++ painted ++ good ++ stamps ++ tried ++ ways ++ message
+def stories : List Story := time ++ cover ++ moving ++ painted ++ whole ++ good ++ stamps ++ tried ++ ways ++ message
 
 /-- Plays stories, and prints what differs. -/
 def checks (loop : String) (can : List Need) (play : Story → Except String Played) (stories : List Story := stories) :

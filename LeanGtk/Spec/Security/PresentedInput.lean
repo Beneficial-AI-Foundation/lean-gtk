@@ -518,7 +518,8 @@ def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) 
 
 /-- What a window shows after a publication. The router has a tree with the composition `v` in it, and the screen has the
 pixels of the drawing `d`. In `d` nothing lies over a view that the tree leaves uncovered, nor over a protected view that
-still holds the pointer, and such a view is not just coming (`Composition.Bare`): at every pixel of its visible frame, what
+still holds the pointer, and such a view is not just coming (`Composition.Bare`): its whole frame is
+inside the window and inside each view around it that clips, and at every pixel of the frame, what
 is painted after the view changes no colour, so the colour is what the view itself paints there over some ground. -/
 def Unpainted {σ μ : Type} {lim : Limits} (cfg : Runtime.Config μ lim) (s : Runtime.State σ μ lim) : Prop :=
   ∃ root v b d, s.host.route.root = some root ∧ root.composition = some v ∧ s.front = some b ∧
@@ -529,8 +530,9 @@ def Unpainted {σ μ : Type} {lim : Limits} (cfg : Runtime.Config μ lim) (s : R
 /-- PRIMARY SPEC
 H-4, H-8, R-1. **Nothing is painted over a protected target that is pressed.** Every published view of a window, from
 any state and in full screen too, puts a tree into the router together with the drawing on the screen. If a press is
-permitted on this tree, or a hold goes on in it, then at every pixel of the visible frame of the target the screen has
-what the target itself paints there over some ground. Everything that is painted after the target
+permitted on this tree, or a hold goes on in it, then the whole frame of the target can be seen: it is
+inside the part of the window where views are painted, and no view around it cuts off a part. At every pixel of the frame the
+screen has what the target itself paints there over some ground. Everything that is painted after the target
 (`Composition.after`) leaves each of these pixels as it was, also where the target paints nothing: every later view, a text
 that leaves its own frame, a view that is just leaving and the bars of a full screen. The target and all views around it are
 fully opaque in the tree, and the target is not among the views that are just coming (`Composition.moving`). The last part says

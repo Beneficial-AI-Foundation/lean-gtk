@@ -138,16 +138,26 @@ private theorem first_some {α β : Type} {f : α → Option β} {xs : List α} 
     · obtain ⟨front,x,rfl,eq⟩ := ih h
       exact ⟨a :: front,x,rfl,eq⟩
 
+/-- The first area lies in the second one as a whole. -/
+def within (r c : IRect) : Bool := decide (c.x0 ≤ r.x0 ∧ c.y0 ≤ r.y0 ∧ r.x1 ≤ c.x1 ∧ r.y1 ≤ c.y1)
+
+theorem within_contains {r c : IRect} (ok : within r c = true) {p : IPoint} (inside : r.contains p) : c.contains p := by
+  simp only [within,decide_eq_true_eq] at ok
+  simp only [GRect.contains] at inside ⊢
+  omega
+
 /-- The view with this identity, and the views that are painted after it and are not inside it, in order. There is no
-answer if the view or one around it is not fully opaque, or moves because it has just come. -/
+answer if the view or one around it is not fully opaque, or moves because it has just come, or if a view around it that
+clips cuts off a part of its frame. -/
 private def seek (moving : NodeId → Bool) (id : NodeId) (n : PaintNode) (ancestor : Option IRect) :
     Option (PaintedTree × List PaintedTree) :=
   if n.opacity != 255 || moving n.id then none
   else if n.id == id then some (⟨n,ancestor⟩,[])
   else
     let bounds := visualBounds ⟨n,ancestor⟩
-    (first (fun c => seek moving id c.val (some bounds)) n.children.attach.toList).map fun ((t,later),rest) =>
-      (t,later ++ rest.map fun c => ⟨c.val,some bounds⟩)
+    (first (fun c => seek moving id c.val (some bounds)) n.children.attach.toList).bind fun ((t,later),rest) =>
+      if n.clips && !within t.root.frame n.frame then none
+      else some (t,later ++ rest.map fun c => ⟨c.val,some bounds⟩)
 termination_by sizeOf n
 decreasing_by
   have h := Array.sizeOf_lt_of_mem c.property
@@ -167,7 +177,8 @@ def after (t : PaintedTree) : List Nat → List PaintedTree
 private theorem seek_draws (moving : NodeId → Bool) (id : NodeId) (n : PaintNode) (ancestor : Option IRect)
     (t : PaintedTree) (later : List PaintedTree) (h : seek moving id n ancestor = some (t,later)) :
     moving id = false ∧ t.root.id = id ∧ t.root.opacity = 255 ∧
-      (∃ path, locate ⟨n,ancestor⟩ path = some t ∧ after ⟨n,ancestor⟩ path = later) ∧
+      (∃ path, locate ⟨n,ancestor⟩ path = some t ∧ after ⟨n,ancestor⟩ path = later ∧
+        ∀ k u, locate ⟨n,ancestor⟩ (path.take k) = some u → u.root.clips = true → within t.root.frame u.root.frame = true) ∧
       ∀ (p : Px) (dst : Rgba), t.visualBounds.contains ⟨p.1,p.2⟩ →
         ∃ c, ⟦(PaintedTree.mk n ancestor).displayList⟧ p dst =
           ⟦.container (later.map displayList)⟧ p (⟦t.displayList⟧ p c) := by
@@ -180,17 +191,26 @@ private theorem seek_draws (moving : NodeId → Bool) (id : NodeId) (n : PaintNo
   · next own =>
     cases h
     have same : n.id = id := by simpa using own
-    exact ⟨by rw [← same]; simpa using solid.2,same,solid.1,⟨[],rfl,rfl⟩,fun p dst _ => ⟨dst,by simp⟩⟩
+    exact ⟨by rw [← same]; simpa using solid.2,same,solid.1,⟨[],rfl,rfl,fun k u at_ _ => by
+      rw [List.take_nil,locate] at at_
+      cases at_
+      simp [within]⟩,fun p dst _ => ⟨dst,by simp⟩⟩
   dsimp only at h
-  obtain ⟨⟨⟨u,inner⟩,rest⟩,found,eq⟩ := Option.map_eq_some_iff.mp h
-  cases eq
+  obtain ⟨⟨⟨u,inner⟩,rest⟩,found,eq⟩ := Option.bind_eq_some_iff.mp h
+  dsimp only at eq
+  split at eq
+  · cases eq
+  next fits =>
+  injection eq with eq
+  injection eq with one two
+  subst one two
   obtain ⟨front,c,split_,here⟩ := first_some found
   have smaller : sizeOf c.val < sizeOf n := by
     have h := Array.sizeOf_lt_of_mem c.property
     cases n
     simp at h ⊢
     omega
-  obtain ⟨still,name,opaque_,⟨path,at_,rest_⟩,draws⟩ := seek_draws moving id c.val _ u inner here
+  obtain ⟨still,name,opaque_,⟨path,at_,rest_,wide⟩,draws⟩ := seek_draws moving id c.val _ u inner here
   have kids : n.children.toList = front.map (·.val) ++ c.val :: rest.map (·.val) := by
     have := congrArg (List.map Subtype.val) split_
     simpa using this
@@ -208,7 +228,17 @@ private theorem seek_draws (moving : NodeId → Bool) (id : NodeId) (n : PaintNo
       rw [kids,List.append_cons]
       exact List.drop_left' (by simp)
     simp only [place,rest_,tail,List.map_map,Function.comp_def]
-  refine ⟨still,name,opaque_,⟨_,whole,follow⟩,fun p dst inside => ?_⟩
+  refine ⟨still,name,opaque_,⟨_,whole,follow,fun k w here clips => ?_⟩,fun p dst inside => ?_⟩
+  · cases k with
+    | zero =>
+      rw [List.take_zero,locate] at here
+      cases here
+      have own : n.clips = true := clips
+      simpa [own] using fits
+    | succ k =>
+      rw [List.take_succ_cons,locate] at here
+      simp only [place,Option.bind_some] at here
+      exact wide k w here clips
   have bound := (PaintedTree.mk n ancestor).inside u _ whole ⟨p.1,p.2⟩ inside
   rw [displayList_eq,DisplayList.denote_clip_rect,ite_eq_left bound]
   simp only [group,solid.1,beq_self_eq_true,↓reduceIte,kids,List.map_append,List.map_cons,List.map_map]
@@ -240,26 +270,26 @@ def tree (v : Composition) : PaintedTree :=
       opacity := 255,clips := false,extent := v.canvas
       own := v.live.displayList :: v.over,children := #[]},ancestor := some v.canvas}
 
-/-- What can be seen of the frame of a view, in pixels. -/
-def area (v : Composition) (t : PaintedTree) : IRect := v.canvas ∩ (t.visualBounds ∩ t.root.frame)
-
-/-- The whole visible frame of this view can be seen: the view and all around it is opaque and in its place, and
-nothing that is painted later touches the frame. What is inside the view belongs to it. -/
+/-- The whole frame of this view can be seen: it is inside the window, no view around it cuts off a part, the view and all
+around it is opaque and in its place, and nothing that is painted later touches the frame. What is inside the view belongs
+to it. The frame and the clips are in whole pixels, snapped in the same way. -/
 def shows (v : Composition) (id : NodeId) : Bool :=
   (PaintedTree.seek v.moving id v.live.root v.live.ancestor).any fun (t,later) =>
-    let r := v.area t
-    later.all (·.spares r) && v.over.all (·.spares Aff.id r)
+    let r := t.root.frame
+    PaintedTree.within r v.canvas && later.all (·.spares r) && v.over.all (·.spares Aff.id r)
 
 /-- What is painted after the view at this path and is not inside it: later views, then what lies over all views. -/
 def after (v : Composition) (path : List Nat) : List DisplayList :=
   (v.live.after path).map PaintedTree.displayList ++ v.over
 
-/-- In this drawing nothing lies over the view: at every pixel of its visible frame, what is painted after the view
+/-- In this drawing the view can be seen as a whole. Every pixel of its frame is in the part of the window where views are
+painted, and in the frame of each view around it that clips. Nothing lies over the view: at every pixel of its frame, what is painted after the view
 changes no colour, also where the view itself paints nothing. So the colour is what the view paints there over some
 ground. The view and everything around it is opaque, and the view is not just coming. -/
 def Bare (v : Composition) (d : DisplayList) (id : NodeId) : Prop :=
   v.moving id = false ∧ ∃ path t, v.live.locate path = some t ∧ t.root.id = id ∧ t.root.opacity = 255 ∧
-    ∀ p : Px, (v.area t).contains ⟨p.1,p.2⟩ →
+    ∀ p : Px, t.root.frame.contains ⟨p.1,p.2⟩ → v.canvas.contains ⟨p.1,p.2⟩ ∧
+      (∀ k u, v.live.locate (path.take k) = some u → u.root.clips = true → u.root.frame.contains ⟨p.1,p.2⟩) ∧
       (∀ dst, ⟦.container (v.after path)⟧ p dst = dst) ∧ ∀ dst, ∃ c, ⟦d⟧ p dst = ⟦t.displayList⟧ p c
 
 private theorem over_pixel {ds : List DisplayList} {r : IRect} (ok : ds.all (·.spares Aff.id r) = true) {p : Px}
@@ -284,15 +314,17 @@ theorem shows_draws {v : Composition} {id : NodeId} (ok : v.shows id = true) :
   unfold shows at ok
   obtain ⟨⟨t,later⟩,found,ok⟩ := (Option.any_eq_true ..).mp ok
   simp only [Bool.and_eq_true] at ok
-  obtain ⟨still,name,solid,⟨path,at_,rest⟩,draws⟩ := PaintedTree.seek_draws _ _ _ _ _ _ found
-  refine ⟨still,path,t,at_,name,solid,fun p inside => ⟨fun dst => ?_,fun dst => ?_⟩⟩
+  obtain ⟨still,name,solid,⟨path,at_,rest,wide⟩,draws⟩ := PaintedTree.seek_draws _ _ _ _ _ _ found
+  refine ⟨still,path,t,at_,name,solid,fun p inside => ⟨PaintedTree.within_contains ok.1.1 inside,
+    fun k u here clips => PaintedTree.within_contains (wide k u here clips) inside,fun dst => ?_,fun dst => ?_⟩⟩
   · rw [after,rest,DisplayList.denote_append,over_pixel ok.2 inside]
-    exact later_pixel ok.1 inside dst
-  have bound := ((GRect.contains_inter ..).mp ((GRect.contains_inter ..).mp inside).2).1
+    exact later_pixel ok.1.2 inside dst
+  by_cases bound : t.visualBounds.contains ⟨p.1,p.2⟩
+  case neg => exact ⟨_,(Decidable.byContradiction fun ink => bound (t.contains_ink p _ ink)).symm⟩
   obtain ⟨c,eq⟩ := draws p dst bound
   refine ⟨c,?_⟩
   rw [DisplayList.denote_cons,over_pixel ok.2 inside]
-  exact eq.trans (later_pixel ok.1 inside _)
+  exact eq.trans (later_pixel ok.1.2 inside _)
 
 /-- On its canvas the picture is the views and then everything over them. -/
 theorem tree_pixel (v : Composition) {p : Px} (here : v.canvas.contains ⟨p.1,p.2⟩) (dst : Rgba) :
@@ -306,9 +338,10 @@ theorem tree_pixel (v : Composition) {p : Px} (here : v.canvas.contains ⟨p.1,p
 /-- Nothing lies over a view that the picture shows. -/
 theorem shows_bare {v : Composition} {id : NodeId} (ok : v.shows id = true) : v.Bare v.tree.displayList id := by
   obtain ⟨still,path,t,at_,name,solid,draws⟩ := shows_draws ok
-  refine ⟨still,path,t,at_,name,solid,fun p inside => ⟨(draws p inside).1,fun dst => ?_⟩⟩
-  obtain ⟨c,eq⟩ := (draws p inside).2 dst
-  exact ⟨c,(v.tree_pixel ((GRect.contains_inter ..).mp inside).1 dst).trans eq⟩
+  refine ⟨still,path,t,at_,name,solid,fun p inside => ⟨(draws p inside).1,(draws p inside).2.1,(draws p inside).2.2.1,
+    fun dst => ?_⟩⟩
+  obtain ⟨c,eq⟩ := (draws p inside).2.2.2 dst
+  exact ⟨c,(v.tree_pixel (draws p inside).1 dst).trans eq⟩
 
 end Composition
 end LeanGtk
