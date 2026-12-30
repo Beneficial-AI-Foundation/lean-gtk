@@ -300,6 +300,13 @@ import LeanGtk.Spec.Privacy.LoginRelation
 import LeanGtk.Proofs.Privacy.LoginRelation
 import LeanGtk.Spec.Security.SecretPairs
 import LeanGtk.Proofs.Security.SecretPairs
+import LeanGtk.Backend.Authentication.Polkit
+import LeanGtk.Backend.Authentication.Compositor
+import LeanGtk.Backend.Authentication.Link
+import LeanGtk.Backend.Authentication.Desk
+import LeanGtk.Driver.Authentication
+import LeanGtk.Spec.Security.AuthAdapter
+import LeanGtk.Proofs.Security.AuthAdapter
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd
