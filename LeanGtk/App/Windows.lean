@@ -6593,6 +6593,10 @@ structure Machine.Every (P : Owner → Handlers μ → Prop) (Q : Owner → μ �
   subscriptions : ∀ x ∈ m.state.subscriptions, ∀ o, x.Gives (Q o)
   policies : ∀ o, m.state.cfg.host.routing.Gives (Q o)
 
+/-- The model after these messages. -/
+def _root_.LeanGtk.Program.after (p : Program σ μ ε ρ) (model : σ) (msgs : List μ) : σ :=
+  msgs.foldl (fun s m => (p.update m s).1) model
+
 /-- What the program answers to messages and effects. -/
 structure _root_.LeanGtk.Program.Gives (Q : Owner → μ → Prop) (p : Program σ μ ε ρ) : Prop where
   commands : ∀ o msg model, Q o msg → ∀ c ∈ (p.update msg model).2, c.Gives (Q o)
@@ -6645,9 +6649,10 @@ private theorem capture_gives {R : μ → Prop} {p : Program σ μ ε ρ}
     (all : ∀ x ∈ msgs, R x) (b : Snapshot.Batch (σ × List (Cmd μ ε)) μ ε) (none : b.commands = [])
     (old : ∀ c ∈ b.model.2, c.Gives R) :
     (msgs.foldl (Snapshot.update (capture p)) b).commands = [] ∧
-      ∀ c ∈ (msgs.foldl (Snapshot.update (capture p)) b).model.2, c.Gives R := by
+      (∀ c ∈ (msgs.foldl (Snapshot.update (capture p)) b).model.2, c.Gives R) ∧
+        (msgs.foldl (Snapshot.update (capture p)) b).model.1 = p.after b.model.1 msgs := by
   induction msgs generalizing b with
-  | nil => exact ⟨none,old⟩
+  | nil => exact ⟨none,old,rfl⟩
   | cons x xs ih =>
     refine ih (fun y mem => all y (.tail _ mem)) _ (by simp [Snapshot.update,capture,none]) fun c mem => ?_
     simp only [Snapshot.update,capture,List.reverseAux_eq,List.mem_append,List.mem_reverse] at mem
@@ -6668,7 +6673,9 @@ private theorem drainInput_every {p : Program σ μ ε ρ} (program : p.Gives Q)
     (h : m.Every P Q) (o : Owner) (e : HostInput μ ρ) {w : WindowState μ lim} (own : Runtime.State.Every (P o) (Q o) w)
     {incoming : Host.Output μ lim} (inputs : incoming.Says (P o) (Q o)) :
     (drainInput .ordinary p m o e w incoming).1.Every P Q ∧
-      ∀ x ∈ (drainInput .ordinary p m o e w incoming).2.processed, Q x.1 x.2 := by
+      (∀ x ∈ (drainInput .ordinary p m o e w incoming).2.processed, Q x.1 x.2) ∧
+        (drainInput .ordinary p m o e w incoming).1.state.model =
+          p.after m.state.model ((drainInput .ordinary p m o e w incoming).2.processed.map Prod.snd) := by
   have taken := (Host.drain_says inputs.1).2
   have writes : ∀ c ∈ (incoming.writes.reverse : List (Cmd μ ε)), c.Gives (Q o) := by
     intro c mem
@@ -6685,7 +6692,7 @@ private theorem drainInput_every {p : Program σ μ ε ρ} (program : p.Gives Q)
   unfold drainInput absorb
   dsimp only
   refine ⟨⟨insert_every h.windows ⟨next.1.1,next.1.2⟩,fun x mem => ?_,fun x mem => ?_,h.declared,h.global,
-    h.subscriptions,h.policies⟩,fun x mem => ?_⟩
+    h.subscriptions,h.policies⟩,fun x mem => ?_,?_⟩
   · split at mem
     · rcases List.mem_cons.mp mem with rfl | mem
       · exact inputs.2
@@ -6699,10 +6706,12 @@ private theorem drainInput_every {p : Program σ μ ε ρ} (program : p.Gives Q)
     rcases mem with mem | mem
     · exact h.waiting x (List.mem_append_left _ mem)
     · rcases foldr_mem _ _ _ _ mem with ⟨eq,mem⟩ | mem
-      · exact eq ▸ batch.2 x.2 mem
+      · exact eq ▸ batch.2.1 x.2 mem
       · exact h.waiting x (List.mem_append_right _ (List.mem_reverse.mpr mem))
   · obtain ⟨m',here,rfl⟩ := List.mem_map.mp mem
     exact next.2 m' here
+  · simp only [List.map_map,Function.comp_def,List.map_id']
+    exact batch.2.2
 
 private theorem cutInput_says (cfg : Restricted.Profile) {p : Program σ μ ε ρ} {s : Runtime.State σ μ lim} {P : Handlers μ → Prop}
     {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q) (effects : ∀ id r m, p.onEffect id r = some m → Q m)
@@ -6728,7 +6737,8 @@ theorem stage_every {p : Program σ μ ε ρ} (program : p.Gives Q) (gives : ∀
     let part := match profile with
       | none => serve .ordinary p m
       | some cfg => Restricted.stage cfg .ordinary p m
-    part.1.Every P Q ∧ ∀ x ∈ part.2.processed, Q x.1 x.2 := by
+    part.1.Every P Q ∧ (∀ x ∈ part.2.processed, Q x.1 x.2) ∧
+      part.1.state.model = p.after m.state.model (part.2.processed.map Prod.snd) := by
   have rest (o : Owner) (e : HostInput μ ρ) (tail : List (Owner × HostInput μ ρ)) (full : m.todo = (o,e) :: tail) :
       ({m with todo := tail} : Machine σ μ ε ρ lim).Every P Q :=
     ⟨h.windows,fun x mem => h.todo x (by rw [full]; exact .tail _ mem),h.waiting,h.declared,h.global,
@@ -6738,7 +6748,8 @@ theorem stage_every {p : Program σ μ ε ρ} (program : p.Gives Q) (gives : ∀
       (o : Owner) (e : HostInput μ ρ) (tail : List (Owner × HostInput μ ρ)) (full : m.todo = (o,e) :: tail)
       (w : WindowState μ lim) (there : m.state.windows[o]? = some w) :
       let part := drainInput .ordinary p {m with todo := tail} o e w (cut (m.single w) e)
-      part.1.Every P Q ∧ ∀ x ∈ part.2.processed, Q x.1 x.2 := by
+      part.1.Every P Q ∧ (∀ x ∈ part.2.processed, Q x.1 x.2) ∧
+        part.1.state.model = p.after m.state.model (part.2.processed.map Prod.snd) := by
     have own := h.windows o w there
     refine drainInput_every program (rest o e tail full) o e own (says o (m.single w) e ⟨⟨own.1.1,own.1.2⟩,own.2⟩ ?_)
     exact h.todo (o,e) (by rw [full]; exact .head _)
@@ -6747,25 +6758,25 @@ theorem stage_every {p : Program σ μ ε ρ} (program : p.Gives Q) (gives : ∀
     dsimp only
     unfold serve
     split
-    · exact ⟨h,by simp⟩
+    · exact ⟨h,by simp,rfl⟩
     · rename_i o e tail full
       dsimp only
       split
       · rename_i w there
         exact go (Runtime.receiveInput p) (fun o s e own i => Runtime.receiveInput_says (gives o) (program.effects o) own i)
           o e tail full w there
-      · exact ⟨rest o e tail full,by simp⟩
+      · exact ⟨rest o e tail full,by simp,rfl⟩
   | some cfg =>
     dsimp only
     unfold Restricted.stage
     split
-    · exact ⟨h,by simp⟩
+    · exact ⟨h,by simp,rfl⟩
     · rename_i o e tail full
       split
       · rename_i w there
         exact go (Restricted.cutInput cfg p) (fun o s e own i => cutInput_says cfg (gives o) (program.effects o) own i)
           o e tail full w there
-      · exact ⟨rest o e tail full,by simp⟩
+      · exact ⟨rest o e tail full,by simp,rfl⟩
 
 private theorem commandWork_every {s : State σ μ lim} {o : Owner} {w : WindowState μ lim}
     (own : Runtime.State.Every (P o) (Q o) w) {c : Cmd μ ε} (given : c.Gives (Q o)) :
@@ -6791,21 +6802,21 @@ private theorem issueOne_every {serialize : Bool} {f g : Flow σ μ ε lim} {o :
     (ok : issueOne serialize f o c = some g) :
     (∀ (o : Owner) w, g.state.windows[o]? = some w → Runtime.State.Every (P o) (Q o) w) ∧
       g.state.declared = f.state.declared ∧ g.state.global = f.state.global ∧
-        g.state.subscriptions = f.state.subscriptions ∧ g.state.cfg = f.state.cfg := by
+        g.state.subscriptions = f.state.subscriptions ∧ g.state.cfg = f.state.cfg ∧ g.state.model = f.state.model := by
   unfold issueOne at ok
   dsimp only at ok
   split at ok
   · rename_i w found
     split at ok <;> try contradiction
     split at ok
-    · cases ok; exact ⟨h,rfl,rfl,rfl,rfl⟩
+    · cases ok; exact ⟨h,rfl,rfl,rfl,rfl,rfl⟩
     split at ok <;> try contradiction
     cases ok
-    exact ⟨insert_every h (commandWork_every (h o w (Option.filter_eq_some_iff.mp found).1) given),rfl,rfl,rfl,rfl⟩
+    exact ⟨insert_every h (commandWork_every (h o w (Option.filter_eq_some_iff.mp found).1) given),rfl,rfl,rfl,rfl,rfl⟩
   · split at ok <;> cases ok
-    · exact ⟨h,rfl,rfl,rfl,rfl⟩
+    · exact ⟨h,rfl,rfl,rfl,rfl,rfl⟩
     · unfold retired
-      cases c <;> exact ⟨h,rfl,rfl,rfl,rfl⟩
+      cases c <;> exact ⟨h,rfl,rfl,rfl,rfl,rfl⟩
 
 private theorem issueAll_every (serialize : Bool) (cs : List (Owner × Cmd μ ε)) (f : Flow σ μ ε lim)
     (h : ∀ (o : Owner) w, f.state.windows[o]? = some w → Runtime.State.Every (P o) (Q o) w)
@@ -6817,31 +6828,33 @@ private theorem issueAll_every (serialize : Bool) (cs : List (Owner × Cmd μ ε
     (∀ (o : Owner) w, r.1.state.windows[o]? = some w → Runtime.State.Every (P o) (Q o) w) ∧
       r.1.state.declared = f.state.declared ∧ r.1.state.global = f.state.global ∧
         r.1.state.subscriptions = f.state.subscriptions ∧ r.1.state.cfg = f.state.cfg ∧
-          ∀ x ∈ r.2, x.2.Gives (Q x.1) := by
+          r.1.state.model = f.state.model ∧ ∀ x ∈ r.2, x.2.Gives (Q x.1) := by
   induction cs generalizing f with
-  | nil => rw [none]; exact ⟨h,rfl,rfl,rfl,rfl,by simp⟩
+  | nil => rw [none]; exact ⟨h,rfl,rfl,rfl,rfl,rfl,by simp⟩
   | cons x cs ih =>
     obtain ⟨o,c⟩ := x
     have tail : ∀ x ∈ cs, x.2.Gives (Q x.1) := fun x mem => given x (.tail _ mem)
     rcases some' f o c cs with eq | ⟨out,eq⟩ | ⟨next,done,eq⟩ <;> rw [eq]
-    · exact ⟨h,rfl,rfl,rfl,rfl,given⟩
+    · exact ⟨h,rfl,rfl,rfl,rfl,rfl,given⟩
     · exact ih {f with out} h tail
     · have one := issueOne_every h (given _ (.head _)) done
       have all := ih next one.1 tail
       exact ⟨all.1,all.2.1.trans one.2.1,all.2.2.1.trans one.2.2.1,all.2.2.2.1.trans one.2.2.2.1,
-        all.2.2.2.2.1.trans one.2.2.2.2,all.2.2.2.2.2⟩
+        all.2.2.2.2.1.trans one.2.2.2.2.1,all.2.2.2.2.2.1.trans one.2.2.2.2.2,all.2.2.2.2.2.2⟩
 
 /-- The commands of a budget. -/
 theorem History.flush_every (profile : Option Restricted.Profile) {m : Machine σ μ ε ρ lim} (a : Output μ ε)
-    (h : m.Every P Q) : (flushCommands profile m a).1.Every P Q := by
+    (h : m.Every P Q) : (flushCommands profile m a).1.Every P Q ∧
+      (flushCommands profile m a).1.state.model = m.state.model := by
   have done (r : Flow σ μ ε lim × List (Owner × Cmd μ ε)) (weight : Weight r.2 [])
       (all : (∀ (o : Owner) w, r.1.state.windows[o]? = some w → Runtime.State.Every (P o) (Q o) w) ∧
         r.1.state.declared = m.state.declared ∧ r.1.state.global = m.state.global ∧
-          r.1.state.subscriptions = m.state.subscriptions ∧ r.1.state.cfg = m.state.cfg ∧ ∀ x ∈ r.2, x.2.Gives (Q x.1)) :
+          r.1.state.subscriptions = m.state.subscriptions ∧ r.1.state.cfg = m.state.cfg ∧
+            r.1.state.model = m.state.model ∧ ∀ x ∈ r.2, x.2.Gives (Q x.1)) :
       ({m with state := r.1.state,clipboard := r.1.clipboard,pending := r.2,staged := [],weight} :
-        Machine σ μ ε ρ lim).Every P Q := by
-    obtain ⟨windows,declared,global,subs,cfg,left⟩ := all
-    refine ⟨windows,h.todo,fun x mem => left x (by simpa [Machine.waiting] using mem),?_,?_,?_,?_⟩ <;> dsimp only
+        Machine σ μ ε ρ lim).Every P Q ∧ r.1.state.model = m.state.model := by
+    obtain ⟨windows,declared,global,subs,cfg,model,left⟩ := all
+    refine ⟨⟨windows,h.todo,fun x mem => left x (by simpa [Machine.waiting] using mem),?_,?_,?_,?_⟩,model⟩ <;> dsimp only
     · rw [declared]; exact h.declared
     · rw [global]; exact h.global
     · rw [subs]; exact h.subscriptions
@@ -6957,10 +6970,11 @@ private theorem register_every {s : State σ μ lim} (h : ∀ o, s.global.Every 
 /-- **The second half of a turn**: the new views and subscriptions are those of the program for its model now. -/
 theorem History.publication_every (profile : Option Restricted.Profile) {p : Program σ μ ε ρ} (silent : ∀ o, P o {})
     (gives : ∀ o h, P o h → h.Gives (Q o)) {m : Machine σ μ ε ρ lim} (a : Output μ ε) (h : m.Every P Q)
-    (shows_ : p.Shows P Q m.state.model) : (publication profile .ordinary p m a).1.Every P Q := by
+    (shows_ : p.Shows P Q m.state.model) : (publication profile .ordinary p m a).1.Every P Q ∧
+      (publication profile .ordinary p m a).1.state.model = m.state.model := by
   unfold publication
   split
-  · exact h
+  · exact ⟨h,rfl⟩
   unfold publishWith
   have spec := decide_spec p m
   have slots := decide_all p m (fun o w => Runtime.State.Every (P o) (Q o) w)
@@ -6986,11 +7000,12 @@ theorem History.publication_every (profile : Option Restricted.Profile) {p : Pro
       if (m.changed && failed.isNone || !m.added.isEmpty) = true then Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
       else m.state.subscriptions) = subs at heard
   have base : ∀ c : Bool, let s := if c = true then register m.state subs else (m.state,[])
-      (∀ o, s.1.global.Every (P o) (Q o)) ∧ (∀ x ∈ s.1.subscriptions, ∀ o, x.Gives (Q o)) ∧ s.1.cfg = m.state.cfg := by
+      (∀ o, s.1.global.Every (P o) (Q o)) ∧ (∀ x ∈ s.1.subscriptions, ∀ o, x.Gives (Q o)) ∧ s.1.cfg = m.state.cfg ∧
+        s.1.model = m.state.model := by
     intro c
     cases c
-    · exact ⟨h.global,h.subscriptions,rfl⟩
-    · exact ⟨register_every h.global heard,heard,rfl⟩
+    · exact ⟨h.global,h.subscriptions,rfl,rfl⟩
+    · exact ⟨register_every h.global heard,heard,rfl,rfl⟩
   have base := base (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) || !m.added.isEmpty)
   have start (out : Output μ ε) : ({out} : Posting μ ε ρ lim).Every P Q := ⟨fun o w no => by simp at no,by simp⟩
   have done (out : Output μ ε) := show_every silent gives failed.isSome (m.changed && failed.isNone) heard ss.toList
@@ -7003,18 +7018,157 @@ theorem History.publication_every (profile : Option Restricted.Profile) {p : Pro
         else match delta.state.owners.head? with
           | some first => ({next with todo := [(first,.pump)]},out)
           | none => flushCommands profile next out
-      else (next,out)).1.Every P Q := by
+      else (next,out)).1.Every P Q ∧ (if c = true then
+        if next.busy then (next,out)
+        else match delta.state.owners.head? with
+          | some first => ({next with todo := [(first,.pump)]},out)
+          | none => flushCommands profile next out
+      else (next,out)).1.state.model = next.state.model := by
     split
     · split
-      · exact h
+      · exact ⟨h,rfl⟩
       split
-      · exact ⟨h.windows,fun x mem => by cases List.mem_singleton.mp mem; trivial,h.waiting,h.declared,h.global,
-          h.subscriptions,h.policies⟩
+      · exact ⟨⟨h.windows,fun x mem => by cases List.mem_singleton.mp mem; trivial,h.waiting,h.declared,h.global,
+          h.subscriptions,h.policies⟩,rfl⟩
       · exact flush_every profile out h
-    · exact h
-  refine last _ _ ?_ _
+    · exact ⟨h,rfl⟩
+  refine (last _ _ ?_ _).imp_right fun eq => eq.trans base.2.2.2
   exact ⟨(done _).1,fun x mem => (done _).2 x (List.mem_reverse.mp mem),h.waiting,declared,base.1,base.2.1,
-    fun o => base.2.2.symm ▸ h.policies o⟩
+    fun o => base.2.2.1.symm ▸ h.policies o⟩
+
+/-- A launch, before its first budget. -/
+theorem History.seed_every {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    (given : ∀ o, cfg.host.routing.Gives (Q o)) (commands : ∀ c ∈ p.init.2, ∀ o, c.Gives (Q o))
+    (shows_ : p.Shows P Q p.init.1) {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) :
+    m.Every P Q ∧ m.state.model = p.init.1 := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i declared checked
+  split at ok <;> try contradiction
+  rename_i first _
+  split at ok <;> try contradiction
+  rename_i windows success
+  cases ok
+  -- The same policies in every window, so one owner at a time.
+  have all (o : Owner) := openAll_fresh _ _ _ _ success (fun w => Runtime.State.Every (P o) (Q o) w)
+    (fun _ same => fresh_every (same ▸ given o) _ _) (by simp)
+  refine ⟨⟨fun o w there => all o o w there,by simp,fun x mem => ?_,shows_.views _ _ _ checked,
+    fun o => .initial,by simp,given⟩,rfl⟩
+  simp only [Machine.waiting,List.reverse_nil,List.append_nil] at mem
+  obtain ⟨c,here,rfl⟩ := List.mem_map.mp mem
+  exact commands c here first
+
+private theorem target_every {m t : Machine σ μ ε ρ lim} (h : m.Every P Q) {o : Owner} {e : HostInput μ ρ}
+    (inputs : e.Gives (Q o)) (ok : target m o e = .ok t) : t.Every P Q := by
+  unfold target at ok
+  split at ok <;> cases ok
+  exact ⟨h.windows,fun x mem => by cases List.mem_singleton.mp mem; exact inputs,h.waiting,h.declared,h.global,
+    h.subscriptions,h.policies⟩
+
+private theorem assist_every (gives : ∀ o h, P o h → h.Gives (Q o)) {m : Machine σ μ ε ρ lim} (h : m.Every P Q)
+    (o : Owner) (a : Assist) : (assist m o a).Every P Q := by
+  unfold assist
+  split
+  · exact h
+  · rename_i token msg animation reply
+    refine ⟨h.windows,fun x mem => ?_,h.waiting,h.declared,h.global,h.subscriptions,h.policies⟩
+    cases List.mem_singleton.mp mem
+    intro y mem
+    cases List.mem_singleton.mp mem
+    simp only [assistReply] at reply
+    split at reply <;> try contradiction
+    split at reply <;> try contradiction
+    rename_i v stored
+    split at reply <;> try contradiction
+    simp only [bind,Option.bind_eq_some_iff,pure,Option.some.injEq,Prod.mk.injEq] at reply
+    obtain ⟨root,shown,_,_,_,_,_,_,⟨r,a'⟩,performed,rfl,rfl,rfl,rfl⟩ := reply
+    have ok {α : Type} {x : Result α} {y : α} (h : x.toOption = some y) : x = .ok y := by
+      cases x <;> cases h; rfl
+    exact A11y.performTransaction_gives (gives o) ((h.windows o _ stored).1.1.1 root shown) (ok performed)
+  · rename_i w _ id _ reply
+    have own : Runtime.State.Every (P o) (Q o) w := by
+      simp only [assistReply] at reply
+      split at reply <;> try contradiction
+      split at reply <;> try contradiction
+      rename_i v stored
+      split at reply <;> try contradiction
+      simp only [bind,Option.bind_eq_some_iff,pure,Option.some.injEq,Prod.mk.injEq] at reply
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,rfl,_⟩ := reply
+      exact h.windows _ _ stored
+    exact ⟨insert_every h.windows ⟨own.1,own.2⟩,h.todo,h.waiting,h.declared,h.global,h.subscriptions,h.policies⟩
+
+/-- An accepted input brings its own messages, those of the timers, or one of a view. -/
+theorem accept_every (gives : ∀ o h, P o h → h.Gives (Q o)) {m t : Machine σ μ ε ρ lim} {input : Input μ ρ}
+    {errors : List Error} (ok : accept m input = .ok (t,errors)) (inputs : input.Gives Q) (h : m.Every P Q) :
+    t.Every P Q := by
+  have rows (e : HostInput μ ρ) (easy : ∀ o, e.Gives (Q o)) (xs : List (Host.Pending μ)) (first : Owner)
+      (given : ∀ x ∈ xs, Q first x.message) :
+      ∀ x ∈ (if xs.isEmpty then m.state.roster.owners.map fun o => (o,e) else
+        (m.state.roster.owners.map fun o => (o,e)) ++ [(first,.retry xs)]), x.2.Gives (Q x.1) := by
+    have base : ∀ x ∈ m.state.roster.owners.map fun o => (o,e), x.2.Gives (Q x.1) := by
+      intro x mem
+      obtain ⟨o,_,rfl⟩ := List.mem_map.mp mem
+      exact easy o
+    intro x mem
+    split at mem
+    · exact base x mem
+    · rcases List.mem_append.mp mem with mem | mem
+      · exact base x mem
+      · cases List.mem_singleton.mp mem; exact given
+  simp only [accept,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · rename_i first _
+    cases input with
+    | assist o a => cases ok; exact assist_every gives h o a
+    | native o e =>
+      dsimp only at ok
+      split at ok <;> try contradiction
+      rename_i aimed
+      cases ok
+      have := target_every h (by trivial) aimed
+      exact ⟨this.windows,this.todo,this.waiting,this.declared,this.global,this.subscriptions,this.policies⟩
+    | clock now =>
+      cases ok
+      have out (o : Owner) := Host.clock_says (h.policies o) (fun x mem => h.subscriptions x mem o) (gives o)
+        (h.global o) now m.drive
+      refine ⟨h.windows,rows (.clock now) (fun _ => trivial) _ first fun x mem => ?_,h.waiting,h.declared,
+        fun o => ⟨(out o).1.1,by simp,(out o).1.2.2⟩,h.subscriptions,h.policies⟩
+      rcases List.mem_append.mp mem with mem | mem
+      · exact (out first).1.2.1 x (Array.mem_toList_iff.mp mem)
+      · exact (out first).2 x mem
+    | appearance a =>
+      cases ok
+      refine ⟨h.windows,rows (.appearance a) (fun _ => trivial) _ first fun x mem => ?_,h.waiting,h.declared,h.global,
+        h.subscriptions,h.policies⟩
+      obtain ⟨msg,here,rfl⟩ := List.mem_map.mp mem
+      exact (Route.news_gives fun x mem => h.subscriptions x mem first).2.1 a msg here
+    | pump =>
+      cases ok
+      refine ⟨h.windows,fun x mem => ?_,h.waiting,h.declared,h.global,h.subscriptions,h.policies⟩
+      obtain ⟨o,_,rfl⟩ := List.mem_map.mp mem
+      trivial
+    | _ =>
+      dsimp only at ok
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact ⟨h.windows,h.todo,h.waiting,h.declared,h.global,h.subscriptions,h.policies⟩)
+        | (cases ok
+           rename_i t aimed
+           have := target_every h (by first | trivial | exact List.forall_mem_singleton.mpr inputs | exact inputs) aimed
+           exact ⟨this.windows,this.todo,this.waiting,this.declared,this.global,this.subscriptions,this.policies⟩)
+  · contradiction
+
+/-- A file drop brings the message of the view under it. -/
+theorem Machine.fileDrop_every (gives : ∀ o h, P o h → h.Gives (Q o)) {m t : Machine σ μ ε ρ lim} {o : Owner}
+    {d : FileDrop.Drop lim} (ok : m.fileDrop o d = some t) (h : m.Every P Q) : t.Every P Q := by
+  simp only [fileDrop,fileTargets,bind,Option.bind_eq_some_iff] at ok
+  obtain ⟨f,⟨_,_,w,there,_,_,targets⟩,msg,said,eq⟩ := ok
+  cases eq
+  refine ⟨h.windows,fun x mem => ?_,h.waiting,h.declared,h.global,h.subscriptions,h.policies⟩
+  cases List.mem_singleton.mp mem
+  exact List.forall_mem_singleton.mpr (Route.deliver_says (gives o) (h.windows o w there).1.1 targets d said)
+
 end
 
 /-! ## Everything that a host keeps for its windows (Plan.md §4.1 S-7, review/PLAN.md §7b)
