@@ -459,6 +459,8 @@ class Sources(unittest.TestCase):
                     self.assertEqual(reason in c["source"]["missing"], key in lost, key)
                     if key != CAMERA:
                         self.assertEqual(c["answer"], "unknown" if key in lost else c["sentence"], key)
+        # Only the second script names this one.
+        self.assertIn("scripts/test-restricted-hello.py", F["read_test_files"]({}, {"test-restricted"})["test-restricted"])
         for what, file, change in (
                 ("comments", request, lambda t: "/- One /- more -/ -/\n" + t.replace(body, f"-- It is \"strict\".\n\n/- Words. -/\n{body} /- here -/")),
                 ("blank lines", prop, lambda t: t.replace("\n\n", "\n\n\n") + "  \n\n"),
@@ -474,7 +476,7 @@ class Sources(unittest.TestCase):
             self.assertEqual(same(a), same(b))
         for a, b in (("a\n  b", "a\n    b"), ("a b", "ab"), ("a/- x -/b", "ab"), ('"a -- b"', '"a -- c"'), ('"a  \n\n b"', '"a\n b"'), ('"a /- b"', '"a /- c"'),
                      ('s!"{f "--"} {g}"', 's!"{f "--"} {h}"'), ('s!"{f "x"}}} {f "--"} {g}"', 's!"{f "x"}}} {f "--"} {h}"'),
-                     ("x' -- y\nz", "x -- y\nz"), ("r\"\\\" -- a\nb", "r\"\\\" -- a\nc")):
+                     ('"}" s!"{f "--"} {g}"', '"}" s!"{f "--"} {h}"'), ("x'\"' -- a\"", "x'\"' -- b\""), ("x' -- y\nz", "x -- y\nz"), ("r\"\\\" -- a\nb", "r\"\\\" -- a\nc")):
             self.assertNotEqual(same(a), same(b))
 
     def test_suite(self):
@@ -524,6 +526,10 @@ class Sources(unittest.TestCase):
                            ("by", "Somebody Real"), ("revision", "HEAD")):
             with self.subTest(bad), self.assertRaises(ValueError):
                 c["text_review"] = {**review, field: bad}
+                read()
+        for part, bad in (("tests", {"Tests/S.lean": "none"}), ("tests", []), ("definitions", {"LeanGtk.A": 1})):
+            with self.subTest(part), self.assertRaisesRegex(ValueError, f"fingerprint.{part}"):
+                c["text_review"] = {**review, "fingerprint": {**review["fingerprint"], part: bad}}
                 read()
         c["text_review"] = review
         for bad in (c["answer"] + " ", c["answer"] + "\u200b", "a\u00a0b", "a\u202eb", "a\nb", ""):
