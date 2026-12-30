@@ -166,6 +166,103 @@ structure Contest (μ : Type) (lim : Limits) where
   arena : Arena.State
   drag : Option DragSlot := none
 
+/-- The editors of the multi-line fields of one window (Plan.md §4.5 S-4). -/
+structure Editors (lim : Limits) where
+  private mk ::
+  /-- Each editor with the view that it belongs to, the last one that was mounted or changed first. -/
+  entries : List (Lifecycle.Owner × EditorInput.State lim)
+  /-- A view has at most one. -/
+  distinct : (entries.map Prod.fst).Nodup
+  /-- There are at most as many as an accepted view has nodes. -/
+  few : entries.length ≤ lim.nodes
+
+namespace Editors
+
+/-- No editor. -/
+def empty : Editors lim := ⟨[],List.nodup_nil,Nat.zero_le _⟩
+
+/-- Whether there is no editor. -/
+def isEmpty (m : Editors lim) : Bool := m.entries.isEmpty
+
+/-- The editor of this view. -/
+def lookup (owner : Lifecycle.Owner) (m : Editors lim) : Option (EditorInput.State lim) :=
+  m.entries.lookup owner
+
+/-- Nothing is found in no editors. -/
+@[simp] theorem lookup_empty (owner : Lifecycle.Owner) : (empty : Editors lim).lookup owner = none := rfl
+
+/-- Change each editor, or forget it. -/
+def filterMap (f : Lifecycle.Owner → EditorInput.State lim → Option (EditorInput.State lim))
+    (m : Editors lim) : Editors lim where
+  entries := m.entries.filterMap fun (o,ed) => (f o ed).map (o,·)
+  distinct := by
+    have := m.distinct
+    generalize m.entries = xs at this
+    induction xs with
+    | nil => exact List.nodup_nil
+    | cons x xs ih =>
+      obtain ⟨o,ed⟩ := x
+      simp only [List.map_cons,List.nodup_cons] at this
+      simp only [List.filterMap_cons]
+      cases f o ed with
+      | none => exact ih this.2
+      | some _ =>
+        simp only [Option.map_some,List.map_cons,List.nodup_cons]
+        refine ⟨fun mem => this.1 ?_,ih this.2⟩
+        simp only [List.mem_map,List.mem_filterMap,Option.map_eq_some_iff] at mem ⊢
+        obtain ⟨_,⟨a,got,_,_,rfl⟩,rfl⟩ := mem
+        exact ⟨a,got,rfl⟩
+  few := Nat.le_trans (List.length_filterMap_le ..) m.few
+
+private theorem front_distinct (m : Editors lim) (owner : Lifecycle.Owner) (ed : EditorInput.State lim) :
+    (((owner,ed) :: m.entries.eraseP (·.1 == owner)).map Prod.fst).Nodup := by
+  simp only [List.map_cons,List.nodup_cons]
+  refine ⟨?_,List.Sublist.nodup (List.eraseP_sublist.map _) m.distinct⟩
+  have := m.distinct
+  generalize m.entries = xs at this
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.map_cons,List.nodup_cons] at this
+    by_cases same : x.1 = owner
+    · subst same
+      simpa [List.eraseP_cons] using this.1
+    · simp only [List.eraseP_cons,beq_eq_false_iff_ne.mpr same,Bool.false_eq_true,↓reduceIte,List.map_cons,List.mem_cons,not_or]
+      exact ⟨Ne.symm same,ih this.2⟩
+
+/-- Put this editor first, in the place of the one that the view had. Over the limit the last one goes. No
+accepted view has so many, see `set_whole`. -/
+def set (owner : Lifecycle.Owner) (ed : EditorInput.State lim) (m : Editors lim) : Editors lim where
+  entries := ((owner,ed) :: m.entries.eraseP (·.1 == owner)).take lim.nodes
+  distinct := by
+    rw [List.map_take]
+    exact List.Sublist.nodup (List.take_sublist ..) (m.front_distinct owner ed)
+  few := List.length_take_le ..
+
+/-- S-4. As long as all of them belong to the views of an accepted tree, none goes. -/
+theorem set_whole (m : Editors lim) (owner : Lifecycle.Owner) (ed : EditorInput.State lim)
+    (views : List Lifecycle.Owner) (here : ∀ o ∈ owner :: m.entries.map Prod.fst, o ∈ views)
+    (fits : views.length ≤ lim.nodes) :
+    (m.set owner ed).entries = (owner,ed) :: m.entries.eraseP (·.1 == owner) := by
+  refine List.take_of_length_le (Nat.le_trans ?_ fits)
+  rw [← List.length_map (f := Prod.fst)]
+  refine List.Nodup.length_le_of_subset (m.front_distinct owner ed) fun o mem => here o ?_
+  simp only [List.map_cons,List.mem_cons] at mem ⊢
+  exact mem.imp_right fun mem => (List.eraseP_sublist.map _).subset mem
+
+/-- A view that has an editor has the new one afterwards. -/
+theorem lookup_set (m : Editors lim) (owner : Lifecycle.Owner) (ed : EditorInput.State lim)
+    (has : (m.lookup owner).isSome) : (m.set owner ed).lookup owner = some ed := by
+  have some_ : 0 < lim.nodes := by
+    refine Nat.lt_of_lt_of_le ?_ m.few
+    cases eq : m.entries with
+    | nil => simp [lookup,eq] at has
+    | cons => simp
+  obtain ⟨n,eq⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.ne_of_gt some_)
+  simp [set,lookup,eq]
+
+end Editors
+
 /-- Pure routing state. A window starts with no presented nodes or activation. -/
 structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   gate : α
@@ -195,7 +292,7 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   dragClaim : Option Grab.Token := none
   /-- Exactly the visited multiline owners still present in this window.
   Blurring an editor closes its typing group but preserves its history. -/
-  multiline : List (Lifecycle.Owner × EditorInput.State lim) := []
+  multiline : Editors lim := .empty
   /-- The paste that waits for its text. A new one takes its place, so an answer that never comes is in
   nobody's way. -/
   pasting : Option Pasting := none
@@ -438,36 +535,31 @@ private def mount (e : EditorLayout lim) : EditorInput.State lim :=
 
 -- Revalidate the exact generation and text on publication. A stale owner
 -- is never reattached by matching only its path or its document contents.
-private def syncMultiline (s : State μ lim α) (checkModel : Bool) :
-    List (Lifecycle.Owner × EditorInput.State lim) := Id.run do
-  let some root := s.root | return []
-  if s.multiline.isEmpty && s.focus.isNone then return []
+private def syncMultiline (s : State μ lim α) (checkModel : Bool) : Editors lim := Id.run do
+  let some root := s.root | return .empty
+  if s.multiline.isEmpty && s.focus.isNone then return .empty
   let targets := HitTarget.frontToBack root
-  let mut entries := []
-  for (owner,ed) in s.multiline do
-    if Lifecycle.owner? s.session owner.id != some owner then continue
-    let some t := targets.find? (·.id == owner.id) | continue
-    let some binding := editorBinding t | continue
-    if checkModel && ed.buffer.text != binding.base.buffer.text then continue
+  let entries := s.multiline.filterMap fun owner ed => do
+    guard (Lifecycle.owner? s.session owner.id == some owner)
+    let t ← targets.find? (·.id == owner.id)
+    let binding ← editorBinding t
+    guard (!checkModel || ed.buffer.text == binding.base.buffer.text)
     let ed := if s.focus == some owner.id then ed else ed.reset
-    let ed := if checkModel then
-        let shown := binding.reflow (some (visual ed)) t.node.box.size
-        let scroll := match t.node.source.props.editor.bind (·.bidi) with
-          | none => shown.scroll
-          | some dir =>
-            match BidiLayout.ofEditor {shown with scroll := ed.scroll} dir with
-            | .ok b => b.scroll
-            | .error _ => ed.scroll
-        {ed with scroll}
-      else ed
-    entries := (owner,ed) :: entries
-  entries := entries.reverse
+    if !checkModel then return ed
+    let shown := binding.reflow (some (visual ed)) t.node.box.size
+    let scroll := match t.node.source.props.editor.bind (·.bidi) with
+      | none => shown.scroll
+      | some dir =>
+        match BidiLayout.ofEditor {shown with scroll := ed.scroll} dir with
+        | .ok b => b.scroll
+        | .error _ => ed.scroll
+    return {ed with scroll}
   let some id := s.focus | return entries
   let some owner := Lifecycle.owner? s.session id | return entries
   if (entries.lookup owner).isSome then return entries
   let some t := targets.find? (·.id == id) | return entries
   let some e := layoutOf t | return entries
-  return (owner,mount e) :: entries
+  return entries.set owner (mount e)
 
 /-- Current multiline history for the focused owner alone. -/
 def activeEditor (s : State μ lim α) : Option (EditorInput.State lim) := do
@@ -554,7 +646,7 @@ private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
   match ed.handle layout s.activation.now t.node.origin size e bidi with
   | .error err => return (true,{state := s,errors := [err]})
   | .ok (next,consumed) =>
-    let entries := (owner,next) :: s.multiline.eraseP (·.1 == owner)
+    let entries := s.multiline.set owner next
     let emissions := match ed.change? next with
       | none => []
       | some value => EventDispatch.emissions (EventDispatch.run t (.changed value) cfg.handler)
@@ -814,7 +906,7 @@ private def notify (cfg : Config μ lim α) (s : State μ lim α)
     let owner := d.recipient.owner
     match d.signal with
     | .cancel 1 =>
-      let entries := s.multiline.map fun (o,ed) => (o,if o == owner then ed.reset else ed)
+      let entries := s.multiline.filterMap fun o ed => some (if o == owner then ed.reset else ed)
       {out with state.multiline := entries}
     | .down 1 p | .up 1 p _ => merge out (multilineInput cfg s ⟨.pointer p,false⟩ (some owner)).2
     | .input (⟨.pointer p,false⟩) =>
@@ -927,7 +1019,7 @@ private def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim 
   let a := cancelContest cfg cancelled.state
   let b := track cfg { a.state with
     grab := none, barDrag := none, approved := none, focus := none,
-    keyboard := none, editor := none, multiline := a.state.multiline.map fun (o,ed) => (o,ed.reset) } none false true
+    keyboard := none, editor := none, multiline := a.state.multiline.filterMap fun _ ed => some ed.reset } none false true
   merge cancelled (merge a b)
 
 private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
@@ -1106,7 +1198,7 @@ def State.liveField (s : State μ lim α) : Option (LiveField μ lim) := do
 /-- The state with another text in this field. -/
 def State.setField (s : State μ lim α) (owner : Lifecycle.Owner) : FieldText lim → State μ lim α
   | .line ed => {s with editor := some ed}
-  | .area ed => {s with multiline := (owner,ed) :: s.multiline.eraseP (·.1 == owner)}
+  | .area ed => {s with multiline := s.multiline.set owner ed}
 
 /-- The state after this field has asked for a paste. The request before it is forgotten. -/
 def State.ask (s : State μ lim α) (owner : Lifecycle.Owner) : State μ lim α :=
@@ -2846,11 +2938,11 @@ theorem native_magnify (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
 
 -- With no text field in the way, a key goes to the shortcuts and the focused view.
 private theorem key_received (cfg : Config μ lim α) (t : State μ lim α) (k : KeyEvent)
-    (still : t.transfer = none) (typed : t.multiline = []) (field : t.editor = none)
+    (still : t.transfer = none) (typed : t.multiline = .empty) (field : t.editor = none)
     (down : k.down = true) (plain' : k.composition = .plain) :
     receive cfg t ⟨.key k,false⟩ = keys cfg t k := by
   have multi : multilineInput cfg t ⟨.key k,false⟩ = (false,{state := t}) := by
-    simp [multilineInput,typed,Id.run,pure]
+    simp [multilineInput,typed,Editors.empty,Editors.isEmpty,Id.run,pure]
   have same : ({t with editor := t.editor.map Editor.endLocal} : State μ lim α) = t := by
     cases t
     cases field
@@ -2865,7 +2957,7 @@ private theorem key_received (cfg : Config μ lim α) (t : State μ lim α) (k :
 
 -- A valid key event reaches the router alone and is told to the observers after it.
 private theorem native_key (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
-    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (still : s.transfer = none) (typed : s.multiline = .empty) (field : s.editor = none)
     (down : k.down = true) (plain' : k.composition = .plain) :
     let e : Event := ⟨.key k,false⟩
     let ledger := s.activation.tick lim now
@@ -2881,7 +2973,7 @@ private theorem native_key (cfg : Config μ lim α) (s : State μ lim α) (now :
   have routed : answer (cfg.during token) token {s with activation := ledger} ⟨.key k,false⟩ = r :=
     (answer_other _ _ _ _ fun _ _ => .inr (by
       unfold State.liveField
-      simp only [typed,field,List.lookup_nil]
+      simp only [typed,field,Editors.lookup_empty]
       cases focused _ with
       | none => rfl
       | some t => cases h : Lifecycle.owner? s.session t.id <;> simp)).trans
@@ -2990,7 +3082,7 @@ theorem during_tap (cfg : Config μ lim α) (token : Option UserActivation) (t :
 /-- A key press outside a text field that a shortcut takes. Its message comes from the table for the
 token of this very event, and then the observers hear the event. -/
 theorem native_shortcut (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
-    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (still : s.transfer = none) (typed : s.multiline = .empty) (field : s.editor = none)
     (down : k.down = true) (plain' : k.composition = .plain) (b : Shortcut.Binding μ) :
     let e : Event := ⟨.key k,false⟩
     let ledger := s.activation.tick lim now
@@ -3008,7 +3100,7 @@ theorem native_shortcut (cfg : Config μ lim α) (s : State μ lim α) (now : In
 /-- Enter or Space on the focused view, if no shortcut takes the key. The tap handler answers, with the
 message for the token of this very event if the view stands for a command. -/
 theorem native_widget (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (k : KeyEvent)
-    (still : s.transfer = none) (typed : s.multiline = []) (field : s.editor = none)
+    (still : s.transfer = none) (typed : s.multiline = .empty) (field : s.editor = none)
     (down : k.down = true) (plain' : k.composition = .plain) (first : k.repeat = false)
     (bare : k.modifiers.shift = false ∧ k.modifiers.control = false ∧ k.modifiers.alt = false ∧
       k.modifiers.meta = false)
@@ -3535,9 +3627,6 @@ theorem native_field_idle (cfg : Config μ lim α) (s : State μ lim α) (now : 
   rw [same]
   rfl
 
-private theorem lookup_front {β : Type} (o : Lifecycle.Owner) (x : β) (xs : List (Lifecycle.Owner × β)) :
-    ((o,x) :: xs).lookup o = some x := by simp [List.lookup]
-
 -- Both fields have one line, or both have several.
 private def alike : FieldText lim → FieldText lim → Prop
   | .line _,.line _ | .area _,.area _ => True
@@ -3566,7 +3655,7 @@ private theorem setField_live (s : State μ lim α) (f : LiveField μ lim) (live
         cases live
         cases g with
         | line _ => cases kind
-        | area next => simp only [State.setField,lookup_front]; rfl
+        | area next => simp only [State.setField,Editors.lookup_set _ _ _ (by rw [found]; rfl)]; rfl
       | none =>
         rw [found] at live
         cases editing : s.editor with
@@ -6928,6 +7017,6 @@ def ControlInput.ofRoute {μ α : Type} {lim : Limits} (s : Route.State μ lim �
   { hovered, pressed := if held == hovered then held else none
     focused := s.focus, keyboard := s.keyboard.map Prod.fst
     selection := s.editor.map (fun ed => (ed.input.buffer.anchor,ed.input.buffer.caret))
-    editors := s.multiline.map fun (owner,ed) => (owner.id,Route.visual ed) }
+    editors := s.multiline.entries.map fun (owner,ed) => (owner.id,Route.visual ed) }
 
 end LeanGtk

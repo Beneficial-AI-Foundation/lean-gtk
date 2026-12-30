@@ -3016,6 +3016,29 @@ theorem State.prepare_fits {s : State σ μ lim} {f : Snapshot.Frame σ μ ε li
     s.animation.forceReduce
   exact ⟨tree,live.1.trans base.1,live.2.1.trans base.2.1,live.2.2.trans base.2.2⟩
 
+/-- What layout has accepted has every paragraph within the limit. -/
+theorem build_worded {prepare : Snapshot.Prepare μ} {cfg : Snapshot.Context lim} {p : Program σ μ ε ρ}
+    {old : Option (Retained μ)} {b : Snapshot.Batch σ μ ε} {f : Snapshot.Frame σ μ ε lim}
+    (h : Snapshot.buildWith prepare cfg p old b = .ok f) : f.layout.root.Worded := by
+  obtain ⟨_,_,_,_,m,measured,placed,_,_⟩ := Snapshot.buildWith_ok _ _ _ _ _ _ h
+  exact Retained.toLayout_worded measured placed
+
+/-- Preparing a frame, with every animation and transition, keeps the paragraphs. -/
+theorem State.prepare_worded {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    (h : s.prepare f = .ok a) (few : f.layout.root.Worded) : (a.frame s).layout.root.Worded := by
+  obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (s.prepare_ok f a h).1
+  obtain ⟨_,_,_,_,rest⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+  have base : a.base.frame.layout.root.Worded := by
+    split at rest
+    · rw [rest]; exact few
+    · rw [rest.1]; exact LaidOut.present_worded few _ _
+  exact a.layers.live_worded (src := a.source s.cfg.context) base _ _
+
+/-- The clip of the title strip changes no paragraph. -/
+theorem guardRoot_worded (chrome : WindowChrome) {root : LaidOut μ lim} (few : root.Worded) :
+    (guardRoot chrome root).Worded :=
+  .node (fun p eq => few root .self p eq) fun _ mem => few.child mem
+
 /-- The retained tree of a window, if there is one, is within the limits. -/
 def State.TreeFits (s : State σ μ lim) : Prop := ∀ r, s.tree = some r → Nested.Fits lim r
 
