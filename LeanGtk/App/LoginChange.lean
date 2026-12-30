@@ -89,8 +89,8 @@ theorem changes_config {m n : Machine lim} {c : History.Change Msg lim} (done : 
       exact ⟨u,a,rfl⟩
     · exact ⟨v,now,rfl⟩
 
-/-- The parts of a machine that `rest` compares, each equal. -/
-private theorem Related.part {m n : Machine lim} (same : Related m n) {β : Type} (f : Machine lim → β)
+/-- What does not read the parts that may differ is equal. -/
+theorem Related.part {m n : Machine lim} (same : Related m n) {β : Type} (f : Machine lim → β)
     (blind : ∀ (d : WindowSet Msg) k, f (bare d k) = f k) : f m = f n := by
   rw [← blind m.state.declared m,same.rest,blind]
 
@@ -106,8 +106,8 @@ theorem Related.look {m n : Machine lim} (same : Related m n)
     cases x : m.todo <;> cases y : n.todo <;> simp [x,y] at long ⊢
   simp only [LoginObserver.look,same.trees host,slot,busy]
 
--- The unfinished input is put into a machine that has none.
-private theorem Related.queue {m n : Machine lim} (same : Related m n) (idle : m.busy = false) (o : WindowRoster.Owner)
+/-- An input is put into a machine that has none. A message in it must fit. -/
+theorem Related.queue {m n : Machine lim} (same : Related m n) (idle : m.busy = false) (o : WindowRoster.Owner)
     {x y : HostInput Msg Unit} (input : TodoAlike m.state.windows[o]? n.state.windows[o]? x y)
     (fits : (x.unread = [] ∧ y.unread = []) ∨
       ∃ p : Host.Pending Msg, x.unread = [p] ∧ y.unread = [p] ∧ Fits m n p.message) :
