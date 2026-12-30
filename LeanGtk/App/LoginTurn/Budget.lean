@@ -64,6 +64,24 @@ theorem proceed_split (profile : Option Restricted.Profile) (p : Program σ μ �
       exact .inl ⟨rest.state.trans state,rest.todo.trans (todo.trans empty.symm),rest.waiting.trans waits,rest.changed.trans changed⟩
     | false => exact .inr ⟨by simpa using done,t,_,state,todo,waits,changed,idle,rest.state,rest.todo,rest.waiting⟩
 
+/-- The machine after the waiting commands, if there are none. -/
+def flushed (m : Machine σ μ ε ρ lim) : Machine σ μ ε ρ lim := {m with pending := [],staged := [],weight := ⟨_,rfl⟩}
+
+/-- **The middle of a turn without commands**: nothing while an input waits, and else a publication. -/
+theorem beforeOutput_whole (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (part : Machine σ μ ε ρ lim × Output μ ε)
+    (none_ : part.1.waiting = []) :
+    beforeOutput profile .ordinary p part =
+      if part.1.busy then part else publication profile .ordinary p (flushed part.1) part.2 := by
+  unfold beforeOutput
+  rw [flush_idle profile _ none_]
+  rfl
+
+/-- A publication that has nothing to do. -/
+theorem publication_still (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (t : Machine σ μ ε ρ lim) (out : Output μ ε)
+    (idle : publicationIdle t = true) : publication profile .ordinary p t out = (t,out) := by
+  have same := (publication_map profile .ordinary p t out).2
+  rwa [idle,ite_eq_left rfl] at same
+
 /-- **Each window after a publication** is one that the publisher selected, or one that ended with messages left. -/
 theorem published_window (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (t : Machine σ μ ε ρ lim) (out : Output μ ε)
     (busy : publicationIdle t = false) :

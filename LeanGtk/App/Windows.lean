@@ -11301,6 +11301,103 @@ theorem publication_whole (profile : Option Restricted.Profile) (mode : Runtime.
   · rw [(drawn_whole ..).1,(removed_whole ..).1]
     rfl
 
+/-- **Each window that is open after the declaration is selected**, also if the declaration was refused. -/
+theorem selection_open (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (accounts : m.state.roster.Accounts m.state.declared)
+    (stored : ∀ o, m.state.roster.live o = true → (m.state.windows[o]?).isSome = true) :
+    ∀ o, (selection p m).2.1.state.live o = true → ∃ x ∈ (selection p m).2.2.1.toList, x.1.owner = o := by
+  intro o
+  have all := decide_owners p m
+  revert all
+  unfold selection decide
+  cases candidate p m with
+  | ok z =>
+    intro all live
+    obtain ⟨⟨ws,c,eq⟩,complete,_⟩ := all
+    have live : z.2.1.state.live o = true := live
+    have eq : z.2.1 = WindowRoster.reconcile m.state.roster ws c := eq
+    rw [eq] at live
+    obtain ⟨slot,mem,own⟩ := advance_live_slot _ _ _ _ live
+    have complete : z.2.2.toList.map Prod.fst = z.2.1.slots := complete rfl
+    rw [← eq,← complete] at mem
+    obtain ⟨x,here,rfl⟩ := List.mem_map.mp mem
+    exact ⟨x,here,own⟩
+  | error e =>
+    intro all live
+    have old : m.state.roster.live o = true := by
+      refine State.Accounts.before (ws := m.state.declared) accounts (c := ⟨m.state.roster.owners.filter fun o =>
+        m.state.stopping || (m.state.windows[o]?.any (·.closing)),if m.state.stopping then [] else []⟩) (by dsimp only; split <;> rfl) ?_
+      have : (nextDelta m.state m.state.declared []).state.live o = true := live
+      unfold nextDelta at this
+      rw [ite_self] at this
+      exact this
+    obtain ⟨slot,mem,own⟩ := advance_live_slot _ _ _ _ (show (WindowRoster.reconcile _ _ _).state.live o = true from live)
+    obtain ⟨w,there⟩ := Option.isSome_iff_exists.mp (stored o old)
+    obtain ⟨x,here,rfl⟩ := List.mem_map.mp (all.retained slot mem w (own ▸ there))
+    exact ⟨x,here,own⟩
+
+/-- **Each window that is open after a publication is there, and so is each for which an input waits.** -/
+theorem publication_there (profile : Option Restricted.Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε)
+    (accounts : m.state.roster.Accounts m.state.declared)
+    (stored : ∀ o, m.state.roster.live o = true → (m.state.windows[o]?).isSome = true) (waits : m.waiting = [])
+    (busy : publicationIdle m = false) :
+    let next := (publication profile .ordinary p m a).1
+    (∀ o, next.state.roster.live o = true → (next.state.windows[o]?).isSome = true) ∧
+      ∀ y ∈ next.todo, (next.state.windows[y.1]?).isSome = true := by
+  have open_ := selection_open p m accounts stored
+  rw [publication_whole profile .ordinary p m a waits busy]
+  dsimp only
+  generalize departures m.state (selection p m).2.1 = gone
+  have slots : ∀ x ∈ (selection p m).2.2.1.toList, ∀ mode failed changed native,
+      (x.1,paint mode failed changed native x) ∈ drawings mode failed changed native (selection p m).2.2.1 :=
+    fun x mem _ _ _ _ => List.mem_map_of_mem (f := fun x => (x.1,paint _ _ _ _ x)) mem
+  have slots := fun x mem => slots x mem .ordinary (selection p m).2.2.2.isSome (m.changed && (selection p m).2.2.2.isNone)
+    (windowSubs · (publicationSubs p m (selection p m).2.1 (selection p m).2.2.2))
+  generalize drawings _ _ _ _ _ = drawn at slots ⊢
+  have more (xs : List (Slot μ × Runtime.Publication Unit μ lim)) (ws : Std.HashMap Owner (WindowState μ lim)) (o : Owner)
+      (h : (ws[o]?).isSome = true ∨ ∃ x ∈ xs, x.1.owner = o) :
+      ((xs.foldl (fun ws x => ws.insert x.1.owner x.2.state) ws)[o]?).isSome = true := by
+    induction xs generalizing ws with
+    | nil => exact h.elim id fun ⟨_,no,_⟩ => nomatch no
+    | cons x xs ih =>
+      refine ih _ ?_
+      rw [Std.HashMap.getElem?_insert]
+      by_cases eq : x.1.owner = o
+      · left; simp [eq]
+      · rw [ite_eq_right (by simpa using eq)]
+        refine h.imp id fun ⟨y,mem,own⟩ => ⟨y,(List.mem_cons.mp mem).resolve_left fun e => eq (e ▸ own),own⟩
+  have less (xs : List (Owner × Runtime.Publication Unit μ lim)) (ws : Std.HashMap Owner (WindowState μ lim)) (o : Owner)
+      (h : (ws[o]?).isSome = true ∨ ∃ x ∈ xs, x.1 = o ∧ (awaited (ρ := ρ) x.1 x.2).isEmpty = false) :
+      ((xs.foldl (fun ws x => if (awaited (ρ := ρ) x.1 x.2).isEmpty then ws else ws.insert x.1 x.2.state) ws)[o]?).isSome = true := by
+    induction xs generalizing ws with
+    | nil => exact h.elim id fun ⟨_,no,_⟩ => nomatch no
+    | cons x xs ih =>
+      refine ih _ ?_
+      rcases h with h | ⟨y,mem,own,full⟩
+      · left
+        dsimp only
+        split
+        · exact h
+        · rw [Std.HashMap.getElem?_insert]; split <;> first | rfl | exact h
+      · rcases List.mem_cons.mp mem with rfl | mem
+        · left; dsimp only; rw [full,ite_eq_right Bool.false_ne_true,Std.HashMap.getElem?_insert]; simp [own]
+        · exact .inr ⟨y,mem,own,full⟩
+  have own (o : Owner) (post : Runtime.Publication Unit μ lim) : ∀ y ∈ awaited (ρ := ρ) o post,
+      y.1 = o ∧ (awaited (ρ := ρ) o post).isEmpty = false := by
+    intro y mem
+    refine ⟨?_,by cases e : awaited (ρ := ρ) o post <;> simp [e] at mem ⊢⟩
+    unfold awaited at mem
+    repeat' split at mem
+    all_goals first | (cases List.mem_singleton.mp mem; rfl) | cases mem
+  refine ⟨fun o live => more _ _ o (.inr ?_),fun y mem => ?_⟩
+  · obtain ⟨x,mem,eq⟩ := open_ o live
+    exact ⟨_,slots x mem,eq⟩
+  · rcases List.mem_append.mp mem with mem | mem
+    · obtain ⟨x,here,inside⟩ := List.mem_flatMap.mp mem
+      obtain ⟨eq,full⟩ := own _ _ y inside
+      exact more _ _ _ (.inl (less _ _ _ (.inr ⟨x,here,eq.symm,full⟩)))
+    · obtain ⟨x,here,inside⟩ := List.mem_flatMap.mp mem
+      exact more _ _ _ (.inr ⟨x,here,(own _ _ y inside).1.symm⟩)
+
 end History
 
 end LeanGtk.Windows
