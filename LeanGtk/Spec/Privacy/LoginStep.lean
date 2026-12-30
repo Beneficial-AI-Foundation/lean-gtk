@@ -29,7 +29,10 @@ X-6, C-5. **Every action of the host between two turns keeps two runs related an
 choice of the clock, an interruption, and the end of a request that nobody waits for. The two actions may differ in
 the text of a paste (`Login.Change.Related`). If the first run does it, the second does it too, the machines are related
 afterwards and the observer sees the same. If the first run refuses it, the second refuses it with the same
-error, and the observer sees the same. The host's functions must not look at a private text (`Login.Discreet`). -/
+error, and the observer sees the same. The host's functions must not look at a private text (`Login.Discreet`).
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def login_step_changes : Prop :=
   ∀ {lim : Limits} (m n : Login.Machine lim), Login.Related m n →
     (∀ (o : WindowRoster.Owner) v, m.state.windows[o]? = some v → Login.Discreet lim v.cfg.host) →
@@ -60,7 +63,10 @@ answers, then
 
 **What it asks of a window.** The handlers are those of the program and the views are plain (`Route.State.Ready`), which
 `login_route_run` proves for every run, and the window hears no subscription. `login_step_run` proves both for each machine of a
-run at which a budget begins, also with a restricted profile. -/
+run at which a budget begins, also with a restricted profile.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def login_step_window : Prop :=
   ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
     (m n : Login.Machine lim) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim) (k : Nat)
@@ -96,7 +102,10 @@ not reach the router. **It is open** for Tab, the pointer, events of the window,
 * no later input brings an edit.
 
 `login_step_run` proves all but the last for each machine of a run at which a budget begins. **The last is not proved for every
-run.** Later inputs come from the publication, and that this sends no edit is open. -/
+run.** Later inputs come from the publication, and that this sends no edit is open.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def login_step_level : Prop :=
   ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
     (m n : Login.Machine lim) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim)
@@ -116,7 +125,10 @@ def login_step_level : Prop :=
         Login.level y.state.model y.state.host ((Login.intake profile account d (n.single w) j).retry ++ later')
 
 /-- SECONDARY SPEC
-X-6. In every run of the sign-in program, each text field on the screen tells the program its new text. -/
+X-6. In every run of the sign-in program, each text field on the screen tells the program its new text.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def login_step_telling : Prop :=
   ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
     (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim)

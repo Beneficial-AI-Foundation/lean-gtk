@@ -406,14 +406,17 @@ structure State (σ μ ε ρ τ δ : Type) (lim : Limits) where
   private denied : Option Backend.SelectionClaim := none
   stats : Stats := {}
 
-/-- Validate the explicit Linux Unix socket grant before opening the endpoint. -/
-def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ := .ordinary) :
-    Result (State σ μ ε ρ τ δ lim) := do
+/-- Validate the explicit Linux Unix socket grant before opening the endpoint. `asks` tells which effects are
+questions to the authentication service: after one the program gets no keys for a while (`Authentication.Hold`).
+`held`: an earlier run ended in that time, so this one begins in it. -/
+def start (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ := .ordinary)
+    (asks : ε → Bool := fun _ => false)
+    (held : Bool := false) : Result (State σ μ ε ρ τ δ lim) := do
   if !cfg.path.startsWith "/" || cfg.path.utf8ByteSize > 107 || cfg.path.contains (Char.ofNat 0) then
     throw (.invalidArgument "invalid Wayland socket path")
   if cfg.poolBudget == 0 || cfg.poolBudget > 0xffffffff then
     throw (.invalidArgument "invalid Wayland pool budget")
-  let (backend,out) ← Backend.start p {cfg.backend with clipboard := true} mode
+  let (backend,out) ← Backend.start p {cfg.backend with clipboard := true} mode 0 asks held
   let (d,bytes) ← prepare {} {} cfg.poolBudget backend.session.operations out.display
   return {cfg,backend,out,pools := d.pools,transfers := d.transfers,mutations := d.actions.toList,batch := bytes}
 
@@ -853,6 +856,10 @@ def perform (ops : Ops m μ ε ρ τ δ) (s : State σ μ ε ρ τ δ lim) :
 cleanup keeps this one: a second reference to an open read copies its buffer at every chunk. -/
 def State.calm (s : State σ μ ε ρ τ δ lim) : State σ μ ε ρ τ δ lim :=
   {s with transfers := {lastPipe := s.transfers.lastPipe,lastSink := s.transfers.lastSink}}
+
+/-- The program gets no keys at the moment (`Authentication.Hold`). A driver that ends here begins its next run that
+way (`start`, `held`). -/
+def State.holding (s : State σ μ ε ρ τ δ lim) : Bool := s.backend.keys.holding
 
 /-- Cancel remaining work and close the endpoint once. Native close
 discards every pending descriptor and both active and draining mappings. -/
@@ -2195,7 +2202,7 @@ and all times are arbitrary. A run in which something fails has no next state: t
 endpoint (`cleanup`, `Desk.finish`). -/
 inductive History (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ) :
     State σ μ ε ρ τ δ lim → Desk → Prop where
-  | start {s : State σ μ ε ρ τ δ lim} (ok : start p cfg mode = .ok s) : History p cfg mode s {}
+  | start {s : State σ μ ε ρ τ δ lim} {asks : ε → Bool} {held : Bool} (ok : start p cfg mode asks held = .ok s) : History p cfg mode s {}
   | step {s t : State σ μ ε ρ τ δ lim} {d e : Desk} (h : History p cfg mode s d) (now : Instant)
       {a : Action δ μ ε ρ τ (Result (State σ μ ε ρ τ δ lim))} (ok : s.plan now = .ok a)
       (answer : d.Gives a (.ok t) e) : History p cfg mode t e
@@ -2207,7 +2214,7 @@ def State.linked (s : State σ μ ε ρ τ δ lim) : Bool := s.endpoint.isSome
 def State.queued (s : State σ μ ε ρ τ δ lim) : Nat := s.depth
 
 private theorem start_track {p : Program σ μ ε ρ} {cfg : Config μ lim} {mode : Runtime.Mode μ}
-    {s : State σ μ ε ρ τ δ lim} (ok : start p cfg mode = .ok s) : Track s {} := by
+    {s : State σ μ ε ρ τ δ lim} {asks : ε → Bool} {held : Bool} (ok : start p cfg mode asks held = .ok s) : Track s {} := by
   have none_ : Settled (lim := lim) 0 {} {} [] {} :=
     ⟨.empty,rfl,rfl,rfl,rfl,Nat.zero_le _,Nat.le_refl (2^63),.refl _,Nat.zero_le _,nofun,nofun,.nil⟩
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
@@ -3285,8 +3292,8 @@ theorem State.install_exact (ok : s.install result = .ok t) : Installed s result
 
 /-- The real loop enables the clipboard explicitly. Epoch zero is the
 backend startup time, before the first configure. -/
-theorem start_exact (ok : start p cfg mode = .ok s) :
-    Backend.start p {cfg.backend with clipboard := true} mode 0 = .ok s.current ∧
+theorem start_exact {asks : ε → Bool} {held : Bool} (ok : start p cfg mode asks held = .ok s) :
+    Backend.start p {cfg.backend with clipboard := true} mode 0 asks held = .ok s.current ∧
     s.Prepared {} ∧ s.queued = 0 ∧ s.linked = false ∧ s.time = 0 ∧ s.cfg = cfg ∧
     s.handled = false ∧ s.received = .empty := by
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
@@ -3401,13 +3408,13 @@ theorem State.install_failure {why : Error} (bad : s.install result = .error why
 
 /-- Invalid grants stop before startup. Once both checks pass, an error
 comes from the actual backend launch or its own output preparation. -/
-theorem start_failure {why : Error} (bad : (start p cfg mode : Result (State σ μ ε ρ τ δ lim)) = .error why) :
+theorem start_failure {asks : ε → Bool} {held : Bool} {why : Error} (bad : (start p cfg mode asks held : Result (State σ μ ε ρ τ δ lim)) = .error why) :
     ((!cfg.path.startsWith "/" || cfg.path.utf8ByteSize > 107 || cfg.path.contains (Char.ofNat 0)) = true ∧
       why = .invalidArgument "invalid Wayland socket path") ∨
     ((cfg.poolBudget == 0 || cfg.poolBudget > 0xffffffff) = true ∧
       why = .invalidArgument "invalid Wayland pool budget") ∨
-    Backend.start p {cfg.backend with clipboard := true} mode 0 = .error why ∨
-    (∃ result, Backend.start p {cfg.backend with clipboard := true} mode 0 = .ok result ∧
+    Backend.start p {cfg.backend with clipboard := true} mode 0 asks held = .error why ∨
+    (∃ result, Backend.start p {cfg.backend with clipboard := true} mode 0 asks held = .ok result ∧
       prepare (lim := lim) {} {} cfg.poolBudget result.1.session.operations result.2.display = .error why) := by
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at bad
   split at bad
@@ -4284,7 +4291,7 @@ theorem State.install_whole (ok : s.install result = .ok t) :
   exact prepare_whole made
 
 /-- So is the first one. -/
-theorem start_whole (ok : start p cfg mode = .ok s) :
+theorem start_whole {asks : ε → Bool} {held : Bool} (ok : start p cfg mode asks held = .ok s) :
     s.pending.omitted = none ∧ s.pending.data = s.current.2.display ∧ s.pending.cursor = 0 := by
   have h := (start_exact ok).2.1
   refine ⟨?_,h.1,h.2.1⟩
@@ -4922,7 +4929,7 @@ theorem plan_arrival {sample now : Instant} {e : δ} {cap depth : UInt32} {resum
   · exact absurd (Except.ok.inj ok) idle_receives
 
 /-- The loop starts without waiting bytes and without a waiting clock reading. -/
-theorem start_reading (ok : start p cfg mode = .ok s) : s.Prompt ∧ s.reading = none := by
+theorem start_reading {asks : ε → Bool} {held : Bool} (ok : start p cfg mode asks held = .ok s) : s.Prompt ∧ s.reading = none := by
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok <;> try contradiction
   cases ok
@@ -5558,7 +5565,7 @@ private theorem plan_full {sample : Instant} {desk : Desk} (h : Full budget s d)
   cases ok
   exact prior (idle_passes (s := x) _ _) here calm answer
 
-private theorem start_full (ok : start p cfg mode = .ok s) : Full cfg.poolBudget s {} := by
+private theorem start_full {asks : ε → Bool} {held : Bool} (ok : start p cfg mode asks held = .ok s) : Full cfg.poolBudget s {} := by
   have boot := (start_exact ok).1
   obtain ⟨program,display,window⟩ := Backend.History.start_modest boot
   obtain ⟨bytes,_,_,made⟩ := (start_exact ok).2.1

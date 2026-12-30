@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 74 (its workers started during wave 73) — 10b, 10b.check, 10b.pin, 10c, 10c.ci (done, merged), 10c.test (wt, v74-reporttest); 5c.live.service and 5c.reason (done, merged), 5c.live.prompt (wt, v74-prompt); 4b.inv (done, merged), 4b.line and 4b.route (wt, v75-step); 7.exit waits for CI; 6d.message waits for the human
+Wave 74 (its workers started during wave 73) — done and merged: 10b, 10b.check, 10b.pin, 10c, 10c.ci, 10c.test, 10c.gap, 10.audit.done, 10.fix.guards, 10.fix.docs, 7c.depth.hosts, 5c.live.service, 5c.reason, 5c.live.prompt, 5c.after, 5c.after.run, 4b.inv, 4b.line, 4b.route.text, 4b.seat, 4b.kind, 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer, 4b.route.batch, 4b.stale, 4b.stale.focus, 4b.host.step, 4b.host.publish. Running: 3.scoped, 10.launches, then 4b.kept.scoped (wt, v82-scoped), 4b.host.drawable (wt, v77-host), 4b.host.run, 4b.turn.parts and 4b.host.level (wt, v79-turn). 6d.message waits for the human
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -83,10 +83,11 @@ The [audit](../docs/capability-audit.md) predates the repairs recorded in
 waves 12–14. See [safety](../docs/safety.md) for the current profile. The
 proofs constrain the pure path. The display can send events. Raw drivers
 and deployment still require separate evidence. Host input after a granted
-but cancelled transfer is tracked by 2b.cancel. CI run 52364078202 passed
-the installer step following the earlier HTTP 503.
+but cancelled transfer is tracked by 2b.cancel. In CI run 52364078202 (3f13f1d)
+the installer step passed after the earlier HTTP 503, but the run as a whole was
+cancelled, so it is no evidence for anything else.
 
-**Checked again for 1.exit on 2026-12-29** (wave 59, 931081d, gate 53 of 53, by Claude Code). Each point of the acceptance criterion:
+**Checked again for 1.exit on 2026-12-29** (wave 59, 931081d, gate 53 of 53, by Claude Code; the green CI run 52506659097 is of the commit before it, 003913c, wave 58). Each point of the acceptance criterion:
 
 | Point | Evidence |
 |---|---|
@@ -236,9 +237,10 @@ leaving physical origin and consent to a particular action as separate questions
 | 3c.first.marked | Prove that the bytes offered before an X11 claim end at its first byte, and that an output without a claim holds no ownership request on X11 and Wayland. Test two Wayland copies in one turn with different deadlines | 3c.first.audit | Backend/X11/Multi,Backend/X11/Host,Backend/X11/ClaimHistory,Backend/Wayland/TransferHistory,Security/ActivationHistory,Tests/Wayland/Loop | wt | done (2026-12-29) |
 | 3c.first.scoped | The refusal and the slot of an X11 clipboard claim for the default scoped launch, as x11_claim_refusal_history and x11_claim_slot_history say for the ordinary one | 3c.first.audit, 2c.x.rest | App/ScopedHistory,Backend/X11/ClaimHistory,Security/ActivationHistory | wt | done (2026-12-29) |
 | 3c.first.portal.room | Prove `notices.length ≤ eventQueue` in every reached state and drop this assumption from portal_write_permitted | 3c.first.audit | Backend/X11/Loop,Backend/X11/SourceHistory,Backend/X11/AuthorizedHistory,Security/ActivationHistory | wt | done (2026-12-29) |
-| 3.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 3a, 3a.run, 3a.project, 3a.x, 3b.init, 3b.input, 3b.windows, 3b.run, 3b.portal, 3c.finish, 3c.retry, 3c, 3c.single, 3c.menu, 3c.test, 3.audit, 3c.first.audit, 3c.first.marked, 3c.first.scoped, 3c.first.portal.room | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-29) |
+| 3.scoped | The history of activations for the default restricted launch on X11 (`Restricted.Scoped.Trail`): the live ledger is the replay of the inputs, serial numbers are unique across windows, and items 5 and 6 of finding 18 in review/audit.md (`serialized_paste_input`, `window_runtime_run`, `window_runtime_source`). `scoped_handoff_has_mint` covers what reaches the wire already | — | Spec/Security/ActivationHistory,Spec/Correctness/WindowRuntime,App/Restricted | wt | todo |
+| 3.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 3a, 3a.run, 3a.project, 3a.x, 3b.init, 3b.input, 3b.windows, 3b.run, 3b.portal, 3c.finish, 3c.retry, 3c, 3c.single, 3c.menu, 3c.test, 3.audit, 3c.first.audit, 3c.first.marked, 3c.first.scoped, 3c.first.portal.room, 3.scoped | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo (opened again on 2026-12-30 by the audit) |
 
-Exit criterion checked: [x] (2026-12-29, evidence below; CI run 52559888037 of 9063f6f, wave 63, is green on Linux, macOS and Windows)
+Exit criterion checked: [ ] (signed off on 2026-12-29 with CI run 52559888037 of 9063f6f, and opened again on 2026-12-30: the audit found that two targets leave out the default restricted launch on X11, row 3.scoped)
 
 ### Authorization history exit evidence
 
@@ -246,7 +248,7 @@ Checked on 2026-12-29 at 7ba4468 (gate 55 of 55, Boundary, Weston, sanitizers) b
 
 | Point | Evidence |
 |---|---|
-| Target `live_ledger_replay`, `serial_unique_across_windows` | Proved for every initialized run, no ledger equality from the caller |
+| Target `live_ledger_replay`, `serial_unique_across_windows` | Proved for every initialized run of the ordinary launch and of the one restricted by class, no ledger equality from the caller. **Not for the default restricted launch on X11** (3.scoped) |
 | Target `handoff_has_mint` | Proved; for the default restricted launch `scoped_handoff_has_mint` (clipboard only, since that host connects no portal) |
 | Two windows, close and reopen, clock forward and back, a real reservation gap | `Tests/App/ActivationHistory` |
 | Only a ledger changed | `window_host_ledgers`, `window_host_counterexample`, and the control `tampered` |
@@ -317,7 +319,7 @@ Collected on 2026-12-29 at ef5f036 (gate 55 of 55, Boundary) by Claude Code. The
 | Legacy demo | Same script: UTF-8, INCR, reversed ownership, 40 vanished requestors OK |
 | Embedding and other hosts | Refuse the restricted mode before any action: `embed_restricted_refused`, `runRestricted_refused` |
 
-B-7, C-1 and C-5 stay PARTLY PROVED: the last write is `IO` or C code, and the bounds of the macOS pasteboard are not in B-7 yet. X-6 is PROVED.
+B-7, C-1 and C-5 stay PARTLY PROVED: the last write is `IO` or C code. The macOS pasteboard is bounded since section 8 (`mac_pasteboard_bounded`, `mac_pasteboard_caller`), and `mac_transfer_time` assumes that the driver and its clock are on time. X-6 is PROVED.
 
 ## Phase 4 — Frames and input
 
@@ -392,6 +394,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest, 7b.x11 | Stability/WindowBounds | wt | done (2026-12-30) |
 | 7b.after | Close two holes that 7b.total found: the input that the X11 driver has read and not handed on, and the turns after the last output or a lost connection. Also the test of a stalled sound server | 7b.total | Driver/X11,Backend/X11/,Stability/Total | wt | done (2026-12-30) |
 | 7b.bus | A step of the program that exceeds the budget of the queue for the bus service is refused before its commands are appended. This changes how failed commands are answered. Not needed for the exit: the table of docs/resource-bounds.md names it | 7b.after | Backend/X11/Loop,Stability/Total | wt | todo |
+| 7c.depth.hosts | The depth of the kept view and the steps of a hit test are bounded for every start: the restricted launch on X11 with a grant for each transfer, and the loops of Wayland, Win32 and AppKit. Today `accepted_tree_depth`, `accepted_tree_depth_hosts` and `hit_work_reachable` leave these out (finding 1 of review/audit.md) | 7c.hit | Spec/Stability,Proofs/Stability | wt | done (2026-12-30) |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
@@ -438,9 +441,9 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7c.Layout | Prove depth at layout with rejection before unsafe descent | 7c | Layout/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Graphics | Prove depth at painting with rejection before unsafe descent | 7c | Graphics/,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.Event | Prove depth at hit testing with rejection before unsafe descent | 7c | Event/,Stability/TreeDepth | wt | done (2026-12-29) |
-| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7b.after, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | doing (2026-12-30) |
+| 7.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 7a.inventory, 7a, 7a.step, 7a.run, 7b.app, 7b.total, 7b.after, 7c, 7c.rec, 7c.hit, 7c.work, 7c.test, 7b.Display, 7b.Display.proof, 7b.OutputBytes, 7b.OutputBytes.proof, 7b.PartialWrites, 7b.PartialWrites.proof, 7b.SharedMemory, 7b.SharedMemory.proof, 7b.Commands, 7b.Commands.proof, 7b.Tasks, 7b.Tasks.proof, 7b.Effects, 7b.Effects.proof, 7b.Ledger, 7b.Ledger.proof, 7c.Reconcile, 7c.Layout, 7c.Graphics, 7c.Event, 7b.native, 7b.embed, 7c.depth.hosts | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo (opened again on 2026-12-30 by the audit) |
 
-Exit criterion checked: [ ] (all points below hold; waits for CI of wave 73 on three systems)
+Exit criterion checked: [ ] (signed off on 2026-12-30 and opened again the same day: the audit found starts of a program that the bound on depth does not cover, row 7c.depth.hosts)
 
 ### Resource bounds exit evidence
 
@@ -448,7 +451,7 @@ Collected on 2026-12-30 by Claude Code.
 
 | Point | Evidence |
 |---|---|
-| Targets `multi_pending_input_bounded`, `window_backlog_bounded`, `accepted_tree_depth`, `hit_work_bound` | Proved, for every reachable run |
+| Targets `multi_pending_input_bounded`, `window_backlog_bounded`, `accepted_tree_depth`, `hit_work_bound` | Proved for every reachable run. `kept_tree_depth` and `kept_hit_work` cover the starts that `accepted_tree_depth`, `accepted_tree_depth_hosts` and `hit_work_reachable` leave out: the restricted launch on X11 with a grant for each transfer, and the loops of Wayland, Win32 and AppKit (7c.depth.hosts). Not covered: a test with several windows and no display that changes the runtime mode between two calls. No product does that |
 | Total across windows with an accounting rule | `program_total_bounded` and the sums for each driver (`Spec/Stability/Total`). Records, nodes, glyph records, text bytes and picture bytes are summed apart. The numbers for the default limits are far above any real use and are not the size of the process |
 | After the end | `last_output_final`, `x11_turn_checked`, `native_turn_checked` |
 | Limit minus one, limit, limit plus one | `core.limit-triples` for all 37 limits: 25 refuse, 1 keeps the newest, 11 bound a time or a quality |
@@ -458,6 +461,7 @@ Collected on 2026-12-30 by Claude Code.
 | `scripts/mem-test.sh` | Two runs on 5b33d76. The first failed in scene S3: the resident size **fell** in four steps from 21.4 to 17.3 MB and never rose, with three workers and little free memory beside it. The second, unchanged and with 10 GB free, passed: S3 spread 0 bytes, S6 82 kB over 10,000 frames, S8 26.0 MiB. That the kernel took pages in the first run is the likely cause and is not shown |
 | Table of what has no bound | docs/resource-bounds.md, "Rows without a bound or without a statement". S-4, S-6 and S-7 stay PARTLY PROVED. Row 7b.bus is one of them and is not needed for the exit |
 | Full gate | 61 of 61 steps in 1545 s on 5b33d76, with 1312 modules and 5531 theorems in the axiom scan; Boundary and sanitizers passed |
+| CI | Run 52678024202 on d303c31b is green on Linux, macOS and Windows |
 
 A claim for docs/security-claims.json is proposed and waits for the human (10c).
 
@@ -555,7 +559,7 @@ Collected on 2026-12-29 by Claude Code. All acceptance tests are by workers who 
 | Work bounds | `randr_reply_work`, `xsettings_work`, `wayland_keymap_work`, `seat_event_work`, `ibus_reader_work`, `ibus_adapter_work`, `mac_pasteboard_work`, `mac_service_work`, `mac_ax_request_work` |
 | End of transfers under stated assumptions | `mac_transfer_time`, assumes `Timely driver clock D` |
 | Valid fixture and malformed variants for each reader | `Tests/X11/{RandRReader,XSettingsReader,XSettingsCaller}`, `Tests/Wayland/{XkbKeymap,Seat}`, `Tests/IBus/{WireReader,WireStream,AdapterReader,AdapterStream}`, `Tests/Mac/{Transfers,Ax}` and the suites of the macOS records |
-| Planted faults | X11 and IBus: 201 planted, 192 caught. The worker judged the other 9 to be implied by other checks. Wayland and macOS: 48 of 48 |
+| Planted faults | X11 and IBus: 201 planted, 192 caught. The nine others, planted again on 2026-12-30: five are implied by other checks (the editor is secret; the view is hidden, is disabled, or both; a RandR output is left over), and so is the ticket of the second half of a key, because `sync` runs first. The limit of ten bytes behind the stem of a context path only bounds work, `Decimal.nat?` has the value. A window that is closing has no test, only the theorem `focused_public`. One was a gap: what waits is dropped when no window is active. It has a test in `ibus.adapter-stream` since 10.fix.docs. Reasons: finding 14 of `review/audit.md`. Wayland and macOS: 48 of 48 |
 | Seeds and regressions | 211 corpus inputs, 0 failures; `fuzz x11ext`, `wayland`, `desktop`, `macwire` in the gate |
 
 ## Phase 7 — Native boundary
@@ -580,13 +584,13 @@ systems. Record what was skipped. Reject a report that substitutes another execu
 | 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | done (2026-12-29) |
 | 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-30) |
 
-Exit criterion checked: [x]
+Exit criterion checked: [x] (2026-12-30, evidence below; CI run 52643030965 of a22b3c4, wave 70, is green on Linux, macOS and Windows, but it skips the sandbox)
 
 | Point | Evidence |
 |---|---|
 | Target `native_plan_permitted` | Proved, with `native_start_permitted` and `native_start_refused` for the whole start on X11 |
 | Startup and a permitted render | `scripts/test-sealed-hello.sh`: 75 checks, two exact frames, a click, 100 starts |
-| Denied requests with a control that succeeds | `scripts/test-restricted.sh`: 49 attempts after the seal on two threads, and before it from a constructor and an initializer. A device in the messages of the display and three mock brokers, each of which logs its control |
+| Denied requests with a control that succeeds | `scripts/test-restricted.sh`: 48 attempts after the seal on two threads, and before it from a constructor and an initializer. A device in the messages of the display and three mock brokers, each of which logs its control |
 | Inherited handles, failed policy load, interruption, normal end | The same script: seven descriptor numbers, 12 kinds of streams, 17 injected failures, about 250 points of interruption, cleanup after each |
 | Unapproved caller and disallowed argument | `scripts/test-hygiene.sh`, `Tests/Backend/NativeRequest`, `scripts/x11-native-request.sh` |
 | Sanitizers | `scripts/sanitize.sh`: 78 functions run, 97 skipped here because they need macOS or Windows |
@@ -617,12 +621,31 @@ app effect. For the positive case, test two distinct edits that the program actu
 | 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | split (into 4b.change, 4b.inv, 4b.route, 4b.host, 4b.turn) |
 | 4b.change | Every action of the host between two turns keeps two runs related and shows the same (`login_step_changes`) | 4b.frame | Privacy/LoginStep | wt | done (2026-12-30) |
 | 4b.inv | The invariant that the relation lacks: kept views, subscriptions and waiting messages come from the program. At the start, for each change of the host, step and resume, for one machine alone | 4b.change | App/LoginRelation | wt | done (2026-12-30) |
-| 4b.line | The text of the editor of a password field has no line end, also in each step of its undo history, in every reachable machine. And no edit of an older field waits behind one of the present field | 4b.inv | App/LoginRelation,App/Route | wt | doing (2026-12-30) |
-| 4b.route | Related machines with the invariant and related events: equal errors, equal shape of what is sent, related router states, by class of event | 4b.line | App/Route,Privacy/LoginStep | wt | doing (2026-12-30) |
-| 4b.host | The same for `Host` and `Runtime.update`, with an attempt and equal answers, publication, focus and router state after it | 4b.route | App/Host,App/Runtime,Privacy/LoginStep | wt | todo |
-| 4b.turn | The turn of `Windows`, step and resume, replacement and closing of windows, sign-out. Then `login_public_step` over the whole type of inputs | 4b.host | App/Windows,Privacy/LoginStep | wt | todo |
+| 4b.line | The text of the editor of a password field has no line end, also in each step of its undo history, in every reachable machine. And no edit of an older field waits behind one of the present field | 4b.inv | App/LoginRelation,App/Route | wt | done (2026-12-30) |
+| 4b.route | Related machines with the invariant and related events: equal errors, equal shape of what is sent, related router states, by class of event | 4b.line | App/Route,Privacy/LoginStep | wt | split (into 4b.route.text, 4b.seat, 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer, 4b.route.batch) |
+| 4b.route.text | Two alike routes stay alike after the answer to a paste and after a text event | 4b.line | App/LoginRoute,App/Route | wt | done (2026-12-30) |
+| 4b.seat | A one-line editor exists only while a view has the keyboard (`State.Seated`), in every reachable machine | 4b.route.text | App/LoginRoute,App/Route | wt | done (2026-12-30) |
+| 4b.kind | A view with an editor of one line has none of several lines, and a focused password field has no tap handler (`State.Fielded`), in every reachable machine. `login_route_keys` assumes it | 4b.seat | App/LoginRoute,App/LoginOrigin | wt | done (2026-12-30) |
+| 4b.route.keys | The same for keys and for a refused cut | 4b.seat | App/LoginRoute,App/Route | wt | done (2026-12-30) |
+| 4b.route.focus | The same for `requestFocus`, `close` and `rescale` | 4b.seat | App/LoginRoute,App/Route | wt | done (2026-12-30) |
+| 4b.route.time | The same for `clock`, `expired` and `deadline` | 4b.route.text | App/LoginRoute/Time | wt | done (2026-12-30) |
+| 4b.route.present | The same for `present` | 4b.route.text | App/LoginRoute/Present | wt | done (2026-12-30) |
+| 4b.route.pointer | The same for the pointer, scroll, pinch, window events and `cancelPointer` | 4b.route.keys, 4b.route.focus, 4b.route.time | App/LoginRoute,App/Route | wt | done (2026-12-30) |
+| 4b.route.batch | The same for several events in one batch, and one statement for the whole router | 4b.kind, 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer | App/LoginRoute,App/Route,Spec/Privacy/LoginRoute | wt | done (2026-12-30) |
+| 4b.stale | A presentation without a new declaration changes neither text, caret nor history of an editor, in every run of any program. Leak L6: after a scene that failed, a redraw compares what was typed with the old password and the caret shows the result | 4b.route.present | App/Runtime,App/Host,App/Route,App/LoginRoute/Present,docs/login-observer.md | wt | done (2026-12-30) |
+| 4b.stale.focus | Leak L7: a password field that gets the keyboard while the view is old makes its editor from the old text, and the next fresh view compares it with the text of the program. Such an editor is marked, and the next fresh view always makes a new one. With a list of all places that read the text of an old view | 4b.stale | App/Route,App/Host,App/Runtime,App/LoginRelation,docs/login-observer.md | wt | done (2026-12-30) |
+| 4b.kept.scoped | `editor_kept`, `editor_renewed`, `single_line_editor` and `single_line_seated` for the default restricted launch on X11 (finding 18 of review/audit.md, item 1) | 4b.stale.focus, 3.scoped | Spec/Correctness | wt | todo |
+| 4b.host | The same for `Host` and `Runtime.update`, with an attempt and equal answers, publication, focus and router state after it. It also shows for every run that a new view keeps the text of the editor in both runs or in neither (`State.keepsText`), which `login_route_present` assumes | 4b.route.batch, 4b.stale | App/Host,App/Runtime,Privacy/LoginStep | wt | split (into 4b.host.step, 4b.host.publish) |
+| 4b.host.step | What `Host` and `Runtime` do in a step beside the publication: queue, `Login.step`, attempt with equal answers, late answer, effects, diagnostics, errors. With a table of the parts of an observer's view that each touches | 4b.route.batch | App/LoginHost,Spec/Privacy/LoginStep | wt | done (2026-12-30) |
+| 4b.host.run | What `login_step_window` and `login_step_level` ask of a window is so in every run with quiet settings: `Login.Current`, `Login.Unowned`, and no window hears a subscription. Today they are tested only | 4b.host.step | App/LoginHost,Spec/Privacy/LoginStep | wt | doing (2026-12-30) |
+| 4b.host.publish | The publication, focus and router state after it. For a fresh declaration the editor keeps its text in both runs or in neither (`State.keepsText`), which `login_route` assumes | 4b.stale, 4b.stale.focus | App/Host,App/Runtime,Spec/Privacy/LoginStep | wt | done (2026-12-30) |
+| 4b.host.drawable | A window that is opened again from a declaration that a limit made old does not count as up to date, and `Login.Drawable`, which `login_step_publish` asks, is proved for every run of the covered launches. Today it is false in that one case; the test shows no difference between two passwords of equal length there | 4b.host.publish, 4b.host.run | App/LoginPublish,App/Windows,Spec/Privacy/LoginStep | wt | doing (2026-12-30) |
+| 4b.host.level | Row 15 of the table for Tab, the pointer, window events, the clock and the answer of a task | 4b.stale.focus, 4b.host.run | App/LoginHost,Spec/Privacy/LoginStep | wt | todo |
+| 4b.turn.parts | The parts of a turn of `Windows` in two runs: rows 1, 10, 16, 17, 22, 23 and 24 of the table in docs/login-observer.md | 4b.host.step | App/LoginTurn,Spec/Privacy/LoginStep | wt | doing (2026-12-30) |
+| 4b.turn | The turn of `Windows`, step and resume, replacement and closing of windows, sign-out. Then `login_public_step` over the whole type of inputs | 4b.host.run, 4b.host.publish, 4b.host.level, 4b.turn.parts, 4b.host.drawable | App/Windows,Privacy/LoginStep | wt | todo |
 | 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.turn | Privacy/SecretTrace | wt | todo |
 | 4c.test | Exercise §4 paired traces, two processed edits and leak controls for mirror, title, error, schedule and effect | 4a.observe | Tests/App/SecretTrace | new | todo |
+| 4b.scoped | The results of 4b and 4c for the default restricted launch on X11, with a grant for each clipboard transfer, and so for the sandbox start. It has a run relation of its own (`Restricted.Scoped`). Guess: 1000 to 1500 lines, most of it for the paste of a password. Not needed for the exit: the plan asks for one explicit profile, and docs/login-observer.md names the launches that are covered | 4c | App/LoginScoped,Spec/Privacy | wt | todo |
 | 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.turn, 4c, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
@@ -649,8 +672,10 @@ Treat this test as supporting evidence alongside the proof and platform isolatio
 | 5c.test | Test close cancellation, timeout, service loss, reordering, repeated prompts, bad origin and malformed replies | 5b | Tests/App/Authentication | new | done (2026-12-30) |
 | 5c.live | Verify real independent success with controlled service, disposable identity and synthetic canary absent from callbacks and logs | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | split (into 5c.live.service, 5c.live.prompt) |
 | 5c.live.service | A real success with polkitd, its helper, PAM and a text agent in a throwaway container, a disposable user, and a canary password that no callback and no log contains | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | done (2026-12-30) |
-| 5c.live.prompt | The same with the prompt of GNOME Shell, headless, if a container can run it. Otherwise record the isolation of the prompt as an assumption from the review of 5a | 5c.live.service | docs/authentication.md,scripts/test-auth.sh | wt | doing (2026-12-30) |
-| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.late, 5c.reason, 5c.live.service, 5c.live.prompt | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 5c.live.prompt | The same with the prompt of GNOME Shell, headless, if a container can run it. Otherwise record the isolation of the prompt as an assumption from the review of 5a | 5c.live.service | docs/authentication.md,scripts/test-auth.sh | wt | done (2026-12-30) |
+| 5c.after | What the user types for a prompt does not reach the program when the prompt goes away while they type, whoever ended it. The driver drops keys and text for all windows from the question until a pointer press or a quiet time after the end. The program cannot shorten it. Pure rule with a theorem, use in the Wayland driver, test with the real shell | 5c.live.prompt | Backend/Authentication,Driver/Authentication,Driver/Wayland,docs/authentication.md,scripts/authentication-fixtures | wt | done (2026-12-30) |
+| 5c.after.run | A new run of the Wayland driver in the same process begins with keys kept away, if an earlier run ended while they were. Today the host of a program can close the window and open another while the user types, and the rest of the password reaches it | 5c.after | Driver/Wayland,Driver/Authentication,Backend/Authentication/Hold,docs/authentication.md | wt | done (2026-12-30) |
+| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.late, 5c.reason, 5c.live.service, 5c.live.prompt, 5c.after, 5c.after.run | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -670,10 +695,15 @@ raw secrets, host paths from test machines or live session contents.
 | 10b.check | Validate build results, revisions, platforms, ambiguity, proposition, definition and assumption review, dependencies, missing checks and stale policies | 10b | scripts/security-report.py | wt | done (2026-12-30) |
 | 10b.pin | Bind release claims to pinned artifacts and refuse executable or policy substitution | 10b.check, 9c.pin | scripts/security-report.py | wt | done (2026-12-30) |
 | 10c | Generate plain page and machine report with --check. Include §10 password, Pulse and camera cases, exceptions, evidence links and unsupported unknown | 10b.check | scripts/security-report.py,docs/security.md,docs/security.json | wt | done (2026-12-30) |
-| 10c.test | Verify byte-identical runs, all §10 mutations, valid narrower claims, link resolution and absence of host paths, secrets or session data | 10c, 10b.pin | scripts/test-security-report.py | wt | doing (2026-12-30) |
+| 10c.test | Verify byte-identical runs, all §10 mutations, valid narrower claims, link resolution and absence of host paths, secrets or session data | 10c, 10b.pin | scripts/test-security-report.py | wt | done (2026-12-30) |
+| 10c.gap | A review becomes void when a named denial test, a helper that it uses, or the docstring or label of a statement changes after it. The claim is then "unknown", which is no refusal | 10c.test | scripts/security-report.py,scripts/test-security-report-attacks.py,docs/security.md | wt | done (2026-12-30) |
+| 10.audit.done | The audit for the milestones that are verified (sections 1, 2, 3, 7, 8 and 9 of PLAN.md): each requirement against the actual statement, negative controls, unsupported paths, trust boundaries | 1.exit, 2.exit, 3.exit, 7.exit, 8.exit, 9.exit | review/audit.md | wt | done (2026-12-30) |
+| 10.fix.guards | Findings 2, 3 and 4 of review/audit.md: a check that the restricted Hello is started restricted, two mutations or an honest sentence for the Landlock rules `scopes` and `network`, and the documents say that CI does not test the sandbox | 10.audit.done | scripts/test-capability-coverage.py,scripts/test-sealed-hello.sh,docs/restricted-linux.md,docs/safety.md | wt | done (2026-12-30) |
+| 10.fix.docs | Findings 5 to 17 of review/audit.md: stale documents, evidence in the ledger, descriptions that say more than their statements, and the cause of the failure of `test-restricted.sh` in its part `supplied` | 10.fix.guards | docs,LeanGtk/Spec (descriptions only),review/audit.md | wt | done (2026-12-30) |
+| 10.launches | A guard that lists for each PRIMARY statement over a run relation which starts of a program it mentions, compared with a committed table, so that a new statement without the default restricted launch is seen in review. It shows what a statement mentions, not what it covers | 10.fix.docs | scripts,docs/launches.tsv | wt | todo |
 | 10c.ci | Require report and fixtures in gate and platform CI | 10c.test | scripts/gate.sh,.github/workflows/ci.yml | wt | done (2026-12-30) |
-| 10.audit | Independent audit every PLAN requirement against actual statements, negative controls, unsupported paths and trust boundaries | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.ci, 10a, 1.exit, 3.exit, 2.exit, 6.exit, 7.exit, 8.exit, 9.exit, 4.exit, 5.exit | review/progress.md | wt | todo |
-| 10.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.ci, 10.audit | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 10.audit | Independent audit every PLAN requirement against actual statements, negative controls, unsupported paths and trust boundaries | 10.audit.done, 10.fix.guards, 10.fix.docs, 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.gap, 10c.ci, 10a, 1.exit, 3.exit, 2.exit, 6.exit, 7.exit, 8.exit, 9.exit, 4.exit, 5.exit | review/progress.md | wt | todo |
+| 10.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.gap, 10c.ci, 10.audit | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ]
 
@@ -851,6 +881,20 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * `collectAxioms` once for each theorem walks the library of Lean each time. One walk over all proofs is enough to know that none has a bad axiom.
 * Several test scripts exit 0 when they skip. Look for the line that says success.
 * mem-test.sh can fail with little free memory although nothing grows: the resident size falls. Look at rss.csv, then repeat it with free memory.
+* That a prompt has the keyboard for itself says nothing about the moment when it ends. Test the end while keys are still coming.
+* A service can own its name on the bus before it has finished starting. Wait for an answer, not for the name.
+* No `docker prune` of any kind on this machine: the build cache and images belong also to others. Remove your own by name.
+* Seven suites that are not in Tests/Registry.lean do run, called by other suites (for example `ibus.wire-reader`). A security claim must name the suite in the registry.
+* A timer that lets input pass again must run only after a `poll` that found nothing. Otherwise a slow program shortens it.
+* A limit set to 1 ns gives a test a lasting control, without a switch in the API that turns a protection off.
+* A tactic defined with `elab` in the verified tree brings `IO` into it, and the hygiene scan refuses it. Use `decide +kernel` over a table, or unification.
+* A mark that several runs share needs a count of the open runs. Otherwise a run that ends in order erases what another one still needs.
+* A private function of another module need not become public for a proof: `change s.contest.bind _ = t.contest.bind _` opens it by unification.
+* `pgrep -f` in a waiting loop finds the shell that runs the loop, since the pattern is in its command line. Wait for a file or a process number.
+* `(kernel) deterministic timeout` in a long proof goes away when the function is split into small private definitions with one lemma each.
+* A worker can finish without its report arriving. Look at the last commit of each branch when a small row takes longer than an hour.
+* "In every run" in a description is worth what the run relation covers. List the starts of a program (ordinary, restricted, embedded, each platform) and ask for each whether the relation has it.
+* A program that never uses a channel looks the same from outside with and without a restriction on it. State its launch as a theorem about `main` (`theorem main_restricted : main = App.runRestricted … := rfl`), beside `main`, with every default written out.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -935,6 +979,17 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — A claim on docs/security.md counts as supported only after a **person** has reviewed its sentence. A review by a model alone leaves it "unknown". The gate fails for lost or changed evidence and not for a missing review.
 * 2026-12-30 — The real polkit 126 differs from what the mock said in six points (docs/authentication.md). None needed a change of the adapter. A dismissal comes with "challenge not possible", an agent that crashes looks like a wrong password, and polkitd gives up its name before it ends. In that test GNOME Shell, the session files of logind and the dismissing agent were stand-ins. That the reason given to the host is the true one is tested, not proved.
 * 2026-12-30 — What two sign-in runs show is compared only for quiet settings of the host (`Login.Quiet`): the ordinary handlers for keys and texts, no shortcut on a key that types, no gesture or command that sends an edit of the password, and no function that looks at a private text. The ordinary configuration is quiet. The page docs/login-observer.md says what a host must leave out.
+* 2026-12-30 — The test with the real prompt of GNOME Shell 48.7 found a hole: the shell gives the keyboard back as soon as the prompt goes, and the program can withdraw its question while the user types. The last 49 to 52 of 76 letters reached the program in every run. The claim of docs/authentication.md for a hostile Lean program is narrowed until row 5c.after repairs it, and milestone 9 waits for that row. In this test the session file of logind and the word "active" for the user were stand-ins.
+* 2026-12-30 — What a named test does is part of what a person reviews. An edit of such a test after the review makes the claim "unknown" until somebody reviews it again (row 10c.gap). Found by the independent test of the report, which also repaired: a claim without evidence that came out "supported", a dependency "supported in part" that was passed on as full support, denial tests in comments or with `true`, and HTML in a sentence that could hide its exceptions.
+* 2026-12-30 — From a question to polkit on, the Wayland driver drops keys and text for the program, until the user presses a button of the pointer or types nothing for `Limits.promptQuiet` = 2 s after the end. One rule for every end, also for a success. The 2 s are a judgement: longer than the gaps of a typist, bearable without a pointer. Escape cannot withdraw a request, so a program needs a button for that.
+* 2026-12-30 — `Login.Related` follows the program for edits that wait (`after`): it ignores an edit of an older field, as `Login.step` does. The old definition called a pair of machines alike that an observer can tell apart after the next turn. No run reaches that pair.
+* 2026-12-30 — One case around a password prompt stays open and is named in docs/authentication.md: a host that runs two windows of the Wayland driver in two threads of one process. A window that was open before the other thread asked does not learn of the question. If it gets the keyboard when the prompt goes, its program gets what is typed then. This was read from the code and not tried. A program cannot bring it about, only its host.
+* 2026-12-30 — Leak L6, found by the proof of 4b.host: if the scene of a program fails after launch, the old declaration stays and is presented again. A redraw then compares the text typed since with the old password, and the caret shows whether they are equal. The example needs `paragraphBytes` one byte below the welcome text, but every application whose scene fails while a password field is shown is affected. Decision: the runtime is repaired, so that only a new declaration may replace the text of an editor (row 4b.stale). A hypothesis about account and limits would have left the leak.
+* 2026-12-30 — Leak L7, found by both proof workers independently: the same comparison as in L6, by way of the focus. It needs a host that goes on after a failed draw, or a program whose declaration is refused. Decision: an editor made from an old view is marked, and the next fresh view replaces it always, also after an edit. The other repair, no editor at all, would have left the field dead when the typed text itself caused the failure. The price: after a failed view the caret goes to the end once and the undo history of that editor is lost.
+* 2026-12-30 — The independent audit of six milestones (review/audit.md) found nothing false and nothing unmet, but five verdicts with limits that the documents did not name. Milestone 5 is opened again, since its sign-off said "for every reachable run" and the bound on depth leaves out four kinds of start. Milestones 1, 2, 3, 6 and 7 stay signed off; the missing checks and sentences for 1 and 7 are rows 10.fix.guards and 10.fix.docs.
+* 2026-12-30 — The statements about whole sign-in runs (`login_origin`, `login_route_run`, later `login_public_step` and `login_public_trace`) are for two starts: ordinary on X11, and restricted by class on X11 (`.classOnly`). They leave out the default restricted launch on X11, which gives a grant for each transfer, and with it the sandbox start; also Wayland, embedded, and one window without a display. Win32 and AppKit refuse a program with two windows. The plan asks for "one explicit application profile", so this meets it, and the documents name it. The default restricted launch is row 4b.scoped, which does not block milestone 8. No executable starts the sign-in program today, only tests do.
+* 2026-12-30 — Milestone 2 is opened again by the same rule as milestone 5. Its exit table said "for every initialized run", and `live_ledger_replay` and `serial_unique_across_windows` leave out the default restricted launch on X11. What such a launch sends to the clipboard is covered (`scoped_handoff_has_mint`). The full list of statements that leave this launch out is finding 18 of review/audit.md.
+* 2026-12-30 — The statements about sign-in runs ask that the host brings no edit of the password by itself, as a message of a service, of a task or of a clipboard read by the program (`Login.Brings`). Without this the view can be behind the program (test x27). The answer to a paste into a field is not meant and may differ between the runs. `Login.Unowned` was false in a reachable run (a button pressed by a screen reader, no leak) and is replaced by `Login.Arrives`, which is proved.
 
 ## Blocked / questions for the human
 * 2026-12-30 (6d.message) — The rule "cancel if the message of a held protected button changes" would end every click as it stands (see the row). Which one instead? (A) Send the message that the button had at the press, and cancel if its visible text changes. Recommended by the orchestrator, not built yet. (B) Each program supplies a comparison of messages. (C) Each program puts a tag on the button. (D) As today: the release sends the new message. Until there is an answer, (D) applies. This blocks 6d.message, 6d.test and 6.exit and no other row.

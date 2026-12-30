@@ -68,7 +68,10 @@ V-9, B-7. When the loop repeats a key.
   to read, at a time that is not before the repeat. No other action lets it. So a release that is there is
   read before the repeat.
 * It does not spin: after a repeat it does not repeat next, and the time of the following one is later than
-  that of the loop. That holds also if the window could not take the event. -/
+  that of the loop. That holds also if the window could not take the event.
+
+The end of the quiet time after a password prompt (`Authentication.Hold.due`) comes in the same way, so all of this
+holds for it too. -/
 def wayland_repeat_waits : Prop :=
   ∀ (σ μ ε ρ τ δ : Type) (lim : Limits) (s : Loop.State σ μ ε ρ τ δ lim),
     (∀ now a, s.plan now = .ok a → s.Paces now a) ∧

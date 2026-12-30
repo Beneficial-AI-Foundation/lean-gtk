@@ -505,7 +505,10 @@ With `late` the handler in it takes the effects in place of `effect`, and may le
 answered later from another thread (`Driver.Late`).
 
 With `authentication` the requests in the effects of the program go to the authentication service of the desktop
-(`Driver.Authentication`, docs/authentication.md), and not to `effect` or `late`.
+(`Driver.Authentication`, docs/authentication.md), and not to `effect` or `late`. From such a request on the program
+gets no keys, until the user presses a button of the pointer or types nothing for `Limits.promptQuiet` after the end of
+the request (`Authentication.Hold`). If this run ends before that, the next run in this process begins without keys,
+whatever its arguments are. A run that is open already in another thread does not learn of it.
 
 ## LeanGtk.Backend.Wayland.Loop
 

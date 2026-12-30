@@ -165,8 +165,9 @@ Only `Driver.Wayland.run` with `authentication` makes them, see [authentication.
   correctly formatted path may resolve to a substituted peer or file.
 * The runtime opens two rings of `io_uring` before `main`, one with a kernel thread. Such a ring goes around a
   sandbox that is closed later, see [the specification of the sandbox](restricted-linux.md).
-* The sandbox was built in row 9c.launch. Its attacks (9c.test) and its record (9c.pin) are open.
-* For 9c.pin, record resolved loader and library identities, launcher, policy, executable,
+* The sandbox of row 9c.launch has its attacks (`scripts/test-restricted.sh`) and its record
+  (`scripts/profile-evidence.py`). Both are tested on one aarch64 machine only.
+* The record has to have, and has for `sealed-hello`: resolved loader and library identities, launcher, policy, executable,
   configuration and environment. Check pre-main execution, inherited standard and
   extra handles, later descriptor acquisition, filesystem and device access, network
   and abstract sockets, brokers and child launch. Abort on setup failure. Socket

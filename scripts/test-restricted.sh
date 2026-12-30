@@ -57,14 +57,16 @@ launcher "$work/own-pins" "$work/own/early" c
 grep -q "$work/own/libm.so.6" "$work/own-pins/lgtk_pins.h" || { echo "test-restricted: the library is not its own" >&2; exit 1; }
 mv "$work/own-pins/launch" "$work/launch-own"
 
-# mutant NAME FILE PROGRAM SED…: a changed source. The change has to change something.
+# mutant NAME FILES PROGRAM SED…: changed sources. The change has to change something in each file.
 mutant() {
-  local name="$1" file="$2" program="$3"; shift 3
+  local name="$1" files="$2" file program="$3"; shift 3
   local dir="$work/mutant-$name"
   mkdir -p "$dir/c"
   cp c/lgtk_launch.c c/lgtk_seal.c c/lgtk_seal.h "$dir/c/"
-  sed -i -E "$@" "$dir/c/$file"
-  ! cmp -s "c/$file" "$dir/c/$file" || { echo "test-restricted: the mutation $name changes nothing" >&2; exit 1; }
+  for file in $files; do
+    sed -i -E "$@" "$dir/c/$file"
+    ! cmp -s "c/$file" "$dir/c/$file" || { echo "test-restricted: the mutation $name changes nothing in $file" >&2; exit 1; }
+  done
   if [[ "$program" == seal ]]; then
     "${cc[@]}" -Wno-unused -isystem "$prefix/include" -c "$dir/c/lgtk_seal.c" -o "$dir/seal.o"
     program="$dir/sealed-hello"
@@ -83,7 +85,11 @@ if [[ -z "${LGTK_RESTRICTED_PARTS:-}" || " $LGTK_RESTRICTED_PARTS " == *" mutati
   mutant any-open lgtk_seal.h "$work/early" -e 's/RULE\(openat, 4\).*/PASS(openat),/'
   mutant any-memory lgtk_seal.h "$work/early" -e '/lgtk_stage1/,/^};/{s/RULE\(mmap, 7\).*/PASS(mmap), PASS(mprotect),/;s/RULE\(mprotect.*//;s/^        ALLOW, REFUSE\(EPERM\),$//}'
   mutant no-landlock lgtk_launch.c "$work/early" -e 's/syscall\(SYS_landlock_restrict_self[^)]*\)/0/'
-  mutant first-filter-permits lgtk_seal.h "$work/early" -e 's/^    REFUSE\(EPERM\)$/    ALLOW/'
+  open_filter='s/^    REFUSE\(EPERM\)$/    ALLOW/'
+  mutant first-filter-permits lgtk_seal.h "$work/early" -e "$open_filter"
+  # The first filter refuses the same calls, so these two rules of Landlock are seen only behind an open one.
+  mutant no-scopes "lgtk_seal.h lgtk_launch.c" "$work/early" -e "$open_filter" -e 's/\{ 0xffff, 3, 3 \}/{ 0xffff, 3, 0 }/'
+  mutant no-tcp-rules "lgtk_seal.h lgtk_launch.c" "$work/early" -e "$open_filter" -e 's/\{ 0xffff, 3, 3 \}/{ 0xffff, 0, 3 }/'
   mutant late-thread lgtk_seal.h seal -e 's/^    ANSWER\(faccessat, .*//'
   mutant ignored-prctl lgtk_launch.c "$ours" -e "${ignore}NO_PRIVILEGE_LOCK)/(void)(\1/"
   mutant ignored-create lgtk_launch.c "$ours" -e "${ignore}NO_RULESET)/(void)(\1/"

@@ -53,6 +53,7 @@
     "deployment: broker-denial is not there yet",
     "deployment: device-denial is not there yet",
     "deployment: inherited-handles is not there yet",
+    "evidence: the claim names nothing that a check could confirm",
     "manual: display-and-broker-access is not there yet",
     "manual: native-call-paths is not there yet",
     "review: nobody has reviewed the sentence"

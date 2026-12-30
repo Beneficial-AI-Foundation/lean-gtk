@@ -1,12 +1,14 @@
 # Trusted authentication
 
 This page specifies [requirement 5](../review/PLAN.md#5-trusted-authentication): an application asks a service of the
-operating system to authenticate the user, and gets one of five outcomes. The toolkit never sees the credential.
+operating system to authenticate the user, and gets one of five outcomes. The toolkit does not see what the user types into the prompt.
 
 **Status on 2026-12-30.** The protocol and the adapter for polkit are written, proved and tested, and the Wayland driver uses
 them if the host asks for it ([how](#how-to-use-it)). It got a real success and real refusals from polkit 126 with PAM and a real password,
-in [a container](#the-test-with-the-real-polkit). **GNOME Shell never ran.** What this page says about its prompt comes from
-documentation and source. That is row 5c.live.prompt.
+in [a container](#the-test-with-the-real-polkit), and also through [the prompt of the real GNOME Shell](#the-test-with-the-prompt-of-gnome-shell), without a
+screen. While that prompt was open the window got no input. If the prompt goes away while the user types, the driver
+[keeps the rest from the program](#keys-after-a-prompt), until the user presses a button of the pointer or types nothing for 2 seconds. **That has limits**: a longer pause, a second
+window in another thread and other programs.
 
 **What it does not prevent.** A malicious application can draw a window that looks like the prompt and ask for the
 password there. Nothing in the toolkit or in the service stops that. The claim covers only what the user types into the prompt of the service.
@@ -18,7 +20,7 @@ password there. Nothing in the toolkit or in the service stops that. The claim c
 
 | Candidate | What the application gets | Who draws the prompt | Toolkit has | New trusted code | Real test here |
 |---|---|---|---|---|---|
-| **polkit** | Two booleans and a small map of texts | The *agent* of the session. GNOME: the compositor itself | D-Bus client and wire decoder | The system bus address, one adapter, checks of the session. No C for the protocol | **Likely** for service, agent and PAM in a container. The GNOME prompt is uncertain. See [below](#can-it-be-tested-here) |
+| **polkit** | Two booleans and a small map of texts | The *agent* of the session. GNOME: the compositor itself | D-Bus client and wire decoder | The system bus address, one adapter, checks of the session. No C for the protocol | **Done**, in a container: [service and PAM](#the-test-with-the-real-polkit), [the prompt](#the-test-with-the-prompt-of-gnome-shell) |
 | Desktop portal | No portal authenticates the local user. The one for credentials is experimental, and only for web credentials | A program behind the portal | Portal client | – | No |
 | LocalAuthentication, macOS | Success or an error | The system. Not reviewed, see below | AppKit shim | New Objective-C code and callbacks | No: needs a Mac with a person or an enrolled finger |
 | `UserConsentVerifier`, Windows | One value of seven | The system. The pages read do not say in which process | Win32 shim | WinRT calls and an asynchronous result in C | No: needs Windows with a configured Hello |
@@ -103,12 +105,16 @@ installs nothing, and without the file every request gives `unavailable`. `scrip
   opens. The program can offer the request again.
 * **One connection for each run.** If the system bus restarts, every later request gets `unavailable` until the program is started again.
 * **The host can learn why** a request was unavailable, the program cannot. `Grant.report` gets [the reason](#the-reason-for-the-host).
+* **After every request the window gets no keys**, from the request until its end, and then until the user presses a button of the pointer in it or types nothing
+  for 2 seconds ([`Limits.promptQuiet`](#keys-after-a-prompt)). That is so after a success too. Do not ask for a key as the next step, and give the user a
+  button that withdraws the request: Escape does not reach the program.
+* **The next run begins without keys** if the window closes before that time is over. The host has nothing to set for it.
 * `Grant.buses` can name two other buses. That is for tests: who made them decides about the answer.
 
 ## What polkit promises
 
 The sources are the `main` branches of [polkit](https://github.com/polkit-org/polkit) and [GNOME Shell](https://github.com/GNOME/gnome-shell)
-on 2026-12-30. The packages of Debian 13 are older (polkit 126, GNOME Shell 48): of these, polkit was [run](#the-test-with-the-real-polkit) and GNOME Shell was not.
+on 2026-12-30. The packages of Debian 13 are older (polkit 126, GNOME Shell 48). [Polkit](#the-test-with-the-real-polkit) and [GNOME Shell](#the-test-with-the-prompt-of-gnome-shell) of these were run.
 
 | Promise | Source |
 |---|---|
@@ -157,11 +163,11 @@ The password is on path (3) only. Nothing on (1), (5) or in the application proc
 
 ## Isolation, point by point
 
-"Holds" means: the source that was read says so, and nothing was run. It is always under the assumptions of [the next section](#assumptions).
+The first row was [measured](#the-test-with-the-prompt-of-gnome-shell) with GNOME Shell 48.7. The others say what the source says, and nothing was run for them. All is under the assumptions of [the next section](#assumptions).
 
 | Could it see what the user types into the prompt? | GNOME Shell on Wayland | A shared X11 session |
 |---|---|---|
-| **The application itself** | No. The prompt is an actor of the compositor with a modal grab ([`main.js`](https://github.com/GNOME/gnome-shell/blob/main/js/ui/main.js): `global.stage.grab`). A Wayland client gets keys only while its own surface has the focus. It can see *that* it lost the focus, and when | **Yes.** Any X11 client can watch all keys of the session |
+| **The application itself** | **Not while the prompt is open. After it has gone the window gets the keys, and [the driver keeps them from the program](#keys-after-a-prompt), until a press of the pointer or 2 seconds without a key.** The prompt is an actor of the compositor with a modal grab ([`main.js`](https://github.com/GNOME/gnome-shell/blob/main/js/ui/main.js): `global.stage.grab`). A Wayland client gets keys only while its own surface has the focus. It can see *that* it lost the focus, and when | **Yes.** Any X11 client can watch all keys of the session |
 | **Another program** | The same, also for programs under Xwayland | **Yes** |
 | **An input method** | The entry has the purpose *password*, and GNOME Shell then turns IBus off ([`keyboard.js`](https://github.com/GNOME/gnome-shell/blob/main/js/ui/status/keyboard.js)). **Exception:** if every configured input source is one of IBus, the source returns before that, and IBus stays on. Then the input method is trusted | Not reviewed |
 | **A screen reader** | Mutter gives its interface for watching keys only to the owner of `org.gnome.Orca.KeyboardMonitor` ([`meta-a11y-manager.c`](https://github.com/GNOME/mutter/blob/main/src/backends/meta-a11y-manager.c)). A screen reader that the user started is trusted. On the session bus any process of the user could try to take that name | Yes |
@@ -177,7 +183,8 @@ The claim rests on these, and no theorem covers them:
 1. The kernel, polkitd, its helper, PAM, the system bus and GNOME Shell with its extensions are correct and not replaced.
 2. No hostile process runs as the same user outside a sandbox. Such a process could register an agent of its own, attach to
    the shell or answer as the user. **An application that is itself hostile native code is such a process**, unless it is sealed as in
-   [restricted-linux.md](restricted-linux.md). For a hostile *Lean program* `Program σ μ ε ρ` the host is honest, and the claim applies.
+   [restricted-linux.md](restricted-linux.md). For a hostile *Lean program* `Program σ μ ε ρ` the host is honest, and the claim applies **with one
+   exception**: it can end the prompt while the user types, and if the user then stops for 2 seconds and goes on, [it gets the rest](#keys-after-a-prompt).
 3. The installed action and the rules of the administrator ask for a real authentication.
 4. The agent that answers is that of the shell. polkit does not tell a caller which agent it used.
 5. The input method and the screen reader that the user chose are trusted.
@@ -256,6 +263,8 @@ for each `unavailable`, in the thread of the service, after the outcome was hand
 | `auth_press_once` | One press opens at most one prompt, only for listed purposes |
 | `auth_request_served` | An ordinary request in any reachable free session is sent, and its approval succeeds |
 
+[`Security/AuthKeys`](../LeanGtk/Spec/Security/AuthKeys.lean) has the statements about [the keys after a prompt](#keys-after-a-prompt).
+
 These are statements about the pure function `step`. The next section says how they reach the driver.
 
 ## The adapter and the driver
@@ -317,7 +326,7 @@ Against **mocks**, each fault beside the same session without it. [The next part
 
 * `backend.authentication`: about forty sessions as bytes, the check of the compositor, and every reason, beside sessions that have none.
 * `scripts/test-authentication.sh`: the real driver, a private compositor and private buses of the real `dbus-daemon`, with a mock of polkit. Every row
-  of the table, a wrong sender, serial and form, the end and return of polkit, the end of the bus, the time-out, withdrawal, a closed
+  of the table, [the keys after a request](#keys-after-a-prompt) with and without a pointer, a wrong sender, serial and form, the end and return of polkit, the end of the bus, the time-out, withdrawal, a closed
   window, and four sessions where polkit must hear nothing. The host gets the expected reasons in order, and the program prints only `unavailable`.
 * `backend.auth-elsewhere` and one case in the loops of X11, macOS, Windows and Wayland: `unavailable` without a grant, and the handler of the program is not called.
 * `backend.auth-reach`: the compiled code of the adapter and the driver reaches no view, text field or login form, so there is no way to a password field in the process.
@@ -363,21 +372,119 @@ each time. This covers the pages of these moments, not a copy that was overwritt
 * When polkitd ends, it gives up its name first. Then the policy of the system bus refuses our cancellation, and the bus answers the open question with `NoReply`.
 * An agent that crashes looks like a wrong password. Nothing in the answer tells them apart.
 
-**What this does not show:** anything about the prompt of GNOME Shell, its isolation, or how many times it lets the user try.
+**What this does not show:** anything about the prompt of GNOME Shell. That is [the next test](#the-test-with-the-prompt-of-gnome-shell).
 
 The script needs Docker with the cgroup driver `cgroupfs`, and once a network for `--image`. The test itself has no network, runs without
 `--privileged` and takes about 20 s. Without Docker or the image it says `SKIPPED` and ends with 77. It is run by hand, not in the gate:
 Debian removes old versions from its servers, so the pinned image cannot be made for ever.
 
-### What the prompt of GNOME would need
+## The test with the prompt of GNOME Shell
 
-An estimate, nothing was started. GNOME Shell 48 and what it needs are 453 packages of Debian 13: 200 MB to load and about 950 MB
-installed. It needs, as far as the documentation says:
+`scripts/test-auth.sh --shell` does the same with GNOME Shell 48.7 of Debian 13, without a screen. Run on 2026-12-30 on AArch64.
 
-* systemd as first process and logind with a real session, because the agent of the shell registers for the session. In Docker that takes a writable
-  cgroup tree and more rights than this test has, probably `--privileged`;
-* `gnome-shell --headless` with a virtual monitor, and drawing without a graphics card;
-* keys through the remote desktop interface of Mutter, and a picture of the screen to see that the prompt is there.
+![The prompt of GNOME Shell over the window of the test](authentication-prompt.png)
 
-That it runs so in a container is likely but not known. It would show the real compositor, the real check of the session and the prompt. Isolation from an
-input method, a screen reader and other programs would be tests on top of it.
+**Real now:** the compositor, the owner of `org.gnome.Shell`, the agent and its prompt, and systemd-logind. The keys and the pointer come from the remote desktop
+interface of Mutter, so they take the way of input devices inside the shell. **Stand-ins that remain:** the file that describes the user's session to
+logind, and the word `active` in logind's file about the user. Without systemd as the first process nobody writes them.
+
+**The check of the session says yes for the real shell.** The process behind the Wayland socket, the owner of `org.gnome.Shell` and GNOME Shell are one
+process, also without a screen. This is a shell that the test started itself, not one that systemd started for a desktop login.
+
+| Case | The program gets |
+|---|---|
+| The right password | `success` |
+| A wrong password | **Nothing.** The shell shows "Sorry, that didn't work" and asks again by itself. The right one after it gives `success`, Escape gives `cancelled` |
+| Escape | `cancelled` |
+| The program withdraws | `cancelled`, and the prompt goes away |
+| The window closes | The prompt goes away |
+
+So with GNOME Shell a wrong password alone does not give `refused`. The test tried one before the right one. By its source the shell sets no limit.
+
+**What the window hears.** `strace` recorded the Wayland socket of the client, and the test reads every event of an input device out of it. So this is what the driver
+got, not only what the program was told.
+
+| When | Events |
+|---|---|
+| Control, before the first prompt and after the last | The key and its release, the pointer with its motion, the button and its release |
+| The prompt opens | `pointer.leave`, `keyboard.leave` |
+| **The prompt is open:** the same key, the same pointer and button, right and wrong passwords | **None** |
+| The prompt has gone | `keyboard.enter`, `pointer.enter`. After a success it can say that Enter is still held, and then that it was released |
+
+The password was searched as in the other test, also while it stood in the prompt: in the pages of the client, on its sockets and in every file. It was not found, and the
+three controls were.
+
+The rest of this record is in [the next section](#keys-after-a-prompt).
+
+### How it runs, and what it does not show
+
+It needs no more rights than the first test: no `--privileged`, no device, no network. `--shell --image` loads about 290 MB, 453 pinned packages, and takes 1.2 GB of
+disk. A run takes about 90 s. It is not in the gate, for the same reasons.
+
+It shows nothing about an input method, a screen reader, a screen capture or another program, about X11 programs beside it, about other versions of the shell, or
+about a real keyboard below Mutter. A program that asks right after the login can get `refused`: polkit 126 wants the user `active`, and logind says `opening` first.
+
+## Keys after a prompt
+
+The shell gives the keyboard back at once when the prompt goes, also in the middle of a password. So the Wayland driver keeps keys from the program. The rule
+is [`Authentication.Hold`](../LeanGtk/Backend/Authentication/Hold.lean), one for all windows of a run and for every end of a request.
+It also goes over from one run of the driver to the next.
+
+* **It begins** in the turn in which the request leaves the program, before the driver sends it.
+* **What it drops:** presses, repeats, text and unfinished text of an input method. Nothing of it comes later. A release passes only if the program got the
+  press. So no key hangs, and the program does not see the release of the last key of a password. The pointer passes, and so does a text that the program pastes.
+* **It never ends while a request is open.** After that, one of two things ends it: the user presses a button of the pointer in the window, or for
+  `Limits.promptQuiet`, **2 seconds**, no key came while the window had the keyboard and nothing was left to read. The program can do neither. A second request
+  makes it longer.
+* **Why 2 seconds:** the gaps between the keys of a password are well below one second for most people, and who has no pointer has to wait this long.
+  It is a judgement and not a measurement. A host can raise it for people who type slowly.
+* **Without a request nothing changes.**
+
+| How the request ends | Keys are held back afterwards | Tested with |
+|---|---|---|
+| The program withdraws | Yes | GNOME Shell |
+| The deadline | Yes | GNOME Shell |
+| An answer: `success`, `refused`, `cancelled` | Yes. After a success the user notices it only by typing at once | the mock and polkit. `success` and `cancelled`: GNOME Shell too |
+| The agent, polkitd or the bus ends, or nobody took the request | Yes | the mock and polkit. The bus: the mock |
+| The window closes, or the run ends by an error | Yes, in the next run of the same process, and in the one after it if nobody was done | GNOME Shell and the mock. The error: the mock |
+
+**With GNOME Shell** (`scripts/test-auth.sh --shell`) 76 letters are typed for the prompt, and it goes away in the middle:
+
+| Case | Letters that reach the window | Letters that the program gets |
+|---|---|---|
+| Control: `promptQuiet` of one nanosecond, the program withdraws | the last 50 to 52 | **All of them** |
+| The program withdraws | the last 49 to 52 | 0 |
+| The deadline of 2 seconds | the last 63 to 65 | 0 |
+| Control: one nanosecond, the window closes and a new run opens another | the last 49 to 52 | **All of them**, or all but the first |
+| The window closes and a new run opens another | the last 49 to 52 | 0 |
+
+After the withdrawal and in the new run the program got a key again after waiting. After the deadline, and in a later new run, it got one after a press of the
+pointer.
+
+**From one run to the next.** The driver has one reference for the whole process ([`Driver/Wayland`](../LeanGtk/Driver/Wayland.lean)). It says that keys have to be
+kept away, and has two counts of runs. There is no key, no text and no request in it. It is set before a question is sent and when a run ends too early or by an error
+after a question. Only a run that ended in order after the user was done takes it back, and only if no other run is open and none set it in between. The time between the two runs
+does not count.
+
+**What is proved**, for every finite run, from both beginnings (`Hold.start`), as a first run and as one after a run that ended too early:
+
+| Name | In short |
+|---|---|
+| `auth_keys_kept` | A request starts it. While it lasts no press, repeat or text passes, and a release only for a press that the program got |
+| `auth_keys_end` | It ends only without an open request, by a press of the pointer or by the quiet time after the last key |
+| `auth_keys_back` | Both ways work, and the next press passes |
+| `auth_keys_unasked`, `auth_keys_released` | In a process in which nobody asked everything passes. No key hangs |
+| `wayland_keys_kept` | The Wayland backend keeps this rule in every run, for all events that its runtime handles |
+
+**Not proved:** that the system tells the driver the truth about what is left to read, that the shell gives the keyboard to its prompt, and that the driver takes
+the right effects for requests. For that it uses the same `Door` that sends them. The reference between two runs is `IO` and only tested.
+
+**What stays open:**
+
+* **A longer pause.** Who stops for more than 2 seconds in the middle of a password after the prompt has gone, and then goes on, types into the program.
+  The same is true for a press of the pointer in between.
+* **A second window in another thread.** Two runs at the same time are possible, and the mock test has them. A run that begins while the other one has asked begins without keys. **One that was
+  open before does not learn of the request.** If it gets the keyboard when the prompt goes, its program gets the rest. That is by reading the code; this case was not tried.
+  A `Program` alone cannot open a second window.
+* **Another program.** If the window closes or the program ends, the shell gives the keyboard to another window. Nothing here can stop that.
+* **X11, macOS and Windows** have no prompt of this kind here. A request gives `unavailable`, and no key is held back.

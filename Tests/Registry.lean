@@ -76,6 +76,7 @@ import Tests.X11.Total
 import Tests.App.Authentication
 import Tests.Wayland.Late
 import Tests.Backend.Authentication
+import Tests.Backend.AuthKeys
 import Tests.Backend.AuthElsewhere
 import Tests.Backend.AuthReach
 import Tests.Core.LimitTriples
@@ -83,6 +84,8 @@ import Tests.App.Login
 import Tests.App.LoginRelation
 import Tests.App.LoginFrame
 import Tests.App.LoginOrigin
+import Tests.App.SingleLine
+import Tests.App.OldView
 import Tests.App.LoginObserver
 import Tests.Wayland.DisplayBounds
 import Tests.Core.Recursion
@@ -536,12 +539,13 @@ def registry : List Suite := [
   X11.Total.suite,
   App.Authentication.suite,
   Wayland.Late.suite,
-  Backend.Authentication.suite, Backend.AuthElsewhere.suite, Backend.AuthReach.suite,
+  Backend.Authentication.suite, Backend.AuthKeys.suite, Backend.AuthElsewhere.suite, Backend.AuthReach.suite,
   Core.LimitTriples.suite,
   App.Login.suite,
   App.LoginRelation.suite,
   App.LoginFrame.suite,
   App.LoginOrigin.suite,
+  App.SingleLine.suite, App.OldView.suite,
   App.Login.Channels.suite,
   App.LoginObserver.suite,
   Wayland.DisplayBounds.suite,

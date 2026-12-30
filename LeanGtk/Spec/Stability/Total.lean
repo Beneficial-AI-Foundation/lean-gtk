@@ -750,8 +750,14 @@ open Total
 /-- PRIMARY SPEC
 S-4, S-6, S-7. A whole program, with the default limits: its windows and their host, the registry of its work outside
 the loop with the queue of late answers, its connections to other programs, and its sound, each in any
-state that it can reach. In every unit the sum of everything that is kept is at most the sum of `programMost`, a
-number that depends on nothing that the program, the user or another program does. -/
+state that it can reach. In every unit the sum of the parts that `driverParts`, `x11Parts`, `waylandParts` and the
+other lists name is at most the sum of `programMost`, a number that depends on nothing that the program, the user or
+another program does.
+
+**The lists do not have everything that a process keeps.** What is missing is said at the top of this file and in
+`docs/resource-bounds.md`. For Wayland the number depends on the budget for shared pools that the host gives.
+With the default limits the sums are far larger than the memory of any machine. They show that an end exists and
+protect no machine. -/
 def program_total_bounded : Prop :=
   ∀ (display most buses sound : List Part) (uid : UInt32), DisplayKept display most → BusesKept uid buses →
     SoundKept .default sound →

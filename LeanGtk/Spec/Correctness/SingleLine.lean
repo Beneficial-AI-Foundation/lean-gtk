@@ -29,7 +29,10 @@ def single_line_text : Prop :=
 H-10, T-3. **The editor of a field of one line has no line end.** Take any run of any program with any settings, inputs
 and answers: keys, dead keys, text of an input method, replacements, pastes, cuts, undo and redo, and texts that
 the program gives to its fields. In each window of the machine at the end, the text of the editor and each step that undo
-or redo can bring back have no line end, and `Field.singleLine` leaves them as they are. -/
+or redo can bring back have no line end, and `Field.singleLine` leaves them as they are.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def single_line_editor : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (profile : Option Restricted.Profile)
     (cfg : Runtime.Config μ lim) (serialize : Bool) (m : Machine σ μ ε ρ lim) (entries : List (History.Entry σ μ ε ρ lim)),
@@ -42,7 +45,10 @@ def single_line_editor : Prop :=
 /-- PRIMARY SPEC
 H-5, H-10. **An editor of one line belongs to a focus.** In each window of each machine that a run of any program reaches, an
 editor of one line is there only while a text field of the presented tree has the keyboard, and this view is alive. So no
-text stays in an editor that nobody sees. -/
+text stays in an editor that nobody sees.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def single_line_seated : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (profile : Option Restricted.Profile)
     (cfg : Runtime.Config μ lim) (serialize : Bool) (m : Machine σ μ ε ρ lim) (entries : List (History.Entry σ μ ε ρ lim)),
@@ -55,7 +61,10 @@ def single_line_seated : Prop :=
 X-6, H-10. **The password that the program gets is the text of the editor.** In each machine that a run of the sign-in
 program reaches, a secret with the text of the editor, or with a step of its undo history, gives back that very text when the
 field makes its editor from it. So after an edit has arrived, the next picture keeps the editor with its caret and its
-history, whatever the password is. -/
+history, whatever the password is.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def single_line_password : Prop :=
   ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
     (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim)

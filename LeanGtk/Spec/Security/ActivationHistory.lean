@@ -38,7 +38,10 @@ def window_history_projection : Prop :=
 C-1. In ordinary and restricted histories every host-only update preserves the
 global serial, clock and roster, and the exact stored ledger for each window lifetime.
 This includes a window awaiting retirement and a window whose dwell gate is reset.
-A failed call leaves the entire prior machine in place. -/
+A failed call leaves the entire prior machine in place.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def window_host_ledgers : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
@@ -76,7 +79,10 @@ def window_host_counterexample : Prop :=
 
 /-- SECONDARY SPEC
 C-1. Each nonempty prefix of a window history reaches its recorded machine
-from startup, with ordered clocks, generations and reservation bounds. -/
+from startup, with ordered clocks, generations and reservation bounds.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def window_history_prefix : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
@@ -91,7 +97,11 @@ def window_history_prefix : Prop :=
 C-1. At every initialized prefix, each stored ledger, including one awaiting
 retirement, equals replay. Acceptance means an unexpired validated gesture
 at the same index in validator and window output. This identifies a modeled
-gesture and leaves physical origin and consent to an action open. -/
+gesture and leaves physical origin and consent to an action open.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). For it `scoped_handoff_has_mint` says where
+the token of a command comes from that reaches the wire. -/
 def live_ledger_replay : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
@@ -118,7 +128,10 @@ def live_ledger_replay : Prop :=
 /-- PRIMARY SPEC
 C-1. Every mint lies below the global counter. Equal serials in any two
 prefixes identify one full owner, token, time, call and event position,
-even after expiry or retirement and reuse of a window key. -/
+even after expiry or retirement and reuse of a window key.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def serial_unique_across_windows : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
@@ -140,7 +153,10 @@ def serial_unique_across_windows : Prop :=
 /-- SECONDARY SPEC
 C-1. An issued token remains acceptable to a stored ledger exactly for the
 issuing generation through the inclusive deadline. A command can still face
-additional policy checks. -/
+additional policy checks.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def window_mint_scope : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
@@ -1126,7 +1142,7 @@ locally, at the backend, or during installation of its exact result. -/
 def wayland_loop_history : Prop :=
   ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
     (mode : Runtime.Mode μ) (s : Loop.State σ μ ε ρ τ δ lim),
-    (Loop.start p cfg mode = .ok s →
+    (∀ asks held, Loop.start p cfg mode asks held = .ok s →
       Execution p {cfg.backend with clipboard := true} mode 0 [] (.ok s.current) ∧
       s.program.runtime = none ∧ s.current.2.outputs = #[] ∧
       s.Prepared {} ∧ s.queued = 0 ∧ s.linked = false ∧ s.time = 0) ∧

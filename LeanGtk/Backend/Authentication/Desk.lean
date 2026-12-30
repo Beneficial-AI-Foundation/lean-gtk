@@ -19,6 +19,9 @@ structure Door (ε ρ : Type) where
   effect : ε → Option Effect
   outcome : Outcome → ρ
 
+/-- Whether this effect is a question. -/
+def Door.asks (door : Door ε ρ) (e : ε) : Bool := door.effect e matches some (.ask _)
+
 /-- An outcome on its way to the effect that asked. Only `Desk.next` makes one. -/
 structure Told where
   private mk ::

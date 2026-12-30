@@ -73,14 +73,15 @@ def inputs():
         "source": {"revision": HEAD, "clean": True}, "platform": HOST, "toolchain": LEAN,
         "map": {"X-1": {"promise": "All", "verdict": "PARTLY PROVED", "statements": ["big"], "rest": "Not all."},
                 "M-9": {"promise": "Little", "verdict": "PROVED", "statements": ["small"], "rest": "Nothing."}},
-        "suites": {"t.small": [{"file": "Tests/S.lean", "tests": ["refuses"]}],
-                   "t.big": [{"file": "Tests/B.lean", "tests": ["denies", "permits"]}]},
+        "suites": {"t.small": [{"file": "Tests/S.lean", "runs": True, "tests": ["refuses"]}],
+                   "t.big": [{"file": "Tests/B.lean", "runs": True, "tests": ["denies", "permits"]}]},
         "results": [result("check-specs"), result("check-hygiene"), result("envscan"),
                     result("tests", suites=["t.big", "t.small"]), result("test-restricted", denied=["open a device"])],
         "live": [], "policies": {POLICY: {"program": "sealed-hello", "platform": HOST, "backend": "x11", "sha256": "7" * 64,
                                           "tests": {"attacks": ["open a device"]}}},
         "installation": {"status": "accepted", "why": [], "revision": HEAD, "policy": "7" * 64, "launcher": "8", "program": "9"},
-        "revisions": {HEAD: True}, "documents": {}}
+        "revisions": {HEAD: True}, "documents": {}, "test_files": {
+            "t.small": {"Tests/S.lean": "1" * 64}, "t.big": {"Tests/B.lean": "2" * 64}, "test-restricted": {}}}
     x["primary"] = [(s["proofs"][0]["name"], S["words"](s["doc"][12:])) for s in x["graph"]["specs"]]
     return x
 
@@ -207,7 +208,7 @@ class ReportTest(unittest.TestCase):
 
     def test_changed_dependency(self):
         self.x["graph"]["constants"]["LeanGtk.c"]["sha"] = "changed"
-        self.lost("refused", "a definition of LeanGtk.App.Deep that a statement uses", kept=("narrow", "release"))
+        self.lost("refused", "a definition in LeanGtk/App/Deep.lean that a statement uses", kept=("narrow", "release"))
 
     def test_changed_axioms(self):
         self.x["graph"]["specs"][0]["axioms"] = ["Classical.choice"]
@@ -365,10 +366,10 @@ class ElaboratedTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.print_of(change), base)
         deep = self.print_of({"LeanGtk/Deep": self.DEEP.replace("n + 1", "n + 2")})
-        self.assertEqual(list(S["changes"](base, deep)), ["a definition of LeanGtk.Deep that a statement uses"])
+        self.assertEqual(list(S["changes"](base, deep)), [(True, "a definition in LeanGtk/Deep.lean that a statement uses")])
         weak = self.print_of({"LeanGtk/Spec/Security/T": self.SPEC.replace("0 < code n", "0 ≤ code n"),
                               "LeanGtk/Proofs/Security/T": self.PROOF.replace("deep_pos n", "Nat.zero_le _")})
-        self.assertEqual(list(S["changes"](base, weak)), ["the statement of LeanGtk.Proofs.good"])
+        self.assertEqual(list(S["changes"](base, weak)), [(True, "the statement of LeanGtk.Proofs.good")])
 
     def test_axiom(self):
         """The one walk over all proofs still finds an axiom two modules away, and names the proof."""

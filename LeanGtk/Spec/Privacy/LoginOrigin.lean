@@ -26,7 +26,10 @@ password for a window or a field that never had one. Then in the machine at the 
   edit, or it is a password field of the main window, with the handlers that the program gave it;
 * the text of the editor of a field of one line has no line end, now and in each step of its undo history;
 * each message that waits for the program is no edit, or it is one from the main window for a field that has existed;
-* no subscription, timer or setting of the host sends any other edit. -/
+* no subscription, timer or setting of the host sends any other edit.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def login_origin : Prop :=
   ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
     (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim)

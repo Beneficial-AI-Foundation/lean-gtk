@@ -379,7 +379,7 @@ configuration. The sole guard before each call is absence of a runtime. -/
 inductive Discovery (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (cfg : Config μ lim)
     (startTime : Instant) :
     List (Call μ ρ) → State σ μ ε ρ lim → Output μ ε → Prop where
-  | start {s out : _} : Backend.start p cfg mode startTime = .ok (s,out) →
+  | start {s out : _} {asks : ε → Bool} {held : Bool} : Backend.start p cfg mode startTime asks held = .ok (s,out) →
       Discovery mode p cfg startTime [] s out
   | call {calls s last op t out : _} : Discovery mode p cfg startTime calls s last →
       s.runtime = none → Call.invoke s op = .ok (t,out) →
@@ -703,16 +703,18 @@ theorem Repeated.ungrouped {e : Event} (h : Repeated e) : grouped e = false := b
   cases raw : e.raw <;> try rfl
   all_goals rw [raw] at kind; contradiction
 
-/-- A repeated event at the head is always delivered alone, preserving
-the entire remaining queue for the next turn unless closing. -/
-theorem Dequeued.repeated {stream : Validator.State} {e : Event} {tail rest : List Event}
-    (picked : Dequeued lim stream (e :: tail) b rest) (rep : Repeated e) :
-    b = .input .direct (.native e.raw) ∧ rest = tail := by
+/-- A repeated event at the head is always taken alone, preserving
+the entire remaining queue for the next turn unless closing. The program gets it, unless keys are kept away
+after a question to the authentication service. -/
+theorem Dequeued.repeated {hears : RawEvent → Bool} {stream : Validator.State} {e : Event} {tail rest : List Event}
+    (picked : Dequeued lim hears stream (e :: tail) b rest) (rep : Repeated e) :
+    b = .input .direct (if hears e.raw then .native e.raw else .pump) ∧ rest = tail := by
   cases picked with
   | pointer eq nonempty _ =>
     rw [eq,List.takeWhile_cons,rep.ungrouped] at nonempty
     simp at nonempty
-  | single eq _ _ => cases eq; exact ⟨rfl,rfl⟩
+  | single eq _ _ pass => cases eq; rw [pass]; exact ⟨rfl,rfl⟩
+  | kept eq _ _ stop => cases eq; rw [stop]; exact ⟨rfl,rfl⟩
   | cancel eq nonempty _ =>
     rw [← eq,List.takeWhile_cons,rep.1] at nonempty
     simp at nonempty
@@ -723,7 +725,7 @@ next callback. The application sees one report even for a refused command. -/
 theorem Running.dispatch (h : Running mode p cfg epoch s rt last)
     (prior : Runtime.History.Aligned rt past) (due : Dispatchable s)
     (ok : Backend.step s .pump = .ok (t,out)) :
-    ∃ b rest next host, Dequeued lim rt.host.route.stream (queue s) b rest ∧
+    ∃ b rest next host, Dequeued lim (s.hears rt) rt.host.route.stream (queue s) b rest ∧
       Committed mode p cfg epoch (kept s) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 rest ∧
       Running mode p cfg epoch t next host ∧ out.outputs = #[passed host] ∧
@@ -731,29 +733,31 @@ theorem Running.dispatch (h : Running mode p cfg epoch s rt last)
       host.events = b.events rt ∧
       Validator.Valid lim rt.host.route.stream host.events (b.incoming p rt).state.route.stream ∧
       next.host.route.stream = b.stream mode p rt last host.published := by
-  obtain ⟨staged,running,free,same,queueEq,delivery⟩ := h.pump_delivery due ok
+  obtain ⟨staged,running,free,same,queueEq,hears,delivery⟩ := h.pump_delivery due ok
   obtain ⟨selected,rest,picked,committed,left⟩ := running.delivery free delivery
   rw [same] at committed
-  rw [queueEq] at picked
+  rw [queueEq,hears] at picked
   obtain ⟨next,host,live,shown,_,aligned,events,valid,stream⟩ := committed.advance prior
   exact ⟨selected,rest,next,host,picked,committed,left,live,shown,aligned,events,valid,stream⟩
 
 /-- On actual pump delivery of a queued repeat the validator reports the
 event, yet nothing can be minted. This does not exclude an earlier gesture
-in the distinct pointer prefix. -/
+in the distinct pointer prefix. Without a question to the authentication service every repeat passes
+(`pass`, by `Authentication.Hold.unarmed`). -/
 theorem Running.repeat_dispatch {e : Event} {tail : List Event}
     (h : Running mode p cfg epoch s rt last) (due : Dispatchable s)
-    (pending : queue s = e :: tail) (rep : Repeated e)
+    (pending : queue s = e :: tail) (rep : Repeated e) (pass : s.hears rt e.raw = true)
     (ok : Backend.step s .pump = .ok (t,out)) :
     let result := Runtime.stepWith mode p rt (.native e.raw) last.retryCommands
     let tick := rt.host.route.activation.tick lim rt.host.clock.now
     out.outputs = #[passed result.2] ∧ result.2.events = [e] ∧
       queue t = retained result.1 tail ∧ ∃ next, t.runtime = some next ∧
         next.host.route.activation = if result.2.published then tick.tick lim rt.host.clock.now else tick := by
-  obtain ⟨_,running,free,_,eq,delivered⟩ := h.pump_delivery due ok
+  obtain ⟨_,running,free,_,eq,hears,delivered⟩ := h.pump_delivery due ok
   obtain ⟨_,_,picked,committed,left⟩ := running.delivery free delivered
-  rw [eq,pending] at picked
+  rw [eq,pending,hears] at picked
   obtain ⟨rfl,rfl⟩ := picked.repeated rep
+  rw [pass,ite_eq_left rfl] at committed left
   obtain ⟨staged,next,host,_,_,ran,installed⟩ := committed.installed
   have neutral := repeat_actions mode p rt last.retryCommands rep
   change Runtime.stepWith mode p rt (.native e.raw) last.retryCommands = (next,host) at ran
@@ -824,15 +828,15 @@ theorem Budget.before_position (ok : b.run mode p rt last = (next,host))
 
 /-- A synthetic head excludes both ordinary branches. Checking just an
 initial release is insufficient, since all outstanding repairs must match. -/
-theorem Dequeued.synthetic {stream : Validator.State} {e : Event} {tail rest : List Event}
-    (picked : Dequeued lim stream (e :: tail) b rest) (synth : e.synthetic = true) :
+theorem Dequeued.synthetic {hears : RawEvent → Bool} {stream : Validator.State} {e : Event} {tail rest : List Event}
+    (picked : Dequeued lim hears stream (e :: tail) b rest) (synth : e.synthetic = true) :
     b = .pointer false [] ∧ (e :: tail).takeWhile (·.synthetic) = Validator.repairs lim stream ∧
       e :: tail = Validator.repairs lim stream ++ rest := by
   cases picked with
   | pointer eq nonempty _ =>
     rw [eq,List.takeWhile_cons] at nonempty
     simp [grouped,synth] at nonempty
-  | single eq _ ordinary =>
+  | single eq _ ordinary | kept eq _ ordinary =>
     cases eq
     rw [synth] at ordinary
     contradiction
@@ -853,7 +857,7 @@ theorem Running.cancel_dispatch {e : Event} {tail : List Event}
       ∃ rest next, queue s = repairs ++ rest ∧ queue t = retained result.1 rest ∧
         t.runtime = some next ∧ next.host.route.activation =
           if result.2.published then tick.tick lim rt.host.clock.now else tick := by
-  obtain ⟨_,running,free,_,eq,delivered⟩ := h.pump_delivery due ok
+  obtain ⟨_,running,free,_,eq,_,delivered⟩ := h.pump_delivery due ok
   obtain ⟨_,rest,picked,committed,left⟩ := running.delivery free delivered
   rw [eq,pending] at picked
   obtain ⟨rfl,repairs,order⟩ := picked.synthetic synth
@@ -882,7 +886,7 @@ the command suffix before the driver strips it from the public report.
 /-- Pure backend executions. Errors are terminal and have no successor. -/
 inductive Execution (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
     (startTime : Instant) : List (Call μ ρ) → Result (State σ μ ε ρ lim × Output μ ε) → Prop where
-  | start {result} : Backend.start p cfg mode startTime = result →
+  | start {result} {asks : ε → Bool} {held : Bool} : Backend.start p cfg mode startTime asks held = result →
       Execution p cfg mode startTime [] result
   | next {calls previous op result} :
       Execution p cfg mode startTime calls (.ok previous) → Call.invoke previous.1 op = result →
@@ -1084,11 +1088,11 @@ theorem Execution.record (run : Execution p cfg mode startTime calls (.ok r)) :
 operation applied to a successful initialized prefix. -/
 theorem Execution.failure {why : Error}
     (run : Execution p cfg mode startTime calls (.error why)) :
-    (calls = [] ∧ Backend.start p cfg mode startTime = .error why) ∨
+    (calls = [] ∧ ∃ asks held, Backend.start p cfg mode startTime asks held = .error why) ∨
     ∃ pre previous call, calls = pre ++ [call] ∧
       Execution p cfg mode startTime pre (.ok previous) ∧ Call.invoke previous.1 call = .error why := by
   cases run with
-  | start ok => exact .inl ⟨rfl,ok⟩
+  | start ok => exact .inl ⟨rfl,_,_,ok⟩
   | next prior failed => exact .inr ⟨_,_,_,rfl,prior,failed⟩
 
 
