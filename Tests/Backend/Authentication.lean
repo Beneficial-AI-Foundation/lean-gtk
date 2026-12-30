@@ -5,9 +5,9 @@ import Tests.Kit.Suite
 /-! # The adapter for polkit against a mock (Plan.md §4.11 C-1, C-5, review/PLAN.md §5, row 5c)
 
 **The bus and the service here are mocks**: functions of this file that read the bytes of the adapter and
-answer with bytes. No real service was asked, and nothing here says that polkit behaves like this. Every fault
+answer with bytes. Only `recorded` comes from a real polkit. Every fault
 stands beside the same session without it, which succeeds. `scripts/test-authentication.sh` does the main cases with a
-real message bus and a real window protocol. -/
+real message bus and a real window protocol, and `scripts/test-auth.sh` with polkit 126, whose answers the mock imitates. -/
 
 namespace Tests.Backend.Authentication
 open LeanGtk LeanGtk.Authentication LeanGtk.DBus LeanGtk.DBus.Wire
@@ -181,7 +181,9 @@ private def sessions : List (String × Mock × (Mock → Bool)) :=
     ("already authorized: nobody was asked",go [[.say true false],[.say true false]],(·.gave [.unavailable] [0])),
     ("refused without a prompt",go [[.say false false]],(·.gave [.refused] [0])),
     ("refused in the prompt",go [[.say false true],[.say false false]],(·.gave [.refused] [0,1])),
-    ("dismissed",go [[.say false true],[.say false true ["polkit.dismissed"]]],(·.gave [.cancelled] [0,1])),
+    -- As polkit 126 does it. Nothing promises that it does not say "challenge" as well.
+    ("dismissed",go [[.say false true],[.say false false ["polkit.dismissed"]]],(·.gave [.cancelled] [0,1])),
+    ("dismissed, and still possible",go [[.say false true],[.say false true ["polkit.dismissed"]]],(·.gave [.cancelled] [0,1])),
     ("no agent",go [[.say false true],[.say false true]],(·.gave [.unavailable] [0,1])),
     ("other details do not matter",go [[.say false true ["a"]],[.say true false ["polkit.retains_authorization_after_challenge"]]],
       (·.gave [.success] [0,1])),
@@ -211,6 +213,14 @@ private def sessions : List (String × Mock × (Mock → Bool)) :=
       (·.gave [.unavailable] [0])),
     ("polkit ends while the prompt is open",go [[.say false true],[.owner "",.say true false]],fun m =>
       m.told == [(70,.unavailable)]),
+    -- The real one: it gives up its name, and then the bus answers for it.
+    ("polkit ends, and the bus says that no answer will come",
+      go [[.say false true],[.owner "",.error Client.bus]],fun m => m.told == [(70,.unavailable)] && m.cancelled == ["0"]),
+    -- polkit answers a question that was cancelled. The second session must not take that for its own answer.
+    ("an answer to the withdrawn question",((List.range 6).foldl (fun m k => (m.fire (k+1).toUInt32 (.say false false)).run)
+        ((go [[.say false true],[],[.say false true],[.say true false]]).tell
+          (.adapter (.effect window 71 .withdraw))).run).ask 1,
+      (·.gave [.cancelled,.success] [0,1,0,1] ["0"])),
     ("another process takes the name",go [[.say false true],[.owner ":1.66",.say true false [] ":1.66"]],fun m =>
       m.told == [(70,.unavailable)]),
     -- The control: the same signal from a stranger is not from the bus.
@@ -243,7 +253,10 @@ private def after (late : Mock → Mock) : Mock :=
   let m := late (go [[.say false true],[]])
   match m.desk.link.adapter.job with
   | some _ => {m with faults := ["the question is still open"]}
-  | none => (List.range 12).foldl (fun m k => (m.fire k.toUInt32 (.say true false)).run) m
+  | none =>
+    -- Not serial 0: no message has it, so it would end the connection and nothing after it would be read.
+    let m := (List.range 12).foldl (fun m k => (m.fire (k+1).toUInt32 (.say true false)).run) m
+    if m.desk.link.wire.isNone then {m with faults := ["the connection has ended"]} else m
 
 /-- The adapter alone. The D-Bus client below it drops these messages already, so no session above can show
 that the adapter looks at the sender itself. The answer: is it still at the first question, and does it still know polkit? -/
@@ -259,6 +272,30 @@ private def alone (sender : String) : Option (Bool × Bool) := do
   let place := m.desk.place m.time
   return ((s.step cfg place (.event (.returned serial answer))).1.job.any (·.stage = .first),
     (s.step cfg place (.event (.signal sender left))).1.channel.isSome)
+
+/-- Four answers of polkit 126 (Debian 126-2, little endian), as `scripts/test-auth.sh --trace` saw them on the bus. -/
+private def recorded : List (String × Polkit.Verdict) := [
+  ("6c02010110000000630000003600000006017300040000003a312e33000000000801670009286262617b73737d290000050175001c000000" ++
+    "07017300050000003a312e313000000000000000010000000000000000000000",⟨false,true,false⟩),
+  ("6c02010110000000210000003600000006017300040000003a312e33000000000801670009286262617b73737d2900000501750017000000" ++
+    "07017300050000003a312e313000000001000000000000000000000000000000",⟨true,false,false⟩),
+  ("6c02010110000000730000003600000006017300040000003a312e33000000000801670009286262617b73737d290000050175001d000000" ++
+    "07017300050000003a312e313000000000000000000000000000000000000000",⟨false,false,false⟩),
+  ("6c02010131000000530000003600000006017300040000003a312e33000000000801670009286262617b73737d290000050175001b000000" ++
+    "07017300050000003a312e31300000000000000000000000210000000000000010000000706f6c6b69742e6469736d697373656400000000" ++
+    "040000007472756500",⟨false,false,true⟩)]
+
+private def unhex (s : String) : ByteArray :=
+  let digit := fun (c : Char) => if c.isDigit then c.toNat - 48 else c.toNat - 87
+  let (bytes,_) := s.foldl (fun (out,high) c => match high with
+    | none => (out,some (digit c))
+    | some h => (out.push (16*h + digit c).toUInt8,none)) (ByteArray.empty,(none : Option Nat))
+  bytes
+
+/-- What the adapter reads in it: who sent it, to whom, and the verdict. -/
+private def remember (hex : String) : Option (String × String × Polkit.Verdict) := do
+  let m ← (Message.decode lim (unhex hex)).toOption
+  return (← Export.text m 7,← Export.text m 6,← Polkit.read m)
 
 /-! ## The check of the compositor -/
 
@@ -328,6 +365,9 @@ def suite : Suite where
       let m := after late
       bad := bad + (← expect s!"mock of polkit: an answer after the {what} brings nothing ({m.text})"
         (m.told.map (·.2) == told && m.faults.isEmpty))
+    for (hex,wanted) in recorded do
+      bad := bad + (← expect s!"polkit 126, recorded: {repr wanted} ({repr (remember hex)})"
+        (remember hex == some (":1.10",":1.3",wanted)))
     -- polkit moves the question on, the bus says that polkit has ended, and a stranger does neither.
     for (sender,wanted) in [(polkit,(false,true)),(Client.bus,(true,false)),(":1.66",(true,true))] do
       bad := bad + (← expect s!"mock of polkit: the adapter compares the sender {sender} ({alone sender})"

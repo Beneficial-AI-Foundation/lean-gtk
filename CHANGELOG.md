@@ -4,8 +4,8 @@
 
 * **Wayland:** a program can ask polkit to authenticate the user, if its host gives `Driver.Wayland.run` the new argument
   `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
-  outcomes and never the password. All other drivers answer `unavailable`. So far this was tested against a mock of
-  polkit only, not the real one. [What it promises, and how to use it](docs/authentication.md).
+  outcomes and never the password. All other drivers answer `unavailable`. It was tested with the real polkit 126, but not with
+  the prompt of GNOME Shell. [What it promises, and how to use it](docs/authentication.md).
 * **Changed, password fields:** Control or ⌘ with the left and right arrow goes to the beginning and the end of a `SecureField`.
   Until now it stopped at the words of the password, and everybody could see the caret there.
 * **Changed:** a space typed into a text field no longer scrolls the `ScrollView` around the field. The field could lose the

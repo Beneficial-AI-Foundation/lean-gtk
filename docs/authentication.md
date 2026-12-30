@@ -4,8 +4,9 @@ This page specifies [requirement 5](../review/PLAN.md#5-trusted-authentication):
 operating system to authenticate the user, and gets one of five outcomes. The toolkit never sees the credential.
 
 **Status on 2026-12-30.** The protocol and the adapter for polkit are written, proved and tested, and the Wayland driver uses
-them if the host asks for it ([how](#how-to-use-it)). **The real polkit and GNOME Shell were never asked.** All tests use a mock that this
-project wrote. That is row 5c.live. Everything below about a service comes from its documentation and source, not from a run.
+them if the host asks for it ([how](#how-to-use-it)). It got a real success and real refusals from polkit 126 with PAM and a real password,
+in [a container](#the-test-with-the-real-polkit). **GNOME Shell never ran.** What this page says about its prompt comes from
+documentation and source. That is row 5c.live.prompt.
 
 **What it does not prevent.** A malicious application can draw a window that looks like the prompt and ask for the
 password there. Nothing in the toolkit or in the service stops that. The claim covers only what the user types into the prompt of the service.
@@ -68,7 +69,7 @@ Driver.run program {} (door.elsewhere handler)
 with `.withdraw`. `scripts/authentication-fixtures/Client.lean` is a complete program.
 
 **The application installs** one file as root, `/usr/share/polkit-1/actions/org.example.app.policy`. Its package does that. The toolkit
-installs nothing, and without the file every request gives `unavailable`. This example was not installed or tried with polkit:
+installs nothing, and without the file every request gives `unavailable`. `scripts/test-auth.sh` uses exactly this example:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -90,6 +91,7 @@ installs nothing, and without the file every request gives `unavailable`. This e
 
 * `auth_self` asks for the password of the user, `auth_admin` for that of an administrator. **Not `yes`, and no form with `_keep`**: with them
   polkit says yes without a prompt, and the adapter then answers `unavailable`.
+* `allow_any` and `allow_inactive` are `no`: a program outside an active login session, for example over ssh, gets `refused` without a prompt.
 * `<message>` is the text of the prompt. The application cannot change it when it asks.
 * No service, no daemon, no set-user-ID program and no rule file is needed.
 
@@ -106,7 +108,7 @@ installs nothing, and without the file every request gives `unavailable`. This e
 ## What polkit promises
 
 The sources are the `main` branches of [polkit](https://github.com/polkit-org/polkit) and [GNOME Shell](https://github.com/GNOME/gnome-shell)
-on 2026-12-30. The packages of Debian 13 are older (polkit 126, GNOME Shell 48): 5c.live must repeat the check on the versions that it pins.
+on 2026-12-30. The packages of Debian 13 are older (polkit 126, GNOME Shell 48): of these, polkit was [run](#the-test-with-the-real-polkit) and GNOME Shell was not.
 
 | Promise | Source |
 |---|---|
@@ -285,7 +287,7 @@ with any outcome: it is trusted. **Not proved:** the driver itself, that is, tha
 
 ### What was tested
 
-Everything against **mocks**, each fault beside the same session without it:
+Against **mocks**, each fault beside the same session without it. [The next part](#the-test-with-the-real-polkit) is the one with the real polkit.
 
 * `backend.authentication`: about forty sessions as bytes, and the check of the compositor.
 * `scripts/test-authentication.sh`: the real driver, a private compositor and private buses of the real `dbus-daemon`, with a mock of polkit. Every row
@@ -294,22 +296,59 @@ Everything against **mocks**, each fault beside the same session without it:
 * `backend.auth-elsewhere` and one case in the loops of X11, macOS, Windows and Wayland: `unavailable` without a grant, and the handler of the program is not called.
 * `backend.auth-reach`: the compiled code of the adapter and the driver reaches no view, text field or login form, so there is no way to a password field in the process.
 
-## Can it be tested here?
+## The test with the real polkit
 
-The environment is an AArch64 container (Debian 13, user 1000, `sudo` and a private Docker daemon). There is no system bus, no
-polkitd and no systemd as first process. Nothing was installed or started for this page, except one look into the
-image `ubuntu:24.04` that was already here: root inside, no `no_new_privs`, PAM present, no D-Bus and no polkit.
+`scripts/test-auth.sh` runs the compiled Wayland driver with the fixed addresses of `Buses.system` in a throwaway container of Debian 13. The
+versions are in `scripts/authentication-fixtures/packages.txt`, polkit is 126-2. Run on 2026-12-30 on AArch64, all cases as expected.
 
-| Part | Possible? | Needs |
+| Real | Stand-in, made by the test |
+|---|---|
+| polkitd, its set-user-ID helper, PAM, the system bus with its policy | The compositor and the owner of `org.gnome.Shell`: one Python process. So the check of the session says yes to a process that is **not** GNOME Shell |
+| The [example file](#how-to-use-it) of this page, unchanged | The files of logind that make the user's session active on a seat |
+| The text agent `pkttyagent`, on a terminal that the test holds | The agent that dismisses. It says what an agent says when the user closes the prompt |
+| A user made for the run, with a random password | |
+
+| Case | The program gets | polkit said |
 |---|---|---|
-| **A. Service.** Real polkitd, real helper, real PAM, a real agent, a disposable user, a canary as its password | **Likely, not tried** | Packages `polkitd` and `dbus`, and the text agent `pkttyagent` (as far as known part of `polkitd` in Debian; check first), in a throwaway container. Root *inside* it: to install the action, add the user and start a private system bus and polkitd. No `--privileged` expected. The container must not set `no-new-privileges`, because the helper is set-user-ID |
-| **B. Prompt.** GNOME Shell as compositor and agent | **Uncertain** | `gnome-shell`, `mutter` and a real login session: the agent registers for the logind session of the shell. So systemd as first process in a container with more rights, and `gnome-shell --headless`. Keys would come through the remote desktop interface of Mutter |
-| **C. Isolation** against other clients, an input method, a screen reader and capture | Only with B | The same |
+| The right password | `success` | challenge possible, then authorized |
+| A wrong password | `refused`, after 2 s | not authorized. `pkttyagent` tries once |
+| The user closes the prompt | `cancelled` | not authorized, `polkit.dismissed` |
+| No agent | `unavailable` | challenge possible, twice |
+| An action with `yes` | `unavailable` | authorized at once |
+| An action that is not installed | `unavailable` | the error `PolicyKit1.Error.Failed` |
+| The program is not in an active login session | `refused`, without a prompt | not authorized: `allow_any` of the example is `no` |
+| Nobody types | `expired`, and the prompt is cancelled | not authorized, too late |
+| The program withdraws, or its window closes | `cancelled`, and the prompt is cancelled | the same |
+| polkitd ends during the prompt | `unavailable`. After its return the next request succeeds | nothing. The bus says that no answer will come |
+| The agent ends during the prompt | `refused` | not authorized, **as after a wrong password** |
 
-Part A works without a login session, because `pkttyagent --process` registers for one process, and an action with `allow_any` = `auth_self` applies to a
-process outside a session. It needs a way to get the packages: a build of an image with network access, once, with pinned versions.
+**The password** was searched in all pages of the client: while the prompt was open, after the success and at the end. It was also searched in the
+environment and the output of the client, in the log of polkitd, in the record of the system bus and in every other file that the container wrote.
+It was searched whole, by halves, backwards and in UTF-16 and UTF-32, and not found. Three other secrets that the client was given on purpose were found
+each time. This covers the pages of these moments, not a copy that was overwritten between them.
 
-**What A would show, and what not.** A shows the adapter, one true success after a real password, and that the canary is not in callbacks and logs.
-In A the prompt is on a terminal that the test holds. So **A says nothing about the isolation of the prompt**, and the
-production check of the session must refuse this setup: the test needs an explicit switch of the host. If only A
-passes, row 5c.live may claim a real service, and the isolation stays an assumption from the review above.
+**Where the real service differs from what was assumed:**
+
+* A dismissal says "challenge *not* possible" beside `polkit.dismissed`. The mock had said "possible". The adapter reads both.
+* polkit still answers a question that was cancelled. The adapter ignores this answer.
+* When polkitd ends, it gives up its name first. Then the policy of the system bus refuses our cancellation, and the bus answers the open question with `NoReply`.
+* An agent that crashes looks like a wrong password. Nothing in the answer tells them apart.
+
+**What this does not show:** anything about the prompt of GNOME Shell, its isolation, or how many times it lets the user try.
+
+The script needs Docker with the cgroup driver `cgroupfs`, and once a network for `--image`. The test itself has no network, runs without
+`--privileged` and takes about 20 s. Without Docker or the image it says `SKIPPED` and ends with 77. It is run by hand, not in the gate:
+Debian removes old versions from its servers, so the pinned image cannot be made for ever.
+
+### What the prompt of GNOME would need
+
+An estimate, nothing was started. GNOME Shell 48 and what it needs are 453 packages of Debian 13: 200 MB to load and about 950 MB
+installed. It needs, as far as the documentation says:
+
+* systemd as first process and logind with a real session, because the agent of the shell registers for the session. In Docker that takes a writable
+  cgroup tree and more rights than this test has, probably `--privileged`;
+* `gnome-shell --headless` with a virtual monitor, and drawing without a graphics card;
+* keys through the remote desktop interface of Mutter, and a picture of the screen to see that the prompt is there.
+
+That it runs so in a container is likely but not known. It would show the real compositor, the real check of the session and the prompt. Isolation from an
+input method, a screen reader and other programs would be tests on top of it.

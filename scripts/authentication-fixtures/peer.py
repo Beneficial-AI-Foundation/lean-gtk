@@ -4,7 +4,8 @@ usage: peer.py ROOT
 
 This one process is the compositor and the owner of org.gnome.Shell, as GNOME Shell is both. It is also a MOCK of
 polkit: nobody is authenticated here, and nothing says that the real polkit behaves like this. ROOT is a fresh
-private directory with the program `client`. The two message buses are real and private.
+private directory with the program `client`. The two message buses are real and private. Its answers have the form that
+polkit 126 gave to scripts/test-auth.sh (real.py), except where a case says that they are wrong.
 """
 
 import ctypes as c
@@ -220,7 +221,7 @@ def service(conn, proc, p):
     case("already authorized", first(verdict(True, False)), "unavailable")
     case("refused at once", first(verdict(False, False)), "refused")
     case("refused", answer(verdict(False, False)), "refused")
-    case("dismissed", answer(verdict(False, True, "polkit.dismissed")), "cancelled")
+    case("dismissed", answer(verdict(False, False, "polkit.dismissed")), "cancelled")
     case("no agent", answer(verdict(False, True)), "unavailable")
     case("another form", answer(("b", True, None)), "unavailable", cancelled=True)
 
@@ -281,6 +282,7 @@ def service(conn, proc, p):
     c_.key(48)
     assert sorted((c_.line(), c_.line())) == ["cancelled", "key"]
     p.cancelled()
+    p.reply(msg, verdict(False, False))  # So does the real one.
     db.drop(msg)
     case("after that", answer(verdict(True, False)), "success")
 
