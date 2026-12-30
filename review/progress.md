@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 76 — done: 6d.test for the message, 10.ci.arm, 6d.stamp, 6d.stamp.native. Running: 6d.ink (wt, v94-stamp-ink; review/handover-6d-ink.md there). Paused: 4b.scoped (v91-login-scoped at ae043c64, which does not build; review/handover-4b-scoped.md there). 4.exit and 5.exit wait for the Linux job of CI run 52758668271; the full gate on 56885519 passed 65 of 65 steps
+Wave 76 — done: 6d.test for the message, 10.ci.arm, 6d.stamp, 6d.stamp.native, 6d.ink, 4.exit, 5.exit. Running: 6d.test for the rest (wt, v95-ink-tests). To do here: the cost of `Pictured` at each pointer sample. Paused: 4b.scoped (v91-login-scoped at ae043c64, which does not build; review/handover-4b-scoped.md there). Then 6.exit, 10.audit, 10.exit
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -351,10 +351,10 @@ toolkit publication and display acknowledgment disagree.
 | 6d.time | A press on a protected button is cancelled when it has lasted `Limits.secureHold` (10 s) | 6.native | App/Route,Event/SecureAction,Core/Limits,Security/PresentedInput | wt | done (2026-12-30) |
 | 6d.message | Answer of the human, 2026-12-30 (option A): a protected button sends the message that it had at the press, and the press is cancelled if the visible text of the button changes while it is held | 6d.time | App/Route,Event/SecureAction,Security/PresentedInput | wt | done (2026-12-30) |
 | 6d.cover | Answer of the human, 2026-12-30: anything that covers a held protected button cancels the press, also a layer that takes no input. Prove it for the published view in every run, and that an uncovered press still clicks | 6.native | App/Route,Event/Grab,Security/PresentedInput | wt | done (2026-12-30) |
-| 6d.ink | Found by the tests of 6d.test on 2026-12-30: what lies over a protected button is judged by frames, and two things are painted outside every frame. A view that leaves with a transition is painted over everything and in no tree: all pixels of the button change and the press counts. A text of accents alone has an empty frame. **Rules:** what leaves counts with the bounds that it paints; ink counts together with the frame, exactly; the button counts as shown only while it and its ancestors are fully opaque. No statement was false, `Uncovered` speaks of frames, but the rule of the human is about what lies over the button | 6d.cover, 6d.message | Event/SecureAction,Tree/Paint,Spec/Security | wt | doing (2026-12-30) |
+| 6d.ink | Found by the tests of 6d.test on 2026-12-30: what lies over a protected button is judged by frames, and two things are painted outside every frame. A view that leaves with a transition is painted over everything and in no tree: all pixels of the button change and the press counts. A text of accents alone has an empty frame. **Rules:** what leaves counts with the bounds that it paints; ink counts together with the frame, exactly; the button counts as shown only while it and its ancestors are fully opaque. No statement was false, `Uncovered` speaks of frames, but the rule of the human is about what lies over the button | 6d.cover, 6d.message | Event/SecureAction,Tree/Paint,Spec/Security | wt | done (2026-12-30) |
 | 6d.stamp | Found by 6d.test on 2026-12-30 (x11, measured): press and release with device stamps 11 s apart, read together after the loop was stuck, count as a click. **Rule:** too long by the reading time or by the stamps cancels. A press that is read late stays accepted, and a clock that goes back too if the clock of the host is monotonic | 6d.message | Event,App/Runtime,Spec/Security | wt | done (2026-12-30) |
 | 6d.stamp.native | Found while 6d.stamp was built: on Windows and macOS the stamps stand beside the event and never reach the router, so press and release that are read together still click. The backend compares the two stamps itself and ends the hold before the release. Taps and gestures keep their clock | 6d.stamp | Backend/Win,Backend/Mac,Event/SecureAction,Security/PresentedNative | wt | done (2026-12-30, that a driver marks only a press that is too long is tested, not proved) |
-| 6d.test | Test 6d.hold and 6d.cover on the loops of X11, Wayland, Win32 and AppKit, just before and at the time, each with a press that counts. By someone who did not write the code | 6d.time, 6d.message, 6d.cover | Tests/Event/SecureAction,Tests/App/Frames | wt | doing (2026-12-30, time, cover and message are done and merged; the repairs of 6d.ink and the stamps are left) |
+| 6d.test | Test 6d.hold and 6d.cover on the loops of X11, Wayland, Win32 and AppKit, just before and at the time, each with a press that counts. By someone who did not write the code | 6d.time, 6d.message, 6d.cover | Tests/Event/SecureAction,Tests/App/Frames | wt | doing (2026-12-30, time, cover and message are done and merged; the ink, the transitions and the stamps are being attacked on v95-ink-tests) |
 | 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps, 6d.time, 6d.message, 6d.ink, 6d.stamp, 6d.stamp.native, 6d.cover, 6d.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
 Exit criterion checked: [ ] (reopened on 2026-12-30 for 6d, two stricter rules that the human asked for. Before them it was checked on 2026-12-29, evidence below; CI run 52589784551 of 3ed3f8e, wave 65, is green on Linux, macOS and Windows)
@@ -652,9 +652,30 @@ app effect. For the positive case, test two distinct edits that the program actu
 | 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.turn, 4c.clear | Privacy/SecretTrace | wt | done (2026-12-30, the planted faults belong to 4c.test) |
 | 4c.test | Exercise §4 paired traces, two processed edits and leak controls for mirror, title, error, schedule and effect | 4a.observe | Tests/App/SecretTrace | new | done (2026-12-30, five planted faults, each caught by a proof and a test) |
 | 4b.scoped | The results of 4b and 4c for the default restricted launch on X11, with a grant for each clipboard transfer, and so for the sandbox start. It has a run relation of its own (`Restricted.Scoped`). Guess: 1000 to 1500 lines, most of it for the paste of a password. Not needed for the exit: the plan asks for one explicit profile, and docs/login-observer.md names the launches that are covered | 4c | App/LoginScoped,Spec/Privacy | wt | doing (2026-12-30, step 1 of 4 proved on v91-login-scoped; paused, because the weekly usage limit is near) |
-| 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.turn, 4c, 4c.clear, 4c.clear.end, 4c.paste, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.turn, 4c, 4c.clear, 4c.clear.end, 4c.paste, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-30) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-30, evidence below; CI run 52770819974 of 7b27544f, is green on Linux, macOS and Windows; the ARM job: green too; the full gate on the same commit passed 65 of 65 steps, Boundary and sanitizers passed)
+
+### Password confidentiality exit evidence
+
+Collected on 2026-12-30 by Claude Code. The tests of whole runs are by a worker who did not write the proofs.
+
+| Point | Evidence |
+|---|---|
+| Target `login_public_step` | Proved for every kind of input, all windows, in the ordinary launch and the one restricted by classes, on X11 |
+| Target `login_public_trace` | Proved for every finite run of the same two launches, with refused calls, the end, and equal answers of the check |
+| Negative fixture, a second window that mirrors the secret | `planted: the other window shows the password` in `app.login.trace`, and the proof breaks with it |
+| The observer and its choices (4a) | `docs/login-observer.md`, `App/LoginObserver.lean`. Public: number of characters, place of the caret, number, order and kind of the inputs, the answer of the check, and whether a limit in bytes refuses a paste or a character |
+| Unused channels absent | `login_channels`, `login_no_commands` |
+| Related inputs are not trivial | `login_relation_start`, `secret_pair_edits`, and pairs with different bytes in the tests |
+| Pairs with ASCII and combining marks | `app.login.trace`: ASCII, combining marks, other scripts and emoji, and a full field with 16 and 128 bytes |
+| Paste, undo, cancellation, rejected input, focus, stale replies, diagnostics, window replacement | One script with all of them, in three launches. The test fails if the run did not refuse twice, show errors, reject a stale answer, open each window again and sign in twice |
+| Two distinct edits that the program processes | The test asks for more than 8 different texts that the program took, different in the two runs |
+| Deliberate leaks by title, error, scheduled action and effect | Five planted with the mirror, each caught by a test and a proof. One more in the default restricted launch, caught by the tests only |
+| Logout (4c) | `login_logout_forgets`, `login_signOut_forgets`, and a search of the machine in the tests |
+| Audit | Independent audit of 2026-12-30, by an agent that wrote none of this: `review/audit-login.md`. No false statement, no empty main statement, no serious hole. Its five findings are repaired in descriptions, documents and one test |
+| Limits | Not proved for the default restricted launch on X11 (row 4b.scoped; by decision of the human this milestone does not wait for it; tested in `app.login.trace`), for Wayland, macOS, Windows, a host with one window, or another program. Outside: physical time, memory after it is freed, the way of the input through the system |
+| CI | CI run 52770819974 of 7b27544f, is green on Linux, macOS and Windows; the ARM job: green too; the full gate on the same commit passed 65 of 65 steps, Boundary and sanitizers passed |
 
 ## Phase 9 — Trusted authentication
 
@@ -685,9 +706,27 @@ Treat this test as supporting evidence alongside the proof and platform isolatio
 | 5c.live.prompt | The same with the prompt of GNOME Shell, headless, if a container can run it. Otherwise record the isolation of the prompt as an assumption from the review of 5a | 5c.live.service | docs/authentication.md,scripts/test-auth.sh | wt | done (2026-12-30) |
 | 5c.after | What the user types for a prompt does not reach the program when the prompt goes away while they type, whoever ended it. The driver drops keys and text for all windows from the question until a pointer press or a quiet time after the end. The program cannot shorten it. Pure rule with a theorem, use in the Wayland driver, test with the real shell | 5c.live.prompt | Backend/Authentication,Driver/Authentication,Driver/Wayland,docs/authentication.md,scripts/authentication-fixtures | wt | done (2026-12-30) |
 | 5c.after.run | A new run of the Wayland driver in the same process begins with keys kept away, if an earlier run ended while they were. Today the host of a program can close the window and open another while the user types, and the rest of the password reaches it | 5c.after | Driver/Wayland,Driver/Authentication,Backend/Authentication/Hold,docs/authentication.md | wt | done (2026-12-30) |
-| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.mods, 5c.trace.link, 5c.repeat, 5c.test, 5c.late, 5c.reason, 5c.live.service, 5c.live.prompt, 5c.after, 5c.after.run | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.mods, 5c.trace.link, 5c.repeat, 5c.test, 5c.late, 5c.reason, 5c.live.service, 5c.live.prompt, 5c.after, 5c.after.run | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-30) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-30, evidence below; CI run 52770819974 of 7b27544f, is green on Linux, macOS and Windows; the ARM job: green too; the full gate on the same commit passed 65 of 65 steps, Boundary and sanitizers passed)
+
+### Trusted authentication exit evidence
+
+Collected on 2026-12-30 by Claude Code.
+
+| Point | Evidence |
+|---|---|
+| Target `auth_reply_once` | Proved: one outcome at most for each request |
+| Target `auth_owner_live` | Proved: only for a live window and before the deadline |
+| Target `auth_result_only` | Proved, with the other inputs of the program during a prompt: what is typed is kept from it until 2 seconds without a key or a press of the pointer (`auth_keys_kept`, `auth_modifiers_kept`, `wayland_keys_kept`) |
+| Boundary (5a) | `docs/authentication.md`: polkit with the prompt of GNOME Shell on Wayland, data flow, assumptions. No claim for X11. Elsewhere `unavailable`, if the host uses `Door.elsewhere`. No password field in the process (`backend.auth-reach`) |
+| Window close, timeout, lost service, reordering, repeated prompts, wrong origin, bad replies | `app.authentication`, `backend.authentication` and `scripts/test-authentication.sh` (a mock of both buses), all in the gate |
+| An independent successful interaction | `scripts/test-auth.sh`: the real polkit 126 with PAM, and the prompt of GNOME Shell 48.7, in a container, with a user made for the run. By hand and not in CI; the record is in `docs/authentication.md`. The audit did not repeat it |
+| Canary | The random password of that user was searched in all pages of the client, its output and environment, the logs and the bus record, in five forms, and not found. Three controls were found each time |
+| Success only for a good answer | `auth_adapter_evidence`. What the two questions to polkit contain is tested against the mock and not proved |
+| Audit | Independent audit of 2026-12-30, by an agent that wrote none of this: `review/audit-login.md`. No false statement, no empty main statement, no serious hole. Its five findings are repaired in descriptions, documents and one test |
+| Limits | Not stopped: a hostile process of the same user, an imitation of the prompt, keys after 2 seconds of silence, another window of the process in another thread. The input and output of the driver are reviewed, not proved |
+| CI | CI run 52770819974 of 7b27544f, is green on Linux, macOS and Windows; the ARM job: green too; the full gate on the same commit passed 65 of 65 steps, Boundary and sanitizers passed |
 
 ## Phase 10 — Public reports
 
@@ -917,6 +956,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * Hand check on a Mac, not urgent: `CLOCK_MONOTONIC` of macOS may follow a change of the date and time (from memory, not checked). The limit of 10 seconds for a held protected button uses it. Change the clock during a press and see that the press still ends in time.
 * `--coverage` with `-pthread` makes GCC count with atomic operations. A test that computes much is 4 times slower with them on one processor, and ran into its alarm of 50 s on the ARM machines of GitHub. Use `-fprofile-update=single` for a program that computes in one thread.
 * A failure "uses stack for each round" of `Tests/Core/Recursion.lean` may be a recursion over the levels of the tree. Look in the generated C whether the children are a loop (`goto _start`). If they are, the name goes into the list as `.levels`, with the bound (`layout_depth`).
+* `lake exe tests` writes its output in blocks if it goes to a pipe, so the time stamps of a CI log do not say which suite was slow. Use `stdbuf -oL` to time suites. The step "Check bus disconnect" ran all suites in one process under 300 s and hit that limit when `x11.latencyLoop` grew; it runs in three parts now.
+* A 0.9 name that moves to another module goes into `docs/api-moves.tsv`, not into the additions. Check with a file that imports only the old module that the name is still found.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
