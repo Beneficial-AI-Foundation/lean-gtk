@@ -396,7 +396,7 @@ statement itself, (b) by another one with a name, or (c) by nothing.
 | `login_relation_start`, `login_step_changes`, `login_step_window`, `login_step_level` | **(c)** | |
 | `live_ledger_replay`, `serial_unique_across_windows`, `window_mint_scope`, `window_host_ledgers`, `window_history_prefix` | (b), was (c) | `scoped_ledger_replay`, `scoped_serial_unique`, `scoped_mint_scope`, `scoped_host_ledgers`, `scoped_history_prefix`, new in row 3.scoped |
 | `serialized_paste_input` | (b), was (c) | `scoped_paste_input`, new in row 3.scoped |
-| `latency_loop_off`, `latency_loop_received`, `vsync_loop_off` | **(c)**, one part | What they say about a new loop is about the ordinary start. The rest is about every loop. The descriptions say so |
+| `latency_loop_off`, `latency_loop_received`, `vsync_loop_off` | was (c), one part | They now name every start on X11 |
 | `window_runtime_run`, `window_runtime_source` | (b), was (c) | `restricted_runtime_run`, `restricted_runtime_source`, new in row 3.scoped, for both restricted launches |
 
 `window_history_projection` and `window_host_counterexample` say "ordinary" and are about that alone. The statements about

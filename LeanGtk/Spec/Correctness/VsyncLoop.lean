@@ -24,13 +24,15 @@ existed: packets are read by `receiveBatches` and answer nothing, a clock readin
 runtime on untouched, a publication requests nothing, and the wake-up time is that of the plan.
 A turn cannot switch it on.
 
-What is said about a new loop is about the ordinary start (`Multi.start`). For the starts of a restricted application no
-statement says it. -/
+This is about every start on X11: the ordinary one, the one with IBus, and both of a restricted application. -/
 def vsync_loop_off : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits},
     (∀ (p : Program σ μ ε ρ) (cfg : Backend.Config μ lim) (name data : ByteArray)
       (mode : Runtime.Mode μ) (now : Instant) (s : Multi.State σ μ ε ρ lim) (out : Multi.Output μ ε),
-      Multi.start p cfg name data mode now = .ok (s,out) → s.vsync = none ∧ s.pace false = s) ∧
+      Multi.start p cfg name data mode now = .ok (s,out) ∨
+        (∃ address uid timeout, Multi.startWithInputMethod p cfg address uid name data mode now timeout = .ok (s,out)) ∨
+        (∃ profile access, Multi.startProfile profile access p cfg name data mode now = .ok (s,out)) →
+      s.vsync = none ∧ s.pace false = s) ∧
     ∀ s : Multi.State σ μ ε ρ lim, s.vsync = none →
       (∀ wire r, s.receive wire r = (·,none) <$> wire.receiveBatches r) ∧ s.hear none = s ∧
       s.relink = s ∧

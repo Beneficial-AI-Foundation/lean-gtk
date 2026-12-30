@@ -25,8 +25,8 @@ kept_hit_work	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-tu
 kept_screen_bounded	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-turns one-window-native
 kept_tree_depth	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-turns one-window-native
 last_publication_witness	profile
-latency_loop_off	x11-ordinary
-latency_loop_received	x11-ordinary
+latency_loop_off	profile x11-ordinary x11-profile
+latency_loop_received	scoped profile x11-ordinary x11-profile x11-scoped
 launch_drop_denied	profile x11-profile x11-turns
 launch_handoff_allowed	scoped profile x11-profile x11-turns
 live_ledger_replay	ordinary-or-class profile
@@ -85,6 +85,8 @@ scoped_claim_write_history	scoped profile x11-profile
 scoped_commands	scoped profile
 scoped_copy_secret	profile
 scoped_crossing	scoped profile x11-scoped x11-turns
+scoped_editor_kept	scoped profile
+scoped_editor_renewed	scoped profile
 scoped_enforced	scoped profile x11-scoped x11-turns
 scoped_field_once	scoped profile
 scoped_first_byte	scoped profile x11-profile
@@ -96,6 +98,9 @@ scoped_host_ledgers	scoped profile
 scoped_last_publication	scoped profile
 scoped_launch	profile x11-profile x11-turns
 scoped_ledger_replay	scoped profile
+scoped_line_editor	scoped profile
+scoped_line_password	scoped profile
+scoped_line_seated	scoped profile
 scoped_paste_input	scoped profile
 scoped_presented_x11	scoped profile x11-profile x11-turns
 scoped_publication_witness	profile
@@ -128,7 +133,7 @@ single_token_history	one-window
 single_x11_handoff_history	one-window
 stored_frames_bounded	ordinary-or-class profile one-window
 stored_frames_bounded_hosts	ordinary-or-class profile x11-recorded
-vsync_loop_off	x11-ordinary
+vsync_loop_off	profile x11-ordinary x11-profile
 wayland_made	one-window-native
 wayland_native	one-window-native
 wayland_paste_key	one-window-native

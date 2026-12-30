@@ -1,3 +1,4 @@
+import LeanGtk.Proofs.Correctness.LatencyLoop
 import LeanGtk.Spec.Correctness.VsyncLoop
 import LeanGtk.Proofs.Correctness.Vsync
 
@@ -32,9 +33,8 @@ theorem vsync_loop_off : Spec.vsync_loop_off := by
   intro σ μ ε ρ lim
   refine ⟨?_,?_⟩
   · intro p cfg name data mode now s out ok
-    simp only [Multi.start,bind,Except.bind,pure,Except.pure] at ok
-    repeat' split at ok
-    all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl⟩)
+    have off := (every_start_off ok).2
+    exact ⟨off,by cases s; cases off; rfl⟩
   · intro s off
     have still : s.relink = s := by simp [Multi.State.relink,off]
     refine ⟨fun wire r => by simp [Multi.State.receive,off],rfl,still,fun rt => ⟨?_,?_,?_⟩,?_⟩
