@@ -292,7 +292,8 @@ def secure_change_ends : Prop :=
 H-8. **If the text stays the same and nothing else ends the hold, the click counts**, and it sends the message of the press. The
 view may have been published again any number of times, also with another message. The release comes on an ordinary control
 (`Grab.control`) that is alive and in front at this place, before `Limits.secureHold` is over, by our clock and by the stamps
-of the display. If a stamp is missing, or the clock of the display went back, our clock decides alone (`Grab.tooLong`). No gesture recognizer and no drag
+of the display. If a stamp is missing, or the clock of the display went back, our clock decides alone (`Grab.tooLong`). On Windows and macOS
+the driver compares the stamps and has not marked the hold (`Grab.Recipient.spent`). No gesture recognizer and no drag
 competes for it. -/
 def secure_click_counts : Prop :=
   ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant)
@@ -300,7 +301,7 @@ def secure_click_counts : Prop :=
     cfg.handler = EventDispatch.controls → s.root = some root → s.grab = some h → h.recipient.press = some p →
     h.button = 1 → s.contest = none → s.transfer = none → s.dragClaim = none → 1 ∈ s.stream.held →
     release.action = .up 1 → RawEvent.clamp lim (.pointer release) = .pointer place →
-    Grab.tooLong lim p.stamp place.gestureTimeMs = false →
+    Grab.tooLong lim p.stamp place.gestureTimeMs = false → h.recipient.spent = false →
     let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
     Grab.refresh ctx h.recipient = some q → Grab.control q.target = true → Grab.pick ctx place.position = some r →
     r.owner = h.recipient.owner →
@@ -312,15 +313,17 @@ H-4, H-8. **A press on a protected button is too long by the stamps of the displ
 which sends nothing, and nobody holds the pointer afterwards. That is so also if the program was stuck and read the press and the
 release together, when little time passed between the two readings. A stamp counts milliseconds and wraps after 2³². With `d` from the press
 to the release, `d` of 2³¹ or more means that the clock of the display went back. Then, and if a stamp is missing, the stamps say nothing, and our
-own clock decides alone (`secure_hold_reachable`). `Anchored` holds in every run. `Limits.secureHold` zero is no limit. Windows and macOS give the router no
-stamps (docs/safety.md, H-8). -/
+own clock decides alone (`secure_hold_reachable`). `Anchored` holds in every run. `Limits.secureHold` zero is no limit. The drivers of Windows and
+macOS give the router no stamps. They compare them and mark the hold (`Grab.Recipient.spent`, `native_stamps_short`), and
+then the release ends in the same way. -/
 def secure_stamps_short : Prop :=
   ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (h : Grab.Held μ lim) (p : Grab.Press μ)
-    (ctx : Grab.Context μ lim) (q : Grab.Recipient μ lim) (release : PointerEvent) (a b : UInt32),
+    (ctx : Grab.Context μ lim) (q : Grab.Recipient μ lim) (release : PointerEvent),
     s.grab = some h → h.recipient.press = some p → Route.context cfg s = some ctx → Grab.refresh ctx h.recipient = some q →
-    release.action = .up h.button → p.stamp = some a → release.gestureTimeMs = some b →
-    let d := (b - a).toNat
-    d < 2 ^ 31 → 0 < lim.secureHold → lim.secureHold ≤ d * 1000000 →
+    release.action = .up h.button →
+    (h.recipient.spent = true ∨ ∃ a b, p.stamp = some a ∧ release.gestureTimeMs = some b ∧
+      let d := (b - a).toNat
+      d < 2 ^ 31 ∧ 0 < lim.secureHold ∧ lim.secureHold ≤ d * 1000000) →
       Route.sent cfg s ⟨.pointer release,false⟩ = [⟨q,.cancel h.button⟩] ∧
         (s.Anchored → (Route.after cfg s [⟨.pointer release,false⟩]).grab = none)
 
