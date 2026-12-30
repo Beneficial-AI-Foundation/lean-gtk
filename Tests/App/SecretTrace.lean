@@ -10,7 +10,7 @@ runs must have done what they are for: edits that the program takes, refusals, s
 
 **Three launches.** The ordinary launch and the one that is restricted by classes of requests are those of
 `Windows.History.Run`, which the statements of `Spec/Privacy/LoginStep.lean` are about. **The default restricted launch on X11, with
-a grant for each transfer (`Windows.Restricted.Scoped`), is tested here and not proved.** No statement about the password covers
+a grant for each transfer (`Windows.Restricted.Scoped`), is tested here and not proved.** No statement about what an observer sees covers
 it, so these runs are all the evidence that there is for it.
 
 **After a logout** the machine must not hold the password any more. This looks at the machine and not at what an observer sees.

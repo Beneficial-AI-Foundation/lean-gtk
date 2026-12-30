@@ -9,11 +9,16 @@ import Tests.Kit.Suite
 The program has given up a password field, and the new view cannot be drawn, because the window is too large for a picture.
 Then the window keeps its picture and nothing else of the old view. Real runs show what the window still does.
 
-What the tests catch. With `failedFrame` instead of `Runtime.fallback`, the code before the repair, "no field is left" fails,
-and so do the tests of the held buttons. "The field is still there" fails if every view that fails is withdrawn, and "a
-component that fails" fails if a tree that cannot be made counts as one without fields. "The departing view speaks once" fails
-if its lifetime does not end with the withdrawal. `Tests/App/SecretTrace.lean` has the same for the sign-in program in its three
-launches. -/
+What the tests catch. Each fault was planted in the compiled code, in a copy, and this suite and `app.login.trace` were run.
+
+* `failedFrame` in every case, the code before the repair: ten tests fail here, among them "no field is left", "the departing view
+  speaks once" and those of the held button, and "no password is left after a logout whose view cannot be drawn" of
+  `app.login.trace` in all three launches.
+* Every view that fails is withdrawn: "the field is still there", "a component that fails" and three controls fail.
+* A tree that cannot be made counts as one without fields: only "a component that fails" fails.
+* The withdrawal keeps the held button: only "the hold of a protected button ends" fails.
+* The withdrawal does not end the lifetimes of the old view: **nothing fails here**. The three tests of `app.login.trace`
+  fail, because the old session still holds the password. -/
 
 namespace Tests.App.WithdrawnView
 open LeanGtk LeanGtk.Windows

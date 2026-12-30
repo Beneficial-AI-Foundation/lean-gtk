@@ -660,11 +660,16 @@ theorem Committed.receipt (prior : Runtime.History.Aligned rt past)
 
 /-! ## Selection and reported validation -/
 
+/-- The state that a call begins with. Only a call when nothing is left to read can let keys pass again. -/
+def Call.rested (s : State σ μ ε ρ lim) : Call μ ρ → State σ μ ε ρ lim
+  | .repeated now => s.quieted now
+  | _ => s
+
 /-- Every successful external operation on a configured runtime is quiet
 or supplies an actual committed callback, including descriptor completions
 and the deferred clock input used by key repeat. -/
 theorem Running.invoke {call : Call μ ρ} (h : Running mode p cfg epoch s rt last)
-    (ok : call.invoke s = .ok (t,out)) : Selected mode p cfg epoch (kept s) rt last t out := by
+    (ok : call.invoke s = .ok (t,out)) : Selected mode p cfg epoch (kept (call.rested s)) rt last t out := by
   cases call with
   | step input => exact h.step ok
   | keymap bytes => exact (h.keymap ok).2
@@ -683,10 +688,10 @@ theorem Running.invoke {call : Call μ ρ} (h : Running mode p cfg epoch s rt la
 text after the earlier pointer prefix, unless the clock turn shuts down. -/
 theorem Running.repeat_queue {now : Instant} (h : Running mode p cfg epoch s rt last)
     (ok : Backend.repeated s now = .ok (t,out)) :
-    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept s) ∨
+    (Running mode p cfg epoch t rt last ∧ out.outputs = #[] ∧ kept t = kept (s.quieted now)) ∨
     ∃ added, added ≠ [] ∧ (∀ e ∈ added, Repeated e) ∧
       let b := Budget.input .direct (HostInput.clock (μ := μ) (ρ := ρ) (now - epoch))
-      Committed mode p cfg epoch (kept s) rt last b t out ∧
+      Committed mode p cfg epoch (kept (s.quieted now)) rt last b t out ∧
       queue t = retained (b.run mode p rt last).1 (bufferedPointer s ++ added) := by
   rcases h.repeatTurn ok with same | ⟨u,made,nonempty,committed,queued⟩
   · exact .inl same
@@ -1014,12 +1019,12 @@ inductive Recorded (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runti
   | quiet {ops prior origin runtime report log call r} :
       Recorded p cfg mode startTime ops prior origin runtime report log →
       Call.invoke prior.1 call = .ok r → Running mode p cfg origin r.1 runtime report →
-      r.2.outputs = #[] ∧ kept r.1 = kept prior.1 →
+      r.2.outputs = #[] ∧ kept r.1 = kept (call.rested prior.1) →
       Recorded p cfg mode startTime (ops ++ [call]) r origin runtime report log
   | commit {ops prior origin runtime report log call r selected result output} :
       Recorded p cfg mode startTime ops prior origin runtime report log →
       Call.invoke prior.1 call = .ok r →
-      Committed mode p cfg origin (kept prior.1) runtime report selected r.1 r.2 →
+      Committed mode p cfg origin (kept (call.rested prior.1)) runtime report selected r.1 r.2 →
       Ready mode p cfg origin r.1 result output
         (log ++ [⟨runtime,report.retryCommands,selected,output⟩]) →
       r.2.outputs = #[passed output] → output = (selected.run mode p runtime report).2 →

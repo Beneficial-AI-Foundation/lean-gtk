@@ -12,11 +12,6 @@ open Authentication (Hold)
 variable {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {mode : Runtime.Mode μ} {cfg : Config μ lim}
   {s t : State σ μ ε ρ lim} {out : Output μ ε} {startTime : Instant} {calls : List (Call μ ρ)}
 
-/-- The state that a call begins with. Only a call when nothing is left to read can let keys pass again. -/
-def Call.rested (s : State σ μ ε ρ lim) : Call μ ρ → State σ μ ε ρ lim
-  | .repeated now => s.quieted now
-  | _ => s
-
 /-- This call says how the effect ended. -/
 def Call.Ends (id : EffectId) (op : Call μ ρ) : Prop :=
   op = .step (.acknowledge id) ∨ ∃ r, op = .step (.effectDone id r)
