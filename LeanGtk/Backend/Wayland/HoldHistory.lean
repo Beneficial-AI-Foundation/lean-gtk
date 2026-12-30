@@ -309,7 +309,10 @@ inductive Reached (s : State σ μ ε ρ lim) : State σ μ ε ρ lim → Prop w
 theorem Call.keys {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) : ∃ xs, t.keys = s.keys.run lim xs := by
   have rested : ∃ ys, (op.rested s).keys = s.keys.run lim ys := by
     cases op with
-    | repeated now => exact ⟨[.rest (s.time now)],rfl⟩
+    | repeated now =>
+      rcases quieted_keys s now with eq | ⟨e,_,eq⟩
+      · exact ⟨[.rest (s.time now)],eq⟩
+      · exact ⟨[.rest (s.time now),.event (s.time now) e],(congrArg Prod.fst eq).symm⟩
     | _ => exact ⟨[],rfl⟩
   obtain ⟨ys,eq⟩ := rested
   obtain ⟨_,⟨_,same⟩ | ⟨keys,result,given,_,next⟩⟩ := Call.handed ok
@@ -351,7 +354,7 @@ theorem Call.ends {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) (before : s
   by_cases still : (op.rested s).keys.holding = true
   · have same : (op.rested s).keys.questions = s.keys.questions := by
       cases op with
-      | repeated now => simp only [Call.rested,State.quieted,Hold.rest]; split <;> rfl
+      | repeated now => exact (quieted_same s now).1
       | _ => rfl
     obtain ⟨_,⟨_,eq⟩ | ⟨keys,_,given,_,next⟩⟩ := Call.handed ok
     · rw [eq,still] at after; cases after
@@ -366,10 +369,22 @@ theorem Call.ends {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) (before : s
   · cases op with
     | repeated now =>
       obtain ⟨free,⟨_,_,_,eq,_⟩ | ⟨_,since,eq,focus,hit,le⟩⟩ :=
-        Hold.step_ends (lim := lim) (i := .rest (s.time now)) before (Bool.eq_false_iff.mpr still)
+        Hold.step_ends (lim := lim) (i := .rest (s.time now)) before
+          ((quieted_same s now).2.symm.trans (Bool.eq_false_iff.mpr still))
       · cases eq
       · cases eq; exact ⟨free,.inr ⟨now,since,rfl,focus,hit,le⟩⟩
     | _ => exact absurd before still
+
+/-- While keys are kept away the repeat of a held key gives the program no turn at all, not even one with the time. -/
+theorem repeated_silent {now : Instant} (ok : Backend.repeated s now = .ok (t,out))
+    (busy : (s.keys.rest lim (s.time now)).holding = true) : out.outputs = #[] := by
+  rcases repeated_passes ok with none_ | ⟨u,e,made,mem,pass⟩
+  · exact none_
+  obtain ⟨added,eq,all⟩ := session_repeat made
+  have rep := all e (by rw [eq] at mem; simpa [Session.clear] using mem)
+  obtain ⟨k,raw,up,_⟩ := Hold.pass_holding busy rep.typed.1 pass
+  rw [rep.typed.2 k raw] at up
+  cases up
 
 /-- What a call reports as handled, and its questions. -/
 theorem Call.keeps {op : Call μ ρ} (conf : Configured mode p s) (ok : op.invoke s = .ok (t,out)) :
@@ -384,7 +399,7 @@ theorem Call.keeps {op : Call μ ρ} (conf : Configured mode p s) (ok : op.invok
   have same : (op.rested s).asks = s.asks ∧ Configured mode p (op.rested s) ∧
       (op.rested s).keys.questions = s.keys.questions := by
     cases op with
-    | repeated now => exact ⟨rfl,conf,by simp only [Call.rested,State.quieted,Hold.rest]; split <;> rfl⟩
+    | repeated now => exact ⟨rfl,conf,(quieted_same s now).1⟩
     | _ => exact ⟨rfl,conf,rfl⟩
   obtain ⟨asks,⟨none_,eq⟩ | ⟨keys,result,given,shown,next⟩⟩ := Call.handed ok
   · refine ⟨asks.trans same.1,?_,fun _ _ => ?_,?_,fun id here => .inl (by rw [eq,same.2.2]; exact here)⟩ <;>

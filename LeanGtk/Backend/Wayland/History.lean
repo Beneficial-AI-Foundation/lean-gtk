@@ -709,7 +709,7 @@ theorem Repeated.ungrouped {e : Event} (h : Repeated e) : grouped e = false := b
   all_goals rw [raw] at kind; contradiction
 
 /-- It is a press or a text. -/
-private theorem Repeated.typed {e : Event} (h : Repeated e) :
+theorem Repeated.typed {e : Event} (h : Repeated e) :
     Authentication.Hold.typed e.raw = true ∧ ∀ k, e.raw = .key k → k.down = true := by
   obtain ⟨_,kind⟩ := h
   cases raw : e.raw <;> rw [raw] at kind <;> try contradiction

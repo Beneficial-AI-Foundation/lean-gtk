@@ -24,7 +24,7 @@ The program is any program, also a hostile one, with any effects and any number 
 launch with the same public schedule (`AuthSession.Together`). They may differ in these:
 
 * Everything at the connection to the service: the bytes, how many and when, errors, and its beginning and end.
-* Which key it is, and which text, wherever `Hold` keeps a key or a text away in both.
+* Which key it is, and which text, wherever `Hold` keeps a key or a text away in both. The same for a key that is held and repeats.
 * Shift, Control and the other modifiers, in every event of the pointer, the wheel and a released key, while keys are kept away.
   For a released key also the character that the layout gives with them.
 
@@ -32,7 +32,7 @@ Then the application observes the same in both, turn by turn: its whole state, a
 half says how far the freedom goes: while keys are kept away, which is so from each request on, every press and every text may be another.
 
 **Public**, so equal in both: when the outcome comes, which request it is for, and the outcome itself. Also the number, the times and the
-kind (key or text) of the keys that come to the window after the prompt has gone, and every other input of the program.
+kind (key or text) of the keys that come to the window after the prompt has gone, also the times at which a held one repeats, and every other input of the program.
 
 **Not covered:**
 
