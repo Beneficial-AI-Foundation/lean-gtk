@@ -333,6 +333,16 @@ import LeanGtk.Event.Lined
 import LeanGtk.Proofs.Privacy.LoginRoute
 import LeanGtk.Spec.Privacy.LoginRoute
 import LeanGtk.App.LoginRoute
+import LeanGtk.App.Natures
+import LeanGtk.App.LoginRoute.Base
+import LeanGtk.App.LoginRoute.Dispatch
+import LeanGtk.App.LoginRoute.End
+import LeanGtk.App.LoginRoute.Focus
+import LeanGtk.App.LoginRoute.Keys
+import LeanGtk.App.LoginRoute.Paste
+import LeanGtk.App.LoginRoute.Present
+import LeanGtk.App.LoginRoute.Text
+import LeanGtk.App.LoginRoute.Time
 import LeanGtk.Tree.Origin
 import LeanGtk.App.Origin
 import LeanGtk.App.LoginOrigin
