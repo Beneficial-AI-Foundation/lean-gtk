@@ -293,6 +293,13 @@ import LeanGtk.Proofs.Stability.AudioKeptBounds
 import LeanGtk.App.Authentication
 import LeanGtk.Spec.Security.AuthSession
 import LeanGtk.Proofs.Security.AuthSession
+import LeanGtk.Event.SecretShape
+import LeanGtk.App.LoginRelation
+import LeanGtk.App.SecretPairs
+import LeanGtk.Spec.Privacy.LoginRelation
+import LeanGtk.Proofs.Privacy.LoginRelation
+import LeanGtk.Spec.Security.SecretPairs
+import LeanGtk.Proofs.Security.SecretPairs
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

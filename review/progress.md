@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 72 (its workers started during wave 71) — 4b and 4b.edit, first the repair of L5 (wt, v72-relation); 7b.x11 and 7b.total (wt, v72-total); 5c.late and 5c (wt, v72-service)
+Wave 72 (its workers started during wave 71) — 4b and 4b.edit with the repair of L5 (done, merged); 4b.frame and 4b.step (wt, v73-step); 7b.x11 and 7b.total (wt, v72-total); 5c.late and 5c (wt, v72-service)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -585,10 +585,10 @@ app effect. For the positive case, test two distinct edits that the program actu
 | 4a.app | Build restricted two-window sign-in, separate secrets and clear reachable secret/undo at logout | 4a, 1b | App/Login | wt | done (2026-12-30) |
 | 4a.leaks | Repair L3 and L4 of docs/login-observer.md for secret editors only: a message for each successful edit also if the text is the same, a fixed error without a size that does not end a driver, a public limit on characters | 4a | App/Route,Widgets/SecureField,Text/Edit,Core/Limits | wt | done (2026-12-30) |
 | 4a.observe | Compare all §4 outputs, public host access, refusals, termination and length. Prove inaccessible omitted fields and disabled channels absent | 4a.app, 4a.app, 4a.leaks, 4a.app, 4a.leaks | App/LoginObserver | wt | done (2026-12-30) |
-| 4b | Define input relation without output assumptions, justify shape/public context, prove initialization and distinct related edits | 4a.observe, 2c.deny, 6c.press | App/LoginRelation | wt | doing (2026-12-30) |
-| 4b.edit | Prove edit, paste, composition and undo preservation via secret_fields and secret_values. Fix byte-limit divergence | 4b | App/LoginRelation | wt | doing (2026-12-30) |
-| 4b.frame | Prove equal full and partial frames, titles, other controls, focus, configured/default accessibility and pointer | 4b.edit | App/LoginRelation | wt | todo |
-| 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | todo |
+| 4b | Define input relation without output assumptions, justify shape/public context, prove initialization and distinct related edits | 4a.observe, 2c.deny, 6c.press | App/LoginRelation | wt | done (2026-12-30) |
+| 4b.edit | Prove edit, paste, composition and undo preservation via secret_fields and secret_values. Fix byte-limit divergence | 4b | App/LoginRelation | wt | done (2026-12-30) |
+| 4b.frame | Prove equal full and partial frames, titles, other controls, focus, configured/default accessibility and pointer | 4b.edit | App/LoginRelation | wt | doing (2026-12-30) |
+| 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | doing (2026-12-30) |
 | 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.step | Privacy/SecretTrace | wt | todo |
 | 4c.test | Exercise §4 paired traces, two processed edits and leak controls for mirror, title, error, schedule and effect | 4a.observe | Tests/App/SecretTrace | new | todo |
 | 4.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 4a, 4a.app, 4a.observe, 4b, 4b.edit, 4b.frame, 4b.step, 4c, 4c.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
@@ -804,6 +804,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * Run scripts/test-capability-coverage.py after each group of changes: it accepts one `Restricted.Scoped` block and one declaration of each reviewed name.
 * A bound in the type or in an invariant that is carried already is much cheaper than a new induction. Split a long `do` function into steps before proving something about it.
 * `LeanGtk.Env` exists already. A constructor named `step` in a `Run` hides the function `step` in the namespace of its theorems.
+* The kernel cannot reduce the Unicode tables: one full lookup took 9 GB. Prove facts about characters through a lemma about the search, or compute them in a test and say so.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -875,6 +876,8 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — The older `Backend/X11/Backend` is run by no driver. It is outside the sum of 7b.total, and it can be retired in a task of its own after this campaign.
 * 2026-12-30 — A clipboard text above `Limits.clipboard` is refused with a typed error before it reaches the slot. Shortcuts and commands of the configuration have no limit: the application gives them once and they never change (`settings_never_change`).
 * 2026-12-30 — L5, found while 4b was designed: a host that sets the value of a password field with `Windows.Input.assist` sees by the caret whether the value was the whole password. No bridge of the toolkit gets there. Repair in wave 72: a secret field refuses `setValue`, always with the same error.
+* 2026-12-30 — L5 is repaired: a field for a secret refuses `setValue` of assistive technology with one error for every value (`secret_assist`). `control_edit` says so now, and says the same as before for every other field.
+* 2026-12-30 — The relation of two sign-in runs assumes about an edit only that the shape after it (count, caret, selection) is equal, which the bullets show. Two different checks are allowed, with equal answers at each attempt. That the printable ASCII characters join no neighbour is computed by a test and not proved, so no theorem names two different passwords yet. 4c has to give one.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.

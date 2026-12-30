@@ -74,6 +74,7 @@ import Tests.App.Bounds
 import Tests.App.Authentication
 import Tests.Core.LimitTriples
 import Tests.App.Login
+import Tests.App.LoginRelation
 import Tests.App.LoginObserver
 import Tests.Wayland.DisplayBounds
 import Tests.Core.Recursion
@@ -526,6 +527,7 @@ def registry : List Suite := [
   App.Authentication.suite,
   Core.LimitTriples.suite,
   App.Login.suite,
+  App.LoginRelation.suite,
   App.Login.Channels.suite,
   App.LoginObserver.suite,
   Wayland.DisplayBounds.suite,
