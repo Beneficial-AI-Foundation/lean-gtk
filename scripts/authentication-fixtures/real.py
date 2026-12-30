@@ -74,7 +74,8 @@ def login_session():
     os.makedirs("/run/systemd/machines", exist_ok=True)
 
 
-def root(trace, outside):
+def root(trace, outside, desktop=None):
+    """`desktop` is gnome.py: its session and its part of the user come in place of the ones here."""
     assert os.getuid() == 0 and os.path.exists("/.dockerenv"), "only in the container"
     for path in (LOG, WORK, "/run/dbus", f"/run/user/{UID}"):
         os.makedirs(path, exist_ok=True)
@@ -97,6 +98,8 @@ def root(trace, outside):
         time.sleep(0.02)
     wire = open(LOG + "/wire", "wb")
     monitor = subprocess.Popen(["dbus-monitor", "--system", "--binary"], stdout=wire, stderr=log)
+    if desktop:
+        desktop.session(log)
     polkit = service_polkit(log)
     ours, theirs = socket.socketpair()
     pid = os.fork()
@@ -110,7 +113,11 @@ def root(trace, outside):
             os.environ.clear()
             os.environ["PATH"] = "/usr/bin:/bin"
             os.environ["LANG"] = "C.UTF-8"
-            user(theirs, theirs.makefile("r").readline().strip(), trace, outside)
+            password = theirs.makefile("r").readline().strip()
+            if desktop:
+                desktop.user(theirs, password, trace)
+            else:
+                user(theirs, password, trace, outside)
             code = 0
         except BaseException:  # The report, and then the end of this process only.
             import traceback
@@ -343,6 +350,9 @@ def talk(data):
             continue
         kind, name = db.kind(msg), db.member(msg)
         if kind == 1 and name in (b"CheckAuthorization", b"CancelCheckAuthorization"):
+            if name == b"CheckAuthorization" and b"org.example.app." not in raw:
+                db.drop(msg)  # GNOME Shell asks for itself.
+                continue
             values = arguments(msg)
             # The bus refuses a cancellation when polkitd has just gone. Nobody waits for the answer.
             if name == b"CheckAuthorization":
@@ -383,9 +393,8 @@ WHY = ("no agent", "already authorized", "error org.freedesktop.PolicyKit1.Error
        "service: no polkit")
 
 
-def cases(control, password, trace, c_, conn, proc, plants, short, outside):
-    pid = proc.pid
-
+def record(control, trace):
+    """How the part of the user tells root to do something, and what was said on the system bus."""
     def order(what):
         control.sendall(what)
         assert control.recv(1) == b"."
@@ -416,6 +425,14 @@ def cases(control, password, trace, c_, conn, proc, plants, short, outside):
         if any(x[0] == "error of the bus" for x in expected):
             plain.sort(key=lambda x: x[0] == "cancel")
         assert plain == expected, (what, plain)
+
+    return order, said
+
+
+def cases(control, password, trace, c_, conn, proc, plants, short, outside):
+    pid = proc.pid
+
+    order, said = record(control, trace)
 
     def case(what, outcome, act, expected, key=47):
         begin = time.monotonic()

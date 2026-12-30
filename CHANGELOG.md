@@ -4,9 +4,9 @@
 
 * **Wayland:** a program can ask polkit to authenticate the user, if its host gives `Driver.Wayland.run` the new argument
   `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
-  outcomes and never the password. All other drivers answer `unavailable`. The host can learn why (`Grant.report`), the
-  program cannot. It was tested with the real polkit 126, but not with the prompt of GNOME Shell.
-  [What it promises, and how to use it](docs/authentication.md).
+  outcomes, and its window hears nothing while the prompt is open. **Known limit:** if the program ends the prompt while the user
+  types, the rest of the password goes to its window. All other drivers answer `unavailable`. The host can learn why (`Grant.report`),
+  the program cannot. It was tested with the real polkit 126 and the prompt of GNOME Shell 48.7. [What it promises, and how to use it](docs/authentication.md).
 * **Changed, protected buttons** (`secureDefault`, or named by `routing.secure`): a press that lasts 10 seconds is cancelled, and its
   release sends nothing. The new `Limits.secureHold` sets the time. A press is also refused or cancelled if another layer lies over
   any part of the button, even one that takes no input. So a badge over a corner of such a button now blocks it: put it inside
