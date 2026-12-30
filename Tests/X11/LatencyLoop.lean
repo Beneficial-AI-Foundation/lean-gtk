@@ -581,7 +581,7 @@ private def holds (s : World .default) : Bool := (do
 private def run (fonts : LayoutFonts .default) (mode : Guarded.Mode) (story : Story)
     (more : List (Nat × List (World .default → ByteArray)) := []) : Option (World .default × Played) := do
   let cfg : X11.Backend.Config Nat .default := {
-    startup := {title := "Test",size := ⟨80,60⟩},fonts,quantum := mode.quantum,controlMotion := false
+    startup := {title := "Test",size := ⟨80,60⟩},fonts,quantum := mode.quantum,controlMotion := story.motion
     host.routing.secure := secure,host.routing.recognizers := recognizers story
     host.routing.onGesture := fun _ _ => recognized id story}
   let profile ← (Windows.Restricted.profile ⟨[.display,.scheduling,.shutdown]⟩).toOption

@@ -48,6 +48,8 @@ structure Config (μ : Type) (lim : Limits) (α : Type := Unit) where
   focusable : Retained μ → Bool := Focus.defaultFocusable
   recognizers : HitTarget μ lim → List Arena.Recognizer := fun _ => []
   onGesture : HitTarget μ lim → Arena.Delivery → Option μ := fun _ _ => none
+  /-- The protected views. A press on one counts only after a rest on it, and only while the picture shows it whole and fully
+  opaque. One that is always translucent, or in a translucent view, can never be pressed (`docs/publications.md` §8). -/
   secure : NodeId → Bool := NodeId.secureDefault
   observe : α → Grab.Context μ lim → Instant → Option Point → α := fun a _ _ _ => a
   permit : α → Grab.Context μ lim → Instant → HitTarget μ lim → Point → Bool :=

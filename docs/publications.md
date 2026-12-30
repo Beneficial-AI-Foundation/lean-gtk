@@ -575,6 +575,22 @@ behaviour of §4: a press has no time limit, and only a cover that takes input p
   *Harmless cases that are refused too:* a badge that overlaps a corner of the button, a sticky header or a tooltip over a part of
   it, and an invisible container or `Spacer` that is painted later, because a frame counts and not its pixels. Put a badge **inside**
   the button. Tests: `app.frames`, "so does one over the edge of the button"; `event.secureAction`, "what covers a part …".
+* **The picture counts too, for the rest, the press and the hold** (`SecureAction.Pictured`, `secure_unpainted`, `screen_composed`). The
+  button and all views around it must be fully opaque, and nothing that is painted later may touch its visible frame:
+  no text whose ink leaves its own frame, no view that is just entering or leaving, no bar of a full screen. There is no tolerance.
+  - *A view that leaves over the button* counts until it is gone, with what it still paints. Then the full rest begins.
+  - *A button in a view that is just entering* counts as not shown until the transition is over, also if it only slides. Then the full
+    rest begins.
+  - *A button that is always translucent*, or in a translucent view, **can never be pressed**.
+  - *A layout animation* (`.animation` on a view that moves or grows) is no transition. The button keeps its identity, so the rest and
+    the hold go on, and it can be pressed while it moves under the pointer and afterwards.
+  - *Its own looks* never count: focus ring, hover and pressed colours and their animation.
+  - *Neighbours:* the borders and focus rings of the stock widgets stay inside their own frames, and there are no shadows. So a widget may
+    even touch the button. Only the ink of a text leaves its frame: an overhanging "j" by less than a pixel, the accents of "Ế" by less than
+    4 pixels in the stock fonts. 8 pixels, the usual spacing of stacks, are enough. Text with many stacked accents has no such limit.
+  A drawing of an entering view is judged by the box around each of its commands, so it can block the button without need, never the reverse.
+  Tests: `painted` and `good` in `Tests/Kit/HeldButton.lean` on every loop; `widgets.modal` for an alert that fades in, for the
+  distance and for every button of the programs in `apps/`.
 * **A press lasts less than `Limits.secureHold`, 10 seconds.** At the limit the clock cancels it, and the release sends nothing. The time
   counts on the input clock of the window, from the reading that came before the press. The limit is a deadline of the window
   (`Route.deadline`), so a waiting loop wakes up and draws the button as not pressed. If the program was busy, then the reading

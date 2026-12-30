@@ -16,7 +16,9 @@
   release sends nothing. The new `Limits.secureHold` sets the time. The time stamps of the display count too, so a
   long press is also cancelled if the program was stuck meanwhile. A press is also refused or cancelled if another layer lies over
   any part of the button, even one that takes no input. So a badge over a corner of such a button now blocks it: put it inside
-  the button. The click sends the message that the button had when it was pressed, also if the program has changed it since. If the
+  the button. What is painted counts as well: views that enter, leave or fade on or around the button make it wait, and then the full
+  rest begins. The ink of a text that reaches the button blocks it, so leave the usual 8 pixels of room. **A protected button that is always
+  translucent, or in a translucent view, can never be pressed.** The click sends the message that the button had when it was pressed, also if the program has changed it since. If the
   visible text of the button changes during the press, the press is cancelled, so put a countdown beside the button and not in it.
   Other buttons are as before. A `match` on every case of `LimitKind` needs one more.
   [The rules](docs/publications.md#covers-and-long-presses).

@@ -531,7 +531,10 @@ permitted on this tree, or a hold goes on in it, then at every pixel of the visi
 what the target itself paints there over some ground. The target and all views around it are fully opaque. So no view that
 is painted later has changed a pixel there, no text that leaves its own frame, no view that is just leaving and no bar
 of a full screen. A change of the program that would do so ends the hold with the view that shows it. The views of
-`secure_hold_reachable` and of `secure_press` are such published views (`presentation_steps`). A custom drawing or a
+`secure_hold_reachable` and of `secure_press` are such published views (`presentation_steps`), and no tree of a run is without its picture (`screen_composed`). This speaks of the
+moment of each publication. In between nothing is drawn, so the pixels stay: every new picture of a window is made by
+`Runtime.installFrame`, which gives the tree to the router in the same step. That was found by reading the code; there is no theorem
+that no other function writes the picture. What the display system then shows is in `docs/publications.md` §8. A custom drawing or a
 shadow that the target itself paints belongs to it. -/
 def secure_unpainted : Prop :=
   (∀ {σ μ ε ρ : Type} {lim : Limits} (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)

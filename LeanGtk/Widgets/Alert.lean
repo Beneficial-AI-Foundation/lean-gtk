@@ -5,7 +5,8 @@ import LeanGtk.Widgets.Button
 
 The default is visually prominent and requires the secure pointer gate.
 Do not bind its message to an independent Enter accelerator. The ordinary
-cancel button stays keyboard accessible. Supply a distinct sheet key for
+cancel button stays keyboard accessible. An alert that fades or slides in cannot be confirmed before the
+transition is over and the full rest after it, and one with `.opacity` below 1 can never be confirmed. Supply a distinct sheet key for
 each distinct confirmation so an earlier dwell cannot transfer.
 -/
 
@@ -34,7 +35,7 @@ def Alert.primary (action : Action μ) : Node μ :=
    handlers := {onTap := if action.enabled then some action.message else none}}
 
 /-- Alert content for a Sheet. Keep Cancel before the secure default in
-tab order. The title and explanation remain separate readable labels. -/
+tab order. Do not make it translucent: then the default can never be pressed. The title and explanation remain separate readable labels. -/
 def Alert (title explanation : String) (primary : Alert.Action μ)
     (cancel : Option μ := none) : View μ :=
   let heading := if title.trimAscii.isEmpty then "Alert" else title

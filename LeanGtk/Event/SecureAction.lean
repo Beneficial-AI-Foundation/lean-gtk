@@ -50,7 +50,8 @@ def candidate (ctx : Grab.Context μ lim) (point : Option Point) : Option Lifecy
 
 /-- The picture that was drawn with this tree shows the whole view (`Composition.shows`): it and everything around it is opaque
 and in its place, and nothing that is painted later touches its frame, also no text that leaves the frame of its own view and
-no view that is just leaving. A tree without a picture was not drawn by a window. For it only the frames count. -/
+no view that is just leaving. A tree without a picture was not drawn by a window. For it only the frames count. No router of a run gets such a tree
+(`Spec.screen_composed`). -/
 def Pictured (root : LaidOut μ lim) (id : NodeId) : Prop := root.composition.all (·.shows id) = true
 
 instance (root : LaidOut μ lim) (id : NodeId) : Decidable (Pictured root id) := inferInstanceAs (Decidable (_ = _))

@@ -1690,7 +1690,7 @@ private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) :
   let host : Host.Config Note lim := {routing := {
     secure := Kit.HeldButton.secure,recognizers := Kit.HeldButton.recognizers story
     onGesture := fun _ _ => Kit.HeldButton.recognized .got story}}
-  let cfg : Config Note lim := {backend := {fonts,controlMotion := false,host},size := ⟨80,60⟩}
+  let cfg : Config Note lim := {backend := {fonts,controlMotion := story.motion,host},size := ⟨80,60⟩}
   let p := Kit.HeldButton.program .got (fun | .got n => some n | _ => none) .fin story
   let s : State Kit.HeldButton.Face Note Nat Nat Nat lim ← (start p cfg).mapError toString
   let picture := 1000000
