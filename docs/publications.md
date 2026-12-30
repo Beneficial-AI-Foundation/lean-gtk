@@ -193,6 +193,9 @@ entry gave to the targets of the pointer is `Runtime.History.Trace` and `Windows
   (`grab_speakers`). A click works (`grab_click`).
 * What a protected button sends on release comes from a press that had its rest (`secure_release_reachable`,
   `secure_release_reachable_single`).
+* At that release the press was less than `Limits.secureHold` old, and no view published since the press had another layer over
+  any part of the button (`secure_hold_reachable`, `secure_hold_reachable_single`, `scoped_secure_hold_reachable`,
+  `native_secure_hold`).
 
 | What happens during a grab | What the holder gets |
 |---|---|
@@ -202,13 +205,15 @@ entry gave to the targets of the pointer is `Runtime.History.Trace` and `Windows
 | The policy of protected actions no longer approves it | The same |
 | The scale changes | One cancellation, with the view at the new scale |
 | The window ends, or loses the focus or its display | One cancellation at once |
-| **Another view only covers it** | **Nothing. The grab stays.** The release goes to the holder. It is no tap if the cover takes input |
+| Another view covers any part of it, and it is **protected** | One cancellation, with the next published view, also if the cover takes no input |
+| **Another view only covers it**, and it is not protected | **Nothing. The grab stays.** The release goes to the holder. It is no tap if the cover takes input |
+| It is **protected**, and the press lasted `Limits.secureHold` (10 s) | One cancellation, with the next clock reading |
 | A view fails or is refused, a turn is idle, the focus moves or is repaired | Nothing. The grab stays |
 | The pointer leaves the window | The holder sees it. The grab stays |
 
-The covered button is the one row that a reader may not expect. The smallest example is a button, a press on it, and then a second
+The covered button that is not protected is the one row that a reader may not expect. The smallest example is a button, a press on it, and then a second
 view of the same size on top of it in a `ZStack`. The tests in `Tests/App/Frames.lean` run it. A modal view that wants a
-cancellation must disable what is behind it, as `Sheet` does. A click is not possible through a cover that takes input, because a
+cancellation of such a button must disable what is behind it, as `Sheet` does. A click is not possible through a cover that takes input, because a
 tap also needs the holder to be the front view for input at the place of the release. A layer without a handler does not
 prevent it (§8).
 
@@ -560,11 +565,23 @@ acknowledgment that §3 shows no backend gives.
 
 ### Covers and long presses
 
-* **A cover does not always prevent the click.** Only a cover that takes input does (§4). A layer without a handler can appear during an approved press, and the release still clicks the button below it.
-  Before the press the same layer blocks a protected button, because the gate counts every visible layer. H-8 speaks of the time
-  before the press, so it holds. Test: `app.frames`, "a cover without a handler does not take the click".
-* **An approved press has no time limit.** A press on a button counts as a click however long it lasted and wherever the pointer went,
-  if it ends over the button. For a protected button this means that the time between the approval and the action has no bound. If
-  only the message of the button changed meanwhile, the release sends the **new** message. A button that needs a new approval
-  for a new meaning must get a new key.
+Three rules hold for a **protected** button only (a `secureDefault` one, or one that `routing.secure` names). Other buttons keep the
+behaviour of §4: a press has no time limit, and only a cover that takes input prevents the click.
+
+* **A cover refuses the press and ends the hold.** A layer covers the button if it is painted later and its visible frame meets the
+  visible frame of the button, wherever the pointer is and whether the layer takes input or not (`SecureAction.Uncovered`). The hold
+  does not come back when the cover goes away. The content of the button is no cover, and its pressed and focused look is none
+  either. A layer that is hidden, has opacity 0, is clipped away there or only touches the edge is none.
+  *Harmless cases that are refused too:* a badge that overlaps a corner of the button, a sticky header or a tooltip over a part of
+  it, and an invisible container or `Spacer` that is painted later, because a frame counts and not its pixels. Put a badge **inside**
+  the button. Tests: `app.frames`, "so does one over the edge of the button"; `event.secureAction`, "what covers a part …".
+* **A press lasts less than `Limits.secureHold`, 10 seconds.** At the limit the clock cancels it, and the release sends nothing. The time
+  counts on the input clock of the window, from the reading that came before the press. The limit is a deadline of the window
+  (`Route.deadline`), so a waiting loop wakes up and draws the button as not pressed. If the program was busy, then the reading
+  before the release cancels first. A press that waited to be read counts from its reading, so the finger can have been down
+  for longer. Test: `app.frames`, "at the limit it is none".
+* **Open: a changed message.** If only the message of the button changes during the press, the release sends the **new** message. Messages
+  have no equality, so the toolkit cannot see the change. To cancel at every new view is no way out: the press itself
+  publishes one, with the pressed look, and so no click would be left. A button that needs a new approval for a new
+  meaning must get a new key. That ends the hold.
 * A press that came too early never becomes a click, however long it is held.

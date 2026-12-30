@@ -187,7 +187,7 @@ theorem Run.before {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ l
     | nil =>
       simp only [List.nil_append,List.cons.injEq] at cut
       obtain ⟨rfl,_⟩ := cut
-      exact ⟨{},[],.nil,.blank rfl rfl rfl rfl rfl rfl rfl rfl rfl,.nil,
+      exact ⟨{},[],.nil,.blank rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl,.nil,
         ⟨fun _ held => (by cases held),.nil _⟩⟩
   | step prior _ ok ih =>
     rcases List.eq_nil_or_concat post with rfl | ⟨post,x,rfl⟩
@@ -199,12 +199,13 @@ theorem Run.before {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ l
     · rw [List.concat_eq_append,← List.cons_append,← List.append_assoc] at cut
       exact ih (List.append_inj' cut rfl).1
 
-/-- A press in the trace of a run came from the input of one entry, with a known monitor before it. -/
-theorem Run.press {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ lim} {model : σ}
+/-- What the trace of a run gave to somebody and what is no cancellation came from the input of one budget,
+with a known monitor before it. -/
+theorem Run.entryOf {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ lim} {model : σ}
     {initial : List (Cmd μ ε)} {s : State σ μ lim} {out : HostOutput μ ε}
     {entries : List (Entry σ μ ε ρ lim)} (run : Run p cfg mode model initial s out entries)
-    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent}
-    (trace : Trace mode p entries all) (cut : all = left ++ d :: right) (down : d.signal = .down b q) :
+    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim}
+    (trace : Trace mode p entries all) (cut : all = left ++ d :: right) (real : ∀ b, d.signal ≠ .cancel b) :
     ∃ pre e post a, entries = pre ++ e :: post ∧ Watched mode p cfg.host.routing.accept pre a ∧
       a.Holds cfg.host e.prior ∧ (∃ before rest, Trace mode p pre before ∧ left = before ++ rest) ∧
       d ∈ inputSent e.prior e.input := by
@@ -215,7 +216,18 @@ theorem Run.press {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ li
   rcases List.mem_append.mp mem with here | later
   · exact here
   · obtain ⟨_,_,rfl⟩ := Outcome.sent_cancel _ c d later
-    cases down
+    exact absurd rfl (real _)
+
+/-- A press in the trace of a run came from the input of one entry, with a known monitor before it. -/
+theorem Run.press {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ lim} {model : σ}
+    {initial : List (Cmd μ ε)} {s : State σ μ lim} {out : HostOutput μ ε}
+    {entries : List (Entry σ μ ε ρ lim)} (run : Run p cfg mode model initial s out entries)
+    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent}
+    (trace : Trace mode p entries all) (cut : all = left ++ d :: right) (down : d.signal = .down b q) :
+    ∃ pre e post a, entries = pre ++ e :: post ∧ Watched mode p cfg.host.routing.accept pre a ∧
+      a.Holds cfg.host e.prior ∧ (∃ before rest, Trace mode p pre before ∧ left = before ++ rest) ∧
+      d ∈ inputSent e.prior e.input :=
+  run.entryOf trace cut (by rw [down]; nofun)
 
 end LeanGtk.Runtime.History
 
@@ -331,7 +343,7 @@ theorem stage_handled (profile : Option Restricted.Profile) (mode : Runtime.Mode
           exact prior
       cases profile with
       | none =>
-        obtain ⟨v,τ,p',s',eq,_,route,_,shows,_,_,_,_,grab,_,sent⟩ := serve_fed mode p m head found
+        obtain ⟨v,τ,p',s',eq,_,route,_,shows,_,_,_,_,grab,_,_,sent⟩ := serve_fed mode p m head found
         refine served v eq fun anchored => ?_
         have before : s'.host.route.Anchored := fun h held => by
           obtain ⟨root,shown,path⟩ := anchored h (grab ▸ held)
@@ -640,8 +652,8 @@ theorem Run.before (run : Run profile p cfg mode serialize m entries) (o : Owner
       refine ⟨congrArg Runtime.Config.host same,?_⟩
       split
       · rename_i w stored
-        obtain ⟨⟨root,session,gate,pointer,time⟩,host⟩ := blank o w stored
-        exact .blank rfl rfl rfl root session gate pointer time host
+        obtain ⟨⟨root,session,gate,pointer,grab,time⟩,host⟩ := blank o w stored
+        exact .blank rfl rfl rfl root session gate pointer grab time host
       · exact .inl ⟨rfl,rfl,rfl⟩
   | @step _ _ i next out before ok ih =>
     refine last cut (fun source => ?_) (fun eq => ih eq)
@@ -660,12 +672,12 @@ theorem Run.before (run : Run profile p cfg mode serialize m entries) (o : Owner
   | host _ _ ih | rejected _ _ ih =>
     exact last cut (fun source => by cases source) (fun eq => ih eq)
 
-/-- A press in the trace of an address came from the input of one entry to its window, with a known
-monitor before it. -/
-theorem Run.press (run : Run profile p cfg mode serialize m entries) {o : Owner}
-    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent}
+/-- What the trace of a run gave to somebody and what is no cancellation came from the input of one budget,
+with a known monitor before it. -/
+theorem Run.entryOf (run : Run profile p cfg mode serialize m entries) {o : Owner}
+    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim}
     (trace : Trace profile mode p cfg serialize o entries all) (cut : all = left ++ d :: right)
-    (down : d.signal = .down b q) :
+    (real : ∀ b, d.signal ≠ .cancel b) :
     ∃ pre e post a t i w, entries = pre ++ e :: post ∧ Watched profile mode p cfg serialize o pre a ∧
       (∃ before rest, Trace profile mode p cfg serialize o pre before ∧ left = before ++ rest) ∧
       e.source? p cfg serialize = some t ∧ t.turn? = some (o,i,w) ∧ a.Holds cfg.host (t.single w) ∧
@@ -692,7 +704,7 @@ theorem Run.press (run : Run profile p cfg mode serialize m entries) {o : Owner}
             exact stored
           rw [stored] at holds
           exact ⟨pre,e,post,a,t,i,w,split,watched,⟨before,xs,first,eq⟩,source,turn,
-            holds.same (.refl _) rfl holds.2.2.1 rfl,here⟩
+            holds.same (.refl _) rfl holds.2.2.1 rfl rfl rfl,here⟩
         · cases here
       · cases here
     · cases off : offered? profile mode p t with
@@ -704,6 +716,18 @@ theorem Run.press (run : Run profile p cfg mode serialize m entries) {o : Owner}
         | some v =>
           rw [to] at later
           obtain ⟨_,_,rfl⟩ := Outcome.sent_cancel _ c d later
-          cases down
+          exact absurd rfl (real _)
+
+/-- A press in the trace of an address came from the input of one entry to its window, with a known
+monitor before it. -/
+theorem Run.press (run : Run profile p cfg mode serialize m entries) {o : Owner}
+    {all left right : List (Grab.Delivery μ lim)} {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent}
+    (trace : Trace profile mode p cfg serialize o entries all) (cut : all = left ++ d :: right)
+    (down : d.signal = .down b q) :
+    ∃ pre e post a t i w, entries = pre ++ e :: post ∧ Watched profile mode p cfg serialize o pre a ∧
+      (∃ before rest, Trace profile mode p cfg serialize o pre before ∧ left = before ++ rest) ∧
+      e.source? p cfg serialize = some t ∧ t.turn? = some (o,i,w) ∧ a.Holds cfg.host (t.single w) ∧
+      d ∈ Runtime.inputSent (t.single w) i :=
+  run.entryOf trace cut (by rw [down]; nofun)
 
 end LeanGtk.Windows.History

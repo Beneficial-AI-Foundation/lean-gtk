@@ -5730,11 +5730,12 @@ theorem seed_waits {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {seri
 
 /-! ## What a turn does to a presented tree (Plan.md §4.6 H-1, §4.7 V-5) -/
 
-/-- A window that was never drawn: no tree, no registered lifetime, no pointer and no sample of a
+/-- A window that was never drawn: no tree, no registered lifetime, no pointer, no hold and no sample of a
 protected view. Its activation clock is the clock of the window. -/
 def Blank (w : WindowState μ lim) : Prop :=
   w.host.route.root = none ∧ w.host.route.session = Lifecycle.empty ∧ w.host.route.gate = {} ∧
-    w.host.route.pointer = none ∧ w.host.route.activation.now = w.host.clock.now
+    w.host.route.pointer = none ∧ w.host.route.grab = none ∧
+    w.host.route.activation.now = w.host.clock.now
 
 /-- Every window of a successful launch is blank before the first budget and has the host settings of
 the launch. -/
@@ -5749,7 +5750,7 @@ theorem seed_blank {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {seri
   rename_i windows success
   cases ok
   exact ⟨rfl,openAll_fresh _ _ _ _ success (fun w => Blank w ∧ w.cfg.host = cfg.host)
-    (fun _ same => ⟨⟨rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (by simp)⟩
+    (fun _ same => ⟨⟨rfl,rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (by simp)⟩
 
 /-- Nothing holds the pointer before the first budget. -/
 theorem seed_free {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
@@ -5771,7 +5772,7 @@ theorem selection_blank (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) 
   decide_all p m
     (fun o w => m.state.windows[o]? = some w ∨
       (m.state.windows[o]? = none ∧ Blank w ∧ w.cfg.host = m.state.cfg.host))
-    (fun _ _ same miss => .inr ⟨miss,⟨rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (fun _ _ hit => .inl hit)
+    (fun _ _ same miss => .inr ⟨miss,⟨rfl,rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (fun _ _ hit => .inl hit)
 
 /-- No publication changes the settings that the application was launched with. -/
 theorem publication_cfg (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
@@ -6346,7 +6347,7 @@ theorem paint_watch (mode : Runtime.Mode μ) (failed changed : Bool)
   split
   · rename_i bad
     simp only [bad,Bool.not_true,Bool.false_and]
-    exact ⟨rfl,rfl⟩
+    exact ⟨rfl,rfl,rfl⟩
   rename_i good
   simp only [Bool.not_eq_true] at good
   split
@@ -6356,7 +6357,7 @@ theorem paint_watch (mode : Runtime.Mode μ) (failed changed : Bool)
   · rename_i idle
     simp only [Bool.not_eq_true] at idle
     rw [good,idle]
-    exact ⟨rfl,rfl⟩
+    exact ⟨rfl,rfl,rfl⟩
 
 /-- A departure is the end of its window for the monitor too. -/
 theorem departure_watch (old : Std.HashMap Owner (WindowState μ lim)) (o : Owner)

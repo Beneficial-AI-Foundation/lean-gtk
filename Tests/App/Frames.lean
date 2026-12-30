@@ -443,8 +443,8 @@ private def grabbed (cfg : Board) (two : Scale) : List (String × Bool) :=
     ("a view that cannot be made keeps the grab",kept (.show .broken)),
     ("an exposure keeps the grab",kept (window .expose)),
     ("a focus that comes keeps the grab",kept (window (.focus true))),
-    -- What the code does although a reader may expect a cancellation: covering is not asked. Catches a
-    -- release that runs the covered button or the cover.
+    -- This button is not protected, so covering is not asked. Catches a release that runs the covered button or
+    -- the cover, and a rule for protected buttons that reaches this one.
     ("a covered button keeps the grab, but its release is no tap",
       story [press,.show .covered,release] ["a down","a up"] [] false),
     ("a cover that goes away again leaves the click",
@@ -505,11 +505,11 @@ namespace Guarded
 
 /-- What the window shows. The protected button "a" is on the left in `plain`. -/
 private inductive Face where
-  | plain | relabelled | gone | renewed | disabled | hidden | moved | veil | cover | sheet | broken
+  | plain | relabelled | gone | renewed | disabled | hidden | moved | veil | cover | corner | glass | sheet | broken
   deriving DecidableEq
 
 private def faces : List Face :=
-  [.plain,.relabelled,.gone,.renewed,.disabled,.hidden,.moved,.veil,.cover,.sheet,.broken]
+  [.plain,.relabelled,.gone,.renewed,.disabled,.hidden,.moved,.veil,.cover,.corner,.glass,.sheet,.broken]
 
 /-- A message from 100 on shows a face, 90 does nothing, and the others are kept as taps. -/
 private def ask (f : Face) : Nat := 100 + faces.idxOf f
@@ -541,12 +541,15 @@ private def program : Program (Face × List Nat) Nat Empty Unit where
       row
       if s.1 == .cover then above.onTap 3
       if s.1 == .veil then above
+      -- The button is drawn from 8 to 32. This lies over its right edge and not under the pointer.
+      if s.1 == .corner then View.Spacer |>.frame (some 30) (some 10) |>.id "corner"
+      if s.1 == .glass then above.opacity 0
     Window "Guarded" (if s.1 == .sheet then Sheet ⟨80,60⟩ content "ask" ⟨20,20⟩ (View.Spacer |>.onTap 4) else content)
 
 variable {lim : Limits}
 
-private def cfg (board : Runtime.Config Nat lim) : Runtime.Config Nat lim :=
-  {board with host.routing.secure := fun id => id.kind == .button}
+private def cfg (board : Runtime.Config Nat lim) (safe : Bool := true) : Runtime.Config Nat lim :=
+  {board with host.routing.secure := fun id => safe && id.kind == .button}
 
 /-- The state after these steps, with all their continuations. -/
 private def go (first : Runtime.State (Face × List Nat) Nat lim) (acts : List Act) :
@@ -563,8 +566,8 @@ private def go (first : Runtime.State (Face × List Nat) Nat lim) (acts : List A
       s := next
   return s
 
-private def taps (board : Runtime.Config Nat lim) (acts : List Act) : List Nat :=
-  (go (Runtime.start program (cfg board)).1 acts).model.2
+private def taps (board : Runtime.Config Nat lim) (acts : List Act) (safe : Bool := true) : List Nat :=
+  (go (Runtime.start program (cfg board safe)).1 acts).model.2
 
 /-- Over the button on the left, and over what is on the right. -/
 private def inside : Point := ⟨20,30⟩
@@ -600,6 +603,10 @@ private def before (board : Board) : List (String × Bool) :=
     -- A cover without a handler blocks the press as well.
     ("a later layer that takes no input blocks the press",click [(half,.veil)] (2*rest) == []),
     anew "and its removal starts the rest" [(half,.veil),(half+1,.plain)] (half+1) 1,
+    -- Catches a rule that asks only under the pointer. The part that is covered is 5 pixels away.
+    ("a layer over the edge of the button blocks the press",click [(rest,.corner)] rest == []),
+    ("and its removal lets the next press through",click [(rest-1,.corner),(rest,.plain)] rest == [1]),
+    ("a transparent layer does not",click [(rest,.glass)] rest == [1]),
     ("a layer that comes after the whole rest blocks too",click [(rest,.veil)] rest == []),
     ("a cover gets the press itself",click [(rest,.cover)] rest == [3]),
     anew "covered for a moment" [(half,.cover),(half+1,.plain)] (half+1) 1,
@@ -620,8 +627,25 @@ private def during (board : Board) (two : Scale) : List (String × Bool) :=
   let enter := [at' 0,point .enter,at' rest]
   let held (acts : List Act) : List Nat := taps board (enter ++ [down] ++ acts ++ [up])
   let late := at' (20*rest)
+  -- The longest press begins at `rest`, so it ends here.
+  let limit := rest+shallow.secureHold
+  let free (acts : List Act) : List Nat := taps board (enter ++ [down] ++ acts ++ [up]) false
+  let holds (acts : List Act) : Bool := (go (Runtime.start program (cfg board)).1 (enter ++ [down] ++ acts)).host.route.grab.isSome
   [ ("an approved press is a click",held [] == [1]),
-    -- A control has no limits of time and movement.
+    -- Catches a press without a limit, and one that is over before its time.
+    ("one nanosecond before the limit it still is",held [at' (limit-1)] == [1]),
+    ("at the limit it is none",held [at' limit] == []),
+    ("the clock alone lets the button go",holds [at' (limit-1)] && !holds [at' limit]),
+    ("a move does not begin the time again",held [at' (limit-1),point .move,at' limit] == []),
+    ("nor does a new view",
+      held [at' (limit-1),turn .plain] == [1] && held [at' (limit-1),turn .plain,at' limit] == []),
+    ("the next press has the whole time again",
+      held [at' limit,up,at' (limit+1),down,at' (2*limit-rest)] == [1]),
+    ("a waiting window is woken at the limit",
+      Route.deadline (go (Runtime.start program (cfg board)).1 (enter ++ [down])).host.route == some limit &&
+        Route.deadline (go (Runtime.start program (cfg board)).1 enter).host.route == none),
+    ("a button that is not protected has no limit",free [at' (4*limit)] == [1] && free [] == [1]),
+    -- A control has no limit of movement, and this one none that is as short as that of a tap.
     ("also after a long time",held [late] == [1]),
     ("also after a way around",held [point .move beside,point .move ⟨500,-40⟩,late,point .move] == [1]),
     ("not beside the button",taps board (enter ++ [down,point .move beside,up beside]) == []),
@@ -648,10 +672,19 @@ private def during (board : Board) (two : Scale) : List (String × Bool) :=
     ("nor one that was behind a sheet",held [turn .sheet,turn .plain,late] == []),
     ("a button that moved is not under the pointer",held [turn .moved] == []),
     ("a cover with a handler takes the click",held [turn .cover] == []),
-    ("and gives it back",held [turn .cover,turn .plain] == [1]),
-    -- What the code does, and a reader may not expect: a layer that takes no input stops a press but not a
-    -- release (docs/publications.md §8).
-    ("a cover without a handler does not take the click",held [turn .veil] == [1]),
+    -- Each of these catches a cover that is asked at the release only, or under the pointer only, or only if
+    -- it takes input. The same stories with a button that is not protected are the control.
+    ("and does not give it back",held [turn .cover,turn .plain] == [] && free [turn .cover,turn .plain] == [1]),
+    ("a cover without a handler ends the press",held [turn .veil] == [] && free [turn .veil] == [1]),
+    ("also if it goes away again",held [turn .veil,turn .plain] == [] && free [turn .veil,turn .plain] == [1]),
+    ("so does one over the edge of the button",
+      held [turn .corner] == [] && held [turn .corner,turn .plain] == [] && free [turn .corner] == [1]),
+    ("the cover alone lets the button go",holds [turn .plain] && !holds [turn .corner]),
+    ("a transparent layer is no cover",held [turn .glass] == [1]),
+    ("after a cover the next press needs its own rest",
+      let next := fun time => held [turn .veil,turn .plain,up,at' (rest+time),down]
+      next (rest-1) == [] && next rest == [1]),
+    -- What the code does: a message has no equality, so a change of it alone is not noticed.
     ("a release says what the button says now",held [turn .relabelled] == [5]),
     ("a new scale ends the press",held [.input (.scale two)] == []),
     ("a lost focus ends the press",held [.input (.native (.window (.focus false))),point .enter,late] == []),

@@ -154,8 +154,12 @@ from the last `.clock` input, so the rule is as good as these readings:
   `Runtime.Latency.allowed` and must call `Runtime.Latency.interrupt` after
   the skip. A session does not skip any by itself.
 
-`Spec.secure_press_reachable_single` states what is proved. Its times are the
-readings that the host submitted, not real time.
+- A press that lasts `Limits.secureHold` (10 s) is cancelled by the `.clock` reading
+  that reaches the limit. So submit a reading before the release too, or a longer
+  press still counts. The limit is one of the deadlines of the session.
+
+`Spec.secure_press_reachable_single` and `Spec.secure_hold_reachable_single` state
+what is proved. Their times are the readings that the host submitted, not real time.
 
 ## Complete operations
 

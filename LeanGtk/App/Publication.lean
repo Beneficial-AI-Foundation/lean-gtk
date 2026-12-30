@@ -336,14 +336,17 @@ theorem Input.dispatch_now (delivery : Coalesce.Mode) (s : State σ μ lim) (raw
   · exact batch _
 
 /-- A reduced batch empties the gate and leaves the pointer where the whole batch does. Only a tree
-without a protected or path-sensitive target allows it. -/
+without a protected or path-sensitive target allows it. So nothing that it leaves held is protected. -/
 theorem Input.dispatch_reduced (delivery : Coalesce.Mode) (s : State σ μ lim) (raw : List RawEvent) :
     Input.dispatch delivery s raw = Input.reference s raw ∨
       (Input.eligible delivery s = true ∧
         (Input.dispatch delivery s raw).state.route.gate = {} ∧
         (Input.dispatch delivery s raw).state.route.pointer =
           (Validator.run lim s.host.route.stream raw).events.foldl Coalesce.track
-            s.host.route.pointer) := by
+            s.host.route.pointer ∧
+        ∀ k, Grab.token (Input.dispatch delivery s raw).state.route.grab = some k →
+          (k.owner.id.secureDefault || s.cfg.host.routing.secure k.owner.id) = false ∧
+            (Input.dispatch delivery s raw).state.route.approved = none) := by
   generalize eq : Input.dispatch delivery s raw = out
   unfold Input.dispatch at eq
   change (?f : _ → Host.Output μ lim) (@ite ?D ?c ?i ?x ?y) = _ at eq
@@ -354,7 +357,23 @@ theorem Input.dispatch_reduced (delivery : Coalesce.Mode) (s : State σ μ lim) 
     · split at eq
       · rename_i h
         subst eq
-        exact .inr ⟨allowed,rfl,h.2.2.trans ((Coalesce.trace .hover _ _).position _)⟩
+        refine .inr ⟨allowed,rfl,h.2.2.trans ((Coalesce.trace .hover _ _).position _),?_⟩
+        simp only [Input.eligible,Bool.and_eq_true] at allowed
+        obtain ⟨⟨⟨⟨⟨⟨⟨_,grab⟩,_⟩,_⟩,_⟩,_⟩,_⟩,_⟩ := allowed.1
+        have none : s.dispatchHost.route.grab = Option.none := Option.isNone_iff_eq_none.mp grab
+        refine Route.after_free (Host.routing s.cfg.host s.subscriptions)
+          {s.dispatchHost.route with activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} _
+          (fun ctx shown t mem => ?_) (fun k token => ?_)
+        · obtain ⟨root,installed,rfl⟩ := Option.map_eq_some_iff.mp shown
+          have tree := allowed.2
+          rw [show s.host.route.root = some root from installed] at tree
+          simp only [Option.any_some,Bool.not_eq_true',List.any_eq_false] at tree
+          have calm := tree t mem
+          simp only [Input.sensitive,Bool.or_eq_true,not_or,Bool.not_eq_true] at calm
+          exact calm.1.1.1
+        · change Grab.token s.dispatchHost.route.grab = some k at token
+          rw [none] at token
+          cases token
       · exact .inl eq.symm
     · exact .inl eq.symm
   · exact .inl eq.symm

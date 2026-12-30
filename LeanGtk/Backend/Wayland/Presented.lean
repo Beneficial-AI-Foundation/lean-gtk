@@ -41,7 +41,7 @@ private theorem Budget.between (b : Budget μ ρ) (rt : Runtime.State σ μ lim)
     Runtime.Native.Between b.restarts rt (b.prior rt) := by
   cases b with
   | pointer late raw => exact Runtime.Native.restrain_between late rt
-  | input stage i => cases stage <;> exact ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩
+  | input stage i => cases stage <;> exact ⟨.refl _,rfl,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩
 
 private theorem Budget.stages (b : Budget μ ρ)
     {before now : Kept lim} (saves : b.Saves rt last before now)

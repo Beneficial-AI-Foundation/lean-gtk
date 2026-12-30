@@ -55,7 +55,10 @@ The reasons, and what protects you meanwhile, are in
   * H-8: that a press which waited while the program was busy was made after the rest on a protected
     button, if the display gives no time stamp with it. Then it counts as made when it was read. The stamps
     are checked on all systems (`press_made`, `wayland_made`, `win_made`, `mac_made`), with the limits in
-    [publications.md](publications.md) §4.
+    [publications.md](publications.md) §4. Also open: that the release sends the message that the button had
+    at the press. If the program changes only the message meanwhile, the new one is sent. Proved is that the
+    press was shorter than `Limits.secureHold` (10 s) and that no published view covered a part of the button
+    (`secure_hold_reachable`, `native_secure_hold`).
   * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
     For RandR the first pending request expecting a reply fixes the operation and
