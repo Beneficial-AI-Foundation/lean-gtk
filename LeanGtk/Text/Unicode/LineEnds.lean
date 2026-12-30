@@ -2,9 +2,9 @@ import LeanGtk.Text.Unicode.Tables.Properties
 
 /-! # Characters that end a line (Plan.md §4.4 T-2, T-4, review/PLAN.md §4b.line)
 
-Only definitions. `Text/Unicode/TableFacts.lean` proves `LineEndsAlone` from the tables. That proof imports `Lean`,
-so the modules that running code imports do not use it. Their theorems take the fact as an instance argument, and
-`LeanGtk/Proofs` gives it. -/
+Only definitions. `Text/Unicode/TableFacts.lean` proves `LineEndsAlone` from the tables. That proof takes the kernel
+half a minute, so modules with running code take the fact as an argument and `LeanGtk/Proofs` supplies it.
+-/
 
 namespace LeanGtk.Unicode
 
