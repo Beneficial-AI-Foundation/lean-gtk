@@ -233,7 +233,7 @@
    "status": "unknown"
   },
   "password.copy-cut": {
-   "answer": "unknown",
+   "answer": "The built-in password field issues no clipboard write for Copy or Cut.",
    "capabilities": [
     "clipboardWrite"
    ],
@@ -339,9 +339,7 @@
     "scripts/test-capability-coverage.py"
    ],
    "limits": [],
-   "missing": [
-    "review: nobody has reviewed the sentence"
-   ],
+   "missing": [],
    "permitted_differences": [
     "Selection, history, composition and activation may vary."
    ],
@@ -352,7 +350,7 @@
      "verdict": "PROVED"
     }
    ],
-   "proposed_sentence": "The built-in password field issues no clipboard write for Copy or Cut.",
+   "proposed_sentence": null,
    "question": "Can Copy or Cut put this password on the clipboard?",
    "refused": [],
    "scope": {
@@ -362,9 +360,9 @@
     "platform": "lean",
     "profile": "built-in-secure-field"
    },
-   "sentence_review": "Nobody has reviewed this sentence.",
+   "sentence_review": "The sentence was reviewed by a person (maintainer) on 2026-12-30, at commit 2c2c17c26aada5d6aba5e45fe7f5b46b2ad025b4.",
    "stated_at": "b873802b10c98bd73e134c5ae4fc432a546743e4",
-   "status": "unknown"
+   "status": "supported"
   },
   "pulse.recording": {
    "answer": "unknown",
