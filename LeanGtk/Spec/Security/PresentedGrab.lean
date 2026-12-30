@@ -102,7 +102,8 @@ H-4, H-8, H-9. When a turn ends a grab, from any state. The end of the window gi
 cancellation. A new view gives it nothing or one cancellation. It gives nothing exactly if the scale
 stayed, a view with the same identity and lifetime is still eligible at the corner of its own visible
 frame, and the policy of protected actions still approves it. For a protected holder this includes that no
-other layer lies over any part of it, also none that takes no input. A view that is hidden, disabled, fully
+other layer lies over any part of it, also none that takes no input, and that it still shows the texts that it
+showed at the press. A view that is hidden, disabled, fully
 transparent or does not take input, itself or by a view around it, is eligible nowhere. That another view
 lies over a holder that is not protected is not asked. -/
 def grab_ends : Prop :=
@@ -118,7 +119,8 @@ def grab_ends : Prop :=
         ∃ q, Grab.refresh ctx h.recipient = some q ∧
           (∀ a ∈ q.target.ancestors, routing.secure a.id = false) ∧
           (routing.secure q.target.id = true → s.host.route.approved = some q.owner ∧
-            SecureAction.Uncovered root q.target.id)) ∧
+            SecureAction.Uncovered root q.target.id ∧
+            ∀ p, q.press = some p → q.target.node.words = p.words)) ∧
       (Grab.refresh ctx h.recipient = none ↔
         Lifecycle.owner? ctx.session h.recipient.target.id ≠ some h.recipient.owner ∨
         ∀ n ∈ HitTarget.frontToBack root, n.id = h.recipient.target.id →
@@ -171,18 +173,20 @@ def grab_quiet : Prop :=
 /-- PRIMARY SPEC
 H-4. Every delivery is told. For each delivery of a batch of native events, of a new view, of a new scale
 and of the end of a window, the handlers of its target ran, and the program gets all their messages. A
-release may be told without its tap, if a gesture or a drag has claimed the press. -/
+release may be told without its tap, if a gesture or a drag has claimed the press. The release of a protected
+view is told with the message that the view had at the press (`Route.calls`). -/
 def grab_heard : Prop :=
   ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant),
     (∀ raw, let start := {s with activation := s.activation.tick lim now}
       ∀ pre e post, (Validator.run lim s.stream raw).events = pre ++ e :: post →
         let before := Route.after cfg start pre
-        ∀ d ∈ Route.sent cfg before e, Route.Hears (cfg.during (before.activation.observe e).2) d
+        ∀ d ∈ Route.sent cfg before e, Route.Hears (cfg.during (before.activation.observe e).2)
+          before.approvedCommand d
           (Route.batch cfg s now raw).messages) ∧
     (∀ root fresh, ∀ d ∈ Route.presentSent cfg s root,
-      Route.Hears cfg d (Route.present cfg s now root fresh).messages) ∧
-    ∀ ratio, ∀ d ∈ Route.settled cfg s, Route.Hears cfg d (Route.rescale cfg s ratio).messages ∧
-      Route.Hears cfg d (Route.close cfg s).messages
+      Route.Hears cfg s.approvedCommand d (Route.present cfg s now root fresh).messages) ∧
+    ∀ ratio, ∀ d ∈ Route.settled cfg s, Route.Hears cfg s.approvedCommand d (Route.rescale cfg s ratio).messages ∧
+      Route.Hears cfg s.approvedCommand d (Route.close cfg s).messages
 
 /-- PRIMARY SPEC
 H-4, H-8. Nobody else speaks. A message of a batch of native events belongs to one accepted event. If that

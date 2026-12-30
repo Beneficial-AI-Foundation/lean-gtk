@@ -7483,7 +7483,7 @@ private theorem windowSubs_gives {R : μ → Prop} (key : WindowKey) {subs : Lis
 
 private theorem fresh_every {o : Owner} {cfg : Runtime.Config μ lim} (given : cfg.host.routing.Gives (Q o))
     (now : Instant) (a : Appearance) : Runtime.State.Every (P o) (Q o) (fresh cfg now a) :=
-  ⟨⟨⟨⟨fun _ no => (nomatch no),Lifecycle.empty_every,fun _ no => (nomatch no),fun _ no => (nomatch no),
+  ⟨⟨⟨⟨fun _ no => (nomatch no),Lifecycle.empty_every,⟨fun _ no => (nomatch no),fun _ _ no => (nomatch no)⟩,fun _ no => (nomatch no),
     fun _ no => (nomatch no),fun _ no => (nomatch no),fun _ no => (nomatch no)⟩,
     ⟨fun no => (nomatch no),fun no => (nomatch no)⟩⟩,by simp [fresh],by simp [fresh]⟩,
     fun _ no => (nomatch no),fun _ no => (nomatch no),given⟩

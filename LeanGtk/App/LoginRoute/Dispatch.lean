@@ -30,6 +30,11 @@ def Delivery.veil (d : Delivery μ lim) : Delivery μ lim := {d with recipient :
 theorem Recipient.owner_alike {r q : Recipient μ lim} (same : r.veil = q.veil) : r.owner = q.owner := by
   rw [← r.veil_owner,same,q.veil_owner]
 
+/-- Two such views show the same texts, since a private text is shown as bullets. -/
+theorem words_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) : t.node.words = u.node.words := by
+  have := congrArg (fun t => (HitTarget.node t).words) same
+  simpa only [HitTarget.veil,LaidOut.veil_cover,LaidOut.words_cover] using this
+
 /-- Two contexts that differ in the private texts alone. -/
 structure ContextAlike (accept : Retained μ → Bool) (c d : Context μ lim) : Prop where
   root : c.root.veil = d.root.veil
@@ -49,7 +54,7 @@ theorem pick_alike (blind : ∀ v : Retained μ, accept (v.veil lim) = accept v)
     (pick c p).map Recipient.veil = (pick d p).map Recipient.veil := by
   have one (c : Context μ lim) (left : c.accept = accept) : (pick c p).map Recipient.veil =
       (hitTest c.root.veil p accept).bind fun t =>
-        if EventDispatch.soundPath t then (Lifecycle.owner? c.session t.id).map fun o => ⟨t,o.birth⟩ else none := by
+        if EventDispatch.soundPath t then (Lifecycle.owner? c.session t.id).map fun o => {target := t,birth := o.birth} else none := by
     rw [LaidOut.veil_cover,hitTest_cover _ _ _ _ (covered blind)]
     unfold pick
     rw [left]
@@ -69,7 +74,7 @@ theorem refresh_alike (blind : ∀ v : Retained μ, accept (v.veil lim) = accept
   have target : r.target.veil = q.target.veil := congrArg (·.target) views
   rw [HitTarget.veil_cover,HitTarget.veil_cover] at target
   have := refresh_same root same.session (same.left.trans same.right.symm)
-    (fun v => by rw [same.right]; exact covered blind v) target (congrArg (·.birth) views)
+    (fun v => by rw [same.right]; exact covered blind v) target (congrArg (·.birth) views) (congrArg (·.press) views)
   simp only [← HitTarget.veil_cover] at this
   exact this
 
@@ -136,6 +141,19 @@ theorem Config.Unread.emissions {cfg : Config μ lim α} (unread : cfg.Unread) (
   change EventDispatch.emissions (EventDispatch.run d.recipient.target.veil _ _) = _
   rw [HitTarget.veil_cover]
   exact EventDispatch.emissions_same (fun id sig v => by rw [← LaidOut.veil_cover]; exact unread.handler id sig v) _ _
+
+/-- Also when the release of a protected view finds the message of the press. -/
+theorem Config.Unread.told {cfg : Config μ lim α} (unread : cfg.Unread) (command : Option (UserActivation → μ))
+    (d : Grab.Delivery μ lim) :
+    EventDispatch.emissions (calls cfg command d.veil) = EventDispatch.emissions (calls cfg command d) := by
+  obtain ⟨⟨t,birth,press⟩,signal⟩ := d
+  cases press with
+  | none => cases signal <;> exact unread.emissions _
+  | some p =>
+    cases signal <;> try exact unread.emissions _
+    change EventDispatch.emissions (EventDispatch.run (pinned p command cfg.token t.veil) _ _) = _
+    rw [HitTarget.veil_cover,pinned_cover]
+    exact EventDispatch.emissions_same (fun id sig v => by rw [← LaidOut.veil_cover]; exact unread.handler id sig v) _ _
 
 /-- What does not look at the private text is equal for two views that differ in it alone. -/
 theorem part_alike {β γ : Type} {g : β → β} {x y : Option β} (same : x.map g = y.map g) (f : Option β → γ)
@@ -354,8 +372,8 @@ theorem endPinch_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {s t : Sta
 
 /-- **`Route.notify`.** A view hears what happened to it. -/
 theorem notify_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (unread : cfg.Unread) (tells : cfg.Tells)
-    {s t : State μ lim α} (same : s.Alike t) {x y : Grab.Delivery μ lim} (deliveries : x.veil = y.veil) :
-    (notify cfg s x).Alike r (notify cfg t y) := by
+    {s t : State μ lim α} (same : s.Alike t) {x y : Grab.Delivery μ lim} (deliveries : x.veil = y.veil)
+    (command : Option (UserActivation → μ) := none) : (notify cfg s x command).Alike r (notify cfg t y command) := by
   have signal : x.signal = y.signal := congrArg (·.signal) deliveries
   have views : x.recipient.veil = y.recipient.veil := congrArg (·.recipient) deliveries
   have owner := Grab.Recipient.owner_alike views
@@ -366,9 +384,9 @@ theorem notify_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Confi
   have claim : s.dragClaim = t.dragClaim := same.part (·.dragClaim)
   have button : s.grab.any (·.button == 1) = t.grab.any (·.button == 1) :=
     part_alike same.grab (·.any (·.button == 1)) fun o => by cases o <;> rfl
-  have first : ({state := s,emissions := EventDispatch.emissions (x.calls cfg.handler)} : Output μ lim α).Alike r
-      {state := t,emissions := EventDispatch.emissions (y.calls cfg.handler)} :=
-    .told refl same (by rw [← unread.emissions,deliveries,unread.emissions])
+  have first : ({state := s,emissions := EventDispatch.emissions (calls cfg command x)} : Output μ lim α).Alike r
+      {state := t,emissions := EventDispatch.emissions (calls cfg command y)} :=
+    .told refl same (by rw [← unread.told,deliveries,unread.told])
   have area (e : Event) := merge_alike first (multiline_alike refl tells same e (some y.recipient.owner)).2
   unfold notify
   dsimp only
@@ -390,15 +408,15 @@ theorem notify_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Confi
 /-- **A break-off is delivered.** This is all that the end of a grab delivers. -/
 theorem delivery_cancel {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (unread : cfg.Unread)
     (tells : cfg.Tells) (c d : Grab.Context μ lim) {s t : State μ lim α} (same : s.Alike t) {x y : Grab.Delivery μ lim}
-    (deliveries : x.veil = y.veil) {b : UInt8} (cancel : x.signal = .cancel b) :
-    (delivery cfg c s x).Alike r (delivery cfg d t y) := by
+    (deliveries : x.veil = y.veil) {b : UInt8} (cancel : x.signal = .cancel b)
+    (command : Option (UserActivation → μ) := none) : (delivery cfg c s x command).Alike r (delivery cfg d t y command) := by
   have cancel' : y.signal = .cancel b := (congrArg (·.signal) deliveries).symm.trans cancel
   unfold delivery
   rw [cancel,cancel']
-  have free : ({s with approved := none,barDrag := none,transfer := none,dragClaim := none} : State μ lim α).Alike
-      {t with approved := none,barDrag := none,transfer := none,dragClaim := none} :=
+  have free : ({s with approved := none,approvedCommand := none,barDrag := none,transfer := none,dragClaim := none} : State μ lim α).Alike
+      {t with approved := none,approvedCommand := none,barDrag := none,transfer := none,dragClaim := none} :=
     {same with rest := congrArg (fun u : State μ lim α =>
-      {u with approved := none,barDrag := none,transfer := none,dragClaim := none}) same.rest}
+      {u with approved := none,approvedCommand := none,barDrag := none,transfer := none,dragClaim := none}) same.rest}
   have first := cancelContest_alike refl unread free
   exact merge_alike first (notify_alike refl unread tells first.state deliveries)
 
@@ -410,10 +428,12 @@ theorem dispatch_alike {r : μ → μ → Prop} (cfg : Config μ lim α) (c d : 
       b.state.map fun h => {h with recipient := h.recipient.veil})
     (deliveries : a.deliveries.map Grab.Delivery.veil = b.deliveries.map Grab.Delivery.veil)
     (start : I {s with grab := a.state} {t with grab := b.state})
-    (one : ∀ s t x y, s.Alike t → I s t → x ∈ a.deliveries → y ∈ b.deliveries → x.veil = y.veil →
-      (delivery cfg c s x).Alike r (delivery cfg d t y) ∧ I (delivery cfg c s x).state (delivery cfg d t y).state) :
+    (one : ∀ s t x y command, s.Alike t → I s t → x ∈ a.deliveries → y ∈ b.deliveries → x.veil = y.veil →
+      (delivery cfg c s x command).Alike r (delivery cfg d t y command) ∧
+        I (delivery cfg c s x command).state (delivery cfg d t y command).state) :
     (dispatch cfg c s a).Alike r (dispatch cfg d t b) ∧ I (dispatch cfg c s a).state (dispatch cfg d t b).state := by
   unfold dispatch
+  rw [show s.approvedCommand = t.approvedCommand from same.part (·.approvedCommand)]
   have held : ({s with grab := a.state} : State μ lim α).Alike {t with grab := b.state} :=
     {same with grab := grab,rest := same.rest}
   have begun : ({state := {s with grab := a.state}} : Output μ lim α).Alike r {state := {t with grab := b.state}} :=
@@ -436,16 +456,16 @@ theorem dispatch_alike {r : μ → μ → Prop} (cfg : Config μ lim α) (c d : 
     | nil => cases deliveries
     | cons y ys =>
       obtain ⟨head,tail⟩ := List.cons.inj deliveries
-      have step := one o.state o'.state x y begun.state start (.head _) (.head _) head
+      have step := one o.state o'.state x y t.approvedCommand begun.state start (.head _) (.head _) head
       exact ih _ _ (merge_alike begun step.1) step.2 _ tail
-        fun s t x y same inv left right => one s t x y same inv (.tail _ left) (.tail _ right)
+        fun s t x y command same inv left right => one s t x y command same inv (.tail _ left) (.tail _ right)
 
 /-- **The end of a grab.** The view that has the pointer hears of it. -/
 theorem finish_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (unread : cfg.Unread) (tells : cfg.Tells)
     (c d : Grab.Context μ lim) {s t : State μ lim α} (same : s.Alike t) :
     (dispatch cfg c s (Grab.finish s.grab)).Alike r (dispatch cfg d t (Grab.finish t.grab)) := by
   have grabs := same.grab
-  refine (dispatch_alike cfg c d (fun _ _ => True) same ?_ ?_ trivial fun _ _ x y same' _ left _ views => ⟨?_,trivial⟩).1
+  refine (dispatch_alike cfg c d (fun _ _ => True) same ?_ ?_ trivial fun _ _ x y _ same' _ left _ views => ⟨?_,trivial⟩).1
   · cases s.grab <;> cases t.grab <;> rfl
   · cases a : s.grab <;> cases b : t.grab <;> rw [a,b] at grabs <;>
       simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at grabs
@@ -456,7 +476,7 @@ theorem finish_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Confi
   · cases a : s.grab <;> rw [a] at left
     · cases left
     · cases List.mem_singleton.mp left
-      exact delivery_cancel refl unread tells c d same' views rfl
+      exact delivery_cancel refl unread tells c d same' views rfl _
 
 end Route
 end LeanGtk

@@ -950,13 +950,13 @@ theorem rescale_watch (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ
     exact Prod.ext rfl h
 
 /-- A new view, after a real change of the scale or without one, ends a hold or leaves it with its approved
-press. A protected holder that it leaves is not covered in the new tree. -/
+press. A protected holder that it leaves is not covered in the new tree, and it shows the texts of its press there. -/
 theorem present_hold (cfg : Config μ lim) (subs news : List (Sub μ)) (s : State μ lim) (ratio : Option Rat)
     (root : LaidOut μ lim) :
     let post := (present cfg news (rescale cfg subs s ratio).state root fresh).state.route
     post.grab = none ∨ post.hold = s.route.hold ∧
       ∀ k, Grab.token s.route.grab = some k → (k.owner.id.secureDefault || cfg.routing.secure k.owner.id) = true →
-        SecureAction.Uncovered root k.owner.id := by
+        ∀ p, s.route.pressed = some p → SecureAction.Stands root k.owner.id p := by
   simp only [present,report_state]
   change (Route.present (routing cfg news) _ _ root fresh).state.grab = none ∨
     (Route.present (routing cfg news) _ _ root fresh).state.hold = _ ∧ _
@@ -964,11 +964,12 @@ theorem present_hold (cfg : Config μ lim) (subs news : List (Sub μ)) (s : Stat
     (rescale cfg subs s ratio).state.clock.now root with gone | ⟨same,over⟩
   · exact .inl gone
   · cases ratio with
-    | none => exact .inr ⟨same,fun k held secure => (SecureAction.clear_iff ..).mp (over k held secure)⟩
+    | none => exact .inr ⟨same,fun k held secure p kept =>
+      ⟨(SecureAction.clear_iff ..).mp (over k held secure).1,(over k held secure).2 p kept⟩⟩
     | some x =>
       have none : (rescale cfg subs s (some x)).state.route.grab = none :=
         (rescale_preserves cfg subs s (some x)).2.2 rfl
-      have token := congrArg Prod.fst same
+      have token := congrArg (·.1.1) same
       simp only [Route.State.hold,none] at token
       exact .inl (Option.map_eq_none_iff.mp token)
 
@@ -1054,10 +1055,10 @@ theorem withdraw_order (cfg : Config μ lim) (s : State μ lim) (first : List μ
 The same as in the router, for one run alone: `P` holds for every kept handler and `Q` for every message
 that waits, in the queue, in a timer or in what goes back to the producer. -/
 
-/-- What the host keeps: views with `P`, and waiting messages with `Q`. An editor of one line has a view with the
+/-- What the host keeps: views with `P`, and waiting messages with `Q`, that of a held protected view too. An editor of one line has a view with the
 keyboard, which is about no handler and holds for every program. -/
 def State.Every (P : Handlers μ → Prop) (Q : μ → Prop) (s : State μ lim) : Prop :=
-  (s.route.Every P ∧ s.route.Seated) ∧ (∀ x ∈ s.queue.items, Q x.message) ∧ ∀ t ∈ s.commands.timers.entries, Q t.message
+  (s.route.Every P Q ∧ s.route.Seated) ∧ (∀ x ∈ s.queue.items, Q x.message) ∧ ∀ t ∈ s.commands.timers.entries, Q t.message
 
 /-- What the host keeps and what it gives back to the producer. -/
 def Output.Says (P : Handlers μ → Prop) (Q : μ → Prop) (o : Output μ lim) : Prop :=
@@ -1079,7 +1080,7 @@ theorem State.Every.initial : ({} : State μ lim).Every P Q :=
 /-- Weaker properties. -/
 theorem State.Every.mono {P' : Handlers μ → Prop} {Q' : μ → Prop} (views : ∀ h, P h → P' h)
     (says : ∀ m, Q m → Q' m) {s : State μ lim} (h : s.Every P Q) : s.Every P' Q' :=
-  ⟨⟨h.1.1.mono views,h.1.2⟩,fun x mem => says _ (h.2.1 x mem),fun t mem => says _ (h.2.2 t mem)⟩
+  ⟨⟨h.1.1.mono views says,h.1.2⟩,fun x mem => says _ (h.2.1 x mem),fun t mem => says _ (h.2.2 t mem)⟩
 
 /-- Weaker properties. -/
 theorem _root_.LeanGtk.HostInput.Gives.mono {Q' : μ → Prop} (says : ∀ m, Q m → Q' m) {i : HostInput μ ρ}
@@ -1091,7 +1092,7 @@ theorem _root_.LeanGtk.HostInput.Gives.mono {Q' : μ → Prop} (says : ∀ m, Q 
 
 /-- The monitor for protected buttons says nothing. -/
 theorem routing_gives (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) : (routing cfg subs).Gives Q :=
-  ⟨heard,given.commands,given.handler,given.onGesture,given.keyReply⟩
+  ⟨heard,given.commands,given.handler,given.onGesture,given.keyReply,given.table⟩
 
 theorem offer_says {s : State μ lim} (h : s.Every P Q) {xs : List (Pending μ)} (new : ∀ x ∈ xs, Q x.message) :
     (offer s xs).Says P Q := by

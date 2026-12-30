@@ -393,6 +393,7 @@ theorem live_grab_alike {cfg : Config μ lim α} (blind : cfg.Blind) {s t : Stat
   rename_i h k
   have button : h.button = k.button := congrArg (·.button) grabs
   have birth : h.recipient.birth = k.recipient.birth := congrArg (·.recipient.birth) grabs
+  have press : h.recipient.press = k.recipient.press := congrArg (·.recipient.press) grabs
   have target : h.recipient.target.veil = k.recipient.target.veil := congrArg (·.recipient.target) grabs
   have owner : h.recipient.owner = k.recipient.owner := by
     simp only [Grab.Recipient.owner,birth,← h.recipient.target.veil_id,target,HitTarget.veil_id]
@@ -400,7 +401,7 @@ theorem live_grab_alike {cfg : Config μ lim α} (blind : cfg.Blind) {s t : Stat
   have accept : ∀ v : Retained μ, cfg.accept (v.cover (veiled lim)) = cfg.accept v := fun v => by
     rw [← Retained.veil_cover]; exact blind.accept v
   have kept := congrArg Option.isSome (Grab.refresh_same (a := {root,session := s.session,accept := cfg.accept})
-    (b := {root := root',session := t.session,accept := cfg.accept}) trees same.session rfl accept target birth)
+    (b := {root := root',session := t.session,accept := cfg.accept}) trees same.session rfl accept target birth press)
   simp only [Option.isSome_map] at kept
   simp only [Option.bind_some,kept,owner,button]
 

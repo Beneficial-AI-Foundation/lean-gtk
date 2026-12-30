@@ -144,7 +144,8 @@ theorem stays_alike {cfg : Config μ lim α} (blind : cfg.Blind) {s t : State μ
     stays cfg s x u = stays cfg t y v := by
   have id : u.target.id = v.target.id := congrArg (·.id) (Grab.Recipient.owner_alike views)
   unfold stays
-  rw [authorized_alike cfg (same.part (·.approved)) views,id,← blind.clear x,trees,blind.clear]
+  rw [authorized_alike cfg (same.part (·.approved)) views,id,← blind.clear x,trees,blind.clear,congrArg (·.press) views,
+    Grab.words_alike (congrArg (·.target) views)]
 
 private theorem repairDrag_alike {cfg : Config μ lim α} (unread : cfg.Unread) {s t : State μ lim α} (same : s.Alike t)
     {c d : Contest μ lim} (contests : ({c with recipient := c.recipient.veil} : Contest μ lim) =
@@ -185,7 +186,13 @@ theorem refreshContest_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg
     have next : ({s with contest := some (repairDrag cfg s {a with recipient := u})} : State μ lim α).Alike
         {t with contest := some (repairDrag cfg t {b with recipient := v})} :=
       {same with contest := congrArg some drags,rest := same.rest}
-    exact .quiet next
+    have old := Grab.words_alike (congrArg (·.recipient.target) contests : a.recipient.target.veil = b.recipient.target.veil)
+    have new := Grab.words_alike (congrArg (·.target) found : u.target.veil = v.target.veil)
+    dsimp only
+    rw [old,new,congrArg (·.id) (Grab.Recipient.owner_alike found)]
+    split
+    · exact cancelContest_alike refl unread same
+    · exact .quiet next
 
 /-! ## What stays until the keyboard is given -/
 
@@ -285,6 +292,7 @@ theorem refresh_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : S
   unfold refreshContest
   repeat' split
   · exact .refl _
+  · exact cancel_stands ..
   · exact cancel_stands ..
   · exact ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩
 

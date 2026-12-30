@@ -56,7 +56,7 @@ theorem expired_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
       · exact finish_alike refl unread tells _ _ same
     exact {ended with state := {ended.state with
       grab := rfl
-      rest := congrArg (fun u : State μ lim α => {u with approved := none}) ended.state.rest}}
+      rest := congrArg (fun u : State μ lim α => {u with approved := none,approvedCommand := none}) ended.state.rest}}
   · exact .quiet same
 
 /-- **`Route.clock`.** A sample of the clock. -/

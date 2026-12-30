@@ -492,18 +492,25 @@ def secure_release_reachable_single : Prop :=
         ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: pre ∧
           Runtime.History.Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept
 
-/-- A press of this button on this target could still count at `now`. The target is not covered on the
+/-- A press of this button on the target `r` could still count at `now`. The target is not covered on the
 screen. The press is one of the presses that the entries made, it is less than `Limits.secureHold` old, and
 from it on every sample shows a view in which nothing lies over any part of the target. Each published view
-is one of these samples. `Limits.secureHold` zero is no limit. The validator accepts no second press of a
+is one of these samples. The target still has what it kept at the press (`Grab.Press`): the message of the tap
+handler in the view that was on the screen at the press, and the texts that the target showed there. Every
+view since then, also the one on the screen, shows the same texts in the target. `Limits.secureHold` zero is no limit. The validator accepts no second press of a
 button that is down. So this press is the one of the hold, or an earlier one, and then more is said. -/
 def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) (b : UInt8)
-    (owner : Lifecycle.Owner) : Prop :=
-  (∃ v, watch.screen = .shown v ∧ SecureAction.Uncovered v.root owner.id) ∧
+    (r : Grab.Recipient μ lim) : Prop :=
+  ∃ p, r.press = some p ∧
+  (∃ v, watch.screen = .shown v ∧ SecureAction.Uncovered v.root r.owner.id ∧
+    SecureAction.Says v.root r.owner.id p.words) ∧
   ∃ before press rest, watch.seen = before ++ .sample press :: rest ∧
     (b,before.length) ∈ watch.presses ∧ (0 < lim.secureHold → now < press.time + lim.secureHold) ∧
-    SecureAction.Uncovered press.ctx.root owner.id ∧
-    ∀ x, SecureAction.Observation.sample x ∈ rest → SecureAction.Uncovered x.ctx.root owner.id
+    SecureAction.Uncovered press.ctx.root r.owner.id ∧
+    (∃ t ∈ HitTarget.frontToBack press.ctx.root, t.id = r.owner.id ∧ p.tap = Grab.tapOf t ∧
+      p.words = t.node.words) ∧
+    ∀ x, SecureAction.Observation.sample x ∈ rest →
+      SecureAction.Uncovered x.ctx.root r.owner.id ∧ SecureAction.Says x.ctx.root r.owner.id p.words
 
 /-- PRIMARY SPEC
 H-4, H-8. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
@@ -512,7 +519,8 @@ short and nothing covered the target in it. The release came from an input that 
 that moment the press was less than `Limits.secureHold` old on the input clock of the window, and no view that was
 published since the press had another layer over any part of the target, also none that takes no input (`HeldShort`).
 Every other hold of a protected target ends with a cancellation, which sends nothing (`grab_trace`, `grab_speakers`).
-That the message is still the one shown at the press is **not** said here. The default restricted launch, with a grant
+The message is that of the press, and no view since then showed another text in the target. That the release sends this
+message and no other is in `secure_click_message`. The default restricted launch, with a grant
 for each transfer, is in `scoped_secure_hold_reachable`. -/
 def secure_hold_reachable : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
@@ -529,7 +537,7 @@ def secure_hold_reachable : Prop :=
         e.source? p cfg serialize = some t ∧ t.turn? = some (o,.native (.pointer release),w) ∧
         release.action = .up b ∧ RawEvent.clamp lim (.pointer release) = .pointer q ∧
         Windows.History.Watched profile mode p cfg serialize o pre watch ∧
-        HeldShort watch w.host.clock.now b owner
+        HeldShort watch w.host.clock.now b d.recipient
 
 /-- PRIMARY SPEC
 H-4, H-8. The same for one window, and so for embedding and the headless host by
@@ -547,7 +555,7 @@ def secure_hold_reachable_single : Prop :=
         e.input = .native (.pointer release) ∧ release.action = .up b ∧
         RawEvent.clamp lim (.pointer release) = .pointer q ∧
         Runtime.History.Watched mode p cfg.host.routing.accept pre watch ∧
-        HeldShort watch e.prior.host.clock.now b owner
+        HeldShort watch e.prior.host.clock.now b d.recipient
 
 /-- SECONDARY SPEC
 H-8. The rule does let presses through. From any state that the expected samples describe, with nothing
@@ -720,7 +728,7 @@ def scoped_secure_hold_reachable : Prop :=
         e.source? p cfg true = some t ∧ t.turn? = some (o,.native (.pointer release),w) ∧
         release.action = .up b ∧ RawEvent.clamp lim (.pointer release) = .pointer q ∧
         Windows.Restricted.Scoped.Trail.Watched profile mode p cfg o pre watch ∧
-        HeldShort watch w.host.clock.now b owner
+        HeldShort watch w.host.clock.now b d.recipient
 
 /-- PRIMARY SPEC
 H-1, H-4, H-8, H-9, C-1. The X11 connection of the default restricted launch has such a history. This is

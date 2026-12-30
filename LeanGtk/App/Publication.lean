@@ -369,7 +369,8 @@ theorem Input.dispatch_reduced (delivery : Coalesce.Mode) (s : State σ μ lim) 
             s.host.route.pointer ∧
         ∀ k, Grab.token (Input.dispatch delivery s raw).state.route.grab = some k →
           (k.owner.id.secureDefault || s.cfg.host.routing.secure k.owner.id) = false ∧
-            (Input.dispatch delivery s raw).state.route.approved = none) := by
+            (Input.dispatch delivery s raw).state.route.approved = none ∧
+            (Input.dispatch delivery s raw).state.route.pressed = none) := by
   generalize eq : Input.dispatch delivery s raw = out
   unfold Input.dispatch at eq
   change (?f : _ → Host.Output μ lim) (@ite ?D ?c ?i ?x ?y) = _ at eq

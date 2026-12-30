@@ -25,6 +25,10 @@ def visible (p : Point) (t : LaidOut μ lim) : Bool :=
   !t.style.hidden && !t.source.props.hidden && t.source.props.opacity != 0 &&
     (!t.box.clip || decide (t.frame.contains p)) && t.clip.all (fun r => decide (r.contains p))
 
+/-- A view with this identity is on the screen and shows these texts. -/
+def Says (root : LaidOut μ lim) (id : NodeId) (words : List String) : Prop :=
+  ∃ t ∈ HitTarget.frontToBack root, t.id = id ∧ t.node.words = words
+
 /-- Conservatively count the whole visible frame as covering the point. -/
 def covers (p : Point) (t : HitTarget μ lim) : Bool :=
   decide (t.node.frame.contains p) && visible p t.node && t.ancestors.all (visible p)
@@ -114,6 +118,9 @@ theorem overlaps_iff (r : Rect) (t : HitTarget μ lim) :
     have both := (fold p (t.node :: t.ancestors) (r ∩ t.node.frame)).mpr
       ⟨(GRect.contains_inter ..).mpr ⟨inside,over.1⟩,over.2⟩
     exact ⟨both.2,p,both.1⟩
+
+/-- What an approved press needs of every later view: nothing lies over the button, and it shows the texts of the press. -/
+def Stands (root : LaidOut μ lim) (id : NodeId) (p : Grab.Press μ) : Prop := Uncovered root id ∧ Says root id p.words
 
 /-- `clear` decides `Uncovered`. -/
 theorem clear_iff (root : LaidOut μ lim) (id : NodeId) :

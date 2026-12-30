@@ -239,7 +239,7 @@ theorem _root_.LeanGtk.HostInput.gives_anything (i : HostInput μ ρ) : i.Gives 
 /-- Nor of those of the host. -/
 theorem _root_.LeanGtk.Route.Config.gives_anything {α : Type} (cfg : Route.Config μ lim α) : cfg.Gives fun _ => True :=
   ⟨fun x _ => x.gives_anything,any_command _,fun _ _ _ _ _ _ => trivial,fun _ _ _ _ _ => trivial,
-    fun _ _ _ _ _ _ _ => trivial⟩
+    fun _ _ _ _ _ _ _ => trivial,fun _ _ _ _ => trivial⟩
 
 /-- Every program tells its handlers and messages apart by nothing. What is left of the claims about a run is then about the
 editors alone. -/
