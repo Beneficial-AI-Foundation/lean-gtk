@@ -30,6 +30,7 @@ structure Config.Blind (cfg : Config μ lim α) : Prop where
   handler : cfg.handler = EventDispatch.controls
   keyReply : cfg.keyReply = EventDispatch.widgetReply
   clear : ∀ (root : LaidOut μ lim) id, cfg.clear root.veil id = cfg.clear root id
+  accept : ∀ v : Retained μ, cfg.accept (v.veil lim) = cfg.accept v
 
 /-- What a view says about a text depends, up to `r`, on the number of characters that a field shows for it. -/
 def Speaks (lim : Limits) (r : μ → μ → Prop) (h : Handlers μ) : Prop :=
@@ -237,6 +238,415 @@ theorem pasted_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl : �
             exact this
       · exact equal (by rw [l,l']) (other wants (by simp [l]))
 
+/-! ## One native event -/
+
+/-- An event that the validator lets through as it is and that ends nothing. -/
+structure Lets (lim : Limits) (v : Validator.State) (e : RawEvent) : Prop where
+  clamp : e.clamp lim = e
+  resets : e.resets = false
+  allows : v.Allows e
+
+/-- What the router does with such an event. -/
+theorem native_one (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) {e : RawEvent} (lets : Lets lim s.stream e) :
+    native cfg s now e =
+      let ticked := {s with activation := s.activation.tick lim now}
+      let act := ticked.activation.observe ⟨e,false⟩
+      let out := answer (cfg.during act.2) act.2 ticked ⟨e,false⟩
+      {state := {out.state with activation := act.1,session := s.session,stream := s.stream.advance ⟨e,false⟩},
+       events := [⟨e,false⟩]
+       emissions := out.emissions ++ plain (subscribed cfg.subscriptions ⟨e,false⟩ act.2)
+       errors := out.errors,clips := out.clips} := by
+  have run : Validator.run lim s.stream [e] = ⟨s.stream.advance ⟨e,false⟩,[⟨e,false⟩]⟩ := by
+    change (⟨(Validator.step lim s.stream e).state,((Validator.step lim s.stream e).events.reverseAux []).reverse⟩ :
+      Validator.Batch) = _
+    simp only [Validator.step,lets.clamp,lets.resets,lets.allows,Bool.false_eq_true,↓reduceIte,List.reverseAux_cons,
+      List.reverseAux_nil,List.reverse_cons,List.reverse_nil,List.nil_append]
+  unfold native batch
+  simp only [run,List.foldl_cons,List.foldl_nil,deliver,List.reverseAux_eq,List.append_nil,List.reverse_append,
+    List.reverse_reverse]
+
+theorem _root_.LeanGtk.Pairs.append {β γ : Type} {r : β → γ → Prop} {xs xs' : List β} {ys ys' : List γ} (h : Pairs r xs ys)
+    (k : Pairs r xs' ys') : Pairs r (xs ++ xs') (ys ++ ys') := by
+  refine ⟨by rw [List.length_append,List.length_append,h.1,k.1],fun i x y left right => ?_⟩
+  by_cases small : i < xs.length
+  · rw [List.getElem?_append_left small] at left
+    rw [List.getElem?_append_left (h.1 ▸ small)] at right
+    exact h.2 i x y left right
+  · have big : xs.length ≤ i := Nat.le_of_not_lt small
+    rw [List.getElem?_append_right big] at left
+    rw [List.getElem?_append_right (h.1 ▸ big),← h.1] at right
+    exact k.2 _ x y left right
+
+/-- **From the answer to the whole event.** What is left to show for an event is what `answer` does with it. -/
+theorem native_alike {r : μ → μ → Prop} {cfg : Config μ lim α} {s t : State μ lim α} (same : s.Alike t) (now : Instant)
+    {e f : RawEvent} (lets : Lets lim s.stream e) (lets' : Lets lim t.stream f)
+    (observed : ∀ a : Activation.State, a.observe ⟨e,false⟩ = a.observe ⟨f,false⟩)
+    (stream : ∀ v : Validator.State, v.advance ⟨e,false⟩ = v.advance ⟨f,false⟩)
+    {token : Option UserActivation} (issued : ((s.activation.tick lim now).observe ⟨e,false⟩).2 = token)
+    (heard : Pairs r (subscribed cfg.subscriptions ⟨e,false⟩ token) (subscribed cfg.subscriptions ⟨f,false⟩ token))
+    (does : (answer (cfg.during token) token {s with activation := s.activation.tick lim now} ⟨e,false⟩).Alike r
+        (answer (cfg.during token) token {t with activation := t.activation.tick lim now} ⟨f,false⟩)) :
+    (native cfg s now e).Alike r (native cfg t now f) := by
+  have clock : s.activation = t.activation := same.part (·.activation)
+  have streams : s.stream = t.stream := same.part (·.stream)
+  rw [native_one cfg s now lets,native_one cfg t now lets']
+  dsimp only
+  have out := does
+  rw [← clock,← streams] at out ⊢
+  rw [← observed,← stream,issued]
+  refine ⟨?_,out.emissions.append ⟨by simp only [plain,List.length_map,heard.1],fun i x y left right => ?_⟩,
+    out.errors,out.clips⟩
+  · exact {out.state with
+      ids := same.ids,callbacks := same.callbacks,frame := same.frame,births := same.births
+      rest := congrArg (fun u : State μ lim α =>
+        {u with activation := ((s.activation.tick lim now).observe ⟨e,false⟩).1,stream := s.stream.advance ⟨e,false⟩})
+        out.state.rest}
+  · simp only [plain,List.getElem?_map,Option.map_eq_some_iff] at left right
+    obtain ⟨x,at_,rfl⟩ := left
+    obtain ⟨y,at',rfl⟩ := right
+    exact ⟨heard.2 i x y at_ at',rfl⟩
+
+/-! ## A drop that waits during another event -/
+
+private theorem live_eq (c : Grab.Context μ lim) (grab : Grab.State μ lim) : DragDrop.live c grab =
+    grab.bind fun h => if (Grab.refresh c h.recipient).isSome then some ⟨h.recipient.owner,h.button⟩ else none := by
+  unfold DragDrop.live Grab.repair
+  cases grab with
+  | none => rfl
+  | some h =>
+    dsimp only [Option.bind_some]
+    split
+    · rename_i none_
+      rw [none_]; rfl
+    · rename_i q found
+      simp only [found,Grab.token,Option.map_some,Option.isSome_some,↓reduceIte,Grab.refresh_owner c _ _ found]
+
+/-- The press that a drag needs is there in both runs or in neither. -/
+theorem live_grab_alike {cfg : Config μ lim α} (blind : cfg.Blind) {s t : State μ lim α} (same : s.Alike t)
+    {c d : Grab.Context μ lim} (left : context cfg s = some c) (right : context cfg t = some d) :
+    DragDrop.live c s.grab = DragDrop.live d t.grab := by
+  obtain ⟨root,at_,rfl⟩ := Option.map_eq_some_iff.mp left
+  obtain ⟨root',at',rfl⟩ := Option.map_eq_some_iff.mp right
+  have trees := same.root
+  rw [at_,at'] at trees
+  have trees : root.cover (veiled lim) = root'.cover (veiled lim) := by
+    simpa only [Option.map_some,Option.some.injEq,LaidOut.veil_cover] using trees
+  have grabs := same.grab
+  rw [live_eq,live_eq]
+  cases x : s.grab <;> cases y : t.grab <;> rw [x,y] at grabs <;>
+    simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at grabs
+  · rfl
+  rename_i h k
+  have button : h.button = k.button := congrArg (·.button) grabs
+  have birth : h.recipient.birth = k.recipient.birth := congrArg (·.recipient.birth) grabs
+  have target : h.recipient.target.veil = k.recipient.target.veil := congrArg (·.recipient.target) grabs
+  have owner : h.recipient.owner = k.recipient.owner := by
+    simp only [Grab.Recipient.owner,birth,← h.recipient.target.veil_id,target,HitTarget.veil_id]
+  rw [HitTarget.veil_cover,HitTarget.veil_cover] at target
+  have accept : ∀ v : Retained μ, cfg.accept (v.cover (veiled lim)) = cfg.accept v := fun v => by
+    rw [← Retained.veil_cover]; exact blind.accept v
+  have kept := congrArg Option.isSome (Grab.refresh_same (a := {root,session := s.session,accept := cfg.accept})
+    (b := {root := root',session := t.session,accept := cfg.accept}) trees same.session rfl accept target birth)
+  simp only [Option.isSome_map] at kept
+  simp only [Option.bind_some,kept,owner,button]
+
+/-- The drop that waits, after an event that has no part in it. -/
+def carried (cfg : Config μ lim α) (s : State μ lim α) : DragDrop.State lim :=
+  (context cfg s).bind fun c => DragDrop.repair c s.grab s.transfer
+
+theorem carried_alike {cfg : Config μ lim α} (blind : cfg.Blind) {s t : State μ lim α} (same : s.Alike t) :
+    carried cfg s = carried cfg t := by
+  have live := @live_grab_alike _ _ _ cfg blind s t same
+  have transfer : s.transfer = t.transfer := same.part (·.transfer)
+  have trees := congrArg Option.isSome same.root
+  unfold carried
+  cases x : context cfg s <;> cases y : context cfg t
+  · rfl
+  · simp only [context,Option.map_eq_none_iff,Option.map_eq_some_iff] at x y
+    obtain ⟨_,y,_⟩ := y
+    rw [x,y] at trees; cases trees
+  · simp only [context,Option.map_eq_none_iff,Option.map_eq_some_iff] at x y
+    obtain ⟨_,x,_⟩ := x
+    rw [x,y] at trees; cases trees
+  · rename_i c d
+    have primary : c.primary = d.primary := by
+      obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp x
+      obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp y
+      rfl
+    simp only [Option.bind_some,DragDrop.repair,live x y,transfer,primary]
+
+theorem State.Alike.carry {s t : State μ lim α} (same : s.Alike t) (d : DragDrop.State lim) :
+    ({s with transfer := d} : State μ lim α).Alike {t with transfer := d} :=
+  {same with rest := congrArg (fun u : State μ lim α => {u with transfer := d}) same.rest}
+
+/-! ## Text -/
+
+/-- A text event has no part in a drop. -/
+theorem receive_text (cfg : Config μ lim α) (s : State μ lim α) (x : TextEvent) :
+    receive cfg s ⟨.text x,false⟩ = routeEvent cfg {s with transfer := carried cfg s} ⟨.text x,false⟩ := by
+  have same (none_ : s.transfer = none) : ({s with transfer := none} : State μ lim α) = s := by
+    obtain ⟨⟩ := s; cases none_; rfl
+  unfold receive carried
+  simp only [Id.run,pure]
+  cases waits : s.transfer with
+  | none =>
+    have : ((context cfg s).bind fun c => DragDrop.repair c s.grab none) = none := by cases context cfg s <;> rfl
+    simp only [Option.isNone_none,↓reduceIte,this,same waits]
+  | some d =>
+    simp only [Option.isNone_some,Bool.false_eq_true,↓reduceIte]
+    cases context cfg s with
+    | none => rfl
+    | some c =>
+      simp only [Option.bind_some,transferEvent,DragDrop.step]
+      rw [← waits]
+      cases DragDrop.repair c s.grab s.transfer <;> rfl
+
+/-- What is known about a route whose keyboard is in a field of one line. -/
+theorem line_live {s : State μ lim α} {f : LiveField μ lim} {ed : Editor lim} (live : s.liveField = some f)
+    (line : f.text = .line ed) : focused s = some f.target ∧ s.focus = some f.target.id ∧
+      Lifecycle.owner? s.session f.target.id = some f.owner ∧ s.multiline.lookup f.owner = none ∧ s.editor = some ed := by
+  unfold State.liveField at live
+  simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
+  obtain ⟨t,view,o,owner,live⟩ := live
+  have focus : s.focus = some t.id := by
+    unfold focused at view
+    simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at view
+    obtain ⟨i,at_,_,_,found⟩ := view
+    have := List.find?_some found
+    simp only [Bool.and_eq_true,beq_iff_eq] at this
+    rw [at_,this.1]
+  cases many : s.multiline.lookup o with
+  | some e => rw [many] at live; cases live; cases line
+  | none =>
+    rw [many] at live
+    simp only [Option.pure_def,Option.bind_eq_some_iff,Option.some.injEq] at live
+    obtain ⟨e,here,rfl⟩ := live
+    cases line
+    exact ⟨view,focus,owner,many,here⟩
+
+/-- **An edit of two alike secrets.** -/
+theorem changed_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
+    {s t : State μ lim α} (same : s.Alike t) {c d : Editor lim} {u v : HitTarget μ lim}
+    (left : s.editor = some c) (right : t.editor = some d) (view : focused s = some u) (view' : focused t = some v)
+    (speaks : Speaks lim r u.handlers) (hidden : c.input.secret = true) {act act' : TextInput.Act}
+    {x y : Result (TextInput lim)} (twin : Twin c.input d.input act act' x y)
+    (line : ∀ i, x = .ok i → i.history.Lined) (line' : ∀ i, y = .ok i → i.history.Lined) :
+    (changed cfg s act x).Alike r (changed cfg t act' y) := by
+  have pair := same.editor
+  rw [left,right] at pair
+  cases pair with
+  | some alike =>
+    rcases changed_pair cfg left right view view' hidden alike twin with ⟨e,p,q⟩ | ⟨m,n,ok,ok',next,silent,p,q⟩ <;> rw [p,q]
+    · exact .quiet same
+    · refine ⟨same.typed (.some next),?_,rfl,rfl⟩
+      cases silent with
+      | true => exact ⟨rfl,fun _ _ _ no => by cases no⟩
+      | false =>
+        have views := focused_alike same
+        rw [view,view'] at views
+        rw [blind.handler]
+        exact told_alike (Option.some.inj views) (next.says refl speaks (line m ok) (line' n ok'))
+
+/-- **The same edit of the same public text**, or of no text at all. -/
+theorem changed_same {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
+    {s t : State μ lim α} (same : s.Alike t) (editor : s.editor = t.editor) (act : TextInput.Act)
+    (x : Result (TextInput lim)) : (changed cfg s act x).Alike r (changed cfg t act x) := by
+  have views := focused_alike same
+  unfold changed
+  rw [← editor,blind.handler]
+  cases s.editor.elim x (·.input.guarded act x) with
+  | error e => exact .quiet same
+  | ok input =>
+    cases ed : s.editor with
+    | none => exact .quiet same
+    | some ed =>
+      cases p : focused s <;> cases q : focused t <;> rw [p,q] at views <;>
+        simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at views
+      · exact .quiet same
+      · refine ⟨same.typed (.some (.refl _)),?_,rfl,rfl⟩
+        dsimp only
+        split
+        · exact ⟨rfl,fun _ _ _ no => by cases no⟩
+        · exact told_alike views fun _ _ => refl _
+
+/-- Another list of texts of several lines. -/
+theorem State.Alike.many {s t : State μ lim α} (same : s.Alike t) (e : Editors lim) :
+    ({s with multiline := e} : State μ lim α).Alike {t with multiline := e} :=
+  {same with rest := congrArg (fun u : State μ lim α => {u with multiline := e}) same.rest}
+
+/-- **The same event for a field of several lines.** Its text is public. -/
+theorem multiline_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
+    {s t : State μ lim α} (same : s.Alike t) (e : Event) (o : Option Lifecycle.Owner) :
+    (multilineInput cfg s e o).1 = (multilineInput cfg t e o).1 ∧
+      (multilineInput cfg s e o).2.Alike r (multilineInput cfg t e o).2 := by
+  have views := focused_alike same
+  have many : s.multiline = t.multiline := same.part (·.multiline)
+  have clock : t.activation.now = s.activation.now := (same.part (·.activation.now)).symm
+  simp only [multilineInput,Id.run,pure,← many,clock,blind.handler]
+  split
+  · exact ⟨rfl,.quiet same⟩
+  cases p : focused s <;> cases q : focused t <;> rw [p,q] at views <;>
+    simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at views
+  · exact ⟨rfl,.quiet same⟩
+  rename_i u v
+  have id : u.id = v.id := by rw [← HitTarget.veil_id u,views,HitTarget.veil_id]
+  have node : u.node.veil = v.node.veil := congrArg (·.node) views
+  have source := congrArg LaidOut.source node
+  simp only [LaidOut.veil_source] at source
+  have props : u.node.source.props = v.node.source.props := by
+    rw [← Retained.veil_props (lim := lim),source,Retained.veil_props]
+  have binding : editorBinding u = editorBinding v := by
+    have change := congrArg (fun t => (HitTarget.handlers t).onChange.isSome) views
+    simp only [HitTarget.veil_handlers,Handlers.veil] at change
+    simp only [editorBinding,change,props]
+  have box : u.node.box = v.node.box := by
+    have := congrArg LaidOut.box node
+    simpa only [LaidOut.veil_eq] using this
+  have origin : u.node.origin = v.node.origin := by
+    have := congrArg LaidOut.origin node
+    simpa only [LaidOut.veil_eq] using this
+  simp only [id,same.session.owner,binding,box,origin,props]
+  repeat' split
+  all_goals first
+    | exact ⟨rfl,.quiet same⟩
+    | exact ⟨rfl,same.many _,⟨rfl,fun _ _ _ no => by cases no⟩,rfl,rfl⟩
+    | exact ⟨rfl,same.many _,told_alike views fun _ _ => refl _,rfl,rfl⟩
+
+/-- An editor of one line is there only while a view has the keyboard. `focusAt` makes the editor for the view with the
+keyboard and takes it away otherwise. That every reachable route has this property is **not proved yet**. -/
+def State.Seated (s : State μ lim α) : Prop :=
+  s.editor.isSome = true → ((focused s).bind fun t => Lifecycle.owner? s.session t.id).isSome = true
+
+/-- In a seated route the text of one line is that of the live field, or a field of several lines has the keyboard. -/
+theorem State.Seated.live {s : State μ lim α} (seated : s.Seated) {ed : Editor lim} (here : s.editor = some ed)
+    (alone : activeEditor s = none) : ∃ f, s.liveField = some f ∧ f.text = .line ed := by
+  obtain ⟨o,found⟩ := Option.isSome_iff_exists.mp (seated (by rw [here]; rfl))
+  obtain ⟨t,view,owner⟩ := Option.bind_eq_some_iff.mp found
+  have focus : s.focus = some t.id := by
+    unfold focused at view
+    simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at view
+    obtain ⟨i,at_,_,_,found⟩ := view
+    have := List.find?_some found
+    simp only [Bool.and_eq_true,beq_iff_eq] at this
+    rw [at_,this.1]
+  have many : s.multiline.lookup o = none := by
+    simpa only [activeEditor,Option.bind_eq_bind,focus,Option.bind_some,owner] using alone
+  exact ⟨⟨t,o,.line ed⟩,by simp only [State.liveField,Option.bind_eq_bind,view,Option.bind_some,owner,many,here]; rfl,rfl⟩
+
+/-- Two texts for the window: for the password field two that may take each other's place, else the same one. -/
+def TextsAlike (s t : State μ lim α) (x y : TextEvent) : Prop :=
+  (s.secretField = none ∧ x = y) ∨ ∃ a b, s.secretField = some a ∧ t.secretField = some b ∧
+    TextAlike a.input b.input (lined x) (lined y)
+
+/-- The text event as the field of one line gets it. -/
+def entered : TextEvent → TextEvent
+  | .commit value => .commit (Field.singleLine value)
+  | .replace old new => .replace old (Field.singleLine new)
+  | other => other
+
+/-- What the router does with a text, if no field of several lines has the keyboard. -/
+theorem routeEvent_text (cfg : Config μ lim α) (s : State μ lim α) (x : TextEvent) (alone : activeEditor s = none) :
+    routeEvent cfg s ⟨.text x,false⟩ = match s.editor with
+      | none => {state := s}
+      | some ed => if x.replaces && ed.compose != .idle then {state := s} else
+        changed cfg {s with editor := some ed.endLocal} (entered x).act (ed.input.step (entered x)) := by
+  simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte,alone,Option.isSome_none]
+  cases s.editor with
+  | none => rfl
+  | some ed => cases x <;> rfl
+
+/-- **One text event.** -/
+theorem routeText_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
+    {s t : State μ lim α} (same : s.Alike t) (left : s.Every (Speaks lim r)) (right : t.Every (Speaks lim r))
+    (seated : s.Seated) {x y : TextEvent} (texts : TextsAlike s t x y) :
+    (routeEvent cfg s ⟨.text x,false⟩).Alike r (routeEvent cfg t ⟨.text y,false⟩) := by
+  have active : activeEditor s = activeEditor t := by
+    simp only [activeEditor,same.part (·.focus),same.part (·.multiline),same.session.owner]
+  have lines (z : TextEvent) : (entered z).Lined := by
+    cases z with
+    | commit | replace => exact .of_singleLine _
+    | preedit | cancel => trivial
+  have pair := same.editor
+  rcases texts with ⟨public_,rfl⟩ | ⟨a,b,field,field',does⟩
+  · cases alone : activeEditor s with
+    | some e =>
+      simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte,← active,alone,Option.isSome_some]
+      exact (multiline_alike refl blind same _ _).2
+    | none =>
+      rw [routeEvent_text cfg s x alone,routeEvent_text cfg t x (active ▸ alone)]
+      cases p : s.editor <;> cases q : t.editor <;> rw [p,q] at pair <;> cases pair
+      · exact .quiet same
+      rename_i c d alike
+      have plain : c.input.secret = false := by
+        obtain ⟨f,live,line⟩ := seated.live p alone
+        cases secret : c.input.secret with
+        | false => rfl
+        | true => simp [State.secretField,live,line,secret] at public_
+      cases alike.plain plain
+      dsimp only
+      split
+      · exact .quiet same
+      · exact changed_same refl blind (same.typed (.some (.refl _))) rfl _ _
+  · have found {u : State μ lim α} {e : Editor lim} (h : u.secretField = some e) :
+        ∃ f, u.liveField = some f ∧ f.text = .line e ∧ e.input.secret = true := by
+      obtain ⟨f,live,h⟩ := Option.bind_eq_some_iff.mp h
+      cases text : f.text with
+      | area e => rw [text] at h; cases h
+      | line e =>
+        rw [text] at h
+        dsimp only at h
+        split at h
+        · cases h; exact ⟨f,live,text,by assumption⟩
+        · cases h
+    obtain ⟨f,live,line,hidden⟩ := found field
+    obtain ⟨g,live',line',_⟩ := found field'
+    obtain ⟨view,focus,owner,many,here⟩ := line_live live line
+    obtain ⟨view',_,_,_,here'⟩ := line_live live' line'
+    have alone : activeEditor s = none := by
+      simp only [activeEditor,Option.bind_eq_bind,focus,Option.bind_some,owner,many]
+    have own := left.2.2.2.2.2.2 a here
+    have own' := right.2.2.2.2.2.2 b here'
+    rw [here,here'] at pair
+    cases pair with
+    | some alike =>
+      obtain ⟨text,idle⟩ := alike.secret hidden
+      have both : x.replaces = y.replaces := by
+        cases x <;> cases y <;> first | rfl | cases does
+      have twin := TextAlike.twin text (x := entered x) (y := entered y) (by
+        cases x <;> cases y <;> first | exact does | exact .replace _ _ _ _ | cases does)
+      rw [routeEvent_text cfg s x alone,routeEvent_text cfg t y (active ▸ alone)]
+      simp only [here,here',both,bne,idle]
+      split
+      · exact .quiet same
+      · exact changed_alike refl blind (same.typed (.some alike.endLocal)) rfl rfl view view'
+          (live_every left live _ (.head _)) (by unfold Editor.endLocal; split <;> exact hidden) twin.endLocal
+          (fun _ ok => a.input.step_lined own (lines x) ok) (fun _ ok => b.input.step_lined own' (lines y) ok)
+
+/-- Another time. -/
+theorem State.Alike.at_ {s t : State μ lim α} (same : s.Alike t) (a : Activation.State) :
+    ({s with activation := a} : State μ lim α).Alike {t with activation := a} :=
+  {same with rest := congrArg (fun u : State μ lim α => {u with activation := a}) same.rest}
+
+/-- **`Route.native` for a text.** -/
+theorem nativeText_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α}
+    (blind : cfg.Blind) {s t : State μ lim α} (same : s.Alike t) (left : s.Every (Speaks lim r))
+    (right : t.Every (Speaks lim r)) (seated : s.Seated) (now : Instant) {x y : TextEvent} (texts : TextsAlike s t x y) :
+    (native cfg s now (.text x)).Alike r (native cfg t now (.text y)) := by
+  have lets (v : Validator.State) (z : TextEvent) : Lets lim v (.text z) := ⟨rfl,rfl,fun no => by cases no⟩
+  have unheard (z : TextEvent) : subscribed cfg.subscriptions ⟨.text z,false⟩ none = [] := by
+    simp only [subscribed,Bool.false_eq_true,↓reduceIte]
+    refine List.filterMap_eq_nil_iff.mpr fun sub _ => ?_
+    cases sub <;> rfl
+  refine native_alike same now (lets _ x) (lets _ y) (fun _ => rfl) (fun _ => rfl) (token := none) rfl ?_ ?_
+  · rw [unheard,unheard]
+    exact ⟨rfl,fun _ _ _ no => by cases no⟩
+  · have ticked := same.at_ (s.activation.tick lim now)
+    have clock : s.activation = t.activation := same.part (·.activation)
+    have blind : (cfg.during none).Blind := ⟨blind.handler,blind.keyReply,blind.clear,blind.accept⟩
+    change (receive (cfg.during none) _ ⟨.text x,false⟩).Alike r (receive (cfg.during none) _ ⟨.text y,false⟩)
+    rw [receive_text,receive_text,← clock,← carried_alike blind ticked]
+    exact routeText_alike refl blind (ticked.carry _) left right seated texts
+
 /-! ## The sign-in program -/
 
 /-- The settings of the sign-in program are blind. -/
@@ -247,6 +657,7 @@ theorem _root_.LeanGtk.Login.Quiet.blind {cfg : Host.Config Login.Msg lim} (quie
   clear root id := by
     rw [LaidOut.veil_cover]
     exact SecureAction.clear_cover _ root id
+  accept := quiet.accept
 
 /-- **What the password field says depends on the number of characters alone**, and no other view takes text. -/
 theorem _root_.LeanGtk.Login.Held.speaks [Unicode.LineEndsAlone] {k : Nat} {o : WindowRoster.Owner} {h : Handlers Login.Msg}

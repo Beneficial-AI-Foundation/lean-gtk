@@ -246,17 +246,23 @@ private theorem focused_veil (s : State μ lim α) : (focused s).map HitTarget.v
       funext t
       simp [HitTarget.soundPath_veil]
 
+/-- The views with the keyboard differ in the private text alone. -/
+theorem focused_alike {a b : State μ lim α} (same : a.Alike b) :
+    (focused a).map HitTarget.veil = (focused b).map HitTarget.veil := by
+  have focus : a.bare.focus = b.bare.focus := congrArg (fun s : State μ lim α => s.focus) same.rest
+  change a.focus = b.focus at focus
+  rw [focused_veil,focused_veil,focus,same.root]
+
+/-- The two sessions differ in handlers alone. -/
+theorem State.Alike.session {a b : State μ lim α} (same : a.Alike b) : a.session.Same b.session :=
+  ⟨same.ids,same.frame,same.births⟩
+
 theorem live_alike {a b : State μ lim α} (same : a.Alike b) :
     Option.Rel LiveAlike a.liveField b.liveField := by
   have rest {β : Type} (f : State μ lim α → β) : f a.bare = f b.bare := congrArg f same.rest
-  have focus : a.focus = b.focus := rest (·.focus)
   have many : a.multiline = b.multiline := rest (·.multiline)
-  have owner (i : NodeId) : Lifecycle.owner? a.session i = Lifecycle.owner? b.session i := by
-    have alive : Lifecycle.alive a.session.current i = Lifecycle.alive b.session.current i := by
-      rw [Bool.eq_iff_iff,Lifecycle.alive_iff,Lifecycle.alive_iff,same.ids]
-    simp only [Lifecycle.owner?,alive,Lifecycle.birth,same.frame,same.births]
-  have views : (focused a).map HitTarget.veil = (focused b).map HitTarget.veil := by
-    rw [focused_veil,focused_veil,focus,same.root]
+  have owner := same.session.owner
+  have views := focused_alike same
   unfold State.liveField
   cases x : focused a <;> cases y : focused b <;> simp only [x,y,Option.map_some,Option.map_none] at views
   · exact .none

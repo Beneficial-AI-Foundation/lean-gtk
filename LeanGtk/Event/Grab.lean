@@ -164,6 +164,35 @@ theorem refresh_live (ctx : Context μ lim) (r q : Recipient μ lim) (h : refres
     exact ⟨List.mem_of_find?_eq_some ht,_,hl.2⟩
   · contradiction
 
+/-- The view that keeps a grab does not depend on a private text (review/PLAN.md §4b). -/
+theorem refresh_same {g : String → String} {a b : Context μ lim} (root : a.root.cover g = b.root.cover g)
+    (session : a.session.Same b.session) (accept : a.accept = b.accept) (blind : ∀ r, b.accept (r.cover g) = b.accept r)
+    {r q : Recipient μ lim} (target : r.target.cover g = q.target.cover g) (birth : r.birth = q.birth) :
+    (refresh a r).map (fun r => {r with target := r.target.cover g}) =
+      (refresh b q).map fun r => {r with target := r.target.cover g} := by
+  have name (t : HitTarget μ lim) : (t.cover g).id = t.id := LaidOut.cover_id ..
+  have id : r.target.id = q.target.id := by rw [← name,target,name]
+  have owner : r.owner = q.owner := by simp only [Recipient.owner,id,birth]
+  have fits (c : Context μ lim) (same : c.accept = b.accept) (i : NodeId) (t : HitTarget μ lim) :
+      live c i (t.cover g) = live c i t := by
+    have blind : ∀ r, c.accept (r.cover g) = c.accept r := same ▸ blind
+    simp only [live,name,EventDispatch.soundPath_cover,HitTarget.accepts_cover g c.accept blind,
+      show (t.cover g).node = t.node.cover g from rfl,LaidOut.cover_visibleFrame]
+  have found (c : Context μ lim) (same : c.accept = b.accept) (i : NodeId) :
+      ((HitTarget.frontToBack c.root).find? (live c i)).map (HitTarget.cover g) =
+        (HitTarget.frontToBack (c.root.cover g)).find? (live b i) := by
+    have : live c i = (live b i : HitTarget μ lim → Bool) := by funext t; simp only [live,same]
+    rw [HitTarget.frontToBack_cover,List.find?_map,this]
+    exact congrArg (Option.map _) (congrArg (List.find? · _) (funext fun t => (fits b rfl i t).symm))
+  unfold refresh
+  rw [session.owner,id,owner]
+  split
+  · have := (found a accept q.target.id).trans ((congrArg (fun t => (HitTarget.frontToBack t).find? _) root).trans
+      (found b rfl q.target.id).symm)
+    have := congrArg (Option.map fun t => (⟨t,q.birth⟩ : Recipient μ lim)) this
+    simpa only [Option.map_map,Function.comp_def,birth] using this
+  · rfl
+
 /-- Run immediately after every committed presentation, even with no new input. -/
 def repair (ctx : Context μ lim) (s : State μ lim) : Batch μ lim (token s) :=
   match s with

@@ -359,7 +359,8 @@ structure Output (μ : Type) (lim : Limits) (α : Type := Unit) where
 /-- Plain application messages, for consumers that do not drive animation. -/
 def Output.messages (o : Output μ lim α) : List μ := o.emissions.map Prod.fst
 
-private def plain (xs : List μ) : List (μ × Option Animation) := xs.map (·,none)
+/-- Messages without an animation. -/
+def plain (xs : List μ) : List (μ × Option Animation) := xs.map (·,none)
 
 /-- Current target resolution, also suitable for lifetime-sensitive host policies. -/
 def context (cfg : Config μ lim α) (s : State μ lim α) : Option (Grab.Context μ lim) :=
@@ -662,9 +663,9 @@ def changed (cfg : Config μ lim α) (s : State μ lim α) (act : TextInput.Act)
     { state := { s with editor := some { ed with input } }, emissions }
   | _, _, _ => { state := s }
 
--- The first result reports consumption to the ordinary shortcut arbiter.
--- No input to a different target may update a captured document.
-private def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
+/-- An event for the field of several lines that has the keyboard. The first result reports consumption to the ordinary
+shortcut arbiter. No input to a different target may update a captured document. -/
+def multilineInput (cfg : Config μ lim α) (s : State μ lim α)
     (e : Event) (recipient : Option Lifecycle.Owner := none) :
     Bool × Output μ lim α := Id.run do
   let skip : Bool × Output μ lim α := (false,{state := s})
@@ -1100,7 +1101,8 @@ private def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEven
     let next := {s with editor := some {current with compose := batch.state}}
     changed cfg next (TextInput.batchAct batch.events) (batch.apply ed.input)
 
-private def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+/-- One event, after drops and the clipboard keys of a field. -/
+def routeEvent (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α :=
   if e.raw.resets then reset cfg s
   else match e.raw with
@@ -1149,9 +1151,9 @@ theorem transferEvent_delivered (cfg : Config μ lim α) (ctx : Grab.Context μ 
   obtain ⟨handler,hh,eq⟩ := Option.map_eq_some_iff.mp hm
   exact ⟨(DragDrop.completed _ _ _ _ _ _ hd).1,d,handler,hd,hh,eq⟩
 
--- Check the pre-event grab before dispatch consumes a terminal release.
--- Do not require a tap or an ordinary control at the destination.
-private def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+/-- One event with the drop that is under way. The grab before the event is checked before dispatch consumes a
+terminal release. The destination needs no tap handler and need not be an ordinary control. -/
+def receive (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α := Id.run do
   if s.transfer.isNone then return routeEvent cfg s e
   let some ctx := context cfg s | return routeEvent cfg {s with transfer := none} e
@@ -1330,8 +1332,8 @@ def pasted (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text :
           EventDispatch.emissions (EventDispatch.run f.target (.changed next.buffer.text) cfg.handler)
         {state := s.setField f.owner next, emissions}
 
--- The answer of the field with the keyboard, or `none` if this event is not for it.
-private def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+/-- The answer of the field with the keyboard, or `none` if this event is not for it. -/
+def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) : Option (Output μ lim α) :=
   match e.raw with
   | .key k =>
@@ -1341,8 +1343,8 @@ private def fieldKey (cfg : Config μ lim α) (token : Option UserActivation) (s
     | some action => s.liveField.map fun f => fieldAnswer cfg token k.repeat s f action
   | _ => none
 
--- One event with its token. The field with the keyboard comes before everything else.
-private def answer (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+/-- One event with its token. The field with the keyboard comes before everything else. -/
+def answer (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) : Output μ lim α :=
   match fieldKey cfg token s e with
   | some out => out
@@ -1376,9 +1378,9 @@ private theorem answer_other (cfg : Config μ lim α) (token : Option UserActiva
     · rw [no] at chord; cases chord
     · rw [no] at live; cases live
 
--- Accumulate in reverse. Widget and gesture messages precede passive observers
--- of the same event. Observer order is the subscription declaration order.
-private def deliver (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
+/-- One event, added to the output so far. Lists are in reverse. Widget and gesture messages precede passive observers
+of the same event. Observer order is the subscription declaration order. -/
+def deliver (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
     Output μ lim α :=
   let (activation,token) := acc.state.activation.observe e
   let out := answer (cfg.during token) token acc.state e
