@@ -140,7 +140,7 @@ These contradict no statement above. All were measured in this version.
 
 ### Screens, windows and input
 
-* **Windows** (after 1.0.0-rc1): one window per program. Links and notifications do nothing. Files on
+* **Windows** (new in 1.0.0-rc2): one window per program. Links and notifications do nothing. Files on
   network paths are refused, from drops, dialogs and font folders. While files are dragged over the window,
   the pointer shows a permitted drop everywhere. A screen reader cannot move a slider and is not told the
   caret or the selection. An error that ends a program without a console is not shown to anybody. A

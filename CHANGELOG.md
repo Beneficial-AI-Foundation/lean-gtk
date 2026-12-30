@@ -1,6 +1,23 @@
 # Changelog
 
-## Not released yet
+## 1.0.0-rc2 — 2026-12-30
+
+The second preview of 1.0. In short:
+
+* **Windows** 10 and 11: the same program opens a window there, with sound, file dialogs, input methods and screen readers.
+* **Copy, cut and paste** in text fields on every system. The native Wayland driver has the clipboard and key repeat.
+* **macOS:** the application menu, dropped files, files opened from the Finder, full screen, the pinch of a trackpad.
+* **Protected buttons and password fields** follow stricter rules, and a restricted program can run in a sandbox on
+  Linux (aarch64). [What is promised](docs/security.md), and who has reviewed it.
+* **Proofs:** 90 of the 117 properties of the design are proved, 20 partly, and 7 are only tested.
+  [What that means](docs/safety.md), [each property](docs/property-map.md).
+
+**If you come from 1.0.0-rc1,** some programs need a change. The entries below that start with "Changed" say what behaves
+differently. A `match` on every case of `Error`, `LimitKind`, `Sub`, `RawEvent`, `TextEvent`, `Embed.Op`, `Embed.Input`,
+`Commands.Request` or `HostInput` needs new cases. Write `DialogRequest` and `Menu.Item` with named fields. The
+[known limits](docs/safety.md#known-limits-of-10) are still there, also the ones on wrapped text in stacks.
+
+### Everything that is new
 
 * **Wayland:** a program can ask polkit to authenticate the user, if its host gives `Driver.Wayland.run` the new argument
   `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
@@ -253,7 +270,7 @@ Versions follow [Semantic Versioning](https://semver.org). From 1.0.0 on:
 * A new field with a default value in a record counts as an addition. Write records with named fields.
 * **Lean:** each version works with the one Lean version in `lean-toolchain`, now 4.36.0. A change of it
   needs at least a new minor version.
-* A preview such as `1.0.0-rc1` may still change.
+* A preview such as `1.0.0-rc2` may still change.
 
 The version is written in `lakefile.lean` and in `LeanGtk/Core/Basic.lean`. The suite `smoke` fails
 if they differ, or if this file has no section for it.
