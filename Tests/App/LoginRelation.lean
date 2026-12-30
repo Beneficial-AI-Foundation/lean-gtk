@@ -252,6 +252,46 @@ private def patient (frame queue : Nat) : IO Bool := do
   let some (c,_) ← crowded frame queue "xyz" "qq" | return false
   return a == b && a != c && turns > 10 && early == 0 && early' == 0
 
+/-! ## A view that could not be made
+
+After the sign-in the title "Welcome, …" can be longer than the limit of a text allows. Then the program has no new windows,
+and the ones on the screen stay, with the password from before the last edit in them. The user selects its last character
+and types the same or another one. Then a key that only moves the caret draws the old view once more. It must not
+compare the text of the editor with that old password (docs/login-observer.md, L6). -/
+
+/-- What the observer sees after each call, and whether a turn reported an error. The limit of a text is `bytes`. -/
+private def outdated (bytes : Nat) (first : String) : IO (Option (List LoginObserver × Bool)) := do
+  let lim : Limits := {Limits.default with paragraphBytes := bytes}
+  let file ← IO.FS.readBinFile "assets/fonts/JetBrainsMono-Regular.ttf"
+  let .ok face := Face.parse lim file | return none
+  let p := Login.program "administrator" fun _ => .accepted
+  let cfg : Runtime.Config Login.Msg lim :=
+    {context := {fonts := .single face,constraints := .tight ⟨280,220⟩},target := {w := 280,h := 220}}
+  let .ok (m,out) := History.launch (some Login.profile) p cfg .ordinary true | return none
+  let mut m := m
+  let mut seen := [LoginObserver.observe ⟨none,.start out,m⟩]
+  let mut failed := !out.errors.isEmpty
+  for i in press .tab ++ [.native main (.text (.commit first))] ++ press .tab ++ press .enter ++
+      press .tab {shift := true} ++ press .end ++ press .left {shift := true} ++
+      [.native main (.text (.commit "c"))] ++ press .left do
+    let .ok (next,out) := History.advance (some Login.profile) p m i .ordinary | return none
+    seen := seen ++ [LoginObserver.observe ⟨some m,.step i out,next⟩]
+    failed := failed || !out.errors.isEmpty
+    m := next
+    for _ in [:20] do
+      if !m.busy then break
+      let (next,out) := History.proceed (some Login.profile) p m .ordinary
+      seen := seen ++ [LoginObserver.observe ⟨some m,.resume out,next⟩]
+      failed := failed || !out.errors.isEmpty
+      m := next
+  return some (seen,failed)
+
+/-- Whether the runs with "abc" and `other` look equal, and whether the view failed in them. -/
+private def aged (bytes : Nat) (other : String) : IO (Option (Bool × Bool)) := do
+  let some (a,failed) ← outdated bytes "abc" | return none
+  let some (b,_) ← outdated bytes other | return none
+  return some (a == b,failed)
+
 /-- Two users type "abc" and "xyz" and go to the start of the field. Then the host brings both of them the message `msg`.
 What the observer sees before and after it. -/
 private def brought (face : Face lim) (text : String) (msg : Login.Msg) : Result (LoginObserver × LoginObserver) := do
@@ -332,6 +372,10 @@ def suite : Suite where
     let x16 ← expect "a new view keeps the editor of the password in both runs or in neither" (good (keeps face ada bob))
     let x17 ← expect "control: with the view of the other user the editor is made anew and the caret moves"
       (good (swapped face ada bob))
-    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17
+    let x18 ← expect "after a view that failed the old view does not tell whether a character is the old one"
+      ((← aged 22 "xyz") == some (true,true))
+    let x19 ← expect "control: with one byte more the view is made, and another length is noticed"
+      ((← aged 23 "xyz") == some (true,false) && (← aged 22 "wxyz") == some (false,true))
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19
 
 end Tests.App.LoginRelation
