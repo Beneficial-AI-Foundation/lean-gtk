@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 74 (its workers started during wave 73) — 10b, 10b.check, 10b.pin, 10c, 10c.ci (done, merged), 10c.test (done, merged), 10c.gap (wt, v75-report); 5c.live.service and 5c.reason (done, merged), 5c.live.prompt (done, merged), 5c.after (done, merged), 5c.after.run (done, merged); 4b.inv (done, merged), 4b.line and 4b.route.text (done, merged), 4b.seat and 4b.route.keys (done on v76-route, to be merged), 4b.kind and 4b.route.focus (wt, v76-route), 4b.route.time and 4b.route.present (wt, v76-time); 7.exit (done); 6d.message waits for the human
+Wave 74 (its workers started during wave 73) — 10b, 10b.check, 10b.pin, 10c, 10c.ci (done, merged), 10c.test (done, merged), 10c.gap (wt, v75-report); 5c.live.service and 5c.reason (done, merged), 5c.live.prompt (done, merged), 5c.after (done, merged), 5c.after.run (done, merged); 4b.inv (done, merged), 4b.line and 4b.route.text (done, merged), 4b.seat and 4b.route.keys (done on v76-route, to be merged), 4b.kind and 4b.route.focus (wt, v76-route), 4b.route.time and 4b.route.present (done on v76-time, to be merged), 4b.route.pointer (wt, v77-pointer); 7.exit (done); 6d.message waits for the human
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -627,9 +627,9 @@ app effect. For the positive case, test two distinct edits that the program actu
 | 4b.route.focus | The same for `requestFocus`, `close` and `rescale` | 4b.seat | App/LoginRoute,App/Route | wt | todo |
 | 4b.route.time | The same for `clock`, `expired` and `deadline` | 4b.route.text | App/LoginRoute/Time | wt | doing (2026-12-30) |
 | 4b.route.present | The same for `present` | 4b.route.text | App/LoginRoute/Present | wt | doing (2026-12-30) |
-| 4b.route.pointer | The same for the pointer, scroll, pinch, window events and `cancelPointer` | 4b.route.keys, 4b.route.focus, 4b.route.time | App/LoginRoute,App/Route | wt | todo |
+| 4b.route.pointer | The same for the pointer, scroll, pinch, window events and `cancelPointer` | 4b.route.keys, 4b.route.focus, 4b.route.time | App/LoginRoute,App/Route | wt | doing (2026-12-30) |
 | 4b.route.batch | The same for several events in one batch, and one statement for the whole router | 4b.kind, 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer | App/LoginRoute,App/Route,Spec/Privacy/LoginRoute | wt | todo |
-| 4b.host | The same for `Host` and `Runtime.update`, with an attempt and equal answers, publication, focus and router state after it | 4b.route.batch | App/Host,App/Runtime,Privacy/LoginStep | wt | todo |
+| 4b.host | The same for `Host` and `Runtime.update`, with an attempt and equal answers, publication, focus and router state after it. It also shows for every run that a new view keeps the text of the editor in both runs or in neither (`State.keepsText`), which `login_route_present` assumes | 4b.route.batch | App/Host,App/Runtime,Privacy/LoginStep | wt | todo |
 | 4b.turn | The turn of `Windows`, step and resume, replacement and closing of windows, sign-out. Then `login_public_step` over the whole type of inputs | 4b.host | App/Windows,Privacy/LoginStep | wt | todo |
 | 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.turn | Privacy/SecretTrace | wt | todo |
 | 4c.test | Exercise §4 paired traces, two processed edits and leak controls for mirror, title, error, schedule and effect | 4a.observe | Tests/App/SecretTrace | new | todo |
@@ -872,6 +872,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A limit set to 1 ns gives a test a lasting control, without a switch in the API that turns a protection off.
 * A tactic defined with `elab` in the verified tree brings `IO` into it, and the hygiene scan refuses it. Use `decide +kernel` over a table, or unification.
 * A mark that several runs share needs a count of the open runs. Otherwise a run that ends in order erases what another one still needs.
+* A private function of another module need not become public for a proof: `change s.contest.bind _ = t.contest.bind _` opens it by unification.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
