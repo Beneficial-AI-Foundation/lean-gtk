@@ -147,6 +147,11 @@ jobs:
       - name: Build
         run: lake build demo-hello restricted-hello sealed-hello
 
+      # Most attacks end with SIGSYS. Ubuntu gives each such end to a program that collects core dumps, which takes seconds.
+      # An accepted installation has a file here too (docs/restricted-linux.md).
+      - name: Do not give core dumps to a program
+        run: sudo sysctl -w kernel.core_pattern=core
+
       # Both scripts skip what this kernel cannot do and then exit with 0. Here a skip is a failure.
       - name: Run the sealed Hello, and refuse each start that must be refused
         timeout-minutes: 15

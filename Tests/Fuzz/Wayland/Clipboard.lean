@@ -331,7 +331,8 @@ def finish (bytes : Option ByteArray) : Act (List String × Option String) := do
   set { s with reader := none }
   unless s.device do count fun t => { t with orphans := t.orphans + 1 }
   let fails (why : Refusal) (f : Tally → Tally) : Act (List String × Option String) := do
-    refuse why
+    -- For a field the reason is always the same, so that it tells nothing about a password (`Reader.told`).
+    refuse (match reader with | .program _ => why | .field _ => .unsupported)
     count f
     return (← begin_, none)
   let some b := bytes | fails .bad fun t => { t with failed := t.failed + 1 }

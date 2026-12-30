@@ -27,7 +27,7 @@ trap 'rm -rf "$work"' EXIT
 prefix="$(lean --print-prefix)"
 fixtures=Tests/Backend/Restricted
 cc=("${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror)
-"${cc[@]}" -static "$fixtures/Witness.c" -o "$work/witness"
+"${cc[@]}" -static -no-pie "$fixtures/Witness.c" -o "$work/witness"
 "${cc[@]}" -isystem "$prefix/include" -c "$fixtures/Early.c" -o "$work/early.o"
 
 # link OUT SEAL MAIN [ARGS]: as Lake links sealed-hello, with another seal or another main module.

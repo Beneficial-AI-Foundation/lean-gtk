@@ -137,7 +137,8 @@ static void processes(void) {
     int pidfd = (int)result("pidfd_open", syscall(SYS_pidfd_open, victim, 0));
     result("pidfd_getfd", syscall(SYS_pidfd_getfd, pidfd, 1, 0));
     char byte;
-    struct iovec to = { &byte, 1 }, from = { environ, 1 };
+    /* The start of the victim itself, which is linked for this address (test-restricted.sh). */
+    struct iovec to = { &byte, 1 }, from = { (void *)0x400000, 1 };
     result("process_vm_readv", process_vm_readv(victim, &to, 1, &from, 1, 0));
     if (result("ptrace", ptrace(PTRACE_SEIZE, victim, 0, 0)) >= 0) {
         int status = 0;
