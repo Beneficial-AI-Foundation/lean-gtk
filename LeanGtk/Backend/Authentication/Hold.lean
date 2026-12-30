@@ -201,6 +201,10 @@ theorem asked_holds {s : Hold} {ids : List EffectId} {now : Instant} (some_ : id
 private theorem touch_holding (s : Hold) (now : Instant) : (s.touch now).holding = s.holding := by
   simp [touch,holding]
 
+/-- At the start no window has the keyboard, so waiting ends nothing. -/
+theorem rest_start (lim : Limits) (held : Bool) (now : Instant) : (start held).rest lim now = start held := by
+  cases held <;> rfl
+
 /-- Without a question before it nothing is changed. -/
 theorem shown_free {s : Hold} (h : s.holding = false) (e : RawEvent) : s.shown e = e := by simp [shown,h]
 

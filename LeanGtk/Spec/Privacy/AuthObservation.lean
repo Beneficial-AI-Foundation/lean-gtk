@@ -14,9 +14,10 @@ for it.** **Assumed, and not proved here:** while the prompt is open, the servic
 keyboard and the pointer to the prompt alone, the agent and polkit keep the credentials to themselves, and no other program or
 channel tells them to the application.
 
-This is about a **model** of the driver for Wayland with `authentication` (`Wayland.AuthSession`): the runtime, the rule about the keys and
-the connection to the service are those that run, and the driver around them is written down as a function. The credentials are
-nowhere in the model. What can depend on them is what the service sends, and keys that come to the window when the prompt has gone
+This is about the driver for Wayland with `authentication`, as `Wayland.AuthSession` writes it down. The runtime, the rule about the keys and
+the connection to the service are those that run. `auth_session_backend` says that every run of the real backend is a run of it. That the
+loop around the backend brings the outcomes and the requests to the right place is code with input and output, and only tested. The
+credentials are nowhere in the model. What can depend on them is what the service sends, and keys that come to the window when the prompt has gone
 before the user has stopped typing.
 
 The program is any program, also a hostile one, with any effects and any number of requests. Take two sessions from the same
@@ -50,5 +51,37 @@ def auth_result_only : Prop :=
     let s : State σ μ ε lim := start door mode p cfg held time
     (∀ es fs, Together door mode p s s es fs → observed door mode p s es = observed door mode p s fs) ∧
     ∀ (t : State σ μ ε lim) e, t.keys.holding = true → Hold.typed e = true → (∀ k, e = .key k → k.down = true) → Kept t e
+
+open Wayland.Backend Wayland.Backend.History in
+/-- PRIMARY SPEC
+C-1, C-5, B-6. **`auth_result_only` is about what runs.** Take any program and any finite run of the Wayland backend (`Execution`), with every call
+that the driver can make, in any order and with any bytes. If the backend was started with the requests of this `door` as its questions, as
+`Driver.Wayland.run` does with `authentication`, then one of these holds:
+
+* The window has not appeared, and the program has not started.
+* The run is recorded, and there is a run of `Wayland.AuthSession` from its start that ends with the same state of the runtime, the same last
+  output, the same keys that may pass, and the same saved geometry and stamps of the display. The outputs of all turns are the same, one by one.
+
+The last part says how the service comes in. Whatever arrives from it changes the connection and nothing else, and the application
+observes nothing. An outcome that the driver takes is for the backend an ordinary input: the end of the effect that asked, with `Door.reply`.
+
+**Not said:** which event stands for which bytes of the display server. There is a run of the sessions with these outputs, and two runs of the
+backend are not made a pair of `AuthSession.Together` by this alone. Nor that the driver gives the backend such an input only for an outcome that it took, that it hands every request to the connection,
+and at which time. That is in `Driver/Wayland.lean` and `Driver/Authentication.lean`, and tested against a mock of polkit. -/
+def auth_session_backend : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ),
+    (∀ (cfg : Backend.Config μ lim) (startTime time : Instant) (calls : List (Call μ ρ))
+      (s : Backend.State σ μ ε ρ lim) (out : LeanGtk.Backend.Output μ ε),
+      Execution p cfg mode startTime calls (.ok (s,out)) → s.asks = door.asks →
+        s.runtime = none ∧ out.outputs = #[] ∨
+        ∃ epoch rt last entries, Recorded p cfg mode startTime calls (s,out) epoch rt last entries ∧ s.runtime = some rt ∧
+          ∃ (rc : Runtime.Config μ lim) (held : Bool) (es : List (AuthSession.Event μ ρ)),
+            let first : AuthSession.State σ μ ε lim := start door mode p rc held time
+            Joined (run door mode p first es) rt last (kept s) ∧
+              first.last :: (observed door mode p first es).map (·.2) = entries.map (·.output)) ∧
+    ∀ s : AuthSession.State σ μ ε lim,
+      (∀ i, step door mode p s (.service i) = ({s with desk := s.desk.step door.config i},[])) ∧
+      ∀ told desk time, s.desk.next = some (told,desk) → step door mode p s (.fetch time) =
+        step door mode p {s with desk} (.turn (.input .direct (.effectDone told.effect (door.reply told))) time)
 
 end LeanGtk.Spec

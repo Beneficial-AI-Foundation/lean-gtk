@@ -6,7 +6,8 @@ import LeanGtk.Backend.Authentication.Desk
 
 One program in its window on Wayland, the rule about its keys (`Authentication.Hold`), and the connection to the service
 (`Authentication.Desk`), as the driver joins them. The runtime, the rule and the connection are those that run. The bytes of the
-display server, the queue and the socket are not in it: an event here is what comes out of the decoder.
+display server, the queue and the socket are not in it: an event here is what comes out of the decoder. `recorded` says that
+the backend does nothing else in any of its runs.
 
 The connection reaches the program in one place, `Event.fetch`: an outcome for a request. What the service sends is
 in `Event.service`, and no text of it has a way to the program. -/
@@ -16,18 +17,23 @@ open LeanGtk.Authentication LeanGtk.Wayland.Backend LeanGtk.Wayland.Backend.Hist
 
 variable {σ μ ε ρ : Type} {lim : Limits}
 
+/-- What the backend keeps beside the runtime and the keys. -/
+abbrev Saved (lim : Limits) := Option (Snapshot.Context lim × Presentation.Target) × Option SecureAction.Arrival
+
 /-- The program in its window, the keys that it may get, and the connection to the service. -/
 structure State (σ μ ε : Type) (lim : Limits) where
   runtime : Runtime.State σ μ lim
   last : HostOutput μ ε
-  /-- What the backend keeps beside the runtime. -/
-  saved : Kept lim
+  /-- The geometry to go back to, and what the stamps of the display say: `Backend.History.kept`. -/
+  saved : Saved lim
   keys : Hold
   desk : Desk lim
 
 /-- An input before `Hold` has seen it. The events of one frame of the pointer come together. -/
 inductive Feed (μ ρ : Type) where
   | input (stage : Stage μ) (i : HostInput μ ρ)
+  /-- What the backend itself says about the window: a new size, or the loss of the connection. -/
+  | notice (stage : Stage μ) (w : WindowEvent)
   | pointer (raw : List RawEvent)
 
 /-- What happens, in the order of the driver. -/
@@ -44,19 +50,15 @@ inductive Event (μ ρ : Type) where
   | fetch (time : Instant)
 
 /-- `Hold` decides what the runtime gets. A key that is kept away becomes an empty input. -/
-def filter (rt : Runtime.State σ μ lim) (saved : Kept lim) (keys : Hold) : Feed μ ρ → Hold × Budget μ ρ
-  | .input stage (.native e) =>
-    let next := keys.event lim rt.host.clock.now e
-    (next.1,if next.2 then .input stage (.native (keys.shown e)) else .input stage .pump)
-  | .input stage (.effectDone id r) => (keys.answered id rt.host.clock.now,.input stage (.effectDone id r))
-  | .input stage (.acknowledge id) => (keys.answered id rt.host.clock.now,.input stage (.acknowledge id))
-  | .input stage i => (keys,.input stage i)
+def filter (rt : Runtime.State σ μ lim) (saved : Saved lim) (keys : Hold) : Feed μ ρ → Hold × Budget μ ρ
+  | .input stage i => ((offer lim keys rt.host.clock.now i).1,.input stage (offer lim keys rt.host.clock.now i).2)
+  | .notice stage w => (keys,.input stage (.native (.window w)))
   | .pointer raw =>
     let seen := keys.seen lim rt.host.clock.now raw
     (keys.events lim rt.host.clock.now raw,.pointer (Runtime.Native.late rt saved.2 seen) seen)
 
 /-- What is kept for this budget, as `Budget.Saves` says. -/
-def save (rt : Runtime.State σ μ lim) (saved : Kept lim) : Budget μ ρ → Kept lim
+def save (rt : Runtime.State σ μ lim) (saved : Saved lim) : Budget μ ρ → Saved lim
   | .input (.resize _) _ => (some (rt.cfg.context,rt.cfg.target),saved.2)
   | .input _ _ => saved
   | .pointer _ raw => (saved.1,SecureAction.hearAll lim rt.host.clock.now raw saved.2)
@@ -70,7 +72,7 @@ def ask (door : Door ε ρ) (time : Instant) (desk : Desk lim) (host : HostOutpu
     | _ => d) desk
 
 /-- After a turn. A question keeps keys away from now on, before the service can see it. -/
-def hand (door : Door ε ρ) (time : Instant) (saved : Kept lim) (keys : Hold) (desk : Desk lim)
+def hand (door : Door ε ρ) (time : Instant) (saved : Saved lim) (keys : Hold) (desk : Desk lim)
     (result : Runtime.State σ μ lim × HostOutput μ ε) : State σ μ ε lim :=
   let back := Runtime.Native.restore saved.1 result.1 result.2
   {runtime := back.1,last := result.2,saved := (back.2,saved.2)
@@ -102,8 +104,8 @@ def step (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) 
 def run (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (s : State σ μ ε lim) (es : List (Event μ ρ)) :
     State σ μ ε lim := es.foldl (fun s e => (step door mode p s e).1) s
 
-/-- All that the application observes, turn by turn. -/
-def observed (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (s : State σ μ ε lim) :
+/-- All that the application observes, turn by turn. Only for statements: no program keeps such a list. -/
+noncomputable def observed (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (s : State σ μ ε lim) :
     List (Event μ ρ) → List (Seen σ μ ε lim)
   | [] => []
   | e :: es => (step door mode p s e).2 ++ observed door mode p (step door mode p s e).1 es
@@ -227,7 +229,7 @@ theorem Together.observed {es fs : List (Event μ ρ)} (h : Together door mode p
     refine turn same ?_ ih
     obtain ⟨_,b⟩ := b
     rw [← same.1,← same.2.2.2] at b
-    simp only [filter]
+    simp only [filter,offer]
     rw [Hold.event_kept kind a.2 b,b]
     rfl
   | modifiers veiled _ ih =>
@@ -237,7 +239,7 @@ theorem Together.observed {es fs : List (Event μ ρ)} (h : Together door mode p
     rw [one,two]
   | release busy eq _ ih =>
     refine turn same ?_ ih
-    simp only [filter]
+    simp only [filter,offer]
     rw [Hold.event_plain lim busy _ eq,Hold.shown_plain busy eq]
   | turn _ ih => exact turn same rfl ih
   | rest _ ih =>
@@ -253,5 +255,148 @@ theorem kept_typed (busy : s.keys.holding = true) {e : RawEvent} (key : Hold.typ
     obtain ⟨k,rfl,up,_⟩ := Hold.pass_holding busy key pass
     rw [down k rfl] at up
     cases up
+
+/-! ## The runs of the backend -/
+
+/-- Everything of this model but the connection to the service is that of the backend. -/
+structure Joined (s : State σ μ ε lim) (rt : Runtime.State σ μ lim) (last : HostOutput μ ε)
+    (kept : Backend.History.Kept lim) : Prop where
+  runtime : s.runtime = rt
+  last : s.last = last
+  keeps : (s.saved.1,s.saved.2,s.keys) = kept
+
+private theorem observed_append (xs ys : List (Event μ ρ)) : ∀ s : State σ μ ε lim,
+    observed door mode p s (xs ++ ys) = observed door mode p s xs ++ observed door mode p (run door mode p s xs) ys := by
+  induction xs with
+  | nil => exact fun _ => rfl
+  | cons x xs ih => intro s; simp only [List.cons_append,observed]; rw [ih,List.append_assoc]; rfl
+
+private theorem run_append (xs ys : List (Event μ ρ)) (s : State σ μ ε lim) :
+    run door mode p s (xs ++ ys) = run door mode p (run door mode p s xs) ys := List.foldl_append
+
+/-- The part of a call that only looks at the clock. -/
+private def quiets (b : Backend.State σ μ ε ρ lim) : Call μ ρ → List (Event μ ρ)
+  | .repeated now => [.rest (b.time now)]
+  | _ => []
+
+private theorem quiets_silent (b : Backend.State σ μ ε ρ lim) (call : Call μ ρ) (s : State σ μ ε lim) :
+    observed door mode p s (quiets b call) = [] := by cases call <;> rfl
+
+private theorem Joined.quiet {b : Backend.State σ μ ε ρ lim} {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
+    (h : Joined s rt last (kept b)) (call : Call μ ρ) :
+    Joined (run door mode p s (quiets b call)) rt last (kept (call.rested b)) := by
+  cases call with
+  | repeated now =>
+    refine ⟨h.runtime,h.last,?_⟩
+    have eq := h.keeps
+    simp only [kept,Prod.mk.injEq] at eq
+    simp only [quiets,run,List.foldl_cons,List.foldl_nil,step,Call.rested,kept,State.quieted,Prod.mk.injEq]
+    exact ⟨eq.1,eq.2.1,by rw [eq.2.2]⟩
+  | _ => exact h
+
+/-- Every selected budget is one that the filter makes. -/
+private theorem filtered {b : Budget μ ρ} {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
+    {before now : Backend.History.Kept lim} (saves : b.Saves rt last before now) :
+    ∃ feed : Feed μ ρ, filter rt (before.1,before.2.1) before.2.2 feed = (now.2.2,b) ∧
+      save rt (before.1,before.2.1) b = (now.1,now.2.1) := by
+  have input {stage : Stage μ} {i : HostInput μ ρ} (h : Filtered lim before.2.2 rt.host.clock.now i now.2.2) :
+      ∃ feed : Feed μ ρ, filter rt (before.1,before.2.1) before.2.2 feed = (now.2.2,.input stage i) := by
+    rcases h with ⟨j,eq⟩ | ⟨same,w,rfl⟩
+    · exact ⟨.input stage j,by simp only [filter]; rw [eq]⟩
+    · exact ⟨.notice stage w,by rw [same]; rfl⟩
+  cases b with
+  | pointer late raw =>
+    obtain ⟨eq,rfl,came,rfl,keys⟩ := saves
+    refine ⟨.pointer came,by rw [← keys]; rfl,?_⟩
+    rw [eq]; rfl
+  | input stage i =>
+    cases stage with
+    | resize scale =>
+      obtain ⟨_,rfl,_,w,rfl⟩ := saves
+      exact ⟨.notice _ w,rfl,rfl⟩
+    | direct => obtain ⟨eq,_,h⟩ := saves; exact (input h).imp fun _ h => ⟨h,by rw [eq]; rfl⟩
+    | confirmation msg => obtain ⟨eq,_,h⟩ := saves; exact (input h).imp fun _ h => ⟨h,by rw [eq]; rfl⟩
+
+/-- **Every recorded run of the Wayland backend is a run of this model**, if the backend was given the questions of this
+door. -/
+theorem recorded {cfg : Config μ lim} {startTime epoch : Instant} {calls : List (Call μ ρ)}
+    {r : Backend.State σ μ ε ρ lim × LeanGtk.Backend.Output μ ε} {rt : Runtime.State σ μ lim} {last : HostOutput μ ε}
+    {entries : List (Entry σ μ ε ρ lim)} (rec_ : Recorded p cfg mode startTime calls r epoch rt last entries)
+    (door : Door ε ρ) (asks : r.1.asks = door.asks) (time : Instant) :
+    ∃ (rc : Runtime.Config μ lim) (held : Bool) (es : List (Event μ ρ)),
+      let s : State σ μ ε lim := start door mode p rc held time
+      let t := run door mode p s es
+      Joined t rt last (kept r.1) ∧
+        s.last :: (observed door mode p s es).map (·.2) = entries.map (·.output) := by
+  induction rec_ with
+  | @launch ops r rc runtime report discovery init ready shown =>
+    obtain ⟨s,wait,_,_,_,_,d,rt',host',_,_,made,installed⟩ := (discovery.first ready.running.active).1
+    obtain ⟨held,fresh⟩ := wait.fresh
+    have same : restored s rt' host' = (rt',none) := by simp [restored,wait.unstaged]
+    have active := installed.active
+    have unstaged := installed.staged
+    rw [same] at active unstaged
+    cases Option.some.inj (active.symm.trans ready.running.active)
+    have records : host'.records = report.records := by
+      have eq := installed.reports.symm.trans shown
+      simpa [passed] using congrArg (fun a => a.toList.map HostOutput.records) eq
+    refine ⟨rc,held,[],⟨?_,?_,?_⟩,?_⟩
+    · simp only [run,List.foldl_nil,start,hand,init,Runtime.Native.restore_none]
+    · simp only [run,List.foldl_nil,start,hand,init]
+    · simp only [run,List.foldl_nil,start,hand,init,Runtime.Native.restore_none]
+      unfold kept
+      rw [unstaged,installed.heard,wait.unheard,installed.keys.2,fresh,records,← installed.keys.1,asks]
+    · simp only [observed,List.map_nil,start,hand,init,firstEntry,List.map_cons]
+  | @quiet ops prior origin runtime report log call r before ok _ silent ih =>
+    have same : r.1.asks = prior.1.asks := (Call.handed ok).1.trans (by cases call <;> rfl)
+    obtain ⟨rc,held,es,joined,shown⟩ := ih (same.symm.trans asks)
+    refine ⟨rc,held,es ++ quiets prior.1 call,?_,?_⟩
+    · rw [silent.2,run_append]; exact joined.quiet call
+    · rw [observed_append,quiets_silent,List.append_nil]; exact shown
+  | @commit ops prior origin runtime report log call r selected result output before ok made ready _ eq _ ih =>
+    have same : r.1.asks = prior.1.asks := (Call.handed ok).1.trans (by cases call <;> rfl)
+    obtain ⟨rc,held,es,joined,shown⟩ := ih (same.symm.trans asks)
+    obtain ⟨staged,next,full,_,⟨_,saves⟩,ran,installed⟩ := made.installed
+    have full_ : output = full := by rw [eq,ran]
+    subst full_
+    have active := installed.active.symm.trans ready.running.active
+    obtain ⟨feed,filter_,save_⟩ := filtered saves
+    have calm := joined.quiet (door := door) (mode := mode) (p := p) call
+    refine ⟨rc,held,es ++ quiets prior.1 call ++ [.turn feed time],?_,?_⟩
+    all_goals generalize start door mode p rc held time = s at joined calm shown ⊢
+    all_goals
+      rw [← run_append] at calm
+      generalize before_ : run door mode p s (es ++ quiets prior.1 call) = u at calm
+      have eqs := calm.keeps
+      simp only [Prod.ext_iff] at eqs
+      have saved_ : u.saved = ((kept (call.rested prior.1)).1,(kept (call.rested prior.1)).2.1) := Prod.ext eqs.1 eqs.2.1
+      have turned : take door mode p u feed time =
+          hand door time ((kept staged).1,(kept staged).2.1) (kept staged).2.2 u.desk (next,output) := by
+        unfold take
+        rw [calm.runtime,calm.last,saved_,eqs.2.2,filter_]
+        dsimp only
+        rw [save_,ran]
+    · rw [run_append,before_]
+      simp only [run,List.foldl_cons,List.foldl_nil,step]
+      rw [turned]
+      have back : restored staged next output = Runtime.Native.restore (kept staged).1 next output := restored_eq ..
+      refine ⟨?_,rfl,?_⟩
+      · exact (congrArg Prod.fst back).symm.trans (Option.some.inj active)
+      · unfold kept at back ⊢
+        rw [installed.staged,installed.heard,installed.keys.2,← installed.keys.1,asks,back]
+        rfl
+    · rw [observed_append,List.map_append,before_,observed_append,quiets_silent,List.append_nil,← List.cons_append,
+        shown,List.map_append]
+      simp only [observed,step,List.append_nil,List.map_cons,List.map_nil]
+      rw [turned]
+      rfl
+
+/-- What the service does changes only the connection. An outcome that is taken is an ordinary input of the program: the end
+of the effect that asked, with the reply of the door. -/
+theorem fetched (s : State σ μ ε lim) :
+    (∀ i, step door mode p s (.service i) = ({s with desk := s.desk.step door.config i},[])) ∧
+    ∀ told desk time, s.desk.next = some (told,desk) → step door mode p s (.fetch time) =
+      step door mode p {s with desk} (.turn (.input .direct (.effectDone told.effect (door.reply told))) time) :=
+  ⟨fun _ => rfl,fun _ _ _ h => by simp only [step,h]⟩
 
 end LeanGtk.Wayland.AuthSession
