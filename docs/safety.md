@@ -1062,7 +1062,7 @@ reproduced after `lake build` from the repository root.
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
 | `LeanGtk/Driver/App.lean` | 27 | Program entry |
-| `LeanGtk/Driver/Authentication.lean` | 192 | Authentication on GNOME: two buses, a thread, a mutex |
+| `LeanGtk/Driver/Authentication.lean` | 198 | Authentication on GNOME: two buses, a thread, a mutex |
 | `LeanGtk/Driver/Assets.lean` | 8 | Foreign access to linked bytes |
 | `LeanGtk/Driver/Display.lean` | 41 | Startup authority reads |
 | `LeanGtk/Driver/Fonts.lean` | 19 | Startup grant and linked font loading |
@@ -1080,7 +1080,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **2158** | 1720 without sound |
+| **Lean driver total** | **2164** | 1726 without sound |
 | `c/lgtk_posix_common.h` | 169 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 120 | Linux connection and bounded directory reads, 289 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |

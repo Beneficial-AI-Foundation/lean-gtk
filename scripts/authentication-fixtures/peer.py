@@ -187,6 +187,18 @@ def names(p):
         return sum(line.rstrip().endswith(" " + path) for line in sockets)
 
 
+# What the host of the program learns, in the order of the requests. The program itself prints `unavailable` for each.
+WHY = {"service": ["already authorized", "no agent", "malformed", "error org.freedesktop.PolicyKit1.Error.Failed",
+                   "interrupted", "service: no polkit"],
+       "another shell": ["service: other compositor"], "no shell": ["service: other compositor"],
+       "no session bus": ["service: no session bus"], "no system bus": ["service: no system bus"], "no grant": [],
+       "lost": ["disconnected", "service: system bus lost"]}
+
+
+def closing(kind):
+    return "end, refused 0, code 0; " + "; ".join(WHY[kind])
+
+
 def service(conn, proc, p):
     """All outcomes, and every fault beside a success."""
     c_ = wl.Clipboard(conn, proc)
@@ -294,7 +306,7 @@ def service(conn, proc, p):
     p.reply(msg, verdict(True, False))
     db.drop(msg)
     line = c_.line()
-    assert line == "end, refused 0, code 0", line
+    assert line == closing("service"), line
     return took, waits
 
 
@@ -311,7 +323,7 @@ def nobody(conn, proc, p, what):
     p.quiet(0.2)
     end(c_, conn)
     line = c_.line()
-    assert line == "end, refused 0, code 0", line
+    assert line == closing(what), line
 
 
 def lost(conn, proc, p):
@@ -326,7 +338,7 @@ def lost(conn, proc, p):
     c_.key(47)
     assert c_.line() == "unavailable"
     end(c_, conn)
-    assert c_.line() == "end, refused 0, code 0"
+    assert c_.line() == closing("lost")
 
 
 def main(root):
@@ -378,6 +390,7 @@ def main(root):
               f"{waits} waits in a second of an open prompt)")
         print("authentication: another shell, no shell, no session bus, no system bus and no grant give `unavailable`, and "
               "polkit hears nothing OK")
+        print("authentication: the host learns the reason for each `unavailable`, and the program does not OK")
     finally:
         if helper:
             helper.kill()

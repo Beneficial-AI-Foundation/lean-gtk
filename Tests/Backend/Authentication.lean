@@ -47,6 +47,8 @@ private structure Mock where
   /-- The ids of `CancelCheckAuthorization`. -/
   cancelled : List String := []
   told : List (EffectId × Outcome) := []
+  /-- What the host learns about each outcome. -/
+  whys : List (Option Reason) := []
   faults : List String := []
   /-- What the adapter has not read yet. -/
   inbox : List (Pump.Input (Array Pump.Command)) := []
@@ -126,7 +128,7 @@ private def Mock.run (m : Mock) : Mock := Id.run do
       | [] => break
   for _ in [:20] do
     let some (t,desk) := m.desk.next | break
-    m := {m with desk,told := m.told ++ [(t.effect,t.outcome)]}
+    m := {m with desk,told := m.told ++ [(t.effect,t.outcome)],whys := m.whys ++ [m.desk.why]}
   return m
 
 private def key : Event := ⟨.key {physical := 22,logical := .character 'a',down := true},false⟩
@@ -297,6 +299,66 @@ private def remember (hex : String) : Option (String × String × Polkit.Verdict
   let m ← (Message.decode lim (unhex hex)).toOption
   return (← Export.text m 7,← Export.text m 6,← Polkit.read m)
 
+/-! ## The reasons for the host -/
+
+private def named (s : String) : Option ErrorName := ErrorName.of? s
+
+/-- Each reason beside a request that has none. The program gets `unavailable` in all of them. -/
+private def reasons : List (String × Mock × List (Option Reason)) :=
+  let first := presses.tokens.head (by decide)
+  let gone := fun (m : Mock) => (m.tell .broken).run
+  [ ("success",go yes,[none]),
+    ("refused",go [[.say false false]],[none]),
+    ("dismissed",go [[.say false true],[.say false false ["polkit.dismissed"]]],[none]),
+    ("time-out",(go [[.say false true],[]]).wait (61*second),[none]),
+    ("the compositor is not known yet",({plan := yes : Mock}.begin none).ask,[some (.service .starting)]),
+    ("another compositor",({plan := yes : Mock}.begin (some false)).ask,[some (.service .compositor)]),
+    -- The driver gives up after a no. That does not hide the no.
+    ("another compositor, later",(gone ({plan := yes : Mock}.begin (some false))).ask,[some (.service .compositor)]),
+    ("no session bus",(gone {plan := yes}).ask,[some (.service .session)]),
+    ("no system bus",(gone (({plan := yes : Mock}).tell (.adapter (.seat true)))).ask,[some (.service .bus)]),
+    ("no polkit",({plan := yes,start := none : Mock}.begin).ask,[some (.service .noPolkit)]),
+    ("the bus ends, and then another request",(go [[.say false true],[.hangup]]).ask 1,
+      [some .disconnected,some (.service .lost)]),
+    ("the same, and the driver gives up",(gone (go [[.say false true],[.hangup]])).ask 1,
+      [some .disconnected,some (.service .lost)]),
+    ("polkit ends, and then another request",(go [[.say false true],[.owner ""]]).ask 1,
+      [some .interrupted,some (.service .noPolkit)]),
+    ("polkit is replaced, and then another request",
+      (go [[.say false true],[.owner ":1.8"],[.say false true [] ":1.8"],[.say true false [] ":1.8"]]).ask 1,
+      [some .interrupted,none]),
+    ("already authorized",go [[.say true false]],[some .alreadyAuthorized]),
+    ("no agent",go [[.say false true],[.say false true]],[some .noAgent]),
+    ("error",go [[.error]],[some (.error (named "org.example.Failed"))]),
+    ("error of the bus",go [[.error Client.bus]],[some (.undelivered (named "org.example.Failed"))]),
+    ("malformed",go [[.say false true],[.form "" []]],[some .malformed]),
+    ("contradiction",go [[.say false true],[.say true true]],[some .malformed]),
+    ("another purpose",({plan := yes : Mock}.begin).ask 0 ⟨"org.example.other"⟩,[some (.request .purpose)]),
+    ("one press twice",((go yes).tell (.adapter (.effect window 71 (.ask ⟨pay,first⟩)))).run,
+      [none,some (.request .pressSpent)]),
+    ("two at once",(go [[.say false true],[]]).ask 1,[some (.request .busy)]),
+    ("an old press",(({plan := yes : Mock}.begin).wait (61*second)).ask,[some (.request .noPress)]),
+    ("the window is closed",(({plan := yes : Mock}.begin).shut).ask,[some (.request .ownerGone)])]
+
+/-- The adapter alone, with a limit of 100 bytes for the four texts, and a purpose that brings them to this sum. -/
+private def sized (sum : Nat) : Option (List (Option Reason)) := do
+  let press ← presses.tokens[0]?
+  let bytes := sum - Polkit.service.utf8ByteSize - polkit.utf8ByteSize - me.utf8ByteSize
+  let purpose : Purpose := ⟨"".pushn 'p' bytes⟩
+  let place := (go [[]]).desk.place epoch
+  let ready : List Polkit.Input := [.seat true,.event (.registered me),.event (.owner 0 Polkit.service polkit)]
+  let s : Polkit.State {Limits.default with commandBytes := 100} :=
+    ready.foldl (fun s i => (s.step cfg place i).1) .initial
+  let input := Polkit.Input.effect window 70 (.ask ⟨purpose,press⟩)
+  let output := (s.step {cfg with purposes := [purpose]} place input).2
+  return (Polkit.Moment.reports ⟨s,place,input,output⟩).map (·.why)
+
+/-- What may stand in a log. The control is the first one. -/
+private def names : List (String × Bool) := [
+  ("org.freedesktop.PolicyKit1.Error.Failed",true),("org.example." ++ "".pushn 'a' 243,true),
+  ("org.example." ++ "".pushn 'a' 244,false),("",false),("Failed",false),("org.example.A line\nand another",false),
+  ("org.example.\u001b[31m",false),("org.example.é",false)]
+
 /-! ## The check of the compositor -/
 
 private def facts : Compositor.Facts := ⟨300,1000,400,1000⟩
@@ -365,6 +427,16 @@ def suite : Suite where
       let m := after late
       bad := bad + (← expect s!"mock of polkit: an answer after the {what} brings nothing ({m.text})"
         (m.told.map (·.2) == told && m.faults.isEmpty))
+    for (what,m,wanted) in reasons do
+      let outcomes := m.told.map (·.2)
+      bad := bad + (← expect s!"reason for the host: {what} ({m.text}, {repr m.whys})" (m.whys == wanted &&
+        m.whys.map (·.isSome) == outcomes.map (· == .unavailable) &&
+        -- The message of the peer beside the name of its error.
+        !m.whys.any fun why => why.any fun why => (why.word.splitOn "nobody may see").length != 1))
+    bad := bad + (← expect s!"reason for the host: too large ({repr (sized 100)}, {repr (sized 101)})"
+      (sized 100 == some [] && sized 101 == some [some (.request .tooLarge)]))
+    for (name,wanted) in names do
+      bad := bad + (← expect s!"the name of an error: {repr name}" ((named name).isSome == wanted))
     for (hex,wanted) in recorded do
       bad := bad + (← expect s!"polkit 126, recorded: {repr wanted} ({repr (remember hex)})"
         (remember hex == some (":1.10",":1.3",wanted)))

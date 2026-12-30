@@ -102,7 +102,7 @@ installs nothing, and without the file every request gives `unavailable`. `scrip
 * **A press just after the start gets `unavailable`.** The check of the compositor and the connection need a moment after the window
   opens. The program can offer the request again.
 * **One connection for each run.** If the system bus restarts, every later request gets `unavailable` until the program is started again.
-* **The host does not learn why** a request was unavailable. The protocol has a typed reason, but the driver does not hand it on yet.
+* **The host can learn why** a request was unavailable, the program cannot. `Grant.report` gets [the reason](#the-reason-for-the-host).
 * `Grant.buses` can name two other buses. That is for tests: who made them decides about the answer.
 
 ## What polkit promises
@@ -193,8 +193,33 @@ The claim rests on these, and no theorem covers them:
 * A process of user 0, because polkit authorizes it without asking.
 * A session where [the check](#the-check-of-the-session) cannot show that the compositor is GNOME Shell.
 
-The program gets the same `unavailable` in all these cases. The protocol has a typed reason for those that reach it, but the
-driver gives it to nobody yet.
+The program gets the same `unavailable` in all these cases.
+
+### The reason for the host
+
+On Wayland the host can pass a function `report : EffectId → Reason → IO Unit` in the `Grant`, for a log or a message of its own. It is called once
+for each `unavailable`, in the thread of the service, after the outcome was handed over. `Reason.word` is a short text of a reason.
+
+| [`Reason`](../LeanGtk/Backend/Authentication/Reason.lean) | When |
+|---|---|
+| `service starting` | The check of the compositor, the connection or the search for polkit has not finished |
+| `service session` | The session bus could not be asked, or did not answer within its time |
+| `service compositor` | The session bus answered, and nothing shows that the compositor is GNOME Shell |
+| `service bus`, `service lost` | The system bus could not be reached, or its connection ended before this request |
+| `service noPolkit` | Nobody has the name of polkit |
+| `request why` | The protocol refused it: `purpose`, `noPress`, `pressSpent`, `busy`, `ownerGone`, `tooLarge` |
+| `alreadyAuthorized` | polkit said yes and asked nobody |
+| `noAgent` | The user could be asked, but no agent does it |
+| `error name` | polkit answered with an error. `org.freedesktop.PolicyKit1.Error.Failed` was seen for an action that is not installed |
+| `undelivered name` | The bus answered instead of polkit |
+| `malformed` | The answer has another form, or contradicts itself |
+| `interrupted`, `disconnected` | polkit, or the connection to the system bus, went away while the request was open |
+
+* **The only text of another process is the name of an error**: at most 255 bytes, of letters, digits, `_` and dots, or it is left out. The message
+  beside it is dropped. Whoever answers can choose the name, so it is a hint and no evidence.
+* **What the toolkit does not control:** the host can tell its program what it likes. The reason says something about the machine, so a host that
+  does not trust its program should not pass it on.
+* The other drivers have no `Grant`. A host that uses `Door.elsewhere` knows the reason: this driver has no service.
 
 ## The protocol
 
@@ -217,7 +242,7 @@ driver gives it to nobody yet.
 * **No new command.** An `Effect` travels as an application effect, `Cmd.app`. So no statement about `Cmd`, `Privileged` or
   `Capability` changes. A program whose effect type has no place for `Authentication.Effect` cannot ask, by its type. A restricted profile without `appEffect` stops
   the effect before the host sees it. A host that lists no purpose in `Config.purposes`, the default, never sends anything. The price: `Capability` has no class of its own for authentication.
-* **A refused request is told at once** as `unavailable`, so a program never waits for nothing. Whether another request was open, or the press was too old, only `Decision` says.
+* **A refused request is told at once** as `unavailable`, so a program never waits for nothing. Whether another request was open, or the press was too old, only the host can learn.
 * **Expired is an outcome of its own.** It carries nothing secret, and a program may want to say "try again".
 
 ### What is proved
@@ -280,6 +305,7 @@ ended and its number was given to another one, the comparison is with the wrong 
 | `auth_adapter_protocol` | What a driver fetches from `Desk` is the beginning of the outcomes of one session of `Authentication.step`, in order. So the statements about the protocol hold for it |
 | `auth_adapter_question` | A question that permits a prompt waits only after that answer to the first one |
 | `auth_adapter_elsewhere` | Without a yes of the check nothing is asked and a request gets `unavailable`, and `Door.elsewhere` gives the same |
+| `auth_adapter_reason` | `Desk` has a reason for the host exactly when the outcome is `unavailable`. What `Door.reply` gives depends on the outcome alone, so no reason reaches the program that way. The name of an error is checked. **Not stated:** that the reason is the true one. That is tested |
 | `auth_compositor_same` | What a yes of the check compared |
 
 **By type:** `Door.reply` needs a `Told`, and only `Desk.next` makes one. `Door.outcome` is a function that the host wrote itself, so the host could call it
@@ -289,10 +315,10 @@ with any outcome: it is trusted. **Not proved:** the driver itself, that is, tha
 
 Against **mocks**, each fault beside the same session without it. [The next part](#the-test-with-the-real-polkit) is the one with the real polkit.
 
-* `backend.authentication`: about forty sessions as bytes, and the check of the compositor.
+* `backend.authentication`: about forty sessions as bytes, the check of the compositor, and every reason, beside sessions that have none.
 * `scripts/test-authentication.sh`: the real driver, a private compositor and private buses of the real `dbus-daemon`, with a mock of polkit. Every row
   of the table, a wrong sender, serial and form, the end and return of polkit, the end of the bus, the time-out, withdrawal, a closed
-  window, and four sessions where polkit must hear nothing.
+  window, and four sessions where polkit must hear nothing. The host gets the expected reasons in order, and the program prints only `unavailable`.
 * `backend.auth-elsewhere` and one case in the loops of X11, macOS, Windows and Wayland: `unavailable` without a grant, and the handler of the program is not called.
 * `backend.auth-reach`: the compiled code of the adapter and the driver reaches no view, text field or login form, so there is no way to a password field in the process.
 
@@ -321,6 +347,9 @@ versions are in `scripts/authentication-fixtures/packages.txt`, polkit is 126-2.
 | The program withdraws, or its window closes | `cancelled`, and the prompt is cancelled | the same |
 | polkitd ends during the prompt | `unavailable`. After its return the next request succeeds | nothing. The bus says that no answer will come |
 | The agent ends during the prompt | `refused` | not authorized, **as after a wrong password** |
+
+The host got these reasons, in this order: `noAgent`, `alreadyAuthorized`, `error` with the name above, `interrupted`, and `service noPolkit` for a
+request while polkitd was away.
 
 **The password** was searched in all pages of the client: while the prompt was open, after the success and at the end. It was also searched in the
 environment and the output of the client, in the log of polkitd, in the record of the system bus and in every other file that the container wrote.

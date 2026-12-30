@@ -64,7 +64,9 @@ def main (args : List String) : IO UInt32 := do
     let buses ← if kind == "real" then pure Driver.Authentication.Buses.system else
       pure <| Driver.Authentication.Buses.explicit (← Driver.checked (DBus.Address.parse .default systemBus))
         (← Driver.checked (DBus.Address.parse .default sessionBus))
-    let grant : Driver.Authentication.Grant Request Authentication.Outcome := {door with buses}
+    let reasons ← IO.mkRef (#[] : Array String)
+    let grant : Driver.Authentication.Grant Request Authentication.Outcome := {door with
+      buses,report := fun _ why => reasons.modify (·.push why.word)}
     let late ← if kind == "late" then
       pure (some (⟨← Driver.Late.new,fun _ e => return .now (← say e)⟩ :
         Driver.LateEffects Request Authentication.Outcome)) else pure none
@@ -72,6 +74,7 @@ def main (args : List String) : IO UInt32 := do
         backend := {fonts := .single face,width := 32,height := 32,controlMotion := false}
         path,poolBudget := 8192} (if kind == "none" then door.elsewhere say else say) (late := late)
       (authentication := if kind == "none" then none else some grant)
-    print s!"end, refused {stats.refused}, code {stats.code}"
+    -- For the host alone. The program above cannot print it.
+    print s!"end, refused {stats.refused}, code {stats.code}; {"; ".intercalate (← reasons.get).toList}"
   if runs.contains "real" then print s!"kept {(← kept.get).size}"
   return 0

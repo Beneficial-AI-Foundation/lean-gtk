@@ -378,6 +378,11 @@ FIRST = [("ask", 0, ""), ("answer", False, True, {})]
 DENIED = ("answer", False, False, {})
 
 
+# What the host learns in the long run, one for each `unavailable`.
+WHY = ("no agent", "already authorized", "error org.freedesktop.PolicyKit1.Error.Failed", "interrupted",
+       "service: no polkit")
+
+
 def cases(control, password, trace, c_, conn, proc, plants, short, outside):
     pid = proc.pid
 
@@ -551,7 +556,9 @@ def user(control, password, trace, outside):
                         if short:
                             mock.end(c_, conn)
                     line = c_.line()
-                    assert line == "end, refused 0, code 0", line
+                    why = "; ".join(() if short else WHY)
+                    assert line == "end, refused 0, code 0; " + why, line
+                    print("polkit: reasons for the host:", why or "none")
                     output += c_.heard_so_far
                 assert c_.line() == f"kept {len(given)}"
                 output += c_.lines + proc.stdout.read()
