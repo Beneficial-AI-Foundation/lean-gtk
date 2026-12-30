@@ -65,4 +65,36 @@ theorem secret_refusal_harmless : Spec.secret_refusal_harmless := by
   repeat' split
   all_goals first | exact native now | (intro no; cases no)
 
+/-- The field does not offer the action, so the runtime drops the request before it makes a message. -/
+theorem secret_assist : Spec.secret_assist := by
+  have unlisted (μ : Type) (lim : Limits) (t : LaidOut μ lim) (focus : Option NodeId) (p : A11y.Policy μ)
+      (hidden : t.source.handlers.secretInput.isSome) : .setValue ∉ (A11y.describe focus p t).actions := by
+    have shut : t.source.handlers.secretInput.isNone = false := by
+      cases h : t.source.handlers.secretInput <;> simp_all
+    rw [A11y.advertised]
+    simp [A11y.supports,shut]
+  refine ⟨unlisted,fun _ _ root t id value p one hidden => A11y.perform_secret root t id value p one hidden,?_⟩
+  intro σ μ ε ρ lim m o birth expected value some_window secret
+  have done : ∃ n, Windows.accept m (.assist o ⟨birth,expected,.setValue value⟩) = .ok (n,[]) := by
+    simp only [Windows.accept]
+    split
+    · exact ⟨_,rfl⟩
+    · rename_i none_first
+      cases first : m.state.roster.owners with
+      | nil => exact absurd first some_window
+      | cons x xs => exact absurd (by rw [first]; rfl) (none_first x)
+  obtain ⟨n,ok⟩ := done
+  rcases (Windows.accept_assist ok).2 with same | ⟨_,_,w,root,node,reply,animation,there,_,_,view,_,found,_,acts,_⟩
+  · rw [ok,same]
+  · exfalso
+    have isIt : node.id = expected.id := by simpa using List.find?_some found
+    have hidden := secret w root node there view (List.mem_of_find?_eq_some found) isIt
+    have replied : A11y.perform root expected.id (.setValue value) w.accessibilityPolicy = .ok reply := by
+      rw [← A11y.transaction_reply]
+      cases h : A11y.performTransaction root expected.id (.setValue value) w.accessibilityPolicy with
+      | error => simp [h,Except.toOption] at acts
+      | ok => simp only [h,Except.toOption,Option.some.injEq] at acts; rw [acts]; rfl
+    obtain ⟨u,live,same,_,_,offered,_⟩ := A11y.perform_ok root expected.id _ _ reply replied
+    exact unlisted _ _ u none w.accessibilityPolicy (secret w root u there view live same) (offered none).2
+
 end LeanGtk.Proofs

@@ -60,9 +60,16 @@ private def edits (fonts : Fonts) : Bool := Id.run do
   let b : Binding String String := ⟨"",id⟩
   for (v,name) in [(TextField.singleLine " " b,"Text field"),(SecureField "" b,"Password")] do
     let .ok t := place fonts (v.accessibilityLabel "") | return false
-    let .ok (.message text) := A11y.perform t t.id (.setValue "Tea") | return false
-    if (A11y.describe none {} t).name != name || text != "Tea" ||
-        send t [key .tab,.text (.commit "Tea")] != [text] then return false
+    -- Assistive technology cannot set a password, and the error is the same for every value.
+    let set (value : String) := match A11y.perform t t.id (.setValue value) with
+      | .ok (.message text) => text
+      | .ok (.focus _) => "focus"
+      | .error e => toString e
+    let refusal := toString (Error.unsupported "unavailable accessibility action")
+    let plain := t.source.handlers.secretInput.isNone
+    if (A11y.describe none {} t).name != name || plain != (name == "Text field") ||
+        ["Tea","","x"].any (fun s => set s != if plain then s else refusal) ||
+        send t [key .tab,.text (.commit "Tea")] != ["Tea"] then return false
   return true
 
 /-- Names, all discrete adjustments, continuous samples and editor changes. -/

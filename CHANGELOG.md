@@ -2,6 +2,10 @@
 
 ## Not released yet
 
+* **Wayland:** a program can ask polkit to authenticate the user, if its host gives `Driver.Wayland.run` the new argument
+  `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
+  outcomes and never the password. All other drivers answer `unavailable`. So far this was tested against a mock of
+  polkit only, not the real one. [What it promises, and how to use it](docs/authentication.md).
 * **Changed, password fields:** Control or ⌘ with the left and right arrow goes to the beginning and the end of a `SecureField`.
   Until now it stopped at the words of the password, and everybody could see the caret there.
 * **Changed:** a space typed into a text field no longer scrolls the `ScrollView` around the field. The field could lose the
@@ -13,6 +17,10 @@
   number, and the program goes on. Before, the error told how many bytes the password had and ended a native program. A
   `match` on every case of `Error` or `LimitKind` needs one or two more.
   [Who learns what about a password](docs/login-observer.md).
+* **Changed, password fields:** assistive technology and `A11y.perform` can no longer set the value of a `SecureField`. `setValue` is
+  refused with `Error.unsupported`, and the field does not list the action. A right guess for the whole password left the caret in
+  its place and a wrong one did not. The screen reader bridges never offered it. A test that filled a password this way now has to
+  type: focus the field and send `.text (.commit "…")`, as `App.type` of `UITest` does.
 * **Linux, aarch64:** `App.runSealed` starts a restricted program in a sandbox made of Landlock and seccomp, by the
   launcher `c/lgtk_launch.c`. `scripts/restricted-hello.sh` does it for the greeting.
   [What it does and does not enforce](docs/restricted-linux.md). `scripts/test-restricted.sh` attacks it.
@@ -114,8 +122,8 @@
   inside the window. Add `(table m).subscription` to the program's `subscriptions`; this also puts the shortcuts
   in force. An exhaustive `match` on `Sub`, or a pattern `⟨…⟩` on a `Menu.Item`, needs an update.
 * `Driver.run` and its siblings take `late` as their last optional argument: an effect handler may leave an
-  effect for another thread to answer (`Driver.Late`), and the X11, Windows and macOS loops wake for the answer
-  without asking again and again. Not on Wayland yet. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
+  effect for another thread to answer (`Driver.Late`), and the loops on X11, Windows, macOS and Wayland wake for the answer
+  without asking again and again. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
   that runs the macOS loop itself. Calls stay as they are; only code that uses
   `@Driver.run` as a value of the old type has to change.
 * **macOS:** files can be dropped on the window. `onFileDrop` gets the paths as on Windows, and the pointer shows

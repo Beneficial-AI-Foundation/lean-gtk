@@ -8,7 +8,8 @@ sees `Outcome`, five constructors without data, and the host sees `Decision`, wh
 service either. `docs/authentication.md` names the service, the assumptions and what this does not prevent: a
 malicious application can draw an imitation of the prompt.
 
-This module is pure and no driver uses it yet. At most one request is open in an application. The host
+This module is pure. `Driver.Wayland.run` uses it with `authentication`, through the adapter in
+`Backend/Authentication`. Every other driver answers `unavailable`. At most one request is open in an application. The host
 
 1. gives every input to `step` together with the `Reading` that it has read at that moment,
 2. starts the prompt for `Output.send` and stops the one that `Output.abort` names,

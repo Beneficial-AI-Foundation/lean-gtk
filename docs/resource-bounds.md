@@ -739,6 +739,7 @@ module tree reaches. The suite has a reason for each of those too.
 | `Core/Fold` | Constant, `Fold.sum` and `Fold.weigh` are the loops that replace `List.sum` and its like | |
 | `build`, `Retained.buildAt`, `Reconcile.atPath`, `reconcile`, `Retained.shape` | One call for each level, unchecked. They need a view that `Node.validate` accepted | `accepted_tree_depth` |
 | `Node.overridesAt` | One call for each step of a path. In statements only | |
+| `Node.veil`, `Retained.veil`, `LaidOut.veil` | One call for each level of a tree. In statements and tests only | |
 
 A mapped view beyond the limits is refused with the same typed error as the view itself.
 

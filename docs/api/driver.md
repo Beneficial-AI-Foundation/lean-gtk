@@ -492,11 +492,20 @@ Defined in [LeanGtk/Driver/Wayland.lean](../../LeanGtk/Driver/Wayland.lean).
 def Driver.Wayland.run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ)
     (cfg : Wayland.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
-    (mode : Runtime.Mode μ := Runtime.Mode.ordinary) : IO Wayland.Loop.Stats
+    (mode : Runtime.Mode μ := Runtime.Mode.ordinary)
+    (late : Option (Driver.LateEffects ε ρ) := none)
+    (authentication : Option (Driver.Authentication.Grant ε ρ) := none)
+    : IO Wayland.Loop.Stats
 ```
 
 Run one window using the supplied absolute socket path and shared memory
 budget. Close the endpoint, mappings, pipes and queued descriptors on every exit.
+
+With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
+answered later from another thread (`Driver.Late`).
+
+With `authentication` the requests in the effects of the program go to the authentication service of the desktop
+(`Driver.Authentication`, docs/authentication.md), and not to `effect` or `late`.
 
 ## LeanGtk.Backend.Wayland.Loop
 
@@ -528,5 +537,5 @@ Count uploads only when the entire associated batch reached the socket.
 - `frames : Nat := 0` — Number of frames sent.
 - `code : UInt32 := 0` — The exit code. 0 is a normal end.
 - `disconnected : Bool := false` — Whether the compositor ended the connection.
-- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out, and transfers of the clipboard that failed. They do not end the run. A read counts once if the program or the field got no text: there was nothing to read, the owner failed or took too long, or the bytes were too many or no UTF-8. A text for another program counts once if that program did not take all of it: it went away, it took longer than `Limits.activationWindow`, its descriptor could not be written, or 8 others were being served. A text that is still being taken when the run ends is not counted.
+- `refused : Nat := 0` — Commands that were refused, or that this driver cannot carry out, and transfers of the clipboard that failed. They do not end the run. A read counts once if the program or the field got no text: there was nothing to read, the owner failed or took too long, or the bytes were too many or no UTF-8. A text for another program counts once if that program did not take all of it: it went away, it took longer than `Limits.activationWindow`, its descriptor could not be written, or 8 others were being served. A text that is still being taken when the run ends is not counted. At the end the late answers that no effect waited for, and the effects over the limit, are added (`Jobs.State.refused`).
 - `refusal : Option Error := none` — Why the first of them was.

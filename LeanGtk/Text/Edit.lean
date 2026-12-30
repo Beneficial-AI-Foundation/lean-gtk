@@ -197,6 +197,99 @@ theorem delete_ok (b : TextBuffer lim) (e : Edit) (h : e = .deleteBackward ∨ e
     · exact ⟨_,rfl⟩
     · exact remove_ok b _ _ (by omega)
 
+/-- A movement by one character, or to the end of the selection. The text does not matter. -/
+theorem apply_cluster (b : TextBuffer lim) (dir : EditDirection) (extend : Bool) :
+    b.apply (.move .cluster dir extend) =
+      let pos := match dir with
+        | .backward => if !extend && b.start != b.stop then b.start else b.caret - 1
+        | .forward => if !extend && b.start != b.stop then b.stop else b.caret + 1
+      .ok (b.select (if extend then b.anchor else pos) pos) := by
+  cases dir <;> rfl
+
+/-- What a command puts in the place of what: the clusters from the first number up to the second, and the
+new text. `none` for a command that leaves the text, such as a deletion at the end. -/
+def replaced (b : TextBuffer lim) : Edit → Option (Nat × Nat × String)
+  | .insert s => some (b.start,b.stop,s)
+  | .deleteBackward => if b.start != b.stop then some (b.start,b.stop,"")
+      else if b.caret == 0 then none else some (b.caret-1,b.caret,"")
+  | .deleteForward => if b.start != b.stop then some (b.start,b.stop,"")
+      else if b.caret == b.length then none else some (b.caret,b.caret+1,"")
+  | _ => none
+
+-- The clusters up to a seam have the bytes up to it, and no cluster is empty.
+private theorem boundary_split (l r : List String) (some_text : ∀ g ∈ l, g ≠ "") :
+    boundaryAtOrAfter (l ++ r).toArray (String.join l).utf8ByteSize = l.length := by
+  have stays (gs : List String) (bytes n offset : Nat) (h : offset ≤ bytes) :
+      (gs.foldl (fun (state : Nat × Nat) g =>
+        if state.1 < offset then (state.1 + g.utf8ByteSize,state.2 + 1) else state) (bytes,n)).2 = n := by
+    induction gs with
+    | nil => rfl
+    | cons g gs ih => rw [List.foldl_cons]; simp only [show ¬ bytes < offset by omega,↓reduceIte]; exact ih
+  have go (l : List String) (some_text : ∀ g ∈ l, g ≠ "") (bytes n : Nat) :
+      ((l ++ r).foldl (fun (state : Nat × Nat) g =>
+        if state.1 < bytes + (String.join l).utf8ByteSize then (state.1 + g.utf8ByteSize,state.2 + 1) else state)
+        (bytes,n)).2 = n + l.length := by
+    induction l generalizing bytes n with
+    | nil => exact stays r _ _ _ (by simp)
+    | cons g gs ih =>
+      have pos : 0 < g.utf8ByteSize := by
+        have := some_text g (by simp)
+        rw [Nat.pos_iff_ne_zero]
+        intro zero
+        exact this (String.utf8ByteSize_eq_zero_iff.mp zero)
+      have more := ih (fun x m => some_text x (by simp [m])) (bytes + g.utf8ByteSize) (n+1)
+      rw [String.join_cons,String.utf8ByteSize_append,List.cons_append,List.foldl_cons]
+      simp only [show bytes < bytes + (g.utf8ByteSize + (String.join gs).utf8ByteSize) by omega,↓reduceIte]
+      rw [← Nat.add_assoc,more,List.length_cons]
+      omega
+  have := go l some_text 0 0
+  simpa [boundaryAtOrAfter,List.foldl_toArray] using this
+
+/-- Where a replacement leaves the caret, if the characters are cut at the end of the new text as they were
+before: behind the new text, and nothing is selected. -/
+theorem replaced_shape {b next : TextBuffer lim} {e : Edit} {first last : Nat} {s : String}
+    (does : b.replaced e = some (first,last,s)) (ok : b.apply e = .ok next)
+    (seam : (Grapheme.clusters (b.slice 0 first ++ s ++ b.slice last b.length)).toList =
+      (Grapheme.clusters (b.slice 0 first ++ s)).toList ++ (Grapheme.clusters (b.slice last b.length)).toList) :
+    next.text = b.slice 0 first ++ s ++ b.slice last b.length ∧
+      next.caret = (Grapheme.clusters (b.slice 0 first ++ s)).size ∧ next.anchor = next.caret := by
+  have is : replace b first last s = .ok next := by
+    cases e <;> simp only [replaced,apply] at does ok
+    · cases does; exact ok
+    · split at does
+      · rename_i h; simp only [h,↓reduceIte] at ok; cases does; exact ok
+      · rename_i h
+        split at does
+        · cases does
+        · rename_i h'; simp only [h,h'] at ok; cases does; exact ok
+    · split at does
+      · rename_i h; simp only [h,↓reduceIte] at ok; cases does; exact ok
+      · rename_i h
+        split at does
+        · cases does
+        · rename_i h'; simp only [h,h'] at ok; cases does; exact ok
+    all_goals contradiction
+  simp only [replace,bind,Except.bind,ofString] at is
+  split at is <;> try contradiction
+  split at is <;> try contradiction
+  rename_i c built
+  split at built <;> try contradiction
+  cases built
+  cases is
+  refine ⟨rfl,?_,rfl⟩
+  have parts := Grapheme.partition (b.slice 0 first ++ s)
+  have at' := boundary_split (Grapheme.clusters (b.slice 0 first ++ s)).toList
+    (Grapheme.clusters (b.slice last b.length)).toList (fun g m => parts.2 g (by simpa using m))
+  rw [parts.1,← seam,String.utf8ByteSize_append] at at'
+  simp only [Array.toArray_toList,Array.length_toList] at at'
+  simp only [select]
+  rw [at']
+  apply Nat.min_eq_left
+  have size := congrArg List.length seam
+  simp only [List.length_append,Array.length_toList] at size
+  show _ ≤ (Grapheme.clusters (b.slice 0 first ++ s ++ b.slice last b.length)).size
+  omega
+
 /-- T-3. Every successful command produces a valid buffer. -/
 theorem apply_valid {b next : TextBuffer lim} {e : Edit} (_h : b.apply e = .ok next) :
     next.Valid := next.valid

@@ -209,14 +209,24 @@ theorem Available.activate (ok : Available root t p) (m : μ)
     perform root t.id .activate p = .ok (.message m) := by
   simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,tap,dispatch]; rfl
 
-/-- Every bounded replacement uses the actual editor handler. -/
+/-- Every bounded replacement uses the actual editor handler, except in a field for a secret. -/
 theorem Available.edit (ok : Available root t p) (value : String)
-    (size : value.utf8ByteSize ≤ lim.paragraphBytes)
+    (size : value.utf8ByteSize ≤ lim.paragraphBytes) (plain : t.source.handlers.secretInput = none)
     (f : String → μ) (edit : t.source.handlers.onChange = some f) :
     perform root t.id (.setValue value) p = .ok (.message (f value)) := by
   have bound : lim.check .paragraphBytes value.utf8ByteSize = .ok () :=
     (Limits.check_eq_ok_iff ..).mpr size
-  simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,edit,dispatch,bound]; rfl
+  simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,plain,edit,dispatch,bound]; rfl
+
+/-- No request sets the value of a field for a secret, under any policy. The error is the same for every
+value and every secret, and the size of the value is not looked at. -/
+theorem perform_secret (root t : LaidOut μ lim) (id : NodeId) (value : String) (p : Policy μ)
+    (one : (nodes root).filter (fun n => n.id == id) = [t])
+    (hidden : t.source.handlers.secretInput.isSome) :
+    perform root id (.setValue value) p = .error (.unsupported "unavailable accessibility action") := by
+  have shut : t.source.handlers.secretInput.isNone = false := by
+    cases h : t.source.handlers.secretInput <;> simp_all
+  simp [perform,one,supports,Action.kind,shut]
 
 /-- Discrete and continuous invocations share their exact adjustment,
 including the endpoint policy of the live handler. -/

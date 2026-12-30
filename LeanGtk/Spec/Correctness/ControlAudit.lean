@@ -61,13 +61,20 @@ def control_samples : Prop :=
 /-- PRIMARY SPEC
 When a keyboard or composition edit commits a bounded buffer, the changed
 notification and assistive replacement with the same text dispatch the
-same message, including any field-specific normalization (X-8). -/
+same message, including any field-specific normalization (X-8). A field for
+a secret is different on purpose: its user can edit it, and an assistive
+replacement is refused with one error, whatever the value and the secret are,
+because it would show whether the value is the secret (X-6). -/
 def control_edit : Prop :=
   ∀ (μ : Type) (lim : Limits) (root : LaidOut μ lim) (t : HitTarget μ lim)
       (p : A11y.Policy μ) (value : String) (f : String → μ),
     soundPath t → A11y.Available root t.node p → value.utf8ByteSize ≤ lim.paragraphBytes →
     t.handlers.onChange = some f →
     messages (run t (.changed value)) = [f value] ∧
-    A11y.perform root t.id (.setValue value) p = .ok (.message (f value))
+    (t.handlers.secretInput = none →
+      A11y.perform root t.id (.setValue value) p = .ok (.message (f value))) ∧
+    (t.handlers.secretInput.isSome →
+      A11y.perform root t.id (.setValue value) p =
+        .error (.unsupported "unavailable accessibility action"))
 
 end LeanGtk.Spec

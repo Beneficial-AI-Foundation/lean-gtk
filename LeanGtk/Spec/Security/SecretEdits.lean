@@ -1,4 +1,4 @@
-import LeanGtk.App.Runtime
+import LeanGtk.App.Windows
 
 /-! # What an edit of a password shows to others (Plan.md §4.9 X-6, §4.6 H-10)
 
@@ -71,5 +71,25 @@ def secret_refusal_harmless : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (s : Runtime.State σ μ lim) (e : HostInput μ ρ),
     (∀ now, e ≠ .clock now) →
     .secretRefused ∉ Commands.failures (Runtime.receiveInput p s e).errors (Runtime.receiveInput p s e).refused
+
+/-- PRIMARY SPEC
+X-6. A request from outside to give a field for a secret a new value, as assistive technology can make one
+(`Windows.Input.assist` with `setValue`). (1) No tree lists this action for such a field. (2) The request
+for such a field is refused, under every policy, with one and the same error for every value and every
+secret. (3) A program with windows that gets one, for a node that is such a field, is afterwards exactly as it
+was: no message waits, no window changed, and there is no error to see. Otherwise only the right guess for the whole
+secret would leave the caret and the undo history of the field as they were. -/
+def secret_assist : Prop :=
+  (∀ (μ : Type) (lim : Limits) (t : LaidOut μ lim) (focus : Option NodeId) (p : A11y.Policy μ),
+    t.source.handlers.secretInput.isSome → .setValue ∉ (A11y.describe focus p t).actions) ∧
+  (∀ (μ : Type) (lim : Limits) (root t : LaidOut μ lim) (id : NodeId) (value : String) (p : A11y.Policy μ),
+    (A11y.nodes root).filter (fun n => n.id == id) = [t] → t.source.handlers.secretInput.isSome →
+    A11y.perform root id (.setValue value) p = .error (.unsupported "unavailable accessibility action")) ∧
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (m : Windows.Machine σ μ ε ρ lim) (o : WindowRoster.Owner)
+    (birth : Nat) (expected : A11y.Entry) (value : String),
+    m.state.roster.owners ≠ [] →
+    (∀ w root node, m.state.windows[o]? = some w → w.host.route.root = some root →
+      node ∈ A11y.nodes root → node.id = expected.id → node.source.handlers.secretInput.isSome) →
+    Windows.accept m (.assist o ⟨birth,expected,.setValue value⟩) = .ok (m,[])
 
 end LeanGtk.Spec

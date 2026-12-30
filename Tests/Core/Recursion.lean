@@ -105,6 +105,10 @@ import LeanGtk.Backend.AtSpi.Bridge
 import LeanGtk.Backend.AtSpi.Interfaces
 import LeanGtk.Backend.Audio.Mac
 import LeanGtk.Backend.Audio.Null
+import LeanGtk.Backend.Authentication.Compositor
+import LeanGtk.Backend.Authentication.Desk
+import LeanGtk.Backend.Authentication.Link
+import LeanGtk.Backend.Authentication.Polkit
 import LeanGtk.Backend.DBus.Address
 import LeanGtk.Backend.DBus.Auth
 import LeanGtk.Backend.DBus.Client
@@ -693,10 +697,10 @@ private def tree : List (String × Bound) := [
   ("Transitions.scan",.levels),("TreeArena.pack",.levels)]
 
 private def app : List (String × Bound) := [
-  ("Latency.play",.statement),("Route.dealt",.statement),("Route.tellKeys",.replaced),
+  ("LaidOut.veil",.statement),("Latency.play",.statement),("Node.veil",.statement),("Retained.veil",.statement),("Route.dealt",.statement),("Route.tellKeys",.replaced),
   ("Runtime.needsCapture",.levels),("ScrollMotion.install",.levels),("Storage.Memory.run",.bucket),
   ("Vsync.run",.statement),("Vsync.timerRun",.statement),("WindowAnimation.Controls.stage",.bucket),
-  ("WindowRoster.advance",.bucket),("Windows.Machine.restrain",.bucket),("Windows.absorb",.bucket)]
+  ("WindowRoster.sole",.bucket),("Windows.Machine.restrain",.bucket),("Windows.absorb",.bucket)]
 
 private def events : List (String × Bound) := [
   ("A11y.collect",.levels),("A11y.preorder",.statement),("Box.snap",.levels),("DebugPaint.visit",.levels),
@@ -935,7 +939,7 @@ private def areas : List Area := [
   area% "macOS and Windows" [LeanGtk.Backend.Win,LeanGtk.Backend.Mac] desktop,
   area% "other parts of a backend" [LeanGtk.Backend.Headless,LeanGtk.Backend.HeadlessHistory,
     LeanGtk.Backend.Interface,LeanGtk.Backend.Jobs,LeanGtk.Backend.LateQueue,LeanGtk.Backend.PlatformCapabilities,
-    LeanGtk.Backend.Posix] []]
+    LeanGtk.Backend.Posix,LeanGtk.Backend.Authentication] []]
 
 -- The modules of the files below a directory.
 private def modulesOf (dir : System.FilePath) : IO (List String) := do

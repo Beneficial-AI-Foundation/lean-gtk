@@ -109,6 +109,10 @@ private def Socket.withFd {α : Type} (s : Socket) (f : UInt32 → IO α) : IO �
     if ← get then throw (.userError "closed local socket")
     f s.fd
 
+/-- For the native wait of another transport: the descriptor, which stays open until `f` returns. `f` may
+only wait for it and must not keep it. -/
+def Socket.lend {α : Type} (s : Socket) (f : UInt32 → IO α) : IO α := s.withFd f
+
 /-- Read up to 64 KiB. None means retry later, empty bytes mean EOF. -/
 def Socket.read (s : Socket) (limit : Nat) : IO (Option ByteArray) := do
   if limit == 0 then throw (.userError "empty read budget")

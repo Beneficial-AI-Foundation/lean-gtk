@@ -1,4 +1,5 @@
 import LeanGtk.Backend.Jobs
+import LeanGtk.Backend.LateQueue
 import LeanGtk.Backend.Wayland.Backend
 import LeanGtk.Backend.Wayland.History
 
@@ -22,6 +23,13 @@ What another program does at a pipe ends one transfer and is never an error of t
 right after a `poll` that found nothing to read, even if its time had come before: then one `poll` that does
 not wait goes first. So a release that has arrived ends the repeat. After a repeat the other work whose time
 has come goes first, so that a program that is slower than its keyboard still gets its timers and tasks.
+
+**Late answers** (`Backend/Jobs.lean`). A host with `Ops.jobs.arrived` ends the present or the next `poll`
+from another thread after it has put an answer where `arrived` finds it, and `poll` says nothing about it.
+Once the host has answered `.later` for the first time, the loop asks for one answer after every `poll`. If
+there was one, the next `poll` does not wait and the loop asks again (`LateEar`). So every message of the
+compositor and every pipe is still served between two answers, and nobody looks at the clock for them. A host
+that never answers `.later` is never asked.
 
 Run perform repeatedly. Store each completed state in a host reference
 so cleanup in finally sees the latest endpoint and task handles.
@@ -320,7 +328,8 @@ structure Stats where
   nothing to read, the owner failed or took too long, or the bytes were too many or no UTF-8. A text for
   another program counts once if that program did not take all of it: it went away, it took longer than
   `Limits.activationWindow`, its descriptor could not be written, or 8 others were being served. A text
-  that is still being taken when the run ends is not counted. -/
+  that is still being taken when the run ends is not counted. At the end the late answers that no effect
+  waited for, and the effects over the limit, are added (`Jobs.State.refused`). -/
   refused : Nat := 0
   /-- Why the first of them was. -/
   refusal : Option Error := none
@@ -384,6 +393,8 @@ structure State (σ μ ε ρ τ δ : Type) (lim : Limits) where
   -- When to look at the tasks again. It stands still while only pipes are ready.
   private jobAt : Option Instant := none
   private preferReply : Bool := false
+  -- Whether the host is to be asked for a late answer before the next wait.
+  private ear : LateEar := .asleep
   -- A repeat was made since the program last got the time by itself.
   private repeated : Bool := false
   private now : Instant := 0
@@ -580,7 +591,7 @@ def State.again (s : State σ μ ε ρ τ δ lim) : Result (State σ μ ε ρ τ
 -- before that.
 private def State.polled (s : State σ μ ε ρ τ δ lim) (wake job beat : Option Instant) (mask : UInt32)
     (sample : Instant) : Result (State σ μ ε ρ τ δ lim) := do
-  let s := {s with now := max s.now sample,jobAt := job}
+  let s := {s with now := max s.now sample,jobAt := job,ear := s.ear.heard s.jobs.deferred}
   let write := mask &&& 2 != 0
   let read := mask &&& 1 != 0
   let lost := mask &&& 4 != 0
@@ -661,13 +672,16 @@ private def State.idle (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (limits
   else if let some input := s.staged then .advance (State.step {s with staged := none} input)
   else if !s.probed && s.jobs.running then
     .job (s.jobs.probe fun jobs => .ok {s with jobs,probed := true})
+  else if s.ear == .woken then
+    .job (s.jobs.arrive fun jobs more => .ok {s with jobs,ear := .asked more})
   else if !s.received.isEmpty || (s.ready == .woke) || (s.preferReply && s.jobs.pending) then
     .advance s.clock
   else
     let job := if s.jobs.running then some (s.jobAt.getD (s.now+2000000)) else none
     let wake := [job,s.stopAt,s.out.wakeAt].reduceOption
     let beat := s.backend.repeatAt
-    .poll endpoint false (if s.jobs.pending then 0 else timeout s.now (beat.toList ++ (wake ++ limits)).min?)
+    .poll endpoint false (if s.jobs.pending || s.ear == .more then 0
+        else timeout s.now (beat.toList ++ (wake ++ limits)).min?)
       (s.polled (if s.jobs.pending then some s.now else wake.min?) job beat)
 
 /-- Select one native operation or one backend transition. Take a descriptor
@@ -701,7 +715,9 @@ def State.plan (state : State σ μ ε ρ τ δ lim) (sample : Instant) :
     return .poll endpoint true (timeout now limits.min?) (s.polled none s.jobAt none)
   if let cmd::rest := s.work then
     return .job (← s.jobs.issue cmd fun jobs => .ok {s with jobs,work := rest})
-  if let some code := s.out.exit then return .done {s.stats with code}
+  if let some code := s.out.exit then
+    return .done {s.stats with
+      code,refused := s.stats.refused + s.jobs.refused,refusal := s.stats.refusal <|> s.jobs.refusal}
   if let some what := s.backend.descriptor then
     if s.handled then return .advance s.serve
     if let .keymap size := what then
@@ -713,12 +729,61 @@ def State.plan (state : State σ μ ε ρ τ δ lim) (sample : Instant) :
       | .sink payload => s.answer endpoint payload
   return s.idle endpoint limits
 
+/-- With nothing left to send and no descriptor on its way, the loop waits only if it has asked for late
+answers since the last wait. After an answer it does not wait, but looks at the socket and asks again. So an
+answer after the last question finds the loop before or in its next `poll`, which the host then ends. -/
+theorem State.plan_hears (s : State σ μ ε ρ τ δ lim) (t : Instant) {e : δ} {w : Bool} {ms : UInt32} {resume}
+    (h : s.plan t = .ok (.poll e w ms resume)) :
+    s.batch.next.isSome = true ∨ s.backend.descriptor.isSome = true ∨
+      (s.ear ≠ .woken ∧ (s.ear = .more → ms = 0)) := by
+  cases sending : s.batch.next with
+  | some => exact .inl rfl
+  | none =>
+  cases coming : s.backend.descriptor with
+  | some => exact .inr (.inl rfl)
+  | none =>
+  refine .inr (.inr ?_)
+  simp only [State.plan,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw,sending,coming] at h
+  split at h
+  case h_2 => cases h
+  split at h; · cases h
+  split at h; · cases h
+  split at h; · cases h
+  split at h; · cases h
+  split at h
+  · have h := Except.ok.inj h
+    simp only [State.turn] at h
+    repeat' split at h
+    all_goals cases h
+  split at h; · cases h
+  split at h
+  · split at h <;> cases h
+  split at h; · cases h
+  have h := Except.ok.inj h
+  unfold State.idle at h
+  dsimp only at h
+  iterate 8
+    split at h
+    · cases h
+  rename_i quiet
+  split at h
+  · cases h
+  cases h
+  refine ⟨fun x => quiet (by rw [x]; rfl),fun x => ?_⟩
+  simp [x]
+
+/-- The approved user actions of the window, with the start of the clock that dates them. For a host that
+decides about effects (`Backend.State.presses`). -/
+def State.presses (s : State σ μ ε ρ τ δ lim) : Option (Instant × Activation.State) := s.backend.presses
+
 /-- Bindings in c/lgtk_wl_lean.c, plus a monotone nanosecond clock
 and the shared application task and effect interpreter. -/
 structure Ops (m : Type → Type) (μ ε ρ τ δ : Type) where
   now : m Instant
   connect : ByteArray → UInt32 → m δ
   close : δ → m Unit
+  /-- With `jobs.arrived`, another thread must be able to end this wait and the next one after it has handed
+  over an answer. That has no bit in the mask. -/
   poll : δ → Bool → UInt32 → m UInt32
   recv : δ → UInt32 → m (Option (ByteArray × UInt32))
   take : δ → UInt32 → m ByteArray
@@ -1841,6 +1906,13 @@ private theorem probe_yields {jobs : Jobs.State Unit μ ρ τ lim} {α : Type}
     simp only [Id.run,pure]
     split <;> exact ⟨_,rfl⟩
 
+private theorem arrive_yields {jobs : Jobs.State Unit μ ρ τ lim} {α : Type}
+    {resume : Jobs.State Unit μ ρ τ lim → Bool → α} {r : α}
+    (h : Desk.Yields (ε := ε) (jobs.arrive resume) r) : ∃ next more, r = resume next more := by
+  cases h
+  rename_i found
+  cases found <;> exact ⟨_,_,rfl⟩
+
 private theorem answer_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Calm s d) (ready : s.depth ≠ 0)
     (endpoint : δ) (payload : Clipboard.Payload lim) :
     d.Allows (s.answer endpoint payload) ∧
@@ -1917,6 +1989,13 @@ private theorem idle_track {s : State σ μ ε ρ τ δ lim} {d : Desk} (h : Cal
     rintro r e t ⟨⟩ same
     rename_i yields
     obtain ⟨_,rfl⟩ := probe_yields yields
+    cases same
+    exact Calm.track ⟨h.live,h.closing,h.mutations,h.settled⟩
+  split
+  · refine ⟨trivial,?_⟩
+    rintro r e t ⟨⟩ same
+    rename_i yields
+    obtain ⟨_,_,rfl⟩ := arrive_yields yields
     cases same
     exact Calm.track ⟨h.live,h.closing,h.mutations,h.settled⟩
   split
@@ -2796,6 +2875,12 @@ private theorem idle_paces (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (li
   · rintro d r e t ⟨⟩ same beats
     rename_i yields
     obtain ⟨_,rfl⟩ := probe_yields yields
+    cases same
+    exact beats
+  split
+  · rintro d r e t ⟨⟩ same beats
+    rename_i yields
+    obtain ⟨_,_,rfl⟩ := arrive_yields yields
     cases same
     exact beats
   split
@@ -3705,6 +3790,11 @@ private theorem project_idle (s : State σ μ ε ρ τ δ lim) (endpoint : δ) (
   · rintro _ _ _ ⟨⟩
     rename_i yields
     obtain ⟨_,rfl⟩ := probe_yields yields
+    exact .quiet rfl rfl (.refl _) rfl
+  split
+  · rintro _ _ _ ⟨⟩
+    rename_i yields
+    obtain ⟨_,_,rfl⟩ := arrive_yields yields
     exact .quiet rfl rfl (.refl _) rfl
   split
   · rintro _ _ _ ⟨⟩; exact project_clock _ _
@@ -4700,6 +4790,14 @@ private theorem idle_timing (endpoint : δ) (limits : List Instant) : Times s (s
     cases made
     exact still_timing rfl rfl
   split
+  · intro d t e answer
+    generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+    cases answer
+    rename_i yields
+    obtain ⟨_,_,rfl⟩ := arrive_yields yields
+    cases made
+    exact still_timing rfl rfl
+  split
   · refine ready_timing fun t ok => clock_timing ok ?_
     cases h : s.staged with
     | none => rfl
@@ -4779,6 +4877,13 @@ theorem plan_timing {sample : Instant} (ok : s.plan sample = .ok a) (answer : d.
   cases ok
   exact prior (idle_timing (s := x) _ _) rfl rfl rfl (Nat.le_max_left ..) answer
 
+-- A loop with nothing else to do does not read the socket: `poll` comes first.
+private theorem idle_receives {endpoint e : δ} {limits : List Instant} {cap : UInt32} {resume} :
+    s.idle endpoint limits ≠ .recv e cap resume := by
+  unfold State.idle
+  repeat' split
+  all_goals exact nofun
+
 /-- Bytes that arrive wait for a clock reading. The time of the loop is then at least the time that was read
 after they had arrived. -/
 theorem plan_arrival {sample now : Instant} {e : δ} {cap depth : UInt32} {resume} {bytes : ByteArray}
@@ -4814,9 +4919,7 @@ theorem plan_arrival {sample now : Instant} {e : δ} {cap depth : UInt32} {resum
       | contradiction
       | (have ok := Except.ok.inj ok; repeat' split at ok
          all_goals contradiction)
-  · unfold State.idle at ok
-    repeat' split at ok
-    all_goals cases ok
+  · exact absurd (Except.ok.inj ok) idle_receives
 
 /-- The loop starts without waiting bytes and without a waiting clock reading. -/
 theorem start_reading (ok : start p cfg mode = .ok s) : s.Prompt ∧ s.reading = none := by
@@ -5348,6 +5451,14 @@ private theorem idle_passes (endpoint : δ) (limits : List Instant) : Passing s 
     cases answer
     rename_i yields
     obtain ⟨_,rfl⟩ := probe_yields yields
+    cases made
+    exact ⟨still_passes rfl,rfl,rfl⟩
+  split
+  · intro d t e answer
+    generalize made : (Except.ok t : Result (State σ μ ε ρ τ δ lim)) = r' at answer
+    cases answer
+    rename_i yields
+    obtain ⟨_,_,rfl⟩ := arrive_yields yields
     cases made
     exact ⟨still_passes rfl,rfl,rfl⟩
   split
