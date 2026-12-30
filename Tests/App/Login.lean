@@ -369,6 +369,43 @@ private def survives (face : Face lim) : Bool := verdict do
   return harmless typed && harmless unfinished && harmless pasted &&
     ordinary.failures == [.limitExceeded .paragraphBytes 203 128]
 
+/-- What assistive technology can ask of the field that is there now. -/
+private def ask {p : Restricted.Profile} (s : Desk p String String Empty Unit) (request : A11y.Action) :
+    Result (Windows.Input String Unit) := do
+  let some w := s.machine.state.windows[a]? | throw (.notFound "window")
+  let some e := w.accessibility.bind (·.entries.find? fun e => e.id.kind == .textField) | throw (.notFound "field")
+  let some o := Lifecycle.owner? w.host.route.session e.id | throw (.notFound "owner")
+  return .assist a ⟨o.birth,e,request⟩
+
+/-- A request to set the value is refused for a secret, so a right guess of the whole secret looks like a
+wrong one. When it was allowed, the right guess left the caret at the beginning and the undo history, and a
+wrong one did not. An ordinary field takes the value. The other requests see no difference either, and the
+one for the focus works. -/
+private def assisted (face : Face lim) : Bool := verdict do
+  let after (text : String) (request : A11y.Action) := do
+    -- The secret is typed, so there is something to undo.
+    let (s,_) ← seen face "" (commit text ++ key .home)
+    let (s,out) ← play (saved "") s [← ask s request]
+    let past := (s.machine.state.windows[a]?.bind (·.host.route.editor)).map (·.input.history.past.length)
+    return (out,caret s,past,s.machine.state.model == text)
+  let guess ← after "abc" (.setValue "abc")
+  let long := String.ofList (List.replicate 200 'x')
+  let others : List A11y.Action := [.activate,.focus,.increment,.decrement,.minimum,.maximum,.pageUp,.pageDown,
+    .point ⟨20,110⟩,.wheel ⟨0,10⟩,.setValue "",.setValue long]
+  let same ← others.allM fun r => return (← after "abc" r) == (← after "x-c" r)
+  let plain : Program String String Empty Unit := {saved "" with
+    init := ("abc",[]), scene := fun s => Window "Field" (TextField "Name" ⟨s,id⟩)}
+  let (t,_) ← launch Login.profile plain face
+  let (t,out) ← play plain t [← ask t (.setValue "new")]
+  let p := saved "abc"
+  let (u,_) ← launch Login.profile p face
+  let (v,_) ← play p u [← ask u .focus]
+  let focused {q : Restricted.Profile} (s : Desk q String String Empty Unit) :=
+    (s.machine.state.windows[a]?.bind (·.host.route.focus)).isSome
+  return guess == (← after "xbc" (.setValue "abc")) && guess == (← after "ybc" (.setValue "abc")) &&
+    guess.1.all (fun s => s.processed == 0 && s.errors.isEmpty) && guess.2 == (some (0,0),some 2,true) && same &&
+    t.machine.state.model == "new" && out.any (·.processed == 1) && !focused u && focused v
+
 /-- The number of characters after an edit depends on how the new text joins its neighbours. -/
 private def joins (face : Face lim) : Bool := verdict do
   let count (text : String) (inputs : List (Windows.Input String Unit)) := do
@@ -403,7 +440,8 @@ def suite : Suite where
     let x6 ← expect "selection, copy, undo, composition, pointer and redraws" (quiet face)
     let x7 ← expect "every edit is told, and no movement" (told face)
     let x8 ← expect "a refusal of a secret is no failure" (survives face)
-    return x1+x2+x3+x4+x5+x6+x7+x8
+    let x9 ← expect "no request from outside sets a secret" (assisted face)
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9
 
 end Channels
 end Tests.App.Login

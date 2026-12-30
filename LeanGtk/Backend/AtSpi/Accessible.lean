@@ -57,11 +57,13 @@ def role : Role → UInt32 × String
   | .window => (69,"window")
 
 /-- State set, low word first. CHECKABLE and EXPANDABLE distinguish
-a false value from an absent property, including on hidden controls. -/
+a false value from an absent property, including on hidden controls. A password
+field is EDITABLE for its user, although no request can set its value. -/
 def states (e : Entry) : UInt32 × UInt32 :=
   let bit := fun (on : Bool) (i : UInt32) => if on then (1 : UInt32) <<< i else 0
+  let editable := e.actions.contains .setValue || e.role == .secureField && e.actions.contains .focus
   (bit (e.checked == some true) 4 ||| bit (e.expanded == some false) 5 |||
-   bit (e.actions.contains .setValue) 7 ||| bit (!e.disabled) 8 |||
+   bit editable 7 ||| bit (!e.disabled) 8 |||
    bit e.expanded.isSome 9 ||| bit (e.expanded == some true) 10 |||
    bit (e.actions.contains .focus) 11 ||| bit e.focused 12 ||| bit (!e.disabled) 24 |||
    bit (!e.hidden) 25 ||| bit (!e.hidden) 30, bit e.checked.isSome 9)

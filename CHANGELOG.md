@@ -13,6 +13,10 @@
   number, and the program goes on. Before, the error told how many bytes the password had and ended a native program. A
   `match` on every case of `Error` or `LimitKind` needs one or two more.
   [Who learns what about a password](docs/login-observer.md).
+* **Changed, password fields:** assistive technology and `A11y.perform` can no longer set the value of a `SecureField`. `setValue` is
+  refused with `Error.unsupported`, and the field does not list the action. A right guess for the whole password left the caret in
+  its place and a wrong one did not. The screen reader bridges never offered it. A test that filled a password this way now has to
+  type: focus the field and send `.text (.commit "…")`, as `App.type` of `UITest` does.
 * **Linux, aarch64:** `App.runSealed` starts a restricted program in a sandbox made of Landlock and seccomp, by the
   launcher `c/lgtk_launch.c`. `scripts/restricted-hello.sh` does it for the greeting.
   [What it does and does not enforce](docs/restricted-linux.md). `scripts/test-restricted.sh` attacks it.

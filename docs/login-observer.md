@@ -13,7 +13,7 @@ and [Tests/App/LoginObserver.lean](../Tests/App/LoginObserver.lean).
 > field shows and where the caret stands. He learns the number, order and kind of the inputs, and whether the
 > check accepted the password. He does not learn which characters were typed.
 
-This is **not yet proved** for a whole run. L1 to L4 are repaired, with the rest that L4 names below. L5 is open.
+This is **not yet proved** for a whole run. L1 to L5 are repaired, with the rest that L4 names below.
 
 ## Leaks found
 
@@ -25,7 +25,7 @@ L1 to L4 have a test in the suite `app.login.channels` that fails with the old c
 | L2 | A typed space scrolled the page if the field was inside a `ScrollView`. This showed the place of each space, and the field could lose the keyboard. Ordinary fields had the same fault. | Repaired in `Route.keys`: Space never scrolls while a field has the keyboard. |
 | L3 | An edit that leaves the text as it was sent no message to the program, and only one window was drawn instead of all. Whoever may type could select one character of a saved password, type a guess and see whether it was right, one character after the other. | Repaired in `Route.changed` and `Route.pasted`: the editor of a secret reports every insertion, deletion, undo and redo, also one that finds nothing to do. Movements of the caret report nothing. So the message follows from the key alone. |
 | L4 | The limit of a text counts bytes. Of two passwords with equally many characters one fitted and the other did not. The error named the exact number of bytes, and an error of typed text ended a native driver. | Repaired up to the rest below: public limits on the number of characters and on the bytes of one, one fixed error, and no driver ends with it. |
-| L5 | **Open.** `Windows.Input.assist` can set the value of a password field. If the new value is the text that the field holds, the editor stays, with its caret and its undo history. Any other value gives a new editor with the caret at the end. So one attempt shows whether a guess for the whole password is right. | Not repaired. No bridge reaches it: AT-SPI, AppKit and UI Automation refuse to set a password (`AtSpi/Interfaces`, `Mac/Ax`). A host of its own that calls `assist` does. No test in the suite yet. |
+| L5 | `Windows.Input.assist` could set the value of a password field. If the new value was the text that the field held, the editor stayed, with its caret and its undo history. Any other value gave a new editor with the caret at the end. So one attempt showed whether a guess for the whole password was right. | Repaired in `A11y.supports`: a field for a secret does not offer `setValue`. The request is refused for every value alike, and the program stays as it was (`secret_assist`). No bridge reached it before: AT-SPI, AppKit and UI Automation refuse to set a password. A host of its own that calls `assist` could. |
 
 The repairs of L3 and L4 are in [Event/SecretInput.lean](../LeanGtk/Event/SecretInput.lean) and hold for editors of
 secrets only. An ordinary field still reports changes only, and still gives the error with its numbers.
@@ -46,8 +46,6 @@ refused.
   the two limits of a secret must stay within `paragraphBytes`.
 * A program that itself puts more than 16 MiB into the field gets no editor for it. This depends on the bytes. If such
   a text is set while the field has the keyboard, the error comes from the new view and is a failure.
-* A new value that comes through `Windows.Input.assist` (`setValue`) is checked by `paragraphBytes` only, and one that is
-  too long is dropped without a message. No bridge of the toolkit sends one for a password (L5).
 * `UITest` stops at every error, also at a refusal. This is about tests, not about a running program.
 
 Not a leak of the field, but a trap for programs:
@@ -139,7 +137,7 @@ holds the secret, and must be shown to reach none of the other lines.
 | `text (.preedit _ _)`, `text (.replace _ _)` | text and cursor | the window |
 | `key` of a character or of Space, without Control, Alt or Meta | the character, the physical key, Shift as a modifier | press or release, repeat, the part in a dead-key sequence |
 | `pasted` | the text | window and ticket |
-| `assist` with a new value for the field | the value | the request |
+| `assist` with a new value for the field | nothing: the value does not matter, as every value is refused (L5) | everything |
 | everything else | nothing | everything |
 
 This holds **only while the password field has the keyboard**. On a button, Space presses and "x" does not. So the
