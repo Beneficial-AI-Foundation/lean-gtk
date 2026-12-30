@@ -402,6 +402,106 @@ theorem finish_tells {R : HitTarget μ lim → Prop} {s : State μ lim} (held : 
     refine ⟨fun _ no => (nomatch no),?_⟩
     simpa [finish] using held h rfl
 
+/-- **One event gives at most one press.** First a holder that is gone hears that its press is cancelled. Then the event itself
+has at most one target. -/
+theorem step_once (ctx : Context μ lim) (s : State μ lim) (now : Nat) (e : Event) : ∃ xs ys,
+    (step ctx s now e).deliveries = xs ++ ys ∧ (∀ d ∈ xs, ∃ b, d.signal = .cancel b) ∧ ys.length ≤ 1 := by
+  refine ⟨(repair ctx s).deliveries,(route ctx now e (repair ctx s).state).deliveries,rfl,?_,?_⟩
+  · cases s with
+    | none => simp [repair,idle]
+    | some h =>
+      unfold repair
+      dsimp only
+      split
+      · simp [finish]
+      · simp
+  · have idles (p : Point) (e : Event) : (observeIdle ctx p e).deliveries.length ≤ 1 := by
+      unfold observeIdle; split <;> simp [idle]
+    have ends (t : State μ lim) : (finish t).deliveries.length ≤ 1 := by cases t <;> simp [finish,idle]
+    have pick (c : Prop) [Decidable c] {t : Option Token} {a b : Batch μ lim t} (x : a.deliveries.length ≤ 1)
+        (y : b.deliveries.length ≤ 1) : (if c then a else b).deliveries.length ≤ 1 := by split <;> assumption
+    generalize (repair ctx s).state = t
+    unfold route
+    refine pick _ (ends t) ?_
+    cases t with
+    | none =>
+      have starts (p : PointerEvent) (b : UInt8) : (start ctx now p b).deliveries.length ≤ 1 := by
+        unfold start
+        split
+        · exact Nat.zero_le 1
+        · exact Nat.le_refl 1
+      cases e.raw with
+      | pointer p =>
+        dsimp only
+        cases p.action with
+        | down b => exact pick _ (Nat.zero_le 1) (starts _ _)
+        | up => exact Nat.zero_le 1
+        | _ => exact idles _ _
+      | scroll p => exact idles _ _
+      | _ => exact Nat.zero_le 1
+    | some h =>
+      have held (p : PointerEvent) (y : Bool) : (heldPointer ctx h now p y).deliveries.length ≤ 1 := by
+        unfold heldPointer
+        extract_lets
+        cases p.action with
+        | up => exact pick _ (Nat.le_refl 1) (pick _ (ends _) (Nat.le_refl 1))
+        | _ => exact Nat.le_refl 1
+      cases e.raw with
+      | pointer p => exact held _ _
+      | scroll p => exact Nat.le_refl 1
+      | _ => exact Nat.zero_le 1
+
+/-- **Only a press presses.** A step whose event is not one of a button that goes down gives no press. -/
+theorem step_lifted (ctx : Context μ lim) (s : State μ lim) (now : Nat) (e : Event)
+    (no : ∀ p b, e.raw = .pointer p → p.action ≠ .down b) : ∀ d ∈ (step ctx s now e).deliveries, ∀ b p, d.signal ≠ .down b p := by
+  have idles (p : Point) (e : Event) : ∀ d ∈ (observeIdle ctx p e).deliveries, ∀ b p, d.signal ≠ .down b p := by
+    unfold observeIdle; split <;> simp [idle]
+  have ends (t : State μ lim) : ∀ d ∈ (finish t).deliveries, ∀ b p, d.signal ≠ .down b p := by
+    cases t <;> simp [finish,idle]
+  have pick (c : Prop) [Decidable c] {t : Option Token} {a b : Batch μ lim t}
+      (x : ∀ d ∈ a.deliveries, ∀ b p, d.signal ≠ .down b p) (y : ∀ d ∈ b.deliveries, ∀ b p, d.signal ≠ .down b p) :
+      ∀ d ∈ (if c then a else b).deliveries, ∀ b p, d.signal ≠ .down b p := by split <;> assumption
+  have one {t : Held μ lim} {sig : Signal} (h : ∀ b p, sig ≠ .down b p) :
+      ∀ d ∈ [(⟨t.recipient,sig⟩ : Delivery μ lim)], ∀ b p, d.signal ≠ .down b p := by simpa using h
+  intro d mem
+  rcases List.mem_append.mp (show d ∈ (repair ctx s).deliveries ++ (route ctx now e (repair ctx s).state).deliveries from mem)
+    with mem | mem
+  · cases s with
+    | none => simp [repair,idle] at mem
+    | some h =>
+      unfold repair at mem
+      dsimp only at mem
+      split at mem
+      · exact ends _ d mem
+      · simp at mem
+  · revert d
+    suffices ∀ d ∈ (route ctx now e (repair ctx s).state).deliveries, ∀ b p, d.signal ≠ .down b p from fun d _ mem => this d mem
+    generalize (repair ctx s).state = t
+    unfold route
+    refine pick _ (ends t) ?_
+    cases t with
+    | none =>
+      cases kind : e.raw with
+      | pointer p =>
+        dsimp only
+        cases act : p.action with
+        | down b => exact absurd act (no p b kind)
+        | up => exact fun _ no => (nomatch no)
+        | _ => exact idles _ _
+      | scroll p => exact idles _ _
+      | _ => exact fun _ no => (nomatch no)
+    | some h =>
+      have held (p : PointerEvent) (y : Bool) : ∀ d ∈ (heldPointer ctx h now p y).deliveries, ∀ b p, d.signal ≠ .down b p := by
+        unfold heldPointer
+        extract_lets
+        cases p.action with
+        | up => exact pick _ (one (by simp)) (pick _ (ends _) (one (by simp)))
+        | _ => exact one (by simp)
+      cases e.raw with
+      | pointer p => exact held _ _
+      | scroll p => exact one (by simp)
+      | _ => exact fun _ no => (nomatch no)
+
 theorem repair_tells {R : HitTarget μ lim → Prop} (ctx : Context μ lim)
     (tree : ∀ t ∈ HitTarget.frontToBack ctx.root, R t) {s : State μ lim} (held : Holds R s) :
     (repair ctx s).Tells R := by

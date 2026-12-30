@@ -102,6 +102,18 @@ private theorem routeText_kept (token : Option UserActivation) (plain : cfg.Plai
       (entered x).act (ed.input.step (entered x))
     rwa [ed.endLocal_text,ed.endLocal_stale] at this
 
+/-- **The key does not move the keyboard to another view.** It is not Tab, or it belongs to a Compose sequence. -/
+def Stays (s : State μ lim α) (k : KeyEvent) : Prop := tab s k = false ∨ (k.composition == .plain) = false
+
+/-- A key that is released, or outside of a sequence, is not Tab. -/
+theorem Stays.other {s : State μ lim α} {k : KeyEvent} (stays : Stays s k) (alone : k.down = false ∨ (k.composition == .plain) = true) :
+    tab s k = false := by
+  rcases stays with no | no
+  · exact no
+  · rcases alone with up | yes
+    · unfold tab; rw [up]; rfl
+    · rw [no] at yes; cases yes
+
 /-- **A key that is not for the text**, but for Tab. -/
 private theorem others_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
     (here : s.editor = some ed) {k : KeyEvent} (stays : tab s k = false) :
@@ -201,17 +213,20 @@ private theorem multiline_skips (cfg : Config μ lim α) (alone : activeEditor s
 
 /-- **`Route.routeEvent` for a key**, but for Tab. -/
 private theorem routeKey_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
-    (here : s.editor = some ed) {k : KeyEvent} (stays : tab s k = false) :
+    (here : s.editor = some ed) {k : KeyEvent} (stays : Stays s k) :
     Kept N E ed.input.buffer.text ed.stale (routeEvent (cfg.during token) s ⟨.key k,false⟩) := by
   have some_ : s.editor.isSome = true := by rw [here]; rfl
   rw [routeEvent_key,multiline_skips _ (telling.alone some_)]
   simp only [Bool.false_eq_true,↓reduceIte]
   unfold physical
   split
-  · exact keys_kept token plain telling here stays
+  · rename_i up
+    exact keys_kept token plain telling here (stays.other (.inl (by simpa using up)))
   · split
-    · have := keys_kept token plain (s := {s with editor := s.editor.map Editor.endLocal}) (ed := ed.endLocal)
-        (telling.other rfl rfl rfl rfl (by rw [Option.isSome_map])) (by rw [here]; rfl) stays
+    · rename_i alone
+      have := keys_kept token plain (s := {s with editor := s.editor.map Editor.endLocal}) (ed := ed.endLocal)
+        (telling.other rfl rfl rfl rfl (by rw [Option.isSome_map])) (by rw [here]; rfl)
+        (stays.other (.inr alone))
       rwa [ed.endLocal_text,ed.endLocal_stale] at this
     · rw [here]
       dsimp only
@@ -299,7 +314,7 @@ private theorem fieldAnswer_kept (token : Option UserActivation) (plain : cfg.Pl
 
 /-- **`Route.answer`** for a text, and for a key other than Tab. -/
 private theorem answer_kept (token : Option UserActivation) (plain : cfg.Plain N) (telling : s.Telling N E cfg)
-    (here : s.editor = some ed) {e : RawEvent} (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ tab s k = false) :
+    (here : s.editor = some ed) {e : RawEvent} (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ Stays s k) :
     Kept N E ed.input.buffer.text ed.stale (answer (cfg.during token) token s ⟨e,false⟩) := by
   rcases kind with ⟨x,rfl⟩ | ⟨k,rfl,stays⟩
   · change Kept N E _ ed.stale (receive (cfg.during token) s ⟨.text x,false⟩)
@@ -313,10 +328,10 @@ private theorem answer_kept (token : Option UserActivation) (plain : cfg.Plain N
     · rw [eq]
       exact fieldAnswer_kept token plain telling here live _ action
 
-/-- **A text, or a key other than Tab.** After it the field has the text that it had, or the last edit brings the program the
+/-- **A text, or a key other than Tab.** Tab in a Compose sequence belongs to the sequence. After it the field has the text that it had, or the last edit brings the program the
 new one. -/
 theorem native_kept (plain : cfg.Plain N) (telling : s.Telling N E cfg) (here : s.editor = some ed) (now : Instant)
-    {e : RawEvent} (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ tab s k = false) :
+    {e : RawEvent} (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ Stays s k) :
     Kept N E ed.input.buffer.text ed.stale (native cfg s now e) := by
   have lets : Lets lim s.stream e := by
     rcases kind with ⟨_,rfl⟩ | ⟨_,rfl,_⟩ <;> exact ⟨rfl,rfl,fun no => by cases no⟩
@@ -438,7 +453,7 @@ private theorem others_none (cfg : Config μ lim α) (none_ : s.editor = none) {
     · exact none_
 
 private theorem routeEvent_none (cfg : Config μ lim α) (none_ : s.editor = none) {e : RawEvent}
-    (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ tab s k = false) : (routeEvent cfg s ⟨e,false⟩).state.editor = none := by
+    (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ Stays s k) : (routeEvent cfg s ⟨e,false⟩).state.editor = none := by
   have kept (e : Event) := (multiline_kept cfg s e).1.trans none_
   rcases kind with ⟨x,rfl⟩ | ⟨k,rfl,stays⟩
   · cases alone : activeEditor s with
@@ -449,7 +464,8 @@ private theorem routeEvent_none (cfg : Config μ lim α) (none_ : s.editor = non
   · rw [routeEvent_key]
     split
     · exact kept _
-    · have stays : tab (multilineInput cfg s ⟨.key k,false⟩).2.state k = false := by
+    · have stays : Stays (multilineInput cfg s ⟨.key k,false⟩).2.state k := by
+        refine stays.imp_left fun stays => ?_
         cases active : activeEditor s with
         | none => rw [multiline_skips cfg active]; exact stays
         | some =>
@@ -470,14 +486,16 @@ private theorem routeEvent_none (cfg : Config μ lim α) (none_ : s.editor = non
         exact others_none cfg (s := {s with keyboard := board}) none_ stays
       unfold physical
       split
-      · exact ordinary none_ stays
+      · rename_i up
+        exact ordinary none_ (stays.other (.inl (by simpa using up)))
       · split
-        · exact ordinary (by rw [none_]; rfl) stays
+        · rename_i alone
+          exact ordinary (by rw [none_]; rfl) (stays.other (.inr alone))
         · rw [none_]; exact none_
 
 /-- **Without an editor of one line** these inputs make none. -/
 theorem native_none (cfg : Config μ lim α) (none_ : s.editor = none) (now : Instant) {e : RawEvent}
-    (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ tab s k = false) : (native cfg s now e).state.editor = none := by
+    (kind : (∃ x, e = .text x) ∨ ∃ k, e = .key k ∧ Stays s k) : (native cfg s now e).state.editor = none := by
   have lets : Lets lim s.stream e := by
     rcases kind with ⟨_,rfl⟩ | ⟨_,rfl,_⟩ <;> exact ⟨rfl,rfl,fun no => by cases no⟩
   rw [native_one cfg s now lets]

@@ -556,6 +556,47 @@ private def shows (face : Face lim) (u : User) : Result (Bool × Bool) := do
   let a ← run face (fun _ => .accepted) u.acts
   return (a.all fun m => (drawable m).1,a.any fun m => (drawable m).2)
 
+/-- What `login_step_level` asks when an event may move the keyboard, and of the timers. Each native event is offered to the machine
+that it meets in the run. The answers: no message waits in a window and the screen shows the text of the program
+(`Login.Shown`), and no timer has an edit; how many of the events may move the keyboard; whether one meets a password that is
+not empty and another text would be noticed. -/
+private def moving (face : Face lim) (check : String → Login.Outcome) (acts : List Act) : Result (Bool × Nat × Bool) := do
+  let mut fine := true
+  let mut count := 0
+  let mut full := false
+  for n in [:acts.length] do
+    let some (.input (.native o e)) := acts[n]? | continue
+    let some m := (← run face check (acts.take n)).getLast? | throw (.notFound "machine")
+    let (m,_) ← Windows.accept m (.native o e)
+    let some w := m.state.windows[o]? | throw (.notFound "window")
+    let texts := if w.host.route.behind then [] else (w.host.route.root.map texts).getD []
+    let shown (text : String) := texts.all (· == text)
+    let edits := w.host.commands.timers.entries.any fun t => match t.message with | .typed .. => true | _ => false
+    fine := fine && w.host.queue.items.isEmpty && shown m.state.model.secret.fieldText && !edits
+    let moves : Bool := match e with
+      | .key k => Route.tab w.host.route k && k.composition == .plain
+      | .text _ => false
+      | _ => true
+    if moves then
+      count := count + 1
+      full := full || texts.any (!·.isEmpty) && !shown (m.state.model.secret.fieldText ++ "a")
+  return (fine,count,full)
+
+/-- Tab, the pointer, and the loss of the keyboard and its return, after the letters. -/
+private def shifting (face : Face lim) (u : User) : Result (List Act) := do
+  let some r := ((← run face (fun _ => .refused) (letters u)).getLast?).bind field | throw (.notFound "field")
+  return letters u ++ (key .tab ++ key .tab 9 {shift := true}) ++ (gestures r).map fun e => .input (.native main e)
+
+/-- Runs in which the keyboard leaves the password field and comes back stay related and show the same. The last answer is
+whether the field had no editor for a while and then one with a text. -/
+private def shifted (face : Face lim) (u v : User) : Result (Bool × Bool) := do
+  let a ← run face (fun _ => .refused) (← shifting face u)
+  let b ← run face (fun _ => .refused) (← shifting face v)
+  let texts := a.map fun m => (Login.typing m main).map fun ed => ed.input.buffer.text
+  let left := (texts.dropWhile (fun t => !(t.any (!·.isEmpty)))).dropWhile (·.isSome)
+  return (a.length == b.length && (a.zip b).all (fun (m,n) => agree m n) && carets a == carets b,
+    left.any fun t => t.any (!·.isEmpty))
+
 /-- The suite. -/
 def suite : Suite where
   name := "app.login.relation"
@@ -614,6 +655,13 @@ def suite : Suite where
     let x30 ← expect "a window that was opened again with an old view knows that it is old, and shows no difference"
       ((← reopened "xyz") == some (true,true,true))
     let x31 ← expect "control: another length is noticed there" ((← reopened "wxyz").map (·.1) == some false)
-    return x29+x30+x31+x26+x27+x28+x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23+x24+x25
+    let x32 ← expect "an event that may move the keyboard meets the text of the program on the screen, and no timer has an edit"
+      ([ada,bob].all fun u => match (do moving face (fun _ => .refused) (← shifting face u)) with
+        | .ok (fine,count,full) => fine && count > 8 && full
+        | .error _ => false)
+    let x33 ← expect "the keyboard leaves the password field and comes back in both runs" ((shifted face ada bob).toOption == some (true,true))
+    let x34 ← expect "control: one more character is noticed there" ((shifted face ada
+      {bob with letters := bob.letters ++ [('q',70,false)]}).toOption.map (·.1) == some false)
+    return x32+x33+x34+x29+x30+x31+x26+x27+x28+x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23+x24+x25
 
 end Tests.App.LoginRelation

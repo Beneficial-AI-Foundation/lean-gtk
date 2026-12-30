@@ -514,6 +514,36 @@ theorem adjust_gives {Q : μ → Prop} {n : LaidOut μ lim} (h : n.source.handle
   obtain ⟨f,has,said⟩ := Option.bind_eq_some_iff.mp said
   exact h.onAdjust f a m has said
 
+/-- **A view without handlers for taps, adjustments and the pointer over it says nothing**, but to a new text. -/
+theorem controls_mute {slot : Slot μ lim} (tap : slot.node.source.handlers.onTap = none)
+    (fix : slot.node.source.handlers.onAdjust = none) (over : slot.node.source.handlers.onHover = none) (target : NodeId)
+    {sig : Signal} (other : ∀ x, sig ≠ .changed x) : (controls target sig slot).message = none := by
+  have quiet (a : Adjustment) : (adjust slot.node a).message = none := by simp only [adjust,fix]; rfl
+  unfold controls
+  split
+  · rfl
+  split
+  · split
+    · exact quiet _
+    · rfl
+  · exact quiet _
+  · exact tap
+  · split
+    · exact tap
+    · split
+      · unfold adjustKey
+        split
+        · rfl
+        · cases keyAdjustment _ with
+          | none => rfl
+          | some a => exact quiet a
+      · rfl
+  · exact absurd rfl (other _)
+  · split
+    · dsimp only; rw [over]; rfl
+    · rfl
+  · rfl
+
 /-- The ordinary handler says only what the handlers of the view say. -/
 theorem controls_gives {Q : μ → Prop} {slot : Slot μ lim} (h : slot.node.source.handlers.Gives Q) (target : NodeId)
     (sig : Signal) {m : μ} (said : (controls target sig slot).message = some m) : Q m := by
