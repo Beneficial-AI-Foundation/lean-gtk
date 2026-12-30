@@ -3,7 +3,9 @@
 This is the specification for [section 4](../review/PLAN.md#4-password-confidentiality) of the verification
 campaign (X-6, C-5). It was written before the proofs. It says what an observer of a sign-in program sees,
 what he may learn from it, and which of this is proved, tested or open. The program is
-[App/Login.lean](../LeanGtk/App/Login.lean). The tests are in [Tests/App/Login.lean](../Tests/App/Login.lean).
+[App/Login.lean](../LeanGtk/App/Login.lean). The observer is
+[App/LoginObserver.lean](../LeanGtk/App/LoginObserver.lean). The tests are in [Tests/App/Login.lean](../Tests/App/Login.lean)
+and [Tests/App/LoginObserver.lean](../Tests/App/LoginObserver.lean).
 
 **The claim that the milestone aims at:**
 
@@ -83,13 +85,13 @@ holds the secret, and must be shown to reach none of the other lines.
 
 | Channel | Where | What of the secret it has today | Rule and evidence |
 |---|---|---|---|
-| Messages (`text.set`) | `SecureField`, `Route.changed`, `Route.pasted`, `Windows.Output.processed` | The whole text. In general a program can send it anywhere (`review/Boundary.lean`). | Trusted. `Login.Msg.typed` wraps it as `Secret`. The **number** of messages reaches the loops (X11 asks whether `processed` is empty): equal, since L3 is repaired (`secret_typed`, `field_paste_once`; keys are tested). On Wayland `Config.controls` gives the messages to a function of the host. The host of this program must leave it out. |
+| Messages (`text.set`) | `SecureField`, `Route.changed`, `Route.pasted`, `Windows.Output.processed` | The whole text. In general a program can send it anywhere (`review/Boundary.lean`). | Trusted. `Login.Msg.typed` wraps it as `Secret`. The **number** of messages reaches the loops (X11 asks whether `processed` is empty): equal, since L3 is repaired (`secret_typed`, `field_paste_once`; keys are tested). [A check](probes/login-observer.lean) lists who reads the messages. On Wayland `Config.controls` gives the messages to a function of the host. The host of this program must leave it out. |
 | Model | `Login.Model.secret` | The whole text | Trusted. `Login.step_public`: the public part depends on it only through the check. |
 | Retained view | `Handlers.secretInput`, a function in `State.tree`, `Route.State.root`, `State.declared` | The whole text | Trusted. All other properties are masked: `secret_values`, `Secret.field_props`. |
 | Editor and undo history | `Route.State.editor` | Every former text, up to `Limits.undo` steps | Trusted. Every command records a step, also one that changes nothing, so the number of steps is public. It goes when the field loses the keyboard or its identity. |
 | Composition and dead keys | `TextInput.composition`, `Editor.compose` | Unfinished text. No field of one line draws it. | Trusted. Preedit is not in the picture, so its length is not visible either. |
 | Pressed keys | `Route.State.stream` | The key that is held now | Trusted. It goes with the release. |
-| Validated events | `Windows.Output.events` | Keys and texts | Trusted: the loops of the four backends do not read it. 4a.observe has to state this. |
+| Validated events | `Windows.Output.events` | Keys and texts | Trusted: in this library only functions that serve statements read it, and no driver does. [A check](probes/login-observer.lean) goes through all definitions and finds planted readers. What an embedding host does with it is its own matter. |
 | Rest of an input | `Machine.todo`, message queue | Messages with the text | Trusted, empty after the last turn of an input. |
 | Logical histories | `Windows.History`, `X11/History` | Everything | Exist in proofs only. No production code writes them. |
 | Selection by pointer | `Route.cursor` | Nothing: it uses the bullets | Equal |
@@ -124,9 +126,9 @@ holds the secret, and must be shown to reach none of the other lines.
 | Primary selection | Absent. No code of the runtime offers it for a selection in a field. | Review; the class would be the same |
 | Paste | Public request. The answer is a secret input. | `field_paste_private`, `field_paste_once`, `profile_paste_input`, `profile_paste_completion` |
 | Read by the program | Absent | Class not granted; `profile_clipboard_callback` |
-| Drag, URI, notification, dialog, announcement | Absent | Class not granted; `profile_resume_allowed`, `x11_profile_prefix_allowed` |
-| Application effects, tasks, files, sound | Absent: the type of effects is `Empty`, and tasks are not granted | The same statements, and the types |
-| Commands of the program | Absent: `update` returns no command | By definition of `Login.program`. A statement like `hello_no_commands` is missing. |
+| Drag, URI, notification, dialog, announcement | Absent | Class not granted; `login_channels` for whole runs, `x11_profile_prefix_allowed` |
+| Application effects, tasks, files, sound | Absent: the type of effects is `Empty`, and tasks are not granted | `login_channels`, and the types |
+| Commands of the program | Absent: `update` returns no command | `login_no_commands` |
 | Input methods | A secret editor is not offered to one | `mac_input_public`, `win_input_public`, `ibus_adapter_checked`. The Wayland backend has no input method. |
 
 ## The secret inputs
@@ -175,7 +177,8 @@ the reader, not a boundary.
 | One edit | `secret_edit_class`, `secret_typed`, `secret_refusal_harmless`, `field_paste_once`, `field_paste_refused` | messages of the keys for deletion, undo and redo: tested only |
 | One field, one picture | `secret_fields`, `secret_values` | the configured accessibility, other controls beside it |
 | No copy | `secret_copy`, `field_copy_secret`, `scoped_copy_secret` | – |
-| Requests by class | `profile_*`, `launch_handoff_allowed` | an instance for `Login.program` |
+| Requests by class | `profile_*`, `launch_handoff_allowed`, and for the sign-in program `login_channels` | – |
+| The observer | `observe`, `login_observer_complete`, `login_observer_trusted` | – |
 | One update | `Login.step_public`, `forgets`, `signOut_forgets` | – |
 | The editor in two runs | – | equal caret, count and success for related edits (4b.edit) |
 | One turn of the runtime | – | `login_public_step` |
@@ -186,28 +189,28 @@ After sign-out the **model** is that of a program that never had a password, up 
 numbers of user actions and the clock have moved on. These are public. The test takes every text that can still be
 reached through views, editor and history, and finds none.
 
-## Proposed types
+## The observer
+
+`LoginObserver.observe` gives what one entry of a history shows. It has the pictures, titles, window options and errors
+in full, the accessibility trees with the configured policy, every request with its content, and the kind of
+the call with the reason for a refused one. Runs are compared entry by entry, so their length counts, and the exit
+status and the errors show how a run ends (`look_failures`).
+
+It leaves out the messages except for their number, the events, and the state of the machine that the lines "trusted"
+name. `login_observer_complete` says that nothing else is missing from an output. Of a request that the sign-in program
+cannot have it keeps the class alone (`Request.other`), and `login_channels` says that none occurs in a run.
+
+The tests plant a leak in each channel and look for it: a title, an error, only the number in an error, a
+scheduled action, the number of messages, a second window that shows the secret, a window that opens, the end of the
+program, and a refused request.
+
+**The observer sees one process from the driver's side.** What the backend makes of an output, such as the requests to the
+display server, is not in it. The check above shows that no driver looks at the events. How the visible parts of an
+output become requests is reviewed, not proved.
+
+## Proposed types for 4b
 
 ```lean
-/-- Everything that leaves one entry of a history, except the lines "trusted" above. -/
-structure LoginObserver where
-  processed : Nat                                    -- how many messages, not which
-  frames : Array Windows.Frame                       -- pictures, titles, options, focus
-  trees : List (Owner × Option A11y.Tree)            -- with the configured policy
-  records : List (Owner × Option Capability × Option Error)
-  slot : Option (Owner × Option Capability)          -- the request in the clipboard slot
-  cancelled : Array (Owner × TaskId)
-  added : List Owner
-  removed : List Owner
-  pointers : List (Owner × PointerShape)
-  errors : Array Error
-  refused : Array Error
-  plan : Scheduler.Plan
-  exit : Option UInt32
-  busy : Bool                                        -- another turn follows
-
-def observe : Windows.History.Entry Model Msg Empty Unit lim → LoginObserver
-
 /-- What an edit does to the visible part of a text. Defined with `TextBuffer.apply`, so it speaks about
 the reference editor and not about an output of the runtime. -/
 structure Shape where
@@ -236,8 +239,7 @@ def login_public_trace : Prop :=
   ASCII characters within the limit the shape depends on the lengths alone. This gives the example that
   related and different inputs exist.
 * `Shape` has no field "the text has changed". It would hide a return of L3.
-* Titles and errors must stay in the observer as they are. A comparison of their number alone would have missed L4.
 * `check` is the same function in both runs. The runs need equal answers at every `submit`, not equal passwords.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
   is public.
-* The order is: 4a.observe, 4b, 4b.edit, 4b.frame, 4b.step, 4c.
+* The order is: 4b, 4b.edit, 4b.frame, 4b.step, 4c.
