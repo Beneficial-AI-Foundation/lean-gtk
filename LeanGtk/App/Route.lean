@@ -8049,6 +8049,14 @@ theorem news_gives {subs : List (Sub μ)} (given : ∀ s ∈ subs, s.Gives Q) :
 theorem native_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) (raw : RawEvent) : (native cfg s now raw).Says P Q := batch_says given gives h now [raw]
 
+/-- A cut that a host refuses is heard by the subscriptions alone. -/
+theorem refusedCut_says (given : cfg.Gives Q) {s : State μ lim α} (h : s.Every P) (now : Instant) (k : KeyEvent)
+    (f : LiveField μ lim) (hit : cutTarget? s k = some f) : (refusedCut cfg s now k f hit).Says P Q := by
+  refine ⟨by exact h,fun m mem => ?_⟩
+  simp only [Output.messages,refusedCut,unheard,List.map_map] at mem
+  obtain ⟨said,here,rfl⟩ := List.mem_map.mp mem
+  exact subscribed_gives given.subscriptions _ _ said here
+
 /-- The loss of the pointing device. -/
 theorem cancelPointer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) : (cancelPointer cfg s now).Says P Q :=

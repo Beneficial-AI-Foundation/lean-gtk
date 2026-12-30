@@ -1,4 +1,5 @@
 import LeanGtk.A11y.Tree
+import LeanGtk.Tree.Origin
 
 /-! # Accessibility actions against the current presentation (Plan.md §4.9 X-1, X-4, X-8)
 
@@ -249,5 +250,34 @@ theorem Available.adjust (ok : Available root t p) (a : Action) (op : Adjustment
   · rcases wheel _ rfl with h | h <;>
       simp [perform,ok.unique,supports,Action.kind,ok.shown,ok.enabled,ok.ordinary,
         issued,dispatch,handler,h] <;> rfl
+
+private theorem preorder_part {t u : LaidOut μ lim} (mem : u ∈ preorder t) : Nested.Part t u := by
+  induction t using Nested.induct with | step t ih =>
+  rw [preorder,List.mem_cons,List.mem_flatMap] at mem
+  rcases mem with rfl | ⟨c,_,mem⟩
+  · exact .self
+  · exact (ih c.val (Array.mem_toList_iff.mpr c.property) mem).up (Array.mem_toList_iff.mpr c.property)
+
+/-- A message that assistive technology asks for is one of the handlers of the view (review/PLAN.md §4b.inv). -/
+theorem performTransaction_gives {P : Handlers μ → Prop} {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q)
+    {root : LaidOut μ lim} (h : root.Every P) {id : NodeId} {a : Action} {policy : Policy μ} {m : μ}
+    {animation : Option Animation} (ok : performTransaction root id a policy = .ok (.message m,animation)) : Q m := by
+  have plain := transaction_reply root id a policy
+  rw [ok] at plain
+  obtain ⟨t,mem,_,_,_,_,said⟩ := perform_ok root id a policy (.message m) plain.symm
+  have own := gives _ (h t (preorder_part (nodes_eq root ▸ mem))).own
+  cases a <;> dsimp only at said
+  all_goals first
+    | contradiction
+    | (obtain ⟨m',has,eq⟩ := Option.map_eq_some_iff.mp said
+       cases eq
+       obtain ⟨f,on,said⟩ := Option.bind_eq_some_iff.mp has
+       exact own.onAdjust f _ _ on said)
+    | (obtain ⟨m',has,eq⟩ := Option.map_eq_some_iff.mp said
+       cases eq
+       exact own.onTap _ has)
+    | (obtain ⟨f,has,eq⟩ := Option.map_eq_some_iff.mp said.2
+       cases eq
+       exact own.onChange f _ has)
 
 end LeanGtk.A11y
