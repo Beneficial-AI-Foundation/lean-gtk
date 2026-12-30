@@ -37,6 +37,8 @@ structure ContextAlike (accept : Retained μ → Bool) (c d : Context μ lim) : 
   left : c.accept = accept
   right : d.accept = accept
   primary : c.primary = d.primary
+  slop : c.slop = d.slop
+  tapLimit : c.tapLimit = d.tapLimit
 
 variable {accept : Retained μ → Bool} {c d : Context μ lim}
 
@@ -114,6 +116,8 @@ structure Config.Unread (cfg : Config μ lim α) : Prop where
   onGesture : ∀ (t : HitTarget μ lim) a, cfg.onGesture t.veil a = cfg.onGesture t a
   observe : ∀ gate {c d : Grab.Context μ lim} now p, Grab.ContextAlike cfg.accept c d →
     cfg.observe gate c now p = cfg.observe gate d now p
+  permit : ∀ gate {c d : Grab.Context μ lim} now {u v : HitTarget μ lim} p, Grab.ContextAlike cfg.accept c d →
+    u.veil = v.veil → cfg.permit gate c now u p = cfg.permit gate d now v p
 
 /-- It holds while one event is handled, too. -/
 theorem Config.Unread.during {cfg : Config μ lim α} (unread : cfg.Unread) (token : Option UserActivation) :
@@ -144,7 +148,7 @@ theorem context_alike (cfg : Config μ lim α) {s t : State μ lim α} (same : s
   cases x : s.root <;> cases y : t.root <;> rw [x,y] at trees <;>
     simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at trees
   · exact .none
-  · exact .some ⟨trees,same.session,rfl,rfl,rfl⟩
+  · exact .some ⟨trees,same.session,rfl,rfl,rfl,rfl,rfl⟩
 
 /-! ## Joining outputs -/
 

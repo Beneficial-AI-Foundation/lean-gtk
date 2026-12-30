@@ -690,56 +690,80 @@ private theorem typed_escape {k : KeyEvent} (typed : types k = true) : (k.down &
   simp only [types,Bool.and_eq_true] at typed
   cases l : k.logical <;> simp [l] at typed ⊢
 
+/-- The two keys are the same, or both type a character. -/
+theorem EventAlike.pair {s t : State μ lim α} {k l : KeyEvent} (keys : EventAlike s t (.key k) (.key l)) :
+    k = l ∨ k.down = l.down ∧ k.repeat = l.repeat ∧ types k = true ∧ types l = true := by
+  cases keys with
+  | same => exact .inl rfl
+  | release key => exact key.other.imp_right fun p => ⟨key.down,key.again,p.1,p.2.1⟩
+  | press _ _ key => exact key.other.imp_right fun p => ⟨key.down,key.again,p.1,p.2.1⟩
+
+/-- Both issue a token for the program or neither does. -/
+theorem EventAlike.observed {s t : State μ lim α} {k l : KeyEvent} (keys : EventAlike s t (.key k) (.key l))
+    (a : Activation.State) : a.observe ⟨.key k,false⟩ = a.observe ⟨.key l,false⟩ := by
+  rcases keys.pair with rfl | ⟨down,again,_⟩
+  · rfl
+  · simp only [Activation.State.observe,Activation.genuine,down,again]
+    rfl
+
+/-- The same pair of keys at another time. -/
+theorem EventAlike.at_ {s t : State μ lim α} {e f : RawEvent} (event : EventAlike s t e f) (v w : Validator.State)
+    (a b : Activation.State) :
+    EventAlike {s with stream := v,activation := a} {t with stream := w,activation := b} e f := by
+  cases event with
+  | same _ elsewhere => exact .same _ elsewhere
+  | release key up => exact .release ⟨key.down,key.again,key.part,key.other⟩ up
+  | press field field' key does => exact .press field field' ⟨key.down,key.again,key.part,key.other⟩ does
+  | text field field' does => exact .text field field' does
+
+/-- **`Route.answer` for a key**: a clipboard key of the live field, or the ordinary way. -/
+theorem answerKey_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α}
+    (blind : cfg.Blind) (deaf : cfg.Deaf) {s t : State μ lim α} (same : s.Alike t) (left : s.Every (Speaks lim r))
+    (right : t.Every (Speaks lim r)) (seated : s.Seated) (fielded : s.Fielded) (token : Option UserActivation) {k l : KeyEvent}
+    (keys : EventAlike s t (.key k) (.key l)) :
+    (answer (cfg.during token) token s ⟨.key k,false⟩).Alike r (answer (cfg.during token) token t ⟨.key l,false⟩) := by
+  have pair := keys.pair
+  rw [answer_key,answer_key]
+  have rest : (receive (cfg.during token) s ⟨.key k,false⟩).Alike r (receive (cfg.during token) t ⟨.key l,false⟩) := by
+    have escape : (k.down && k.logical == .escape) = (l.down && l.logical == .escape) := by
+      rcases pair with rfl | ⟨_,_,typed,typed'⟩
+      · rfl
+      · rw [typed_escape typed,typed_escape typed']
+    have kept : carried (cfg.during token) s = carried (cfg.during token) t := carried_alike blind same
+    rw [receive_key,receive_key,← escape,← kept]
+    generalize (if (k.down && k.logical == .escape) = true then none else carried (cfg.during token) s) = drop
+    refine routeKey_alike refl blind deaf token (same.carry drop) left right seated
+      ⟨fielded.one,fielded.field⟩ ?_
+    cases keys with
+    | same _ elsewhere => exact .same _ elsewhere
+    | release key up => exact .release ⟨key.down,key.again,key.part,key.other⟩ up
+    | press field field' key does => exact .press field field' ⟨key.down,key.again,key.part,key.other⟩ does
+  have live := live_alike same
+  rcases pair with rfl | ⟨_,_,typed,typed'⟩
+  · cases fieldChord k with
+    | none => exact rest
+    | some action =>
+      cases x : s.liveField <;> cases y : t.liveField <;> rw [x,y] at live <;> cases live
+      · exact rest
+      · rename_i fields
+        exact fieldAnswer_alike refl (blind.during token) token k.repeat same fields action
+  · rw [typed_chord typed,typed_chord typed']
+    exact rest
+
 /-- **`Route.native` for a key.** -/
 theorem nativeKey_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α}
     (blind : cfg.Blind) (deaf : cfg.Deaf) {s t : State μ lim α} (same : s.Alike t) (left : s.Every (Speaks lim r))
     (right : t.Every (Speaks lim r)) (seated : s.Seated) (fielded : s.Fielded) (now : Instant) {k l : KeyEvent}
     (keys : EventAlike s t (.key k) (.key l)) : (native cfg s now (.key k)).Alike r (native cfg t now (.key l)) := by
   have lets (v : Validator.State) (k : KeyEvent) : Lets lim v (.key k) := ⟨rfl,rfl,fun no => by cases no⟩
-  have pair : k = l ∨ k.down = l.down ∧ k.repeat = l.repeat ∧ types k = true ∧ types l = true := by
-    cases keys with
-    | same => exact .inl rfl
-    | release key => exact key.other.imp_right fun p => ⟨key.down,key.again,p.1,p.2.1⟩
-    | press _ _ key => exact key.other.imp_right fun p => ⟨key.down,key.again,p.1,p.2.1⟩
-  have observed (a : Activation.State) : a.observe ⟨.key k,false⟩ = a.observe ⟨.key l,false⟩ := by
-    rcases pair with rfl | ⟨down,again,_⟩
-    · rfl
-    · simp only [Activation.State.observe,Activation.genuine,down,again]
-      rfl
-  refine native_alike same now (lets _ k) (lets _ l) observed (fun _ => rfl) rfl ?_ ?_
+  refine native_alike same now (lets _ k) (lets _ l) keys.observed (fun _ => rfl) rfl ?_ ?_
   · rw [deaf.subscriptions,deaf.subscriptions]
     exact ⟨rfl,fun _ _ _ no => by cases no⟩
-  · generalize ((s.activation.tick lim now).observe ⟨.key k,false⟩).2 = token
+  · have clock : s.activation = t.activation := same.part (·.activation)
     have ticked := same.at_ (s.activation.tick lim now)
-    have clock : s.activation = t.activation := same.part (·.activation)
-    rw [answer_key,answer_key,← clock]
-    have rest : (receive (cfg.during token) {s with activation := s.activation.tick lim now} ⟨.key k,false⟩).Alike r
-        (receive (cfg.during token) {t with activation := s.activation.tick lim now} ⟨.key l,false⟩) := by
-      have escape : (k.down && k.logical == .escape) = (l.down && l.logical == .escape) := by
-        rcases pair with rfl | ⟨_,_,typed,typed'⟩
-        · rfl
-        · rw [typed_escape typed,typed_escape typed']
-      have kept := carried_alike blind ticked
-      have kept : carried (cfg.during token) {s with activation := s.activation.tick lim now} =
-          carried (cfg.during token) {t with activation := s.activation.tick lim now} := kept
-      rw [receive_key,receive_key,← escape,← kept]
-      refine routeKey_alike refl blind deaf token (ticked.carry _) left right seated ⟨fielded.one,fielded.field⟩ ?_
-      cases keys with
-      | same _ elsewhere => exact .same _ elsewhere
-      | release key up => exact .release ⟨key.down,key.again,key.part,key.other⟩ up
-      | press field field' key does => exact .press field field' ⟨key.down,key.again,key.part,key.other⟩ does
-    have live := live_alike ticked
-    rcases pair with rfl | ⟨_,_,typed,typed'⟩
-    · cases fieldChord k with
-      | none => exact rest
-      | some action =>
-        cases x : State.liveField {s with activation := s.activation.tick lim now} <;>
-          cases y : State.liveField {t with activation := s.activation.tick lim now} <;> rw [x,y] at live <;> cases live
-        · exact rest
-        · rename_i fields
-          exact fieldAnswer_alike refl (blind.during token) token k.repeat ticked fields action
-    · rw [typed_chord typed,typed_chord typed']
-      exact rest
+    rw [← clock]
+    exact answerKey_alike refl blind deaf ticked left right seated ⟨fielded.one,fielded.field⟩ _
+      (keys.at_ s.stream t.stream (s.activation.tick lim now) (s.activation.tick lim now))
 
 /-- **`Route.refusedCut`.** Only a public text can be cut, so both runs refuse the same text. -/
 theorem refusedCut_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) (cfg : Config μ lim α) {s t : State μ lim α}

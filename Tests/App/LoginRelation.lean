@@ -1,6 +1,7 @@
 import LeanGtk.App.LoginObserver
 import LeanGtk.App.LoginRelation
 import LeanGtk.App.LoginRoute.Present
+import LeanGtk.App.LoginRoute.Whole
 import Tests.Kit.Suite
 
 /-! # Two runs of the sign-in program stay related (Plan.md §4.9 X-6, review/PLAN.md §4b)
@@ -295,6 +296,86 @@ private def late (face : Face lim) (known first second : String) : Result (Bool 
     LoginObserver.look .resume {} m == LoginObserver.look .resume {} n,
     LoginObserver.look .resume a m' == LoginObserver.look .resume b n')
 
+/-! ## The pointer in the password field
+
+Both users have typed three characters. Then they do the same with the pointer. -/
+
+/-- The frame of the password field on the screen. -/
+private def field (m : Machine) : Option Rect := do
+  let w ← m.state.windows[main]?
+  let root ← w.host.route.root
+  let t ← (HitTarget.frontToBack root).find? fun t => t.handlers.secretInput.isSome
+  return t.node.frame
+
+/-- A place in the field: this many pixels from its left end, at half its height. -/
+private def spot (r : Rect) (x : Nat) : Point := ⟨⟨r.x0.units + x*64⟩,⟨(r.y0.units + r.y1.units)/2⟩⟩
+
+private def mouse (p : Point) (action : PointerAction) : RawEvent := .pointer {action,position := p}
+
+/-- One press, a second and a third at the same place, one near the end of the field, a drag over the bullets and out of the field,
+the wheel, a pinch, a press during unfinished text, the loss of the input while the button is held, and a press beside
+the field. -/
+private def gestures (r : Rect) : List RawEvent :=
+  let click (x : Nat) := [mouse (spot r x) (.down 1),mouse (spot r x) (.up 1)]
+  [mouse (spot r 12) .enter,mouse (spot r 14) .move] ++ click 14 ++ click 14 ++ click 14 ++ click 42 ++ click 22 ++
+  [mouse (spot r 8) (.down 1),mouse (spot r 18) .move,mouse (spot r 26) .move,mouse ⟨⟨0⟩,⟨0⟩⟩ .move,
+    mouse (spot r 120) .move,mouse (spot r 120) (.up 1)] ++
+  [.scroll {position := spot r 14,delta := ⟨⟨0⟩,⟨640⟩⟩},
+    .magnify {phase := .began,position := spot r 14},.magnify {phase := .ended,position := spot r 14}] ++
+  [.text (.preedit "x" 1)] ++ click 14 ++ [.text .cancel] ++
+  [mouse (spot r 8) (.down 1),mouse (spot r 22) .move,.window (.focus false),.window (.focus true)] ++ click 14 ++ click 100
+
+private def letters (u : User) : List Act := key .tab ++ u.letters.flatMap fun (c,k,s) => type c k s
+
+/-- The run. The field is as wide as its bullets, so its place is that after the last letter. -/
+private def pointing (face : Face lim) (u : User) (more : List Act := []) : Result (List Machine) := do
+  let some r := ((← run face (fun _ => .refused) (letters u ++ more)).getLast?).bind field | throw (.notFound "field")
+  run face (fun _ => .refused) (letters u ++ more ++ (gestures r).map fun e => .input (.native main e))
+
+/-- The anchor and the caret of the password, in every machine. -/
+private def carets (ms : List Machine) : List (Option (Nat × Nat)) := ms.map fun m =>
+  (Login.typing m main).map fun ed => (ed.input.buffer.anchor,ed.input.buffer.caret)
+
+/-- The runs stay related and have the same carets. These go to several places, and some bullets are selected. -/
+private def pointed (face : Face lim) (u v : User) : Result Bool := do
+  let a ← pointing face u
+  let b ← pointing face v
+  let places := (carets a).filterMap id
+  return a.length == b.length && (a.zip b).all (fun (m,n) => agree m n) && carets a == carets b &&
+    (places.map (·.2)).eraseDups.length > 2 && places.any (fun (x,y) => x != y)
+
+/-- One more character, and a press near the end of the field shows it. -/
+private def longer (face : Face lim) (u v : User) : Result Bool := do
+  let a ← pointing face u
+  let b ← pointing face v (type 'q' 70)
+  let places (ms : List Machine) := (carets ms).filterMap fun o => o.map (·.2)
+  return (places a).all (· ≤ 3) && ((places b).drop 24).contains 4
+
+/-! ## A group of events -/
+
+/-- The route of the main window after the letters, and what a group of events makes of it. -/
+private def grouped (face : Face lim) (u : User) (es : Rect → List RawEvent) :
+    Result (Option (TextInput.Outline × Nat × Nat × List Error)) := do
+  let some m := (← run face (fun _ => .refused) (letters u)).getLast? | throw (.notFound "machine")
+  let some r := field m | throw (.notFound "field")
+  let some w := m.state.windows[main]? | throw (.notFound "window")
+  let out := Route.call (Host.routing (μ := Login.Msg) (lim := lim) {} []) w.host.route (.batch w.host.clock.now (es r))
+  return out.state.editor.map fun ed => (ed.input.outline,out.emissions.length,out.events.length,out.errors)
+
+/-- A press, a character, a drag, and the correction of a selection, all in one group. -/
+private def group (c : Char) (second : String) (r : Rect) : List RawEvent :=
+  [mouse (spot r 14) .enter,mouse (spot r 14) (.down 1),mouse (spot r 14) (.up 1),
+    .key {physical := 71,logical := .character c,down := true},.text (.commit second),
+    mouse (spot r 8) (.down 1),mouse (spot r 22) .move,mouse (spot r 22) (.up 1),
+    .key {physical := 9,logical := .backspace,down := true}]
+
+/-- Two groups whose events may take each other's place have the same effect. If one text has a character more, they have not. -/
+private def together (face : Face lim) (u v : User) : Result (Bool × Bool) := do
+  let a ← grouped face u (group 'q' "q")
+  let b ← grouped face v (group 'w' "é")
+  let c ← grouped face v (group 'w' "wé")
+  return (a.isSome && a == b,a == c)
+
 /-- The characters between these two that are not plain. -/
 private def rough (first last : Nat) : List Nat :=
   (List.range' first (last+1-first)).filter fun n => !decide (PlainChar (Char.ofNat n))
@@ -332,6 +413,11 @@ def suite : Suite where
     let x16 ← expect "a new view keeps the editor of the password in both runs or in neither" (good (keeps face ada bob))
     let x17 ← expect "control: with the view of the other user the editor is made anew and the caret moves"
       (good (swapped face ada bob))
-    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17
+    let x18 ← expect "presses, drags, the wheel and a pinch in the password field do the same in both runs"
+      (good (pointed face ada bob))
+    let x19 ← expect "control: one more character is seen by a press at the end of the field" (good (longer face ada bob))
+    let x20 ← expect "a group of events does the same in both runs, and a longer text in it does not"
+      ((together face ada bob).toOption == some (true,false))
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20
 
 end Tests.App.LoginRelation

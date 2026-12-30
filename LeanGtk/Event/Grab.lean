@@ -1131,4 +1131,194 @@ theorem refresh_none (ctx : Context μ lim) (r : Recipient μ lim) : refresh ctx
   · rename_i gone
     exact ⟨fun _ => .inl gone,fun _ => rfl⟩
 
+/-! ## No private text decides who gets the pointer (review/PLAN.md §4b) -/
+
+/-- Another private text in a view that gets events. -/
+def Recipient.cover (g : String → String) (r : Recipient μ lim) : Recipient μ lim := {r with target := r.target.cover g}
+
+/-- The same in a press. -/
+def Held.cover (g : String → String) (h : Held μ lim) : Held μ lim := {h with recipient := h.recipient.cover g}
+
+/-- The same in a delivery. -/
+def Delivery.cover (g : String → String) (d : Delivery μ lim) : Delivery μ lim := {d with recipient := d.recipient.cover g}
+
+/-- Two contexts that differ in private texts alone, and in nothing that decides about a press. -/
+structure Context.Same (g : String → String) (a b : Context μ lim) : Prop where
+  root : a.root.cover g = b.root.cover g
+  session : a.session.Same b.session
+  accept : a.accept = b.accept
+  blind : ∀ r, b.accept (r.cover g) = b.accept r
+  primary : a.primary = b.primary
+  slop : a.slop = b.slop
+  tapLimit : a.tapLimit = b.tapLimit
+
+/-- Two results that differ in private texts alone. -/
+structure Batch.Same (g : String → String) {i j : Option Token} (a : Batch μ lim i) (b : Batch μ lim j) : Prop where
+  state : a.state.map (Held.cover g) = b.state.map (Held.cover g)
+  deliveries : a.deliveries.map (Delivery.cover g) = b.deliveries.map (Delivery.cover g)
+
+section
+variable {g : String → String} {a b : Context μ lim}
+
+private theorem owner_same {r q : Recipient μ lim} (same : r.cover g = q.cover g) : r.owner = q.owner := by
+  have name (r : Recipient μ lim) : (r.cover g).owner = r.owner :=
+    congrArg (Lifecycle.Owner.mk · r.birth) (LaidOut.cover_id ..)
+  rw [← name r,same,name]
+
+/-- The front view for a press. -/
+theorem pick_same (same : a.Same g b) (p : Point) : (pick a p).map (Recipient.cover g) = (pick b p).map (Recipient.cover g) := by
+  have one (c : Context μ lim) (left : c.accept = b.accept) : (pick c p).map (Recipient.cover g) =
+      (hitTest (c.root.cover g) p b.accept).bind fun t =>
+        if soundPath t then (Lifecycle.owner? c.session t.id).map fun o => ⟨t,o.birth⟩ else none := by
+    rw [hitTest_cover g _ _ _ same.blind]
+    unfold pick
+    rw [left]
+    cases hitTest c.root p b.accept with
+    | none => rfl
+    | some t =>
+      simp only [Option.bind_eq_bind,Option.bind_some,Option.map_some,EventDispatch.soundPath_cover,
+        show (t.cover g).id = t.id from LaidOut.cover_id ..]
+      cases soundPath t <;> cases Lifecycle.owner? c.session t.id <;> rfl
+  rw [one a same.accept,one b rfl,same.root]
+  simp only [same.session.owner]
+
+private theorem idle_same {s t : State μ lim} (same : s.map (Held.cover g) = t.map (Held.cover g)) :
+    (idle s).Same g (idle t) := ⟨same,rfl⟩
+
+theorem finish_same {s t : State μ lim} (same : s.map (Held.cover g) = t.map (Held.cover g)) :
+    (finish s).Same g (finish t) := by
+  cases s <;> cases t <;> simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at same
+  · exact ⟨rfl,rfl⟩
+  · have views : _ = _ := congrArg (·.recipient) same
+    have button : _ = _ := congrArg (·.button) same
+    dsimp only [Held.cover] at views button
+    exact ⟨rfl,by simp only [finish,List.map_cons,List.map_nil,Delivery.cover,views,button]⟩
+
+theorem repair_same (same : a.Same g b) {s t : State μ lim} (held : s.map (Held.cover g) = t.map (Held.cover g)) :
+    (repair a s).Same g (repair b t) := by
+  cases s <;> cases t <;> simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at held
+  · exact ⟨rfl,rfl⟩
+  rename_i h k
+  have views : h.recipient.cover g = k.recipient.cover g := congrArg (·.recipient) held
+  have found : (refresh a h.recipient).map (Recipient.cover g) = (refresh b k.recipient).map (Recipient.cover g) :=
+    refresh_same same.root same.session same.accept same.blind (congrArg (·.target) views) (congrArg (·.birth) views)
+  have one (c : Context μ lim) (h : Held μ lim) (o) (is : refresh c h.recipient = o) :
+      (repair c (some h)).state = o.map (fun r => {h with recipient := r}) ∧
+        (repair c (some h)).deliveries = match o with | some _ => [] | none => [⟨h.recipient,.cancel h.button⟩] := by
+    unfold repair
+    dsimp only
+    split <;> rename_i found <;> cases found.symm.trans is <;> exact ⟨rfl,rfl⟩
+  cases x : refresh a h.recipient <;> cases y : refresh b k.recipient <;> rw [x,y] at found <;>
+    simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at found
+  · have ended := finish_same (g := g) (s := some h) (t := some k) (congrArg some held)
+    exact ⟨by rw [(one a h _ x).1,(one b k _ y).1]; rfl,by rw [(one a h _ x).2,(one b k _ y).2]; exact ended.deliveries⟩
+  · rename_i u v
+    refine ⟨?_,by rw [(one a h _ x).2,(one b k _ y).2]⟩
+    rw [(one a h _ x).1,(one b k _ y).1]
+    have next := congrArg (fun x : Held μ lim => some {x with recipient := v.cover g}) held
+    simp only [Option.map_some,Held.cover,found] at next ⊢
+    exact next
+
+private theorem config_same (same : a.Same g b) : config a = config b := by
+  simp only [config,same.primary,same.slop,same.tapLimit]
+
+private theorem observe_same (same : a.Same g b) (p : Point) (e : Event) :
+    (observeIdle a p e).Same g (observeIdle b p e) := by
+  have found := pick_same same p
+  unfold observeIdle
+  split <;> split <;> first
+    | (rename_i x _ y; rw [x,y] at found)
+    | (rename_i x _ _ y; rw [x,y] at found)
+  all_goals simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at found
+  · exact ⟨rfl,rfl⟩
+  · exact ⟨rfl,by simp only [List.map_cons,List.map_nil,Delivery.cover,found]⟩
+
+private theorem start_same (same : a.Same g b) (now : Nat) (p : PointerEvent) (n : UInt8) :
+    (start a now p n).Same g (start b now p n) := by
+  have found := pick_same same p.position
+  unfold start
+  split <;> split <;> first
+    | (rename_i x _ y; rw [x,y] at found)
+    | (rename_i x _ _ y; rw [x,y] at found)
+  all_goals simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at found
+  · exact ⟨rfl,rfl⟩
+  · exact ⟨by simp only [Option.map_some,Held.cover,found,config_same same],
+      by simp only [List.map_cons,List.map_nil,Delivery.cover,found]⟩
+
+private theorem track_same {h k : Held μ lim} (held : h.cover g = k.cover g) (next : Gesture.Press.State) (sig : Signal)
+    (obs : observation sig) : (track h next sig obs).Same g (track k next sig obs) := by
+  have views : h.recipient.cover g = k.recipient.cover g := congrArg (·.recipient) held
+  refine ⟨?_,by simp only [track,List.map_cons,List.map_nil,Delivery.cover,views]⟩
+  exact congrArg (fun x : Held μ lim => some {x with gesture := next}) held
+
+private theorem pointer_same (same : a.Same g b) {h k : Held μ lim} (held : h.cover g = k.cover g) (now : Nat)
+    (p : PointerEvent) (y : Bool) : (heldPointer a h now p y).Same g (heldPointer b k now p y) := by
+  have views : h.recipient.cover g = k.recipient.cover g := congrArg (·.recipient) held
+  have button : h.button = k.button := congrArg (·.button) held
+  have gesture : h.gesture = k.gesture := congrArg (·.gesture) held
+  have stamp : h.downTimeMs = k.downTimeMs := congrArg (·.downTimeMs) held
+  have over : (pick a p.position).map Recipient.owner = (pick b p.position).map Recipient.owner := by
+    have found := pick_same same p.position
+    cases x : pick a p.position <;> cases y : pick b p.position <;> rw [x,y] at found <;>
+      simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at found
+    exact congrArg some (owner_same found)
+  have click : control h.recipient.target = control k.recipient.target := by
+    have one (t : HitTarget μ lim) : control (t.cover g) = control t := by
+      simp only [control,HitTarget.cover,LaidOut.cover_source,Retained.cover_kind]
+    rw [← one h.recipient.target,← one k.recipient.target]
+    exact congrArg (fun r : Recipient μ lim => control r.target) views
+  have time : tapTime h now p.gestureTimeMs = tapTime k now p.gestureTimeMs := by simp only [tapTime,gesture,stamp]
+  unfold heldPointer
+  dsimp only
+  simp only [time,config_same same,same.primary,gesture,button,over,owner_same views,click]
+  cases p.action with
+  | up n =>
+    dsimp only
+    split
+    · exact track_same held ..
+    split
+    · exact finish_same (congrArg some held)
+    · exact ⟨rfl,by simp only [List.map_cons,List.map_nil,Delivery.cover,views]⟩
+  | _ => exact track_same held ..
+
+private theorem route_same (same : a.Same g b) (now : Nat) (e : Event) {s t : State μ lim}
+    (held : s.map (Held.cover g) = t.map (Held.cover g)) : (route a now e s).Same g (route b now e t) := by
+  unfold route
+  split
+  · exact finish_same held
+  cases s <;> cases t <;> simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at held
+  · cases e.raw with
+    | pointer p =>
+      dsimp only
+      cases p.action with
+      | down n =>
+        dsimp only
+        by_cases made : e.synthetic = true
+        · simp only [made,↓reduceIte]; exact idle_same rfl
+        · simp only [made]; exact start_same same ..
+      | up => exact idle_same rfl
+      | _ => exact observe_same same ..
+    | scroll p => exact observe_same same ..
+    | _ => exact idle_same rfl
+  · rename_i h k
+    cases e.raw with
+    | pointer p => exact pointer_same same held ..
+    | scroll p =>
+      have gesture : h.gesture = k.gesture := congrArg (·.gesture) held
+      have stamp : h.downTimeMs = k.downTimeMs := congrArg (·.downTimeMs) held
+      have time : scrollTime h now = scrollTime k now := by simp only [scrollTime,gesture,stamp]
+      dsimp only
+      rw [time,config_same same,gesture]
+      exact track_same held ..
+    | _ => exact idle_same (congrArg some held)
+
+/-- **One event goes to the same views**, whatever the private texts are, and the press after it is the same. -/
+theorem step_same (same : a.Same g b) {s t : State μ lim} (held : s.map (Held.cover g) = t.map (Held.cover g)) (now : Nat)
+    (e : Event) : (step a s now e).Same g (step b t now e) := by
+  have first := repair_same same held
+  have next := route_same same now e first.state
+  exact ⟨next.state,by simp only [step,Batch.thenDo,List.map_append,first.deliveries,next.deliveries]⟩
+
+end
+
 end LeanGtk.Grab

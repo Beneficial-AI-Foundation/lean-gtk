@@ -94,7 +94,7 @@ theorem Magnify.repair_alike {accept : Retained μ → Bool} {c d : Grab.Context
   have views : h.recipient.veil = k.recipient.veil := congrArg (·.recipient) held
   have last : h.last = k.last := congrArg (·.last) held
   have found := Grab.refresh_alike (accept := names) (c := {c with accept := names}) (d := {d with accept := names})
-    (fun v => by simp only [names,Retained.veil_handlers,Handlers.veil]) ⟨same.root,same.session,rfl,rfl,same.primary⟩ views
+    (fun v => by simp only [names,Retained.veil_handlers,Handlers.veil]) ⟨same.root,same.session,rfl,rfl,same.primary,same.slop,same.tapLimit⟩ views
   unfold repair
   dsimp only
   cases x : Grab.refresh {c with accept := names} h.recipient <;>
@@ -344,7 +344,7 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
   have contexts : Grab.ContextAlike cfg.accept
       {root := x,session := (installed cfg s now x).session,accept := cfg.accept}
       {root := y,session := (installed cfg t now y).session,accept := cfg.accept} :=
-    ⟨trees,next.session,rfl,rfl,rfl⟩
+    ⟨trees,next.session,rfl,rfl,rfl,rfl,rfl⟩
   have pinches := Magnify.repair_alike contexts same.pinch
   have says : (Lifecycle.step s.session (some x.source)).2 = (Lifecycle.step t.session (some y.source)).2 :=
     Lifecycle.events_alike same.ids same.callbacks next.ids next.callbacks

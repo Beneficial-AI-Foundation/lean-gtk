@@ -25,7 +25,8 @@ theorem login_route_keys : Spec.login_route_keys := by
 
 theorem login_route_run : Spec.login_route_run := fun _ _ _ _ _ _ _ host run brings o w here =>
   have := Unicode.lineEndsAlone
-  ⟨((Login.keeps host run brings).windows o w here).1.1.1,run.seated here,Login.fielded run here⟩
+  ⟨((Login.keeps host run brings).windows o w here).1.1.1,run.seated here,Login.fielded run here,
+    Login.plain run here⟩
 
 theorem login_route_refused_cut : Spec.login_route_refused_cut := fun cfg _ _ now k same =>
   ⟨cutTarget_alike same k,fun _ _ hit hit' => refusedCut_alike .same cfg same now k hit hit'⟩
@@ -47,5 +48,15 @@ theorem login_route_time : Spec.login_route_time := fun _ _ _ same =>
 
 theorem login_route_present : Spec.login_route_present := fun _ _ _ now _ _ blind unread focus same trees keeps =>
   present_alike .same blind unread focus same now trees keeps
+
+theorem login_route_pointer : Spec.login_route_pointer := fun _ _ _ now blind unread same =>
+  ⟨fun _ kind => nativeSpatial_alike .same blind unread same now kind,cancelPointer_alike .same blind unread same now⟩
+
+theorem login_route : Spec.login_route := by
+  have := Unicode.lineEndsAlone
+  intro lim cfg s t k o a b quiet same left right calls
+  have out := call_alike .same (quiet.blind []) (quiet.unread []) (quiet.focusBlind []) quiet.deaf same
+    ⟨left.every.mono fun _ h => h.speaks,left.seated,left.plain⟩ (right.every.mono fun _ h => h.speaks) calls
+  exact ⟨out,deadline_alike out.state,call_ready left a,call_ready right b⟩
 
 end LeanGtk.Proofs
