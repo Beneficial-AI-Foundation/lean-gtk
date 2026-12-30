@@ -1,4 +1,5 @@
 import LeanGtk.View.Animation
+import LeanGtk.View.Offset
 import LeanGtk.View.Transition
 import LeanGtk.Widgets.Alert
 import LeanGtk.App.Hello
@@ -142,6 +143,54 @@ private def touching (fonts : LayoutFonts .default) (font : Font) (room : Nat) :
     let p : Program Unit Nat Empty Unit := {init := ((),[]),scene := fun _ => Window "Room" v,update := fun _ s => (s,[])}
     (shown (Runtime.start p (config fonts ⟨200,200⟩)).1).all fun all => !(all.length == 1 && all.all (·.2))
 
+/-! ## The whole button has to be in sight -/
+
+/-- A protected button at the top of a scroll view, with the pointer on its lower part. The wheel moves the content by 6
+pixels out and in. The numbers are the times of the wheel and the press. -/
+private def wheeled (fonts : LayoutFonts .default) : Option (List (List Nat)) := do
+  let p : Program (List Nat) Nat Empty Unit := {
+    init := ([],[]),update := fun n s => (s ++ [n],[])
+    scene := fun _ => Window "Wheel" (ScrollView (VStack do Button "Pay" 1; View.Spacer |>.frame (some 50) (some 400))) }
+  let cfg := {config (μ := Nat) fonts ⟨200,100⟩ with host := {routing := {secure := fun id => id.kind == .button}}}
+  let step := fun s i => (Runtime.step p s i).1
+  let start := (Runtime.start p cfg).1
+  let t ← (Focus.nodes (← start.host.route.root)).find? (·.source.handlers.onTap == some 1)
+  let at_ : Point := ⟨t.visibleFrame.x0+4,t.visibleFrame.y1-10⟩
+  let point := fun action => HostInput.native (.pointer {action,position := at_})
+  let wheel := fun (n : Int) => HostInput.native (.scroll {position := at_,delta := ⟨0,⟨n*64⟩⟩})
+  let delay := Limits.default.secureDelay
+  let play := fun (xs : List (Nat × HostInput Nat Unit)) =>
+    (xs.foldl (fun s (time,i) => step (step s (.clock time)) i) start).model
+  return [
+    play [(0,point .enter),(delay,point (.down 1)),(delay,point (.up 1))],
+    play [(0,point .enter),(1,wheel 6),(3*delay,point (.down 1)),(3*delay,point (.up 1))],
+    play [(0,point .enter),(1,wheel 6),(2*delay,wheel (-6)),(3*delay-1,point (.down 1)),(3*delay,point (.up 1))],
+    play [(0,point .enter),(1,wheel 6),(2*delay,wheel (-6)),(3*delay,point (.down 1)),(3*delay,point (.up 1))],
+    play [(0,point .enter),(delay,point (.down 1)),(delay+1,wheel 6),(delay+2,point (.up 1))],
+    play [(0,point .enter),(delay,point (.down 1)),(delay+1,wheel 6),(delay+2,wheel (-6)),(delay+3,point (.up 1))] ]
+
+/-- Views that fill their window or a clip exactly count as whole, wherever their edges fall between the pixels: at the
+scale `quarters`/4, for sizes and places in steps of 1/64 pixel. In the other direction the system gives the window in
+pixels. It says at which sizes a view is refused. -/
+private def fractions (fonts : LayoutFonts .default) (quarters : Nat) : List Nat := Id.run do
+  let some scale := Scale.ofRat? (quarters/4 : Rat) | return [0]
+  let refused := fun (size : Size) (w h : Nat) (v : View Nat) =>
+    let p : Program Unit Nat Empty Unit := {init := ((),[]),scene := fun _ => Window "Edges" v,update := fun _ s => (s,[])}
+    let cfg := config fonts size
+    let s := (Runtime.start p {cfg with context := {cfg.context with scale},target := {w,h}}).1
+    !(s.host.route.root.any fun root => root.composition.isSome &&
+      (HitTarget.frontToBack root).all fun t => SecureAction.clear root t.id)
+  let filled := View.Spacer (μ := Nat) |>.background (Rgba.ofRgb 90 90 90)
+  let mut bad := []
+  for k in [:64] do
+    let size : Size := ⟨⟨30*64+k⟩,⟨20*64+5*k⟩⟩
+    let own := fun (n : Len) => (scale.edge n).toNat
+    let given : Size := ⟨Len.ofRat ((40+k : Nat)/scale.factor),Len.ofRat ((30+3*k : Nat)/scale.factor)⟩
+    let clip := ZStack do ((ZStack do filled |>.frame (some ⟨9*64+3*k⟩) (some ⟨7*64+k⟩)) |>.clipped) |>.offset ⟨⟨k⟩,⟨7*k⟩⟩
+    if refused size (own size.w) (own size.h) filled || refused given (40+k) (30+3*k) filled ||
+      refused ⟨60,50⟩ (own 60) (own 50) clip then bad := bad ++ [k]
+  return bad
+
 /-- Check actual presented control geometry, routing and the host classifier. -/
 def suite : Suite where
   name := "widgets.modal"
@@ -161,6 +210,19 @@ def suite : Suite where
       let far := touching fonts font 8
       bad := bad + (← expect s!"ink blocks a button that it touches ({near}), and not from 8 pixels away ({far})"
         (near.contains "Ế" && !near.contains "Wfg" && far.isEmpty))
+    let rolled := wheeled fonts
+    bad := bad + (← expect s!"a button that is scrolled out in part waits until it is in sight ({rolled})"
+      (rolled == some [[1],[],[],[1],[],[]]))
+    for quarters in [4,5,6,8] do
+      let cut := fractions fonts quarters
+      bad := bad + (← expect s!"no whole view is refused by rounding at {quarters}/4 ({cut})" cut.isEmpty)
+    -- An alert does not scroll. In a window that is too low for it, its main button is cut off and stays blocked.
+    -- `docs/protected-buttons.md` says so.
+    let small := fun (height : Nat) => (shown (Runtime.start (App.simple () (fun _ => ConfirmationDialog ⟨480,.ofPx height⟩
+      (Button "Base" id) "k" "Delete?" "This removes a note." {title := "Delete",message := id} id) "Alert")
+      (config fonts ⟨480,.ofPx height⟩)).1).getD []
+    let heights := [80,100,120].map fun h => (small h).lookup "Delete"
+    bad := bad + (← expect s!"an alert that its window cuts cannot be confirmed ({heights})" (heights == [none,some false,some true]))
     bad := bad + (← free "the alert" 3 (App.simple () (fun _ => ConfirmationDialog ⟨480,320⟩ (Button "Base" id) "k" "Delete?"
       "This removes a note." {title := "Delete",message := id} id) "Alert") fonts ⟨480,320⟩ ["Base"])
     bad := bad + (← free "the greeting" 1 Hello.program fonts ⟨300,196⟩)

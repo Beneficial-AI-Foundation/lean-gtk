@@ -805,7 +805,7 @@ What a window keeps for its next frame is within the limits after every input, f
 |---|---|---|
 | `Runtime.needsCapture`, `ScrollMotion.install`, `Lifecycle.gather` | `State.tree` or the retained tree of a layout | At most H levels and N nodes |
 | `Transactions.collect`, `LaidOut.project`, `LaidOut.buildPaint` | The placed tree of the new frame | `layout_depth`. A snapshot has one entry for each node |
-| `PaintedTree.compile`, `PaintedTree.seek`, `Transitions.scan`, `Transitions.entering` | The painted tree of the new frame, or the one kept in `State.front` | `paint_depth` |
+| `PaintedTree.compile`, `PaintedTree.seek`, `PaintedTree.after`, `Transitions.scan`, `Transitions.entering` | The painted tree of the new frame, or the one kept in `State.front` | `paint_depth` |
 | `IncrementalPaint.visit`, `sameDraw`, `Spans.run`, `Spans.layered`, `PaintedTree.prepare` | Two display lists: the new one and the one on the screen | `DisplayList.validate` accepted both |
 | `TreeArena.pack` | The retained tree | At most H levels |
 | Departed views (`Transitions.State.ghosts`) and incoming tracks | The kept drawings of all departed views together | At most H levels and N nodes together, at most N tracks. Checked on each change, or the transition is dropped (`transitions_bounded`) |

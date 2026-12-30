@@ -173,7 +173,7 @@ private theorem pressed {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ �
       let now := e.prior.host.clock.now
       let told := (if e.restarted then [.restart] else []) ++
         before.filterMap (Notice.ofEvent now)
-      (∃ rest, e.notices = told ++ .moved now (some place.position) (some b) :: rest) ∧
+      (∃ rest, e.notices = told ++ .moved now (some place.position) (some (b,place.gestureTimeMs)) :: rest) ∧
       (∃ view, (watch.next cfg.host.routing.accept told).screen = .shown view ∧ ∃ old first rest,
         (watch.next cfg.host.routing.accept told).seen ++
             [.sample ⟨view.context cfg.host.routing.accept,now,some place.position⟩] =
@@ -205,7 +205,7 @@ private theorem pressed {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ �
   · unfold Entry.notices Feed.notices
     rw [events,List.filterMap_append,List.filterMap_cons]
     have placed : Notice.ofEvent (μ := μ) (lim := lim) now ⟨.pointer place,false⟩ =
-        some (.moved now (some place.position) (some b)) := by
+        some (.moved now (some place.position) (some (b,place.gestureTimeMs))) := by
       simp [Notice.ofEvent,pressOf,Route.placed,RawEvent.resets,action]
     simp only [now] at placed
     simp only [placed]

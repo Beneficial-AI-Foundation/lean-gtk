@@ -691,7 +691,7 @@ private def tree : List (String × Bound) := [
   ("MeasuredTree.cover",.statement),("MeasuredTree.prepare",.levels),("Node.check",.levels),("Node.count",.statement),
   ("Node.cover",.statement),("Node.cut",.statement),
   ("Node.mixed",.statement),("Node.overridesAt",.statement),("Node.propagate",.replaced),
-  ("PaintedTree.compile",.levels),("PaintedTree.prepare",.levels),("PaintedTree.seek",.levels),("Reconcile.atPath",.levels),
+  ("PaintedTree.compile",.levels),("PaintedTree.prepare",.levels),("PaintedTree.seek",.levels),("PaintedTree.after",.levels),("Reconcile.atPath",.levels),
   ("Retained.buildAt",.levels),("Retained.count",.statement),("Retained.cover",.statement),
   ("Retained.secretsOnto",.levels),
   ("Retained.shape",.levels),

@@ -8,7 +8,8 @@ open SecureAction
 
 /-- A live occurrence under the pointer is enabled through every ancestor, and
 nothing later in paint order covers the point, even a noninteractive layer. The
-picture that is drawn with this tree shows the whole view: it is fully opaque and
+picture that is drawn with this tree shows the whole view: no part of its frame is
+outside the window or cut off by a view around it, it is fully opaque and
 nothing is painted over it. -/
 def SecureAt {μ : Type} {lim : Limits} (s : Sample μ lim) (o : Lifecycle.Owner) : Prop :=
   ∃ p t before after, s.point = some p ∧
@@ -32,12 +33,13 @@ def secure_press : Prop :=
       ∀ x ∈ first :: rest, SecureAt x o ∧ first.time ≤ x.time ∧ x.time ≤ time
 
 /-- PRIMARY SPEC
-H-8. A press is permitted only if nothing lies over any part of its target, also away from the pointer. The
-visible frame of the target counts, and every layer that is painted later counts, whether it takes input or
+H-8. A press is permitted only if its target can be seen as a whole and nothing lies over any part of it, also away
+from the pointer. The whole frame of the target counts, and every layer that is painted later counts, whether it takes input or
 not. Only the content of the target itself is no cover, and neither is a layer that is hidden, fully
 transparent or clipped away there. Besides, the picture that is drawn with the tree shows the whole target
-(`Pictured`, `Composition.shows`): the target and everything around it is fully opaque, it is not just coming in, and
-no command that is painted later touches a pixel of its visible frame. That includes a text that leaves the frame
+(`Pictured`, `Composition.shows`): the whole frame of the target is inside the window, no view around it cuts off a part of
+it, as a scroll view does with a button that is half scrolled out, the target and everything around it is fully opaque, it is not just coming in, and
+no command that is painted later touches a pixel of its frame. That includes a text that leaves the frame
 of its own view, a view that is just leaving and the bar of a full screen. What this means for the pixels is in
 `secure_unpainted`. -/
 def secure_uncovered : Prop :=

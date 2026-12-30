@@ -364,6 +364,60 @@ theorem State.compose_canvas {s : State} {src : Source μ lim} {time : Nat} {vie
     · cases h
     · rw [← Except.ok.inj h]
 
+/-- The view with this identity has just come: its entrance still runs at this time. The track belongs to this very birth of
+the view, and the view has not asked for less motion. -/
+def State.Entering (s : State) (snapshot : Transactions.Snapshot) (time : Nat) (id : NodeId) : Prop :=
+  ∃ track ∈ s.incoming, track.owner.id = id ∧ track.motion.timeline.active time = true ∧
+    ∃ e, snapshot.lookup id = some e ∧ e.lineage = track.lineage ∧ e.reduceMotion = false
+
+private theorem table_has {id : NodeId} {good : Incoming → Prop} {f : Incoming → Poses → Id (ForInStep Poses)}
+    (step : ∀ x (a : Poses), ∃ b : Poses, f x a = .yield b ∧ (a.contains id = true ∨ good x → b.contains id = true))
+    (xs : List Incoming) (a : Poses) (h : a.contains id = true ∨ ∃ x ∈ xs, good x) :
+    (Id.run (forIn xs a f)).contains id = true := by
+  induction xs generalizing a with
+  | nil => simpa using h
+  | cons x xs ih =>
+    obtain ⟨b,eq,keeps⟩ := step x a
+    rw [List.forIn_cons,eq]
+    refine ih b ?_
+    rcases h with old | ⟨y,mem,yes⟩
+    · exact .inl (keeps (.inl old))
+    · rcases List.mem_cons.mp mem with rfl | mem
+      · exact .inl (keeps (.inr yes))
+      · exact .inr ⟨y,mem,yes⟩
+
+private theorem poses_entering {s : State} {snapshot : Transactions.Snapshot} {time : Nat} {id : NodeId}
+    (h : s.Entering snapshot time id) : (poses s snapshot time false).contains id = true := by
+  unfold poses
+  simp only [Bool.false_eq_true,↓reduceIte,← Array.forIn_toList]
+  obtain ⟨track,mem,own⟩ := h
+  refine table_has (good := fun track => track.owner.id = id ∧ track.motion.timeline.active time = true ∧
+    ∃ e, snapshot.lookup id = some e ∧ e.lineage = track.lineage ∧ e.reduceMotion = false)
+    (fun x a => ?_) s.incoming.toList ∅ (.inr ⟨track,Array.mem_def.mp mem,own⟩)
+  repeat' split
+  all_goals refine ⟨_,rfl,fun h => ?_⟩
+  all_goals rcases h with old | ⟨rfl,runs,e,found,same,moves⟩
+  all_goals simp_all [Std.HashMap.contains_insert]
+
+/-- The composition knows every view that has just come. -/
+theorem State.compose_moving {s : State} {src : Source μ lim} {time : Nat} {viewport : IRect} {v : Composition}
+    (h : s.compose src time viewport = .ok v) {id : NodeId} (new : s.Entering src.snapshot time id) :
+    v.moving id = true := by
+  have has := poses_entering new
+  unfold compose at h
+  extract_lets table over canvas live picture at h
+  split at h
+  · next none_ =>
+    simp only [Bool.and_eq_true] at none_
+    have := Std.HashMap.isEmpty_iff_forall_contains.mp none_.2 id
+    rw [show table = _ from rfl,has] at this
+    cases this
+  · simp only [bind,Except.bind,pure,Except.pure] at h
+    split at h
+    · cases h
+    · rw [← Except.ok.inj h]
+      exact has
+
 /-- What is drawn of the composition. -/
 def State.paint (s : State) (src : Source μ lim) (time : Nat) (viewport : IRect)
     (forceReduce : Bool := false) : Result PaintedTree := do

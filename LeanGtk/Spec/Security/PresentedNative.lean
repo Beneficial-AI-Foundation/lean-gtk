@@ -102,7 +102,7 @@ def native_secure_press : Prop :=
         let now := e.prior.host.clock.now
         let told := (if e.restarted then [.restart] else []) ++
           before.filterMap (Notice.ofEvent now)
-        (∃ rest, e.notices = told ++ .moved now (some place.position) (some b) :: rest) ∧
+        (∃ rest, e.notices = told ++ .moved now (some place.position) (some (b,place.gestureTimeMs)) :: rest) ∧
         Rested cfg.host.routing.accept (watch.next cfg.host.routing.accept told) now place.position r.owner ∧
         ∀ x, SecureAction.Observation.sample x ∈ (watch.next cfg.host.routing.accept told).seen →
           ∃ before v, before <+: pre ∧ Last mode p before (.shown v) ∧

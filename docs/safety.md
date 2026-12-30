@@ -71,11 +71,13 @@ The reasons, and what protects you meanwhile, are in
     visible text ends the press with its gesture and drag (`secure_change_ends`), and that the press was
     shorter than `Limits.secureHold` (10 s) with no published view over a part of the button
     (`secure_hold_reachable`, `native_secure_hold`).
+    The whole button has to be in sight: one that is scrolled out in part, clipped or cut by the edge of the window is
+    refused, and one that is larger than its window can never be pressed. That its label fits into it is not checked.
     A view that enters, leaves or fades on or around the button makes it wait: when the transition is over, the full rest
     begins. A button that is always translucent can never be pressed. Leave room around a protected button: ink of a
     neighbouring text that reaches it blocks it as long as it is there. The usual 8 pixels are enough for the stock fonts; borders and focus rings
     of the stock widgets stay inside their frames. [How to protect a button](protected-buttons.md), and [the rules](publications.md#covers-and-long-presses). Proved is that at each
-    publication nothing is painted over the button (`secure_unpainted`), and that every tree on a screen has its picture
+    publication the whole frame of the button is in sight and nothing is painted over it (`secure_unpainted`), and that every tree on a screen has its picture
     (`screen_composed`). That nothing is drawn between two publications was found by reading.
     In a protected view that is not a button (a stack with a tap), a press on a child without a handler is refused,
     because `SecureAction.candidate` asks only the frontmost layer. That is on the safe side and stays.

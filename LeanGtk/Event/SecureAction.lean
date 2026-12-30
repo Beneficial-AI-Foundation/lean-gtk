@@ -48,8 +48,8 @@ def candidate (ctx : Grab.Context μ lim) (point : Option Point) : Option Lifecy
         Lifecycle.owner? ctx.session t.id
       else none
 
-/-- The picture that was drawn with this tree shows the whole view (`Composition.shows`): it and everything around it is opaque
-and in its place, and nothing that is painted later touches its frame, also no text that leaves the frame of its own view and
+/-- The picture that was drawn with this tree shows the whole view (`Composition.shows`): its whole frame is inside the window and no view around it cuts off
+a part, it and everything around it is opaque and in its place, and nothing that is painted later touches its frame, also no text that leaves the frame of its own view and
 no view that is just leaving. A tree without a picture was not drawn by a window. For it only the frames count. No router of a run gets such a tree
 (`Spec.screen_composed`). -/
 def Pictured (root : LaidOut μ lim) (id : NodeId) : Prop := root.composition.all (·.shows id) = true
@@ -78,8 +78,8 @@ def overlaps (r : Rect) (t : HitTarget μ lim) : Bool :=
 
 /-- The view with this identity is in the tree once, and no other layer lies over any part of it. A layer
 counts if it is painted later and `covers` some place of the visible frame, whether it takes input or not.
-What is inside the view belongs to it and does not count. Besides, the picture on the screen shows the whole view
-(`Pictured`). -/
+What is inside the view belongs to it and does not count. Besides, the picture on the screen shows the whole frame of
+the view (`Pictured`), so no part of it is clipped away or outside the window. -/
 def Uncovered (root : LaidOut μ lim) (id : NodeId) : Prop :=
   (∃ before t after, HitTarget.paintOrder root = before ++ t :: after ∧ t.id = id ∧
     (∀ x ∈ before ++ after, x.id ≠ id) ∧

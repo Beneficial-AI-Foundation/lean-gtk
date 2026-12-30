@@ -209,7 +209,7 @@ theorem screen_text_bounded_hosts : Spec.screen_text_bounded_hosts := by
   · obtain ⟨_,_,each⟩ := multi script r ok
     obtain ⟨_,last,holds⟩ := each o w stored
     exact held holds (several last)
-  · obtain ⟨_,_,_,_,_,last,holds⟩ := x11 config s reports rt calls stored
+  · obtain ⟨_,_,_,_,_,_,last,holds⟩ := x11 config s reports rt calls stored
     exact held holds (single last)
   · obtain ⟨_,_,_,_,each⟩ := windows profile negotiated m entries recorded
     obtain ⟨_,last,holds⟩ := each o w stored

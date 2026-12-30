@@ -78,17 +78,33 @@ theorem native_window_kept_bounded : Spec.native_window_kept_bounded := by
 
 /-- The monitor of protected actions already needs this. -/
 theorem settings_never_change : Spec.settings_never_change := by
-  intro σ μ ε ρ lim p cfg mode m entries run
-  have all (o : WindowRoster.Owner) : ∃ a, Windows.History.Monitored cfg.host m o a := by
-    rcases run with ⟨_,_,run⟩ | ⟨_,_,run⟩
-    · obtain ⟨a,_,h⟩ := run.monitored o
-      exact ⟨a,h⟩
-    · obtain ⟨a,_,_,_,h,_⟩ := run.seen o
-      exact ⟨a,h⟩
-  refine ⟨(all ⟨.main,0⟩).choose_spec.1,fun o w stored => ?_⟩
-  obtain ⟨_,_,h⟩ := all o
-  rw [stored] at h
-  exact h.2.2.2.1
+  refine ⟨?_,?_,?_⟩
+  · intro σ μ ε ρ lim p cfg mode m entries run
+    have all (o : WindowRoster.Owner) : ∃ a, Windows.History.Monitored cfg.host m o a := by
+      rcases run with ⟨_,_,run⟩ | ⟨_,_,run⟩
+      · obtain ⟨a,_,h⟩ := run.monitored o
+        exact ⟨a,h⟩
+      · obtain ⟨a,_,_,_,h,_⟩ := run.seen o
+        exact ⟨a,h⟩
+    refine ⟨(all ⟨.main,0⟩).choose_spec.1,fun o w stored => ?_⟩
+    obtain ⟨_,_,h⟩ := all o
+    rw [stored] at h
+    exact h.2.2.2.1
+  · intro σ μ ε ρ lim p cfg mode s reports rt calls stored
+    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨_,_,_,_,given,same,run,_⟩
+    · rw [stored] at none
+      contradiction
+    · cases Option.some.inj (stored.symm.trans same)
+      obtain ⟨_,_,holds⟩ := run.watched
+      exact holds.2.2.2.1.trans given
+  · intro σ μ ε ρ lim cfg name data now out first s shared paced latched reports opened run given
+    rcases opened with ⟨p,mode,profile,ime,opened,alone⟩ | ⟨k,ok⟩
+    · have start := opened.host shared true paced latched
+      have same : (if profile.isSome then false else shared && true) = shared := by
+        cases profile <;> simp_all
+      rw [same] at start
+      exact X11.Multi.Hosted.ordinary start run
+    · exact X11.Multi.Hosted.restricted ok run
 
 /-- By `ScrollMotion.State.update_whole`. -/
 theorem scroll_tracks_kept : Spec.scroll_tracks_kept := by

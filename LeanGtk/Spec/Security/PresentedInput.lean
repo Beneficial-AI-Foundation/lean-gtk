@@ -44,7 +44,8 @@ def route_last_publication : Prop :=
 /-- PRIMARY SPEC
 H-1, V-5, V-10. The same for one window: in every run of its runtime, and so for an embedded session,
 the headless hosts and both X11 hosts after any calls. In the X11 host of several windows the machine
-is the installed one, also after shutdown. For the start of that host with a grant for each transfer see
+is the installed one, also after shutdown. In the host of one window the settings of the run have the options that the
+driver gave (`config.host`), with the protected targets among them. For the start of that host with a grant for each transfer see
 `scoped_presented_x11`. -/
 def route_last_publication_hosts : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
@@ -66,7 +67,7 @@ def route_last_publication_hosts : Prop :=
     (∀ script r, Headless.Multi.replay p cfg script mode = .ok r → several none false cfg r.machine) ∧
     (∀ (config : X11.Backend.Config μ lim) (s : X11.Backend.State σ μ ε ρ lim) reports rt,
       X11.Backend.Calls p config mode s reports → s.runtime = some rt →
-      ∃ cfg, single mode cfg p.init.1 p.init.2 rt) ∧
+      ∃ cfg, cfg.host = config.host ∧ single mode cfg p.init.1 p.init.2 rt) ∧
     (∀ profile negotiated m entries,
       X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries →
       ∃ cfg, negotiated = some cfg ∧ several profile true cfg m)
@@ -349,7 +350,7 @@ def gate_from_presentations_hosts : Prop :=
     (∀ script r, Headless.Multi.replay p cfg script mode = .ok r → several none false cfg r.machine) ∧
     (∀ (config : X11.Backend.Config μ lim) (s : X11.Backend.State σ μ ε ρ lim) reports rt,
       X11.Backend.Calls p config mode s reports → s.runtime = some rt →
-      ∃ cfg, single mode cfg p.init.1 p.init.2 rt) ∧
+      ∃ cfg, cfg.host = config.host ∧ single mode cfg p.init.1 p.init.2 rt) ∧
     (∀ profile negotiated m entries,
       X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries →
       ∃ cfg, negotiated = some cfg ∧ several profile true cfg m)
@@ -497,7 +498,8 @@ screen. The press is one of the presses that the entries made, it is less than `
 from it on every sample shows a view in which nothing lies over any part of the target. Each published view
 is one of these samples. The target still has what it kept at the press (`Grab.Press`): the message of the tap
 handler in the view that was on the screen at the press, and the texts that the target showed there. Every
-view since then, also the one on the screen, shows the same texts in the target. `stamp` is that of the release. If the press had a stamp too (`p.stamp`), then it is
+view since then, also the one on the screen, shows the same texts in the target. `stamp` is that of the release. `p.stamp` is the
+stamp that the device put on this very press (`Watch.presses`). If there was one, then it is
 less than `Limits.secureHold` older by the clock of the display as well. If that clock went back between the two, the stamps say nothing, and only the
 time of our own clock counts (`Grab.tooLong`). `Limits.secureHold` zero is no limit. The validator accepts no second press of a
 button that is down. So this press is the one of the hold, or an earlier one, and then more is said. -/
@@ -507,7 +509,7 @@ def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) 
   (∃ v, watch.screen = .shown v ∧ SecureAction.Uncovered v.root r.owner.id ∧
     SecureAction.Says v.root r.owner.id p.words) ∧
   ∃ before press rest, watch.seen = before ++ .sample press :: rest ∧
-    (b,before.length) ∈ watch.presses ∧ (0 < lim.secureHold → now < press.time + lim.secureHold) ∧
+    (b,before.length,p.stamp) ∈ watch.presses ∧ (0 < lim.secureHold → now < press.time + lim.secureHold) ∧
     SecureAction.Uncovered press.ctx.root r.owner.id ∧
     (∃ t ∈ HitTarget.frontToBack press.ctx.root, t.id = r.owner.id ∧ p.tap = Grab.tapOf t ∧
       p.words = t.node.words) ∧
@@ -516,8 +518,9 @@ def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) 
 
 /-- What a window shows after a publication. The router has a tree with the composition `v` in it, and the screen has the
 pixels of the drawing `d`. In `d` nothing lies over a view that the tree leaves uncovered, nor over a protected view that
-still holds the pointer: at every pixel of the visible frame of the view, the colour is what the view itself paints there
-over some ground (`Composition.Bare`). -/
+still holds the pointer, and such a view is not just coming (`Composition.Bare`): its whole frame is
+inside the window and inside each view around it that clips, and at every pixel of the frame, what
+is painted after the view changes no colour, so the colour is what the view itself paints there over some ground. -/
 def Unpainted {σ μ : Type} {lim : Limits} (cfg : Runtime.Config μ lim) (s : Runtime.State σ μ lim) : Prop :=
   ∃ root v b d, s.host.route.root = some root ∧ root.composition = some v ∧ s.front = some b ∧
     b.surface = Presentation.fresh cfg.target d ∧ (∀ id, SecureAction.Uncovered root id → v.Bare d id) ∧
@@ -527,10 +530,14 @@ def Unpainted {σ μ : Type} {lim : Limits} (cfg : Runtime.Config μ lim) (s : R
 /-- PRIMARY SPEC
 H-4, H-8, R-1. **Nothing is painted over a protected target that is pressed.** Every published view of a window, from
 any state and in full screen too, puts a tree into the router together with the drawing on the screen. If a press is
-permitted on this tree, or a hold goes on in it, then at every pixel of the visible frame of the target the screen has
-what the target itself paints there over some ground. The target and all views around it are fully opaque. So no view that
-is painted later has changed a pixel there, no text that leaves its own frame, no view that is just leaving and no bar
-of a full screen. A change of the program that would do so ends the hold with the view that shows it. The views of
+permitted on this tree, or a hold goes on in it, then the whole frame of the target can be seen: it is
+inside the part of the window where views are painted, and no view around it cuts off a part. At every pixel of the frame the
+screen has what the target itself paints there over some ground. Everything that is painted after the target
+(`Composition.after`) leaves each of these pixels as it was, also where the target paints nothing: every later view, a text
+that leaves its own frame, a view that is just leaving and the bars of a full screen. The target and all views around it are
+fully opaque in the tree, and the target is not among the views that are just coming (`Composition.moving`). The last part says
+that these are really all views whose entrance still runs. It is about `Transitions.State.compose`, which makes the
+composition of every published view (`Runtime.State.prepare_composes`). A change of the program that would do so ends the hold with the view that shows it. The views of
 `secure_hold_reachable` and of `secure_press` are such published views (`presentation_steps`), and no tree of a run is without its picture (`screen_composed`). This speaks of the
 moment of each publication. In between nothing is drawn, so the pixels stay: every new picture of a window is made by
 `Runtime.installFrame`, which gives the tree to the router in the same step. That was found by reading the code; there is no theorem
@@ -541,9 +548,12 @@ def secure_unpainted : Prop :=
     (w : Runtime.Work σ μ ε lim),
     (Runtime.publish mode p incoming w).published = true →
       Unpainted w.state.cfg (Runtime.publish mode p incoming w).state) ∧
-  ∀ {μ : Type} {lim : Limits} (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim) (w : WindowSpec μ)
+  (∀ {μ : Type} {lim : Limits} (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim) (w : WindowSpec μ)
     (subs : List (Sub μ)), (Runtime.publishWindow mode s w subs).published = true →
-      Unpainted s.cfg (Runtime.publishWindow mode s w subs).state
+      Unpainted s.cfg (Runtime.publishWindow mode s w subs).state) ∧
+  ∀ {μ : Type} {lim : Limits} (s : Transitions.State) (src : Transitions.Source μ lim) time viewport (v : Composition),
+    s.compose src time viewport = .ok v → ∀ id, s.Entering src.snapshot time id →
+      v.moving id = true ∧ ∀ d, ¬ v.Bare d id
 
 /-- PRIMARY SPEC
 H-4, H-8. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
@@ -796,8 +806,8 @@ def scoped_secure_press_kept : Prop :=
 H-1, H-4, H-8, H-9, C-1. The X11 connection of the default restricted launch has such a history. This is
 so after any turns, and also at each point within the next one, even if that turn fails later. The history
 begins with the real launch, its budgets reported exactly the events that the host got, and each stored
-window is where the replay says: the last published view, the gate, the pointer and the grab. So the
-statements above and `scoped_grab_trace` hold for the connection. The host may share memory, pace frames
+window is where the replay says: the last published view, the gate, the pointer and the grab. The options of
+the host in its settings are those that the driver gave, so the protected targets are the same. So the statements above and `scoped_grab_trace` hold for the connection. The host may share memory, pace frames
 and release late frames or not. -/
 def scoped_presented_x11 : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (k : X11.Multi.ScopedSlot.Launch σ μ ε ρ)
@@ -807,7 +817,8 @@ def scoped_presented_x11 : Prop :=
       .ok (first,out) →
     X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
     let known (m : Windows.Machine σ μ ε ρ lim) (events : List (WindowRoster.Owner × Event)) : Prop :=
-      ∃ settings entries, Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
+      ∃ settings entries, settings.host = cfg.host ∧
+        Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
         Scoped.budgetEvents entries = events ∧
         ∀ o w, m.state.windows[o]? = some w → ∃ watch all,
           Scoped.Trail.Watched k.profile k.mode k.program settings o entries watch ∧
@@ -886,7 +897,8 @@ def press_made : Prop :=
 H-8. The X11 driver asks before each press, in every run. After any turns from a real start, ordinary, with an
 input method or restricted, and at each point within the next turn, the machine of the driver has a history whose
 reports are those that the host got, and in this history no press was read that the stamps show to be made before
-its rest was over. So `press_made` holds for all presses of it. For the default restricted launch, whose
+its rest was over. The settings of this history have the options that the driver gave (`cfg.host`), and so the same
+protected targets. So `press_made` holds for all presses of it. For the default restricted launch, whose
 clipboard is scoped, the same is said directly. -/
 def press_made_reachable : Prop :=
   (∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
@@ -896,7 +908,7 @@ def press_made_reachable : Prop :=
     X11.Multi.Turns (((first.share (if profile.isSome then false else requested && available)).pace
       paced).latch latched) reports s →
     let known m reports := ∃ settings entries, ∃ edges : List (X11.Multi.Edge σ μ ε ρ lim),
-      Windows.History.Run profile p settings mode true m entries ∧
+      settings.host = cfg.host ∧ Windows.History.Run profile p settings mode true m entries ∧
       X11.Multi.Iteration.Aligned profile edges (entries.filterMap Windows.History.Entry.report?) reports ∧
       SecureAction.Punctual lim (Windows.History.arrivals entries)
     (∀ m, s.runtime = some m → known m reports) ∧
@@ -907,7 +919,7 @@ def press_made_reachable : Prop :=
     X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now =
       .ok (first,out) →
     X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
-    let known m events := ∃ settings entries,
+    let known m events := ∃ settings entries, settings.host = cfg.host ∧
       Windows.Restricted.Scoped.Trail k.profile k.program settings k.config k.mode m entries ∧
       Windows.Restricted.Scoped.budgetEvents entries = events ∧
       SecureAction.Punctual lim (Windows.History.arrivals entries) ∧

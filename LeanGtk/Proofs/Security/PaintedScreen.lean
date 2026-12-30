@@ -62,7 +62,7 @@ theorem screen_composed : Spec.screen_composed := by
     | drawn _ made => exact draws made
   · obtain ⟨_,_,_,_,last,holds⟩ := headless m calls
     exact held holds fun v eq => single _ v (eq ▸ last)
-  · obtain ⟨_,_,_,_,_,last,holds⟩ := x11 config s reports rt calls stored
+  · obtain ⟨_,_,_,_,_,_,last,holds⟩ := x11 config s reports rt calls stored
     exact held holds fun v eq => single _ v (eq ▸ last)
 
 end LeanGtk.Proofs

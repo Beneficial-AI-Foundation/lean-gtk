@@ -269,39 +269,40 @@ theorem reported_records (entry : Entry σ μ ε ρ lim) :
 
 variable {p : Program σ μ ε ρ} {mode : Runtime.Mode μ}
   {s t : State σ μ ε ρ lim} {out : Output μ ε} {i : HostInput μ ρ}
-  {reports : List (HostOutput μ ε)}
+  {reports : List (HostOutput μ ε)} {host : Host.Config μ lim}
 
 /-- The runtime bindings and the full producer state. The transport may
 change while this projection stays fixed. -/
 private def State.producer (s : State σ μ ε ρ lim) :=
-  (s.launch,s.advance,s.runtime,s.retry,s.commands)
+  (s.launch,s.advance,s.runtime,s.retry,s.commands,s.cfg.host)
 
 /-- Initialization installs the two callbacks. Discovery has no runtime
 reports. From launch onward the bridge retains exactly the command and
-message suffix of its last budget. -/
-def Consistent (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
+message suffix of its last budget. `host` has the options that the driver gave, and the application
+started with them. -/
+def Consistent (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (host : Host.Config μ lim)
     (s : State σ μ ε ρ lim) (reports : List (HostOutput μ ε)) : Prop :=
   s.launch = Runtime.startWith mode p ∧ s.advance = (fun rt e cmds => Runtime.stepWith mode p rt e cmds) ∧
-    ((s.runtime = none ∧ reports = []) ∨
-      ∃ cfg rt last entries, s.runtime = some rt ∧
+    s.cfg.host = host ∧ ((s.runtime = none ∧ reports = []) ∨
+      ∃ cfg rt last entries, cfg.host = host ∧ s.runtime = some rt ∧
         Run p cfg mode p.init.1 p.init.2 rt last entries ∧ entries.map reported = reports ∧
         s.retry = last.retry ∧ s.commands = last.retryCommands)
 
-private theorem Consistent.same (h : Consistent p mode s reports)
-    (eq : t.producer = s.producer) : Consistent p mode t reports := by
+private theorem Consistent.same (h : Consistent p mode host s reports)
+    (eq : t.producer = s.producer) : Consistent p mode host t reports := by
   simp only [State.producer,Prod.mk.injEq] at eq
-  rcases eq with ⟨launch,advance,rt,retry,commands⟩
+  rcases eq with ⟨launch,advance,rt,retry,commands,given⟩
   unfold Consistent
-  rw [launch,advance,rt,retry,commands]
+  rw [launch,advance,rt,retry,commands,given]
   exact h
 
-theorem Consistent.history (h : Consistent p mode s reports) :
+theorem Consistent.history (h : Consistent p mode host s reports) :
     (s.runtime = none ∧ reports = []) ∨
-      ∃ cfg rt last entries, s.runtime = some rt ∧
+      ∃ cfg rt last entries, cfg.host = host ∧ s.runtime = some rt ∧
         Run p cfg mode p.init.1 p.init.2 rt last entries ∧ entries.map reported = reports := by
-  rcases h.2.2 with off | ⟨cfg,rt,last,entries,stored,run,seen,_⟩
+  rcases h.2.2.2 with off | ⟨cfg,rt,last,entries,given,stored,run,seen,_⟩
   · exact .inl off
-  exact .inr ⟨cfg,rt,last,entries,stored,run,seen⟩
+  exact .inr ⟨cfg,rt,last,entries,given,stored,run,seen⟩
 
 private theorem accept_producer (ok : s.accept i = .ok t) : t.producer = s.producer := by
   simp only [State.accept,State.offer,bind,Except.bind,pure,Except.pure,throw,
@@ -317,7 +318,7 @@ private theorem read_producer (ok : s.read = .ok t) : t.producer = s.producer :=
 
 private theorem commit_producer {rt : Runtime.State σ μ lim} {o : HostOutput μ ε}
     (ok : s.commit rt o = .ok t) :
-    t.producer = (s.launch,s.advance,some rt,o.retry,o.retryCommands) := by
+    t.producer = (s.launch,s.advance,some rt,o.retry,o.retryCommands,s.cfg.host) := by
   simp only [State.commit,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
   all_goals first | contradiction | (cases ok; rfl)
@@ -330,24 +331,33 @@ private theorem launch_empty (h : s.work = .launch) : s.runtime = none := by
 
 private theorem committed {rt : Runtime.State σ μ lim} {o : HostOutput μ ε}
     {cfg : Runtime.Config μ lim} {entries : List (Entry σ μ ε ρ lim)}
-    (bound : Consistent p mode s reports)
-    (eq : t.producer = (s.launch,s.advance,some rt,o.retry,o.retryCommands))
-    (run : Run p cfg mode p.init.1 p.init.2 rt o entries) :
-    Consistent p mode t (entries.map reported) := by
+    (bound : Consistent p mode host s reports)
+    (eq : t.producer = (s.launch,s.advance,some rt,o.retry,o.retryCommands,s.cfg.host))
+    (run : Run p cfg mode p.init.1 p.init.2 rt o entries) (given : cfg.host = host) :
+    Consistent p mode host t (entries.map reported) := by
   simp only [State.producer,Prod.mk.injEq] at eq
-  rcases eq with ⟨launch,advance,stored,retry,commands⟩
-  exact ⟨launch.trans bound.1,advance.trans bound.2.1,
-    .inr ⟨cfg,rt,o,entries,stored,run,rfl,retry,commands⟩⟩
+  rcases eq with ⟨launch,advance,stored,retry,commands,same⟩
+  exact ⟨launch.trans bound.1,advance.trans bound.2.1,same.trans bound.2.2.1,
+    .inr ⟨cfg,rt,o,entries,given,stored,run,rfl,retry,commands⟩⟩
 
-private theorem launched {cfg : Runtime.Config μ lim} (h : Consistent p mode s reports)
+private theorem config_host {wire : Session.State lim} {cfg : Runtime.Config μ lim}
+    (ok : s.config wire = .ok cfg) : cfg.host = s.cfg.host := by
+  simp only [State.config,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  rfl
+
+private theorem launched {cfg : Runtime.Config μ lim} {wire : Session.State lim}
+    (h : Consistent p mode host s reports) (config : s.config wire = .ok cfg)
     (work : s.work = .launch)
     (ok : State.commit {s with epoch := s.now} (s.launch cfg).1 (s.launch cfg).2 = .ok t) :
-    Consistent p mode t (reports ++ [external (s.launch cfg).2]) := by
+    Consistent p mode host t (reports ++ [external (s.launch cfg).2]) := by
   have empty := launch_empty work
-  rcases h.2.2 with ⟨_,rfl⟩ | ⟨_,_,_,_,some,_⟩
+  rcases h.2.2.2 with ⟨_,rfl⟩ | ⟨_,_,_,_,_,some,_⟩
   · have call : Runtime.startWith mode p cfg = ((s.launch cfg).1,(s.launch cfg).2) := by
       rw [h.1]
     exact committed h (commit_producer (s := {s with epoch := s.now}) ok) (Run.startWith p cfg mode call)
+      ((config_host config).trans h.2.2.1)
   · rw [empty] at some
     contradiction
 
@@ -366,12 +376,12 @@ private theorem delivery {rt : Runtime.State σ μ lim} {last : HostOutput μ ε
   | some => exact ⟨rfl,.inr rfl⟩
   | none => cases s.inputs <;> exact ⟨rfl,.inl rfl⟩
 
-private theorem advanced {rt : Runtime.State σ μ lim} (h : Consistent p mode s reports)
+private theorem advanced {rt : Runtime.State σ μ lim} (h : Consistent p mode host s reports)
     (stored : s.runtime = some rt)
     (ok : (s.nextInput rt).1.commit (s.advance rt (s.nextInput rt).2 s.commands).1
       (s.advance rt (s.nextInput rt).2 s.commands).2 = .ok t) :
-    Consistent p mode t (reports ++ [external (s.advance rt (s.nextInput rt).2 s.commands).2]) := by
-  rcases h.2.2 with ⟨off,_⟩ | ⟨cfg,prior,last,entries,found,run,rfl,retry,commands⟩
+    Consistent p mode host t (reports ++ [external (s.advance rt (s.nextInput rt).2 s.commands).2]) := by
+  rcases h.2.2.2 with ⟨off,_⟩ | ⟨cfg,prior,last,entries,given,found,run,rfl,retry,commands⟩
   · rw [off] at stored
     contradiction
   cases Option.some.inj (found.symm.trans stored)
@@ -380,8 +390,8 @@ private theorem advanced {rt : Runtime.State σ μ lim} (h : Consistent p mode s
       s.advance rt (s.nextInput rt).2 s.commands := by rw [h.2.1,commands]
   have eq := commit_producer ok
   simp only [State.producer,Prod.mk.injEq] at same
-  rw [same.1,same.2.1] at eq
-  have result := committed h eq (run.step selected call)
+  rw [same.1,same.2.1,same.2.2.2.2.2] at eq
+  have result := committed h eq (run.step selected call) given
   rw [List.map_append,List.map_singleton] at result
   exact result
 
@@ -402,16 +412,16 @@ private theorem loop_keeps {α β : Type} (P : β → Prop) (f : α → β → R
 
 theorem start_consistent {cfg : Config μ lim} {name data : ByteArray} {now : Instant}
     (ok : start p cfg name data mode now = .ok (s,out)) :
-    Consistent p mode s out.outputs.toList := by
+    Consistent p mode cfg.host s out.outputs.toList := by
   simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
   repeat' split at ok
-  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,.inl ⟨rfl,rfl⟩⟩)
+  all_goals first | contradiction | (cases ok; exact ⟨rfl,rfl,rfl,.inl ⟨rfl,rfl⟩⟩)
 
 /-- A turn may finish before launch, or contain more than one runtime
 budget. The full history survives either outcome in execution order. -/
-theorem Consistent.step (h : Consistent p mode s reports)
+theorem Consistent.step (h : Consistent p mode host s reports)
     (ok : Backend.step s i = .ok (t,out)) :
-    Consistent p mode t (reports ++ out.outputs.toList) := by
+    Consistent p mode host t (reports ++ out.outputs.toList) := by
   simp only [Backend.step,bind,Except.bind,pure,Except.pure,
     Std.Legacy.Range.forIn_eq_forIn_range'] at ok
   split at ok <;> try contradiction
@@ -419,7 +429,7 @@ theorem Consistent.step (h : Consistent p mode s reports)
   split at ok <;> try contradiction
   rename_i last loop
   have k := loop_keeps (fun b : State σ μ ε ρ lim × ByteArray × Array (HostOutput μ ε) × Nat =>
-      Consistent p mode b.1 (reports ++ b.2.2.1.toList)) _ (by
+      Consistent p mode host b.1 (reports ++ b.2.2.1.toList)) _ (by
     intro x b r inv call
     split at call
     all_goals
@@ -429,7 +439,7 @@ theorem Consistent.step (h : Consistent p mode s reports)
         | (cases call; exact inv)
         | (rename_i e; have same := inv.same (read_producer e); cases call; exact same)
         | (cases call; exact inv.same rfl)
-        | (rename_i e; have next := launched inv (by assumption) e; cases call
+        | (rename_i e; have next := launched inv (by assumption) (by assumption) e; cases call
            simpa only [ForInStep.value,Array.toList_push,List.append_assoc] using next)
         | (rename_i stored _ _ e; have next := advanced inv stored e; cases call
            simpa only [ForInStep.value,Array.toList_push,List.append_assoc] using next)

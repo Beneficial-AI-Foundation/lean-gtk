@@ -5,6 +5,8 @@ import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.Mac.Presented
 import LeanGtk.Backend.Wayland.Presented
 import LeanGtk.Backend.Win.Presented
+import LeanGtk.Backend.X11.Hosted
+import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.Spec.Stability.WindowBounds
 
 /-! # What the application layer keeps between two turns (Plan.md §4.1 S-7, review/PLAN.md §7b)
@@ -70,14 +72,31 @@ def native_window_kept_bounded : Prop :=
 /-- PRIMARY SPEC
 S-7. The policy that the application gave at its start, with the shortcuts and commands in it, never changes: every
 window of every run has exactly that value, also in a run with a grant for each read of the clipboard. So
-it takes the memory that the application gave it, once, and no input makes it grow. -/
+it takes the memory that the application gave it, once, and no input makes it grow.
+
+On X11 it is the value in the configuration that the driver was given, and nothing in it is lost at the start: the
+protected targets are part of it. This holds for the host of one window after any calls, and for the host of several
+windows after any turns from every kind of start and at each point within the next turn. -/
 def settings_never_change : Prop :=
-  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
     (m : Windows.Machine σ μ ε ρ lim) entries,
     ((∃ profile serialize, Windows.History.Run profile p cfg mode serialize m entries) ∨
       ∃ profile config, Windows.Restricted.Scoped.Trail profile p cfg config mode m entries) →
     m.state.cfg.host = cfg.host ∧
-    ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → w.cfg.host = cfg.host
+    ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → w.cfg.host = cfg.host) ∧
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : X11.Backend.Config μ lim) (mode : Runtime.Mode μ)
+    (s : X11.Backend.State σ μ ε ρ lim) reports rt,
+    X11.Backend.Calls p cfg mode s reports → s.runtime = some rt → rt.cfg.host = cfg.host) ∧
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (cfg : X11.Backend.Config μ lim) name data now out
+    (first s : X11.Multi.State σ μ ε ρ lim) (shared paced latched : Bool) reports,
+    ((∃ (p : Program σ μ ε ρ), ∃ mode profile ime,
+        X11.Multi.Opened p cfg name data mode now profile ime first out ∧ (profile.isSome → shared = false)) ∨
+      ∃ k : X11.Multi.ScopedSlot.Launch σ μ ε ρ,
+        X11.Multi.startProfile k.profile (.scoped k.config) k.program cfg name data k.mode now = .ok (first,out)) →
+    X11.Multi.Turns (((first.share shared).pace paced).latch latched) reports s →
+    let given (s : X11.Multi.State σ μ ε ρ lim) : Prop := ∀ m, s.runtime = some m → m.state.cfg.host = cfg.host ∧
+      ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → w.cfg.host = cfg.host
+    given s ∧ ∀ i b, X11.Multi.Before s i b → given b.1
 
 /-- SECONDARY SPEC
 S-7. The limit for the moving scroll views takes nothing away. An input or a correction leaves one record for

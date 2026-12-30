@@ -1,5 +1,6 @@
 import LeanGtk.Proofs.Security.HitTesting
 import LeanGtk.Proofs.Security.SecureActions
+import LeanGtk.Proofs.Stability.AppKeptBounds
 import LeanGtk.Spec.Security.PresentedInput
 
 /-! # Input against the last published view (Plan.md §4.6 H-1, §4.7 V-5, V-10, review/PLAN.md §6) -/
@@ -35,11 +36,11 @@ theorem route_last_publication_hosts : Spec.route_last_publication_hosts := by
     obtain ⟨_,run,_⟩ := Headless.Multi.replay_history ok
     exact many run
   · intro config s reports rt calls stored
-    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨cfg,_,_,_,same,run,_⟩
+    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨cfg,_,_,_,given,same,run,_⟩
     · rw [stored] at none
       contradiction
     · cases Option.some.inj (stored.symm.trans same)
-      exact ⟨cfg,lone run⟩
+      exact ⟨cfg,given,lone run⟩
   · intro profile negotiated m entries recorded
     cases recorded with
     | running run => exact ⟨_,rfl,many run⟩
@@ -195,11 +196,11 @@ theorem gate_from_presentations_hosts : Spec.gate_from_presentations_hosts := by
     obtain ⟨_,run,_⟩ := Headless.Multi.replay_history ok
     exact many run
   · intro config s reports rt calls stored
-    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨cfg,_,_,_,same,run,_⟩
+    rcases X11.Backend.single_x11_history calls with ⟨none,_⟩ | ⟨cfg,_,_,_,given,same,run,_⟩
     · rw [stored] at none
       contradiction
     · cases Option.some.inj (stored.symm.trans same)
-      exact ⟨cfg,lone run⟩
+      exact ⟨cfg,given,lone run⟩
   · intro profile negotiated m entries recorded
     cases recorded with
     | running run => exact ⟨_,rfl,many run⟩
@@ -451,9 +452,13 @@ private theorem unpainted {σ μ : Type} {lim : Limits} {s post : Runtime.State 
     have press := congrArg (·.1.2) eq
     exact free _ (stands k (token.symm.trans held) secure p (press.symm.trans kept)).1
 
-/-- By `Composition.shows_bare` and `Runtime.guardPaint_bare`, for the trees that the publishers install. -/
+/-- By `Composition.shows_bare` and `Runtime.guardPaint_bare`, for the trees that the publishers install, and by
+`State.compose_moving`. -/
 theorem secure_unpainted : Spec.secure_unpainted := by
-  constructor
+  refine ⟨?_,?_,fun s src time viewport v ok id new => ?_⟩
+  rotate_left 2
+  · have moves := Transitions.State.compose_moving ok new
+    exact ⟨moves,fun _ bare => nomatch moves.symm.trans bare.1⟩
   · intro σ μ ε ρ lim mode p incoming w done
     obtain ⟨_,_,a,_,_,_,_,root,_,_,_,_,b,front,_,surface,_⟩ := Runtime.publish_snapshot mode p incoming w done
     have watched := Runtime.publish_watch mode p incoming w
@@ -656,10 +661,11 @@ theorem scoped_presented_x11 : Spec.scoped_presented_x11 := by
   intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s ok run known
   have told {m : Windows.Machine σ μ ε ρ lim} {t : X11.Multi.State σ μ ε ρ lim} {entries events}
       (kept : X11.Multi.ScopedTrail.Kept k t entries)
-      (reported : Scoped.budgetEvents entries = events) (runtime : t.runtime = some m) :
+      (reported : Scoped.budgetEvents entries = events) (runtime : t.runtime = some m)
+      (hosted : X11.Multi.Hosted cfg.host t) :
       known m events := by
     obtain ⟨settings,trail,_⟩ := kept.ran m runtime
-    refine ⟨settings,entries,trail,reported,fun o w stored => ?_⟩
+    refine ⟨settings,entries,(settings_never_change.1 _ _ _ _ _ _ _ _ _ _ (.inr ⟨_,_,trail⟩)).1.symm.trans (hosted m runtime).1,trail,reported,fun o w stored => ?_⟩
     obtain ⟨watch,all,watched,trace,holds,held⟩ := scoped_window trail stored
     exact ⟨watch,all,watched,holds,watched.last.1,trace,held⟩
   constructor
@@ -667,10 +673,10 @@ theorem scoped_presented_x11 : Spec.scoped_presented_x11 := by
     obtain ⟨start,_,_,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
     obtain ⟨entries,kept,events⟩ := X11.Multi.ScopedTrail.turns start (entries := [])
       (.fresh start.bindings empty (X11.Multi.ScopedSlot.started_deaf ok shared paced latched)) run
-    exact told kept events.symm runtime
+    exact told kept events.symm runtime (X11.Multi.Hosted.restricted ok run).1
   · intro i b at_ m runtime
     obtain ⟨_,entries,kept,events⟩ := X11.Multi.ScopedTrail.reached ok run at_
-    exact told kept events runtime
+    exact told kept events runtime ((X11.Multi.Hosted.restricted ok run).2 i b at_)
 
 end Scoped
 
@@ -729,25 +735,29 @@ theorem press_made_reachable : Spec.press_made_reachable := by
       opened run known
     have start := opened.host requested available paced latched
     obtain ⟨xs,after,entries,path⟩ := X11.Multi.Iteration.multi_run_history start run
+    have hosted := X11.Multi.Hosted.ordinary start run
     constructor
     · intro m runtime
       have recorded := path.history
       rw [runtime] at recorded
       cases recorded with
-      | running ran => exact ⟨_,_,xs,ran,path.aligned,(path.attended start.deaf).punctual⟩
+      | running ran => exact ⟨_,_,xs,(settings_never_change.1 _ _ _ _ _ _ _ _ _ _ (.inl ⟨_,_,ran⟩)).1.symm.trans (hosted.1 m runtime).1,
+        ran,path.aligned,(path.attended start.deaf).punctual⟩
     · intro i b at_ m runtime
       obtain ⟨settings,all,ys,recorded,attended,aligned⟩ := path.attended_before start.deaf at_
       rw [runtime] at recorded
       cases recorded with
-      | running ran => exact ⟨_,_,ys,ran,aligned,attended.punctual⟩
+      | running ran => exact ⟨_,_,ys,(settings_never_change.1 _ _ _ _ _ _ _ _ _ _ (.inl ⟨_,_,ran⟩)).1.symm.trans
+        (hosted.2 i b at_ m runtime).1,ran,aligned,attended.punctual⟩
   · intro σ μ ε ρ lim k cfg name data now first out shared paced latched reports s positive ok run known
     have told {m : Windows.Machine σ μ ε ρ lim} {t : X11.Multi.State σ μ ε ρ lim} {entries events}
         (kept : X11.Multi.ScopedTrail.Kept k t entries)
-        (reported : Windows.Restricted.Scoped.budgetEvents entries = events) (runtime : t.runtime = some m) :
+        (reported : Windows.Restricted.Scoped.budgetEvents entries = events) (runtime : t.runtime = some m)
+        (hosted : X11.Multi.Hosted cfg.host t) :
         known m events := by
       obtain ⟨settings,trail,_,direct⟩ := kept.ran m runtime
       have punctual := kept.attended.punctual
-      refine ⟨settings,entries,trail,reported,punctual,fun o all trace left r b place right cut secure => ?_⟩
+      refine ⟨settings,entries,(settings_never_change.1 _ _ _ _ _ _ _ _ _ _ (.inr ⟨_,_,trail⟩)).1.symm.trans (hosted m runtime).1,trail,reported,punctual,fun o all trace left r b place right cut secure => ?_⟩
       obtain ⟨pre,e,post,watch,t,i,w,rfl,watched,part,source,turn,holds,mem⟩ := trail.press trace cut rfl
       obtain ⟨press,rfl,down,clamped,rest⟩ :=
         made_down positive direct punctual source turn holds mem secure
@@ -757,10 +767,10 @@ theorem press_made_reachable : Spec.press_made_reachable := by
       obtain ⟨start,_,_,_,empty⟩ := X11.Multi.ScopedSlot.started ok shared paced latched
       obtain ⟨entries,kept,events⟩ := X11.Multi.ScopedTrail.turns start (entries := [])
         (.fresh start.bindings empty (X11.Multi.ScopedSlot.started_deaf ok shared paced latched)) run
-      exact told kept events.symm runtime
+      exact told kept events.symm runtime (X11.Multi.Hosted.restricted ok run).1
     · intro i b at_ m runtime
       obtain ⟨_,entries,kept,events⟩ := X11.Multi.ScopedTrail.reached ok run at_
-      exact told kept events runtime
+      exact told kept events runtime ((X11.Multi.Hosted.restricted ok run).2 i b at_)
 
 /-- By `Arrival.prompt`. -/
 theorem press_prompt : Spec.press_prompt := by

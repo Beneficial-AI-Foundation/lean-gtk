@@ -2457,15 +2457,18 @@ so a profile cannot be replaced by switching just the continuation. -/
 def State.bindings (s : State σ μ ε ρ lim) :=
   (s.give,s.profile?,s.launch,s.proceed)
 
+/-- What a connection keeps from its start: the bindings, and the options of the host that the driver gave. -/
+def State.fixed (s : State σ μ ε ρ lim) := (s.bindings,s.cfg.host)
+
 -- Keep the public FIFO statement unchanged. The loop maintains capacity alongside
 -- it, since an abstract log of arrivals alone gives no upper bound on their number.
 private def BoundedMoves (s : State σ μ ε ρ lim) (reports : List (Windows.Output μ ε))
     (t : State σ μ ε ρ lim) : Prop :=
   Moves s reports t ∧ (s.waiting.length ≤ lim.eventQueue → t.waiting.length ≤ lim.eventQueue) ∧
-    t.bindings = s.bindings
+    t.fixed = s.fixed
 
 private theorem BoundedMoves.shrink {s t : State σ μ ε ρ lim} {a : List (Windows.Output μ ε)}
-    (same : t.bindings = s.bindings) (le : t.waiting.length ≤ s.waiting.length) (h : Moves s a t) : BoundedMoves s a t :=
+    (same : t.fixed = s.fixed) (le : t.waiting.length ≤ s.waiting.length) (h : Moves s a t) : BoundedMoves s a t :=
   ⟨h, fun bound => Nat.le_trans le bound,same⟩
 
 private theorem BoundedMoves.trans {s t u : State σ μ ε ρ lim} {a b : List (Windows.Output μ ε)}
@@ -2499,10 +2502,10 @@ private theorem BoundedMoves.push {s t u : State σ μ ε ρ lim} {a : Array (Wi
   exact h.trans k
 
 private abbrev Still (s t : State σ μ ε ρ lim) : Prop :=
-  t.inputs = s.inputs ∧ t.latching = s.latching ∧ t.bindings = s.bindings
+  t.inputs = s.inputs ∧ t.latching = s.latching ∧ t.fixed = s.fixed
 
 private theorem BoundedMoves.still {s t : State σ μ ε ρ lim} (h : Still s t) : BoundedMoves s [] t :=
-  .shrink h.2.2 (by simp [State.waiting,h.1]) ⟨h.2.1,congrArg Prod.fst h.2.2,[],by simp [State.waiting,h.1],by simp,.slnil⟩
+  .shrink h.2.2 (by simp [State.waiting,h.1]) ⟨h.2.1,congrArg (·.1.1) h.2.2,[],by simp [State.waiting,h.1],by simp,.slnil⟩
 
 private theorem BoundedMoves.refl (s : State σ μ ε ρ lim) : BoundedMoves s [] s := .still ⟨rfl,rfl,rfl⟩
 
@@ -2518,9 +2521,9 @@ private theorem BoundedMoves.then {s t u : State σ μ ε ρ lim} {a : List (Win
   rwa [List.append_nil] at this
 
 private theorem BoundedMoves.drop {s t : State σ μ ε ρ lim} (l : t.latching = s.latching)
-    (g : t.bindings = s.bindings) (empty : t.inputs = []) : BoundedMoves s [] t :=
+    (g : t.fixed = s.fixed) (empty : t.inputs = []) : BoundedMoves s [] t :=
   .shrink g (by simp [State.waiting,empty])
-    ⟨l,congrArg Prod.fst g,[.dropped s.waiting],by simp [State.waiting,Passage.joins,Passage.leaves,empty],
+    ⟨l,congrArg (·.1.1) g,[.dropped s.waiting],by simp [State.waiting,Passage.joins,Passage.leaves,empty],
     by simp [Passage.Fair],.slnil⟩
 
 private theorem enqueue_moves {s t : State σ μ ε ρ lim} {xs : List (Queued μ ρ)}
@@ -2554,6 +2557,9 @@ private theorem timed_still (s : State σ μ ε ρ lim) (rt : Windows.Machine σ
   unfold State.timed
   dsimp only
   split <;> exact h
+
+private theorem timed_bindings (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (time : Instant) : (s.timed rt time).1.bindings = s.bindings := congrArg (·.1) (timed_still s rt time).2.2
 
 private theorem arm_still {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ μ ε ρ lim}
     (ok : s.arm rt = .ok t) : Still s t := by
@@ -2657,13 +2663,13 @@ private theorem finish_still {s t : State σ μ ε ρ lim} (ok : s.finish = .ok 
 
 private theorem filter_moves {s t : State σ μ ε ρ lim} (ok : s.filter = .ok t) : BoundedMoves s [] t := by
   have key : ∀ {b : MultiSession.Batch} {rest : List (Queued μ ρ)} {u : State σ μ ε ρ lim},
-      s.inputs = .key b :: rest → u.latching = s.latching → u.bindings = s.bindings →
+      s.inputs = .key b :: rest → u.latching = s.latching → u.fixed = s.fixed →
       (u.inputs = s.inputs ∨ u.inputs = rest ∨ u.inputs = localEvents b ++ rest) → BoundedMoves s [] u := by
     intro b rest u eq l g h
     rcases h with h | h | h
     · exact .still ⟨h,l,g⟩
     · refine .shrink g (by simp [State.waiting,eq,h]) ?_
-      exact ⟨l,congrArg Prod.fst g,[.withheld (Queued.key b : Queued μ ρ).inputs],
+      exact ⟨l,congrArg (·.1.1) g,[.withheld (Queued.key b : Queued μ ρ).inputs],
         by simp [State.waiting,eq,h,Passage.joins,Passage.leaves],by simp [Passage.Fair],.slnil⟩
     · have same : ∀ es : List RawEvent, (es.map (Windows.Input.native (μ := μ) (ρ := ρ) b.owner)) =
           (es.map fun e => Queued.ordinary (.native b.owner e)).flatMap Queued.inputs := by
@@ -2674,7 +2680,7 @@ private theorem filter_moves {s t : State σ μ ε ρ lim} (ok : s.filter = .ok 
       have keep : s.waiting = u.waiting := by
         simp only [State.waiting,eq,h,localEvents,List.flatMap_cons,List.flatMap_append,← same]
         rfl
-      exact .shrink g (by simp [keep]) ⟨l,congrArg Prod.fst g,[],by simp [keep],by simp,.slnil⟩
+      exact .shrink g (by simp [keep]) ⟨l,congrArg (·.1.1) g,[],by simp [keep],by simp,.slnil⟩
   simp only [State.filter,pure,Except.pure] at ok
   repeat' split at ok
   all_goals first
@@ -2695,6 +2701,9 @@ private theorem deliver_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machin
 private theorem observe_still (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
     (e : Windows.Input μ ρ) : Still s (s.observe rt e).1 := by
   cases e <;> first | exact timed_still _ _ _ | exact ⟨rfl,rfl,rfl⟩
+
+private theorem observe_bindings (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
+    (e : Windows.Input μ ρ) : (s.observe rt e).1.bindings = s.bindings := congrArg (·.1) (observe_still s rt e).2.2
 
 private theorem addressed_native {e : Windows.Input μ ρ} {o : Owner} {raw : RawEvent}
     (h : e = .native o raw) : addressed e = some o := by rw [h]; rfl
@@ -2764,7 +2773,7 @@ private theorem ordinary_moves {s t : State σ μ ε ρ lim} {rt : Windows.Machi
     have seen := observe_still {s with inputs := x.rest} (s.started x rt) x.input
     refine ((step _ ?_).congr seen).then (commit_moves done)
     intro skipped fair count
-    refine .inr ⟨_,_,_,(congrFun (congrFun (congrArg Prod.fst seen.2.2) _) _).symm.trans given,rfl,fun ne => ?_⟩
+    refine .inr ⟨_,_,_,(congrFun (congrFun (congrArg (·.1.1) seen.2.2) _) _).symm.trans given,rfl,fun ne => ?_⟩
     obtain ⟨on,skips⟩ := fair ne
     refine ⟨on,rt,skips,fun o raw next => ?_⟩
     have quiet : ∀ p e, x.input = .native p e → SecureAction.isPress e = false := by
@@ -2854,7 +2863,12 @@ private theorem iteration_moves {s : State σ μ ε ρ lim} {b : Batch σ μ ε 
 between two handoffs in the same turn. -/
 theorem iteration_bindings {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
     (ok : iteration b = .ok r) : r.value.1.bindings = b.1.bindings :=
-  (iteration_moves ((BoundedMoves.refl b.1).more _) ok).2.2
+  congrArg (·.1) (iteration_moves ((BoundedMoves.refl b.1).more _) ok).2.2
+
+/-- The options of the host stay those that the driver gave. -/
+theorem iteration_host {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (ok : iteration b = .ok r) : r.value.1.cfg.host = b.1.cfg.host :=
+  congrArg (·.2) (iteration_moves ((BoundedMoves.refl b.1).more _) ok).2.2
 
 private theorem turn_moves {s t : State σ μ ε ρ lim} {out : Output μ ε}
     (ok : s.turn = .ok (t,out)) : BoundedMoves s out.outputs.toList t := by
@@ -2890,12 +2904,22 @@ theorem step_input_bounded {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out 
 /-- Admission of input, including a disconnect, leaves the bindings alone. -/
 theorem admitted_bindings {s a : State σ μ ε ρ lim} {i : Input μ ρ}
     (h : Admitted s i a) : a.bindings = s.bindings :=
-  (accept_moves h).2.2
+  congrArg (·.1) (accept_moves h).2.2
+
+/-- Admission of input also keeps the options of the host. -/
+theorem admitted_host {s a : State σ μ ε ρ lim} {i : Input μ ρ}
+    (h : Admitted s i a) : a.cfg.host = s.cfg.host :=
+  congrArg (·.2) (accept_moves h).2.2
 
 /-- Every transport step keeps the original profile and all three runtime entry points. -/
 theorem step_bindings {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
     (ok : step s i = .ok (t,out)) : t.bindings = s.bindings :=
-  (step_bounded_moves ok).2.2
+  congrArg (·.1) (step_bounded_moves ok).2.2
+
+/-- So does a whole turn. -/
+theorem step_host {s t : State σ μ ε ρ lim} {i : Input μ ρ} {out : Output μ ε}
+    (ok : step s i = .ok (t,out)) : t.cfg.host = s.cfg.host :=
+  congrArg (·.2) (step_bounded_moves ok).2.2
 
 /-! ## The mouse pointer over a whole turn -/
 
@@ -3433,7 +3457,7 @@ private theorem ordinary {s t : State σ μ ε ρ lim} {rt : Windows.Machine σ 
   · cases ok; exact ⟨h,empty⟩
   · refine deliver ?_ ?_ ok
     · unfold Entries
-      rw [(observe_still ..).2.2]
+      rw [observe_bindings]
       exact entry
     · rw [observe,State.started,(Windows.Machine.restrain_rest ..).1]
       unfold Taken.start
@@ -3458,7 +3482,7 @@ private theorem run {s t : State σ μ ε ρ lim} {out : Windows.Output μ ε} (
     refine deliver ?_ ?_ ok
     · have same : Entries cfg (s.timed rt (s.now-s.epoch)).1 := by
         unfold Entries
-        rw [(timed_still ..).2.2]
+        rw [timed_bindings]
         exact entry
       exact same
     · rw [timed]; exact slot
@@ -4070,6 +4094,14 @@ the application. Failure occurs before any application callback. -/
 def negotiatedConfig (s : State σ μ ε ρ lim) (wire : MultiSession.State lim) :
     Result (Runtime.Config μ lim) := s.config wire
 
+/-- The application starts with the options of the host that the driver gave. -/
+theorem negotiated_host {s : State σ μ ε ρ lim} {wire : MultiSession.State lim} {settings : Runtime.Config μ lim}
+    (ok : negotiatedConfig s wire = .ok settings) : settings.host = s.cfg.host := by
+  simp only [negotiatedConfig,State.config,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  cases ok
+  rfl
+
 /-- The host's epoch and opening dimensions at the point of installation. -/
 def prepared (s : State σ μ ε ρ lim) (wire : MultiSession.State lim)
     (cfg : Runtime.Config μ lim) : State σ μ ε ρ lim :=
@@ -4398,7 +4430,7 @@ structure Control (s t : State σ μ ε ρ lim) : Prop where
 does not replace the window machine or change the frame clock reading. -/
 theorem relink (s : State σ μ ε ρ lim) :
     Control s s.relink ∧ s.relink.vsync.map (·.state.clock) = s.vsync.map (·.state.clock) := by
-  refine ⟨⟨Authority.relink s,(relink_still s).2.2,(relink_still s).1,?_,?_,?_,relink_keeps s⟩,?_⟩
+  refine ⟨⟨Authority.relink s,(congrArg (·.1) (relink_still s).2.2),(relink_still s).1,?_,?_,?_,relink_keeps s⟩,?_⟩
   all_goals
     unfold State.relink
     dsimp only
@@ -4425,7 +4457,7 @@ theorem hear (s : State σ μ ε ρ lim) (answer : Option Vsync.Notice) :
 /-- Refresh requests after publication can update the transport, but
 arming a display never edits the installed machine. -/
 theorem arm (ok : s.arm m = .ok t) : Control s t := by
-  refine ⟨(arm_runtime ok).1,(arm_still ok).2.2,(arm_still ok).1,?_,?_,?_,arm_keeps ok⟩
+  refine ⟨(arm_runtime ok).1,(congrArg (·.1) (arm_still ok).2.2),(arm_still ok).1,?_,?_,?_,arm_keeps ok⟩
   all_goals
     have h := (relink s).1
     simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
@@ -6859,6 +6891,14 @@ theorem complete_bindings {out : Output μ ε} (ok : completeBatch b = .ok (t,ou
   repeat' split at ok
   all_goals cases ok; exact (Pacing.relink _).1.bindings
 
+/-- The end of a turn keeps the options of the host. -/
+theorem complete_host {out : Output μ ε} (ok : completeBatch b = .ok (t,out)) :
+    t.cfg.host = b.1.cfg.host := by
+  simp only [completeBatch,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals cases ok; unfold State.relink; dsimp only; repeat' split
+  all_goals rfl
+
 /-- The end of a turn hears nothing. -/
 theorem complete_monitor {out : Output μ ε} (ok : completeBatch b = .ok (t,out)) :
     t.monitor = b.1.monitor := by
@@ -7599,7 +7639,7 @@ private theorem ordinary (keep : Retaining s)
     all_goals rfl
   refine deliver ?_ (observe (s := {s with inputs := x.rest}) (by rw [start]; exact h) x.input) ok
   unfold Retaining
-  rw [(observe_still ..).2.2]
+  rw [observe_bindings]
   exact keep
 
 private theorem run (keep : Retaining s) (h : Slotted s) (ok : s.run = .ok (t,out)) : Slotted t := by
@@ -7621,7 +7661,7 @@ private theorem run (keep : Retaining s) (h : Slotted s) (ok : s.run = .ok (t,ou
     case refine_2 => exact timed full (s.now-s.epoch)
     have same : Retaining (s.timed rt (s.now-s.epoch)).1 := by
       unfold Retaining
-      rw [(timed_still ..).2.2]
+      rw [timed_bindings]
       exact keep
     exact same
   simp only [clock,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
@@ -11039,7 +11079,7 @@ private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.O
   · cases ok; exact h
   · refine deliver ?_ (observe _ ?_ _) ok
     · unfold TimedEntries
-      rw [(observe_still ..).2.2]
+      rw [observe_bindings]
       exact entry
     · refine Windows.Machine.Tidy.restrained ?_ _ _
       unfold Taken.start
@@ -11064,7 +11104,7 @@ private theorem run {out : Windows.Output μ ε} (entry : TimedEntries s) (h : W
     refine deliver ?_ (timed s own _) ok
     have same : TimedEntries (s.timed rt (s.now-s.epoch)).1 := by
       unfold TimedEntries
-      rw [(timed_still ..).2.2]
+      rw [timed_bindings]
       exact entry
     exact same
   simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok

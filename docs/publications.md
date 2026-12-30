@@ -442,8 +442,15 @@ behaviour of §4: a press has no time limit, and only a cover that takes input p
   it, and an invisible container or `Spacer` that is painted later, because a frame counts and not its pixels. Put a badge **inside**
   the button. Tests: `app.frames`, "so does one over the edge of the button"; `event.secureAction`, "what covers a part …".
 * **The picture counts too, for the rest, the press and the hold** (`SecureAction.Pictured`, `secure_unpainted`, `screen_composed`). The
-  button and all views around it must be fully opaque, and nothing that is painted later may touch its visible frame:
+  whole frame of the button must be in sight, it and all views around it must be fully opaque, and nothing that is painted later may
+  touch its frame:
   no text whose ink leaves its own frame, no view that is just entering or leaving, no bar of a full screen. There is no tolerance.
+  - *A button of which a part is cut off*, by a `ScrollView`, by `.clipped` or by the edge of the window, cannot be pressed. When all of
+    it is in sight, the full rest begins, and a cut during the hold ends the press. The check uses whole pixels, after the button and
+    its surroundings were rounded in the same way, so a button that fits is not refused by rounding. **A button that is larger than its
+    window or its `ScrollView` can never be pressed.**
+  - *Its label is not checked for this.* If the button is too small for its text, the text wraps and leaves the frame at the bottom,
+    and a clip or the window can cut it there. The button can still be pressed, although less can be read than `LaidOut.words` compares.
   - *A view that leaves over the button* counts until it is gone, with what it still paints. Then the full rest begins.
   - *A button in a view that is just entering* counts as not shown until the transition is over, also if it only slides. Then the full
     rest begins.
@@ -458,8 +465,8 @@ behaviour of §4: a press has no time limit, and only a cover that takes input p
   *Cost,* measured in compiled code on 2026-12-30 on an 8-core aarch64 machine under load: nothing measurable for a pointer move if the views painted later stay
   away from the button. If their common box meets it, a move costs up to twice as much, also over a button that is not protected: 229 µs
   instead of 130 µs with 1,000 views, 2.5 ms instead of 1.3 ms with 10,000. A publication during a hold costs under 0.3 % more.
-  Tests: `painted` and `good` in `Tests/Kit/HeldButton.lean` on every loop; `widgets.modal` for an alert that fades in, for the
-  distance and for every button of the programs in `apps/`.
+  Tests: `painted`, `whole` and `good` in `Tests/Kit/HeldButton.lean` on every loop; `widgets.modal` for an alert that fades in or does not
+  fit, for a scroll wheel, for rounding at the scales 1, 1.25, 1.5 and 2, for the distance and for every button of the programs in `apps/`.
 * **A press lasts less than `Limits.secureHold`, 10 seconds.** At the limit the clock cancels it, and the release sends nothing. The time
   counts on the input clock of the window, from the reading that came before the press. The limit is a deadline of the window
   (`Route.deadline`), so a waiting loop wakes up and draws the button as not pressed. If the program was busy, then the reading

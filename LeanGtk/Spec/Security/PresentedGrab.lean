@@ -275,7 +275,8 @@ can give no message in this way either. The second part is for a gesture that go
 if the protected view shows other texts than when the gesture last saw it. Of a view that is not protected nothing is said here.
 
 Visible are the texts and labels in the button that are not hidden, with the names for screen readers (`LaidOut.words`). A
-password counts with its bullets. Texts beside the button, pictures and colours are not compared. -/
+password counts with its bullets. That this function gives the text that a person can see is checked by tests and not
+proved: here "visible text" means exactly its result. Texts beside the button, pictures and colours are not compared. -/
 def secure_change_ends : Prop :=
   ∀ {μ α : Type} {lim : Limits} (cfg : Route.Config μ lim α) (s : Route.State μ lim α) (now : Instant) (root : LaidOut μ lim) fresh,
     let ctx : Grab.Context μ lim :=

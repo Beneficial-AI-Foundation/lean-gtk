@@ -895,11 +895,12 @@ theorem guardPaint_bare (chrome : WindowChrome) (scale : Scale) (viewport : IRec
     {id : NodeId} (ok : ({v with over := v.over ++ [bars.displayList]} : Composition).shows id = true) :
     ({v with over := v.over ++ [bars.displayList]} : Composition).Bare
       (guardPaint chrome scale viewport v.tree bars).displayList id := by
-  obtain ⟨path,t,at_,name,solid,draws⟩ := Composition.shows_draws ok
-  refine ⟨path,t,at_,name,solid,fun p inside dst => ?_⟩
-  obtain ⟨c,eq⟩ := draws p inside dst
+  obtain ⟨still,path,t,at_,name,solid,draws⟩ := Composition.shows_draws ok
+  refine ⟨still,path,t,at_,name,solid,fun p inside => ⟨(draws p inside).1,(draws p inside).2.1,(draws p inside).2.2.1,
+    fun dst => ?_⟩⟩
+  obtain ⟨c,eq⟩ := (draws p inside).2.2.2 dst
   refine ⟨c,Eq.trans ?_ eq⟩
-  have here : v.canvas.contains ⟨p.1,p.2⟩ := ((GRect.contains_inter ..).mp inside).1
+  have here : v.canvas.contains ⟨p.1,p.2⟩ := (draws p inside).1
   have both := room _ here
   rw [PaintedTree.displayList_eq,DisplayList.denote_clip_rect]
   change (if viewport.contains ⟨p.1,p.2⟩ then

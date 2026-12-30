@@ -338,7 +338,8 @@ private def timelines (fonts : LayoutFonts lim) : List (String × List Nat × Li
     ("beside something that moves in each picture, scale 1.5",
       play (busy false) ([.point .enter,.turn [1] 5000] ++ click 1000) 2,[1]),
     ("under something that is drawn in each picture",play (busy true) ([.point .enter,.turn [1] 5000] ++ click 1000) 2,[]),
-    ("a half visible button in a scroll view, scale 1.5",play scroll ([.point .enter,.turn [1] 5000] ++ click 1000) 2,[1]) ]
+    -- It was accepted until the maintainer decided on 2026-12-30 that the whole button has to be in sight.
+    ("a half visible button in a scroll view, scale 1.5",play scroll ([.point .enter,.turn [1] 5000] ++ click 1000) 2,[]) ]
 
 /-! ## The clicks that must succeed
 

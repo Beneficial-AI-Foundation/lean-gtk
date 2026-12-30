@@ -62,6 +62,7 @@ protects nothing, and nobody reports it, so test it. Do not name a view with but
 | **The button or a view around it is translucent** (`.opacity` below 1) | Make it opaque. Otherwise it can never be pressed |
 | **The button, or a view around or over it, is just entering or leaving** | Nothing. The full rest begins when the transition is over |
 | **There is no room around it**: ink of a text beside it reaches into it | Leave 8 pixels, the usual spacing. Borders and focus rings of the stock widgets do no harm |
+| **A part of the button is cut off**: it is half scrolled out, clipped, or the window is too small | Scroll it in or make the window larger. Then the full rest begins. A button that is larger than its window or its `ScrollView` can never be pressed |
 | The scale of the window changes, or the button gets another identity | Nothing. The rest begins anew |
 
 A refused click sends nothing, and the program is not told why.
@@ -71,8 +72,11 @@ A refused click sends nothing, and the program is not told why.
 * **It does not see windows of other programs** that lie over yours.
 * **It counts from the moment when the program hands over the picture.** No display says when the user sees it. On a slow display the
   user may have seen the button for less than half a second.
-* **A button of which only a part can be seen**, for example one that is scrolled half out of its view, can be pressed today.
-  Whether this stays so is being decided. Keep an important button outside a `ScrollView`.
+* **It does not check that the label fits into the button.** In a button that is too small, the text wraps and leaves it at the bottom,
+  where the window or a clip can cut it. Such a button can be pressed although a part of its text cannot be read. Give it enough
+  room, also for large text.
+* **An `Alert` does not scroll.** In a window that is too low for it, its main button is cut off and cannot be pressed until the window is
+  larger.
 * **Pictures, colours and what a `Canvas` draws are not compared**, nor is a text beside the button. If one of these changes what the
   button means, give the button a new identity.
 * **A gesture (`onGesture`) or a drag on the button** sends what the view says at the end, not at the press. Use the button's own

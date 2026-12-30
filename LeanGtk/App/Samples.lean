@@ -24,8 +24,8 @@ variable {σ μ : Type} {lim : Limits}
 /-- One event that the monitor of protected actions has to know. -/
 inductive Notice (μ : Type) (lim : Limits) where
   /-- An accepted event of the pointer, or a loss of the input. `none` is outside the window. `press` is the
-  button, if the event is a press that was really made. -/
-  | moved (time : Instant) (at' : Option Point) (press : Option UInt8)
+  button and the stamp of the device, if the event is a press that was really made. -/
+  | moved (time : Instant) (at' : Option Point) (press : Option (UInt8 × Option UInt32))
   /-- A published view, with the change of the scale that it brought. -/
   | drawn (picture : Picture μ lim) (time : Instant) (ratio : Option Rat)
   /-- The view was withdrawn. -/
@@ -43,16 +43,16 @@ structure Watch (μ : Type) (lim : Limits) where
   pointer : Option Point := none
   /-- Everything that the monitor must have been told, from the oldest on. -/
   seen : List (SecureAction.Observation μ lim) := []
-  /-- The presses that were made on a published view, from the oldest on: the button, and how many of
-  `seen` came before the sample of the press. -/
-  presses : List (UInt8 × Nat) := []
+  /-- The presses that were made on a published view, from the oldest on: the button, how many of
+  `seen` came before the sample of the press, and the stamp that the device put on this press. -/
+  presses : List (UInt8 × Nat × Option UInt32) := []
   /-- In this history a driver may mark a press as too long (`Grab.Press.spent`). Only `Runtime.Native.Watched` begins so. -/
   marked : Bool := false
 
-/-- The button of an event that is a press and was not made up by the validator. -/
-def pressOf : Event → Option UInt8
+/-- The button and the stamp of an event that is a press and was not made up by the validator. -/
+def pressOf : Event → Option (UInt8 × Option UInt32)
   | ⟨.pointer p,false⟩ => match p.action with
-    | .down b => some b
+    | .down b => some (b,p.gestureTimeMs)
     | _ => none
   | _ => none
 
@@ -72,8 +72,8 @@ def Watch.sample (accept : Retained μ → Bool) (time : Instant) (at' : Option 
     seen := a.seen ++ (a.screen.last?.map fun v => .sample ⟨v.context accept,time,at'⟩).toList}
 
 /-- A press on the last published view, whose sample is the next one. -/
-def Watch.press (b : Option UInt8) (a : Watch μ lim) : Watch μ lim :=
-  {a with presses := a.presses ++ (a.screen.last?.bind fun _ => b.map (·,a.seen.length)).toList}
+def Watch.press (b : Option (UInt8 × Option UInt32)) (a : Watch μ lim) : Watch μ lim :=
+  {a with presses := a.presses ++ (a.screen.last?.bind fun _ => b.map fun x => (x.1,a.seen.length,x.2)).toList}
 
 /-- The effect of one notice. -/
 def Notice.next (accept : Retained μ → Bool) (a : Watch μ lim) : Notice μ lim → Watch μ lim
@@ -139,7 +139,7 @@ layer over any part of it or other texts in it. The press is one of `Watch.press
 said in its view. Its own sample and all the later ones show the target uncovered. Every published view is one of these
 samples. -/
 def Watch.Pressed (a : Watch μ lim) (k : Grab.Token) (time : Instant) (p : Grab.Press μ) : Prop :=
-  ∃ before press rest, a.seen = before ++ .sample press :: rest ∧ (k.button,before.length) ∈ a.presses ∧
+  ∃ before press rest, a.seen = before ++ .sample press :: rest ∧ (k.button,before.length,p.stamp) ∈ a.presses ∧
     press.time = time ∧ SecureAction.Uncovered press.ctx.root k.owner.id ∧
     (∃ t ∈ HitTarget.frontToBack press.ctx.root, t.id = k.owner.id ∧ p = {Grab.Press.of t p.stamp with spent := p.spent}) ∧
     (p.spent = true → a.marked = true) ∧
@@ -196,7 +196,7 @@ theorem Watch.Pressed.reset {a : Watch μ lim} {k : Grab.Token} {time : Instant}
 
 /-- A later press leaves it. -/
 theorem Watch.Pressed.press {a : Watch μ lim} {k : Grab.Token} {time : Instant} {p : Grab.Press μ}
-    (h : a.Pressed k time p) (b : Option UInt8) : (a.press b).Pressed k time p := by
+    (h : a.Pressed k time p) (b : Option (UInt8 × Option UInt32)) : (a.press b).Pressed k time p := by
   obtain ⟨before,press,rest,seen,mem,made,first,all⟩ := h
   exact ⟨before,press,rest,seen,List.mem_append_left _ mem,made,first,all⟩
 
@@ -330,14 +330,14 @@ private theorem Watch.Guards.event {host : Host.Config μ lim} (subs : List (Sub
     have says : SecureAction.Says v.root g.recipient.owner.id (Grab.Press.of q.target p.gestureTimeMs).words :=
       ⟨_,Grab.pick_mem _ _ _ hit,congrArg (·.id) own,rfl⟩
     have notice : Notice.ofEvent (μ := μ) (lim := lim) r.activation.now ⟨.pointer p,false⟩ =
-        some (.moved r.activation.now (some p.position) (some g.button)) := by
+        some (.moved r.activation.now (some p.position) (some (g.button,p.gestureTimeMs))) := by
       simp [Notice.ofEvent,Route.placed,pressOf,RawEvent.resets,down]
     simp only [List.filterMap_cons,notice,List.filterMap_nil]
     refine ⟨owner,fun positive => by rw [now,since]; exact Nat.lt_add_of_pos_right positive,
       _,kept.trans (ite_eq_left yes),⟨v,look,over,says⟩,a.seen,⟨v.context host.routing.accept,r.activation.now,some p.position⟩,[],?_,?_,?_,over,there,
       nofun,nofun⟩
     · simp [Watch.next,Notice.next,Watch.press,Watch.sample,look,Screen.last?]
-    · simp [Watch.next,Notice.next,Watch.press,Watch.sample,look,Screen.last?]
+    · simp [Watch.next,Notice.next,Watch.press,Watch.sample,look,Screen.last?,Grab.Press.of]
     · exact since.symm
 
 /-- Several accepted events that are routed at one time. -/
