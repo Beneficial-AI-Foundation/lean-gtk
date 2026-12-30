@@ -247,4 +247,47 @@ theorem paintOrder_depth (t : LaidOut μ lim) (as : List (LaidOut μ lim)) :
       omega
 
 end HitTarget
+/-! ## A private text hits nothing (review/PLAN.md §4b) -/
+
+/-- A view with those around it, with the private texts changed by `g`. -/
+def HitTarget.cover (g : String → String) (n : HitTarget μ lim) : HitTarget μ lim :=
+  ⟨n.node.cover g,n.ancestors.map (LaidOut.cover g)⟩
+
+private theorem HitTarget.paintOrder_cover (g : String → String) (t : LaidOut μ lim)
+    (above : List (LaidOut μ lim)) :
+    paintOrder (t.cover g) (above.map (LaidOut.cover g)) = (paintOrder t above).map (HitTarget.cover g) := by
+  induction t using Nested.induct generalizing above with | step t ih =>
+  have walk (x : LaidOut μ lim) (as : List (LaidOut μ lim)) : paintOrder x as =
+      ⟨x,as⟩ :: x.children.toList.flatMap fun c => paintOrder c (x :: as) := by
+    have plain : x.children.toList = x.children.attach.toList.map Subtype.val := by simp
+    rw [paintOrder,plain,List.flatMap_map]
+  rw [walk,walk t,LaidOut.cover_children,Array.toList_map,List.flatMap_map,List.map_cons,List.map_flatMap]
+  refine congrArg (HitTarget.cover g ⟨t,above⟩ :: ·) ?_
+  rw [List.flatMap_def,List.flatMap_def]
+  exact congrArg List.flatten (List.map_congr_left fun c m => ih c m (t :: above))
+
+/-- The targets of a covered tree are the covered targets, from front to back. -/
+theorem HitTarget.frontToBack_cover (g : String → String) (t : LaidOut μ lim) :
+    frontToBack (t.cover g) = (frontToBack t).map (HitTarget.cover g) := by
+  rw [frontToBack_eq,frontToBack_eq,List.map_reverse]
+  exact congrArg _ (paintOrder_cover g t [])
+
+theorem HitTarget.accepts_cover (g : String → String) (accept : Retained μ → Bool)
+    (blind : ∀ r, accept (r.cover g) = accept r) (p : Point) (n : HitTarget μ lim) :
+    (n.cover g).accepts accept p = n.accepts accept p := by
+  have one : (allows p ∘ LaidOut.cover g : LaidOut μ lim → Bool) = allows p := funext fun t => by
+    simp only [Function.comp_apply,allows,LaidOut.cover_style,LaidOut.cover_source,Retained.cover_props,
+      LaidOut.cover_box,LaidOut.cover_frame,LaidOut.cover_clip]
+  simp only [accepts,HitTarget.cover,LaidOut.cover_source,blind,LaidOut.cover_frame,List.all_map,one,
+    show allows p (n.node.cover g) = allows p n.node from congrFun one n.node]
+
+/-- The pointer meets the same view, whatever its private text is. -/
+theorem hitTest_cover (g : String → String) (t : LaidOut μ lim) (p : Point) (accept : Retained μ → Bool)
+    (blind : ∀ r, accept (r.cover g) = accept r) :
+    hitTest (t.cover g) p accept = (hitTest t p accept).map (HitTarget.cover g) := by
+  unfold hitTest
+  rw [HitTarget.frontToBack_cover,List.find?_map]
+  exact congrArg (fun q => ((HitTarget.frontToBack t).find? q).map (HitTarget.cover g))
+    (funext (HitTarget.accepts_cover g accept blind p))
+
 end LeanGtk

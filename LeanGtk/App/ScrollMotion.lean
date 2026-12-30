@@ -435,4 +435,104 @@ theorem Output.applyTo_depth (out : Output) (session : Lifecycle.Session μ) (r 
   · exact ⟨rfl,rfl⟩
   · exact install_depth ..
 
+/-! ## No scroll position depends on a private text (review/PLAN.md §4b) -/
+
+/-- What the scroll motion reads of two routes agrees, if `g` hides the private texts of their views. -/
+structure Agree (g : String → String) (a b : Route.State μ lim α) : Prop where
+  session : a.session.Same b.session
+  root : a.root.map (LaidOut.cover g) = b.root.map (LaidOut.cover g)
+  scrollTo : a.scrollTo = b.scrollTo
+  barDrag : a.barDrag = b.barDrag
+
+private theorem filter_cover (g : String → String) (p : LaidOut μ lim → Bool) (same : ∀ t, p (t.cover g) = p t)
+    (nodes : List (LaidOut μ lim)) :
+    (nodes.map (LaidOut.cover g)).filter p = (nodes.filter p).map (LaidOut.cover g) := by
+  rw [List.filter_map]
+  exact congrArg (fun q => (nodes.filter q).map (LaidOut.cover g)) (funext same)
+
+private theorem lookup_cover {g : String → String} {a b : Route.State μ lim α} (same : Agree g a b)
+    (nodes : List (LaidOut μ lim)) (force : Bool) (id : NodeId) :
+    lookup a (nodes.map (LaidOut.cover g)) force id = lookup b nodes force id := by
+  unfold lookup
+  rw [same.session.owner,same.barDrag,filter_cover g (·.id == id) fun t => by rw [LaidOut.cover_id]]
+  cases Lifecycle.owner? b.session id with
+  | none => rfl
+  | some owner =>
+    cases nodes.filter (·.id == id) with
+    | nil => rfl
+    | cons t ts =>
+      cases ts with
+      | cons => rfl
+      | nil =>
+        simp only [List.map_cons,List.map_nil,LaidOut.cover_source,Retained.cover_kind,LaidOut.cover_style,
+          LaidOut.cover_box,LaidOut.cover_env]
+
+private theorem views_same {g : String → String} {a b : Route.State μ lim α} (same : Agree g a b) :
+    (views a).map (LaidOut.cover g) = (views b).map (LaidOut.cover g) := by
+  have one (r : Route.State μ lim α) : (views r).map (LaidOut.cover g) =
+      (((r.root.map (LaidOut.cover g)).map Focus.nodes).getD []).filter (·.source.kind == .scrollView) := by
+    unfold views
+    rw [← filter_cover g _ fun t => by rw [LaidOut.cover_source,Retained.cover_kind]]
+    cases r.root with
+    | none => rfl
+    | some root => simp only [Option.map_some,Option.getD_some,Focus.nodes,A11y.nodes_cover]
+  rw [one,one,same.root]
+
+private theorem advance_same {g : String → String} {a b : Route.State μ lim α} (same : Agree g a b) (s : State)
+    (inputs : List Input) (now : Nat) (force committing : Bool) :
+    advance s a inputs now force committing = advance s b inputs now force committing := by
+  have refl (r : Route.State μ lim α) : Agree g r r := ⟨⟨rfl,rfl,rfl⟩,rfl,rfl,rfl⟩
+  have look (id : NodeId) : lookup a (views a) force id = lookup b (views b) force id := by
+    rw [← lookup_cover (refl a),← lookup_cover (refl b),views_same same,
+      lookup_cover same (views b),lookup_cover (refl b)]
+  have carry : Gathered.carry a (views a) force now = Gathered.carry b (views b) force now := by
+    funext g x
+    simp only [Gathered.carry,look,same.session.owner]
+  have drive : Gathered.drive a (views a) force now = Gathered.drive b (views b) force now := by
+    funext g x
+    simp only [Gathered.drive,look]
+  have moved (id : NodeId) (x : Len) :
+      ((views a).find? (·.id == id)).any (fun v => x != v.box.scrollState.offset) =
+        ((views b).find? (·.id == id)).any (fun v => x != v.box.scrollState.offset) := by
+    have one (vs : List (LaidOut μ lim)) : (vs.find? (·.id == id)).any (fun v => x != v.box.scrollState.offset) =
+        ((vs.map (LaidOut.cover g)).find? (·.id == id)).any (fun v => x != v.box.scrollState.offset) := by
+      rw [List.find?_map,Option.any_map]
+      simp only [Function.comp_def,LaidOut.cover_id,LaidOut.cover_box]
+    rw [one,one (views b),views_same same]
+  simp only [advance,gather,carry,drive,moved]
+
+/-- One step of the scroll motion does not depend on a private text. -/
+theorem State.update_same {g : String → String} {a a' b b' : Route.State μ lim α} (before : Agree g a b)
+    (after : Agree g a' b') (s : State) (events : List Event) (commands : List Request) (now : Nat) (force : Bool) :
+    s.update a a' events commands now force = s.update b b' events commands now force := by
+  have input : routed a a' events = routed b b' events := by
+    simp only [routed,before.scrollTo,after.scrollTo,before.barDrag,after.barDrag]
+  simp only [update,input,advance_same after]
+
+/-- Nor does its repair after a new view. -/
+theorem State.repair_same {g : String → String} {a b : Route.State μ lim α} (same : Agree g a b) (s : State)
+    (now : Nat) (force : Bool) : s.repair a now force = s.repair b now force := advance_same same ..
+
+private theorem install_cover (g : String → String) (out : Output) {a b : Lifecycle.Session μ} (same : a.Same b)
+    (r : Retained μ) : install out a (r.cover g) = (install out b r).cover g := by
+  induction r using Nested.induct with | step r ih =>
+  have walk (session : Lifecycle.Session μ) (r : Retained μ) : install out session r =
+      {r with children := r.children.map (install out session),
+              state := match out.offset session r.id with | none => r.state | some x => Value.int x.units} := by
+    rw [install]
+    simp
+  have offset : out.offset a r.id = out.offset b r.id := by simp only [Output.offset,same.owner]
+  rw [walk,walk b,Retained.cover_eq,Retained.cover_eq]
+  simp only [offset,Array.map_map]
+  congr 1
+  exact Array.map_congr_left fun c mem => ih c (Array.mem_toList_iff.mpr mem)
+
+/-- New scroll positions go to the same views. -/
+theorem Output.applyTo_cover (g : String → String) (out : Output) {a b : Lifecycle.Session μ} (same : a.Same b)
+    (r : Retained μ) : out.applyTo a (r.cover g) = (out.applyTo b r).cover g := by
+  unfold applyTo
+  split
+  · rfl
+  · exact install_cover g out same r
+
 end LeanGtk.ScrollMotion

@@ -5,7 +5,8 @@ campaign (X-6, C-5). It was written before the proofs. It says what an observer 
 what he may learn from it, and which of this is proved, tested or open. The program is
 [App/Login.lean](../LeanGtk/App/Login.lean). The observer is
 [App/LoginObserver.lean](../LeanGtk/App/LoginObserver.lean). The tests are in [Tests/App/Login.lean](../Tests/App/Login.lean),
-[Tests/App/LoginObserver.lean](../Tests/App/LoginObserver.lean) and [Tests/App/LoginRelation.lean](../Tests/App/LoginRelation.lean).
+[Tests/App/LoginObserver.lean](../Tests/App/LoginObserver.lean) , [Tests/App/LoginRelation.lean](../Tests/App/LoginRelation.lean)
+and [Tests/App/LoginFrame.lean](../Tests/App/LoginFrame.lean).
 
 **The claim that the milestone aims at:**
 
@@ -47,6 +48,12 @@ refused.
 * A program that itself puts more than 16 MiB into the field gets no editor for it. This depends on the bytes. If such
   a text is set while the field has the keyboard, the error comes from the new view and is a failure.
 * `UITest` stops at every error, also at a refusal. This is about tests, not about a running program.
+
+**Looked for and not found: a picture between an edit and its message.** The editor is compared with the text of the
+program when a window is drawn. If a window were drawn while the text of an edit still waits (more messages than
+`Limits.msgsPerFrame`, or a full queue), the editor would stay for one password and be made anew for another. This does
+not happen: a turn that leaves work ends before it draws (`Windows.resume`), and a window with a waiting message is
+such work. A test runs two passwords with one message for each turn and three foreign messages before each edit.
 
 Not a leak of the field, but a trap for programs:
 
@@ -99,15 +106,15 @@ holds the secret, and must be shown to reach none of the other lines.
 
 | Channel | Where | What of the secret it shows today | Rule and evidence |
 |---|---|---|---|
-| Whole pictures | `Frame.present` | The number of characters | Equal. `secret_fields` for the field alone. The whole window with other controls: 4b.frame. |
-| Partial pictures | `Presentation.present`, `Graphics/Damage` | The changed rectangle, from two display lists | Equal, since both lists are. Tested. |
+| Whole pictures | `Frame.present` | The number of characters | Equal. `secret_fields` for the field alone, `login_frame_next` for a whole window with all other controls. |
+| Partial pictures | `Presentation.present`, `Graphics/Damage` | The changed rectangle, from two display lists | Equal (`login_frame_next`) |
 | Which windows are drawn | `Output.frames` | Was L3 | Equal. Tested. |
-| Titles and window options | `Frame.title`, `Frame.options` | Nothing in this program | Equal. The title depends on `Public` alone. |
+| Titles and window options | `Frame.title`, `Frame.options` | Nothing in this program | Equal (`login_frame_views`). The title depends on `Public` alone. |
 | Windows added and removed | `Output.added`, `Output.removed` | Nothing | Equal |
-| Pointer shape | `Output.pointers` | Nothing. It is the text beam over the whole field. | Equal |
-| Focus | `Frame.focus` | Was L2 | Equal |
+| Pointer shape | `Output.pointers` | Nothing. It is the text beam over the whole field. | Equal for related machines (`login_frame_now`) |
+| Focus | `Frame.focus` | Was L2 | Equal for related machines (`login_frame_now`) |
 | Default accessibility | `A11y.derive` | One bullet for each character | Equal. `secret_fields`, `secret_values`. |
-| Configured accessibility | `accessibilityLabel`, `accessibilityValue`, focus and protection policy | An own value is ignored for this role (`secure_value`). An own label is public text of the program. | Equal. `State.accessibility` uses the configured policy, `secret_fields` only the default one: 4b.frame. |
+| Configured accessibility | `accessibilityLabel`, `accessibilityValue`, focus and protection policy | An own value is ignored for this role (`secure_value`). An own label is public text of the program. | Equal with every policy that does not look at the private text (`login_frame_now`). |
 | Bridges for screen readers | AT-SPI, AppKit, UIA | Bullets. AT-SPI gives no caret and no selection for this role and refuses a value that is not bullets. | Equal, as functions of the tree. Only reviewed, not proved. |
 | Errors | `Output.errors`, `Output.failures` | Was L4 | Equal, up to the rest of L4: one error (`secret_typed`), and never a failure (`secret_refusal_harmless`) |
 | Refusals and denied receipts | `Output.refused`, `Output.records` | Was L4 for a paste. A denied command carries its class and no text (`Restricted.denial`). | Equal, up to the rest of L4 (`field_paste_refused`) |
@@ -140,6 +147,7 @@ holds the secret, and must be shown to reach none of the other lines.
 | `key` for Backspace or Delete | nothing | everything, and the number of characters after it |
 | `pasted` | the text | window and ticket, whether it is above `Limits.clipboard`, and the number of characters after it |
 | `assist` with a new value for the field | nothing: the value does not matter, as every value is refused (L5) | everything |
+| a message that the host itself brings (`service`, `taskDone`, an answer from the clipboard, a drop) | nothing | everything. If it is an edit of the password, its text is that of both editors or of neither (`Login.Fits`). The program has no task, effect or drop, so its host has no reason to bring one. |
 | everything else | nothing | everything |
 
 This holds **only while the password field has the keyboard**. On a button, Space presses and "x" does not. So the
@@ -189,14 +197,16 @@ the reader, not a boundary.
 | Part | Has | Missing |
 |---|---|---|
 | One edit | `secret_edit_class`, `secret_typed`, `secret_refusal_harmless`, `field_paste_once`, `field_paste_refused` | messages of the keys for deletion, undo and redo: tested only |
-| One field, one picture | `secret_fields`, `secret_values` | the configured accessibility, other controls beside it |
+| One field, one picture | `secret_fields`, `secret_values` | – |
+| All windows, one moment and one picture | `login_frame_now`, `login_frame_next`, `login_frame_views`, `login_frame_settings` | – |
 | No copy | `secret_copy`, `field_copy_secret`, `scoped_copy_secret` | – |
 | Requests by class | `profile_*`, `launch_handoff_allowed`, and for the sign-in program `login_channels` | – |
 | The observer | `observe`, `login_observer_complete`, `login_observer_trusted` | – |
 | One update | `Login.step_public`, `forgets`, `signOut_forgets` | – |
 | Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
 | The editor in two runs | `secret_pair_edits`, `secret_pair_messages`: equal caret, count, success and number of messages, for every step of the undo history | – |
-| One turn of the runtime | – | `login_public_step` |
+| The host between two turns | `login_step_changes`, `login_changes_exact`: every `History.Change` | – |
+| One turn of the runtime | – | `login_public_step` for `step` and `resume` |
 | A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
 
 After sign-out the **model** is that of a program that never had a password, up to the number of the field
@@ -243,13 +253,38 @@ One clause of `Login.Related` is not obvious. The runtime keeps an editor if its
 else makes a new one with the caret at the end. So the relation asks whether the editor is up to date in both runs or in
 neither (`settled`). This is part of the relation, so 4b.step has to show that every turn keeps it.
 
-**Still to prove:**
+## What two related machines show
+
+[App/LoginFrame.lean](../LeanGtk/App/LoginFrame.lean) has the definitions and
+[Spec/Privacy/LoginFrame.lean](../LeanGtk/Spec/Privacy/LoginFrame.lean) the statements.
+
+* **Now** (`login_frame_now`): the title, the picture, the focus, the accessibility tree and the shape of the pointer are
+  equal for each window.
+* **Next** (`login_frame_next`): the publisher draws both windows. The changed rectangles have equal places and equal
+  pixels, for a part of the window, for the whole and in full screen. If a view cannot be drawn, neither can the other.
+  This is about what is drawn. The focus and the state of the router after the publication belong to 4b.step.
+* **All views of the program** (`login_frame_views`): only the private text of the password field differs. So the
+  statement before it applies to both windows of the program.
+
+The reason is a general one and not a property of this program. Layout, paint, animation, scrolling and
+accessibility never read the private text of a view. For each of them a lemma `…_cover` says so for any view, beside the
+function itself. Only the router reads it, when it makes the editor.
+
+### What the host must leave out
+
+The configuration of the host has functions that get a whole view, with the private text in it. Two of them count here:
+`routing.focusable` says which views take the focus, and `routing.accept` which take the pointer. They must not look at
+the private text (`Login.Discreet`). The ordinary configuration meets this (`login_frame_settings`). The tests have a
+function of each kind that looks at the password. The one for the focus shows in the accessibility tree at once, and the one
+for the pointer in the focus after the next click.
+
+## Still to prove
 
 ```lean
 def login_public_step : Prop :=
   -- related machines, related inputs, equal answers of the check:
   -- both steps succeed or both fail with the same error, the observations are equal, and the
-  -- new machines are related. The same for `resume` and each change of the host.
+  -- new machines are related. The same for `resume`. The changes of the host are done (`login_step_changes`).
 
 def login_public_trace : Prop :=
   -- two values of `Windows.History.Run (some Login.profile) (Login.program account check)` with pairwise
@@ -258,8 +293,13 @@ def login_public_trace : Prop :=
 
 * The relation assumes something about **inputs**, and nothing about outputs.
 * `Shape` has no field "the text has changed". It would hide a return of L3.
-* 4b.step needs something about the settings of the host: no shortcut on a plain letter and no function of the host that
-  sees keys or messages.
+* **`Login.Related` alone is not enough for a turn.** It compares the views and the subscriptions that a machine holds,
+  and does not say that they are those of the program. Take two related machines with a subscription that sends
+  `typed 0 "abc"` for some key. After this key the observer sees a difference, because the text suits one of the two editors.
+  No run of the program gets there. So 4b.step has to ask for more, for example that only the password field
+  sends an edit, and has to show that every turn keeps it.
+* 4b.step needs more than `Login.Discreet` about the settings of the host: no shortcut on a plain letter and no function
+  of the host that sees keys or messages.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
   is public.
 * The order is: 4b, 4b.edit, 4b.frame, 4b.step, 4c.

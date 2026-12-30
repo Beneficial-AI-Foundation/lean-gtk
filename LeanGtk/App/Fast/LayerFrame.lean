@@ -148,4 +148,34 @@ theorem layerPresent_fallback (fallback : Presenter σ μ ε lim) (old : Layers.
     layerPresent fallback old t prev f = (fallback t prev f).map (fun out => (out,[])) := by
   simp only [layerPresent,miss]
 
+/-- Two outputs with their caches that look the same. -/
+structure LayerAlike (g : String → String) (a b : Output σ μ ε lim × Layers.Cache) : Prop extends
+    a.1.Alike g b.1 where
+  cache : a.2 = b.2
+
+/-- Frames that look the same are presented the same from the same layers (review/PLAN.md §4b). -/
+theorem layerPresent_alike {g : String → String} {a b : Snapshot.Frame σ μ ε lim} (same : a.Alike g b)
+    (old : Layers.Cache) (t : Target) (previous : Option Front) :
+    Both (LayerAlike g) (layerPresent dispatchPresent old t previous a)
+      (layerPresent dispatchPresent old t previous b) := by
+  have plain := present_alike same t previous
+  rw [present_eq_dispatchPresent] at plain
+  revert plain
+  obtain ⟨_,_,_,_,_,painted,_,shown⟩ := a
+  obtain ⟨_,_,_,_,_,painted',_,shown'⟩ := b
+  have eq : painted = painted' := same.painted
+  subst eq shown shown'
+  intro plain
+  unfold layerPresent
+  dsimp only
+  split
+  · revert plain
+    generalize dispatchPresent t previous _ = x
+    generalize dispatchPresent t previous _ = y
+    intro plain
+    cases plain with
+    | ok same => exact .ok ⟨same,rfl⟩
+    | error e => exact .error e
+  · exact .ok ⟨⟨same,rfl,rfl,rfl⟩,rfl⟩
+
 end LeanGtk.Presentation

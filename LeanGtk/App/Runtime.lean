@@ -3398,5 +3398,348 @@ theorem stepWith_stored (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ
   have := publish_stored mode p (receiveInput p s e) _ (update_stored mode p s _ commands e .grid h)
   ⟨this.tree,this.front,this.capture,this.transitions,this.animation,this.corrections,this.layers⟩
 
+/-! ## No picture depends on a private text (review/PLAN.md §4b) -/
+
+/-- Two windows that agree in all that a picture is made from. `g` hides the private texts of their views. The
+models may differ. -/
+structure State.Drawn (g : String → String) (s t : State σ μ lim) : Prop where
+  cfg : s.cfg = t.cfg
+  animation : s.animation = t.animation
+  transitions : s.transitions = t.transitions
+  front : s.front = t.front
+  tree : s.tree.map (Retained.cover g) = t.tree.map (Retained.cover g)
+  route : ScrollMotion.Agree g s.host.route t.host.route
+
+private theorem needsCapture_cover (g : String → String) (r : Retained μ) :
+    needsCapture (r.cover g) = needsCapture r := by
+  induction r using Nested.induct with | step r ih =>
+  have walk (r : Retained μ) : needsCapture r = (r.props.transition.isSome || r.children.toList.any needsCapture) := by
+    have plain : r.children.toList = r.children.attach.toList.map Subtype.val := by simp
+    rw [needsCapture,plain,List.any_map,← Array.any_toList]
+    rfl
+  rw [walk,walk r,Retained.cover_props,Retained.cover_children,Array.toList_map,List.any_map]
+  refine congrArg (_ || ·) ?_
+  rw [Bool.eq_iff_iff,List.any_eq_true,List.any_eq_true]
+  exact ⟨fun ⟨c,m,h⟩ => ⟨c,m,by rw [← ih c m]; exact h⟩,
+    fun ⟨c,m,h⟩ => ⟨c,m,by rw [Function.comp_apply,ih c m]; exact h⟩⟩
+
+private theorem needsCapture_same {g : String → String} {r s : Retained μ} (h : r.cover g = s.cover g) :
+    needsCapture r = needsCapture s := by rw [← needsCapture_cover g,h,needsCapture_cover]
+
+/-- Two prepared pictures that look the same. -/
+structure Prepared.Alike (g : String → String) (a b : Prepared σ μ ε lim) : Prop where
+  base : a.base.Alike g b.base
+  snapshot : a.snapshot = b.snapshot
+  layers : a.layers = b.layers
+  painted : a.painted = b.painted
+  scroll : a.scroll = b.scroll
+  controls : a.controls = b.controls
+
+private theorem update_same {g : String → String} {a a' b b' : Transitions.Source μ lim}
+    (old : a.cover g = a'.cover g) (current : b.cover g = b'.cover g) (prior : Transitions.State) (time : Nat)
+    (explicit : Option Animation) :
+    Transitions.update a b prior time explicit = Transitions.update a' b' prior time explicit := by
+  rw [← Transitions.update_cover g,old,current,Transitions.update_cover]
+
+private theorem State.Drawn.stageTransitions_same {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t)
+    {x y : Transitions.Source μ lim} (src : x.cover g = y.cover g) : s.stageTransitions x = t.stageTransitions y := by
+  have need : needsCapture x.root.source = needsCapture y.root.source := by
+    have := congrArg (fun a => a.root.source) src
+    simp only [Transitions.Source.cover,LaidOut.cover_source] at this
+    exact needsCapture_same this
+  have enter (prior : Transactions.Snapshot) (time : Nat) (explicit : Option Animation) :
+      Transitions.insertions prior x t.transitions time explicit false =
+        Transitions.insertions prior y t.transitions time explicit false := by
+    rw [← Transitions.insertions_cover g,src,Transitions.insertions_cover]
+  unfold State.stageTransitions State.selectTransitions
+  rw [h.animation,h.transitions,h.front,need]
+  simp only [enter]
+  have root := h.route.root
+  cases a : s.host.route.root <;> cases b : t.host.route.root <;> simp only [a,b,Option.map_some,Option.map_none,
+    reduceCtorEq,Option.some.injEq] at root
+  · rfl
+  · rename_i r q
+    have leave (prior : Transactions.Snapshot) (c : TransitionSource) (time : Nat) (explicit : Option Animation) :
+        Transitions.update ⟨prior,r,c.painted,c.scale,c.clip,c.insertion⟩ x t.transitions time explicit =
+          Transitions.update ⟨prior,q,c.painted,c.scale,c.clip,c.insertion⟩ y t.transitions time explicit :=
+      update_same (by simp only [Transitions.Source.cover,root]) src _ _ _
+    simp only [leave]
+
+private theorem State.Drawn.repairScroll_same {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t)
+    {a b : Lifecycle.Session μ} (same : a.Same b) {x y : LaidOut μ lim} (root : x.cover g = y.cover g) :
+    s.repairScroll a x = t.repairScroll b y := by
+  have repaired := ScrollMotion.State.repair_same (g := g)
+    (a := {s.host.route with session := a,root := some x,shapeless := false,shapeless_ok := by simp})
+    (b := {t.host.route with session := b,root := some y,shapeless := false,shapeless_ok := by simp})
+    ⟨same,congrArg some root,h.route.scrollTo,h.route.barDrag⟩ t.animation.scroll t.animation.clock.animation
+    t.animation.forceReduce
+  have moved (owner : Lifecycle.Owner) (z : Len) :
+      (Focus.nodes x).any (fun t => t.id == owner.id && t.source.state != .int z.units) =
+        (Focus.nodes y).any (fun t => t.id == owner.id && t.source.state != .int z.units) := by
+    have one (v : LaidOut μ lim) : (Focus.nodes v).any (fun t => t.id == owner.id && t.source.state != .int z.units) =
+        (Focus.nodes (v.cover g)).any (fun t => t.id == owner.id && t.source.state != .int z.units) := by
+      simp only [Focus.nodes,A11y.nodes_cover,List.any_map,Function.comp_def,LaidOut.cover_id,LaidOut.cover_source,
+        Retained.cover_state]
+    rw [one,one y,root]
+  unfold State.repairScroll
+  simp only [h.animation,repaired,moved]
+
+private theorem State.Drawn.prospective_same {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t)
+    {x y : Retained μ} (tree : x.cover g = y.cover g) : (prospective s x).Same (prospective t y) := by
+  refine h.route.session.advance ?_
+  have a := (Lifecycle.roster_cover g (some x)).1
+  have b := (Lifecycle.roster_cover g (some y)).1
+  rw [Option.map_some] at a b
+  rw [← a,← b,tree]
+
+/-- Everything that moves, enters or leaves does the same in both windows. -/
+theorem State.Drawn.prepare_alike {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t)
+    {x y : Snapshot.Frame σ μ ε lim} (frame : x.Alike g y) :
+    Both (Prepared.Alike g) (s.prepare x) (t.prepare y) := by
+  have session := h.prospective_same frame.tree
+  unfold State.prepare
+  dsimp only
+  rw [h.animation,h.cfg]
+  refine (WindowAnimation.State.publish_alike session frame t.animation t.cfg.context).bind fun a b base => ?_
+  refine (Both.same (WindowAnimation.Controls.publish_alike session frame.root base.frame.root base.frame.painted
+    ..)).bind fun c d controls => ?_
+  subst controls
+  have need : needsCapture a.frame.tree = needsCapture b.frame.tree := needsCapture_same base.frame.tree
+  have taken : s.sampled (prospective s x.tree) a = t.sampled (prospective t y.tree) b := by
+    have snap : Transactions.snapshot (prospective s x.tree) a.frame.layout.root t.cfg.context.controls =
+        Transactions.snapshot (prospective t y.tree) b.frame.layout.root t.cfg.context.controls := by
+      rw [← Transactions.snapshot_cover g ⟨rfl,rfl,rfl⟩,base.frame.root,Transactions.snapshot_cover g session]
+    unfold State.sampled
+    rw [base.state,need,h.transitions,h.cfg,snap]
+  refine (Both.same taken).bind fun e f snapshot => ?_
+  subst snapshot
+  let src := fun root : LaidOut μ lim => (⟨e,root,c.painted,t.cfg.context.scale,t.cfg.context.clip,fun _ => none⟩ :
+    Transitions.Source μ lim)
+  have src' : (src a.frame.layout.root).cover g = (src b.frame.layout.root).cover g := by
+    simp only [src,Transitions.Source.cover,base.frame.root]
+  refine (Both.same (h.stageTransitions_same src')).bind fun l m layers => ?_
+  subst layers
+  have paint (r : IRect) : l.paint (src a.frame.layout.root) t.animation.clock.animation r t.animation.forceReduce =
+      l.paint (src b.frame.layout.root) t.animation.clock.animation r t.animation.forceReduce := by
+    rw [← Transitions.State.paint_cover g,src',Transitions.State.paint_cover]
+  have view : s.viewport = t.viewport := by unfold State.viewport; rw [h.cfg]
+  rw [view]
+  refine (Both.same (paint _)).bind fun p q painted => ?_
+  subst painted
+  refine .ok ⟨base,rfl,rfl,rfl,?_,rfl⟩
+  dsimp only
+  split
+  · rfl
+  · refine h.repairScroll_same session ?_
+    rw [← Transitions.State.live_cover]
+    exact (congrArg (fun z => l.live z _ _) src').trans (Transitions.State.live_cover ..)
+
+/-- The frames that go to the screen look the same. -/
+theorem Prepared.Alike.frame {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t)
+    {a b : Prepared σ μ ε lim} (same : a.Alike g b) : (a.frame s).Alike g (b.frame t) := by
+  have f := same.base.frame
+  refine ⟨f.title,f.tree,f.warnings,?_,f.pass,f.constraints,same.painted⟩
+  have src : (a.source s.cfg.context).cover g = (b.source t.cfg.context).cover g := by
+    simp only [Prepared.source,Transitions.Source.cover,same.snapshot,f.root,same.controls,h.cfg]
+  simp only [Prepared.frame,same.layers,h.animation]
+  rw [← Transitions.State.live_cover,src,Transitions.State.live_cover]
+
+theorem Prepared.Alike.capture {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t)
+    {a b : Prepared σ μ ε lim} (same : a.Alike g b) : a.capture s = b.capture t := by
+  simp only [Prepared.capture,needsCapture_same same.base.frame.tree,same.layers,same.snapshot,same.controls,
+    h.animation,h.cfg]
+
+/-- Two pictures, with what is kept for the next one, that look the same. -/
+structure Rendered.Alike (g : String → String) (a b : Rendered σ μ ε lim) : Prop where
+  snapshot : a.snapshot.Alike g b.snapshot
+  front : a.front = b.front
+  delta : a.delta = b.delta
+  ops : a.ops = b.ops
+  layerCache : a.layerCache = b.layerCache
+  animation : a.animation = b.animation
+  transitions : a.transitions = b.transitions
+  capture : a.capture = b.capture
+  scrollFix : a.scrollFix = b.scrollFix
+  errors : a.errors = b.errors
+
+/-- **A picture does not depend on a private text.** Two windows that agree but for the private texts of their
+views, and two views that agree so, give the same pixels to upload, the same title and the same things kept for
+the next picture, or the same error. -/
+theorem render_alike {g : String → String} {s t : State σ μ lim} (h : s.Drawn g t) (p q : Program σ μ ε ρ)
+    (title : (p.scene s.model).title = (q.scene t.model).title)
+    (views : (p.scene s.model).content.nodes.map (Node.cover g) =
+      (q.scene t.model).content.nodes.map (Node.cover g)) :
+    Both (Rendered.Alike g) (render .ordinary p s) (render .ordinary q t) := by
+  unfold render
+  rw [h.cfg]
+  refine (Snapshot.buildWith_alike g t.cfg.context p q s.tree t.tree ⟨s.model,[]⟩ ⟨t.model,[]⟩ title views
+    h.tree).bind fun x y frame => ?_
+  refine (h.prepare_alike frame).bind fun a b same => ?_
+  have shown := same.frame h
+  rw [h.front]
+  refine (Presentation.layerPresent_alike shown ..).bind fun x y out => ?_
+  exact .ok ⟨out.snapshot,out.front,out.delta,out.ops,out.cache,by
+    simp only [Prepared.animation,same.base.state,same.scroll,same.controls,same.layers,h.animation],same.layers,
+    same.capture h,by rw [same.scroll],by rw [same.base.errors,same.controls,same.scroll]⟩
+
+/-- Two windows that would show the same next. Besides `State.Drawn` they agree on whether a picture is made at
+all. -/
+structure State.Ready (g : String → String) (s t : State σ μ lim) : Prop extends State.Drawn g s t where
+  title : s.title = t.title
+  scrollFix : s.scrollFix = t.scrollFix
+  queue : s.host.queue.items.isEmpty = t.host.queue.items.isEmpty
+  closed : s.closed = t.closed
+  closing : s.closing = t.closing
+  dirty : s.dirty = t.dirty
+
+/-- What two publications show and keep for the next picture. The rectangles with their pixels, the title and
+whether there is a picture are equal. The views may differ in the private texts that `g` hides. -/
+structure Publication.Alike (g : String → String) (a b : Publication σ μ lim) : Prop where
+  published : a.published = b.published
+  ops : a.ops = b.ops
+  title : a.state.title = b.state.title
+  front : a.state.front = b.state.front
+  tree : a.state.tree.map (Retained.cover g) = b.state.tree.map (Retained.cover g)
+  animation : a.state.animation = b.state.animation
+  transitions : a.state.transitions = b.state.transitions
+  scrollFix : a.state.scrollFix = b.state.scrollFix
+
+private theorem focus_shown (s : State σ μ lim) : let n := (applyFocus s).1
+    n.title = s.title ∧ n.front = s.front ∧ n.tree = s.tree ∧ n.animation = s.animation ∧
+      n.transitions = s.transitions ∧ n.scrollFix = s.scrollFix := by
+  unfold applyFocus
+  split <;> exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
+
+private theorem installFrame_alike {g : String → String} (p q : Program σ μ ε ρ) (s t : State σ μ lim)
+    {x y : Rendered σ μ ε lim} (same : x.Alike g y) (left : x.front.surface.Bounded lim)
+    (right : y.front.surface.Bounded lim) : (installFrame p s x left).Alike g (installFrame q t y right) := by
+  obtain ⟨⟨_,front,_,_⟩,_,_,_,_,_,_⟩ := x
+  obtain ⟨⟨_,front',_,_⟩,_,_,_,_,_,_⟩ := y
+  obtain ⟨snapshot,rfl,_,ops,rfl,rfl,rfl,rfl,rfl,_⟩ := same
+  unfold installFrame
+  dsimp only
+  constructor
+  · rfl
+  · exact ops
+  all_goals simp only [focus_shown]
+  · exact snapshot.title
+  · exact congrArg some snapshot.tree
+
+private theorem failedFrame_alike {g : String → String} {s t : State σ μ lim} (h : s.Ready g t) (e : Error) :
+    (failedFrame s e).Alike g (failedFrame t e) := by
+  refine ⟨rfl,rfl,h.title,h.front,h.tree,?_,rfl,rfl⟩
+  dsimp only [failedFrame,State.keepView,State.rollbackScale]
+  rw [h.animation]
+
+/-- The picture of a window in full screen: the body under the trusted bars. -/
+private def underBars (chrome : WindowChrome) (scale : Scale) (view : IRect) (bars : PaintedTree)
+    (x : Snapshot.Frame σ μ ε lim) : Snapshot.Frame σ μ ε lim :=
+  let painted := guardPaint chrome scale view x.painted bars
+  {x with
+    layout.root := guardRoot chrome x.layout.root
+    painted, displayList := painted.displayList, displayList_eq := rfl}
+
+private theorem bars_alike {g : String → String} {x y : Snapshot.Frame σ μ ε lim} (live : x.Alike g y)
+    (chrome : WindowChrome) (scale : Scale) (view : IRect) (bars : PaintedTree) :
+    (underBars chrome scale view bars x).Alike g (underBars chrome scale view bars y) := by
+  refine ⟨live.title,live.tree,live.warnings,?_,live.pass,live.constraints,?_⟩
+  · have root := live.root
+    have clip : x.layout.root.clip = y.layout.root.clip := by
+      rw [← LaidOut.cover_clip g x.layout.root,root,LaidOut.cover_clip]
+    rw [LaidOut.cover_eq,LaidOut.cover_eq _ y.layout.root] at root
+    simp only [underBars,guardRoot,LaidOut.cover_eq,clip]
+    injections
+    simp only [*]
+  · simp only [underBars,live.painted]
+
+private theorem fullScreen_alike {g : String → String} {s t : State Unit μ lim} (h : s.Ready g t)
+    (p q : Program Unit μ Empty Unit) (title : (p.scene ()).title = (q.scene ()).title)
+    (views : (p.scene ()).content.nodes.map (Node.cover g) = (q.scene ()).content.nodes.map (Node.cover g)) :
+    Both (Publication.Alike g) (fullScreen .ordinary p s) (fullScreen .ordinary q t) := by
+  have body (c : Config μ lim) : State.Drawn g {s with cfg := c} {t with cfg := c} :=
+    ⟨rfl,h.animation,h.transitions,h.front,h.tree,h.route⟩
+  cases s with | mk cfg _ _ _ _ animation _ transitions tree front =>
+  cases t with | mk cfg' _ _ _ _ animation' _ transitions' tree' front' =>
+  obtain rfl : cfg = cfg' := h.cfg
+  obtain rfl : animation = animation' := h.animation
+  obtain rfl : transitions = transitions' := h.transitions
+  obtain rfl : front = front' := h.front
+  unfold fullScreen
+  refine (Snapshot.buildWith_alike g _ p q tree tree' ⟨(),[]⟩ ⟨(),[]⟩ title views h.tree).bind fun x y frame => ?_
+  refine ((body _).prepare_alike frame).bind fun a b same => ?_
+  have live (c : Config μ lim) := same.frame (body c)
+  dsimp only at live
+  dsimp only
+  refine (Both.same rfl).bind fun _ _ e => ?_
+  subst e
+  refine (Both.same rfl).bind fun _ _ e => ?_
+  subst e
+  refine (Both.same rfl).bind fun _ _ e => ?_
+  subst e
+  refine (Both.same rfl).bind fun _ _ e => ?_
+  subst e
+  refine (Both.same (by rw [(live _).painted]; rfl)).bind fun _ _ _ => ?_
+  let ctx := cfg.context
+  let chrome : WindowChrome := {
+    size := ⟨ctx.constraints.minW,ctx.constraints.minH⟩, identity := cfg.applicationName}
+  have shown := bars_alike (live {cfg with
+    context.constraints := .tight ⟨chrome.body.width,chrome.body.height⟩
+    context.origin := ⟨0,chrome.body.y0⟩
+    context.clip := some (bodyClip chrome ctx.clip)}) chrome ctx.scale ⟨0,0,cfg.target.w,cfg.target.h⟩ ‹PaintedTree›
+  have out := Presentation.present_alike shown cfg.target (front.map Cache.toFront)
+  split <;> split <;> rename_i a _ b <;> erw [a,b] at out
+  · cases out; exact .error _
+  · cases out
+  · cases out
+  · cases out
+    rename_i out
+    refine .ok (installFrame_alike p q _ _ ?_ _ _)
+    exact ⟨out.snapshot,out.front,out.delta,out.ops,rfl,by
+      simp only [Prepared.animation,same.base.state,same.scroll,same.controls,same.layers],same.layers,
+      same.capture (body _),by rw [same.scroll],by rw [same.base.errors,same.controls,same.scroll]⟩
+
+/-- **A window shows the same whatever the private texts are**: in its ordinary place and in full screen, with
+other subscriptions and with an error on the way. -/
+theorem publishWindow_alike {g : String → String} {s t : State Unit μ lim} (h : s.Ready g t) {v w : WindowSpec μ}
+    (title : v.title = w.title) (options : v.options = w.options)
+    (views : v.content.nodes.map (Node.cover g) = w.content.nodes.map (Node.cover g)) (subs subs' : List (Sub μ)) :
+    (publishWindow .ordinary s v subs).Alike g (publishWindow .ordinary t w subs') := by
+  unfold publishWindow
+  dsimp only
+  rw [options,h.queue,h.closed,h.closing,h.dirty,h.cfg]
+  split
+  · have full := fullScreen_alike h
+      {init := ((),[]), update := fun _ _ => ((),[]), scene := fun _ => {toWindowSpec := v},
+       subscriptions := fun _ => subs}
+      {init := ((),[]), update := fun _ _ => ((),[]), scene := fun _ => {toWindowSpec := w},
+       subscriptions := fun _ => subs'}
+      title views
+    revert full
+    generalize fullScreen _ _ s = x
+    generalize fullScreen _ _ t = y
+    intro full
+    cases full with
+    | ok same => exact same
+    | error e => exact failedFrame_alike h e
+  · unfold publish
+    dsimp only
+    rw [h.queue,h.closed,h.closing,h.dirty,h.cfg]
+    split
+    · exact ⟨rfl,rfl,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix⟩
+    split
+    · exact ⟨rfl,rfl,h.title,rfl,rfl,rfl,rfl,rfl⟩
+    split
+    · have drawn := render_alike (ε := Empty) (ρ := Unit) h.toDrawn
+        {init := ((),[]), update := fun _ _ => ((),[]), scene := fun _ => {toWindowSpec := v},
+         subscriptions := fun _ => subs}
+        {init := ((),[]), update := fun _ _ => ((),[]), scene := fun _ => {toWindowSpec := w},
+         subscriptions := fun _ => subs'}
+        title views
+      split <;> split <;> rename_i a _ b <;> rw [a,b] at drawn <;> cases drawn
+      · exact failedFrame_alike h _
+      · rename_i same
+        exact installFrame_alike _ _ _ _ same _ _
+    · constructor <;> simp only [focus_shown,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix]
+
 end Runtime
 end LeanGtk

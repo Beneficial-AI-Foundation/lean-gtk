@@ -140,4 +140,77 @@ theorem buildWith_ok (prepare : Prepare μ) (cfg : Context lim) (p : Program σ 
   cases h
   exact ⟨rfl,rfl,by assumption,rfl,_,by assumption,by assumption,by assumption,rfl⟩
 
+/-! ## No picture depends on a private text (review/PLAN.md §4b) -/
+
+/-- Two frames that look the same: one title, one picture, one layout. Only the private texts of their views,
+which `g` hides, may differ, and the models. -/
+structure Frame.Alike (g : String → String) (a b : Frame σ μ ε lim) : Prop where
+  title : a.title = b.title
+  tree : a.tree.cover g = b.tree.cover g
+  warnings : a.warnings = b.warnings
+  root : a.layout.root.cover g = b.layout.root.cover g
+  pass : a.layout.pass = b.layout.pass
+  constraints : a.layout.constraints = b.layout.constraints
+  painted : a.painted = b.painted
+
+theorem Frame.Alike.displayList {g : String → String} {a b : Frame σ μ ε lim} (h : a.Alike g b) :
+    a.displayList = b.displayList := by rw [a.displayList_eq,b.displayList_eq,h.painted]
+
+private theorem one_cover (g : String → String) (v : View μ) : v.one.cover g =
+    if h : (v.nodes.map (Node.cover g)).size = 1 then (v.nodes.map (Node.cover g))[0] else
+      Node.group (v.nodes.map (Node.cover g)) := by
+  unfold ViewM.one
+  dsimp only
+  by_cases h : v.nodes.size = 1
+  · rw [dite_eq_left h,dite_eq_left (by rw [Array.size_map]; exact h),Array.getElem_map]
+  · rw [dite_eq_right h,dite_eq_right (by rw [Array.size_map]; exact h),Node.cover_eq]
+    rfl
+
+/-- Two views that are the same but for the private texts are accepted alike and get the same identities. -/
+theorem keyed_alike (g : String → String) (old old' : Option (Retained μ)) (v w : View μ)
+    (views : v.nodes.map (Node.cover g) = w.nodes.map (Node.cover g))
+    (before : old.map (Retained.cover g) = old'.map (Retained.cover g)) :
+    Both (fun a b => a.cover g = b.cover g) (keyed lim old v) (keyed lim old' w) := by
+  have root : v.one.cover g = w.one.cover g := by
+    rw [one_cover,one_cover]
+    simp only [views]
+  have valid : v.one.validate lim = w.one.validate lim := by
+    rw [← Node.validate_cover g,root,Node.validate_cover]
+  have key : v.one.key = w.one.key := by rw [← Node.cover_key g,root,Node.cover_key]
+  have tree : (Reconcile.withResolver Keyed.resolve old v.one).cover g =
+      (Reconcile.withResolver Keyed.resolve old' w.one).cover g := by
+    unfold Reconcile.withResolver
+    rw [← Reconcile.atPath_cover,← Reconcile.atPath_cover,before,root,key]
+  unfold keyed ViewM.checked
+  dsimp only
+  rw [valid]
+  cases w.one.validate lim with
+  | error e => exact .error e
+  | ok => exact .ok tree
+
+/-- **Two scenes with the same views but for the private texts give the same picture**, or the same error. -/
+theorem buildWith_alike (g : String → String) (cfg : Context lim) (p q : Program σ μ ε ρ)
+    (old old' : Option (Retained μ)) (b c : Batch σ μ ε)
+    (title : (p.scene b.model).title = (q.scene c.model).title)
+    (views : (p.scene b.model).content.nodes.map (Node.cover g) = (q.scene c.model).content.nodes.map (Node.cover g))
+    (before : old.map (Retained.cover g) = old'.map (Retained.cover g)) :
+    Both (Frame.Alike g) (buildWith keyed cfg p old b) (buildWith keyed cfg q old' c) := by
+  unfold buildWith
+  refine (keyed_alike g old old' _ _ views before).bind fun s t tree => ?_
+  have placed : Both (fun a b : LayoutResult μ lim => ({a with root := a.root.cover g} : LayoutResult μ lim) =
+      {b with root := b.root.cover g})
+      (s.toLayout cfg.fonts cfg.env >>= fun m => m.place cfg.constraints cfg.origin cfg.clip)
+      (t.toLayout cfg.fonts cfg.env >>= fun m => m.place cfg.constraints cfg.origin cfg.clip) :=
+    .of_map (by rw [← Retained.toLayout_place_cover,tree,Retained.toLayout_place_cover])
+  have warnings : Keyed.diagnostics s = Keyed.diagnostics t := by
+    rw [← Keyed.diagnostics_cover g,tree,Keyed.diagnostics_cover]
+  rw [← bind_assoc,← bind_assoc]
+  refine placed.bind fun x y layout => ?_
+  injection layout with root pass constraints
+  have paint : x.root.paint cfg.scale cfg.controls = y.root.paint cfg.scale cfg.controls := by
+    rw [← LaidOut.paint_cover g,root,LaidOut.paint_cover]
+  refine (Both.same paint).bind fun a b eq => ?_
+  subst eq
+  exact .ok ⟨title,tree,warnings,root,pass,constraints,rfl⟩
+
 end LeanGtk.Snapshot

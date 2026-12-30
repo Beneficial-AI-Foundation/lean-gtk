@@ -2,6 +2,7 @@ import LeanGtk.Layout.Viewport
 import LeanGtk.Tree.Field
 import LeanGtk.Style.Typography
 import LeanGtk.Tree.Env
+import LeanGtk.Tree.Cover
 import LeanGtk.Layout.TextLeaf
 import LeanGtk.Layout.Overlay
 import LeanGtk.Layout.Target
@@ -761,6 +762,172 @@ theorem Retained.toLayout_depth {r : Retained μ} {fonts : LayoutFonts lim} {env
   cases h
   have := MeasuredTree.prepare_depth done
   exact ⟨⟨by omega,by omega⟩,MeasuredTree.prepare_source done,this.2.2.2⟩
+
+/-! ### No place depends on a private text (review/PLAN.md §4b) -/
+
+/-- A placed view with the private texts in it changed by `g`. -/
+def LaidOut.cover (g : String → String) (t : LaidOut μ lim) : LaidOut μ lim :=
+  {t with source := t.source.cover g,children := t.children.attach.map fun c => LaidOut.cover g c.val}
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+theorem LaidOut.cover_eq (g : String → String) (t : LaidOut μ lim) :
+    t.cover g = {t with source := t.source.cover g,children := t.children.map (LaidOut.cover g)} := by
+  rw [LaidOut.cover]; simp
+
+section
+variable (g : String → String) (t : LaidOut μ lim)
+@[simp] theorem LaidOut.cover_source : (t.cover g).source = t.source.cover g := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_id : (t.cover g).id = t.id := by simp [LaidOut.id]
+@[simp] theorem LaidOut.cover_env : (t.cover g).env = t.env := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_style : (t.cover g).style = t.style := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_box : (t.cover g).box = t.box := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_origin : (t.cover g).origin = t.origin := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_clip : (t.cover g).clip = t.clip := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_textOrigin : (t.cover g).textOrigin = t.textOrigin := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_paragraph : (t.cover g).paragraph = t.paragraph := by rw [LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_frame : (t.cover g).frame = t.frame := by simp [LaidOut.frame]
+@[simp] theorem LaidOut.cover_visibleFrame : (t.cover g).visibleFrame = t.visibleFrame := by
+  simp [LaidOut.visibleFrame]
+@[simp] theorem LaidOut.cover_children : (t.cover g).children = t.children.map (LaidOut.cover g) := by
+  rw [LaidOut.cover_eq]
+end
+
+namespace MeasuredTree
+
+private def cover (g : String → String) (t : MeasuredTree μ lim) : MeasuredTree μ lim :=
+  {t with source := t.source.cover g,children := t.children.attach.map fun c => cover g c.val}
+termination_by sizeOf t
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases t
+  simp at h ⊢
+  omega
+
+private theorem cover_eq (g : String → String) (t : MeasuredTree μ lim) :
+    cover g t = {t with source := t.source.cover g,children := t.children.map (cover g)} := by
+  rw [cover]; simp
+
+section
+variable (g : String → String) (t : MeasuredTree μ lim)
+private theorem cover_source : (cover g t).source = t.source.cover g := by rw [cover_eq]
+private theorem cover_env : (cover g t).env = t.env := by rw [cover_eq]
+private theorem cover_layoutEnv : (cover g t).layoutEnv = t.layoutEnv := by rw [cover_eq]
+private theorem cover_style : (cover g t).style = t.style := by rw [cover_eq]
+private theorem cover_text : (cover g t).text = t.text := by rw [cover_eq]
+private theorem cover_node : (cover g t).node = t.node := by rw [cover_eq]
+private theorem cover_children : (cover g t).children = t.children.map (cover g) := by rw [cover_eq]
+end
+
+private theorem prepare_cover (g : String → String) (fonts : LayoutFonts lim) (r : Retained μ) (parent : Env)
+    (inherited : TreeStyle) (level used : Nat) : prepare fonts (r.cover g) parent inherited level used =
+      (prepare fonts r parent inherited level used).map fun x => (cover g x.1,x.2) := by
+  induction r using Nested.induct generalizing parent inherited level used with | step r ih =>
+  have words (style : TreeStyle) : textFor fonts style (r.cover g) = textFor fonts style r := by
+    simp only [textFor,Retained.cover_kind,Retained.cover_props]
+  rw [prepare,prepare]
+  simp only [words,Retained.cover_kind,Retained.cover_props,Retained.cover_state,
+    show (r.cover g).children.size = r.children.size by simp]
+  refine bind_same fun _ => bind_same fun _ => bind_same fun _ => bind_same fun _ => bind_same fun _ => ?_
+  have rest : ∀ (env : Env) (style : TreeStyle) (layoutEnv : LayoutEnv) (text : Option (TextLeaf lim)),
+      (do
+        let a ← forIn (r.cover g).children.attach (used+1,(#[] : Array (MeasuredTree μ lim))) fun child a => do
+          let (measured,n) ← prepare fonts child.val env style (level + 1) a.1
+          pure (.yield (n,a.2.push measured))
+        let policyNode ← policy r.kind r.state r.props text (a.2.toList.map (·.node))
+        pure ((⟨r.cover g,env,layoutEnv,style,text,localize layoutEnv r.props.clipped policyNode,a.2⟩ :
+          MeasuredTree μ lim),a.1) : Result (MeasuredTree μ lim × Nat)) =
+      Except.map (fun x => (cover g x.1,x.2)) (do
+        let a ← forIn r.children.attach (used+1,(#[] : Array (MeasuredTree μ lim))) fun child a => do
+          let (measured,n) ← prepare fonts child.val env style (level + 1) a.1
+          pure (.yield (n,a.2.push measured))
+        let policyNode ← policy r.kind r.state r.props text (a.2.toList.map (·.node))
+        pure (⟨r,env,layoutEnv,style,text,localize layoutEnv r.props.clipped policyNode,a.2⟩,a.1)) := by
+    intro env style layoutEnv text
+    refine bind_cover (fun a : Nat × Array (MeasuredTree μ lim) => (a.1,a.2.map (cover g)))
+      (loop_cover_of (c := Retained.cover g) (r.cover_children g) (by simp) fun x m _ a => ?_) fun a => ?_
+    · simp only [ih x (Array.mem_toList_iff.mpr m)]
+      cases prepare fonts x env style (level + 1) a.1 with
+      | error => rfl
+      | ok v => simp [Except.map,bind,Except.bind,pure,Except.pure,ForInStep.over]
+    · have nodes : (a.2.map (cover g)).toList.map (·.node) = a.2.toList.map (·.node) := by simp [cover_node]
+      simp only [nodes]
+      refine bind_same fun _ => ?_
+      simp only [pure,Except.pure,Except.map,cover_eq]
+  split
+  · refine bind_same fun _ => bind_same fun _ => bind_same fun _ => ?_
+    exact rest ..
+  · refine bind_same fun _ => bind_same fun _ => ?_
+    exact rest ..
+
+private theorem displace_cover (g : String → String) (t : MeasuredTree μ lim) (p : Point) :
+    (cover g t).displace p = t.displace p := by simp [displace,cover_source]
+
+private theorem attach_cover (g : String → String) (t : MeasuredTree μ lim) (box : Box) (origin : Point)
+    (ancestor : Option Rect) : attach (cover g t) box origin ancestor =
+      (attach t box origin ancestor).map (LaidOut.cover g) := by
+  induction t using Nested.induct generalizing box origin ancestor with | step t ih =>
+  rw [attach,attach]
+  simp only [cover_source,cover_env,cover_layoutEnv,cover_style,cover_text,Retained.cover_kind,
+    show (cover g t).children.size = t.children.size by simp [cover_children]]
+  by_cases same : (t.children.size != box.children.size) = true
+  · rw [ite_eq_left same,ite_eq_left same]; rfl
+  rw [ite_eq_right same,ite_eq_right same]
+  refine bind_cover (fun a : Array (LaidOut μ lim) × Subarray (Placed Box) => (a.1.map (LaidOut.cover g),a.2))
+    (loop_cover_of (c := cover g) (cover_children g t) (by simp) fun x m _ a => ?_) fun a => ?_
+  · dsimp only
+    cases Std.Stream.next? a.2 with
+    | none => rfl
+    | some p =>
+      simp only [ih x (Array.mem_toList_iff.mpr m),displace_cover]
+      cases attach x p.1.box _ _ with
+      | error => rfl
+      | ok v => simp [Except.map,bind,Except.bind,pure,Except.pure,ForInStep.over]
+  · simp only [pure,Except.pure,Except.map,LaidOut.cover_eq]
+
+end MeasuredTree
+
+/-- Which identities a placed view has does not depend on the private text. -/
+theorem LaidOut.matches_cover (g : String → String) (t : LaidOut μ lim) (r : Retained μ) :
+    (t.cover g).matchesTree (r.cover g) = t.matchesTree r := by
+  induction t using Nested.induct generalizing r with | step t ih =>
+  rw [LaidOut.matchesTree,LaidOut.matchesTree]
+  simp only [LaidOut.cover_id,Retained.cover_id,
+    show (t.cover g).children.size = t.children.size by simp,
+    show (r.cover g).children.size = r.children.size by simp]
+  split
+  · rfl
+  refine congrArg Id.run (congrArg (· >>= _)
+    (loop_same (c := LaidOut.cover g) (t.cover_children g) fun x m _ a => ?_))
+  cases Std.Stream.next? a.2 with
+  | none => rfl
+  | some p =>
+    simp only [Retained.cover_children,Array.getElem?_map]
+    cases r.children[p.1]? with
+    | none => rfl
+    | some src => simp only [Option.map_some,ih x (Array.mem_toList_iff.mpr m)]
+
+/-- **A view is measured the same whatever its private text is.** -/
+theorem Retained.toLayout_place_cover (g : String → String) (r : Retained μ) (fonts : LayoutFonts lim) (env : Env)
+    (c : Constraints) (origin : Point) (clip : Option Rect) :
+    ((r.cover g).toLayout fonts env >>= fun m => m.place c origin clip) =
+      (r.toLayout fonts env >>= fun m => m.place c origin clip).map
+        fun x => {x with root := x.root.cover g} := by
+  simp only [Retained.toLayout,MeasuredTree.prepare_cover]
+  cases MeasuredTree.prepare fonts r env {} 1 0 with
+  | error => rfl
+  | ok m =>
+    simp only [Except.map,bind,Except.bind,pure,Except.pure,MeasuredTree.place,MeasuredTree.displace_cover,
+      MeasuredTree.attach_cover,MeasuredTree.cover_node,MeasuredTree.cover_layoutEnv,MeasuredTree.cover_source]
+    cases MeasuredTree.attach m.1 _ _ clip with
+    | error => rfl
+    | ok t =>
+      simp only [LaidOut.matches_cover]
+      split <;> rfl
 
 /-! ## The text of every view (Plan.md §4.1 S-4, review/PLAN.md §7b) -/
 

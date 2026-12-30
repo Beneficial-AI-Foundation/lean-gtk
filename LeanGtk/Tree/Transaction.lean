@@ -429,4 +429,38 @@ theorem snapshot_size {session : Lifecycle.Session μ} {input : ControlInput} {r
 theorem compute_size (old current : Snapshot) (explicit : Option Animation) :
     (compute old current explicit).length ≤ current.entries.length := List.length_filterMap_le ..
 
+private theorem collect_cover (g : String → String) {a b : Lifecycle.Session μ} (same : a.Same b)
+    (input : ControlInput) (t : LaidOut μ lim) (parents : List Scope) (s : Snapshot) :
+    collect a input (t.cover g) parents s = collect b input t parents s := by
+  induction t using Nested.induct generalizing parents s with | step t ih =>
+  have here : read a input (t.cover g) parents = read b input t parents := by
+    simp only [read,attributes,LaidOut.cover_source,LaidOut.cover_id,LaidOut.cover_style,LaidOut.cover_env,
+      LaidOut.cover_frame,LaidOut.cover_textOrigin,Retained.cover_kind,Retained.cover_props,same.owner]
+  have walk (session : Lifecycle.Session μ) (t : LaidOut μ lim) (parents : List Scope) (s : Snapshot) :
+      collect session input t parents s = (do
+        let x ← read session input t parents
+        let s ← push s x
+        t.children.toList.foldlM (fun acc child => collect session input child (x.scope :: parents) acc) s) := by
+    rw [collect]
+    have plain : t.children.toList = t.children.attach.toList.map Subtype.val := by simp
+    simp only [plain,List.foldlM_map]
+  rw [walk,walk b,here]
+  refine congrArg _ (funext fun x => congrArg _ (funext fun s => ?_))
+  rw [LaidOut.cover_children,Array.toList_map,List.foldlM_map]
+  have kids : ∀ c ∈ t.children.toList, ∀ s, collect a input (c.cover g) (x.scope :: parents) s =
+      collect b input c (x.scope :: parents) s := fun c m s => ih c m _ s
+  revert kids s
+  generalize t.children.toList = cs
+  intro s kids
+  induction cs generalizing s with
+  | nil => rfl
+  | cons c cs rest =>
+    rw [List.foldlM_cons,List.foldlM_cons,kids c (.head _)]
+    exact congrArg _ (funext fun s => rest s fun c m => kids c (.tail _ m))
+
+/-- The record with which the next picture is compared does not depend on a private text. -/
+theorem snapshot_cover (g : String → String) {a b : Lifecycle.Session μ} (same : a.Same b)
+    (root : LaidOut μ lim) (input : ControlInput) :
+    snapshot a (root.cover g) input = snapshot b root input := collect_cover g same input root [] empty
+
 end LeanGtk.Transactions

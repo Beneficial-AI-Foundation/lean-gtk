@@ -6,8 +6,8 @@ import LeanGtk.App.LoginRelation
 (`Login.Related`) and which inputs may differ (`Login.Input.Related`). These statements say that the two
 definitions fit their purpose.
 
-**Not said.** That a turn of the runtime keeps the relation, and that related machines show the same. Both
-belong to later rows (4b.step, 4c).
+**Not said.** That a turn of the runtime keeps the relation (4b.step, 4c). That related machines show the same is in
+`Spec/Privacy/LoginFrame.lean`.
 -/
 
 namespace LeanGtk.Spec
