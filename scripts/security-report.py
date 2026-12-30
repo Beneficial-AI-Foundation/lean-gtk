@@ -165,15 +165,25 @@ def read_map(text):
     return rows
 
 
-def read_suites():
-    """Each suite of the test program, with the literal names of the tests in its file."""
+def read_suites(wanted):
+    """The wanted suites, with the literal names of the tests in the file of each. A comment is no test, and neither is
+    `expect "name" true`. `runs` says whether the test program has the suite in its list. What a test does is not
+    read: that it tests what its name says is a part of the review."""
+    code = runpy.run_path(str(ROOT / "scripts/hygiene.py"))["strip_code"]  # Keeps every place in the text.
+    listed = set(re.findall(r"[\w.]+\.suite\b", code((ROOT / "Tests/Registry.lean").read_text(encoding="utf-8"))
+                            .partition("def registry")[2]))
     suites = {}
     for path in sorted((ROOT / "Tests").rglob("*.lean")):
         text = path.read_text(encoding="utf-8")
-        for name in re.findall(r'def suite\b[^"]*"([^"]+)"', text):
-            suites.setdefault(name, []).append({
-                "file": path.relative_to(ROOT).as_posix(),
-                "tests": re.findall(r'\b(?:expect|check)\s+"((?:[^"\\]|\\.)*)"', text)})
+        found = [m for m in re.finditer(r'def suite\b[^"]*"([^"]+)"', text) if m[1] in wanted]
+        bare = code(text) if found else ""
+        for m in found:
+            if bare.startswith("def suite", m.start()):
+                space = re.findall(r"^namespace Tests\.(\S+)", bare[:m.start()], re.M)
+                tests = re.finditer(r'\b(?:expect|check)\s+"((?:[^"\\]|\\.)*)"(?!\s*\(?\s*true\s*\)?\s*$)', text, re.M)
+                suites.setdefault(m[1], []).append({
+                    "file": path.relative_to(ROOT).as_posix(), "runs": bool(space) and f"{space[-1]}.suite" in listed,
+                    "tests": [t[1] for t in tests if not bare[t.start()].isspace()]})
     return suites
 
 
@@ -270,7 +280,8 @@ def collect(args):
     return {
         "registry": registry, "graph": graph, "source": before, "platform": args.platform, "toolchain": toolchain,
         "primary": primary, "map": read_map((ROOT / "docs/property-map.md").read_text(encoding="utf-8")),
-        "suites": read_suites(), "results": read_results(args.results),
+        "suites": read_suites({s for c in claims.values() for s in c["evidence"]["tests"]["suites"]}),
+        "results": read_results(args.results),
         "live": [{**c, **here} for c in checks], "installation": installation, "policies": policies,
         "revisions": {r: known_revision(r) for r in sorted({c["revision"] for c in claims.values()} | {
             c["text_review"]["revision"] for c in claims.values() if c["text_review"] != "pending"})},
@@ -500,6 +511,8 @@ class Judge:
                         self.refuse(f"tests: {name} did not say that \"{test}\" was denied", self.build)
                 passed = result is not None
             else:
+                if not files[0]["runs"]:
+                    self.refuse(f"tests: {name} is not in the list of Tests/Registry.lean")
                 for test in wanted:
                     if files[0]["tests"].count(test) != 1:
                         self.refuse(f"tests: {files[0]['file']} has {files[0]['tests'].count(test)} tests \"{test}\"")
@@ -797,7 +810,8 @@ def page(data, order):
         parts = [f"{p['id']}, “{p['promise']}”, {SAID[p['verdict']]}" for p in c["properties"]]
         out.append(f"* **Part of these promises** of the {link('docs/property-map.md', 'property map')}: {'; '.join(parts)}.\n")
         if c["dependencies"]:
-            out.append(f"* **Holds only together with:** {', '.join(f'[{d}](#{d.replace(".", "")})' for d in c['dependencies'])}.\n")
+            others = ", ".join(f"[{d}](#{d.replace('.', '')})" for d in c["dependencies"])
+            out.append(f"* **Holds only together with:** {others}.\n")
         for reason in c["refused"]:
             out.append(f"* **Refused:** {reason}.\n")
         out.append("\n| Evidence | What there is |\n|---|---|\n")
