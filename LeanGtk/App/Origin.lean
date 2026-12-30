@@ -72,7 +72,7 @@ private theorem policies {host : Host.Config μ lim} {R : Owner → μ → Prop}
   refine ⟨fun o w there => ?_,fun o => ?_⟩
   · obtain ⟨a,_,holds⟩ := watched o
     rw [there] at holds
-    rw [holds.2.2.2]
+    rw [holds.2.2.2.1]
     exact given o
   · obtain ⟨a,same,_⟩ := watched o
     rw [same]
@@ -178,8 +178,8 @@ theorem Run.every (tells : p.Tells P Q) (starts : ∀ c ∈ p.init.2, ∀ o, c.G
         refine ⟨congrArg Runtime.Config.host same,?_⟩
         split
         · rename_i w stored
-          obtain ⟨⟨root,session,gate,pointer,time⟩,host⟩ := blank o w stored
-          exact .blank rfl rfl rfl root session gate pointer time host
+          obtain ⟨⟨root,session,gate,pointer,grab,time⟩,host⟩ := blank o w stored
+          exact .blank rfl rfl rfl root session gate pointer grab time host
         · exact .inl ⟨rfl,rfl,rfl⟩
       have h := proceed_every (profile := profile) tells given (fun o => ⟨_,fresh o⟩) (by rw [model]; exact own)
       rwa [turn] at h

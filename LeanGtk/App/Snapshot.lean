@@ -143,6 +143,15 @@ theorem buildWith_ok (prepare : Prepare μ) (cfg : Context lim) (p : Program σ 
 
 /-! ## Where the handlers of a frame come from (review/PLAN.md §4b.inv) -/
 
+/-- The root of a block of views. A block with several gets a group around them, which has no handlers. -/
+theorem _root_.LeanGtk.ViewM.one_every {P : Handlers μ → Prop} {v : View μ} (silent : P {}) (h : ∀ n ∈ v.nodes, n.Every P) : v.one.Every P := by
+  unfold ViewM.one
+  dsimp only
+  split
+  · exact h _ (Array.getElem_mem _)
+  · refine .node (P := fun u : Node μ => P u.handlers) silent fun c mem => h c ?_
+    exact Node.mem_kids.mp mem
+
 /-- **The views of a frame have the handlers of the views that the program declares.** The old tree gives them
 only identities and state. -/
 theorem buildWith_every {P : Handlers μ → Prop} (silent : P {}) (cfg : Context lim) (p : Program σ μ ε ρ)

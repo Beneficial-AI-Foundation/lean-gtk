@@ -8789,11 +8789,25 @@ theorem cancelPointer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives
     (now : Instant) : (cancelPointer cfg s now).Says P Q :=
   folded given gives (s := {s with activation := s.activation.tick lim now}) h _ _ _ _ _
 
+/-- The end of a press on a protected view that is too long. -/
+theorem expired_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P) :
+    (expired cfg s).Says P Q := by
+  have done {out : Output μ lim α} (says : out.Says P Q) :
+      ({out with state := {out.state with grab := none, approved := none}} : Output μ lim α).Says P Q :=
+    ⟨⟨says.1.1,says.1.2.1,fun _ no => (nomatch no),says.1.2.2.2⟩,says.2⟩
+  unfold expired
+  split
+  · dsimp only
+    split
+    · exact done (.quiet h)
+    · exact done (dispatch_says given gives _ h (Grab.finish_tells h.2.2.1))
+  · exact .quiet h
+
 /-- The time. -/
 theorem clock_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) : (clock cfg s now).Says P Q := by
-  have out := advance_says given gives (s := {s with activation := s.activation.tick lim now}) h
-    (.tick (s.activation.tick lim now).now)
+  have late := expired_says given gives (s := {s with activation := s.activation.tick lim now}) h
+  have out := late.merge (advance_says given gives late.1 (.tick (s.activation.tick lim now).now))
   unfold clock
   dsimp only
   split

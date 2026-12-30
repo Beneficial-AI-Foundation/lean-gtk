@@ -1,6 +1,5 @@
 import LeanGtk.Tree.Cover
 import LeanGtk.Tree.ToLayout
-import LeanGtk.View.Basic
 
 /-! # Where the handlers of a kept view come from (Plan.md §4.7 V-1, review/PLAN.md §4b.inv)
 
@@ -126,15 +125,6 @@ theorem Reconcile.atPath_every (resolve : Resolver μ) (old : Option (Retained �
     obtain ⟨v,found,rfl⟩ := Option.map_eq_some_iff.mp at'
     have mem := Node.mem_kids.mpr (Array.mem_of_getElem? found)
     exact ih v mem _ _ (h.kid mem)
-
-/-- The root of a block of views. A block with several gets a group around them, which has no handlers. -/
-theorem ViewM.one_every {v : View μ} (silent : P {}) (h : ∀ n ∈ v.nodes, n.Every P) : v.one.Every P := by
-  unfold ViewM.one
-  dsimp only
-  split
-  · exact h _ (Array.getElem_mem _)
-  · refine .node (P := fun u : Node μ => P u.handlers) silent fun c mem => h c ?_
-    exact Node.mem_kids.mp mem
 
 namespace MeasuredTree
 
