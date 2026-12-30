@@ -50,12 +50,12 @@ private theorem Budget.stages (b : Budget μ ρ)
       ∀ value, b.feed ≠ .input (.scale value) := by
   cases b with
   | pointer late raw =>
-    obtain ⟨rfl,_⟩ := saves
+    rw [saves.1]
     exact ⟨.same ⟨rfl,rfl⟩,by cases raw <;> exact fun _ no => by cases no⟩
   | input stage i =>
     cases stage with
     | resize scale =>
-      obtain ⟨idle,rfl,other⟩ := saves
+      obtain ⟨idle,rfl,other,_⟩ := saves
       obtain ⟨before,monitor⟩ := before
       have none_ : before = none := by
         cases before with
@@ -67,19 +67,27 @@ private theorem Budget.stages (b : Budget μ ρ)
       subst none_
       exact ⟨.resize rfl,fun value no => other.1 value (by cases no; rfl)⟩
     | direct =>
-      obtain ⟨rfl,other⟩ := saves
+      obtain ⟨eq,other,_⟩ := saves
+      rw [eq]
       exact ⟨.same ⟨rfl,rfl⟩,fun value no => other.1 value (by cases no; rfl)⟩
     | confirmation msg =>
-      obtain ⟨rfl,other⟩ := saves
+      obtain ⟨eq,other,_⟩ := saves
+      rw [eq]
       exact ⟨.same ⟨rfl,rfl⟩,fun value no => other.1 value (by cases no; rfl)⟩
 
-private theorem restored_eq (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
+/-- The backend goes back to the old geometry as the shared part of the drivers says. -/
+theorem restored_eq (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
     (host : HostOutput μ ε) : restored s rt host = Runtime.Native.restore (kept s).1 rt host := by
   unfold restored Runtime.Native.restore kept
   rw [Runtime.Native.continuation_any]
   dsimp only
   generalize (if (host.published || rt.closed) = true then none else _) = saved
   cases saved <;> rfl
+
+/-- A quiet moment changes only the keys. -/
+theorem rested_kept (call : Call μ ρ) (s : State σ μ ε ρ lim) :
+    kept (call.rested s) = ((kept s).1,(kept s).2.1,(call.rested s).keys) := by
+  cases call <;> rfl
 
 /-- Every recorded run of the backend is a run of `Runtime.Native` from the program's initializer and the
 policy of this configuration. The saved scale is the one of the last shown view. -/
@@ -116,9 +124,9 @@ theorem Recorded.native {startTime epoch : Instant} {calls : List (Call μ ρ)}
     exact Prod.ext rfl two
   | quiet _ _ _ silent ih =>
     obtain ⟨rc,host,native,idle⟩ := ih
-    refine ⟨rc,host,?_,by rw [silent.2]; exact idle⟩
+    refine ⟨rc,host,?_,by rw [silent.2,rested_kept]; exact idle⟩
     unfold held
-    rw [silent.2]
+    rw [silent.2,rested_kept]
     exact native
   | @commit ops prior origin runtime report log call r selected result output before _ made ready _ eq _ ih =>
     obtain ⟨rc,host,native,idle⟩ := ih
@@ -128,6 +136,7 @@ theorem Recorded.native {startTime epoch : Instant} {calls : List (Call μ ρ)}
     cases Option.some.inj (ready.running.active.symm.trans installed.active)
     obtain ⟨after,stores,more⟩ := Runtime.Native.restore_stores (kept staged).1 next output
     rw [← restored_eq] at after stores more
+    rw [rested_kept] at saves
     obtain ⟨stages,plain⟩ := selected.stages saves idle
     have call : selected.run mode p runtime {retryCommands := report.retryCommands} = (next,output) := by
       rw [← ran]; cases selected <;> rfl
@@ -146,22 +155,23 @@ theorem Recorded.native {startTime epoch : Instant} {calls : List (Call μ ρ)}
 
 /-- What one budget says about the clock of the display. A lone input is never an event of the pointer. -/
 private theorem Budget.hears (b : Budget μ ρ) {before now : Kept lim} (saves : b.Saves rt last before now) :
-    now.2 = SecureAction.hearAll lim (b.prior rt).host.clock.now b.feed.raw before.2 ∧
-      SecureAction.anyLate lim (b.prior rt).host.route.gate (b.prior rt).host.clock.now b.feed.raw before.2 =
+    now.2.1 = SecureAction.hearAll lim (b.prior rt).host.clock.now b.feed.raw before.2.1 ∧
+      SecureAction.anyLate lim (b.prior rt).host.route.gate (b.prior rt).host.clock.now b.feed.raw before.2.1 =
         false := by
   cases b with
   | pointer late raw =>
-    obtain ⟨rfl,rfl⟩ := saves
-    have all : (Budget.pointer (μ := μ) (ρ := ρ) (Runtime.Native.late rt before.2 raw) raw).feed.raw = raw := by
+    obtain ⟨eq,rfl,_⟩ := saves
+    rw [eq]
+    have all : (Budget.pointer (μ := μ) (ρ := ρ) (Runtime.Native.late rt before.2.1 raw) raw).feed.raw = raw := by
       cases raw <;> rfl
     rw [all]
-    exact ⟨rfl,Runtime.Native.restrain_punctual rt before.2 raw⟩
+    exact ⟨rfl,Runtime.Native.restrain_punctual rt before.2.1 raw⟩
   | input stage i =>
-    have facts : now.2 = before.2 ∧ Aside i := by
+    have facts : now.2.1 = before.2.1 ∧ Aside i := by
       cases stage with
-      | resize scale => obtain ⟨_,rfl,plain⟩ := saves; exact ⟨rfl,plain⟩
-      | direct => obtain ⟨rfl,plain⟩ := saves; exact ⟨rfl,plain⟩
-      | confirmation msg => obtain ⟨rfl,plain⟩ := saves; exact ⟨rfl,plain⟩
+      | resize scale => obtain ⟨_,rfl,plain,_⟩ := saves; exact ⟨rfl,plain⟩
+      | direct => obtain ⟨eq,plain,_⟩ := saves; rw [eq]; exact ⟨rfl,plain⟩
+      | confirmation msg => obtain ⟨eq,plain,_⟩ := saves; rw [eq]; exact ⟨rfl,plain⟩
     obtain ⟨same,plain⟩ := facts
     have quiet : ∀ e ∈ (Budget.input stage i).feed.raw, SecureAction.isPress e = false ∧
         ∀ n, SecureAction.reading n e = none := by
@@ -184,21 +194,23 @@ theorem Recorded.punctual {startTime epoch : Instant} {calls : List (Call μ ρ)
     {r : State σ μ ε ρ lim × Output μ ε} {entries : List (Entry σ μ ε ρ lim)}
     (run : Recorded p cfg mode startTime calls r epoch rt last entries) :
     let seen := Runtime.Native.arrivals (entries.map (Entry.native mode p))
-    (kept r.1).2 = SecureAction.Arrival.replay lim (SecureAction.heard seen) ∧
+    (kept r.1).2.1 = SecureAction.Arrival.replay lim (SecureAction.heard seen) ∧
       SecureAction.Punctual lim seen := by
   dsimp only
   induction run with
   | launch discovery _ ready _ =>
     refine ⟨(discovery.first ready.running.active).1.unheard,SecureAction.Punctual.nil.snoc rfl⟩
-  | quiet _ _ _ silent ih => rw [silent.2]; exact ih
+  | quiet _ _ _ silent ih => rw [silent.2,rested_kept]; exact ih
   | @commit ops prior origin runtime report log call r selected result output _ _ made _ _ _ _ ih =>
     obtain ⟨staged,_,_,_,⟨_,saves⟩,_,installed⟩ := made.installed
     obtain ⟨known,punctual⟩ := ih
     obtain ⟨hears,calm⟩ := selected.hears saves
+    rw [rested_kept] at hears calm
+    dsimp only at hears calm
     rw [known] at hears calm
     rw [List.map_append,List.map_singleton,Runtime.Native.arrivals,List.map_append,List.map_singleton]
     refine ⟨?_,punctual.snoc calm⟩
-    refine (show (kept r.1).2 = (kept staged).2 from installed.heard).trans (hears.trans ?_)
+    refine (show (kept r.1).2.1 = (kept staged).2.1 from installed.heard).trans (hears.trans ?_)
     exact SecureAction.hearAll_heard _ (Runtime.Native.Entry.arrived (Entry.native mode p ⟨runtime,report.retryCommands,selected,output⟩))
 
 /-- A clock reading that the running backend takes is one budget with this time, counted from the start of the

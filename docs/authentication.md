@@ -483,6 +483,12 @@ does not count.
 | `auth_keys_back` | Both ways work, and the next press passes |
 | `auth_keys_unasked`, `auth_keys_released` | In a process in which nobody asked everything passes. No key hangs |
 | `wayland_keys_kept` | The Wayland backend keeps this rule in every run, for all events that its runtime handles. None of them has a modifier while a request is open, or before a press of the pointer has come |
+| `auth_result_only` | Two sessions whose users type different things into the prompt: the program observes the same in both, if the outcome and its time are the same |
+| `auth_session_backend` | Every run of the Wayland backend is a run of the sessions that `auth_result_only` compares |
+
+`auth_result_only` assumes that the service and the system isolate the prompt while it is open. Equal in both sessions, so public, are the time of the outcome and
+the number, the times and the kind (key or text) of the keys that come to the window afterwards. Its [text](../LeanGtk/Spec/Privacy/AuthObservation.lean) lists what
+it does not cover.
 
 **Not proved:** that the system tells the driver the truth about what is left to read, that the shell gives the keyboard to its prompt, and that the driver takes
 the right effects for requests. For that it uses the same `Door` that sends them. The reference between two runs is `IO` and only tested.

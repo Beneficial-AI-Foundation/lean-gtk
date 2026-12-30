@@ -840,6 +840,7 @@ import LeanGtk.Spec.Correctness.WinAppearance
 import LeanGtk.Proofs.Correctness.WinAppearance
 import LeanGtk.Backend.Mac.Surfaces
 import LeanGtk.Backend.Wayland.Loop
+import LeanGtk.Backend.Wayland.AuthSession
 import LeanGtk.Spec.Stability.WaylandPeers
 import LeanGtk.Proofs.Stability.WaylandPeers
 import LeanGtk.Spec.Correctness.WaylandKeyboard
@@ -1057,8 +1058,10 @@ import LeanGtk.Spec.Privacy.RestrictedQueue
 import LeanGtk.Proofs.Privacy.RestrictedQueue
 import LeanGtk.Spec.Privacy.SelectionObservation
 import LeanGtk.Spec.Privacy.SecretTrace
+import LeanGtk.Spec.Privacy.AuthObservation
 import LeanGtk.Proofs.Privacy.SelectionObservation
 import LeanGtk.Proofs.Privacy.SecretTrace
+import LeanGtk.Proofs.Privacy.AuthObservation
 import LeanGtk.Spec.Security.ActivationHistory
 import LeanGtk.Spec.Security.ClipboardPermissions
 import LeanGtk.Proofs.Security.ActivationHistory
