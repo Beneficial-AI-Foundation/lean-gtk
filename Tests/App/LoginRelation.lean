@@ -101,6 +101,18 @@ private def pair (face : Face lim) (u v : User) : Result Bool := do
   let b ← run face (fun s => if s == "nothing" then .refused else .accepted) v.acts
   return a.length == b.length && (a.zip b).all fun (m,n) => agree m n
 
+/-- `Route.State.Seated`, which is no theorem yet: an editor is there only while a view has the keyboard. -/
+private def seated {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
+  s.editor.isNone || ((Route.focused s).bind fun t => Lifecycle.owner? s.session t.id).isSome
+
+/-- Every window of every machine of the run is seated. Some have an editor and some have none. -/
+private def allSeated (face : Face lim) (u : User) : Result Bool := do
+  let a ← run face (fun _ => .accepted) u.acts
+  let routes := a.flatMap fun m => [main,session].filterMap fun o => m.state.windows[o]?.map (·.host.route)
+  return routes.all seated && routes.any (·.editor.isSome) && routes.any (·.editor.isNone) &&
+    -- The test is no constant: an editor without a focus fails it.
+    routes.any fun s => !seated {s with focus := none}
+
 /-- The two runs are no trivial ones: the editor has a history, and the user is signed in at the end. -/
 private def full (face : Face lim) (u : User) : Result Bool := do
   let a ← run face (fun _ => .accepted) u.acts
@@ -243,6 +255,8 @@ def suite : Suite where
       ((late face "xyz" "abc" "abc").toOption == some (false,true,true,true))
     let x13 ← expect "a late edit that suits both does not hide that one program has another text, which is seen"
       ((late face "qqq" "abc" "xyz").toOption == some (true,false,true,false))
-    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13
+    let x14 ← expect "an editor is there only while a view has the keyboard"
+      (good (allSeated face ada) && good (allSeated face bob))
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14
 
 end Tests.App.LoginRelation
