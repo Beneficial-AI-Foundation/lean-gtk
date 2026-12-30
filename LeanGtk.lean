@@ -300,6 +300,7 @@ import LeanGtk.Spec.Privacy.LoginRelation
 import LeanGtk.Proofs.Privacy.LoginRelation
 import LeanGtk.Spec.Security.SecretPairs
 import LeanGtk.Proofs.Security.SecretPairs
+import LeanGtk.Backend.Authentication.Reason
 import LeanGtk.Backend.Authentication.Polkit
 import LeanGtk.Backend.Authentication.Compositor
 import LeanGtk.Backend.Authentication.Link

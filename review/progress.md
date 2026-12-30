@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 74 (its workers started during wave 73) — 10b, 10b.check, 10b.pin, 10c, 10c.ci (done on v74-report, to be merged), 10c.test (wt, v74-reporttest); 5c.live.service and 5c.reason (done on v73-live, to be merged), 5c.live.prompt (wt, v74-prompt); 4b.inv and 4b.route (wt, v74-step); 7.exit waits for CI; 6d.message waits for the human
+Wave 74 (its workers started during wave 73) — 10b, 10b.check, 10b.pin, 10c, 10c.ci (done, merged), 10c.test (wt, v74-reporttest); 5c.live.service and 5c.reason (done, merged), 5c.live.prompt (wt, v74-prompt); 4b.inv and 4b.route (wt, v74-step); 7.exit waits for CI; 6d.message waits for the human
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -643,11 +643,11 @@ Treat this test as supporting evidence alongside the proof and platform isolatio
 | 5b.owner | Prove auth_owner_live for scope and service origin | 5b.once | Security/AuthSession | wt | done (2026-12-30) |
 | 5c.late | Late replies of effects in the Wayland driver, as X11, Windows and macOS have them | 5a | Driver/Wayland,Driver/Late,Backend/Wayland/ | wt | done (2026-12-30) |
 | 5c | Validate real platform response, isolate transport, unavailable on unsupported systems including shared X11, no fallback | 5b.owner, 5c.late, 9c.pin | Backend/Authentication,Driver/Authentication | wt | done (2026-12-30) |
-| 5c.reason | Give the host the typed reason why a request was unavailable. The program keeps seeing `unavailable` alone | 5c | Backend/Authentication/,Driver/Authentication | wt | doing (2026-12-30) |
+| 5c.reason | Give the host the typed reason why a request was unavailable. The program keeps seeing `unavailable` alone | 5c | Backend/Authentication/,Driver/Authentication | wt | done (2026-12-30) |
 | 5c.trace | Prove auth_result_only for equal outcomes and public schedules including other app inputs during prompt | 5c, 4c | Privacy/AuthObservation | new | todo |
 | 5c.test | Test close cancellation, timeout, service loss, reordering, repeated prompts, bad origin and malformed replies | 5b | Tests/App/Authentication | new | done (2026-12-30) |
 | 5c.live | Verify real independent success with controlled service, disposable identity and synthetic canary absent from callbacks and logs | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | split (into 5c.live.service, 5c.live.prompt) |
-| 5c.live.service | A real success with polkitd, its helper, PAM and a text agent in a throwaway container, a disposable user, and a canary password that no callback and no log contains | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | doing (2026-12-30) |
+| 5c.live.service | A real success with polkitd, its helper, PAM and a text agent in a throwaway container, a disposable user, and a canary password that no callback and no log contains | 5c, 5c.test | scripts/test-auth.sh,Tests/Backend/AuthLive | wt | done (2026-12-30) |
 | 5c.live.prompt | The same with the prompt of GNOME Shell, headless, if a container can run it. Otherwise record the isolation of the prompt as an assumption from the review of 5a | 5c.live.service | docs/authentication.md,scripts/test-auth.sh | wt | doing (2026-12-30) |
 | 5.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 5a, 5b, 5b.once, 5b.owner, 5c, 5c.trace, 5c.test, 5c.late, 5c.reason, 5c.live.service, 5c.live.prompt | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
@@ -665,12 +665,12 @@ raw secrets, host paths from test machines or live session contents.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 10b | Join elaborated pairs including secondary, qualified names, locations, primary specs, property map and capabilities deterministically | 10a | scripts/specgraph.lean,scripts/security-report.py | wt | doing (2026-12-30) |
-| 10b.check | Validate build results, revisions, platforms, ambiguity, proposition, definition and assumption review, dependencies, missing checks and stale policies | 10b | scripts/security-report.py | wt | doing (2026-12-30) |
-| 10b.pin | Bind release claims to pinned artifacts and refuse executable or policy substitution | 10b.check, 9c.pin | scripts/security-report.py | wt | doing (2026-12-30) |
-| 10c | Generate plain page and machine report with --check. Include §10 password, Pulse and camera cases, exceptions, evidence links and unsupported unknown | 10b.check | scripts/security-report.py,docs/security.md,docs/security.json | wt | doing (2026-12-30) |
+| 10b | Join elaborated pairs including secondary, qualified names, locations, primary specs, property map and capabilities deterministically | 10a | scripts/specgraph.lean,scripts/security-report.py | wt | done (2026-12-30) |
+| 10b.check | Validate build results, revisions, platforms, ambiguity, proposition, definition and assumption review, dependencies, missing checks and stale policies | 10b | scripts/security-report.py | wt | done (2026-12-30) |
+| 10b.pin | Bind release claims to pinned artifacts and refuse executable or policy substitution | 10b.check, 9c.pin | scripts/security-report.py | wt | done (2026-12-30) |
+| 10c | Generate plain page and machine report with --check. Include §10 password, Pulse and camera cases, exceptions, evidence links and unsupported unknown | 10b.check | scripts/security-report.py,docs/security.md,docs/security.json | wt | done (2026-12-30) |
 | 10c.test | Verify byte-identical runs, all §10 mutations, valid narrower claims, link resolution and absence of host paths, secrets or session data | 10c, 10b.pin | scripts/test-security-report.py | wt | doing (2026-12-30) |
-| 10c.ci | Require report and fixtures in gate and platform CI | 10c.test | scripts/gate.sh,.github/workflows/ci.yml | wt | doing (2026-12-30) |
+| 10c.ci | Require report and fixtures in gate and platform CI | 10c.test | scripts/gate.sh,.github/workflows/ci.yml | wt | done (2026-12-30) |
 | 10.audit | Independent audit every PLAN requirement against actual statements, negative controls, unsupported paths and trust boundaries | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.ci, 10a, 1.exit, 3.exit, 2.exit, 6.exit, 7.exit, 8.exit, 9.exit, 4.exit, 5.exit | review/progress.md | wt | todo |
 | 10.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.ci, 10.audit | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
@@ -846,6 +846,10 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * Run every rig of a shared test kit after a change of the end, not only the native ones: `Headless.Multi` ends differently.
 * A press publishes a new view. So "any new view" or "any handler that may differ" can be no reason to cancel a press.
 * To show that new tests fail on old code, export the old commit into the scratch folder with a copy of `.lake`.
+* A mock that was written from documentation needs one recorded run of the real service.
+* `collectAxioms` once for each theorem walks the library of Lean each time. One walk over all proofs is enough to know that none has a bad axiom.
+* Several test scripts exit 0 when they skip. Look for the line that says success.
+* mem-test.sh can fail with little free memory although nothing grows: the resident size falls. Look at rss.csv, then repeat it with free memory.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -927,9 +931,13 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — Turns after a lost connection are checked against the limits like all others (7b.after). Only the turn with the exit code is not. So a program that adds commands above a limit after its window is lost ends with that error. An orderly end within the limits hands out all its effects as before; this is tested, not proved.
 * 2026-12-30 — `Limits.secureHold` is 10 seconds. This is a judgement and no measurement: twice `activationWindow`, far above a slow click, also of a person with a motor impairment. The time counts from the reading of the clock before the press.
 * 2026-12-30 — A protected button counts as covered if a visible layer that is painted later meets any part of its visible frame, wherever the pointer is. Its own content is no cover. So a badge over a corner blocks the button until it is put inside it.
+* 2026-12-30 — A claim on docs/security.md counts as supported only after a **person** has reviewed its sentence. A review by a model alone leaves it "unknown". The gate fails for lost or changed evidence and not for a missing review.
+* 2026-12-30 — The real polkit 126 differs from what the mock said in six points (docs/authentication.md). None needed a change of the adapter. A dismissal comes with "challenge not possible", an agent that crashes looks like a wrong password, and polkitd gives up its name before it ends. In that test GNOME Shell, the session files of logind and the dismissing agent were stand-ins. That the reason given to the host is the true one is tested, not proved.
 
 ## Blocked / questions for the human
 * 2026-12-30 (6d.message) — The rule "cancel if the message of a held protected button changes" would end every click as it stands (see the row). Which one instead? (A) Send the message that the button had at the press, and cancel if its visible text changes. Recommended by the orchestrator, not built yet. (B) Each program supplies a comparison of messages. (C) Each program puts a tag on the button. (D) As today: the release sends the new message. Until there is an answer, (D) applies. This blocks 6d.message, 6d.test and 6.exit and no other row.
+
+* 2026-12-30 (10c) — At the end of the campaign, after the last code change: review of the five sentences on docs/security.md, about one hour. `review/claim-checklist.md` says how, `review/claim-proposals.md` has clearer sentences and five more claims to choose from. Until then every answer on the page is "unknown". This blocks no other row.
 
 Answered:
 
