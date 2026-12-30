@@ -1056,7 +1056,9 @@ import LeanGtk.Proofs.Privacy.Hello
 import LeanGtk.Spec.Privacy.RestrictedQueue
 import LeanGtk.Proofs.Privacy.RestrictedQueue
 import LeanGtk.Spec.Privacy.SelectionObservation
+import LeanGtk.Spec.Privacy.SecretTrace
 import LeanGtk.Proofs.Privacy.SelectionObservation
+import LeanGtk.Proofs.Privacy.SecretTrace
 import LeanGtk.Spec.Security.ActivationHistory
 import LeanGtk.Spec.Security.ClipboardPermissions
 import LeanGtk.Proofs.Security.ActivationHistory
@@ -1094,8 +1096,11 @@ import LeanGtk.App.LoginTurn.Turn
 import LeanGtk.App.RestrictedRun
 import LeanGtk.App.ScopedHistory
 import LeanGtk.App.ScopedPresented
+import LeanGtk.App.LoginTrace
+import LeanGtk.App.ScopedEditor
 import LeanGtk.Proofs.Correctness.EditorRenewed
 import LeanGtk.Proofs.Correctness.RestrictedRuntime
+import LeanGtk.Proofs.Correctness.ScopedEditor
 import LeanGtk.Spec.Security.PresentedInput
 import LeanGtk.Proofs.Security.PresentedInput
 import LeanGtk.Spec.Security.PresentedGrab
@@ -1103,6 +1108,7 @@ import LeanGtk.Proofs.Security.PresentedGrab
 import LeanGtk.Proofs.Security.ScopedLedger
 import LeanGtk.Spec.Correctness.EditorRenewed
 import LeanGtk.Spec.Correctness.RestrictedRuntime
+import LeanGtk.Spec.Correctness.ScopedEditor
 import LeanGtk.Spec.Security.ScopedLedger
 
 /-!

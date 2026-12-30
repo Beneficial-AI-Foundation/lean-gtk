@@ -78,24 +78,13 @@ private theorem policies {host : Host.Config μ lim} {R : Owner → μ → Prop}
     rw [same]
     exact given o
 
-/-- **One budget.** The messages that the program gets satisfy `Q` too. -/
-theorem proceed_every [Unicode.LineEndsAlone] (tells : p.Tells P Q) {host : Host.Config μ lim} (given : ∀ s o, host.routing.Gives (Q s o))
-    (watched : ∀ o, ∃ a, Monitored host m o a) (h : m.Every (P m.state.model) (Q m.state.model)) :
-    let next := (proceed profile p m .ordinary).1
-    next.Every (P next.state.model) (Q next.state.model) := by
-  have same := proceed_state profile p m .ordinary
-  have stage : (staged profile .ordinary p m).1.Every (P m.state.model) (Q m.state.model) ∧
-      (∀ x ∈ (staged profile .ordinary p m).2.processed, Q m.state.model x.1 x.2) ∧
-        (staged profile .ordinary p m).1.state.model =
-          p.after m.state.model ((staged profile .ordinary p m).2.processed.map Prod.snd) :=
-    stage_every (tells.answers _) (tells.handlers _) h profile
-  have mid : ∀ o, ∃ a, Monitored host (staged profile .ordinary p m).1 o a := fun o =>
-    (watched o).elim fun _ prior => ⟨_,stage_monitored profile .ordinary p m o prior⟩
-  generalize staged profile .ordinary p m = part at *
-  have grown := tells.after _ _ stage.2.1
-  rw [← stage.2.2] at grown
-  have own := policies (given part.1.state.model) mid
-  have now := stage.1.mono grown.1 grown.2 own.1 own.2
+/-- **The second half of a budget**, after any input part: the commands and the new views come from the model that this part
+left. -/
+theorem after_every [Unicode.LineEndsAlone] (tells : p.Tells P Q) {part : Machine σ μ ε ρ lim × Output μ ε}
+    (now : part.1.Every (P part.1.state.model) (Q part.1.state.model)) :
+    let next := (afterStage profile .ordinary p part).1
+    next.state.model = part.1.state.model ∧ next.Every (P next.state.model) (Q next.state.model) := by
+  have same := output_history profile .ordinary p part
   have done : (beforeOutput profile .ordinary p part).1.Every (P part.1.state.model) (Q part.1.state.model) ∧
       (beforeOutput profile .ordinary p part).1.state.model = part.1.state.model := by
     unfold beforeOutput
@@ -105,17 +94,36 @@ theorem proceed_every [Unicode.LineEndsAlone] (tells : p.Tells P Q) {host : Host
     have last := publication_every profile (tells.silent _) (tells.handlers _)
       (flushCommands profile part.1 part.2).2 flush.1 (by rw [flush.2]; exact tells.shows_ _)
     exact ⟨last.1,last.2.trans flush.2⟩
-  have model : (proceed profile p m .ordinary).1.state.model = part.1.state.model :=
+  have model : (afterStage profile .ordinary p part).1.state.model = part.1.state.model :=
     (congrArg (·.model) same.state).trans done.2
-  have waits : (proceed profile p m .ordinary).1.waiting = (beforeOutput profile .ordinary p part).1.waiting := same.waiting
-  have todo : (proceed profile p m .ordinary).1.todo = (beforeOutput profile .ordinary p part).1.todo := same.todo
-  have state : (proceed profile p m .ordinary).1.state = (beforeOutput profile .ordinary p part).1.state := same.state
+  have waits := same.waiting
+  have todo := same.todo
+  have state := same.state
   have result := done.1
   dsimp only
   rw [model]
-  exact ⟨by rw [state]; exact result.windows,by rw [todo]; exact result.todo,by rw [waits]; exact result.waiting,
+  exact ⟨rfl,by rw [state]; exact result.windows,by rw [todo]; exact result.todo,by rw [waits]; exact result.waiting,
     by rw [state]; exact result.declared,by rw [state]; exact result.global,by rw [state]; exact result.subscriptions,
     by rw [state]; exact result.policies⟩
+
+/-- **One budget.** The messages that the program gets satisfy `Q` too. -/
+theorem proceed_every [Unicode.LineEndsAlone] (tells : p.Tells P Q) {host : Host.Config μ lim} (given : ∀ s o, host.routing.Gives (Q s o))
+    (watched : ∀ o, ∃ a, Monitored host m o a) (h : m.Every (P m.state.model) (Q m.state.model)) :
+    let next := (proceed profile p m .ordinary).1
+    next.Every (P next.state.model) (Q next.state.model) := by
+  have stage : (staged profile .ordinary p m).1.Every (P m.state.model) (Q m.state.model) ∧
+      (∀ x ∈ (staged profile .ordinary p m).2.processed, Q m.state.model x.1 x.2) ∧
+        (staged profile .ordinary p m).1.state.model =
+          p.after m.state.model ((staged profile .ordinary p m).2.processed.map Prod.snd) :=
+    stage_every (tells.answers _) (tells.handlers _) h profile
+  have mid : ∀ o, ∃ a, Monitored host (staged profile .ordinary p m).1 o a := fun o =>
+    (watched o).elim fun _ prior => ⟨_,stage_monitored profile .ordinary p m o prior⟩
+  rw [proceed_eq]
+  generalize staged profile .ordinary p m = part at *
+  have grown := tells.after _ _ stage.2.1
+  rw [← stage.2.2] at grown
+  have own := policies (given part.1.state.model) mid
+  exact (after_every tells (stage.1.mono grown.1 grown.2 own.1 own.2)).2
 
 /-- What a host changes between two budgets. Only an answer of the clipboard to the program brings a message. -/
 theorem Between.every {P : Owner → Handlers μ → Prop} {Q : Owner → μ → Prop} (gives : ∀ o h, P o h → h.Gives (Q o))
@@ -213,28 +221,41 @@ private theorem anything (h : Handlers μ) : h.Gives fun _ => True := by constru
 
 private theorem any_command (set : CommandSet μ) : set.Gives fun _ => True := by constructor <;> intros <;> trivial
 
-private theorem any_sub (x : Sub μ) : x.Gives fun _ => True := by
+/-- Nothing is asked of the messages of a subscription. -/
+theorem _root_.LeanGtk.Sub.gives_anything (x : Sub μ) : x.Gives fun _ => True := by
   induction x with
   | commands => exact any_command _
   | inWindow _ _ ih => exact ih
   | every => exact trivial
   | _ => intro; intros; exact trivial
 
+/-- Nor of the messages of a command. -/
+theorem _root_.LeanGtk.Cmd.gives_anything (c : Cmd μ ε) : c.Gives fun _ => True := by cases c <;> trivial
+
+/-- Nor of those that an input brings along. -/
+theorem _root_.LeanGtk.HostInput.gives_anything (i : HostInput μ ρ) : i.Gives fun _ => True := by
+  cases i <;> first | exact trivial | exact fun _ _ => trivial
+
+/-- Nor of those of the host. -/
+theorem _root_.LeanGtk.Route.Config.gives_anything {α : Type} (cfg : Route.Config μ lim α) : cfg.Gives fun _ => True :=
+  ⟨fun x _ => x.gives_anything,any_command _,fun _ _ _ _ _ _ => trivial,fun _ _ _ _ _ => trivial,
+    fun _ _ _ _ _ _ _ => trivial⟩
+
+/-- Every program tells its handlers and messages apart by nothing. What is left of the claims about a run is then about the
+editors alone. -/
+theorem _root_.LeanGtk.Program.tells_anything (p : Program σ μ ε ρ) : p.Tells (fun _ _ _ => True) fun _ _ _ => True where
+  silent _ _ := trivial
+  handlers _ _ h _ := anything h
+  answers _ := ⟨fun _ _ _ _ c _ => c.gives_anything,fun _ _ _ _ _ => trivial⟩
+  shows_ _ := ⟨fun _ _ _ _ _ _ _ _ _ _ => fun _ _ => trivial,fun x _ _ => x.gives_anything⟩
+  views _ _ _ _ _ _ _ := trivial
+  says _ _ _ _ _ _ _ := trivial
+
 -- What the origin of messages says about any program, when nothing is asked of its messages.
 private theorem Run.keeps [Unicode.LineEndsAlone] (run : Run profile p cfg .ordinary serialize m entries) {o : Owner}
     {w : WindowState μ lim} (here : m.state.windows[o]? = some w) :
     w.host.route.Every (fun _ => True) ∧ w.host.route.Seated := by
-  have command (c : Cmd μ ε) : c.Gives fun _ => True := by cases c <;> trivial
-  have tells : p.Tells (fun _ _ _ => True) fun _ _ _ => True :=
-    { silent := fun _ _ => trivial
-      handlers := fun _ _ h _ => anything h
-      answers := fun _ => ⟨fun _ _ _ _ c _ => command c,fun _ _ _ _ _ => trivial⟩
-      shows_ := fun _ => ⟨fun _ _ _ _ w _ o _ n _ => fun _ _ => trivial,fun x _ _ => any_sub x⟩
-      views := fun _ _ _ _ _ _ _ => trivial
-      says := fun _ _ _ _ _ _ _ => trivial }
-  have every := run.every tells (fun c _ _ => command c)
-    (fun _ _ => ⟨fun x _ => any_sub x,any_command _,fun _ _ _ _ _ _ => trivial,fun _ _ _ _ _ => trivial,
-      fun _ _ _ _ _ _ _ => trivial⟩)
+  have every := run.every p.tells_anything (fun c _ _ => c.gives_anything) (fun _ _ => Route.Config.gives_anything _)
     (fun e _ => by
       unfold Entry.Brings
       split

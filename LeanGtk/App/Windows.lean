@@ -970,6 +970,19 @@ theorem Machine.fileDrop_queued (m next : Machine σ μ ε ρ lim) (owner : Owne
       subst next
       exact ⟨rfl,targets,msg,rfl,hm,rfl⟩
 
+/-- A drop of files needs a machine without unfinished input. It says nothing for the program. -/
+theorem Machine.fileDrop_quiet {m next : Machine σ μ ε ρ lim} {owner : Owner} {d : FileDrop.Drop lim}
+    (success : m.fileDrop owner d = some next) :
+    m.busy = false ∧ next.waiting = m.waiting ∧ next.changed = m.changed := by
+  obtain ⟨_,targets,rest⟩ := Option.bind_eq_some_iff.mp success
+  obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
+  cases rest
+  refine ⟨?_,rfl,rfl⟩
+  unfold Machine.fileTargets at targets
+  cases busy : m.busy with
+  | false => rfl
+  | true => simp [busy,guard,failure] at targets
+
 /-- Release one occupied native slot after a wire response. A paste enters the
 normal message budget without focus, activation or an effect ID. Stale owners
 can release backpressure but cannot deliver into another generation. -/
@@ -9877,46 +9890,91 @@ field that waits for a paste is left out. -/
 def routed (w : WindowState μ lim) :=
   ({w.host.route with pasting := none},w.host.clock,w.cfg.host)
 
-/-- Nothing that authorizes a gesture or routes an input is different: the counter of the tokens, the
-clock, the roster, the activation ledger of every window, and the rest of what it routes with. The
-ticket of a field that waits for a paste may change. Nor is anything different that the program said: its model, the
-windows that it declared and their scale, and the commands that wait. -/
+/-- A window without the ticket of a field that waits for a paste. -/
+def unticketed (w : WindowState μ lim) : WindowState μ lim := {w with host.route.pasting := none}
+
+/-- What the host may change between two budgets, and what the grants of a restricted application may change in one:
+only the tickets of fields that wait for a paste, and what is not named here (the slot, the grants). The rest of every
+window is the same, with its ledger, its editors, its messages and what it waits for. So are the counter of the tokens,
+the clock, the roster, what the program said (its model, the windows that it declared and their scale, and the commands
+that wait), and whether there is something new to show. No message is forgotten, and no input that waits. -/
 structure Keeps (m n : Machine σ μ ε ρ lim) : Prop where
   serial : n.state.serial = m.state.serial
-  clock : n.state.global.clock = m.state.global.clock
+  global : n.state.global = m.state.global
   roster : n.state.roster = m.state.roster
-  ledgers : ∀ o : Owner, (n.state.windows[o]?).map (·.host.route.activation) =
-    (m.state.windows[o]?).map (·.host.route.activation)
+  windows : ∀ o : Owner, (n.state.windows[o]?).map unticketed = (m.state.windows[o]?).map unticketed
   host : n.state.cfg.host = m.state.cfg.host
-  routes : ∀ o : Owner, (n.state.windows[o]?).map routed = (m.state.windows[o]?).map routed
   model : n.state.model = m.state.model
   declared : n.state.declared = m.state.declared
   scale : n.state.cfg.context.scale = m.state.cfg.context.scale
   waiting : n.waiting = m.waiting
+  changed : n.changed = m.changed
+  kept : m.Kept → n.Kept
+  busy : m.busy = true → n.busy = true
 
-theorem Keeps.of_state (same : t.state = m.state) (waiting : t.waiting = m.waiting := by rfl) : Keeps m t :=
-  ⟨by rw [same],by rw [same],by rw [same],fun _ => by rw [same],by rw [same],fun _ => by rw [same],
-    by rw [same],by rw [same],by rw [same],waiting⟩
+theorem Keeps.clock (h : Keeps m t) : t.state.global.clock = m.state.global.clock := by rw [h.global]
+
+/-- Everything that does not read a ticket is the same in each window. -/
+theorem Keeps.at {α : Type} (h : Keeps m t) (f : WindowState μ lim → α) (blind : ∀ w, f (unticketed w) = f w) (o : Owner) :
+    (t.state.windows[o]?).map f = (m.state.windows[o]?).map f := by
+  have same := congrArg (Option.map f) (h.windows o)
+  simpa only [Option.map_map,Function.comp_def,blind] using same
+
+theorem Keeps.ledgers (h : Keeps m t) (o : Owner) : (t.state.windows[o]?).map (·.host.route.activation) =
+    (m.state.windows[o]?).map (·.host.route.activation) := h.at _ (fun _ => rfl) o
+
+theorem Keeps.routes (h : Keeps m t) (o : Owner) : (t.state.windows[o]?).map routed = (m.state.windows[o]?).map routed :=
+  h.at _ (fun _ => rfl) o
+
+/-- A stored window of either machine is one of the other, up to a ticket. -/
+theorem Keeps.window (h : Keeps m t) {o : Owner} {w : WindowState μ lim} (new : t.state.windows[o]? = some w) :
+    ∃ v, m.state.windows[o]? = some v ∧ unticketed w = unticketed v := by
+  have same := h.windows o
+  rw [new] at same
+  obtain ⟨v,old,eq⟩ := Option.map_eq_some_iff.mp same.symm
+  exact ⟨v,old,eq.symm⟩
+
+private theorem kept_of (windows : ∀ o : Owner, (t.state.windows[o]?).map unticketed = (m.state.windows[o]?).map unticketed)
+    (todo : t.todo = m.todo) (kept : m.Kept) : t.Kept := by
+  intro o w new more
+  have same := windows o
+  rw [new] at same
+  obtain ⟨v,old,eq⟩ := Option.map_eq_some_iff.mp same.symm
+  have queue : (unticketed v).host.queue = (unticketed w).host.queue := by rw [eq]
+  rw [todo]
+  exact kept o v old fun none_ => more ((congrArg (·.items) queue).symm.trans none_)
+
+theorem Keeps.of_state (same : t.state = m.state) (waiting : t.waiting = m.waiting := by rfl)
+    (changed : t.changed = m.changed := by rfl) (todo : t.todo = m.todo := by rfl) : Keeps m t :=
+  ⟨by rw [same],by rw [same],by rw [same],fun _ => by rw [same],by rw [same],by rw [same],by rw [same],by rw [same],
+    waiting,changed,kept_of (fun _ => by rw [same]) todo,by unfold Machine.busy; rw [todo]; exact id⟩
+
+/-- A machine without unfinished input may get one. -/
+theorem Keeps.of_idle (idle : m.busy = false) (same : t.state = m.state) (waiting : t.waiting = m.waiting := by rfl)
+    (changed : t.changed = m.changed := by rfl) : Keeps m t :=
+  ⟨by rw [same],by rw [same],by rw [same],fun _ => by rw [same],by rw [same],by rw [same],by rw [same],by rw [same],
+    waiting,changed,fun kept o w found more => absurd (kept.idle idle o w (by rw [← same]; exact found)) more,
+    fun busy => by rw [idle] at busy; contradiction⟩
 
 theorem Keeps.trans {u : Machine σ μ ε ρ lim} (a : Keeps m t) (b : Keeps t u) : Keeps m u :=
-  ⟨b.serial.trans a.serial,b.clock.trans a.clock,b.roster.trans a.roster,
-    fun o => (b.ledgers o).trans (a.ledgers o),b.host.trans a.host,
-    fun o => (b.routes o).trans (a.routes o),b.model.trans a.model,b.declared.trans a.declared,
-    b.scale.trans a.scale,b.waiting.trans a.waiting⟩
+  ⟨b.serial.trans a.serial,b.global.trans a.global,b.roster.trans a.roster,
+    fun o => (b.windows o).trans (a.windows o),b.host.trans a.host,b.model.trans a.model,b.declared.trans a.declared,
+    b.scale.trans a.scale,b.waiting.trans a.waiting,b.changed.trans a.changed,b.kept ∘ a.kept,b.busy ∘ a.busy⟩
 
 private theorem forget_keeps (m : Machine σ μ ε ρ lim) (c : Candidate) : Keeps m (forget m c) := by
   unfold forget
   repeat' split
   all_goals first | exact .of_state rfl | skip
-  rename_i w found _
-  refine ⟨rfl,rfl,rfl,fun o => ?_,rfl,fun o => ?_,rfl,rfl,rfl,rfl⟩
-  all_goals
-    simp only [Std.HashMap.getElem?_insert]
+  rename_i w _ found _
+  have windows (o : Owner) : ((m.state.windows.insert c.target.window
+      {w with host.route := w.host.route.answered})[o]?).map unticketed = (m.state.windows[o]?).map unticketed := by
+    rw [Std.HashMap.getElem?_insert]
     split
     · rename_i same
       rw [← eq_of_beq same,found]
       rfl
     · rfl
+  exact ⟨rfl,rfl,rfl,windows,rfl,rfl,rfl,rfl,rfl,rfl,kept_of windows rfl,id⟩
 
 private theorem Session.drop_keeps (s : Session cfg σ μ ε ρ lim) (c : Candidate) :
     Keeps s.machine (s.drop c).machine :=
@@ -9956,7 +10014,8 @@ theorem Session.handoff_keeps (ok : s.handoff now c attempt = (next,action)) :
   split at ok <;> cases ok
   · exact ⟨s.drop_keeps _,.inr rfl⟩
   · have same := fun bank => (Session.replace_eq s c bank).2
-    exact ⟨.of_state (congrArg Machine.state (same _)) (congrArg Machine.waiting (same _)),
+    exact ⟨.of_state (congrArg Machine.state (same _)) (congrArg Machine.waiting (same _))
+        (congrArg Machine.changed (same _)) (congrArg Machine.todo (same _)),
       .inl (congrArg Machine.clipboard (same _))⟩
 
 /-- Nor does the end of a transfer. A reply becomes an input, which a later budget takes. -/
@@ -9968,6 +10027,7 @@ theorem Session.complete_keeps (s : Session cfg σ μ ε ρ lim) (now : Instant)
   unfold Session.complete
   split
   · exact ⟨.of_state rfl,.inl rfl⟩
+  rename_i idle
   split
   · exact ⟨.of_state rfl,.inl rfl⟩
   split
@@ -9977,7 +10037,7 @@ theorem Session.complete_keeps (s : Session cfg σ μ ε ρ lim) (now : Instant)
   dsimp only
   unfold Session.settle
   split <;> first
-    | exact ⟨.of_state rfl,.inr rfl⟩
+    | exact ⟨.of_idle (by simpa using idle) rfl,.inr rfl⟩
     | exact ⟨s.drop_keeps _,.inr rfl⟩
 
 /-- The last action of a budget changes no ledger and no event, and it never puts a privileged
@@ -10131,25 +10191,42 @@ theorem stageMachine_took (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine
     exact key _ _ _ (by split <;> exact reads_out _)
   · exact stage_took ..
 
-private theorem drained_view (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
-    (o : Owner) (e : HostInput μ ρ) (w : WindowState μ lim) (incoming : Host.Output μ lim) :
-    ∃ v, (drainInput mode p m o e w incoming).1.state.windows = m.state.windows.insert o v ∧
-      routed v = ({incoming.state.route with pasting := none},incoming.state.clock,w.cfg.host) ∧
-      v.host.route.activation = incoming.state.route.activation ∧
-      (drainInput mode p m o e w incoming).1.state.serial = incoming.state.route.activation.issued := by
-  unfold drainInput absorb
-  refine ⟨_,rfl,?_,rfl,rfl⟩
-  simp only [routed,Prod.mk.injEq]
-  exact ⟨rfl,rfl,by rw [Runtime.update_host]; rfl⟩
+-- What a paste asks for and what is read from the clipboard changes the ticket alone.
+private theorem drained_same (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner)
+    (e : HostInput μ ρ) (w : WindowState μ lim) (incoming input : Host.Output μ lim)
+    (same : input = {incoming with state.route.pasting := input.state.route.pasting,clips := input.clips})
+    (writes : (input.writes : List (Cmd μ ε)) = incoming.writes) :
+    Keeps (drainInput mode p m o e w incoming).1 (drainInput mode p m o e w input).1 ∧
+      (drainInput mode p m o e w input).2.processed = (drainInput mode p m o e w incoming).2.processed := by
+  generalize input.state.route.pasting = ticket at same
+  generalize input.clips = clips at same
+  subst same
+  have windows (q : Owner) : ((drainInput mode p m o e w {incoming with state.route.pasting := ticket,clips := clips}).1.state.windows[q]?).map unticketed =
+      ((drainInput mode p m o e w incoming).1.state.windows[q]?).map unticketed := by
+    unfold drainInput absorb
+    simp only [writes,Std.HashMap.getElem?_insert]
+    split <;> rfl
+  have todo : (drainInput mode p m o e w {incoming with state.route.pasting := ticket,clips := clips}).1.todo =
+      (drainInput mode p m o e w incoming).1.todo := rfl
+  have messages : (Host.drain {incoming.state with route.pasting := ticket}).messages =
+      (Host.drain incoming.state).messages := rfl
+  have said : (drainInput mode p m o e w {incoming with state.route.pasting := ticket,clips := clips}).1.state.model =
+        (drainInput mode p m o e w incoming).1.state.model ∧
+      (drainInput mode p m o e w {incoming with state.route.pasting := ticket,clips := clips}).1.waiting =
+        (drainInput mode p m o e w incoming).1.waiting := by
+    have eq := drainInput_eq mode p m m.todo o e w
+    dsimp only at eq
+    rw [eq,eq]
+    simp only [messages,writes,Machine.waiting,and_self]
+  exact ⟨⟨rfl,rfl,rfl,windows,rfl,said.1,rfl,rfl,said.2,rfl,kept_of windows todo,id⟩,rfl⟩
 
-/-- The input of a scoped budget leaves what the class-only budget leaves, up to the paste that the
-host reserved or refused. So what is known of that budget holds here too. -/
-theorem stageMachine_keeps (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+private theorem stageMachine_same (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
     (mode : Runtime.Mode μ) :
-    Keeps (Restricted.stage (commands cfg) mode p m).1 (stageMachine cfg p m mode).1 := by
+    Keeps (Restricted.stage (commands cfg) mode p m).1 (stageMachine cfg p m mode).1 ∧
+      (stageMachine cfg p m mode).2.processed = (Restricted.stage (commands cfg) mode p m).2.processed := by
   unfold stageMachine
   split
-  · exact .of_state rfl
+  · exact ⟨.of_state rfl,rfl⟩
   rename_i s found
   obtain ⟨rfl,_⟩ := pack_unpack found
   unfold stageInput
@@ -10157,16 +10234,16 @@ theorem stageMachine_keeps (cfg : Profile) (p : Program σ μ ε ρ) (m : Machin
   split
   · rename_i o raw tail todo
     split
-    · exact .of_state rfl
+    · exact ⟨.of_state rfl,rfl⟩
     rename_i w found
     split
-    · exact .of_state rfl
+    · exact ⟨.of_state rfl,rfl⟩
     rename_i allowed
     have none : deniedCut? (ρ := ρ) (commands cfg) (s.machine.single w) (.native raw) = none := by
       simpa using allowed
-    have plain : (Restricted.stage (commands cfg) mode p s.machine).1 =
-        (drainInput mode p {s.machine with todo := tail} o (.native raw) w
-          (Runtime.receiveInput p (s.machine.single w) (.native raw))).1 := by
+    have plain : Restricted.stage (commands cfg) mode p s.machine =
+        drainInput mode p {s.machine with todo := tail} o (.native raw) w
+          (Runtime.receiveInput p (s.machine.single w) (.native raw)) := by
       have same : cutInput (commands cfg) p (s.machine.single w) (.native raw) =
           Runtime.receiveInput p (s.machine.single w) (.native raw) := by
         unfold cutInput
@@ -10175,49 +10252,36 @@ theorem stageMachine_keeps (cfg : Profile) (p : Program σ μ ε ρ) (m : Machin
       simp only [todo,found,same]
     rw [plain]
     -- The scoped route drains the same input, with fewer clipboard reads.
-    obtain ⟨input,eq,route,clock,queue,writes⟩ : ∃ input : Host.Output μ lim,
+    obtain ⟨input,eq,messages,same,writes⟩ : ∃ input : Host.Output μ lim,
         (Scoped.route s p mode {s.machine with todo := tail} o w raw).1.machine =
           (drainInput mode p {s.machine with todo := tail} o (.native raw) w input).1 ∧
-        ({input.state.route with pasting := Option.none} : Route.State μ lim _) =
-          {(Runtime.receiveInput p (s.machine.single w) (.native raw)).state.route with pasting := Option.none} ∧
-        input.state.clock =
-          (Runtime.receiveInput p (s.machine.single w) (.native raw)).state.clock ∧
-        input.state.queue = (Runtime.receiveInput p (s.machine.single w) (.native raw)).state.queue ∧
+        (Scoped.route s p mode {s.machine with todo := tail} o w raw).2.processed =
+          (drainInput mode p {s.machine with todo := tail} o (.native raw) w input).2.processed ∧
+        input = {Runtime.receiveInput p (s.machine.single w) (.native raw) with
+          state.route.pasting := input.state.route.pasting,clips := input.clips} ∧
         (input.writes : List (Cmd μ ε)) =
           (Runtime.receiveInput p (s.machine.single w) (.native raw)).writes := by
       unfold Scoped.route
-      refine ⟨_,rfl,?_,?_,?_,?_⟩ <;> dsimp only <;> split <;> first | rfl | exact reads_out _
-    obtain ⟨u,windows,view,ledger,serial⟩ := drained_view mode p {s.machine with todo := tail} o
-      (.native raw) w (Runtime.receiveInput p (s.machine.single w) (.native raw))
-    obtain ⟨v,windows',view',ledger',serial'⟩ := drained_view mode p {s.machine with todo := tail} o
-      (.native raw) w input
-    have act : input.state.route.activation =
-        (Runtime.receiveInput p (s.machine.single w) (.native raw)).state.route.activation := by
-      have h := congrArg Route.State.activation route
-      exact h
-    have here : v.host.route.activation = u.host.route.activation := by rw [ledger',ledger,act]
-    have all : routed v = routed u := by rw [view',view,route,clock]
-    simp only [eq]
-    have said : (drainInput mode p {s.machine with todo := tail} o (.native raw) w input).1.state.model =
-          (drainInput mode p {s.machine with todo := tail} o (.native raw) w
-            (Runtime.receiveInput p (s.machine.single w) (.native raw))).1.state.model ∧
-        (drainInput mode p {s.machine with todo := tail} o (.native raw) w input).1.waiting =
-          (drainInput mode p {s.machine with todo := tail} o (.native raw) w
-            (Runtime.receiveInput p (s.machine.single w) (.native raw))).1.waiting := by
-      have messages : (Host.drain input.state).messages =
-          (Host.drain (Runtime.receiveInput p (s.machine.single w) (.native raw)).state).messages := by
-        have session := congrArg Route.State.session route
-        dsimp only at session
-        simp only [Host.drain,Host.Portion.messages,queue,session]
-      rw [drainInput_eq,drainInput_eq]
-      simp only [messages,writes,Machine.waiting,and_self]
-    refine ⟨by rw [serial',serial,act],rfl,rfl,fun q => ?_,rfl,fun q => ?_,said.1,rfl,rfl,said.2⟩
-    all_goals
-      rw [windows,windows',Std.HashMap.getElem?_insert,Std.HashMap.getElem?_insert]
-      split
-      · first | exact congrArg some here | exact congrArg some all
-      · rfl
-  · exact .of_state rfl
+      refine ⟨_,rfl,?_,?_,?_⟩ <;> dsimp only
+      · repeat' split
+        all_goals rfl
+      · split <;> rfl
+      · split <;> exact reads_out _
+    simp only [eq,messages]
+    exact drained_same mode p _ o _ w _ input same writes
+  · exact ⟨.of_state rfl,rfl⟩
+
+/-- The input of a scoped budget leaves what the class-only budget leaves, up to the paste that the
+host reserved or refused. So what is known of that budget holds here too. -/
+theorem stageMachine_keeps (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) :
+    Keeps (Restricted.stage (commands cfg) mode p m).1 (stageMachine cfg p m mode).1 := (stageMachine_same cfg p m mode).1
+
+/-- The program gets the same messages. -/
+theorem stageMachine_processed (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) :
+    (stageMachine cfg p m mode).2.processed = (Restricted.stage (commands cfg) mode p m).2.processed :=
+  (stageMachine_same cfg p m mode).2
 
 /-- A budget is this first part, then the class-only commands and publication, then a last action
 that changes no ledger. -/
@@ -10237,6 +10301,21 @@ theorem resumeMachine_budget (cfg : Profile) (p : Program σ μ ε ρ) (m : Mach
   obtain ⟨same,events,slot⟩ :=
     promote_keeps {(stageInput s p mode).1 with machine := (drained s p mode).1} (drained s p mode).2
   exact ⟨same.trans (.of_state rfl),events,slot⟩
+
+/-- What comes after its output tells the program nothing. -/
+theorem resumeMachine_processed (cfg : Profile) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
+    (mode : Runtime.Mode μ) : (resumeMachine cfg p m mode).2.processed =
+      (History.afterStage (some (commands cfg)) mode p (stageMachine cfg p m mode)).2.processed := by
+  have last (s : Session cfg σ μ ε ρ lim) (out : Output μ ε) : (promote s out).2.processed = out.processed := by
+    unfold promote
+    repeat' split
+    all_goals rfl
+  unfold resumeMachine stageMachine
+  split
+  · rfl
+  dsimp only
+  rw [resume_eq]
+  exact last _ _
 
 /-! ### No event of the display waits
 
@@ -10437,7 +10516,9 @@ theorem startMachine_budget (ok : startMachine cfg p rc config mode = .ok (m,out
     have state := congrArg Machine.state same
     have slot := congrArg Machine.clipboard same
     have waiting := congrArg Machine.waiting same
-    exact ⟨.of_state state waiting,slot,rfl⟩
+    have changed := congrArg Machine.changed same
+    have todo := congrArg Machine.todo same
+    exact ⟨.of_state state waiting changed todo,slot,rfl⟩
 
 /-! ## The gesture behind a read -/
 

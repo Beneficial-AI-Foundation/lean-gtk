@@ -9459,12 +9459,11 @@ def Grew (k : Launch σ μ ε ρ) (t : State σ μ ε ρ lim)
 private theorem Kept.grew (h : Kept k s entries) : Grew k s entries [] :=
   ⟨[],by rw [List.append_nil]; exact h,rfl⟩
 
-private theorem Ran.outside (h : Ran k m entries) (same : n.state = m.state) (scope : n.scope = m.scope)
-    (slot : n.clipboard = m.clipboard ∨ n.clipboard = none)
-    (calm : Windows.History.Calm m → Windows.History.Calm n := by exact id)
-    (waiting : n.waiting = m.waiting := by rfl) : Ran k n entries :=
+private theorem Ran.outside (h : Ran k m entries) (same : Windows.Restricted.Scoped.Keeps m n)
+    (scope : n.scope = m.scope) (slot : n.clipboard = m.clipboard ∨ n.clipboard = none)
+    (calm : Windows.History.Calm m → Windows.History.Calm n := by exact id) : Ran k n entries :=
   let ⟨rc,run,old,direct⟩ := h
-  ⟨rc,run.trans same scope slot waiting,calm old,direct⟩
+  ⟨rc,run.trans same scope slot,calm old,direct⟩
 
 /-- What the host does with a session between two budgets: it keeps what a gesture depends on, grants
 no read, and leaves or empties the slot. -/
@@ -9474,8 +9473,8 @@ private theorem Ran.host {x y : Session k.profile σ μ ε ρ lim} (h : Ran k x.
     (less : Windows.Restricted.Scoped.Narrows x.pack y.pack)
     (calm : Windows.History.Calm x.machine → Windows.History.Calm y.machine) : Ran k y.pack entries :=
   let ⟨rc,run,old,direct⟩ := h
-  ⟨rc,run.host ⟨same.1.serial,same.1.clock,same.1.roster,same.1.ledgers,same.1.host,
-    same.1.routes,same.1.model,same.1.declared,same.1.scale,same.1.waiting⟩ less same.2,calm old,direct⟩
+  ⟨rc,run.host ⟨same.1.serial,same.1.global,same.1.roster,same.1.windows,same.1.host,same.1.model,same.1.declared,
+    same.1.scale,same.1.waiting,same.1.changed,same.1.kept,same.1.busy⟩ less same.2,calm old,direct⟩
 
 private theorem Ran.resume (h : Ran k m entries) {n : Windows.Machine σ μ ε ρ lim} {out}
     (turn : Windows.Restricted.Scoped.resumeMachine k.profile k.program m k.mode = (n,out)) :
@@ -9520,7 +9519,7 @@ private theorem commit (bound : Bound' k s entries) (h : Ran k m entries) (ok : 
   simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
   split at ok
   · cases ok
-    exact installed (s := s) bound (h.outside (n := {m with clipboard := none}) rfl rfl (.inr rfl)) rfl rfl
+    exact installed (s := s) bound (h.outside (n := {m with clipboard := none}) (.of_state rfl) rfl (.inr rfl)) rfl rfl
   split at ok
   · cases ok; exact installed (s := s) bound h rfl rfl
   split at ok <;> try contradiction
@@ -9570,7 +9569,7 @@ private theorem timed (bound : Bound k s) (h : Ran k m entries) (time : Instant)
   dsimp only
   split
   · exact ⟨g,h⟩
-  · exact ⟨g,h.outside rfl rfl (.inl rfl)⟩
+  · exact ⟨g,h.outside (.of_state rfl) rfl (.inl rfl)⟩
 
 private theorem observe (bound : Bound k s) (h : Ran k m entries) (e : Windows.Input μ ρ) :
     Bound k (s.observe m e).1 ∧ Ran k (s.observe m e).2 entries := by
@@ -9670,8 +9669,9 @@ private theorem drive (h : Kept k s entries) (ok : s.dropDrive = .ok t) : Kept k
   all_goals first
     | exact ⟨h.bindings,h.before,h.ran,h.attended⟩
     | (rename_i got
-       refine installed (s := s) h.linked ((h.ran _ runtime).outside ?_ ?_ ?_ (fun _ => ?_) ?_) rfl rfl
-       · exact (Windows.Machine.fileDrop_queued _ _ _ _ got).1
+       refine installed (s := s) h.linked ((h.ran _ runtime).outside ?_ ?_ ?_ fun _ => ?_) rfl rfl
+       · obtain ⟨idle,waiting,changed⟩ := Windows.Machine.fileDrop_quiet got
+         exact .of_idle idle (Windows.Machine.fileDrop_queued _ _ _ _ got).1 waiting changed
        · exact Windows.History.host_scope.2.2.1 _ _ got
        · simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
          obtain ⟨_,_,_,_,eq⟩ := got
@@ -9679,16 +9679,12 @@ private theorem drive (h : Kept k s entries) (ok : s.dropDrive = .ok t) : Kept k
          exact .inl rfl
        · obtain ⟨_,_,_,_,_,one⟩ := Windows.Machine.fileDrop_queued _ _ _ _ got
          intro x mem
-         rw [one] at mem; cases List.mem_singleton.mp mem; exact fun _ no => nomatch no
-       · simp only [Windows.Machine.fileDrop,bind,Option.bind_eq_some_iff,pure] at got
-         obtain ⟨_,_,_,_,eq⟩ := got
-         cases eq
-         rfl)
+         rw [one] at mem; cases List.mem_singleton.mp mem; exact fun _ no => nomatch no)
 
 private theorem stop (h : Kept k s entries) (lost : Bool) : Kept k (s.stop lost) entries := by
   refine ⟨h.bindings,fun none => h.before (Option.map_eq_none_iff.mp none),fun n eq => ?_,h.attended⟩
   obtain ⟨old,found,rfl⟩ := Option.map_eq_some_iff.mp eq
-  exact (h.ran old found).outside rfl rfl (.inr rfl)
+  exact (h.ran old found).outside (.of_state rfl) rfl (.inr rfl)
 
 /-- Taking an input runs no budget. -/
 theorem admitted {i} (h : Kept k s entries) (ok : Admitted s i t) : Kept k t entries := by
