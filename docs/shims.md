@@ -73,7 +73,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/lgtk_launch.c` | 217 | none given | `Seal.c`; `scripts/test-sealed-hello.sh`, without sanitizers | 83 of 127 |
 | `c/lgtk_shm.c` | 106 | "small" | `Shm.c`, `ShimPaths.c` | all but `visit`; also the refusals for other systems |
 | `c/lgtk_wl.c`, `.h` | 241, 68 | "small" | `WaylandTransport.c`, `ShimPaths.c` | all |
-| `c/lgtk_wl_lean.c` | 353 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
+| `c/lgtk_wl_lean.c` | 371 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
 | `c/lgtk_assets.c` | 20 | none given | `Assets.c` | all |
 | `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox; `scripts/macos-fixtures/Offline.c`, on the real one | all; TSan in `scripts/test-macos-driver.sh` |
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |
@@ -101,7 +101,7 @@ The functions of each file are in the table at the top of `scripts/sanitize.sh`.
 * `LeanGtk/Driver/Audio.lean`: within its 150 lines since 22.10 (136; `AudioSession.lean`, with the
   worker, has 58). `DeviceAudio.lean`, the driver of macOS and Windows, has 156, of which 94 are code.
 * `c/win/lgtk_wasapi.c`: 319 lines against 300. The rest is the change to another device.
-* `LeanGtk/Driver/`: 1135 lines against 300; 697 without the five sound modules (438).
+* `LeanGtk/Driver/`: 2158 lines against 300; 1720 without the five sound modules (438).
   It holds the wake-up pair, the nanosecond wait, shared memory, and the macOS, Windows and Wayland
   drivers. The plan does not say which files are "the IO loop".
 * `c/lgtk_posix.c` is within its budget alone, but at 289 lines over it with the shared header;

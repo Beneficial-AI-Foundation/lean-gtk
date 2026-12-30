@@ -1,6 +1,7 @@
 import LeanGtk.Backend.LateQueue
 import LeanGtk.Backend.X11.Host
 import LeanGtk.View.Primitives
+import Tests.Backend.AuthElsewhere
 import Tests.Kit.Suite
 
 /-! # Late answers in the X11 loop against a scripted host (Plan.md §3.4, §4.11 C-2)
@@ -287,6 +288,11 @@ private def check (fonts : LayoutFonts lim) : IO Nat := do
   let deaf := run fonts .frames (ops false) answer
   bad := bad + (← expect s!"without a bell the next frame brings it ({deaf.text})"
     (deaf.told [7,1042,9] 0 && deaf.during (200*ms) == plain.blocking (200*ms)))
+  -- A request for authentication on X11. The control is `plain`: without the door the host sees effect 7.
+  let mute := ops false (defers := false)
+  let door := run fonts .quiet
+    {mute with jobs := {mute.jobs with effect := Backend.AuthElsewhere.door.elsewhere mute.jobs.effect}} []
+  bad := bad + (← expect s!"no authentication service ({door.text})" (door.told Backend.AuthElsewhere.marks 0))
   return bad
 
 /-- Late answers, the waits around them and refused answers in the loop of the X11 driver. -/

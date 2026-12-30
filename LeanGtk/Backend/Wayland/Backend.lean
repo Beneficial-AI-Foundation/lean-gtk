@@ -181,6 +181,10 @@ def State.incoming (s : State σ μ ε ρ lim) (input : HostInput μ ρ) : Optio
 def State.ledger (s : State σ μ ε ρ lim) : Option Activation.State :=
   s.runtime.map fun rt => rt.host.route.activation.tick lim rt.host.clock.now
 
+/-- `ledger` with the start of the clock that dates it, for a host that keeps the time of the system. -/
+def State.presses (s : State σ μ ε ρ lim) : Option (Instant × Activation.State) :=
+  s.ledger.map (s.epoch,·)
+
 private def yieldTurn (s : State σ μ ε ρ lim) (outputs : Array (HostOutput μ ε) := #[]) :
     Result (State σ μ ε ρ lim × Output μ ε) := do
   let more := s.exit.isNone && s.held.isNone && immediate s

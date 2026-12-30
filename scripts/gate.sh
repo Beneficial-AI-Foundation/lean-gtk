@@ -59,6 +59,7 @@ guard scripts/test-macos-driver.sh
 guard scripts/test-wayland-transport.sh
 guard scripts/test-wayland-lean.sh
 guard scripts/test-wayland-driver.sh
+guard scripts/test-authentication.sh
 guard scripts/wayland-clipboard.sh
 guard scripts/test-audio.sh
 guard scripts/test-shm.sh
