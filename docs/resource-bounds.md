@@ -131,7 +131,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`, `codec_rounds_suffice`, `png_chunks_bounded`. The answer for each site is in [Compressed pictures](#compressed-pictures-7crecimage) |
 | 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`, `sound_packets_bounded`, `sound_value_rounds_suffice`, `sound_reply_rounds_suffice`, `voices_work_bounded`. The answer for each site is in [Sound](#sound-7crecaudio) |
 | 7c.rec.bus, `Backend/DBus/Wire/{Signature,Message,Value}` | Signature arrays/records each default to 32, depth 64 in `Ty.bounded`. Also count values, bytes, array elements and nested variants | `bus_signature_levels`, `bus_values_bounded`, `bus_message_bounded`. The work of a refused message is argued, not proved. The answer for each site is in [Messages of a bus](#messages-of-a-bus-7crecbus) |
-| 7c.rec.display, `Backend/X11/{Present,Sequence,Wire/Xauth,Wire/RandRReply,XSettings,XkbMap}`, `Backend/Wayland/{Wire,Seat,XkbKeymap}`, `Backend/{Win,Mac}/Event` | Remaining bytes/records, pending serials, split packets, map entries and text units. Consume, suspend once for more input or fail | `segment_plan_bounded`, `mac_wait_bounded`, `mac_areas_bounded`, `randr_reply_work`, `xsettings_work`, `wayland_keymap_work`, `wayland_tables_work`. The answer for each site is in [Displays](#displays-7crecdisplay). Open: repeated scanning and copying of a prefix when packets come in parts |
+| 7c.rec.display, `Backend/X11/{Present,Sequence,Wire/Xauth,Wire/RandRReply,XSettings,XkbMap}`, `Backend/Wayland/{Wire,Seat,XkbKeymap}`, `Backend/{Win,Mac}/Event` | Remaining bytes/records, pending serials, split packets, map entries and text units. Consume, suspend once for more input or fail | `segment_plan_bounded`, `mac_wait_bounded`, `mac_areas_bounded`, `randr_reply_work`, `xsettings_work`, `wayland_keymap_work`, `wayland_tables_work`. The answer for each site is in [Displays](#displays-7crecdisplay). The copies of a prefix when packets come in parts are bounded by `display_parts_copied` |
 
 ## Accounting and exit checks
 
@@ -576,7 +576,12 @@ toolkit does with one uses stack for its levels.
 | `FileDrop.decode`, sum of the path sizes | Constant, `Fold.sum` | `library_loops` |
 | `slots` of a transaction, `Tree/Fast/Moves` | Constant, `Fold.zip`. The `List.zip` of the library uses stack for each pair | `library_loops` |
 
-The time and the memory for a key still grow with its size, and no limit bounds that size.
+The time and the memory for a key still grow with its size, and no limit bounds that size (7c.rec.size). That stays
+so, for a reason: a key is a value of the program, in its memory before the toolkit sees it, like the model. A check
+would have to walk every key of every frame. Each use of a key in a frame is one walk, linear in its text. A program that
+makes keys from data of others, such as names of files, has to limit them, for example with an index or a hash.
+**A small value can have a large text:** `x₀ = .unit`, `xₙ₊₁ = .list [xₙ, xₙ]` needs n cells of memory, and its text has
+2ⁿ parts. So no bound in terms of memory is true.
 
 ### Between two frames (7c.rec.frame)
 
@@ -786,6 +791,22 @@ The cases "bus" of `core.stress` run 1 000 000 array elements, 500 000 dictionar
 
 The cases "display" of `core.stress` run the longest RandR reply with 699 049 monitors, 4096 settings, a full queue of
 moves on macOS and 3 000 000 lines of copied text.
+
+### Files and packets from outside (7c.rec.size)
+
+| Input | What bounds it | Statement |
+|---|---|---|
+| The file given to `Png.decode` | The caller, who has it in memory already. The decoder keeps less than its size, reads each byte a fixed number of times, and gives a picture within `Limits.imageSide` and `Limits.side` | `png_input_kept`, `inflate_work_bounded` |
+| A reply of an X11 server in parts | `Limits.displayReply`, 16 MiB. Each part copies what is there, so p parts copy at most p times the limit | `display_parts_copied` |
+| A message of a Wayland compositor in parts | 65 532 bytes, whatever the limit is | `display_parts_copied` |
+
+A limit for the PNG file itself would refuse correct pictures with long comments and save nothing. A program that reads
+files of others checks the size before it reads them.
+
+The host reads at most 64 KiB at a time. The largest reply then needs 256 reads and copies about 2 GiB in all. A server
+that sends single bytes makes the program copy up to 16 MiB for each, but it has to send each one, and the loop
+serves its other work between two reads. The server already sees every key and pixel, so this gives it nothing new.
+No change was made: a buffer that grows in place would need the only reference to it, and the state before a turn keeps one.
 
 ### The application, the drivers and the rest (7c.rec.app)
 
