@@ -149,8 +149,9 @@ without a restricted profile. Then
   field is the one whose edits the program takes, or the secret is about to be empty.
 
 **What it asks of the host.** It brings no edit of the password by itself, not even one for the field of the program now: not as
-a message of a service, of a finished task or of the clipboard (`Login.Brings`). This is more than `login_origin` asks, and it is
-needed. An edit of the host can give the program a secret while the screen still shows an older field. -/
+a message of a service, of a finished task or of the clipboard (`Login.Brings`). The answer to a paste into a field is not meant;
+that text is an input and may differ. This is more than `login_origin` asks, and it is needed. An edit of the host can give the
+program a secret while the screen still shows an older field. -/
 def login_step_run : Prop :=
   ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
     (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim), Login.Quiet lim cfg.host →

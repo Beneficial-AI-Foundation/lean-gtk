@@ -432,7 +432,7 @@ def login_public_trace : Prop :=
   subscription. Every waiting message reaches the program: it may belong to a view, as the one of a button that a screen reader
   presses, but that view is still there. The field with the keyboard is the one whose edits the program takes, or the secret is
   about to be empty. The host must bring no edit of the password by itself, as the message of a service, of a task or of the
-  clipboard. A test shows that this is needed: with a view that failed, such an edit gives the program a secret for a field that
+  clipboard (`Login.Brings`). The answer to a paste into a field is not meant; that text is an input and may differ. A test shows that this is needed: with a view that failed, such an edit gives the program a secret for a field that
   the screen does not have yet. `login_step_level` asks of the later inputs that they bring no edit. What a publication
   leaves is none (`login_step_publish`).
 * **What the publisher knows of a window** (`Login.Drawable`). The declaration is that of the program, and a window that is up to
