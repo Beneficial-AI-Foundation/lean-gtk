@@ -17,4 +17,7 @@ theorem auth_session_backend : Spec.auth_session_backend := by
   · exact .inl ⟨absent,quiet⟩
   · exact .inr ⟨epoch,rt,last,entries,made,made.ready.running.active,recorded made door asks time⟩
 
+/-- By `pump_hidden` for each turn: what is hidden in the front of the list does the same, and the rest waits. -/
+theorem auth_delivery_only : Spec.auth_delivery_only := fun s fs h n => Wayland.Backend.History.pumped_hidden s fs h n
+
 end LeanGtk.Proofs

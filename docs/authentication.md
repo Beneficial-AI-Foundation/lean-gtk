@@ -487,6 +487,7 @@ does not count.
 | `wayland_keys_kept` | The Wayland backend keeps this rule in every run, for all events that its runtime handles. None of them has a modifier while a request is open, or before a press of the pointer has come |
 | `auth_result_only` | Two sessions whose users type different things into the prompt: the program observes the same in both, if the outcome and its time are the same |
 | `auth_session_backend` | Every run of the Wayland backend is a run of the sessions that `auth_result_only` compares |
+| `auth_delivery_only` | In one state of the backend, other keys may wait for the program than do. If `Hold` keeps them away, all outputs are the same |
 
 `auth_result_only` assumes that the service and the system isolate the prompt while it is open. Equal in both sessions, so public, are the time of the outcome and
 the number, the times and the kind (key or text) of the keys that come to the window afterwards. Its [text](../LeanGtk/Spec/Privacy/AuthObservation.lean) lists what
@@ -494,6 +495,15 @@ it does not cover.
 
 **Not proved:** that the system tells the driver the truth about what is left to read, that the shell gives the keyboard to its prompt, and that the driver takes
 the right effects for requests. For that it uses the same `Door` that sends them. The reference between two runs is `IO` and only tested.
+
+**Not proved either: two streams of bytes with different keys.** `auth_delivery_only` begins after the decoder, with one state of the connection. For the bytes one would
+have to show for the seat, the session and the whole backend, and for frames that are cut at any byte, that they use the code of a key and the modifiers only to make
+events. Three things of a key that is kept away do stay there:
+
+* **Its serial.** If the program copies in that time, the request to the compositor has the serial of the last key. The compositor made that number itself, and no output
+  for the program has it.
+* **The modifiers and the lock keys** that are down. The program sees them with the first event after that time.
+* **Which key is held.** Its repeats start the 2 seconds anew. Shift does not repeat, so with it the time can be over earlier.
 
 **What stays open:**
 

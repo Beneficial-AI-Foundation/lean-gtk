@@ -65,8 +65,17 @@ that the driver can make, in any order and with any bytes. If the backend was st
 The last part says how the service comes in. Whatever arrives from it changes the connection and nothing else, and the application
 observes nothing. An outcome that the driver takes is for the backend an ordinary input: the end of the effect that asked, with `Door.reply`.
 
-**Not said:** which event stands for which bytes of the display server. There is a run of the sessions with these outputs, and two runs of the
-backend are not made a pair of `AuthSession.Together` by this alone. Nor that the driver gives the backend such an input only for an outcome that it took, that it hands every request to the connection,
+**Not said, a documented limit:** which event stands for which bytes of the display server. There is a run of the sessions with these outputs, and two
+runs of the backend are not made a pair of `AuthSession.Together` by this alone. `auth_delivery_only` says it for the events that have been decoded. For
+the bytes one would have to show for the seat, the session and the whole backend, and for frames that are cut at any byte, that they use the code
+of a key and the modifiers only to make events. Three things of a key that is kept away do stay in the backend:
+
+* The serial of its press. A copy in that time sends the last one to the compositor, which had made it. It is in the bytes for the compositor and in no
+  output for the program.
+* The modifiers that are down, and the lock keys. The first event after that time shows them, see `auth_result_only`.
+* Which key is held. Each of its repeats starts the quiet time anew, and a key like Shift does not repeat.
+
+Nor is it said that the driver gives the backend such an input only for an outcome that it took, that it hands every request to the connection,
 and at which time. That is in `Driver/Wayland.lean` and `Driver/Authentication.lean`, and tested against a mock of polkit. -/
 def auth_session_backend : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (door : Door ε ρ) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ),
@@ -83,5 +92,36 @@ def auth_session_backend : Prop :=
       (∀ i, step door mode p s (.service i) = ({s with desk := s.desk.step door.config i},[])) ∧
       ∀ told desk time, s.desk.next = some (told,desk) → step door mode p s (.fetch time) =
         step door mode p {s with desk} (.turn (.input .direct (.effectDone told.effect (door.reply told))) time)
+
+open Wayland.Backend Wayland.Backend.History in
+/-- PRIMARY SPEC
+C-1, C-5, B-6. **What waits for the program in the Wayland backend may be another key, and the program gets the same.** This is about the backend alone.
+Take any state, with the decoded events of the display server that wait in it (`queue`), and any other list of events in their place. Let the backend
+make its turns without new input, as the driver does (`pumped`). If before each turn the two lists differ only in what `Hold` hides at that
+moment (`Hidden`), then after any number of turns the outputs are the same, one by one: all of `Backend.Output`, with the bytes for the compositor, the
+time to wake up and the end. The two states are the same too, but for the events that still wait. Or both fail with the same error.
+
+`Hidden` is said about the events before `Hold` has seen them. The part that the next turn takes may differ in these:
+
+* Which key or which text it is, if `Hold` keeps it away in both.
+* The modifiers of the pointer, the wheel and a released key, while keys are kept away, and the character of that key.
+
+What comes later in the lists may be anything of the same shape, until its turn: made by the validator or not, a sample of the pointer or not. So
+both have the same number of events. A letter gives a key and a text and Shift only a key, so these two are no such pair. A repeat that is kept
+away is in no list: `wayland_keys_kept` says that it gives no turn, for a letter as for any other key.
+
+**What is not trivial:** the event of each turn is given by the state, so there is no "some run" as in `auth_session_backend`. Everything else that
+a turn does is in it too: the clipboard, the frames, the answers to effects that wait, the end.
+
+**What is trivial:** both begin with the same state of the connection, of the program and of everything else. So nothing is said about what the decoder has
+done with the key before.
+
+**Not said:** that two streams of bytes with different keys lead to such a pair. They leave different states of the connection: `auth_session_backend`
+names the serial for a copy, the modifiers after that time and the held key. -/
+def auth_delivery_only : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (s : Backend.State σ μ ε ρ lim) (fs : List Event),
+    (∀ n a b, pumped s n = .ok a → pumped (s.withQueue fs) n = .ok b → Hidden a.1 (queue b.1)) →
+      ∀ n, (pumped s n).map (fun a => (a.1.withQueue [],a.2)) =
+        (pumped (s.withQueue fs) n).map (fun b => (b.1.withQueue [],b.2))
 
 end LeanGtk.Spec

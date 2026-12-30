@@ -2685,6 +2685,252 @@ inductive Dequeued (lim : Limits) (keys : Authentication.Hold) (now : Instant) (
       Validator.repairs lim stream ≠ [] → pending = Validator.repairs lim stream ++ rest →
       Dequeued lim keys now stream pending (.pointer false []) rest
 
+/-! ## Two lists of waiting events that differ in what is kept away -/
+
+/-- The same state with these events in place of those that wait. -/
+def _root_.LeanGtk.Wayland.Backend.State.withQueue (s : State σ μ ε ρ lim) (es : List Event) : State σ μ ε ρ lim :=
+  {s with pending := es}
+
+/-- What cuts the list into turns: made by the validator or not, and a sample of the pointer or not. -/
+def shape (e : Event) : Bool × Bool := (e.synthetic,grouped e)
+
+/-- These may wait in place of the events of this state. The list is cut in the same way, and what the next turn takes is the
+same, but for what `Authentication.Hold` hides now: which key or text it is if it is kept away in both, and the modifiers
+while keys are kept away. -/
+def Hidden (s : State σ μ ε ρ lim) (fs : List Event) : Prop :=
+  (queue s).map shape = fs.map shape ∧ ∀ rt, s.runtime = some rt →
+    let now := rt.host.clock.now
+    Authentication.Hold.Veiled lim now s.keys (((queue s).takeWhile grouped).map (·.raw)) ((fs.takeWhile grouped).map (·.raw)) ∧
+    (queue s).takeWhile (·.synthetic) = fs.takeWhile (·.synthetic) ∧
+    ∀ e ∈ (queue s).head?, ∀ f ∈ fs.head?, shape e = (false,false) → e.raw = f.raw ∨
+      (s.keys.event lim now e.raw).2 = false ∧ (s.keys.event lim now f.raw).2 = false ∧ Authentication.Hold.SameKind e.raw f.raw ∨
+      s.keys.holding = true ∧ Authentication.Hold.plain e.raw = Authentication.Hold.plain f.raw
+
+/-- A result without the events that still wait. -/
+def unqueued (r : Result (State σ μ ε ρ lim × Output μ ε)) : Result (State σ μ ε ρ lim × Output μ ε) :=
+  r.map fun x => (x.1.withQueue [],x.2)
+
+private theorem bind_unqueued {α : Type} {x : Result α} {f g : α → Result (State σ μ ε ρ lim × Output μ ε)}
+    (h : ∀ a, unqueued (f a) = unqueued (g a)) : unqueued (x >>= f) = unqueued (x >>= g) := by
+  cases x with
+  | error _ => rfl
+  | ok a => exact h a
+
+private theorem ite_unqueued {c : Prop} [Decidable c] {a b a' b' : Result (State σ μ ε ρ lim × Output μ ε)}
+    (yes : c → unqueued a = unqueued a') (no : ¬c → unqueued b = unqueued b') :
+    unqueued (if c then a else b) = unqueued (if c then a' else b') := by
+  split
+  · exact yes ‹_›
+  · exact no ‹_›
+
+private theorem yield_unqueued (s : State σ μ ε ρ lim) {es fs : List Event} (same : es.isEmpty = fs.isEmpty)
+    (outputs : Array (HostOutput μ ε)) :
+    unqueued (yieldTurn (s.withQueue es) outputs) = unqueued (yieldTurn (s.withQueue fs) outputs) := by
+  have more : immediate (s.withQueue es) = immediate (s.withQueue fs) := by
+    simp only [immediate,State.withQueue,same]
+  unfold yieldTurn
+  rw [more]
+  generalize immediate (s.withQueue fs) = b
+  dsimp only [State.withQueue]
+  exact ite_unqueued (fun _ => bind_unqueued fun _ => rfl) fun _ => ite_unqueued (fun _ => bind_unqueued fun _ => rfl) fun _ =>
+    ite_unqueued (fun _ => bind_unqueued fun _ => bind_unqueued fun _ => rfl) fun _ => bind_unqueued fun _ => rfl
+
+private theorem yield_alike {s t : State σ μ ε ρ lim} (eq : s.withQueue [] = t.withQueue [])
+    (same : s.pending.isEmpty = t.pending.isEmpty) {outputs : Array (HostOutput μ ε)} :
+    unqueued (yieldTurn s outputs) = unqueued (yieldTurn t outputs) := by
+  have h := yield_unqueued (s.withQueue []) same outputs
+  rw [show (s.withQueue []).withQueue t.pending = (t.withQueue []).withQueue t.pending from congrArg (·.withQueue t.pending) eq] at h
+  exact h
+
+private theorem commit_unqueued (s : State σ μ ε ρ lim) {es fs : List Event} (same : es.isEmpty = fs.isEmpty)
+    (result : Runtime.State σ μ lim × HostOutput μ ε) (w : Runtime.Weight result.2.retryCommands) :
+    unqueued (commit (s.withQueue es) result w) = unqueued (commit (s.withQueue fs) result w) := by
+  have settled : unqueued (settle (s.withQueue es) result w) = unqueued (settle (s.withQueue fs) result w) := by
+    obtain ⟨rt,host⟩ := result
+    have left : (if rt.closing || rt.closed then [] else es).isEmpty = (if rt.closing || rt.closed then [] else fs).isEmpty := by
+      split
+      · rfl
+      · exact same
+    unfold settle
+    cases controls : s.cfg.controls <;> cases front : rt.front <;>
+      rw [show (s.withQueue es).cfg.controls = _ from controls,show (s.withQueue fs).cfg.controls = _ from controls] <;>
+      simp only [front,State.withQueue] <;>
+      repeat' first
+        | with_reducible refine bind_unqueued fun _ => ?_
+        | with_reducible refine ite_unqueued (fun _ => ?_) fun _ => ?_
+        | with_reducible rfl
+    all_goals first
+      | refine yield_alike ?_ ?_; rfl; exact left
+      | refine bind_unqueued fun _ => yield_alike ?_ ?_; rfl; exact left
+  unfold commit
+  split
+  · exact bind_unqueued fun _ => settled
+  · exact settled
+
+private theorem enter_unqueued (s : State σ μ ε ρ lim) {es fs : List Event} (same : es.isEmpty = fs.isEmpty)
+    (rt : Runtime.State σ μ lim) (i : HostInput μ ρ) :
+    unqueued (enter (s.withQueue es) rt i) = unqueued (enter (s.withQueue fs) rt i) :=
+  commit_unqueued s same (s.advance rt i s.commands) (.count _)
+
+private theorem cut {es fs : List Event} (same : es.map shape = fs.map shape) : es.isEmpty = fs.isEmpty := by
+  cases es <;> cases fs <;> first | rfl | cases same
+
+private theorem cut_drop {es fs : List Event} (same : es.map shape = fs.map shape) (n : Nat) :
+    (es.drop n).isEmpty = (fs.drop n).isEmpty := cut (by rw [List.map_drop,List.map_drop,same])
+
+private theorem veiled_length {now : Instant} : ∀ {es fs : List RawEvent} {k : Authentication.Hold},
+    Authentication.Hold.Veiled lim now k es fs → es.length = fs.length
+  | [],[],_,_ => rfl
+  | _ :: _,_ :: _,_,h => congrArg (· + 1) (veiled_length h.2)
+  | [],_ :: _,_,h | _ :: _,[],_,h => h.elim
+
+private theorem deliver_hidden (s : State σ μ ε ρ lim) {es fs : List Event} (h : Hidden (s.withQueue es) fs) :
+    unqueued (deliver (s.withQueue es)) = unqueued (deliver (s.withQueue fs)) := by
+  obtain ⟨same,h⟩ := h
+  change es.map shape = fs.map shape at same
+  cases run : s.runtime with
+  | none => simp only [deliver,State.withQueue,run]
+  | some rt =>
+    have h := h rt run
+    cases es with
+    | nil => cases fs with
+      | nil => rfl
+      | cons _ _ => cases same
+    | cons e es => cases fs with
+      | nil => cases same
+      | cons f fs =>
+        obtain ⟨group,synth,single⟩ := h
+        have eqs : shape e = shape f ∧ es.map shape = fs.map shape := by simpa using same
+        have step (e : Event) (es : List Event) : deliver (s.withQueue (e :: es)) =
+            if grouped e then
+              let group : List Event := (e :: es).takeWhile grouped
+              let raw := s.keys.seen lim rt.host.clock.now (group.map Event.raw)
+              sample ({s with
+                  keys := s.keys.events lim rt.host.clock.now (group.map Event.raw)
+                  arrivals := SecureAction.hearAll lim rt.host.clock.now raw s.arrivals}.withQueue ((e :: es).drop group.length))
+                (Runtime.Native.restrain (Runtime.Native.late rt s.arrivals raw) rt) raw
+            else if e.synthetic then
+              let repairs := (e :: es).takeWhile (·.synthetic)
+              if repairs != Validator.repairs lim rt.host.route.stream then throw (bad "inconsistent cancellation")
+              else sample (s.withQueue ((e :: es).drop repairs.length)) rt []
+            else
+              let heard := s.keys.event lim rt.host.clock.now e.raw
+              enter ({s with keys := heard.1}.withQueue es) rt (if heard.2 then .native (s.keys.shown e.raw) else .pump) := by
+          unfold deliver
+          rw [show (s.withQueue (e :: es)).runtime = some rt from run]
+          obtain ⟨raw,made⟩ := e
+          cases made with
+          | true => rfl
+          | false => cases raw <;> rfl
+        rw [step,step]
+        have one := congrArg Prod.fst eqs.1
+        have two := congrArg Prod.snd eqs.1
+        dsimp only [shape] at one two
+        rw [← two,← one]
+        refine ite_unqueued (fun _ => ?_) fun plain => ite_unqueued (fun _ => ?_) fun made => ?_
+        · obtain ⟨seen,keys⟩ := Authentication.Hold.seen_veiled group
+          have size := veiled_length group
+          rw [List.length_map,List.length_map] at size
+          change _ = s.keys.seen lim rt.host.clock.now _ at seen
+          change _ = s.keys.events lim rt.host.clock.now _ at keys
+          dsimp only
+          rw [← seen,← keys,← size]
+          exact commit_unqueued _ (cut_drop same _) _ _
+        · dsimp only
+          rw [← synth]
+          exact ite_unqueued (fun _ => rfl) fun _ => commit_unqueued _ (cut_drop same _) _ _
+        · have single := single e rfl f rfl (Prod.ext (by simpa [shape] using made) (by simpa [shape] using plain))
+          change _ ∨ (s.keys.event lim rt.host.clock.now e.raw).2 = false ∧ _ ∨ _ at single
+          have next : s.keys.event lim rt.host.clock.now e.raw = s.keys.event lim rt.host.clock.now f.raw ∧
+              ((s.keys.event lim rt.host.clock.now f.raw).2 = false ∨ s.keys.shown e.raw = s.keys.shown f.raw) := by
+            rcases single with eq | ⟨one,two,kind⟩ | ⟨busy,eq⟩
+            · rw [eq]; exact ⟨rfl,.inr rfl⟩
+            · exact ⟨Authentication.Hold.event_kept kind one two,.inl two⟩
+            · exact ⟨Authentication.Hold.event_plain lim busy _ eq,.inr (Authentication.Hold.shown_plain busy eq)⟩
+          dsimp only
+          rw [next.1]
+          have input : (if (s.keys.event lim rt.host.clock.now f.raw).2 = true then HostInput.native (s.keys.shown e.raw) else .pump) =
+              (if (s.keys.event lim rt.host.clock.now f.raw).2 = true then HostInput.native (s.keys.shown f.raw) else .pump
+                : HostInput μ ρ) := by
+            rcases next.2 with none_ | eq
+            · rw [none_]; rfl
+            · rw [eq]
+          rw [input]
+          exact commit_unqueued _ (cut eqs.2) _ _
+
+private theorem proceed_hidden (u : State σ μ ε ρ lim) {e f : Event} {es fs : List Event}
+    (h : Hidden (u.withQueue (e :: es)) (f :: fs)) :
+    unqueued (proceed (u.withQueue (e :: es)) .pump) = unqueued (proceed (u.withQueue (f :: fs)) .pump) := by
+  unfold proceed
+  dsimp only
+  cases next : u.next with
+  | some i =>
+    rw [show (u.withQueue (e :: es)).next = some i from next,show (u.withQueue (f :: fs)).next = some i from next]
+    cases run : u.runtime with
+    | none =>
+      rw [show (u.withQueue (e :: es)).runtime = none from run,show (u.withQueue (f :: fs)).runtime = none from run]; rfl
+    | some rt =>
+      rw [show (u.withQueue (e :: es)).runtime = some rt from run,show (u.withQueue (f :: fs)).runtime = some rt from run]
+      exact enter_unqueued (es := e :: es) (fs := f :: fs) u rfl rt _
+  | none =>
+    rw [show (u.withQueue (e :: es)).next = none from next,show (u.withQueue (f :: fs)).next = none from next]
+    cases conf : u.confirmation with
+    | some msg =>
+      rw [show (u.withQueue (e :: es)).confirmation = some msg from conf,
+        show (u.withQueue (f :: fs)).confirmation = some msg from conf]
+      cases run : u.runtime with
+      | none =>
+        rw [show (u.withQueue (e :: es)).runtime = none from run,show (u.withQueue (f :: fs)).runtime = none from run]; rfl
+      | some rt =>
+        rw [show (u.withQueue (e :: es)).runtime = some rt from run,show (u.withQueue (f :: fs)).runtime = some rt from run]
+        dsimp only
+        exact ite_unqueued (fun _ => rfl) fun _ =>
+          enter_unqueued (es := e :: es) (fs := f :: fs) {u with confirmation := none} rfl
+              {rt with host := (Host.enqueue rt.host [msg]).state} .pump
+    | none =>
+      rw [show (u.withQueue (e :: es)).confirmation = none from conf,show (u.withQueue (f :: fs)).confirmation = none from conf]
+      exact deliver_hidden u h
+
+/-- The next turn without new input does the same with both lists, and leaves the same but for the events that wait then. -/
+theorem pump_hidden (s : State σ μ ε ρ lim) {fs : List Event} (h : Hidden s fs) :
+    unqueued (Backend.step s .pump) = unqueued (Backend.step (s.withQueue fs) .pump) := by
+  obtain ⟨es,eq⟩ : ∃ es, s.pending = es := ⟨_,rfl⟩
+  have self : s = s.withQueue es := by subst eq; rfl
+  have same : es.map shape = fs.map shape := eq ▸ h.1
+  cases es with
+  | nil => cases fs with
+    | nil => rw [← self]
+    | cons _ _ => cases same
+  | cons e es => cases fs with
+    | nil => cases same
+    | cons f fs =>
+      let u : State σ μ ε ρ lim := {s with session := s.session.clear,refused := []}
+      have busy (x : Event) (xs : List Event) : immediate (u.withQueue (x :: xs)) = true := by
+        simp [immediate,State.withQueue]
+      have step (x : Event) (xs : List Event) : Backend.step (s.withQueue (x :: xs)) .pump =
+          if s.exit.isSome then .error (bad "window has exited") else
+            if s.held.isSome then .error (bad "descriptor required") else proceed (u.withQueue (x :: xs)) .pump := by
+        unfold Backend.step
+        dsimp only
+        change (if s.exit.isSome = true then _ else if s.held.isSome = true then _ else
+          if immediate (u.withQueue (x :: xs)) = true then _ else _) = _
+        rw [busy]
+        rfl
+      have h : Hidden (u.withQueue (e :: es)) (f :: fs) := by rw [self] at h; exact h
+      rw [show Backend.step s .pump = Backend.step (s.withQueue (e :: es)) .pump from congrArg (Backend.step · .pump) self,step,step]
+      refine ite_unqueued (fun _ => rfl) fun _ => ite_unqueued (fun _ => rfl) fun _ => ?_
+      exact proceed_hidden u h
+
+/-- Whether something is left to do depends only on whether an event waits. -/
+theorem settled_hidden {s : State σ μ ε ρ lim} {fs : List Event} (h : Hidden s fs) :
+    s.settled = (s.withQueue fs).settled := by
+  have same : s.pending.isEmpty = fs.isEmpty := cut h.1
+  simp only [State.settled,immediate,State.withQueue,same]
+
+/-- A state is given by its queue and the rest. -/
+theorem withQueue_queue {s t : State σ μ ε ρ lim} (eq : s.withQueue [] = t.withQueue []) : t = s.withQueue (queue t) :=
+  show (t.withQueue []).withQueue (queue t) = _ from congrArg (·.withQueue (queue t)) eq.symm
+
 /-- Whether the program gets this event now, if it is not one of the pointer. -/
 def _root_.LeanGtk.Wayland.Backend.State.hears (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim) (e : RawEvent) :
     Bool := (s.keys.event lim rt.host.clock.now e).2
