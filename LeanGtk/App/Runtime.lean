@@ -726,11 +726,13 @@ def State.keepView (s : State σ μ lim) : Publication σ μ lim :=
   {state := {s.rollbackScale with host := told.state,dirty := false,cfg.target.force := false}
    retry := told.retry}
 
+-- The view that stays is out of date if a new one was due. Then the router has to know it (`Route.State.behind`).
 private def failedFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
   let kept := s.keepView
   {kept with
     state := {kept.state with
       host.route.scrollTo := none
+      host.route.behind := s.host.route.behind || s.renewal != .done
       transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
       animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}
     errors := [e]}
@@ -1593,6 +1595,29 @@ theorem update_renewal (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ 
       all_goals rfl
   exact congrArg (Renewal.heard · _) (kept _ _)
 
+/-- After a message the window has to be drawn. A turn of the messages takes back no reason to draw. -/
+theorem update_dirty (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (incoming : Host.Output μ lim)
+    (cs : List (Cmd μ ε)) (input : HostInput μ ρ) (drive : Scheduler.Drive) :
+    let w := update mode p s incoming cs input drive
+    s.dirty = true ∨ w.processed.isEmpty = false → w.state.dirty = true := by
+  have kept (events : List Event) (t : State Unit μ lim) (old : t.dirty = true) : (events.foldl window t).dirty = true := by
+    induction events generalizing t with
+    | nil => exact old
+    | cons x xs ih =>
+      rw [List.foldl_cons]
+      refine ih _ ?_
+      unfold window
+      repeat' split
+      all_goals first | exact old | rfl
+  intro w why
+  change (_ || _ || _ || _ || _ || _ || !w.processed.isEmpty || _) = true
+  rcases why with old | some_
+  · have := kept incoming.events (detach s).2 old
+    simp only [Bool.or_eq_true]
+    repeat apply Or.inl
+    exact this
+  · simp [some_]
+
 /-- Nor do they change the host settings, and so the policy of protected actions. -/
 theorem update_host (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     (incoming : Host.Output μ lim) (cs : List (Cmd μ ε)) (e : HostInput μ ρ)
@@ -2171,6 +2196,11 @@ theorem receiveInput_shows (p : Program σ μ ε ρ) (s : State σ μ lim) (e : 
   | native raw => exact other raw rfl
   | _ => cases eq
 
+/-- An input of a window marks each new editor if the view is out of date, and no other. -/
+theorem receiveInput_marks (p : Program σ μ ε ρ) (s : State σ μ lim) (e : HostInput μ ρ) :
+    (receiveInput p s e).state.route.Marks s.host.route :=
+  Host.input_marks {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost (s.heed e)
+
 /-- Messages, commands, local edits, scroll motion, animation and a staged scale leave the whole
 routing state as the input left it. -/
 theorem update_route (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -2388,6 +2418,53 @@ theorem publishWindow_waits (mode : Mode μ) (s : State Unit μ lim) (w : Window
     · intro _
       unfold applyFocus
       split <;> rfl
+
+/-- **A window without a new view.** Every editor keeps its mark, and a new one gets it if the view on the screen was out of date
+before. If a view was wanted, the router knows afterwards whether the one on the screen is out of date. -/
+theorem publishWindow_tags (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = false) :
+    let q := (publishWindow mode s w subs).state.host.route
+    q.Tags s.host.route ∧ (s.host.queue.items = #[] → s.dirty = true → q.root = none ∨ s.renewal = .done ∨ q.behind = true) := by
+  have failed (e : Error) : let q := (failedFrame s e).state.host.route
+      q.Tags s.host.route ∧ (s.host.queue.items = #[] → s.dirty = true → q.root = none ∨ s.renewal = .done ∨ q.behind = true) := by
+    refine ⟨⟨fun old => ?_,fun ed here => .inl ⟨ed,here,rfl,rfl⟩⟩,fun _ _ => .inr ?_⟩
+    · change (s.host.route.behind || _) = true
+      rw [old]; rfl
+    · change _ ∨ (s.host.route.behind || s.renewal != .done) = true
+      cases s.renewal <;> simp
+  revert h
+  unfold publishWindow
+  dsimp only
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact nofun
+    · exact fun _ => failed _
+  · simp only [publish]
+    split
+    · rename_i more
+      exact fun _ => ⟨(Route.State.Marks.refl _).tags,fun none_ => absurd more (by simp [none_])⟩
+    split
+    · intro _
+      have ended := (shutdown_shows s)
+      refine ⟨?_,fun _ _ => .inl ended.1⟩
+      simp only [shutdown]
+      exact Host.close_tags ..
+    split
+    · split
+      · exact fun _ => failed _
+      · exact nofun
+    · rename_i calm
+      intro _
+      refine ⟨?_,fun _ dirty => absurd dirty (by simp only [Bool.or_eq_true,not_or] at calm; exact calm.1)⟩
+      unfold applyFocus
+      split
+      · exact (Route.State.Marks.refl _).tags
+      · exact (Route.requestFocus_marks ..).tags
 
 /-! ## What a publication tells the monitor of protected actions (Plan.md §4.6 H-8) -/
 

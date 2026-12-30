@@ -137,15 +137,19 @@ private theorem Related.queue {m n : Machine lim} (same : Related m n) (idle : m
     revert old shown
     generalize after m.state.model v.host.queue.items.toList = s,after n.state.model w.host.queue.items.toList = t
     intro old shown
-    have empty : v.host.route.editor.map (fun ed => Secret.empty.holds ed.input.buffer.text) =
-        w.host.route.editor.map fun ed => Secret.empty.holds ed.input.buffer.text := by
+    have empty : (v.host.route.editor.filter (!·.stale)).map (fun ed => Secret.empty.holds ed.input.buffer.text) =
+        (w.host.route.editor.filter (!·.stale)).map fun ed => Secret.empty.holds ed.input.buffer.text := by
       have h := alike.host.route.editor
       revert h
       generalize v.host.route.editor = a,w.host.route.editor = b
       intro h
       cases h with
       | none => rfl
-      | some h => exact congrArg some h.empty
+      | some h =>
+        simp only [Option.filter,h.stale]
+        split
+        · exact congrArg some h.empty
+        · rfl
     rcases fits with ⟨p,q⟩ | ⟨p,a,b,fit⟩
     · rw [p,q]; exact old
     · rw [a,b]

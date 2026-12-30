@@ -474,7 +474,7 @@ theorem physicalSecret_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (r
       have line' := fun i ok => b.composition_lined own' l (input := i) ok
       have next {c d : Editor lim} (h : c.Alike d) (hid : c.input.secret = true) :
           Editor.Alike {c with compose := (a.composition k).state} {d with compose := (b.composition l).state} :=
-        ⟨h.owner,h.hidden,fun no => (by rw [show c.input.secret = false from no] at hid; cases hid),
+        ⟨h.owner,h.hidden,h.stale,fun no => (by rw [show c.input.secret = false from no] at hid; cases hid),
           fun _ => ⟨(h.secret hid).1,step.idle⟩⟩
       have both : (a.composition k).state = .idle ↔ (b.composition l).state = .idle := by
         have := step.idle

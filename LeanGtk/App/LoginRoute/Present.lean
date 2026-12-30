@@ -131,12 +131,12 @@ def Config.FocusBlind (cfg : Config μ lim α) : Prop := ∀ v : Retained μ, cf
 
 /-- **Whether the text of the editor is that of its view in this tree.** If so, the editor stays with its caret and its undo
 history when the tree is presented. This is asked for a password alone, and there is no answer if there is no editor for one
-or if its view is gone. -/
+or if its view is gone. An editor that was made from an old view never stays. -/
 def State.keepsText (s : State μ lim α) (root : LaidOut μ lim) : Option Bool := do
   let ed ← s.editor
   let t ← (HitTarget.frontToBack root).find? fun t => t.id == ed.owner.id && EventDispatch.soundPath t
   guard (ed.input.secret && hides t)
-  return ed.input.buffer.text == fieldText t
+  return !ed.stale && ed.input.buffer.text == fieldText t
 
 /-- **`Route.stays`.** -/
 theorem stays_alike {cfg : Config μ lim α} (blind : cfg.Blind) {s t : State μ lim α} (same : s.Alike t)
@@ -361,7 +361,7 @@ private theorem present_eq (cfg : Config μ lim α) (s : State μ lim α) (now :
       let a := dispatch cfg ctx next result
       let b := refreshContest cfg ctx a.state
       let c := track cfg b.state s.pointer
-      let f := focusAt {c.state with scope := next.scope} s.focus fresh none true
+      let f := focusAt {c.state with scope := next.scope,behind := c.state.behind && !fresh} s.focus fresh none true
       let out := merge a (merge b (merge c f))
       { out with
         state := { out.state with
@@ -454,10 +454,12 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
   generalize track cfg b.state t.pointer = c
   generalize track cfg b'.state t.pointer = c'
   intro ha hb hc left right
-  have ready : ({c.state with scope := (installed cfg t now y).scope} : State μ lim α).Alike
-      {c'.state with scope := (installed cfg t now y).scope} :=
+  rw [hc.state.part (·.behind)]
+  have ready : ({c.state with scope := (installed cfg t now y).scope,behind := c'.state.behind && !fresh} : State μ lim α).Alike
+      {c'.state with scope := (installed cfg t now y).scope,behind := c'.state.behind && !fresh} :=
     {hc.state with
-      rest := congrArg (fun u : State μ lim α => {u with scope := (installed cfg t now y).scope}) hc.state.rest}
+      rest := congrArg (fun u : State μ lim α => 
+        {u with scope := (installed cfg t now y).scope,behind := c'.state.behind && !fresh}) hc.state.rest}
   have f := focusAt_alike (r := r) ready t.focus fresh none true ?_
   · have out := merge_alike ha (merge_alike hb (merge_alike hc f))
     revert out

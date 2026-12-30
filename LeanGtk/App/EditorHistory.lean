@@ -20,7 +20,7 @@ def Silent (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : P
 
 /-- No message is forgotten, and the window is there. It waits for new texts only if the machine knows that the program has
 said something. -/
-private structure Settled (m : Machine σ μ ε ρ lim) (o : Owner) : Prop where
+structure Settled (m : Machine σ μ ε ρ lim) (o : Owner) : Prop where
   kept : m.Kept
   there : (m.state.windows[o]?).isSome = true
   told : m.Told o
@@ -84,7 +84,7 @@ private theorem proceed_processed (profile : Option Restricted.Profile) (mode : 
   · exact (publication_map profile mode p _ _).1.processed.trans (issue_history profile _ _).processed
 
 /-- What the publisher left at an address that has a slot. -/
-private theorem published_at (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+theorem published_at (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (t : Machine σ μ ε ρ lim) (out : Output μ ε) (o : Owner) (busy : publicationIdle t = false)
     {x : Slot μ × WindowState μ lim} (slot : slot? p t o = some x) :
     (publication profile mode p t out).1.state.windows[o]? = some (post mode p t x).state := by
@@ -97,7 +97,7 @@ private theorem published_at (profile : Option Restricted.Profile) (mode : Runti
   rw [slot]
 
 /-- What a budget with a publication left, up to the parts that no editor reads. -/
-private theorem proceed_offered {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
+theorem proceed_offered {profile : Option Restricted.Profile} {mode : Runtime.Mode μ} {p : Program σ μ ε ρ}
     {m t : Machine σ μ ε ρ lim} (given : offered? profile mode p m = some t) :
     publicationIdle t = false ∧ (staged profile mode p m).1.busy = false ∧ t = (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).1 ∧
       ∃ out, (proceed profile p m mode).1.state = (publication profile mode p t out).1.state := by
@@ -257,7 +257,8 @@ private theorem fileDrop_changed {n : Machine σ μ ε ρ lim} {o : Owner} {d : 
   obtain ⟨_,_,rest⟩ := Option.bind_eq_some_iff.mp rest
   cases rest; rfl
 
-private theorem fileDrop_idle {n : Machine σ μ ε ρ lim} {o : Owner} {d : FileDrop.Drop lim}
+/-- A drop of files needs a machine without unfinished input. -/
+theorem fileDrop_idle {n : Machine σ μ ε ρ lim} {o : Owner} {d : FileDrop.Drop lim}
     (ok : m.fileDrop o d = some n) : m.busy = false := by
   obtain ⟨_,targets,_⟩ := Option.bind_eq_some_iff.mp ok
   unfold Machine.fileTargets at targets
@@ -328,7 +329,7 @@ private theorem Settled.between {n : Machine σ μ ε ρ lim} {change : Change �
     · rfl
 
 /-- What an entry with a budget did, from the machine that ran it. -/
-private theorem Run.budget (run : Run profile p cfg mode serialize m entries) {pre : List (Entry σ μ ε ρ lim)}
+theorem Run.budget (run : Run profile p cfg mode serialize m entries) {pre : List (Entry σ μ ε ρ lim)}
     {e : Entry σ μ ε ρ lim} (last : entries = pre ++ [e]) :
     (∃ s, e.source? p cfg serialize = some s ∧ s.Kept ∧ m = (proceed profile p s mode).1 ∧
       (∀ out, e.report? = some out → out.processed = (proceed profile p s mode).2.processed) ∧
