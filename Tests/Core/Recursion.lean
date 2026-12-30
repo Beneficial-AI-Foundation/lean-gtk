@@ -682,18 +682,21 @@ private def tree : List (String × Bound) := [
   ("IncrementalPaint.sameDraw",.levels),("IncrementalPaint.sameList",.levels),("IncrementalPaint.visit",.levels),
   ("Keyed.atPathCounted",.statement),("Keyed.collect",.levels),("Keyed.resolve",.levels),
   ("Keyed.scanCounted",.statement),("LaidOut.buildPaint",.levels),("LaidOut.matchesTree",.levels),
-  ("LaidOut.project",.levels),("Lifecycle.gather",.levels),("Lifecycle.history",.statement),
+  ("LaidOut.cover",.statement),("LaidOut.project",.levels),("Lifecycle.gather",.levels),("Lifecycle.history",.statement),
   ("Lifecycle.roster",.bucket),("LocalState.descend",.levels),("MeasuredTree.attach",.levels),
-  ("MeasuredTree.prepare",.levels),("Node.check",.levels),("Node.count",.statement),("Node.cut",.statement),
+  ("MeasuredTree.cover",.statement),("MeasuredTree.prepare",.levels),("Node.check",.levels),("Node.count",.statement),
+  ("Node.cover",.statement),("Node.cut",.statement),
   ("Node.mixed",.statement),("Node.overridesAt",.statement),("Node.propagate",.replaced),
   ("PaintedTree.compile",.levels),("PaintedTree.prepare",.levels),("Reconcile.atPath",.levels),
-  ("Retained.buildAt",.levels),("Retained.count",.statement),("Retained.shape",.levels),
+  ("Retained.buildAt",.levels),("Retained.count",.statement),("Retained.cover",.statement),
+  ("Retained.shape",.levels),
   ("Spans.layered",.levels),("Spans.run",.levels),
   ("Transactions.collect",.levels),("Transactions.presented",.statement),("Transitions.entering",.levels),
   ("Transitions.scan",.levels),("TreeArena.pack",.levels)]
 
 private def app : List (String × Bound) := [
-  ("LaidOut.veil",.statement),("Latency.play",.statement),("Node.veil",.statement),("Retained.veil",.statement),("Route.dealt",.statement),("Route.tellKeys",.replaced),
+  ("LaidOut.veil",.statement),("Latency.play",.statement),("Node.veil",.statement),("Retained.veil",.statement),
+  ("Route.dealt",.statement),("Route.tellKeys",.replaced),
   ("Runtime.needsCapture",.levels),("ScrollMotion.install",.levels),("Storage.Memory.run",.bucket),
   ("Vsync.run",.statement),("Vsync.timerRun",.statement),("WindowAnimation.Controls.stage",.bucket),
   ("WindowRoster.advance",.bucket),("Windows.Machine.restrain",.bucket),("Windows.absorb",.bucket)]

@@ -77,6 +77,35 @@ variable (g : String → String) (h : Handlers μ)
 @[simp] theorem Handlers.cover_isNone : (h.cover g).secretInput.isNone = h.secretInput.isNone := Option.isNone_map
 end
 
+/-! ## Two results -/
+
+/-- Two calls end alike: with results that `r` relates, or with the same error. -/
+inductive Both {ε α β : Type} (r : α → β → Prop) : Except ε α → Except ε β → Prop where
+  | ok {a : α} {b : β} (same : r a b) : Both r (.ok a) (.ok b)
+  | error (e : ε) : Both r (.error e) (.error e)
+
+/-- Two calls that end alike, each followed by one that ends alike for alike results. -/
+theorem Both.bind {ε α β γ δ : Type} {r : α → β → Prop} {q : γ → δ → Prop} {x : Except ε α} {y : Except ε β}
+    {k : α → Except ε γ} {l : β → Except ε δ} (h : Both r x y) (next : ∀ a b, r a b → Both q (k a) (l b)) :
+    Both q (x >>= k) (y >>= l) := by
+  cases h with
+  | ok same => exact next _ _ same
+  | error e => exact .error e
+
+/-- One call in both places. -/
+theorem Both.same {ε α : Type} {x y : Except ε α} (h : x = y) : Both Eq x y := by
+  subst h
+  cases x with
+  | ok => exact .ok rfl
+  | error => exact .error _
+
+/-- Results that are equal once `f` has hidden something. -/
+theorem Both.of_map {ε α β : Type} {f : α → β} {x y : Except ε α} (h : x.map f = y.map f) :
+    Both (fun a b => f a = f b) x y := by
+  cases x <;> cases y <;> simp only [Except.map,Except.error.injEq,Except.ok.injEq,reduceCtorEq] at h
+  · subst h; exact .error _
+  · exact .ok h
+
 /-! ## Loops -/
 
 /-- A step of a loop with another state. -/

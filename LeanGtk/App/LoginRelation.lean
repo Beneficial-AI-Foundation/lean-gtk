@@ -104,32 +104,53 @@ theorem Retained.veil_eq (r : Retained μ) :
 @[simp] theorem HitTarget.veil_handlers (t : HitTarget μ lim) : t.veil.handlers = t.handlers.veil lim := by
   simp [HitTarget.handlers,HitTarget.veil]
 
-private theorem paintOrder_veil (t : LaidOut μ lim) (above : List (LaidOut μ lim)) :
-    HitTarget.paintOrder t.veil (above.map LaidOut.veil) = (HitTarget.paintOrder t above).map HitTarget.veil := by
-  have kids (x : LaidOut μ lim) (as : List (LaidOut μ lim)) : HitTarget.paintOrder x as =
-      ⟨x,as⟩ :: x.children.toList.flatMap fun c => HitTarget.paintOrder c (x :: as) := by
-    rw [HitTarget.paintOrder,← List.flatMap_map (f := Subtype.val) (g := fun c => HitTarget.paintOrder c (x :: as))]
-    congr 2
-    simp
-  rw [kids,kids,List.map_cons,List.map_flatMap]
-  refine congrArg (HitTarget.veil ⟨t,above⟩ :: ·) ?_
-  rw [LaidOut.veil_eq,Array.toList_map,List.flatMap_map]
-  rw [List.flatMap_def,List.flatMap_def]
-  refine congrArg List.flatten (List.map_congr_left fun c mem => ?_)
-  rw [← LaidOut.veil_eq,← List.map_cons]
-  exact paintOrder_veil c (t :: above)
+/-! `veil` is `cover` (`Tree/Cover.lean`) with bullets. So all lemmas about `cover` are lemmas about it. -/
+
+theorem Handlers.veil_cover (h : Handlers μ) : h.veil lim = h.cover (veiled lim) := rfl
+
+theorem Node.veil_cover (n : Node μ) : n.veil lim = n.cover (veiled lim) := by
+  rw [Node.veil,Node.cover]
+  congr 1
+  exact Array.map_congr_left fun c _ => Node.veil_cover c.val
+termination_by sizeOf n
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases n
+  simp at h ⊢
+  omega
+
+theorem Retained.veil_cover (r : Retained μ) : r.veil lim = r.cover (veiled lim) := by
+  rw [Retained.veil,Retained.cover]
+  congr 1
+  exact Array.map_congr_left fun c _ => Retained.veil_cover c.val
+termination_by sizeOf r
+decreasing_by
+  have h := Array.sizeOf_lt_of_mem c.property
+  cases r
+  simp at h ⊢
+  omega
+
+theorem LaidOut.veil_cover (t : LaidOut μ lim) : t.veil = t.cover (veiled lim) := by
+  rw [LaidOut.veil,LaidOut.cover,Retained.veil_cover]
+  congr 1
+  exact Array.map_congr_left fun c _ => LaidOut.veil_cover c.val
 termination_by sizeOf t
 decreasing_by
-  have h := Array.sizeOf_lt_of_mem (Array.mem_toList_iff.mp mem)
+  have h := Array.sizeOf_lt_of_mem c.property
   cases t
   simp at h ⊢
   omega
 
+theorem HitTarget.veil_cover (t : HitTarget μ lim) : t.veil = t.cover (veiled lim) := by
+  simp only [HitTarget.veil,HitTarget.cover,LaidOut.veil_cover]
+  congr 1
+  exact List.map_congr_left fun a _ => LaidOut.veil_cover a
+
 /-- The views of a covered tree are the covered views, from front to back. -/
 theorem HitTarget.frontToBack_veil (t : LaidOut μ lim) :
     HitTarget.frontToBack t.veil = (HitTarget.frontToBack t).map HitTarget.veil := by
-  rw [HitTarget.frontToBack_eq,HitTarget.frontToBack_eq,List.map_reverse]
-  exact congrArg _ (paintOrder_veil t [])
+  rw [LaidOut.veil_cover,HitTarget.frontToBack_cover]
+  exact List.map_congr_left fun t _ => (HitTarget.veil_cover t).symm
 
 theorem HitTarget.soundPath_veil (t : HitTarget μ lim) :
     EventDispatch.soundPath t.veil = EventDispatch.soundPath t := by

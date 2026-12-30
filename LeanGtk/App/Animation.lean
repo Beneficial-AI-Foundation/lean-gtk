@@ -489,4 +489,69 @@ theorem State.publish_bounded {s : State} {cfg : Snapshot.Context lim} {session 
     · rw [List.length_map]
       exact Nat.le_trans (Transactions.compute_size ..) (by omega)
 
+/-! ## No animation depends on a private text (review/PLAN.md §4b) -/
+
+private theorem Controls.stage_alike {g : String → String} {a b : Lifecycle.Session μ} (same : a.Same b)
+    {x y : LaidOut μ lim} (root : x.cover g = y.cover g) (prior : Controls) (enabled force : Bool) (now : Nat)
+    (input : ControlInput) : prior.stage enabled force now a input x = prior.stage enabled force now b input y := by
+  have one {c d : Lifecycle.Session μ} (same : c.Same d) (t : LaidOut μ lim) :
+      prior.stage enabled force now c input (t.cover g) = prior.stage enabled force now d input t := by
+    unfold stage
+    simp only [Focus.nodes,A11y.nodes_cover,List.forIn_map,ControlMotion.read_cover g same]
+  rw [← one ⟨rfl,rfl,rfl⟩ x,root,one same]
+
+private theorem motionIn_same {a b : Lifecycle.Session μ} (same : a.Same b)
+    (table : Std.HashMap Lifecycle.Owner ControlMotion.Motion) (now : Nat) :
+    motionIn table a now = motionIn table b now := by
+  funext id
+  simp only [motionIn,same.owner]
+
+/-- The painted controls of two alike frames are equal. -/
+theorem Controls.publish_alike {τ : Type} {g : String → String} {a b : Lifecycle.Session μ} (same : a.Same b)
+    {x y : LaidOut μ lim} (model : x.cover g = y.cover g) {f : Snapshot.Frame σ μ ε lim}
+    {h : Snapshot.Frame τ μ ε lim} (root : f.layout.root.cover g = h.layout.root.cover g)
+    (painted : f.painted = h.painted) (prior : Controls) (enabled force : Bool) (now : Nat)
+    (cfg : Snapshot.Context lim) :
+    prior.publish enabled force now a cfg x f = prior.publish enabled force now b cfg y h := by
+  have paint (samples) : f.layout.root.paint cfg.scale cfg.controls samples =
+      h.layout.root.paint cfg.scale cfg.controls samples := by
+    rw [← LaidOut.paint_cover g,root,LaidOut.paint_cover]
+  simp only [publish,stage_alike same model,motionIn_same same,painted,paint]
+
+/-- Two steps of the animation that look the same. -/
+structure Output.Alike (g : String → String) (a b : Output σ μ ε lim) : Prop where
+  state : a.state = b.state
+  frame : a.frame.Alike g b.frame
+  errors : a.errors = b.errors
+
+private theorem State.project_alike {g : String → String} {a b : Lifecycle.Session μ} (same : a.Same b)
+    {f h : Snapshot.Frame σ μ ε lim} (frame : f.Alike g h) (s : State) (cfg : Snapshot.Context lim) :
+    Both (Snapshot.Frame.Alike g) (s.project cfg a f) (s.project cfg b h) := by
+  have samples (now : Nat) : sampleIn (index s.tracks) a now = sampleIn (index s.tracks) b now := by
+    funext id
+    simp only [sampleIn,same.owner]
+  unfold project
+  split
+  · exact .ok frame
+  · dsimp only
+    rw [samples]
+    have root (now : Nat) : (f.layout.root.present (sampleIn (index s.tracks) b now) cfg.clip).cover g =
+        (h.layout.root.present (sampleIn (index s.tracks) b now) cfg.clip).cover g := by
+      rw [← LaidOut.present_cover,frame.root,LaidOut.present_cover]
+    refine (Both.same (by rw [← LaidOut.paint_cover g,root,LaidOut.paint_cover])).bind fun x y eq => ?_
+    subst eq
+    exact .ok ⟨frame.title,frame.tree,frame.warnings,root _,frame.pass,frame.constraints,rfl⟩
+
+/-- **Two frames that look the same move the same.** -/
+theorem State.publish_alike {g : String → String} {a b : Lifecycle.Session μ} (same : a.Same b)
+    {f h : Snapshot.Frame σ μ ε lim} (frame : f.Alike g h) (s : State) (cfg : Snapshot.Context lim) :
+    Both (Output.Alike g) (s.publish cfg a f) (s.publish cfg b h) := by
+  unfold publish
+  refine (Both.same (?_ : Transactions.snapshot a f.layout.root cfg.controls =
+    Transactions.snapshot b h.layout.root cfg.controls)).bind fun x y eq => ?_
+  · rw [← Transactions.snapshot_cover g ⟨rfl,rfl,rfl⟩,frame.root,Transactions.snapshot_cover g same]
+  subst eq
+  dsimp only
+  exact (project_alike same frame _ cfg).bind fun x y alike => .ok ⟨rfl,alike,rfl⟩
+
 end LeanGtk.WindowAnimation
