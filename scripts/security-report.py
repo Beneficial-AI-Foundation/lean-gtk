@@ -253,7 +253,8 @@ def collect(args):
     if source() != before:
         raise Refused("the checkout changed in the meantime")
     toolchain = (ROOT / "lean-toolchain").read_text(encoding="utf-8").strip()
-    here = {"revision": before["revision"], "platform": host(), "toolchain": toolchain}
+    # The inventory is read from the source, which is the same for every platform. The policy ran for this one only.
+    here = {"revision": before["revision"], "platform": args.platform, "toolchain": toolchain}
     policies = {}
     for name in sorted({c["evidence"]["deployment"]["policy"] for c in claims.values()} - {None}):
         if (ROOT / name).is_file():
