@@ -343,6 +343,9 @@ import LeanGtk.App.LoginRoute.Paste
 import LeanGtk.App.LoginRoute.Present
 import LeanGtk.App.LoginRoute.Text
 import LeanGtk.App.LoginRoute.Time
+import LeanGtk.App.LoginRoute.Batch
+import LeanGtk.App.LoginRoute.Pointer
+import LeanGtk.App.LoginRoute.Whole
 import LeanGtk.Tree.Origin
 import LeanGtk.App.Origin
 import LeanGtk.App.LoginOrigin
